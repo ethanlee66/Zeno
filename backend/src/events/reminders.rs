@@ -107,6 +107,12 @@ mod tests {
     use super::*;
 
     fn ts(raw: &str) -> DateTime<FixedOffset> { DateTime::parse_from_rfc3339(raw).unwrap() }
+    /// Wall-clock time in the machine's zone: todo `due:` tokens are local, so `check()` fixtures must be too (CI runs UTC).
+    fn local(raw: &str) -> DateTime<FixedOffset> {
+        use chrono::{Local, NaiveDateTime, Offset, TimeZone};
+        let dt = Local.from_local_datetime(&NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S").unwrap()).unwrap();
+        dt.with_timezone(&dt.offset().fix())
+    }
 
     #[test]
     fn reminder_boundaries_and_dry_run_preserve_state() {
@@ -123,6 +129,7 @@ mod tests {
 
         let root = util::test_root();
         util::atomic_write(&root.path().join("todos/personal.md"), b"# Personal\n- [ ] `P1` due task <!-- due:2026-12-05 -->\n").unwrap();
+        let now = local("2026-12-05T10:00:00");
         let res = check(root.path(), now, true).unwrap();
         assert_eq!(res["fired"].as_array().unwrap().len(), 1);
         assert!(!root.path().join("state/reminders.json").exists() && !root.path().join("state/event_state.json").exists());
@@ -141,6 +148,7 @@ mod tests {
 
         let root = util::test_root();
         util::atomic_write(&root.path().join("todos/personal.md"), b"# Personal\n- [ ] `P1` timed task `due:2026-12-05T08:00`\n").unwrap();
+        let (now, before) = (local("2026-12-05T10:00:00"), local("2026-12-05T07:30:00"));
         util::write_json(&root.path().join("state/event_state.json"), &json!({"last_reminders_at": before.to_rfc3339()})).unwrap();
         let first = check(root.path(), now, true).unwrap();
         assert_eq!(first["fired"].as_array().unwrap().iter().map(|f| s(&f["kind"])).collect::<Vec<_>>(), vec!["overdue"]);
@@ -157,7 +165,7 @@ mod tests {
         let root = util::test_root();
         util::write_json(&root.path().join("config/runtime.json"), &json!({"locale": "en"})).unwrap();
         util::atomic_write(&root.path().join("todos/personal.md"), b"# Personal\n- [ ] `P1` timed task `due:2026-12-05T10:10`\n").unwrap();
-        let fired = check(root.path(), now, true).unwrap();
+        let fired = check(root.path(), local("2026-12-05T10:00:00"), true).unwrap();
         assert!(s(&fired["fired"][0]["message"]).ends_with("· within 15 min"), "{fired}");
     }
 }
