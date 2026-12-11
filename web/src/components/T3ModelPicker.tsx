@@ -1,0 +1,185 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Check, ChevronDown, PencilLine, RotateCcw } from "lucide-react";
+import { useT } from "../i18n";
+import type { T3ModelEntry, T3ModelOptionDesc, T3ModelsResponse, T3ProviderOption } from "../types";
+import { getEffortDisplay, ProviderIcon } from "./ask/engineDisplay";
+import { EffortDot, ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "./ModelPickerPopover";
+import { Input, PopoverTrigger, Tooltip } from "./ui";
+
+const T3_FAVORITES_KEY = "zeno.t3.favoriteModels";
+
+export interface T3ModelSelection { provider: string; model: string; optionId: string; optionValue: string; }
+export interface T3ModelPickerProps { t3Models: T3ModelsResponse | null; value: T3ModelSelection; onChange: (next: T3ModelSelection) => void; disabled?: boolean; }
+
+function resolveDefaultOptionValue(def: T3ModelsResponse["default"], optDesc: T3ModelOptionDesc | null): string {
+  if (!optDesc) return "";
+  const explicit = def?.options?.[optDesc.id];
+  if (explicit && optDesc.values.includes(explicit)) return explicit;
+  const anyVal = def?.options ? Object.values(def.options).find((v) => optDesc.values.includes(v)) : undefined;
+  return anyVal ?? (optDesc.default && optDesc.values.includes(optDesc.default) ? optDesc.default : "");
+}
+
+export function T3ModelPicker({ t3Models, value, onChange, disabled }: T3ModelPickerProps) {
+  const tp = useT().verify.picker;
+  const [open, setOpen] = useState(false);
+  const [customMode, setCustomMode] = useState(false);
+
+  const providers = useMemo(() => t3Models?.providers ?? [], [t3Models]);
+  const t3Default = t3Models?.default ?? null;
+  const isFollowingDefault = !value.provider && !value.model && !customMode;
+
+  const providerById = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers]);
+  const defaultProv = t3Default?.provider ? providerById.get(t3Default.provider) ?? null : null;
+  const defaultMod = defaultProv?.models.find((m) => m.id === t3Default?.model) ?? null;
+  const activeProv = value.provider ? providerById.get(value.provider) ?? null : null;
+  const activeMod = activeProv?.models.find((m) => m.id === value.model) ?? null;
+
+  useEffect(() => { if (isFollowingDefault || activeMod) setCustomMode(false); }, [isFollowingDefault, activeMod]);
+
+  const effectiveProv = isFollowingDefault ? defaultProv : activeProv;
+  const effectiveMod = isFollowingDefault ? defaultMod : activeMod;
+  const effectiveOpt = effectiveMod?.option ?? (customMode ? activeProv?.models.find((m) => m.option)?.option ?? null : null);
+
+  const defaultOptVal = useMemo(() => resolveDefaultOptionValue(t3Default, defaultMod?.option ?? null), [t3Default, defaultMod]);
+  const fallbackOptVal = isFollowingDefault ? defaultOptVal : effectiveOpt?.default && effectiveOpt.values.includes(effectiveOpt.default) ? effectiveOpt.default : "";
+  const hasExplicitEffort = !isFollowingDefault && Boolean(value.optionValue && effectiveOpt?.values.includes(value.optionValue));
+  const displayEffortVal = hasExplicitEffort ? value.optionValue : fallbackOptVal;
+
+  const tabs = useMemo<ModelPickerTab[]>(() =>
+    providers.map((p) => ({
+      id: p.id, label: p.label, tooltip: tp.tabTip(p.label, p.models.length), engine: "local_cli", provider: p.driver,
+      isCurrent: (!isFollowingDefault && value.provider === p.id) || (isFollowingDefault && t3Default?.provider === p.id),
+    })), [providers, isFollowingDefault, value.provider, t3Default, tp]);
+
+  const rows = useMemo<ModelPickerRow<{ provider: T3ProviderOption; model: T3ModelEntry }>[]>(() =>
+    providers.flatMap((provider) => provider.models.map((model) => ({
+      key: `${provider.id}:${model.id}`, tabId: provider.id, engine: "local_cli", provider: provider.driver,
+      label: model.label, title: model.id, providerTag: provider.label,
+      isDefaultBadge: t3Default?.provider === provider.id && t3Default?.model === model.id,
+      searchText: [model.label, model.id, provider.label, provider.id, provider.driver].join(" ").toLowerCase(),
+      data: { provider, model },
+    }))), [providers, t3Default]);
+
+  const pickRow = useCallback((row: ModelPickerRow<{ provider: T3ProviderOption; model: T3ModelEntry }>, closeAfter: boolean) => {
+    const { provider, model } = row.data;
+    const same = !isFollowingDefault && provider.id === value.provider && model.id === value.model;
+    const nextOpt = model.option ?? null;
+    const keep = !isFollowingDefault && Boolean(value.optionValue && nextOpt?.values.includes(value.optionValue));
+    setCustomMode(false);
+    onChange({ provider: provider.id, model: model.id, optionId: nextOpt?.id ?? "", optionValue: keep ? value.optionValue : "" });
+    if (closeAfter || same || !(nextOpt && nextOpt.values.length > 0)) setOpen(false);
+  }, [isFollowingDefault, value.provider, value.model, value.optionValue, onChange]);
+
+  const handleEffortChange = useCallback((nextEffort: string) => {
+    if (!effectiveOpt) return;
+    const prov = isFollowingDefault ? t3Default?.provider : value.provider;
+    const mod = isFollowingDefault ? t3Default?.model : value.model;
+    if (prov && mod) onChange({ provider: prov, model: mod, optionId: effectiveOpt.id, optionValue: nextEffort });
+  }, [effectiveOpt, isFollowingDefault, t3Default, value.provider, value.model, onChange]);
+
+  const triggerDriver = effectiveProv?.driver ?? (isFollowingDefault ? t3Default?.provider : value.provider) ?? "";
+  const triggerProvLabel = effectiveProv?.label ?? (isFollowingDefault ? t3Default?.provider : value.provider) ?? "";
+  const triggerModelLabel = isFollowingDefault ? defaultMod?.label ?? t3Default?.model ?? tp.followDefault
+    : customMode ? value.model.trim() || tp.customModelId : activeMod?.label ?? (value.model || tp.pickModel);
+  const activeEffort = displayEffortVal ? getEffortDisplay(displayEffortVal) : null;
+  const defaultSummary = t3Default?.provider && t3Default?.model
+    ? [defaultProv?.label ?? t3Default.provider, defaultMod?.label ?? t3Default.model, defaultOptVal ? getEffortDisplay(defaultOptVal).label : null].filter(Boolean).join(" · ")
+    : null;
+  const showSlider = Boolean(effectiveOpt && effectiveOpt.values.length > 0);
+
+  return (
+    <div className="space-y-1.5">
+      <ModelPickerPopover
+        open={open} onOpenChange={setOpen} favoritesKey={T3_FAVORITES_KEY} tabs={tabs} rows={rows}
+        preferredTabId={value.provider || t3Default?.provider || providers[0]?.id || ""}
+        selectedRowKey={!isFollowingDefault && value.provider && value.model ? `${value.provider}:${value.model}` : ""}
+        onPickRow={pickRow} align="start" side="bottom" sideOffset={6} widthClass="w-[400px]" splitMinHeightClass="min-h-[210px]" listPaddingClass="py-1"
+        railAriaLabel={tp.railAria} searchPlaceholder={tp.searchPlaceholder} searchAriaLabel={tp.searchAria} listAriaLabel={tp.listAria}
+        emptySearchHint={tp.emptyHint}
+        trigger={
+          <PopoverTrigger asChild>
+            <button
+              type="button" disabled={disabled} aria-label={tp.triggerAria}
+              className={`flex h-9 w-full items-center justify-between gap-2 rounded-lg border bg-white px-3 text-left text-xs transition outline-none disabled:cursor-not-allowed disabled:opacity-50 ${open ? "border-indigo-400 shadow-[0_0_0_2px_rgba(99,102,241,0.14)]" : "border-stone-200 hover:border-stone-300"}`}
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <ProviderIcon engine="local_cli" provider={triggerDriver} size={16} />
+                <span className="truncate text-sm font-medium text-stone-800" title={triggerModelLabel}>{triggerModelLabel}</span>
+                {isFollowingDefault ? (
+                  <span className="shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-xs font-medium leading-4 text-stone-500">{tp.t3Default}</span>
+                ) : triggerProvLabel ? (
+                  <span className="hidden shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-xs font-medium leading-4 text-stone-500 sm:inline">{triggerProvLabel}</span>
+                ) : null}
+              </span>
+              <span className="flex shrink-0 items-center gap-2">
+                {activeEffort && (
+                  <Tooltip content={tp.effortTip(effectiveOpt?.label ?? tp.effort, activeEffort.label, activeEffort.zh, !hasExplicitEffort)}>
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-stone-200/80 bg-stone-50/90 px-2 py-0.5 text-xs font-medium text-stone-700">
+                      <EffortDot dotColor={activeEffort.dotColor} glowColor={activeEffort.glowColor} /><span>{activeEffort.label}</span>
+                    </span>
+                  </Tooltip>
+                )}
+                <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-stone-400 transition-transform duration-150 ${open ? "rotate-180 text-stone-600" : ""}`} />
+              </span>
+            </button>
+          </PopoverTrigger>
+        }
+        topBar={
+          <div className="border-b border-black/[0.07] px-2.5 py-1.5">
+            <button
+              type="button" onClick={() => { setCustomMode(false); onChange({ provider: "", model: "", optionId: "", optionValue: "" }); setOpen(false); }}
+              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${isFollowingDefault ? "bg-black/[0.06] text-[#18181b]" : "text-zinc-600 hover:bg-black/[0.045] hover:text-[#18181b]"}`}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                <span className="shrink-0 text-xs font-medium">{tp.followDefault}</span>
+                {defaultSummary && <span className="truncate text-xs text-zinc-500" title={defaultSummary}>{defaultSummary}</span>}
+              </span>
+              {isFollowingDefault && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-600" strokeWidth={2} />}
+            </button>
+          </div>
+        }
+        renderTabHeader={(id) => { const p = providerById.get(id); return p ? <div className="flex items-center justify-between px-3 pt-1.5 pb-0.5 text-2xs font-medium text-zinc-400"><span>{p.label}</span><span>{tp.modelCount(p.models.length)}</span></div> : null; }}
+        renderListFooter={(id) => {
+          const p = providerById.get(id);
+          if (!p) return null;
+          return (
+            <button
+              type="button"
+              onClick={() => {
+                const fb = p.models.find((m) => m.option)?.option ?? null;
+                setCustomMode(true);
+                onChange({ provider: p.id, model: value.provider === p.id ? value.model : "", optionId: fb?.id ?? "", optionValue: "" });
+                setOpen(false);
+              }}
+              className="mt-1 flex h-[32px] w-full items-center gap-2 rounded-[7px] px-2 text-xs text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+            >
+              <PencilLine className="h-3.5 w-3.5 shrink-0 text-zinc-400" /><span>{tp.customFor(p.label)}</span>
+            </button>
+          );
+        }}
+        effort={showSlider && effectiveOpt ? { efforts: effectiveOpt.values, value: displayEffortVal, onChange: handleEffortChange, disabled } : null}
+        footerLeft={
+          showSlider && effectiveOpt ? (
+            <span>
+              {effectiveOpt.label}{activeEffort ? tp.effortSuffix(activeEffort.label, activeEffort.zh) : ""}
+              {!hasExplicitEffort && fallbackOptVal ? (isFollowingDefault ? tp.t3DefaultSuffix : tp.modelDefaultSuffix) : ""}
+            </span>
+          ) : <span className="text-zinc-400">{tp.noEffort}</span>
+        }
+        footerRight={hasExplicitEffort ? <button type="button" onClick={() => onChange({ provider: value.provider, model: value.model, optionId: effectiveOpt?.id ?? "", optionValue: "" })} className="shrink-0 text-xs text-zinc-500 transition hover:text-zinc-900">{tp.resetDefault}</button> : undefined}
+      />
+
+      {customMode && value.provider && (
+        <div className="flex items-center gap-2">
+          <Input size="sm" type="text" value={value.model} disabled={disabled} onChange={(e) => onChange({ ...value, model: e.target.value })} placeholder={tp.slugPlaceholder} className="flex-1 bg-white font-mono" />
+          <button
+            type="button" disabled={disabled}
+            onClick={() => { setCustomMode(false); if (!value.model.trim()) onChange({ provider: "", model: "", optionId: "", optionValue: "" }); }}
+            className="shrink-0 rounded-md border border-stone-200 bg-white px-2.5 py-1.5 text-xs text-stone-600 transition hover:bg-stone-50 hover:text-stone-900"
+          >{tp.done}</button>
+        </div>
+      )}
+    </div>
+  );
+}

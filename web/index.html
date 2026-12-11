@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Zeno 控制台 — 个人 AI 智核</title>
+    <style>
+      /* Boot splash: shown before the JS bundle mounts; App renders the same markup while connecting. */
+      .zeno-splash { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #ebeae5; color: #78716c; font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; user-select: none; -webkit-app-region: drag; }
+      .zeno-splash img { width: 64px; height: 64px; border-radius: 16px; box-shadow: 0 10px 30px -12px rgba(28, 25, 23, 0.45); animation: zeno-splash-breathe 1.8s ease-in-out infinite; }
+      .zeno-splash span { letter-spacing: 0.02em; }
+      @keyframes zeno-splash-breathe { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(0.94); opacity: 0.82; } }
+      @media (prefers-reduced-motion: reduce) { .zeno-splash img { animation: none; } }
+    </style>
+  </head>
+  <body class="bg-[#ebeae5] text-stone-900 antialiased selection:bg-stone-200 selection:text-stone-900">
+    <div id="root"><div class="zeno-splash" role="status" aria-label="Zeno 正在加载"><img src="/favicon.svg" alt="" /><span>正在启动 Zeno…</span></div></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

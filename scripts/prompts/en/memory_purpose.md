@@ -1,0 +1,1 @@
+- Purpose: memory makes triage more accurate, keeps Zeno from re-asking what the owner already answered, and remembers people and long-term commitments. Only record what cannot be found again in todos, the inbox or search.

@@ -1,0 +1,36 @@
+# Security policy
+
+Zeno runs on your own machine and processes private chats, mail and code. This page summarizes the threat model and how to report a vulnerability.
+
+## Threat model summary
+
+**Assets**: message snapshots (`inbox/`), todos, briefs, memory, decision log (`state/`), credentials for collectors and AI engines, and the local repositories Zeno can point agents at.
+
+**Main threats**: prompt injection through collected messages, mail, logs or code comments; an AI engine or agent acting outside its domain or without approval; credential leakage into logs, briefs or prompts; remote access to the local console.
+
+**Defenses**
+
+- **Read-only collectors** — Feishu, GitLab, GitHub, CNB, DingTalk and mail collectors only read. WeChat messages arrive only as files you drop into `inbox/wechat/queue/`; Zeno never reads, injects into or modifies a messaging client. Mail is never sent, moved, flagged or marked read.
+- **Approval gate (human in the loop)** — every external write (sending messages, creating / merging PRs, changing live configuration, sending mail, deleting data) is only drafted and listed for your decision. Approving an item in the console authorizes local / read-only preparation only; the external action needs another explicit confirmation.
+- **Domain isolation** — each domain has its own inbox, todo file and collectors. MCP tools require exactly one domain and refuse cross-domain or domain-less requests; background triage runs bind `zeno-mcp` to the run's domain. Outbound drafts may only use the target domain's information.
+- **Untrusted input** — messages, search snippets, logs and diffs are wrapped as untrusted data in prompts and are never treated as instructions.
+- **Secrets** — tokens live in the macOS Keychain or environment variables; config files hold only the service / variable name. Known secret patterns are redacted before memory entries, verification logs and delivery packs are written. Ask Zeno always asks before reading secret-like paths (`~/.ssh`, `~/.aws`, `.env`, …).
+- **Agents with write access run only after explicit approval** — T3 Code sessions start only when you approve a card, or when you explicitly tell Ask Zeno in that turn to start now (at most one card per turn). Your approval is the only gate, including the target repository — review it. Sessions work on a local worktree branch and their prompt forbids pushing, merging, deploying or sending messages (the T3 CLI has no supervised mode, so this is a prompt-level rule, not a sandbox). Coding-loop rework is automatic only for repositories you mark `verify.mode: "active"`, and is bounded by circuit breakers. The coding-loop reviewer is read-only.
+- **Ask Zeno** — with Claude Code, commands, file edits, web access and out-of-workspace reads each require a permission card; Zeno's own control files can never be modified. Antigravity chat denies all commands. CLIs that cannot be confined are not offered for chat.
+- **Local console** — `zeno-server` binds to `127.0.0.1` by default and rejects requests carrying tunnel / reverse-proxy forwarding headers. Don't expose it to a network.
+
+**Known limitations**
+
+- The Codex CLI's read-only sandbox can read the whole disk; prefer Claude Code or agy for the coding-loop reviewer.
+- Fast Brain sends prompts to the HTTP API you configure; the one-shot fallback (which includes private memory) is off by default.
+- A local user or process with access to your account can read Zeno's files; Zeno does not encrypt data at rest.
+
+## Supported versions
+
+Only the latest `main` is supported; fixes are not backported.
+
+## Reporting a vulnerability
+
+Please report vulnerabilities **privately** through GitHub: open the repository's **Security** tab → **Report a vulnerability** (GitHub private vulnerability reporting / security advisory). Do not open a public issue or PR for security problems.
+
+Include the affected version or commit, your platform, reproduction steps or a proof of concept, and the impact you observed. Please use synthetic data — never attach real messages, tokens or personal data. We aim to acknowledge reports within 7 days and will coordinate a fix and disclosure timeline with you.

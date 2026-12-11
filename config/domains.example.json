@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "_comment": "Copy to config/domains.json and edit. `id` is the todo file stem (todos/<id>.md) and part of every todo's stable ID: never rename it once in use; add old spellings to `aliases` instead. Exactly one domain must have is_default=true. `calendar: true` lets runs bound to that domain read the system calendar (when no domain sets it, only the default domain may).",
+  "domains": [
+    {
+      "id": "work",
+      "label": "Work",
+      "short_label": "Work",
+      "brief_tag": "Work",
+      "aliases": ["company", "job"],
+      "color": "#2563eb",
+      "inbox_dir": "inbox/work",
+      "isolation": "strict",
+      "work": true,
+      "is_default": false,
+      "description": "Day job: company chat, company code hosting. Never mix with other domains."
+    },
+    {
+      "id": "side",
+      "label": "Side project",
+      "short_label": "Side",
+      "brief_tag": "Side",
+      "aliases": ["startup"],
+      "color": "#059669",
+      "inbox_dir": "inbox/side",
+      "isolation": "strict",
+      "work": true,
+      "is_default": false,
+      "description": "Side business / open-source project. Never mix with other domains."
+    },
+    {
+      "id": "personal",
+      "label": "Personal",
+      "short_label": "Personal",
+      "brief_tag": "Personal",
+      "aliases": ["private"],
+      "color": "#d97706",
+      "inbox_dir": "inbox/personal",
+      "isolation": "normal",
+      "work": false,
+      "is_default": true,
+      "calendar": true,
+      "description": "Personal life and private chats; the catch-all for anything no work rule matches."
+    }
+  ]
+}

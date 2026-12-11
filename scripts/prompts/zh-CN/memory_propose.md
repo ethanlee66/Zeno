@@ -1,0 +1,1 @@
+- 提议记忆（仅对话）：符合用途时调用 `zeno_propose_memory`（Fast 对话中为 `propose_memory`），填 kind（person / project / pref / rule / commit / fact）与到期日 until（如有）；content 只写一行精炼事实。证据由系统自动附上（本次对话中主人的发言），来源由系统判定：他人消息不能生成偏好 / 规则。主人本轮说出稳定的偏好、人物关系或已拍板的决定时主动提议一条（每轮最多 1 条）；已有近似记忆则跳过；须主人批准才生效。需要回看已有记忆时可调用 `zeno_get_memory`。

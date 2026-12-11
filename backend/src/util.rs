@@ -1,0 +1,445 @@
+//! Shared local persistence and text helpers. Writes never bypass the caller's domain lock.
+use fancy_regex::Regex;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
+};
+
+pub type Result<T> = std::result::Result<T, String>;
+
+pub fn sha(data: impl AsRef<[u8]>, n: usize) -> String {
+    format!("{:x}", Sha1::digest(data.as_ref()))[..n].into()
+}
+pub fn read(path: &Path) -> Result<Vec<u8>> {
+    match fs::read(path) {
+        Ok(b) => Ok(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.to_string()),
+    }
+}
+pub fn read_text(path: &Path) -> Result<String> {
+    Ok(String::from_utf8_lossy(&read(path)?).into_owned())
+}
+pub fn read_json(path: &Path) -> Value {
+    read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(json!({}))
+}
+/// Missing file → `Ok(None)`; unreadable or malformed → `Err`, so callers never mistake corruption for "empty".
+pub fn read_json_opt(path: &Path) -> Result<Option<Value>> {
+    match fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|e| format!("{}: JSON 解析失败: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+pub fn jsonl(path: &Path) -> Vec<Value> {
+    read_text(path)
+        .map(|text| {
+            lines(&text)
+                .into_iter()
+                .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+                .filter(Value::is_object)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+pub fn append_jsonl(path: &Path, rows: &[Value]) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(path.parent().ok_or("missing parent")?).map_err(|e| e.to_string())?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    fs2::FileExt::lock_exclusive(&file).map_err(|e| e.to_string())?;
+    for row in rows {
+        writeln!(file, "{row}").map_err(|e| e.to_string())?;
+    }
+    file.sync_all().map_err(|e| e.to_string())
+}
+pub fn sha256(data: impl AsRef<[u8]>, len: usize) -> String {
+    use sha2::Sha256;
+    format!("{:x}", Sha256::digest(data.as_ref()))[..len].into()
+}
+/// Preserve pre-migration derived IDs: Python's default JSON separators include spaces.
+pub fn spaced_json(value: &Value, sort: bool) -> String {
+    match value {
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter()
+                .map(|v| spaced_json(v, sort))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(o) => {
+            let mut pairs: Vec<_> = o.iter().collect();
+            if sort {
+                pairs.sort_by_key(|(k, _)| *k);
+            }
+            format!(
+                "{{{}}}",
+                pairs
+                    .into_iter()
+                    .map(|(k, v)| format!("{}: {}", json!(k), spaced_json(v, sort)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+        _ => value.to_string(),
+    }
+}
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().ok_or("missing parent directory")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mode = fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o777)
+        .unwrap_or(0o644);
+    let mut file = tempfile::Builder::new()
+        .prefix(".zeno-")
+        .suffix(".tmp")
+        .tempfile_in(parent)
+        .map_err(|e| e.to_string())?;
+    file.write_all(bytes)
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))
+        .map_err(|e| e.to_string())?;
+    file.persist(path).map_err(|e| e.to_string())?;
+    File::open(parent)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| e.to_string())
+}
+pub fn write_json(path: &Path, value: &Value) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    atomic_write(path, &bytes)
+}
+pub struct Lock(File);
+impl Lock {
+    pub fn wait(path: &Path, seconds: f64) -> Result<Option<Self>> {
+        use std::time::{Duration, Instant};
+        fs::create_dir_all(path.parent().ok_or("missing lock parent")?)
+            .map_err(|e| e.to_string())?;
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        let timeout = Duration::try_from_secs_f64(seconds)
+            .map_err(|_| format!("invalid lock wait: {seconds}"))?;
+        let start = Instant::now();
+        loop {
+            match fs2::FileExt::try_lock_exclusive(&file) {
+                Ok(()) => return Ok(Some(Self(file))),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            if start.elapsed() >= timeout {
+                return Ok(None);
+            }
+            std::thread::sleep(
+                Duration::from_millis(100).min(timeout.saturating_sub(start.elapsed())),
+            );
+        }
+    }
+    fn open_lock(root: &Path, name: &str) -> Result<File> {
+        let dir = root.join("state/locks");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(name))
+            .map_err(|e| e.to_string())
+    }
+    pub fn acquire(root: &Path, name: &str) -> Result<Self> {
+        let file = Self::open_lock(root, name)?;
+        fs2::FileExt::lock_exclusive(&file).map_err(|e| e.to_string())?;
+        Ok(Self(file))
+    }
+    /// Non-blocking variant: `None` when another holder (thread or live process) owns the lock.
+    pub fn try_acquire(root: &Path, name: &str) -> Option<Self> {
+        let file = Self::open_lock(root, name).ok()?;
+        fs2::FileExt::try_lock_exclusive(&file).ok()?;
+        Some(Self(file))
+    }
+}
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+static PATTERNS: LazyLock<Mutex<HashMap<&'static str, Arc<Regex>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+pub fn rx(pattern: &'static str) -> Arc<Regex> {
+    PATTERNS
+        .lock()
+        .unwrap()
+        .entry(pattern)
+        .or_insert_with(|| Arc::new(Regex::new(pattern).expect("internal regular expression")))
+        .clone()
+}
+pub fn replace(pattern: &'static str, text: &str, replacement: &str) -> String {
+    rx(pattern).replace_all(text, replacement).into_owned()
+}
+#[derive(Debug)]
+pub struct Hit {
+    pub start: usize,
+    pub end: usize,
+    pub groups: Vec<String>,
+}
+pub fn matches(pattern: &'static str, text: &str) -> Vec<Hit> {
+    rx(pattern)
+        .captures_iter(text)
+        .filter_map(|c| c.ok())
+        .map(|c| {
+            let m = c.get(0).unwrap();
+            Hit {
+                start: m.start(),
+                end: m.end(),
+                groups: (0..c.len())
+                    .map(|i| c.get(i).map_or("", |m| m.as_str()).into())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+pub fn is_match(pattern: &'static str, text: &str) -> bool {
+    rx(pattern).is_match(text).unwrap_or(false)
+}
+pub fn first(pattern: &'static str, text: &str) -> Option<Hit> {
+    matches(pattern, text).into_iter().next()
+}
+/// Masks token/key/secret-like patterns in place; surrounding text and whitespace are kept as-is.
+pub fn redact_secret_patterns(raw: &str) -> String {
+    let mut out = raw.to_string();
+    for (pattern, replacement) in [
+        (r#"hooks/[^\s\"'<>?#]+"#, "hooks/<redacted>"),
+        (r"(?i)\b(bearer|token|basic)\s+[A-Za-z0-9._~+/=-]{8,}", "$1 <redacted>"),
+        (r#"(?i)((?:access_|api_|refresh_)?(?:token|key|secret|sig|signature|password|passwd|auth)[\"']?\s*[=:]\s*[\"']?)[^\s&\"',}]+"#, "$1<redacted>"),
+        (r"\b(?:sk-[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,})\b", "<redacted>"),
+    ] {
+        out = rx(pattern).replace_all(&out, replacement).into_owned();
+    }
+    out
+}
+/// The first JSON object in model output: the raw text, a fenced ```json block, or the outermost `{…}` span.
+pub fn extract_json_object(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { return None; }
+    let parse_obj = |s: &str| serde_json::from_str::<Value>(s).ok().filter(Value::is_object);
+    if let Some(v) = parse_obj(trimmed) { return Some(v); }
+    for part in trimmed.split("```") {
+        let p = part.trim();
+        let cand = p.strip_prefix("json").or_else(|| p.strip_prefix("JSON")).unwrap_or(p).trim();
+        if cand.starts_with('{') && cand.ends_with('}') {
+            if let Some(v) = parse_obj(cand) { return Some(v); }
+        }
+    }
+    let (start, end) = (trimmed.find('{')?, trimmed.rfind('}')?);
+    (end > start).then(|| parse_obj(&trimmed[start..=end])).flatten()
+}
+pub fn clean(text: &str) -> String {
+    replace(r"\s+", text, " ").trim().into()
+}
+/// Display text of a JSON value: strings as-is, `null` as empty, anything else as JSON text.
+pub fn s(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        _ => value.to_string(),
+    }
+}
+/// A JSON value with content: not `null`, `false`, `""`, `[]` or `{}`.
+pub fn present(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(_) => true,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+pub fn lines(text: &str) -> Vec<String> {
+    text.lines().map(str::to_string).collect()
+}
+pub fn iso_now() -> String {
+    chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+}
+pub fn clip(text: &str, max_chars: usize) -> String {
+    let mut it = text.chars();
+    let head: String = it.by_ref().take(max_chars).collect();
+    if it.next().is_some() { format!("{head}…") } else { head }
+}
+pub fn first_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+}
+pub fn default_true() -> bool { true }
+pub fn home_dir() -> PathBuf { PathBuf::from(std::env::var("HOME").unwrap_or_default()) }
+pub fn expand_home(raw: &str) -> PathBuf {
+    raw.strip_prefix("~/").map(|r| home_dir().join(r)).unwrap_or_else(|| PathBuf::from(raw))
+}
+/// [`expand_home`] that also maps a bare `~` to the home directory.
+pub fn expand(path: &str) -> PathBuf {
+    if path == "~" { home_dir() } else { expand_home(path) }
+}
+pub fn retained_tail<T>(mut v: Vec<T>, max: usize) -> Vec<T> {
+    if v.len() > max { v.drain(..v.len() - max); }
+    v
+}
+pub fn read_typed<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::read(path) {
+        Ok(b) => serde_json::from_slice(&b).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+pub fn write_typed<T: Serialize>(path: &Path, val: &T) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(val).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    atomic_write(path, &bytes)
+}
+pub fn write_private_json(path: &Path, value: &Value) -> Result<()> {
+    let parent = path.parent().ok_or("missing parent directory")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    let mut f = tempfile::Builder::new().prefix(".zeno-").suffix(".tmp").tempfile_in(parent).map_err(|e| e.to_string())?;
+    f.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    f.write_all(&bytes).and_then(|_| f.as_file().sync_all()).map_err(|e| e.to_string())?;
+    f.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+pub fn write_temp_json(prefix: &str, value: &Value) -> Result<tempfile::NamedTempFile> {
+    let mut f = tempfile::Builder::new().prefix(prefix).suffix(".json").tempfile().map_err(|e| e.to_string())?;
+    let _ = f.as_file().set_permissions(fs::Permissions::from_mode(0o600));
+    serde_json::to_writer_pretty(f.as_file_mut(), value).map_err(|e| e.to_string())?;
+    f.as_file().sync_all().map_err(|e| e.to_string())?;
+    Ok(f)
+}
+pub fn valid_store_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 96 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+pub fn load_json_dir<T: DeserializeOwned>(dir: &Path) -> Vec<T> {
+    let Ok(rd) = fs::read_dir(dir) else { return vec![]; };
+    rd.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .filter_map(|p| fs::read(&p).ok().and_then(|b| serde_json::from_slice::<T>(&b).ok()))
+        .collect()
+}
+pub fn config_version(path: &Path) -> String {
+    sha(read(path).unwrap_or_default(), 16)
+}
+/// Reads a keychain item; a built-in `zeno-*` service that is missing falls back to its pre-rename name (crate::legacy).
+pub fn keychain_get(root: &Path, service: &str) -> Result<String> {
+    keychain_get_exact(root, service).or_else(|e| match crate::legacy::legacy_keychain_service(service) {
+        Some(legacy) => keychain_get_exact(root, &legacy).map_err(|_| e),
+        None => Err(e),
+    })
+}
+fn keychain_get_exact(root: &Path, service: &str) -> Result<String> {
+    let out = crate::runtime::run(
+        root,
+        &crate::runtime::strings(&["security", "find-generic-password", "-s", service, "-w"]),
+        10.0,
+        None,
+        None,
+    );
+    if out.code == 0 {
+        let secret = out.stdout.trim().to_string();
+        if !secret.is_empty() { return Ok(secret); }
+    }
+    let err = out.stderr.trim();
+    Err(if err.is_empty() { format!("keychain item {service} not found") } else { err.to_string() })
+}
+/// Copy `data` to `state/backups/<name>-<timestamp>.json`, keeping the newest 20 per name.
+/// Failing to write the backup is an error; failing to prune an old one is not.
+pub fn backup(root: &Path, name: &str, data: &[u8]) -> Result<()> {
+    let dir = root.join("state/backups");
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%6f");
+    atomic_write(&dir.join(format!("{name}-{stamp}.json")), data)?;
+    let prefix = format!("{name}-");
+    let mut files: Vec<_> = fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".json"))
+        })
+        .collect();
+    files.sort();
+    let excess = files.len().saturating_sub(20);
+    for old in files.into_iter().take(excess) {
+        let _ = fs::remove_file(old);
+    }
+    Ok(())
+}
+pub fn tail(path: &Path, max_lines: usize) -> Vec<String> {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut file) = File::open(path) else {
+        return vec![];
+    };
+    let Ok(len) = file.seek(SeekFrom::End(0)) else {
+        return vec![];
+    };
+    let _ = file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024)));
+    let mut buf = vec![];
+    let _ = file.read_to_end(&mut buf);
+    let rows = lines(&String::from_utf8_lossy(&buf));
+    rows[rows.len().saturating_sub(max_lines)..].to_vec()
+}
+/// A temporary data root with a single default `personal` domain (domains.json is mandatory).
+#[cfg(test)]
+pub fn test_root() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    write_json(
+        &root.path().join("config/domains.json"),
+        &json!({"version":1,"domains":[{"id":"personal","label":"Personal","is_default":true,"color":"#d97706"}]}),
+    )
+    .unwrap();
+    root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lock_wait_rejects_invalid_timeouts_and_reports_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.lock");
+        assert!(Lock::wait(&path, -1.0).is_err());
+        assert!(Lock::wait(&path, f64::NAN).is_err());
+        let held = Lock::wait(&path, 0.0).unwrap();
+        assert!(held.is_some());
+        assert!(Lock::wait(&path, 0.0).unwrap().is_none());
+    }
+    #[test]
+    fn text_helpers_are_plain_json() {
+        assert_eq!(s(&json!(0)), "0");
+        assert_eq!(s(&json!(false)), "false");
+        assert_eq!(s(&Value::Null), "");
+        assert!(!present(&json!("")) && present(&json!(0)) && !present(&json!(false)));
+        assert_eq!(lines("a\r\n\nb\n"), ["a", "", "b"]);
+    }
+}

@@ -1,0 +1,80 @@
+/* Beautiful UI (MIT) tokens & motion, harmonized with Zeno warm stone surfaces.
+ * Copyright (c) 2026 Shane Levine. License: web/public/licenses/beautiful-ui.txt. */
+
+@theme inline {
+  --color-page: var(--page); --color-canvas: var(--canvas); --color-surface: var(--surface); --color-inset: var(--inset);
+  --color-ink: var(--ink); --color-ink-2: var(--ink-2); --color-ink-3: var(--ink-3);
+  --color-hover: var(--hover); --color-hover-2: var(--hover-2); --color-field: var(--field);
+  --color-line: var(--line); --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent); --color-accent-ink: var(--accent-ink); --color-accent-tint: var(--accent-tint);
+  --color-green: var(--green); --color-green-tint: var(--green-tint);
+  --color-orange: var(--orange); --color-orange-tint: var(--orange-tint);
+  --color-red: var(--red); --color-red-tint: var(--red-tint);
+  --radius-chip: 6px; --radius-control: 8px; --radius-card: 10px; --radius-window: 14px;
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-link: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.beautiful-ui {
+  --page: #f8f7f4; --canvas: #ebeae5; --surface: #ffffff; --inset: #f4f3ef; --field: #f5f4f0;
+  --hover: #efede8; --hover-2: rgb(28 25 23 / 0.055);
+  --ink: #1c1917; --ink-2: #57534e; --ink-3: #78716c;
+  --line: #e7e5e0; --line-strong: #d6d3cd;
+  --accent: #1c1917; --accent-ink: #8a5a14; --accent-tint: #fbf5e8; --text-on-accent: #ffffff; --gold: #d49b3b;
+  --green: #15803d; --green-tint: rgb(21 128 61 / 0.1);
+  --orange: #b45309; --orange-tint: rgb(180 83 9 / 0.11);
+  --red: #be123c; --red-tint: rgb(190 18 60 / 0.1);
+  --shadow-hairline: 0 0 0 1px var(--line);
+  --shadow-btn: 0 0 0 1px var(--line-strong), 0 1px 2px rgb(28 25 23 / 0.04);
+  --shadow-card: 0 0 0 1px var(--line), 0 1px 3px rgb(28 25 23 / 0.05), 0 4px 14px rgb(28 25 23 / 0.04);
+  --shadow-raised: 0 0 0 1px var(--line), 0 4px 16px rgb(28 25 23 / 0.08);
+  --shadow-overlay: 0 0 0 1px var(--line), 0 10px 30px rgb(28 25 23 / 0.12);
+  --shadow-inset-field: inset 0 1px 2px rgb(28 25 23 / 0.06);
+  min-width: 0; line-height: 1.5; color: var(--ink);
+}
+
+.beautiful-ui :where(*) { border-style: solid; border-width: 0; }
+.beautiful-ui dl { font-size: 12px; overflow-wrap: anywhere; }
+.beautiful-ui dl > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; margin-block: 4px; }
+.beautiful-ui dt { color: var(--ink-3); }
+.beautiful-ui dd { color: var(--ink-2); }
+
+.beautiful-ui .bui-user-bubble {
+  max-width: min(82%, 560px); border-radius: 18px 18px 4px 18px; background: var(--inset);
+  border: 1px solid var(--line); padding: 10px 15px; font-size: 14px; line-height: 1.65;
+  color: var(--ink); word-break: break-word; white-space: pre-wrap;
+  animation: fade-up 240ms var(--ease-out-strong) both;
+}
+
+.beautiful-ui .bui-composer {
+  display: flex; flex-direction: column; border-radius: 20px; border: 1px solid var(--line-strong);
+  background: var(--surface); box-shadow: var(--shadow-card); transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.beautiful-ui .bui-composer:hover { border-color: #c7c3bc; }
+.beautiful-ui .bui-composer:focus-within { border-color: rgb(184 128 38 / 0.45); box-shadow: 0 0 0 3px rgb(245 199 115 / 0.18), var(--shadow-card); }
+.beautiful-ui .bui-composer-streaming { border-color: rgb(212 155 59 / 0.52); box-shadow: 0 0 0 3px rgb(245 199 115 / 0.14), var(--shadow-card); }
+
+.beautiful-ui .bui-suggestion-card {
+  display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: 6px; padding: 14px 16px;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--page); text-align: left;
+  transition: background 160ms var(--ease-out-strong), border-color 160ms var(--ease-out-strong), box-shadow 160ms var(--ease-out-strong), transform 160ms var(--ease-out-strong);
+}
+.beautiful-ui .bui-suggestion-card:hover { border-color: rgb(198 139 44 / 0.38); background: var(--surface); box-shadow: var(--shadow-card); transform: translateY(-1px); }
+.beautiful-ui .bui-suggestion-card:active { transform: translateY(0); }
+
+.beautiful-ui .bui-caret {
+  display: inline-block; width: 6px; height: 14px; margin-left: 3px; vertical-align: -2px;
+  border-radius: 1.5px; background: var(--gold); animation: bui-caret-blink 1s steps(2, start) infinite;
+}
+
+@keyframes shimmer-text { from { background-position: 150% center; } to { background-position: -50% center; } }
+@keyframes fade-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pop-in { from { opacity: 0; transform: scale(0.95); } to { opacity: 1; transform: scale(1); } }
+@keyframes pixel-on { 0%, 100% { opacity: 0.15; } 18%, 42% { opacity: 1; } 62% { opacity: 0.15; } }
+@keyframes bui-caret-blink { to { visibility: hidden; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .beautiful-ui *, .beautiful-ui *::before, .beautiful-ui *::after { animation: none !important; transition: none !important; }
+}

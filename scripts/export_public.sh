@@ -1,0 +1,216 @@
+#!/bin/bash
+# Export a publishable copy with fresh git history, a personal-data path denylist and a leak scan.
+# Usage: scripts/export_public.sh [--worktree] [--edition public|private] [--patterns <file>]
+#                                 [--require-patterns] <target_dir>
+#   --worktree          export the working tree (tracked + untracked, not ignored) instead of HEAD
+#   --edition public    (default) drop the private-only WeChat snapshot block and README private blocks
+#   --edition private   keep the WeChat snapshot sources and private blocks; every other check still applies
+#   --patterns <file>   owner-specific leak patterns (one ERE per line); default: $ZENO_ROOT/config/
+#                       leak_patterns.txt, then ~/ZenoData/config/leak_patterns.txt, then
+#                       <code dir>/config/leak_patterns.txt
+#   --require-patterns  fail instead of warning when no owner-specific leak patterns are found
+set -euo pipefail
+
+usage() {
+  echo "usage: $0 [--worktree] [--edition public|private] [--patterns <file>] [--require-patterns] <target_dir>" >&2
+  exit 2
+}
+
+MODE="archive"; EDITION="public"; PATTERNS_ARG=""; REQUIRE_PATTERNS=0; TARGET=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --worktree) MODE="worktree" ;;
+    --edition) [ $# -ge 2 ] || usage; EDITION="$2"; shift ;;
+    --edition=*) EDITION="${1#--edition=}" ;;
+    --patterns) [ $# -ge 2 ] || usage; PATTERNS_ARG="$2"; shift ;;
+    --patterns=*) PATTERNS_ARG="${1#--patterns=}" ;;
+    --require-patterns) REQUIRE_PATTERNS=1 ;;
+    -h|--help) usage ;;
+    -*) echo "unknown option: $1" >&2; usage ;;
+    *) [ -z "$TARGET" ] || usage; TARGET="$1" ;;
+  esac
+  shift
+done
+[ -n "$TARGET" ] || usage
+case "$EDITION" in public|private) ;; *) echo "--edition must be public or private" >&2; exit 2 ;; esac
+if [ -n "$PATTERNS_ARG" ] && [ ! -f "$PATTERNS_ARG" ]; then
+  echo "patterns file not found: $PATTERNS_ARG" >&2; exit 2
+fi
+[ -z "$PATTERNS_ARG" ] || PATTERNS_ARG="$(cd "$(dirname "$PATTERNS_ARG")" && pwd)/$(basename "$PATTERNS_ARG")"
+
+CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$TARGET"
+TARGET="$(cd "$TARGET" && pwd)"
+case "$TARGET/" in "$CODE_DIR/"*) echo "target must be outside the repository: $TARGET" >&2; exit 2 ;; esac
+[ -z "$(ls -A "$TARGET")" ] || { echo "target dir is not empty: $TARGET" >&2; exit 2; }
+
+cd "$CODE_DIR"
+
+# Paths of the private-only block in .gitattributes (the local WeChat snapshot, wechat-vault feature).
+# Patterns are a literal path or `<dir>/**`; PRIVATE_TREE holds the plain prefixes git ls-tree accepts.
+PRIVATE_SPECS=(); PRIVATE_TREE=()
+while IFS= read -r p; do
+  case "$p" in
+    */\*\*) PRIVATE_TREE+=("${p%/\*\*}/") ;;
+    *[\*\?\[]*) echo "unsupported private-only pattern in .gitattributes: $p" >&2; exit 2 ;;
+    *) PRIVATE_TREE+=("$p") ;;
+  esac
+  PRIVATE_SPECS+=(":(glob)$p")
+done < <(sed -n '/^# BEGIN private-only/,/^# END private-only/p' .gitattributes | grep -vE '^\s*(#|$)' | awk '{print $1}')
+
+if [ "$MODE" = "archive" ]; then
+  git archive --format=tar HEAD | tar -x -C "$TARGET"
+  if [ "$EDITION" = "private" ] && [ "${#PRIVATE_SPECS[@]}" -gt 0 ]; then
+    # git archive always honours export-ignore; add the private-only files back from HEAD.
+    git ls-tree -r -z HEAD -- "${PRIVATE_TREE[@]}" | while IFS= read -r -d '' entry; do
+      meta="${entry%%$'\t'*}"; f="${entry#*$'\t'}"; fmode="${meta%% *}"; obj="${meta##* }"
+      mkdir -p "$TARGET/$(dirname "$f")"
+      case "$fmode" in
+        120000) ln -s "$(git cat-file blob "$obj")" "$TARGET/$f" ;;
+        100755) git cat-file blob "$obj" >"$TARGET/$f"; chmod 755 "$TARGET/$f" ;;
+        *) git cat-file blob "$obj" >"$TARGET/$f" ;;
+      esac
+    done
+  fi
+else
+  PRIVATE_LIST=""
+  if [ "$EDITION" = "private" ] && [ "${#PRIVATE_SPECS[@]}" -gt 0 ]; then
+    PRIVATE_LIST="$(git ls-files -co --exclude-standard -- "${PRIVATE_SPECS[@]}")"
+  fi
+  git ls-files -z -co --exclude-standard | while IFS= read -r -d '' f; do
+    [ -f "$f" ] || continue
+    case "$(git check-attr export-ignore -- "$f")" in
+      *": export-ignore: set") printf '%s\n' "$PRIVATE_LIST" | grep -qxF -- "$f" || continue ;;
+    esac
+    mkdir -p "$TARGET/$(dirname "$f")" && cp -p "$f" "$TARGET/$f"
+  done
+fi
+# git archive emits directory entries for export-ignored trees (dir/** drops the files only); git does not track
+# empty directories anyway, so remove them before the guards below look for private paths.
+find "$TARGET" -mindepth 1 -type d -empty -not -path "$TARGET/.git/*" -delete
+echo "Exported ($MODE, $EDITION edition) to $TARGET"
+
+MARKER_RE='<!--[[:space:]]*zeno:private-(begin|end)[[:space:]]*-->'
+if [ "$EDITION" = "public" ]; then
+  # Private-only build metadata: the export-ignore block naming the WeChat snapshot sources, and the
+  # wxquery3 [[bin]] stanza (Cargo errors on an explicit bin whose source file is absent).
+  if [ -f "$TARGET/.gitattributes" ]; then
+    sed -i.bak '/^# BEGIN private-only/,/^# END private-only/d' "$TARGET/.gitattributes" && rm -f "$TARGET/.gitattributes.bak"
+  fi
+  if [ -f "$TARGET/backend/Cargo.toml" ]; then
+    perl -0pi -e 's/# export_public\.sh strips this stanza[^\n]*\n\[\[bin\]\]\nname = "wxquery3"\n[^\n]*\n\n?//' "$TARGET/backend/Cargo.toml"
+  fi
+  # Markdown private blocks (e.g. the README private-edition notice) are dropped, markers included.
+  while IFS= read -r -d '' md; do
+    grep -qE "$MARKER_RE" "$md" || continue
+    perl -0pi -e 's/<!--\s*zeno:private-begin\s*-->.*?<!--\s*zeno:private-end\s*-->[ \t]*\n?(?:[ \t]*\n)?//gs' "$md"
+  done < <(find "$TARGET" -name '*.md' -not -path '*/.git/*' -not -path '*/node_modules/*' -print0)
+  MARKERS_LEFT="$(cd "$TARGET" && grep -rnlE --include='*.md' --exclude-dir=.git --exclude-dir=node_modules "$MARKER_RE" . || true)"
+  if [ -n "$MARKERS_LEFT" ]; then
+    echo "EXPORT FAILED — unbalanced zeno:private markers left in:" >&2
+    echo "$MARKERS_LEFT" >&2
+    exit 1
+  fi
+fi
+
+# Hard denylist: personal data belongs in the data root (~/ZenoData), never in either edition.
+DENIED="$(cd "$TARGET" && {
+  find config -maxdepth 1 -type f -name '*.json' ! -name '*.example.json' 2>/dev/null
+  for p in config/projects.yaml config/leak_patterns.txt CLAUDE.local.md AGENTS.md GEMINI.md \
+    .agents state briefs skills/local todos/archive memory/domains memory/archive; do
+    [ -e "$p" ] && echo "$p"
+  done
+  find todos -maxdepth 1 -type f -name '*.md' ! -name 'README.md' 2>/dev/null
+  find memory -maxdepth 1 -type f -name '*.md' ! -name '*.example.md' 2>/dev/null
+  find inbox \( -type f -o -type l \) ! -path inbox/wechat/README.md ! -path inbox/wechat/buckets.example.json 2>/dev/null
+  # Synthetic sample databases under backend/tests/fixtures are versioned on purpose.
+  find . \( -name '*.sqlite' -o -name '*.sqlite3' -o -name '*.db' \) -not -path './.git/*' \
+    -not -path './backend/tests/fixtures/*' 2>/dev/null
+} | sed 's#^\./##' | sort -u)"
+# Symlinks to absolute paths point into someone's machine (and name their home directory).
+DENIED="$DENIED$(cd "$TARGET" && find . -type l -not -path './.git/*' | while IFS= read -r l; do
+  t="$(readlink "$l")"; if [ "${t#/}" != "$t" ]; then printf '\n%s (absolute symlink)' "${l#./}"; fi
+done)"
+DENIED="$(printf '%s' "$DENIED" | sed '/^$/d')"
+if [ -n "$DENIED" ]; then
+  echo "EXPORT FAILED — personal-data paths in the export ($(echo "$DENIED" | wc -l | tr -d ' ')):" >&2
+  echo "$DENIED" | head -40 >&2
+  echo "These live in the data root; untrack them (git rm --cached) and keep them in .gitignore." >&2
+  exit 1
+fi
+
+GENERIC='/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|BEGIN [A-Z ]*PRIVATE KEY'
+# Documentation placeholders such as /Users/you/ or /home/<name>/ are not leaks: they are masked
+# before a hit is re-checked, so only real-looking home directories fail the scan.
+PLACEHOLDER='/(Users|home)/(you|your-?name|username|user|me|<[^/>]+>|\$USER|\$\{USER\})/'
+PATTERN="${ZENO_LEAK_PATTERN:-${JARVIS_LEAK_PATTERN:-}}"
+PATTERN_SRC="environment"
+if [ -z "$PATTERN" ]; then
+  PATTERN_FILE=""
+  for f in "$PATTERNS_ARG" "${ZENO_ROOT:+$ZENO_ROOT/config/leak_patterns.txt}" "$HOME/ZenoData/config/leak_patterns.txt" \
+    "$CODE_DIR/config/leak_patterns.txt"; do
+    if [ -n "$f" ] && [ -f "$f" ]; then PATTERN_FILE="$f"; break; fi
+  done
+  if [ -n "$PATTERN_FILE" ]; then
+    PATTERN="$(grep -vE '^\s*(#|$)' "$PATTERN_FILE" | paste -sd'|' - || true)"
+    PATTERN_SRC="$PATTERN_FILE"
+  fi
+fi
+if [ -z "$PATTERN" ]; then
+  if [ "$REQUIRE_PATTERNS" = 1 ]; then
+    echo "EXPORT FAILED — no owner-specific leak patterns (--require-patterns). Set ZENO_ROOT, pass" >&2
+    echo "--patterns <file>, or create config/leak_patterns.txt (one ERE per line)." >&2
+    exit 1
+  fi
+  echo "WARNING: no owner-specific leak patterns; running generic checks only." >&2
+  PATTERN="$GENERIC"
+else
+  echo "Leak patterns: $(printf '%s' "$PATTERN" | tr '|' '\n' | grep -c .) alternatives from $PATTERN_SRC"
+  PATTERN="($PATTERN)|$GENERIC"
+fi
+
+HITS="$(cd "$TARGET" && grep -rnIE --exclude-dir=.git --exclude-dir=node_modules "$PATTERN" . \
+  | sed -E "s#$PLACEHOLDER#/<placeholder>/#g" | grep -E "$PATTERN" || true)"
+ZIP_HITS=""
+if command -v unzip >/dev/null 2>&1; then
+  while IFS= read -r -d '' z; do
+    zh="$(unzip -p "$z" 2>/dev/null | grep -naE "$PATTERN" | head -5 || true)"
+    [ -n "$zh" ] && ZIP_HITS+="${z#"$TARGET"/}: $zh"$'\n'
+  done < <(find "$TARGET" -name '*.zip' -not -path '*/.git/*' -print0)
+fi
+
+# Collected mailbox snapshots must never ship, whatever their content.
+MAIL_HITS="$(cd "$TARGET" && find . -path './inbox/*/mail/*' -not -path './.git/*' -print | head -5)"
+if [ -n "$MAIL_HITS" ]; then HITS="$HITS"$'\n'"mail snapshots in export: $MAIL_HITS"; fi
+
+# The local WeChat snapshot (wechat-vault) is private: its sources must never ship publicly.
+if [ "$EDITION" = "public" ]; then
+  VAULT_PATHS="$(cd "$TARGET" && for p in backend/src/vault backend/src/bin/wxquery3.rs backend/tests/vault.rs \
+    backend/tests/fixtures/vault backend/tests/fixtures/crypto integrations/wxvault3 scripts/wxquery3 \
+    config/wxvault3.example.json docs/private; do [ -e "$p" ] && echo "$p"; done || true)"
+  # (This script is skipped: it necessarily names the paths it guards.)
+  VAULT_TEXT="$(cd "$TARGET" && grep -rnIE --exclude-dir=.git --exclude-dir=node_modules --exclude=export_public.sh \
+    'wechat-keys|wxquery3|integrations/wxvault3|WXVAULT3_|share/wxvault3|backend/src/vault' . | head -20 || true)"
+  if [ -n "$VAULT_PATHS" ] || [ -n "$VAULT_TEXT" ]; then
+    echo "EXPORT FAILED — private WeChat snapshot sources or references in the export:" >&2
+    [ -n "$VAULT_PATHS" ] && echo "$VAULT_PATHS" >&2
+    [ -n "$VAULT_TEXT" ] && echo "$VAULT_TEXT" >&2
+    echo "Mark them export-ignore (.gitattributes private-only block) or remove the references." >&2
+    exit 1
+  fi
+fi
+
+if [ -n "$HITS" ] || [ -n "$ZIP_HITS" ]; then
+  echo "LEAK SCAN FAILED — owner-specific content found in the export:" >&2
+  [ -n "$HITS" ] && echo "$HITS" >&2
+  [ -n "$ZIP_HITS" ] && printf '%s' "$ZIP_HITS" >&2
+  echo "Nothing was committed in $TARGET. Fix the sources, then re-export into an empty dir." >&2
+  exit 1
+fi
+echo "Leak scan: clean"
+
+cd "$TARGET" && git init -q && git add -A
+GIT_AUTHOR_NAME="${EXPORT_GIT_NAME:-Zeno}" GIT_AUTHOR_EMAIL="${EXPORT_GIT_EMAIL:-zeno@example.com}" \
+GIT_COMMITTER_NAME="${EXPORT_GIT_NAME:-Zeno}" GIT_COMMITTER_EMAIL="${EXPORT_GIT_EMAIL:-zeno@example.com}" \
+  git commit -q -m "Initial $EDITION release"
+echo "Initialized fresh repository with one commit in $TARGET"

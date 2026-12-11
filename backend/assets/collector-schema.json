@@ -1,0 +1,113 @@
+{
+  "feishu": {
+    "label": "飞书",
+    "fields": [
+      {"key": "enabled", "type": "bool", "label": "启用"},
+      {"key": "profile", "type": "string", "label": "lark-cli profile", "required": true, "placeholder": "work", "help": "lark-cli --profile 名称（通常通过上方一键连接自动设置）", "advanced": true},
+      {"key": "lookback_hours_initial", "type": "int", "label": "首次回溯（小时）", "placeholder": "48", "advanced": true},
+      {"key": "max_lookback_hours", "type": "int", "label": "最长回溯（小时）", "placeholder": "48", "advanced": true},
+      {"key": "max_messages_per_sync", "type": "int", "label": "每次最多消息数", "placeholder": "50", "help": "单页上限 50", "advanced": true},
+      {"key": "page_limit", "type": "int", "label": "最多翻页数", "placeholder": "5", "advanced": true},
+      {"key": "paged_timeout_seconds", "type": "int", "label": "翻页超时（秒）", "placeholder": "90", "advanced": true},
+      {"key": "collect_recent_messages", "type": "bool", "label": "采集近期消息", "default": true, "section": "scope"},
+      {"key": "collect_flags", "type": "bool", "label": "采集标记消息", "default": true, "section": "scope"},
+      {"key": "flags_page_limit", "type": "int", "label": "标记消息最多翻页数", "placeholder": "20", "advanced": true},
+      {"key": "collect_tasks", "type": "bool", "label": "采集飞书任务", "default": false, "section": "scope"},
+      {"key": "collect_shortcuts", "type": "bool", "label": "采集置顶会话", "default": false, "section": "scope"},
+      {"key": "collect_mail", "type": "bool", "label": "采集邮箱概要", "default": false, "section": "scope"},
+      {"key": "watch_chat_ids", "type": "string_list", "label": "重点关注群 chat_id", "placeholder": "oc_xxx", "section": "scope"},
+      {"key": "follow_open_todo_chats", "type": "bool", "label": "自动追踪未完成待办所在群", "default": true, "help": "为该域未完成的飞书群待办自动拉取后续群回复，便于 AI 识别已闭环并自动勾选完成", "section": "scope"}
+    ]
+  },
+  "gitlab": {
+    "label": "GitLab",
+    "fields": [
+      {"key": "enabled", "type": "bool", "label": "启用"},
+      {"key": "base_url", "type": "string", "label": "GitLab 地址", "required": true, "placeholder": "https://gitlab.example.com"},
+      {"key": "no_proxy", "type": "bool", "label": "绕过代理", "default": false, "help": "内网 GitLab 勾选，主机名会加入 NO_PROXY", "advanced": true},
+      {"key": "env_var", "type": "string", "label": "Token 环境变量名", "placeholder": "ZENO_WORK_GITLAB_TOKEN", "help": "只填变量名，不要填 Token 本身", "advanced": true},
+      {"key": "keychain_service", "type": "string", "label": "Token 钥匙串服务名", "placeholder": "zeno-work-gitlab-token", "help": "macOS 钥匙串 service 名（通常自动管理，无需手动修改）", "advanced": true},
+      {"key": "local_repo_roots", "type": "string_list", "label": "本地仓库根目录", "placeholder": "/path/to/repos", "help": "扫描其下 git 仓库的近期提交与未提交改动", "section": "scope"},
+      {"key": "recent_commit_hours", "type": "int", "label": "近期提交窗口（小时）", "placeholder": "72", "advanced": true}
+    ]
+  },
+  "cnb": {
+    "label": "CNB",
+    "fields": [
+      {"key": "enabled", "type": "bool", "label": "启用"},
+      {"key": "host", "type": "string", "label": "CNB 地址", "placeholder": "https://cnb.cool", "advanced": true},
+      {"key": "api_base", "type": "string", "label": "API 地址", "placeholder": "https://api.cnb.cool", "help": "留空则为 https://api.<host>", "advanced": true},
+      {"key": "no_proxy", "type": "bool", "label": "绕过代理", "default": false, "advanced": true},
+      {"key": "keychain_service", "type": "string", "label": "Token 钥匙串服务名", "placeholder": "zeno-work-cnb-token", "help": "macOS 钥匙串 service 名（通常自动管理，无需手动修改）", "advanced": true},
+      {"key": "env_var", "type": "string", "label": "Token 环境变量名", "placeholder": "ZENO_WORK_CNB_TOKEN", "help": "只填变量名，不要填 Token 本身", "advanced": true},
+      {"key": "credential_workdir", "type": "string", "label": "git 凭据工作目录", "placeholder": "/path/to/some-repo", "help": "未配置 Token 时，在此目录执行 git credential fill 获取访问凭据", "advanced": true},
+      {"key": "repos", "type": "string_list", "label": "关注仓库", "placeholder": "owner/repo"},
+      {"key": "local_repo_roots", "type": "string_list", "label": "本地仓库根目录", "placeholder": "/path/to/repos", "help": "扫描其下 git 仓库的近期提交与未提交改动", "section": "scope"},
+      {"key": "recent_commit_hours", "type": "int", "label": "近期提交窗口（小时）", "placeholder": "72", "advanced": true}
+    ]
+  },
+  "github": {
+    "label": "GitHub",
+    "fields": [
+      {"key": "enabled", "type": "bool", "label": "启用"},
+      {"key": "keychain_service", "type": "string", "label": "Token 钥匙串服务名", "placeholder": "zeno-work-github-token", "help": "macOS 钥匙串 service 名（通常自动管理，无需手动修改）", "advanced": true},
+      {"key": "repos", "type": "string_list", "label": "额外关注仓库", "placeholder": "owner/repo", "help": "留空时默认采集分配给你的 Issues / PR 与未读通知；填写后额外拉取指定仓库", "section": "scope"},
+      {"key": "local_repo_roots", "type": "string_list", "label": "本地仓库根目录", "placeholder": "/path/to/repos", "help": "扫描其下 git 仓库的近期提交与未提交改动", "section": "scope"},
+      {"key": "api_base", "type": "string", "label": "API 地址", "placeholder": "https://api.github.com", "help": "GitHub Enterprise 可填 https://github.example.com/api/v3", "advanced": true},
+      {"key": "env_var", "type": "string", "label": "Token 环境变量名", "placeholder": "ZENO_WORK_GITHUB_TOKEN", "help": "只填变量名，不要填 Token 本身", "advanced": true},
+      {"key": "collect_notifications", "type": "bool", "label": "采集未读通知", "default": true, "advanced": true},
+      {"key": "recent_commit_hours", "type": "int", "label": "近期提交窗口（小时）", "placeholder": "72", "advanced": true}
+    ]
+  },
+  "dingtalk": {
+    "label": "钉钉",
+    "fields": [
+      {"key": "enabled", "type": "bool", "label": "启用"},
+      {"key": "client_id", "type": "string", "label": "Client ID (AppKey)", "required": true, "placeholder": "dingxxxxxxxxxxxxxxxx", "help": "钉钉开放平台企业内部应用的 Client ID / AppKey"},
+      {"key": "keychain_service", "type": "string", "label": "Client Secret 钥匙串服务名", "placeholder": "zeno-work-dingtalk-secret", "help": "macOS 钥匙串 service 名（通常自动管理，无需手动修改）", "advanced": true},
+      {"key": "union_id", "type": "string", "label": "用户 UnionID（可选）", "placeholder": "xxxxxx", "help": "填写后可同步个人钉钉待办；留空时仅校验连接与 Stream 网关", "section": "scope"},
+      {"key": "stream_enabled", "type": "bool", "label": "启用 Stream 模式校验", "default": true, "help": "测试连接与同步时校验钉钉 Stream 长连接网关权限（免公网 IP）", "section": "scope"},
+      {"key": "collect_todos", "type": "bool", "label": "采集钉钉待办", "default": true, "advanced": true},
+      {"key": "env_var", "type": "string", "label": "Client Secret 环境变量名", "placeholder": "ZENO_WORK_DINGTALK_SECRET", "help": "只填变量名，不要填 Secret 本身", "advanced": true},
+      {"key": "api_base", "type": "string", "label": "API 地址", "placeholder": "https://api.dingtalk.com", "advanced": true}
+    ]
+  },
+  "mail": {
+    "label": "邮件",
+    "fields": [
+      {"key": "enabled", "type": "bool", "label": "启用"},
+      {"key": "accounts", "type": "object_list", "label": "邮箱账号", "help": "每个账号只读采集（IMAP EXAMINE + BODY.PEEK；Exchange EWS 仅 FindItem / GetItem），不会标记已读、移动或发送邮件", "item_key": "id", "item_label": "label", "item_noun": "账号", "item_fields": [
+        {"key": "id", "type": "string", "label": "账号 ID", "required": true, "placeholder": "work", "help": "短标识：小写字母、数字、_、-，域内唯一；保存后不可修改", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+        {"key": "label", "type": "string", "label": "显示名称", "placeholder": "工作邮箱"},
+        {"key": "enabled", "type": "bool", "label": "启用", "default": true},
+        {"key": "provider", "type": "string", "label": "协议", "default": "imap", "options": [
+          {"value": "imap", "label": "IMAP"},
+          {"value": "ews", "label": "Exchange (EWS)", "hint": "本地部署的 Exchange（IMAP 被禁用时）"},
+          {"value": "graph", "label": "Microsoft 365 (Graph)", "disabled": true, "hint": "即将支持"},
+          {"value": "local", "label": "本机 Mail.app", "disabled": true, "hint": "即将支持"}
+        ]},
+        {"key": "host", "type": "string", "label": "IMAP 服务器", "required": true, "placeholder": "imap.example.com", "show_if": {"provider": ["imap"]}},
+        {"key": "port", "type": "int", "label": "端口", "default": 993, "placeholder": "993", "show_if": {"provider": ["imap"]}},
+        {"key": "tls", "type": "string", "label": "加密方式", "default": "implicit", "show_if": {"provider": ["imap"]}, "options": [
+          {"value": "implicit", "label": "SSL/TLS（993）"},
+          {"value": "starttls", "label": "STARTTLS（143）"}
+        ]},
+        {"key": "ews_url", "type": "string", "label": "EWS 地址", "required": true, "placeholder": "https://mail.example.com/EWS/Exchange.asmx", "help": "完整 https 端点，通常为 https://<邮件服务器>/EWS/Exchange.asmx", "show_if": {"provider": ["ews"]}},
+        {"key": "auth", "type": "string", "label": "认证方式", "options": [
+          {"value": "password", "label": "密码 / 授权码", "show_if": {"provider": ["imap"]}},
+          {"value": "xoauth2", "label": "XOAUTH2 访问令牌", "hint": "需自行提供 OAuth 访问令牌，过期后需手动更新", "show_if": {"provider": ["imap"]}},
+          {"value": "ntlm", "label": "NTLM（推荐）", "show_if": {"provider": ["ews"]}},
+          {"value": "basic", "label": "Basic", "hint": "仅 https；服务器需开启基本认证", "show_if": {"provider": ["ews"]}}
+        ]},
+        {"key": "username", "type": "string", "label": "登录账号", "required": true, "placeholder": "you@example.com", "help": "EWS 可填 UPN（you@example.com）或 DOMAIN\\user"},
+        {"key": "keychain_service", "type": "string", "label": "密码钥匙串服务名", "placeholder": "zeno-mail-work-main", "help": "macOS 钥匙串 service 名，默认按「zeno-mail-<域>-<账号 ID>」自动生成；只填名称，不要填密码本身", "advanced": true},
+        {"key": "env_var", "type": "string", "label": "密码环境变量名", "placeholder": "ZENO_WORK_MAIL_PASSWORD", "help": "只填变量名；设置后优先于钥匙串", "advanced": true},
+        {"key": "folders", "type": "string_list", "label": "采集文件夹", "placeholder": "INBOX", "help": "留空默认收件箱 + 已发送", "section": "scope"},
+        {"key": "include_sent", "type": "bool", "label": "采集已发送", "default": true, "section": "scope"},
+        {"key": "self_aliases", "type": "string_list", "label": "本人其他地址", "placeholder": "alias@example.com", "help": "用于识别发给我 / 我发出的邮件", "section": "scope"},
+        {"key": "lookback_days_initial", "type": "int", "label": "首次回溯（天）", "default": 14, "placeholder": "14", "help": "1–90", "advanced": true},
+        {"key": "max_messages_per_sync", "type": "int", "label": "每文件夹每次最多封数", "default": 100, "placeholder": "100", "help": "1–1000", "advanced": true}
+      ]}
+    ]
+  }
+}

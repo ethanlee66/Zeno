@@ -1,0 +1,215 @@
+import { Fragment } from "react";
+import { Check } from "lucide-react";
+import { renderInlineRich } from "../utils/richText";
+
+interface MarkdownBodyProps {
+  markdown: string; onMessageId?: (id: string) => void; className?: string; depth?: number;
+  /** Static, non-interactive render (image export): no link/file/message-id buttons, no scroll containers. */
+  plain?: boolean;
+}
+
+const HR_RE = /^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$/;
+const FENCE_RE = /^(`{3,}|~{3,})(.*)$/;
+const DELIM_CELL_RE = /^:?-{1,}:?$/;
+const UL_RE = /^(\s*)[-*+]\s+(.*)$/;
+const OL_RE = /^(\s*)(\d+)\.\s+(.*)$/;
+const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
+const BR_RE = /<br\s*\/?>/gi;
+
+type TableAlign = "left" | "center" | "right" | undefined;
+interface ListItem { text: string; checked?: boolean; children?: ListBlock[]; }
+type ListBlock = { type: "ul"; start: 1; items: ListItem[] } | { type: "ol"; start: number; items: ListItem[] };
+type Block =
+  | { type: "code"; lang: string; text: string }
+  | { type: "heading"; level: number; text: string }
+  | { type: "hr" }
+  | { type: "blockquote"; text: string }
+  | { type: "table"; headers: string[]; aligns: TableAlign[]; rows: string[][] }
+  | ListBlock
+  | { type: "p"; text: string };
+
+const indentOf = (s: string) => s.replace(/\t/g, "  ").length;
+const leadingIndent = (line: string) => indentOf(line.match(/^(\s*)/)?.[1] ?? "");
+
+function matchListLine(line: string) {
+  const ul = line.match(UL_RE);
+  if (ul) {
+    const rest = ul[2].trim(), task = rest.match(TASK_RE);
+    return task
+      ? { indent: indentOf(ul[1]), type: "ul" as const, start: 1, text: task[2].trim(), checked: task[1].toLowerCase() === "x" }
+      : { indent: indentOf(ul[1]), type: "ul" as const, start: 1, text: rest };
+  }
+  const ol = line.match(OL_RE);
+  return ol ? { indent: indentOf(ol[1]), type: "ol" as const, start: Number(ol[2]), text: ol[3].trim() } : null;
+}
+
+function splitTableRow(line: string): string[] {
+  const s = line.trim(), cells: string[] = [];
+  let cur = "", inCode = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && s[i + 1] === "|") { cur += "|"; i++; }
+    else if (ch === "`") { inCode = !inCode; cur += ch; }
+    else if (ch === "|" && !inCode) { cells.push(cur.trim()); cur = ""; }
+    else cur += ch;
+  }
+  cells.push(cur.trim());
+  if (s.startsWith("|")) cells.shift();
+  if (s.endsWith("|") && !s.endsWith("\\|")) cells.pop();
+  return cells;
+}
+
+function isTableStart(lines: string[], idx: number): { headers: string[]; aligns: TableAlign[] } | null {
+  if (idx + 1 >= lines.length || !lines[idx].includes("|") || !lines[idx + 1].includes("|")) return null;
+  const delim = splitTableRow(lines[idx + 1]);
+  if (!delim.length || !delim.every((c) => DELIM_CELL_RE.test(c))) return null;
+  const headers = splitTableRow(lines[idx]);
+  if (headers.length !== delim.length) return null;
+  return { headers, aligns: delim.map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : undefined)) };
+}
+
+const isBlockStart = (lines: string[], idx: number) => {
+  const t = lines[idx].trim();
+  return !t || FENCE_RE.test(t) || /^#{1,6}\s+/.test(t) || HR_RE.test(t) || /^>\s?/.test(t) || Boolean(isTableStart(lines, idx)) || Boolean(matchListLine(lines[idx]));
+};
+
+function parseList(lines: string[], startIdx: number): { block: ListBlock; nextIdx: number } {
+  const first = matchListLine(lines[startIdx])!;
+  const block: ListBlock = first.type === "ol" ? { type: "ol", start: first.start, items: [] } : { type: "ul", start: 1, items: [] };
+  let i = startIdx;
+  while (i < lines.length && lines[i].trim()) {
+    const m = matchListLine(lines[i]);
+    if (!m) {
+      if (block.items.length && leadingIndent(lines[i]) > first.indent && !isBlockStart(lines, i)) {
+        block.items[block.items.length - 1].text += `\n${lines[i].trim()}`; i++; continue;
+      }
+      break;
+    }
+    if (m.indent < first.indent) break;
+    if (m.indent === first.indent) {
+      if (m.type !== block.type) break;
+      block.items.push({ text: m.text, ...(m.checked !== undefined ? { checked: m.checked } : {}) }); i++; continue;
+    }
+    if (!block.items.length) break;
+    const child = parseList(lines, i), parent = block.items[block.items.length - 1];
+    parent.children = parent.children ? [...parent.children, child.block] : [child.block];
+    i = child.nextIdx;
+  }
+  return { block, nextIdx: i };
+}
+
+const renderSplitRich = (text: string, sep: string | RegExp, onMessageId?: (id: string) => void, trim = false, plain = false) =>
+  text.split(sep).map((part, k) => <Fragment key={k}>{k > 0 && <br />}{renderInlineRich(trim ? part.trim() : part, onMessageId, 0, plain)}</Fragment>);
+
+function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, key?: number, nested = false, plain = false) {
+  const Tag = block.type === "ol" ? "ol" : "ul";
+  const hasTasks = block.type === "ul" && block.items.some((it) => it.checked !== undefined);
+  return (
+    <Tag key={key} {...(block.type === "ol" ? { start: block.start } : {})} className={`space-y-1 ${hasTasks ? "pl-1" : "pl-4"} ${nested ? "mt-1" : ""}`}>
+      {block.items.map((it, j) =>
+        it.checked !== undefined ? (
+          <li key={j} className="list-none break-words">
+            <div className="flex items-start gap-2">
+              <span aria-hidden="true" className={`mt-[3px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${it.checked ? "border-stone-500 bg-stone-600 text-white" : "border-stone-300 bg-white"}`}>
+                {it.checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+              </span>
+              <div className={`min-w-0 flex-1 ${it.checked ? "text-stone-400 line-through" : ""}`}>{renderSplitRich(it.text, "\n", onMessageId, false, plain)}</div>
+            </div>
+            {it.children && <div className="pl-5">{it.children.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain))}</div>}
+          </li>
+        ) : (
+          <li key={j} className={`${block.type === "ol" ? "list-decimal" : "list-disc"} break-words marker:text-stone-400`}>
+            {renderSplitRich(it.text, "\n", onMessageId, false, plain)}
+            {it.children?.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain))}
+          </li>
+        ),
+      )}
+    </Tag>
+  );
+}
+
+const alignCls = (a: TableAlign) => (a === "center" ? "text-center" : a === "right" ? "text-right" : "text-left");
+
+export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0, plain = false }: MarkdownBodyProps) {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const blocks: Block[] = [];
+  for (let i = 0; i < lines.length; ) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) { i++; continue; }
+    const fence = trimmed.match(FENCE_RE);
+    if (fence) {
+      const closeRe = new RegExp(`^${fence[1][0]}{${fence[1].length},}\\s*$`), codeLines: string[] = [];
+      for (i++; i < lines.length && !closeRe.test(lines[i].trim()); i++) codeLines.push(lines[i]);
+      if (i < lines.length) i++;
+      blocks.push({ type: "code", lang: fence[2].trim(), text: codeLines.join("\n") });
+      continue;
+    }
+    const h = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (h) { blocks.push({ type: "heading", level: h[1].length, text: h[2] }); i++; continue; }
+    if (HR_RE.test(trimmed)) { blocks.push({ type: "hr" }); i++; continue; }
+    if (/^>\s?/.test(trimmed)) {
+      const q: string[] = [];
+      for (; i < lines.length && /^>\s?/.test(lines[i].trim()); i++) q.push(lines[i].trim().replace(/^>\s?/, ""));
+      blocks.push({ type: "blockquote", text: q.join("\n") });
+      continue;
+    }
+    const ts = isTableStart(lines, i);
+    if (ts) {
+      const rows: string[][] = [];
+      for (i += 2; i < lines.length; i++) {
+        const t = lines[i].trim();
+        if (!t || !lines[i].includes("|") || FENCE_RE.test(t) || /^#{1,6}\s+/.test(t) || HR_RE.test(t)) break;
+        const raw = splitTableRow(lines[i]);
+        rows.push(ts.headers.map((_, c) => raw[c] ?? ""));
+      }
+      blocks.push({ type: "table", ...ts, rows });
+      continue;
+    }
+    if (matchListLine(lines[i])) { const { block, nextIdx } = parseList(lines, i); blocks.push(block); i = nextIdx; continue; }
+    const para: string[] = [trimmed];
+    for (i++; i < lines.length && !isBlockStart(lines, i); i++) para.push(lines[i].trim());
+    blocks.push({ type: "p", text: para.join("\n") });
+  }
+
+  return (
+    <div className={`space-y-2.5 text-sm leading-[1.65] text-stone-700 ${className}`}>
+      {blocks.map((b, idx) => {
+        if (b.type === "code") return (
+          <pre key={idx} className={`${plain ? "whitespace-pre-wrap break-words" : "overflow-x-auto"} rounded-lg bg-stone-900 px-3 py-2.5 font-mono text-xs leading-relaxed text-stone-100`}>
+            {b.lang && <div className="mb-1 text-2xs uppercase tracking-wider text-stone-400">{b.lang}</div>}
+            <code>{b.text}</code>
+          </pre>
+        );
+        if (b.type === "heading") return (
+          <div key={idx} className={b.level <= 2 ? "pt-1.5 text-base font-semibold text-stone-900" : b.level === 3 ? "pt-1 text-sm font-semibold text-stone-900" : "pt-0.5 text-sm font-medium text-stone-800"}>
+            {renderInlineRich(b.text, onMessageId, 0, plain)}
+          </div>
+        );
+        if (b.type === "hr") return <hr key={idx} className="my-3 h-px border-0 bg-stone-200/90" />;
+        if (b.type === "blockquote") return (
+          <blockquote key={idx} className="rounded-r-md border-l-2 border-stone-300 bg-stone-50/70 py-1.5 pl-3 pr-2.5 text-stone-600">
+            {depth < 3 ? <MarkdownBody markdown={b.text} onMessageId={onMessageId} className="text-stone-600" depth={depth + 1} plain={plain} /> : <p className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>}
+          </blockquote>
+        );
+        if (b.type === "table") return (
+          <div key={idx} className={`${plain ? "overflow-hidden" : "overflow-x-auto"} rounded-lg border border-stone-200/90`}>
+            <table className="w-full border-collapse text-sm leading-[1.6]">
+              <thead className="border-b border-stone-200/90 bg-stone-50/90">
+                <tr>{b.headers.map((hc, c) => <th key={c} className={`border-r border-stone-200/70 px-3 py-2 align-top font-semibold text-stone-800 last:border-r-0 ${alignCls(b.aligns[c])}`}>{renderSplitRich(hc, BR_RE, onMessageId, true, plain)}</th>)}</tr>
+              </thead>
+              <tbody className="divide-y divide-stone-200/70 bg-white">
+                {b.rows.map((row, r) => (
+                  <tr key={r} className="hover:bg-stone-50/50">
+                    {row.map((cell, c) => <td key={c} className={`border-r border-stone-200/70 px-3 py-2 align-top break-words text-stone-700 last:border-r-0 ${alignCls(b.aligns[c])}`}>{renderSplitRich(cell, BR_RE, onMessageId, true, plain)}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+        if (b.type === "ul" || b.type === "ol") return renderListBlock(b, onMessageId, idx, false, plain);
+        return <p key={idx} className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>;
+      })}
+    </div>
+  );
+}

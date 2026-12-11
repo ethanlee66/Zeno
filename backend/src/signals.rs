@@ -1,0 +1,155 @@
+//! Objective structural signals only; semantic triage remains the AI's responsibility.
+use crate::util::{read_json, s};
+use serde_json::Value;
+use std::path::Path;
+
+fn has_invites(msg: &Value) -> bool { msg["invites"].as_array().is_some_and(|a| !a.is_empty()) }
+
+/// Mail records carry no `content`; bulk mail never reaches triage, direct mail / invites / own sends do.
+pub fn mail_actionable(msg: &Value) -> bool {
+    msg["is_bulk"] != true && (msg["is_direct"] == true || has_invites(msg) || msg["direction"] == "out")
+}
+
+const PURE_EMOJI_PLACEHOLDERS: &[&str] = &[
+    "[表情]", "[动画表情]", "[表情包]", "[贴纸]", "[拍了拍]",
+    "[撤回了一条消息]", "[系统消息]", "[sticker]", "[emoji]", "[system]",
+];
+const MEDIA_PLACEHOLDERS: &[&str] = &[
+    "[图片]", "[语音]", "[视频]", "[位置]", "[名片]", "[小程序]", "[红包]", "[转账]",
+    "[语音通话]", "[视频通话]", "[image]", "[photo]", "[audio]", "[voice]", "[video]",
+];
+const SHORT_ACKS: &[&str] = &[
+    "好", "好的", "好滴", "好哒", "好嘞", "嗯", "嗯嗯", "收到", "ok", "okay", "可以", "可以的",
+    "可以了", "好了", "行", "行的", "行吧", "没问题", "谢谢", "感谢", "谢啦", "多谢", "不客气",
+    "没事", "哈哈", "哈哈哈", "哈哈哈哈", "嘻嘻", "呵呵", "哦", "哦哦", "噢", "是", "是的", "对",
+    "对的", "嗯哼", "拜拜", "晚安", "早安", "早上好", "晚上好", "辛苦", "辛苦了", "加油", "666",
+    "nb", "牛", "赞", "1", "+1", "明白", "了解", "知道了", "妥", "妥妥的", "好的谢谢", "好的收到",
+    "收到好的", "收到谢谢", "嗯好", "已收到", "thx", "thanks", "ty", "roger", "copy", "nice", "cool", "wow", "haha", "lol",
+];
+
+fn all_bracket_tokens(text: &str) -> bool {
+    let mut rest = text.trim();
+    if !rest.starts_with('[') || !rest.ends_with(']') { return false; }
+    let mut count = 0usize;
+    while !rest.is_empty() {
+        let Some((inner, tail)) = rest.strip_prefix('[').and_then(|s| s.split_once(']')) else { return false };
+        if inner.is_empty() || inner.chars().count() > 12 || inner.contains('[') { return false; }
+        count += 1;
+        rest = tail.trim_start();
+    }
+    count > 0
+}
+
+fn is_unicode_emoji_or_punct_only(text: &str) -> bool {
+    let t = text.trim();
+    !t.contains(['?', '？']) && !t.chars().any(|c| c.is_ascii_alphanumeric() || ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c))
+}
+
+fn normalize_ack(text: &str) -> String {
+    text.trim().to_lowercase().trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '!'|'！'|'.'|'。'|'~'|'～'|','|'，'|'啦'|'呀'|'啊'|'哈'|'哦'|'呢'|'吧'|'哒'|'滴'|'嘞')
+    }).into()
+}
+
+#[derive(Default)]
+pub struct Signals { pub aliases: Vec<String>, pub allow_filehelper: bool }
+
+impl Signals {
+    pub fn load(root: &Path) -> Self {
+        let cfg = &read_json(&root.join("config/events.json"))["triage_prescreen"];
+        Self {
+            aliases: cfg["self_aliases"].as_array().map(|a| a.iter().map(s).collect()).unwrap_or_default(),
+            allow_filehelper: cfg["filehelper_todo_trigger"].as_bool().unwrap_or(false),
+        }
+    }
+
+    pub fn is_at_me(&self, msg: &Value, channel: &str) -> bool {
+        if channel == "mail" { return msg["is_direct"] == true; }
+        if channel == "feishu" { return s(&msg["source_tag"]) == "at_me"; }
+        if msg["at_me"] == true { return true; }
+        let content = s(&msg["content"]).trim().to_lowercase();
+        self.aliases.iter().any(|a| {
+            let a = a.trim().to_lowercase();
+            !a.is_empty() && (content.contains(&format!("@{a}")) || content.contains(&format!("＠{a}")))
+        })
+    }
+
+    pub fn actionable(&self, msg: &Value, channel: &str) -> bool {
+        if channel == "mail" { return mail_actionable(msg); }
+        if s(&msg["content"]).trim().is_empty() { return false; }
+        if channel == "feishu" { return !["bot", "app"].contains(&s(&msg["sender_type"]).trim().to_lowercase().as_str()); }
+        self.allow_filehelper || !(s(&msg["chat_username"]).eq_ignore_ascii_case("filehelper") || s(&msg["chat_name"]).contains("文件传输助手"))
+    }
+
+    pub fn is_pure_emoji_noise(&self, msg: &Value, channel: &str) -> bool {
+        if self.is_at_me(msg, channel) { return false; }
+        let raw = s(&msg["content"]);
+        let (t, lc) = (raw.trim(), raw.trim().to_lowercase());
+        if PURE_EMOJI_PLACEHOLDERS.contains(&lc.as_str()) { return true; }
+        if MEDIA_PLACEHOLDERS.contains(&lc.as_str()) { return false; }
+        all_bracket_tokens(t) || is_unicode_emoji_or_punct_only(t)
+    }
+
+    pub fn is_low_signal_noise(&self, msg: &Value, channel: &str) -> bool {
+        if self.is_at_me(msg, channel) { return false; }
+        let raw = s(&msg["content"]);
+        let t = raw.trim();
+        if MEDIA_PLACEHOLDERS.contains(&t.to_lowercase().as_str()) { return true; }
+        let norm = normalize_ack(t);
+        norm.is_empty() || SHORT_ACKS.contains(&norm.as_str())
+    }
+
+    pub fn is_noise_for_chat(&self, msg: &Value, channel: &str, chat_has_open_todo: bool) -> bool {
+        if channel == "mail" { return false; }
+        self.is_pure_emoji_noise(msg, channel) || (!chat_has_open_todo && self.is_low_signal_noise(msg, channel))
+    }
+
+    pub fn classify(&self, msg: &Value, channel: &str) -> Option<&'static str> {
+        if !self.actionable(msg, channel) { return None; }
+        if channel == "mail" {
+            return Some(if has_invites(msg) { "mail_invite" } else if msg["direction"] == "out" { "mail_out" } else { "mail_direct" });
+        }
+        if channel == "feishu" {
+            return match s(&msg["source_tag"]).as_str() { "at_me" => Some("feishu_at_me"), "p2p" => Some("feishu_p2p"), _ => None };
+        }
+        if self.is_at_me(msg, channel) { return Some("wechat_at_me"); }
+        let (dir, kind) = (s(&msg["direction"]), s(&msg["chat_type"]));
+        ((dir.is_empty() || dir == "in") && (kind.is_empty() || kind == "p2p")).then_some("wechat_p2p_in")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn structural_signals_respect_channels_and_filters() {
+        let cfg = Signals { aliases: vec!["alice".into()], allow_filehelper: false };
+        assert_eq!(cfg.classify(&json!({"content":"@Alice check","chat_type":"group"}), "wechat"), Some("wechat_at_me"));
+        assert!(cfg.classify(&json!({"content":"@Alice","chat_username":"filehelper"}), "wechat").is_none());
+        assert!(cfg.classify(&json!({"content":"q","chat_type":"p2p","direction":"out"}), "wechat").is_none());
+        assert!(cfg.classify(&json!({"content":"q","source_tag":"at_me","sender_type":"bot"}), "feishu").is_none());
+        assert!(cfg.actionable(&json!({"content":"human outgoing","direction":"out"}), "wechat"));
+        for (msg, open, exp) in [
+            (json!({"content":"[表情]"}), true, true), (json!({"content":"[捂脸][破涕为笑]"}), true, true),
+            (json!({"content":"👍👍"}), true, true), (json!({"content":"好的！"}), false, true),
+            (json!({"content":"哈哈哈"}), false, true), (json!({"content":"好的收到！"}), false, true),
+            (json!({"content":"可以了"}), false, true), (json!({"content":"[图片]"}), false, true),
+            (json!({"content":"可以了"}), true, false), (json!({"content":"[图片]"}), true, false),
+            (json!({"content":"？"}), false, false), (json!({"content":"[表情]","at_me":true}), false, false),
+            (json!({"content":"明天把接口文档发你"}), false, false),
+        ] { assert_eq!(cfg.is_noise_for_chat(&msg, "wechat", open), exp); }
+    }
+
+    #[test]
+    fn mail_signals_use_structural_flags() {
+        let cfg = Signals::default();
+        assert_eq!(cfg.classify(&json!({"is_direct": true}), "mail"), Some("mail_direct"));
+        assert_eq!(cfg.classify(&json!({"cc_only": true, "invites": [{"summary": "x"}]}), "mail"), Some("mail_invite"));
+        assert_eq!(cfg.classify(&json!({"direction": "out"}), "mail"), Some("mail_out"));
+        assert!(cfg.classify(&json!({"is_direct": true, "is_bulk": true}), "mail").is_none());
+        assert!(cfg.classify(&json!({"cc_only": true}), "mail").is_none());
+        assert!(cfg.is_at_me(&json!({"is_direct": true}), "mail") && !cfg.is_noise_for_chat(&json!({}), "mail", false));
+    }
+}

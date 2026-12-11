@@ -1,0 +1,37 @@
+{
+  "mode": "local_cli",
+  "provider": "claude",
+  "model": "",
+  "effort": "medium",
+  "single_shot_triage": true,
+  "triage_effort": "low",
+  "triage_reuse_session": true,
+  "permission_mode": "triage_safe",
+  "chat_permission_mode": "review",
+  "timeout_seconds": 300,
+  "coalesce_window_seconds": 180,
+  "_chat_providers_comment": "Optional chat engine allowlist (claude / agy / fast_brain); empty or omitted = all chat-capable engines.",
+  "chat_providers": [],
+  "binary": "",
+  "extra_args": [],
+  "custom": {
+    "binary": "",
+    "args": [],
+    "prompt_via": "stdin"
+  },
+  "webhook": {
+    "keychain_service": "zeno-webhook-url",
+    "env_var": "ZENO_WEBHOOK_URL"
+  },
+  "fast_brain": {
+    "enabled": false,
+    "provider": "openai_compatible",
+    "base_url": "",
+    "model": "",
+    "keychain_service": "zeno-fast-llm-api-key",
+    "env_var": "ZENO_FAST_LLM_API_KEY",
+    "timeout_seconds": 60,
+    "fallback_on_deep_failure": true,
+    "allow_oneshot_fallback": false
+  }
+}

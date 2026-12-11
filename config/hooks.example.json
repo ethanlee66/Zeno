@@ -1,0 +1,37 @@
+{
+  "_comment": "Copy to config/hooks.json (gitignored). Inbound webhooks are served at POST /api/hooks/<id> on the dedicated hooks listener (127.0.0.1:<listener.port>, port 0 = disabled; restart Zeno after changing it). Point Tailscale Funnel / cloudflared ONLY at the hooks port, never at the console port 3721: the console rejects proxied requests (X-Forwarded-*, Forwarded, Cf-*, Tailscale-Funnel-Request) and has no public-Host bypass. Auth is the per-hook HMAC / bearer secret; allowed_hosts is an optional extra Host filter for the hooks listener. Secrets live only in macOS Keychain or env vars, never in this file.",
+  "listener": { "port": 3722 },
+  "allowed_hosts": [],
+  "hooks": [
+    {
+      "id": "ci-alerts",
+      "enabled": false,
+      "domain": "work",
+      "label": "CI 构建告警",
+      "auth_type": "hmac_sha256",
+      "secret_keychain": "zeno-hook-ci-alerts",
+      "secret_env": "ZENO_HOOK_CI_ALERTS",
+      "action": "notify_main",
+      "skill_id": "",
+      "min_interval_seconds": 30,
+      "body_dedup_seconds": 600,
+      "match_field": "status",
+      "match_equals": "failed"
+    },
+    {
+      "id": "ios-shortcut",
+      "enabled": false,
+      "domain": "personal",
+      "label": "iPhone 快捷指令速记",
+      "auth_type": "bearer",
+      "secret_keychain": "zeno-hook-ios-shortcut",
+      "secret_env": "ZENO_HOOK_IOS_SHORTCUT",
+      "action": "notify_main",
+      "skill_id": "",
+      "min_interval_seconds": 5,
+      "body_dedup_seconds": 600,
+      "match_field": "",
+      "match_equals": ""
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+# 项目地图（可选，仅供 AI 参考的提示文件）
+# 代码与采集器都不读取本文件；域定义见 config/domains.json，采集器见 config/sources.json，
+# 域地图见 `backend/target/release/zeno-domains`。这里只按域 id 列出活跃项目，
+# 帮助 AI 把消息里的关键词对应到项目与本地路径。复制为 config/projects.yaml 后按实际填写。
+# 使用 JSON-compatible YAML（保持简单键值与列表结构，方便零依赖脚本与 AI 直接读写）
+#
+# 字段：name（项目名）、path（本地仓库路径）、keywords（消息中出现即可关联到该项目）、
+#       cnb_repo / 其它托管仓库标识（可选）、verify（可选，编码闭环验收策略，见下方示例）。顶层键必须是 config/domains.json 中的域 id。
+
+domains:
+  work:
+    active_projects:
+      - name: "example-service"
+        path: "/path/to/work/example-service"
+        keywords: ["example-service", "服务名", "模块关键词"]
+        # 可选：编码闭环验收策略（docs/design/coding-loop.md）。宿主配置优先于仓库内文件。
+        verify:
+          mode: "advisory"              # "active" = 本仓开启自动返工（四道熔断）；其余一律 advisory
+          min_tier: "T2"
+          require_design_first: false   # true = T3 先出方案、主人批准后再编码
+          sensitive_paths: ["src/auth/**", "db/migrations/**"]
+          gates:
+            - name: "check"
+              cmd: ["./scripts/check.sh"]   # argv 形式，不经 shell；脚本被本次改动修改时会暂停等主人信任
+              timeout_secs: 240
+          e2e_hint: "如需界面验证，可在本地起 dev 服务并附截图"
+      - name: "example-dashboard"
+        path: "/path/to/work/example-dashboard"
+        keywords: ["dashboard", "报表"]
+
+  side:
+    active_projects:
+      - name: "side-api"
+        path: "/path/to/side/side-api"
+        cnb_repo: "your-org/your-group/side-api"
+        keywords: ["side-api", "计费", "部署"]

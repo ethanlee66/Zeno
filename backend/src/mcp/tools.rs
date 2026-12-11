@@ -1,0 +1,788 @@
+use crate::{
+    actions, api::{Api, choice}, domain_map,
+    events::{array, date, message_domain, object},
+    overview, rules, sources,
+    todos::normalize_external_ref,
+    util::{self, Result, s},
+};
+use chrono::{Duration, Local};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+const FIELDS: &[&str] = &[
+    "id", "domain", "line", "section", "section_key", "done", "rejected", "priority", "is_new",
+    "text", "due", "due_has_time", "snooze", "snoozed", "overdue", "source_ids", "external_refs", "details",
+];
+
+fn arr_or_empty(v: &Value) -> Value { if v.is_array() { v.clone() } else { json!([]) } }
+fn str_vec(args: &Value, k: &str) -> Vec<String> { array(&args[k]).iter().map(s).collect() }
+fn s_or(args: &Value, k: &str, def: &str) -> String { let v = s(&args[k]); if v.trim().is_empty() { def.into() } else { v } }
+fn opt_str(args: &Value, k: &str) -> Option<String> { let v = s(&args[k]); (!v.trim().is_empty()).then_some(v) }
+fn error(msg: impl Into<String>) -> Value { json!({"ok": false, "error": msg.into()}) }
+fn todo_public(todo: &Value) -> Value {
+    json!(FIELDS.iter().map(|k| (k.to_string(), if *k == "external_refs" { arr_or_empty(&todo[k]) } else { todo[k].clone() })).collect::<serde_json::Map<_, _>>())
+}
+
+fn parse_external_refs(args: &Value) -> Result<Vec<String>> {
+    let Some(raw_val) = args.get("external_refs").filter(|v| !v.is_null()) else { return Ok(vec![]); };
+    let Some(arr) = raw_val.as_array() else { return Err("external_refs 必须为字符串数组".into()); };
+    let mut out: Vec<String> = vec![];
+    for item in arr {
+        let raw = s(item);
+        if raw.trim().is_empty() { continue; }
+        let Some(norm) = normalize_external_ref(&raw) else {
+            return Err(format!("external_refs 格式无效：{}（支持 cnb:pr:/cnb:issue:、gitlab:mr:/gitlab:issue:/gitlab:todo:、github:pr:/github:issue:、feishu:task:、dingtalk:todo:、commit:、deploy: 或对应 PR/MR/Issue URL）", raw.trim()));
+        };
+        if !out.iter().any(|e| e.eq_ignore_ascii_case(&norm)) { out.push(norm); }
+    }
+    Ok(out)
+}
+
+fn todos_from_list(list: &[crate::todos::Todo], summaries: &BTreeMap<String, Value>, done: bool) -> Vec<Value> {
+    list.iter().filter(|t| done || !t.done).map(|t| {
+        let mut item = todo_public(&json!(t));
+        if let Some(t3) = summaries.get(&t.id) { item["t3_session"] = t3.clone(); }
+        item
+    }).collect()
+}
+fn todos(api: &Api, domain: &str, done: bool) -> Result<Vec<Value>> {
+    Ok(todos_from_list(&api.todos.list(domain, done)?, &crate::proposals::todo_t3_summaries(&api.root, domain), done))
+}
+fn number(args: &Value, key: &str, def: i64, min: i64, max: i64) -> Result<usize> {
+    let n = match args.get(key) { None => def, Some(v) => s(v).parse().map_err(|_| format!("{key} must be an integer"))? };
+    Ok(n.clamp(min, max) as usize)
+}
+fn format_todo_note(prefix: &str, note: &str, message_id: &str) -> Option<String> {
+    let (n, mid) = (util::clean(note.trim()), util::clean(message_id.trim()));
+    if n.is_empty() && mid.is_empty() { return None; }
+    let day = date();
+    Some(match (n.is_empty(), mid.is_empty()) {
+        (false, false) => format!("{prefix}（{day}）：{n}（`{mid}`）"),
+        (false, true) => format!("{prefix}（{day}）：{n}"),
+        (true, false) => format!("{prefix}（{day}）：依据消息 `{mid}`"),
+        (true, true) => unreachable!(),
+    })
+}
+fn attach_note_and_refs(changes: &mut Value, prefix: &str, args: &Value) -> std::result::Result<(), Value> {
+    if let Some(line) = format_todo_note(prefix, &s(&args["note"]), &s(&args["message_id"])) { changes["append_children"] = json!([line]); }
+    let refs = parse_external_refs(args).map_err(error)?;
+    if !refs.is_empty() { changes["add_external_refs"] = json!(refs); }
+    Ok(())
+}
+/// Canonical domain this MCP process is bound to (`None` when unbound or bound to `all`). An unresolvable binding is
+/// an error so a bound run never silently widens to every domain.
+pub(super) fn bound_domain(api: &Api) -> std::result::Result<Option<String>, String> {
+    let Some(b) = api.mcp_binding.resolve() else { return Ok(None) };
+    match b.domain.trim() {
+        "all" => Ok(None),
+        bd => api.todos.lookup(bd).ok().flatten().map(Some).ok_or_else(|| "本次运行绑定的域无效，已拒绝（严禁串域）".into()),
+    }
+}
+/// Background run (patrol / triage / preexec): its MCP server is run-bound (a domain or `all`) or triage-tagged;
+/// chat never is.
+pub(super) fn is_background_run(api: &Api) -> bool { api.mcp_binding.resolve().is_some() || !api.mcp_actor.triage_event.trim().is_empty() }
+/// Ask Zeno chat run (never a background one): gets the chat tool subset (`schema::CHAT_HIDDEN_TOOLS` hidden + refused).
+pub(super) fn is_chat_run(api: &Api) -> bool { api.mcp_actor.is_chat_run() && !is_background_run(api) }
+/// Refusal when a bound run targets a domain other than its own (`domain` is canonical).
+fn cross_domain(api: &Api, domain: &str) -> Option<Value> {
+    match bound_domain(api) {
+        Err(e) => Some(error(e)),
+        Ok(Some(b)) if b != domain => Some(error(format!("本次运行已绑定域 `{b}`，不能访问域 `{domain}`（严禁串域）"))),
+        Ok(_) => None,
+    }
+}
+/// Same check for proposal `scope` values; non-domain scopes (global / empty) are left to the evolution policy.
+fn scope_refusal(api: &Api, scope: &str) -> Option<Value> {
+    cross_domain(api, &api.todos.lookup(scope).ok().flatten()?)
+}
+fn guard_active_t3(api: &Api, domain: &str, todo_id: &str) -> Option<Value> {
+    api.mcp_binding.resolve()?;
+    let (_, st, tid) = crate::proposals::active_t3_session_for_todo(&api.root, domain, todo_id)?;
+    let detail = if tid.is_empty() { st } else { format!("{tid}，状态 {st}") };
+    Some(error(format!("该待办关联的 T3 Code 会话（{detail}）仍在处理中，禁止自动标记已完成")))
+}
+fn expire_auto_proposals(api: &Api, domain: &str, todo_id: &str) {
+    if !todo_id.is_empty() {
+        let _ = crate::proposals::expire_pending_auto_proposals_for_todo(&api.root, domain, todo_id, "关联待办已闭环，自动起草卡片已自动关闭");
+    }
+}
+fn propose_reply<T: serde::Serialize>(res: Result<(T, bool)>, msg: &str) -> Value {
+    match res {
+        Ok((prop, dup)) => json!({"ok": true, "already_exists": dup, "proposal": prop, "message": msg}),
+        Err(e) => error(e),
+    }
+}
+
+pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
+    let canonical = crate::legacy::tool_name(name);
+    let name: &str = &canonical;
+    let actor = if api.mcp_actor.is_chat() { "chat" } else { "mcp_agent" };
+    if super::schema::CHAT_HIDDEN_TOOLS.contains(&name) && is_chat_run(api) {
+        if name == "zeno_propose_t3_session" {
+            return Ok(error(format!("{name} 仅供巡检 / 后台运行使用，Ask Zeno 对话不可调用：对话中请在回答末尾附 zeno_t3_proposal 代码块生成 T3 卡片")));
+        }
+        return Ok(error(format!("{name} 仅供巡检 / 后台运行使用，Ask Zeno 对话不可调用（简报、采集与渠道状态由巡检负责）")));
+    }
+    if name == "zeno_propose_memory" && is_background_run(api) {
+        return Ok(error("记忆提议仅限对话：后台运行（巡检 / 分拣 / 预执行）不能提议记忆（处理过的消息会由夜间整理统一判断）"));
+    }
+    if matches!(name, "zeno_propose_memory" | "zeno_propose_skill") {
+        if let Some(e) = scope_refusal(api, &s(&args["scope"])) { return Ok(e); }
+    }
+    match name {
+        "zeno_status" => {
+            let (sync, events) = (util::read_json(&api.root.join("state/sync_status.json")), util::read_json(&api.root.join("state/event_state.json")));
+            let vault = crate::wechat_api::vault_default_status(&api.root);
+            let mut counts = json!({});
+            for d in api.todos.registry()?.domains { counts[&d.id] = json!(todos(api, &d.id, false)?.len()); }
+            Ok(json!({
+                "now": util::iso_now(), "last_sync_at": sync.get("last_sync_at").cloned().unwrap_or(json!("")),
+                "sources": object(&sync["sources"]), "daily_increments": object(&sync["daily_increments"]),
+                "wechat_vault": {"ready": vault["ready"], "state": vault["state"], "message": vault["message"], "snapshot_synced_at": vault["snapshot_synced_at"], "snapshot_wal_frames": vault["snapshot_wal_frames"]},
+                "open_todos": counts, "last_prescreen_at": events.get("last_prescreen_at").cloned().unwrap_or(json!("")),
+                "last_prescreen_result": events.get("last_prescreen_result").cloned().unwrap_or(json!("")), "web_console_url": "http://127.0.0.1:3721",
+            }))
+        }
+        "zeno_list_domains" => { let mut m = domain_map::build(&api.root)?; m["ok"] = json!(true); Ok(m) }
+        "zeno_sync" => {
+            let r = actions::sync(&api.root, &s(&args["only"]))?;
+            if r["ok"] != true { return Ok(r); }
+            let d = &r["sync_status"];
+            Ok(json!({"ok": true, "only": r["only"], "last_sync_at": d["last_sync_at"], "duration_seconds": d["duration_seconds"], "daily_increments": d["daily_increments"], "sources": d["sources"]}))
+        }
+        "zeno_write_brief" => {
+            let day = opt_str(args, "date").map(|v| v.trim().to_string()).unwrap_or_else(date);
+            if !crate::briefs::valid_brief_date(&day) { return Ok(error("date 必须为 YYYY-MM-DD 或 weekly-YYYY-Www 格式")); }
+            let bound = match bound_domain(api) { Ok(b) => b, Err(e) => return Ok(error(e)) };
+            let res = if args["structured"].is_object() {
+                let md = opt_str(args, "merge_domain");
+                // A bound run may only merge its own domain's section, never replace the whole brief.
+                if let Some(b) = &bound {
+                    if md.as_deref().and_then(|m| api.todos.lookup(m.trim()).ok().flatten()).as_ref() != Some(b) {
+                        return Ok(error(format!("本次运行已绑定域 `{b}`：structured 简报必须传 merge_domain=\"{b}\"（严禁串域）")));
+                    }
+                }
+                crate::briefs::write_structured(&api.root, &day, &args["structured"], md.as_deref().map(str::trim))
+            } else {
+                let md = s(&args["markdown"]).trim().to_string();
+                if md.is_empty() { return Ok(error("必须提供 structured 对象或 markdown 文本")); }
+                if bound.is_some() && !day.starts_with("weekly-") {
+                    return Ok(error("单域运行不能用 markdown 覆盖日报，请改用 structured + merge_domain（严禁串域）"));
+                }
+                crate::briefs::write_markdown(&api.root, &day, &md)
+            };
+            Ok(res.unwrap_or_else(error))
+        }
+        "permission_prompt" => Ok(permission_prompt(api, args)),
+        "zeno_propose_t3_session" => crate::proposals::propose_auto_t3(&api.root, api.mcp_binding.resolve().as_ref(), crate::proposals::AutoProposeInput {
+            domain: s(&args["domain"]), todo_id: s(&args["todo_id"]), repo: s(&args["repo"]),
+            summary: s(&args["summary"]), reason: s(&args["reason"]), source_ids: str_vec(args, "source_ids"), run_token: s(&args["run_token"]),
+        }),
+        "zeno_propose_memory" => {
+            // An Ask Zeno chat run identifies its session (claude: --chat-session; agy: ZENO_CHAT_SESSION in the env its
+            // MCP server inherits); the session's recent user turns are attached as evidence by code, never by the model.
+            let session = api.mcp_actor.session.trim().to_string();
+            let by = if api.mcp_actor.is_chat() || !session.is_empty() { "chat" } else { actor };
+            Ok(propose_reply(crate::evolution::propose_memory(&api.root, crate::evolution::ProposeMemoryInput {
+                scope: s(&args["scope"]), target: s_or(args, "target", "memory"), section: s(&args["section"]), title: s(&args["title"]),
+                content: s(&args["content"]), reason: s(&args["reason"]), created_by: by.into(),
+                kind: opt_str(args, "kind"), until: opt_str(args, "until"), evidence_ids: str_vec(args, "evidence_ids"),
+                // The focus is the session's own domain (read from its file by `propose_memory`).
+                chat_session: (!session.is_empty()).then_some(session), focus: None,
+            }), "已起草待审批的记忆更新提案；需主人批准后才写入记忆文件。"))
+        }
+        "zeno_get_memory" => get_memory(api, args),
+        "zeno_propose_skill" => Ok(propose_reply(crate::evolution::propose_skill(&api.root, crate::evolution::ProposeSkillInput {
+            scope: s(&args["scope"]), action: s_or(args, "action", "create"), skill_id: s(&args["skill_id"]), title: s(&args["title"]),
+            content: s(&args["content"]), reason: s(&args["reason"]), evidence_ids: str_vec(args, "evidence_ids"), created_by: actor.into(),
+        }), "已起草待审批的 Skill 进化提案；需主人批准后才落盘。")),
+        "zeno_calendar_events" => match calendar_allowed(api) {
+            Err(e) => Ok(error(e)),
+            Ok(()) => Ok(crate::calendar::query(&api.root, &s(&args["from"]), &s(&args["to"]))),
+        },
+        "zeno_draft_reply" => draft_reply(api, args),
+        "zeno_get_decisions" => decisions(api, args),
+        _ => {
+            let Some(domain) = api.todos.lookup(&s(&args["domain"]))? else {
+                return Ok(error(format!("domain 必填且必须为 {} 之一（亦接受 domains.json 中的别名）；为保证域间严格隔离，不接受其他值或 all。", sources::choices(&api.todos.registry()?))));
+            };
+            if let Some(e) = cross_domain(api, &domain) { return Ok(e); }
+            let out = match name {
+                "zeno_get_todos" => Ok(json!({"ok": true, "domain": domain, "version": api.todos.version(&domain)?, "items": todos(api, &domain, args["include_completed"] == true)?})),
+                "zeno_get_inbox" => inbox(api, &domain, args),
+                "zeno_search_wechat" => search(api, &domain, args),
+                "zeno_search_history" => search_history(api, &domain, args),
+                "zeno_add_todo" => add(api, &domain, args),
+                "zeno_update_todo" => update_todo(api, &domain, args),
+                "zeno_complete_todo" => complete_todo(api, &domain, args),
+                "zeno_attach_artifact" => Ok(crate::artifacts::attach(&api.root, &domain, &s(&args["todo_id"]), &s(&args["kind"]), &s(&args["title"]), &s(&args["markdown"]), &s_or(args, "provider", "mcp-agent")).unwrap_or_else(error)),
+                _ => Err(format!("Unknown tool: {name}")),
+            }?;
+            if api.mcp_actor.is_chat() && out["ok"] == true { audit_chat_write(api, name, &domain, args, &out); }
+            Ok(out)
+        }
+    }
+}
+
+fn draft_reply(api: &Api, args: &Value) -> Result<Value> {
+    let Some(domain) = api.todos.lookup(&s(&args["domain"]))? else {
+        return Ok(error(format!("domain 必填且必须为 {} 之一；草稿只能属于单一域。", sources::choices(&api.todos.registry()?))));
+    };
+    if let Some(e) = cross_domain(api, &domain) { return Ok(e); }
+    let input = crate::outbox::NewDraft {
+        domain, channel: s(&args["channel"]), to: s(&args["to"]), text: String::new(),
+        intent: opt_str(args, "intent").or_else(|| opt_str(args, "text")).unwrap_or_default(),
+        todo_id: opt_str(args, "todo_id"), source_ids: str_vec(args, "source_ids"),
+    };
+    Ok(match crate::draft_compose::compose_isolated(&api.root, input) {
+        Ok(d) => json!({"ok": true, "id": d.id, "domain": d.domain, "status": d.status, "text": d.text, "note": "已在该域的隔离上下文中拟稿并存入草稿箱，未发送。须由主人在控制台复制后亲自发送。"}),
+        Err(e) => error(e),
+    })
+}
+
+/// Recent owner decisions (`state/decisions.json`). A run bound to one domain only ever sees that domain; unbound
+/// runs may filter by `domain` or get every domain, each entry labelled with its (canonical) domain.
+fn decisions(api: &Api, args: &Value) -> Result<Value> {
+    let days = number(args, "days", 3, 1, 14)?;
+    let requested = match opt_str(args, "domain") {
+        None => None,
+        Some(raw) => match api.todos.lookup(&raw)? { Some(id) => Some(id), None => return Ok(error(format!("未知域：{}", raw.trim()))) },
+    };
+    if let Some(e) = requested.as_deref().and_then(|r| cross_domain(api, r)) { return Ok(e); }
+    let bound = match bound_domain(api) { Ok(b) => b, Err(e) => return Ok(error(e)) };
+    let scope = bound.or(requested);
+    let cutoff = (Local::now().date_naive() - Duration::days(days as i64 - 1)).format("%Y-%m-%d").to_string();
+    let doc = util::read_json(&api.root.join("state/decisions.json"));
+    let mut by_day: Vec<(&String, &Value)> = doc.as_object().into_iter().flatten().filter(|(d, _)| d.as_str() >= cutoff.as_str()).collect();
+    by_day.sort_by(|a, b| b.0.cmp(a.0));
+    let mut items = vec![];
+    for (day, (key, e)) in by_day.into_iter().flat_map(|(day, entries)| entries.as_object().into_iter().flatten().map(move |kv| (day, kv))) {
+        let raw = s(&e["domain"]);
+        let dom = api.todos.lookup(&raw).ok().flatten().unwrap_or(raw);
+        if scope.as_ref().is_none_or(|sd| *sd == dom) {
+            items.push(json!({"date": day, "source_id": key, "decision": e["decision"], "title": e["title"], "domain": dom, "todo_id": e["todo_id"]}));
+        }
+    }
+    let truncated = items.len() > 100;
+    items.truncate(100);
+    Ok(json!({"ok": true, "scope": scope.as_deref().unwrap_or("all"), "days": days, "count": items.len(), "truncated": truncated, "items": items}))
+}
+
+/// Read-only memory lookup. A run bound to one domain only ever sees that domain; otherwise `domain` picks one domain,
+/// and without it the owner's all-view is returned (global profile + query-ranked facts, each labelled with its domain).
+fn get_memory(api: &Api, args: &Value) -> Result<Value> {
+    let query = s(&args["query"]).trim().to_string();
+    let requested = match opt_str(args, "domain") {
+        None => None,
+        Some(raw) => match api.todos.lookup(&raw)? { Some(id) => Some(id), None => return Ok(error(format!("未知域：{}", raw.trim()))) },
+    };
+    if let Some(e) = requested.as_deref().and_then(|r| cross_domain(api, r)) { return Ok(e); }
+    let bound = match bound_domain(api) { Ok(b) => b, Err(e) => return Ok(error(e)) };
+    Ok(match bound.or(requested) {
+        Some(d) => json!({"ok": true, "scope": d, "query": query, "memory": crate::memory::get_for_mcp(&api.root, &d, &query)}),
+        None => {
+            let m = crate::memory::inject_chat(&api.root, "all", &query);
+            let text = [m.pinned, m.relevant].into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+            json!({"ok": true, "scope": "all", "query": query, "memory": text, "note": "全部视角：全局档案 + 按 query 检索的各域条目（带域标签）；传 domain 可查看单一域"})
+        }
+    })
+}
+
+fn search_history(api: &Api, domain: &str, args: &Value) -> Result<Value> {
+    let q = s(&args["query"]).trim().to_string();
+    if q.is_empty() { return Ok(error("query 不能为空")); }
+    let hits = crate::search::query_history(&api.root, &crate::search::HistoryQuery {
+        domain: domain.into(), query: q.clone(), channel: opt_str(args, "channel"), since: opt_str(args, "since"), limit: number(args, "limit", 20, 1, 60)?,
+    })?;
+    Ok(json!({"ok": true, "domain": domain, "query": q, "count": hits.len(), "hits": hits}))
+}
+
+fn update_todo(api: &Api, domain: &str, args: &Value) -> Result<Value> {
+    let id = s(&args["id"]);
+    if id.trim().is_empty() { return Ok(error("id 必填（来自 zeno_get_todos）")); }
+    let mut changes = json!({});
+    for k in ["done", "due", "snooze", "move_to_section"] { if let Some(v) = args.get(k) { changes[k] = v.clone(); } }
+    let prefix = match args.get("done").and_then(Value::as_bool) { Some(false) => "重开", Some(true) => "闭环", None => "更新" };
+    if let Err(e) = attach_note_and_refs(&mut changes, prefix, args) { return Ok(e); }
+    if changes.as_object().unwrap().is_empty() {
+        return Ok(error("至少提供 due / snooze / done / move_to_section / note / message_id / external_refs 之一"));
+    }
+    if changes["done"] == true { if let Some(e) = guard_active_t3(api, domain, id.trim()) { return Ok(e); } }
+    let res = api.todos.update(domain, id.trim(), &changes)?;
+    if res["ok"] != true { return Ok(res); }
+    if res["todo"]["done"] == true { expire_auto_proposals(api, domain, id.trim()); }
+    Ok(json!({"ok": true, "domain": domain, "todo": todo_public(&res["todo"]), "version": res["version"]}))
+}
+
+fn complete_todo(api: &Api, domain: &str, args: &Value) -> Result<Value> {
+    let id = s(&args["id"]);
+    if api.mcp_binding.resolve().is_some() {
+        let check_id = if !id.trim().is_empty() {
+            Some(id.trim().to_string())
+        } else {
+            let (line, needle) = (number(args, "line", 0, 0, i64::MAX)?, s(&args["match_text"]).trim().to_lowercase());
+            if needle.is_empty() { None } else {
+                api.todos.list(domain, false)?.into_iter()
+                    .find(|t| (line == 0 || t.line == line) && t.raw.to_lowercase().contains(&needle)).map(|t| t.id)
+            }
+        };
+        if let Some(tid) = check_id { if let Some(e) = guard_active_t3(api, domain, &tid) { return Ok(e); } }
+    }
+    let mut changes = json!({"done": true});
+    if args["move_to_done"] != false { changes["move_to_section"] = json!("done"); }
+    if let Err(e) = attach_note_and_refs(&mut changes, "闭环", args) { return Ok(e); }
+    let res = if !id.trim().is_empty() {
+        api.todos.update(domain, id.trim(), &changes)?
+    } else {
+        let line = number(args, "line", 0, 0, i64::MAX)?;
+        api.todos.complete_match_with(domain, s(&args["match_text"]).trim(), (line > 0).then_some(line), &changes)?
+    };
+    if res["ok"] != true { return Ok(res); }
+    expire_auto_proposals(api, domain, &s(&res["todo"]["id"]));
+    Ok(json!({
+        "ok": true, "domain": domain, "id": res["todo"]["id"], "line": res["todo"]["line"],
+        "section": res["todo"]["section"], "section_key": res["todo"]["section_key"],
+        "updated_line": res["todo"]["raw"], "external_refs": arr_or_empty(&res["todo"]["external_refs"]), "version": res["version"],
+    }))
+}
+
+fn calendar_allowed(api: &Api) -> std::result::Result<(), String> {
+    let Some(bound) = api.mcp_binding.resolve() else { return Ok(()); };
+    let bd = bound.domain.trim();
+    if bd == "all" { return Ok(()); }
+    let allowed = api.todos.registry().ok().zip(api.todos.lookup(bd).ok().flatten())
+        .is_some_and(|(reg, id)| reg.calendar_allowed(&id));
+    if allowed { Ok(()) } else { Err("日历属于个人数据，本次运行绑定的域无权读取（严禁串域；可在 config/domains.json 为域设置 calendar: true）".into()) }
+}
+
+fn permission_prompt(api: &Api, args: &Value) -> Value {
+    let deny = |msg: &str| json!({"behavior": "deny", "message": msg});
+    let a = &api.mcp_actor;
+    if !a.is_chat() || a.session.is_empty() { return deny("仅 Ask Zeno 对话运行可用"); }
+    if a.run_nonce.is_empty() || a.permission_url.is_empty() { return deny(crate::chat_permissions::NON_INTERACTIVE_MESSAGE); }
+    let input = if args["input"].is_object() { args["input"].clone() } else { json!({}) };
+    let body = json!({"nonce": a.run_nonce, "session": a.session, "tool_name": s(&args["tool_name"]), "input": input, "tool_use_id": s(&args["tool_use_id"])});
+    let wait = crate::chat_permissions::PERMISSION_TIMEOUT + std::time::Duration::from_secs(20);
+    let ans = reqwest::blocking::Client::builder().no_proxy().timeout(wait).build()
+        .and_then(|c| c.post(&a.permission_url).json(&body).send()).and_then(|r| r.json::<Value>());
+    match ans {
+        Ok(v) if v["behavior"] == "allow" => json!({"behavior": "allow", "updatedInput": input}),
+        Ok(v) => { let m = s(&v["message"]); deny(if m.is_empty() { "主人未批准此操作" } else { &m }) }
+        Err(_) => deny("无法连接控制台审批服务"),
+    }
+}
+
+fn audit_chat_write(api: &Api, name: &str, domain: &str, args: &Value, out: &Value) {
+    let action = match name { "zeno_add_todo" => "add", "zeno_update_todo" => "update", "zeno_complete_todo" => "complete", "zeno_attach_artifact" => "attach_artifact", _ => return };
+    let pick = |vs: &[&Value]| vs.iter().map(|v| s(v)).find(|v| !v.trim().is_empty()).unwrap_or_default();
+    let tid = pick(&[&out["todo"]["id"], &out["id"], &args["id"], &args["todo_id"]]);
+    let title = pick(&[&out["todo"]["text"], &args["title"], &args["match_text"]]);
+    crate::chat::record_chat_action(&api.root, &api.mcp_actor.session, domain, &tid, &title, action, "mcp");
+}
+
+#[derive(Default)]
+struct SourceState { enabled: bool, healthy: bool, truncated: bool, open: BTreeMap<String, String> }
+impl SourceState {
+    fn check(&self, ext_ref: &str, src: &str, lower: &str) -> Value {
+        eval_state(ext_ref, src, self.open.get(lower).map(String::as_str), self.enabled, self.healthy, self.truncated)
+    }
+}
+
+#[derive(Default)]
+struct GitLabKind { truncated: bool, open: BTreeMap<String, String>, iids: BTreeMap<String, String>, no_repo_iids: BTreeMap<String, String> }
+impl GitLabKind {
+    fn index(&mut self, item: &mut Value, ref_id: String, sep: char, no_repo_prefix: &str) {
+        item["ref_id"] = json!(ref_id);
+        let (title, lower, iid) = (s(&item["title"]), ref_id.to_ascii_lowercase(), s(&item["iid"]).trim().to_string());
+        let iid_key = if iid.is_empty() { lower.rsplit_once(sep).map(|(_, n)| format!("{sep}{n}")).unwrap_or_default() } else { format!("{sep}{iid}") };
+        if !iid_key.is_empty() {
+            self.iids.insert(iid_key.clone(), title.clone());
+            if lower.starts_with(no_repo_prefix) { self.no_repo_iids.insert(iid_key, title.clone()); }
+        }
+        self.open.insert(lower, title);
+    }
+    fn check(&self, ext_ref: &str, lower: &str, rest: &str, sep: char, enabled: bool, healthy: bool) -> Value {
+        let open = rest.rsplit_once(sep).and_then(|(repo, num)| {
+            let k = format!("{sep}{num}");
+            if repo.is_empty() { self.iids.get(&k) } else { self.open.get(lower).or_else(|| self.no_repo_iids.get(&k)) }
+        });
+        eval_state(ext_ref, "gitlab", open.map(String::as_str), enabled, healthy, self.truncated)
+    }
+}
+
+#[derive(Default)]
+struct RepoForge {
+    enabled: bool, healthy: bool, monitored: BTreeSet<String>, assigned_truncated: Option<bool>,
+    truncated_pulls: BTreeSet<String>, truncated_issues: BTreeSet<String>, open: BTreeMap<String, String>,
+}
+impl RepoForge {
+    fn check(&self, ext_ref: &str, src: &str, lower: &str, rest: &str, is_pr: bool) -> Value {
+        let repo = rest.rsplit_once('#').map_or("", |(r, _)| r);
+        let in_scope = self.enabled && (self.monitored.is_empty() || self.monitored.contains(repo));
+        let trunc = self.assigned_truncated.unwrap_or_else(|| (if is_pr { &self.truncated_pulls } else { &self.truncated_issues }).contains(repo));
+        eval_state(ext_ref, src, self.open.get(lower).map(String::as_str), in_scope, self.healthy, trunc)
+    }
+}
+
+#[derive(Default)]
+struct ExternalTracker {
+    feishu: SourceState, dingtalk: SourceState, gitlab_todos: SourceState,
+    gitlab_mrs: GitLabKind, gitlab_issues: GitLabKind, cnb: RepoForge, github: RepoForge,
+    local_commits: Vec<(String, String)>,
+}
+
+fn ref_status(ext_ref: &str, state: &str, source: &str, title: Option<&str>) -> Value {
+    let mut v = json!({"ref": ext_ref, "state": state, "source": source});
+    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) { v["title"] = json!(t); }
+    v
+}
+fn eval_state(ext_ref: &str, src: &str, open: Option<&str>, enabled: bool, healthy: bool, truncated: bool) -> Value {
+    if let Some(t) = open { return ref_status(ext_ref, "open", src, Some(t)); }
+    let st = if !enabled { "untracked_source" } else if !healthy { "unknown_stale" } else if truncated { "truncated_open_list" } else { "not_in_open_list" };
+    ref_status(ext_ref, st, src, None)
+}
+fn doc_healthy(doc: &Value) -> bool {
+    doc.is_object() && s(&doc["api_status"]) == "ok" && doc["stale"] != true && array(&doc["errors"]).is_empty()
+}
+fn first_non_empty(obj: &Value, keys: &[&str]) -> String {
+    keys.iter().map(|k| s(&obj[*k]).trim().to_string()).find(|v| !v.is_empty()).unwrap_or_default()
+}
+fn stamp_refs(items: Vec<Value>, open: &mut BTreeMap<String, String>, f: impl Fn(&Value) -> Option<(String, String, bool)>) -> Vec<Value> {
+    items.into_iter().map(|mut item| {
+        if let Some((ref_id, title, is_open)) = f(&item) {
+            item["ref_id"] = json!(ref_id);
+            if is_open { open.insert(ref_id.to_ascii_lowercase(), title); }
+        }
+        item
+    }).collect()
+}
+fn gitlab_ref_id(item: &Value, kind: &str, sep: char) -> Option<String> {
+    let try_ref = || (kind == "mr").then(|| s(&item["ref"]).trim().to_string()).filter(|r| !r.is_empty()).and_then(|r| normalize_external_ref(&format!("gitlab:mr:{r}")));
+    let try_url = || opt_str(item, "url").and_then(|u| normalize_external_ref(u.trim()));
+    let try_iid = || { let iid = s(&item["iid"]).trim().to_string(); (!iid.is_empty() && iid.bytes().all(|b| b.is_ascii_digit())).then(|| format!("gitlab:{kind}:{sep}{iid}")) };
+    try_ref().or_else(try_url).or_else(try_iid)
+}
+
+fn stamp_local_repos(repos_doc: &Value, tracker: &mut ExternalTracker) -> Vec<Value> {
+    let mut all = array(&repos_doc["repos"]).to_vec();
+    for repo in &mut all {
+        let (name, lower) = (s(&repo["name"]).trim().to_string(), s(&repo["name"]).trim().to_ascii_lowercase());
+        if let Some(commits) = repo.get_mut("recent_commits").and_then(Value::as_array_mut) {
+            for c in commits {
+                let hash = s(&c["hash"]).trim().to_ascii_lowercase();
+                if hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    c["ref_id"] = json!(if name.is_empty() { format!("commit:{hash}") } else { format!("commit:{name}@{hash}") });
+                    tracker.local_commits.push((lower.clone(), hash));
+                }
+            }
+        }
+    }
+    all.into_iter().take(12).collect()
+}
+
+fn stamp_gitlab(doc: &Value, out: &mut Value, tracker: &mut ExternalTracker) {
+    let enabled = s(&doc["api_status"]) != "token_not_configured" && doc.is_object();
+    let raw_todos = array(&doc["todos"]).to_vec();
+    tracker.gitlab_todos = SourceState { enabled, healthy: enabled && doc_healthy(doc), truncated: raw_todos.len() >= 30, open: BTreeMap::new() };
+    out["todos"] = json!(stamp_refs(raw_todos, &mut tracker.gitlab_todos.open, |t| {
+        let tid = s(&t["id"]).trim().to_string();
+        (!tid.is_empty() && tid.bytes().all(|b| b.is_ascii_digit())).then(|| (format!("gitlab:todo:{tid}"), s(&t["title"]), true))
+    }));
+    let mut mr_lens = [0usize; 3];
+    for (idx, field) in ["assigned_mrs", "created_mrs", "recent_open_mrs"].iter().enumerate() {
+        let mut list = array(&doc[*field]).to_vec();
+        mr_lens[idx] = list.len();
+        for m in &mut list { if let Some(rid) = gitlab_ref_id(m, "mr", '!') { tracker.gitlab_mrs.index(m, rid, '!', "gitlab:mr:!"); } }
+        if idx < 2 { out[*field] = json!(list); }
+    }
+    tracker.gitlab_mrs.truncated = mr_lens[0] >= 30 || mr_lens[1] >= 30 || mr_lens[2] >= 15;
+    let mut issues = array(&doc["assigned_issues"]).to_vec();
+    tracker.gitlab_issues.truncated = issues.len() >= 30;
+    for i in &mut issues { if let Some(rid) = gitlab_ref_id(i, "issue", '#') { tracker.gitlab_issues.index(i, rid, '#', "gitlab:issue:#"); } }
+    out["assigned_issues"] = json!(issues);
+}
+
+fn stamp_cnb_or_github(kind: &str, cfg: &Value, doc: &Value, out: &mut Value, tracker: &mut ExternalTracker) {
+    let monitored: BTreeSet<String> = array(&cfg["repos"]).iter().map(|v| crate::sync::git::cnb_repo(&s(v)).to_ascii_lowercase()).filter(|v| !v.is_empty()).collect();
+    let mut open = BTreeMap::new();
+    let mut stamp_items = |raw: Vec<Value>, sub: &str| -> (Vec<Value>, BTreeSet<String>) {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        let stamped = raw.into_iter().map(|mut item| {
+            let (repo, num) = (crate::sync::git::cnb_repo(&s(&item["repo"])), s(&item["number"]).trim().to_string());
+            if !repo.is_empty() { *counts.entry(repo.to_ascii_lowercase()).or_insert(0) += 1; }
+            if let Some(rid) = (!repo.is_empty() && !num.is_empty()).then(|| normalize_external_ref(&format!("{kind}:{sub}:{repo}#{num}"))).flatten() {
+                item["ref_id"] = json!(rid);
+                open.insert(rid.to_ascii_lowercase(), s(&item["title"]));
+            }
+            item
+        }).collect();
+        (stamped, counts.into_iter().filter(|(_, c)| *c >= 20).map(|(r, _)| r).collect())
+    };
+    let (pulls, truncated_pulls) = stamp_items(array(&doc["pulls"]).to_vec(), "pr");
+    let (issues, truncated_issues) = stamp_items(array(&doc["issues"]).to_vec(), "issue");
+    let total_assigned = pulls.len() + issues.len();
+    out["open_pulls"] = json!(pulls);
+    out["open_issues"] = json!(issues.into_iter().take(20).collect::<Vec<_>>());
+    let enabled = doc.is_object() && (kind != "cnb" || s(&doc["api_status"]) != "no_repos");
+    let forge = RepoForge {
+        enabled, healthy: enabled && doc_healthy(doc),
+        assigned_truncated: (kind != "cnb" && monitored.is_empty()).then_some(total_assigned >= 25),
+        monitored, truncated_pulls, truncated_issues, open,
+    };
+    if kind == "cnb" { tracker.cnb = forge; } else { tracker.github = forge; }
+}
+
+fn check_external_ref_status(tr: &ExternalTracker, ext_ref: &str) -> Value {
+    let lower = ext_ref.to_ascii_lowercase();
+    if let Some(r) = lower.strip_prefix("cnb:pr:").or_else(|| lower.strip_prefix("cnb:issue:")) {
+        return tr.cnb.check(ext_ref, "cnb", &lower, r, lower.starts_with("cnb:pr:"));
+    }
+    if let Some(r) = lower.strip_prefix("github:pr:").or_else(|| lower.strip_prefix("github:issue:")) {
+        return tr.github.check(ext_ref, "github", &lower, r, lower.starts_with("github:pr:"));
+    }
+    let (gl_en, gl_ok) = (tr.gitlab_todos.enabled, tr.gitlab_todos.healthy);
+    if let Some(r) = lower.strip_prefix("gitlab:mr:") { return tr.gitlab_mrs.check(ext_ref, &lower, r, '!', gl_en, gl_ok); }
+    if let Some(r) = lower.strip_prefix("gitlab:issue:") { return tr.gitlab_issues.check(ext_ref, &lower, r, '#', gl_en, gl_ok); }
+    if lower.starts_with("gitlab:todo:") { return tr.gitlab_todos.check(ext_ref, "gitlab", &lower); }
+    if lower.starts_with("feishu:task:") { return tr.feishu.check(ext_ref, "feishu", &lower); }
+    if lower.starts_with("dingtalk:todo:") { return tr.dingtalk.check(ext_ref, "dingtalk", &lower); }
+    if let Some(r) = lower.strip_prefix("commit:") {
+        let (want_repo, want_sha) = r.rsplit_once('@').map_or((None, r), |(rp, sha)| (Some(rp), sha));
+        let seen = tr.local_commits.iter().any(|(rp, sha)| want_repo.is_none_or(|w| w == rp || rp.ends_with(&format!("/{w}"))) && (sha.starts_with(want_sha) || want_sha.starts_with(sha)));
+        return ref_status(ext_ref, if seen { "local_commit_seen" } else { "recorded" }, "git", None);
+    }
+    ref_status(ext_ref, "recorded", "deploy", None)
+}
+
+fn select_recent_completed(list: &[crate::todos::Todo], summaries: &BTreeMap<String, Value>, recent_days: usize, compact: bool) -> Vec<Value> {
+    if recent_days == 0 { return vec![]; }
+    let cutoff = Local::now().date_naive() - Duration::days(recent_days as i64);
+    let (mut out, mut undated) = (vec![], 0usize);
+    for t in list.iter().filter(|t| t.done && !t.rejected) {
+        let ok = match crate::todos::latest_date_in_todo(t) {
+            Some(d) => d >= cutoff,
+            None if t.section_key == Some("done") && undated < 5 => { undated += 1; true }
+            None => false,
+        };
+        if !ok { continue; }
+        let mut item = if compact { json!({"id": t.id, "text": t.text, "source_ids": t.source_ids, "external_refs": t.external_refs}) } else { todo_public(&json!(t)) };
+        if let Some(t3) = summaries.get(&t.id) { item["t3_session"] = t3.clone(); }
+        out.push(item);
+        if out.len() >= 20 { break; }
+    }
+    out
+}
+
+
+fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
+    let reg = api.todos.registry()?;
+    let d = reg.domains.iter().find(|d| d.id == domain).unwrap();
+    let (_, cols) = sources::load(&api.root, &reg)?;
+    let (limit, hours, recent_days) = (number(args, "limit", 80, 1, 200)?, number(args, "lookback_hours", 24, 1, 168)?, number(args, "recent_completed_days", 7, 0, 30)?);
+    let only_unreviewed = args["only_unreviewed"] == true && crate::triage_ledger::enabled();
+    let converted = if args["only_unconverted"] == true || args["only_unreviewed"] == true { overview::converted(api)? } else { BTreeSet::new() };
+    let reviewed = if only_unreviewed { crate::triage_ledger::reviewed_ids(&api.root, domain) } else { Default::default() };
+    let self_aliases = if only_unreviewed { crate::triage_ledger::self_aliases(&api.root) } else { Vec::new() };
+    let excluded_reviewed = std::cell::Cell::new(0usize);
+    let filter = |rows: Vec<Value>| -> (Vec<Value>, usize) {
+        let eligible: Vec<Value> = rows.into_iter().filter(|r| {
+            let id = s(&r["id"]);
+            if converted.contains(&id) { return false; }
+            if reviewed.contains(&id) && !crate::triage_ledger::is_protected(r, &self_aliases) {
+                excluded_reviewed.set(excluded_reviewed.get() + 1);
+                return false;
+            }
+            true
+        }).collect();
+        let total = eligible.len();
+        let returned = overview::last(eligible, limit);
+        let rem = total.saturating_sub(returned.len());
+        (returned, rem)
+    };
+    let (mut collectors, mut feishu_remaining, mut mail_remaining, mut tracker) = (json!({}), 0usize, 0usize, ExternalTracker::default());
+    for col in cols.iter().filter(|c| c.domain == domain && c.enabled()) {
+        let base = api.root.join(&d.inbox).join(&col.kind);
+        match col.kind.as_str() {
+            "feishu" => {
+                let latest = overview::feishu(&api.root, &d.inbox, 2);
+                let mut rows = array(&latest["window_messages"]).to_vec();
+                rows.reverse();
+                let (msgs, rem) = filter(rows);
+                feishu_remaining = rem;
+                let (errs, warns, en) = (array(&latest["errors"]), array(&latest["warnings"]), col.config["collect_tasks"] == true);
+                tracker.feishu = SourceState {
+                    enabled: en,
+                    truncated: warns.iter().any(|w| s(w).starts_with("tasks:") && s(w).contains("has_more")),
+                    healthy: en && !s(&latest["synced_at"]).trim().is_empty() && !errs.iter().any(|e| s(e).starts_with("tasks:")),
+                    open: BTreeMap::new(),
+                };
+                let tasks = stamp_refs(array(&latest["tasks"]).to_vec(), &mut tracker.feishu.open, |t| {
+                    let tid = first_non_empty(t, &["guid", "id", "task_id"]);
+                    (!tid.is_empty()).then(|| normalize_external_ref(&format!("feishu:task:{tid}"))).flatten()
+                        .map(|rid| (rid, first_non_empty(t, &["summary", "title"]), true))
+                });
+                collectors["feishu"] = json!({"messages": msgs, "remaining": rem, "truncated": rem > 0, "flags": array(&latest["flags"]), "tasks": tasks, "incomplete": latest["incomplete"] == true, "errors": errs, "warnings": warns});
+            }
+            "dingtalk" => {
+                let doc = util::read_json(&base.join("dingtalk_api.json"));
+                let en = !s(&col.config["union_id"]).trim().is_empty() && col.config.get("collect_todos").and_then(Value::as_bool).unwrap_or(true);
+                tracker.dingtalk = SourceState { enabled: en, healthy: en && doc_healthy(&doc), truncated: false, open: BTreeMap::new() };
+                let dt_todos = stamp_refs(array(&doc["todos"]).to_vec(), &mut tracker.dingtalk.open, |it| {
+                    let did = s(&it["id"]).trim().to_string();
+                    (!did.is_empty()).then(|| normalize_external_ref(&format!("dingtalk:todo:{did}"))).flatten()
+                        .map(|rid| (rid, s(&it["title"]), it["is_done"] != true))
+                });
+                collectors["dingtalk"] = json!({"api_status": s(&doc["api_status"]), "stale": doc["stale"] == true, "errors": array(&doc["errors"]), "stream_ready": doc["stream_ready"] == true, "todos": dt_todos, "events": doc["events"]});
+            }
+            "mail" => {
+                // Keyed by account so a second mailbox never overwrites the first. Bulk mail is counted, not served.
+                let doc = util::read_json(&api.root.join(col.out_rel()).join("latest.json"));
+                let recent: Vec<Value> = array(&doc["messages"]).iter().rev().filter(|m| crate::sync::mail::is_recent(m, hours as i64)).cloned().collect();
+                let bulk = recent.iter().filter(|m| m["is_bulk"] == true).count();
+                let (msgs, rem) = filter(recent.into_iter().filter(|m| m["is_bulk"] != true).map(|mut m| {
+                    for k in ["subject", "snippet"] { m[k] = json!(crate::untrusted::line(&s(&m[k]), 1200)); }
+                    m
+                }).collect());
+                mail_remaining += rem;
+                if !collectors["mail"].is_object() { collectors["mail"] = json!({}); }
+                collectors["mail"][col.account.as_deref().unwrap_or("")] = json!({
+                    "label": col.display(), "untrusted_notice": crate::prompts::text(crate::runtime::locale(&api.root), "mcp.mail_notice"), "messages": msgs, "remaining": rem, "truncated": rem > 0,
+                    "bulk_filtered": bulk, "api_status": s(&doc["api_status"]), "stale": doc["stale"] == true, "errors": array(&doc["errors"]), "synced_at": s(&doc["synced_at"]),
+                });
+            }
+            "gitlab" | "cnb" | "github" => {
+                let doc = util::read_json(&base.join(format!("{}_api.json", col.kind)));
+                let active_repos = stamp_local_repos(&util::read_json(&base.join("local_repos.json")), &mut tracker);
+                let mut out = json!({"api_status": s(&doc["api_status"]), "stale": doc["stale"] == true, "stale_parts": array(&doc["stale_parts"]), "errors": array(&doc["errors"]), "synced_at": s(&doc["synced_at"]), "last_ok_at": s(&doc["last_ok_at"]), "active_local_repos": active_repos});
+                if col.kind == "gitlab" {
+                    stamp_gitlab(&doc, &mut out, &mut tracker);
+                    out["recent_events"] = json!(array(&doc["recent_events"]).iter().take(10).collect::<Vec<_>>());
+                } else {
+                    stamp_cnb_or_github(&col.kind, &col.config, &doc, &mut out, &mut tracker);
+                }
+                collectors[&col.kind] = out;
+            }
+            _ => {}
+        }
+    }
+    let wechat = overview::wechat_rows(&api.root, hours as i64, 1000).into_iter()
+        .filter(|r| message_domain(&reg, &r["domain"]).is_some_and(|dom| dom == domain)).collect();
+    let (wechat_messages, wechat_remaining) = filter(wechat);
+    if only_unreviewed && !api.mcp_actor.is_chat() {
+        if let Some(event) = triage_event(api, domain, args) {
+            let mail_served: Vec<Value> = collectors["mail"].as_object().into_iter().flat_map(|m| m.values()).flat_map(|a| array(&a["messages"]).to_vec()).collect();
+            let served: Vec<(String, String)> = wechat_messages.iter().chain(array(&collectors["feishu"]["messages"]).iter()).chain(mail_served.iter())
+                .map(|r| s(&r["id"])).filter(|id| !id.is_empty()).map(|id| (id, domain.to_string())).collect();
+            if let Err(e) = crate::triage_ledger::record_served(&api.root, &event, &served) {
+                crate::events::log(&api.root, &format!("Triage ledger: recording served ids failed: {e}"));
+            }
+        }
+    }
+    let all_todos = api.todos.list(domain, true)?;
+    let summaries = crate::proposals::todo_t3_summaries(&api.root, domain);
+    let mut open_todos = todos_from_list(&all_todos, &summaries, false);
+    for (todo, raw) in open_todos.iter_mut().zip(all_todos.iter().filter(|t| !t.done)) {
+        if !raw.external_refs.is_empty() {
+            todo["external_ref_status"] = json!(raw.external_refs.iter().map(|er| check_external_ref_status(&tracker, er)).collect::<Vec<_>>());
+        }
+    }
+    let recent_completed = select_recent_completed(&all_todos, &summaries, recent_days, only_unreviewed);
+    let loc = crate::runtime::locale(&api.root);
+    let others = reg.domains.iter().filter(|d| d.id != domain).map(|d| d.label.clone()).collect::<Vec<_>>().join(crate::prompts::text(loc, "mcp.list_sep"));
+    let remaining_count = feishu_remaining + wechat_remaining + mail_remaining;
+    let mut out = json!({
+        "ok": true, "domain": domain, "label": d.label, "description": d.description, "isolation": d.isolation,
+        "isolation_note": crate::prompts::tr(loc, "mcp.isolation", &[("label", &d.label), ("rest", &if others.is_empty() { crate::prompts::text(loc, "mcp.isolation.end").into() } else { crate::prompts::tr(loc, "mcp.isolation.others", &[("others", &others)]) })]),
+        "lookback_hours": hours, "collectors": collectors, "wechat_messages": wechat_messages,
+        "wechat_remaining": wechat_remaining, "wechat_truncated": wechat_remaining > 0,
+        "remaining_count": remaining_count, "truncated": remaining_count > 0,
+        "current_open_todos": open_todos, "recent_completed_todos": recent_completed,
+    });
+    if only_unreviewed { out["excluded_reviewed"] = json!(excluded_reviewed.get()); }
+    let fb = crate::feedback::domain_feedback_hints(&api.root, domain);
+    if fb["has_hints"] == true { out["domain_feedback_hints"] = fb; }
+    let mem = crate::memory::get_for_mcp(&api.root, domain, "");
+    if !mem.trim().is_empty() { out["domain_memory"] = json!(mem); }
+    let skills = crate::skills::match_skills(&api.root, domain, "triage", "", 2);
+    if !skills.is_empty() { out["domain_skills"] = json!(skills); }
+    Ok(out)
+}
+
+fn triage_event(api: &Api, domain: &str, args: &Value) -> Option<String> {
+    let tagged = api.mcp_actor.triage_event.trim();
+    if !tagged.is_empty() { return Some(tagged.into()); }
+    let bound = api.mcp_binding.resolve()?;
+    let (evt, exp) = (bound.triage_event.as_deref()?.trim(), bound.run_token.as_deref()?.trim());
+    if evt.is_empty() || exp.is_empty() || s(&args["run_token"]).trim() != exp { return None; }
+    let bd = bound.domain.trim();
+    (bd == "all" || api.todos.lookup(bd).ok().flatten().as_deref() == Some(domain)).then(|| evt.into())
+}
+
+fn search(api: &Api, domain: &str, args: &Value) -> Result<Value> {
+    let keyword = s(&args["keyword"]).trim().to_string();
+    if keyword.is_empty() { return Ok(error("keyword 不能为空")); }
+    let buckets = rules::load(&api.root)?;
+    if buckets["buckets"].as_object().is_none_or(|b| b.is_empty()) {
+        return Ok(error("inbox/wechat/buckets.json 缺失或无效，无法按域隔离搜索结果"));
+    }
+    let (compiled, limit, chat, since) = (rules::compile(&buckets)?, number(args, "limit", 30, 1, 80)?, s(&args["chat"]), s_or(args, "since", "30d"));
+    #[cfg(feature = "wechat-vault")]
+    let mut result = {
+        use crate::vault::{config::Config, query};
+        query::search(&Config::load(&api.root, None)?, &keyword, query::Options {
+            chat: chat.trim(), since: since.trim(), limit: (limit * 5).min(400), expand: true, redaction: None, oldest: false,
+        })?
+    };
+    #[cfg(not(feature = "wechat-vault"))]
+    let mut result = {
+        let _ = (chat, since);
+        let mut r = crate::wechat_api::vault_unavailable();
+        r["error"] = json!("当前构建未包含微信本地快照，无法搜索；近期微信消息请用 zeno_get_inbox，跨月历史请用 zeno_search_history");
+        r
+    };
+    if result["ok"] != true {
+        result["domain"] = json!(domain);
+        result["messages"] = json!([]);
+        return Ok(result);
+    }
+    let reg = api.todos.registry()?;
+    let mut kept = vec![];
+    for msg in array(&result["messages"]) {
+        let cl = rules::classify_with(&reg, msg, &compiled, false)?;
+        if cl["ignored"] != true && cl["domain"] == domain {
+            kept.push(msg.clone());
+            if kept.len() == limit { break; }
+        }
+    }
+    Ok(json!({"ok": true, "domain": domain, "keyword": keyword, "isolation_note": crate::prompts::text(crate::runtime::locale(&api.root), "mcp.wechat_isolation"), "count": kept.len(), "messages": kept}))
+}
+
+fn add(api: &Api, domain: &str, args: &Value) -> Result<Value> {
+    let title = util::clean(s(&args["title"]).trim());
+    if title.is_empty() { return Ok(error("title 不能为空")); }
+    let priority = match choice(&s(&args["priority"]), "priority", &["P0", "P1", "P2"], "P1") { Ok(p) => p, Err(e) => return Ok(error(e)) };
+    let section = match choice(&s(&args["section"]), "section", &["triage", "active", "later"], "triage") { Ok(p) => p, Err(e) => return Ok(error(e)) };
+    let mid = s(&args["message_id"]).trim().to_string();
+    let ext_refs = match parse_external_refs(args) { Ok(r) => r, Err(e) => return Ok(error(e)) };
+    let mut children = vec![];
+    if let Some(d) = opt_str(args, "detail") { children.push(d.trim().into()); }
+    let parts: Vec<String> = ["source_channel", "chat_name", "sender", "timestamp", "message_id"].iter().filter_map(|&k| {
+        let v = s(&args[k]).trim().to_string();
+        (!v.is_empty()).then(|| match k {
+            "chat_name" | "message_id" => format!("`{v}`"),
+            "timestamp" => v.chars().take(16).collect::<String>().replace('T', " "),
+            _ => v,
+        })
+    }).collect();
+    let loc = crate::runtime::locale(&api.root);
+    if !parts.is_empty() { children.push(format!("{}{}", crate::i18n::child_prefix(loc, crate::i18n::SOURCE_PREFIXES), parts.join(" · "))); }
+    if let Some(line) = crate::todos::format_external_refs_child(&ext_refs) { children.push(line); }
+    if let Some(sg) = opt_str(args, "ai_suggestion") { children.push(format!("{}{}", crate::i18n::child_prefix(loc, crate::i18n::AI_ASSIST_PREFIXES), sg.trim())); }
+    let res = api.todos.add(domain, section, priority, &format!("**{title}**"), &json!({"due": args["due"], "children": children, "dedupe_id": mid, "dedupe_refs": ext_refs}))?;
+    if res["ok"] != true { return Ok(res); }
+    Ok(json!({
+        "ok": true, "already_exists": res["already_exists"] == true, "domain": domain,
+        "id": res["todo"]["id"], "line": res["todo"]["line"], "due": res["todo"]["due"],
+        "message_id": mid, "external_refs": arr_or_empty(&res["todo"]["external_refs"]), "version": res["version"],
+    }))
+}

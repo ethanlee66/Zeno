@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "_comment": "Synthetic test fixture mirroring the owner's three domains (company / nova / personal).",
+  "domains": [
+    {
+      "id": "company",
+      "label": "公司（Globex）",
+      "short_label": "Globex",
+      "brief_tag": "Globex",
+      "aliases": ["globex", "公司"],
+      "color": "#2563eb",
+      "inbox_dir": "inbox/company",
+      "isolation": "strict",
+      "work": true,
+      "is_default": false,
+      "description": "Fixture work domain."
+    },
+    {
+      "id": "nova",
+      "label": "副业（Nova）",
+      "short_label": "Nova",
+      "brief_tag": "Nova",
+      "aliases": ["side", "副业"],
+      "color": "#059669",
+      "inbox_dir": "inbox/side",
+      "isolation": "strict",
+      "work": true,
+      "is_default": false,
+      "description": "Fixture side-project domain."
+    },
+    {
+      "id": "personal",
+      "label": "个人 / 私聊",
+      "short_label": "个人",
+      "brief_tag": "个人",
+      "aliases": ["私聊"],
+      "color": "#d97706",
+      "inbox_dir": "inbox/personal",
+      "isolation": "normal",
+      "work": false,
+      "is_default": true,
+      "description": "Fixture default domain."
+    }
+  ]
+}

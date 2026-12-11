@@ -1,0 +1,7 @@
+{
+  "_comment": "Optional cross-domain marker guard tuning. Copy to config/domain_guard.json. Markers are derived automatically from domains.json (label / short_label / brief_tag / aliases), inbox/wechat/buckets.json chat_keywords and repo names / remote paths; terms shorter than 3 CJK or 4 ASCII chars are dropped unless listed in extra_terms. allow_terms are never treated as markers.",
+  "extra_terms": {
+    "work": ["ACME", "艾克米"]
+  },
+  "allow_terms": ["e-commerce"]
+}

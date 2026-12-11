@@ -1,0 +1,12 @@
+{
+  "label": "微信",
+  "fields": [
+    {"key": "enabled", "type": "bool", "label": "启用微信采集", "default": false, "help": "总开关：关闭后不再采集任何微信消息"},
+    {"key": "wxvault3.enabled", "type": "bool", "label": "读取本地微信快照", "default": false, "help": "可选的本地只读快照（仅含该功能的构建可用；路径与密钥在隐私策略文件中配置）"},
+    {"key": "wxvault3.auto_refresh_snapshot", "type": "bool", "label": "同步前自动刷新快照", "default": true},
+    {"key": "wxvault3.expand_forward", "type": "bool", "label": "展开合并转发的聊天记录", "default": true},
+    {"key": "wxvault3.lookback_hours_initial", "type": "int", "label": "首次回溯（小时）", "default": 24, "placeholder": "24"},
+    {"key": "wxvault3.max_lookback_hours", "type": "int", "label": "最长回溯（小时）", "default": 72, "placeholder": "72", "help": "距上次同步过久时，最多回补这么多小时"},
+    {"key": "wxvault3.max_messages_per_sync", "type": "int", "label": "每次最多消息数", "default": 200, "placeholder": "200", "help": "超出时下次同步从断点继续"}
+  ]
+}

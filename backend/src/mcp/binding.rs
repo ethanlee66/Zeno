@@ -1,0 +1,196 @@
+//! Run-scoped MCP binding tying a `zeno-mcp` process to a single background triage domain.
+use crate::{runtime, util::{self, Result, expand}};
+use serde::{Deserialize, Serialize};
+use std::{fs::{self, OpenOptions, Permissions}, io::{Read, Write}, os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt}, path::{Path, PathBuf}};
+
+pub const MAX_BINDING_TTL_SECS: i64 = 2 * 3600;
+/// Per-run token in the patrol CLI's environment. Every agy process (patrol and chat) shares the workspace MCP config and
+/// thus the binding file; agy passes its environment to the MCP servers it spawns, so a `zeno-mcp` applies the file
+/// only when its `env_token` equals the file's run token.
+pub const ENV_RUN_TOKEN: &str = "ZENO_RUN_TOKEN";
+
+#[derive(Clone, Debug, Default)]
+pub struct McpBinding { pub domain: Option<String>, pub permission_mode: Option<String>, pub binding_file: Option<PathBuf>, pub env_token: Option<String> }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundRun { pub domain: String, pub permission_mode: String, pub run_token: Option<String>, pub triage_event: Option<String> }
+
+#[derive(Serialize, Deserialize)]
+struct BindingDoc {
+    domain: String,
+    #[serde(default)]
+    permission_mode: Option<String>,
+    pid: i64,
+    created_epoch: i64,
+    expires_epoch: i64,
+    run_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    triage_event: Option<String>,
+}
+
+fn pid_alive(pid: i64) -> bool {
+    if pid <= 0 || pid > i32::MAX as i64 { return false; }
+    let rc = unsafe { libc::kill(pid as i32, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Validates and parses a binding file; `None` for missing, forged-looking, stale or dead bindings.
+pub fn read_binding_file(path: &Path) -> Option<BoundRun> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.permissions().mode() & 0o077 != 0 {
+        return None;
+    }
+    let doc: BindingDoc = serde_json::from_value(util::read_json(path)).ok()?;
+    let now = chrono::Utc::now().timestamp();
+    if doc.expires_epoch <= now || doc.expires_epoch <= doc.created_epoch || doc.expires_epoch - doc.created_epoch > MAX_BINDING_TTL_SECS || !pid_alive(doc.pid) {
+        return None;
+    }
+    let (token, domain) = (doc.run_token.trim().to_string(), doc.domain.trim().to_string());
+    if token.len() < 32 || domain.is_empty() { return None; }
+    Some(BoundRun { domain, permission_mode: doc.permission_mode.unwrap_or_default(), run_token: Some(token), triage_event: doc.triage_event.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) })
+}
+
+impl McpBinding {
+    pub fn explicit(domain: &str, permission_mode: &str) -> Self {
+        let trim = |s: &str| Some(s.trim().to_string()).filter(|v| !v.is_empty());
+        Self { domain: trim(domain), permission_mode: trim(permission_mode), ..Default::default() }
+    }
+    pub fn resolve(&self) -> Option<BoundRun> {
+        if let Some(d) = self.domain.as_deref().filter(|d| !d.trim().is_empty()) {
+            return Some(BoundRun { domain: d.trim().into(), permission_mode: self.permission_mode.clone().unwrap_or_default(), run_token: None, triage_event: None });
+        }
+        let bound = read_binding_file(self.binding_file.as_ref()?)?;
+        let env = self.env_token()?;
+        (bound.run_token.as_deref() == Some(env)).then_some(bound)
+    }
+    fn env_token(&self) -> Option<&str> { self.env_token.as_deref().map(str::trim).filter(|t| !t.is_empty()) }
+    /// Fail-closed check for every tool / resource call: a process started with a run token belongs to a background
+    /// run, so a missing, mismatched, expired or dead binding refuses everything instead of falling back to unbound
+    /// (chat) behaviour. Explicit bindings and processes without the token (chat) pass.
+    pub fn check(&self) -> std::result::Result<(), String> {
+        if self.domain.as_deref().is_some_and(|d| !d.trim().is_empty()) || self.env_token().is_none() || self.resolve().is_some() { return Ok(()); }
+        Err(format!("本进程带有后台运行令牌（{ENV_RUN_TOKEN}），但找不到有效且匹配的运行绑定（缺失 / 不匹配 / 已过期 / 进程已退出），已拒绝所有工具调用"))
+    }
+}
+
+/// Per-user Zeno state dir outside the data root (`ZENO_STATE_DIR` overrides).
+pub(crate) fn state_dir() -> PathBuf {
+    let env_dir = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = env_dir("ZENO_STATE_DIR") { return dir; }
+    if cfg!(target_os = "macos") { expand("~/Library/Application Support/Zeno") }
+    else { env_dir("XDG_STATE_HOME").map(|d| d.join("zeno")).unwrap_or_else(|| expand("~/.local/state/zeno")) }
+}
+
+pub fn run_binding_path(root: &Path) -> PathBuf {
+    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    state_dir().join("run").join(format!("mcp_run_binding-{}.json", util::sha256(root.to_string_lossy().as_bytes(), 12)))
+}
+
+pub fn new_run_token() -> Result<String> {
+    let mut buf = [0u8; 16];
+    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).map_err(|e| format!("read /dev/urandom: {e}"))?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn write_binding_file(path: &Path, domain: &str, permission_mode: &str, ttl_secs: u64, run_token: &str, triage_event: Option<&str>) -> Result<()> {
+    let dir = path.parent().ok_or("missing binding dir")?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let _ = fs::set_permissions(dir, Permissions::from_mode(0o700));
+    let now = chrono::Utc::now().timestamp();
+    let ttl = (ttl_secs.max(60) as i64).min(MAX_BINDING_TTL_SECS);
+    let doc = BindingDoc {
+        domain: domain.into(), permission_mode: Some(permission_mode.into()), pid: std::process::id() as i64,
+        created_epoch: now, expires_epoch: now + ttl, run_token: run_token.into(),
+        triage_event: triage_event.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+    };
+    let tmp = dir.join(format!(".binding-{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
+    file.write_all(serde_json::to_string(&doc).map_err(|e| e.to_string())?.as_bytes())
+        .and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+pub struct BindingGuard(PathBuf);
+impl Drop for BindingGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+        runtime::unregister_cleanup_file(&self.0);
+    }
+}
+
+pub fn write_run_binding(root: &Path, domain: &str, permission_mode: &str, ttl_secs: u64, run_token: &str, triage_event: Option<&str>) -> Result<BindingGuard> {
+    let path = run_binding_path(root);
+    runtime::register_cleanup_file(&path);
+    if let Err(e) = write_binding_file(&path, domain, permission_mode, ttl_secs, run_token, triage_event) {
+        runtime::unregister_cleanup_file(&path);
+        return Err(e);
+    }
+    Ok(BindingGuard(path))
+}
+
+pub fn clear_stale_run_binding(root: &Path) {
+    let path = run_binding_path(root);
+    if path.exists() && read_binding_file(&path).is_none() { let _ = fs::remove_file(path); }
+}
+
+pub fn explicit_args(domain: &str, permission_mode: &str) -> Vec<String> {
+    vec!["--bind-domain".into(), domain.into(), "--bind-permission-mode".into(), permission_mode.into()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn explicit_file_and_security_rejections() {
+        assert!(McpBinding::default().resolve().is_none());
+        let b = McpBinding::explicit("side", "triage_safe").resolve().unwrap();
+        assert_eq!((b.domain.as_str(), b.permission_mode.as_str(), b.run_token), ("side", "triage_safe", None));
+
+        let tmp = util::test_root();
+        let path = tmp.path().join("run/binding.json");
+        let token = new_run_token().unwrap();
+        assert_eq!(token.len(), 32);
+        let with_env = |tok: Option<&str>| McpBinding { binding_file: Some(path.clone()), env_token: tok.map(str::to_string), ..Default::default() };
+        let binding = with_env(Some(&token));
+        assert!(binding.resolve().is_none());
+        write_binding_file(&path, "side", "triage_safe", 600, &token, Some("evt_123")).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        // Only the process carrying this run's token is bound; other users of the shared file (agy chat) stay unbound.
+        for other in [None, Some(""), Some("0".repeat(32).as_str())] { assert!(with_env(other).resolve().is_none(), "{other:?}"); }
+        let mut explicit = McpBinding::explicit("side", "triage_safe");
+        explicit.binding_file = Some(path.clone());
+        assert_eq!(explicit.resolve().unwrap().domain, "side", "explicit args do not need the env token");
+        let got = binding.resolve().unwrap();
+        assert_eq!((got.domain.as_str(), got.run_token.as_deref(), got.triage_event.as_deref()), ("side", Some(token.as_str()), Some("evt_123")));
+        assert!(!run_binding_path(tmp.path()).starts_with(tmp.path()));
+
+        let write_raw = |p: &Path, doc: &serde_json::Value, mode: u32| {
+            fs::write(p, doc.to_string()).unwrap();
+            fs::set_permissions(p, Permissions::from_mode(mode)).unwrap();
+        };
+        let now = chrono::Utc::now().timestamp();
+        let good = json!({"domain":"side","permission_mode":"triage_safe","pid":std::process::id(),"created_epoch":now,"expires_epoch":now+600,"run_token":"a".repeat(32)});
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let mut no_tok = good.clone(); no_tok.as_object_mut().unwrap().remove("run_token");
+        let mut expired = good.clone(); expired["expires_epoch"] = json!(now - 1);
+        let mut overlong = good.clone(); overlong["created_epoch"] = json!(now - 10); overlong["expires_epoch"] = json!(now + MAX_BINDING_TTL_SECS);
+        let mut stale = good.clone(); stale["pid"] = json!(dead);
+        let binding = with_env(Some(&"a".repeat(32)));
+        write_raw(&path, &good, 0o600);
+        assert!(binding.resolve().is_some());
+        for (doc, mode) in [(&good, 0o666), (&no_tok, 0o600), (&expired, 0o600), (&overlong, 0o600), (&stale, 0o600)] {
+            write_raw(&path, doc, mode);
+            assert!(binding.resolve().is_none());
+        }
+        fs::remove_file(&path).unwrap();
+        let real = tmp.path().join("real.json");
+        write_raw(&real, &good, 0o600);
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        assert!(binding.resolve().is_none());
+    }
+}

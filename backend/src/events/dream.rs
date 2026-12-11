@@ -1,0 +1,345 @@
+//! Nightly memory consolidation rhythm (`memory-dream`, §7): per domain, runs `memory::dream` with the brain's
+//! sandboxed single shot, auto-applies validated `Touch` ops (W6, when `dreaming.auto_touch`), submits content ops as
+//! one capped `dream` proposal per domain (merged into its pending one), then commits the cursor and the audit row.
+//! Holds only `state/locks/memory-dream.lock` — never `router.lock` — so triage keeps running. Domains are processed
+//! one by one and a failing domain does not affect the others. `shadow` writes the audit only; `off` does nothing.
+use super::*;
+use crate::{
+    api::Http,
+    brain::{self, oneshot},
+    evolution::{self, registry::{self, Submitted}},
+    memory::{self, dream::{self, DreamOutcome, Mode}, review::{self, Outcome, ReviewOp}},
+    todos::Todos,
+    usage::{self, UsageRow},
+};
+use std::path::PathBuf;
+
+const LOCK: &str = "state/locks/memory-dream.lock";
+const CREATOR: &str = "dream";
+/// Earlier proposals whose rejected ops are not proposed again.
+const REJECT_MEMORY_CREATORS: &[&str] = &["dream", "checkup"];
+const TITLE: &str = "夜间记忆整理：待审条目";
+const REASON: &str = "夜间整理依据本域原始记录核验记忆：新增、改正、冲突与归档建议（每条附原文证据，来源由系统判定）。";
+const STATE_KEY: &str = "last_memory_dream_at";
+/// Audit reason when new ops did not fit the pending proposal and the cursor was kept.
+const DEFERRED_CAP: &str = "deferred_cap";
+
+/// Model callback: `(domain, prompt) -> text`.
+pub type Llm<'a> = dyn FnMut(&str, &str) -> Result<String> + 'a;
+
+#[derive(Clone, Debug, Default)]
+pub struct Request { pub domain: Option<String>, pub mode_override: Option<Mode>, pub trigger: &'static str }
+
+/// The brain's sandboxed single shot with usage accounting (`UNSUPPORTED` without a sandboxed engine, see `oneshot::plan`).
+pub fn brain_llm(root: PathBuf, events_cfg: &Value) -> impl FnMut(&str, &str) -> Result<String> + use<> {
+    let cfg = brain::load(&root, events_cfg).map(|(_, c)| c);
+    move |domain, prompt| {
+        let cfg = cfg.as_ref().map_err(Clone::clone)?;
+        let res = oneshot::run(&root, cfg, prompt)?;
+        let model = if res.resolved_model.is_empty() { cfg.model.clone() } else { res.resolved_model.clone() };
+        let (engine, provider) = oneshot::usage_identity(&res, cfg);
+        usage::record(&root, UsageRow {
+            kind: "memory_dream", domain, session: None, event_id: None, engine, provider,
+            model: &model, ok: res.ok, duration_seconds: Some(res.duration_seconds), usage: &res.usage,
+        });
+        oneshot::text_of(res)
+    }
+}
+
+fn target_domains(root: &Path, req: &Request, wanted: &[String]) -> Result<Vec<String>> {
+    let store = Todos::new(root);
+    if let Some(d) = req.domain.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        return Ok(vec![store.lookup(d)?.ok_or_else(|| format!("未知域：{d}"))?]);
+    }
+    let all: Vec<String> = store.registry()?.domains.iter().map(|d| d.id.clone()).collect();
+    if wanted.iter().any(|w| w.trim() == "*") { return Ok(all); }
+    let picked: Vec<String> = wanted.iter().filter_map(|w| store.lookup(w).ok().flatten()).collect();
+    Ok(all.into_iter().filter(|d| picked.contains(d)).collect())
+}
+
+fn rejected_before(root: &Path) -> Vec<String> {
+    evolution::list_all(root, None).into_iter().filter(|p| REJECT_MEMORY_CREATORS.contains(&p.created_by.as_str()))
+        .flat_map(|p| p.ops).filter(|o| o.status == registry::OP_REJECTED).map(|o| o.id).collect()
+}
+
+fn payload_id(op: &ReviewOp) -> String { serde_json::to_value(op).map(|v| registry::op_id(&v)).unwrap_or_default() }
+
+/// Applies one domain's propose-mode outcome. Returns whether the cursor may advance: nothing failed and every new
+/// content op made it into the (capped) pending proposal. When the owner has not reviewed and the proposal is full,
+/// ops that do not fit are deferred (`deferred_cap`): the cursor stays so their evidence is re-read next time (the
+/// window stays bounded by `lookback_days_max` and the corpus char cap).
+fn apply(root: &Path, domain: &str, cfg: &memory::MemoryConfig, out: &mut DreamOutcome, rejected: &[String]) -> bool {
+    let rec = &mut out.record;
+    let mut touch = std::mem::take(&mut out.touch);
+    if cfg.dreaming.auto_touch && !touch.is_empty() {
+        let ops: Vec<(String, ReviewOp)> = touch.drain(..).enumerate().map(|(i, o)| (format!("touch{i}"), o)).collect();
+        match review::apply(root, domain, "domain_memory", "", &ops) {
+            Ok(rep) => rec.touch_applied = rep.results.iter().filter(|r| r.outcome == Outcome::Approved).count(),
+            Err(e) => { log(root, &format!("Memory dream touch failed ({domain}): {}", redact(&e, 160))); (rec.status, rec.reason) = (dream::STATUS_FAILED.into(), "touch_failed".into()); return false; }
+        }
+    }
+    // Ops the owner already rejected in an earlier dream / checkup proposal are not proposed again (`record.content`
+    // lists the same ops in the same order).
+    let (mut content, mut listed, mut evidenced) = (vec![], vec![], vec![]);
+    for (op, r) in std::mem::take(&mut out.content).into_iter().zip(std::mem::take(&mut rec.content)) {
+        if rejected.contains(&payload_id(&op)) {
+            rec.drops.push(dream::validate::Dropped { op: r.op, reason: dream::validate::REJECTED_BEFORE.into(), id: r.id });
+        } else {
+            if r.source == "model" { evidenced.push(payload_id(&op)); }
+            content.push(op);
+            listed.push(r);
+        }
+    }
+    rec.content = listed;
+    let cap = cfg.dreaming.max_ops_per_domain + touch.len();
+    evidenced.extend(touch.iter().map(payload_id));
+    content.extend(touch);
+    if content.is_empty() { return true; }
+    match evolution::submit_memory_ops(root, domain, "domain_memory", "", TITLE, REASON, CREATOR, &content, Some(cap)) {
+        Ok((doc, how, deferred)) => {
+            rec.proposal_id = Some(doc.id);
+            rec.proposal_status = Some(match how { Submitted::Created => "created", Submitted::Merged => "merged", Submitted::Duplicate => "unchanged" }.into());
+            // Only evidence-backed (model) ops hold the cursor; deterministic checkup archives come back every run.
+            let held = deferred.iter().any(|id| evidenced.contains(id));
+            if held { rec.reason = DEFERRED_CAP.into(); }
+            !held
+        }
+        Err(e) => { log(root, &format!("Memory dream proposal failed ({domain}): {}", redact(&e, 160))); (rec.status, rec.reason) = (dream::STATUS_FAILED.into(), "submit_failed".into()); false }
+    }
+}
+
+/// Runs consolidation while holding the dream lock. Domains run one after another; each gets its own audit row.
+pub fn run_locked(root: &Path, req: &Request, llm: &mut Llm, _lock: util::Lock) -> Result<Value> {
+    let mut cfg = memory::load_config(root);
+    if let Some(m) = req.mode_override { cfg.dreaming.mode = m.as_str().into(); }
+    let mode = Mode::parse(&cfg.dreaming.mode).unwrap_or(Mode::Propose);
+    if mode == Mode::Off { return Ok(json!({"ok": true, "mode": "off", "skipped": "off", "domains": []})); }
+    let domains = target_domains(root, req, &cfg.dreaming.domains)?;
+    let rejected = if mode == Mode::Propose { rejected_before(root) } else { vec![] };
+    let mut rows = vec![];
+    for d in &domains {
+        let mut out = dream::run_domain(root, d, &cfg, req.trigger, &mut |p| llm(d, p));
+        let advance = mode == Mode::Propose && apply(root, d, &cfg, &mut out, &rejected);
+        if let Err(e) = dream::commit(root, d, &mut out, advance) { log(root, &format!("Memory dream audit failed ({d}): {}", redact(&e, 160))); }
+        let r = &out.record;
+        rows.push(json!({
+            "domain": d, "status": r.status, "reason": r.reason, "evidence": r.evidence, "new_evidence": r.new_evidence,
+            "touch_applied": r.touch_applied, "content": r.content.len(), "dropped": r.drops.len(), "proposal_id": r.proposal_id,
+        }));
+    }
+    Ok(json!({"ok": true, "mode": mode.as_str(), "trigger": req.trigger, "domains": rows}))
+}
+
+pub fn run_with(root: &Path, req: &Request, llm: &mut Llm) -> Result<Value> {
+    let Some(lock) = util::Lock::wait(&root.join(LOCK), 0.0)? else { return Ok(json!({"ok": false, "busy": true, "rhythm": "memory_dream"})) };
+    run_locked(root, req, llm, lock)
+}
+
+/// `zeno-event-router --mode memory-dream` (desktop scheduler, `dreaming.time`). `--dry-run` runs in shadow mode.
+pub fn run(root: &Path, events_cfg: &Value, options: &Options) -> Result<Value> {
+    let req = Request { domain: None, mode_override: options.dry_run.then_some(Mode::Shadow), trigger: "schedule" };
+    let mut llm = brain_llm(root.to_path_buf(), events_cfg);
+    let res = run_with(root, &req, &mut llm)?;
+    if res["ok"] == true && !options.dry_run {
+        let _ = update_state(root, |st| { st[STATE_KEY] = json!(iso(Local::now().fixed_offset())); });
+    }
+    Ok(res)
+}
+
+/// `POST /api/memory/dream/run` `{domain?, mode_override?: "shadow"}`: validates, takes the dream lock, and runs in a
+/// background thread (a model call per domain can take minutes); the result lands in `GET /api/memory/dreams`.
+pub fn run_api(root: &Path, body: &Value) -> Result<Http> {
+    let mode_override = match s(&body["mode_override"]).trim() {
+        "" => None,
+        "shadow" => Some(Mode::Shadow),
+        other => return Ok(crate::api::error(400, format!("mode_override 只支持 shadow（收到 {other}）"))),
+    };
+    let domain = Some(s(&body["domain"])).filter(|d| !d.trim().is_empty());
+    let req = Request { domain, mode_override, trigger: "manual" };
+    let cfg = memory::load_config(root);
+    let mode = mode_override.map_or(cfg.dreaming.mode.clone(), |m| m.as_str().into());
+    if mode == "off" { return Ok(crate::api::error(400, "夜间整理已关闭（dreaming.mode=off）；可传 mode_override=shadow 预览")); }
+    let domains = match target_domains(root, &req, &cfg.dreaming.domains) { Ok(d) => d, Err(e) => return Ok(crate::api::error(400, e)) };
+    let Some(lock) = util::Lock::wait(&root.join(LOCK), 0.0)? else { return Ok(crate::api::error(409, "夜间整理正在运行，请稍后查看整理记录")) };
+    let events_cfg = util::read_json(&root.join("config/events.json"));
+    let root_buf = root.to_path_buf();
+    std::thread::spawn(move || {
+        let mut llm = brain_llm(root_buf.clone(), &events_cfg);
+        if let Err(e) = run_locked(&root_buf, &req, &mut llm, lock) { log(&root_buf, &format!("Memory dream failed: {}", redact(&e, 160))); }
+    });
+    Ok((202, json!({"ok": true, "started": true, "async": true, "domains": domains, "mode": mode})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{evolution::list_all, memory::{MemoryOp, dream::tests::{dream_root, model_reply}}};
+
+    fn manual(domain: &str, shadow: bool) -> Request { Request { domain: Some(domain.into()), mode_override: shadow.then_some(Mode::Shadow), trigger: "manual" } }
+    fn file(r: &Path) -> String { memory::read_domain_raw(r, "work") }
+    fn today_msg(r: &Path, id: &str, content: &str) {
+        let domain = if id.starts_with("wx3:p") { "personal" } else { "work" };
+        util::append_jsonl(&r.join(format!("inbox/wechat/processed-{}.jsonl", Local::now().format("%Y-%m-%d"))),
+            &[json!({"id": id, "domain": domain, "direction": "in", "timestamp": Local::now().to_rfc3339(), "content": content})]).unwrap();
+    }
+
+    #[test]
+    fn propose_mode_auto_touches_proposes_capped_ops_and_advances_cursor_without_router_lock() {
+        let root = dream_root();
+        let r = root.path();
+        // Triage holds router.lock the whole time: dreaming must neither need nor block on it.
+        let _router = util::Lock::wait(&r.join("state/locks/router.lock"), 0.0).unwrap().unwrap();
+        let mut calls = vec![];
+        let res = run_with(r, &manual("work", false), &mut |d, _| { calls.push(d.to_string()); Ok(model_reply()) }).unwrap();
+        assert_eq!((res["ok"].as_bool(), calls), (Some(true), vec!["work".to_string()]));
+        assert!(file(r).contains("`src:wx3:in1` `src:wx3:new1` `seen:"), "touch applied: {}", file(r));
+        let pending = list_all(r, Some("pending_approval"));
+        assert_eq!(pending.len(), 1);
+        let p = &pending[0];
+        assert_eq!((p.created_by.as_str(), p.scope.as_str(), p.ops.len()), ("dream", "work", 3));
+        let row = &dream::recent_runs(r, 1)[0];
+        assert_eq!((row.touch_applied, row.proposal_id.as_deref(), row.cursor_advanced), (1, Some(p.id.as_str()), true));
+
+        // A later run with only a Touch applies it and proposes nothing; the pending conflict still approves.
+        today_msg(r, "wx3:new2", "李四今天还在处理后端接口");
+        let touch2 = json!({"ops": [{"op": "touch", "id": "0a000002", "confidence": 0.9, "evidence": [{"src_id": "wx3:new2", "excerpt": "李四今天还在处理后端接口"}]}]}).to_string();
+        run_with(r, &manual("work", false), &mut |_, _| Ok(touch2.clone())).unwrap();
+        assert!(file(r).contains("`src:wx3:new2`"));
+        let doc = evolution::read(r, &p.id).unwrap().unwrap();
+        let conflict = doc.ops.iter().find(|o| o.payload["op"]["op"] == "conflict").unwrap();
+        let (code, body) = evolution::approve_api(r, &json!({"id": doc.id, "confirm": true, "content_hash": doc.content_hash, "op_ids": [conflict.id]})).unwrap();
+        assert_eq!((code, body["results"][0]["outcome"].as_str()), (200, Some("approved")), "{body}");
+        assert!(file(r).contains("## 冲突待定"));
+    }
+
+    #[test]
+    fn merges_into_the_pending_dream_proposal_by_priority_and_skips_rejected_ops() {
+        let root = dream_root();
+        let r = root.path();
+        run_with(r, &manual("work", false), &mut |_, _| Ok(model_reply())).unwrap();
+        let first = list_all(r, Some("pending_approval"))[0].clone();
+        // Owner rejects one append; a later run re-proposing it skips it, and a new Replace outranks the Appends.
+        let rejected = first.ops.iter().find(|o| o.payload["op"]["kind"] == "person").unwrap().id.clone();
+        evolution::reject_api(r, &json!({"id": first.id, "op_ids": [rejected]})).unwrap();
+        today_msg(r, "wx3:new3", "张三下月转岗去做产品");
+        let reply = json!({"ops": [
+            {"op": "append", "kind": "person", "text": "王五负责测试", "confidence": 0.9, "evidence": [{"src_id": "wx3:new1", "excerpt": "王五下周起负责测试"}]},
+            {"op": "replace", "id": "0a000001", "text": "张三下月转岗做产品", "reason": "转岗", "confidence": 0.9, "evidence": [{"src_id": "wx3:new3", "excerpt": "张三下月转岗去做产品"}]},
+        ]}).to_string();
+        run_with(r, &manual("work", false), &mut |_, _| Ok(reply.clone())).unwrap();
+        let pending = list_all(r, Some("pending_approval"));
+        assert_eq!(pending.len(), 1, "merged, not a second proposal");
+        let merged = &pending[0];
+        assert_eq!(merged.id, first.id);
+        let kinds: Vec<String> = merged.ops.iter().map(|o| format!("{}:{}", o.payload["op"]["op"].as_str().unwrap(), o.status)).collect();
+        assert_eq!(kinds, vec!["conflict:pending", "append:rejected", "append:pending", "replace:pending"], "decided ops stay and do not count toward the cap");
+        let row = &dream::recent_runs(r, 1)[0];
+        assert!(row.drops.iter().any(|d| d.reason == dream::validate::REJECTED_BEFORE), "{:?}", row.drops);
+        assert_eq!(row.proposal_status.as_deref(), Some("merged"));
+
+        // An auto-applied Touch on the same line does not make the pending Replace stale.
+        today_msg(r, "wx3:new4", "张三这周仍在负责前端");
+        let touch = json!({"ops": [{"op": "touch", "id": "0a000001", "confidence": 0.9, "evidence": [{"src_id": "wx3:new4", "excerpt": "张三这周仍在负责前端"}]}]}).to_string();
+        run_with(r, &manual("work", false), &mut |_, _| Ok(touch.clone())).unwrap();
+        assert!(file(r).contains("`src:wx3:new4`"));
+        let doc = evolution::read(r, &first.id).unwrap().unwrap();
+        let replace = doc.ops.iter().find(|o| o.payload["op"]["op"] == "replace").unwrap();
+        let (code, body) = evolution::approve_api(r, &json!({"id": doc.id, "confirm": true, "content_hash": doc.content_hash, "op_ids": [replace.id]})).unwrap();
+        assert_eq!((code, body["results"][0]["outcome"].as_str()), (200, Some("approved")), "{body}");
+        assert!(file(r).contains("张三下月转岗做产品"));
+    }
+
+    #[test]
+    fn ops_that_do_not_fit_an_unreviewed_proposal_keep_the_cursor() {
+        let root = dream_root();
+        let r = root.path();
+        run_with(r, &manual("work", false), &mut |_, _| Ok(model_reply())).unwrap();
+        let first = list_all(r, Some("pending_approval"))[0].clone();
+        assert_eq!(first.ops.len(), 3, "the pending proposal is at the cap");
+        let cursor = dream::load_cursors(r).remove("work").unwrap();
+        // The owner has not reviewed; a new equal-priority Append cannot fit (older pending ops keep their place).
+        today_msg(r, "wx3:new5", "赵六从下周开始负责运维值班");
+        let reply = json!({"ops": [{"op": "append", "kind": "person", "text": "赵六负责运维值班", "confidence": 0.9, "evidence": [{"src_id": "wx3:new5", "excerpt": "赵六从下周开始负责运维值班"}]}]}).to_string();
+        for _ in 0..2 {
+            run_with(r, &manual("work", false), &mut |_, _| Ok(reply.clone())).unwrap();
+            let row = &dream::recent_runs(r, 1)[0];
+            assert_eq!((row.reason.as_str(), row.cursor_advanced, row.new_evidence), (DEFERRED_CAP, false, 1), "the deferred evidence is re-read next time");
+            assert_eq!(dream::load_cursors(r)["work"], cursor);
+            assert_eq!(evolution::read(r, &first.id).unwrap().unwrap().ops.len(), 3);
+        }
+        // A stuck review never widens the window past lookback_days_max.
+        let cfg = memory::load_config(r).dreaming;
+        let today = Local::now().date_naive();
+        let stale = memory::dream::corpus::DomainCursor { through: "2020-01-01".into(), ..Default::default() };
+        assert_eq!(memory::dream::corpus::since(Some(&stale), &cfg, today), today - chrono::Duration::days(i64::from(cfg.lookback_days_max)));
+        // Once the owner decides an op, the deferred one fits and the cursor moves on.
+        evolution::reject_api(r, &json!({"id": first.id, "op_ids": [first.ops[2].id]})).unwrap();
+        run_with(r, &manual("work", false), &mut |_, _| Ok(reply.clone())).unwrap();
+        let row = &dream::recent_runs(r, 1)[0];
+        assert_eq!((row.reason.as_str(), row.cursor_advanced, row.proposal_status.as_deref()), ("", true, Some("merged")));
+    }
+
+    #[test]
+    fn shadow_writes_audit_only_and_failures_keep_the_cursor() {
+        let root = dream_root();
+        let r = root.path();
+        let before = file(r);
+        let res = run_with(r, &manual("work", true), &mut |_, _| Ok(model_reply())).unwrap();
+        assert_eq!(res["mode"], "shadow");
+        assert_eq!(file(r), before, "no touch, no lazy ids");
+        assert!(list_all(r, None).is_empty() && dream::load_cursors(r).is_empty());
+        let row = &dream::recent_runs(r, 1)[0];
+        assert_eq!((row.mode.as_str(), row.content.len(), row.touch.len(), row.touch_applied, row.cursor_advanced), ("shadow", 3, 1, 0, false));
+        // Invalid JSON: nothing proposed, cursor unchanged; the next run sees the same evidence as new.
+        run_with(r, &manual("work", false), &mut |_, _| Ok("今晚没有发现".into())).unwrap();
+        assert!(dream::load_cursors(r).is_empty() && list_all(r, None).is_empty());
+        assert_eq!(dream::recent_runs(r, 1)[0].reason, "invalid_json");
+        // One failing domain does not stop the others.
+        today_msg(r, "wx3:p9", "周六去看展");
+        util::write_json(&r.join("config/memory.json"), &json!({"dreaming": {"domains": ["work", "personal"]}})).unwrap();
+        let all = Request { trigger: "schedule", ..Default::default() };
+        let res = run_with(r, &all, &mut |d, _| if d == "work" { Err("boom".into()) } else { Ok("{\"ops\": []}".into()) }).unwrap();
+        let st: Vec<(String, String)> = res["domains"].as_array().unwrap().iter().map(|d| (s(&d["domain"]), s(&d["status"]))).collect();
+        assert_eq!(st, vec![("work".into(), "failed".into()), ("personal".into(), "ok".into())]);
+        assert!(dream::load_cursors(r).contains_key("personal") && !dream::load_cursors(r).contains_key("work"));
+    }
+
+    #[test]
+    fn unsupported_provider_degrades_to_checkup_only_and_lock_and_api_validate() {
+        assert_eq!(dream::UNSUPPORTED, oneshot::UNSUPPORTED);
+        let root = dream_root();
+        let r = root.path();
+        // opencode has no sandboxed single shot (and Fast Brain fallback is off by default).
+        util::write_json(&r.join("config/brain.json"), &json!({"provider": "opencode"})).unwrap();
+        let mut llm = brain_llm(r.to_path_buf(), &json!({}));
+        run_with(r, &manual("work", false), &mut llm).unwrap();
+        let row = &dream::recent_runs(r, 1)[0];
+        assert_eq!((row.status.as_str(), row.reason.as_str(), row.cursor_advanced), ("skipped", "unsupported_provider", false));
+        let p = &list_all(r, Some("pending_approval"))[0];
+        assert!(p.ops.iter().all(|o| o.payload["op"]["op"] == "archive"), "checkup archive only");
+        assert!(matches!(serde_json::from_value::<ReviewOp>(p.ops[0].payload.clone()).unwrap().op, MemoryOp::Archive { .. }));
+
+        let held = util::Lock::wait(&r.join(LOCK), 0.0).unwrap().unwrap();
+        assert_eq!(run_with(r, &manual("work", false), &mut |_, _| unreachable!()).unwrap()["busy"], true);
+        assert_eq!(run_api(r, &json!({"domain": "work"})).unwrap().0, 409);
+        drop(held);
+        assert_eq!(run_api(r, &json!({"domain": "mars"})).unwrap().0, 400);
+        assert_eq!(run_api(r, &json!({"mode_override": "propose"})).unwrap().0, 400);
+        util::write_json(&r.join("config/memory.json"), &json!({"dreaming": {"mode": "off"}})).unwrap();
+        assert_eq!(run_api(r, &json!({})).unwrap().0, 400);
+        assert_eq!(run_with(r, &Request { trigger: "schedule", ..Default::default() }, &mut |_, _| unreachable!()).unwrap()["skipped"], "off");
+    }
+
+    #[test]
+    fn router_mode_records_last_run_and_dry_run_is_shadow() {
+        let root = dream_root();
+        let r = root.path();
+        let opts = |dry_run| Options { mode: "memory-dream".into(), dry_run, ..Default::default() };
+        let dry = super::super::run(r, &opts(true)).unwrap();
+        assert_eq!((dry["ok"].as_bool(), dry["mode"].as_str()), (Some(true), Some("shadow")));
+        assert!(!r.join("state/event_state.json").exists() && list_all(r, None).is_empty());
+        let live = super::super::run(r, &opts(false)).unwrap();
+        assert_eq!((live["ok"].as_bool(), live["trigger"].as_str()), (Some(true), Some("schedule")));
+        assert!(util::read_json(&r.join("state/event_state.json"))[STATE_KEY].is_string(), "the supervisor reads last_memory_dream_at");
+    }
+}

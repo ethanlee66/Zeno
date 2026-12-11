@@ -1,0 +1,101 @@
+{
+  "_comment": "Copy to config/sources.json. Every collector below is a disabled template (enabled=false): fill in your real profile / URL / repos / credential names, then flip enabled to true (or configure them in the console: 设置 → 域与数据源). Disabled collectors are skipped by zeno-sync and make no network calls.",
+  "schedule_hint": "hourly 08-22 & 23:30 evening review",
+  "domains": {
+    "work": {
+      "feishu": {
+        "enabled": false,
+        "profile": "work",
+        "lookback_hours_initial": 48,
+        "max_messages_per_sync": 80,
+        "collect_flags": true,
+        "collect_tasks": true,
+        "collect_shortcuts": true,
+        "collect_recent_messages": true,
+        "collect_mail": false,
+        "collect_approvals": false,
+        "watch_chat_ids": []
+      },
+      "gitlab": {
+        "enabled": false,
+        "base_url": "https://gitlab.example.com",
+        "no_proxy": false,
+        "keychain_service": "zeno-work-gitlab-token",
+        "env_var": "ZENO_WORK_GITLAB_TOKEN",
+        "local_repo_roots": ["/path/to/work/repos"],
+        "recent_commit_hours": 72
+      },
+      "mail": {
+        "enabled": false,
+        "accounts": [
+          {
+            "id": "main",
+            "label": "Work mail",
+            "enabled": false,
+            "provider": "imap",
+            "host": "imap.example.com",
+            "port": 993,
+            "tls": "implicit",
+            "username": "you@example.com",
+            "auth": "password",
+            "keychain_service": "zeno-work-mail-main",
+            "env_var": "ZENO_WORK_MAIL_MAIN_PASSWORD",
+            "folders": [],
+            "include_sent": true,
+            "lookback_days_initial": 14,
+            "max_messages_per_sync": 100,
+            "self_aliases": ["alias@example.com"]
+          },
+          {
+            "id": "exchange",
+            "label": "Exchange (EWS)",
+            "enabled": false,
+            "provider": "ews",
+            "host": "mail.example.com",
+            "ews_url": "https://mail.example.com/EWS/Exchange.asmx",
+            "username": "you@example.com",
+            "auth": "ntlm",
+            "keychain_service": "zeno-work-mail-exchange",
+            "env_var": "ZENO_WORK_MAIL_EXCHANGE_PASSWORD",
+            "folders": [],
+            "include_sent": true,
+            "lookback_days_initial": 14,
+            "max_messages_per_sync": 100,
+            "self_aliases": []
+          }
+        ]
+      }
+    },
+    "side": {
+      "cnb": {
+        "enabled": false,
+        "host": "https://cnb.cool",
+        "keychain_service": "zeno-side-cnb-token",
+        "env_var": "ZENO_SIDE_CNB_TOKEN",
+        "credential_workdir": "/path/to/side/some-repo",
+        "repos": ["owner/repo"],
+        "local_repo_roots": ["/path/to/side/repos"],
+        "recent_commit_hours": 72
+      },
+      "feishu": {
+        "enabled": false,
+        "profile": "side",
+        "lookback_hours_initial": 48,
+        "max_messages_per_sync": 50,
+        "collect_flags": true,
+        "collect_shortcuts": true,
+        "collect_recent_messages": true,
+        "watch_chat_ids": []
+      }
+    }
+  },
+  "wechat": {
+    "enabled": true,
+    "queue_dir": "inbox/wechat/queue",
+    "buckets_file": "inbox/wechat/buckets.json",
+    "wxvault3": {
+      "enabled": false,
+      "config_file": "config/wxvault3.json"
+    }
+  }
+}

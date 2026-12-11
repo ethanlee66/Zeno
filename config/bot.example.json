@@ -1,0 +1,20 @@
+{
+  "_comment": "Copy to config/bot.json (gitignored). Feishu private assistant Bot via lark-cli long-lived WebSocket events; only responds to owner_open_id in private 1:1 (p2p) chats.",
+  "enabled": false,
+  "provider": "feishu",
+  "feishu": {
+    "profile": "personal_bot",
+    "owner_open_id": "ou_replace_with_your_open_id",
+    "allow_all_domains": true,
+    "default_domain": "all",
+    "push_events": [
+      "morning_brief",
+      "evening_wrapup",
+      "weekly_review",
+      "due_soon_15m",
+      "t3_proposal",
+      "t3_finished"
+    ],
+    "engine_override": ""
+  }
+}

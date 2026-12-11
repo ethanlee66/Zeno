@@ -1,0 +1,1 @@
+- Read, then verify: check the memory injected above before deciding; when it contradicts this run's raw messages, the raw messages win — and point out which memory may be outdated (cite its `mem:` ID).

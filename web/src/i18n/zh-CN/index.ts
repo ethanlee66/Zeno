@@ -1,0 +1,21 @@
+import ask from "./ask";
+import brief from "./brief";
+import common from "./common";
+import errors from "./errors";
+import evolution from "./evolution";
+import memory from "./memory";
+import misc from "./misc";
+import onboarding from "./onboarding";
+import settings from "./settings";
+import shell from "./shell";
+import sources from "./sources";
+import todos from "./todos";
+import usage from "./usage";
+import verify from "./verify";
+import wechat from "./wechat";
+
+/** Source-of-truth dictionary. Other locales must satisfy `Messages` (same keys, same function signatures). */
+const zhCN = { ask, brief, common, errors, evolution, memory, misc, onboarding, todos, verify, settings, shell, sources, wechat, usage };
+
+export type Messages = typeof zhCN;
+export default zhCN;

@@ -1,0 +1,62 @@
+import type { ReactNode } from "react";
+import { Dialog as RadixDialog } from "radix-ui";
+import { cn } from "../../utils/cn";
+
+export const Dialog = RadixDialog.Root;
+export const DialogTitle = RadixDialog.Title;
+export const DialogDescription = RadixDialog.Description;
+
+export interface DialogContentProps {
+  children: ReactNode; className?: string; overlayClassName?: string;
+  forceMount?: true; open?: boolean; onBackdropClick?: () => void; "aria-label"?: string;
+}
+
+const OVERLAY_BASE = "zeno-animate-fade fixed inset-0 z-50 bg-stone-900/35 backdrop-blur-xs";
+const SHEET_SIDE = {
+  left: "zeno-animate-slide-left inset-y-0 left-0 w-[264px] border-r bg-[#ebeae5]",
+  right: "zeno-animate-slide-right inset-y-0 right-0 w-full max-w-[440px] border-l",
+  bottom: "zeno-animate-slide-up inset-x-0 bottom-0 h-[82vh] rounded-t-2xl border-t",
+};
+
+export function DialogContent({ children, className, overlayClassName, forceMount, open, onBackdropClick, "aria-label": ariaLabel }: DialogContentProps) {
+  return (
+    <RadixDialog.Portal forceMount={forceMount}>
+      {forceMount ? (
+        <div
+          aria-hidden="true"
+          onClick={(e) => { if (e.target === e.currentTarget) onBackdropClick?.(); }}
+          className={cn(OVERLAY_BASE, overlayClassName, !open && "hidden")}
+        />
+      ) : (
+        <RadixDialog.Overlay className={cn(OVERLAY_BASE, overlayClassName)} />
+      )}
+      <RadixDialog.Content
+        forceMount={forceMount} aria-label={ariaLabel} aria-hidden={forceMount && open === false ? true : undefined}
+        onPointerDownOutside={forceMount ? (e) => e.preventDefault() : undefined}
+        onFocusOutside={forceMount ? (e) => e.preventDefault() : undefined}
+        onInteractOutside={forceMount ? (e) => e.preventDefault() : undefined}
+        onEscapeKeyDown={forceMount ? (e) => { if (!open) e.preventDefault(); } : undefined}
+        className={cn(
+          "zeno-animate-zoom fixed top-1/2 left-1/2 z-50 w-[calc(100vw-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-2xl outline-none",
+          forceMount && "data-[state=closed]:hidden data-[state=closed]:pointer-events-none",
+          className,
+        )}
+      >
+        {children}
+      </RadixDialog.Content>
+    </RadixDialog.Portal>
+  );
+}
+
+export interface SheetContentProps { side?: "left" | "right" | "bottom"; children: ReactNode; className?: string; "aria-label"?: string; }
+
+export function SheetContent({ side = "right", children, className, "aria-label": ariaLabel }: SheetContentProps) {
+  return (
+    <RadixDialog.Portal>
+      <RadixDialog.Overlay className="zeno-animate-fade fixed inset-0 z-40 bg-stone-900/25 backdrop-blur-[1px]" />
+      <RadixDialog.Content aria-label={ariaLabel} className={cn("fixed z-40 flex flex-col border-stone-200 bg-white shadow-xl outline-none", SHEET_SIDE[side], className)}>
+        {children}
+      </RadixDialog.Content>
+    </RadixDialog.Portal>
+  );
+}

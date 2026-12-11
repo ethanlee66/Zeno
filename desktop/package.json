@@ -1,0 +1,31 @@
+{
+  "name": "zeno-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Zeno cross-platform Electron desktop shell & background supervisor",
+  "main": "dist/main/index.js",
+  "scripts": {
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "pnpm build:backend && tsc -p tsconfig.json",
+    "dev": "pnpm build:backend && tsc -p tsconfig.json && electron .",
+    "pack:mac": "pnpm build:backend && tsc -p tsconfig.json && electron-builder --mac dir",
+    "dist:mac": "pnpm build:backend && tsc -p tsconfig.json && electron-builder --mac dmg",
+    "dist:win": "pnpm build:backend && tsc -p tsconfig.json && electron-builder --win nsis",
+    "dist:linux": "pnpm build:backend && tsc -p tsconfig.json && electron-builder --linux AppImage",
+    "install:mac": "node scripts/install-macos.mjs",
+    "build:calendar": "node scripts/build-calendar-helper.mjs",
+    "test": "tsc -p tsconfig.json && node --test dist/tests/*.test.js scripts/*.test.mjs",
+    "build:backend": "node scripts/build-backend.mjs"
+  },
+  "packageManager": "pnpm@10.6.5",
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2"
+  }
+}

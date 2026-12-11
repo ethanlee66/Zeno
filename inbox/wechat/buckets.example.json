@@ -1,0 +1,29 @@
+{
+  "default_bucket": "私聊",
+  "buckets": {
+    "Work": {
+      "domain": "work",
+      "chat_keywords": [
+        "公司",
+        "项目组",
+        "研发群",
+        "re:^Acme.*(项目|研发|测试)"
+      ],
+      "content_keywords": []
+    },
+    "Side": {
+      "domain": "side",
+      "chat_keywords": [
+        "售前",
+        "客户",
+        "re:SideProject.*(合作|对接)"
+      ],
+      "content_keywords": []
+    },
+    "私聊": {
+      "domain": "personal",
+      "chat_keywords": [],
+      "content_keywords": []
+    }
+  }
+}

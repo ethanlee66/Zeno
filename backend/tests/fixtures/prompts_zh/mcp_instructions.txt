@@ -1,0 +1,3 @@
+Zeno 本地 MCP。严格区分各域（work = 工作；personal = 个人），严禁串域。先调用 zeno_sync 刷新，再调用 zeno_list_domains 取域地图，然后逐域调用 zeno_get_inbox 提炼真实待办并调用 zeno_add_todo / zeno_write_brief。
+=====
+Zeno 本地 MCP。严格区分各域（work = 工作），严禁串域。

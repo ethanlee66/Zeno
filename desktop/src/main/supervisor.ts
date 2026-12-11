@@ -1,0 +1,493 @@
+import { ChildProcess, spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { calendarHelperPath } from "./calendar";
+import { t, type Locale } from "./i18n";
+
+export type DaemonKey = "feishu_events" | "feishu_bot" | "reminders" | "prescreen" | "watch" | "catchup" | "rhythms" | "memory_dream";
+export type RhythmKind = "morning_brief" | "evening_wrapup" | "weekly_review" | "memory_dream";
+export type RhythmMode = "morning-brief" | "evening-wrapup" | "weekly-review" | "memory-dream";
+type KeepAliveKey = "web" | "feishu_events" | "feishu_bot";
+
+export interface RhythmRule { enabled: boolean; time: string; days: number[] }
+export interface SchedulesConfig {
+  reminders: { enabled: boolean; intervalMinutes: number };
+  morning_brief: RhythmRule;
+  evening_wrapup: RhythmRule;
+  weekly_review: RhythmRule;
+  /** Nightly memory consolidation: time from `config/memory.json` `dreaming.time`, off when `dreaming.mode` is "off". */
+  memory_dream: RhythmRule;
+}
+export interface DaemonStatusItem {
+  key: DaemonKey; label: string; title: string; loaded: boolean;
+  running: boolean; pid: string | null; last_exit: string | null; managed_by: "desktop";
+}
+export interface SupervisorStatusSnapshot {
+  webRunning: boolean; webPid: number | null; webLastExit: number | null; daemons: DaemonStatusItem[];
+}
+export interface SupervisorOptions {
+  codeDir: string; zenoRoot: string; backendDir: string; childPath: string;
+  port: number; bridgeUrl: string; bridgeToken: string; externalServer?: boolean;
+  onStatusChange?: (snapshot: SupervisorStatusSnapshot) => void;
+  /** UI locale for daemon titles / messages (re-read on every status call); defaults to zh-CN. */
+  getLocale?: () => Locale;
+}
+export interface PrescreenSettings { enabled: boolean; intervalMinutes: number }
+
+/** Daemon titles are localized in i18n.ts (`daemon.<key>`). */
+const JOB_SPECS: Record<"web" | DaemonKey, readonly [suffix: string, logStem: string]> = {
+  web: ["web", "launchd-web"],
+  feishu_events: ["feishu-events", "launchd-feishu"],
+  feishu_bot: ["feishu-bot", "launchd-feishu-bot"],
+  reminders: ["reminders", "launchd-reminders"],
+  prescreen: ["prescreen", "launchd-prescreen"],
+  watch: ["watch", "launchd-watch"],
+  catchup: ["catchup", "launchd-catchup"],
+  rhythms: ["rhythms", "launchd-rhythms"],
+  memory_dream: ["memory-dream", "launchd-memory-dream"],
+};
+const DAEMON_ORDER: DaemonKey[] = ["feishu_events", "feishu_bot", "reminders", "prescreen", "watch", "catchup", "rhythms", "memory_dream"];
+const RHYTHM_KINDS: readonly RhythmKind[] = ["morning_brief", "evening_wrapup", "weekly_review", "memory_dream"];
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+const KEEP_LOG_BYTES = 1024 * 1024;
+export const FEISHU_BOT_CONFIG_INVALID_EXIT = 1;
+export const REMINDERS_MAX_INTERVAL_MINUTES = 10;
+export const RHYTHM_GRACE_MS = 10 * 60_000;
+
+const DEFAULT_SCHEDULES: SchedulesConfig = {
+  reminders: { enabled: true, intervalMinutes: 2 },
+  morning_brief: { enabled: true, time: "08:30", days: [1, 2, 3, 4, 5, 6, 7] },
+  evening_wrapup: { enabled: true, time: "22:30", days: [1, 2, 3, 4, 5, 6, 7] },
+  weekly_review: { enabled: true, time: "20:00", days: [7] },
+  memory_dream: { enabled: true, time: "23:30", days: [1, 2, 3, 4, 5, 6, 7] },
+};
+const STRIP_ENV_EXACT = new Set(["ELECTRON_RUN_AS_NODE", "CLAUDECODE", "GEMINI_HOME", "CODEX_THREAD_ID"]);
+const STRIP_ENV_PREFIXES = ["CLAUDE_CODE_", "ANTIGRAVITY_", "AGY_", "CODEX_SANDBOX"];
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const formatYmd = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const isAlive = (p?: ChildProcess) => Boolean(p?.pid && !p.killed && p.exitCode === null);
+
+function readJsonObj(filePath: string): Record<string, unknown> | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = JSON.parse(fs.readFileSync(filePath, "utf-8"));
+    return raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readEventStateTimestampMs(zenoRoot: string, key: string): number {
+  const raw = readJsonObj(path.join(zenoRoot, "state", "event_state.json"));
+  const ts = raw && typeof raw[key] === "string" ? Date.parse(raw[key] as string) : NaN;
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+export function readBotEnabled(zenoRoot: string): boolean {
+  const raw = readJsonObj(path.join(zenoRoot, "config", "bot.json"));
+  if (!raw || raw.enabled !== true || !raw.feishu || typeof raw.feishu !== "object") return false;
+  const f = raw.feishu as Record<string, unknown>;
+  const profile = typeof f.profile === "string" ? f.profile.trim() : "";
+  const owner = typeof f.owner_open_id === "string" ? f.owner_open_id.trim() : "";
+  return profile.length > 0 && owner.startsWith("ou_");
+}
+
+export function botConfigSignature(zenoRoot: string): string {
+  const h = crypto.createHash("sha256");
+  for (const name of ["bot.json", "sources.json", "events.json"]) {
+    h.update(`${name}\0`);
+    try { h.update(fs.readFileSync(path.join(zenoRoot, "config", name))); } catch { h.update("<missing>"); }
+    h.update("\0");
+  }
+  return h.digest("hex");
+}
+
+export const shouldRestartFeishuBot = (code: number | null, botEnabled: boolean): boolean =>
+  botEnabled && code !== FEISHU_BOT_CONFIG_INVALID_EXIT;
+
+export function readPrescreenSettings(zenoRoot: string): PrescreenSettings {
+  const ps = readJsonObj(path.join(zenoRoot, "config", "events.json"))?.triage_prescreen;
+  if (!ps || typeof ps !== "object") return { enabled: true, intervalMinutes: 30 };
+  const obj = ps as Record<string, unknown>;
+  const rawMin = Number(obj.interval_minutes);
+  return { enabled: obj.enabled !== false, intervalMinutes: Number.isFinite(rawMin) ? Math.max(5, Math.trunc(rawMin)) : 30 };
+}
+
+export function getCatchupSlotKey(now: Date): string | null {
+  const day = now.getDay(), h = now.getHours();
+  return day >= 1 && day <= 5 && (h === 12 || h === 18) && now.getMinutes() === 30 ? `${formatYmd(now)}-${pad2(h)}:30` : null;
+}
+
+const isIntervalDue = (nowMs: number, lastRunMs: number, intervalMin: number, bootHoldUntilMs: number): boolean =>
+  nowMs >= bootHoldUntilMs && (lastRunMs <= 0 || nowMs - lastRunMs >= intervalMin * 60_000);
+
+export const isPrescreenDue = isIntervalDue;
+export const isRemindersDue = (nowMs: number, lastRunMs: number, intervalMin: number, bootHoldUntilMs: number): boolean =>
+  isIntervalDue(nowMs, lastRunMs, Math.max(1, Math.min(REMINDERS_MAX_INTERVAL_MINUTES, intervalMin)), bootHoldUntilMs);
+
+function parseScheduleRule(raw: unknown, fallback: RhythmRule): RhythmRule {
+  if (!raw || typeof raw !== "object") return structuredClone(fallback);
+  const obj = raw as Record<string, unknown>;
+  const timeStr = typeof obj.time === "string" ? obj.time.trim() : "";
+  const days = Array.isArray(obj.days) ? obj.days.map(Number).filter((d) => Number.isInteger(d) && d >= 1 && d <= 7) : [];
+  return { enabled: obj.enabled !== false, time: /^\d{2}:\d{2}$/.test(timeStr) ? timeStr : fallback.time, days: days.length ? days : [...fallback.days] };
+}
+
+/** `memory-dream` runs daily at `dreaming.time` (config/memory.json) unless `dreaming.mode` is "off". */
+export function readMemoryDreamRule(zenoRoot: string): RhythmRule {
+  const d = readJsonObj(path.join(zenoRoot, "config", "memory.json"))?.dreaming;
+  const obj = (d && typeof d === "object" ? d : {}) as Record<string, unknown>;
+  const fallback = DEFAULT_SCHEDULES.memory_dream;
+  const time = typeof obj.time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(obj.time.trim()) ? obj.time.trim() : fallback.time;
+  return { enabled: obj.mode !== "off", time, days: [...fallback.days] };
+}
+
+export function readSchedulesConfig(zenoRoot: string): SchedulesConfig {
+  const raw = readJsonObj(path.join(zenoRoot, "config", "events.json"));
+  if (!raw) return { ...structuredClone(DEFAULT_SCHEDULES), memory_dream: readMemoryDreamRule(zenoRoot) };
+  const sched = (raw.schedules && typeof raw.schedules === "object" ? raw.schedules : {}) as Record<string, unknown>;
+  const rem = (sched.reminders && typeof sched.reminders === "object" ? sched.reminders : {}) as Record<string, unknown>;
+  const n = Number(rem.interval_minutes);
+  return {
+    reminders: { enabled: rem.enabled !== false, intervalMinutes: Number.isFinite(n) ? Math.max(1, Math.min(REMINDERS_MAX_INTERVAL_MINUTES, Math.trunc(n))) : 2 },
+    morning_brief: parseScheduleRule(sched.morning_brief, DEFAULT_SCHEDULES.morning_brief),
+    evening_wrapup: parseScheduleRule(sched.evening_wrapup, DEFAULT_SCHEDULES.evening_wrapup),
+    weekly_review: parseScheduleRule(sched.weekly_review, DEFAULT_SCHEDULES.weekly_review),
+    memory_dream: readMemoryDreamRule(zenoRoot),
+  };
+}
+
+export function getDueRhythmSlot(now: Date, rule: RhythmRule, kind: RhythmKind): { key: string; startMs: number } | null {
+  if (!rule.enabled) return null;
+  const m = /^(\d{2}):(\d{2})$/.exec(rule.time);
+  if (!m) return null;
+  const [h, min, nowMs] = [Number(m[1]), Number(m[2]), now.getTime()];
+  for (const dayOffset of [0, -1]) {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset, h, min, 0, 0);
+    const startMs = start.getTime();
+    if (nowMs < startMs || nowMs > startMs + RHYTHM_GRACE_MS) continue;
+    if (!rule.days.includes(start.getDay() === 0 ? 7 : start.getDay())) continue;
+    return { key: `${kind}:${formatYmd(start)}-${rule.time}`, startMs };
+  }
+  return null;
+}
+
+export const matchRhythmSlot = (now: Date, rule: RhythmRule, kind: RhythmKind): string | null =>
+  getDueRhythmSlot(now, rule, kind)?.key ?? null;
+
+export function runDueRhythms(
+  now: Date,
+  sched: SchedulesConfig,
+  consumedSlots: Map<RhythmKind, string>,
+  readLastAtMs: (kind: RhythmKind) => number,
+  trigger: (mode: RhythmMode, onFailed: () => void) => boolean,
+): RhythmMode | null {
+  for (const kind of RHYTHM_KINDS) {
+    const slot = getDueRhythmSlot(now, sched[kind], kind);
+    if (!slot) continue;
+    const prev = consumedSlots.get(kind);
+    if (prev === slot.key || prev === `${slot.key}#retried`) continue;
+    if (readLastAtMs(kind) >= slot.startMs) { consumedSlots.set(kind, slot.key); continue; }
+    const mode = kind.replaceAll("_", "-") as RhythmMode;
+    const isRetry = prev === `${slot.key}#failed`;
+    const onFailed = () => { if (consumedSlots.get(kind) === slot.key) consumedSlots.set(kind, `${slot.key}#failed`); };
+    // A refusal means that kind's job is still running; kinds on other jobs (memory-dream) still get their turn.
+    if (!trigger(mode, onFailed)) continue;
+    consumedSlots.set(kind, isRetry ? `${slot.key}#retried` : slot.key);
+    return mode;
+  }
+  return null;
+}
+
+function appendBoundedLog(filePath: string, chunk: Buffer | string): void {
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    if (fs.existsSync(filePath)) {
+      const { size } = fs.statSync(filePath);
+      if (size > MAX_LOG_BYTES) {
+        const fd = fs.openSync(filePath, "r");
+        try {
+          const tail = Buffer.alloc(KEEP_LOG_BYTES);
+          fs.writeFileSync(filePath, tail.subarray(0, fs.readSync(fd, tail, 0, KEEP_LOG_BYTES, size - KEEP_LOG_BYTES)));
+        } finally { fs.closeSync(fd); }
+      }
+    }
+    fs.appendFileSync(filePath, chunk);
+  } catch { /* ignore disk errors */ }
+}
+
+/** Service env: data root (ZENO_ROOT) and code dir (ZENO_CODE_DIR: web dist, templates) are passed separately. */
+export function buildChildEnv(
+  opts: Pick<SupervisorOptions, "codeDir" | "zenoRoot" | "childPath" | "bridgeUrl" | "bridgeToken">,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv, PATH: opts.childPath, LARK_CLI_NO_PROXY_WARN: "1",
+    ZENO_SUPERVISOR_URL: opts.bridgeUrl, ZENO_SUPERVISOR_TOKEN: opts.bridgeToken,
+    ZENO_ROOT: opts.zenoRoot, ZENO_CODE_DIR: opts.codeDir,
+  };
+  const calendarBin = calendarHelperPath(opts.codeDir);
+  if (fs.existsSync(calendarBin)) env.ZENO_CALENDAR_BIN = calendarBin;
+  for (const k of Object.keys(env)) {
+    if (STRIP_ENV_EXACT.has(k) || STRIP_ENV_PREFIXES.some((p) => k.startsWith(p))) delete env[k];
+  }
+  return env;
+}
+
+export class ZenoSupervisor {
+  private readonly procs = new Map<string, ChildProcess>();
+  private readonly lastExit = new Map<string, number>();
+  private readonly restartTimers = new Map<string, NodeJS.Timeout>();
+  private readonly backoffIndex = new Map<string, number>();
+  private readonly lastRhythmSlots = new Map<RhythmKind, string>();
+  private watcher: fs.FSWatcher | null = null;
+  private watchDebounceTimer: NodeJS.Timeout | null = null;
+  private watchPendingAfterRun = false;
+  private scheduleTimer: NodeJS.Timeout | null = null;
+  private lastPrescreenAtMs = 0;
+  private lastRemindersAtMs = 0;
+  private bootHoldUntilMs = 0;
+  private lastCatchupSlot: string | null = null;
+  private stopped = false;
+  private botInvalidConfigSig: string | null = null;
+
+  constructor(private readonly opts: SupervisorOptions) {}
+
+  private get stateDir(): string { return path.join(this.opts.zenoRoot, "state"); }
+  private binary(name: string): string { return path.join(this.opts.backendDir, process.platform === "win32" ? `${name}.exe` : name); }
+  private emitChange(): void { this.opts.onStatusChange?.(this.getSnapshot()); }
+
+  private keepAliveSpec(key: KeepAliveKey): { args: string[]; delays: number[] } {
+    return key === "web"
+      ? { args: [this.binary("zeno-server"), "--web-dist", path.join(this.opts.codeDir, "web", "dist"), "--host", "127.0.0.1", "--port", String(this.opts.port)], delays: [2000, 5000, 15000] }
+      : { args: [this.binary("zeno-event-router"), "--mode", key === "feishu_bot" ? "feishu-bot" : "feishu-stream"], delays: [5000, 10000, 30000] };
+  }
+
+  private childEnv(): NodeJS.ProcessEnv { return buildChildEnv(this.opts); }
+
+  private clearRestartTimer(key: string): void {
+    const t = this.restartTimers.get(key);
+    if (t) { clearTimeout(t); this.restartTimers.delete(key); }
+  }
+
+  start(): void {
+    this.stopped = false;
+    const queueDir = path.join(this.opts.zenoRoot, "inbox", "wechat", "queue");
+    fs.mkdirSync(this.opts.zenoRoot, { recursive: true });
+    fs.mkdirSync(this.stateDir, { recursive: true });
+    fs.mkdirSync(queueDir, { recursive: true });
+    if (!this.opts.externalServer) this.startKeepAlive("web");
+    this.startKeepAlive("feishu_events");
+    this.syncFeishuBotDaemon();
+    try {
+      this.watcher = fs.watch(queueDir, () => this.scheduleWatchRun());
+      this.watcher.on("error", () => {});
+    } catch { /* ignore unwatched dir */ }
+
+    this.lastPrescreenAtMs = readEventStateTimestampMs(this.opts.zenoRoot, "last_prescreen_at");
+    this.lastRemindersAtMs = readEventStateTimestampMs(this.opts.zenoRoot, "last_reminders_at");
+    this.bootHoldUntilMs = Date.now() + 15_000;
+    this.scheduleTimer = setInterval(() => this.tickSchedules(), 30_000);
+    setTimeout(() => { if (!this.stopped) this.tickSchedules(); }, 15_500);
+    this.emitChange();
+  }
+
+  private spawnJob(key: "web" | DaemonKey, scriptArgs: string[], onExit?: (code: number | null) => void): ChildProcess {
+    const logStem = JOB_SPECS[key][1];
+    const outLog = path.join(this.stateDir, `${logStem}.out.log`);
+    const errLog = path.join(this.stateDir, `${logStem}.err.log`);
+    const child = spawn(scriptArgs[0], scriptArgs.slice(1), {
+      cwd: this.opts.zenoRoot, env: this.childEnv(), detached: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    this.procs.set(key, child);
+    const startedAt = Date.now();
+    this.emitChange();
+    child.stdout?.on("data", (buf: Buffer) => appendBoundedLog(outLog, buf));
+    child.stderr?.on("data", (buf: Buffer) => appendBoundedLog(errLog, buf));
+    child.on("error", (err) => appendBoundedLog(errLog, `[desktop-supervisor] spawn error: ${err.message}\n`));
+    child.on("exit", (code, sig) => {
+      if (this.procs.get(key) === child) this.procs.delete(key);
+      this.lastExit.set(key, code ?? (sig ? 1 : 0));
+      if ((key === "web" || key === "feishu_events" || key === "feishu_bot") && Date.now() - startedAt > 60_000) {
+        this.backoffIndex.set(key, 0);
+      }
+      this.emitChange();
+      onExit?.(code);
+    });
+    return child;
+  }
+
+  private startKeepAlive(key: KeepAliveKey): void {
+    if (this.stopped || this.procs.has(key)) return;
+    this.clearRestartTimer(key);
+    const { args, delays } = this.keepAliveSpec(key);
+    this.spawnJob(key, args, (code) => {
+      if (this.stopped) return;
+      if (key === "feishu_bot") {
+        if (!readBotEnabled(this.opts.zenoRoot)) return;
+        if (!shouldRestartFeishuBot(code, true)) {
+          this.botInvalidConfigSig = botConfigSignature(this.opts.zenoRoot);
+          appendBoundedLog(path.join(this.stateDir, `${JOB_SPECS.feishu_bot[1]}.err.log`), "[desktop-supervisor] feishu-bot config invalid (exit 1); not restarting until config changes\n");
+          return;
+        }
+      }
+      const idx = this.backoffIndex.get(key) ?? 0;
+      const delay = delays[Math.min(idx, delays.length - 1)];
+      this.backoffIndex.set(key, Math.min(idx + 1, delays.length - 1));
+      this.restartTimers.set(key, setTimeout(() => { this.restartTimers.delete(key); this.startKeepAlive(key); }, delay));
+    });
+  }
+
+  private botBlockedByInvalidConfig(): boolean {
+    if (this.botInvalidConfigSig === null) return false;
+    if (botConfigSignature(this.opts.zenoRoot) === this.botInvalidConfigSig) return true;
+    this.botInvalidConfigSig = null;
+    this.backoffIndex.set("feishu_bot", 0);
+    return false;
+  }
+
+  private syncFeishuBotDaemon(): void {
+    if (this.stopped) return;
+    if (readBotEnabled(this.opts.zenoRoot)) {
+      if (!this.botBlockedByInvalidConfig() && !this.procs.has("feishu_bot") && !this.restartTimers.has("feishu_bot")) {
+        this.startKeepAlive("feishu_bot");
+      }
+      return;
+    }
+    this.clearRestartTimer("feishu_bot");
+    const proc = this.procs.get("feishu_bot");
+    if (proc) void this.terminateChild(proc, 3000);
+  }
+
+  private scheduleWatchRun(): void {
+    if (this.stopped) return;
+    if (this.procs.has("watch")) { this.watchPendingAfterRun = true; return; }
+    if (this.watchDebounceTimer) clearTimeout(this.watchDebounceTimer);
+    this.watchDebounceTimer = setTimeout(() => {
+      this.watchDebounceTimer = null;
+      this.triggerRouterMode("watch", "watch", () => {
+        if (!this.stopped && this.watchPendingAfterRun) { this.watchPendingAfterRun = false; this.scheduleWatchRun(); }
+      });
+    }, 5000);
+  }
+
+  private triggerRouterMode(key: DaemonKey, mode: string, onExit?: (code: number | null) => void): boolean {
+    if (this.stopped || this.procs.has(key)) return false;
+    this.spawnJob(key, [this.binary("zeno-event-router"), "--mode", mode], onExit);
+    return true;
+  }
+
+  triggerPrescreenNow(): boolean {
+    return this.triggerRouterMode("prescreen", "prescreen") && ((this.lastPrescreenAtMs = Date.now()), true);
+  }
+
+  triggerRemindersNow(): boolean {
+    return this.triggerRouterMode("reminders", "reminders") && ((this.lastRemindersAtMs = Date.now()), true);
+  }
+
+  private tickSchedules(): void {
+    if (this.stopped) return;
+    const now = new Date(), nowMs = now.getTime();
+    this.syncFeishuBotDaemon();
+    const sched = readSchedulesConfig(this.opts.zenoRoot);
+    if (sched.reminders.enabled && isRemindersDue(nowMs, this.lastRemindersAtMs, sched.reminders.intervalMinutes, this.bootHoldUntilMs)) this.triggerRemindersNow();
+    const ps = readPrescreenSettings(this.opts.zenoRoot);
+    if (ps.enabled && isPrescreenDue(nowMs, this.lastPrescreenAtMs, ps.intervalMinutes, this.bootHoldUntilMs)) this.triggerPrescreenNow();
+    const slot = getCatchupSlotKey(now);
+    if (slot && slot !== this.lastCatchupSlot) { this.lastCatchupSlot = slot; this.triggerRouterMode("catchup", "catchup"); }
+    if (nowMs >= this.bootHoldUntilMs) {
+      runDueRhythms(
+        now, sched, this.lastRhythmSlots,
+        (kind) => readEventStateTimestampMs(this.opts.zenoRoot, `last_${kind}_at`),
+        // Dreaming has its own job and lock so it never waits on (or blocks) briefs and triage.
+        (mode, onFailed) => this.triggerRouterMode(mode === "memory-dream" ? "memory_dream" : "rhythms", mode, (c) => { if (c !== 0) onFailed(); }),
+      );
+    }
+  }
+
+  onResume(): void {
+    if (this.stopped) return;
+    const keys: KeepAliveKey[] = [
+      ...(!this.opts.externalServer ? (["web"] as const) : []),
+      "feishu_events",
+      ...(readBotEnabled(this.opts.zenoRoot) && !this.botBlockedByInvalidConfig() ? (["feishu_bot"] as const) : []),
+    ];
+    for (const k of keys) {
+      if (!this.procs.has(k)) { this.backoffIndex.set(k, 0); this.startKeepAlive(k); }
+    }
+    this.triggerRemindersNow();
+    this.tickSchedules();
+  }
+
+  async waitForWebReady(timeoutMs = 12_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    const url = `http://127.0.0.1:${this.opts.port}/api/health`;
+    while (Date.now() < deadline && !this.stopped) {
+      try { if ((await fetch(url, { signal: AbortSignal.timeout(800) })).status === 200) return true; } catch { /* retry */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return false;
+  }
+
+  async restartDaemon(name: string): Promise<{ ok: boolean; label?: string; error?: string }> {
+    if (name !== "feishu-events") return { ok: false, error: t(this.locale(), "daemon.restart_only") };
+    const key: KeepAliveKey = "feishu_events";
+    this.clearRestartTimer(key);
+    const existing = this.procs.get(key);
+    if (existing) {
+      await this.terminateChild(existing, 3000);
+      if (this.procs.get(key) === existing) this.procs.delete(key);
+    }
+    if (!this.stopped) { this.backoffIndex.set(key, 0); this.startKeepAlive(key); }
+    return { ok: true, label: `desktop.${name}` };
+  }
+
+  private locale(): Locale { return this.opts.getLocale?.() ?? "zh-CN"; }
+
+  getDaemonStatuses(): DaemonStatusItem[] {
+    const locale = this.locale();
+    return DAEMON_ORDER.map((key) => {
+      const [suffix] = JOB_SPECS[key];
+      const title = t(locale, `daemon.${key}`);
+      const proc = this.procs.get(key);
+      const pid = isAlive(proc) ? String(proc!.pid) : null;
+      const exitCode = this.lastExit.get(key);
+      return { key, label: `desktop.${suffix}`, title, loaded: true, running: pid !== null, pid, last_exit: exitCode !== undefined ? String(exitCode) : null, managed_by: "desktop" };
+    });
+  }
+
+  getSnapshot(): SupervisorStatusSnapshot {
+    const webProc = this.procs.get("web");
+    return {
+      webRunning: Boolean(this.opts.externalServer || isAlive(webProc)),
+      webPid: webProc?.pid ?? null, webLastExit: this.lastExit.get("web") ?? null, daemons: this.getDaemonStatuses(),
+    };
+  }
+
+  private terminateChild(child: ChildProcess, graceMs = 3000): Promise<void> {
+    if (child.exitCode !== null || child.killed) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => { if (!settled) { settled = true; clearTimeout(killTimer); resolve(); } };
+      child.once("exit", finish);
+      try { child.kill("SIGTERM"); } catch { return finish(); }
+      const killTimer = setTimeout(() => { try { if (child.exitCode === null) child.kill("SIGKILL"); } catch { /* ignore */ } finish(); }, graceMs);
+    });
+  }
+
+  async stopAll(): Promise<void> {
+    this.stopped = true;
+    if (this.scheduleTimer) { clearInterval(this.scheduleTimer); this.scheduleTimer = null; }
+    if (this.watchDebounceTimer) { clearTimeout(this.watchDebounceTimer); this.watchDebounceTimer = null; }
+    for (const timer of this.restartTimers.values()) clearTimeout(timer);
+    this.restartTimers.clear();
+    try { this.watcher?.close(); } catch { /* ignore */ }
+    this.watcher = null;
+    const children = Array.from(this.procs.values());
+    this.procs.clear();
+    await Promise.all(children.map((c) => this.terminateChild(c, 3000)));
+    this.emitChange();
+  }
+}

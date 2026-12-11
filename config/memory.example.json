@@ -1,0 +1,27 @@
+{
+  "_comment": "Copy to config/memory.json (gitignored) to override. All keys optional; missing keys use these defaults. budgets are character limits of the memory blocks injected per scenario (docs/design/memory-system.md §5, §8). dreaming drives the nightly memory-dream rhythm (§7; mode off | shadow | propose, time HH:MM), checkup the weekly checkup, policy the write policy. Editable in the console: 设置 → 记忆与技能 → 记忆设置.",
+  "budgets": {
+    "pinned_chars": 1200,
+    "chat_domain_chars": 1800,
+    "triage_chars": 1200,
+    "patrol_per_domain_chars": 600,
+    "mcp_chars": 3000,
+    "draft_chars": 800,
+    "domain_file_max_chars": 6000,
+    "entity_page_max_chars": 3000,
+    "fact_max_chars": 200
+  },
+  "dreaming": {
+    "mode": "propose",
+    "time": "23:30",
+    "max_ops_per_domain": 3,
+    "min_confidence": 0.7,
+    "auto_touch": true,
+    "first_run_lookback_days": 2,
+    "lookback_days_max": 7,
+    "corpus_max_chars": 12000,
+    "domains": ["*"]
+  },
+  "checkup": { "weekly": true, "stale_days": 90, "conflict_stale_days": 14 },
+  "policy": { "allow_ai_global_writes": true, "global_write_sources": ["chat"], "pattern_min_decisions": 2 }
+}

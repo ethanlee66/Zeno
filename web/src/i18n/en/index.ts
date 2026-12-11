@@ -1,0 +1,20 @@
+import type { Messages } from "../zh-CN";
+import ask from "./ask";
+import brief from "./brief";
+import common from "./common";
+import errors from "./errors";
+import evolution from "./evolution";
+import memory from "./memory";
+import misc from "./misc";
+import onboarding from "./onboarding";
+import settings from "./settings";
+import shell from "./shell";
+import sources from "./sources";
+import todos from "./todos";
+import usage from "./usage";
+import verify from "./verify";
+import wechat from "./wechat";
+
+const en = { ask, brief, common, errors, evolution, memory, misc, onboarding, todos, verify, settings, shell, sources, wechat, usage } satisfies Messages;
+
+export default en;

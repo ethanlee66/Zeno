@@ -1,0 +1,34 @@
+# 域地图（Domain Map）
+
+> 由本地配置实时渲染（`zeno-domains`）。巡检时逐域读取，每个域只读写自己的快照与待办。
+
+- 共 2 个域；默认域 `personal`：未命中规则、未标注域的消息与手动记录归入此域。
+- **严格隔离**：聊天、代码、需求绝不能跨域引用或同步到其它域的渠道、仓库、文档、待办。
+- 简报标签格式：`[<brief_tag> · P0-P3]`。
+
+## 1. 工作 · `work`
+- 说明：公司研发
+- 简报标签：`[工作 · P0-P3]`；简报分区：「工作重点」
+- 隔离：strict
+- 别名：`job`
+- 待办文件：`todos/work.md`
+- 快照目录：`inbox/work/`
+- 飞书（profile `corp`）：`inbox/work/feishu/latest.json`（最新窗口快照：消息 / flags / tasks）、`inbox/work/feishu/<YYYY-MM-DD>.jsonl`（当日新增消息）、`inbox/work/feishu/events-<YYYY-MM-DD>.jsonl`（飞书实时事件，由事件路由写入）
+- CNB：`inbox/work/cnb/cnb_api.json`（Open PR / issue）、`inbox/work/cnb/local_repos.json`（本地仓库近期提交）
+- GitLab：`inbox/work/gitlab/gitlab_api.json`（待办 / MR / issue / 动态）、`inbox/work/gitlab/local_repos.json`（本地仓库近期提交）
+- 微信：`inbox/work/wechat_today.json`（仅本域消息；分桶：研发）
+
+## 2. 个人 · `personal`
+- 说明：
+- 简报标签：`[个人 · P0-P3]`；简报分区：「个人重点」
+- 隔离：normal；默认域；可读系统日历
+- 别名：
+- 待办文件：`todos/personal.md`
+- 快照目录：`inbox/personal/`
+- 微信：`inbox/personal/wechat_today.json`（仅本域消息；分桶：）
+
+## 共享输入（只按每条记录的 `domain` 字段取用本域部分）
+- 微信：`inbox/wechat/latest.json`、`inbox/wechat/processed-<YYYY-MM-DD>.jsonl`；分桶规则 `inbox/wechat/buckets.json`；默认分桶 `私聊`。
+
+## 配置告警
+- inbox/wechat/buckets.json: 分桶 "坏桶" 的 domain "nope" 不属于任何域（该桶消息不会进入任何域）

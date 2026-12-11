@@ -1,0 +1,23 @@
+# Owner / deployment-specific files: versioned in the private repository, but never part of a public
+# export (`git archive` and scripts/export_public.sh skip export-ignore paths). Public clones get the
+# *.example.* templates instead, and .gitignore keeps their own copies out of git.
+CLAUDE.local.md export-ignore
+config/domains.json export-ignore
+config/sources.json export-ignore
+config/events.json export-ignore
+config/brain.json export-ignore
+.agents/mcp_config.json export-ignore
+config/projects.yaml export-ignore
+config/wxvault3.json export-ignore
+config/runtime.json export-ignore
+config/domain_guard.json export-ignore
+config/memory.json export-ignore
+config/leak_patterns.txt export-ignore
+inbox/wechat/buckets.json export-ignore
+# Mail snapshots (normalized records of the owner's mailboxes) are gitignored with inbox/*; never export them either.
+inbox/**/mail/** export-ignore
+memory/SOUL.md export-ignore
+memory/MEMORY.md export-ignore
+memory/DECISIONS.md export-ignore
+todos/*.md export-ignore
+todos/README.md -export-ignore

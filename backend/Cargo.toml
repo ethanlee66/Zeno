@@ -1,0 +1,65 @@
+[package]
+name = "zeno"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "Apache-2.0"
+
+[features]
+default = []
+# Optional local WeChat snapshot reader (private builds only; its sources are not in the public export).
+# Off by default: WeChat messages then come only from the queue drop folder (inbox/wechat/queue).
+wechat-vault = ["dep:aes", "dep:cbc", "dep:pbkdf2", "dep:zeroize"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+fancy-regex = "0.21"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+futures-core = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "time", "fs", "io-util", "io-std", "sync"] }
+tempfile = "3"
+form_urlencoded = "1"
+mime_guess = "2"
+percent-encoding = "2"
+sha1 = "0.10"
+fs2 = "0.4"
+aes = { version = "0.8", optional = true }
+cbc = { version = "0.1", optional = true }
+hmac = "0.12"
+pbkdf2 = { version = "0.12", optional = true }
+sha2 = "0.10"
+base64 = "0.22"
+zeroize = { version = "1", optional = true }
+rusqlite = { version = "0.37", features = ["bundled"] }
+roxmltree = "0.20"
+md-5 = "0.10"
+indexmap = "2"
+html-escape = "0.2"
+clap = { version = "4", features = ["derive", "env"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+libc = "0.2"
+url = "2"
+signal-hook = "0.3"
+# Mail collector: hand-written read-only IMAP over rustls (same rustls/ring/webpki-roots reqwest already pulls in).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+# EWS provider: NTLMv2 needs MD4 for the NT hash (pure Rust RustCrypto, same `digest` as md-5).
+md4 = "0.10"
+# Ask Zeno document attachments: GBK/UTF-16 text decoding and OOXML (docx/pptx/xlsx) text extraction (deflate only).
+encoding_rs = "0.8"
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# Backend for zip's deflate: flate2's default pure-Rust miniz_oxide.
+flate2 = "1"
+
+[lints.clippy]
+# Newer clippy (1.92) style lints the codebase predates; rewriting every site is out of scope.
+collapsible_if = "allow"
+manual_is_multiple_of = "allow"
+
+[profile.release]
+lto = "thin"
+strip = true

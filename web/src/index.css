@@ -1,0 +1,125 @@
+@import "tailwindcss";
+@import "./components/beautiful-ui/foundation.css";
+
+@theme {
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+}
+
+@layer base {
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  code, pre, .font-mono {
+    font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="switch"]:not(:disabled),
+  [role="checkbox"]:not(:disabled),
+  [role="combobox"]:not(:disabled) {
+    cursor: pointer;
+  }
+  button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible,
+  [role="combobox"]:focus-visible, [role="switch"]:focus-visible, [role="checkbox"]:focus-visible {
+    outline: 2px solid rgb(28 25 23 / 0.16);
+    outline-offset: 1px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(214 211 209 / 0.7) transparent;
+  }
+  *::-webkit-scrollbar { width: 6px; height: 6px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb { border-radius: 9999px; background-color: rgb(214 211 209 / 0.7); }
+  *::-webkit-scrollbar-thumb:hover { background-color: rgb(168 162 158 / 0.85); }
+}
+
+.zeno-drag { -webkit-app-region: drag; }
+.zeno-no-drag { -webkit-app-region: no-drag; }
+
+@keyframes zeno-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes zeno-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes zeno-zoom-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+@keyframes zeno-zoom-out { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(0.97); } }
+@keyframes zeno-slide-right { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes zeno-slide-right-out { from { opacity: 1; transform: translateX(0); } to { opacity: 0; transform: translateX(14px); } }
+@keyframes zeno-slide-up { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes zeno-slide-up-out { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(14px); } }
+@keyframes zeno-slide-left { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes zeno-slide-left-out { from { opacity: 1; transform: translateX(0); } to { opacity: 0; transform: translateX(-14px); } }
+
+@keyframes zeno-detail-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes zeno-stagger-up { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes zeno-check-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes zeno-check-ripple {
+  0% { opacity: 0.55; transform: scale(0.85); }
+  100% { opacity: 0; transform: scale(1.95); }
+}
+@keyframes zeno-bell-ring {
+  0% { transform: rotate(0deg); }
+  14% { transform: rotate(14deg); }
+  30% { transform: rotate(-12deg); }
+  46% { transform: rotate(8deg); }
+  62% { transform: rotate(-5deg); }
+  78% { transform: rotate(2.5deg); }
+  100% { transform: rotate(0deg); }
+}
+@keyframes zeno-badge-pop {
+  0% { transform: scale(0.55); opacity: 0; }
+  65% { transform: scale(1.18); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes zeno-star-pop {
+  0% { transform: scale(1) rotate(0deg); }
+  40% { transform: scale(1.34) rotate(-10deg); }
+  75% { transform: scale(0.92) rotate(4deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+@keyframes zeno-star-spark {
+  0% { opacity: 0.95; transform: translate(-50%, -50%) rotate(var(--spark-deg)) translateY(0) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -50%) rotate(var(--spark-deg)) translateY(-13px) scale(0.2); }
+}
+@keyframes zeno-sheen {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+@keyframes zeno-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+@keyframes zeno-chart-reveal {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+
+.zeno-animate-fade { animation: zeno-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1); }
+.zeno-animate-fade[data-state="closed"] { animation: zeno-fade-out 110ms ease-in forwards; }
+.zeno-animate-zoom { animation: zeno-zoom-in 150ms cubic-bezier(0.16, 1, 0.3, 1); }
+.zeno-animate-zoom[data-state="closed"] { animation: zeno-zoom-out 105ms ease-in forwards; }
+.zeno-animate-slide-right { animation: zeno-slide-right 190ms cubic-bezier(0.16, 1, 0.3, 1); }
+.zeno-animate-slide-right[data-state="closed"] { animation: zeno-slide-right-out 120ms ease-in forwards; }
+.zeno-animate-slide-up { animation: zeno-slide-up 190ms cubic-bezier(0.16, 1, 0.3, 1); }
+.zeno-animate-slide-up[data-state="closed"] { animation: zeno-slide-up-out 120ms ease-in forwards; }
+.zeno-animate-slide-left { animation: zeno-slide-left 190ms cubic-bezier(0.16, 1, 0.3, 1); }
+.zeno-animate-slide-left[data-state="closed"] { animation: zeno-slide-left-out 120ms ease-in forwards; }
+
+.zeno-detail-enter { animation: zeno-detail-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.zeno-stagger-up { animation: zeno-stagger-up 260ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.zeno-check-draw { stroke-dasharray: 1; stroke-dashoffset: 0; animation: zeno-check-draw 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.zeno-check-ripple { animation: zeno-check-ripple 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+.zeno-bell-ring { transform-origin: 50% 16%; animation: zeno-bell-ring 680ms cubic-bezier(0.22, 1, 0.36, 1); }
+.zeno-badge-pop { animation: zeno-badge-pop 280ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.zeno-star-pop { animation: zeno-star-pop 340ms cubic-bezier(0.22, 1, 0.36, 1); }
+.zeno-star-spark { animation: zeno-star-spark 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+.zeno-sheen-bar { animation: zeno-sheen 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+.zeno-float { animation: zeno-float 2.2s ease-in-out infinite; }
+.zeno-chart-reveal { animation: zeno-chart-reveal 480ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .zeno-animate-fade, .zeno-animate-zoom, .zeno-animate-slide-right, .zeno-animate-slide-up, .zeno-animate-slide-left,
+  .zeno-detail-enter, .zeno-stagger-up, .zeno-check-draw, .zeno-check-ripple, .zeno-bell-ring, .zeno-badge-pop,
+  .zeno-star-pop, .zeno-star-spark, .zeno-sheen-bar, .zeno-float, .zeno-chart-reveal {
+    animation: none !important;
+  }
+}

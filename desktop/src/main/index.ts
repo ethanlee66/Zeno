@@ -1,0 +1,608 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  BrowserWindow, Menu, Notification, app, dialog, globalShortcut, ipcMain,
+  nativeImage, powerMonitor, screen, shell, type MenuItemConstructorOptions,
+} from "electron";
+import { startBridge, type SupervisorBridge } from "./bridge";
+import { requestCalendarAccess } from "./calendar";
+import { loadDesktopConfig, saveDesktopConfig, type DesktopConfig, type WindowBounds } from "./config";
+import {
+  adoptExistingDefaultRoot, buildChildPath, checkDataRootChoice, defaultDataRoot, hasDataRootConfig, isValidWorkspaceDir, resolveAssetPath,
+  resolveBackendDir, resolveDataRoot, resolveWorkspace, type WorkspaceLocation,
+} from "./paths";
+import { ZenoSupervisor } from "./supervisor";
+import { createZenoTray, type TrayController } from "./tray";
+import { currentLocale, t, type Locale } from "./i18n";
+import type { DesktopAction, DesktopSettingsPatch, WindowControlAction } from "../preload/index";
+import { envCompat } from "./legacy";
+
+app.setName("Zeno");
+if (process.platform === "win32") app.setAppUserModelId("com.jarvis.desktop");
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) app.quit();
+
+let mainWindow: BrowserWindow | null = null;
+let tray: TrayController | null = null;
+let supervisor: ZenoSupervisor | null = null;
+let bridge: SupervisorBridge | null = null;
+let workspace: WorkspaceLocation | null = null;
+let backendDir = "";
+let stopLocaleWatch: (() => void) | null = null;
+let dataRootDialogOpen = false;
+let desktopConfig: DesktopConfig;
+let configFilePath = "";
+let hideReleaseTimer: NodeJS.Timeout | null = null;
+let boundsSaveTimer: NodeJS.Timeout | null = null;
+let pendingAction: DesktopAction | null = null;
+let isQuitting = false;
+let cleanupStarted = false;
+
+const LOGO_SVG =
+  '<svg width="44" height="44" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="m" x1="8" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#E5E6E8"/><stop offset="50%" stop-color="#B9BCBF"/><stop offset="100%" stop-color="#878B90"/></linearGradient><radialGradient id="c" cx="32" cy="32" r="10" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFF5DC"/><stop offset="55%" stop-color="#FFA838"/><stop offset="100%" stop-color="#FF6E20"/></radialGradient></defs><rect width="64" height="64" rx="15" fill="url(#m)"/><circle cx="55.2" cy="9.4" r="2.2" fill="#FF5618"/><rect x="10.5" y="10.5" width="43" height="43" rx="9" fill="#0B0C0E" stroke="#3B3D42" stroke-width="1.4"/><circle cx="32" cy="32" r="13.5" stroke="#FFF4DC" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="14.2 7" transform="rotate(-28 32 32)"/><circle cx="32" cy="32" r="6.8" fill="url(#c)"/></svg>';
+
+/** Effective UI locale: config/runtime.json `locale` → Chinese owner data → system locale → en (see i18n.ts). */
+const uiLocale = (): Locale => currentLocale(workspace?.zenoRoot, app.getLocale());
+const tr = (key: string, args?: Record<string, string | number>) => t(uiLocale(), key, args);
+
+const escapeHtml = (text: string) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+const buildLoadingDataUrl = (title: string, subtitle: string) =>
+  `data:text/html;charset=utf-8,${encodeURIComponent(
+    `<!doctype html><html lang="${uiLocale()}"><head><meta charset="utf-8"><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#ebeae5;color:#1c1917;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-app-region:drag;user-select:none;}.box{text-align:center;max-width:380px;padding:24px;}.badge{width:44px;height:44px;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;}h1{font-size:16px;margin:0 0 6px;font-weight:600;}p{font-size:13px;color:#78716c;margin:0;line-height:1.5;}</style></head><body><div class="box"><div class="badge">${LOGO_SVG}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(subtitle)}</p></div></body></html>`,
+  )}`;
+
+const syncLoginItem = (enabled: boolean) => {
+  if (!app.isPackaged) return;
+  try {
+    app.setLoginItemSettings(process.platform === "win32" ? { openAtLogin: enabled, args: ["--hidden"] } : { openAtLogin: enabled });
+  } catch { /* unsupported on some Linux desktops */ }
+};
+
+const persistConfig = () => {
+  if (!configFilePath) return;
+  try { saveDesktopConfig(configFilePath, desktopConfig); } catch { /* ignore */ }
+};
+
+const refreshTray = () =>
+  tray?.update(supervisor?.getSnapshot() ?? { webRunning: false, webPid: null, webLastExit: null, daemons: [] }, desktopConfig);
+
+const getDesktopInfo = () => ({
+  version: app.getVersion(),
+  platform: process.platform,
+  isPackaged: app.isPackaged,
+  isFullScreen: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()),
+  shortcut: desktopConfig.shortcut,
+  launchAtLogin: desktopConfig.launchAtLogin,
+  closeToTray: desktopConfig.closeToTray,
+  releaseWindowOnHide: desktopConfig.releaseWindowOnHide,
+  codeDir: workspace?.codeDir || "",
+  zenoRoot: workspace?.zenoRoot || "",
+  port: desktopConfig.port,
+});
+
+function updateDesktopSettings(patch: DesktopSettingsPatch) {
+  if (typeof patch.launchAtLogin === "boolean") {
+    desktopConfig.launchAtLogin = patch.launchAtLogin;
+    syncLoginItem(patch.launchAtLogin);
+  }
+  if (typeof patch.closeToTray === "boolean") desktopConfig.closeToTray = patch.closeToTray;
+  if (typeof patch.releaseWindowOnHide === "boolean") {
+    desktopConfig.releaseWindowOnHide = patch.releaseWindowOnHide;
+    if (!patch.releaseWindowOnHide) cancelHideReleaseTimer();
+  }
+  persistConfig();
+  refreshTray();
+  return getDesktopInfo();
+}
+
+function showNativeNotification(title: string, body: string, subtitle = ""): void {
+  if (!Notification.isSupported()) return;
+  const iconPath = resolveAssetPath("tray.png", app.isPackaged, process.resourcesPath, __dirname);
+  const note = new Notification({
+    title: title || "Zeno",
+    subtitle: subtitle || undefined,
+    body,
+    icon: fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : undefined,
+  });
+  note.on("click", () => showMainWindow());
+  note.show();
+}
+
+function isAllowedInternalUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol === "data:" || u.protocol === "about:") return true;
+    const devUrl = envCompat(process.env, "DEV_URL");
+    if (devUrl && u.origin === new URL(devUrl).origin) return true;
+    return u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost") && u.port === String(desktopConfig.port);
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeBounds(saved?: WindowBounds): WindowBounds {
+  const base: WindowBounds = { width: saved?.width ?? 1280, height: saved?.height ?? 840, x: saved?.x, y: saved?.y, isMaximized: saved?.isMaximized };
+  if (typeof base.x === "number" && typeof base.y === "number") {
+    const visible = screen.getAllDisplays().some(({ workArea: b }) =>
+      base.x! < b.x + b.width - 80 && base.x! + base.width > b.x + 80 &&
+      base.y! < b.y + b.height - 80 && base.y! + base.height > b.y + 80,
+    );
+    if (!visible) { delete base.x; delete base.y; }
+  }
+  return base;
+}
+
+function scheduleBoundsSave(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+  boundsSaveTimer = setTimeout(() => {
+    boundsSaveTimer = null;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const isMaximized = mainWindow.isMaximized();
+    const b = isMaximized ? desktopConfig.windowBounds : mainWindow.getBounds();
+    desktopConfig.windowBounds = {
+      width: b?.width ?? 1280,
+      height: b?.height ?? 840,
+      ...(typeof b?.x === "number" ? { x: b.x } : {}),
+      ...(typeof b?.y === "number" ? { y: b.y } : {}),
+      isMaximized,
+    };
+    persistConfig();
+  }, 400);
+}
+
+function cancelHideReleaseTimer(): void {
+  if (hideReleaseTimer) { clearTimeout(hideReleaseTimer); hideReleaseTimer = null; }
+}
+
+function hideMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.hide();
+  if (process.platform === "darwin") app.dock?.hide();
+  cancelHideReleaseTimer();
+  if (!desktopConfig.releaseWindowOnHide) return;
+  hideReleaseTimer = setTimeout(() => {
+    hideReleaseTimer = null;
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.destroy();
+      mainWindow = null;
+    }
+  }, desktopConfig.hideReleaseDelayMs);
+}
+
+function createMainWindow(startHidden = false): BrowserWindow {
+  const bounds = sanitizeBounds(desktopConfig.windowBounds);
+  const iconPath = resolveAssetPath("icon.png", app.isPackaged, process.resourcesPath, __dirname);
+  const titlebarOpts: Electron.BrowserWindowConstructorOptions =
+    process.platform === "darwin"
+      ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 15, y: 15 } }
+      : process.platform === "win32"
+        ? { titleBarStyle: "hidden", titleBarOverlay: { color: "#f8f7f4", symbolColor: "#57534e", height: 44 } }
+        : { frame: false };
+
+  const win = new BrowserWindow({
+    title: "Zeno",
+    width: bounds.width,
+    height: bounds.height,
+    ...(typeof bounds.x === "number" && typeof bounds.y === "number" ? { x: bounds.x, y: bounds.y } : {}),
+    minWidth: 920,
+    minHeight: 620,
+    ...titlebarOpts,
+    backgroundColor: "#ebeae5",
+    autoHideMenuBar: process.platform !== "darwin",
+    show: false,
+    ...(process.platform !== "darwin" && fs.existsSync(iconPath) ? { icon: iconPath } : {}),
+    webPreferences: { preload: path.join(__dirname, "../preload/index.js"), contextIsolation: true, nodeIntegration: false, sandbox: false },
+  });
+
+  if (bounds.isMaximized) win.maximize();
+  win.webContents.setWindowOpenHandler(({ url }) =>
+    isAllowedInternalUrl(url) ? { action: "allow" } : (void shell.openExternal(url), { action: "deny" }),
+  );
+  win.webContents.on("will-navigate", (event, url) => {
+    if (!isAllowedInternalUrl(url)) { event.preventDefault(); void shell.openExternal(url); }
+  });
+  win.webContents.on("did-finish-load", () => {
+    if (pendingAction && isAllowedInternalUrl(win.webContents.getURL())) {
+      const act = pendingAction;
+      pendingAction = null;
+      win.webContents.send("zeno:action", act);
+    }
+  });
+
+  win.on("resize", scheduleBoundsSave);
+  win.on("move", scheduleBoundsSave);
+  win.on("enter-full-screen", () => { if (!win.isDestroyed()) win.webContents.send("zeno:fullscreen", true); });
+  win.on("leave-full-screen", () => { if (!win.isDestroyed()) win.webContents.send("zeno:fullscreen", false); });
+  win.on("close", (event) => {
+    scheduleBoundsSave();
+    if (!isQuitting && desktopConfig.closeToTray) { event.preventDefault(); hideMainWindow(); }
+  });
+  win.on("closed", () => { if (mainWindow === win) mainWindow = null; });
+  if (!startHidden) win.once("ready-to-show", () => { if (!win.isDestroyed()) win.show(); });
+
+  loadConsole(win);
+  mainWindow = win;
+  return win;
+}
+
+/** Shows the loading page until the (re)started web service answers, then the console. */
+function loadConsole(win: BrowserWindow): void {
+  const devUrl = envCompat(process.env, "DEV_URL");
+  if (devUrl) {
+    void win.loadURL(devUrl);
+    return;
+  }
+  void win.loadURL(buildLoadingDataUrl(tr("loading.title"), tr("loading.subtitle", { port: desktopConfig.port })));
+  void supervisor?.waitForWebReady(15_000).then((ready) => {
+    if (win.isDestroyed()) return;
+    void win.loadURL(
+      ready
+        ? `http://127.0.0.1:${desktopConfig.port}`
+        : buildLoadingDataUrl(tr("loading.timeout_title"), tr("loading.timeout_body")),
+    );
+  });
+}
+
+function showMainWindow(action?: DesktopAction): BrowserWindow {
+  cancelHideReleaseTimer();
+  if (process.platform === "darwin") void app.dock?.show();
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    const win = createMainWindow(false);
+    if (action) pendingAction = action;
+    return win;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (action) {
+    if (!mainWindow.webContents.isLoadingMainFrame()) mainWindow.webContents.send("zeno:action", action);
+    else pendingAction = action;
+  }
+  return mainWindow;
+}
+
+function toggleMainWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && mainWindow.isFocused()) hideMainWindow();
+  else showMainWindow();
+}
+
+let appMenuLocale: Locale | null = null;
+
+function setupApplicationMenu(): void {
+  const locale = uiLocale();
+  appMenuLocale = locale;
+  const L = (key: string) => t(locale, key);
+  const sep: MenuItemConstructorOptions = { type: "separator" };
+  const macMenu: MenuItemConstructorOptions[] = process.platform === "darwin"
+    ? [{
+        label: app.name,
+        submenu: [
+          { role: "about", label: L("menu.about") }, sep,
+          { label: L("menu.preferences"), accelerator: "CommandOrControl+,", click: () => showMainWindow("open-settings") }, sep,
+          { role: "services" }, sep,
+          { role: "hide", label: L("menu.hide") }, { role: "hideOthers" }, { role: "unhide" }, sep,
+          { role: "quit", label: L("menu.quit") },
+        ],
+      }]
+    : [];
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...macMenu,
+    { label: L("menu.edit"), submenu: [{ role: "undo", label: L("menu.undo") }, { role: "redo", label: L("menu.redo") }, sep, { role: "cut", label: L("menu.cut") }, { role: "copy", label: L("menu.copy") }, { role: "paste", label: L("menu.paste") }, { role: "selectAll", label: L("menu.select_all") }] },
+    { label: L("menu.view"), submenu: [{ role: "reload", label: L("menu.reload") }, { role: "forceReload", label: L("menu.force_reload") }, { role: "toggleDevTools", label: L("menu.devtools") }, sep, { role: "resetZoom", label: L("menu.reset_zoom") }, { role: "zoomIn", label: L("menu.zoom_in") }, { role: "zoomOut", label: L("menu.zoom_out") }, sep, { role: "togglefullscreen", label: L("menu.fullscreen") }] },
+    { label: L("menu.window"), submenu: [{ role: "minimize", label: L("menu.minimize") }, { role: "zoom", label: L("menu.zoom") }, { role: "close", label: L("menu.close") }] },
+  ]));
+}
+
+function resolveLocalFilePath(raw: string): { ok: true; path: string } | { ok: false; error: string } {
+  let text = String(raw ?? "").trim();
+  if (text.startsWith("<") && text.endsWith(">") && text.length >= 2) text = text.slice(1, -1);
+  if (!text) return { ok: false, error: tr("file.empty") };
+  if (/[\0\r\n]/.test(text)) return { ok: false, error: tr("file.invalid_chars") };
+  let decoded = text;
+  if (/^file:\/\//i.test(text)) {
+    let rest = text.slice(7);
+    if (/^localhost\//i.test(rest)) rest = rest.slice(9);
+    try { decoded = decodeURIComponent(rest); } catch { decoded = rest; }
+    if (process.platform === "win32" && /^\/[A-Za-z]:/.test(decoded)) decoded = decoded.slice(1);
+  } else if (text.startsWith("~/")) {
+    decoded = path.join(os.homedir(), text.slice(2));
+  }
+  const candidates = [decoded];
+  const hashIdx = decoded.indexOf("#");
+  if (hashIdx > 0) {
+    const beforeHash = decoded.slice(0, hashIdx);
+    candidates.push(beforeHash);
+    const stripped = beforeHash.replace(/:\d+(?::\d+)?$/, "");
+    if (stripped && stripped !== beforeHash) candidates.push(stripped);
+  } else {
+    const stripped = decoded.replace(/:\d+(?::\d+)?$/, "");
+    if (stripped && stripped !== decoded) candidates.push(stripped);
+  }
+  if (!path.isAbsolute(candidates[0])) return { ok: false, error: tr("file.not_absolute") };
+  for (const cand of candidates) {
+    if (path.isAbsolute(cand) && fs.existsSync(cand)) return { ok: true, path: cand };
+  }
+  return { ok: false, error: tr("file.not_found", { path: candidates[candidates.length - 1] }) };
+}
+
+function registerIpc(): void {
+  ipcMain.handle("zeno:get-desktop-info", () => getDesktopInfo());
+  ipcMain.handle("zeno:update-desktop-settings", (_e, patch: DesktopSettingsPatch) => updateDesktopSettings(patch || {}));
+  ipcMain.handle("zeno:test-notification", () => {
+    showNativeNotification(tr("notify.test_title"), tr("notify.test_body"), tr("notify.test_subtitle"));
+    return { ok: true };
+  });
+  ipcMain.handle("zeno:open-path", async (_e, kind: "logs" | "workspace") => {
+    if (!workspace) return { ok: false };
+    await shell.openPath(kind === "logs" ? path.join(workspace.zenoRoot, "state") : workspace.zenoRoot);
+    return { ok: true };
+  });
+  ipcMain.handle("zeno:open-local-file", async (_e, filePath: string, opts?: { reveal?: boolean }) => {
+    const resolved = resolveLocalFilePath(filePath);
+    if (!resolved.ok) return resolved;
+    if (opts?.reveal) {
+      shell.showItemInFolder(resolved.path);
+      return { ok: true, path: resolved.path };
+    }
+    const err = await shell.openPath(resolved.path);
+    return err ? { ok: false, error: err } : { ok: true, path: resolved.path };
+  });
+  ipcMain.handle("zeno:calendar-request-access", async () =>
+    workspace ? requestCalendarAccess(workspace.codeDir) : { ok: false, permission: "unknown", error: tr("workspace.not_ready") },
+  );
+  ipcMain.handle("zeno:window-control", (_e, action: WindowControlAction) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+    if (action === "minimize") mainWindow.minimize();
+    else if (action === "maximize") mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize();
+    else if (action === "close") mainWindow.close();
+    return { ok: true };
+  });
+}
+
+async function resolveOrPickWorkspace(): Promise<WorkspaceLocation | null> {
+  const found = resolveWorkspace({
+    env: process.env, isPackaged: app.isPackaged, mainDir: __dirname,
+    configuredCodeDir: desktopConfig.codeDir, configuredRoot: desktopConfig.dataRoot,
+  });
+  if (found) {
+    if (desktopConfig.codeDir !== found.codeDir) { desktopConfig.codeDir = found.codeDir; persistConfig(); }
+    return found;
+  }
+  const pick = await dialog.showOpenDialog({
+    title: tr("workspace.pick_title"), message: tr("workspace.pick_message"), properties: ["openDirectory"],
+  });
+  if (pick.canceled || !pick.filePaths.length) return null;
+  const chosen = pick.filePaths[0];
+  if (!isValidWorkspaceDir(chosen)) {
+    dialog.showErrorBox(tr("workspace.invalid_title"), tr("workspace.invalid_body", { path: chosen }));
+    return null;
+  }
+  desktopConfig.codeDir = chosen;
+  persistConfig();
+  const codeDir = path.resolve(chosen);
+  return { codeDir, ...resolveDataRoot({ env: process.env, codeDir, configuredRoot: desktopConfig.dataRoot }) };
+}
+
+const tildify = (p: string): string => {
+  const home = os.homedir();
+  if (p === home) return "~";
+  return p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p;
+};
+
+/** Folder picker for the data root; re-prompts while the choice sits inside the code dir. Null on cancel. */
+async function pickDataRootFolder(codeDir: string, defaultPath: string): Promise<string | null> {
+  for (;;) {
+    const pick = await dialog.showOpenDialog({
+      title: tr("dataroot.pick_title"), message: tr("dataroot.pick_title"), buttonLabel: tr("dataroot.pick_button"), defaultPath,
+      properties: ["openDirectory", "createDirectory", "promptToCreate"],
+    });
+    if (pick.canceled || !pick.filePaths.length) return null;
+    const chosen = path.resolve(pick.filePaths[0]);
+    if (checkDataRootChoice(chosen, codeDir) === "ok") return chosen;
+    await dialog.showMessageBox({
+      type: "warning", title: tr("dataroot.inside_code_title"), message: tr("dataroot.inside_code_title"),
+      detail: tr("dataroot.inside_code_body", { path: chosen }),
+    });
+  }
+}
+
+/** First run without a configured / env / legacy root: use ~/ZenoData or pick a folder. Null = cancelled. */
+async function chooseInitialDataRoot(codeDir: string): Promise<string | null> {
+  const fallback = defaultDataRoot();
+  const shown = tildify(fallback);
+  const { response } = await dialog.showMessageBox({
+    type: "question", title: tr("dataroot.first_title"), message: tr("dataroot.first_message"),
+    detail: tr("dataroot.first_detail", { path: shown }),
+    buttons: [tr("dataroot.use_default", { path: shown }), tr("dataroot.choose"), tr("dataroot.cancel")],
+    defaultId: 0, cancelId: 2, noLink: true,
+  });
+  if (response === 2) return null;
+  if (response === 0 && checkDataRootChoice(fallback, codeDir) === "ok") return fallback;
+  return pickDataRootFolder(codeDir, path.dirname(fallback));
+}
+
+/** Best effort `zeno-runtime init-root` (idempotent skeleton + managed CLAUDE.md); output goes to state/init-root.log. */
+function runInitRoot(root: string): Promise<void> {
+  const codeDir = workspace?.codeDir ?? "";
+  const bin = path.join(backendDir, process.platform === "win32" ? "zeno-runtime.exe" : "zeno-runtime");
+  const log = (line: string) => {
+    console.log(`[zeno] ${line}`);
+    try {
+      fs.mkdirSync(path.join(root, "state"), { recursive: true });
+      fs.appendFileSync(path.join(root, "state", "init-root.log"), `${new Date().toISOString()} ${line}\n`);
+    } catch { /* ignore disk errors */ }
+  };
+  if (!fs.existsSync(bin)) { log(`init-root skipped: ${bin} not found`); return Promise.resolve(); }
+  try { fs.mkdirSync(root, { recursive: true }); } catch (err) { log(`init-root: cannot create ${root}: ${String(err)}`); return Promise.resolve(); }
+  return new Promise((resolve) => {
+    execFile(bin, ["init-root", "--root", root, "--locale", uiLocale()], {
+      cwd: root, timeout: 60_000, windowsHide: true,
+      env: { ...process.env, PATH: buildChildPath(root, process.env.PATH), ZENO_ROOT: root, ...(codeDir ? { ZENO_CODE_DIR: codeDir } : {}) },
+    }, (err, stdout, stderr) => {
+      if (err) log(`init-root failed: ${err.message}${stderr ? `\n${stderr.trim()}` : ""}`);
+      else log(`init-root ok: ${stdout.trim()}`);
+      resolve();
+    });
+  });
+}
+
+function startSupervisor(ws: WorkspaceLocation): void {
+  supervisor = new ZenoSupervisor({
+    codeDir: ws.codeDir, zenoRoot: ws.zenoRoot, backendDir,
+    childPath: buildChildPath(ws.zenoRoot, process.env.PATH),
+    port: desktopConfig.port, bridgeUrl: bridge!.url, bridgeToken: bridge!.token,
+    externalServer: envCompat(process.env, "EXTERNAL_SERVER") === "1", onStatusChange: refreshTray, getLocale: uiLocale,
+  });
+  supervisor.start();
+}
+
+/** Tray "Data folder…": show the current root, optionally switch to a new one (save → init-root → restart services). */
+async function showDataRootDialog(): Promise<void> {
+  if (!workspace || !bridge || dataRootDialogOpen) return;
+  dataRootDialogOpen = true;
+  try {
+    const current = workspace.zenoRoot;
+    const envLocked = workspace.rootSource === "env";
+    const actions = envLocked ? (["reveal", "cancel"] as const) : (["change", "reveal", "cancel"] as const);
+    const buttons = actions.map((a) => tr(`dataroot.${a}`));
+    const { response } = await dialog.showMessageBox({
+      type: "info", title: tr("dataroot.current_title"), message: tr("dataroot.current_title"),
+      detail: envLocked ? tr("dataroot.env_locked", { path: current }) : tr("dataroot.current_detail", { path: current }),
+      buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true,
+    });
+    const action = actions[response];
+    if (action === "reveal") { void shell.openPath(current); return; }
+    if (action !== "change") return;
+    const chosen = await pickDataRootFolder(workspace.codeDir, current);
+    if (!chosen || path.resolve(chosen) === path.resolve(current)) return;
+    desktopConfig.dataRoot = chosen;
+    persistConfig();
+    await runInitRoot(chosen);
+    await switchDataRoot(chosen);
+  } finally {
+    dataRootDialogOpen = false;
+  }
+}
+
+async function switchDataRoot(root: string): Promise<void> {
+  if (!workspace) return;
+  try { await supervisor?.stopAll(); } catch { /* ignore */ }
+  workspace = { ...workspace, zenoRoot: root, rootSource: "config" };
+  startSupervisor(workspace);
+  stopLocaleWatch?.();
+  stopLocaleWatch = watchLocale(root);
+  refreshTray();
+  setupApplicationMenu();
+  if (mainWindow && !mainWindow.isDestroyed()) loadConsole(mainWindow);
+}
+
+/** Applies a locale change (console setting → config/runtime.json) to the tray and app menu without a restart. */
+function watchLocale(zenoRoot: string): () => void {
+  let timer: NodeJS.Timeout | null = null;
+  let watcher: fs.FSWatcher | null = null;
+  const apply = () => {
+    timer = null;
+    refreshTray();
+    if (uiLocale() !== appMenuLocale) setupApplicationMenu();
+  };
+  try {
+    watcher = fs.watch(path.join(zenoRoot, "config"), (_event, file) => {
+      if (file && String(file) !== "runtime.json") return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(apply, 300);
+    });
+    watcher.on("error", () => { /* best effort: the next menu rebuild re-reads the locale anyway */ });
+  } catch { /* config dir missing: same fallback */ }
+  return () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    try { watcher?.close(); } catch { /* ignore */ }
+    watcher = null;
+  };
+}
+
+async function bootstrap(): Promise<void> {
+  configFilePath = path.join(app.getPath("userData"), "desktop-config.json");
+  desktopConfig = loadDesktopConfig(configFilePath);
+  workspace = await resolveOrPickWorkspace();
+  if (!workspace) return app.quit();
+
+  const resolvedBackendDir = resolveBackendDir(workspace.codeDir, desktopConfig.backendDir);
+  if (!resolvedBackendDir) {
+    dialog.showErrorBox(tr("backend.missing_title"), tr("backend.missing_body"));
+    return app.quit();
+  }
+  backendDir = resolvedBackendDir;
+
+  if (workspace.rootSource === "default") {
+    const chosen = adoptExistingDefaultRoot(workspace) ?? await chooseInitialDataRoot(workspace.codeDir);
+    if (!chosen) return app.quit();
+    desktopConfig.dataRoot = chosen;
+    persistConfig();
+    workspace = { ...workspace, zenoRoot: chosen, rootSource: "config" };
+  }
+  if (!hasDataRootConfig(workspace.zenoRoot)) await runInitRoot(workspace.zenoRoot);
+
+  bridge = await startBridge({
+    getDaemonStatuses: () => supervisor?.getDaemonStatuses() ?? [],
+    restartDaemon: (name) => supervisor ? supervisor.restartDaemon(name) : Promise.resolve({ ok: false, error: "supervisor not ready" }),
+    onNotify: ({ title, subtitle, body }) => showNativeNotification(title, body, subtitle),
+  });
+
+  startSupervisor(workspace);
+  setupApplicationMenu();
+  registerIpc();
+
+  tray = createZenoTray({
+    isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDir: __dirname,
+    initialConfig: desktopConfig, initialSnapshot: supervisor!.getSnapshot(),
+    onShowWindow: () => showMainWindow(),
+    onTriggerPrescreen: () => void supervisor?.triggerPrescreenNow(),
+    onTriggerReminders: () => void supervisor?.triggerRemindersNow(),
+    onRestartFeishu: async () => { await supervisor?.restartDaemon("feishu-events"); },
+    onToggleLaunchAtLogin: (launchAtLogin) => updateDesktopSettings({ launchAtLogin }),
+    onToggleReleaseOnHide: (releaseWindowOnHide) => updateDesktopSettings({ releaseWindowOnHide }),
+    onOpenLogs: () => { if (workspace) void shell.openPath(path.join(workspace.zenoRoot, "state")); },
+    onOpenWorkspace: () => { if (workspace) void shell.openPath(workspace.zenoRoot); },
+    onChangeDataRoot: () => void showDataRootDialog(),
+    onQuit: () => { isQuitting = true; app.quit(); },
+    onNotify: (title, body) => showNativeNotification(title, body),
+    getLocale: uiLocale,
+  });
+  stopLocaleWatch = watchLocale(workspace.zenoRoot);
+
+  syncLoginItem(desktopConfig.launchAtLogin);
+  try { globalShortcut.register(desktopConfig.shortcut, toggleMainWindow); } catch { /* ignore conflict */ }
+  powerMonitor.on("resume", () => supervisor?.onResume());
+
+  let openedAsHidden = process.argv.includes("--hidden");
+  try { openedAsHidden ||= Boolean(app.getLoginItemSettings().wasOpenedAtLogin); } catch { /* unsupported */ }
+  if (openedAsHidden) { if (process.platform === "darwin") app.dock?.hide(); }
+  else createMainWindow(false);
+}
+
+if (gotSingleInstanceLock) {
+  app.on("second-instance", () => showMainWindow());
+  app.on("activate", () => showMainWindow());
+  app.on("window-all-closed", () => { if (isQuitting || !desktopConfig?.closeToTray) app.quit(); });
+  app.on("will-quit", () => globalShortcut.unregisterAll());
+  app.on("before-quit", (event) => {
+    if (cleanupStarted) return;
+    isQuitting = true;
+    cleanupStarted = true;
+    event.preventDefault();
+    cancelHideReleaseTimer();
+    if (boundsSaveTimer) { clearTimeout(boundsSaveTimer); boundsSaveTimer = null; }
+    globalShortcut.unregisterAll();
+    tray?.destroy();
+    tray = null;
+    void (async () => {
+      try { await supervisor?.stopAll(); } catch { /* ignore */ }
+      try { await bridge?.close(); } catch { /* ignore */ }
+      app.exit(0);
+    })();
+  });
+  void app.whenReady().then(bootstrap);
+}

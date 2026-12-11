@@ -1,0 +1,64 @@
+use clap::{CommandFactory, FromArgMatches, Parser};
+use std::{io::{self, BufRead, Read, Write}, path::PathBuf};
+use zeno::{api::Api, mcp, runtime};
+
+#[derive(Parser)]
+#[command(about = "Native Zeno MCP server (newline-delimited JSON-RPC over stdio)")]
+struct Args {
+    #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::legacy::default_root())]
+    root: PathBuf,
+    /// Bind this server to one background triage run's domain (set by Zeno, never by the agent).
+    #[arg(long)] bind_domain: Option<String>,
+    /// Permission mode of the bound run (e.g. triage_safe).
+    #[arg(long)] bind_permission_mode: Option<String>,
+    /// Run binding file written by the brain dispatcher (read on every tool call).
+    #[arg(long)] binding_file: Option<PathBuf>,
+    /// Who drives this server (e.g. `chat` for Ask Zeno); todo writes by `chat` are audited.
+    #[arg(long)] actor: Option<String>,
+    /// Ask Zeno session id (audited chat actions; memory-proposal evidence). agy chat passes it via the environment
+    /// its MCP server inherits.
+    #[arg(long, env = "ZENO_CHAT_SESSION")] chat_session: Option<String>,
+    /// Per-run nonce of a streaming chat run (set by Zeno in the per-run MCP config env).
+    #[arg(long, env = "ZENO_CHAT_RUN_NONCE", hide_env_values = true)] chat_run_nonce: Option<String>,
+    /// Loopback URL that answers this chat run's permission prompts.
+    #[arg(long, env = "ZENO_CHAT_PERMISSION_URL")] chat_permission_url: Option<String>,
+    /// Background triage run event id (set by the dispatcher for triage sources only).
+    #[arg(long)] triage_event: Option<String>,
+}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let matches = Args::command().get_matches();
+    let args = Args::from_arg_matches(&matches)?;
+    runtime::install_signal_cleanup().map_err(io::Error::other)?;
+    let root = std::fs::canonicalize(&args.root)?;
+    // stderr only: stdout is the JSON-RPC channel.
+    eprintln!("zeno-mcp: data root {} (source: {})", root.display(), zeno::legacy::root_source(&matches, "root"));
+    let mut api = Api::new(root);
+    api.mcp_binding = mcp::binding::McpBinding {
+        domain: args.bind_domain, permission_mode: args.bind_permission_mode, binding_file: args.binding_file,
+        env_token: std::env::var(mcp::binding::ENV_RUN_TOKEN).ok(),
+    };
+    api.mcp_actor = mcp::McpActor {
+        actor: args.actor.unwrap_or_default(), session: args.chat_session.unwrap_or_default(),
+        run_nonce: args.chat_run_nonce.unwrap_or_default(),
+        permission_url: args.chat_permission_url.unwrap_or_default(), triage_event: args.triage_event.unwrap_or_default(),
+        chat_env: std::env::var(mcp::ENV_MCP_ACTOR).is_ok_and(|v| v.trim() == "chat"),
+    };
+    let (stdin, mut out) = (io::stdin(), io::stdout().lock());
+    let mut input = stdin.lock();
+    loop {
+        let mut line = String::new();
+        let n = Read::by_ref(&mut input).take(4_000_001).read_line(&mut line)?;
+        if n == 0 { break; }
+        if n > 4_000_000 { return Err(io::Error::other("MCP line exceeds 4 MB").into()); }
+        if line.trim().is_empty() { continue; }
+        let response = match serde_json::from_str(&line) {
+            Ok(msg) => mcp::handle(&mut api, &msg),
+            Err(_) => Some(mcp::error(serde_json::Value::Null, -32700, "Parse error")),
+        };
+        if let Some(response) = response {
+            writeln!(out, "{response}")?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}

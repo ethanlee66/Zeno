@@ -1,0 +1,36 @@
+appId: com.jarvis.desktop
+productName: Zeno
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/main/**/*
+  - dist/preload/**/*
+  - package.json
+extraResources:
+  - from: build
+    to: assets
+    filter:
+      - "*.png"
+mac:
+  category: public.app-category.productivity
+  icon: build/Icon.icon
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  notarize: false
+  # zeno-server (a child of Zeno.app) spawns desktop/native/bin/zeno-calendar, so the
+  # macOS calendar TCC prompt and grant are attributed to Zeno.app.
+  extendInfo:
+    NSCalendarsFullAccessUsageDescription: "Zeno 需要读取你的日历，以便回答日程问题和安排提醒（只读，不会修改日历）。"
+    NSCalendarsUsageDescription: "Zeno 需要读取你的日历，以便回答日程问题和安排提醒（只读，不会修改日历）。"
+  target:
+    - dir
+win:
+  icon: build/icon.png
+  target:
+    - nsis
+linux:
+  icon: build/icon.png
+  category: Utility
+  target:
+    - AppImage

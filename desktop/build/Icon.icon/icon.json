@@ -1,0 +1,29 @@
+{
+  "fill": {
+    "solid": "extended-srgb:0.09020,0.10588,0.12157,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "zeno-icon-master.png",
+          "name": "zeno-icon-master"
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

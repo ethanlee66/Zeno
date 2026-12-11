@@ -1,0 +1,5 @@
+# Toolchain the backend is built, linted and tested with locally and in CI (minimum supported: `rust-version` in backend/Cargo.toml).
+[toolchain]
+channel = "1.92.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

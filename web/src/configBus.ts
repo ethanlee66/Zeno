@@ -1,0 +1,35 @@
+import type { SettingsSectionRequest } from "./components/SettingsModal";
+
+/**
+ * Tiny in-page event bus for jumping into the settings modal from elsewhere in the console:
+ * - settingsSectionRequest: open the settings modal on a section (App listens; a stale "rules" maps to "domains").
+ */
+
+type Listener<T> = (value: T) => void;
+
+function channel<T>() {
+  const listeners = new Set<Listener<T>>();
+  return {
+    emit(value: T) {
+      for (const l of Array.from(listeners)) l(value);
+    },
+    on(l: Listener<T>): () => void {
+      listeners.add(l);
+      return () => {
+        listeners.delete(l);
+      };
+    },
+  };
+}
+
+export const settingsSectionRequest = channel<SettingsSectionRequest>();
+
+export type BrainConfigChangeSource = "settings" | "ask";
+
+/** Fired after POST /api/brain succeeds so BrainConfigPanel and Ask Zeno stay in sync. */
+export const brainConfigChanged = channel<BrainConfigChangeSource>();
+
+export type ZenoReactionKind = "wink" | "happy_orbit" | "curious";
+
+/** Fired on user accomplishments (closing high-priority todos, inbox zero, approvals) so Zeno's mascot reacts. */
+export const zenoReaction = channel<ZenoReactionKind>();

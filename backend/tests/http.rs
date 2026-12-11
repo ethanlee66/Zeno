@@ -1,0 +1,383 @@
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use zeno::util;
+
+struct Server { child: Child, base: String, port: u16 }
+impl Server {
+    fn start(root: &Path) -> Self { Self::start_with_env(root, &[]) }
+    fn start_with_env(root: &Path, env: &[(&str, &str)]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zeno-server"))
+            .args(["--root", root.to_str().unwrap(), "--port", "0", "--web-dist", root.join("web/dist").to_str().unwrap()])
+            .env_clear().env("HOME", root).env("PATH", "").envs(env.iter().copied())
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || { let mut l = String::new(); let _ = BufReader::new(stdout).read_line(&mut l); let _ = tx.send(l); });
+        let base = rx.recv_timeout(Duration::from_secs(10)).unwrap().trim().split("listening on ").nth(1).expect("server startup").to_string();
+        let port = base.rsplit(':').next().unwrap().parse().unwrap();
+        Self { child, base, port }
+    }
+    fn client(&self, secs: u64) -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(secs)).build().unwrap()
+    }
+    fn get(&self, p: &str) -> reqwest::blocking::Response { self.client(15).get(format!("{}{p}", self.base)).send().unwrap() }
+    fn get_json(&self, p: &str) -> Value { self.get(p).json().unwrap() }
+    fn post(&self, p: &str, body: &Value) -> reqwest::blocking::Response { self.client(15).post(format!("{}{p}", self.base)).json(body).send().unwrap() }
+    fn post_json(&self, p: &str, body: &Value) -> Value { self.post(p, body).json().unwrap() }
+    fn ask(&self, body: &Value) -> reqwest::blocking::Response { self.client(60).post(format!("{}/api/chat/ask", self.base)).json(body).send().unwrap() }
+    fn mcp_call(&self, id: u64, name: &str, arguments: Value) -> Value {
+        let rpc = self.post_json("/mcp", &json!({"id": id, "method": "tools/call", "params": {"name": name, "arguments": arguments}}));
+        serde_json::from_str(rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+    fn raw(&self, req: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) { unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM); } let _ = self.child.wait(); }
+}
+fn root() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    util::write_json(&root.path().join("config/domains.json"), &json!({"domains": [{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "personal", "label": "Personal", "is_default": true}]})).unwrap();
+    util::write_json(&root.path().join("config/sources.json"), &json!({"domains": {}, "wechat": {"enabled": false}})).unwrap();
+    util::atomic_write(&root.path().join("web/dist/index.html"), b"<!doctype html><title>Native console</title>").unwrap();
+    util::atomic_write(&root.path().join("web/dist/assets/app.js"), b"console.log('native')").unwrap();
+    root
+}
+fn seed_custom_brain(root: &Path) {
+    util::write_json(&root.join("config/brain.json"), &json!({
+        "mode": "local_cli", "provider": "custom", "timeout_seconds": 30, "coalesce_window_seconds": 0,
+        "custom": {"binary": "/bin/sh", "args": ["-c", "/bin/cat >/dev/null; printf '{\"type\":\"result\",\"result\":\"OK from custom brain\"}\\n'"], "prompt_via": "stdin"}
+    })).unwrap();
+}
+fn seed_claude_stub(root: &Path, script: &str, timeout: u64) {
+    let stub = root.join("stub-claude.sh");
+    std::fs::write(&stub, script).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    util::write_json(&root.join("config/brain.json"), &json!({"mode": "local_cli", "provider": "claude", "binary": stub.to_string_lossy(), "timeout_seconds": timeout})).unwrap();
+}
+fn seed_sleepy_claude(root: &Path) -> PathBuf {
+    let flag = root.join("stub-sleep");
+    seed_claude_stub(root, &format!("#!/bin/sh\n/usr/bin/head -n 1 >/dev/null\nif [ -f '{}' ]; then /bin/sleep $(/bin/cat '{}'); fi\nprintf '{{\"is_error\":false,\"result\":\"OK from stub\"}}\\n'\n", flag.display(), flag.display()), 60);
+    flag
+}
+fn read_sse(reader: &mut BufReader<reqwest::blocking::Response>, until: &str) -> Vec<(String, Value)> {
+    let (mut out, mut event, mut line) = (vec![], String::new(), String::new());
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        let l = line.trim_end().to_string();
+        line.clear();
+        if let Some(e) = l.strip_prefix("event: ") { event = e.to_string(); }
+        else if let Some(data) = l.strip_prefix("data: ") {
+            out.push((event.clone(), serde_json::from_str(data).unwrap()));
+            if event == until || event == "error" { break; }
+        }
+    }
+    out
+}
+fn assert_sse(reader: &mut BufReader<reqwest::blocking::Response>, until: &str) -> Vec<(String, Value)> {
+    let evs = read_sse(reader, until);
+    assert!(evs.iter().any(|(e, _)| e == until), "missing {until}: {evs:?}");
+    evs
+}
+
+#[test]
+fn pure_native_http_mcp_business_and_static_routes() {
+    let root = root();
+    let s = Server::start(root.path());
+    assert_eq!(s.get_json("/api/health")["ok"], true);
+    // Startup writes the managed agent manuals into the data root.
+    for name in ["CLAUDE.md", "AGENTS.md", "GEMINI.md"] {
+        assert!(std::fs::read_to_string(root.path().join(name)).unwrap().starts_with("<!-- zeno:managed"), "{name}");
+    }
+    assert!(s.get("/route/inside/spa").text().unwrap().contains("Native console"));
+    assert_eq!(s.get("/assets/missing.js").status(), 404);
+    assert_eq!(s.get("/assets/app.js").headers()["cache-control"], "public, max-age=31536000, immutable");
+    assert_eq!(s.get_json("/api/domains")["domains"].as_array().unwrap().len(), 2);
+    assert_eq!(s.post_json("/api/todos/add", &json!({"domain": "work", "text": "Native todo", "priority": "P1"}))["ok"], true);
+    let ov = s.get_json("/api/overview");
+    assert!(ov["sources_error"].is_null() && ov["daemons"].is_array());
+    // Usage ledger endpoint: empty ledger, window clamped to 1..=90 days.
+    let usage = s.get_json("/api/usage?days=500");
+    assert_eq!((&usage["days"], &usage["totals"]["calls"], &s.get_json("/api/usage")["days"]), (&json!(90), &json!(0), &json!(7)));
+    assert_eq!((ov["todos"]["work"].as_array().unwrap().len(), ov["todos"]["personal"].as_array().unwrap().len()), (1, 0));
+    // Legacy line-based toggles are gone: an id is required.
+    assert_eq!(s.post("/api/todos/toggle", &json!({"domain": "work", "line": 1})).status(), 400);
+    let bad = s.post("/api/todos/from-message", &json!({"domain": "work", "content": "x", "priority": "P9"}));
+    assert_eq!(bad.status(), 400);
+    assert!(bad.json::<Value>().unwrap()["error"].as_str().unwrap().contains("P0 / P1 / P2"));
+    let todo = &ov["todos"]["work"][0];
+    assert_eq!(s.post("/api/todos/update", &json!({"domain": "work", "id": todo["id"], "version": "outdated", "done": true})).status(), 409);
+    assert_eq!(s.post("/api/todos/update", &json!({"domain": "work", "id": todo["id"], "version": todo["version"], "done": true})).status(), 200);
+    assert_eq!(s.get("/api/message/context?domain=unknown&id=x").status(), 400);
+    assert_eq!(s.get("/api/message/context?domain=work&id=missing").status(), 404);
+    assert_eq!(s.mcp_call(1, "zeno_get_todos", json!({"domain": "personal"}))["items"].as_array().unwrap().len(), 0);
+    assert_eq!(s.post("/mcp", &json!({"method": "notifications/initialized"})).status(), 202);
+    assert_eq!(s.get("/mcp").status(), 405);
+    assert_eq!(s.post("/api/capture", &json!({"bucket": "work", "text": "captured locally"})).status(), 404);
+    assert_eq!(s.post_json("/api/sync", &json!({"only": "wechat"}))["ok"], true);
+}
+
+#[test]
+fn localhost_guards_and_static_paths_cannot_be_bypassed() {
+    let root = root();
+    let secret = root.path().join("secret.txt");
+    util::atomic_write(&secret, b"private").unwrap();
+    std::os::unix::fs::symlink(&secret, root.path().join("web/dist/leak")).unwrap();
+    let s = Server::start(root.path());
+    assert_eq!((s.get("/leak").status().as_u16(), s.get("/%2e%2e%2fsecret.txt").status().as_u16()), (403, 403));
+    assert_eq!(s.client(15).get(format!("{}/api/health", s.base)).header("Origin", "https://evil.example").send().unwrap().status(), 403);
+    assert_eq!(s.client(15).post(format!("{}/api/todos/add", s.base)).header("Content-Type", "text/plain").body("{}").send().unwrap().status(), 415);
+    assert!(s.raw(&format!("GET /api/health HTTP/1.1\r\nHost: localhost:{0}\r\nHost: localhost:{0}\r\nConnection: close\r\n\r\n", s.port)).starts_with("HTTP/1.1 400"));
+    let reply = s.raw(&format!("POST /mcp HTTP/1.1\r\nHost: localhost:{}\r\nContent-Type: application/json\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{{", s.port));
+    assert!(reply.starts_with("HTTP/1.1 400") && reply.contains("Parse error"));
+}
+
+#[test]
+fn stdio_mcp_needs_no_interpreter() {
+    let root = root();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_zeno-mcp"))
+        .arg("--root").arg(root.path()).env_clear().env("HOME", root.path()).env("PATH", "")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"{\n{\"id\":2,\"method\":\"ping\"}\n{\"method\":\"notifications/initialized\"}\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let replies: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    assert_eq!((replies.len(), &replies[0]["error"]["code"], &replies[1]["id"]), (2, &json!(-32700), &json!(2)));
+}
+
+#[test]
+fn phase1_preexec_artifacts_and_schedules() {
+    let root = root();
+    seed_custom_brain(root.path());
+    util::atomic_write(&root.path().join("briefs/weekly-2026-W49.md"), b"# Zeno Weekly Review\n\n## Summary\n- Shipped Phase 1.\n").unwrap();
+    let s = Server::start(root.path());
+    let added = s.post_json("/api/todos/add", &json!({"domain": "work", "text": "Prepare release checklist", "priority": "P1"}));
+    assert_eq!(added["ok"], true);
+    let todo_id = added["todo"]["id"].as_str().unwrap().to_string();
+    let pre = s.post("/api/todos/preexec", &json!({"domain": "work", "todo_id": todo_id, "kind": "summary"}));
+    assert_eq!(pre.status(), 200);
+    assert_eq!(pre.json::<Value>().unwrap()["triggered"], true);
+    let mut artifact = Value::Null;
+    for _ in 0..50 {
+        let res = s.get_json(&format!("/api/todos/artifacts?domain=work&todo_id={todo_id}"));
+        if res["artifact"]["status"] == "ready" { artifact = res["artifact"].clone(); break; }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(artifact["status"], "ready", "timed out waiting for preexec artifact: {artifact}");
+    let initial_runs = artifact["runs"].as_array().unwrap().len();
+    assert!(initial_runs > 0);
+    let attached = s.mcp_call(10, "zeno_attach_artifact", json!({"domain": "work", "todo_id": todo_id, "kind": "checklist", "title": "MCP attached checklist", "markdown": "- Step 1\n- Step 2"}));
+    assert_eq!((&attached["ok"], attached["artifact"]["runs"].as_array().unwrap().len()), (&json!(true), initial_runs + 1));
+    let draft_rm = s.post_json("/mcp", &json!({"id": 11, "method": "tools/call", "params": {"name": "zeno_create_outbox_draft", "arguments": {"domain": "work", "channel": "feishu", "target": {"chat_id": "oc_1"}, "content": "x"}}}));
+    assert_eq!(draft_rm["error"]["code"], -32601);
+    assert_eq!((s.get("/api/outbox").status().as_u16(), s.post("/api/outbox/send", &json!({"confirm": true})).status().as_u16()), (200, 404));
+    let sched_get = s.get("/api/schedules");
+    assert_eq!(sched_get.status(), 200);
+    let mut sched_cfg = sched_get.json::<Value>().unwrap()["schedules"].clone();
+    sched_cfg["reminders"]["interval_minutes"] = json!(3);
+    sched_cfg["morning_brief"]["time"] = json!("08:45");
+    assert_eq!(s.post("/api/schedules", &json!({"schedules": sched_cfg})).status(), 200);
+    assert_eq!(s.get_json("/api/schedules")["schedules"]["morning_brief"]["time"], "08:45");
+    let weekly = s.get("/api/brief?file=weekly-2026-W49.md");
+    assert_eq!(weekly.status(), 200);
+    let wj = weekly.json::<Value>().unwrap();
+    assert_eq!(wj["is_weekly"], true);
+    assert!(wj["raw"].as_str().unwrap().contains("Shipped Phase 1"));
+    assert_eq!(s.get("/api/brief?file=../secret.md").status(), 400);
+}
+
+#[test]
+fn phase1_chat_ask_sync_sse_and_domain_lock() {
+    let root = root();
+    seed_claude_stub(root.path(), "#!/bin/sh\n/usr/bin/head -n 1 >/dev/null\nprintf '{\"is_error\":false,\"result\":\"OK from stub\"}\\n'\n", 30);
+    let s = Server::start(root.path());
+    let engines = s.get_json("/api/chat/engines");
+    assert_eq!(engines["default"]["provider"], "claude");
+    assert!(engines["options"].as_array().unwrap().iter().all(|o| ["claude", "agy"].contains(&o["provider"].as_str().unwrap_or_default())));
+    assert_eq!(s.post("/api/chat/ask", &json!({"domain": "work", "message": "hi", "provider": "codex", "stream": false})).status(), 400);
+    let first = s.post("/api/chat/ask", &json!({"domain": "work", "message": "hello", "stream": false}));
+    assert_eq!(first.status(), 200);
+    let fj = first.json::<Value>().unwrap();
+    let sid = fj["session_id"].as_str().unwrap().to_string();
+    assert!(fj["ok"] == true && !sid.is_empty());
+    assert_eq!(s.post("/api/chat/ask", &json!({"domain": "personal", "message": "cross", "session_id": sid, "stream": false})).status(), 400);
+    let sse = s.post("/api/chat/ask", &json!({"domain": "work", "message": "stream hi", "stream": true}));
+    assert_eq!(sse.status(), 200);
+    assert!(sse.headers()["content-type"].to_str().unwrap().contains("text/event-stream"));
+    let body = sse.text().unwrap();
+    assert!(body.contains("event: meta") && body.contains("event: done"), "missing events: {body}");
+    assert_eq!((s.post("/api/chat/cancel", &json!({"session_id": sid})).status().as_u16(), s.post("/api/chat/cancel", &json!({"session_id": "../etc"})).status().as_u16()), (404, 400));
+}
+
+/// End-to-end approval round trip without an LLM via real `zeno-mcp` permission_prompt tool.
+fn chat_permission_round_trip(decision: &str) -> String {
+    let root = root();
+    seed_claude_stub(root.path(), &format!(
+        r#"#!/bin/sh
+/usr/bin/head -n 1 >/dev/null
+cfg=$(printf '%s\n' "$@" | /usr/bin/sed -n '/^--mcp-config$/{{n;p;}}')
+nonce=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_RUN_NONCE": *"\([^"]*\)".*/\1/p' "$cfg")
+url=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_PERMISSION_URL": *"\([^"]*\)".*/\1/p' "$cfg")
+sid=$(/usr/bin/sed -n '/"--chat-session"/{{n;s/.*"\([^"]*\)".*/\1/p;}}' "$cfg")
+res=$(printf '%s\n' '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"permission_prompt","arguments":{{"tool_name":"Bash","input":{{"command":"git status"}},"tool_use_id":"tu1"}}}}}}' | ZENO_CHAT_RUN_NONCE="$nonce" ZENO_CHAT_PERMISSION_URL="$url" '{mcp}' --root '{root}' --actor chat --chat-session "$sid")
+case "$res" in *updatedInput*) r=ALLOWED;; *) r=DENIED;; esac
+printf '{{"is_error":false,"result":"%s","num_turns":1}}\n' "$r"
+"#, mcp = env!("CARGO_BIN_EXE_zeno-mcp"), root = root.path().display()), 60);
+    let s = Server::start(root.path());
+    let mut reader = BufReader::new(s.ask(&json!({"domain": "work", "message": "看下仓库状态", "stream": true})));
+    let (mut event, mut session, mut full, mut line) = (String::new(), String::new(), String::new(), String::new());
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        let l = line.trim_end().to_string();
+        line.clear();
+        if let Some(e) = l.strip_prefix("event: ") { event = e.to_string(); continue; }
+        let Some(data) = l.strip_prefix("data: ") else { continue };
+        let v: Value = serde_json::from_str(data).unwrap();
+        match event.as_str() {
+            "meta" => session = v["session_id"].as_str().unwrap().to_string(),
+            "permission_request" => {
+                assert_eq!((&v["full_input"], &v["title"], &v["allow_session_available"]), (&json!("git status"), &json!("运行命令"), &json!(true)));
+                assert_eq!(s.post("/api/chat/permission/decide", &json!({"session_id": "s_other", "request_id": v["request_id"], "decision": "allow_once"})).status(), 403);
+                assert_eq!(s.post("/api/chat/permission/decide", &json!({"session_id": session, "request_id": v["request_id"], "decision": decision})).status(), 200);
+            }
+            "done" => { full = v["full_text"].as_str().unwrap().to_string(); break; }
+            "error" => panic!("chat error: {v}"),
+            _ => {}
+        }
+    }
+    assert_eq!(s.post_json("/api/chat/permission/request", &json!({"nonce": "f".repeat(32), "session": session, "tool_name": "Bash", "input": {"command": "id"}, "tool_use_id": "x"}))["behavior"], "deny");
+    full
+}
+
+#[test]
+fn chat_permit_held_until_run_finishes() {
+    let root = root();
+    let flag = seed_sleepy_claude(root.path());
+    std::fs::write(&flag, "9").unwrap();
+    let s = Server::start_with_env(root.path(), &[("ZENO_CHAT_MAX_CONCURRENT", "1")]);
+    let ask = |msg: &str| s.ask(&json!({"domain": "work", "message": msg, "stream": true}));
+    let a = ask("first");
+    assert_eq!(a.status(), 200);
+    drop(a);
+    let waited = Instant::now();
+    let b = ask("second");
+    assert_eq!((b.status().as_u16(), b.headers()["retry-after"].to_str().unwrap()), (429, "5"));
+    assert!(waited.elapsed() >= Duration::from_secs(4), "{:?}", waited.elapsed());
+    assert_eq!(b.json::<Value>().unwrap()["code"], "chat_busy");
+    assert_eq!(s.post("/api/chat/cancel", &json!({"session_id": "s_nobody"})).status(), 404);
+    std::fs::remove_file(&flag).unwrap();
+    let start = Instant::now();
+    loop {
+        let b = ask("second");
+        if b.status() == 200 { assert_sse(&mut BufReader::new(b), "done"); break; }
+        assert!(b.status() == 429 && start.elapsed() < Duration::from_secs(20), "permit never freed");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn same_session_second_turn_rejected() {
+    let root = root();
+    let flag = seed_sleepy_claude(root.path());
+    let s = Server::start(root.path());
+    let sid = s.post_json("/api/chat/ask", &json!({"domain": "work", "message": "hello", "stream": false}))["session_id"].as_str().unwrap().to_string();
+    std::fs::write(&flag, "3").unwrap();
+    let mut reader = BufReader::new(s.ask(&json!({"domain": "work", "message": "turn one", "session_id": sid, "stream": true})));
+    assert_sse(&mut reader, "meta");
+    let sync = s.post("/api/chat/ask", &json!({"domain": "work", "message": "turn two", "session_id": sid, "stream": false}));
+    assert_eq!(sync.status(), 409);
+    assert_eq!(sync.json::<Value>().unwrap()["code"], "session_busy");
+    let events = read_sse(&mut BufReader::new(s.ask(&json!({"domain": "work", "message": "turn three", "session_id": sid, "stream": true}))), "done");
+    assert_eq!((events.len(), events[0].0.as_str(), &events[0].1["code"]), (1, "error", &json!("session_busy")));
+    assert_sse(&mut reader, "done");
+    let session = s.get_json(&format!("/api/chat/session?id={sid}"));
+    let msgs = session["session"]["messages"].as_array().unwrap();
+    assert_eq!((msgs.len(), &msgs[2]["content"]), (4, &json!("turn one")));
+}
+
+fn assert_stop_then_resend(env: &[(&str, &str)], sid: &str, max_secs: u64, check_first_cancelled: bool) {
+    let root = root();
+    let flag = seed_sleepy_claude(root.path());
+    std::fs::write(&flag, "30").unwrap();
+    let s = Server::start_with_env(root.path(), env);
+    let mut r1 = BufReader::new(s.ask(&json!({"domain": "work", "message": "long one", "session_id": sid, "stream": true})));
+    assert_sse(&mut r1, "meta");
+    std::fs::remove_file(&flag).unwrap();
+    assert_eq!(s.post("/api/chat/cancel", &json!({"session_id": sid})).status(), 200);
+    let resent_at = Instant::now();
+    let turn2 = s.ask(&json!({"domain": "work", "message": "again", "session_id": sid, "stream": true}));
+    assert_eq!(turn2.status(), 200);
+    let mut r2 = BufReader::new(turn2);
+    assert_sse(&mut r2, "meta");
+    assert!(resent_at.elapsed() < Duration::from_secs(max_secs));
+    let done2 = assert_sse(&mut r2, "done");
+    if check_first_cancelled {
+        let first = read_sse(&mut r1, "done");
+        assert!(first.iter().any(|(e, v)| e == "done" && v["cancelled"] == true), "{first:?}");
+    } else {
+        assert!(done2.iter().any(|(e, v)| e == "done" && v["cancelled"] != true), "{done2:?}");
+    }
+}
+
+#[test]
+fn stop_then_resend_same_session_gets_meta_quickly() { assert_stop_then_resend(&[], "s_resend01", 5, true); }
+#[test]
+fn stop_then_resend_with_single_chat_slot_waits_for_the_permit() { assert_stop_then_resend(&[("ZENO_CHAT_MAX_CONCURRENT", "1")], "s_cap1resend", 6, false); }
+#[test]
+fn chat_permission_prompt_round_trip_over_sse() {
+    assert_eq!((chat_permission_round_trip("allow_once"), chat_permission_round_trip("deny")), ("ALLOWED".into(), "DENIED".into()));
+}
+
+#[test]
+fn phase1_event_router_reminders_and_rhythms_dry_run() {
+    let root = root();
+    seed_custom_brain(root.path());
+    for args in [vec!["--mode", "reminders", "--dry-run"], vec!["--mode", "morning-brief", "--dry-run", "--skip-sync"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_zeno-event-router"))
+            .arg("--root").arg(root.path()).args(&args)
+            .env_clear().env("HOME", root.path()).env("PATH", "").output().unwrap();
+        assert!(out.status.success(), "{args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
+fn structured_brief_mcp_roundtrip_and_api_responses() {
+    let root = root();
+    let s = Server::start(root.path());
+    let mcp_out = s.mcp_call(1, "zeno_write_brief", json!({
+        "date": "2026-12-06",
+        "structured": {
+            "headline": "今日 1 项待确认，工作域清零", "takeaways": ["工作域今日清零", "个人域关注周末看场地"],
+            "sources": [{"domain": "work", "label": "Work GitLab", "status": "ok", "delta": "+0"}],
+            "fyi": [{"domain": "work", "topic": "发布窗口已锁定下周四", "owner": "张三", "outcome": "同步团队"}],
+            "radar": [{"domain": "personal", "kind": "waiting", "title": "等场地经理确认门禁", "counterpart": "王经理", "badge": "等确认"}],
+            "horizon": [{"date": "2026-12-08", "domain": "personal", "title": "牙科复诊"}],
+            "engineering": [{"domain": "work", "label": "Work GitLab", "status": "ok", "summary": "MR 0 / Issue 1"}],
+            "triage": [{"domain": "personal", "priority": "P1", "title": "确认周末行程", "status_tag": "今日行程", "due": "2026-12-06", "background": "已约周日看场地", "suggestion": "上午确认具体地址", "source_label": "微信私聊", "source_ids": ["wx3:555"]}],
+            "domains": [
+                {"domain": "work", "status": "quiet"},
+                {"domain": "personal", "status": "attention", "highlights": [{"kind": "new", "title": "周末看场地", "due": "2026-12-06", "source_ids": ["wx3:555"]}], "filtered": {"count": 12, "groups": [{"chat": "闲聊群", "count": 12, "reason": "纯寒暄"}]}}
+            ]
+        }
+    }));
+    assert_eq!((&mcp_out["ok"], &mcp_out["mode"]), (&json!(true), &json!("structured")));
+    let ov = s.get_json("/api/overview");
+    let st = &ov["brief"]["structured"];
+    assert_eq!((&ov["brief"]["date"], &st["version"], &st["inferred"], &st["headline"]), (&json!("2026-12-06"), &json!(3), &json!(false), &json!("今日 1 项待确认，工作域清零")));
+    assert_eq!((st["takeaways"].as_array().unwrap().len(), ov["brief"]["triage_items"].as_array().unwrap().len()), (2, 1));
+    assert_eq!((&st["fyi"][0]["topic"], &st["radar"][0]["title"], &st["horizon"][0]["date"], &st["engineering"][0]["label"], &st["domains"][1]["filtered"]["count"]), (&json!("发布窗口已锁定下周四"), &json!("等场地经理确认门禁"), &json!("2026-12-08"), &json!("Work GitLab"), &json!(12)));
+    let f = s.get_json("/api/brief?file=2026-12-06.md");
+    assert_eq!((&f["ok"], &f["structured"]["version"], &f["structured"]["inferred"], &f["structured"]["fyi"][0]["topic"], &f["structured"]["triage"][0]["source_ids"]), (&json!(true), &json!(3), &json!(false), &json!("发布窗口已锁定下周四"), &json!(["wx3:555"])));
+}
