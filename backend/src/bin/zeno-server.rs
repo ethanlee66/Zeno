@@ -249,6 +249,19 @@ async fn route(app: &App, request: Request) -> Response {
                     _ => error(404, "attachment not found"),
                 };
             }
+            if let Some(rest) = path.strip_prefix("/api/deliverables/") {
+                // `/api/deliverables/<domain>/<proposal_id>/<index>`: manifest entries by index only, always a download.
+                let (root, rest) = (app.api.root.clone(), rest.to_string());
+                return match tokio::task::spawn_blocking(move || zeno::task_session::serve_path(&root, &rest)).await {
+                    Ok(Ok(served)) => Response::builder().header(header::CONTENT_TYPE, served.mime)
+                        .header(header::CACHE_CONTROL, "private, no-store")
+                        .header("X-Content-Type-Options", "nosniff")
+                        .header(header::CONTENT_DISPOSITION, content_disposition(&served.name))
+                        .header(header::CONTENT_SECURITY_POLICY, "sandbox")
+                        .body(Body::from(served.bytes)).unwrap(),
+                    _ => error(404, "deliverable not found"),
+                };
+            }
             if !path.starts_with("/api/") { return static_file(app, path).await; }
         }
         _ => return error(501, "unsupported method"),
@@ -481,6 +494,35 @@ mod tests {
             assert_eq!(route(&app, get(p)).await.status().as_u16(), code, "{p}");
         }
         assert_eq!(route(&app, req(Method::GET, "/api/chat/attachments/s_abc123/0123456789abcdef.png", "evil.example", &[], "")).await.status(), 403);
+    }
+
+    #[tokio::test]
+    async fn deliverables_are_downloads_by_index_within_their_domain_only() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        zeno::util::write_json(&r.join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]})).unwrap();
+        let (pid, body) = ("p_dl00000001", "<h1>report</h1>".as_bytes());
+        let sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(body));
+        zeno::util::write_json(&r.join(format!("state/proposals/work/{pid}.json")), &json!({"id": pid, "kind": "t3_coding_session", "domain": "work", "status": "executed",
+            "payload": {"title": "t", "prompt": "p"}, "receipt": {"thread_id": "thr_1", "delivery": {"delivery_md": true, "files": [
+                {"index": 1, "name": "sub/report.html", "size": body.len(), "sha256": sha, "stored": true}, {"index": 2, "name": "big.bin", "size": 9, "stored": false}]}}})).unwrap();
+        let files = r.join(format!("state/deliverables/work/{pid}/files"));
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::write(files.join("1"), body).unwrap();
+        std::fs::write(files.join("2"), b"123456789").unwrap();
+        let app = test_app(r);
+        let get = |p: String| req(Method::GET, Box::leak(p.into_boxed_str()), "127.0.0.1:3721", &[], "");
+        let ok = route(&app, get(format!("/api/deliverables/work/{pid}/1"))).await;
+        let h = ok.headers();
+        assert_eq!((ok.status().as_u16(), h[header::CONTENT_TYPE].to_str().unwrap(), h[header::CONTENT_SECURITY_POLICY].to_str().unwrap()), (200, "text/html", "sandbox"));
+        assert_eq!(h[header::CONTENT_DISPOSITION].to_str().unwrap(), "attachment; filename*=UTF-8''sub_report.html");
+        assert_eq!(to_bytes(ok.into_body(), 1 << 20).await.unwrap().as_ref(), body);
+        for p in [format!("/api/deliverables/side/{pid}/1"), format!("/api/deliverables/work/{pid}/2"), format!("/api/deliverables/work/{pid}/report.html"),
+            format!("/api/deliverables/work/{pid}/..%2f1"), format!("/api/deliverables/work/{pid}"), format!("/api/deliverables/all/{pid}/1")] {
+            assert_eq!(route(&app, get(p.clone())).await.status().as_u16(), 404, "{p}");
+        }
+        std::fs::write(files.join("1"), b"tampered").unwrap();
+        assert_eq!(route(&app, get(format!("/api/deliverables/work/{pid}/1"))).await.status().as_u16(), 404, "content must match the manifest");
     }
 
     fn upload_req(path: &str, headers: &[(&str, &str)], body: Vec<u8>) -> Request {

@@ -209,7 +209,7 @@ fn pending_t3_proposals(root: &Path) -> Vec<ActionProposal> {
     // `list`'s second filter is todo_id, not status: filter status here.
     let Ok(val) = proposals::list(root, None, None, None) else { return vec![] };
     serde_json::from_value::<Vec<ActionProposal>>(val["proposals"].clone())
-        .unwrap_or_default().into_iter().filter(|p| p.status == "pending_approval").collect()
+        .unwrap_or_default().into_iter().filter(|p| p.status == "pending_approval" && p.group_id.is_none()).collect()
 }
 
 fn format_status_summary(root: &Path, focus: &str, only: Option<&str>) -> String {
@@ -368,6 +368,13 @@ pub fn handle_owner_message(root: &Path, cfg: &BotConfig, transport: &dyn BotTra
             }
         }
     }
+    // Task groups are approved as a whole in the console: Feishu only gets an informational card.
+    for v in resp["task_groups"].as_array().into_iter().flatten() {
+        let (Ok(g), Ok(children)) = (serde_json::from_value::<crate::task_groups::TaskGroup>(v["group"].clone()), serde_json::from_value::<Vec<ActionProposal>>(v["children"].clone())) else { continue };
+        if domain_allowed(root, cfg, g.single_domain()) {
+            send_logged(root, transport, &cfg.feishu.owner_open_id, &cards::task_group_card(loc, &g, &super::group_label(root, &g), &children, None), "task group push");
+        }
+    }
 }
 
 struct CardCtx<'a> { root: &'a Path, transport: &'a dyn BotTransport, act: &'a AuthorizedCardAction }
@@ -417,7 +424,7 @@ fn action_error(resp: &Value, fallback: &str) -> String {
 fn card_action_domains(root: &Path, kind: &str, value: &Value) -> Vec<Option<String>> {
     let id = s(&value["id"]);
     match kind {
-        "t3_approve" | "t3_reject" => {
+        "t3_approve" | "t3_reject" | "auto_stop" => {
             let domain = s(&value["domain"]);
             vec![Some(domain.clone()), proposals::read_proposal(root, &domain, &id).ok().flatten().map(|p| p.domain)]
         }
@@ -475,7 +482,7 @@ pub fn handle_card_action(root: &Path, cfg: &BotConfig, transport: &dyn BotTrans
         "t3_approve" | "t3_reject" => {
             let (domain, id, is_reject) = (s(&v["domain"]), s(&v["id"]), kind == "t3_reject");
             let res = if is_reject { proposals::reject(root, &json!({"domain": domain, "id": id})) }
-                else { proposals::approve_t3(root, &json!({"domain": domain, "id": id, "confirm": true, "content_hash": s(&v["hash"])})) };
+                else { proposals::approve_t3(root, &json!({"domain": domain, "id": id, "confirm": true, "expected_hash": s(&v["hash"])})) };
             let (label, updated) = (domain_label(root, &domain), proposals::read_proposal(root, &domain, &id).ok().flatten());
             ctx.finish_proposal(
                 (is_reject, &tr(locale(root), if is_reject { "bot.t3_reject_failed" } else { "bot.t3_approve_failed" }, &[])), res, updated,
@@ -483,7 +490,7 @@ pub fn handle_card_action(root: &Path, cfg: &BotConfig, transport: &dyn BotTrans
                 |p| {
                     let _ = chat::append_main_event(root, MainEventInput {
                         kind: "bot_action".into(), domain: Some(domain.clone()), ref_id: Some(format!("t3-approve:{id}")),
-                        title: format!("已在飞书批准启动 T3 · {}", p.payload.repo_name), body: format!("任务：{}", p.payload.title), proposal_ids: vec![id.clone()],
+                        title: format!("已在飞书批准启动任务会话 · {}", p.payload.repo_name), body: format!("任务：{}", p.payload.title), proposal_ids: vec![id.clone()],
                     });
                 },
             );
@@ -503,6 +510,18 @@ pub fn handle_card_action(root: &Path, cfg: &BotConfig, transport: &dyn BotTrans
                 (is_reject, &tr(locale(root), if is_reject { "bot.evo_reject_failed" } else { "bot.evo_approve_failed" }, &[])), res, updated,
                 |p| (p.status.clone(), cards::evolution_proposal_card(locale(root), p, None)), |_| {},
             );
+        }
+        "auto_stop" => {
+            let (domain, id, loc) = (s(&v["domain"]), s(&v["id"]), locale(root));
+            let res = crate::auto_mode::stop_api(root, &json!({"domain": domain, "id": id}));
+            let note = match &res {
+                Ok((200, _)) => tr(loc, "bot.auto_stopped", &[]),
+                Ok((_, out)) => format!("{}{}", tr(loc, "bot.auto_stop_failed", &[]), action_error(out, "")),
+                Err(e) => format!("{}{}", tr(loc, "bot.auto_stop_failed", &[]), redact(e, 120)),
+            };
+            if let Some(p) = proposals::read_proposal(root, &domain, &id).ok().flatten() {
+                ctx.update(&cards::auto_started_card(loc, &p, &domain_label(root, &domain), Some(&note)));
+            }
         }
         "todo_done" => handle_todo_card_action(&ctx, false),
         "todo_snooze_1h" => handle_todo_card_action(&ctx, true),
@@ -881,7 +900,7 @@ mod tests {
         handle_owner_message(r, &cfg, &tr, &owner_msg("om_t3", "/t3"));
         handle_owner_message(r, &cfg, &tr, &owner_msg("om_evo", "/evo"));
         assert!(tr.sent.lock().unwrap().is_empty());
-        assert!(tr.replied.lock().unwrap()[0].1.to_string().contains("当前没有待审批的 T3"));
+        assert!(tr.replied.lock().unwrap()[0].1.to_string().contains("当前没有待审批的任务会话"));
         assert!(tr.replied.lock().unwrap()[1].1.to_string().contains("当前没有待审批的进化提案"));
         write_t3(r, &crate::bot::tests::sample_t3("work", "prop_w1"));
         write_evo(r, &crate::bot::tests::sample_evo("work"));
@@ -935,6 +954,19 @@ mod tests {
         handle_card_action(r, &cfg, &tr, &card_act("ev_g", "tok_g", json!({"act": "t3_reject", "domain": "work", "id": "prop_w1"})));
         assert!(tr.sent.lock().unwrap().is_empty() && tr.replied.lock().unwrap().is_empty() && tr.patched.lock().unwrap().is_empty() && tr.token_updated.lock().unwrap().is_empty());
         assert_eq!(proposals::read_proposal(r, "work", "prop_w1").unwrap().unwrap().status, "pending_approval");
+    }
+
+    #[test]
+    fn t3_card_approve_checks_the_content_hash() {
+        // The card carries the hash it was rendered with; a card edited afterwards must not be approved from Feishu.
+        let root = two_domain_root();
+        let (r, cfg, tr) = (root.path(), test_cfg(), MockTransport::default());
+        write_t3(r, &crate::bot::tests::sample_t3("work", "prop_h1"));
+        handle_card_action(r, &cfg, &tr, &card_act("ev_h1", "tok_h1", json!({"act": "t3_approve", "domain": "work", "id": "prop_h1", "hash": "stale"})));
+        assert_eq!(proposals::read_proposal(r, "work", "prop_h1").unwrap().unwrap().status, "pending_approval");
+        // Refused for the hash, not for some later step (e.g. a missing T3 binary).
+        let card = tr.token_updated.lock().unwrap().last().unwrap().1.to_string();
+        assert!(card.contains("提案内容已变化"), "{card}");
     }
 
     #[test]

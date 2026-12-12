@@ -177,6 +177,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
         "zeno_propose_t3_session" => crate::proposals::propose_auto_t3(&api.root, api.mcp_binding.resolve().as_ref(), crate::proposals::AutoProposeInput {
             domain: s(&args["domain"]), todo_id: s(&args["todo_id"]), repo: s(&args["repo"]),
             summary: s(&args["summary"]), reason: s(&args["reason"]), source_ids: str_vec(args, "source_ids"), run_token: s(&args["run_token"]),
+            acceptance: crate::task_session::clean_acceptance(&args["acceptance"]),
         }),
         "zeno_propose_memory" => {
             // An Ask Zeno chat run identifies its session (claude: --chat-session; agy: ZENO_CHAT_SESSION in the env its

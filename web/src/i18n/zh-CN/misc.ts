@@ -2,6 +2,10 @@
 const misc = {
   /** Separator for spoken a11y labels joining several parts. */
   ariaSep: "，",
+  toolChips: {
+    showEarlier: (n: number) => `显示前面 ${n} 步`,
+    showRecent: (n: number) => `只看最近 ${n} 步`,
+  },
   richText: {
     revealMac: "在访达中定位",
     revealOther: "在文件夹中显示",

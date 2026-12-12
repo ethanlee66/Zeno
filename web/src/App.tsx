@@ -6,6 +6,7 @@ import { AskZenoDrawer } from "./components/AskZenoDrawer";
 import { AskZenoWorkspace } from "./components/ask/AskZenoWorkspace";
 import { useAskZeno } from "./components/ask/useAskZeno";
 import { BotConfigPanel } from "./components/BotConfigPanel";
+import { CodingLoopPanel } from "./components/CodingLoopPanel";
 import { BrainConfigPanel } from "./components/BrainConfigPanel";
 import { BriefModal, type BriefTarget } from "./components/BriefModal";
 import { type AskZenoLaunch } from "./components/DetailPane";
@@ -47,6 +48,7 @@ export default function App() {
   const [domainsDirty, setDomainsDirty] = useState(false);
   const [brainDirty, setBrainDirty] = useState(false);
   const [botDirty, setBotDirty] = useState(false);
+  const [codingDirty, setCodingDirty] = useState(false);
   const [statusDirty, setStatusDirty] = useState(false);
   const [statusBusy, setStatusBusy] = useState(false);
 
@@ -179,7 +181,7 @@ export default function App() {
     <TooltipProvider>
       <div className="flex h-screen flex-col overflow-hidden bg-[#ebeae5] text-stone-900 lg:flex-row">
         <Toaster position="bottom-right" richColors closeButton toastOptions={{ className: "text-xs font-medium" }} />
-        <Sidebar activeView={view} onViewChange={setView} todayCount={todayCount} syncTime={data?.sync_status.last_sync_at} syncing={syncing || statusBusy || askController.streaming} feishuRunning={feishuDaemon?.running} health={data?.health} rulesDirty={domainsDirty || brainDirty || botDirty || statusDirty} onOpenSettings={openSettings} mobileOpen={mobileNavOpen} onMobileOpenChange={setMobileNavOpen} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} />
+        <Sidebar activeView={view} onViewChange={setView} todayCount={todayCount} syncTime={data?.sync_status.last_sync_at} syncing={syncing || statusBusy || askController.streaming} feishuRunning={feishuDaemon?.running} health={data?.health} rulesDirty={domainsDirty || brainDirty || botDirty || codingDirty || statusDirty} onOpenSettings={openSettings} mobileOpen={mobileNavOpen} onMobileOpenChange={setMobileNavOpen} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} />
         <MobileTopBar activeView={view} hasAlerts={(data?.health?.alerts?.length ?? 0) > 0} onOpenNav={() => setMobileNavOpen(true)} onOpenAskZeno={() => openAskZeno()} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} />
 
         <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
@@ -211,10 +213,11 @@ export default function App() {
         {settingsMounted && (
           <SettingsModal
             open={settingsOpen} section={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}
-            domainsDirty={domainsDirty} brainDirty={brainDirty} botDirty={botDirty} statusDirty={statusDirty}
+            domainsDirty={domainsDirty} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
             domains={<DomainsConfigPanel onToast={showToast} onChanged={onDomainsSaved} onDirtyChange={setDomainsDirty} />}
             brain={<BrainConfigPanel onToast={showToast} onChanged={() => { reloadData(); void askController.refreshEngines(); }} onDirtyChange={setBrainDirty} />}
             bot={<BotConfigPanel onToast={showToast} onChanged={reloadData} onDirtyChange={setBotDirty} />}
+            coding={<CodingLoopPanel onToast={showToast} onDirtyChange={setCodingDirty} />}
             evolution={<EvolutionPanel onToast={showToast} onChanged={reloadData} />}
             status={(
               <StatusPanel

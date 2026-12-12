@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, ChevronRight, PlayCircle, RotateCcw, ShieldCheck, ShieldOff } from "lucide-react";
+import { AlertCircle, ChevronRight, FileText, PlayCircle, RotateCcw, ShieldCheck, ShieldOff, XCircle } from "lucide-react";
 import { dismissVerification, fetchVerification, runVerification, sendVerificationFix } from "../api";
 import { tr, useT } from "../i18n";
-import type { ActionProposal, GateResult, VerificationRecord, VerificationResponse, VerificationState } from "../types";
+import type { ActionProposal, GateResult, SpecCheck, VerificationNote, VerificationRecord, VerificationResponse, VerificationState } from "../types";
 import { joinList } from "../i18n/format";
 import { errMsg, useCopyFeedback } from "../utils/common";
+import { formatWhen } from "../utils/todoMeta";
 import type { ToastFn } from "../utils/useTodoActions";
 import { cn } from "../utils/cn";
 import { MarkdownBody } from "./MarkdownBody";
 import { Badge, Button, Collapsible, CopyIcon, Dialog, DialogContent, DialogTitle, SegmentedControl, Skeleton, Textarea, Tooltip, useConfirm, type BadgeTone } from "./ui";
+
+/** Backend cap on an owner note (`proposals::FEEDBACK_MAX_CHARS`). */
+export const NOTE_MAX = 500;
 
 const FAST_POLL = new Set<VerificationState>([
   "queued", "collecting_diff", "running_gates", "running_review", "building_delivery",
@@ -17,6 +21,7 @@ const FAST_POLL = new Set<VerificationState>([
 const ATTENTION = new Set<VerificationState>(["blocked", "escalated", "error"]);
 
 type Tab = "evidence" | "issues" | "pr" | "reply";
+type NoteDialog = "fix" | "dismiss" | null;
 type Busy = "run" | "trust" | "fix" | "dismiss" | null;
 
 function stateTone(s: VerificationState | null | undefined): BadgeTone {
@@ -34,6 +39,10 @@ function fmtMs(ms: number): string {
 const GATE_TONE: Record<GateResult["status"], BadgeTone> = {
   passed: "success", failed: "danger", timed_out: "warn", inconclusive: "warn", skipped: "neutral",
 };
+const CHECK_TONE: Record<SpecCheck["status"], BadgeTone> = { met: "success", partial: "warn", missing: "danger" };
+
+/** Session-folder card ⇒ its verification is the non-code review (mirrors `verify::general::session_dir_of`). */
+export const isGeneralCard = (p: ActionProposal) => p.payload.workspace_kind === "session_dir" && !!p.receipt?.session_dir?.trim();
 
 function capsuleText(rec: VerificationRecord | null, fallback: ActionProposal["receipt"]): { text: string; state: VerificationState | null } {
   const tv = tr().verify.panel;
@@ -89,6 +98,69 @@ function GateRow({ gate }: { gate: GateResult }) {
 const Section = ({ title, children }: { title: string; children: ReactNode }) => (
   <div className="space-y-1"><div className="text-xs font-medium text-stone-500">{title}</div>{children}</div>
 );
+/** Optional owner note (≤ 500 chars) with counter and the memory-drafting hint; shared by dismiss / send-back / card reject. */
+export function NoteField({ value, onChange, placeholder, disabled }: { value: string; onChange: (v: string) => void; placeholder: string; disabled?: boolean }) {
+  const tv = useT().verify.panel;
+  return (
+    <div className="mt-3 space-y-1">
+      <Textarea value={value} maxLength={NOTE_MAX} rows={4} disabled={disabled} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className="resize-y p-2.5" />
+      <div className="flex items-start justify-between gap-3 text-xs">
+        <span className="leading-relaxed text-stone-400">{tv.noteMemoryHint}</span>
+        <span className={cn("shrink-0 tabular-nums", value.length >= NOTE_MAX ? "text-amber-600" : "text-stone-400")}>{value.length}/{NOTE_MAX}</span>
+      </div>
+    </div>
+  );
+}
+
+function ChecklistRow({ check, index }: { check: SpecCheck; index: number }) {
+  const tv = useT().verify.panel;
+  return (
+    <li className="flex gap-2 px-2.5 py-1.5">
+      <span className="w-4 shrink-0 pt-0.5 text-right font-mono text-xs tabular-nums text-stone-400">{index + 1}</span>
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="flex items-start justify-between gap-2">
+          <span className="min-w-0 break-words text-xs font-medium text-stone-800">{check.requirement}</span>
+          <Badge tone={CHECK_TONE[check.status] ?? "neutral"} ring className="shrink-0">{tv.check[check.status] ?? check.status}</Badge>
+        </div>
+        {check.evidence && <p className="break-words text-xs leading-relaxed text-stone-500">{check.evidence}</p>}
+      </div>
+    </li>
+  );
+}
+
+/** Per-item results of a non-code review; `checks` is undefined until the round has a review. */
+function SpecChecklist({ checks, hasRound }: { checks: SpecCheck[] | undefined; hasRound: boolean }) {
+  const tv = useT().verify.panel;
+  if (!checks) return hasRound ? <p className="text-xs text-stone-400">{tv.reviewPending}</p> : null;
+  if (!checks.length) return <p className="text-xs text-stone-400">{tv.noChecks}</p>;
+  return (
+    <ol className="divide-y divide-stone-100 overflow-hidden rounded-lg border border-stone-200/80">
+      {checks.map((c, i) => <ChecklistRow key={i} check={c} index={i} />)}
+    </ol>
+  );
+}
+
+function NotesHistory({ notes }: { notes: VerificationNote[] }) {
+  const tv = useT().verify.panel;
+  if (!notes.length) return null;
+  return (
+    <Section title={tv.notesTitle}>
+      <ul className="space-y-1">
+        {[...notes].reverse().map((n, i) => (
+          <li key={`${n.at}-${i}`} className="rounded-md bg-stone-50/80 px-2.5 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-stone-400">
+              <span className="font-medium text-stone-700">{tv.noteAction[n.action] ?? n.action}</span>
+              <span>{tv.noteRound(n.round + 1)}</span>
+              <span>{formatWhen(n.at, true)}</span>
+            </div>
+            <p className={cn("mt-0.5 break-words leading-relaxed", n.note ? "text-stone-700" : "text-stone-400")}>{n.note || tv.noteEmpty}</p>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
 const BulletList = ({ items, empty, cls }: { items: string[]; empty: string; cls?: string }) =>
   items.length ? <ul className={cn("list-disc space-y-0.5 pl-4 text-xs leading-relaxed", cls ?? "text-stone-700")}>{items.map((t, i) => <li key={i}>{t}</li>)}</ul> : <p className="text-xs text-stone-400">{empty}</p>;
 
@@ -106,8 +178,8 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("evidence");
   const [busy, setBusy] = useState<Busy>(null);
-  const [fixOpen, setFixOpen] = useState(false);
-  const [fixNote, setFixNote] = useState("");
+  const [noteDialog, setNoteDialog] = useState<NoteDialog>(null);
+  const [note, setNote] = useState("");
   const [reportOpen, setReportOpen] = useState(false);
   const { confirm, dialog } = useConfirm();
   const alive = useRef(true);
@@ -146,16 +218,19 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
   const doTrust = async () => {
     if (await confirm({ title: tv.trustTitle, description: tv.trustDesc, confirmText: tv.trustConfirm, tone: "danger" })) void doRun(true);
   };
+  const openNote = (kind: Exclude<NoteDialog, null>) => { setNote(""); setNoteDialog(kind); };
+  const noteBody = () => (note.trim() ? { note: note.trim() } : {});
   const doFix = () => act("fix", async () => {
-    const res = await sendVerificationFix(proposal.domain, proposal.id, fixNote.trim() ? { note: fixNote.trim() } : {});
-    applyRecord(res.verification); setFixOpen(false); setFixNote(""); onToast?.(res.message || tv.fixSent);
+    const res = await sendVerificationFix(proposal.domain, proposal.id, noteBody());
+    applyRecord(res.verification); setNoteDialog(null); setNote(""); onToast?.(res.message || tv.fixSent);
   });
-  const doDismiss = async () => {
-    if (!(await confirm({ title: tv.dismissTitle, description: tv.dismissDesc, confirmText: tv.dismissConfirm, tone: "danger" }))) return;
-    void act("dismiss", async () => { const res = await dismissVerification(proposal.domain, proposal.id); applyRecord(res.verification); onToast?.(tv.dismissed); });
-  };
+  const doDismiss = () => act("dismiss", async () => {
+    const res = await dismissVerification(proposal.domain, proposal.id, noteBody());
+    applyRecord(res.verification); setNoteDialog(null); setNote(""); onToast?.(tv.dismissed);
+  });
 
   const capsule = capsuleText(rec, receipt);
+  const general = rec ? rec.kind === "general" : isGeneralCard(proposal);
   const inProgress = !!state && (FAST_POLL.has(state) || state === "waiting_t3");
   const round = rec?.rounds[rec.rounds.length - 1] ?? null;
   const review = round?.review ?? null;
@@ -164,6 +239,27 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
   const autoFixCount = rec?.rounds.filter((r) => r.auto_dispatched).length ?? 0;
   // The spread alert may already be surfaced in delivery.warnings; don't repeat it.
   const spreadAlert = round?.spread_alert && !delivery?.warnings.includes(round.spread_alert) ? round.spread_alert : null;
+  const hardFails = round?.hard_fails ?? [];
+  const notes = rec?.notes ?? [];
+  const tabs: { value: Tab; label: string; count?: number }[] = general
+    ? [
+      { value: "evidence", label: tv.tabChecklist },
+      { value: "issues", label: tv.tabIssues, count: issueCount || undefined },
+      ...(delivery?.reply_draft_text ? [{ value: "reply" as Tab, label: tv.tabReply }] : []),
+    ]
+    : [
+      { value: "evidence", label: tv.tabEvidence },
+      { value: "issues", label: tv.tabIssues, count: issueCount || undefined },
+      { value: "pr", label: tv.tabPr },
+      { value: "reply", label: tv.tabReply },
+    ];
+  const activeTab: Tab = tabs.some((x) => x.value === tab) ? tab : "evidence";
+  const dismissBusy = busy === "dismiss", fixBusy = busy === "fix", dialogBusy = noteDialog !== null && busy === noteDialog;
+  let dialogTitle = tv.fixTitle, dialogDesc = general ? tv.fixDescGeneral : tv.fixDesc;
+  if (noteDialog === "dismiss") {
+    dialogTitle = general ? tv.dismissTitleGeneral : tv.dismissTitle;
+    dialogDesc = general ? tv.dismissDescGeneral : tv.dismissDesc;
+  }
 
   return (
     <div className="relative overflow-hidden rounded-lg border border-stone-200/80 bg-white">
@@ -184,7 +280,7 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
         <div className="space-y-2.5 border-t border-stone-100 px-3 py-2.5">
           {!data && !loadErr && <Skeleton className="h-16 w-full" />}
           {loadErr && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{loadErr}</div>}
-          {data && !rec && !runBlockedReason && <p className="text-xs text-stone-500">{tv.notRun(data.enabled)}</p>}
+          {data && !rec && !runBlockedReason && <p className="text-xs text-stone-500">{general ? tv.notRunGeneral(!!data.general_enabled) : tv.notRun(data.enabled)}</p>}
 
           {rec && (
             <>
@@ -196,14 +292,30 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
                 </div>
               )}
 
-              <SegmentedControl<Tab> value={tab} onChange={setTab} options={[
-                { value: "evidence", label: tv.tabEvidence },
-                { value: "issues", label: tv.tabIssues, count: issueCount || undefined },
-                { value: "pr", label: tv.tabPr },
-                { value: "reply", label: tv.tabReply },
-              ]} />
+              {hardFails.length > 0 && (
+                <div role="alert" className="space-y-0.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  <div className="font-medium">{tv.hardFailTitle}</div>
+                  {hardFails.map((h) => <div key={h} className="flex items-start gap-1.5"><XCircle className="mt-0.5 h-3 w-3 shrink-0 text-rose-500" />{tv.hardFail[h] ?? h}</div>)}
+                </div>
+              )}
 
-              {tab === "evidence" && (
+              <SegmentedControl<Tab> value={activeTab} onChange={setTab} options={tabs} />
+
+              {activeTab === "evidence" && general && (
+                <div className="space-y-2.5">
+                  {round ? (
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-400">
+                      <span>{tv.generalRoundInfo(round.round, rec.current_round, rec.max_fix_rounds)}</span>
+                      {(round.delivery_round ?? 0) > 0 && <span>· {tv.reviewedDelivery((round.delivery_round ?? 0) + 1)}</span>}
+                      {autoFixCount > 0 && <Badge tone="violet" ring>{autoFixCount > 1 ? tv.autoFixN(autoFixCount) : tv.autoFix}</Badge>}
+                    </div>
+                  ) : <p className="text-xs text-stone-400">{tv.noEvidence}</p>}
+                  <SpecChecklist checks={review?.spec_checks} hasRound={!!round} />
+                  {review && review.unverified_gaps.length > 0 && <Section title={tv.gaps}><BulletList items={review.unverified_gaps} empty={tv.none} cls="text-amber-800" /></Section>}
+                </div>
+              )}
+
+              {activeTab === "evidence" && !general && (
                 <div className="space-y-2.5">
                   {round ? (
                     <>
@@ -246,7 +358,7 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
                 </div>
               )}
 
-              {tab === "issues" && (
+              {activeTab === "issues" && (
                 <div className="space-y-2">
                   {!review && <p className="text-xs text-stone-400">{tv.reviewPending}</p>}
                   {review?.blocking_issues.map((b) => (
@@ -256,7 +368,9 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
                         <Badge tone="neutral" ring>{b.category}</Badge>
                         <span className="text-sm font-medium text-stone-900">{b.title}</span>
                       </div>
-                      <div className="font-mono text-xs text-stone-500">{b.file}{b.line ? `:${b.line}` : ""}</div>
+                      {general ? (
+                        b.file && <div className="flex min-w-0 items-center gap-1 text-xs text-stone-500"><FileText className="h-3 w-3 shrink-0 text-stone-400" /><span className="truncate" title={b.file}>{tv.deliverableFile(b.file)}</span></div>
+                      ) : <div className="font-mono text-xs text-stone-500">{b.file}{b.line ? `:${b.line}` : ""}</div>}
                       <p className="text-xs leading-relaxed text-stone-700">{b.evidence}</p>
                       {b.fix_hint && <p className="text-xs leading-relaxed text-stone-500">{tv.fixHint(b.fix_hint)}</p>}
                     </div>
@@ -267,7 +381,7 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
                 </div>
               )}
 
-              {tab === "pr" && (
+              {activeTab === "pr" && (
                 delivery?.pr_draft ? (
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -283,7 +397,7 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
                 ) : <p className="text-xs text-stone-400">{delivery ? tv.noPrDraft : tv.noDelivery}</p>
               )}
 
-              {tab === "reply" && (
+              {activeTab === "reply" && (
                 delivery?.reply_draft_text ? (
                   <div className="space-y-1.5">
                     <div className="flex justify-end"><CopyBtn text={delivery.reply_draft_text} /></div>
@@ -292,6 +406,8 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
                   </div>
                 ) : <p className="text-xs text-stone-400">{delivery?.reply_draft_error || (delivery ? tv.noReply : tv.noDelivery)}</p>
               )}
+
+              <NotesHistory notes={notes} />
 
               {delivery?.summary_markdown && (
                 <div>
@@ -316,13 +432,13 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
               {(data.can_fix || data.fix_block_reason) && rec && (
                 <Tooltip content={data.fix_block_reason ?? undefined} disabled={data.can_fix || !data.fix_block_reason}>
                   <span className="inline-flex">
-                    <Button variant="primary" size="xs" loading={busy === "fix"} disabled={!data.can_fix || busy !== null} onClick={() => setFixOpen(true)}>{tv.sendFix}</Button>
+                    <Button variant="primary" size="xs" loading={fixBusy} disabled={!data.can_fix || busy !== null} onClick={() => openNote("fix")}>{tv.sendFix}</Button>
                   </span>
                 </Tooltip>
               )}
               {data.can_dismiss && (
-                <Button variant="danger-ghost" size="xs" loading={busy === "dismiss"} disabled={busy !== null} onClick={() => void doDismiss()}>
-                  {busy !== "dismiss" && <ShieldOff className="h-3 w-3" />}{tv.dismiss}
+                <Button variant="danger-ghost" size="xs" loading={dismissBusy} disabled={busy !== null} onClick={() => openNote("dismiss")}>
+                  {!dismissBusy && <ShieldOff className="h-3 w-3" />}{tv.dismiss}
                 </Button>
               )}
             </div>
@@ -330,14 +446,16 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
         </div>
       </Collapsible>
 
-      <Dialog open={fixOpen} onOpenChange={(v) => { if (!v && busy !== "fix") setFixOpen(false); }}>
-        <DialogContent className="z-[60] max-w-md p-5" overlayClassName="z-[60]" aria-label={tv.fixTitle}>
-          <DialogTitle className="text-base font-semibold text-stone-900">{tv.fixTitle}</DialogTitle>
-          <p className="mt-1.5 text-xs leading-relaxed text-stone-500">{tv.fixDesc}</p>
-          <Textarea value={fixNote} maxLength={500} rows={4} onChange={(e) => setFixNote(e.target.value)} placeholder={tv.notePlaceholder} className="mt-3 resize-y p-2.5" />
+      <Dialog open={noteDialog !== null} onOpenChange={(v) => { if (!v && !dialogBusy) setNoteDialog(null); }}>
+        <DialogContent className="z-[60] max-w-md p-5" overlayClassName="z-[60]" aria-label={noteDialog === "dismiss" ? tv.dismissTitle : tv.fixTitle}>
+          <DialogTitle className="text-base font-semibold text-stone-900">{dialogTitle}</DialogTitle>
+          <p className="mt-1.5 text-xs leading-relaxed text-stone-500">{dialogDesc}</p>
+          <NoteField value={note} onChange={setNote} placeholder={tv.notePlaceholder} disabled={dialogBusy} />
           <div className="mt-4 flex justify-end gap-2">
-            <Button variant="secondary" size="md" disabled={busy === "fix"} onClick={() => setFixOpen(false)}>{t.common.cancel}</Button>
-            <Button variant="primary" size="md" loading={busy === "fix"} onClick={() => void doFix()}>{tv.sendFixConfirm}</Button>
+            <Button variant="secondary" size="md" disabled={dialogBusy} onClick={() => setNoteDialog(null)}>{t.common.cancel}</Button>
+            {noteDialog === "dismiss"
+              ? <Button variant="danger" size="md" loading={dismissBusy} onClick={() => void doDismiss()}>{general ? tv.dismissConfirmGeneral : tv.dismissConfirm}</Button>
+              : <Button variant="primary" size="md" loading={fixBusy} onClick={() => void doFix()}>{tv.sendFixConfirm}</Button>}
           </div>
         </DialogContent>
       </Dialog>

@@ -3,6 +3,8 @@
 pub mod actions;
 pub mod api;
 pub mod artifacts;
+pub mod attachments;
+pub mod auto_mode;
 pub mod bot;
 pub mod brain;
 pub mod calendar;
@@ -19,6 +21,7 @@ pub mod context;
 pub mod demo;
 pub mod domain_guard;
 pub mod domain_map;
+pub mod domain_pick;
 pub mod draft_compose;
 pub mod events;
 pub mod evidence;
@@ -37,6 +40,7 @@ pub mod personas;
 pub mod prompts;
 pub mod projects;
 pub mod proposals;
+pub mod reclaim;
 pub mod root_init;
 pub mod rules;
 pub mod runtime;
@@ -49,6 +53,10 @@ pub mod sources_api;
 pub mod store;
 pub mod sync;
 pub mod t3;
+pub mod task_groups;
+pub mod task_lessons;
+pub mod task_models;
+pub mod task_session;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod timestamps;
@@ -61,6 +69,7 @@ pub mod util;
 #[cfg(feature = "wechat-vault")]
 pub mod vault;
 pub mod verify;
+pub mod worktrees;
 pub mod wechat_api;
 pub mod wechat_policy;
 

@@ -137,7 +137,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for FlexVec<T> {
 #[derive(Deserialize, Default)] #[serde(default)]
 struct AddAction {
     title: Str, sec: Str, prio: Str, due: Str, msg: Value, detail: Str, ai: Str,
-    ext: Value, t3_repo: Str, t3_summary: Str, t3_reason: Str,
+    ext: Value, t3_repo: Str, t3_summary: Str, t3_reason: Str, t3_acceptance: Value,
 }
 #[derive(Deserialize, Default)] #[serde(default)]
 struct UpdateAction { id: Str, note: Str, msg: Value, due: Str, sec: Str, reopen: FlexBool, ext: Value }
@@ -693,6 +693,7 @@ pub fn run_domain_triage(
                     let _ = proposals::propose_auto_t3(root, Some(&bound_run), proposals::AutoProposeInput {
                         domain: dom_id.clone(), todo_id: new_id, repo: item.t3_repo.trim().into(),
                         summary: t3_sum.into(), reason: item.t3_reason.trim().into(),
+                        acceptance: crate::task_session::clean_acceptance(&item.t3_acceptance),
                         source_ids: if mid.is_empty() { vec![] } else { vec![mid] }, run_token: String::new(),
                     });
                 }
@@ -1034,6 +1035,16 @@ mod tests {
         assert!(out.ok && out.usage.input_tokens == 17400, "{:?}", out.error);
         let sc = util::read_json(&briefs::sidecar_path(r, &today));
         assert_eq!((&sc["kind"], &sc["headline"], &sc["fyi"][0]["topic"]), (&json!("evening"), &json!("今日整体平稳，重点收口版本上线"), &json!("发布已完成")));
+    }
+
+    #[test]
+    fn triage_adds_carry_the_acceptance_checklist() {
+        let acts: TriageActions = serde_json::from_value(json!({"adds": [
+            {"title": "调研", "t3_summary": "比较两家", "t3_acceptance": ["- 至少比较两家", "", "给出推荐"]},
+            {"title": "旧格式", "t3_summary": "x", "t3_acceptance": "一条\n两条"},
+        ]})).unwrap();
+        assert_eq!(crate::task_session::clean_acceptance(&acts.adds[0].t3_acceptance), ["至少比较两家", "给出推荐"]);
+        assert_eq!(crate::task_session::clean_acceptance(&acts.adds[1].t3_acceptance), ["一条", "两条"]);
     }
 
     #[test]

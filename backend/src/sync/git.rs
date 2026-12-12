@@ -192,6 +192,8 @@ fn gitlab_api(cfg: &Value, out: &Path, local: usize, token: Option<&str>, fetch:
             for k in ["username", "gitlab_version"] { if util::present(&cs.previous[k]) { summary[k] = cs.previous[k].clone(); } }
             for part in GITLAB_PARTS { summary[part] = json!(arr(&cs.previous[part])); }
             merge_obj(&mut summary, json!({"api_status": format!("error: {user_err}"), "last_ok_at": cs.prev_last_ok, "stale": true, "stale_since": cs.prev_stale_since, "stale_parts": ["user"], "errors": [format!("user: {user_err}")]}));
+            // Structured cause for health alerts: no HTTP response = network, rejected token = auth.
+            match st { 0 => summary["error_kind"] = json!("network"), 401 | 403 => summary["error_kind"] = json!("auth"), _ => {} }
         }
     }
     let c = |k: &str| summary[k].as_array().map_or(0, Vec::len);
@@ -208,6 +210,7 @@ fn gitlab_api(cfg: &Value, out: &Path, local: usize, token: Option<&str>, fetch:
     let api_status = s(&summary["api_status"]);
     let status = if matches!(api_status.as_str(), "ok" | "token_not_configured") { "ok" } else { "partial" };
     merge_obj(&mut res, json!({"status": status, "api_status": api_status, "errors": summary["errors"], "last_ok_at": summary["last_ok_at"]}));
+    if let Some(kind) = summary.get("error_kind") { res["error_kind"] = kind.clone(); }
     if summary["stale"] == true {
         merge_obj(&mut res, json!({"stale": true, "stale_since": summary["stale_since"], "stale_parts": summary["stale_parts"]}));
     }
@@ -412,6 +415,19 @@ mod tests {
         assert_eq!((&down["status"], &down["stale"], &down["mrs_count"], &down["issues_count"], &down["stale_parts"]), (&json!("partial"), &json!(true), &json!(1), &json!(1), &json!(["user"])));
         let saved_down = util::read_json(&out.join("gitlab_api.json"));
         assert_eq!((saved_down["assigned_mrs"].as_array().unwrap().len(), &saved_down["username"]), (1, &json!("alice")));
+        assert!(down.get("error_kind").is_none(), "HTTP 503 has no structured cause");
+    }
+
+    #[test]
+    fn gitlab_user_failure_reports_error_kind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = json!({"base_url": "https://gitlab.example.test"});
+        let kind = |st: u16, err: &str| gitlab_api(&cfg, tmp.path(), 0, Some("tok"), &|_, _| (st, Value::Null, err.into())).unwrap()["error_kind"].clone();
+        assert_eq!(kind(0, "error sending request for url (after 2 attempts)"), json!("network"));
+        assert_eq!(kind(401, "HTTP 401"), json!("auth"));
+        assert_eq!(kind(403, "HTTP 403"), json!("auth"));
+        assert_eq!(kind(500, "HTTP 500"), Value::Null);
+        assert_eq!(util::read_json(&tmp.path().join("gitlab_api.json"))["error_kind"], Value::Null, "saved snapshot is rebuilt each run");
     }
 
     #[test]

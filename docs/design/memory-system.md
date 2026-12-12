@@ -377,7 +377,7 @@ validate.rs 逐条校验，不合格丢弃并记录原因：
 {
   "budgets": { "pinned_chars": 1200, "chat_domain_chars": 1800, "triage_chars": 1200,
                "patrol_per_domain_chars": 600, "mcp_chars": 3000, "draft_chars": 800,
-               "domain_file_max_chars": 6000, "entity_page_max_chars": 3000, "fact_max_chars": 200 },
+               "session_chars": 1500, "domain_file_max_chars": 6000, "entity_page_max_chars": 3000, "fact_max_chars": 200 },
   "dreaming": { "mode": "propose", "time": "23:30", "max_ops_per_domain": 3, "min_confidence": 0.7,
                 "auto_touch": true, "first_run_lookback_days": 2, "lookback_days_max": 7,
                 "corpus_max_chars": 12000, "domains": ["*"] },

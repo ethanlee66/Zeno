@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-pub const KINDS: &[&str] = &["reply_draft", "code_analysis", "checklist", "summary", "verification_report"];
+pub const KINDS: &[&str] = &["reply_draft", "code_analysis", "checklist", "summary", "verification_report", "task_delivery"];
 const MAX_RUNS_PER_TODO: usize = 20;
 const FALLBACK_PREEXEC_WAIT_SECS: u64 = 900;
 

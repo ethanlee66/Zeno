@@ -6,6 +6,8 @@ interface MarkdownBodyProps {
   markdown: string; onMessageId?: (id: string) => void; className?: string; depth?: number;
   /** Static, non-interactive render (image export): no link/file/message-id buttons, no scroll containers. */
   plain?: boolean;
+  /** Card-sized render: h1–h3 at text-sm semibold, checked task items without strikethrough (a done item, not a cancelled one). */
+  compact?: boolean;
 }
 
 const HR_RE = /^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$/;
@@ -101,7 +103,7 @@ function parseList(lines: string[], startIdx: number): { block: ListBlock; nextI
 const renderSplitRich = (text: string, sep: string | RegExp, onMessageId?: (id: string) => void, trim = false, plain = false) =>
   text.split(sep).map((part, k) => <Fragment key={k}>{k > 0 && <br />}{renderInlineRich(trim ? part.trim() : part, onMessageId, 0, plain)}</Fragment>);
 
-function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, key?: number, nested = false, plain = false) {
+function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, key?: number, nested = false, plain = false, compact = false) {
   const Tag = block.type === "ol" ? "ol" : "ul";
   const hasTasks = block.type === "ul" && block.items.some((it) => it.checked !== undefined);
   return (
@@ -113,14 +115,14 @@ function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, k
               <span aria-hidden="true" className={`mt-[3px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${it.checked ? "border-stone-500 bg-stone-600 text-white" : "border-stone-300 bg-white"}`}>
                 {it.checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
               </span>
-              <div className={`min-w-0 flex-1 ${it.checked ? "text-stone-400 line-through" : ""}`}>{renderSplitRich(it.text, "\n", onMessageId, false, plain)}</div>
+              <div className={`min-w-0 flex-1 ${it.checked && !compact ? "text-stone-400 line-through" : ""}`}>{renderSplitRich(it.text, "\n", onMessageId, false, plain)}</div>
             </div>
-            {it.children && <div className="pl-5">{it.children.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain))}</div>}
+            {it.children && <div className="pl-5">{it.children.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain, compact))}</div>}
           </li>
         ) : (
           <li key={j} className={`${block.type === "ol" ? "list-decimal" : "list-disc"} break-words marker:text-stone-400`}>
             {renderSplitRich(it.text, "\n", onMessageId, false, plain)}
-            {it.children?.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain))}
+            {it.children?.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain, compact))}
           </li>
         ),
       )}
@@ -130,7 +132,7 @@ function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, k
 
 const alignCls = (a: TableAlign) => (a === "center" ? "text-center" : a === "right" ? "text-right" : "text-left");
 
-export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0, plain = false }: MarkdownBodyProps) {
+export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0, plain = false, compact = false }: MarkdownBodyProps) {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const blocks: Block[] = [];
   for (let i = 0; i < lines.length; ) {
@@ -181,14 +183,14 @@ export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0,
           </pre>
         );
         if (b.type === "heading") return (
-          <div key={idx} className={b.level <= 2 ? "pt-1.5 text-base font-semibold text-stone-900" : b.level === 3 ? "pt-1 text-sm font-semibold text-stone-900" : "pt-0.5 text-sm font-medium text-stone-800"}>
+          <div key={idx} className={compact && b.level <= 3 ? "pt-1 text-sm font-semibold text-stone-900" : b.level <= 2 ? "pt-1.5 text-base font-semibold text-stone-900" : b.level === 3 ? "pt-1 text-sm font-semibold text-stone-900" : "pt-0.5 text-sm font-medium text-stone-800"}>
             {renderInlineRich(b.text, onMessageId, 0, plain)}
           </div>
         );
         if (b.type === "hr") return <hr key={idx} className="my-3 h-px border-0 bg-stone-200/90" />;
         if (b.type === "blockquote") return (
           <blockquote key={idx} className="rounded-r-md border-l-2 border-stone-300 bg-stone-50/70 py-1.5 pl-3 pr-2.5 text-stone-600">
-            {depth < 3 ? <MarkdownBody markdown={b.text} onMessageId={onMessageId} className="text-stone-600" depth={depth + 1} plain={plain} /> : <p className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>}
+            {depth < 3 ? <MarkdownBody markdown={b.text} onMessageId={onMessageId} className="text-stone-600" depth={depth + 1} plain={plain} compact={compact} /> : <p className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>}
           </blockquote>
         );
         if (b.type === "table") return (
@@ -207,7 +209,7 @@ export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0,
             </table>
           </div>
         );
-        if (b.type === "ul" || b.type === "ol") return renderListBlock(b, onMessageId, idx, false, plain);
+        if (b.type === "ul" || b.type === "ol") return renderListBlock(b, onMessageId, idx, false, plain, compact);
         return <p key={idx} className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>;
       })}
     </div>

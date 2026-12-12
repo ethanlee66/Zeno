@@ -5,6 +5,8 @@ export interface WindowBounds { x?: number; y?: number; width: number; height: n
 export interface DesktopConfig {
   /** Data root (owner data: config/, todos/, state/ …); persisted only under this key. */
   codeDir?: string; dataRoot?: string; backendDir?: string;
+  /** Per-user state dir passed to services as ZENO_STATE_DIR (unset = backend default). */
+  stateDir?: string;
   port: number; shortcut: string; launchAtLogin: boolean; closeToTray: boolean;
   releaseWindowOnHide: boolean; hideReleaseDelayMs: number; windowBounds?: WindowBounds;
 }
@@ -20,7 +22,7 @@ export function loadDesktopConfig(configPath: string): DesktopConfig {
     const raw = JSON.parse(fs.readFileSync(configPath, "utf-8"));
     if (!raw || typeof raw !== "object") return { ...DEFAULT_DESKTOP_CONFIG };
     const cfg: DesktopConfig = { ...DEFAULT_DESKTOP_CONFIG };
-    for (const k of ["codeDir", "dataRoot", "backendDir", "shortcut"] as const) {
+    for (const k of ["codeDir", "dataRoot", "backendDir", "stateDir", "shortcut"] as const) {
       if (typeof raw[k] === "string" && raw[k].trim()) cfg[k] = raw[k].trim();
     }
     // Pre-rename key (see legacy.ts); dropped from the file on the next save.

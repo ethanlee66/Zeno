@@ -153,6 +153,28 @@ pub fn t3_proposal_card(loc: Locale, proposal: &ActionProposal, domain_label: &s
     approval_card(loc, &t(loc, "card.t3.title"), domain_label, template, &t(loc, badge), lines, actions)
 }
 
+/// Full-auto start notice (design task-sessions.md §15.2 step 5): what started, and a 「停止」 button that stops further
+/// automatic actions for this card (`note` replaces the button once handled).
+pub fn auto_started_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, note: Option<&str>) -> Value {
+    let mut lines = task_repo_lines(loc, proposal);
+    if let Some(ref receipt) = proposal.receipt { push_receipt(loc, &mut lines, receipt, true); }
+    let mut elements = vec![md(&lines.join("\n"))];
+    match note {
+        Some(n) => elements.push(md(&format!("<font color='grey'>{}</font>", clip(n, 300)))),
+        None => elements.push(button_row(vec![button(&t(loc, "card.btn.auto_stop"), "danger", json!({"act": "auto_stop", "domain": proposal.domain, "id": proposal.id}))])),
+    }
+    push_footer(&mut elements, &t(loc, "card.auto.footer"));
+    card_shell(&t(loc, "card.auto.title"), Some(domain_label), "violet", elements)
+}
+
+/// Full-auto card held for its attachments: what to open / pick; no buttons (the owner can start it in the console).
+pub fn auto_waiting_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, text: &str) -> Value {
+    let lines = task_repo_lines(loc, proposal);
+    let mut elements = vec![md(&lines.join("\n")), md(&clip(text, 600))];
+    push_footer(&mut elements, &t(loc, "card.auto_waiting.footer"));
+    card_shell(&t(loc, "card.auto_waiting.title"), Some(domain_label), "orange", elements)
+}
+
 pub fn t3_finished_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, status_label: &str, summary: &str) -> Value {
     let template = if status_label.contains("失败") || status_label.contains("异常") { "orange" } else { "green" };
     let mut lines = task_repo_lines(loc, proposal);
@@ -163,6 +185,22 @@ pub fn t3_finished_card(loc: Locale, proposal: &ActionProposal, domain_label: &s
     let mut elements = vec![md(&lines.join("\n"))];
     push_footer(&mut elements, &t(loc, "card.t3.finished_footer"));
     card_shell(&t1(loc, "card.t3.finished_title", "status", status_label), Some(domain_label), template, elements)
+}
+
+/// Task group: goal, the children's titles and, once done, the summary. Never carries approval buttons — a group is
+/// approved or rejected as a whole in the console.
+pub fn task_group_card(loc: Locale, group: &crate::task_groups::TaskGroup, domain_label: &str, children: &[ActionProposal], summary: Option<&str>) -> Value {
+    let done = summary.is_some();
+    let mut lines = vec![t1(loc, "card.group.goal", "text", &clip(&util::clean(&group.goal), 300))];
+    if !children.is_empty() {
+        lines.push(tr(loc, "card.group.children", &[("n", &children.len().to_string())]));
+        for c in children { lines.push(format!("- {}", clip(&util::clean(&c.payload.title), 120))); }
+    }
+    if let Some(r) = summary { lines.push(format!("\n{}", clip(r, 3000))); }
+    let mut elements = vec![md(&clip_md(&lines.join("\n"), &t(loc, "card.truncated")))];
+    push_footer(&mut elements, &t(loc, if done { "card.group.done_footer" } else { "card.group.pending_footer" }));
+    let status = t(loc, if done { "card.group.done" } else { "card.group.pending" });
+    card_shell(&t1(loc, "card.group.title", "status", &status), Some(domain_label), if done { "green" } else { "indigo" }, elements)
 }
 
 /// Concise coding-loop verdict: conclusion, risk tier, gates and blind spots first; details stay in the console.
@@ -282,7 +320,7 @@ mod tests {
     fn cards_render_in_english() {
         let p = sample_t3("work", "prop_en01");
         let card = t3_proposal_card(Locale::En, &p, "Work", None).to_string();
-        assert!(card.contains("Awaiting your approval") && card.contains("Approve & start T3") && card.contains("**Repo**"), "{card}");
+        assert!(card.contains("Awaiting your approval") && card.contains("Approve & start") && card.contains("**Repo**"), "{card}");
         let rem = reminder_card(Locale::En, "work", "Work", "t1", "overdue", "Ship it", None).to_string();
         assert!(rem.contains("Zeno: overdue") && rem.contains("Mark done") && rem.contains("Snooze 1 hour") && rem.contains("todo_snooze_1h"));
         let zh = reminder_card(Locale::ZhCn, "work", "工作", "t1", "overdue", "发版", None).to_string();

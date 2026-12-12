@@ -53,6 +53,7 @@
    - `` `due:YYYY-MM-DDTHH:MM` `` 或 `` `due:YYYY-MM-DD` ``：会议、访客注册、DDL、明确约定时间的事项必须写；本地会据此按时弹提醒（不依赖 AI）。
    - `` `snooze:YYYY-MM-DDTHH:MM` ``：已延后，到期前不要在简报或【待确认】里再次提起，也不要删除该 token。
    - `` `status:rejected` ``：主人已驳回，不要再提，除非出现新的同源消息且内容有实质变化。
+   - `` `status:awaiting_confirmation` ``：全自动启动的任务会话已交付并通过验收，等待主人确认；不要自行勾选完成、不要删除该 token（主人在控制台「确认完成」或「打回」）。按域开启的全自动模式只会自动启动任务会话，对外动作（发送、推送、PR、合并）仍须主人确认。
    - 已有的 `due:` / `snooze:` / `status:` token 一律原样保留。
 4. **拍板记录** `state/decisions.json`（`{日期: {来源ID或标题哈希: {decision, title, domain, todo_id}}}`；AI 不直接读该文件，通过 MCP 工具 `zeno_get_decisions` 按域查询）：
    - `rejected`：不要再次提议同一事项。

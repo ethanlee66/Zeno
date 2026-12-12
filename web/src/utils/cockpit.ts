@@ -12,7 +12,8 @@ export interface BriefEntity { kind: "brief"; key: string; item: TriageItem; dom
 export interface TodoEntity { kind: "todo"; key: string; todo: TodoItem; }
 export interface ProposalEntity { kind: "proposal"; key: string; proposal: ActionProposal; todo: TodoItem | null; }
 export type ActiveEntity = BriefEntity | TodoEntity;
-export interface QueueModel { pendingBrief: BriefEntity[]; activeRows: ActiveEntity[]; todoRows: TodoEntity[]; settledBrief: BriefEntity[]; }
+/** `awaitingRows`: open todos whose full-auto task session delivered and passed review (「待你确认交付」). */
+export interface QueueModel { pendingBrief: BriefEntity[]; awaitingRows: TodoEntity[]; activeRows: ActiveEntity[]; todoRows: TodoEntity[]; settledBrief: BriefEntity[]; }
 
 export const todoEntityKey = (t: Pick<TodoItem, "domain" | "id">) => `t:${t.domain}:${t.id}`;
 export const briefEntityKey = (it: TriageItem) => `b:${it.key || `#${it.index}`}`;
@@ -131,7 +132,7 @@ export function compareActiveEntities(a: ActiveEntity, b: ActiveEntity, mode: "u
 export const scopedTodos = (todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[]): TodoItem[] =>
   scopeDomains(scope, domainIds).flatMap((d) => todos[d] ?? []);
 
-export const countQueueOpen = (q: QueueModel): number => q.pendingBrief.length + q.activeRows.length + q.todoRows.length;
+export const countQueueOpen = (q: QueueModel): number => q.pendingBrief.length + q.awaitingRows.length + q.activeRows.length + q.todoRows.length;
 
 export function buildQueue(
   brief: BriefData, todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[],
@@ -154,19 +155,25 @@ export function buildQueue(
       rawDec === null && todo && !todoClosed && !todoSnoozed && todo.section_key === "active" ? "approved" : rawDec;
     const entity: BriefEntity = { kind: "brief", key, item, domain: item.domain, todo, decision, settled: Boolean(decision || todoClosed || todoSnoozed) };
     if (attention && (!todo || !matchesAttention(todo, attention, now))) continue;
+    // A delivery waiting for the owner's confirmation is listed (once) in its own group, as a todo row.
+    if (todo && !todoClosed && todo.awaiting_confirmation && (!attention || matchesAttention(todo, attention, now))) continue;
     if (decision === null && !todoClosed && !todoSnoozed) pendingBrief.push(entity);
     else if (decision === "approved" && todo && !todoClosed && !todoSnoozed) activeBriefs.push(entity);
     else settledBrief.push(entity);
   }
 
-  const openUnclaimed = scopedTodos(todos, scope, domainIds).filter(
-    (t) => !t.done && !t.rejected && !isSnoozedNow(t, now) && !claimed.has(todoEntityKey(t)) && (!attention || matchesAttention(t, attention, now))
-  );
   const toEntity = (todo: TodoItem): TodoEntity => ({ kind: "todo", key: todoEntityKey(todo), todo });
+  const scoped = scopedTodos(todos, scope, domainIds);
+  const awaitingRows = scoped
+    .filter((t) => !t.done && !t.rejected && t.awaiting_confirmation && (!attention || matchesAttention(t, attention, now)))
+    .sort((a, b) => compareOpenTodos(a, b, now)).map(toEntity);
+  const openUnclaimed = scoped.filter(
+    (t) => !t.done && !t.rejected && !t.awaiting_confirmation && !isSnoozedNow(t, now) && !claimed.has(todoEntityKey(t)) && (!attention || matchesAttention(t, attention, now))
+  );
   const activeRows: ActiveEntity[] = [...activeBriefs, ...openUnclaimed.filter((t) => t.section_key === "active").map(toEntity)]
     .sort((a, b) => compareOpenTodos(entityTodo(a), entityTodo(b), now));
   const todoRows = openUnclaimed.filter((t) => t.section_key !== "active").sort((a, b) => compareOpenTodos(a, b, now)).map(toEntity);
-  return { pendingBrief, activeRows, todoRows, settledBrief };
+  return { pendingBrief, awaitingRows, activeRows, todoRows, settledBrief };
 }
 
 // A todo with a T3 card still awaiting approval (or failed) is represented by that card row;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, ChevronDown, PencilLine, RotateCcw } from "lucide-react";
+import { fetchT3Models } from "../api";
 import { useT } from "../i18n";
 import type { T3ModelEntry, T3ModelOptionDesc, T3ModelsResponse, T3ProviderOption } from "../types";
 import { getEffortDisplay, ProviderIcon } from "./ask/engineDisplay";
@@ -7,9 +8,39 @@ import { EffortDot, ModelPickerPopover, type ModelPickerRow, type ModelPickerTab
 import { Input, PopoverTrigger, Tooltip } from "./ui";
 
 const T3_FAVORITES_KEY = "zeno.t3.favoriteModels";
+let T3_MODELS_CACHE: T3ModelsResponse | null = null;
+let T3_MODELS_INFLIGHT: Promise<T3ModelsResponse> | null = null;
+
+/** T3's model list (plus the task-type default previews), fetched once per page and shared by every picker. */
+export function loadT3ModelsCached(): Promise<T3ModelsResponse> {
+  if (T3_MODELS_CACHE) return Promise.resolve(T3_MODELS_CACHE);
+  if (!T3_MODELS_INFLIGHT) {
+    T3_MODELS_INFLIGHT = fetchT3Models().then((r) => (T3_MODELS_CACHE = r)).finally(() => { T3_MODELS_INFLIGHT = null; });
+  }
+  return T3_MODELS_INFLIGHT;
+}
+export const cachedT3Models = () => T3_MODELS_CACHE;
+/** Drop the cached list (the default models changed, so the cards' previews must be fetched again). */
+export function invalidateT3ModelsCache() { T3_MODELS_CACHE = null; }
 
 export interface T3ModelSelection { provider: string; model: string; optionId: string; optionValue: string; }
-export interface T3ModelPickerProps { t3Models: T3ModelsResponse | null; value: T3ModelSelection; onChange: (next: T3ModelSelection) => void; disabled?: boolean; }
+export const EMPTY_T3_SELECTION: T3ModelSelection = { provider: "", model: "", optionId: "", optionValue: "" };
+/** Picker value of a saved `provider` / `model` / `options` (the first option is the editable one). */
+export const toT3Selection = (provider: string, model: string, options?: Record<string, string> | null): T3ModelSelection => {
+  const [optionId = "", optionValue = ""] = Object.entries(options ?? {})[0] ?? [];
+  return { provider, model, optionId, optionValue };
+};
+/** Display label of a saved selection (`provider / model` ids when T3 no longer lists it). */
+export function t3ModelLabel(t3Models: T3ModelsResponse | null, provider: string, model: string): string {
+  const prov = t3Models?.providers.find((p) => p.id === provider);
+  return prov?.models.find((m) => m.id === model)?.label ?? (provider ? `${provider} / ${model}` : model);
+}
+/** An extra choice above "follow T3 default" (settings: a task type that follows the global default). */
+export interface T3PickerInherit { label: string; summary?: string | null; active: boolean; onPick: () => void; }
+export interface T3ModelPickerProps {
+  t3Models: T3ModelsResponse | null; value: T3ModelSelection; onChange: (next: T3ModelSelection) => void; disabled?: boolean;
+  inherit?: T3PickerInherit;
+}
 
 function resolveDefaultOptionValue(def: T3ModelsResponse["default"], optDesc: T3ModelOptionDesc | null): string {
   if (!optDesc) return "";
@@ -19,14 +50,16 @@ function resolveDefaultOptionValue(def: T3ModelsResponse["default"], optDesc: T3
   return anyVal ?? (optDesc.default && optDesc.values.includes(optDesc.default) ? optDesc.default : "");
 }
 
-export function T3ModelPicker({ t3Models, value, onChange, disabled }: T3ModelPickerProps) {
+export function T3ModelPicker({ t3Models, value, onChange, disabled, inherit }: T3ModelPickerProps) {
   const tp = useT().verify.picker;
   const [open, setOpen] = useState(false);
   const [customMode, setCustomMode] = useState(false);
 
   const providers = useMemo(() => t3Models?.providers ?? [], [t3Models]);
   const t3Default = t3Models?.default ?? null;
-  const isFollowingDefault = !value.provider && !value.model && !customMode;
+  const noModel = !value.provider && !value.model && !customMode;
+  const inheriting = Boolean(inherit?.active) && noModel;
+  const isFollowingDefault = !inheriting && noModel;
 
   const providerById = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers]);
   const defaultProv = t3Default?.provider ? providerById.get(t3Default.provider) ?? null : null;
@@ -79,7 +112,8 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled }: T3ModelPi
 
   const triggerDriver = effectiveProv?.driver ?? (isFollowingDefault ? t3Default?.provider : value.provider) ?? "";
   const triggerProvLabel = effectiveProv?.label ?? (isFollowingDefault ? t3Default?.provider : value.provider) ?? "";
-  const triggerModelLabel = isFollowingDefault ? defaultMod?.label ?? t3Default?.model ?? tp.followDefault
+  const triggerModelLabel = inheriting ? inherit?.summary || inherit?.label || tp.inherit
+    : isFollowingDefault ? defaultMod?.label ?? t3Default?.model ?? tp.followDefault
     : customMode ? value.model.trim() || tp.customModelId : activeMod?.label ?? (value.model || tp.pickModel);
   const activeEffort = displayEffortVal ? getEffortDisplay(displayEffortVal) : null;
   const defaultSummary = t3Default?.provider && t3Default?.model
@@ -105,8 +139,8 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled }: T3ModelPi
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 <ProviderIcon engine="local_cli" provider={triggerDriver} size={16} />
                 <span className="truncate text-sm font-medium text-stone-800" title={triggerModelLabel}>{triggerModelLabel}</span>
-                {isFollowingDefault ? (
-                  <span className="shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-xs font-medium leading-4 text-stone-500">{tp.t3Default}</span>
+                {noModel ? (
+                  <span className="shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-xs font-medium leading-4 text-stone-500">{inheriting ? inherit?.label : tp.t3Default}</span>
                 ) : triggerProvLabel ? (
                   <span className="hidden shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-xs font-medium leading-4 text-stone-500 sm:inline">{triggerProvLabel}</span>
                 ) : null}
@@ -126,8 +160,21 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled }: T3ModelPi
         }
         topBar={
           <div className="border-b border-black/[0.07] px-2.5 py-1.5">
+            {inherit && (
+              <button
+                type="button" onClick={() => { setCustomMode(false); inherit.onPick(); setOpen(false); }}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${inheriting ? "bg-black/[0.06] text-[#18181b]" : "text-zinc-600 hover:bg-black/[0.045] hover:text-[#18181b]"}`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                  <span className="shrink-0 text-xs font-medium">{inherit.label}</span>
+                  {inherit.summary && <span className="truncate text-xs text-zinc-500" title={inherit.summary}>{inherit.summary}</span>}
+                </span>
+                {inheriting && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-600" strokeWidth={2} />}
+              </button>
+            )}
             <button
-              type="button" onClick={() => { setCustomMode(false); onChange({ provider: "", model: "", optionId: "", optionValue: "" }); setOpen(false); }}
+              type="button" onClick={() => { setCustomMode(false); onChange(EMPTY_T3_SELECTION); setOpen(false); }}
               className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${isFollowingDefault ? "bg-black/[0.06] text-[#18181b]" : "text-zinc-600 hover:bg-black/[0.045] hover:text-[#18181b]"}`}
             >
               <span className="flex min-w-0 items-center gap-2">
@@ -175,7 +222,7 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled }: T3ModelPi
           <Input size="sm" type="text" value={value.model} disabled={disabled} onChange={(e) => onChange({ ...value, model: e.target.value })} placeholder={tp.slugPlaceholder} className="flex-1 bg-white font-mono" />
           <button
             type="button" disabled={disabled}
-            onClick={() => { setCustomMode(false); if (!value.model.trim()) onChange({ provider: "", model: "", optionId: "", optionValue: "" }); }}
+            onClick={() => { setCustomMode(false); if (!value.model.trim()) onChange(EMPTY_T3_SELECTION); }}
             className="shrink-0 rounded-md border border-stone-200 bg-white px-2.5 py-1.5 text-xs text-stone-600 transition hover:bg-stone-50 hover:text-stone-900"
           >{tp.done}</button>
         </div>

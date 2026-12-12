@@ -54,6 +54,32 @@ pub fn event_id(kind: &str, domain: &str, ids: impl IntoIterator<Item = String>)
     let ids: BTreeSet<_> = ids.into_iter().collect();
     util::sha256(format!("{kind}|{domain}|{}", ids.into_iter().collect::<Vec<_>>().join("\n")), 20)
 }
+/// Reads `config/events.json` as a JSON object (`None` when the file is missing). A file that exists but is not a
+/// JSON object becomes a 422 reply: writers must refuse rather than replace a file the owner may be hand-editing.
+pub(crate) fn read_config_doc(root: &Path) -> Result<std::result::Result<Option<Value>, crate::api::Http>> {
+    let path = root.join("config/events.json");
+    if !path.is_file() { return Ok(Ok(None)); }
+    let bytes = util::read(&path)?;
+    Ok(match serde_json::from_slice::<Value>(&bytes) {
+        Ok(v) if v.is_object() => Ok(Some(v)),
+        Ok(_) => Err(crate::api::error_tr(root, 422, "events_config_malformed", &[("error", "not a JSON object")])),
+        Err(e) => Err(crate::api::error_tr(root, 422, "events_config_malformed", &[("error", &e.to_string())])),
+    })
+}
+
+/// `config/events.json` for a read-modify-write; the caller holds `events-config.lock`. The current file is backed
+/// up first; a missing file starts from the embedded example; a malformed one is refused (see [`read_config_doc`]).
+pub(crate) fn config_doc_for_write(root: &Path) -> Result<std::result::Result<Value, crate::api::Http>> {
+    Ok(match read_config_doc(root)? {
+        Err(resp) => Err(resp),
+        Ok(Some(doc)) => {
+            let _ = util::backup(root, "events", &util::read(&root.join("config/events.json"))?);
+            Ok(doc)
+        }
+        Ok(None) => Ok(crate::config::example("events").and_then(|raw| serde_json::from_str::<Value>(raw).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))),
+    })
+}
+
 /// Locked read-modify-write of `state/event_state.json`, preserving all keys owned by other callers.
 pub(crate) fn update_state(root: &Path, f: impl FnOnce(&mut Value)) -> Result<()> {
     let _lock = util::Lock::acquire(root, "event-state.lock")?;
@@ -87,7 +113,14 @@ pub fn webhook(root: &Path, cfg: &Value, domain: &str, source: &str, summary: &V
 
 /// Harvests finished T3 sessions, then (coding loop on) queues their verification; if queuing fails the owner
 /// still gets the original "T3 finished" notification instead of silence.
-fn harvest_and_enqueue(root: &Path, dry: bool) -> Option<Value> {
+/// Full-auto mode (design task-sessions.md §15): the auto queue is pumped after every harvest (a slot may be free).
+pub(crate) fn harvest_and_enqueue(root: &Path, dry: bool) -> Option<Value> {
+    let out = harvest_and_enqueue_inner(root, dry);
+    if !dry { crate::auto_mode::tick(root); }
+    out
+}
+
+fn harvest_and_enqueue_inner(root: &Path, dry: bool) -> Option<Value> {
     let h = match crate::proposals::harvest_finished_t3(root, dry) {
         Ok(h) => h,
         Err(e) => { log(root, &format!("T3 harvest failed: {}", redact(&e, 160))); return None; }
@@ -95,13 +128,23 @@ fn harvest_and_enqueue(root: &Path, dry: bool) -> Option<Value> {
     for row in array(&h["harvested"]).iter().filter(|r| !dry && r["design_ready"] == true) {
         crate::verify::design::on_design_ready(root, &s(&row["domain"]), &s(&row["proposal_id"]));
     }
+    let mut joinable = vec![];
     for row in array(&h["harvested"]).iter().filter(|r| !dry && r["verify_deferred"] == true) {
         let (domain, pid) = (s(&row["domain"]), s(&row["proposal_id"]));
         if let Err(e) = crate::verify::enqueue_after_harvest(root, &domain, &pid) {
             log(root, &format!("Verification enqueue failed ({domain}/{pid}): {}", redact(&e, 160)));
-            if let Ok(Some(doc)) = crate::proposals::read_proposal(root, &domain, &pid) { crate::proposals::notify_t3_finished(root, &doc, None); }
+            if let Ok(Some(doc)) = crate::proposals::read_proposal(root, &domain, &pid) {
+                crate::proposals::notify_t3_finished(root, &doc, None);
+                // An auto-started card whose review could not be queued: nothing to review, the owner confirms.
+                crate::auto_mode::after_review(root, &doc, "ready");
+            }
+            joinable.push((domain, pid));
         }
     }
+    // Task groups (design §13.2 step 4): rows without a pending verification may complete their group now; the
+    // others join at the end of their verification (`verify::finish_with_delivery`).
+    joinable.extend(array(&h["harvested"]).iter().filter(|r| !dry && r["verify_deferred"] != true && r["design_ready"] != true).map(|r| (s(&r["domain"]), s(&r["proposal_id"]))));
+    for (domain, pid) in joinable { crate::task_groups::check_join(root, &domain, &pid); }
     Some(h)
 }
 
@@ -120,8 +163,12 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         "reminders" => {
             let mut res = reminders::check(root, Local::now().fixed_offset(), options.dry_run)?;
             if let Some(h) = harvest_and_enqueue(root, options.dry_run) { res["t3_harvested"] = h["harvested"].clone(); }
+            // Task-group backstop: joins missed by a hook, deliveries a running chat turn held back.
+            if !options.dry_run { res["task_groups"] = crate::task_groups::tick(root); }
             // Non-blocking: housekeeping + spawn a detached verify worker when work is queued.
             res["verify"] = crate::verify::tick(root, options.dry_run);
+            // Source-message attachments: copy / download for open todos, then cache + retention cleanup.
+            res["attachments"] = crate::attachments::tick(root, options.dry_run);
             health::update(root, &cfg, None, None, None, false)?;
             if !options.dry_run && let Err(e) = crate::merge_watch::scan(root, false) {
                 log(root, &format!("Merge watch failed: {}", redact(&e, 160)));

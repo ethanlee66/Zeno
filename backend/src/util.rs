@@ -317,17 +317,23 @@ pub fn write_typed<T: Serialize>(path: &Path, val: &T) -> Result<()> {
     atomic_write(path, &bytes)
 }
 pub fn write_private_json(path: &Path, value: &Value) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    write_private(path, &bytes)
+}
+/// Atomic write of a 0600 file; the parent directory is created 0700.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or("missing parent directory")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-    let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    bytes.push(b'\n');
     let mut f = tempfile::Builder::new().prefix(".zeno-").suffix(".tmp").tempfile_in(parent).map_err(|e| e.to_string())?;
     f.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-    f.write_all(&bytes).and_then(|_| f.as_file().sync_all()).map_err(|e| e.to_string())?;
+    f.write_all(bytes).and_then(|_| f.as_file().sync_all()).map_err(|e| e.to_string())?;
     f.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
+/// A real directory (a symlink to one does not count).
+pub fn real_dir(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) }
 pub fn write_temp_json(prefix: &str, value: &Value) -> Result<tempfile::NamedTempFile> {
     let mut f = tempfile::Builder::new().prefix(prefix).suffix(".json").tempfile().map_err(|e| e.to_string())?;
     let _ = f.as_file().set_permissions(fs::Permissions::from_mode(0o600));

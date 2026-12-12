@@ -18,6 +18,7 @@ import { BriefOverview, DECISION_META, domainBadgeInfo, type OpenMessageFn } fro
 import { ZenoGlyph } from "./ZenoLogo";
 import { MessageContext } from "./MessageContext";
 import { T3ApprovalCard } from "./T3ApprovalCard";
+import { AwaitingDeliveryActions } from "./AwaitingDelivery";
 import { DueBadge, TodoActionsMenu } from "./TodoBits";
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Tooltip } from "./ui";
 
@@ -30,13 +31,13 @@ export interface DetailPaneProps {
   onChanged?: () => void; onProposalUpdated?: (next: ActionProposal) => void; onToast?: ToastFn; onClose?: () => void; actionBar: ReactNode;
 }
 
-const CODING_SIGNAL_RE = /(?:github\.com|gitlab|cnb\.cool|\/pull\/|\/merge_requests\/|\/issues\/|\b(?:pr|mr|bug|fix|api|sql|ci|cd|sdk|cli|repo|git|commit|branch|worktree|refactor|deploy|docker|k8s|rust|react|typescript|golang|python|node)\b|修复|报错|异常|超时|接口|代码|重构|部署|上线|编译|构建|脚本|仓库|数据库|前端|后端|发版|联调|单测|开发.*功能|实现.*功能|排查.*问题)/i; // i18n-ignore: matches Chinese keywords in todo text
 const SINGLE_TIME_PREFIX_RE = /^((?:(?:20\d{2}-)?\d{1,2}-\d{1,2}\s+)?\d{1,2}:\d{2}(?:\s*[–-]\s*\d{1,2}:\d{2})?)\s+(.+)$/;
 const AI_STOP_BIGRAMS = new Set(["今日", "明天", "明日", "本周", "下周", "点头", "头后", "可以", "可先", "回复", "确认", "草稿", "简短", "清单"]); // i18n-ignore: matches Chinese keywords in todo text
 
-function detectCodingContext(plainTitle: string, detailLines: string[], linkUrls: string[], repos: DomainRepo[]) {
+/** Best keyword match among the domain's repos (null ⇒ let the backend match across domains, else a session folder). */
+function matchTaskRepo(plainTitle: string, detailLines: string[], linkUrls: string[], repos: DomainRepo[]): DomainRepo | null {
   const existing = repos.filter((r) => r.exists);
-  if (!existing.length) return { isCoding: false, matchedRepo: null as DomainRepo | null };
+  if (!existing.length) return null;
   const hay = `${plainTitle}\n${detailLines.join("\n")}\n${linkUrls.join("\n")}`.toLowerCase();
   let bestScore = 0; let bestRepo: DomainRepo | null = null;
   for (const r of existing) {
@@ -49,8 +50,7 @@ function detectCodingContext(plainTitle: string, detailLines: string[], linkUrls
     for (const kw of r.keywords ?? []) { const kwL = kw.trim().toLowerCase(); if (kwL.length >= 2 && hay.includes(kwL)) score += 5; }
     if (score > bestScore) { bestScore = score; bestRepo = r; }
   }
-  if (bestRepo) return { isCoding: true, matchedRepo: bestRepo };
-  return CODING_SIGNAL_RE.test(hay) ? { isCoding: true, matchedRepo: existing[0] } : { isCoding: false, matchedRepo: null };
+  return bestRepo;
 }
 
 function matchesAiReady(plainTitle: string, aiItem: BriefAiAction): boolean {
@@ -271,7 +271,7 @@ function ProposalDetail({ entity, onOpenMessage, onAskZeno, onChanged, onProposa
           <p className="text-sm leading-[1.75] text-stone-700 break-words">{renderInlineRich(proposal.payload.reason, onMsg)}</p>
         </div>
       )}
-      <T3ApprovalCard proposal={proposal} repos={domainRepos} showContext={false} todoDone={Boolean(todo?.done)} onReopenTodo={makeReopenTodo(domain, todo, onChanged, onToast)} onUpdated={(next) => onProposalUpdated?.(next)} onTodoChanged={onChanged} onToast={onToast} />
+      <T3ApprovalCard proposal={proposal} repos={domainRepos} sourceText={todo ? [todo.text, ...todo.details].join("\n") : undefined} showContext={false} todoDone={Boolean(todo?.done)} onReopenTodo={makeReopenTodo(domain, todo, onChanged, onToast)} onUpdated={(next) => onProposalUpdated?.(next)} onTodoChanged={onChanged} onToast={onToast} />
       <SourceEvidence entityKey={entity.key} domain={domain} sourceIds={sourceIds} onOpenMessage={onOpenMessage} />
     </div>
   );
@@ -372,16 +372,17 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
 
   const effectiveAi = useMemo(() => [...sections.ai, ...matchedBriefAi], [sections.ai, matchedBriefAi]);
   const aiQuickAction = useMemo(() => suggestCardAiAction(plainTitle, [...(item?.bullets ?? []), ...(todo?.details ?? [])], matchedBriefAi), [plainTitle, item?.bullets, todo?.details, matchedBriefAi]);
-  const codingContext = useMemo(() => detectCodingContext(plainTitle, [...(item?.bullets ?? []), ...(todo?.details ?? [])], sections.links.map((l) => l.url), domainRepos), [plainTitle, item?.bullets, todo?.details, sections.links, domainRepos]);
+  const matchedRepo = useMemo(() => matchTaskRepo(plainTitle, [...(item?.bullets ?? []), ...(todo?.details ?? [])], sections.links.map((l) => l.url), domainRepos), [plainTitle, item?.bullets, todo?.details, sections.links, domainRepos]);
+  const sourceText = useMemo(() => [todo?.text ?? "", ...(item?.bullets ?? []), ...(todo?.details ?? [])].join("\n"), [todo?.text, item?.bullets, todo?.details]);
   const activeProposals = useMemo(() => proposals.filter((p) => p.status !== "rejected"), [proposals]);
   const hasActiveT3 = useMemo(() => activeProposals.some((p) => p.status === "pending_approval" || p.status === "executing" || (p.status === "executed" && p.t3_active)), [activeProposals]);
-  const canDraftT3 = Boolean(domain && codingContext.isCoding && !hasActiveT3 && !todo?.done && !todo?.rejected && !(entity.kind === "brief" && entity.decision === "rejected"));
+  const canDraftT3 = Boolean(domain && !hasActiveT3 && !todo?.done && !todo?.rejected && !(entity.kind === "brief" && entity.decision === "rejected"));
 
   async function handleDraftT3() {
     if (!domain || draftingT3 || hasActiveT3) return;
     setDraftingT3(true);
     try {
-      const res = await draftT3Proposal({ domain, todo_id: todo?.id, title: plainTitle, details: [...(item?.bullets ?? []), ...(todo?.details ?? [])], source_ids: sourceIds, repo: codingContext.matchedRepo?.path, use_worktree: true });
+      const res = await draftT3Proposal({ domain, todo_id: todo?.id, title: plainTitle, details: [...(item?.bullets ?? []), ...(todo?.details ?? [])], source_ids: sourceIds, ...(matchedRepo ? { repo: matchedRepo.path, use_worktree: true } : {}) });
       if (res.repos?.length) { cacheDomainRepos(domain, res.repos); setDomainRepos(res.repos); }
       setProposals((prev) => [res.proposal, ...prev.filter((p) => p.id !== res.proposal.id)]);
       onProposalUpdated?.(res.proposal);
@@ -401,7 +402,7 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
         actions={domain && (onAskZeno || canDraftT3) && (
           <div className="flex shrink-0 items-center gap-1.5">
             {canDraftT3 && (
-              <Tooltip content={codingContext.matchedRepo ? td.t3StartTip(codingContext.matchedRepo.name) : td.t3DraftTip}>
+              <Tooltip content={matchedRepo ? td.t3StartTip(matchedRepo.name) : td.t3DraftTip}>
                 <Button variant="secondary" size="sm" disabled={draftingT3} onClick={() => void handleDraftT3()} className="border-stone-200/90 shadow-2xs">
                   {draftingT3 ? <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" /> : <Terminal className="h-3.5 w-3.5 text-indigo-600" />}{td.t3Start}
                 </Button>
@@ -484,7 +485,7 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
       {activeProposals.length > 0 && (
         <div ref={t3SectionRef} className="space-y-2.5">
           {activeProposals.slice(0, 2).map((prop) => (
-            <T3ApprovalCard key={prop.id} proposal={prop} repos={domainRepos} todoDone={Boolean(todo?.done)} onReopenTodo={makeReopenTodo(domain, todo, onChanged, onToast)} onUpdated={(next) => { setProposals((prev) => prev.map((p) => (p.id === next.id ? next : p))); onProposalUpdated?.(next); }} onTodoChanged={onChanged} onToast={onToast} />
+            <T3ApprovalCard key={prop.id} proposal={prop} repos={domainRepos} sourceText={sourceText} todoDone={Boolean(todo?.done)} onReopenTodo={makeReopenTodo(domain, todo, onChanged, onToast)} onUpdated={(next) => { setProposals((prev) => prev.map((p) => (p.id === next.id ? next : p))); onProposalUpdated?.(next); }} onTodoChanged={onChanged} onToast={onToast} />
           ))}
         </div>
       )}
@@ -500,6 +501,8 @@ export interface ActionBarProps {
   entity: QueueEntity; segment: Segment; editing: boolean; busyBrief: boolean; busyTodo: boolean; canDecide: boolean;
   onDecide: (d: BriefDecision) => void; onEdit: () => void; onCancelEdit: () => void;
   onToggle: (t: TodoItem) => void; onSnooze: (t: TodoItem, snooze: string | null) => void; onDue: (t: TodoItem, due: string | null) => void;
+  /** 打回 of a full-auto delivery reports and refreshes through these. */
+  onToast?: ToastFn; onChanged?: () => void;
 }
 
 function TodoButtons({ t, busy, onToggle, onSnooze, onDue }: { t: TodoItem; busy: boolean; onToggle: (t: TodoItem) => void; onSnooze: (t: TodoItem, s: string | null) => void; onDue: (t: TodoItem, d: string | null) => void }) {
@@ -531,6 +534,13 @@ export function ActionBar(p: ActionBarProps) {
   const cancelLabel = t.common.cancel;
   const { entity } = p;
   if (entity.kind === "proposal") return null;
+  if (entity.kind === "todo" && entity.todo.awaiting_confirmation && !entity.todo.done) {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <AwaitingDeliveryActions todo={entity.todo} busy={p.busyTodo} onConfirm={p.onToggle} onToast={p.onToast} onChanged={p.onChanged} />
+      </div>
+    );
+  }
   if (entity.kind === "todo") {
     return (
       <div className="flex flex-wrap items-center gap-2">

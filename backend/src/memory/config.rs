@@ -15,6 +15,8 @@ pub struct Budgets {
     pub patrol_per_domain_chars: usize,
     pub mcp_chars: usize,
     pub draft_chars: usize,
+    /// Task-session reference block (`inject_session`): domain + global pref / rule lines and the 基本档案 profile.
+    pub session_chars: usize,
     pub domain_file_max_chars: usize,
     /// Entity page size above which checkup flags the page (§3.1 layer ③).
     pub entity_page_max_chars: usize,
@@ -25,7 +27,7 @@ impl Default for Budgets {
     fn default() -> Self {
         Self {
             pinned_chars: 1200, chat_domain_chars: 1800, triage_chars: 1200, patrol_per_domain_chars: 600,
-            mcp_chars: 3000, draft_chars: 800, domain_file_max_chars: 6000, entity_page_max_chars: 3000, fact_max_chars: 200,
+            mcp_chars: 3000, draft_chars: 800, session_chars: 1500, domain_file_max_chars: 6000, entity_page_max_chars: 3000, fact_max_chars: 200,
         }
     }
 }
@@ -99,7 +101,7 @@ impl MemoryConfig {
         let b = &self.budgets;
         for (k, v) in [("pinned_chars", b.pinned_chars), ("chat_domain_chars", b.chat_domain_chars), ("triage_chars", b.triage_chars),
             ("patrol_per_domain_chars", b.patrol_per_domain_chars), ("mcp_chars", b.mcp_chars), ("draft_chars", b.draft_chars),
-            ("domain_file_max_chars", b.domain_file_max_chars), ("entity_page_max_chars", b.entity_page_max_chars)] {
+            ("session_chars", b.session_chars), ("domain_file_max_chars", b.domain_file_max_chars), ("entity_page_max_chars", b.entity_page_max_chars)] {
             in_range(&format!("budgets.{k}"), v, 100, 50_000)?;
         }
         in_range("budgets.fact_max_chars", b.fact_max_chars, 20, 1000)?;

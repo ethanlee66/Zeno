@@ -7,6 +7,7 @@
     "patrol_per_domain_chars": 600,
     "mcp_chars": 3000,
     "draft_chars": 800,
+    "session_chars": 1500,
     "domain_file_max_chars": 6000,
     "entity_page_max_chars": 3000,
     "fact_max_chars": 200

@@ -9,7 +9,7 @@ import { tr } from "../../i18n";
 import type {
   ActionProposal, ChatActiveRun, ChatAttachmentMeta, ChatEngineOption, ChatEnginePref, ChatEngines, ChatPermissionDecision,
   ChatPermissionMode, ChatPermissionRequestEvent, ChatPermissionStatus, ChatQueue, ChatRecord, ChatRunOrigin, ChatSession,
-  ChatSteerResult, ChatSteerStatus, ChatStreamFrame, ChatToolRecord, ChatTriageRef, DomainId, DomainScope, Draft, TokenUsage,
+  ChatSteerResult, ChatSteerStatus, ChatStreamFrame, ChatToolRecord, ChatTriageRef, DomainId, DomainScope, Draft, TaskGroupView, TokenUsage,
 } from "../../types";
 import { errMsg, readJsonStorage, writeJsonStorage } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
@@ -32,6 +32,8 @@ export interface AskMessage {
   id: string; role: "user" | "assistant" | "system_event"; content: string; at: string;
   attachments?: AskAttachment[]; engine?: string; model?: string; chatPermissionMode?: ChatPermissionMode;
   toolCalls?: ChatToolRecord[]; proposals?: ActionProposal[]; drafts?: Draft[]; permissions?: AskPermission[];
+  /** Task groups drafted in this reply (whole-group approval). */
+  taskGroups?: TaskGroupView[];
   durationSeconds?: number; usage?: TokenUsage; status: "running" | "done" | "error"; errorText?: string;
   busySessionId?: string; channel?: string; eventKind?: string; eventDomain?: string; eventRef?: string; triage?: ChatTriageRef;
   steers?: AskSteer[];
@@ -64,14 +66,15 @@ const toBubbleAttachment = (a: ReadyAttachment): AskAttachment =>
 const abortError = () => new DOMException("aborted", "AbortError");
 const isAbort = (err: unknown) => err instanceof DOMException && err.name === "AbortError";
 
-function upsertById<T extends { id: string }>(existing: T[] | undefined, incoming: T[]): T[] {
+function upsertBy<T>(existing: T[] | undefined, incoming: T[], key: (x: T) => string): T[] {
   const list = [...(existing ?? [])];
   for (const item of incoming) {
-    const idx = list.findIndex((x) => x.id === item.id);
+    const idx = list.findIndex((x) => key(x) === key(item));
     if (idx === -1) list.push(item); else list[idx] = item;
   }
   return list;
 }
+const upsertById = <T extends { id: string }>(existing: T[] | undefined, incoming: T[]) => upsertBy(existing, incoming, (x) => x.id);
 
 function upsertToolCall(
   existing: ChatToolRecord[],
@@ -99,7 +102,7 @@ const abortedTurn = (cur: AskMessage): AskMessage =>
 
 const recordToMessage = (s: ChatSession, m: ChatRecord, idx: number): AskMessage => ({
   id: `${s.id}-${idx}`, role: m.role, content: m.content, at: m.at, attachments: toAskAttachments(s.id, m.attachments), engine: m.engine, model: m.model,
-  toolCalls: m.tool_calls, proposals: m.proposals, drafts: m.drafts?.length ? m.drafts : undefined,
+  toolCalls: m.tool_calls, proposals: m.proposals, drafts: m.drafts?.length ? m.drafts : undefined, taskGroups: m.task_groups?.length ? m.task_groups : undefined,
   durationSeconds: m.duration_seconds, usage: m.usage, channel: m.channel, eventKind: m.event_kind, eventDomain: m.event_domain, eventRef: m.event_ref, triage: m.triage,
   // Stored content already ends with the "⚠️ 本轮未完成" line, so no separate errorText.
   status: m.error ? "error" : "done",
@@ -175,6 +178,9 @@ function initialEnginePref(engines: ChatEngines | null): ChatEnginePref | null {
     ?? normalizeEnginePref(engines.default, engines)
     ?? (first ? { engine: first.engine, provider: first.provider, model: "", effort: "" } : null);
 }
+
+const groupKey = (v: TaskGroupView) => v.group.id;
+const upsertGroups = (existing: TaskGroupView[] | undefined, incoming: TaskGroupView[]) => upsertBy(existing, incoming, groupKey);
 
 const replaceMessageItem = <K extends "proposals" | "drafts">(list: AskMessage[], key: K, item: NonNullable<AskMessage[K]>[number]) =>
   list.map((m) => {
@@ -530,7 +536,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const replyNeedsOwner = useCallback((asstId: string) => {
     const m = messagesRef.current.find((x) => x.id === asstId);
     if (!m) return false;
-    return Boolean(m.proposals?.length || m.drafts?.length || m.permissions?.some((p) => p.status === "pending" || p.status === "deciding")
+    return Boolean(m.proposals?.length || m.taskGroups?.length || m.drafts?.length || m.permissions?.some((p) => p.status === "pending" || p.status === "deciding")
       || extractChoice(m.content, false).choice);
   }, []);
 
@@ -589,6 +595,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
         patchAsst((cur) => ({ ...cur, permissions: (cur.permissions ?? []).map((p) => (p.request_id === ev.data.request_id ? { ...p, status: ev.data.decision } : p)) }));
         break;
       case "proposal": patchAsst((cur) => ({ ...cur, proposals: upsertById(cur.proposals, [ev.data]) })); break;
+      case "task_group": patchAsst((cur) => ({ ...cur, taskGroups: upsertGroups(cur.taskGroups, [ev.data]) })); break;
       case "draft": patchAsst((cur) => ({ ...cur, drafts: upsertById(cur.drafts, [ev.data]) })); break;
       case "delta": patchAsst((cur) => ({ ...cur, content: cur.content + ev.data.text })); break;
       case "steer": applySteerEvent(steers, ev.data.steer_id, ev.data.status, ev.data.steer_at); break;
@@ -610,6 +617,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
           content: typeof ev.data.full_text === "string" ? ev.data.full_text : cur.content,
           engine: ev.data.engine, model: ev.data.model, durationSeconds: ev.data.duration_seconds, usage: ev.data.usage,
           proposals: ev.data.proposals?.length ? upsertById(cur.proposals, ev.data.proposals) : cur.proposals,
+          taskGroups: ev.data.task_groups?.length ? upsertGroups(cur.taskGroups, ev.data.task_groups) : cur.taskGroups,
           drafts: ev.data.drafts?.length ? upsertById(cur.drafts, ev.data.drafts) : cur.drafts,
           steers: foreign.length ? [...(cur.steers ?? []).filter((s) => !foreign.some((f) => f.key === s.key)), ...foreign] : cur.steers,
         }, "complete"));
@@ -957,6 +965,9 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   }, [sessionId, onToast]);
 
   const updateProposal = useCallback((next: ActionProposal) => setMessages((p) => replaceMessageItem(p, "proposals", next)), []);
+  const updateTaskGroup = useCallback((next: TaskGroupView) => setMessages((p) => p.map((m) => (
+    m.taskGroups?.some((g) => groupKey(g) === groupKey(next)) ? { ...m, taskGroups: m.taskGroups.map((g) => (groupKey(g) === groupKey(next) ? next : g)) } : m
+  ))), []);
   const updateDraft = useCallback((next: Draft) => {
     setMessages((p) => replaceMessageItem(p, "drafts", next));
   }, []);
@@ -966,7 +977,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     ensureDefaultSession, input, setInput, attachments, addFiles, removeAttachment, takeAttachments, streaming, sendMessage, stopStreaming, stopBackgroundRun,
     queue, queueSupported, queueAction, queueMessage, removeQueued, editQueued, resumeQueue, steerMessage, steerMode, setSteerMode,
     handoffToT3, dismissHeavy,
-    clearBoundTodo, updateProposal, decidePermission, launch, engines, enginePref, chooseEnginePref,
+    clearBoundTodo, updateProposal, updateTaskGroup, decidePermission, launch, engines, enginePref, chooseEnginePref,
     refreshEngines, chatPermissionMode: engines?.chat_permission_mode ?? "review", savingPermissionMode, setChatPermissionMode,
   };
 }

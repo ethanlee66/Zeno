@@ -10,18 +10,23 @@ pub fn api_base(cfg: &Value) -> String {
 }
 
 fn post_json(cfg: &Value, path: &str, token: Option<&str>, body: &Value) -> Result<(u16, Value)> {
+    post_json_with_status(cfg, path, token, body).map_err(|(_, e)| e)
+}
+
+/// Like [`post_json`], but the error carries the HTTP status (0 = no HTTP response, i.e. a transport failure).
+fn post_json_with_status(cfg: &Value, path: &str, token: Option<&str>, body: &Value) -> std::result::Result<(u16, Value), (u16, String)> {
     let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(12));
     if cfg["no_proxy"] == true {
         builder = builder.no_proxy();
     }
-    let client = builder.build().map_err(|e| e.to_string())?;
+    let client = builder.build().map_err(|e| (0, e.to_string()))?;
     let mut req = client.post(format!("{}{path}", api_base(cfg))).json(body);
     if let Some(tok) = token {
         req = req.header("x-acs-dingtalk-access-token", tok);
     }
-    let resp = req.send().map_err(|e| e.to_string())?;
+    let resp = req.send().map_err(|e| (0, e.to_string()))?;
     let status = resp.status().as_u16();
-    let data: Value = resp.json().map_err(|e| e.to_string())?;
+    let data: Value = resp.json().map_err(|e| (status, if (200..300).contains(&status) { e.to_string() } else { format!("HTTP {status}") }))?;
     Ok((status, data))
 }
 
@@ -31,9 +36,25 @@ fn api_err(status: u16, data: &Value) -> String {
 }
 
 pub fn fetch_access_token(cfg: &Value, client_id: &str, client_secret: &str) -> Result<String> {
-    let (status, data) = post_json(cfg, "/v1.0/oauth2/accessToken", None, &json!({"appKey": client_id, "appSecret": client_secret}))?;
+    fetch_access_token_with_status(cfg, client_id, client_secret).map_err(|(_, e)| e)
+}
+
+/// Like [`fetch_access_token`], but the error carries the HTTP status (0 = no HTTP response: transport failure).
+fn fetch_access_token_with_status(cfg: &Value, client_id: &str, client_secret: &str) -> std::result::Result<String, (u16, String)> {
+    let (status, data) = post_json_with_status(cfg, "/v1.0/oauth2/accessToken", None, &json!({"appKey": client_id, "appSecret": client_secret}))?;
     let tok = s(&data["accessToken"]).trim().to_string();
-    if (200..300).contains(&status) && !tok.is_empty() { Ok(tok) } else { Err(api_err(status, &data)) }
+    if (200..300).contains(&status) && !tok.is_empty() { Ok(tok) } else { Err((status, api_err(status, &data))) }
+}
+
+/// Collector result for a failed token request; `error_kind` is the structured cause health alerts use. No HTTP
+/// response = network; 400 / 401 / 403 (bad app key / secret) = auth; anything else (429 rate limit, 5xx …) is left
+/// unclassified.
+fn token_failure(status: u16, e: String) -> Value {
+    match status {
+        0 => json!({"status": "error", "api_status": "error", "error_kind": "network", "errors": [e]}),
+        400 | 401 | 403 => json!({"status": "error", "api_status": "auth_failed", "error_kind": "auth", "errors": [e]}),
+        _ => json!({"status": "error", "api_status": "error", "errors": [e]}),
+    }
 }
 
 pub fn probe_stream_gateway(cfg: &Value, client_id: &str, client_secret: &str) -> Result<bool> {
@@ -72,9 +93,9 @@ pub fn sync(root: &Path, cfg: &Value, out: &Path) -> Result<Value> {
     let Some(secret) = git::token(root, cfg) else {
         return cs.save_missing(json!({}), json!({"todos_count": arr(&cs.previous["todos"]).len()}));
     };
-    let access_token = match fetch_access_token(cfg, &client_id, &secret) {
+    let access_token = match fetch_access_token_with_status(cfg, &client_id, &secret) {
         Ok(t) => t,
-        Err(e) => return Ok(json!({"status": "error", "api_status": "auth_failed", "errors": [e]})),
+        Err((status, e)) => return Ok(token_failure(status, e)),
     };
     let stream_ready = cfg_bool(cfg, "stream_enabled", true)
         && probe_stream_gateway(cfg, &client_id, &secret).unwrap_or_else(|e| {
@@ -110,5 +131,38 @@ mod tests {
         let res = sync(tmp.path(), &json!({"enabled": true, "client_id": "ding_test"}), &out).unwrap();
         assert_eq!((&res["status"], &res["api_status"]), (&json!("partial"), &json!("credential_missing")));
         assert!(out.join("dingtalk_api.json").exists());
+    }
+
+    /// Serves one canned HTTP response on a loopback port and returns its base URL.
+    fn serve_once(status: &str, body: &str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let resp = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf);
+            let _ = sock.write_all(resp.as_bytes());
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn token_failures_report_structured_error_kind() {
+        // Nothing listens on a freshly released loopback port: connection refused, no HTTP status.
+        let closed = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", l.local_addr().unwrap()) };
+        let (st, e) = fetch_access_token_with_status(&json!({"api_base": closed, "no_proxy": true}), "id", "secret").unwrap_err();
+        let res = token_failure(st, e);
+        assert_eq!((st, &res["api_status"], &res["error_kind"]), (0, &json!("error"), &json!("network")));
+        let rejected = serve_once("400 Bad Request", r#"{"code":"invalidClientIdOrSecret","message":"bad app secret"}"#);
+        let (st, e) = fetch_access_token_with_status(&json!({"api_base": rejected, "no_proxy": true}), "id", "secret").unwrap_err();
+        let res = token_failure(st, e);
+        assert_eq!((st, &res["api_status"], &res["error_kind"], &res["errors"]), (400, &json!("auth_failed"), &json!("auth"), &json!(["bad app secret"])));
+        let html = serve_once("401 Unauthorized", "<html>nope</html>");
+        assert_eq!(fetch_access_token_with_status(&json!({"api_base": html, "no_proxy": true}), "id", "secret").unwrap_err(), (401, "HTTP 401".into()));
+        assert_eq!((token_failure(503, "HTTP 503".into())["api_status"].clone(), token_failure(503, String::new()).get("error_kind")), (json!("error"), None));
+        // Rate limiting / proxy / timeout 4xx are not credential problems.
+        for st in [407, 408, 429] { assert_eq!((token_failure(st, String::new())["api_status"].clone(), token_failure(st, String::new()).get("error_kind")), (json!("error"), None)); }
     }
 }

@@ -14,7 +14,8 @@ import todos from "./todos";
 import usage from "./usage";
 import verify from "./verify";
 import wechat from "./wechat";
+import worktrees from "./worktrees";
 
-const en = { ask, brief, common, errors, evolution, memory, misc, onboarding, todos, verify, settings, shell, sources, wechat, usage } satisfies Messages;
+const en = { ask, brief, common, errors, evolution, memory, misc, onboarding, todos, verify, settings, shell, sources, wechat, usage, worktrees } satisfies Messages;
 
 export default en;

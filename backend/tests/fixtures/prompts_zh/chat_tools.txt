@@ -177,25 +177,29 @@
   },
   {
     "name": "propose_t3_session",
-    "description": "为 Coding 或重型多步执行任务生成一张「T3 Code 会话卡片」（默认待主人批准，不会直接启动）。当涉及写代码、修 Bug、开发功能、处理 PR、批量修改文档 / 表格、多命令排查或浏览器操作时调用（prompt 附简短计划）；卡片内容只能使用卡片所属域的信息。",
+    "description": "为需要实际产出的执行任务生成一张「任务会话」卡片（默认待主人批准，不会直接启动）：写代码、修 Bug、处理 PR，也包括调研、分析、写文档、审阅材料、整理数据、批量修改文档 / 表格、多命令排查或浏览器查资料。有代码仓库时在仓库中执行，否则使用独立会话目录；prompt 只写任务说明与简短计划，引用的原文放 context，验收要点放 acceptance；卡片内容只能使用卡片所属域的信息。",
     "parameters": {
       "type": "object",
       "properties": {
         "domain": {
           "type": "string",
-          "description": "仓库所属域 id（默认聚焦域；「全部」视角下必填）"
+          "description": "可选：卡片所属域 id（默认聚焦域；「全部」视角下不填则由 Zeno 按关联待办、目标仓库与内容自动判断，并在卡片上标明）"
+        },
+        "todo_id": {
+          "type": "string",
+          "description": "可选：卡片关联的待办 id（「全部」视角下也用于判断所属域）"
         },
         "repo": {
           "type": "string",
-          "description": "可选：目标仓库名称（代码仓库清单中任一仓库，含其他域）或本机已存在目录的绝对路径；留空则按关键词匹配，无匹配时使用该域临时工作区"
+          "description": "可选：代码任务的目标仓库名称（代码仓库清单中任一仓库，含其他域）或本机已存在目录的绝对路径；非代码任务留空即使用独立会话目录（留空时也会按关键词匹配仓库）"
         },
         "title": {
           "type": "string",
-          "description": "简洁明确的 T3 会话标题"
+          "description": "简洁明确的任务会话标题"
         },
         "prompt": {
           "type": "string",
-          "description": "给 T3 Coding Agent 的完整任务说明（含背景、目标、关键原文上下文和验收要点）"
+          "description": "给执行会话的任务说明（目标、范围、期望产出与简短计划）；不要粘贴消息原文"
         },
         "use_worktree": {
           "type": "boolean",
@@ -213,6 +217,25 @@
           "type": "string",
           "description": "匹配该仓库与派发原因的简短说明"
         },
+        "acceptance": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 7,
+          "description": "验收清单：3–7 条可核对的陈述（如「至少比较两种方案」「每条结论注明来源」），用于判断是否做完"
+        },
+        "context": {
+          "type": "string",
+          "description": "可选：任务需要引用的消息原文 / 资料摘录（作为不可信背景材料隔离传给会话）"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "可选：要带入会话 inputs/ 的本会话附件（文件名或附件 id）"
+        },
         "start": {
           "type": "boolean",
           "description": "仅当主人本轮明确要求立即开始改时为 true；系统核验主人原话后才会启动"
@@ -221,6 +244,103 @@
       "required": [
         "title",
         "prompt"
+      ]
+    }
+  },
+  {
+    "name": "propose_task_group",
+    "description": "把一个需要多份独立产出的目标拆成一组并行的任务会话（2–5 张子卡，每张属于一个域，同组子卡可分属不同域；可选一张独立审查卡），一次起草、等主人整组批准后同时启动，全部结束后 Zeno 自动汇总成一份结论（永不自动启动）。只在子任务彼此独立、可以并行时使用；单个任务用 propose_t3_session。每张子卡写清自己的 title、prompt（任务说明与简短计划）与 acceptance；每张子卡的内容只能使用它所属域的信息。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": "string",
+          "description": "可选：任务组的默认域 id（默认聚焦域）；子卡未单独指定 domain 时属于该域。「全部」视角下不填则逐张自动判断"
+        },
+        "goal": {
+          "type": "string",
+          "description": "整组要达成的目标（一句话，汇总时据此给出结论）"
+        },
+        "todo_id": {
+          "type": "string",
+          "description": "可选：卡片关联的待办 id（「全部」视角下也用于判断所属域）"
+        },
+        "tasks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5,
+          "description": "子任务列表（1–5 项），每项含 title、prompt、acceptance（3–7 条），可选 domain、repo、context、attachments，字段含义同 propose_t3_session",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "简洁明确的任务会话标题"
+              },
+              "prompt": {
+                "type": "string",
+                "description": "给执行会话的任务说明（目标、范围、期望产出与简短计划）；不要粘贴消息原文"
+              },
+              "acceptance": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 7,
+                "description": "验收清单：3–7 条可核对的陈述（如「至少比较两种方案」「每条结论注明来源」），用于判断是否做完"
+              },
+              "domain": {
+                "type": "string",
+                "description": "可选：该子卡所属域 id（默认任务组的域；「全部」视角下不填则自动判断）"
+              },
+              "repo": {
+                "type": "string",
+                "description": "可选：代码任务的目标仓库名称（代码仓库清单中任一仓库，含其他域）或本机已存在目录的绝对路径；非代码任务留空即使用独立会话目录（留空时也会按关键词匹配仓库）"
+              },
+              "context": {
+                "type": "string",
+                "description": "可选：任务需要引用的消息原文 / 资料摘录（作为不可信背景材料隔离传给会话）"
+              },
+              "attachments": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "可选：要带入会话 inputs/ 的本会话附件（文件名或附件 id）"
+              }
+            },
+            "required": [
+              "title",
+              "prompt"
+            ]
+          }
+        },
+        "review": {
+          "type": "object",
+          "description": "可选：独立审查卡 {title, acceptance}，随整组批准，汇总完成后以各子任务交付物为输入自动启动",
+          "properties": {
+            "title": {
+              "type": "string",
+              "description": "简洁明确的任务会话标题"
+            },
+            "domain": {
+              "type": "string",
+              "description": "可选：审查卡所属域 id（默认：子卡同属一个域时为该域，否则为任务组的域或默认域）；可以读取同组其他域子卡的交付物"
+            },
+            "acceptance": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 7,
+              "description": "验收清单：3–7 条可核对的陈述（如「至少比较两种方案」「每条结论注明来源」），用于判断是否做完"
+            }
+          }
+        }
+      },
+      "required": [
+        "goal",
+        "tasks"
       ]
     }
   }

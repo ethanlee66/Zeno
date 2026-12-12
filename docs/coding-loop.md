@@ -2,7 +2,7 @@
 
 [简体中文 design doc](design/coding-loop.md)
 
-The coding loop checks the work of an approved [T3 Code session](t3-cards.md) before it reaches you, so you decide on first-hand evidence instead of the agent's self-report. It is **off by default** (`coding_loop.enabled: false` in `config/events.json`). When disabled, finished sessions produce the usual completion notice, and you can still run verification manually from the card's *Verification & delivery* section in the console.
+The coding loop checks the work of an approved [T3 Code session](t3-cards.md) before it reaches you, so you decide on first-hand evidence instead of the agent's self-report. It is **off by default** (`coding_loop.enabled: false` in `config/events.json`; turn it on in **Settings → Coding loop**). When disabled, finished sessions produce the usual completion notice, and you can still run verification manually from the card's *Verification & delivery* section in the console.
 
 ## Pipeline
 
@@ -16,7 +16,15 @@ The coding loop checks the work of an approved [T3 Code session](t3-cards.md) be
 
 ## Configuration
 
-`config/events.json` → `coding_loop` (see `config/events.example.json`): `enabled`, `mode`, `domains`, `exclude_domains`, `max_concurrent`, `max_fix_rounds`, `budget_minutes`, `max_llm_calls`, gate timeouts, `reviewer`, `notify_on_harvest`, `auto_draft_reply`, `predispatch_timeout_secs`.
+Most settings are edited in the console under **Settings → Coding loop**: on/off, domain scope (all or selected, with exclusions), pilot repositories, review effort, and under *Advanced* the rework round limit, time and model-call budgets, the harvest notice and automatic reply drafts. Saving validates every value (out-of-range numbers are rejected, not clamped), refuses to overwrite a `config/events.json` that is not valid JSON, and keeps `_comment` and any keys the console does not show.
+
+The file itself is `config/events.json` → `coding_loop` (see `config/events.example.json`): `enabled`, `mode`, `domains`, `exclude_domains`, `repos`, `max_concurrent`, `max_fix_rounds`, `budget_minutes`, `max_llm_calls`, gate timeouts, `reviewer`, `notify_on_harvest`, `auto_draft_reply`, `predispatch_timeout_secs`, `general`.
+
+`general` configures the **non-code review of task sessions** (cards that run in their own session folder instead of a git repository; [design](design/task-sessions.md) §3): `{"enabled": false, "domains": ["*"], "exclude_domains": [], "auto_rework": false, "max_input_mb": 100, "max_delivery_mb": 200}`. With `enabled`, a finished session's deliverables are reviewed automatically (the harvest notice waits for the verdict unless `notify_on_harvest`); its domain scope is independent of the code loop's, and `repos` never applies. A zero-context read-only reviewer runs in the session folder and checks `DELIVERY.md`, the archived manifest and extracted deliverable text against the card's acceptance checklist (or four generic checks when it is empty); a missing `DELIVERY.md` or a delivery that claims something was sent / submitted / posted / booked fails deterministically. A failed review offers *send back* (a generic rework ticket asking to fix the folder and update `DELIVERY.md`); it is sent automatically only with `auto_rework`, behind the same round / same-error / budget breakers. Re-harvest after rework re-archives the deliverables as the next manifest version. Manual review from the card is always available. `max_input_mb` / `max_delivery_mb` (1–1024) cap the input materials copied in and the deliverables archived.
+
+When a card ends badly — the review still fails after rework stopped, you reject the card with a reason, or you dismiss / send back a verdict with a note — Zeno makes one Fast Brain call to draft at most two reusable lessons as **pending** memory proposals in the card's domain (evidence `task:<domain>:<card id>`); nothing is written to memory until you approve it.
+
+`repos` limits automatic work to pilot repositories: when the key is absent every repository is eligible; a list (absolute paths, compared after resolving symlinks) restricts automatic verification and auto-rework to those repositories, and an empty list turns both off. It is re-checked when a queued run starts and before each automatic rework round. Running verification by hand from a card is always allowed.
 
 Per repository, `config/projects.yaml` → `verify` (see `config/projects.example.yaml`): `mode` (`advisory` / `active`), `min_tier`, `require_design_first`, `sensitive_paths`, `gates`, `e2e_hint`. Host-side configuration always wins over files inside the repository.
 

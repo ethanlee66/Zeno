@@ -331,12 +331,15 @@ pub fn resolve_allowed_repo(root: &Path, domain: &str, hint: &str) -> Result<Pro
 
 /// Lives outside the data root on purpose: a session there must not discover the Zeno repo via
 /// git or inherit its CLAUDE.md / sit next to every domain's inbox and todos.
-fn workspace_dir(root: &Path, dom_id: &str) -> PathBuf {
-    let base = if cfg!(test) { root.join("t3-workspace") } else { crate::mcp::binding::state_dir().join("t3-workspace") };
-    base.join(dom_id)
+fn workspace_dir(root: &Path, dom_id: &str) -> PathBuf { workspace_root(root).join(dom_id) }
+
+/// `<Zeno state dir>/t3-workspace` (under `root` in tests): parent of every domain's session directories.
+pub fn workspace_root(root: &Path) -> PathBuf {
+    if cfg!(test) { root.join("t3-workspace") } else { crate::mcp::binding::state_dir().join("t3-workspace") }
 }
 
-/// Non-git scratch directory (`<Zeno state dir>/t3-workspace/<domain>/`) for T3 cards without a code repo.
+/// Legacy non-git shared scratch directory (`<Zeno state dir>/t3-workspace/<domain>/`): only cards drafted before
+/// task sessions still point at it; new cards without a repository get [`session_workspace_dir`].
 pub fn scratch_workspace(root: &Path, domain: &str) -> Result<ProjectRepo> {
     let reg = Todos::new(root).registry()?;
     let dom_id = reg.resolve(domain.trim()).ok_or_else(|| format!("unknown domain: {domain}"))?;
@@ -346,6 +349,26 @@ pub fn scratch_workspace(root: &Path, domain: &str) -> Result<ProjectRepo> {
     repo.is_git = false;
     repo.default_branch = None;
     Ok(repo)
+}
+
+/// Per-card task-session directory `<Zeno state dir>/t3-workspace/<domain>/<proposal_id>/` (created at approval).
+pub fn session_workspace_dir(root: &Path, dom_id: &str, proposal_id: &str) -> PathBuf { workspace_dir(root, dom_id).join(proposal_id) }
+
+/// Whether `hint` names the legacy per-domain shared scratch workspace (new cards get their own directory instead).
+pub fn is_legacy_scratch(root: &Path, dom_id: &str, hint: &str) -> bool {
+    let hint = hint.trim();
+    if hint.is_empty() { return false; }
+    let (expanded, ws) = (expand(hint), workspace_dir(root, dom_id));
+    expanded == ws || (expanded.is_dir() && fs::canonicalize(&expanded).ok() == fs::canonicalize(&ws).ok())
+}
+
+/// Target entry of a task-session card's own directory (non-git; it may not exist before approval).
+pub fn session_repo(root: &Path, dom_id: &str, proposal_id: &str, label: &str) -> ProjectRepo {
+    let dir = session_workspace_dir(root, dom_id, proposal_id);
+    ProjectRepo {
+        name: label.into(), path: dir.to_string_lossy().into_owned(), exists: dir.is_dir(), is_git: false,
+        default_branch: None, keywords: vec![], cnb_repo: None, source: "session".into(),
+    }
 }
 
 /// T3 cards: any local directory is allowed (owner approval is the gate). Registered repos are
@@ -366,6 +389,23 @@ pub fn resolve_any_repo(root: &Path, domain: &str, hint: &str) -> Result<Project
     if let Some(found) = all.iter().find_map(|(_, repos)| find_repo(repos, hint).filter(|r| r.exists)) { return Ok(found.clone()); }
     if expanded.is_absolute() && expanded.is_dir() { return Ok(build_repo_entry(String::new(), hint, vec![], None, "custom")); }
     Err(format!("未找到仓库或目录 `{hint}`：请填写已登记的仓库名，或本机已存在目录的绝对路径"))
+}
+
+/// Domain of the registered repository `hint` names (path, name, remote or unique directory name), first domain in
+/// registry order when several register it. `None` for unregistered directories.
+pub fn registered_repo_domain(root: &Path, hint: &str) -> Option<String> {
+    let hint = hint.trim();
+    if hint.is_empty() { return None; }
+    list_by_domain(root).ok()?.into_iter().find_map(|(d, repos)| find_repo(&repos, hint).map(|_| d))
+}
+
+/// Whether `path` (compared canonically, never by name) is a repository registered to domain `domain` itself
+/// (full-auto target rule, design §15.1 #5).
+pub fn registered_in_domain(root: &Path, domain: &str, path: &str) -> bool {
+    let canon = |raw: &str| { let p = expand(raw.trim()); fs::canonicalize(&p).unwrap_or(p) };
+    let want = canon(path);
+    !path.trim().is_empty() && list_by_domain(root).ok().into_iter().flatten()
+        .any(|(d, repos)| d == domain && repos.iter().any(|r| canon(&r.path) == want))
 }
 
 /// Host-side (`config/projects.yaml`, any domain) verify policy for a repository path; `None` when unregistered.

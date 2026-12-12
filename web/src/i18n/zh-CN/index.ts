@@ -13,9 +13,10 @@ import todos from "./todos";
 import usage from "./usage";
 import verify from "./verify";
 import wechat from "./wechat";
+import worktrees from "./worktrees";
 
 /** Source-of-truth dictionary. Other locales must satisfy `Messages` (same keys, same function signatures). */
-const zhCN = { ask, brief, common, errors, evolution, memory, misc, onboarding, todos, verify, settings, shell, sources, wechat, usage };
+const zhCN = { ask, brief, common, errors, evolution, memory, misc, onboarding, todos, verify, settings, shell, sources, wechat, usage, worktrees };
 
 export type Messages = typeof zhCN;
 export default zhCN;

@@ -180,6 +180,7 @@ export function TodayCockpit({
     return { overdue: per.reduce((n, d) => n + d.overdue, 0), today: per.reduce((n, d) => n + d.today, 0) };
   }, [data.todos, domainScope, domains, now]);
 
+  const awaitingRows = useMemo(() => (qLower ? queue.awaitingRows.filter((e) => matchesTodoQ(e.todo)) : queue.awaitingRows), [queue.awaitingRows, qLower, matchesTodoQ]);
   const pendingBriefRows = useMemo(() => queue.pendingBrief.filter(matchesBriefQ).slice().sort((a, b) => compareBriefEntities(a, b, groupBy, domains.ids, now)), [queue.pendingBrief, matchesBriefQ, groupBy, domains.ids, now]);
   const settledBriefRows = useMemo(() => queue.settledBrief.filter(matchesBriefQ), [queue.settledBrief, matchesBriefQ]);
   const visibleSettledBrief = showSettledBrief || Boolean(qLower) ? settledBriefRows : [];
@@ -210,12 +211,12 @@ export function TodayCockpit({
 
   const rows = useMemo<QueueEntity[]>(() =>
     segment === "snoozed" ? snoozedRows : segment === "done" ? doneRows
-      : [...proposalRows, ...pendingBriefRows, ...filteredActiveRows, ...todoGroups.flatMap((g) => g.rows), ...visibleSettledBrief],
-    [segment, proposalRows, pendingBriefRows, filteredActiveRows, todoGroups, visibleSettledBrief, snoozedRows, doneRows]
+      : [...proposalRows, ...awaitingRows, ...pendingBriefRows, ...filteredActiveRows, ...todoGroups.flatMap((g) => g.rows), ...visibleSettledBrief],
+    [segment, proposalRows, awaitingRows, pendingBriefRows, filteredActiveRows, todoGroups, visibleSettledBrief, snoozedRows, doneRows]
   );
 
   const counts: Record<Segment, number> = {
-    queue: visibleT3.filter((p) => p.status === "pending_approval" || p.status === "failed").length + queueUnfiltered.pendingBrief.length + queueUnfiltered.activeRows.length + queueUnfiltered.todoRows.length,
+    queue: visibleT3.filter((p) => p.status === "pending_approval" || p.status === "failed").length + queueUnfiltered.awaitingRows.length + queueUnfiltered.pendingBrief.length + queueUnfiltered.activeRows.length + queueUnfiltered.todoRows.length,
     snoozed: snoozedAll.length,
     done: doneAll.length,
   };
@@ -351,7 +352,7 @@ export function TodayCockpit({
   const showDetailSheet = !isWide && selected !== null;
   const showDomainOnRow = domainScope === "all" && !(segment === "queue" && groupBy === "domain");
   const showPriorityOnRow = !(segment === "queue" && groupBy === "priority");
-  const hasTodayQueueItems = proposalRows.length > 0 || pendingBriefRows.length > 0 || filteredActiveRows.length > 0 || filteredTodoRows.length > 0;
+  const hasTodayQueueItems = proposalRows.length > 0 || awaitingRows.length > 0 || pendingBriefRows.length > 0 || filteredActiveRows.length > 0 || filteredTodoRows.length > 0;
   const pendingT3Count = proposalRows.filter((e) => e.proposal.status === "pending_approval" || e.proposal.status === "failed").length;
 
   const renderRow = (e: QueueEntity, opts: { isActive?: boolean; showDomain: boolean; showPriority: boolean; seg?: Segment; layoutPrefix?: string }) => {
@@ -387,6 +388,7 @@ export function TodayCockpit({
           onEdit={() => setEditingKeys((prev) => new Set(prev).add(detailEntity.key))}
           onCancelEdit={() => setEditingKeys((prev) => { const n = new Set(prev); n.delete(detailEntity.key); return n; })}
           onToggle={(t) => void toggleTodo(t, detailEntity.key)} onSnooze={(t, s) => void snoozeTodo(t, s, detailEntity.key)} onDue={(t, d) => void todoActions.setDue(t, d)}
+          onToast={onToast} onChanged={onChanged}
         />
       ) : null}
     />
@@ -394,15 +396,21 @@ export function TodayCockpit({
 
   return (
     <div ref={cockpitRef} className="flex h-full min-h-0 w-full flex-1 overflow-hidden bg-white">
-      <section style={isWide ? { width: queueResize.width } : undefined} className={`flex h-full min-h-0 flex-col overflow-hidden bg-[#f3f2ed] ${isWide ? "shrink-0" : "w-full"}`}>
-        <div className="flex shrink-0 items-center justify-between gap-2 px-4 pt-3.5 pb-2.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <h1 className="text-base font-semibold tracking-tight text-stone-900">{domainScope === "all" ? tc.title : domains.labelOf(domainScope)}</h1>
-            <span className="text-xs text-stone-500">{formatMonthDay(brief.date, now)}</span>
-            {att.overdue > 0 && <button type="button" onClick={() => onToggleAttention("overdue")} className={`rounded-full px-2.5 py-0.5 text-xs font-medium leading-4 transition ${attention === "overdue" ? "bg-rose-600 text-white" : "bg-rose-50 text-rose-700 hover:bg-rose-100"}`}>{tc.overdue(att.overdue)}</button>}
-            {att.today > 0 && <button type="button" onClick={() => onToggleAttention("today")} className={`rounded-full px-2.5 py-0.5 text-xs font-medium leading-4 transition ${attention === "today" ? "bg-amber-600 text-white" : "bg-amber-50 text-amber-800 hover:bg-amber-100"}`}>{tc.dueToday(att.today)}</button>}
+      <section style={isWide ? { width: queueResize.width } : undefined} className={`@container flex h-full min-h-0 flex-col overflow-hidden bg-[#f3f2ed] ${isWide ? "shrink-0" : "w-full"}`}>
+        <div className="flex shrink-0 items-start justify-between gap-2 px-4 pt-3.5 pb-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+            <div className="flex h-7 min-w-0 items-center gap-2">
+              <h1 className="truncate text-base font-semibold tracking-tight text-stone-900">{domainScope === "all" ? tc.title : domains.labelOf(domainScope)}</h1>
+              <span className="shrink-0 text-xs tabular-nums text-stone-400 @max-[22rem]:hidden">{formatMonthDay(brief.date, now)}</span>
+            </div>
+            {(att.overdue > 0 || att.today > 0) && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {att.overdue > 0 && <button type="button" onClick={() => onToggleAttention("overdue")} className={`inline-flex h-5 items-center rounded-full px-2 text-2xs font-medium tabular-nums transition ${attention === "overdue" ? "bg-rose-600 text-white" : "bg-rose-50 text-rose-700 hover:bg-rose-100"}`}>{tc.overdue(att.overdue)}</button>}
+                {att.today > 0 && <button type="button" onClick={() => onToggleAttention("today")} className={`inline-flex h-5 items-center rounded-full px-2 text-2xs font-medium tabular-nums transition ${attention === "today" ? "bg-amber-600 text-white" : "bg-amber-50 text-amber-800 hover:bg-amber-100"}`}>{tc.dueToday(att.today)}</button>}
+              </div>
+            )}
           </div>
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div className="flex h-7 shrink-0 items-center gap-0.5">
             <Tooltip content={tc.search} shortcut="/"><Button variant={searchOpen || searchQuery ? "soft" : "ghost"} size="icon-sm" onClick={() => setSearchOpen((v) => !(v && !searchQuery))} aria-label={tc.search} className={searchOpen || searchQuery ? "text-stone-900" : "text-stone-400"}><Search className="h-3.5 w-3.5" /></Button></Tooltip>
             <Tooltip content={tc.addTodo} shortcut="N"><Button variant="ghost" size="icon-sm" onClick={onOpenQuickAdd} aria-label={tc.addTodo} className="text-stone-400"><Plus className="h-3.5 w-3.5" /></Button></Tooltip>
             {onOpenBrief && <Tooltip content={tc.todayBrief} shortcut="⌘B"><Button variant="ghost" size="icon-sm" onClick={onOpenBrief} aria-label={tc.todayBrief} className="text-stone-400"><FileText className="h-3.5 w-3.5" /></Button></Tooltip>}
@@ -474,6 +482,7 @@ export function TodayCockpit({
                   )
                 ) : (
                   <>
+                    {awaitingRows.length > 0 && <QueueSection title={tc.awaitingDelivery} count={awaitingRows.length} accent="violet">{awaitingRows.map((e) => renderRow(e, { showDomain: domainScope === "all", showPriority: true, layoutPrefix: `q-${domainScope}` }))}</QueueSection>}
                     {pendingBriefRows.length > 0 && <QueueSection title={tc.awaitingYou} count={pendingBriefRows.length} accent="amber">{pendingBriefRows.map((e) => renderRow(e, { showDomain: domainScope === "all", showPriority: true, layoutPrefix: `q-${domainScope}` }))}</QueueSection>}
                     {filteredActiveRows.length > 0 && <QueueSection title={tc.inProgress} count={filteredActiveRows.length} accent="emerald">{filteredActiveRows.map((e) => renderRow(e, { isActive: true, showDomain: domainScope === "all", showPriority: true, layoutPrefix: `q-${domainScope}` }))}</QueueSection>}
                     {filteredTodoRows.length > 0 && (
@@ -542,12 +551,14 @@ export function TodayCockpit({
   );
 }
 
-function QueueSection({ title, count, accent, bodyClassName = "space-y-2 pt-1", children }: { title: string; count: number; accent?: "amber" | "emerald"; bodyClassName?: string; children: ReactNode }) {
+const ACCENT_DOT: Record<"amber" | "emerald" | "violet", string> = { amber: "bg-amber-500", emerald: "bg-emerald-500", violet: "bg-violet-500" };
+
+function QueueSection({ title, count, accent, bodyClassName = "space-y-2 pt-1", children }: { title: string; count: number; accent?: keyof typeof ACCENT_DOT; bodyClassName?: string; children: ReactNode }) {
   return (
     <div>
       <div className="sticky top-0 z-10 -mx-3.5 flex items-center justify-between bg-[#f3f2ed]/92 px-4 py-1.5 backdrop-blur-md">
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-500">
-          <span className={`h-1.5 w-1.5 rounded-full ${accent === "amber" ? "bg-amber-500" : accent === "emerald" ? "bg-emerald-500" : "bg-stone-400"}`} />
+          <span className={`h-1.5 w-1.5 rounded-full ${accent ? ACCENT_DOT[accent] : "bg-stone-400"}`} />
           <span>{title}</span>
         </span>
         <span className="text-xs tabular-nums text-stone-400">{count}</span>

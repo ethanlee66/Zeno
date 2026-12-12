@@ -92,7 +92,7 @@ export interface DreamRunsResponse {
 
 /** `config/memory.json` (effective values; defaults filled in). */
 export interface MemoryConfig {
-  budgets: Record<"pinned_chars" | "chat_domain_chars" | "triage_chars" | "patrol_per_domain_chars" | "mcp_chars" | "draft_chars" | "domain_file_max_chars" | "entity_page_max_chars" | "fact_max_chars", number>;
+  budgets: Record<"pinned_chars" | "chat_domain_chars" | "triage_chars" | "patrol_per_domain_chars" | "mcp_chars" | "draft_chars" | "session_chars" | "domain_file_max_chars" | "entity_page_max_chars" | "fact_max_chars", number>;
   dreaming: {
     mode: DreamMode; time: string; max_ops_per_domain: number; min_confidence: number; auto_touch: boolean;
     first_run_lookback_days: number; lookback_days_max: number; corpus_max_chars: number; domains: string[];

@@ -80,10 +80,13 @@ pub fn record_served(root: &Path, event_id: &str, ids: &[(String, String)]) -> R
 
 fn commit_pairs(root: &Path, evt: &str, pairs: Vec<(String, String)>, t: DateTime<FixedOffset>, always_receipt: bool) -> Result<usize> {
     let (mut items, mut commits) = read_ledger(root);
-    let mut n = 0;
+    let mut triaged: Vec<String> = vec![];
     for (id, dom) in pairs {
-        if !id.is_empty() && !dom.is_empty() { items.insert(id, json!({"domain": dom, "at": iso(t)})); n += 1; }
+        if !id.is_empty() && !dom.is_empty() { triaged.push(id.clone()); items.insert(id, json!({"domain": dom, "at": iso(t)})); }
     }
+    let n = triaged.len();
+    // Triage finished with these messages: start the 24-hour clock of their cached mail attachments.
+    crate::attachments::mark_triaged(root, &triaged);
     if always_receipt || !commits.contains_key(evt) { commits.insert(evt.into(), json!({"at": iso(t), "count": n})); }
     prune_map(&mut items, t - Duration::days(RETENTION_DAYS), Some(MAX_ITEMS), true);
     prune_map(&mut commits, t - Duration::hours(JOURNAL_TTL_HOURS), Some(64), false);

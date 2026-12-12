@@ -434,7 +434,13 @@ pub fn list_models(root: &Path) -> Value {
     })
 }
 
-pub fn models_api(root: &Path) -> Result<Http> { Ok((200, list_models(root))) }
+/// `GET /api/proposals/t3/models`: T3's models plus `task_defaults` — what a card of each task type gets when it
+/// names no model (design task-sessions.md §16), so the console card can preview a re-resolution.
+pub fn models_api(root: &Path) -> Result<Http> {
+    let mut out = list_models(root);
+    out["task_defaults"] = crate::task_models::preview(root, &out);
+    Ok((200, out))
+}
 
 #[cfg(test)]
 mod tests {

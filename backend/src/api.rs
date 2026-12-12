@@ -271,7 +271,13 @@ impl Api {
             })),
             "/api/proposals/t3/status" => crate::proposals::refresh_t3_status(&self.root, q.get("domain"), q.get("id")),
             "/api/proposals/t3/models" => crate::t3::models_api(&self.root),
+            "/api/t3/worktrees" => crate::worktrees::api(&self.root, q.get("domain"), q.flag("refresh")),
+            "/api/t3/reclaim/log" => match q.int("limit", 50) {
+                Ok(limit) => crate::reclaim::log_api(&self.root, q.get("domain"), limit),
+                Err(h) => Ok(h),
+            },
             "/api/verifications/metrics" => Ok(crate::verify::metrics::api(&self.root, q.get("days"))),
+            "/api/coding-loop/config" => crate::verify::settings::get_api(&self.root, q.get("domain")),
             "/api/config" => {
                 let first_run = crate::demo::is_first_run(&self.root);
                 let mut v = match config_api::get(&self.root) {
@@ -301,6 +307,8 @@ impl Api {
                 let ev = util::read_json(&self.root.join("config/events.json"));
                 Ok((200, json!({"ok": true, "schedules": crate::events::rhythms::schedules(&ev), "event_state": util::read_json(&self.root.join("state/event_state.json"))})))
             }
+            "/api/task_groups" => crate::task_groups::get_api(&self.root, q.get("domain"), q.get("gid")),
+            "/api/auto_mode/status" => crate::auto_mode::status_api(&self.root),
             "/api/chat/sessions" => ok_or_400(crate::chat::list_sessions(&self.root, q.opt("domain"))),
             "/api/chat/session" => crate::chat::get_session(&self.root, q.get("id")),
             "/api/chat/main" => crate::chat::get_main_session(&self.root),
@@ -346,6 +354,7 @@ impl Api {
             "/api/brain/fast-key" => crate::brain::api::save_fast_key(&self.root, body),
             "/api/brain/fast/test" => crate::brain::api::test_fast(&self.root, body),
             "/api/schedules" => crate::events::rhythms::save_schedules(&self.root, body),
+            "/api/coding-loop/config" => crate::verify::settings::save_api(&self.root, body),
             "/api/bot" => crate::bot::save_config_api(&self.root, body),
             "/api/bot/test" => crate::bot::test_push_api(&self.root),
             "/api/evolution/approve" => crate::evolution::approve_api(&self.root, body),
@@ -373,6 +382,12 @@ impl Api {
             "/api/proposals/t3/approve" => crate::proposals::approve_t3(&self.root, body),
             "/api/proposals/t3/reject" => crate::proposals::reject(&self.root, body),
             "/api/proposals/t3/open" => crate::proposals::open_t3(&self.root, body),
+            "/api/task_groups/approve" => crate::task_groups::approve_api(&self.root, body),
+            "/api/task_groups/reject" => crate::task_groups::reject_api(&self.root, body),
+            "/api/auto_mode/stop" => crate::auto_mode::stop_api(&self.root, body),
+            "/api/auto_mode/send_back" => crate::auto_mode::send_back_api(&self.root, body),
+            "/api/t3/reclaim/preview" => crate::reclaim::preview_api(&self.root, body),
+            "/api/t3/reclaim" => crate::reclaim::execute_api(&self.root, body),
             "/api/review/feedback" => self.feedback(body),
             "/api/todos/from-message" => ok_status(self.from_message(body)?),
             "/api/todos/add" => {

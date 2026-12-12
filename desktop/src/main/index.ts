@@ -19,7 +19,16 @@ import { currentLocale, t, type Locale } from "./i18n";
 import type { DesktopAction, DesktopSettingsPatch, WindowControlAction } from "../preload/index";
 import { envCompat } from "./legacy";
 
-app.setName("Zeno");
+/** `zenoAppName` in the packaged package.json (set via `-c.extraMetadata.zenoAppName=...`) gives a side-by-side
+ *  build (e.g. "Zeno Trial") its own userData, desktop-config.json and single-instance lock. */
+function sideBySideName(): string | undefined {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf-8")).zenoAppName;
+    return typeof v === "string" && v.trim() ? v.trim() : undefined;
+  } catch { return undefined; }
+}
+
+app.setName(sideBySideName() ?? "Zeno");
 if (process.platform === "win32") app.setAppUserModelId("com.jarvis.desktop");
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) app.quit();
@@ -452,7 +461,7 @@ function runInitRoot(root: string): Promise<void> {
 function startSupervisor(ws: WorkspaceLocation): void {
   supervisor = new ZenoSupervisor({
     codeDir: ws.codeDir, zenoRoot: ws.zenoRoot, backendDir,
-    childPath: buildChildPath(ws.zenoRoot, process.env.PATH),
+    childPath: buildChildPath(ws.zenoRoot, process.env.PATH), stateDir: desktopConfig.stateDir,
     port: desktopConfig.port, bridgeUrl: bridge!.url, bridgeToken: bridge!.token,
     externalServer: envCompat(process.env, "EXTERNAL_SERVER") === "1", onStatusChange: refreshTray, getLocale: uiLocale,
   });

@@ -1,22 +1,29 @@
 //! Raw-layer evidence reader (L1). Resolves a stable source id to its domain, code-decided direction, time and
 //! redacted text, straight from the raw files: WeChat `processed-*.jsonl` (`wx3:`), per-domain Feishu JSONL (`om_`),
 //! per-account mail snapshots `<inbox>/mail/<account>/latest.json` (`mail:`; subject + snippet only, always untrusted),
-//! Ask Zeno user turns (`chat:<session>:<turn>`) and owner decisions (`dec:<date>:<key>`). Direction is never taken
+//! Ask Zeno user turns (`chat:<session>:<turn>`), owner decisions (`dec:<date>:<key>`) and task-session cards
+//! (`task:<domain>:<proposal_id>`: the card + its verification record, domain-scoped). Direction is never taken
 //! from a model: `direction == "out"` → owner, decisions → decision, anything else → inbound. A chat user turn is owner
 //! evidence only when typed by the owner (desktop / Feishu bot); webhook-driven turns (`hook-*` sessions, channel
-//! `inbound_hook`) are inbound. Assistant turns are never evidence. Depends only on util / config / the domain
-//! registry; never reads memory files.
+//! `inbound_hook`) are inbound. Assistant turns are never evidence. A task card is owner evidence only through the
+//! owner's own feedback typed in the console (reject reason, dismiss / send-back notes); otherwise its text is the
+//! reviewer's findings and it is inbound. Depends only on util / config / the domain registry (proposal and
+//! verification files are read as raw JSON); never reads memory files.
 use crate::{config::Domains, todos::Todos, util::{self, Result}};
 use chrono::NaiveDate;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, fs, hash::{DefaultHasher, Hash, Hasher}, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::SystemTime};
+use std::{collections::{HashMap, HashSet}, fs, hash::{DefaultHasher, Hash, Hasher}, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::SystemTime};
 
 const WECHAT_DIR: &str = "inbox/wechat";
 const CHAT_DIR: &str = "state/chat_sessions";
 const MAIN_ARCHIVE_DIR: &str = "state/chat";
 const PENDING_DIR: &str = "state/chat_pending";
 const DECISIONS: &str = "state/decisions.json";
+const PROPOSALS_DIR: &str = "state/proposals";
+const VERIFICATIONS_DIR: &str = "state/verifications";
+/// `proposals::KIND_T3_CODING_SESSION` (not imported: this module sits below proposals).
+const TASK_CARD_KIND: &str = "t3_coding_session";
 /// `chat::MAIN_SESSION_ID` / `chat::OWNER_TEXT_CHANNELS` (not imported: this module sits below chat).
 const MAIN_SESSION: &str = "main";
 const OWNER_CHANNELS: &[&str] = &["desktop", "feishu_bot"];
@@ -28,12 +35,12 @@ pub enum Direction { Owner, Inbound, Decision }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Source { Wechat, Feishu, Mail, Chat, Decision }
+pub enum Source { Wechat, Feishu, Mail, Chat, Decision, Task }
 
 impl Source {
     pub fn of(id: &str) -> Option<Self> {
         let t = id.trim();
-        [("wx3:", Self::Wechat), ("om_", Self::Feishu), ("mail:", Self::Mail), ("chat:", Self::Chat), ("dec:", Self::Decision)]
+        [("wx3:", Self::Wechat), ("om_", Self::Feishu), ("mail:", Self::Mail), ("chat:", Self::Chat), ("dec:", Self::Decision), ("task:", Self::Task)]
             .into_iter().find(|(p, _)| t.starts_with(p)).map(|(_, s)| s)
     }
 }
@@ -79,7 +86,108 @@ pub fn resolve(root: &Path, id: &str) -> Option<Evidence> {
             let (date, key) = (rest.get(..10)?, rest.get(10..)?.strip_prefix(':')?);
             decision_evidence(&reg, date, key, &util::read_json(&root.join(DECISIONS))[date][key])
         }
+        Source::Task => task_evidence(root, &reg, id),
     }
+}
+
+/// Raw (unredacted) row of a WeChat / Feishu / mail source id with the canonical domain it resolves to — the same
+/// lookup as [`resolve`]. For code that needs structured fields (attachment collection: file keys, attachment
+/// lists); never log or prompt the row. `None` for other sources, unknown ids and unmapped WeChat rows.
+pub fn source_row(root: &Path, id: &str) -> Option<(String, Value)> {
+    let id = id.trim();
+    let reg = registry(root)?;
+    match Source::of(id)? {
+        Source::Wechat => jsonl_files(&root.join(WECHAT_DIR), "processed-", None).iter()
+            .find_map(|p| wechat_row(p, id).and_then(|row| Some((reg.message_domain(util::s(&row["domain"]).trim())?, row)))),
+        Source::Feishu => reg.domains.iter().find_map(|d| feishu_rows(root, &d.inbox, None).into_iter().find(|row| row["id"] == id).map(|row| (d.id.clone(), row))),
+        Source::Mail => reg.domains.iter().find_map(|d| mail_rows(root, &d.inbox).into_iter().find(|row| row["id"] == id).map(|row| (d.id.clone(), row))),
+        _ => None,
+    }
+}
+
+/// Messages around a source message in its own chat ([`chat_neighbours`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatNeighbours {
+    /// The source message's canonical domain.
+    pub domain: String,
+    /// The source message's time (unix seconds).
+    pub at: i64,
+    /// Other rows of the same chat and domain in the window, with their time (unix seconds); unordered.
+    pub rows: Vec<(i64, Value)>,
+}
+
+/// A chat row's time (unix seconds): `key`, else WeChat's `wx_msg_time`.
+fn row_secs(row: &Value, key: &str) -> Option<i64> {
+    crate::timestamps::parse(&row[key]).map(|t| t.micros.div_euclid(1_000_000)).or_else(|| row["wx_msg_time"].as_i64())
+}
+
+/// Rows of the same chat and the same domain as source `id` within ±`window_secs` of it (sibling files of a
+/// task-session card, design task-sessions.md §11.9): WeChat rows with the same `chat_username` (else `wx_chat_hash`)
+/// whose `domain` maps to the source's domain; Feishu rows with the same `chat_id` in the source domain's inbox.
+/// `None` when the source row is unknown, has no chat key or no parsable time. Other domains' rows never appear.
+pub fn chat_neighbours(root: &Path, id: &str, window_secs: i64) -> Option<ChatNeighbours> {
+    let id = id.trim();
+    let reg = registry(root)?;
+    let (domain, src) = source_row(root, id)?;
+    let source = Source::of(id)?;
+    let (time_key, chat_keys): (&str, &[&str]) = match source {
+        Source::Wechat => ("timestamp", &["chat_username", "wx_chat_hash"]),
+        Source::Feishu => ("create_time", &["chat_id"]),
+        _ => return None,
+    };
+    let at = row_secs(&src, time_key)?;
+    let (chat_key, chat) = chat_keys.iter().map(|k| (*k, util::s(&src[*k]).trim().to_string())).find(|(_, v)| !v.is_empty())?;
+    let day = |secs: i64| chrono::DateTime::from_timestamp(secs, 0).map(|d| d.date_naive());
+    // Files are named by the day a row was written, never before the message itself (one day of slack for clocks).
+    let since = day(at - window_secs - 86_400)?;
+    let candidates: Vec<Value> = match source {
+        Source::Wechat => jsonl_files(&root.join(WECHAT_DIR), "processed-", Some(since)).into_iter()
+            .flat_map(|p| util::jsonl(&p)).filter(|r| reg.message_domain(util::s(&r["domain"]).trim()).as_deref() == Some(domain.as_str())).collect(),
+        _ => {
+            let inbox = &reg.domains.iter().find(|d| d.id == domain)?.inbox;
+            jsonl_files(&root.join(inbox).join("feishu"), "", Some(since)).into_iter().flat_map(|p| util::jsonl(&p)).collect()
+        }
+    };
+    let mut seen: HashSet<String> = HashSet::from([id.to_string()]);
+    let rows = candidates.into_iter().filter_map(|r| {
+        let rid = util::s(&r["id"]);
+        if util::s(&r[chat_key]).trim() != chat || !seen.insert(rid) { return None; }
+        let t = row_secs(&r, time_key)?;
+        ((t - at).abs() <= window_secs).then_some((t, r))
+    }).collect();
+    Some(ChatNeighbours { domain, at, rows })
+}
+
+pub fn task_evidence_id(domain: &str, proposal_id: &str) -> String { format!("task:{domain}:{proposal_id}") }
+
+/// `task:<domain>:<proposal_id>`: a task-session card stored under exactly that canonical domain (aliases and
+/// cross-domain ids never resolve). Text = the owner's console feedback (reject reason, dismiss / send-back notes;
+/// owner direction) or else the latest review findings (failed checklist items, blocking issues; inbound).
+fn task_evidence(root: &Path, reg: &Domains, id: &str) -> Option<Evidence> {
+    let (domain, pid) = id.strip_prefix("task:")?.split_once(':')?;
+    let valid_pid = (4..=64).contains(&pid.len()) && util::valid_store_id(pid);
+    if !valid_pid || !reg.domains.iter().any(|d| d.id == domain) { return None; }
+    let doc = util::read_json(&root.join(PROPOSALS_DIR).join(domain).join(format!("{pid}.json")));
+    if doc["domain"] != domain || doc["kind"] != TASK_CARD_KIND || doc["id"] != pid { return None; }
+    let ver = util::read_json(&root.join(VERIFICATIONS_DIR).join(domain).join(format!("{pid}.json")));
+    let ver = if ver["domain"] == domain && ver["proposal_id"] == pid { ver } else { Value::Null };
+    let mut owner: Vec<String> = vec![];
+    if let Some(r) = doc["reject_reason"].as_str().map(str::trim).filter(|r| !r.is_empty()) { owner.push(r.to_string()); }
+    for n in ver["notes"].as_array().into_iter().flatten() {
+        if let Some(t) = n["note"].as_str().map(str::trim).filter(|t| !t.is_empty()) && !owner.iter().any(|o| o == t) { owner.push(t.to_string()); }
+    }
+    let ts = util::first_str(&doc, &["rejected_at", "updated_at"]).unwrap_or("").to_string();
+    if !owner.is_empty() {
+        return Some(Evidence { id: id.into(), source: Source::Task, domain: domain.into(), direction: Direction::Owner, ts, text: redacted(&owner.join("\n")) });
+    }
+    let mut lines = vec![util::s(&doc["payload"]["title"])];
+    if let Some(v) = ver["rounds"].as_array().and_then(|r| r.last()).map(|r| &r["review"]) {
+        for c in v["spec_checks"].as_array().into_iter().flatten().filter(|c| c["status"] != "met") {
+            lines.push(format!("[{}] {}", util::s(&c["status"]), util::s(&c["requirement"])));
+        }
+        for b in v["blocking_issues"].as_array().into_iter().flatten() { lines.push(format!("{} — {}", util::s(&b["title"]), util::s(&b["evidence"]))); }
+    }
+    Some(Evidence { id: id.into(), source: Source::Task, domain: domain.into(), direction: Direction::Inbound, ts, text: redacted(&lines.join("\n")) })
 }
 
 /// Every evidence item of one canonical domain dated on/after `since` (WeChat rows mapped to the domain, its Feishu

@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { settingsSectionRequest } from "../../configBus";
 import { DOM_CLS, domStyle, useDomains } from "../../domains";
-import type { ActionProposal, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatQueuePauseReason, DomainId, DomainScope, Draft, TokenUsage } from "../../types";
+import type { ActionProposal, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatQueuePauseReason, DomainId, DomainScope, Draft, TaskGroupView, TokenUsage } from "../../types";
 import { cn } from "../../utils/cn";
 import { errMsg, formatClock, useCopyFeedback } from "../../utils/common";
 import { EASE_OUT, FAST_EASE, SPRING_LAYOUT, SPRING_POP } from "../../utils/motion";
@@ -19,6 +19,7 @@ import type { BriefTarget } from "../BriefModal";
 import { MarkdownBody } from "../MarkdownBody";
 import { ZenoLogo } from "../ZenoLogo";
 import { T3ApprovalCard } from "../T3ApprovalCard";
+import { TaskGroupCard } from "./TaskGroupCard";
 import {
   Badge, Button, Checkbox, Collapsible, CopyIcon, Dialog, DialogContent, DialogTitle, Popover, PopoverContent, PopoverTrigger, Select, Tooltip, useConfirm,
   type SelectOption,
@@ -610,6 +611,7 @@ interface MessageCtx {
   decidePermission: (requestId: string, decision: ChatPermissionDecision) => Promise<void>;
   updateDraft: (next: Draft) => void;
   updateProposal: (next: ActionProposal) => void;
+  updateTaskGroup: (next: TaskGroupView) => void;
   stopBackgroundRun: (messageId: string, runSessionId: string) => Promise<void>;
   openBrainSettings: () => void;
   onToast: ToastFn;
@@ -818,6 +820,13 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
           <ChoiceCard choice={choice} state={choiceState} clickable={latest && !streaming} compact={isCompact} onPick={(o) => { if (!streaming) ctx.runPrompt(choiceReply(o)); }} />
         )}
         {renderProposals(ctx, isCompact, m.proposals ?? [], undefined, "space-y-2.5 pt-1")}
+        {!!m.taskGroups?.length && (
+          <div className="space-y-2.5 pt-1">
+            {m.taskGroups.map((v) => (
+              <TaskGroupCard key={v.group.id} view={v} domainLabel={ctx.domLabel(v.group.domain)} compact={isCompact} onUpdated={ctx.updateTaskGroup} onToast={ctx.onToast} onTodoChanged={ctx.onTodoChanged} />
+            ))}
+          </div>
+        )}
         {!!m.drafts?.length && (
           <div className="space-y-2 pt-1">{m.drafts.map((d) => <DraftCard key={d.id} draft={d} onUpdated={ctx.updateDraft} onToast={ctx.onToast} />)}</div>
         )}
@@ -858,7 +867,7 @@ export function AskZenoWorkspace({
     updateDraft, ensureDefaultSession, input, setInput, streaming, sendMessage,
     attachments, addFiles, removeAttachment, takeAttachments, queue, queueSupported, queueAction, queueMessage, removeQueued, editQueued, resumeQueue,
     steerMessage, steerMode, setSteerMode, handoffToT3, dismissHeavy,
-    stopStreaming, stopBackgroundRun, clearBoundTodo, updateProposal, decidePermission,
+    stopStreaming, stopBackgroundRun, clearBoundTodo, updateProposal, updateTaskGroup, decidePermission,
     engines, enginePref, chooseEnginePref, refreshEngines,
     chatPermissionMode, savingPermissionMode, setChatPermissionMode,
   } = controller;
@@ -1041,8 +1050,8 @@ export function AskZenoWorkspace({
   }, [chatPermissionMode, confirm, setChatPermissionMode, t, tt]);
 
   // Latest-ref pattern: row callbacks keep a stable identity across keystrokes / streamed tokens.
-  const latestRef = useRef({ onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, onOpenBrief, handoffToT3, dismissHeavy });
-  latestRef.current = { onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, onOpenBrief, handoffToT3, dismissHeavy };
+  const latestRef = useRef({ onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, onOpenBrief, handoffToT3, dismissHeavy });
+  latestRef.current = { onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, onOpenBrief, handoffToT3, dismissHeavy };
   const openImage = useCallback((messageId: string, index: number) => setLightboxTarget({ messageId, index }), []);
   const canOpenMsg = scopeForLinks !== "all";
   const canOpenBrief = Boolean(onOpenBrief);
@@ -1056,6 +1065,7 @@ export function AskZenoWorkspace({
       decidePermission: (requestId, decision) => L().decidePermission(requestId, decision),
       updateDraft: (next) => L().updateDraft(next),
       updateProposal: (next) => L().updateProposal(next),
+      updateTaskGroup: (next) => L().updateTaskGroup(next),
       stopBackgroundRun: (messageId, runSessionId) => L().stopBackgroundRun(messageId, runSessionId),
       openBrainSettings: () => L().openBrainSettings(),
       onToast: (...args) => L().onToast(...args),

@@ -27,7 +27,7 @@ pub fn record(root: &Path, rec: &VerificationRecord) {
     let end = r.finished_at.as_deref().and_then(secs).unwrap_or_else(|| chrono::Utc::now().timestamp());
     let review = r.review.as_ref();
     let row = json!({
-        "ts": iso_now(), "domain": rec.domain, "proposal_id": rec.proposal_id, "round": r.round,
+        "ts": iso_now(), "domain": rec.domain, "proposal_id": rec.proposal_id, "kind": if rec.is_general() { "general" } else { "code" }, "round": r.round,
         "tier": r.risk_tier.clone().or(rec.risk_tier.clone()), "outcome": outcome(rec), "mode": rec.mode, "trigger": rec.trigger,
         "duration_s": secs(&r.started_at).map(|st| (end - st).max(0)), "llm_calls": rec.llm_calls,
         "gate_failures": r.gates.iter().filter(|g| g.is_failure()).count(),

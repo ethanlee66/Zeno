@@ -96,7 +96,7 @@ fn parse_numstat_z(raw: &str) -> Vec<FileStat> {
         Some(FileStat { path: path.to_string(), insertions: ins.parse().ok(), deletions: del.parse().ok() })
     }).collect()
 }
-fn parse_status_z(raw: &str) -> Vec<DirtyFile> {
+pub(crate) fn parse_status_z(raw: &str) -> Vec<DirtyFile> {
     raw.split('\0').filter(|r| r.len() > 3).map(|rec| DirtyFile { code: rec[..2].to_string(), path: rec[3..].to_string() }).collect()
 }
 

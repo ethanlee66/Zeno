@@ -1,8 +1,8 @@
 //! Minimal, strictly read-only IMAP4rev1 client over rustls.
 //!
 //! Only the commands needed to read mail are implementable: CAPABILITY, ID, STARTTLS, LOGIN / AUTHENTICATE,
-//! LIST, EXAMINE (never SELECT), UID SEARCH, UID FETCH with `BODY.PEEK` (never a flag-setting `BODY[]`), NOOP and
-//! LOGOUT. [`check_read_only`] rejects anything else before it reaches the socket, so STORE / EXPUNGE / APPEND /
+//! LIST, EXAMINE (never SELECT), UID SEARCH, UID FETCH with `BODY.PEEK` / `BODYSTRUCTURE` (never a flag-setting
+//! `BODY[]`), NOOP and LOGOUT. [`check_read_only`] rejects anything else before it reaches the socket, so STORE / EXPUNGE / APPEND /
 //! COPY / MOVE / SELECT cannot be sent even by mistake. Credentials are never logged or echoed in errors.
 use super::{Folder, FolderBatch, MailProvider, RawMessage};
 use crate::util::Result;
@@ -23,6 +23,8 @@ const MAX_LITERAL: usize = 40 * 1024 * 1024;
 const FULL_FETCH_MAX: u64 = 2 * 1024 * 1024;
 const PARTIAL_BYTES: u64 = 512 * 1024;
 const FETCH_CHUNK: usize = 20;
+/// Attachment bytes fetched part by part per sync session (oversized messages only); the rest is listed by name.
+const ATTACHMENT_BUDGET: u64 = 300 * 1024 * 1024;
 /// Fallback Sent folder names when the server does not advertise SPECIAL-USE `\Sent`.
 const SENT_FALLBACKS: &[&str] = &["Sent", "Sent Messages", "Sent Items", "[Gmail]/Sent Mail", "已发送", "已发送邮件"];
 
@@ -221,6 +223,136 @@ pub fn parse_fetch(r: &Resp) -> Option<FetchItem> {
     Some((uid, size, idate, body))
 }
 
+/// One node of a parsed `BODYSTRUCTURE` (RFC 3501 §7.4.2): `NIL`, a string / atom / number, or a list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sx { Nil, Str(String), List(Vec<Sx>) }
+impl Sx {
+    fn str(&self) -> Option<&str> { if let Sx::Str(s) = self { Some(s) } else { None } }
+    fn list(&self) -> Option<&[Sx]> { if let Sx::List(l) = self { Some(l) } else { None } }
+}
+
+/// Parses one parenthesized s-expression starting at `s` (literals `{n}` are taken from `lits` in order).
+fn parse_sx<'a>(s: &'a str, lits: &mut std::slice::Iter<'_, Vec<u8>>, depth: usize) -> Option<(Sx, &'a str)> {
+    if depth > 40 { return None; }
+    let s = s.trim_start();
+    if let Some(mut rest) = s.strip_prefix('(') {
+        let mut items = vec![];
+        loop {
+            rest = rest.trim_start();
+            if let Some(r) = rest.strip_prefix(')') { return Some((Sx::List(items), r)); }
+            if rest.is_empty() { return None; }
+            let (item, r) = parse_sx(rest, lits, depth + 1)?;
+            items.push(item);
+            rest = r;
+        }
+    }
+    if s.len() >= 3 && s[..3].eq_ignore_ascii_case("NIL") && !s[3..].starts_with(|c: char| c.is_ascii_alphanumeric()) { return Some((Sx::Nil, &s[3..])); }
+    let (v, rest) = read_astring(s, lits)?;
+    Some((Sx::Str(v), rest))
+}
+
+/// An attachment part located in a `BODYSTRUCTURE`: section number (`2`, `1.3`), name, encoding and encoded size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachmentPart { pub section: String, pub name: String, pub encoding: String, pub size: u64 }
+
+/// RFC 2047 encoded words / RFC 2231 `charset''pct` values in parameter names → text.
+fn decode_param(raw: &str, extended: bool) -> String {
+    if extended && let Some((charset, rest)) = raw.split_once('\'') {
+        let value = rest.split_once('\'').map_or(rest, |(_, v)| v);
+        let bytes: Vec<u8> = percent_encoding::percent_decode_str(value).collect();
+        if charset.eq_ignore_ascii_case("utf-8") || charset.is_empty() { return String::from_utf8_lossy(&bytes).into_owned(); }
+        if let Some(enc) = encoding_rs::Encoding::for_label(charset.as_bytes()) { return enc.decode(&bytes).0.into_owned(); }
+        return String::from_utf8_lossy(&bytes).into_owned();
+    }
+    if raw.contains("=?") {
+        let fake = format!("Subject: {raw}\r\n\r\n");
+        if let Some(subject) = mail_parser::MessageParser::default().parse_headers(fake.as_bytes()).and_then(|m| m.subject().map(str::to_string)) { return subject; }
+    }
+    raw.to_string()
+}
+
+fn param_name(params: Option<&[Sx]>, keys: &[&str]) -> Option<String> {
+    let p = params?;
+    let pairs: Vec<(&str, &str)> = p.chunks(2).filter_map(|c| Some((c.first()?.str()?, c.get(1)?.str()?))).collect();
+    for k in keys {
+        if let Some((_, v)) = pairs.iter().find(|(n, _)| n.eq_ignore_ascii_case(&format!("{k}*"))) { return Some(decode_param(v, true)); }
+        // RFC 2231 continuations (`filename*0*`, `filename*1*`, …).
+        let parts: Vec<&(&str, &str)> = pairs.iter().filter(|(n, _)| n.to_ascii_lowercase().starts_with(&format!("{k}*")) && n[k.len() + 1..].trim_end_matches('*').parse::<u32>().is_ok()).collect();
+        if !parts.is_empty() {
+            let joined: String = parts.iter().map(|(_, v)| *v).collect();
+            return Some(decode_param(&joined, parts[0].0.ends_with('*')));
+        }
+        if let Some((_, v)) = pairs.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)) { return Some(decode_param(v, false)); }
+    }
+    None
+}
+
+/// Attachment parts of a `BODYSTRUCTURE`, in order: every non-multipart part except unnamed `text/*` bodies
+/// (forwarded `message/rfc822` parts included), mirroring how the normalizer lists attachments.
+pub fn attachment_sections(bs: &Sx) -> Vec<AttachmentPart> {
+    fn walk(node: &Sx, section: &str, out: &mut Vec<AttachmentPart>) {
+        let Some(items) = node.list() else { return };
+        if items.first().is_some_and(|f| f.list().is_some()) {
+            for (i, child) in items.iter().take_while(|c| c.list().is_some()).enumerate() {
+                let sec = if section.is_empty() { (i + 1).to_string() } else { format!("{section}.{}", i + 1) };
+                walk(child, &sec, out);
+            }
+            return;
+        }
+        let section = if section.is_empty() { "1".to_string() } else { section.to_string() };
+        let lc = |i: usize| items.get(i).and_then(Sx::str).unwrap_or("").to_ascii_lowercase();
+        let (ty, sub, encoding) = (lc(0), lc(1), lc(5));
+        let size = items.get(6).and_then(Sx::str).and_then(|n| n.parse().ok()).unwrap_or(0);
+        let rfc822 = ty == "message" && sub == "rfc822";
+        let disp_idx = if ty == "text" { 9 } else if rfc822 { 11 } else { 8 };
+        let disp = items.get(disp_idx).and_then(Sx::list);
+        let disp_kind = disp.and_then(|d| d.first()).and_then(Sx::str).unwrap_or("").to_ascii_lowercase();
+        let name = param_name(disp.and_then(|d| d.get(1)).and_then(Sx::list), &["filename"]).or_else(|| param_name(items.get(2).and_then(Sx::list), &["name"]));
+        if ty == "text" && name.is_none() && disp_kind != "attachment" { return; }
+        let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| if rfc822 { "forwarded.eml".into() } else { "未命名附件".into() });
+        out.push(AttachmentPart { section, name, encoding, size });
+    }
+    let mut out = vec![];
+    walk(bs, "", &mut out);
+    out
+}
+
+/// `* n FETCH (UID u BODYSTRUCTURE (…))` → (uid, structure).
+pub fn parse_bodystructure(r: &Resp) -> Option<(u32, Sx)> {
+    let up = r.text.to_ascii_uppercase();
+    if !up.starts_with("* ") || !up.contains(" FETCH ") { return None; }
+    let uid = fetch_item(&up, "UID")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    let i = up.find("BODYSTRUCTURE ")? + "BODYSTRUCTURE ".len();
+    // Literals before the structure (none in practice) would shift the iterator; count the markers first.
+    let skip = r.text[..i].matches('{').count();
+    let mut lits = r.literals.iter();
+    for _ in 0..skip { lits.next(); }
+    parse_sx(&r.text[i..], &mut lits, 0).map(|(sx, _)| (uid, sx))
+}
+
+/// Content-Transfer-Encoding decoding of one fetched section (`base64`, `quoted-printable`, else as is).
+pub fn decode_section(bytes: &[u8], encoding: &str) -> Option<Vec<u8>> {
+    match encoding {
+        "base64" => B64.decode(bytes.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect::<Vec<u8>>()).ok(),
+        "quoted-printable" => {
+            let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'=' if bytes.get(i + 1) == Some(&b'\r') && bytes.get(i + 2) == Some(&b'\n') => i += 3,
+                    b'=' if bytes.get(i + 1) == Some(&b'\n') => i += 2,
+                    b'=' if i + 2 < bytes.len() && bytes[i + 1].is_ascii_hexdigit() && bytes[i + 2].is_ascii_hexdigit() => {
+                        out.push(u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?, 16).ok()?);
+                        i += 3;
+                    }
+                    b => { out.push(b); i += 1; }
+                }
+            }
+            Some(out)
+        }
+        _ => Some(bytes.to_vec()),
+    }
+}
+
 /// IMAP `SINCE` date (`7-Dec-2026`).
 pub fn imap_date(d: NaiveDate) -> String { d.format("%-d-%b-%Y").to_string() }
 
@@ -233,10 +365,13 @@ pub struct Session {
     pos: usize,
     tag: u32,
     pub caps: Vec<String>,
+    /// Fetch attachments of oversized messages part by part (attachment collection on).
+    pub attachments: bool,
+    attachment_budget: u64,
 }
 
 impl Session {
-    pub fn new(io: Box<dyn Io>) -> Self { Self { io, buf: Vec::with_capacity(8192), pos: 0, tag: 0, caps: vec![] } }
+    pub fn new(io: Box<dyn Io>) -> Self { Self { io, buf: Vec::with_capacity(8192), pos: 0, tag: 0, caps: vec![], attachments: false, attachment_budget: ATTACHMENT_BUDGET } }
 
     fn fill(&mut self) -> Result<()> {
         if self.pos > 0 && self.pos == self.buf.len() { self.buf.clear(); self.pos = 0; }
@@ -413,8 +548,32 @@ impl Session {
             }
             for (uid, size, idate, _) in meta {
                 if let Some((raw, partial)) = bodies.remove(&uid) {
-                    out.push(RawMessage { uid, internal_date: idate, size: size.unwrap_or(raw.len() as u64), raw, partial, key: String::new(), extra: Value::Null });
+                    let attachments = if partial && self.attachments && !super::normalize::is_bulk_raw(&raw) { self.fetch_attachments(uid)? } else { vec![] };
+                    out.push(RawMessage { uid, internal_date: idate, size: size.unwrap_or(raw.len() as u64), raw, partial, key: String::new(), extra: Value::Null, attachments });
                 }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Attachments of one oversized message: `BODYSTRUCTURE`, then each attachment section with `BODY.PEEK[<n>]`
+    /// (never sets `\Seen`), decoded. ≤ 10 per message, ≤ 20 MB each, within the session budget; the rest is
+    /// listed by name and size.
+    pub fn fetch_attachments(&mut self, uid: u32) -> Result<Vec<crate::attachments::Part>> {
+        use crate::attachments::{MAX_FILE_BYTES, MAX_PER_MESSAGE, Part, REASON_NOT_FOUND, REASON_OVER_LIMIT, REASON_TOO_LARGE};
+        let Some((_, bs)) = self.command(&format!("UID FETCH {uid} (UID BODYSTRUCTURE)"))?.iter().filter_map(parse_bodystructure).find(|(u, _)| *u == uid) else { return Ok(vec![]) };
+        let mut out = vec![];
+        for (i, p) in attachment_sections(&bs).into_iter().take(super::normalize::MAX_ATTACHMENTS).enumerate() {
+            let decoded_est = if p.encoding == "base64" { p.size / 4 * 3 } else { p.size };
+            if i >= MAX_PER_MESSAGE { out.push(Part::missing(&p.name, decoded_est, REASON_OVER_LIMIT)); continue; }
+            if decoded_est > MAX_FILE_BYTES || p.size > self.attachment_budget { out.push(Part::missing(&p.name, decoded_est, REASON_TOO_LARGE)); continue; }
+            if !p.section.bytes().all(|b| b.is_ascii_digit() || b == b'.') { continue; }
+            let body = self.command(&format!("UID FETCH {uid} (UID BODY.PEEK[{}])", p.section))?.iter().filter_map(parse_fetch).find(|f| f.0 == uid).and_then(|f| f.3);
+            self.attachment_budget = self.attachment_budget.saturating_sub(p.size);
+            match body.and_then(|b| decode_section(&b, &p.encoding)) {
+                Some(bytes) if bytes.len() as u64 <= MAX_FILE_BYTES => out.push(Part::fetched(&p.name, bytes)),
+                Some(bytes) => out.push(Part::missing(&p.name, bytes.len() as u64, REASON_TOO_LARGE)),
+                None => out.push(Part::missing(&p.name, decoded_est, REASON_NOT_FOUND)),
             }
         }
         Ok(out)
@@ -524,6 +683,8 @@ impl MailProvider for ImapProvider {
     }
 
     fn close(&mut self) { self.sess.logout(); }
+
+    fn set_attachment_fetch(&mut self, on: bool) { self.sess.attachments = on; }
 }
 
 #[cfg(test)]
@@ -545,10 +706,10 @@ pub mod tests {
 
     #[test]
     fn read_only_guard_refuses_mutating_commands() {
-        for ok in ["CAPABILITY", "EXAMINE \"INBOX\"", "UID SEARCH SINCE 1-Dec-2026", "UID FETCH 1,2 (UID BODY.PEEK[])", "UID FETCH 3 (UID BODY.PEEK[]<0.100>)", "LIST \"\" \"*\"", "LOGOUT"] {
+        for ok in ["CAPABILITY", "EXAMINE \"INBOX\"", "UID SEARCH SINCE 1-Dec-2026", "UID FETCH 1,2 (UID BODY.PEEK[])", "UID FETCH 3 (UID BODY.PEEK[]<0.100>)", "UID FETCH 3 (UID BODYSTRUCTURE)", "UID FETCH 3 (UID BODY.PEEK[2.1])", "LIST \"\" \"*\"", "LOGOUT"] {
             assert!(check_read_only(ok).is_ok(), "{ok}");
         }
-        for bad in ["SELECT INBOX", "STORE 1 +FLAGS (\\Seen)", "UID STORE 1 +FLAGS (\\Deleted)", "EXPUNGE", "UID EXPUNGE 1", "APPEND INBOX {3}", "COPY 1 Trash", "UID COPY 1 Trash", "UID MOVE 1 Trash", "MOVE 1 x", "UID FETCH 1 (BODY[])", "UID FETCH 1 (RFC822)", "UID FETCH 1 BODY[TEXT]", "DELETE INBOX", "CREATE x", "RENAME a b", "SUBSCRIBE x"] {
+        for bad in ["SELECT INBOX", "STORE 1 +FLAGS (\\Seen)", "UID STORE 1 +FLAGS (\\Deleted)", "EXPUNGE", "UID EXPUNGE 1", "APPEND INBOX {3}", "COPY 1 Trash", "UID COPY 1 Trash", "UID MOVE 1 Trash", "MOVE 1 x", "UID FETCH 1 (BODY[])", "UID FETCH 1 (BODY[2])", "UID FETCH 1 (RFC822)", "UID FETCH 1 BODY[TEXT]", "DELETE INBOX", "CREATE x", "RENAME a b", "SUBSCRIBE x"] {
             assert!(check_read_only(bad).is_err(), "{bad}");
         }
     }
@@ -611,6 +772,37 @@ pub mod tests {
         assert!(sent.contains("A7 UID FETCH 10,11 (UID BODY.PEEK[])") && !sent.contains("SELECT") && !sent.contains("STORE"));
         // The SASL payload carries the secret base64-encoded; it must not appear in plain text anywhere.
         assert!(!sent.contains("app-pass"));
+    }
+
+    #[test]
+    fn bodystructure_locates_attachments_and_oversized_messages_fetch_parts_read_only() {
+        let r = |t: &str, lits: Vec<Vec<u8>>| Resp { text: t.into(), literals: lits };
+        let bs = r("* 3 FETCH (UID 42 BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"7BIT\" 12 1 NIL NIL NIL) (\"APPLICATION\" \"PDF\" (\"NAME\" \"plan.pdf\") NIL NIL \"BASE64\" 16 NIL (\"attachment\" (\"FILENAME\" \"plan.pdf\")) NIL) (\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" 8 NIL (\"attachment\" (\"FILENAME*\" \"utf-8''%E6%8A%A5%E4%BB%B7.xlsx\")) NIL) (\"TEXT\" \"PLAIN\" NIL NIL NIL \"QUOTED-PRINTABLE\" 10 1 NIL (\"attachment\" (\"filename\" {9})) NIL) \"MIXED\" (\"BOUNDARY\" \"b\") NIL NIL))", vec![b"notes.txt".to_vec()]);
+        let (uid, sx) = parse_bodystructure(&bs).unwrap();
+        let parts = attachment_sections(&sx);
+        assert_eq!(uid, 42);
+        assert_eq!(parts.iter().map(|p| (p.section.as_str(), p.name.as_str(), p.encoding.as_str())).collect::<Vec<_>>(),
+            [("2", "plan.pdf", "base64"), ("3", "报价.xlsx", "base64"), ("4", "notes.txt", "quoted-printable")]);
+        assert_eq!(decode_section(b"a=3Db=\r\nc", "quoted-printable").unwrap(), b"a=bc");
+        assert_eq!(decode_param("=?UTF-8?B?5oql5Lu3LnBkZg==?=", false), "报价.pdf");
+
+        // Oversized message: partial body, then BODYSTRUCTURE + BODY.PEEK[<section>] per attachment.
+        let server = b"* 1 FETCH (UID 9 RFC822.SIZE 3000000 INTERNALDATE \"07-Dec-2026 10:00:00 +0800\")\r\nA1 OK fetch\r\n\
+            * 1 FETCH (UID 9 BODY[]<0> {20}\r\nSubject: big\r\n\r\nbody)\r\nA2 OK fetch\r\n\
+            * 1 FETCH (UID 9 BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 4 1 NIL NIL NIL) (\"APPLICATION\" \"PDF\" (\"NAME\" \"deck.pdf\") NIL NIL \"BASE64\" 12 NIL (\"attachment\" NIL) NIL) (\"VIDEO\" \"MP4\" (\"NAME\" \"huge.mp4\") NIL NIL \"BASE64\" 40000000 NIL NIL NIL) \"MIXED\" NIL NIL NIL))\r\nA3 OK fetch\r\n\
+            * 1 FETCH (UID 9 BODY[2] {12}\r\nJVBERi0xLjQK)\r\nA4 OK fetch\r\n";
+        let (mut sess, written) = scripted(server);
+        sess.attachments = true;
+        let msgs = sess.fetch(&[9]).unwrap();
+        assert!(msgs[0].partial);
+        assert_eq!(msgs[0].attachments, vec![
+            crate::attachments::Part::fetched("deck.pdf", b"%PDF-1.4\n".to_vec()),
+            crate::attachments::Part::missing("huge.mp4", 30_000_000, "too_large"),
+        ]);
+        let sent = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(sent.contains("A3 UID FETCH 9 (UID BODYSTRUCTURE)") && sent.contains("A4 UID FETCH 9 (UID BODY.PEEK[2])"), "{sent}");
+        assert!(!sent.contains("BODY[2]") || sent.contains("BODY.PEEK[2]"));
+        for line in sent.lines() { assert!(check_read_only(line.split_once(' ').map_or("", |(_, c)| c)).is_ok(), "{line}"); }
     }
 
     #[test]

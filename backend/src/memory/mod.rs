@@ -18,7 +18,7 @@ pub use checkup::{ArchiveDraft, CheckupReport};
 pub use files::{global_decisions_text, global_memory_text, index_files, read_domain_raw, scoped_read_paths, soul_text, starter_files, target_rel};
 pub use policy::{check_duplicate, check_focus, proposal_target, resolve_scope};
 pub use config::{MemoryConfig, load as load_config};
-pub use retrieve::{ChatMemory, Scenario, get_for_mcp, inject_chat, inject_draft, inject_patrol, inject_preexec, inject_triage, pinned_profile, prompt_fragments, relevant, tokens};
+pub use retrieve::{ChatMemory, Scenario, get_for_mcp, inject_chat, inject_draft, inject_patrol, inject_preexec, inject_session, inject_triage, pinned_profile, prompt_fragments, relevant, tokens};
 
 use crate::{domain_guard, todos::Todos, util::{Result, s}};
 use facts::Meta;

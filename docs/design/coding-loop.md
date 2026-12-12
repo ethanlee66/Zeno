@@ -446,12 +446,21 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
       "cross_model_for_t3": true
     },
     "notify_on_harvest": false,
-    "auto_draft_reply": true
+    "auto_draft_reply": true,
+    "repos": ["/abs/path/to/pilot-repo"]
   }
 }
 ```
 
 > 默认 `enabled: false`、`mode: "advisory"`，确保合入代码后零副作用，待试点仓库验证稳定后按域逐步开启。
+
+**试点仓库 `repos`（2026-12-11 新增）**：键**缺省 ⇒ 全部仓库**；给出数组 ⇒ 只有列出的仓库参与自动工作；**空数组 ⇒ 一个都不跑**。路径存为规范化绝对路径（展开 `~`、解析软链），比较时两侧都规范化。判定入口 `verify::config::repo_allowed` / `auto_enabled_for_repo`，在以下各处生效：收割后自动入队（`enqueue_after_harvest`、`tick` 兜底入队、`verify_deferred` 与静默收割判断）、worker 出队执行时复核（`trigger=auto` 的首轮若已出范围则删除记录、清空回执摘要并补发原「T3 已完成」通知）、每次自动返工前复核（`settle_blocked`）。控制台「运行验收」等主人手动触发不受限制。
+
+**控制台编辑**：设置 →「编码闭环」面板通过 `GET/POST /api/coding-loop/config` 读写 `coding_loop`，只暴露 `enabled`、`domains`、`exclude_domains`、`repos`、`max_fix_rounds`、`budget_minutes`、`max_llm_calls`、`reviewer.effort`、`notify_on_harvest`、`auto_draft_reply`（`predispatch_timeout_secs` 只读返回）；全局 `mode` 实际不生效（自动返工按仓库 `verify.mode`），不暴露。写入规则：
+- 乐观锁：`version` 为 `coding_loop` 子树（键排序后）的哈希，不一致返回 409；
+- 校验不夹取：越界、类型错误、未知域、未知字段、非法 effort 一律 400 并给出可读错误；
+- 只合并已知键：保留 `_comment`、未暴露键与 `reviewer` 其余字段；`repos: null` 删除该键（回到全部仓库）；
+- `events-config.lock` + `state/backups/events-*.json` 备份后重读再写；文件存在但不是合法 JSON 对象时拒绝写入（422），绝不覆盖。`POST /api/schedules` 同样遵守这一条。
 
 ### 5.3 HTTP API 与控制台交互
 
@@ -461,6 +470,8 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 | `POST /api/proposals/:domain/:id/verify` | 手动触发或重跑验收（支持传入 `trust_modified_scripts: true` 用于主人确认脚本变更后放行门禁） |
 | `POST /api/proposals/:domain/:id/fix` | 将当前阻塞清单发回原 T3 会话返工（`advisory` 模式一键返工，或 `escalated` 后主人追加指令继续） |
 | `POST /api/proposals/:domain/:id/verification/dismiss` | 主人显式忽略非阻断告警/人工接管，直接生成交付包 |
+| `GET /api/coding-loop/config?domain=` | 读取可编辑的 `coding_loop` 字段、`version`、取值范围与仓库列表（含所属域、是否开启自动返工；`domain` 为空或 `all` 时列出全部域） |
+| `POST /api/coding-loop/config` | `{patch, version}` 合并保存，规则见 §5.2 |
 
 **控制台与飞书卡片升级**：
 - 在 T3 提案卡片下方新增「质检与交付」折叠区：顶部状态胶囊（`门禁 2/2 通过 · 验收通过 · 风险 T2`）+ 分栏查看「实测证据 / 阻塞与提醒 / PR 草稿 / 回复草稿」+ 一键动作按钮；

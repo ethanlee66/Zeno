@@ -19,6 +19,10 @@ const SECTIONS: [(&str, &str, &str); 4] = [
     ("later", "🟢", "todo.h.later"),
     ("done", "✅", "todo.h.done"),
 ];
+/// `status:` token values (output contract, never translated). `awaiting_confirmation`: a full-auto task session
+/// delivered and passed review; the owner confirms before the todo is marked done (design task-sessions.md §15).
+const STATUS_VALUES: [&str; 2] = ["rejected", AWAITING_CONFIRMATION];
+pub const AWAITING_CONFIRMATION: &str = "awaiting_confirmation";
 /// `> 最后更新：` header line written by the template, in every spelling (refreshed in place, never translated).
 const LAST_UPDATED: [&str; 2] = ["> 最后更新：", "> Last updated: "];
 const WORK_ITEM_PREFIXES: &[&str] = &[
@@ -46,7 +50,7 @@ fn tokens(text: &str) -> Vec<Token> {
         for m in matches(pattern, text) {
             if out.iter().any(|t| t.start <= m.start && m.start < t.end) { continue; }
             let (kind, value) = (m.groups[1].to_lowercase(), m.groups[2].trim().to_string());
-            if (kind == "status" && value.eq_ignore_ascii_case("rejected")) || (kind != "status" && token_dt(&value).is_some()) {
+            if (kind == "status" && STATUS_VALUES.iter().any(|v| value.eq_ignore_ascii_case(v))) || (kind != "status" && token_dt(&value).is_some()) {
                 out.push(Token { start: m.start, end: m.end, kind, value });
             }
         }
@@ -232,6 +236,9 @@ pub struct Todo {
     pub section_key: Option<&'static str>,
     pub done: bool,
     pub rejected: bool,
+    /// `status:awaiting_confirmation`: delivered by an auto-started task session, waiting for the owner's confirmation.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_confirmation: bool,
     pub priority: Option<String>,
     pub is_new: bool,
     pub text: String,
@@ -280,8 +287,9 @@ pub fn parse_in(domain: &str, lines: &[String], now: DateTime<FixedOffset>, loca
         let id = explicit.unwrap_or_else(|| sha(format!("{domain}|{}", sources.iter().find(|s| !s.starts_with("id:")).cloned().unwrap_or_else(|| normalize_id(body))), 10));
         let children: Vec<String> = child_lines.iter().map(|s| s.trim().into()).collect();
         let rejected = meta.get("status").is_some_and(|s| s.eq_ignore_ascii_case("rejected"));
+        let awaiting_confirmation = !done && meta.get("status").is_some_and(|s| s.eq_ignore_ascii_case(AWAITING_CONFIRMATION));
         out.push(Todo {
-            id, domain: domain.into(), line: i + 1, end_line: end + 1, section: section.clone(), section_key, done, rejected,
+            id, domain: domain.into(), line: i + 1, end_line: end + 1, section: section.clone(), section_key, done, rejected, awaiting_confirmation,
             priority: priority(body), is_new: body.contains("[NEW]"), text: display(body), raw: body.trim().into(),
             due: due.map(|(d, _)| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)), due_has_time: due.is_some_and(|(_, t)| t),
             snooze: snooze.map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)), snoozed: snooze.is_some_and(|d| d > now),
@@ -436,13 +444,17 @@ impl Todos {
         let (mut body, mut mark) = (lines[idx][task.end..].to_string(), task.groups[2].clone());
         let done = if changes["toggle"] == true { Some(!item.done) } else { changes["done"].as_bool() };
         let rejected = changes["rejected"].as_bool();
-        if edits.is_empty() && done.is_none() && rejected.is_none() && move_to.is_none() && append_children.is_empty() {
+        let awaiting = changes["awaiting_confirmation"].as_bool();
+        if edits.is_empty() && done.is_none() && rejected.is_none() && awaiting.is_none() && move_to.is_none() && append_children.is_empty() {
             return Ok(json!({"ok": true, "todo": item, "version": version}));
         }
         if done == Some(true) || rejected == Some(true) { mark = "x".into(); } else if done == Some(false) { mark = " ".into(); }
         for (key, value) in edits { body = set_token(&body, key, value.as_deref()); }
         if rejected == Some(true) { body = set_token(&body, "status", Some("rejected")); }
         else if item.rejected && (rejected == Some(false) || (done == Some(false) && rejected.is_none())) { body = set_token(&body, "status", None); }
+        // Awaiting confirmation only marks an open todo: closing it (or an explicit `false`) clears the marker.
+        else if awaiting == Some(true) && !item.rejected && done != Some(true) && !(item.done && done.is_none()) { body = set_token(&body, "status", Some(AWAITING_CONFIRMATION)); }
+        else if item.awaiting_confirmation && (awaiting == Some(false) || done == Some(true)) { body = set_token(&body, "status", None); }
         if !append_children.is_empty() && append_children.iter().any(|c| !source_ids(c).is_empty()) && first(ID, &body).is_none() && item.source_ids.iter().all(|sid| sid.starts_with("id:")) {
             body = format!("{} `id:{}`", body.trim_end(), item.id);
         }
@@ -869,5 +881,25 @@ mod tests {
         assert_eq!(store.archive_old_completed("personal", 3, DateTime::parse_from_rfc3339("2026-12-07T22:30:00+08:00").unwrap()).unwrap(), 1);
         let (rem, arch) = (util::read_text(&store.path("personal")).unwrap(), util::read_text(&dir.path().join("todos/archive/personal-2026-11.md")).unwrap());
         assert!(rem.contains("活跃任务") && rem.contains("新已完成任务") && !rem.contains("旧已完成任务") && arch.contains("旧已完成任务") && arch.contains("备注行"));
+    }
+
+    #[test]
+    fn awaiting_confirmation_token_round_trips_and_clears_when_closed() {
+        let tmp = crate::testkit::root_with_domains(json!([{"id": "work", "label": "W", "is_default": true}]));
+        let store = Todos::new(tmp.path());
+        let id = s(&store.add("work", "active", "P1", "写报告", &json!({})).unwrap()["todo"]["id"]);
+        let on = store.update("work", &id, &json!({"awaiting_confirmation": true})).unwrap();
+        assert!(on["todo"]["awaiting_confirmation"] == true && s(&on["todo"]["raw"]).ends_with("`status:awaiting_confirmation`"), "{on}");
+        assert_eq!(on["todo"]["text"], "写报告", "the token is not part of the display text");
+        let off = store.update("work", &id, &json!({"awaiting_confirmation": false})).unwrap();
+        assert!(off["todo"].get("awaiting_confirmation").is_none() && !s(&off["todo"]["raw"]).contains("status:"));
+        store.update("work", &id, &json!({"awaiting_confirmation": true})).unwrap();
+        let rej = store.update("work", &id, &json!({"rejected": true})).unwrap();
+        assert!(rej["todo"]["rejected"] == true && rej["todo"].get("awaiting_confirmation").is_none() && s(&rej["todo"]["raw"]).contains("`status:rejected`"));
+        let closed = store.update("work", &id, &json!({"awaiting_confirmation": true})).unwrap();
+        assert!(closed["todo"].get("awaiting_confirmation").is_none(), "never on a closed todo");
+        // Hand-written lines in either spelling parse; a done line never awaits.
+        let it = parse("work", &["- [ ] 交付 `status: awaiting_confirmation`".into(), "- [x] 已完成 `status:awaiting_confirmation`".into()], Local::now().fixed_offset());
+        assert!(it[0].awaiting_confirmation && !it[0].rejected && it[0].text == "交付" && !it[1].awaiting_confirmation);
     }
 }

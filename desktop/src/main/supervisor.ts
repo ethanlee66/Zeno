@@ -27,7 +27,7 @@ export interface SupervisorStatusSnapshot {
   webRunning: boolean; webPid: number | null; webLastExit: number | null; daemons: DaemonStatusItem[];
 }
 export interface SupervisorOptions {
-  codeDir: string; zenoRoot: string; backendDir: string; childPath: string;
+  codeDir: string; zenoRoot: string; backendDir: string; childPath: string; stateDir?: string;
   port: number; bridgeUrl: string; bridgeToken: string; externalServer?: boolean;
   onStatusChange?: (snapshot: SupervisorStatusSnapshot) => void;
   /** UI locale for daemon titles / messages (re-read on every status call); defaults to zh-CN. */
@@ -220,7 +220,7 @@ function appendBoundedLog(filePath: string, chunk: Buffer | string): void {
 
 /** Service env: data root (ZENO_ROOT) and code dir (ZENO_CODE_DIR: web dist, templates) are passed separately. */
 export function buildChildEnv(
-  opts: Pick<SupervisorOptions, "codeDir" | "zenoRoot" | "childPath" | "bridgeUrl" | "bridgeToken">,
+  opts: Pick<SupervisorOptions, "codeDir" | "zenoRoot" | "childPath" | "bridgeUrl" | "bridgeToken" | "stateDir">,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
@@ -230,6 +230,7 @@ export function buildChildEnv(
   };
   const calendarBin = calendarHelperPath(opts.codeDir);
   if (fs.existsSync(calendarBin)) env.ZENO_CALENDAR_BIN = calendarBin;
+  if (opts.stateDir) env.ZENO_STATE_DIR = opts.stateDir;
   for (const k of Object.keys(env)) {
     if (STRIP_ENV_EXACT.has(k) || STRIP_ENV_PREFIXES.some((p) => k.startsWith(p))) delete env[k];
   }

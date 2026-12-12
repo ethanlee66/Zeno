@@ -137,14 +137,14 @@ fn short(sha: &str) -> String { sha.chars().take(SHORT_SHA).collect() }
 
 /// Merge target: `origin/main` / `origin/master` when present, else the detected default branch if it
 /// is a remote-tracking ref (its last fallback is local HEAD, which may be a feature branch).
-fn target_branch(root: &Path, repo: &Path) -> Option<String> {
+pub(crate) fn target_branch(root: &Path, repo: &Path) -> Option<String> {
     for cand in ["origin/main", "origin/master"] {
         if rev_parse(root, repo, &format!("refs/remotes/{cand}")).is_some() { return Some(cand.into()); }
     }
     projects::detect_default_branch(repo).filter(|b| b.starts_with("origin/") && b.len() > "origin/".len() && safe_rev(b))
 }
 
-fn parse_ts(raw: Option<&str>) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_ts(raw: Option<&str>) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw?.trim()).ok().map(|t| t.with_timezone(&Utc))
 }
 

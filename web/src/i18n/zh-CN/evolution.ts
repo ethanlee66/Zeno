@@ -33,6 +33,7 @@ const evolution = {
   localSkills: (n: number) => `本地 Skills（${n}）`,
   noSkills: "暂无本地 Skills。",
   local: "本地",
+  sessionMode: "任务会话",
   domainBadge: (d: string) => `域：${d}`,
   all: "全部",
   personas: "角色人格",

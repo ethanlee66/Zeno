@@ -2,13 +2,14 @@
 //!
 //! Transport: [`http::Client`] (one kept-alive HTTP/1.1 connection over rustls, NTLMv2 or Basic). Every request
 //! is a SOAP envelope whose operation is checked by [`check_read_only`] before it is sent: only `FindFolder`,
-//! `GetFolder`, `FindItem` and `GetItem` may reach the server, so nothing can be created, sent, updated, moved,
-//! deleted or marked read (`GetItem` never changes `IsRead`).
+//! `GetFolder`, `FindItem`, `GetItem` and `GetAttachment` may reach the server, so nothing can be created, sent,
+//! updated, moved, deleted or marked read (`GetItem` / `GetAttachment` never change `IsRead`).
 //!
 //! Incremental fetch per folder: `FindItem` (Shallow, `DateTimeReceived >= cursor`, newest first, at most `max`)
 //! → `GetItem` in batches with `IncludeMimeContent` → the MIME goes through the shared normalizer. Items above
 //! 2 MB are fetched as properties (text body, headers, attachment names / sizes) and turned into a minimal RFC 822
-//! message (`partial`). Cursor per folder: `{last_received, ids_at_last}` (hashed ids sharing the newest
+//! message (`partial`); with attachment collection on, their attachments are then read one by one with
+//! `GetAttachment` (≤ 20 MB each, by the `AttachmentId` the property call returned). Cursor per folder: `{last_received, ids_at_last}` (hashed ids sharing the newest
 //! timestamp, so boundary items are not fetched twice).
 use super::{Folder, FolderBatch, MailProvider, RawMessage, http, ntlm};
 use crate::util::{self, Result, s, sha256};
@@ -22,7 +23,7 @@ const NS_SOAP: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 const NS_M: &str = "http://schemas.microsoft.com/exchange/services/2006/messages";
 const NS_T: &str = "http://schemas.microsoft.com/exchange/services/2006/types";
 /// The only EWS operations this client may send.
-pub const READ_OPERATIONS: &[&str] = &["FindFolder", "GetFolder", "FindItem", "GetItem"];
+pub const READ_OPERATIONS: &[&str] = &["FindFolder", "GetFolder", "FindItem", "GetItem", "GetAttachment"];
 /// Elements that only appear in mutating requests; refused anywhere in an outgoing envelope (defense in depth).
 const FORBIDDEN_ELEMENTS: &[&str] = &["ItemChanges", "SetItemField", "AppendToItemField", "DeleteItemField", "IsRead", "ToFolderId", "SavedItemFolderId", "SendMeetingInvitations"];
 const FULL_FETCH_MAX: u64 = 2 * 1024 * 1024;
@@ -95,6 +96,21 @@ pub fn get_item_props_xml(ids: &[&str]) -> String {
     format!(r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:IncludeMimeContent>false</t:IncludeMimeContent><t:BodyType>Text</t:BodyType><t:AdditionalProperties>{}</t:AdditionalProperties></m:ItemShape><m:ItemIds>{}</m:ItemIds></m:GetItem>"#,
         fields(&["item:Subject", "message:From", "message:ToRecipients", "message:CcRecipients", "item:DateTimeReceived", "item:DateTimeSent",
             "item:HasAttachments", "item:Attachments", "message:InternetMessageId", "item:InReplyTo", "message:References", "item:Body"]), item_ids(ids))
+}
+
+/// One attachment's content (`FileAttachment` → `Content`; `ItemAttachment` → the embedded item's MIME).
+pub fn get_attachment_xml(id: &str) -> String {
+    format!(r#"<m:GetAttachment><m:AttachmentShape><t:IncludeMimeContent>true</t:IncludeMimeContent></m:AttachmentShape><m:AttachmentIds><t:AttachmentId Id="{}"/></m:AttachmentIds></m:GetAttachment>"#, esc(id))
+}
+
+/// GetAttachment → decoded bytes of the first attachment (file content, or MIME of an attached item).
+pub fn parse_get_attachment(body: &str) -> Result<Vec<u8>> {
+    let doc = parse(body)?;
+    let msg = messages(&doc).into_iter().next().ok_or("EWS GetAttachment returned no response")??;
+    let att = child(msg, "Attachments").and_then(|a| a.children().find(Node::is_element)).ok_or("EWS GetAttachment returned no attachment")?;
+    let b64 = child(att, "Content").or_else(|| att.descendants().find(|n| n.is_element() && n.tag_name().name() == "MimeContent"))
+        .and_then(|n| n.text()).ok_or("EWS attachment has no content")?;
+    B64.decode(b64.split_whitespace().collect::<String>()).map_err(|_| "EWS attachment content is not base64".into())
 }
 
 /// Meeting requests whose MIME carries no `text/calendar`: start / end / location / organizer as properties.
@@ -210,6 +226,8 @@ pub struct Item {
     pub received: Option<DateTime<Utc>>,
     pub sent: Option<DateTime<Utc>>,
     pub attachments: Vec<(String, u64)>,
+    /// `AttachmentId` per entry of `attachments` (empty when the server sent none).
+    pub attachment_ids: Vec<String>,
     pub internet_message_id: String,
     pub in_reply_to: String,
     pub references: String,
@@ -231,6 +249,7 @@ fn item(c: Node<'_, '_>) -> Item {
         to: mailboxes(child(c, "ToRecipients")), cc: mailboxes(child(c, "CcRecipients")),
         received: utc(&text(child(c, "DateTimeReceived"))), sent: utc(&text(child(c, "DateTimeSent"))),
         attachments: child(c, "Attachments").map(|a| a.children().filter(Node::is_element).map(|a| (text(child(a, "Name")), text(child(a, "Size")).parse().unwrap_or(0))).collect()).unwrap_or_default(),
+        attachment_ids: child(c, "Attachments").map(|a| a.children().filter(Node::is_element).map(|a| child(a, "AttachmentId").and_then(|i| i.attribute("Id")).unwrap_or("").to_string()).collect()).unwrap_or_default(),
         internet_message_id: text(child(c, "InternetMessageId")), in_reply_to: text(child(c, "InReplyTo")), references: text(child(c, "References")),
         body: text(child(c, "Body")),
         start: utc(&text(child(c, "Start"))), end: utc(&text(child(c, "End"))), location: text(child(c, "Location")),
@@ -343,6 +362,8 @@ pub struct EwsProvider {
     known: HashSet<String>,
     /// Set after ErrorServerBusy: the rest of this run is skipped gracefully.
     throttled: Option<String>,
+    /// Read attachments of oversized items with GetAttachment (attachment collection on).
+    attachments: bool,
 }
 
 impl EwsProvider {
@@ -351,6 +372,7 @@ impl EwsProvider {
         let mut p = Self {
             client, configured_folders: super::arr(&cfg["folders"]).iter().any(|f| !s(f).trim().is_empty()),
             inbox: FolderInfo::default(), sent: None, known: [INBOX, SENT].iter().map(|f| f.to_string()).collect(), throttled: None,
+            attachments: false,
         };
         let body = p.call(&get_folder_xml(&[INBOX, SENT]))?;
         let mut res = parse_get_folder(&body)?.into_iter();
@@ -403,9 +425,10 @@ impl EwsProvider {
                         (synth_mime(&it), json!({"attachments": att}))
                     }
                 };
+                let attachments = if oversized && self.attachments { self.fetch_attachments(&it) } else { vec![] };
                 if is_meeting(&it.kind) && !has_calendar(&raw) { meetings.push((out.len(), r.id.clone())); }
                 out.push(RawMessage {
-                    uid: out.len() as u32 + 1, key: item_key(&r.id), size: r.size, partial: oversized, extra,
+                    uid: out.len() as u32 + 1, key: item_key(&r.id), size: r.size, partial: oversized, extra, attachments,
                     internal_date: r.received.or(it.received).map(|d| d.format("%d-%b-%Y %H:%M:%S +0000").to_string()), raw,
                 });
             }
@@ -429,6 +452,31 @@ impl EwsProvider {
             }
         }
         Ok((out, warnings, None))
+    }
+}
+
+impl EwsProvider {
+    /// Attachments of one oversized item, one `GetAttachment` each: ≤ 10, ≤ 20 MB (by the listed size and the
+    /// decoded content); failures are listed by name. Throttling stops attachment reads for the rest of the run.
+    fn fetch_attachments(&mut self, it: &Item) -> Vec<crate::attachments::Part> {
+        use crate::attachments::{MAX_FILE_BYTES, MAX_PER_MESSAGE, Part, REASON_NOT_FOUND, REASON_OVER_LIMIT, REASON_TOO_LARGE};
+        let mut out = vec![];
+        for (i, (name, size)) in it.attachments.iter().take(super::normalize::MAX_ATTACHMENTS).enumerate() {
+            let name = if name.is_empty() { "未命名附件" } else { name.as_str() };
+            let id = it.attachment_ids.get(i).map(String::as_str).unwrap_or("");
+            if i >= MAX_PER_MESSAGE { out.push(Part::missing(name, *size, REASON_OVER_LIMIT)); continue; }
+            if *size > MAX_FILE_BYTES { out.push(Part::missing(name, *size, REASON_TOO_LARGE)); continue; }
+            if id.is_empty() || self.throttled.is_some() { out.push(Part::missing(name, *size, REASON_NOT_FOUND)); continue; }
+            match self.call(&get_attachment_xml(id)).and_then(|b| parse_get_attachment(&b)) {
+                Ok(bytes) if bytes.len() as u64 <= MAX_FILE_BYTES => out.push(Part::fetched(name, bytes)),
+                Ok(bytes) => out.push(Part::missing(name, bytes.len() as u64, REASON_TOO_LARGE)),
+                Err(e) => {
+                    if is_throttled(&e) { self.throttled = Some(e); }
+                    out.push(Part::missing(name, *size, REASON_NOT_FOUND));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -516,6 +564,8 @@ impl MailProvider for EwsProvider {
     }
 
     fn close(&mut self) { self.client.close(); }
+
+    fn set_attachment_fetch(&mut self, on: bool) { self.attachments = on; }
 }
 
 #[cfg(test)]
@@ -559,7 +609,7 @@ mod tests {
 
     #[test]
     fn allow_list_refuses_everything_but_read_operations() {
-        for op in [get_folder_xml(&[INBOX, SENT]), find_folder_xml(0), find_item_xml(INBOX, "2026-12-01T00:00:00Z", 10), get_item_mime_xml(&["a"]), get_item_props_xml(&["a"]), get_item_meeting_xml(&["a"])] {
+        for op in [get_folder_xml(&[INBOX, SENT]), find_folder_xml(0), find_item_xml(INBOX, "2026-12-01T00:00:00Z", 10), get_item_mime_xml(&["a"]), get_item_props_xml(&["a"]), get_item_meeting_xml(&["a"]), get_attachment_xml("AAMkAtt=")] {
             let xml = envelope(&op);
             assert!(check_read_only(&xml).is_ok(), "{op}");
             assert!(!xml.contains("IsRead") && !xml.contains("ItemChanges"));
@@ -783,7 +833,7 @@ mod tests {
         let tmp = util::test_root();
         let out = tmp.path().join("inbox/work/mail/ex");
         let mut seen = json!({});
-        let res = super::super::sync_with(&out, &col(), &mut seen, &json!({}), &mut p).unwrap();
+        let res = super::super::sync_with(&out, &col(), &mut seen, &json!({}), &mut p, None).unwrap();
         assert_eq!((res["status"].as_str(), res["new_count"].as_u64()), (Some("ok"), Some(4)), "{res}");
         let cur = &res["cursor"]["folders"]["inbox"];
         assert_eq!(cur["last_received"], json!(utc_str(t_new)));
@@ -812,7 +862,7 @@ mod tests {
         // Second run: the boundary items (same timestamp as the cursor) are not fetched again.
         let n_get = |log: &Log| log.lock().unwrap().iter().filter(|(_, e)| e == "GetItem").count();
         let before = n_get(&log);
-        let res2 = super::super::sync_with(&out, &col(), &mut seen, &res["cursor"], &mut p).unwrap();
+        let res2 = super::super::sync_with(&out, &col(), &mut seen, &res["cursor"], &mut p, None).unwrap();
         assert_eq!((res2["new_count"].as_u64(), res2["messages_count"].as_u64()), (Some(0), Some(4)), "{res2}");
         assert_eq!(n_get(&log), before, "no GetItem for boundary duplicates");
         assert_eq!(res2["cursor"]["folders"]["inbox"], *cur);
@@ -820,6 +870,41 @@ mod tests {
         let second_run: Vec<_> = log.lock().unwrap()[first_run.len()..].to_vec();
         assert_eq!((p.connections(), &second_run[..2]), (2, &[(1, "t1".to_string()), (1, "t3".into())][..]));
         assert!(second_run.iter().all(|(c, _)| *c == 1));
+    }
+
+    #[test]
+    fn oversized_items_read_attachments_with_get_attachment_when_enabled() {
+        let t0 = Utc::now() - chrono::Duration::hours(2);
+        let script: Script = Arc::new(move |op: &str, body: &str| match op {
+            "GetFolder" => (200, get_folder_resp()),
+            "FindItem" => (200, find_item_resp(&[("Message", "AAMkBig=", t0, 5_000_000)], 1)),
+            "GetItem" => {
+                assert!(body.contains("<t:IncludeMimeContent>false") && body.contains("item:Attachments"));
+                (200, resp_doc(&ok_msg("GetItem", &format!(r#"<m:Items><t:Message><t:ItemId Id="AAMkBig="/><t:Subject>附件</t:Subject><t:DateTimeReceived>{0}</t:DateTimeReceived><t:HasAttachments>true</t:HasAttachments><t:Attachments><t:FileAttachment><t:AttachmentId Id="att-1"/><t:Name>deck.pdf</t:Name><t:Size>9</t:Size></t:FileAttachment><t:ItemAttachment><t:AttachmentId Id="att-2"/><t:Name>Fwd</t:Name><t:Size>40</t:Size></t:ItemAttachment><t:FileAttachment><t:AttachmentId Id="att-3"/><t:Name>video.mp4</t:Name><t:Size>30000000</t:Size></t:FileAttachment></t:Attachments><t:Body BodyType="Text">see</t:Body></t:Message></m:Items>"#, utc_str(t0)))))
+            }
+            "GetAttachment" => {
+                let ids: Vec<String> = Document::parse(body).unwrap().descendants().filter(|n| n.tag_name().name() == "AttachmentId").filter_map(|n| n.attribute("Id").map(str::to_string)).collect();
+                match ids.as_slice() {
+                    [id] if id == "att-1" => (200, resp_doc(&ok_msg("GetAttachment", &format!(r#"<m:Attachments><t:FileAttachment><t:AttachmentId Id="att-1"/><t:Name>deck.pdf</t:Name><t:Content>{}</t:Content></t:FileAttachment></m:Attachments>"#, B64.encode("%PDF-1.4\n"))))),
+                    [id] if id == "att-2" => (200, resp_doc(&ok_msg("GetAttachment", &format!(r#"<m:Attachments><t:ItemAttachment><t:AttachmentId Id="att-2"/><t:Message><t:MimeContent CharacterSet="UTF-8">{}</t:MimeContent></t:Message></t:ItemAttachment></m:Attachments>"#, B64.encode("Subject: fwd\r\n\r\nx"))))),
+                    other => panic!("unexpected attachment request {other:?}"),
+                }
+            }
+            other => panic!("unexpected EWS operation {other}"),
+        });
+        let (port, log) = spawn(script, 0, false);
+        let mut p = EwsProvider::open(client(port, PASSWORD), &json!({})).unwrap();
+        let inbox = Folder { raw: INBOX.into(), name: "Inbox".into(), is_sent: false };
+        let day = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let b = p.fetch_new(&inbox, &Value::Null, day, 10).unwrap();
+        assert!(b.messages[0].attachments.is_empty(), "off by default");
+        p.set_attachment_fetch(true);
+        let b = p.fetch_new(&inbox, &Value::Null, day, 10).unwrap();
+        use crate::attachments::Part;
+        assert_eq!(b.messages[0].attachments, vec![
+            Part::fetched("deck.pdf", b"%PDF-1.4\n".to_vec()), Part::fetched("Fwd", b"Subject: fwd\r\n\r\nx".to_vec()), Part::missing("video.mp4", 30_000_000, "too_large"),
+        ]);
+        assert!(log.lock().unwrap().iter().filter(|(_, e)| !e.starts_with('t')).all(|(_, e)| READ_OPERATIONS.contains(&e.as_str())));
     }
 
     #[test]

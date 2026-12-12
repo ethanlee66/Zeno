@@ -26,6 +26,8 @@ struct Marker { term: String, key: String, kind: &'static str }
 #[derive(Default)]
 struct Markers {
     strict: Vec<(String, Vec<Marker>)>,
+    /// Same filtered terms for every domain (strict or not): scored by [`infer_domain`].
+    all: Vec<(String, Vec<Marker>)>,
     raw: HashMap<String, HashSet<String>>,
     labels: HashMap<String, String>,
 }
@@ -107,7 +109,6 @@ fn build(root: &Path) -> Result<Markers> {
         out.labels.insert(d.id.clone(), d.label.clone());
         let list = terms.remove(&d.id).unwrap_or_default();
         out.raw.insert(d.id.clone(), list.iter().filter(|(_, k)| *k != "extra").map(|(t, _)| key(t)).collect());
-        if d.isolation != Isolation::Strict { continue; }
         let (mut seen, mut kept) = (HashSet::new(), vec![]);
         for (term, kind) in list {
             let term = term.trim().to_string();
@@ -117,7 +118,8 @@ fn build(root: &Path) -> Result<Markers> {
             { continue; }
             kept.push(Marker { term, key: k, kind });
         }
-        out.strict.push((d.id.clone(), kept));
+        if d.isolation == Isolation::Strict { out.strict.push((d.id.clone(), kept.clone())); }
+        out.all.push((d.id.clone(), kept));
     }
     Ok(out)
 }
@@ -156,6 +158,25 @@ pub fn check(root: &Path, target_domain: &str, texts: &[&str]) -> Result<Vec<Hit
         }
     }
     Ok(hits)
+}
+
+/// Domain whose marker terms (labels, aliases, chat keywords, repo names, extras — the guard's own term list, for
+/// every domain) occur most often in `texts`, with the matched terms. `None` when nothing matches or the best score
+/// is shared by several domains. Used to pick a card's domain in the all view, never to refuse anything.
+pub fn infer_domain(root: &Path, texts: &[&str]) -> Result<Option<(String, Vec<String>)>> {
+    let m = markers(root)?;
+    let lowered: Vec<_> = texts.iter().filter(|t| !t.trim().is_empty()).map(|t| t.to_lowercase()).collect();
+    if lowered.is_empty() { return Ok(None); }
+    let mut scored: Vec<(String, Vec<String>)> = m.all.iter().map(|(dom, list)| {
+        (dom.clone(), list.iter().filter(|mk| lowered.iter().any(|t| contains_term(t, mk))).map(|mk| mk.term.clone()).collect())
+    }).filter(|(_, hits): &(String, Vec<String>)| !hits.is_empty()).collect();
+    scored.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    Ok(match scored.as_slice() {
+        [] => None,
+        [only] => Some(only.clone()),
+        [a, b, ..] if a.1.len() > b.1.len() => Some(a.clone()),
+        _ => None,
+    })
 }
 
 pub fn refusal_message(root: &Path, target_domain: &str, hits: &[Hit]) -> String {

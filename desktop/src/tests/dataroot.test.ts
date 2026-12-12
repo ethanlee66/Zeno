@@ -106,6 +106,8 @@ describe("desktop data root", () => {
       fs.mkdirSync(path.dirname(bin), { recursive: true });
       fs.writeFileSync(bin, "");
       assert.equal(buildChildEnv(base, {}).ZENO_CALENDAR_BIN, bin);
+      assert.equal(buildChildEnv(base, { ZENO_STATE_DIR: "/inherited" }).ZENO_STATE_DIR, "/inherited");
+      assert.equal(buildChildEnv({ ...base, stateDir: "/trial-state" }, {}).ZENO_STATE_DIR, "/trial-state");
     });
   });
 });

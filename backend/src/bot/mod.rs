@@ -145,10 +145,19 @@ thread_local! {
     static TEST_OUTBOX: std::cell::RefCell<Option<std::rc::Rc<std::cell::RefCell<Vec<Value>>>>> = const { std::cell::RefCell::new(None) };
 }
 
-fn domain_label(root: &Path, domain: &str) -> String {
+pub(crate) fn domain_label(root: &Path, domain: &str) -> String {
     Todos::new(root).registry().ok()
         .and_then(|r| r.domains.into_iter().find(|d| d.id == domain).map(|d| d.label))
         .unwrap_or_else(|| domain.to_string())
+}
+
+/// Label of a task group: its domain's, or the labels of every domain a cross-domain group spans.
+pub(crate) fn group_label(root: &Path, group: &crate::task_groups::TaskGroup) -> String {
+    if let Some(d) = group.single_domain() { return domain_label(root, d); }
+    let mut doms: Vec<&str> = group.card_domains.values().map(String::as_str).collect();
+    doms.sort_unstable();
+    doms.dedup();
+    doms.into_iter().map(|d| domain_label(root, d)).collect::<Vec<_>>().join(" / ")
 }
 
 /// Shared outbound push gate: event enabled, no profile conflict, domain allowed, send card.
@@ -192,6 +201,23 @@ pub fn push_t3_proposal(root: &Path, proposal: &ActionProposal, label: &str) {
 }
 pub fn push_t3_finished(root: &Path, proposal: &ActionProposal, label: &str, status_label: &str, summary: &str) {
     push_event(root, "t3_finished", Some(&proposal.domain), Some(&hash_idem("t3f", &proposal.id)), "T3 finish push", || cards::t3_finished_card(crate::runtime::locale(root), proposal, label, status_label, summary));
+}
+/// Full-auto start (design task-sessions.md §15.2 step 5): one card per auto start with a 「停止」 button; shares the
+/// `t3_proposal` push switch and the domain gate.
+pub fn push_auto_started(root: &Path, proposal: &ActionProposal, label: &str) {
+    push_event(root, "t3_proposal", Some(&proposal.domain), Some(&hash_idem("t3a", &proposal.id)), "auto start push", || cards::auto_started_card(crate::runtime::locale(root), proposal, label, None));
+}
+/// A queued full-auto card held for its attachments (design task-sessions.md §15.4): one push per hold.
+pub fn push_auto_waiting(root: &Path, proposal: &ActionProposal, label: &str, text: &str) {
+    let since = proposal.waiting_inputs.as_ref().map(|w| w.since.as_str()).unwrap_or("");
+    push_event(root, "t3_proposal", Some(&proposal.domain), Some(&hash_idem("t3w", &format!("{}|{since}", proposal.id))), "auto waiting push", || cards::auto_waiting_card(crate::runtime::locale(root), proposal, label, text));
+}
+/// Task-group summary card (design §13.2 step 6); shares the `t3_finished` push switch and the domain gate. A
+/// cross-domain group (§14) is multi-domain content: skipped while the bot is restricted to one domain.
+pub fn push_task_group_done(root: &Path, group: &crate::task_groups::TaskGroup, summary: &str) {
+    push_event(root, "t3_finished", group.single_domain(), Some(&hash_idem("tgd", &group.id)), "task group push", || {
+        cards::task_group_card(crate::runtime::locale(root), group, &group_label(root, group), &[], Some(summary))
+    });
 }
 /// Coding-loop verdict card; shares the `t3_finished` push switch (it replaces that card while the loop is on).
 pub fn push_t3_verified(root: &Path, proposal: &ActionProposal, label: &str, conclusion: &str, body: &str) {

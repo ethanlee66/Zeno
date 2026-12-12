@@ -1,52 +1,89 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle, CheckCircle2, ChevronDown, Cpu, ExternalLink,
-  FileSearch, FolderGit2, GitBranch, Loader2, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, X,
+  FileSearch, FolderGit2, FolderOpen, GitBranch, Loader2, OctagonX, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, X,
 } from "lucide-react";
-import { ApiError, approveT3Proposal, fetchProposals, fetchT3Models, fetchT3ProposalStatus, openT3App, rejectT3Proposal, runPreDispatch } from "../api";
+import { ApiError, approveT3Proposal, fetchProposals, type T3ApprovePayload, type TaskInputParam, fetchT3ProposalStatus, openT3App, rejectT3Proposal, runPreDispatch, stopAutoCard } from "../api";
 import { zenoReaction } from "../configBus";
 import { useT } from "../i18n";
-import type { ActionProposal, DomainRepo, T3ModelsResponse } from "../types";
+import type { ActionProposal, DomainRepo, ModelSource, T3ModelsResponse, TaskInputRef, TaskType } from "../types";
 import { useDomains } from "../domains";
 import { errMsg, readJsonStorage, useAllDomainRepos, useCopyFeedback, useDomainRepos, writeJsonStorage } from "../utils/common";
 import { stripMarkdownToPlain } from "../utils/richText";
 import type { ToastFn } from "../utils/useTodoActions";
 import { CardChip, DecisionCard, StatusPill, type DecisionCardState } from "./ask/DecisionCard";
 import { getEffortDisplay } from "./ask/engineDisplay";
-import { T3ModelPicker, type T3ModelSelection } from "./T3ModelPicker";
-import { VerificationPanel } from "./VerificationPanel";
+import { cachedT3Models, EMPTY_T3_SELECTION, loadT3ModelsCached, T3ModelPicker, toT3Selection, type T3ModelSelection } from "./T3ModelPicker";
+import { NoteField, VerificationPanel } from "./VerificationPanel";
 import { DesignReviewSection, isDesignGate, PREDISPATCH_ACTIVE, PreDispatchBlock } from "./CodingLoopSections";
-import { Button, Checkbox, Collapsible, CopyIcon, Input, Select, Textarea, Tooltip, type SelectOption } from "./ui";
+import { AcceptanceEditor, AcceptanceList, cleanAcceptance, InputList, InputsEditor, isThirdParty, mentionsSourceFiles, TaskDeliveryPanel } from "./TaskSessionSections";
+import { Button, Checkbox, Collapsible, CopyIcon, Dialog, DialogContent, DialogTitle, Input, Select, Textarea, Tooltip, type SelectOption } from "./ui";
 
 const T3_MODEL_PREF_KEY = "zeno.t3.modelPref";
-let T3_MODELS_CACHE: T3ModelsResponse | null = null;
-let T3_MODELS_INFLIGHT: Promise<T3ModelsResponse> | null = null;
-
-function loadT3ModelsCached(): Promise<T3ModelsResponse> {
-  if (T3_MODELS_CACHE) return Promise.resolve(T3_MODELS_CACHE);
-  if (!T3_MODELS_INFLIGHT) {
-    T3_MODELS_INFLIGHT = fetchT3Models().then((r) => (T3_MODELS_CACHE = r)).finally(() => { T3_MODELS_INFLIGHT = null; });
-  }
-  return T3_MODELS_INFLIGHT;
-}
 
 export interface T3ApprovalCardProps {
   proposal: ActionProposal; repos?: DomainRepo[]; onUpdated?: (next: ActionProposal) => void;
   onTodoChanged?: () => void; onToast?: ToastFn; compact?: boolean; showContext?: boolean;
   domainLabel?: string; todoDone?: boolean; onReopenTodo?: () => Promise<void> | void;
+  /** Linked todo / source text; `[文件]` there shows the "attachments must be added by hand" note. */
+  sourceText?: string;
+  /** Card of a task group that waits for the group decision: collapsed until "edit", no own approve button; the
+   *  group card reads the current edits through `register` when the owner approves the whole group. */
+  groupMember?: GroupMemberProps;
+}
+/** The approve body this card would send, or why it cannot be approved yet. */
+export type GroupMemberEdit = { ok: true; hash: string; payload: T3ApprovePayload } | { ok: false; error: string };
+export interface GroupMemberProps {
+  /** The card waits for the group (group still pending, or the review card, which only the group starts). */
+  held: boolean;
+  register: (id: string, get: (() => GroupMemberEdit) | null) => void;
+  /** Shown as a chip (e.g. "independent review · starts after the summary"). */
+  badge?: string;
+  /** Second chip, highlighted (e.g. the review card of a cross-domain group takes other domains' deliverables). */
+  warnBadge?: string;
 }
 
 interface LiveT3Summary { status?: string; isActive: boolean; provider?: string; model?: string; updatedAt?: string; latestText?: string; }
-interface T3FormState { repoPath: string; title: string; prompt: string; useWorktree: boolean; baseRef: string; branch: string; openApp: boolean; moveTodo: boolean; designFirst: boolean; }
+interface T3FormState {
+  repoPath: string; title: string; prompt: string; useWorktree: boolean; baseRef: string; branch: string; openApp: boolean; moveTodo: boolean; designFirst: boolean;
+  /** Task sessions: run in the card's own session folder instead of a repo / directory. */
+  session: boolean; acceptance: string[]; inputs: TaskInputRef[];
+  /** Owner's picks for ambiguous source attachments: note key → attachment id. */
+  picks: Record<string, string>;
+}
 
 const CUSTOM_REPO = "__custom_repo__";
+const SESSION_DIR_OPTION = "__session_dir__";
+const isTaskSession = (p: ActionProposal) => (p.payload.task_session_version ?? 0) >= 1;
+/** The card's own `<state>/t3-workspace/<domain>/<id>` folder (a custom non-git directory is also `session_dir`, but not this). */
+const isOwnSessionDir = (p: ActionProposal) =>
+  isTaskSession(p) && p.payload.workspace_kind === "session_dir" && p.payload.repo_path.replace(/\/+$/, "").endsWith(`/${p.domain}/${p.id}`);
 const ACTIVE_T3_STATUSES = new Set(["running", "working", "in_progress", "executing", "queued", "pending", "waiting", "starting"]);
 const plainTitle = (raw: string) => stripMarkdownToPlain(raw) || raw.trim();
+/** Default models (design task-sessions.md §16): a session folder is a non-code task, anything else a code task. */
+const typeOfKind = (kind: string | undefined): TaskType => (kind === "session_dir" ? "general" : "code");
+/** `verify.card.modelSource` key of one of Zeno's defaults (none for an explicit pick or T3's default, which is already
+ *  the picker's own chip). */
+const sourceKey = (source: ModelSource | undefined, type: TaskType) => {
+  if (source === "type_default") return `type_default_${type}`;
+  return source === "global_default" ? source : null;
+};
 const formFromProposal = (p: ActionProposal): T3FormState => ({
   repoPath: p.payload.repo_path, title: plainTitle(p.payload.title), prompt: p.payload.prompt,
   useWorktree: p.payload.use_worktree, baseRef: p.payload.base_ref ?? "", branch: p.payload.branch ?? "",
   openApp: p.payload.open_app, moveTodo: p.payload.move_todo_to_active, designFirst: p.payload.design_first ?? false,
+  session: isOwnSessionDir(p), acceptance: p.payload.acceptance ?? [], inputs: p.payload.inputs ?? [], picks: {},
 });
+/** Workspace picker value: the session-folder option, the custom-path option, or the selected repo. */
+const workspaceValue = (session: boolean, customPath: string | null, repoPath: string) => {
+  if (session) return SESSION_DIR_OPTION;
+  return customPath !== null ? CUSTOM_REPO : repoPath;
+};
+const inputParam = (i: TaskInputRef): TaskInputParam => {
+  if (i.kind === "group_deliverable") return { kind: "group_deliverable", group: i.group ?? "", proposal: i.proposal ?? "", index: i.index ?? 0 };
+  if (i.kind === "source_attachment") return { kind: "source_attachment", source_id: i.source_id ?? "", attachment_id: i.attachment_id ?? "" };
+  return i.kind === "chat_attachment" ? { session: i.session ?? "", id: i.id ?? "" } : { path: i.path ?? "" };
+};
 
 function parseT3Status(raw: Record<string, unknown>): LiveT3Summary {
   const t = (raw.thread && typeof raw.thread === "object" ? raw.thread : raw) as Record<string, unknown>;
@@ -94,7 +131,7 @@ const STATUS_BADGE_MAP = {
 
 export function T3ApprovalCard({
   proposal: initialProposal, repos: providedRepos, onUpdated, onTodoChanged, onToast,
-  compact = false, showContext = true, domainLabel, todoDone = false, onReopenTodo,
+  compact = false, showContext = true, domainLabel, todoDone = false, onReopenTodo, sourceText, groupMember,
 }: T3ApprovalCardProps) {
   const t = useT();
   const tc = t.verify.card;
@@ -102,28 +139,33 @@ export function T3ApprovalCard({
   const [proposal, setProposal] = useState<ActionProposal>(initialProposal);
   const { repos: loadedRepos } = useDomainRepos(proposal.domain, providedRepos);
   const domains = useDomains();
+  // All-view cards drafted without a domain show where Zeno filed them (reason in the tooltip).
+  const inferredLabel = proposal.inferred_domain ? tc.inferredDomain(domainLabel || domains.labelOf(proposal.domain)) : null;
   const allRepos = useAllDomainRepos(proposal.status === "pending_approval" || proposal.status === "failed");
   const [customPath, setCustomPath] = useState<string | null>(null);
-  const [t3Models, setT3Models] = useState<T3ModelsResponse | null>(() => T3_MODELS_CACHE);
+  const [t3Models, setT3Models] = useState<T3ModelsResponse | null>(() => cachedT3Models());
   const [form, setForm] = useState<T3FormState>(() => formFromProposal(initialProposal));
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [groupExpanded, setGroupExpanded] = useState(false);
 
-  const initialModelSelection = useMemo<T3ModelSelection>(() => {
+  // `touched`: the owner's own pick (or the remembered one pre-filled on a card without a model) — sent on approval and
+  // stored as `explicit`. An untouched card sends no model, so the server keeps or re-resolves the card's default.
+  const initialModel = useMemo<{ sel: T3ModelSelection; touched: boolean }>(() => {
     const [pProv, pMod] = [initialProposal.payload.provider?.trim() ?? "", initialProposal.payload.model?.trim() ?? ""];
-    if (pProv || pMod) {
-      const [optionId = "", optionValue = ""] = Object.entries(initialProposal.payload.model_options ?? {})[0] ?? [];
-      return { provider: pProv, model: pMod, optionId, optionValue };
-    }
+    if (pProv || pMod) return { sel: toT3Selection(pProv, pMod, initialProposal.payload.model_options), touched: false };
     const s = readJsonStorage<Partial<T3ModelSelection> | null>(T3_MODEL_PREF_KEY, null);
-    if (s && typeof s.provider === "string" && typeof s.model === "string") {
-      return { provider: s.provider, model: s.model, optionId: typeof s.optionId === "string" ? s.optionId : "", optionValue: typeof s.optionValue === "string" ? s.optionValue : "" };
+    if (s && typeof s.provider === "string" && typeof s.model === "string" && (s.provider || s.model)) {
+      return { sel: { provider: s.provider, model: s.model, optionId: typeof s.optionId === "string" ? s.optionId : "", optionValue: typeof s.optionValue === "string" ? s.optionValue : "" }, touched: true };
     }
-    return { provider: "", model: "", optionId: "", optionValue: "" };
+    return { sel: EMPTY_T3_SELECTION, touched: false };
   }, [initialProposal.id, initialProposal.payload.provider, initialProposal.payload.model, initialProposal.payload.model_options]);
 
-  const [modelSelection, setModelSelection] = useState<T3ModelSelection>(initialModelSelection);
-  const [busy, setBusy] = useState<"approve" | "reject" | "open" | "status" | "reopen" | "locate" | null>(null);
+  const [modelSelection, setModelSelection] = useState<T3ModelSelection>(initialModel.sel);
+  const [modelTouched, setModelTouched] = useState(initialModel.touched);
+  const [busy, setBusy] = useState<"approve" | "reject" | "open" | "status" | "reopen" | "locate" | "stop" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(initialProposal.last_error ?? null);
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
   const [liveStatus, setLiveStatus] = useState<LiveT3Summary | null>(null);
   const copyId = useCopyFeedback(1400);
   const patchForm = useCallback((patch: Partial<T3FormState>) => setForm((f) => ({ ...f, ...patch })), []);
@@ -136,8 +178,8 @@ export function T3ApprovalCard({
   useEffect(() => {
     if (initialProposal === selfPushed.current) { setProposal(initialProposal); return; }
     setProposal(initialProposal); setForm(formFromProposal(initialProposal));
-    setErrorMsg(initialProposal.last_error ?? null); setModelSelection(initialModelSelection); setCustomPath(null);
-  }, [initialProposal, initialModelSelection]);
+    setErrorMsg(initialProposal.last_error ?? null); setModelSelection(initialModel.sel); setModelTouched(initialModel.touched); setCustomPath(null);
+  }, [initialProposal, initialModel]);
   useEffect(() => { setLiveStatus(null); setDetailsOpen(false); }, [initialProposal.id]);
   useEffect(() => {
     let cancelled = false;
@@ -154,16 +196,41 @@ export function T3ApprovalCard({
     };
     push(proposal.domain, loadedRepos);
     for (const [d, list] of Object.entries(allRepos)) if (d !== proposal.domain) push(d, list);
-    if (seen.has(proposal.payload.repo_path)) return entries;
+    // A task-session card's own folder is offered as the "session folder" option, never as a repo.
+    if (seen.has(proposal.payload.repo_path) || isOwnSessionDir(proposal)) return entries;
     const own: DomainRepo = { name: proposal.payload.repo_name, path: proposal.payload.repo_path, exists: true, is_git: proposal.payload.use_worktree, default_branch: proposal.payload.base_ref, keywords: [], source: "proposal" };
     return [{ repo: own, domain: proposal.domain }, ...entries];
-  }, [loadedRepos, allRepos, proposal.domain, proposal.payload.base_ref, proposal.payload.repo_name, proposal.payload.repo_path, proposal.payload.use_worktree]);
+  }, [loadedRepos, allRepos, proposal]);
 
-  const selectedRepo = customPath !== null ? undefined : (selectableRepos.find((e) => e.repo.path === form.repoPath) ?? selectableRepos[0])?.repo;
+  const taskSession = isTaskSession(proposal);
+  const selectedRepo = customPath !== null || form.session ? undefined : (selectableRepos.find((e) => e.repo.path === form.repoPath) ?? selectableRepos[0])?.repo;
   const repoOptions = useMemo<SelectOption[]>(() => [
+    ...(taskSession ? [{ value: SESSION_DIR_OPTION, label: tc.sessionDir, description: tc.sessionDirDesc }] : []),
     ...selectableRepos.map(({ repo, domain }) => ({ value: repo.path, label: repo.name, description: domain === proposal.domain ? repo.path : `${domains.labelOf(domain)} · ${repo.path}` })),
     { value: CUSTOM_REPO, label: tc.customPath, description: tc.customPathDesc },
-  ], [selectableRepos, proposal.domain, domains, tc]);
+  ], [taskSession, selectableRepos, proposal.domain, domains, tc]);
+  // Session folders (own or a non-git directory) get `inputs/` copied on approval; repo workspaces only list them.
+  const copiesInputs = form.session || selectedRepo?.is_git === false;
+  const attachmentNotes = useMemo(() => proposal.payload.source_attachments ?? [], [proposal.payload.source_attachments]);
+  // The "add by hand" hint only when nothing could be collected from the source messages.
+  const collectedAny = form.inputs.some(isThirdParty) || attachmentNotes.some((n) => n.status === "pending_pick");
+  const sourceHasFiles = useMemo(() => mentionsSourceFiles(`${sourceText ?? ""}\n${proposal.payload.prompt}`), [sourceText, proposal.payload.prompt]) && !collectedAny;
+
+  // Moving an untouched card to the other task type re-resolves its default model on the server (design §16); the
+  // server's own preview (`task_defaults`) is shown here. The owner's pick, a model the brain named, and cards drafted
+  // before default models keep their model.
+  const storedType = typeOfKind(proposal.payload.workspace_kind);
+  const formType: TaskType = form.session || selectedRepo?.is_git === false ? "general" : "code";
+  const storedSource = proposal.payload.model_source;
+  const reResolves = !modelTouched && Boolean(storedSource) && storedSource !== "explicit" && formType !== storedType;
+  const preview = reResolves ? t3Models?.task_defaults?.[formType] ?? null : null;
+  const shownSelection = preview ? toT3Selection(preview.provider, preview.model, preview.options) : modelSelection;
+  const sourceLabel = (source: ModelSource | undefined, type: TaskType) => {
+    const key = sourceKey(source, type);
+    return key ? tc.modelSource[key] : null;
+  };
+  const shownSourceLabel = modelTouched ? null : sourceLabel(preview?.source ?? storedSource, preview ? formType : storedType);
+  const pickModel = (next: T3ModelSelection) => { setModelSelection(next); setModelTouched(true); };
 
   const editable = proposal.status === "pending_approval" || proposal.status === "failed";
   const isExecuted = proposal.status === "executed";
@@ -173,38 +240,70 @@ export function T3ApprovalCard({
 
   function handleRepoChange(nextPath: string) {
     // A new target never inherits the previous repo's base ref; worktree follows whether it is git.
-    if (nextPath === CUSTOM_REPO) { setCustomPath(""); patchForm({ repoPath: "", baseRef: "", useWorktree: true }); return; }
+    if (nextPath === SESSION_DIR_OPTION) { setCustomPath(null); patchForm({ session: true }); return; }
+    if (nextPath === CUSTOM_REPO) { setCustomPath(""); patchForm({ session: false, repoPath: "", baseRef: "", useWorktree: true }); return; }
     setCustomPath(null);
     const m = selectableRepos.find((e) => e.repo.path === nextPath)?.repo;
-    patchForm({ repoPath: nextPath, baseRef: m?.default_branch ?? "", useWorktree: m?.is_git ?? true });
+    patchForm({ session: false, repoPath: nextPath, baseRef: m?.default_branch ?? "", useWorktree: m?.is_git ?? true });
   }
+
+  /** The approve payload of the current form (shared by the card's own approve and its task group's). */
+  function buildApprove(): { payload: T3ApprovePayload; pref: Partial<T3ModelSelection> | null } | { error: string; openDetails?: boolean } {
+    const [cleanTitle, cleanPrompt] = [form.title.trim(), form.prompt.trim()];
+    if (!cleanTitle || !cleanPrompt) return { error: tc.needTitlePrompt, openDetails: true };
+    if (!form.session && !form.repoPath.trim()) return { error: tc.needPath };
+    const [cleanProvider, cleanModel] = [modelSelection.provider.trim(), modelSelection.model.trim()];
+    if (modelTouched && cleanProvider && !cleanModel) return { error: tc.needModel };
+    const optId = modelSelection.optionId.trim() || activeOptDesc?.id || "";
+    const optVal = modelSelection.optionValue.trim();
+    return {
+      pref: modelTouched ? { provider: cleanProvider, model: cleanModel, optionId: optId || undefined, optionValue: optVal || undefined } : null,
+      payload: {
+          ...(form.session
+            ? { workspace_kind: "session_dir" as const, use_worktree: false, design_first: false }
+            : {
+              repo_path: form.repoPath.trim(), repo_name: customPath !== null ? undefined : selectedRepo?.name ?? proposal.payload.repo_name,
+              use_worktree: form.useWorktree, design_first: form.designFirst,
+              base_ref: form.useWorktree ? form.baseRef.trim() || undefined : undefined,
+              branch: form.useWorktree ? form.branch.trim() || undefined : undefined,
+            }),
+          title: cleanTitle, prompt: cleanPrompt,
+          ...(modelTouched ? {
+            provider: cleanProvider, model: cleanModel,
+            model_options: cleanProvider && cleanModel && optId && optVal ? { [optId]: optVal } : {},
+          } : {}),
+          open_app: form.openApp, move_todo_to_active: form.moveTodo,
+          ...(proposal.payload.context_files ? { context_files: proposal.payload.context_files } : {}),
+          ...(taskSession ? { acceptance: cleanAcceptance(form.acceptance), inputs: form.inputs.map(inputParam) } : {}),
+          ...(taskSession && Object.keys(form.picks).length > 0 ? { attachment_picks: Object.entries(form.picks).map(([key, attachment_id]) => ({ key, attachment_id })) } : {}),
+      },
+    };
+  }
+
+  // Task group member: the group card asks for the latest edits when the owner approves the whole group.
+  const buildRef = useRef(buildApprove);
+  buildRef.current = buildApprove;
+  const groupHeld = Boolean(groupMember?.held) && proposal.status === "pending_approval";
+  const registerGroup = groupMember?.register;
+  useEffect(() => {
+    if (!groupHeld || !registerGroup) return;
+    registerGroup(proposal.id, () => {
+      const built = buildRef.current();
+      if ("error" in built) { setGroupExpanded(true); if (built.openDetails) setDetailsOpen(true); setErrorMsg(built.error); return { ok: false, error: built.error }; }
+      return { ok: true, hash: proposal.content_hash, payload: built.payload };
+    });
+    return () => registerGroup(proposal.id, null);
+  }, [groupHeld, registerGroup, proposal.id, proposal.content_hash]);
 
   async function handleApprove() {
     if (busy) return;
-    const [cleanTitle, cleanPrompt] = [form.title.trim(), form.prompt.trim()];
-    if (!cleanTitle || !cleanPrompt) { setDetailsOpen(true); setErrorMsg(tc.needTitlePrompt); return; }
-    if (!form.repoPath.trim()) { setErrorMsg(tc.needPath); return; }
-    const [cleanProvider, cleanModel] = [modelSelection.provider.trim(), modelSelection.model.trim()];
-    if (cleanProvider && !cleanModel) { setErrorMsg(tc.needModel); return; }
-    const optId = modelSelection.optionId.trim() || activeOptDesc?.id || "";
-    const optVal = modelSelection.optionValue.trim();
+    const built = buildApprove();
+    if ("error" in built) { if (built.openDetails) setDetailsOpen(true); setErrorMsg(built.error); return; }
 
     setBusy("approve"); setErrorMsg(null);
     try {
-      const res = await approveT3Proposal({
-        domain: proposal.domain, id: proposal.id, expected_hash: proposal.content_hash,
-        payload: {
-          repo_path: form.repoPath.trim(), repo_name: customPath !== null ? undefined : selectedRepo?.name ?? proposal.payload.repo_name,
-          title: cleanTitle, prompt: cleanPrompt, use_worktree: form.useWorktree,
-          base_ref: form.useWorktree ? form.baseRef.trim() || undefined : undefined,
-          branch: form.useWorktree ? form.branch.trim() || undefined : undefined,
-          provider: cleanProvider, model: cleanModel,
-          model_options: cleanProvider && cleanModel && optId && optVal ? { [optId]: optVal } : {},
-          open_app: form.openApp, move_todo_to_active: form.moveTodo, design_first: form.designFirst,
-          ...(proposal.payload.context_files ? { context_files: proposal.payload.context_files } : {}),
-        },
-      });
-      writeJsonStorage(T3_MODEL_PREF_KEY, { provider: cleanProvider, model: cleanModel, optionId: optId || undefined, optionValue: optVal || undefined });
+      const res = await approveT3Proposal({ domain: proposal.domain, id: proposal.id, expected_hash: proposal.content_hash, payload: built.payload });
+      if (built.pref) writeJsonStorage(T3_MODEL_PREF_KEY, built.pref);
       if (res.proposal) { setProposal(res.proposal); onUpdated?.(res.proposal); }
       if (res.todo_moved) onTodoChanged?.();
       zenoReaction.emit("wink");
@@ -298,18 +397,85 @@ export function T3ApprovalCard({
   const cardState: DecisionCardState = isExecuted ? (isLiveFailed ? "danger" : isLiveCancelled ? "muted" : "done") : isRejected ? "muted" : proposal.status === "failed" ? "danger" : "pending";
 
   const receipt = proposal.receipt;
+  // Full-auto mode (design task-sessions.md §15): queued / running badges and the owner's stop switch.
+  const autoState = proposal.auto_state ?? null;
+  const autoQueued = proposal.status === "pending_approval" && autoState === "queued";
+  const autoRunning = isExecuted && autoState === "started" && !receipt?.harvested_at;
+  // Held for its attachments (§15.4): WeChat files not downloaded yet, or ambiguous ones to pick.
+  const autoWaiting = autoQueued && proposal.waiting_inputs ? proposal.waiting_inputs : null;
+  const autoChip = (() => {
+    if (autoWaiting) return tc.autoWaiting;
+    if (autoQueued) return tc.autoQueued;
+    if (autoRunning) return tc.autoRunning;
+    if (autoState === "stopped") return tc.autoStopped;
+    return proposal.approved_by === "auto" ? tc.autoStarted : null;
+  })();
+  const autoChipClass = (() => {
+    if (autoState === "stopped") return "border-stone-200 bg-stone-50 text-stone-500";
+    if (autoWaiting) return "border-amber-200 bg-amber-50 text-amber-700";
+    return "border-violet-200 bg-violet-50 text-violet-700";
+  })();
+  const canStopAuto = autoState === "queued" || autoState === "started";
+  const stopButton = canStopAuto ? (
+    <Tooltip content={tc.autoStopTip}>
+      <span className="inline-flex">
+        <Button variant="danger-ghost" size="xs" loading={busy === "stop"} disabled={busy !== null} onClick={() => void handleStopAuto()}>
+          {busy !== "stop" && <OctagonX className="h-3 w-3" />}{tc.autoStop}
+        </Button>
+      </span>
+    </Tooltip>
+  ) : null;
+  async function handleStopAuto() {
+    if (busy) return;
+    setBusy("stop");
+    try {
+      const res = await stopAutoCard(proposal.domain, proposal.id);
+      setProposal(res.proposal); onUpdated?.(res.proposal); onToast?.(tc.autoStoppedToast);
+    } catch (err) { onToast?.(errMsg(err, tc.autoStopFailed)); }
+    finally { setBusy(null); }
+  }
+  const ownSessionDir = isOwnSessionDir(proposal);
+  const optionsLabel = form.session ? tc.optionsSession : tc.options;
+  const createLabel = form.designFirst && !form.session ? tc.approveDesign : tc.approveCreate;
+  const approveLabel = proposal.status === "failed" ? tc.retry : createLabel;
   const displayTitle = plainTitle(form.title || proposal.payload.title);
   const displayReason = proposal.payload.reason?.trim() ?? "";
   const receiptModel = liveStatus?.model || receipt?.model || proposal.payload.model;
   const receiptEffortVal = Object.values(proposal.payload.model_options ?? {})[0];
   const receiptEffort = receiptEffortVal ? getEffortDisplay(receiptEffortVal) : null;
+  const receiptSourceLabel = sourceLabel(proposal.payload.model_source, storedType);
 
   return (
     <DecisionCard
       state={cardState} accent="indigo" icon={Terminal} title={tc.title} compact={compact} active={isLiveRunning || proposal.status === "executing"}
-      chips={domainLabel || isAuto ? (<>{domainLabel && <CardChip>{domainLabel}</CardChip>}{isAuto && <CardChip className="border-violet-200 bg-violet-50 text-violet-700">{tc.autoDrafted}</CardChip>}</>) : undefined}
+      chips={domainLabel || inferredLabel || isAuto || autoChip || groupMember?.badge || groupMember?.warnBadge ? (<>
+        {inferredLabel ? (
+          <Tooltip content={proposal.domain_reason || inferredLabel}><span><CardChip className="border-sky-200 bg-sky-50 text-sky-700">{inferredLabel}</CardChip></span></Tooltip>
+        ) : domainLabel && <CardChip>{domainLabel}</CardChip>}
+        {isAuto && <CardChip className="border-violet-200 bg-violet-50 text-violet-700">{tc.autoDrafted}</CardChip>}
+        {autoChip && <CardChip className={autoChipClass}>{autoChip}</CardChip>}
+        {groupMember?.badge && <CardChip className="border-indigo-200 bg-indigo-50 text-indigo-700">{groupMember.badge}</CardChip>}
+        {groupMember?.warnBadge && <CardChip className="border-amber-200 bg-amber-50 text-amber-700">{groupMember.warnBadge}</CardChip>}
+      </>) : undefined}
       status={<StatusPill tone={badgeCfg.tone} icon={"icon" in badgeCfg ? badgeCfg.icon : undefined} spin={"spin" in badgeCfg ? badgeCfg.spin : undefined}>{tc.status[statusKey]}</StatusPill>}
     >
+      {autoWaiting && (
+        <div className="mt-2.5 flex flex-wrap items-start justify-between gap-2 rounded-lg border border-amber-200/90 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
+          <div className="min-w-0 flex-1 space-y-0.5 leading-relaxed">
+            {autoWaiting.files.length > 0 && <div className="break-words font-medium">{tc.autoWaitingFiles(autoWaiting.files.join(tc.autoWaitingSep))}</div>}
+            {(autoWaiting.picks?.length ?? 0) > 0 && <div className="break-words font-medium">{tc.autoWaitingPicks((autoWaiting.picks ?? []).join(tc.autoWaitingSep))}</div>}
+            <div className="text-amber-800">{tc.autoWaitingHint}</div>
+          </div>
+          {stopButton}
+        </div>
+      )}
+      {autoQueued && !autoWaiting && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-200/80 bg-violet-50/60 px-3 py-2 text-xs text-violet-800">
+          <span className="min-w-0 flex-1 leading-relaxed">{tc.autoQueuedHint}</span>
+          {stopButton}
+        </div>
+      )}
+      {!autoQueued && editable && proposal.auto_note && <p className="mt-2 text-xs leading-relaxed text-amber-700">{proposal.auto_note}</p>}
       {showContext && !isRejected && !isExecuted && (displayTitle || displayReason) && (
         <div className="mt-2.5 space-y-1">
           {displayTitle && <div className="text-sm font-semibold leading-snug text-stone-900">{displayTitle}</div>}
@@ -317,7 +483,16 @@ export function T3ApprovalCard({
         </div>
       )}
 
-      {editable && (
+      {groupHeld && !groupExpanded && (
+        <div className="mt-2 flex items-center justify-between gap-2 text-xs text-stone-500">
+          <span className="min-w-0 truncate">{ownSessionDir ? tc.sessionDir : proposal.payload.repo_name}{proposal.payload.acceptance?.length ? ` · ${tc.groupAcceptance(proposal.payload.acceptance.length)}` : ""}</span>
+          <Button variant="ghost" size="xs" onClick={() => setGroupExpanded(true)} className="text-stone-500 hover:text-stone-800">
+            <SlidersHorizontal className="h-3 w-3" />{tc.groupEdit}
+          </Button>
+        </div>
+      )}
+
+      {editable && (!groupHeld || groupExpanded) && (
         <div className="mt-3 space-y-2.5">
           {todoDone && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-200/90 bg-amber-50/80 px-3 py-2 text-xs leading-relaxed text-amber-900">
@@ -327,19 +502,41 @@ export function T3ApprovalCard({
           )}
 
           <div className={`grid grid-cols-1 gap-2.5 ${compact ? "" : "sm:grid-cols-[minmax(0,1fr)_minmax(0,1.8fr)]"}`}>
-            <div className="min-w-0 space-y-1" title={selectedRepo?.path}>
-              <label className="flex items-center gap-1.5 text-xs font-medium text-stone-500"><FolderGit2 className="h-3.5 w-3.5 text-stone-400" />{tc.repo}</label>
-              <Select value={customPath !== null ? CUSTOM_REPO : form.repoPath} onValueChange={handleRepoChange} options={repoOptions} size="md" disabled={busy !== null} aria-label={tc.repoAria} triggerClassName="h-9 w-full px-3 text-sm font-medium text-stone-800" contentClassName="max-w-[min(520px,calc(100vw-2rem))]" />
+            <div className="min-w-0 space-y-1">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-stone-500">{form.session ? <FolderOpen className="h-3.5 w-3.5 text-stone-400" /> : <FolderGit2 className="h-3.5 w-3.5 text-stone-400" />}{tc.repo}</label>
+              <Select value={workspaceValue(form.session, customPath, form.repoPath)} onValueChange={handleRepoChange} options={repoOptions} size="md" disabled={busy !== null} aria-label={tc.repoAria} triggerClassName="h-9 w-full px-3 text-sm font-medium text-stone-800" contentClassName="max-w-[min(520px,calc(100vw-2rem))]" />
               {customPath !== null && (
                 <Input size="sm" type="text" value={customPath} disabled={busy !== null} autoFocus placeholder="/Users/you/code/project" aria-label={tc.customPathAria}
                   onChange={(e) => { setCustomPath(e.target.value); patchForm({ repoPath: e.target.value }); }} className="bg-stone-50/70 font-mono text-xs focus:bg-white" />
               )}
             </div>
             <div className="min-w-0 space-y-1">
-              <label className="flex items-center gap-1.5 text-xs font-medium text-stone-500"><Cpu className="h-3.5 w-3.5 text-stone-400" />{tc.model}</label>
-              <T3ModelPicker t3Models={t3Models} value={modelSelection} onChange={setModelSelection} disabled={busy !== null} />
+              <label className="flex items-center gap-1.5 text-xs font-medium text-stone-500">
+                <Cpu className="h-3.5 w-3.5 text-stone-400" />{tc.model}
+                {shownSourceLabel && <span className="font-normal text-stone-400">· {shownSourceLabel}</span>}
+              </label>
+              <T3ModelPicker t3Models={t3Models} value={shownSelection} onChange={pickModel} disabled={busy !== null} />
             </div>
           </div>
+
+          {taskSession && (
+            <div className="space-y-3 rounded-lg border border-stone-200/80 bg-white/80 p-3">
+              <AcceptanceEditor items={form.acceptance} disabled={busy !== null} onChange={(acceptance) => patchForm({ acceptance })} />
+              {(copiesInputs || form.inputs.length > 0 || attachmentNotes.length > 0) && (
+                <div className="border-t border-stone-100 pt-2.5">
+                  <InputsEditor
+                    items={form.inputs} disabled={busy !== null} sessionDir={copiesInputs} sourceHasFiles={sourceHasFiles} onChange={(inputs) => patchForm({ inputs })}
+                    notes={attachmentNotes} picks={form.picks}
+                    onPick={(key, id) => {
+                      const picks = { ...form.picks };
+                      if (id) picks[key] = id; else delete picks[key];
+                      patchForm({ picks });
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           <Collapsible open={detailsOpen}>
             <div className="space-y-3 rounded-lg border border-stone-200/80 bg-white/80 p-3">
@@ -347,7 +544,7 @@ export function T3ApprovalCard({
                 <label className="text-xs font-medium text-stone-500">{tc.sessionTitle}</label>
                 <Input size="sm" type="text" value={form.title} disabled={busy !== null} onChange={(e) => patchForm({ title: e.target.value })} />
               </div>
-              <div className="space-y-2">
+              {!form.session && <div className="space-y-2">
                 <CheckLabel checked={form.useWorktree} disabled={busy !== null || selectedRepo?.is_git === false} onChange={(useWorktree) => patchForm({ useWorktree })} label={tc.worktree} icon={<GitBranch className="h-3.5 w-3.5 shrink-0 text-indigo-600" />} className="gap-2 text-xs font-medium text-stone-700" />
                 <Collapsible open={form.useWorktree}>
                   <div className="grid grid-cols-1 gap-2 pt-0.5 sm:grid-cols-2">
@@ -355,43 +552,49 @@ export function T3ApprovalCard({
                     <div className="space-y-0.5"><span className="text-2xs font-medium text-stone-400">{tc.branch}</span><Input size="sm" type="text" value={form.branch} disabled={busy !== null} onChange={(e) => patchForm({ branch: e.target.value })} placeholder="zeno/fix-task" className="bg-stone-50/70 font-mono text-xs focus:bg-white" /></div>
                   </div>
                 </Collapsible>
-              </div>
+              </div>}
               <div className="space-y-1">
                 <label className="text-xs font-medium text-stone-500">{tc.prompt}</label>
                 <Textarea value={form.prompt} disabled={busy !== null} onChange={(e) => patchForm({ prompt: e.target.value })} rows={8} className="resize-y p-2.5 text-xs leading-relaxed text-stone-800" />
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 text-xs text-stone-600">
                 <CheckLabel checked={form.openApp} disabled={busy !== null} onChange={(openApp) => patchForm({ openApp })} label={tc.openApp} />
-                <CheckLabel checked={form.designFirst} disabled={busy !== null} onChange={(designFirst) => patchForm({ designFirst })} label={tc.designFirst} />
+                {!form.session && <CheckLabel checked={form.designFirst} disabled={busy !== null} onChange={(designFirst) => patchForm({ designFirst })} label={tc.designFirst} />}
                 {proposal.todo_id && <CheckLabel checked={form.moveTodo} disabled={busy !== null} onChange={(moveTodo) => patchForm({ moveTodo })} label={tc.moveTodo} />}
               </div>
             </div>
           </Collapsible>
 
-          <PreDispatchBlock proposal={proposal} formRepoPath={form.repoPath} onProposal={adoptProposal} onToast={onToast} />
+          {!form.session && <PreDispatchBlock proposal={proposal} formRepoPath={form.repoPath} onProposal={adoptProposal} onToast={onToast} />}
 
           {errorMsg && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700">{errorMsg}</div>}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <button type="button" onClick={() => setDetailsOpen((v) => !v)} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-800">
               <SlidersHorizontal className="h-3.5 w-3.5 text-stone-400" />
-              <span>{detailsOpen ? tc.collapseOptions : tc.options}</span>
+              <span>{detailsOpen ? tc.collapseOptions : optionsLabel}</span>
               <ChevronDown className={`h-3 w-3 transition-transform duration-200 ${detailsOpen ? "rotate-180" : ""}`} />
             </button>
             <div className="ml-auto flex flex-wrap items-center gap-2">
-              <Tooltip content={tc.locateTip}>
-                <span className="inline-flex">
-                  <Button variant="secondary" size="sm" loading={busy === "locate"} disabled={busy !== null || pdActive} onClick={() => void handleLocate()}>
-                    {busy !== "locate" && <FileSearch className="h-3.5 w-3.5" />}{pdActive ? tc.locating : proposal.predispatch ? tc.relocate : tc.locate}
-                  </Button>
-                </span>
-              </Tooltip>
-              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void runAction("reject", async () => { const res = await rejectT3Proposal(proposal.domain, proposal.id); setProposal(res.proposal); onUpdated?.(res.proposal); onToast?.(tc.cancelled); }, tc.cancelFailed, true)} className="text-stone-500 hover:text-stone-800">
+              {!form.session && (
+                <Tooltip content={tc.locateTip}>
+                  <span className="inline-flex">
+                    <Button variant="secondary" size="sm" loading={busy === "locate"} disabled={busy !== null || pdActive} onClick={() => void handleLocate()}>
+                      {busy !== "locate" && <FileSearch className="h-3.5 w-3.5" />}{pdActive ? tc.locating : proposal.predispatch ? tc.relocate : tc.locate}
+                    </Button>
+                  </span>
+                </Tooltip>
+              )}
+              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => { setRejectReason(""); setRejectOpen(true); }} className="text-stone-500 hover:text-stone-800">
                 {busy === "reject" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{t.common.cancel}
               </Button>
-              <Button variant="primary" size="sm" disabled={busy !== null || pdActive} onClick={() => void handleApprove()} className="bg-indigo-600 text-white hover:bg-indigo-700">
-                {busy === "approve" ? <><Loader2 className="h-3.5 w-3.5 animate-spin" />{tc.creating}</> : <><Terminal className="h-3.5 w-3.5" />{proposal.status === "failed" ? tc.retry : form.designFirst ? tc.approveDesign : tc.approveCreate}</>}
-              </Button>
+              {groupHeld ? (
+                <Button variant="secondary" size="sm" disabled={busy !== null} onClick={() => setGroupExpanded(false)}>{tc.groupCollapse}</Button>
+              ) : (
+                <Button variant="primary" size="sm" disabled={busy !== null || pdActive} onClick={() => void handleApprove()} className="bg-indigo-600 text-white hover:bg-indigo-700">
+                  {busy === "approve" ? <><Loader2 className="h-3.5 w-3.5 animate-spin" />{tc.creating}</> : <><Terminal className="h-3.5 w-3.5" />{approveLabel}</>}
+                </Button>
+              )}
             </div>
           </div>
         </div>
@@ -401,7 +604,7 @@ export function T3ApprovalCard({
         <div className="mt-2.5 space-y-2.5">
           {showContext && <div className="text-sm font-semibold leading-snug text-stone-900">{plainTitle(receipt.title)}</div>}
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-600">
-            <span className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-0.5 font-medium text-stone-700"><FolderGit2 className="h-3 w-3 text-stone-400" />{proposal.payload.repo_name}</span>
+            <span className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-0.5 font-medium text-stone-700">{ownSessionDir ? <><FolderOpen className="h-3 w-3 text-stone-400" />{tc.sessionDir}</> : <><FolderGit2 className="h-3 w-3 text-stone-400" />{proposal.payload.repo_name}</>}</span>
             {receipt.branch && <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200/80 bg-indigo-50/70 px-2 py-0.5 font-mono text-indigo-700"><GitBranch className="h-3 w-3" />{receipt.branch}</span>}
             {receiptModel && (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-white px-2 py-0.5 font-mono text-stone-600">
@@ -412,6 +615,7 @@ export function T3ApprovalCard({
                     {receiptEffort.label}
                   </span>
                 )}
+                {receiptSourceLabel && <span className="font-sans text-stone-400">· {receiptSourceLabel}</span>}
               </span>
             )}
             <Tooltip content={tc.copyThread}><button type="button" onClick={() => copyId.copy(receipt.thread_id)} aria-label={tc.copyThread} className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 font-mono text-xs text-stone-600 transition hover:bg-stone-100">
@@ -448,7 +652,17 @@ export function T3ApprovalCard({
             <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => !busy && void pollLiveStatus(false)} className="text-stone-500 hover:text-stone-900">
               <RefreshCw className={`h-3 w-3 ${busy === "status" ? "animate-spin" : ""}`} />{tc.refresh}
             </Button>
+            {stopButton}
           </div>
+
+          {taskSession && ((proposal.payload.acceptance ?? []).length > 0 || (proposal.payload.inputs ?? []).length > 0) && (
+            <div className="space-y-2.5 rounded-lg border border-stone-200/80 bg-white/80 px-3 py-2.5">
+              <AcceptanceList items={proposal.payload.acceptance ?? []} />
+              <InputList items={proposal.payload.inputs ?? []} />
+            </div>
+          )}
+
+          {receipt.delivery && <TaskDeliveryPanel proposal={proposal} />}
 
           {isDesignGate(designPhase) && <DesignReviewSection proposal={proposal} onProposal={adoptProposal} onStale={refreshStatusSilently} onToast={onToast} />}
 
@@ -456,7 +670,23 @@ export function T3ApprovalCard({
         </div>
       )}
 
-      {isRejected && <div className="mt-2 truncate text-xs text-stone-500">{showContext ? `${plainTitle(proposal.payload.title)} · ` : ""}{proposal.payload.repo_name}</div>}
+      {isRejected && <div className="mt-2 truncate text-xs text-stone-500">{showContext ? `${plainTitle(proposal.payload.title)} · ` : ""}{ownSessionDir ? tc.sessionDir : proposal.payload.repo_name}</div>}
+      {isRejected && proposal.reject_reason && <p className="mt-1 break-words text-xs leading-relaxed text-stone-500">{tc.rejectReason(proposal.reject_reason)}</p>}
+
+      <Dialog open={rejectOpen} onOpenChange={(v) => { if (!v && busy !== "reject") setRejectOpen(false); }}>
+        <DialogContent className="z-[60] max-w-md p-5" overlayClassName="z-[60]" aria-label={tc.rejectTitle}>
+          <DialogTitle className="text-base font-semibold text-stone-900">{tc.rejectTitle}</DialogTitle>
+          <p className="mt-1.5 text-xs leading-relaxed text-stone-500">{tc.rejectDesc}</p>
+          <NoteField value={rejectReason} onChange={setRejectReason} placeholder={tc.rejectPlaceholder} disabled={busy === "reject"} />
+          <div className="mt-4 flex justify-end gap-2">
+            <Button variant="secondary" size="md" disabled={busy === "reject"} onClick={() => setRejectOpen(false)}>{tc.rejectKeep}</Button>
+            <Button variant="danger" size="md" loading={busy === "reject"} onClick={() => void runAction("reject", async () => {
+              const res = await rejectT3Proposal(proposal.domain, proposal.id, rejectReason.trim() || undefined);
+              setRejectOpen(false); setProposal(res.proposal); onUpdated?.(res.proposal); onToast?.(tc.cancelled);
+            }, tc.cancelFailed, true)}>{tc.rejectConfirm}</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </DecisionCard>
   );
 }

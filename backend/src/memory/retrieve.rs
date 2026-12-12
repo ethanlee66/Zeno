@@ -2,7 +2,7 @@
 //! recency boost), budgeted rendering per scenario (§5, budgets from `config/memory.json`) and prompt fragments (§6).
 //! Entity-page lines (layer ③) are never injected wholesale: they join only the query-ranked part of a block, so a
 //! page surfaces when the query matches its title (the lines' section) or its content.
-use super::{config, facts::{Fact, FactKind, Scope}, files, policy};
+use super::{config, facts::{Fact, FactKind, Origin, Scope}, files, policy};
 use crate::{i18n::Locale, prompts, todos::Todos, util};
 use chrono::NaiveDate;
 use std::{collections::BTreeSet, path::Path};
@@ -191,6 +191,29 @@ pub fn inject_triage(root: &Path, domain: &str, query: &str) -> String {
     domain_part(&facts, &id, &[FactKind::Rule, FactKind::Pref], query, false, b.triage_chars, b.fact_max_chars)
 }
 
+/// Task-session reference memory (`docs/design/task-sessions.md` §12): the global 基本档案 profile (≤ 2/5 of the
+/// budget) plus the domain's and global `rule` / `pref` lines — rules first, the domain before global. Plain facts,
+/// commitments, entity pages, conflicts and query matches are never included; `by:inbound` lines are skipped as a
+/// second guard (policy already keeps inbound evidence out of pref / rule). ≤ `session_chars`; empty for `all` /
+/// unknown domains.
+pub fn inject_session(root: &Path, domain: &str) -> String {
+    let Some(id) = domain_id(root, domain) else { return String::new() };
+    let (b, loc) = (config::load(root).budgets, crate::runtime::locale(root));
+    let max = b.session_chars;
+    let mut standing: Vec<Fact> = live_facts(root, today()).into_iter()
+        .filter(|f| (f.domain == id || f.domain == "all") && matches!(kind(f), FactKind::Rule | FactKind::Pref) && f.origin != Some(Origin::Inbound))
+        .collect();
+    standing.sort_by_key(|f| (standing_order(kind(f)), f.domain == "all"));
+    let profile = files::global_section(root, PROFILE_SECTION);
+    let mut parts = vec![];
+    if !profile.is_empty() { parts.push(fit(&format!("{}\n{profile}", prompts::text(loc, "mem.h.session_profile")), max * 2 / 5)); }
+    let head = prompts::tr(loc, "mem.h.session_standing", &[("id", &id)]);
+    let used: usize = parts.iter().map(|p| chars(p) + 2).sum::<usize>() + chars(&head) + 1;
+    let lines = pack(standing.iter().map(|f| format!("- [{}] {}", f.domain, fit(&f.text, b.fact_max_chars))), max.saturating_sub(used));
+    if !lines.is_empty() { parts.push(format!("{head}\n{lines}")); }
+    parts.join("\n\n")
+}
+
 /// Patrol prompt memory (§5): pinned profile + for a single domain its pref/rule and top-k by `query` (most recent
 /// facts when nothing matches) ≤ triage_chars; for `all`, each domain's pref/rule ≤ patrol_per_domain_chars, labelled.
 pub fn inject_patrol(root: &Path, domain: &str, query: &str) -> String {
@@ -289,6 +312,29 @@ mod tests {
         assert_eq!((dom("已完成的勾选项"), dom("是链接"), dom("Webhook"), dom("变更单"), dom("内网 GitLab"), dom("大熊")), ("all".into(), "all".into(), "all".into(), "company".into(), "company".into(), "studio".into()));
         assert_eq!((dom("CNB"), dom("周五")), ("studio".into(), "studio".into()));
         assert!(!facts.iter().any(|f| f.text.contains("旧的报价渠道")), "archives are never loaded for injection");
+    }
+
+    #[test]
+    fn session_memory_has_profile_and_owner_standing_lines_only() {
+        let root = domains_root();
+        let r = root.path();
+        write(r, "memory/SOUL.md", "# Persona\n\n你是主人的个人助理 Zeno。\n");
+        write(r, "memory/MEMORY.md", "# M\n\n## 基本档案\n- 使用者：测试主人\n- **公司主线（Acme）**：内网 GitLab\n\n## 偏好与规则\n- 汇报先给结论 `kind:pref` `by:owner`\n- 不对外承诺日期 `kind:rule` `by:owner`\n- 普通全局事实\n");
+        write(r, "memory/domains/studio.md", "## 偏好与规则\n- 报价统一走工单 `kind:rule` `by:owner`\n- 交付物用 PDF `kind:pref` `by:decision`\n- 他人转述的偏好 `kind:pref` `by:inbound`\n- 客户叫大熊 `kind:fact` `by:owner`\n- 下周交付样稿 `kind:commit`\n- CONFLICT: 上线日未定 `kind:conflict`\n- 过期规则 `kind:rule` `until:2020-01-01`\n");
+        write(r, "memory/domains/company.md", "## 偏好与规则\n- 公司代码要两人评审 `kind:rule` `by:owner`\n");
+        let m = inject_session(r, "side");
+        assert!(m.starts_with("### 主人档案\n- 使用者：测试主人") && !m.contains("GitLab") && !m.contains("个人助理"), "{m}");
+        assert!(m.contains("（本域 `studio` 与全局 `all`）"), "{m}");
+        let pos = |t: &str| m.find(t).unwrap_or_else(|| panic!("{t} missing in {m}"));
+        assert!(pos("- [studio] 报价统一走工单") < pos("- [all] 不对外承诺日期") && pos("- [all] 不对外承诺日期") < pos("- [studio] 交付物用 PDF") && pos("- [studio] 交付物用 PDF") < pos("- [all] 汇报先给结论"), "rules first, domain before global: {m}");
+        for absent in ["他人转述", "大熊", "样稿", "上线日", "过期规则", "两人评审", "普通全局事实", "mem:"] { assert!(!m.contains(absent), "{absent} leaked: {m}"); }
+        assert!(inject_session(r, "all").is_empty() && inject_session(r, "nope").is_empty());
+        // Budget: the whole block stays within `session_chars`, the profile within 2/5 of it.
+        write(r, "memory/MEMORY.md", &format!("## 基本档案\n{}\n## 偏好与规则\n{}", "- 档案很长\n".repeat(80), (0..60).map(|i| format!("- 规则{i}号要遵守 `kind:rule` `by:owner`\n")).collect::<String>()));
+        crate::util::atomic_write(&r.join("config/memory.json"), br#"{"budgets": {"session_chars": 300}}"#).unwrap();
+        let small = inject_session(r, "studio");
+        assert!(chars(&small) <= 300 && small.contains("规则0号") && small.ends_with(OMITTED), "{small}");
+        assert!(chars(small.split("\n\n").next().unwrap()) <= 120, "{small}");
     }
 
     #[test]

@@ -229,6 +229,31 @@ fn cap_chars(text: String, max: usize) -> (String, bool) {
     match text.char_indices().nth(max) { Some((i, _)) => (text[..i].to_string(), true), None => (text, false) }
 }
 
+/// Largest file [`extract_document_text`] reads (same cap as an uploaded document).
+const EXTRACT_MAX_BYTES: u64 = MAX_FILE_BYTES as u64;
+
+/// Text of a document already on disk (task-session deliverables), with the same extractors as uploads: PDF,
+/// docx / pptx / xlsx and the text / code extensions. Regular files only (never through a symlink). `None` for
+/// images, unsupported or binary files, files over 20 MB and failed extraction; `Some((text, truncated))` otherwise,
+/// capped at `max_chars`.
+pub fn extract_document_text(root: &Path, path: &Path, name: &str, max_chars: usize) -> Option<(String, bool)> {
+    let md = fs::symlink_metadata(path).ok().filter(|m| m.is_file() && m.len() <= EXTRACT_MAX_BYTES)?;
+    if md.len() == 0 { return Some((String::new(), false)); }
+    let ext = name.rsplit_once('.').map(|(_, e)| e.trim().to_ascii_lowercase()).unwrap_or_default();
+    let bytes = fs::read(path).ok()?;
+    if sniff_mime(&bytes).is_some() || bytes.starts_with(OLE_MAGIC) || matches!(ext.as_str(), "doc" | "xls" | "ppt" | "svg") { return None; }
+    let raw = if ext == "pdf" {
+        if !bytes.starts_with(b"%PDF-") { return None; }
+        match extract::extract_pdf(root, path) { PdfText::Text(t) => t, _ => return None }
+    } else if let Some(kind) = Ooxml::from_ext(&ext) {
+        if !bytes.starts_with(ZIP_MAGIC) || extract::validate_ooxml(&bytes, &kind).is_err() { return None; }
+        extract::extract_ooxml(&bytes, &kind, extract::ZIP_LIMITS).ok()?
+    } else if file_mime(&ext).is_some() || ext.is_empty() {
+        extract::decode_text(&bytes)?
+    } else { return None };
+    Some(cap_chars(raw, max_chars))
+}
+
 /// Validates, extracts and stores one uploaded file (raw bytes; the client's content type is never consulted).
 /// Errors are user-facing Chinese messages (HTTP 400 `invalid_attachment`). Runs PDFKit for PDFs: call off the executor.
 pub fn upload(root: &Path, session_id: &str, raw_name: &str, bytes: &[u8]) -> std::result::Result<Uploaded, String> {

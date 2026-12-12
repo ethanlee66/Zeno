@@ -22,13 +22,17 @@ const Chevron = ({ open, className }: { open: boolean; className: string }) => (
   </svg>
 );
 
-export default function ToolChips({ steps, label, defaultOpen = true, className = "" }: {
-  steps: ToolStep[]; label: string; defaultOpen?: boolean; className?: string;
+export default function ToolChips({ steps, label, defaultOpen = true, maxVisible, className = "" }: {
+  steps: ToolStep[]; label: string; defaultOpen?: boolean; maxVisible?: number; className?: string;
 }) {
   const contentId = useId();
-  const sep = useT().misc.ariaSep;
+  const { ariaSep: sep, toolChips: t } = useT().misc;
   const [open, setOpen] = useState(defaultOpen);
   const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
+  const [showAll, setShowAll] = useState(false);
+  const limit = maxVisible ?? 0;
+  const hidden = limit > 0 ? Math.max(steps.length - limit, 0) : 0;
+  const visibleSteps = hidden > 0 && !showAll ? steps.slice(-limit) : steps;
 
   return (
     <div className={`w-full pb-1${className ? ` ${className}` : ""}`}>
@@ -43,7 +47,15 @@ export default function ToolChips({ steps, label, defaultOpen = true, className 
       <div id={contentId} inert={!open} aria-hidden={!open} className="grid transition-[grid-template-rows,opacity] duration-300" style={{ gridTemplateRows: open ? "1fr" : "0fr", opacity: open ? 1 : 0 }}>
         <div className="-mx-1 min-h-0 overflow-hidden px-1.5 pb-1">
           <div className="mt-1.5 flex flex-col gap-1">
-            {steps.map((row) => {
+            {hidden > 0 && (
+              <button
+                type="button" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}
+                className="-mx-[3px] flex min-h-7 w-fit items-center rounded-control px-[3px] py-0.5 text-xs text-ink-3 transition-colors duration-100 hover:bg-hover-2 hover:text-ink-2"
+              >
+                {showAll ? t.showRecent(limit) : t.showEarlier(hidden)}
+              </button>
+            )}
+            {visibleSteps.map((row) => {
               const rowOpen = openRows[row.id] ?? row.status === "error";
               return (
                 <div key={row.id} style={{ animation: "fade-up 300ms cubic-bezier(0.23,1,0.32,1) both" }}>

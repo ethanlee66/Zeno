@@ -13,7 +13,7 @@ const TOOL_ICON: Record<string, ToolStep["icon"]> = {
   search_messages: "read", search_wechat: "read", get_message_context: "read",
   get_inbox: "read", get_brief: "read", write_brief: "write",
   get_artifacts: "read", attach_artifact: "write", list_domains: "read",
-  status: "read", sync: "run", propose_t3_session: "run",
+  status: "read", sync: "run", propose_t3_session: "run", propose_task_group: "run",
   calendar_events: "read", draft_reply: "write", propose_memory: "think",
   propose_skill: "think", search_history: "read", daily_triage: "run",
   read_file: "read", write_file: "write", edit_file: "write",
@@ -88,7 +88,7 @@ export function AgentProcessPanel({ toolCalls, running, hasText, hasError, durat
   return (
     <ThinkingState title={title} summary={summary} working={running} expanded={manualOpen ?? true} onOpenChange={setManualOpen} icon={icon} className="mb-1">
       {!hasTools && running && <p className="py-1 text-xs text-ink-3">{t.preparing}</p>}
-      {hasTools && <ToolChips steps={steps} label={t.toolCalls(toolCalls.length)} defaultOpen={running} />}
+      {hasTools && <ToolChips steps={steps} label={t.toolCalls(toolCalls.length)} defaultOpen={running} maxVisible={3} />}
     </ThinkingState>
   );
 }

@@ -1,4 +1,5 @@
 import bot from "./settingsBot";
+import coding from "./settingsCoding";
 import brain from "./settingsBrain";
 import domains from "./settingsDomains";
 import status from "./settingsStatus";
@@ -12,11 +13,13 @@ const settings = {
     domains: "域与数据源",
     brain: "AI 引擎",
     bot: "私人 Bot",
+    coding: "任务会话",
     evolution: "记忆与技能",
     status: "运行状态",
   },
   bot,
   brain,
+  coding,
   domains,
   status,
 };

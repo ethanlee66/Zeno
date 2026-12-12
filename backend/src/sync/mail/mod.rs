@@ -42,6 +42,9 @@ pub struct RawMessage {
     /// Provider-side fields merged over the normalized record (e.g. EWS attachment sizes or meeting times the MIME
     /// lacks). `Null` for none.
     pub extra: Value,
+    /// Attachments fetched part by part for a `partial` message (IMAP `BODY.PEEK[<part>]`, EWS `GetAttachment`),
+    /// only when attachment collection is on. Complete messages carry theirs in `raw`.
+    pub attachments: Vec<crate::attachments::Part>,
 }
 
 pub struct FolderBatch {
@@ -56,6 +59,8 @@ pub trait MailProvider {
     /// Messages newer than `cursor` (or since `since` without a usable cursor), at most the newest `max`.
     fn fetch_new(&mut self, folder: &Folder, cursor: &Value, since: chrono::NaiveDate, max: usize) -> Result<FolderBatch>;
     fn close(&mut self);
+    /// Fetch the attachments of oversized messages part by part (read-only); off unless collection is on.
+    fn set_attachment_fetch(&mut self, _on: bool) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,7 +170,7 @@ pub fn sync(root: &Path, col: &Collector, seen: &mut Value, cursor: &Value) -> R
         return finish(&out, col, &previous, keep, &[], res, vec!["credential_missing".into()], vec![], true);
     };
     match kind.connect(&col.config, &secret) {
-        Ok(mut provider) => sync_with(&out, col, seen, cursor, provider.as_mut()),
+        Ok(mut provider) => sync_with(&out, col, seen, cursor, provider.as_mut(), Some(root)),
         Err(e) => {
             let api = if e.contains("authentication failed") || e.contains("LOGIN NO") { "auth_failed" } else { "error" };
             let res = json!({"api_status": api, "new_count": 0, "messages_count": keep.len()});
@@ -174,9 +179,14 @@ pub fn sync(root: &Path, col: &Collector, seen: &mut Value, cursor: &Value) -> R
     }
 }
 
-/// Provider-agnostic body of [`sync`]; tests drive it with a fake provider.
-pub fn sync_with(out: &Path, col: &Collector, seen: &mut Value, cursor: &Value, provider: &mut dyn MailProvider) -> Result<Value> {
+/// Provider-agnostic body of [`sync`]; tests drive it with a fake provider. With `att_root` (the data root) the
+/// attachments of new non-bulk messages go to the attachment cache (`crate::attachments::cache_mail`) unless
+/// collection is blocked by redaction mode.
+pub fn sync_with(out: &Path, col: &Collector, seen: &mut Value, cursor: &Value, provider: &mut dyn MailProvider, att_root: Option<&Path>) -> Result<Value> {
     let cfg = &col.config;
+    let att_root = att_root.filter(|r| !crate::attachments::collection_blocked(r));
+    provider.set_attachment_fetch(att_root.is_some());
+    let mut cached = 0usize;
     let account = col.account.clone().unwrap_or_default();
     let previous = util::read_json(&out.join("latest.json"));
     let (mut errors, mut warnings) = (vec![], vec![]);
@@ -210,7 +220,21 @@ pub fn sync_with(out: &Path, col: &Collector, seen: &mut Value, cursor: &Value, 
                 let ctx = normalize::Ctx { account: &account, folder: &f.name, folder_is_sent: f.is_sent, self_addrs: &me };
                 for m in &batch.messages {
                     match normalize::normalize(&m.raw, &m.key, m.internal_date.as_deref(), m.partial, &ctx) {
-                        Some(mut r) => { merge_obj(&mut r, m.extra.clone()); fresh.push(r) }
+                        Some(mut r) => {
+                            merge_obj(&mut r, m.extra.clone());
+                            // Part-by-part fetches see every attachment; the partial MIME prefix may not.
+                            if m.partial && !m.attachments.is_empty() {
+                                r["attachments"] = json!(m.attachments.iter().take(normalize::MAX_ATTACHMENTS).map(|p| json!({"name": util::clip(&p.name, 120), "size": p.size})).collect::<Vec<_>>());
+                            }
+                            if let Some(root) = att_root.filter(|_| r["is_bulk"] != true) {
+                                let parts = if m.partial { m.attachments.clone() } else { normalize::attachment_parts(&m.raw) };
+                                match crate::attachments::cache_mail(root, &col.source_key, &col.domain, &s(&r["id"]), parts) {
+                                    Ok(n) => cached += n,
+                                    Err(e) => warnings.push(format!("{}: attachments not cached: {}", f.name, util::clip(&e, 120))),
+                                }
+                            }
+                            fresh.push(r)
+                        }
                         None => warnings.push(format!("{}: message {} could not be parsed", f.name, m.uid)),
                     }
                 }
@@ -231,7 +255,7 @@ pub fn sync_with(out: &Path, col: &Collector, seen: &mut Value, cursor: &Value, 
     let sent = folders.iter().find(|f| f.is_sent).map(|f| f.name.clone());
     let res = json!({
         "account": account, "new_count": new_count, "new_bulk_count": new_bulk, "messages_count": messages.len(),
-        "sent_folder": sent, "cursor": {"folders": cursors},
+        "sent_folder": sent, "cursor": {"folders": cursors}, "attachments_cached": cached,
     });
     finish(out, col, &previous, messages, &folders, res, errors, warnings, failed)
 }
@@ -249,7 +273,7 @@ mod tests {
             let msgs = self.batches.remove(&f.raw).unwrap_or_default();
             let last = msgs.len() as u64;
             Ok(FolderBatch {
-                messages: msgs.into_iter().enumerate().map(|(i, (k, raw))| RawMessage { uid: i as u32 + 1, key: k, internal_date: None, size: raw.len() as u64, raw, partial: false, extra: Value::Null }).collect(),
+                messages: msgs.into_iter().enumerate().map(|(i, (k, raw))| RawMessage { uid: i as u32 + 1, key: k, internal_date: None, size: raw.len() as u64, raw, partial: false, extra: Value::Null, attachments: vec![] }).collect(),
                 cursor: json!({"uidvalidity": 1, "last_uid": last}), truncated: 0, reset: false, warnings: vec![],
             })
         }
@@ -276,7 +300,7 @@ mod tests {
             ("&XfJT0ZAB-".to_string(), vec![("1:9".to_string(), mail("dup", "you@example.com", ""))]),
         ].into_iter().collect() };
         let mut seen = json!({});
-        let res = sync_with(&out, &col(), &mut seen, &json!({}), &mut fake).unwrap();
+        let res = sync_with(&out, &col(), &mut seen, &json!({}), &mut fake, None).unwrap();
         assert_eq!((res["status"].as_str(), res["new_count"].as_u64(), res["new_bulk_count"].as_u64(), res["messages_count"].as_u64()), (Some("ok"), Some(3), Some(1), Some(3)), "{res}");
         assert_eq!(res["cursor"]["folders"]["&XfJT0ZAB-"], json!({"uidvalidity": 1, "last_uid": 1}));
         let path = out.join("latest.json");
@@ -288,16 +312,46 @@ mod tests {
 
         // Second run: cursor is passed back per folder, nothing new, previous records retained.
         let cursor = res["cursor"].clone();
-        let res2 = sync_with(&out, &col(), &mut seen, &cursor, &mut fake).unwrap();
+        let res2 = sync_with(&out, &col(), &mut seen, &cursor, &mut fake, None).unwrap();
         assert_eq!((res2["new_count"].as_u64(), res2["messages_count"].as_u64()), (Some(0), Some(3)));
         assert_eq!(fake.seen_cursors[2], json!({"uidvalidity": 1, "last_uid": 3}));
 
         // Listing failure keeps the old data and marks it stale.
         fake.fail = true;
-        let res3 = sync_with(&out, &col(), &mut seen, &cursor, &mut fake).unwrap();
+        let res3 = sync_with(&out, &col(), &mut seen, &cursor, &mut fake, None).unwrap();
         assert_eq!((res3["status"].as_str(), res3["stale"].as_bool()), (Some("error"), Some(true)));
         let doc = util::read_json(&path);
         assert_eq!((doc["messages"].as_array().unwrap().len(), doc["stale"].as_bool()), (3, Some(true)));
+    }
+
+    #[test]
+    fn new_messages_cache_attachments_unless_bulk_or_redaction_mode() {
+        let tmp = crate::testkit::root_with_domains(json!([{"id": "work", "label": "Work", "inbox_dir": "inbox/work"}]));
+        let root = tmp.path();
+        let out = root.join("inbox/work/mail/main");
+        let with_att = |mid: &str, extra: &str| {
+            let date = Local::now().to_rfc2822();
+            format!("From: alice@example.org\r\nTo: you@example.com\r\nSubject: s {mid}\r\nDate: {date}\r\nMessage-ID: <{mid}@example.org>\r\n{extra}MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n--m\r\nContent-Type: application/pdf; name=\"plan.pdf\"\r\nContent-Disposition: attachment; filename=\"plan.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--m--\r\n").into_bytes()
+        };
+        let inbox = Folder { raw: "INBOX".into(), name: "INBOX".into(), is_sent: false };
+        let mut fake = Fake { folders: vec![inbox], seen_cursors: vec![], fail: false, batches: [
+            ("INBOX".to_string(), vec![("1:1".to_string(), with_att("a", "")), ("1:2".into(), with_att("n", "List-Id: <l.example.org>\r\n"))]),
+        ].into_iter().collect() };
+        let res = sync_with(&out, &col(), &mut json!({}), &json!({}), &mut fake, Some(root)).unwrap();
+        assert_eq!(res["attachments_cached"], 1, "{res}");
+        let (id, bulk_id) = (normalize::record_id("main", "INBOX", "1:1"), normalize::record_id("main", "INBOX", "1:2"));
+        let dir = root.join("state/attachments/_cache").join(util::sha256("work_mail_main", 12)).join(crate::attachments::source_digest(&id));
+        let man = util::read_json(&dir.join("manifest.json"));
+        assert_eq!((man["source_id"].as_str(), man["domain"].as_str()), (Some(id.as_str()), Some("work")));
+        assert!(!root.join("state/attachments/_cache").join(util::sha256("work_mail_main", 12)).join(crate::attachments::source_digest(&bulk_id)).exists());
+        // The snapshot still holds names and sizes only.
+        assert!(!util::read_text(&out.join("latest.json")).unwrap().contains("JVBERi0x"));
+
+        util::write_json(&root.join("config/wxvault3.json"), &json!({"redaction_mode": "strict"})).unwrap();
+        let mut fake2 = Fake { folders: vec![Folder { raw: "INBOX".into(), name: "INBOX".into(), is_sent: false }], seen_cursors: vec![], fail: false,
+            batches: [("INBOX".to_string(), vec![("1:3".to_string(), with_att("b", ""))])].into_iter().collect() };
+        let res = sync_with(&out, &col(), &mut json!({}), &json!({}), &mut fake2, Some(root)).unwrap();
+        assert_eq!(res["attachments_cached"], 0);
     }
 
     #[test]

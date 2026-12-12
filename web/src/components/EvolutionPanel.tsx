@@ -257,7 +257,7 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
             {skills.map((sk) => (
               <div key={sk.id} className="space-y-1.5 rounded-lg border border-stone-200/80 bg-stone-50/40 p-3">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-sm font-medium text-stone-900">{sk.title}</span><Badge tone="neutral">{sk.mode}</Badge>{sk.local && <Badge tone="indigo">{te.local}</Badge>}
+                  <span className="text-sm font-medium text-stone-900">{sk.title}</span>{sk.mode === "session" ? <Badge tone="violet">{te.sessionMode}</Badge> : <Badge tone="neutral">{sk.mode}</Badge>}{sk.local && <Badge tone="indigo">{te.local}</Badge>}
                 </div>
                 {sk.description && <p className="text-xs text-stone-600">{sk.description}</p>}
                 <div className="flex flex-wrap gap-1 pt-0.5">

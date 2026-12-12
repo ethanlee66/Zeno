@@ -1,5 +1,6 @@
 //! MIME → normalized mail record. Only metadata and a cleaned, capped plain-text snippet are kept: never the raw
-//! message, full bodies, or attachment contents.
+//! message, full bodies, or attachment contents. [`attachment_parts`] hands attachment bytes to the attachment
+//! cache (`crate::attachments`), never to the record.
 use crate::util::{self, sha256};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use mail_parser::{Address, HeaderValue, MessageParser, MimeHeaders, PartType};
@@ -7,7 +8,7 @@ use serde_json::{Value, json};
 
 pub const SNIPPET_MAX: usize = 1200;
 const MAX_INVITES: usize = 3;
-const MAX_ATTACHMENTS: usize = 20;
+pub(crate) const MAX_ATTACHMENTS: usize = 20;
 const MAX_RECIPIENTS: usize = 30;
 const BULK_LOCALPARTS: &[&str] = &["noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "notification", "notifications", "notify", "mailer-daemon", "postmaster", "newsletter"];
 
@@ -144,6 +145,41 @@ fn mail_date(msg: &mail_parser::Message<'_>, internal_date: Option<&str>) -> Opt
         .or_else(|| internal_date.and_then(|s| DateTime::parse_from_str(s.trim(), "%d-%b-%Y %H:%M:%S %z").ok()).map(|d| d.with_timezone(&Local)))
 }
 
+fn is_listed_attachment(part: &mail_parser::MessagePart<'_>) -> bool {
+    matches!(part.body, PartType::Message(_)) || part.attachment_name().is_some() || !part.is_text()
+}
+fn attachment_label(part: &mail_parser::MessagePart<'_>) -> String {
+    part.attachment_name().map(str::to_string).unwrap_or_else(|| if matches!(part.body, PartType::Message(_)) { "forwarded.eml".into() } else { "未命名附件".into() })
+}
+
+/// Whether the (possibly partial) message is list / bulk mail ([`is_bulk`] on its headers).
+pub fn is_bulk_raw(raw: &[u8]) -> bool {
+    MessageParser::default().parse_headers(raw).is_some_and(|msg| {
+        let from = msg.from().and_then(|a| a.first()).and_then(|a| a.address()).unwrap_or("").trim().to_ascii_lowercase();
+        is_bulk(&msg, &from)
+    })
+}
+
+/// Decoded attachments of a complete message, in the order [`normalize`] lists them: the first
+/// [`crate::attachments::MAX_PER_MESSAGE`] with bytes (≤ 20 MB each), the rest by name and size only.
+pub fn attachment_parts(raw: &[u8]) -> Vec<crate::attachments::Part> {
+    use crate::attachments::{MAX_FILE_BYTES, MAX_PER_MESSAGE, Part, REASON_OVER_LIMIT, REASON_TOO_LARGE};
+    let Some(msg) = MessageParser::default().parse(raw) else { return vec![] };
+    msg.attachments().filter(|p| is_listed_attachment(p)).take(MAX_ATTACHMENTS).enumerate().map(|(i, part)| {
+        let name = attachment_label(part);
+        let size = part.len() as u64;
+        if i >= MAX_PER_MESSAGE { return Part::missing(&name, size, REASON_OVER_LIMIT); }
+        if size > MAX_FILE_BYTES { return Part::missing(&name, size, REASON_TOO_LARGE); }
+        let bytes = match &part.body {
+            PartType::Message(m) => m.raw_message().to_vec(),
+            PartType::Text(t) | PartType::Html(t) => t.as_bytes().to_vec(),
+            PartType::Binary(b) | PartType::InlineBinary(b) => b.to_vec(),
+            PartType::Multipart(_) => vec![],
+        };
+        Part::fetched(&name, bytes)
+    }).collect()
+}
+
 /// Normalizes one raw RFC 5322 message. `None` when the bytes are not a parseable message.
 pub fn normalize(raw: &[u8], key: &str, internal_date: Option<&str>, partial: bool, ctx: &Ctx<'_>) -> Option<Value> {
     let msg = MessageParser::default().parse(raw)?;
@@ -165,11 +201,8 @@ pub fn normalize(raw: &[u8], key: &str, internal_date: Option<&str>, partial: bo
             invites.extend(parse_ics(&text).into_iter().take(MAX_INVITES - invites.len()));
         }
     }
-    for part in msg.attachments().take(MAX_ATTACHMENTS) {
-        if matches!(part.body, PartType::Message(_)) || part.attachment_name().is_some() || !part.is_text() {
-            let name = part.attachment_name().map(str::to_string).unwrap_or_else(|| if matches!(part.body, PartType::Message(_)) { "forwarded.eml".into() } else { "未命名附件".into() });
-            attachments.push(json!({"name": util::clip(&name, 120), "size": part.len()}));
-        }
+    for part in msg.attachments().filter(|p| is_listed_attachment(p)).take(MAX_ATTACHMENTS) {
+        attachments.push(json!({"name": util::clip(&attachment_label(part), 120), "size": part.len()}));
     }
     let message_id = msg.message_id().map(|m| m.trim_matches(['<', '>']).to_string()).filter(|m| !m.is_empty());
     let subject = util::clean(msg.subject().unwrap_or(""));
@@ -275,6 +308,10 @@ mod tests {
         assert!(inv["start"].as_str().unwrap().starts_with("2026-12-10T"));
         assert_eq!(r["snippet"], "Join us");
         assert!(!r.to_string().contains("JVBERi0x"));
+        let parts = attachment_parts(raw.as_bytes());
+        assert_eq!(parts.len(), 1);
+        assert_eq!((parts[0].name.as_str(), parts[0].bytes.as_deref()), ("plan.pdf", Some(&b"%PDF-1.4\n"[..])));
+        assert!(!is_bulk_raw(raw.as_bytes()) && is_bulk_raw(b"From: news@example.org\r\nList-Id: <l.example.org>\r\nSubject: x\r\n\r\n"));
     }
 
     #[test]

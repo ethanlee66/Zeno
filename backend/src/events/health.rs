@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n;
 use chrono::{Datelike, Timelike};
 
 pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: Option<&str>, sync_result: Option<&Value>, send_notifications: bool) -> Result<Value> {
@@ -44,41 +45,55 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
                     .map(|e| redact(&s(e), 160)).unwrap_or_else(|| if stale { "stale".into() } else { format!("status={status}") }));
             }
         }
-        sources[name] = json!({"status": if stale && status == "ok" { "stale" } else { status }, "bad_runs": bad, "last_error": err});
+        let ok = status == "ok" && !stale;
+        let kind = source_kind(info);
+        sources[name] = json!({"status": if stale && status == "ok" { "stale" } else { status }, "bad_runs": bad, "last_error": err,
+            "kind": if ok { Value::Null } else { json!(kind) }});
     }
     if fresh { health["sources_synced_at"] = sync["last_sync_at"].clone(); }
     if let Some(res) = sync_result {
-        sources["zeno_sync"] = if res["ok"] != false { json!({"status": "ok", "bad_runs": 0, "last_error": null}) }
-            else { json!({"status": "error", "bad_runs": integer(&sources["zeno_sync"]["bad_runs"], 0) + 1, "last_error": redact(&s(&res["error"]), 160)}) };
+        sources["zeno_sync"] = if res["ok"] != false { json!({"status": "ok", "bad_runs": 0, "last_error": null, "kind": null}) }
+            else { json!({"status": "error", "bad_runs": integer(&sources["zeno_sync"]["bad_runs"], 0) + 1, "last_error": redact(&s(&res["error"]), 160), "kind": "other"}) };
     }
 
     let mut alerts = vec![];
-    let mut add = |key: String, level: &str, message: String| {
+    let mut add = |key: String, kind: &str, level: &str, message: String| {
         let since = array(&health["alerts"]).iter().find(|a| a["key"] == key).map(|a| a["since"].clone()).filter(util::present).unwrap_or_else(|| json!(stamp));
-        alerts.push(json!({"key": key, "level": level, "message": message, "since": since}));
+        alerts.push(json!({"key": key, "kind": kind, "level": level, "message": message, "since": since}));
     };
     let failures = integer(&wh["consecutive_failures"], 0);
     if failures >= 2 {
-        add("brain_failing".into(), "error", format!("AI 引擎（{runner_label}）连续失败 {failures} 次：{}", redact(&s(&wh["last_error"]), 60)));
+        let msg = i18n::t(root, "health.brain_failing", &[("runner", &runner_label), ("n", &failures.to_string()), ("error", &redact(&s(&wh["last_error"]), 60))]);
+        add("brain_failing".into(), "brain", "error", msg);
     }
-    if let Some(msg) = crate::brain::providers::agy_mcp_binding_warning(&brain_cfg) { add("agy_global_mcp_unbound".into(), "warn", msg); }
+    if let Some(msg) = crate::brain::providers::agy_mcp_binding_warning(&brain_cfg) { add("agy_global_mcp_unbound".into(), "config", "warn", msg); }
     let (h0, h1) = active_hours(cfg);
     if !brief && now.weekday().num_days_from_monday() < 5 && (now.hour(), now.minute()) >= (9, 30) && (h0..=h1).contains(&now.hour()) {
-        add("brief_missing".into(), "warn", format!("今日简报 briefs/{today}.md 尚未生成"));
+        add("brief_missing".into(), "brief", "warn", i18n::t(root, "health.brief_missing", &[("path", &format!("briefs/{today}.md"))]));
     }
     let mut names: Vec<_> = sources.as_object().unwrap().keys().collect();
     names.sort();
     for name in names {
-        let bad = integer(&sources[name]["bad_runs"], 0);
-        if bad >= 3 { add(format!("source:{name}"), "warn", format!("数据源 {name} 连续 {bad} 次异常（{}）", s(&sources[name]["status"]))); }
+        let src = &sources[name];
+        let bad = integer(&src["bad_runs"], 0);
+        let kind = src["kind"].as_str().filter(|k| matches!(*k, "auth" | "network")).unwrap_or("other");
+        let (n, error, status) = (bad.to_string(), redact(&s(&src["last_error"]), 80), s(&src["status"]));
+        let args: [(&str, &str); 4] = [("name", name), ("n", &n), ("error", &error), ("status", &status)];
+        let (level, threshold, key) = match kind {
+            "auth" => ("error", 1, "health.source_auth"),
+            "network" => ("warn", 3, "health.source_offline"),
+            _ => ("warn", 3, "health.source_failing"),
+        };
+        if bad >= threshold { add(format!("source:{name}"), kind, level, i18n::t(root, key, &args)); }
     }
 
     let (mut throttle, mut to_notify) = (object(&health["notify_throttle"]), vec![]);
     if send_notifications {
         for a in &alerts {
-            let key = s(&a["key"]);
-            if parse_time(&throttle[&key]).is_none_or(|last| (now - last).num_seconds() >= 3600) {
-                throttle[&key] = json!(stamp);
+            let (key, kind, level, since) = (s(&a["key"]), s(&a["kind"]), s(&a["level"]), s(&a["since"]));
+            let sig = format!("{kind}:{level}");
+            if should_notify(&throttle[&key], &sig, &since, &level, &kind, now) {
+                throttle[&key] = json!({"at": stamp, "sig": sig, "since": since});
                 to_notify.push(s(&a["message"]));
             }
         }
@@ -91,6 +106,37 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
     drop(lock);
     for msg in to_notify { notify(root, &msg, "Zeno", ""); }
     Ok(health)
+}
+
+/// Classifies a failing `sync_status` source as `auth` (needs the owner), `network` (expected outage, e.g. off the
+/// intranet) or `other`, from structured collector fields only: `error_kind` (`auth` | `network`), else the mail-style
+/// `api_status` codes. Error text is never parsed (it is not standardized). `credential_missing` stays `other` (often
+/// never configured).
+fn source_kind(info: &Value) -> &'static str {
+    match (s(&info["error_kind"]).as_str(), s(&info["api_status"]).as_str()) {
+        ("auth", _) | (_, "auth_failed" | "access_disabled") => "auth",
+        ("network", _) | (_, "dns_error") => "network",
+        _ => "other",
+    }
+}
+
+/// Whether an alert should raise a desktop notification now. `entry` is its `notify_throttle` record
+/// (`{at, sig, since}`; a bare timestamp string from older versions counts as already notified for the current
+/// `since` at level warn, so upgrading causes no burst while an alert that is now an error notifies once). Network alerts wait until the outage is 24 h old; then an alert
+/// notifies on first appearance, when its cause / level changes, on a new episode (at most hourly, to damp flapping)
+/// and, for errors, once a day while it persists.
+fn should_notify(entry: &Value, sig: &str, since: &str, level: &str, kind: &str, now: DateTime<FixedOffset>) -> bool {
+    let older = |t: &Value, hours: i64| parse_time(t).is_none_or(|t| (now - t).num_seconds() >= hours * 3600);
+    if kind == "network" && parse_time(&json!(since)).is_none_or(|t| (now - t).num_seconds() < 24 * 3600) { return false; }
+    let (at, entry_sig, entry_since) = match entry {
+        Value::Null => return true,
+        // Source alerts were always warnings before kinds existed; other keys kept their level.
+        Value::String(at) => (json!(at), if matches!(kind, "auth" | "network" | "other") { format!("{kind}:warn") } else { sig.to_string() }, since.to_string()),
+        _ => (entry["at"].clone(), s(&entry["sig"]), s(&entry["since"])),
+    };
+    if entry_sig != sig { return true; }
+    if entry_since != since { return older(&at, 1); }
+    level == "error" && older(&at, 24)
 }
 
 #[cfg(test)]
@@ -109,5 +155,93 @@ mod tests {
         assert_eq!((&again["sources"]["sample"]["bad_runs"], &first["alerts"]), (&json!(3), &again["alerts"]));
         util::write_json(&path, &json!({"last_sync_at": "recovered", "sources": {"sample": {"status": "ok"}}})).unwrap();
         assert_eq!(update(root.path(), &json!({}), Some(true), None, None, false).unwrap()["sources"]["sample"]["bad_runs"], 0);
+    }
+
+    #[test]
+    fn classifies_failing_sources_by_structured_fields_only() {
+        assert_eq!(source_kind(&json!({"status": "partial", "error_kind": "network", "errors": ["user: HTTP 0"]})), "network");
+        assert_eq!(source_kind(&json!({"status": "partial", "error_kind": "auth", "errors": ["user: HTTP 401"]})), "auth");
+        assert_eq!(source_kind(&json!({"status": "error", "api_status": "auth_failed", "errors": ["EWS authentication failed (HTTP 401 after NTLM)"]})), "auth");
+        assert_eq!(source_kind(&json!({"api_status": "access_disabled"})), "auth");
+        assert_eq!(source_kind(&json!({"api_status": "dns_error"})), "network");
+        // error_kind wins over api_status.
+        assert_eq!(source_kind(&json!({"api_status": "error", "error_kind": "network"})), "network");
+        assert_eq!(source_kind(&json!({"status": "error", "api_status": "credential_missing"})), "other");
+        assert_eq!(source_kind(&json!({"status": "error", "errors": ["HTTP 500"]})), "other");
+        // Error text is ignored: transport- or auth-looking messages without a structured code stay `other`.
+        let gitlab = "error sending request for url (http://10.0.0.1:8088/api/v4/user) (after 2 attempts)";
+        assert_eq!(source_kind(&json!({"status": "partial", "api_status": format!("error: {gitlab}"), "errors": [gitlab]})), "other");
+        assert_eq!(source_kind(&json!({"status": "error", "warnings": ["HTTP 401 Unauthorized"]})), "other");
+        assert_eq!(source_kind(&json!({"error_kind": "bogus"})), "other");
+    }
+
+    #[test]
+    fn auth_alerts_at_once_as_errors_and_network_waits_three_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state/sync_status.json");
+        let alert = |h: &Value, name: &str| array(&h["alerts"]).iter().find(|a| a["key"] == format!("source:{name}")).cloned();
+        for i in 1..=3 {
+            util::write_json(&path, &json!({"last_sync_at": format!("run{i}"), "sources": {
+                "mail": {"status": "error", "api_status": "auth_failed", "errors": ["EWS authentication failed (HTTP 401 after NTLM)"]},
+                "gitlab": {"status": "partial", "api_status": "error: error sending request", "error_kind": "network", "errors": ["error sending request for url (http://10.0.0.1/api)"]},
+                "text_auth": {"status": "error", "errors": ["HTTP 401 Unauthorized"]},
+            }})).unwrap();
+            let h = update(root.path(), &json!({}), None, None, None, false).unwrap();
+            let mail = alert(&h, "mail").expect("auth alerts on the first run");
+            assert_eq!((&mail["level"], &mail["kind"], &h["sources"]["mail"]["kind"]), (&json!("error"), &json!("auth"), &json!("auth")));
+            assert!(s(&mail["message"]).contains("mail"));
+            match alert(&h, "text_auth") {
+                // Text-only 401 is not classified: a plain failing-source warning after three runs.
+                Some(a) => { assert_eq!(i, 3); assert_eq!((&a["level"], &a["kind"]), (&json!("warn"), &json!("other"))); }
+                None => assert!(i < 3),
+            }
+            match alert(&h, "gitlab") {
+                Some(a) => { assert_eq!(i, 3); assert_eq!((&a["level"], &a["kind"]), (&json!("warn"), &json!("network"))); }
+                None => assert!(i < 3),
+            }
+        }
+        util::write_json(&path, &json!({"last_sync_at": "ok", "sources": {"mail": {"status": "ok"}}})).unwrap();
+        let h = update(root.path(), &json!({}), None, None, None, false).unwrap();
+        assert!(alert(&h, "mail").is_none() && h["sources"]["mail"]["kind"].is_null());
+        assert!(h["notify_throttle"].as_object().unwrap().is_empty(), "throttle untouched without notifications");
+    }
+
+    #[test]
+    fn notification_decisions() {
+        let t = |v: &str| parse_time(&json!(v)).unwrap();
+        let now = t("2026-12-12T12:00:00+00:00");
+        let since = "2026-12-12T11:00:00+00:00";
+        let entry = |at: &str, sig: &str, since: &str| json!({"at": at, "sig": sig, "since": since});
+        // First appearance.
+        assert!(should_notify(&Value::Null, "auth:error", since, "error", "auth", now));
+        assert!(should_notify(&Value::Null, "other:warn", since, "warn", "other", now));
+        // Same episode, same cause: quiet; cause / level change notifies.
+        let recent = entry("2026-12-12T11:30:00+00:00", "other:warn", since);
+        assert!(!should_notify(&recent, "other:warn", since, "warn", "other", now));
+        assert!(should_notify(&recent, "auth:error", since, "error", "auth", now));
+        // Flapping: a new episode within an hour of the last notification is damped, later it notifies.
+        let new_since = "2026-12-12T11:55:00+00:00";
+        assert!(!should_notify(&recent, "other:warn", new_since, "warn", "other", now));
+        assert!(should_notify(&entry("2026-12-12T10:30:00+00:00", "other:warn", since), "other:warn", new_since, "warn", "other", now));
+        // Errors repeat daily, warnings do not.
+        let day_old = |sig: &str| entry("2026-12-11T11:00:00+00:00", sig, since);
+        assert!(should_notify(&day_old("auth:error"), "auth:error", since, "error", "auth", now));
+        assert!(!should_notify(&entry("2026-12-11T13:00:00+00:00", "auth:error", since), "auth:error", since, "error", "auth", now));
+        assert!(!should_notify(&day_old("other:warn"), "other:warn", since, "warn", "other", now));
+        // Network: suppressed until the outage is 24 h old, then notifies once.
+        assert!(!should_notify(&Value::Null, "network:warn", since, "warn", "network", now));
+        let old_since = "2026-12-11T11:00:00+00:00";
+        assert!(should_notify(&Value::Null, "network:warn", old_since, "warn", "network", now));
+        let notified = entry("2026-12-12T11:00:00+00:00", "network:warn", old_since);
+        assert!(!should_notify(&notified, "network:warn", old_since, "warn", "network", t("2026-12-14T12:00:00+00:00")));
+        // Old plain-timestamp entries count as already notified at level warn: warnings stay quiet on upgrade,
+        // an alert that is now an error (e.g. an auth failure) notifies once.
+        let legacy = json!("2026-12-12T11:30:00+00:00");
+        assert!(!should_notify(&legacy, "other:warn", since, "warn", "other", now));
+        assert!(!should_notify(&legacy, "network:warn", old_since, "warn", "network", now));
+        assert!(should_notify(&legacy, "auth:error", since, "error", "auth", now));
+        assert!(!should_notify(&legacy, "brain:error", since, "error", "brain", now));
+        let upgraded = entry("2026-12-12T12:00:00+00:00", "auth:error", since);
+        assert!(!should_notify(&upgraded, "auth:error", since, "error", "auth", now));
     }
 }

@@ -860,16 +860,16 @@ mod tests {
         )).unwrap();
         util::write_json(&root.join("config/events.json"), &json!({"auto_t3_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
         util::write_json(&root.join("config/runtime.json"), &json!({"t3_bin": root.join("missing/t3").to_string_lossy()})).unwrap();
-        assert!(!build_triage_prompt(root, "work", "prescreen_guard", &json!({}), "e0").unwrap().contains("自动起草开发卡片（仅本域"));
+        assert!(!build_triage_prompt(root, "work", "prescreen_guard", &json!({}), "e0").unwrap().contains("自动起草任务会话卡片（仅本域"));
 
         let t3 = write_exec_script(root, "fake-t3.sh", "#!/bin/sh\nexit 0\n");
         util::write_json(&root.join("config/runtime.json"), &json!({"t3_bin": t3.to_string_lossy()})).unwrap();
         let work = build_triage_prompt(root, "work", "prescreen_guard", &json!({}), "e1").unwrap();
-        assert!(work.contains("zeno_propose_t3_session(domain=\"work\"") && work.contains("`work-api`") && !work.contains("side-app") && !work.contains("run_token=") && work.contains("需要排查的问题") && work.contains("先排查"));
+        assert!(work.contains("zeno_propose_t3_session(domain=\"work\"") && work.contains("`work-api`") && !work.contains("side-app") && !work.contains("run_token=") && work.contains("调研、分析、写文档") && work.contains("不起草") && work.contains("acceptance=["));
         let tok = "f".repeat(32);
         assert!(build_triage_prompt_for_run(root, "work", "prescreen_guard", &json!({}), "e4", Some(&tok), false).unwrap().contains(&format!("run_token=\"{tok}\"")));
-        assert!(!build_triage_prompt(root, "side", "prescreen_guard", &json!({}), "e2").unwrap().contains("自动起草开发卡片（仅本域"));
-        assert!(!build_triage_prompt(root, "all", "prescreen_guard", &json!({}), "e3").unwrap().contains("自动起草开发卡片（仅本域"));
+        assert!(!build_triage_prompt(root, "side", "prescreen_guard", &json!({}), "e2").unwrap().contains("自动起草任务会话卡片（仅本域"));
+        assert!(!build_triage_prompt(root, "all", "prescreen_guard", &json!({}), "e3").unwrap().contains("自动起草任务会话卡片（仅本域"));
     }
 
     #[test]
@@ -975,7 +975,7 @@ mod tests {
         let tok = "f".repeat(32);
         let tagged = build_triage_prompt_for_run(r, "work", "prescreen_guard", &json!({"message_ids": ["wx3:w1"]}), "evt1", Some(&tok), true).unwrap();
         en("triage_work_tagged", &tagged);
-        assert!(tagged.contains("## Background triage read rules") && tagged.contains(&format!("only_unreviewed=true, run_token=\"{tok}\"")) && tagged.contains("## Auto-draft dev cards (only this domain `work`)"));
+        assert!(tagged.contains("## Background triage read rules") && tagged.contains(&format!("only_unreviewed=true, run_token=\"{tok}\"")) && tagged.contains("## Auto-draft task session cards (only this domain `work`)"));
         assert!(tagged.contains("`due:YYYY-MM-DDTHH:MM`") && tagged.contains("`snooze:`") && tagged.contains("\"Needs decision\"") && tagged.contains("merge_domain=\"work\""));
         en("triage_personal_realtime", &build_triage_prompt_for_run(r, "personal", "feishu_realtime", &json!({}), "evt2", None, true).unwrap());
         en("triage_work_weekly", &build_triage_prompt_for_run(r, "work", "weekly_review", &json!({}), "evt3", None, false).unwrap());

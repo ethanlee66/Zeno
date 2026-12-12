@@ -13,7 +13,7 @@ pub const SPREAD_MAX_NEW_FILES: i64 = 10;
 pub fn dispatch_fix(root: &Path, rec: &mut VerificationRecord, note: &str, by: &str) -> Result<String> {
     let prev_state = rec.state.clone();
     let nonce = short_nonce();
-    let ticket = delivery::fix_ticket(rec, &nonce, note);
+    let ticket = if rec.is_general() { super::general::fix_ticket(root, rec, &nonce, note) } else { delivery::fix_ticket(rec, &nonce, note) };
     (rec.fix_nonce, rec.state) = (Some(nonce), "dispatching_fix".into());
     save(root, rec)?;
     match t3::send_message(root, &rec.thread_id, &ticket) {

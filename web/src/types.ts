@@ -15,6 +15,8 @@ export interface TodoItem {
   done: boolean; rejected: boolean; priority: string; is_new: boolean; text: string; raw: string;
   due: string | null; due_has_time: boolean; snooze: string | null; snoozed: boolean; overdue: boolean;
   source_ids: string[]; children?: string[]; details: string[];
+  /** `status:awaiting_confirmation`: an auto-started task session delivered and passed review; the owner confirms. */
+  awaiting_confirmation?: boolean;
 }
 export interface TodoWriteResult { ok: boolean; todo: TodoItem | null; version: string; done?: boolean; line?: number; error?: string; code?: string; }
 export interface TodoConflictBody { ok: false; code: "conflict"; error: string; version: string; todos?: TodoItem[]; }
@@ -57,7 +59,7 @@ export interface BriefData {
 
 export interface DaemonInfo { key: string; label: string; title: string; loaded: boolean; running: boolean; pid: string | null; last_exit: string | null; managed_by?: string; }
 export interface FeishuStreamSpec { enabled: boolean; domain: string; profile: string; event_key: string; as: string; note?: string; }
-export interface HealthAlert { key: string; level: "warn" | "error"; message: string; since?: string; }
+export interface HealthAlert { key: string; level: "warn" | "error"; message: string; since?: string; kind?: string; }
 
 export type BrainMode = "local_cli" | "webhook" | "disabled";
 export type BrainProviderId = "claude" | "codex" | "agy" | "opencode" | "custom";
@@ -269,7 +271,16 @@ export interface DomainRepo { name: string; path: string; exists: boolean; is_gi
 export interface T3ModelOptionDesc { id: string; label: string; values: string[]; default?: string | null; }
 export interface T3ModelEntry { id: string; label: string; option?: T3ModelOptionDesc | null; }
 export interface T3ProviderOption { id: string; driver: string; label: string; models: T3ModelEntry[]; }
-export interface T3ModelsResponse { ok: boolean; t3_available: boolean; default?: { provider: string; model: string; options?: Record<string, string> } | null; providers: T3ProviderOption[]; error?: string; }
+/** Where a card's model came from (design task-sessions.md §16); absent on older cards. */
+export type ModelSource = "explicit" | "type_default" | "global_default" | "t3_default";
+/** What a card of a task type gets when it names no model (empty provider / model ⇒ T3 default). */
+export interface TaskModelPreview { provider: string; model: string; options: Record<string, string>; source: ModelSource; }
+export interface T3ModelsResponse {
+  ok: boolean; t3_available: boolean; default?: { provider: string; model: string; options?: Record<string, string> } | null; providers: T3ProviderOption[]; error?: string;
+  task_defaults?: Record<TaskType, TaskModelPreview>;
+}
+/** Task type of a card: `worktree` / `repo` ⇒ code, `session_dir` ⇒ general (non-code). */
+export type TaskType = "code" | "general";
 
 export interface T3ProposalPayload {
   repo_name: string; repo_path: string; title: string; prompt: string; use_worktree: boolean;
@@ -279,7 +290,49 @@ export interface T3ProposalPayload {
   design_first?: boolean;
   /** Pre-dispatch candidate paths appended to the T3 prompt on approve (part of content_hash). */
   context_files?: string[];
+  /** Task-session workspace (derived by the backend for old cards). */
+  workspace_kind?: WorkspaceKind;
+  /** Owner-editable acceptance checklist (0–7 items). */
+  acceptance?: string[];
+  /** Input materials copied into the session folder's `inputs/` on approval (session-folder cards only). */
+  inputs?: TaskInputRef[];
+  /** Source-message attachments waiting for a pick or not available (display only). */
+  source_attachments?: AttachmentNote[];
+  /** 0 = drafted before task sessions (legacy prompt, no acceptance / inputs / delivery). */
+  task_session_version?: number;
+  /** Where provider / model came from; absent on cards drafted before default models. */
+  model_source?: ModelSource;
 }
+export type WorkspaceKind = "worktree" | "repo" | "session_dir";
+export interface TaskInputRef {
+  kind: "chat_attachment" | "local_file" | "source_attachment" | "group_deliverable"; session?: string; id?: string; path?: string; name: string; size: number;
+  /** `source_attachment`: message id + sha256 of the collected file (`state/attachments/<domain>/…`). */
+  source_id?: string; attachment_id?: string; source_kind?: "mail" | "feishu" | "wechat";
+  /** Added automatically from the todo's source messages. */
+  auto?: boolean;
+  /** Third-party file from a message (always set for `source_attachment`). */
+  third_party?: boolean;
+  /** `group_deliverable`: archived deliverable `index` of card `proposal` in task group `group` (review cards only). */
+  group?: string; proposal?: string; index?: number;
+  /** `group_deliverable` from a same-group child of another domain; `source_domain` is that child's domain. */
+  cross_domain?: boolean; source_domain?: DomainId;
+}
+export interface AttachmentCandidate { attachment_id: string; name: string; size: number; time: string; }
+/** A source-message attachment that is not an input: ambiguous (`pending_pick`) or `unavailable` with a reason. */
+export interface AttachmentNote {
+  key: string; source_id: string; source_kind: string; name: string; size: number;
+  status: "pending_pick" | "unavailable"; reason?: string; candidates?: AttachmentCandidate[];
+}
+export interface TaskDeliveryFile { index: number; name: string; size: number; sha256?: string; stored: boolean; suspected_secret?: boolean; }
+/** Harvest result of a session-folder card (`receipt.delivery`); files download via `/api/deliverables/<domain>/<id>/<index>`. */
+export interface TaskDelivery {
+  delivery_md: boolean; files: TaskDeliveryFile[]; stored_bytes: number; overflow: number; ignored: number; archived_at: string;
+  /** Manifest version: 0 = first harvest, +1 per re-archive after a rework round. */
+  round?: number;
+  reply_draft_id?: string | null; reply_draft_error?: string | null;
+}
+export interface TodoArtifactRun { run_id: string; kind: string; title: string; markdown: string; created_at: string; provider: string; }
+export interface TodoArtifactDoc { todo_id: string; domain: DomainId; status: string; updated_at: string; runs: TodoArtifactRun[]; }
 export interface PreDispatchFile { path: string; reason: string; }
 export interface PreDispatch {
   status: "queued" | "running" | "ready" | "needs_clarification" | "skipped" | "error";
@@ -292,9 +345,13 @@ export interface T3ExecutionReceipt {
   thread_id: string; project_id?: string | null; title: string; link?: string | null; repo_path: string;
   worktree?: string | null; branch?: string | null; provider?: string | null; model?: string | null;
   todo_moved?: boolean; app_opened?: boolean; executed_at: string;
+  /** Harvest: when the finished session was collected, and its normalized end status. */
+  harvested_at?: string | null; t3_status?: string | null; finished_at?: string | null; result_summary?: string | null;
   worktree_path?: string | null; verification_state?: VerificationState | null;
   verification_verdict?: "pass" | "pass_with_notes" | "block" | null; risk_tier?: RiskTier | null;
   design_phase?: DesignPhase | null; design_warning?: string | null;
+  /** Session folder prepared at approval (task-session cards). */
+  session_dir?: string | null; delivery?: TaskDelivery | null; workspace_reclaimed_at?: string | null;
 }
 
 // Coding Loop verification (质检与交付)
@@ -329,7 +386,14 @@ export interface VerificationRound {
   dirty_files: DirtyFile[]; diff_hash?: string | null; gates: GateResult[]; paused_gates: PausedGate[];
   review?: Verdict | null; failure_fingerprint?: string | null; fix_dispatched_at?: string | null;
   risk_tier?: RiskTier | null; spread_alert?: string | null; auto_dispatched?: boolean;
+  /** Non-code review: deterministic hard fails of this round. */
+  hard_fails?: HardFail[];
+  /** Non-code review: manifest version (`receipt.delivery.round`) the round reviewed. */
+  delivery_round?: number | null;
 }
+export type HardFail = "missing_delivery_md" | "external_action_claim";
+/** An owner dismiss / send-back action with its optional note (feedback for lesson drafting). */
+export interface VerificationNote { action: "dismiss" | "fix"; note: string; at: string; round: number; }
 export interface PrDraft { title: string; base: string; head: string; body: string; }
 export interface VerificationDelivery {
   conclusion: "pass" | "pass_with_notes" | "no_diff" | "unverifiable" | "blocked" | "escalated" | "dismissed" | "error";
@@ -338,6 +402,9 @@ export interface VerificationDelivery {
   reply_draft_error?: string | null; warnings: string[]; generated_at: string;
 }
 export interface VerificationRecord {
+  /** `general` = non-code review of a session-folder card's deliverables; empty / `code` = git snapshot + gates. */
+  kind?: "code" | "general" | "";
+  notes?: VerificationNote[];
   proposal_id: string; domain: string; todo_id?: string | null; repo_name: string; repo_path: string;
   worktree_path?: string | null; branch?: string | null; base_ref?: string | null; thread_id: string;
   mode: "advisory" | "active"; state: VerificationState; risk_tier?: RiskTier | null; risk_reasons: string[];
@@ -347,7 +414,7 @@ export interface VerificationRecord {
   created_at: string; updated_at: string;
 }
 export interface VerificationResponse {
-  ok: boolean; error?: string; enabled: boolean; mode: "advisory" | "active"; verification: VerificationRecord | null;
+  ok: boolean; error?: string; enabled: boolean; general_enabled?: boolean; mode: "advisory" | "active"; verification: VerificationRecord | null;
   can_fix: boolean; fix_block_reason: string | null; can_dismiss: boolean;
 }
 export type ProposalStatus = "pending_approval" | "executing" | "executed" | "failed" | "rejected" | "expired";
@@ -356,7 +423,35 @@ export interface ActionProposal {
   status: ProposalStatus; content_hash: string; created_by: string; created_at: string; updated_at: string;
   payload: T3ProposalPayload; receipt?: T3ExecutionReceipt | null; last_error?: string | null; source_ids?: string[]; t3_active?: boolean;
   predispatch?: PreDispatch | null;
+  /** Owner's optional reason when the pending card was rejected. */
+  reject_reason?: string | null; rejected_at?: string | null;
+  /** Task group (Ask Zeno split-and-summarize) this card is a child or the review card of. */
+  group_id?: string | null;
+  /** Drafted in the all view without a domain: Zeno picked `domain`; `domain_reason` says why. */
+  inferred_domain?: boolean; domain_reason?: string | null;
+  /** Full-auto mode: who started it, its auto state and queue times, and why it was left manual. */
+  approved_by?: "owner" | "auto" | null; auto_state?: AutoState | null;
+  queued_at?: string | null; dequeued_at?: string | null; auto_stopped_at?: string | null; auto_note?: string | null;
+  /** Queued full-auto card held until its attachments arrive (WeChat files not downloaded yet / picks to make). */
+  waiting_inputs?: WaitingInputs | null;
 }
+export interface WaitingInputs { files: string[]; picks?: string[]; since: string; }
+export type AutoState = "queued" | "started" | "stopped" | "manual";
+export type TaskGroupStatus = "pending" | "running" | "partial" | "summarizing" | "done" | "cancelled";
+export type TaskGroupReviewState = "approved_pending" | "not_approved" | "started" | "start_failed" | "finished" | "skipped";
+export interface TaskGroupChildResult { id: string; ok: boolean; status: string; code?: string | null; error?: string | null; }
+export interface TaskGroup {
+  id: string; domain: DomainId; goal: string; session_id?: string | null; todo_id?: string | null;
+  children: string[]; review_id?: string | null; status: TaskGroupStatus;
+  summary?: string | null; summary_by?: "fast_brain" | "fallback" | null;
+  review_state?: TaskGroupReviewState | null; review_error?: string | null; results?: TaskGroupChildResult[];
+  created_at: string; updated_at: string; approved_at?: string | null; finished_at?: string | null;
+  rejected_at?: string | null; reject_reason?: string | null;
+  /** Domain of every card by id (`domain` is `"all"` when they span several). */
+  card_domains?: Record<string, DomainId>; todo_domain?: DomainId | null; inferred_domain?: boolean;
+}
+/** `GET /api/task_groups` shape: the group with its cards (children in order, optional review card). */
+export interface TaskGroupView { group: TaskGroup; children: ActionProposal[]; review?: ActionProposal | null; }
 export interface DesignResponse { ok: boolean; design_phase: DesignPhase | null; plan: string | null; design_warning: string | null; }
 export type EscalationReason = "round_cap" | "same_error" | "spread" | "budget" | "timeout" | "other";
 export interface LoopRate { rate: number | null; }
@@ -368,6 +463,53 @@ export interface LoopStats {
   dismissed: number; avg_duration_s: number | null;
   escalations: Record<EscalationReason, number>;
   by_tier: Record<RiskTier, number>;
+}
+/** `config/events.json` → `coding_loop`, the keys the console edits (`repos: null` ⇒ every repository). */
+export interface CodingLoopConfig {
+  enabled: boolean; domains: string[]; exclude_domains: string[]; repos: string[] | null;
+  max_fix_rounds: number; budget_minutes: number; max_llm_calls: number; reviewer: { effort: string };
+  notify_on_harvest: boolean; auto_draft_reply: boolean; predispatch_timeout_secs: number;
+  /** Non-code (session-folder) review; independent of the code loop's domain scope. */
+  general: CodingLoopGeneralConfig;
+  /** Full-auto mode per domain (absent domain ⇒ manual). */
+  auto_mode: AutoModeConfig;
+  /** Default models for cards that name none (design task-sessions.md §16). */
+  models: TaskModelsConfig;
+  /** Triage auto-drafting of task-session cards, code and non-code (`config/events.json` → `auto_t3_proposals`). */
+  auto_draft: AutoDraftConfig;
+}
+/** `domains: ["*"]` ⇒ every domain; `expire_days: 0` ⇒ unapproved cards never expire. */
+export interface AutoDraftConfig {
+  enabled: boolean; domains: string[]; exclude_domains: string[]; expire_days: number; notify: boolean;
+}
+/** One saved default model (`options` like a card's `model_options`). */
+export interface TaskModelSel { provider: string; model: string; options?: Record<string, string>; }
+/** `null` follows the next layer (type ⇒ global ⇒ T3); `"t3_default"` (type rows only) stops at T3's default. */
+export type TypeModelValue = TaskModelSel | "t3_default" | null;
+export interface TaskModelsConfig { default: TaskModelSel | null; code: TypeModelValue; general: TypeModelValue; }
+export type AutoDomainMode = "manual" | "auto";
+export interface AutoModeConfig { domains: Record<string, AutoDomainMode>; max_running: number; paused: boolean; }
+export interface AutoQueueItem { domain: DomainId; id: string; title: string; group_id?: string | null; queued_at: string; waiting_inputs?: WaitingInputs | null; }
+export interface AutoModeStatus {
+  paused: boolean; max_running: number; running: number; queued: number; waiting?: number; queue: AutoQueueItem[];
+}
+export interface CodingLoopGeneralConfig {
+  enabled: boolean; domains: string[]; exclude_domains: string[]; auto_rework: boolean; max_input_mb: number; max_delivery_mb: number;
+}
+export type CodingLoopPatch = Partial<Omit<CodingLoopConfig, "reviewer" | "general" | "auto_mode" | "models" | "auto_draft">> & {
+  reviewer?: { effort: string }; general?: Partial<CodingLoopGeneralConfig>; auto_mode?: Partial<AutoModeConfig>; models?: Partial<TaskModelsConfig>;
+  auto_draft?: Partial<AutoDraftConfig>;
+};
+export interface CodingLoopRepo { path: string; name: string; domains: string[]; auto_rework: boolean; }
+export interface CodingLoopConfigResponse {
+  ok: true; config: CodingLoopConfig; version: string; efforts: string[];
+  limits: Record<"max_fix_rounds" | "budget_minutes" | "max_llm_calls" | "predispatch_timeout_secs" | "general.max_input_mb" | "general.max_delivery_mb"
+    | "auto_mode.max_running"
+    | "auto_draft.expire_days", { min: number; max: number }>;
+  repos: CodingLoopRepo[];
+  auto_status?: AutoModeStatus;
+  /** `models` keys whose saved model T3 no longer lists (skipped when cards resolve). */
+  stale_models?: ("default" | TaskType)[];
 }
 export interface LoopMetricsResponse { ok: true; days: number; total: LoopStats; by_domain: Record<string, LoopStats>; }
 
@@ -390,6 +532,7 @@ export interface ChatRecord {
   role: "user" | "assistant" | "system_event"; content: string; at: string; engine?: string; model?: string;
   attachments?: ChatAttachmentMeta[];
   tool_calls?: ChatToolRecord[]; proposal_ids?: string[]; proposals?: ActionProposal[]; drafts?: Draft[];
+  group_ids?: string[]; task_groups?: TaskGroupView[];
   duration_seconds?: number; cancelled?: boolean; error?: string; usage?: TokenUsage;
   channel?: string; event_kind?: string; event_domain?: string; event_ref?: string; triage?: ChatTriageRef;
   /** A message the owner inserted into the following assistant reply while it ran; `steer_at` = char offset in that reply. */
@@ -462,6 +605,7 @@ export type ChatStreamEvent =
   | { event: "meta"; data: { session_id: string; domain: DomainScope; engine: string; model: string; engine_pref?: ChatEnginePref; engine_notice?: string; chat_permission_mode?: ChatPermissionMode } }
   | { event: "tool"; data: { id?: string; name: string; status: "running" | "done"; ok?: boolean; summary?: string; arguments?: Record<string, unknown> } }
   | { event: "proposal"; data: ActionProposal }
+  | { event: "task_group"; data: TaskGroupView }
   | { event: "draft"; data: Draft }
   | { event: "permission_request"; data: ChatPermissionRequestEvent }
   | { event: "permission_resolved"; data: { request_id: string; decision: ChatPermissionStatus } }
@@ -469,6 +613,7 @@ export type ChatStreamEvent =
   | { event: "steer"; data: { steer_id: string; status: ChatSteerStatus; steer_at?: number } }
   | { event: "done"; data: {
       ok: true; session_id?: string; domain: DomainScope; engine: string; model: string; full_text: string; proposals?: ActionProposal[]; drafts?: Draft[];
+      task_groups?: TaskGroupView[];
       duration_seconds: number; cancelled?: boolean; usage?: TokenUsage; user_attachments?: ChatAttachmentMeta[];
       steers?: Array<{ steer_id: string; text: string; steer_at: number }>; undelivered_steers?: Array<{ steer_id: string; status: ChatSteerStatus }>;
     } }

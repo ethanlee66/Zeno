@@ -1,12 +1,12 @@
 import { useId, type ReactNode } from "react";
 import { motion } from "motion/react";
-import { Activity, Bot, Boxes, Cpu, Languages, Settings, Sparkles, X } from "lucide-react";
+import { Activity, Bot, Boxes, Cpu, GitPullRequestArrow, Languages, Settings, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { LOCALE_NAMES, LOCALES, useLocale, useT, type Locale } from "../i18n";
 import { SPRING_SNAPPY } from "../utils/motion";
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, SegmentedControl, Select, Tooltip } from "./ui";
 
-export type SettingsSection = "domains" | "brain" | "bot" | "evolution" | "status";
+export type SettingsSection = "domains" | "brain" | "bot" | "coding" | "evolution" | "status";
 export type SettingsSectionRequest = SettingsSection | "rules";
 
 export const normalizeSettingsSection = (s: SettingsSectionRequest | undefined | null): SettingsSection =>
@@ -16,6 +16,7 @@ const SECTION_ICONS: { id: SettingsSection; icon: typeof Activity }[] = [
   { id: "domains", icon: Boxes },
   { id: "brain", icon: Cpu },
   { id: "bot", icon: Bot },
+  { id: "coding", icon: GitPullRequestArrow },
   { id: "evolution", icon: Sparkles },
   { id: "status", icon: Activity },
 ];
@@ -40,17 +41,17 @@ export function LanguageSwitcher({ className }: { className?: string }) {
 
 interface SettingsModalProps {
   open: boolean; section: SettingsSection; onSectionChange: (s: SettingsSection) => void; onClose: () => void;
-  domainsDirty?: boolean; brainDirty?: boolean; botDirty?: boolean; statusDirty?: boolean;
-  domains: ReactNode; brain: ReactNode; bot: ReactNode; evolution: ReactNode; status: ReactNode;
+  domainsDirty?: boolean; brainDirty?: boolean; botDirty?: boolean; codingDirty?: boolean; statusDirty?: boolean;
+  domains: ReactNode; brain: ReactNode; bot: ReactNode; coding: ReactNode; evolution: ReactNode; status: ReactNode;
 }
 
 /** Global settings dialog opened from the header gear icon. Stays mounted (forceMount) to preserve unsaved drafts. */
 export function SettingsModal({
-  open, section, onSectionChange, onClose, domainsDirty = false, brainDirty = false, botDirty = false, statusDirty = false,
-  domains, brain, bot, evolution, status,
+  open, section, onSectionChange, onClose, domainsDirty = false, brainDirty = false, botDirty = false, codingDirty = false, statusDirty = false,
+  domains, brain, bot, coding, evolution, status,
 }: SettingsModalProps) {
-  const dirty: Partial<Record<SettingsSection, boolean>> = { domains: domainsDirty, brain: brainDirty, bot: botDirty, status: statusDirty };
-  const panels: Record<SettingsSection, ReactNode> = { domains, brain, bot, evolution, status };
+  const dirty: Partial<Record<SettingsSection, boolean>> = { domains: domainsDirty, brain: brainDirty, bot: botDirty, coding: codingDirty, status: statusDirty };
+  const panels: Record<SettingsSection, ReactNode> = { domains, brain, bot, coding, evolution, status };
   const navId = useId();
   const t = useT();
   const SECTIONS = SECTION_ICONS.map((s) => ({ ...s, label: t.settings.sections[s.id] }));

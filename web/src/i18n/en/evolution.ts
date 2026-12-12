@@ -34,6 +34,7 @@ const evolution = {
   localSkills: (n: number) => `Local skills (${n})`,
   noSkills: "No local skills yet.",
   local: "Local",
+  sessionMode: "Task sessions",
   domainBadge: (d: string) => `Domain: ${d}`,
   all: "All",
   personas: "Personas",
