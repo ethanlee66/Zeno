@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import {
-  fetchReclaimLog, fetchT3Worktrees, type ReclaimItem, type ReclaimResult, type T3SessionDir, type T3Worktree, type T3WorktreesResponse,
+  fetchReclaimLog, fetchWorktrees, type ReclaimItem, type ReclaimResult, type SessionDirEntry, type WorktreeEntry, type WorktreesResponse,
 } from "../api";
 import { useT } from "../i18n";
 import { formatRelative } from "../i18n/format";
@@ -70,7 +70,7 @@ function GuessConfirm({ kind, onYes, onNo }: { kind: "guessed" | "unlinked"; onY
 }
 
 function Row({ w, pending, selected, confirming, onToggle, onConfirm, onCancel }: {
-  w: T3Worktree; pending: boolean; selected: boolean; confirming: boolean;
+  w: WorktreeEntry; pending: boolean; selected: boolean; confirming: boolean;
   onToggle: (v: boolean) => void; onConfirm: () => void; onCancel: () => void;
 }) {
   const t = useT().worktrees;
@@ -114,7 +114,7 @@ function Row({ w, pending, selected, confirming, onToggle, onConfirm, onCancel }
   );
 }
 
-function SessionDirRow({ d, pending, selected, onToggle }: { d: T3SessionDir; pending: boolean; selected: boolean; onToggle: (v: boolean) => void }) {
+function SessionDirRow({ d, pending, selected, onToggle }: { d: SessionDirEntry; pending: boolean; selected: boolean; onToggle: (v: boolean) => void }) {
   const t = useT().worktrees.reclaim;
   return (
     <li className="flex items-start gap-3 px-4 py-2.5">
@@ -202,16 +202,16 @@ function ReclaimLog({ domainScope, version }: { domainScope: DomainScope; versio
   );
 }
 
-const wtKey = (w: T3Worktree) => `wt:${w.path}`;
-const sdKey = (d: T3SessionDir) => `sd:${d.domain}/${d.proposal_id}`;
-const wtItem = (w: T3Worktree): ReclaimItem => ({ kind: "worktree", repo_path: w.repo_path, path: w.path, head: w.head ?? "" });
-const sdItem = (d: T3SessionDir): ReclaimItem => ({ kind: "session_dir", domain: d.domain, proposal_id: d.proposal_id });
+const wtKey = (w: WorktreeEntry) => `wt:${w.path}`;
+const sdKey = (d: SessionDirEntry) => `sd:${d.domain}/${d.proposal_id}`;
+const wtItem = (w: WorktreeEntry): ReclaimItem => ({ kind: "worktree", repo_path: w.repo_path, path: w.path, head: w.head ?? "" });
+const sdItem = (d: SessionDirEntry): ReclaimItem => ({ kind: "session_dir", domain: d.domain, proposal_id: d.proposal_id });
 
-/** Inventory of git worktrees and session folders left by T3 sessions Zeno launched, with owner-confirmed reclaim. */
+/** Inventory of git worktrees and session folders left by task sessions Zeno launched, with owner-confirmed reclaim. */
 export function WorktreeInventory({ domainScope = "all" }: { domainScope?: DomainScope }) {
   const t = useT().worktrees;
   const tr = t.reclaim;
-  const [data, setData] = useState<T3WorktreesResponse | null>(null);
+  const [data, setData] = useState<WorktreesResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -224,7 +224,7 @@ export function WorktreeInventory({ domainScope = "all" }: { domainScope?: Domai
   const load = useCallback(async (refresh: boolean) => {
     setLoading(true);
     try {
-      const res = await fetchT3Worktrees(domainScope, refresh);
+      const res = await fetchWorktrees(domainScope, refresh);
       if (!alive.current) return;
       setData(res);
       setError(null);
@@ -253,7 +253,7 @@ export function WorktreeInventory({ domainScope = "all" }: { domainScope?: Domai
   const refresh = () => { polled.current = false; void load(true); };
 
   const groups = useMemo(() => {
-    const byRepo = new Map<string, { repo: string; items: T3Worktree[]; size: number }>();
+    const byRepo = new Map<string, { repo: string; items: WorktreeEntry[]; size: number }>();
     for (const w of data?.worktrees ?? []) {
       const g = byRepo.get(w.repo_path) ?? { repo: w.repo, items: [], size: 0 };
       g.items.push(w);
@@ -284,7 +284,7 @@ export function WorktreeInventory({ domainScope = "all" }: { domainScope?: Domai
     if (on) next.add(key); else next.delete(key);
     return next;
   });
-  const toggleWorktree = (w: T3Worktree, on: boolean) => {
+  const toggleWorktree = (w: WorktreeEntry, on: boolean) => {
     if (on && !w.reclaimable) { setConfirming(wtKey(w)); return; }
     setOne(wtKey(w), on);
   };

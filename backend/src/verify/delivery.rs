@@ -1,6 +1,6 @@
 //! Evidence-based delivery package (design §3.6): one-page report (verified vs unverified), PR/MR draft (never
 //! pushed / created), isolated reply draft via `draft_compose` (domain_guard in + out), the rework ticket sent back
-//! to the original T3 thread on the owner's click, and concise notifications. Everything is redacted before it is
+//! to the original task session on the owner's click, and concise notifications. Everything is redacted before it is
 //! stored or sent.
 use super::{Delivery, Engines, PrDraft, RoundRecord, VerificationRecord, config::CodingLoopConfig, reviewer::{UNTRUSTED_BEGIN, UNTRUSTED_END, fence}};
 use crate::{brain::providers::redact_secrets, events, outbox, proposals::ActionProposal, util::{self, clip, iso_now}};
@@ -142,7 +142,7 @@ pub fn failure_fingerprint(r: &RoundRecord) -> Option<String> {
     Some(util::sha256(parts.join("\n"), 16))
 }
 
-/// Structured rework ticket for the original T3 thread. Logs and reviewer findings are fenced as data.
+/// Structured rework ticket for the original task session. Logs and reviewer findings are fenced as data.
 pub fn fix_ticket(rec: &VerificationRecord, nonce: &str, note: &str) -> String {
     let round = rec.current_round + 1;
     let mut t = format!("## Zeno 验收返工单（第 {round}/{} 轮）[ref:{nonce}]\n上一轮独立质检未通过。请只修复下列问题，修完后停止。\n", rec.max_fix_rounds.max(round));
@@ -219,10 +219,10 @@ pub fn notify(root: &Path, rec: &VerificationRecord, p: &ActionProposal) {
     }
     events::notify(root, &format!("[{label}] {title} · {head}"), &crate::i18n::t(root, "notify.verify.title", &[]), &format!("{label} · {}", conclusion_label(&c)));
     let _ = crate::chat::append_main_event(root, crate::chat::MainEventInput {
-        kind: "t3_verified".into(), domain: Some(rec.domain.clone()), ref_id: Some(rec.proposal_id.clone()),
+        kind: "session_verified".into(), domain: Some(rec.domain.clone()), ref_id: Some(rec.proposal_id.clone()),
         title: format!("质检结论 · {}（{}）", rec.repo_name, conclusion_label(&c)), body: format!("{title}\n{body}"), proposal_ids: vec![rec.proposal_id.clone()],
     });
-    crate::bot::push_t3_verified(root, p, &label, conclusion_label(&c), &body);
+    crate::bot::push_session_verified(root, p, &label, conclusion_label(&c), &body);
 }
 
 #[cfg(test)]
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn report_pr_draft_ticket_and_fingerprint() {
-        let p = ActionProposal { id: "p_abc123".into(), domain: "work".into(), payload: crate::proposals::T3ProposalPayload { title: "修复鉴权超时".into(), ..Default::default() }, ..Default::default() };
+        let p = ActionProposal { id: "p_abc123".into(), domain: "work".into(), payload: crate::proposals::SessionProposalPayload { title: "修复鉴权超时".into(), ..Default::default() }, ..Default::default() };
         let v = Verdict { verdict: "pass_with_notes".into(), confidence: 0.8, verified_claims: vec!["cargo test 42 passed".into()], unverified_gaps: vec!["线上鉴权".into()], ..Default::default() };
         let rec = rec_with(vec![gate("cargo-test", "passed", "42 passed")], Some(v));
         let md = report_markdown(&rec, &p, "pass_with_notes", None);

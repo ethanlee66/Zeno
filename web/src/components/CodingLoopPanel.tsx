@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
-import { ApiError, fetchCodingLoopConfig, saveCodingLoopConfig } from "../api";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, Terminal, Trash2 } from "lucide-react";
+import { ApiError, fetchCodingLoopConfig, fetchRunners, saveCodingLoopConfig, saveRunners } from "../api";
 import { DOM_CLS, domStyle, useDomains } from "../domains";
 import { tr, useT } from "../i18n";
 import type {
-  AutoDomainMode, AutoDraftConfig, AutoModeConfig, CodingLoopConfig, CodingLoopConfigResponse, CodingLoopGeneralConfig, CodingLoopPatch, T3ModelsResponse, TaskModelSel,
-  TaskModelsConfig, TypeModelValue,
+  AutoDomainMode, AutoDraftConfig, AutoModeConfig, CodingLoopConfig, CodingLoopConfigResponse, CodingLoopGeneralConfig, CodingLoopPatch,
+  ExternalRunnerConfig, RunnerModelsResponse, RunnersConfigResponse, TaskModelSel, TaskModelsConfig, TypeModelValue,
 } from "../types";
 import { errMsg } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
 import { FieldError, LabeledField, StatusDot } from "./FormBits";
-import { EMPTY_T3_SELECTION, invalidateT3ModelsCache, loadT3ModelsCached, T3ModelPicker, t3ModelLabel, toT3Selection, type T3ModelSelection } from "./T3ModelPicker";
+import { EMPTY_RUNNER_SELECTION, invalidateRunnerModelsCache, loadRunnerModelsCached, RunnerModelPicker, runnerModelLabel, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
 import { Badge, Button, Checkbox, Collapsible, Input, SegmentedControl, Skeleton, Switch, Tooltip } from "./ui";
 import { WorktreeInventory } from "./WorktreeInventory";
 
@@ -28,7 +28,7 @@ const AUTO_NUM_KEYS: AutoNumKey[] = ["max_running"];
 /** Full-auto mode (`coding_loop.auto_mode`): per-domain mode, counters as strings while typing, global pause. */
 interface AutoDraft { domains: Record<string, AutoDomainMode>; nums: Record<AutoNumKey, string>; paused: boolean; }
 
-/** Triage auto-drafting (`auto_t3_proposals`) counters; `limits` keys are `auto_draft.<key>`. No daily caps: the
+/** Triage auto-drafting (`auto_session_proposals`) counters; `limits` keys are `auto_draft.<key>`. No daily caps: the
  *  backend only has a fixed runaway guard (20 auto-drafted cards per domain per day). */
 type DraftNumKey = "expire_days";
 const DRAFT_NUM_KEYS: DraftNumKey[] = ["expire_days"];
@@ -39,26 +39,26 @@ const MODEL_KEYS: ModelKey[] = ["default", "code", "general"];
 
 /** Same key order as the saved value, so re-picking the saved model is not a change. */
 const normSel = (v: TaskModelSel): TaskModelSel => ({ provider: v.provider, model: v.model, options: { ...(v.options ?? {}) } });
-const normModel = (v: TypeModelValue): TypeModelValue => (v === null || v === "t3_default" ? v : normSel(v));
+const normModel = (v: TypeModelValue): TypeModelValue => (v === null || v === "runner_default" ? v : normSel(v));
 const toModels = (m: TaskModelsConfig | undefined): TaskModelsConfig => ({
   default: m?.default ? normSel(m.default) : null, code: normModel(m?.code ?? null), general: normModel(m?.general ?? null),
 });
-const selOf = (v: TypeModelValue): T3ModelSelection =>
-  (v === null || v === "t3_default" ? EMPTY_T3_SELECTION : toT3Selection(v.provider, v.model, v.options));
-/** Picker value → saved value: an empty pick is T3's default (`null` on the global row, `"t3_default"` on a type row). */
-const valueOf = (key: ModelKey, s: T3ModelSelection): TypeModelValue => {
-  if (!s.provider && !s.model) return key === "default" ? null : "t3_default";
+const selOf = (v: TypeModelValue): RunnerModelSelection =>
+  (v === null || v === "runner_default" ? EMPTY_RUNNER_SELECTION : toRunnerSelection(v.provider, v.model, v.options));
+/** Picker value → saved value: an empty pick is the runner's default (`null` on the global row, `"runner_default"` on a type row). */
+const valueOf = (key: ModelKey, s: RunnerModelSelection): TypeModelValue => {
+  if (!s.provider && !s.model) return key === "default" ? null : "runner_default";
   return { provider: s.provider, model: s.model, options: s.optionId && s.optionValue ? { [s.optionId]: s.optionValue } : {} };
 };
 /** A provider picked without a model (custom id still empty) cannot be saved. */
-const incompleteModel = (v: TypeModelValue) => v !== null && v !== "t3_default" && (!v.provider.trim() || !v.model.trim());
+const incompleteModel = (v: TypeModelValue) => v !== null && v !== "runner_default" && (!v.provider.trim() || !v.model.trim());
 
 /** Domain scope as edited: everything minus `exclude`, or only `domains`. */
 interface Scope { mode: Mode; domains: string[]; exclude: string[]; }
 /** Non-code task review (`coding_loop.general`). */
 interface GeneralDraft { enabled: boolean; scope: Scope; auto_rework: boolean; mb: Record<MbKey, string>; }
 
-/** Triage auto-drafting (`auto_t3_proposals`): one switch for code and non-code cards. */
+/** Triage auto-drafting (`auto_session_proposals`): one switch for code and non-code cards. */
 interface TriageDraft { enabled: boolean; scope: Scope; nums: Record<DraftNumKey, string>; notify: boolean; }
 
 /** Form state: numbers stay strings while typing so out-of-range input can be flagged instead of clamped. */
@@ -191,7 +191,7 @@ const GroupLabel = ({ children }: { children: string }) => (
   </div>
 );
 
-/** Settings → 任务会话 → 分拣自动起草 (`auto_t3_proposals`): the one switch for triage drafting code and non-code cards,
+/** Settings → 任务会话 → 分拣自动起草 (`auto_session_proposals`): the one switch for triage drafting code and non-code cards,
  *  its domain scope, card expiry and the drafting notification (no daily caps; the backend has a fixed runaway guard). */
 function TriageDraftSection({ draft, meta, errors, invalidScope, onChange }: {
   draft: TriageDraft; meta: CodingLoopConfigResponse; errors: Partial<Record<DraftNumKey, string>>; invalidScope: boolean; onChange: (p: Partial<TriageDraft>) => void;
@@ -319,20 +319,240 @@ function AutoModeSection({ draft, meta, errors, onChange }: {
   );
 }
 
+// Mirrors backend `runners::valid_runner_name`: 1–48 chars of a–z, 0–9, -, _, not starting with "-".
+const EXT_NAME_RE = /^[a-z0-9_][a-z0-9_-]{0,47}$/;
+// Mirrors backend `put_api` / `managed_cli::timeout_secs` clamp.
+const TIMEOUT_MIN = 60;
+const TIMEOUT_MAX = 7200;
+
+/** Settings → 任务会话 → 任务执行器 (`config/runtime.json → task_runner`): choose built-in CLI runner or external plugin. */
+function TaskRunnerSection({ onToast, onSaved }: { onToast: ToastFn; onSaved: () => void }) {
+  const t = useT().settings.coding;
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [errorText, setErrorText] = useState("");
+  const [data, setData] = useState<RunnersConfigResponse | null>(null);
+  const [active, setActive] = useState("codex");
+  const [timeoutStr, setTimeoutStr] = useState("1800");
+  const [external, setExternal] = useState<Record<string, ExternalRunnerConfig>>({});
+  const [addOpen, setAddOpen] = useState(false);
+  const [extName, setExtName] = useState("");
+  const [extLabel, setExtLabel] = useState("");
+  const [extCommand, setExtCommand] = useState("");
+  const [extArgs, setExtArgs] = useState("");
+  const [extError, setExtError] = useState("");
+
+  const apply = (res: RunnersConfigResponse) => {
+    setData(res);
+    setActive(res.active || "codex");
+    setTimeoutStr(String(res.timeout_secs || 1800));
+    setExternal(res.external ?? {});
+  };
+
+  const load = useCallback(async () => {
+    setLoading(true); setErrorText("");
+    try {
+      apply(await fetchRunners());
+    } catch (err) {
+      setErrorText(errMsg(err, tr().settings.coding.runnerLoadFailed));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const timeoutInvalid = !inRange(timeoutStr, TIMEOUT_MIN, TIMEOUT_MAX);
+  const dirty = useMemo(() => {
+    if (!data) return false;
+    return active !== data.active || timeoutStr !== String(data.timeout_secs) || JSON.stringify(external) !== JSON.stringify(data.external ?? {});
+  }, [data, active, timeoutStr, external]);
+
+  const rows = useMemo(() => {
+    const base = data?.runners ?? [];
+    const byId = new Map(base.map((r) => [r.id, r]));
+    const out = base.filter((r) => r.builtin || (r.id.startsWith("external:") && r.id.slice(9) in external));
+    for (const [name, cfg] of Object.entries(external)) {
+      const id = `external:${name}`;
+      if (!byId.has(id)) {
+        out.push({
+          id, label: cfg.label || name, active: active === id, available: true, builtin: false,
+          capabilities: { id, label: cfg.label || name, manages_worktree: false, supports_followup: false, supports_design_mode: false, supports_model_catalog: false, supports_open_external: false },
+        });
+      }
+    }
+    return out;
+  }, [data, external, active]);
+
+  function addExternal() {
+    const name = extName.trim(), command = extCommand.trim();
+    if (!EXT_NAME_RE.test(name) || !command) { setExtError(t.runnerExternalNeedFields); return; }
+    const args = extArgs.trim() ? extArgs.trim().split(/\s+/) : [];
+    const label = extLabel.trim() || undefined;
+    setExternal((prev) => ({ ...prev, [name]: { command, ...(args.length ? { args } : {}), ...(label ? { label } : {}) } }));
+    setExtName(""); setExtLabel(""); setExtCommand(""); setExtArgs(""); setExtError(""); setAddOpen(false);
+  }
+
+  function removeExternal(name: string) {
+    setExternal((prev) => {
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+    if (active === `external:${name}`) setActive("codex");
+  }
+
+  async function handleSave() {
+    if (!dirty || timeoutInvalid || saving) return;
+    setSaving(true); setErrorText("");
+    try {
+      const res = await saveRunners({ active, timeout_secs: Number(timeoutStr), external });
+      apply(res);
+      invalidateRunnerModelsCache();
+      onSaved();
+      onToast(t.runnerSaved);
+    } catch (err) {
+      setErrorText(errMsg(err, t.runnerSaveFailed));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="space-y-3 rounded-xl border border-stone-200/90 bg-white p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <Terminal className="h-4 w-4 text-stone-700" />
+            <h3 className="text-sm font-semibold text-stone-900">{t.runnerTitle}</h3>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-stone-500">{t.runnerHelp}</p>
+        </div>
+        <Button variant="secondary" size="xs" loading={loading} onClick={() => void load()}>
+          {!loading && <RefreshCw className="h-3 w-3" />}{t.runnerRefresh}
+        </Button>
+      </div>
+
+      {errorText && <ErrorAlert text={errorText} />}
+
+      {loading && !data ? (
+        <Skeleton className="h-28 w-full rounded-lg" />
+      ) : (
+        <>
+          <div className="divide-y divide-stone-100 overflow-hidden rounded-lg border border-stone-200/80">
+            {rows.map((r) => {
+              const selected = active === r.id;
+              const extKey = r.id.startsWith("external:") ? r.id.slice(9) : null;
+              const caps = r.capabilities;
+              return (
+                <div key={r.id} className={`flex flex-wrap items-start gap-3 px-3 py-2.5 transition-colors ${selected ? "bg-indigo-50/45" : "hover:bg-stone-50/70"}`}>
+                  <button
+                    type="button"
+                    onClick={() => setActive(r.id)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left"
+                  >
+                    <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${selected ? "border-indigo-600 bg-indigo-600 text-white" : "border-stone-300 bg-white"}`}>
+                      {selected && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                    </span>
+                    <span className="min-w-0 flex-1 space-y-1">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-medium text-stone-900">{r.label}</span>
+                        <span className="font-mono text-2xs text-stone-400">{r.id}</span>
+                        <Badge tone={r.builtin ? "neutral" : "indigo"}>{r.builtin ? t.runnerBuiltin : t.runnerExternal}</Badge>
+                        <span className="inline-flex items-center gap-1 text-xs">
+                          <StatusDot ok={r.available} warn={!r.available} />
+                          <span className={r.available ? "text-emerald-700" : "text-amber-700"}>{r.available ? t.runnerAvailable : t.runnerUnavailable}</span>
+                        </span>
+                      </span>
+                      <span className="flex flex-wrap items-center gap-1">
+                        {caps.manages_worktree && <Badge>{t.runnerCapWorktree}</Badge>}
+                        {caps.supports_followup && <Badge>{t.runnerCapFollowup}</Badge>}
+                        {caps.supports_design_mode && <Badge>{t.runnerCapDesign}</Badge>}
+                        {caps.supports_model_catalog && <Badge>{t.runnerCapModels}</Badge>}
+                        {caps.supports_open_external && <Badge>{t.runnerCapExternalUi}</Badge>}
+                      </span>
+                      {!r.available && r.error && <span className="block text-xs text-amber-700">{r.error}</span>}
+                    </span>
+                  </button>
+                  {extKey && (
+                    <Tooltip content={t.runnerExternalRemove}>
+                      <Button variant="danger-ghost" size="icon-xs" aria-label={t.runnerExternalRemove} onClick={() => removeExternal(extKey)}>
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </Tooltip>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-end justify-between gap-3 border-t border-stone-100 pt-3">
+            <LabeledField label={t.runnerTimeout} hint={t.runnerTimeoutHint} error={timeoutInvalid ? t.outOfRange(TIMEOUT_MIN, TIMEOUT_MAX) : undefined}>
+              <Input size="sm" type="number" min={TIMEOUT_MIN} max={TIMEOUT_MAX} value={timeoutStr} error={timeoutInvalid} className="w-32 font-mono"
+                onChange={(e) => setTimeoutStr(e.target.value)} />
+            </LabeledField>
+            <Button variant="secondary" size="xs" onClick={() => { setAddOpen((o) => !o); setExtError(""); }}>
+              <Plus className="h-3 w-3" />{t.runnerExternalAdd}
+            </Button>
+          </div>
+
+          <Collapsible open={addOpen}>
+            <div className="space-y-2.5 rounded-lg border border-stone-200/80 bg-stone-50/60 p-3">
+              <div className="text-xs font-medium text-stone-700">{t.runnerExternalTitle}</div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <LabeledField label={t.runnerExternalName}>
+                  <Input size="sm" value={extName} onChange={(e) => setExtName(e.target.value)} placeholder={t.runnerExternalNamePlaceholder} className="bg-white font-mono" />
+                </LabeledField>
+                <LabeledField label={t.runnerExternalLabel}>
+                  <Input size="sm" value={extLabel} onChange={(e) => setExtLabel(e.target.value)} placeholder={t.runnerExternalLabelPlaceholder} className="bg-white" />
+                </LabeledField>
+                <LabeledField label={t.runnerExternalCommand}>
+                  <Input size="sm" value={extCommand} onChange={(e) => setExtCommand(e.target.value)} placeholder={t.runnerExternalCommandPlaceholder} className="bg-white font-mono" />
+                </LabeledField>
+                <LabeledField label={t.runnerExternalArgs}>
+                  <Input size="sm" value={extArgs} onChange={(e) => setExtArgs(e.target.value)} placeholder={t.runnerExternalArgsPlaceholder} className="bg-white font-mono" />
+                </LabeledField>
+              </div>
+              <FieldError message={extError || null} />
+              <div className="flex justify-end gap-1.5">
+                <Button variant="ghost" size="xs" onClick={() => setAddOpen(false)}>{t.revert}</Button>
+                <Button variant="secondary" size="xs" onClick={addExternal}>{t.runnerExternalAddBtn}</Button>
+              </div>
+            </div>
+          </Collapsible>
+
+          {dirty && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-2.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700"><StatusDot warn />{t.unsaved}</span>
+              <div className="flex items-center gap-1.5">
+                <Button variant="secondary" size="xs" disabled={saving} onClick={() => { if (data) apply(data); setErrorText(""); }}>
+                  <RotateCcw className="h-3 w-3" />{t.revert}
+                </Button>
+                <Button variant="primary" size="xs" loading={saving} disabled={timeoutInvalid} onClick={() => void handleSave()}>
+                  {saving ? t.saving : t.runnerSave}
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 /** Settings → 任务会话 → 默认模型 (design task-sessions.md §16): the global default and one model per task type, each
- *  picked from T3's list; type rows may follow the global default or stop at T3's own default. */
-function ModelsSection({ draft, saved, stale, onChange }: {
-  draft: TaskModelsConfig; saved: TaskModelsConfig; stale: string[]; onChange: (p: Partial<TaskModelsConfig>) => void;
+ *  picked from the active runner's catalog; type rows may follow the global default or stop at the runner's own default. */
+function ModelsSection({ draft, saved, stale, onChange, refreshKey }: {
+  draft: TaskModelsConfig; saved: TaskModelsConfig; stale: string[]; onChange: (p: Partial<TaskModelsConfig>) => void; refreshKey: number;
 }) {
   const t = useT().settings.coding;
   const tp = useT().verify.picker;
-  const [t3Models, setT3Models] = useState<T3ModelsResponse | null>(null);
+  const [runnerModels, setRunnerModels] = useState<RunnerModelsResponse | null>(null);
   useEffect(() => {
     let cancelled = false;
-    void loadT3ModelsCached().then((res) => { if (!cancelled) setT3Models(res); }).catch(() => {});
+    void loadRunnerModelsCached().then((res) => { if (!cancelled) setRunnerModels(res); }).catch(() => {});
     return () => { cancelled = true; };
-  }, []);
-  const globalSummary = draft.default ? t3ModelLabel(t3Models, draft.default.provider, draft.default.model) : tp.t3Default;
+  }, [refreshKey]);
+  const globalSummary = draft.default ? runnerModelLabel(runnerModels, draft.default.provider, draft.default.model) : tp.runnerDefault;
   return (
     <section className="space-y-3 rounded-xl border border-stone-200/90 bg-white p-4">
       <div>
@@ -350,8 +570,8 @@ function ModelsSection({ draft, saved, stale, onChange }: {
                 <p className="text-xs leading-relaxed text-stone-500">{t.modelsRowHelp[k]}</p>
               </div>
               <div className="min-w-0 space-y-1">
-                <T3ModelPicker
-                  t3Models={t3Models} value={selOf(v)} onChange={(s) => onChange({ [k]: valueOf(k, s) })}
+                <RunnerModelPicker
+                  runnerModels={runnerModels} value={selOf(v)} onChange={(s) => onChange({ [k]: valueOf(k, s) })}
                   inherit={k === "default" ? undefined : { label: t.followGlobal, summary: globalSummary, active: v === null, onPick: () => onChange({ [k]: null }) }}
                 />
                 <FieldError message={(isStale && t.modelStale) || (incompleteModel(v) && tp.pickModel) || null} />
@@ -364,7 +584,7 @@ function ModelsSection({ draft, saved, stale, onChange }: {
   );
 }
 
-/** Settings → Coding loop: loop settings, plus the read-only T3 worktree inventory tab. */
+/** Settings → Coding loop: task runner & loop settings, plus the worktree inventory tab. */
 export function CodingLoopPanel({ onToast, onDirtyChange }: {
   onToast: ToastFn; onDirtyChange?: (dirty: boolean) => void;
 }) {
@@ -378,6 +598,7 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
   const [saved, setSaved] = useState<Draft | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
 
   const apply = (res: CodingLoopConfigResponse) => {
     setMeta(res);
@@ -456,7 +677,7 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
       const patchBody = buildPatch(saved, draft);
       apply(await saveCodingLoopConfig(patchBody, meta.version));
       // Cards preview their default model from the models list; fetch it again after the defaults changed.
-      if (patchBody.models) invalidateT3ModelsCache();
+      if (patchBody.models) { invalidateRunnerModelsCache(); setModelsRefreshKey((n) => n + 1); }
       onToast(t.saved);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -519,6 +740,9 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
 
       {errorText && <ErrorAlert text={errorText} />}
 
+      <GroupLabel>{t.groupRunner}</GroupLabel>
+      <TaskRunnerSection onToast={onToast} onSaved={() => setModelsRefreshKey((n) => n + 1)} />
+
       <GroupLabel>{t.groupDraft}</GroupLabel>
       <TriageDraftSection draft={draft.triage} meta={meta} errors={draftErrors} invalidScope={triageDomainsInvalid} onChange={patchTriage} />
 
@@ -526,7 +750,7 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
       <AutoModeSection draft={draft.auto} meta={meta} errors={autoErrors} onChange={patchAuto} />
 
       <GroupLabel>{t.groupModels}</GroupLabel>
-      <ModelsSection draft={draft.models} saved={saved?.models ?? draft.models} stale={meta.stale_models ?? []} onChange={patchModels} />
+      <ModelsSection draft={draft.models} saved={saved?.models ?? draft.models} stale={meta.stale_models ?? []} onChange={patchModels} refreshKey={modelsRefreshKey} />
 
       <GroupLabel>{t.groupCode}</GroupLabel>
 

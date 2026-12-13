@@ -49,7 +49,7 @@ const worktrees = {
       dirty: "Uncommitted",
       locked: "Locked",
       prunable: "Directory gone",
-      outside_t3_root: "Outside the T3 worktree folder",
+      outside_worktree_root: "Outside the task worktree folder",
       unknown_merge: "Merge unknown",
       unknown_status: "Status unknown",
       unknown_head: "HEAD unknown",

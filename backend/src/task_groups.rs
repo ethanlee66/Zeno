@@ -7,11 +7,11 @@
 //!
 //! Store: `state/task_groups/<domain>/<gid>.json` (groups whose cards span domains: `<domain>` = [`MULTI`]), guarded
 //! by `state/locks/task-group-<domain>-<gid>.lock`; every card id maps to its own domain in `card_domains`. Lock
-//! order is group → proposal (the group path calls `proposals::approve_t3_with` / `reject_with` while holding the
+//! order is group → proposal (the group path calls `proposals::approve_session_with` / `reject_with` while holding the
 //! group lock; nothing holding a proposal lock waits for a group lock: the join only ever *tries* the group lock).
 use crate::{
     api::Http, brain::{fast, providers}, chat, events, i18n, prompts,
-    proposals::{self, ActionProposal, CreateT3ProposalInput},
+    proposals::{self, ActionProposal, CreateSessionProposalInput},
     task_session::{self, InputRef}, todos::Todos, untrusted,
     util::{self, Lock, Result, clip, iso_now, s},
 };
@@ -242,7 +242,7 @@ pub fn create(root: &Path, input: CreateGroupInput) -> Result<(TaskGroup, Vec<Ac
             None if !wanted.is_empty() => Err("只能带入本会话的附件".to_string()),
             None => Ok(vec![]),
         };
-        let res = inputs.and_then(|inputs| proposals::create_t3_proposal(root, CreateT3ProposalInput {
+        let res = inputs.and_then(|inputs| proposals::create_session_proposal(root, CreateSessionProposalInput {
             domain: card_dom.clone(), todo_id: todo_for(card_dom), session_id: session_id.clone(), created_by: input.created_by.clone(),
             repo_hint: util::first_str(t, &["repo", "repo_path", "repo_name"]).unwrap_or("").into(),
             title: s(&t["title"]), prompt: s(&t["prompt"]), use_worktree: t["use_worktree"].as_bool(),
@@ -261,7 +261,7 @@ pub fn create(root: &Path, input: CreateGroupInput) -> Result<(TaskGroup, Vec<Ac
     let mut review_id = None;
     if let (Some(r), Some(rdom)) = (review, review_domain.as_deref()) {
         let title = Some(util::clean(&s(&r["title"]))).filter(|t| !t.is_empty()).unwrap_or_else(|| prompts::text(loc, "group.review.default_title").into());
-        let res = proposals::create_t3_proposal(root, CreateT3ProposalInput {
+        let res = proposals::create_session_proposal(root, CreateSessionProposalInput {
             domain: rdom.to_string(), todo_id: todo_for(rdom), session_id: session_id.clone(), created_by: input.created_by.clone(),
             title: title.clone(), prompt: review_task(loc, &goal), acceptance: task_session::clean_acceptance(&r["acceptance"]),
             workspace_kind: Some(task_session::SESSION_DIR.into()), group_id: Some(gid.clone()),
@@ -352,7 +352,7 @@ pub fn get_api(root: &Path, domain: &str, gid: &str) -> Result<Http> {
 }
 
 /// `POST /api/task_groups/approve {domain, gid, confirm, expected_hashes: {card_id: hash}, payloads?: {card_id: edits}}`.
-/// Under the group lock every child is approved in order through `approve_t3` (its checks, content hash and
+/// Under the group lock every child is approved in order through `approve_session` (its checks, content hash and
 /// synchronous start); the review card is only validated and marked approved (it starts after the summary).
 /// Every card needs its expected hash. Returns per-card results; any card that did not start ⇒ `partial`.
 pub fn approve_api(root: &Path, body: &Value) -> Result<Http> {
@@ -382,7 +382,7 @@ pub fn approve_api(root: &Path, body: &Value) -> Result<Http> {
             continue;
         }
         let req = json!({"confirm": true, "domain": cdom, "id": id, "expected_hash": hash, "payload": edits(&id)});
-        let (code, out) = proposals::approve_t3_with(root, &req, true)?;
+        let (code, out) = proposals::approve_session_with(root, &req, true)?;
         let status = s(&out["proposal"]["status"]);
         let status = if status.is_empty() { proposals::read_proposal(root, &cdom, &id)?.map(|p| p.status).unwrap_or_default() } else { status };
         let ok = code == 200 && status == "executed";
@@ -623,7 +623,7 @@ pub fn tick(root: &Path) -> Value {
 fn status_label(loc: i18n::Locale, p: &ActionProposal, st: &ChildState) -> String {
     let base = match st.code {
         "not_started" | "start_failed" | "rejected" | "expired" | "unknown" => prompts::text(loc, &format!("group.st.{}", st.code)).to_string(),
-        _ => match p.receipt.as_ref().and_then(|r| r.t3_status.as_deref()) {
+        _ => match p.receipt.as_ref().and_then(|r| r.session_status.as_deref()) {
             Some("failed") => prompts::text(loc, "group.st.failed").into(),
             Some("cancelled") => prompts::text(loc, "group.st.cancelled").into(),
             _ => prompts::text(loc, "group.st.completed").into(),
@@ -636,7 +636,7 @@ fn status_label(loc: i18n::Locale, p: &ActionProposal, st: &ChildState) -> Strin
 }
 /// A child counts as failed in the summary when it never ran or its session failed / was cancelled.
 fn is_failure(p: &ActionProposal, st: &ChildState) -> bool {
-    !st.executed || p.receipt.as_ref().and_then(|r| r.t3_status.as_deref()).is_some_and(|s| matches!(s, "failed" | "cancelled"))
+    !st.executed || p.receipt.as_ref().and_then(|r| r.session_status.as_deref()).is_some_and(|s| matches!(s, "failed" | "cancelled"))
 }
 /// `DELIVERY.md` (session directory) or the session's final message, redacted.
 fn result_text(p: &ActionProposal) -> Option<String> {
@@ -714,7 +714,7 @@ pub(crate) fn fallback_summary(root: &Path, g: &TaskGroup, cards: &[ActionPropos
 fn done_title(root: &Path, g: &TaskGroup) -> String { i18n::t(root, "group.done.title", &[("goal", &clip(&util::clean(&g.goal), 60))]) }
 
 /// Originating chat session first, then the main session (both `task_group_done`, `ref_id` = gid, deduplicated),
-/// Feishu (`t3_finished` push switch and the bot's domain gate), desktop notification and the linked todo.
+/// Feishu (`session_finished` push switch and the bot's domain gate), desktop notification and the linked todo.
 fn deliver(root: &Path, g: &mut TaskGroup) {
     let Some(summary) = g.summary.clone() else { return };
     let title = done_title(root, g);
@@ -775,7 +775,7 @@ fn start_review(root: &Path, g: &mut TaskGroup, cards: &[ActionProposal]) {
     let prompt = task_session::session_body(loc, &review_task(loc, &g.goal), &background);
     let body = json!({"confirm": true, "domain": card.domain, "id": rid, "expected_hash": card.content_hash, "payload": {"inputs": inputs, "prompt": prompt}});
     let by = if g.approved_by.as_deref() == Some(proposals::APPROVED_BY_AUTO) { proposals::APPROVED_BY_AUTO } else { proposals::APPROVED_BY_OWNER };
-    match proposals::approve_t3_by(root, &body, true, by) {
+    match proposals::approve_session_by(root, &body, true, by) {
         Ok((200, _)) => { g.review_state = Some("started".into()); g.review_error = None; }
         Ok((_, out)) => { g.review_state = Some("start_failed".into()); g.review_error = Some(events::redact(&s(&out["error"]), 300)); }
         Err(e) => { g.review_state = Some("start_failed".into()); g.review_error = Some(events::redact(&e, 300)); }

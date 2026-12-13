@@ -176,7 +176,7 @@ export function buildQueue(
   return { pendingBrief, awaitingRows, activeRows, todoRows, settledBrief };
 }
 
-// A todo with a T3 card still awaiting approval (or failed) is represented by that card row;
+// A todo with a task session card still awaiting approval (or failed) is represented by that card row;
 // hide its brief/todo rows so the same item is not listed (and counted) twice.
 export function withoutProposalTodos(q: QueueModel, proposals: ActionProposal[]): QueueModel {
   const held = new Set(proposals

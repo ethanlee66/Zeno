@@ -8,9 +8,25 @@ import { fileURLToPath } from "node:url";
 
 const CODE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
+function privateOptionalFeatures(codeDir) {
+  const features = new Set();
+  if (fs.existsSync(path.join(codeDir, "backend", "src", "vault"))) features.add("wechat-vault");
+  try {
+    const toml = fs.readFileSync(path.join(codeDir, "backend", "Cargo.toml"), "utf-8");
+    const re = /\[\[bin\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nrequired-features\s*=\s*\[([^\]]+)\]/g;
+    for (const m of toml.matchAll(re)) {
+      const binName = m[1];
+      if (!fs.existsSync(path.join(codeDir, "backend", "src", "bin", `${binName}.rs`))) continue;
+      for (const f of m[2].matchAll(/"([^"]+)"/g)) features.add(f[1]);
+    }
+  } catch { /* ignore */ }
+  return [...features];
+}
+
 export function backendBuildArgs(codeDir = CODE_DIR) {
   const args = ["build", "--locked", "--release", "--manifest-path", path.join(codeDir, "backend", "Cargo.toml")];
-  if (fs.existsSync(path.join(codeDir, "backend", "src", "vault"))) args.push("--features", "wechat-vault");
+  const features = privateOptionalFeatures(codeDir);
+  if (features.length) args.push("--features", features.join(","));
   return args;
 }
 

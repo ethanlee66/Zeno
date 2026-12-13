@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, ChevronDown, Layers, Loader2, ShieldCheck, X, type LucideIcon } from "lucide-react";
-import { approveTaskGroup, fetchTaskGroup, rejectTaskGroup, type T3ApprovePayload } from "../../api";
+import { approveTaskGroup, fetchTaskGroup, rejectTaskGroup, type SessionApprovePayload } from "../../api";
 import { zenoReaction } from "../../configBus";
 import { useDomains } from "../../domains";
 import { useT } from "../../i18n";
@@ -8,7 +8,7 @@ import type { ActionProposal, TaskGroupChildResult, TaskGroupReviewState, TaskGr
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { MarkdownBody } from "../MarkdownBody";
-import { T3ApprovalCard, type GroupMemberEdit } from "../T3ApprovalCard";
+import { SessionApprovalCard, type GroupMemberEdit } from "../SessionApprovalCard";
 import { NoteField } from "../VerificationPanel";
 import { Badge, Button, Collapsible, Dialog, DialogContent, DialogTitle } from "../ui";
 import { CardChip, DecisionCard, StatusPill, type DecisionCardState, type StatusPillTone } from "./DecisionCard";
@@ -23,7 +23,7 @@ function childKey(p: ActionProposal, approved: boolean): ChildKey {
   if (p.status === "rejected" || p.status === "expired") return "rejected";
   if (p.status === "failed") return "startFailed";
   if (p.status !== "executed" || !p.receipt?.harvested_at) return "running";
-  const st = p.receipt.t3_status;
+  const st = p.receipt.session_status;
   return st === "failed" || st === "cancelled" ? "failed" : "delivered";
 }
 const CHILD_TONE: Record<ChildKey, StatusPillTone> = {
@@ -79,7 +79,7 @@ export function TaskGroupCard({ view: initialView, domainLabel, compact = false,
 
   async function approveAll() {
     if (busy) return;
-    const expected: Record<string, string> = {}, payloads: Record<string, T3ApprovePayload> = {};
+    const expected: Record<string, string> = {}, payloads: Record<string, SessionApprovePayload> = {};
     for (const card of allCards) {
       if (card.status !== "pending_approval") continue;
       const edit = getters.current.get(card.id)?.();
@@ -143,11 +143,11 @@ export function TaskGroupCard({ view: initialView, domainLabel, compact = false,
       {pending && (
         <div className="mt-3 space-y-2">
           {view.children.map((c) => (
-            <T3ApprovalCard key={c.id} proposal={c} compact domainLabel={childLabel(c.id)} groupMember={member(true)} onToast={onToast} onTodoChanged={onTodoChanged}
+            <SessionApprovalCard key={c.id} proposal={c} compact domainLabel={childLabel(c.id)} groupMember={member(true)} onToast={onToast} onTodoChanged={onTodoChanged}
               onUpdated={(next) => adopt({ ...view, children: view.children.map((x) => (x.id === next.id ? next : x)) })} />
           ))}
           {view.review && (
-            <T3ApprovalCard proposal={view.review} compact domainLabel={childLabel(view.review.id)} groupMember={member(true, tg.reviewBadge, reviewWarn)} onToast={onToast}
+            <SessionApprovalCard proposal={view.review} compact domainLabel={childLabel(view.review.id)} groupMember={member(true, tg.reviewBadge, reviewWarn)} onToast={onToast}
               onUpdated={(next) => adopt({ ...view, review: next })} />
           )}
         </div>
@@ -204,7 +204,7 @@ export function TaskGroupCard({ view: initialView, domainLabel, compact = false,
           <Collapsible open={cardsOpen}>
             <div className="space-y-2 pt-1.5">
               {allCards.map((c) => (
-                <T3ApprovalCard key={c.id} proposal={c} compact domainLabel={childLabel(c.id)} onToast={onToast} onTodoChanged={onTodoChanged}
+                <SessionApprovalCard key={c.id} proposal={c} compact domainLabel={childLabel(c.id)} onToast={onToast} onTodoChanged={onTodoChanged}
                   groupMember={c.id === view.review?.id ? member(g.review_state === "approved_pending", tg.reviewBadge, reviewWarn) : undefined} />
               ))}
             </div>

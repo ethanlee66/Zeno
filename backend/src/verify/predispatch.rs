@@ -1,11 +1,11 @@
-//! Pre-dispatch triage (design §4.1, M4): owner-clicked, read-only locating on a pending T3 card before any code is
+//! Pre-dispatch triage (design §4.1, M4): owner-clicked, read-only locating on a pending task card before any code is
 //! written. Runs in the background worker (≤ 60 s, read-only single shot of the configured brain in the target repo),
 //! validates every candidate path against the repo, and on `ready` stores the paths in `payload.context_files` (hashed, shown on the card,
-//! appended to the T3 prompt only on approval). `needs_clarification` offers an on-demand isolated clarify draft.
+//! appended to the session prompt only on approval). `needs_clarification` offers an on-demand isolated clarify draft.
 use super::{Engines, RealEngines, config, delivery, err, reviewer::{UNTRUSTED_BEGIN, UNTRUSTED_END, fence}};
 use crate::{
     api::Http, events, outbox,
-    proposals::{self, ActionProposal, KIND_T3_CODING_SESSION, PreDispatch, PreDispatchFile},
+    proposals::{self, ActionProposal, KIND_TASK_SESSION, PreDispatch, PreDispatchFile},
     todos::Todos, util::{self, Result, clip, iso_now, s},
 };
 use serde_json::json;
@@ -16,19 +16,19 @@ const MAX_AMBIGUITIES: usize = 2;
 const STALE_MINUTES: i64 = 10;
 const LISTING_LINES: usize = 300;
 
-fn pending_t3(p: &ActionProposal) -> bool { p.kind == KIND_T3_CODING_SESSION && p.status == "pending_approval" }
+fn pending_session(p: &ActionProposal) -> bool { p.kind == KIND_TASK_SESSION && p.status == "pending_approval" }
 
 /// `POST /api/proposals/:domain/:id/predispatch` — queue (non-git targets are skipped immediately).
 pub fn api_queue(root: &Path, domain: &str, pid: &str) -> Result<Http> {
     let Some(p) = proposals::read_proposal(root, domain, pid)? else { return Ok(err(404, "not_found", "审批提案不存在")) };
-    if !pending_t3(&p) { return Ok(err(409, "not_allowed", "仅待审批的 T3 卡片可以先定位")); }
+    if !pending_session(&p) { return Ok(err(409, "not_allowed", "仅待审批的任务会话卡片可以先定位")); }
     if p.predispatch.as_ref().is_some_and(|d| matches!(d.status.as_str(), "queued" | "running")) {
         return Ok(err(409, "busy", "预定位正在进行中"));
     }
     let repo = Path::new(&p.payload.repo_path);
     let is_git = repo.join(".git").exists();
     let updated = proposals::update_proposal(root, domain, pid, |doc| {
-        if !pending_t3(doc) { return false; }
+        if !pending_session(doc) { return false; }
         doc.predispatch = Some(PreDispatch {
             status: if is_git { "queued" } else { "skipped" }.into(), repo_path: doc.payload.repo_path.clone(),
             summary: if is_git { String::new() } else { "目标不是 Git 代码仓库（临时工作区/普通目录），无需预定位".into() },
@@ -42,7 +42,7 @@ pub fn api_queue(root: &Path, domain: &str, pid: &str) -> Result<Http> {
 
 pub(crate) fn queued(root: &Path) -> Vec<ActionProposal> {
     let mut out: Vec<ActionProposal> = super::all_domains(root).iter().flat_map(|d| proposals::read_domain_proposals(root, d))
-        .filter(|p| pending_t3(p) && p.predispatch.as_ref().is_some_and(|d| d.status == "queued")).collect();
+        .filter(|p| pending_session(p) && p.predispatch.as_ref().is_some_and(|d| d.status == "queued")).collect();
     out.sort_by(|a, b| a.predispatch.as_ref().and_then(|d| d.queued_at.clone()).cmp(&b.predispatch.as_ref().and_then(|d| d.queued_at.clone())));
     out
 }
@@ -117,7 +117,7 @@ pub fn process_next(root: &Path, eng: &dyn Engines) -> bool {
         let outcome = eng.review(root, Path::new(&repo_path), "T1", &cfg, &build_prompt(root, &claimed), cfg.predispatch_timeout_secs)
             .and_then(|raw| parse_result(&raw, Path::new(&repo_path)));
         proposals::update_proposal(root, &claimed.domain, &claimed.id, |doc| {
-            if !pending_t3(doc) || doc.payload.repo_path != repo_path || doc.predispatch.as_ref().is_none_or(|x| x.status != "running") { return false; }
+            if !pending_session(doc) || doc.payload.repo_path != repo_path || doc.predispatch.as_ref().is_none_or(|x| x.status != "running") { return false; }
             let mut res = match &outcome {
                 Ok(r) => r.clone(),
                 Err(e) => PreDispatch { status: "error".into(), error: Some(events::redact(e, 240)), checked_at: Some(iso_now()), ..Default::default() },

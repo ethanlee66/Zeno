@@ -1,5 +1,5 @@
 //! Single-domain local repository registry (`config/projects.yaml` + `sources.json` git roots).
-//! `resolve_allowed_repo` enforces the per-domain whitelist (merge watch); T3 cards use
+//! `resolve_allowed_repo` enforces the per-domain whitelist (merge watch); task session cards use
 //! `resolve_any_repo` (any local directory, owner approval is the gate) or `scratch_workspace`.
 use crate::{config::Domains, sources, sync::git, todos::Todos, util::{self, Result, expand}};
 use serde::{Deserialize, Serialize};
@@ -333,12 +333,12 @@ pub fn resolve_allowed_repo(root: &Path, domain: &str, hint: &str) -> Result<Pro
 /// git or inherit its CLAUDE.md / sit next to every domain's inbox and todos.
 fn workspace_dir(root: &Path, dom_id: &str) -> PathBuf { workspace_root(root).join(dom_id) }
 
-/// `<Zeno state dir>/t3-workspace` (under `root` in tests): parent of every domain's session directories.
+/// `<Zeno state dir>/session-workspaces` (under `root` in tests): parent of every domain's session directories.
 pub fn workspace_root(root: &Path) -> PathBuf {
-    if cfg!(test) { root.join("t3-workspace") } else { crate::mcp::binding::state_dir().join("t3-workspace") }
+    if cfg!(test) { root.join("session-workspaces") } else { crate::mcp::binding::state_dir().join("session-workspaces") }
 }
 
-/// Legacy non-git shared scratch directory (`<Zeno state dir>/t3-workspace/<domain>/`): only cards drafted before
+/// Legacy non-git shared scratch directory (`<Zeno state dir>/session-workspaces/<domain>/`): only cards drafted before
 /// task sessions still point at it; new cards without a repository get [`session_workspace_dir`].
 pub fn scratch_workspace(root: &Path, domain: &str) -> Result<ProjectRepo> {
     let reg = Todos::new(root).registry()?;
@@ -351,7 +351,7 @@ pub fn scratch_workspace(root: &Path, domain: &str) -> Result<ProjectRepo> {
     Ok(repo)
 }
 
-/// Per-card task-session directory `<Zeno state dir>/t3-workspace/<domain>/<proposal_id>/` (created at approval).
+/// Per-card task-session directory `<Zeno state dir>/session-workspaces/<domain>/<proposal_id>/` (created at approval).
 pub fn session_workspace_dir(root: &Path, dom_id: &str, proposal_id: &str) -> PathBuf { workspace_dir(root, dom_id).join(proposal_id) }
 
 /// Whether `hint` names the legacy per-domain shared scratch workspace (new cards get their own directory instead).
@@ -371,7 +371,7 @@ pub fn session_repo(root: &Path, dom_id: &str, proposal_id: &str, label: &str) -
     }
 }
 
-/// T3 cards: any local directory is allowed (owner approval is the gate). Registered repos are
+/// Task-session cards: any local directory is allowed (owner approval is the gate). Registered repos are
 /// preferred for metadata (own domain first, then other domains); otherwise `hint` must be an
 /// absolute (or `~/`) path to an existing directory.
 pub fn resolve_any_repo(root: &Path, domain: &str, hint: &str) -> Result<ProjectRepo> {
@@ -487,7 +487,7 @@ mod tests {
         assert!(custom.exists && !custom.is_git && custom.source == "custom" && custom.name == "notes");
         assert!(resolve_any_repo(root, "work", &root.join("missing").to_string_lossy()).is_err() && resolve_any_repo(root, "work", "notes").is_err() && resolve_any_repo(root, "work", " ").is_err());
         let ws = scratch_workspace(root, "work").unwrap();
-        assert!(ws.exists && !ws.is_git && ws.source == "workspace" && ws.name == "zeno-workspace-work" && Path::new(&ws.path).ends_with("t3-workspace/work"));
+        assert!(ws.exists && !ws.is_git && ws.source == "workspace" && ws.name == "zeno-workspace-work" && Path::new(&ws.path).ends_with("session-workspaces/work"));
         assert_eq!(resolve_any_repo(root, "work", &ws.path).unwrap(), ws);
     }
 

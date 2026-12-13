@@ -2,7 +2,7 @@
 //! dispatcher that sends them one at a time (FIFO) once the session's run ends.
 //!
 //! Human-in-the-loop: a queued turn only ever talks to the model. It is held (queue paused) whenever the finished
-//! turn stopped, failed, or is waiting on the owner (T3 card, draft, tool approval, zeno-choice, or any unresolved
+//! turn stopped, failed, or is waiting on the owner (task card, draft, tool approval, zeno-choice, or any unresolved
 //! card / draft of this session from the last 24h); the engine also sees the queued text framed as written before
 //! the previous reply finished, never as consent to it.
 use crate::{
@@ -203,7 +203,7 @@ pub(crate) enum AfterRun { Dispatch, Pause(&'static str), Hold }
 pub(crate) fn decide(o: &Outcome, cancel_reason: Option<&str>, session_pending: impl FnOnce() -> bool) -> AfterRun {
     let replace = cancel_reason == Some("replace");
     match o.terminal.as_deref() {
-        // The client restarts the turn (steer fallback) or the run moved to T3: no pause, no dispatch.
+        // The client restarts the turn (steer fallback) or the run handed off to a task session: no pause, no dispatch.
         _ if replace && (o.cancelled || o.terminal.as_deref() != Some("done")) => AfterRun::Hold,
         Some("done") if o.cancelled => AfterRun::Pause(PAUSE_STOPPED),
         Some("done") if o.needs_owner() || session_pending() => AfterRun::Pause(PAUSE_NEEDS_OWNER),
@@ -247,7 +247,7 @@ fn outcome_of_record(rec: &ChatRecord) -> Outcome {
     }
 }
 
-/// An unresolved T3 card or reply draft this session produced in the last 24h.
+/// An unresolved task card or reply draft this session produced in the last 24h.
 pub(crate) fn session_pending(root: &Path, sid: &str) -> bool {
     let cutoff = chrono::Utc::now() - chrono::Duration::hours(PENDING_WINDOW_HOURS);
     let recent = |at: &str| chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|t| t > cutoff);

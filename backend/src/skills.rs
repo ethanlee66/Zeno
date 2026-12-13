@@ -166,8 +166,8 @@ fn wants(skill: &LocalSkill, text: &str, exts: &[String]) -> bool {
         || skill.keywords.iter().any(|k| if k.is_ascii() { word_hit(text, k) } else { text.contains(k) })
 }
 
-/// Skill directories of a T3 provider instance under `home` (`claudeAgent` → `.claude/skills`; `codex` →
-/// `.codex/skills`, `.agents/skills`). Other providers (and the T3 default, `None`) get none.
+/// Skill directories of a runner provider instance under `home` (`claudeAgent` → `.claude/skills`; `codex` →
+/// `.codex/skills`, `.agents/skills`). Other providers (and the runner default, `None`) get none.
 pub fn provider_skill_dirs(provider: Option<&str>, home: &Path) -> Vec<PathBuf> {
     match provider.map(str::trim) {
         Some("claudeAgent") => vec![home.join(".claude/skills")],

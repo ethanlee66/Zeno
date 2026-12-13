@@ -17,7 +17,7 @@ domains:
         verify:
           mode: "advisory"              # "active" = 本仓开启自动返工（四道熔断）；其余一律 advisory
           min_tier: "T2"
-          require_design_first: false   # true = T3 先出方案、主人批准后再编码
+          require_design_first: false   # true = 会话先出方案、主人批准后再编码
           sensitive_paths: ["src/auth/**", "db/migrations/**"]
           gates:
             - name: "check"

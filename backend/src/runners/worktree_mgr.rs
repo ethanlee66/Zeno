@@ -1,0 +1,89 @@
+//! Zeno-managed Git worktrees for standalone CLI task runners (`manages_worktree == false`).
+//! Created under `<state_dir>/worktrees/<repo-slug>/<branch-slug>-<short-id>` using hardened git env.
+use super::{trim_opt, valid_git_ref};
+use crate::{
+    events::redact,
+    merge_watch::git_env,
+    runtime,
+    util::Result,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static WT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Root directory for Zeno-managed task-session git worktrees.
+pub fn default_worktree_root(root: &Path) -> PathBuf {
+    if cfg!(test) {
+        root.join("worktrees")
+    } else {
+        crate::mcp::binding::state_dir().join("worktrees")
+    }
+}
+
+fn slug(raw: &str, max_len: usize) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        let c = ch.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_dash = false;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= max_len { break; }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() { "task".into() } else { trimmed }
+}
+
+fn short_suffix() -> String {
+    let n = WT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ts = chrono::Utc::now().timestamp_millis() as u64;
+    format!("{:06x}", (ts ^ (n.wrapping_mul(2654435761))) & 0x00ff_ffff)
+}
+
+/// Creates a dedicated git worktree for a task session and returns `(worktree_path, branch)`.
+pub fn create_worktree(
+    root: &Path,
+    repo_path: &Path,
+    base_ref: Option<&str>,
+    branch: Option<&str>,
+    title: &str,
+) -> Result<(PathBuf, String)> {
+    if !repo_path.is_dir() {
+        return Err(format!("目标仓库目录不存在：{}", repo_path.display()));
+    }
+    let base = trim_opt(base_ref).unwrap_or("HEAD");
+    if !valid_git_ref(base) {
+        return Err(format!("基线分支名格式无效：{base}"));
+    }
+    let suffix = short_suffix();
+    let branch_name = match trim_opt(branch) {
+        Some(b) => {
+            if !valid_git_ref(b) { return Err(format!("新分支名格式无效：{b}")); }
+            b.to_string()
+        }
+        None => format!("zeno/{}-{suffix}", slug(title, 28)),
+    };
+    let repo_slug = repo_path.file_name().and_then(|n| n.to_str()).map(|s| slug(s, 32)).unwrap_or_else(|| "repo".into());
+    let dir_name = format!("{}-{suffix}", slug(&branch_name, 36));
+    let wt_dir = default_worktree_root(root).join(&repo_slug).join(&dir_name);
+    if let Some(parent) = wt_dir.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建 worktree 父目录失败：{e}"))?;
+    }
+    let repo_str = repo_path.to_string_lossy().into_owned();
+    let wt_str = wt_dir.to_string_lossy().into_owned();
+    let args = runtime::strings(&["git", "-C", &repo_str, "worktree", "add", "-b", &branch_name, &wt_str, base]);
+    let out = runtime::run_with_env(root, &args, 30.0, None, None, &git_env(), &[]);
+    if out.code != 0 {
+        let detail = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+        return Err(format!("创建 git worktree 失败：{}", redact(detail, 260)));
+    }
+    Ok((wt_dir, branch_name))
+}

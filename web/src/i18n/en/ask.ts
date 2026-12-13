@@ -327,7 +327,7 @@ const ask = {
       search_messages: "Search messages", search_wechat: "Search WeChat", get_message_context: "View context",
       get_inbox: "Read inbox", get_brief: "Read brief", write_brief: "Update brief",
       get_artifacts: "Read pre-run outputs", attach_artifact: "Attach output", list_domains: "List domains",
-      status: "Check status", sync: "Sync channels", propose_t3_session: "Draft task session card", propose_task_group: "Split into a task group",
+      status: "Check status", sync: "Sync channels", propose_task_session: "Draft task session card", propose_task_group: "Split into a task group",
       calendar_events: "View calendar", draft_reply: "Draft reply", propose_memory: "Propose memory",
       propose_skill: "Propose skill", search_history: "Search history", daily_triage: "Daily triage",
       read_file: "Read file", write_file: "Write file", edit_file: "Edit file",
@@ -393,7 +393,7 @@ const ask = {
   share: {
     eventKinds: {
       morning_brief: "Morning brief", evening_wrapup: "Evening wrap-up", weekly_review: "Weekly review",
-      t3_proposal: "Task session card", t3_finished: "Task session finished", task_group_done: "Task group summary", bot_action: "Feishu approval", auto_start: "Auto-started", auto_waiting: "Auto-start waiting for files", auto_draft_guard: "Auto-drafting paused",
+      session_proposal: "Task session card", session_finished: "Task session finished", task_group_done: "Task group summary", bot_action: "Feishu approval", auto_start: "Auto-started", auto_waiting: "Auto-start waiting for files", auto_draft_guard: "Auto-drafting paused",
     } as Record<string, string>,
     systemEvent: "System update",
     proposalStatus: {

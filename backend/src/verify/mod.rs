@@ -1,10 +1,10 @@
-//! Coding Loop v1 (design `docs/design/coding-loop.md`): verification-first acceptance between a finished T3
+//! Coding Loop v1 (design `docs/design/coding-loop.md`): verification-first acceptance between a finished task
 //! session and the owner's decision. One record per proposal (`state/verifications/<domain>/<id>.json`) guarded by
 //! its own lock; the heavy pipeline runs in a detached `zeno-event-router --mode verify-worker` process so the
 //! 2-minute reminders tick never blocks. Nothing here pushes, opens PRs/MRs, merges or messages anyone: outputs stop
-//! at local drafts; the only outbound action is the owner-clicked rework ticket to the owner's own T3 thread.
+//! at local drafts; the only outbound action is the owner-clicked rework ticket to the owner's own task session.
 //!
-//! Dependency direction: events / api → verify → {proposals (data + receipt summary), t3, projects, git, brain,
+//! Dependency direction: events / api → verify → {proposals (data + receipt summary), runners, projects, git, brain,
 //! draft_compose}. `proposals` only reads the leaf `verify::config`.
 pub mod config;
 pub mod delivery;
@@ -20,7 +20,7 @@ pub mod settings;
 pub mod steward;
 
 use crate::{
-    api::Http, events, outbox, proposals::{self, ActionProposal, KIND_T3_CODING_SESSION}, t3, todos::Todos,
+    api::Http, events, outbox, proposals::{self, ActionProposal, KIND_TASK_SESSION}, runners, todos::Todos,
     util::{self, Lock, Result, iso_now},
 };
 use config::CodingLoopConfig;
@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}};
 
 const MAX_PER_DOMAIN: usize = 80;
-const WAITING_T3_TIMEOUT_HOURS: i64 = 12;
+const WAITING_SESSION_TIMEOUT_HOURS: i64 = 12;
 const BACKSTOP_WINDOW_MINUTES: i64 = 30;
 const MAX_PROBES_PER_TICK: usize = 5;
 /// States only ever written while the record lock is held by a worker / API handler.
@@ -114,7 +114,8 @@ pub struct VerificationRecord {
     pub worktree_path: Option<String>,
     pub branch: Option<String>,
     pub base_ref: Option<String>,
-    pub thread_id: String,
+    pub runner_id: String,
+    pub session_id: String,
     pub mode: String,
     pub state: String,
     pub risk_tier: Option<String>,
@@ -208,15 +209,20 @@ fn minutes_since(at: &str) -> i64 {
 }
 fn short_nonce() -> String { util::sha256(format!("{}|{}|{:?}", iso_now(), std::process::id(), std::time::Instant::now()), 10) }
 
+pub(crate) fn runner_opt(runner_id: &str) -> Option<&str> {
+    let s = runner_id.trim();
+    (!s.is_empty()).then_some(s)
+}
+
 fn new_record(p: &ActionProposal, cfg: &CodingLoopConfig, trigger: &str) -> Result<VerificationRecord> {
-    let r = p.receipt.as_ref().filter(|_| p.kind == KIND_T3_CODING_SESSION && p.status == "executed")
-        .ok_or("该提案尚未创建 T3 会话，无法验收")?;
+    let r = p.receipt.as_ref().filter(|_| p.kind == KIND_TASK_SESSION && p.status == "executed")
+        .ok_or("该提案尚未创建任务会话，无法验收")?;
     let now = iso_now();
     let kind = if general::session_dir_of(p).is_some() { general::KIND } else { "code" };
     Ok(VerificationRecord {
         proposal_id: p.id.clone(), domain: p.domain.clone(), kind: kind.into(), todo_id: p.todo_id.clone(), repo_name: p.payload.repo_name.clone(),
         repo_path: r.repo_path.clone(), worktree_path: r.worktree_path.clone(), branch: r.branch.clone().or(p.payload.branch.clone()),
-        base_ref: r.worktree.clone().or(p.payload.base_ref.clone()), thread_id: r.thread_id.clone(), mode: cfg.mode.clone(),
+        base_ref: r.worktree.clone().or(p.payload.base_ref.clone()), runner_id: r.runner_id.clone(), session_id: r.session_id.clone(), mode: cfg.mode.clone(),
         state: "queued".into(), max_fix_rounds: cfg.max_fix_rounds, budget_started_at: now.clone(), queued_action: "verify".into(),
         queued_at: Some(now.clone()), trigger: trigger.into(), created_at: now.clone(), updated_at: now, ..Default::default()
     })
@@ -230,8 +236,8 @@ pub fn enqueue(root: &Path, domain: &str, pid: &str, trigger: &str, trust: bool,
     let cfg = config::load(root);
     let existing = read_record(root, domain, pid);
     if let Some(r) = existing.as_ref().filter(|r| r.state == "queued" && r.queued_action == action && !trust) { return Ok(r.clone()); }
-    let waiting = existing.as_ref().is_some_and(|r| r.state == "waiting_t3");
-    if waiting && trigger != "rework" { return Err("not_ready: 已发回 T3 返工，正在等待会话结束；结束后会自动进入下一轮验收".into()); }
+    let waiting = existing.as_ref().is_some_and(|r| r.state == "waiting_session");
+    if waiting && trigger != "rework" { return Err("not_ready: 已发回原任务会话返工，正在等待会话结束；结束后会自动进入下一轮验收".into()); }
     if trigger == "rework" && !waiting { return Err("not_ready: 记录已不在等待返工状态".into()); }
     let mut rec = match existing { Some(r) => r, None => new_record(&p, &cfg, trigger)? };
     // Records written before task sessions (M1 manual runs of a session-folder card) switch to the non-code review.
@@ -354,11 +360,11 @@ pub fn tick(root: &Path, dry: bool) -> Value {
                 let Some(_lock) = try_lock(root, &domain, &rec.proposal_id) else { continue };
                 let Some(mut fresh) = read_record(root, &domain, &rec.proposal_id).filter(|r| RUNNING.contains(&r.state.as_str())) else { continue };
                 let msg = if fresh.state == "dispatching_fix" {
-                    "发送返工单时进程中断：请先在 T3 Code 确认该会话是否已收到返工单，再决定是否重发（不会自动重发）"
+                    "发送返工单时进程中断：请先在任务执行器确认该会话是否已收到返工单，再决定是否重发（不会自动重发）"
                 } else { "验收进程中断（可能是服务重启），已保留已得证据，可一键重跑" };
                 fail(root, &mut fresh, msg);
                 out["recovered"].as_array_mut().unwrap().push(json!(rec.proposal_id));
-            } else if rec.state == "waiting_t3" {
+            } else if rec.state == "waiting_session" {
                 waiting.push(rec);
             }
         }
@@ -368,7 +374,7 @@ pub fn tick(root: &Path, dry: bool) -> Value {
             let Some(h) = p.receipt.as_ref().and_then(|r| r.harvested_at.as_deref()) else { continue };
             let in_scope = crate::auto_mode::forces_review(&p)
                 || if general::session_dir_of(&p).is_some() { general_on } else { code_on && config::repo_allowed(&config::load(root), &receipt_repo(&p)) };
-            if p.kind == KIND_T3_CODING_SESSION && p.status == "executed" && minutes_since(h) <= BACKSTOP_WINDOW_MINUTES && !design::blocks_verification(&p)
+            if p.kind == KIND_TASK_SESSION && p.status == "executed" && minutes_since(h) <= BACKSTOP_WINDOW_MINUTES && !design::blocks_verification(&p)
                 && in_scope
                 && read_record(root, &domain, &p.id).is_none() && enqueue(root, &domain, &p.id, "auto", false, "verify").is_ok()
             {
@@ -376,7 +382,7 @@ pub fn tick(root: &Path, dry: bool) -> Value {
             }
         }
     }
-    // Bounded T3 probes per tick, rotating so later waiting records are not starved.
+    // Bounded runner probes per tick, rotating so later waiting records are not starved.
     if !waiting.is_empty() {
         waiting.sort_by(|a, b| a.proposal_id.cmp(&b.proposal_id));
         let offset = (chrono::Utc::now().timestamp() / 120) as usize % waiting.len();
@@ -391,19 +397,19 @@ pub fn tick(root: &Path, dry: bool) -> Value {
 
 fn check_rework(root: &Path, rec: &VerificationRecord, dry: bool) -> Option<Value> {
     let dispatched = rec.fix_dispatched_at.clone().unwrap_or_default();
-    if minutes_since(&dispatched) > WAITING_T3_TIMEOUT_HOURS * 60 {
+    if minutes_since(&dispatched) > WAITING_SESSION_TIMEOUT_HOURS * 60 {
         if dry { return None; }
         let _lock = try_lock(root, &rec.domain, &rec.proposal_id)?;
-        let mut fresh = read_record(root, &rec.domain, &rec.proposal_id).filter(|r| r.state == "waiting_t3")?;
+        let mut fresh = read_record(root, &rec.domain, &rec.proposal_id).filter(|r| r.state == "waiting_session")?;
         (fresh.state, fresh.escalation) = ("escalated".into(), Some("timeout".into()));
-        fresh.last_error = Some(format!("返工会话超过 {WAITING_T3_TIMEOUT_HOURS} 小时未结束，已升级给主人"));
+        fresh.last_error = Some(format!("返工会话超过 {WAITING_SESSION_TIMEOUT_HOURS} 小时未结束，已升级给主人"));
         finish_with_delivery(root, &mut fresh, None, &RealEngines);
         return None;
     }
-    let doc = t3::thread_status_with_timeout(root, &rec.thread_id, 20, 6.0).ok()?;
-    if !t3::replied_after_nonce(&doc, rec.fix_nonce.as_deref().unwrap_or("\u{0}"), &dispatched) { return None; }
+    let snap = runners::poll_status(root, runner_opt(&rec.runner_id), &rec.session_id, 20, 6.0).ok()?;
+    if !runners::replied_after_nonce(&snap, rec.fix_nonce.as_deref().unwrap_or("\u{0}"), &dispatched) { return None; }
     if dry { return Some(json!({"domain": rec.domain, "proposal_id": rec.proposal_id})); }
-    let _ = proposals::persist_rework_harvest(root, &rec.domain, &rec.proposal_id, &doc);
+    let _ = proposals::persist_rework_harvest(root, &rec.domain, &rec.proposal_id, &snap);
     enqueue(root, &rec.domain, &rec.proposal_id, "rework", false, "verify").ok()?;
     Some(json!({"domain": rec.domain, "proposal_id": rec.proposal_id, "round": rec.current_round}))
 }
@@ -498,7 +504,7 @@ fn effective_mode(rec: &VerificationRecord, root: &Path) -> String {
 }
 
 /// A system-queued first run whose domain / repository left the coding-loop scope after it was queued: drop the
-/// record (the owner can still run it by hand) and send the plain "T3 finished" notice the harvest held back.
+/// record (the owner can still run it by hand) and send the plain "session finished" notice the harvest held back.
 fn cancel_out_of_scope(root: &Path, rec: &mut VerificationRecord, cfg: &CodingLoopConfig) -> bool {
     if rec.trigger != "auto" || rec.queued_action != "verify" || !rec.rounds.is_empty() || auto_scope_ok(root, rec) { return false; }
     let _ = fs::remove_file(record_path(root, &rec.domain, &rec.proposal_id));
@@ -506,7 +512,7 @@ fn cancel_out_of_scope(root: &Path, rec: &mut VerificationRecord, cfg: &CodingLo
     rec.state = "cancelled".into();
     events::log(root, &format!("Verification cancelled: out of coding-loop scope (domain={}, proposal_id={})", rec.domain, rec.proposal_id));
     if !cfg.notify_on_harvest && let Ok(Some(p)) = proposals::read_proposal(root, &rec.domain, &rec.proposal_id) {
-        proposals::notify_t3_finished(root, &p, None);
+        proposals::notify_session_finished(root, &p, None);
     }
     true
 }
@@ -517,7 +523,7 @@ pub fn process(root: &Path, rec: &mut VerificationRecord, eng: &dyn Engines) {
     rec.mode = effective_mode(rec, root);
     if rec.queued_action == "deliver" { rec.state = "building_delivery".into(); return finish_with_delivery(root, rec, Some(&cfg), eng); }
     let Ok(Some(p)) = proposals::read_proposal(root, &rec.domain, &rec.proposal_id) else { return fail(root, rec, "审批提案已不存在") };
-    let Some(receipt) = p.receipt.clone() else { return fail(root, rec, "该提案没有 T3 执行回执") };
+    let Some(receipt) = p.receipt.clone() else { return fail(root, rec, "该提案没有任务会话执行回执") };
     if let Some(why) = budget_exceeded(rec, &cfg).filter(|_| rec.trigger != "rework" || rec.llm_calls >= cfg.max_llm_calls) {
         (rec.state, rec.escalation) = ("escalated".into(), Some("budget".into()));
         rec.last_error = Some(why);
@@ -614,7 +620,7 @@ fn task_spec(root: &Path, p: &ActionProposal) -> String {
 // ---- owner actions (HTTP) ----
 
 fn fix_block_reason(rec: &VerificationRecord) -> Option<String> {
-    if !t3::valid_thread_id(&rec.thread_id) { return Some("缺少有效的 T3 会话 ID".into()); }
+    if !runners::valid_session_id(&rec.session_id) { return Some("缺少有效的任务会话 ID".into()); }
     if !matches!(rec.state.as_str(), "blocked" | "escalated") { return Some("仅在验收阻塞或已升级时可发回返工".into()); }
     if rec.current_round >= config::HARD_MAX_FIX_ROUNDS { return Some(format!("已达返工硬上限 {} 轮", config::HARD_MAX_FIX_ROUNDS)); }
     let last = rec.rounds.last()?;
@@ -640,8 +646,10 @@ fn busy_or(e: String) -> Http {
     else { err(400, "invalid", e) }
 }
 
-fn thread_running(root: &Path, thread_id: &str) -> bool {
-    t3::valid_thread_id(thread_id) && t3::thread_status_with_timeout(root, thread_id, 1, 6.0).is_ok_and(|d| t3::is_thread_active(&d))
+fn session_running(root: &Path, runner_id: &str, session_id: &str) -> bool {
+    runners::valid_session_id(session_id)
+        && runners::poll_status(root, runner_opt(runner_id), session_id, 1, 6.0)
+            .is_ok_and(|s| s.state == runners::SessionState::Running)
 }
 
 pub fn api_get(root: &Path, domain: &str, pid: &str) -> Result<Http> {
@@ -652,13 +660,13 @@ pub fn api_get(root: &Path, domain: &str, pid: &str) -> Result<Http> {
 
 pub fn api_verify(root: &Path, domain: &str, pid: &str, body: &Value) -> Result<Http> {
     let Some(p) = proposals::read_proposal(root, domain, pid)? else { return Ok(err(404, "not_found", "审批提案不存在")) };
-    let Some(r) = p.receipt.as_ref().filter(|_| p.status == "executed" && p.kind == KIND_T3_CODING_SESSION) else {
-        return Ok(err(400, "invalid", "该提案尚未创建 T3 会话，无法验收"));
+    let Some(r) = p.receipt.as_ref().filter(|_| p.status == "executed" && p.kind == KIND_TASK_SESSION) else {
+        return Ok(err(400, "invalid", "该提案尚未创建任务会话，无法验收"));
     };
-    if thread_running(root, &r.thread_id) { return Ok(err(409, "not_ready", "T3 会话仍在运行，请等会话结束后再验收")); }
-    if r.pending_nonce.is_some() && r.harvested_at.is_none() { return Ok(err(409, "not_ready", "已向 T3 发送后续指令（如批准方案），等待其完成后再验收")); }
-    if let Some(rec) = read_record(root, domain, pid) && rec.state == "waiting_t3" {
-        return Ok(err(409, "not_ready", "已发回 T3 返工，正在等待会话结束；结束后会自动进入下一轮验收"));
+    if session_running(root, &r.runner_id, &r.session_id) { return Ok(err(409, "not_ready", "任务会话仍在运行，请等会话结束后再验收")); }
+    if r.pending_nonce.is_some() && r.harvested_at.is_none() { return Ok(err(409, "not_ready", "已向任务会话发送后续指令（如批准方案），等待其完成后再验收")); }
+    if let Some(rec) = read_record(root, domain, pid) && rec.state == "waiting_session" {
+        return Ok(err(409, "not_ready", "已发回原任务会话返工，正在等待会话结束；结束后会自动进入下一轮验收"));
     }
     match enqueue(root, domain, pid, "manual", body["trust_modified_scripts"] == true, "verify") {
         Ok(rec) => { kick(root); Ok((200, json!({"ok": true, "queued": true, "verification": rec}))) }
@@ -698,10 +706,10 @@ pub fn api_fix(root: &Path, domain: &str, pid: &str, body: &Value) -> Result<Htt
     let Some(lock) = try_lock(root, domain, pid) else { return Ok(err(409, "busy", "该提案的验收正在进行中，请稍后再试")) };
     let Some(mut rec) = read_record(root, domain, pid) else { return Ok(err(404, "not_found", "尚无验收记录")) };
     if let Some(why) = fix_block_reason(&rec) { return Ok(err(409, "fix_not_allowed", why)); }
-    match t3::probe_idle(root, &rec.thread_id) {
+    match runners::probe_idle(root, runner_opt(&rec.runner_id), &rec.session_id) {
         Ok(true) => {}
-        Ok(false) => return Ok(err(409, "not_ready", "T3 会话仍在运行，暂不能发送返工单")),
-        Err(e) => return Ok(err(502, "send_failed", events::redact(&format!("无法确认 T3 会话状态：{e}"), 240))),
+        Ok(false) => return Ok(err(409, "not_ready", "任务会话仍在运行，暂不能发送返工单")),
+        Err(e) => return Ok(err(502, "send_failed", events::redact(&format!("无法确认任务会话状态：{e}"), 240))),
     }
     rec.notes.push(owner_note(&rec, "fix", &note));
     match steward::dispatch_fix(root, &mut rec, &note, "owner") {
@@ -720,13 +728,13 @@ pub fn api_fix(root: &Path, domain: &str, pid: &str, body: &Value) -> Result<Htt
 pub fn owner_send_back(root: &Path, domain: &str, pid: &str, note: &str) -> Result<Http> {
     let Some(lock) = try_lock(root, domain, pid) else { return Ok(err(409, "busy", "该提案的验收正在进行中，请稍后再试")) };
     let Some(mut rec) = read_record(root, domain, pid) else { return Ok(err(409, "no_verification", "该任务没有验收记录，无法发回返工；可改为转手动")) };
-    if !t3::valid_thread_id(&rec.thread_id) { return Ok(err(409, "fix_not_allowed", "缺少有效的 T3 会话 ID")); }
+    if !runners::valid_session_id(&rec.session_id) { return Ok(err(409, "fix_not_allowed", "缺少有效的任务会话 ID")); }
     if !matches!(rec.state.as_str(), "ready" | "blocked" | "escalated" | "error") { return Ok(err(409, "fix_not_allowed", "验收尚未结束，暂不能发回返工")); }
     if rec.current_round >= config::HARD_MAX_FIX_ROUNDS { return Ok(err(409, "fix_not_allowed", format!("已达返工硬上限 {} 轮，可改为转手动", config::HARD_MAX_FIX_ROUNDS))); }
-    match t3::probe_idle(root, &rec.thread_id) {
+    match runners::probe_idle(root, runner_opt(&rec.runner_id), &rec.session_id) {
         Ok(true) => {}
-        Ok(false) => return Ok(err(409, "not_ready", "T3 会话仍在运行，暂不能发送返工单")),
-        Err(e) => return Ok(err(502, "send_failed", events::redact(&format!("无法确认 T3 会话状态：{e}"), 240))),
+        Ok(false) => return Ok(err(409, "not_ready", "任务会话仍在运行，暂不能发送返工单")),
+        Err(e) => return Ok(err(502, "send_failed", events::redact(&format!("无法确认任务会话状态：{e}"), 240))),
     }
     rec.notes.push(owner_note(&rec, "fix", note));
     match steward::dispatch_fix(root, &mut rec, note, "owner") {

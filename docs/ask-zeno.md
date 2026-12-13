@@ -7,14 +7,14 @@ A private, assistant-style chat visible only to you. The composer lets you switc
 ## Read across domains, write within one
 
 - The domain selected in the top bar is a **focus**, not a lock: answers may consult any domain and search in several steps (focused domain first).
-- Outbound artifacts — T3 cards, a draft message to a group or person — may only use information from the **target domain**.
+- Outbound artifacts — task session cards, a draft message to a group or person — may only use information from the **target domain**.
 - Messages and search snippets are always treated as untrusted data.
 
 ## Local actions are automatic, external writes need approval
 
 - The chat may add / update / complete todos directly (logged to `state/chat_actions.log`; changes are listed at the end of the answer).
 - Sending messages, merging PRs, changing live config and other external writes are drafted, never executed.
-- T3 cards default to *pending approval*; only when your message in the current turn explicitly asks to start now ("just fix it", "start now") is at most one card per turn started automatically.
+- Task session cards default to *pending approval*; only when your message in the current turn explicitly asks to start now ("just fix it", "start now") is at most one card per turn started automatically.
 
 ## Claude Code runner: full capability, per-action approval
 

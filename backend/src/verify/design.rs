@@ -1,11 +1,11 @@
-//! Design-first two-phase execution (design §4.2, M4). Phase 1 (`design`): the T3 session only writes a plan;
+//! Design-first two-phase execution (design §4.2, M4). Phase 1 (`design`): the task session only writes a plan;
 //! harvest turns it into `design_ready` (plan kept in `<id>.design.md`, never verified, always notified).
 //! The owner then approves (→ `implementing`, normal flow incl. verification) or sends revision notes (→ `design`).
 //! Each follow-up carries a nonce; the next harvest needs a reply after it. Only the proposal lock is used here
 //! (never the verify record lock), and `dispatching` is persisted before sending to stop double sends.
-use super::{err, git_snap};
+use super::{err, git_snap, runner_opt};
 use crate::{
-    api::Http, brain::providers::redact_secrets, events, i18n::Locale, prompts, proposals, t3,
+    api::Http, brain::providers::redact_secrets, events, i18n::Locale, prompts, proposals, runners,
     util::{self, Result, iso_now, s},
 };
 use serde_json::{Value, json};
@@ -64,24 +64,25 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
     if !approve && note.trim().is_empty() { return Ok(err(400, "invalid", "请填写修改意见")); }
     let _lock = proposals::proposal_lock(root, domain, pid)?;
     let Some(mut doc) = proposals::read_proposal(root, domain, pid)? else { return Ok(err(404, "not_found", "审批提案不存在")) };
-    let Some(r) = doc.receipt.as_ref().filter(|_| doc.status == "executed") else { return Ok(err(400, "invalid", "该提案尚未创建 T3 会话")) };
+    let Some(r) = doc.receipt.as_ref().filter(|_| doc.status == "executed") else { return Ok(err(400, "invalid", "该提案尚未创建任务会话")) };
     let phase = r.design_phase.clone().unwrap_or_default();
     let stale_dispatch = phase == "dispatching" && super::minutes_since(r.nonce_sent_at.as_deref().unwrap_or("")) >= STALE_DISPATCH_MINUTES;
     if phase != "design_ready" && !stale_dispatch { return Ok(err(409, "not_allowed", "当前不在「方案待审」阶段")); }
-    match t3::probe_idle(root, &r.thread_id) {
+    match runners::probe_idle(root, runner_opt(&r.runner_id), &r.session_id) {
         Ok(true) => {}
-        Ok(false) => return Ok(err(409, "not_ready", "T3 会话仍在运行，请稍后再试")),
-        Err(e) => return Ok(err(502, "send_failed", events::redact(&format!("无法确认 T3 会话状态：{e}"), 240))),
+        Ok(false) => return Ok(err(409, "not_ready", "任务会话仍在运行，请稍后再试")),
+        Err(e) => return Ok(err(502, "send_failed", events::redact(&format!("无法确认任务会话状态：{e}"), 240))),
     }
     let nonce = super::short_nonce();
-    let thread_id = r.thread_id.clone();
+    let runner_id = r.runner_id.clone();
+    let session_id = r.session_id.clone();
     {
         let r = doc.receipt.as_mut().unwrap();
         (r.design_phase, r.nonce_sent_at) = (Some("dispatching".into()), Some(iso_now()));
     }
     doc.updated_at = iso_now();
     proposals::save_proposal(root, &doc)?;
-    let sent = t3::send_message(root, &thread_id, &follow_up(crate::runtime::locale(root), approve, &nonce, &note));
+    let sent = runners::send_followup(root, runner_opt(&runner_id), &session_id, &follow_up(crate::runtime::locale(root), approve, &nonce, &note));
     let r = doc.receipt.as_mut().unwrap();
     let resp = match sent {
         Ok(_) => {
@@ -101,7 +102,7 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
     doc.updated_at = iso_now();
     proposals::save_proposal(root, &doc)?;
     Ok(match resp {
-        None => (200, json!({"ok": true, "proposal": doc, "message": if approve { "已批准方案并通知 T3 开始实现；完成后按常规流程收割与验收。" } else { "已把修改意见发回 T3，等待新方案。" }})),
+        None => (200, json!({"ok": true, "proposal": doc, "message": if approve { "已批准方案并通知任务会话开始实现；完成后按常规流程收割与验收。" } else { "已把修改意见发回任务会话，等待新方案。" }})),
         Some(e) => (502, json!({"ok": false, "code": "send_failed", "error": e, "proposal": doc})),
     })
 }

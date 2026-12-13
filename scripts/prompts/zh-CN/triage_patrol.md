@@ -7,7 +7,7 @@
 - summary: `{summary}`
 - 同步提示：{sync_hint}
 
-{scope}{auto_t3}{ledger}{rhythm}
+{scope}{auto_session}{ledger}{rhythm}
 
 ## 必读本地上下文
 - 长期记忆已由系统注入下方「注入的记忆」，无需另行读取记忆文件；近期拍板记录请调用 `{decisions_call}` 获取（勿直接读取 `state/` 下的文件），如需项目配置可读 `config/projects.yaml`（如存在）。

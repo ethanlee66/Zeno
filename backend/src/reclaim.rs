@@ -1,8 +1,8 @@
-//! M5 reclaim (docs/design/task-sessions.md §10): owner-confirmed removal of merged T3 worktrees and archived
+//! M5 reclaim (docs/design/task-sessions.md §10): owner-confirmed removal of merged task-session worktrees and archived
 //! task-session directories, plus `git worktree prune` for stale records. Nothing here runs on a timer.
 //!
-//! Every execution re-validates the item (HEAD unchanged, merged recomputed, clean, unlocked, registered, under the
-//! T3 root, not the main worktree, no live session) and then only uses non-forcing git commands: an archive ref is
+//! Every execution re-validates the item (HEAD unchanged, merged recomputed, clean, unlocked, registered, under a
+//! managed worktree root, not the main worktree, no live session) and then only uses non-forcing git commands: an archive ref is
 //! written first, `git worktree remove` runs without `--force`, and a failure stops the item (never `rm -rf`).
 //! Session directories are removed only when their canonical path is exactly
 //! `<workspace root>/<domain>/<proposal_id>`; archived deliverables in the data root are untouched.
@@ -10,8 +10,8 @@ use crate::{
     api::Http,
     merge_watch::{self, git_out, is_hex_oid, parse_ts},
     projects,
-    proposals::{self, KIND_T3_CODING_SESSION, T3ExecutionReceipt},
-    runtime, t3,
+    proposals::{self, KIND_TASK_SESSION, SessionExecutionReceipt},
+    runners, runtime,
     todos::Todos,
     util::{self, Lock, Result, iso_now, real_dir},
     verify,
@@ -45,7 +45,7 @@ const LIVE_TTL: Duration = Duration::from_secs(60);
 
 /// Blockers the owner may override per item with an explicit confirmation.
 pub const SOFT: &[&str] = &["guessed_match", "unlinked"];
-/// Verification states in which nothing is queued, running or waiting for the T3 session.
+/// Verification states in which nothing is queued, running or waiting for the task session.
 const SETTLED: &[&str] = &["ready", "blocked", "escalated", "error", "cancelled"];
 
 type LiveCache = HashMap<String, (Instant, Option<bool>)>;
@@ -53,46 +53,51 @@ static LIVE_CACHE: Mutex<Option<LiveCache>> = Mutex::new(None);
 
 // ---- live-session probes ----
 
-/// Fresh probe through `t3 thread show` (fail-closed parse; `None` when T3 cannot answer).
-pub fn default_live(root: &Path, thread_id: &str) -> Option<bool> { t3::probe_idle(root, thread_id).ok().map(|idle| !idle) }
+/// Fresh probe through the session's runner (fail-closed parse; `None` when the runner cannot answer).
+pub fn default_live(root: &Path, runner_id: Option<&str>, session_id: &str) -> Option<bool> {
+    runners::probe_idle(root, runner_id, session_id).ok().map(|idle| !idle)
+}
 
 /// [`default_live`] with a one-minute cache: used only by the inventory; executions always probe fresh.
-pub fn cached_live(root: &Path, thread_id: &str) -> Option<bool> {
+pub fn cached_live(root: &Path, runner_id: Option<&str>, session_id: &str) -> Option<bool> {
+    let key = format!("{}:{session_id}", runner_id.unwrap_or(""));
     let now = Instant::now();
-    if let Some(hit) = LIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(thread_id)
+    if let Some(hit) = LIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&key)
         && now.duration_since(hit.0) < LIVE_TTL
     {
         return hit.1;
     }
-    let v = default_live(root, thread_id);
-    LIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(thread_id.to_string(), (now, v));
+    let v = default_live(root, runner_id, session_id);
+    LIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, (now, v));
     v
 }
 
 /// The card behind a worktree or session directory, for the session / verification checks.
-pub(crate) struct SessionRef<'a> { pub domain: &'a str, pub proposal_id: &'a str, pub thread_id: &'a str, pub harvested: bool, pub pending_nonce: bool }
+pub(crate) struct SessionRef<'a> { pub domain: &'a str, pub proposal_id: &'a str, pub runner_id: Option<&'a str>, pub session_id: &'a str, pub harvested: bool, pub pending_nonce: bool }
 impl<'a> SessionRef<'a> {
     pub(crate) fn of(r: &'a Receipt) -> Self {
-        SessionRef { domain: &r.linked.domain, proposal_id: &r.linked.proposal_id, thread_id: &r.thread_id, harvested: r.harvested, pending_nonce: r.pending_nonce }
+        let rid = (!r.runner_id.is_empty()).then_some(r.runner_id.as_str());
+        SessionRef { domain: &r.linked.domain, proposal_id: &r.linked.proposal_id, runner_id: rid, session_id: &r.session_id, harvested: r.harvested, pending_nonce: r.pending_nonce }
     }
-    fn of_receipt(domain: &'a str, proposal_id: &'a str, r: &'a T3ExecutionReceipt) -> Self {
-        SessionRef { domain, proposal_id, thread_id: r.thread_id.trim(), harvested: r.harvested_at.is_some(), pending_nonce: r.pending_nonce.is_some() }
+    fn of_receipt(domain: &'a str, proposal_id: &'a str, r: &'a SessionExecutionReceipt) -> Self {
+        let rid = (!r.runner_id.trim().is_empty()).then_some(r.runner_id.trim());
+        SessionRef { domain, proposal_id, runner_id: rid, session_id: r.session_id.trim(), harvested: r.harvested_at.is_some(), pending_nonce: r.pending_nonce.is_some() }
     }
 }
 
-/// `verification_active` (queued / running / waiting for T3), `live_session` (running or awaiting a follow-up reply)
-/// or `session_unknown` (T3 cannot tell and Zeno never harvested the session). The T3 probe runs only when the
+/// `verification_active` (queued / running / waiting for session), `live_session` (running or awaiting a follow-up reply)
+/// or `session_unknown` (runner cannot tell and Zeno never harvested the session). The runner probe runs only when the
 /// verification check passes.
 pub(crate) fn session_blockers(root: &Path, s: &SessionRef, live: LiveFn) -> Vec<&'static str> {
     if let Some(rec) = verify::read_record(root, s.domain, s.proposal_id) && !SETTLED.contains(&rec.state.as_str()) {
         return vec!["verification_active"];
     }
     if s.pending_nonce { return vec!["live_session"]; }
-    let probed = t3::valid_thread_id(s.thread_id).then(|| live(root, s.thread_id)).flatten();
+    let probed = runners::valid_session_id(s.session_id).then(|| live(root, s.runner_id, s.session_id)).flatten();
     match probed {
         Some(true) => vec!["live_session"],
         Some(false) => vec![],
-        // T3 cannot answer (thread deleted, CLI missing…): a session Zeno already harvested has finished.
+        // Runner cannot answer (session deleted, CLI missing…): a session Zeno already harvested has finished.
         None if s.harvested => vec![],
         None => vec!["session_unknown"],
     }
@@ -101,15 +106,15 @@ pub(crate) fn session_blockers(root: &Path, s: &SessionRef, live: LiveFn) -> Vec
 // ---- worktree conditions ----
 
 pub(crate) struct WtFacts<'a> {
-    pub prunable: bool, pub locked: bool, pub under_t3: bool, pub head_known: bool,
+    pub prunable: bool, pub locked: bool, pub under_managed_root: bool, pub head_known: bool,
     pub merged: Option<bool>, pub dirty: Option<&'a Dirty>, pub match_kind: Option<&'static str>,
 }
 
-/// §10.1 checks that need no T3 call, in a stable order (soft blockers last).
+/// §10.1 checks that need no runner call, in a stable order (soft blockers last).
 pub(crate) fn wt_blockers(f: &WtFacts) -> Vec<&'static str> {
     if f.prunable { return vec!["prunable"]; }
     let mut b = vec![];
-    if !f.under_t3 { b.push("outside_t3_root"); }
+    if !f.under_managed_root { b.push("outside_worktree_root"); }
     if f.locked { b.push("locked"); }
     if !f.head_known { b.push("unknown_head"); }
     match f.merged { None => b.push("unknown_merge"), Some(false) => b.push("not_merged"), Some(true) => {} }
@@ -118,9 +123,9 @@ pub(crate) fn wt_blockers(f: &WtFacts) -> Vec<&'static str> {
     b
 }
 
-pub(crate) fn worktree_static_blockers(w: &Worktree, under_t3: bool) -> Vec<&'static str> {
+pub(crate) fn worktree_static_blockers(w: &Worktree, under_managed_root: bool) -> Vec<&'static str> {
     wt_blockers(&WtFacts {
-        prunable: w.prunable, locked: w.locked, under_t3, head_known: w.head.is_some(),
+        prunable: w.prunable, locked: w.locked, under_managed_root, head_known: w.head.is_some(),
         merged: w.merged, dirty: w.dirty.as_ref(), match_kind: w.match_kind,
     })
 }
@@ -164,12 +169,12 @@ fn session_path(root: &Path, domain: &str, id: &str, recorded: &str) -> std::res
 }
 
 /// The card's own title, else the one recorded on the receipt.
-fn card_title(p: &proposals::ActionProposal, r: &T3ExecutionReceipt) -> String {
+fn card_title(p: &proposals::ActionProposal, r: &SessionExecutionReceipt) -> String {
     Some(p.payload.title.trim()).filter(|t| !t.is_empty()).unwrap_or(r.title.trim()).to_string()
 }
 
-/// Harvest / archive conditions of a session-directory card (§10.1), without the T3 probe.
-fn dir_static_blockers(r: &T3ExecutionReceipt, now: DateTime<Utc>) -> Vec<&'static str> {
+/// Harvest / archive conditions of a session-directory card (§10.1), without the runner probe.
+fn dir_static_blockers(r: &SessionExecutionReceipt, now: DateTime<Utc>) -> Vec<&'static str> {
     let mut b = vec![];
     if r.harvested_at.is_none() { b.push("not_harvested"); }
     if r.delivery.is_none() { b.push("not_archived"); }
@@ -186,7 +191,7 @@ pub(crate) fn session_dirs(root: &Path, domains: &[String], live: LiveFn) -> Vec
     let mut threads = vec![];
     for d in domains {
         for p in proposals::read_domain_proposals(root, d) {
-            if p.kind != KIND_T3_CODING_SESSION || p.status != "executed" { continue; }
+            if p.kind != KIND_TASK_SESSION || p.status != "executed" { continue; }
             let Some(r) = p.receipt.as_ref().filter(|r| r.workspace_reclaimed_at.is_none()) else { continue };
             let Some(recorded) = r.session_dir.as_deref().filter(|s| !s.trim().is_empty()) else { continue };
             let (path, blockers) = match session_path(root, d, &p.id, recorded) {
@@ -203,7 +208,7 @@ pub(crate) fn session_dirs(root: &Path, domains: &[String], live: LiveFn) -> Vec
             });
         }
     }
-    // Live probes in parallel (each bounded by the T3 call's own timeout).
+    // Live probes in parallel (each bounded by the runner call's own timeout).
     let found: Vec<(usize, Vec<&'static str>)> = std::thread::scope(|s| {
         let handles: Vec<_> = threads.iter().map(|(i, r)| {
             let (dom, pid) = (out[*i].domain.clone(), out[*i].proposal_id.clone());
@@ -227,20 +232,23 @@ fn linked_elsewhere(dir: &Path) -> bool {
     })
 }
 
-/// Directories `<t3 root>/<repo>/<dir>` that no known repository registers (read-only; never deleted).
-pub(crate) fn strays(t3_root: &Path, registered: &BTreeSet<PathBuf>) -> Vec<Stray> {
+/// Directories `<managed worktree root>/<repo>/<dir>` that no known repository registers (read-only; never deleted).
+pub(crate) fn strays(wt_roots: &[PathBuf], registered: &BTreeSet<PathBuf>) -> Vec<Stray> {
     let mut out = vec![];
-    let Ok(repos) = fs::read_dir(t3_root) else { return out };
-    for repo in repos.flatten() {
-        let rp = repo.path();
-        if !real_dir(&rp) { continue; }
-        let Ok(children) = fs::read_dir(&rp) else { continue };
-        for c in children.flatten() {
-            let cp = c.path();
-            if !real_dir(&cp) { continue; }
-            let canon = canonical(&cp);
-            if registered.contains(&canon) || linked_elsewhere(&cp) { continue; }
-            out.push(Stray { path: canon.to_string_lossy().into_owned(), repo: worktrees::repo_name(&rp), size_bytes: None });
+    let mut seen = BTreeSet::new();
+    for wt_root in wt_roots {
+        let Ok(repos) = fs::read_dir(wt_root) else { continue };
+        for repo in repos.flatten() {
+            let rp = repo.path();
+            if !real_dir(&rp) { continue; }
+            let Ok(children) = fs::read_dir(&rp) else { continue };
+            for c in children.flatten() {
+                let cp = c.path();
+                if !real_dir(&cp) { continue; }
+                let canon = canonical(&cp);
+                if !seen.insert(canon.clone()) || registered.contains(&canon) || linked_elsewhere(&cp) { continue; }
+                out.push(Stray { path: canon.to_string_lossy().into_owned(), repo: worktrees::repo_name(&rp), size_bytes: None });
+            }
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -264,9 +272,9 @@ pub(crate) fn prunable_repo(repo: &Path, entries: &[Entry], paths: &[PathBuf], l
 
 // ---- requests ----
 
-pub struct Ctx { pub t3_root: PathBuf, pub live: LiveFn }
+pub struct Ctx { pub worktree_roots: Vec<PathBuf>, pub live: LiveFn }
 impl Ctx {
-    fn real() -> Self { Ctx { t3_root: worktrees::default_t3_worktree_root(), live: default_live } }
+    fn real(root: &Path) -> Self { Ctx { worktree_roots: worktrees::default_worktree_roots(root), live: default_live } }
 }
 
 struct Scope { domain: Option<String>, domains: Vec<String>, all_domains: Vec<String> }
@@ -390,9 +398,8 @@ fn plan_worktree(root: &Path, ctx: &Ctx, sc: &Scope, repo_path: &str, path: &str
     let paths: Vec<PathBuf> = entries.iter().map(|e| canonical(&e.path)).collect();
     let Some(k) = paths.iter().position(|p| p == &want) else { return Err(skip("not_registered")) };
     let e = &entries[k];
-    let t3 = canonical(&ctx.t3_root);
-    let under_t3 = want.starts_with(&t3) && want != t3;
-    if !under_t3 { return Err(skip("outside_t3_root")); }
+    let under_managed_root = ctx.worktree_roots.iter().map(|r| canonical(r)).any(|r| want.starts_with(&r) && want != r);
+    if !under_managed_root { return Err(skip("outside_worktree_root")); }
     if e.prunable { return Err(skip("prunable")); }
     if !real_dir(&want) { return Err(skip("missing")); }
     if e.head.as_deref() != Some(head) || merge_watch::rev_parse(root, &want, "HEAD").as_deref() != Some(head) { return Err(skip("head_changed")); }
@@ -408,7 +415,7 @@ fn plan_worktree(root: &Path, ctx: &Ctx, sc: &Scope, repo_path: &str, path: &str
     let merged = target.as_deref().and_then(|t| worktrees::merged_state(root, &repo, head, t));
     let dirty = worktrees::dirty(root, &want);
     let facts = WtFacts {
-        prunable: false, locked: e.locked, under_t3, head_known: true, merged, dirty: dirty.as_ref(), match_kind: link.map(|(_, how)| how),
+        prunable: false, locked: e.locked, under_managed_root, head_known: true, merged, dirty: dirty.as_ref(), match_kind: link.map(|(_, how)| how),
     };
     let blockers = wt_blockers(&facts);
     if let Some(code) = blockers.iter().find(|c| !SOFT.contains(c)) { return Err(skip(code)); }
@@ -436,7 +443,7 @@ fn plan_session_dir(root: &Path, ctx: &Ctx, sc: &Scope, domain: &str, id: &str) 
     let id = id.trim();
     if !proposals::valid_proposal_id(id) { return Err(skip("invalid_item")); }
     let Ok(Some(p)) = proposals::read_proposal(root, &dom, id) else { return Err(skip("not_found")) };
-    let Some(r) = p.receipt.as_ref().filter(|_| p.kind == KIND_T3_CODING_SESSION && p.status == "executed") else { return Err(skip("not_executed")) };
+    let Some(r) = p.receipt.as_ref().filter(|_| p.kind == KIND_TASK_SESSION && p.status == "executed") else { return Err(skip("not_executed")) };
     if r.workspace_reclaimed_at.is_some() { return Err(skip("already_reclaimed")); }
     let Some(recorded) = r.session_dir.as_deref().filter(|s| !s.trim().is_empty()) else { return Err(skip("not_session_dir")) };
     let path = session_path(root, &dom, id, recorded).map_err(skip)?;
@@ -733,11 +740,11 @@ pub fn log(root: &Path, domain: &str, limit: usize) -> Result<Http> {
     Ok((200, json!({"ok": true, "entries": entries})))
 }
 
-/// `POST /api/t3/reclaim/preview`
-pub fn preview_api(root: &Path, body: &Value) -> Result<Http> { preview(root, body, &Ctx::real()) }
-/// `POST /api/t3/reclaim`
-pub fn execute_api(root: &Path, body: &Value) -> Result<Http> { execute(root, body, &Ctx::real()) }
-/// `GET /api/t3/reclaim/log?domain=&limit=`
+/// `POST /api/reclaim/preview`
+pub fn preview_api(root: &Path, body: &Value) -> Result<Http> { preview(root, body, &Ctx::real(root)) }
+/// `POST /api/reclaim`
+pub fn execute_api(root: &Path, body: &Value) -> Result<Http> { execute(root, body, &Ctx::real(root)) }
+/// `GET /api/reclaim/log?domain=&limit=`
 pub fn log_api(root: &Path, domain: &str, limit: i64) -> Result<Http> { log(root, domain, usize::try_from(limit).unwrap_or(50)) }
 
 #[cfg(test)]

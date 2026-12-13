@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
-    proposals::{self, ActionProposal, CreateT3ProposalInput},
+    proposals::{self, ActionProposal, CreateSessionProposalInput},
     task_session::WORKTREE,
-    testkit::{fake_t3_models, root_with_domains, set_task_models, write_exec_script},
+    testkit::{fake_runner_models, root_with_domains, set_task_models},
     todos::Todos,
     util::{self, s},
 };
@@ -14,17 +14,14 @@ const NEON: &str = "gemini-4-neon";
 
 fn sel(p: &str, m: &str) -> ModelSel { ModelSel { provider: p.into(), model: m.into(), options: Default::default() } }
 
-/// `work` with a registered git repo `svc`, fake T3 models, and a `t3` stub that logs its arguments to `args.log`.
+/// `work` with a registered git repo `svc` and a mock `zeno-runner-v1` external runner that logs start requests.
 fn env() -> (tempfile::TempDir, std::path::PathBuf) {
     let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
     let r = fs::canonicalize(tmp.path()).unwrap();
     fs::create_dir_all(r.join("code/svc/.git")).unwrap();
     fs::write(r.join("code/svc/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
     fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n        keywords: [\"svc\"]\n", r.join("code/svc").display())).unwrap();
-    let log = r.join("args.log");
-    let bin = write_exec_script(&r, "bin/t3", &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncat > /dev/null\necho '{{\"threadId\":\"thr-model-1\"}}'\n", log.display()));
-    util::write_json(&r.join("config/runtime.json"), &json!({"t3_bin": bin.to_string_lossy()})).unwrap();
-    fake_t3_models(&r);
+    fake_runner_models(&r);
     (tmp, r)
 }
 fn standard_models(r: &Path) {
@@ -34,8 +31,8 @@ fn standard_models(r: &Path) {
         "general": {"provider": "claudeAgent", "model": SONNET},
     }));
 }
-fn ask(kind: Option<&str>, title: &str) -> CreateT3ProposalInput {
-    CreateT3ProposalInput {
+fn ask(kind: Option<&str>, title: &str) -> CreateSessionProposalInput {
+    CreateSessionProposalInput {
         domain: "work".into(), created_by: "ask_zeno".into(), title: title.into(), prompt: format!("{title}：请处理"),
         repo_hint: if kind == Some(SESSION_DIR) { String::new() } else { "svc".into() }, workspace_kind: kind.map(str::to_string),
         acceptance: vec!["给出结论".into()], ..Default::default()
@@ -44,14 +41,17 @@ fn ask(kind: Option<&str>, title: &str) -> CreateT3ProposalInput {
 fn model_of(p: &ActionProposal) -> (Option<&str>, Option<&str>, &str) { (p.payload.provider.as_deref(), p.payload.model.as_deref(), p.payload.model_source.as_str()) }
 fn hash_ok(p: &ActionProposal) { assert_eq!(p.content_hash, proposals::compute_content_hash(&p.domain, &p.payload), "the stored hash covers the model"); }
 fn approve(r: &Path, p: &ActionProposal, payload: Value) -> Value {
-    let (code, body) = proposals::approve_t3(r, &json!({"confirm": true, "domain": p.domain, "id": p.id, "expected_hash": p.content_hash, "payload": payload})).unwrap();
+    let (code, body) = proposals::approve_session(r, &json!({"confirm": true, "domain": p.domain, "id": p.id, "expected_hash": p.content_hash, "payload": payload})).unwrap();
     assert_eq!(code, 200, "{body}");
     body
 }
-fn last_start(r: &Path) -> String { fs::read_to_string(r.join("args.log")).unwrap_or_default().lines().rfind(|l| l.contains("thread start")).unwrap_or("").to_string() }
+fn last_start(r: &Path) -> Value {
+    let raw = fs::read_to_string(r.join("runner-start.jsonl")).unwrap_or_default();
+    raw.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()).unwrap_or(Value::Null)
+}
 
 #[test]
-fn resolution_order_is_explicit_type_global_then_t3() {
+fn resolution_order_is_explicit_type_global_then_runner() {
     let all = ModelsConfig { default: Some(sel("antigravity", NEON)), code: TypeModel::Model(sel("claudeAgent", OPUS)), general: TypeModel::Inherit };
     let (mut ok, mut stale) = (|_: &ModelSel| true, |_: &str, _: &ModelSel| panic!("nothing stale"));
     let run = |cfg: &ModelsConfig, kind: &str, explicit: Option<ModelSel>, ok: &mut dyn FnMut(&ModelSel) -> bool, stale: &mut dyn FnMut(&str, &ModelSel)| {
@@ -62,15 +62,15 @@ fn resolution_order_is_explicit_type_global_then_t3() {
     assert_eq!(run(&all, WORKTREE, None, &mut ok, &mut stale), (Some(OPUS.into()), TYPE_DEFAULT));
     assert_eq!(run(&all, crate::task_session::REPO, None, &mut ok, &mut stale), (Some(OPUS.into()), TYPE_DEFAULT), "repo is a code task too");
     assert_eq!(run(&all, SESSION_DIR, None, &mut ok, &mut stale), (Some(NEON.into()), GLOBAL_DEFAULT), "unset type ⇒ global");
-    let pinned = ModelsConfig { general: TypeModel::T3Default(config::T3_DEFAULT_TOKEN), ..all.clone() };
-    assert_eq!(run(&pinned, SESSION_DIR, None, &mut ok, &mut stale), (None, T3_DEFAULT), "t3_default skips the global default");
-    assert_eq!(run(&ModelsConfig::default(), WORKTREE, None, &mut ok, &mut stale), (None, T3_DEFAULT));
+    let pinned = ModelsConfig { general: TypeModel::RunnerDefault(config::RUNNER_DEFAULT_TOKEN), ..all.clone() };
+    assert_eq!(run(&pinned, SESSION_DIR, None, &mut ok, &mut stale), (None, RUNNER_DEFAULT), "runner_default skips the global default");
+    assert_eq!(run(&ModelsConfig::default(), WORKTREE, None, &mut ok, &mut stale), (None, RUNNER_DEFAULT));
     assert_eq!(task_type(SESSION_DIR), GENERAL);
     assert_eq!(task_type(WORKTREE), CODE);
-    // Parsing: tokens are validated, `"t3_default"` only means something on type rows.
-    let parsed = config::models_from_value(&json!({"default": "t3_default", "code": "t3_default", "general": {"provider": "claudeAgent", "model": OPUS, "options": {"effort": "high", "bad key": "x"}}}));
+    // Parsing: tokens are validated, `"runner_default"` only means something on type rows.
+    let parsed = config::models_from_value(&json!({"default": "runner_default", "code": "runner_default", "general": {"provider": "claudeAgent", "model": OPUS, "options": {"effort": "high", "bad key": "x"}}}));
     assert_eq!(parsed.default, None);
-    assert_eq!(parsed.code, TypeModel::T3Default(config::T3_DEFAULT_TOKEN));
+    assert_eq!(parsed.code, TypeModel::RunnerDefault(config::RUNNER_DEFAULT_TOKEN));
     assert_eq!(parsed.general, TypeModel::Model(ModelSel { options: [("effort".to_string(), "high".to_string())].into(), ..sel("claudeAgent", OPUS) }));
     assert_eq!(config::models_from_value(&json!({"code": {"provider": "-x y", "model": "m"}})).code, TypeModel::Inherit);
 }
@@ -83,33 +83,32 @@ fn stale_selections_fall_through_and_are_logged() {
     assert_eq!((m.map(|m| m.model), src), (Some(SONNET.into()), GLOBAL_DEFAULT));
     assert!(util::read_text(&r.join("state/events.log")).unwrap().contains("coding_loop.models.code = claudeAgent/claude-retired-1"));
     set_task_models(&r, json!({"default": {"provider": "claudeAgent", "model": "claude-retired-1"}, "general": {"provider": "gone", "model": NEON}}));
-    assert_eq!(resolve(&r, SESSION_DIR, None), (None, T3_DEFAULT), "everything stale ⇒ T3 default, no error");
-    let card = proposals::create_t3_proposal(&r, ask(Some(SESSION_DIR), "调研")).unwrap();
-    assert_eq!(model_of(&card), (None, None, T3_DEFAULT));
+    assert_eq!(resolve(&r, SESSION_DIR, None), (None, RUNNER_DEFAULT), "everything stale ⇒ runner default, no error");
+    let card = proposals::create_session_proposal(&r, ask(Some(SESSION_DIR), "调研")).unwrap();
+    assert_eq!(model_of(&card), (None, None, RUNNER_DEFAULT));
     assert_eq!(stale_keys(&r, &config::load(&r).models), vec!["default", GENERAL]);
 }
 
 #[test]
 fn ask_zeno_cards_get_the_type_default_before_hashing_and_explicit_models_win() {
     let (_tmp, r) = env();
-    // Unset ⇒ nothing written (current behaviour).
-    let plain = proposals::create_t3_proposal(&r, ask(None, "修复 svc")).unwrap();
-    assert_eq!(model_of(&plain), (None, None, T3_DEFAULT));
+    let plain = proposals::create_session_proposal(&r, ask(None, "修复 svc")).unwrap();
+    assert_eq!(model_of(&plain), (None, None, RUNNER_DEFAULT));
     standard_models(&r);
-    let code = proposals::create_t3_proposal(&r, ask(None, "修复 svc 登录")).unwrap();
+    let code = proposals::create_session_proposal(&r, ask(None, "修复 svc 登录")).unwrap();
     assert_eq!((model_of(&code), code.payload.model_options.get("effort").map(String::as_str)), ((Some("claudeAgent"), Some(OPUS), TYPE_DEFAULT), Some("high")));
     hash_ok(&code);
     let mut unset = code.payload.clone();
     (unset.provider, unset.model) = (None, None);
     assert_ne!(code.content_hash, proposals::compute_content_hash("work", &unset));
-    let general = proposals::create_t3_proposal(&r, ask(Some(SESSION_DIR), "调研供应商")).unwrap();
+    let general = proposals::create_session_proposal(&r, ask(Some(SESSION_DIR), "调研供应商")).unwrap();
     assert_eq!(model_of(&general), (Some("claudeAgent"), Some(SONNET), TYPE_DEFAULT));
     hash_ok(&general);
-    let explicit = proposals::create_t3_proposal(&r, CreateT3ProposalInput { provider: Some("antigravity".into()), model: Some(NEON.into()), ..ask(Some(SESSION_DIR), "大脑指定") }).unwrap();
+    let explicit = proposals::create_session_proposal(&r, CreateSessionProposalInput { provider: Some("antigravity".into()), model: Some(NEON.into()), ..ask(Some(SESSION_DIR), "大脑指定") }).unwrap();
     assert_eq!(model_of(&explicit), (Some("antigravity"), Some(NEON), EXPLICIT));
-    set_task_models(&r, json!({"default": {"provider": "antigravity", "model": NEON}, "code": null, "general": "t3_default"}));
-    let (g, c) = (proposals::create_t3_proposal(&r, ask(Some(SESSION_DIR), "调研 2")).unwrap(), proposals::create_t3_proposal(&r, ask(None, "修复 svc 2")).unwrap());
-    assert_eq!((model_of(&g), model_of(&c)), ((None, None, T3_DEFAULT), (Some("antigravity"), Some(NEON), GLOBAL_DEFAULT)));
+    set_task_models(&r, json!({"default": {"provider": "antigravity", "model": NEON}, "code": null, "general": "runner_default"}));
+    let (g, c) = (proposals::create_session_proposal(&r, ask(Some(SESSION_DIR), "调研 2")).unwrap(), proposals::create_session_proposal(&r, ask(None, "修复 svc 2")).unwrap());
+    assert_eq!((model_of(&g), model_of(&c)), ((None, None, RUNNER_DEFAULT), (Some("antigravity"), Some(NEON), GLOBAL_DEFAULT)));
 }
 
 #[test]
@@ -125,15 +124,15 @@ fn console_draft_and_background_triage_write_the_default() {
     let (_, out) = proposals::draft_for_todo(&r, &json!({"domain": "work", "title": "修 svc", "repo": "svc", "provider": "antigravity", "model": NEON})).unwrap();
     assert_eq!(out["proposal"]["payload"]["model_source"], EXPLICIT, "the owner's pick in the draft form");
 
-    // Background triage (the `zeno_propose_t3_session` MCP tool).
+    // Background triage (the `zeno_propose_task_session` MCP tool).
     util::write_json(&r.join("config/events.json"), &{
         let mut doc = util::read_json(&r.join("config/events.json"));
-        doc["auto_t3_proposals"] = json!({"enabled": true, "domains": ["work"], "notify": false});
+        doc["auto_session_proposals"] = json!({"enabled": true, "domains": ["work"], "notify": false});
         doc
     }).unwrap();
     let bound = crate::mcp::binding::BoundRun { domain: "work".into(), permission_mode: "triage_safe".into(), run_token: None, triage_event: None };
     let tid2 = s(&Todos::new(&r).add("work", "triage", "P1", "svc 登录超时", &json!({})).unwrap()["todo"]["id"]);
-    let out = proposals::propose_auto_t3(&r, Some(&bound), proposals::AutoProposeInput { domain: "work".into(), todo_id: tid2, repo: "svc".into(), summary: "svc 登录超时".into(), ..Default::default() }).unwrap();
+    let out = proposals::propose_auto_session(&r, Some(&bound), proposals::AutoProposeInput { domain: "work".into(), todo_id: tid2, repo: "svc".into(), summary: "svc 登录超时".into(), ..Default::default() }).unwrap();
     assert_eq!(out["created"], true, "{out}");
     let p = proposals::read_proposal(&r, "work", &s(&out["proposal_id"])).unwrap().unwrap();
     assert_eq!(model_of(&p), (Some("claudeAgent"), Some(OPUS), TYPE_DEFAULT));
@@ -161,27 +160,28 @@ fn group_children_and_review_card_resolve_by_their_type() {
 fn workspace_switch_re_resolves_unless_the_owner_picked_a_model() {
     let (_tmp, r) = env();
     standard_models(&r);
-    // Code card moved to a session folder ⇒ the non-code default starts, and is what the receipt / t3 get.
-    let p = proposals::create_t3_proposal(&r, ask(None, "修 svc A")).unwrap();
+    let p = proposals::create_session_proposal(&r, ask(None, "修 svc A")).unwrap();
     let out = approve(&r, &p, json!({"workspace_kind": "session_dir", "open_app": false}));
     let saved: ActionProposal = serde_json::from_value(out["proposal"].clone()).unwrap();
     assert_eq!((model_of(&saved), saved.payload.model_options.is_empty()), ((Some("claudeAgent"), Some(SONNET), TYPE_DEFAULT), true));
     hash_ok(&saved);
-    assert!(last_start(&r).contains(&format!("--provider claudeAgent --model {SONNET}")) && !last_start(&r).contains("--option"), "{}", last_start(&r));
+    let started = last_start(&r);
+    assert_eq!((&started["provider"], &started["model"], started["model_options"].as_object().unwrap().is_empty()), (&json!("claudeAgent"), &json!(SONNET), true));
 
-    // Owner picked a model on the card ⇒ explicit, kept across the switch.
-    let q = proposals::create_t3_proposal(&r, ask(None, "修 svc B")).unwrap();
+    let q = proposals::create_session_proposal(&r, ask(None, "修 svc B")).unwrap();
     let out = approve(&r, &q, json!({"workspace_kind": "session_dir", "provider": "antigravity", "model": NEON, "open_app": false}));
     assert_eq!((&out["proposal"]["payload"]["model"], &out["proposal"]["payload"]["model_source"]), (&json!(NEON), &json!(EXPLICIT)));
-    assert!(last_start(&r).contains(&format!("--provider antigravity --model {NEON}")));
-    // Echoing the card's own model back (the console sends it only when touched) is not a pick.
-    let e = proposals::create_t3_proposal(&r, ask(None, "修 svc E")).unwrap();
+    let started = last_start(&r);
+    assert_eq!((&started["provider"], &started["model"]), (&json!("antigravity"), &json!(NEON)));
+
+    let e = proposals::create_session_proposal(&r, ask(None, "修 svc E")).unwrap();
     let out = approve(&r, &e, json!({"workspace_kind": "session_dir", "provider": "claudeAgent", "model": OPUS, "model_options": {"effort": "high"}, "open_app": false}));
     assert_eq!(out["proposal"]["payload"]["model"], SONNET);
-    // Explicit from the brain is never re-resolved; neither is an old card without a recorded source.
-    let x = proposals::create_t3_proposal(&r, CreateT3ProposalInput { provider: Some("antigravity".into()), model: Some(NEON.into()), ..ask(None, "修 svc C") }).unwrap();
+
+    let x = proposals::create_session_proposal(&r, CreateSessionProposalInput { provider: Some("antigravity".into()), model: Some(NEON.into()), ..ask(None, "修 svc C") }).unwrap();
     assert_eq!(approve(&r, &x, json!({"workspace_kind": "session_dir", "open_app": false}))["proposal"]["payload"]["model"], NEON);
-    let old = proposals::create_t3_proposal(&r, ask(None, "修 svc D")).unwrap();
+
+    let old = proposals::create_session_proposal(&r, ask(None, "修 svc D")).unwrap();
     let path = r.join(format!("state/proposals/work/{}.json", old.id));
     let mut doc = util::read_json(&path);
     for k in ["provider", "model", "model_source"] { doc["payload"].as_object_mut().unwrap().remove(k); }
@@ -191,7 +191,7 @@ fn workspace_switch_re_resolves_unless_the_owner_picked_a_model() {
     doc["content_hash"] = json!(proposals::compute_content_hash("work", &old.payload));
     util::write_json(&path, &doc).unwrap();
     let old = proposals::read_proposal(&r, "work", &old.id).unwrap().unwrap();
-    assert_eq!((old.payload.model_source(), old.payload.model_source.as_str()), (T3_DEFAULT, ""));
+    assert_eq!((old.payload.model_source(), old.payload.model_source.as_str()), (RUNNER_DEFAULT, ""));
     let out = approve(&r, &old, json!({"workspace_kind": "session_dir", "open_app": false}));
     assert!(out["proposal"]["payload"]["model"].is_null(), "old cards are not back-filled: {}", out["proposal"]["payload"]);
 }
@@ -200,7 +200,7 @@ fn workspace_switch_re_resolves_unless_the_owner_picked_a_model() {
 fn group_review_card_edits_re_resolve_too() {
     let (_tmp, r) = env();
     standard_models(&r);
-    let p = proposals::create_t3_proposal(&r, ask(Some(SESSION_DIR), "调研")).unwrap();
+    let p = proposals::create_session_proposal(&r, ask(Some(SESSION_DIR), "调研")).unwrap();
     let staged = proposals::stage_group_edits(&r, "work", &p.id, &p.content_hash, &json!({"repo_path": "svc", "workspace_kind": "worktree"})).unwrap().unwrap();
     assert_eq!(model_of(&staged), (Some("claudeAgent"), Some(OPUS), TYPE_DEFAULT));
     hash_ok(&staged);
@@ -213,10 +213,11 @@ fn full_auto_start_uses_the_stored_model() {
     let mut doc = util::read_json(&r.join("config/events.json"));
     doc["coding_loop"]["auto_mode"] = json!({"domains": {"work": "auto"}});
     util::write_json(&r.join("config/events.json"), &doc).unwrap();
-    let p = crate::auto_mode::on_card_created(&r, proposals::create_t3_proposal(&r, ask(None, "修 svc 自动")).unwrap());
+    let p = crate::auto_mode::on_card_created(&r, proposals::create_session_proposal(&r, ask(None, "修 svc 自动")).unwrap());
     let p = proposals::read_proposal(&r, "work", &p.id).unwrap().unwrap();
     assert_eq!((p.status.as_str(), p.approved_by.as_deref()), ("executed", Some("auto")), "{:?}", p.auto_note);
-    assert!(last_start(&r).contains(&format!("--provider claudeAgent --model {OPUS} --option effort=high")), "{}", last_start(&r));
+    let started = last_start(&r);
+    assert_eq!((&started["provider"], &started["model"], &started["model_options"]["effort"]), (&json!("claudeAgent"), &json!(OPUS), &json!("high")));
 }
 
 #[test]
@@ -230,20 +231,20 @@ fn local_skill_hint_fires_with_a_claude_type_default_only() {
         crate::skills::TEST_HOME.with(|h| *h.borrow_mut() = None);
         block.contains("`pptx`")
     };
-    let pptx = |title: &str| CreateT3ProposalInput { prompt: "把调研结论做成 PPT 演示文稿".into(), ..ask(Some(SESSION_DIR), title) };
-    assert!(!hint(&proposals::create_t3_proposal(&r, pptx("无默认")).unwrap()), "T3 default ⇒ no provider ⇒ no hint");
+    let pptx = |title: &str| CreateSessionProposalInput { prompt: "把调研结论做成 PPT 演示文稿".into(), ..ask(Some(SESSION_DIR), title) };
+    assert!(!hint(&proposals::create_session_proposal(&r, pptx("无默认")).unwrap()), "runner default ⇒ no provider ⇒ no hint");
     set_task_models(&r, json!({"general": {"provider": "claudeAgent", "model": OPUS}}));
-    let claude = proposals::create_t3_proposal(&r, pptx("Claude 默认")).unwrap();
+    let claude = proposals::create_session_proposal(&r, pptx("Claude 默认")).unwrap();
     assert!(claude.payload.model_source == TYPE_DEFAULT && hint(&claude));
     set_task_models(&r, json!({"general": {"provider": "antigravity", "model": NEON}}));
-    assert!(!hint(&proposals::create_t3_proposal(&r, pptx("Antigravity 默认")).unwrap()));
+    assert!(!hint(&proposals::create_session_proposal(&r, pptx("Antigravity 默认")).unwrap()));
 }
 
 #[test]
 fn models_api_previews_each_task_type() {
     let (_tmp, r) = env();
     set_task_models(&r, json!({"default": {"provider": "antigravity", "model": NEON}, "general": {"provider": "claudeAgent", "model": SONNET}}));
-    let (code, out) = crate::t3::models_api(&r).unwrap();
+    let (code, out) = crate::runners::models_api(&r, None).unwrap();
     assert_eq!(code, 200);
     let d = &out["task_defaults"];
     assert_eq!((&d["code"]["model"], &d["code"]["source"], &d["general"]["model"], &d["general"]["source"]), (&json!(NEON), &json!(GLOBAL_DEFAULT), &json!(SONNET), &json!(TYPE_DEFAULT)));

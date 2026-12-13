@@ -73,7 +73,7 @@ Zeno collects signals from **Feishu/Lark, GitLab, GitHub, CNB, DingTalk, IMAP/Ex
     </td>
     <td width="50%" valign="top">
       <h3>⚡ Event-Driven Triage &amp; Extras</h3>
-      <p>Zero-token prescreen, file watch, and Feishu event stream wake the AI only when new signals arrive. Optional reminders, long-term memory, <a href="https://t3.codes">T3 Code</a> cards, and a verification-first coding loop.</p>
+      <p>Zero-token prescreen, file watch, and Feishu event stream wake the AI only when new signals arrive. Optional reminders, long-term memory, pluggable task session runners (Codex CLI, OpenCode, AGY, external plugins), and a verification-first coding loop.</p>
     </td>
   </tr>
 </table>
@@ -225,9 +225,9 @@ Real config files live in your data folder (paths below are relative to `ZENO_RO
 | `config/domains.json` | Domains: id, label, aliases, color, inbox dir, isolation, default domain |
 | `config/sources.json` | Collectors per domain (`feishu` / `gitlab` / `github` / `cnb` / `dingtalk` / `mail`) and the WeChat queue switch; templates ship `enabled: false` |
 | `inbox/wechat/buckets.json` | WeChat chat-name / content rules → bucket → domain |
-| `config/events.json` | Prescreen, your aliases, schedules, Feishu streams, T3 cards, coding loop |
+| `config/events.json` | Prescreen, your aliases, schedules, Feishu streams, task session cards, coding loop |
 | `config/brain.json` | AI engine (local CLI / webhook / Fast Brain) |
-| `config/runtime.json` | Proxy, extra `PATH`, time zones, `locale` (`zh-CN` / `en`, empty = auto) |
+| `config/runtime.json` | Proxy, extra `PATH`, time zones, `locale` (`zh-CN` / `en`, empty = auto), `task_runner` |
 | `config/projects.yaml` | Optional project profiles for the AI |
 | `memory/SOUL.md`, `memory/MEMORY.md` | Persona and long-term memory (copy from `*.example.md`) |
 | `CLAUDE.local.md` | Your deployment facts for agents (copy from `CLAUDE.local.example.md`) |
@@ -245,7 +245,7 @@ Secrets never go into config files — only the Keychain service name (`keychain
 3. **Strict domain isolation** — Separate inbox, todos, and collectors per domain; MCP tools require exactly one domain.
 4. **No credential leaks** — Tokens live in Keychain or environment variables and are never printed or logged.
 
-Agents that can write code (T3 cards, coding-loop rework) start only after explicit approval. See [SECURITY.md](SECURITY.md).
+Agents that can write code (task session cards, coding-loop rework) start only after explicit approval. See [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -265,7 +265,8 @@ Agents that can write code (T3 cards, coding-loop rework) start only after expli
 | Configuration: domains, collectors, WeChat buckets, console settings | [docs/configuration.md](docs/configuration.md) |
 | AI engines, event router, sandboxed one-shot | [docs/ai-engines.md](docs/ai-engines.md) |
 | Ask Zeno chat and its permission model | [docs/ask-zeno.md](docs/ask-zeno.md) |
-| Auto-drafted T3 Code cards | [docs/t3-cards.md](docs/t3-cards.md) |
+| Task session cards & auto-drafting | [docs/task-sessions.md](docs/task-sessions.md) |
+| Pluggable coding & task runners | [docs/coding-runners.md](docs/coding-runners.md) |
 | Verification-first coding loop | [docs/coding-loop.md](docs/coding-loop.md) |
 | Background services: desktop app or launchd | [docs/background-services.md](docs/background-services.md) |
 | Desktop app | [desktop/README.md](desktop/README.md) |

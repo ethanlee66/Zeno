@@ -9,7 +9,7 @@ use std::{path::Path, sync::Mutex};
 
 pub const DEFAULT_PUSH_EVENTS: &[&str] = &[
     "morning_brief", "evening_wrapup", "weekly_review", "due_soon_15m",
-    "t3_proposal", "t3_finished", "evolution_proposal", "inbound_hook",
+    "session_proposal", "session_finished", "evolution_proposal", "inbound_hook",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -196,33 +196,33 @@ pub fn push_reminder(root: &Path, domain: &str, todo_id: &str, kind: &str, messa
         });
     }
 }
-pub fn push_t3_proposal(root: &Path, proposal: &ActionProposal, label: &str) {
-    push_event(root, "t3_proposal", Some(&proposal.domain), Some(&hash_idem("t3p", &proposal.id)), "T3 proposal push", || cards::t3_proposal_card(crate::runtime::locale(root), proposal, label, None));
+pub fn push_session_proposal(root: &Path, proposal: &ActionProposal, label: &str) {
+    push_event(root, "session_proposal", Some(&proposal.domain), Some(&hash_idem("sesp", &proposal.id)), "task proposal push", || cards::session_proposal_card(crate::runtime::locale(root), proposal, label, None));
 }
-pub fn push_t3_finished(root: &Path, proposal: &ActionProposal, label: &str, status_label: &str, summary: &str) {
-    push_event(root, "t3_finished", Some(&proposal.domain), Some(&hash_idem("t3f", &proposal.id)), "T3 finish push", || cards::t3_finished_card(crate::runtime::locale(root), proposal, label, status_label, summary));
+pub fn push_session_finished(root: &Path, proposal: &ActionProposal, label: &str, status_label: &str, summary: &str) {
+    push_event(root, "session_finished", Some(&proposal.domain), Some(&hash_idem("sesf", &proposal.id)), "task finish push", || cards::session_finished_card(crate::runtime::locale(root), proposal, label, status_label, summary));
 }
 /// Full-auto start (design task-sessions.md §15.2 step 5): one card per auto start with a 「停止」 button; shares the
-/// `t3_proposal` push switch and the domain gate.
+/// `session_proposal` push switch and the domain gate.
 pub fn push_auto_started(root: &Path, proposal: &ActionProposal, label: &str) {
-    push_event(root, "t3_proposal", Some(&proposal.domain), Some(&hash_idem("t3a", &proposal.id)), "auto start push", || cards::auto_started_card(crate::runtime::locale(root), proposal, label, None));
+    push_event(root, "session_proposal", Some(&proposal.domain), Some(&hash_idem("sesa", &proposal.id)), "auto start push", || cards::auto_started_card(crate::runtime::locale(root), proposal, label, None));
 }
 /// A queued full-auto card held for its attachments (design task-sessions.md §15.4): one push per hold.
 pub fn push_auto_waiting(root: &Path, proposal: &ActionProposal, label: &str, text: &str) {
     let since = proposal.waiting_inputs.as_ref().map(|w| w.since.as_str()).unwrap_or("");
-    push_event(root, "t3_proposal", Some(&proposal.domain), Some(&hash_idem("t3w", &format!("{}|{since}", proposal.id))), "auto waiting push", || cards::auto_waiting_card(crate::runtime::locale(root), proposal, label, text));
+    push_event(root, "session_proposal", Some(&proposal.domain), Some(&hash_idem("sesw", &format!("{}|{since}", proposal.id))), "auto waiting push", || cards::auto_waiting_card(crate::runtime::locale(root), proposal, label, text));
 }
-/// Task-group summary card (design §13.2 step 6); shares the `t3_finished` push switch and the domain gate. A
+/// Task-group summary card (design §13.2 step 6); shares the `session_finished` push switch and the domain gate. A
 /// cross-domain group (§14) is multi-domain content: skipped while the bot is restricted to one domain.
 pub fn push_task_group_done(root: &Path, group: &crate::task_groups::TaskGroup, summary: &str) {
-    push_event(root, "t3_finished", group.single_domain(), Some(&hash_idem("tgd", &group.id)), "task group push", || {
+    push_event(root, "session_finished", group.single_domain(), Some(&hash_idem("tgd", &group.id)), "task group push", || {
         cards::task_group_card(crate::runtime::locale(root), group, &group_label(root, group), &[], Some(summary))
     });
 }
-/// Coding-loop verdict card; shares the `t3_finished` push switch (it replaces that card while the loop is on).
-pub fn push_t3_verified(root: &Path, proposal: &ActionProposal, label: &str, conclusion: &str, body: &str) {
+/// Coding-loop verdict card; shares the `session_finished` push switch (it replaces that card while the loop is on).
+pub fn push_session_verified(root: &Path, proposal: &ActionProposal, label: &str, conclusion: &str, body: &str) {
     let key = format!("{}|{}|{}", proposal.id, conclusion, util::sha256(body, 8));
-    push_event(root, "t3_finished", Some(&proposal.domain), Some(&hash_idem("t3v", &key)), "T3 verification push", || cards::t3_verified_card(crate::runtime::locale(root), proposal, label, conclusion, body));
+    push_event(root, "session_finished", Some(&proposal.domain), Some(&hash_idem("sesv", &key)), "task verification push", || cards::session_verified_card(crate::runtime::locale(root), proposal, label, conclusion, body));
 }
 pub fn push_evolution_proposal(root: &Path, proposal: &crate::evolution::EvolutionProposal) {
     push_event(root, "evolution_proposal", Some(&proposal.scope), Some(&hash_idem("evo", &proposal.id)), "evolution proposal push", || cards::evolution_proposal_card(crate::runtime::locale(root), proposal, None));
@@ -299,10 +299,10 @@ mod tests {
         root
     }
 
-    pub(crate) fn sample_t3(domain: &str, id: &str) -> ActionProposal {
+    pub(crate) fn sample_session(domain: &str, id: &str) -> ActionProposal {
         ActionProposal {
-            id: id.into(), kind: "t3_coding_session".into(), domain: domain.into(), status: "pending_approval".into(), content_hash: "h".into(), created_by: "test".into(),
-            payload: crate::proposals::T3ProposalPayload { repo_name: "demo".into(), repo_path: "/tmp/demo".into(), title: format!("{domain} task"), prompt: "p".into(), ..Default::default() },
+            id: id.into(), kind: crate::proposals::KIND_TASK_SESSION.into(), domain: domain.into(), status: "pending_approval".into(), content_hash: "h".into(), created_by: "test".into(),
+            payload: crate::proposals::SessionProposalPayload { repo_name: "demo".into(), repo_path: "/tmp/demo".into(), title: format!("{domain} task"), prompt: "p".into(), ..Default::default() },
             ..Default::default()
         }
     }
@@ -329,7 +329,7 @@ mod tests {
         let (ok, saved) = save_config_api(root.path(), &json!({"enabled": true, "provider": "feishu", "feishu": {"profile": "personal_bot", "owner_open_id": "ou_test_owner", "allow_all_domains": true}})).unwrap();
         assert_eq!((ok, saved["ready"].as_bool()), (200, Some(true)));
         let reloaded = load_config(root.path());
-        assert!(reloaded.pushes("t3_proposal") && reloaded.pushes("morning_brief"));
+        assert!(reloaded.pushes("session_proposal") && reloaded.pushes("morning_brief"));
     }
 
     #[test]
@@ -374,9 +374,9 @@ mod tests {
             push_rhythm(p, "weekly_review", "周报", "多域内容", "rb-2");
             for (d, id, msg, k) in [("personal", "t1", "personal reminder", "k1"), ("work", "t2", "work reminder", "k2")] {
                 push_reminder(p, d, id, "soon_15m", msg, k);
-                let t3 = sample_t3(d, &format!("prop_{id}"));
-                push_t3_proposal(p, &t3, d);
-                push_t3_finished(p, &t3, d, "完成", "s");
+                let card = sample_session(d, &format!("prop_{id}"));
+                push_session_proposal(p, &card, d);
+                push_session_finished(p, &card, d, "完成", "s");
                 push_hook_event(p, d, &format!("hook {d}"), "b", k);
             }
             for scope in ["global", "personal", "work"] { push_evolution_proposal(p, &sample_evo(scope)); }

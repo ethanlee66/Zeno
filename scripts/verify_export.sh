@@ -80,9 +80,9 @@ if [ "$FAILED" = 0 ]; then
   step "cargo test" cargo_in test --locked
   step "cargo clippy -D warnings" cargo_in clippy --locked --all-targets -- -D warnings
   if [ "$EDITION" = "private" ]; then
-    step "cargo build --release (wechat-vault)" cargo_in build --locked --release --features wechat-vault
-    step "cargo test (wechat-vault)" cargo_in test --locked --features wechat-vault
-    step "cargo clippy -D warnings (wechat-vault)" cargo_in clippy --locked --all-targets --features wechat-vault -- -D warnings
+    step "cargo build --release (wechat-vault,runner-t3)" cargo_in build --locked --release --features wechat-vault,runner-t3
+    step "cargo test (wechat-vault,runner-t3)" cargo_in test --locked --features wechat-vault,runner-t3
+    step "cargo clippy -D warnings (wechat-vault,runner-t3)" cargo_in clippy --locked --all-targets --features wechat-vault,runner-t3 -- -D warnings
   fi
   step "web build" web_build
 fi

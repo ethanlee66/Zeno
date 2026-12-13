@@ -166,7 +166,7 @@ pub fn load(root: &Path, events_cfg: &Value) -> Result<(&'static str, BrainConfi
         if let Some(ev) = events_cfg["webhook_env_var"].as_str().map(str::trim).filter(|v| !v.is_empty()) {
             cfg.webhook.env_var = ev.into();
         }
-        if let Some(win) = events_cfg["coalesce_window_seconds"].as_u64().or_else(|| events_cfg["t3_coalesce_window_seconds"].as_u64()) {
+        if let Some(win) = events_cfg["coalesce_window_seconds"].as_u64() {
             cfg.coalesce_window_seconds = win.min(3600);
         }
         return finish("legacy_webhook", cfg);
@@ -245,8 +245,8 @@ pub fn build_triage_prompt_for_run(
     let inbox_filter = if use_ledger {
         run_token.map_or_else(|| "only_unreviewed=true".into(), |tok| format!("only_unreviewed=true, run_token=\"{tok}\""))
     } else { "only_unconverted=true".into() };
-    let auto_t3_instruction = if is_weekly { String::new() } else {
-        single_domain.as_deref().and_then(|id| auto_t3_prompt_section(root, id, run_token)).unwrap_or_default()
+    let auto_session_instruction = if is_weekly { String::new() } else {
+        single_domain.as_deref().and_then(|id| auto_session_prompt_section(root, id, run_token)).unwrap_or_default()
     };
     let scope_instruction = if let Some(id) = single_domain {
         let label = reg.domains.iter().find(|d| d.id == id).map_or(id.as_str(), |d| d.label.as_str());
@@ -271,7 +271,7 @@ pub fn build_triage_prompt_for_run(
     let weekly_override = if is_weekly { p("patrol.weekly_override") } else { "" };
     Ok(crate::prompts::render("triage_patrol", loc, &[
         ("goal", goal), ("event_id", event_id), ("source", source), ("domain", domain), ("summary", &summary_text), ("sync_hint", sync_hint),
-        ("scope", &scope_instruction), ("auto_t3", &auto_t3_instruction), ("ledger", &ledger_instruction), ("rhythm", rhythm_instruction),
+        ("scope", &scope_instruction), ("auto_session", &auto_session_instruction), ("ledger", &ledger_instruction), ("rhythm", rhythm_instruction),
         ("decisions_call", &decisions_call), ("memory", &memory_section), ("map", &map),
         ("rules", crate::prompts::get("triage_brief", loc)), ("weekly_override", weekly_override),
     ]))
@@ -287,14 +287,14 @@ fn summary_text(v: &Value) -> String {
     }
 }
 
-fn auto_t3_prompt_section(root: &Path, domain: &str, run_token: Option<&str>) -> Option<String> {
-    let id = crate::proposals::auto_t3_enabled_domain(root, domain)?;
+fn auto_session_prompt_section(root: &Path, domain: &str, run_token: Option<&str>) -> Option<String> {
+    let id = crate::proposals::auto_session_enabled_domain(root, domain)?;
     let repos: Vec<_> = crate::projects::list_for_domain(root, &id).unwrap_or_default().into_iter().filter(|r| r.exists).collect();
     let loc = crate::runtime::locale(root);
-    let lines = if repos.is_empty() { crate::prompts::text(loc, "patrol.t3.no_repos").to_string() }
+    let lines = if repos.is_empty() { crate::prompts::text(loc, "patrol.session.no_repos").to_string() }
         else { repos.iter().take(12).map(|r| format!("  - {}", crate::projects::compact_repo_line(loc, r))).collect::<Vec<_>>().join("\n") };
     let token_arg = run_token.map(|tok| format!(", run_token=\"{tok}\"")).unwrap_or_default();
-    Some(crate::prompts::render("triage_auto_t3", loc, &[("id", &id), ("lines", &lines), ("token_arg", &token_arg)]))
+    Some(crate::prompts::render("triage_auto_session", loc, &[("id", &id), ("lines", &lines), ("token_arg", &token_arg)]))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -858,14 +858,13 @@ mod tests {
             "domains:\n  work:\n    active_projects:\n      - name: \"work-api\"\n        path: \"{}\"\n  side:\n    active_projects:\n      - name: \"side-app\"\n        path: \"{}\"\n",
             root.join("code/work-api").display(), root.join("code/side-app").display()
         )).unwrap();
-        util::write_json(&root.join("config/events.json"), &json!({"auto_t3_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
-        util::write_json(&root.join("config/runtime.json"), &json!({"t3_bin": root.join("missing/t3").to_string_lossy()})).unwrap();
+        util::write_json(&root.join("config/events.json"), &json!({"auto_session_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
+        crate::testkit::set_missing_runner(root);
         assert!(!build_triage_prompt(root, "work", "prescreen_guard", &json!({}), "e0").unwrap().contains("自动起草任务会话卡片（仅本域"));
 
-        let t3 = write_exec_script(root, "fake-t3.sh", "#!/bin/sh\nexit 0\n");
-        util::write_json(&root.join("config/runtime.json"), &json!({"t3_bin": t3.to_string_lossy()})).unwrap();
+        crate::testkit::set_external_runner(root, "fake", "fake-runner.sh", "#!/bin/sh\nexit 0\n");
         let work = build_triage_prompt(root, "work", "prescreen_guard", &json!({}), "e1").unwrap();
-        assert!(work.contains("zeno_propose_t3_session(domain=\"work\"") && work.contains("`work-api`") && !work.contains("side-app") && !work.contains("run_token=") && work.contains("调研、分析、写文档") && work.contains("不起草") && work.contains("acceptance=["));
+        assert!(work.contains("zeno_propose_task_session(domain=\"work\"") && work.contains("`work-api`") && !work.contains("side-app") && !work.contains("run_token=") && work.contains("调研、分析、写文档") && work.contains("不起草") && work.contains("acceptance=["));
         let tok = "f".repeat(32);
         assert!(build_triage_prompt_for_run(root, "work", "prescreen_guard", &json!({}), "e4", Some(&tok), false).unwrap().contains(&format!("run_token=\"{tok}\"")));
         assert!(!build_triage_prompt(root, "side", "prescreen_guard", &json!({}), "e2").unwrap().contains("自动起草任务会话卡片（仅本域"));
@@ -949,9 +948,8 @@ mod tests {
         use crate::prompts::{assert_zh_snapshot as snap, snapshot_root};
         let tmp = snapshot_root();
         let r = tmp.path();
-        util::write_json(&r.join("config/events.json"), &json!({"auto_t3_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
-        let t3 = write_exec_script(r, "fake-t3.sh", "#!/bin/sh\nexit 0\n");
-        util::write_json(&r.join("config/runtime.json"), &json!({"t3_bin": t3.to_string_lossy()})).unwrap();
+        util::write_json(&r.join("config/events.json"), &json!({"auto_session_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
+        crate::testkit::set_external_runner(r, "fake", "fake-runner.sh", "#!/bin/sh\nexit 0\n");
         let (tok, sum) = ("f".repeat(32), json!({"message_ids": ["wx3:w1"]}));
         snap("triage_work_tagged", &build_triage_prompt_for_run(r, "work", "prescreen_guard", &sum, "evt1", Some(&tok), true).unwrap(), Some(r));
         snap("triage_personal_realtime", &build_triage_prompt_for_run(r, "personal", "feishu_realtime", &sum, "evt2", None, true).unwrap(), Some(r));
@@ -969,9 +967,12 @@ mod tests {
         use crate::prompts::{assert_en as en, en_root};
         let tmp = en_root();
         let r = tmp.path();
-        util::write_json(&r.join("config/events.json"), &json!({"auto_t3_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
-        let t3 = write_exec_script(r, "fake-t3.sh", "#!/bin/sh\nexit 0\n");
-        util::write_json(&r.join("config/runtime.json"), &json!({"locale": "en", "t3_bin": t3.to_string_lossy()})).unwrap();
+        util::write_json(&r.join("config/events.json"), &json!({"auto_session_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
+        let fake_runner = write_exec_script(r, "fake-runner.sh", "#!/bin/sh\nexit 0\n");
+        util::write_json(&r.join("config/runtime.json"), &json!({
+            "locale": "en",
+            "task_runner": {"active": "external:fake", "external": {"fake": {"command": fake_runner.to_string_lossy()}}},
+        })).unwrap();
         let tok = "f".repeat(32);
         let tagged = build_triage_prompt_for_run(r, "work", "prescreen_guard", &json!({"message_ids": ["wx3:w1"]}), "evt1", Some(&tok), true).unwrap();
         en("triage_work_tagged", &tagged);

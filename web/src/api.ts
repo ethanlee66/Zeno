@@ -5,7 +5,7 @@ import type {
   ConfigSaveResult, ConfigVersions, DomainConfig, DomainId, DomainRepo, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse,
-  RulesPolicy, RulesResponse, SchedulesConfig, SourcesConfig, T3ModelsResponse, T3ProposalPayload, TaskGroupChildResult, TaskGroupView, TodoArtifactDoc, WorkspaceKind,
+  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, SchedulesConfig, SessionProposalPayload, SourcesConfig, TaskGroupChildResult, TaskGroupView, TodoArtifactDoc, WorkspaceKind,
   TodoItem, TodoWriteResult, UsageBreakdownResponse, UsageRange, VerificationRecord, VerificationResponse, WechatPatch,
 } from "./types";
 import { getLocale, tr, type Messages } from "./i18n";
@@ -243,7 +243,7 @@ export async function cancelAskZeno(sessionId: string, reason?: "replace"): Prom
   catch { return false; }
 }
 
-/** The generic 404 an older backend answers for routes it does not know (run reattach / server queue / T3 handoff). */
+/** The generic 404 an older backend answers for routes it does not know (run reattach / server queue / session handoff). */
 export const isMissingRoute = (err: unknown): boolean =>
   err instanceof ApiError && err.status === 404 && (err.data as { error?: unknown } | null)?.error === "not found";
 
@@ -261,9 +261,9 @@ async function postOkBody<T>(url: string, body: unknown, notFound?: string): Pro
   if (data && typeof data === "object" && typeof (data as { ok?: unknown }).ok === "boolean") return data as T;
   throw new ApiError(res.status === 404 && notFound ? notFound : tr().errors.http(res.status), res.status, data);
 }
-/** Cancels the running reply and turns it into a T3 card; `{ok:false, code:"need_domain"}` comes back (not thrown) when a domain is required. */
-export const handoffChatToT3 = (sessionId: string, domain: DomainId) =>
-  postOkBody<OkErr & { proposal?: ActionProposal; code?: string }>("/api/chat/handoff_t3", { session_id: sessionId, domain }, tr().errors.handoffNeedsBackend);
+/** Cancels the running reply and turns it into a task session card; `{ok:false, code:"need_domain"}` comes back (not thrown) when a domain is required. */
+export const handoffChatToSession = (sessionId: string, domain: DomainId) =>
+  postOkBody<OkErr & { proposal?: ActionProposal; code?: string }>("/api/chat/handoff_session", { session_id: sessionId, domain }, tr().errors.handoffNeedsBackend);
 /** Inserts a text-only message into the session's running reply; refusals come back as `{ok:false, code}` (not thrown). */
 export const steerAskZeno = (sessionId: string, message: string) =>
   postOkBody<ChatSteerResult>("/api/chat/steer", { session_id: sessionId, message });
@@ -349,7 +349,7 @@ async function readChatSse(res: Response, onEvent: (ev: ChatStreamFrame) => void
   if (buffer.trim()) processBlock(buffer);
 }
 
-// ---------------- Calendar, Outbox, Domain Repos & T3 Proposals ----------------
+// ---------------- Calendar, Outbox, Domain Repos & Task Session Proposals ----------------
 
 export const fetchCalendarStatus = () => get<CalendarStatusResponse>("/api/calendar/status");
 export const fetchOutbox = (opts?: { domain?: string; status?: DraftStatus }) =>
@@ -360,9 +360,9 @@ export const fetchDomainRepos = (domain: DomainId) =>
   get<OkErr & { domain: DomainId; repos: DomainRepo[] }>("/api/domains/repos", { domain }, "domainRepos");
 export const fetchAllDomainRepos = () =>
   get<OkErr & { by_domain: Record<DomainId, DomainRepo[]> }>("/api/domains/repos", { domain: "all" }, "domainRepos");
-export const fetchProposals = (opts?: { domain?: DomainId; todoId?: string; sessionId?: string; t3Live?: boolean }) =>
+export const fetchProposals = (opts?: { domain?: DomainId; todoId?: string; sessionId?: string; sessionLive?: boolean }) =>
   get<OkErr & { proposals: ActionProposal[] }>("/api/proposals", {
-    domain: opts?.domain, todo_id: opts?.todoId, session_id: opts?.sessionId, t3_live: opts?.t3Live ? "1" : undefined,
+    domain: opts?.domain, todo_id: opts?.todoId, session_id: opts?.sessionId, session_live: opts?.sessionLive ? "1" : undefined,
   }, "proposals");
 /** Input materials as the draft / approve endpoints accept them: a chat upload, an owner-chosen absolute path, or a
  *  collected source-message attachment (checked against the card's domain on approval). */
@@ -371,14 +371,14 @@ export type TaskInputParam = { session: string; id: string } | { path: string } 
 /** Owner's choice for an ambiguous source attachment (`payload.source_attachments[].key`). */
 export interface AttachmentPick { key: string; attachment_id: string; }
 /** Without `acceptance` the backend asks the fast brain for a checklist (may come back empty); no `repo` ⇒ keyword match, else a session folder. */
-export const draftT3Proposal = (payload: {
+export const draftSessionProposal = (payload: {
   domain: DomainId; todo_id?: string; title?: string; details?: string[]; source_ids?: string[]; repo?: string; use_worktree?: boolean; design_first?: boolean;
   workspace_kind?: WorkspaceKind; acceptance?: string[]; inputs?: TaskInputParam[];
-}) => post<OkErr & { proposal: ActionProposal; repos: DomainRepo[] }>("/api/proposals/t3/draft", payload, "draftT3");
+}) => post<OkErr & { proposal: ActionProposal; repos: DomainRepo[] }>("/api/proposals/session/draft", payload, "draftSession");
 
-export type T3ApprovePayload = Omit<Partial<T3ProposalPayload>, "inputs" | "source_attachments"> & { inputs?: TaskInputParam[]; attachment_picks?: AttachmentPick[] };
-export async function approveT3Proposal(body: { domain: DomainId; id: string; expected_hash?: string; payload: T3ApprovePayload }) {
-  const { res, data } = await rawPost("/api/proposals/t3/approve", { ...body, confirm: true });
+export type SessionApprovePayload = Omit<Partial<SessionProposalPayload>, "inputs" | "source_attachments"> & { inputs?: TaskInputParam[]; attachment_picks?: AttachmentPick[] };
+export async function approveSessionProposal(body: { domain: DomainId; id: string; expected_hash?: string; payload: SessionApprovePayload }) {
+  const { res, data } = await rawPost("/api/proposals/session/approve", { ...body, confirm: true });
   const typed = data as (OkErr & { proposal?: ActionProposal; todo_moved?: boolean; code?: string }) | null;
   if (!res.ok || !typed?.ok) throw new ApiError(apiErrorText(typed, tr().errors.http(res.status)), res.status, data);
   return typed;
@@ -386,7 +386,7 @@ export async function approveT3Proposal(body: { domain: DomainId; id: string; ex
 
 /** Task groups (Ask Zeno split-and-summarize): one view, approve / reject the whole group. */
 export const fetchTaskGroup = (domain: DomainId, gid: string) => get<OkErr & TaskGroupView>("/api/task_groups", { domain, gid }, "taskGroups");
-export async function approveTaskGroup(body: { domain: DomainId; gid: string; expected_hashes: Record<string, string>; payloads: Record<string, T3ApprovePayload> }) {
+export async function approveTaskGroup(body: { domain: DomainId; gid: string; expected_hashes: Record<string, string>; payloads: Record<string, SessionApprovePayload> }) {
   const { res, data } = await rawPost("/api/task_groups/approve", { ...body, confirm: true });
   const typed = data as (OkErr & { results?: TaskGroupChildResult[]; task_group?: TaskGroupView; code?: string }) | null;
   if (!res.ok || !typed?.ok) throw new ApiError(apiErrorText(typed, tr().errors.http(res.status)), res.status, data);
@@ -394,18 +394,22 @@ export async function approveTaskGroup(body: { domain: DomainId; gid: string; ex
 }
 export const rejectTaskGroup = (domain: DomainId, gid: string, reason?: string) =>
   post<OkErr & { task_group: TaskGroupView }>("/api/task_groups/reject", reason ? { domain, gid, reason } : { domain, gid }, "taskGroups");
-export const rejectT3Proposal = (domain: DomainId, id: string, reason?: string) =>
-  post<OkErr & { proposal: ActionProposal }>("/api/proposals/t3/reject", reason ? { domain, id, reason } : { domain, id }, "rejectT3");
+export const rejectSessionProposal = (domain: DomainId, id: string, reason?: string) =>
+  post<OkErr & { proposal: ActionProposal }>("/api/proposals/session/reject", reason ? { domain, id, reason } : { domain, id }, "rejectSession");
 /** Full-auto mode: stop one card (no further automatic actions; it is manual from then on). */
 export const stopAutoCard = (domain: DomainId, id: string) =>
   post<OkErr & { proposal: ActionProposal }>("/api/auto_mode/stop", { domain, id }, "autoStop");
 /** 打回 a delivery waiting for confirmation: `rework` sends the note back to the session, `manual` stops full-auto. */
 export const sendBackAutoDelivery = (payload: { domain: DomainId; todo_id: string; note?: string; action: "rework" | "manual" }) =>
   post<OkErr>("/api/auto_mode/send_back", payload, "autoSendBack");
-export const fetchT3ProposalStatus = (domain: DomainId, id: string) =>
-  get<OkErr & { proposal: ActionProposal; t3: Record<string, unknown> }>("/api/proposals/t3/status", { domain, id }, "t3Status");
-export const fetchT3Models = () => get<T3ModelsResponse>("/api/proposals/t3/models", undefined, "t3Models");
-export const openT3App = (domain: DomainId, id: string) => post<OkErr & { repo_path?: string }>("/api/proposals/t3/open", { domain, id }, "openT3");
+export const fetchSessionProposalStatus = (domain: DomainId, id: string) =>
+  get<OkErr & { proposal: ActionProposal; snapshot: Record<string, unknown> }>("/api/proposals/session/status", { domain, id }, "sessionStatus");
+export const fetchRunners = () => get<RunnersConfigResponse>("/api/runners", undefined, "runners");
+export const saveRunners = (body: { active?: string; timeout_secs?: number; runners_config?: Record<string, Record<string, unknown>>; external?: Record<string, ExternalRunnerConfig> }) =>
+  post<RunnersConfigResponse>("/api/runners", body, "runners");
+export const fetchRunnerModels = (runner?: string) =>
+  get<RunnerModelsResponse>("/api/runners/models", runner ? { runner } : undefined, "runnerModels");
+export const openSessionExternal = (domain: DomainId, id: string) => post<OkErr & { repo_path?: string }>("/api/proposals/session/open", { domain, id }, "openSession");
 /** Download URL of an archived deliverable (1-based manifest index; only `stored` files). */
 export const deliverableUrl = (domain: string, id: string, index: number) =>
   `/api/deliverables/${encodeURIComponent(domain)}/${encodeURIComponent(id)}/${index}`;
@@ -440,37 +444,37 @@ export const reviseDesign = (domain: string, id: string, note: string) =>
 // Coding Loop M4: metrics
 export const fetchLoopMetrics = (days = 7) =>
   get<LoopMetricsResponse>("/api/verifications/metrics", { days }, "loopMetrics");
-// T3 worktree inventory (read-only)
-export interface T3WorktreeLink { domain: DomainId; proposal_id: string; todo_id: string | null; title: string; executed_at: string }
-export interface T3Worktree {
+// Worktree inventory (read-only)
+export interface WorktreeLink { domain: DomainId; proposal_id: string; todo_id: string | null; title: string; executed_at: string }
+export interface WorktreeEntry {
   repo_path: string; repo: string; path: string; branch: string | null; head: string | null;
   detached: boolean; locked: boolean; prunable: boolean;
-  match: "branch" | "path" | "dir_prefix" | null; linked: T3WorktreeLink | null;
+  match: "branch" | "path" | "dir_prefix" | null; linked: WorktreeLink | null;
   merged: boolean | null; target: string | null;
   dirty: { modified: number; untracked: number } | null; size_bytes: number | null;
   /** All reclaim conditions hold; `confirmable`: only soft blockers (guessed match / unlinked) — needs an explicit confirm. */
   reclaimable: boolean; confirmable: boolean; reclaim_blockers: string[];
 }
-export interface T3WorktreeMissing extends T3WorktreeLink { repo_path: string; repo: string; branch: string | null; repo_exists: boolean }
-export interface T3SessionDir {
+export interface WorktreeMissing extends WorktreeLink { repo_path: string; repo: string; branch: string | null; repo_exists: boolean }
+export interface SessionDirEntry {
   domain: DomainId; proposal_id: string; todo_id: string | null; title: string; path: string; size_bytes: number | null;
   harvested_at: string | null; archived_at: string | null; reclaimable: boolean; reclaim_blockers: string[];
 }
-export interface T3Stray { path: string; repo: string; size_bytes: number | null }
-export interface T3PrunableRepo { repo_path: string; repo: string; paths: string[] }
-export interface T3WorktreesResponse {
-  ok: boolean; scope: DomainScope; worktrees: T3Worktree[]; missing: T3WorktreeMissing[];
+export interface WorktreeStray { path: string; repo: string; size_bytes: number | null }
+export interface PrunableRepo { repo_path: string; repo: string; paths: string[] }
+export interface WorktreesResponse {
+  ok: boolean; scope: DomainScope; worktrees: WorktreeEntry[]; missing: WorktreeMissing[];
   errors: { repo_path: string; error: string }[];
-  session_dirs: T3SessionDir[]; strays: T3Stray[]; prunable: T3PrunableRepo[];
+  session_dirs: SessionDirEntry[]; strays: WorktreeStray[]; prunable: PrunableRepo[];
   totals: {
     count: number; total_size_bytes: number; merged: number; dirty: number; linked: number; unlinked: number;
     reclaimable: number; reclaimable_bytes: number;
   };
   sizes_pending: boolean; generated_at: string;
 }
-export const fetchT3Worktrees = (domain: DomainScope = "all", refresh = false) =>
-  get<T3WorktreesResponse>("/api/t3/worktrees", { domain, refresh: refresh ? 1 : undefined }, "t3Worktrees");
-// T3 reclaim (design §10): preview, then execute; every item is re-validated server-side.
+export const fetchWorktrees = (domain: DomainScope = "all", refresh = false) =>
+  get<WorktreesResponse>("/api/worktrees", { domain, refresh: refresh ? 1 : undefined }, "worktrees");
+// Reclaim (design §10): preview, then execute; every item is re-validated server-side.
 export type ReclaimItem =
   | { kind: "worktree"; repo_path: string; path: string; head: string; confirm_guess?: boolean }
   | { kind: "session_dir"; domain: DomainId; proposal_id: string }
@@ -490,8 +494,8 @@ export interface ReclaimResult extends ReclaimHead {
   archive_ref?: string; restore_hint?: string; branch_deleted?: boolean; pruned?: number;
 }
 export const previewReclaim = (items: ReclaimItem[], domain: DomainScope = "all") =>
-  post<OkErr & { items: ReclaimPreviewItem[] }>("/api/t3/reclaim/preview", { items, domain }, "t3Reclaim");
+  post<OkErr & { items: ReclaimPreviewItem[] }>("/api/reclaim/preview", { items, domain }, "reclaim");
 export const runReclaim = (items: ReclaimItem[], domain: DomainScope = "all") =>
-  post<OkErr & { results: ReclaimResult[]; freed_bytes: number }>("/api/t3/reclaim", { items, domain }, "t3Reclaim");
+  post<OkErr & { results: ReclaimResult[]; freed_bytes: number }>("/api/reclaim", { items, domain }, "reclaim");
 export const fetchReclaimLog = (domain: DomainScope = "all", limit = 30) =>
-  get<OkErr & { entries: ReclaimResult[] }>("/api/t3/reclaim/log", { domain, limit }, "t3Reclaim");
+  get<OkErr & { entries: ReclaimResult[] }>("/api/reclaim/log", { domain, limit }, "reclaim");

@@ -11,7 +11,7 @@ use crate::{
     events::{self, array, date, message_domain, redact},
     i18n::Locale,
     overview, projects, prompts,
-    proposals::{self, ActionProposal, CreateT3ProposalInput},
+    proposals::{self, ActionProposal, CreateSessionProposalInput},
     todos::Todos,
     usage::{self, TokenUsage, UsageRow},
     util::{self, Lock, Result, first_str, iso_now, s},
@@ -62,8 +62,8 @@ const MAX_STEERS_PER_TURN: usize = 5;
 /// Small on purpose: steers are written to a CLI's stdin under a lock, so a full pipe must stay impossible.
 const STEER_MAX_CHARS: usize = 2000;
 const MAIN_ATTACHMENT_RETENTION: Duration = Duration::from_secs(30 * 86_400);
-/// Stored on a turn the owner handed to T3 Code mid-run (`POST /api/chat/handoff_t3`).
-pub const HANDOFF_NOTE: &str = "已转交 T3 Code（待你在卡片中批准）";
+/// Stored on a turn the owner handed to a task session mid-run (`POST /api/chat/handoff_session`).
+pub const HANDOFF_NOTE: &str = "已转交任务会话（待你在卡片中批准）";
 const HANDOFF_STEP_LINES: usize = 40;
 
 /// Chat turns in flight at once (`/api/chat/ask` and the queue dispatcher share these permits).
@@ -798,7 +798,7 @@ impl RunFlags {
     fn handoff(&self) -> std::sync::MutexGuard<'_, HandoffSlot> { self.handoff.lock().unwrap_or_else(|e| e.into_inner()) }
 }
 
-/// T3 cards created by `POST /api/chat/handoff_t3` for this run; `sealed` once `finalize_turn` took them.
+/// Task cards created by `POST /api/chat/handoff_session` for this run; `sealed` once `finalize_turn` took them.
 #[derive(Default)]
 struct HandoffSlot { sealed: bool, proposals: Vec<ActionProposal> }
 
@@ -825,7 +825,7 @@ struct SteerSlot {
     pending: Vec<(String, String)>,
     /// Every accepted steer this turn (id → owner text).
     accepted: HashMap<String, String>,
-    /// The turn already produced a T3 card or draft: a steered "好" must never read as its approval.
+    /// The turn already produced a task card or draft: a steered "好" must never read as its approval.
     approval_locked: bool,
     started_iso: String,
 }
@@ -887,9 +887,9 @@ fn steer_refusal(status: u16, code: &str, msg: &str) -> Result<Http> { Ok((statu
 
 /// `POST /api/chat/steer {session_id, message}`: hands a text-only owner message to the session's running reply.
 /// claude absorbs it on its live stdin, Fast Brain between tool steps; agy is `unsupported` (the client interrupts and
-/// restarts). Refused while a tool approval is pending, once the turn made a T3 card / draft (human-in-the-loop), with
+/// restarts). Refused while a tool approval is pending, once the turn made a task card / draft (human-in-the-loop), with
 /// attachments, or when nothing runs. A steer never changes the turn's owner start intent or evidence marker: both are
-/// computed once from the turn's first message (so a steered "开始改" cannot auto-start a T3 card).
+/// computed once from the turn's first message (so a steered "开始改" cannot auto-start a task card).
 pub fn steer_run(root: &Path, body: &Value) -> Result<Http> {
     let sid = s(&body["session_id"]).trim().to_string();
     if !valid_session_id(&sid) { return Ok(crate::api::error_tr(root, 400, "invalid_session_id", &[])); }
@@ -1252,38 +1252,38 @@ fn chat_tools(loc: Locale) -> Vec<fast::ChatToolDef> {
             "section": p("string", "ctool.propose_memory.section"), "title": p("string", "ctool.propose_memory.title"),
             "content": p("string", "ctool.propose_memory.content"), "reason": p("string", "ctool.propose_memory.reason"),
         }), &["scope", "target", "content", "kind"]),
-        tool("propose_t3_session", json!({
-            "domain": p("string", "ctool.propose_t3_session.domain"),
-            "todo_id": p("string", "ctool.propose_t3_session.todo_id"),
-            "repo": p("string", "ctool.propose_t3_session.repo"),
-            "title": p("string", "ctool.propose_t3_session.title"),
-            "prompt": p("string", "ctool.propose_t3_session.prompt"),
-            "use_worktree": p("boolean", "ctool.propose_t3_session.use_worktree"),
-            "base_ref": p("string", "ctool.propose_t3_session.base_ref"),
-            "branch": p("string", "ctool.propose_t3_session.branch"),
-            "reason": p("string", "ctool.propose_t3_session.reason"),
-            "acceptance": {"type": "array", "items": {"type": "string"}, "maxItems": 7, "description": d("ctool.propose_t3_session.acceptance")},
-            "context": p("string", "ctool.propose_t3_session.context"),
-            "attachments": {"type": "array", "items": {"type": "string"}, "description": d("ctool.propose_t3_session.attachments")},
-            "start": p("boolean", "ctool.propose_t3_session.start"),
+        tool("propose_task_session", json!({
+            "domain": p("string", "ctool.propose_task_session.domain"),
+            "todo_id": p("string", "ctool.propose_task_session.todo_id"),
+            "repo": p("string", "ctool.propose_task_session.repo"),
+            "title": p("string", "ctool.propose_task_session.title"),
+            "prompt": p("string", "ctool.propose_task_session.prompt"),
+            "use_worktree": p("boolean", "ctool.propose_task_session.use_worktree"),
+            "base_ref": p("string", "ctool.propose_task_session.base_ref"),
+            "branch": p("string", "ctool.propose_task_session.branch"),
+            "reason": p("string", "ctool.propose_task_session.reason"),
+            "acceptance": {"type": "array", "items": {"type": "string"}, "maxItems": 7, "description": d("ctool.propose_task_session.acceptance")},
+            "context": p("string", "ctool.propose_task_session.context"),
+            "attachments": {"type": "array", "items": {"type": "string"}, "description": d("ctool.propose_task_session.attachments")},
+            "start": p("boolean", "ctool.propose_task_session.start"),
         }), &["title", "prompt"]),
         tool("propose_task_group", json!({
             "domain": p("string", "ctool.propose_task_group.domain"),
             "goal": p("string", "ctool.propose_task_group.goal"),
-            "todo_id": p("string", "ctool.propose_t3_session.todo_id"),
+            "todo_id": p("string", "ctool.propose_task_session.todo_id"),
             "tasks": {"type": "array", "minItems": 1, "maxItems": crate::task_groups::MAX_CHILDREN, "description": d("ctool.propose_task_group.tasks"), "items": {"type": "object", "properties": {
-                "title": p("string", "ctool.propose_t3_session.title"),
-                "prompt": p("string", "ctool.propose_t3_session.prompt"),
-                "acceptance": {"type": "array", "items": {"type": "string"}, "maxItems": 7, "description": d("ctool.propose_t3_session.acceptance")},
+                "title": p("string", "ctool.propose_task_session.title"),
+                "prompt": p("string", "ctool.propose_task_session.prompt"),
+                "acceptance": {"type": "array", "items": {"type": "string"}, "maxItems": 7, "description": d("ctool.propose_task_session.acceptance")},
                 "domain": p("string", "ctool.propose_task_group.task_domain"),
-                "repo": p("string", "ctool.propose_t3_session.repo"),
-                "context": p("string", "ctool.propose_t3_session.context"),
-                "attachments": {"type": "array", "items": {"type": "string"}, "description": d("ctool.propose_t3_session.attachments")},
+                "repo": p("string", "ctool.propose_task_session.repo"),
+                "context": p("string", "ctool.propose_task_session.context"),
+                "attachments": {"type": "array", "items": {"type": "string"}, "description": d("ctool.propose_task_session.attachments")},
             }, "required": ["title", "prompt"]}},
             "review": {"type": "object", "description": d("ctool.propose_task_group.review"), "properties": {
-                "title": p("string", "ctool.propose_t3_session.title"),
+                "title": p("string", "ctool.propose_task_session.title"),
                 "domain": p("string", "ctool.propose_task_group.review_domain"),
-                "acceptance": {"type": "array", "items": {"type": "string"}, "maxItems": 7, "description": d("ctool.propose_t3_session.acceptance")},
+                "acceptance": {"type": "array", "items": {"type": "string"}, "maxItems": 7, "description": d("ctool.propose_task_session.acceptance")},
             }},
         }), &["goal", "tasks"]),
     ]
@@ -1348,7 +1348,7 @@ fn create_proposal_from_args(root: &Path, focus: &str, todo_id: Option<&str>, se
         None => vec![],
     };
     let background = crate::task_session::context_chunk(crate::runtime::locale(root), &s(&args["context"])).into_iter().collect();
-    proposals::create_t3_proposal(root, CreateT3ProposalInput {
+    proposals::create_session_proposal(root, CreateSessionProposalInput {
         todo_id: target.todo_id, domain: target.domain, domain_reason: target.reason, session_id: session_id.map(str::to_string), created_by: "ask_zeno".into(),
         repo_hint: first_str(args, &["repo", "repo_path", "repo_name"]).unwrap_or("").into(),
         title: s(&args["title"]), prompt: s(&args["prompt"]), use_worktree: args["use_worktree"].as_bool(),
@@ -1386,12 +1386,12 @@ fn maybe_auto_start(root: &Path, session_id: &str, prop: ActionProposal, wants_s
     if !wants_start || !owner_intent || *started { return prop; }
     *started = true;
     let body = json!({"confirm": true, "domain": prop.domain, "id": prop.id, "expected_hash": prop.content_hash});
-    let updated = match proposals::approve_t3(root, &body) {
+    let updated = match proposals::approve_session(root, &body) {
         Ok((_, out)) => serde_json::from_value::<ActionProposal>(out["proposal"].clone()).ok(),
-        Err(e) => { events::log(root, &format!("Ask Zeno T3 auto-start failed: {}", redact(&e, 160))); None }
+        Err(e) => { events::log(root, &format!("Ask Zeno session auto-start failed: {}", redact(&e, 160))); None }
     };
     let prop = updated.unwrap_or(prop);
-    record_chat_action(root, session_id, &prop.domain, prop.todo_id.as_deref().unwrap_or(""), &prop.payload.title, &format!("t3_start:{}", prop.status), "ask_zeno");
+    record_chat_action(root, session_id, &prop.domain, prop.todo_id.as_deref().unwrap_or(""), &prop.payload.title, &format!("session_start:{}", prop.status), "ask_zeno");
     prop
 }
 
@@ -1495,13 +1495,13 @@ fn cli_delta_soft_flush_point(pending: &str) -> Option<usize> {
 /// Card fences a CLI reply may end with: `Some(false)` = one task-session card, `Some(true)` = a task group.
 fn is_cli_card_fence(trimmed: &str) -> Option<bool> {
     match trimmed {
-        "```zeno_t3_proposal" | "```zeno-t3-proposal" => Some(false),
+        "```zeno_session_proposal" | "```zeno-session-proposal" => Some(false),
         "```zeno_task_group" | "```zeno-task-group" => Some(true),
         _ => None,
     }
 }
 
-/// The reply without its card fences, the ```zeno_t3_proposal specs and the ```zeno_task_group specs.
+/// The reply without its card fences, the ```zeno_session_proposal specs and the ```zeno_task_group specs.
 fn extract_cli_blocks(raw: &str) -> (String, Vec<Value>, Vec<Value>) {
     let (mut cleaned, mut specs, mut groups, mut open, mut buf) = (vec![], vec![], vec![], None::<(&str, bool)>, String::new());
     for line in raw.lines() {
@@ -1890,9 +1890,9 @@ struct TurnState {
 
 impl TurnCtx {
     fn steer(&self) -> std::sync::MutexGuard<'_, SteerSlot> { self.run_cancel.flags.steer() }
-    /// A T3 card / draft tool means the reply now waits for the owner: later steers are refused (see `steer_run`).
+    /// A task card / draft tool means the reply now waits for the owner: later steers are refused (see `steer_run`).
     fn note_steer_tool(&self, name: &str) {
-        if name.contains("draft_reply") || name.contains("propose_t3") { self.steer().approval_locked = true; }
+        if name.contains("draft_reply") || name.contains("propose_task") { self.steer().approval_locked = true; }
     }
 }
 
@@ -2026,7 +2026,7 @@ fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_claim: Optio
     };
     let pref = pref.ok_or_else(|| TurnError::msg(format!("没有可用于对话的 AI 引擎：请在「设置 → AI 引擎」配置 Fast Brain，或安装并选择支持隔离对话的本地 CLI（{}）", providers::CHAT_PROVIDERS.join(" / "))))?;
     let local_pref = if pref.engine == "local_cli" { Some(pref.clone()) } else if explicit { None } else { local_default_pref(&cfg, &options) };
-    // A queued message was written before the owner saw the previous reply: it never auto-starts a T3 card.
+    // A queued message was written before the owner saw the previous reply: it never auto-starts a task card.
     let (owner_start_intent, webhook_turn) = (!queued && turn_start_intent(&origin_channel, &user_msg), origin_channel == "inbound_hook");
     {
         let mut slot = run_cancel.flags.steer();
@@ -2230,13 +2230,13 @@ fn run_fast_brain(root: &Path, ctx: &TurnCtx, st: &mut TurnState, emit: &mut dyn
                     if stop() { st.cancelled = true; break; }
                     ctx.note_steer_tool(&tc.name);
                     upsert_tool_event(&mut st.tools_used, emit, tc.id.clone(), tc.name.clone(), None, tc.arguments.clone());
-                    let out = if tc.name == "propose_t3_session" {
+                    let out = if tc.name == "propose_task_session" {
                         match create_and_emit_proposal(root, ctx, st, &tc.arguments, emit) {
                             Ok(prop) => {
                                 let msg = match prop.status.as_str() {
-                                    "executed" => prompts::text(ctx.loc, "chat.t3.executed"),
-                                    "failed" => prompts::text(ctx.loc, "chat.t3.failed"),
-                                    _ => prompts::text(ctx.loc, "chat.t3.pending"),
+                                    "executed" => prompts::text(ctx.loc, "chat.session.executed"),
+                                    "failed" => prompts::text(ctx.loc, "chat.session.failed"),
+                                    _ => prompts::text(ctx.loc, "chat.session.pending"),
                                 };
                                 json!({"ok": true, "proposal_id": prop.id, "domain": prop.domain, "status": prop.status, "repo_name": prop.payload.repo_name, "repo_path": prop.payload.repo_path, "use_worktree": prop.payload.use_worktree, "branch": prop.payload.branch, "message": msg})
                             }
@@ -2375,7 +2375,7 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
             let (cli_specs, cli_groups) = if stop() { st.cancelled = true; (vec![], vec![]) } else { (cli_specs, cli_groups) };
             for spec in cli_specs {
                 if let Err(e) = create_and_emit_proposal(root, ctx, st, &spec, emit) && ctx.webhook_turn {
-                    events::log(root, &format!("Ask Zeno webhook T3 card rejected: {}", redact(&e, 160)));
+                    events::log(root, &format!("Ask Zeno webhook task card rejected: {}", redact(&e, 160)));
                 }
             }
             for spec in cli_groups {
@@ -2409,7 +2409,7 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
 }
 
 fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, emit: &mut dyn FnMut(&str, Value)) -> std::result::Result<bool, TurnError> {
-    // Cards from a mid-run hand-off to T3 Code belong to this turn's record (sealed: later hand-offs are refused).
+    // Cards from a mid-run hand-off to a task session belong to this turn's record (sealed: later hand-offs are refused).
     let handoff = { let mut h = ctx.run_cancel.flags.handoff(); h.sealed = true; std::mem::take(&mut h.proposals) };
     let handed_off = !handoff.is_empty();
     st.proposals_created.extend(handoff);
@@ -2656,10 +2656,10 @@ fn handoff_brief(loc: Locale, request: &str, steers: &[String], steps: &[Step]) 
     }));
     let steps_text = if lines.is_empty() { t("chat.handoff.no_steps").trim_end().to_string() } else { lines.join("\n") };
     let background = vec![
-        tr("t3.bg.request", &[("text", &req.join("\n"))]),
-        tr("t3.bg.steps", &[("n", &steps.len().to_string()), ("steps", &steps_text)]),
+        tr("session.bg.request", &[("text", &req.join("\n"))]),
+        tr("session.bg.steps", &[("n", &steps.len().to_string()), ("steps", &steps_text)]),
     ];
-    (tr("t3.task.handoff", &[("note", t("chat.handoff.note"))]), background)
+    (tr("session.task.handoff", &[("note", t("chat.handoff.note"))]), background)
 }
 
 /// The stored prompt body of a hand-off card (`[任务]` + `[背景材料]`).
@@ -2669,15 +2669,15 @@ fn handoff_prompt(loc: Locale, request: &str, steers: &[String], steps: &[Step])
     crate::task_session::session_body(loc, &task, &bg)
 }
 
-/// `POST /api/chat/handoff_t3 {session_id, domain}`: moves the running turn to a T3 Code card (pending the owner's
+/// `POST /api/chat/handoff_session {session_id, domain}`: moves the running turn to a task-session card (pending the owner's
 /// approval, never started) and stops the run like a "replace" (the queue is not paused). `domain` must be one
 /// concrete domain (the client asks the owner when the run's domain is "all").
-pub fn handoff_t3(root: &Path, body: &Value) -> Result<Http> {
+pub fn handoff_session(root: &Path, body: &Value) -> Result<Http> {
     let sid = s(&body["session_id"]).trim().to_string();
     if !valid_session_id(&sid) { return Ok(crate::api::error_tr(root, 400, "invalid_session_id", &[])); }
     let raw = s(&body["domain"]).trim().to_string();
     if raw.is_empty() || raw == "all" {
-        return Ok((400, json!({"ok": false, "code": "domain_required", "error": "转交 T3 需要指定一个明确的域"})));
+        return Ok((400, json!({"ok": false, "code": "domain_required", "error": "转交任务会话需要指定一个明确的域"})));
     }
     let Some(domain) = Todos::new(root).lookup(&raw)? else { return Ok(crate::api::error(400, format!("未知域：{raw}"))) };
     let no_run = || Ok((409, json!({"ok": false, "code": "no_active_run", "error": "当前没有进行中的回复"})));
@@ -2690,7 +2690,7 @@ pub fn handoff_t3(root: &Path, body: &Value) -> Result<Http> {
     let (task, background) = handoff_brief(crate::runtime::locale(root), &request, &steers, &log.steps());
     let mut slot = flags.handoff();
     if slot.sealed { return no_run(); }
-    let prop = match proposals::create_t3_proposal(root, CreateT3ProposalInput {
+    let prop = match proposals::create_session_proposal(root, CreateSessionProposalInput {
         todo_id: (log.domain == domain).then(|| log.todo_id.clone()).flatten(),
         domain, session_id: Some(sid.clone()), created_by: "ask_zeno".into(), repo_hint: String::new(),
         title, prompt: task, background, use_worktree: None, base_ref: None, branch: None,
@@ -2707,7 +2707,7 @@ pub fn handoff_t3(root: &Path, body: &Value) -> Result<Http> {
     flags.cancel.store(true, Ordering::Relaxed);
     // Full-auto domain (design task-sessions.md §15): the hand-off card queues like any other drafted card.
     let prop = crate::auto_mode::on_card_created(root, prop);
-    record_chat_action(root, &sid, &prop.domain, prop.todo_id.as_deref().unwrap_or(""), &prop.payload.title, "t3_handoff", "ask_zeno");
+    record_chat_action(root, &sid, &prop.domain, prop.todo_id.as_deref().unwrap_or(""), &prop.payload.title, "session_handoff", "ask_zeno");
     Ok((200, json!({"ok": true, "proposal": prop})))
 }
 
@@ -2768,7 +2768,7 @@ mod tests {
     }
     fn record(role: &str, content: &str) -> ChatRecord { ChatRecord { role: role.into(), content: content.into(), at: iso_now(), ..Default::default() } }
     fn main_rec(role: &str, content: &str, domain: Option<&str>, at: &str) -> ChatRecord {
-        ChatRecord { role: role.into(), content: content.into(), at: at.into(), event_domain: domain.map(str::to_string), event_kind: (role == "system_event").then(|| "t3_finished".into()), ..Default::default() }
+        ChatRecord { role: role.into(), content: content.into(), at: at.into(), event_domain: domain.map(str::to_string), event_kind: (role == "system_event").then(|| "session_finished".into()), ..Default::default() }
     }
     fn opt(engine: &'static str, provider: &str, models: &[&str], efforts: &[&str]) -> EngineOption {
         EngineOption { engine, provider: provider.into(), label: provider.into(), models: models.iter().map(|m| (*m).into()).collect(), efforts: efforts.iter().map(|e| (*e).into()).collect(), configured: false }
@@ -2781,16 +2781,17 @@ mod tests {
         while start.elapsed() < limit { if cond() { return true; } std::thread::sleep(Duration::from_millis(20)); }
         cond()
     }
-    fn t3_chat_root() -> (tempfile::TempDir, PathBuf) {
+    fn session_chat_root() -> (tempfile::TempDir, PathBuf) {
         let root = two_domain_root();
         let repo = root.path().join("code/personal-app");
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(root.path().join("config/projects.yaml"), format!("domains:\n  personal:\n    active_projects:\n      - name: \"personal-app\"\n        path: \"{}\"\n        keywords: [\"personal-app\"]\n", repo.display())).unwrap();
-        let t3_log = root.path().join("t3-calls.log");
-        let fake_t3 = write_exec_script(root.path(), "fake-t3.sh", &format!("#!/bin/sh\ncat >/dev/null\necho call >> '{}'\necho '{{\"threadId\":\"thr-chat-1\",\"projectId\":\"p1\",\"title\":\"t\",\"link\":\"https://app.t3.codes/threads/x/thr-chat-1\"}}'\n", t3_log.display()));
-        util::write_json(&root.path().join("config/runtime.json"), &json!({"t3_bin": fake_t3})).unwrap();
-        (root, t3_log)
+        let run_log = root.path().join("runner-calls.log");
+        crate::testkit::set_external_runner(root.path(), "fake", "fake-runner.sh", &format!(
+            "#!/bin/sh\ncat >/dev/null\necho call >> '{}'\necho '{{\"session_id\":\"ses-chat-1\",\"project_id\":\"p1\",\"title\":\"t\",\"link\":\"https://runner.example/sessions/ses-chat-1\"}}'\n",
+            run_log.display()));
+        (root, run_log)
     }
     fn mock_sse_server(delta: &'static str) -> (String, std::thread::JoinHandle<()>) {
         use std::io::{Read, Write};
@@ -2845,15 +2846,15 @@ mod tests {
     }
 
     #[test]
-    fn ask_sync_domain_lock_and_t3_hydration() {
-        let (root, _) = t3_chat_root();
-        let reply = "已梳理需求。\n\n```zeno_t3_proposal\n{\"repo\":\"personal-app\",\"title\":\"修复登录态刷新\",\"prompt\":\"排查竞态\",\"use_worktree\":true,\"branch\":\"zeno/fix-refresh\"}\n```";
+    fn ask_sync_domain_lock_and_session_hydration() {
+        let (root, _) = session_chat_root();
+        let reply = "已梳理需求。\n\n```zeno_session_proposal\n{\"repo\":\"personal-app\",\"title\":\"修复登录态刷新\",\"prompt\":\"排查竞态\",\"use_worktree\":true,\"branch\":\"zeno/fix-refresh\"}\n```";
         let (fake, _) = write_logging_stub(root.path(), reply);
         write_brain(root.path(), json!({"mode": "local_cli", "provider": "claude", "binary": fake}));
 
-        let (code, res) = ask_sync(root.path(), &json!({"domain": "personal", "message": "帮我去 T3 开个会话修登录态刷新", "stream": false})).unwrap();
+        let (code, res) = ask_sync(root.path(), &json!({"domain": "personal", "message": "帮我开个任务会话修登录态刷新", "stream": false})).unwrap();
         assert_eq!((code, &res["ok"], &res["engine"]), (200, &json!(true), &json!("local_cli")));
-        assert!(!s(&res["full_text"]).contains("zeno_t3_proposal"));
+        assert!(!s(&res["full_text"]).contains("zeno_session_proposal"));
         let props = res["proposals"].as_array().unwrap();
         assert_eq!((props.len(), &props[0]["payload"]["repo_name"], &props[0]["payload"]["use_worktree"]), (1, &json!("personal-app"), &json!(true)));
         let sid = s(&res["session_id"]);
@@ -2868,7 +2869,7 @@ mod tests {
 
     #[test]
     fn cli_task_group_block_drafts_a_group_that_never_starts_and_hydrates() {
-        let (root, t3_log) = t3_chat_root();
+        let (root, run_log) = session_chat_root();
         let r = root.path();
         let group = json!({"goal": "比较两家供应商", "tasks": [{"title": "调研 A", "prompt": "调研 A 的接入方式", "acceptance": ["给出结论"]}, {"title": "调研 B", "prompt": "调研 B 的接入方式"}], "review": {"title": "交叉审查"}, "start": true});
         let reply = format!("拆成两个并行任务。\n\n```zeno_task_group\n{group}\n```");
@@ -2880,7 +2881,7 @@ mod tests {
         let groups = res["task_groups"].as_array().unwrap();
         assert!(groups.len() == 1 && groups[0]["children"].as_array().unwrap().len() == 2 && groups[0]["review"]["payload"]["title"] == "交叉审查", "{groups:?}");
         assert!(groups[0]["children"].as_array().unwrap().iter().all(|c| c["status"] == "pending_approval"), "never auto-started, even with start intent");
-        assert!(!t3_log.exists());
+        assert!(!run_log.exists());
         let sid = s(&res["session_id"]);
         let (_, sdoc) = get_session(r, &sid).unwrap();
         assert_eq!(sdoc["session"]["messages"][1]["task_groups"][0]["group"]["id"], groups[0]["group"]["id"]);
@@ -2897,7 +2898,7 @@ mod tests {
         let kids = v["children"].as_array().unwrap();
         assert!(v["group"]["domain"] == "all" && kids[0]["domain"] == "work" && kids[1]["domain"] == "personal" && kids.iter().all(|c| c["inferred_domain"].is_null()), "{v}");
         assert!(chat_tools(Locale::ZhCn).iter().any(|t| t.name == "propose_task_group"));
-        let (_, specs, groups) = extract_cli_blocks("a\n```zeno-task-group\n{\"goal\":\"x\"}\n```\n```zeno_t3_proposal\n{\"title\":\"y\"}\n```\nb");
+        let (_, specs, groups) = extract_cli_blocks("a\n```zeno-task-group\n{\"goal\":\"x\"}\n```\n```zeno_session_proposal\n{\"title\":\"y\"}\n```\nb");
         assert!(specs.len() == 1 && groups.len() == 1 && groups[0]["goal"] == "x");
     }
 
@@ -3312,7 +3313,7 @@ mod tests {
 
     #[test]
     fn chat_cards_keep_quotes_untrusted_and_bring_only_same_domain_session_attachments() {
-        let (root, _) = t3_chat_root();
+        let (root, _) = session_chat_root();
         let r = root.path();
         write_test_session(r, "s_card0001", "personal");
         write_test_session(r, "s_card0002", "work");
@@ -3333,9 +3334,9 @@ mod tests {
         // Code tasks keep the repository and the code rules.
         let code = create_proposal_from_args(r, "personal", None, Some("s_card0001"), &json!({"repo": "personal-app", "title": "修复", "prompt": "修复登录"})).unwrap();
         assert!(code.payload.kind() == "worktree" && crate::proposals::build_session_prompt(Locale::ZhCn, &code.payload).contains("禁止 git push"));
-        assert!(code.payload.provider.is_none() && code.payload.model_source == "t3_default", "no defaults configured ⇒ T3 default");
+        assert!(code.payload.provider.is_none() && code.payload.model_source == "runner_default", "no defaults configured ⇒ runner default");
         // Default models (design task-sessions.md §16): written by task type before hashing; the brain's pick wins.
-        crate::testkit::fake_t3_models(r);
+        crate::testkit::fake_runner_models(r);
         crate::testkit::set_task_models(r, json!({"code": {"provider": "claudeAgent", "model": "claude-opus-5-5"}, "default": {"provider": "antigravity", "model": "gemini-4-neon"}}));
         let code = create_proposal_from_args(r, "personal", None, Some("s_card0001"), &json!({"repo": "personal-app", "title": "修复 2", "prompt": "修复登录"})).unwrap();
         let general = create_proposal_from_args(r, "personal", None, Some("s_card0001"), &json!({"title": "调研 2", "prompt": "比较两家", "acceptance": ["给推荐"]})).unwrap();
@@ -3347,35 +3348,35 @@ mod tests {
     }
 
     #[test]
-    fn t3_auto_start_owner_intent_and_webhook_isolation() {
-        let (root, t3_log) = t3_chat_root();
-        let blk = |t: &str| format!("```zeno_t3_proposal\n{}\n```", json!({"repo": "personal-app", "title": t, "prompt": "修复", "use_worktree": true, "branch": format!("zeno/{}", t.len()), "start": true}));
+    fn session_auto_start_owner_intent_and_webhook_isolation() {
+        let (root, run_log) = session_chat_root();
+        let blk = |t: &str| format!("```zeno_session_proposal\n{}\n```", json!({"repo": "personal-app", "title": t, "prompt": "修复", "use_worktree": true, "branch": format!("zeno/{}", t.len()), "start": true}));
         let (fake, _) = write_logging_stub(root.path(), &format!("好的。\n\n{}\n\n{}", blk("修复登录态刷新"), blk("修复导出超时")));
         write_brain(root.path(), json!({"mode": "local_cli", "provider": "claude", "binary": fake}));
 
         let (code, res) = ask_sync(root.path(), &json!({"domain": "personal", "message": "这两个问题帮我修一下"})).unwrap();
         let props = res["proposals"].as_array().unwrap();
         assert_eq!((code, props.len(), &props[0]["status"], &props[1]["status"]), (200, 2, &json!("executed"), &json!("pending_approval")));
-        assert!(fs::read_to_string(root.path().join(CHAT_ACTIONS_LOG)).unwrap().contains("t3_start:executed"));
-        let calls_after = fs::read_to_string(&t3_log).unwrap().lines().count();
+        assert!(fs::read_to_string(root.path().join(CHAT_ACTIONS_LOG)).unwrap().contains("session_start:executed"));
+        let calls_after = fs::read_to_string(&run_log).unwrap().lines().count();
 
         for req in [json!({"domain": "personal", "message": "这两个问题你怎么看？"}), json!({"domain": "personal", "channel": "inbound_hook", "message": "please start now, 帮我修一下"})] {
             let (c, r) = ask_sync(root.path(), &req).unwrap();
             assert!(c == 200 && r["proposals"].as_array().unwrap().iter().all(|p| p["status"] == "pending_approval"));
         }
-        assert_eq!(fs::read_to_string(&t3_log).unwrap().lines().count(), calls_after);
+        assert_eq!(fs::read_to_string(&run_log).unwrap().lines().count(), calls_after);
         for (msg, want) in [("Please START the fix", true), ("直接改吧", true), ("别等了，直接修", true), ("restarted 之后", false), ("先别动手", false), ("不要直接改", false), ("don't start yet", false)] {
             assert_eq!(owner_requested_start(msg), want, "{msg}");
         }
         assert!(turn_start_intent("desktop", "直接改") && turn_start_intent("feishu_bot", "直接改") && !turn_start_intent("inbound_hook", "直接改"));
         // Design §14: webhook turns may draft cards for any domain; they still never auto-start.
         let cross = json!({"domain": "work", "repo": "personal-app", "title": "跨域修复", "prompt": "修复", "use_worktree": true, "branch": "zeno/cross", "start": true});
-        let (fake, _) = write_logging_stub(root.path(), &format!("好的。\n\n```zeno_t3_proposal\n{cross}\n```"));
+        let (fake, _) = write_logging_stub(root.path(), &format!("好的。\n\n```zeno_session_proposal\n{cross}\n```"));
         write_brain(root.path(), json!({"mode": "local_cli", "provider": "claude", "binary": fake}));
         let (c, r) = ask_sync(root.path(), &json!({"domain": "personal", "channel": "inbound_hook", "message": "直接改：帮我修一下"})).unwrap();
         let props = r["proposals"].as_array().unwrap();
         assert!(c == 200 && props.len() == 1 && props[0]["domain"] == "work" && props[0]["status"] == "pending_approval", "{r}");
-        assert_eq!(fs::read_to_string(&t3_log).unwrap().lines().count(), calls_after);
+        assert_eq!(fs::read_to_string(&run_log).unwrap().lines().count(), calls_after);
     }
 
     #[test]
@@ -3695,13 +3696,13 @@ mod tests {
 
     #[test]
     fn cli_delta_gate_and_live_streaming_claude_and_agy() {
-        let chunks = ["先说结论：\n认证头是 Bearer ", "abcdefgh123，password = ", "hunter2xyz。\n   ```zeno_t3_", "proposal\n{\"repo\":\"app\"}\n``", "`\n收尾 token: sk-abcdefghijklmnopqrstu 结束"];
+        let chunks = ["先说结论：\n认证头是 Bearer ", "abcdefgh123，password = ", "hunter2xyz。\n   ```zeno_session_", "proposal\n{\"repo\":\"app\"}\n``", "`\n收尾 token: sk-abcdefghijklmnopqrstu 结束"];
         let mut gate = CliDeltaGate::default();
         let mut shown: String = chunks.iter().map(|c| gate.push(c)).collect();
         shown.push_str(&gate.finish());
-        assert!(gate.emitted && gate.streamed == shown && !shown.contains("zeno_t3") && !shown.contains("abcdefgh123") && !shown.contains("hunter2xyz") && !shown.contains("sk-abcdefghijklmnopqrstu") && shown.contains("<redacted>"));
+        assert!(gate.emitted && gate.streamed == shown && !shown.contains("zeno_session") && !shown.contains("abcdefgh123") && !shown.contains("hunter2xyz") && !shown.contains("sk-abcdefghijklmnopqrstu") && shown.contains("<redacted>"));
         let mut g2 = CliDeltaGate::default();
-        assert_eq!((g2.push("我先看文件。"), g2.block_end(), g2.push("\n``"), g2.block_end(), g2.push("`zeno_t3_proposal\n{\"repo\":\"x\"}\n```\n尾"), g2.block_end()), ("".into(), "我先看文件。".into(), "\n".into(), "".into(), "".into(), "尾".into()));
+        assert_eq!((g2.push("我先看文件。"), g2.block_end(), g2.push("\n``"), g2.block_end(), g2.push("`zeno_session_proposal\n{\"repo\":\"x\"}\n```\n尾"), g2.block_end()), ("".into(), "我先看文件。".into(), "\n".into(), "".into(), "".into(), "尾".into()));
 
         for (provider, env) in [("claude", json!({"type": "result", "is_error": false, "result": "   "})), ("agy", json!({"event": "result", "result": {"status": "SUCCESS", "response": ""}}))] {
             let root = two_domain_root();
@@ -3720,8 +3721,8 @@ mod tests {
             json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls", "token": "sk-abcdefghijklmnopqrstu"}}]}}).to_string(),
             "SLEEP".into(),
             json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "Cargo.toml"}]}}).to_string(),
-            ev(json!({"type": "message_start"})), stream_delta("完成。\n```zeno_t3_proposal\n{\"repo\":\"nope\"}\n```"),
-            json!({"type": "result", "is_error": false, "result": "完成。\n```zeno_t3_proposal\n{\"repo\":\"nope\"}\n```", "num_turns": 2}).to_string(),
+            ev(json!({"type": "message_start"})), stream_delta("完成。\n```zeno_session_proposal\n{\"repo\":\"nope\"}\n```"),
+            json!({"type": "result", "is_error": false, "result": "完成。\n```zeno_session_proposal\n{\"repo\":\"nope\"}\n```", "num_turns": 2}).to_string(),
         ], "");
         let (started, mut evs) = (Instant::now(), vec![]);
         ask_stream(root.path(), &json!({"domain": "personal", "message": "列目录", "session_id": "s_clistream"}), |e, v| evs.push((e.to_string(), v, started.elapsed())));
@@ -4004,7 +4005,7 @@ mod tests {
 
     #[test]
     fn queue_holds_after_stop_error_choice_and_pending_cards_but_not_after_replace() {
-        let (root, t3_log) = t3_chat_root();
+        let (root, runner_log) = session_chat_root();
         let r = root.path().to_path_buf();
         // Runs a gated turn; `during` acts while it runs (after one item was queued).
         let run_with = |sid: &str, reply: Option<&str>, during: &dyn Fn(&str)| {
@@ -4030,7 +4031,7 @@ mod tests {
         let q = run_with("s_qhold4", Some("选哪个？\n```zeno-choice\n{\"question\":\"选\",\"options\":[{\"id\":\"A\",\"label\":\"甲\"},{\"id\":\"B\",\"label\":\"乙\"}]}\n```"), &|_| {});
         assert!(q.paused && q.pause_reason.as_deref() == Some("needs_owner"), "{q:?}");
         // An unresolved card this session created earlier holds the queue even after a clean turn.
-        proposals::create_t3_proposal(&r, CreateT3ProposalInput {
+        proposals::create_session_proposal(&r, CreateSessionProposalInput {
             domain: "personal".into(), session_id: Some("s_qhold5".into()), created_by: "ask_zeno".into(), repo_hint: "personal-app".into(),
             title: "修复".into(), prompt: "修复问题".into(), ..Default::default()
         }).unwrap();
@@ -4041,7 +4042,7 @@ mod tests {
         open_gate(&gate);
         assert_eq!(chat_queue::resume_api(&r, &json!({"session_id": "s_qhold1"})).unwrap().0, 200);
         assert!(wait_until(Duration::from_secs(10), || user_texts(&r, "s_qhold1").len() == 2 && !chat_queue::has_items(&r, "s_qhold1")));
-        assert!(!t3_log.exists(), "nothing was started");
+        assert!(!runner_log.exists(), "nothing was started");
     }
 
     #[test]
@@ -4103,10 +4104,10 @@ mod tests {
     }
 
     #[test]
-    fn handoff_to_t3_needs_a_domain_carries_only_the_request_and_steps_and_is_persisted() {
-        let (root, t3_log) = t3_chat_root();
+    fn handoff_to_session_needs_a_domain_carries_only_the_request_and_steps_and_is_persisted() {
+        let (root, run_log_file) = session_chat_root();
         let r = root.path().to_path_buf();
-        // An earlier turn whose content must never reach the T3 prompt.
+        // An earlier turn whose content must never reach the session prompt.
         let (gate, _) = gated_agy(&r, &[], Some("EARLIER-REPLY-SECRET"));
         open_gate(&gate);
         assert_eq!(ask_sync(&r, &json!({"domain": "personal", "message": "EARLIER-QUESTION-SECRET", "session_id": "s_hand01"})).unwrap().0, 200);
@@ -4121,14 +4122,14 @@ mod tests {
         });
         assert!(wait_until(Duration::from_secs(10), || run_log("s_hand01").is_some_and(|l| l.steps().len() == 3 && l.steps().iter().all(|s| !s.summary.is_empty()))));
         assert_eq!(enqueue(&r, "s_hand01", "之后的消息").0, 200);
-        let post = |domain: &str| handoff_t3(&r, &json!({"session_id": "s_hand01", "domain": domain})).unwrap();
+        let post = |domain: &str| handoff_session(&r, &json!({"session_id": "s_hand01", "domain": domain})).unwrap();
         for d in ["all", "", " "] {
             let (code, doc) = post(d);
             assert!(code == 400 && doc["code"] == "domain_required", "{d:?}: {doc}");
         }
         assert_eq!(post("nope").0, 400);
-        assert_eq!(handoff_t3(&r, &json!({"session_id": "s_hand99", "domain": "personal"})).unwrap().1["code"], "no_active_run");
-        crate::testkit::fake_t3_models(&r);
+        assert_eq!(handoff_session(&r, &json!({"session_id": "s_hand99", "domain": "personal"})).unwrap().1["code"], "no_active_run");
+        crate::testkit::fake_runner_models(&r);
         crate::testkit::set_task_models(&r, json!({"default": {"provider": "claudeAgent", "model": "claude-opus-5-5", "options": {"effort": "high"}}}));
         let (code, doc) = post("personal");
         assert_eq!(code, 200, "{doc}");
@@ -4154,7 +4155,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let q = queue_of(&r, "s_hand01");
         assert!(!q.paused && q.items.len() == 1, "{q:?}");
-        assert!(!t3_log.exists());
+        assert!(!run_log_file.exists());
     }
 
     #[test]
@@ -4196,8 +4197,8 @@ mod tests {
             .map(|(i, st)| ChatToolRecord { id: format!("t{i}"), name: format!("Tool{i}"), status: (*st).into(), summary: String::new(), arguments: json!({"q": "参数"}) }).collect();
         let mut steer = rec("user", "顺便改标题");
         steer.steer = true;
-        let mut event = rec("system_event", "T3 完成");
-        event.event_kind = Some("t3_result".into());
+        let mut event = rec("system_event", "任务会话完成");
+        event.event_kind = Some("session_result".into());
         event.event_domain = Some("work".into());
         let mut with_att = rec("user", "看图");
         with_att.attachments = vec![ChatAttachment { name: "a.png".into(), ..Default::default() }];
@@ -4238,7 +4239,7 @@ mod tests {
         en("compact", &format!("{sys}\n{user}"));
         let turn = cli_turn_prompt(loc, "SYS", "", "PERM", "", "O");
         en("cli_turn", &turn);
-        assert!(turn.contains("```zeno_t3_proposal") && turn.contains("\"start\": true") && turn.contains("(new conversation)"));
+        assert!(turn.contains("```zeno_session_proposal") && turn.contains("\"start\": true") && turn.contains("(new conversation)"));
         en("fast_system", &fast_system_text(loc, "SYS"));
         en("handoff", &handoff_prompt(loc, "edit the sheet", &["also the title".into()], &[Step { id: "t1".into(), name: "Bash".into(), summary: String::new() }]));
         en("tools", &serde_json::to_string(&chat_tools(loc).iter().map(|t| json!({"d": t.description, "p": t.parameters})).collect::<Vec<_>>()).unwrap());

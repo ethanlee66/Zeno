@@ -12,8 +12,8 @@
       "evening_wrapup",
       "weekly_review",
       "due_soon_15m",
-      "t3_proposal",
-      "t3_finished"
+      "session_proposal",
+      "session_finished"
     ],
     "engine_override": ""
   }

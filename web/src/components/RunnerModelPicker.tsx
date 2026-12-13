@@ -1,48 +1,48 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, ChevronDown, PencilLine, RotateCcw } from "lucide-react";
-import { fetchT3Models } from "../api";
+import { fetchRunnerModels } from "../api";
 import { useT } from "../i18n";
-import type { T3ModelEntry, T3ModelOptionDesc, T3ModelsResponse, T3ProviderOption } from "../types";
+import type { RunnerModelEntry, RunnerModelOptionDesc, RunnerModelsResponse, RunnerProviderOption } from "../types";
 import { getEffortDisplay, ProviderIcon } from "./ask/engineDisplay";
 import { EffortDot, ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "./ModelPickerPopover";
 import { Input, PopoverTrigger, Tooltip } from "./ui";
 
-const T3_FAVORITES_KEY = "zeno.t3.favoriteModels";
-let T3_MODELS_CACHE: T3ModelsResponse | null = null;
-let T3_MODELS_INFLIGHT: Promise<T3ModelsResponse> | null = null;
+const RUNNER_FAVORITES_KEY = "zeno.runner.favoriteModels";
+let RUNNER_MODELS_CACHE: RunnerModelsResponse | null = null;
+let RUNNER_MODELS_INFLIGHT: Promise<RunnerModelsResponse> | null = null;
 
-/** T3's model list (plus the task-type default previews), fetched once per page and shared by every picker. */
-export function loadT3ModelsCached(): Promise<T3ModelsResponse> {
-  if (T3_MODELS_CACHE) return Promise.resolve(T3_MODELS_CACHE);
-  if (!T3_MODELS_INFLIGHT) {
-    T3_MODELS_INFLIGHT = fetchT3Models().then((r) => (T3_MODELS_CACHE = r)).finally(() => { T3_MODELS_INFLIGHT = null; });
+/** Active runner's model list (plus task-type default previews), fetched once per page and shared by every picker. */
+export function loadRunnerModelsCached(): Promise<RunnerModelsResponse> {
+  if (RUNNER_MODELS_CACHE) return Promise.resolve(RUNNER_MODELS_CACHE);
+  if (!RUNNER_MODELS_INFLIGHT) {
+    RUNNER_MODELS_INFLIGHT = fetchRunnerModels().then((r) => (RUNNER_MODELS_CACHE = r)).finally(() => { RUNNER_MODELS_INFLIGHT = null; });
   }
-  return T3_MODELS_INFLIGHT;
+  return RUNNER_MODELS_INFLIGHT;
 }
-export const cachedT3Models = () => T3_MODELS_CACHE;
-/** Drop the cached list (the default models changed, so the cards' previews must be fetched again). */
-export function invalidateT3ModelsCache() { T3_MODELS_CACHE = null; }
+export const cachedRunnerModels = () => RUNNER_MODELS_CACHE;
+/** Drop the cached list (the active runner or default models changed, so cards' previews must be fetched again). */
+export function invalidateRunnerModelsCache() { RUNNER_MODELS_CACHE = null; }
 
-export interface T3ModelSelection { provider: string; model: string; optionId: string; optionValue: string; }
-export const EMPTY_T3_SELECTION: T3ModelSelection = { provider: "", model: "", optionId: "", optionValue: "" };
+export interface RunnerModelSelection { provider: string; model: string; optionId: string; optionValue: string; }
+export const EMPTY_RUNNER_SELECTION: RunnerModelSelection = { provider: "", model: "", optionId: "", optionValue: "" };
 /** Picker value of a saved `provider` / `model` / `options` (the first option is the editable one). */
-export const toT3Selection = (provider: string, model: string, options?: Record<string, string> | null): T3ModelSelection => {
+export const toRunnerSelection = (provider: string, model: string, options?: Record<string, string> | null): RunnerModelSelection => {
   const [optionId = "", optionValue = ""] = Object.entries(options ?? {})[0] ?? [];
   return { provider, model, optionId, optionValue };
 };
-/** Display label of a saved selection (`provider / model` ids when T3 no longer lists it). */
-export function t3ModelLabel(t3Models: T3ModelsResponse | null, provider: string, model: string): string {
-  const prov = t3Models?.providers.find((p) => p.id === provider);
+/** Display label of a saved selection (`provider / model` ids when the active runner no longer lists it). */
+export function runnerModelLabel(runnerModels: RunnerModelsResponse | null, provider: string, model: string): string {
+  const prov = runnerModels?.providers.find((p) => p.id === provider);
   return prov?.models.find((m) => m.id === model)?.label ?? (provider ? `${provider} / ${model}` : model);
 }
-/** An extra choice above "follow T3 default" (settings: a task type that follows the global default). */
-export interface T3PickerInherit { label: string; summary?: string | null; active: boolean; onPick: () => void; }
-export interface T3ModelPickerProps {
-  t3Models: T3ModelsResponse | null; value: T3ModelSelection; onChange: (next: T3ModelSelection) => void; disabled?: boolean;
-  inherit?: T3PickerInherit;
+/** An extra choice above "follow runner default" (settings: a task type that follows the global default). */
+export interface RunnerPickerInherit { label: string; summary?: string | null; active: boolean; onPick: () => void; }
+export interface RunnerModelPickerProps {
+  runnerModels: RunnerModelsResponse | null; value: RunnerModelSelection; onChange: (next: RunnerModelSelection) => void; disabled?: boolean;
+  inherit?: RunnerPickerInherit;
 }
 
-function resolveDefaultOptionValue(def: T3ModelsResponse["default"], optDesc: T3ModelOptionDesc | null): string {
+function resolveDefaultOptionValue(def: RunnerModelsResponse["default"], optDesc: RunnerModelOptionDesc | null): string {
   if (!optDesc) return "";
   const explicit = def?.options?.[optDesc.id];
   if (explicit && optDesc.values.includes(explicit)) return explicit;
@@ -50,20 +50,20 @@ function resolveDefaultOptionValue(def: T3ModelsResponse["default"], optDesc: T3
   return anyVal ?? (optDesc.default && optDesc.values.includes(optDesc.default) ? optDesc.default : "");
 }
 
-export function T3ModelPicker({ t3Models, value, onChange, disabled, inherit }: T3ModelPickerProps) {
+export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inherit }: RunnerModelPickerProps) {
   const tp = useT().verify.picker;
   const [open, setOpen] = useState(false);
   const [customMode, setCustomMode] = useState(false);
 
-  const providers = useMemo(() => t3Models?.providers ?? [], [t3Models]);
-  const t3Default = t3Models?.default ?? null;
+  const providers = useMemo(() => runnerModels?.providers ?? [], [runnerModels]);
+  const runnerDefault = runnerModels?.default ?? null;
   const noModel = !value.provider && !value.model && !customMode;
   const inheriting = Boolean(inherit?.active) && noModel;
   const isFollowingDefault = !inheriting && noModel;
 
   const providerById = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers]);
-  const defaultProv = t3Default?.provider ? providerById.get(t3Default.provider) ?? null : null;
-  const defaultMod = defaultProv?.models.find((m) => m.id === t3Default?.model) ?? null;
+  const defaultProv = runnerDefault?.provider ? providerById.get(runnerDefault.provider) ?? null : null;
+  const defaultMod = defaultProv?.models.find((m) => m.id === runnerDefault?.model) ?? null;
   const activeProv = value.provider ? providerById.get(value.provider) ?? null : null;
   const activeMod = activeProv?.models.find((m) => m.id === value.model) ?? null;
 
@@ -73,7 +73,7 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled, inherit }: 
   const effectiveMod = isFollowingDefault ? defaultMod : activeMod;
   const effectiveOpt = effectiveMod?.option ?? (customMode ? activeProv?.models.find((m) => m.option)?.option ?? null : null);
 
-  const defaultOptVal = useMemo(() => resolveDefaultOptionValue(t3Default, defaultMod?.option ?? null), [t3Default, defaultMod]);
+  const defaultOptVal = useMemo(() => resolveDefaultOptionValue(runnerDefault, defaultMod?.option ?? null), [runnerDefault, defaultMod]);
   const fallbackOptVal = isFollowingDefault ? defaultOptVal : effectiveOpt?.default && effectiveOpt.values.includes(effectiveOpt.default) ? effectiveOpt.default : "";
   const hasExplicitEffort = !isFollowingDefault && Boolean(value.optionValue && effectiveOpt?.values.includes(value.optionValue));
   const displayEffortVal = hasExplicitEffort ? value.optionValue : fallbackOptVal;
@@ -81,19 +81,19 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled, inherit }: 
   const tabs = useMemo<ModelPickerTab[]>(() =>
     providers.map((p) => ({
       id: p.id, label: p.label, tooltip: tp.tabTip(p.label, p.models.length), engine: "local_cli", provider: p.driver,
-      isCurrent: (!isFollowingDefault && value.provider === p.id) || (isFollowingDefault && t3Default?.provider === p.id),
-    })), [providers, isFollowingDefault, value.provider, t3Default, tp]);
+      isCurrent: (!isFollowingDefault && value.provider === p.id) || (isFollowingDefault && runnerDefault?.provider === p.id),
+    })), [providers, isFollowingDefault, value.provider, runnerDefault, tp]);
 
-  const rows = useMemo<ModelPickerRow<{ provider: T3ProviderOption; model: T3ModelEntry }>[]>(() =>
+  const rows = useMemo<ModelPickerRow<{ provider: RunnerProviderOption; model: RunnerModelEntry }>[]>(() =>
     providers.flatMap((provider) => provider.models.map((model) => ({
       key: `${provider.id}:${model.id}`, tabId: provider.id, engine: "local_cli", provider: provider.driver,
       label: model.label, title: model.id, providerTag: provider.label,
-      isDefaultBadge: t3Default?.provider === provider.id && t3Default?.model === model.id,
+      isDefaultBadge: runnerDefault?.provider === provider.id && runnerDefault?.model === model.id,
       searchText: [model.label, model.id, provider.label, provider.id, provider.driver].join(" ").toLowerCase(),
       data: { provider, model },
-    }))), [providers, t3Default]);
+    }))), [providers, runnerDefault]);
 
-  const pickRow = useCallback((row: ModelPickerRow<{ provider: T3ProviderOption; model: T3ModelEntry }>, closeAfter: boolean) => {
+  const pickRow = useCallback((row: ModelPickerRow<{ provider: RunnerProviderOption; model: RunnerModelEntry }>, closeAfter: boolean) => {
     const { provider, model } = row.data;
     const same = !isFollowingDefault && provider.id === value.provider && model.id === value.model;
     const nextOpt = model.option ?? null;
@@ -105,27 +105,27 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled, inherit }: 
 
   const handleEffortChange = useCallback((nextEffort: string) => {
     if (!effectiveOpt) return;
-    const prov = isFollowingDefault ? t3Default?.provider : value.provider;
-    const mod = isFollowingDefault ? t3Default?.model : value.model;
+    const prov = isFollowingDefault ? runnerDefault?.provider : value.provider;
+    const mod = isFollowingDefault ? runnerDefault?.model : value.model;
     if (prov && mod) onChange({ provider: prov, model: mod, optionId: effectiveOpt.id, optionValue: nextEffort });
-  }, [effectiveOpt, isFollowingDefault, t3Default, value.provider, value.model, onChange]);
+  }, [effectiveOpt, isFollowingDefault, runnerDefault, value.provider, value.model, onChange]);
 
-  const triggerDriver = effectiveProv?.driver ?? (isFollowingDefault ? t3Default?.provider : value.provider) ?? "";
-  const triggerProvLabel = effectiveProv?.label ?? (isFollowingDefault ? t3Default?.provider : value.provider) ?? "";
+  const triggerDriver = effectiveProv?.driver ?? (isFollowingDefault ? runnerDefault?.provider : value.provider) ?? "";
+  const triggerProvLabel = effectiveProv?.label ?? (isFollowingDefault ? runnerDefault?.provider : value.provider) ?? "";
   const triggerModelLabel = inheriting ? inherit?.summary || inherit?.label || tp.inherit
-    : isFollowingDefault ? defaultMod?.label ?? t3Default?.model ?? tp.followDefault
+    : isFollowingDefault ? defaultMod?.label ?? runnerDefault?.model ?? tp.followDefault
     : customMode ? value.model.trim() || tp.customModelId : activeMod?.label ?? (value.model || tp.pickModel);
   const activeEffort = displayEffortVal ? getEffortDisplay(displayEffortVal) : null;
-  const defaultSummary = t3Default?.provider && t3Default?.model
-    ? [defaultProv?.label ?? t3Default.provider, defaultMod?.label ?? t3Default.model, defaultOptVal ? getEffortDisplay(defaultOptVal).label : null].filter(Boolean).join(" · ")
+  const defaultSummary = runnerDefault?.provider && runnerDefault?.model
+    ? [defaultProv?.label ?? runnerDefault.provider, defaultMod?.label ?? runnerDefault.model, defaultOptVal ? getEffortDisplay(defaultOptVal).label : null].filter(Boolean).join(" · ")
     : null;
   const showSlider = Boolean(effectiveOpt && effectiveOpt.values.length > 0);
 
   return (
     <div className="space-y-1.5">
       <ModelPickerPopover
-        open={open} onOpenChange={setOpen} favoritesKey={T3_FAVORITES_KEY} tabs={tabs} rows={rows}
-        preferredTabId={value.provider || t3Default?.provider || providers[0]?.id || ""}
+        open={open} onOpenChange={setOpen} favoritesKey={RUNNER_FAVORITES_KEY} tabs={tabs} rows={rows}
+        preferredTabId={value.provider || runnerDefault?.provider || providers[0]?.id || ""}
         selectedRowKey={!isFollowingDefault && value.provider && value.model ? `${value.provider}:${value.model}` : ""}
         onPickRow={pickRow} align="start" side="bottom" sideOffset={6} widthClass="w-[400px]" splitMinHeightClass="min-h-[210px]" listPaddingClass="py-1"
         railAriaLabel={tp.railAria} searchPlaceholder={tp.searchPlaceholder} searchAriaLabel={tp.searchAria} listAriaLabel={tp.listAria}
@@ -140,7 +140,7 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled, inherit }: 
                 <ProviderIcon engine="local_cli" provider={triggerDriver} size={16} />
                 <span className="truncate text-sm font-medium text-stone-800" title={triggerModelLabel}>{triggerModelLabel}</span>
                 {noModel ? (
-                  <span className="shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-xs font-medium leading-4 text-stone-500">{inheriting ? inherit?.label : tp.t3Default}</span>
+                  <span className="shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-xs font-medium leading-4 text-stone-500">{inheriting ? inherit?.label : tp.runnerDefault}</span>
                 ) : triggerProvLabel ? (
                   <span className="hidden shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-xs font-medium leading-4 text-stone-500 sm:inline">{triggerProvLabel}</span>
                 ) : null}
@@ -174,7 +174,7 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled, inherit }: 
               </button>
             )}
             <button
-              type="button" onClick={() => { setCustomMode(false); onChange(EMPTY_T3_SELECTION); setOpen(false); }}
+              type="button" onClick={() => { setCustomMode(false); onChange(EMPTY_RUNNER_SELECTION); setOpen(false); }}
               className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${isFollowingDefault ? "bg-black/[0.06] text-[#18181b]" : "text-zinc-600 hover:bg-black/[0.045] hover:text-[#18181b]"}`}
             >
               <span className="flex min-w-0 items-center gap-2">
@@ -210,7 +210,7 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled, inherit }: 
           showSlider && effectiveOpt ? (
             <span>
               {effectiveOpt.label}{activeEffort ? tp.effortSuffix(activeEffort.label, activeEffort.zh) : ""}
-              {!hasExplicitEffort && fallbackOptVal ? (isFollowingDefault ? tp.t3DefaultSuffix : tp.modelDefaultSuffix) : ""}
+              {!hasExplicitEffort && fallbackOptVal ? (isFollowingDefault ? tp.runnerDefaultSuffix : tp.modelDefaultSuffix) : ""}
             </span>
           ) : <span className="text-zinc-400">{tp.noEffort}</span>
         }
@@ -222,7 +222,7 @@ export function T3ModelPicker({ t3Models, value, onChange, disabled, inherit }: 
           <Input size="sm" type="text" value={value.model} disabled={disabled} onChange={(e) => onChange({ ...value, model: e.target.value })} placeholder={tp.slugPlaceholder} className="flex-1 bg-white font-mono" />
           <button
             type="button" disabled={disabled}
-            onClick={() => { setCustomMode(false); if (!value.model.trim()) onChange(EMPTY_T3_SELECTION); }}
+            onClick={() => { setCustomMode(false); if (!value.model.trim()) onChange(EMPTY_RUNNER_SELECTION); }}
             className="shrink-0 rounded-md border border-stone-200 bg-white px-2.5 py-1.5 text-xs text-stone-600 transition hover:bg-stone-50 hover:text-stone-900"
           >{tp.done}</button>
         </div>

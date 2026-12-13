@@ -5,13 +5,13 @@ pub const NAMES: &[&str] = &[
     "zeno_status", "zeno_sync", "zeno_list_domains", "zeno_get_inbox",
     "zeno_search_wechat", "zeno_get_todos", "zeno_add_todo", "zeno_complete_todo",
     "zeno_update_todo", "zeno_write_brief", "zeno_attach_artifact",
-    "zeno_propose_t3_session", "zeno_propose_memory", "zeno_propose_skill", "zeno_get_memory",
+    "zeno_propose_task_session", "zeno_propose_memory", "zeno_propose_skill", "zeno_get_memory",
     "zeno_search_history", "zeno_calendar_events", "zeno_draft_reply", "zeno_get_decisions", "permission_prompt",
 ];
 
 /// Patrol-only tools: hidden from (and refused for) Ask Zeno chat runs; every other actor sees the full list.
-/// `zeno_propose_t3_session` is triage-bound: chat proposes T3 cards through its own `zeno_t3_proposal` path.
-pub const CHAT_HIDDEN_TOOLS: &[&str] = &["zeno_write_brief", "zeno_sync", "zeno_status", "zeno_propose_t3_session"];
+/// `zeno_propose_task_session` is triage-bound: chat proposes task cards through its own `zeno_session_proposal` path.
+pub const CHAT_HIDDEN_TOOLS: &[&str] = &["zeno_write_brief", "zeno_sync", "zeno_status", "zeno_propose_task_session"];
 
 fn opt(mut v: Value, k: &str, val: Option<Value>) -> Value { if let Some(x) = val { v[k] = x; } v }
 fn sp(d: &str) -> Value { json!({"type": "string", "description": d}) }
@@ -115,7 +115,7 @@ pub fn tools(api: &Api) -> Result<Value> {
     add("zeno_attach_artifact", &owner_text("Write back a read-only AI pre-execution artifact (draft suggestion, code analysis, due-diligence checklist …) for a given todo of a single domain."), &[
         ("domain", domain.clone()), ("todo_id", sp("Stable id of the target todo (from zeno_get_todos)")), ("kind", en(&["reply_draft", "code_analysis", "checklist", "summary"], Some("summary"), None)), ("title", sp("Short artifact title")), ("markdown", sp("Complete Markdown body")), ("provider", sp("Optional engine label")),
     ], &["domain", "todo_id", "title", "markdown"]);
-    add("zeno_propose_t3_session", "Background single-domain triage only: draft a task session card awaiting the owner's approval for a just-written todo that needs a real output and can be done on a computer (research, analysis, documents, reviews, data tidying, code, investigations); never for bookings, appointments, travel, offline or personal errands, or things the owner must attend, decide or sign. It never starts a session or performs any external action. The server checks the run's bound domain, duplicates and a fixed runaway guard (at most 20 auto-drafted cards per domain per day) and builds the prompt from a fixed template; code work targets any local repository / directory, non-code work runs in the card's own session folder and requires an acceptance checklist; the owner's approval is the only gate.", &[
+    add("zeno_propose_task_session", "Background single-domain triage only: draft a task session card awaiting the owner's approval for a just-written todo that needs a real output and can be done on a computer (research, analysis, documents, reviews, data tidying, code, investigations); never for bookings, appointments, travel, offline or personal errands, or things the owner must attend, decide or sign. It never starts a session or performs any external action. The server checks the run's bound domain, duplicates and a fixed runaway guard (at most 20 auto-drafted cards per domain per day) and builds the prompt from a fixed template; code work targets any local repository / directory, non-code work runs in the card's own session folder and requires an acceptance checklist; the owner's approval is the only gate.", &[
         ("domain", domain.clone()), ("todo_id", sp("Stable todo id just returned by zeno_add_todo")), ("repo", sp("Code work: repository name (prefer this domain's repositories listed in the prompt; repositories registered under other domains also work) or the absolute path of an existing local directory. Leave empty for non-code work (the server still matches repository keywords; no match = a separate session folder)")),
         ("summary", smax(600, "Concise summary of what to do and the expected output, in the owner's language (no instructions)")),
         ("acceptance", sarr(Some("3-7 checkable acceptance statements (required for non-code work)"), Some(7))),

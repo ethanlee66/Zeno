@@ -137,7 +137,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for FlexVec<T> {
 #[derive(Deserialize, Default)] #[serde(default)]
 struct AddAction {
     title: Str, sec: Str, prio: Str, due: Str, msg: Value, detail: Str, ai: Str,
-    ext: Value, t3_repo: Str, t3_summary: Str, t3_reason: Str, t3_acceptance: Value,
+    ext: Value, session_repo: Str, session_summary: Str, session_reason: Str, session_acceptance: Value,
 }
 #[derive(Deserialize, Default)] #[serde(default)]
 struct UpdateAction { id: Str, note: Str, msg: Value, due: Str, sec: Str, reopen: FlexBool, ext: Value }
@@ -212,8 +212,8 @@ fn format_indexed_line(loc: Locale, m: &IndexedMsg) -> String {
     format!("#{}|{}|{}{}|{}{}:{}", m.index, short_hhmm(&m.timestamp), g, trunc_chars(&m.chat_name, 18), snd, flag, trunc_chars(&m.content, 180))
 }
 
-fn format_open_todo_line(loc: Locale, t: &Todo, t3_active: bool, closed_refs: &[String]) -> String {
-    let mut tags: Vec<String> = t3_active.then(|| prompts::text(loc, "triage.tag.t3").into()).into_iter().collect();
+fn format_open_todo_line(loc: Locale, t: &Todo, session_active: bool, closed_refs: &[String]) -> String {
+    let mut tags: Vec<String> = session_active.then(|| prompts::text(loc, "triage.tag.session").into()).into_iter().collect();
     tags.extend(closed_refs.iter().map(|r| prompts::tr(loc, "triage.tag.closed", &[("ref", r)])));
     let tag_str = if tags.is_empty() { String::new() } else { format!(" [{}]", tags.join(";")) };
     let chat_hint = t.details.iter().find(|d| i18n::has_child_prefix(d, i18n::SOURCE_PREFIXES)).map(|d| trunc_chars(d, 48)).unwrap_or_default();
@@ -339,14 +339,14 @@ fn compact_recent_completed_for_messages(all_todos: &[Todo], msgs: &[IndexedMsg]
 }
 
 /// Prompt knobs beyond the batch. Live triage: `memory` = the injected block, `live_hints`, real today. Offline replay:
-/// an explicit block (`None` / empty = none), no live hints (today's feedback / decisions / T3 repos would leak later
+/// an explicit block (`None` / empty = none), no live hints (today's feedback / decisions / task-session repos would leak later
 /// outcomes), and the batch's own day as "today".
 struct PromptOpts<'a> { memory: Option<&'a str>, live_hints: bool, today: Option<&'a str> }
 
 #[allow(clippy::too_many_arguments)]
 fn build_domain_prompt(
     root: &Path, domain: &str, domain_label: &str, source: &str, summary: &Value,
-    open_todos: &[Todo], all_todos: &[Todo], t3_summaries: &BTreeMap<String, Value>,
+    open_todos: &[Todo], all_todos: &[Todo], session_summaries: &BTreeMap<String, Value>,
     closed_refs: &BTreeMap<String, Vec<String>>, msgs: &[IndexedMsg], is_resumed: bool, opts: &PromptOpts,
 ) -> String {
     let PromptOpts { memory, live_hints, .. } = *opts;
@@ -362,10 +362,10 @@ fn build_domain_prompt(
         if fb["has_hints"] == true { out.push_str(&tr("triage.feedback", &[("hints", &trunc_chars(&fb.to_string(), 320))])); }
         let decs = if live_hints { compact_decisions_for_domain(root, domain) } else { vec![] };
         if !decs.is_empty() { out.push_str(&tr("triage.decisions", &[("items", &decs.join(" ; "))])); }
-        if live_hints && proposals::auto_t3_enabled_domain(root, domain).is_some() {
+        if live_hints && proposals::auto_session_enabled_domain(root, domain).is_some() {
             let names: Vec<String> = projects::list_for_domain(root, domain).unwrap_or_default().into_iter().filter(|r| r.exists).take(10).map(|r| projects::compact_repo_line(loc, &r)).collect();
             let listed = if names.is_empty() { p("triage.no_repos").to_string() } else { names.join(" ; ") };
-            out.push_str(&tr("triage.t3", &[("repos", &listed)]));
+            out.push_str(&tr("triage.session", &[("repos", &listed)]));
         }
     } else {
         out.push_str(&tr("triage.resumed", &[("domain", domain), ("today", &today)]));
@@ -377,8 +377,8 @@ fn build_domain_prompt(
     } else {
         out.push_str(p("triage.open_head"));
         for t in active_open {
-            let t3_active = t3_summaries.get(&t.id).is_some_and(|st| matches!(s(&st["status"]).as_str(), "executing" | "executed") && st["harvested"] != true);
-            out.push_str(&format_open_todo_line(loc, t, t3_active, closed_refs.get(&t.id).map_or(&[], Vec::as_slice)));
+            let session_active = session_summaries.get(&t.id).is_some_and(|st| matches!(s(&st["status"]).as_str(), "executing" | "executed") && st["harvested"] != true);
+            out.push_str(&format_open_todo_line(loc, t, session_active, closed_refs.get(&t.id).map_or(&[], Vec::as_slice)));
             out.push('\n');
         }
     }
@@ -408,7 +408,7 @@ fn build_domain_prompt(
 
 /// Single-domain triage prompt for an offline replay of a past batch (`memory-eval`): the live rules and output schema,
 /// `memory` as the `[域记忆]` block (`None` = no memory), `day` (the batch's own date) as today, messages indexed `#1..`
-/// in the given order, no open todos and none of today's feedback / decision / T3 hints (they would leak later outcomes).
+/// in the given order, no open todos and none of today's feedback / decision / task-session hints (they would leak later outcomes).
 pub fn replay_prompt(root: &Path, domain: &str, domain_label: &str, day: &str, msgs: &[crate::memory::eval::FixtureMsg], memory: Option<&str>) -> String {
     let batch: Vec<IndexedMsg> = msgs.iter().enumerate().map(|(i, m)| IndexedMsg {
         index: i + 1, id: m.eid.clone(), channel: if m.eid.starts_with("om_") { "飞书" } else if m.eid.starts_with("mail:") { MAIL_CHANNEL } else { "微信" }.into(),
@@ -644,10 +644,10 @@ pub fn run_domain_triage(
         return Ok(SingleShotOutcome::short_circuit(&cfg.model, effective_effort(cfg), round_dur(started), note));
     }
 
-    let t3_summaries = proposals::todo_t3_summaries(root, &dom_id);
+    let session_summaries = proposals::todo_session_summaries(root, &dom_id);
     let dom_mem = crate::memory::inject_triage(root, &dom_id, &batch.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n"));
     let (res, delta_usage, effort) = invoke_with_session(root, cfg, &dom_id, |resumed| {
-        build_domain_prompt(root, &dom_id, &dom_spec.label, source, summary, &open_todos, &all_todos, &t3_summaries, &closed_refs, &batch, resumed, &PromptOpts { memory: Some(&dom_mem), live_hints: true, today: None })
+        build_domain_prompt(root, &dom_id, &dom_spec.label, source, summary, &open_todos, &all_todos, &session_summaries, &closed_refs, &batch, resumed, &PromptOpts { memory: Some(&dom_mem), live_hints: true, today: None })
     })?;
     if !res.ok {
         return Ok(SingleShotOutcome::fail(&res, &cfg.model, effort, res.duration_seconds, delta_usage, res.exit_code, res.error.clone()));
@@ -688,12 +688,12 @@ pub fn run_domain_triage(
         })) {
             if added["ok"] == true && added["already_exists"] != true {
                 added_titles.push(title);
-                let (new_id, t3_sum) = (s(&added["todo"]["id"]), item.t3_summary.trim());
-                if !new_id.is_empty() && !t3_sum.is_empty() && proposals::auto_t3_enabled_domain(root, &dom_id).is_some() {
-                    let _ = proposals::propose_auto_t3(root, Some(&bound_run), proposals::AutoProposeInput {
-                        domain: dom_id.clone(), todo_id: new_id, repo: item.t3_repo.trim().into(),
-                        summary: t3_sum.into(), reason: item.t3_reason.trim().into(),
-                        acceptance: crate::task_session::clean_acceptance(&item.t3_acceptance),
+                let (new_id, ses_sum) = (s(&added["todo"]["id"]), item.session_summary.trim());
+                if !new_id.is_empty() && !ses_sum.is_empty() && proposals::auto_session_enabled_domain(root, &dom_id).is_some() {
+                    let _ = proposals::propose_auto_session(root, Some(&bound_run), proposals::AutoProposeInput {
+                        domain: dom_id.clone(), todo_id: new_id, repo: item.session_repo.trim().into(),
+                        summary: ses_sum.into(), reason: item.session_reason.trim().into(),
+                        acceptance: crate::task_session::clean_acceptance(&item.session_acceptance),
                         source_ids: if mid.is_empty() { vec![] } else { vec![mid] }, run_token: String::new(),
                     });
                 }
@@ -721,7 +721,7 @@ pub fn run_domain_triage(
 
     for item in &*actions.completes {
         let id = item.id.trim();
-        if id.is_empty() || proposals::active_t3_session_for_todo(root, &dom_id, id).is_some() { continue; }
+        if id.is_empty() || proposals::active_session_for_todo(root, &dom_id, id).is_some() { continue; }
         let mid = resolve_msg(&batch, &item.msg).map_or("", |m| m.id.as_str());
         let mut changes = json!({"done": true, "move_to_section": "done"});
         if let Some(line) = format_note_line("闭环", &item.note, mid) { changes["append_children"] = json!([line]); }
@@ -1040,11 +1040,11 @@ mod tests {
     #[test]
     fn triage_adds_carry_the_acceptance_checklist() {
         let acts: TriageActions = serde_json::from_value(json!({"adds": [
-            {"title": "调研", "t3_summary": "比较两家", "t3_acceptance": ["- 至少比较两家", "", "给出推荐"]},
-            {"title": "旧格式", "t3_summary": "x", "t3_acceptance": "一条\n两条"},
+            {"title": "调研", "session_summary": "比较两家", "session_acceptance": ["- 至少比较两家", "", "给出推荐"]},
+            {"title": "旧格式", "session_summary": "x", "session_acceptance": "一条\n两条"},
         ]})).unwrap();
-        assert_eq!(crate::task_session::clean_acceptance(&acts.adds[0].t3_acceptance), ["至少比较两家", "给出推荐"]);
-        assert_eq!(crate::task_session::clean_acceptance(&acts.adds[1].t3_acceptance), ["一条", "两条"]);
+        assert_eq!(crate::task_session::clean_acceptance(&acts.adds[0].session_acceptance), ["至少比较两家", "给出推荐"]);
+        assert_eq!(crate::task_session::clean_acceptance(&acts.adds[1].session_acceptance), ["一条", "两条"]);
     }
 
     #[test]
@@ -1060,7 +1060,7 @@ mod tests {
         snap("triage_replay", &replay_prompt(r, "work", "工作", "2026-12-05", &msgs, Some("- 规则A")), Some(r));
         let store = Todos::new(r);
         let open = store.list("work", false).unwrap();
-        let t3 = BTreeMap::from([(open[0].id.clone(), json!({"status": "executing"}))]);
+        let sessions = BTreeMap::from([(open[0].id.clone(), json!({"status": "executing"}))]);
         let closed = BTreeMap::from([(open[1].id.clone(), vec!["cnb:pr:7".to_string()])]);
         let m = |index: usize, id: &str, channel: &str, chat_type: &str, sender: &str, direction: &str, at_me: bool, content: &str, external: bool| IndexedMsg {
             index, id: id.into(), channel: channel.into(), chat_name: "研发群".into(), chat_type: chat_type.into(), sender: sender.into(),
@@ -1073,12 +1073,11 @@ mod tests {
         ];
         let opts = PromptOpts { memory: Some("- 规则A"), live_hints: false, today: Some("2026-12-05") };
         let sum = json!({"collectors": {"cnb": {"prs": 2}}});
-        snap("triage_domain_full", &build_domain_prompt(r, "work", "工作", "catchup_guard", &sum, &open, &open, &t3, &closed, &batch, false, &opts), Some(r));
+        snap("triage_domain_full", &build_domain_prompt(r, "work", "工作", "catchup_guard", &sum, &open, &open, &sessions, &closed, &batch, false, &opts), Some(r));
         snap("triage_domain_resumed", &build_domain_prompt(r, "work", "工作", "prescreen_guard", &json!({}), &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], true, &opts), Some(r));
         snap("triage_domain_mail_only", &build_domain_prompt(r, "work", "工作", "prescreen_guard", &json!({}), &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch[2..], false, &opts), Some(r));
-        util::write_json(&r.join("config/events.json"), &json!({"auto_t3_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
-        let t3_bin = crate::testkit::write_exec_script(r, "fake-t3.sh", "#!/bin/sh\nexit 0\n");
-        util::write_json(&r.join("config/runtime.json"), &json!({"t3_bin": t3_bin.to_string_lossy()})).unwrap();
+        util::write_json(&r.join("config/events.json"), &json!({"auto_session_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
+        crate::testkit::set_external_runner(r, "fake", "fake-runner.sh", "#!/bin/sh\nexit 0\n");
         util::write_json(&r.join("state/decisions.json"), &json!({date(): {"wx3:9": {"decision": "rejected", "title": "周报自动发群", "domain": "work"}}})).unwrap();
         let live = PromptOpts { memory: None, live_hints: true, today: Some("2026-12-05") };
         snap("triage_domain_live_hints", &build_domain_prompt(r, "work", "工作", "prescreen_guard", &json!({}), &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch[..1], false, &live), Some(r));
@@ -1103,14 +1102,14 @@ mod tests {
         assert!(replay.contains("#1|10:00|[group]dev|them@:@me confirm the plan\n") && replay.contains("#2|10:05||me>:on it\n") && replay.contains("\"summary\":\"1-2 sentence summary\""), "{replay}");
         let store = Todos::new(r);
         let open = store.list("work", false).unwrap();
-        let t3 = BTreeMap::from([(open[0].id.clone(), json!({"status": "executing"}))]);
+        let sessions = BTreeMap::from([(open[0].id.clone(), json!({"status": "executing"}))]);
         let closed = BTreeMap::from([(open[1].id.clone(), vec!["cnb:pr:7".to_string()])]);
         let mail = IndexedMsg { index: 1, id: "mail:x".into(), channel: MAIL_CHANNEL.into(), chat_name: "Invoice".into(), chat_type: "p2p".into(), sender: "billing <b@x.com>".into(),
             timestamp: "2026-12-05T11:00:00+08:00".into(), direction: "in".into(), at_me: false, content: "please pay".into(), external: true };
         let opts = PromptOpts { memory: Some("- rule A"), live_hints: false, today: Some("2026-12-05") };
-        let full = build_domain_prompt(r, "work", "Work", "catchup_guard", &json!({"collectors": {"cnb": {"prs": 2}}}), &open, &open, &t3, &closed, &[mail], false, &opts);
+        let full = build_domain_prompt(r, "work", "Work", "catchup_guard", &json!({"collectors": {"cnb": {"prs": 2}}}), &open, &open, &sessions, &closed, &[mail], false, &opts);
         en("triage_domain_full", &full);
-        assert!(full.contains("[T3 running: do not close;closed externally:cnb:pr:7]") || (full.contains("[T3 running: do not close]") && full.contains("[closed externally:cnb:pr:7]")), "{full}");
+        assert!(full.contains("[Task session running: do not close;closed externally:cnb:pr:7]") || (full.contains("[Task session running: do not close]") && full.contains("[closed externally:cnb:pr:7]")), "{full}");
         assert!(full.contains("[external]") && full.contains(crate::untrusted::BEGIN));
         en("triage_domain_resumed", &build_domain_prompt(r, "work", "Work", "prescreen_guard", &json!({}), &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], true, &opts));
         let reg = store.registry().unwrap();

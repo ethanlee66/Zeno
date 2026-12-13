@@ -1,0 +1,343 @@
+//! Built-in Antigravity CLI (`agy`) task runner adapter.
+//! Strictly uses official documented CLI flags (`--input-format stream-json`, `--output-format stream-json`,
+//! `--disable-slash-commands`, `--sandbox`, `--mode`, `--settings`, `--resume`) and session-scoped sandbox
+//! settings. Never passes `--dangerously-skip-permissions` and never mutates global user settings.
+use super::{
+    ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry, RUNNER_STRIP_ENV,
+    RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
+    managed_cli::{self, ManagedSessionMeta, TurnOutput},
+    trim_opt, valid_model_token, worktree_mgr,
+};
+use crate::{
+    brain::providers,
+    events::redact,
+    runtime,
+    util::{self, Result, expand, first_str, s},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+
+pub struct AgyRunner;
+
+const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
+type ModelCacheEntry = (PathBuf, Instant, Vec<String>);
+static MODEL_CACHE: LazyLock<Mutex<Option<ModelCacheEntry>>> = LazyLock::new(Default::default);
+
+fn runner_cfg(root: &Path) -> Value {
+    runtime::config(root)["task_runner"]["runners"]["agy"].clone()
+}
+
+pub fn find_binary(root: &Path) -> Result<PathBuf> {
+    let cfg = runner_cfg(root);
+    let configured = s(&cfg["binary"]);
+    if let Some(raw) = trim_opt(Some(&configured)) {
+        let p = expand(raw);
+        if p.is_file() { return Ok(p); }
+        return Err(format!("config/runtime.json 配置的 agy binary 不存在：{}", p.display()));
+    }
+    providers::resolve_binary(root, "agy")
+        .ok_or_else(|| "未找到 agy CLI（已检查 PATH 与 ~/.local/bin/agy），请先安装 Antigravity CLI 或在 config/runtime.json 配置 task_runner.runners.agy.binary".into())
+}
+
+fn effort_option() -> ModelOptionDesc {
+    ModelOptionDesc {
+        id: "effort".into(),
+        label: "思考深度".into(),
+        values: runtime::strings(&["low", "medium", "high", "xhigh", "max"]),
+        default: Some("high".into()),
+    }
+}
+
+fn push_model(list: &mut Vec<ModelEntry>, id: &str, label: Option<&str>) {
+    let clean = id.trim();
+    if clean.is_empty() || !valid_model_token(clean) || list.iter().any(|m| m.id == clean) { return; }
+    let opt = (!clean.to_ascii_lowercase().contains("orchestrator")).then(effort_option);
+    list.push(ModelEntry { id: clean.into(), label: trim_opt(label).unwrap_or(clean).into(), option: opt });
+}
+
+fn discover_cli_models(root: &Path, bin: &Path) -> Vec<String> {
+    if !cfg!(test) {
+        if let Ok(guard) = MODEL_CACHE.lock()
+            && let Some((cached_bin, at, items)) = guard.as_ref()
+            && cached_bin == bin && at.elapsed() < MODEL_CACHE_TTL
+        {
+            return items.clone();
+        }
+    }
+    let args = vec![bin.to_string_lossy().into_owned(), "models".into()];
+    let out = runtime::run_with_env(root, &args, 8.0, None, None, &BTreeMap::new(), RUNNER_STRIP_ENV);
+    let mut items = vec![];
+    if out.code == 0 {
+        for line in out.stdout.lines() {
+            let token = line.trim().trim_start_matches(['*', '-', '•', ' ']).split_whitespace().next().unwrap_or("");
+            if valid_model_token(token) && (token.contains('-') || token.contains('/')) && !token.eq_ignore_ascii_case("fetching") {
+                if !items.iter().any(|x| x == token) { items.push(token.to_string()); }
+            }
+        }
+    }
+    if !cfg!(test) && let Ok(mut guard) = MODEL_CACHE.lock() {
+        *guard = Some((bin.to_path_buf(), Instant::now(), items.clone()));
+    }
+    items
+}
+
+/// Official session-scoped `--settings` JSON restricting `agy` to the target workspace while denying
+/// sensitive credential paths and (when the workspace is outside `root`) Zeno's data root.
+pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only: bool) -> Value {
+    let ws = workspace.to_string_lossy().into_owned();
+    let mut deny: Vec<String> = providers::chat_secret_paths(root)
+        .into_iter()
+        .flat_map(|p| [format!("read_file({p})"), format!("write_file({p})")])
+        .collect();
+    let root_canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let ws_canon = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    if !ws_canon.starts_with(&root_canon) {
+        let r = root_canon.to_string_lossy().into_owned();
+        deny.push(format!("read_file({r})"));
+        deny.push(format!("write_file({r})"));
+    }
+    if design_only {
+        deny.extend(runtime::strings(&["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"]));
+        json!({
+            "toolPermission": "request-review",
+            "permissions": {
+                "allow": [format!("read_file({ws})")],
+                "deny": deny,
+            }
+        })
+    } else {
+        json!({
+            "toolPermission": "proceed-in-sandbox",
+            "enableTerminalSandbox": true,
+            "permissions": {
+                "allow": [format!("read_file({ws})"), format!("write_file({ws})")],
+                "deny": deny,
+            }
+        })
+    }
+}
+
+fn normalize_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => "auto",
+        "plan" => "plan",
+        _ => "accept-edits",
+    }
+}
+
+pub(crate) fn build_turn_args(
+    root: &Path,
+    meta: &ManagedSessionMeta,
+    bin: &Path,
+    settings_path: &Path,
+    timeout_secs: u64,
+) -> Vec<String> {
+    let cfg = runner_cfg(root);
+    let mode = if meta.design_only {
+        "plan"
+    } else {
+        normalize_mode(trim_opt(cfg["mode"].as_str()).unwrap_or("accept-edits"))
+    };
+    let mut args = vec![
+        bin.to_string_lossy().into_owned(),
+        "--input-format".into(), "stream-json".into(),
+        "--output-format".into(), "stream-json".into(),
+        "--disable-slash-commands".into(),
+        "--print-timeout".into(), format!("{timeout_secs}s"),
+        "--sandbox".into(),
+        "--mode".into(), mode.into(),
+        "--settings".into(), settings_path.to_string_lossy().into_owned(),
+    ];
+    if let Some(cid) = trim_opt(meta.native_session_id.as_deref()) {
+        args.extend(["--resume".into(), cid.into()]);
+    }
+    let effort = meta.model_options.get("effort")
+        .or_else(|| meta.model_options.get("thought_level"))
+        .map(String::as_str)
+        .unwrap_or("");
+    if let Some(model) = trim_opt(meta.model.as_deref()) {
+        // Strip legacy effort suffix when explicit effort is provided, matching `brain::providers`.
+        let use_effort = !effort.is_empty() && !model.to_ascii_lowercase().contains("orchestrator");
+        let base_model = if use_effort {
+            model.rsplit_once('-')
+                .filter(|(b, suf)| !b.is_empty() && providers::EFFORTS.contains(suf))
+                .map_or(model, |(b, _)| b)
+        } else {
+            model
+        };
+        args.extend(["--model".into(), base_model.into()]);
+        if use_effort { args.extend(["--effort".into(), effort.into()]); }
+    } else if !effort.is_empty() {
+        args.extend(["--effort".into(), effort.into()]);
+    }
+    args
+}
+
+pub(crate) fn parse_agy_stream_json(stdout: &str) -> (Option<String>, Option<String>, Option<String>, bool) {
+    let (mut conv_id, mut result_text, mut streamed, mut err, mut saw_success) = (None, None, String::new(), None, false);
+    for line in stdout.lines().map(str::trim).filter(|l| l.starts_with('{')) {
+        let Ok(doc) = serde_json::from_str::<Value>(line) else { continue };
+        if conv_id.is_none() {
+            conv_id = first_str(&doc, &["conversation_id", "conversationId", "session_id"])
+                .or_else(|| first_str(&doc["init"], &["conversation_id", "conversationId", "session_id"]))
+                .or_else(|| first_str(&doc["result"], &["conversation_id", "conversationId", "session_id"]))
+                .map(str::to_string);
+        }
+        let ev = s(&doc["event"]);
+        if ev == "result" || doc["result"].is_object() {
+            let res = if doc["result"].is_object() { &doc["result"] } else { &doc };
+            let status = s(&res["status"]).to_ascii_uppercase();
+            if status == "SUCCESS" || status == "OK" { saw_success = true; }
+            if let Some(r) = first_str(res, &["response", "text", "content"]).map(str::trim).filter(|t| !t.is_empty()) {
+                result_text = Some(r.to_string());
+            }
+            if !status.is_empty() && status != "SUCCESS" && status != "OK" {
+                err = first_str(res, &["error", "message"]).map(str::to_string).or(Some(format!("agy 返回状态 {status}")));
+            }
+        } else if ev == "error" {
+            err = first_str(&doc, &["error", "message"])
+                .or_else(|| first_str(&doc["error"], &["message"]))
+                .map(str::to_string);
+        } else if ev == "delta" || ev == "assistant" {
+            if let Some(chunk) = first_str(&doc, &["text", "delta", "content"]) {
+                streamed.push_str(chunk);
+            }
+        }
+    }
+    let final_text = result_text.or_else(|| (!streamed.trim().is_empty()).then(|| streamed.trim().to_string()));
+    (conv_id, final_text, err, saw_success)
+}
+
+pub fn execute_turn(
+    root: &Path,
+    meta: &ManagedSessionMeta,
+    prompt: &str,
+    stdout_log: &Path,
+    stderr_log: &Path,
+) -> Result<TurnOutput> {
+    let bin = find_binary(root)?;
+    let cwd = PathBuf::from(&meta.workspace_path);
+    let settings_path = stdout_log.with_extension("agy-settings.json");
+    let settings = build_session_settings(root, &cwd, meta.design_only);
+    util::write_json(&settings_path, &settings)?;
+    runtime::register_cleanup_file(&settings_path);
+    let timeout = managed_cli::timeout_secs(root);
+    let args = build_turn_args(root, meta, &bin, &settings_path, timeout);
+    let stdin_payload = format!("{}\n", json!({"event": "user", "message": {"content": prompt}}));
+    let out = runtime::run_with_env(
+        root,
+        &args,
+        (timeout + 30) as f64,
+        Some(&cwd),
+        Some(&stdin_payload),
+        &BTreeMap::new(),
+        RUNNER_STRIP_ENV,
+    );
+    runtime::unregister_cleanup_file(&settings_path);
+    let _ = fs::remove_file(&settings_path);
+    let _ = fs::write(stdout_log, &out.stdout);
+    let _ = fs::write(stderr_log, &out.stderr);
+    let (conv_id, text, parsed_err, saw_success) = parse_agy_stream_json(&out.stdout);
+    if out.code != 0 || (parsed_err.is_some() && !saw_success) {
+        let detail = parsed_err.unwrap_or_else(|| {
+            let raw = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+            redact(raw, 320)
+        });
+        return Ok(TurnOutput {
+            ok: false,
+            native_session_id: conv_id,
+            assistant_text: text,
+            error: Some(format!("agy 执行失败（exit {}）：{detail}", out.code)),
+        });
+    }
+    if !saw_success {
+        // Parity with `brain::providers`: exit 0 without a SUCCESS result event is a truncated / aborted turn.
+        return Ok(TurnOutput {
+            ok: false,
+            native_session_id: conv_id,
+            assistant_text: text,
+            error: Some(format!("agy 未返回最终结果（exit {}）", out.code)),
+        });
+    }
+    Ok(TurnOutput {
+        ok: true,
+        native_session_id: conv_id,
+        assistant_text: text,
+        error: None,
+    })
+}
+
+impl TaskRunner for AgyRunner {
+    fn id(&self) -> &str { "agy" }
+
+    fn capabilities(&self, root: &Path) -> RunnerCapabilities {
+        RunnerCapabilities {
+            id: "agy".into(),
+            label: "Antigravity CLI".into(),
+            manages_worktree: false,
+            supports_followup: true,
+            supports_design_mode: true,
+            supports_model_catalog: true,
+            supports_open_external: false,
+            worktree_root: Some(worktree_mgr::default_worktree_root(root)),
+        }
+    }
+
+    fn is_available(&self, root: &Path) -> Result<()> {
+        find_binary(root).map(|_| ())
+    }
+
+    fn list_models(&self, root: &Path) -> ModelCatalog {
+        let bin = find_binary(root).ok();
+        let available = bin.is_some();
+        let mut models = vec![];
+        for item in runner_cfg(root)["models"].as_array().into_iter().flatten() {
+            push_model(&mut models, &s(item), None);
+        }
+        if let Some(b) = bin {
+            for item in discover_cli_models(root, &b) {
+                push_model(&mut models, &item, None);
+            }
+        }
+        if models.is_empty() {
+            for (slug, lbl) in [
+                ("gemini-4-neon", "Gemini 4 Neon"),
+                ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+                ("gemini-4-carbon", "Gemini 4 Carbon"),
+                ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+                ("claude-opus-5-5", "Claude Opus 5.5"),
+                ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+            ] {
+                push_model(&mut models, slug, Some(lbl));
+            }
+        }
+        ModelCatalog {
+            available,
+            default: None,
+            providers: vec![ModelProviderEntry {
+                id: "agy".into(),
+                driver: "agy".into(),
+                label: "Antigravity".into(),
+                models,
+            }],
+        }
+    }
+
+    fn start_session(&self, root: &Path, req: &StartSessionRequest) -> Result<StartSessionResult> {
+        managed_cli::start_session(root, self.id(), req)
+    }
+
+    fn poll_status(&self, root: &Path, session_id: &str, messages: usize, _timeout_secs: f64) -> Result<SessionSnapshot> {
+        managed_cli::poll_status(root, session_id, messages)
+    }
+
+    fn send_followup(&self, root: &Path, session_id: &str, message: &str) -> Result<Value> {
+        managed_cli::send_followup(root, session_id, message)
+    }
+}

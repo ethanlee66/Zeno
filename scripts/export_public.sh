@@ -99,6 +99,11 @@ if [ "$EDITION" = "public" ]; then
   fi
   if [ -f "$TARGET/backend/Cargo.toml" ]; then
     perl -0pi -e 's/# export_public\.sh strips this stanza[^\n]*\n\[\[bin\]\]\nname = "wxquery3"\n[^\n]*\n\n?//' "$TARGET/backend/Cargo.toml"
+    perl -0pi -e 's/# export_public\.sh strips this stanza[^\n]*\n\[\[bin\]\]\nname = "zeno-runner-t3"\n[^\n]*\n\n?//' "$TARGET/backend/Cargo.toml"
+    perl -0pi -e 's/# Optional private T3 Code[^\n]*\nrunner-t3 = \[\]\n//' "$TARGET/backend/Cargo.toml"
+  fi
+  if [ -f "$TARGET/backend/src/lib.rs" ]; then
+    perl -0pi -e 's/#\[cfg\(feature = "runner-t3"\)\]\npub mod t3_runner;\n//' "$TARGET/backend/src/lib.rs"
   fi
   # Markdown private blocks (e.g. the README private-edition notice) are dropped, markers included.
   while IFS= read -r -d '' md; do
@@ -196,6 +201,18 @@ if [ "$EDITION" = "public" ]; then
     [ -n "$VAULT_PATHS" ] && echo "$VAULT_PATHS" >&2
     [ -n "$VAULT_TEXT" ] && echo "$VAULT_TEXT" >&2
     echo "Mark them export-ignore (.gitattributes private-only block) or remove the references." >&2
+    exit 1
+  fi
+  # Public edition must carry zero T3 Code sources, docs, config keys, or branding.
+  T3_PATHS="$(cd "$TARGET" && for p in backend/src/t3_runner backend/src/bin/zeno-runner-t3.rs backend/tests/t3_runner.rs \
+    backend/src/t3.rs docs/t3-cards.md docs/zh-CN/t3-cards.md; do [ -e "$p" ] && echo "$p"; done || true)"
+  T3_TEXT="$(cd "$TARGET" && grep -rnIE --exclude-dir=.git --exclude-dir=node_modules --exclude=export_public.sh --exclude=verify_export.sh \
+    't3\.codes|T3 Code|zeno-runner-t3|runner-t3|t3_runner|t3_coding_session|auto_t3_proposals|t3_bin|t3_base_dir|t3_models|t3-workspace|T3CODE_HOME|zeno_propose_t3_session|T3ApprovalCard|T3ModelPicker|/api/proposals/t3|/api/t3/|backend/src/t3\.rs' . | head -20 || true)"
+  if [ -n "$T3_PATHS" ] || [ -n "$T3_TEXT" ]; then
+    echo "EXPORT FAILED — private T3 runner sources or T3 Code references in the public export:" >&2
+    [ -n "$T3_PATHS" ] && echo "$T3_PATHS" >&2
+    [ -n "$T3_TEXT" ] && echo "$T3_TEXT" >&2
+    echo "Keep T3 integration inside the private-only block or remove public T3 references." >&2
     exit 1
   fi
 fi

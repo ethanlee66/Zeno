@@ -15,7 +15,7 @@ The project was formerly called Jarvis and is now Zeno. The new name is the only
 | MCP resources / prompts | `jarvis://...`, `jarvis_daily_triage` | `zeno://...`, `zeno_daily_triage` | `resources/read` and `prompts/get` accept the old names |
 | MCP server name | `jarvis` (`mcp__jarvis__*`, `jarvis-local`) | `zeno` (`mcp__zeno__*`, `zeno-local`) | Generated runner configs use the new name and remove the old entry from `.agents/mcp_config.json`; an old `jarvis` entry in agy's global config is still recognized and allowed |
 | Environment variables | `JARVIS_*` (`JARVIS_ROOT`, `JARVIS_WEBHOOK_URL`, `JARVIS_SUPERVISOR_*`, `JARVIS_LAUNCHD_PREFIX`, `JARVIS_LEAK_PATTERN`, …) | `ZENO_*` | `ZENO_*` is read first; if unset, `JARVIS_*` is used and a one-time deprecation notice is printed to stderr |
-| Built-in Keychain service names | `jarvis-webhook-url`, `jarvis-t3-webhook-url`, `jarvis-hook-<id>` defaults | `zeno-*` | Reads try `zeno-*` then fall back to `jarvis-*`; writes only go to `zeno-*`; old entries are never deleted |
+| Built-in Keychain service names | `jarvis-webhook-url`, `jarvis-hook-<id>` defaults | `zeno-*` | Reads try `zeno-*` then fall back to `jarvis-*`; writes only go to `zeno-*`; old entries are never deleted |
 | launchd default prefix | `com.jarvis` | `com.zeno` | Only affects launchd deployments without `launchd_prefix` |
 | Gemini skill | `integrations/gemini-skill/jarvis-triage` | `zeno-triage` | Packaging command in `integrations/gemini-skill/README.md` |
 

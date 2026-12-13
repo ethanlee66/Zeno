@@ -1,4 +1,4 @@
-// Coding Loop M3 sections for the T3 approval card: pre-dispatch (locate first) and design-first review.
+// Coding Loop M3 sections for the task session approval card: pre-dispatch (locate first) and design-first review.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AlertCircle, ChevronRight, FileSearch, FileText, Loader2, MessageSquareText } from "lucide-react";
 import { approveDesign, draftPreDispatchClarify, fetchDesign, reviseDesign } from "../api";
@@ -30,7 +30,7 @@ const Amber = ({ children }: { children: ReactNode }) => (
   </div>
 );
 
-/** Result of the read-only pre-dispatch locate pass on a pending T3 card. */
+/** Result of the read-only pre-dispatch locate pass on a pending task session card. */
 export function PreDispatchBlock({ proposal, formRepoPath, onProposal, onToast }: {
   proposal: ActionProposal; formRepoPath: string; onProposal: (next: ActionProposal) => void; onToast?: ToastFn;
 }) {

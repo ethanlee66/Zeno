@@ -79,7 +79,7 @@ interface TodayCockpitProps {
 
 type GroupBy = "urgency" | "domain" | "priority";
 type RowFx = { kind: "done" | "approved" | "later" | "rejected" | "snooze"; stage: "mark" | "leave" };
-const isClosedT3 = (p: ActionProposal) => p.status === "rejected" || p.status === "expired";
+const isClosedSession = (p: ActionProposal) => p.status === "rejected" || p.status === "expired";
 const GROUP_BY_KEY = "zeno.cockpit.groupBy";
 const prefersReducedMotion = () => typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 const waitMs = (ms: number) => new Promise<void>((r) => { window.setTimeout(r, ms); });
@@ -126,37 +126,37 @@ export function TodayCockpit({
   const queueResize = useResizableWidth({ storageKey: "zeno.layout.cockpitQueueWidth", defaultWidth: 420, min: 300, max: 680, containerRef: cockpitRef, minSiblingWidth: 360 });
   const todoActions = useTodoActions({ onChanged, onToast, onTodosReplaced });
 
-  const [t3Pending, setT3Pending] = useState<ActionProposal[]>([]);
-  const sessionT3KeysRef = useRef<Set<string>>(new Set());
+  const [sessionPending, setSessionPending] = useState<ActionProposal[]>([]);
+  const sessionProposalKeysRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     let cancelled = false;
-    void fetchProposals({ t3Live: true }).then((res) => {
+    void fetchProposals({ sessionLive: true }).then((res) => {
       if (cancelled) return;
       const next = (res.proposals ?? []).filter((p) => {
         const key = proposalEntityKey(p);
-        if (isClosedT3(p)) { sessionT3KeysRef.current.delete(key); return false; }
-        if (p.t3_active) sessionT3KeysRef.current.add(key);
-        return p.status === "pending_approval" || p.status === "failed" || p.status === "executing" || sessionT3KeysRef.current.has(key);
+        if (isClosedSession(p)) { sessionProposalKeysRef.current.delete(key); return false; }
+        if (p.session_active) sessionProposalKeysRef.current.add(key);
+        return p.status === "pending_approval" || p.status === "failed" || p.status === "executing" || sessionProposalKeysRef.current.has(key);
       });
-      setT3Pending((prev) => next.map((p) => {
+      setSessionPending((prev) => next.map((p) => {
         const old = prev.find((o) => o.id === p.id && o.domain === p.domain);
-        return old && old.updated_at === p.updated_at && old.content_hash === p.content_hash && old.t3_active === p.t3_active ? old : p;
+        return old && old.updated_at === p.updated_at && old.content_hash === p.content_hash && old.session_active === p.session_active ? old : p;
       }));
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [data.generated_at]);
 
-  const visibleT3 = useMemo(() => (domainScope === "all" ? t3Pending : t3Pending.filter((p) => p.domain === domainScope)), [t3Pending, domainScope]);
-  const updateT3 = useCallback((next: ActionProposal) => {
+  const visibleSessions = useMemo(() => (domainScope === "all" ? sessionPending : sessionPending.filter((p) => p.domain === domainScope)), [sessionPending, domainScope]);
+  const updateSessionProposal = useCallback((next: ActionProposal) => {
     const key = proposalEntityKey(next);
-    if (isClosedT3(next)) {
+    if (isClosedSession(next)) {
       // A cancelled/expired card leaves the queue right away instead of lingering struck-through.
-      sessionT3KeysRef.current.delete(key);
-      setT3Pending((prev) => prev.filter((p) => !(p.id === next.id && p.domain === next.domain)));
+      sessionProposalKeysRef.current.delete(key);
+      setSessionPending((prev) => prev.filter((p) => !(p.id === next.id && p.domain === next.domain)));
       return;
     }
-    sessionT3KeysRef.current.add(key);
-    setT3Pending((prev) => {
+    sessionProposalKeysRef.current.add(key);
+    setSessionPending((prev) => {
       const idx = prev.findIndex((p) => p.id === next.id && p.domain === next.domain);
       if (idx >= 0) return prev.map((p, i) => (i === idx ? next : p));
       return next.status === "pending_approval" || next.status === "failed" ? [next, ...prev] : prev;
@@ -171,8 +171,8 @@ export function TodayCockpit({
   const qLower = searchQuery.trim().toLowerCase();
   const matchesTodoQ = useCallback((t: TodoItem) => !qLower || `${t.text} ${t.details.join(" ")}`.toLowerCase().includes(qLower), [qLower]);
   const matchesBriefQ = useCallback((e: BriefEntity) => !qLower || `${e.item.title} ${e.item.bullets.join(" ")} ${e.todo?.text ?? ""}`.toLowerCase().includes(qLower), [qLower]);
-  const queue = useMemo(() => withoutProposalTodos(buildQueue(brief, data.todos, domainScope, domains.ids, localDecisions, attention, now), visibleT3), [brief, data.todos, domainScope, domains.ids, localDecisions, attention, now, visibleT3]);
-  const queueUnfiltered = useMemo(() => (attention ? withoutProposalTodos(buildQueue(brief, data.todos, domainScope, domains.ids, localDecisions, null, now), visibleT3) : queue), [attention, brief, data.todos, domainScope, domains.ids, localDecisions, now, queue, visibleT3]);
+  const queue = useMemo(() => withoutProposalTodos(buildQueue(brief, data.todos, domainScope, domains.ids, localDecisions, attention, now), visibleSessions), [brief, data.todos, domainScope, domains.ids, localDecisions, attention, now, visibleSessions]);
+  const queueUnfiltered = useMemo(() => (attention ? withoutProposalTodos(buildQueue(brief, data.todos, domainScope, domains.ids, localDecisions, null, now), visibleSessions) : queue), [attention, brief, data.todos, domainScope, domains.ids, localDecisions, now, queue, visibleSessions]);
 
 
   const att = useMemo(() => {
@@ -203,10 +203,10 @@ export function TodayCockpit({
   const doneRows = useMemo(() => (qLower ? doneAll.filter((e) => matchesTodoQ(e.todo)) : doneAll), [doneAll, qLower, matchesTodoQ]);
 
   const proposalRows = useMemo<ProposalEntity[]>(() =>
-    visibleT3
+    visibleSessions
       .map((proposal): ProposalEntity => ({ kind: "proposal", key: proposalEntityKey(proposal), proposal, todo: proposal.todo_id ? (data.todos[proposal.domain] ?? []).find((t) => t.id === proposal.todo_id) ?? null : null }))
       .filter((e) => (!attention || (e.todo && matchesAttention(e.todo, attention, now))) && (!qLower || `${e.proposal.payload.title} ${e.proposal.payload.reason ?? ""} ${e.proposal.payload.repo_name} ${e.proposal.payload.prompt}`.toLowerCase().includes(qLower))),
-    [visibleT3, data.todos, attention, now, qLower]
+    [visibleSessions, data.todos, attention, now, qLower]
   );
 
   const rows = useMemo<QueueEntity[]>(() =>
@@ -216,7 +216,7 @@ export function TodayCockpit({
   );
 
   const counts: Record<Segment, number> = {
-    queue: visibleT3.filter((p) => p.status === "pending_approval" || p.status === "failed").length + queueUnfiltered.awaitingRows.length + queueUnfiltered.pendingBrief.length + queueUnfiltered.activeRows.length + queueUnfiltered.todoRows.length,
+    queue: visibleSessions.filter((p) => p.status === "pending_approval" || p.status === "failed").length + queueUnfiltered.awaitingRows.length + queueUnfiltered.pendingBrief.length + queueUnfiltered.activeRows.length + queueUnfiltered.todoRows.length,
     snoozed: snoozedAll.length,
     done: doneAll.length,
   };
@@ -353,7 +353,7 @@ export function TodayCockpit({
   const showDomainOnRow = domainScope === "all" && !(segment === "queue" && groupBy === "domain");
   const showPriorityOnRow = !(segment === "queue" && groupBy === "priority");
   const hasTodayQueueItems = proposalRows.length > 0 || awaitingRows.length > 0 || pendingBriefRows.length > 0 || filteredActiveRows.length > 0 || filteredTodoRows.length > 0;
-  const pendingT3Count = proposalRows.filter((e) => e.proposal.status === "pending_approval" || e.proposal.status === "failed").length;
+  const pendingSessionCount = proposalRows.filter((e) => e.proposal.status === "pending_approval" || e.proposal.status === "failed").length;
 
   const renderRow = (e: QueueEntity, opts: { isActive?: boolean; showDomain: boolean; showPriority: boolean; seg?: Segment; layoutPrefix?: string }) => {
     const t = e.kind === "todo" ? e.todo : opts.isActive && e.kind === "brief" ? entityTodo(e) : null;
@@ -377,7 +377,7 @@ export function TodayCockpit({
   const detail = (
     <DetailPane
       entity={detailEntity} now={now} domainScope={domainScope} data={data} detailRef={detailRef}
-      onOpenMessage={onOpenMessage} onAskZeno={onAskZeno} onChanged={onChanged} onProposalUpdated={updateT3} onToast={onToast}
+      onOpenMessage={onOpenMessage} onAskZeno={onAskZeno} onChanged={onChanged} onProposalUpdated={updateSessionProposal} onToast={onToast}
       onClose={isWide ? undefined : () => select(null)}
       actionBar={detailEntity && detailEntity.kind !== "proposal" ? (
         <ActionBar
@@ -465,7 +465,7 @@ export function TodayCockpit({
             {segment === "queue" ? (
               <div className="space-y-4">
                 {proposalRows.length > 0 && (
-                  <QueueSection title={pendingT3Count > 0 ? tc.t3Pending : tc.t3Cards} count={pendingT3Count || proposalRows.length} accent="amber">
+                  <QueueSection title={pendingSessionCount > 0 ? tc.sessionPending : tc.sessionCards} count={pendingSessionCount || proposalRows.length} accent="amber">
                     {proposalRows.map((e) => renderRow(e, { showDomain: domainScope === "all", showPriority: true, layoutPrefix: `q-${domainScope}` }))}
                   </QueueSection>
                 )}
@@ -669,7 +669,7 @@ function QueueRow({ e, now, segment, isActive, selected, showDomain, showPriorit
     accentColor = domains.colorOf(p.domain); mutedBar = isRejected; dim = isExecuted || isRejected; done = isRejected;
     title = rowTitle(p.payload.title);
     const st = p.status === "executing" ? { text: ts.creating, cls: "text-indigo-600" }
-      : isExecuted && p.t3_active ? { text: ts.t3Running, cls: "text-indigo-600" }
+      : isExecuted && p.session_active ? { text: ts.sessionRunning, cls: "text-indigo-600" }
       : isExecuted ? { text: ts.created, cls: "text-emerald-600" }
       : isFailed ? { text: ts.createFailed, cls: "text-rose-600" }
       : isRejected ? { text: p.status === "expired" ? ts.expired : ts.cancelled, cls: "text-stone-400" } : null;

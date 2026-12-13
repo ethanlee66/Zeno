@@ -1015,7 +1015,7 @@ mod tests {
         ]).unwrap();
         let store = Todos::new(r);
         let tid = s(&store.add("work", "triage", "P2", "查看两个需求文档，做采集工具 `wx3:901`", &json!({})).unwrap()["todo"]["id"]);
-        let card = crate::proposals::create_t3_proposal(r, crate::proposals::CreateT3ProposalInput {
+        let card = crate::proposals::create_session_proposal(r, crate::proposals::CreateSessionProposalInput {
             domain: "work".into(), todo_id: Some(tid), created_by: "auto_triage".into(), title: "采集工具".into(), prompt: "按需求文档做采集工具".into(),
             workspace_kind: Some("session_dir".into()), ..Default::default()
         }).unwrap();

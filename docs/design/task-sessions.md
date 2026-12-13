@@ -1,9 +1,9 @@
 # Zeno 任务会话设计（Task Sessions v1：M1 + M2）
 
-> **English summary:** Generalizes T3 cards from "code-only" to free-form *task sessions* (research, review, writing, data tidy, code). M1: one prompt builder for every entry point (untrusted framing + hard rules everywhere), an acceptance checklist on every card, a per-session workspace with an `inputs/` → `deliverables/` + `DELIVERY.md` contract, harvest that archives deliverables, triage that drafts cards for any executable work (never bookings, appointments or errands), and the console rename. M2: zero-context review of non-code deliverables against the checklist, bounded rework, and owner feedback written back as *pending* memory proposals. Code tasks keep the existing coding loop unchanged. The document below is in Chinese.
+> **English summary:** Generalizes task session cards from "code-only" to free-form *task sessions* (research, review, writing, data tidy, code). M1: one prompt builder for every entry point (untrusted framing + hard rules everywhere), an acceptance checklist on every card, a per-session workspace with an `inputs/` → `deliverables/` + `DELIVERY.md` contract, harvest that archives deliverables, triage that drafts cards for any executable work (never bookings, appointments or errands), and the console rename. M2: zero-context review of non-code deliverables against the checklist, bounded rework, and owner feedback written back as *pending* memory proposals. Code tasks keep the existing coding loop unchanged. The document below is in Chinese.
 
 > 状态：已拍板（2026-12-11，见 §0.3 与 §7），按 M1 → M2 实施。M1 后端已实现（偏差见 §8）；M2 后端已实现（2026-12-11，偏差见 §9），控制台界面待接入。M5 回收已实现（2026-12-11，后端 + 控制台，偏差见 §10.6）。附件采集（§11）已实现邮件 + 飞书 + 卡片 / 控制台接入（2026-12-11，偏差见 §11.7）；微信部分留给私有构建。 M4 拆分与汇总已实现（2026-12-11，后端 + 控制台，偏差见 §13.3）。全自动模式（§15）已实现（2026-12-11，后端 + 控制台，偏差见 §15.3）。
-> 依据：主人 2026-12-11 的三项拍板（§0.3）；现有实现 `proposals.rs`、`t3.rs`、`verify/`、`artifacts.rs`、`chat_attachments.rs`、`evolution/`、`evidence.rs`；设计参考 [coding-loop.md](coding-loop.md)、[memory-system.md](memory-system.md)。
+> 依据：主人 2026-12-11 的三项拍板（§0.3）；现有实现 `proposals.rs`、`runners/`、`verify/`、`artifacts.rs`、`chat_attachments.rs`、`evolution/`、`evidence.rs`；设计参考 [coding-loop.md](coding-loop.md)、[memory-system.md](memory-system.md)。
 > 本文件不含凭据或个人数据；示例均为占位。
 
 ---
@@ -14,18 +14,18 @@
 
 借鉴「多进程而非多 Bot」的思路：一个统一入口 + 一个顶级模型 + 一套共享 Skills；主 Agent 按任务开独立会话，需要独立审查时启动全新上下文，任务结束后回收并汇总。
 
-Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 Bot）、一个「大脑」、按任务开 T3 会话、代码的零上下文验收。常驻边界是**域**（权限隔离、长期记忆、定时任务），不是岗位；会话按需启动、执行完即退出。
+Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 Bot）、一个「大脑」、按任务开 任务会话、代码的零上下文验收。常驻边界是**域**（权限隔离、长期记忆、定时任务），不是岗位；会话按需启动、执行完即退出。
 
 ### 0.2 现状差距（已核实）
 
 | # | 差距 | 位置 |
 |---|---|---|
-| G1 | 会话规则只为代码写：「先排查、只改本仓库代码、在 worktree 分支修复」 | `scripts/prompts/*/t3_auto_triage_rules.md`；`proposals.rs:703` |
+| G1 | 会话规则只为代码写：「先排查、只改本仓库代码、在 worktree 分支修复」 | `scripts/prompts/*/session_code_rules.md`；`proposals.rs:703` |
 | G2 | **控制台「起草」路径无不可信隔离、无硬性规则**，消息原文直接拼进 Prompt | `manual_prompt`（`proposals.rs:708`，`:749-753`） |
 | G3 | 无仓库时退回**按域共用**的临时目录，多个会话互相污染、无法单独回收 | `projects::scratch_workspace`（`projects.rs:334-350`） |
-| G4 | 收割只取最后一条回复（≤1,500 字），不收文件 | `parse_finished_t3`（`proposals.rs:961`）、`attach_t3_artifact`（`:798`） |
+| G4 | 收割只取最后一条回复（≤1,500 字），不收文件 | `parse_finished_session`（`proposals.rs:961`）、`attach_session_artifact`（`:798`） |
 | G5 | 验收只认 git 改动，非 git 目录直接「不可核验」 | `verify/mod.rs:478` |
-| G6 | 分拣只为 Bug / 需求 / 故障起草卡片；控制台起草按钮仅对「像代码」的待办出现 | `triage_auto_t3.md`；`DetailPane.tsx:39-53` |
+| G6 | 分拣只为 Bug / 需求 / 故障起草卡片；控制台起草按钮仅对「像代码」的待办出现 | `triage_auto_session.md`；`DetailPane.tsx:39-53` |
 | G7 | 驳回卡片、驳回验收都不记原因；记忆提议的证据类型不含卡片 / 验收 | `proposals.rs:936`；`verify/mod.rs:603`；`evidence.rs:31-37` |
 | G8 | 微信 / 邮件附件未落盘（微信仅 `[文件] 标题`，邮件仅 `{name,size}`） | `vault/parser.rs:311,344`；`sync/mail/normalize.rs:168-171` |
 
@@ -62,7 +62,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 | `repo` | 目标是 git 仓库但不建 worktree | 同上，但不开分支 | 现有编码闭环（快照主工作区） |
 | `session_dir` **（新增）** | 没有目标仓库，或目标是非 git 目录 | 通用规则（§2.4） | 非代码验收（§3） |
 
-卡片的持久化 kind 仍为 `t3_coding_session`（已落盘，改名需迁移，不值得）；新增 `payload.workspace_kind` 字段区分形态，旧卡片按 `repo.is_git && use_worktree` 推导。
+卡片的持久化 kind 仍为 `task_session`（已落盘，改名需迁移，不值得）；新增 `payload.workspace_kind` 字段区分形态，旧卡片按 `repo.is_git && use_worktree` 推导。
 
 ---
 
@@ -89,16 +89,16 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 - **字段**：`payload.acceptance: Vec<String>`，3–7 条，每条一句可核对的陈述（例：「至少比较两种接入方式」「每条结论注明来源」「附一条不超过 150 字的回复草稿」）。
 - **生成**：
-  - 后台分拣：分拣 JSON 新增 `t3_acceptance`，与 `t3_summary` 一起产出（不额外调用模型）。
-  - 问 Zeno：`zeno_t3_proposal` / `propose_t3_session` 增加 `acceptance` 参数，由大脑填写。
+  - 后台分拣：分拣 JSON 新增 `session_acceptance`，与 `session_summary` 一起产出（不额外调用模型）。
+  - 问 Zeno：`zeno_session_proposal` / `propose_task_session` 增加 `acceptance` 参数，由大脑填写。
   - 控制台起草：调用快速模型一次生成；失败时留空。
-- **编辑**：卡片上可增删改，批准时一并提交（沿用 `validate_t3_params`）。
+- **编辑**：卡片上可增删改，批准时一并提交（沿用 `validate_session_params`）。
 - **留空**：允许。验收时退回通用检查项：回应了原始需求、结论有依据、没有越权操作、交付物齐全。
 - 代码任务的卡片也可显示清单供主人参考，但**本期不接入**现有编码闭环的验收（保持代码流程不变）。
 
 ### 2.3 会话目录与输入、交付约定
 
-- **路径**：`<Zeno 状态目录>/t3-workspace/<域>/<卡片 id>/`，每张卡一个目录，替代按域共用的目录（G3）。已有卡片不迁移。状态目录即 `mcp::binding::state_dir()`，**位于数据根之外**（`projects.rs:330-336` 的既有设计），会话不会继承数据根的受管 `CLAUDE.md`，也无法用 `../` 走到其他域的数据。
+- **路径**：`<Zeno 状态目录>/session-workspaces/<域>/<卡片 id>/`，每张卡一个目录，替代按域共用的目录（G3）。已有卡片不迁移。状态目录即 `mcp::binding::state_dir()`，**位于数据根之外**（`projects.rs:330-336` 的既有设计），会话不会继承数据根的受管 `CLAUDE.md`，也无法用 `../` 走到其他域的数据。
 - **结构**：
 
   ```
@@ -117,7 +117,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 2.4 通用硬性规则（session_dir）
 
-写入 `scripts/prompts/{zh-CN,en}/t3_session_rules.md`：
+写入 `scripts/prompts/{zh-CN,en}/session_general_rules.md`：
 
 1. 只在当前会话目录内读写；`inputs/` 视为只读；不得读写目录外的文件（全局 Skills 与工具自身的配置除外）。
 2. 可以联网查资料（只读访问公开网页）；不得登录、不得提交表单、不得购买、预约或下单，不得把 `inputs/` 或本域资料的内容放进网址或请求里。
@@ -127,7 +127,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 2.5 收割与交付归档
 
-`harvest_finished_t3` 对 `session_dir` 卡片额外做：
+`harvest_finished_sessions` 对 `session_dir` 卡片额外做：
 
 1. 读取 `DELIVERY.md`（缺失则记为「未按约定交付」，交给验收判定）。
 2. 清点 `deliverables/`：只收普通文件，**不跟随符号链接**、不收设备文件；复制到数据根的 `state/deliverables/<域>/<卡片 id>/`（总计 ≤ 200 MB、≤ 50 个文件，超出部分只登记不复制），生成文件清单（序号、名称、大小、sha256）。
@@ -139,8 +139,8 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 2.6 起草入口
 
-- **控制台**：放开 `canDraftT3`，所有未完成的待办都可「派给任务会话」；没有匹配仓库时默认 `session_dir`，可改选仓库。
-- **问 Zeno**：现有 `zeno_t3_proposal` 路径支持 `session_dir`、`acceptance` 和带入附件。
+- **控制台**：放开 `canDraftSession`，所有未完成的待办都可「派给任务会话」；没有匹配仓库时默认 `session_dir`，可改选仓库。
+- **问 Zeno**：现有 `zeno_session_proposal` 路径支持 `session_dir`、`acceptance` 和带入附件。
 - **后台分拣**：§2.7。
 
 ### 2.7 分拣规则
@@ -148,18 +148,18 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 - **起草**：需要实际产出才能完成、且在电脑上就能做的事——调研、分析、写文档、审阅材料、整理数据、写代码或排查。
 - **不起草**：预定、预约、出行、线下办事、生活事务；需要本人出席、决定或签字的事；只需一两句话就能答复的消息；他人已认领或已闭环的事。
 - **实现**：
-  - 重写 `triage_auto_t3.md`（中英）；分拣 JSON 新增 `t3_acceptance`；`t3_repo` 留空时走 `session_dir`。
-  - 服务端兜底：`propose_auto_t3` 对 `session_dir` 卡片要求 `t3_acceptance` 非空（分拣说不出怎样算做完，多半不是可执行任务）。
-  - ~~非代码卡片**单独计数**：新增 `max_general_per_day`（默认每域 2 张），不挤占代码卡片的 `max_per_day`。~~ **主人修正 2026-12-12：取消每日上限**（`max_per_day` / `max_general_per_day` 读取时忽略，控制台保存时丢弃）。全自动域里每日上限会静默挡住「每个需求 → 自动全闭环」，节流只交给全自动的同时执行上限（`auto_mode.max_running`）。只保留固定的**防失控保护**（无配置、无开关，`proposals::AUTO_T3_RUNAWAY_GUARD = 20`）：同一域当天自动起草的卡片（代码 + 非代码合计，按 `created_by: auto_triage` 与本地日期计数）满 20 张后，该域当天后续自动起草一律跳过（`skipped: "runaway_guard"`），并按域每天只提醒一次主人（桌面通知 + 主会话事件 `auto_draft_guard`；当天已提醒记在 `state/proposals/<域>/auto_guard.idx`）。
+  - 重写 `triage_auto_session.md`（中英）；分拣 JSON 新增 `session_acceptance`；`session_repo` 留空时走 `session_dir`。
+  - 服务端兜底：`propose_auto_session` 对 `session_dir` 卡片要求 `session_acceptance` 非空（分拣说不出怎样算做完，多半不是可执行任务）。
+  - ~~非代码卡片**单独计数**：新增 `max_general_per_day`（默认每域 2 张），不挤占代码卡片的 `max_per_day`。~~ **主人修正 2026-12-12：取消每日上限**（`max_per_day` / `max_general_per_day` 读取时忽略，控制台保存时丢弃）。全自动域里每日上限会静默挡住「每个需求 → 自动全闭环」，节流只交给全自动的同时执行上限（`auto_mode.max_running`）。只保留固定的**防失控保护**（无配置、无开关，`proposals::AUTO_SESSION_RUNAWAY_GUARD = 20`）：同一域当天自动起草的卡片（代码 + 非代码合计，按 `created_by: auto_triage` 与本地日期计数）满 20 张后，该域当天后续自动起草一律跳过（`skipped: "runaway_guard"`），并按域每天只提醒一次主人（桌面通知 + 主会话事件 `auto_draft_guard`；当天已提醒记在 `state/proposals/<域>/auto_guard.idx`）。
   - 始终开启，不设开关（§7 决策 5）。
-  - `t3_acceptance` 非空只是弱约束（模型总能填出来），真正的防线是主人批准（全自动域为验收与对外动作草稿），防失控保护只兜底异常洪峰。
+  - `session_acceptance` 非空只是弱约束（模型总能填出来），真正的防线是主人批准（全自动域为验收与对外动作草稿），防失控保护只兜底异常洪峰。
 - 「自动起草」只是起草；启动仍需主人批准。
 
 ### 2.8 界面改名
 
-- 「T3 开发卡片」「T3 Code 会话」→「任务会话」；设置项「编码闭环」→「任务会话」，标签为「质检与交付」｜「工作区」。
+- 「任务会话卡片」「任务执行器 会话」→「任务会话」；设置项「编码闭环」→「任务会话」，标签为「质检与交付」｜「工作区」。
 - 卡片新增：工作区形态（仓库名或「会话目录」）、可编辑的验收清单、输入材料列表。
-- 范围：`web/src/i18n/{zh-CN,en}/` 中的 `todos.ts`、`verify.ts`、`ask.ts`、`settingsBot.tsx`、`errors.ts`、`settingsCoding.ts`、`worktrees.ts`，以及后端 `prompts.rs`（`ctool.propose_t3_session*`）、`proposals.rs:615,621`、`i18n.rs` 的 `notify.t3_*`。MCP 工具名 `zeno_propose_t3_session` 不改（对外契约）。
+- 范围：`web/src/i18n/{zh-CN,en}/` 中的 `todos.ts`、`verify.ts`、`ask.ts`、`settingsBot.tsx`、`errors.ts`、`settingsCoding.ts`、`worktrees.ts`，以及后端 `prompts.rs`（`ctool.propose_task_session*`）、`proposals.rs:615,621`、`i18n.rs` 的 `notify.session_*`。MCP 工具名 `zeno_propose_task_session` 不改（对外契约）。
 
 ---
 
@@ -188,7 +188,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 3.3 返工
 
-- 返工单为通用版 `fix_ticket`：逐条列出未通过的验收项与阻塞问题，要求在原目录修改并更新 `DELIVERY.md`。经 `t3::send_message` 发回原会话。
+- 返工单为通用版 `fix_ticket`：逐条列出未通过的验收项与阻塞问题，要求在原目录修改并更新 `DELIVERY.md`。经 `runners::send_followup` 发回原会话。
 - **默认建议模式**：非代码任务不自动返工，卡片上给出「发回返工」按钮（可附一句说明）。设置「任务会话 → 质检与交付」新增开关「非代码任务自动返工」，默认关闭。
 - 熔断沿用：轮数上限、同错重复、预算耗尽即停。
 
@@ -238,7 +238,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
   - 五个入口生成的 Prompt 都含 `UNTRUSTED` 包裹与对应硬性规则（含控制台起草）；快照测试中英各一份。
   - `session_dir` 每卡独立；批准时复制输入、未批准不复制；大小上限生效。
   - 收割：有 / 无 `DELIVERY.md`、交付物超限、清单与 sha256 正确；下载接口跨域访问返回 403/404。
-  - 分拣：可执行事项产生 `session_dir` 卡片；预约 / 生活类事项不产生；无 `t3_acceptance` 的非代码卡片被拒。
+  - 分拣：可执行事项产生 `session_dir` 卡片；预约 / 生活类事项不产生；无 `session_acceptance` 的非代码卡片被拒。
   - 验收：清单逐条映射；越权迹象判不通过；返工单内容；熔断。
   - 反馈：驳回原因持久化；`task:` 证据跨域不可引用；记忆提议为待审批状态。
 - **端到端（demo 数据）**：
@@ -274,7 +274,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 | # | 设计 | 实现 |
 |---|---|---|
-| 1 | `t3_repo` 留空走 `session_dir` | 所有入口留空时仍先按关键词匹配仓库（本域 → 其他域），无匹配才用会话目录；去掉了原来「退回本域第一个仓库」的兜底 |
+| 1 | `session_repo` 留空走 `session_dir` | 所有入口留空时仍先按关键词匹配仓库（本域 → 其他域），无匹配才用会话目录；去掉了原来「退回本域第一个仓库」的兜底 |
 | 2 | 分拣生成的标题 / 摘要放 `[任务]` | 后台分拣的 `[任务]` 为固定说明，待办标题与自动摘要仍放 `[背景材料]`（更严格）；控制台起草把扁平化后的标题放 `[任务]` |
 | 3 | Prompt 一次组装 | 卡片上保存的 `payload.prompt` 只含 `[任务]` + `[背景材料]`；`[验收清单]`、`[工作区约定]`、`[硬性规则]` 在批准发送时按最终工作区形态追加，主人改清单 / 改仓库后规则仍正确；顺序为背景材料在验收清单之前 |
 | 4 | 旧卡片按 `is_git && use_worktree` 推导形态 | 另加 `payload.task_session_version`（旧卡片为 0）：旧卡片保留原 Prompt 与共享临时目录，不做输入复制和交付归档 |
@@ -283,7 +283,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 | 7 | 收割后排队验收 | M1 中会话目录卡片收割后不进入编码闭环队列（非代码验收是 M2），始终通知主人 |
 | 8 | 回复草稿进入 `auto_draft_reply` 流程 | 收割时直接把 `DELIVERY.md` 的「回复草稿 / Reply draft」段写入 outbox 草稿（不再调用模型改写），沿用 `coding_loop.auto_draft_reply`、关联待办、本域来源消息与域守卫四个前提；结果记在 `receipt.delivery` |
 | 9 | 下载接口 | 序号从 1 开始；返回前按清单核对大小与 sha256，不一致返回 404 |
-| 10 | 分拣起草始终开启 | 没有新增开关，但仍受既有 `auto_t3_proposals.enabled`（及 t3 CLI 可用）约束 |
+| 10 | 分拣起草始终开启 | 没有新增开关，但仍受既有 `auto_session_proposals.enabled`（及 任务执行器 CLI 可用）约束 |
 
 ## 9. 实现偏差（M2 后端，2026-12-11）
 
@@ -311,10 +311,10 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 | 对象 | 条件（全部满足才算「可回收」） |
 |---|---|
-| **worktree**（`~/.t3/worktrees/` 下、登记在仓库 `git worktree list` 中） | 已合入（`merged == true`，执行时重算）；无修改、无未跟踪文件；未锁定；不是主工作区；关联卡片的 T3 会话不在运行中；且匹配方式为 `branch` / `path`。`dir_prefix`（按目录推测）与未关联的 worktree 不算「可回收」，但主人可以逐个勾选并二次确认后回收 |
-| **会话目录**（`<状态目录>/t3-workspace/<域>/<卡片 id>/`） | 卡片已执行且已收割；交付物已归档（`receipt.delivery` 存在）；验收不在排队、运行或等待返工；会话不在运行中；最近一次收割距今 ≥ 3 天 |
+| **worktree**（`<state dir>/worktrees/` 下、登记在仓库 `git worktree list` 中） | 已合入（`merged == true`，执行时重算）；无修改、无未跟踪文件；未锁定；不是主工作区；关联卡片的 任务会话不在运行中；且匹配方式为 `branch` / `path`。`dir_prefix`（按目录推测）与未关联的 worktree 不算「可回收」，但主人可以逐个勾选并二次确认后回收 |
+| **会话目录**（`<状态目录>/session-workspaces/<域>/<卡片 id>/`） | 卡片已执行且已收割；交付物已归档（`receipt.delivery` 存在）；验收不在排队、运行或等待返工；会话不在运行中；最近一次收割距今 ≥ 3 天 |
 | **失效登记**（`prunable`：目录已不存在的 worktree 记录） | 主人确认后对该仓库执行 `git worktree prune` |
-| **残留目录**（在 `~/.t3/worktrees/` 下但没有任何仓库登记） | 只展示路径和大小，**不提供删除** |
+| **残留目录**（在 `<state dir>/worktrees/` 下但没有任何仓库登记） | 只展示路径和大小，**不提供删除** |
 
 ### 10.2 执行步骤（worktree）
 
@@ -330,7 +330,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 10.3 执行步骤（会话目录）
 
-1. 重新校验条件；路径必须规范化后严格位于 `<状态目录>/t3-workspace/<域>/` 下且为卡片 id 目录本身。
+1. 重新校验条件；路径必须规范化后严格位于 `<状态目录>/session-workspaces/<域>/` 下且为卡片 id 目录本身。
 2. 删除目录（不跟随符号链接）；已归档的交付物（数据根 `state/deliverables/`）保留不动。
 3. 在卡片收据上记录 `workspace_reclaimed_at`，写回收日志。
 
@@ -344,26 +344,26 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 10.5 不做
 
-- 不自动回收（不定时删除）；不删除未合入、有改动或残留目录；不动主工作区与非 `~/.t3/worktrees/` 下的 worktree。
+- 不自动回收（不定时删除）；不删除未合入、有改动或残留目录；不动主工作区与非 `<state dir>/worktrees/` 下的 worktree。
 
 ### 10.6 实现偏差（2026-12-11）
 
-实现：`backend/src/reclaim.rs`（预览 / 执行 / 日志）+ `worktrees.rs`（清单新增字段）；接口 `GET /api/t3/worktrees`（新增 `reclaimable` / `confirmable` / `reclaim_blockers`、`session_dirs`、`strays`、`prunable`、`totals.reclaimable{,_bytes}`）、`POST /api/t3/reclaim/preview`、`POST /api/t3/reclaim`、`GET /api/t3/reclaim/log?domain=&limit=`。
+实现：`backend/src/reclaim.rs`（预览 / 执行 / 日志）+ `worktrees.rs`（清单新增字段）；接口 `GET /api/worktrees`（新增 `reclaimable` / `confirmable` / `reclaim_blockers`、`session_dirs`、`strays`、`prunable`、`totals.reclaimable{,_bytes}`）、`POST /api/reclaim/preview`、`POST /api/reclaim`、`GET /api/reclaim/log?domain=&limit=`。
 
 | # | 设计 | 实现 |
 |---|---|---|
-| 1 | worktree「会话不在运行中」 | 关联卡片另需验收不在进行中（状态只能是 `ready` / `blocked` / `escalated` / `error` / `cancelled` 或无记录，否则 `verification_active`）；有待回复的追问（`pending_nonce`）即视为运行中。T3 无法回答（会话已删、CLI 缺失）时：卡片已收割则视为已结束，否则 `session_unknown`，不可回收 |
+| 1 | worktree「会话不在运行中」 | 关联卡片另需验收不在进行中（状态只能是 `ready` / `blocked` / `escalated` / `error` / `cancelled` 或无记录，否则 `verification_active`）；有待回复的追问（`pending_nonce`）即视为运行中。执行器无法回答（会话已删、CLI 缺失）时：卡片已收割则视为已结束，否则 `session_unknown`，不可回收 |
 | 2 | 备份引用 `refs/zeno/archive/<分支名或路径摘要>` | `refs/zeno/archive/<分支 slug>-<路径 sha256 前 8 位>`，slug 只保留 `[A-Za-z0-9_]`，其余替换为 `-`（≤ 60 字符）；游离 HEAD 用 `detached-<sha8>`。同名引用已指向同一 HEAD 则复用；指向别处则加 `-<sha8>` 后缀，仍冲突则跳过（`archive_ref_conflict`）。用 `update-ref <ref> <head> ""` 只在不存在时创建 |
 | 3 | `git branch -D <分支>`（分支未在别处检出） | 另外永不删除 `main` / `master` / 合入目标分支及主工作区检出的分支（`branch_keep`）；删除前在 `worktree remove` 之后重新读取 `worktree list`。删除失败只记在结果 `detail`，不算失败。恢复命令：分支已删时 `git -C <仓库> worktree add -b <分支> <路径> <ref>`，否则不带 `-b` |
 | 4 | 回收后的卡片 | 关联卡片（含 `dir_prefix` 确认回收）与会话目录卡片都在收据上记 `workspace_reclaimed_at`；这些收据不再出现在「记录存在但 worktree 已不在」 |
-| 5 | 会话目录条件 | 「最近一次收割」取 `harvested_at` 与 `delivery.archived_at` 的较晚者。收据里的目录不是 `<状态目录>/t3-workspace/<域>/<卡片 id>` 本身（§8 第 5 条：主人指定的非 git 目录）时**不列出、不可回收**（`not_session_workspace`）；卡片目录本身是符号链接（`symlink`）或规范化后不在该路径（`outside_workspace`）时列出但阻塞 |
+| 5 | 会话目录条件 | 「最近一次收割」取 `harvested_at` 与 `delivery.archived_at` 的较晚者。收据里的目录不是 `<状态目录>/session-workspaces/<域>/<卡片 id>` 本身（§8 第 5 条：主人指定的非 git 目录）时**不列出、不可回收**（`not_session_workspace`）；卡片目录本身是符号链接（`symlink`）或规范化后不在该路径（`outside_workspace`）时列出但阻塞 |
 | 6 | 失效登记 | 单域视图下，只有该仓库全部失效登记都关联到本域卡片时才提供清理（`git worktree prune` 作用于整个仓库）；锁定的登记 git 本身会保留 |
 | 7 | 残留目录 | 只在全部域视图列出（≤ 200 个）；`.git` 指向仍存在的 gitdir 的目录（登记在 Zeno 不认识的仓库里）不算残留 |
 | 8 | 单域范围 | 执行时用全部域的收据做关联再判断范围（比清单更严）：同一 worktree 若精确关联到其他域的卡片，即使在本域按目录推测命中也跳过（`out_of_scope`）；未关联的 worktree 只能在全部域视图回收 |
 | 9 | 释放大小 | 取尺寸缓存，没有时预览 / 执行时同步 `du -sk`（120 秒上限）。被忽略文件按 `git status --ignored`（目录折叠）列出，大小由不跟随符号链接的遍历得出，最多列 50 项（按大小降序），总数与总大小覆盖全部 |
 | 10 | 日志 | `state/reclaim_log.jsonl` 记录每个执行请求里的每一项（含跳过项及原因）；日志接口在单域视图只返回带该域的条目（未关联 worktree 与清理登记只在全部域视图可见） |
 | 11 | 并发 | 进程间文件锁 `state/locks/reclaim.lock`；已有回收在跑时返回 409 `reclaim_busy`。预览不加锁 |
-| 12 | 清单中的会话探测 | 只对其他条件都满足的条目调用 T3，结果缓存 60 秒；执行时总是重新探测 |
+| 12 | 清单中的会话探测 | 只对其他条件都满足的条目调用执行器，结果缓存 60 秒；执行时总是重新探测 |
 | 13 | 界面确认 | `dir_prefix` / 未关联项两次确认：勾选时行内确认一次，预览框里再单独勾选「我确认这是可以删除的工作区」；未勾选的项不会提交执行 |
 
 ---
@@ -420,7 +420,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 11.7 实现偏差（2026-12-11）
 
-实现：`backend/src/attachments.rs`（存储、缓存、引用、清理）；邮件 `sync/mail/{mod,normalize,imap,ews}.rs`；分拣计时 `triage_ledger.rs`；周期任务 `events` 的 reminders tick；卡片 `task_session.rs` / `proposals.rs`；控制台 `TaskSessionSections.tsx` / `T3ApprovalCard.tsx`。
+实现：`backend/src/attachments.rs`（存储、缓存、引用、清理）；邮件 `sync/mail/{mod,normalize,imap,ews}.rs`；分拣计时 `triage_ledger.rs`；周期任务 `events` 的 reminders tick；卡片 `task_session.rs` / `proposals.rs`；控制台 `TaskSessionSections.tsx` / `SessionApprovalCard.tsx`。
 
 | # | 设计 | 实现 |
 |---|---|---|
@@ -428,7 +428,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 | 2 | 1 天从分拣完成起算 | 分拣账本（`triage_ledger`）提交该消息 id 时在缓存清单记 `triaged_at`；过期 = `triaged_at` + 24 小时，未分拣的最多保留 7 天（自采集起）。关闭账本（`ZENO_TRIAGE_LEDGER=0`）时不会打点，按 7 天上限清理 |
 | 3 | 同步时逐个下载附件部件 | IMAP：> 2 MB 的邮件取 `BODYSTRUCTURE` 后对每个附件 `UID FETCH … (BODY.PEEK[<section>])`（仍经只读守卫），按传输编码解码；每次同步最多下载 300 MB 附件部件，超出记 `too_large`。EWS：属性调用已返回 `AttachmentId`，逐个 `GetAttachment`（带 `IncludeMimeContent`，`ItemAttachment` 存为其 MIME）；被限流后本次同步不再取附件。群发 / 订阅邮件（`is_bulk`）不采集。> 2 MB 的 IMAP 记录的附件列表改用 `BODYSTRUCTURE` 的完整列表 |
 | 4 | 不可用原因 | 在 `too_large` / `not_found` / `unsupported` / `redaction_mode` / `expired` 之外新增 `over_limit`（单条消息超过 10 个）。缓存不存在（同步早于本功能、采集关闭或已过期）一律记 `expired` |
-| 5 | 待办引用时采集 | 不在待办写入路径内采集：reminders tick 扫描各域未完成待办的来源（邮件：有缓存且未复制时复制；飞书 / 微信：每次最多 5 个，同一来源每域只尝试一次），之后执行清理。卡片从待办起草时（所有带 `todo_id` 的入口都经 `create_t3_proposal`）同步引用，最多看前 5 条来源消息 |
+| 5 | 待办引用时采集 | 不在待办写入路径内采集：reminders tick 扫描各域未完成待办的来源（邮件：有缓存且未复制时复制；飞书 / 微信：每次最多 5 个，同一来源每域只尝试一次），之后执行清理。卡片从待办起草时（所有带 `todo_id` 的入口都经 `create_session_proposal`）同步引用，最多看前 5 条来源消息 |
 | 6 | 飞书下载 | 同时支持 `<image key>`（`--type image`），用该域飞书采集器的 profile、`--as user`，在 `state/attachments/_tmp/` 下的私有临时目录中运行（lark-cli 只写当前目录），只取其中的普通文件；只看退出码，不记录输出。每条消息只尝试一次，失败记 `not_found` |
 | 7 | 域目录保留期 | 清理时若没有未完成待办或活跃卡片（待批准、执行中、已执行且未回收）引用该来源，就记 `unreferenced_since`，7 天后删除；期间重新被引用则清除标记。已执行但从未回收的卡片（如 worktree 代码卡）会一直保留其附件 |
 | 8 | 卡片接入 | 所有工作区形态都会自动加入（代码形态与其他输入一样只登记不复制）；受输入数量（20）与总大小上限约束，超出记为不可用。待选择 / 不可用项存于 `payload.source_attachments`（不计入内容哈希）；批准载荷 `attachment_picks: [{key, attachment_id}]` 只接受该项候选之一。`auto` 由服务端判定（主人回传同一输入时保留），`third_party` 恒为真 |
@@ -463,7 +463,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 |---|---|---|
 | 1 | 记忆范围 | 本域 + **全局**的偏好与规则，加**个人档案**（置顶 profile） |
 | 2 | 只是事实的教训 | **不带**（只带 preference / rule，这两类按记忆策略只能来自主人或其决定） |
-| 3 | 卡片未指定 provider（T3 默认模型） | **不给**本机技能提示 |
+| 3 | 卡片未指定 provider（执行器默认模型） | **不给**本机技能提示 |
 | 4 | 技能交付方式 | 写进提示（不复制技能文件到会话目录） |
 | 5 | 参考资料段在卡片上展示 | **不展示**；发出的内容冻结在卡片收据里以备审计 |
 
@@ -483,8 +483,8 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 | 1 | 个人档案（置顶 profile） | 只带 `MEMORY.md` 的「基本档案」一节（已去掉带域归属的行），**不带** `SOUL.md` 人格正文（「你是主人的个人助理 Zeno」会和会话自身角色冲突），档案最多占预算的 2/5 |
 | 2 | 本域 + 全局 Rule / Pref | 规则在前、偏好在后，同类中本域在前、全局在后，每行标 `[域]` / `[all]`，不带 `mem:` id；`kind:commit`、实体页、冲突、过期条目都不带；`by:inbound` 的行即使被手工标成 pref / rule 也跳过（第二道保险）。`session_chars` 默认 1,500，与其他预算同在 `config/memory.json`（100–50,000），控制台暂无编辑入口 |
 | 3 | 会话技能 | 只取 `skills/local/`（与公共 `skills/` 同 id 时以本地为准，公共版本永不注入）；匹配文本为标题 + 卡片 Prompt + 验收清单；无触发词的技能只在域**精确等于**卡片域时作兜底（`*` 技能必须命中触发词）；`skill_evolution` 落盘的技能 mode 为 `all`，因此也会参与 |
-| 4 | 本机技能提示 | 按 T3 provider **实例 id** 判断：`claudeAgent` → `~/.claude/skills`，`codex` → `~/.codex/skills` 与 `~/.agents/skills`；自定义实例 id（即使 driver 是 claude / codex）不提示。只做 `<目录>/<名>/SKILL.md` 的元数据检查，不读取内容。映射：pptx（ppt / pptx / powerpoint / slides / presentation / keynote / 幻灯片 / 演示文稿 / 演示稿 / 汇报稿；扩展名 ppt / pptx / pptm / key / odp）、docx（doc / docx / word doc / word document / ms word / 文档；doc / docx / docm / rtf / odt）、xlsx（xls / xlsx / excel / spreadsheet / csv / 表格 / 电子表格；xls / xlsx / xlsm / csv / tsv / ods）、pdf。英文关键词按整词匹配（不区分大小写），中文按子串；输入文件按扩展名。提示只给技能名与类型，不给路径 |
-| 5 | `dispatch_prompt` 需要 `root` | 拆成纯组装 `dispatch_prompt_with(loc, payload, reference)` 与 `reference_block(root, domain, payload)`；`build_session_prompt`（预览 / 各入口测试）不含参考资料段，因此既有 Prompt 快照不变，新增快照 `t3_session_reference` |
+| 4 | 本机技能提示 | 按执行器 provider **实例 id** 判断：`claudeAgent` → `~/.claude/skills`，`codex` → `~/.codex/skills` 与 `~/.agents/skills`；自定义实例 id（即使 driver 是 claude / codex）不提示。只做 `<目录>/<名>/SKILL.md` 的元数据检查，不读取内容。映射：pptx（ppt / pptx / powerpoint / slides / presentation / keynote / 幻灯片 / 演示文稿 / 演示稿 / 汇报稿；扩展名 ppt / pptx / pptm / key / odp）、docx（doc / docx / word doc / word document / ms word / 文档；doc / docx / docm / rtf / odt）、xlsx（xls / xlsx / excel / spreadsheet / csv / 表格 / 电子表格；xls / xlsx / xlsm / csv / tsv / ods）、pdf。英文关键词按整词匹配（不区分大小写），中文按子串；输入文件按扩展名。提示只给技能名与类型，不给路径 |
+| 5 | `dispatch_prompt` 需要 `root` | 拆成纯组装 `dispatch_prompt_with(loc, payload, reference)` 与 `reference_block(root, domain, payload)`；`build_session_prompt`（预览 / 各入口测试）不含参考资料段，因此既有 Prompt 快照不变，新增快照 `session_reference` |
 | 6 | 旧卡片 | `task_session_version == 0` 的卡片**永远不带**参考资料段（发出内容与以前逐字一致） |
 | 7 | 冻结到收据 | 只在批准派发时生成一次（控制台批准与飞书卡片批准同一路径）；`receipt.reference_block` 保存发出的完整段（标题、说明、隔离标记在内），内容部分上限 6,000 字并做密钥脱敏；段为空时不写该字段。收据随提案 JSON 返回，但卡片界面不展示；方案先行的后续消息、返工工单不重发该段 |
 | 8 | 不注入审查与教训 | `task_spec`、非代码审查、代码审查、教训起草都不读记忆 / 技能 / 收据中的参考资料段，三处各有测试断言 |
@@ -510,27 +510,27 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 1. **数据**：`ActionProposal` 增加 `group_id`（serde 默认空）；新增 `state/task_groups/<域>/<gid>.json`：`{goal, domain, session_id, children[], review_id?, status: pending|running|partial|summarizing|done|cancelled, summary?, created_at, approved_at?, finished_at?}`。
 2. **起草**：问 Zeno 新增工具 `propose_task_group {domain, goal, tasks[1..5]{title, prompt, acceptance[], repo?, inputs?}, review?{title, acceptance[]}}`，一次创建全部子卡与组；所有子卡同域；不自动启动；后台分拣永不调用。
-3. **批准**：`POST /api/task_groups/approve {domain, gid, confirm, expected_hashes{child_id: hash}}`：组锁内逐张调用 `approve_t3`（复用其校验与内容哈希），返回逐张结果；有失败则组为 `partial`。审查卡此时只记为「已批准待启动」，不启动。整组驳回 `POST /api/task_groups/reject {domain, gid, reason?}`。
+3. **批准**：`POST /api/task_groups/approve {domain, gid, confirm, expected_hashes{child_id: hash}}`：组锁内逐张调用 `approve_session`（复用其校验与内容哈希），返回逐张结果；有失败则组为 `partial`。审查卡此时只记为「已批准待启动」，不启动。整组驳回 `POST /api/task_groups/reject {domain, gid, reason?}`。
 4. **汇合**：`task_groups::check_join(root, domain, pid)` 挂在收割（非延迟验收的行）与 `finish_with_delivery` 之后；当所有子卡都到终态（交付 / 验收结束 / 失败 / 驳回 / 过期）时，在组锁内调用一次快速模型，基于各子卡的 `DELIVERY.md` / 结果摘要生成汇总（快速模型不可用时退化为逐卡摘要拼接）；幂等。
 5. **审查卡**：汇总完成后，若有审查卡，以各子卡已归档交付物（`source`：组内交付物）为输入启动；其结论追加到组汇总。
 6. **送达**：`system_event`（`kind: task_group_done`，`ref_id = gid`）写入发起对话与主会话，并推一张飞书卡片；若组关联待办，汇总挂为该待办的 artifact。
-7. **界面**：问 Zeno 中以「任务组」卡片展示目标、子卡列表（复用 `T3ApprovalCard` 折叠模式，可逐张编辑）、「全部批准」/「全部驳回」；执行后显示各子卡状态与最终汇总。
+7. **界面**：问 Zeno 中以「任务组」卡片展示目标、子卡列表（复用 `SessionApprovalCard` 折叠模式，可逐张编辑）、「全部批准」/「全部驳回」；执行后显示各子卡状态与最终汇总。
 
 ### 13.3 实现偏差（2026-12-11）
 
-实现：`backend/src/task_groups.rs`（存储、创建、批准 / 驳回、汇合、汇总、送达、审查卡）；`proposals.rs`（`group_id`、`approve_t3_with`、`stage_group_edits`、`reject_with`）；`task_session.rs`（输入类型 `group_deliverable`）；`chat.rs`（工具 `propose_task_group`、代码块 ```zeno_task_group、`append_session_event`、`group_ids` 与 `task_groups` 回填）；提示 `scripts/prompts/*/task_group_summary.md`；控制台 `web/src/components/ask/TaskGroupCard.tsx` 与 `T3ApprovalCard` 的组成员模式。接口：`GET /api/task_groups?domain=&gid=`（返回 `{group, children, review}`；不带 `gid` 时列出该域最近 30 组）、`POST /api/task_groups/approve`、`POST /api/task_groups/reject`。
+实现：`backend/src/task_groups.rs`（存储、创建、批准 / 驳回、汇合、汇总、送达、审查卡）；`proposals.rs`（`group_id`、`approve_session_with`、`stage_group_edits`、`reject_with`）；`task_session.rs`（输入类型 `group_deliverable`）；`chat.rs`（工具 `propose_task_group`、代码块 ```zeno_task_group、`append_session_event`、`group_ids` 与 `task_groups` 回填）；提示 `scripts/prompts/*/task_group_summary.md`；控制台 `web/src/components/ask/TaskGroupCard.tsx` 与 `SessionApprovalCard` 的组成员模式。接口：`GET /api/task_groups?domain=&gid=`（返回 `{group, children, review}`；不带 `gid` 时列出该域最近 30 组）、`POST /api/task_groups/approve`、`POST /api/task_groups/reject`。
 
 | # | 设计 | 实现 |
 |---|---|---|
 | 1 | 组文件字段 | 另有 `todo_id`、`created_by`、`results`（逐张批准结果 `{id, ok, status, code?, error?}`）、`summary_by`（`fast_brain` / `fallback`）、`review_state`（`approved_pending` / `not_approved` / `started` / `start_failed` / `finished` / `skipped`）与 `review_error`、`reject_reason` / `rejected_at`、`delivered{session, main, feishu, todo}`。`gid` 为 `g_<sha256 前 12 位>`；组锁 `state/locks/task-group-<域>-<gid>.lock`，锁顺序为组 → 卡片，汇合只尝试加锁（不等待）。`group_id` **不计入**卡片内容哈希：哈希只覆盖卡片执行的内容，组只决定何时启动 |
-| 2 | 工具参数 `tasks[].inputs` | 与 `propose_t3_session` 一致：`attachments`（只能带入本会话附件）、`context`、`repo`、`acceptance`；本地 CLI 引擎用等价代码块 ```zeno_task_group。先整体校验（1–5 张、同域、目标 / 标题 / 任务说明非空）再逐张创建，中途失败把已建的卡标为驳回（不起草教训）。`created_by = auto_triage` 一律拒绝，MCP 没有对应工具。外部 webhook 渠道只能为聚焦域起草。主人即使说「直接开干」也不会自动启动。子卡与审查卡继承本轮 `session_id` 与（同域时）关联待办，因此和普通卡片一样会挂起该会话的排队消息。审查卡固定为会话目录形态，任务说明由 Zeno 按目标生成 |
+| 2 | 工具参数 `tasks[].inputs` | 与 `propose_task_session` 一致：`attachments`（只能带入本会话附件）、`context`、`repo`、`acceptance`；本地 CLI 引擎用等价代码块 ```zeno_task_group。先整体校验（1–5 张、同域、目标 / 标题 / 任务说明非空）再逐张创建，中途失败把已建的卡标为驳回（不起草教训）。`created_by = auto_triage` 一律拒绝，MCP 没有对应工具。外部 webhook 渠道只能为聚焦域起草。主人即使说「直接开干」也不会自动启动。子卡与审查卡继承本轮 `session_id` 与（同域时）关联待办，因此和普通卡片一样会挂起该会话的排队消息。审查卡固定为会话目录形态，任务说明由 Zeno 按目标生成 |
 | 3 | 批准 | 每张待批准的卡都必须带 `expected_hash`（缺失记 `hash_missing`、不启动）；可选 `payloads{卡片 id: 编辑}`（控制台逐张编辑后的内容，与单卡批准的 `payload` 相同）。审查卡在批准时校验并保存编辑（得到新哈希），状态仍为 `pending_approval`，`review_state = approved_pending`；哈希不符记 `not_approved`，组为 `partial`。整组批准前被主人单独驳回的子卡记 `skipped`，不算启动失败。组待批准期间单独批准子卡返回 409 `group_member`；审查卡任何时候都只能由组启动；组批准后，未启动的子卡可以单独重试。整组驳回把同一原因写入每张待批准的卡，教训只起草一次（第一张卡）；整组批准前所有子卡都被单独驳回时组也取消 |
 | 4 | 汇合与终态 | 终态：驳回、过期、启动失败、组已批准但未启动；已执行的卡需已收割、不在「先出方案」阶段，且验收记录为 `ready` / `blocked` / `escalated` / `error` / `cancelled`；没有验收记录、该卡在自动验收范围内且收割不足 35 分钟时视为仍在验收（等 30 分钟兜底补排）。`blocked` 视为验收结束（之后的返工不会再次汇总）。挂点：收割后（非延迟验收的行，以及入队失败的行）、`finish_with_delivery` 末尾、验收出错（`fail`）、单张驳回；reminders tick 再兜底扫描一遍（含待重试的送达）。没有任何子卡执行过时组取消：不汇总、审查卡驳回 |
 | 5 | 汇总 | 快速模型输出 Markdown（结论 / 各子任务 / 失败与未完成 / 下一步），≤ 8,000 字并做密钥脱敏；目标与各子卡材料（标题、状态、未完成原因、`DELIVERY.md` 或最终回复摘录 ≤ 1,500 字）全部在一个不可信块内；用量记为 `task_group_summary`。快速模型未配置、出错或返回空时用确定性拼接（每卡一条 + 失败与未完成 + 下一步） |
 | 6 | 审查卡输入 `source`：组内交付物 | 新输入类型 `group_deliverable {group, proposal, index}`：只认同域、同组子卡（在组文件 `children` 中、`group_id` 一致、已执行）的已存储清单项，从 `state/deliverables/<域>/<卡片 id>/files/<序号>` 复制并按清单 sha256 校验；只能带入同组的审查卡（创建与批准时都检查），文件名为 `task<序号>-<原名>`；受输入数量（20）与大小上限约束，超出的个数写进背景材料。启动时重建审查卡的任务正文：背景材料加入组汇总与各子卡交付说明摘录（不可信隔离） |
 | 7 | 审查结论追加到汇总 | 审查卡到终态后，把其状态与 `DELIVERY.md` 摘录作为「独立审查」一节追加到组汇总，并重新挂到关联待办；不发第二条组事件（审查卡本身照常发任务会话结束通知） |
-| 8 | 送达 | 非主会话用该会话的回合锁写入：回合进行中先跳过，由 tick 在 24 小时内重试；会话已删除视为已送达；发起对话就是主会话时只写一条。飞书复用 `t3_finished` 推送开关与域限制，卡片不带按钮；在飞书对话里起草的任务组只推一张说明卡（需在控制台整组批准），`/t3` 列表不再列出组内卡片。汇总以 `summary` 类 artifact（provider `task-group`）挂到关联待办，另发桌面通知 |
-| 9 | 界面 | 待批准时子卡以折叠的 `T3ApprovalCard` 呈现（「编辑」展开，可逐张修改或单张取消，无单张批准按钮），审查卡带「独立审查 · 汇总后启动」标记；「全部批准并启动」提交各卡当前编辑；「全部驳回」可填原因。批准后显示逐张状态（含未启动原因）、审查卡状态与汇总（`MarkdownBody` compact），运行期间每 10 秒刷新，可展开查看各子卡完整卡片。`task_group_done` 事件按普通系统事件显示（标签「任务组汇总」） |
+| 8 | 送达 | 非主会话用该会话的回合锁写入：回合进行中先跳过，由 tick 在 24 小时内重试；会话已删除视为已送达；发起对话就是主会话时只写一条。飞书复用 `session_finished` 推送开关与域限制，卡片不带按钮；在飞书对话里起草的任务组只推一张说明卡（需在控制台整组批准），`/tasks` 列表不再列出组内卡片。汇总以 `summary` 类 artifact（provider `task-group`）挂到关联待办，另发桌面通知 |
+| 9 | 界面 | 待批准时子卡以折叠的 `SessionApprovalCard` 呈现（「编辑」展开，可逐张修改或单张取消，无单张批准按钮），审查卡带「独立审查 · 汇总后启动」标记；「全部批准并启动」提交各卡当前编辑；「全部驳回」可填原因。批准后显示逐张状态（含未启动原因）、审查卡状态与汇总（`MarkdownBody` compact），运行期间每 10 秒刷新，可展开查看各子卡完整卡片。`task_group_done` 事件按普通系统事件显示（标签「任务组汇总」） |
 
 ## 14. 去掉问 Zeno 的三处产出侧域限制（2026-12-11 拍板并实现）
 
@@ -553,7 +553,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 4. **审查卡的域**：显式 `review.domain`；否则子卡同属一个域时为该域；否则任务组的显式 / 聚焦域；否则默认域。其 `group_deliverable` 输入可以来自同组其他域的子卡：仍只认同组子卡（`check_group_inputs` + 组文件 `children` + 卡片 `group_id` 三方一致）、仍按清单 sha256 校验，从子卡自己的域的归档读取；跨域输入标 `cross_domain: true` 与 `source_domain`。控制台在输入行显示「跨域输入 · 来自 <域名>」；待批准的审查卡在整组批准前就显示同样的标记（输入要到汇总后才生成）。
 5. **送达**：发起对话与主会话照旧（跨域组的事件不带单一 `domain`）；飞书推送复用现有闸门 `domain_allowed`：跨域组作为多域内容，机器人限定单域时跳过（`allow_all_domains` 时照推），卡片标题显示各域名称；汇总照常挂到关联待办（`todo_domain`）。
 6. **webhook**：去掉 `create_proposal_from_args` / `create_group_from_args` 的聚焦域拒绝；webhook 回合仍不满足主人启动意图（`turn_start_intent` 只认桌面与飞书机器人），卡片永不自动启动。
-7. **提示**：`propose_t3_session.domain`、`propose_task_group.domain` 改为可选，新增 `todo_id`、`tasks[].domain`、`review.domain`；对话规则与本地 CLI 代码块说明（中英）同步。
+7. **提示**：`propose_task_session.domain`、`propose_task_group.domain` 改为可选，新增 `todo_id`、`tasks[].domain`、`review.domain`；对话规则与本地 CLI 代码块说明（中英）同步。
 
 ### 14.3 仍然受控的部分
 
@@ -584,7 +584,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 ### 15.2 设计
 
 1. **配置**：`config/events.json` → `coding_loop.auto_mode`：`{domains: {<域>: "manual"|"auto"}, max_running: 3, paused: false}`，控制台「设置 → 任务会话 → 全自动执行」按域切换，全局「暂停全自动」总开关（`paused`）。默认全部 `manual`。
-2. **自动启动**：卡片 / 任务组创建后（分拣、问 Zeno、Bot 渠道），若其域为 `auto`、未暂停、满足 §15.1 #5，则不等待审批（不设每日上限），进入自动队列（`state/auto_queue.json`，带锁）。调度在 reminders tick 及每次会话收割后运行：运行中会话数 < `max_running` 时出队，调用与人工批准相同的启动路径（`approve_t3` 内部入口，`approved_by: "auto"`），保留内容哈希与全部校验。任务组：子卡逐张入队。
+2. **自动启动**：卡片 / 任务组创建后（分拣、问 Zeno、Bot 渠道），若其域为 `auto`、未暂停、满足 §15.1 #5，则不等待审批（不设每日上限），进入自动队列（`state/auto_queue.json`，带锁）。调度在 reminders tick 及每次会话收割后运行：运行中会话数 < `max_running` 时出队，调用与人工批准相同的启动路径（`approve_session` 内部入口，`approved_by: "auto"`），保留内容哈希与全部校验。任务组：子卡逐张入队。
 3. **验收**：`auto` 域的卡强制执行验收（代码与非代码），自动返工最多 2 轮（不依赖 `general.enabled` / 仓库 `verify.mode`）。
 4. **待你确认交付**：验收通过（或无验收可做且已收割）后，关联待办标记为 `awaiting_confirmation`，今日聚焦中新增「待你确认交付」分组，提供「确认完成」与「打回」（打回附说明 → 发回返工或转手动）。不自动标记完成。
 5. **通知与停止**：每次自动启动推送一条通知（主会话 + 飞书），附「停止」操作：停止 = 中止该会话后续自动动作（不再返工、出队），并将卡转为手动；总开关「暂停全自动」立即停止出队，已在运行的会话不受影响。
@@ -593,19 +593,19 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 15.3 实现偏差（2026-12-11）
 
-实现：`backend/src/auto_mode.rs`（配置、资格、队列与出队、通知、停止、打回、状态）；`proposals.rs`（卡片字段、`approve_auto` / `approve_t3_by`）；`task_groups.rs`（`auto_approve`、`record_auto_start`、排队子卡不算终态）；`verify/mod.rs`（强制验收与 2 轮返工、`owner_send_back`、通过后标记待确认）；`todos.rs`（`status:awaiting_confirmation`）；`verify/settings.rs`（`auto_mode` 设置）；`bot/`（自动启动卡片与「停止」按钮）。控制台：设置「任务会话 → 质检与交付」顶部「全自动执行」分组、卡片徽标与「停止」、今日聚焦「待你确认交付」分组（`AwaitingDelivery.tsx`）。接口：`GET /api/auto_mode/status`、`POST /api/auto_mode/stop {domain, id}`、`POST /api/auto_mode/send_back {domain, todo_id, note?, action: rework|manual}`。
+实现：`backend/src/auto_mode.rs`（配置、资格、队列与出队、通知、停止、打回、状态）；`proposals.rs`（卡片字段、`approve_auto` / `approve_session_by`）；`task_groups.rs`（`auto_approve`、`record_auto_start`、排队子卡不算终态）；`verify/mod.rs`（强制验收与 2 轮返工、`owner_send_back`、通过后标记待确认）；`todos.rs`（`status:awaiting_confirmation`）；`verify/settings.rs`（`auto_mode` 设置）；`bot/`（自动启动卡片与「停止」按钮）。控制台：设置「任务会话 → 质检与交付」顶部「全自动执行」分组、卡片徽标与「停止」、今日聚焦「待你确认交付」分组（`AwaitingDelivery.tsx`）。接口：`GET /api/auto_mode/status`、`POST /api/auto_mode/stop {domain, id}`、`POST /api/auto_mode/send_back {domain, todo_id, note?, action: rework|manual}`。
 
 | # | 设计 | 实现 |
 |---|---|---|
 | 1 | 配置 | `coding_loop.auto_mode`；`domains` 只存 `auto` / `manual`（缺省为手动），保存时按注册表解析域并逐域合并；`max_running` 1–10（默认 3），越界或类型错误返回 400，不静默截断；已取消的 `daily_cards` / `daily_groups` 读取时忽略、`GET` 不再返回，保存时返回 400（`auto_mode_removed_key`，说明已取消、只用同时执行上限），任一 `auto_mode` 保存会从文件中删去这两个旧键；版本号覆盖 `auto_mode` 子树。`GET /api/coding-loop/config` 另返回 `auto_status`（队列、运行数）。保存含 `auto_mode` 的补丁后立即尝试出队 |
-| 2 | 创建入口 | 挂在后台分拣（`propose_auto_t3`，自动入队时不再发「已起草」通知，由启动通知取代）、问 Zeno 卡片与任务组（含本地 CLI 代码块与 webhook 回合）、转交任务会话。控制台详情页的「派给任务会话」**不**自动启动（主人正在看这张卡）。主人在对话里说「直接开干」时照旧走原有启动路径，记 `approved_by: "owner"` |
+| 2 | 创建入口 | 挂在后台分拣（`propose_auto_session`，自动入队时不再发「已起草」通知，由启动通知取代）、问 Zeno 卡片与任务组（含本地 CLI 代码块与 webhook 回合）、转交任务会话。控制台详情页的「派给任务会话」**不**自动启动（主人正在看这张卡）。主人在对话里说「直接开干」时照旧走原有启动路径，记 `approved_by: "owner"` |
 | 3 | 资格（§15.1 #5） | 卡片所在域为 `auto`、未暂停，且目标是**卡片自己的会话目录**或**登记到本域的目录**（按规范化路径比较，不按名称）。下列情况留给主人并在卡片写 `auto_note`：目标登记在其他域（跨域）、`workspace_kind: repo`（主工作区）、未登记路径、Zeno 推断的域（`inferred_domain`，解释：推断可能出错，不宜无人值守）、任务会话之前的旧卡、跨域任务组、组内任一卡不满足条件（整组手动） |
 | 4 | 每日额度 | 已取消（主人修正 2026-12-12）：不计数、不因额度转手动；`max_running` 是唯一节流。重复调用仍幂等（已有 `auto_state` 的卡不再处理，队列按卡片 id 去重）。控制台不再显示「今日已自动启动」（审计仍在 `state/auto_runs.jsonl`） |
-| 5 | 队列 | `state/auto_queue.json`（`auto-queue.lock`）先进先出；出队由 `auto-pump.lock` 保证同一时刻只有一个进程在启动（只尝试加锁，不等待）。运行数按持久化状态计算，不探测 T3：`executing`，或 `executed` 且未收割（7 天窗口，与收割一致），或验收记录处于 `waiting_t3`（返工轮也占名额）。出队时机：reminders tick / prescreen 中每次收割之后、卡片或任务组入队之后、保存设置之后。启动走 `proposals::approve_auto`：与主人批准同一路径，`expected_hash` 由存储的卡片重新计算，卡片内容在磁盘上被改动而哈希未更新时拒绝启动并转手动。出队时若该域已切回手动，卡片移出队列并转手动 |
+| 5 | 队列 | `state/auto_queue.json`（`auto-queue.lock`）先进先出；出队由 `auto-pump.lock` 保证同一时刻只有一个进程在启动（只尝试加锁，不等待）。运行数按持久化状态计算，不探测执行器：`executing`，或 `executed` 且未收割（7 天窗口，与收割一致），或验收记录处于 `waiting_session`（返工轮也占名额）。出队时机：reminders tick / prescreen 中每次收割之后、卡片或任务组入队之后、保存设置之后。启动走 `proposals::approve_auto`：与主人批准同一路径，`expected_hash` 由存储的卡片重新计算，卡片内容在磁盘上被改动而哈希未更新时拒绝启动并转手动。出队时若该域已切回手动，卡片移出队列并转手动 |
 | 6 | 任务组 | 子卡先标记 `queued` 再把组置为 `running`（`approved_by: "auto"`，审查卡按主人批准的方式校验并暂存），再按顺序入队，因此汇合不会把排队中的子卡当成「未启动」。子卡启动结果写回组的 `results`（组锁忙时跳过）；审查卡仍按 §13 在汇总后**立即**启动（不排队，但计入运行数），并记 `approved_by: "auto"` |
 | 7 | 验收（§15.2 step 3） | `approved_by: "auto"` 且未停止的卡：收割后一律排验收（代码与非代码，不看 `enabled` / `general.enabled` / 试点仓库），模式强制 `active`，`max_fix_rounds = 2`；其余熔断（同错、扩散、预算、会话仍在运行）照旧。收割通知保持静默，由验收结论通知 |
 | 8 | 待你确认交付 | 验收结束为 `ready` 时（含「无改动」的代码会话），或验收无法排队时，关联待办写入 `` `status:awaiting_confirmation` ``（复用 `status:` token；完成 / 驳回时清除，已关闭的待办不写）。2 轮后仍不通过只记审计，通知沿用验收结论通知。没有关联待办的卡不进该分组（结论仍会通知）。「确认完成」就是普通的标记完成；「打回」：`rework` 把说明作为返工单发回原会话（与卡片「发回返工」同一路径，但允许在已通过的验收上使用，硬上限 3 轮），`manual` 停止该卡的全自动；两者都清除待确认标记，`rework` 的说明会起草待审批教训 |
-| 9 | 通知与停止 | 每次自动启动一条：桌面通知、主会话事件（`kind: auto_start`，事件带卡片，卡片上有「停止」）、飞书卡片（复用 `t3_proposal` 推送开关与机器人域限制，带「停止」按钮，回调 `act: auto_stop`，受机器人单域限制）。主会话事件按卡片去重，飞书按卡片幂等键。停止：移出队列、`auto_state: stopped`，之后不再强制验收、不再自动返工（按普通配置处理），已在运行的会话不被中断 |
+| 9 | 通知与停止 | 每次自动启动一条：桌面通知、主会话事件（`kind: auto_start`，事件带卡片，卡片上有「停止」）、飞书卡片（复用 `session_proposal` 推送开关与机器人域限制，带「停止」按钮，回调 `act: auto_stop`，受机器人单域限制）。主会话事件按卡片去重，飞书按卡片幂等键。停止：移出队列、`auto_state: stopped`，之后不再强制验收、不再自动返工（按普通配置处理），已在运行的会话不被中断 |
 | 10 | 审计 | 卡片字段 `approved_by`（`owner` / `auto`）、`auto_state`（`queued` / `started` / `stopped` / `manual`）、`queued_at`、`dequeued_at`、`auto_stopped_at`、`auto_note`，均不计入内容哈希；`state/auto_runs.jsonl` 记录 queued / manual / group_queued / group_manual / started / start_failed / dropped / stopped / awaiting_confirmation / review_stopped / sent_back |
 | 11 | 控制台 | 「全自动执行」分组（卡片「按域全自动执行」，说明与「分拣自动起草」的区别：执行整个闭环）：每域「手动 / 全自动」分段切换（域色徽标）、「同时执行上限」、「暂停全自动」开关、开启任一域时显示联网与第三方内容提示；队列状态「队列 N 个 · 运行中 x/y」可展开查看排队卡片（只读列表，不跳转）。卡片徽标「自动启动 · 排队中 / 运行中」、排队提示与「停止」；手动卡显示 `auto_note` |
 
@@ -615,11 +615,11 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 微信只有在主人点开文件后才会下载它（§11.8），全自动卡片若立刻启动，会话拿不到材料。
 
 - **暂缓启动**：排队中的全自动卡，若 `source_attachments` 里有**微信** `not_found`（尚未下载）或未选定的歧义附件（`pending_pick`），不启动。卡片仍是 `auto_state: queued`，另记 `waiting_inputs: {files, picks, since}`（不计入内容哈希）。出队取**第一张未暂缓**的卡，暂缓的卡留在原位；暂缓的任务组子卡不挡同组其他子卡；暂缓卡不占 `max_running`。同名文件只要任一副本到齐，该文件即视为已到。飞书 / 邮件的 `not_found` 是终态（采集器不重试），只作普通「不可用」提示，**不**暂缓。
-- **通知一次**：卡片进入暂缓时发一次桌面通知、主会话事件（`kind: auto_waiting`）和飞书卡片（`t3_proposal` 推送开关与机器人域限制同自动启动），文案如「卡片《…》等附件：请在微信里点开 小词文档格式.xls、新建 DOCX 文档.docx，Zeno 收到后自动开跑」（i18n `auto.waiting.*`）。
+- **通知一次**：卡片进入暂缓时发一次桌面通知、主会话事件（`kind: auto_waiting`）和飞书卡片（`session_proposal` 推送开关与机器人域限制同自动启动），文案如「卡片《…》等附件：请在微信里点开 小词文档格式.xls、新建 DOCX 文档.docx，Zeno 收到后自动开跑」（i18n `auto.waiting.*`）。
 - **定时补收**：reminders tick（每 2 分钟）先对暂缓卡和**手动待批准**但带微信 `not_found` 的卡重新采集，每次最多 3 张（暂缓卡优先，其余按上次补收时间轮转，`state/auto_refresh.json`，同等时最早的优先，免得一直等不到文件的卡挤占名额）；**合并**而非重建：只重新引用 `not_found` 的来源，新存下的文件加为输入（遵守数量 / 大小上限），去掉已解决的提示，主人已选定的歧义项不再生成待选择；在 `proposals::update_proposal` 内写入并重算内容哈希。全部到齐后清除暂缓，同一 tick 内出队启动。
 - **不设超时**：暂缓卡不受「自动起草卡片 N 天过期」影响。主人可直接手动批准，不等附件开跑（批准时清除暂缓）；「停止」、域切回手动同样清除。
 - 控制台：卡片徽标「等附件」、缺少的文件名与提示「在微信里点开这些文件后会自动收取」；全自动队列列表中暂缓项带「等附件」标记，`GET /api/auto_mode/status` 每项带 `waiting_inputs`，并返回 `waiting` 计数。
-- **会话规则**（`t3_session_rules`，第 6 条）：只用 `inputs/` 与任务中写明的路径；不得搜索磁盘、T3 附件目录、其他会话目录或其他工作区；材料缺失就停下，在 `DELIVERY.md` 和最终回复里写明缺什么。**这条只是提示**：T3 会话在技术上仍能读取会话目录以外的文件，这是尚未补上的隔离缺口。
+- **会话规则**（`session_general_rules`，第 6 条）：只用 `inputs/` 与任务中写明的路径；不得搜索磁盘、其他会话目录或其他工作区；材料缺失就停下，在 `DELIVERY.md` 和最终回复里写明缺什么。**这条只是提示**：任务会话在技术上仍能读取会话目录以外的文件，这是尚未补上的隔离缺口。
 
 
 ---
@@ -632,36 +632,36 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 - 采用 **全局默认 + 按任务类型** 两层（不做按域覆盖）。
 - 任务类型按工作区判定：`worktree` / `repo` → **代码任务**；`session_dir` → **非代码任务**。
-- 默认值均为「跟随 T3 默认」（不写入，行为与现状一致），由主人在控制台选择。
+- 默认值均为「跟随 执行器默认」（不写入，行为与现状一致），由主人在控制台选择。
 
 ### 16.2 设计
 
-1. **配置**：`config/events.json` → `coding_loop.models`：`{default: Sel|null, code: Sel|null, general: Sel|null}`，`Sel = {provider, model, options?}`（options 如推理强度）。经现有 `/api/coding-loop/config` 读写（同样的校验、版本与合并规则）；provider / model 必须出现在 T3 当前可用模型列表中（`t3::models_api`），否则拒绝保存。
-2. **解析顺序**：卡片已指定（主人或大脑明确给出）→ 对应任务类型 → 全局默认 → 不写（T3 默认）。
-3. **写入时机**：所有起草入口（分拣、MCP、控制台起草、问 Zeno、转交、任务组子卡与审查卡）在创建卡片、计算内容哈希之前写入；卡片记录 `model_source: "explicit" | "type_default" | "global_default" | "t3_default"`。
+1. **配置**：`config/events.json` → `coding_loop.models`：`{default: Sel|null, code: Sel|null, general: Sel|null}`，`Sel = {provider, model, options?}`（options 如推理强度）。经现有 `/api/coding-loop/config` 读写（同样的校验、版本与合并规则）；provider / model 必须出现在 执行器当前可用模型列表中（`runners::models_api`），否则拒绝保存。
+2. **解析顺序**：卡片已指定（主人或大脑明确给出）→ 对应任务类型 → 全局默认 → 不写（执行器默认）。
+3. **写入时机**：所有起草入口（分拣、MCP、控制台起草、问 Zeno、转交、任务组子卡与审查卡）在创建卡片、计算内容哈希之前写入；卡片记录 `model_source: "explicit" | "type_default" | "global_default" | "runner_default"`。
 4. **工作区变更**：审批前主人在卡片上切换工作区形态时，若 `model_source` 不是 `explicit`，按新类型重新解析；主人在卡片上手动改模型后记为 `explicit`。
-5. **界面**：设置「任务会话 → 质检与交付」新增「默认模型」：全局默认、代码任务、非代码任务三个模型选择器（复用卡片的模型选择器，含「跟随 T3 默认」选项）；卡片在模型旁标注来源（如「按非代码任务默认」）。
+5. **界面**：设置「任务会话 → 质检与交付」新增「默认模型」：全局默认、代码任务、非代码任务三个模型选择器（复用卡片的模型选择器，含「跟随 执行器默认」选项）；卡片在模型旁标注来源（如「按非代码任务默认」）。
 6. **不变**：审查模型仍由 `coding_loop.reviewer` 决定；旧卡片不回填。
 
 ### 16.3 实现偏差（2026-12-12）
 
-实现：`backend/src/task_models.rs`（解析、可用性检查、预览、失效检测）；`verify/config.rs`（`coding_loop.models` 解析）；`verify/settings.rs`（`models` 校验与合并）；`proposals.rs`（`create_t3_proposal` 写入、`validate_t3_params` 重新解析、`payload.model_source`）；`t3.rs`（`models_api` 附 `task_defaults`）；控制台 `CodingLoopPanel.tsx`（「默认模型」）、`T3ModelPicker.tsx`（「跟随全局默认」行、共享模型列表缓存）、`T3ApprovalCard.tsx`（来源标注、切换预览）。
+实现：`backend/src/task_models.rs`（解析、可用性检查、预览、失效检测）；`verify/config.rs`（`coding_loop.models` 解析）；`verify/settings.rs`（`models` 校验与合并）；`proposals.rs`（`create_session_proposal` 写入、`validate_session_params` 重新解析、`payload.model_source`）；`runners/`（`models_api` 附 `task_defaults`）；控制台 `CodingLoopPanel.tsx`（「默认模型」）、`RunnerModelPicker.tsx`（「跟随全局默认」行、共享模型列表缓存）、`SessionApprovalCard.tsx`（来源标注、切换预览）。
 
 | # | 设计 | 实现 |
 |---|---|---|
-| 1 | `code` / `general` 为 `Sel\|null` | 另接受字符串 `"t3_default"`：类型行明确「跟随 T3 默认」，不再落到全局默认；`null` = 跟随全局默认。`default` 只接受 `Sel\|null`（`null` = T3 默认）。`options` 与卡片 `model_options` 同形（`{id: value}`，如 `{"effort": "high"}`），键值须为合法 token |
-| 2 | 保存时校验 | 逐键合并（`{"models": {"code": null}}` 只清这一行）；provider / model 不在 T3 当前列表中返回 400 `coding_loop_model_unknown`（中英文可读消息）；未知键 / 形状错误同其他字段（`coding_loop_unknown_key` / `coding_loop_type`）；版本号覆盖 `models`。`GET` 另返回 `stale_models`（已保存但 T3 不再提供的行），控制台在该行提示重新选择 |
-| 3 | 解析 | 唯一入口 `create_t3_proposal`（所有起草入口都经过它），在计算内容哈希之前写入 provider / model / `model_options` 与 `model_source`；卡片给了 provider 或 model 即为 `explicit`（原样保留，不校验是否在 T3 列表中，与此前一致）。已保存的默认若 T3 不再列出：跳过并落到下一层，写一行 `state/events.log`，从不报错。只有配置了默认时才读取 T3 模型列表 |
-| 4 | `model_source` | 不计入内容哈希（模型本身计入）。旧卡片该字段为空：读作 provider 有值 → `explicit`，否则 → `t3_default`（`T3ProposalPayload::model_source()`；控制台同样回退），且**永不**重新解析 |
-| 5 | 工作区变更重新解析 | 在 `validate_t3_params`（单卡批准、任务组批准、审查卡暂存、全自动启动共用）中进行：请求里的 provider / model / `model_options` 与卡片不同 → `explicit`；否则仅当任务**类型**改变（代码 ⇄ 非代码，`worktree` ⇄ `repo` 不算）且来源不是 `explicit` 时按新类型重新解析。控制台只在主人动过模型选择器时才发送模型字段（否则不发，由服务端保留或重新解析） |
-| 6 | 审批前可见 | 服务端预览：`GET /api/proposals/t3/models` 新增 `task_defaults{code, general}`（各含 `provider / model / options / source`，与服务端解析同一逻辑）；卡片切换到另一类型时显示该预览与来源；保存默认模型后控制台丢弃缓存的模型列表 |
-| 7 | 卡片来源标注 | 「按代码任务默认」「按非代码任务默认」「按全局默认」显示在「模型」标签旁（执行后显示在回执的模型徽标后）；「T3 默认」沿用选择器自身的「T3 默认」徽标，不重复标注；主人自选（`explicit`）不标注。控制台记住的「上次选择的模型」仍只预填到没有模型的卡片上，并按主人自选处理 |
-| 8 | 全自动 | 无改动：启动使用卡片上已存的模型（哈希按存储内容重算），测试断言 `t3 thread start` 收到 `--provider/--model/--option` |
+| 1 | `code` / `general` 为 `Sel\|null` | 另接受字符串 `"runner_default"`：类型行明确「跟随 执行器默认」，不再落到全局默认；`null` = 跟随全局默认。`default` 只接受 `Sel\|null`（`null` = 执行器默认）。`options` 与卡片 `model_options` 同形（`{id: value}`，如 `{"effort": "high"}`），键值须为合法 token |
+| 2 | 保存时校验 | 逐键合并（`{"models": {"code": null}}` 只清这一行）；provider / model 不在 执行器当前模型列表中返回 400 `coding_loop_model_unknown`（中英文可读消息）；未知键 / 形状错误同其他字段（`coding_loop_unknown_key` / `coding_loop_type`）；版本号覆盖 `models`。`GET` 另返回 `stale_models`（已保存但 执行器不再提供的行），控制台在该行提示重新选择 |
+| 3 | 解析 | 唯一入口 `create_session_proposal`（所有起草入口都经过它），在计算内容哈希之前写入 provider / model / `model_options` 与 `model_source`；卡片给了 provider 或 model 即为 `explicit`（原样保留，不校验是否在 执行器模型列表中，与此前一致）。已保存的默认若 执行器不再列出：跳过并落到下一层，写一行 `state/events.log`，从不报错。只有配置了默认时才读取 执行器模型列表 |
+| 4 | `model_source` | 不计入内容哈希（模型本身计入）。旧卡片该字段为空：读作 provider 有值 → `explicit`，否则 → `runner_default`（`SessionProposalPayload::model_source()`；控制台同样回退），且**永不**重新解析 |
+| 5 | 工作区变更重新解析 | 在 `validate_session_params`（单卡批准、任务组批准、审查卡暂存、全自动启动共用）中进行：请求里的 provider / model / `model_options` 与卡片不同 → `explicit`；否则仅当任务**类型**改变（代码 ⇄ 非代码，`worktree` ⇄ `repo` 不算）且来源不是 `explicit` 时按新类型重新解析。控制台只在主人动过模型选择器时才发送模型字段（否则不发，由服务端保留或重新解析） |
+| 6 | 审批前可见 | 服务端预览：`GET /api/runners/models` 新增 `task_defaults{code, general}`（各含 `provider / model / options / source`，与服务端解析同一逻辑）；卡片切换到另一类型时显示该预览与来源；保存默认模型后控制台丢弃缓存的模型列表 |
+| 7 | 卡片来源标注 | 「按代码任务默认」「按非代码任务默认」「按全局默认」显示在「模型」标签旁（执行后显示在回执的模型徽标后）；「执行器默认」沿用选择器自身的「执行器默认」徽标，不重复标注；主人自选（`explicit`）不标注。控制台记住的「上次选择的模型」仍只预填到没有模型的卡片上，并按主人自选处理 |
+| 8 | 全自动 | 无改动：启动使用卡片上已存的模型（哈希按存储内容重算），测试断言 `runner.start_session` 收到 `--provider/--model/--option` |
 
 ## 17. 分拣自动起草设置入口（2026-12-12 实现）
 
-`config/events.json` → `auto_t3_proposals` 原本只能手改文件，现在可在设置「任务会话 → 质检与交付 → 自动起草」编辑：总开关（代码与非代码卡片共用一个开关，按 §7 表第 10 行不另设非代码开关；只起草不启动，全自动域除外）、适用范围（全部域 + 排除 / 仅选中，同其他范围控件）、卡片过期天数 `expire_days`（0–365，0 = 不过期）、起草时通知 `notify`。
+`config/events.json` → `auto_session_proposals` 原本只能手改文件，现在可在设置「任务会话 → 质检与交付 → 自动起草」编辑：总开关（代码与非代码卡片共用一个开关，按 §7 表第 10 行不另设非代码开关；只起草不启动，全自动域除外）、适用范围（全部域 + 排除 / 仅选中，同其他范围控件）、卡片过期天数 `expire_days`（0–365，0 = 不过期）、起草时通知 `notify`。
 
-实现：复用 `GET|POST /api/coding-loop/config`，新增 `config.auto_draft` 块（`{enabled, domains, exclude_domains, expire_days, notify}`，`domains` 为空或含 `*` 时返回 `["*"]`）与 `limits["auto_draft.*"]`；写入映射到同级 `auto_t3_proposals`，不进 `coding_loop`。校验规则同其他字段（超出解析器钳制范围返回 400 `coding_loop_range`，类型错 `coding_loop_type`，未知域 / 未知键各自报错，不静默钳制）；`version` 改为同时覆盖 `coding_loop` 与 `auto_t3_proposals`，只改其中之一的手工编辑也会让控制台保存得到 409；只合并已知键，`_comment` 与其他键保留；文件损坏返回 422。解析由 `proposals::auto_t3_from_value` 统一提供，界面读回与运行时门禁（`auto_t3_enabled_domain`）用同一份解析与边界。
+实现：复用 `GET|POST /api/coding-loop/config`，新增 `config.auto_draft` 块（`{enabled, domains, exclude_domains, expire_days, notify}`，`domains` 为空或含 `*` 时返回 `["*"]`）与 `limits["auto_draft.*"]`；写入映射到同级 `auto_session_proposals`，不进 `coding_loop`。校验规则同其他字段（超出解析器钳制范围返回 400 `coding_loop_range`，类型错 `coding_loop_type`，未知域 / 未知键各自报错，不静默钳制）；`version` 改为同时覆盖 `coding_loop` 与 `auto_session_proposals`，只改其中之一的手工编辑也会让控制台保存得到 409；只合并已知键，`_comment` 与其他键保留；文件损坏返回 422。解析由 `proposals::auto_session_from_value` 统一提供，界面读回与运行时门禁（`auto_session_enabled_domain`）用同一份解析与边界。
 
 主人修正 2026-12-12：去掉每域每日代码卡 / 非代码卡上限两项（见 §2.7）。接口不再返回 `max_per_day` / `max_general_per_day` 及其 `limits`；旧控制台保存时仍带这两个键也不报错（接受后丢弃），且任何一次 `auto_draft` 保存都会把文件里残留的这两个键删掉；设置页改为一句说明「不设每日上限，满 20 张/域/天触发防失控保护」。

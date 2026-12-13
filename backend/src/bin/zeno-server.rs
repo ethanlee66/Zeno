@@ -503,8 +503,8 @@ mod tests {
         zeno::util::write_json(&r.join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]})).unwrap();
         let (pid, body) = ("p_dl00000001", "<h1>report</h1>".as_bytes());
         let sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(body));
-        zeno::util::write_json(&r.join(format!("state/proposals/work/{pid}.json")), &json!({"id": pid, "kind": "t3_coding_session", "domain": "work", "status": "executed",
-            "payload": {"title": "t", "prompt": "p"}, "receipt": {"thread_id": "thr_1", "delivery": {"delivery_md": true, "files": [
+        zeno::util::write_json(&r.join(format!("state/proposals/work/{pid}.json")), &json!({"id": pid, "kind": "task_session", "domain": "work", "status": "executed",
+            "payload": {"title": "t", "prompt": "p"}, "receipt": {"runner_id": "codex", "session_id": "ses_1", "delivery": {"delivery_md": true, "files": [
                 {"index": 1, "name": "sub/report.html", "size": body.len(), "sha256": sha, "stored": true}, {"index": 2, "name": "big.bin", "size": 9, "stored": false}]}}})).unwrap();
         let files = r.join(format!("state/deliverables/work/{pid}/files"));
         std::fs::create_dir_all(&files).unwrap();
@@ -644,7 +644,7 @@ mod tests {
         assert!(active["ok"] == true && active["run"].is_null(), "{active}");
         let queue = body_json(route(&app, req(Method::GET, "/api/chat/queue?session_id=s_none01", "127.0.0.1:3721", &[], "")).await).await;
         assert_eq!(queue, json!({"ok": true, "queue": {"items": [], "paused": false}}));
-        let bad = body_json(route(&app, req(Method::POST, "/api/chat/handoff_t3", "127.0.0.1:3721", &json_ct, r#"{"session_id":"s_none01","domain":"all"}"#)).await).await;
+        let bad = body_json(route(&app, req(Method::POST, "/api/chat/handoff_session", "127.0.0.1:3721", &json_ct, r#"{"session_id":"s_none01","domain":"all"}"#)).await).await;
         assert_eq!(bad["code"], "domain_required");
     }
 

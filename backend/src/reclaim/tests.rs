@@ -21,12 +21,12 @@ fn commit(dir: &Path, file: &str, body: &str, msg: &str) {
 }
 fn ago(days: i64) -> String { (Utc::now() - chrono::Duration::days(days)).to_rfc3339() }
 
-/// Stubbed T3 probe: `th-live` runs, `th-gone` cannot be answered, anything else is idle.
-fn live_stub(_: &Path, tid: &str) -> Option<bool> {
-    match tid { "th-live" => Some(true), "th-gone" => None, _ => Some(false) }
+/// Stubbed runner probe: `th-live` runs, `th-gone` cannot be answered, anything else is idle.
+fn live_stub(_: &Path, _: Option<&str>, sid: &str) -> Option<bool> {
+    match sid { "th-live" => Some(true), "th-gone" => None, _ => Some(false) }
 }
 
-struct Fx { root: tempfile::TempDir, base: tempfile::TempDir, repo: PathBuf, t3: PathBuf }
+struct Fx { root: tempfile::TempDir, base: tempfile::TempDir, repo: PathBuf, wt_root: PathBuf }
 impl Fx {
     fn new() -> Self {
         let root = util::test_root();
@@ -39,14 +39,14 @@ impl Fx {
         git(&repo, &["init", "-q", "-b", "main"]);
         fs::write(repo.join(".gitignore"), "*.log\ntarget/\n").unwrap();
         commit(&repo, "a.txt", "a\n", "init");
-        let t3 = canonical(base.path()).join("t3wt/app");
-        fs::create_dir_all(&t3).unwrap();
-        Fx { root, base, repo, t3 }
+        let wt_root = canonical(base.path()).join("managed-wt/app");
+        fs::create_dir_all(&wt_root).unwrap();
+        Fx { root, base, repo, wt_root }
     }
     fn r(&self) -> &Path { self.root.path() }
-    fn ctx(&self) -> Ctx { Ctx { t3_root: self.base.path().join("t3wt"), live: live_stub } }
+    fn ctx(&self) -> Ctx { Ctx { worktree_roots: vec![self.base.path().join("managed-wt")], live: live_stub } }
     fn wt(&self, dir: &str, branch: &str) -> PathBuf {
-        let p = self.t3.join(dir);
+        let p = self.wt_root.join(dir);
         git(&self.repo, &["worktree", "add", "-q", "-b", branch, &p.to_string_lossy(), "main"]);
         p
     }
@@ -57,11 +57,11 @@ impl Fx {
         git(&self.repo, &["merge", "-q", "--no-edit", branch]);
         p
     }
-    fn receipt(&self, domain: &str, id: &str, branch: &str, thread: &str) {
+    fn receipt(&self, domain: &str, id: &str, branch: &str, session_id: &str) {
         util::write_json(&self.r().join(format!("state/proposals/{domain}/{id}.json")), &json!({
-            "id": id, "kind": KIND_T3_CODING_SESSION, "domain": domain, "todo_id": format!("todo-{id}"), "status": "executed",
+            "id": id, "kind": KIND_TASK_SESSION, "domain": domain, "todo_id": format!("todo-{id}"), "status": "executed",
             "payload": {"title": format!("Card {id}"), "repo_path": self.repo},
-            "receipt": {"thread_id": thread, "repo_path": self.repo, "worktree": "main", "branch": branch,
+            "receipt": {"session_id": session_id, "repo_path": self.repo, "worktree": "main", "branch": branch,
                         "executed_at": ago(5), "harvested_at": ago(4)},
         })).unwrap();
     }
@@ -74,7 +74,7 @@ impl Fx {
     }
     fn exec(&self, items: Value, domain: &str) -> (u16, Value) { execute(self.r(), &json!({"items": items, "domain": domain}), &self.ctx()).unwrap() }
     fn inv(&self, domain: Option<&str>) -> worktrees::Inventory {
-        let opts = worktrees::Options { t3_root: self.base.path().join("t3wt"), refresh: false, spawn_sizes: false, live: live_stub };
+        let opts = worktrees::Options { worktree_roots: vec![self.base.path().join("managed-wt")], refresh: false, spawn_sizes: false, live: live_stub };
         worktrees::inventory(self.r(), domain, &opts).unwrap()
     }
     fn proposal(&self, domain: &str, id: &str) -> proposals::ActionProposal { proposals::read_proposal(self.r(), domain, id).unwrap().unwrap() }
@@ -87,12 +87,12 @@ impl Fx {
         self.session_doc(domain, id, harvested_days_ago, thread, &dir);
         dir
     }
-    fn session_doc(&self, domain: &str, id: &str, harvested_days_ago: i64, thread: &str, recorded: &Path) {
+    fn session_doc(&self, domain: &str, id: &str, harvested_days_ago: i64, session_id: &str, recorded: &Path) {
         let at = ago(harvested_days_ago);
         util::write_json(&self.r().join(format!("state/proposals/{domain}/{id}.json")), &json!({
-            "id": id, "kind": KIND_T3_CODING_SESSION, "domain": domain, "status": "executed",
+            "id": id, "kind": KIND_TASK_SESSION, "domain": domain, "status": "executed",
             "payload": {"title": format!("Task {id}"), "repo_path": recorded, "workspace_kind": "session_dir", "task_session_version": 1},
-            "receipt": {"thread_id": thread, "repo_path": recorded, "executed_at": ago(10), "harvested_at": at,
+            "receipt": {"session_id": session_id, "repo_path": recorded, "executed_at": ago(10), "harvested_at": at,
                         "session_dir": recorded, "delivery": {"delivery_md": true, "archived_at": at}},
         })).unwrap();
     }
@@ -179,9 +179,9 @@ fn skips_everything_that_is_not_safe() {
     let outside = canonical(f.base.path()).join("elsewhere");
     git(&f.repo, &["worktree", "add", "-q", "-b", "feat/o", &outside.to_string_lossy(), "main"]);
     f.receipt("personal", "po01", "feat/o", "th-idle");
-    let guessed = f.merged("zeno-long-task-name-abc-fedcba9876543210", "t3/renamed");
+    let guessed = f.merged("zeno-long-task-name-abc-fedcba9876543210", "session/renamed");
     f.receipt("personal", "pg01", "zeno/long-task-name-abcdef12", "th-idle");
-    let unlinked = f.merged("t3-51219ba5-28da221cdd5db5e7", "t3/other");
+    let unlinked = f.merged("sess-51219ba5-28da221cdd5db5e7", "session/other");
     let live = f.merged("live-0123456789abcdef", "feat/live");
     f.receipt("personal", "pv01", "feat/live", "th-live");
     let verifying = f.merged("ver-0123456789abcdef", "feat/ver");
@@ -198,7 +198,7 @@ fn skips_everything_that_is_not_safe() {
     let main_item = json!({"kind": "worktree", "repo_path": f.repo, "path": f.repo, "head": f.head(&f.repo)});
     let items = json!([f.item(&dirty), f.item(&untracked), f.item(&unmerged), wrong_head, f.item(&locked), main_item, f.item(&outside),
                        f.item(&guessed), f.item(&unlinked), f.item(&live), f.item(&verifying), f.item(&unknown), {"kind": "bogus"}]);
-    let expected = vec!["dirty", "dirty", "not_merged", "head_changed", "locked", "main", "outside_t3_root", "needs_confirm", "needs_confirm",
+    let expected = vec!["dirty", "dirty", "not_merged", "head_changed", "locked", "main", "outside_worktree_root", "needs_confirm", "needs_confirm",
                         "live_session", "verification_active", "session_unknown", "invalid_item"];
 
     // Inventory agrees with the execution checks (soft blockers are confirmable).
@@ -206,10 +206,10 @@ fn skips_everything_that_is_not_safe() {
     assert_eq!(find(&inv, "dirty-0123456789abcdef").reclaim_blockers, vec!["dirty"]);
     assert_eq!(find(&inv, "nm-0123456789abcdef").reclaim_blockers, vec!["not_merged"]);
     assert_eq!(find(&inv, "lk-0123456789abcdef").reclaim_blockers, vec!["locked"]);
-    assert_eq!(find(&inv, "elsewhere").reclaim_blockers, vec!["outside_t3_root"]);
+    assert_eq!(find(&inv, "elsewhere").reclaim_blockers, vec!["outside_worktree_root"]);
     let g = find(&inv, "zeno-long-task-name-abc-fedcba9876543210");
     assert!(g.confirmable && !g.reclaimable && g.reclaim_blockers == vec!["guessed_match"]);
-    assert_eq!(find(&inv, "t3-51219ba5-28da221cdd5db5e7").reclaim_blockers, vec!["unlinked"]);
+    assert_eq!(find(&inv, "sess-51219ba5-28da221cdd5db5e7").reclaim_blockers, vec!["unlinked"]);
     assert_eq!(find(&inv, "live-0123456789abcdef").reclaim_blockers, vec!["live_session"]);
     assert_eq!(find(&inv, "ver-0123456789abcdef").reclaim_blockers, vec!["verification_active"]);
     assert_eq!(find(&inv, "unk-0123456789abcdef").reclaim_blockers, vec!["session_unknown"]);
@@ -237,7 +237,7 @@ fn skips_everything_that_is_not_safe() {
     let (_, out) = f.exec(json!([g, unl]), "all");
     assert_eq!(reasons(&out), vec!["ok", "ok"]);
     assert!(!guessed.exists() && !unlinked.exists());
-    assert!(out["results"][1]["archive_ref"].as_str().unwrap().starts_with("refs/zeno/archive/t3-other-"));
+    assert!(out["results"][1]["archive_ref"].as_str().unwrap().starts_with("refs/zeno/archive/session-other-"));
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn prunes_stale_records_and_lists_strays() {
     f.receipt("personal", "pp01", "feat/gone", "th-idle");
     fs::remove_dir_all(&gone).unwrap();
     let kept = f.wt("kept-0123456789abcdef", "feat/kept");
-    let stray = f.t3.join("stray-0123456789abcdef");
+    let stray = f.wt_root.join("stray-0123456789abcdef");
     fs::create_dir_all(&stray).unwrap();
     fs::write(stray.join("f.txt"), "s\n").unwrap();
 

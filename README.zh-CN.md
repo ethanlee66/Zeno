@@ -73,7 +73,7 @@ Zeno 把**飞书、GitLab、GitHub、CNB、钉钉、IMAP / Exchange 邮件、本
     </td>
     <td width="50%" valign="top">
       <h3>⚡ 事件驱动分拣与增强</h3>
-      <p>0-Token 预筛、文件 Watch 与飞书事件流，只在有新信号时唤醒 AI。可选 <code>due:</code> 提醒、长期记忆、自动起草 <a href="https://t3.codes">T3 Code</a> 卡片与验证优先编码闭环。</p>
+      <p>0-Token 预筛、文件 Watch 与飞书事件流，只在有新信号时唤醒 AI。可选 <code>due:</code> 提醒、长期记忆、可插拔任务会话执行器（Codex CLI / OpenCode / AGY / 外部插件）与验证优先编码闭环。</p>
     </td>
   </tr>
 </table>
@@ -225,9 +225,9 @@ zeno-status                                                       # 状态面板
 | `config/domains.json` | 域：id、名称、别名、颜色、收件目录、隔离级别、默认域 |
 | `config/sources.json` | 每个域的采集器（`feishu` / `gitlab` / `github` / `cnb` / `dingtalk` / `mail`）与微信队列开关；模板全部 `enabled: false` |
 | `inbox/wechat/buckets.json` | 微信会话名 / 正文规则 → 桶 → 域 |
-| `config/events.json` | 预筛、主人别名、定时节奏、飞书事件流、T3 卡片、编码闭环 |
+| `config/events.json` | 预筛、主人别名、定时节奏、飞书事件流、任务会话卡片、编码闭环 |
 | `config/brain.json` | AI 引擎（本地 CLI / Webhook / Fast Brain） |
-| `config/runtime.json` | 代理、额外 `PATH`、时区、`locale`（`zh-CN` / `en`，留空自动识别） |
+| `config/runtime.json` | 代理、额外 `PATH`、时区、`locale`（`zh-CN` / `en`，留空自动识别）、`task_runner` |
 | `config/projects.yaml` | 可选：项目档案，供 AI 参考 |
 | `memory/SOUL.md`、`memory/MEMORY.md` | 人设与长期记忆（从 `*.example.md` 复制） |
 | `CLAUDE.local.md` | 给 agent 的部署专属事实（从 `CLAUDE.local.example.md` 复制） |
@@ -245,7 +245,7 @@ zeno-status                                                       # 状态面板
 3. **域严格隔离**：每个域独立的收件目录、待办与采集器；MCP 工具必须指定单一域。
 4. **不泄露凭据**：Token 只存在钥匙串或环境变量，从不打印。
 
-能写代码的 agent（T3 卡片、编码闭环返工）只在你明确批准后启动。详见 [SECURITY.md](SECURITY.md)。
+能写代码的 agent（任务会话卡片、编码闭环返工）只在你明确批准后启动。详见 [SECURITY.md](SECURITY.md)。
 
 ---
 
@@ -265,7 +265,8 @@ zeno-status                                                       # 状态面板
 | 配置：域、采集器、微信分桶、控制台设置 | [docs/zh-CN/configuration.md](docs/zh-CN/configuration.md) |
 | AI 引擎、事件路由、沙箱单发 | [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md) |
 | 问 Zeno 对话与权限模型 | [docs/zh-CN/ask-zeno.md](docs/zh-CN/ask-zeno.md) |
-| 自动起草 T3 开发卡片 | [docs/zh-CN/t3-cards.md](docs/zh-CN/t3-cards.md) |
+| 任务会话卡片与自动起草 | [docs/zh-CN/task-sessions.md](docs/zh-CN/task-sessions.md) |
+| 可插拔任务执行器（Codex / OpenCode / AGY / 插件） | [docs/zh-CN/coding-runners.md](docs/zh-CN/coding-runners.md) |
 | 验证优先编码闭环 | [docs/design/coding-loop.md](docs/design/coding-loop.md) |
 | 后台服务：桌面端或 launchd | [docs/zh-CN/background-services.md](docs/zh-CN/background-services.md) |
 | 桌面端 | [desktop/README.md](desktop/README.md) |

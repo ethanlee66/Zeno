@@ -13,24 +13,32 @@ fn unique_nonempty(candidates: impl IntoIterator<Item = String>) -> Vec<String> 
     out
 }
 
-pub fn resolve_url(root: &Path, brain_webhook: &Value, events_cfg: &Value) -> Option<String> {
-    let env_vars = unique_nonempty([
+/// Env vars holding the webhook URL, in lookup order: configured names, `ZENO_WEBHOOK_URL`, then the legacy T3 name.
+fn env_var_candidates(brain_webhook: &Value, events_cfg: &Value) -> Vec<String> {
+    unique_nonempty([
         s(&brain_webhook["env_var"]), s(&events_cfg["webhook_env_var"]),
-        "ZENO_WEBHOOK_URL".into(), "ZENO_T3_WEBHOOK_URL".into(),
-    ]);
-    // `legacy::env_var` also accepts the pre-rename spelling of a ZENO_* name.
-    if let Some(val) = env_vars.iter().find_map(|var| crate::legacy::env_var(var)) { return Some(val.trim().into()); }
+        "ZENO_WEBHOOK_URL".into(), crate::legacy::LEGACY_T3_WEBHOOK_ENV.into(),
+    ])
+}
+
+/// Keychain services holding the webhook URL, in lookup order (legacy T3 service last).
+fn keychain_candidates(brain_webhook: &Value, events_cfg: &Value) -> Vec<String> {
     unique_nonempty([
         s(&brain_webhook["keychain_service"]), s(&events_cfg["webhook_keychain_service"]),
-        "zeno-webhook-url".into(), "zeno-t3-webhook-url".into(),
+        "zeno-webhook-url".into(), crate::legacy::LEGACY_T3_WEBHOOK_KEYCHAIN.into(),
     ])
-    .iter()
-    .find_map(|svc| util::keychain_get(root, svc).ok())
+}
+
+pub fn resolve_url(root: &Path, brain_webhook: &Value, events_cfg: &Value) -> Option<String> {
+    // `legacy::env_var` also accepts the pre-rename spelling of a ZENO_* name.
+    if let Some(val) = env_var_candidates(brain_webhook, events_cfg).iter().find_map(|var| crate::legacy::env_var(var)) {
+        return Some(val.trim().into());
+    }
+    keychain_candidates(brain_webhook, events_cfg).iter().find_map(|svc| util::keychain_get(root, svc).ok())
 }
 
 pub fn has_configured_url(root: &Path, events_cfg: &Value) -> bool {
-    let env_var = events_cfg["webhook_env_var"].as_str().unwrap_or("ZENO_T3_WEBHOOK_URL");
-    if [env_var, "ZENO_WEBHOOK_URL"].iter().any(|v| crate::legacy::env_var(v).is_some()) {
+    if env_var_candidates(&json!({}), events_cfg).iter().any(|v| crate::legacy::env_var(v).is_some()) {
         return true;
     }
     events_cfg["webhook_keychain_service"].as_str().is_some_and(|v| !v.trim().is_empty())
@@ -103,5 +111,21 @@ pub fn send(
             events::log(root, &format!("Webhook failed (domain={domain}, source={source}, event_id={id}): {clean}"));
             WebhookResult { ok: false, summary: String::new(), error: Some(clean) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webhook_lookup_reads_new_names_before_legacy_t3_names() {
+        let cfg = json!({"webhook_env_var": "MY_HOOK", "webhook_keychain_service": "my-hook"});
+        assert_eq!(env_var_candidates(&json!({}), &cfg), ["MY_HOOK", "ZENO_WEBHOOK_URL", "ZENO_T3_WEBHOOK_URL"]);
+        assert_eq!(keychain_candidates(&json!({}), &cfg), ["my-hook", "zeno-webhook-url", "zeno-t3-webhook-url"]);
+        // No configured names: built-in defaults, new first; duplicates collapse.
+        let legacy_cfg = json!({"webhook_env_var": "ZENO_T3_WEBHOOK_URL"});
+        assert_eq!(env_var_candidates(&json!({}), &legacy_cfg), ["ZENO_T3_WEBHOOK_URL", "ZENO_WEBHOOK_URL"]);
+        assert_eq!(keychain_candidates(&json!({}), &json!({})), ["zeno-webhook-url", "zeno-t3-webhook-url"]);
     }
 }

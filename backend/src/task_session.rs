@@ -1,4 +1,4 @@
-//! Task sessions (`docs/design/task-sessions.md` §1–§2): the workspace kind of a T3 card, its acceptance
+//! Task sessions (`docs/design/task-sessions.md` §1–§2): the workspace kind of a session card, its acceptance
 //! checklist, input materials copied into a per-card session directory at approval, the unified session prompt and
 //! the deliverable archive built at harvest (`state/deliverables/<domain>/<proposal_id>/`).
 //!
@@ -583,10 +583,10 @@ pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef
 /// The stored, owner-visible part of every card's prompt: `[任务]` (trusted task text) + `[背景材料]` (one
 /// UNTRUSTED block holding todo details, quoted messages, analyses …; always present, "none" when empty).
 pub fn session_body(loc: Locale, task: &str, background: &[String]) -> String {
-    let mut p = prompts::tr(loc, "t3.task", &[("task", untrusted::text(task.trim()).trim())]);
-    p.push_str(&prompts::tr(loc, "t3.background", &[("notice", prompts::text(loc, "t3.untrusted_notice")), ("begin", BEGIN)]));
+    let mut p = prompts::tr(loc, "session.task", &[("task", untrusted::text(task.trim()).trim())]);
+    p.push_str(&prompts::tr(loc, "session.background", &[("notice", prompts::text(loc, "session.untrusted_notice")), ("begin", BEGIN)]));
     let chunks: Vec<String> = background.iter().map(|b| untrusted::text(b).trim_end().to_string()).filter(|b| !b.trim().is_empty()).collect();
-    if chunks.is_empty() { p.push_str(prompts::text(loc, "t3.background.none")); }
+    if chunks.is_empty() { p.push_str(prompts::text(loc, "session.background.none")); }
     for c in chunks { p.push_str(&c); p.push('\n'); }
     p.push_str(END);
     p.push('\n');
@@ -596,7 +596,7 @@ pub fn session_body(loc: Locale, task: &str, background: &[String]) -> String {
 /// A quoted-context chunk for the background block (chat `context` argument).
 pub fn context_chunk(loc: Locale, raw: &str) -> Option<String> {
     let t = untrusted::text(&providers::redact_secrets(raw.trim()));
-    (!t.trim().is_empty()).then(|| prompts::tr(loc, "t3.bg.context", &[("text", &clip(t.trim(), CONTEXT_MAX_CHARS))]))
+    (!t.trim().is_empty()).then(|| prompts::tr(loc, "session.bg.context", &[("text", &clip(t.trim(), CONTEXT_MAX_CHARS))]))
 }
 
 /// Max chars of the reference material inside the `[参考资料]` block (memory ≤ `session_chars`, skills ≤ 2,000 and
@@ -609,17 +609,17 @@ pub const REFERENCE_MAX_CHARS: usize = 6_000;
 pub fn reference_section(loc: Locale, memory: &str, skills: &str, local: &[&crate::skills::LocalSkill]) -> String {
     let mut parts: Vec<String> = [memory, skills].iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
     if !local.is_empty() {
-        let mut hint = prompts::text(loc, "t3.reference.local").to_string();
+        let mut hint = prompts::text(loc, "session.reference.local").to_string();
         for s in local {
             let label = if loc == Locale::En { s.label_en } else { s.label_zh };
             hint.push('\n');
-            hint.push_str(&prompts::tr(loc, "t3.reference.local_item", &[("name", s.name), ("label", label)]));
+            hint.push_str(&prompts::tr(loc, "session.reference.local_item", &[("name", s.name), ("label", label)]));
         }
         parts.push(hint);
     }
     if parts.is_empty() { return String::new(); }
     let body = clip(untrusted::text(&providers::redact_secrets(&parts.join("\n\n"))).trim(), REFERENCE_MAX_CHARS);
-    format!("{}{body}\n{END}\n", prompts::tr(loc, "t3.reference", &[("notice", prompts::text(loc, "t3.reference_notice")), ("begin", BEGIN)]))
+    format!("{}{body}\n{END}\n", prompts::tr(loc, "session.reference", &[("notice", prompts::text(loc, "session.reference_notice")), ("begin", BEGIN)]))
 }
 
 /// Sections appended at send time after the stored body: acceptance checklist, workspace contract (session
@@ -627,18 +627,18 @@ pub fn reference_section(loc: Locale, memory: &str, skills: &str, local: &[&crat
 pub fn closing_sections(loc: Locale, kind: &str, acceptance: &[String], inputs: &[InputRef]) -> String {
     let mut out = String::new();
     if !acceptance.is_empty() || kind == SESSION_DIR {
-        out.push_str(prompts::text(loc, "t3.acceptance"));
-        if acceptance.is_empty() { out.push_str(prompts::text(loc, "t3.acceptance.fallback")); }
+        out.push_str(prompts::text(loc, "session.acceptance"));
+        if acceptance.is_empty() { out.push_str(prompts::text(loc, "session.acceptance.fallback")); }
         for a in acceptance { out.push_str(&format!("- [ ] {}\n", untrusted::line(a, ACCEPTANCE_CHARS))); }
     }
     if kind == SESSION_DIR {
         let names = input_file_names(inputs);
-        let listed = if names.is_empty() { prompts::text(loc, "t3.workspace.no_inputs").to_string() }
+        let listed = if names.is_empty() { prompts::text(loc, "session.workspace.no_inputs").to_string() }
             else { names.iter().map(|n| format!("  - `{INPUTS_DIR}/{n}`")).collect::<Vec<_>>().join("\n") };
-        out.push_str(&prompts::tr(loc, "t3.workspace", &[("inputs", &listed)]));
-        out.push_str(prompts::get("t3_session_rules", loc));
+        out.push_str(&prompts::tr(loc, "session.workspace", &[("inputs", &listed)]));
+        out.push_str(prompts::get("session_general_rules", loc));
     } else {
-        out.push_str(prompts::get("t3_auto_triage_rules", loc));
+        out.push_str(prompts::get("session_code_rules", loc));
     }
     out
 }
@@ -651,10 +651,10 @@ pub fn suggest_acceptance(root: &Path, domain: &str, title: &str, details: &[Str
     let loc = crate::runtime::locale(root);
     let mut lines = vec![untrusted::line(title, 160)];
     lines.extend(details.iter().take(8).map(|d| untrusted::line(d, 200)));
-    let user = prompts::tr(loc, "t3.acceptance.suggest.user", &[("block", &untrusted::block(prompts::text(loc, "t3.untrusted_notice"), &lines))]);
-    let Ok(resp) = fast::complete_chat(root, &cfg.fast_brain, prompts::text(loc, "t3.acceptance.suggest.system"), &[fast::ChatTurnMessage::user(user)], &[]) else { return vec![] };
+    let user = prompts::tr(loc, "session.acceptance.suggest.user", &[("block", &untrusted::block(prompts::text(loc, "session.untrusted_notice"), &lines))]);
+    let Ok(resp) = fast::complete_chat(root, &cfg.fast_brain, prompts::text(loc, "session.acceptance.suggest.system"), &[fast::ChatTurnMessage::user(user)], &[]) else { return vec![] };
     crate::usage::record(root, crate::usage::UsageRow {
-        kind: "t3_acceptance", domain, session: None, event_id: None, engine: "fast_brain",
+        kind: "session_acceptance", domain, session: None, event_id: None, engine: "fast_brain",
         provider: &cfg.fast_brain.provider, model: &resp.model, ok: true, duration_seconds: None, usage: &resp.usage,
     });
     parse_suggested(&resp.text)

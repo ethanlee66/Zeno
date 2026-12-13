@@ -1,6 +1,6 @@
-//! End-to-end coding-loop tests: real temp git repo + worktree, fake `t3` CLI, injected fake model engines.
+//! End-to-end coding-loop tests: real temp git repo + worktree, fake external runner, injected fake model engines.
 use super::*;
-use crate::{proposals::{CreateT3ProposalInput, create_t3_proposal}, testkit::{root_with_domains, write_exec_script}, util::s};
+use crate::{proposals::{CreateSessionProposalInput, create_session_proposal}, testkit::{root_with_domains, set_external_runner, write_exec_script}, util::s};
 use git_snap::tests::{g, repo_with_worktree};
 use std::cell::RefCell;
 
@@ -32,7 +32,7 @@ impl Env {
     fn post(&self, tail: &str, body: Value) -> Http { route(&self.root, "POST", &format!("/api/proposals/work/{}/{tail}", self.pid), &body).unwrap().unwrap() }
     fn get(&self) -> Http { route(&self.root, "GET", &format!("/api/proposals/work/{}/verification", self.pid), &Value::Null).unwrap().unwrap() }
     fn post_get(&self, tail: &str) -> Http { route(&self.root, "GET", &format!("/api/proposals/work/{}/{tail}", self.pid), &Value::Null).unwrap().unwrap() }
-    fn show(&self, doc: Value) { util::write_json(&self.root.join("t3_show.json"), &doc).unwrap(); }
+    fn show(&self, doc: Value) { util::write_json(&self.root.join("session_show.json"), &doc).unwrap(); }
     fn commit(&self, file: &str, body: &str) { fs::write(self.wt.join(file), body).unwrap(); g(&self.wt, &["add", "-A"]); g(&self.wt, &["commit", "-q", "-m", "wip"]); }
 }
 
@@ -43,19 +43,19 @@ fn setup(gate_cmd: &str, coding_loop: Value) -> Env {
     let (repo, wt, base) = repo_with_worktree(&r, "zeno/fix-a");
     write_exec_script(&r, "gates/unit.sh", "#!/bin/sh\nif grep -q 'pub fn b' src/lib.rs; then echo 'test result: ok. 1 passed; 0 failed'; else echo 'error: missing fn b (1 failed)' >&2; exit 1; fi\n");
     fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n        verify:\n          gates:\n            - name: unit\n              cmd: {gate_cmd}\n", repo.display())).unwrap();
-    let t3 = write_exec_script(&r, "bin/t3", &format!("#!/bin/sh\nif [ \"$2\" = \"show\" ]; then cat '{show}'; exit 0; fi\nif [ \"$2\" = \"send\" ]; then cat > '{sent}'; echo '{{\"ok\":true}}'; exit 0; fi\nexit 1\n",
-        show = r.join("t3_show.json").display(), sent = r.join("sent.txt").display()));
-    util::write_json(&r.join("config/runtime.json"), &json!({"t3_bin": t3.to_string_lossy()})).unwrap();
+    set_external_runner(&r, "fake", "bin/fake-runner", &format!(
+        "#!/bin/sh\nif [ \"$1\" = \"status\" ]; then cat '{show}'; exit 0; fi\nif [ \"$1\" = \"send\" ]; then cat > '{sent}'; echo '{{\"ok\":true}}'; exit 0; fi\nif [ \"$1\" = \"manifest\" ]; then echo '{{\"label\":\"Fake\",\"supports_followup\":true}}'; exit 0; fi\nexit 1\n",
+        show = r.join("session_show.json").display(), sent = r.join("sent.txt").display()));
     util::write_json(&r.join("config/events.json"), &json!({"coding_loop": coding_loop})).unwrap();
     let tid = s(&Todos::new(&r).add("work", "triage", "P1", "给 svc 增加 b()", &json!({})).unwrap()["todo"]["id"]);
-    let p = create_t3_proposal(&r, CreateT3ProposalInput { domain: "work".into(), created_by: "ask_zeno".into(), repo_hint: "svc".into(), title: "增加 b()".into(), prompt: "请新增 pub fn b()".into(), todo_id: Some(tid), branch: Some("zeno/fix-a".into()), base_ref: Some("main".into()), ..Default::default() }).unwrap();
+    let p = create_session_proposal(&r, CreateSessionProposalInput { domain: "work".into(), created_by: "ask_zeno".into(), repo_hint: "svc".into(), title: "增加 b()".into(), prompt: "请新增 pub fn b()".into(), todo_id: Some(tid), branch: Some("zeno/fix-a".into()), base_ref: Some("main".into()), ..Default::default() }).unwrap();
     let path = r.join(format!("state/proposals/work/{}.json", p.id));
     let mut doc = util::read_json(&path);
     doc["status"] = json!("executed");
-    doc["receipt"] = json!({"thread_id": "thr_verify_1", "title": "增加 b()", "repo_path": repo.to_string_lossy(), "worktree": "main", "branch": "zeno/fix-a", "base_sha": base, "executed_at": iso_now(), "harvested_at": iso_now(), "t3_status": "completed", "result_summary": "已完成，测试全部通过"});
+    doc["receipt"] = json!({"runner_id": "external:fake", "session_id": "ses_verify_1", "title": "增加 b()", "repo_path": repo.to_string_lossy(), "worktree": "main", "branch": "zeno/fix-a", "base_sha": base, "executed_at": iso_now(), "harvested_at": iso_now(), "session_status": "completed", "result_summary": "已完成，测试全部通过"});
     util::write_json(&path, &doc).unwrap();
     let env = Env { _tmp: tmp, root: r, repo, wt, pid: p.id };
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "assistant", "text": "done"}]}));
+    env.show(json!({"state": "completed", "messages": [{"role": "assistant", "text": "done"}]}));
     env
 }
 fn unit_gate(env_root: &Path) -> String { format!("[\"{}\"]", env_root.join("gates/unit.sh").display()) }
@@ -114,24 +114,24 @@ fn gate_failure_blocks_then_fix_dispatch_rework_round_and_same_error_fuse() {
     let (_, view) = env.get();
     assert!(view["can_fix"] == true && view["can_dismiss"] == true);
 
-    // Thread still running ⇒ refuse to dispatch.
-    env.show(json!({"thread": {"status": "running", "activeRunId": "run:1"}}));
+    // Session still running ⇒ refuse to dispatch.
+    env.show(json!({"state": "running"}));
     assert_eq!(env.post("fix", json!({})).1["code"], "not_ready");
-    env.show(json!({"thread": {"status": "completed"}, "messages": []}));
+    env.show(json!({"state": "completed", "messages": []}));
     let (code, out) = env.post("fix", json!({"note": "注意保持 a() 不变"}));
-    assert_eq!((code, out["verification"]["state"].as_str(), out["verification"]["current_round"].as_u64()), (200, Some("waiting_t3"), Some(1)), "{out}");
-    let sent = fs::read_to_string(env.r().join("sent.txt")).unwrap();
+    assert_eq!((code, out["verification"]["state"].as_str(), out["verification"]["current_round"].as_u64()), (200, Some("waiting_session"), Some(1)), "{out}");
+    let sent = sent(&env);
     let nonce = env.rec().fix_nonce.unwrap();
     assert!(sent.contains(&format!("[ref:{nonce}]")) && sent.contains("missing fn b") && sent.contains("注意保持 a() 不变") && sent.contains("严禁 git push"));
     assert_eq!(env.post("verify", json!({})).1["code"], "not_ready");
     assert_eq!(env.post("fix", json!({})).1["code"], "fix_not_allowed");
 
-    // Old idle thread without a reply after the ticket ⇒ not finished yet.
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "assistant", "text": "old"}, {"role": "user", "text": format!("ticket [ref:{nonce}]")}]}));
+    // Old idle session without a reply after the ticket ⇒ not finished yet.
+    env.show(json!({"state": "completed", "messages": [{"role": "assistant", "text": "old"}, {"role": "user", "text": format!("ticket [ref:{nonce}]")}]}));
     tick(env.r(), false);
-    assert_eq!(env.rec().state, "waiting_t3");
+    assert_eq!(env.rec().state, "waiting_session");
     // Reply after the ticket ⇒ re-harvest + next round, still failing with the same fingerprint ⇒ same-error fuse.
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "user", "text": format!("ticket [ref:{nonce}]")}, {"role": "assistant", "text": "已修复（其实没有）"}]}));
+    env.show(json!({"state": "completed", "messages": [{"role": "user", "text": format!("ticket [ref:{nonce}]")}, {"role": "assistant", "text": "已修复（其实没有）"}]}));
     let t = tick(env.r(), false);
     assert_eq!(t["rework_harvested"].as_array().unwrap().len(), 1, "{t}");
     assert_eq!(env.rec().state, "queued");
@@ -141,16 +141,16 @@ fn gate_failure_blocks_then_fix_dispatch_rework_round_and_same_error_fuse() {
     assert!(rec.state == "escalated" && rec.rounds.len() == 2 && rec.rounds[1].round == 1 && rec.last_error.as_deref().unwrap().contains("同错熔断"), "{rec:?}");
 
     // Owner continues after escalation; this time the code is fixed ⇒ passes on round 2.
-    env.show(json!({"thread": {"status": "completed"}, "messages": []}));
+    env.show(json!({"state": "completed", "messages": []}));
     assert_eq!(env.post("fix", json!({})).0, 200);
     env.commit("src/lib.rs", "pub fn a() {}\npub fn b() {}\n");
     let nonce = env.rec().fix_nonce.unwrap();
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "user", "text": format!("[ref:{nonce}]")}, {"role": "assistant", "text": "done"}]}));
+    env.show(json!({"state": "completed", "messages": [{"role": "user", "text": format!("[ref:{nonce}]")}, {"role": "assistant", "text": "done"}]}));
     tick(env.r(), false);
     run_pending(env.r(), &fake);
     let rec = env.rec();
     assert!(rec.state == "ready" && rec.current_round == 2 && rec.rounds.iter().map(|r| r.round).collect::<Vec<_>>() == [0, 1, 2]);
-    assert_eq!(fix_block_reason(&VerificationRecord { state: "blocked".into(), thread_id: "thr_verify_1".into(), current_round: 3, ..rec.clone() }).unwrap(), "已达返工硬上限 3 轮");
+    assert_eq!(fix_block_reason(&VerificationRecord { state: "blocked".into(), runner_id: "external:fake".into(), session_id: "ses_verify_1".into(), current_round: 3, ..rec.clone() }).unwrap(), "已达返工硬上限 3 轮");
 }
 
 #[test]
@@ -161,10 +161,9 @@ fn round_cap_escalates_and_failed_send_restores_state() {
     env.post("verify", json!({}));
     run_pending(env.r(), &fake);
     assert_eq!(env.rec().state, "blocked");
-    // Broken T3 CLI ⇒ send fails ⇒ state restored, nothing advanced.
+    // Broken runner ⇒ send fails ⇒ state restored, nothing advanced.
     let good = util::read_json(&env.r().join("config/runtime.json"));
-    let bad = write_exec_script(env.r(), "bin/t3-bad", "#!/bin/sh\nif [ \"$2\" = \"show\" ]; then echo '{\"thread\":{\"status\":\"completed\"}}'; exit 0; fi\ncat >/dev/null; echo boom >&2; exit 9\n");
-    util::write_json(&env.r().join("config/runtime.json"), &json!({"t3_bin": bad.to_string_lossy()})).unwrap();
+    set_external_runner(env.r(), "fake", "bin/runner-bad", "#!/bin/sh\nif [ \"$1\" = \"status\" ]; then echo '{\"state\":\"completed\"}'; exit 0; fi\ncat >/dev/null; echo boom >&2; exit 9\n");
     let (code, out) = env.post("fix", json!({}));
     assert!(code == 502 && out["code"] == "send_failed");
     let rec = env.rec();
@@ -173,7 +172,7 @@ fn round_cap_escalates_and_failed_send_restores_state() {
     assert_eq!(env.post("fix", json!({})).0, 200);
     let nonce = env.rec().fix_nonce.unwrap();
     env.commit("src/lib.rs", "pub fn a() { let _ = 2; }\n");
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "user", "text": format!("[ref:{nonce}]")}, {"role": "assistant", "text": "x"}]}));
+    env.show(json!({"state": "completed", "messages": [{"role": "user", "text": format!("[ref:{nonce}]")}, {"role": "assistant", "text": "x"}]}));
     tick(env.r(), false);
     run_pending(env.r(), &fake);
     let rec = env.rec();
@@ -277,7 +276,7 @@ fn deleted_worktree_errors_and_auto_enqueue_follows_config() {
 fn api_routes_validate_paths_domains_and_methods() {
     let env = setup_unit(json!({}));
     let r = env.r();
-    assert!(route(r, "GET", "/api/proposals/t3/status", &Value::Null).is_none() && route(r, "GET", "/api/proposals", &Value::Null).is_none());
+    assert!(route(r, "GET", "/api/proposals/session/status", &Value::Null).is_none() && route(r, "GET", "/api/proposals", &Value::Null).is_none());
     assert_eq!(route(r, "GET", "/api/proposals/all/p_abcdef/verification", &Value::Null).unwrap().unwrap().0, 400);
     assert_eq!(route(r, "GET", "/api/proposals/work/bad id/verification", &Value::Null).unwrap().unwrap().0, 400);
     assert_eq!(route(r, "GET", "/api/proposals/work/p_missing01/verification", &Value::Null).unwrap().unwrap().0, 404);
@@ -295,12 +294,13 @@ fn api_routes_validate_paths_domains_and_methods() {
 fn rework_finish_detection() {
     let old = "2000-01-01T00:00:00+00:00";
     let now = iso_now();
-    let msgs = |m: Value| json!({"thread": {"status": "completed"}, "messages": m});
-    assert!(!t3::replied_after_nonce(&json!({"thread": {"status": "running", "activeRunId": "r"}}), "n1", old));
-    assert!(!t3::replied_after_nonce(&msgs(json!([{"role": "user", "text": "x [ref:n1]"}])), "n1", old));
-    assert!(t3::replied_after_nonce(&msgs(json!([{"role": "user", "text": "x [ref:n1]"}, {"role": "assistant", "text": "ok"}])), "n1", &now));
-    assert!(!t3::replied_after_nonce(&msgs(json!([{"role": "assistant", "text": "older reply"}])), "n1", &now), "nonce absent and too soon");
-    assert!(t3::replied_after_nonce(&msgs(json!([{"role": "assistant", "text": "many later"}])), "n1", old), "nonce scrolled out long ago");
+    let snap = |doc: Value| runners::snapshot_from_json(&doc).unwrap();
+    let msgs = |m: Value| snap(json!({"state": "completed", "messages": m}));
+    assert!(!runners::replied_after_nonce(&snap(json!({"state": "running"})), "n1", old));
+    assert!(!runners::replied_after_nonce(&msgs(json!([{"role": "user", "text": "x [ref:n1]"}])), "n1", old));
+    assert!(runners::replied_after_nonce(&msgs(json!([{"role": "user", "text": "x [ref:n1]"}, {"role": "assistant", "text": "ok"}])), "n1", &now));
+    assert!(!runners::replied_after_nonce(&msgs(json!([{"role": "assistant", "text": "older reply"}])), "n1", &now), "nonce absent and too soon");
+    assert!(runners::replied_after_nonce(&msgs(json!([{"role": "assistant", "text": "many later"}])), "n1", old), "nonce scrolled out long ago");
 }
 
 // ---------------- M3: active-mode bounded auto rework ----------------
@@ -317,12 +317,16 @@ fn active_env(lib: &str, mut coding_loop: Value) -> Env {
     env.commit("src/lib.rs", lib);
     env
 }
-fn sent(env: &Env) -> String { fs::read_to_string(env.r().join("sent.txt")).unwrap_or_default() }
-/// Simulates T3 finishing the rework: optional fix commit, then a reply after the ticket nonce, then one tick + run.
-fn t3_replies(env: &Env, fix: Option<&str>, fake: &Fake) {
+fn read_sent_message(root: &Path) -> String {
+    let raw = fs::read_to_string(root.join("sent.txt")).unwrap_or_default();
+    serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["message"].as_str().map(str::to_string)).unwrap_or(raw)
+}
+fn sent(env: &Env) -> String { read_sent_message(env.r()) }
+/// Simulates the runner finishing the rework: optional fix commit, then a reply after the ticket nonce, then one tick + run.
+fn runner_replies(env: &Env, fix: Option<&str>, fake: &Fake) {
     if let Some(body) = fix { env.commit("src/lib.rs", body); }
     let nonce = env.rec().fix_nonce.unwrap();
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "user", "text": format!("[ref:{nonce}]")}, {"role": "assistant", "text": "已修复"}]}));
+    env.show(json!({"state": "completed", "messages": [{"role": "user", "text": format!("[ref:{nonce}]")}, {"role": "assistant", "text": "已修复"}]}));
     tick(env.r(), false);
     run_pending(env.r(), fake);
 }
@@ -334,10 +338,10 @@ fn m3_compile_error_converges_in_one_auto_round() {
     enqueue(env.r(), "work", &env.pid, "auto", false, "verify").unwrap();
     run_pending(env.r(), &fake);
     let rec = env.rec();
-    assert!(rec.state == "waiting_t3" && rec.mode == "active" && rec.current_round == 1 && rec.rounds[0].auto_dispatched, "{rec:?}");
+    assert!(rec.state == "waiting_session" && rec.mode == "active" && rec.current_round == 1 && rec.rounds[0].auto_dispatched, "{rec:?}");
     assert!(sent(&env).contains("E0425") && sent(&env).contains("严禁 git push"));
     let calls_before = rec.llm_calls;
-    t3_replies(&env, Some("pub fn a() {}\npub fn b() {}\n"), &fake);
+    runner_replies(&env, Some("pub fn a() {}\npub fn b() {}\n"), &fake);
     let rec = env.rec();
     assert!(rec.state == "ready" && rec.rounds.len() == 2 && rec.delivery.as_ref().unwrap().conclusion == "pass", "{rec:?}");
     assert_eq!(rec.llm_calls, calls_before + 1, "auto rounds never reset the cumulative budget");
@@ -351,12 +355,12 @@ fn m3_unit_test_error_converges_in_two_auto_rounds() {
     let fake = Fake::with(&[PASS]);
     enqueue(env.r(), "work", &env.pid, "auto", false, "verify").unwrap();
     run_pending(env.r(), &fake);
-    assert!(env.rec().state == "waiting_t3" && sent(&env).contains("missing b"));
-    // Round 1: T3 introduces a different (compile) failure ⇒ new fingerprint ⇒ second auto round.
-    t3_replies(&env, Some("pub fn a() { SYNTAX }\n"), &fake);
+    assert!(env.rec().state == "waiting_session" && sent(&env).contains("missing b"));
+    // Round 1: runner introduces a different (compile) failure ⇒ new fingerprint ⇒ second auto round.
+    runner_replies(&env, Some("pub fn a() { SYNTAX }\n"), &fake);
     let rec = env.rec();
-    assert!(rec.state == "waiting_t3" && rec.current_round == 2 && sent(&env).contains("第 2/2 轮"), "{rec:?}");
-    t3_replies(&env, Some("pub fn a() {}\npub fn b() {}\n"), &fake);
+    assert!(rec.state == "waiting_session" && rec.current_round == 2 && sent(&env).contains("第 2/2 轮"), "{rec:?}");
+    runner_replies(&env, Some("pub fn a() {}\npub fn b() {}\n"), &fake);
     let rec = env.rec();
     assert!(rec.state == "ready" && rec.rounds.iter().map(|r| r.round).collect::<Vec<_>>() == [0, 1, 2]);
 }
@@ -367,9 +371,9 @@ fn m3_stuck_loop_trips_same_error_fuse_after_one_auto_round() {
     let fake = Fake::default();
     enqueue(env.r(), "work", &env.pid, "auto", false, "verify").unwrap();
     run_pending(env.r(), &fake);
-    assert_eq!(env.rec().state, "waiting_t3");
+    assert_eq!(env.rec().state, "waiting_session");
     fs::remove_file(env.r().join("sent.txt")).unwrap();
-    t3_replies(&env, Some("pub fn a() { let _spin = 1; }\n"), &fake);
+    runner_replies(&env, Some("pub fn a() { let _spin = 1; }\n"), &fake);
     let rec = env.rec();
     assert!(rec.state == "escalated" && rec.escalation.as_deref() == Some("same_error") && !env.r().join("sent.txt").exists(), "{rec:?}");
     assert_eq!(metrics::summary(env.r(), 7)["total"]["escalations"]["same_error"].as_u64(), Some(1));
@@ -384,7 +388,7 @@ fn m3_spread_fuse_owner_reruns_and_advisory_repos_never_auto_dispatch() {
     run_pending(env.r(), &fake);
     for i in 0..12 { fs::write(env.wt.join(format!("extra{i}.txt")), "x\n").unwrap(); }
     fs::remove_file(env.r().join("sent.txt")).unwrap();
-    t3_replies(&env, Some("pub fn a() { SYNTAX }\n"), &fake);
+    runner_replies(&env, Some("pub fn a() { SYNTAX }\n"), &fake);
     let rec = env.rec();
     assert!(rec.state == "escalated" && rec.escalation.as_deref() == Some("spread") && rec.rounds[1].spread_alert.is_some() && !env.r().join("sent.txt").exists(), "{rec:?}");
     assert!(rec.delivery.as_ref().unwrap().warnings.iter().any(|w| w.contains("扩散")));
@@ -402,9 +406,9 @@ fn m3_spread_fuse_owner_reruns_and_advisory_repos_never_auto_dispatch() {
     run_pending(env3.r(), &Fake::default());
     assert!(env3.rec().state == "blocked" && env3.rec().mode == "advisory" && !env3.r().join("sent.txt").exists());
 
-    // Probe failure fails closed: running thread ⇒ escalated, not sent.
+    // Probe failure fails closed: running session ⇒ escalated, not sent.
     let env4 = active_env("pub fn a() { let _x = 0; }\n", json!({}));
-    env4.show(json!({"thread": {"status": "running", "activeRunId": "r1"}}));
+    env4.show(json!({"state": "running"}));
     enqueue(env4.r(), "work", &env4.pid, "auto", false, "verify").unwrap();
     run_pending(env4.r(), &Fake::default());
     assert!(env4.rec().state == "escalated" && env4.rec().last_error.unwrap().contains("自动返工已停止") && !env4.r().join("sent.txt").exists());
@@ -423,8 +427,8 @@ fn set_receipt(env: &Env, f: impl FnOnce(&mut Value)) {
 fn m4_design_first_plan_review_approve_and_nonce_gated_harvest() {
     let env = setup_unit(json!({"enabled": true}));
     set_receipt(&env, |d| { d["payload"]["design_first"] = json!(true); d["receipt"]["design_phase"] = json!("design"); d["receipt"]["harvested_at"] = Value::Null; });
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "user", "text": "task"}, {"role": "assistant", "text": "## 方案\n1. 改 src/lib.rs 增加 b()\n2. 补测试"}]}));
-    let h = proposals::harvest_finished_t3(env.r(), false).unwrap();
+    env.show(json!({"state": "completed", "messages": [{"role": "user", "text": "task"}, {"role": "assistant", "text": "## 方案\n1. 改 src/lib.rs 增加 b()\n2. 补测试"}]}));
+    let h = proposals::harvest_finished_sessions(env.r(), false).unwrap();
     let row = &h["harvested"][0];
     assert!(row["design_ready"] == true && row["verify_deferred"] == false, "{h}");
     let p = proposals::read_proposal(env.r(), "work", &env.pid).unwrap().unwrap();
@@ -450,11 +454,11 @@ fn m4_design_first_plan_review_approve_and_nonce_gated_harvest() {
     assert!(r.design_phase.as_deref() == Some("implementing") && r.harvested_at.is_none());
     assert_eq!(env.post("design/approve", json!({})).1["code"], "not_allowed", "no double send");
 
-    // Idle thread still showing the old plan ⇒ not harvested; reply after the nonce ⇒ harvested, verification follows.
-    proposals::harvest_finished_t3(env.r(), false).unwrap();
+    // Idle session still showing the old plan ⇒ not harvested; reply after the nonce ⇒ harvested, verification follows.
+    proposals::harvest_finished_sessions(env.r(), false).unwrap();
     assert!(proposals::read_proposal(env.r(), "work", &env.pid).unwrap().unwrap().receipt.unwrap().harvested_at.is_none());
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "user", "text": format!("approve [ref:{nonce}]")}, {"role": "assistant", "text": "实现完成"}]}));
-    let h2 = proposals::harvest_finished_t3(env.r(), false).unwrap();
+    env.show(json!({"state": "completed", "messages": [{"role": "user", "text": format!("approve [ref:{nonce}]")}, {"role": "assistant", "text": "实现完成"}]}));
+    let h2 = proposals::harvest_finished_sessions(env.r(), false).unwrap();
     assert!(h2["harvested"][0]["verify_deferred"] == true && h2["harvested"][0]["design_ready"] == false, "{h2}");
     let r = proposals::read_proposal(env.r(), "work", &env.pid).unwrap().unwrap().receipt.unwrap();
     assert!(r.pending_nonce.is_none() && r.result_summary.unwrap().contains("实现完成"));
@@ -465,7 +469,7 @@ fn m4_design_first_plan_review_approve_and_nonce_gated_harvest() {
 fn m4_predispatch_locates_files_hashes_them_and_skips_non_git() {
     let env = setup_unit(json!({}));
     // A fresh pending card on the same repo.
-    let p = create_t3_proposal(env.r(), CreateT3ProposalInput { domain: "work".into(), created_by: "ask_zeno".into(), repo_hint: "svc".into(), title: "加 b()".into(), prompt: "新增 b".into(), ..Default::default() }).unwrap();
+    let p = create_session_proposal(env.r(), CreateSessionProposalInput { domain: "work".into(), created_by: "ask_zeno".into(), repo_hint: "svc".into(), title: "加 b()".into(), prompt: "新增 b".into(), ..Default::default() }).unwrap();
     let url = |tail: &str| format!("/api/proposals/work/{}/{tail}", p.id);
     let (code, out) = route(env.r(), "POST", &url("predispatch"), &json!({})).unwrap().unwrap();
     assert!(code == 200 && out["proposal"]["predispatch"]["status"] == "queued");
@@ -489,7 +493,7 @@ fn m4_predispatch_locates_files_hashes_them_and_skips_non_git() {
     // Non-git target ⇒ skipped immediately.
     let plain = env.r().join("plain");
     fs::create_dir_all(&plain).unwrap();
-    let q = create_t3_proposal(env.r(), CreateT3ProposalInput { domain: "work".into(), created_by: "ask_zeno".into(), repo_hint: plain.to_string_lossy().into(), title: "写文档".into(), prompt: "x".into(), ..Default::default() }).unwrap();
+    let q = create_session_proposal(env.r(), CreateSessionProposalInput { domain: "work".into(), created_by: "ask_zeno".into(), repo_hint: plain.to_string_lossy().into(), title: "写文档".into(), prompt: "x".into(), ..Default::default() }).unwrap();
     let (_, o) = route(env.r(), "POST", &format!("/api/proposals/work/{}/predispatch", q.id), &json!({})).unwrap().unwrap();
     assert_eq!(o["proposal"]["predispatch"]["status"], "skipped");
 }
@@ -505,12 +509,12 @@ fn review_fixes_owner_chains_stay_manual_and_guards_hold() {
     fs::remove_file(env.r().join("sent.txt")).unwrap();
     // Manual verify / second rework enqueue while waiting are refused under the record lock.
     assert_eq!(enqueue(env.r(), "work", &env.pid, "manual", false, "verify").unwrap_err().split(':').next(), Some("not_ready"));
-    t3_replies(&env, Some("pub fn a() { SYNTAX }\n"), &Fake::default());
+    runner_replies(&env, Some("pub fn a() { SYNTAX }\n"), &Fake::default());
     assert!(env.rec().state == "blocked" && !env.r().join("sent.txt").exists(), "{:?}", env.rec());
     assert!(enqueue(env.r(), "work", &env.pid, "rework", false, "verify").is_err(), "stale rework enqueue refused");
 
-    // Unparseable thread status ⇒ probe fails closed (owner fix refused, nothing sent).
-    fs::write(env.r().join("t3_show.json"), "not json").unwrap();
+    // Unparseable session status ⇒ probe fails closed (owner fix refused, nothing sent).
+    fs::write(env.r().join("session_show.json"), "not json").unwrap();
     assert_eq!(env.post("fix", json!({})).1["code"], "send_failed");
     assert!(!env.r().join("sent.txt").exists());
 
@@ -525,13 +529,13 @@ fn slow_rework_is_still_verified_but_never_auto_dispatched_again() {
     let env = active_env("pub fn a() { SYNTAX }\n", json!({}));
     enqueue(env.r(), "work", &env.pid, "auto", false, "verify").unwrap();
     run_pending(env.r(), &Fake::default());
-    assert_eq!(env.rec().state, "waiting_t3");
+    assert_eq!(env.rec().state, "waiting_session");
     let mut r = env.rec();
     r.budget_started_at = (chrono::Local::now() - chrono::Duration::hours(2)).to_rfc3339();
     util::write_typed(&record_path(env.r(), "work", &env.pid), &r).unwrap();
     fs::remove_file(env.r().join("sent.txt")).unwrap();
-    // T3 took 2 h and still fails differently: the round is verified (evidence kept), then the budget wall escalates.
-    t3_replies(&env, Some("pub fn a() { let _y = 2; }\n"), &Fake::default());
+    // Runner took 2 h and still fails differently: the round is verified (evidence kept), then the budget wall escalates.
+    runner_replies(&env, Some("pub fn a() { let _y = 2; }\n"), &Fake::default());
     let rec = env.rec();
     assert!(rec.rounds.len() == 2 && rec.rounds[1].gates[0].is_failure() && rec.state == "escalated" && rec.escalation.as_deref() == Some("budget"), "{rec:?}");
     assert!(!env.r().join("sent.txt").exists());
@@ -582,28 +586,28 @@ fn pilot_repos_gate_harvest_enqueue_queued_auto_runs_and_auto_rework_but_not_own
 // ---------------- task sessions M2: non-code review of session-directory cards ----------------
 
 /// A session-directory card in `work`, approved and finished (receipt with `session_dir`, not yet harvested), with
-/// the fake `t3` CLI and `coding_loop` config. Deliverables are written by each test before harvesting.
+/// the fake external runner and `coding_loop` config. Deliverables are written by each test before harvesting.
 struct GEnv { _tmp: tempfile::TempDir, root: PathBuf, pid: String, tid: String, dir: PathBuf }
 impl GEnv {
     fn r(&self) -> &Path { &self.root }
     fn rec(&self) -> VerificationRecord { read_record(&self.root, "work", &self.pid).unwrap() }
     fn post(&self, tail: &str, body: Value) -> Http { route(&self.root, "POST", &format!("/api/proposals/work/{}/{tail}", self.pid), &body).unwrap().unwrap() }
-    fn show(&self, doc: Value) { util::write_json(&self.root.join("t3_show.json"), &doc).unwrap(); }
+    fn show(&self, doc: Value) { util::write_json(&self.root.join("session_show.json"), &doc).unwrap(); }
     fn card(&self) -> ActionProposal { proposals::read_proposal(&self.root, "work", &self.pid).unwrap().unwrap() }
     fn write(&self, rel: &str, body: &str) {
         let p = self.dir.join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, body).unwrap();
     }
-    /// Harvest through the fake `t3` CLI; retried because the CLI probe has a short timeout under a loaded test run.
+    /// Harvest through the fake runner; retried because the CLI probe has a short timeout under a loaded test run.
     fn harvest(&self) -> Value {
         for _ in 0..5 {
-            let h = proposals::harvest_finished_t3(&self.root, false).unwrap();
+            let h = proposals::harvest_finished_sessions(&self.root, false).unwrap();
             if !h["harvested"].as_array().unwrap().is_empty() { return h; }
         }
         panic!("harvest did not happen")
     }
-    fn sent(&self) -> String { fs::read_to_string(self.root.join("sent.txt")).unwrap_or_default() }
+    fn sent(&self) -> String { read_sent_message(&self.root) }
 }
 
 const ACCEPT: [&str; 2] = ["至少比较两种接入方式", "每条结论注明来源"];
@@ -613,12 +617,12 @@ const GBLOCK: &str = r#"{"verdict":"block","confidence":0.8,"spec_checks":[{"req
 fn setup_general(coding_loop: Value) -> GEnv {
     let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
     let r = fs::canonicalize(tmp.path()).unwrap();
-    let t3 = write_exec_script(&r, "bin/t3", &format!("#!/bin/sh\nif [ \"$2\" = \"show\" ]; then cat '{show}'; exit 0; fi\nif [ \"$2\" = \"send\" ]; then cat > '{sent}'; echo '{{\"ok\":true}}'; exit 0; fi\nexit 1\n",
-        show = r.join("t3_show.json").display(), sent = r.join("sent.txt").display()));
-    util::write_json(&r.join("config/runtime.json"), &json!({"t3_bin": t3.to_string_lossy()})).unwrap();
+    set_external_runner(&r, "fake", "bin/fake-runner", &format!(
+        "#!/bin/sh\nif [ \"$1\" = \"status\" ]; then cat '{show}'; exit 0; fi\nif [ \"$1\" = \"send\" ]; then cat > '{sent}'; echo '{{\"ok\":true}}'; exit 0; fi\nif [ \"$1\" = \"manifest\" ]; then echo '{{\"label\":\"Fake\",\"supports_followup\":true}}'; exit 0; fi\nexit 1\n",
+        show = r.join("session_show.json").display(), sent = r.join("sent.txt").display()));
     util::write_json(&r.join("config/events.json"), &json!({"coding_loop": coding_loop})).unwrap();
     let tid = s(&Todos::new(&r).add("work", "triage", "P1", "调研两家供应商", &json!({})).unwrap()["todo"]["id"]);
-    let p = create_t3_proposal(&r, CreateT3ProposalInput { domain: "work".into(), created_by: "ask_zeno".into(), title: "调研两家供应商".into(),
+    let p = create_session_proposal(&r, CreateSessionProposalInput { domain: "work".into(), created_by: "ask_zeno".into(), title: "调研两家供应商".into(),
         prompt: "比较 A 与 B 的接入方式并给出推荐".into(), todo_id: Some(tid.clone()), workspace_kind: Some("session_dir".into()),
         acceptance: ACCEPT.iter().map(|a| a.to_string()).collect(), ..Default::default() }).unwrap();
     let dir = crate::projects::session_workspace_dir(&r, "work", &p.id);
@@ -626,10 +630,10 @@ fn setup_general(coding_loop: Value) -> GEnv {
     let path = r.join(format!("state/proposals/work/{}.json", p.id));
     let mut doc = util::read_json(&path);
     doc["status"] = json!("executed");
-    doc["receipt"] = json!({"thread_id": "thr_general_1", "title": "调研两家供应商", "repo_path": dir.to_string_lossy(), "executed_at": iso_now(), "session_dir": dir.to_string_lossy()});
+    doc["receipt"] = json!({"runner_id": "external:fake", "session_id": "ses_general_1", "title": "调研两家供应商", "repo_path": dir.to_string_lossy(), "executed_at": iso_now(), "session_dir": dir.to_string_lossy()});
     util::write_json(&path, &doc).unwrap();
     let env = GEnv { _tmp: tmp, root: r, pid: p.id, tid, dir };
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "assistant", "text": "执行过程：我先搜索了官网 EXECUTOR-TRANSCRIPT-MARK"}]}));
+    env.show(json!({"state": "completed", "messages": [{"role": "assistant", "text": "执行过程：我先搜索了官网 EXECUTOR-TRANSCRIPT-MARK"}]}));
     env
 }
 fn good_delivery(env: &GEnv) {
@@ -774,7 +778,7 @@ fn general_rework_ticket_rearchives_and_converges() {
     let before = env.card().receipt.unwrap().delivery.unwrap();
     env.write("deliverables/report.md", "# 对比 v2\nA 支持 OAuth（来源：https://a.example/docs）\n");
     fs::remove_file(env.dir.join("deliverables/data.csv")).unwrap();
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "user", "text": format!("[ref:{nonce}]")}, {"role": "assistant", "text": "已补充出处"}]}));
+    env.show(json!({"state": "completed", "messages": [{"role": "user", "text": format!("[ref:{nonce}]")}, {"role": "assistant", "text": "已补充出处"}]}));
     tick(env.r(), false);
     let after = env.card().receipt.unwrap().delivery.unwrap();
     assert!(after.round == 1 && after.files.len() == 1 && after.files[0].sha256 != before.files.iter().find(|f| f.name == "report.md").unwrap().sha256, "{after:?}");
@@ -799,11 +803,11 @@ fn general_auto_rework_only_when_enabled_and_same_error_fuse_applies() {
     assert!(enqueue_after_harvest(env.r(), "work", &env.pid).unwrap());
     run_pending(env.r(), &Fake::with(&[GBLOCK]));
     let rec = env.rec();
-    assert!(rec.state == "waiting_t3" && rec.mode == "active" && rec.rounds[0].auto_dispatched && env.sent().contains("结论缺少来源"), "{rec:?}");
+    assert!(rec.state == "waiting_session" && rec.mode == "active" && rec.rounds[0].auto_dispatched && env.sent().contains("结论缺少来源"), "{rec:?}");
     // Same failure again ⇒ same-error fuse escalates, no second ticket.
     let nonce = rec.fix_nonce.unwrap();
     fs::remove_file(env.r().join("sent.txt")).unwrap();
-    env.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "user", "text": format!("[ref:{nonce}]")}, {"role": "assistant", "text": "改好了"}]}));
+    env.show(json!({"state": "completed", "messages": [{"role": "user", "text": format!("[ref:{nonce}]")}, {"role": "assistant", "text": "改好了"}]}));
     tick(env.r(), false);
     run_pending(env.r(), &Fake::with(&[GBLOCK]));
     let rec = env.rec();

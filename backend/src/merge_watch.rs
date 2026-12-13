@@ -5,7 +5,7 @@
 use crate::{
     events::{self, redact},
     projects::{self, ProjectRepo},
-    proposals::{self, ActionProposal, KIND_T3_CODING_SESSION, T3ExecutionReceipt},
+    proposals::{self, ActionProposal, KIND_TASK_SESSION, SessionExecutionReceipt},
     runtime,
     todos::{Todo, Todos},
     util::{self, Lock, Result, iso_now},
@@ -22,8 +22,8 @@ const FETCH_EVERY_SECS: i64 = 900;
 const FETCH_BACKOFF_CAP_SECS: i64 = 7200;
 const FETCH_TIMEOUT_SECS: f64 = 20.0;
 const GIT_TIMEOUT_SECS: f64 = 15.0;
-const T3_MAX_COMMITS: usize = 50;
-const T3_WALK_LIMIT: &str = "500";
+const SESSION_MAX_COMMITS: usize = 50;
+const SESSION_WALK_LIMIT: &str = "500";
 const SHORT_SHA: usize = 7;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -33,7 +33,7 @@ pub struct HintCommit {
     pub sha: String,
     pub subject: String,
     pub merged: bool,
-    /// `ref` (a `commit:` external ref on the todo) or `t3` (an executed T3 session branch).
+    /// `ref` (a `commit:` external ref on the todo) or `session` (an executed task-session branch).
     pub via: String,
     pub target: String,
     #[serde(skip_serializing_if = "Option::is_none")] pub merged_at: Option<String>,
@@ -74,14 +74,14 @@ struct StickyCommit { sha: String, subject: String }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct T3Set { repo: String, commits: Vec<StickyCommit> }
+struct SessionSet { repo: String, commits: Vec<StickyCommit> }
 
 /// Results that must not vanish when a branch / worktree is deleted or a ref moves.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Sticky {
-    /// `<domain>/<proposal_id>` → resolved T3 session commit set.
-    t3: BTreeMap<String, T3Set>,
+    /// `<domain>/<proposal_id>` → resolved task-session commit set.
+    sessions: BTreeMap<String, SessionSet>,
     /// `<repo_path>@<full_sha>` → merge evidence (merged is final).
     merged: BTreeMap<String, MergedInfo>,
 }
@@ -125,7 +125,7 @@ pub fn rev_parse(root: &Path, repo: &Path, rev: &str) -> Option<String> {
     let out = git(root, repo, &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", rev.trim())])?;
     Some(out.trim().to_string()).filter(|s| is_hex_oid(s))
 }
-/// Fork point of `head` from `base` (used to pin a T3 session's base when only the base ref is known).
+/// Fork point of `head` from `base` (used to pin a task session's base when only the base ref is known).
 pub fn merge_base(root: &Path, repo: &Path, base: &str, head: &str) -> Option<String> {
     if !safe_rev(base) || !safe_rev(head) || !repo.is_dir() { return None; }
     Some(git(root, repo, &["merge-base", base.trim(), head.trim()])?.trim().to_string()).filter(|s| is_hex_oid(s))
@@ -157,9 +157,9 @@ fn canonical(raw: &str) -> String {
     fs::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned()
 }
 
-/// Commits made by a T3 session: `base..head` (non-merge, newest first) committed at/after the session
+/// Commits made by a task session: `base..head` (non-merge, newest first) committed at/after the session
 /// started. `None` when the head can no longer be resolved (caller falls back to the sticky cache).
-fn t3_commits(root: &Path, repo: &Path, r: &T3ExecutionReceipt) -> Option<Vec<StickyCommit>> {
+fn session_commits(root: &Path, repo: &Path, r: &SessionExecutionReceipt) -> Option<Vec<StickyCommit>> {
     let branch = r.branch.as_deref().map(str::trim).filter(|b| safe_rev(b))?;
     let head = r.head_sha.as_deref().and_then(|h| rev_parse(root, repo, h))
         .or_else(|| rev_parse(root, repo, &format!("refs/heads/{branch}")))?;
@@ -167,12 +167,12 @@ fn t3_commits(root: &Path, repo: &Path, r: &T3ExecutionReceipt) -> Option<Vec<St
     let base = r.base_sha.as_deref().and_then(|b| rev_parse(root, repo, b))
         .or_else(|| r.worktree.as_deref().and_then(|w| rev_parse(root, repo, w)));
     let walk = |range: &str| -> Vec<StickyCommit> {
-        let out = git(root, repo, &["log", "--first-parent", "--no-merges", "-n", T3_WALK_LIMIT, "--format=%H%x09%ct%x09%s", range]).unwrap_or_default();
+        let out = git(root, repo, &["log", "--first-parent", "--no-merges", "-n", SESSION_WALK_LIMIT, "--format=%H%x09%ct%x09%s", range]).unwrap_or_default();
         out.lines().filter_map(|l| {
             let mut it = l.splitn(3, '\t');
             let (sha, ct, subject) = (it.next()?.trim(), it.next()?.trim().parse::<i64>().ok()?, it.next().unwrap_or("").trim());
             (is_hex_oid(sha) && since.is_none_or(|s| ct >= s)).then(|| StickyCommit { sha: sha.into(), subject: subject.into() })
-        }).take(T3_MAX_COMMITS).collect()
+        }).take(SESSION_MAX_COMMITS).collect()
     };
     let mut set = base.map(|b| walk(&format!("{b}..{head}"))).unwrap_or_default();
     // Base unknown, or it already contains the branch (fast-forward merged / branch reset onto a newer base):
@@ -181,7 +181,7 @@ fn t3_commits(root: &Path, repo: &Path, r: &T3ExecutionReceipt) -> Option<Vec<St
     Some(set)
 }
 
-fn candidates(root: &Path, domain: &str, repos: &[ProjectRepo], todo: &Todo, props: &[ActionProposal], sticky: &mut Sticky, seen_t3: &mut BTreeSet<String>) -> (Vec<Cand>, usize) {
+fn candidates(root: &Path, domain: &str, repos: &[ProjectRepo], todo: &Todo, props: &[ActionProposal], sticky: &mut Sticky, seen_sessions: &mut BTreeSet<String>) -> (Vec<Cand>, usize) {
     let (mut out, mut unresolved): (Vec<Cand>, usize) = (vec![], 0);
     let push = |out: &mut Vec<Cand>, repo: &ProjectRepo, sha: String, subject: String, via: &'static str| {
         if !out.iter().any(|c| c.repo.path == repo.path && c.sha == sha) { out.push(Cand { repo: repo.clone(), sha, subject, via }); }
@@ -199,23 +199,23 @@ fn candidates(root: &Path, domain: &str, repos: &[ProjectRepo], todo: &Todo, pro
             push(&mut out, &repo, full, subject, "ref");
         } else { unresolved += 1; }
     }
-    for p in props.iter().filter(|p| p.kind == KIND_T3_CODING_SESSION && p.status == "executed" && p.todo_id.as_deref() == Some(todo.id.as_str())) {
+    for p in props.iter().filter(|p| p.kind == KIND_TASK_SESSION && p.status == "executed" && p.todo_id.as_deref() == Some(todo.id.as_str())) {
         let Some(r) = p.receipt.as_ref().filter(|r| r.branch.as_deref().is_some_and(|b| !b.trim().is_empty()) && !r.repo_path.trim().is_empty()) else { continue };
         let path = canonical(&r.repo_path);
         let Some(repo) = repos.iter().find(|x| x.path == path) else { continue }; // not this domain's repo → refused
         let key = format!("{domain}/{}", p.id);
-        seen_t3.insert(key.clone());
-        let set = match t3_commits(root, Path::new(&repo.path), r) {
+        seen_sessions.insert(key.clone());
+        let set = match session_commits(root, Path::new(&repo.path), r) {
             Some(v) => {
-                if v.is_empty() { sticky.t3.remove(&key); } else { sticky.t3.insert(key, T3Set { repo: repo.path.clone(), commits: v.clone() }); }
+                if v.is_empty() { sticky.sessions.remove(&key); } else { sticky.sessions.insert(key, SessionSet { repo: repo.path.clone(), commits: v.clone() }); }
                 v
             }
-            None => match sticky.t3.get(&key).filter(|s| s.repo == repo.path) {
+            None => match sticky.sessions.get(&key).filter(|s| s.repo == repo.path) {
                 Some(s) => s.commits.clone(),
                 None => { unresolved += 1; vec![] } // branch gone before its commits were pinned
             },
         };
-        for c in set { push(&mut out, repo, c.sha, c.subject, "t3"); }
+        for c in set { push(&mut out, repo, c.sha, c.subject, "session"); }
     }
     (out, unresolved)
 }
@@ -283,7 +283,7 @@ pub fn scan(root: &Path, force: bool) -> Result<Value> {
     let store = Todos::new(root);
     let reg = store.registry()?;
     let mut sticky = prev.sticky.clone();
-    let mut seen_t3 = BTreeSet::new();
+    let mut seen_sessions = BTreeSet::new();
     let mut work: Vec<(String, Todo, Vec<Cand>, usize)> = vec![];
     for d in &reg.domains {
         let todos: Vec<Todo> = store.list(&d.id, false).unwrap_or_default().into_iter().filter(open_active).collect();
@@ -292,7 +292,7 @@ pub fn scan(root: &Path, force: bool) -> Result<Value> {
         if repos.is_empty() { continue; }
         let props = proposals::read_domain_proposals(root, &d.id);
         for todo in todos {
-            let (cands, unresolved) = candidates(root, &d.id, &repos, &todo, &props, &mut sticky, &mut seen_t3);
+            let (cands, unresolved) = candidates(root, &d.id, &repos, &todo, &props, &mut sticky, &mut seen_sessions);
             if !cands.is_empty() { work.push((d.id.clone(), todo, cands, unresolved)); }
         }
     }
@@ -360,7 +360,7 @@ pub fn scan(root: &Path, force: bool) -> Result<Value> {
         domains.entry(domain).or_default().insert(todo.id, hint);
     }
     // Keep sticky entries only while their todo is still being watched (bounded state file).
-    sticky.t3.retain(|k, _| seen_t3.contains(k));
+    sticky.sessions.retain(|k, _| seen_sessions.contains(k));
     sticky.merged.retain(|k, _| seen_merged.contains(k));
     let total: usize = domains.values().map(|m| m.len()).sum();
     let state = State { generated_at: Some(iso_now()), repos: repo_states, sticky, domains };
@@ -421,10 +421,10 @@ mod tests {
         g(&repo, &["fetch", "-q", "origin"], OLD);
         repo
     }
-    fn seed_t3(root: &Path, id: &str, todo_id: &str, repo: &Path, branch: &str) {
+    fn seed_session(root: &Path, id: &str, todo_id: &str, repo: &Path, branch: &str) {
         util::write_json(&root.join(format!("state/proposals/work/{id}.json")), &json!({
-            "id": id, "kind": KIND_T3_CODING_SESSION, "domain": "work", "todo_id": todo_id, "status": "executed",
-            "receipt": {"thread_id": "thr", "repo_path": repo.to_string_lossy(), "worktree": "origin/main", "branch": branch, "executed_at": EXEC_AT},
+            "id": id, "kind": KIND_TASK_SESSION, "domain": "work", "todo_id": todo_id, "status": "executed",
+            "receipt": {"session_id": "sess-1", "repo_path": repo.to_string_lossy(), "worktree": "origin/main", "branch": branch, "executed_at": EXEC_AT},
         })).unwrap();
     }
     fn tid(root: &Path, dom: &str, needle: &str) -> String {
@@ -433,7 +433,7 @@ mod tests {
     fn hints(root: &Path) -> Value { util::read_json(&root.join(STATE_FILE))["domains"].clone() }
 
     #[test]
-    fn merge_watch_detects_merged_squashed_and_t3_commits_within_domain() {
+    fn merge_watch_detects_merged_squashed_and_session_commits_within_domain() {
         let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "isolation": "strict"}, {"id": "personal", "label": "P", "is_default": true}]));
         let root = tmp.path();
         let code = root.join("code");
@@ -457,7 +457,7 @@ mod tests {
         g(&repo, &["checkout", "-q", "main"], d);
         g(&repo, &["merge", "-q", "--squash", "feat-c"], d);
         g(&repo, &["commit", "-q", "-m", "feat: c (squash)"], "2026-01-07T00:00:00+00:00");
-        // T3 session: base is main before the session; fix then a follow-up tip, both merged later.
+        // Task session: base is main before the session; fix then a follow-up tip, both merged later.
         g(&repo, &["checkout", "-q", "-b", "zeno/empty", "main"], d);
         g(&repo, &["checkout", "-q", "-b", "zeno/fix", "main"], d);
         let fix = commit(&repo, "fix.txt", "fix\n", "fix: slow bot", "2026-02-02T00:00:00+00:00");
@@ -470,14 +470,14 @@ mod tests {
 
         let todos = format!("# Work\n\n## 🔴 待确认\n- [ ] **triage item** `commit:work-api@{b}`\n\n## 🟡 进行中 / 今日重点\n\
             - [ ] **unmerged item** `commit:work-api@{a}`\n- [ ] **merged item**\n  - 关联：`commit:{b}`\n- [ ] **squash item** `commit:work-api@{c}` `commit:work-api@{c1}`\n\
-            - [ ] **t3 item**\n- [ ] **empty t3 item**\n- [ ] **cross item** `commit:side-web@{s}` `commit:{s}`\n- [ ] **partial item** `commit:work-api@{b}` `commit:work-api@deadbee`\n- [x] **done item** `commit:work-api@{b}`\n\
+            - [ ] **session item**\n- [ ] **empty session item**\n- [ ] **cross item** `commit:side-web@{s}` `commit:{s}`\n- [ ] **partial item** `commit:work-api@{b}` `commit:work-api@deadbee`\n- [x] **done item** `commit:work-api@{b}`\n\
             - [ ] **rejected item** `commit:work-api@{b}` `status:rejected`\n\n## 🟢 后续排期\n\n## ✅ 近期已完成\n");
         fs::create_dir_all(root.join("todos")).unwrap();
         fs::write(root.join("todos/work.md"), todos).unwrap();
-        let (t_t3, t_empty, t_cross) = (tid(root, "work", "**t3 item**"), tid(root, "work", "empty t3 item"), tid(root, "work", "cross item"));
-        seed_t3(root, "p_fix", &t_t3, &repo, "zeno/fix");
-        seed_t3(root, "p_empty", &t_empty, &repo, "zeno/empty");
-        seed_t3(root, "p_cross", &t_cross, &side, "main");
+        let (t_sess, t_empty, t_cross) = (tid(root, "work", "**session item**"), tid(root, "work", "empty session item"), tid(root, "work", "cross item"));
+        seed_session(root, "p_fix", &t_sess, &repo, "zeno/fix");
+        seed_session(root, "p_empty", &t_empty, &repo, "zeno/empty");
+        seed_session(root, "p_cross", &t_cross, &side, "main");
 
         let res = scan(root, true).unwrap();
         assert_eq!(res["hints"], 5, "{res}");
@@ -487,16 +487,14 @@ mod tests {
         let m = &h[tid(root, "work", "**merged item**")];
         assert!(m["all_merged"] == true && m["target"] == "origin/main" && m["commits"][0]["via"] == "ref" && m["commits"][0]["subject"] == "feat: b", "{m}");
         assert!(m["commits"][0]["merge_subject"] == "Merge branch 'feat-b' into 'main'" && s_(&m["commits"][0]["merged_at"]).starts_with("2026-01-06") && m["commits"][0].get("squash").is_none());
-        // An unverifiable linked commit counts as unmerged: never all_merged on partial evidence.
         let pa = &h[tid(root, "work", "partial item")];
         assert!(pa["all_merged"] == false && pa["merged_count"] == 1 && pa["total_count"] == 2 && pa["unresolved"] == 1, "{pa}");
         let sq = &h[tid(root, "work", "squash item")];
-        // c1 conflicts on its own (c reworked it) but is an ancestor of the squash-merged c.
         assert!(sq["all_merged"] == true && sq["total_count"] == 2 && sq["commits"][0]["squash"] == true && sq["commits"][1]["squash"] == true, "{sq}");
-        let t3 = &h[&t_t3];
-        let shas: Vec<_> = t3["commits"].as_array().unwrap().iter().map(|c| s_(&c["sha"])).collect();
+        let sh = &h[&t_sess];
+        let shas: Vec<_> = sh["commits"].as_array().unwrap().iter().map(|c| s_(&c["sha"])).collect();
         assert_eq!(shas, vec![short(&tip), short(&fix)]);
-        assert!(t3["all_merged"] == true && t3["commits"][0]["via"] == "t3" && t3["commits"][1]["merge_subject"] == "Merge branch 'zeno/fix' into 'main'", "{t3}");
+        assert!(sh["all_merged"] == true && sh["commits"][0]["via"] == "session" && sh["commits"][1]["merge_subject"] == "Merge branch 'zeno/fix' into 'main'", "{sh}");
         for gone in [t_empty.clone(), t_cross.clone(), tid(root, "work", "triage item"), tid(root, "work", "done item"), tid(root, "work", "rejected item")] {
             assert!(h.get(&gone).is_none(), "unexpected hint for {gone}");
         }
@@ -504,18 +502,16 @@ mod tests {
         let log = fs::read_to_string(root.join("state/events.log")).unwrap();
         assert_eq!(log.matches("Merge watch: code merged").count(), 3);
 
-        // Throttled; then sticky after the session branch is deleted.
         assert_eq!(scan(root, false).unwrap()["skipped"], "throttled");
         g(&repo, &["branch", "-q", "-D", "zeno/fix"], d);
         scan(root, true).unwrap();
-        let t3 = &hints(root)["work"][&t_t3];
-        assert!(t3["total_count"] == 2 && t3["all_merged"] == true, "{t3}");
+        let sh = &hints(root)["work"][&t_sess];
+        assert!(sh["total_count"] == 2 && sh["all_merged"] == true, "{sh}");
         assert_eq!(fs::read_to_string(root.join("state/events.log")).unwrap().matches("Merge watch: code merged").count(), 3);
 
-        // Overview view: only live open active todos.
-        let live = json!({"work": [{"id": t_t3, "section_key": "active", "done": false, "rejected": false}, {"id": tid(root, "work", "**merged item**"), "section_key": "active", "done": true}]});
+        let live = json!({"work": [{"id": t_sess, "section_key": "active", "done": false, "rejected": false}, {"id": tid(root, "work", "**merged item**"), "section_key": "active", "done": true}]});
         let pubh = public_hints(root, &live);
-        assert_eq!(pubh["work"].as_object().unwrap().keys().collect::<Vec<_>>(), vec![&t_t3]);
+        assert_eq!(pubh["work"].as_object().unwrap().keys().collect::<Vec<_>>(), vec![&t_sess]);
     }
 
     fn s_(v: &Value) -> String { util::s(v) }

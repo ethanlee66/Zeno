@@ -33,7 +33,7 @@ pub struct GeneralConfig {
     pub max_delivery_mb: u64,
 }
 
-/// One saved T3 model selection (`provider` = T3 provider instance id; `options` like the card's `model_options`).
+/// One saved runner model selection (`provider` = runner provider id; `options` like the card's `model_options`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ModelSel {
     pub provider: String,
@@ -41,22 +41,22 @@ pub struct ModelSel {
     pub options: BTreeMap<String, String>,
 }
 
-/// A task-type row of `coding_loop.models`: follow the global default (`null`), use T3's own default even when a
-/// global default is set (`"t3_default"`), or a model.
+/// A task-type row of `coding_loop.models`: follow the global default (`null`), use the runner's own default even
+/// when a global default is set (`"runner_default"`), or a model.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum TypeModel {
     #[default]
     Inherit,
-    T3Default(&'static str),
+    RunnerDefault(&'static str),
     Model(ModelSel),
 }
 
 /// `coding_loop.models` (design task-sessions.md §16): default models written onto task-session cards that name
-/// none. Everything unset ⇒ T3's own default (no model written).
+/// none. Everything unset ⇒ the active runner's own default (no model written).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ModelsConfig {
-    /// Global default (`null` ⇒ T3 default).
+    /// Global default (`null` ⇒ runner default).
     pub default: Option<ModelSel>,
     /// Code tasks (`worktree` / `repo` workspaces).
     pub code: TypeModel,
@@ -64,8 +64,8 @@ pub struct ModelsConfig {
     pub general: TypeModel,
 }
 
-/// The `coding_loop.models.<type>` token meaning "T3's own default, skip the global default".
-pub const T3_DEFAULT_TOKEN: &str = "t3_default";
+/// The `coding_loop.models.<type>` token meaning "runner's own default, skip the global default".
+pub const RUNNER_DEFAULT_TOKEN: &str = "runner_default";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CodingLoopConfig {
@@ -118,12 +118,12 @@ pub fn general_from_value(g: &Value) -> GeneralConfig {
 /// `{provider, model, options?}` with valid tokens, else `None` (option pairs with invalid tokens are dropped).
 pub fn model_sel_from_value(v: &Value) -> Option<ModelSel> {
     let (provider, model) = (s(&v["provider"]).trim().to_string(), s(&v["model"]).trim().to_string());
-    if !crate::t3::valid_model_token(&provider) || !crate::t3::valid_model_token(&model) { return None; }
+    if !crate::runners::valid_model_token(&provider) || !crate::runners::valid_model_token(&model) { return None; }
     Some(ModelSel { provider, model, options: crate::proposals::parse_model_options_value(&v["options"]) })
 }
 
 pub fn models_from_value(v: &Value) -> ModelsConfig {
-    let row = |r: &Value| if r.as_str().map(str::trim) == Some(T3_DEFAULT_TOKEN) { TypeModel::T3Default(T3_DEFAULT_TOKEN) }
+    let row = |r: &Value| if r.as_str().map(str::trim) == Some(RUNNER_DEFAULT_TOKEN) { TypeModel::RunnerDefault(RUNNER_DEFAULT_TOKEN) }
         else { model_sel_from_value(r).map_or(TypeModel::Inherit, TypeModel::Model) };
     ModelsConfig { default: model_sel_from_value(&v["default"]), code: row(&v["code"]), general: row(&v["general"]) }
 }

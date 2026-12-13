@@ -18,7 +18,7 @@ const STRIP_EXACT: &[&str] = &[
     "ELECTRON_RUN_AS_NODE", "CLAUDECODE", "GEMINI_HOME", "CODEX_THREAD_ID", "ZENO_ROOT", "ZENO_SUPERVISOR_URL",
     "ZENO_SUPERVISOR_TOKEN", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "LARK_CLI_NO_PROXY_WARN",
 ];
-const STRIP_PREFIXES: &[&str] = &["CLAUDE_CODE_", "ANTIGRAVITY_", "AGY_", "CODEX_SANDBOX", "T3_ACP_", "AWS_", "LARK_", "WX_", "FEISHU_", "ZENO_", crate::legacy::LEGACY_ENV_PREFIX];
+const STRIP_PREFIXES: &[&str] = &["CLAUDE_CODE_", "ANTIGRAVITY_", "AGY_", "CODEX_SANDBOX", "AWS_", "LARK_", "WX_", "FEISHU_", "ZENO_", crate::legacy::LEGACY_ENV_PREFIX];
 const STRIP_CONTAINS: &[&str] = &["TOKEN", "SECRET", "KEY", "COOKIE", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "_PAT", "DSN", "KUBECONFIG", "DATABASE_URL"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

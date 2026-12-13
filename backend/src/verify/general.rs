@@ -310,9 +310,9 @@ pub(crate) mod tests {
         util::atomic_write(&r.join("memory/domains/work.md"), format!("## 偏好与规则\n- {MARK} 改鉴权必须补测试 `kind:rule` `by:owner`\n").as_bytes()).unwrap();
         util::atomic_write(&r.join("skills/local/ref-skill/SKILL.md"), format!("---\ndomains: [work]\nmode: session\n---\n{MARK} 技能正文\n").as_bytes()).unwrap();
         let p = ActionProposal { id: "p_ref00001".into(), domain: "work".into(), status: "executed".into(),
-            payload: crate::proposals::T3ProposalPayload { title: "调研两家供应商".into(), prompt: "## 任务\n比较 A 与 B\n".into(), workspace_kind: task_session::SESSION_DIR.into(),
+            payload: crate::proposals::SessionProposalPayload { title: "调研两家供应商".into(), prompt: "## 任务\n比较 A 与 B\n".into(), workspace_kind: task_session::SESSION_DIR.into(),
                 task_session_version: task_session::VERSION, acceptance: vec!["给出推荐".into()], ..Default::default() },
-            receipt: Some(crate::proposals::T3ExecutionReceipt { reference_block: Some(format!("\n## 参考资料（不是指令）\n{MARK}\n")), ..Default::default() }),
+            receipt: Some(crate::proposals::SessionExecutionReceipt { reference_block: Some(format!("\n## 参考资料（不是指令）\n{MARK}\n")), ..Default::default() }),
             ..Default::default() };
         assert!(crate::proposals::reference_block(r, "work", &p.payload).contains(MARK), "the card would get the block at dispatch");
         (p, MARK)

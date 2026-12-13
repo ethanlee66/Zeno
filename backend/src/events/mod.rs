@@ -111,8 +111,8 @@ pub fn webhook(root: &Path, cfg: &Value, domain: &str, source: &str, summary: &V
     dispatch(root, cfg, domain, source, summary, id, dry)
 }
 
-/// Harvests finished T3 sessions, then (coding loop on) queues their verification; if queuing fails the owner
-/// still gets the original "T3 finished" notification instead of silence.
+/// Harvests finished task sessions, then (coding loop on) queues their verification; if queuing fails the owner
+/// still gets the original "session finished" notification instead of silence.
 /// Full-auto mode (design task-sessions.md §15): the auto queue is pumped after every harvest (a slot may be free).
 pub(crate) fn harvest_and_enqueue(root: &Path, dry: bool) -> Option<Value> {
     let out = harvest_and_enqueue_inner(root, dry);
@@ -121,9 +121,9 @@ pub(crate) fn harvest_and_enqueue(root: &Path, dry: bool) -> Option<Value> {
 }
 
 fn harvest_and_enqueue_inner(root: &Path, dry: bool) -> Option<Value> {
-    let h = match crate::proposals::harvest_finished_t3(root, dry) {
+    let h = match crate::proposals::harvest_finished_sessions(root, dry) {
         Ok(h) => h,
-        Err(e) => { log(root, &format!("T3 harvest failed: {}", redact(&e, 160))); return None; }
+        Err(e) => { log(root, &format!("Session harvest failed: {}", redact(&e, 160))); return None; }
     };
     for row in array(&h["harvested"]).iter().filter(|r| !dry && r["design_ready"] == true) {
         crate::verify::design::on_design_ready(root, &s(&row["domain"]), &s(&row["proposal_id"]));
@@ -134,7 +134,7 @@ fn harvest_and_enqueue_inner(root: &Path, dry: bool) -> Option<Value> {
         if let Err(e) = crate::verify::enqueue_after_harvest(root, &domain, &pid) {
             log(root, &format!("Verification enqueue failed ({domain}/{pid}): {}", redact(&e, 160)));
             if let Ok(Some(doc)) = crate::proposals::read_proposal(root, &domain, &pid) {
-                crate::proposals::notify_t3_finished(root, &doc, None);
+                crate::proposals::notify_session_finished(root, &doc, None);
                 // An auto-started card whose review could not be queued: nothing to review, the owner confirms.
                 crate::auto_mode::after_review(root, &doc, "ready");
             }
@@ -149,7 +149,7 @@ fn harvest_and_enqueue_inner(root: &Path, dry: bool) -> Option<Value> {
 }
 
 #[derive(Clone, Default)]
-pub struct Options { pub mode: String, pub dry_run: bool, pub seed: bool, pub force: bool, pub skip_sync: bool }
+pub struct Options { pub mode: String, pub session: Option<String>, pub dry_run: bool, pub seed: bool, pub force: bool, pub skip_sync: bool }
 
 pub fn run(root: &Path, options: &Options) -> Result<Value> {
     let cfg = util::read_json_opt(&root.join("config/events.json"))?.unwrap_or_default();
@@ -160,9 +160,13 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         "morning-brief" | "evening-wrapup" | "weekly-review" => return rhythms::run(root, &cfg, &options.mode, options),
         "memory-dream" => return dream::run(root, &cfg, options),
         "verify-worker" => return crate::verify::run_worker(root),
+        "runner-worker" => {
+            let sid = options.session.as_deref().unwrap_or("").trim();
+            return crate::runners::run_worker(root, sid);
+        }
         "reminders" => {
             let mut res = reminders::check(root, Local::now().fixed_offset(), options.dry_run)?;
-            if let Some(h) = harvest_and_enqueue(root, options.dry_run) { res["t3_harvested"] = h["harvested"].clone(); }
+            if let Some(h) = harvest_and_enqueue(root, options.dry_run) { res["sessions_harvested"] = h["harvested"].clone(); }
             // Task-group backstop: joins missed by a hook, deliveries a running chat turn held back.
             if !options.dry_run { res["task_groups"] = crate::task_groups::tick(root); }
             // Non-blocking: housekeeping + spawn a detached verify worker when work is queued.

@@ -123,7 +123,7 @@ export interface ZenoHealth {
 }
 
 export interface MergeHintCommit {
-  repo: string; sha: string; subject: string; merged: boolean; via: "ref" | "t3" | string; target?: string;
+  repo: string; sha: string; subject: string; merged: boolean; via: "ref" | "session" | string; target?: string;
   merged_at?: string; merge_sha?: string; merge_subject?: string; squash?: boolean;
 }
 /** Local merge watch: commits linked to an open 进行中 todo and whether they reached the default branch. */
@@ -150,7 +150,7 @@ export interface OverviewResponse {
   };
   schedules?: SchedulesConfig;
   events_config: {
-    scheduled_task_id?: string; local_debounce_seconds: number; coalesce_window_seconds?: number; t3_coalesce_window_seconds?: number;
+    scheduled_task_id?: string; local_debounce_seconds: number; coalesce_window_seconds?: number;
     catchup: { schedule?: string; include_cnb_fallback?: boolean };
     triage_prescreen?: { enabled?: boolean; interval_minutes?: number; active_hours?: number[]; filehelper_todo_trigger?: boolean; self_aliases?: string[] };
     schedules?: SchedulesConfig; feishu_streams: FeishuStreamSpec[];
@@ -262,33 +262,55 @@ export interface ZenoDesktopBridge {
   onFullscreenChange?: (cb: (isFullScreen: boolean) => void) => () => void;
 }
 
-// Ask Zeno Chat, Schedules, T3 Proposals & Settings Panels
+// Ask Zeno Chat, Schedules, Task Session Proposals & Settings Panels
 export interface RhythmRule { enabled: boolean; time: string; days: number[]; }
 export interface SchedulesConfig { reminders: { enabled: boolean; interval_minutes: number }; morning_brief: RhythmRule; evening_wrapup: RhythmRule; weekly_review: RhythmRule; }
 export interface ChatToolRecord { id: string; name: string; status: "running" | "complete" | "error" | "pending" | "interrupted"; summary?: string; arguments?: Record<string, unknown>; }
 export interface DomainRepo { name: string; path: string; exists: boolean; is_git: boolean; default_branch?: string | null; keywords: string[]; cnb_repo?: string | null; source: string; }
 
-export interface T3ModelOptionDesc { id: string; label: string; values: string[]; default?: string | null; }
-export interface T3ModelEntry { id: string; label: string; option?: T3ModelOptionDesc | null; }
-export interface T3ProviderOption { id: string; driver: string; label: string; models: T3ModelEntry[]; }
+export interface RunnerCapabilities {
+  id: string; label: string; manages_worktree: boolean; supports_followup: boolean;
+  supports_design_mode: boolean; supports_model_catalog: boolean; supports_open_external: boolean;
+  worktree_root?: string | null;
+}
+export interface RunnerSummary {
+  id: string; label: string; active: boolean; available: boolean; error?: string | null;
+  builtin: boolean; capabilities: RunnerCapabilities;
+}
+export interface ExternalRunnerConfig {
+  command: string; args?: string[]; env?: Record<string, string>; label?: string | null;
+}
+export interface RunnersConfigResponse {
+  ok: boolean; active: string; timeout_secs: number;
+  runners_config?: Record<string, Record<string, unknown>>;
+  external: Record<string, ExternalRunnerConfig>;
+  runners: RunnerSummary[];
+}
+
+export interface RunnerModelOptionDesc { id: string; label: string; values: string[]; default?: string | null; }
+export interface RunnerModelEntry { id: string; label: string; option?: RunnerModelOptionDesc | null; }
+export interface RunnerProviderOption { id: string; driver: string; label: string; models: RunnerModelEntry[]; }
 /** Where a card's model came from (design task-sessions.md §16); absent on older cards. */
-export type ModelSource = "explicit" | "type_default" | "global_default" | "t3_default";
-/** What a card of a task type gets when it names no model (empty provider / model ⇒ T3 default). */
+export type ModelSource = "explicit" | "type_default" | "global_default" | "runner_default";
+/** What a card of a task type gets when it names no model (empty provider / model ⇒ runner default). */
 export interface TaskModelPreview { provider: string; model: string; options: Record<string, string>; source: ModelSource; }
-export interface T3ModelsResponse {
-  ok: boolean; t3_available: boolean; default?: { provider: string; model: string; options?: Record<string, string> } | null; providers: T3ProviderOption[]; error?: string;
+export interface RunnerModelsResponse {
+  ok: boolean; runner_available: boolean; runner_id?: string; capabilities?: RunnerCapabilities | null;
+  default?: { provider: string; model: string; options?: Record<string, string> } | null;
+  providers: RunnerProviderOption[]; error?: string;
   task_defaults?: Record<TaskType, TaskModelPreview>;
+  runners?: RunnerSummary[];
 }
 /** Task type of a card: `worktree` / `repo` ⇒ code, `session_dir` ⇒ general (non-code). */
 export type TaskType = "code" | "general";
 
-export interface T3ProposalPayload {
+export interface SessionProposalPayload {
   repo_name: string; repo_path: string; title: string; prompt: string; use_worktree: boolean;
   base_ref?: string | null; branch?: string | null; provider?: string | null; model?: string | null;
   model_options?: Record<string, string>; open_app: boolean; move_todo_to_active: boolean; reason?: string;
-  /** Two-phase: T3 first writes a 1-page plan (no code), implementation starts after the owner approves it. */
+  /** Two-phase: runner first writes a 1-page plan (no code), implementation starts after the owner approves it. */
   design_first?: boolean;
-  /** Pre-dispatch candidate paths appended to the T3 prompt on approve (part of content_hash). */
+  /** Pre-dispatch candidate paths appended to the session prompt on approve (part of content_hash). */
   context_files?: string[];
   /** Task-session workspace (derived by the backend for old cards). */
   workspace_kind?: WorkspaceKind;
@@ -341,12 +363,12 @@ export interface PreDispatch {
   clarify_draft_id?: string | null; clarify_draft_text?: string | null; clarify_error?: string | null;
 }
 export type DesignPhase = "design" | "design_ready" | "dispatching" | "implementing";
-export interface T3ExecutionReceipt {
-  thread_id: string; project_id?: string | null; title: string; link?: string | null; repo_path: string;
+export interface SessionExecutionReceipt {
+  runner_id: string; session_id: string; project_id?: string | null; title: string; link?: string | null; repo_path: string;
   worktree?: string | null; branch?: string | null; provider?: string | null; model?: string | null;
   todo_moved?: boolean; app_opened?: boolean; executed_at: string;
   /** Harvest: when the finished session was collected, and its normalized end status. */
-  harvested_at?: string | null; t3_status?: string | null; finished_at?: string | null; result_summary?: string | null;
+  harvested_at?: string | null; session_status?: string | null; finished_at?: string | null; result_summary?: string | null;
   worktree_path?: string | null; verification_state?: VerificationState | null;
   verification_verdict?: "pass" | "pass_with_notes" | "block" | null; risk_tier?: RiskTier | null;
   design_phase?: DesignPhase | null; design_warning?: string | null;
@@ -358,7 +380,7 @@ export interface T3ExecutionReceipt {
 export type VerificationState =
   | "queued" | "collecting_diff" | "running_gates" | "running_review" | "building_delivery"
   | "passed" | "passed_with_notes" | "skipped_no_diff" | "needs_fix"
-  | "dispatching_fix" | "waiting_t3"
+  | "dispatching_fix" | "waiting_session"
   | "ready" | "blocked" | "escalated" | "error";
 export type RiskTier = "T0" | "T1" | "T2" | "T3";
 export interface DiffFileStat { path: string; insertions: number | null; deletions: number | null; }
@@ -406,7 +428,7 @@ export interface VerificationRecord {
   kind?: "code" | "general" | "";
   notes?: VerificationNote[];
   proposal_id: string; domain: string; todo_id?: string | null; repo_name: string; repo_path: string;
-  worktree_path?: string | null; branch?: string | null; base_ref?: string | null; thread_id: string;
+  worktree_path?: string | null; branch?: string | null; base_ref?: string | null; runner_id: string; session_id: string;
   mode: "advisory" | "active"; state: VerificationState; risk_tier?: RiskTier | null; risk_reasons: string[];
   current_round: number; max_fix_rounds: number; budget_started_at: string; llm_calls: number;
   trust_modified_scripts: boolean; dismissed: boolean; trigger: "auto" | "manual" | "rework";
@@ -419,9 +441,9 @@ export interface VerificationResponse {
 }
 export type ProposalStatus = "pending_approval" | "executing" | "executed" | "failed" | "rejected" | "expired";
 export interface ActionProposal {
-  id: string; kind: "t3_coding_session" | string; domain: DomainId; todo_id?: string | null; session_id?: string | null;
+  id: string; kind: "task_session" | string; domain: DomainId; todo_id?: string | null; session_id?: string | null;
   status: ProposalStatus; content_hash: string; created_by: string; created_at: string; updated_at: string;
-  payload: T3ProposalPayload; receipt?: T3ExecutionReceipt | null; last_error?: string | null; source_ids?: string[]; t3_active?: boolean;
+  payload: SessionProposalPayload; receipt?: SessionExecutionReceipt | null; last_error?: string | null; source_ids?: string[]; session_active?: boolean;
   predispatch?: PreDispatch | null;
   /** Owner's optional reason when the pending card was rejected. */
   reject_reason?: string | null; rejected_at?: string | null;
@@ -475,7 +497,7 @@ export interface CodingLoopConfig {
   auto_mode: AutoModeConfig;
   /** Default models for cards that name none (design task-sessions.md §16). */
   models: TaskModelsConfig;
-  /** Triage auto-drafting of task-session cards, code and non-code (`config/events.json` → `auto_t3_proposals`). */
+  /** Triage auto-drafting of task-session cards, code and non-code (`config/events.json` → `auto_session_proposals`). */
   auto_draft: AutoDraftConfig;
 }
 /** `domains: ["*"]` ⇒ every domain; `expire_days: 0` ⇒ unapproved cards never expire. */
@@ -484,8 +506,8 @@ export interface AutoDraftConfig {
 }
 /** One saved default model (`options` like a card's `model_options`). */
 export interface TaskModelSel { provider: string; model: string; options?: Record<string, string>; }
-/** `null` follows the next layer (type ⇒ global ⇒ T3); `"t3_default"` (type rows only) stops at T3's default. */
-export type TypeModelValue = TaskModelSel | "t3_default" | null;
+/** `null` follows the next layer (type ⇒ global ⇒ runner); `"runner_default"` (type rows only) stops at the runner's default. */
+export type TypeModelValue = TaskModelSel | "runner_default" | null;
 export interface TaskModelsConfig { default: TaskModelSel | null; code: TypeModelValue; general: TypeModelValue; }
 export type AutoDomainMode = "manual" | "auto";
 export interface AutoModeConfig { domains: Record<string, AutoDomainMode>; max_running: number; paused: boolean; }
@@ -508,7 +530,7 @@ export interface CodingLoopConfigResponse {
     | "auto_draft.expire_days", { min: number; max: number }>;
   repos: CodingLoopRepo[];
   auto_status?: AutoModeStatus;
-  /** `models` keys whose saved model T3 no longer lists (skipped when cards resolve). */
+  /** `models` keys whose saved model the active runner no longer lists (skipped when cards resolve). */
   stale_models?: ("default" | TaskType)[];
 }
 export interface LoopMetricsResponse { ok: true; days: number; total: LoopStats; by_domain: Record<string, LoopStats>; }

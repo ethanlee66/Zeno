@@ -41,12 +41,12 @@ fn parse_external_refs(args: &Value) -> Result<Vec<String>> {
 fn todos_from_list(list: &[crate::todos::Todo], summaries: &BTreeMap<String, Value>, done: bool) -> Vec<Value> {
     list.iter().filter(|t| done || !t.done).map(|t| {
         let mut item = todo_public(&json!(t));
-        if let Some(t3) = summaries.get(&t.id) { item["t3_session"] = t3.clone(); }
+        if let Some(ses) = summaries.get(&t.id) { item["task_session"] = ses.clone(); }
         item
     }).collect()
 }
 fn todos(api: &Api, domain: &str, done: bool) -> Result<Vec<Value>> {
-    Ok(todos_from_list(&api.todos.list(domain, done)?, &crate::proposals::todo_t3_summaries(&api.root, domain), done))
+    Ok(todos_from_list(&api.todos.list(domain, done)?, &crate::proposals::todo_session_summaries(&api.root, domain), done))
 }
 fn number(args: &Value, key: &str, def: i64, min: i64, max: i64) -> Result<usize> {
     let n = match args.get(key) { None => def, Some(v) => s(v).parse().map_err(|_| format!("{key} must be an integer"))? };
@@ -95,11 +95,11 @@ fn cross_domain(api: &Api, domain: &str) -> Option<Value> {
 fn scope_refusal(api: &Api, scope: &str) -> Option<Value> {
     cross_domain(api, &api.todos.lookup(scope).ok().flatten()?)
 }
-fn guard_active_t3(api: &Api, domain: &str, todo_id: &str) -> Option<Value> {
+fn guard_active_session(api: &Api, domain: &str, todo_id: &str) -> Option<Value> {
     api.mcp_binding.resolve()?;
-    let (_, st, tid) = crate::proposals::active_t3_session_for_todo(&api.root, domain, todo_id)?;
-    let detail = if tid.is_empty() { st } else { format!("{tid}，状态 {st}") };
-    Some(error(format!("该待办关联的 T3 Code 会话（{detail}）仍在处理中，禁止自动标记已完成")))
+    let (_, st, sid) = crate::proposals::active_session_for_todo(&api.root, domain, todo_id)?;
+    let detail = if sid.is_empty() { st } else { format!("{sid}，状态 {st}") };
+    Some(error(format!("该待办关联的任务会话（{detail}）仍在处理中，禁止自动标记已完成")))
 }
 fn expire_auto_proposals(api: &Api, domain: &str, todo_id: &str) {
     if !todo_id.is_empty() {
@@ -118,8 +118,8 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
     let name: &str = &canonical;
     let actor = if api.mcp_actor.is_chat() { "chat" } else { "mcp_agent" };
     if super::schema::CHAT_HIDDEN_TOOLS.contains(&name) && is_chat_run(api) {
-        if name == "zeno_propose_t3_session" {
-            return Ok(error(format!("{name} 仅供巡检 / 后台运行使用，Ask Zeno 对话不可调用：对话中请在回答末尾附 zeno_t3_proposal 代码块生成 T3 卡片")));
+        if name == "zeno_propose_task_session" {
+            return Ok(error(format!("{name} 仅供巡检 / 后台运行使用，Ask Zeno 对话不可调用：对话中请在回答末尾附 zeno_session_proposal 代码块生成任务卡片")));
         }
         return Ok(error(format!("{name} 仅供巡检 / 后台运行使用，Ask Zeno 对话不可调用（简报、采集与渠道状态由巡检负责）")));
     }
@@ -174,7 +174,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
             Ok(res.unwrap_or_else(error))
         }
         "permission_prompt" => Ok(permission_prompt(api, args)),
-        "zeno_propose_t3_session" => crate::proposals::propose_auto_t3(&api.root, api.mcp_binding.resolve().as_ref(), crate::proposals::AutoProposeInput {
+        "zeno_propose_task_session" => crate::proposals::propose_auto_session(&api.root, api.mcp_binding.resolve().as_ref(), crate::proposals::AutoProposeInput {
             domain: s(&args["domain"]), todo_id: s(&args["todo_id"]), repo: s(&args["repo"]),
             summary: s(&args["summary"]), reason: s(&args["reason"]), source_ids: str_vec(args, "source_ids"), run_token: s(&args["run_token"]),
             acceptance: crate::task_session::clean_acceptance(&args["acceptance"]),
@@ -308,7 +308,7 @@ fn update_todo(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     if changes.as_object().unwrap().is_empty() {
         return Ok(error("至少提供 due / snooze / done / move_to_section / note / message_id / external_refs 之一"));
     }
-    if changes["done"] == true { if let Some(e) = guard_active_t3(api, domain, id.trim()) { return Ok(e); } }
+    if changes["done"] == true { if let Some(e) = guard_active_session(api, domain, id.trim()) { return Ok(e); } }
     let res = api.todos.update(domain, id.trim(), &changes)?;
     if res["ok"] != true { return Ok(res); }
     if res["todo"]["done"] == true { expire_auto_proposals(api, domain, id.trim()); }
@@ -327,7 +327,7 @@ fn complete_todo(api: &Api, domain: &str, args: &Value) -> Result<Value> {
                     .find(|t| (line == 0 || t.line == line) && t.raw.to_lowercase().contains(&needle)).map(|t| t.id)
             }
         };
-        if let Some(tid) = check_id { if let Some(e) = guard_active_t3(api, domain, &tid) { return Ok(e); } }
+        if let Some(tid) = check_id { if let Some(e) = guard_active_session(api, domain, &tid) { return Ok(e); } }
     }
     let mut changes = json!({"done": true});
     if args["move_to_done"] != false { changes["move_to_section"] = json!("done"); }
@@ -567,7 +567,7 @@ fn select_recent_completed(list: &[crate::todos::Todo], summaries: &BTreeMap<Str
         };
         if !ok { continue; }
         let mut item = if compact { json!({"id": t.id, "text": t.text, "source_ids": t.source_ids, "external_refs": t.external_refs}) } else { todo_public(&json!(t)) };
-        if let Some(t3) = summaries.get(&t.id) { item["t3_session"] = t3.clone(); }
+        if let Some(ses) = summaries.get(&t.id) { item["task_session"] = ses.clone(); }
         out.push(item);
         if out.len() >= 20 { break; }
     }
@@ -680,7 +680,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
         }
     }
     let all_todos = api.todos.list(domain, true)?;
-    let summaries = crate::proposals::todo_t3_summaries(&api.root, domain);
+    let summaries = crate::proposals::todo_session_summaries(&api.root, domain);
     let mut open_todos = todos_from_list(&all_todos, &summaries, false);
     for (todo, raw) in open_todos.iter_mut().zip(all_todos.iter().filter(|t| !t.done)) {
         if !raw.external_refs.is_empty() {

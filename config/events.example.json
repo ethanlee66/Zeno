@@ -13,8 +13,8 @@
     "filehelper_todo_trigger": false,
     "self_aliases": ["alice", "Alice Zhang"]
   },
-  "auto_t3_proposals": {
-    "_comment": "后台分拣对需要实际产出、在电脑上就能完成的事项（调研、分析、文档、整理数据、代码与排查）自动起草待审批的任务会话卡片（批准后才启动会话；代码类目标可为本机任意仓库/目录，含其他域仓库；非代码事项使用每张卡独立的会话目录，且必须附验收清单；预定、预约、出行与生活事务不起草；需 t3 CLI、local_cli + triage_safe，且仅单域分拣生效）。domains 为 [\"*\"]、空或缺省=自动模式：所有域自动启用；写具体域 id 列表=只对这些域启用。exclude_domains 两种模式都生效。不设每日上限，仅有固定的防失控保护（每域每天自动起草满 20 张即暂停当天并通知）；notify=桌面通知；expire_days=未审批卡片过期天数。详见 docs/design/task-sessions.md。",
+  "auto_session_proposals": {
+    "_comment": "后台分拣对需要实际产出、在电脑上就能完成的事项（调研、分析、文档、整理数据、代码与排查）自动起草待审批的任务会话卡片（批准后才启动会话；代码类目标可为本机任意仓库/目录，含其他域仓库；非代码事项使用每张卡独立的会话目录，且必须附验收清单；预定、预约、出行与生活事务不起草；需已配置可用的任务执行器、local_cli + triage_safe，且仅单域分拣生效）。domains 为 [\"*\"]、空或缺省=自动模式：所有域自动启用；写具体域 id 列表=只对这些域启用。exclude_domains 两种模式都生效。不设每日上限，仅有固定的防失控保护（每域每天自动起草满 20 张即暂停当天并通知）；notify=桌面通知；expire_days=未审批卡片过期天数。详见 docs/design/task-sessions.md。",
     "enabled": false,
     "domains": ["*"],
     "exclude_domains": [],
@@ -22,7 +22,7 @@
     "expire_days": 7
   },
   "coding_loop": {
-    "_comment": "验证优先编码闭环（docs/design/coding-loop.md）。enabled=true 时 T3 会话结束后先静默进入验收（真实 worktree 快照 → 确定性门禁 → 零上下文只读独立验收 → 证据化交付包），出结论后再推一条结构化卡片；false 时完全保持原有完工通知，仍可在控制台「质检与交付」手动运行验收。自动返工（M3，四道熔断）只在 config/projects.yaml 对应仓库 verify.mode: \"active\" 时生效，其余仓库一律 advisory（只出报告 + 控制台一键发回 T3 返工）；先出方案（verify.require_design_first 或卡片勾选）与「先定位」（只读预定位，predispatch_timeout_secs）见 M4。所有对外动作止步于草稿/本地分支。可选 repos：试点仓库绝对路径数组（缺省=全部仓库，[]=都不自动跑）。以上开关可在控制台「设置 → 编码闭环」编辑。",
+    "_comment": "验证优先编码闭环（docs/design/coding-loop.md）。enabled=true 时任务会话结束后先静默进入验收（真实 worktree 快照 → 确定性门禁 → 零上下文只读独立验收 → 证据化交付包），出结论后再推一条结构化卡片；false 时完全保持原有完工通知，仍可在控制台「质检与交付」手动运行验收。自动返工（M3，四道熔断）只在 config/projects.yaml 对应仓库 verify.mode: \"active\" 时生效，其余仓库一律 advisory（只出报告 + 控制台一键发回会话返工）；先出方案（verify.require_design_first 或卡片勾选）与「先定位」（只读预定位，predispatch_timeout_secs）见 M4。所有对外动作止步于草稿/本地分支。可选 repos：试点仓库绝对路径数组（缺省=全部仓库，[]=都不自动跑）。以上开关可在控制台「设置 → 编码闭环」编辑。",
     "enabled": false,
     "mode": "advisory",
     "domains": ["*"],

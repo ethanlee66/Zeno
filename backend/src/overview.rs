@@ -126,7 +126,7 @@ pub fn build(api: &Api) -> Result<Value> {
 fn events_config(root: &Path) -> (Value, Value) {
     let events = util::read_json(&root.join("config/events.json"));
     let schedules = crate::events::rhythms::schedules(&events);
-    let mut pub_ev = json!({"scheduled_task_id":"","local_debounce_seconds":15,"coalesce_window_seconds":180,"t3_coalesce_window_seconds":180,"catchup":{},"triage_prescreen":{},"feishu_streams":[]});
+    let mut pub_ev = json!({"scheduled_task_id":"","local_debounce_seconds":15,"coalesce_window_seconds":180,"catchup":{},"triage_prescreen":{},"feishu_streams":[]});
     for (k, v) in pub_ev.as_object_mut().unwrap() { if let Some(ev) = events.get(k) { *v = ev.clone(); } }
     pub_ev["schedules"] = schedules.clone();
     (pub_ev, schedules)

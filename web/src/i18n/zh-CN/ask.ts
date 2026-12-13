@@ -332,7 +332,7 @@ const ask = {
       search_messages: "检索消息", search_wechat: "检索微信", get_message_context: "查看上下文",
       get_inbox: "读取收件箱", get_brief: "读取简报", write_brief: "更新简报",
       get_artifacts: "读取预执行产出", attach_artifact: "附加产出物", list_domains: "读取域列表",
-      status: "查看状态", sync: "同步渠道", propose_t3_session: "生成任务会话卡片", propose_task_group: "拆分任务组",
+      status: "查看状态", sync: "同步渠道", propose_task_session: "生成任务会话卡片", propose_task_group: "拆分任务组",
       calendar_events: "查看日程", draft_reply: "起草回复", propose_memory: "提议记忆",
       propose_skill: "提议技能", search_history: "检索历史", daily_triage: "每日分拣",
       read_file: "读取文件", write_file: "写入文件", edit_file: "编辑文件",
@@ -399,7 +399,7 @@ const ask = {
   share: {
     eventKinds: {
       morning_brief: "晨报", evening_wrapup: "晚间复盘", weekly_review: "周报",
-      t3_proposal: "任务会话卡片", t3_finished: "任务会话完成", task_group_done: "任务组汇总", bot_action: "飞书审批", auto_start: "全自动启动", auto_waiting: "全自动等附件", auto_draft_guard: "暂停自动起草",
+      session_proposal: "任务会话卡片", session_finished: "任务会话完成", task_group_done: "任务组汇总", bot_action: "飞书审批", auto_start: "全自动启动", auto_waiting: "全自动等附件", auto_draft_guard: "暂停自动起草",
     } as Record<string, string>,
     systemEvent: "系统动态",
     proposalStatus: {

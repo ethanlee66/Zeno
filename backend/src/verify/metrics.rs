@@ -15,7 +15,7 @@ fn path(root: &Path) -> PathBuf { root.join("state/verifications/metrics.jsonl")
 fn outcome(rec: &VerificationRecord) -> String {
     match rec.state.as_str() {
         "ready" => rec.delivery.as_ref().map(|d| d.conclusion.clone()).unwrap_or_else(|| "pass_with_notes".into()),
-        "waiting_t3" => "blocked".into(),
+        "waiting_session" => "blocked".into(),
         st => st.into(),
     }
 }

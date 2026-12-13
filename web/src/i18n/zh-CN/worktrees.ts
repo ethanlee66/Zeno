@@ -48,7 +48,7 @@ const worktrees = {
       dirty: "有改动",
       locked: "已锁定",
       prunable: "目录已不存在",
-      outside_t3_root: "不在 T3 工作区目录",
+      outside_worktree_root: "不在任务工作区目录",
       unknown_merge: "合入未知",
       unknown_status: "状态未知",
       unknown_head: "HEAD 未知",

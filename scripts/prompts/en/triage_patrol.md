@@ -7,7 +7,7 @@ You are the owner's personal AI core (Zeno), running in the current workspace. U
 - summary: `{summary}`
 - Sync hint: {sync_hint}
 
-{scope}{auto_t3}{ledger}{rhythm}
+{scope}{auto_session}{ledger}{rhythm}
 
 ## Required local context
 - Long-term memory has been injected below by the system ("Injected memory"); do not read memory files yourself. Get recent decisions with `{decisions_call}` (never read files under `state/` directly); read `config/projects.yaml` (if present) when you need project configuration.

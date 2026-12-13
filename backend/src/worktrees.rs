@@ -1,5 +1,5 @@
-//! Read-only inventory of the git worktrees left behind by T3 coding sessions Zeno launched
-//! (`GET /api/t3/worktrees`). Never deletes, prunes or edits anything in a repository: it only runs
+//! Read-only inventory of the git worktrees left behind by task sessions Zeno launched
+//! (`GET /api/worktrees`). Never deletes, prunes or edits anything in a repository: it only runs
 //! `worktree list`, `status`, `rev-parse`, `merge-base --is-ancestor` and `merge-tree --write-tree` — the
 //! latter with its object writes redirected into a throwaway directory. Directory sizes (`du -sk`) are
 //! computed off the request path by one background job and cached in `state/worktree_sizes.json`.
@@ -8,7 +8,7 @@
 use crate::{
     api::Http,
     merge_watch::{self, git_env, git_out, is_hex_oid},
-    proposals::{self, KIND_T3_CODING_SESSION},
+    proposals::{self, KIND_TASK_SESSION},
     reclaim,
     runtime,
     todos::Todos,
@@ -35,13 +35,13 @@ const DU_SECS: f64 = 120.0;
 static SIZE_JOB: AtomicBool = AtomicBool::new(false);
 static SIZE_CACHE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Where T3 puts session worktrees (`~/.t3/worktrees/<repo>/<branch-slug>-<hex>`); unlinked entries are listed only under it.
-pub fn default_t3_worktree_root() -> PathBuf { util::home_dir().join(".t3/worktrees") }
+/// Managed worktree roots across Zeno's built-in worktree manager and any registered external runners.
+pub fn default_worktree_roots(root: &Path) -> Vec<PathBuf> { crate::runners::all_worktree_roots(root) }
 
 /// Live-session probe: `Some(true)` running, `Some(false)` idle, `None` when it could not be determined.
-pub type LiveFn = fn(&Path, &str) -> Option<bool>;
+pub type LiveFn = fn(&Path, Option<&str>, &str) -> Option<bool>;
 
-pub struct Options { pub t3_root: PathBuf, pub refresh: bool, pub spawn_sizes: bool, pub live: LiveFn }
+pub struct Options { pub worktree_roots: Vec<PathBuf>, pub refresh: bool, pub spawn_sizes: bool, pub live: LiveFn }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Linked { pub domain: String, pub proposal_id: String, pub todo_id: Option<String>, pub title: String, pub executed_at: String }
@@ -98,7 +98,7 @@ pub struct Inventory {
     pub missing: Vec<Missing>,
     pub errors: Vec<RepoError>,
     pub session_dirs: Vec<reclaim::SessionDir>,
-    /// Directories under the T3 root no known repository has registered (all-domain scope only; never deleted).
+    /// Directories under the managed worktree roots no known repository has registered (all-domain scope only; never deleted).
     pub strays: Vec<reclaim::Stray>,
     /// Repositories with stale worktree records (`git worktree prune` candidates).
     pub prunable: Vec<reclaim::PrunableRepo>,
@@ -116,7 +116,7 @@ pub(crate) struct Entry { pub path: PathBuf, pub head: Option<String>, pub branc
 
 pub(crate) struct Receipt {
     pub linked: Linked, pub repo: PathBuf, pub branch: Option<String>, pub worktree_path: Option<PathBuf>,
-    pub thread_id: String, pub harvested: bool, pub pending_nonce: bool,
+    pub runner_id: String, pub session_id: String, pub harvested: bool, pub pending_nonce: bool,
 }
 
 pub(crate) fn parse_porcelain(text: &str) -> Vec<Entry> {
@@ -142,12 +142,12 @@ pub(crate) fn parse_porcelain(text: &str) -> Vec<Entry> {
 pub(crate) fn canonical(p: &Path) -> PathBuf { fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) }
 pub(crate) fn repo_name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
 
-/// T3 names a worktree directory `<slug>-<hex>`, where slug is the branch with `/` → `-`, possibly truncated.
+/// Runners name a worktree directory `<slug>-<hex>`, where slug is the branch with `/` → `-`, possibly truncated.
 fn dir_prefix_matches(dir_name: &str, branch: &str) -> bool {
     let slug = branch.trim().replace('/', "-");
     let Some((prefix, hex)) = dir_name.rsplit_once('-') else { return false };
-    if slug.is_empty() || hex.len() < 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return false; }
-    // T3 truncates long slugs (~23 chars); a truncated prefix must still be long enough not to be a guess on a stub.
+    if slug.is_empty() || hex.len() < 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return false; }
+    // Long slugs may be truncated; a truncated prefix must still be long enough not to be a guess on a stub.
     prefix == slug || (prefix.chars().count() >= 16 && slug.starts_with(prefix))
 }
 
@@ -155,7 +155,7 @@ pub(crate) fn receipts(root: &Path, domains: &[String]) -> Vec<Receipt> {
     let mut out = vec![];
     for d in domains {
         for p in proposals::read_domain_proposals(root, d) {
-            if p.kind != KIND_T3_CODING_SESSION || p.status != "executed" { continue; }
+            if p.kind != KIND_TASK_SESSION || p.status != "executed" { continue; }
             let Some(r) = p.receipt.as_ref().filter(|r| !r.repo_path.trim().is_empty()) else { continue };
             let branch = r.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
             let worktree_path = r.worktree_path.as_deref().map(str::trim).filter(|w| !w.is_empty()).map(|w| canonical(&util::expand_home(w)));
@@ -166,7 +166,8 @@ pub(crate) fn receipts(root: &Path, domains: &[String]) -> Vec<Receipt> {
                 linked: Linked { domain: d.clone(), proposal_id: p.id.clone(), todo_id: p.todo_id.clone(), title, executed_at: r.executed_at.clone() },
                 repo: canonical(&util::expand_home(r.repo_path.trim())),
                 branch, worktree_path,
-                thread_id: r.thread_id.trim().to_string(), harvested: r.harvested_at.is_some(), pending_nonce: r.pending_nonce.is_some(),
+                runner_id: r.runner_id.trim().to_string(),
+                session_id: r.session_id.trim().to_string(), harvested: r.harvested_at.is_some(), pending_nonce: r.pending_nonce.is_some(),
             });
         }
     }
@@ -301,7 +302,7 @@ pub(crate) fn link_entries(receipts: &[Receipt], repo: &Path, entries: &[Entry],
             if link[k].is_none() { link[k] = Some((i, how)); }
         }
     }
-    // 2) guess: directory name derived from the receipt branch (T3 renamed the branch or detached HEAD).
+    // 2) guess: directory name derived from the receipt branch (runner renamed the branch or detached HEAD).
     for &i in &in_repo {
         if matched.contains(&i) { continue; }
         let Some(branch) = receipts[i].branch.as_deref() else { continue };
@@ -320,7 +321,8 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
         None => reg.domains.iter().map(|d| d.id.clone()).collect(),
     };
     let all_scope = domain.is_none();
-    let t3_root = canonical(&opts.t3_root);
+    let wt_roots: Vec<PathBuf> = opts.worktree_roots.iter().map(|r| canonical(r)).collect();
+    let under_managed = |p: &Path| wt_roots.iter().any(|r| p.starts_with(r) && p != r.as_path());
     let receipts = receipts(root, &domains);
     let repos: BTreeSet<PathBuf> = receipts.iter().map(|r| r.repo.clone()).collect();
 
@@ -349,7 +351,7 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
         let target = target(root, repo);
         for (k, e) in entries.into_iter().enumerate() {
             let path = &paths[k];
-            if link[k].is_none() && !(all_scope && path.starts_with(&t3_root)) { continue; }
+            if link[k].is_none() && !(all_scope && under_managed(path)) { continue; }
             worktrees.push(Worktree {
                 repo_path: repo.to_string_lossy().into_owned(), repo: repo_name(repo),
                 path: path.to_string_lossy().into_owned(),
@@ -367,7 +369,7 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
     // runs for worktrees that pass every other check.
     std::thread::scope(|s| {
         for w in worktrees.iter_mut() {
-            let (receipts, t3_root) = (&receipts, &t3_root);
+            let (receipts, wt_roots) = (&receipts, &wt_roots);
             s.spawn(move || {
                 let (repo, path) = (PathBuf::from(&w.repo_path), PathBuf::from(&w.path));
                 w.merged = match (w.head.as_deref(), w.target.as_deref()) {
@@ -375,7 +377,8 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
                     _ => None,
                 };
                 w.dirty = dirty(root, &path);
-                let mut b = reclaim::worktree_static_blockers(w, path.starts_with(t3_root) && &path != t3_root);
+                let in_root = wt_roots.iter().any(|r| path.starts_with(r) && path != r.as_path());
+                let mut b = reclaim::worktree_static_blockers(w, in_root);
                 if b.iter().all(|c| reclaim::SOFT.contains(c)) && let Some(r) = w.receipt.map(|i| &receipts[i]) {
                     b.extend(reclaim::session_blockers(root, &reclaim::SessionRef::of(r), opts.live));
                 }
@@ -386,7 +389,7 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
         }
     });
     let mut session_dirs = reclaim::session_dirs(root, &domains, opts.live);
-    let mut strays = if all_scope { reclaim::strays(&t3_root, &registered) } else { vec![] };
+    let mut strays = if all_scope { reclaim::strays(&wt_roots, &registered) } else { vec![] };
 
     let now = Utc::now();
     let cache = read_sizes(root);
@@ -426,7 +429,7 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
     })
 }
 
-/// `GET /api/t3/worktrees?domain=&refresh=1`
+/// `GET /api/worktrees?domain=&refresh=1`
 pub fn api(root: &Path, domain: &str, refresh: bool) -> Result<Http> {
     let domain = match domain.trim() {
         "" | "all" => None,
@@ -435,7 +438,7 @@ pub fn api(root: &Path, domain: &str, refresh: bool) -> Result<Http> {
             None => return Ok(crate::api::error(400, format!("unknown domain: {raw}"))),
         },
     };
-    let opts = Options { t3_root: default_t3_worktree_root(), refresh, spawn_sizes: true, live: reclaim::cached_live };
+    let opts = Options { worktree_roots: default_worktree_roots(root), refresh, spawn_sizes: true, live: reclaim::cached_live };
     let inv = inventory(root, domain.as_deref(), &opts)?;
     let mut v = serde_json::to_value(inv).map_err(|e| e.to_string())?;
     v["ok"] = json!(true);
@@ -461,7 +464,7 @@ mod tests {
         git(dir, &["commit", "-q", "-m", msg]);
     }
 
-    struct Fixture { root: tempfile::TempDir, base: tempfile::TempDir, repo: PathBuf, t3: PathBuf }
+    struct Fixture { root: tempfile::TempDir, base: tempfile::TempDir, repo: PathBuf, wt_root: PathBuf }
     impl Fixture {
         fn new() -> Self {
             let root = util::test_root();
@@ -473,24 +476,24 @@ mod tests {
             fs::create_dir_all(&repo).unwrap();
             git(&repo, &["init", "-q", "-b", "main"]);
             commit(&repo, "a.txt", "a\n", "init");
-            let t3 = canonical(base.path()).join("t3wt/app");
-            fs::create_dir_all(&t3).unwrap();
-            Fixture { root, base, repo, t3 }
+            let wt_root = canonical(base.path()).join("managed-wt/app");
+            fs::create_dir_all(&wt_root).unwrap();
+            Fixture { root, base, repo, wt_root }
         }
         fn add_worktree(&self, dir: &str, branch: &str) -> PathBuf {
-            let p = self.t3.join(dir);
+            let p = self.wt_root.join(dir);
             git(&self.repo, &["worktree", "add", "-q", "-b", branch, &p.to_string_lossy(), "main"]);
             p
         }
         fn receipt(&self, domain: &str, id: &str, branch: &str, at: &str) {
             util::write_json(&self.root.path().join(format!("state/proposals/{domain}/{id}.json")), &json!({
-                "id": id, "kind": KIND_T3_CODING_SESSION, "domain": domain, "todo_id": format!("todo-{id}"), "status": "executed",
+                "id": id, "kind": KIND_TASK_SESSION, "domain": domain, "todo_id": format!("todo-{id}"), "status": "executed",
                 "payload": {"title": format!("Card {id}"), "repo_path": self.repo},
-                "receipt": {"thread_id": "th", "repo_path": self.repo, "worktree": "main", "branch": branch, "executed_at": at},
+                "receipt": {"session_id": "sess-1", "repo_path": self.repo, "worktree": "main", "branch": branch, "executed_at": at},
             })).unwrap();
         }
         fn run(&self, domain: Option<&str>) -> Inventory {
-            let opts = Options { t3_root: self.base.path().join("t3wt"), refresh: false, spawn_sizes: false, live: |_, _| Some(false) };
+            let opts = Options { worktree_roots: vec![self.base.path().join("managed-wt")], refresh: false, spawn_sizes: false, live: |_, _, _| Some(false) };
             inventory(self.root.path(), domain, &opts).unwrap()
         }
     }
@@ -519,8 +522,8 @@ mod tests {
         commit(&a, "b.txt", "b\n", "feat a");
         git(&f.repo, &["merge", "-q", "--ff-only", "feat/a"]);
         f.receipt("personal", "pa01", "feat/a", "2026-12-01T10:00:00+08:00");
-        // B: T3 renamed the branch after start → only the directory name links it; unmerged and dirty.
-        let b = f.add_worktree("zeno-long-task-name-abc-fedcba9876543210", "t3/renamed");
+        // B: runner renamed the branch after start → only the directory name links it; unmerged and dirty.
+        let b = f.add_worktree("zeno-long-task-name-abc-fedcba9876543210", "session/renamed");
         commit(&b, "c.txt", "c\n", "feat b");
         fs::write(b.join("a.txt"), "changed\n").unwrap();
         fs::write(b.join("new1.txt"), "n\n").unwrap();
@@ -531,8 +534,8 @@ mod tests {
         // D: worktree of domain `work`.
         f.add_worktree("work-d-0123456789abcdef", "work/d");
         f.receipt("work", "wd01", "work/d", "2026-12-04T10:00:00+08:00");
-        // E: unlinked worktree under the T3 root; F: unlinked worktree elsewhere.
-        f.add_worktree("t3-51219ba5-28da221cdd5db5e7", "t3/other");
+        // E: unlinked worktree under the managed root; F: unlinked worktree elsewhere.
+        f.add_worktree("sess-51219ba5-28da221cdd5db5e7", "session/other");
         let elsewhere = canonical(f.base.path()).join("codex-wt");
         git(&f.repo, &["worktree", "add", "-q", "-b", "codex/x", &elsewhere.to_string_lossy(), "main"]);
         // Squash-merge check: G's change is applied to main as a separate commit.
@@ -558,9 +561,9 @@ mod tests {
         assert_eq!(wb.linked.as_ref().unwrap().proposal_id, "pb01");
         let wg = find(&all, "squash-g-0123456789abcdef").unwrap();
         assert_eq!(wg.merged, Some(true), "squash-merged branch counts as merged");
-        let we = find(&all, "t3-51219ba5-28da221cdd5db5e7").unwrap();
+        let we = find(&all, "sess-51219ba5-28da221cdd5db5e7").unwrap();
         assert!(we.linked.is_none() && we.match_kind.is_none());
-        assert!(find(&all, "codex-wt").is_none(), "unlinked worktrees outside the T3 root are not listed");
+        assert!(find(&all, "codex-wt").is_none(), "unlinked worktrees outside the managed root are not listed");
         assert_eq!(all.missing.iter().map(|m| m.linked.proposal_id.as_str()).collect::<Vec<_>>(), vec!["wc01"]);
         assert_eq!(all.missing[0].branch.as_deref(), Some("zeno/gone"));
         assert_eq!((all.totals.count, all.totals.linked, all.totals.unlinked, all.totals.merged, all.totals.dirty), (5, 4, 1, 4, 1));

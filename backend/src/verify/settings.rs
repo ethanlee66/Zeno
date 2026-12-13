@@ -1,7 +1,7 @@
 //! `GET|POST /api/coding-loop/config`: the console's editor for `config/events.json` → `coding_loop`. Only the
 //! owner-facing keys are exposed; a save validates (no silent clamping), refuses stale `version`s and malformed
 //! files, and merges the patch into the existing object so `_comment`, unexposed keys (`mode`, gate timeouts, other
-//! `reviewer` fields …) survive untouched. The `auto_draft` block maps to the sibling `auto_t3_proposals` object
+//! `reviewer` fields …) survive untouched. The `auto_draft` block maps to the sibling `auto_session_proposals` object
 //! (triage auto-drafting of task-session cards, code and non-code alike); `version` covers both subtrees.
 use super::config::{self, CodingLoopConfig, HARD_MAX_FIX_ROUNDS};
 use crate::{api::{Http, error_tr}, events, projects, todos::Todos, util::{self, Result}};
@@ -21,9 +21,9 @@ const GENERAL_MB: &[&str] = &["max_input_mb", "max_delivery_mb"];
 /// ([`crate::auto_mode::REMOVED_KEYS`]) are refused with a readable 400.
 const AUTO_RANGES: &[(&str, (u64, u64))] = &[("max_running", crate::auto_mode::RUNNING_RANGE)];
 
-/// `auto_draft` (→ `auto_t3_proposals`) integer keys with their ranges (the parser's clamp bounds). The removed
-/// daily-cap keys ([`crate::proposals::AUTO_T3_REMOVED_KEYS`]) are accepted and dropped so an older console still saves.
-const DRAFT_RANGES: &[(&str, (i64, i64))] = &[("expire_days", crate::proposals::AUTO_T3_EXPIRE_RANGE)];
+/// `auto_draft` (→ `auto_session_proposals`) integer keys with their ranges (the parser's clamp bounds). The removed
+/// daily-cap keys ([`crate::proposals::AUTO_SESSION_REMOVED_KEYS`]) are accepted and dropped so an older console still saves.
+const DRAFT_RANGES: &[(&str, (i64, i64))] = &[("expire_days", crate::proposals::AUTO_SESSION_EXPIRE_RANGE)];
 const DRAFT_BOOLS: &[&str] = &["enabled", "notify"];
 
 /// Stable hash of a subtree (object keys sorted, so key order in the file does not matter).
@@ -41,14 +41,14 @@ fn version(subtree: &Value) -> String {
     util::sha256(canon(subtree).to_string(), 16)
 }
 
-/// Version of everything the endpoint edits: `coding_loop` plus `auto_t3_proposals` (`Null` doc ⇒ missing file).
+/// Version of everything the endpoint edits: `coding_loop` plus `auto_session_proposals` (`Null` doc ⇒ missing file).
 fn doc_version(doc: &Value) -> String {
-    version(&json!({"coding_loop": doc["coding_loop"], "auto_t3_proposals": doc["auto_t3_proposals"]}))
+    version(&json!({"coding_loop": doc["coding_loop"], "auto_session_proposals": doc["auto_session_proposals"]}))
 }
 
-/// `auto_t3_proposals` as the console edits it (`domains` empty or containing `*` ⇒ `["*"]`, every domain).
+/// `auto_session_proposals` as the console edits it (`domains` empty or containing `*` ⇒ `["*"]`, every domain).
 fn exposed_auto_draft(v: &Value) -> Value {
-    let c = crate::proposals::auto_t3_from_value(v);
+    let c = crate::proposals::auto_session_from_value(v);
     let domains = if c.domains.is_empty() || c.domains.iter().any(|d| d == "*") { vec!["*".to_string()] } else { c.domains };
     json!({
         "enabled": c.enabled, "domains": domains, "exclude_domains": c.exclude_domains,
@@ -107,7 +107,7 @@ fn reply(root: &Path, doc: &Value, domain: &str) -> Result<Http> {
     for (k, (lo, hi)) in DRAFT_RANGES { limits.insert(format!("auto_draft.{k}"), json!({"min": lo, "max": hi})); }
     let mut config = exposed(&cfg);
     config["auto_mode"] = json!(crate::auto_mode::from_value(&subtree["auto_mode"]));
-    config["auto_draft"] = exposed_auto_draft(&doc["auto_t3_proposals"]);
+    config["auto_draft"] = exposed_auto_draft(&doc["auto_session_proposals"]);
     Ok((200, json!({
         "ok": true, "config": config, "version": doc_version(doc), "efforts": EFFORTS,
         "stale_models": crate::task_models::stale_keys(root, &cfg.models),
@@ -202,7 +202,7 @@ fn apply_auto_mode(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std
     Ok(())
 }
 
-/// Validates the `auto_draft` patch and merges it into `target` (the existing `auto_t3_proposals` object): booleans,
+/// Validates the `auto_draft` patch and merges it into `target` (the existing `auto_session_proposals` object): booleans,
 /// counters within the parser's bounds, `domains` (`*` allowed) and `exclude_domains` resolved through the registry.
 /// The removed daily-cap keys are accepted (any value) and dropped from the file.
 fn apply_auto_draft(root: &Path, v: &Value, target: &mut Map<String, Value>) -> std::result::Result<(), Http> {
@@ -210,7 +210,7 @@ fn apply_auto_draft(root: &Path, v: &Value, target: &mut Map<String, Value>) -> 
     let mut next = target.clone();
     for (dk, dv) in patch {
         let key = format!("auto_draft.{dk}");
-        if crate::proposals::AUTO_T3_REMOVED_KEYS.contains(&dk.as_str()) {
+        if crate::proposals::AUTO_SESSION_REMOVED_KEYS.contains(&dk.as_str()) {
             continue;
         } else if DRAFT_BOOLS.contains(&dk.as_str()) {
             next.insert(dk.clone(), json!(dv.as_bool().ok_or_else(|| type_err(root, &key, "boolean"))?));
@@ -224,14 +224,14 @@ fn apply_auto_draft(root: &Path, v: &Value, target: &mut Map<String, Value>) -> 
             return Err(error_tr(root, 400, "coding_loop_unknown_key", &[("key", &key)]));
         }
     }
-    for k in crate::proposals::AUTO_T3_REMOVED_KEYS { next.remove(*k); }
+    for k in crate::proposals::AUTO_SESSION_REMOVED_KEYS { next.remove(*k); }
     *target = next;
     Ok(())
 }
 
-/// Validates the `models` sub-patch (design task-sessions.md §16) and merges it per key: `default` is `null` (T3
-/// default) or `{provider, model, options?}`; `code` / `general` also accept `"t3_default"` (`null` ⇒ follow the global
-/// default). A provider / model T3 does not list is refused, so only live selections are saved.
+/// Validates the `models` sub-patch (design task-sessions.md §16) and merges it per key: `default` is `null` (runner
+/// default) or `{provider, model, options?}`; `code` / `general` also accept `"runner_default"` (`null` ⇒ follow the global
+/// default). A provider / model the runner does not list is refused, so only live selections are saved.
 fn apply_models(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std::result::Result<(), Http> {
     let patch = v.as_object().ok_or_else(|| type_err(root, "models", "object"))?;
     let mut m = next.get("models").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -241,17 +241,17 @@ fn apply_models(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std::r
         let typed = mk == crate::task_models::CODE || mk == crate::task_models::GENERAL;
         if mk != "default" && !typed { return Err(error_tr(root, 400, "coding_loop_unknown_key", &[("key", &key)])); }
         if mv.is_null() { m.insert(mk.clone(), Value::Null); continue; }
-        if typed && mv.as_str() == Some(config::T3_DEFAULT_TOKEN) { m.insert(mk.clone(), json!(config::T3_DEFAULT_TOKEN)); continue; }
-        let expected = if typed { "{provider, model, options?} | \"t3_default\" | null" } else { "{provider, model, options?} | null" };
+        if typed && mv.as_str() == Some(config::RUNNER_DEFAULT_TOKEN) { m.insert(mk.clone(), json!(config::RUNNER_DEFAULT_TOKEN)); continue; }
+        let expected = if typed { "{provider, model, options?} | \"runner_default\" | null" } else { "{provider, model, options?} | null" };
         let obj = mv.as_object().ok_or_else(|| type_err(root, &key, expected))?;
         if let Some(bad) = obj.keys().find(|k| !["provider", "model", "options"].contains(&k.as_str())) {
             return Err(error_tr(root, 400, "coding_loop_unknown_key", &[("key", &format!("{key}.{bad}"))]));
         }
         let opts_ok = mv.get("options").is_none_or(|o| o.is_null() || o.as_object().is_some_and(|o| o.iter().all(|(k, v)| {
-            v.as_str().is_some_and(|v| crate::t3::valid_option_token(v.trim())) && crate::t3::valid_option_token(k.trim())
+            v.as_str().is_some_and(|v| crate::runners::valid_option_token(v.trim())) && crate::runners::valid_option_token(k.trim())
         })));
         let sel = config::model_sel_from_value(mv).filter(|_| opts_ok).ok_or_else(|| type_err(root, &key, expected))?;
-        let list = listed.get_or_insert_with(|| crate::task_models::available(&crate::t3::list_models(root)));
+        let list = listed.get_or_insert_with(|| crate::task_models::available(&crate::runners::list_models(root)));
         if !crate::task_models::is_available(list, &sel) {
             return Err(error_tr(root, 400, "coding_loop_model_unknown", &[("key", &key), ("provider", &sel.provider), ("model", &sel.model)]));
         }
@@ -317,18 +317,18 @@ pub fn save_api(root: &Path, body: &Value) -> Result<Http> {
     if util::s(&body["version"]).trim() != doc_version(&current_doc) {
         return Ok(error_tr(root, 409, "coding_loop_conflict", &[]));
     }
-    // `auto_draft` targets the sibling `auto_t3_proposals`; the rest of the patch is `coding_loop`.
+    // `auto_draft` targets the sibling `auto_session_proposals`; the rest of the patch is `coding_loop`.
     let mut patch = body["patch"].clone();
     let draft_patch = patch.as_object_mut().and_then(|p| p.remove("auto_draft"));
     let mut doc = match events::config_doc_for_write(root)? { Ok(d) => d, Err(resp) => return Ok(resp) };
     // A missing file was versioned as empty; the write then starts from the example's subtrees (keeps their comments).
     let existing = |key: &str| current_doc[key].as_object().cloned().or_else(|| doc[key].as_object().cloned()).unwrap_or_default();
     let mut sub = existing("coding_loop");
-    let mut draft = existing("auto_t3_proposals");
+    let mut draft = existing("auto_session_proposals");
     if let Err(resp) = apply(root, &patch, &mut sub) { return Ok(resp); }
     if let Some(dp) = &draft_patch {
         if let Err(resp) = apply_auto_draft(root, dp, &mut draft) { return Ok(resp); }
-        doc["auto_t3_proposals"] = Value::Object(draft);
+        doc["auto_session_proposals"] = Value::Object(draft);
     }
     doc["coding_loop"] = Value::Object(sub);
     util::write_json(&root.join("config/events.json"), &doc)?;
@@ -490,9 +490,9 @@ mod tests {
     }
 
     #[test]
-    fn default_models_are_validated_against_t3_merged_cleared_and_versioned() {
+    fn default_models_are_validated_against_runner_merged_cleared_and_versioned() {
         let (_tmp, r) = env();
-        crate::testkit::fake_t3_models(&r);
+        crate::testkit::fake_runner_models(&r);
         util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"enabled": false}})).unwrap();
         let v = get(&r);
         assert_eq!((&v["config"]["models"], &v["stale_models"]), (&json!({"default": null, "code": null, "general": null}), &json!([])));
@@ -501,7 +501,7 @@ mod tests {
         for (patch, code) in [
             (json!({"models": {"code": {"provider": "claudeAgent", "model": "claude-retired-1"}}}), "coding_loop_model_unknown"),
             (json!({"models": {"default": {"provider": "nope", "model": "gemini-4-neon"}}}), "coding_loop_model_unknown"),
-            (json!({"models": {"default": "t3_default"}}), "coding_loop_type"), (json!({"models": {"general": "x"}}), "coding_loop_type"),
+            (json!({"models": {"default": "runner_default"}}), "coding_loop_type"), (json!({"models": {"general": "x"}}), "coding_loop_type"),
             (json!({"models": {"code": {"provider": "claudeAgent", "model": "claude-opus-5-5", "options": {"effort": 3}}}}), "coding_loop_type"),
             (json!({"models": {"code": {"provider": "claudeAgent", "model": "claude-opus-5-5", "extra": 1}}}), "coding_loop_unknown_key"),
             (json!({"models": {"review": null}}), "coding_loop_unknown_key"), (json!({"models": []}), "coding_loop_type"),
@@ -513,25 +513,25 @@ mod tests {
         let (status, body) = post(&r, json!({"models": {"code": {"provider": "claudeAgent", "model": "claude-retired-1"}}}), &ver);
         assert!(status == 400 && body["error"].as_str().unwrap().contains("claude-retired-1"), "readable: {body}");
         assert_eq!(util::read_text(&r.join("config/events.json")).unwrap(), before, "a refused patch writes nothing");
-        let (code, saved) = post(&r, json!({"models": {"default": {"provider": "antigravity", "model": "gemini-4-neon", "options": {"thought_level": "high"}}, "code": {"provider": "claudeAgent", "model": "claude-opus-5-5"}, "general": "t3_default"}}), &ver);
+        let (code, saved) = post(&r, json!({"models": {"default": {"provider": "antigravity", "model": "gemini-4-neon", "options": {"thought_level": "high"}}, "code": {"provider": "claudeAgent", "model": "claude-opus-5-5"}, "general": "runner_default"}}), &ver);
         assert_eq!(code, 200, "{saved}");
         let m = &saved["config"]["models"];
-        assert_eq!((&m["default"]["options"], &m["code"]["model"], &m["general"]), (&json!({"thought_level": "high"}), &json!("claude-opus-5-5"), &json!("t3_default")));
+        assert_eq!((&m["default"]["options"], &m["code"]["model"], &m["general"]), (&json!({"thought_level": "high"}), &json!("claude-opus-5-5"), &json!("runner_default")));
         assert_ne!(saved["version"].as_str().unwrap(), ver, "the version covers models");
         assert_eq!(post(&r, json!({"models": {"code": null}}), &ver).0, 409, "stale version");
         let (_, s2) = post(&r, json!({"models": {"code": null}}), saved["version"].as_str().unwrap());
-        assert_eq!((&s2["config"]["models"]["code"], &s2["config"]["models"]["general"]), (&Value::Null, &json!("t3_default")), "null clears one row, the others merge");
-        // A selection T3 stopped listing is flagged (and skipped when cards resolve).
+        assert_eq!((&s2["config"]["models"]["code"], &s2["config"]["models"]["general"]), (&Value::Null, &json!("runner_default")), "null clears one row, the others merge");
+        // A selection the runner stopped listing is flagged (and skipped when cards resolve).
         crate::testkit::set_task_models(&r, json!({"default": {"provider": "claudeAgent", "model": "claude-retired-1"}}));
         assert_eq!(get(&r)["stale_models"], json!(["default"]));
     }
 
     #[test]
-    fn auto_draft_maps_to_auto_t3_proposals_validated_merged_and_versioned() {
+    fn auto_draft_maps_to_auto_session_proposals_validated_merged_and_versioned() {
         let (_tmp, r) = env();
         let path = r.join("config/events.json");
         util::write_json(&path, &json!({"coding_loop": {"enabled": false},
-            "auto_t3_proposals": {"_comment": "keep", "enabled": true, "domains": [], "custom": [1], "max_general_per_day": 80}})).unwrap();
+            "auto_session_proposals": {"_comment": "keep", "enabled": true, "domains": [], "custom": [1], "max_general_per_day": 80}})).unwrap();
         let v = get(&r);
         assert_eq!(v["config"]["auto_draft"], json!({"enabled": true, "domains": ["*"], "exclude_domains": [], "expire_days": 7, "notify": true}),
             "defaults, `[]` ⇒ every domain, the removed daily caps are not returned");
@@ -561,24 +561,24 @@ mod tests {
         assert_eq!(code, 200, "{saved}");
         assert_eq!(saved["config"]["auto_draft"], json!({"enabled": false, "domains": ["work"], "exclude_domains": ["side"], "expire_days": 0, "notify": false}));
         let doc = util::read_json(&path);
-        let at = &doc["auto_t3_proposals"];
+        let at = &doc["auto_session_proposals"];
         assert_eq!((&at["_comment"], &at["custom"], &doc["coding_loop"]), (&json!("keep"), &json!([1]), &json!({"enabled": false})), "unexposed keys and coding_loop survive");
         assert!(at.get("max_per_day").is_none() && at.get("max_general_per_day").is_none(), "removed keys dropped: {at}");
-        assert_ne!(saved["version"].as_str().unwrap(), ver, "the version covers auto_t3_proposals");
+        assert_ne!(saved["version"].as_str().unwrap(), ver, "the version covers auto_session_proposals");
         assert_eq!(post(&r, json!({"auto_draft": {"enabled": true}}), &ver).0, 409, "stale version");
         let cur = saved["version"].as_str().unwrap().to_string();
-        // A hand edit of only `auto_t3_proposals` also invalidates the console's version.
+        // A hand edit of only `auto_session_proposals` also invalidates the console's version.
         let mut doc = util::read_json(&path);
-        doc["auto_t3_proposals"]["max_per_day"] = json!(4);
+        doc["auto_session_proposals"]["max_per_day"] = json!(4);
         util::write_json(&path, &doc).unwrap();
         assert_eq!(post(&r, json!({"enabled": true}), &cur).0, 409);
-        // `*` collapses the list; a coding_loop-only patch leaves auto_t3_proposals untouched.
+        // `*` collapses the list; a coding_loop-only patch leaves auto_session_proposals untouched.
         let (_, s2) = post(&r, json!({"auto_draft": {"domains": ["work", "*"]}}), get(&r)["version"].as_str().unwrap());
         assert_eq!(s2["config"]["auto_draft"]["domains"], json!(["*"]));
-        let at_before = util::read_json(&path)["auto_t3_proposals"].clone();
+        let at_before = util::read_json(&path)["auto_session_proposals"].clone();
         let (code, _) = post(&r, json!({"enabled": true}), s2["version"].as_str().unwrap());
-        assert_eq!((code, &util::read_json(&path)["auto_t3_proposals"]), (200, &at_before));
-        let cfg = crate::proposals::auto_t3_config(&r);
+        assert_eq!((code, &util::read_json(&path)["auto_session_proposals"]), (200, &at_before));
+        let cfg = crate::proposals::auto_session_config(&r);
         assert!(!cfg.enabled && cfg.expire_days == 0 && cfg.exclude_domains == ["side"]);
     }
 

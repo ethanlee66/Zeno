@@ -22,8 +22,8 @@ const PENDING_DIR: &str = "state/chat_pending";
 const DECISIONS: &str = "state/decisions.json";
 const PROPOSALS_DIR: &str = "state/proposals";
 const VERIFICATIONS_DIR: &str = "state/verifications";
-/// `proposals::KIND_T3_CODING_SESSION` (not imported: this module sits below proposals).
-const TASK_CARD_KIND: &str = "t3_coding_session";
+/// `proposals::KIND_TASK_SESSION` (not imported: this module sits below proposals).
+const TASK_CARD_KIND: &str = "task_session";
 /// `chat::MAIN_SESSION_ID` / `chat::OWNER_TEXT_CHANNELS` (not imported: this module sits below chat).
 const MAIN_SESSION: &str = "main";
 const OWNER_CHANNELS: &[&str] = &["desktop", "feishu_bot"];

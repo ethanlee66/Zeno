@@ -18,7 +18,7 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import type { BriefTarget } from "../BriefModal";
 import { MarkdownBody } from "../MarkdownBody";
 import { ZenoLogo } from "../ZenoLogo";
-import { T3ApprovalCard } from "../T3ApprovalCard";
+import { SessionApprovalCard } from "../SessionApprovalCard";
 import { TaskGroupCard } from "./TaskGroupCard";
 import {
   Badge, Button, Checkbox, Collapsible, CopyIcon, Dialog, DialogContent, DialogTitle, Popover, PopoverContent, PopoverTrigger, Select, Tooltip, useConfirm,
@@ -620,7 +620,7 @@ interface MessageCtx {
   startShare: (id: string) => void;
   openBrief?: (target: BriefTarget) => void;
   openImage: (messageId: string, index: number) => void;
-  handoffToT3: (messageId: string, domain?: DomainId) => Promise<HandoffResult>;
+  handoffToSession: (messageId: string, domain?: DomainId) => Promise<HandoffResult>;
   dismissHeavy: (messageId: string) => void;
   domainOptions: SelectOption<DomainId>[];
 }
@@ -638,12 +638,12 @@ const renderProposals = (ctx: MessageCtx, compact: boolean, list: ActionProposal
   list.length > 0 && (
     <div className={cls}>
       {list.map((p) => (
-        <T3ApprovalCard key={p.id} proposal={p} domainLabel={ctx.domLabel(p.domain) || fallbackDom} compact={compact} onUpdated={ctx.updateProposal} onToast={ctx.onToast} onTodoChanged={ctx.onTodoChanged} />
+        <SessionApprovalCard key={p.id} proposal={p} domainLabel={ctx.domLabel(p.domain) || fallbackDom} compact={compact} onUpdated={ctx.updateProposal} onToast={ctx.onToast} onTodoChanged={ctx.onTodoChanged} />
       ))}
     </div>
   );
 
-/** Inline offer inside a running reply the server flagged as heavy: hand it to T3 Code (picking a domain if needed) or keep going. */
+/** Inline offer inside a running reply the server flagged as heavy: hand it to a task session (picking a domain if needed) or keep going. */
 function HeavyBanner({ m, ctx }: { m: AskMessage; ctx: MessageCtx }) {
   const tt = useT(), t = tt.ask.heavy;
   const [picking, setPicking] = useState(false);
@@ -652,7 +652,7 @@ function HeavyBanner({ m, ctx }: { m: AskMessage; ctx: MessageCtx }) {
   const steps = m.heavy?.steps ?? 0;
   const submit = async (dom?: DomainId) => {
     setBusy(true);
-    const res = await ctx.handoffToT3(m.id, dom);
+    const res = await ctx.handoffToSession(m.id, dom);
     setBusy(false);
     if (res === "need_domain") setPicking(true);
   };
@@ -735,7 +735,7 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
   }, [choice, replyText]);
   const eventShort = m.eventDomain ? ctx.domainShort(m.eventDomain) : undefined;
   const clock = m.at ? formatClock(m.at) : "";
-  if (m.role === "system_event" && m.eventKind === "t3_proposal" && (m.proposals ?? []).length > 0) {
+  if (m.role === "system_event" && m.eventKind === "session_proposal" && (m.proposals ?? []).length > 0) {
     return (
       <ZenoMessageRow compact={isCompact}>
         <div className="space-y-1">
@@ -866,7 +866,7 @@ export function AskZenoWorkspace({
     activeDomain, sessionId, todoId, todoTitle, rollingSummary, archivedCount, messages: sessionMessages,
     updateDraft, ensureDefaultSession, input, setInput, streaming, sendMessage,
     attachments, addFiles, removeAttachment, takeAttachments, queue, queueSupported, queueAction, queueMessage, removeQueued, editQueued, resumeQueue,
-    steerMessage, steerMode, setSteerMode, handoffToT3, dismissHeavy,
+    steerMessage, steerMode, setSteerMode, handoffToSession, dismissHeavy,
     stopStreaming, stopBackgroundRun, clearBoundTodo, updateProposal, updateTaskGroup, decidePermission,
     engines, enginePref, chooseEnginePref, refreshEngines,
     chatPermissionMode, savingPermissionMode, setChatPermissionMode,
@@ -1050,8 +1050,8 @@ export function AskZenoWorkspace({
   }, [chatPermissionMode, confirm, setChatPermissionMode, t, tt]);
 
   // Latest-ref pattern: row callbacks keep a stable identity across keystrokes / streamed tokens.
-  const latestRef = useRef({ onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, onOpenBrief, handoffToT3, dismissHeavy });
-  latestRef.current = { onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, onOpenBrief, handoffToT3, dismissHeavy };
+  const latestRef = useRef({ onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, onOpenBrief, handoffToSession, dismissHeavy });
+  latestRef.current = { onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, onOpenBrief, handoffToSession, dismissHeavy };
   const openImage = useCallback((messageId: string, index: number) => setLightboxTarget({ messageId, index }), []);
   const canOpenMsg = scopeForLinks !== "all";
   const canOpenBrief = Boolean(onOpenBrief);
@@ -1074,7 +1074,7 @@ export function AskZenoWorkspace({
       startShare: (id) => L().startShare(id),
       openBrief: canOpenBrief ? (target) => L().onOpenBrief?.(target) : undefined,
       openImage,
-      handoffToT3: (messageId, domain) => L().handoffToT3(messageId, domain),
+      handoffToSession: (messageId, domain) => L().handoffToSession(messageId, domain),
       dismissHeavy: (messageId) => L().dismissHeavy(messageId),
       domainOptions: domains.list.map((d) => ({ value: d.id, label: d.label, dotColor: d.color })),
     };

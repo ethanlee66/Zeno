@@ -80,7 +80,7 @@ pub fn parse_worktree_porcelain(text: &str) -> Vec<WorktreeEntry> {
 
 /// Real directory of the worktree that has `branch` checked out (must exist and contain `.git`).
 pub fn resolve_worktree_path(root: &Path, repo_path: &Path, branch: &str) -> Result<PathBuf> {
-    if !crate::t3::valid_git_ref(branch) { return Err(format!("分支名无效：{branch}")); }
+    if !crate::runners::valid_git_ref(branch) { return Err(format!("分支名无效：{branch}")); }
     if !repo_path.is_dir() { return Err(format!("仓库目录已不存在：{}", repo_path.display())); }
     let listing = git_ok(root, repo_path, &["worktree", "list", "--porcelain"])?;
     let hit = parse_worktree_porcelain(&listing).into_iter().find(|w| w.branch.as_deref() == Some(branch.trim()))

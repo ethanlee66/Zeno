@@ -1,9 +1,9 @@
 # Zeno 验证优先编码闭环设计（Coding Loop v1）
 
-> **English summary:** Design of the verification-first coding loop (implemented, off by default): after an approved T3 session finishes, Zeno snapshots the real worktree, assigns a risk tier, runs deterministic gates, gets a zero-context read-only review, optionally sends bounded rework back to T3 (only for `verify.mode: active` repos), and assembles an evidence-based delivery pack — never pushing or sending anything itself. English overview: [../coding-loop.md](../coding-loop.md). The document below is in Chinese.
+> **English summary:** Design of the verification-first coding loop (implemented, off by default): after an approved task session finishes, Zeno snapshots the real worktree, assigns a risk tier, runs deterministic gates, gets a zero-context read-only review, optionally sends bounded rework back to the session (only for `verify.mode: active` repos), and assembles an evidence-based delivery pack — never pushing or sending anything itself. English overview: [../coding-loop.md](../coding-loop.md). The document below is in Chinese.
 
 > 状态：已落地（2026-12-10）—— 2026-12-09 拍板（方案 C，默认配置见 §8），M1–M4 均已实现并合入主干；默认关闭（`events.json` 的 `coding_loop.enabled=false`），自动返工仅对 `verify.mode: active` 的仓库生效。
-> 参考与依据：本仓既有架构（`proposals.rs`、`t3.rs`、`merge_watch.rs`、`draft_compose.rs`、`events/mod.rs`、`docs/design/memory-system.md`），以及 2026 年底一线工程实践（前置设计/分诊、确定性工程门禁优先、零上下文独立实测验收、权责分离的 PR Steward 限次返工与声明式风险分级）。
+> 参考与依据：本仓既有架构（`proposals.rs`、`runners/`、`merge_watch.rs`、`draft_compose.rs`、`events/mod.rs`、`docs/design/memory-system.md`），以及 2026 年底一线工程实践（前置设计/分诊、确定性工程门禁优先、零上下文独立实测验收、权责分离的 PR Steward 限次返工与声明式风险分级）。
 > 本文件不含任何凭据或个人数据；示例中的仓库名、分支名、ID 均为占位。
 
 ---
@@ -12,14 +12,14 @@
 
 ### 0.1 为什么不能只做「完工打包」
 
-Zeno 当前已打通了「消息分拣 → 起草 T3 卡片 → 主人批准启动 worktree 会话 → 收割结束摘要（`harvest_finished_t3`）→ 跟踪远端合并（`merge_watch`）」。但收割之后存在明显断层：
+Zeno 当前已打通了「消息分拣 → 起草 任务会话卡片 → 主人批准启动 worktree 会话 → 收割结束摘要（`harvest_finished_sessions`）→ 跟踪远端合并（`merge_watch`）」。但收割之后存在明显断层：
 
-1. **只信执行者自述，缺少硬验证**：`harvest_finished_t3` 目前只抓取 T3 最后一条回复文本作为 `result_summary`，并未验证测试是否真跑过、构建是否通过、工作区是否留有未提交脏文件。
+1. **只信执行者自述，缺少硬验证**：`harvest_finished_sessions` 目前只抓取会话最后一条回复文本作为 `result_summary`，并未验证测试是否真跑过、构建是否通过、工作区是否留有未提交脏文件。
 2. **缺少独立质检视角**：如果直接拿执行者的自述去起草 PR 说明和对外回复，本质上是「包装汇报」而非「质量把关」，反而会制造虚假安全感。
-3. **失败无返工闭环**：发现编译失败、单测挂掉或遗漏边界条件时，仍需主人手工复制日志再回 T3 追问。
+3. **失败无返工闭环**：发现编译失败、单测挂掉或遗漏边界条件时，仍需主人手工复制日志再回原会话追问。
 4. **一刀切成本与噪音风险**：不加区分地对所有改动跑重型静态 AI 逐行挑刺，既烧 Token 又产生大量风格噪音，最终会被忽略。
 
-**核心目标**：在 T3 会话完工与主人最终拍板之间，补齐一条**验证优先、风险分级、权责分离、返工有界**的自治质检闭环——让主人只需基于**一手实测证据**做高杠杆拍板，而不是替 Agent 翻代码找低级错误。
+**核心目标**：在 任务会话完工与主人最终拍板之间，补齐一条**验证优先、风险分级、权责分离、返工有界**的自治质检闭环——让主人只需基于**一手实测证据**做高杠杆拍板，而不是替 Agent 翻代码找低级错误。
 
 ### 0.2 核心原则
 
@@ -27,10 +27,10 @@ Zeno 当前已打通了「消息分拣 → 起草 T3 卡片 → 主人批准启�
 |---|---|---|
 | P1 | **确定性工程优先，不信自述** | 改动先跑真实构建/类型检查/单元测试命令，拿退出码与真实日志作为一等证据；门禁不过直接拦截交付包 |
 | P2 | **零上下文实测验收 > 静态 Diff 挑刺** | 独立验收不继承实现会话历史，不陷入自我合理化；以「需求核对 + 运行实测证据」为主，仅对高危改动追加双步对抗式代码审计 |
-| P3 | **权责分离（实现 ≠ 质检 ≠ 拍板）** | 实现与返工在原 T3 会话执行；质检由 Zeno 独立编排且只读；push / 创建 PR / 合并 / 对外发消息的拍板权永远留在主人手里（`CLAUDE.md` 铁律 2） |
+| P3 | **权责分离（实现 ≠ 质检 ≠ 拍板）** | 实现与返工在原 任务会话执行；质检由 Zeno 独立编排且只读；push / 创建 PR / 合并 / 对外发消息的拍板权永远留在主人手里（`CLAUDE.md` 铁律 2） |
 | P4 | **风险分级，按需加码** | 按改动规模与路径敏感度分为 `T0`–`T3` 四级，纯排查不误跑门禁，小改动快进，高危改动强审计 |
-| P5 | **返工有硬上限，严防死循环** | 通过 `t3 thread send` 自动回灌阻塞项，严格限制最大轮次、同错熔断、范围扩散熔断与总时间/成本墙 |
-| P6 | **前置分诊防返工** | 高优或模糊需求在派给 T3 之前可做轻量只读定位，信息不足时先澄清，不在错误假设上写代码 |
+| P5 | **返工有硬上限，严防死循环** | 通过 `runner.send_followup` 自动回灌阻塞项，严格限制最大轮次、同错熔断、范围扩散熔断与总时间/成本墙 |
+| P6 | **前置分诊防返工** | 高优或模糊需求在派给任务会话 之前可做轻量只读定位，信息不足时先澄清，不在错误假设上写代码 |
 | P7 | **严格域隔离与投毒防护** | 单域仓库白名单、`domain_guard` 出入双检、原始消息/日志/代码注释均视为不可信数据；不自动执行本次 diff 新改动的未知脚本 |
 | P8 | **非阻塞、极简编排** | 不引入复杂多 Agent 编排网；验证器独立成 `verify/` 模块异步执行，绝不阻塞 `events` 2 分钟心跳 |
 
@@ -50,12 +50,12 @@ Zeno 当前已打通了「消息分拣 → 起草 T3 卡片 → 主人批准启�
 │  · 判定 ready / needs_clarification（缺信息则先给反问草稿）│
 │  · 高危任务可开 require_design_first（先出设计再编码）     │
 └──────────────────────────┬───────────────────────────────┘
-                           ▼  主人批准 T3 卡片（现有 approve_t3）
+                           ▼  主人批准 任务会话卡片（现有 approve_session）
 ┌──────────────────────────────────────────────────────────┐
-│ 阶段 1：T3 隔离实现（原 T3 thread + git worktree）        │
+│ 阶段 1：任务会话隔离实现（执行器会话 + git worktree）        │
 │  · 仅可改本地 worktree 分支；禁 push / merge / 发消息     │
 └──────────────────────────┬───────────────────────────────┘
-                           ▼  现有 harvest_finished_t3 检测到会话结束
+                           ▼  现有 harvest_finished_sessions 检测到会话结束
 ┌──────────────────────────────────────────────────────────┐
 │ 阶段 2：真实快照 & 风险定级（verify::git_snap + policy）  │
 │  · 解析真实 worktree_path，核验 base_sha..head_sha 与脏区 │
@@ -80,11 +80,11 @@ Zeno 当前已打通了「消息分拣 → 起草 T3 卡片 → 主人批准启�
 ┌──────────────────────────────┐  ┌────────────────────────────────┐
 │ 阶段 5：限次返工（steward）   │  │ 阶段 6：证据化交付包（delivery）│
 │  · advisory：只出报告+按钮    │  │  · 一页验收报告（实测 vs 未测） │
-│  · active：t3 thread send    │  │  · PR / MR 标题与正文草稿      │
+│  · active：runner.send_followup    │  │  · PR / MR 标题与正文草稿      │
 │    发回原会话（≤ max_rounds） │  │  · 分阶段对外回复草稿（隔离态） │
 │  · 触发熔断/超限 → escalated │  │  · 推送控制台 & 飞书结构化卡片  │
 └──────────────┬───────────────┘  └────────────────┬───────────────┘
-               │ 返工后等待原 T3 再次结束            ▼ 主人拍板推送/合并/回复
+               │ 返工后等待原任务会话再次结束            ▼ 主人拍板推送/合并/回复
                └──────────► 回到阶段 2     ┌────────────────────────┐
                                           │ 阶段 7：merge_watch    │
                                           │  · 追踪合入默认分支     │
@@ -96,9 +96,9 @@ Zeno 当前已打通了「消息分拣 → 起草 T3 卡片 → 主人批准启�
 
 | 角色 | 运行载体 | 文件写权限 | 命令执行 | 外部写操作（push/PR/消息） |
 |---|---|---|---|---|
-| **实现 / 返工者（Builder / Steward）** | 原 T3 会话（worktree） | 仅本仓库 worktree | 开发/测试命令 | **禁止** |
+| **实现 / 返工者（Builder / Steward）** | 原 任务会话（worktree） | 仅本仓库 worktree | 开发/测试命令 | **禁止** |
 | **门禁执行器（Deterministic Gates）** | Zeno Rust 进程 | 无（仅工作区构建缓存） | 仅登记/白名单检查命令 | **禁止** |
-| **独立验收者（Verifier / Auditor）** | 零历史只读会话（`agy` 或独立只读 T3） | **只读（严禁改代码）** | 只读/验证命令（无写权限） | **禁止** |
+| **独立验收者（Verifier / Auditor）** | 零历史只读会话（`agy` 或独立只读验证会话） | **只读（严禁改代码）** | 只读/验证命令（无写权限） | **禁止** |
 | **交付包生成器（Delivery）** | Zeno Rust + 隔离单发 `agy` | 仅 `state/verifications`、`artifacts`、`outbox` | 无 | **禁止（仅存草稿）** |
 | **最终拍板者（主人）** | 控制台 / 飞书 / 本地终端 | 完全 | 完全 | **唯一授权方** |
 
@@ -118,8 +118,8 @@ queued ──► collecting_diff ──► running_gates ──► running_revie
                    ▼                ▼                ▼
                 blocked      dispatching_fix     escalated
                                     │
-                                    ▼ (t3 thread send 成功)
-                               waiting_t3
+                                    ▼ (runner.send_followup 成功)
+                               waiting_session
                                     │ (下一轮 harvest 检测到结束)
                                     └──► collecting_diff (round + 1)
 
@@ -140,8 +140,8 @@ running_review (pass_with_notes) ─► passed_with_notes ──► building_del
 
 | 现有文件 | 最小改动 |
 |---|---|
-| `backend/src/t3.rs` | 新增 `send_message(root, thread_id, message)`（封装 `t3 thread send --json <tid> -`，复用现有 env strip 与超时管理）；可选封装 `--output-schema` 校验辅助 |
-| `backend/src/proposals.rs` | ① `T3ExecutionReceipt` 增补可选字段 `worktree_path` 与轻摘要字段 `verification_state` / `verification_verdict` / `risk_tier`；② `persist_harvest` 在落盘后不再直接草率发最终通知，而是调用 `verify::enqueue_after_harvest`（当 `coding_loop.enabled == true` 时；关闭时 100% 保持原行为）；③ 支持「返工轮次再次收割」：`harvest_finished_t3` 也检查 `verification_state == "waiting_t3"` 的提案 |
+| `backend/src/runners/mod.rs` | 新增 `send_message(root, thread_id, message)`（封装 `runner.send_followup(session_id, message)`，复用现有 env strip 与超时管理）；可选封装 `--output-schema` 校验辅助 |
+| `backend/src/proposals.rs` | ① `SessionExecutionReceipt` 增补可选字段 `worktree_path` 与轻摘要字段 `verification_state` / `verification_verdict` / `risk_tier`；② `persist_harvest` 在落盘后不再直接草率发最终通知，而是调用 `verify::enqueue_after_harvest`（当 `coding_loop.enabled == true` 时；关闭时 100% 保持原行为）；③ 支持「返工轮次再次收割」：`harvest_finished_sessions` 也检查 `verification_state == "waiting_session"` 的提案 |
 | `backend/src/events/mod.rs` | 在 `reminders` 周期中调用非阻塞的 `verify::tick(root, dry)`（仅捞取到期任务派给后台 worker 或检查进行中状态，绝不长时间占用 `reminders` 进程） |
 | `backend/src/projects.rs` | `ProjectRepo` 可选读取 `config/projects.yaml` 中的仓库级 `verify` 策略配置 |
 | `backend/src/api.rs` | 挂载 `/api/proposals/:domain/:id/verification` 及相关操作路由 |
@@ -154,7 +154,7 @@ L4 编排入口   events/mod.rs · api.rs · proposals.rs（仅触发入队/读�
                  ▼
 L3 验证编排   verify/mod.rs        状态机推进、单提案文件锁、后台受控并发（cap=1..2）、预算墙
               verify/delivery.rs   证据报告 + PR 草稿 + 调 draft_compose 生成隔离回复草稿 + 通知
-              verify/steward.rs    阻塞归因、失败指纹去重、熔断判定、经 t3::send_message 回灌返工
+              verify/steward.rs    阻塞归因、失败指纹去重、熔断判定、经 runners::send_followup 回灌返工
                  │
                  ▼
 L2 质检能力   verify/policy.rs     风险分级（T0–T3）、敏感路径匹配、仓库验证配置解析与投毒校验
@@ -163,11 +163,11 @@ L2 质检能力   verify/policy.rs     风险分级（T0–T3）、敏感路径�
               verify/reviewer.rs   零上下文独立验收、JSON Schema 校验、T3 双步证伪去噪
                  │
                  ▼
-L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard · draft_compose
+L1 基础复用   runners · projects · merge_watch(git plumbing) · domain_guard · draft_compose
               · artifacts · brain::oneshot · runtime · util
 ```
 
-**无环保证**：`verify/*` 只依赖 `L1` 与 `proposals` 的只读数据结构；`proposals` 仅在收割入口通知 `verify::enqueue`（或由 `events/mod.rs` 统一驱动 `proposals::harvest_finished_t3` → `verify::tick`，彻底消除 `proposals ↔ verify` 双向依赖，**推荐采用 `events` 驱动的单向依赖**）。
+**无环保证**：`verify/*` 只依赖 `L1` 与 `proposals` 的只读数据结构；`proposals` 仅在收割入口通知 `verify::enqueue`（或由 `events/mod.rs` 统一驱动 `proposals::harvest_finished_sessions` → `verify::tick`，彻底消除 `proposals ↔ verify` 双向依赖，**推荐采用 `events` 驱动的单向依赖**）。
 
 ---
 
@@ -175,7 +175,7 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 
 ### 3.1 真实 worktree 路径解析与脏工作区守卫（`verify/git_snap.rs`）
 
-**现有代码缺口**：目前 `T3ExecutionReceipt.worktree` 存储的是基线引用（如 `origin/main`），而不是 git worktree 的本地目录路径。验证器若直接在主仓库路径 `repo_path` 跑命令，会测错分支甚至污染主目录。
+**现有代码缺口**：目前 `SessionExecutionReceipt.worktree` 存储的是基线引用（如 `origin/main`），而不是 git worktree 的本地目录路径。验证器若直接在主仓库路径 `repo_path` 跑命令，会测错分支甚至污染主目录。
 
 **解决方案**：
 1. 在 `git_snap::resolve_worktree_path(root, repo_path, branch)` 中运行：
@@ -190,7 +190,7 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 5. **三类边界分支处理**：
    - **0 committed 且 0 dirty**：判定为 `T0`（纯排查/调研会话），跳过门禁与代码审计，直接输出排查报告包；
    - **有 dirty 文件（未提交改动）**：
-     - 如果只有未提交改动但无 commit：在门禁前先记录警告；若开启返工，可要求原 T3 整理提交，或仅在门禁阶段于当前 worktree 实测并在报告中显著标红「存在未提交改动」；
+     - 如果只有未提交改动但无 commit：在门禁前先记录警告；若开启返工，可要求原任务会话整理提交，或仅在门禁阶段于当前 worktree 实测并在报告中显著标红「存在未提交改动」；
    - **分支已删除 / worktree 已被清理**：直接记 `error`（原因：工作树已不存在），不做猜测性验证。
 
 ### 3.2 风险分级与策略声明（`verify/policy.rs`）
@@ -246,7 +246,7 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 
 - **执行环境**：
   - `cwd` = 校验后的 `worktree_path`；
-  - 清除敏感环境变量（复用 `t3::T3_STRIP_ENV` + 常见凭据变量前缀 `*TOKEN*`, `*SECRET*`, `*API_KEY*`, `*COOKIE*`, `AWS_*`, `LARK_*`, `WX_*`）；
+  - 清除敏感环境变量（复用 `runners::strip_runner_env` + 常见凭据变量前缀 `*TOKEN*`, `*SECRET*`, `*API_KEY*`, `*COOKIE*`, `AWS_*`, `LARK_*`, `WX_*`）；
   - 禁用交互式提示（`CI=true`, `GIT_TERMINAL_PROMPT=0`）；
   - 通过 argv 数组直调（`Command::new(&cmd[0]).args(&cmd[1..])`），**禁止拼接 `sh -c`** 以杜绝命令注入。
 - **超时与日志治理**：
@@ -271,7 +271,7 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 
 #### 为什么必须「零上下文」且「证据驱动」
 
-原 T3 会话里沉淀了实现过程中的所有假设与妥协，同一上下文复审极易出现「自己说服自己」。独立验收采用**全新只读会话**，不传实现聊天记录，只喂四类一手信息：
+原 任务会话里沉淀了实现过程中的所有假设与妥协，同一上下文复审极易出现「自己说服自己」。独立验收采用**全新只读会话**，不传实现聊天记录，只喂四类一手信息：
 
 1. **任务规格**：待办标题、细节、经过不可信边界包裹（`<<<UNTRUSTED_INPUT_BEGIN>>>` … `<<<UNTRUSTED_INPUT_END>>>`）的原始问题摘要；
 2. **仓库规范**：仅摘录目标仓库根目录下 `AGENTS.md` / `CLAUDE.md` 的硬性规则（按字节预算截断）；
@@ -283,9 +283,9 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 - **模式 R1（默认轻量）：独立 `agy` 只读会话**
   - 复用 Zeno 大脑（`agy`），但与 `oneshot::run_sandboxed` 不同：允许只读读取当前 `worktree_path` 内的文件（通过 `scope_paths` 严格锁死在单一 `worktree_path` 内），`deny` 所有 `write_file(*)`、`mcp(*)`、网络与破坏性 shell 命令；
   - 零额外多 provider 配置成本，适合 M2 首发。
-- **模式 R2（进阶跨模型）：独立只读 T3 会话或指定跨模型 `agy`**
+- **模式 R2（进阶跨模型）：独立只读 任务会话或指定跨模型 `agy`**
   - 若实现模型是模型 A（如 Codex / Claude），验收可配置为模型 B（如另一厂商模型），减少同源盲区；
-  - 利用 `t3 thread start --output-schema <schema.json> --wait --json` 直接获取强约束结构化输出。
+  - 利用 `runner.start_session(...)` 直接获取强约束结构化输出。
 
 #### 结构化输出 Schema（Verdict）
 
@@ -327,8 +327,8 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 当阶段 3 门禁失败或阶段 4 给出 `block` 时：
 
 1. **两种运行模式**：
-   - **`advisory`（默认灰度模式）**：不自动发回 T3，而是把失败门禁日志与经证伪后的阻塞清单整理好，直接呈现在控制台和飞书卡片，提供「一键发回 T3 返工」按钮；
-   - **`active`（自动返工模式）**：按策略自动把结构化返工单通过 `t3 thread send <thread_id> -` 发回**原 T3 会话**（复用原上下文和同一个 worktree）。
+   - **`advisory`（默认灰度模式）**：不自动发回会话，而是把失败门禁日志与经证伪后的阻塞清单整理好，直接呈现在控制台和飞书卡片，提供「一键发回会话返工」按钮；
+   - **`active`（自动返工模式）**：按策略自动把结构化返工单通过 `runner.send_followup(session_id, message)` 发回**原 任务会话**（复用原上下文和同一个 worktree）。
 2. **结构化返工单模板**（精简、无情绪、带硬红线）：
    - 轮次编号（如 `返工第 1/2 轮`）；
    - 失败门禁列表（命令、退出码、脱敏尾部错误）；
@@ -360,18 +360,18 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 
 ## 4. 前置分诊调研与高危先审设计（M4 可选增强）
 
-为从源头减少「需求模糊导致写错重来」，在派发给 T3 之前增加两项轻量前置开关（不强行拦截所有任务）：
+为从源头减少「需求模糊导致写错重来」，在派发给任务会话 之前增加两项轻量前置开关（不强行拦截所有任务）：
 
 1. **轻量只读分诊（Pre-Dispatch Triage）**：
-   - 触发条件：仅针对 `auto_triage` 准备起草 T3 卡片的 P0/P1 任务，或主人在控制台点击「先定位再起草」；
+   - 触发条件：仅针对 `auto_triage` 准备起草 任务会话卡片的 P0/P1 任务，或主人在控制台点击「先定位再起草」；
    - 方式：单域只读定位（限时 60s，只允许读目标仓库），输出：
      - `readiness`: `ready` | `needs_clarification`
      - `candidate_files`: ≤ 5 个最相关文件及一句话依据
      - `ambiguities`: 若为 `needs_clarification`，列出 ≤ 2 个必须先确认的问题
-   - 效果：`ready` 时直接把 `candidate_files` 注入 T3 prompt 提升首轮命中率；`needs_clarification` 时 T3 卡片标记「待澄清」，同时附一条隔离反问草稿供主人确认发送。
+   - 效果：`ready` 时直接把 `candidate_files` 注入会话 prompt 提升首轮命中率；`needs_clarification` 时 任务会话卡片标记「待澄清」，同时附一条隔离反问草稿供主人确认发送。
 2. **高危先审设计（`require_design_first`）**：
-   - 对仓库配置开启该项、或主人在起草卡片时勾选的任务，T3 首轮 prompt 明确要求「只输出 1 页设计方案与改动清单，先不要改代码，等待下一步确认」；
-   - 首轮结束后走 `T0` 渠道把设计方案呈给主人，主人点击「批准方案并开始实现」后，Zeno 通过 `t3 thread send` 下发「方案已批准，请按方案实现并跑测试」。
+   - 对仓库配置开启该项、或主人在起草卡片时勾选的任务，会话首轮 prompt 明确要求「只输出 1 页设计方案与改动清单，先不要改代码，等待下一步确认」；
+   - 首轮结束后走 `T0` 渠道把设计方案呈给主人，主人点击「批准方案并开始实现」后，Zeno 通过 `runner.send_followup` 下发「方案已批准，请按方案实现并跑测试」。
 
 ---
 
@@ -454,7 +454,7 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 
 > 默认 `enabled: false`、`mode: "advisory"`，确保合入代码后零副作用，待试点仓库验证稳定后按域逐步开启。
 
-**试点仓库 `repos`（2026-12-11 新增）**：键**缺省 ⇒ 全部仓库**；给出数组 ⇒ 只有列出的仓库参与自动工作；**空数组 ⇒ 一个都不跑**。路径存为规范化绝对路径（展开 `~`、解析软链），比较时两侧都规范化。判定入口 `verify::config::repo_allowed` / `auto_enabled_for_repo`，在以下各处生效：收割后自动入队（`enqueue_after_harvest`、`tick` 兜底入队、`verify_deferred` 与静默收割判断）、worker 出队执行时复核（`trigger=auto` 的首轮若已出范围则删除记录、清空回执摘要并补发原「T3 已完成」通知）、每次自动返工前复核（`settle_blocked`）。控制台「运行验收」等主人手动触发不受限制。
+**试点仓库 `repos`（2026-12-11 新增）**：键**缺省 ⇒ 全部仓库**；给出数组 ⇒ 只有列出的仓库参与自动工作；**空数组 ⇒ 一个都不跑**。路径存为规范化绝对路径（展开 `~`、解析软链），比较时两侧都规范化。判定入口 `verify::config::repo_allowed` / `auto_enabled_for_repo`，在以下各处生效：收割后自动入队（`enqueue_after_harvest`、`tick` 兜底入队、`verify_deferred` 与静默收割判断）、worker 出队执行时复核（`trigger=auto` 的首轮若已出范围则删除记录、清空回执摘要并补发原「任务会话已完成」通知）、每次自动返工前复核（`settle_blocked`）。控制台「运行验收」等主人手动触发不受限制。
 
 **控制台编辑**：设置 →「编码闭环」面板通过 `GET/POST /api/coding-loop/config` 读写 `coding_loop`，只暴露 `enabled`、`domains`、`exclude_domains`、`repos`、`max_fix_rounds`、`budget_minutes`、`max_llm_calls`、`reviewer.effort`、`notify_on_harvest`、`auto_draft_reply`（`predispatch_timeout_secs` 只读返回）；全局 `mode` 实际不生效（自动返工按仓库 `verify.mode`），不暴露。写入规则：
 - 乐观锁：`version` 为 `coding_loop` 子树（键排序后）的哈希，不一致返回 409；
@@ -468,13 +468,13 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 |---|---|
 | `GET /api/proposals/:domain/:id/verification` | 查询完整验证记录、各轮门禁日志、验收结论与交付包 |
 | `POST /api/proposals/:domain/:id/verify` | 手动触发或重跑验收（支持传入 `trust_modified_scripts: true` 用于主人确认脚本变更后放行门禁） |
-| `POST /api/proposals/:domain/:id/fix` | 将当前阻塞清单发回原 T3 会话返工（`advisory` 模式一键返工，或 `escalated` 后主人追加指令继续） |
+| `POST /api/proposals/:domain/:id/fix` | 将当前阻塞清单发回原 任务会话返工（`advisory` 模式一键返工，或 `escalated` 后主人追加指令继续） |
 | `POST /api/proposals/:domain/:id/verification/dismiss` | 主人显式忽略非阻断告警/人工接管，直接生成交付包 |
 | `GET /api/coding-loop/config?domain=` | 读取可编辑的 `coding_loop` 字段、`version`、取值范围与仓库列表（含所属域、是否开启自动返工；`domain` 为空或 `all` 时列出全部域） |
 | `POST /api/coding-loop/config` | `{patch, version}` 合并保存，规则见 §5.2 |
 
 **控制台与飞书卡片升级**：
-- 在 T3 提案卡片下方新增「质检与交付」折叠区：顶部状态胶囊（`门禁 2/2 通过 · 验收通过 · 风险 T2`）+ 分栏查看「实测证据 / 阻塞与提醒 / PR 草稿 / 回复草稿」+ 一键动作按钮；
+- 在 任务会话卡片下方新增「质检与交付」折叠区：顶部状态胶囊（`门禁 2/2 通过 · 验收通过 · 风险 T2`）+ 分栏查看「实测证据 / 阻塞与提醒 / PR 草稿 / 回复草稿」+ 一键动作按钮；
 - 飞书推送卡片保持精炼（先结论、风险等级、门禁结果、未测盲区），避免刷屏。
 
 ---
@@ -498,7 +498,7 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 | 里程碑 | 核心交付 | 验收标准 | 预计工作量 |
 |---|---|---|---|
 | **M1：确定性门禁与真实快照** | `worktree_path` 解析、`verify/{mod,git_snap,policy,gates}.rs`、非阻塞异步执行、`GET/POST verification` API、控制台与飞书门禁结果卡片（`mode: advisory`） | 在 2 个试点仓库实跑 1 周：能准确识别 0 diff / dirty tree / 门禁失败，不阻塞 `reminders`，误报率为 0 | 小～中 |
-| **M2：零上下文独立验收与交付包** | `verify/{reviewer,delivery}.rs`、`t3::send_message`、结构化 Verdict 校验、T3 双步证伪、PR 草稿 + 隔离回复草稿、控制台「一键发回 T3 返工」按钮 | 连续 10 个真实任务实跑，记录独立验收抓出的真实缺陷数与误报率，调优提示词与敏感路径规则 | 中 |
+| **M2：零上下文独立验收与交付包** | `verify/{reviewer,delivery}.rs`、`runners::send_followup`、结构化 Verdict 校验、T3 双步证伪、PR 草稿 + 隔离回复草稿、控制台「一键发回会话返工」按钮 | 连续 10 个真实任务实跑，记录独立验收抓出的真实缺陷数与误报率，调优提示词与敏感路径规则 | 中 |
 | **M3：限次自动返工与可观测体检** | `verify/steward.rs`（`mode: active` + 四道熔断）、验证指标写入状态（首轮通过率、返工收敛率、误报率、均耗）并接入周报体检 | 故意构造 3 类失败样例（编译错、单测错、死循环错）验证：前两类 1–2 轮收敛，第三类触发同错熔断并准确升级 | 中 |
 | **M4：前置分诊与高危先审设计** | `auto_triage` / 详情页轻量只读定位（`ready` vs `needs_clarification`）、`require_design_first` 两段式执行 | 对模糊需求能先产出反问草稿而非盲开代码；高危改造可先审设计再放行编码 | 小～中 |
 
@@ -510,8 +510,8 @@ L1 基础复用   t3 · projects · merge_watch(git plumbing) · domain_guard ·
 
 | # | 决策项 | 已确认策略 | 备选项（留待 M3/后续调整） |
 |---|---|---|---|
-| 1 | **独立验收引擎（M2）** | 默认 `agy` 只读会话（零额外配置，复用现大脑）；`T3` 高危支持配置跨模型覆盖 | 统一用 T3 独立只读会话并强制跨模型 |
-| 2 | **自动返工上线节奏** | 首期（M1+M2）以 `advisory` 模式运行（出报告 + 控制台一键发回 T3 返工按钮）观察 1–2 周；M3 再按仓开启 `active` 自动返工 | 门禁失败直接自动返工 1 轮 |
+| 1 | **独立验收引擎（M2）** | 默认 `agy` 只读会话（零额外配置，复用现大脑）；`T3` 高危支持配置跨模型覆盖 | 统一用 独立只读验证会话并强制跨模型 |
+| 2 | **自动返工上线节奏** | 首期（M1+M2）以 `advisory` 模式运行（出报告 + 控制台一键发回会话返工按钮）观察 1–2 周；M3 再按仓开启 `active` 自动返工 | 门禁失败直接自动返工 1 轮 |
 | 3 | **仓库门禁命令来源** | 优先读取 `config/projects.yaml` 显式登记 + 未登记仓库允许安全白名单探测（`Cargo.toml` / 未改动的 `scripts/check.sh` / 未改动的 `package.json`） | 仅执行 `config/projects.yaml` 显式登记命令 |
-| 4 | **通知节奏** | 开启闭环后，T3 完工先静默进入验收，验收出结论后再发一条完整结构化卡片（减少打扰）；关闭闭环时完全保持原有通知行为 | 完工先推一条轻通知，验收完再补推结论卡 |
+| 4 | **通知节奏** | 开启闭环后，任务会话完工先静默进入验收，验收出结论后再发一条完整结构化卡片（减少打扰）；关闭闭环时完全保持原有通知行为 | 完工先推一条轻通知，验收完再补推结论卡 |
 | 5 | **首期启用策略** | 代码合入默认 `coding_loop.enabled: false`，支持随时在控制台手动点击「运行验收」按需体验，待试点 1–2 个仓库稳定后再开启自动触发 | 全量域默认自动开启 |

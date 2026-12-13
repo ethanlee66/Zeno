@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { motion } from "motion/react";
 import { AlarmClock, ArrowUpRight, CalendarClock, Check, ChevronDown, FileText, GitMerge, ListChecks, Loader2, PenLine, Sparkles, Terminal, X } from "lucide-react";
-import { draftT3Proposal, fetchProposals, updateTodo } from "../api";
+import { draftSessionProposal, fetchProposals, updateTodo } from "../api";
 import { DOM_CLS, domStyle, useDomains } from "../domains";
 import type { ActionProposal, BriefAiAction, BriefDecision, DomainId, DomainRepo, DomainScope, MergeHint, OverviewResponse, TodoItem } from "../types";
 import { tr, useT } from "../i18n";
@@ -17,7 +17,7 @@ import type { ToastFn } from "../utils/useTodoActions";
 import { BriefOverview, DECISION_META, domainBadgeInfo, type OpenMessageFn } from "./BriefPanel";
 import { ZenoGlyph } from "./ZenoLogo";
 import { MessageContext } from "./MessageContext";
-import { T3ApprovalCard } from "./T3ApprovalCard";
+import { SessionApprovalCard } from "./SessionApprovalCard";
 import { AwaitingDeliveryActions } from "./AwaitingDelivery";
 import { DueBadge, TodoActionsMenu } from "./TodoBits";
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Tooltip } from "./ui";
@@ -247,7 +247,7 @@ function ProposalDetail({ entity, onOpenMessage, onAskZeno, onChanged, onProposa
   const ts = tt.status;
   const [statusText, statusBadgeCls] =
     proposal.status === "executed"
-      ? proposal.t3_active ? [ts.t3Running, "border border-indigo-200/80 bg-indigo-50 text-indigo-700"] : [ts.t3Created, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
+      ? proposal.session_active ? [ts.sessionRunning, "border border-indigo-200/80 bg-indigo-50 text-indigo-700"] : [ts.sessionCreated, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
       : proposal.status === "executing" ? [ts.creatingSession, "border border-indigo-200/80 bg-indigo-50 text-indigo-700"]
       : proposal.status === "failed" ? [ts.createFailed, "border border-rose-200/80 bg-rose-50 text-rose-700"]
       : proposal.status === "rejected" || proposal.status === "expired" ? [proposal.status === "expired" ? ts.expired : ts.cancelled, "bg-stone-100 text-stone-500"]
@@ -271,7 +271,7 @@ function ProposalDetail({ entity, onOpenMessage, onAskZeno, onChanged, onProposa
           <p className="text-sm leading-[1.75] text-stone-700 break-words">{renderInlineRich(proposal.payload.reason, onMsg)}</p>
         </div>
       )}
-      <T3ApprovalCard proposal={proposal} repos={domainRepos} sourceText={todo ? [todo.text, ...todo.details].join("\n") : undefined} showContext={false} todoDone={Boolean(todo?.done)} onReopenTodo={makeReopenTodo(domain, todo, onChanged, onToast)} onUpdated={(next) => onProposalUpdated?.(next)} onTodoChanged={onChanged} onToast={onToast} />
+      <SessionApprovalCard proposal={proposal} repos={domainRepos} sourceText={todo ? [todo.text, ...todo.details].join("\n") : undefined} showContext={false} todoDone={Boolean(todo?.done)} onReopenTodo={makeReopenTodo(domain, todo, onChanged, onToast)} onUpdated={(next) => onProposalUpdated?.(next)} onTodoChanged={onChanged} onToast={onToast} />
       <SourceEvidence entityKey={entity.key} domain={domain} sourceIds={sourceIds} onOpenMessage={onOpenMessage} />
     </div>
   );
@@ -323,10 +323,10 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
   const onMsg = domain ? (id: string) => onOpenMessage(domain, id) : undefined;
   const { repos: domainRepos, setRepos: setDomainRepos } = useDomainRepos(domain ?? undefined);
   const [proposals, setProposals] = useState<ActionProposal[]>([]);
-  const [draftingT3, setDraftingT3] = useState(false);
-  const t3SectionRef = useRef<HTMLDivElement>(null);
+  const [draftingSession, setDraftingSession] = useState(false);
+  const sessionSectionRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { setProposals([]); setDraftingT3(false); }, [entity.key]);
+  useEffect(() => { setProposals([]); setDraftingSession(false); }, [entity.key]);
   useEffect(() => {
     if (!domain || !todo?.id) return;
     let cancelled = false;
@@ -375,20 +375,20 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
   const matchedRepo = useMemo(() => matchTaskRepo(plainTitle, [...(item?.bullets ?? []), ...(todo?.details ?? [])], sections.links.map((l) => l.url), domainRepos), [plainTitle, item?.bullets, todo?.details, sections.links, domainRepos]);
   const sourceText = useMemo(() => [todo?.text ?? "", ...(item?.bullets ?? []), ...(todo?.details ?? [])].join("\n"), [todo?.text, item?.bullets, todo?.details]);
   const activeProposals = useMemo(() => proposals.filter((p) => p.status !== "rejected"), [proposals]);
-  const hasActiveT3 = useMemo(() => activeProposals.some((p) => p.status === "pending_approval" || p.status === "executing" || (p.status === "executed" && p.t3_active)), [activeProposals]);
-  const canDraftT3 = Boolean(domain && !hasActiveT3 && !todo?.done && !todo?.rejected && !(entity.kind === "brief" && entity.decision === "rejected"));
+  const hasActiveSession = useMemo(() => activeProposals.some((p) => p.status === "pending_approval" || p.status === "executing" || (p.status === "executed" && p.session_active)), [activeProposals]);
+  const canDraftSession = Boolean(domain && !hasActiveSession && !todo?.done && !todo?.rejected && !(entity.kind === "brief" && entity.decision === "rejected"));
 
-  async function handleDraftT3() {
-    if (!domain || draftingT3 || hasActiveT3) return;
-    setDraftingT3(true);
+  async function handleDraftSession() {
+    if (!domain || draftingSession || hasActiveSession) return;
+    setDraftingSession(true);
     try {
-      const res = await draftT3Proposal({ domain, todo_id: todo?.id, title: plainTitle, details: [...(item?.bullets ?? []), ...(todo?.details ?? [])], source_ids: sourceIds, ...(matchedRepo ? { repo: matchedRepo.path, use_worktree: true } : {}) });
+      const res = await draftSessionProposal({ domain, todo_id: todo?.id, title: plainTitle, details: [...(item?.bullets ?? []), ...(todo?.details ?? [])], source_ids: sourceIds, ...(matchedRepo ? { repo: matchedRepo.path, use_worktree: true } : {}) });
       if (res.repos?.length) { cacheDomainRepos(domain, res.repos); setDomainRepos(res.repos); }
       setProposals((prev) => [res.proposal, ...prev.filter((p) => p.id !== res.proposal.id)]);
       onProposalUpdated?.(res.proposal);
-      requestAnimationFrame(() => t3SectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
-    } catch (err) { onToast?.(errMsg(err, td.t3DraftFailed)); }
-    finally { setDraftingT3(false); }
+      requestAnimationFrame(() => sessionSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+    } catch (err) { onToast?.(errMsg(err, td.sessionDraftFailed)); }
+    finally { setDraftingSession(false); }
   }
 
   const singleProseMatch = parsedBg.mode === "prose" && parsedBg.paragraphs.length === 1 ? parsedBg.paragraphs[0].match(SINGLE_TIME_PREFIX_RE) : null;
@@ -399,12 +399,12 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
         dInfo={domainBadgeInfo(domains, domain, item?.domain_tag)} priority={item?.priority || todo?.priority || ""}
         statusText={statusText} statusBadgeCls={statusBadgeCls}
         extraBadges={<>{todo && <DueBadge item={todo} />}{todo?.snooze && <Badge tone="neutral"><AlarmClock className="h-3 w-3" />{tt.cockpit.wakeAt(formatWhen(todo.snooze, true, now))}</Badge>}</>}
-        actions={domain && (onAskZeno || canDraftT3) && (
+        actions={domain && (onAskZeno || canDraftSession) && (
           <div className="flex shrink-0 items-center gap-1.5">
-            {canDraftT3 && (
-              <Tooltip content={matchedRepo ? td.t3StartTip(matchedRepo.name) : td.t3DraftTip}>
-                <Button variant="secondary" size="sm" disabled={draftingT3} onClick={() => void handleDraftT3()} className="border-stone-200/90 shadow-2xs">
-                  {draftingT3 ? <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" /> : <Terminal className="h-3.5 w-3.5 text-indigo-600" />}{td.t3Start}
+            {canDraftSession && (
+              <Tooltip content={matchedRepo ? td.sessionStartTip(matchedRepo.name) : td.sessionDraftTip}>
+                <Button variant="secondary" size="sm" disabled={draftingSession} onClick={() => void handleDraftSession()} className="border-stone-200/90 shadow-2xs">
+                  {draftingSession ? <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" /> : <Terminal className="h-3.5 w-3.5 text-indigo-600" />}{td.sessionStart}
                 </Button>
               </Tooltip>
             )}
@@ -483,9 +483,9 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
       )}
 
       {activeProposals.length > 0 && (
-        <div ref={t3SectionRef} className="space-y-2.5">
+        <div ref={sessionSectionRef} className="space-y-2.5">
           {activeProposals.slice(0, 2).map((prop) => (
-            <T3ApprovalCard key={prop.id} proposal={prop} repos={domainRepos} sourceText={sourceText} todoDone={Boolean(todo?.done)} onReopenTodo={makeReopenTodo(domain, todo, onChanged, onToast)} onUpdated={(next) => { setProposals((prev) => prev.map((p) => (p.id === next.id ? next : p))); onProposalUpdated?.(next); }} onTodoChanged={onChanged} onToast={onToast} />
+            <SessionApprovalCard key={prop.id} proposal={prop} repos={domainRepos} sourceText={sourceText} todoDone={Boolean(todo?.done)} onReopenTodo={makeReopenTodo(domain, todo, onChanged, onToast)} onUpdated={(next) => { setProposals((prev) => prev.map((p) => (p.id === next.id ? next : p))); onProposalUpdated?.(next); }} onTodoChanged={onChanged} onToast={onToast} />
           ))}
         </div>
       )}

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    outbox, proposals::CreateT3ProposalInput, task_groups::CreateGroupInput,
-    testkit::{root_with_domains, write_exec_script},
+    outbox, proposals::CreateSessionProposalInput, task_groups::CreateGroupInput,
+    testkit::root_with_domains,
     verify::{self, Engines, config::CodingLoopConfig},
 };
 use std::{cell::RefCell, fs, path::PathBuf};
@@ -28,8 +28,8 @@ struct Env { _tmp: tempfile::TempDir, root: PathBuf }
 impl Env {
     fn r(&self) -> &Path { &self.root }
     fn card(&self, dom: &str, id: &str) -> ActionProposal { proposals::read_proposal(&self.root, dom, id).unwrap().unwrap() }
-    fn show(&self, doc: Value) { util::write_json(&self.root.join("t3_show.json"), &doc).unwrap(); }
-    /// Prompts the fake `t3 thread start` received, in start order.
+    fn show(&self, doc: Value) { util::write_json(&self.root.join("runner_show.json"), &doc).unwrap(); }
+    /// Prompts the fake runner `start` received, in start order.
     fn starts(&self) -> Vec<String> {
         let mut rows: Vec<(String, String)> = fs::read_dir(self.root.join("starts")).into_iter().flatten().flatten()
             .map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read_to_string(e.path()).unwrap_or_default())).collect();
@@ -45,13 +45,13 @@ impl Env {
     fn todo(&self, text: &str) -> String { s(&Todos::new(&self.root).add("work", "triage", "P1", text, &json!({})).unwrap()["todo"]["id"]) }
     /// Session-directory card of `work` (eligible), drafted like Ask Zeno.
     fn draft(&self, title: &str, todo: Option<&str>) -> ActionProposal {
-        proposals::create_t3_proposal(&self.root, CreateT3ProposalInput {
+        proposals::create_session_proposal(&self.root, CreateSessionProposalInput {
             domain: "work".into(), created_by: "ask_zeno".into(), title: title.into(), prompt: format!("{title}：调研并给出推荐"),
             todo_id: todo.map(str::to_string), workspace_kind: Some("session_dir".into()), acceptance: vec!["给出推荐".into()], ..Default::default()
         }).unwrap()
     }
     fn create(&self, title: &str) -> ActionProposal { on_card_created(&self.root, self.draft(title, None)) }
-    /// Marks an executed card harvested (its session ended) without probing T3.
+    /// Marks an executed card harvested (its session ended) without probing the runner.
     fn harvested(&self, dom: &str, id: &str) {
         proposals::update_proposal(&self.root, dom, id, |d| { d.receipt.as_mut().unwrap().harvested_at = Some(iso_now()); true }).unwrap();
     }
@@ -64,8 +64,8 @@ impl Env {
     }
 }
 
-/// Strict `work` (full-auto) + default `side` (manual), a registered git repo per domain, and a fake `t3` CLI
-/// (`thread start` records the prompt, `thread send` records the ticket, `thread show` prints `t3_show.json`).
+/// Strict `work` (full-auto) + default `side` (manual), a registered git repo per domain, and a fake external runner
+/// (`start` records the prompt, `send` records the ticket, `status` prints `runner_show.json`).
 fn env() -> Env {
     let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
     let r = fs::canonicalize(tmp.path()).unwrap();
@@ -73,13 +73,12 @@ fn env() -> Env {
     fs::write(r.join("config/projects.yaml"), format!(
         "domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n  side:\n    active_projects:\n      - name: \"sidesvc\"\n        path: \"{}\"\n",
         r.join("repos/svc").display(), r.join("repos/sidesvc").display())).unwrap();
-    let t3 = write_exec_script(&r, "bin/t3", &format!(
-        "#!/bin/sh\nif [ \"$2\" = \"show\" ]; then cat '{show}'; exit 0; fi\nif [ \"$2\" = \"start\" ]; then n=$(ls '{starts}' | wc -l | tr -d ' '); cat > '{starts}'/start-$(printf %03d $n).txt; echo \"{{\\\"threadId\\\":\\\"thr-$$-$n\\\"}}\"; exit 0; fi\nif [ \"$2\" = \"send\" ]; then cat > '{sends}'/send-$$.txt; echo '{{\"ok\":true}}'; exit 0; fi\nexit 1\n",
-        show = r.join("t3_show.json").display(), starts = r.join("starts").display(), sends = r.join("sends").display()));
-    util::write_json(&r.join("config/runtime.json"), &json!({"t3_bin": t3.to_string_lossy()})).unwrap();
+    crate::testkit::set_external_runner(&r, "stub", "bin/runner", &format!(
+        "#!/bin/sh\ncase \"$1\" in\n  manifest) echo '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}'; exit 0 ;;\n  status) cat '{show}'; exit 0 ;;\n  start) n=$(ls '{starts}' | wc -l | tr -d ' '); cat > '{starts}'/start-$(printf %03d $n).txt; echo \"{{\\\"session_id\\\":\\\"sess-$$-$n\\\"}}\"; exit 0 ;;\n  send) cat > '{sends}'/send-$$.txt; echo '{{\"ok\":true}}'; exit 0 ;;\n  *) exit 1 ;;\nesac\n",
+        show = r.join("runner_show.json").display(), starts = r.join("starts").display(), sends = r.join("sends").display()));
     util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"auto_mode": {"domains": {"work": "auto"}}}})).unwrap();
     let e = Env { _tmp: tmp, root: r };
-    e.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "assistant", "text": "done, see DELIVERY.md"}]}));
+    e.show(json!({"state": "completed", "messages": [{"role": "assistant", "text": "done, see DELIVERY.md"}]}));
     e
 }
 
@@ -99,7 +98,7 @@ fn config_defaults_to_manual_clamps_and_ignores_removed_daily_keys() {
 fn eligibility_keeps_manual_domains_paused_queue_and_foreign_or_main_checkout_targets_manual() {
     let e = env(); let r = e.r();
     // Manual domain: untouched, no note.
-    let side = proposals::create_t3_proposal(r, CreateT3ProposalInput { domain: "side".into(), created_by: "ask_zeno".into(), title: "侧事".into(), prompt: "做点事".into(), workspace_kind: Some("session_dir".into()), ..Default::default() }).unwrap();
+    let side = proposals::create_session_proposal(r, CreateSessionProposalInput { domain: "side".into(), created_by: "ask_zeno".into(), title: "侧事".into(), prompt: "做点事".into(), workspace_kind: Some("session_dir".into()), ..Default::default() }).unwrap();
     let side = on_card_created(r, side);
     assert!(side.auto_state.is_none() && side.auto_note.is_none() && side.status == "pending_approval");
     // Paused: untouched.
@@ -107,7 +106,7 @@ fn eligibility_keeps_manual_domains_paused_queue_and_foreign_or_main_checkout_ta
     let paused = e.create("暂停时起草");
     assert!(paused.auto_state.is_none() && paused.status == "pending_approval" && e.starts().is_empty());
     e.set_auto(json!({"domains": {"work": "auto"}, "max_running": 10}));
-    let card = |hint: &str, wt: Option<bool>| proposals::create_t3_proposal(r, CreateT3ProposalInput {
+    let card = |hint: &str, wt: Option<bool>| proposals::create_session_proposal(r, CreateSessionProposalInput {
         domain: "work".into(), created_by: "ask_zeno".into(), title: "改代码".into(), prompt: "修复".into(), repo_hint: hint.into(), use_worktree: wt, ..Default::default()
     }).unwrap();
     let cases = [
@@ -177,8 +176,8 @@ fn no_daily_quota_every_eligible_card_and_group_is_queued_and_max_running_thrott
 fn queue_respects_max_running_manual_starts_count_and_never_queue_and_survives_restart() {
     let e = env(); let r = e.r();
     // Default max_running (3). A manual approval in the manual domain starts immediately and occupies a slot.
-    let side = proposals::create_t3_proposal(r, CreateT3ProposalInput { domain: "side".into(), created_by: "ask_zeno".into(), title: "手动".into(), prompt: "手动任务".into(), workspace_kind: Some("session_dir".into()), ..Default::default() }).unwrap();
-    let (code, out) = proposals::approve_t3(r, &json!({"confirm": true, "domain": "side", "id": side.id, "expected_hash": side.content_hash})).unwrap();
+    let side = proposals::create_session_proposal(r, CreateSessionProposalInput { domain: "side".into(), created_by: "ask_zeno".into(), title: "手动".into(), prompt: "手动任务".into(), workspace_kind: Some("session_dir".into()), ..Default::default() }).unwrap();
+    let (code, out) = proposals::approve_session(r, &json!({"confirm": true, "domain": "side", "id": side.id, "expected_hash": side.content_hash})).unwrap();
     assert_eq!(code, 200, "{out}");
     assert_eq!(e.card("side", &side.id).approved_by.as_deref(), Some("owner"));
     assert_eq!(running_count(r), 1);
@@ -188,8 +187,8 @@ fn queue_respects_max_running_manual_starts_count_and_never_queue_and_survives_r
     assert!(queued.len() == 2 && queued.iter().all(|p| p.auto_state.as_deref() == Some("queued")));
     assert_eq!(read_queue(r).entries.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), [cards[2].id.as_str(), cards[3].id.as_str()], "FIFO");
     // Manual approvals never queue, even with every slot taken.
-    let side2 = proposals::create_t3_proposal(r, CreateT3ProposalInput { domain: "side".into(), created_by: "ask_zeno".into(), title: "手动2".into(), prompt: "手动任务2".into(), workspace_kind: Some("session_dir".into()), ..Default::default() }).unwrap();
-    assert_eq!(proposals::approve_t3(r, &json!({"confirm": true, "domain": "side", "id": side2.id})).unwrap().0, 200);
+    let side2 = proposals::create_session_proposal(r, CreateSessionProposalInput { domain: "side".into(), created_by: "ask_zeno".into(), title: "手动2".into(), prompt: "手动任务2".into(), workspace_kind: Some("session_dir".into()), ..Default::default() }).unwrap();
+    assert_eq!(proposals::approve_session(r, &json!({"confirm": true, "domain": "side", "id": side2.id})).unwrap().0, 200);
     assert_eq!(running_count(r), 4);
     // "Restart": nothing lives in memory; the persisted queue is picked up by the next tick once a slot frees.
     assert_eq!(tick(r)["started"], json!([]));
@@ -278,7 +277,7 @@ fn notification_goes_out_once_per_start_and_a_tampered_card_is_refused() {
     assert_eq!(tick(r)["started"], json!([]));
     let b = e.card("work", &b.id);
     assert!(b.status == "pending_approval" && b.auto_state.as_deref() == Some(MANUAL) && b.auto_note.as_deref().unwrap().contains("自动启动被拒绝"), "{b:?}");
-    assert_eq!(e.starts().len(), 1, "the tampered card never reached T3");
+    assert_eq!(e.starts().len(), 1, "the tampered card never reached the runner");
     assert_eq!(e.main_events("auto_start", &b.id), 0);
 }
 
@@ -308,7 +307,7 @@ fn auto_cards_are_always_reviewed_rework_twice_then_stop() {
     assert!(rec.state == "queued" && rec.max_fix_rounds == 2 && rec.trigger == "auto", "{rec:?}");
     verify::run_pending(r, &Fake::with(&[&block("DELIVERY.md", "缺少推荐")]));
     let rec = verify::read_record(r, "work", &p.id).unwrap();
-    assert!(rec.state == "waiting_t3" && rec.current_round == 1 && rec.mode == "active" && e.sends() == 1, "{rec:?}");
+    assert!(rec.state == "waiting_session" && rec.current_round == 1 && rec.mode == "active" && e.sends() == 1, "{rec:?}");
     assert_eq!(running_count(r), 1, "a rework round occupies a slot");
     answer_rework(&e, &p.id);
     verify::run_pending(r, &Fake::with(&[&block("deliverables/report.md", "推荐缺少依据")]));
@@ -480,7 +479,7 @@ fn the_tick_merges_arrived_files_clears_the_hold_and_starts_the_card() {
 fn refresh_never_recreates_a_resolved_pick_and_covers_manual_cards_a_few_per_tick() {
     let e = env(); let r = e.r();
     // Manual domain card (no full-auto) with a WeChat miss and a pick the owner already resolved (input from wx3:p1).
-    let p = proposals::create_t3_proposal(r, CreateT3ProposalInput { domain: "side".into(), created_by: "ask_zeno".into(), title: "手动".into(), prompt: "看附件".into(), workspace_kind: Some("session_dir".into()), ..Default::default() }).unwrap();
+    let p = proposals::create_session_proposal(r, CreateSessionProposalInput { domain: "side".into(), created_by: "ask_zeno".into(), title: "手动".into(), prompt: "看附件".into(), workspace_kind: Some("session_dir".into()), ..Default::default() }).unwrap();
     crate::attachments::store_bytes(r, "side", "wx3:p1", "wechat", "方案(1).docx", b"picked", crate::attachments::Match::exact()).unwrap();
     let picked = crate::attachments::list(r, "side", "wx3:p1").items[0].clone();
     let mut input = task_session::InputRef::source_attachment("wx3:p1", &picked.sha256);
@@ -500,7 +499,7 @@ fn refresh_never_recreates_a_resolved_pick_and_covers_manual_cards_a_few_per_tic
     assert!(c.payload.source_attachments.is_empty() && c.payload.inputs == vec![input.clone()] && c.waiting_inputs.is_none(), "{c:?}");
     // At most a few cards per tick, oldest first.
     let ids: Vec<String> = (0..5).map(|i| {
-        let q = proposals::create_t3_proposal(r, CreateT3ProposalInput { domain: "side".into(), created_by: "ask_zeno".into(), title: format!("卡{i}"), prompt: "看附件".into(), workspace_kind: Some("session_dir".into()), ..Default::default() }).unwrap();
+        let q = proposals::create_session_proposal(r, CreateSessionProposalInput { domain: "side".into(), created_by: "ask_zeno".into(), title: format!("卡{i}"), prompt: "看附件".into(), workspace_kind: Some("session_dir".into()), ..Default::default() }).unwrap();
         proposals::update_proposal(r, "side", &q.id, |d| { d.payload.source_attachments = vec![wx_miss(&format!("wx3:n{i}"), "x.pdf")]; true }).unwrap();
         q.id
     }).collect();
@@ -519,7 +518,7 @@ fn refresh_never_recreates_a_resolved_pick_and_covers_manual_cards_a_few_per_tic
 #[test]
 fn a_held_card_never_expires_and_a_manual_approval_starts_it_without_the_files() {
     let e = env(); let r = e.r();
-    util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"auto_mode": {"domains": {"work": "auto"}}}, "auto_t3_proposals": {"expire_days": 1}})).unwrap();
+    util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"auto_mode": {"domains": {"work": "auto"}}}, "auto_session_proposals": {"expire_days": 1}})).unwrap();
     let p = e.draft("旧卡", None);
     let old = (chrono::Utc::now() - chrono::Duration::days(5)).to_rfc3339();
     let p = proposals::update_proposal(r, "work", &p.id, |d| {
@@ -533,7 +532,7 @@ fn a_held_card_never_expires_and_a_manual_approval_starts_it_without_the_files()
     let row = listed["proposals"].as_array().unwrap().iter().find(|x| x["id"] == held.id).unwrap().clone();
     assert_eq!(row["status"], "pending_approval", "held cards are exempt from the auto-draft expiry");
     // The owner starts it by hand without the files: the hold is cleared and the queue drops it.
-    let (code, out) = proposals::approve_t3(r, &json!({"confirm": true, "domain": "work", "id": held.id, "expected_hash": held.content_hash})).unwrap();
+    let (code, out) = proposals::approve_session(r, &json!({"confirm": true, "domain": "work", "id": held.id, "expected_hash": held.content_hash})).unwrap();
     assert_eq!(code, 200, "{out}");
     let c = e.card("work", &held.id);
     assert!(c.status == "executed" && c.waiting_inputs.is_none() && c.approved_by.as_deref() == Some("owner") && c.auto_state.is_none(), "{c:?}");

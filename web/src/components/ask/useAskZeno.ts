@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   attachAskZeno, cancelAskZeno, decideChatPermission, enqueueChatMessage, fetchActiveChatRun, fetchChatEngines, fetchChatQueue,
-  fetchMainChatSession, handoffChatToT3, isMissingRoute, removeChatQueueItem, resumeChatQueue, steerAskZeno, streamAskZeno,
+  fetchMainChatSession, handoffChatToSession, isMissingRoute, removeChatQueueItem, resumeChatQueue, steerAskZeno, streamAskZeno,
   updateChatPermissionMode, uploadChatAttachment,
 } from "../../api";
 import { brainConfigChanged } from "../../configBus";
@@ -26,7 +26,7 @@ export interface AskPermission extends ChatPermissionRequestEvent { expiresAt: n
 export interface AskSteer { key: string; text: string; status: "pending" | "delivered"; at?: number; }
 /** What Enter does while a reply is running: insert into it (default) or add it to the server queue; ⌘/Ctrl+Enter does the other. */
 export type SteerMode = "steer" | "queue";
-/** The server flagged the running reply as heavy (≥15 tool steps): offer to hand it to T3 Code. */
+/** The server flagged the running reply as heavy (≥15 tool steps): offer to hand it to a task session. */
 export interface AskHeavy { steps: number; elapsedSeconds: number; dismissed?: boolean; handedOff?: boolean; }
 export interface AskMessage {
   id: string; role: "user" | "assistant" | "system_event"; content: string; at: string;
@@ -678,7 +678,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     run.steers.finished = true;
     for (const st of run.steers.list) if (st.state === "pending") resolveSteer(run.steers, st, "dropped");
     if (!current || !mountedRef.current) return;
-    // The turn ended out of sight (lost stream), a re-attached run finished, or it was handed to T3: show the stored turn.
+    // The turn ended out of sight (lost stream), a re-attached run finished, or it was handed to a task session: show the stored turn.
     const reload = run.noActiveRun || reloadAfterRunRef.current || (run.attached && run.completed);
     reloadAfterRunRef.current = false;
     if (reload) void loadMainRef.current({ attach: false });
@@ -766,7 +766,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   sendMessageRef.current = sendMessage;
 
   /**
-   * Inserts a text-only message into the running reply (T3 Code style steering). Falls back by the server's answer:
+   * Inserts a text-only message into the running reply (mid-turn steering). Falls back by the server's answer:
    * `unsupported` (agy) interrupts and restarts with the text — unless the reply already waits on the owner, then it
    * queues; approval / permission / attachment / too-late refusals queue; nothing running sends normally.
    */
@@ -924,16 +924,16 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   }, [sessionId, loadMainSession, sendMessage]);
 
   /**
-   * Heavy-task handoff: cancels the running reply and turns it into a T3 card. A run in the cross-domain view needs a
+   * Heavy-task handoff: cancels the running reply and turns it into a task session card. A run in the cross-domain view needs a
    * concrete domain first (`need_domain` → the caller shows a picker). The card renders inline right away; the session
    * reloads once the run has stopped so the stored "已转交" note shows.
    */
-  const handoffToT3 = useCallback(async (messageId: string, domain?: DomainId): Promise<HandoffResult> => {
+  const handoffToSession = useCallback(async (messageId: string, domain?: DomainId): Promise<HandoffResult> => {
     const m = messagesRef.current.find((x) => x.id === messageId);
     const dom = domain ?? (m?.runDomain && m.runDomain !== "all" ? m.runDomain : undefined);
     if (!dom) return "need_domain";
     try {
-      const res = await handoffChatToT3(runSessionRef.current ?? sessionIdRef.current ?? MAIN_SESSION_ID, dom);
+      const res = await handoffChatToSession(runSessionRef.current ?? sessionIdRef.current ?? MAIN_SESSION_ID, dom);
       if (!res.ok) {
         if (res.code === "need_domain") return "need_domain";
         onToast(res.error || T().handoffFailed);
@@ -976,7 +976,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     activeDomain, sessionId, todoId, todoTitle, rollingSummary, archivedCount, messages, updateDraft,
     ensureDefaultSession, input, setInput, attachments, addFiles, removeAttachment, takeAttachments, streaming, sendMessage, stopStreaming, stopBackgroundRun,
     queue, queueSupported, queueAction, queueMessage, removeQueued, editQueued, resumeQueue, steerMessage, steerMode, setSteerMode,
-    handoffToT3, dismissHeavy,
+    handoffToSession, dismissHeavy,
     clearBoundTodo, updateProposal, updateTaskGroup, decidePermission, launch, engines, enginePref, chooseEnginePref,
     refreshEngines, chatPermissionMode: engines?.chat_permission_mode ?? "review", savingPermissionMode, setChatPermissionMode,
   };

@@ -186,12 +186,12 @@ mod tests {
         assert_eq!(rpc_err(&mut api, "no/such", json!({})), -32601);
         assert_eq!(rpc_err(&mut api, "tools/call", json!({"name": "zeno_send_outbox", "arguments": {}})), -32601);
 
-        // propose_t3_session requires matching run binding; a binding to an unknown domain blocks domain tools.
+        // propose_task_session requires matching run binding; a binding to an unknown domain blocks domain tools.
         let p_args = json!({"domain": "personal", "todo_id": "t_abcdef12", "summary": "bug"});
-        let out = call(&mut api, "zeno_propose_t3_session", p_args.clone());
+        let out = call(&mut api, "zeno_propose_task_session", p_args.clone());
         assert!(out["ok"] == false && s(&out["error"]).contains("未绑定"));
         api.mcp_binding = binding::McpBinding::explicit("company", "triage_safe");
-        assert_eq!(call(&mut api, "zeno_propose_t3_session", p_args)["ok"], false);
+        assert_eq!(call(&mut api, "zeno_propose_task_session", p_args)["ok"], false);
         assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "personal"}))["ok"], false);
     }
 
@@ -242,7 +242,7 @@ mod tests {
         let full: Vec<String> = [
             "zeno_status", "zeno_sync", "zeno_list_domains", "zeno_get_inbox", "zeno_search_wechat", "zeno_get_todos",
             "zeno_get_decisions", "zeno_add_todo", "zeno_complete_todo", "zeno_update_todo", "zeno_write_brief",
-            "zeno_attach_artifact", "zeno_propose_t3_session", "zeno_propose_memory", "zeno_get_memory", "zeno_propose_skill",
+            "zeno_attach_artifact", "zeno_propose_task_session", "zeno_propose_memory", "zeno_get_memory", "zeno_propose_skill",
             "zeno_search_history", "zeno_calendar_events", "zeno_draft_reply",
         ].map(String::from).to_vec();
         // Non-chat actors (unbound MCP clients, patrol, triage) keep exactly the previous list.
@@ -266,12 +266,12 @@ mod tests {
             let mut listed = names(&mut api);
             listed.retain(|n| n != "permission_prompt");
             assert_eq!(listed, chat, "{actor:?}");
-            assert!(!listed.iter().any(|n| n == "zeno_propose_t3_session"));
+            assert!(!listed.iter().any(|n| n == "zeno_propose_task_session"));
             assert_eq!(names(&mut api).contains(&"permission_prompt".to_string()), actor == "chat", "only claude drives permission prompts");
             for tool in schema::CHAT_HIDDEN_TOOLS { assert!(refused(&call(&mut api, tool, json!({}))), "{tool}"); }
-            // The triage-bound T3 tool is never usable from chat (chat T3 cards go through the zeno_t3_proposal path).
-            let t3 = call(&mut api, "zeno_propose_t3_session", json!({"domain": "personal", "todo_id": "t_abcdef12", "summary": "bug"}));
-            assert_eq!(t3["ok"], false, "{t3}");
+            // The triage-bound task-session tool is never usable from chat (chat task cards go through the zeno_session_proposal path).
+            let ses = call(&mut api, "zeno_propose_task_session", json!({"domain": "personal", "todo_id": "t_abcdef12", "summary": "bug"}));
+            assert_eq!(ses["ok"], false, "{ses}");
             assert!(!instructions(&mut api).contains("zeno_write_brief"));
             assert_eq!(call(&mut api, "zeno_get_inbox", json!({"domain": "work"}))["ok"], true);
         }
@@ -513,30 +513,29 @@ mod tests {
     }
 
     #[test]
-    fn bg_triage_blocks_completing_todo_with_running_t3_session() {
+    fn bg_triage_blocks_completing_todo_with_running_task_session() {
         let root = root_work_only();
         let r = root.path();
         let repo = r.join("code/svc");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         std::fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n", repo.display())).unwrap();
-        let flag = r.join("t3_status.txt");
+        let flag = r.join("session_status.txt");
         std::fs::write(&flag, "running").unwrap();
-        let bin = testkit::write_exec_script(r, "bin/t3", &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"thread\" ] && [ \"$2\" = \"start\" ]; then echo '{{\"threadId\":\"thr_guard_1\",\"title\":\"T\"}}'; exit 0; fi\nif [ \"$1\" = \"thread\" ] && [ \"$2\" = \"show\" ]; then\n  if [ \"$(cat {})\" = \"running\" ]; then echo '{{\"thread\":{{\"threadId\":\"thr_guard_1\",\"status\":\"running\",\"activeRunId\":\"run:1\"}}}}'\n  else echo '{{\"thread\":{{\"threadId\":\"thr_guard_1\",\"status\":\"completed\",\"activeRunId\":null}}}}'; fi\nfi\n",
+        testkit::set_external_runner(r, "fake", "bin/fake-runner", &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"start\" ]; then cat >/dev/null; echo '{{\"session_id\":\"ses_guard_1\",\"title\":\"T\"}}'; exit 0; fi\nif [ \"$1\" = \"status\" ]; then\n  if [ \"$(cat {})\" = \"running\" ]; then echo '{{\"session_id\":\"ses_guard_1\",\"state\":\"running\"}}'\n  else echo '{{\"session_id\":\"ses_guard_1\",\"state\":\"completed\"}}'; fi\nfi\n",
             flag.display()
         ));
-        wjson(r, "config/runtime.json", json!({"t3_bin": bin.to_string_lossy()}));
 
         let mut api = Api::new(r);
         api.mcp_binding = binding::McpBinding::explicit("work", "triage_safe");
         let tid = s(&call(&mut api, "zeno_add_todo", json!({"domain": "work", "title": "排查 svc 异常"}))["id"]);
-        let p = crate::proposals::create_t3_proposal(r, crate::proposals::CreateT3ProposalInput {
+        let p = crate::proposals::create_session_proposal(r, crate::proposals::CreateSessionProposalInput {
             domain: "work".into(), todo_id: Some(tid.clone()), repo_hint: "svc".into(),
             title: "排查 svc 异常".into(), prompt: "check".into(), open_app: Some(false), ..Default::default()
         }).unwrap();
-        assert_eq!(crate::proposals::approve_t3(r, &json!({"confirm":true,"domain":"work","id":p.id,"expected_hash":p.content_hash})).unwrap().0, 200);
-        assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "work"}))["items"][0]["t3_session"]["thread_id"], "thr_guard_1");
+        assert_eq!(crate::proposals::approve_session(r, &json!({"confirm":true,"domain":"work","id":p.id,"expected_hash":p.content_hash})).unwrap().0, 200);
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "work"}))["items"][0]["task_session"]["session_id"], "ses_guard_1");
         let blk = call(&mut api, "zeno_complete_todo", json!({"domain": "work", "id": tid}));
         assert!(blk["ok"] == false && s(&blk["error"]).contains("仍在处理中"));
         assert_eq!(call(&mut api, "zeno_update_todo", json!({"domain": "work", "id": tid, "done": true}))["ok"], false);

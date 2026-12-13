@@ -1,0 +1,423 @@
+use super::*;
+use crate::{testkit::write_exec_script, util};
+use serde_json::json;
+use std::fs;
+
+fn init_git_repo(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Zeno Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Zeno Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+    run(&["init", "-b", "main"]);
+    fs::write(dir.join("README.md"), "hello\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-m", "init"]);
+}
+
+#[test]
+fn token_validators_and_nonce_reply_work() {
+    assert!(valid_git_ref("origin/main") && valid_git_ref("zeno/fix-billing_1"));
+    assert!(!valid_git_ref("-evil") && !valid_git_ref("a..b") && !valid_git_ref("feat name"));
+    assert!(valid_session_id("rs-codex-1a2b3c-001") && !valid_session_id("--help"));
+    assert!(valid_runner_name("my_runner-1") && !valid_runner_name("Bad/Name"));
+
+    let now = util::iso_now();
+    let old = "2020-01-01T00:00:00+00:00";
+    let running = SessionSnapshot { state: SessionState::Running, ..Default::default() };
+    assert!(!replied_after_nonce(&running, "n1", old));
+
+    let waiting = SessionSnapshot {
+        state: SessionState::Completed,
+        messages: vec![SessionMessage { role: "user".into(), text: "fix it [ref:n1]".into() }],
+        ..Default::default()
+    };
+    assert!(!replied_after_nonce(&waiting, "n1", old));
+
+    let answered = SessionSnapshot {
+        state: SessionState::Completed,
+        messages: vec![
+            SessionMessage { role: "user".into(), text: "fix it [ref:n1]".into() },
+            SessionMessage { role: "assistant".into(), text: "done".into() },
+        ],
+        ..Default::default()
+    };
+    assert!(replied_after_nonce(&answered, "n1", &now));
+
+    let scrolled_new = SessionSnapshot {
+        state: SessionState::Completed,
+        messages: vec![SessionMessage { role: "assistant".into(), text: "older".into() }],
+        ..Default::default()
+    };
+    assert!(!replied_after_nonce(&scrolled_new, "n1", &now));
+    assert!(replied_after_nonce(&scrolled_new, "n1", old));
+}
+
+#[test]
+fn codex_runner_exec_and_resume_end_to_end() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let repo = r.join("repo");
+    init_git_repo(&repo);
+    let log_args = r.join("codex-args.log");
+    let fake = write_exec_script(r, "fake-codex.sh", &format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncat >/dev/null\necho '{{\"type\":\"thread.started\",\"thread_id\":\"codex-thr-99\"}}'\necho '{{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":\"Fixed bug with token=sk-abcdefghijklmnopqrstuvwxyz0123\"}}}}'\n",
+        log_args.display()
+    ));
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": {
+            "active": "codex",
+            "runners": { "codex": { "binary": fake } }
+        }
+    })).unwrap();
+
+    let req = StartSessionRequest {
+        workspace_path: repo.to_string_lossy().into(),
+        repo_path: Some(repo.to_string_lossy().into()),
+        title: "Fix auth timeout".into(),
+        prompt: "Investigate auth timeout".into(),
+        workspace_kind: "worktree".into(),
+        use_worktree: true,
+        base_ref: Some("HEAD".into()),
+        branch: Some("zeno/fix-auth".into()),
+        model: Some("gpt-5.4".into()),
+        model_options: BTreeMap::from([("reasoningEffort".into(), "high".into())]),
+        ..Default::default()
+    };
+    let started = start_session(r, Some("codex"), &req).unwrap();
+    assert_eq!(started.runner_id, "codex");
+    assert!(started.worktree_path.as_deref().is_some_and(|p| Path::new(p).is_dir()));
+    assert_eq!(started.branch.as_deref(), Some("zeno/fix-auth"));
+
+    // Run turn 1 worker
+    let w1 = run_worker(r, &started.session_id).unwrap();
+    assert_eq!(w1["ok"], true);
+    let snap1 = poll_status(r, Some("codex"), &started.session_id, 6, 5.0).unwrap();
+    assert_eq!(snap1.state, SessionState::Completed);
+    let reply = latest_assistant_text(&snap1).unwrap();
+    assert!(reply.contains("Fixed bug") && !reply.contains("abcdefghijklmnop"));
+
+    // Follow-up turn 2 uses `codex exec resume codex-thr-99`
+    send_followup(r, Some("codex"), &started.session_id, "Please add a unit test [ref:n42]").unwrap();
+    let w2 = run_worker(r, &started.session_id).unwrap();
+    assert_eq!(w2["ok"], true);
+    let snap2 = poll_status(r, Some("codex"), &started.session_id, 6, 5.0).unwrap();
+    assert!(replied_after_nonce(&snap2, "n42", &util::iso_now()));
+    let logged = fs::read_to_string(&log_args).unwrap();
+    assert!(logged.contains("exec --json") && logged.contains("--approve-for-me"));
+    assert!(logged.contains("exec resume codex-thr-99 --json"));
+}
+
+#[test]
+fn agy_runner_uses_official_flags_and_session_sandbox_settings() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let ws = r.join("work-dir");
+    fs::create_dir_all(&ws).unwrap();
+    let cap_args = r.join("agy-args.log");
+    let cap_settings = r.join("agy-settings-copy.json");
+    let fake = write_exec_script(r, "fake-agy.sh", &format!(
+        "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo 'gemini-4-neon'; exit 0; fi\nprintf '%s\\n' \"$*\" >> '{}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--settings\" ]; then cp \"$a\" '{}'; fi\n  prev=\"$a\"\ndone\ncat >/dev/null\necho '{{\"event\":\"init\",\"init\":{{\"conversation_id\":\"conv-agy-77\"}}}}'\necho '{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"Plan ready\"}}}}'\n",
+        cap_args.display(), cap_settings.display()
+    ));
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": {
+            "active": "agy",
+            "runners": { "agy": { "binary": fake } }
+        }
+    })).unwrap();
+
+    // Design-only turn should pass `--mode plan`, `--sandbox`, `--settings`, and never `--dangerously-skip-permissions`.
+    let req = StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "Design caching".into(),
+        prompt: "Draft a caching plan".into(),
+        workspace_kind: "session_dir".into(),
+        design_only: true,
+        model: Some("gemini-4-neon".into()),
+        model_options: BTreeMap::from([("effort".into(), "high".into())]),
+        ..Default::default()
+    };
+    let started = start_session(r, Some("agy"), &req).unwrap();
+    assert_eq!(run_worker(r, &started.session_id).unwrap()["ok"], true);
+    let args_text = fs::read_to_string(&cap_args).unwrap();
+    assert!(args_text.contains("--input-format stream-json"));
+    assert!(args_text.contains("--output-format stream-json"));
+    assert!(args_text.contains("--sandbox"));
+    assert!(args_text.contains("--mode plan"));
+    assert!(!args_text.contains("--dangerously-skip-permissions"));
+    let settings_doc = util::read_json(&cap_settings);
+    assert_eq!(settings_doc["toolPermission"], "request-review");
+
+    // Follow-up switches out of design_only into accept-edits + `--resume conv-agy-77`
+    send_followup(r, Some("agy"), &started.session_id, "Approved, go ahead [ref:d1]").unwrap();
+    assert_eq!(run_worker(r, &started.session_id).unwrap()["ok"], true);
+    let args_text = fs::read_to_string(&cap_args).unwrap();
+    assert!(args_text.contains("--mode accept-edits"));
+    assert!(args_text.contains("--resume conv-agy-77"));
+    let settings_doc = util::read_json(&cap_settings);
+    assert_eq!(settings_doc["toolPermission"], "proceed-in-sandbox");
+    assert_eq!(settings_doc["enableTerminalSandbox"], true);
+}
+
+#[test]
+fn opencode_runner_lists_models_and_resumes_session() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let ws = r.join("oc-dir");
+    fs::create_dir_all(&ws).unwrap();
+    let cap_args = r.join("oc-args.log");
+    let fake = write_exec_script(r, "fake-opencode.sh", &format!(
+        "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then printf 'opencode/fast-1\\ndeepseek/v4\\n'; exit 0; fi\nprintf '%s\\n' \"$*\" >> '{}'\necho '{{\"type\":\"text\",\"sessionID\":\"oc-sess-5\",\"part\":{{\"text\":\"All done\"}}}}'\n",
+        cap_args.display()
+    ));
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": {
+            "active": "opencode",
+            "runners": { "opencode": { "binary": fake } }
+        }
+    })).unwrap();
+
+    let models = list_models_for(r, Some("opencode"));
+    assert_eq!(models["runner_available"], true);
+    assert_eq!(models["providers"][0]["models"][0]["id"], "opencode/fast-1");
+
+    let started = start_session(r, Some("opencode"), &StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "Tidy docs".into(),
+        prompt: "Update docs".into(),
+        workspace_kind: "session_dir".into(),
+        model: Some("opencode/fast-1".into()),
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(run_worker(r, &started.session_id).unwrap()["ok"], true);
+    send_followup(r, Some("opencode"), &started.session_id, "Check links [ref:oc1]").unwrap();
+    assert_eq!(run_worker(r, &started.session_id).unwrap()["ok"], true);
+    let logged = fs::read_to_string(&cap_args).unwrap();
+    assert!(logged.contains("run --format json --dir"));
+    assert!(logged.contains("--session oc-sess-5"));
+}
+
+#[test]
+fn external_runner_speaks_zeno_runner_v1_protocol() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let plugin = write_exec_script(r, "fake-ext-runner.sh", r#"#!/bin/sh
+cmd="$1"; shift
+case "$cmd" in
+  manifest)
+    echo '{"protocol_version":1,"id":"external:demo","label":"Demo Plugin","manages_worktree":true,"supports_followup":true,"supports_model_catalog":true,"supports_open_external":true}'
+    ;;
+  models)
+    echo '{"providers":[{"id":"demo","driver":"demo","label":"Demo","models":[{"id":"demo-1","label":"Demo 1"}]}]}'
+    ;;
+  start)
+    cat >/dev/null
+    echo '{"session_id":"ext-sess-101","title":"Demo task","branch":"feat/demo","link":"https://example.invalid/s/101"}'
+    ;;
+  status)
+    echo '{"state":"completed","updated_at":"2026-12-12T10:00:00Z","messages":[{"role":"user","text":"hi [ref:x1]"},{"role":"assistant","text":"completed cleanly"}]}'
+    ;;
+  send)
+    cat >/dev/null
+    echo '{"ok":true,"message_id":"m-1"}'
+    ;;
+  open)
+    cat >/dev/null
+    echo '{"ok":true}'
+    ;;
+  *)
+    echo "unknown subcommand: $cmd" >&2
+    exit 2
+    ;;
+esac
+"#);
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": {
+            "active": "external:demo",
+            "external": {
+                "demo": { "command": plugin, "label": "Demo Plugin" }
+            }
+        }
+    })).unwrap();
+
+    assert_eq!(active_runner_id(r), "external:demo");
+    let caps = capabilities(r, None).unwrap();
+    assert!(caps.manages_worktree && caps.supports_open_external);
+    let started = start_session(r, None, &StartSessionRequest {
+        workspace_path: r.to_string_lossy().into(),
+        title: "Demo task".into(),
+        prompt: "Run demo".into(),
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(started.session_id, "ext-sess-101");
+    let snap = poll_status(r, Some("external:demo"), "ext-sess-101", 6, 5.0).unwrap();
+    assert_eq!(snap.state, SessionState::Completed);
+    assert!(replied_after_nonce(&snap, "x1", &util::iso_now()));
+    assert_eq!(send_followup(r, Some("external:demo"), "ext-sess-101", "follow up").unwrap()["ok"], true);
+    assert_eq!(open_external(r, Some("external:demo"), "ext-sess-101", r).unwrap()["ok"], true);
+}
+
+#[test]
+fn runner_worktree_roots_reject_broad_or_relative_paths() {
+    use registry::acceptable_worktree_root as ok;
+    let (home, data) = (Path::new("/home/user"), Path::new("/home/user/ZenoData"));
+    assert!(ok(Path::new("/home/user/.agent-runner/worktrees"), home, data));
+    assert!(ok(Path::new("/home/user/ZenoData/state/worktrees"), home, data));
+    assert!(ok(Path::new("/opt/runner/worktrees"), home, data));
+    for bad in ["/", "/home", "/home/user", "/home/user/ZenoData", "/tmp/wt", "relative/a/b/c",
+                "/home/user/../other/wt", "/home/user/code", "/home/user/Desktop"] {
+        assert!(!ok(Path::new(bad), home, data), "{bad} should be rejected");
+    }
+    // A data root deeper than 3 components still protects its ancestors.
+    let deep = Path::new("/Volumes/disk/zeno/data");
+    assert!(!ok(Path::new("/Volumes/disk/zeno"), home, deep) && ok(Path::new("/Volumes/disk/zeno/data/wt"), home, deep));
+}
+
+#[test]
+fn all_worktree_roots_skips_unsafe_root_from_external_manifest() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let plugin = write_exec_script(r, "wide-root-runner.sh", r#"#!/bin/sh
+case "$1" in
+  manifest) echo '{"protocol_version":1,"id":"external:wide","label":"Wide","worktree_root":"/"}' ;;
+  *) exit 2 ;;
+esac
+"#);
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": { "external": { "wide": { "command": plugin } } }
+    })).unwrap();
+    assert_eq!(capabilities(r, Some("external:wide")).unwrap().worktree_root.as_deref(), Some(Path::new("/")));
+    let roots = all_worktree_roots(r);
+    assert!(!roots.iter().any(|p| p == Path::new("/")), "{roots:?}");
+}
+
+#[test]
+fn codex_resume_keeps_sandbox_approval_and_git_check_overrides() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let bin = Path::new("/bin/codex");
+    let mut meta = managed_cli::ManagedSessionMeta {
+        workspace_path: r.to_string_lossy().into(),
+        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        native_session_id: Some("thr-1".into()),
+        model: Some("gpt-5.4".into()),
+        ..Default::default()
+    };
+    let args = codex::build_turn_args(r, &meta, bin);
+    assert_eq!(&args[1..5], ["exec", "resume", "thr-1", "--json"]);
+    assert!(args.windows(2).any(|w| w == ["-c", "sandbox_mode=\"workspace-write\""]));
+    assert!(args.windows(2).any(|w| w == ["-c", "approvals_reviewer=\"auto_review\""]));
+    assert!(args.windows(2).any(|w| w == ["-c", "approval_policy=\"on-request\""]));
+    assert!(args.contains(&"--skip-git-repo-check".to_string()));
+    assert_eq!(args.last().map(String::as_str), Some("-"));
+    assert_eq!(args.iter().filter(|a| *a == "-").count(), 1);
+
+    // Design-only resume stays read-only without auto-approval; git workspaces keep the trust check.
+    meta.design_only = true;
+    meta.workspace_kind = crate::task_session::WORKTREE.into();
+    let args = codex::build_turn_args(r, &meta, bin);
+    assert!(args.windows(2).any(|w| w == ["-c", "sandbox_mode=\"read-only\""]));
+    assert!(!args.iter().any(|a| a.contains("approvals_reviewer") || a.contains("approval_policy")));
+    assert!(!args.contains(&"--skip-git-repo-check".to_string()));
+    assert_eq!(args.last().map(String::as_str), Some("-"));
+}
+
+#[test]
+fn opencode_prompt_file_puts_message_before_file_flag() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let meta = managed_cli::ManagedSessionMeta { workspace_path: r.to_string_lossy().into(), ..Default::default() };
+    let pf = r.join("turn-1.input.md");
+    let args = opencode::build_turn_args(r, &meta, Path::new("/bin/opencode"), "ignored", Some(&pf));
+    let n = args.len();
+    assert_eq!(args[n - 3], "Follow the full task instructions in the attached file.");
+    assert_eq!(args[n - 2], "-f");
+    assert_eq!(args[n - 1], pf.to_string_lossy());
+}
+
+#[test]
+fn agy_exit_zero_without_success_result_fails_the_turn() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let ws = r.join("agy-ws");
+    fs::create_dir_all(&ws).unwrap();
+    let fake = write_exec_script(r, "fake-agy-trunc.sh",
+        "#!/bin/sh\ncat >/dev/null\necho '{\"event\":\"init\",\"init\":{\"conversation_id\":\"conv-t\"}}'\necho '{\"event\":\"delta\",\"text\":\"partial\"}'\n");
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": { "active": "agy", "runners": { "agy": { "binary": fake } } }
+    })).unwrap();
+    let started = start_session(r, Some("agy"), &StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "Truncated".into(),
+        prompt: "Do it".into(),
+        workspace_kind: "session_dir".into(),
+        ..Default::default()
+    }).unwrap();
+    let w = run_worker(r, &started.session_id).unwrap();
+    assert_eq!(w["ok"], false);
+    assert!(w["error"].as_str().unwrap().contains("未返回最终结果"));
+    let meta = managed_cli::read_meta(r, &started.session_id).unwrap().unwrap();
+    assert_eq!(meta.native_session_id.as_deref(), Some("conv-t"));
+}
+
+#[test]
+fn external_start_timeout_defaults_and_clamps() {
+    let parse = |v: Value| serde_json::from_value::<external::ExternalRunnerConfig>(v).unwrap().start_timeout();
+    assert_eq!(parse(json!({"command": "x"})), 120);
+    assert_eq!(parse(json!({"command": "x", "start_timeout_secs": 240})), 240);
+    assert_eq!(parse(json!({"command": "x", "start_timeout_secs": 1})), 10);
+    assert_eq!(parse(json!({"command": "x", "start_timeout_secs": 99999})), 600);
+}
+
+#[test]
+fn managed_followup_rejected_while_worker_spawn_pending() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let ws = r.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let fake = write_exec_script(r, "fake-codex-noop.sh", "#!/bin/sh\ncat >/dev/null\n");
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": { "active": "codex", "runners": { "codex": { "binary": fake } } }
+    })).unwrap();
+    let started = start_session(r, Some("codex"), &StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "Race".into(),
+        prompt: "Go".into(),
+        workspace_kind: "session_dir".into(),
+        ..Default::default()
+    }).unwrap();
+    let sid = &started.session_id;
+    let meta_file = managed_cli::session_dir(r, sid).join("meta.json");
+    let rewrite = |f: &dyn Fn(&mut managed_cli::ManagedSessionMeta)| {
+        let mut m = managed_cli::read_meta(r, sid).unwrap().unwrap();
+        f(&mut m);
+        util::write_json(&meta_file, &serde_json::to_value(&m).unwrap()).unwrap();
+    };
+
+    // Worker kicked but pid not yet recorded: a follow-up must not launch a second worker.
+    let err = send_followup(r, Some("codex"), sid, "second").unwrap_err();
+    assert!(err.contains("仍在运行"));
+    // Live worker pid: still rejected.
+    rewrite(&|m| m.active_pid = Some(std::process::id()));
+    assert!(send_followup(r, Some("codex"), sid, "second").is_err());
+    // Recorded pid is dead: allowed.
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let dead = child.id();
+    child.wait().unwrap();
+    rewrite(&|m| m.active_pid = Some(dead));
+    assert_eq!(send_followup(r, Some("codex"), sid, "after crash").unwrap()["turn"], 2);
+    // Immediately after that follow-up the new spawn is pending again: rejected.
+    assert!(send_followup(r, Some("codex"), sid, "third").is_err());
+    // Spawn grace expired with no pid: allowed.
+    rewrite(&|m| m.updated_at = "2020-01-01T00:00:00+00:00".into());
+    assert_eq!(send_followup(r, Some("codex"), sid, "retry").unwrap()["turn"], 3);
+}

@@ -21,7 +21,7 @@
 //! held across starts, never waited for). Audit: `state/auto_runs.jsonl`.
 use crate::{
     api::Http, chat, events, i18n,
-    proposals::{self, APPROVED_BY_AUTO, ActionProposal, KIND_T3_CODING_SESSION, WaitingInputs},
+    proposals::{self, APPROVED_BY_AUTO, ActionProposal, KIND_TASK_SESSION, WaitingInputs},
     projects, task_groups::{self, TaskGroup}, task_session, todos::Todos,
     util::{self, Lock, Result, clip, iso_now, s},
 };
@@ -192,7 +192,7 @@ fn sync_hold(root: &Path, domain: &str, id: &str) -> Option<ActionProposal> {
 
 /// Why `p` may not auto-start (an `auto.note.<code>` key), `None` when it may (§15.1 #5).
 pub fn ineligible(root: &Path, p: &ActionProposal) -> Option<&'static str> {
-    if p.kind != KIND_T3_CODING_SESSION || p.status != "pending_approval" { return Some("not_pending"); }
+    if p.kind != KIND_TASK_SESSION || p.status != "pending_approval" { return Some("not_pending"); }
     if p.auto_stopped_at.is_some() { return Some("stopped"); }
     if p.payload.task_session_version < task_session::VERSION { return Some("legacy"); }
     if p.inferred_domain { return Some("inferred_domain"); }
@@ -290,7 +290,7 @@ pub fn on_group_created(root: &Path, g: &TaskGroup) {
 // ---------------------------------------------------------------------------
 
 fn recent(at: &str) -> bool {
-    chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|t| chrono::Utc::now().signed_duration_since(t) <= chrono::Duration::days(proposals::T3_LIVE_WINDOW_DAYS))
+    chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|t| chrono::Utc::now().signed_duration_since(t) <= chrono::Duration::days(proposals::SESSION_LIVE_WINDOW_DAYS))
 }
 
 /// Running task sessions in every domain (manual and auto alike), from persisted state only: a start in progress
@@ -300,10 +300,10 @@ pub fn running_count(root: &Path) -> usize {
     reg.domains.iter().flat_map(|d| proposals::read_domain_proposals(root, &d.id)).filter(is_running).count()
 }
 pub fn is_running(p: &ActionProposal) -> bool {
-    if p.kind != KIND_T3_CODING_SESSION { return false; }
+    if p.kind != KIND_TASK_SESSION { return false; }
     if p.status == "executing" { return true; }
     p.status == "executed" && p.receipt.as_ref().is_some_and(|r| {
-        (r.harvested_at.is_none() && recent(&r.executed_at)) || r.verification_state.as_deref() == Some("waiting_t3")
+        (r.harvested_at.is_none() && recent(&r.executed_at)) || r.verification_state.as_deref() == Some("waiting_session")
     })
 }
 
@@ -334,8 +334,8 @@ fn pop_next(root: &Path, cfg: &AutoModeConfig) -> Option<Entry> {
 /// Starts queued cards while fewer than `max_running` sessions run (reminders tick, after each harvest, after a
 /// card / group was queued). Never waits: another process already dequeuing makes this a no-op. Returns started ids.
 pub fn pump(root: &Path) -> Vec<String> {
-    // Without the t3 CLI nothing could start: cards stay queued until it is available again.
-    if crate::t3::find_t3_bin(root).is_err() { return vec![]; }
+    // Without an available task runner nothing could start: cards stay queued until one is available again.
+    if !crate::runners::is_available(root) { return vec![]; }
     let Some(_pump) = Lock::try_acquire(root, PUMP_LOCK) else { return vec![] };
     let mut started = vec![];
     while started.len() < MAX_STARTS_PER_PUMP {
@@ -416,7 +416,7 @@ fn refresh_candidates(root: &Path) -> Vec<ActionProposal> {
     let Ok(reg) = Todos::new(root).registry() else { return vec![] };
     let last: BTreeMap<String, String> = util::read_typed(&root.join(REFRESH_PATH)).ok().flatten().unwrap_or_default();
     let mut out: Vec<ActionProposal> = reg.domains.iter().flat_map(|d| proposals::read_domain_proposals(root, &d.id))
-        .filter(|p| p.kind == KIND_T3_CODING_SESSION && p.status == "pending_approval")
+        .filter(|p| p.kind == KIND_TASK_SESSION && p.status == "pending_approval")
         .filter(|p| p.waiting_inputs.is_some() || p.payload.source_attachments.iter().any(task_session::is_wechat_miss))
         .collect();
     let key = |p: &ActionProposal| (p.waiting_inputs.is_none(), last.get(&p.id).cloned().unwrap_or_default(), p.created_at.clone(), p.id.clone());

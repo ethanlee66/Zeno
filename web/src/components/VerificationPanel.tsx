@@ -28,7 +28,7 @@ function stateTone(s: VerificationState | null | undefined): BadgeTone {
   if (!s) return "neutral";
   if (s === "ready") return "success";
   if (s === "error" || s === "blocked") return "danger";
-  if (s === "escalated" || s === "waiting_t3") return "warn";
+  if (s === "escalated" || s === "waiting_session") return "warn";
   return "indigo";
 }
 function fmtMs(ms: number): string {
@@ -200,7 +200,7 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
     if (!open || !state) return;
     let delay = 0;
     if (FAST_POLL.has(state)) delay = 4000;
-    else if (state === "waiting_t3") delay = 15000;
+    else if (state === "waiting_session") delay = 15000;
     if (!delay) return;
     const t = window.setTimeout(() => void load(), delay);
     return () => window.clearTimeout(t);
@@ -231,7 +231,7 @@ export function VerificationPanel({ proposal, onToast, runBlockedReason }: {
 
   const capsule = capsuleText(rec, receipt);
   const general = rec ? rec.kind === "general" : isGeneralCard(proposal);
-  const inProgress = !!state && (FAST_POLL.has(state) || state === "waiting_t3");
+  const inProgress = !!state && (FAST_POLL.has(state) || state === "waiting_session");
   const round = rec?.rounds[rec.rounds.length - 1] ?? null;
   const review = round?.review ?? null;
   const delivery = rec?.delivery ?? null;

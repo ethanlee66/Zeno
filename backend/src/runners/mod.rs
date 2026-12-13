@@ -1,0 +1,471 @@
+//! Pluggable task & coding session runners (`docs/design/coding-runners.md`).
+//! Decouples approval cards, task sessions, coding-loop verification, and worktree reclaim from any
+//! single coding agent. Built-in adapters (`codex`, `opencode`, `agy`) share Zeno's managed worktree
+//! and background worker host; `external` adapters speak the `zeno-runner-v1` JSON CLI protocol.
+pub mod agy;
+pub mod codex;
+pub mod external;
+pub mod managed_cli;
+pub mod opencode;
+pub mod registry;
+pub mod worktree_mgr;
+
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    api::Http,
+    brain::providers,
+    util::{Result, first_str, s},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+/// Host-agent environment variables stripped before launching any task runner child process.
+pub const RUNNER_STRIP_ENV: &[&str] = &[
+    "ELECTRON_RUN_AS_NODE",
+    "CLAUDECODE",
+    "GEMINI_HOME",
+    "CODEX_THREAD_ID",
+    "CLAUDE_CODE_*",
+    "ANTIGRAVITY_*",
+    "AGY_*",
+    "CODEX_SANDBOX*",
+];
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RunnerCapabilities {
+    pub id: String,
+    pub label: String,
+    pub manages_worktree: bool,
+    pub supports_followup: bool,
+    pub supports_design_mode: bool,
+    pub supports_model_catalog: bool,
+    pub supports_open_external: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_root: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartSessionRequest {
+    pub workspace_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_title: Option<String>,
+    pub title: String,
+    pub prompt: String,
+    pub workspace_kind: String,
+    pub design_only: bool,
+    pub use_worktree: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub model_options: BTreeMap<String, String>,
+    pub open_app: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartSessionResult {
+    pub runner_id: String,
+    pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub app_opened: bool,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub raw: Value,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    Running,
+    #[default]
+    Idle,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl SessionState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Idle => "idle",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "running" | "working" | "in_progress" | "executing" | "queued" | "pending" | "waiting" | "starting" => Self::Running,
+            "completed" | "done" | "succeeded" | "success" => Self::Completed,
+            "failed" | "error" => Self::Failed,
+            "cancelled" | "canceled" | "aborted" => Self::Cancelled,
+            _ => Self::Idle,
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SessionMessage {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionSnapshot {
+    pub state: SessionState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub messages: Vec<SessionMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelOptionDesc {
+    pub id: String,
+    pub label: String,
+    pub values: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelEntry {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub option: Option<ModelOptionDesc>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelProviderEntry {
+    pub id: String,
+    pub driver: String,
+    pub label: String,
+    pub models: Vec<ModelEntry>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DefaultModelSelection {
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub options: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelCatalog {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<DefaultModelSelection>,
+    #[serde(default)]
+    pub providers: Vec<ModelProviderEntry>,
+}
+
+pub trait TaskRunner: Send + Sync {
+    fn id(&self) -> &str;
+    fn capabilities(&self, root: &Path) -> RunnerCapabilities;
+    fn is_available(&self, root: &Path) -> Result<()>;
+    fn list_models(&self, root: &Path) -> ModelCatalog;
+    fn start_session(&self, root: &Path, req: &StartSessionRequest) -> Result<StartSessionResult>;
+    fn poll_status(&self, root: &Path, session_id: &str, messages: usize, timeout_secs: f64) -> Result<SessionSnapshot>;
+    fn send_followup(&self, root: &Path, session_id: &str, message: &str) -> Result<Value>;
+    fn open_external(&self, _root: &Path, _session_id: &str, _workspace_path: &Path) -> Result<Value> {
+        Err(format!("执行器 {} 不支持在外部应用打开会话", self.id()))
+    }
+}
+
+pub fn trim_opt(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|v| !v.is_empty())
+}
+
+fn check_token(raw: &str, min: usize, max: usize, ok: impl Fn(u8) -> bool) -> bool {
+    let t = raw.trim();
+    t.len() >= min && t.len() <= max && !t.starts_with('-') && t.bytes().all(ok)
+}
+
+pub fn valid_session_id(id: &str) -> bool {
+    check_token(id, 4, 128, |b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
+}
+
+pub fn valid_git_ref(raw: &str) -> bool {
+    let t = raw.trim();
+    check_token(t, 1, 120, |b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.'))
+        && !t.starts_with('/')
+        && !t.ends_with('/')
+        && !t.contains("..")
+        && !t.contains("//")
+}
+
+pub fn valid_model_token(raw: &str) -> bool {
+    check_token(raw, 1, 128, |b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/' | b':' | b'[' | b']'))
+}
+
+pub fn valid_option_token(raw: &str) -> bool {
+    check_token(raw, 1, 64, |b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub fn valid_runner_name(raw: &str) -> bool {
+    check_token(raw, 1, 48, |b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+pub fn parse_json_output(stdout: &str) -> Option<Value> {
+    let t = stdout.trim();
+    if t.is_empty() { return None; }
+    serde_json::from_str(t).ok().or_else(|| {
+        t.lines().rev().map(str::trim).find_map(|l| {
+            ((l.starts_with('{') && l.ends_with('}')) || (l.starts_with('[') && l.ends_with(']')))
+                .then(|| serde_json::from_str(l).ok())
+                .flatten()
+        })
+    })
+}
+
+pub fn is_active(snap: &SessionSnapshot) -> bool {
+    snap.state == SessionState::Running
+}
+
+/// Returns the latest non-user message text (secret-redacted), if any.
+pub fn latest_assistant_text(snap: &SessionSnapshot) -> Option<String> {
+    snap.messages
+        .iter()
+        .rev()
+        .filter(|m| !m.role.trim().eq_ignore_ascii_case("user"))
+        .find_map(|m| {
+            let cleaned = providers::redact_secrets(&m.text).trim().to_string();
+            (!cleaned.is_empty()).then_some(cleaned)
+        })
+}
+
+/// A follow-up (rework ticket / design approval) carrying `nonce` has been answered when the session
+/// is no longer running and a non-user message follows the user message containing `nonce`.
+/// If the nonce scrolled out of the fetched window, an idle/finished session ≥ 10 minutes after
+/// `sent_at` counts as answered.
+pub fn replied_after_nonce(snap: &SessionSnapshot, nonce: &str, sent_at: &str) -> bool {
+    if is_active(snap) || nonce.trim().is_empty() { return false; }
+    let is_user = |m: &SessionMessage| m.role.trim().eq_ignore_ascii_case("user");
+    match snap.messages.iter().rposition(|m| is_user(m) && m.text.contains(nonce)) {
+        Some(i) => snap.messages[i + 1..].iter().any(|m| !is_user(m) && !m.text.trim().is_empty()),
+        None => !snap.messages.is_empty() && chrono::DateTime::parse_from_rfc3339(sent_at)
+            .is_ok_and(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_minutes() >= 10),
+    }
+}
+
+/// Parse a generic JSON payload (e.g. from an external runner) into a normalized `SessionSnapshot`.
+pub fn snapshot_from_json(doc: &Value) -> Result<SessionSnapshot> {
+    if !doc.is_object() { return Err("执行器返回的状态不是 JSON 对象".into()); }
+    let root_obj = if doc["snapshot"].is_object() { &doc["snapshot"] } else if doc["thread"].is_object() { &doc["thread"] } else { doc };
+    let active_flag = !s(&root_obj["activeRunId"]).trim().is_empty()
+        || root_obj["blockedOnThreadWait"] == true
+        || root_obj["pendingRequestCount"].as_u64().unwrap_or(0) > 0;
+    let raw_state = first_str(root_obj, &["state", "status"])
+        .or_else(|| first_str(doc, &["state", "status"]))
+        .unwrap_or("");
+    let state = if active_flag { SessionState::Running } else { SessionState::parse(raw_state) };
+    let known = !raw_state.is_empty()
+        || active_flag
+        || ["id", "session_id", "sessionId", "threadId"].iter().any(|k| !s(&root_obj[*k]).trim().is_empty())
+        || doc["messages"].is_array()
+        || root_obj["messages"].is_array();
+    if !known { return Err("执行器返回的会话状态缺少必要字段".into()); }
+    let raw_msgs = doc["messages"].as_array().or_else(|| root_obj["messages"].as_array());
+    let messages = raw_msgs.into_iter().flatten().filter_map(|m| {
+        let role = first_str(m, &["role"]).unwrap_or("assistant").trim().to_string();
+        let text = first_str(m, &["text", "content", "summary"])
+            .map(str::to_string)
+            .or_else(|| {
+                ["text", "content", "summary"].iter().find_map(|k| {
+                    let v = &m[*k];
+                    match v {
+                        Value::Null => None,
+                        Value::String(st) if !st.trim().is_empty() => Some(st.clone()),
+                        Value::Array(_) | Value::Object(_) => serde_json::to_string(v).ok().filter(|st| !st.trim().is_empty()),
+                        _ => None,
+                    }
+                })
+            })?;
+        let cleaned = providers::redact_secrets(&text).trim().to_string();
+        (!cleaned.is_empty()).then_some(SessionMessage { role, text: cleaned })
+    }).collect();
+    let pick = |keys: &[&str]| first_str(root_obj, keys).or_else(|| first_str(doc, keys)).map(str::to_string);
+    Ok(SessionSnapshot {
+        state,
+        updated_at: pick(&["updated_at", "updatedAt"]),
+        messages,
+        link: pick(&["link", "url"]),
+        provider: pick(&["provider", "providerInstanceId"]),
+        model: pick(&["model"]),
+        branch: pick(&["branch"]),
+        worktree_path: pick(&["worktree_path", "worktreePath"]),
+        error: pick(&["error"]),
+    })
+}
+
+pub fn validate_request_tokens(req: &StartSessionRequest) -> Result<()> {
+    if providers::redact_secrets(req.prompt.trim()).is_empty() {
+        return Err("任务 Prompt 不能为空".into());
+    }
+    if req.use_worktree {
+        if let Some(base) = trim_opt(req.base_ref.as_deref()).filter(|b| !valid_git_ref(b)) {
+            return Err(format!("基线分支名格式无效：{base}"));
+        }
+        if let Some(br) = trim_opt(req.branch.as_deref()).filter(|b| !valid_git_ref(b)) {
+            return Err(format!("新分支名格式无效：{br}"));
+        }
+    }
+    for (kind, val) in [("provider", &req.provider), ("model", &req.model)] {
+        if let Some(v) = trim_opt(val.as_deref()).filter(|v| !valid_model_token(v)) {
+            return Err(format!("执行器 {kind} 格式无效：{v}"));
+        }
+    }
+    for (k, v) in &req.model_options {
+        if !valid_option_token(k) || !valid_option_token(v) {
+            return Err(format!("执行器模型参数格式无效：{k}={v}"));
+        }
+    }
+    Ok(())
+}
+
+// ---- Facade functions used by proposals, verify, auto_mode, task_models, worktrees, reclaim ----
+
+pub fn active_runner_id(root: &Path) -> String {
+    registry::active_id(root)
+}
+
+pub fn check_available(root: &Path) -> Result<()> {
+    let r = registry::resolve(root, None)?;
+    r.is_available(root)
+}
+
+pub fn is_available(root: &Path) -> bool {
+    check_available(root).is_ok()
+}
+
+pub fn capabilities(root: &Path, runner_id: Option<&str>) -> Option<RunnerCapabilities> {
+    registry::resolve(root, runner_id).ok().map(|r| r.capabilities(root))
+}
+
+pub fn list_models(root: &Path) -> Value {
+    list_models_for(root, None)
+}
+
+pub fn list_models_for(root: &Path, runner_id: Option<&str>) -> Value {
+    let Ok(runner) = registry::resolve(root, runner_id) else {
+        return json!({"ok": true, "runner_available": false, "runner_id": "", "capabilities": null, "default": null, "providers": []});
+    };
+    let caps = runner.capabilities(root);
+    let cat = runner.list_models(root);
+    json!({
+        "ok": true,
+        "runner_available": cat.available,
+        "runner_id": caps.id,
+        "capabilities": caps,
+        "default": cat.default,
+        "providers": cat.providers,
+    })
+}
+
+pub fn models_api(root: &Path, runner_id: Option<&str>) -> Result<Http> {
+    let mut out = list_models_for(root, runner_id);
+    out["task_defaults"] = crate::task_models::preview(root, &out);
+    out["runners"] = registry::summary_list(root);
+    Ok((200, out))
+}
+
+pub fn start_session(root: &Path, runner_id: Option<&str>, req: &StartSessionRequest) -> Result<StartSessionResult> {
+    validate_request_tokens(req)?;
+    let runner = registry::resolve(root, runner_id)?;
+    runner.is_available(root)?;
+    runner.start_session(root, req)
+}
+
+pub fn poll_status(root: &Path, runner_id: Option<&str>, session_id: &str, messages: usize, timeout_secs: f64) -> Result<SessionSnapshot> {
+    let sid = session_id.trim();
+    if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
+    let runner = registry::resolve(root, runner_id)?;
+    runner.poll_status(root, sid, messages.clamp(1, 20), timeout_secs)
+}
+
+pub fn probe_idle(root: &Path, runner_id: Option<&str>, session_id: &str) -> Result<bool> {
+    let snap = poll_status(root, runner_id, session_id, 1, 6.0)?;
+    Ok(!is_active(&snap))
+}
+
+pub fn send_followup(root: &Path, runner_id: Option<&str>, session_id: &str, message: &str) -> Result<Value> {
+    let sid = session_id.trim();
+    if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
+    let clean = providers::redact_secrets(message.trim());
+    if clean.is_empty() { return Err("消息内容不能为空".into()); }
+    let runner = registry::resolve(root, runner_id)?;
+    let caps = runner.capabilities(root);
+    if !caps.supports_followup {
+        return Err(format!("执行器 {} 不支持向已有会话发送跟进消息", caps.label));
+    }
+    runner.send_followup(root, sid, &clean)
+}
+
+pub fn open_external(root: &Path, runner_id: Option<&str>, session_id: &str, workspace_path: &Path) -> Result<Value> {
+    let runner = registry::resolve(root, runner_id)?;
+    runner.open_external(root, session_id, workspace_path)
+}
+
+pub fn all_worktree_roots(root: &Path) -> Vec<PathBuf> {
+    registry::all_worktree_roots(root)
+}
+
+pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
+    managed_cli::run_worker(root, session_id)
+}

@@ -266,13 +266,14 @@ impl Api {
                 d => ok_or_400(crate::projects::list_for_domain(&self.root, d).map(|r| json!({"ok": true, "domain": d, "repos": r}))),
             },
             "/api/proposals" => ok_or_400(crate::proposals::list(&self.root, q.opt("domain"), q.opt("todo_id"), q.opt("session_id")).map(|mut v| {
-                if q.get("t3_live") == "1" { crate::proposals::annotate_t3_live(&self.root, &mut v); }
+                if q.get("session_live") == "1" { crate::proposals::annotate_session_live(&self.root, &mut v); }
                 v
             })),
-            "/api/proposals/t3/status" => crate::proposals::refresh_t3_status(&self.root, q.get("domain"), q.get("id")),
-            "/api/proposals/t3/models" => crate::t3::models_api(&self.root),
-            "/api/t3/worktrees" => crate::worktrees::api(&self.root, q.get("domain"), q.flag("refresh")),
-            "/api/t3/reclaim/log" => match q.int("limit", 50) {
+            "/api/proposals/session/status" => crate::proposals::refresh_session_status(&self.root, q.get("domain"), q.get("id")),
+            "/api/runners" => crate::runners::registry::get_api(&self.root),
+            "/api/runners/models" => crate::runners::models_api(&self.root, q.opt("runner")),
+            "/api/worktrees" => crate::worktrees::api(&self.root, q.get("domain"), q.flag("refresh")),
+            "/api/reclaim/log" => match q.int("limit", 50) {
                 Ok(limit) => crate::reclaim::log_api(&self.root, q.get("domain"), limit),
                 Err(h) => Ok(h),
             },
@@ -355,6 +356,7 @@ impl Api {
             "/api/brain/fast/test" => crate::brain::api::test_fast(&self.root, body),
             "/api/schedules" => crate::events::rhythms::save_schedules(&self.root, body),
             "/api/coding-loop/config" => crate::verify::settings::save_api(&self.root, body),
+            "/api/runners" => self.put(path, body),
             "/api/bot" => crate::bot::save_config_api(&self.root, body),
             "/api/bot/test" => crate::bot::test_push_api(&self.root),
             "/api/evolution/approve" => crate::evolution::approve_api(&self.root, body),
@@ -375,19 +377,19 @@ impl Api {
             "/api/chat/queue" => crate::chat_queue::enqueue_api(&self.root, body),
             "/api/chat/queue/remove" => crate::chat_queue::remove_api(&self.root, body),
             "/api/chat/queue/resume" => crate::chat_queue::resume_api(&self.root, body),
-            "/api/chat/handoff_t3" => crate::chat::handoff_t3(&self.root, body),
+            "/api/chat/handoff_session" => crate::chat::handoff_session(&self.root, body),
             "/api/chat/permission/request" => Ok((200, crate::chat_permissions::broker().request(body))),
             "/api/chat/permission/decide" => Ok(crate::chat_permissions::broker().decide(body)),
-            "/api/proposals/t3/draft" => crate::proposals::draft_for_todo(&self.root, body),
-            "/api/proposals/t3/approve" => crate::proposals::approve_t3(&self.root, body),
-            "/api/proposals/t3/reject" => crate::proposals::reject(&self.root, body),
-            "/api/proposals/t3/open" => crate::proposals::open_t3(&self.root, body),
+            "/api/proposals/session/draft" => crate::proposals::draft_for_todo(&self.root, body),
+            "/api/proposals/session/approve" => crate::proposals::approve_session(&self.root, body),
+            "/api/proposals/session/reject" => crate::proposals::reject(&self.root, body),
+            "/api/proposals/session/open" => crate::proposals::open_session(&self.root, body),
             "/api/task_groups/approve" => crate::task_groups::approve_api(&self.root, body),
             "/api/task_groups/reject" => crate::task_groups::reject_api(&self.root, body),
             "/api/auto_mode/stop" => crate::auto_mode::stop_api(&self.root, body),
             "/api/auto_mode/send_back" => crate::auto_mode::send_back_api(&self.root, body),
-            "/api/t3/reclaim/preview" => crate::reclaim::preview_api(&self.root, body),
-            "/api/t3/reclaim" => crate::reclaim::execute_api(&self.root, body),
+            "/api/reclaim/preview" => crate::reclaim::preview_api(&self.root, body),
+            "/api/reclaim" => crate::reclaim::execute_api(&self.root, body),
             "/api/review/feedback" => self.feedback(body),
             "/api/todos/from-message" => ok_status(self.from_message(body)?),
             "/api/todos/add" => {
@@ -435,6 +437,7 @@ impl Api {
                     Err(bad) => error_tr(&self.root, 400, "invalid_locale", &[("value", &bad)]),
                 })
             }
+            "/api/runners" => crate::runners::registry::put_api(&self.root, body),
             _ => Ok(error(404, "not found")),
         }
     }
