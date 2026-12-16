@@ -3,7 +3,9 @@
 //! each turn in a detached `zeno-event-router --mode runner-worker --session <id>` process.
 use super::{
     RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
-    StartSessionResult, agy, codex, opencode, trim_opt, valid_session_id, worktree_mgr,
+    StartSessionResult, agy, codex,
+    events::{self as session_events, SessionEventRecorder},
+    opencode, trim_opt, valid_session_id, worktree_mgr,
 };
 use crate::{
     brain::providers,
@@ -18,7 +20,7 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{Arc, atomic::{AtomicU64, Ordering}},
 };
 
 const SESSIONS_DIR: &str = "state/runner_sessions";
@@ -322,8 +324,10 @@ pub fn poll_status(root: &Path, session_id: &str, messages: usize) -> Result<Ses
             }
         }
     }
+    let progress = session_events::summarize_progress(root, &meta);
     Ok(SessionSnapshot {
         state: meta.state,
+        started_at: Some(meta.started_at),
         updated_at: Some(meta.updated_at),
         messages: read_messages(root, session_id, messages),
         link: None,
@@ -332,6 +336,7 @@ pub fn poll_status(root: &Path, session_id: &str, messages: usize) -> Result<Ses
         branch: meta.branch,
         worktree_path: meta.use_worktree.then_some(meta.workspace_path),
         error: meta.error,
+        progress: Some(progress),
     })
 }
 
@@ -353,10 +358,12 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
     let prompt = fs::read_to_string(turn_prompt_path(root, session_id, turn))
         .map_err(|e| format!("读取任务会话 Prompt 失败：{e}"))?;
     let (stdout_log, stderr_log) = turn_log_paths(root, session_id, turn);
+    let recorder = Arc::new(SessionEventRecorder::new(root, session_id, turn, &meta.runner_id, &stdout_log));
+    recorder.emit_turn_start(&prompt);
     let res = match meta.runner_id.as_str() {
-        "codex" => codex::execute_turn(root, &meta, &prompt, &stdout_log, &stderr_log),
-        "opencode" => opencode::execute_turn(root, &meta, &prompt, &stdout_log, &stderr_log),
-        "agy" => agy::execute_turn(root, &meta, &prompt, &stdout_log, &stderr_log),
+        "codex" => codex::execute_turn(root, &meta, &prompt, &stdout_log, &stderr_log, &recorder),
+        "opencode" => opencode::execute_turn(root, &meta, &prompt, &stdout_log, &stderr_log, &recorder),
+        "agy" => agy::execute_turn(root, &meta, &prompt, &stdout_log, &stderr_log, &recorder),
         other => Err(format!("不支持的托管 CLI 执行器：{other}")),
     };
     let _lock = session_lock(root, session_id)?;
@@ -384,6 +391,7 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
             fresh.error = Some(redact(&e, 320));
         }
     }
+    recorder.finish_turn(fresh.state == SessionState::Completed, fresh.error.as_deref());
     write_meta(root, &fresh)?;
     Ok(json!({
         "ok": fresh.state == SessionState::Completed,

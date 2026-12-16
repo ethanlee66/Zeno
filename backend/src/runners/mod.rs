@@ -4,6 +4,7 @@
 //! and background worker host; `external` adapters speak the `zeno-runner-v1` JSON CLI protocol.
 pub mod agy;
 pub mod codex;
+pub mod events;
 pub mod external;
 pub mod managed_cli;
 pub mod opencode;
@@ -152,6 +153,8 @@ pub struct SessionMessage {
 pub struct SessionSnapshot {
     pub state: SessionState,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
     #[serde(default)]
     pub messages: Vec<SessionMessage>,
@@ -167,6 +170,8 @@ pub struct SessionSnapshot {
     pub worktree_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<events::SessionProgress>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -344,6 +349,7 @@ pub fn snapshot_from_json(doc: &Value) -> Result<SessionSnapshot> {
     let pick = |keys: &[&str]| first_str(root_obj, keys).or_else(|| first_str(doc, keys)).map(str::to_string);
     Ok(SessionSnapshot {
         state,
+        started_at: pick(&["started_at", "startedAt", "created_at", "createdAt"]),
         updated_at: pick(&["updated_at", "updatedAt"]),
         messages,
         link: pick(&["link", "url"]),
@@ -352,6 +358,7 @@ pub fn snapshot_from_json(doc: &Value) -> Result<SessionSnapshot> {
         branch: pick(&["branch"]),
         worktree_path: pick(&["worktree_path", "worktreePath"]),
         error: pick(&["error"]),
+        progress: None,
     })
 }
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertCircle, CheckCircle2, ChevronDown, Cpu, ExternalLink,
+  Activity, AlertCircle, CheckCircle2, ChevronDown, Cpu, ExternalLink,
   FolderGit2, FolderOpen, GitBranch, Loader2, OctagonX, Paperclip, Plus, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, X,
 } from "lucide-react";
 import { ApiError, approveSessionProposal, type SessionApprovePayload, type TaskInputParam, fetchSessionProposalStatus, openSessionExternal, rejectSessionProposal, stopAutoCard } from "../api";
@@ -15,9 +15,11 @@ import { CardChip, DecisionCard, StatusPill, type DecisionCardState } from "./as
 import { cachedRunnerModels, EMPTY_RUNNER_SELECTION, loadRunnerModelsCached, RunnerModelPicker, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
 import { VerificationPanel } from "./VerificationPanel";
 import { DesignReviewSection, isDesignGate } from "./CodingLoopSections";
+import { SessionDetailDrawer } from "./SessionDetailDrawer";
 import {
   AcceptanceEditor, CheckLabel, cleanAcceptance, ExecutedSpecCollapse, InputsEditor, isThirdParty,
-  type LiveSessionSummary, mentionsSourceFiles, parseSessionStatus, SessionAutoBanners, SessionMetaStrip, TaskDeliveryPanel,
+  type LiveSessionSummary, mentionsSourceFiles, parseSessionStatus, proposalStatusChanged, SessionAutoBanners,
+  SessionMetaStrip, SessionSummaryBox, TaskDeliveryPanel,
 } from "./TaskSessionSections";
 import { Button, Collapsible, Input, Select, Textarea, Tooltip, type SelectOption } from "./ui";
 
@@ -32,6 +34,8 @@ export interface SessionApprovalCardProps {
   /** Card of a task group that waits for the group decision: collapsed until "edit", no own approve button; the
    *  group card reads the current edits through `register` when the owner approves the whole group. */
   groupMember?: GroupMemberProps;
+  /** Ask Zeno chat callback: checks for (or reloads after) a server-initiated follow-up summary turn. */
+  onFollowupSync?: (followupStarted: boolean) => void;
 }
 /** The approve body this card would send, or why it cannot be approved yet. */
 export type GroupMemberEdit = { ok: true; hash: string; payload: SessionApprovePayload } | { ok: false; error: string };
@@ -103,7 +107,7 @@ const STATUS_BADGE_MAP = {
 
 export function SessionApprovalCard({
   proposal: initialProposal, repos: providedRepos, onUpdated, onTodoChanged, onToast,
-  compact = false, showContext = true, domainLabel, todoDone = false, onReopenTodo, sourceText, groupMember,
+  compact = false, showContext = true, domainLabel, todoDone = false, onReopenTodo, sourceText, groupMember, onFollowupSync,
 }: SessionApprovalCardProps) {
   const t = useT();
   const tc = t.verify.card;
@@ -111,6 +115,8 @@ export function SessionApprovalCard({
   // Ask Zeno chat sub-agent (design chat-subagents.md): queued and started without the owner, reported back to the chat.
   const isSpawn = initialProposal.created_by === "ask_zeno_spawn" || !!initialProposal.spawn;
   const [proposal, setProposal] = useState<ActionProposal>(initialProposal);
+  const proposalRef = useRef(proposal);
+  proposalRef.current = proposal;
   const { repos: loadedRepos } = useDomainRepos(proposal.domain, providedRepos);
   const domains = useDomains();
   // All-view cards drafted without a domain show where Zeno filed them (reason in the tooltip).
@@ -120,6 +126,7 @@ export function SessionApprovalCard({
   const [runnerModels, setRunnerModels] = useState<RunnerModelsResponse | null>(() => cachedRunnerModels());
   const [form, setForm] = useState<SessionFormState>(() => formFromProposal(initialProposal));
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [runDetailOpen, setRunDetailOpen] = useState(false);
   const [showAcceptance, setShowAcceptance] = useState(false);
   const [showInputs, setShowInputs] = useState(false);
   const [groupExpanded, setGroupExpanded] = useState(false);
@@ -141,6 +148,7 @@ export function SessionApprovalCard({
   const [busy, setBusy] = useState<"approve" | "reject" | "open" | "status" | "reopen" | "stop" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(initialProposal.last_error ?? null);
   const [liveStatus, setLiveStatus] = useState<LiveSessionSummary | null>(null);
+  const [savedSummary, setSavedSummary] = useState<string | null>(null);
   const patchForm = useCallback((patch: Partial<SessionFormState>) => setForm((f) => ({ ...f, ...patch })), []);
 
   // Proposals this card pushed up itself (design updates): adopt them without wiping unsaved form edits.
@@ -153,7 +161,7 @@ export function SessionApprovalCard({
     setProposal(initialProposal); setForm(formFromProposal(initialProposal));
     setErrorMsg(initialProposal.last_error ?? null); setModelSelection(initialModel.sel); setModelTouched(initialModel.touched); setCustomPath(null);
   }, [initialProposal, initialModel]);
-  useEffect(() => { setLiveStatus(null); setDetailsOpen(false); setShowAcceptance(false); setShowInputs(false); }, [initialProposal.id]);
+  useEffect(() => { setLiveStatus(null); setSavedSummary(null); setDetailsOpen(false); setRunDetailOpen(false); setShowAcceptance(false); setShowInputs(false); }, [initialProposal.id]);
   useEffect(() => {
     let cancelled = false;
     void loadRunnerModelsCached().then((res) => { if (!cancelled) setRunnerModels(res); }).catch(() => {});
@@ -304,18 +312,22 @@ export function SessionApprovalCard({
       const res = await fetchSessionProposalStatus(proposal.domain, proposal.id);
       if (isCancelled?.()) return;
       setLiveStatus(parseSessionStatus(res.snapshot ?? {}));
+      if (typeof res.summary === "string" && res.summary.trim()) setSavedSummary(res.summary.trim());
       if (res.proposal) {
-        setProposal((prev) => {
-          const [a, b] = [prev.receipt, res.proposal.receipt];
-          const changed = a?.link !== b?.link || a?.model !== b?.model || a?.provider !== b?.provider || a?.design_phase !== b?.design_phase || a?.design_warning !== b?.design_warning;
-          if (changed) { if (notifyUpdate) onUpdated?.(res.proposal); return res.proposal; }
-          return prev;
-        });
+        const prev = proposalRef.current, next = res.proposal;
+        const startedFollowup = !prev.chat_followup?.followup_at && Boolean(next.chat_followup?.followup_at);
+        const newlyHarvested = !prev.receipt?.harvested_at && Boolean(next.receipt?.harvested_at);
+        if (proposalStatusChanged(prev, next)) {
+          setProposal(next);
+          if (notifyUpdate || newlyHarvested || startedFollowup || prev.receipt?.verification_state !== next.receipt?.verification_state) onUpdated?.(next);
+        }
+        if (startedFollowup) onFollowupSync?.(true);
+        else if ((newlyHarvested || next.receipt?.harvested_at) && next.chat_followup && !next.chat_followup.followup_at) onFollowupSync?.(false);
       }
     } catch (err) {
       if (!silent && !isCancelled?.()) { const msg = errMsg(err, tc.progressFailed); setErrorMsg(msg); onToast?.(msg); }
     } finally { if (!silent) setBusy(null); }
-  }, [proposal.domain, proposal.id, onToast, onUpdated, tc]);
+  }, [proposal.domain, proposal.id, onToast, onUpdated, onFollowupSync, tc]);
 
   const executedSessionId = isExecuted ? proposal.receipt?.session_id ?? null : null;
   useEffect(() => {
@@ -325,11 +337,15 @@ export function SessionApprovalCard({
     return () => { cancelled = true; };
   }, [executedSessionId, pollLiveStatus]);
 
+  const awaitingChatFollowup = Boolean(
+    isExecuted && !liveStatus?.isActive && proposal.chat_followup && !proposal.chat_followup.followup_at
+    && (!proposal.receipt?.harvested_at || Date.now() - Date.parse(proposal.receipt.harvested_at) < 15 * 60_000),
+  );
   useEffect(() => {
-    if (!executedSessionId || !liveStatus?.isActive) return;
+    if (!executedSessionId || runDetailOpen || (!liveStatus?.isActive && !awaitingChatFollowup)) return;
     const timer = window.setInterval(() => void pollLiveStatus(true), 8000);
     return () => window.clearInterval(timer);
-  }, [executedSessionId, liveStatus?.isActive, pollLiveStatus]);
+  }, [executedSessionId, runDetailOpen, liveStatus?.isActive, awaitingChatFollowup, pollLiveStatus]);
 
   const refreshStatusSilently = useCallback(() => { void pollLiveStatus(true); }, [pollLiveStatus]);
   const designPhase = isExecuted ? proposal.receipt?.design_phase ?? null : null;
@@ -411,8 +427,8 @@ export function SessionApprovalCard({
   const acceptanceVisible = showAcceptance || form.acceptance.length > 0;
   const inputsVisible = showInputs || form.inputs.length > 0 || attachmentNotes.length > 0 || sourceHasFiles;
   const deliveryRendersMd = Boolean(proposal.todo_id && receipt?.delivery?.archived_at && receipt?.delivery?.delivery_md);
-  const settledHarvested = isLiveDone && Boolean(receipt?.harvested_at);
-  const hasExecutedActions = Boolean(canOpenExternal || receipt?.link || !settledHarvested || stopButton);
+  const settledHarvested = Boolean(receipt?.harvested_at) && (isLiveDone || (!isLiveRunning && receiptStatus === "completed"));
+  const finishedMarkdown = liveStatus?.fullText || savedSummary || receipt?.result_summary || undefined;
 
   return (
     <DecisionCard
@@ -586,35 +602,33 @@ export function SessionApprovalCard({
             </div>
           )}
 
-          {liveStatus && (liveStatus.latestText || liveStatus.isActive) && !(receipt.delivery && !isLiveRunning) && (
-            <div className="rounded-lg border border-stone-200/80 bg-white px-3 py-2 text-xs text-stone-600">
-              {liveStatus.latestText ? <p className="line-clamp-3 leading-relaxed">{liveStatus.latestText}</p> : <p className="text-stone-400">{tc.agentWorking}</p>}
-            </div>
+          {(isLiveRunning || finishedMarkdown) && !(receipt.delivery && !isLiveRunning) && (
+            <SessionSummaryBox running={isLiveRunning} latestText={liveStatus?.latestText} finishedMarkdown={finishedMarkdown} progress={liveStatus?.progress} onOpenDetail={() => setRunDetailOpen(true)} />
           )}
 
           {errorMsg && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{errorMsg}</div>}
 
-          {hasExecutedActions && (
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              {canOpenExternal && (
-                <Button variant="secondary" size="xs" disabled={busy !== null} onClick={() => void runAction("open", async () => { await openSessionExternal(proposal.domain, proposal.id); onToast?.(tc.opened); }, tc.openFailed)}>
-                  {busy === "open" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Terminal className="h-3 w-3" />}{tc.openExternal}
-                </Button>
-              )}
-              {receipt.link && <a href={receipt.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:bg-stone-50">{tc.openLink}<ExternalLink className="h-3 w-3 text-stone-400" /></a>}
-              {!settledHarvested && (
-                <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => !busy && void pollLiveStatus(false)} className="text-stone-500 hover:text-stone-900">
-                  <RefreshCw className={`h-3 w-3 ${busy === "status" ? "animate-spin" : ""}`} />{tc.refresh}
-                </Button>
-              )}
-              {stopButton}
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <Button variant={isLiveRunning ? "secondary" : "ghost"} size="xs" onClick={() => setRunDetailOpen(true)} className={isLiveRunning ? "" : "text-stone-500 hover:text-stone-900"}>
+              <Activity className="h-3 w-3" />{tc.detail.viewDetails}
+            </Button>
+            {canOpenExternal && (
+              <Button variant="secondary" size="xs" disabled={busy !== null} onClick={() => void runAction("open", async () => { await openSessionExternal(proposal.domain, proposal.id); onToast?.(tc.opened); }, tc.openFailed)}>
+                {busy === "open" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Terminal className="h-3 w-3" />}{tc.openExternal}
+              </Button>
+            )}
+            {receipt.link && <a href={receipt.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:bg-stone-50">{tc.openLink}<ExternalLink className="h-3 w-3 text-stone-400" /></a>}
+            {!settledHarvested && (
+              <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => !busy && void pollLiveStatus(false)} className="text-stone-500 hover:text-stone-900">
+                <RefreshCw className={`h-3 w-3 ${busy === "status" ? "animate-spin" : ""}`} />{tc.refresh}
+              </Button>
+            )}
+            {stopButton}
+          </div>
 
+          <SessionDetailDrawer open={runDetailOpen} onOpenChange={setRunDetailOpen} proposal={proposal} domainLabel={domainLabel} canOpenExternal={canOpenExternal} onSessionSettled={refreshStatusSilently} onOpenExternal={canOpenExternal ? () => void runAction("open", async () => { await openSessionExternal(proposal.domain, proposal.id); onToast?.(tc.opened); }, tc.openFailed) : undefined} />
           {taskSession && <ExecutedSpecCollapse acceptance={proposal.payload.acceptance ?? []} inputs={proposal.payload.inputs ?? []} resetKey={proposal.id} />}
-
           {receipt.delivery && <TaskDeliveryPanel proposal={proposal} onToast={onToast} />}
-
           {isDesignGate(designPhase) && <DesignReviewSection proposal={proposal} onProposal={adoptProposal} onStale={refreshStatusSilently} onToast={onToast} />}
 
           {proposal.kind === "task_session" && !hideQa && (

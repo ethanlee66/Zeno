@@ -3,6 +3,7 @@
 use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry, RUNNER_STRIP_ENV,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
+    events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
     trim_opt, valid_model_token, worktree_mgr,
 };
@@ -18,6 +19,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub struct CodexRunner;
@@ -155,12 +157,18 @@ pub fn execute_turn(
     prompt: &str,
     stdout_log: &Path,
     stderr_log: &Path,
+    recorder: &Arc<SessionEventRecorder>,
 ) -> Result<TurnOutput> {
     let bin = find_binary(root)?;
     let args = build_turn_args(root, meta, &bin);
     let cwd = PathBuf::from(&meta.workspace_path);
     let timeout = managed_cli::timeout_secs(root) as f64;
-    let out = runtime::run_with_env(root, &args, timeout, Some(&cwd), Some(prompt), &BTreeMap::new(), RUNNER_STRIP_ENV);
+    let rec = Arc::clone(recorder);
+    let ctl = runtime::RunControl {
+        on_stdout_line: Some(Arc::new(move |line: &str| { rec.on_stdout_line(line); true })),
+        ..Default::default()
+    };
+    let out = runtime::run_controlled(root, &args, timeout, Some(&cwd), Some(prompt), &BTreeMap::new(), RUNNER_STRIP_ENV, &ctl);
     let _ = fs::write(stdout_log, &out.stdout);
     let _ = fs::write(stderr_log, &out.stderr);
     let (thread_id, last_text, parsed_err) = parse_codex_jsonl(&out.stdout);

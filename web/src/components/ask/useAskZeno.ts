@@ -226,7 +226,6 @@ const replaceMessageItem = <K extends "proposals" | "drafts">(list: AskMessage[]
 
 export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
-  const [maxConcurrent, setMaxConcurrent] = useState(4);
   const [unreadIds, setUnreadIds] = useState<Set<string>>(() => new Set());
   const [isNewDraft, setIsNewDraft] = useState(false);
   const [sessionDomain, setSessionDomain] = useState<DomainScope>("all");
@@ -327,7 +326,6 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       const res = await fetchChatSessions();
       if (req !== sessionsReqRef.current || !mountedRef.current) return null;
       const list = Array.isArray(res.sessions) ? res.sessions : [];
-      if (typeof res.max_concurrent === "number" && res.max_concurrent > 0) setMaxConcurrent(res.max_concurrent);
       const curSid = sessionIdRef.current ?? MAIN_SESSION_ID;
       const prev = prevRunsRef.current;
       const finishedIds: string[] = [];
@@ -1375,7 +1373,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   }, []);
 
   return {
-    sessions, maxConcurrent, unreadIds, isNewDraft, canUnbindTodo,
+    sessions, unreadIds, isNewDraft, canUnbindTodo,
     selectSession, createNewSession, sendInNewSession, deleteSession, refreshSessions,
     activeDomain, sessionId, todoId, todoTitle, rollingSummary, archivedCount, messages, updateDraft,
     ensureDefaultSession, input, setInput, attachments, addFiles, removeAttachment, takeAttachments, streaming, sendMessage, stopStreaming, stopBackgroundRun,

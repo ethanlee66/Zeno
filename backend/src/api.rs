@@ -270,6 +270,11 @@ impl Api {
                 v
             })),
             "/api/proposals/session/status" => crate::proposals::refresh_session_status(&self.root, q.get("domain"), q.get("id")),
+            "/api/proposals/session/events" => {
+                let after_seq = q.get("after_seq").trim().parse::<u64>().unwrap_or(0);
+                let limit = q.get("limit").trim().parse::<usize>().unwrap_or(600);
+                crate::proposals::session_events_api(&self.root, q.get("domain"), q.get("id"), after_seq, limit)
+            }
             "/api/runners" => crate::runners::registry::get_api(&self.root),
             "/api/runners/models" => crate::runners::models_api(&self.root, q.opt("runner")),
             "/api/worktrees" => crate::worktrees::api(&self.root, q.get("domain"), q.flag("refresh")),

@@ -123,10 +123,37 @@ pub struct ChatImageFile { pub path: PathBuf, pub mime: String }
 /// `chat_access` plus read access to this turn's staged image dir (an extra workspace dir, and an allowed read
 /// path for focused-domain scopes).
 pub fn chat_turn_access(root: &Path, domain: &str, images: &ChatImages) -> Result<ChatAccess> {
+    chat_turn_access_with_extra(root, domain, images, &[])
+}
+
+/// `chat_turn_access` plus extra read-only dirs scoped to this turn (e.g. a sub-agent follow-up's child repo,
+/// worktree, or session dir). Paths inside `root` or inside a focused domain's `deny_read` are never added.
+pub fn chat_turn_access_with_extra(root: &Path, domain: &str, images: &ChatImages, extra_read_dirs: &[PathBuf]) -> Result<ChatAccess> {
     let mut access = chat_access(root, domain)?;
     if let Some(dir) = &images.dir {
         if !access.read_dirs.contains(dir) { access.read_dirs.push(dir.clone()); }
         if let Some(sc) = access.scope.as_mut() && !sc.allow_read.contains(dir) { sc.allow_read.push(dir.clone()); }
+    }
+    if !extra_read_dirs.is_empty() {
+        let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        for raw in extra_read_dirs {
+            if !raw.is_dir() { continue; }
+            let canon = std::fs::canonicalize(raw).unwrap_or_else(|_| raw.clone());
+            if raw.starts_with(root) || canon.starts_with(&root_canon) { continue; }
+            if let Some(sc) = access.scope.as_ref() {
+                let denied = sc.deny_read.iter().any(|d| {
+                    let dc = std::fs::canonicalize(d).unwrap_or_else(|_| d.clone());
+                    raw.starts_with(d) || canon.starts_with(d) || raw.starts_with(&dc) || canon.starts_with(&dc)
+                });
+                if denied { continue; }
+            }
+            if !access.read_dirs.contains(&canon) { access.read_dirs.push(canon.clone()); }
+            if let Some(sc) = access.scope.as_mut() {
+                for p in [raw.clone(), canon] {
+                    if !sc.allow_read.contains(&p) { sc.allow_read.push(p); }
+                }
+            }
+        }
     }
     Ok(access)
 }
@@ -1061,7 +1088,18 @@ pub fn parse_output_full(provider: &str, code: i32, stdout: &str, stderr: &str) 
         if let Some(doc) = final_result {
             let (status, response, err_field) = (s(&doc["status"]), s(&doc["response"]), s(&doc["error"]));
             meta.num_turns = doc["num_turns"].as_u64();
-            if code == 0 && status == "SUCCESS" && err_field.is_empty() { return meta.ok(&response); }
+            if code == 0 && status == "SUCCESS" && err_field.is_empty() {
+                if response.trim().is_empty() {
+                    let denied = crate::runners::agy::extract_denied_actions(&doc["denied_actions"]);
+                    if !denied.is_empty() {
+                        return meta.err_raw(format!(
+                            "Antigravity 未生成回复（权限被拒：{}）。后台工具可能被权限拒绝或执行已中断；请检查聊天权限设置，或切换引擎重试。",
+                            denied.join("、")
+                        ));
+                    }
+                }
+                return meta.ok(&response);
+            }
             let status_err = if !status.is_empty() && status != "SUCCESS" { format!("agy status={status}") } else { String::new() };
             return meta.err(&first_nonempty(&[&err_field, stderr, &status_err], format!("agy exited with code {code}")));
         }
@@ -1206,9 +1244,13 @@ pub struct ChatPermissionChannel { pub nonce: String, pub url: String }
 /// The chat run's sub-agent channel (`crate::chat_spawns`): its registry nonce and the server's spawn endpoint.
 pub struct ChatSpawnChannel { pub nonce: String, pub url: String }
 
-/// Per-run channels a chat CLI's MCP server talks back on (all optional).
+/// Per-run channels a chat CLI's MCP server talks back on (all optional), plus per-turn extra read-only dirs.
 #[derive(Default)]
-pub struct ChatChannels { pub permission: Option<ChatPermissionChannel>, pub spawn: Option<ChatSpawnChannel> }
+pub struct ChatChannels {
+    pub permission: Option<ChatPermissionChannel>,
+    pub spawn: Option<ChatSpawnChannel>,
+    pub extra_read_dirs: Vec<PathBuf>,
+}
 
 /// Silence after a `result` before a still-open steer stdin is closed anyway, so a missed close cannot hang the run.
 /// Closing never loses a steer already written: claude still answers everything queued on stdin before it exits.
@@ -1273,7 +1315,7 @@ pub fn execute_chat(
     }
     let binary = chat_binary(root, cfg, &cfg.provider)
         .ok_or_else(|| format!("未找到 CLI 可执行文件：{}（请确认已安装并在 PATH / 自定义路径中可用）", cfg.provider))?;
-    let access = chat_turn_access(root, domain, images)?;
+    let access = chat_turn_access_with_extra(root, domain, images, &channels.extra_read_dirs)?;
     let (mcp_file, agy_settings_file) = if cfg.provider == "agy" {
         ensure_agy_workspace_mcp(root)?;
         (None, Some(util::write_temp_json("zeno-agy-chat-settings-", &agy_chat_settings(&access, cfg.chat_permission_mode))?))
@@ -2101,5 +2143,47 @@ mod tests {
                 ChatStreamEvent::ToolDone { id: "toolu_err".into(), name: String::new(), ok: false, summary: "boom".into(), arguments: Value::Null },
             ], false));
         assert_eq!(d.decode("claude", &json!({"type":"assistant","parent_tool_use_id":"toolu_parent","message":{"content":[{"type":"tool_use","id":"toolu_sub","name":"Read","input":{"file_path":"/a"}}]}}).to_string()), (vec![], false));
+    }
+
+    #[test]
+    fn parse_output_full_flags_agy_empty_response_with_denied_actions() {
+        let stdout = r#"{"event":"init","conversation_id":"c-1","init":{"model":"gemini-4-neon"}}
+{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"","denied_actions":[{"action":"read_file","display_name":"ReadFile"}]}}"#;
+        let parsed = parse_output_full("agy", 0, stdout, "");
+        assert!(!parsed.ok);
+        let err = parsed.error.unwrap_or_default();
+        assert!(err.contains("Antigravity 未生成回复") && err.contains("ReadFile (read_file)"), "{err}");
+    }
+
+    #[test]
+    fn chat_turn_access_with_extra_grants_unregistered_repo_and_respects_fences() {
+        let root = crate::testkit::root_with_domains(json!([
+            {"id": "work", "label": "Work", "work": true, "isolation": "strict", "inbox_dir": "inbox/work", "brief_tag": "Work"},
+            {"id": "personal", "label": "Personal", "is_default": true, "inbox_dir": "inbox/personal", "brief_tag": "Personal"}
+        ]));
+        let r = root.path();
+        let other_repo = tempfile::tempdir().unwrap();
+        let unregistered = tempfile::tempdir().unwrap();
+        let in_root = r.join("state/secret_dir");
+        std::fs::create_dir_all(&in_root).unwrap();
+        std::fs::write(
+            r.join("config/projects.yaml"),
+            format!("domains:\n  work:\n    active_projects:\n      - name: \"secret-work\"\n        path: \"{}\"\n", other_repo.path().display()),
+        ).unwrap();
+
+        let access = chat_turn_access_with_extra(
+            r, "personal", &ChatImages::default(),
+            &[unregistered.path().to_path_buf(), other_repo.path().to_path_buf(), in_root.clone()],
+        ).unwrap();
+        let unreg_canon = std::fs::canonicalize(unregistered.path()).unwrap();
+        let other_canon = std::fs::canonicalize(other_repo.path()).unwrap();
+        let in_root_canon = std::fs::canonicalize(&in_root).unwrap();
+        assert!(access.read_dirs.contains(&unreg_canon), "{:?}", access.read_dirs);
+        assert!(!access.read_dirs.contains(&other_canon), "must not add other domain's denied repo");
+        assert!(!access.read_dirs.contains(&in_root_canon), "must not add paths inside Zeno root");
+        let sc = access.scope.as_ref().unwrap();
+        assert!(sc.allow_read.contains(&unreg_canon));
+        assert!(!sc.allow_read.contains(&other_canon));
+        assert!(!sc.allow_read.contains(&in_root_canon));
     }
 }

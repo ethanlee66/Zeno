@@ -38,6 +38,7 @@ import { PermissionCard } from "./PermissionCard";
 import { SessionSidebar, SessionSwitcher } from "./SessionRail";
 import { SpawnCardDrawer, type SpawnCardTarget } from "./SpawnCardDrawer";
 import { SubagentGroup, SubagentReport } from "./SubagentGroup";
+import { steerCut } from "./ShareCards";
 import { copyImage, downloadImage, eventKindLabel, isShareable, renderShareImage, ShareTooLongError } from "./ShareImage";
 import { MAIN_SESSION_ID, type AskMessage, type AskSteer, type AskZenoController, type HandoffResult, type SteerMode } from "./useAskZeno";
 import { tr, useT, type Messages } from "../../i18n";
@@ -605,24 +606,6 @@ function ComposerBox({ variant, value, onChange, onSubmit, onSendInNew, onStop, 
   );
 }
 
-/**
- * Code-point offset (what the server counts) → UTF-16 index, snapped forward to a line start outside any code fence,
- * so a marker never splits a Markdown block.
- */
-function steerCut(text: string, at: number): number {
-  let i = 0;
-  for (let n = 0; i < text.length && n < at; n++) i += (text.codePointAt(i) ?? 0) > 0xffff ? 2 : 1;
-  if (i > 0 && i < text.length && text[i - 1] !== "\n") { const nl = text.indexOf("\n", i); i = nl === -1 ? text.length : nl + 1; }
-  const fences = (s: string) => s.split("\n").filter((l) => l.trimStart().startsWith("```")).length;
-  if (fences(text.slice(0, i)) % 2 === 1) {
-    const close = text.slice(i).search(/^\s*```.*$/m);
-    if (close === -1) return text.length;
-    const nl = text.indexOf("\n", i + close);
-    return nl === -1 ? text.length : nl + 1;
-  }
-  return i;
-}
-
 function SteerMarker({ steer }: { steer: AskSteer }) {
   const t = useT().ask.steer;
   const pending = steer.status === "pending";
@@ -697,7 +680,11 @@ const renderProposals = (ctx: MessageCtx, compact: boolean, list: ActionProposal
   list.length > 0 && (
     <div className={cls}>
       {list.map((p) => (
-        <SessionApprovalCard key={p.id} proposal={p} domainLabel={ctx.domLabel(p.domain) || fallbackDom} compact={compact} onUpdated={ctx.updateProposal} onToast={ctx.onToast} onTodoChanged={ctx.onTodoChanged} />
+        <SessionApprovalCard
+          key={p.id} proposal={p} domainLabel={ctx.domLabel(p.domain) || fallbackDom} compact={compact}
+          onUpdated={ctx.updateProposal} onToast={ctx.onToast} onTodoChanged={ctx.onTodoChanged}
+          onFollowupSync={(started) => { const sid = ctx.sessionId(); if (sid) ctx.syncSubagents(sid, started); }}
+        />
       ))}
     </div>
   );
@@ -839,7 +826,7 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
   if (m.role === "subagent_report") {
     return (
       <ZenoMessageRow compact={isCompact}>
-        <SubagentReport spawns={m.spawns ?? []} digest={m.content} clock={clock} hint={m.origin === "subagents" ? t.fromSubagents : null} onOpenCard={ctx.openSpawnCard} />
+        <SubagentReport spawns={m.spawns ?? []} digest={m.content} clock={clock} hint={m.origin === "subagents" ? t.fromSubagents : null} runId={m.runId} onOpenCard={ctx.openSpawnCard} />
       </ZenoMessageRow>
     );
   }
@@ -944,7 +931,7 @@ export function AskZenoWorkspace({
   const domains = useDomains();
   const tt = useT(), t = tt.ask;
   const {
-    sessions, maxConcurrent, unreadIds, isNewDraft, canUnbindTodo,
+    sessions, unreadIds, isNewDraft, canUnbindTodo,
     selectSession, createNewSession, sendInNewSession, deleteSession,
     activeDomain, sessionId, todoId, todoTitle, rollingSummary, archivedCount, messages: sessionMessages,
     updateDraft, ensureDefaultSession, input, setInput, streaming, sendMessage,
@@ -1259,7 +1246,7 @@ export function AskZenoWorkspace({
   };
 
   const sessionListProps = {
-    sessions, activeId: sessionId ?? MAIN_SESSION_ID, isNewDraft, streaming, maxConcurrent, unreadIds,
+    sessions, activeId: sessionId ?? MAIN_SESSION_ID, isNewDraft, streaming, unreadIds,
     onSelect: selectSession, onNew: handleNewSession, onDelete: (s: ChatSessionSummary) => void handleDeleteSession(s),
   };
 

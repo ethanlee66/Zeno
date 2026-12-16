@@ -55,6 +55,7 @@ const errors = {
     autoStop: "Stop full-auto",
     autoSendBack: "Send back the delivery",
     sessionStatus: "Task session progress",
+    sessionEvents: "Task session run details",
     runners: "Task runners",
     runnerModels: "Runner models",
     openSession: "Open session in external app",

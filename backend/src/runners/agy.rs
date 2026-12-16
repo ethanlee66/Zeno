@@ -5,6 +5,7 @@
 use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry, RUNNER_STRIP_ENV,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
+    events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
     trim_opt, valid_model_token, worktree_mgr,
 };
@@ -19,7 +20,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -87,10 +88,51 @@ fn discover_cli_models(root: &Path, bin: &Path) -> Vec<String> {
     items
 }
 
+/// External Git metadata dirs referenced by a git worktree's `.git` file (`commondir`, plus its
+/// per-worktree `gitdir` if not nested inside `commondir`). Skips dirs inside `workspace` and
+/// (when `workspace` is outside `root`) dirs inside Zeno's data root. Empty for normal repos and plain dirs.
+pub(crate) fn worktree_git_dirs(root: &Path, workspace: &Path) -> Vec<PathBuf> {
+    let dot_git = workspace.join(".git");
+    if !dot_git.is_file() { return vec![]; }
+    let Ok(raw) = fs::read_to_string(&dot_git) else { return vec![] };
+    let Some(target_raw) = raw.trim().strip_prefix("gitdir:").map(str::trim).filter(|s| !s.is_empty()) else {
+        return vec![];
+    };
+    let git_dir_raw = {
+        let p = PathBuf::from(target_raw);
+        if p.is_absolute() { p } else { workspace.join(p) }
+    };
+    let git_dir = fs::canonicalize(&git_dir_raw).unwrap_or(git_dir_raw);
+    let common_dir = fs::read_to_string(git_dir.join("commondir")).ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let p = PathBuf::from(s);
+            let joined = if p.is_absolute() { p } else { git_dir.join(p) };
+            fs::canonicalize(&joined).unwrap_or(joined)
+        });
+    let root_canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let ws_canon = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let fence_root = !ws_canon.starts_with(&root_canon);
+    let mut dirs: Vec<PathBuf> = vec![];
+    let mut push_ext = |p: PathBuf| {
+        if !p.is_dir() || p.starts_with(&ws_canon) { return; }
+        if fence_root && p.starts_with(&root_canon) { return; }
+        if dirs.iter().any(|d| p.starts_with(d)) { return; }
+        dirs.push(p);
+    };
+    if let Some(common) = common_dir {
+        push_ext(common);
+    }
+    push_ext(git_dir);
+    dirs
+}
+
 /// Official session-scoped `--settings` JSON restricting `agy` to the target workspace while denying
 /// sensitive credential paths and (when the workspace is outside `root`) Zeno's data root.
 pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only: bool) -> Value {
     let ws = workspace.to_string_lossy().into_owned();
+    let git_dirs = worktree_git_dirs(root, workspace);
     let mut deny: Vec<String> = providers::chat_secret_paths(root)
         .into_iter()
         .flat_map(|p| [format!("read_file({p})"), format!("write_file({p})")])
@@ -104,19 +146,27 @@ pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only:
     }
     if design_only {
         deny.extend(runtime::strings(&["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"]));
+        let mut allow = vec![format!("read_file({ws})")];
+        for d in &git_dirs { allow.push(format!("read_file({})", d.display())); }
         json!({
             "toolPermission": "request-review",
             "permissions": {
-                "allow": [format!("read_file({ws})")],
+                "allow": allow,
                 "deny": deny,
             }
         })
     } else {
+        let mut allow = vec![format!("read_file({ws})"), format!("write_file({ws})")];
+        for d in &git_dirs {
+            let ds = d.display();
+            allow.push(format!("read_file({ds})"));
+            allow.push(format!("write_file({ds})"));
+        }
         json!({
             "toolPermission": "proceed-in-sandbox",
             "enableTerminalSandbox": true,
             "permissions": {
-                "allow": [format!("read_file({ws})"), format!("write_file({ws})")],
+                "allow": allow,
                 "deny": deny,
             }
         })
@@ -154,6 +204,9 @@ pub(crate) fn build_turn_args(
         "--mode".into(), mode.into(),
         "--settings".into(), settings_path.to_string_lossy().into_owned(),
     ];
+    for d in worktree_git_dirs(root, Path::new(&meta.workspace_path)) {
+        args.extend(["--add-dir".into(), d.to_string_lossy().into_owned()]);
+    }
     if let Some(cid) = trim_opt(meta.native_session_id.as_deref()) {
         args.extend(["--resume".into(), cid.into()]);
     }
@@ -179,8 +232,40 @@ pub(crate) fn build_turn_args(
     args
 }
 
-pub(crate) fn parse_agy_stream_json(stdout: &str) -> (Option<String>, Option<String>, Option<String>, bool) {
+#[derive(Debug, Default)]
+pub(crate) struct AgyTurnParsed {
+    pub conv_id: Option<String>,
+    pub text: Option<String>,
+    pub err: Option<String>,
+    pub saw_success: bool,
+    pub denied_actions: Vec<String>,
+}
+
+pub(crate) fn extract_denied_actions(val: &Value) -> Vec<String> {
+    let mut out = vec![];
+    for item in val.as_array().into_iter().flatten() {
+        let label = if let Some(raw) = item.as_str() {
+            raw.trim().to_string()
+        } else {
+            let display = first_str(item, &["display_name", "displayName", "tool", "name"]).map(str::trim).unwrap_or("");
+            let action = first_str(item, &["action", "permission", "kind"]).map(str::trim).unwrap_or("");
+            match (display.is_empty(), action.is_empty()) {
+                (false, false) if !display.eq_ignore_ascii_case(action) => format!("{display} ({action})"),
+                (false, _) => display.to_string(),
+                (true, false) => action.to_string(),
+                (true, true) => String::new(),
+            }
+        };
+        if !label.is_empty() && !out.contains(&label) {
+            out.push(label);
+        }
+    }
+    out
+}
+
+pub(crate) fn parse_agy_stream_json(stdout: &str) -> AgyTurnParsed {
     let (mut conv_id, mut result_text, mut streamed, mut err, mut saw_success) = (None, None, String::new(), None, false);
+    let mut denied_actions = vec![];
     for line in stdout.lines().map(str::trim).filter(|l| l.starts_with('{')) {
         let Ok(doc) = serde_json::from_str::<Value>(line) else { continue };
         if conv_id.is_none() {
@@ -197,6 +282,9 @@ pub(crate) fn parse_agy_stream_json(stdout: &str) -> (Option<String>, Option<Str
             if let Some(r) = first_str(res, &["response", "text", "content"]).map(str::trim).filter(|t| !t.is_empty()) {
                 result_text = Some(r.to_string());
             }
+            for d in extract_denied_actions(&res["denied_actions"]) {
+                if !denied_actions.contains(&d) { denied_actions.push(d); }
+            }
             if !status.is_empty() && status != "SUCCESS" && status != "OK" {
                 err = first_str(res, &["error", "message"]).map(str::to_string).or(Some(format!("agy 返回状态 {status}")));
             }
@@ -210,8 +298,8 @@ pub(crate) fn parse_agy_stream_json(stdout: &str) -> (Option<String>, Option<Str
             }
         }
     }
-    let final_text = result_text.or_else(|| (!streamed.trim().is_empty()).then(|| streamed.trim().to_string()));
-    (conv_id, final_text, err, saw_success)
+    let text = result_text.or_else(|| (!streamed.trim().is_empty()).then(|| streamed.trim().to_string()));
+    AgyTurnParsed { conv_id, text, err, saw_success, denied_actions }
 }
 
 pub fn execute_turn(
@@ -220,6 +308,7 @@ pub fn execute_turn(
     prompt: &str,
     stdout_log: &Path,
     stderr_log: &Path,
+    recorder: &Arc<SessionEventRecorder>,
 ) -> Result<TurnOutput> {
     let bin = find_binary(root)?;
     let cwd = PathBuf::from(&meta.workspace_path);
@@ -230,7 +319,12 @@ pub fn execute_turn(
     let timeout = managed_cli::timeout_secs(root);
     let args = build_turn_args(root, meta, &bin, &settings_path, timeout);
     let stdin_payload = format!("{}\n", json!({"event": "user", "message": {"content": prompt}}));
-    let out = runtime::run_with_env(
+    let rec = Arc::clone(recorder);
+    let ctl = runtime::RunControl {
+        on_stdout_line: Some(Arc::new(move |line: &str| { rec.on_stdout_line(line); true })),
+        ..Default::default()
+    };
+    let out = runtime::run_controlled(
         root,
         &args,
         (timeout + 30) as f64,
@@ -238,37 +332,57 @@ pub fn execute_turn(
         Some(&stdin_payload),
         &BTreeMap::new(),
         RUNNER_STRIP_ENV,
+        &ctl,
     );
     runtime::unregister_cleanup_file(&settings_path);
     let _ = fs::remove_file(&settings_path);
     let _ = fs::write(stdout_log, &out.stdout);
     let _ = fs::write(stderr_log, &out.stderr);
-    let (conv_id, text, parsed_err, saw_success) = parse_agy_stream_json(&out.stdout);
-    if out.code != 0 || (parsed_err.is_some() && !saw_success) {
-        let detail = parsed_err.unwrap_or_else(|| {
+    let parsed = parse_agy_stream_json(&out.stdout);
+    if out.code != 0 || (parsed.err.is_some() && !parsed.saw_success) {
+        let detail = parsed.err.unwrap_or_else(|| {
             let raw = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
             redact(raw, 320)
         });
         return Ok(TurnOutput {
             ok: false,
-            native_session_id: conv_id,
-            assistant_text: text,
+            native_session_id: parsed.conv_id,
+            assistant_text: parsed.text,
             error: Some(format!("agy 执行失败（exit {}）：{detail}", out.code)),
         });
     }
-    if !saw_success {
+    if !parsed.saw_success {
         // Parity with `brain::providers`: exit 0 without a SUCCESS result event is a truncated / aborted turn.
         return Ok(TurnOutput {
             ok: false,
-            native_session_id: conv_id,
-            assistant_text: text,
+            native_session_id: parsed.conv_id,
+            assistant_text: parsed.text,
             error: Some(format!("agy 未返回最终结果（exit {}）", out.code)),
+        });
+    }
+    if parsed.text.is_none() {
+        // Headless agy exits 0 with status=SUCCESS and empty response when a tool permission is auto-denied.
+        let error = if !parsed.denied_actions.is_empty() {
+            format!("agy 因无交互权限被自动拒绝而中断（被拒工具：{}）", parsed.denied_actions.join("、"))
+        } else {
+            let hint = redact(out.stderr.trim(), 240);
+            if hint.is_empty() {
+                "agy 未生成回复（任务可能被权限拒绝或执行已中断）".into()
+            } else {
+                format!("agy 未生成回复：{hint}")
+            }
+        };
+        return Ok(TurnOutput {
+            ok: false,
+            native_session_id: parsed.conv_id,
+            assistant_text: None,
+            error: Some(error),
         });
     }
     Ok(TurnOutput {
         ok: true,
-        native_session_id: conv_id,
-        assistant_text: text,
+        native_session_id: parsed.conv_id,
+        assistant_text: parsed.text,
         error: None,
     })
 }

@@ -144,16 +144,15 @@ pub fn harvest_one_with_hooks(root: &Path, domain: &str, id: &str, snap: Option<
     Some(row)
 }
 
-/// Post-harvest hooks for harvest rows (`proposals::harvest_probed`): design plans ready for review, verification
-/// enqueue (falling back to the finished notification), then task-group joins for rows without a pending
-/// verification (the others join at the end of their verification, `verify::finish_with_delivery`).
-pub(crate) fn after_harvest(root: &Path, rows: &[Value]) {
-    for row in rows.iter().filter(|r| r["design_ready"] == true) {
-        crate::verify::design::on_design_ready(root, &s(&row["domain"]), &s(&row["proposal_id"]));
+/// Immediate post-harvest hooks for one harvest row (fast: design-ready git check + verification enqueue with
+/// fallback notification). Returns `Some((domain, pid))` when the card is ready for a task-group join check.
+pub(crate) fn after_harvest_immediate(root: &Path, row: &Value) -> Option<(String, String)> {
+    let (domain, pid) = (s(&row["domain"]), s(&row["proposal_id"]));
+    if row["design_ready"] == true {
+        crate::verify::design::on_design_ready(root, &domain, &pid);
+        return None;
     }
-    let mut joinable = vec![];
-    for row in rows.iter().filter(|r| r["verify_deferred"] == true) {
-        let (domain, pid) = (s(&row["domain"]), s(&row["proposal_id"]));
+    if row["verify_deferred"] == true {
         if let Err(e) = crate::verify::enqueue_after_harvest(root, &domain, &pid) {
             log(root, &format!("Verification enqueue failed ({domain}/{pid}): {}", redact(&e, 160)));
             if let Ok(Some(doc)) = crate::proposals::read_proposal(root, &domain, &pid) {
@@ -161,11 +160,18 @@ pub(crate) fn after_harvest(root: &Path, rows: &[Value]) {
                 // An auto-started card whose review could not be queued: nothing to review, the owner confirms.
                 crate::auto_mode::after_review(root, &doc, "ready");
             }
-            joinable.push((domain, pid));
+            return Some((domain, pid));
         }
+        return None;
     }
-    // Task groups (design §13.2 step 4).
-    joinable.extend(rows.iter().filter(|r| r["verify_deferred"] != true && r["design_ready"] != true).map(|r| (s(&r["domain"]), s(&r["proposal_id"]))));
+    Some((domain, pid))
+}
+
+/// Post-harvest hooks for harvest rows (`proposals::harvest_probed`): design plans ready for review, verification
+/// enqueue (falling back to the finished notification), then task-group joins for rows without a pending
+/// verification (the others join at the end of their verification, `verify::finish_with_delivery`).
+pub(crate) fn after_harvest(root: &Path, rows: &[Value]) {
+    let joinable: Vec<_> = rows.iter().filter_map(|row| after_harvest_immediate(root, row)).collect();
     for (domain, pid) in joinable { crate::task_groups::check_join(root, &domain, &pid); }
 }
 

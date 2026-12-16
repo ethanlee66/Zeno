@@ -3,6 +3,7 @@
 use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry, RUNNER_STRIP_ENV,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
+    events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
     trim_opt, valid_model_token, worktree_mgr,
 };
@@ -17,7 +18,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -160,6 +161,7 @@ pub fn execute_turn(
     prompt: &str,
     stdout_log: &Path,
     stderr_log: &Path,
+    recorder: &Arc<SessionEventRecorder>,
 ) -> Result<TurnOutput> {
     let bin = find_binary(root)?;
     let prompt_file = (prompt.len() > INLINE_PROMPT_MAX_BYTES).then(|| {
@@ -171,7 +173,12 @@ pub fn execute_turn(
     let args = build_turn_args(root, meta, &bin, prompt, prompt_file.as_deref());
     let cwd = PathBuf::from(&meta.workspace_path);
     let timeout = managed_cli::timeout_secs(root) as f64;
-    let out = runtime::run_with_env(root, &args, timeout, Some(&cwd), None, &BTreeMap::new(), RUNNER_STRIP_ENV);
+    let rec = Arc::clone(recorder);
+    let ctl = runtime::RunControl {
+        on_stdout_line: Some(Arc::new(move |line: &str| { rec.on_stdout_line(line); true })),
+        ..Default::default()
+    };
+    let out = runtime::run_controlled(root, &args, timeout, Some(&cwd), None, &BTreeMap::new(), RUNNER_STRIP_ENV, &ctl);
     if let Some(pf) = &prompt_file { let _ = fs::remove_file(pf); }
     let _ = fs::write(stdout_log, &out.stdout);
     let _ = fs::write(stderr_log, &out.stderr);

@@ -457,3 +457,198 @@ fn allow_spawn_defaults_sandbox_rule_and_api_round_trip() {
     assert_eq!(&stored["external"]["t3"]["allow_spawn"], &json!(true));
     assert!(stored.get("spawn_daily_max").is_none());
 }
+
+#[test]
+fn agy_runner_fails_when_permission_denied_with_empty_response() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let ws = r.join("work-dir");
+    fs::create_dir_all(&ws).unwrap();
+    let fake = write_exec_script(r, "fake-agy-denied.sh", "\
+#!/bin/sh
+cat >/dev/null
+echo '{\"event\":\"init\",\"conversation_id\":\"conv-denied-1\",\"init\":{\"model\":\"gemini-4-neon\"}}'
+echo '{\"event\":\"result\",\"result\":{\"conversation_id\":\"conv-denied-1\",\"status\":\"SUCCESS\",\"response\":\"\",\"denied_actions\":[{\"action\":\"command\",\"display_name\":\"Bash\"}]}}'
+echo 'jetski: no output produced — a tool required the \"command\" permission' >&2
+exit 0
+");
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": { "active": "agy", "runners": { "agy": { "binary": fake } } }
+    })).unwrap();
+    let req = StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "Denied turn".into(),
+        prompt: "Do the fix".into(),
+        workspace_kind: "session_dir".into(),
+        ..Default::default()
+    };
+    let started = start_session(r, Some("agy"), &req).unwrap();
+    let out = run_worker(r, &started.session_id).unwrap();
+    assert_eq!(out["ok"], false, "{out}");
+    assert_eq!(out["state"], "failed", "{out}");
+    let err = out["error"].as_str().unwrap_or("");
+    assert!(err.contains("Bash (command)") && err.contains("自动拒绝"), "unexpected error: {err}");
+    let snap = poll_status(r, Some("agy"), &started.session_id, 5, 5.0).unwrap();
+    assert_eq!(snap.state, SessionState::Failed);
+}
+
+#[test]
+fn agy_runner_grants_worktree_git_common_dir_in_sandbox() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let repo_dir = tempfile::tempdir().unwrap();
+    let repo = repo_dir.path();
+    init_git_repo(repo);
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt = wt_parent.path().join("wt-branch");
+    let ok = std::process::Command::new("git")
+        .args(["-C", &repo.to_string_lossy(), "worktree", "add", "-b", "fix/test-wt", &wt.to_string_lossy(), "HEAD"])
+        .status().unwrap().success();
+    assert!(ok, "git worktree add failed");
+
+    let git_common = fs::canonicalize(repo.join(".git")).unwrap();
+    let git_common_s = git_common.to_string_lossy().into_owned();
+    let repo_canon_s = fs::canonicalize(repo).unwrap().to_string_lossy().into_owned();
+
+    let settings = agy::build_session_settings(r, &wt, false);
+    let allow: Vec<String> = settings["permissions"]["allow"].as_array().unwrap()
+        .iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    assert!(allow.contains(&format!("read_file({git_common_s})")), "{allow:?}");
+    assert!(allow.contains(&format!("write_file({git_common_s})")), "{allow:?}");
+    assert!(!allow.contains(&format!("read_file({repo_canon_s})")), "must not expose main working tree: {allow:?}");
+
+    let design_settings = agy::build_session_settings(r, &wt, true);
+    let design_allow: Vec<String> = design_settings["permissions"]["allow"].as_array().unwrap()
+        .iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+    assert!(design_allow.contains(&format!("read_file({git_common_s})")), "{design_allow:?}");
+    assert!(!design_allow.contains(&format!("write_file({git_common_s})")), "{design_allow:?}");
+
+    let meta = managed_cli::ManagedSessionMeta {
+        workspace_path: wt.to_string_lossy().into(),
+        use_worktree: true,
+        ..Default::default()
+    };
+    let args = agy::build_turn_args(r, &meta, Path::new("/bin/agy"), Path::new("/tmp/s.json"), 120);
+    let add_dirs: Vec<&str> = args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].as_str()).collect();
+    assert_eq!(add_dirs, vec![git_common_s.as_str()], "{args:?}");
+}
+
+#[test]
+fn agy_runner_streams_structured_events_and_progress() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let ws = r.join("work-stream");
+    fs::create_dir_all(&ws).unwrap();
+    let fake = write_exec_script(r, "fake-agy-stream.sh", r#"#!/bin/sh
+cat >/dev/null
+echo '{"event":"init","init":{"conversation_id":"conv-stream-1"}}'
+echo '{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","state":"ACTIVE","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/tmp/a.tsx","api_key":"sk-abcdefghijklmnopqrstuvwxyz"}}}}'
+echo '{"event":"step_update","step_update":{"step_index":1,"step_type":"tool","state":"DONE","tool_name":"read_file","tool_info":{"name":"read_file","output":"const ok = true; token=sk-abcdefghijklmnopqrstuvwxyz0123"}}}'
+echo '{"event":"step_update","step_update":{"step_index":2,"step_type":"agent_response","state":"ACTIVE","text_delta":"Checked file. "}}'
+echo '{"event":"step_update","step_update":{"step_index":2,"step_type":"agent_response","state":"DONE","text_delta":"Applying edit."}}'
+echo '{"event":"result","result":{"status":"SUCCESS","response":"Done editing."}}'
+"#);
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": { "active": "agy", "runners": { "agy": { "binary": fake } } }
+    })).unwrap();
+    let req = StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "Stream events test".into(),
+        prompt: "Inspect and fix".into(),
+        workspace_kind: "session_dir".into(),
+        ..Default::default()
+    };
+    let started = start_session(r, Some("agy"), &req).unwrap();
+    let out = run_worker(r, &started.session_id).unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+
+    let evs = events::read_events(r, &started.session_id, 0, 100);
+    let kinds: Vec<&str> = evs.iter().map(|e| e.kind.as_str()).collect();
+    assert!(kinds.contains(&"turn_start"), "{kinds:?}");
+    assert!(kinds.contains(&"tool_start"), "{kinds:?}");
+    assert!(kinds.contains(&"tool_done"), "{kinds:?}");
+    assert!(kinds.contains(&"text"), "{kinds:?}");
+    assert!(kinds.contains(&"turn_end"), "{kinds:?}");
+
+    let start_ev = evs.iter().find(|e| e.kind == "tool_start").unwrap();
+    assert_eq!(start_ev.name.as_deref(), Some("read_file"));
+    assert_eq!(start_ev.arguments.as_ref().unwrap()["api_key"], "<redacted>");
+
+    let done_ev = evs.iter().find(|e| e.kind == "tool_done").unwrap();
+    assert_eq!(done_ev.ok, Some(true));
+    assert!(!done_ev.summary.as_deref().unwrap_or("").contains("abcdefghijklmnop"));
+
+    let snap = poll_status(r, Some("agy"), &started.session_id, 6, 5.0).unwrap();
+    let prog = snap.progress.expect("progress should be populated");
+    assert_eq!(prog.step_count, 1);
+    assert_eq!(prog.completed_steps, 1);
+    assert_eq!(prog.active_steps, 0);
+}
+
+#[test]
+fn codex_runner_streams_tool_and_reasoning_events() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let ws = r.join("work-codex-stream");
+    fs::create_dir_all(&ws).unwrap();
+    let fake = write_exec_script(r, "fake-codex-stream.sh", r#"#!/bin/sh
+cat >/dev/null
+echo '{"type":"thread.started","thread_id":"codex-stream-1"}'
+echo '{"type":"item.started","item":{"id":"cmd-1","type":"command_execution","command":"npm run build"}}'
+echo '{"type":"item.completed","item":{"id":"cmd-1","type":"command_execution","command":"npm run build","exit_code":0,"aggregated_output":"Build succeeded"}}'
+echo '{"type":"item.completed","item":{"id":"r-1","type":"reasoning","text":"Verified build output"}}'
+echo '{"type":"item.completed","item":{"id":"m-1","type":"agent_message","text":"All green"}}'
+"#);
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": { "active": "codex", "runners": { "codex": { "binary": fake } } }
+    })).unwrap();
+    let req = StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "Codex stream test".into(),
+        prompt: "Run build".into(),
+        workspace_kind: "session_dir".into(),
+        ..Default::default()
+    };
+    let started = start_session(r, Some("codex"), &req).unwrap();
+    let out = run_worker(r, &started.session_id).unwrap();
+    assert_eq!(out["ok"], true, "{out}");
+
+    let evs = events::read_events(r, &started.session_id, 0, 100);
+    assert!(evs.iter().any(|e| e.kind == "tool_start" && e.name.as_deref() == Some("run_command")));
+    assert!(evs.iter().any(|e| e.kind == "tool_done" && e.ok == Some(true) && e.summary.as_deref() == Some("Build succeeded")));
+    assert!(evs.iter().any(|e| e.kind == "thinking" && e.text.as_deref() == Some("Verified build output")));
+    assert!(evs.iter().any(|e| e.kind == "text" && e.text.as_deref() == Some("All green")));
+}
+
+#[test]
+fn read_events_from_offset_tails_incrementally_and_skips_partial_lines() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let sid = "rs-agy-offset-001";
+    let path = events::events_path(r, sid);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let e1 = json!({"seq": 1, "turn": 1, "ts": "2026-12-16T00:00:01Z", "kind": "tool_start", "step_id": "s1", "name": "read_file"}).to_string();
+    let e2 = json!({"seq": 2, "turn": 1, "ts": "2026-12-16T00:00:02Z", "kind": "tool_done", "step_id": "s1", "name": "read_file", "ok": true}).to_string();
+    // Write line 1 complete + first half of line 2 (no trailing newline yet).
+    let (e2_head, e2_tail) = e2.split_at(e2.len() / 2);
+    fs::write(&path, format!("{e1}\n{e2_head}")).unwrap();
+
+    let (batch1, off1) = events::read_events_from_offset(r, sid, 0, 0, 100);
+    assert_eq!(batch1.len(), 1);
+    assert_eq!(batch1[0].seq, 1);
+    assert_eq!(off1 as usize, e1.len() + 1);
+
+    // Finish line 2 with newline; tailing from off1 reads only seq 2.
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    writeln!(f, "{e2_tail}").unwrap();
+    let (batch2, off2) = events::read_events_from_offset(r, sid, off1, 1, 100);
+    assert_eq!(batch2.len(), 1);
+    assert_eq!(batch2[0].seq, 2);
+    assert!(off2 > off1);
+
+    // No new bytes -> zero events, same offset.
+    let (batch3, off3) = events::read_events_from_offset(r, sid, off2, 2, 100);
+    assert!(batch3.is_empty());
+    assert_eq!(off3, off2);
+}

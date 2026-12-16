@@ -172,7 +172,14 @@ pub struct SpawnItem {
 /// A sub-agent follow-up turn built by `crate::chat_followup`: `message` is the server-built template the engine
 /// sees (never stored); `digest` + `spawns` are stored as the turn's [`ROLE_SUBAGENT_REPORT`] record.
 #[derive(Clone, Debug, Default)]
-pub struct FollowupTurn { pub run_id: String, pub domain: String, pub message: String, pub digest: String, pub spawns: Vec<SpawnItem> }
+pub struct FollowupTurn {
+    pub run_id: String,
+    pub domain: String,
+    pub message: String,
+    pub digest: String,
+    pub spawns: Vec<SpawnItem>,
+    pub extra_read_dirs: Vec<PathBuf>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MainTriageRef {
@@ -2438,13 +2445,18 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
     }
     let prompt = cli_turn_prompt(ctx.loc, &ctx.system, &retrieval, permission_rules, &history_text, &owner_text);
 
-    let (before, access) = ((run_cfg.provider == "agy").then(|| todo_snapshot(root)), providers::chat_turn_access(root, &ctx.domain, &images).map_err(TurnError::msg)?);
+    let extra_read_dirs: Vec<PathBuf> = ctx.followup.as_ref().map(|f| f.extra_read_dirs.clone()).unwrap_or_default();
+    let (before, access) = (
+        (run_cfg.provider == "agy").then(|| todo_snapshot(root)),
+        providers::chat_turn_access_with_extra(root, &ctx.domain, &images, &extra_read_dirs).map_err(TurnError::msg)?,
+    );
     let run_guard = (run_cfg.chat_permission_mode == brain::ChatPermissionMode::Review && run_cfg.provider == "claude").then(|| {
         chat_permissions::broker().register_run_with_cancel(&ctx.session_id, sink.clone(), &access.read_dirs, &access.secrets, Some(ctx.run_cancel.flags.cancel.clone()))
     });
     let channels = providers::ChatChannels {
         permission: run_guard.as_ref().and_then(|g| sink.as_ref().and_then(|s| s.permission_url()).map(|url| providers::ChatPermissionChannel { nonce: g.nonce.clone(), url })),
         spawn: spawn.and_then(|g| chat_spawns::spawn_url().map(|url| providers::ChatSpawnChannel { nonce: g.nonce.clone(), url })),
+        extra_read_dirs,
     };
     let mut gate = CliDeltaGate::default();
     let run = (!stop()).then(|| {

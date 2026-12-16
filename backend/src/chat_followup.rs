@@ -55,6 +55,8 @@ pub const HOLD_MAX_MINUTES: i64 = 10;
 /// `system_event` kind of the main-session fallback notice (`ref_id` = run id, `:partial` for a partial batch,
 /// `:restart` for a report lost to a restart).
 pub const FALLBACK_KIND: &str = "subagents_done";
+/// Batch / `run_id` prefix for owner-approved Ask Zeno task-session cards (single-card follow-up batches).
+pub const CARD_RUN_PREFIX: &str = "card:";
 const DELIVERY_MAX_CHARS: usize = 4_000;
 const DIGEST_MAX_CHARS: usize = 1_500;
 const REQUEST_MAX_CHARS: usize = 2_000;
@@ -117,7 +119,32 @@ pub fn enable(root: &Path) {
 #[cfg(test)]
 pub(crate) fn forget(root: &Path) { INDEX.lock().unwrap_or_else(|e| e.into_inner()).remove(root); }
 
-fn spawn_ref(p: &ActionProposal) -> Option<&proposals::SpawnRef> { p.spawn.as_ref().filter(|sp| !sp.run_id.is_empty() && !sp.chat_session.is_empty()) }
+struct FollowupTarget {
+    chat_session: String,
+    batch_id: String,
+    followup_at: Option<String>,
+    reported: bool,
+}
+
+/// Follow-up target of a card: a chat sub-agent (`spawn`) batches by its spawning `run_id`; an owner-approved Ask Zeno
+/// task-session card (`chat_followup`, non-group) forms a single-card batch keyed by `card:<proposal_id>`.
+fn followup_target(p: &ActionProposal) -> Option<FollowupTarget> {
+    if let Some(sp) = p.spawn.as_ref().filter(|sp| !sp.run_id.is_empty() && !sp.chat_session.is_empty()) {
+        return Some(FollowupTarget {
+            chat_session: sp.chat_session.clone(), batch_id: sp.run_id.clone(),
+            followup_at: sp.followup_at.clone(), reported: sp.reported,
+        });
+    }
+    if p.group_id.is_none()
+        && let Some(cf) = p.chat_followup.as_ref().filter(|cf| !cf.chat_session.is_empty())
+    {
+        return Some(FollowupTarget {
+            chat_session: cf.chat_session.clone(), batch_id: format!("{CARD_RUN_PREFIX}{}", p.id),
+            followup_at: cf.followup_at.clone(), reported: cf.reported,
+        });
+    }
+    None
+}
 
 fn ensure_built(root: &Path) {
     if with_index(root, |i| i.built) { return; }
@@ -128,13 +155,13 @@ fn ensure_built(root: &Path) {
     let mut lost: BTreeMap<(String, String), Vec<ActionProposal>> = BTreeMap::new();
     for d in Todos::new(root).registry().map(|r| r.domains).unwrap_or_default() {
         for p in proposals::read_domain_proposals(root, &d.id) {
-            let Some(sp) = spawn_ref(&p) else { continue };
+            let Some(ft) = followup_target(&p) else { continue };
             if !DateTime::parse_from_rfc3339(&p.created_at).is_ok_and(|t| t >= cutoff) { continue; }
-            let key = (sp.chat_session.clone(), sp.run_id.clone());
-            if sp.followup_at.is_some() && !sp.reported { lost.entry(key.clone()).or_default().push(p.clone()); }
-            let b = batches.entry(key).or_insert_with(|| Batch { session: sp.chat_session.clone(), run_id: sp.run_id.clone(), ..Default::default() });
+            let key = (ft.chat_session.clone(), ft.batch_id.clone());
+            if ft.followup_at.is_some() && !ft.reported { lost.entry(key.clone()).or_default().push(p.clone()); }
+            let b = batches.entry(key).or_insert_with(|| Batch { session: ft.chat_session.clone(), run_id: ft.batch_id.clone(), ..Default::default() });
             b.cards.insert((p.domain.clone(), p.id.clone()));
-            if sp.followup_at.is_some() { b.reported.insert(p.id.clone()); }
+            if ft.followup_at.is_some() { b.reported.insert(p.id.clone()); }
         }
     }
     batches.retain(|_, b| b.reported.len() < b.cards.len());
@@ -171,12 +198,13 @@ fn recover_lost_report(root: &Path, sid: &str, run_id: &str, cards: Vec<ActionPr
     settle(root, &missing);
 }
 
-/// A chat sub-agent card just queued (`chat_spawns`): watched from now on.
+/// A chat sub-agent (`chat_spawns`) or owner-approved Ask Zeno card (`proposals`) just started: watched from now on.
 pub fn track(root: &Path, card: &ActionProposal) {
     if !enabled(root) { return; }
-    let Some(sp) = spawn_ref(card) else { return };
+    let Some(ft) = followup_target(card) else { return };
+    if ft.followup_at.is_some() { return; }
     with_index(root, |i| {
-        let b = i.batches.entry((sp.chat_session.clone(), sp.run_id.clone())).or_insert_with(|| Batch { session: sp.chat_session.clone(), run_id: sp.run_id.clone(), ..Default::default() });
+        let b = i.batches.entry((ft.chat_session.clone(), ft.batch_id.clone())).or_insert_with(|| Batch { session: ft.chat_session.clone(), run_id: ft.batch_id.clone(), ..Default::default() });
         b.cards.insert((card.domain.clone(), card.id.clone()));
     });
 }
@@ -215,12 +243,14 @@ pub fn child_at(p: ActionProposal, now: DateTime<Utc>) -> Child {
         // Its start was refused or failed at pump time: left to the owner, never started.
         "pending_approval" => ("not_started", non_empty(p.auto_note.as_ref()).or_else(|| non_empty(p.last_error.as_ref()))),
         "executing" => ("running", None),
-        "executed" => match p.receipt.as_ref().filter(|r| r.harvested_at.is_some()).map(|r| r.session_status.as_deref().unwrap_or("")) {
+        "executed" => match p.receipt.as_ref().filter(|r| r.harvested_at.is_some()).map(|r| (r.design_phase.as_deref(), r.session_status.as_deref().unwrap_or(""))) {
             None if !live(&p) => ("expired", None),
             None => ("running", None),
-            Some("failed") => ("failed", None),
-            Some("cancelled") => ("cancelled", None),
-            Some(_) => ("completed", None),
+            // Design-first cards waiting for owner plan approval are not finished yet.
+            Some((Some("design" | "design_ready" | "dispatching"), _)) => ("running", None),
+            Some((_, "failed")) => ("failed", None),
+            Some((_, "cancelled")) => ("cancelled", None),
+            Some((_, _)) => ("completed", None),
         },
         "rejected" => ("stopped", non_empty(p.reject_reason.as_ref())),
         "failed" => ("not_started", non_empty(p.last_error.as_ref())),
@@ -390,6 +420,12 @@ pub fn after_run(root: &Path, sid: &str) {
     if !ready_batches(root, Some(sid), Utc::now()).is_empty() { kick(root, sid, None); }
 }
 
+/// Nudges the follow-up channel for `sid` right after a card harvest (e.g. `proposals::refresh_session_status`).
+pub fn poke(root: &Path, sid: &str) {
+    if crate::runtime::cancelled() || !enabled(root) { return; }
+    if !ready_batches(root, Some(sid), Utc::now()).is_empty() { kick(root, sid, None); }
+}
+
 /// The in-flight mark of a session's follow-up run: cleared however the run ends (panics included), then the owner's
 /// queue gets its turn (it may have held its dispatch behind these follow-ups).
 struct Inflight { root: PathBuf, sid: String }
@@ -454,13 +490,20 @@ fn run_followups(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
     }
 }
 
-/// Sets `spawn.followup_at` on every reported child (never cleared: a child is reported once) and updates the index.
+/// Sets `followup_at` on every reported child (never cleared: a child is reported once) and updates the index.
 fn mark_reported(root: &Path, ready: &Ready) {
     let now = iso_now();
     for c in &ready.children {
-        proposals::update_proposal(root, &c.card.domain, &c.card.id, |doc| match doc.spawn.as_mut() {
-            Some(sp) if sp.followup_at.is_none() => { sp.followup_at = Some(now.clone()); true }
-            _ => false,
+        proposals::update_proposal(root, &c.card.domain, &c.card.id, |doc| {
+            if let Some(sp) = doc.spawn.as_mut() {
+                if sp.followup_at.is_none() { sp.followup_at = Some(now.clone()); return true; }
+            } else if let Some(cf) = doc.chat_followup.as_mut()
+                && cf.followup_at.is_none()
+            {
+                cf.followup_at = Some(now.clone());
+                return true;
+            }
+            false
         });
     }
     with_index(root, |i| {
@@ -474,12 +517,19 @@ fn mark_reported(root: &Path, ready: &Ready) {
     });
 }
 
-/// The report reached the chat or the main session: `spawn.reported` on every child (see `proposals::SpawnRef`).
+/// The report reached the chat or the main session: stamps `reported` on every child.
 fn settle(root: &Path, ready: &Ready) {
     for c in &ready.children {
-        proposals::update_proposal(root, &c.card.domain, &c.card.id, |doc| match doc.spawn.as_mut() {
-            Some(sp) if !sp.reported => { sp.reported = true; true }
-            _ => false,
+        proposals::update_proposal(root, &c.card.domain, &c.card.id, |doc| {
+            if let Some(sp) = doc.spawn.as_mut() {
+                if !sp.reported { sp.reported = true; return true; }
+            } else if let Some(cf) = doc.chat_followup.as_mut()
+                && !cf.reported
+            {
+                cf.reported = true;
+                return true;
+            }
+            false
         });
     }
 }
@@ -496,30 +546,41 @@ fn state_label(loc: i18n::Locale, c: &Child) -> String {
     }
 }
 
-/// `DELIVERY.md` of the child's session directory, else the session's final message (redacted).
-fn delivery_text(p: &ActionProposal) -> Option<String> {
+/// `DELIVERY.md` of the child's session directory, else the full saved session summary (falling back to the clipped
+/// receipt summary), redacted.
+fn delivery_text(root: &Path, p: &ActionProposal) -> Option<String> {
     let r = p.receipt.as_ref()?;
     r.session_dir.as_deref().and_then(|d| task_session::read_delivery_md(Path::new(d)))
+        .or_else(|| proposals::read_session_summary(root, p))
         .or_else(|| r.result_summary.clone()).map(|t| crate::brain::providers::redact_secrets(&t)).filter(|t| !t.trim().is_empty())
 }
 
-/// The owner's message of the spawning turn (`run_id` on its record; the user record before the reply as fallback).
-fn original_request(root: &Path, sid: &str, run_id: &str) -> Option<String> {
-    let msgs = chat::read_session(root, sid).ok().flatten()?.messages;
+/// The owner's message of the originating turn (`run_id` on its record; for a manual card batch `card:<id>`, the
+/// user message right before the assistant message that proposed `<id>`).
+fn originating_user_record<'a>(msgs: &'a [chat::ChatRecord], run_id: &str) -> Option<&'a chat::ChatRecord> {
+    if let Some(card_id) = run_id.strip_prefix(CARD_RUN_PREFIX) {
+        let at = msgs.iter().position(|m| m.role == "assistant" && m.proposal_ids.iter().any(|p| p == card_id))?;
+        return msgs[..at].iter().rev().find(|m| m.role == "user" && !m.steer);
+    }
     let mine = |m: &chat::ChatRecord| m.run_id.as_deref() == Some(run_id);
-    let found = msgs.iter().find(|m| m.role == "user" && !m.steer && mine(m)).or_else(|| {
+    msgs.iter().find(|m| m.role == "user" && !m.steer && mine(m)).or_else(|| {
         let at = msgs.iter().position(|m| m.role == "assistant" && mine(m))?;
         msgs[..at].iter().rev().find(|m| m.role == "user" && !m.steer)
-    })?;
+    })
+}
+
+fn original_request(root: &Path, sid: &str, run_id: &str) -> Option<String> {
+    let msgs = chat::read_session(root, sid).ok().flatten()?.messages;
+    let found = originating_user_record(&msgs, run_id)?;
     Some(found.content.clone()).filter(|t| !t.trim().is_empty())
 }
 
-/// The follow-up turn's domain: the chat session's own (fixed per session); in the main session the spawning
+/// The follow-up turn's domain: the chat session's own (fixed per session); in the main session the originating
 /// turn's focused domain, else `all`.
 fn turn_domain(root: &Path, sid: &str, run_id: &str) -> String {
     let sess = chat::read_session(root, sid).ok().flatten();
     if sid != chat::MAIN_SESSION_ID { return sess.map(|s| s.domain).filter(|d| !d.is_empty()).unwrap_or_else(|| "all".into()); }
-    sess.and_then(|s| s.messages.into_iter().find(|m| m.run_id.as_deref() == Some(run_id) && m.role == "user").and_then(|m| m.event_domain)).unwrap_or_else(|| "all".into())
+    sess.and_then(|s| originating_user_record(&s.messages, run_id).and_then(|m| m.event_domain.clone())).unwrap_or_else(|| "all".into())
 }
 
 /// The engine-side template (`chat_subagent_followup`).
@@ -533,7 +594,7 @@ fn followup_message(root: &Path, sid: &str, ready: &Ready) -> String {
             else { p.payload.acceptance.iter().map(|a| format!("  - {}", untrusted::line(a, 300))).collect::<Vec<_>>().join("\n") };
         let files: Vec<String> = p.receipt.as_ref().and_then(|r| r.delivery.as_ref()).map(|d| d.files.iter().take(MAX_FILES_LISTED).map(|f| format!("`{}`", untrusted::line(&f.name, 120))).collect()).unwrap_or_default();
         let files = if files.is_empty() { prompts::text(loc, "subagent.no_files").to_string() } else { files.join(", ") };
-        let delivery = match delivery_text(p) {
+        let delivery = match delivery_text(root, p) {
             Some(t) => format!("{}\n{}\n{}", untrusted::BEGIN, untrusted::text(&clip(&t, DELIVERY_MAX_CHARS)).trim_end(), untrusted::END),
             None => prompts::text(loc, "subagent.no_delivery").to_string(),
         };
@@ -553,16 +614,38 @@ fn digest(root: &Path, ready: &Ready) -> String {
     let lines: Vec<String> = ready.children.iter().map(|c| {
         let head = format!("{} · {}", untrusted::line(&c.card.payload.title, 80), state_label(loc, c));
         let room = per.saturating_sub(head.chars().count() + 6);
-        let summary = delivery_text(&c.card).filter(|_| room >= 20).map(|t| format!(" — {}", untrusted::line(&t, room))).unwrap_or_default();
+        let summary = delivery_text(root, &c.card).filter(|_| room >= 20).map(|t| format!(" — {}", untrusted::line(&t, room))).unwrap_or_default();
         prompts::tr(loc, "subagent.digest.line", &[("title", &untrusted::line(&c.card.payload.title, 80)), ("state", &state_label(loc, c)), ("summary", &summary)])
     }).collect();
     clip(&lines.join("\n"), DIGEST_MAX_CHARS - 1)
 }
 
+fn followup_read_dirs(domain: &str, ready: &Ready) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let mut push = |raw: &str| {
+        let t = raw.trim();
+        if t.is_empty() { return; }
+        let p = PathBuf::from(t);
+        if p.is_dir() && !out.contains(&p) { out.push(p); }
+    };
+    for c in &ready.children {
+        if domain != "all" && c.card.domain != domain { continue; }
+        push(&c.card.payload.repo_path);
+        if let Some(r) = c.card.receipt.as_ref() {
+            if let Some(wt) = r.worktree_path.as_deref() { push(wt); }
+            if let Some(sd) = r.session_dir.as_deref() { push(sd); }
+        }
+    }
+    out
+}
+
 fn build_turn(root: &Path, sid: &str, ready: &Ready) -> FollowupTurn {
+    let domain = turn_domain(root, sid, &ready.run_id);
+    let extra_read_dirs = followup_read_dirs(&domain, ready);
     FollowupTurn {
-        run_id: ready.run_id.clone(), domain: turn_domain(root, sid, &ready.run_id), message: followup_message(root, sid, ready),
+        run_id: ready.run_id.clone(), domain, message: followup_message(root, sid, ready),
         digest: digest(root, ready), spawns: ready.children.iter().map(Child::item).collect(),
+        extra_read_dirs,
     }
 }
 

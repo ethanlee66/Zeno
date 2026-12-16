@@ -506,3 +506,76 @@ fn a_failed_followup_turn_never_pauses_the_owner_queue() {
     assert!(!q.paused && q.items.is_empty(), "{q:?}");
     assert_eq!(e.main_events().len(), 1, "the failed follow-up fell back to the main session");
 }
+
+#[test]
+fn owner_approved_chat_card_follows_up_via_refresh_with_full_summary() {
+    let e = env(); let r = e.r();
+    let sid = "s_fu0020";
+    let card = proposals::create_session_proposal(r, proposals::CreateSessionProposalInput {
+        domain: "work".into(), session_id: Some(sid.into()), created_by: "ask_zeno".into(),
+        title: "支持 Markdown 图片渲染".into(), prompt: "完成方案 A".into(),
+        acceptance: vec!["解析图片语法".into(), "本地静态图可渲染".into()], ..Default::default()
+    }).unwrap();
+    util::write_json(&r.join(format!("state/chat_sessions/{sid}.json")), &json!({
+        "id": sid, "domain": "work", "title": "博客改图", "created_at": iso_now(), "updated_at": iso_now(),
+        "messages": [
+            {"role": "user", "content": "请帮我按方案 A 改造个人博客图片渲染", "at": iso_now(), "channel": "desktop"},
+            {"role": "assistant", "content": "已生成任务会话卡片。", "at": iso_now(), "proposal_ids": [card.id]},
+        ]
+    })).unwrap();
+
+    let (code, approved) = proposals::approve_session(r, &json!({"confirm": true, "domain": "work", "id": card.id, "expected_hash": card.content_hash})).unwrap();
+    assert_eq!(code, 200, "{approved}");
+    assert_eq!(e.card(&card.id).chat_followup.as_ref().map(|f| f.chat_session.as_str()), Some(sid));
+    assert!(e.card(&card.id).spawn.is_none());
+
+    let (base, server) = canned_server(vec![(200, answer("已按验收清单核对完毕：方案 A 实现完整。"))]);
+    e.brain(&base);
+    let long_summary = format!("已完成方案 A 实现。{}TAIL-MARKER-BEYOND-360", "详细变更说明。".repeat(40));
+    e.finish(&card.id, "completed", &long_summary);
+    // Foreground console status poll harvests with full hooks (no longer swallows notification or follow-up).
+    proposals::FINISHED_NOTICES.with(|n| n.borrow_mut().clear());
+    let (status_code, status_doc) = proposals::refresh_session_status(r, "work", &card.id).unwrap();
+    assert_eq!(status_code, 200, "{status_doc}");
+    assert!(status_doc["proposal"]["receipt"]["harvested_at"].is_string(), "{status_doc}");
+    assert!(s(&status_doc["summary"]).contains("TAIL-MARKER-BEYOND-360"), "{status_doc}");
+    assert_eq!(proposals::FINISHED_NOTICES.with(|n| n.borrow().clone()), vec![card.id.clone()]);
+
+    let bodies = server.join().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert!(bodies[0].contains("请帮我按方案 A 改造个人博客图片渲染"), "original request found via proposal_ids: {}", bodies[0]);
+    assert!(bodies[0].contains("TAIL-MARKER-BEYOND-360"), "full summary sent (not clipped at 360): {}", bodies[0]);
+
+    let msgs = e.messages(sid);
+    let report = msgs.iter().find(|m| m.role == ROLE_SUBAGENT_REPORT).expect("report record");
+    assert_eq!(report.run_id.as_deref(), Some(format!("{CARD_RUN_PREFIX}{}", card.id).as_str()));
+    assert_eq!(msgs.last().unwrap().content, "已按验收清单核对完毕：方案 A 实现完整。");
+    let settled = e.card(&card.id).chat_followup.unwrap();
+    assert!(settled.followup_at.is_some() && settled.reported);
+    // Idempotent on subsequent ticks.
+    e.tick();
+    assert_eq!(e.messages(sid).iter().filter(|m| m.role == ROLE_SUBAGENT_REPORT).count(), 1);
+}
+
+#[test]
+fn design_ready_card_waits_for_implementation_before_followup() {
+    let e = env(); let r = e.r();
+    let sid = "s_fu0021";
+    let card = proposals::create_session_proposal(r, proposals::CreateSessionProposalInput {
+        domain: "work".into(), session_id: Some(sid.into()), created_by: "ask_zeno".into(),
+        title: "先出方案".into(), prompt: "设计并实现".into(), design_first: Some(true),
+        acceptance: vec!["完成实现".into()], ..Default::default()
+    }).unwrap();
+    let (code, approved) = proposals::approve_session(r, &json!({"confirm": true, "domain": "work", "id": card.id, "expected_hash": card.content_hash})).unwrap();
+    assert_eq!(code, 200, "{approved}");
+    // Simulate design_ready harvest.
+    proposals::update_proposal(r, "work", &card.id, |d| {
+        let r = d.receipt.as_mut().unwrap();
+        r.design_phase = Some("design_ready".into());
+        r.harvested_at = Some(iso_now());
+        r.session_status = Some("completed".into());
+        true
+    });
+    assert_eq!(child_of(e.card(&card.id)).state, "running");
+    assert!(ready_batches(r, Some(sid), Utc::now()).is_empty());
+}

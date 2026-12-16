@@ -153,7 +153,6 @@ const ask = {
       : "This will permanently remove its history and attachments.",
     toggleSidebar: "Toggle thread list",
     switchChat: "Switch thread",
-    activeCount: (n: number, max: number) => `${n}/${max} active`,
     emptyParallel: "Start a new thread anytime to have Zeno work on something else at the same time",
   },
   message: {
@@ -378,6 +377,7 @@ const ask = {
     loadFailed: "Couldn't load sub-agent status; retrying shortly",
     durationHm: (h: number, m: number) => `${h}h ${m}m`,
     reportDone: (n: number) => `${n} sub-agent${n === 1 ? "" : "s"} finished`,
+    reportCardDone: "Task session finished",
     reportPartial: "Sub-agent progress",
     reportPending: "not finished yet",
     showRaw: "Show raw report",
@@ -454,16 +454,14 @@ const ask = {
   },
   share: {
     eventKinds: {
-      session_proposal: "Task session card", session_finished: "Task session finished", task_group_done: "Task group summary", bot_action: "Feishu approval", auto_start: "Auto-started", auto_waiting: "Auto-start waiting for files", auto_draft_guard: "Auto-drafting paused", subagents_done: "Sub-agents summary",
+      session_proposal: "Task session card", session_finished: "Task session finished", session_verified: "QA verdict", task_group_done: "Task group summary", bot_action: "Feishu approval", auto_start: "Auto-started", auto_waiting: "Auto-start waiting for files", auto_draft_guard: "Auto-drafting paused", subagents_done: "Sub-agents summary", inbound_hook: "Inbound event", evolution_proposal: "Self-evolution",
     } as Record<string, string>,
     systemEvent: "System update",
-    proposalStatus: {
-      pending_approval: "Pending approval", executing: "Creating", executed: "Session created",
-      failed: "Creation failed", rejected: "Cancelled", expired: "Expired",
-    },
     codingTask: "Coding task",
-    proposalLine: (title: string, status: string) => `Task session card: ${title} (${status})`,
-    draftLine: (target: string, intent: string) => `Reply draft: ${target}${intent ? ` (${intent})` : ""}`,
+    acceptanceCount: (n: number) => `${n} checklist item${n === 1 ? "" : "s"}`,
+    deliveryFiles: (n: number) => `${n} deliverable${n === 1 ? "" : "s"}`,
+    qaStatus: (label: string) => `QA: ${label}`,
+    reviewTask: "Independent review",
     filePrefix: "File · ",
     tooLong: "Too long to share; select fewer messages",
     fileName: (stamp: string) => `zeno-chat-${stamp}.png`,

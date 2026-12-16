@@ -1,11 +1,12 @@
+import { CircleAlert } from "lucide-react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { tr } from "../../i18n";
-import type { ActionProposal, Draft } from "../../types";
 import { MarkdownBody } from "../MarkdownBody";
 import { imageAttachments } from "./chatAttachments";
 import { chosenOptionId, extractChoice, type ChoiceSpec } from "./choice";
 import { ChoiceCard, type ChoiceState } from "./ChoiceCard";
+import { ShareDraftCard, ShareProposalCard, ShareReplyBody, ShareSubagentGroup, ShareTaskGroupCard } from "./ShareCards";
 import type { AskMessage } from "./useAskZeno";
 
 // Everything here stays local: the image is rendered in-page and only ever goes to the clipboard or a download.
@@ -18,24 +19,6 @@ export const isShareable = (m: AskMessage) => m.status !== "running";
 const SHARE_WIDTH = 800;
 const SHARE_BG = "#f3f2ed";
 const MAX_PIXELS_TALL = 16000;
-
-
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-const proposalLine = (p: ActionProposal) => {
-  const t = tr().ask.share;
-  return t.proposalLine(p.payload?.title || t.codingTask, t.proposalStatus[p.status] ?? p.status);
-};
-const draftLine = (d: Draft) => {
-  const t = tr().ask, channels = t.draft.channel;
-  const target = `${channels[d.channel] ?? channels.other} · ${d.to || t.draft.counterpart}`;
-  return t.share.draftLine(target, d.intent ? clip(d.intent.trim(), 40) : "");
-};
-
-function ArtifactLines({ m }: { m: AskMessage }) {
-  const lines = [...(m.proposals ?? []).map(proposalLine), ...(m.drafts ?? []).map(draftLine)];
-  if (!lines.length) return null;
-  return <div className="space-y-0.5 pt-1 text-xs leading-relaxed text-stone-500">{lines.map((l, i) => <div key={i}>{l}</div>)}</div>;
-}
 
 function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShort: (id: string) => string | undefined; replyText?: string }) {
   if (m.role === "user") {
@@ -73,40 +56,78 @@ function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShor
   }
   if (m.role === "subagent_report") {
     const t = tr().ask.subagents;
+    const isCard = m.runId?.startsWith("card:");
+    const heading = isCard ? t.reportCardDone : eventKindLabel("subagents_done");
     return (
       <div className="space-y-2 rounded-xl border border-stone-200/85 bg-[#faf9f6] px-4 py-3">
         <div className="flex items-center gap-2 text-xs text-stone-500">
-          <span className="rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600">{eventKindLabel("subagents_done")}</span>
+          <span className="rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600">{heading}</span>
         </div>
-        <div className="space-y-0.5 text-sm leading-relaxed text-stone-700">
-          {(m.spawns ?? []).map((sp) => (
-            <div key={sp.proposal_id}>{sp.title}<span className="text-stone-400">{` · ${domainShort(sp.domain) ?? sp.domain} · ${sp.state ? t.state[sp.state] : t.reportPending}`}</span></div>
-          ))}
-        </div>
+        {(m.spawns ?? []).length > 0 && (
+          <div className="space-y-0.5 text-sm leading-relaxed text-stone-700">
+            {(m.spawns ?? []).map((sp) => (
+              <div key={sp.proposal_id}>{sp.title}<span className="text-stone-400">{` · ${domainShort(sp.domain) ?? sp.domain} · ${sp.state ? t.state[sp.state] : t.reportPending}`}</span></div>
+            ))}
+          </div>
+        )}
+        {m.content.trim() && (
+          <pre className="whitespace-pre-wrap break-words rounded-lg bg-white/80 px-3 py-2 font-sans text-xs leading-relaxed text-stone-600">{m.content.trim()}</pre>
+        )}
+      </div>
+    );
+  }
+  if (m.role === "system_event" && m.eventKind === "session_proposal" && (m.proposals ?? []).length > 0) {
+    return (
+      <div className="space-y-2.5">
+        {(m.proposals ?? []).map((p) => <ShareProposalCard key={p.id} proposal={p} domainShort={domainShort} />)}
       </div>
     );
   }
   if (m.role === "system_event") {
     const dom = m.eventDomain ? domainShort(m.eventDomain) : undefined;
     return (
-      <div className="space-y-2 rounded-xl border border-stone-200/85 bg-[#faf9f6] px-4 py-3">
+      <div className="space-y-2.5 rounded-xl border border-stone-200/85 bg-[#faf9f6] px-4 py-3">
         <div className="flex items-center gap-2 text-xs text-stone-500">
           <span className="rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600">{eventKindLabel(m.eventKind)}</span>
           {dom && <span className="font-medium text-stone-600">{dom}</span>}
         </div>
         {m.content.trim() && <MarkdownBody markdown={m.content} plain className="leading-[1.7] text-stone-700" />}
-        <ArtifactLines m={m} />
+        {(m.proposals ?? []).length > 0 && (
+          <div className="space-y-2 pt-0.5">
+            {(m.proposals ?? []).map((p) => <ShareProposalCard key={p.id} proposal={p} domainShort={domainShort} />)}
+          </div>
+        )}
       </div>
     );
   }
   const { body, choice } = extractChoice(m.content, false);
+  const showError = Boolean(m.errorText && (m.status === "error" || !body.trim()));
   return (
-    <div className="min-w-0 space-y-1">
-      {body.trim()
-        ? <MarkdownBody markdown={body} plain className="leading-[1.75] text-stone-800" />
-        : m.errorText && <p className="text-sm leading-[1.7] text-stone-500">{m.errorText}</p>}
-      {choice && <div className="pt-2"><ChoiceCard choice={choice} state={choiceStateOf(choice, replyText)} clickable={false} onPick={() => {}} /></div>}
-      <ArtifactLines m={m} />
+    <div className="min-w-0 space-y-2.5">
+      {!!m.spawns?.length && <ShareSubagentGroup spawns={m.spawns} domainShort={domainShort} />}
+      {(body.trim() || m.steers?.some((s) => s.status === "delivered")) && <ShareReplyBody body={body} steers={m.steers} />}
+      {choice && <ChoiceCard choice={choice} state={choiceStateOf(choice, replyText)} clickable={false} onPick={() => {}} />}
+      {!!m.proposals?.length && (
+        <div className="space-y-2.5">
+          {m.proposals.map((p) => <ShareProposalCard key={p.id} proposal={p} domainShort={domainShort} />)}
+        </div>
+      )}
+      {!!m.taskGroups?.length && (
+        <div className="space-y-2.5">
+          {m.taskGroups.map((v) => <ShareTaskGroupCard key={v.group.id} view={v} domainShort={domainShort} />)}
+        </div>
+      )}
+      {!!m.drafts?.length && (
+        <div className="space-y-2">
+          {m.drafts.map((d) => <ShareDraftCard key={d.id} draft={d} domainShort={domainShort} />)}
+        </div>
+      )}
+      {showError && (
+        <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs leading-relaxed text-rose-700">
+          <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 break-words">{m.errorText}</span>
+        </div>
+      )}
     </div>
   );
 }

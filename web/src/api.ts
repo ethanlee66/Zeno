@@ -8,6 +8,7 @@ import type {
   ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, SchedulesConfig, SessionProposalPayload, SourcesConfig, TaskGroupChildResult, TaskGroupView, TodoArtifactDoc, WorkspaceKind,
   TodoWriteResult, UsageBreakdownResponse, UsageRange, VerificationRecord, VerificationResponse, WechatPatch,
 } from "./types";
+import type { SessionEventsResponse } from "./sessionDetailTypes";
 import { getLocale, tr, type Messages } from "./i18n";
 
 export class ApiError extends Error {
@@ -412,7 +413,11 @@ export const stopAutoCard = (domain: DomainId, id: string) =>
 export const sendBackAutoDelivery = (payload: { domain: DomainId; todo_id: string; note?: string; action: "rework" | "manual" }) =>
   post<OkErr>("/api/auto_mode/send_back", payload, "autoSendBack");
 export const fetchSessionProposalStatus = (domain: DomainId, id: string) =>
-  get<OkErr & { proposal: ActionProposal; snapshot: Record<string, unknown> }>("/api/proposals/session/status", { domain, id }, "sessionStatus");
+  get<OkErr & { proposal: ActionProposal; snapshot: Record<string, unknown>; summary?: string | null }>("/api/proposals/session/status", { domain, id }, "sessionStatus");
+export const fetchSessionProposalEvents = (domain: DomainId, id: string, afterSeq = 0, limit = 600) =>
+  get<SessionEventsResponse>("/api/proposals/session/events", { domain, id, after_seq: afterSeq, limit }, "sessionEvents");
+export const sessionProposalStreamUrl = (domain: DomainId, id: string, afterSeq = 0) =>
+  `/api/proposals/session/stream?domain=${encodeURIComponent(domain)}&id=${encodeURIComponent(id)}&after_seq=${afterSeq}`;
 export const fetchRunners = () => get<RunnersConfigResponse>("/api/runners", undefined, "runners");
 export const saveRunners = (body: { active?: string; timeout_secs?: number; runners_config?: Record<string, Record<string, unknown>>; external?: Record<string, ExternalRunnerConfig> }) =>
   post<RunnersConfigResponse>("/api/runners", body, "runners");

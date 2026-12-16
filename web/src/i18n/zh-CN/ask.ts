@@ -152,7 +152,6 @@ const ask = {
       : "删除后将无法恢复该话题的历史记录与附件。",
     toggleSidebar: "展开 / 收起话题列表",
     switchChat: "切换话题",
-    activeCount: (n: number, max: number) => `${n}/${max} 进行中`,
     emptyParallel: "想让 Zeno 同时处理另一件事时，可随时新建话题",
   },
   message: {
@@ -382,6 +381,7 @@ const ask = {
     loadFailed: "读取子任务状态失败，稍后自动重试",
     durationHm: (h: number, m: number) => `${h}小时${m}分`,
     reportDone: (n: number) => `${n} 个子任务已结束`,
+    reportCardDone: "任务会话已结束",
     reportPartial: "子任务进展",
     reportPending: "尚未结束",
     showRaw: "查看原始汇报",
@@ -460,16 +460,14 @@ const ask = {
   // ShareImage (offscreen export)
   share: {
     eventKinds: {
-      session_proposal: "任务会话卡片", session_finished: "任务会话完成", task_group_done: "任务组汇总", bot_action: "飞书审批", auto_start: "全自动启动", auto_waiting: "全自动等附件", auto_draft_guard: "暂停自动起草", subagents_done: "子任务汇总",
+      session_proposal: "任务会话卡片", session_finished: "任务会话完成", session_verified: "质检结论", task_group_done: "任务组汇总", bot_action: "飞书审批", auto_start: "全自动启动", auto_waiting: "全自动等附件", auto_draft_guard: "暂停自动起草", subagents_done: "子任务汇总", inbound_hook: "入站事件", evolution_proposal: "自我进化",
     } as Record<string, string>,
     systemEvent: "系统动态",
-    proposalStatus: {
-      pending_approval: "待审批", executing: "正在创建", executed: "会话已创建",
-      failed: "创建失败", rejected: "已取消", expired: "已过期",
-    },
     codingTask: "编码任务",
-    proposalLine: (title: string, status: string) => `任务会话卡片：${title}（${status}）`,
-    draftLine: (target: string, intent: string) => `回复草稿：${target}${intent ? `（${intent}）` : ""}`,
+    acceptanceCount: (n: number) => `验收清单 ${n}`,
+    deliveryFiles: (n: number) => `交付文件 ${n}`,
+    qaStatus: (label: string) => `质检：${label}`,
+    reviewTask: "独立审查",
     filePrefix: "文件 · ",
     tooLong: "内容太长，请少选几条消息再分享",
     fileName: (stamp: string) => `zeno-对话-${stamp}.png`,

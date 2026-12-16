@@ -232,6 +232,23 @@ pub struct ActionProposal {
     /// once without the owner's approval, never part of the chat's pending cards. Not hashed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spawn: Option<SpawnRef>,
+    /// Follow-up state for an owner-approved Ask Zeno card (non-spawn, non-group): stamped when started (or harvested)
+    /// so `crate::chat_followup` watches it and reports the result back to `session_id` once it finishes. Not hashed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_followup: Option<ChatFollowupRef>,
+}
+
+/// Follow-up tracking for an owner-approved Ask Zeno task session card.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ChatFollowupRef {
+    pub chat_session: String,
+    /// When the follow-up turn started (set by `crate::chat_followup`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub followup_at: Option<String>,
+    /// The report reached the chat or fell back to a main-session notice.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reported: bool,
 }
 
 /// The chat turn that spawned a card (design chat-subagents.md §2.5): the batch is `run_id`, followed up once.
@@ -530,6 +547,27 @@ fn kind_of(repo: &ProjectRepo, use_worktree: bool) -> &'static str {
     if !repo.is_git { SESSION_DIR } else if use_worktree { task_session::WORKTREE } else { task_session::REPO }
 }
 
+/// Default worktree base ref for `repo`: prefers `repo.default_branch` (typically `origin/main`),
+/// except when the matching local branch is strictly ahead of `origin/<branch>` (unpushed local commits,
+/// e.g. right after a local merge) — in which case it uses the local branch so follow-up work builds on top of it.
+fn default_worktree_base_ref(root: &Path, repo: &ProjectRepo) -> String {
+    let Some(base) = repo.default_branch.as_deref() else { return "HEAD".into() };
+    if let Some(local) = base.strip_prefix("origin/") {
+        let repo_path = Path::new(&repo.path);
+        let remote_ref = format!("refs/remotes/{base}");
+        let local_ref = format!("refs/heads/{local}");
+        if let (Some(r_sha), Some(l_sha)) = (
+            crate::merge_watch::rev_parse(root, repo_path, &remote_ref),
+            crate::merge_watch::rev_parse(root, repo_path, &local_ref),
+        ) && r_sha != l_sha
+            && crate::merge_watch::git_out(root, repo_path, &["merge-base", "--is-ancestor", &r_sha, &l_sha], 5.0).code == 0
+        {
+            return local.to_string();
+        }
+    }
+    base.to_string()
+}
+
 fn validate_session_params(root: &Path, domain: &str, id: &str, payload: &mut SessionProposalPayload, p: SessionParams) -> Result<ProjectRepo> {
     let v1 = payload.task_session_version >= task_session::VERSION;
     let explicit = non_empty_str(p.repo_path.as_deref()).or_else(|| non_empty_str(p.repo_name.as_deref()));
@@ -550,7 +588,7 @@ fn validate_session_params(root: &Path, domain: &str, id: &str, payload: &mut Se
     let base_ref = use_worktree.then(|| {
         let c = non_empty_str(p.base_ref.as_deref()).map(str::to_string)
             .or_else(|| payload.base_ref.clone().filter(|_| repo.path == payload.repo_path))
-            .or_else(|| repo.default_branch.clone()).unwrap_or_else(|| "HEAD".into());
+            .unwrap_or_else(|| default_worktree_base_ref(root, &repo));
         if runners::valid_git_ref(&c) { Ok(c) } else { Err(format!("基线分支格式无效：{c}")) }
     }).transpose()?;
     let branch = if use_worktree {
@@ -662,7 +700,9 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
     };
     let kind_req = input.workspace_kind.as_deref().and_then(task_session::normalize_kind);
     let use_worktree = repo.is_git && input.use_worktree.or(kind_req.map(|k| k == task_session::WORKTREE)).unwrap_or(true);
-    let base_ref = use_worktree.then(|| sanitize_optional_branch(input.base_ref.as_deref()).or(repo.default_branch.clone()).unwrap_or_else(|| "HEAD".into()));
+    let base_ref = use_worktree.then(|| {
+        sanitize_optional_branch(input.base_ref.as_deref()).unwrap_or_else(|| default_worktree_base_ref(root, &repo))
+    });
     let branch = use_worktree.then(|| sanitize_optional_branch(input.branch.as_deref()).unwrap_or_else(|| suggest_branch_name(&clean_title, todo_id.as_deref(), &id)));
     let kind = kind_of(&repo, use_worktree);
     let reason = if !input.reason.trim().is_empty() {
@@ -1362,8 +1402,14 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
                 design_phase: doc.payload.design_first.then(|| "design".into()), session_dir,
                 reference_block: (!reference.is_empty()).then_some(reference), ..Default::default()
             });
+            if doc.spawn.is_none() && doc.group_id.is_none()
+                && let Some(sid) = non_empty_str(doc.session_id.as_deref())
+            {
+                doc.chat_followup.get_or_insert_with(|| ChatFollowupRef { chat_session: sid.to_string(), followup_at: None, reported: false });
+            }
             attach_session_artifact(root, &doc, None);
             save_proposal(root, &doc)?;
+            if doc.chat_followup.is_some() { crate::chat_followup::track(root, &doc); }
             Ok((200, json!({"ok": true, "proposal": doc, "todo_moved": todo_moved, "todo": updated_todo})))
         }
         Err(err) => {
@@ -1517,8 +1563,14 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, parsed: &ParsedSessionRe
         None => None,
     };
     doc.updated_at = now;
+    if !design_ready && doc.spawn.is_none() && doc.group_id.is_none() && doc.chat_followup.is_none()
+        && let Some(sid) = non_empty_str(doc.session_id.as_deref())
+    {
+        doc.chat_followup = Some(ChatFollowupRef { chat_session: sid.to_string(), followup_at: None, reported: false });
+    }
     save_proposal(root, &doc)?;
     drop(lock);
+    if !design_ready && doc.chat_followup.is_some() { crate::chat_followup::track(root, &doc); }
 
     match &delivery_md {
         Some(md) => attach_delivery(root, &mut doc, md.as_deref(), parsed.latest_text.as_deref(), true),
@@ -1563,10 +1615,14 @@ pub fn notify_session_finished(root: &Path, doc: &ActionProposal, full_summary: 
     events::notify(root, &format!("[{label}] {}（{st_label}）{snip}", clip(&util::clean(&receipt.title), 50)), &crate::i18n::t(root, if design_ready { "notify.session_design_ready.title" } else { "notify.session_finished.title" }, &[]), &format!("{label} · {st_label}"));
     let body = if final_summary.trim().is_empty() { clip(&util::clean(&receipt.title), 140) }
         else { format!("{}\n{}", clip(&util::clean(&receipt.title), 100), clip(final_summary, 420)) };
-    let _ = crate::chat::append_main_event(root, crate::chat::MainEventInput {
-        kind: "session_finished".into(), domain: Some(domain.into()), ref_id: Some(doc.id.clone()),
-        title: format!("任务会话已结束 · {}（{st_label}）", doc.payload.repo_name), body, proposal_ids: vec![doc.id.clone()],
-    });
+    // Avoid duplicating a passive system_event in main when the card's own chat follow-up will summarize in main.
+    let followup_in_main = !design_ready && doc.chat_followup.as_ref().is_some_and(|f| f.chat_session == crate::chat::MAIN_SESSION_ID);
+    if !followup_in_main {
+        let _ = crate::chat::append_main_event(root, crate::chat::MainEventInput {
+            kind: "session_finished".into(), domain: Some(domain.into()), ref_id: Some(doc.id.clone()),
+            title: format!("任务会话已结束 · {}（{st_label}）", doc.payload.repo_name), body, proposal_ids: vec![doc.id.clone()],
+        });
+    }
     crate::bot::push_session_finished(root, doc, &label, st_label, final_summary);
 }
 
@@ -1688,23 +1744,99 @@ pub fn refresh_session_status(root: &Path, domain: &str, id: &str) -> Result<Htt
     let Some(receipt) = doc.receipt.as_ref() else { return Ok(crate::api::error(400, "该提案尚未创建任务会话")); };
     match runners::poll_status(root, runner_opt(&receipt.runner_id), &receipt.session_id, if receipt.pending_nonce.is_some() { 20 } else { 6 }, 15.0) {
         Ok(snap) => {
-            if let Some(r) = doc.receipt.as_ref().filter(|r| r.harvested_at.is_none())
-                && let Some(parsed) = finished_after(&snap, &r.executed_at, r.pending_nonce.as_deref(), r.nonce_sent_at.as_deref())
-                && let Ok(Some(updated)) = persist_harvest(root, &domain, &id, &parsed, false)
+            if harvest_target(&doc).is_some()
+                && let Some(row) = harvest_probed(root, &doc, &snap, false)
             {
-                if updated.receipt.as_ref().is_some_and(|r| r.design_phase.as_deref() == Some("design_ready")) {
-                    crate::verify::design::on_design_ready(root, &domain, &id);
-                    doc = read_proposal(root, &domain, &id)?.unwrap_or(updated);
-                } else { doc = updated; }
+                let joinable = crate::events::after_harvest_immediate(root, &row);
+                doc = read_proposal(root, &domain, &id)?.unwrap_or(doc);
+                let sid_bg = doc.chat_followup.as_ref().map(|f| f.chat_session.clone())
+                    .or_else(|| doc.spawn.as_ref().map(|s| s.chat_session.clone()));
+                let r_bg = root.to_path_buf();
+                let run_bg = move || {
+                    if let Some((d, pid)) = joinable { crate::task_groups::check_join(&r_bg, &d, &pid); }
+                    crate::auto_mode::tick(&r_bg);
+                    if let Some(sid) = sid_bg.as_deref() { crate::chat_followup::poke(&r_bg, sid); }
+                };
+                if cfg!(test) { run_bg(); } else { std::thread::spawn(run_bg); }
             }
             if doc.receipt.as_ref().is_some_and(|r| (r.link.is_none() && snap.link.is_some()) || (r.provider.is_none() && snap.provider.is_some()) || (r.model.is_none() && snap.model.is_some()) || (r.worktree_path.is_none() && snap.worktree_path.is_some()))
                 && let Some(fresh) = with_locked_proposal(root, &domain, &id, false, |f| f.receipt.as_mut().is_some_and(|r| backfill_receipt(r, &snap.link, &snap.provider, &snap.model, &snap.branch, &snap.worktree_path)))
             {
                 doc = fresh;
             }
-            Ok((200, json!({"ok": true, "proposal": doc, "snapshot": snap})))
+            let summary = read_session_summary(root, &doc);
+            Ok((200, json!({"ok": true, "proposal": doc, "snapshot": snap, "summary": summary})))
         }
         Err(e) => Ok((502, json!({"ok": false, "error": e, "proposal": doc}))),
+    }
+}
+
+pub struct SessionStreamTarget {
+    pub domain: String,
+    pub id: String,
+    pub session_id: String,
+    pub runner_id: String,
+    pub managed: bool,
+    pub proposal: ActionProposal,
+}
+
+pub fn resolve_session_stream_target(root: &Path, domain: &str, id: &str) -> Result<std::result::Result<SessionStreamTarget, Http>> {
+    let (domain, id) = match resolve_proposal_target(root, domain, id)? { Ok(t) => t, Err(resp) => return Ok(Err(resp)) };
+    let Some(doc) = read_proposal(root, &domain, &id)? else { return Ok(Err(not_found())); };
+    let Some(receipt) = doc.receipt.as_ref() else { return Ok(Err(crate::api::error(400, "该提案尚未创建任务会话"))); };
+    let managed = matches!(receipt.runner_id.as_str(), "agy" | "codex" | "opencode")
+        || runners::managed_cli::read_meta(root, &receipt.session_id).ok().flatten().is_some();
+    Ok(Ok(SessionStreamTarget {
+        domain,
+        id,
+        session_id: receipt.session_id.clone(),
+        runner_id: receipt.runner_id.clone(),
+        managed,
+        proposal: doc,
+    }))
+}
+
+/// Returns structured execution events + live snapshot for a task session (`GET /api/proposals/session/events`).
+pub fn session_events_api(root: &Path, domain: &str, id: &str, after_seq: u64, limit: usize) -> Result<Http> {
+    let target = match resolve_session_stream_target(root, domain, id)? {
+        Ok(t) => t,
+        Err(resp) => return Ok(resp),
+    };
+    let cap = limit.clamp(1, 1000);
+    if target.managed {
+        let meta = runners::managed_cli::read_meta(root, &target.session_id)?;
+        let turn_count = meta.as_ref().map_or(1, |m| m.turn_count);
+        let snap = runners::managed_cli::poll_status(root, &target.session_id, 20)?;
+        let events = runners::events::read_events(root, &target.session_id, after_seq, cap);
+        let summary = read_session_summary(root, &target.proposal);
+        return Ok((200, json!({
+            "ok": true,
+            "session_id": target.session_id,
+            "runner_id": target.runner_id,
+            "supports_events": true,
+            "turn_count": turn_count,
+            "snapshot": snap,
+            "events": events,
+            "proposal": target.proposal,
+            "summary": summary,
+        })));
+    }
+    match runners::poll_status(root, runner_opt(&target.runner_id), &target.session_id, 20, 15.0) {
+        Ok(snap) => {
+            let summary = read_session_summary(root, &target.proposal);
+            Ok((200, json!({
+                "ok": true,
+                "session_id": target.session_id,
+                "runner_id": target.runner_id,
+                "supports_events": false,
+                "turn_count": 1,
+                "snapshot": snap,
+                "events": [],
+                "proposal": target.proposal,
+                "summary": summary,
+            })))
+        }
+        Err(e) => Ok((502, json!({"ok": false, "error": e, "proposal": target.proposal}))),
     }
 }
 
@@ -2647,5 +2779,47 @@ mod tests {
         let (code, out) = draft_for_todo(r, &json!({"domain": "work", "todo_id": add_todo(r, "整理季度数据")})).unwrap();
         server.join().unwrap();
         assert_eq!((code, out["proposal"]["payload"]["acceptance"].clone()), (200, json!(["表格按月汇总", "注明数据来源"])), "{out}");
+    }
+
+    #[test]
+    fn default_worktree_base_ref_prefers_local_branch_when_ahead_of_origin() {
+        let tmp = util::test_root();
+        let r = tmp.path();
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo_path = repo_dir.path();
+        let run = |args: &[&str]| {
+            let st = std::process::Command::new("git")
+                .args(["-C", &repo_path.to_string_lossy()])
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t")
+                .status().unwrap();
+            assert!(st.success(), "git {args:?} failed");
+        };
+        run(&["init", "-b", "main"]);
+        fs::write(repo_path.join("a.txt"), "v1\n").unwrap();
+        run(&["add", "a.txt"]);
+        run(&["commit", "-m", "init"]);
+        let c1 = crate::merge_watch::rev_parse(r, repo_path, "HEAD").unwrap();
+        run(&["update-ref", "refs/remotes/origin/main", &c1]);
+
+        let repo = ProjectRepo {
+            name: "demo".into(), path: repo_path.to_string_lossy().into(), exists: true, is_git: true,
+            default_branch: Some("origin/main".into()), keywords: vec![], cnb_repo: None, source: "custom".into(),
+        };
+        // Equal: stays on origin/main.
+        assert_eq!(default_worktree_base_ref(r, &repo), "origin/main");
+
+        // Local main strictly ahead of origin/main: uses local main.
+        fs::write(repo_path.join("a.txt"), "v2\n").unwrap();
+        run(&["add", "a.txt"]);
+        run(&["commit", "-m", "local unpushed"]);
+        assert_eq!(default_worktree_base_ref(r, &repo), "main");
+
+        // Local main behind origin/main: stays on origin/main.
+        let c2 = crate::merge_watch::rev_parse(r, repo_path, "HEAD").unwrap();
+        run(&["update-ref", "refs/remotes/origin/main", &c2]);
+        run(&["reset", "--hard", &c1]);
+        assert_eq!(default_worktree_base_ref(r, &repo), "origin/main");
     }
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ComponentPropsWithRef } from "react";
 import {
   ChevronDown, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, ShieldAlert, Trash2,
 } from "lucide-react";
@@ -15,14 +15,45 @@ export interface SessionListProps {
   activeId: string;
   isNewDraft: boolean;
   streaming: boolean;
-  maxConcurrent: number;
   unreadIds: Set<string>;
   onSelect: (id: string) => void;
   onNew: () => void;
   onDelete: (session: ChatSessionSummary) => void;
 }
 
-function SessionStatusDot({ running, pendingPermission, unread }: { running?: boolean; pendingPermission?: boolean; unread?: boolean }) {
+function RunningSpinner({
+  label, size = "md", className, ...rest
+}: Omit<ComponentPropsWithRef<"span">, "children"> & { label: string; size?: "sm" | "md" }) {
+  return (
+    <span
+      role="status"
+      aria-label={label}
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center text-amber-600",
+        size === "sm" ? "size-3" : "size-4",
+        className,
+      )}
+      {...rest}
+    >
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        aria-hidden="true"
+        className="size-full animate-spin motion-reduce:animate-none"
+      >
+        <circle cx="8" cy="8" r="5.75" stroke="currentColor" strokeWidth="1.75" className="opacity-20" />
+        <path
+          d="M8 2.25A5.75 5.75 0 0 1 13.75 8"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+        />
+      </svg>
+    </span>
+  );
+}
+
+function SessionStatusIndicator({ running, pendingPermission, unread }: { running?: boolean; pendingPermission?: boolean; unread?: boolean }) {
   const t = useT().ask.sessions;
   if (pendingPermission) {
     return (
@@ -37,7 +68,7 @@ function SessionStatusDot({ running, pendingPermission, unread }: { running?: bo
   if (running) {
     return (
       <Tooltip content={t.running}>
-        <span className="inline-flex size-2 shrink-0 rounded-full bg-amber-500 animate-pulse" aria-label={t.running} />
+        <RunningSpinner label={t.running} />
       </Tooltip>
     );
   }
@@ -53,7 +84,7 @@ function SessionStatusDot({ running, pendingPermission, unread }: { running?: bo
 
 function SessionRows({
   sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onDelete, compact,
-}: Omit<SessionListProps, "maxConcurrent" | "onNew"> & { compact?: boolean }) {
+}: Omit<SessionListProps, "onNew"> & { compact?: boolean }) {
   const domains = useDomains();
   const t = useT().ask.sessions;
   const main = sessions.find((s) => s.is_main || s.id === MAIN_SESSION_ID) ?? {
@@ -88,7 +119,7 @@ function SessionRows({
           </div>
           {!compact && <div className="truncate text-xs text-stone-400">{t.mainSub}</div>}
         </div>
-        <SessionStatusDot running={mainRunning} pendingPermission={main.pending_permission} unread={unreadIds.has(MAIN_SESSION_ID)} />
+        <SessionStatusIndicator running={mainRunning} pendingPermission={main.pending_permission} unread={unreadIds.has(MAIN_SESSION_ID)} />
       </button>
 
       <div className="border-t border-stone-200/80 pt-2">
@@ -135,7 +166,7 @@ function SessionRows({
                   </div>
                 </button>
                 <div className="flex shrink-0 items-center gap-1">
-                  <SessionStatusDot running={running} pendingPermission={s.pending_permission} unread={unreadIds.has(s.id)} />
+                  <SessionStatusIndicator running={running} pendingPermission={s.pending_permission} unread={unreadIds.has(s.id)} />
                   <Tooltip content={t.deleteTip}>
                     <button
                       type="button"
@@ -181,8 +212,6 @@ export function SessionSidebar({
   open, onToggle, ...props
 }: SessionListProps & { open: boolean; onToggle: () => void }) {
   const t = useT().ask.sessions;
-  const activeRunningCount = props.sessions.filter((s) => (s.id === props.activeId && !props.isNewDraft ? props.streaming || s.running : s.running)).length
-    + (props.isNewDraft && props.streaming ? 1 : 0);
 
   if (!open) return null;
   return (
@@ -199,12 +228,6 @@ export function SessionSidebar({
           </Button>
         </Tooltip>
       </div>
-      {activeRunningCount > 0 && (
-        <div className="flex items-center gap-1.5 border-b border-stone-200/60 bg-amber-50/60 px-3 py-1.5 text-xs text-amber-800">
-          <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
-          <span className="tabular-nums font-medium">{t.activeCount(activeRunningCount, props.maxConcurrent)}</span>
-        </div>
-      )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2.5">
         <SessionRows {...props} />
       </div>
@@ -214,7 +237,7 @@ export function SessionSidebar({
 
 /** Compact popover switcher + one-click "+ New chat" button for the drawer and collapsed/mobile page header. */
 export function SessionSwitcher({
-  sessions, activeId, isNewDraft, streaming, maxConcurrent, unreadIds, onSelect, onNew, onDelete, showExpandRail, onExpandRail,
+  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onNew, onDelete, showExpandRail, onExpandRail,
 }: SessionListProps & { showExpandRail?: boolean; onExpandRail?: () => void }) {
   const t = useT().ask.sessions;
   const [open, setOpen] = useState(false);
@@ -256,7 +279,7 @@ export function SessionSwitcher({
               {bg.pendingPermission > 0 ? (
                 <span className="inline-flex size-2 shrink-0 rounded-full bg-rose-500" />
               ) : bg.running > 0 ? (
-                <span className="inline-flex size-2 shrink-0 animate-pulse rounded-full bg-amber-500" />
+                <RunningSpinner label={t.running} size="sm" />
               ) : bg.unread > 0 ? (
                 <span className="inline-flex size-2 shrink-0 rounded-full bg-emerald-500" />
               ) : null}
@@ -266,9 +289,7 @@ export function SessionSwitcher({
         </Tooltip>
         <PopoverContent align="start" side="bottom" sideOffset={6} className="w-[288px] max-w-[calc(100vw-24px)] p-2">
           <div className="mb-2 flex items-center justify-between gap-2 px-1">
-            <span className="text-xs font-medium text-stone-500">
-              {bg.running > 0 || streaming ? t.activeCount(bg.running + (streaming ? 1 : 0), maxConcurrent) : t.switchChat}
-            </span>
+            <span className="text-xs font-medium text-stone-500">{t.switchChat}</span>
             <Button variant="secondary" size="xs" onClick={() => { setOpen(false); onNew(); }}>
               <Plus className="h-3.5 w-3.5" />{t.newChat}
             </Button>

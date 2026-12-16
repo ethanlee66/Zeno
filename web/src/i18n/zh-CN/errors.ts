@@ -55,6 +55,7 @@ const errors = {
     autoStop: "停止全自动",
     autoSendBack: "打回交付",
     sessionStatus: "读取任务会话进度",
+    sessionEvents: "读取任务会话运行详情",
     runners: "任务执行器配置",
     runnerModels: "执行器模型列表",
     openSession: "在外部应用打开会话",

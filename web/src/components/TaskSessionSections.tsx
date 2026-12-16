@@ -4,6 +4,7 @@ import { deliverableUrl, fetchTodoArtifact } from "../api";
 import { useDomains } from "../domains";
 import { useT } from "../i18n";
 import type { ActionProposal, AttachmentNote, TaskInputRef } from "../types";
+import type { SessionProgressSummary } from "../sessionDetailTypes";
 import { errMsg, useCopyFeedback } from "../utils/common";
 import { formatWhen } from "../utils/todoMeta";
 import type { ToastFn } from "../utils/useTodoActions";
@@ -12,6 +13,7 @@ import { getEffortDisplay } from "./ask/engineDisplay";
 import { MarkdownBody } from "./MarkdownBody";
 import { NotePickerPopover } from "./notes/NotePickerPopover";
 import { SaveToObsidianDialog } from "./notes/SaveToObsidianDialog";
+import { formatElapsedClock, resolveToolMeta } from "./sessionDetailHelpers";
 import { Badge, Button, Checkbox, Collapsible, CopyIcon, Input, Skeleton, Tooltip } from "./ui";
 
 /** Backend caps (`task_session::MAX_ACCEPTANCE` / `MAX_INPUTS`). */
@@ -32,21 +34,125 @@ export const cleanAcceptance = (items: string[]) => Array.from(new Set(items.map
 export const mentionsSourceFiles = (text: string) => text.includes("[文件]"); // i18n-ignore: matches the collector's attachment marker
 
 const ACTIVE_SESSION_STATUSES = new Set(["running", "working", "in_progress", "executing", "queued", "pending", "waiting", "starting"]);
-export interface LiveSessionSummary { status?: string; isActive: boolean; provider?: string; model?: string; updatedAt?: string; latestText?: string; }
+export interface LiveSessionSummary {
+  status?: string; isActive: boolean; provider?: string; model?: string;
+  startedAt?: string; updatedAt?: string; latestText?: string; fullText?: string;
+  progress?: SessionProgressSummary;
+}
 
 export function parseSessionStatus(raw: Record<string, unknown>): LiveSessionSummary {
   const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
   const status = str(raw.state) ?? str(raw.status);
   const isActive = Boolean(status && ACTIVE_SESSION_STATUSES.has(status.trim().toLowerCase()));
   let latestText: string | undefined;
+  let fullText: string | undefined;
   const messages = Array.isArray(raw.messages) ? raw.messages : [];
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i] as Record<string, unknown>;
     if (str(m?.role)?.toLowerCase() === "user") continue;
     const text = str(m?.text) ?? str(m?.content) ?? str(m?.summary) ?? "";
-    if (text.trim()) { latestText = text.trim().slice(0, 260); break; }
+    if (text.trim()) {
+      fullText = text.trim();
+      latestText = fullText.slice(0, 260);
+      break;
+    }
   }
-  return { status, isActive, provider: str(raw.provider), model: str(raw.model), updatedAt: str(raw.updated_at), latestText };
+  const rawProg = raw.progress && typeof raw.progress === "object" ? (raw.progress as Record<string, unknown>) : null;
+  const progress: SessionProgressSummary | undefined = rawProg ? {
+    step_count: num(rawProg.step_count) ?? 0,
+    active_steps: num(rawProg.active_steps) ?? 0,
+    completed_steps: num(rawProg.completed_steps) ?? 0,
+    current_label: str(rawProg.current_label),
+    current_detail: str(rawProg.current_detail),
+    started_at: str(rawProg.started_at),
+    elapsed_seconds: num(rawProg.elapsed_seconds),
+  } : undefined;
+  return { status, isActive, provider: str(raw.provider), model: str(raw.model), startedAt: str(raw.started_at), updatedAt: str(raw.updated_at), latestText, fullText, progress };
+}
+
+/** True when a polled proposal carries newer status / harvest / QA / follow-up fields than `prev`. */
+export function proposalStatusChanged(prev: ActionProposal, next: ActionProposal): boolean {
+  const [a, b] = [prev.receipt, next.receipt];
+  return prev.status !== next.status || prev.auto_state !== next.auto_state
+    || prev.chat_followup?.followup_at !== next.chat_followup?.followup_at
+    || prev.chat_followup?.reported !== next.chat_followup?.reported
+    || a?.link !== b?.link || a?.model !== b?.model || a?.provider !== b?.provider
+    || a?.design_phase !== b?.design_phase || a?.design_warning !== b?.design_warning
+    || a?.harvested_at !== b?.harvested_at || a?.session_status !== b?.session_status
+    || a?.result_summary !== b?.result_summary
+    || a?.verification_state !== b?.verification_state || a?.verification_verdict !== b?.verification_verdict
+    || a?.delivery?.archived_at !== b?.delivery?.archived_at;
+}
+
+/** Running progress preview (clickable to open live run details) or finished session Markdown summary. */
+export function SessionSummaryBox({ running, latestText, finishedMarkdown, progress, onOpenDetail }: {
+  running: boolean; latestText?: string; finishedMarkdown?: string;
+  progress?: SessionProgressSummary; onOpenDetail?: () => void;
+}) {
+  const tc = useT().verify.card;
+  const td = tc.detail;
+  const [expanded, setExpanded] = useState(false);
+  if (running) {
+    const curLabel = progress?.current_label;
+    const liveLine = curLabel
+      ? curLabel === "thinking"
+        ? td.thinkingNow
+        : curLabel === "responding"
+          ? td.respondingNow
+          : td.executingNow(
+              progress?.current_detail
+                ? `${resolveToolMeta(curLabel).label} ${progress.current_detail}`
+                : resolveToolMeta(curLabel).label,
+            )
+      : latestText || tc.agentWorking;
+    const metaBits = [
+      progress && progress.step_count > 0 ? td.stepCount(progress.step_count) : "",
+      typeof progress?.elapsed_seconds === "number" && progress.elapsed_seconds > 0 ? formatElapsedClock(progress.elapsed_seconds) : "",
+    ].filter(Boolean).join(" · ");
+    if (onOpenDetail) {
+      return (
+        <button
+          type="button"
+          onClick={onOpenDetail}
+          className="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg border border-stone-200/80 bg-white px-3 py-2 text-left text-xs text-stone-600 transition hover:border-indigo-300/80 hover:bg-indigo-50/30 focus-visible:ring-2 focus-visible:ring-indigo-500/40"
+        >
+          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-indigo-500 animate-pulse" />
+          <span className={`min-w-0 flex-1 truncate leading-relaxed ${curLabel || latestText ? "text-stone-700" : "text-stone-400"}`}>
+            {liveLine}
+          </span>
+          {metaBits && <span className="shrink-0 tabular-nums text-stone-400">{metaBits}</span>}
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-stone-400 transition-transform group-hover:translate-x-0.5 group-hover:text-indigo-600" aria-hidden="true" />
+        </button>
+      );
+    }
+    return (
+      <div className="rounded-lg border border-stone-200/80 bg-white px-3 py-2 text-xs text-stone-600">
+        {latestText ? <p className="line-clamp-3 leading-relaxed">{latestText}</p> : <p className="text-stone-400">{tc.agentWorking}</p>}
+      </div>
+    );
+  }
+  const md = finishedMarkdown?.trim();
+  if (!md) return null;
+  const isLong = md.length > 260 || md.split("\n").length > 5;
+  return (
+    <div className="rounded-lg border border-stone-200/80 bg-white px-3 py-2">
+      <div className={!expanded && isLong ? "relative max-h-36 overflow-hidden" : undefined}>
+        <MarkdownBody markdown={md} compact className="text-xs leading-relaxed text-stone-700" />
+        {!expanded && isLong && (
+          <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-white to-transparent" />
+        )}
+      </div>
+      {isLong && (
+        <button
+          type="button" onClick={() => setExpanded((v) => !v)}
+          className="mt-1.5 inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-stone-500 transition hover:text-stone-800"
+        >
+          <span>{expanded ? tc.collapseSummary : tc.expandSummary}</span>
+        </button>
+      )}
+    </div>
+  );
 }
 
 /** Compact metadata strip for an executed task session: workspace, branch, model/effort, and subtle ID copy icon. */

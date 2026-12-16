@@ -1,0 +1,58 @@
+import type { ActionProposal } from "./types";
+
+export interface SessionEventRecord {
+  seq: number;
+  turn: number;
+  ts: string;
+  kind: "turn_start" | "tool_start" | "tool_done" | "text" | "thinking" | "error" | "turn_end" | string;
+  step_id?: string;
+  name?: string;
+  arguments?: Record<string, unknown>;
+  summary?: string;
+  text?: string;
+  ok?: boolean;
+  duration_ms?: number;
+}
+
+export interface SessionProgressSummary {
+  step_count: number;
+  active_steps: number;
+  completed_steps: number;
+  current_label?: string;
+  current_detail?: string;
+  started_at?: string;
+  elapsed_seconds?: number;
+}
+
+export interface SessionMessageItem {
+  role: string;
+  text: string;
+}
+
+export interface SessionSnapshotData {
+  state?: string;
+  status?: string;
+  started_at?: string;
+  updated_at?: string;
+  messages?: SessionMessageItem[];
+  link?: string;
+  provider?: string;
+  model?: string;
+  branch?: string;
+  worktree_path?: string;
+  error?: string;
+  progress?: SessionProgressSummary;
+}
+
+export interface SessionEventsResponse {
+  ok: boolean;
+  error?: string;
+  session_id: string;
+  runner_id: string;
+  supports_events: boolean;
+  turn_count: number;
+  snapshot: SessionSnapshotData;
+  events: SessionEventRecord[];
+  proposal?: ActionProposal;
+  summary?: string | null;
+}

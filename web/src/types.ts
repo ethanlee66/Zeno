@@ -408,6 +408,8 @@ export interface ActionProposal {
   waiting_inputs?: WaitingInputs | null;
   /** Ask Zeno chat sub-agent (`created_by: "ask_zeno_spawn"`): the chat and run that spawned it. */
   spawn?: { chat_session: string; run_id: string; followup_at?: string | null; reported?: boolean } | null;
+  /** Owner-approved Ask Zeno task-session card follow-up state. */
+  chat_followup?: { chat_session: string; followup_at?: string | null; reported?: boolean } | null;
 }
 export interface WaitingInputs { files: string[]; picks?: string[]; since: string; }
 export type AutoState = "queued" | "started" | "stopped" | "manual";

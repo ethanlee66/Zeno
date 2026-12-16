@@ -256,14 +256,15 @@ export function SpawnStateChip({ state }: { state?: SpawnState }) {
  * The stored user side of a follow-up turn: which sub-agents ended (rows open their card), with the server's raw digest
  * on demand. Any child without a terminal state means a partial report (some were still running).
  */
-export function SubagentReport({ spawns, digest, clock, hint, onOpenCard }: {
-  spawns: SpawnItem[]; digest: string; clock: string; hint?: string | null; onOpenCard: (target: SpawnCardTarget) => void;
+export function SubagentReport({ spawns, digest, clock, hint, runId, onOpenCard }: {
+  spawns: SpawnItem[]; digest: string; clock: string; hint?: string | null; runId?: string; onOpenCard: (target: SpawnCardTarget) => void;
 }) {
   const tt = useT(), t = tt.ask.subagents;
   const domains = useDomains();
   const [open, setOpen] = useState(false);
   const [rawOpen, setRawOpen] = useState(false);
   const partial = !spawns.length || spawns.some((s) => !isTerminalSpawn(s.state));
+  const heading = partial ? t.reportPartial : runId?.startsWith("card:") ? t.reportCardDone : t.reportDone(spawns.length);
   return (
     <div className="space-y-2 rounded-xl border border-stone-200/85 bg-[#faf9f6] px-3.5 py-2.5">
       <button
@@ -271,7 +272,7 @@ export function SubagentReport({ spawns, digest, clock, hint, onOpenCard }: {
         className="flex w-full items-center gap-2 text-left text-xs text-stone-500"
       >
         <Layers className="h-3.5 w-3.5 shrink-0 text-stone-400" />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium text-stone-700">{partial ? t.reportPartial : t.reportDone(spawns.length)}</span>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-stone-700">{heading}</span>
         {hint && <span className="shrink-0">{hint}</span>}
         {clock && <span className="shrink-0 tabular-nums">{clock}</span>}
         {spawns.length > 0 && <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 text-stone-400 transition-transform", open && "rotate-180")} />}
