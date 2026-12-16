@@ -73,15 +73,35 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
   </tr>
 </table>
 
-> **Platform:** **macOS first** (Electron tray desktop app, Keychain, calendar, PDFKit). **Linux is experimental** (backend, CLIs, web console; env-var tokens, `pdftotext` for PDFs; no desktop app or calendar). **Windows is not supported.**
+> **Platform:** **macOS first** (Electron tray desktop app, Keychain, calendar, PDFKit). **Linux is experimental** (backend, CLIs, web console, plus experimental `AppImage` / `.deb` desktop packages; env-var tokens, `pdftotext` for PDFs, no calendar). **Windows is not supported** (use WSL2 with the Linux build).
 
 ---
 
 ## Quick Start
 
-**Requirements:** macOS or Linux, **Rust ≥ 1.89**, **Node.js ≥ 20**, **pnpm** (`corepack enable`). `lark-cli` is only needed if you enable Feishu.
+### 1. Download a Prebuilt Release (Recommended)
 
-### 1. Try Demo Mode in 60 Seconds
+Grab the latest build from **GitHub Releases** — no source checkout, Rust, or Node.js required:
+
+- **macOS Apple Silicon (`arm64`)**: download `Zeno-*-mac-arm64.dmg` and drag `Zeno.app` to `/Applications`. Because releases are ad-hoc signed (no Apple Developer certificate), clear quarantine once before opening:
+  ```bash
+  xattr -cr /Applications/Zeno.app
+  ```
+- **Linux (`x64`)**: download `Zeno-*-linux-*.AppImage` / `.deb` (experimental desktop app) or `zeno-*-linux-x64.tar.gz` (CLI + Web console).
+- **Standalone CLI + Web tarball** (`darwin-arm64` / `linux-x64`):
+  ```bash
+  tar -xzf zeno-*.tar.gz && cd zeno-*
+  ./bin/zeno-server --demo    # try Demo Mode at http://127.0.0.1:3721
+  ```
+
+On first launch, pick or confirm your [separate data folder](docs/configuration.md) (default `~/ZenoData`), then set up your domains in **Settings → Domains & sources** and pick an AI engine (local CLI such as Claude Code / `agy` / Codex / OpenCode, or an API key via Fast Brain; see [docs/ai-engines.md](docs/ai-engines.md)) in **Settings → AI engine**. `lark-cli` is only needed if you enable Feishu.
+
+### 2. Build from Source
+
+**Requirements:** macOS or Linux, **Rust ≥ 1.89**, **Node.js ≥ 20**, **pnpm** (`corepack enable`).
+
+<details>
+<summary><strong>Demo Mode &amp; CLI / Web Console from Source</strong></summary>
 
 ```bash
 git clone <repo-url> zeno && cd zeno
@@ -89,22 +109,9 @@ git clone <repo-url> zeno && cd zeno
 backend/target/release/zeno-server --demo       # http://127.0.0.1:3721 (--reset, --locale en|zh-CN)
 ```
 
-Runs on a throwaway data root (`$TMPDIR/zeno-demo`) with sample domains and todos. All collectors are off and AI auto-triage is paused — nothing is fetched or billed. Works with zero external integrations too (manual todos, `N` quick-add, queue drops in `inbox/wechat/queue/`).
+Demo Mode runs on a throwaway data root (`$TMPDIR/zeno-demo`) with sample domains and todos — all collectors are off and AI auto-triage is paused.
 
-### 2. Run with Your Own Data
-
-Your config, todos, and memory always live in a [separate data folder](docs/configuration.md) (default `~/ZenoData`, overridable via `ZENO_ROOT` / `--root`) — never inside the code checkout.
-
-<details>
-<summary><strong>Option A: macOS Desktop App (Recommended)</strong></summary>
-
-1. Build and install `Zeno.app` (see [desktop/README.md](desktop/README.md)).
-2. Launch it to pick/initialize your data folder (default `~/ZenoData`), then configure your AI engine in **Settings → AI engine** and manage background services from the tray menu.
-
-</details>
-
-<details>
-<summary><strong>Option B: CLI &amp; Web Console</strong></summary>
+To run against your own data folder (`~/ZenoData`, overridable via `ZENO_ROOT` / `--root`):
 
 ```bash
 backend/target/release/zeno-runtime init-root --root ~/ZenoData
@@ -115,7 +122,7 @@ zeno-sync     # incremental collection (--only <domain|wechat|feishu>)
 zeno-status   # status panel
 ```
 
-Next, pick an AI engine in **Settings → AI engine** (Claude Code or `agy` recommended; details in [docs/ai-engines.md](docs/ai-engines.md)) and optionally install `launchd` agents ([docs/background-services.md](docs/background-services.md)).
+Optionally install `launchd` agents ([docs/background-services.md](docs/background-services.md)), or build and install `Zeno.app` locally (see [desktop/README.md](desktop/README.md)).
 
 </details>
 

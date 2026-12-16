@@ -73,15 +73,35 @@
   </tr>
 </table>
 
-> **平台支持：** **macOS 优先**（Electron 托盘桌面端、Keychain、系统日历、PDFKit）；**Linux 实验性**（后端 / CLI / Web 控制台，Token 走环境变量，PDF 附件需 `pdftotext`，无桌面端与日历）；**Windows 不支持**。
+> **平台支持：** **macOS 优先**（Electron 托盘桌面端、Keychain、系统日历、PDFKit）；**Linux 实验性**（后端 / CLI / Web 控制台及实验性 `AppImage` / `.deb` 桌面端，Token 走环境变量，PDF 附件需 `pdftotext`，无日历）；**Windows 不支持**（可使用 WSL2 运行 Linux 版）。
 
 ---
 
 ## 快速开始
 
-**环境要求：** macOS 或 Linux、**Rust ≥ 1.89**、**Node.js ≥ 20**、**pnpm**（`corepack enable`）；启用飞书时还需 `lark-cli`。
+### 1. 直接下载安装包（推荐，无需编译）
 
-### 1. 一分钟体验演示模式
+从 **GitHub Releases** 页面下载对应平台的预编译包——不需要拉源码，也无需安装 Rust 或 Node.js：
+
+- **macOS Apple Silicon（`arm64`）**：下载 `Zeno-*-mac-arm64.dmg`，将 `Zeno.app` 拖入「应用程序」。因当前版本使用 ad-hoc 自签名（无 Apple 开发者证书与公证），首次打开前请在终端执行一次：
+  ```bash
+  xattr -cr /Applications/Zeno.app
+  ```
+- **Linux（`x64`）**：下载 `Zeno-*-linux-*.AppImage` / `.deb`（实验性桌面端），或下载 `zeno-*-linux-x64.tar.gz`（CLI + Web 控制台）。
+- **命令行 + Web 压缩包**（`darwin-arm64` / `linux-x64`）：
+  ```bash
+  tar -xzf zeno-*.tar.gz && cd zeno-*
+  ./bin/zeno-server --demo    # 体验演示模式：http://127.0.0.1:3721
+  ```
+
+首次启动后确认[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`），随后在**设置 → 域与数据源**配置你的域，并在**设置 → AI 引擎**选好本机 AI CLI（Claude Code / `agy` / Codex / OpenCode）或直接填 API Key 使用 Fast Brain（详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)）即可开始使用。仅在接入飞书时才需要安装 `lark-cli`。
+
+### 2. 从源码构建
+
+**环境要求：** macOS 或 Linux、**Rust ≥ 1.89**、**Node.js ≥ 20**、**pnpm**（`corepack enable`）。
+
+<details>
+<summary><strong>展开查看：演示模式与源码运行方式</strong></summary>
 
 ```bash
 git clone <repo-url> zeno && cd zeno
@@ -89,22 +109,9 @@ git clone <repo-url> zeno && cd zeno
 backend/target/release/zeno-server --demo       # http://127.0.0.1:3721（可加 --reset、--locale en|zh-CN）
 ```
 
-演示模式运行在一次性目录（`$TMPDIR/zeno-demo`），内置示例域与待办；所有采集器关闭、AI 自动分拣暂停，不抓数据也不产生费用。不接任何外部服务也能直接用（手动待办、按 `N` 快速新增、`inbox/wechat/queue/` 文件投递）。
+演示模式运行在一次性目录（`$TMPDIR/zeno-demo`），内置示例域与待办；所有采集器关闭、AI 自动分拣暂停，不抓数据也不产生费用。
 
-### 2. 使用你自己的数据
-
-配置、待办与记忆始终存放在代码目录之外的[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`，可通过 `ZENO_ROOT` / `--root` 指定）。
-
-<details>
-<summary><strong>方式 A：macOS 桌面端（推荐）</strong></summary>
-
-1. 构建并安装 `Zeno.app`（见 [desktop/README.md](desktop/README.md)）。
-2. 启动后选择 / 初始化数据目录（默认 `~/ZenoData`），在**设置 → AI 引擎**选好引擎，即可由托盘统一托管后台服务。
-
-</details>
-
-<details>
-<summary><strong>方式 B：命令行 + Web 控制台</strong></summary>
+使用你自己的数据目录（默认 `~/ZenoData`，可通过 `ZENO_ROOT` / `--root` 指定）：
 
 ```bash
 backend/target/release/zeno-runtime init-root --root ~/ZenoData
@@ -115,7 +122,7 @@ zeno-sync     # 增量采集（--only <域|wechat|feishu>）
 zeno-status   # 状态面板
 ```
 
-随后在**设置 → AI 引擎**中选择引擎（推荐 Claude Code 或 `agy`，详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)），需要后台常驻时可配置 `launchd`（[docs/zh-CN/background-services.md](docs/zh-CN/background-services.md)）。
+需要后台常驻时可配置 `launchd`（[docs/zh-CN/background-services.md](docs/zh-CN/background-services.md)），或本地构建安装 `Zeno.app`（见 [desktop/README.md](desktop/README.md)）。
 
 </details>
 
