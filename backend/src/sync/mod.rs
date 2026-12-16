@@ -4,6 +4,8 @@ pub mod feishu;
 pub mod git;
 pub mod mail;
 pub mod wechat;
+pub mod wecom;
+pub mod wecom_ws;
 
 use crate::{sources::{self, Collector}, todos::Todos, util::{self, Lock, Result, s}};
 use indexmap::IndexSet;
@@ -83,7 +85,7 @@ pub fn normalize_only(root: &Path, raw: &str) -> Result<String> {
 pub fn resolve_only(root: &Path, raw: &str) -> Result<Option<String>> {
     let only = raw.trim().to_lowercase();
     if only.is_empty() || only == "all" { return Ok(Some("all".into())); }
-    if matches!(only.as_str(), "wechat" | "feishu" | "mail") { return Ok(Some(only)); }
+    if matches!(only.as_str(), "wechat" | "feishu" | "wecom" | "mail") { return Ok(Some(only)); }
     let reg = Todos::new(root).registry()?;
     let Some(domain) = reg.resolve(&only) else { return Ok(None) };
     let (_, cols) = sources::load(root, &reg)?;
@@ -103,6 +105,7 @@ fn collect(root: &Path, col: &Collector, seen: &mut Value, cursors: &Value) -> R
     let out = root.join(col.out_rel());
     match col.kind.as_str() {
         "feishu" => feishu::sync(root, col, seen, &cursors[&col.source_key]),
+        "wecom" => wecom::sync(root, &col.config, &out),
         "gitlab" => git::gitlab(root, &col.config, &out),
         "cnb" => git::cnb(root, &col.config, &out),
         "github" => git::github(root, &col.config, &out),
@@ -131,7 +134,7 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
     let mut seen = state_object(root, "state/seen_ids.json")?;
     let (mut cursors, mut results) = (obj(&previous["cursors"]), json!({}));
     let selected: Vec<_> = collectors.iter().filter(|c| match only.as_str() {
-        "all" => true, "wechat" => false, "feishu" => c.kind == "feishu", "mail" => c.kind == "mail", _ => c.domain == only,
+        "all" => true, "wechat" => false, "feishu" => c.kind == "feishu", "wecom" => c.kind == "wecom", "mail" => c.kind == "mail", _ => c.domain == only,
     }).collect();
     for chunk in selected.chunks(6) {
         let outcomes = std::thread::scope(|scope| {

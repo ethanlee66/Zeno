@@ -8,8 +8,8 @@ import { loadDesktopConfig, saveDesktopConfig } from "../main/config";
 import { BACKEND_BINARIES, buildChildPath, readRuntimeJson, resolveBackendDir, resolveWorkspace } from "../main/paths";
 import {
   botConfigSignature, FEISHU_BOT_CONFIG_INVALID_EXIT, getCatchupSlotKey, isPrescreenDue, isRemindersDue,
-  matchRhythmSlot, readBotEnabled, readPrescreenSettings, readSchedulesConfig, runDueRhythms,
-  shouldRestartFeishuBot, type DaemonStatusItem, type RhythmKind, type RhythmMode,
+  matchRhythmSlot, readBotEnabled, readPrescreenSettings, readSchedulesConfig, readWecomStreamEnabled, runDueRhythms,
+  shouldRestartFeishuBot, wecomStreamSignature, type DaemonStatusItem, type RhythmKind, type RhythmMode,
 } from "../main/supervisor";
 
 const dec = (day: number, h: number, m: number, s = 0) => new Date(2026, 11, day, h, m, s);
@@ -306,6 +306,25 @@ describe("desktop supervisor rhythm scheduling", () => {
       writeJson(botFile, botCfg("personal_bot")); assert.notEqual(botConfigSignature(dir), blocked);
       writeJson(botFile, botCfg("acme")); assert.equal(botConfigSignature(dir), blocked);
       writeJson(path.join(dir, "config", "sources.json"), { domains: {} }); assert.notEqual(botConfigSignature(dir), blocked);
+    });
+  });
+
+  it("enables wecom-events daemon only when an enabled wecom collector has stream_enabled and bot_id", () => {
+    withTempDir("zeno-wecom-cfg-", (dir) => {
+      const srcFile = path.join(dir, "config", "sources.json");
+      assert.equal(readWecomStreamEnabled(dir), false);
+      for (const [cfg, expected] of [
+        [{ domains: { work: { wecom: { enabled: true, stream_enabled: false, bot_id: "bot_1" } } } }, false],
+        [{ domains: { work: { wecom: { enabled: true, stream_enabled: true, bot_id: "" } } } }, false],
+        [{ domains: { work: { wecom: { enabled: false, stream_enabled: true, bot_id: "bot_1" } } } }, false],
+        [{ domains: { work: { wecom: { enabled: true, stream_enabled: true, bot_id: "bot_1" } } } }, true],
+      ] as const) {
+        writeJson(srcFile, cfg);
+        assert.equal(readWecomStreamEnabled(dir), expected);
+      }
+      const sig1 = wecomStreamSignature(dir);
+      writeJson(srcFile, { domains: { work: { wecom: { enabled: true, stream_enabled: true, bot_id: "bot_2" } } } });
+      assert.notEqual(wecomStreamSignature(dir), sig1);
     });
   });
 });

@@ -31,7 +31,7 @@ fn parse_external_refs(args: &Value) -> Result<Vec<String>> {
         let raw = s(item);
         if raw.trim().is_empty() { continue; }
         let Some(norm) = normalize_external_ref(&raw) else {
-            return Err(format!("external_refs 格式无效：{}（支持 cnb:pr:/cnb:issue:、gitlab:mr:/gitlab:issue:/gitlab:todo:、github:pr:/github:issue:、feishu:task:、dingtalk:todo:、commit:、deploy: 或对应 PR/MR/Issue URL）", raw.trim()));
+            return Err(format!("external_refs 格式无效：{}（支持 cnb:pr:/cnb:issue:、gitlab:mr:/gitlab:issue:/gitlab:todo:、github:pr:/github:issue:、feishu:task:、wecom:todo:/wecom:approval:、dingtalk:todo:、commit:、deploy: 或对应 PR/MR/Issue URL）", raw.trim()));
         };
         if !out.iter().any(|e| e.eq_ignore_ascii_case(&norm)) { out.push(norm); }
     }
@@ -508,7 +508,7 @@ impl RepoForge {
 
 #[derive(Default)]
 struct ExternalTracker {
-    feishu: SourceState, dingtalk: SourceState, gitlab_todos: SourceState,
+    feishu: SourceState, wecom_todos: SourceState, wecom_approvals: SourceState, dingtalk: SourceState, gitlab_todos: SourceState,
     gitlab_mrs: GitLabKind, gitlab_issues: GitLabKind, cnb: RepoForge, github: RepoForge,
     local_commits: Vec<(String, String)>,
 }
@@ -627,6 +627,8 @@ fn check_external_ref_status(tr: &ExternalTracker, ext_ref: &str) -> Value {
     if let Some(r) = lower.strip_prefix("gitlab:issue:") { return tr.gitlab_issues.check(ext_ref, &lower, r, '#', gl_en, gl_ok); }
     if lower.starts_with("gitlab:todo:") { return tr.gitlab_todos.check(ext_ref, "gitlab", &lower); }
     if lower.starts_with("feishu:task:") { return tr.feishu.check(ext_ref, "feishu", &lower); }
+    if lower.starts_with("wecom:todo:") { return tr.wecom_todos.check(ext_ref, "wecom", &lower); }
+    if lower.starts_with("wecom:approval:") { return tr.wecom_approvals.check(ext_ref, "wecom", &lower); }
     if lower.starts_with("dingtalk:todo:") { return tr.dingtalk.check(ext_ref, "dingtalk", &lower); }
     if let Some(r) = lower.strip_prefix("commit:") {
         let (want_repo, want_sha) = r.rsplit_once('@').map_or((None, r), |(rp, sha)| (Some(rp), sha));
@@ -705,6 +707,32 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
                 });
                 collectors["feishu"] = json!({"messages": msgs, "remaining": rem, "truncated": rem > 0, "flags": array(&latest["flags"]), "tasks": tasks, "incomplete": latest["incomplete"] == true, "errors": errs, "warnings": warns});
             }
+            "wecom" => {
+                let doc = util::read_json(&base.join("wecom_api.json"));
+                let healthy = doc_healthy(&doc);
+                let todo_en = col.config.get("collect_todos").and_then(Value::as_bool).unwrap_or(true);
+                tracker.wecom_todos = SourceState { enabled: todo_en, healthy: todo_en && healthy, truncated: false, open: BTreeMap::new() };
+                let wc_todos = stamp_refs(array(&doc["todos"]).to_vec(), &mut tracker.wecom_todos.open, |it| {
+                    let wid = s(&it["id"]).trim().to_string();
+                    (!wid.is_empty()).then(|| normalize_external_ref(&format!("wecom:todo:{wid}"))).flatten()
+                        .map(|rid| (rid, s(&it["title"]), it["is_done"] != true))
+                });
+                let app_en = col.config["collect_approvals"] == true;
+                tracker.wecom_approvals = SourceState { enabled: app_en, healthy: app_en && healthy, truncated: false, open: BTreeMap::new() };
+                let wc_approvals = stamp_refs(array(&doc["approvals"]).to_vec(), &mut tracker.wecom_approvals.open, |it| {
+                    let aid = s(&it["id"]).trim().to_string();
+                    (!aid.is_empty()).then(|| normalize_external_ref(&format!("wecom:approval:{aid}"))).flatten()
+                        .map(|rid| (rid, s(&it["title"]), it["is_done"] != true))
+                });
+                let (wc_events, wc_rem) = filter(array(&doc["events"]).to_vec());
+                collectors["wecom"] = json!({
+                    "api_status": s(&doc["api_status"]), "stale": doc["stale"] == true, "errors": array(&doc["errors"]),
+                    "warnings": array(&doc["warnings"]), "stream_enabled": doc["stream_enabled"] == true,
+                    "todos": wc_todos, "schedules": array(&doc["schedules"]), "meetings": array(&doc["meetings"]),
+                    "sessions": array(&doc["sessions"]), "approvals": wc_approvals,
+                    "events": wc_events, "events_remaining": wc_rem,
+                });
+            }
             "dingtalk" => {
                 let doc = util::read_json(&base.join("dingtalk_api.json"));
                 let en = !s(&col.config["union_id"]).trim().is_empty() && col.config.get("collect_todos").and_then(Value::as_bool).unwrap_or(true);
@@ -753,7 +781,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     if only_unreviewed && !api.mcp_actor.is_chat() {
         if let Some(event) = triage_event(api, domain, args) {
             let mail_served: Vec<Value> = collectors["mail"].as_object().into_iter().flat_map(|m| m.values()).flat_map(|a| array(&a["messages"]).to_vec()).collect();
-            let served: Vec<(String, String)> = wechat_messages.iter().chain(array(&collectors["feishu"]["messages"]).iter()).chain(mail_served.iter())
+            let served: Vec<(String, String)> = wechat_messages.iter().chain(array(&collectors["feishu"]["messages"]).iter()).chain(array(&collectors["wecom"]["events"]).iter()).chain(mail_served.iter())
                 .map(|r| s(&r["id"])).filter(|id| !id.is_empty()).map(|id| (id, domain.to_string())).collect();
             if let Err(e) = crate::triage_ledger::record_served(&api.root, &event, &served) {
                 crate::events::log(&api.root, &format!("Triage ledger: recording served ids failed: {e}"));

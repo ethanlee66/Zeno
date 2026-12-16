@@ -7,7 +7,7 @@ use zeno::{events, runtime};
 struct Args {
     #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::legacy::default_root())]
     root: PathBuf,
-    #[arg(long, value_parser = ["watch", "feishu-stream", "feishu-bot", "catchup", "prescreen", "health", "reminders", "housekeeping", "memory-dream", "verify-worker", "runner-worker"])]
+    #[arg(long, value_parser = ["watch", "feishu-stream", "wecom-stream", "feishu-bot", "catchup", "prescreen", "health", "reminders", "housekeeping", "memory-dream", "verify-worker", "runner-worker"])]
     mode: String,
     #[arg(long)] session: Option<String>,
     #[arg(long)] dry_run: bool,

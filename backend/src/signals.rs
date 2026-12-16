@@ -66,6 +66,7 @@ impl Signals {
     pub fn is_at_me(&self, msg: &Value, channel: &str) -> bool {
         if channel == "mail" { return msg["is_direct"] == true; }
         if channel == "feishu" { return s(&msg["source_tag"]) == "at_me"; }
+        if channel == "wecom" { return s(&msg["source_tag"]) == "at_me" || msg["at_me"] == true; }
         if msg["at_me"] == true { return true; }
         let content = s(&msg["content"]).trim().to_lowercase();
         self.aliases.iter().any(|a| {
@@ -78,6 +79,7 @@ impl Signals {
         if channel == "mail" { return mail_actionable(msg); }
         if s(&msg["content"]).trim().is_empty() { return false; }
         if channel == "feishu" { return !["bot", "app"].contains(&s(&msg["sender_type"]).trim().to_lowercase().as_str()); }
+        if channel == "wecom" { return s(&msg["source_tag"]) != "event"; }
         self.allow_filehelper || !(s(&msg["chat_username"]).eq_ignore_ascii_case("filehelper") || s(&msg["chat_name"]).contains("文件传输助手"))
     }
 
@@ -111,6 +113,9 @@ impl Signals {
         }
         if channel == "feishu" {
             return match s(&msg["source_tag"]).as_str() { "at_me" => Some("feishu_at_me"), "p2p" => Some("feishu_p2p"), _ => None };
+        }
+        if channel == "wecom" {
+            return match s(&msg["source_tag"]).as_str() { "at_me" => Some("wecom_at_me"), "p2p" => Some("wecom_p2p"), _ => None };
         }
         if self.is_at_me(msg, channel) { return Some("wechat_at_me"); }
         let (dir, kind) = (s(&msg["direction"]), s(&msg["chat_type"]));

@@ -25,7 +25,7 @@ pub fn id(raw: &Value) -> String {
     format!("h:{}", util::sha256(util::spaced_json(raw, true), 16))
 }
 
-fn wait(seconds: u64) {
+pub(crate) fn wait_cancelable(seconds: u64) {
     let end = Instant::now() + Duration::from_secs(seconds);
     while !runtime::cancelled() && Instant::now() < end { std::thread::sleep(Duration::from_millis(100)); }
 }
@@ -42,7 +42,7 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
             Ok(c) => c,
             Err(e) => {
                 log(root, &format!("Failed to start stream {}: {}", spec.key, redact(&e.to_string(), 160)));
-                wait(backoff); backoff = (backoff * 2).min(600); continue;
+                wait_cancelable(backoff); backoff = (backoff * 2).min(600); continue;
             }
         };
         let (group, started, stderr) = (ChildGroup::track_child(&child), Instant::now(), child.stderr.take().unwrap());
@@ -78,7 +78,7 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
         if runtime::cancelled() { break; }
         if started.elapsed().as_secs() >= 300 { backoff = 3; }
         log(root, &format!("Stream {} exited ({status:?}); retry in {backoff}s. {}", spec.key, redact(&stderr, 240)));
-        wait(backoff);
+        wait_cancelable(backoff);
         backoff = (backoff * 2).min(600);
     }
 }
@@ -89,47 +89,54 @@ fn due(now: Instant, first: Instant, last: Instant, debounce: Duration, max_wait
 
 struct Batch { domain: String, items: Vec<Value>, id: String, attempts: u32, next: Instant }
 
+/// Shared debounced batching and 3-attempt webhook dispatch loop for realtime event streams (Feishu & WeCom).
+pub(crate) fn run_batched_loop(
+    root: &Path, cfg: &Value, event_kind: &str, label: &str, key_field: &str, dry: bool, rx: &mpsc::Receiver<(String, Value)>,
+) {
+    let debounce = Duration::from_secs(integer(&cfg["local_debounce_seconds"], 15).max(0) as u64);
+    let max_wait = debounce * MAX_WAIT_FACTOR;
+    let mut pending: BTreeMap<String, (Vec<Value>, Instant, Instant)> = BTreeMap::new();
+    let mut retries: Vec<Batch> = vec![];
+    while !runtime::cancelled() {
+        if let Ok((domain, event)) = rx.recv_timeout(Duration::from_millis(200)) {
+            let size: usize = pending.values().map(|(q, _, _)| q.len()).sum::<usize>() + retries.iter().map(|b| b.items.len()).sum::<usize>();
+            if size < 500 {
+                let now = Instant::now();
+                let entry = pending.entry(domain).or_insert((vec![], now, now));
+                entry.0.push(event); entry.2 = now;
+            } else { log(root, &format!("{label} pending cap reached; event retained in events JSONL")); }
+        }
+        let now = Instant::now();
+        let ready: Vec<_> = pending.iter().filter(|(_, (_, f, l))| due(now, *f, *l, debounce, max_wait)).map(|(d, _)| d.clone()).collect();
+        for domain in ready {
+            let (items, _, _) = pending.remove(&domain).unwrap();
+            let id = event_id(event_kind, &domain, items.iter().map(|v| s(&v["id"])));
+            retries.push(Batch { domain, items, id, attempts: 0, next: now });
+        }
+        let mut waiting = vec![];
+        for mut batch in retries {
+            if batch.next > now { waiting.push(batch); continue; }
+            let keys: BTreeSet<_> = batch.items.iter().map(|v| s(&v[key_field])).collect();
+            batch.attempts += 1;
+            if webhook(root, cfg, &batch.domain, event_kind, &json!({"event_types": keys, "count": batch.items.len()}), Some(&batch.id), dry) { continue; }
+            if batch.attempts >= 3 {
+                log(root, &format!("{label} notification failed after 3 attempts (domain={}); events retained in JSONL", batch.domain));
+                continue;
+            }
+            batch.next = Instant::now() + debounce.max(Duration::from_secs(30)) * batch.attempts;
+            waiting.push(batch);
+        }
+        retries = waiting;
+    }
+}
+
 pub fn run(root: &Path, cfg: &Value, dry: bool) -> Result<Value> {
     let specs = specs(root, cfg)?;
     if specs.is_empty() { return Ok(json!({"ok": true, "streams": 0})); }
-    let debounce = Duration::from_secs(integer(&cfg["local_debounce_seconds"], 15).max(0) as u64);
     let (tx, rx) = mpsc::sync_channel(500);
     std::thread::scope(|scope| {
         for spec in &specs { let tx = tx.clone(); scope.spawn(move || worker(root, spec, &tx)); }
-        let max_wait = debounce * MAX_WAIT_FACTOR;
-        let mut pending: BTreeMap<String, (Vec<Value>, Instant, Instant)> = BTreeMap::new();
-        let mut retries: Vec<Batch> = vec![];
-        while !runtime::cancelled() {
-            if let Ok((domain, event)) = rx.recv_timeout(Duration::from_millis(200)) {
-                let size: usize = pending.values().map(|(q, _, _)| q.len()).sum::<usize>() + retries.iter().map(|b| b.items.len()).sum::<usize>();
-                if size < 500 {
-                    let now = Instant::now();
-                    let entry = pending.entry(domain).or_insert((vec![], now, now));
-                    entry.0.push(event); entry.2 = now;
-                } else { log(root, "Feishu pending cap reached; event retained in events JSONL"); }
-            }
-            let now = Instant::now();
-            let ready: Vec<_> = pending.iter().filter(|(_, (_, f, l))| due(now, *f, *l, debounce, max_wait)).map(|(d, _)| d.clone()).collect();
-            for domain in ready {
-                let (items, _, _) = pending.remove(&domain).unwrap();
-                let id = event_id("feishu_realtime", &domain, items.iter().map(|v| s(&v["id"])));
-                retries.push(Batch { domain, items, id, attempts: 0, next: now });
-            }
-            let mut waiting = vec![];
-            for mut batch in retries {
-                if batch.next > now { waiting.push(batch); continue; }
-                let keys: BTreeSet<_> = batch.items.iter().map(|v| s(&v["event_key"])).collect();
-                batch.attempts += 1;
-                if webhook(root, cfg, &batch.domain, "feishu_realtime", &json!({"event_types": keys, "count": batch.items.len()}), Some(&batch.id), dry) { continue; }
-                if batch.attempts >= 3 {
-                    log(root, &format!("Feishu notification failed after 3 attempts (domain={}); events retained in JSONL", batch.domain));
-                    continue;
-                }
-                batch.next = Instant::now() + debounce.max(Duration::from_secs(30)) * batch.attempts;
-                waiting.push(batch);
-            }
-            retries = waiting;
-        }
+        run_batched_loop(root, cfg, "feishu_realtime", "Feishu", "event_key", dry, &rx);
     });
     Ok(json!({"ok": true}))
 }

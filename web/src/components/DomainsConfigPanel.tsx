@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ExternalLink, Info, KeyRound, Lock,
+  ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Info, KeyRound, Lock,
   Mail, MessageCircle, Pencil, PlugZap, Plus, RefreshCw, RotateCw, ShieldCheck, SlidersHorizontal, Trash2, TriangleAlert, X,
 } from "lucide-react";
 import {
@@ -33,6 +33,8 @@ import { WechatTestTool, type RecentChatsState } from "./wechat/WechatTestTool";
 import { ObsidianConfigCard } from "./notes/ObsidianConfigCard";
 import { configuredMailKeychainItems, mailAdjustField, MailAccountsEditor } from "./sources/MailAccountsEditor";
 import { objectListError, ObjectListEditor, visibleOptions, type Item } from "./sources/ObjectListEditor";
+import { ConnectedBar, ExtLink, PendingLinkBox, StatusLine, useAuthState, type StatusMsg } from "./sources/AuthBannerBits";
+import { WecomAuthBanner } from "./sources/WecomAuthBanner";
 import {
   Badge, Button, COLOR_SWATCHES, ColorPicker, CopyIcon, Dialog, DialogContent, DialogDescription, DialogTitle,
   Input, Popover, PopoverContent, PopoverTrigger, SegmentedControl, Select, Skeleton, Switch, Textarea, Tooltip, useConfirm,
@@ -40,7 +42,6 @@ import {
 
 type LoadState = "loading" | "ok" | "missing" | "error";
 type DomainEditTab = "basic" | "wechat" | `collector:${string}`;
-type StatusMsg = { ok: boolean; text: string } | null;
 interface Draft { domains: DomainConfig[]; sources: SourcesConfig; wechat: WechatConfig; buckets: BucketsConfig; policy: RulesPolicy; }
 interface SaveError { code: string; message: string; domainId?: DomainId; field?: string; target?: "wechat"; }
 interface WechatSummary { names: string[]; keywords: number; }
@@ -137,20 +138,6 @@ function fieldName(field: string, schema: Record<string, CollectorSchemaEntry>):
   const label = entry?.label ?? type ?? m.field.source;
   const fl = key ? entry?.fields.find((f) => f.key === key)?.label ?? key : "";
   return fl ? `${label} · ${fl}` : label;
-}
-
-function useAuthState() {
-  const [statusMsg, setStatusMsg] = useState<StatusMsg>(null);
-  const [busy, setBusy] = useState(false);
-  const timerRef = useRef<number | null>(null);
-  useEffect(() => () => { if (timerRef.current) window.clearTimeout(timerRef.current); }, []);
-  const run = async (fn: () => Promise<void>, fallback: string, onErr?: (msg: string) => void) => {
-    setBusy(true); setStatusMsg(null);
-    try { await fn(); }
-    catch (e) { const msg = errMsg(e, fallback); onErr?.(msg); setStatusMsg({ ok: false, text: msg }); }
-    finally { setBusy(false); }
-  };
-  return { statusMsg, setStatusMsg, busy, setBusy, timerRef, run };
 }
 
 export function DomainsConfigPanel({ onToast, onChanged, onDirtyChange }: {
@@ -636,11 +623,6 @@ const ErrorAlert = ({ children, right, className = "" }: { children: ReactNode; 
     <TriangleAlert className="h-3.5 w-3.5 shrink-0" /><span className="min-w-0 flex-1">{children}</span>{right}
   </div>
 );
-const ExtLink = ({ href, label, className = "text-indigo-600 hover:text-indigo-700" }: { href: string; label: string; className?: string }) => (
-  <a href={href} target="_blank" rel="noreferrer" className={`inline-flex shrink-0 items-center gap-1 font-medium ${className}`}>{label}<ExternalLink className="h-3 w-3" /></a>
-);
-const StatusLine = ({ msg }: { msg: StatusMsg }) => (msg ? <div className={`text-xs ${msg.ok ? "text-emerald-700" : "text-rose-600"}`}>{msg.text}</div> : null);
-
 function LabelRow({ htmlFor, label, required, tooltip }: { htmlFor?: string; label: string; required?: boolean; tooltip?: string }) {
   return (
     <div className="mb-1 flex items-center gap-1 text-xs font-medium text-stone-600">
@@ -660,27 +642,6 @@ function TextField({ label, value, onChange, error, errorText, placeholder, read
       <LabelRow htmlFor={id} label={label} required={required} tooltip={tooltip} />
       <Input id={id} size="sm" autoFocus={autoFocus} value={value} readOnly={readOnly} error={error} placeholder={placeholder} onChange={(e) => onChange?.(e.target.value)} aria-invalid={error || undefined} className={`${mono ? "font-mono" : ""} ${readOnly ? "bg-stone-50 text-stone-500 focus:ring-0" : ""}`} />
       <FieldError message={errorText} className="mt-1" />
-    </div>
-  );
-}
-
-function ConnectedBar({ title, subtitle, actions, statusMsg }: { title: ReactNode; subtitle: ReactNode; actions: ReactNode; statusMsg: StatusMsg }) {
-  return (
-    <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-2.5">
-        <div className="flex items-center gap-2 text-xs font-medium text-emerald-800"><Check className="h-3.5 w-3.5 text-emerald-600" /><span>{title}</span><span className="font-normal text-emerald-700/75">{subtitle}</span></div>
-        <div className="flex items-center gap-1">{actions}</div>
-      </div>
-      <StatusLine msg={statusMsg} />
-    </div>
-  );
-}
-
-function PendingLinkBox({ text, url, linkLabel, note }: { text: ReactNode; url: string; linkLabel: string; note?: string }) {
-  return (
-    <div className="space-y-1 rounded-md border border-indigo-200 bg-indigo-50/70 px-2.5 py-2 text-xs text-indigo-900">
-      <div className="flex flex-wrap items-center justify-between gap-2"><span>{text}</span><ExtLink href={url} label={linkLabel} className="text-indigo-700 underline" /></div>
-      {note && <div className="text-xs text-indigo-700/80">{note}</div>}
     </div>
   );
 }
@@ -1073,6 +1034,10 @@ function scopeSummary(type: string, value: Record<string, unknown>, scopeFields:
     const p = [boolOn("collect_recent_messages", true) && m.recentMessages, boolOn("collect_flags", true) && m.flags, boolOn("collect_tasks", false) && m.tasks, boolOn("collect_shortcuts", false) && m.shortcuts, boolOn("collect_mail", false) && m.mail, arr("watch_chat_ids") > 0 && m.watchChats(arr("watch_chat_ids"))].filter(Boolean);
     return p.length ? p.join(" · ") : m.default;
   }
+  if (type === "wecom") {
+    const p = [boolOn("collect_todos", true) && m.wecomTodos, boolOn("collect_schedules", true) && m.wecomSchedules, boolOn("collect_meetings", true) && m.wecomMeetings, boolOn("collect_sessions", true) && m.wecomSessions, boolOn("collect_approvals", false) && m.wecomApprovals, boolOn("stream_enabled", false) && m.wecomStreamOn].filter(Boolean);
+    return p.length ? p.join(" · ") : m.default;
+  }
   if (type === "github") {
     const p = [arr("repos") > 0 && m.repos(arr("repos")), arr("local_repo_roots") > 0 && m.localDirs(arr("local_repo_roots"))].filter(Boolean);
     return p.length ? p.join(" · ") : m.githubDefault;
@@ -1110,10 +1075,10 @@ function CollectorBlock({ type, domainId, domainLabel, schema, value, savedValue
 
   const enabled = value.enabled !== false, known = new Set(["enabled", ...schema.fields.map((f) => f.key)]), extraKeys = Object.keys(value).filter((k) => !known.has(k));
   const configuredService = typeof value.keychain_service === "string" ? value.keychain_service.trim() : "";
-  const defaultService = `zeno-${domainId || "domain"}-${type}-${type === "dingtalk" ? "secret" : "token"}`;
+  const defaultService = `zeno-${domainId || "domain"}-${type}-${type === "dingtalk" || type === "wecom" ? "secret" : "token"}`;
   const gitlabBase = type === "gitlab" && typeof value.base_url === "string" ? value.base_url.trim().replace(/\/+$/, "") : "";
   const tokenUrl = gitlabBase ? `${gitlabBase}/-/user_settings/personal_access_tokens?name=Zeno&scopes=read_api`
-    : type === "cnb" ? "https://cnb.cool/profile/tokens" : type === "github" ? "https://github.com/settings/tokens/new?description=Zeno&scopes=repo,read:user,notifications" : type === "dingtalk" ? "https://open-dev.dingtalk.com" : undefined;
+    : type === "cnb" ? "https://cnb.cool/profile/tokens" : type === "github" ? "https://github.com/settings/tokens/new?description=Zeno&scopes=repo,read:user,notifications" : type === "dingtalk" ? "https://open-dev.dingtalk.com" : type === "wecom" ? "https://work.weixin.qq.com/wework_admin/frame" : undefined;
 
   const setField = (key: string, v: unknown) => { const next = { ...value }; if (v === undefined) delete next[key]; else next[key] = v; onChange(next); setTestResult(null); };
   async function runTest() {
@@ -1220,7 +1185,10 @@ function CollectorBlock({ type, domainId, domainLabel, schema, value, savedValue
         {type === "feishu" && (
           <FeishuAuthBanner domainId={domainId} profile={typeof value.profile === "string" ? value.profile.trim() : ""} larkInstalled={discovery?.lark_cli.installed ?? true} profiles={discovery?.lark_cli.profiles ?? []} onSelectProfile={(p) => setField("profile", p)} onRefreshDiscovery={onRefreshDiscovery} />
         )}
-        {schema.fields.some((f) => f.key === "keychain_service") && (
+        {type === "wecom" && (
+          <WecomAuthBanner domainId={domainId} profile={typeof value.profile === "string" ? value.profile.trim() : ""} configDir={typeof value.config_dir === "string" ? value.config_dir.trim() : ""} installed={discovery?.wecom_cli?.installed ?? true} profiles={discovery?.wecom_cli?.profiles ?? []} onSelectProfile={(p) => setField("profile", p)} onRefreshDiscovery={onRefreshDiscovery} />
+        )}
+        {schema.fields.some((f) => f.key === "keychain_service") && (type !== "wecom" || value.stream_enabled === true || Boolean(typeof value.bot_id === "string" && value.bot_id.trim())) && (
           <CollectorAuthBanner
             collectorType={type} label={label} keychainSupported={discovery?.keychain_supported ?? discovery?.macos ?? true} ghAuthenticated={discovery?.gh.authenticated ?? false}
             gitCredentialAvailable={type === "cnb" ? Boolean(discovery?.git_credentials?.cnb) : type === "github" ? Boolean(discovery?.git_credentials?.github) : false}
@@ -1499,12 +1467,15 @@ function CollectorAuthBanner({ collectorType, label, keychainSupported, ghAuthen
 }) {
   const hasOneClick = (collectorType === "github" && (ghAuthenticated || gitCredentialAvailable)) || (collectorType === "cnb" && gitCredentialAvailable);
   const [token, setToken] = useState(""), [configured, setConfigured] = useState<boolean | null>(initialConfigured ?? null), [editing, setEditing] = useState(false);
-  const [showDingtalkGuide, setShowDingtalkGuide] = useState(false), [showManual, setShowManual] = useState(collectorType !== "github" && !hasOneClick);
+  const [showGuide, setShowGuide] = useState(false), [showManual, setShowManual] = useState(collectorType !== "github" && !hasOneClick);
   const [clientId, setClientId] = useState(""), [showDeviceInput, setShowDeviceInput] = useState(false);
   const [deviceState, setDeviceState] = useState<{ userCode: string; verificationUri: string } | null>(null);
   const { statusMsg, setStatusMsg, busy: saving, timerRef, run } = useAuthState();
   const tk = useT().settings.domains.auth;
-  const secretLabel = collectorType === "dingtalk" ? "Client Secret" : "Access Token";
+  const tw = useT().settings.domains.wecom;
+  const secretLabel = collectorType === "dingtalk" ? "Client Secret" : collectorType === "wecom" ? "Bot Secret" : "Access Token";
+
+  useEffect(() => { setShowGuide(false); }, [collectorType]);
 
   useEffect(() => { if (collectorType === "cnb" && gitCredentialAvailable && !editing) setShowManual(false); }, [collectorType, gitCredentialAvailable, editing]);
   useEffect(() => {
@@ -1606,18 +1577,25 @@ function CollectorAuthBanner({ collectorType, label, keychainSupported, ghAuthen
         <div className="flex items-center justify-between gap-2 text-xs">
           <span className="flex items-center gap-1.5 font-medium text-stone-700"><KeyRound className="h-3.5 w-3.5 text-stone-500" />{secretLabel}<span className="font-normal text-stone-400">{tk.autoKeychain}</span></span>
           <div className="flex items-center gap-2.5">
-            {collectorType === "dingtalk" && <button type="button" onClick={() => setShowDingtalkGuide((v) => !v)} className="text-stone-500 hover:text-stone-900 hover:underline">{showDingtalkGuide ? tk.hideGuide : tk.guide}</button>}
+            {(collectorType === "dingtalk" || collectorType === "wecom") && <button type="button" onClick={() => setShowGuide((v) => !v)} className="text-stone-500 hover:text-stone-900 hover:underline">{showGuide ? tk.hideGuide : tk.guide}</button>}
             {(collectorType === "gitlab" || collectorType === "cnb") && <button type="button" disabled={saving} onClick={() => void importGitCred()} className="font-medium text-stone-600 hover:text-stone-900 hover:underline">{tk.importGit}</button>}
             {tokenUrl && <ExtLink href={tokenUrl} label={tk.getToken} />}
             {editing && <button type="button" onClick={() => setEditing(false)} className="text-stone-500 hover:text-stone-900">{tk.cancel}</button>}
           </div>
         </div>
       )}
-      {collectorType === "dingtalk" && showDingtalkGuide && (
+      {collectorType === "dingtalk" && showGuide && (
         <ol className="list-decimal space-y-1 rounded-md border border-stone-200/80 bg-white px-5 py-2 text-xs leading-relaxed text-stone-600">
           <li>{tk.dingtalk1}</li>
           <li>{tk.dingtalk2(<strong>{tk.dingtalkStream}</strong>)}</li>
           <li>{tk.dingtalk3}</li>
+        </ol>
+      )}
+      {collectorType === "wecom" && showGuide && (
+        <ol className="list-decimal space-y-1 rounded-md border border-stone-200/80 bg-white px-5 py-2 text-xs leading-relaxed text-stone-600">
+          <li>{tw.botGuide1}</li>
+          <li>{tw.botGuide2(<strong>{tw.botGuideWs}</strong>)}</li>
+          <li>{tw.botGuide3}</li>
         </ol>
       )}
       {!keychainSupported && <div className="rounded-md border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-800">{tk.nonMacos(<code className="font-mono">env_var</code>)}</div>}

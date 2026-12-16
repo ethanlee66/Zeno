@@ -53,7 +53,7 @@ fn generate(root: &Path, code: &Path, output: &Path) -> Result<()> {
     );
     let state = root.join("state");
     for (suffix, mode, log) in [
-        ("watch", "watch", "watch"), ("feishu-events", "feishu-stream", "feishu"),
+        ("watch", "watch", "watch"), ("feishu-events", "feishu-stream", "feishu"), ("wecom-events", "wecom-stream", "wecom"),
         ("catchup", "catchup", "catchup"), ("prescreen", "prescreen", "prescreen"), ("web", "", "web"),
     ] {
         let mut args = vec![bin.join(if mode.is_empty() { "zeno-server" } else { "zeno-event-router" }).to_string_lossy().into_owned()];

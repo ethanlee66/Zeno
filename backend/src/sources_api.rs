@@ -4,7 +4,7 @@ use crate::{
     api::{Http, error},
     brain::fast,
     runtime,
-    sync::{dingtalk, feishu, git, mail},
+    sync::{dingtalk, feishu, git, mail, wecom, wecom_ws},
     util::{self, Result, s},
 };
 use serde_json::{Value, json};
@@ -13,22 +13,22 @@ use std::{
     fs,
     io::{BufRead, BufReader},
     path::Path,
-    process::{Command, Stdio},
-    sync::{LazyLock, Mutex},
+    process::Stdio,
+    sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
 const BUILTIN_GITHUB_CLIENT_ID: Option<&str> = match option_env!("ZENO_GITHUB_CLIENT_ID") { Some(v) => Some(v), None => crate::legacy::BUILD_GITHUB_CLIENT_ID };
 
 #[derive(Clone, Debug)]
-struct FeishuInitSession {
+struct CliInitSession {
     status: String,
     profile: String,
     verification_url: String,
     error: String,
     created_at: Instant,
 }
-static FEISHU_INIT_SESSIONS: LazyLock<Mutex<HashMap<String, FeishuInitSession>>> =
+static CLI_INIT_SESSIONS: LazyLock<Mutex<HashMap<String, CliInitSession>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn trim_or(v: &Value, default: &str) -> String {
@@ -159,6 +159,7 @@ fn has_keychain_entry(root: &Path, service: &str) -> bool {
 
 pub fn discover(root: &Path, services_csv: &str) -> Result<Http> {
     let lark_installed = runtime::run(root, &runtime::strings(&["lark-cli", "--version"]), 3.0, None, None).code == 0;
+    let wecom_installed = runtime::run(root, &runtime::strings(&["wecom-cli", "--version"]), 3.0, None, None).code == 0;
     let gh = runtime::run(root, &runtime::strings(&["gh", "auth", "status"]), 3.0, None, None);
     let mut keychain = json!({});
     let keychain_supported = crate::platform::credential_store_supported();
@@ -170,6 +171,7 @@ pub fn discover(root: &Path, services_csv: &str) -> Result<Http> {
     Ok((200, json!({
         "ok": true, "macos": cfg!(target_os = "macos"), "keychain_supported": keychain_supported,
         "lark_cli": {"installed": lark_installed, "profiles": lark_profiles(root, lark_installed)},
+        "wecom_cli": {"installed": wecom_installed, "profiles": wecom::discover_profiles(root, wecom_installed)},
         "gh": {"installed": gh.code != 127, "authenticated": gh.code == 0},
         "github_device_flow_ready": default_github_client_id().is_some(),
         "git_credentials": {"cnb": git_credential_fill(root, "https://cnb.cool").is_some(), "github": git_credential_fill(root, "https://github.com").is_some()},
@@ -251,6 +253,36 @@ pub fn test_collector(root: &Path, body: &Value) -> Result<Http> {
                 Ok(_) => Ok((200, json!({"ok": true, "message": format!("飞书连接成功（profile: {profile}）")}))),
                 Err(err) => Ok(error(400, format!("飞书连接失败：{err}"))),
             }
+        }
+        "wecom" => {
+            let profile = wecom::profile_name(cfg);
+            let stream_on = cfg["stream_enabled"] == true;
+            let info = wecom::auth_status(root, cfg);
+            let mut parts: Vec<String> = vec![];
+            if info.installed {
+                if info.authenticated {
+                    let bot_note = if info.bot_id.is_empty() { String::new() } else { format!("，bot: {}", info.bot_id) };
+                    parts.push(format!("wecom-cli 已授权（profile: {profile}{bot_note}）"));
+                } else if !stream_on {
+                    return Ok(error(400, format!("wecom-cli 尚未完成授权（profile: {profile}，状态: {}），请点击上方「扫码授权」或在终端运行 `wecom-cli auth init`", info.status)));
+                } else {
+                    parts.push(format!("wecom-cli 未授权（profile: {profile}）"));
+                }
+            } else if !stream_on {
+                return Ok(error(400, "未检测到 wecom-cli，请先运行 `npm install -g @wecom/cli` 后再测试"));
+            }
+            if stream_on {
+                let bot_id = s(&cfg["bot_id"]).trim().to_string();
+                if bot_id.is_empty() { return Ok(error(400, "已启用智能机器人长连接，请先填写 Bot ID")); }
+                let Some(secret) = git::token(root, cfg) else {
+                    return Ok(error(400, "已启用智能机器人长连接，但未检测到 Bot Secret（请先存入钥匙串或配置环境变量）"));
+                };
+                match wecom_ws::probe(cfg, &bot_id, &secret) {
+                    Ok(_) => parts.push("智能机器人 WebSocket 长连接鉴权通过".into()),
+                    Err((err, _)) => return Ok(error(400, format!("智能机器人长连接校验失败：{err}"))),
+                }
+            }
+            Ok((200, json!({"ok": true, "message": format!("企业微信连接成功（{}）", parts.join("；"))})))
         }
         "gitlab" => {
             let base = s(&cfg["base_url"]).trim().trim_end_matches('/').to_string();
@@ -537,26 +569,40 @@ pub fn feishu_auth_complete(root: &Path, body: &Value) -> Result<Http> {
     Ok((200, json!({"ok": true, "profile": profile, "authenticated": authenticated, "user_name": user_name})))
 }
 
-fn update_init_session(sid: &str, f: impl FnOnce(&mut FeishuInitSession)) {
-    if let Ok(mut g) = FEISHU_INIT_SESSIONS.lock() && let Some(sess) = g.get_mut(sid) { f(sess); }
+fn update_cli_init_session(sid: &str, f: impl FnOnce(&mut CliInitSession)) {
+    if let Ok(mut g) = CLI_INIT_SESSIONS.lock() && let Some(sess) = g.get_mut(sid) { f(sess); }
 }
 
-pub fn feishu_init_start(root: &Path, body: &Value) -> Result<Http> {
-    let raw_name = s(&body["name"]).trim().to_string();
-    let profile_name = if raw_name.is_empty() { "default".into() } else { raw_name.clone() };
-    let brand = if s(&body["brand"]).trim().eq_ignore_ascii_case("lark") { "lark" } else { "feishu" };
-    if let Ok(mut g) = FEISHU_INIT_SESSIONS.lock() { g.retain(|_, v| v.created_at.elapsed() < Duration::from_secs(600)); }
-    let mut cmd = Command::new("lark-cli");
-    cmd.args(["config", "init", "--new", "--brand", brand]);
-    if !raw_name.is_empty() && raw_name != "default" { cmd.args(["--name", &raw_name]); }
-    let mut child = match cmd.envs(runtime::environment(root)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+struct CliInitSpec<'a> {
+    prefix: &'a str,
+    bin: &'a str,
+    args: Vec<String>,
+    extra_env: Vec<(String, String)>,
+    profile: String,
+    wait_secs: u64,
+    spawn_err: &'a str,
+    exit_label: &'a str,
+    timeout_err: &'a str,
+    url_wait_err: &'a str,
+}
+
+/// Shared background initializer for interactive OAuth/QR CLIs (`lark-cli` & `wecom-cli`).
+/// Captures the first printed `https://` link; kills the child immediately if the initial URL wait expires so no
+/// orphan CLI process lingers in the background.
+fn start_cli_init(root: &Path, spec: CliInitSpec<'_>) -> Result<Http> {
+    if let Ok(mut g) = CLI_INIT_SESSIONS.lock() { g.retain(|_, v| v.created_at.elapsed() < Duration::from_secs(600)); }
+    let mut env_map = runtime::environment(root);
+    for (k, v) in spec.extra_env { env_map.insert(k, v); }
+    let mut cmd = crate::platform::command(spec.bin, env_map.get("PATH").map(String::as_str));
+    cmd.args(&spec.args).envs(env_map).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return Ok(error(400, format!("无法启动 lark-cli config init：{e}（请先安装 lark-cli）"))),
+        Err(e) => return Ok(error(400, format!("{}{e}", spec.spawn_err))),
     };
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let sid = format!("fi_{nanos}");
-    FEISHU_INIT_SESSIONS.lock().unwrap().insert(sid.clone(), FeishuInitSession {
-        status: "starting".into(), profile: profile_name, verification_url: String::new(), error: String::new(), created_at: Instant::now(),
+    let sid = format!("{}_{nanos}", spec.prefix);
+    CLI_INIT_SESSIONS.lock().unwrap().insert(sid.clone(), CliInitSession {
+        status: "starting".into(), profile: spec.profile, verification_url: String::new(), error: String::new(), created_at: Instant::now(),
     });
     let pipes: [Option<Box<dyn std::io::Read + Send>>; 2] = [
         child.stdout.take().map(|r| Box::new(r) as Box<dyn std::io::Read + Send>),
@@ -567,7 +613,7 @@ pub fn feishu_init_start(root: &Path, body: &Value) -> Result<Http> {
         std::thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(std::result::Result::ok) {
                 if let Some(url) = extract_first_url(&line) {
-                    update_init_session(&sid_c, |sess| if sess.verification_url.is_empty() {
+                    update_cli_init_session(&sid_c, |sess| if sess.verification_url.is_empty() {
                         sess.verification_url = url;
                         if sess.status == "starting" { sess.status = "pending".into(); }
                     });
@@ -575,47 +621,92 @@ pub fn feishu_init_start(root: &Path, body: &Value) -> Result<Http> {
             }
         });
     }
-    let sid_w = sid.clone();
+    let abort = Arc::new(AtomicBool::new(false));
+    let (sid_w, abort_w, exit_label, bin_name, timeout_err) = (
+        sid.clone(), Arc::clone(&abort), spec.exit_label.to_string(), spec.bin.to_string(), spec.timeout_err.to_string(),
+    );
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(180);
         let outcome = loop {
+            if abort_w.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(timeout_err.clone());
+            }
             match child.try_wait() {
                 Ok(Some(st)) if st.success() => break Ok(()),
-                Ok(Some(st)) => break Err(format!("lark-cli config init 退出失败 (rc={:?})", st.code())),
-                Ok(None) if Instant::now() >= deadline => { let _ = child.kill(); let _ = child.wait(); break Err("初始化超时（3 分钟未完成浏览器扫码），请重新发起".into()); }
+                Ok(Some(st)) => break Err(format!("{exit_label} 退出失败 (rc={:?})", st.code())),
+                Ok(None) if Instant::now() >= deadline => { let _ = child.kill(); let _ = child.wait(); break Err(timeout_err); }
                 Ok(None) => std::thread::sleep(Duration::from_millis(250)),
-                Err(e) => break Err(format!("等待 lark-cli 失败：{e}")),
+                Err(e) => break Err(format!("等待 {bin_name} 失败：{e}")),
             }
         };
-        update_init_session(&sid_w, |sess| match outcome {
+        update_cli_init_session(&sid_w, |sess| match outcome {
             Ok(()) => sess.status = "done".into(),
             Err(msg) => { sess.status = "error".into(); sess.error = msg; }
         });
     });
-    let wait_until = Instant::now() + Duration::from_secs(12);
+    let wait_until = Instant::now() + Duration::from_secs(spec.wait_secs);
     loop {
-        if let Some(sess) = FEISHU_INIT_SESSIONS.lock().unwrap().get(&sid).cloned() {
+        if let Some(sess) = CLI_INIT_SESSIONS.lock().unwrap().get(&sid).cloned() {
             if !sess.verification_url.is_empty() {
                 return Ok((200, json!({"ok": true, "session_id": sid, "profile": sess.profile, "verification_url": sess.verification_url})));
             }
-            if sess.status == "error" { return Ok(error(400, if sess.error.is_empty() { "lark-cli config init 启动失败".into() } else { sess.error })); }
+            if sess.status == "error" { return Ok(error(400, if sess.error.is_empty() { format!("{} 启动失败", spec.exit_label) } else { sess.error })); }
             if sess.status == "done" {
                 return Ok((200, json!({"ok": true, "session_id": sid, "profile": sess.profile, "verification_url": "", "done": true})));
             }
         }
         if Instant::now() >= wait_until {
-            return Ok(error(400, "等待 lark-cli 输出初始化链接超时，请在终端运行 `lark-cli config init --new` 检查环境"));
+            abort.store(true, Ordering::Relaxed);
+            return Ok(error(400, spec.url_wait_err));
         }
         std::thread::sleep(Duration::from_millis(150));
     }
 }
 
-pub fn feishu_init_status(session_id: &str) -> Result<Http> {
+fn cli_init_status(session_id: &str) -> Result<Http> {
     let sid = session_id.trim();
     if sid.is_empty() { return Ok(error(400, "缺少 session_id")); }
-    let Some(sess) = FEISHU_INIT_SESSIONS.lock().unwrap().get(sid).cloned() else { return Ok(error(404, "初始化会话不存在或已过期")); };
+    let Some(sess) = CLI_INIT_SESSIONS.lock().unwrap().get(sid).cloned() else { return Ok(error(404, "初始化会话不存在或已过期")); };
     Ok((200, json!({"ok": true, "session_id": sid, "status": sess.status, "profile": sess.profile, "verification_url": sess.verification_url, "error": sess.error})))
 }
+
+pub fn feishu_init_start(root: &Path, body: &Value) -> Result<Http> {
+    let raw_name = s(&body["name"]).trim().to_string();
+    let profile = if raw_name.is_empty() { "default".into() } else { raw_name.clone() };
+    let brand = if s(&body["brand"]).trim().eq_ignore_ascii_case("lark") { "lark" } else { "feishu" };
+    let mut args = runtime::strings(&["config", "init", "--new", "--brand", brand]);
+    if !raw_name.is_empty() && raw_name != "default" { args.extend(["--name".into(), raw_name]); }
+    start_cli_init(root, CliInitSpec {
+        prefix: "fi", bin: "lark-cli", args, extra_env: vec![], profile, wait_secs: 12,
+        spawn_err: "无法启动 lark-cli config init（请先安装 lark-cli）：",
+        exit_label: "lark-cli config init",
+        timeout_err: "初始化超时（3 分钟未完成浏览器扫码），请重新发起",
+        url_wait_err: "等待 lark-cli 输出初始化链接超时，请在终端运行 `lark-cli config init --new` 检查环境",
+    })
+}
+
+pub fn feishu_init_status(session_id: &str) -> Result<Http> { cli_init_status(session_id) }
+
+/// Starts `wecom-cli auth init` in the background with optional per-profile `WECOM_CLI_CONFIG_DIR` isolation.
+pub fn wecom_init_start(root: &Path, body: &Value) -> Result<Http> {
+    let raw_name = s(&body["profile"]).trim().to_string();
+    let profile = if raw_name.is_empty() { "default".into() } else { raw_name };
+    let cfg = json!({"profile": profile, "config_dir": s(&body["config_dir"])});
+    let extra_env: Vec<(String, String)> = wecom::cli_extra_env(&cfg).into_iter().inspect(|(_, v)| {
+        let _ = fs::create_dir_all(v);
+    }).collect();
+    start_cli_init(root, CliInitSpec {
+        prefix: "wi", bin: "wecom-cli", args: runtime::strings(&["auth", "init"]), extra_env, profile, wait_secs: 10,
+        spawn_err: "无法启动 wecom-cli auth init（请先安装 @wecom/cli）：",
+        exit_label: "wecom-cli auth init",
+        timeout_err: "企业微信扫码授权超时（3 分钟），请重新发起或在终端执行 `wecom-cli auth init`",
+        url_wait_err: "未捕获到浏览器授权链接（wecom-cli 可能仅在交互终端展示二维码），请在终端运行 `wecom-cli auth init` 完成扫码后点击「重新检测」",
+    })
+}
+
+pub fn wecom_init_status(session_id: &str) -> Result<Http> { cli_init_status(session_id) }
 
 pub fn git_import_credential(root: &Path, body: &Value) -> Result<Http> {
     let (kind, service) = (s(&body["type"]).trim().to_lowercase(), s(&body["keychain_service"]).trim().to_string());

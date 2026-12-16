@@ -137,6 +137,7 @@ const DICT = {
   "daemon.restart_only": ["只能重启：feishu-events", "Only feishu-events can be restarted"],
   "daemon.web": ["Web 控制台服务", "Web console service"],
   "daemon.feishu_events": ["飞书 WebSocket 事件流", "Feishu WebSocket event stream"],
+  "daemon.wecom_events": ["企业微信机器人长连接", "WeCom AI Bot WebSocket stream"],
   "daemon.feishu_bot": ["飞书私人助理 Bot", "Feishu assistant bot"],
   "daemon.reminders": ["2分钟 到期提醒检查", "Due-reminder check (every 2 min)"],
   "daemon.prescreen": ["30分钟 0-Token 微信/飞书预筛", "Zero-token WeChat/Feishu prescreen (every 30 min)"],

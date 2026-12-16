@@ -16,6 +16,22 @@
         "collect_approvals": false,
         "watch_chat_ids": []
       },
+      "wecom": {
+        "enabled": false,
+        "profile": "default",
+        "bot_id": "",
+        "keychain_service": "zeno-work-wecom-secret",
+        "env_var": "ZENO_WORK_WECOM_SECRET",
+        "collect_todos": true,
+        "collect_schedules": true,
+        "collect_meetings": true,
+        "collect_sessions": true,
+        "collect_approvals": false,
+        "stream_enabled": false,
+        "schedule_lookback_days": 1,
+        "schedule_lookahead_days": 14,
+        "max_items_per_sync": 50
+      },
       "gitlab": {
         "enabled": false,
         "base_url": "https://gitlab.example.com",

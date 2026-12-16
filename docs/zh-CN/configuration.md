@@ -50,6 +50,7 @@ cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # �
 | 类型 | 主要配置 |
 | --- | --- |
 | `feishu` | `lark-cli` profile、回溯时长、采集哪些类型、`watch_chat_ids` |
+| `wecom` | 官方 `@wecom/cli`（`wecom-cli` profile / 独立隔离 `WECOM_CLI_CONFIG_DIR`），采集待办、日程、会议、机器人会话与可选审批；可选开启 `stream_enabled` + `bot_id` + Bot Secret（`keychain_service` / `env_var`）通过智能机器人长连接（`wss://openws.work.weixin.qq.com`）实时监听单聊与群 `@` 消息 |
 | `gitlab` | `base_url`、Token（`keychain_service` / `env_var`）、`local_repo_roots` |
 | `github` | `repos`、Token（`keychain_service` / `env_var`，都没有时回退 `gh auth token`）、可选 `api_base` |
 | `cnb` | `repos`（`owner/repo`，直接粘贴仓库网址也行）、Token（`keychain_service` / `env_var`，都没配时回退到 `credential_workdir` 的 git 凭据）；读取 PR / issue 需要令牌带 `repo-pr:r`、`repo-issue:r`、`repo-basic-info:r` |

@@ -39,7 +39,7 @@ pub fn tools(api: &Api) -> Result<Value> {
             if !only.contains(&v) { only.push(v); }
         }
     }
-    let ext_refs = sarr(Some("Linked external item IDs (cnb:pr:org/repo#12, gitlab:mr:group/proj!42, gitlab:issue:..., gitlab:todo:99, github:pr:owner/repo#5, feishu:task:<guid>, dingtalk:todo:<id>, commit:<sha>, deploy:<id>, or a PR/MR/Issue URL)"), None);
+    let ext_refs = sarr(Some("Linked external item IDs (cnb:pr:org/repo#12, gitlab:mr:group/proj!42, gitlab:issue:..., gitlab:todo:99, github:pr:owner/repo#5, feishu:task:<guid>, wecom:todo:<id>, wecom:approval:<id>, dingtalk:todo:<id>, commit:<sha>, deploy:<id>, or a PR/MR/Issue URL)"), None);
     let mut list = vec![];
     let mut add = |name: &str, desc: &str, props: &[(&str, Value)], req: &[&str]| {
         let mut schema = obj(props, None);

@@ -6,6 +6,7 @@ pub mod housekeeping;
 pub mod reminders;
 pub mod schedules;
 pub mod stream;
+pub mod wecom_stream;
 
 use crate::{config::Domains, runtime, util::{self, Result, s}};
 use chrono::{DateTime, FixedOffset, Local};
@@ -183,6 +184,7 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
     match options.mode.as_str() {
         "health" => return health::update(root, &cfg, None, None, None, false),
         "feishu-stream" => return stream::run(root, &cfg, options.dry_run),
+        "wecom-stream" => return wecom_stream::run(root, &cfg, options.dry_run),
         "feishu-bot" => return crate::bot::run_daemon(root, options.dry_run),
         "housekeeping" => return housekeeping::run(root, &cfg, options),
         "memory-dream" => return dream::run(root, &cfg, options),

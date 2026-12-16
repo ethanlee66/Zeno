@@ -30,14 +30,16 @@ pub fn build(root: &Path) -> Result<Value> {
         for col in collectors.iter().filter(|c| c.domain == d.id && c.enabled()) {
             let mut files = match col.kind.as_str() {
                 "feishu" => { profile = s(&col.config["profile"]); vec![("latest.json".into(), p("map.note.feishu_latest")), (format!("{DAY}.jsonl"), p("map.note.feishu_day"))] }
+                "wecom" => vec![("wecom_api.json".into(), p("map.note.wecom_api"))],
                 "gitlab" => vec![("gitlab_api.json".into(), p("map.note.gitlab_api")), ("local_repos.json".into(), p("map.note.local_repos"))],
                 "mail" => vec![("latest.json".into(), p("map.note.mail"))],
                 _ => vec![("cnb_api.json".into(), p("map.note.cnb_api")), ("local_repos.json".into(), p("map.note.local_repos"))],
             };
             if col.kind == "feishu" && streams.contains(&d.id) { files.push((format!("events-{DAY}.jsonl"), p("map.note.feishu_events"))); }
+            if col.kind == "wecom" && col.config["stream_enabled"] == true { files.push((format!("events-{DAY}.jsonl"), p("map.note.wecom_events"))); }
             let files: Vec<_> = files.into_iter().map(|(f, note)| json!({"path": format!("{}/{f}", col.out_rel().to_string_lossy().trim_end_matches('/')), "note": note})).collect();
             let mut label = col.display();
-            if matches!(col.kind.as_str(), "feishu" | "dingtalk" | "mail") {
+            if matches!(col.kind.as_str(), "feishu" | "wecom" | "dingtalk" | "mail") {
                 let zh = s(&sources::labels()[&col.kind]);
                 if let Some(rest) = label.strip_prefix(zh.as_str()) { label = format!("{}{rest}", p(&format!("map.collector.{}", col.kind))); }
             }

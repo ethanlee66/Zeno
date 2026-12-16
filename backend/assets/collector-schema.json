@@ -19,6 +19,28 @@
       {"key": "follow_open_todo_chats", "type": "bool", "label": "自动追踪未完成待办所在群", "default": true, "help": "为该域未完成的飞书群待办自动拉取后续群回复，便于 AI 识别已闭环并自动勾选完成", "section": "scope"}
     ]
   },
+  "wecom": {
+    "label": "企业微信",
+    "fields": [
+      {"key": "enabled", "type": "bool", "label": "启用"},
+      {"key": "profile", "type": "string", "label": "wecom-cli profile", "placeholder": "default", "help": "默认使用 ~/.config/wecom；多域隔离时填写域标识（如 work），将映射到 ~/.config/wecom-profiles/<profile>", "advanced": true},
+      {"key": "config_dir", "type": "string", "label": "wecom-cli 配置目录", "placeholder": "~/.config/wecom", "help": "显式指定 WECOM_CLI_CONFIG_DIR（留空则按 profile 自动推导）", "advanced": true},
+      {"key": "bot_id", "type": "string", "label": "智能机器人 Bot ID（长连接可选）", "placeholder": "bot_xxxxxxxxxxxxxxxx", "help": "在企业微信管理后台创建 API 模式长连接智能机器人后获取；仅在启用实时消息长连接时必填"},
+      {"key": "keychain_service", "type": "string", "label": "Bot Secret 钥匙串服务名", "placeholder": "zeno-work-wecom-secret", "help": "智能机器人长连接 Secret 的钥匙串 service 名（通常自动管理，无需手动修改）", "advanced": true},
+      {"key": "env_var", "type": "string", "label": "Bot Secret 环境变量名", "placeholder": "ZENO_WORK_WECOM_SECRET", "help": "只填变量名，不要填 Secret 本身", "advanced": true},
+      {"key": "ws_url", "type": "string", "label": "长连接 WebSocket 地址", "placeholder": "wss://openws.work.weixin.qq.com", "advanced": true},
+      {"key": "collect_todos", "type": "bool", "label": "采集企业微信待办", "default": true, "section": "scope"},
+      {"key": "collect_schedules", "type": "bool", "label": "采集企业微信日程", "default": true, "section": "scope"},
+      {"key": "collect_meetings", "type": "bool", "label": "采集企业微信会议", "default": true, "section": "scope"},
+      {"key": "collect_sessions", "type": "bool", "label": "采集机器人近期会话", "default": true, "section": "scope"},
+      {"key": "collect_approvals", "type": "bool", "label": "采集企业微信审批", "default": false, "help": "尝试通过 wecom-cli 拉取审批记录（若当前 CLI 版本未内置审批子命令将自动跳过并保留告警）", "section": "scope"},
+      {"key": "stream_enabled", "type": "bool", "label": "启用智能机器人实时消息长连接", "default": false, "help": "通过 wss://openws.work.weixin.qq.com 免公网 IP 实时监听单聊与群 @ 机器人消息及事件（需配置 Bot ID 与 Secret）", "section": "scope"},
+      {"key": "schedule_lookback_days", "type": "int", "label": "日程/会议回溯（天）", "placeholder": "1", "advanced": true},
+      {"key": "schedule_lookahead_days", "type": "int", "label": "日程/会议前瞻（天）", "placeholder": "14", "advanced": true},
+      {"key": "max_items_per_sync", "type": "int", "label": "单次每类最多条数", "placeholder": "50", "advanced": true},
+      {"key": "timeout_seconds", "type": "int", "label": "CLI 单次调用超时（秒）", "placeholder": "30", "advanced": true}
+    ]
+  },
   "gitlab": {
     "label": "GitLab",
     "fields": [

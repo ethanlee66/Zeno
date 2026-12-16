@@ -3,13 +3,13 @@ use crate::{config::{Domain, Domains}, util::{self, Result, s}};
 use serde_json::{Map, Value, json};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::LazyLock};
 
-pub const TYPES: [&str; 6] = ["feishu", "gitlab", "cnb", "github", "dingtalk", "mail"];
+pub const TYPES: [&str; 7] = ["feishu", "wecom", "gitlab", "cnb", "github", "dingtalk", "mail"];
 /// Mail providers implemented today; `graph` / `local` are reserved for later phases.
 pub const MAIL_PROVIDERS: [&str; 2] = ["imap", "ews"];
 const MAIL_PROVIDERS_PLANNED: [&str; 2] = ["graph", "local"];
 pub static SCHEMA: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/collector-schema.json")).unwrap());
 pub static WECHAT_SCHEMA: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../assets/wechat-schema.json")).unwrap());
-pub fn labels() -> Value { json!({"feishu":"飞书","gitlab":"GitLab","cnb":"CNB","github":"GitHub","dingtalk":"钉钉","mail":"邮件"}) }
+pub fn labels() -> Value { json!({"feishu":"飞书","wecom":"企业微信","gitlab":"GitLab","cnb":"CNB","github":"GitHub","dingtalk":"钉钉","mail":"邮件"}) }
 
 /// One logical collector. A `mail` section expands to one collector per account (`account` = its slug).
 #[derive(Clone, Debug)]
@@ -164,6 +164,23 @@ pub fn parse(doc: &Value, reg: &Domains, source: &str) -> Result<Vec<Collector>>
             if cfg["enabled"] == true {
                 if let Some(f) = match kind.as_str() { "feishu" => Some("profile"), "gitlab" => Some("base_url"), "dingtalk" => Some("client_id"), _ => None } {
                     if cfg[f].as_str().is_none_or(|s| s.trim().is_empty()) { return Err(format!("{pfx}: `{f}` is required when enabled")); }
+                }
+                if kind == "wecom" && cfg["stream_enabled"] == true && cfg["bot_id"].as_str().is_none_or(|s| s.trim().is_empty()) {
+                    return Err(format!("{pfx}: `bot_id` is required when `stream_enabled` is true"));
+                }
+            }
+            if kind == "wecom" {
+                let ws_url = s(&cfg["ws_url"]);
+                let ws_url = ws_url.trim();
+                if !ws_url.is_empty() {
+                    let ok = url::Url::parse(ws_url).is_ok_and(|u| {
+                        let loopback = matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+                        (u.scheme() == "wss" || (u.scheme() == "ws" && loopback))
+                            && u.host_str().is_some_and(|h| !h.is_empty())
+                            && u.username().is_empty()
+                            && u.password().is_none()
+                    });
+                    if !ok { return Err(format!("{pfx}.ws_url: must be a wss:// URL without embedded credentials")); }
                 }
             }
             if kind == "mail" {

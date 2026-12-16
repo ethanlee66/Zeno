@@ -50,6 +50,7 @@ Configure collectors under `domains.<domain id>`. Every template ships `enabled:
 | Type | Key settings |
 | --- | --- |
 | `feishu` | `lark-cli` profile, lookback, which item kinds to collect, `watch_chat_ids` |
+| `wecom` | official `@wecom/cli` (`wecom-cli` profile / isolated `WECOM_CLI_CONFIG_DIR`) for todos, schedules, meetings, bot sessions and optional approvals; optional `stream_enabled` + `bot_id` + Bot Secret (`keychain_service` / `env_var`) for real-time AI Bot WebSocket messages (`wss://openws.work.weixin.qq.com`) |
 | `gitlab` | `base_url`, token via `keychain_service` / `env_var`, `local_repo_roots` |
 | `github` | `repos`, token via `keychain_service` / `env_var` (falls back to `gh auth token`), optional `api_base` |
 | `cnb` | `repos` (`owner/repo` or a pasted URL), token via `keychain_service` / `env_var`, falling back to the git credentials of `credential_workdir`; reading PRs / issues needs `repo-pr:r`, `repo-issue:r`, `repo-basic-info:r` |

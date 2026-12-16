@@ -9,7 +9,7 @@ pub const TASK: &str = r"^(\s*)- \[( |x|X)\]\s";
 const HEADING: &str = r"^##\s+(.+)$";
 const ID: &str = r"`?(?<![A-Za-z0-9_])id\s*[:：]\s*([A-Za-z0-9][A-Za-z0-9_.\-]*)`?";
 pub const SOURCE: &str = r"(?<![A-Za-z0-9_])(wx3:[0-9]+|om_[0-9a-z]+|mail:[0-9a-f]{12}(?![0-9A-Za-z_]))";
-const EXTERNAL_REF_TOKEN: &str = r"(?i)(?<![A-Za-z0-9_/:])(cnb:(?:pr|issue):[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*#[0-9]+|gitlab:mr:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)?![0-9]+|gitlab:issue:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)?#[0-9]+|gitlab:todo:[0-9]+|github:(?:pr|issue):[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+#[0-9]+|feishu:task:[A-Za-z0-9_\-]{4,128}|dingtalk:todo:[A-Za-z0-9_\-]{2,128}|commit:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*@)?[0-9a-fA-F]{7,40}|deploy:[A-Za-z0-9][A-Za-z0-9_.\-:/]{0,119})(?![A-Za-z0-9_])";
+const EXTERNAL_REF_TOKEN: &str = r"(?i)(?<![A-Za-z0-9_/:])(cnb:(?:pr|issue):[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*#[0-9]+|gitlab:mr:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)?![0-9]+|gitlab:issue:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)?#[0-9]+|gitlab:todo:[0-9]+|github:(?:pr|issue):[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+#[0-9]+|feishu:task:[A-Za-z0-9_\-]{4,128}|wecom:(?:todo|approval):[A-Za-z0-9_\-]{2,128}|dingtalk:todo:[A-Za-z0-9_\-]{2,128}|commit:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*@)?[0-9a-fA-F]{7,40}|deploy:[A-Za-z0-9][A-Za-z0-9_.\-:/]{0,119})(?![A-Za-z0-9_])";
 const EXTERNAL_REF_URL: &str = r"https?://[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+";
 /// (key, emoji, i18n key of the heading). Sections are matched by emoji only, so headings in any language (or
 /// hand-edited ones) keep working; the localized title is used only when a file or missing heading is created.
@@ -178,7 +178,7 @@ pub fn normalize_external_ref(raw: &str) -> Option<String> {
         let id = &token["gitlab:todo:".len()..];
         return all_digits(id).then(|| format!("gitlab:todo:{id}"));
     }
-    for (prefix, min) in [("feishu:task:", 4), ("dingtalk:todo:", 2)] {
+    for (prefix, min) in [("feishu:task:", 4), ("wecom:todo:", 2), ("wecom:approval:", 2), ("dingtalk:todo:", 2)] {
         if lower.starts_with(prefix) {
             let id = &token[prefix.len()..];
             return id_chars(id, min, 128).then(|| format!("{prefix}{id}"));

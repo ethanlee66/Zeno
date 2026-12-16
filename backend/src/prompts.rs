@@ -70,6 +70,8 @@ const SHORT: &[(&str, &str, &str)] = &[
     ("map.note.mail", "近 30 天邮件元数据与摘要（只读采集，不含正文原文与附件）", "mail metadata and snippets of the last 30 days (read-only collection, no full bodies or attachments)"),
     ("map.note.cnb_api", "Open PR / issue", "Open PRs / issues"),
     ("map.note.feishu_events", "飞书实时事件，由事件路由写入", "Feishu real-time events, written by the event router"),
+    ("map.note.wecom_api", "企业微信快照：待办 / 日程 / 会议 / 审批 / 机器人会话", "WeCom snapshot: todos / schedules / meetings / approvals / bot sessions"),
+    ("map.note.wecom_events", "企业微信智能机器人实时事件，由事件路由写入", "WeCom AI Bot real-time events, written by the event router"),
     ("map.head", "# 域地图（Domain Map）\n\n> 由本地配置实时渲染（`zeno-domains`）。巡检时逐域读取，每个域只读写自己的快照与待办。\n\n- 共 {count} 个域；默认域 `{default}`：未命中规则、未标注域的消息与手动记录归入此域。\n- **严格隔离**：聊天、代码、需求绝不能跨域引用或同步到其它域的渠道、仓库、文档、待办。\n", "# Domain Map\n\n> Rendered live from local configuration (`zeno-domains`). Patrols read one domain at a time; each domain only reads and writes its own snapshots and todos.\n\n- {count} domains; default domain `{default}`: messages that match no rule or carry no domain, and manual records, go here.\n- **Strict isolation**: chats, code and requests must never be cited across domains or synced into another domain's channels, repositories, documents or todos.\n"),
     ("map.domain", "\n## {n}. {label} · `{id}`\n- 说明：{description}\n- 隔离：{isolation}{default}{calendar}\n- 别名：{aliases}\n- 待办文件：`{todo_file}`\n- 快照目录：`{inbox_dir}`\n", "\n## {n}. {label} · `{id}`\n- Description: {description}\n- Isolation: {isolation}{default}{calendar}\n- Aliases: {aliases}\n- Todo file: `{todo_file}`\n- Snapshot dir: `{inbox_dir}`\n"),
     ("map.default", "；默认域", "; default domain"),
@@ -394,6 +396,7 @@ const SHORT: &[(&str, &str, &str)] = &[
     ("repo.sep", "；", "; "),
     // Collector names in the domain map (zh-CN = sources::labels).
     ("map.collector.feishu", "飞书", "Feishu"),
+    ("map.collector.wecom", "企业微信", "WeCom"),
     ("map.collector.dingtalk", "钉钉", "DingTalk"),
     ("map.collector.mail", "邮件", "Mail"),
 ];

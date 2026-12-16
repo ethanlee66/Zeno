@@ -100,6 +100,7 @@ impl<'a> Guard<'a> {
         if !self.options.skip_sync {
             self.run_sync("wechat");
             self.run_sync("feishu");
+            if collectors.iter().any(|c| c.enabled() && c.kind == "wecom") { self.run_sync("wecom"); }
             if collectors.iter().any(|c| c.enabled() && c.kind == "mail") { self.run_sync("mail"); }
         }
         let signals = Signals::load(self.root);
@@ -128,6 +129,11 @@ impl<'a> Guard<'a> {
         for col in collectors.iter().filter(|c| c.enabled() && c.kind == "feishu") {
             let doc = util::read_json(&self.root.join(&col.inbox).join("feishu/latest.json"));
             for row in array(&doc["window_messages"]) { scan(row, "feishu", Some(col.domain.clone())); }
+        }
+        for col in collectors.iter().filter(|c| c.enabled() && c.kind == "wecom") {
+            for row in util::jsonl(&self.root.join(col.out_rel()).join(format!("events-{}.jsonl", date()))) {
+                scan(&row, "wecom", Some(col.domain.clone()));
+            }
         }
         for col in collectors.iter().filter(|c| c.enabled() && c.kind == "mail") {
             let doc = util::read_json(&self.root.join(col.out_rel()).join("latest.json"));
@@ -219,7 +225,7 @@ impl<'a> Guard<'a> {
                 }
                 per_domain[&col.domain]["feishu"] = entry;
                 if healthy { fingerprints[&col.source_key] = fp; }
-            } else if matches!(col.kind.as_str(), "gitlab" | "cnb" | "github" | "dingtalk" | "mail") {
+            } else if matches!(col.kind.as_str(), "gitlab" | "cnb" | "github" | "dingtalk" | "wecom" | "mail") {
                 let fp = fingerprint_doc(&col.kind, &doc);
                 if check && !is_hard_failure(&doc, sync_source) {
                     // Mail is keyed per account so two accounts in one domain do not overwrite each other.
@@ -292,7 +298,7 @@ fn snapshot_is_healthy(doc: &Value, sync_source: &Value, kind: &str) -> bool {
 fn is_hard_failure(doc: &Value, sync_source: &Value) -> bool {
     let st = s(&doc["api_status"]);
     s(&sync_source["status"]) == "error" || st.starts_with("error:")
-        || matches!(st.as_str(), "credential_missing" | "auth_failed" | "token_not_configured" | "no_repos")
+        || matches!(st.as_str(), "credential_missing" | "auth_failed" | "cli_missing" | "token_not_configured" | "no_repos")
 }
 
 fn first_str(v: &Value, keys: &[&str]) -> String {
@@ -311,6 +317,7 @@ fn fingerprint_doc(kind: &str, doc: &Value) -> Value {
     let specs: &[(&str, &[&str])] = match kind {
         "gitlab" => &[("todos", &["id", "action"]), ("assigned_mrs", &["iid", "updated_at"]), ("created_mrs", &["iid", "updated_at"]), ("assigned_issues", &["iid", "updated_at"])],
         "dingtalk" => &[("todos", &["id", "title"]), ("events", &["id", "created_at"])],
+        "wecom" => &[("todos", &["id", "title"]), ("schedules", &["id", "start_time", "title"]), ("meetings", &["id", "start_time", "title"]), ("approvals", &["id", "status"]), ("events", &["id", "received_at"])],
         "mail" => {
             // Actionable mail only (direct / invites / own sends); bulk never triggers a catch-up.
             let ids: BTreeSet<String> = array(&doc["messages"]).iter().filter(|m| crate::signals::mail_actionable(m))
@@ -332,6 +339,7 @@ fn changes(kind: &str, fp: &Value, prev: &Value, allow_removals: bool) -> Value 
     let specs: &[ChangeSpec<'_>] = match kind {
         "gitlab" => &[(&["todos"], "new_todos", Some(("closed_todos", false))), (&["assigned_mrs", "created_mrs"], "new_mrs", Some(("closed_mrs", true))), (&["assigned_issues"], "new_issues", Some(("closed_issues", true)))],
         "dingtalk" => &[(&["todos"], "new_todos", Some(("closed_todos", false))), (&["events"], "new_events", None)],
+        "wecom" => &[(&["todos"], "new_todos", Some(("closed_todos", false))), (&["schedules"], "new_schedules", None), (&["meetings"], "new_meetings", None), (&["approvals"], "new_approvals", Some(("closed_approvals", false))), (&["events"], "new_events", None)],
         "mail" => &[(&["messages"], "new_mail", None)],
         "feishu" => &[(&["flags"], "new_flags", Some(("cleared_flags", false))), (&["tasks"], "new_tasks", Some(("closed_tasks", false)))],
         _ => &[(&["pulls"], "updated_pulls", Some(("closed_pulls", true))), (&["issues"], "updated_issues", Some(("closed_issues", true)))],

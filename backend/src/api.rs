@@ -116,7 +116,11 @@ impl Api {
     }
     pub fn from_message(&self, payload: &Value) -> Result<Value> {
         let Some(domain) = self.todos.lookup(&s(&payload["domain"]))? else { return self.invalid_domain_nocode(); };
-        let label = if s(&payload["source"]).trim().eq_ignore_ascii_case("feishu") { "飞书" } else { "微信" };
+        let label = match s(&payload["source"]).trim().to_lowercase().as_str() {
+            "feishu" => "飞书",
+            "wecom" => "企业微信",
+            _ => "微信",
+        };
         let chat_s = s(&payload["chat_name"]);
         let chat = if chat_s.trim().is_empty() { "未知会话" } else { chat_s.trim() };
         let mid = s(&payload["message_id"]).trim().to_string();
@@ -179,7 +183,7 @@ impl Api {
             let mut signal_types: Vec<_> = items.iter().map(|(_, sig)| *sig).collect();
             signal_types.sort();
             signal_types.dedup();
-            let priority = signal_types.iter().any(|s| ["wechat_at_me", "feishu_at_me"].contains(s));
+            let priority = signal_types.iter().any(|s| ["wechat_at_me", "feishu_at_me", "wecom_at_me"].contains(s));
             let messages: Vec<Value> = items.iter().take(5).map(|(row, sig)| {
                 let p = context::public_message(row);
                 json!({"signal": sig, "id": p["id"], "timestamp": p["timestamp"], "sender": p["sender"],
@@ -301,6 +305,7 @@ impl Api {
             "/api/sources/keychain" => crate::sources_api::keychain_status(&self.root, q.get("service")),
             "/api/sources/mail/status" => crate::sources_api::mail_status(&self.root, q.get("domain")),
             "/api/sources/feishu/init-status" => crate::sources_api::feishu_init_status(q.get("session_id")),
+            "/api/sources/wecom/init-status" => crate::sources_api::wecom_init_status(q.get("session_id")),
             "/api/brain" => crate::brain::api::get(&self.root),
             "/api/usage" => Ok((200, crate::usage::summary(&self.root, q.get("days").parse::<u32>().unwrap_or(7).clamp(1, 90)))),
             "/api/usage/breakdown" => Ok((200, crate::usage::breakdown(&self.root, q.get("range")))),
@@ -355,6 +360,7 @@ impl Api {
             "/api/sources/feishu/auth-start" => crate::sources_api::feishu_auth_start(&self.root, body),
             "/api/sources/feishu/auth-complete" => crate::sources_api::feishu_auth_complete(&self.root, body),
             "/api/sources/feishu/init-start" => crate::sources_api::feishu_init_start(&self.root, body),
+            "/api/sources/wecom/init-start" => crate::sources_api::wecom_init_start(&self.root, body),
             "/api/sources/git/import-credential" => crate::sources_api::git_import_credential(&self.root, body),
             "/api/sources/github/import-gh" => crate::sources_api::github_import_gh(&self.root, body),
             "/api/sources/github/device-start" => crate::sources_api::github_device_start(body),

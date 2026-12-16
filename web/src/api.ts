@@ -162,8 +162,10 @@ export const testFastBrain = (fastBrain?: FastBrainConfig) => post<BrainTestResp
 // ---------------- Source Discovery & Keychain ----------------
 
 export interface LarkProfileInfo { name: string; brand: string; authenticated: boolean; user_name: string; token_status: string; }
+export interface WecomProfileInfo { name: string; authenticated: boolean; bot_id: string; status: string; }
 export interface SourceDiscovery {
   ok: boolean; macos: boolean; keychain_supported?: boolean; lark_cli: { installed: boolean; profiles: LarkProfileInfo[] };
+  wecom_cli?: { installed: boolean; profiles: WecomProfileInfo[] };
   gh: { installed: boolean; authenticated: boolean }; github_device_flow_ready?: boolean;
   git_credentials?: { cnb: boolean; github: boolean };
   git_remotes?: { gitlab_hosts: string[]; cnb_repos: string[]; github_repos: string[] };
@@ -193,6 +195,10 @@ export const startFeishuInit = (payload: { name?: string; brand?: "feishu" | "la
   post<OkErr & { session_id: string; profile: string; verification_url: string; done?: boolean }>("/api/sources/feishu/init-start", payload);
 export const getFeishuInitStatus = (session_id: string) =>
   get<OkErr & { session_id: string; status: "starting" | "pending" | "done" | "error"; profile: string; verification_url: string }>("/api/sources/feishu/init-status", { session_id });
+export const startWecomInit = (payload: { profile?: string; config_dir?: string } = {}) =>
+  post<OkErr & { session_id: string; profile: string; verification_url: string; done?: boolean }>("/api/sources/wecom/init-start", payload);
+export const getWecomInitStatus = (session_id: string) =>
+  get<OkErr & { session_id: string; status: "starting" | "pending" | "done" | "error"; profile: string; verification_url: string }>("/api/sources/wecom/init-status", { session_id });
 export const importGitCredential = (payload: { type: "cnb" | "gitlab" | "github"; host?: string; keychain_service: string }) =>
   post<KeychainRes>("/api/sources/git/import-credential", payload);
 export const importGithubFromGh = (keychain_service: string) => post<KeychainRes>("/api/sources/github/import-gh", { keychain_service });

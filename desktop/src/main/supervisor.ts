@@ -5,10 +5,10 @@ import path from "node:path";
 import { calendarHelperPath } from "./calendar";
 import { t, type Locale } from "./i18n";
 
-export type DaemonKey = "feishu_events" | "feishu_bot" | "reminders" | "prescreen" | "watch" | "catchup" | "housekeeping" | "memory_dream";
+export type DaemonKey = "feishu_events" | "wecom_events" | "feishu_bot" | "reminders" | "prescreen" | "watch" | "catchup" | "housekeeping" | "memory_dream";
 export type RhythmKind = "housekeeping" | "memory_dream";
 export type RhythmMode = "housekeeping" | "memory-dream";
-type KeepAliveKey = "web" | "feishu_events" | "feishu_bot";
+type KeepAliveKey = "web" | "feishu_events" | "wecom_events" | "feishu_bot";
 
 export interface RhythmRule { enabled: boolean; time: string; days: number[] }
 export interface SchedulesConfig {
@@ -38,6 +38,7 @@ export interface PrescreenSettings { enabled: boolean; intervalMinutes: number }
 const JOB_SPECS: Record<"web" | DaemonKey, readonly [suffix: string, logStem: string]> = {
   web: ["web", "launchd-web"],
   feishu_events: ["feishu-events", "launchd-feishu"],
+  wecom_events: ["wecom-events", "launchd-wecom"],
   feishu_bot: ["feishu-bot", "launchd-feishu-bot"],
   reminders: ["reminders", "launchd-reminders"],
   prescreen: ["prescreen", "launchd-prescreen"],
@@ -46,7 +47,7 @@ const JOB_SPECS: Record<"web" | DaemonKey, readonly [suffix: string, logStem: st
   housekeeping: ["housekeeping", "launchd-housekeeping"],
   memory_dream: ["memory-dream", "launchd-memory-dream"],
 };
-const DAEMON_ORDER: DaemonKey[] = ["feishu_events", "feishu_bot", "reminders", "prescreen", "watch", "catchup", "housekeeping", "memory_dream"];
+const DAEMON_ORDER: DaemonKey[] = ["feishu_events", "wecom_events", "feishu_bot", "reminders", "prescreen", "watch", "catchup", "housekeeping", "memory_dream"];
 const RHYTHM_KINDS: readonly RhythmKind[] = ["housekeeping", "memory_dream"];
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const KEEP_LOG_BYTES = 1024 * 1024;
@@ -89,6 +90,28 @@ export function readBotEnabled(zenoRoot: string): boolean {
   const profile = typeof f.profile === "string" ? f.profile.trim() : "";
   const owner = typeof f.owner_open_id === "string" ? f.owner_open_id.trim() : "";
   return profile.length > 0 && owner.startsWith("ou_");
+}
+
+export function wecomStreamSignature(zenoRoot: string): string {
+  const raw = readJsonObj(path.join(zenoRoot, "config", "sources.json"));
+  if (!raw || !raw.domains || typeof raw.domains !== "object") return "";
+  const active: string[] = [];
+  for (const [domId, dom] of Object.entries(raw.domains as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))) {
+    if (!dom || typeof dom !== "object") continue;
+    const w = (dom as Record<string, unknown>).wecom;
+    if (!w || typeof w !== "object") continue;
+    const cfg = w as Record<string, unknown>;
+    const botId = typeof cfg.bot_id === "string" ? cfg.bot_id.trim() : "";
+    if (cfg.enabled === true && cfg.stream_enabled === true && botId.length > 0) {
+      const str = (k: string) => (typeof cfg[k] === "string" ? (cfg[k] as string).trim() : "");
+      active.push(`${domId}|${botId}|${str("ws_url")}|${str("keychain_service")}|${str("env_var")}`);
+    }
+  }
+  return active.length > 0 ? crypto.createHash("sha256").update(active.join("\n")).digest("hex") : "";
+}
+
+export function readWecomStreamEnabled(zenoRoot: string): boolean {
+  return wecomStreamSignature(zenoRoot).length > 0;
 }
 
 export function botConfigSignature(zenoRoot: string): string {
@@ -241,6 +264,7 @@ export class ZenoSupervisor {
   private lastCatchupSlot: string | null = null;
   private stopped = false;
   private botInvalidConfigSig: string | null = null;
+  private wecomStreamSig = "";
 
   constructor(private readonly opts: SupervisorOptions) {}
 
@@ -249,9 +273,11 @@ export class ZenoSupervisor {
   private emitChange(): void { this.opts.onStatusChange?.(this.getSnapshot()); }
 
   private keepAliveSpec(key: KeepAliveKey): { args: string[]; delays: number[] } {
-    return key === "web"
-      ? { args: [this.binary("zeno-server"), "--web-dist", path.join(this.opts.codeDir, "web", "dist"), "--host", "127.0.0.1", "--port", String(this.opts.port)], delays: [2000, 5000, 15000] }
-      : { args: [this.binary("zeno-event-router"), "--mode", key === "feishu_bot" ? "feishu-bot" : "feishu-stream"], delays: [5000, 10000, 30000] };
+    if (key === "web") {
+      return { args: [this.binary("zeno-server"), "--web-dist", path.join(this.opts.codeDir, "web", "dist"), "--host", "127.0.0.1", "--port", String(this.opts.port)], delays: [2000, 5000, 15000] };
+    }
+    const mode = key === "feishu_bot" ? "feishu-bot" : key === "wecom_events" ? "wecom-stream" : "feishu-stream";
+    return { args: [this.binary("zeno-event-router"), "--mode", mode], delays: [5000, 10000, 30000] };
   }
 
   private childEnv(): NodeJS.ProcessEnv { return buildChildEnv(this.opts); }
@@ -269,6 +295,7 @@ export class ZenoSupervisor {
     fs.mkdirSync(queueDir, { recursive: true });
     if (!this.opts.externalServer) this.startKeepAlive("web");
     this.startKeepAlive("feishu_events");
+    this.syncWecomStreamDaemon();
     this.syncFeishuBotDaemon();
     try {
       this.watcher = fs.watch(queueDir, () => this.scheduleWatchRun());
@@ -299,7 +326,7 @@ export class ZenoSupervisor {
     child.on("exit", (code, sig) => {
       if (this.procs.get(key) === child) this.procs.delete(key);
       this.lastExit.set(key, code ?? (sig ? 1 : 0));
-      if ((key === "web" || key === "feishu_events" || key === "feishu_bot") && Date.now() - startedAt > 60_000) {
+      if ((key === "web" || key === "feishu_events" || key === "wecom_events" || key === "feishu_bot") && Date.now() - startedAt > 60_000) {
         this.backoffIndex.set(key, 0);
       }
       this.emitChange();
@@ -314,6 +341,7 @@ export class ZenoSupervisor {
     const { args, delays } = this.keepAliveSpec(key);
     this.spawnJob(key, args, (code) => {
       if (this.stopped) return;
+      if (key === "wecom_events" && !readWecomStreamEnabled(this.opts.zenoRoot)) return;
       if (key === "feishu_bot") {
         if (!readBotEnabled(this.opts.zenoRoot)) return;
         if (!shouldRestartFeishuBot(code, true)) {
@@ -335,6 +363,37 @@ export class ZenoSupervisor {
     this.botInvalidConfigSig = null;
     this.backoffIndex.set("feishu_bot", 0);
     return false;
+  }
+
+  private syncWecomStreamDaemon(): void {
+    if (this.stopped) return;
+    const sig = wecomStreamSignature(this.opts.zenoRoot);
+    if (!sig) {
+      this.wecomStreamSig = "";
+      this.clearRestartTimer("wecom_events");
+      const proc = this.procs.get("wecom_events");
+      if (proc) void this.terminateChild(proc, 3000);
+      return;
+    }
+    const changed = this.wecomStreamSig !== "" && this.wecomStreamSig !== sig;
+    this.wecomStreamSig = sig;
+    if (changed) {
+      this.clearRestartTimer("wecom_events");
+      const proc = this.procs.get("wecom_events");
+      if (proc) {
+        void this.terminateChild(proc, 3000).then(() => {
+          if (this.procs.get("wecom_events") === proc) this.procs.delete("wecom_events");
+          if (!this.stopped && wecomStreamSignature(this.opts.zenoRoot)) {
+            this.backoffIndex.set("wecom_events", 0);
+            this.startKeepAlive("wecom_events");
+          }
+        });
+        return;
+      }
+    }
+    if (!this.procs.has("wecom_events") && !this.restartTimers.has("wecom_events")) {
+      this.startKeepAlive("wecom_events");
+    }
   }
 
   private syncFeishuBotDaemon(): void {
@@ -379,6 +438,7 @@ export class ZenoSupervisor {
   private tickSchedules(): void {
     if (this.stopped) return;
     const now = new Date(), nowMs = now.getTime();
+    this.syncWecomStreamDaemon();
     this.syncFeishuBotDaemon();
     const sched = readSchedulesConfig(this.opts.zenoRoot);
     if (sched.reminders.enabled && isRemindersDue(nowMs, this.lastRemindersAtMs, sched.reminders.intervalMinutes, this.bootHoldUntilMs)) this.triggerRemindersNow();
@@ -401,6 +461,7 @@ export class ZenoSupervisor {
     const keys: KeepAliveKey[] = [
       ...(!this.opts.externalServer ? (["web"] as const) : []),
       "feishu_events",
+      ...(readWecomStreamEnabled(this.opts.zenoRoot) ? (["wecom_events"] as const) : []),
       ...(readBotEnabled(this.opts.zenoRoot) && !this.botBlockedByInvalidConfig() ? (["feishu_bot"] as const) : []),
     ];
     for (const k of keys) {
@@ -421,8 +482,8 @@ export class ZenoSupervisor {
   }
 
   async restartDaemon(name: string): Promise<{ ok: boolean; label?: string; error?: string }> {
-    if (name !== "feishu-events") return { ok: false, error: t(this.locale(), "daemon.restart_only") };
-    const key: KeepAliveKey = "feishu_events";
+    if (name !== "feishu-events" && name !== "wecom-events") return { ok: false, error: t(this.locale(), "daemon.restart_only") };
+    const key: KeepAliveKey = name === "wecom-events" ? "wecom_events" : "feishu_events";
     this.clearRestartTimer(key);
     const existing = this.procs.get(key);
     if (existing) {
