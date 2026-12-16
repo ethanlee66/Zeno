@@ -61,6 +61,7 @@ web/*.tsbuildinfo
 desktop/node_modules/
 desktop/dist/
 desktop/release/
+desktop/.staged-resources/
 desktop/*.tsbuildinfo
 desktop/native/bin/
 backend/target/

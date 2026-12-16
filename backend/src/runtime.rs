@@ -421,13 +421,14 @@ pub fn build_code_dir() -> PathBuf {
 }
 
 /// Code directory (web/dist, desktop helpers, sibling builds): `ZENO_CODE_DIR` → nearest ancestor of the running
-/// executable holding `backend/Cargo.toml` → the checkout this binary was built from.
+/// executable holding `backend/Cargo.toml` or a bundled `web/dist/index.html` → the checkout this binary was built from.
 pub fn code_dir() -> PathBuf { code_dir_with(crate::legacy::env_compat("CODE_DIR"), env::current_exe().ok(), &build_code_dir()) }
 
 pub(crate) fn code_dir_with(env_dir: Option<String>, exe: Option<PathBuf>, build: &Path) -> PathBuf {
     if let Some(dir) = env_dir { return PathBuf::from(dir); }
     exe.as_deref().and_then(Path::parent).into_iter().flat_map(Path::ancestors)
-        .find(|d| d.join("backend/Cargo.toml").is_file()).map(Path::to_path_buf)
+        .find(|d| d.join("backend/Cargo.toml").is_file() || d.join("web/dist/index.html").is_file())
+        .map(Path::to_path_buf)
         .unwrap_or_else(|| build.to_path_buf())
 }
 
@@ -531,6 +532,9 @@ mod tests {
         assert_eq!(code_dir_with(Some("/env/code".into()), Some(exe.clone()), build), PathBuf::from("/env/code"));
         assert_eq!(code_dir_with(None, Some(exe), build), code.path());
         assert_eq!(code_dir_with(None, Some(other.path().join("bin/zeno-server")), build), build);
+        // Standalone release bundle layout: `<bundle>/bin/zeno-server` + `<bundle>/web/dist/index.html` without Cargo.toml.
+        write(other.path(), "web/dist/index.html", "<!doctype html>\n");
+        assert_eq!(code_dir_with(None, Some(other.path().join("bin/zeno-server")), build), other.path());
         assert_eq!(code_dir_with(None, None, build), build);
         assert!(build_code_dir().join("backend/Cargo.toml").is_file());
         // With the default target dir this test binary lives under backend/target, so the walk finds this checkout

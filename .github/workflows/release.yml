@@ -1,0 +1,224 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (defaults to desktop/package.json version)"
+        required: false
+        type: string
+      publish:
+        description: "Create/update a GitHub Release (leave off for a dry-run build)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS arm64
+            os: macos-latest
+            platform: darwin
+            arch: arm64
+          - label: Linux x64
+            os: ubuntu-latest
+            platform: linux
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VERSION="${TAG#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+            TAG="v${VERSION}"
+          else
+            VERSION="$(node -p "require('./desktop/package.json').version")"
+            TAG="v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Building Zeno ${VERSION} (${TAG})"
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            desktop/pnpm-lock.yaml
+
+      - name: Build Rust backend (release, public features)
+        run: cargo build --locked --release --manifest-path backend/Cargo.toml
+
+      - name: Build web console
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build desktop TypeScript & calendar helper
+        working-directory: desktop
+        run: |
+          pnpm install --frozen-lockfile
+          node -e "
+            const fs = require('fs');
+            const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            p.version = process.env.RELEASE_VERSION;
+            fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
+          "
+          pnpm build:ts
+          if [[ "${{ matrix.platform }}" == "darwin" ]]; then
+            pnpm build:calendar
+          fi
+          pnpm stage
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+
+      - name: Package standalone CLI + Web tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          NAME="zeno-${{ steps.ver.outputs.version }}-${{ matrix.platform }}-${{ matrix.arch }}"
+          mkdir -p "dist-artifacts/${NAME}"
+          cp -R desktop/.staged-resources/bin "dist-artifacts/${NAME}/bin"
+          mkdir -p "dist-artifacts/${NAME}/web"
+          cp -R desktop/.staged-resources/web/dist "dist-artifacts/${NAME}/web/dist"
+          cp README.md README.zh-CN.md LICENSE NOTICE "dist-artifacts/${NAME}/"
+          tar -C dist-artifacts -czf "dist-artifacts/${NAME}.tar.gz" "${NAME}"
+          rm -rf "dist-artifacts/${NAME}"
+
+      - name: Package macOS desktop app (unsigned / ad-hoc signed DMG)
+        if: matrix.platform == 'darwin'
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          pnpm exec electron-builder --mac dmg --arm64 -c.mac.identity=null
+          cp release/*.dmg ../dist-artifacts/
+
+      - name: Package Linux desktop app (AppImage + deb)
+        if: matrix.platform == 'linux'
+        working-directory: desktop
+        run: |
+          pnpm exec electron-builder --linux AppImage deb --x64
+          cp release/*.AppImage release/*.deb ../dist-artifacts/
+
+      - name: Verify staged artifacts
+        shell: bash
+        run: ls -lh dist-artifacts/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zeno-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist-artifacts/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Compute SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            V="${{ inputs.version }}"
+            TAG="v${V#v}"
+          else
+            TAG="v$(node -p "require('./desktop/package.json').version")"
+          fi
+
+          PRERELEASE_FLAG=""
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          sed 's/^          //' > /tmp/release-notes.md <<EOF
+          ## Zeno ${TAG}
+
+          ### Downloads / 下载说明
+
+          | Platform | Desktop App | CLI + Web Console |
+          |---|---|---|
+          | **macOS Apple Silicon (\`arm64\`)** | \`Zeno-*-mac-arm64.dmg\` | \`zeno-*-darwin-arm64.tar.gz\` |
+          | **Linux (\`x64\`)** | \`Zeno-*-linux-x64.AppImage\` / \`.deb\` *(experimental)* | \`zeno-*-linux-x64.tar.gz\` |
+
+          ### macOS First Launch (Unsigned Build) / macOS 首次打开说明
+
+          This build is **ad-hoc signed without an Apple Developer ID certificate or notarization**. After dragging \`Zeno.app\` to \`/Applications\`, clear the quarantine attribute once before opening:
+
+          本版本使用 **ad-hoc 自签名（无 Apple 开发者签名与公证）**。将 \`Zeno.app\` 拖入「应用程序」后，首次打开前请先在终端执行一次：
+
+          \`\`\`bash
+          xattr -cr /Applications/Zeno.app
+          \`\`\`
+
+          ### CLI + Web Tarball Quick Start / 命令行包快速启动
+
+          \`\`\`bash
+          tar -xzf zeno-*.tar.gz && cd zeno-*
+          ./bin/zeno-server --demo    # http://127.0.0.1:3721
+          \`\`\`
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Zeno ${TAG}" \
+              --notes-file /tmp/release-notes.md \
+              ${PRERELEASE_FLAG}
+          fi

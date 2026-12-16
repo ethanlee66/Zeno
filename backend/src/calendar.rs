@@ -18,10 +18,15 @@ pub struct CalEvent {
     pub all_day: bool, pub calendar: String, pub location: String,
 }
 
-/// `ZENO_CALENDAR_BIN`, else the helper built into the code dir (not the data root).
+/// `ZENO_CALENDAR_BIN`, else sibling `zeno-calendar` next to the running binary, else the helper in the code dir.
 pub fn helper_path() -> PathBuf {
-    std::env::var_os("ZENO_CALENDAR_BIN").filter(|v| !v.is_empty()).map(PathBuf::from)
-        .unwrap_or_else(|| runtime::code_dir().join("desktop/native/bin/zeno-calendar"))
+    if let Some(p) = std::env::var_os("ZENO_CALENDAR_BIN").filter(|v| !v.is_empty()).map(PathBuf::from) {
+        return p;
+    }
+    if let Some(sibling) = runtime::exe_dir().map(|d| d.join("zeno-calendar")).filter(|p| p.is_file()) {
+        return sibling;
+    }
+    runtime::code_dir().join("desktop/native/bin/zeno-calendar")
 }
 
 fn clip(raw: &str, max: usize) -> String {

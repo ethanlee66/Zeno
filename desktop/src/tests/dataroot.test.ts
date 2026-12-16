@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { loadDesktopConfig, saveDesktopConfig } from "../main/config";
-import { adoptExistingDefaultRoot, checkDataRootChoice, isExplicitDataRoot, resolveDataRoot, resolveWorkspace } from "../main/paths";
+import { adoptExistingDefaultRoot, BACKEND_BINARIES, checkDataRootChoice, isExplicitDataRoot, isValidBundledResources, resolveBackendDir, resolveDataRoot, resolveWorkspace } from "../main/paths";
 import { buildChildEnv } from "../main/supervisor";
 
 function withTempDir(fn: (dir: string) => void): void {
@@ -108,6 +108,33 @@ describe("desktop data root", () => {
       assert.equal(buildChildEnv(base, {}).ZENO_CALENDAR_BIN, bin);
       assert.equal(buildChildEnv(base, { ZENO_STATE_DIR: "/inherited" }).ZENO_STATE_DIR, "/inherited");
       assert.equal(buildChildEnv({ ...base, stateDir: "/trial-state" }, {}).ZENO_STATE_DIR, "/trial-state");
+    });
+  });
+
+  it("runs standalone from bundled resources when packaged without a source checkout", () => {
+    withTempDir((tmp) => {
+      const resources = path.join(tmp, "resources");
+      const home = path.join(tmp, "home");
+      fs.mkdirSync(path.join(resources, "bin"), { recursive: true });
+      fs.mkdirSync(path.join(resources, "web", "dist"), { recursive: true });
+      fs.mkdirSync(home, { recursive: true });
+      assert.equal(isValidBundledResources(resources), false);
+      fs.writeFileSync(path.join(resources, "web", "dist", "index.html"), "<!doctype html>\n");
+      const ext = process.platform === "win32" ? ".exe" : "";
+      for (const name of BACKEND_BINARIES) {
+        const p = path.join(resources, "bin", name + ext);
+        fs.writeFileSync(p, "#!/bin/sh\n");
+        if (process.platform !== "win32") fs.chmodSync(p, 0o755);
+      }
+      assert.equal(isValidBundledResources(resources), true);
+      const ws = resolveWorkspace({ env: {}, isPackaged: true, mainDir: "/nonexistent", resourcesPath: resources, homeDir: home });
+      assert.deepEqual(ws, { codeDir: resources, bundled: true, zenoRoot: path.join(home, "ZenoData"), rootSource: "default" });
+      assert.equal(resolveBackendDir(ws!.codeDir, undefined, process.platform, {}, resources), path.join(resources, "bin"));
+      // Explicit ZENO_CODE_DIR still overrides bundled resources for debugging.
+      const { code } = fixture(tmp);
+      const overridden = resolveWorkspace({ env: { ZENO_CODE_DIR: code }, isPackaged: true, mainDir: "/nonexistent", resourcesPath: resources, homeDir: home });
+      assert.equal(overridden?.codeDir, code);
+      assert.equal(overridden?.bundled, undefined);
     });
   });
 });

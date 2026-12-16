@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { backendBuildArgs, maybeCreateLegacyAliases } from "./build-backend.mjs";
 import { buildCalendarHelper, signCalendarHelper } from "./build-calendar-helper.mjs";
 import { resolveSigningIdentity } from "./signing.mjs";
+import { stageResources } from "./stage-resources.mjs";
 
 const DESKTOP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CODE_DIR = path.resolve(DESKTOP_DIR, "..");
@@ -103,6 +104,7 @@ console.log("3/5 Packaging & signing Zeno.app...");
 const { identity, adhoc } = detectSigningIdentity();
 if (adhoc) warnAdhoc(); else console.log(`Using signing identity: ${identity}`);
 signCalendarHelper(identity);
+stageResources();
 if (adhoc) {
   // electron-builder skips signing; the whole bundle is then ad-hoc signed in one pass.
   const env = { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: "false" };

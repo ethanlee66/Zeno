@@ -392,10 +392,12 @@ function registerIpc(): void {
 async function resolveOrPickWorkspace(): Promise<WorkspaceLocation | null> {
   const found = resolveWorkspace({
     env: process.env, isPackaged: app.isPackaged, mainDir: __dirname,
+    resourcesPath: process.resourcesPath,
     configuredCodeDir: desktopConfig.codeDir, configuredRoot: desktopConfig.dataRoot,
   });
   if (found) {
-    if (desktopConfig.codeDir !== found.codeDir) { desktopConfig.codeDir = found.codeDir; persistConfig(); }
+    // Do not persist bundled resourcesPath (on Linux AppImage it changes to a new /tmp/.mount_* path every run).
+    if (!found.bundled && desktopConfig.codeDir !== found.codeDir) { desktopConfig.codeDir = found.codeDir; persistConfig(); }
     return found;
   }
   const pick = await dialog.showOpenDialog({
@@ -556,7 +558,7 @@ async function bootstrap(): Promise<void> {
   workspace = await resolveOrPickWorkspace();
   if (!workspace) return app.quit();
 
-  const resolvedBackendDir = resolveBackendDir(workspace.codeDir, desktopConfig.backendDir);
+  const resolvedBackendDir = resolveBackendDir(workspace.codeDir, desktopConfig.backendDir, process.platform, process.env, app.isPackaged ? process.resourcesPath : undefined);
   if (!resolvedBackendDir) {
     dialog.showErrorBox(tr("backend.missing_title"), tr("backend.missing_body"));
     return app.quit();

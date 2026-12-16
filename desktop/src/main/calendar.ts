@@ -7,8 +7,10 @@ export interface CalendarHelperResult { ok: boolean; permission: CalendarPermiss
 
 const KNOWN_PERMISSIONS: readonly string[] = ["granted", "denied", "not_determined", "restricted"];
 
-export const calendarHelperPath = (codeDir: string): string =>
-  path.join(codeDir, "desktop", "native", "bin", "zeno-calendar");
+export const calendarHelperPath = (codeDir: string): string => {
+  const bundled = path.join(codeDir, "bin", "zeno-calendar");
+  return fs.existsSync(bundled) ? bundled : path.join(codeDir, "desktop", "native", "bin", "zeno-calendar");
+};
 
 export function parseCalendarHelperOutput(stdout: string): CalendarHelperResult {
   const line = stdout.trim().split(/\r?\n/).filter(Boolean).pop() || "";

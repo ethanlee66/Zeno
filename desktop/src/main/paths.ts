@@ -5,11 +5,12 @@ import { envCompat, LEGACY_CODE_DIR_NAME } from "./legacy";
 
 /** Where the data root came from: `env` / `config` were chosen explicitly, `legacy` = single-dir owner setup, `default` = ~/ZenoData. */
 export type DataRootSource = "env" | "config" | "legacy" | "default";
-export interface WorkspaceLocation { codeDir: string; zenoRoot: string; rootSource: DataRootSource }
+export interface WorkspaceLocation { codeDir: string; zenoRoot: string; rootSource: DataRootSource; bundled?: boolean }
 export interface ResolveDataRootOptions { env?: NodeJS.ProcessEnv; codeDir: string; configuredRoot?: string; homeDir?: string }
 export interface RuntimeSettings { extraPath: string[]; locale: string }
 export interface ResolveWorkspaceOptions {
   env?: NodeJS.ProcessEnv; isPackaged: boolean; mainDir: string;
+  resourcesPath?: string; platform?: NodeJS.Platform;
   configuredCodeDir?: string; configuredRoot?: string; homeDir?: string;
 }
 
@@ -32,12 +33,36 @@ export function expandTilde(rawPath: string, homeDir = os.homedir()): string {
   return p.startsWith("~/") || p.startsWith("~\\") ? path.join(homeDir, p.slice(2)) : p;
 }
 
+/** Standalone packaged app bundle: `<resourcesPath>/bin/*` + `<resourcesPath>/web/dist/index.html`. */
+export function isValidBundledResources(dir: string | undefined | null, platform: NodeJS.Platform = process.platform): boolean {
+  if (!dir?.trim()) return false;
+  const root = dir.trim();
+  const suffix = platform === "win32" ? ".exe" : "";
+  try {
+    return fs.existsSync(path.join(root, "web", "dist", "index.html"))
+      && BACKEND_BINARIES.every((name) => isExecutableFile(path.join(root, "bin", name + suffix), platform));
+  } catch { return false; }
+}
+
 export function resolveWorkspace(opts: ResolveWorkspaceOptions): WorkspaceLocation | null {
   const env = opts.env ?? process.env;
   const homeDir = opts.homeDir ?? os.homedir();
+  const platform = opts.platform ?? process.platform;
+  const envCodeDir = envCompat(env, "CODE_DIR");
+  if (isValidWorkspaceDir(envCodeDir)) {
+    const codeDir = path.resolve(envCodeDir!.trim());
+    return { codeDir, ...resolveDataRoot({ env, codeDir, configuredRoot: opts.configuredRoot, homeDir }) };
+  }
+  if (!opts.isPackaged) {
+    const devDir = path.resolve(opts.mainDir, "../../..");
+    if (isValidWorkspaceDir(devDir)) {
+      return { codeDir: devDir, ...resolveDataRoot({ env, codeDir: devDir, configuredRoot: opts.configuredRoot, homeDir }) };
+    }
+  } else if (isValidBundledResources(opts.resourcesPath, platform)) {
+    const codeDir = path.resolve(opts.resourcesPath!.trim());
+    return { codeDir, bundled: true, ...resolveDataRoot({ env, codeDir, configuredRoot: opts.configuredRoot, homeDir }) };
+  }
   const matched = [
-    envCompat(env, "CODE_DIR"),
-    !opts.isPackaged ? path.resolve(opts.mainDir, "../../..") : undefined,
     opts.configuredCodeDir,
     path.join(homeDir, "zeno"),
     path.join(homeDir, LEGACY_CODE_DIR_NAME),
@@ -138,9 +163,16 @@ function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean 
 export function resolveBackendDir(
   codeDir: string, configuredDir?: string,
   platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env,
+  resourcesPath?: string,
 ): string | null {
   const suffix = platform === "win32" ? ".exe" : "";
-  for (const candidate of [envCompat(env, "BACKEND_DIR"), configuredDir, path.join(codeDir, "backend", "target", "release")]) {
+  for (const candidate of [
+    envCompat(env, "BACKEND_DIR"),
+    configuredDir,
+    path.join(codeDir, "bin"),
+    path.join(codeDir, "backend", "target", "release"),
+    resourcesPath ? path.join(resourcesPath, "bin") : undefined,
+  ]) {
     if (!candidate?.trim()) continue;
     const dir = path.resolve(expandTilde(candidate));
     if (BACKEND_BINARIES.every((name) => isExecutableFile(path.join(dir, name + suffix), platform))) return dir;
