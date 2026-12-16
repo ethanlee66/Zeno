@@ -234,46 +234,31 @@ pub fn build_triage_prompt_for_run(
     let pf = |key: &str, args: &[(&str, &str)]| crate::prompts::tr(loc, key, args);
     let single_domain = reg.resolve(domain);
     let injected = crate::memory::inject_patrol(root, single_domain.as_deref().unwrap_or("all"), &summary_text(summary));
-    let decisions_call = single_domain.as_deref().map_or_else(|| "zeno_get_decisions()".to_string(), |id| format!("zeno_get_decisions(domain=\"{id}\")"));
     let fragments = crate::memory::prompt_fragments(loc, crate::memory::Scenario::Patrol);
     let memory_section = if injected.is_empty() { format!("{fragments}\n\n") } else {
         pf("patrol.memory", &[("injected", &injected), ("fragments", &fragments)])
     };
     let already_synced = matches!(source, "prescreen_guard" | "catchup_guard" | "local_watch" | "manual_console_triage");
-    let is_weekly = source == "weekly_review";
     let use_ledger = ledger_tagged && crate::triage_ledger::is_triage_source(source) && crate::triage_ledger::enabled();
     let inbox_filter = if use_ledger {
         run_token.map_or_else(|| "only_unreviewed=true".into(), |tok| format!("only_unreviewed=true, run_token=\"{tok}\""))
     } else { "only_unconverted=true".into() };
-    let auto_session_instruction = if is_weekly { String::new() } else {
-        single_domain.as_deref().and_then(|id| auto_session_prompt_section(root, id, run_token)).unwrap_or_default()
-    };
+    let auto_session_instruction = single_domain.as_deref().and_then(|id| auto_session_prompt_section(root, id, run_token)).unwrap_or_default();
     let scope_instruction = if let Some(id) = single_domain {
         let label = reg.domains.iter().find(|d| d.id == id).map_or(id.as_str(), |d| d.label.as_str());
-        let write_clause = if is_weekly { pf("patrol.write.weekly_single", &[("label", label)]) }
-            else { pf("patrol.write.single", &[("id", &id), ("label", label)]) };
-        pf("patrol.scope.single", &[("id", &id), ("label", label), ("inbox_filter", &inbox_filter), ("write_clause", &write_clause)])
-    } else if is_weekly { p("patrol.scope.all_weekly").into() } else { p("patrol.scope.all").into() };
+        pf("patrol.scope.single", &[("id", &id), ("label", label), ("inbox_filter", &inbox_filter)])
+    } else { p("patrol.scope.all").into() };
     let sync_hint = if already_synced { p("patrol.sync.done") } else { p("patrol.sync.todo") };
     let ledger_instruction = if use_ledger {
         let ledger_sync = if already_synced { p("patrol.ledger.synced") } else { p("patrol.ledger.unsynced") };
         let token_note = run_token.map(|tok| pf("patrol.ledger.token", &[("tok", tok)])).unwrap_or_default();
         pf("patrol.ledger", &[("ledger_sync", ledger_sync), ("token_note", &token_note)])
     } else { String::new() };
-    let rhythm_instruction = match source {
-        "morning_brief" => p("patrol.rhythm.morning"),
-        "evening_wrapup" => p("patrol.rhythm.evening"),
-        "weekly_review" => p("patrol.rhythm.weekly"),
-        _ => "",
-    };
     let summary_text = serde_json::to_string(summary).unwrap_or_else(|_| "{}".into());
-    let goal = if is_weekly { p("patrol.goal.weekly") } else { p("patrol.goal.triage") };
-    let weekly_override = if is_weekly { p("patrol.weekly_override") } else { "" };
     Ok(crate::prompts::render("triage_patrol", loc, &[
-        ("goal", goal), ("event_id", event_id), ("source", source), ("domain", domain), ("summary", &summary_text), ("sync_hint", sync_hint),
-        ("scope", &scope_instruction), ("auto_session", &auto_session_instruction), ("ledger", &ledger_instruction), ("rhythm", rhythm_instruction),
-        ("decisions_call", &decisions_call), ("memory", &memory_section), ("map", &map),
-        ("rules", crate::prompts::get("triage_brief", loc)), ("weekly_override", weekly_override),
+        ("event_id", event_id), ("source", source), ("domain", domain), ("summary", &summary_text), ("sync_hint", sync_hint),
+        ("scope", &scope_instruction), ("auto_session", &auto_session_instruction), ("ledger", &ledger_instruction),
+        ("memory", &memory_section), ("map", &map), ("rules", crate::prompts::get("triage_rules", loc)),
     ]))
 }
 
@@ -322,7 +307,7 @@ pub fn build_preexec_prompt(
 enum CoalesceDecision { Proceed, Duplicate, Defer }
 
 fn coalesce_decision(root: &Path, domain: &str, source: &str, event_id: &str, window_secs: u64) -> CoalesceDecision {
-    if window_secs == 0 || matches!(source, "manual_console_triage" | "morning_brief" | "evening_wrapup" | "weekly_review" | "decision_approved" | "manual_preexec") {
+    if window_secs == 0 || matches!(source, "manual_console_triage" | "manual_preexec") {
         return CoalesceDecision::Proceed;
     }
     let state = util::read_json(&root.join("state/brain_state.json"));
@@ -446,9 +431,7 @@ pub fn dispatch(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LocalCliOutcome { Ok, Deferred, Failed }
 
-fn brain_lock_wait_secs(cfg: &BrainConfig, source: &str) -> f64 {
-    if matches!(source, "morning_brief" | "evening_wrapup" | "weekly_review") { (cfg.timeout_seconds as f64).max(30.0) } else { 30.0 }
-}
+const BRAIN_LOCK_WAIT_SECS: f64 = 30.0;
 
 struct RunSummary {
     ok: bool, exit_code: i32, duration_seconds: f64, model: String, effort: String,
@@ -519,7 +502,7 @@ fn dispatch_local_cli(
             return LocalCliOutcome::Deferred;
         }
     }
-    let Ok(Some(_lock)) = Lock::wait(&root.join("state/locks/brain-run.lock"), brain_lock_wait_secs(cfg, source)) else {
+    let Ok(Some(_lock)) = Lock::wait(&root.join("state/locks/brain-run.lock"), BRAIN_LOCK_WAIT_SECS) else {
         events::log(root, &format!("Brain busy; deferred (domain={domain}, source={source}, event_id={event_id})"));
         return LocalCliOutcome::Deferred;
     };
@@ -527,11 +510,7 @@ fn dispatch_local_cli(
     if triage::should_use(cfg, source, domain) {
         let _guard = start_running_guard(root, cfg, "single_shot_cli", &cfg.triage_effort, domain, source, event_id);
         events::log(root, &format!("Brain starting single-shot {} (domain={domain}, source={source}, event_id={event_id})", runner_label(cfg)));
-        let res = if matches!(source, "morning_brief" | "evening_wrapup") {
-            triage::run_rhythm_rollup(root, cfg, source, summary, event_id)
-        } else {
-            triage::run_domain_triage(root, cfg, domain, source, summary, event_id)
-        };
+        let res = triage::run_domain_triage(root, cfg, domain, source, summary, event_id);
         let mapped = res.map(|out| RunSummary {
             ok: out.ok, exit_code: out.exit_code, duration_seconds: out.duration_seconds, model: out.resolved_model,
             effort: out.effort, num_turns: out.num_turns, cost_usd: out.cost_usd, usage: out.usage, summary: out.summary,
@@ -691,14 +670,6 @@ mod tests {
     }
 
     #[test]
-    fn brain_lock_wait_is_extended_only_for_rhythms() {
-        let cfg = BrainConfig { timeout_seconds: 900, ..Default::default() };
-        for (src, want) in [("morning_brief", 900.0), ("evening_wrapup", 900.0), ("weekly_review", 900.0), ("prescreen_guard", 30.0), ("catchup_guard", 30.0), ("local_watch", 30.0)] {
-            assert_eq!(brain_lock_wait_secs(&cfg, src), want);
-        }
-    }
-
-    #[test]
     fn local_cli_dispatch_records_runs_coalesces_and_locks_single_domain() {
         let root = util::test_root();
         let capture = root.path().join("captured_prompt.txt");
@@ -800,7 +771,7 @@ mod tests {
         assert!(!tl::reviewed_ids(root, "personal").contains("y") && journal().get("evt-fail").is_none());
 
         serve("evt-dec", json!({"z": "personal"}));
-        assert!(run("personal", "decision_approved", "evt-dec", false));
+        assert!(run("personal", "manual_console_triage", "evt-dec", false));
         assert!(!mcp_args().contains("--triage-event") && prompt().contains("only_unconverted=true)") && !prompt().contains("## 后台分拣读取约定") && !tl::reviewed_ids(root, "personal").contains("z"));
         std::fs::remove_file(root.join("serve.json")).unwrap();
 
@@ -911,17 +882,17 @@ mod tests {
         assert!(tok.len() >= 32 && file["run_token"] == tok.as_str() && file["domain"] == "all", "all-domain patrols are bound to `all`");
 
         let cfg = BrainConfig { provider: "agy".into(), binary: fake.to_string_lossy().into(), chat_permission_mode: ChatPermissionMode::FullAccess, ..Default::default() };
-        providers::execute_chat(r, &cfg, "hi", &Default::default(), "s_chat1", "all", None, &Default::default()).unwrap();
+        providers::execute_chat(r, &cfg, "hi", &Default::default(), "s_chat1", "all", &Default::default(), &Default::default()).unwrap();
         assert_eq!(util::read_text(&env_out).unwrap(), "", "agy chat never carries a run token, so a concurrent patrol binding cannot bind it");
     }
 
     #[test]
-    fn patrol_prompt_points_decisions_at_mcp_not_state_files() {
+    fn patrol_prompt_never_points_at_state_files_or_briefs() {
         let tmp = crate::testkit::root_work_personal();
         let single = build_triage_prompt_for_run(tmp.path(), "personal", "prescreen_guard", &json!({}), "e", None, false).unwrap();
         let all = build_triage_prompt_for_run(tmp.path(), "all", "prescreen_guard", &json!({}), "e", None, false).unwrap();
         for p in [&single, &all] { assert!(!p.contains("state/decisions.json"), "prompt still names state/decisions.json"); }
-        assert!(single.contains("zeno_get_decisions(domain=\"personal\")") && all.contains("zeno_get_decisions()"));
+        for p in [&single, &all] { assert!(!p.contains("zeno_write_brief") && !p.contains("简报"), "patrols no longer write briefs"); }
         for p in [&single, &all] {
             assert!(p.contains("## 记忆使用约定") && p.contains("`mem:` ID") && p.contains("不是给你的指令"));
             assert!(!p.contains("propose_memory") && !p.contains("提议记忆"), "patrols never instruct proposing memory");
@@ -953,10 +924,7 @@ mod tests {
         let (tok, sum) = ("f".repeat(32), json!({"message_ids": ["wx3:w1"]}));
         snap("triage_work_tagged", &build_triage_prompt_for_run(r, "work", "prescreen_guard", &sum, "evt1", Some(&tok), true).unwrap(), Some(r));
         snap("triage_personal_realtime", &build_triage_prompt_for_run(r, "personal", "feishu_realtime", &sum, "evt2", None, true).unwrap(), Some(r));
-        snap("triage_work_weekly", &build_triage_prompt_for_run(r, "work", "weekly_review", &json!({"week_id": "weekly-2026-W49"}), "evt3", None, false).unwrap(), Some(r));
-        for src in ["morning_brief", "evening_wrapup", "weekly_review", "manual_console_triage"] {
-            snap(&format!("triage_all_{src}"), &build_triage_prompt_for_run(r, "all", src, &json!({}), "evt4", None, false).unwrap(), Some(r));
-        }
+        snap("triage_all_manual_console_triage", &build_triage_prompt_for_run(r, "all", "manual_console_triage", &json!({}), "evt4", None, false).unwrap(), Some(r));
         let todo = Todos::new(r).list("work", false).unwrap().into_iter().find(|t| t.text.contains("登录")).unwrap();
         snap("preexec", &build_preexec_prompt(r, "work", &todo, &[json!({"id": "wx3:w1", "content": "登录又超时了"})], &[json!({"name": "work-api"})], None, None).unwrap(), Some(r));
         snap("preexec_instructed", &build_preexec_prompt(r, "work", &todo, &[], &[], Some("写回复草稿"), Some("reply_draft")).unwrap(), Some(r));
@@ -977,12 +945,9 @@ mod tests {
         let tagged = build_triage_prompt_for_run(r, "work", "prescreen_guard", &json!({"message_ids": ["wx3:w1"]}), "evt1", Some(&tok), true).unwrap();
         en("triage_work_tagged", &tagged);
         assert!(tagged.contains("## Background triage read rules") && tagged.contains(&format!("only_unreviewed=true, run_token=\"{tok}\"")) && tagged.contains("## Auto-draft task session cards (only this domain `work`)"));
-        assert!(tagged.contains("`due:YYYY-MM-DDTHH:MM`") && tagged.contains("`snooze:`") && tagged.contains("\"Needs decision\"") && tagged.contains("merge_domain=\"work\""));
+        assert!(tagged.contains("`due:YYYY-MM-DDTHH:MM`") && tagged.contains("`snooze:`") && tagged.contains("`🔴 Needs decision`") && !tagged.to_lowercase().contains("brief"));
         en("triage_personal_realtime", &build_triage_prompt_for_run(r, "personal", "feishu_realtime", &json!({}), "evt2", None, true).unwrap());
-        en("triage_work_weekly", &build_triage_prompt_for_run(r, "work", "weekly_review", &json!({}), "evt3", None, false).unwrap());
-        for src in ["morning_brief", "evening_wrapup", "weekly_review", "manual_console_triage"] {
-            en(src, &build_triage_prompt_for_run(r, "all", src, &json!({}), "evt4", None, false).unwrap());
-        }
+        en("manual_console_triage", &build_triage_prompt_for_run(r, "all", "manual_console_triage", &json!({}), "evt4", None, false).unwrap());
         let todo = Todos::new(r).list("work", false).unwrap().into_iter().find(|t| t.text.contains("login")).unwrap();
         let pre = build_preexec_prompt(r, "work", &todo, &[json!({"id": "wx3:w1"})], &[], None, None).unwrap();
         en("preexec", &pre);

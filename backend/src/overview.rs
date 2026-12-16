@@ -1,6 +1,6 @@
 //! Console snapshots and shared read models. A request never refreshes external sources implicitly.
 use crate::{
-    api::Api, briefs, events::{array, date, object}, rules, runtime, sources,
+    api::Api, events::{array, date, object}, rules, runtime, sources,
     util::{self, Result, s},
 };
 use chrono::{Duration, Local};
@@ -103,6 +103,7 @@ pub fn build(api: &Api) -> Result<Value> {
     let mut health = util::read_json_opt(&root.join("state/health.json")).ok().flatten().filter(Value::is_object).unwrap_or(Value::Null);
     if let Some(m) = health.as_object_mut() {
         m.remove("notify_throttle");
+        m.remove("brief");
         let alerts: Vec<_> = array(&m.get("alerts").cloned().unwrap_or(Value::Null)).iter().filter(|a| a.is_object()).cloned().collect();
         m.insert("alerts".into(), json!(alerts));
     }
@@ -115,7 +116,7 @@ pub fn build(api: &Api) -> Result<Value> {
         "event_state": util::read_json(&root.join("state/event_state.json")), "events_config": pub_ev, "schedules": schedules,
         "daemons": daemons, "daemons_error": daemons_error, "sources_error": sources_error,
         "event_log": util::tail(&root.join("state/events.log"), 40), "feishu_stream_log": util::tail(&root.join("state/launchd-feishu.out.log"), 20),
-        "brief": briefs::latest(root)?, "converted_message_ids": converted(api)?, "todos": todos, "todo_versions": versions,
+        "converted_message_ids": converted(api)?, "todos": todos, "todo_versions": versions,
         "artifacts": crate::artifacts::summary_map(root)?, "merge_hints": merge_hints,
         "channels": {"domains": domains, "wechat": wechat(root), "wechat_buckets": rules::load(root).unwrap_or_else(|_| json!({})),
             "wechat_vault": crate::wechat_api::vault_default_status(root)},
@@ -125,7 +126,7 @@ pub fn build(api: &Api) -> Result<Value> {
 /// Public view of `config/events.json` (defaults for missing keys) and its schedules.
 fn events_config(root: &Path) -> (Value, Value) {
     let events = util::read_json(&root.join("config/events.json"));
-    let schedules = crate::events::rhythms::schedules(&events);
+    let schedules = crate::events::schedules::schedules(&events);
     let mut pub_ev = json!({"scheduled_task_id":"","local_debounce_seconds":15,"coalesce_window_seconds":180,"catchup":{},"triage_prescreen":{},"feishu_streams":[]});
     for (k, v) in pub_ev.as_object_mut().unwrap() { if let Some(ev) = events.get(k) { *v = ev.clone(); } }
     pub_ev["schedules"] = schedules.clone();
@@ -136,7 +137,6 @@ fn events_config(root: &Path) -> (Value, Value) {
 /// console can render its first-run welcome instead of an error. `config_error` carries the registry error.
 pub fn first_run(root: &Path, config_error: &str) -> Value {
     let (pub_ev, schedules) = events_config(root);
-    let brief = briefs::latest(root).unwrap_or_else(|_| json!({"filename":"","raw":"","triage_items":[],"structured":Value::Null,"history":[],"weekly_history":[]}));
     json!({
         "generated_at": util::iso_now(), "locale": runtime::locale(root).as_str(), "demo": crate::demo::is_demo(root), "first_run": true,
         "config_error": config_error, "syncing": crate::actions::syncing(root), "brain": crate::brain::public_summary(root),
@@ -144,7 +144,7 @@ pub fn first_run(root: &Path, config_error: &str) -> Value {
         "event_state": util::read_json(&root.join("state/event_state.json")), "events_config": pub_ev, "schedules": schedules,
         "daemons": [], "daemons_error": Value::Null, "sources_error": Value::Null,
         "event_log": util::tail(&root.join("state/events.log"), 40), "feishu_stream_log": [],
-        "brief": brief, "converted_message_ids": [], "todos": {}, "todo_versions": {}, "artifacts": {}, "merge_hints": {},
+        "converted_message_ids": [], "todos": {}, "todo_versions": {}, "artifacts": {}, "merge_hints": {},
         "channels": {"domains": {}, "wechat": wechat(root), "wechat_buckets": {}, "wechat_vault": crate::wechat_api::vault_default_status(root)},
     })
 }

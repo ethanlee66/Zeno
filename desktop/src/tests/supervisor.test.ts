@@ -127,29 +127,34 @@ describe("desktop supervisor schedule helpers", () => {
     });
   });
 
-  it("reads default and custom rhythm schedules and matches 2m reminders & rhythm slots", () => {
+  it("reads reminder schedules, ignores legacy brief keys and matches 2m reminders & rhythm slots", () => {
     withTempDir("zeno-desktop-sched-", (tmp) => {
       const def = readSchedulesConfig(tmp);
-      assert.deepEqual([def.reminders.intervalMinutes, def.morning_brief.time, def.weekly_review.days], [2, "08:30", [7]]);
+      assert.deepEqual([def.reminders.intervalMinutes, def.housekeeping], [2, { enabled: true, time: "23:00", days: [1, 2, 3, 4, 5, 6, 7] }]);
       writeJson(path.join(tmp, "config", "events.json"), {
         schedules: {
           reminders: { enabled: true, interval_minutes: 3 },
+          // Legacy keys from before the brief rhythms were removed: ignored without error.
           morning_brief: { enabled: true, time: "09:15", days: [1, 2, 3, 4, 5] },
           weekly_review: { enabled: true, time: "20:00", days: [7] },
+          housekeeping: { enabled: false, time: "06:00", days: [1] },
         },
       });
       const custom = readSchedulesConfig(tmp);
-      assert.deepEqual([custom.reminders.intervalMinutes, custom.morning_brief.time], [3, "09:15"]);
+      assert.equal(custom.reminders.intervalMinutes, 3);
+      assert.deepEqual(Object.keys(custom).sort(), ["housekeeping", "memory_dream", "reminders"]);
+      assert.deepEqual(custom.housekeeping, def.housekeeping, "housekeeping is fixed, not read from events.json");
       assert.deepEqual([isRemindersDue(9_000, 0, 2, 10_000), isRemindersDue(15_000, 0, 2, 10_000), isRemindersDue(15_000, 10_000, 2, 10_000), isRemindersDue(130_000, 10_000, 2, 10_000)], [false, true, false, true]);
-      const slotCases: Array<[Date, RhythmKind, string | null]> = [
-        [dec(6, 20, 0), "weekly_review", "weekly_review:2026-12-06-20:00"],
-        [dec(5, 20, 0), "weekly_review", null],
-        [dec(7, 9, 15), "morning_brief", "morning_brief:2026-12-07-09:15"],
-        [dec(6, 20, 7), "weekly_review", "weekly_review:2026-12-06-20:00"],
-        [dec(6, 20, 11), "weekly_review", null],
-        [dec(6, 19, 59), "weekly_review", null],
+      const weekly = { enabled: true, time: "20:00", days: [7] };
+      const slotCases: Array<[Date, string | null]> = [
+        [dec(6, 20, 0), "housekeeping:2026-12-06-20:00"],
+        [dec(5, 20, 0), null],
+        [dec(6, 20, 7), "housekeeping:2026-12-06-20:00"],
+        [dec(6, 20, 11), null],
+        [dec(6, 19, 59), null],
       ];
-      for (const [dt, k, expected] of slotCases) assert.equal(matchRhythmSlot(dt, custom[k], k), expected);
+      for (const [dt, expected] of slotCases) assert.equal(matchRhythmSlot(dt, weekly, "housekeeping"), expected);
+      assert.equal(matchRhythmSlot(dec(7, 23, 0), custom.housekeeping, "housekeeping"), "housekeeping:2026-12-07-23:00");
     });
   });
 
@@ -163,13 +168,31 @@ describe("desktop supervisor schedule helpers", () => {
 });
 
 describe("desktop supervisor rhythm scheduling", () => {
-  const collidingSchedules = (weeklyEnabled = true) => {
+  // Housekeeping and memory-dream moved onto the same slot so collisions can be exercised.
+  const collidingSchedules = (dreamEnabled = true) => {
     const sched = readSchedulesConfig(path.join(os.tmpdir(), "zeno-desktop-nonexistent-root"));
-    sched.morning_brief.enabled = false;
-    sched.evening_wrapup = { enabled: true, time: "22:30", days: [1, 2, 3, 4, 5, 6, 7] };
-    sched.weekly_review = { enabled: weeklyEnabled, time: "22:30", days: [7] };
+    sched.housekeeping = { enabled: true, time: "22:30", days: [1, 2, 3, 4, 5, 6, 7] };
+    sched.memory_dream = { enabled: dreamEnabled, time: "22:30", days: [7] };
     return sched;
   };
+
+  it("schedules housekeeping daily at 23:00, also when dreaming is off", () => {
+    withTempDir("zeno-desktop-hk-", (tmp) => {
+      writeJson(path.join(tmp, "config", "memory.json"), { dreaming: { mode: "off" } });
+      const sched = readSchedulesConfig(tmp);
+      assert.equal(sched.memory_dream.enabled, false);
+      for (const day of [1, 2, 3, 4, 5, 6, 7]) {
+        const fired: RhythmMode[] = [];
+        assert.equal(runDueRhythms(dec(day, 23, 0), sched, new Map(), () => 0, (m) => (fired.push(m), true)), "housekeeping", `day ${day}`);
+        assert.deepEqual(fired, ["housekeeping"]);
+      }
+      const consumed = new Map<RhythmKind, string>();
+      assert.equal(runDueRhythms(dec(6, 23, 0), sched, consumed, () => 0, () => true), "housekeeping");
+      assert.equal(consumed.get("housekeeping"), "housekeeping:2026-12-06-23:00");
+      assert.equal(runDueRhythms(dec(6, 23, 5), sched, consumed, () => 0, () => true), null);
+      assert.equal(runDueRhythms(dec(6, 22, 59), sched, new Map(), () => 0, () => true), null);
+    });
+  });
 
   it("retries a refused colliding rhythm on a later tick within the grace window", () => {
     const sched = collidingSchedules(), consumed = new Map<RhythmKind, string>(), lastAt = new Map<RhythmKind, number>();
@@ -178,25 +201,25 @@ describe("desktop supervisor rhythm scheduling", () => {
     const trigger = (mode: RhythmMode) => (!busy ? ((busy = true), fired.push(mode), true) : false);
     const read = (k: RhythmKind) => lastAt.get(k) ?? 0;
 
-    assert.equal(runDueRhythms(dec(6, 22, 30), sched, consumed, read, trigger), "evening-wrapup");
+    assert.equal(runDueRhythms(dec(6, 22, 30), sched, consumed, read, trigger), "housekeeping");
     assert.equal(runDueRhythms(dec(6, 22, 31), sched, consumed, read, trigger), null);
-    assert.equal(consumed.has("weekly_review"), false);
+    assert.equal(consumed.has("memory_dream"), false);
     busy = false;
-    lastAt.set("evening_wrapup", dec(6, 22, 30, 5).getTime());
-    assert.equal(runDueRhythms(dec(6, 22, 35), sched, consumed, read, trigger), "weekly-review");
-    assert.equal(consumed.get("weekly_review"), "weekly_review:2026-12-06-22:30");
+    lastAt.set("housekeeping", dec(6, 22, 30, 5).getTime());
+    assert.equal(runDueRhythms(dec(6, 22, 35), sched, consumed, read, trigger), "memory-dream");
+    assert.equal(consumed.get("memory_dream"), "memory_dream:2026-12-06-22:30");
     busy = false;
     assert.equal(runDueRhythms(dec(6, 22, 38), sched, consumed, read, trigger), null);
-    assert.deepEqual(fired, ["evening-wrapup", "weekly-review"]);
+    assert.deepEqual(fired, ["housekeeping", "memory-dream"]);
   });
 
   it("does not double-fire when the rhythm already ran for this slot (lastAt >= slotStart)", () => {
     const sched = collidingSchedules(false), consumed = new Map<RhythmKind, string>(), fired: RhythmMode[] = [];
     const ranAt = dec(6, 22, 30).getTime();
-    assert.equal(runDueRhythms(dec(6, 22, 33), sched, consumed, (k) => (k === "evening_wrapup" ? ranAt : 0), (m) => (fired.push(m), true)), null);
+    assert.equal(runDueRhythms(dec(6, 22, 33), sched, consumed, (k) => (k === "housekeeping" ? ranAt : 0), (m) => (fired.push(m), true)), null);
     assert.deepEqual(fired, []);
-    assert.equal(consumed.get("evening_wrapup"), "evening_wrapup:2026-12-06-22:30");
-    assert.equal(runDueRhythms(dec(6, 22, 30), sched, new Map(), () => dec(5, 22, 30).getTime(), () => true), "evening-wrapup");
+    assert.equal(consumed.get("housekeeping"), "housekeeping:2026-12-06-22:30");
+    assert.equal(runDueRhythms(dec(6, 22, 30), sched, new Map(), () => dec(5, 22, 30).getTime(), () => true), "housekeeping");
   });
 
   it("does not fire after the grace window has passed", () => {
@@ -205,7 +228,7 @@ describe("desktop supervisor rhythm scheduling", () => {
     assert.equal(runDueRhythms(dec(6, 22, 40, 1), sched, consumed, () => 0, trigger), null);
     assert.equal(runDueRhythms(dec(6, 23, 0), sched, consumed, () => 0, trigger), null);
     assert.deepEqual(fired, []);
-    assert.equal(runDueRhythms(dec(6, 22, 40), sched, consumed, () => 0, trigger), "evening-wrapup");
+    assert.equal(runDueRhythms(dec(6, 22, 40), sched, consumed, () => 0, trigger), "housekeeping");
   });
 
   it("frees a slot for one retry when the spawned rhythm exits non-zero", () => {
@@ -213,28 +236,26 @@ describe("desktop supervisor rhythm scheduling", () => {
     let fail: (() => void) | null = null;
     const trigger = (mode: RhythmMode, onFailed: () => void) => ((fired.push(mode), fail = onFailed), true);
 
-    assert.equal(runDueRhythms(dec(6, 22, 30), sched, consumed, () => 0, trigger), "evening-wrapup");
+    assert.equal(runDueRhythms(dec(6, 22, 30), sched, consumed, () => 0, trigger), "housekeeping");
     assert.equal(runDueRhythms(dec(6, 22, 31), sched, consumed, () => 0, trigger), null);
     fail!();
-    assert.equal(runDueRhythms(dec(6, 22, 32), sched, consumed, () => 0, trigger), "evening-wrapup");
+    assert.equal(runDueRhythms(dec(6, 22, 32), sched, consumed, () => 0, trigger), "housekeeping");
     fail!();
     assert.equal(runDueRhythms(dec(6, 22, 33), sched, consumed, () => 0, trigger), null);
-    assert.deepEqual(fired, ["evening-wrapup", "evening-wrapup"]);
+    assert.deepEqual(fired, ["housekeeping", "housekeeping"]);
     assert.equal(runDueRhythms(dec(6, 22, 41), sched, new Map(), () => 0, trigger), null);
   });
 
-  it("schedules memory-dream from config/memory.json on its own job, unblocked by a busy rhythm", () => {
+  it("schedules memory-dream from config/memory.json on its own job, unblocked by busy housekeeping", () => {
     withTempDir("zeno-desktop-dream-", (tmp) => {
       assert.deepEqual(readSchedulesConfig(tmp).memory_dream, { enabled: true, time: "23:30", days: [1, 2, 3, 4, 5, 6, 7] });
       writeJson(path.join(tmp, "config", "memory.json"), { dreaming: { mode: "shadow", time: "23:45" } });
-      writeJson(path.join(tmp, "config", "events.json"), { schedules: { weekly_review: { enabled: true, time: "23:45", days: [7] } } });
       const sched = readSchedulesConfig(tmp);
       assert.equal(sched.memory_dream.time, "23:45");
-      sched.morning_brief.enabled = false;
-      sched.evening_wrapup.enabled = false;
-      // The weekly review's job is busy (refused) at the same slot: memory-dream still fires.
+      sched.housekeeping.time = "23:45";
+      // Housekeeping's job is busy (refused) at the same slot: memory-dream still fires.
       const consumed = new Map<RhythmKind, string>(), fired: RhythmMode[] = [];
-      const trigger = (mode: RhythmMode) => (mode === "weekly-review" ? false : (fired.push(mode), true));
+      const trigger = (mode: RhythmMode) => (mode === "housekeeping" ? false : (fired.push(mode), true));
       assert.equal(runDueRhythms(dec(6, 23, 45), sched, consumed, () => 0, trigger), "memory-dream");
       assert.equal(consumed.get("memory_dream"), "memory_dream:2026-12-06-23:45");
       assert.equal(runDueRhythms(dec(6, 23, 46), sched, consumed, () => 0, trigger), null);
@@ -248,10 +269,10 @@ describe("desktop supervisor rhythm scheduling", () => {
 
   it("keeps a grace window that crosses midnight on the slot's own date", () => {
     const sched = collidingSchedules(false);
-    sched.evening_wrapup = { enabled: true, time: "23:55", days: [7] };
+    sched.housekeeping = { enabled: true, time: "23:55", days: [7] };
     const consumed = new Map<RhythmKind, string>();
-    assert.equal(runDueRhythms(dec(7, 0, 2), sched, consumed, () => 0, () => true), "evening-wrapup");
-    assert.equal(consumed.get("evening_wrapup"), "evening_wrapup:2026-12-06-23:55");
+    assert.equal(runDueRhythms(dec(7, 0, 2), sched, consumed, () => 0, () => true), "housekeeping");
+    assert.equal(consumed.get("housekeeping"), "housekeeping:2026-12-06-23:55");
   });
 
   it("enables feishu-bot daemon only when config/bot.json has profile and valid ou_ owner", () => {

@@ -14,7 +14,7 @@ Set it up once — the desktop app does this on first launch (asking for the fol
 backend/target/release/zeno-runtime init-root --root ~/ZenoData [--locale en|zh-CN]
 ```
 
-`init-root` is idempotent: it creates `config/ state/ inbox/wechat/queue/ todos/ memory/ briefs/`, seeds starter files only when absent (`CLAUDE.local.md`, `todos/README.md`, memory starters) and writes the managed agent manuals. It does **not** create `config/domains.json`: the console's first-run welcome or **Settings → Domains & sources** does (it shows the example as a template — "Using the example config; saving makes it yours"). `zeno-sync`, `zeno-domains` and `zeno-mcp` refuse to run until it exists. Optional files can be started from the templates in the checkout:
+`init-root` is idempotent: it creates `config/ state/ inbox/wechat/queue/ todos/ memory/`, seeds starter files only when absent (`CLAUDE.local.md`, `todos/README.md`, memory starters) and writes the managed agent manuals. It does **not** create `config/domains.json`: the console's first-run welcome or **Settings → Domains & sources** does (it shows the example as a template — "Using the example config; saving makes it yours"). `zeno-sync`, `zeno-domains` and `zeno-mcp` refuse to run until it exists. Optional files can be started from the templates in the checkout:
 
 ```bash
 cp config/sources.example.json  ~/ZenoData/config/sources.json    # all collectors ship enabled=false
@@ -36,10 +36,10 @@ Services started by the desktop app or the backend get `ZENO_ROOT` and the backe
 
 One object per domain; exactly one has `is_default: true` (messages that match no rule land there).
 
-- `id` is the todo file stem (`todos/<id>.md`) and part of every todo's stable ID: **never rename it once in use**. Put old spellings and short names in `aliases`; every entry point (API, MCP, brief tags, buckets) resolves aliases.
+- `id` is the todo file stem (`todos/<id>.md`) and part of every todo's stable ID: **never rename it once in use**. Put old spellings and short names in `aliases`; every entry point (API, MCP, domain tags, buckets) resolves aliases.
 - `isolation: "strict"` domains never share content with each other; `work: true` domains take part in work-type prescreening.
 - `calendar: true` lets AI runs bound to that domain read the system calendar (`zeno_calendar_events`, macOS). When no domain sets it, only the default domain may.
-- `inbox_dir` is the domain's snapshot directory; `brief_tag` / `short_label` are used in briefs and the console.
+- `inbox_dir` is the domain's snapshot directory; `short_label` is used in the console; `brief_tag` (kept under its historical name) is the domain's tag in the agent domain map (`[<brief_tag> · P0-P3]`).
 
 Check the result with `backend/target/release/zeno-domains` (add `--json` for machine output).
 
@@ -78,11 +78,11 @@ Saves carry a version for conflict detection, back up to `state/backups/` first,
 
 - **Domains & sources** — one draft for everything, saved in a single atomic request (`config/domains.json`, `config/sources.json`, `inbox/wechat/buckets.json` and the WeChat privacy policy).
   - The shared **WeChat** card: on/off switch, privacy policy, a tester (type a chat name / text to see which domain it lands in and any overlaps; recent chats can be assigned to a domain or blacklisted in one click), and collapsed advanced settings.
-  - Per domain: name, color, aliases, brief tag, isolation, default flag, Feishu / GitLab / GitHub / CNB / mail collectors, and the domain's WeChat buckets.
+  - Per domain: name, color, aliases, tag, isolation, default flag, Feishu / GitLab / GitHub / CNB / mail collectors, and the domain's WeChat buckets.
   - Before saving you see which chats would move between domains. Domain `id` and inbox dir are read-only once created; domains that still have todos, collectors or recent messages cannot be deleted; aliases in use cannot be removed; switching the default domain asks twice.
 - **AI engine** — mode (local CLI / webhook / paused), auto-detected CLIs (Claude Code, Codex, Antigravity, OpenCode …), model, effort, permission mode, coalescing window and timeout, a read-only connectivity test, and recent dispatch logs.
 - **Status** — background jobs, prescreen fallback, logs; in the desktop app also launch-at-login and tray options.
-- **Language** — `zh-CN` or `en`, stored as `locale` in `config/runtime.json` (empty = auto: existing Chinese todos/briefs → `zh-CN`, else system locale, else `en`). It affects the console, desktop menus, notifications, Feishu cards, and the headings of newly generated briefs and todo files.
+- **Language** — `zh-CN` or `en`, stored as `locale` in `config/runtime.json` (empty = auto: existing Chinese todos → `zh-CN`, else system locale, else `en`). It affects the console, desktop menus, notifications, Feishu cards, and the headings of newly created todo files.
 
 ## Runtime (`config/runtime.json`)
 

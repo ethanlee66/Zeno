@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { BookOpen, ChartColumn, Check, ChevronDown, Inbox, MoonStar, Settings2, SlidersHorizontal, Sparkles, Stethoscope, UserRound, X } from "lucide-react";
+import { BookMarked, BookOpen, ChartColumn, Check, ChevronDown, Inbox, MoonStar, Settings2, SlidersHorizontal, Sparkles, Stethoscope, UserRound, X } from "lucide-react";
 import {
   approveEvolutionProposal, fetchLocalSkills,
   fetchPersonasConfig, rejectEvolutionProposal, savePersonasConfig,
@@ -18,6 +18,7 @@ import { MemoryEvalCard } from "./memory/MemoryEvalCard";
 import { MemoryPanel } from "./memory/MemoryPanel";
 import { MemoryProposalCard } from "./memory/MemoryProposalCard";
 import { MemorySettingsCard } from "./memory/MemorySettingsCard";
+import { NoteEditProposalCard } from "./notes/NoteEditProposalCard";
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, SegmentedControl, Select, Skeleton, Textarea } from "./ui";
 
 type MainSection = "memory" | "proposals" | "skills";
@@ -81,6 +82,9 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
 
   const personasDirty = useMemo(() => Boolean(personasSaved && personasDraft && JSON.stringify(personasSaved) !== JSON.stringify(personasDraft)), [personasSaved, personasDraft]);
   const memoryProposals = useMemo(() => proposals.filter((p) => p.kind === "memory_update"), [proposals]);
+  const noteProposals = useMemo(() => proposals.filter((p) => p.kind === "note_edit"), [proposals]);
+  const pendingNotes = useMemo(() => noteProposals.filter((p) => p.status === "pending_approval"), [noteProposals]);
+  const resolvedNotes = useMemo(() => noteProposals.filter((p) => p.status !== "pending_approval"), [noteProposals]);
   const skillProposals = useMemo(() => proposals.filter((p) => p.kind === "skill_evolution"), [proposals]);
   const pendingProposals = useMemo(() => skillProposals.filter((p) => p.status === "pending_approval"), [skillProposals]);
   const resolvedProposals = useMemo(() => skillProposals.filter((p) => p.status !== "pending_approval"), [skillProposals]);
@@ -112,7 +116,8 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
   if (!loaded) return <div className="space-y-4"><Skeleton className="h-28 w-full rounded-xl" /><Skeleton className="h-36 w-full rounded-xl" /></div>;
 
   const shownProposals = tab === "pending" ? pendingProposals : resolvedProposals;
-  const pendingTotal = pendingMemory + pendingProposals.length;
+  const shownNotes = tab === "pending" ? pendingNotes : resolvedNotes;
+  const pendingTotal = pendingMemory + pendingNotes.length + pendingProposals.length;
   const mainSections: { value: Section; label: string; count?: number }[] = [
     { value: "memory", label: te.sections.memory },
     { value: "proposals", label: te.sections.proposals, count: pendingTotal || undefined },
@@ -174,6 +179,33 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
       {section === "proposals" && (
         <PanelSection icon={Inbox} title={te.memoryProposals} badge={pendingMemory > 0 && <Badge tone="indigo">{te.pendingCount(pendingMemory)}</Badge>}>
           <MemoryProposalCard proposals={memoryProposals} onToast={onToast} onChanged={reloadAfterMemoryChange} focusId={focusProposal} />
+        </PanelSection>
+      )}
+
+      {section === "proposals" && noteProposals.length > 0 && (
+        <PanelSection
+          icon={BookMarked}
+          title={t.notes.proposal.sectionTitle}
+          badge={pendingNotes.length > 0 && <Badge tone="indigo">{te.pendingCount(pendingNotes.length)}</Badge>}
+          right={<SegmentedControl value={tab} onChange={(v) => setTab(v as "pending" | "history")} options={[{ value: "pending", label: te.tabPending(pendingNotes.length) }, { value: "history", label: te.tabHistory(resolvedNotes.length) }]} />}
+        >
+          {shownNotes.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-stone-200 bg-stone-50/60 px-4 py-6 text-center text-xs text-stone-500">
+              {tab === "pending" ? t.notes.proposal.emptyPending : t.notes.proposal.emptyHistory}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {shownNotes.map((p) => (
+                <NoteEditProposalCard
+                  key={p.id}
+                  proposal={p}
+                  busy={busyId === p.id}
+                  onApprove={() => void actProposal(p, true)}
+                  onReject={() => void actProposal(p, false)}
+                />
+              ))}
+            </div>
+          )}
         </PanelSection>
       )}
 

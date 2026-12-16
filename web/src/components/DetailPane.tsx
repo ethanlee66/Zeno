@@ -2,19 +2,18 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } 
 import { motion } from "motion/react";
 import { AlarmClock, ArrowUpRight, CalendarClock, Check, ChevronDown, FileText, GitMerge, ListChecks, Loader2, PenLine, Sparkles, Terminal, X } from "lucide-react";
 import { draftSessionProposal, fetchProposals, updateTodo } from "../api";
-import { DOM_CLS, domStyle, useDomains } from "../domains";
-import type { ActionProposal, BriefAiAction, BriefDecision, DomainId, DomainRepo, DomainScope, MergeHint, OverviewResponse, TodoItem } from "../types";
+import { DOM_CLS, domainBadgeInfo, domStyle, useDomains, type OpenMessageFn } from "../domains";
+import type { ActionProposal, DomainId, DomainRepo, DomainScope, MergeHint, OverviewResponse, TodoItem } from "../types";
 import { tr, useT } from "../i18n";
 import { cacheDomainRepos, errMsg, useDomainRepos } from "../utils/common";
 import {
-  areSimilarTexts, buildDetailSections, cleanBriefHeading, cleanTodoTitle, mergeHintFor, parseBackgroundTimeline,
-  suggestCardAiAction, type BriefEntity, type ProposalEntity, type Segment, type TodoEntity,
+  areSimilarTexts, buildDetailSections, cleanTodoTitle, mergeHintFor, parseBackgroundTimeline,
+  suggestCardAiAction, type ProposalEntity, type Segment, type TodoEntity,
 } from "../utils/cockpit";
 import { FAST_EASE } from "../utils/motion";
 import { renderInlineRich, stripMarkdownToPlain } from "../utils/richText";
 import { formatWhen } from "../utils/todoMeta";
 import type { ToastFn } from "../utils/useTodoActions";
-import { BriefOverview, DECISION_META, domainBadgeInfo, type OpenMessageFn } from "./BriefPanel";
 import { ZenoGlyph } from "./ZenoLogo";
 import { MessageContext } from "./MessageContext";
 import { SessionApprovalCard } from "./SessionApprovalCard";
@@ -23,7 +22,7 @@ import { DueBadge, TodoActionsMenu } from "./TodoBits";
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Tooltip } from "./ui";
 
 export interface AskZenoLaunch { domain: DomainScope; todoId?: string; title?: string; initialPrompt?: string; }
-export type QueueEntity = BriefEntity | TodoEntity | ProposalEntity;
+export type QueueEntity = TodoEntity | ProposalEntity;
 
 export interface DetailPaneProps {
   entity: QueueEntity | null; now: Date; domainScope: DomainScope; data: OverviewResponse;
@@ -32,8 +31,6 @@ export interface DetailPaneProps {
 }
 
 const SINGLE_TIME_PREFIX_RE = /^((?:(?:20\d{2}-)?\d{1,2}-\d{1,2}\s+)?\d{1,2}:\d{2}(?:\s*[–-]\s*\d{1,2}:\d{2})?)\s+(.+)$/;
-const AI_STOP_BIGRAMS = new Set(["今日", "明天", "明日", "本周", "下周", "点头", "头后", "可以", "可先", "回复", "确认", "草稿", "简短", "清单"]); // i18n-ignore: matches Chinese keywords in todo text
-
 /** Best keyword match among the domain's repos (null ⇒ let the backend match across domains, else a session folder). */
 function matchTaskRepo(plainTitle: string, detailLines: string[], linkUrls: string[], repos: DomainRepo[]): DomainRepo | null {
   const existing = repos.filter((r) => r.exists);
@@ -51,18 +48,6 @@ function matchTaskRepo(plainTitle: string, detailLines: string[], linkUrls: stri
     if (score > bestScore) { bestScore = score; bestRepo = r; }
   }
   return bestRepo;
-}
-
-function matchesAiReady(plainTitle: string, aiItem: BriefAiAction): boolean {
-  const norm = (s: string) => stripMarkdownToPlain(s).replace(/[\s，。、；：！？,.;:!?「」『』“”"'"`'~～·•—\-()（）【】[\]]+/g, "").toLowerCase(); // i18n-ignore: matches Chinese keywords in todo text
-  const [nt, na] = [norm(plainTitle), norm(`${aiItem.title} ${aiItem.detail}`)];
-  if (nt.length < 3 || na.length < 3) return false;
-  if (areSimilarTexts(plainTitle, `${aiItem.title} ${aiItem.detail}`, 0.35)) return true;
-  const bigrams = new Set<string>();
-  for (let i = 0; i < nt.length - 1; i++) { const bg = nt.slice(i, i + 2); if (!AI_STOP_BIGRAMS.has(bg)) bigrams.add(bg); }
-  let hits = 0;
-  for (const bg of bigrams) if (na.includes(bg)) hits++;
-  return hits >= 3;
 }
 
 const prioPillCls = (p: string) =>
@@ -216,11 +201,14 @@ export function DetailPane(p: DetailPaneProps) {
           className="mx-auto max-w-[680px]"
         >
           {!p.entity ? (
-            <BriefOverview brief={p.data.brief} domainScope={p.domainScope} onOpenMessage={p.onOpenMessage} compact />
+            <div className="flex flex-col items-center justify-center gap-2 py-24 text-center">
+              <ListChecks className="h-5 w-5 text-stone-300" />
+              <p className="text-xs text-stone-400">{td.emptySelection}</p>
+            </div>
           ) : p.entity.kind === "proposal" ? (
             <ProposalDetail entity={p.entity} onOpenMessage={p.onOpenMessage} onAskZeno={p.onAskZeno} onChanged={p.onChanged} onProposalUpdated={p.onProposalUpdated} onToast={p.onToast} />
           ) : (
-            <ItemDetail entity={p.entity} now={p.now} aiReady={p.data.brief.structured?.ai_ready ?? []} mergeHint={mergeHintFor(p.data, p.entity.todo)} onOpenMessage={p.onOpenMessage} onAskZeno={p.onAskZeno} onChanged={p.onChanged} onProposalUpdated={p.onProposalUpdated} onToast={p.onToast} />
+            <ItemDetail entity={p.entity} now={p.now} mergeHint={mergeHintFor(p.data, p.entity.todo)} onOpenMessage={p.onOpenMessage} onAskZeno={p.onAskZeno} onChanged={p.onChanged} onProposalUpdated={p.onProposalUpdated} onToast={p.onToast} />
           )}
         </motion.div>
       </div>
@@ -314,75 +302,54 @@ function MergeHintCard({ hint }: { hint: MergeHint }) {
   );
 }
 
-function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno, onChanged, onProposalUpdated, onToast }: {
-  entity: BriefEntity | TodoEntity; now: Date; aiReady: BriefAiAction[]; mergeHint?: MergeHint | null;
+function ItemDetail({ entity, now, mergeHint, onOpenMessage, onAskZeno, onChanged, onProposalUpdated, onToast }: {
+  entity: TodoEntity; now: Date; mergeHint?: MergeHint | null;
 } & CommonDetailCallbacks) {
   const todo = entity.todo;
-  const item = entity.kind === "brief" ? entity.item : null;
-  const domain: DomainId | null = entity.kind === "brief" ? entity.domain : entity.todo.domain;
-  const onMsg = domain ? (id: string) => onOpenMessage(domain, id) : undefined;
-  const { repos: domainRepos, setRepos: setDomainRepos } = useDomainRepos(domain ?? undefined);
+  const domain: DomainId = todo.domain;
+  const onMsg = (id: string) => onOpenMessage(domain, id);
+  const { repos: domainRepos, setRepos: setDomainRepos } = useDomainRepos(domain);
   const [proposals, setProposals] = useState<ActionProposal[]>([]);
   const [draftingSession, setDraftingSession] = useState(false);
   const sessionSectionRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { setProposals([]); setDraftingSession(false); }, [entity.key]);
   useEffect(() => {
-    if (!domain || !todo?.id) return;
+    if (!domain || !todo.id) return;
     let cancelled = false;
     void fetchProposals({ domain, todoId: todo.id }).then((res) => { if (!cancelled) setProposals((res.proposals ?? []).filter((p) => p.status !== "rejected")); }).catch(() => {});
     return () => { cancelled = true; };
-  }, [domain, todo?.id, entity.key]);
+  }, [domain, todo.id, entity.key]);
 
-  const sections = useMemo(() => buildDetailSections(item?.bullets ?? [], todo?.details ?? []), [item?.bullets, todo?.details]);
-  const sourceIds = useMemo(() => Array.from(new Set([...(item?.source_ids ?? []), ...(todo?.source_ids ?? [])])), [item?.source_ids, todo?.source_ids]);
+  const sections = useMemo(() => buildDetailSections(todo.details), [todo.details]);
+  const sourceIds = useMemo(() => Array.from(new Set(todo.source_ids ?? [])), [todo.source_ids]);
   const domains = useDomains();
   const tt = useT().todos;
   const ts = tt.status;
   const td = tt.detail;
 
-  const [statusText, statusBadgeCls] = todo?.rejected ? [ts.rejected, "border border-rose-200/80 bg-rose-50 text-rose-700"]
-    : todo?.done ? [ts.done, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
-    : entity.kind === "brief"
-      ? entity.decision === "approved" ? [ts.active, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
-        : entity.decision === "rejected" ? [ts.rejected, "border border-rose-200/80 bg-rose-50 text-rose-700"]
-        : entity.decision === "later" ? [ts.later, "bg-stone-100 text-stone-600"]
-        : [ts.pendingDecision, "border border-amber-200/80 bg-amber-50 text-amber-800"]
-    : todo?.section_key === "active" ? [ts.active, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
+  const [statusText, statusBadgeCls] = todo.rejected ? [ts.rejected, "border border-rose-200/80 bg-rose-50 text-rose-700"]
+    : todo.done ? [ts.done, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
+    : todo.section_key === "active" ? [ts.active, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
     : [ts.todo, "bg-stone-100 text-stone-600"];
 
-  const briefTitle = item ? cleanBriefHeading(item.title) : "";
-  const todoTitle = todo ? cleanTodoTitle(todo.text) : "";
-  const titleRaw = item ? briefTitle : todoTitle;
+  const titleRaw = cleanTodoTitle(todo.text);
   const plainTitle = stripMarkdownToPlain(titleRaw);
   const cleanSources = useMemo(() => sections.sources.map(stripMarkdownToPlain).filter(Boolean), [sections.sources]);
   const parsedBg = useMemo(() => parseBackgroundTimeline(sections.background), [sections.background]);
 
-  const matchedBriefAi = useMemo(() => {
-    if (!plainTitle) return [];
-    const out: string[] = [];
-    for (const a of aiReady) {
-      const aDom = a.domain ? domains.resolve(a.domain) ?? a.domain : null;
-      if ((domain && aDom && aDom !== domain) || !matchesAiReady(plainTitle, a)) continue;
-      const text = a.detail || a.title;
-      if (text && ![...sections.advice, ...sections.ai, ...out].some((ex) => areSimilarTexts(ex, text, 0.4))) out.push(text);
-    }
-    return out;
-  }, [aiReady, domain, domains, plainTitle, sections.advice, sections.ai]);
-
-  const effectiveAi = useMemo(() => [...sections.ai, ...matchedBriefAi], [sections.ai, matchedBriefAi]);
-  const aiQuickAction = useMemo(() => suggestCardAiAction(plainTitle, [...(item?.bullets ?? []), ...(todo?.details ?? [])], matchedBriefAi), [plainTitle, item?.bullets, todo?.details, matchedBriefAi]);
-  const matchedRepo = useMemo(() => matchTaskRepo(plainTitle, [...(item?.bullets ?? []), ...(todo?.details ?? [])], sections.links.map((l) => l.url), domainRepos), [plainTitle, item?.bullets, todo?.details, sections.links, domainRepos]);
-  const sourceText = useMemo(() => [todo?.text ?? "", ...(item?.bullets ?? []), ...(todo?.details ?? [])].join("\n"), [todo?.text, item?.bullets, todo?.details]);
+  const aiQuickAction = useMemo(() => suggestCardAiAction(plainTitle, todo.details), [plainTitle, todo.details]);
+  const matchedRepo = useMemo(() => matchTaskRepo(plainTitle, todo.details, sections.links.map((l) => l.url), domainRepos), [plainTitle, todo.details, sections.links, domainRepos]);
+  const sourceText = useMemo(() => [todo.text, ...todo.details].join("\n"), [todo.text, todo.details]);
   const activeProposals = useMemo(() => proposals.filter((p) => p.status !== "rejected"), [proposals]);
   const hasActiveSession = useMemo(() => activeProposals.some((p) => p.status === "pending_approval" || p.status === "executing" || (p.status === "executed" && p.session_active)), [activeProposals]);
-  const canDraftSession = Boolean(domain && !hasActiveSession && !todo?.done && !todo?.rejected && !(entity.kind === "brief" && entity.decision === "rejected"));
+  const canDraftSession = Boolean(domain && !hasActiveSession && !todo.done && !todo.rejected);
 
   async function handleDraftSession() {
     if (!domain || draftingSession || hasActiveSession) return;
     setDraftingSession(true);
     try {
-      const res = await draftSessionProposal({ domain, todo_id: todo?.id, title: plainTitle, details: [...(item?.bullets ?? []), ...(todo?.details ?? [])], source_ids: sourceIds, ...(matchedRepo ? { repo: matchedRepo.path, use_worktree: true } : {}) });
+      const res = await draftSessionProposal({ domain, todo_id: todo.id, title: plainTitle, details: todo.details, source_ids: sourceIds, ...(matchedRepo ? { repo: matchedRepo.path, use_worktree: true } : {}) });
       if (res.repos?.length) { cacheDomainRepos(domain, res.repos); setDomainRepos(res.repos); }
       setProposals((prev) => [res.proposal, ...prev.filter((p) => p.id !== res.proposal.id)]);
       onProposalUpdated?.(res.proposal);
@@ -396,9 +363,9 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
   return (
     <div className="space-y-5">
       <DetailHeader
-        dInfo={domainBadgeInfo(domains, domain, item?.domain_tag)} priority={item?.priority || todo?.priority || ""}
+        dInfo={domainBadgeInfo(domains, domain)} priority={todo.priority || ""}
         statusText={statusText} statusBadgeCls={statusBadgeCls}
-        extraBadges={<>{todo && <DueBadge item={todo} />}{todo?.snooze && <Badge tone="neutral"><AlarmClock className="h-3 w-3" />{tt.cockpit.wakeAt(formatWhen(todo.snooze, true, now))}</Badge>}</>}
+        extraBadges={<><DueBadge item={todo} />{todo.snooze && <Badge tone="neutral"><AlarmClock className="h-3 w-3" />{tt.cockpit.wakeAt(formatWhen(todo.snooze, true, now))}</Badge>}</>}
         actions={domain && (onAskZeno || canDraftSession) && (
           <div className="flex shrink-0 items-center gap-1.5">
             {canDraftSession && (
@@ -408,10 +375,10 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
                 </Button>
               </Tooltip>
             )}
-            {onAskZeno && <AskZenoSplitButton domain={domain} todoId={todo?.id} plainTitle={plainTitle} onAskZeno={onAskZeno} />}
+            {onAskZeno && <AskZenoSplitButton domain={domain} todoId={todo.id} plainTitle={plainTitle} onAskZeno={onAskZeno} />}
           </div>
         )}
-        titleRaw={titleRaw} linkedTodo={item && todo && !areSimilarTexts(briefTitle, todoTitle, 0.45) ? todoTitle : undefined} onMsg={onMsg}
+        titleRaw={titleRaw} onMsg={onMsg}
       />
 
       {mergeHint && mergeHint.commits.length > 0 && <MergeHintCard hint={mergeHint} />}
@@ -460,23 +427,23 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
         </div>
       ) : null}
 
-      {(sections.advice.length > 0 || effectiveAi.length > 0) && (
+      {(sections.advice.length > 0 || sections.ai.length > 0) && (
         <div className="rounded-xl border border-indigo-200/65 bg-gradient-to-br from-indigo-50/55 via-indigo-50/30 to-white px-4 py-3">
           <div className="flex items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-indigo-600"><Sparkles className="h-3.5 w-3.5 shrink-0" /><span>{sections.advice.length > 0 ? td.nextStep : td.aiCanHelp}</span></div>
             {domain && onAskZeno && aiQuickAction.kind !== "ask" && (
-              <button type="button" onClick={() => onAskZeno({ domain, todoId: todo?.id, title: plainTitle, initialPrompt: aiQuickAction.prompt })} className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-indigo-600 transition hover:bg-indigo-100/70 hover:text-indigo-800">
+              <button type="button" onClick={() => onAskZeno({ domain, todoId: todo.id, title: plainTitle, initialPrompt: aiQuickAction.prompt })} className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-indigo-600 transition hover:bg-indigo-100/70 hover:text-indigo-800">
                 <span>{aiQuickAction.label}</span><ArrowUpRight className="h-3 w-3" />
               </button>
             )}
           </div>
           <div className="mt-1.5 space-y-1">
-            {(sections.advice.length > 0 ? sections.advice : effectiveAi).map((line, i) => <p key={i} className="text-sm font-medium leading-[1.6] text-stone-900 break-words">{renderInlineRich(line, onMsg)}</p>)}
+            {(sections.advice.length > 0 ? sections.advice : sections.ai).map((line, i) => <p key={i} className="text-sm font-medium leading-[1.6] text-stone-900 break-words">{renderInlineRich(line, onMsg)}</p>)}
           </div>
-          {sections.advice.length > 0 && effectiveAi.length > 0 && (
+          {sections.advice.length > 0 && sections.ai.length > 0 && (
             <div className="mt-2.5 flex items-baseline gap-2 border-t border-indigo-200/45 pt-2 text-xs leading-relaxed text-stone-600">
               <span className="shrink-0 rounded-md bg-indigo-100/75 px-2 py-0.5 text-xs font-medium leading-4 text-indigo-700">{td.delegable}</span>
-              <span className="min-w-0 break-words">{effectiveAi.map((line, i) => <span key={i}>{i > 0 && " · "}{renderInlineRich(line, onMsg)}</span>)}</span>
+              <span className="min-w-0 break-words">{sections.ai.map((line, i) => <span key={i}>{i > 0 && " · "}{renderInlineRich(line, onMsg)}</span>)}</span>
             </div>
           )}
         </div>
@@ -485,7 +452,7 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
       {activeProposals.length > 0 && (
         <div ref={sessionSectionRef} className="space-y-2.5">
           {activeProposals.slice(0, 2).map((prop) => (
-            <SessionApprovalCard key={prop.id} proposal={prop} repos={domainRepos} sourceText={sourceText} todoDone={Boolean(todo?.done)} onReopenTodo={makeReopenTodo(domain, todo, onChanged, onToast)} onUpdated={(next) => { setProposals((prev) => prev.map((p) => (p.id === next.id ? next : p))); onProposalUpdated?.(next); }} onTodoChanged={onChanged} onToast={onToast} />
+            <SessionApprovalCard key={prop.id} proposal={prop} repos={domainRepos} sourceText={sourceText} todoDone={Boolean(todo.done)} onReopenTodo={makeReopenTodo(domain, todo, onChanged, onToast)} onUpdated={(next) => { setProposals((prev) => prev.map((p) => (p.id === next.id ? next : p))); onProposalUpdated?.(next); }} onTodoChanged={onChanged} onToast={onToast} />
           ))}
         </div>
       )}
@@ -498,8 +465,7 @@ function ItemDetail({ entity, now, aiReady, mergeHint, onOpenMessage, onAskZeno,
 // ---------------- ActionBar ----------------
 
 export interface ActionBarProps {
-  entity: QueueEntity; segment: Segment; editing: boolean; busyBrief: boolean; busyTodo: boolean; canDecide: boolean;
-  onDecide: (d: BriefDecision) => void; onEdit: () => void; onCancelEdit: () => void;
+  entity: TodoEntity; segment: Segment; busyTodo: boolean;
   onToggle: (t: TodoItem) => void; onSnooze: (t: TodoItem, snooze: string | null) => void; onDue: (t: TodoItem, due: string | null) => void;
   /** 打回 of a full-auto delivery reports and refreshes through these. */
   onToast?: ToastFn; onChanged?: () => void;
@@ -522,72 +488,20 @@ function TodoButtons({ t, busy, onToggle, onSnooze, onDue }: { t: TodoItem; busy
   );
 }
 
-const DECISION_ORDER: Array<{ id: BriefDecision; shortcut: string }> = [
-  { id: "approved", shortcut: "A" },
-  { id: "later", shortcut: "L" },
-  { id: "rejected", shortcut: "R" },
-];
-
 export function ActionBar(p: ActionBarProps) {
-  const t = useT();
-  const td = t.todos.detail;
-  const cancelLabel = t.common.cancel;
+  const td = useT().todos.detail;
   const { entity } = p;
-  if (entity.kind === "proposal") return null;
-  if (entity.kind === "todo" && entity.todo.awaiting_confirmation && !entity.todo.done) {
+  if (entity.todo.awaiting_confirmation && !entity.todo.done) {
     return (
       <div className="flex flex-wrap items-center gap-2">
         <AwaitingDeliveryActions todo={entity.todo} busy={p.busyTodo} onConfirm={p.onToggle} onToast={p.onToast} onChanged={p.onChanged} />
       </div>
     );
   }
-  if (entity.kind === "todo") {
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <TodoButtons t={entity.todo} busy={p.busyTodo} onToggle={p.onToggle} onSnooze={p.onSnooze} onDue={p.onDue} />
-        {p.segment === "snoozed" && entity.todo.snooze && <Button variant="ghost" size="sm" disabled={p.busyTodo} onClick={() => p.onSnooze(entity.todo, null)}>{td.unsnooze}</Button>}
-      </div>
-    );
-  }
-
-  const decided = entity.decision;
-  if (decided === "approved" && entity.todo && !entity.todo.done && !entity.todo.rejected && !p.editing) {
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <TodoButtons t={entity.todo} busy={p.busyTodo} onToggle={p.onToggle} onSnooze={p.onSnooze} onDue={p.onDue} />
-        {p.canDecide && <Button variant="ghost" size="sm" onClick={p.onEdit} className="text-stone-500">{td.redecide}</Button>}
-      </div>
-    );
-  }
-  if (decided !== null && !p.editing) {
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-stone-600">{DECISION_META[decided].label}</span>
-        {p.canDecide && <Button variant="secondary" size="sm" onClick={p.onEdit}>{td.redecide}</Button>}
-        {entity.todo && !entity.todo.done && (
-          <Tooltip content={td.markDoneShort} shortcut="X"><Button variant="ghost" size="sm" disabled={p.busyTodo} onClick={() => p.onToggle(entity.todo!)}><Check className="h-3.5 w-3.5" />{td.markDoneShort}</Button></Tooltip>
-        )}
-      </div>
-    );
-  }
-
-  const locked = !p.canDecide || p.busyBrief;
   return (
-    <Tooltip content={p.canDecide ? undefined : td.cannotDecide}>
-      <div className="flex flex-wrap items-center gap-2">
-        {DECISION_ORDER.map(({ id, shortcut }) => {
-          const chosen = decided === id;
-          return (
-            <Tooltip key={id} content={td.decisionTip[id]} shortcut={shortcut}>
-              <Button variant={chosen || (id === "approved" && !decided) ? "primary" : "secondary"} size="sm" disabled={locked} onClick={() => p.onDecide(id)} className={chosen ? DECISION_META[id].activeBtn : undefined}>
-                {DECISION_META[id].action}
-              </Button>
-            </Tooltip>
-          );
-        })}
-        {p.editing && <Button variant="ghost" size="sm" onClick={p.onCancelEdit}>{cancelLabel}</Button>}
-        {p.busyBrief && <span className="text-xs text-stone-400">{td.processing}</span>}
-      </div>
-    </Tooltip>
+    <div className="flex flex-wrap items-center gap-2">
+      <TodoButtons t={entity.todo} busy={p.busyTodo} onToggle={p.onToggle} onSnooze={p.onSnooze} onDue={p.onDue} />
+      {p.segment === "snoozed" && entity.todo.snooze && <Button variant="ghost" size="sm" disabled={p.busyTodo} onClick={() => p.onSnooze(entity.todo, null)}>{td.unsnooze}</Button>}
+    </div>
   );
 }

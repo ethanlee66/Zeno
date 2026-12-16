@@ -6,7 +6,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 const domains = {
   idTooltip: "The id is part of every to-do ID; renaming it orphans existing to-dos. Add an alias if you need another name.",
   fieldLabels: {
-    id: "id", label: "Name", short_label: "Short name", brief_tag: "Brief tag", aliases: "Aliases",
+    id: "id", label: "Name", short_label: "Short name", brief_tag: "Tag", aliases: "Aliases",
     color: "Color", inbox_dir: "Inbox folder", isolation: "Isolation", work: "Work", calendar: "System calendar", is_default: "Default domain", description: "Description",
   } as Record<string, string>,
   wechatFieldLabels: {
@@ -56,7 +56,7 @@ const domains = {
   routing: {
     more: (n: number) => `…${n} chats in total`,
     title: (n: number) => `${plural(n, "chat")} will be routed differently`,
-    description: (lines: string[], recentLoaded: boolean) => `Chat → old domain → new domain:\n${lines.join("\n")}\n\n${recentLoaded ? "" : "(Only bucket keywords were checked; load \"Recent chats\" to check more.)\n"}After saving, console messages are re-routed by the new rules (including collected history); to-dos and briefs already written aren't migrated.`,
+    description: (lines: string[], recentLoaded: boolean) => `Chat → old domain → new domain:\n${lines.join("\n")}\n\n${recentLoaded ? "" : "(Only bucket keywords were checked; load \"Recent chats\" to check more.)\n"}After saving, console messages are re-routed by the new rules (including collected history); to-dos already written aren't migrated.`,
     confirm: "Confirm and save",
   },
   brokenBuckets: (e: string) => `buckets.json: ${e}`,
@@ -123,7 +123,7 @@ const domains = {
     tabBasic: "General",
     tabWechat: "WeChat",
     isolation: "Isolation",
-    isolationStrictDesc: "Briefs, drafts and repos never reference other domains",
+    isolationStrictDesc: "Drafts and repos never reference other domains",
     isolationNormalDesc: "May share context with other normal domains",
     strict: "Strict",
     normal: "Normal",
@@ -150,13 +150,13 @@ const domains = {
     inbox: "Inbox folder",
     inboxTip: "Where collected data is written; editable before saving.",
     aliases: "Aliases",
-    aliasesTip: "Messages, buckets and briefs that use any of these spellings map to this domain (case-insensitive).",
+    aliasesTip: "Messages and buckets that use any of these spellings map to this domain (case-insensitive).",
     orphaned: (spellings: string[]) => `Old spelling ${spellings.map((o) => `"${o}"`).join(" ")} is still used by existing data; consider keeping it as an alias`,
     addAliases: "Add as alias",
     shortLabel: "Short name",
     shortLabelPlaceholder: "For the sidebar / filters",
-    briefTag: "Brief tag",
-    briefTagPlaceholder: "Brief section title",
+    tag: "Tag",
+    tagPlaceholder: "Another spelling recognized as this domain",
     descLabel: "Description",
     descTip: "AI triage and routing take this description into account.",
     descPlaceholder: "Which channels and work this domain covers (used by AI triage)",

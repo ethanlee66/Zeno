@@ -600,72 +600,6 @@ impl Todos {
     }
     pub fn decision_history(&self) -> Result<Value> { self.decision_doc() }
     pub fn decisions(&self, date: &str) -> Result<Value> { Ok(self.decision_doc()?.get(date).filter(|v| v.is_object()).cloned().unwrap_or(json!({}))) }
-    pub fn record_decision(&self, date: &str, key: &str, decision: &str, title: &str, domain: Option<&str>, todo_id: Option<&str>) -> Result<Value> {
-        if !["approved", "rejected", "later"].contains(&decision) { return Err(format!("invalid decision: {decision}")); }
-        let domain = domain.map(|d| self.resolve(d)).transpose()?;
-        let rec = json!({"decision": decision, "at": Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false), "title": title, "domain": domain, "todo_id": todo_id});
-        let _lock = Lock::acquire(&self.root, "decisions.lock")?;
-        let path = self.root.join("state/decisions.json");
-        let mut doc = self.decision_doc()?;
-        if !doc[date].is_object() { doc[date] = json!({}); }
-        doc[date][key] = rec.clone();
-        let mut keys: Vec<_> = doc.as_object().unwrap().keys().cloned().collect();
-        keys.sort();
-        for old in keys.iter().take(keys.len().saturating_sub(30)) { doc.as_object_mut().unwrap().remove(old); }
-        util::write_json(&path, &doc)?;
-        Ok(rec)
-    }
-}
-
-pub fn resolve_decision_from_doc(doc: &Value, date: &str, key: &str, domain: Option<&str>, matched: Option<&Todo>) -> Value {
-    let dom_ok = |rec: &Value| rec.is_object() && match (domain, rec["domain"].as_str()) { (Some(d), Some(rd)) => d == rd, _ => true };
-    let key_ok = |rec: &Value| dom_ok(rec) && match (matched, rec["todo_id"].as_str().filter(|s| !s.is_empty())) { (Some(t), Some(rt)) => rt == t.id, _ => true };
-    let legacy_key = key.split_once("|t:").map(|(id, _)| id);
-    let legacy_ok = |rec: &Value| dom_ok(rec) && rec["todo_id"].as_str().filter(|s| !s.is_empty()).is_none_or(|rt| matched.is_some_and(|t| t.id == rt));
-    let by_todo = |map: &serde_json::Map<String, Value>, extra: &dyn Fn(&Value) -> bool| -> Option<Value> {
-        let todo = matched?;
-        map.values().find(|v| dom_ok(v) && v["todo_id"].as_str() == Some(todo.id.as_str()) && extra(v)).cloned()
-    };
-    if let Some(day) = doc.get(date).and_then(Value::as_object) {
-        if let Some(rec) = day.get(key).filter(|v| key_ok(v)).cloned()
-            .or_else(|| by_todo(day, &|_| true))
-            .or_else(|| legacy_key.and_then(|k| day.get(k)).filter(|v| legacy_ok(v)).cloned())
-        { return rec; }
-    }
-    let Some(obj) = doc.as_object() else { return Value::Null; };
-    let mut earlier: Vec<&str> = obj.keys().map(String::as_str).filter(|d| *d < date).collect();
-    earlier.sort_unstable();
-    let can_inherit = |rec: &Value| match rec["decision"].as_str() {
-        Some("approved") => !matched.is_some_and(|t| t.rejected),
-        Some("rejected") => !matched.is_some_and(|t| !t.done && !t.rejected),
-        _ => false,
-    };
-    for d in earlier.into_iter().rev() {
-        let Some(day) = obj.get(d).and_then(Value::as_object) else { continue; };
-        if let Some(mut rec) = by_todo(day, &can_inherit)
-            .or_else(|| day.get(key).filter(|v| key_ok(v) && can_inherit(v)).cloned())
-            .or_else(|| legacy_key.and_then(|k| day.get(k)).filter(|v| legacy_ok(v) && can_inherit(v)).cloned())
-        { rec["inherited_from"] = json!(d); return rec; }
-    }
-    Value::Null
-}
-
-pub fn decision_key(item: &Value) -> String {
-    let mut parts = vec![s(&item["title"]), s(&item["text"])];
-    for key in ["bullets", "children"] { if let Some(a) = item[key].as_array() { parts.extend(a.iter().map(s)); } }
-    for p in parts { if let Some(m) = first(SOURCE, &p) { return m.groups[1].clone(); } }
-    format!("t:{}", sha(normalize_title(&s(&item["title"])), 10))
-}
-
-pub fn decision_keys(items: &[Value]) -> Vec<String> {
-    let base: Vec<String> = items.iter().map(decision_key).collect();
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for k in &base { *counts.entry(k.as_str()).or_default() += 1; }
-    base.iter().zip(items).map(|(k, item)| {
-        if !k.starts_with("t:") && counts.get(k.as_str()).copied().unwrap_or(0) > 1 {
-            format!("{k}|t:{}", sha(normalize_title(&s(&item["title"])), 10))
-        } else { k.clone() }
-    }).collect()
 }
 
 #[cfg(test)]
@@ -678,35 +612,6 @@ mod tests {
     fn mail_source_ids_are_recognized_exactly() {
         assert_eq!(source_ids("来源：邮件 · `报价` · `mail:0123456789ab` · `wx3:1`"), ["mail:0123456789ab", "wx3:1"]);
         assert!(source_ids("mail:0123456789abc gmail:0123456789ab mail:0123ABCD89ab mail:short").is_empty());
-        assert_eq!(decision_key(&json!({"title": "x", "bullets": ["`mail:0123456789ab`"]})), "mail:0123456789ab");
-    }
-
-    #[test]
-    fn decision_keys_and_lookup_rules() {
-        let items = vec![
-            json!({"title":"周六看场地","bullets":["来源：`wx3:111`"]}),
-            json!({"title":"周日试菜","bullets":["来源：`wx3:111`"]}),
-            json!({"title":"独立事项","bullets":["来源：`wx3:222`"]}),
-            json!({"title":"无来源事项","bullets":[]}),
-        ];
-        let keys = decision_keys(&items);
-        let rev = decision_keys(&items.iter().rev().cloned().collect::<Vec<_>>());
-        assert!(keys[2] == "wx3:222" && keys[3].starts_with("t:") && keys[0].starts_with("wx3:111|t:") && keys[1].starts_with("wx3:111|t:") && keys[0] != keys[1]);
-        assert_eq!((&rev[3], &rev[2]), (&keys[0], &keys[1]));
-
-        let doc = json!({"2026-12-06":{"wx3:1":{"decision":"approved","domain":"personal","todo_id":"aaa"}}});
-        assert_eq!(resolve_decision_from_doc(&doc, "2026-12-06", "wx3:1", Some("personal"), None)["decision"], "approved");
-        assert!(resolve_decision_from_doc(&doc, "2026-12-06", "wx3:1", Some("company"), None).is_null());
-
-        let todo = parse("personal", &util::lines("# P\n- [ ] 周六看场地 `wx3:111`\n"), dt("2026-12-06 12:00")).remove(0);
-        let r = |d: &Value, dom: &str| resolve_decision_from_doc(d, "2026-12-06", "wx3:111|t:abcdef0123", Some(dom), Some(&todo));
-        let leg = json!({"2026-12-06":{"wx3:111":{"decision":"later","domain":"personal","todo_id":null}}});
-        assert!(r(&leg, "personal")["decision"] == "later" && r(&leg, "company").is_null());
-        assert!(r(&json!({"2026-12-06":{"wx3:111":{"decision":"later","domain":"personal","todo_id":"zzz"}}}), "personal").is_null());
-        assert_eq!(r(&json!({"2026-12-06":{"wx3:111":{"decision":"later","domain":"personal","todo_id":todo.id}}}), "personal")["decision"], "later");
-        let inh = r(&json!({"2026-12-04":{"wx3:111":{"decision":"approved"}}}), "personal");
-        assert_eq!((&inh["decision"], &inh["inherited_from"]), (&json!("approved"), &json!("2026-12-04")));
-        assert!(resolve_decision_from_doc(&leg, "2026-12-06", "wx3:9", Some("personal"), None).is_null());
     }
 
     #[test]
@@ -767,9 +672,8 @@ mod tests {
         // Corrupt decision / domain files are errors, never silently overwritten.
         let dpath = dir.path().join("state/decisions.json");
         util::atomic_write(&dpath, b"{broken").unwrap();
-        assert!(todos.record_decision("2026-12-05", "k", "approved", "t", None, None).is_err() && todos.decisions("2026-12-05").is_err() && std::fs::read(&dpath).unwrap() == b"{broken");
-        std::fs::remove_file(&dpath).unwrap();
-        todos.record_decision("2026-12-05", "k", "approved", "t", None, None).unwrap();
+        assert!(todos.decisions("2026-12-05").is_err() && std::fs::read(&dpath).unwrap() == b"{broken");
+        util::write_json(&dpath, &json!({"2026-12-05": {"k": {"decision": "approved"}}})).unwrap();
         assert_eq!(todos.decisions("2026-12-05").unwrap()["k"]["decision"], "approved");
 
         let dir2 = util::test_root();

@@ -37,17 +37,16 @@ pub fn router(root: &Path, mode: &str, body: &Value) -> Result<Value> {
         if body[k] == true { args.push(flag.into()); }
     }
     let brain_cfg = crate::brain::load(root, &util::read_json(&root.join("config/events.json"))).map(|(_, c)| c).unwrap_or_default();
-    if !dry_run && body["sync"] != true
-        && matches!(mode, "prescreen" | "catchup" | "morning-brief" | "evening-wrapup" | "weekly-review")
-        && brain_cfg.mode == "local_cli"
-    {
-        if crate::brain::running_status(root)["running"] == true {
+    // Housekeeping makes no model call but may wait for a triage run's router lock: always detached.
+    let housekeeping = mode == "housekeeping";
+    if !dry_run && (housekeeping || (body["sync"] != true && matches!(mode, "prescreen" | "catchup") && brain_cfg.mode == "local_cli")) {
+        if !housekeeping && crate::brain::running_status(root)["running"] == true {
             return Ok(json!({
                 "ok": true, "async": true, "busy": true, "mode": brain_cfg.mode, "provider": brain_cfg.provider,
                 "stdout": "本地 AI 任务已在后台运行中，请稍候刷新。", "stderr": "",
             }));
         }
-        let stem = match mode { "catchup" => "launchd-catchup", "prescreen" => "launchd-prescreen", _ => "launchd-rhythms" };
+        let stem = match mode { "catchup" => "launchd-catchup", "prescreen" => "launchd-prescreen", _ => "launchd-housekeeping" };
         let state_dir = root.join("state");
         let _ = std::fs::create_dir_all(&state_dir);
         let open = |ext| OpenOptions::new().create(true).append(true).open(state_dir.join(format!("{stem}.{ext}.log"))).map_err(|e| e.to_string());
@@ -58,10 +57,12 @@ pub fn router(root: &Path, mode: &str, body: &Value) -> Result<Value> {
             .stdin(Stdio::null()).stdout(Stdio::from(open("out")?)).stderr(Stdio::from(open("err")?))
             .process_group(0).spawn().map_err(|e| format!("failed to start router ({mode}): {e}"))?;
         let label = crate::brain::runner_label(&brain_cfg);
+        let stdout = if housekeeping { format!("已在后台启动每日整理（PID {}）。", child.id()) }
+            else { format!("已在后台启动本地 AI 引擎（{label}，PID {}），完成后将自动更新待办。", child.id()) };
         return Ok(json!({
             "ok": true, "async": true, "pid": child.id(), "mode": brain_cfg.mode, "provider": brain_cfg.provider,
             "force": body["force"] == true, "dry_run": false,
-            "stdout": format!("已在后台启动本地 AI 引擎（{label}，PID {}），完成后将自动更新待办与简报。", child.id()),
+            "stdout": stdout,
             "stderr": "",
         }));
     }
@@ -203,6 +204,91 @@ pub fn open_local_file(body: &Value) -> Http {
     }
 }
 
+pub fn pick_local_dir(body: &Value) -> Http {
+    let prompt_raw = util::clean(&s(&body["prompt"]));
+    let prompt: String = if prompt_raw.is_empty() {
+        "选择目录".into()
+    } else {
+        prompt_raw.chars().take(120).collect()
+    };
+    let default_dir = util::first_str(body, &["default_path"]).and_then(|raw| {
+        if raw.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') { return None; }
+        let p = util::expand_home(raw);
+        if p.is_dir() { Some(p) } else { p.parent().filter(|par| par.is_dir()).map(Path::to_path_buf) }
+    });
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("/usr/bin/osascript");
+        cmd.args([
+            "-e", "on run argv",
+            "-e", "set p to item 1 of argv",
+            "-e", "if (count of argv) > 1 then",
+            "-e", "return POSIX path of (choose folder with prompt p default location POSIX file (item 2 of argv))",
+            "-e", "else",
+            "-e", "return POSIX path of (choose folder with prompt p)",
+            "-e", "end if",
+            "-e", "end run",
+            "--",
+            &prompt,
+        ]);
+        if let Some(dir) = &default_dir {
+            cmd.arg(dir);
+        }
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let trimmed = if raw.len() > 1 { raw.trim_end_matches('/').to_string() } else { raw };
+                if trimmed.is_empty() {
+                    (200, json!({"ok": true, "canceled": true}))
+                } else {
+                    (200, json!({"ok": true, "canceled": false, "path": trimmed}))
+                }
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if err.contains("-128") || err.to_ascii_lowercase().contains("cancel") {
+                    (200, json!({"ok": true, "canceled": true}))
+                } else {
+                    crate::api::error(500, if err.is_empty() { "打开目录选择器失败".into() } else { format!("打开目录选择器失败：{err}") })
+                }
+            }
+            Err(e) => crate::api::error(500, format!("调用系统目录选择器失败：{e}")),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let start = default_dir.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let try_zenity = || {
+            let mut c = Command::new("zenity");
+            c.args(["--file-selection", "--directory", "--title", &prompt]);
+            if !start.is_empty() { c.arg(format!("--filename={start}/")); }
+            c.output()
+        };
+        let try_kdialog = || {
+            let mut c = Command::new("kdialog");
+            c.args(["--getexistingdirectory", if start.is_empty() { "." } else { &start }, "--title", &prompt]);
+            c.output()
+        };
+        let res = try_zenity().or_else(|_| try_kdialog());
+        match res {
+            Ok(out) if out.status.success() => {
+                let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let trimmed = if raw.len() > 1 { raw.trim_end_matches('/').to_string() } else { raw };
+                if trimmed.is_empty() { (200, json!({"ok": true, "canceled": true})) }
+                else { (200, json!({"ok": true, "canceled": false, "path": trimmed})) }
+            }
+            Ok(out) if out.status.code() == Some(1) => (200, json!({"ok": true, "canceled": true})),
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                crate::api::error(500, if err.is_empty() { "打开目录选择器失败".into() } else { err })
+            }
+            Err(_) => crate::api::error(501, "当前环境缺少系统目录选择工具（需 zenity 或 kdialog），请手动输入路径"),
+        }
+    }
+}
+
 pub fn post(api: &Api, path: &str, body: &Value) -> Result<Http> {
     let result = match path {
         "/api/sync" => sync(&api.root, &s(&body["only"]))?,
@@ -214,13 +300,14 @@ pub fn post(api: &Api, path: &str, body: &Value) -> Result<Http> {
         "/api/catchup" => router(&api.root, "catchup", body)?,
         "/api/rhythm/run" => {
             let kind = s(&body["kind"]).trim().to_string();
-            if !matches!(kind.as_str(), "reminders" | "morning-brief" | "evening-wrapup" | "weekly-review") {
-                return Ok(crate::api::error(400, "kind 必须为 reminders / morning-brief / evening-wrapup / weekly-review"));
+            if !matches!(kind.as_str(), "reminders" | "housekeeping") {
+                return Ok(crate::api::error_tr(&api.root, 400, "rhythm_kind", &[]));
             }
             router(&api.root, &kind, body)?
         }
         "/api/daemons/restart" => return Ok(runtime::restart(&api.root, body)),
         "/api/files/open" => return Ok(open_local_file(body)),
+        "/api/files/pick-dir" => return Ok(pick_local_dir(body)),
         #[cfg(not(feature = "wechat-vault"))]
         "/api/wechat/vault/sync" => return Ok((501, crate::wechat_api::vault_unavailable())),
         #[cfg(feature = "wechat-vault")]

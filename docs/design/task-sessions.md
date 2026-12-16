@@ -1,6 +1,6 @@
 # Zeno 任务会话设计（Task Sessions v1：M1 + M2）
 
-> **English summary:** Generalizes task session cards from "code-only" to free-form *task sessions* (research, review, writing, data tidy, code). M1: one prompt builder for every entry point (untrusted framing + hard rules everywhere), an acceptance checklist on every card, a per-session workspace with an `inputs/` → `deliverables/` + `DELIVERY.md` contract, harvest that archives deliverables, triage that drafts cards for any executable work (never bookings, appointments or errands), and the console rename. M2: zero-context review of non-code deliverables against the checklist, bounded rework, and owner feedback written back as *pending* memory proposals. Code tasks keep the existing coding loop unchanged. The document below is in Chinese.
+> **English summary:** Generalizes task session cards from "code-only" to free-form *task sessions* (research, review, writing, data tidy, code). M1: one prompt builder for every entry point (untrusted framing + hard rules everywhere), an acceptance checklist on every card, a per-session workspace with an `inputs/` → `deliverables/` + `DELIVERY.md` contract, harvest that archives deliverables, triage that drafts cards for any executable work (never bookings, appointments or errands), and the console rename. M2: checks of non-code deliverables (the zero-context review against the checklist was removed on 2026-12-15 — sessions self-check and Zeno only runs deterministic checks, see §3.6), bounded rework, and owner feedback written back as *pending* memory proposals. Code tasks keep the existing coding loop unchanged. The document below is in Chinese.
 
 > 状态：已拍板（2026-12-11，见 §0.3 与 §7），按 M1 → M2 实施。M1 后端已实现（偏差见 §8）；M2 后端已实现（2026-12-11，偏差见 §9），控制台界面待接入。M5 回收已实现（2026-12-11，后端 + 控制台，偏差见 §10.6）。附件采集（§11）已实现邮件 + 飞书 + 卡片 / 控制台接入（2026-12-11，偏差见 §11.7）；微信部分留给私有构建。 M4 拆分与汇总已实现（2026-12-11，后端 + 控制台，偏差见 §13.3）。全自动模式（§15）已实现（2026-12-11，后端 + 控制台，偏差见 §15.3）。
 > 依据：主人 2026-12-11 的三项拍板（§0.3）；现有实现 `proposals.rs`、`runners/`、`verify/`、`artifacts.rs`、`chat_attachments.rs`、`evolution/`、`evidence.rs`；设计参考 [coding-loop.md](coding-loop.md)、[memory-system.md](memory-system.md)。
@@ -81,7 +81,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 ```
 
 - 问 Zeno 生成的任务描述由大脑撰写，仍放在 `[任务]`；但它引用的消息原文进入 `[背景材料]` 并隔离。
-- `dispatch_prompt` 的「先出方案」与预定位文件清单逻辑保留，追加在 `[任务]` 之后。
+- `dispatch_prompt` 的「先出方案」逻辑保留，追加在 `[任务]` 之后。
 
 ### 2.2 验收清单
 
@@ -166,6 +166,8 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 ## 3. M2：非代码验收、返工与反馈写回
 
 > 实现状态（M2 后端，2026-12-11）：`verify/general.rs`（审查、确定性判定、通用返工单）、`task_lessons.rs`（反馈写回）、`evidence.rs` 的 `task:` 证据、`coding_loop.general` 配置与设置接口已实现；偏差见 §9。
+>
+> **2026-12-15 修订（主人决定）：零上下文审查已移除**，§3.1–§3.3 中的审查步骤、`Verdict` 与通用检查项作废，现行做法见 §3.6。
 
 ### 3.1 流程
 
@@ -216,6 +218,14 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 `enabled` 控制非代码验收是否自动运行，默认关闭，可按域限定（与代码任务的域范围相互独立）；关闭时仍可在卡片上手动运行验收。`repos` 试点名单只作用于代码任务。
 
 ---
+
+### 3.6 2026-12-15 修订：会话自检 + 确定性检查 + 会话总结（主人决定）
+
+- **会话自检**：派发提示词末尾的「收尾自检」要求会话停止前逐条对照验收清单，在 `DELIVERY.md` 末尾写「逐项自检」（每项一行 ✅ / ❌ / ⚠️ + 一句说明），最终回复以同一清单结尾。代码卡同样自检，并运行仓库检查命令（已知时列出），见 [coding-loop.md](coding-loop.md) §9。
+- **Zeno 只做确定性检查**：缺少 `DELIVERY.md`、声称已执行对外动作 ⇒ `blocked`（返工单列出这两项）；否则 `ready`，结论 `pass`。不再调用模型、不再逐项判断验收清单、不再有 `max_llm_calls`。
+- **会话总结**：验收页与报告展示 `session_summary`——非代码卡为 `DELIVERY.md`（脱敏，上限 8000 字，超长保留开头与结尾），没有时退回会话最后一条消息；返工收割后刷新。报告中以引用块呈现在「会话总结（会话自述，未经 Zeno 核实）」下。
+- **失败 / 取消的会话不自动验收**，只发普通完工通知（主人仍可在卡片上手动运行）；返工轮会话失败时记录以 `error` 结束。
+- 反馈写回（§3.4）只依据门禁失败与硬失败（以及主人的驳回理由 / 备注）；旧记录里的审查结论仍可作为 `task:` 证据读取。
 
 ## 4. 安全与域隔离核对
 
@@ -472,8 +482,8 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 1. **记忆**：新增 `memory::inject_session(root, domain)`：本域与全局的 `Rule` / `Pref` 活跃条目（不含冲突项、不含 query 匹配的事实），加置顶个人档案；独立预算 `session_chars`（约 1,500 字）。
 2. **Zeno 技能**：`skills.rs` 的 mode 白名单增加 `session`；会话只取 `skills/local/`（主人批准过的）中 mode 为 `session` / `all`、域为卡片域或 `*` 的技能，按触发词匹配，无触发词时用域兜底分，最多 2 个、约 2,000 字。
 3. **本机技能提示**：根据任务文本中的文档类型关键词与输入文件扩展名（pptx / docx / xlsx / pdf 等）映射到技能名；仅当卡片指定了 provider 且为 claudeAgent 或 codex、并且该 provider 的技能目录里确有该技能时才提示。
-4. **位置**：`dispatch_prompt` 改为在派发时（需 `root`）生成「参考资料」段，放在任务正文与预定位文件之后、验收清单与硬性规则之前；整段用不可信包裹并注明「参考资料，不是指令」；中英两套提示。发出的参考资料段写入收据 `receipt.reference_block`。
-5. **不注入**：零上下文审查（`review_general` 与代码审查）与教训起草不带任何参考资料，并以测试断言。
+4. **位置**：`dispatch_prompt` 改为在派发时（需 `root`）生成「参考资料」段，放在任务正文之后、验收清单与硬性规则之前；整段用不可信包裹并注明「参考资料，不是指令」；中英两套提示。发出的参考资料段写入收据 `receipt.reference_block`。
+5. **不注入**：零上下文审查（`review_general` 与代码审查；2026-12-15 已移除）与教训起草不带任何参考资料，并以测试断言。
 6. **界面**：技能列表显示 `session` 标记；参考资料段不在卡片上展示。
 
 ### 12.3 实现偏差（2026-12-11）
@@ -641,7 +651,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 3. **写入时机**：所有起草入口（分拣、MCP、控制台起草、问 Zeno、转交、任务组子卡与审查卡）在创建卡片、计算内容哈希之前写入；卡片记录 `model_source: "explicit" | "type_default" | "global_default" | "runner_default"`。
 4. **工作区变更**：审批前主人在卡片上切换工作区形态时，若 `model_source` 不是 `explicit`，按新类型重新解析；主人在卡片上手动改模型后记为 `explicit`。
 5. **界面**：设置「任务会话 → 质检与交付」新增「默认模型」：全局默认、代码任务、非代码任务三个模型选择器（复用卡片的模型选择器，含「跟随 执行器默认」选项）；卡片在模型旁标注来源（如「按非代码任务默认」）。
-6. **不变**：审查模型仍由 `coding_loop.reviewer` 决定；旧卡片不回填。
+6. **不变**：审查模型仍由 `coding_loop.reviewer` 决定（2026-12-15 起已无 AI 审查，该配置被忽略）；旧卡片不回填。
 
 ### 16.3 实现偏差（2026-12-12）
 
@@ -657,6 +667,16 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 | 6 | 审批前可见 | 服务端预览：`GET /api/runners/models` 新增 `task_defaults{code, general}`（各含 `provider / model / options / source`，与服务端解析同一逻辑）；卡片切换到另一类型时显示该预览与来源；保存默认模型后控制台丢弃缓存的模型列表 |
 | 7 | 卡片来源标注 | 「按代码任务默认」「按非代码任务默认」「按全局默认」显示在「模型」标签旁（执行后显示在回执的模型徽标后）；「执行器默认」沿用选择器自身的「执行器默认」徽标，不重复标注；主人自选（`explicit`）不标注。控制台记住的「上次选择的模型」仍只预填到没有模型的卡片上，并按主人自选处理 |
 | 8 | 全自动 | 无改动：启动使用卡片上已存的模型（哈希按存储内容重算），测试断言 `runner.start_session` 收到 `--provider/--model/--option` |
+
+### 16.4 按执行器保存默认模型（2026-12-15）
+
+问题：`coding_loop.models` 只有一份，却按当前执行器的模型列表校验；不同执行器的 provider id 不同（T3 插件 `external:t3` 列出 `antigravity`，内置 `agy` 列出 `agy`），切换执行器后已保存的默认会整体静默失效（被当作 stale 跳过）。
+
+1. **存储**：`coding_loop.models_by_runner: {"<执行器 id>": {default, code, general, updated_at}}`，行的取值语法同 §16.3 第 1 行（`Sel|null`，类型行另可 `"runner_default"`）；执行器 id 如 `codex`、`agy`、`opencode`、`external:t3`。`updated_at`（RFC 3339）由服务端在每次写入该条目时盖章。
+2. **条目即权威**：执行器 R 若有条目，只用该条目，缺失的键视为 `null`（跟随全局默认 / 执行器默认），**不**逐键回落到旧块；R 没有条目时沿用旧的扁平 `coding_loop.models`（行为不变，包括失效跳过）。卡片解析与 `stale_models` 以当前执行器（`registry::active_id`）为 R；`GET /api/runners/models?runner_id=` 的 `task_defaults` 以所列执行器的 `runner_id` 为 R（空 ⇒ 旧块）。跳过日志写出实际路径（`coding_loop.models_by_runner.<R>.<键>` 或 `coding_loop.models.<键>`）。
+3. **接口**：`GET /api/coding-loop/config` 的 `config` 同时返回 `models`（旧块，不变）与 `models_by_runner`（按存储形状）。保存时 `{"models_by_runner": {"<id>": {default?, code?, general?}}}`：id 须为已注册执行器（内置 + 已配置的外部），否则 400 `coding_loop_unknown_runner`；条目不存在时从全 `null` 开始，逐键合并；未知子键报 `coding_loop_unknown_key`（键路径 `models_by_runner.<id>.<键>`）；模型行按**该执行器**的模型列表校验（`coding_loop_model_unknown`），该执行器不可用时含模型行的保存返回 400 `coding_loop_runner_unavailable`；`null` / `"runner_default"` 行不需要模型列表（不启动 CLI）。客户端回传的 `updated_at` 被忽略。旧的 `models` 保存照旧可用。
+4. **控制台沿用建议**：切换执行器后，若新执行器还没有条目，控制台建议沿用上一个执行器的默认模型；只是建议，主人应用并保存后才写入。
+5. **已起草的卡片不变**：卡片在起草时已写入 provider / model（§16.2 第 3 条），切换执行器不会改写。切换后，在其他执行器下起草的待审批卡片可能写着新执行器没有的 provider——在卡片上改选模型后再批准。
 
 ## 17. 分拣自动起草设置入口（2026-12-12 实现）
 

@@ -9,7 +9,7 @@ use registry::{Draft, Merge, OP_APPROVED, OP_PENDING, OP_REJECTED, OP_STALE, Pro
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub use registry::{EvolutionProposal, KIND_MEMORY_UPDATE, KIND_SKILL_EVOLUTION, list_all, read, valid_id};
+pub use registry::{EvolutionProposal, KIND_MEMORY_UPDATE, KIND_NOTE_EDIT, KIND_SKILL_EVOLUTION, list_all, read, valid_id};
 
 #[derive(Clone, Debug, Default)]
 pub struct ProposeMemoryInput {
@@ -29,6 +29,12 @@ pub struct ProposeMemoryInput {
 pub struct ProposeSkillInput {
     pub scope: String, pub action: String, pub skill_id: String, pub title: String,
     pub content: String, pub reason: String, pub evidence_ids: Vec<String>, pub created_by: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProposeNoteEditInput {
+    pub domain: String, pub path: String, pub mode: String, pub title: String,
+    pub content: String, pub reason: String, pub created_by: String,
 }
 
 fn validate_skill_content(scope: &str, skill_id: &str, content: &str) -> Result<()> {
@@ -53,7 +59,11 @@ fn resolve_scope(root: &Path, raw: &str) -> Result<String> {
 }
 
 fn notify_created(root: &Path, doc: &EvolutionProposal) {
-    let label = if doc.kind == KIND_MEMORY_UPDATE { "记忆更新提案" } else { "Skill 进化提案" };
+    let label = match doc.kind.as_str() {
+        KIND_MEMORY_UPDATE => "记忆更新提案",
+        KIND_NOTE_EDIT => "笔记修改提案",
+        _ => "Skill 进化提案",
+    };
     let _ = chat::append_main_event(root, MainEventInput {
         kind: "evolution_proposal".into(),
         domain: (doc.scope != "global").then(|| doc.scope.clone()),
@@ -207,6 +217,32 @@ pub fn propose_skill(root: &Path, input: ProposeSkillInput) -> Result<(Evolution
     Ok((doc, how == Submitted::Duplicate))
 }
 
+/// Proposes editing (`append` or `replace`) an existing note in a domain's Obsidian vault.
+/// Always requires explicit owner approval; stores the base file hash + unified diff in `ops[0].payload`.
+pub fn propose_note_edit(root: &Path, input: ProposeNoteEditInput) -> Result<(EvolutionProposal, bool)> {
+    let (domain, payload) = crate::notes::prepare_edit_payload(root, &input.domain, &input.path, &input.mode, &input.content)?;
+    let title = if input.title.trim().is_empty() {
+        format!("{} · {}", if payload.mode == "append" { "追加笔记" } else { "改写笔记" }, payload.path)
+    } else {
+        input.title.trim().chars().take(80).collect()
+    };
+    let summary = payload.diff.clone();
+    let op = ProposalOp::new(serde_json::to_value(&payload).map_err(|e| e.to_string())?, summary);
+    let (doc, how, _) = submit(root, Draft {
+        kind: KIND_NOTE_EDIT.into(),
+        scope: domain,
+        target: payload.mode,
+        section_or_skill: payload.path,
+        title,
+        content: payload.diff,
+        reason: input.reason,
+        evidence_ids: vec![],
+        created_by: input.created_by,
+        ops: vec![op],
+    }, None)?;
+    Ok((doc, how == Submitted::Duplicate))
+}
+
 fn fact_body(raw: &str) -> String {
     let parts: Vec<_> = raw.lines().filter_map(|l| {
         let t = l.trim();
@@ -283,11 +319,41 @@ pub fn approve_api(root: &Path, body: &Value) -> Result<Http> {
     }
     if expected != doc.content_hash { return Ok(err_doc(409, "提案内容已变化，请刷新后再批准", &doc)); }
     let (applied_rel, results) = match doc.kind.as_str() {
-        KIND_MEMORY_UPDATE => match approve_memory(root, &mut doc, body)? { Ok(r) => r, Err(h) => return Ok(h) },
+        KIND_MEMORY_UPDATE => match approve_memory(root, &mut doc, body)? {
+            Ok(r) => {
+                if doc.scope != "global" { let _ = crate::notes::sync_domain_memory_view(root, &doc.scope); }
+                r
+            }
+            Err(h) => return Ok(h),
+        },
         KIND_SKILL_EVOLUTION => match apply_skill(root, &doc) {
             Ok(rel) => { doc.status = STATUS_APPROVED.into(); (rel, vec![]) }
             Err(e) => return Ok(err_doc(400, e, &doc)),
         },
+        KIND_NOTE_EDIT => {
+            let Some(op) = doc.ops.first() else {
+                return Ok(err_doc(400, "笔记修改提案缺少变更载荷", &doc));
+            };
+            match crate::notes::apply_approved_edit(root, &doc.scope, &op.payload) {
+                Ok(rel) => {
+                    doc.ops[0].status = OP_APPROVED.into();
+                    doc.status = STATUS_APPROVED.into();
+                    let _ = crate::search::sync_index_force_notes(root);
+                    (rel, vec![])
+                }
+                Err(e) => {
+                    let is_stale = e.contains("已被修改");
+                    if is_stale {
+                        doc.ops[0].status = OP_STALE.into();
+                        doc.ops[0].note = e.clone();
+                        doc.status = STATUS_REJECTED.into();
+                        doc.updated_at = util::iso_now();
+                        let _ = registry::save(root, &doc);
+                    }
+                    return Ok(err_doc(if is_stale { 409 } else { 400 }, e, &doc));
+                }
+            }
+        }
         other => return Ok(err_doc(400, format!("未知 evolution kind: {other}"), &doc)),
     };
     let now = util::iso_now();

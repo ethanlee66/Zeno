@@ -1,7 +1,7 @@
 //! Rust-orchestrated single-shot deterministic triage engine.
 use super::{BrainConfig, providers};
 use crate::{
-    brief_schema, briefs, events::{self, array, date, message_domain, object}, i18n::{self, Locale},
+    events::{self, array, date, message_domain, object}, i18n::{self, Locale},
     mcp::binding::BoundRun, overview, projects, prompts, proposals, signals::Signals, sources,
     todos::{self, Todo, Todos}, triage_ledger, usage::TokenUsage, util::{self, Lock, Result, s},
 };
@@ -28,8 +28,7 @@ pub fn should_use(cfg: &BrainConfig, source: &str, domain: &str) -> bool {
     if !cfg.single_shot_triage || !env_enabled() || cfg.mode != "local_cli" || !super::oneshot::capable(&cfg.provider, &super::oneshot::Need::Text) {
         return false;
     }
-    matches!(source, "morning_brief" | "evening_wrapup")
-        || (triage_ledger::is_triage_source(source) && !domain.trim().is_empty() && domain != "all")
+    triage_ledger::is_triage_source(source) && !domain.trim().is_empty() && domain != "all"
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -144,17 +143,9 @@ struct UpdateAction { id: Str, note: Str, msg: Value, due: Str, sec: Str, reopen
 #[derive(Deserialize, Default)] #[serde(default)]
 struct CompleteAction { id: Str, note: Str, msg: Value }
 #[derive(Deserialize, Default)] #[serde(default)]
-struct FyiAction { topic: Str, summary: Str, owner: Str, chat: Str, outcome: Str, msgs: Value }
-#[derive(Deserialize, Default)] #[serde(default)]
-struct RadarAction { kind: Str, title: Str, detail: Str, counterpart: Str, badge: Str, msgs: Value }
-#[derive(Deserialize, Default)] #[serde(default)]
 struct TriageActions {
     adds: FlexVec<AddAction>, updates: FlexVec<UpdateAction>, completes: FlexVec<CompleteAction>,
-    fyi: FlexVec<FyiAction>, radar: FlexVec<RadarAction>, summary: Str,
-}
-#[derive(Deserialize, Default)] #[serde(default)]
-struct RollupActions {
-    headline: Str, takeaways: FlexVec<Value>, focus: FlexVec<Value>, ai_ready: FlexVec<Value>, summary: Str,
+    summary: Str,
 }
 
 fn round_dur(started: Instant) -> f64 { (started.elapsed().as_secs_f64() * 100.0).round() / 100.0 }
@@ -436,16 +427,6 @@ fn resolve_msg<'a>(msgs: &'a [IndexedMsg], v: &Value) -> Option<&'a IndexedMsg> 
     idx.checked_sub(1).and_then(|i| msgs.get(i))
 }
 
-fn resolve_msg_ids(msgs: &[IndexedMsg], arr: &Value) -> Vec<String> {
-    let mut out = vec![];
-    for item in array(arr) {
-        if let Some(m) = resolve_msg(msgs, item) {
-            if !out.contains(&m.id) { out.push(m.id.clone()); }
-        }
-    }
-    out
-}
-
 fn normalize_ext_refs(v: &Value) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for item in array(v) {
@@ -454,81 +435,6 @@ fn normalize_ext_refs(v: &Value) -> Vec<String> {
         }
     }
     out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_domain_brief_merge(
-    root: &Path, domain: &str, domain_label: &str, new_fyi: &[FyiAction], new_radar: &[RadarAction],
-    added_titles: &[String], closed_titles: &[String], filtered_count: usize, msgs: &[IndexedMsg],
-) -> Result<()> {
-    let today = date();
-    let open_todos = Todos::new(root).list(domain, false)?;
-    let active_open: Vec<&Todo> = open_todos.iter().filter(|t| !t.done && !t.rejected && !t.snoozed).collect();
-    let (mut existing_fyi, mut existing_radar, mut prev_filtered, mut prev_groups) = (vec![], vec![], 0usize, vec![]);
-    let sidecar = briefs::sidecar_path(root, &today);
-    if sidecar.is_file() {
-        let doc = util::read_json(&sidecar);
-        existing_fyi = array(&doc["fyi"]).iter().filter(|i| s(&i["domain"]) == domain).cloned().collect();
-        existing_radar = array(&doc["radar"]).iter().filter(|i| s(&i["domain"]) == domain).cloned().collect();
-        if let Some(d) = array(&doc["domains"]).iter().find(|d| s(&d["domain"]) == domain) {
-            prev_filtered = d["filtered"]["count"].as_u64().unwrap_or(0) as usize;
-            prev_groups = array(&d["filtered"]["groups"]).to_vec();
-        }
-    }
-    let hhmm = Local::now().format("%H:%M").to_string();
-    for item in new_fyi {
-        let topic = trunc_chars(&item.topic, 30);
-        if !topic.is_empty() && !existing_fyi.iter().any(|e| s(&e["topic"]) == topic) {
-            existing_fyi.push(json!({
-                "domain": domain, "topic": topic, "summary": trunc_chars(&item.summary, 60),
-                "owner": trunc_chars(&item.owner, 20), "chat": trunc_chars(&item.chat, 24),
-                "time": hhmm, "outcome": trunc_chars(&item.outcome, 20), "source_ids": resolve_msg_ids(msgs, &item.msgs),
-            }));
-        }
-    }
-    existing_fyi = util::retained_tail(existing_fyi, 8);
-    for item in new_radar {
-        let title = trunc_chars(&item.title, 40);
-        if !title.is_empty() && !existing_radar.iter().any(|e| s(&e["title"]) == title) {
-            let kind = match &*item.kind { "stalled" | "waiting_other" | "overdue" | "system" => &*item.kind, _ => "stalled" };
-            existing_radar.push(json!({
-                "domain": domain, "kind": kind, "title": title, "detail": trunc_chars(&item.detail, 80),
-                "counterpart": trunc_chars(&item.counterpart, 20), "badge": trunc_chars(&item.badge, 16),
-                "source_ids": resolve_msg_ids(msgs, &item.msgs),
-            }));
-        }
-    }
-    existing_radar = util::retained_tail(existing_radar, 6);
-
-    let triage_entries: Vec<Value> = active_open.iter().filter(|t| t.section_key == Some("triage")).take(5).map(|t| {
-        let bg = t.details.first().map(|d| trunc_chars(d, 60)).unwrap_or_default();
-        let ai = t.details.iter().find_map(|d| i18n::strip_child_prefix(d, i18n::AI_ASSIST_PREFIXES)).map(|d| trunc_chars(d, 50)).unwrap_or_default();
-        json!({
-            "domain": domain, "priority": t.priority.as_deref().unwrap_or("P1"),
-            "title": trunc_chars(&util::clean(&strip_md(&t.text)), 48), "due": t.due.as_deref().unwrap_or(""),
-            "background": bg, "suggestion": if ai.is_empty() { "确认后推进" } else { ai.as_str() },
-            "ai_preexec": ai, "source_ids": t.source_ids,
-        })
-    }).collect();
-    let highlights: Vec<Value> = added_titles.iter().take(4).map(|t| json!({"kind": "new", "title": trunc_chars(t, 30)}))
-        .chain(closed_titles.iter().take(3).map(|t| json!({"kind": "closed", "title": trunc_chars(t, 30)})))
-        .chain(active_open.iter().filter(|t| t.overdue).take(2).map(|t| json!({"kind": "risk", "title": trunc_chars(&strip_md(&t.text), 30), "due": t.due.as_deref().unwrap_or(""), "source_ids": t.source_ids})))
-        .collect();
-    let status = if !triage_entries.is_empty() || active_open.iter().any(|t| t.overdue) { "attention" }
-        else if !active_open.is_empty() || !added_titles.is_empty() || !closed_titles.is_empty() { "active" }
-        else { "quiet" };
-    let total_filtered = prev_filtered.saturating_add(filtered_count);
-    let structured = json!({
-        "fyi": existing_fyi, "radar": existing_radar, "triage": triage_entries,
-        "domains": [{
-            "domain": domain, "label": domain_label, "status": status,
-            "summary": format!("待确认 {} · 进行中/排期 {} · 已过滤噪音 {}", triage_entries.len(), active_open.len().saturating_sub(triage_entries.len()), total_filtered),
-            "highlights": highlights,
-            "filtered": {"count": total_filtered, "summary": format!("本域累计自动过滤 {total_filtered} 条低信号消息"), "groups": prev_groups.into_iter().take(5).collect::<Vec<_>>()}
-        }],
-    });
-    let _ = briefs::write_structured(root, &today, &structured, Some(domain))?;
-    Ok(())
 }
 
 /// One single shot, resuming the domain's same-day agy session when possible. claude / codex shots are never resumed
@@ -734,12 +640,7 @@ pub fn run_domain_triage(
         }
     }
 
-    let mutated = !added_titles.is_empty() || !closed_titles.is_empty() || updated_count > 0;
-    let brief_exists = root.join("briefs").join(format!("{}.md", date())).is_file();
     let filtered_run = auto_filtered.len() + batch.len().saturating_sub(added_titles.len() + closed_titles.len() + updated_count);
-    if !brief_exists || mutated || !actions.fyi.is_empty() || !actions.radar.is_empty() || collector_delta {
-        let _ = apply_domain_brief_merge(root, &dom_id, &dom_spec.label, &actions.fyi, &actions.radar, &added_titles, &closed_titles, filtered_run, &batch);
-    }
     auto_filtered.extend(batch.iter().map(|m| m.id.clone()));
     if let Err(e) = triage_ledger::commit_direct(root, event_id, &dom_id, &auto_filtered) {
         events::log(root, &format!("Single-shot triage ledger commit failed: {}", events::redact(&e, 160)));
@@ -748,75 +649,6 @@ pub fn run_domain_triage(
         format!("`{dom_id}` 单轮分拣完成：新增 {} 条、归档 {} 条、更新 {} 条，过滤噪音 {} 条。", added_titles.len(), closed_titles.len(), updated_count, filtered_run)
     } else { actions.summary.trim().into() };
     Ok(SingleShotOutcome::success(&res, &cfg.model, effort, round_dur(started), delta_usage, &final_summary))
-}
-
-/// The rhythm rollup prompt: every domain's open todos plus (evening) stale low-priority candidates.
-fn rollup_prompt(loc: Locale, todos_store: &Todos, reg: &crate::config::Domains, summary: &Value, kind: &str, today: &str) -> String {
-    let mut todo_lines = String::new();
-    for d in &reg.domains {
-        let items = todos_store.list(&d.id, false).unwrap_or_default();
-        let active: Vec<&Todo> = items.iter().filter(|t| !t.done && !t.rejected && !t.snoozed).collect();
-        todo_lines.push_str(&prompts::tr(loc, "rollup.domain", &[("label", &d.label), ("id", &d.id), ("n", &active.len().to_string())]));
-        for t in active.iter().take(12) {
-            todo_lines.push_str(&format!("- {}|{}|{}|{}{}\n", t.section_key.unwrap_or("triage"), t.priority.as_deref().unwrap_or("P1"),
-                t.due.as_deref().unwrap_or(""), if t.overdue { prompts::text(loc, "rollup.overdue") } else { "" }, trunc_chars(&strip_md(&t.text), 64)));
-        }
-    }
-    let stale_hint = if kind == "evening" {
-        let stale: Vec<String> = reg.domains.iter().flat_map(|d| {
-            array(&summary["domains"][&d.id]["stale_low_priority_candidates"]).iter()
-                .map(move |c| format!("{}:{}({})", d.id, trunc_chars(&s(&c["text"]), 32), s(&c["first_seen"])))
-        }).collect();
-        if stale.is_empty() { String::new() } else { prompts::tr(loc, "rollup.stale", &[("items", &stale.join(" ; "))]) }
-    } else { String::new() };
-
-    prompts::render("triage_rollup", loc, &[("today", today), ("kind", kind), ("todo_lines", &todo_lines), ("stale_hint", &stale_hint)])
-}
-
-pub fn run_rhythm_rollup(root: &Path, cfg: &BrainConfig, source: &str, summary: &Value, event_id: &str) -> Result<SingleShotOutcome> {
-    let started = Instant::now();
-    let todos_store = Todos::new(root);
-    let reg = todos_store.registry()?;
-    let today = date();
-    let mut total_usage = TokenUsage::default();
-    for d in &reg.domains {
-        if let Ok(sub) = run_domain_triage(root, cfg, &d.id, "prescreen_guard", &json!({}), &format!("{event_id}_{}", d.id)) {
-            if sub.usage.calls > 0 { total_usage.add(&sub.usage); }
-        }
-    }
-    let kind = if source == "morning_brief" { "morning" } else { "evening" };
-    let prompt = rollup_prompt(crate::runtime::locale(root), &todos_store, &reg, summary, kind, &today);
-    let effort = effective_effort(cfg);
-    let res = super::oneshot::single(root, cfg, &prompt, &effort, None)?;
-    total_usage.add(&TokenUsage { calls: 1, ..res.usage.clone() });
-    if !res.ok {
-        return Ok(SingleShotOutcome::fail(&res, &cfg.model, effort, round_dur(started), total_usage, res.exit_code, res.error.clone()));
-    }
-    let Some(rollup_val) = extract_json_object(&res.full_text) else {
-        return Ok(SingleShotOutcome::fail(&res, &cfg.model, effort, round_dur(started), total_usage, 1,
-            Some(format!("单轮复盘返回非合法 JSON：{}", events::redact(&res.full_text, 160)))));
-    };
-    let rollup: RollupActions = serde_json::from_value(rollup_val).unwrap_or_default();
-
-    let md_path = root.join("briefs").join(format!("{today}.md"));
-    let mut doc = if md_path.is_file() {
-        let raw = util::read_text(&md_path)?;
-        let items = briefs::triage_items(root, &raw, &today)?;
-        briefs::load_structured(root, &raw, &today, &items)?
-    } else {
-        brief_schema::BriefStructured { title: brief_schema::default_title(crate::runtime::locale(root), "daily", &today), ..Default::default() }
-    };
-    doc.kind = kind.into();
-    doc.generated_at = Local::now().format("%Y-%m-%d %H:%M (%:z)").to_string();
-    if !rollup.headline.trim().is_empty() { doc.headline = rollup.headline.trim().into(); }
-    let takeaways: Vec<String> = rollup.takeaways.iter().map(|v| s(v).trim().to_string()).filter(|v| !v.is_empty()).take(3).collect();
-    if !takeaways.is_empty() { doc.takeaways = takeaways; }
-    let mut val = serde_json::to_value(&doc).unwrap_or_else(|_| json!({}));
-    if !rollup.focus.is_empty() { val["focus"] = json!(&*rollup.focus); }
-    if !rollup.ai_ready.is_empty() { val["ai_ready"] = json!(&*rollup.ai_ready); }
-    let _ = briefs::write_structured(root, &today, &val, None)?;
-    let summary_text = if rollup.summary.trim().is_empty() { format!("已完成 {today} {kind} 单轮增量复盘简报更新。") } else { rollup.summary.trim().into() };
-    Ok(SingleShotOutcome::success(&res, &cfg.model, effort, round_dur(started), total_usage, &summary_text))
 }
 
 #[cfg(test)]
@@ -1021,23 +853,6 @@ mod tests {
     }
 
     #[test]
-    fn single_shot_rhythm_rollup_updates_headline_preserving_strict_domains() {
-        let tmp = setup_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
-        let (r, today) = (tmp.path(), date());
-        let _ = Todos::new(r).add("work", "active", "P1", "**完成版本上线**", &json!({})).unwrap();
-        briefs::write_structured(r, &today, &json!({"fyi":[{"domain":"work","topic":"发布已完成","outcome":"已闭环"}],"domains":[{"domain":"work","status":"active"}]}), Some("work")).unwrap();
-        let fake = write_exec_script(r, "fake-agy.sh", concat!(
-            "#!/bin/sh\ncat >/dev/null\n",
-            "echo '{\"event\":\"init\",\"conversation_id\":\"conv_rhythm\",\"init\":{\"model\":\"gemini-4-hydrogen\"}}'\n",
-            "echo '{\"event\":\"result\",\"result\":{\"conversation_id\":\"conv_rhythm\",\"status\":\"SUCCESS\",\"num_turns\":1,\"response\":\"{\\\"headline\\\":\\\"今日整体平稳，重点收口版本上线\\\",\\\"takeaways\\\":[\\\"Work 域版本待收口\\\"],\\\"focus\\\":[{\\\"domain\\\":\\\"work\\\",\\\"priority\\\":\\\"P1\\\",\\\"title\\\":\\\"完成版本上线\\\",\\\"reason\\\":\\\"今日重点\\\"}],\\\"ai_ready\\\":[],\\\"summary\\\":\\\"晚间复盘完成\\\"}\",\"usage\":{\"input_tokens\":17400,\"output_tokens\":120,\"thinking_tokens\":0,\"cache_read_tokens\":0}}}'\n"
-        ));
-        let out = run_rhythm_rollup(r, &agy_cfg(&fake.to_string_lossy()), "evening_wrapup", &json!({}), "evt_ev").unwrap();
-        assert!(out.ok && out.usage.input_tokens == 17400, "{:?}", out.error);
-        let sc = util::read_json(&briefs::sidecar_path(r, &today));
-        assert_eq!((&sc["kind"], &sc["headline"], &sc["fyi"][0]["topic"]), (&json!("evening"), &json!("今日整体平稳，重点收口版本上线"), &json!("发布已完成")));
-    }
-
-    #[test]
     fn triage_adds_carry_the_acceptance_checklist() {
         let acts: TriageActions = serde_json::from_value(json!({"adds": [
             {"title": "调研", "session_summary": "比较两家", "session_acceptance": ["- 至少比较两家", "", "给出推荐"]},
@@ -1081,10 +896,6 @@ mod tests {
         util::write_json(&r.join("state/decisions.json"), &json!({date(): {"wx3:9": {"decision": "rejected", "title": "周报自动发群", "domain": "work"}}})).unwrap();
         let live = PromptOpts { memory: None, live_hints: true, today: Some("2026-12-05") };
         snap("triage_domain_live_hints", &build_domain_prompt(r, "work", "工作", "prescreen_guard", &json!({}), &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch[..1], false, &live), Some(r));
-        let reg = store.registry().unwrap();
-        let sum = json!({"domains": {"work": {"stale_low_priority_candidates": [{"text": "清理旧分支", "first_seen": "2026-11-01"}]}}});
-        snap("rollup_evening", &rollup_prompt(Locale::ZhCn, &store, &reg, &sum, "evening", "2026-12-05"), Some(r));
-        snap("rollup_morning", &rollup_prompt(Locale::ZhCn, &store, &reg, &sum, "morning", "2026-12-05"), Some(r));
     }
 
     #[test]
@@ -1112,10 +923,5 @@ mod tests {
         assert!(full.contains("[Task session running: do not close;closed externally:cnb:pr:7]") || (full.contains("[Task session running: do not close]") && full.contains("[closed externally:cnb:pr:7]")), "{full}");
         assert!(full.contains("[external]") && full.contains(crate::untrusted::BEGIN));
         en("triage_domain_resumed", &build_domain_prompt(r, "work", "Work", "prescreen_guard", &json!({}), &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], true, &opts));
-        let reg = store.registry().unwrap();
-        let sum = json!({"domains": {"work": {"stale_low_priority_candidates": [{"text": "prune old branches", "first_seen": "2026-11-01"}]}}});
-        let rollup = rollup_prompt(Locale::En, &store, &reg, &sum, "evening", "2026-12-05");
-        en("rollup", &rollup);
-        assert!(rollup.contains("## Work (work, 2 open)") && rollup.contains("[overdue]") && rollup.contains("\"focus\":[{\"domain\""));
     }
 }

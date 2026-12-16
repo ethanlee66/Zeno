@@ -2,8 +2,9 @@
 pub mod dream;
 pub mod guards;
 pub mod health;
+pub mod housekeeping;
 pub mod reminders;
-pub mod rhythms;
+pub mod schedules;
 pub mod stream;
 
 use crate::{config::Domains, runtime, util::{self, Result, s}};
@@ -125,11 +126,33 @@ fn harvest_and_enqueue_inner(root: &Path, dry: bool) -> Option<Value> {
         Ok(h) => h,
         Err(e) => { log(root, &format!("Session harvest failed: {}", redact(&e, 160))); return None; }
     };
-    for row in array(&h["harvested"]).iter().filter(|r| !dry && r["design_ready"] == true) {
+    if !dry { after_harvest(root, array(&h["harvested"])); }
+    Some(h)
+}
+
+/// One card's harvest with every post-harvest hook (design chat-subagents.md §3.1), the same path as the periodic
+/// harvest: probe its runner, persist the result when the session finished, run [`after_harvest`], pump the auto
+/// queue. Returns the harvest row, or `None` (still running, unreachable, not a harvest target, or another process
+/// harvested it first: `persist_harvest` is idempotent under the card lock, whoever writes `harvested_at` first runs
+/// the hooks). `snap`: a snapshot the caller already polled.
+pub fn harvest_one_with_hooks(root: &Path, domain: &str, id: &str, snap: Option<crate::runners::SessionSnapshot>) -> Option<Value> {
+    let p = crate::proposals::read_proposal(root, domain, id).ok().flatten()?;
+    let snap = match snap { Some(s) => s, None => crate::proposals::probe_session(root, &p)? };
+    let row = crate::proposals::harvest_probed(root, &p, &snap, false)?;
+    after_harvest(root, std::slice::from_ref(&row));
+    crate::auto_mode::tick(root);
+    Some(row)
+}
+
+/// Post-harvest hooks for harvest rows (`proposals::harvest_probed`): design plans ready for review, verification
+/// enqueue (falling back to the finished notification), then task-group joins for rows without a pending
+/// verification (the others join at the end of their verification, `verify::finish_with_delivery`).
+pub(crate) fn after_harvest(root: &Path, rows: &[Value]) {
+    for row in rows.iter().filter(|r| r["design_ready"] == true) {
         crate::verify::design::on_design_ready(root, &s(&row["domain"]), &s(&row["proposal_id"]));
     }
     let mut joinable = vec![];
-    for row in array(&h["harvested"]).iter().filter(|r| !dry && r["verify_deferred"] == true) {
+    for row in rows.iter().filter(|r| r["verify_deferred"] == true) {
         let (domain, pid) = (s(&row["domain"]), s(&row["proposal_id"]));
         if let Err(e) = crate::verify::enqueue_after_harvest(root, &domain, &pid) {
             log(root, &format!("Verification enqueue failed ({domain}/{pid}): {}", redact(&e, 160)));
@@ -141,11 +164,9 @@ fn harvest_and_enqueue_inner(root: &Path, dry: bool) -> Option<Value> {
             joinable.push((domain, pid));
         }
     }
-    // Task groups (design §13.2 step 4): rows without a pending verification may complete their group now; the
-    // others join at the end of their verification (`verify::finish_with_delivery`).
-    joinable.extend(array(&h["harvested"]).iter().filter(|r| !dry && r["verify_deferred"] != true && r["design_ready"] != true).map(|r| (s(&r["domain"]), s(&r["proposal_id"]))));
+    // Task groups (design §13.2 step 4).
+    joinable.extend(rows.iter().filter(|r| r["verify_deferred"] != true && r["design_ready"] != true).map(|r| (s(&r["domain"]), s(&r["proposal_id"]))));
     for (domain, pid) in joinable { crate::task_groups::check_join(root, &domain, &pid); }
-    Some(h)
 }
 
 #[derive(Clone, Default)]
@@ -157,7 +178,7 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         "health" => return health::update(root, &cfg, None, None, None, false),
         "feishu-stream" => return stream::run(root, &cfg, options.dry_run),
         "feishu-bot" => return crate::bot::run_daemon(root, options.dry_run),
-        "morning-brief" | "evening-wrapup" | "weekly-review" => return rhythms::run(root, &cfg, &options.mode, options),
+        "housekeeping" => return housekeeping::run(root, &cfg, options),
         "memory-dream" => return dream::run(root, &cfg, options),
         "verify-worker" => return crate::verify::run_worker(root),
         "runner-worker" => {

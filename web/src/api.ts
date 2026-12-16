@@ -1,12 +1,12 @@
 import type {
   ActionProposal, BotConfig, DesignResponse, LoopMetricsResponse, BotConfigResponse, BrainConfig, BrainSettingsResponse, BrainTestResponse,
-  BriefData, BriefDecision, BucketsConfig, CalendarStatusResponse, CodingLoopConfigResponse, CodingLoopPatch, ChatEnginePref, ChatEngines,
-  ChatActiveRun, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatSession, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
+  BucketsConfig, CalendarStatusResponse, CodingLoopConfigResponse, CodingLoopPatch, ChatEnginePref, ChatEngines,
+  ChatActiveRun, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
   ConfigSaveResult, ConfigVersions, DomainConfig, DomainId, DomainRepo, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, HistorySearchHit, HookRule, HooksConfigResponse,
-  LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse,
+  LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, SpawnChild,
   ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, SchedulesConfig, SessionProposalPayload, SourcesConfig, TaskGroupChildResult, TaskGroupView, TodoArtifactDoc, WorkspaceKind,
-  TodoItem, TodoWriteResult, UsageBreakdownResponse, UsageRange, VerificationRecord, VerificationResponse, WechatPatch,
+  TodoWriteResult, UsageBreakdownResponse, UsageRange, VerificationRecord, VerificationResponse, WechatPatch,
 } from "./types";
 import { getLocale, tr, type Messages } from "./i18n";
 
@@ -82,7 +82,7 @@ async function rawPost(url: string, body: unknown) {
   return { res, data: await res.json().catch(() => null) };
 }
 
-// ---------------- Overview, Todos, Brief & Config ----------------
+// ---------------- Overview, Todos & Config ----------------
 
 export const fetchOverview = () => get<OverviewResponse>("/api/overview");
 export const fetchDomains = () => get<DomainsResponse>("/api/domains");
@@ -92,8 +92,6 @@ export const updateTodo = (payload: {
   domain: DomainId; id: string; version: string; done?: boolean; due?: string | null;
   snooze?: string | null; rejected?: boolean; move_to_section?: "triage" | "active" | "later" | "done";
 }) => post<TodoWriteResult>("/api/todos/update", payload);
-export const briefDecision = (payload: { date: string; key: string; decision: BriefDecision }) =>
-  post<OkErr & { decision: BriefDecision; key: string; todo: TodoItem | null }>("/api/brief/decision", payload);
 export const addTodo = (payload: { domain: DomainId; section: "triage" | "active" | "later"; priority: "P0" | "P1" | "P2" | ""; text: string; due?: string }) =>
   post<{ ok: boolean; line: number }>("/api/todos/add", payload);
 export const runCatchup = (dryRun = true) => post<{ ok: boolean; stdout: string; stderr: string }>("/api/catchup", { dry_run: dryRun });
@@ -201,7 +199,7 @@ export const startGithubDeviceFlow = (client_id?: string) => post<GithubDeviceSt
 export const pollGithubDeviceFlow = (payload: { client_id: string; device_code: string; keychain_service: string }) =>
   post<OkErr & { status: "authorized" | "pending"; interval?: number; keychain_service?: string; configured?: boolean }>("/api/sources/github/device-poll", payload);
 
-// ---------------- Schedules, Briefs, Bot, Evolution, Skills, Hooks, Personas ----------------
+// ---------------- Schedules, Bot, Evolution, Skills, Hooks, Personas ----------------
 
 export const fetchSchedules = () => get<OkErr & { schedules: SchedulesConfig; event_state?: Record<string, string> }>("/api/schedules", undefined, "schedules");
 export const saveSchedules = (schedules: SchedulesConfig) => post<OkErr & { schedules: SchedulesConfig }>("/api/schedules", { schedules });
@@ -210,11 +208,16 @@ export const fetchCodingLoopConfig = (domain?: string) =>
 /** Throws `ApiError` with status 409 when `version` is stale (reload, then edit again). */
 export const saveCodingLoopConfig = (patch: CodingLoopPatch, version: string) =>
   post<CodingLoopConfigResponse>("/api/coding-loop/config", { patch, version }, "saveCodingLoopConfig");
-export const runRhythm = (kind: "reminders" | "morning-brief" | "evening-wrapup" | "weekly-review", options?: { dry_run?: boolean; skip_sync?: boolean }) =>
+export const runRhythm = (kind: "reminders" | "housekeeping", options?: { dry_run?: boolean; skip_sync?: boolean }) =>
   post<OkErr & { async?: boolean; busy?: boolean; stdout?: string; stderr?: string }>("/api/rhythm/run", { kind, ...options });
-export const fetchBriefFile = (file: string) => get<BriefData & OkErr & { is_weekly?: boolean }>("/api/brief", { file }, "briefRead");
 
 export const fetchMainChatSession = () => get<{ ok: boolean; session: ChatSession }>("/api/chat/main", undefined, "mainChat");
+export const fetchChatSessions = (domain?: DomainScope) =>
+  get<{ ok: boolean; sessions: ChatSessionSummary[]; max_concurrent?: number | null }>("/api/chat/sessions", domain ? { domain } : undefined, "chatSessions");
+export const fetchChatSession = (id: string) =>
+  get<{ ok: boolean; session: ChatSession }>("/api/chat/session", { id }, "chatSession");
+export const deleteChatSession = (id: string) =>
+  post<{ ok: boolean; id: string }>("/api/chat/session/delete", { id }, "deleteChatSession");
 export const fetchBotConfig = () => get<BotConfigResponse>("/api/bot", undefined, "botConfig");
 export const saveBotConfig = (config: BotConfig) => post<OkErr & { config: BotConfig; ready: boolean }>("/api/bot", { config }, "saveBotConfig");
 export const testBotPush = () => post<OkErr & { message_id?: string; message?: string }>("/api/bot/test", {}, "botTestCard");
@@ -249,6 +252,8 @@ export const isMissingRoute = (err: unknown): boolean =>
 
 export const fetchActiveChatRun = (sessionId: string) =>
   get<{ ok: boolean; run: ChatActiveRun | null }>("/api/chat/active", { session_id: sessionId }, "activeRun");
+export const fetchActiveChatRuns = () =>
+  get<{ ok: boolean; runs: ChatActiveRun[]; max_concurrent?: number }>("/api/chat/active", undefined, "activeRun");
 export const fetchChatQueue = (sessionId: string) => get<{ ok: boolean; queue: ChatQueue }>("/api/chat/queue", { session_id: sessionId }, "chatQueue");
 export const enqueueChatMessage = (payload: { session_id: string; text: string; attachment_ids?: string[]; domain: DomainScope; todo_id?: string }) =>
   post<{ ok: boolean; queue: ChatQueue }>("/api/chat/queue", payload, "chatQueue");
@@ -282,6 +287,10 @@ export async function uploadChatAttachment(sessionId: string, name: string, body
   }
   return data.attachment as ChatUploadedAttachment;
 }
+
+/** Sub-agents a reply started (`run_id` of that reply) with live state; polled while any is queued / running. */
+export const fetchChatSpawns = (sessionId: string, runId: string) =>
+  get<OkErr & { session_id: string; run_id: string; children: SpawnChild[] }>("/api/chat/spawns", { session_id: sessionId, run_id: runId }, "chatSpawns");
 
 export async function streamAskZeno(
   payload: {
@@ -430,11 +439,7 @@ export const dismissVerification = (domain: string, id: string, body: { note?: s
 // Shared request helpers for feature API modules (memoryApi.ts).
 export { get, post };
 
-// Coding Loop M3: pre-dispatch (先定位) + design-first (先出方案)
-export const runPreDispatch = (domain: string, id: string) =>
-  post<OkErr & { proposal: ActionProposal }>(`${proposalPath(domain, id)}/predispatch`, {}, "preDispatch");
-export const draftPreDispatchClarify = (domain: string, id: string) =>
-  post<OkErr & { proposal: ActionProposal }>(`${proposalPath(domain, id)}/predispatch/clarify`, {}, "preDispatchClarify");
+// Coding Loop M3: design-first (先出方案)
 export const fetchDesign = (domain: string, id: string) =>
   get<DesignResponse>(`${proposalPath(domain, id)}/design`, undefined, "design");
 export const approveDesign = (domain: string, id: string, body: { note?: string } = {}) =>

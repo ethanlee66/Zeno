@@ -92,16 +92,6 @@ pub fn error_card(loc: Locale, message: &str) -> Value {
     card_shell(&t(loc, "card.error.title"), None, "red", vec![md(&clip(message, 1500))])
 }
 
-pub fn rhythm_card(loc: Locale, kind: &str, title: &str, body_md: &str) -> Value {
-    let (template, sub) = match kind {
-        "morning_brief" => ("blue", "card.rhythm.morning"),
-        "evening_wrapup" => ("purple", "card.rhythm.evening"),
-        "weekly_review" => ("turquoise", "card.rhythm.weekly"),
-        _ => ("indigo", "card.rhythm.other"),
-    };
-    synced_card(loc, title, &t(loc, sub), template, body_md, &t(loc, "card.synced_footer"))
-}
-
 pub fn reminder_card(loc: Locale, domain: &str, domain_label: &str, todo_id: &str, kind: &str, message: &str, resolved_note: Option<&str>) -> Value {
     let (template, title) = match kind {
         "overdue" => ("red", "card.reminder.overdue"),
@@ -217,7 +207,11 @@ pub fn session_verified_card(loc: Locale, proposal: &ActionProposal, domain_labe
 /// A single op (or a skill / legacy proposal) keeps one-click approval unless its content is clipped.
 pub fn evolution_proposal_card(loc: Locale, proposal: &crate::evolution::EvolutionProposal, status_override: Option<&str>) -> Value {
     let status = status_override.unwrap_or(proposal.status.as_str());
-    let kind_label = t(loc, if proposal.kind == crate::evolution::KIND_MEMORY_UPDATE { "card.evo.memory" } else { "card.evo.skill" });
+    let kind_label = t(loc, match proposal.kind.as_str() {
+        crate::evolution::KIND_MEMORY_UPDATE => "card.evo.memory",
+        crate::evolution::KIND_NOTE_EDIT => "card.evo.note",
+        _ => "card.evo.skill",
+    });
     let (template, badge) = match status {
         "approved" => ("green", "card.evo.approved"),
         "partially_approved" => ("turquoise", "card.evo.partial"),

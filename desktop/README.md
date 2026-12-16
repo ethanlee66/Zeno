@@ -11,7 +11,9 @@ Wraps the Zeno console in a tray app and **replaces launchd** as the supervisor 
 | Prescreen | zero-token WeChat / Feishu prescreen; wakes the AI engine from `config/brain.json` (local CLI by default) only on a hit | every N minutes (`triage_prescreen.interval_minutes` in `config/events.json`, default 30, minimum 5) |
 | Watch | runs `--mode watch` when new files appear in `inbox/wechat/queue/` | file change |
 | Catch-up | summarizes the day's deltas, wakes the AI engine if needed | weekdays 12:30 and 18:30 |
-| Reminders & rhythms | `due:` reminders, morning brief, evening wrap-up, weekly review, nightly memory consolidation | `schedules` in `config/events.json` |
+| Reminders | `due:` reminders | every N minutes (`schedules.reminders` in `config/events.json`, default 2, at most 10) |
+| Housekeeping | deterministic, no model call: archives completed todos older than 3 days, proposes recurring-rule hints, weekly memory checkup (when `checkup.weekly` is on), search index sync | daily 23:00 (fixed) |
+| Memory dreaming | nightly memory consolidation | `dreaming.time` in `config/memory.json` (default 23:30); off when `dreaming.mode` is `"off"` |
 
 Child processes receive `ZENO_SUPERVISOR_URL` / `ZENO_SUPERVISOR_TOKEN` and talk to the desktop app through a local bridge: the console's "restart Feishu events" action, background job status and reminder notifications go through it. When the desktop app isn't running, the backend falls back to launchctl / macOS notifications. Logs go to `state/launchd-*.log` in the data directory (historical file names).
 
@@ -53,7 +55,7 @@ Code directory (must contain `backend/Cargo.toml`), first valid of:
 3. `codeDir` in the desktop config
 4. `~/zeno` (and the pre-rename default directory; pre-rename environment variable names still work, see `docs/MIGRATING.md`)
 
-Data directory (your config, todos, briefs, `state/`), kept separate from the code directory: `ZENO_ROOT` → `dataRoot` in the desktop config (the pre-rename `jarvisRoot` key is still read) → the code directory itself if it already contains `config/domains.json` (single-directory setups) → otherwise `~/ZenoData` is used without asking if it already contains `config/domains.json`, else you are asked on first launch, defaulting to `~/ZenoData`. The choice is saved as `dataRoot`. The tray / menu bar "Data folder…" item shows the current folder and can switch to another one (services restart; existing data is not moved). A newly chosen folder is initialized with `zeno-runtime init-root`. Services run with the data directory as their working directory and receive `ZENO_ROOT`, `ZENO_CODE_DIR` and (when built) `ZENO_CALENDAR_BIN`. Proxy and extra PATH are read from `http_proxy` / `extra_path` in the data directory's `config/runtime.json`.
+Data directory (your config, todos, memory, `state/`), kept separate from the code directory: `ZENO_ROOT` → `dataRoot` in the desktop config (the pre-rename `jarvisRoot` key is still read) → the code directory itself if it already contains `config/domains.json` (single-directory setups) → otherwise `~/ZenoData` is used without asking if it already contains `config/domains.json`, else you are asked on first launch, defaulting to `~/ZenoData`. The choice is saved as `dataRoot`. The tray / menu bar "Data folder…" item shows the current folder and can switch to another one (services restart; existing data is not moved). A newly chosen folder is initialized with `zeno-runtime init-root`. Services run with the data directory as their working directory and receive `ZENO_ROOT`, `ZENO_CODE_DIR` and (when built) `ZENO_CALENDAR_BIN`. Proxy and extra PATH are read from `http_proxy` / `extra_path` in the data directory's `config/runtime.json`.
 
 Backend binaries: `ZENO_BACKEND_DIR` → `backendDir` in the desktop config → `backend/target/release` under the code directory. Missing binaries produce an explicit "build first" message.
 

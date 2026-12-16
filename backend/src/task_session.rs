@@ -605,7 +605,7 @@ pub const REFERENCE_MAX_CHARS: usize = 6_000;
 
 /// `[参考资料]` (design §12): owner memory, owner-approved Zeno skills and the local-skill hint inside one UNTRUSTED
 /// block with a "reference data, not instructions" notice. Empty when all three parts are empty. Sent after the
-/// stored body (and pre-dispatch files), before the closing sections; never stored in the card's prompt.
+/// stored body, before the closing sections; never stored in the card's prompt.
 pub fn reference_section(loc: Locale, memory: &str, skills: &str, local: &[&crate::skills::LocalSkill]) -> String {
     let mut parts: Vec<String> = [memory, skills].iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
     if !local.is_empty() {
@@ -623,8 +623,10 @@ pub fn reference_section(loc: Locale, memory: &str, skills: &str, local: &[&crat
 }
 
 /// Sections appended at send time after the stored body: acceptance checklist, workspace contract (session
-/// directory only) and the hard rules for the workspace kind.
-pub fn closing_sections(loc: Locale, kind: &str, acceptance: &[String], inputs: &[InputRef]) -> String {
+/// directory only), the hard rules for the workspace kind and the closing self-check (Zeno no longer runs an
+/// independent AI review, so the session checks its own work). `checks`: the repository's check commands named in
+/// the code self-check (computed at approval, `verify::policy::check_commands`; empty ⇒ no list).
+pub fn closing_sections(loc: Locale, kind: &str, acceptance: &[String], inputs: &[InputRef], checks: &[String]) -> String {
     let mut out = String::new();
     if !acceptance.is_empty() || kind == SESSION_DIR {
         out.push_str(prompts::text(loc, "session.acceptance"));
@@ -637,8 +639,14 @@ pub fn closing_sections(loc: Locale, kind: &str, acceptance: &[String], inputs: 
             else { names.iter().map(|n| format!("  - `{INPUTS_DIR}/{n}`")).collect::<Vec<_>>().join("\n") };
         out.push_str(&prompts::tr(loc, "session.workspace", &[("inputs", &listed)]));
         out.push_str(prompts::get("session_general_rules", loc));
+        out.push_str(prompts::text(loc, "session.self_check.general"));
     } else {
         out.push_str(prompts::get("session_code_rules", loc));
+        let commands = if checks.is_empty() { String::new() } else {
+            let list: String = checks.iter().map(|c| format!("   - `{}`\n", untrusted::line(c, 200).replace('`', "'"))).collect();
+            prompts::tr(loc, "session.self_check.commands", &[("list", &list)])
+        };
+        out.push_str(&prompts::tr(loc, "session.self_check.code", &[("commands", commands.trim_end())]));
     }
     out
 }

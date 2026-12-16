@@ -3,11 +3,8 @@ import type { ReactNode } from "react";
 // Settings → 私人 Bot (BotConfigPanel): Feishu personal assistant + inbound webhooks.
 const bot = {
   push: {
-    groupScheduled: "定时简报与提醒",
+    groupScheduled: "定时提醒",
     groupEvents: "审批与实时事件",
-    morning_brief: { label: "晨报摘要", desc: "每日定时推送今日聚焦要点" },
-    evening_wrapup: { label: "晚间复盘", desc: "推送未闭环承诺与当日复盘" },
-    weekly_review: { label: "周报复盘", desc: "每周汇总进展与下周关键 DDL" },
     due_soon_15m: { label: "15 分钟与逾期提醒", desc: "支持直接标记完成或延后 1 小时" },
     session_proposal: { label: "任务会话卡片起草", desc: "推送交互卡片，可在飞书批准启动" },
     session_finished: { label: "任务会话完成汇报", desc: "会话结束后回传结论与交付物" },

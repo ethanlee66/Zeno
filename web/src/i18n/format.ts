@@ -16,8 +16,13 @@ export function formatCompact(n: number, l: Locale = getLocale()): string {
 
 /** Short duration from seconds: zh-CN 2分5秒 / 3.5秒, en 2m 5s / 3.5s. */
 export function formatDuration(s: number, l: Locale = getLocale()): string {
-  if (l === "zh-CN") return s >= 60 ? `${Math.floor(s / 60)}分${Math.round(s % 60)}秒` : `${Number(s.toFixed(1))}秒`;
-  return s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Number(s.toFixed(1))}s`;
+  if (s >= 60) {
+    const total = Math.round(s);
+    const m = Math.floor(total / 60);
+    const sec = total % 60;
+    return l === "zh-CN" ? `${m}分${sec}秒` : `${m}m ${sec}s`;
+  }
+  return l === "zh-CN" ? `${Number(s.toFixed(1))}秒` : `${Number(s.toFixed(1))}s`;
 }
 
 /** Date / time via Intl.DateTimeFormat. Invalid input → "—". */

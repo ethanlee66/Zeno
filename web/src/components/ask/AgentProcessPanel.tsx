@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
 import type { ChatToolRecord } from "../../types";
 import { tr, useT } from "../../i18n";
+import { formatDuration } from "../../i18n/format";
 import { bareToolName } from "../../legacy";
 import LoadingState from "../beautiful-ui/LoadingState";
 import ThinkingState from "../beautiful-ui/ThinkingState";
@@ -11,11 +12,11 @@ import ToolChips, { type ToolStep } from "../beautiful-ui/ToolChips";
 const TOOL_ICON: Record<string, ToolStep["icon"]> = {
   get_todos: "read", add_todo: "write", complete_todo: "write", update_todo: "write",
   search_messages: "read", search_wechat: "read", get_message_context: "read",
-  get_inbox: "read", get_brief: "read", write_brief: "write",
+  get_inbox: "read",
   get_artifacts: "read", attach_artifact: "write", list_domains: "read",
-  status: "read", sync: "run", propose_task_session: "run", propose_task_group: "run",
+  status: "read", sync: "run", propose_task_session: "run", propose_task_group: "run", spawn_agent: "run",
   calendar_events: "read", draft_reply: "write", propose_memory: "think",
-  propose_skill: "think", search_history: "read", daily_triage: "run",
+  propose_skill: "think", search_history: "read", search_notes: "read", read_note: "read", save_note: "write", daily_triage: "run",
   read_file: "read", write_file: "write", edit_file: "write",
   run_command: "run", search_web: "read", read_url_content: "read",
   grep_search: "read", find_by_name: "read", list_dir: "read",
@@ -67,7 +68,7 @@ export function AgentProcessPanel({ toolCalls, running, hasText, hasError, durat
   const title = running ? t.titleRunning : hasError ? t.titleError : t.titleDone;
   const summary = running
     ? runningTool ? (() => { const m = resolveToolMeta(runningTool.name), c = chipForTool(runningTool).text; return c ? `${m.label} · ${c}` : m.label; })() : hasText ? t.composing : t.thinking
-    : [hasTools && t.toolsUsed(toolCalls.length), typeof durationSeconds === "number" && durationSeconds > 0 && t.took(durationSeconds)].filter(Boolean).join(" · ");
+    : [hasTools && t.toolsUsed(toolCalls.length), typeof durationSeconds === "number" && durationSeconds > 0 && t.took(formatDuration(durationSeconds))].filter(Boolean).join(" · ");
   const icon = running ? <LoadingState /> : hasError || toolCalls.some((t) => t.status === "error") ? <AlertCircle className="h-4 w-4 text-red" aria-hidden="true" /> : <CheckCircle2 className="h-4 w-4 text-green" aria-hidden="true" />;
 
   const steps: ToolStep[] = toolCalls.map((tc, idx) => {

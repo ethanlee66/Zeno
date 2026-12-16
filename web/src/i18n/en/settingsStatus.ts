@@ -1,12 +1,9 @@
 import type { Messages } from "../zh-CN";
 
 const status = {
-  weekdays: ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
   rhythm: {
     reminders: { title: "Due reminders", run: "Check now", done: "Due reminder check finished" },
-    morning_brief: { title: "Morning brief", run: "Generate now", done: "Morning brief generated" },
-    evening_wrapup: { title: "Evening wrap-up", run: "Wrap up now", done: "Evening wrap-up finished" },
-    weekly_review: { title: "Weekly review", run: "Generate now", done: "Weekly review finished" },
+    housekeeping: { title: "Daily housekeeping", run: "Run now", done: "Daily housekeeping started in the background" },
   },
   mail: {
     never: "Not synced yet",
@@ -79,9 +76,7 @@ const status = {
   enableAria: (title: string) => `Enable ${title}`,
   every: "Every",
   minutesCheck: "minutes",
-  weekly: "Every",
-  daily: "Daily at",
-  trigger: "",
+  housekeepingDesc: "Runs once a day: archives completed to-dos, suggests recurring rules, runs the weekly memory checkup and refreshes the search index.",
   lastRun: (time: string) => `Last: ${time}`,
   desktopTitle: "Desktop app",
   desktopManaged: "Services managed",

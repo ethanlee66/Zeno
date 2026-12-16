@@ -162,7 +162,6 @@ fn stdio_mcp_needs_no_interpreter() {
 fn phase1_preexec_artifacts_and_schedules() {
     let root = root();
     seed_custom_brain(root.path());
-    util::atomic_write(&root.path().join("briefs/weekly-2026-W49.md"), b"# Zeno Weekly Review\n\n## Summary\n- Shipped Phase 1.\n").unwrap();
     let s = Server::start(root.path());
     let added = s.post_json("/api/todos/add", &json!({"domain": "work", "text": "Prepare release checklist", "priority": "P1"}));
     assert_eq!(added["ok"], true);
@@ -188,15 +187,14 @@ fn phase1_preexec_artifacts_and_schedules() {
     assert_eq!(sched_get.status(), 200);
     let mut sched_cfg = sched_get.json::<Value>().unwrap()["schedules"].clone();
     sched_cfg["reminders"]["interval_minutes"] = json!(3);
-    sched_cfg["morning_brief"]["time"] = json!("08:45");
     assert_eq!(s.post("/api/schedules", &json!({"schedules": sched_cfg})).status(), 200);
-    assert_eq!(s.get_json("/api/schedules")["schedules"]["morning_brief"]["time"], "08:45");
-    let weekly = s.get("/api/brief?file=weekly-2026-W49.md");
-    assert_eq!(weekly.status(), 200);
-    let wj = weekly.json::<Value>().unwrap();
-    assert_eq!(wj["is_weekly"], true);
-    assert!(wj["raw"].as_str().unwrap().contains("Shipped Phase 1"));
-    assert_eq!(s.get("/api/brief?file=../secret.md").status(), 400);
+    assert_eq!(s.get_json("/api/schedules")["schedules"], json!({"reminders": {"enabled": true, "interval_minutes": 3}}));
+    // The brief feature is gone: its endpoints, MCP tool and overview key.
+    assert_eq!((s.get("/api/brief").status().as_u16(), s.post("/api/brief/decision", &json!({})).status().as_u16()), (404, 404));
+    let gone = s.post_json("/mcp", &json!({"id": 12, "method": "tools/call", "params": {"name": "zeno_write_brief", "arguments": {"markdown": "x"}}}));
+    assert_eq!(gone["error"]["code"], -32601);
+    assert!(s.get_json("/api/overview").get("brief").is_none());
+    assert_eq!(s.post("/api/rhythm/run", &json!({"kind": "morning-brief"})).status(), 400);
 }
 
 #[test]
@@ -341,10 +339,10 @@ fn chat_permission_prompt_round_trip_over_sse() {
 }
 
 #[test]
-fn phase1_event_router_reminders_and_rhythms_dry_run() {
+fn phase1_event_router_reminders_and_housekeeping_dry_run() {
     let root = root();
     seed_custom_brain(root.path());
-    for args in [vec!["--mode", "reminders", "--dry-run"], vec!["--mode", "morning-brief", "--dry-run", "--skip-sync"]] {
+    for args in [vec!["--mode", "reminders", "--dry-run"], vec!["--mode", "housekeeping", "--dry-run"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_zeno-event-router"))
             .arg("--root").arg(root.path()).args(&args)
             .env_clear().env("HOME", root.path()).env("PATH", "").output().unwrap();
@@ -352,32 +350,55 @@ fn phase1_event_router_reminders_and_rhythms_dry_run() {
     }
 }
 
+/// End-to-end chat sub-agent spawn without an LLM: the claude stub calls the real `zeno-mcp` `zeno_spawn_agent` with
+/// the spawn channel from its per-run MCP config; the server queues and starts the card on a fake runner.
 #[test]
-fn structured_brief_mcp_roundtrip_and_api_responses() {
+fn chat_spawn_round_trip_through_zeno_mcp() {
     let root = root();
-    let s = Server::start(root.path());
-    let mcp_out = s.mcp_call(1, "zeno_write_brief", json!({
-        "date": "2026-12-06",
-        "structured": {
-            "headline": "今日 1 项待确认，工作域清零", "takeaways": ["工作域今日清零", "个人域关注周末看场地"],
-            "sources": [{"domain": "work", "label": "Work GitLab", "status": "ok", "delta": "+0"}],
-            "fyi": [{"domain": "work", "topic": "发布窗口已锁定下周四", "owner": "张三", "outcome": "同步团队"}],
-            "radar": [{"domain": "personal", "kind": "waiting", "title": "等场地经理确认门禁", "counterpart": "王经理", "badge": "等确认"}],
-            "horizon": [{"date": "2026-12-08", "domain": "personal", "title": "牙科复诊"}],
-            "engineering": [{"domain": "work", "label": "Work GitLab", "status": "ok", "summary": "MR 0 / Issue 1"}],
-            "triage": [{"domain": "personal", "priority": "P1", "title": "确认周末行程", "status_tag": "今日行程", "due": "2026-12-06", "background": "已约周日看场地", "suggestion": "上午确认具体地址", "source_label": "微信私聊", "source_ids": ["wx3:555"]}],
-            "domains": [
-                {"domain": "work", "status": "quiet"},
-                {"domain": "personal", "status": "attention", "highlights": [{"kind": "new", "title": "周末看场地", "due": "2026-12-06", "source_ids": ["wx3:555"]}], "filtered": {"count": 12, "groups": [{"chat": "闲聊群", "count": 12, "reason": "纯寒暄"}]}}
-            ]
-        }
-    }));
-    assert_eq!((&mcp_out["ok"], &mcp_out["mode"]), (&json!(true), &json!("structured")));
-    let ov = s.get_json("/api/overview");
-    let st = &ov["brief"]["structured"];
-    assert_eq!((&ov["brief"]["date"], &st["version"], &st["inferred"], &st["headline"]), (&json!("2026-12-06"), &json!(3), &json!(false), &json!("今日 1 项待确认，工作域清零")));
-    assert_eq!((st["takeaways"].as_array().unwrap().len(), ov["brief"]["triage_items"].as_array().unwrap().len()), (2, 1));
-    assert_eq!((&st["fyi"][0]["topic"], &st["radar"][0]["title"], &st["horizon"][0]["date"], &st["engineering"][0]["label"], &st["domains"][1]["filtered"]["count"]), (&json!("发布窗口已锁定下周四"), &json!("等场地经理确认门禁"), &json!("2026-12-08"), &json!("Work GitLab"), &json!(12)));
-    let f = s.get_json("/api/brief?file=2026-12-06.md");
-    assert_eq!((&f["ok"], &f["structured"]["version"], &f["structured"]["inferred"], &f["structured"]["fyi"][0]["topic"], &f["structured"]["triage"][0]["source_ids"]), (&json!(true), &json!(3), &json!(false), &json!("发布窗口已锁定下周四"), &json!(["wx3:555"])));
+    let r = root.path();
+    let runner = r.join("stub-runner.sh");
+    std::fs::write(&runner, "#!/bin/sh\ncase \"$1\" in\n  manifest) echo '{\"protocol_version\":1,\"manages_worktree\":true}' ;;\n  start) /bin/cat >/dev/null; echo '{\"session_id\":\"sess-e2e-1\"}' ;;\n  status) echo '{\"state\":\"running\"}' ;;\n  *) exit 1 ;;\nesac\n").unwrap();
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "external:stub", "external": {"stub": {"command": runner.to_string_lossy(), "allow_spawn": true}}}})).unwrap();
+    seed_claude_stub(r, &format!(
+        r#"#!/bin/sh
+/usr/bin/head -n 1 >/dev/null
+cfg=$(printf '%s\n' "$@" | /usr/bin/sed -n '/^--mcp-config$/{{n;p;}}')
+nonce=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_SPAWN_NONCE": *"\([^"]*\)".*/\1/p' "$cfg")
+url=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_SPAWN_URL": *"\([^"]*\)".*/\1/p' "$cfg")
+sid=$(/usr/bin/sed -n '/"--chat-session"/{{n;s/.*"\([^"]*\)".*/\1/p;}}' "$cfg")
+res=$(printf '%s\n' '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zeno_spawn_agent","arguments":{{"title":"E2E 子任务","prompt":"整理资料","acceptance":["列出三点","注明来源","给出结论"],"domain":"personal"}}}}}}' | ZENO_CHAT_SPAWN_NONCE="$nonce" ZENO_CHAT_SPAWN_URL="$url" '{mcp}' --root '{root}' --actor chat --chat-session "$sid")
+case "$res" in *queued*) r=QUEUED;; *) r=REFUSED;; esac
+printf '{{"is_error":false,"result":"%s","num_turns":1}}\n' "$r"
+"#, mcp = env!("CARGO_BIN_EXE_zeno-mcp"), root = r.display()), 60);
+    let s = Server::start(r);
+    let evs = assert_sse(&mut BufReader::new(s.ask(&json!({"domain": "work", "message": "派个子任务", "stream": true}))), "done");
+    let done = &evs.iter().find(|(e, _)| e == "done").unwrap().1;
+    assert_eq!((&done["full_text"], &done["proposals"]), (&json!("QUEUED"), &json!([])), "{evs:?}");
+    let spawn = evs.iter().find(|(e, _)| e == "spawn").map(|(_, v)| v.clone()).expect("spawn frame");
+    assert_eq!(spawn["domain"], "work", "the turn's domain, not the model's");
+    assert!(!evs.iter().any(|(e, _)| e == "proposal"));
+    // Started off the tool call by the pump thread.
+    let path = r.join(format!("state/proposals/work/{}.json", spawn["proposal_id"].as_str().unwrap()));
+    let start = Instant::now();
+    while util::read_json(&path)["status"] != "executed" && start.elapsed() < Duration::from_secs(15) { std::thread::sleep(Duration::from_millis(100)); }
+    let card = util::read_json(&path);
+    assert_eq!((&card["created_by"], &card["spawn"]["run_id"], &card["status"], &card["approved_by"]), (&json!("ask_zeno_spawn"), &spawn["run_id"], &json!("executed"), &json!("chat_agent")));
+    // The turn is over: its nonce no longer works, and forged ones never did.
+    for nonce in ["f".repeat(32), String::new()] {
+        assert_eq!(s.post_json("/api/chat/spawn", &json!({"nonce": nonce, "title": "x", "prompt": "y", "acceptance": ["a", "b", "c"]}))["state"], "refused");
+    }
+    let foreign = s.raw(&format!("POST /api/chat/spawn HTTP/1.1\r\nHost: evil.example:{}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}", s.port));
+    assert!(foreign.starts_with("HTTP/1.1 403"), "{foreign}");
+    // The batch as the console polls it; the reply stored its run and sub-agents.
+    let (sid, run_id) = (done["session_id"].as_str().unwrap(), spawn["run_id"].as_str().unwrap());
+    let batch = s.get_json(&format!("/api/chat/spawns?session_id={sid}&run_id={run_id}"));
+    let kid = &batch["children"][0];
+    assert!(batch["ok"] == true && kid["proposal_id"] == spawn["proposal_id"] && kid["state"] == "running" && kid["followup_at"].is_null(), "{batch}");
+    assert_eq!(s.get_json(&format!("/api/chat/spawns?session_id=../x&run_id={run_id}"))["code"], "invalid_session_id");
+    let sess = s.get_json(&format!("/api/chat/session?id={sid}"));
+    let reply = sess["session"]["messages"].as_array().unwrap().iter().rfind(|m| m["role"] == "assistant").unwrap().clone();
+    assert!(reply["run_id"] == spawn["run_id"] && reply["spawns"][0]["title"] == "E2E 子任务", "{reply}");
+    let foreign = s.raw(&format!("GET /api/chat/spawns?session_id={sid}&run_id={run_id} HTTP/1.1\r\nHost: evil.example:{}\r\nConnection: close\r\n\r\n", s.port));
+    assert!(foreign.starts_with("HTTP/1.1 403"), "{foreign}");
 }

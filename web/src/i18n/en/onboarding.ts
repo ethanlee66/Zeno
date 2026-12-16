@@ -4,11 +4,11 @@ const onboarding = {
   welcome: {
     aria: "Welcome to Zeno",
     title: "Welcome to Zeno",
-    subtitle: "Your personal AI chief of staff: watches your messages, keeps your to-dos, writes your brief.",
+    subtitle: "Your personal agent: watches your messages and keeps your to-dos.",
     language: "Language",
     pitch: [
       { title: "Collect", body: "Read-only pulls of new messages from WeChat, Feishu, mail, code hosts and more." },
-      { title: "Triage", body: "Filters the noise and sorts what matters into per-domain to-dos and a daily brief." },
+      { title: "Triage", body: "Filters the noise and sorts what matters into per-domain to-dos." },
       { title: "You approve", body: "Every external action (sending, merging, changing config) waits for your explicit OK." },
     ],
     engines: "Detected AI engines",
@@ -38,9 +38,6 @@ const onboarding = {
     dropFile: "Drop a chat export into",
     dropFileSuffix: " to import it on the next sync",
     configure: "Set up domains & sources",
-    briefTitle: "No brief yet",
-    briefBody: "Once sources are set up, Zeno triages in the background and writes a daily brief — or you can trigger one now.",
-    briefAction: "Go to Settings → Status to generate",
   },
 } satisfies Messages["onboarding"];
 

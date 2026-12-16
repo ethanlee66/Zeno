@@ -30,6 +30,7 @@ import { editableWechatFields, routingChanges, wechatClientError, wechatDirty as
 import { registryOf } from "./wechat/shared";
 import { WechatSourceCard, type WechatTab } from "./wechat/WechatSourceCard";
 import { WechatTestTool, type RecentChatsState } from "./wechat/WechatTestTool";
+import { ObsidianConfigCard } from "./notes/ObsidianConfigCard";
 import { configuredMailKeychainItems, mailAdjustField, MailAccountsEditor } from "./sources/MailAccountsEditor";
 import { objectListError, ObjectListEditor, visibleOptions, type Item } from "./sources/ObjectListEditor";
 import {
@@ -568,6 +569,7 @@ export function DomainsConfigPanel({ onToast, onChanged, onDirtyChange }: {
           />
         )}
       />
+      <ObsidianConfigCard onToast={onToast} />
       <div className="space-y-3">
         {draft.domains.map((d, idx) => (
           <DomainCard key={d.id} domain={d} index={idx} total={draft.domains.length} isNew={!baselineIds.has(d.id)} isDirty={isDomainDirty(d)} usage={cfg.usage[d.id] ?? EMPTY_USAGE}
@@ -925,7 +927,7 @@ function DomainEditDialog({
                 {showCustomTags && (
                   <div className="grid grid-cols-1 gap-3 rounded-lg border border-stone-200/75 bg-stone-50/45 p-3 sm:grid-cols-2">
                     <TextField label={tg.shortLabel} value={d.short_label} onChange={(v) => onPatch({ short_label: v })} error={errOn("short_label")} errorText={errText("short_label")} placeholder={tg.shortLabelPlaceholder} />
-                    <TextField label={tg.briefTag} value={d.brief_tag} onChange={(v) => onPatch({ brief_tag: v })} error={errOn("brief_tag")} errorText={errText("brief_tag")} placeholder={tg.briefTagPlaceholder} />
+                    <TextField label={tg.tag} value={d.brief_tag} onChange={(v) => onPatch({ brief_tag: v })} error={errOn("brief_tag")} errorText={errText("brief_tag")} placeholder={tg.tagPlaceholder} />
                   </div>
                 )}
                 <div className="min-w-0">

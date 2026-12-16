@@ -763,7 +763,7 @@ mod tests {
     fn test_cfg() -> BotConfig {
         BotConfig { enabled: true, provider: "feishu".into(), feishu: FeishuBotConfig {
             profile: "personal_bot".into(), owner_open_id: "ou_owner123".into(),
-            push_events: vec!["morning_brief".into(), "session_proposal".into()], ..Default::default()
+            push_events: vec!["due_soon_15m".into(), "session_proposal".into()], ..Default::default()
         }}
     }
     fn restricted_cfg() -> BotConfig {

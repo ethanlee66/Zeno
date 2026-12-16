@@ -47,7 +47,7 @@ pub fn build(root: &Path) -> Result<Value> {
             "id": d.id, "label": d.label, "short_label": d.short_label, "brief_tag": d.brief_tag, "aliases": d.aliases,
             "isolation": d.isolation, "work": d.work, "is_default": d.is_default, "description": d.description,
             "calendar": reg.calendar_allowed(&d.id),
-            "brief_tag_format": format!("[{} · P0-P3]", d.brief_tag), "strict": d.isolation == Isolation::Strict,
+            "strict": d.isolation == Isolation::Strict,
             "todo_file": format!("todos/{}.md", d.id), "inbox_dir": format!("{}/", d.inbox.trim_end_matches('/')),
             "snapshots": snapshots, "feishu_profile": profile,
             "wechat_today": if wx_on { format!("{}/wechat_today.json", d.inbox) } else { String::new() },
@@ -70,7 +70,7 @@ pub fn render(root: &Path) -> Result<String> {
         let aliases = array(&d["aliases"]).iter().map(|v| format!("`{}`", s(v))).collect::<Vec<_>>().join(p("map.list_sep"));
         out.push_str(&tr("map.domain", &[
             ("n", &(i + 1).to_string()), ("label", &s(&d["label"])), ("id", &s(&d["id"])), ("description", &s(&d["description"])),
-            ("tag", &s(&d["brief_tag_format"])), ("isolation", &s(&d["isolation"])),
+            ("isolation", &s(&d["isolation"])),
             ("default", if d["is_default"] == true { p("map.default") } else { "" }), ("calendar", if d["calendar"] == true { p("map.calendar") } else { "" }),
             ("aliases", &aliases), ("todo_file", &s(&d["todo_file"])), ("inbox_dir", &s(&d["inbox_dir"])),
         ]));
@@ -129,6 +129,6 @@ mod tests {
         util::write_json(&r.join("inbox/wechat/buckets.json"), &json!({"default_bucket": "dm", "buckets": {"dev": {"domain": "work"}, "bad": {"domain": "nope"}}})).unwrap();
         let map = render(r).unwrap();
         crate::prompts::assert_en("domain_map", &map);
-        assert!(map.contains("brief section: \"Work highlights\"") && map.contains("## Configuration warnings"));
+        assert!(map.contains("## 1. Work · `work`") && !map.to_lowercase().contains("brief") && map.contains("## Configuration warnings"));
     }
 }

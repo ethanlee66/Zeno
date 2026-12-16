@@ -28,11 +28,10 @@ function listFiles(dir: string, ext: string): string[] {
   try { return fs.readdirSync(dir).filter((n) => n.endsWith(ext)).sort().map((n) => path.join(dir, n)); } catch { return []; }
 }
 
-/** Same rule as the backend (`runtime::locale`): CJK in todo item lines (not template headings) or in recent briefs. */
+/** Same rule as the backend (`runtime::locale`): CJK in todo item lines (not template headings). */
 export function ownerDataIsChinese(zenoRoot: string): boolean {
-  const todoHit = listFiles(path.join(zenoRoot, "todos"), ".md").some((f) =>
+  return listFiles(path.join(zenoRoot, "todos"), ".md").some((f) =>
     readHead(f, 256 * 1024).split("\n").some((line) => { const t = line.trimStart(); return (t.startsWith("- ") || t.startsWith("* ")) && CJK.test(t); }));
-  return todoHit || listFiles(path.join(zenoRoot, "briefs"), ".md").reverse().slice(0, 5).some((f) => CJK.test(readHead(f, 64 * 1024)));
 }
 
 /** runtime.json `locale` → Chinese owner data → system locale (e.g. `app.getLocale()`) → en. */
@@ -119,7 +118,7 @@ const DICT = {
   "workspace.invalid_title": ["无效的 Zeno 目录", "Invalid Zeno folder"],
   "workspace.invalid_body": ["所选目录缺少 backend/Cargo.toml：\n{path}", "The selected folder has no backend/Cargo.toml:\n{path}"],
   "dataroot.first_title": ["选择 Zeno 数据目录", "Choose where Zeno keeps your data"],
-  "dataroot.first_message": ["Zeno 会把配置、待办、简报和运行状态保存在一个数据目录中（与程序代码分开）。", "Zeno stores your config, todos, briefs and runtime state in a data folder, separate from the app code."],
+  "dataroot.first_message": ["Zeno 会把配置、待办、记忆和运行状态保存在一个数据目录中（与程序代码分开）。", "Zeno stores your config, todos, memory and runtime state in a data folder, separate from the app code."],
   "dataroot.first_detail": ["默认位置：{path}\n之后可在菜单栏/托盘「数据目录…」中更改。", "Default: {path}\nYou can change it later from the menu bar / tray (Data folder…)."],
   "dataroot.use_default": ["使用 {path}", "Use {path}"],
   "dataroot.choose": ["选择文件夹…", "Choose folder…"],
@@ -143,7 +142,7 @@ const DICT = {
   "daemon.prescreen": ["30分钟 0-Token 微信/飞书预筛", "Zero-token WeChat/Feishu prescreen (every 30 min)"],
   "daemon.watch": ["微信/手动目录 WatchPaths", "WeChat / manual folder watcher"],
   "daemon.catchup": ["工作日 12:30/18:30 兜底预检", "Weekday 12:30/18:30 catch-up check"],
-  "daemon.rhythms": ["晨报 / 晚间复盘 / 周报", "Morning brief / evening wrap-up / weekly review"],
+  "daemon.housekeeping": ["每日整理（归档 / 周期规则 / 记忆体检 / 搜索索引）", "Daily housekeeping (archive / recurring rules / memory checkup / search index)"],
   "daemon.memory_dream": ["夜间记忆整理", "Nightly memory consolidation"],
 } as const satisfies Record<string, readonly [zh: string, en: string]>;
 

@@ -8,7 +8,6 @@ import { useAskZeno } from "./components/ask/useAskZeno";
 import { BotConfigPanel } from "./components/BotConfigPanel";
 import { CodingLoopPanel } from "./components/CodingLoopPanel";
 import { BrainConfigPanel } from "./components/BrainConfigPanel";
-import { BriefModal, type BriefTarget } from "./components/BriefModal";
 import { type AskZenoLaunch } from "./components/DetailPane";
 import { DomainsConfigPanel } from "./components/DomainsConfigPanel";
 import { EvolutionPanel } from "./components/EvolutionPanel";
@@ -57,9 +56,7 @@ export default function App() {
   const [queueAttention, setQueueAttention] = useState<AttentionKind | null>(null);
   const [attentionNonce, setAttentionNonce] = useState(0);
   const [msgTarget, setMsgTarget] = useState<MessageContextTarget | null>(null);
-  const [briefTarget, setBriefTarget] = useState<BriefTarget | null>(null);
-  const briefOpen = briefTarget !== null;
-  const shortcutsBlocked = Boolean(msgTarget) || settingsOpen || mobileNavOpen || askOpen || quickAddOpen || briefOpen;
+  const shortcutsBlocked = Boolean(msgTarget) || settingsOpen || mobileNavOpen || askOpen || quickAddOpen;
   const desktopPlatform = window.zenoDesktop?.platform ?? null;
   const [desktopInfo, setDesktopInfo] = useState<ZenoDesktopInfo | null>(null);
   const [desktopFullScreen, setDesktopFullScreen] = useState(false);
@@ -77,6 +74,19 @@ export default function App() {
 
   const replaceDomainTodos = useCallback((domain: DomainId, todos: TodoItem[], version?: string) => {
     setData((prev) => prev ? { ...prev, todos: { ...prev.todos, [domain]: todos }, todo_versions: version ? { ...prev.todo_versions, [domain]: version } : prev.todo_versions } : prev);
+  }, []);
+
+  const patchDomainTodo = useCallback((todo: TodoItem, version?: string) => {
+    setData((prev) => {
+      if (!prev) return prev;
+      const list = prev.todos[todo.domain] ?? [];
+      const next = list.some((t) => t.id === todo.id) ? list.map((t) => (t.id === todo.id ? todo : t)) : [...list, todo];
+      return {
+        ...prev,
+        todos: { ...prev.todos, [todo.domain]: next },
+        todo_versions: version ? { ...prev.todo_versions, [todo.domain]: version } : prev.todo_versions,
+      };
+    });
   }, []);
 
   const loadData = useCallback(async () => {
@@ -108,20 +118,15 @@ export default function App() {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") { e.preventDefault(); setBriefTarget(null); setAskOpen((v) => (view === "ask" && !v ? false : !v)); }
-      else if ((e.metaKey || e.ctrlKey) && e.key === ",") { e.preventDefault(); setBriefTarget(null); setSettingsMounted(true); setSettingsOpen((v) => !v); }
-      else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b" && !e.repeat && !e.isComposing && !isEditable(e.target)) {
-        // Toggle: close when the brief is the open overlay; open only when nothing else is in the way.
-        if (briefOpen) { e.preventDefault(); setBriefTarget(null); }
-        else if (!shortcutsBlocked && !hasOpenOverlay()) { e.preventDefault(); setBriefTarget({}); }
-      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") { e.preventDefault(); setAskOpen((v) => (view === "ask" && !v ? false : !v)); }
+      else if ((e.metaKey || e.ctrlKey) && e.key === ",") { e.preventDefault(); setSettingsMounted(true); setSettingsOpen((v) => !v); }
       else if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !e.isComposing && !shortcutsBlocked && !isEditable(e.target) && !hasOpenOverlay()) {
         e.preventDefault(); setQuickAddOpen(true);
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, shortcutsBlocked, briefOpen]);
+  }, [view, shortcutsBlocked]);
 
   useEffect(() => {
     const bridge = window.zenoDesktop;
@@ -143,7 +148,7 @@ export default function App() {
 
   const now = useMemo(() => new Date(), [data]);
   const scopeOptions = useMemo<ScopeOption[]>(() => {
-    const countFor = (s: DomainScope) => (data ? countQueueOpen(buildQueue(data.brief, data.todos, s, domains.ids, {}, null, now)) : 0);
+    const countFor = (s: DomainScope) => (data ? countQueueOpen(buildQueue(data.todos, s, domains.ids, null, now)) : 0);
     return [{ id: "all", label: t.shell.scopeAll, count: countFor("all") }, ...domains.list.map((d) => ({ id: d.id, label: d.short_label, count: countFor(d.id) }))];
   }, [data, now, domains, t]);
   const todayCount = scopeOptions.find((o) => o.id === domainScope)?.count ?? 0;
@@ -154,8 +159,6 @@ export default function App() {
 
   const openMessage = useCallback((domain: DomainId, id: string) => setMsgTarget({ domain, id }), []);
   const closeMessage = useCallback(() => setMsgTarget(null), []);
-  const openBrief = useCallback((target?: BriefTarget) => setBriefTarget(target ?? {}), []);
-  const closeBrief = useCallback(() => setBriefTarget(null), []);
   const launchAsk = askController.launch;
   const openAskZeno = useCallback((launch?: AskZenoLaunch) => { if (launch) launchAsk({ ...launch, nonce: Date.now() }); if (view !== "ask") setAskOpen(true); }, [launchAsk, view]);
   const openSettings = useCallback((section?: SettingsSectionRequest) => {
@@ -181,7 +184,18 @@ export default function App() {
     <TooltipProvider>
       <div className="flex h-screen flex-col overflow-hidden bg-[#ebeae5] text-stone-900 lg:flex-row">
         <Toaster position="bottom-right" richColors closeButton toastOptions={{ className: "text-xs font-medium" }} />
-        <Sidebar activeView={view} onViewChange={setView} todayCount={todayCount} syncTime={data?.sync_status.last_sync_at} syncing={syncing || statusBusy || askController.streaming} feishuRunning={feishuDaemon?.running} health={data?.health} rulesDirty={domainsDirty || brainDirty || botDirty || codingDirty || statusDirty} onOpenSettings={openSettings} mobileOpen={mobileNavOpen} onMobileOpenChange={setMobileNavOpen} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} />
+        <Sidebar
+          activeView={view} onViewChange={setView} todayCount={todayCount}
+          askRunning={askController.sessions.filter((s) => (s.id === askController.sessionId && !askController.isNewDraft ? askController.streaming || s.running : s.running)).length + (askController.isNewDraft && askController.streaming ? 1 : 0)}
+          askNeedsApproval={askController.sessions.some((s) => s.pending_permission)}
+          askUnread={askController.unreadIds.size}
+          syncTime={data?.sync_status.last_sync_at}
+          syncing={syncing || statusBusy || askController.streaming || askController.sessions.some((s) => s.running)}
+          feishuRunning={feishuDaemon?.running} health={data?.health}
+          rulesDirty={domainsDirty || brainDirty || botDirty || codingDirty || statusDirty}
+          onOpenSettings={openSettings} mobileOpen={mobileNavOpen} onMobileOpenChange={setMobileNavOpen}
+          desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen}
+        />
         <MobileTopBar activeView={view} hasAlerts={(data?.health?.alerts?.length ?? 0) > 0} onOpenNav={() => setMobileNavOpen(true)} onOpenAskZeno={() => openAskZeno()} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} />
 
         <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
@@ -189,20 +203,19 @@ export default function App() {
             domainScope={domainScope} onScopeChange={setDomainScope} scopeOptions={scopeOptions} showScopes={view !== "ask"}
             desktopPlatform={desktopPlatform}
             health={data?.health} onOpenSettings={openSettings}
-            reminders={data ? <ReminderBell brief={data.brief} todos={data.todos} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} /> : undefined}
+            reminders={data ? <ReminderBell todos={data.todos} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} /> : undefined}
           />
           {/* Below the scope bar so desktop window controls / drag region keep the top strip. */}
           {isDemo && <DemoBanner />}
           <div className="flex min-h-0 flex-1 overflow-hidden">
-            {data && view === "today" && <TodayCockpit data={data} domainScope={domainScope} attention={queueAttention} attentionNonce={attentionNonce} onToggleAttention={toggleAttention} onClearAttention={clearAttention} keyboardEnabled={!shortcutsBlocked} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onOpenMessage={openMessage} onAskZeno={openAskZeno} onOpenQuickAdd={() => setQuickAddOpen(true)} onOpenBrief={() => openBrief()} />}
-            {data && view === "ask" && <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} onOpenBrief={openBrief} />}
+            {data && view === "today" && <TodayCockpit data={data} domainScope={domainScope} attention={queueAttention} attentionNonce={attentionNonce} onToggleAttention={toggleAttention} onClearAttention={clearAttention} keyboardEnabled={!shortcutsBlocked} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} onOpenMessage={openMessage} onAskZeno={openAskZeno} onOpenQuickAdd={() => setQuickAddOpen(true)} />}
+            {data && view === "ask" && <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} />}
           </div>
         </main>
 
-        <MessageContextDrawer target={msgTarget} onClose={closeMessage} raised={briefOpen} />
+        <MessageContextDrawer target={msgTarget} onClose={closeMessage} />
         <QuickAddDialog open={quickAddOpen} domainScope={domainScope} onClose={() => setQuickAddOpen(false)} onChanged={reloadData} onToast={showToast} />
-        <AskZenoDrawer open={askOpen} onClose={() => setAskOpen(false)} onExpandToPage={() => { setAskOpen(false); setView("ask"); }} domainScope={domainScope} controller={askController} onToast={showToast} onOpenMessage={openMessage} onTodoChanged={reloadData} onOpenBrief={openBrief} />
-        {data && <BriefModal target={briefTarget} onClose={closeBrief} brief={data.brief} todos={data.todos} domainScope={domainScope} onOpenMessage={openMessage} onGoToToday={() => setView("today")} onAskZeno={openAskZeno} />}
+        <AskZenoDrawer open={askOpen} onClose={() => setAskOpen(false)} onExpandToPage={() => { setAskOpen(false); setView("ask"); }} domainScope={domainScope} controller={askController} onToast={showToast} onOpenMessage={openMessage} onTodoChanged={reloadData} />
 
         <WelcomePanel
           open={welcomeOpen}

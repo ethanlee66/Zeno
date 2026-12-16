@@ -4,9 +4,9 @@ Zeno runs on your own machine and processes private chats, mail and code. This p
 
 ## Threat model summary
 
-**Assets**: message snapshots (`inbox/`), todos, briefs, memory, decision log (`state/`), credentials for collectors and AI engines, and the local repositories Zeno can point agents at.
+**Assets**: message snapshots (`inbox/`), todos, memory, runtime state (`state/`), credentials for collectors and AI engines, and the local repositories Zeno can point agents at.
 
-**Main threats**: prompt injection through collected messages, mail, logs or code comments; an AI engine or agent acting outside its domain or without approval; credential leakage into logs, briefs or prompts; remote access to the local console.
+**Main threats**: prompt injection through collected messages, mail, logs or code comments; an AI engine or agent acting outside its domain or without approval; credential leakage into logs, todos or prompts; remote access to the local console.
 
 **Defenses**
 
@@ -21,7 +21,6 @@ Zeno runs on your own machine and processes private chats, mail and code. This p
 
 **Known limitations**
 
-- The Codex CLI's read-only sandbox can read the whole disk; prefer Claude Code or agy for the coding-loop reviewer.
 - Fast Brain sends prompts to the HTTP API you configure; the one-shot fallback (which includes private memory) is off by default.
 - A local user or process with access to your account can read Zeno's files; Zeno does not encrypt data at rest.
 

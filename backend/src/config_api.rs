@@ -7,7 +7,7 @@ use crate::{
     util::{self, Lock, Result, s},
     wechat_policy::{Policy, merge_policy, policy_file, policy_path},
 };
-use chrono::{Duration, Local};
+use chrono::Local;
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -112,12 +112,6 @@ fn usage_with(root: &Path, reg: &Domains, buckets: Option<&Value>) -> Result<(In
             if root.join(&d.inbox).join("feishu").is_dir() {
                 usage[&d.id].recent_messages += query(&mut store, Operation::Feishu { inbox_key: d.inbox_key.clone() })?.len() as u64;
             }
-        }
-    }
-    for days in 0..7 {
-        let date = (Local::now() - Duration::days(days)).format("%Y-%m-%d").to_string();
-        for m in util::matches(r"(?i)\[([^\[\]`·•]+?)\s*[·•]\s*P[0-3]\]", &util::read_text(&root.join(format!("briefs/{date}.md")))?) {
-            note(reg, &mut places, &m.groups[1], &format!("简报 {date}.md"));
         }
     }
     for d in &reg.domains {

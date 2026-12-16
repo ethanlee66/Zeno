@@ -1,9 +1,9 @@
 //! zh-CN / en catalog for user-visible backend text (API errors, desktop notifications, Feishu cards) and the
-//! fixed vocabulary of generated brief / todo Markdown. The effective locale per data root comes from
+//! fixed vocabulary of generated todo Markdown. The effective locale per data root comes from
 //! [`crate::runtime::locale`]. LLM prompts live in [`crate::prompts`]; model-written content is never translated.
 //!
 //! Markdown is written in the root's locale but every parser accepts all spellings (see the alias helpers at
-//! the end), so years of existing zh-CN briefs / todos and files written after a locale switch keep working.
+//! the end), so years of existing zh-CN todos and files written after a locale switch keep working.
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +43,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("err.bot_not_configured", "请先保存有效的飞书 profile 与主人 open_id (ou_...)", "Save a valid Feishu profile and owner open_id (ou_...) first"),
     ("err.bot_test_failed", "测试卡片发送失败：{error}", "Failed to send the test card: {error}"),
     ("bot.test_sent", "已发送飞书测试卡片，请在飞书私聊中查收。", "Test card sent — check your Feishu direct messages."),
+    ("err.rhythm_kind", "kind 必须为 reminders 或 housekeeping", "kind must be reminders or housekeeping"),
     ("err.schedules_object", "schedules 必须是 JSON 对象", "schedules must be a JSON object"),
     ("err.reminder_interval", "reminders.interval_minutes 必须在 1 到 10 之间", "reminders.interval_minutes must be between 1 and 10"),
     ("err.events_config_malformed", "config/events.json 不是有效的 JSON 对象，已拒绝覆盖，请先手动修复（{error}）", "config/events.json is not a valid JSON object; refusing to overwrite it — fix the file by hand first ({error})"),
@@ -57,10 +58,10 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("err.coding_loop_type", "{key} 类型无效（应为 {expected}）", "{key} has the wrong type (expected {expected})"),
     ("err.coding_loop_range", "{key} 必须在 {min} 到 {max} 之间", "{key} must be between {min} and {max}"),
     ("err.coding_loop_unknown_domain", "未知域：{domain}", "Unknown domain: {domain}"),
-    ("err.coding_loop_effort", "验收强度无效：{value}（可选 low / medium / high）", "Invalid review effort: {value} (expected low, medium or high)"),
     ("err.coding_loop_model_unknown", "{key}：当前任务执行器没有可用的模型 {provider} / {model}，请在执行器中启用后再选择", "{key}: the active runner does not list the model {provider} / {model}; enable it in the runner first"),
+    ("err.coding_loop_unknown_runner", "未注册的任务执行器：{runner}", "Unknown task runner: {runner}"),
+    ("err.coding_loop_runner_unavailable", "任务执行器 {runner} 当前不可用，无法校验所选模型；请先让该执行器可用，或只选择「执行器默认」", "The task runner {runner} is not available, so the selected model cannot be checked; make the runner available first or pick the runner default"),
     ("err.coding_loop_repo_path", "仓库路径必须是绝对路径：{path}", "Repository path must be absolute: {path}"),
-    ("err.schedule_no_days", "{key}: 启用时至少选择一个星期日", "{key}: pick at least one weekday when enabled"),
 
     // Desktop notifications.
     ("notify.reminder.title", "Zeno 提醒", "Zeno reminder"),
@@ -74,13 +75,6 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("reminder.when.overdue", "{time} · 已逾期", "{time} · overdue"),
     ("reminder.when.today_am", "今日截止", "Due today"),
     ("reminder.when.today_pm", "今日截止（晚间复核）", "Due today (evening check)"),
-    ("notify.rhythm.title", "Zeno 幕僚简报", "Zeno briefing"),
-    ("notify.rhythm.morning", "Zeno 晨报", "Zeno morning brief"),
-    ("notify.rhythm.morning.sub", "今日聚焦与日程已生成", "Today's focus and schedule are ready"),
-    ("notify.rhythm.evening", "Zeno 晚间复盘", "Zeno evening wrap-up"),
-    ("notify.rhythm.evening.sub", "承诺核对与复盘已更新", "Commitments check and wrap-up updated"),
-    ("notify.rhythm.weekly", "Zeno 周报", "Zeno weekly review"),
-    ("notify.rhythm.weekly.sub", "本周复盘已写入简报", "This week's review was added to the brief"),
     ("notify.session_drafted.title", "Zeno 起草了任务会话", "Zeno drafted a task session"),
     ("notify.session_drafted.sub", "待你审批", "Awaiting your approval"),
     ("auto_draft.guard.title", "已暂停自动起草 · {domain}", "Auto-drafting paused · {domain}"),
@@ -110,6 +104,18 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("auto.note.domain_manual", "该域已切回手动，已移出自动队列", "The domain was switched back to manual; removed from the auto queue"),
     ("auto.note.start_refused", "自动启动被拒绝（{error}），转为手动审批", "Auto start refused ({error}); left for your approval"),
     ("auto.note.sent_back_manual", "主人打回并转为手动", "Sent back by the owner; manual from now on"),
+    // Chat sub-agents (chat_spawns.rs): refusal reasons returned to the chat model (it drafts a card instead).
+    ("spawn.reason", "Ask Zeno 对话派出的子任务，无需审批直接启动", "Sub-agent started by an Ask Zeno conversation without approval"),
+    ("spawn.refused.unknown_run", "本轮对话不能派子任务（运行未登记或已结束），请改为起草任务卡片", "This turn cannot spawn sub-agents (unregistered or finished run); draft a task card instead"),
+    ("spawn.refused.turn_limit", "本轮最多派出 {max} 个子任务，其余请起草任务卡片", "At most {max} sub-agents per turn; draft task cards for the rest"),
+    ("spawn.refused.paused", "全自动队列已被主人暂停，子任务不会启动，请改为起草任务卡片", "The owner paused the auto queue, so sub-agents cannot start; draft a task card instead"),
+    ("spawn.refused.runner", "当前任务执行器 {runner} 未允许派子任务（设置 → 任务会话），请改为起草任务卡片", "The active task runner {runner} does not allow sub-agents (Settings → Task sessions); draft a task card instead"),
+    ("spawn.refused.runner_unavailable", "当前任务执行器 {runner} 不可用（{error}），请改为起草任务卡片", "The active task runner {runner} is unavailable ({error}); draft a task card instead"),
+    ("spawn.refused.domain", "「全部」视角下无法确定子任务所属的域（目标仓库未唯一登记到某个域，本轮也没有关联待办），请改为起草任务卡片，由主人确认所属域", "In the \"All\" view the sub-agent's domain cannot be determined (the repository is not registered to exactly one domain and the turn has no linked todo); draft a task card so the owner confirms its domain"),
+    ("spawn.refused.ineligible", "子任务不满足直接启动条件（{why}），请改为起草任务卡片", "The sub-agent cannot start unattended ({why}); draft a task card instead"),
+    ("spawn.refused.acceptance", "acceptance 需要 {min}–{max} 条可核对的验收陈述", "acceptance needs {min}-{max} checkable statements"),
+    ("spawn.refused.invalid", "参数无效：{error}", "Invalid arguments: {error}"),
+    ("spawn.refused.queue", "子任务未能进入启动队列（{error}），请改为起草任务卡片", "The sub-agent could not be queued ({error}); draft a task card instead"),
     ("notify.session_design_ready.title", "Zeno · 任务会话方案待审", "Zeno · Task session design ready for review"),
     ("notify.session_finished.title", "Zeno · 任务会话已结束", "Zeno · Task session finished"),
     ("session.dir_label", "会话目录", "Session folder"),
@@ -129,11 +135,6 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("review.general.hard.external", "交付说明声称已执行对外动作（发送 / 提交 / 发布 / 预约 / 购买）", "The delivery claims an external action (sent / submitted / posted / booked / purchased)"),
     ("review.general.hard.external.evidence", "DELIVERY.md 中出现：{phrases}（Zeno 确定性检查；任务会话只能产出草稿）", "DELIVERY.md says: {phrases} (Zeno deterministic check; task sessions may only produce drafts)"),
     ("review.general.hard.external.hint", "确认没有对外发送或提交任何内容；把对外内容改写为草稿（放在「回复草稿」一节），并在 DELIVERY.md 中如实说明", "Make sure nothing was sent or submitted; turn any outbound content into a draft (in the \"Reply draft\" section) and state it plainly in DELIVERY.md"),
-    ("review.general.unchecked", "（验收员未逐条核对此项）", "(the reviewer did not check this item)"),
-    ("review.general.unchecked_gap", "验收员有 {n} 条验收项未逐条核对", "The reviewer did not check {n} acceptance item(s) one by one"),
-    ("review.general.missing_item", "验收项未满足：{item}", "Acceptance item not met: {item}"),
-    ("review.general.missing_item.hint", "补齐该项并在 DELIVERY.md 中写明依据", "Complete this item and state the evidence in DELIVERY.md"),
-    ("review.general.reviewer_failed", "独立审查未完成（{error}），本轮结论只依据 Zeno 确定性检查", "The independent review did not complete ({error}); this round relies on Zeno's deterministic checks only"),
     ("review.general.changed", "验收期间会话目录中的交付物发生变化（可能仍有进程在写），本轮结论作废，请确认后重跑", "The deliverables in the session folder changed during the review (something may still be writing); this round is void, check and re-run"),
     ("review.general.no_dir", "会话目录已不存在，无法验收交付物", "The session folder no longer exists; the deliverables cannot be reviewed"),
     // Domain inference in the all view (domain_pick.rs).
@@ -143,6 +144,11 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("domain_pick.default", "没有可判断的线索，归入默认域「{label}」", "No clue to go by; filed under the default domain \"{label}\""),
     // Task groups (task_groups.rs).
     ("group.done.title", "任务组已完成 · {goal}", "Task group done · {goal}"),
+    // Chat sub-agents whose follow-up turn could not run (chat_followup.rs): main-session notice.
+    ("subagents.done.title", "{n} 个子任务已结束", "{n} sub-agents finished"),
+    ("subagents.done.why.session_gone", "原对话已不存在，结果改发到这里。", "The original conversation no longer exists, so the results are posted here."),
+    ("subagents.done.why.interrupted", "原对话里的自动跟进被 Zeno 重启打断，结果改发到这里；请在卡片上查看各子任务的交付。", "The automatic follow-up in the original conversation was interrupted by a Zeno restart, so the results are posted here; check each sub-agent's delivery on its card."),
+    ("subagents.done.why.followup_failed", "原对话里的自动跟进没能完成（{error}），请在卡片上查看各子任务的交付。", "The automatic follow-up in the original conversation failed ({error}); check each sub-agent's delivery on its card."),
     ("group.fb.head", "**目标**：{goal}\n\n> 快速模型不可用，以下为各子任务结果的直接拼接。\n", "**Goal**: {goal}\n\n> Fast Brain is unavailable; below are the sub-task results as they are.\n"),
     ("group.fb.children", "\n### 各子任务\n\n", "\n### Sub-tasks\n\n"),
     ("group.fb.no_result", "（没有交付说明或最终回复）", "(no delivery note or final reply)"),
@@ -169,7 +175,6 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("health.source_offline", "数据源 {name} 连不上（已 {n} 次），可能不在内网或网络断开，恢复后会自动继续：{error}", "Data source {name} is unreachable ({n} runs) — maybe off the intranet or offline; it resumes on its own: {error}"),
     ("health.source_failing", "数据源 {name} 连续 {n} 次异常（{status}）：{error}", "Data source {name} failed {n} runs in a row ({status}): {error}"),
     ("health.brain_failing", "AI 引擎（{runner}）连续失败 {n} 次：{error}", "AI engine ({runner}) failed {n} times in a row: {error}"),
-    ("health.brief_missing", "今日简报 {path} 尚未生成", "Today's brief {path} has not been generated yet"),
 
     // Feishu cards.
     ("card.truncated", "（内容较长，已截断；完整内容请在桌面端查看）", "(Truncated — open the desktop app for the full content)"),
@@ -181,10 +186,6 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("card.thinking.title", "Zeno 正在思考…", "Zeno is thinking…"),
     ("card.thinking.body", "正在检索上下文并组织回复，请稍候。", "Gathering context and composing a reply, one moment."),
     ("card.error.title", "Zeno 执行受阻", "Zeno hit a problem"),
-    ("card.rhythm.morning", "晨报 · 每日聚焦", "Morning brief · Today's focus"),
-    ("card.rhythm.evening", "晚间复盘 · 承诺核对", "Evening wrap-up · Commitments"),
-    ("card.rhythm.weekly", "周报 · 本周复盘", "Weekly review"),
-    ("card.rhythm.other", "Zeno 幕僚动态", "Zeno updates"),
     ("card.synced_footer", "已同步写入 Zeno 主会话，可直接在此回复追问。", "Also posted to the Zeno main session — reply here to follow up."),
     ("card.reminder.overdue", "Zeno 逾期提醒", "Zeno: overdue"),
     ("card.reminder.soon_15m", "Zeno 即将开始（15 分钟内）", "Zeno: starting within 15 min"),
@@ -222,6 +223,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("card.verify.footer", "证据报告、PR 草稿与回复草稿均在控制台「质检与交付」中；Zeno 不会自动 push、建 PR 或对外发送。", "Evidence, PR draft and reply draft are in the console under Verification & delivery; Zeno never pushes, opens PRs or sends anything on its own."),
     ("card.verify.title", "任务质检结论 · {conclusion}", "Task verification · {conclusion}"),
     ("card.evo.memory", "长期记忆更新", "Long-term memory update"),
+    ("card.evo.note", "Obsidian 笔记修改", "Obsidian note edit"),
     ("card.evo.skill", "Skill 进化", "Skill evolution"),
     ("card.evo.approved", "已批准落盘", "Approved & saved"),
     ("card.evo.partial", "部分批准", "Partially approved"),
@@ -236,8 +238,8 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("card.hook.sub", "入站 Webhook · {domain}", "Inbound webhook · {domain}"),
     ("card.hook.footer", "已同步写入 Zeno 主会话，可直接在此回复追问或排查。", "Also posted to the Zeno main session — reply here to follow up or investigate."),
     ("card.test.title", "Zeno 飞书私人助理已连通", "Zeno Feishu assistant connected"),
-    ("card.test.body", "这条测试卡片来自本机 Zeno Rust 后端。\n\n- 直接在单聊里发送消息即可接入 **Zeno 长期主会话**（支持全域名问答与待办读写）\n- 输入 `/today`、`/status`、`/tasks` 可零 Token 速查今日队列\n- 晨报、15 分钟提醒与任务会话卡片会推送至此，支持卡片按钮一键审批",
-        "This test card comes from the Zeno Rust backend on this machine.\n\n- Send a direct message to talk to the **Zeno main session** (questions and todos across all domains)\n- Use `/today`, `/status`, `/tasks` for zero-token quick views of today's queue\n- Morning briefs, 15-minute reminders and task session cards are pushed here, with one-tap approval buttons"),
+    ("card.test.body", "这条测试卡片来自本机 Zeno Rust 后端。\n\n- 直接在单聊里发送消息即可接入 **Zeno 长期主会话**（支持全域名问答与待办读写）\n- 输入 `/today`、`/status`、`/tasks` 可零 Token 速查今日队列\n- 15 分钟提醒与任务会话卡片会推送至此，支持卡片按钮一键审批",
+        "This test card comes from the Zeno Rust backend on this machine.\n\n- Send a direct message to talk to the **Zeno main session** (questions and todos across all domains)\n- Use `/today`, `/status`, `/tasks` for zero-token quick views of today's queue\n- 15-minute reminders and task session cards are pushed here, with one-tap approval buttons"),
 
     // Feishu bot replies.
     ("bot.all_domains", "全域视角", "All domains"),
@@ -287,52 +289,6 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("bot.evo_reject_failed", "驳回提案失败", "Rejecting the proposal failed"),
     ("bot.evo_approve_failed", "批准提案失败", "Approving the proposal failed"),
 
-    // Generated brief Markdown (`brief_schema::render_markdown`). zh-CN must stay byte-identical to the
-    // pre-i18n output: the legacy parser and existing sidecar hashes depend on it.
-    ("brief.title.daily", "Zeno 每日简报 — {date}", "Zeno daily brief — {date}"),
-    ("brief.title.weekly", "Zeno 每周复盘 — {date}", "Zeno weekly review — {date}"),
-    ("brief.meta.generated", "> 生成时间：{text}", "> Generated: {text}"),
-    ("brief.meta.headline", "> 今日定调：{text}", "> Headline: {text}"),
-    ("brief.meta.sources", "> 数据源状态：{text}", "> Sources: {text}"),
-    ("brief.src.ok", "● 正常", "● OK"),
-    ("brief.src.warn", "◐ 注意", "◐ Warning"),
-    ("brief.src.error", "✕ 异常", "✕ Error"),
-    ("brief.h.takeaways", "核心判断", "Key takeaways"),
-    ("brief.h.focus", "今日 Top 3 聚焦", "Today's top 3"),
-    ("brief.h.triage", "【待确认】（按紧急度与风险排序）", "Needs decision (by urgency and risk)"),
-    ("brief.h.fyi", "团队与业务知情（FYI）", "Team & business FYI"),
-    ("brief.h.radar", "风险与等待雷达", "Risk & waiting radar"),
-    ("brief.h.horizon", "近期时间轴", "Upcoming timeline"),
-    ("brief.h.engineering", "工程与代码脉搏", "Engineering pulse"),
-    ("brief.h.ai_ready", "AI 可立即接手", "AI can take over now"),
-    ("brief.h.domain", "{label}重点", "{label} highlights"),
-    ("brief.h.domain_ascii", "{label} 重点", "{label} highlights"),
-    ("brief.triage_empty", "- 暂无待拍板事项。", "- Nothing awaiting your decision."),
-    ("brief.field", "   - **{label}**：{text}", "   - **{label}**: {text}"),
-    ("brief.f.background", "背景", "Context"),
-    ("brief.f.source", "来源", "Source"),
-    ("brief.f.suggestion", "建议", "Suggestion"),
-    ("brief.f.ai_preexec", "AI 可预执行", "AI can pre-run"),
-    ("brief.tag.general", "综合", "General"),
-    ("brief.badge.waiting_other", "球在对方侧", "Ball in their court"),
-    ("brief.badge.overdue", "已逾期", "Overdue"),
-    ("brief.badge.system", "系统异常", "System issue"),
-    ("brief.badge.stalled", "跨日未闭环", "Open across days"),
-    ("brief.kind.new", "新增待办", "New todo"),
-    ("brief.kind.progress", "进展更新", "Progress"),
-    ("brief.kind.closed", "已闭环", "Closed"),
-    ("brief.kind.risk", "风险提醒", "Risk"),
-    ("brief.kind.open", "既有待办", "Open todo"),
-    ("brief.kind.info", "动态", "Update"),
-    ("brief.situation", "- **态势**：{text}", "- **Status**: {text}"),
-    ("brief.highlight", "- **{kind}**：{text}", "- **{kind}**: {text}"),
-    ("brief.filtered", "- **已自动过滤（{n} 条）**：{text}", "- **Auto-filtered ({n})**: {text}"),
-    ("brief.n_msgs", " {n} 条", " ×{n}"),
-    ("brief.list_sep", "、", ", "),
-    ("brief.paren", "（{text}）", " ({text})"),
-    ("brief.domain_clear", "无新增动态，当前待办清零", "No new activity; todos are clear"),
-    ("brief.domain_filtered", "无新增待办，已自动过滤 {n} 条噪音", "No new todos; {n} noise messages filtered"),
-    ("brief.fyi_outcome", "业务动态", "Business update"),
 
     // Generated todo Markdown (`todos::Todos::template` and missing-section headings; never rewrites existing ones).
     ("todo.h.triage", "## 🔴 待确认（Triage — 由 Zeno 自动采集，等你点头）", "## 🔴 Needs decision (Triage — collected by Zeno, awaiting your OK)"),
@@ -382,15 +338,6 @@ pub fn t(root: &Path, key: &str, args: &[(&str, &str)]) -> String { tr(crate::ru
 // ---------------------------------------------------------------------------
 // Markdown vocabulary shared by writers (locale-specific spelling) and parsers (every spelling).
 // ---------------------------------------------------------------------------
-
-/// Heading fragments marking a brief's needs-decision (【待确认】) section; matched case-insensitively as substrings.
-pub const NEEDS_DECISION_ALIASES: &[&str] = &["待确认", "needs decision", "needs your decision", "pending decision", "awaiting decision"];
-
-/// Whether a `## ` heading (without the hashes) is a brief's needs-decision section in any language.
-pub fn is_needs_decision_heading(heading: &str) -> bool {
-    let h = heading.to_lowercase();
-    NEEDS_DECISION_ALIASES.iter().any(|a| h.contains(a))
-}
 
 /// `来源：` / `Source:` child-line prefixes of a todo (first = zh-CN spelling, second = en).
 pub const SOURCE_PREFIXES: &[&str] = &["来源：", "Source:"];
@@ -443,8 +390,6 @@ mod tests {
 
     #[test]
     fn markdown_vocabulary_aliases() {
-        for h in ["【待确认】（按紧急度与风险排序）", "Needs decision (by urgency and risk)", "needs your decision"] { assert!(is_needs_decision_heading(h), "{h}"); }
-        assert!(!is_needs_decision_heading("个人重点") && !is_needs_decision_heading("Personal highlights"));
         assert_eq!((child_prefix(Locale::ZhCn, SOURCE_PREFIXES), child_prefix(Locale::En, SOURCE_PREFIXES)), ("来源：".to_string(), "Source: ".to_string()));
         assert!(has_child_prefix("Source: WeChat · `wx3:1`", SOURCE_PREFIXES) && has_child_prefix("来源：微信", SOURCE_PREFIXES));
         assert_eq!((strip_child_prefix("AI assist: draft", AI_ASSIST_PREFIXES), strip_child_prefix("AI 预协助：检索", AI_ASSIST_PREFIXES)), (Some("draft"), Some("检索")));

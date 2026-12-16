@@ -9,8 +9,7 @@ import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { MarkdownBody } from "../MarkdownBody";
 import { SessionApprovalCard, type GroupMemberEdit } from "../SessionApprovalCard";
-import { NoteField } from "../VerificationPanel";
-import { Badge, Button, Collapsible, Dialog, DialogContent, DialogTitle } from "../ui";
+import { Badge, Button, Collapsible } from "../ui";
 import { CardChip, DecisionCard, StatusPill, type DecisionCardState, type StatusPillTone } from "./DecisionCard";
 
 const POLL_MS = 10_000;
@@ -51,8 +50,6 @@ export function TaskGroupCard({ view: initialView, domainLabel, compact = false,
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<TaskGroupChildResult[]>(initialView.group.results ?? []);
-  const [rejectOpen, setRejectOpen] = useState(false);
-  const [reason, setReason] = useState("");
   const [cardsOpen, setCardsOpen] = useState(false);
   useEffect(() => { setView(initialView); setResults(initialView.group.results ?? []); }, [initialView]);
 
@@ -106,8 +103,8 @@ export function TaskGroupCard({ view: initialView, domainLabel, compact = false,
     if (busy) return;
     setBusy("reject"); setError(null);
     try {
-      const res = await rejectTaskGroup(g.domain, g.id, reason.trim() || undefined);
-      adopt(res.task_group); setRejectOpen(false); onToast?.(tg.rejected);
+      const res = await rejectTaskGroup(g.domain, g.id);
+      adopt(res.task_group); onToast?.(tg.rejected);
     } catch (err) {
       const msg = errMsg(err, tg.rejectFailed);
       setError(msg); onToast?.(msg);
@@ -220,24 +217,12 @@ export function TaskGroupCard({ view: initialView, domainLabel, compact = false,
 
       {pending && (
         <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-          <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => { setReason(""); setRejectOpen(true); }} className="text-stone-500 hover:text-stone-800">{tg.rejectAll}</Button>
+          <Button variant="ghost" size="sm" loading={busy === "reject"} disabled={busy !== null} onClick={() => void rejectAll()} className="text-stone-500 hover:text-stone-800">{tg.rejectAll}</Button>
           <Button variant="primary" size="sm" loading={busy === "approve"} disabled={busy !== null} onClick={() => void approveAll()} className="bg-indigo-600 text-white hover:bg-indigo-700">
             {busy !== "approve" && <Layers className="h-3.5 w-3.5" />}{tg.approveAll(view.children.filter((c) => c.status === "pending_approval").length)}
           </Button>
         </div>
       )}
-
-      <Dialog open={rejectOpen} onOpenChange={(v) => { if (!v && busy !== "reject") setRejectOpen(false); }}>
-        <DialogContent className="z-[60] max-w-md p-5" overlayClassName="z-[60]" aria-label={tg.rejectTitle}>
-          <DialogTitle className="text-base font-semibold text-stone-900">{tg.rejectTitle}</DialogTitle>
-          <p className="mt-1.5 text-xs leading-relaxed text-stone-500">{tg.rejectDesc}</p>
-          <NoteField value={reason} onChange={setReason} placeholder={t.verify.card.rejectPlaceholder} disabled={busy === "reject"} />
-          <div className="mt-4 flex justify-end gap-2">
-            <Button variant="secondary" size="md" disabled={busy === "reject"} onClick={() => setRejectOpen(false)}>{t.verify.card.rejectKeep}</Button>
-            <Button variant="danger" size="md" loading={busy === "reject"} onClick={() => void rejectAll()}>{tg.rejectConfirm}</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
     </DecisionCard>
   );
 }

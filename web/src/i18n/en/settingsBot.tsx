@@ -3,11 +3,8 @@ import type { Messages } from "../zh-CN";
 
 const bot = {
   push: {
-    groupScheduled: "Scheduled briefs & reminders",
+    groupScheduled: "Scheduled reminders",
     groupEvents: "Approvals & live events",
-    morning_brief: { label: "Morning brief", desc: "Daily push of today's focus" },
-    evening_wrapup: { label: "Evening wrap-up", desc: "Open commitments and a recap of the day" },
-    weekly_review: { label: "Weekly review", desc: "Weekly progress and next week's key deadlines" },
     due_soon_15m: { label: "15-minute & overdue reminders", desc: "Mark done or snooze 1 hour right from the card" },
     session_proposal: { label: "Task session card drafts", desc: "Interactive card you can approve in Feishu to start work" },
     session_finished: { label: "Task session reports", desc: "Results and deliverables sent back when a session finishes" },

@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     proposals::{self, ActionProposal, CreateSessionProposalInput},
     task_session::WORKTREE,
-    testkit::{fake_runner_models, root_with_domains, set_task_models},
+    testkit::{fake_runner_models, root_with_domains, set_runner_models, set_task_models},
     todos::Todos,
     util::{self, s},
 };
@@ -86,7 +86,7 @@ fn stale_selections_fall_through_and_are_logged() {
     assert_eq!(resolve(&r, SESSION_DIR, None), (None, RUNNER_DEFAULT), "everything stale ⇒ runner default, no error");
     let card = proposals::create_session_proposal(&r, ask(Some(SESSION_DIR), "调研")).unwrap();
     assert_eq!(model_of(&card), (None, None, RUNNER_DEFAULT));
-    assert_eq!(stale_keys(&r, &config::load(&r).models), vec!["default", GENERAL]);
+    assert_eq!(stale_keys(&r, &config::load(&r)), vec!["default", GENERAL]);
 }
 
 #[test]
@@ -249,4 +249,75 @@ fn models_api_previews_each_task_type() {
     let d = &out["task_defaults"];
     assert_eq!((&d["code"]["model"], &d["code"]["source"], &d["general"]["model"], &d["general"]["source"]), (&json!(NEON), &json!(GLOBAL_DEFAULT), &json!(SONNET), &json!(TYPE_DEFAULT)));
     assert!(out["providers"].as_array().unwrap().iter().any(|p| p["id"] == "claudeAgent"));
+}
+
+const MOCK: &str = "external:mock";
+
+#[test]
+fn models_by_runner_parses_entries_and_serialises_in_the_stored_shape() {
+    let cfg = config::from_value(&json!({"models": {"default": {"provider": "antigravity", "model": NEON}}, "models_by_runner": {
+        "agy": {"code": {"provider": "agy", "model": NEON}, "general": "runner_default", "updated_at": "2026-12-15T10:00:00+08:00"},
+        "external:t3": {}, "": {"code": {"provider": "agy", "model": NEON}}, "codex": "runner_default",
+    }}));
+    assert_eq!(cfg.models_by_runner.keys().collect::<Vec<_>>(), vec!["agy", "external:t3"], "non-object entries and empty ids are ignored");
+    let agy = &cfg.models_by_runner["agy"];
+    assert_eq!((agy.models.default.as_ref(), &agy.models.code, agy.updated_at.as_deref()), (None, &TypeModel::Model(sel("agy", NEON)), Some("2026-12-15T10:00:00+08:00")));
+    assert_eq!(serde_json::to_value(agy).unwrap(), json!({"default": null, "code": {"provider": "agy", "model": NEON, "options": {}}, "general": "runner_default", "updated_at": "2026-12-15T10:00:00+08:00"}));
+    assert_eq!(serde_json::to_value(&cfg.models_by_runner["external:t3"]).unwrap(), json!({"default": null, "code": null, "general": null, "updated_at": null}));
+    assert_eq!(config::models_for(&cfg, "external:t3"), ModelsConfig::default(), "an empty entry is authoritative: no legacy fall-through");
+    assert_eq!(config::models_for(&cfg, "codex"), cfg.models, "no entry ⇒ legacy block");
+    assert_eq!(config::models_for(&cfg, ""), cfg.models, "empty runner id ⇒ legacy block");
+    assert_eq!((config::models_path(&cfg, "agy"), config::models_path(&cfg, "codex")), ("coding_loop.models_by_runner.agy".to_string(), "coding_loop.models".to_string()));
+}
+
+#[test]
+fn active_runner_entry_wins_over_legacy_without_per_key_fall_through() {
+    let (_tmp, r) = env();
+    standard_models(&r);
+    set_runner_models(&r, MOCK, json!({"code": {"provider": "claudeAgent", "model": SONNET}, "updated_at": "2026-12-15T10:00:00+08:00"}));
+    let (m, src) = resolve(&r, WORKTREE, None);
+    assert_eq!((m.map(|m| m.model), src), (Some(SONNET.into()), TYPE_DEFAULT), "the entry's code row, not the legacy Opus");
+    assert_eq!(resolve(&r, SESSION_DIR, None), (None, RUNNER_DEFAULT), "entry without general/default ⇒ runner default, legacy is not consulted");
+    let card = proposals::create_session_proposal(&r, ask(None, "修 svc 每执行器")).unwrap();
+    assert_eq!(model_of(&card), (Some("claudeAgent"), Some(SONNET), TYPE_DEFAULT));
+    hash_ok(&card);
+    let (code, out) = crate::runners::models_api(&r, None).unwrap();
+    assert_eq!(code, 200);
+    assert_eq!((&out["task_defaults"]["code"]["model"], &out["task_defaults"]["general"]["source"]), (&json!(SONNET), &json!(RUNNER_DEFAULT)));
+}
+
+#[test]
+fn runner_without_entry_uses_the_legacy_block() {
+    let (_tmp, r) = env();
+    standard_models(&r);
+    set_runner_models(&r, "agy", json!({"code": {"provider": "agy", "model": NEON}, "general": "runner_default"}));
+    let (m, src) = resolve(&r, WORKTREE, None);
+    assert_eq!((m.map(|m| m.model), src), (Some(OPUS.into()), TYPE_DEFAULT), "another runner's entry does not apply to the active mock runner");
+    assert_eq!(resolve(&r, SESSION_DIR, None).0.map(|m| m.model), Some(SONNET.into()));
+}
+
+#[test]
+fn preview_is_keyed_on_the_listed_runner_id() {
+    let (_tmp, r) = env();
+    standard_models(&r);
+    set_runner_models(&r, "agy", json!({"default": {"provider": "agy", "model": "gemini-x"}, "general": "runner_default"}));
+    let agy = json!({"runner_id": "agy", "providers": [{"id": "agy", "models": [{"id": "gemini-x"}]}]});
+    let d = preview(&r, &agy);
+    assert_eq!((&d["code"]["model"], &d["code"]["source"], &d["general"]["source"]), (&json!("gemini-x"), &json!(GLOBAL_DEFAULT), &json!(RUNNER_DEFAULT)));
+    let legacy = json!({"runner_id": "", "providers": [{"id": "claudeAgent", "models": [{"id": OPUS}, {"id": SONNET}]}]});
+    let d = preview(&r, &legacy);
+    assert_eq!((&d["code"]["model"], &d["general"]["model"]), (&json!(OPUS), &json!(SONNET)), "empty runner id ⇒ legacy block");
+    let (_, out) = crate::runners::models_api(&r, Some("external:mock")).unwrap();
+    assert_eq!(out["task_defaults"]["code"]["model"], OPUS, "mock has no entry ⇒ legacy");
+}
+
+#[test]
+fn stale_keys_and_skip_log_use_the_active_entry() {
+    let (_tmp, r) = env();
+    standard_models(&r);
+    assert_eq!(stale_keys(&r, &config::load(&r)), Vec::<&str>::new());
+    set_runner_models(&r, MOCK, json!({"default": {"provider": "antigravity", "model": "gemini-retired"}, "code": {"provider": "claudeAgent", "model": OPUS}}));
+    assert_eq!(stale_keys(&r, &config::load(&r)), vec!["default"], "the legacy block is clean; the active entry is not");
+    assert_eq!(resolve(&r, SESSION_DIR, None), (None, RUNNER_DEFAULT));
+    assert!(util::read_text(&r.join("state/events.log")).unwrap().contains("coding_loop.models_by_runner.external:mock.default = antigravity/gemini-retired"));
 }

@@ -71,6 +71,21 @@ function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShor
       </div>
     );
   }
+  if (m.role === "subagent_report") {
+    const t = tr().ask.subagents;
+    return (
+      <div className="space-y-2 rounded-xl border border-stone-200/85 bg-[#faf9f6] px-4 py-3">
+        <div className="flex items-center gap-2 text-xs text-stone-500">
+          <span className="rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600">{eventKindLabel("subagents_done")}</span>
+        </div>
+        <div className="space-y-0.5 text-sm leading-relaxed text-stone-700">
+          {(m.spawns ?? []).map((sp) => (
+            <div key={sp.proposal_id}>{sp.title}<span className="text-stone-400">{` · ${domainShort(sp.domain) ?? sp.domain} · ${sp.state ? t.state[sp.state] : t.reportPending}`}</span></div>
+          ))}
+        </div>
+      </div>
+    );
+  }
   if (m.role === "system_event") {
     const dom = m.eventDomain ? domainShort(m.eventDomain) : undefined;
     return (

@@ -288,6 +288,16 @@ pub fn clip(text: &str, max_chars: usize) -> String {
     let head: String = it.by_ref().take(max_chars).collect();
     if it.next().is_some() { format!("{head}…") } else { head }
 }
+/// Like [`clip`] but keeps the end too: about the first 3/16 and the last 4/5 of `max_chars`, joined by `"\n…\n"`.
+/// For texts whose conclusion sits at the end (a session's final message ends with its per-item self-check list).
+pub fn clip_middle(text: &str, max_chars: usize) -> String {
+    let n = text.chars().count();
+    if n <= max_chars { return text.to_string(); }
+    let (head_n, tail_n) = (max_chars * 3 / 16, max_chars * 4 / 5);
+    let head: String = text.chars().take(head_n).collect();
+    let tail: String = text.chars().skip(n - tail_n).collect();
+    format!("{}\n…\n{}", head.trim_end(), tail.trim_start())
+}
 pub fn first_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
 }
@@ -430,6 +440,17 @@ pub fn test_root() -> tempfile::TempDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_middle_keeps_head_and_end() {
+        assert_eq!(clip_middle("short", 10), "short");
+        let text = format!("HEAD{}\n- ✅ item one\n- ❌ item two", "x".repeat(20_000));
+        let c = clip_middle(&text, 8000);
+        assert!(c.starts_with("HEADxx") && c.ends_with("- ❌ item two") && c.contains("\n…\n"), "{}", &c[..40]);
+        assert!(c.chars().count() <= 8000 && c.chars().count() > 7800, "{}", c.chars().count());
+        let pr = clip_middle(&text, 3000);
+        assert!(pr.ends_with("item two") && pr.chars().count() <= 3000);
+    }
     #[test]
     fn lock_wait_rejects_invalid_timeouts_and_reports_busy() {
         let dir = tempfile::tempdir().unwrap();

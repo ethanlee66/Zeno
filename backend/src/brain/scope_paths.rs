@@ -9,8 +9,9 @@ use std::{fs, path::{Path, PathBuf}, time::{Duration, SystemTime}};
 pub struct ScopePaths { pub domain: String, pub allow_read: Vec<PathBuf>, pub deny_read: Vec<PathBuf>, pub allow_write: Vec<PathBuf> }
 
 const SHARED_READ: &[&str] = &["CLAUDE.md", "CLAUDE.local.md", "config"];
-/// All-domain data served per domain via MCP instead: raw WeChat snapshot, runtime state (decisions, sessions) and
-/// the merged briefs (written through `zeno_write_brief(merge_domain=...)`, never read back by a patrol).
+/// All-domain data served per domain via MCP instead: raw WeChat snapshot and runtime state (decisions, sessions).
+/// `briefs` holds all-domain briefs written by older versions (the feature was removed); it stays denied so a
+/// single-domain run never reads another domain's history from it.
 const ALWAYS_DENY: &[&str] = &["inbox/wechat", "state", "briefs"];
 
 /// Scope for a single-domain patrol or focused chat. `None` for cross-domain runs (all / probe), which keep repo-wide
@@ -33,6 +34,9 @@ pub fn for_run(root: &Path, domain: &str) -> Result<Option<ScopePaths>> {
     allow_read.extend(mem_read);
     let own_repos = repos(&id, true);
     allow_read.extend(own_repos.iter().cloned());
+    if let Some(note_root) = crate::notes::scoped_root_for_domain(root, &id).filter(|p| p.exists()) {
+        allow_read.push(note_root);
+    }
 
     let mut deny_read: Vec<PathBuf> = ALWAYS_DENY.iter().map(|r| root.join(r)).collect();
     deny_read.extend(mem_deny);
@@ -40,6 +44,9 @@ pub fn for_run(root: &Path, domain: &str) -> Result<Option<ScopePaths>> {
         deny_read.extend([root.join(format!("todos/{}.md", d.id)), root.join(d.inbox.trim_end_matches('/'))]);
         deny_read.extend(todo_archives(root, &d.id));
         deny_read.extend(repos(&d.id, false));
+        if let Some(other_note) = crate::notes::scoped_root_for_domain(root, &d.id) {
+            deny_read.push(other_note);
+        }
     }
     // Deny wins over allow in both CLIs: never deny an allowed path or one of its ancestors (shared repo roots).
     let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -175,5 +182,25 @@ mod tests {
         for leak in ["todos/studio.md", "inbox/side", "memory/domains/studio.md", "memory/domains/studio/projects/b.md", "state"] { assert!(!v.join(leak).exists(), "{leak}"); }
         drop(view);
         assert!(!v.exists());
+    }
+
+    #[test]
+    fn single_domain_scope_isolates_obsidian_vaults_read_only() {
+        let root = fixture();
+        let vaults = tempfile::tempdir().unwrap();
+        let work_v = vaults.path().join("CompanyVault");
+        let studio_v = vaults.path().join("StudioVault");
+        fs::create_dir_all(&work_v).unwrap();
+        fs::create_dir_all(&studio_v).unwrap();
+        let mut cfg = crate::notes::NotesConfig::default();
+        cfg.domains.insert("company".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: work_v.to_string_lossy().into(), ..Default::default() });
+        cfg.domains.insert("studio".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: studio_v.to_string_lossy().into(), ..Default::default() });
+        crate::notes::config::save(root.path(), &cfg).unwrap();
+
+        let sc = for_run(root.path(), "studio").unwrap().unwrap();
+        assert!(has(&sc.allow_read, "StudioVault"));
+        assert!(!has(&sc.allow_write, "StudioVault"), "vault must be read-only for CLI path scopes");
+        assert!(has(&sc.deny_read, "CompanyVault"));
+        assert!(!has(&sc.allow_read, "CompanyVault"));
     }
 }

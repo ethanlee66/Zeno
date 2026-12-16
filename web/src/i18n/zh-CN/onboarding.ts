@@ -3,11 +3,11 @@ const onboarding = {
   welcome: {
     aria: "欢迎使用 Zeno",
     title: "欢迎使用 Zeno",
-    subtitle: "你的个人 AI 幕僚：替你盯消息、理待办、写简报。",
+    subtitle: "你的个人 Agent：替你盯消息、理待办。",
     language: "界面语言",
     pitch: [
       { title: "采集", body: "只读拉取微信、飞书、邮件、代码仓库等渠道的增量消息。" },
-      { title: "分拣", body: "去噪归类，整理进各域待办与每日简报。" },
+      { title: "分拣", body: "去噪归类，整理进各域待办。" },
       { title: "你来拍板", body: "任何对外操作（发消息、合并、改配置）都要你明确批准。" },
     ],
     engines: "检测到的 AI 引擎",
@@ -37,9 +37,6 @@ const onboarding = {
     dropFile: "把聊天记录文件放进",
     dropFileSuffix: "，下次同步时导入",
     configure: "配置域与数据源",
-    briefTitle: "还没有简报",
-    briefBody: "配置好数据源后，后台会自动分拣并生成每日简报；也可以现在手动触发一次。",
-    briefAction: "前往「设置 → 运行状态」生成",
   },
 };
 

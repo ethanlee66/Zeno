@@ -130,6 +130,21 @@ pub fn merge_base(root: &Path, repo: &Path, base: &str, head: &str) -> Option<St
     if !safe_rev(base) || !safe_rev(head) || !repo.is_dir() { return None; }
     Some(git(root, repo, &["merge-base", base.trim(), head.trim()])?.trim().to_string()).filter(|s| is_hex_oid(s))
 }
+/// Commit a session branch was created at: the oldest reflog entry of `refs/heads/<branch>` (worktrees share the
+/// main repository's `logs/refs`), accepted only while it is still an ancestor of the branch tip. Falls back to
+/// `merge-base(base_ref, branch)`; `None` when neither resolves. Runner-independent: it does not matter which
+/// checkout the runner forked the worktree from.
+pub fn branch_fork_point(root: &Path, repo: &Path, branch: &str, base_ref: Option<&str>) -> Option<String> {
+    let b = branch.trim();
+    if !crate::runners::valid_git_ref(b) || !repo.is_dir() { return None; }
+    let full = format!("refs/heads/{b}");
+    let tip = rev_parse(root, repo, &full)?;
+    let created = git(root, repo, &["reflog", "show", "--format=%H", &full])
+        .and_then(|out| out.lines().map(str::trim).rfind(|l| !l.is_empty()).map(str::to_string))
+        .filter(|sha| is_hex_oid(sha))
+        .filter(|sha| git_out(root, repo, &["merge-base", "--is-ancestor", sha, &tip], GIT_TIMEOUT_SECS).code == 0);
+    created.or_else(|| base_ref.and_then(|base| merge_base(root, repo, base, &tip)))
+}
 fn commit_subject(root: &Path, repo: &Path, sha: &str) -> Option<String> {
     git(root, repo, &["show", "-s", "--format=%s", sha]).map(|s| s.trim().to_string())
 }

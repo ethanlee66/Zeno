@@ -17,6 +17,10 @@
 //! start meanwhile, it takes no running slot), the owner is notified once, the reminders tick re-collects its misses
 //! and starts it once everything arrived. No timeout; the owner may start it by hand without the files.
 //!
+//! Chat sub-agents (design chat-subagents.md §2.5) share this queue and `max_running`: their entries (`spawn`) sit
+//! ahead of the auto-triage ones, are never parked because their domain is manual, and start through
+//! `proposals::approve_spawn` (`approved_by: "chat_agent"`: no forced review, no "auto started" notification).
+//!
 //! Locks: `auto-queue.lock` (queue file; taken before any proposal lock), `auto-pump.lock` (one dequeuer at a time;
 //! held across starts, never waited for). Audit: `state/auto_runs.jsonl`.
 use crate::{
@@ -90,6 +94,9 @@ pub struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_id: Option<String>,
     pub queued_at: String,
+    /// A chat sub-agent card (`crate::chat_spawns`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub spawn: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -101,8 +108,13 @@ pub struct QueueDoc {
 }
 
 impl QueueDoc {
-    /// Appends `e` unless its card is already queued.
-    fn push(&mut self, e: Entry) { if !self.entries.iter().any(|x| x.id == e.id) { self.entries.push(e); } }
+    /// Appends `e` unless its card is already queued; a chat sub-agent entry goes after the other sub-agent entries,
+    /// ahead of every auto-triage one.
+    fn push(&mut self, e: Entry) {
+        if self.entries.iter().any(|x| x.id == e.id) { return; }
+        let at = if e.spawn { self.entries.iter().position(|x| !x.spawn).unwrap_or(self.entries.len()) } else { self.entries.len() };
+        self.entries.insert(at, e);
+    }
 }
 
 pub fn read_queue(root: &Path) -> QueueDoc { util::read_typed(&root.join(QUEUE_PATH)).ok().flatten().unwrap_or_default() }
@@ -215,7 +227,7 @@ pub fn ineligible(root: &Path, p: &ActionProposal) -> Option<&'static str> {
 /// is eligible (no daily quota: `max_running` is the only throttle), then try to start it. Returns the card as stored
 /// afterwards. Group members are handled by [`on_group_created`]. Idempotent.
 pub fn on_card_created(root: &Path, p: ActionProposal) -> ActionProposal {
-    if p.group_id.is_some() || p.status != "pending_approval" || p.auto_state.is_some() { return p; }
+    if p.group_id.is_some() || p.spawn.is_some() || p.status != "pending_approval" || p.auto_state.is_some() { return p; }
     let cfg = load(root);
     if cfg.paused || !cfg.is_auto(&p.domain) { return p; }
     if let Some(why) = ineligible(root, &p) {
@@ -225,7 +237,7 @@ pub fn on_card_created(root: &Path, p: ActionProposal) -> ActionProposal {
     let queued = with_queue(root, |q| {
         let now = iso_now();
         if mark_queued(root, &p.domain, &p.id, &now).is_some_and(|d| d.auto_state.as_deref() == Some("queued")) {
-            q.push(Entry { domain: p.domain.clone(), id: p.id.clone(), group_id: None, queued_at: now });
+            q.push(Entry { domain: p.domain.clone(), id: p.id.clone(), group_id: None, queued_at: now, spawn: false });
         }
     });
     match queued {
@@ -278,11 +290,34 @@ pub fn on_group_created(root: &Path, g: &TaskGroup) {
         return;
     }
     let _ = with_queue(root, |q| {
-        for c in &children { q.push(Entry { domain: c.domain.clone(), id: c.id.clone(), group_id: Some(g.id.clone()), queued_at: now.clone() }); }
+        for c in &children { q.push(Entry { domain: c.domain.clone(), id: c.id.clone(), group_id: Some(g.id.clone()), queued_at: now.clone(), spawn: false }); }
     });
     audit(root, "group_queued", domain, "", json!({"group_id": g.id, "children": g.children}));
     for c in &children { sync_hold(root, &c.domain, &c.id); }
     pump(root);
+}
+
+/// Chat sub-agent card just drafted and found eligible (`crate::chat_spawns`): queued as a `spawn` entry whatever the
+/// domain's mode. Returns whether it is queued now. The caller starts the pump (off the tool call).
+pub fn enqueue_spawn(root: &Path, p: &ActionProposal) -> Result<bool> {
+    let queued = with_queue(root, |q| {
+        let now = iso_now();
+        let ok = mark_queued(root, &p.domain, &p.id, &now).is_some_and(|d| d.auto_state.as_deref() == Some("queued"));
+        if ok { q.push(Entry { domain: p.domain.clone(), id: p.id.clone(), group_id: None, queued_at: now, spawn: true }); }
+        ok
+    })?;
+    if queued {
+        audit(root, "queued", &p.domain, &p.id, json!({"spawn": true}));
+        sync_hold(root, &p.domain, &p.id);
+    }
+    Ok(queued)
+}
+
+/// [`pump`] on a background thread (synchronous in tests).
+pub fn pump_async(root: &Path) {
+    if cfg!(test) { pump(root); return; }
+    let r = root.to_path_buf();
+    std::thread::spawn(move || { pump(&r); });
 }
 
 // ---------------------------------------------------------------------------
@@ -308,24 +343,28 @@ pub fn is_running(p: &ActionProposal) -> bool {
 }
 
 /// Next entry to start, or `None` (paused, no free slot, nothing startable). Drops entries whose card left the queue
-/// (started or rejected by the owner, stopped) and parks those whose domain went back to manual. Cards held for
-/// their attachments (§15.4) keep their place but are skipped: the first entry that is not held starts.
+/// (started or rejected by the owner, stopped) and parks those whose domain went back to manual (chat sub-agent
+/// entries excepted). Cards held for their attachments (§15.4) keep their place but are skipped: the first entry that
+/// is not held starts, chat sub-agents first.
 fn pop_next(root: &Path, cfg: &AutoModeConfig) -> Option<Entry> {
     with_queue(root, |q| {
-        let (mut keep, mut ready): (Vec<Entry>, Option<usize>) = (vec![], None);
+        let (mut keep, mut ready, mut ready_spawn): (Vec<Entry>, Option<usize>, Option<usize>) = (vec![], None, None);
         for e in std::mem::take(&mut q.entries) {
             let Some(p) = proposals::read_proposal(root, &e.domain, &e.id).ok().flatten() else { continue };
             if !is_queued(&p) { continue; }
-            if !cfg.is_auto(&e.domain) {
+            if !e.spawn && !cfg.is_auto(&e.domain) {
                 mark_manual(root, &p, &note(root, "domain_manual", &[]));
                 audit(root, "dropped", &e.domain, &e.id, json!({"reason": "domain_manual"}));
                 continue;
             }
-            if ready.is_none() && p.waiting_inputs.is_none() && !is_held(&p) { ready = Some(keep.len()); }
+            if p.waiting_inputs.is_none() && !is_held(&p) {
+                let slot = if e.spawn { &mut ready_spawn } else { &mut ready };
+                if slot.is_none() { *slot = Some(keep.len()); }
+            }
             keep.push(e);
         }
         q.entries = keep;
-        let i = ready?;
+        let i = ready_spawn.or(ready)?;
         if running_count(root) >= cfg.max_running as usize { return None; }
         Some(q.entries.remove(i))
     }).ok().flatten()
@@ -348,7 +387,10 @@ pub fn pump(root: &Path) -> Vec<String> {
 }
 
 fn start(root: &Path, e: &Entry) -> bool {
-    let res = proposals::approve_auto(root, &e.domain, &e.id);
+    // The owner may have switched the active runner since the sub-agent was queued: the runner gate is re-checked.
+    let res = if !e.spawn { proposals::approve_auto(root, &e.domain, &e.id) }
+        else if let Err(why) = crate::runners::spawn_allowed(root) { Ok((403, json!({"ok": false, "error": why}))) }
+        else { proposals::approve_spawn(root, &e.domain, &e.id) };
     let card = proposals::read_proposal(root, &e.domain, &e.id).ok().flatten();
     let (ok, why) = match &res {
         Ok((200, _)) => (card.as_ref().is_some_and(|c| c.status == "executed"), String::new()),
@@ -357,11 +399,12 @@ fn start(root: &Path, e: &Entry) -> bool {
     };
     let gid = json!(e.group_id);
     if ok {
-        audit(root, "started", &e.domain, &e.id, json!({"group_id": gid}));
-        events::log(root, &format!("Auto mode: task session started (domain={}, proposal_id={})", e.domain, e.id));
-        if let Some(c) = card.as_ref() { notify_started(root, c); }
+        audit(root, "started", &e.domain, &e.id, json!({"group_id": gid, "spawn": e.spawn}));
+        events::log(root, &format!("Auto mode: task session started (domain={}, proposal_id={}, spawn={})", e.domain, e.id, e.spawn));
+        // A chat sub-agent shows up in its chat reply; only full-auto starts notify.
+        if let Some(c) = card.as_ref().filter(|_| !e.spawn) { notify_started(root, c); }
     } else {
-        audit(root, "start_failed", &e.domain, &e.id, json!({"group_id": gid, "error": why}));
+        audit(root, "start_failed", &e.domain, &e.id, json!({"group_id": gid, "error": why, "spawn": e.spawn}));
         events::log(root, &format!("Auto mode: start refused (domain={}, proposal_id={}): {why}", e.domain, e.id));
         // A refused start (hash mismatch, invalid target …) leaves the card to the owner; a failed start keeps its error.
         if let Some(c) = card.as_ref() {
@@ -585,7 +628,7 @@ pub fn status(root: &Path) -> Value {
     let q = read_queue(root);
     let queue: Vec<Value> = q.entries.iter().filter_map(|e| {
         let p = proposals::read_proposal(root, &e.domain, &e.id).ok().flatten().filter(is_queued)?;
-        Some(json!({"domain": e.domain, "id": e.id, "title": p.payload.title, "group_id": e.group_id, "queued_at": e.queued_at, "waiting_inputs": p.waiting_inputs}))
+        Some(json!({"domain": e.domain, "id": e.id, "title": p.payload.title, "group_id": e.group_id, "queued_at": e.queued_at, "waiting_inputs": p.waiting_inputs, "spawn": e.spawn}))
     }).collect();
     let waiting = queue.iter().filter(|q| !q["waiting_inputs"].is_null()).count();
     json!({"paused": cfg.paused, "max_running": cfg.max_running, "running": running_count(root), "queued": queue.len(), "waiting": waiting, "queue": queue})

@@ -527,8 +527,9 @@ pub fn child_state(root: &Path, p: &ActionProposal, approved: bool) -> ChildStat
                 Some(rec) if matches!(rec.state.as_str(), "ready" | "blocked" | "escalated" | "error" | "cancelled") => st(true, true, "reviewed"),
                 Some(_) => st(false, true, "reviewing"),
                 None => {
-                    let auto = crate::auto_mode::forces_review(p) || if r.delivery.is_some() { crate::verify::config::general_enabled_for(root, &p.domain) }
-                        else { crate::verify::config::auto_enabled_for_repo(root, &p.domain, &r.repo_path) };
+                    // A failed / cancelled session gets no QA: nothing to wait for.
+                    let auto = !r.session_failed() && (crate::auto_mode::forces_review(p) || if r.delivery.is_some() { crate::verify::config::general_enabled_for(root, &p.domain) }
+                        else { crate::verify::config::auto_enabled_for_repo(root, &p.domain, &r.repo_path) });
                     if auto && minutes_since(harvested) < BACKSTOP_WAIT_MINUTES { st(false, true, "reviewing") } else { st(true, true, "delivered") }
                 }
             }

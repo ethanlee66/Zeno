@@ -4,7 +4,7 @@ description: >-
   个人 AI 助理 Zeno 巡检与消息转待办技能。
   通过本地 Zeno MCP 同步微信与各域已启用的采集器（飞书 / GitLab / CNB 等）数据，
   按 zeno_list_domains 返回的域地图逐域严格隔离，过滤 95% 噪音与已闭环群聊，
-  将真正需要行动的事项写入 todos/*.md 并更新今日简报（同步刷新 http://127.0.0.1:3721）。
+  将真正需要行动的事项写入 todos/*.md（同步刷新 http://127.0.0.1:3721）。
 ---
 
 # Zeno 巡检与消息转待办 (`zeno-triage`)
@@ -12,13 +12,13 @@ description: >-
 ## 最高铁律（不可违反）
 
 1. **域间严格隔离（以域地图为准）**
-   - 先调用 `zeno_list_domains` 取得域地图：每个域的 `id`、名称（`label`）、简报标签（`brief_tag`）、隔离级别（`isolation`）及其数据来源说明。
+   - 先调用 `zeno_list_domains` 取得域地图：每个域的 `id`、名称（`label`）、标签（`brief_tag`）、隔离级别（`isolation`）及其数据来源说明。
    - 某个域读到的消息只写入**同一个** `domain` 的待办；`isolation == "strict"` 的域之间严禁在待办、回复草稿或跨项目描述中混用内容。
 2. **只读采集 + 先拟稿后拍板（Human-in-the-loop）**
-   - 可以自动调用 Zeno MCP 刷新快照、读取消息、写入待办、勾选已闭环旧待办、更新简报。
+   - 可以自动调用 Zeno MCP 刷新快照、读取消息、写入待办、勾选已闭环旧待办。
    - 绝不在未经主人明确同意前代发飞书/微信消息、合并 PR/MR 或修改外部系统。
 3. **不泄露敏感凭据**
-   - 不在输出、待办或简报中复述任何 API Key、Token、Cookie 或密码。
+   - 不在输出或待办中复述任何 API Key、Token、Cookie 或密码。
 
 ## 主人身份与关键协作人
 
@@ -55,12 +55,9 @@ description: >-
      - 可填 `ai_suggestion` 说明主人点头后 AI 能立刻预执行什么。
    - 对照最新 CNB / GitLab Open PR/MR 列表与聊天闭环情况，若旧待办已完成或 PR 已合入，调用 `zeno_complete_todo` 勾选完成（必须传 `domain` 与 `match_text`：取该待办标题中的唯一片段，如消息 ID 或 PR 号；`zeno_search_wechat` / `zeno_get_todos` 也必须传单一 `domain`）。
 
-5. **更新今日简报**
-   - 调用 `zeno_write_brief` 写入当日简报 `briefs/YYYY-MM-DD.md`，必须包含 `## 【待确认】` 编号列表（最多 5 条，格式如 `1. **\`[<brief_tag> · P0]\` 标题**` + `- 背景/建议/AI 可预执行`，`<brief_tag>` 取该事项所属域的简报标签），以便 Web 控制台 `http://127.0.0.1:3721` 自动渲染决策卡片。
-
-6. **向主人输出克制汇报**
+5. **向主人输出克制汇报**
    - **顶部一行**：同步时间 + 各渠道新增与去噪统计。
-   - **`【待确认】`（最多 5 条）**：按风险与紧急度排序，给一句明确建议，等主人回复编号开干。
+   - **需主人拍板（最多 5 条）**：按风险与紧急度排序，给一句明确建议，等主人回复编号开干。
    - 每个域一个「`<label>重点`」分区展示（`<label>` 为该域名称，严禁串域）。
 
 - **截止与延后**：会议/DDL/约定时间的待办用 `zeno_add_todo` 的 `due`（`YYYY-MM-DDTHH:MM`）写入，或用 `zeno_update_todo` 补设；带 `snooze:` 的事项到期前不要再提；`status:rejected` 的事项不要再提议。优先用待办 `id` 调用 `zeno_complete_todo` / `zeno_update_todo`。详见 Zeno 数据目录 `CLAUDE.md` 第三节。

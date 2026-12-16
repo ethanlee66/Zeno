@@ -143,6 +143,20 @@ pub fn auto_detect_gates(wt: &Path, timeout: u64) -> Vec<GatePlan> {
     out
 }
 
+/// Check commands a code task session runs in its closing self-check (dispatch prompt, computed at approval): the
+/// gates registered for the repository (`config/projects.yaml` → `verify.gates`), else the safe auto-detect presets
+/// found in the checkout when auto-detect is allowed. Same plan the post-session gates use, so the session runs what
+/// Zeno will run.
+pub fn check_commands(root: &Path, repo_path: &str) -> Vec<String> {
+    let repo = crate::projects::verify_config_for(root, repo_path);
+    let cfg = super::config::load(root);
+    let configured: Vec<String> = repo.as_ref().map(|r| r.gates.iter().filter(|g| g.cmd.first().is_some_and(|c| !c.trim().is_empty()))
+        .map(|g| g.cmd.join(" ")).collect()).unwrap_or_default();
+    if !configured.is_empty() { return configured; }
+    if !repo.and_then(|r| r.allow_auto_detect).unwrap_or(cfg.allow_auto_detect_gates) { return vec![]; }
+    auto_detect_gates(Path::new(repo_path), cfg.gate_timeout_secs).into_iter().map(|g| g.cmd.join(" ")).collect()
+}
+
 /// Tier + reasons + gate plan for a non-empty snapshot. `trusted` = the owner trusted modified scripts for this
 /// exact diff.
 pub fn assess(snap: &Snapshot, repo: Option<&RepoVerifyConfig>, cfg: &CodingLoopConfig, trusted: bool) -> Assessment {
@@ -263,6 +277,21 @@ mod tests {
         assert!(gate_poison_reason(&["bash".into(), "ci/run.sh".into()], &["ci/run.sh".into()]).is_some());
         assert!(gate_poison_reason(&["cargo".into(), "test".into()], &["src/lib.rs".into()]).is_none());
         assert!(gate_poison_reason(&["./scripts/check.sh".into()], &["scripts".into()]).is_some(), "replaced dir/symlink");
+    }
+
+    #[test]
+    fn check_commands_prefer_registered_gates_then_auto_detect() {
+        let tmp = crate::testkit::root_with_domains(serde_json::json!([{"id": "work", "label": "W", "is_default": true}]));
+        let r = tmp.path();
+        let repo = r.join("svc");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join("Cargo.toml"), "[package]\n").unwrap();
+        let path = repo.to_string_lossy().into_owned();
+        assert_eq!(check_commands(r, &path), ["cargo test --no-fail-fast"], "auto-detect when nothing is registered");
+        crate::util::write_json(&r.join("config/events.json"), &serde_json::json!({"coding_loop": {"allow_auto_detect_gates": false}})).unwrap();
+        assert!(check_commands(r, &path).is_empty(), "auto-detect disabled ⇒ no list");
+        fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n        verify:\n          gates:\n            - name: unit\n              cmd: [\"make\", \"test\"]\n", repo.display())).unwrap();
+        assert_eq!(check_commands(r, &path), ["make test"]);
     }
 
     #[test]

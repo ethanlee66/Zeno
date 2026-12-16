@@ -8,6 +8,7 @@ use std::{fs, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
 
 pub const KIND_MEMORY_UPDATE: &str = "memory_update";
 pub const KIND_SKILL_EVOLUTION: &str = "skill_evolution";
+pub const KIND_NOTE_EDIT: &str = "note_edit";
 pub const STATUS_PENDING: &str = "pending_approval";
 pub const STATUS_APPROVED: &str = "approved";
 pub const STATUS_REJECTED: &str = "rejected";

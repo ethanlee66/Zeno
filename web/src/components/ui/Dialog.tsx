@@ -48,12 +48,13 @@ export function DialogContent({ children, className, overlayClassName, forceMoun
   );
 }
 
-export interface SheetContentProps { side?: "left" | "right" | "bottom"; children: ReactNode; className?: string; "aria-label"?: string; }
+/** `overlayClassName` raises the backdrop together with the panel (e.g. `z-[60]` for a sheet opened over another sheet). */
+export interface SheetContentProps { side?: "left" | "right" | "bottom"; children: ReactNode; className?: string; overlayClassName?: string; "aria-label"?: string; }
 
-export function SheetContent({ side = "right", children, className, "aria-label": ariaLabel }: SheetContentProps) {
+export function SheetContent({ side = "right", children, className, overlayClassName, "aria-label": ariaLabel }: SheetContentProps) {
   return (
     <RadixDialog.Portal>
-      <RadixDialog.Overlay className="zeno-animate-fade fixed inset-0 z-40 bg-stone-900/25 backdrop-blur-[1px]" />
+      <RadixDialog.Overlay className={cn("zeno-animate-fade fixed inset-0 z-40 bg-stone-900/25 backdrop-blur-[1px]", overlayClassName)} />
       <RadixDialog.Content aria-label={ariaLabel} className={cn("fixed z-40 flex flex-col border-stone-200 bg-white shadow-xl outline-none", SHEET_SIDE[side], className)}>
         {children}
       </RadixDialog.Content>

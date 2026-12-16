@@ -13,7 +13,9 @@ import { Button, Dialog, DialogDescription, DialogTitle, Kbd, Popover, PopoverCo
 export type NavView = "today" | "ask";
 export interface ScopeOption { id: DomainScope; label: string; count: number; }
 export interface SidebarProps {
-  activeView: NavView; onViewChange: (v: NavView) => void; todayCount: number; syncTime?: string | null;
+  activeView: NavView; onViewChange: (v: NavView) => void; todayCount: number;
+  askRunning?: number; askNeedsApproval?: boolean; askUnread?: number;
+  syncTime?: string | null;
   syncing?: boolean; feishuRunning?: boolean; health?: ZenoHealth | null; rulesDirty: boolean;
   onOpenSettings: (section?: "domains" | "status") => void; mobileOpen?: boolean; onMobileOpenChange?: (open: boolean) => void;
   desktopPlatform?: string | null; desktopFullScreen?: boolean;
@@ -21,12 +23,10 @@ export interface SidebarProps {
 
 type ShortcutKey = keyof Messages["shell"]["shortcuts"];
 export const SHORTCUT_ITEMS: { keys: string[]; desc: Exclude<ShortcutKey, "title"> }[] = [
-  { keys: ["J", "K"], desc: "moveSelection" }, { keys: ["A"], desc: "approve" }, { keys: ["R"], desc: "reject" },
-  { keys: ["L"], desc: "later" }, { keys: ["X"], desc: "toggleDone" },
+  { keys: ["J", "K"], desc: "moveSelection" }, { keys: ["L"], desc: "later" }, { keys: ["X"], desc: "toggleDone" },
   { keys: ["N"], desc: "quickAdd" }, { keys: ["/"], desc: "search" },
   { keys: ["1–3"], desc: "switchTabs" }, { keys: ["Enter"], desc: "focusDetail" },
   { keys: ["Esc"], desc: "back" }, { keys: ["⌘", "J"], desc: "askZeno" },
-  { keys: ["⌘", "B"], desc: "brief" },
 ];
 
 const NAV_VIEWS: Array<[NavView, typeof ListTodo | typeof ZenoGlyph]> = [["today", ListTodo], ["ask", ZenoGlyph]];
@@ -38,7 +38,7 @@ const WIN_CONTROLS: Array<["minimize" | "maximize" | "close", typeof Minus, stri
 const DOCK_BTN = "flex h-8 w-8 items-center justify-center rounded-md text-stone-600 transition hover:bg-stone-300/45 hover:text-stone-950";
 
 function SidebarBody({
-  activeView, onViewChange, todayCount, syncTime, syncing, feishuRunning, health, rulesDirty,
+  activeView, onViewChange, todayCount, askRunning = 0, askNeedsApproval = false, askUnread = 0, syncTime, syncing, feishuRunning, health, rulesDirty,
   onOpenSettings, onCloseMobile, onOpenUsage, desktopPlatform, desktopFullScreen,
 }: Omit<SidebarProps, "mobileOpen" | "onMobileOpenChange"> & { onCloseMobile?: () => void; onOpenUsage: () => void }) {
   const t = useT();
@@ -91,6 +91,20 @@ function SidebarBody({
                 <Icon className={`relative z-10 h-4 w-4 shrink-0 transition-colors duration-150 ${active ? "text-stone-950" : "text-stone-500"}`} />
                 <span className="relative z-10 min-w-0 flex-1 truncate text-left">{t.shell.views[id]}</span>
                 {count !== null && <span className={`relative z-10 text-xs tabular-nums transition-colors duration-150 ${active ? "font-medium text-stone-600" : "text-stone-500"}`}>{count}</span>}
+                {id === "ask" && (askNeedsApproval || askRunning > 0 || askUnread > 0) && (
+                  <span className="relative z-10 inline-flex items-center gap-1">
+                    {askNeedsApproval ? (
+                      <span className="size-2 rounded-full bg-rose-500" />
+                    ) : askRunning > 0 ? (
+                      <>
+                        <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
+                        <span className="text-xs tabular-nums text-amber-700">{askRunning}</span>
+                      </>
+                    ) : (
+                      <span className="size-2 rounded-full bg-emerald-500" />
+                    )}
+                  </span>
+                )}
               </button>
             );
           })}

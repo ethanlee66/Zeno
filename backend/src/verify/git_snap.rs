@@ -6,9 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::{fs, path::{Path, PathBuf}};
 
 const GIT_SECS: f64 = 20.0;
-const LOCKFILES: &[&str] = &["Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "poetry.lock", "go.sum", "Gemfile.lock", "composer.lock"];
 const UNTRACKED_HASH_MAX: u64 = 1_000_000;
-/// Untracked files larger than this are never read (line counts / reviewer diff); only their size is used.
+/// Untracked files larger than this are never read for line counts; only their size is used.
 const UNTRACKED_READ_MAX: u64 = 512 * 1024;
 const UNTRACKED_MAX_FILES: usize = 400;
 
@@ -101,7 +100,7 @@ pub(crate) fn parse_status_z(raw: &str) -> Vec<DirtyFile> {
 }
 
 /// Regular (non-symlink) file inside `dir`: neither the file nor any intermediate directory may be a symlink that
-/// escapes the (canonical) directory, so the reviewer, hash and gate planner never read outside the worktree.
+/// escapes the (canonical) directory, so the hash and gate planner never read outside the worktree.
 pub fn safe_regular_file(dir: &Path, rel: &str) -> Option<PathBuf> {
     if rel.is_empty() || rel.starts_with('/') || rel.split('/').any(|s| s == "..") { return None; }
     let p = dir.join(rel);
@@ -179,36 +178,6 @@ pub fn snapshot(root: &Path, inp: &SnapInput) -> Result<Snapshot> {
     })
 }
 
-/// Bounded unified diff (working tree vs base, incl. untracked text files) for the zero-context reviewer.
-/// Lockfiles and oversized files are skipped and listed.
-pub fn unified_diff(root: &Path, snap: &Snapshot, max_total: usize, max_file: usize) -> (String, Vec<String>) {
-    let (mut out, mut skipped) = (String::new(), vec![]);
-    let Some(base) = snap.base_sha.as_deref().filter(|_| snap.is_git) else { return (out, skipped) };
-    let wt = &snap.worktree_path;
-    let raw = git_out(root, wt, &["diff", "--no-ext-diff", "--no-color", "--no-renames", base], GIT_SECS).stdout;
-    let push = |name: &str, chunk: &str, out: &mut String, skipped: &mut Vec<String>| {
-        let base_name = name.rsplit('/').next().unwrap_or(name);
-        if LOCKFILES.contains(&base_name) { skipped.push(format!("{name}（锁文件）")); }
-        else if chunk.len() > max_file { skipped.push(format!("{name}（单文件 diff 过大）")); }
-        else if out.len() + chunk.len() > max_total { skipped.push(format!("{name}（超出总体积预算）")); }
-        else { out.push_str(chunk); if !chunk.ends_with('\n') { out.push('\n'); } }
-    };
-    for chunk in raw.split("diff --git ").filter(|c| !c.trim().is_empty()) {
-        let name = chunk.lines().next().and_then(|l| l.split(" b/").last()).unwrap_or("?").trim().to_string();
-        push(&name, &format!("diff --git {chunk}"), &mut out, &mut skipped);
-    }
-    for d in snap.dirty.iter().filter(|d| d.code == "??").take(UNTRACKED_MAX_FILES) {
-        match read_small(wt, &d.path, max_file as u64).and_then(|b| String::from_utf8(b).ok()) {
-            Some(text) => {
-                let body: String = text.lines().map(|l| format!("+{l}\n")).collect();
-                push(&d.path, &format!("--- /dev/null（未追踪新文件）\n+++ b/{}\n{body}", d.path), &mut out, &mut skipped);
-            }
-            None => skipped.push(format!("{}（未追踪：二进制/过大/符号链接/不可读）", d.path)),
-        }
-    }
-    (out, skipped)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -259,8 +228,6 @@ pub(crate) mod tests {
         assert!(!s1.is_empty() && s1.dirty.len() == 2 && s1.dirty.iter().any(|d| d.code == "??" && d.path == "notes.txt"));
         assert_eq!((s1.diff.total_files, s1.diff.insertions), (2, 4));
         assert_ne!(s1.diff_hash, s0.diff_hash);
-        let (diff, skipped) = unified_diff(r, &s1, 40_000, 20_000);
-        assert!(diff.contains("pub fn b()") && diff.contains("+two") && skipped.is_empty());
 
         g(&wt, &["add", "-A"]);
         g(&wt, &["commit", "-q", "-m", "fix"]);
@@ -268,11 +235,10 @@ pub(crate) mod tests {
         assert!(s2.dirty.is_empty() && s2.diff.total_files == 2 && s2.base_sha.as_deref() == Some(base.as_str()) && s2.head_sha != s0.head_sha);
         assert_eq!(current_diff_hash(r, &wt), s2.diff_hash);
 
-        // Symlinks are never read (untracked link pointing outside the worktree).
+        // Symlinks are never read (untracked link pointing outside the worktree): counted, no line count.
         std::os::unix::fs::symlink(r.join("repo/README.md"), wt.join("leak")).unwrap();
         let s3 = snapshot(r, &inp).unwrap();
-        let (_, skipped) = unified_diff(r, &s3, 40_000, 20_000);
-        assert!(skipped.iter().any(|s| s.starts_with("leak")));
+        assert!(s3.diff.files.iter().any(|f| f.path == "leak" && f.insertions.is_none()), "{:?}", s3.diff);
 
         g(&repo, &["worktree", "remove", "--force", &wt.to_string_lossy()]);
         assert!(snapshot(r, &inp).unwrap_err().contains("工作树已不存在"));

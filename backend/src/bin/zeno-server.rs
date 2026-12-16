@@ -196,7 +196,7 @@ async fn route(app: &App, request: Request) -> Response {
     let is_inbound_hook = request.method() == Method::POST && is_hook_path(request.uri().path());
     if let Err(r) = reject_forwarded(request.headers()).and_then(|()| guard(request.headers(), app.port)) { return r; }
     let path = request.uri().path();
-    let exempt = path == "/api/chat/cancel" || path == "/api/chat/steer" || path == "/api/chat/attach" || path.starts_with("/api/chat/permission/");
+    let exempt = path == "/api/chat/cancel" || path == "/api/chat/steer" || path == "/api/chat/attach" || path.starts_with("/api/chat/permission/") || path == "/api/chat/spawn";
     let _permit = if exempt { None } else {
         let Ok(p) = app.permits.clone().try_acquire_owned() else { return error(503, "server busy"); };
         Some(p)
@@ -432,8 +432,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     let port = listener.local_addr()?.port();
     zeno::chat::set_permission_url(format!("http://127.0.0.1:{port}/api/chat/permission/request"));
+    zeno::chat_spawns::set_spawn_url(format!("http://127.0.0.1:{port}/api/chat/spawn"));
     let held = zeno::chat_queue::pause_all_on_startup(&root);
     if held > 0 { println!("Ask Zeno queue: {held} session queue(s) paused after restart"); }
+    // Chat sub-agents: harvest finished ones and run their follow-up turns (index rebuilt from the cards on disk).
+    zeno::chat_followup::start_watcher(root.clone());
     let app = App {
         api: Api::new(&root), context: Arc::new(Mutex::new(Context::new(&root))),
         web, port,

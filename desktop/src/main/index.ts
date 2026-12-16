@@ -49,8 +49,9 @@ let pendingAction: DesktopAction | null = null;
 let isQuitting = false;
 let cleanupStarted = false;
 
+/** Loading-page badge: `web/public/favicon.svg` (the app logo), inlined at 44 px. */
 const LOGO_SVG =
-  '<svg width="44" height="44" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="m" x1="8" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#E5E6E8"/><stop offset="50%" stop-color="#B9BCBF"/><stop offset="100%" stop-color="#878B90"/></linearGradient><radialGradient id="c" cx="32" cy="32" r="10" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFF5DC"/><stop offset="55%" stop-color="#FFA838"/><stop offset="100%" stop-color="#FF6E20"/></radialGradient></defs><rect width="64" height="64" rx="15" fill="url(#m)"/><circle cx="55.2" cy="9.4" r="2.2" fill="#FF5618"/><rect x="10.5" y="10.5" width="43" height="43" rx="9" fill="#0B0C0E" stroke="#3B3D42" stroke-width="1.4"/><circle cx="32" cy="32" r="13.5" stroke="#FFF4DC" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="14.2 7" transform="rotate(-28 32 32)"/><circle cx="32" cy="32" r="6.8" fill="url(#c)"/></svg>';
+  '<svg width="44" height="44" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><clipPath id="sq"><path d="M50 0 C76 0,86 0,93 7 C100 14,100 24,100 50 C100 76,100 86,93 93 C86 100,76 100,50 100 C24 100,14 100,7 93 C0 86,0 76,0 50 C0 24,0 14,7 7 C14 0,24 0,50 0 Z"/></clipPath><linearGradient id="bg" x1="50" y1="0" x2="50" y2="100" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#262A2E"/><stop offset="52%" stop-color="#1A1E22"/><stop offset="100%" stop-color="#0F1315"/></linearGradient><radialGradient id="glow" cx="38" cy="64" r="46" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#F6CE82" stop-opacity="0.34"/><stop offset="62%" stop-color="#E5B264" stop-opacity="0.1"/><stop offset="100%" stop-color="#0F1315" stop-opacity="0"/></radialGradient><linearGradient id="crescent" x1="16" y1="26" x2="72" y2="84" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#D9B174"/><stop offset="52%" stop-color="#FFF2CE"/><stop offset="100%" stop-color="#E2B877"/></linearGradient><mask id="crescent-cut"><rect width="100" height="100" fill="white"/><circle cx="56.5" cy="43.5" r="39.5" fill="black"/></mask><radialGradient id="orb" cx="48" cy="36" r="38" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="62%" stop-color="#F5F2EA"/><stop offset="88%" stop-color="#DDD7CA"/><stop offset="100%" stop-color="#EAD8B8"/></radialGradient></defs><g clip-path="url(#sq)"><rect width="100" height="100" fill="url(#bg)"/><rect width="100" height="100" fill="url(#glow)"/><circle cx="50" cy="50" r="37.5" fill="url(#crescent)" mask="url(#crescent-cut)"/><circle cx="54.5" cy="45.5" r="27" fill="url(#orb)"/><rect x="50.4" y="34.2" width="7.8" height="18" rx="3.9" fill="#17181A" transform="rotate(-31 54.3 43.2)"/><rect x="66.5" y="27.8" width="6.2" height="15.8" rx="3.1" fill="#292622" transform="rotate(-31 69.6 35.7)"/><path d="M50 0.75 C75.7 0.75,85.6 0.75,92.47 7.53 C99.25 14.4,99.25 24.3,99.25 50 C99.25 75.7,99.25 85.6,92.47 92.47 C85.6 99.25,75.7 99.25,50 99.25 C24.3 99.25,14.4 99.25,7.53 92.47 C0.75 85.6,0.75 75.7,0.75 50 C0.75 24.3,0.75 14.4,7.53 7.53 C14.4 0.75,24.3 0.75,50 0.75 Z" stroke="white" stroke-opacity="0.16" stroke-width="1.2"/></g></svg>';
 
 /** Effective UI locale: config/runtime.json `locale` → Chinese owner data → system locale → en (see i18n.ts). */
 const uiLocale = (): Locale => currentLocale(workspace?.zenoRoot, app.getLocale());
@@ -358,6 +359,23 @@ function registerIpc(): void {
     }
     const err = await shell.openPath(resolved.path);
     return err ? { ok: false, error: err } : { ok: true, path: resolved.path };
+  });
+  ipcMain.handle("zeno:pick-directory", async (_e, opts?: { title?: string; defaultPath?: string }) => {
+    const rawDefault = typeof opts?.defaultPath === "string" ? opts.defaultPath.trim() : "";
+    const expanded = rawDefault.startsWith("~/") ? path.join(os.homedir(), rawDefault.slice(2)) : rawDefault;
+    const defaultPath = expanded && fs.existsSync(expanded)
+      ? (fs.statSync(expanded).isDirectory() ? expanded : path.dirname(expanded))
+      : undefined;
+    const dialogOpts: Electron.OpenDialogOptions = {
+      title: typeof opts?.title === "string" && opts.title.trim() ? opts.title.trim() : tr("dataroot.choose"),
+      defaultPath,
+      properties: ["openDirectory", "createDirectory"],
+    };
+    const pick = mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showOpenDialog(mainWindow, dialogOpts)
+      : await dialog.showOpenDialog(dialogOpts);
+    if (pick.canceled || !pick.filePaths.length) return { ok: true, canceled: true };
+    return { ok: true, canceled: false, path: pick.filePaths[0] };
   });
   ipcMain.handle("zeno:calendar-request-access", async () =>
     workspace ? requestCalendarAccess(workspace.codeDir) : { ok: false, permission: "unknown", error: tr("workspace.not_ready") },

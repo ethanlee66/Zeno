@@ -4,7 +4,7 @@
     {
       "id": "zeno",
       "label": "Zeno",
-      "description": "默认接待角色：全局节奏、晨晚报收敛、跨日程与拍板提醒",
+      "description": "默认接待角色：全局节奏、跨日程与拍板提醒",
       "domains": [
         "all"
       ],

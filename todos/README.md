@@ -2,7 +2,7 @@
 
 One todo file per domain: `todos/<domain id>.md` (domain ids come from `config/domains.json`). These files are personal data, ignored by `.gitignore` and never committed.
 
-- A missing file reads as an empty list. On the first write through the console, MCP or a brief, the backend (`backend/src/todos.rs`) creates it from a template with four fixed sections, titled in the current console language:
+- A missing file reads as an empty list. On the first write through the console, MCP or a patrol, the backend (`backend/src/todos.rs`) creates it from a template with four fixed sections, titled in the current console language:
 
   | Section | zh-CN heading | en heading |
   | --- | --- | --- |

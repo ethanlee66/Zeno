@@ -34,9 +34,11 @@ describe("desktop i18n", () => {
       assert.deepEqual(resolveDesktopLocale(root, "en-US"), { locale: "en", source: "system" });
       write(root, "todos/personal.md", "# Personal\n- [ ] `P1` 买牛奶\n");
       assert.deepEqual(resolveDesktopLocale(root, "en-US"), { locale: "zh-CN", source: "data" });
+      // Legacy briefs/ files are no longer a signal.
       fs.rmSync(path.join(root, "todos"), { recursive: true });
       write(root, "briefs/2026-12-01.md", "# 简报\n");
-      assert.deepEqual(resolveDesktopLocale(root, ""), { locale: "zh-CN", source: "data" });
+      assert.deepEqual(resolveDesktopLocale(root, ""), { locale: "en", source: "default" });
+      write(root, "todos/personal.md", "# Personal\n- [ ] `P1` 买牛奶\n");
       write(root, "config/runtime.json", JSON.stringify({ locale: "en", extra_path: ["/x"] }));
       assert.deepEqual(resolveDesktopLocale(root, "zh-CN"), { locale: "en", source: "config" });
       assert.equal(readRuntimeJson(root).locale, "en");

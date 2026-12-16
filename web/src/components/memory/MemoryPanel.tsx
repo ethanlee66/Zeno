@@ -19,7 +19,7 @@ import { Badge, Button, Checkbox, Input, Select, Skeleton, Switch, Textarea, Too
 
 const GLOBAL = "global";
 type MemoryMessages = Messages["memory"];
-const CHANNELS = ["all", "wechat", "feishu", "main_chat", "brief", "todo", "memory"] as const;
+const CHANNELS = ["all", "wechat", "feishu", "main_chat", "todo", "memory", "notes"] as const;
 
 /** Kinds that must stay in the domain file (always injected); the backend refuses to split them. */
 const STANDING: (FactKind | null)[] = ["pref", "rule", "commit", "conflict"];

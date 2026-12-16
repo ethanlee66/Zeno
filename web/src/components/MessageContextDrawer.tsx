@@ -9,8 +9,7 @@ import { Badge, Button, CopyIcon, Dialog, DialogDescription, DialogTitle, SheetC
 
 export interface MessageContextTarget { domain: DomainId; id: string; }
 
-/** `raised` lifts the panel above a z-50 dialog (the brief modal) that opened it. */
-export function MessageContextDrawer({ target, onClose, raised = false }: { target: MessageContextTarget | null; onClose: () => void; raised?: boolean }) {
+export function MessageContextDrawer({ target, onClose }: { target: MessageContextTarget | null; onClose: () => void }) {
   const domains = useDomains();
   const t = useT();
   const tm = t.todos.message;
@@ -28,7 +27,7 @@ export function MessageContextDrawer({ target, onClose, raised = false }: { targ
   return (
     <Dialog open={Boolean(target)} onOpenChange={(open) => !open && onClose()}>
       {active && (
-        <SheetContent side="right" aria-label={tm.drawerAria(isMail)} className={raised ? "z-[60]" : undefined}>
+        <SheetContent side="right" aria-label={tm.drawerAria(isMail)}>
           <div className="flex items-start justify-between gap-3 border-b border-stone-100 px-4 py-3">
             <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-1.5">

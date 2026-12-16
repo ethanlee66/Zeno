@@ -22,6 +22,10 @@ struct Args {
     #[arg(long, env = "ZENO_CHAT_RUN_NONCE", hide_env_values = true)] chat_run_nonce: Option<String>,
     /// Loopback URL that answers this chat run's permission prompts.
     #[arg(long, env = "ZENO_CHAT_PERMISSION_URL")] chat_permission_url: Option<String>,
+    /// Sub-agent registry nonce of an interactive chat turn (set by Zeno in the per-run MCP config env / agy's env).
+    #[arg(long, env = "ZENO_CHAT_SPAWN_NONCE", hide_env_values = true)] chat_spawn_nonce: Option<String>,
+    /// Loopback URL that starts this chat turn's sub-agents (`zeno_spawn_agent`).
+    #[arg(long, env = "ZENO_CHAT_SPAWN_URL")] chat_spawn_url: Option<String>,
     /// Background triage run event id (set by the dispatcher for triage sources only).
     #[arg(long)] triage_event: Option<String>,
 }
@@ -42,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         run_nonce: args.chat_run_nonce.unwrap_or_default(),
         permission_url: args.chat_permission_url.unwrap_or_default(), triage_event: args.triage_event.unwrap_or_default(),
         chat_env: std::env::var(mcp::ENV_MCP_ACTOR).is_ok_and(|v| v.trim() == "chat"),
+        spawn_nonce: args.chat_spawn_nonce.unwrap_or_default(), spawn_url: args.chat_spawn_url.unwrap_or_default(),
     };
     let (stdin, mut out) = (io::stdin(), io::stdout().lock());
     let mut input = stdin.lock();

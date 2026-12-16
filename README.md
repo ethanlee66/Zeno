@@ -4,7 +4,7 @@
 
 # Zeno
 
-**A local-first personal AI chief of staff.**
+**A local-first personal agent.**
 
 Pull work and life signals onto your own machine, isolate them by domain, triage them with your local AI engine over MCP, and keep every external action behind explicit human approval.
 
@@ -33,7 +33,7 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
 
 <div align="center">
   <img src="docs/assets/console-today-en.png" alt="Zeno Console — Today Focus view" width="100%" />
-  <p><em>Today Focus cockpit — prioritized decisions, domain filters, suggested next steps, and one-click Approve / Later / Reject.</em></p>
+  <p><em>Today Focus cockpit — prioritized todos across domains, domain filters, due reminders, and suggested next steps.</em></p>
 </div>
 
 ---
@@ -44,21 +44,31 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
   <tr>
     <td width="50%" valign="top">
       <h3>🗂️ Local-First &amp; Strictly Isolated</h3>
-      <p>Plain files on your machine (<code>todos/*.md</code>, <code>briefs/*.md</code>, <code>inbox/</code>, <code>memory/</code>). Each domain has its own inbox, todos, and collectors; local MCP enforces a single explicit domain and refuses cross-domain calls.</p>
+      <p>Plain files on your machine (<code>todos/*.md</code>, <code>inbox/</code>, <code>memory/</code>). Each domain has its own inbox, todos, and collectors; local MCP enforces a single explicit domain and refuses cross-domain calls.</p>
     </td>
     <td width="50%" valign="top">
       <h3>✅ Human-in-the-Loop by Default</h3>
-      <p>Collectors are read-only and tokens stay in Keychain or env vars. Outbound writes and code-writing agents wait for your explicit approval (<a href="SECURITY.md">Security Model</a>).</p>
+      <p>Collectors are read-only and tokens stay in Keychain or env vars. Outbound messages, pushes/PRs, edits to existing notes, and unapproved agent actions wait for your explicit approval (<a href="SECURITY.md">Security Model</a>).</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>⚡ Zero-Token Prescreen &amp; Daily Brief</h3>
-      <p>Local rules, file watch, and event streams wake your AI only when new signals arrive — turning noise into plain Markdown todos and a structured daily brief.</p>
+      <h3>⚡ Zero-Token Prescreen</h3>
+      <p>Local rules, file watch, and event streams wake your AI only when new signals arrive — turning noise into plain Markdown todos.</p>
     </td>
     <td width="50%" valign="top">
       <h3>🔌 Bring Your Own AI &amp; Runners</h3>
-      <p>Triage and chat via <strong>Claude Code, Antigravity (<code>agy</code>), Codex CLI, OpenCode, or Fast Brain</strong>. Run approved coding tasks on built-in CLI runners or <a href="docs/coding-runners.md"><code>zeno-runner-v1</code> external plugins</a>.</p>
+      <p>Triage and chat via <strong>Claude Code, Antigravity (<code>agy</code>), Codex CLI, OpenCode, or Fast Brain</strong>. Run code and non-code task sessions on built-in CLI runners or <a href="docs/coding-runners.md"><code>zeno-runner-v1</code> external plugins</a>, each with its own default models.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>💬 Parallel Ask Zeno &amp; Sub-Agents</h3>
+      <p>Keep multiple <a href="docs/ask-zeno.md">Ask Zeno</a> threads running in parallel with full history and anytime handoff to task sessions. When work splits cleanly, Ask Zeno spawns sandboxed sub-agents and automatically checks deliveries against your acceptance list.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>📓 Per-Domain Obsidian Vaults</h3>
+      <p>Bind each domain to its own local Obsidian vault (<code>config/notes.json</code>) for incremental full-text search, MCP note tools, one-click export of replies and task deliverables, approval-gated edits to existing notes, and an optional read-only memory mirror.</p>
     </td>
   </tr>
 </table>
@@ -79,11 +89,11 @@ git clone <repo-url> zeno && cd zeno
 backend/target/release/zeno-server --demo       # http://127.0.0.1:3721 (--reset, --locale en|zh-CN)
 ```
 
-Runs on a throwaway data root (`$TMPDIR/zeno-demo`) with sample domains, todos, and today's brief. All collectors are off and AI auto-triage is paused — nothing is fetched or billed. Works with zero external integrations too (manual todos, `N` quick-add, queue drops in `inbox/wechat/queue/`).
+Runs on a throwaway data root (`$TMPDIR/zeno-demo`) with sample domains and todos. All collectors are off and AI auto-triage is paused — nothing is fetched or billed. Works with zero external integrations too (manual todos, `N` quick-add, queue drops in `inbox/wechat/queue/`).
 
 ### 2. Run with Your Own Data
 
-Your config, todos, briefs, and memory always live in a [separate data folder](docs/configuration.md) (default `~/ZenoData`, overridable via `ZENO_ROOT` / `--root`) — never inside the code checkout.
+Your config, todos, and memory always live in a [separate data folder](docs/configuration.md) (default `~/ZenoData`, overridable via `ZENO_ROOT` / `--root`) — never inside the code checkout.
 
 <details>
 <summary><strong>Option A: macOS Desktop App (Recommended)</strong></summary>
@@ -123,21 +133,25 @@ flowchart LR
 
     subgraph Local["Your Machine (Local-First)"]
         C["zeno-sync & Event Router<br/>(0-Token Prescreen)"]
-        D[("Isolated Data Root<br/>~/ZenoData<br/>inbox/ · todos/ · briefs/ · memory/")]
+        D[("Isolated Data Root<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
+        V[("Local Obsidian Vaults<br/>(per-domain · optional)")]
         M["Local MCP Server<br/>(zeno-mcp · single-domain guard)"]
         UI["React Console (:3721)<br/>& macOS Desktop App"]
     end
 
     subgraph AI["Your Chosen AI & Runners"]
         E["Claude Code · Antigravity<br/>Codex · OpenCode · Fast Brain"]
+        R["Task-Session Runners & Sub-Agents<br/>(built-in CLI · zeno-runner-v1)"]
     end
 
     S1 & S2 & S3 --> C
     C --> D
+    D <--> V
     D <--> M
+    V <--> M
     M <--> E
     D <--> UI
-    UI -. "Explicit Human Approval" .-> E
+    UI -. "Explicit Human Approval" .-> E & R
 ```
 
 **Local MCP (`zeno`, tools `zeno_*`):** **stdio** via `backend/target/release/zeno-mcp --root /path/to/data` · **Streamable HTTP** via `POST http://127.0.0.1:3721/mcp` while the console is running.
@@ -149,24 +163,15 @@ flowchart LR
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/console-brief-en.png" alt="Zeno Daily Brief" width="100%" />
-      <p align="center"><strong>Daily Brief</strong> — Headline, needs-decision queue, team FYI, and risk radar.</p>
+      <img src="docs/assets/console-ask-en.png" alt="Ask Zeno Drawer" width="100%" />
+      <p align="center"><strong>Ask Zeno</strong> — Parallel cross-domain threads, sandboxed sub-agents, one-click Obsidian export, and per-action permission cards.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/console-ask-en.png" alt="Ask Zeno Drawer" width="100%" />
-      <p align="center"><strong>Ask Zeno</strong> — Cross-domain chat with per-action permission cards.</p>
+      <img src="docs/assets/console-settings-en.png" alt="Domains and Sources Settings" width="100%" />
+      <p align="center"><strong>Domains &amp; Sources</strong> — Domains, collectors, isolation rules, and per-domain Obsidian vaults.</p>
     </td>
   </tr>
 </table>
-
-<details>
-<summary><strong>More: Domains &amp; Sources Settings</strong></summary>
-
-<p align="center">
-  <img src="docs/assets/console-settings-en.png" alt="Domains and Sources Settings" width="90%" />
-</p>
-
-</details>
 
 ---
 

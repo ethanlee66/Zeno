@@ -46,7 +46,7 @@ only when a prompt change is intended.
 
 - Strict domain isolation and human-in-the-loop for every external write (see the agent manual in `templates/root/`).
 - Never print or log tokens, cookies or key material; config holds only Keychain service / env var names.
-- Never commit data files: `inbox/`, `todos/*.md`, `memory/*.md`, `briefs/`, `state/`, real `config/*.json`,
+- Never commit data files: `inbox/`, `todos/*.md`, `memory/*.md`, `state/`, real `config/*.json`,
   `CLAUDE.local.md`. Ship template changes as `*.example.*` or under `templates/`.
 - MCP tools are `zeno_*`; pre-rename tool names are accepted only in `backend/src/legacy.rs` (see `docs/MIGRATING.md`).
 - Conventional commit prefixes (`feat:`, `fix:`, `docs:` …); note user-visible changes in `CHANGELOG.md`.

@@ -103,3 +103,13 @@ pub fn set_task_models(root: &Path, models: Value) {
     cl["models"] = models;
     merge_json(&path, "coding_loop", cl);
 }
+
+/// Sets `config/events.json` → `coding_loop.models_by_runner.<runner_id>` (other keys and runners kept).
+pub fn set_runner_models(root: &Path, runner_id: &str, entry: Value) {
+    let path = root.join("config/events.json");
+    let mut cl = util::read_json(&path)["coding_loop"].clone();
+    if !cl.is_object() { cl = json!({}); }
+    if !cl["models_by_runner"].is_object() { cl["models_by_runner"] = json!({}); }
+    cl["models_by_runner"][runner_id] = entry;
+    merge_json(&path, "coding_loop", cl);
+}

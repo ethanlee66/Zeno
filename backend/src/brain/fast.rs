@@ -1,7 +1,7 @@
 //! Fast Brain HTTP/SSE LLM client (OpenAI-compatible, Anthropic, Gemini, Ollama) with Keychain secrets.
 use super::{BrainConfig, FastBrainConfig};
 use crate::{
-    domain_map, events::{self, array, date, message_domain, redact}, overview, runtime,
+    domain_map, events::{self, array, message_domain, redact}, overview, runtime,
     todos::Todos, usage::{self, TokenUsage, UsageRow}, util::{self, Result, s},
 };
 use serde_json::{Value, json};
@@ -467,11 +467,6 @@ fn fallback_messages(root: &Path, source: &str, domain: &str, summary: &Value, c
     Ok((crate::prompts::text(loc, "fast.fallback.system").into(), user_msg))
 }
 
-/// Minimal brief written when only the Fast Brain fallback produced output.
-fn fallback_brief(loc: crate::i18n::Locale, today: &str, generated: &str, model: &str, domain: &str, text: &str) -> String {
-    crate::prompts::tr(loc, "fast.fallback.brief", &[("today", today), ("generated", generated), ("model", model), ("domain", domain), ("text", text)])
-}
-
 pub fn fallback_triage(root: &Path, cfg: &BrainConfig, domain: &str, source: &str, summary: &Value) -> Result<(String, String, TokenUsage)> {
     let fb = &cfg.fast_brain;
     if !fb.enabled || !fb.fallback_on_deep_failure { return Err("fast brain fallback disabled".into()); }
@@ -493,15 +488,6 @@ pub fn fallback_triage(root: &Path, cfg: &BrainConfig, domain: &str, source: &st
     }
     let (sys, user_msg) = fallback_messages(root, source, domain, summary, &context_blocks)?;
     let res = complete_chat(root, fb, &sys, &[ChatTurnMessage::user(user_msg)], &[])?;
-    let today = date();
-    let brief_path = root.join("briefs").join(format!("{today}.md"));
-    if !res.text.trim().is_empty() {
-        let _lock = util::Lock::acquire(root, "brief-write.lock")?;
-        if !brief_path.is_file() {
-            let content = fallback_brief(crate::runtime::locale(root), &today, &util::iso_now(), &res.model, domain, &super::providers::redact_secrets(&res.text));
-            let _ = util::atomic_write(&brief_path, content.as_bytes());
-        }
-    }
     events::log(root, &format!("Fast Brain fallback succeeded (domain={domain}, source={source}, model={})", res.model));
     Ok((res.model, redact(&res.text, 240), res.usage))
 }
@@ -682,7 +668,6 @@ mod tests {
         let r = tmp.path();
         let (sys, user) = fallback_messages(r, "prescreen_guard", "work", &serde_json::json!({"n": 1}), &[serde_json::json!({"domain": "work"})]).unwrap();
         snap("fast_fallback", &format!("{sys}\n=====\n{user}"), Some(r));
-        snap("fast_fallback_brief", &fallback_brief(crate::i18n::Locale::ZhCn, "2026-12-05", "2026-12-05T10:00:00+08:00", "m1", "work", "- 要点"), None);
     }
 
     #[test]
@@ -692,8 +677,5 @@ mod tests {
         let r = tmp.path();
         let (sys, user) = fallback_messages(r, "prescreen_guard", "work", &serde_json::json!({"n": 1}), &[]).unwrap();
         en("fast_fallback", &format!("{sys}\n{user}"));
-        let brief = fallback_brief(crate::i18n::Locale::En, "2026-12-05", "now", "m1", "work", "- point");
-        en("fast_fallback_brief", &brief);
-        assert!(brief.lines().any(|l| l.strip_prefix("## ").is_some_and(crate::i18n::is_needs_decision_heading)), "the parser finds the en needs-decision heading");
     }
 }

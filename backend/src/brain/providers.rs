@@ -1138,7 +1138,7 @@ pub fn execute_with_binding(
     let mut env = cli_env(root);
     if let Some(tok) = run_token { env.insert(crate::mcp::binding::ENV_RUN_TOKEN.into(), tok.into()); }
     // Background runs never inherit a chat actor marker (it would give their MCP server the chat tool subset).
-    let stripped: Vec<&str> = STRIPPED_ENV.iter().copied().chain([crate::mcp::ENV_MCP_ACTOR]).collect();
+    let stripped: Vec<&str> = STRIPPED_ENV.iter().copied().chain([crate::mcp::ENV_MCP_ACTOR, crate::chat_spawns::ENV_SPAWN_NONCE, crate::chat_spawns::ENV_SPAWN_URL]).collect();
     let out = runtime::run_with_env(root, &inv.args, timeout as f64, Some(cwd), inv.stdin.as_deref(), &env, &stripped);
     Ok(CliRunResult::from_parsed(parse_output_full(&cfg.provider, out.code, &out.stdout, &out.stderr), out.code, round_dur(started), inv.preview, false))
 }
@@ -1203,6 +1203,13 @@ pub fn build_chat_invocation(
 
 pub struct ChatPermissionChannel { pub nonce: String, pub url: String }
 
+/// The chat run's sub-agent channel (`crate::chat_spawns`): its registry nonce and the server's spawn endpoint.
+pub struct ChatSpawnChannel { pub nonce: String, pub url: String }
+
+/// Per-run channels a chat CLI's MCP server talks back on (all optional).
+#[derive(Default)]
+pub struct ChatChannels { pub permission: Option<ChatPermissionChannel>, pub spawn: Option<ChatSpawnChannel> }
+
 /// Silence after a `result` before a still-open steer stdin is closed anyway, so a missed close cannot hang the run.
 /// Closing never loses a steer already written: claude still answers everything queued on stdin before it exits.
 pub const STEER_IDLE_CLOSE: Duration = Duration::from_secs(2);
@@ -1259,7 +1266,7 @@ impl ClaudeSteerPipe {
 
 #[allow(clippy::too_many_arguments)]
 pub fn execute_chat(
-    root: &Path, cfg: &BrainConfig, prompt: &str, images: &ChatImages, session_id: &str, domain: &str, permission: Option<&ChatPermissionChannel>, ctl: &runtime::RunControl,
+    root: &Path, cfg: &BrainConfig, prompt: &str, images: &ChatImages, session_id: &str, domain: &str, channels: &ChatChannels, ctl: &runtime::RunControl,
 ) -> Result<CliRunResult> {
     if !CHAT_PROVIDERS.contains(&cfg.provider.as_str()) {
         return Err(format!("{} 不支持对话模式（对话仅支持 {}）", cfg.provider, CHAT_PROVIDERS.join(" / ")));
@@ -1274,9 +1281,16 @@ pub fn execute_chat(
         let mut mcp_args = vec!["--root".into(), root.to_string_lossy().into_owned(), "--actor".into(), "chat".into()];
         if !session_id.trim().is_empty() { mcp_args.extend(["--chat-session".into(), session_id.trim().into()]); }
         let mut server = json!({"command": mcp_binary_path().to_string_lossy(), "args": mcp_args});
-        if let Some(p) = permission.filter(|_| cfg.chat_permission_mode == ChatPermissionMode::Review) {
-            server["env"] = json!({ crate::chat_permissions::ENV_RUN_NONCE: p.nonce, crate::chat_permissions::ENV_PERMISSION_URL: p.url });
+        let mut env = serde_json::Map::new();
+        if let Some(p) = channels.permission.as_ref().filter(|_| cfg.chat_permission_mode == ChatPermissionMode::Review) {
+            env.insert(crate::chat_permissions::ENV_RUN_NONCE.into(), json!(p.nonce));
+            env.insert(crate::chat_permissions::ENV_PERMISSION_URL.into(), json!(p.url));
         }
+        if let Some(sp) = channels.spawn.as_ref() {
+            env.insert(crate::chat_spawns::ENV_SPAWN_NONCE.into(), json!(sp.nonce));
+            env.insert(crate::chat_spawns::ENV_SPAWN_URL.into(), json!(sp.url));
+        }
+        if !env.is_empty() { server["env"] = Value::Object(env); }
         (Some(util::write_temp_json("zeno-chat-mcp-", &json!({"mcpServers": {"zeno": server}}))?), None)
     };
     let inv = build_chat_invocation(cfg, &binary, &access, mcp_file.as_ref().map(|f| f.path()), agy_settings_file.as_ref().map(|f| f.path()), prompt, &images.files)?;
@@ -1287,6 +1301,10 @@ pub fn execute_chat(
     if cfg.provider == "agy" {
         extra.insert(crate::mcp::ENV_MCP_ACTOR.into(), "chat".into());
         if util::valid_store_id(session_id.trim()) { extra.insert(crate::mcp::ENV_CHAT_SESSION.into(), session_id.trim().into()); }
+        if let Some(sp) = channels.spawn.as_ref() {
+            extra.insert(crate::chat_spawns::ENV_SPAWN_NONCE.into(), sp.nonce.clone());
+            extra.insert(crate::chat_spawns::ENV_SPAWN_URL.into(), sp.url.clone());
+        }
     }
     let started = Instant::now();
     let out = runtime::run_controlled(root, &inv.args, chat_timeout(cfg) as f64, Some(root), inv.stdin.as_deref(), &extra, STRIPPED_ENV, ctl);
@@ -1307,7 +1325,7 @@ pub fn execute_chat(
 #[allow(clippy::too_many_arguments)]
 pub fn execute_chat_streaming(
     root: &Path, cfg: &BrainConfig, prompt: &str, images: &ChatImages, session_id: &str, domain: &str,
-    permission: Option<&ChatPermissionChannel>, cancel: Option<&(dyn Fn() -> bool + Sync)>, steer: Option<std::sync::Arc<ClaudeSteerPipe>>,
+    channels: &ChatChannels, cancel: Option<&(dyn Fn() -> bool + Sync)>, steer: Option<std::sync::Arc<ClaudeSteerPipe>>,
     on_event: &mut dyn FnMut(ChatStreamEvent),
 ) -> Result<CliRunResult> {
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
@@ -1338,7 +1356,7 @@ pub fn execute_chat_streaming(
         })),
     };
     let res = std::thread::scope(|scope| {
-        let run = scope.spawn(move || { let ctl = ctl; execute_chat(root, cfg, prompt, images, session_id, domain, permission, &ctl) });
+        let run = scope.spawn(move || { let ctl = ctl; execute_chat(root, cfg, prompt, images, session_id, domain, channels, &ctl) });
         for ev in rx { on_event(ev); }
         run.join().unwrap_or_else(|_| Err("chat CLI runner panicked".into()))
     });
@@ -1443,15 +1461,17 @@ mod tests {
     #[test]
     fn agy_full_access_settings_are_passed_to_the_process() {
         let root = util::test_root();
-        let stub = write_exec_script(root.path(), "fake-agy.sh", "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--settings\" ]; then shift; cat \"$1\" > captured-settings.json; fi; shift; done\ncat > captured-prompt.txt\nprintf '%s' \"$ZENO_CHAT_SESSION\" > captured-session.txt\nprintf '%s' \"$ZENO_MCP_ACTOR\" > captured-actor.txt\nprintf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"ok\"}}'\n");
+        let stub = write_exec_script(root.path(), "fake-agy.sh", "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--settings\" ]; then shift; cat \"$1\" > captured-settings.json; fi; shift; done\ncat > captured-prompt.txt\nprintf '%s' \"$ZENO_CHAT_SESSION\" > captured-session.txt\nprintf '%s' \"$ZENO_MCP_ACTOR\" > captured-actor.txt\nprintf '%s|%s' \"$ZENO_CHAT_SPAWN_NONCE\" \"$ZENO_CHAT_SPAWN_URL\" > captured-spawn.txt\nprintf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"ok\"}}'\n");
         let cfg = BrainConfig { provider: "agy".into(), binary: stub.to_string_lossy().into(), chat_permission_mode: ChatPermissionMode::FullAccess, ..Default::default() };
-        let res = execute_chat(root.path(), &cfg, "hello", &Default::default(), "s_fullagy", "all", None, &Default::default()).unwrap();
+        let spawn = ChatSpawnChannel { nonce: "sp4wn-agy".into(), url: "http://127.0.0.1:9/api/chat/spawn".into() };
+        let res = execute_chat(root.path(), &cfg, "hello", &Default::default(), "s_fullagy", "all", &ChatChannels { spawn: Some(spawn), ..Default::default() }, &Default::default()).unwrap();
         assert!(res.ok && res.full_text == "ok", "{:?}", res.error);
         let st = util::read_json(&root.path().join("captured-settings.json"));
         assert_eq!((&st["allowNonWorkspaceAccess"], &st["enableTerminalSandbox"], &st["permissions"]["deny"]), (&json!(true), &json!(false), &json!([])));
         assert_eq!(util::read_json(&root.path().join("captured-prompt.txt"))["message"]["content"], "hello");
         assert_eq!(util::read_text(&root.path().join("captured-session.txt")).unwrap(), "s_fullagy", "agy's MCP server learns the chat session from the env");
         assert_eq!(util::read_text(&root.path().join("captured-actor.txt")).unwrap(), "chat", "agy's MCP server learns it serves a chat run from the env");
+        assert_eq!(util::read_text(&root.path().join("captured-spawn.txt")).unwrap(), "sp4wn-agy|http://127.0.0.1:9/api/chat/spawn", "agy's MCP server gets the spawn channel from the env");
     }
 
     #[test]
@@ -1603,7 +1623,7 @@ mod tests {
         let mut cfg = chat_cfg("claude");
         cfg.binary = stub.to_string_lossy().into();
         let ch = ChatPermissionChannel { nonce: "n0nce-abc".into(), url: "http://127.0.0.1:9/api/chat/permission/request".into() };
-        let res = execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", Some(&ch), &Default::default()).unwrap();
+        let res = execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", &ChatChannels { permission: Some(ch), ..Default::default() }, &Default::default()).unwrap();
         assert!(res.ok, "{:?}", res.error);
         let logged = std::fs::read_to_string(&log).unwrap();
         assert_eq!(PathBuf::from(logged.lines().next().unwrap()).canonicalize().unwrap(), root.path().canonicalize().unwrap());
@@ -1612,10 +1632,17 @@ mod tests {
         assert_eq!(logged.matches("n0nce-abc").count(), 1);
         assert!(!logged.contains("--bind-domain") && !logged.contains("--binding-file"));
 
-        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", None, &Default::default()).unwrap().ok);
+        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", &Default::default(), &Default::default()).unwrap().ok);
         assert!(!std::fs::read_to_string(&log).unwrap().contains("ZENO_CHAT_RUN_NONCE"));
+        // The spawn channel rides along in every permission mode (only the permission channel is review-only).
+        cfg.chat_permission_mode = ChatPermissionMode::FullAccess;
+        let channels = ChatChannels { spawn: Some(ChatSpawnChannel { nonce: "sp4wn-xyz".into(), url: "http://127.0.0.1:9/api/chat/spawn".into() }), ..Default::default() };
+        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", &channels, &Default::default()).unwrap().ok);
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(logged.contains("\"ZENO_CHAT_SPAWN_NONCE\": \"sp4wn-xyz\"") && logged.contains("\"ZENO_CHAT_SPAWN_URL\": \"http://127.0.0.1:9/api/chat/spawn\"") && !logged.contains("ZENO_CHAT_RUN_NONCE"), "{logged}");
+        cfg.chat_permission_mode = ChatPermissionMode::default();
         cfg.provider = "codex".into();
-        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", None, &Default::default()).is_err());
+        assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", &Default::default(), &Default::default()).is_err());
     }
 
     #[test]
@@ -1876,7 +1903,7 @@ mod tests {
         let wanted: Vec<String> = std::env::var("ZENO_REAL_PROVIDERS").unwrap_or_else(|_| "claude,agy".into()).split(',').map(str::to_string).collect();
         for (provider, model, images, prompt) in runs.iter().filter(|r| wanted.iter().any(|w| w == r.0)) {
             let cfg = BrainConfig { provider: (*provider).into(), model: (*model).into(), timeout_seconds: 240, chat_permission_mode: ChatPermissionMode::Review, ..Default::default() };
-            let res = execute_chat(r, &cfg, prompt, images, "s_realimg1", "personal", None, &Default::default()).unwrap();
+            let res = execute_chat(r, &cfg, prompt, images, "s_realimg1", "personal", &Default::default(), &Default::default()).unwrap();
             println!("[{provider} native_images={}] ok={} answer={}", !images.files.is_empty(), res.ok, res.full_text.trim());
             assert!(res.ok && res.full_text.to_uppercase().contains("ZEBRA"), "{provider}: {:?}", res.error);
         }
@@ -1893,7 +1920,7 @@ mod tests {
         let cfg = BrainConfig { provider: "claude".into(), model: "haiku".into(), timeout_seconds: 240, chat_permission_mode: ChatPermissionMode::FullAccess, ..Default::default() };
         let pipe = std::sync::Arc::new(ClaudeSteerPipe::default());
         let (id, mut seen, mut sent) = ("44444444-4444-4444-8444-444444444444", vec![], false);
-        let res = execute_chat_streaming(r, &cfg, "Run the bash command `sleep 6; echo step-done` and then tell me its output in one line.", &Default::default(), "s_realsteer", "all", None, None, Some(pipe.clone()), &mut |ev| {
+        let res = execute_chat_streaming(r, &cfg, "Run the bash command `sleep 6; echo step-done` and then tell me its output in one line.", &Default::default(), "s_realsteer", "all", &Default::default(), None, Some(pipe.clone()), &mut |ev| {
             if !sent && matches!(ev, ChatStreamEvent::ToolStart { .. }) { sent = pipe.send(id, "Also: end your final answer with the word BANANA."); }
             seen.push(ev);
         }).unwrap();
@@ -1921,7 +1948,7 @@ mod tests {
         let mut cfg = chat_cfg("claude");
         cfg.binary = stub.to_string_lossy().into();
         let mut seen = vec![];
-        let res = execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_stream1", "all", None, None, None, &mut |ev| seen.push((Instant::now(), ev))).unwrap();
+        let res = execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_stream1", "all", &Default::default(), None, None, &mut |ev| seen.push((Instant::now(), ev))).unwrap();
         let returned = Instant::now();
         assert!(res.ok && res.full_text == "最终回答" && res.usage.metered, "{:?}", res.error);
         let deltas: Vec<_> = seen.iter().filter_map(|(at, ev)| match ev { ChatStreamEvent::TextDelta(t) => Some((*at, t.as_str())), _ => None }).collect();
@@ -1933,7 +1960,7 @@ mod tests {
         let stop = || saw_delta.load(std::sync::atomic::Ordering::Relaxed);
         write_exec_script(root.path(), "fake-claude-stream.sh", &format!("#!/bin/sh\ncat >/dev/null\n{}sleep 30\n", quote(&lines[2])));
         let mut got = vec![];
-        let res = execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_stream2", "all", None, Some(&stop), None, &mut |ev| {
+        let res = execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_stream2", "all", &Default::default(), Some(&stop), None, &mut |ev| {
             saw_delta.store(true, std::sync::atomic::Ordering::Relaxed);
             got.push(ev);
         }).unwrap();
@@ -1977,7 +2004,7 @@ mod tests {
 
     fn run_steered(root: &Path, cfg: &BrainConfig, pipe: &std::sync::Arc<ClaudeSteerPipe>, steer_on: &str) -> (CliRunResult, Vec<ChatStreamEvent>, Instant) {
         let (mut seen, started) = (vec![], Instant::now());
-        let res = execute_chat_streaming(root, cfg, "hi", &Default::default(), "s_steer1", "all", None, None, Some(pipe.clone()), &mut |ev| {
+        let res = execute_chat_streaming(root, cfg, "hi", &Default::default(), "s_steer1", "all", &Default::default(), None, Some(pipe.clone()), &mut |ev| {
             if ev == ChatStreamEvent::TextDelta(steer_on.into()) { assert!(pipe.send("11111111-1111-4111-8111-111111111111", "补充：最后加 BANANA")); }
             seen.push(ev);
         }).unwrap();
@@ -2025,7 +2052,7 @@ mod tests {
         let mut run = |script: String| {
             let stub = write_exec_script(root.path(), "fake-claude-noresult.sh", &script);
             cfg.binary = stub.to_string_lossy().into();
-            execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_nores", "all", None, None, None, &mut |_| {}).unwrap()
+            execute_chat_streaming(root.path(), &cfg, "hi", &Default::default(), "s_nores", "all", &Default::default(), None, None, &mut |_| {}).unwrap()
         };
         let mut script = format!("#!/bin/sh\ncat >/dev/null\n{}", lines[..4].iter().map(|l| quote(l)).collect::<String>());
         let res = run(script.clone());

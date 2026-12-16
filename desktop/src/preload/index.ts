@@ -13,6 +13,7 @@ export interface CalendarAccessResult {
 }
 
 export interface OpenLocalFileResult { ok: boolean; path?: string; error?: string }
+export interface PickDirectoryResult { ok: boolean; canceled?: boolean; path?: string; error?: string }
 
 const subscribe = <T>(channel: string, cb: (value: T) => void): (() => void) => {
   const listener = (_e: Electron.IpcRendererEvent, value: T) => cb(value);
@@ -28,6 +29,8 @@ contextBridge.exposeInMainWorld("zenoDesktop", {
   openPath: (kind: "logs" | "workspace"): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:open-path", kind),
   openLocalFile: (filePath: string, opts?: { reveal?: boolean }): Promise<OpenLocalFileResult> =>
     ipcRenderer.invoke("zeno:open-local-file", filePath, opts),
+  pickDirectory: (opts?: { title?: string; defaultPath?: string }): Promise<PickDirectoryResult> =>
+    ipcRenderer.invoke("zeno:pick-directory", opts),
   requestCalendarAccess: (): Promise<CalendarAccessResult> => ipcRenderer.invoke("zeno:calendar-request-access"),
   windowControl: (action: WindowControlAction): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:window-control", action),
   onAction: (cb: (action: DesktopAction) => void): (() => void) => subscribe("zeno:action", cb),

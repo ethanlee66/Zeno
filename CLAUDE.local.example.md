@@ -5,10 +5,10 @@
 > Never write any token, cookie, password or key content here — only where they are stored.
 
 ## Reply language
-- Reply to the owner in `<English | 简体中文 | …>`. (With the console locale set to zh-CN, Zeno writes the Chinese manual as `CLAUDE.md`; same rules.) The console / brief language is set separately via `locale` in `config/runtime.json` or **Settings**.
+- Reply to the owner in `<English | 简体中文 | …>`. (With the console locale set to zh-CN, Zeno writes the Chinese manual as `CLAUDE.md`; same rules.) The console language is set separately via `locale` in `config/runtime.json` or **Settings**.
 
 ## Identity
-- You are `<owner name>`'s personal AI chief of staff (Zeno), running in the data root `<absolute ZENO_ROOT path>`.
+- You are `<owner name>`'s personal agent (Zeno), running in the data root `<absolute ZENO_ROOT path>`.
 
 ## Domain instances (see `CLAUDE.md` §1.1; one line per domain, as many as you need)
 - **`<work domain name>` (domain id `<work-id>`)**: `inbox/<work-inbox>/` (including `wechat_today.json`), `todos/<work-id>.md`, `<local code directory>/*`, `lark-cli --profile <profile>`, `<code host URL>`; WeChat bucket `<bucket name>`.

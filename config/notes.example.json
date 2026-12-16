@@ -1,0 +1,26 @@
+{
+  "_comment": "Copy to config/notes.json (gitignored) or configure in Console → Settings → Domains & sources → Obsidian. Each domain binds to its own independent local Obsidian vault directory (no overlap or nesting between domains). Paths must stay outside the Zeno data root.",
+  "version": 1,
+  "domains": {
+    "work": {
+      "enabled": false,
+      "root_dir": "/path/to/vaults/Work",
+      "vault_name": "Work",
+      "inbox_subdir": "Inbox/Zeno",
+      "exclude_dirs": [".obsidian", ".trash", "Templates", "Attachments"],
+      "index_for_search": true,
+      "allow_ai_write": true,
+      "export_memory_view": false
+    },
+    "personal": {
+      "enabled": false,
+      "root_dir": "/path/to/vaults/Personal",
+      "vault_name": "Personal",
+      "inbox_subdir": "Inbox/Zeno",
+      "exclude_dirs": [".obsidian", ".trash", "Templates", "Attachments"],
+      "index_for_search": true,
+      "allow_ai_write": true,
+      "export_memory_view": false
+    }
+  }
+}

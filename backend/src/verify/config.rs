@@ -9,16 +9,6 @@ pub const HARD_MAX_FIX_ROUNDS: u32 = 3;
 /// Accepted range of `coding_loop.general.max_input_mb` / `max_delivery_mb` (parse clamps, the console validates).
 pub const GENERAL_MB_RANGE: (u64, u64) = (1, 1024);
 
-#[derive(Clone, Debug, Serialize)]
-pub struct ReviewerConfig {
-    pub engine: String,
-    pub model: String,
-    pub effort: String,
-    pub cross_model_for_t3: bool,
-    /// Model used for T3-tier reviews when `cross_model_for_t3` (falls back to `model`, then the brain's model).
-    pub t3_model: String,
-}
-
 /// `coding_loop.general`: non-code (session-directory) task review (design `task-sessions.md` §3.5). Its domain scope
 /// is independent of the code loop's; the `repos` pilot list never applies here.
 #[derive(Clone, Debug, Serialize)]
@@ -64,6 +54,16 @@ pub struct ModelsConfig {
     pub general: TypeModel,
 }
 
+/// One `coding_loop.models_by_runner.<runner id>` entry: the runner's own default models (same rows as
+/// [`ModelsConfig`]; missing keys ⇒ unset) plus when the console last saved it. Serialised in the stored shape
+/// `{default, code, general, updated_at}`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct RunnerModels {
+    #[serde(flatten)]
+    pub models: ModelsConfig,
+    pub updated_at: Option<String>,
+}
+
 /// The `coding_loop.models.<type>` token meaning "runner's own default, skip the global default".
 pub const RUNNER_DEFAULT_TOKEN: &str = "runner_default";
 
@@ -75,20 +75,20 @@ pub struct CodingLoopConfig {
     pub exclude_domains: Vec<String>,
     pub max_concurrent: usize,
     pub max_fix_rounds: u32,
+    /// Time budget of verification + automatic rework (the only budget wall since the AI reviewer was removed).
     pub budget_minutes: i64,
-    pub max_llm_calls: u32,
     pub gate_timeout_secs: u64,
     pub total_gate_timeout_secs: u64,
     pub allow_auto_detect_gates: bool,
-    pub reviewer: ReviewerConfig,
     pub notify_on_harvest: bool,
     pub auto_draft_reply: bool,
-    /// Read-only pre-dispatch locating cap (design §4: 60 s).
-    pub predispatch_timeout_secs: u64,
     /// Pilot repositories (canonical paths): `None` (key absent) ⇒ every repo, `Some([])` ⇒ none.
     pub repos: Option<Vec<String>>,
     pub general: GeneralConfig,
+    /// Legacy flat block: used for a runner that has no `models_by_runner` entry.
     pub models: ModelsConfig,
+    /// Per-runner default models keyed by runner id (`codex`, `agy`, `external:t3` …); an entry is authoritative.
+    pub models_by_runner: BTreeMap<String, RunnerModels>,
 }
 
 /// Canonical form used to store and compare repository paths (`~` expanded, symlinks resolved when it exists).
@@ -100,7 +100,6 @@ pub fn canonical_repo(raw: &str) -> String {
 fn str_list(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().map(s).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
-fn str_or(v: &Value, default: &str) -> String { let t = s(v); if t.trim().is_empty() { default.into() } else { t.trim().into() } }
 
 fn mb(v: &Value, default: u64) -> u64 { v.as_u64().unwrap_or(default).clamp(GENERAL_MB_RANGE.0, GENERAL_MB_RANGE.1) }
 
@@ -128,8 +127,27 @@ pub fn models_from_value(v: &Value) -> ModelsConfig {
     ModelsConfig { default: model_sel_from_value(&v["default"]), code: row(&v["code"]), general: row(&v["general"]) }
 }
 
+/// `coding_loop.models_by_runner`: object entries only (other values and empty ids are ignored).
+pub fn models_by_runner_from_value(v: &Value) -> BTreeMap<String, RunnerModels> {
+    v.as_object().into_iter().flatten().filter(|(id, e)| !id.trim().is_empty() && e.is_object()).map(|(id, e)| {
+        let at = s(&e["updated_at"]).trim().to_string();
+        (id.clone(), RunnerModels { models: models_from_value(e), updated_at: (!at.is_empty()).then_some(at) })
+    }).collect()
+}
+
+/// Effective default models for `runner_id`: its `models_by_runner` entry when present (authoritative, no per-key
+/// fall-through), else the legacy `models` block (also for an empty id).
+pub fn models_for(cfg: &CodingLoopConfig, runner_id: &str) -> ModelsConfig {
+    cfg.models_by_runner.get(runner_id).map_or_else(|| cfg.models.clone(), |e| e.models.clone())
+}
+
+/// Config path of the block [`models_for`] reads (`coding_loop.models_by_runner.<id>` or `coding_loop.models`).
+pub fn models_path(cfg: &CodingLoopConfig, runner_id: &str) -> String {
+    if cfg.models_by_runner.contains_key(runner_id) { format!("coding_loop.models_by_runner.{runner_id}") } else { "coding_loop.models".into() }
+}
+
 pub fn from_value(cfg: &Value) -> CodingLoopConfig {
-    let r = &cfg["reviewer"];
+    // `reviewer` and `max_llm_calls` (removed with the AI reviewer, 2026-12-15) are ignored when a file still holds them.
     CodingLoopConfig {
         enabled: cfg["enabled"] == true,
         // M1+M2 ship advisory only; `active` is accepted (persisted) but behaves as advisory until M3.
@@ -139,20 +157,11 @@ pub fn from_value(cfg: &Value) -> CodingLoopConfig {
         max_concurrent: cfg["max_concurrent"].as_u64().unwrap_or(1).clamp(1, 2) as usize,
         max_fix_rounds: cfg["max_fix_rounds"].as_u64().unwrap_or(2).clamp(1, HARD_MAX_FIX_ROUNDS as u64) as u32,
         budget_minutes: cfg["budget_minutes"].as_i64().unwrap_or(25).clamp(5, 120),
-        max_llm_calls: cfg["max_llm_calls"].as_u64().unwrap_or(6).clamp(1, 20) as u32,
         gate_timeout_secs: cfg["gate_timeout_secs"].as_u64().unwrap_or(180).clamp(10, 1800),
         total_gate_timeout_secs: cfg["total_gate_timeout_secs"].as_u64().unwrap_or(420).clamp(10, 3600),
         allow_auto_detect_gates: cfg["allow_auto_detect_gates"].as_bool().unwrap_or(true),
-        reviewer: ReviewerConfig {
-            engine: str_or(&r["engine"], super::reviewer::ENGINE_READONLY),
-            model: s(&r["model"]).trim().into(),
-            effort: str_or(&r["effort"], "medium"),
-            cross_model_for_t3: r["cross_model_for_t3"].as_bool().unwrap_or(true),
-            t3_model: s(&r["t3_model"]).trim().into(),
-        },
         notify_on_harvest: cfg["notify_on_harvest"] == true,
         auto_draft_reply: cfg["auto_draft_reply"].as_bool().unwrap_or(true),
-        predispatch_timeout_secs: cfg["predispatch_timeout_secs"].as_u64().unwrap_or(60).clamp(30, 300),
         repos: cfg.get("repos").filter(|v| !v.is_null()).map(|v| {
             let mut out: Vec<String> = vec![];
             for p in str_list(v).iter().map(|p| canonical_repo(p)) { if !out.contains(&p) { out.push(p); } }
@@ -160,6 +169,7 @@ pub fn from_value(cfg: &Value) -> CodingLoopConfig {
         }),
         general: general_from_value(&cfg["general"]),
         models: models_from_value(&cfg["models"]),
+        models_by_runner: models_by_runner_from_value(&cfg["models_by_runner"]),
     }
 }
 
@@ -219,8 +229,11 @@ mod tests {
     fn defaults_are_disabled_advisory_and_clamped() {
         let d = from_value(&Value::Null);
         assert!(!d.enabled && d.mode == "advisory" && d.max_concurrent == 1 && d.max_fix_rounds == 2 && d.gate_timeout_secs == 180 && d.total_gate_timeout_secs == 420);
-        assert_eq!((d.reviewer.engine.as_str(), d.budget_minutes, d.max_llm_calls), ("readonly", 25, 6));
-        assert_eq!(from_value(&json!({"reviewer": {"engine": "agy_readonly"}})).reviewer.engine, "agy_readonly", "legacy alias kept");
+        assert_eq!(d.budget_minutes, 25);
+        // Keys of the removed AI reviewer still parse (ignored).
+        let legacy = from_value(&json!({"reviewer": {"engine": "agy_readonly", "effort": "high"}, "max_llm_calls": 3, "budget_minutes": 30}));
+        assert_eq!(legacy.budget_minutes, 30);
+        assert!(serde_json::to_value(&legacy).unwrap().get("reviewer").is_none());
         let c = from_value(&json!({"enabled": true, "mode": "active", "max_concurrent": 9, "max_fix_rounds": 7}));
         assert!(c.enabled && c.mode == "active" && c.max_concurrent == 2 && c.max_fix_rounds == HARD_MAX_FIX_ROUNDS);
         assert_eq!(from_value(&json!({"mode": "yolo"})).mode, "advisory");

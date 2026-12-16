@@ -14,42 +14,17 @@ import { CodingLoopMetricsCard } from "./CodingLoopMetricsCard";
 import { StatusDot } from "./FormBits";
 import { HealthBanner } from "./HealthBanner";
 import type { SettingsSection } from "./SettingsModal";
-import { Badge, Button, CopyIcon, Input, SegmentedControl, Select, Switch, Tooltip, type BadgeTone } from "./ui";
+import { Badge, Button, CopyIcon, Input, SegmentedControl, Switch, Tooltip, type BadgeTone } from "./ui";
 
 type StatusTab = "overview" | "schedules" | "system";
 type LogChannel = "all" | "event" | "feishu";
-type RhythmKind = "reminders" | "morning-brief" | "evening-wrapup" | "weekly-review";
+/** Kinds accepted by `/api/rhythm/run`. */
+type JobKind = "reminders" | "housekeeping";
 
-const DEFAULT_SCHEDULES: SchedulesConfig = {
-  reminders: { enabled: true, interval_minutes: 2 },
-  morning_brief: { enabled: true, time: "08:30", days: [1, 2, 3, 4, 5, 6, 7] },
-  evening_wrapup: { enabled: true, time: "22:30", days: [1, 2, 3, 4, 5, 6, 7] },
-  weekly_review: { enabled: true, time: "20:00", days: [7] },
-};
+const DEFAULT_SCHEDULES: SchedulesConfig = { reminders: { enabled: true, interval_minutes: 2 } };
 
-const sm = () => tr().settings.status;
-const weekdayOptions = () => sm().weekdays.map((label, i) => ({ value: String(i + 1), label }));
-
-// Text fields are getters so they follow the active locale.
-const rhythm = (key: keyof SchedulesConfig, kind: RhythmKind, lastField: keyof OverviewResponse["event_state"], placeholder?: string) => ({
-  key, kind, lastField, placeholder,
-  get title() { return sm().rhythm[key].title; },
-  get runLabel() { return sm().rhythm[key].run; },
-  get doneLabel() { return sm().rhythm[key].done; },
-});
-const RHYTHM_META = [
-  rhythm("reminders", "reminders", "last_reminders_at"),
-  rhythm("morning_brief", "morning-brief", "last_morning_brief_at", "08:30"),
-  rhythm("evening_wrapup", "evening-wrapup", "last_evening_wrapup_at", "22:30"),
-  rhythm("weekly_review", "weekly-review", "last_weekly_review_at", "20:00"),
-];
-
-const cloneSchedules = (s: SchedulesConfig): SchedulesConfig => ({
-  reminders: { ...s.reminders },
-  morning_brief: { ...s.morning_brief, days: [...s.morning_brief.days] },
-  evening_wrapup: { ...s.evening_wrapup, days: [...s.evening_wrapup.days] },
-  weekly_review: { ...s.weekly_review, days: [...s.weekly_review.days] },
-});
+// Only `reminders` is configurable; drop keys an older backend may still return.
+const cloneSchedules = (s: SchedulesConfig): SchedulesConfig => ({ reminders: { ...DEFAULT_SCHEDULES.reminders, ...s.reminders } });
 
 export interface StatusPanelProps {
   data: OverviewResponse | null;
@@ -79,6 +54,16 @@ function mailDisplayName(raw: string, fallbackId: string): string {
   return (m ? m[1] : raw).trim() || fallbackId;
 }
 
+function JobFooter({ lastAt, runLabel, running, disabled, onRun }: { lastAt?: string; runLabel: string; running: boolean; disabled: boolean; onRun: () => void }) {
+  const ts = useT().settings.status;
+  return (
+    <div className="flex items-center justify-between gap-2 border-t border-stone-100 pt-2.5 text-xs text-stone-400">
+      <span className="font-mono text-2xs">{ts.lastRun(formatShortTime(lastAt))}</span>
+      <Button variant="secondary" size="xs" disabled={disabled} loading={running} onClick={onRun}>{runLabel}</Button>
+    </div>
+  );
+}
+
 export function StatusPanel({
   data, desktopInfo, syncing, onSync, onReload, onPatchDesktop, onOpenSection, onToast, onDirtyChange, onBusyChange,
 }: StatusPanelProps) {
@@ -89,7 +74,7 @@ export function StatusPanel({
 
   const [triaging, setTriaging] = useState(false);
   const [catchupRunning, setCatchupRunning] = useState(false);
-  const [rhythmRunning, setRhythmRunning] = useState<RhythmKind | null>(null);
+  const [jobRunning, setJobRunning] = useState<JobKind | null>(null);
   const [cmdOutput, setCmdOutput] = useState<{ title: string; text: string } | null>(null);
 
   const [savedSchedules, setSavedSchedules] = useState<SchedulesConfig>(() => cloneSchedules(data?.schedules ?? data?.events_config?.schedules ?? DEFAULT_SCHEDULES));
@@ -170,16 +155,16 @@ export function StatusPanel({
     }
   }
 
-  async function handleRunRhythm(kind: RhythmKind) {
-    setRhythmRunning(kind);
-    const meta = RHYTHM_META.find((r) => r.kind === kind);
+  async function handleRunJob(kind: JobKind) {
+    setJobRunning(kind);
+    const meta = ts.rhythm[kind];
     try {
       const res = await runRhythm(kind);
       if (res.stdout || res.stderr) {
-        setCmdOutput({ title: ts.rhythmOutput(meta?.title ?? kind), text: res.stdout || res.stderr || "" });
+        setCmdOutput({ title: ts.rhythmOutput(meta.title), text: res.stdout || res.stderr || "" });
       }
       if (res.ok) {
-        onToast(res.busy ? ts.backgroundBusy : meta?.doneLabel ?? ts.done);
+        onToast(res.busy ? ts.backgroundBusy : meta.done);
         await onReload();
       } else {
         onToast(res.error || res.stderr || ts.rhythmFailed);
@@ -187,7 +172,7 @@ export function StatusPanel({
     } catch (err) {
       onToast(errMsg(err, ts.rhythmError));
     } finally {
-      setRhythmRunning(null);
+      setJobRunning(null);
     }
   }
 
@@ -249,7 +234,6 @@ export function StatusPanel({
   if (!data) return null;
 
   const runningDaemons = data.daemons.filter((d) => d.running || d.loaded).length;
-  const enabledRhythms = RHYTHM_META.filter((item) => schedulesDraft[item.key].enabled).length;
   const totalLogsCount = eventLogs.length + feishuLogs.length;
 
   return (
@@ -274,7 +258,6 @@ export function StatusPanel({
                   {schedulesDirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-label={ts.unsavedChanges} />}
                 </span>
               ),
-              count: `${enabledRhythms}/${RHYTHM_META.length}`,
             },
             {
               value: "system",
@@ -498,73 +481,32 @@ export function StatusPanel({
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {RHYTHM_META.map((item) => {
-                const rule = schedulesDraft[item.key];
-                return (
-                  <div
-                    key={item.key}
-                    className={`flex flex-col justify-between space-y-3 rounded-xl border p-3.5 transition ${
-                      rule.enabled ? "border-stone-200/90 bg-white" : "border-stone-200/70 bg-stone-50/50 opacity-70"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="text-sm font-semibold text-stone-900">{item.title}</div>
-                      <Switch
-                        checked={rule.enabled}
-                        onCheckedChange={(enabled) => setSchedulesDraft((p) => ({ ...p, [item.key]: { ...p[item.key], enabled } }))}
-                        aria-label={ts.enableAria(item.title)}
-                      />
-                    </div>
+              <div className={`flex flex-col justify-between space-y-3 rounded-xl border p-3.5 transition ${schedulesDraft.reminders.enabled ? "border-stone-200/90 bg-white" : "border-stone-200/70 bg-stone-50/50 opacity-70"}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-sm font-semibold text-stone-900">{ts.rhythm.reminders.title}</div>
+                  <Switch
+                    checked={schedulesDraft.reminders.enabled}
+                    onCheckedChange={(enabled) => setSchedulesDraft((p) => ({ ...p, reminders: { ...p.reminders, enabled } }))}
+                    aria-label={ts.enableAria(ts.rhythm.reminders.title)}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
+                  <span>{ts.every}</span>
+                  <Input
+                    size="sm" type="number" min={1} max={10} value={schedulesDraft.reminders.interval_minutes}
+                    onChange={(e) => setSchedulesDraft((p) => ({ ...p, reminders: { ...p.reminders, interval_minutes: Math.min(10, Math.max(1, Number(e.target.value) || 2)) } }))}
+                    wrapperClassName="w-20" className="font-mono"
+                  />
+                  <span>{ts.minutesCheck}</span>
+                </div>
+                <JobFooter lastAt={data.event_state.last_reminders_at} runLabel={ts.rhythm.reminders.run} running={jobRunning === "reminders"} disabled={jobRunning !== null} onRun={() => void handleRunJob("reminders")} />
+              </div>
 
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
-                      {item.key === "reminders" ? (
-                        <>
-                          <span>{ts.every}</span>
-                          <Input
-                            size="sm" type="number" min={1} max={10} value={schedulesDraft.reminders.interval_minutes}
-                            onChange={(e) => setSchedulesDraft((p) => ({ ...p, reminders: { ...p.reminders, interval_minutes: Math.min(10, Math.max(1, Number(e.target.value) || 2)) } }))}
-                            wrapperClassName="w-20" className="font-mono"
-                          />
-                          <span>{ts.minutesCheck}</span>
-                        </>
-                      ) : item.key === "weekly_review" ? (
-                        <>
-                          <span>{ts.weekly}</span>
-                          <Select
-                            size="md"
-                            value={String(schedulesDraft.weekly_review.days[0] ?? 7)}
-                            onValueChange={(v) => setSchedulesDraft((p) => ({ ...p, weekly_review: { ...p.weekly_review, days: [Number(v) || 7] } }))}
-                            options={weekdayOptions()}
-                            triggerClassName="w-24"
-                          />
-                          <Input
-                            size="sm" value={schedulesDraft.weekly_review.time}
-                            onChange={(e) => setSchedulesDraft((p) => ({ ...p, weekly_review: { ...p.weekly_review, time: e.target.value } }))}
-                            placeholder={item.placeholder} wrapperClassName="w-24" className="font-mono"
-                          />
-                        </>
-                      ) : (
-                        <>
-                          <span>{ts.daily}</span>
-                          <Input
-                            size="sm" value={schedulesDraft[item.key].time}
-                            onChange={(e) => setSchedulesDraft((p) => ({ ...p, [item.key]: { ...p[item.key], time: e.target.value } }))}
-                            placeholder={item.placeholder} wrapperClassName="w-24" className="font-mono"
-                          />
-                          {ts.trigger && <span>{ts.trigger}</span>}
-                        </>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 border-t border-stone-100 pt-2.5 text-xs text-stone-400">
-                      <span className="font-mono text-2xs">{ts.lastRun(formatShortTime(data.event_state[item.lastField]))}</span>
-                      <Button variant="secondary" size="xs" disabled={rhythmRunning !== null} loading={rhythmRunning === item.kind} onClick={() => void handleRunRhythm(item.kind)}>
-                        {item.runLabel}
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
+              <div className="flex flex-col justify-between space-y-3 rounded-xl border border-stone-200/90 bg-white p-3.5">
+                <div className="text-sm font-semibold text-stone-900">{ts.rhythm.housekeeping.title}</div>
+                <p className="text-xs leading-relaxed text-stone-500">{ts.housekeepingDesc}</p>
+                <JobFooter lastAt={data.event_state.last_housekeeping_at} runLabel={ts.rhythm.housekeeping.run} running={jobRunning === "housekeeping"} disabled={jobRunning !== null} onRun={() => void handleRunJob("housekeeping")} />
+              </div>
             </div>
 
             {cmdOutput && (

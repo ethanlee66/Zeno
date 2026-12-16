@@ -37,10 +37,10 @@ export default function ThinkingState({
             <span className="text-sm font-medium whitespace-nowrap text-ink-2" style={{ animation: "fade-in 350ms ease-out both" }}>{title}</span>
           )}
         </span>
-        {summary && <span className="truncate text-xs text-ink-3">{summary}</span>}
+        {summary && <span className="truncate text-xs tabular-nums text-ink-3">{summary}</span>}
         <svg
           width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ink-3)" strokeWidth="2.2"
-          strokeLinecap="round" strokeLinejoin="round" className="shrink-0 transition-transform duration-300"
+          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 transition-transform duration-300"
           style={{ transform: expanded ? "rotate(180deg)" : "rotate(0)" }}
         >
           <path d="M6 9l6 6 6-6" />

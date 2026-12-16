@@ -18,7 +18,7 @@ backend/target/release/zeno-server        # http://127.0.0.1:3721
 (cd desktop && pnpm install && pnpm dev)  # Electron app against the current checkout
 ```
 
-Use synthetic data only. Never commit anything from `inbox/`, `todos/*.md`, `memory/*.md`, `briefs/`, `state/` or real config files — `.gitignore` excludes them; ship changes to templates as `*.example.*`.
+Use synthetic data only. Never commit anything from `inbox/`, `todos/*.md`, `memory/*.md`, `state/` or real config files — `.gitignore` excludes them; ship changes to templates as `*.example.*`.
 
 ## Checks before opening a PR
 
@@ -45,7 +45,7 @@ The optional Cargo feature `wechat-vault` is for private builds only (its source
 
 ## Never commit data files
 
-Your own config, todos, briefs, inbox snapshots, memory, `state/`, `CLAUDE.local.md` and any databases belong in your data folder (default `~/ZenoData`, see [docs/configuration.md](docs/configuration.md)), never in the repository. `.gitignore` covers the usual paths, and the export scripts refuse to publish them; if `git status` ever shows such a file, move it to your data folder instead of committing it. Example and starter files (`*.example.*`, `todos/README.md`) are the only versioned config.
+Your own config, todos, inbox snapshots, memory, `state/`, `CLAUDE.local.md` and any databases belong in your data folder (default `~/ZenoData`, see [docs/configuration.md](docs/configuration.md)), never in the repository. `.gitignore` covers the usual paths, and the export scripts refuse to publish them; if `git status` ever shows such a file, move it to your data folder instead of committing it. Example and starter files (`*.example.*`, `todos/README.md`) are the only versioned config.
 
 ## For maintainers: editions and releases
 

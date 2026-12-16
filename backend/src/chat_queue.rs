@@ -216,6 +216,9 @@ pub(crate) fn decide(o: &Outcome, cancel_reason: Option<&str>, session_pending: 
 pub(crate) fn after_run(root: &Path, log: &RunLog) {
     if crate::runtime::cancelled() || !path(root, &log.session_id).is_file() { return; }
     let (sid, outcome, reason) = (&log.session_id, log.outcome(), log.cancel_reason());
+    // A sub-agent follow-up turn is not the owner's: however it ended (failed, cancelled, drafted a card), the queue
+    // goes on as before it ran.
+    if log.origin == chat::FOLLOWUP_CHANNEL { return apply(root, sid, AfterRun::Dispatch); }
     apply(root, sid, decide(&outcome, reason.as_deref(), || session_pending(root, sid)));
 }
 
@@ -226,10 +229,18 @@ fn apply(root: &Path, sid: &str, action: AfterRun) {
             let _ = with_queue(root, sid, |q| if !q.items.is_empty() && !q.paused { (q.paused, q.pause_reason) = (true, Some(reason.into())); });
         }
         AfterRun::Dispatch => {
+            // A sub-agent follow-up waiting for this session goes first; it re-checks the queue when it is done.
+            if crate::chat_followup::pending_for(root, sid) { return; }
             let q = load(root, sid);
             if !q.items.is_empty() && !q.paused { spawn_dispatch(root.to_path_buf(), sid.to_string()); }
         }
     }
+}
+
+/// Dispatches the next item when the queue is unpaused and the session idle (after sub-agent follow-ups ran).
+pub(crate) fn kick(root: &Path, sid: &str) {
+    if crate::runtime::cancelled() || !path(root, sid).is_file() || chat::session_running(sid) { return; }
+    apply(root, sid, AfterRun::Dispatch);
 }
 
 /// Same decision for an item queued while nothing runs, from the session's last persisted reply.
@@ -247,13 +258,14 @@ fn outcome_of_record(rec: &ChatRecord) -> Outcome {
     }
 }
 
-/// An unresolved task card or reply draft this session produced in the last 24h.
+/// An unresolved task card or reply draft this session produced in the last 24h. Chat sub-agent cards (`spawn`) never
+/// wait for the owner, even while still queued (`pending_approval`).
 pub(crate) fn session_pending(root: &Path, sid: &str) -> bool {
     let cutoff = chrono::Utc::now() - chrono::Duration::hours(PENDING_WINDOW_HOURS);
     let recent = |at: &str| chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|t| t > cutoff);
     if let Ok(reg) = Todos::new(root).registry() {
         let card = reg.domains.iter().any(|d| crate::proposals::read_domain_proposals(root, &d.id).iter()
-            .any(|p| p.session_id.as_deref() == Some(sid) && p.status == "pending_approval" && recent(&p.created_at)));
+            .any(|p| p.session_id.as_deref() == Some(sid) && p.spawn.is_none() && p.status == "pending_approval" && recent(&p.created_at)));
         if card { return true; }
     }
     let Ok(Some(sess)) = chat::read_session(root, sid) else { return false };

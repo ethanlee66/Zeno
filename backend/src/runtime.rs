@@ -25,7 +25,7 @@ const DAEMONS: [(&str, &str, &str); 6] = [
     ("prescreen", "prescreen", "30分钟 微信/飞书增量触发"),
     ("watch", "watch", "微信/手动目录 WatchPaths"),
     ("catchup", "catchup", "工作日 12:30/18:30 兜底预检"),
-    ("rhythms", "rhythms", "晨报 / 晚间复盘 / 周报"),
+    ("housekeeping", "housekeeping", "每日整理：归档已完成待办 / 规则提示 / 每周记忆体检"),
 ];
 
 static CANCELLED: AtomicBool = AtomicBool::new(false);
@@ -134,7 +134,7 @@ fn read_head(path: &Path, max: u64) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-/// Todo item lines (not the generated headings / template notes) or any brief containing CJK.
+/// Todo item lines (not the generated headings / template notes) containing CJK.
 fn owner_data_is_chinese(root: &Path) -> bool {
     let files = |dir: &str, ext: &str| -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten().map(|e| e.path())
@@ -142,10 +142,9 @@ fn owner_data_is_chinese(root: &Path) -> bool {
         out.sort();
         out
     };
-    let todo_hit = files("todos", "md").iter().any(|p| {
+    files("todos", "md").iter().any(|p| {
         read_head(p, 256 * 1024).lines().any(|l| { let t = l.trim_start(); (t.starts_with("- ") || t.starts_with("* ")) && has_cjk(t) })
-    });
-    todo_hit || files("briefs", "md").iter().rev().take(5).any(|p| has_cjk(&read_head(p, 64 * 1024)))
+    })
 }
 
 #[cfg(not(test))]
@@ -562,8 +561,6 @@ mod tests {
         assert_eq!(resolve_locale(r, &en_sys), (Locale::En, LocaleSource::System));
         write(r, "todos/personal.md", "# Personal\n- [ ] `P1` 买牛奶\n");
         assert_eq!(resolve_locale(r, &en_sys), (Locale::ZhCn, LocaleSource::Data));
-        std::fs::remove_file(r.join("todos/personal.md")).unwrap();
-        write(r, "briefs/2026-12-01.md", "# 简报\n");
         assert_eq!(resolve_locale(r, &none), (Locale::ZhCn, LocaleSource::Data));
         write(r, "config/runtime.json", r#"{"locale": "en"}"#);
         assert_eq!(resolve_locale(r, &zh_sys), (Locale::En, LocaleSource::Config));

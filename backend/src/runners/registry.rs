@@ -154,6 +154,7 @@ pub fn summary_list(root: &Path) -> Value {
             "available": avail.is_ok(),
             "error": avail.err(),
             "builtin": BUILTIN_IDS.contains(&caps.id.as_str()),
+            "allow_spawn": super::allow_spawn(root, &caps.id),
             "capabilities": caps,
         })
     }).collect();
@@ -202,6 +203,7 @@ pub fn put_api(root: &Path, body: &Value) -> Result<Http> {
     let mut tr = if doc["task_runner"].is_object() { doc["task_runner"].clone() } else { json!({}) };
     if !active.is_empty() { tr["active"] = json!(active); }
     if let Some(t) = timeout_secs { tr["timeout_secs"] = json!(t); }
+    if let Some(obj) = tr.as_object_mut() { obj.remove("spawn_daily_max"); }
     if body["runners_config"].is_object() { tr["runners"] = body["runners_config"].clone(); }
     if body["external"].is_object() { tr["external"] = serde_json::to_value(&external_map).unwrap_or_else(|_| json!({})); }
     doc["task_runner"] = tr;

@@ -3,8 +3,6 @@ const worktrees = {
   title: "会话工作树",
   subtitle: "Zeno 发起的任务会话留下的 git worktree 与会话目录；回收前逐项预览确认",
   count: "数量",
-  merged: "已合入",
-  dirty: "有改动",
   size: "占用空间",
   refresh: "刷新",
   loadFailed: "读取工作树失败",

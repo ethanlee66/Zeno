@@ -8,9 +8,6 @@
     "allow_all_domains": true,
     "default_domain": "all",
     "push_events": [
-      "morning_brief",
-      "evening_wrapup",
-      "weekly_review",
       "due_soon_15m",
       "session_proposal",
       "session_finished"

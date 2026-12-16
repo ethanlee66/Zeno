@@ -39,7 +39,7 @@ If external MCP clients, launchd plists or your own scripts still point at `back
 
 ## Separate data folder (code / data split)
 
-Zeno now keeps your data (config, todos, briefs, inbox snapshots, memory, `state/`) in a **data folder** separate from the code checkout. Existing single-directory installs keep working unchanged: a checkout that already holds `config/domains.json` is still used as the data folder when nothing else is configured.
+Zeno now keeps your data (config, todos, inbox snapshots, memory, `state/`) in a **data folder** separate from the code checkout. Existing single-directory installs keep working unchanged: a checkout that already holds `config/domains.json` is still used as the data folder when nothing else is configured.
 
 What changed:
 
@@ -64,6 +64,20 @@ What changed:
 4. If you copied an old `CLAUDE.md` (no `zeno:managed` marker on its first line), it stays unmanaged and keeps its old content. Delete it (and any old `AGENTS.md` / `GEMINI.md`) and run `zeno-runtime init-root --root ~/ZenoData` or restart the app to get the managed manual.
 5. Once everything works from the new folder, remove the personal files from the checkout (or `git rm --cached` them if they were ever tracked). As long as `config/domains.json` remains in the checkout, a setup without `ZENO_ROOT` / `dataRoot` still treats the checkout as the data folder.
 6. Re-point anything that passed `--root <checkout>` (MCP client configs, launchd plists, scripts) at the new folder.
+
+## Briefs and scheduled rhythms removed
+
+The daily brief, the three scheduled rhythms that produced it (morning brief, evening wrap-up, weekly review) and the *Today* view's needs-decision queue (approve / later / reject built from brief items) are gone. Todos, reminders, task sessions and nightly memory consolidation are unchanged; items that need your decision live in each domain's 🔴 todo section.
+
+| Removed | Replacement / note |
+| --- | --- |
+| MCP tool `zeno_write_brief`, resource `zeno://brief/latest` | None; agents update todos only. Calls fail as unknown tool / resource. |
+| `zeno-event-router --mode morning-brief` / `evening-wrapup` / `weekly-review` | `--mode housekeeping`: a deterministic daily job (no AI call) that archives completed todos older than 3 days, proposes recurring-rule hints, runs the weekly memory checkup when `checkup.weekly` is on and syncs the search index. The desktop app runs it daily at 23:00 (log `state/launchd-housekeeping.log`). |
+| `schedules.morning_brief` / `evening_wrapup` / `weekly_review` in `config/events.json` | Ignored if present; `/api/schedules` only has `reminders`. You may delete them. |
+| `/api/brief`, `/api/brief/decision`, the chat tool `get_brief`, the `brief` memory / search channel | None. |
+| Desktop job `rhythms` (`state/launchd-rhythms.log`) | Desktop job `housekeeping`. |
+
+The decision log `state/decisions.json` no longer grows (only brief decisions wrote to it); `zeno_get_decisions` still reads existing entries. `brief_tag` in `config/domains.json` keeps its name and meaning (the domain's tag). Existing `briefs/` folders in your data folder are no longer read or created — delete them yourself when you no longer need them (and `state/launchd-rhythms.log`).
 
 ---
 
@@ -93,7 +107,7 @@ What changed:
 
 ## 独立数据目录（代码与数据分离）
 
-Zeno 现在把你的数据（配置、待办、简报、收件快照、记忆、`state/`）放在与代码检出目录分开的**数据目录**里。已有的单目录部署无需改动即可继续使用：未另行配置时，已含 `config/domains.json` 的检出目录仍被当作数据目录。
+Zeno 现在把你的数据（配置、待办、收件快照、记忆、`state/`）放在与代码检出目录分开的**数据目录**里。已有的单目录部署无需改动即可继续使用：未另行配置时，已含 `config/domains.json` 的检出目录仍被当作数据目录。
 
 变化：
 
@@ -118,3 +132,15 @@ Zeno 现在把你的数据（配置、待办、简报、收件快照、记忆、
 4. 如果复制过来的是旧 `CLAUDE.md`（首行没有 `zeno:managed` 标记），它会保持非托管、内容不变。删掉它（以及旧的 `AGENTS.md` / `GEMINI.md`），再运行 `zeno-runtime init-root --root ~/ZenoData` 或重启桌面端，即可得到托管版手册。
 5. 新目录确认可用后，从检出目录删除个人文件（若曾被 git 跟踪，用 `git rm --cached`）。只要检出目录里还留着 `config/domains.json`，未设置 `ZENO_ROOT` / `dataRoot` 时它仍会被当作数据目录。
 6. 把所有传 `--root <检出目录>` 的地方（MCP 客户端配置、launchd plist、脚本）改指新目录。
+
+## 简报与定时节奏已移除
+
+每日简报、生成它的三个定时节奏（晨间简报、晚间复盘、每周复盘）以及「今日聚焦」里基于简报条目的待拍板队列（批准 / 稍后 / 驳回）已全部移除。待办、提醒、任务会话与夜间记忆整理不变；需要你拍板的事项放在各域待办的 🔴 分区。
+
+- MCP 工具 `zeno_write_brief`、资源 `zeno://brief/latest`：移除，无替代；agent 只更新待办，调用会报未知工具 / 资源。
+- `zeno-event-router --mode morning-brief` / `evening-wrapup` / `weekly-review`：改为 `--mode housekeeping`——纯确定性的每日整理（不调用 AI）：归档 3 天前已完成的待办、提出周期规则建议、开启 `checkup.weekly` 时每周记忆体检、同步搜索索引。桌面端每天 23:00 运行（日志 `state/launchd-housekeeping.log`）。
+- `config/events.json` 中的 `schedules.morning_brief` / `evening_wrapup` / `weekly_review`：保留也会被忽略，`/api/schedules` 只剩 `reminders`，可自行删除。
+- `/api/brief`、`/api/brief/decision`、对话工具 `get_brief`、记忆 / 搜索的 `brief` 渠道：移除。
+- 桌面端任务 `rhythms`（`state/launchd-rhythms.log`）→ 桌面端任务 `housekeeping`。
+
+拍板记录 `state/decisions.json` 不再增长（此前只有简报拍板写入）；`zeno_get_decisions` 仍可读取旧记录。`config/domains.json` 的 `brief_tag` 字段名与含义不变（域标签）。数据目录中已有的 `briefs/` 不再被读取或创建，不需要时可自行删除（`state/launchd-rhythms.log` 同理）。

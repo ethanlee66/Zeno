@@ -1,11 +1,13 @@
 //! Default models for task-session cards (design `task-sessions.md` §16): a card that names no model gets the
 //! default of its task type (`worktree` / `repo` ⇒ code, `session_dir` ⇒ non-code), else the global default, else
-//! none (the active runner's own default). Configured in `config/events.json` → `coding_loop.models`; a saved
-//! selection whose provider / model the runner no longer lists is skipped (falls through) and logged, never an error.
+//! none (the active runner's own default). Configured per runner in `config/events.json` →
+//! `coding_loop.models_by_runner.<runner id>` (authoritative when present), else the legacy flat `coding_loop.models`;
+//! a saved selection whose provider / model the runner no longer lists is skipped (falls through) and logged, never
+//! an error.
 use crate::{
     events,
     task_session::SESSION_DIR,
-    verify::config::{self, ModelSel, ModelsConfig, TypeModel},
+    verify::config::{self, CodingLoopConfig, ModelSel, ModelsConfig, TypeModel},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -47,13 +49,22 @@ pub fn resolve_with(cfg: &ModelsConfig, workspace_kind: &str, explicit: Option<M
 }
 
 /// Model for a card of `workspace_kind`: `explicit` → type default → global default → none (runner default), with the
-/// source recorded on the card. The runner's model list is read only when a default is configured.
+/// source recorded on the card. Defaults come from the active runner's effective config ([`effective`]); the runner's
+/// model list is read only when a default is configured.
 pub fn resolve(root: &Path, workspace_kind: &str, explicit: Option<ModelSel>) -> (Option<ModelSel>, &'static str) {
-    let cfg = config::load(root).models;
+    if let Some(sel) = explicit { return (Some(sel), EXPLICIT); }
+    let (cfg, path) = effective(root, &config::load(root));
     let mut list: Option<Vec<(String, String)>> = None;
-    resolve_with(&cfg, workspace_kind, explicit,
+    resolve_with(&cfg, workspace_kind, None,
         &mut |sel| is_available(list.get_or_insert_with(|| available(&crate::runners::list_models(root))), sel),
-        &mut |key, sel| events::log(root, &format!("Task model default skipped: coding_loop.models.{key} = {}/{} is no longer listed by the active runner", sel.provider, sel.model)))
+        &mut |key, sel| events::log(root, &format!("Task model default skipped: {path}.{key} = {}/{} is no longer listed by the active runner", sel.provider, sel.model)))
+}
+
+/// The active runner's default models and their config path: its `models_by_runner` entry, else the legacy block.
+/// The active runner is only looked up when some runner has an entry.
+pub fn effective(root: &Path, cfg: &CodingLoopConfig) -> (ModelsConfig, String) {
+    let rid = if cfg.models_by_runner.is_empty() { String::new() } else { crate::runners::active_runner_id(root) };
+    (config::models_for(cfg, &rid), config::models_path(cfg, &rid))
 }
 
 /// The selection a card stores: `(provider, model, model_options)` of an explicit or resolved model.
@@ -62,9 +73,10 @@ pub fn parts(sel: Option<ModelSel>) -> (Option<String>, Option<String>, BTreeMap
 }
 
 /// What a card of each task type would get right now (`{code, general}` → `{provider, model, options, source}`),
-/// for the console card's preview when the owner switches the workspace. `models` is `runners::list_models`.
+/// for the console card's preview when the owner switches the workspace. `models` is `runners::list_models_for`; the
+/// defaults are those of the runner it describes (`runner_id`; empty ⇒ the legacy block).
 pub fn preview(root: &Path, models: &Value) -> Value {
-    let cfg = config::load(root).models;
+    let cfg = config::models_for(&config::load(root), crate::util::s(&models["runner_id"]).trim());
     let list = available(models);
     let row = |kind: &str| {
         let (sel, source) = resolve_with(&cfg, kind, None, &mut |s| is_available(&list, s), &mut |_, _| {});
@@ -74,8 +86,10 @@ pub fn preview(root: &Path, models: &Value) -> Value {
     json!({CODE: row(crate::task_session::WORKTREE), GENERAL: row(SESSION_DIR)})
 }
 
-/// Keys of `coding_loop.models` whose saved selection the active runner no longer lists (the console flags them).
-pub fn stale_keys(root: &Path, cfg: &ModelsConfig) -> Vec<&'static str> {
+/// Keys of the active runner's effective default models ([`effective`]) whose saved selection that runner no longer
+/// lists (the console flags them).
+pub fn stale_keys(root: &Path, cfg: &CodingLoopConfig) -> Vec<&'static str> {
+    let (cfg, _) = effective(root, cfg);
     let rows: [(&'static str, Option<&ModelSel>); 3] = [
         ("default", cfg.default.as_ref()),
         (CODE, match &cfg.code { TypeModel::Model(s) => Some(s), _ => None }),

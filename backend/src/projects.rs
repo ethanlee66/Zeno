@@ -399,6 +399,14 @@ pub fn registered_repo_domain(root: &Path, hint: &str) -> Option<String> {
     list_by_domain(root).ok()?.into_iter().find_map(|(d, repos)| find_repo(&repos, hint).map(|_| d))
 }
 
+/// Every domain that registers the repository `hint` names (same matching as [`registered_repo_domain`]), in
+/// registry order.
+pub fn registered_repo_domains(root: &Path, hint: &str) -> Vec<String> {
+    let hint = hint.trim();
+    if hint.is_empty() { return vec![]; }
+    list_by_domain(root).unwrap_or_default().into_iter().filter(|(_, repos)| find_repo(repos, hint).is_some()).map(|(d, _)| d).collect()
+}
+
 /// Whether `path` (compared canonically, never by name) is a repository registered to domain `domain` itself
 /// (full-auto target rule, design §15.1 #5).
 pub fn registered_in_domain(root: &Path, domain: &str, path: &str) -> bool {

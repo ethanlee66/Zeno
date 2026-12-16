@@ -14,7 +14,7 @@
 backend/target/release/zeno-runtime init-root --root ~/ZenoData [--locale en|zh-CN]
 ```
 
-`init-root` 可重复执行：创建 `config/ state/ inbox/wechat/queue/ todos/ memory/ briefs/`，仅在缺失时写入起步文件（`CLAUDE.local.md`、`todos/README.md`、记忆模板），并写入托管的 agent 手册。它**不会**生成 `config/domains.json`：由控制台首次运行欢迎页或「设置 → 域与数据源」生成（此时把 example 当模板显示，保存即生成真实文件）。`zeno-sync`、`zeno-domains`、`zeno-mcp` 在该文件存在前会拒绝运行。可选文件可从检出目录里的模板起步：
+`init-root` 可重复执行：创建 `config/ state/ inbox/wechat/queue/ todos/ memory/`，仅在缺失时写入起步文件（`CLAUDE.local.md`、`todos/README.md`、记忆模板），并写入托管的 agent 手册。它**不会**生成 `config/domains.json`：由控制台首次运行欢迎页或「设置 → 域与数据源」生成（此时把 example 当模板显示，保存即生成真实文件）。`zeno-sync`、`zeno-domains`、`zeno-mcp` 在该文件存在前会拒绝运行。可选文件可从检出目录里的模板起步：
 
 ```bash
 cp config/sources.example.json  ~/ZenoData/config/sources.json    # 模板里的采集器全部 enabled=false
@@ -36,10 +36,10 @@ cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # �
 
 每个域一个对象，恰好一个 `is_default: true`（未匹配任何规则的消息归入它）。
 
-- `id` 是待办文件名（`todos/<id>.md`）且参与每条待办的稳定 ID：**一旦投入使用就不要改名**；旧写法、简称一律加到 `aliases`，所有入口（API、MCP、简报标签、分桶）都会解析别名。
+- `id` 是待办文件名（`todos/<id>.md`）且参与每条待办的稳定 ID：**一旦投入使用就不要改名**；旧写法、简称一律加到 `aliases`，所有入口（API、MCP、域标签、分桶）都会解析别名。
 - `isolation: "strict"` 的域之间严禁串用内容；`work: true` 的域参与工作类预筛。
 - `calendar: true`：绑定该域的 AI 运行可只读查询系统日历（`zeno_calendar_events`，macOS）；没有任何域设置时，只有默认域可读。
-- `inbox_dir` 是该域的快照目录；`brief_tag` / `short_label` 用于简报与控制台。
+- `inbox_dir` 是该域的快照目录；`short_label` 用于控制台；`brief_tag`（沿用历史字段名）是该域在 agent 域地图里的标签（`[<brief_tag> · P0-P3]`）。
 
 用 `backend/target/release/zeno-domains`（加 `--json` 输出机器可读格式）检查结果。
 
@@ -78,11 +78,11 @@ Linux（无钥匙串）使用配置的 `env_var`。
 
 - **域与数据源**：所有改动进同一份草稿，一次保存（一个请求原子写入 `config/domains.json`、`config/sources.json`、`inbox/wechat/buckets.json` 与微信隐私策略）。
   - 顶部「共享数据源 · 微信」卡片：微信开关；隐私策略；测试工具（输入会话名 / 正文看归属与跨域重叠，最近会话列表可一键「归到某域」「加入黑名单」）；默认折叠的高级参数。
-  - 每个域：名称 / 颜色 / 别名 / 简报标签 / 隔离级别 / 默认域、飞书 / GitLab / GitHub / CNB / 邮件采集器，以及属于该域的微信分桶。
+  - 每个域：名称 / 颜色 / 别名 / 标签 / 隔离级别 / 默认域、飞书 / GitLab / GitHub / CNB / 邮件采集器，以及属于该域的微信分桶。
   - 保存前会列出归属将改变的会话。域 `id` 与收件目录建好后只读；仍有待办、采集器或近期消息的域不能删；被引用的别名不能删；切换默认域需二次确认。
 - **AI 引擎**：运行模式（本地 CLI / 通用 Webhook / 暂停）、自动探测本机 CLI（Claude Code / Codex / Antigravity / OpenCode 等）、模型、推理深度、权限模式、合并窗口与超时，一键只读连通测试与近期调度日志。
 - **运行状态**：后台任务、预筛兜底、日志；桌面端里还有开机自启、托盘等设置。
-- **语言**：`zh-CN` 或 `en`，存为 `config/runtime.json` 的 `locale`（留空自动识别：已有中文待办 / 简报 → `zh-CN`，否则跟随系统，再否则 `en`）。影响控制台、桌面端菜单、通知、飞书卡片，以及新生成的简报与待办文件标题。
+- **语言**：`zh-CN` 或 `en`，存为 `config/runtime.json` 的 `locale`（留空自动识别：已有中文待办 → `zh-CN`，否则跟随系统，再否则 `en`）。影响控制台、桌面端菜单、通知、飞书卡片，以及新建待办文件的标题。
 
 ## 运行参数（`config/runtime.json`）
 

@@ -421,3 +421,39 @@ fn managed_followup_rejected_while_worker_spawn_pending() {
     rewrite(&|m| m.updated_at = "2020-01-01T00:00:00+00:00".into());
     assert_eq!(send_followup(r, Some("codex"), sid, "retry").unwrap()["turn"], 3);
 }
+
+#[test]
+fn allow_spawn_defaults_sandbox_rule_and_api_round_trip() {
+    let root = util::test_root();
+    let r = root.path();
+    let set = |tr: Value| util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": tr})).unwrap();
+    set(json!({}));
+    let ids = ["codex", "agy", "opencode", "external:t3", "nope"];
+    let flags = |r: &Path| ids.map(|id| allow_spawn(r, id));
+    // Defaults: codex (workspace-write) and agy on; opencode and plugins off.
+    assert_eq!(flags(r), [true, true, false, false, false]);
+    set(json!({"external": {"t3": {"command": "/bin/echo", "allow_spawn": true}}, "runners": {"opencode": {"allow_spawn": true}, "agy": {"allow_spawn": false}}}));
+    assert_eq!(flags(r), [true, false, true, true, false]);
+    // codex only ever with workspace-write or a stricter sandbox, whatever the flag says.
+    for (sandbox, flag, want) in [("read-only", None, true), ("danger-full-access", None, false), ("danger-full-access", Some(true), false), ("workspace-write", Some(false), false)] {
+        let mut c = json!({"sandbox": sandbox});
+        if let Some(f) = flag { c["allow_spawn"] = json!(f); }
+        set(json!({"runners": {"codex": c}}));
+        assert_eq!(allow_spawn(r, "codex"), want, "{sandbox} {flag:?}");
+    }
+    // GET / PUT keep the flags, drop legacy spawn_daily_max on save, and each runner row reports its effective flag.
+    set(json!({"spawn_daily_max": 10}));
+    let (code, out) = registry::put_api(r, &json!({
+        "runners_config": {"opencode": {"allow_spawn": true}},
+        "external": {"t3": {"command": "/bin/echo", "allow_spawn": true}, "other": {"command": "/bin/echo"}},
+    })).unwrap();
+    assert_eq!(code, 200, "{out}");
+    assert!(out.get("spawn_daily_max").is_none());
+    assert_eq!((&out["external"]["t3"]["allow_spawn"], &out["runners_config"]["opencode"]["allow_spawn"]), (&json!(true), &json!(true)));
+    assert!(out["external"]["other"].get("allow_spawn").is_none());
+    let row = |id: &str| out["runners"].as_array().unwrap().iter().find(|x| x["id"] == id).cloned().unwrap_or_default();
+    assert_eq!((&row("external:t3")["allow_spawn"], &row("external:other")["allow_spawn"], &row("opencode")["allow_spawn"]), (&json!(true), &json!(false), &json!(true)));
+    let stored = util::read_json(&r.join("config/runtime.json"))["task_runner"].clone();
+    assert_eq!(&stored["external"]["t3"]["allow_spawn"], &json!(true));
+    assert!(stored.get("spawn_daily_max").is_none());
+}

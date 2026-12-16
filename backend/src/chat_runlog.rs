@@ -9,11 +9,9 @@ use std::{
     time::Instant,
 };
 
-/// Beyond this the oldest `delta` frames are trimmed (meta / tool / proposal / draft / permission / steer / terminal
+/// Beyond this the oldest `delta` frames are trimmed (meta / tool / proposal / spawn / draft / permission / steer / terminal
 /// frames are never dropped).
 pub const LOG_CAP_BYTES: usize = 4 * 1024 * 1024;
-/// Tool steps at which the one-time `heavy` frame is emitted.
-pub const HEAVY_STEPS: usize = 15;
 
 /// One SSE frame. `seq == 0` marks a frame that never entered a log (errors before the run started).
 #[derive(Clone, Debug)]
@@ -61,7 +59,6 @@ struct Inner {
     closed: bool,
     subs: Vec<Subscriber>,
     steps: Vec<Step>,
-    heavy_sent: bool,
     outcome: Outcome,
     cancel_reason: Option<String>,
 }
@@ -112,13 +109,7 @@ impl RunLog {
         let mut g = self.lock();
         if g.closed { return 0; }
         self.note(&mut g, event, &payload);
-        let seq = Self::append(&mut g, event, payload);
-        if event == "tool" && g.steps.len() >= HEAVY_STEPS && !g.heavy_sent {
-            g.heavy_sent = true;
-            let heavy = json!({"steps": g.steps.len(), "elapsed_seconds": self.elapsed_seconds()});
-            Self::append(&mut g, "heavy", heavy);
-        }
-        seq
+        Self::append(&mut g, event, payload)
     }
 
     fn note(&self, g: &mut Inner, event: &str, p: &Value) {
@@ -269,16 +260,14 @@ mod tests {
     }
 
     #[test]
-    fn heavy_fires_once_at_fifteen_tool_steps_and_steps_track_summaries() {
+    fn steps_track_summaries_and_no_heavy_frame_is_emitted() {
         let log = log();
         for i in 0..20 {
             log.push("tool", json!({"id": format!("t{i}"), "name": "Bash", "status": "running"}));
             log.push("tool", json!({"id": format!("t{i}"), "name": "Bash", "status": "done", "ok": true, "summary": format!("ran {i}")}));
         }
-        let heavy: Vec<Frame> = log.frames().into_iter().filter(|f| f.event == "heavy").collect();
-        assert_eq!(heavy.len(), 1);
-        assert_eq!(heavy[0].data["steps"], 15);
-        assert!(heavy[0].data["elapsed_seconds"].is_number() && heavy[0].data["seq"].is_number());
+        // Whether work belongs in a task session is decided by the model from the request, not by a step count.
+        assert!(log.frames().iter().all(|f| f.event != "heavy"));
         let steps = log.steps();
         assert_eq!((steps.len(), steps[3].summary.as_str()), (20, "ran 3"));
         assert_eq!(log.summary()["steps"], 20);

@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, Download, FileText, FileWarning, Inbox, ListChecks, Package, Paperclip, Plus, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AlertCircle, BookMarked, Check, ChevronRight, Cpu, Download, FileText, FileWarning, FolderGit2, FolderOpen, GitBranch, Inbox, ListChecks, Package, Paperclip, Plus, X } from "lucide-react";
 import { deliverableUrl, fetchTodoArtifact } from "../api";
 import { useDomains } from "../domains";
 import { useT } from "../i18n";
 import type { ActionProposal, AttachmentNote, TaskInputRef } from "../types";
-import { errMsg } from "../utils/common";
+import { errMsg, useCopyFeedback } from "../utils/common";
 import { formatWhen } from "../utils/todoMeta";
+import type { ToastFn } from "../utils/useTodoActions";
 import { formatBytes } from "./ask/chatAttachments";
+import { getEffortDisplay } from "./ask/engineDisplay";
 import { MarkdownBody } from "./MarkdownBody";
-import { Badge, Button, Input, Skeleton, Tooltip } from "./ui";
+import { NotePickerPopover } from "./notes/NotePickerPopover";
+import { SaveToObsidianDialog } from "./notes/SaveToObsidianDialog";
+import { Badge, Button, Checkbox, Collapsible, CopyIcon, Input, Skeleton, Tooltip } from "./ui";
 
 /** Backend caps (`task_session::MAX_ACCEPTANCE` / `MAX_INPUTS`). */
 export const MAX_ACCEPTANCE = 7;
@@ -26,6 +30,131 @@ const baseName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
 export const cleanAcceptance = (items: string[]) => Array.from(new Set(items.map((s) => s.trim()).filter(Boolean))).slice(0, MAX_ACCEPTANCE);
 /** `[文件] 标题` is how WeChat attachments appear in message text. */
 export const mentionsSourceFiles = (text: string) => text.includes("[文件]"); // i18n-ignore: matches the collector's attachment marker
+
+const ACTIVE_SESSION_STATUSES = new Set(["running", "working", "in_progress", "executing", "queued", "pending", "waiting", "starting"]);
+export interface LiveSessionSummary { status?: string; isActive: boolean; provider?: string; model?: string; updatedAt?: string; latestText?: string; }
+
+export function parseSessionStatus(raw: Record<string, unknown>): LiveSessionSummary {
+  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+  const status = str(raw.state) ?? str(raw.status);
+  const isActive = Boolean(status && ACTIVE_SESSION_STATUSES.has(status.trim().toLowerCase()));
+  let latestText: string | undefined;
+  const messages = Array.isArray(raw.messages) ? raw.messages : [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i] as Record<string, unknown>;
+    if (str(m?.role)?.toLowerCase() === "user") continue;
+    const text = str(m?.text) ?? str(m?.content) ?? str(m?.summary) ?? "";
+    if (text.trim()) { latestText = text.trim().slice(0, 260); break; }
+  }
+  return { status, isActive, provider: str(raw.provider), model: str(raw.model), updatedAt: str(raw.updated_at), latestText };
+}
+
+/** Compact metadata strip for an executed task session: workspace, branch, model/effort, and subtle ID copy icon. */
+export function SessionMetaStrip({ ownSessionDir, repoName, branch, model, effortVal, sourceLabel, sessionId }: {
+  ownSessionDir: boolean; repoName: string; branch?: string | null; model?: string | null;
+  effortVal?: string; sourceLabel?: string | null; sessionId?: string;
+}) {
+  const tc = useT().verify.card;
+  const copyId = useCopyFeedback(1400);
+  const effort = effortVal ? getEffortDisplay(effortVal) : null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-600">
+      <span className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-0.5 font-medium text-stone-700">
+        {ownSessionDir ? <><FolderOpen className="h-3 w-3 text-stone-400" />{tc.sessionDir}</> : <><FolderGit2 className="h-3 w-3 text-stone-400" />{repoName}</>}
+      </span>
+      {branch && (
+        <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200/80 bg-indigo-50/70 px-2 py-0.5 font-mono text-indigo-700">
+          <GitBranch className="h-3 w-3" />{branch}
+        </span>
+      )}
+      {model && (
+        <Tooltip content={sourceLabel ?? undefined}>
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-white px-2 py-0.5 font-mono text-stone-600">
+            <Cpu className="h-3 w-3 text-stone-400" /><span>{model}</span>
+            {effort && (
+              <span className="inline-flex items-center gap-1 font-sans text-stone-500">
+                <span className="size-1.5 rounded-full" style={{ backgroundColor: effort.dotColor, boxShadow: `0 0 5px ${effort.glowColor}` }} />
+                {effort.label}
+              </span>
+            )}
+          </span>
+        </Tooltip>
+      )}
+      {sessionId && (
+        <Tooltip content={tc.copySession}>
+          <Button variant="ghost" size="icon-xs" aria-label={tc.copySession} onClick={() => copyId.copy(sessionId)} className="ml-auto text-stone-400 hover:text-stone-700">
+            <CopyIcon copied={copyId.copied} className="h-3 w-3" />
+          </Button>
+        </Tooltip>
+      )}
+    </div>
+  );
+}
+
+export function CheckLabel({ checked, disabled, onChange, label, icon, className = "" }: {
+  checked: boolean; disabled?: boolean; onChange: (next: boolean) => void; label: string; icon?: ReactNode; className?: string;
+}) {
+  return (
+    <div className={`flex items-center gap-1.5 ${className}`}>
+      <Checkbox checked={checked} disabled={disabled} onCheckedChange={onChange} aria-label={label} />
+      <button type="button" disabled={disabled} onClick={() => onChange(!checked)} className="flex cursor-pointer items-center gap-1.5 text-left disabled:cursor-not-allowed disabled:opacity-50">
+        {icon}<span>{label}</span>
+      </button>
+    </div>
+  );
+}
+
+/** Waiting / queued notice banners for full-auto or Ask Zeno sub-agent task session cards. */
+export function SessionAutoBanners({ autoWaiting, autoQueued, isSpawn, stopButton }: {
+  autoWaiting: ActionProposal["waiting_inputs"] | null; autoQueued: boolean; isSpawn: boolean; stopButton: ReactNode;
+}) {
+  const tc = useT().verify.card;
+  if (autoWaiting) {
+    return (
+      <div className="mt-2.5 flex flex-wrap items-start justify-between gap-2 rounded-lg border border-amber-200/90 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
+        <div className="min-w-0 flex-1 space-y-0.5 leading-relaxed">
+          {autoWaiting.files.length > 0 && <div className="break-words font-medium">{tc.autoWaitingFiles(autoWaiting.files.join(tc.autoWaitingSep))}</div>}
+          {(autoWaiting.picks?.length ?? 0) > 0 && <div className="break-words font-medium">{tc.autoWaitingPicks((autoWaiting.picks ?? []).join(tc.autoWaitingSep))}</div>}
+          <div className="text-amber-800">{tc.autoWaitingHint}</div>
+        </div>
+        {stopButton}
+      </div>
+    );
+  }
+  if (autoQueued) {
+    return (
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-200/80 bg-violet-50/60 px-3 py-2 text-xs text-violet-800">
+        <span className="min-w-0 flex-1 leading-relaxed">{isSpawn ? tc.spawnQueuedHint : tc.autoQueuedHint}</span>
+        {stopButton}
+      </div>
+    );
+  }
+  return null;
+}
+
+/** Collapsible read-only acceptance checklist & input materials on an executed task session card. */
+export function ExecutedSpecCollapse({ acceptance, inputs, resetKey }: { acceptance: string[]; inputs: TaskInputRef[]; resetKey: string }) {
+  const tc = useT().verify.card;
+  const [open, setOpen] = useState(false);
+  useEffect(() => { setOpen(false); }, [resetKey]);
+  if (!acceptance.length && !inputs.length) return null;
+  return (
+    <div className="overflow-hidden rounded-lg border border-stone-200/80 bg-white/80">
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
+        className="flex w-full cursor-pointer items-center gap-1.5 px-3 py-2 text-left text-xs font-medium text-stone-600 transition hover:bg-stone-50/70 hover:text-stone-900">
+        <ListChecks className="h-3.5 w-3.5 shrink-0 text-stone-400" />
+        <span className="min-w-0 flex-1 truncate">{tc.specSummary(acceptance.length, inputs.length)}</span>
+        <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-stone-400 transition-transform duration-200 ${open ? "rotate-90" : ""}`} />
+      </button>
+      <Collapsible open={open}>
+        <div className="space-y-2.5 border-t border-stone-100 px-3 py-2.5">
+          <AcceptanceList items={acceptance} />
+          <InputList items={inputs} />
+        </div>
+      </Collapsible>
+    </div>
+  );
+}
 
 function SectionLabel({ icon: Icon, label, extra }: { icon: typeof ListChecks; label: string; extra?: string }) {
   return (
@@ -51,7 +180,6 @@ export function AcceptanceEditor({ items, onChange, disabled }: { items: string[
   return (
     <div className="space-y-1.5">
       <SectionLabel icon={ListChecks} label={tc.acceptance} extra={items.length ? `${items.length}/${MAX_ACCEPTANCE}` : undefined} />
-      {items.length === 0 && <p className="text-xs leading-relaxed text-stone-400">{tc.acceptanceEmpty}</p>}
       {items.length > 0 && (
         <ol className="space-y-1.5">
           {items.map((item, i) => (
@@ -194,8 +322,8 @@ function ThirdPartySection({ items, notes, picks, onRemove, onPick, disabled }: 
 }
 
 /** Pending-card input list. Local paths are validated by the backend on approval (existence, size, data-root refusal). */
-export function InputsEditor({ items, onChange, disabled, sessionDir, sourceHasFiles, notes = [], picks, onPick }: {
-  items: TaskInputRef[]; onChange: (next: TaskInputRef[]) => void; disabled?: boolean; sessionDir: boolean; sourceHasFiles?: boolean;
+export function InputsEditor({ domain, items, onChange, disabled, sessionDir, sourceHasFiles, notes = [], picks, onPick }: {
+  domain?: string; items: TaskInputRef[]; onChange: (next: TaskInputRef[]) => void; disabled?: boolean; sessionDir: boolean; sourceHasFiles?: boolean;
   /** `payload.source_attachments`: ambiguous (pick one) and unavailable source-message attachments. */
   notes?: AttachmentNote[]; picks?: Record<string, string>; onPick?: (key: string, attachmentId: string | null) => void;
 }) {
@@ -205,6 +333,7 @@ export function InputsEditor({ items, onChange, disabled, sessionDir, sourceHasF
   const remove = (it: TaskInputRef) => onChange(items.filter((x) => !sameInput(x, it)));
   const [path, setPath] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const selectedLocalPaths = useMemo(() => new Set(items.filter((x) => x.kind === "local_file" && x.path).map((x) => x.path as string)), [items]);
 
   function addPath() {
     const p = path.trim();
@@ -214,6 +343,13 @@ export function InputsEditor({ items, onChange, disabled, sessionDir, sourceHasF
     const next: TaskInputRef = { kind: "local_file", path: p, name: baseName(p), size: UNCHECKED_SIZE };
     if (items.some((x) => sameInput(x, next))) { setErr(tc.inputDuplicate); return; }
     onChange([...items, next]); setPath(""); setErr(null);
+  }
+
+  function addObsidianNote(absPath: string, relPath: string, size: number) {
+    if (items.length >= MAX_INPUTS) { setErr(tc.inputMax(MAX_INPUTS)); return; }
+    const next: TaskInputRef = { kind: "local_file", path: absPath, name: relPath, size };
+    if (items.some((x) => sameInput(x, next))) { setErr(tc.inputDuplicate); return; }
+    onChange([...items, next]); setErr(null);
   }
 
   return (
@@ -227,7 +363,7 @@ export function InputsEditor({ items, onChange, disabled, sessionDir, sourceHasF
       <ThirdPartySection items={third} notes={notes} picks={picks} onRemove={remove} onPick={onPick} disabled={disabled} />
       {sessionDir ? (
         <>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Input
               size="sm" value={path} disabled={disabled} placeholder={tc.inputPathPlaceholder} aria-label={tc.inputPathAria} error={Boolean(err)}
               wrapperClassName="min-w-0 flex-1" className={path ? "font-mono" : undefined}
@@ -235,8 +371,16 @@ export function InputsEditor({ items, onChange, disabled, sessionDir, sourceHasF
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); addPath(); } }}
             />
             <Button variant="secondary" size="sm" disabled={disabled || !path.trim()} onClick={addPath}><Plus className="h-3.5 w-3.5" />{tc.inputAdd}</Button>
+            {domain && (
+              <NotePickerPopover
+                domain={domain}
+                disabled={disabled}
+                selectedPaths={selectedLocalPaths}
+                onSelect={(n) => addObsidianNote(n.abs_path, n.rel_path, n.size)}
+              />
+            )}
           </div>
-          {err ? <p className="text-xs text-rose-600">{err}</p> : <p className="text-xs leading-relaxed text-stone-400">{tc.inputsHelp}</p>}
+          {err && <p className="text-xs text-rose-600">{err}</p>}
           {sourceHasFiles && <p className="text-xs leading-relaxed text-stone-500">{tc.sourceFilesNote}</p>}
         </>
       ) : items.length > 0 && <p className="text-xs leading-relaxed text-stone-400">{tc.inputsCodeNote}</p>}
@@ -264,8 +408,9 @@ function deliveryNotes(md: string): string {
 }
 
 /** Harvested deliverables of a session-folder card: DELIVERY.md (via the todo's `task_delivery` artifact) + archived files. */
-export function TaskDeliveryPanel({ proposal }: { proposal: ActionProposal }) {
+export function TaskDeliveryPanel({ proposal, onToast }: { proposal: ActionProposal; onToast?: ToastFn }) {
   const tc = useT().verify.card;
+  const tn = useT().notes.saveDialog;
   const td = tc.delivery;
   const delivery = proposal.receipt?.delivery ?? null;
   const todoId = proposal.todo_id ?? null;
@@ -273,6 +418,8 @@ export function TaskDeliveryPanel({ proposal }: { proposal: ActionProposal }) {
   const [notes, setNotes] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadErr, setLoadErr] = useState<string | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const hasMdFiles = Boolean(delivery?.files.some((f) => f.stored && f.name.toLowerCase().endsWith(".md")));
 
   useEffect(() => {
     setNotes(null); setLoadErr(null);
@@ -293,13 +440,21 @@ export function TaskDeliveryPanel({ proposal }: { proposal: ActionProposal }) {
   if (!delivery) return null;
   return (
     <div className="space-y-2.5 rounded-lg border border-stone-200/80 bg-white px-3 py-2.5">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionLabel icon={Package} label={td.title} extra={delivery.files.length ? String(delivery.files.length) : undefined} />
-        {archivedAt && (
-          <span className="text-xs text-stone-400">
-            {(delivery.round ?? 0) > 0 && <>{td.round((delivery.round ?? 0) + 1)} · </>}{td.archivedAt(formatWhen(archivedAt, true))}
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {archivedAt && (
+            <span className="text-xs text-stone-400">
+              {(delivery.round ?? 0) > 0 && <>{td.round((delivery.round ?? 0) + 1)} · </>}{td.archivedAt(formatWhen(archivedAt, true))}
+            </span>
+          )}
+          {delivery.delivery_md && (
+            <Button variant="ghost" size="xs" onClick={() => setExportOpen(true)}>
+              <BookMarked className="h-3 w-3" aria-hidden="true" />
+              {tn.triggerDelivery}
+            </Button>
+          )}
+        </div>
       </div>
 
       {!delivery.delivery_md && (
@@ -333,6 +488,20 @@ export function TaskDeliveryPanel({ proposal }: { proposal: ActionProposal }) {
 
       {delivery.reply_draft_id && <p className="border-t border-stone-100 pt-2 text-xs leading-relaxed text-emerald-700">{td.replyDraft}</p>}
       {delivery.reply_draft_error && <p className="border-t border-stone-100 pt-2 text-xs leading-relaxed text-amber-700">{td.replyError(delivery.reply_draft_error)}</p>}
+      <SaveToObsidianDialog
+        open={exportOpen}
+        source={exportOpen ? {
+          domain: proposal.domain,
+          title: proposal.payload.title,
+          sourceKind: "task_session",
+          todoId: proposal.todo_id ?? undefined,
+          sourceIds: proposal.source_ids,
+          proposalId: proposal.id,
+          hasDeliverableFiles: hasMdFiles,
+        } : null}
+        onClose={() => setExportOpen(false)}
+        onToast={onToast}
+      />
     </div>
   );
 }

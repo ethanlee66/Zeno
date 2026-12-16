@@ -146,6 +146,16 @@ pub fn resource_uri(uri: &str) -> Cow<'_, str> {
     }
 }
 
+/// MCP tools and resources that no longer exist (an older agent manual or client config may still name them), with
+/// the reason returned to the caller. Matched after [`tool_name`] / [`resource_uri`], so legacy spellings are covered.
+const REMOVED: &[(&str, &str)] = &[
+    ("zeno_write_brief", "the brief feature was removed; record results with zeno_add_todo / zeno_update_todo / zeno_complete_todo"),
+    ("zeno://brief/latest", "the brief feature was removed; read todos with zeno_get_todos"),
+];
+
+/// Why a canonical tool name or resource URI was removed, if it was.
+pub fn removed(name_or_uri: &str) -> Option<&'static str> { REMOVED.iter().find(|(n, _)| *n == name_or_uri).map(|(_, why)| *why) }
+
 /// Renames a stored legacy `jarvis_x` object key to its `zeno_x` form (keeping an existing new key) and drops the old one.
 pub fn migrate_key(obj: &mut serde_json::Value, new_key: &str) {
     let Some(rest) = new_key.strip_prefix(TOOL_PREFIX) else { return };
@@ -165,7 +175,7 @@ mod tests {
         assert_eq!(tool_name("zeno_get_todos"), "zeno_get_todos");
         assert_eq!(tool_name("permission_prompt"), "permission_prompt");
         assert_eq!(resource_uri("jarvis://rules/soul"), "zeno://rules/soul");
-        assert_eq!(resource_uri("zeno://brief/latest"), "zeno://brief/latest");
+        assert_eq!(resource_uri("zeno://rules/triage"), "zeno://rules/triage");
         assert_eq!(legacy_keychain_service("zeno-webhook-url").as_deref(), Some("jarvis-webhook-url"));
         assert_eq!(legacy_keychain_service("custom-name"), None);
         assert!(is_hook_keychain_service("zeno-hook-ci") && is_hook_keychain_service("jarvis-hook-ci") && !is_hook_keychain_service("x-hook-ci"));
@@ -195,6 +205,15 @@ mod tests {
         assert!(!resources.contains(LEGACY_URI_SCHEME), "{resources}");
         let prompt = handle(&mut api, &json!({"id": 5, "method": "prompts/get", "params": {"name": "jarvis_daily_triage"}})).unwrap();
         assert!(prompt["error"].is_null(), "{prompt}");
+        // Removed tools / resources answer with the reason instead of a bare "unknown".
+        for name in ["zeno_write_brief", "jarvis_write_brief", "mcp__zeno__zeno_write_brief"] {
+            let gone = handle(&mut api, &json!({"id": 6, "method": "tools/call", "params": {"name": name, "arguments": {"markdown": "x"}}})).unwrap();
+            assert!(gone["error"]["message"].as_str().is_some_and(|m| m.contains("removed") && m.contains("zeno_write_brief")), "{gone}");
+        }
+        for uri in ["zeno://brief/latest", "jarvis://brief/latest"] {
+            let gone = handle(&mut api, &json!({"id": 7, "method": "resources/read", "params": {"uri": uri}})).unwrap();
+            assert!(gone["error"]["message"].as_str().is_some_and(|m| m.contains("removed")), "{gone}");
+        }
     }
 
     #[test]

@@ -1,25 +1,31 @@
 import { useCallback, useMemo, useState } from "react";
-import { ChevronUp, Shield, ShieldAlert, ShieldCheck, Zap } from "lucide-react";
+import { Check, ChevronRight, Shield, ShieldAlert, ShieldCheck, Zap } from "lucide-react";
 import { useT } from "../../i18n";
 import type { ChatEngineOption, ChatEnginePref, ChatEngines, ChatPermissionMode } from "../../types";
 import { EffortDot, ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "../ModelPickerPopover";
-import { PopoverTrigger, Tooltip } from "../ui";
+import { Popover, PopoverContent, PopoverTrigger, Tooltip } from "../ui";
 import { formatModelDisplay, formatTriggerLabel, getAccessBoundary, getEffortDisplay, ProviderIcon } from "./engineDisplay";
 import { effortAllowed, findEngineOption } from "./useAskZeno";
 
 const FAVORITES_KEY = "zeno.ask.favoriteModels";
+const PERMISSION_MODES: ChatPermissionMode[] = ["review", "full_access"];
 const optKey = (o: Pick<ChatEngineOption, "engine" | "provider">) => `${o.engine}:${o.provider}`;
 const providerTag = (o: ChatEngineOption) => (o.provider === "agy" ? "Agy" : o.provider === "claude" ? "Claude" : o.label);
 
 export interface EnginePickerProps {
   engines: ChatEngines | null; value: ChatEnginePref | null; onChange: (next: ChatEnginePref) => void;
-  onOpen?: () => void; disabled?: boolean; chatPermissionMode?: ChatPermissionMode; onOpenBrainSettings?: () => void;
+  onOpen?: () => void; disabled?: boolean; align?: "start" | "end";
+  chatPermissionMode?: ChatPermissionMode; savingPermissionMode?: boolean;
+  onSelectPermissionMode?: (next: ChatPermissionMode) => void; onOpenBrainSettings?: () => void;
 }
 
-export function EnginePicker({ engines, value, onChange, onOpen, disabled, chatPermissionMode, onOpenBrainSettings }: EnginePickerProps) {
-  const t = useT().ask.engine;
+export function EnginePicker({
+  engines, value, onChange, onOpen, disabled, align = "start",
+  chatPermissionMode, savingPermissionMode, onSelectPermissionMode, onOpenBrainSettings,
+}: EnginePickerProps) {
+  const askT = useT().ask, t = askT.engine, tp = askT.chatPermission;
   const [open, setOpen] = useState(false);
-  const [accessInfoOpen, setAccessInfoOpen] = useState(false);
+  const [permOpen, setPermOpen] = useState(false);
 
   const current = useMemo(() => findEngineOption(engines, value), [engines, value]);
   const currentOptionKey = current ? optKey(current) : value ? optKey(value) : "";
@@ -56,12 +62,15 @@ export function EnginePicker({ engines, value, onChange, onOpen, disabled, chatP
 
   const showEffort = current ? effortAllowed(current, value.model) : false;
   const activeEffort = showEffort && value.effort ? getEffortDisplay(value.effort) : null;
-  const accessInfo = getAccessBoundary(current, chatPermissionMode ?? engines.chat_permission_mode ?? "review");
+  const effectivePermissionMode = chatPermissionMode ?? engines.chat_permission_mode ?? "review";
+  const isLocalCli = current?.engine === "local_cli";
+  const isFullAccess = isLocalCli && effectivePermissionMode === "full_access";
+  const accessInfo = getAccessBoundary(current, effectivePermissionMode);
   const tooltipSummary = [
     current?.label ?? value.provider,
     formatModelDisplay(value.model, current?.label).display,
     activeEffort ? t.effortLabel(activeEffort.label, activeEffort.zh) : showEffort ? t.defaultEffort : null,
-    current?.engine === "local_cli" ? accessInfo.shortLabel : null,
+    isLocalCli ? accessInfo.shortLabel : null,
   ].filter(Boolean).join(" · ");
 
   const AccessIcon = accessInfo.tone === "full_access" ? ShieldAlert : accessInfo.tone === "approval" ? ShieldCheck : accessInfo.tone === "fast" ? Zap : Shield;
@@ -75,14 +84,15 @@ export function EnginePicker({ engines, value, onChange, onOpen, disabled, chatP
     </Tooltip>
   ) : showEffort ? (
     <span className="text-xs text-zinc-400">{t.cliDefaultEffort}</span>
-  ) : current?.engine === "local_cli" && current.efforts.length > 0 ? (
+  ) : isLocalCli && current.efforts.length > 0 ? (
     <span className="text-xs text-zinc-400">{current.effort_needs_model && !value.model ? t.needsModel : t.builtInEffort}</span>
   ) : null;
 
   return (
     <ModelPickerPopover
       open={open}
-      onOpenChange={(next) => { setOpen(next); if (next) { setAccessInfoOpen(false); onOpen?.(); } }}
+      onOpenChange={(next) => { setOpen(next); setPermOpen(false); if (next) onOpen?.(); }}
+      align={align}
       favoritesKey={FAVORITES_KEY} tabs={tabs} rows={rows} preferredTabId={currentOptionKey} selectedRowKey={`${optKey(value)}:${value.model}`}
       onPickRow={pickRow} railAriaLabel={t.rail} searchPlaceholder={t.searchPlaceholder} searchAriaLabel={t.searchAria}
       listAriaLabel={t.listAria} emptySearchHint={t.emptySearch}
@@ -91,7 +101,7 @@ export function EnginePicker({ engines, value, onChange, onOpen, disabled, chatP
           <PopoverTrigger asChild>
             <button
               type="button" disabled={disabled} aria-label={t.pickAria}
-              className={`inline-flex h-[30px] min-w-0 max-w-[240px] items-center gap-1.5 rounded-[8px] px-2.5 text-xs transition disabled:cursor-default disabled:opacity-50 ${open ? "bg-[#dce5f0] text-[#18181b]" : "text-[#27272a] hover:bg-black/[0.055]"}`}
+              className={`inline-flex h-[30px] min-w-0 max-w-[240px] items-center gap-1.5 rounded-[8px] px-2 text-xs transition disabled:cursor-default disabled:opacity-50 ${open ? "bg-[#dce5f0] text-[#18181b]" : "text-[#27272a] hover:bg-black/[0.055]"}`}
             >
               <ProviderIcon engine={value.engine} provider={value.provider} size={16} />
               <span className="truncate font-normal tracking-[-0.01em]">{formatTriggerLabel(current, value.model)}</span>
@@ -101,6 +111,7 @@ export function EnginePicker({ engines, value, onChange, onOpen, disabled, chatP
                   <span className="font-normal tracking-[-0.01em]">{activeEffort.label}</span>
                 </span>
               )}
+              {isFullAccess && <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />}
             </button>
           </PopoverTrigger>
         </Tooltip>
@@ -108,28 +119,96 @@ export function EnginePicker({ engines, value, onChange, onOpen, disabled, chatP
       effort={showEffort && current ? { efforts: current.efforts, value: value.effort, onChange: (effort) => onChange({ ...value, effort }), disabled } : null}
       footerLeft={footerLeft}
       footerRight={
-        <Tooltip content={accessInfo.detail} side="top" align="end" disabled={accessInfoOpen}>
-          <button
-            type="button" onClick={() => setAccessInfoOpen((v) => !v)} aria-expanded={accessInfoOpen}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs transition hover:bg-black/[0.05] ${accessInfo.tone === "full_access" ? "font-medium text-amber-700 hover:text-amber-900" : "font-normal text-zinc-600 hover:text-zinc-900"}`}
-          >
-            <AccessIcon className={`h-[15px] w-[15px] ${accessIconCls}`} />
-            <span>{accessInfo.shortLabel}</span>
-            <ChevronUp className={`h-3.5 w-3.5 transition-transform duration-150 ${accessInfo.tone === "full_access" ? "text-amber-600/75" : "text-zinc-400"} ${accessInfoOpen ? "rotate-180" : ""}`} />
-          </button>
-        </Tooltip>
-      }
-      footerExtra={
-        accessInfoOpen ? (
-          <div className="space-y-1.5 border-t border-black/[0.07] bg-black/[0.025] px-3.5 py-2 text-xs leading-relaxed text-zinc-500">
-            <p>{accessInfo.detail}</p>
-            {current?.engine === "local_cli" && onOpenBrainSettings && (
-              <button type="button" onClick={() => { setOpen(false); onOpenBrainSettings(); }} className="font-medium text-zinc-700 underline decoration-zinc-300 underline-offset-2 transition hover:text-zinc-950">
-                {t.adjustPermission}
+        <Popover open={permOpen} onOpenChange={setPermOpen}>
+          <Tooltip content={accessInfo.detail} side="top" align="end" disabled={permOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-expanded={permOpen}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-xs transition ${
+                  permOpen
+                    ? accessInfo.tone === "full_access"
+                      ? "bg-amber-500/12 font-medium text-amber-900"
+                      : "bg-black/[0.07] font-normal text-zinc-900"
+                    : accessInfo.tone === "full_access"
+                      ? "font-medium text-amber-700 hover:bg-amber-500/10 hover:text-amber-900"
+                      : "font-normal text-zinc-600 hover:bg-black/[0.05] hover:text-zinc-900"
+                }`}
+              >
+                <AccessIcon className={`h-[15px] w-[15px] ${accessIconCls}`} />
+                <span>{accessInfo.shortLabel}</span>
+                <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-150 ${accessInfo.tone === "full_access" ? "text-amber-600/75" : "text-zinc-400"} ${permOpen ? "translate-x-0.5" : ""}`} />
               </button>
+            </PopoverTrigger>
+          </Tooltip>
+          <PopoverContent
+            side="right"
+            align="end"
+            sideOffset={14}
+            className={`z-[70] max-w-[calc(100vw-24px)] rounded-[12px] border border-black/[0.09] bg-[#f5f5f6] text-[#18181b] shadow-[0_12px_32px_-8px_rgba(0,0,0,0.16),0_2px_6px_rgba(0,0,0,0.06)] ${
+              isLocalCli && onSelectPermissionMode ? "w-[196px] space-y-0.5 p-1.5" : "w-[232px] space-y-1 p-2.5"
+            }`}
+          >
+            {isLocalCli && onSelectPermissionMode ? (
+              PERMISSION_MODES.map((modeId) => {
+                const selected = effectivePermissionMode === modeId;
+                const isFullOpt = modeId === "full_access";
+                const ItemIcon = isFullOpt ? ShieldAlert : value.provider === "claude" ? ShieldCheck : Shield;
+                const label = tp.modes[modeId].label;
+                const hint = isFullOpt
+                  ? tp.modes.full_access.short
+                  : value.provider === "claude"
+                    ? tp.modes.review.short
+                    : tp.modes.review.shortReadonly;
+                return (
+                  <button
+                    key={modeId}
+                    type="button"
+                    disabled={savingPermissionMode}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setPermOpen(false);
+                      if (selected) return;
+                      if (isFullOpt) setOpen(false);
+                      onSelectPermissionMode(modeId);
+                    }}
+                    className={`flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left transition disabled:cursor-default disabled:opacity-60 ${
+                      selected
+                        ? isFullOpt
+                          ? "bg-amber-500/12 text-amber-950"
+                          : "bg-black/[0.07] text-zinc-950"
+                        : "text-zinc-700 hover:bg-black/[0.045]"
+                    }`}
+                  >
+                    <ItemIcon className={`h-4 w-4 shrink-0 ${isFullOpt ? "text-amber-600" : "text-zinc-500"}`} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-medium leading-4">{label}</div>
+                      <div className="truncate text-[11px] leading-4 text-zinc-500">{hint}</div>
+                    </div>
+                    {selected && <Check className={`h-3.5 w-3.5 shrink-0 ${isFullOpt ? "text-amber-700" : "text-zinc-700"}`} />}
+                  </button>
+                );
+              })
+            ) : (
+              <>
+                <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-900">
+                  <AccessIcon className={`h-3.5 w-3.5 shrink-0 ${accessIconCls}`} />
+                  <span>{accessInfo.shortLabel}</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-zinc-500">{accessInfo.detail}</p>
+                {isLocalCli && onOpenBrainSettings && (
+                  <button
+                    type="button"
+                    onClick={() => { setPermOpen(false); setOpen(false); onOpenBrainSettings(); }}
+                    className="text-[11px] font-medium text-zinc-700 underline decoration-zinc-300 underline-offset-2 transition hover:text-zinc-950"
+                  >
+                    {t.adjustPermission}
+                  </button>
+                )}
+              </>
             )}
-          </div>
-        ) : undefined
+          </PopoverContent>
+        </Popover>
       }
     />
   );

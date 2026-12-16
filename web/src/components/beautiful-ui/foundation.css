@@ -34,14 +34,16 @@
   min-width: 0; line-height: 1.5; color: var(--ink);
 }
 
-.beautiful-ui :where(*) { border-style: solid; border-width: 0; }
+@layer base {
+  .beautiful-ui :where(*) { border-style: solid; border-width: 0; }
+}
 .beautiful-ui dl { font-size: 12px; overflow-wrap: anywhere; }
 .beautiful-ui dl > div { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; margin-block: 4px; }
 .beautiful-ui dt { color: var(--ink-3); }
 .beautiful-ui dd { color: var(--ink-2); }
 
 .beautiful-ui .bui-user-bubble {
-  max-width: min(82%, 560px); border-radius: 18px 18px 4px 18px; background: var(--inset);
+  max-width: min(82%, 760px); border-radius: 18px 18px 4px 18px; background: var(--inset);
   border: 1px solid var(--line); padding: 10px 15px; font-size: 14px; line-height: 1.65;
   color: var(--ink); word-break: break-word; white-space: pre-wrap;
   animation: fade-up 240ms var(--ease-out-strong) both;

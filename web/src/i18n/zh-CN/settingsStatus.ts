@@ -1,11 +1,8 @@
 // Settings → 运行状态 (StatusPanel): daemons, prescreen / catch-up, mail & Feishu status, schedules, desktop, logs.
 const status = {
-  weekdays: ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
   rhythm: {
     reminders: { title: "到期提醒", run: "立即检查", done: "到期提醒检查完成" },
-    morning_brief: { title: "每日晨报", run: "立即生成", done: "晨报生成完成" },
-    evening_wrapup: { title: "晚间复盘", run: "立即复盘", done: "晚间复盘完成" },
-    weekly_review: { title: "每周复盘", run: "立即生成", done: "每周复盘完成" },
+    housekeeping: { title: "每日整理", run: "立即整理", done: "已在后台启动每日整理" },
   },
   mail: {
     never: "尚未同步",
@@ -78,9 +75,7 @@ const status = {
   enableAria: (title: string) => `启用${title}`,
   every: "每",
   minutesCheck: "分钟检查一次",
-  weekly: "每周",
-  daily: "每天",
-  trigger: "触发",
+  housekeepingDesc: "每天自动运行一次：归档已完成待办、提示可沉淀的规则、每周记忆体检、刷新搜索索引。",
   lastRun: (time: string) => `上次：${time}`,
   desktopTitle: "桌面端",
   desktopManaged: "后台服务已托管",

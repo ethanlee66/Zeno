@@ -47,10 +47,9 @@ export function CodingLoopMetricsCard({ days = 7 }: { days?: number }) {
         <p className="px-4 pb-3.5 text-xs text-stone-400">{tm.empty(days)}</p>
       ) : (
         <>
-          <div className="grid grid-cols-2 divide-y divide-stone-100 border-t border-stone-100 sm:grid-cols-5 sm:divide-x sm:divide-y-0">
+          <div className="grid grid-cols-2 divide-y divide-stone-100 border-t border-stone-100 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
             <Stat label={tm.firstPass} value={pct(stats.first_pass.rate)} sub={`${stats.first_pass.passed}/${stats.first_pass.total}`} />
             <Stat label={tm.rework} value={pct(stats.rework.rate)} sub={`${stats.rework.converged}/${stats.rework.total}`} />
-            <Stat label={tm.falsePositive} value={pct(stats.false_positive.rate)} sub={tm.fpSub(stats.false_positive.refuted, stats.false_positive.confirmed)} />
             <Stat label={tm.dismissed} value={String(stats.dismissed)} />
             <Stat label={tm.avgDuration} value={fmtDuration(stats.avg_duration_s)} />
           </div>

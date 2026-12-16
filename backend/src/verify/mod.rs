@@ -1,6 +1,8 @@
-//! Coding Loop v1 (design `docs/design/coding-loop.md`): verification-first acceptance between a finished task
-//! session and the owner's decision. One record per proposal (`state/verifications/<domain>/<id>.json`) guarded by
-//! its own lock; the heavy pipeline runs in a detached `zeno-event-router --mode verify-worker` process so the
+//! Coding Loop v1 (design `docs/design/coding-loop.md`): deterministic post-session QA between a finished task
+//! session and the owner's decision — the session's own summary plus real gates (code) or deterministic delivery
+//! checks (non-code). The zero-context AI reviewer was removed (owner decision 2026-12-15): the session self-checks
+//! its acceptance items before it stops (`task_session::closing_sections`); Zeno no longer judges them. One record
+//! per proposal (`state/verifications/<domain>/<id>.json`) guarded by its own lock; the heavy pipeline runs in a detached `zeno-event-router --mode verify-worker` process so the
 //! 2-minute reminders tick never blocks. Nothing here pushes, opens PRs/MRs, merges or messages anyone: outputs stop
 //! at local drafts; the only outbound action is the owner-clicked rework ticket to the owner's own task session.
 //!
@@ -9,13 +11,12 @@
 pub mod config;
 pub mod delivery;
 pub mod design;
+pub mod fence;
 pub mod gates;
 pub mod general;
 pub mod git_snap;
 pub mod metrics;
 pub mod policy;
-pub mod predispatch;
-pub mod reviewer;
 pub mod settings;
 pub mod steward;
 
@@ -26,7 +27,6 @@ use crate::{
 use config::CodingLoopConfig;
 use gates::{GateResult, PausedGate};
 use git_snap::{DiffStats, DirtyFile};
-use reviewer::Verdict;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, path::{Path, PathBuf}};
@@ -36,8 +36,12 @@ const WAITING_SESSION_TIMEOUT_HOURS: i64 = 12;
 const BACKSTOP_WINDOW_MINUTES: i64 = 30;
 const MAX_PROBES_PER_TICK: usize = 5;
 /// States only ever written while the record lock is held by a worker / API handler.
-const RUNNING: &[&str] = &["collecting_diff", "running_gates", "running_review", "needs_fix", "passed", "passed_with_notes", "skipped_no_diff", "building_delivery", "dispatching_fix"];
+const RUNNING: &[&str] = &["collecting_diff", "running_gates", "needs_fix", "skipped_no_diff", "building_delivery", "dispatching_fix"];
+/// Running states of the removed AI reviewer (never written since 2026-12-15): an old record left in one of them is
+/// recovered like any other interrupted run.
+const LEGACY_RUNNING: &[&str] = &["running_review", "passed", "passed_with_notes"];
 const TERMINAL: &[&str] = &["ready", "blocked", "escalated", "error"];
+fn is_running(state: &str) -> bool { RUNNING.contains(&state) || LEGACY_RUNNING.contains(&state) }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -53,7 +57,8 @@ pub struct RoundRecord {
     pub gates: Vec<GateResult>,
     pub paused_gates: Vec<PausedGate>,
     pub gate_notes: Vec<String>,
-    pub review: Option<Verdict>,
+    /// Legacy: verdict of the removed AI reviewer (records written before 2026-12-15); new rounds leave it null.
+    pub review: Option<Value>,
     pub failure_fingerprint: Option<String>,
     pub fix_dispatched_at: Option<String>,
     pub risk_tier: Option<String>,
@@ -62,10 +67,10 @@ pub struct RoundRecord {
     pub spread_alert: Option<String>,
     /// The rework ticket after this round was sent automatically (active mode).
     pub auto_dispatched: bool,
-    /// Non-code review: deterministic hard fails of this round (`missing_delivery_md`, `external_action_claim`).
+    /// Non-code QA: deterministic hard fails of this round (`missing_delivery_md`, `external_action_claim`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hard_fails: Vec<String>,
-    /// Non-code review: manifest version (`receipt.delivery.round`) the round reviewed.
+    /// Non-code QA: manifest version (`receipt.delivery.round`) the round checked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery_round: Option<u32>,
 }
@@ -98,6 +103,16 @@ pub struct Delivery {
     pub reply_draft_error: Option<String>,
     pub warnings: Vec<String>,
     pub generated_at: String,
+}
+
+/// What the owner reads instead of a reviewer verdict: the session's own final report (`session`) or, for a
+/// non-code card, its `DELIVERY.md` (`delivery_md`). Redacted, capped at [`proposals::SESSION_SUMMARY_MAX`] chars.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SessionSummary {
+    /// `session` | `delivery_md`
+    pub source: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -141,6 +156,12 @@ pub struct VerificationRecord {
     pub escalation: Option<String>,
     /// Owner dismiss / send-back actions with their notes (oldest first).
     pub notes: Vec<OwnerNote>,
+    /// Session's own summary (refreshed every round, also after a rework harvest).
+    pub session_summary: Option<SessionSummary>,
+    /// Set when the first round found the session branch forked somewhere else than the requested base (listed in
+    /// `risk_reasons` every round; the diff base stays pinned to the real fork point).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_note: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -149,17 +170,14 @@ impl VerificationRecord {
     pub fn is_general(&self) -> bool { self.kind == general::KIND }
 }
 
-/// Model-backed steps, injectable for tests.
+/// Model-backed steps, injectable for tests (only the isolated reply draft is left).
 pub trait Engines {
-    /// One read-only model shot in `wt` (acceptance review, refutation or pre-dispatch locating).
-    fn review(&self, root: &Path, wt: &Path, tier: &str, cfg: &CodingLoopConfig, prompt: &str, max_secs: u64) -> Result<String>;
     fn compose(&self, root: &Path, draft: outbox::NewDraft) -> Result<outbox::Draft>;
+    /// Test seam: runs between the post-gate baseline and the change re-check (no-op in production).
+    fn after_gates(&self) {}
 }
 pub struct RealEngines;
 impl Engines for RealEngines {
-    fn review(&self, root: &Path, wt: &Path, tier: &str, cfg: &CodingLoopConfig, prompt: &str, max_secs: u64) -> Result<String> {
-        reviewer::readonly_review(root, wt, tier, &cfg.reviewer, prompt, max_secs)
-    }
     fn compose(&self, root: &Path, draft: outbox::NewDraft) -> Result<outbox::Draft> { crate::draft_compose::compose_isolated(root, draft) }
 }
 
@@ -182,7 +200,8 @@ fn all_domains(root: &Path) -> Vec<String> { Todos::new(root).registry().map(|r|
 fn save(root: &Path, rec: &mut VerificationRecord) -> Result<()> {
     rec.updated_at = iso_now();
     util::write_typed(&record_path(root, &rec.domain, &rec.proposal_id), rec)?;
-    let verdict = rec.rounds.last().and_then(|r| r.review.as_ref()).map(|v| v.verdict.clone());
+    // The receipt's verdict slot now holds the delivery conclusion of a finished run (task-group display).
+    let verdict = rec.delivery.as_ref().filter(|_| TERMINAL.contains(&rec.state.as_str())).map(|d| d.conclusion.clone());
     proposals::set_verification_summary(root, &rec.domain, &rec.proposal_id, proposals::VerificationSummary {
         state: Some(rec.state.clone()), verdict, risk_tier: rec.risk_tier.clone(), worktree_path: rec.worktree_path.clone(),
     });
@@ -228,7 +247,7 @@ fn new_record(p: &ActionProposal, cfg: &CodingLoopConfig, trigger: &str) -> Resu
     })
 }
 
-/// Queues a (re)run. Owner-triggered runs reset the time/LLM budget. Errors with `busy` when a run holds the lock.
+/// Queues a (re)run. Owner-triggered runs reset the time budget. Errors with `busy` when a run holds the lock.
 pub fn enqueue(root: &Path, domain: &str, pid: &str, trigger: &str, trust: bool, action: &str) -> Result<VerificationRecord> {
     let _lock = try_lock(root, domain, pid).ok_or("busy: 该提案的验收正在进行中，请稍后再试")?;
     let p = proposals::read_proposal(root, domain, pid)?.ok_or("审批提案不存在")?;
@@ -248,6 +267,9 @@ pub fn enqueue(root: &Path, domain: &str, pid: &str, trigger: &str, trust: bool,
         rec.trusted_diff_hash = rec.rounds.last().and_then(|r| r.diff_hash.clone());
     }
     rec.dismissed = action == "deliver";
+    // A new verification round (re-run, trust-and-run, rework) builds a new package; the old one is dropped so a stale
+    // conclusion is never shown while it runs. `deliver` rebuilds it from the current evidence.
+    if action == "verify" { rec.delivery = None; }
     rec.mode = effective_mode(&rec, root);
     rec.escalation = None;
     // Auto-started cards (design task-sessions.md §15.1 #4): at most two automatic rework rounds.
@@ -264,7 +286,7 @@ pub fn enqueue(root: &Path, domain: &str, pid: &str, trigger: &str, trust: bool,
 pub fn enqueue_after_harvest(root: &Path, domain: &str, pid: &str) -> Result<bool> {
     if read_record(root, domain, pid).is_some() { return Ok(false); }
     let Some(p) = proposals::read_proposal(root, domain, pid)? else { return Ok(false) };
-    if design::blocks_verification(&p) || !auto_scope_for(root, domain, &p) { return Ok(false); }
+    if design::blocks_verification(&p) || session_failed(&p) || !auto_scope_for(root, domain, &p) { return Ok(false); }
     enqueue(root, domain, pid, "auto", false, "verify").map(|_| true)
 }
 /// Automatic work allowed for this card's kind (see [`enqueue_after_harvest`]). Cards started by full-auto mode are
@@ -279,6 +301,9 @@ fn auto_scope_ok(root: &Path, rec: &VerificationRecord) -> bool {
     if rec.is_general() { config::general_enabled_for(root, &rec.domain) } else { config::auto_enabled_for_repo(root, &rec.domain, &rec.repo_path) }
 }
 fn receipt_repo(p: &ActionProposal) -> String { p.receipt.as_ref().map(|r| r.repo_path.clone()).unwrap_or_default() }
+/// The card's session ended failed / cancelled: no QA at all (owner decision 2026-12-15).
+pub fn session_failed(p: &ActionProposal) -> bool { p.receipt.as_ref().is_some_and(proposals::SessionExecutionReceipt::session_failed) }
+const SESSION_FAILED_MSG: &str = "任务会话执行失败或已取消，不自动质检；请在任务执行器查看原因（续跑后可在卡片上手动运行验收），或重新发起 / 转手动";
 
 // ---- worker orchestration ----
 
@@ -291,7 +316,7 @@ fn free_slot(root: &Path, cap: usize) -> Option<Lock> { (0..cap).find_map(|i| Lo
 
 /// Spawns a detached worker when work is queued and a slot is free (never in tests; tests call `run_pending`).
 pub fn kick(root: &Path) {
-    if cfg!(test) || (queued(root).is_empty() && !predispatch::has_queued(root)) { return; }
+    if cfg!(test) || queued(root).is_empty() { return; }
     if free_slot(root, config::load(root).max_concurrent).is_none() { return; }
     let spawn = || -> Result<u32> {
         let exe = runtime_router()?;
@@ -330,13 +355,8 @@ pub fn process_next(root: &Path, eng: &dyn Engines) -> Option<(String, String, S
 }
 pub fn run_pending(root: &Path, eng: &dyn Engines) -> Vec<(String, String, String)> {
     let mut done = vec![];
-    loop {
-        let pre = predispatch::process_next(root, eng);
-        match process_next(root, eng) {
-            Some(row) => done.push(row),
-            None if !pre => break,
-            None => {}
-        }
+    while let Some(row) = process_next(root, eng) {
+        done.push(row);
         if done.len() > 50 { break; }
     }
     done
@@ -355,10 +375,10 @@ pub fn tick(root: &Path, dry: bool) -> Value {
     let mut waiting: Vec<VerificationRecord> = vec![];
     for domain in all_domains(root) {
         for rec in domain_records(root, &domain) {
-            if RUNNING.contains(&rec.state.as_str()) {
+            if is_running(&rec.state) {
                 if dry { continue; }
                 let Some(_lock) = try_lock(root, &domain, &rec.proposal_id) else { continue };
-                let Some(mut fresh) = read_record(root, &domain, &rec.proposal_id).filter(|r| RUNNING.contains(&r.state.as_str())) else { continue };
+                let Some(mut fresh) = read_record(root, &domain, &rec.proposal_id).filter(|r| is_running(&r.state)) else { continue };
                 let msg = if fresh.state == "dispatching_fix" {
                     "发送返工单时进程中断：请先在任务执行器确认该会话是否已收到返工单，再决定是否重发（不会自动重发）"
                 } else { "验收进程中断（可能是服务重启），已保留已得证据，可一键重跑" };
@@ -375,7 +395,7 @@ pub fn tick(root: &Path, dry: bool) -> Value {
             let in_scope = crate::auto_mode::forces_review(&p)
                 || if general::session_dir_of(&p).is_some() { general_on } else { code_on && config::repo_allowed(&config::load(root), &receipt_repo(&p)) };
             if p.kind == KIND_TASK_SESSION && p.status == "executed" && minutes_since(h) <= BACKSTOP_WINDOW_MINUTES && !design::blocks_verification(&p)
-                && in_scope
+                && !session_failed(&p) && in_scope
                 && read_record(root, &domain, &p.id).is_none() && enqueue(root, &domain, &p.id, "auto", false, "verify").is_ok()
             {
                 out["backstop"].as_array_mut().unwrap().push(json!(p.id));
@@ -391,7 +411,7 @@ pub fn tick(root: &Path, dry: bool) -> Value {
             if let Some(row) = check_rework(root, rec, dry) { out["rework_harvested"].as_array_mut().unwrap().push(row); }
         }
     }
-    if !dry { out["predispatch_recovered"] = json!(predispatch::recover_stale(root)); kick(root); }
+    if !dry { kick(root); }
     out
 }
 
@@ -407,11 +427,32 @@ fn check_rework(root: &Path, rec: &VerificationRecord, dry: bool) -> Option<Valu
         return None;
     }
     let snap = runners::poll_status(root, runner_opt(&rec.runner_id), &rec.session_id, 20, 6.0).ok()?;
-    if !runners::replied_after_nonce(&snap, rec.fix_nonce.as_deref().unwrap_or("\u{0}"), &dispatched) { return None; }
+    let failed = rework_session_failed(&snap, &dispatched);
+    if !failed && !runners::replied_after_nonce(&snap, rec.fix_nonce.as_deref().unwrap_or("\u{0}"), &dispatched) { return None; }
     if dry { return Some(json!({"domain": rec.domain, "proposal_id": rec.proposal_id})); }
     let _ = proposals::persist_rework_harvest(root, &rec.domain, &rec.proposal_id, &snap);
+    if failed {
+        // The rework round's session failed / was cancelled: no QA, the record ends instead of waiting for 12 h.
+        let _lock = try_lock(root, &rec.domain, &rec.proposal_id)?;
+        let mut fresh = read_record(root, &rec.domain, &rec.proposal_id).filter(|r| r.state == "waiting_session")?;
+        if let Ok(Some(p)) = proposals::read_proposal(root, &rec.domain, &rec.proposal_id) { fresh.session_summary = session_summary(root, &p); }
+        let msg = format!("返工会话（第 {} 轮）{SESSION_FAILED_MSG}", fresh.current_round);
+        fail(root, &mut fresh, &msg);
+        return Some(json!({"domain": rec.domain, "proposal_id": rec.proposal_id, "round": rec.current_round, "session_failed": true}));
+    }
     enqueue(root, &rec.domain, &rec.proposal_id, "rework", false, "verify").ok()?;
     Some(json!({"domain": rec.domain, "proposal_id": rec.proposal_id, "round": rec.current_round}))
+}
+
+/// A rework session that ended `failed` / `cancelled` after the ticket was sent (a stale snapshot from before the
+/// ticket does not count: the runner must have updated it after dispatch, or 10 minutes must have passed).
+fn rework_session_failed(snap: &runners::SessionSnapshot, dispatched: &str) -> bool {
+    if !matches!(snap.state, runners::SessionState::Failed | runners::SessionState::Cancelled) || runners::is_active(snap) { return false; }
+    let ts = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+    match (snap.updated_at.as_deref().and_then(ts), ts(dispatched)) {
+        (Some(u), Some(d)) => u > d,
+        _ => minutes_since(dispatched) >= 10,
+    }
 }
 
 // ---- pipeline ----
@@ -420,6 +461,8 @@ fn set_state(root: &Path, rec: &mut VerificationRecord, st: &str) { rec.state = 
 fn fail(root: &Path, rec: &mut VerificationRecord, msg: &str) {
     rec.last_error = Some(events::redact(msg, 400));
     rec.state = "error".into();
+    // An earlier run's package must not outlive this error (console, receipt verdict mirror).
+    rec.delivery = None;
     if let Some(r) = rec.rounds.last_mut() && r.finished_at.is_none() { r.finished_at = Some(iso_now()); }
     let _ = save(root, rec);
     metrics::record(root, rec);
@@ -427,9 +470,9 @@ fn fail(root: &Path, rec: &mut VerificationRecord, msg: &str) {
     if let Ok(Some(p)) = proposals::read_proposal(root, &rec.domain, &rec.proposal_id) { delivery::notify(root, rec, &p); }
     crate::task_groups::check_join(root, &rec.domain, &rec.proposal_id);
 }
+/// Time-only budget wall (the LLM-call budget went with the AI reviewer).
 fn budget_exceeded(rec: &VerificationRecord, cfg: &CodingLoopConfig) -> Option<String> {
-    if minutes_since(&rec.budget_started_at) > cfg.budget_minutes { return Some(format!("验证+返工累计耗时超过 {} 分钟预算墙", cfg.budget_minutes)); }
-    (rec.llm_calls >= cfg.max_llm_calls).then(|| format!("验证模型调用次数已达上限 {}", cfg.max_llm_calls))
+    (minutes_since(&rec.budget_started_at) > cfg.budget_minutes).then(|| format!("验证+返工累计耗时超过 {} 分钟预算墙", cfg.budget_minutes))
 }
 
 /// Builds the delivery package and settles the final state (`ready` unless already blocked / escalated).
@@ -449,7 +492,8 @@ fn finish_with_delivery(root: &Path, rec: &mut VerificationRecord, cfg: Option<&
     }
     events::log(root, &format!("Verification finished (domain={}, proposal_id={}, state={}, tier={})", rec.domain, rec.proposal_id, rec.state, rec.risk_tier.as_deref().unwrap_or("-")));
     delivery::notify(root, rec, &p);
-    // Full-auto card (design task-sessions.md §15.2 step 4): a pass waits for the owner's confirmation.
+    // Full-auto card (design task-sessions.md §15.2 step 4): a delivery waits for the owner's confirmation (an
+    // `unverified` one too: its notice says 「未核实」, it is never treated as verified).
     crate::auto_mode::after_review(root, &p, &rec.state);
     // Rework stopped on a failing round (round cap, same error, spread, budget, timeout): draft lessons (pending only).
     if rec.state == "escalated" && rec.rounds.last().is_some_and(round_failed) {
@@ -459,9 +503,9 @@ fn finish_with_delivery(root: &Path, rec: &mut VerificationRecord, cfg: Option<&
     crate::task_groups::check_join(root, &rec.domain, &rec.proposal_id);
 }
 
-/// A round that failed on evidence: a failed gate or a blocking issue.
+/// A round that failed on evidence: a failed gate or a deterministic hard fail (non-code).
 pub(crate) fn round_failed(r: &RoundRecord) -> bool {
-    r.gates.iter().any(GateResult::is_failure) || r.review.as_ref().is_some_and(|v| !v.blocking_issues.is_empty())
+    r.gates.iter().any(GateResult::is_failure) || !r.hard_fails.is_empty()
 }
 
 /// Blocked outcome: fingerprint + fuses (round cap, same-error) decide `blocked` vs `escalated`.
@@ -470,17 +514,15 @@ fn settle_blocked(root: &Path, rec: &mut VerificationRecord, cfg: &CodingLoopCon
     let prev = rec.rounds.iter().rev().nth(1).and_then(|r| r.failure_fingerprint.clone());
     if let Some(r) = rec.rounds.last_mut() { r.failure_fingerprint = fp.clone(); }
     set_state(root, rec, "needs_fix");
-    let paused_only = rec.rounds.last().is_some_and(|r| !r.paused_gates.is_empty() && !r.gates.iter().any(GateResult::is_failure) && r.review.is_none());
     let escalate = |rec: &mut VerificationRecord, code: &str, why: String| { (rec.state, rec.escalation, rec.last_error) = ("escalated".into(), Some(code.into()), Some(why)); };
-    if paused_only { rec.state = "blocked".into(); }
-    else if rec.current_round >= rec.max_fix_rounds { escalate(rec, "round_cap", format!("已达返工上限（{}/{} 轮），需主人拍板", rec.current_round, rec.max_fix_rounds)); }
+    if rec.current_round >= rec.max_fix_rounds { escalate(rec, "round_cap", format!("已达返工上限（{}/{} 轮），需主人拍板", rec.current_round, rec.max_fix_rounds)); }
     else if fp.is_some() && fp == prev { escalate(rec, "same_error", "同错熔断：连续两轮失败指纹相同，原会话可能已卡死".into()); }
     else { rec.state = "blocked".into(); }
     // Active mode (opted in per repo): auto rework only after system-triggered runs, never after an owner re-run.
     // A rework round continues automatically only if the ticket that caused it was itself sent automatically.
     let auto_chain = rec.trigger == "auto" || (rec.trigger == "rework" && rec.rounds.iter().rev().nth(1).is_some_and(|r| r.auto_dispatched));
     // The pilot scope is re-read here: narrowing it in the console stops further automatic rounds.
-    if rec.state == "blocked" && !paused_only && rec.mode == "active" && auto_chain && auto_scope_ok(root, rec) {
+    if rec.state == "blocked" && rec.mode == "active" && auto_chain && auto_scope_ok(root, rec) {
         match steward::auto_stop_reason(root, rec, cfg) {
             Some((code, why)) => escalate(rec, code, format!("自动返工已停止：{why}")),
             None => {
@@ -517,6 +559,37 @@ fn cancel_out_of_scope(root: &Path, rec: &mut VerificationRecord, cfg: &CodingLo
     true
 }
 
+/// The session's own summary for the verification page: `DELIVERY.md` for a non-code card when present, else the
+/// session's last message (full text kept by the harvest, see [`proposals::read_session_summary`]).
+pub(crate) fn session_summary(root: &Path, p: &ActionProposal) -> Option<SessionSummary> {
+    // Head + end: the self-check list sits at the end of the message / DELIVERY.md.
+    let cap = |t: &str| util::clip_middle(crate::brain::providers::redact_secrets(t).trim(), proposals::SESSION_SUMMARY_MAX);
+    if let Some(md) = general::session_dir_of(p).and_then(|d| crate::task_session::read_delivery_md(&d)).filter(|t| !t.trim().is_empty()) {
+        return Some(SessionSummary { source: "delivery_md".into(), text: cap(&md) });
+    }
+    proposals::read_session_summary(root, p).map(|t| SessionSummary { source: "session".into(), text: cap(&t) })
+}
+
+/// Diff base of this round. Pinned by the first round that recorded one and kept across rework rounds. Before that
+/// it is the commit the session branch was created at (`merge_watch::branch_fork_point`, any runner), which also
+/// corrects a wrong base pinned at approval (e.g. a runner that forked the worktree from the checkout's current branch
+/// instead of `base_ref`); the mismatch is kept as a risk note.
+fn round_base(root: &Path, rec: &mut VerificationRecord, p: &ActionProposal, receipt: &proposals::SessionExecutionReceipt) -> Option<String> {
+    if let Some(b) = rec.rounds.iter().find_map(|r| r.base_sha.clone()) { return Some(b); }
+    let fork = rec.branch.as_deref().filter(|_| p.payload.use_worktree)
+        .and_then(|b| crate::merge_watch::branch_fork_point(root, Path::new(&rec.repo_path), b, rec.base_ref.as_deref()));
+    let Some(fork) = fork else { return receipt.base_sha.clone() };
+    if let Some(want) = receipt.base_sha.as_deref().filter(|w| *w != fork) {
+        let short: String = fork.chars().take(10).collect();
+        let base = rec.base_ref.clone().unwrap_or_else(|| want.chars().take(10).collect());
+        rec.base_note = Some(format!("会话实际起点 {short} 与要求的 {base} 不一致（执行器可能从当前检出分支建的工作树），改动按实际起点统计"));
+        let fixed = fork.clone();
+        proposals::update_proposal(root, &rec.domain, &rec.proposal_id, |d| d.receipt.as_mut().is_some_and(|r| { r.base_sha = Some(fixed.clone()); true }));
+        events::log(root, &format!("Verification base corrected to the session fork point (domain={}, proposal_id={})", rec.domain, rec.proposal_id));
+    }
+    Some(fork)
+}
+
 pub fn process(root: &Path, rec: &mut VerificationRecord, eng: &dyn Engines) {
     let cfg = config::load(root);
     if cancel_out_of_scope(root, rec, &cfg) { return; }
@@ -524,23 +597,30 @@ pub fn process(root: &Path, rec: &mut VerificationRecord, eng: &dyn Engines) {
     if rec.queued_action == "deliver" { rec.state = "building_delivery".into(); return finish_with_delivery(root, rec, Some(&cfg), eng); }
     let Ok(Some(p)) = proposals::read_proposal(root, &rec.domain, &rec.proposal_id) else { return fail(root, rec, "审批提案已不存在") };
     let Some(receipt) = p.receipt.clone() else { return fail(root, rec, "该提案没有任务会话执行回执") };
-    if let Some(why) = budget_exceeded(rec, &cfg).filter(|_| rec.trigger != "rework" || rec.llm_calls >= cfg.max_llm_calls) {
+    rec.session_summary = session_summary(root, &p);
+    // Automatic runs skip a failed / cancelled session (a rework round whose session failed ends here too); the owner
+    // may have resumed it in the runner, so a manual run goes ahead.
+    if receipt.session_failed() && rec.trigger != "manual" { return fail(root, rec, SESSION_FAILED_MSG); }
+    // A slow rework round is still checked (evidence kept); the wall then stops further automatic rounds.
+    if let Some(why) = budget_exceeded(rec, &cfg).filter(|_| rec.trigger != "rework") {
         (rec.state, rec.escalation) = ("escalated".into(), Some("budget".into()));
         rec.last_error = Some(why);
         return finish_with_delivery(root, rec, Some(&cfg), eng);
     }
     let round = rec.current_round;
     if rec.rounds.last().is_some_and(|r| r.round == round) { rec.rounds.pop(); }
-    rec.rounds.push(RoundRecord { round, started_at: iso_now(), ..Default::default() });
     if rec.is_general() {
+        rec.rounds.push(RoundRecord { round, started_at: iso_now(), ..Default::default() });
         let Some(dir) = general::session_dir_of(&p) else { return fail(root, rec, "该卡片没有会话目录，无法做非代码验收") };
-        return general::review_deliverables(root, rec, &p, &dir, &cfg, eng);
+        return general::check_deliverables(root, rec, &p, &dir, &cfg, eng);
     }
+    let base_sha = round_base(root, rec, &p, &receipt);
+    rec.rounds.push(RoundRecord { round, started_at: iso_now(), ..Default::default() });
     set_state(root, rec, "collecting_diff");
 
     let snap = match git_snap::snapshot(root, &git_snap::SnapInput {
         repo_path: Path::new(&rec.repo_path), branch: rec.branch.as_deref(), use_worktree: p.payload.use_worktree,
-        base_ref: rec.base_ref.as_deref(), base_sha: receipt.base_sha.as_deref(),
+        base_ref: rec.base_ref.as_deref(), base_sha: base_sha.as_deref(),
     }) { Ok(s) => s, Err(e) => return fail(root, rec, &e) };
     rec.worktree_path = Some(snap.worktree_path.to_string_lossy().into_owned());
     {
@@ -550,6 +630,7 @@ pub fn process(root: &Path, rec: &mut VerificationRecord, eng: &dyn Engines) {
     if !snap.is_git || snap.is_empty() {
         rec.risk_tier = Some("T0".into());
         rec.risk_reasons = vec![if snap.is_git { "无代码改动（纯排查/调研会话）".into() } else { "非 Git 目录，无法核验代码改动（结论不可核验）".into() }];
+        rec.risk_reasons.extend(rec.base_note.clone());
         set_state(root, rec, "skipped_no_diff");
         return finish_with_delivery(root, rec, Some(&cfg), eng);
     }
@@ -557,6 +638,7 @@ pub fn process(root: &Path, rec: &mut VerificationRecord, eng: &dyn Engines) {
     let trusted = rec.trust_modified_scripts && rec.trusted_diff_hash.is_some() && rec.trusted_diff_hash == snap.diff_hash;
     let a = policy::assess(&snap, repo_cfg.as_ref(), &cfg, trusted);
     (rec.risk_tier, rec.risk_reasons) = (Some(a.tier.clone()), a.reasons.clone());
+    rec.risk_reasons.extend(rec.base_note.clone());
     let spread = steward::spread_alert(rec.rounds.iter().rev().nth(1), snap.diff.total_files, &a.tier, &a.sensitive);
     if let Some(s) = &spread { rec.risk_reasons.push(format!("扩散告警：{s}")); }
     {
@@ -568,53 +650,20 @@ pub fn process(root: &Path, rec: &mut VerificationRecord, eng: &dyn Engines) {
     let (results, paused) = gates::run_all(root, &snap.worktree_path, &a.gates, cfg.total_gate_timeout_secs, &logs_dir(root, &rec.domain), &format!("{}-r{round}", rec.proposal_id));
     {
         let r = rec.rounds.last_mut().unwrap();
-        (r.gates, r.paused_gates, r.gate_notes) = (results.clone(), paused.clone(), a.notes.clone());
+        (r.gates, r.paused_gates, r.gate_notes) = (results.clone(), paused, a.notes.clone());
     }
-    if results.iter().any(GateResult::is_failure) || !paused.is_empty() { return settle_blocked(root, rec, &cfg, eng); }
+    // Paused gates (scripts modified by this diff) are a reminder, not a block: the round ends `ready` with the
+    // conclusion `unverified` unless another gate failed. Trust-and-run re-runs them.
+    if results.iter().any(GateResult::is_failure) { return settle_blocked(root, rec, &cfg, eng); }
     let _ = save(root, rec);
-    // Baseline for mid-run change detection is taken after gates (they may legitimately write build artefacts).
+    // Baseline for mid-run change detection is taken after gates (they may legitimately write build artefacts) and
+    // re-checked right before the package is built.
     let post_gate_hash = git_snap::current_diff_hash(root, &snap.worktree_path);
-
-    if let Some(why) = budget_exceeded(rec, &cfg).filter(|_| rec.trigger != "rework" || rec.llm_calls >= cfg.max_llm_calls) {
-        (rec.state, rec.escalation) = ("escalated".into(), Some("budget".into()));
-        rec.last_error = Some(why);
-        return finish_with_delivery(root, rec, Some(&cfg), eng);
-    }
-    set_state(root, rec, "running_review");
-    let spec = task_spec(root, &p);
-    let tier = a.tier.clone();
-    let wt = snap.worktree_path.clone();
-    let shot = |prompt: &str| eng.review(root, &wt, &tier, &cfg, prompt, 300);
-    let inp = reviewer::ReviewInput {
-        tier: &tier, title: &p.payload.title, task_spec: &spec, executor_summary: receipt.result_summary.as_deref(),
-        snap: &snap, gates: &results, gate_notes: &a.notes, e2e_hint: repo_cfg.as_ref().and_then(|c| c.e2e_hint.as_deref()),
-    };
-    let (mut verdict, used) = match reviewer::review(root, &inp, &shot, cfg.max_llm_calls.saturating_sub(rec.llm_calls)) {
-        Ok(v) => v, Err(e) => { rec.llm_calls += 1; return fail(root, rec, &format!("独立验收失败：{e}")); }
-    };
-    rec.llm_calls += used;
-    verdict.engine = reviewer::engine_label(root, &cfg.reviewer);
+    eng.after_gates();
     if post_gate_hash.is_none() || git_snap::current_diff_hash(root, &snap.worktree_path) != post_gate_hash {
         return fail(root, rec, "验收期间工作树代码发生变化（可能仍有进程在改代码），本轮结论作废，请确认后重跑");
     }
-    let v = verdict.verdict.clone();
-    rec.rounds.last_mut().unwrap().review = Some(verdict);
-    match v.as_str() {
-        "block" => settle_blocked(root, rec, &cfg, eng),
-        other => { set_state(root, rec, if other == "pass" { "passed" } else { "passed_with_notes" }); finish_with_delivery(root, rec, Some(&cfg), eng) }
-    }
-}
-
-/// Task spec for the reviewer: proposal title + linked todo text/details (all treated as untrusted by the prompt).
-fn task_spec(root: &Path, p: &ActionProposal) -> String {
-    let mut out = String::new();
-    if let Some(t) = p.todo_id.as_deref().and_then(|tid| Todos::new(root).get(&p.domain, tid).ok().flatten()) {
-        out.push_str(&format!("待办：{}\n", util::clean(&t.text.replace("**", ""))));
-        for d in t.details.iter().take(8) { out.push_str(&format!("- {}\n", util::clip(d, 300))); }
-    }
-    // The dispatched prompt holds the full requirement (it already fences raw messages); clip to keep the prompt small.
-    out.push_str(&format!("\n派发给执行者的任务说明：\n{}\n", util::clip(&p.payload.prompt, 2500)));
-    out
+    finish_with_delivery(root, rec, Some(&cfg), eng)
 }
 
 // ---- owner actions (HTTP) ----
@@ -624,8 +673,7 @@ fn fix_block_reason(rec: &VerificationRecord) -> Option<String> {
     if !matches!(rec.state.as_str(), "blocked" | "escalated") { return Some("仅在验收阻塞或已升级时可发回返工".into()); }
     if rec.current_round >= config::HARD_MAX_FIX_ROUNDS { return Some(format!("已达返工硬上限 {} 轮", config::HARD_MAX_FIX_ROUNDS)); }
     let last = rec.rounds.last()?;
-    let actionable = last.gates.iter().any(GateResult::is_failure) || last.review.as_ref().is_some_and(|v| !v.blocking_issues.is_empty());
-    if !actionable {
+    if !round_failed(last) {
         return Some(if last.paused_gates.is_empty() { "没有可返工的失败门禁或阻塞项".into() } else { "门禁脚本被本次改动修改而暂停：请先核对脚本 diff 并「信任并运行门禁」".into() });
     }
     None
@@ -747,7 +795,7 @@ pub fn owner_send_back(root: &Path, domain: &str, pid: &str, note: &str) -> Resu
     }
 }
 
-/// Routes `/api/proposals/:domain/:id/{verification|verify|fix|verification/dismiss|predispatch[/clarify]|design[/approve|/revise]}`;
+/// Routes `/api/proposals/:domain/:id/{verification|verify|fix|verification/dismiss|design[/approve|/revise]}`;
 /// `None` = not a coding-loop path.
 pub fn route(root: &Path, method: &str, path: &str, body: &Value) -> Option<Result<Http>> {
     let rest = path.strip_prefix("/api/proposals/")?;
@@ -757,8 +805,6 @@ pub fn route(root: &Path, method: &str, path: &str, body: &Value) -> Option<Resu
         [d, i, "verify"] => (*d, *i, "verify"),
         [d, i, "fix"] => (*d, *i, "fix"),
         [d, i, "verification", "dismiss"] => (*d, *i, "dismiss"),
-        [d, i, "predispatch"] => (*d, *i, "predispatch"),
-        [d, i, "predispatch", "clarify"] => (*d, *i, "clarify"),
         [d, i, "design"] => (*d, *i, "design"),
         [d, i, "design", "approve"] => (*d, *i, "design_approve"),
         [d, i, "design", "revise"] => (*d, *i, "design_revise"),
@@ -774,8 +820,6 @@ pub fn route(root: &Path, method: &str, path: &str, body: &Value) -> Option<Resu
             ("POST", "verify") => api_verify(root, &domain, pid, body),
             ("POST", "fix") => api_fix(root, &domain, pid, body),
             ("POST", "dismiss") => api_dismiss(root, &domain, pid, body),
-            ("POST", "predispatch") => predispatch::api_queue(root, &domain, pid),
-            ("POST", "clarify") => predispatch::api_clarify(root, &domain, pid),
             ("GET", "design") => design::api_get(root, &domain, pid),
             ("POST", "design_approve") => design::api_send(root, &domain, pid, body, true),
             ("POST", "design_revise") => design::api_send(root, &domain, pid, body, false),

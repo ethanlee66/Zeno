@@ -31,6 +31,10 @@ pub struct ExternalRunnerConfig {
     /// Timeout for the `start` subcommand; default `DEFAULT_START_TIMEOUT_SECS`, clamped to 10–600s.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_timeout_secs: Option<u64>,
+    /// Ask Zeno may start chat sub-agents on this plugin (design chat-subagents.md §2.6); off unless the owner opts in,
+    /// since the plugin's sandbox is opaque to Zeno.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_spawn: bool,
 }
 
 /// Plugins may need to create a thread, register a project, retry and open an app (~85s worst case) before `start` returns.

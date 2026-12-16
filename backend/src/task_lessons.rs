@@ -93,13 +93,10 @@ fn ending(root: &Path, p: &proposals::ActionProposal, rec: Option<&verify::Verif
     if !applies { return None; }
     let mut lines = vec![label(loc, "lessons.l.task", &p.payload.title, 200)];
     if !p.payload.acceptance.is_empty() { lines.push(label(loc, "lessons.l.acceptance", &p.payload.acceptance.join(" ; "), 800)); }
-    if let Some(v) = rec.and_then(|r| r.rounds.last()).and_then(|r| r.review.as_ref()) {
-        lines.push(label(loc, "lessons.l.verdict", &v.verdict, 40));
-        for c in v.spec_checks.iter().filter(|c| c.status != "met").take(7) {
-            lines.push(label(loc, "lessons.l.failed_item", &format!("[{}] {} — {}", c.status, c.requirement, c.evidence), 400));
-        }
-        for b in v.blocking_issues.iter().take(6) {
-            lines.push(label(loc, "lessons.l.issue", &format!("{} — {}", b.title, b.evidence), 400));
+    // Evidence comes from deterministic checks only: failed gates and non-code hard fails (no AI review since 2026-12-15).
+    if let Some(rec) = rec.filter(|r| r.is_general()) {
+        for h in verify::general::recorded_hard_fails(root, rec, p).iter().take(6) {
+            lines.push(label(loc, "lessons.l.issue", &format!("{} — {}", h.title, h.evidence), 400));
         }
     }
     if let Some(r) = rec.and_then(|r| r.rounds.last()) {
@@ -285,15 +282,13 @@ mod tests {
         proposals::save_proposal(r, &p).unwrap();
         let rec = verify::VerificationRecord {
             proposal_id: pid.clone(), domain: "work".into(), kind: "general".into(), state: "escalated".into(), escalation: Some("round_cap".into()),
-            rounds: vec![verify::RoundRecord { review: Some(verify::reviewer::Verdict { verdict: "block".into(), blocking_issues: vec![verify::reviewer::BlockingIssue {
-                id: "B1".into(), category: "spec_gap".into(), severity: "high".into(), file: "deliverables/r.md".into(), title: "结论缺少来源".into(), evidence: "第 3 条".into(), ..Default::default()
-            }], ..Default::default() }), ..Default::default() }],
+            rounds: vec![verify::RoundRecord { hard_fails: vec![verify::general::HARD_NO_DELIVERY_MD.into()], ..Default::default() }],
             ..Default::default()
         };
         util::write_typed(&r.join(format!("state/verifications/work/{pid}.json")), &rec).unwrap();
         let ev_id = crate::evidence::task_evidence_id("work", &pid);
         let ev = crate::evidence::resolve(r, &ev_id).unwrap();
-        assert!(ev.direction == crate::evidence::Direction::Inbound && ev.text.contains("结论缺少来源") && ev.source == crate::evidence::Source::Task);
+        assert!(ev.direction == crate::evidence::Direction::Inbound && ev.text.contains("missing_delivery_md") && ev.source == crate::evidence::Source::Task);
         // Cross-domain ids never resolve; a proposal scoped to another domain cannot cite it.
         for bad in [format!("task:side:{pid}"), format!("task:Work:{pid}"), format!("task:work:{pid}x"), "task:work".into(), format!("task:work:../{pid}")] {
             assert!(crate::evidence::resolve(r, &bad).is_none(), "{bad}");
@@ -308,7 +303,7 @@ mod tests {
         assert_eq!((run.status.as_str(), run.proposal_ids.len()), ("drafted", 1));
         let l = &lessons_of(r)[0];
         let payload = l.ops[0].payload.to_string();
-        assert!(payload.contains("\"kind\":\"fact\"") && payload.contains("\"by\":\"inbound\""), "reviewer findings alone cannot back a rule: {payload}");
+        assert!(payload.contains("\"kind\":\"fact\"") && payload.contains("\"by\":\"inbound\""), "QA findings alone cannot back a rule: {payload}");
         // Not escalated ⇒ the trigger does not apply.
         assert_eq!(draft(r, "work", &card(r, "另一张"), TRIGGER_REVIEW_FAIL).unwrap(), None);
     }

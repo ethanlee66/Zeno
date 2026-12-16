@@ -82,8 +82,12 @@ function Row({ w, pending, selected, confirming, onToggle, onConfirm, onCancel }
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="truncate font-mono text-sm text-stone-900" title={name}>{name}</span>
-          {w.reclaimable && <Badge tone="success">{t.reclaim.reclaimable}</Badge>}
-          {w.merged === true && <Tooltip content={w.target ? t.mergedTip(w.target) : undefined}><Badge tone="success">{t.badge.merged}</Badge></Tooltip>}
+          {w.reclaimable && (
+            <Tooltip content={w.merged === true && w.target ? t.mergedTip(w.target) : undefined}>
+              <Badge tone="success">{t.reclaim.reclaimable}</Badge>
+            </Tooltip>
+          )}
+          {!w.reclaimable && w.merged === true && <Tooltip content={w.target ? t.mergedTip(w.target) : undefined}><Badge tone="success">{t.badge.merged}</Badge></Tooltip>}
           {w.merged === false && <Tooltip content={w.target ? t.unmergedTip(w.target) : undefined}><Badge>{t.badge.unmerged}</Badge></Tooltip>}
           {w.merged === null && <Badge className="text-stone-400">{t.badge.unknown}</Badge>}
           {changed > 0 && w.dirty && <Tooltip content={t.dirtyTip(w.dirty.modified, w.dirty.untracked)}><Badge tone="warn">{t.badge.dirty(changed)}</Badge></Tooltip>}
@@ -217,6 +221,8 @@ export function WorktreeInventory({ domainScope = "all" }: { domainScope?: Domai
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirming, setConfirming] = useState<string | null>(null);
   const [dialogItems, setDialogItems] = useState<ReclaimItem[] | null>(null);
+  const [missingOpen, setMissingOpen] = useState(false);
+  const [straysOpen, setStraysOpen] = useState(false);
   const [logVersion, setLogVersion] = useState(0);
   const polled = useRef(false);
   const alive = useRef(true);
@@ -321,10 +327,8 @@ export function WorktreeInventory({ domainScope = "all" }: { domainScope?: Domai
           <div className="px-4 pb-4"><Skeleton className="h-12 w-full" /></div>
         ) : (
           <>
-            <div className="grid grid-cols-2 divide-y divide-stone-100 border-t border-stone-100 sm:grid-cols-5 sm:divide-x sm:divide-y-0">
+            <div className="grid grid-cols-3 divide-x divide-stone-100 border-t border-stone-100">
               <Stat label={t.count} value={totals.count} />
-              <Stat label={t.merged} value={totals.merged} />
-              <Stat label={t.dirty} value={totals.dirty} />
               <Stat label={t.size} value={pending && totals.total_size_bytes === 0 ? <Skeleton className="h-5 w-16" /> : formatSize(totals.total_size_bytes)} />
               <Stat label={tr.stat} value={tr.statValue(totals.reclaimable, totals.reclaimable_bytes > 0 ? formatSize(totals.reclaimable_bytes) : "")} />
             </div>
@@ -400,38 +404,49 @@ export function WorktreeInventory({ domainScope = "all" }: { domainScope?: Domai
 
       {data && data.missing.length > 0 && (
         <section className="overflow-hidden rounded-xl border border-stone-200/90 bg-stone-50/70">
-          <div className="px-4 pt-3 pb-1.5 text-xs font-semibold text-stone-500">{t.missingTitle}</div>
-          <ul className="divide-y divide-stone-100">
-            {data.missing.map((m) => (
-              <li key={`${m.domain}/${m.proposal_id}`} className="flex min-w-0 items-center gap-1.5 px-4 py-2 text-xs text-stone-500">
-                <DomainChip domain={m.domain} />
-                <span className="truncate text-stone-600" title={m.title}>{m.title}</span>
-                {m.branch && <span className="truncate font-mono text-stone-400" title={m.branch}>{m.branch}</span>}
-                <span className="shrink-0 text-stone-400">· {m.repo}</span>
-                {!m.repo_exists && <Badge className="text-stone-400">{t.missingRepoGone}</Badge>}
-                {m.executed_at && <span className="ml-auto shrink-0 text-stone-400">{formatRelative(m.executed_at)}</span>}
-              </li>
-            ))}
-          </ul>
+          <Button variant="ghost" size="md" className="w-full justify-start rounded-none px-4" aria-expanded={missingOpen} onClick={() => setMissingOpen((v) => !v)}>
+            <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", missingOpen && "rotate-90")} />
+            <span className="font-semibold text-stone-600">{t.missingTitle}</span>
+            <span className="text-xs font-normal tabular-nums text-stone-400">{data.missing.length}</span>
+          </Button>
+          <Collapsible open={missingOpen} mountOnFirstOpen className="grid-cols-1">
+            <ul className="divide-y divide-stone-100 border-t border-stone-100">
+              {data.missing.map((m) => (
+                <li key={`${m.domain}/${m.proposal_id}`} className="flex min-w-0 items-center gap-1.5 px-4 py-2 text-xs text-stone-500">
+                  <DomainChip domain={m.domain} />
+                  <span className="truncate text-stone-600" title={m.title}>{m.title}</span>
+                  {m.branch && <span className="truncate font-mono text-stone-400" title={m.branch}>{m.branch}</span>}
+                  <span className="shrink-0 text-stone-400">· {m.repo}</span>
+                  {!m.repo_exists && <Badge className="text-stone-400">{t.missingRepoGone}</Badge>}
+                  {m.executed_at && <span className="ml-auto shrink-0 text-stone-400">{formatRelative(m.executed_at)}</span>}
+                </li>
+              ))}
+            </ul>
+          </Collapsible>
         </section>
       )}
 
       {strays.length > 0 && (
         <section className="overflow-hidden rounded-xl border border-stone-200/90 bg-stone-50/70">
-          <div className="flex items-center gap-2 px-4 pt-3 pb-0.5">
-            <span className="text-xs font-semibold text-stone-500">{tr.strays.title}</span>
-            <span className="text-xs tabular-nums text-stone-400">{strays.length}</span>
-            {straySize > 0 && <span className="ml-auto text-xs tabular-nums text-stone-500">{formatSize(straySize)}</span>}
-          </div>
-          <p className="px-4 pb-1.5 text-xs text-stone-400">{tr.strays.note}</p>
-          <ul className="divide-y divide-stone-100">
-            {strays.map((s) => (
-              <li key={s.path} className="flex min-w-0 items-center gap-3 px-4 py-2 text-xs">
-                <span className="min-w-0 flex-1 truncate font-mono text-stone-500" title={s.path}>{shortPath(s.path)}</span>
-                <span className="shrink-0 tabular-nums text-stone-500"><SizeCell bytes={s.size_bytes} pending={pending} /></span>
-              </li>
-            ))}
-          </ul>
+          <Button variant="ghost" size="md" className="w-full justify-start rounded-none px-4" aria-expanded={straysOpen} onClick={() => setStraysOpen((v) => !v)}>
+            <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", straysOpen && "rotate-90")} />
+            <span className="font-semibold text-stone-600">{tr.strays.title}</span>
+            <span className="text-xs font-normal tabular-nums text-stone-400">{strays.length}</span>
+            {straySize > 0 && <span className="ml-auto text-xs font-normal tabular-nums text-stone-500">{formatSize(straySize)}</span>}
+          </Button>
+          <Collapsible open={straysOpen} mountOnFirstOpen className="grid-cols-1">
+            <div className="border-t border-stone-100">
+              <p className="px-4 pt-2 pb-1 text-xs text-stone-400">{tr.strays.note}</p>
+              <ul className="divide-y divide-stone-100">
+                {strays.map((s) => (
+                  <li key={s.path} className="flex min-w-0 items-center gap-3 px-4 py-2 text-xs">
+                    <span className="min-w-0 flex-1 truncate font-mono text-stone-500" title={s.path}>{shortPath(s.path)}</span>
+                    <span className="shrink-0 tabular-nums text-stone-500"><SizeCell bytes={s.size_bytes} pending={pending} /></span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </Collapsible>
         </section>
       )}
 

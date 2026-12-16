@@ -15,7 +15,7 @@ import { Badge, Button, Checkbox, CopyIcon, Input, SegmentedControl, Select, Ske
 type BotPanelTab = "feishu" | "hooks";
 
 const PUSH_GROUPS = [
-  { title: "groupScheduled", items: ["morning_brief", "evening_wrapup", "weekly_review", "due_soon_15m"] },
+  { title: "groupScheduled", items: ["due_soon_15m"] },
   { title: "groupEvents", items: ["session_proposal", "session_finished", "evolution_proposal", "inbound_hook"] },
 ] as const;
 

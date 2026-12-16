@@ -106,6 +106,8 @@ export interface ComposerAttachment {
   key: string; name: string; kind: ChatAttachmentKind; size: number;
   status: "processing" | "uploading" | "ready";
   previewUrl?: string; meta?: ChatUploadedAttachment;
+  /** Kept in memory only so "Send in new chat" can re-upload into the fresh session. */
+  sourceFile?: File;
 }
 export type ReadyAttachment = ComposerAttachment & { status: "ready"; meta: ChatUploadedAttachment };
 export const isReadyAttachment = (a: ComposerAttachment): a is ReadyAttachment => a.status === "ready" && Boolean(a.meta);

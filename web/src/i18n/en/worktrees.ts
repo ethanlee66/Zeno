@@ -4,8 +4,6 @@ const worktrees = {
   title: "Session worktrees",
   subtitle: "Git worktrees and session folders left by task sessions Zeno launched; reclaim is previewed and confirmed per item",
   count: "Worktrees",
-  merged: "Merged",
-  dirty: "Uncommitted",
   size: "Disk usage",
   refresh: "Refresh",
   loadFailed: "Failed to load worktrees",

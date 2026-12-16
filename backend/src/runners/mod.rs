@@ -16,6 +16,7 @@ mod tests;
 use crate::{
     api::Http,
     brain::providers,
+    runtime,
     util::{Result, first_str, s},
 };
 use serde::{Deserialize, Serialize};
@@ -392,6 +393,34 @@ pub fn check_available(root: &Path) -> Result<()> {
 
 pub fn is_available(root: &Path) -> bool {
     check_available(root).is_ok()
+}
+
+/// Whether Ask Zeno may start chat sub-agents on `runner_id` (design chat-subagents.md §2.6): the owner's
+/// `task_runner.runners.<id>.allow_spawn` (built-ins) or `task_runner.external.<name>.allow_spawn` (plugins). Defaults:
+/// `agy` on (terminal sandbox); `codex` on, and only ever while its sandbox is `workspace-write` or stricter;
+/// `opencode` (no sandbox) and external plugins (opaque to Zeno) off.
+pub fn allow_spawn(root: &Path, runner_id: &str) -> bool {
+    let tr = &runtime::config(root)["task_runner"];
+    let flag = |id: &str, default: bool| tr["runners"][id]["allow_spawn"].as_bool().unwrap_or(default);
+    match runner_id.trim() {
+        "codex" => {
+            let sandbox = trim_opt(tr["runners"]["codex"]["sandbox"].as_str()).unwrap_or("workspace-write");
+            matches!(sandbox, "workspace-write" | "read-only") && flag("codex", true)
+        }
+        "agy" => flag("agy", true),
+        "opencode" => flag("opencode", false),
+        other => other.strip_prefix("external:").and_then(|n| external::external_entries(root).remove(n)).is_some_and(|c| c.allow_spawn),
+    }
+}
+
+/// The active runner can take a chat sub-agent now (available and [`allow_spawn`]); else the owner-facing reason.
+pub fn spawn_allowed(root: &Path) -> std::result::Result<(), String> {
+    let id = active_runner_id(root);
+    if let Err(e) = check_available(root) {
+        return Err(crate::i18n::t(root, "spawn.refused.runner_unavailable", &[("runner", &id), ("error", &crate::events::redact(&e, 160))]));
+    }
+    if !allow_spawn(root, &id) { return Err(crate::i18n::t(root, "spawn.refused.runner", &[("runner", &id)])); }
+    Ok(())
 }
 
 pub fn capabilities(root: &Path, runner_id: Option<&str>) -> Option<RunnerCapabilities> {

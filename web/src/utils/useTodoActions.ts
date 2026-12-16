@@ -8,12 +8,13 @@ import { formatWhen, shortText } from "./todoMeta";
 export interface ToastAction { label: string; run: () => void; }
 export type ToastFn = (msg: string, action?: ToastAction) => void;
 export type ReplaceTodosFn = (domain: DomainId, todos: TodoItem[], version?: string) => void;
+export type PatchTodoFn = (todo: TodoItem, version?: string) => void;
 
 /** Toast for a 409 version conflict (active locale). */
 export const todoConflictMsg = (): string => tr().todos.conflict;
 export const todoKey = (item: Pick<TodoItem, "domain" | "id">): string => `${item.domain}:${item.id}`;
 
-export function useTodoActions({ onChanged, onToast, onTodosReplaced }: { onChanged: () => void; onToast: ToastFn; onTodosReplaced?: ReplaceTodosFn }) {
+export function useTodoActions({ onChanged, onToast, onTodosReplaced, onTodoPatched }: { onChanged: () => void; onToast: ToastFn; onTodosReplaced?: ReplaceTodosFn; onTodoPatched?: PatchTodoFn }) {
   const [busyKey, setBusyKey] = useState("");
   const chainRef = useRef(new Map<string, string>());
 
@@ -29,6 +30,7 @@ export function useTodoActions({ onChanged, onToast, onTodosReplaced }: { onChan
     try {
       const res = await call(sent);
       if (sent && res.version && res.version !== sent) chainRef.current.set(`${item.domain}|${sent}`, res.version);
+      if (res.ok && res.todo && onTodoPatched) onTodoPatched(res.todo, res.version);
       onChanged();
       return res;
     } catch (err) {
@@ -42,7 +44,7 @@ export function useTodoActions({ onChanged, onToast, onTodosReplaced }: { onChan
       }
       return null;
     } finally { setBusyKey(""); }
-  }, [onChanged, onToast, onTodosReplaced, resolveVersion]);
+  }, [onChanged, onToast, onTodoPatched, onTodosReplaced, resolveVersion]);
 
   const toggle = useCallback(async (item: TodoItem): Promise<boolean> => {
     const restoringRejected = item.done && item.rejected;

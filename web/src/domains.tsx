@@ -45,7 +45,14 @@ export function buildRegistry(payload: Pick<DomainsResponse, "domains" | "defaul
   };
 }
 
-export const domStyle = (color: string | null | undefined): CSSProperties => ({ "--dom": color || UNKNOWN_DOMAIN_COLOR } as CSSProperties);
+export type OpenMessageFn = (domain: DomainId, id: string) => void;
+
+export function domainBadgeInfo(domains: DomainRegistry, domain: string | null | undefined) {
+  const id = domains.resolve(domain);
+  return id ? { id, label: domains.shortOf(id), color: domains.colorOf(id) } : { id: null, label: domain || tr().shell.unassignedDomain, color: null };
+}
+
+export const domStyle =(color: string | null | undefined): CSSProperties => ({ "--dom": color || UNKNOWN_DOMAIN_COLOR } as CSSProperties);
 
 export const DOM_CLS = {
   dot: "bg-[var(--dom)]",

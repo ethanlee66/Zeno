@@ -7,8 +7,8 @@
 //! evidence only when typed by the owner (desktop / Feishu bot); webhook-driven turns (`hook-*` sessions, channel
 //! `inbound_hook`) are inbound. Assistant turns are never evidence. A task card is owner evidence only through the
 //! owner's own feedback typed in the console (reject reason, dismiss / send-back notes); otherwise its text is the
-//! reviewer's findings and it is inbound. Depends only on util / config / the domain registry (proposal and
-//! verification files are read as raw JSON); never reads memory files.
+//! QA findings (failed gates, hard fails; legacy reviewer findings) and it is inbound. Depends only on util / config /
+//! the domain registry (proposal and verification files are read as raw JSON); never reads memory files.
 use crate::{config::Domains, todos::Todos, util::{self, Result}};
 use chrono::NaiveDate;
 use serde::Serialize;
@@ -162,7 +162,7 @@ pub fn task_evidence_id(domain: &str, proposal_id: &str) -> String { format!("ta
 
 /// `task:<domain>:<proposal_id>`: a task-session card stored under exactly that canonical domain (aliases and
 /// cross-domain ids never resolve). Text = the owner's console feedback (reject reason, dismiss / send-back notes;
-/// owner direction) or else the latest review findings (failed checklist items, blocking issues; inbound).
+/// owner direction) or else the latest QA findings (failed gates, hard fails, legacy reviewer issues; inbound).
 fn task_evidence(root: &Path, reg: &Domains, id: &str) -> Option<Evidence> {
     let (domain, pid) = id.strip_prefix("task:")?.split_once(':')?;
     let valid_pid = (4..=64).contains(&pid.len()) && util::valid_store_id(pid);
@@ -181,7 +181,14 @@ fn task_evidence(root: &Path, reg: &Domains, id: &str) -> Option<Evidence> {
         return Some(Evidence { id: id.into(), source: Source::Task, domain: domain.into(), direction: Direction::Owner, ts, text: redacted(&owner.join("\n")) });
     }
     let mut lines = vec![util::s(&doc["payload"]["title"])];
-    if let Some(v) = ver["rounds"].as_array().and_then(|r| r.last()).map(|r| &r["review"]) {
+    if let Some(round) = ver["rounds"].as_array().and_then(|r| r.last()) {
+        // Deterministic findings: failed gates and non-code hard fails.
+        for g in round["gates"].as_array().into_iter().flatten().filter(|g| g["status"] == "failed") {
+            lines.push(format!("[gate failed] {} — {}", util::s(&g["name"]), util::s(&g["summary"])));
+        }
+        for c in round["hard_fails"].as_array().into_iter().flatten() { lines.push(format!("[hard fail] {}", util::s(c))); }
+        // Legacy records: findings of the removed AI reviewer.
+        let v = &round["review"];
         for c in v["spec_checks"].as_array().into_iter().flatten().filter(|c| c["status"] != "met") {
             lines.push(format!("[{}] {}", util::s(&c["status"]), util::s(&c["requirement"])));
         }

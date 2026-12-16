@@ -2,17 +2,23 @@
 pub mod binding;
 pub mod schema;
 pub mod tools;
-use crate::{api::Api, briefs, domain_map, events::object, i18n::Locale, memory, prompts, util::{self, s}};
+use crate::{api::Api, domain_map, events::object, i18n::Locale, memory, prompts, util::{self, s}};
 use serde_json::{Value, json};
 
 /// `chat_env`: the server inherited `ENV_MCP_ACTOR=chat` (agy chat, which shares the workspace MCP config and so cannot
 /// pass `--actor chat`). It only drives the chat tool subset; `is_chat` (audit, permission prompts) stays `--actor` only.
 #[derive(Clone, Debug, Default)]
-pub struct McpActor { pub actor: String, pub session: String, pub run_nonce: String, pub permission_url: String, pub triage_event: String, pub chat_env: bool }
+pub struct McpActor {
+    pub actor: String, pub session: String, pub run_nonce: String, pub permission_url: String, pub triage_event: String, pub chat_env: bool,
+    /// The chat turn's sub-agent channel (`crate::chat_spawns`): registry nonce and the server's spawn endpoint.
+    pub spawn_nonce: String, pub spawn_url: String,
+}
 impl McpActor {
     pub fn is_chat(&self) -> bool { self.actor == "chat" }
     /// Any Ask Zeno chat run (claude `--actor chat` or agy via the inherited env).
     pub fn is_chat_run(&self) -> bool { self.is_chat() || self.chat_env }
+    /// This chat run was registered for sub-agents (`zeno_spawn_agent`).
+    pub fn can_spawn(&self) -> bool { self.is_chat_run() && !self.spawn_nonce.trim().is_empty() && !self.spawn_url.trim().is_empty() }
 }
 
 /// Exported (value `chat`) to an agy chat run only; its MCP server inherits it. Background runs strip it.
@@ -35,18 +41,16 @@ impl From<String> for RpcError {
 fn resource(api: &Api, uri: &str) -> std::result::Result<String, RpcError> {
     let loc = crate::runtime::locale(&api.root);
     Ok(match uri {
-        "zeno://rules/triage" => format!("{}\n---\n\n{}", domain_map::render(&api.root)?, prompts::get("triage_brief", loc)),
+        "zeno://rules/triage" => format!("{}\n---\n\n{}", domain_map::render(&api.root)?, prompts::get("triage_rules", loc)),
         "zeno://rules/soul" => memory::soul_text(&api.root)?,
         // Global-only views: lines/rows that belong to a domain never leave through these resources.
         "zeno://rules/memory" => memory::global_memory_text(&api.root)?,
         "zeno://rules/decisions" => memory::global_decisions_text(&api.root)?,
         "zeno://rules/projects" => util::read_text(&api.root.join("config/projects.yaml"))?,
-        // The brief spans every domain; single-domain runs merge their section via zeno_write_brief instead.
-        "zeno://brief/latest" => match tools::bound_domain(api) {
-            Ok(None) => s(&briefs::latest(&api.root)?["raw"]),
-            _ => return Err(RpcError { code: -32002, message: prompts::text(loc, "mcp.err.single_domain_brief").into() }),
-        },
-        _ => return Err(RpcError { code: -32002, message: format!("Unknown resource URI: {uri}") }),
+        _ => return Err(RpcError { code: -32002, message: match crate::legacy::removed(uri) {
+            Some(why) => format!("Resource removed: {uri} ({why})"),
+            None => format!("Unknown resource URI: {uri}"),
+        } }),
     })
 }
 
@@ -58,7 +62,7 @@ fn init_instructions(loc: Locale, domains: &str, chat_run: bool) -> String {
 }
 
 fn daily_triage_text(loc: Locale, map: &str, domains: &str) -> String {
-    prompts::tr(loc, "mcp.daily", &[("map", map), ("domains", domains), ("rules", prompts::get("triage_brief", loc))])
+    prompts::tr(loc, "mcp.daily", &[("map", map), ("domains", domains), ("rules", prompts::get("triage_rules", loc))])
 }
 
 pub fn handle(api: &mut Api, msg: &Value) -> Option<Value> {
@@ -79,7 +83,9 @@ pub fn handle(api: &mut Api, msg: &Value) -> Option<Value> {
     }
     if id.is_null() && method.starts_with("notifications/") { return None; }
     if method == "tools/call" && !schema::NAMES.contains(&s(&params["name"]).as_str()) {
-        return Some(error(id, -32601, format!("Unknown tool: {}", s(&params["name"]))));
+        let name = s(&params["name"]);
+        let msg = match crate::legacy::removed(&name) { Some(why) => format!("Tool removed: {name} ({why})"), None => format!("Unknown tool: {name}") };
+        return Some(error(id, -32601, msg));
     }
     if matches!(method.as_str(), "tools/call" | "resources/read") && let Err(e) = api.mcp_binding.check() {
         return Some(error(id, -32001, e));
@@ -169,7 +175,7 @@ mod tests {
         let mut api = Api::new(root.path());
         assert!(handle(&mut api, &json!({"method": "notifications/initialized"})).is_none());
         assert_eq!(handle(&mut api, &json!({"id": 1, "method": "initialize", "params": {"protocolVersion": "unknown"}})).unwrap()["result"]["protocolVersion"], PROTOCOLS[0]);
-        assert_eq!(handle(&mut api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 19);
+        assert_eq!(handle(&mut api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 21);
 
         let args = json!({"domain": "personal", "title": "One task", "message_id": "wx3:123"});
         let first = call(&mut api, "zeno_add_todo", args.clone());
@@ -179,7 +185,6 @@ mod tests {
         assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "unknown"}))["ok"], false);
         assert_eq!(call(&mut api, "zeno_complete_todo", json!({"domain": "personal", "id": first["id"]}))["ok"], true);
         assert!(call(&mut api, "zeno_get_todos", json!({"domain": "personal"}))["items"].as_array().unwrap().is_empty());
-        assert_eq!(call(&mut api, "zeno_write_brief", json!({"markdown": "hello", "date": "../outside"}))["ok"], false);
         assert_eq!(handle(&mut api, &json!([{"method": "notifications/initialized"}, {"id": 5, "method": "ping"}])).unwrap().as_array().unwrap().len(), 1);
         let rpc_err = |api: &mut Api, m, p| handle(api, &json!({"id": 9, "method": m, "params": p})).unwrap()["error"]["code"].clone();
         assert_eq!(rpc_err(&mut api, "resources/read", json!({"uri": "zeno://nope"})), -32002);
@@ -222,14 +227,8 @@ mod tests {
         assert_eq!(call(&mut api, "zeno_complete_todo", json!({"domain": "company", "id": own["id"]}))["ok"], true);
         assert!(refused(&call(&mut api, "zeno_update_todo", json!({"domain": "personal", "id": "x", "note": "n"}))));
 
-        let brief = |md: Option<&str>| { let mut a = json!({"structured": {"headline": "h", "domains": []}}); if let Some(m) = md { a["merge_domain"] = json!(m); } a };
-        for bad in [brief(None), brief(Some("personal")), json!({"markdown": "# x"})] { assert!(refused(&call(&mut api, "zeno_write_brief", bad))); }
-        assert_eq!(call(&mut api, "zeno_write_brief", brief(Some("company")))["ok"], true);
-        assert_eq!(handle(&mut api, &json!({"id": 3, "method": "resources/read", "params": {"uri": "zeno://brief/latest"}})).unwrap()["error"]["code"], -32002);
-
         api.mcp_binding = binding::McpBinding::default();
         assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "personal"}))["ok"], true, "unbound runs unchanged");
-        assert!(handle(&mut api, &json!({"id": 4, "method": "resources/read", "params": {"uri": "zeno://brief/latest"}})).unwrap()["error"].is_null());
     }
 
     #[test]
@@ -241,20 +240,22 @@ mod tests {
         };
         let full: Vec<String> = [
             "zeno_status", "zeno_sync", "zeno_list_domains", "zeno_get_inbox", "zeno_search_wechat", "zeno_get_todos",
-            "zeno_get_decisions", "zeno_add_todo", "zeno_complete_todo", "zeno_update_todo", "zeno_write_brief",
+            "zeno_get_decisions", "zeno_add_todo", "zeno_complete_todo", "zeno_update_todo",
             "zeno_attach_artifact", "zeno_propose_task_session", "zeno_propose_memory", "zeno_get_memory", "zeno_propose_skill",
-            "zeno_search_history", "zeno_calendar_events", "zeno_draft_reply",
+            "zeno_search_history", "zeno_search_notes", "zeno_read_note", "zeno_save_note",
+            "zeno_calendar_events", "zeno_draft_reply",
         ].map(String::from).to_vec();
         // Non-chat actors (unbound MCP clients, patrol, triage) keep exactly the previous list.
         assert_eq!(names(&mut api), full);
+        let bg_expected: Vec<String> = full.iter().filter(|n| !matches!(n.as_str(), "zeno_propose_memory" | "zeno_save_note")).cloned().collect();
         api.mcp_actor.triage_event = "e1".into();
-        assert_eq!(names(&mut api), full.iter().filter(|n| *n != "zeno_propose_memory").cloned().collect::<Vec<_>>());
+        assert_eq!(names(&mut api), bg_expected);
         api.mcp_actor = McpActor::default();
         api.mcp_binding = binding::McpBinding::explicit("all", "triage_safe");
-        assert_eq!(names(&mut api), full.iter().filter(|n| *n != "zeno_propose_memory").cloned().collect::<Vec<_>>());
+        assert_eq!(names(&mut api), bg_expected);
         // A background run never gets the chat subset, even if a chat marker leaked into its env.
         api.mcp_actor.chat_env = true;
-        assert!(names(&mut api).contains(&"zeno_write_brief".to_string()));
+        assert!(names(&mut api).contains(&"zeno_sync".to_string()));
         api.mcp_binding = binding::McpBinding::default();
 
         let chat: Vec<String> = full.iter().filter(|n| !schema::CHAT_HIDDEN_TOOLS.contains(&n.as_str())).cloned().collect();
@@ -272,12 +273,34 @@ mod tests {
             // The triage-bound task-session tool is never usable from chat (chat task cards go through the zeno_session_proposal path).
             let ses = call(&mut api, "zeno_propose_task_session", json!({"domain": "personal", "todo_id": "t_abcdef12", "summary": "bug"}));
             assert_eq!(ses["ok"], false, "{ses}");
-            assert!(!instructions(&mut api).contains("zeno_write_brief"));
+            assert!(!instructions(&mut api).contains("zeno_sync"));
             assert_eq!(call(&mut api, "zeno_get_inbox", json!({"domain": "work"}))["ok"], true);
         }
         api.mcp_actor = McpActor::default();
-        assert!(instructions(&mut api).contains("zeno_write_brief"));
+        assert!(instructions(&mut api).contains("zeno_sync"));
         assert!(!refused(&call(&mut api, "zeno_status", json!({}))));
+    }
+
+    #[test]
+    fn spawn_agent_is_listed_only_for_chat_runs_registered_for_sub_agents() {
+        let root = root_work_personal();
+        let mut api = Api::new(root.path());
+        let listed = |api: &mut Api| handle(api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "zeno_spawn_agent");
+        let channel = |a: McpActor| McpActor { spawn_nonce: "n0nce".into(), spawn_url: "http://127.0.0.1:9/api/chat/spawn".into(), ..a };
+        // Non-chat actors never see it, even with a channel; chat runs without a registered turn do not either.
+        for actor in [channel(McpActor::default()), McpActor { actor: "chat".into(), session: "s_chat01".into(), ..Default::default() }] {
+            api.mcp_actor = actor;
+            assert!(!listed(&mut api));
+            assert_eq!(call(&mut api, "zeno_spawn_agent", json!({"title": "x", "prompt": "y"}))["state"], "refused");
+        }
+        api.mcp_actor = channel(McpActor { triage_event: "e1".into(), chat_env: true, ..Default::default() });
+        assert!(!listed(&mut api), "background runs never get it");
+        for (actor, chat_env) in [("chat", false), ("", true)] {
+            api.mcp_actor = channel(McpActor { actor: actor.into(), session: "s_chat01".into(), chat_env, ..Default::default() });
+            assert!(listed(&mut api), "{actor:?}");
+            // An unreachable console refuses (the model drafts a card instead).
+            assert_eq!(call(&mut api, "zeno_spawn_agent", json!({"title": "x", "prompt": "y", "acceptance": ["a", "b", "c"]}))["state"], "refused");
+        }
     }
 
     #[test]
@@ -330,7 +353,7 @@ mod tests {
         ] {
             api.mcp_binding = b;
             assert!(refused(&mut api, "tools/call", json!({"name": "zeno_get_todos", "arguments": {"domain": "personal"}})));
-            assert!(refused(&mut api, "resources/read", json!({"uri": "zeno://brief/latest"})));
+            assert!(refused(&mut api, "resources/read", json!({"uri": "zeno://rules/triage"})));
         }
         api.mcp_binding = binding::McpBinding { binding_file: Some(bpath), env_token: Some("  ".into()), ..Default::default() };
         assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "personal"}))["ok"], true, "no token: unbound chat");
@@ -482,34 +505,6 @@ mod tests {
         let root = testkit::root_with_domains(json!([{"id": "home", "is_default": true}, {"id": "work", "calendar": true}, {"id": "life", "calendar": true}]));
         let mut api = Api::new(root.path());
         assert!(gated(&mut api, "home") && !gated(&mut api, "work") && !gated(&mut api, "life") && !gated(&mut api, "all"));
-    }
-
-    #[test]
-    fn zeno_write_brief_structured_and_domain_merge() {
-        let root = root_work_personal();
-        let mut api = Api::new(root.path());
-        let w = call(&mut api, "zeno_write_brief", json!({"date":"2026-12-06","merge_domain":"work","structured":{
-            "sources":[{"domain":"work","label":"Work GitLab","status":"ok","delta":"MR 1"}],
-            "fyi":[{"domain":"work","topic":"周会纪要已同步全员","owner":"张三","outcome":"已发送"}],
-            "radar":[{"domain":"work","kind":"waiting","title":"等待法务审批签字"}],
-            "horizon":[{"date":"2026-12-10","domain":"work","title":"版本发布窗口"}],
-            "engineering":[{"domain":"work","label":"Work GitLab","status":"ok","summary":"MR 1 待审"}],
-            "triage":[{"domain":"work","priority":"P1","title":"Review MR","source_ids":["om_abc"]}],
-            "domains":[{"domain":"work","status":"attention","highlights":[{"kind":"new","title":"Review MR"}]}]
-        }}));
-        assert_eq!((&w["ok"], &w["merged_domain"]), (&json!(true), &json!("work")));
-        for bad in [json!({"triage":[{"domain":"work","priority":"P0","title":"Leak"}]}), json!({"fyi":[{"domain":"work","topic":"Leak FYI"}]}), json!({"radar":[{"domain":"work","kind":"risk","title":"Leak Radar"}]})] {
-            assert_eq!(call(&mut api, "zeno_write_brief", json!({"date":"2026-12-06","merge_domain":"personal","structured":bad}))["ok"], false);
-        }
-        let p = call(&mut api, "zeno_write_brief", json!({"date":"2026-12-06","merge_domain":"personal","structured":{
-            "sources":[{"label":"微信","status":"ok","delta":"+3"}],
-            "fyi":[{"domain":"personal","topic":"快递已放驿站","outcome":"待取"}],
-            "horizon":[{"date":"2026-12-08","domain":"personal","title":"体检复查"}],
-            "domains":[{"domain":"personal","status":"quiet"}]
-        }}));
-        assert_eq!((&p["ok"], &p["domains_count"], &p["triage_count"]), (&json!(true), &json!(2), &json!(1)));
-        let sc: Value = serde_json::from_str(&util::read_text(&root.path().join("briefs/2026-12-06.json")).unwrap()).unwrap();
-        assert_eq!((&sc["version"], sc["fyi"].as_array().unwrap().len(), sc["radar"].as_array().unwrap().len(), sc["horizon"].as_array().unwrap().len(), sc["engineering"].as_array().unwrap().len()), (&json!(crate::brief_schema::SCHEMA_VERSION), 2, 1, 2, 1));
     }
 
     #[test]
@@ -714,5 +709,134 @@ mod tests {
             en("resources", &schema::resources().to_string());
             en("prompts", &schema::prompts().to_string());
         }
+    }
+
+    #[test]
+    fn search_wechat_requires_keyword_or_chat() {
+        let root = root_work_personal();
+        let mut api = Api::new(root.path());
+        let tools = handle(&mut api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].clone();
+        let sw = tools.as_array().unwrap().iter().find(|t| t["name"] == "zeno_search_wechat").unwrap();
+        assert_eq!(sw["inputSchema"]["required"], json!(["domain"]));
+        for args in [json!({"domain": "work"}), json!({"domain": "work", "keyword": "  ", "chat": ""})] {
+            let out = call(&mut api, "zeno_search_wechat", args);
+            assert!(out["ok"] == false && s(&out["error"]).contains("keyword 和 chat 至少需要提供一个"), "{out}");
+        }
+    }
+
+    #[cfg(feature = "wechat-vault")]
+    #[test]
+    fn search_wechat_supports_chat_only_history_with_domain_isolation() {
+        use crate::vault::parser;
+        let root = root_work_personal();
+        let r = root.path();
+        wjson(r, "config/wxvault3.json", json!({"data_dir": r.join("vault")}));
+        wjson(r, "inbox/wechat/buckets.json", json!({
+            "version": 1,
+            "default_bucket": "personal",
+            "buckets": {
+                "work": {"domain": "work", "chat_keywords": ["Jamfer张俊彬"]},
+                "personal": {"domain": "personal", "chat_keywords": ["Jamfer私人号"]}
+            }
+        }));
+        let snap = r.join("vault/snapshot/current");
+        std::fs::create_dir_all(&snap).unwrap();
+        let cdb = rusqlite::Connection::open(snap.join("wccontact_new2.db")).unwrap();
+        cdb.execute_batch("CREATE TABLE WCContact(m_nsUsrName TEXT, m_nsNickName TEXT, m_nsRemark TEXT);").unwrap();
+        cdb.execute("INSERT INTO WCContact VALUES('wxid_work_j', 'Jamfer', 'Jamfer张俊彬')", []).unwrap();
+        cdb.execute("INSERT INTO WCContact VALUES('wxid_priv_j', 'Jamfer私人号', '')", []).unwrap();
+        drop(cdb);
+
+        let now = chrono::Local::now().timestamp();
+        let mdb = rusqlite::Connection::open(snap.join("msg_0.db")).unwrap();
+        for (user, rows) in [
+            ("wxid_work_j", vec![
+                (1, now - 500, "w1: 老消息"),
+                (2, now - 400, "w2: 讨论智能体方案"),
+                (3, now - 300, "w3: 中间消息"),
+                (4, now - 200, "w4: 智能体评审"),
+                (5, now - 100, "w5: 最新进度"),
+            ]),
+            ("wxid_priv_j", vec![
+                (1, now - 350, "p1: 私人智能体笔记"),
+                (2, now - 50, "p2: 周末聚餐"),
+            ]),
+        ] {
+            let tbl = format!("Chat_{}", parser::md5(user));
+            mdb.execute_batch(&format!("CREATE TABLE {tbl}(mesLocalID INTEGER PRIMARY KEY,mesSvrID INTEGER,msgCreateTime INTEGER,msgContent TEXT,messageType INTEGER,mesDes INTEGER);")).unwrap();
+            for (id, ts, content) in rows {
+                mdb.execute(&format!("INSERT INTO {tbl} VALUES(?1,?2,?3,?4,1,1)"), rusqlite::params![id, id + 1000, ts, content]).unwrap();
+            }
+        }
+        drop(mdb);
+
+        let mut api = Api::new(r);
+        let texts = |v: &Value| v["messages"].as_array().unwrap().iter().map(|m| s(&m["content"])).collect::<Vec<_>>();
+
+        // Empty keyword + chat + limit: returns the newest `limit` messages in chronological order.
+        let chat_lim = call(&mut api, "zeno_search_wechat", json!({"domain": "work", "chat": "Jamfer张俊彬", "keyword": "", "since": "7d", "limit": 2}));
+        assert_eq!(chat_lim["ok"], true, "{chat_lim}");
+        assert_eq!(chat_lim["chat"], "Jamfer张俊彬");
+        assert_eq!(texts(&chat_lim), vec!["w4: 智能体评审", "w5: 最新进度"]);
+
+        // Omitted keyword + ambiguous chat prefix: strictly isolated to the requested domain.
+        let work_only = call(&mut api, "zeno_search_wechat", json!({"domain": "work", "chat": "Jamfer", "since": "7d", "limit": 10}));
+        assert_eq!(work_only["ok"], true, "{work_only}");
+        assert_eq!(texts(&work_only), vec!["w1: 老消息", "w2: 讨论智能体方案", "w3: 中间消息", "w4: 智能体评审", "w5: 最新进度"]);
+
+        let priv_only = call(&mut api, "zeno_search_wechat", json!({"domain": "personal", "chat": "Jamfer", "since": "7d", "limit": 10}));
+        assert_eq!(priv_only["ok"], true, "{priv_only}");
+        assert_eq!(texts(&priv_only), vec!["p1: 私人智能体笔记", "p2: 周末聚餐"]);
+
+        // Keyword search remains newest-first and domain-isolated.
+        let kw = call(&mut api, "zeno_search_wechat", json!({"domain": "work", "keyword": "智能体", "since": "7d"}));
+        assert_eq!(kw["ok"], true, "{kw}");
+        assert_eq!(texts(&kw), vec!["w4: 智能体评审", "w2: 讨论智能体方案"]);
+    }
+
+    #[test]
+    fn notes_tools_enforce_isolation_create_in_inbox_and_propose_edits() {
+        let root = root_work_personal();
+        let vaults = tempfile::tempdir().unwrap();
+        let work_v = vaults.path().join("Work");
+        let pers_v = vaults.path().join("Personal");
+        std::fs::create_dir_all(&work_v).unwrap();
+        std::fs::create_dir_all(&pers_v).unwrap();
+        let mut cfg = crate::notes::NotesConfig::default();
+        cfg.domains.insert("work".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: work_v.to_string_lossy().into(), vault_name: "Work".into(), ..Default::default() });
+        cfg.domains.insert("personal".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: pers_v.to_string_lossy().into(), vault_name: "Personal".into(), ..Default::default() });
+        crate::notes::config::save(root.path(), &cfg).unwrap();
+        util::atomic_write(&work_v.join("Specs/Auth.md"), b"# Auth Spec\n\nJWT rotation plan.\n").unwrap();
+
+        let mut api = Api::new(root.path());
+        api.mcp_actor = McpActor { actor: "chat".into(), session: "s_notes01".into(), ..Default::default() };
+
+        // Create new note directly into inbox.
+        let created = call(&mut api, "zeno_save_note", json!({"domain": "personal", "title": "读书笔记", "content": "记录核心观点"}));
+        assert_eq!(created["ok"], true, "{created}");
+        assert_eq!(created["action"], "created");
+        assert!(s(&created["path"]).starts_with("Inbox/Zeno/"));
+
+        // Search and read work note.
+        let hits = call(&mut api, "zeno_search_notes", json!({"domain": "work", "query": "JWT rotation"}));
+        assert_eq!((&hits["ok"], hits["count"].as_u64()), (&json!(true), Some(1)), "{hits}");
+        let doc = call(&mut api, "zeno_read_note", json!({"domain": "work", "path": "Specs/Auth.md"}));
+        assert!(doc["ok"] == true && s(&doc["note"]["content"]).contains("JWT rotation"), "{doc}");
+
+        // Append to existing note produces a pending approval proposal instead of writing directly.
+        let prop = call(&mut api, "zeno_save_note", json!({"domain": "work", "mode": "append", "path": "Specs/Auth.md", "content": "## Key Rotation\nRotate every 30 days.", "reason": "补充轮换周期"}));
+        assert_eq!((&prop["ok"], &prop["action"]), (&json!(true), &json!("proposed")), "{prop}");
+        assert!(!util::read_text(&work_v.join("Specs/Auth.md")).unwrap().contains("Rotate every 30 days"));
+        let pid = s(&prop["proposal_id"]);
+        let saved = crate::evolution::read(root.path(), &pid).unwrap().unwrap();
+        let (st, _) = crate::evolution::approve_api(root.path(), &json!({"id": pid, "confirm": true, "content_hash": saved.content_hash})).unwrap();
+        assert_eq!(st, 200);
+        assert!(util::read_text(&work_v.join("Specs/Auth.md")).unwrap().contains("Rotate every 30 days"));
+
+        // Bound background run cannot save notes and cannot read other domains' notes.
+        api.mcp_actor = McpActor::default();
+        api.mcp_binding = binding::McpBinding::explicit("personal", "triage_safe");
+        assert_eq!(call(&mut api, "zeno_save_note", json!({"domain": "personal", "title": "t", "content": "c"}))["ok"], false);
+        assert!(s(&call(&mut api, "zeno_read_note", json!({"domain": "work", "path": "Specs/Auth.md"}))["error"]).contains("严禁串域"));
     }
 }

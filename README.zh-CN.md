@@ -4,7 +4,7 @@
 
 # Zeno
 
-**本地优先的个人 AI 智核。**
+**本地优先的个人 Agent。**
 
 把工作与生活信号统一采集到本机，按域严格隔离，交给你的本地 AI 引擎经 MCP 分拣整理，所有对外写操作都由你明确拍板。
 
@@ -33,7 +33,7 @@
 
 <div align="center">
   <img src="docs/assets/console-today-zh.png" alt="Zeno 控制台 — 今日聚焦视图" width="100%" />
-  <p><em>今日聚焦（Today Focus）驾驶舱 —— 多域筛选、优先级队列、AI 建议下一步，以及一键批准 / 稍后 / 驳回。</em></p>
+  <p><em>今日聚焦（Today Focus）驾驶舱 —— 多域筛选、跨域优先级待办、到期提醒与 AI 建议下一步。</em></p>
 </div>
 
 ---
@@ -44,21 +44,31 @@
   <tr>
     <td width="50%" valign="top">
       <h3>🗂️ 本地优先 &amp; 严格域隔离</h3>
-      <p>全部状态落在本地纯文件（<code>todos/*.md</code>、<code>briefs/*.md</code>、<code>inbox/</code>、<code>memory/</code>）。每个域有独立收件箱、待办与采集器；本地 MCP 强制单域校验，拒绝跨域调用。</p>
+      <p>全部状态落在本地纯文件（<code>todos/*.md</code>、<code>inbox/</code>、<code>memory/</code>）。每个域有独立收件箱、待办与采集器；本地 MCP 强制单域校验，拒绝跨域调用。</p>
     </td>
     <td width="50%" valign="top">
       <h3>✅ 默认人在回路</h3>
-      <p>采集器全部只读，凭据只存钥匙串或环境变量。所有对外写操作与可写代码的 Agent 都必须由你明确批准后才执行（见 <a href="SECURITY.md">安全模型</a>）。</p>
+      <p>采集器全部只读，凭据只存钥匙串或环境变量。对外发消息、push/PR、修改已有笔记及高风险 Agent 操作都必须由你明确批准后才执行（见 <a href="SECURITY.md">安全模型</a>）。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>⚡ 0-Token 预筛与每日简报</h3>
-      <p>本地规则、文件 Watch 与事件流只在出现新信号时唤醒 AI，把多渠道噪音沉淀成纯文本 Markdown 待办与结构化每日简报。</p>
+      <h3>⚡ 0-Token 预筛</h3>
+      <p>本地规则、文件 Watch 与事件流只在出现新信号时唤醒 AI，把多渠道噪音沉淀成纯文本 Markdown 待办。</p>
     </td>
     <td width="50%" valign="top">
       <h3>🔌 自选 AI 引擎与执行器</h3>
-      <p>支持 <strong>Claude Code、Antigravity（<code>agy</code>）、Codex CLI、OpenCode 与 Fast Brain</strong> 负责分拣与对话；已批准的编码任务可由内置 CLI 执行器或 <a href="docs/zh-CN/coding-runners.md"><code>zeno-runner-v1</code> 外部插件</a>运行。</p>
+      <p>支持 <strong>Claude Code、Antigravity（<code>agy</code>）、Codex CLI、OpenCode 与 Fast Brain</strong> 负责分拣与对话；代码与非代码任务会话可由内置 CLI 执行器或 <a href="docs/zh-CN/coding-runners.md"><code>zeno-runner-v1</code> 外部插件</a>运行，并支持按执行器独立配置默认模型。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>💬 问 Zeno 并发对话与子任务</h3>
+      <p>在<a href="docs/zh-CN/ask-zeno.md">问 Zeno</a> 中同时运行多条独立对话（保留完整历史、随时交接给任务会话）；适合拆分的任务自动并行派出沙箱子任务，完成后自动跟进对照验收清单核对交付。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>📓 按域接入本地 Obsidian 库</h3>
+      <p>为每个域绑定独立本地 Obsidian 库（<code>config/notes.json</code>），支持增量全文索引、MCP 笔记检索与读写、一键导出回复与任务交付、修改已有笔记走审批提案，以及可选的只读记忆镜像。</p>
     </td>
   </tr>
 </table>
@@ -79,11 +89,11 @@ git clone <repo-url> zeno && cd zeno
 backend/target/release/zeno-server --demo       # http://127.0.0.1:3721（可加 --reset、--locale en|zh-CN）
 ```
 
-演示模式运行在一次性目录（`$TMPDIR/zeno-demo`），内置示例域、待办与当日简报；所有采集器关闭、AI 自动分拣暂停，不抓数据也不产生费用。不接任何外部服务也能直接用（手动待办、按 `N` 快速新增、`inbox/wechat/queue/` 文件投递）。
+演示模式运行在一次性目录（`$TMPDIR/zeno-demo`），内置示例域与待办；所有采集器关闭、AI 自动分拣暂停，不抓数据也不产生费用。不接任何外部服务也能直接用（手动待办、按 `N` 快速新增、`inbox/wechat/queue/` 文件投递）。
 
 ### 2. 使用你自己的数据
 
-配置、待办、简报与记忆始终存放在代码目录之外的[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`，可通过 `ZENO_ROOT` / `--root` 指定）。
+配置、待办与记忆始终存放在代码目录之外的[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`，可通过 `ZENO_ROOT` / `--root` 指定）。
 
 <details>
 <summary><strong>方式 A：macOS 桌面端（推荐）</strong></summary>
@@ -123,21 +133,25 @@ flowchart LR
 
     subgraph Local["你的本机（本地优先）"]
         C["zeno-sync & 事件路由<br/>（0-Token 预筛）"]
-        D[("隔离数据目录<br/>~/ZenoData<br/>inbox/ · todos/ · briefs/ · memory/")]
+        D[("隔离数据目录<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
+        V[("本地 Obsidian 库<br/>（按域独立 · 可选）")]
         M["本地 MCP 服务<br/>（zeno-mcp · 单域校验）"]
         UI["React 控制台 (:3721)<br/>& macOS 桌面端"]
     end
 
     subgraph AI["你选择的 AI 引擎与执行器"]
         E["Claude Code · Antigravity<br/>Codex · OpenCode · Fast Brain"]
+        R["任务会话执行器与子任务<br/>（内置 CLI · zeno-runner-v1）"]
     end
 
     S1 & S2 & S3 --> C
     C --> D
+    D <--> V
     D <--> M
+    V <--> M
     M <--> E
     D <--> UI
-    UI -. "显式人工拍板" .-> E
+    UI -. "显式人工拍板" .-> E & R
 ```
 
 **本地 MCP（服务名 `zeno`，工具 `zeno_*`）：** **stdio** 使用 `backend/target/release/zeno-mcp --root /path/to/data` · **Streamable HTTP** 在控制台运行时访问 `POST http://127.0.0.1:3721/mcp`。
@@ -149,24 +163,15 @@ flowchart LR
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/console-brief-zh.png" alt="Zeno 每日简报" width="100%" />
-      <p align="center"><strong>每日简报</strong> —— 跨工作域的今日定调、待拍板队列、团队知情与风险雷达。</p>
+      <img src="docs/assets/console-ask-zh.png" alt="问 Zeno 对话抽屉" width="100%" />
+      <p align="center"><strong>问 Zeno</strong> —— 并发多对话、沙箱子任务、一键导出 Obsidian，风险操作逐项弹出审批卡片。</p>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/console-ask-zh.png" alt="问 Zeno 对话抽屉" width="100%" />
-      <p align="center"><strong>问 Zeno</strong> —— 跨所有域的私人对话，风险操作逐项弹出审批卡片。</p>
+      <img src="docs/assets/console-settings-zh.png" alt="域与数据源设置" width="100%" />
+      <p align="center"><strong>域与数据源</strong> —— 域、采集器、隔离规则与按域 Obsidian 本地库配置。</p>
     </td>
   </tr>
 </table>
-
-<details>
-<summary><strong>展开查看：域与数据源设置</strong></summary>
-
-<p align="center">
-  <img src="docs/assets/console-settings-zh.png" alt="域与数据源设置" width="90%" />
-</p>
-
-</details>
 
 ---
 

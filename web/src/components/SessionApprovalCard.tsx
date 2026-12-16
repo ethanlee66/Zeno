@@ -1,23 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle, CheckCircle2, ChevronDown, Cpu, ExternalLink,
-  FileSearch, FolderGit2, FolderOpen, GitBranch, Loader2, OctagonX, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, X,
+  FolderGit2, FolderOpen, GitBranch, Loader2, OctagonX, Paperclip, Plus, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, X,
 } from "lucide-react";
-import { ApiError, approveSessionProposal, fetchProposals, type SessionApprovePayload, type TaskInputParam, fetchSessionProposalStatus, openSessionExternal, rejectSessionProposal, runPreDispatch, stopAutoCard } from "../api";
+import { ApiError, approveSessionProposal, type SessionApprovePayload, type TaskInputParam, fetchSessionProposalStatus, openSessionExternal, rejectSessionProposal, stopAutoCard } from "../api";
 import { zenoReaction } from "../configBus";
 import { useT } from "../i18n";
 import type { ActionProposal, DomainRepo, ModelSource, RunnerModelsResponse, TaskInputRef, TaskType } from "../types";
 import { useDomains } from "../domains";
-import { errMsg, readJsonStorage, useAllDomainRepos, useCopyFeedback, useDomainRepos, writeJsonStorage } from "../utils/common";
+import { errMsg, readJsonStorage, useAllDomainRepos, useDomainRepos, writeJsonStorage } from "../utils/common";
 import { stripMarkdownToPlain } from "../utils/richText";
 import type { ToastFn } from "../utils/useTodoActions";
 import { CardChip, DecisionCard, StatusPill, type DecisionCardState } from "./ask/DecisionCard";
-import { getEffortDisplay } from "./ask/engineDisplay";
 import { cachedRunnerModels, EMPTY_RUNNER_SELECTION, loadRunnerModelsCached, RunnerModelPicker, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
-import { NoteField, VerificationPanel } from "./VerificationPanel";
-import { DesignReviewSection, isDesignGate, PREDISPATCH_ACTIVE, PreDispatchBlock } from "./CodingLoopSections";
-import { AcceptanceEditor, AcceptanceList, cleanAcceptance, InputList, InputsEditor, isThirdParty, mentionsSourceFiles, TaskDeliveryPanel } from "./TaskSessionSections";
-import { Button, Checkbox, Collapsible, CopyIcon, Dialog, DialogContent, DialogTitle, Input, Select, Textarea, Tooltip, type SelectOption } from "./ui";
+import { VerificationPanel } from "./VerificationPanel";
+import { DesignReviewSection, isDesignGate } from "./CodingLoopSections";
+import {
+  AcceptanceEditor, CheckLabel, cleanAcceptance, ExecutedSpecCollapse, InputsEditor, isThirdParty,
+  type LiveSessionSummary, mentionsSourceFiles, parseSessionStatus, SessionAutoBanners, SessionMetaStrip, TaskDeliveryPanel,
+} from "./TaskSessionSections";
+import { Button, Collapsible, Input, Select, Textarea, Tooltip, type SelectOption } from "./ui";
 
 const RUNNER_MODEL_PREF_KEY = "zeno.runner.modelPref";
 
@@ -43,7 +45,6 @@ export interface GroupMemberProps {
   warnBadge?: string;
 }
 
-interface LiveSessionSummary { status?: string; isActive: boolean; provider?: string; model?: string; updatedAt?: string; latestText?: string; }
 interface SessionFormState {
   repoPath: string; title: string; prompt: string; useWorktree: boolean; baseRef: string; branch: string; openApp: boolean; moveTodo: boolean; designFirst: boolean;
   /** Task sessions: run in the card's own session folder instead of a repo / directory. */
@@ -58,7 +59,6 @@ const isTaskSession = (p: ActionProposal) => (p.payload.task_session_version ?? 
 /** The card's own `<state>/session-workspaces/<domain>/<id>` folder (a custom non-git directory is also `session_dir`, but not this). */
 const isOwnSessionDir = (p: ActionProposal) =>
   isTaskSession(p) && p.payload.workspace_kind === "session_dir" && p.payload.repo_path.replace(/\/+$/, "").endsWith(`/${p.domain}/${p.id}`);
-const ACTIVE_SESSION_STATUSES = new Set(["running", "working", "in_progress", "executing", "queued", "pending", "waiting", "starting"]);
 const plainTitle = (raw: string) => stripMarkdownToPlain(raw) || raw.trim();
 /** Default models (design task-sessions.md §16): a session folder is a non-code task, anything else a code task. */
 const typeOfKind = (kind: string | undefined): TaskType => (kind === "session_dir" ? "general" : "code");
@@ -85,34 +85,6 @@ const inputParam = (i: TaskInputRef): TaskInputParam => {
   return i.kind === "chat_attachment" ? { session: i.session ?? "", id: i.id ?? "" } : { path: i.path ?? "" };
 };
 
-function parseSessionStatus(raw: Record<string, unknown>): LiveSessionSummary {
-  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
-  const status = str(raw.state) ?? str(raw.status);
-  const isActive = Boolean(status && ACTIVE_SESSION_STATUSES.has(status.trim().toLowerCase()));
-  let latestText: string | undefined;
-  const messages = Array.isArray(raw.messages) ? raw.messages : [];
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i] as Record<string, unknown>;
-    if (str(m?.role)?.toLowerCase() === "user") continue;
-    const text = str(m?.text) ?? str(m?.content) ?? str(m?.summary) ?? "";
-    if (text.trim()) { latestText = text.trim().slice(0, 260); break; }
-  }
-  return { status, isActive, provider: str(raw.provider), model: str(raw.model), updatedAt: str(raw.updated_at), latestText };
-}
-
-function CheckLabel({ checked, disabled, onChange, label, icon, className = "" }: {
-  checked: boolean; disabled?: boolean; onChange: (next: boolean) => void; label: string; icon?: ReactNode; className?: string;
-}) {
-  return (
-    <div className={`flex items-center gap-1.5 ${className}`}>
-      <Checkbox checked={checked} disabled={disabled} onCheckedChange={onChange} aria-label={label} />
-      <button type="button" disabled={disabled} onClick={() => onChange(!checked)} className="flex cursor-pointer items-center gap-1.5 text-left disabled:cursor-not-allowed disabled:opacity-50">
-        {icon}<span>{label}</span>
-      </button>
-    </div>
-  );
-}
-
 const STATUS_BADGE_MAP = {
   live_running: { tone: "running", icon: Loader2, spin: true },
   live_failed: { tone: "danger", icon: AlertCircle },
@@ -123,6 +95,9 @@ const STATUS_BADGE_MAP = {
   rejected: { tone: "muted", icon: X },
   failed: { tone: "danger", icon: AlertCircle },
   executing: { tone: "running", icon: Loader2, spin: true },
+  auto_queued: { tone: "running", icon: Loader2, spin: true },
+  spawn_queued: { tone: "running", icon: Loader2, spin: true },
+  auto_waiting: { tone: "pending" },
   pending: { tone: "pending" },
 } as const;
 
@@ -133,6 +108,8 @@ export function SessionApprovalCard({
   const t = useT();
   const tc = t.verify.card;
   const isAuto = initialProposal.created_by === "auto_triage";
+  // Ask Zeno chat sub-agent (design chat-subagents.md): queued and started without the owner, reported back to the chat.
+  const isSpawn = initialProposal.created_by === "ask_zeno_spawn" || !!initialProposal.spawn;
   const [proposal, setProposal] = useState<ActionProposal>(initialProposal);
   const { repos: loadedRepos } = useDomainRepos(proposal.domain, providedRepos);
   const domains = useDomains();
@@ -143,6 +120,8 @@ export function SessionApprovalCard({
   const [runnerModels, setRunnerModels] = useState<RunnerModelsResponse | null>(() => cachedRunnerModels());
   const [form, setForm] = useState<SessionFormState>(() => formFromProposal(initialProposal));
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [showAcceptance, setShowAcceptance] = useState(false);
+  const [showInputs, setShowInputs] = useState(false);
   const [groupExpanded, setGroupExpanded] = useState(false);
 
   // `touched`: the owner's own pick (or the remembered one pre-filled on a card without a model) — sent on approval and
@@ -159,15 +138,12 @@ export function SessionApprovalCard({
 
   const [modelSelection, setModelSelection] = useState<RunnerModelSelection>(initialModel.sel);
   const [modelTouched, setModelTouched] = useState(initialModel.touched);
-  const [busy, setBusy] = useState<"approve" | "reject" | "open" | "status" | "reopen" | "locate" | "stop" | null>(null);
+  const [busy, setBusy] = useState<"approve" | "reject" | "open" | "status" | "reopen" | "stop" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(initialProposal.last_error ?? null);
-  const [rejectOpen, setRejectOpen] = useState(false);
-  const [rejectReason, setRejectReason] = useState("");
   const [liveStatus, setLiveStatus] = useState<LiveSessionSummary | null>(null);
-  const copyId = useCopyFeedback(1400);
   const patchForm = useCallback((patch: Partial<SessionFormState>) => setForm((f) => ({ ...f, ...patch })), []);
 
-  // Proposals this card pushed up itself (pre-dispatch / design updates): adopt them without wiping unsaved form edits.
+  // Proposals this card pushed up itself (design updates): adopt them without wiping unsaved form edits.
   const selfPushed = useRef<ActionProposal | null>(null);
   const adoptProposal = useCallback((next: ActionProposal) => {
     selfPushed.current = next; setProposal(next); onUpdated?.(next);
@@ -177,7 +153,7 @@ export function SessionApprovalCard({
     setProposal(initialProposal); setForm(formFromProposal(initialProposal));
     setErrorMsg(initialProposal.last_error ?? null); setModelSelection(initialModel.sel); setModelTouched(initialModel.touched); setCustomPath(null);
   }, [initialProposal, initialModel]);
-  useEffect(() => { setLiveStatus(null); setDetailsOpen(false); }, [initialProposal.id]);
+  useEffect(() => { setLiveStatus(null); setDetailsOpen(false); setShowAcceptance(false); setShowInputs(false); }, [initialProposal.id]);
   useEffect(() => {
     let cancelled = false;
     void loadRunnerModelsCached().then((res) => { if (!cancelled) setRunnerModels(res); }).catch(() => {});
@@ -271,7 +247,6 @@ export function SessionApprovalCard({
             model_options: cleanProvider && cleanModel && optId && optVal ? { [optId]: optVal } : {},
           } : {}),
           open_app: form.openApp, move_todo_to_active: form.moveTodo,
-          ...(proposal.payload.context_files ? { context_files: proposal.payload.context_files } : {}),
           ...(taskSession ? { acceptance: cleanAcceptance(form.acceptance), inputs: form.inputs.map(inputParam) } : {}),
           ...(taskSession && Object.keys(form.picks).length > 0 ? { attachment_picks: Object.entries(form.picks).map(([key, attachment_id]) => ({ key, attachment_id })) } : {}),
       },
@@ -356,29 +331,6 @@ export function SessionApprovalCard({
     return () => window.clearInterval(timer);
   }, [executedSessionId, liveStatus?.isActive, pollLiveStatus]);
 
-  // Pre-dispatch (locate first): runs in the background; re-fetch the card every 3 s while queued/running.
-  const pdStatus = proposal.predispatch?.status ?? null;
-  const pdActive = editable && !!pdStatus && PREDISPATCH_ACTIVE.has(pdStatus);
-  const refetchProposal = useCallback(async () => {
-    const res = await fetchProposals(proposal.todo_id ? { domain: proposal.domain, todoId: proposal.todo_id } : { domain: proposal.domain });
-    return res.proposals.find((p) => p.id === proposal.id) ?? null;
-  }, [proposal.domain, proposal.id, proposal.todo_id]);
-  useEffect(() => {
-    if (!pdActive) return;
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      void refetchProposal().then((next) => { if (!cancelled && next) adoptProposal(next); }).catch(() => {});
-    }, 3000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [pdActive, refetchProposal, adoptProposal]);
-
-  async function handleLocate() {
-    if (busy) return;
-    setBusy("locate"); setErrorMsg(null);
-    try { const res = await runPreDispatch(proposal.domain, proposal.id); adoptProposal(res.proposal); }
-    catch (err) { const msg = errMsg(err, tc.locateFailed); setErrorMsg(msg); onToast?.(msg); }
-    finally { setBusy(null); }
-  }
   const refreshStatusSilently = useCallback(() => { void pollLiveStatus(true); }, [pollLiveStatus]);
   const designPhase = isExecuted ? proposal.receipt?.design_phase ?? null : null;
 
@@ -388,34 +340,45 @@ export function SessionApprovalCard({
   const isLiveDone = isExecuted && !isLiveRunning && (liveKey === "completed" || liveKey === "done");
   const isLiveCancelled = isExecuted && !isLiveRunning && (liveKey === "cancelled" || liveKey === "canceled" || liveKey === "aborted");
 
-  const statusKey: keyof typeof STATUS_BADGE_MAP = isExecuted
-    ? isLiveRunning ? "live_running" : isLiveFailed ? "live_failed" : isLiveCancelled ? "live_cancelled" : isLiveDone ? "live_done" : "executed"
-    : proposal.status === "expired" ? "expired" : isRejected ? "rejected" : proposal.status === "failed" ? "failed" : proposal.status === "executing" ? "executing" : "pending";
-  const badgeCfg = STATUS_BADGE_MAP[statusKey];
-  const cardState: DecisionCardState = isExecuted ? (isLiveFailed ? "danger" : isLiveCancelled ? "muted" : "done") : isRejected ? "muted" : proposal.status === "failed" ? "danger" : "pending";
+  // A failed / cancelled session gets no automatic QA, so the section is hidden unless a record exists. The live
+  // status wins when known: a session the owner resumed in the runner shows the section (manual QA) again.
+  const receiptStatus = proposal.receipt?.session_status?.toLowerCase() ?? "";
+  const sessionEndedBad = liveKey
+    ? isLiveFailed || isLiveCancelled
+    : ["failed", "error", "cancelled", "canceled", "aborted"].includes(receiptStatus);
+  const hideQa = sessionEndedBad && !proposal.receipt?.verification_state;
 
   const receipt = proposal.receipt;
-  // Full-auto mode (design task-sessions.md §15): queued / running badges and the owner's stop switch.
+  // Full-auto mode (design task-sessions.md §15): queued / running state and the owner's stop switch.
   const autoState = proposal.auto_state ?? null;
   const autoQueued = proposal.status === "pending_approval" && autoState === "queued";
   const autoRunning = isExecuted && autoState === "started" && !receipt?.harvested_at;
   // Held for its attachments (§15.4): WeChat files not downloaded yet, or ambiguous ones to pick.
   const autoWaiting = autoQueued && proposal.waiting_inputs ? proposal.waiting_inputs : null;
+
+  const statusKey: keyof typeof STATUS_BADGE_MAP = isExecuted
+    ? isLiveRunning ? "live_running" : isLiveFailed ? "live_failed" : isLiveCancelled ? "live_cancelled" : isLiveDone ? "live_done" : "executed"
+    : proposal.status === "expired" ? "expired" : isRejected ? "rejected" : proposal.status === "failed" ? "failed" : proposal.status === "executing" ? "executing"
+    : autoWaiting ? "auto_waiting" : autoQueued ? (isSpawn ? "spawn_queued" : "auto_queued") : "pending";
+  const badgeCfg = STATUS_BADGE_MAP[statusKey];
+  const cardState: DecisionCardState = isExecuted ? (isLiveFailed ? "danger" : isLiveCancelled ? "muted" : "done") : isRejected ? "muted" : proposal.status === "failed" ? "danger" : "pending";
+
+  // Keep origin chips distinct from the StatusPill so cards never show two status badges for the same state.
   const autoChip = (() => {
-    if (autoWaiting) return tc.autoWaiting;
-    if (autoQueued) return tc.autoQueued;
-    if (autoRunning) return tc.autoRunning;
-    if (autoState === "stopped") return tc.autoStopped;
-    return proposal.approved_by === "auto" ? tc.autoStarted : null;
+    if (autoWaiting || autoQueued) return null;
+    if (autoState === "stopped") return isSpawn ? tc.spawnStopped : tc.autoStopped;
+    if (!isSpawn && (autoRunning || proposal.approved_by === "auto")) return tc.autoStarted;
+    return null;
   })();
-  const autoChipClass = (() => {
-    if (autoState === "stopped") return "border-stone-200 bg-stone-50 text-stone-500";
-    if (autoWaiting) return "border-amber-200 bg-amber-50 text-amber-700";
-    return "border-violet-200 bg-violet-50 text-violet-700";
-  })();
-  const canStopAuto = autoState === "queued" || autoState === "started";
+  const autoChipClass = autoState === "stopped"
+    ? "border-stone-200 bg-stone-50 text-stone-500"
+    : "border-violet-200 bg-violet-50 text-violet-700";
+  // A running sub-agent has no rework to stop (stopping would not halt its session), so only a queued one can be stopped.
+  const canStopAuto = autoState === "queued" || (autoState === "started" && !isSpawn);
+  // A queued sub-agent starts by itself: read-only until stopped (then it is an ordinary manual card).
+  const spawnLocked = isSpawn && autoQueued;
   const stopButton = canStopAuto ? (
-    <Tooltip content={tc.autoStopTip}>
+    <Tooltip content={isSpawn ? tc.spawnStopTip : tc.autoStopTip}>
       <span className="inline-flex">
         <Button variant="danger-ghost" size="xs" loading={busy === "stop"} disabled={busy !== null} onClick={() => void handleStopAuto()}>
           {busy !== "stop" && <OctagonX className="h-3 w-3" />}{tc.autoStop}
@@ -428,7 +391,7 @@ export function SessionApprovalCard({
     setBusy("stop");
     try {
       const res = await stopAutoCard(proposal.domain, proposal.id);
-      setProposal(res.proposal); onUpdated?.(res.proposal); onToast?.(tc.autoStoppedToast);
+      setProposal(res.proposal); onUpdated?.(res.proposal); onToast?.(isSpawn ? tc.spawnStoppedToast : tc.autoStoppedToast);
     } catch (err) { onToast?.(errMsg(err, tc.autoStopFailed)); }
     finally { setBusy(null); }
   }
@@ -440,41 +403,33 @@ export function SessionApprovalCard({
   const displayReason = proposal.payload.reason?.trim() ?? "";
   const receiptModel = liveStatus?.model || receipt?.model || proposal.payload.model;
   const receiptEffortVal = Object.values(proposal.payload.model_options ?? {})[0];
-  const receiptEffort = receiptEffortVal ? getEffortDisplay(receiptEffortVal) : null;
   const receiptSourceLabel = sourceLabel(proposal.payload.model_source, storedType);
   const executedRunner = receipt?.runner_id ? runnerModels?.runners?.find((r) => r.id === receipt.runner_id) : null;
   const canOpenExternal = executedRunner ? executedRunner.capabilities.supports_open_external : supportsOpenExternal;
+  const showAutoDraftChip = isAuto && showContext;
+  const showSpawnChip = isSpawn && statusKey !== "spawn_queued";
+  const acceptanceVisible = showAcceptance || form.acceptance.length > 0;
+  const inputsVisible = showInputs || form.inputs.length > 0 || attachmentNotes.length > 0 || sourceHasFiles;
+  const deliveryRendersMd = Boolean(proposal.todo_id && receipt?.delivery?.archived_at && receipt?.delivery?.delivery_md);
+  const settledHarvested = isLiveDone && Boolean(receipt?.harvested_at);
+  const hasExecutedActions = Boolean(canOpenExternal || receipt?.link || !settledHarvested || stopButton);
 
   return (
     <DecisionCard
       state={cardState} accent="indigo" icon={Terminal} title={tc.title} compact={compact} active={isLiveRunning || proposal.status === "executing"}
-      chips={domainLabel || inferredLabel || isAuto || autoChip || groupMember?.badge || groupMember?.warnBadge ? (<>
+      chips={domainLabel || inferredLabel || showAutoDraftChip || showSpawnChip || autoChip || groupMember?.badge || groupMember?.warnBadge ? (<>
         {inferredLabel ? (
           <Tooltip content={proposal.domain_reason || inferredLabel}><span><CardChip className="border-sky-200 bg-sky-50 text-sky-700">{inferredLabel}</CardChip></span></Tooltip>
         ) : domainLabel && <CardChip>{domainLabel}</CardChip>}
-        {isAuto && <CardChip className="border-violet-200 bg-violet-50 text-violet-700">{tc.autoDrafted}</CardChip>}
+        {showAutoDraftChip && <CardChip className="border-violet-200 bg-violet-50 text-violet-700">{tc.autoDrafted}</CardChip>}
+        {showSpawnChip && <CardChip className="border-indigo-200 bg-indigo-50 text-indigo-700">{tc.spawnBadge}</CardChip>}
         {autoChip && <CardChip className={autoChipClass}>{autoChip}</CardChip>}
         {groupMember?.badge && <CardChip className="border-indigo-200 bg-indigo-50 text-indigo-700">{groupMember.badge}</CardChip>}
         {groupMember?.warnBadge && <CardChip className="border-amber-200 bg-amber-50 text-amber-700">{groupMember.warnBadge}</CardChip>}
       </>) : undefined}
       status={<StatusPill tone={badgeCfg.tone} icon={"icon" in badgeCfg ? badgeCfg.icon : undefined} spin={"spin" in badgeCfg ? badgeCfg.spin : undefined}>{tc.status[statusKey]}</StatusPill>}
     >
-      {autoWaiting && (
-        <div className="mt-2.5 flex flex-wrap items-start justify-between gap-2 rounded-lg border border-amber-200/90 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
-          <div className="min-w-0 flex-1 space-y-0.5 leading-relaxed">
-            {autoWaiting.files.length > 0 && <div className="break-words font-medium">{tc.autoWaitingFiles(autoWaiting.files.join(tc.autoWaitingSep))}</div>}
-            {(autoWaiting.picks?.length ?? 0) > 0 && <div className="break-words font-medium">{tc.autoWaitingPicks((autoWaiting.picks ?? []).join(tc.autoWaitingSep))}</div>}
-            <div className="text-amber-800">{tc.autoWaitingHint}</div>
-          </div>
-          {stopButton}
-        </div>
-      )}
-      {autoQueued && !autoWaiting && (
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-200/80 bg-violet-50/60 px-3 py-2 text-xs text-violet-800">
-          <span className="min-w-0 flex-1 leading-relaxed">{tc.autoQueuedHint}</span>
-          {stopButton}
-        </div>
-      )}
+      <SessionAutoBanners autoWaiting={autoWaiting} autoQueued={autoQueued} isSpawn={isSpawn} stopButton={stopButton} />
       {!autoQueued && editable && proposal.auto_note && <p className="mt-2 text-xs leading-relaxed text-amber-700">{proposal.auto_note}</p>}
       {showContext && !isRejected && !isExecuted && (displayTitle || displayReason) && (
         <div className="mt-2.5 space-y-1">
@@ -492,7 +447,7 @@ export function SessionApprovalCard({
         </div>
       )}
 
-      {editable && (!groupHeld || groupExpanded) && (
+      {editable && !spawnLocked && (!groupHeld || groupExpanded) && (
         <div className="mt-3 space-y-2.5">
           {todoDone && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-200/90 bg-amber-50/80 px-3 py-2 text-xs leading-relaxed text-amber-900">
@@ -511,21 +466,27 @@ export function SessionApprovalCard({
               )}
             </div>
             <div className="min-w-0 space-y-1">
-              <label className="flex items-center gap-1.5 text-xs font-medium text-stone-500">
-                <Cpu className="h-3.5 w-3.5 text-stone-400" />{tc.model}
-                {shownSourceLabel && <span className="font-normal text-stone-400">· {shownSourceLabel}</span>}
-              </label>
+              <Tooltip content={shownSourceLabel ?? undefined}>
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-500">
+                  <Cpu className="h-3.5 w-3.5 text-stone-400" />{tc.model}
+                </label>
+              </Tooltip>
               <RunnerModelPicker runnerModels={runnerModels} value={shownSelection} onChange={pickModel} disabled={busy !== null} />
             </div>
           </div>
 
-          {taskSession && (
+          {taskSession && (acceptanceVisible || inputsVisible) && (
             <div className="space-y-3 rounded-lg border border-stone-200/80 bg-white/80 p-3">
-              <AcceptanceEditor items={form.acceptance} disabled={busy !== null} onChange={(acceptance) => patchForm({ acceptance })} />
-              {(copiesInputs || form.inputs.length > 0 || attachmentNotes.length > 0) && (
-                <div className="border-t border-stone-100 pt-2.5">
+              {acceptanceVisible && (
+                <AcceptanceEditor
+                  items={form.acceptance} disabled={busy !== null}
+                  onChange={(acceptance) => { patchForm({ acceptance }); if (!acceptance.length) setShowAcceptance(false); }}
+                />
+              )}
+              {inputsVisible && (
+                <div className={acceptanceVisible ? "border-t border-stone-100 pt-2.5" : undefined}>
                   <InputsEditor
-                    items={form.inputs} disabled={busy !== null} sessionDir={copiesInputs} sourceHasFiles={sourceHasFiles} onChange={(inputs) => patchForm({ inputs })}
+                    domain={proposal.domain} items={form.inputs} disabled={busy !== null} sessionDir={copiesInputs} sourceHasFiles={sourceHasFiles} onChange={(inputs) => patchForm({ inputs })}
                     notes={attachmentNotes} picks={form.picks}
                     onPick={(key, id) => {
                       const picks = { ...form.picks };
@@ -565,33 +526,39 @@ export function SessionApprovalCard({
             </div>
           </Collapsible>
 
-          {!form.session && <PreDispatchBlock proposal={proposal} formRepoPath={form.repoPath} onProposal={adoptProposal} onToast={onToast} />}
-
           {errorMsg && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-relaxed text-rose-700">{errorMsg}</div>}
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <button type="button" onClick={() => setDetailsOpen((v) => !v)} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-800">
-              <SlidersHorizontal className="h-3.5 w-3.5 text-stone-400" />
-              <span>{detailsOpen ? tc.collapseOptions : optionsLabel}</span>
-              <ChevronDown className={`h-3 w-3 transition-transform duration-200 ${detailsOpen ? "rotate-180" : ""}`} />
-            </button>
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {!form.session && (
-                <Tooltip content={tc.locateTip}>
-                  <span className="inline-flex">
-                    <Button variant="secondary" size="sm" loading={busy === "locate"} disabled={busy !== null || pdActive} onClick={() => void handleLocate()}>
-                      {busy !== "locate" && <FileSearch className="h-3.5 w-3.5" />}{pdActive ? tc.locating : proposal.predispatch ? tc.relocate : tc.locate}
-                    </Button>
-                  </span>
-                </Tooltip>
+            <div className="flex flex-wrap items-center gap-1">
+              <button type="button" onClick={() => setDetailsOpen((v) => !v)} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-800">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-stone-400" />
+                <span>{detailsOpen ? tc.collapseOptions : optionsLabel}</span>
+                <ChevronDown className={`h-3 w-3 transition-transform duration-200 ${detailsOpen ? "rotate-180" : ""}`} />
+              </button>
+              {taskSession && !acceptanceVisible && (
+                <button type="button" disabled={busy !== null} onClick={() => { setShowAcceptance(true); if (!form.acceptance.length) patchForm({ acceptance: [""] }); }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-800 disabled:cursor-not-allowed disabled:opacity-50">
+                  <Plus className="h-3 w-3 text-stone-400" /><span>{tc.addAcceptance}</span>
+                </button>
               )}
-              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => { setRejectReason(""); setRejectOpen(true); }} className="text-stone-500 hover:text-stone-800">
+              {taskSession && copiesInputs && !inputsVisible && (
+                <button type="button" disabled={busy !== null} onClick={() => setShowInputs(true)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-800 disabled:cursor-not-allowed disabled:opacity-50">
+                  <Paperclip className="h-3 w-3 text-stone-400" /><span>{tc.addInputs}</span>
+                </button>
+              )}
+            </div>
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void runAction("reject", async () => {
+                const res = await rejectSessionProposal(proposal.domain, proposal.id);
+                setProposal(res.proposal); onUpdated?.(res.proposal); onToast?.(tc.cancelled);
+              }, tc.cancelFailed, true)} className="text-stone-500 hover:text-stone-800">
                 {busy === "reject" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{t.common.cancel}
               </Button>
               {groupHeld ? (
                 <Button variant="secondary" size="sm" disabled={busy !== null} onClick={() => setGroupExpanded(false)}>{tc.groupCollapse}</Button>
               ) : (
-                <Button variant="primary" size="sm" disabled={busy !== null || pdActive} onClick={() => void handleApprove()} className="bg-indigo-600 text-white hover:bg-indigo-700">
+                <Button variant="primary" size="sm" disabled={busy !== null} onClick={() => void handleApprove()} className="bg-indigo-600 text-white hover:bg-indigo-700">
                   {busy === "approve" ? <><Loader2 className="h-3.5 w-3.5 animate-spin" />{tc.creating}</> : <><Terminal className="h-3.5 w-3.5" />{approveLabel}</>}
                 </Button>
               )}
@@ -603,27 +570,10 @@ export function SessionApprovalCard({
       {isExecuted && receipt && (
         <div className="mt-2.5 space-y-2.5">
           {showContext && <div className="text-sm font-semibold leading-snug text-stone-900">{plainTitle(receipt.title)}</div>}
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-600">
-            <span className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-0.5 font-medium text-stone-700">{ownSessionDir ? <><FolderOpen className="h-3 w-3 text-stone-400" />{tc.sessionDir}</> : <><FolderGit2 className="h-3 w-3 text-stone-400" />{proposal.payload.repo_name}</>}</span>
-            {receipt.branch && <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200/80 bg-indigo-50/70 px-2 py-0.5 font-mono text-indigo-700"><GitBranch className="h-3 w-3" />{receipt.branch}</span>}
-            {receiptModel && (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-white px-2 py-0.5 font-mono text-stone-600">
-                <Cpu className="h-3 w-3 text-stone-400" /><span>{receiptModel}</span>
-                {receiptEffort && (
-                  <span className="inline-flex items-center gap-1 font-sans text-stone-500">
-                    <span className="size-1.5 rounded-full" style={{ backgroundColor: receiptEffort.dotColor, boxShadow: `0 0 5px ${receiptEffort.glowColor}` }} />
-                    {receiptEffort.label}
-                  </span>
-                )}
-                {receiptSourceLabel && <span className="font-sans text-stone-400">· {receiptSourceLabel}</span>}
-              </span>
-            )}
-            <Tooltip content={tc.copySession}><button type="button" onClick={() => copyId.copy(receipt.session_id)} aria-label={tc.copySession} className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-stone-50 px-2 py-0.5 font-mono text-xs text-stone-600 transition hover:bg-stone-100">
-              <span>{receipt.session_id.slice(0, 12)}…</span>
-              <CopyIcon copied={copyId.copied} className="h-3 w-3" />
-            </button></Tooltip>
-            {receipt.todo_moved && <span className="rounded-md bg-emerald-100/70 px-2 py-0.5 text-xs font-medium leading-4 text-emerald-800">{tc.movedActive}</span>}
-          </div>
+          <SessionMetaStrip
+            ownSessionDir={ownSessionDir} repoName={proposal.payload.repo_name} branch={receipt.branch}
+            model={receiptModel} effortVal={receiptEffortVal} sourceLabel={receiptSourceLabel} sessionId={receipt.session_id}
+          />
 
           {isLiveRunning && todoDone && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/90 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
@@ -636,7 +586,7 @@ export function SessionApprovalCard({
             </div>
           )}
 
-          {liveStatus && (liveStatus.latestText || liveStatus.isActive) && (
+          {liveStatus && (liveStatus.latestText || liveStatus.isActive) && !(receipt.delivery && !isLiveRunning) && (
             <div className="rounded-lg border border-stone-200/80 bg-white px-3 py-2 text-xs text-stone-600">
               {liveStatus.latestText ? <p className="line-clamp-3 leading-relaxed">{liveStatus.latestText}</p> : <p className="text-stone-400">{tc.agentWorking}</p>}
             </div>
@@ -644,51 +594,37 @@ export function SessionApprovalCard({
 
           {errorMsg && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{errorMsg}</div>}
 
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            {canOpenExternal && (
-              <Button variant="secondary" size="xs" disabled={busy !== null} onClick={() => void runAction("open", async () => { await openSessionExternal(proposal.domain, proposal.id); onToast?.(tc.opened); }, tc.openFailed)}>
-                {busy === "open" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Terminal className="h-3 w-3" />}{tc.openExternal}
-              </Button>
-            )}
-            {receipt.link && <a href={receipt.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:bg-stone-50">{tc.openLink}<ExternalLink className="h-3 w-3 text-stone-400" /></a>}
-            <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => !busy && void pollLiveStatus(false)} className="text-stone-500 hover:text-stone-900">
-              <RefreshCw className={`h-3 w-3 ${busy === "status" ? "animate-spin" : ""}`} />{tc.refresh}
-            </Button>
-            {stopButton}
-          </div>
-
-          {taskSession && ((proposal.payload.acceptance ?? []).length > 0 || (proposal.payload.inputs ?? []).length > 0) && (
-            <div className="space-y-2.5 rounded-lg border border-stone-200/80 bg-white/80 px-3 py-2.5">
-              <AcceptanceList items={proposal.payload.acceptance ?? []} />
-              <InputList items={proposal.payload.inputs ?? []} />
+          {hasExecutedActions && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {canOpenExternal && (
+                <Button variant="secondary" size="xs" disabled={busy !== null} onClick={() => void runAction("open", async () => { await openSessionExternal(proposal.domain, proposal.id); onToast?.(tc.opened); }, tc.openFailed)}>
+                  {busy === "open" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Terminal className="h-3 w-3" />}{tc.openExternal}
+                </Button>
+              )}
+              {receipt.link && <a href={receipt.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:bg-stone-50">{tc.openLink}<ExternalLink className="h-3 w-3 text-stone-400" /></a>}
+              {!settledHarvested && (
+                <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => !busy && void pollLiveStatus(false)} className="text-stone-500 hover:text-stone-900">
+                  <RefreshCw className={`h-3 w-3 ${busy === "status" ? "animate-spin" : ""}`} />{tc.refresh}
+                </Button>
+              )}
+              {stopButton}
             </div>
           )}
 
-          {receipt.delivery && <TaskDeliveryPanel proposal={proposal} />}
+          {taskSession && <ExecutedSpecCollapse acceptance={proposal.payload.acceptance ?? []} inputs={proposal.payload.inputs ?? []} resetKey={proposal.id} />}
+
+          {receipt.delivery && <TaskDeliveryPanel proposal={proposal} onToast={onToast} />}
 
           {isDesignGate(designPhase) && <DesignReviewSection proposal={proposal} onProposal={adoptProposal} onStale={refreshStatusSilently} onToast={onToast} />}
 
-          {proposal.kind === "task_session" && <VerificationPanel proposal={proposal} onToast={onToast} runBlockedReason={isDesignGate(designPhase) ? tc.designBlocksRun : null} />}
+          {proposal.kind === "task_session" && !hideQa && (
+            <VerificationPanel proposal={proposal} onToast={onToast} hideDeliverySummary={deliveryRendersMd} runBlockedReason={isDesignGate(designPhase) ? tc.designBlocksRun : null} />
+          )}
         </div>
       )}
 
       {isRejected && <div className="mt-2 truncate text-xs text-stone-500">{showContext ? `${plainTitle(proposal.payload.title)} · ` : ""}{ownSessionDir ? tc.sessionDir : proposal.payload.repo_name}</div>}
       {isRejected && proposal.reject_reason && <p className="mt-1 break-words text-xs leading-relaxed text-stone-500">{tc.rejectReason(proposal.reject_reason)}</p>}
-
-      <Dialog open={rejectOpen} onOpenChange={(v) => { if (!v && busy !== "reject") setRejectOpen(false); }}>
-        <DialogContent className="z-[60] max-w-md p-5" overlayClassName="z-[60]" aria-label={tc.rejectTitle}>
-          <DialogTitle className="text-base font-semibold text-stone-900">{tc.rejectTitle}</DialogTitle>
-          <p className="mt-1.5 text-xs leading-relaxed text-stone-500">{tc.rejectDesc}</p>
-          <NoteField value={rejectReason} onChange={setRejectReason} placeholder={tc.rejectPlaceholder} disabled={busy === "reject"} />
-          <div className="mt-4 flex justify-end gap-2">
-            <Button variant="secondary" size="md" disabled={busy === "reject"} onClick={() => setRejectOpen(false)}>{tc.rejectKeep}</Button>
-            <Button variant="danger" size="md" loading={busy === "reject"} onClick={() => void runAction("reject", async () => {
-              const res = await rejectSessionProposal(proposal.domain, proposal.id, rejectReason.trim() || undefined);
-              setRejectOpen(false); setProposal(res.proposal); onUpdated?.(res.proposal); onToast?.(tc.cancelled);
-            }, tc.cancelFailed, true)}>{tc.rejectConfirm}</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
     </DecisionCard>
   );
 }

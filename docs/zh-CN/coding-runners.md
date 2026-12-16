@@ -34,12 +34,17 @@ Zeno 将任务会话编排层（审批卡片、Git Worktree 隔离、先出方�
         "label": "My Custom Agent",
         "command": "/usr/local/bin/my-zeno-runner",
         "args": [],
-        "env": {}
+        "env": {},
+        "allow_spawn": false
       }
     }
   }
 }
 ```
+
+**问 Zeno 子任务**（[设计](../design/chat-subagents.md)）：只有当前执行器允许时，问 Zeno 才能不经你批准直接启动任务会话。`allow_spawn` 默认：`agy` 与 `codex` 为 `true`（codex 仅在 `sandbox` 为 `workspace-write` 或 `read-only` 时生效，`danger-full-access` 下一律不允许）；`opencode` 与所有外部插件为 `false`（Zeno 看不到它们的沙箱）。可在设置的执行器区域逐个开关，或直接修改 `task_runner.runners.<id>.allow_spawn` / `task_runner.external.<名称>.allow_spawn`。
+
+**按执行器保存默认模型**（[设计](../design/task-sessions.md) §16.4）：不同执行器的 provider id 不同（T3 插件列出 `antigravity`，内置 `agy` 列出 `agy`），因此每个执行器各自保存任务会话默认模型（全局默认、代码任务、非代码任务），存于 `config/events.json` → `coding_loop.models_by_runner.<执行器 id>`；在「设置 → 任务会话 → 默认模型」中编辑的是当前执行器的这一份，并按该执行器自己的模型列表校验。有条目的执行器只用自己的条目；没有条目的执行器回落到旧的共用块 `coding_loop.models`。切换执行器时，控制台会建议沿用上一个执行器的默认模型——需要你应用并保存后才生效。已起草的卡片保留其存储的 provider / model：切换后，在其他执行器下起草的待审批卡片可能写着新执行器没有的 provider，请在卡片上改选模型后再批准。
 
 ## 编写外部执行器插件（`zeno-runner-v1`）
 

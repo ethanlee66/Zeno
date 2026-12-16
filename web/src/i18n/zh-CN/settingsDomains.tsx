@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 const domains = {
   idTooltip: "id 是每条待办 ID 的一部分，改名会让已有待办失联；需要新的叫法请添加别名。",
   fieldLabels: {
-    id: "id", label: "名称", short_label: "简称", brief_tag: "简报标签", aliases: "别名",
+    id: "id", label: "名称", short_label: "简称", brief_tag: "标签", aliases: "别名",
     color: "颜色", inbox_dir: "收件目录", isolation: "隔离级别", work: "工作属性", calendar: "系统日历", is_default: "默认域", description: "说明",
   } as Record<string, string>,
   wechatFieldLabels: {
@@ -54,7 +54,7 @@ const domains = {
   routing: {
     more: (n: number) => `…等共 ${n} 个会话`,
     title: (n: number) => `${n} 个会话的归属会改变`,
-    description: (lines: string[], recentLoaded: boolean) => `会话 → 旧域 → 新域：\n${lines.join("\n")}\n\n${recentLoaded ? "" : "（只核对了分桶关键词；加载「最近会话」后可核对更多会话。）\n"}保存后控制台消息列表会按新规则重新归域（含已采集的历史消息）；已写入待办或简报的内容不会自动迁移。`,
+    description: (lines: string[], recentLoaded: boolean) => `会话 → 旧域 → 新域：\n${lines.join("\n")}\n\n${recentLoaded ? "" : "（只核对了分桶关键词；加载「最近会话」后可核对更多会话。）\n"}保存后控制台消息列表会按新规则重新归域（含已采集的历史消息）；已写入的待办不会自动迁移。`,
     confirm: "确认并保存",
   },
   brokenBuckets: (e: string) => `buckets.json：${e}`,
@@ -121,7 +121,7 @@ const domains = {
     tabBasic: "基础配置",
     tabWechat: "微信",
     isolation: "隔离级别",
-    isolationStrictDesc: "简报、草稿与仓库均不跨域引用",
+    isolationStrictDesc: "草稿与仓库均不跨域引用",
     isolationNormalDesc: "允许与其它普通域共享上下文",
     strict: "严格",
     normal: "普通",
@@ -148,13 +148,13 @@ const domains = {
     inbox: "收件目录",
     inboxTip: "采集结果写入的目录，保存前可修改。",
     aliases: "别名",
-    aliasesTip: "消息、分桶、简报里出现这些写法时都识别为本域（不区分大小写）。",
+    aliasesTip: "消息、分桶里出现这些写法时都识别为本域（不区分大小写）。",
     orphaned: (spellings: string[]) => `原写法 ${spellings.map((o) => `「${o}」`).join("")} 仍被历史数据使用，建议保留为别名`,
     addAliases: "加入别名",
     shortLabel: "简称",
     shortLabelPlaceholder: "侧栏 / 筛选用",
-    briefTag: "简报标签",
-    briefTagPlaceholder: "简报分区标题",
+    tag: "标签",
+    tagPlaceholder: "另一种写法，同样识别为本域",
     descLabel: "说明",
     descTip: "AI 分拣与归域时会参考这段说明。",
     descPlaceholder: "这个域包含哪些渠道与工作（AI 分拣时会参考）",

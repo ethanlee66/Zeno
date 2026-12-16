@@ -34,12 +34,17 @@ For built-in CLI runners (`codex`, `opencode`, `agy`), Zeno itself manages isola
         "label": "My Custom Agent",
         "command": "/usr/local/bin/my-zeno-runner",
         "args": [],
-        "env": {}
+        "env": {},
+        "allow_spawn": false
       }
     }
   }
 }
 ```
+
+**Ask Zeno sub-agents** ([design](design/chat-subagents.md)): Ask Zeno may start task sessions on the active runner without your approval only when that runner allows it. `allow_spawn` defaults to `true` for `agy` and for `codex` (codex only while its `sandbox` is `workspace-write` or `read-only`; `danger-full-access` never allows it), and to `false` for `opencode` and every external plugin, whose sandbox Zeno cannot see — switch it per runner in the runner settings, or set `task_runner.runners.<id>.allow_spawn` / `task_runner.external.<name>.allow_spawn`.
+
+**Default models per runner** ([design](design/task-sessions.md) §16.4): provider ids differ between runners (the T3 plugin lists `antigravity`, the built-in `agy` lists `agy`), so each runner keeps its own task-session default models (global default, code tasks, non-code tasks) in `config/events.json` → `coding_loop.models_by_runner.<runner id>`, edited in *Settings → Task sessions → Default models* for the active runner and validated against that runner's model list. A runner with an entry uses only that entry; a runner without one falls back to the older shared `coding_loop.models` block. When you switch runners, the console suggests carrying the previous runner's defaults over — nothing changes until you apply and save. Cards that were already drafted keep the provider / model they stored: after a switch, a pending card drafted under another runner may name a provider the new runner lacks — change the model on the card before approving.
 
 ## Writing an External Runner Plugin (`zeno-runner-v1`)
 

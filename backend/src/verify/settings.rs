@@ -1,18 +1,21 @@
 //! `GET|POST /api/coding-loop/config`: the console's editor for `config/events.json` → `coding_loop`. Only the
 //! owner-facing keys are exposed; a save validates (no silent clamping), refuses stale `version`s and malformed
-//! files, and merges the patch into the existing object so `_comment`, unexposed keys (`mode`, gate timeouts, other
-//! `reviewer` fields …) survive untouched. The `auto_draft` block maps to the sibling `auto_session_proposals` object
+//! files, and merges the patch into the existing object so `_comment` and unexposed keys (`mode`, gate timeouts …)
+//! survive untouched. The `auto_draft` block maps to the sibling `auto_session_proposals` object
 //! (triage auto-drafting of task-session cards, code and non-code alike); `version` covers both subtrees.
 use super::config::{self, CodingLoopConfig, HARD_MAX_FIX_ROUNDS};
 use crate::{api::{Http, error_tr}, events, projects, todos::Todos, util::{self, Result}};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, path::Path};
 
-pub const EFFORTS: &[&str] = &["low", "medium", "high"];
 /// Integer keys the console may set, with their accepted inclusive ranges (same bounds `from_value` clamps to).
 const RANGES: &[(&str, i64, i64)] = &[
-    ("max_fix_rounds", 1, HARD_MAX_FIX_ROUNDS as i64), ("budget_minutes", 5, 120), ("max_llm_calls", 1, 20), ("predispatch_timeout_secs", 30, 300),
+    ("max_fix_rounds", 1, HARD_MAX_FIX_ROUNDS as i64), ("budget_minutes", 5, 120),
 ];
+/// Top-level keys of removed features: an older console may still send them (accepted, any value) and every save
+/// drops them from the file; the parser ignores them when a file still holds one. `reviewer` / `max_llm_calls`:
+/// the zero-context AI reviewer was removed (2026-12-15); the budget is time-only.
+const REMOVED_KEYS: &[&str] = &["predispatch_timeout_secs", "reviewer", "max_llm_calls"];
 const BOOLS: &[&str] = &["enabled", "notify_on_harvest", "auto_draft_reply"];
 /// `general` (non-code task review) keys: booleans and MB caps (range [`config::GENERAL_MB_RANGE`]).
 const GENERAL_BOOLS: &[&str] = &["enabled", "auto_rework"];
@@ -59,10 +62,9 @@ fn exposed_auto_draft(v: &Value) -> Value {
 fn exposed(c: &CodingLoopConfig) -> Value {
     json!({
         "enabled": c.enabled, "domains": c.domains, "exclude_domains": c.exclude_domains, "repos": c.repos,
-        "max_fix_rounds": c.max_fix_rounds, "budget_minutes": c.budget_minutes, "max_llm_calls": c.max_llm_calls,
-        "reviewer": {"effort": c.reviewer.effort}, "notify_on_harvest": c.notify_on_harvest, "auto_draft_reply": c.auto_draft_reply,
-        "predispatch_timeout_secs": c.predispatch_timeout_secs,
-        "general": c.general, "models": c.models,
+        "max_fix_rounds": c.max_fix_rounds, "budget_minutes": c.budget_minutes,
+        "notify_on_harvest": c.notify_on_harvest, "auto_draft_reply": c.auto_draft_reply,
+        "general": c.general, "models": c.models, "models_by_runner": c.models_by_runner,
     })
 }
 
@@ -109,8 +111,8 @@ fn reply(root: &Path, doc: &Value, domain: &str) -> Result<Http> {
     config["auto_mode"] = json!(crate::auto_mode::from_value(&subtree["auto_mode"]));
     config["auto_draft"] = exposed_auto_draft(&doc["auto_session_proposals"]);
     Ok((200, json!({
-        "ok": true, "config": config, "version": doc_version(doc), "efforts": EFFORTS,
-        "stale_models": crate::task_models::stale_keys(root, &cfg.models),
+        "ok": true, "config": config, "version": doc_version(doc),
+        "stale_models": crate::task_models::stale_keys(root, &cfg),
         "limits": limits, "repos": repos(root, domain, &cfg)?, "auto_status": crate::auto_mode::status(root),
     })))
 }
@@ -229,15 +231,18 @@ fn apply_auto_draft(root: &Path, v: &Value, target: &mut Map<String, Value>) -> 
     Ok(())
 }
 
-/// Validates the `models` sub-patch (design task-sessions.md §16) and merges it per key: `default` is `null` (runner
-/// default) or `{provider, model, options?}`; `code` / `general` also accept `"runner_default"` (`null` ⇒ follow the global
-/// default). A provider / model the runner does not list is refused, so only live selections are saved.
-fn apply_models(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std::result::Result<(), Http> {
-    let patch = v.as_object().ok_or_else(|| type_err(root, "models", "object"))?;
-    let mut m = next.get("models").and_then(Value::as_object).cloned().unwrap_or_default();
+/// Validates a model-row patch (design task-sessions.md §16) and merges it per key into `m`: `default` is `null`
+/// (runner default) or `{provider, model, options?}`; `code` / `general` also accept `"runner_default"` (`null` ⇒
+/// follow the global default). A provider / model the runner does not list is refused, so only live selections are
+/// saved. `prefix` names the block in errors; `list` is asked for the runner's `(provider, model)` pairs only when a
+/// model row is present.
+fn merge_model_rows(
+    root: &Path, prefix: &str, patch: &Map<String, Value>, m: &mut Map<String, Value>,
+    list: &mut dyn FnMut() -> std::result::Result<Vec<(String, String)>, Http>,
+) -> std::result::Result<(), Http> {
     let mut listed: Option<Vec<(String, String)>> = None;
     for (mk, mv) in patch {
-        let key = format!("models.{mk}");
+        let key = format!("{prefix}.{mk}");
         let typed = mk == crate::task_models::CODE || mk == crate::task_models::GENERAL;
         if mk != "default" && !typed { return Err(error_tr(root, 400, "coding_loop_unknown_key", &[("key", &key)])); }
         if mv.is_null() { m.insert(mk.clone(), Value::Null); continue; }
@@ -251,13 +256,49 @@ fn apply_models(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std::r
             v.as_str().is_some_and(|v| crate::runners::valid_option_token(v.trim())) && crate::runners::valid_option_token(k.trim())
         })));
         let sel = config::model_sel_from_value(mv).filter(|_| opts_ok).ok_or_else(|| type_err(root, &key, expected))?;
-        let list = listed.get_or_insert_with(|| crate::task_models::available(&crate::runners::list_models(root)));
-        if !crate::task_models::is_available(list, &sel) {
+        if listed.is_none() { listed = Some(list()?); }
+        if !crate::task_models::is_available(listed.as_deref().unwrap_or_default(), &sel) {
             return Err(error_tr(root, 400, "coding_loop_model_unknown", &[("key", &key), ("provider", &sel.provider), ("model", &sel.model)]));
         }
         m.insert(mk.clone(), json!(sel));
     }
+    Ok(())
+}
+
+/// The legacy flat `models` sub-patch, validated against the active runner's model list.
+fn apply_models(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std::result::Result<(), Http> {
+    let patch = v.as_object().ok_or_else(|| type_err(root, "models", "object"))?;
+    let mut m = next.get("models").and_then(Value::as_object).cloned().unwrap_or_default();
+    merge_model_rows(root, "models", patch, &mut m, &mut || Ok(crate::task_models::available(&crate::runners::list_models(root))))?;
     next.insert("models".into(), Value::Object(m));
+    Ok(())
+}
+
+/// `models_by_runner: {<runner id>: {default?, code?, general?}}`: each runner id must be registered; a missing entry
+/// starts all-unset, rows merge per key like [`apply_models`] but are validated against that runner's own model list
+/// (an unavailable runner refuses model rows), and every touched entry gets a fresh `updated_at`. A client echoing
+/// `updated_at` back is ignored (the server stamps it).
+fn apply_models_by_runner(root: &Path, v: &Value, next: &mut Map<String, Value>) -> std::result::Result<(), Http> {
+    let patch = v.as_object().ok_or_else(|| type_err(root, "models_by_runner", "object"))?;
+    let mut all = next.get("models_by_runner").and_then(Value::as_object).cloned().unwrap_or_default();
+    for (rid, ev) in patch {
+        if rid.trim() != rid || crate::runners::registry::get_by_id(root, rid).is_none() {
+            return Err(error_tr(root, 400, "coding_loop_unknown_runner", &[("runner", rid)]));
+        }
+        let prefix = format!("models_by_runner.{rid}");
+        let mut rows = ev.as_object().ok_or_else(|| type_err(root, &prefix, "object"))?.clone();
+        rows.remove("updated_at");
+        let mut entry = all.get(rid).and_then(Value::as_object).cloned()
+            .unwrap_or_else(|| ["default", crate::task_models::CODE, crate::task_models::GENERAL].iter().map(|k| (k.to_string(), Value::Null)).collect());
+        merge_model_rows(root, &prefix, &rows, &mut entry, &mut || {
+            let models = crate::runners::list_models_for(root, Some(rid));
+            if models["runner_available"] != true { return Err(error_tr(root, 400, "coding_loop_runner_unavailable", &[("runner", rid)])); }
+            Ok(crate::task_models::available(&models))
+        })?;
+        entry.insert("updated_at".into(), json!(util::iso_now()));
+        all.insert(rid.clone(), Value::Object(entry));
+    }
+    next.insert("models_by_runner".into(), Value::Object(all));
     Ok(())
 }
 
@@ -273,6 +314,8 @@ fn apply(root: &Path, patch: &Value, target: &mut Map<String, Value>) -> std::re
             let n = v.as_i64().filter(|_| v.is_i64() || v.is_u64()).ok_or_else(|| type_err(root, k, "integer"))?;
             if n < *lo || n > *hi { return Err(range_err(root, k, *lo, *hi)); }
             next.insert(key.clone(), json!(n));
+        } else if REMOVED_KEYS.contains(&k) {
+            continue;
         } else if k == "domains" || k == "exclude_domains" {
             next.insert(key.clone(), json!(domain_list(root, k, v, k == "domains")?));
         } else if k == "repos" {
@@ -285,26 +328,19 @@ fn apply(root: &Path, patch: &Value, target: &mut Map<String, Value>) -> std::re
                 if !out.contains(&p) { out.push(p); }
             }
             next.insert(key.clone(), json!(out));
-        } else if k == "reviewer" {
-            let r = v.as_object().ok_or_else(|| type_err(root, k, "object"))?;
-            let mut rev = next.get("reviewer").and_then(Value::as_object).cloned().unwrap_or_default();
-            for (rk, rv) in r {
-                if rk != "effort" { return Err(error_tr(root, 400, "coding_loop_unknown_key", &[("key", &format!("reviewer.{rk}"))])); }
-                let e = rv.as_str().ok_or_else(|| type_err(root, "reviewer.effort", "string"))?.trim();
-                if !EFFORTS.contains(&e) { return Err(error_tr(root, 400, "coding_loop_effort", &[("value", e)])); }
-                rev.insert("effort".into(), json!(e));
-            }
-            next.insert("reviewer".into(), Value::Object(rev));
         } else if k == "general" {
             apply_general(root, v, &mut next)?;
         } else if k == "auto_mode" {
             apply_auto_mode(root, v, &mut next)?;
         } else if k == "models" {
             apply_models(root, v, &mut next)?;
+        } else if k == "models_by_runner" {
+            apply_models_by_runner(root, v, &mut next)?;
         } else {
             return Err(error_tr(root, 400, "coding_loop_unknown_key", &[("key", k)]));
         }
     }
+    for k in REMOVED_KEYS { next.remove(*k); }
     *target = next;
     Ok(())
 }
@@ -360,22 +396,21 @@ mod tests {
         fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n        verify:\n          mode: \"active\"\n", repo.display())).unwrap();
         util::write_json(&r.join("config/events.json"), &json!({
             "schedules": {"x": 1}, "coding_loop": {"_comment": "keep me", "enabled": false, "mode": "advisory", "custom": [1],
-                "reviewer": {"engine": "readonly", "model": "m1", "effort": "medium"}, "gate_timeout_secs": 99},
+                "gate_timeout_secs": 99},
         })).unwrap();
         let v = get(&r);
-        assert_eq!((&v["config"]["repos"], &v["config"]["reviewer"]["effort"], &v["limits"]["max_fix_rounds"]["max"]), (&Value::Null, &json!("medium"), &json!(3)));
+        assert_eq!((&v["config"]["repos"], &v["limits"]["max_fix_rounds"]["max"]), (&Value::Null, &json!(3)));
         let row = &v["repos"][0];
         assert_eq!((&row["name"], &row["domains"], &row["auto_rework"]), (&json!("svc"), &json!(["work"]), &json!(true)));
         assert_eq!(get_api(&r, "side").unwrap().1["repos"], json!([]), "domain filter");
 
         let (code, saved) = post(&r, json!({"enabled": true, "domains": ["Work"], "exclude_domains": [], "repos": [format!("{}/", repo.display())],
-            "max_fix_rounds": 3, "reviewer": {"effort": "high"}, "notify_on_harvest": true}), v["version"].as_str().unwrap());
+            "max_fix_rounds": 3, "notify_on_harvest": true}), v["version"].as_str().unwrap());
         assert_eq!(code, 200, "{saved}");
         assert_eq!((&saved["config"]["domains"], &saved["config"]["repos"]), (&json!(["work"]), &json!([repo.to_string_lossy()])));
         let doc = util::read_json(&r.join("config/events.json"));
         let cl = &doc["coding_loop"];
         assert_eq!((&cl["_comment"], &cl["mode"], &cl["custom"], &cl["gate_timeout_secs"]), (&json!("keep me"), &json!("advisory"), &json!([1]), &json!(99)));
-        assert_eq!((&cl["reviewer"]["model"], &cl["reviewer"]["engine"], &cl["reviewer"]["effort"]), (&json!("m1"), &json!("readonly"), &json!("high")));
         assert_eq!((&doc["schedules"], &cl["enabled"], &cl["max_fix_rounds"]), (&json!({"x": 1}), &json!(true), &json!(3)));
         assert!(fs::read_dir(r.join("state/backups")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("events-")));
         assert_eq!(saved["version"], get(&r)["version"]);
@@ -388,6 +423,34 @@ mod tests {
     }
 
     #[test]
+    fn removed_predispatch_timeout_is_ignored_accepted_and_dropped() {
+        let (_tmp, r) = env();
+        util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"enabled": false, "predispatch_timeout_secs": 90}})).unwrap();
+        let v = get(&r);
+        assert!(v["config"].get("predispatch_timeout_secs").is_none() && v["limits"].get("predispatch_timeout_secs").is_none(), "{v}");
+        let (code, saved) = post(&r, json!({"enabled": true, "predispatch_timeout_secs": 60}), v["version"].as_str().unwrap());
+        assert_eq!(code, 200, "an older console still saves: {saved}");
+        let cl = util::read_json(&r.join("config/events.json"))["coding_loop"].clone();
+        assert!(cl["enabled"] == true && cl.get("predispatch_timeout_secs").is_none(), "a save drops the removed key: {cl}");
+    }
+
+    #[test]
+    fn removed_reviewer_and_llm_budget_are_ignored_accepted_and_dropped() {
+        let (_tmp, r) = env();
+        util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"enabled": false, "max_llm_calls": 6,
+            "reviewer": {"engine": "readonly", "model": "m1", "effort": "medium"}, "budget_minutes": 30}})).unwrap();
+        let v = get(&r);
+        for k in ["reviewer", "max_llm_calls"] {
+            assert!(v["config"].get(k).is_none() && v["limits"].get(k).is_none(), "{k}: {v}");
+        }
+        assert!(v.get("efforts").is_none() && v["config"]["budget_minutes"] == 30, "{v}");
+        let (code, saved) = post(&r, json!({"enabled": true, "max_llm_calls": 2.5, "reviewer": {"effort": "max", "engine": "x"}}), v["version"].as_str().unwrap());
+        assert_eq!(code, 200, "an older console still saves: {saved}");
+        let cl = util::read_json(&r.join("config/events.json"))["coding_loop"].clone();
+        assert!(cl["enabled"] == true && cl["budget_minutes"] == 30 && cl.get("reviewer").is_none() && cl.get("max_llm_calls").is_none(), "a save drops the removed keys: {cl}");
+    }
+
+    #[test]
     fn stale_version_and_invalid_values_are_rejected_without_writing() {
         let (_tmp, r) = env();
         util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"enabled": false}})).unwrap();
@@ -396,10 +459,9 @@ mod tests {
         assert_eq!(post(&r, json!({"enabled": true}), "stale").0, 409);
         for (patch, code) in [
             (json!({"max_fix_rounds": 9}), "coding_loop_range"), (json!({"budget_minutes": 1}), "coding_loop_range"),
-            (json!({"max_llm_calls": 2.5}), "coding_loop_type"), (json!({"enabled": "yes"}), "coding_loop_type"),
+            (json!({"budget_minutes": 2.5}), "coding_loop_type"), (json!({"enabled": "yes"}), "coding_loop_type"),
             (json!({"domains": ["nope"]}), "coding_loop_unknown_domain"), (json!({"exclude_domains": ["*"]}), "coding_loop_unknown_domain"),
-            (json!({"mode": "active"}), "coding_loop_unknown_key"), (json!({"reviewer": {"engine": "x"}}), "coding_loop_unknown_key"),
-            (json!({"reviewer": {"effort": "max"}}), "coding_loop_effort"), (json!({"repos": ["relative/path"]}), "coding_loop_repo_path"),
+            (json!({"mode": "active"}), "coding_loop_unknown_key"), (json!({"repos": ["relative/path"]}), "coding_loop_repo_path"),
             (json!({"repos": "all"}), "coding_loop_type"), (json!([1]), "coding_loop_patch"),
         ] {
             let (status, body) = post(&r, patch.clone(), &ver);
@@ -524,6 +586,71 @@ mod tests {
         // A selection the runner stopped listing is flagged (and skipped when cards resolve).
         crate::testkit::set_task_models(&r, json!({"default": {"provider": "claudeAgent", "model": "claude-retired-1"}}));
         assert_eq!(get(&r)["stale_models"], json!(["default"]));
+    }
+
+    #[test]
+    fn per_runner_models_are_validated_against_that_runner_merged_and_stamped() {
+        let (_tmp, r) = env();
+        crate::testkit::fake_runner_models(&r);
+        // A second, unavailable external runner (its command is missing).
+        let mut rt = util::read_json(&r.join("config/runtime.json"));
+        rt["task_runner"]["external"]["gone"] = json!({"command": r.join("missing/runner").to_string_lossy()});
+        util::write_json(&r.join("config/runtime.json"), &rt).unwrap();
+        util::write_json(&r.join("config/events.json"), &json!({"coding_loop": {"enabled": false, "models": {"code": {"provider": "claudeAgent", "model": "claude-sonnet-5-5"}}}})).unwrap();
+        let v = get(&r);
+        assert_eq!((&v["config"]["models_by_runner"], &v["stale_models"]), (&json!({}), &json!([])));
+        let ver = v["version"].as_str().unwrap().to_string();
+        let before = util::read_text(&r.join("config/events.json")).unwrap();
+        let opus = json!({"provider": "claudeAgent", "model": "claude-opus-5-5"});
+        for (patch, code, needle) in [
+            (json!({"models_by_runner": {"nope": {"code": null}}}), "coding_loop_unknown_runner", "nope"),
+            (json!({"models_by_runner": {"external:nope": {"code": null}}}), "coding_loop_unknown_runner", "external:nope"),
+            (json!({"models_by_runner": {"external:mock": {"code": {"provider": "claudeAgent", "model": "claude-retired-1"}}}}), "coding_loop_model_unknown", "models_by_runner.external:mock.code"),
+            (json!({"models_by_runner": {"external:mock": {"review": null}}}), "coding_loop_unknown_key", "models_by_runner.external:mock.review"),
+            (json!({"models_by_runner": {"external:mock": {"code": {"provider": "claudeAgent", "model": "claude-opus-5-5", "extra": 1}}}}), "coding_loop_unknown_key", "models_by_runner.external:mock.code.extra"),
+            (json!({"models_by_runner": {"external:mock": {"default": "runner_default"}}}), "coding_loop_type", "models_by_runner.external:mock.default"),
+            (json!({"models_by_runner": {"external:mock": true}}), "coding_loop_type", "models_by_runner.external:mock"),
+            (json!({"models_by_runner": []}), "coding_loop_type", "models_by_runner"),
+            (json!({"models_by_runner": {"external:gone": {"code": opus.clone()}}}), "coding_loop_runner_unavailable", "external:gone"),
+        ] {
+            let (status, body) = post(&r, patch.clone(), &ver);
+            assert_eq!((status, body["code"].as_str()), (400, Some(code)), "{patch}: {body}");
+            assert!(body["error"].as_str().unwrap_or("").contains(needle), "{patch}: {body}");
+        }
+        assert_eq!(util::read_text(&r.join("config/events.json")).unwrap(), before, "a refused patch writes nothing");
+
+        // Null / runner_default rows need no model list: accepted for an unavailable runner and a built-in one.
+        let (code, saved) = post(&r, json!({"models_by_runner": {"external:gone": {"code": "runner_default", "default": null}, "codex": {"general": "runner_default"}}}), &ver);
+        assert_eq!(code, 200, "{saved}");
+        let gone = &saved["config"]["models_by_runner"]["external:gone"];
+        assert_eq!((&gone["default"], &gone["code"], &gone["general"]), (&Value::Null, &json!("runner_default"), &Value::Null));
+        assert_eq!(saved["config"]["models_by_runner"]["codex"]["general"], "runner_default");
+
+        // A missing entry starts all-unset; model rows are checked against that runner's list; updated_at is stamped.
+        let ver = saved["version"].as_str().unwrap().to_string();
+        let (code, saved) = post(&r, json!({"models_by_runner": {"external:mock": {"code": opus.clone(), "updated_at": "1999-01-01T00:00:00Z"}}}), &ver);
+        assert_eq!(code, 200, "{saved}");
+        let m = &saved["config"]["models_by_runner"]["external:mock"];
+        assert_eq!((&m["default"], &m["code"], &m["general"]), (&Value::Null, &json!({"provider": "claudeAgent", "model": "claude-opus-5-5", "options": {}}), &Value::Null));
+        let stamp = m["updated_at"].as_str().unwrap().to_string();
+        assert!(chrono::DateTime::parse_from_rfc3339(&stamp).is_ok() && !stamp.starts_with("1999"), "server-stamped: {stamp}");
+        let first_gone_stamp = saved["config"]["models_by_runner"]["external:gone"]["updated_at"].clone();
+        assert!(first_gone_stamp.is_string());
+        assert_eq!(saved["config"]["models"]["code"]["model"], "claude-sonnet-5-5", "the legacy block is untouched");
+
+        // Per-key merge: other rows and other runners' entries survive.
+        let (_, s2) = post(&r, json!({"models_by_runner": {"external:mock": {"general": "runner_default", "default": {"provider": "antigravity", "model": "gemini-4-neon", "options": {"thought_level": "high"}}}}}), saved["version"].as_str().unwrap());
+        let m = &s2["config"]["models_by_runner"]["external:mock"];
+        assert_eq!((&m["code"]["model"], &m["general"], &m["default"]["options"]), (&json!("claude-opus-5-5"), &json!("runner_default"), &json!({"thought_level": "high"})));
+        assert_eq!(s2["config"]["models_by_runner"]["external:gone"]["updated_at"], first_gone_stamp, "untouched entries keep their stamp");
+        let stored = util::read_json(&r.join("config/events.json"))["coding_loop"]["models_by_runner"]["external:mock"].clone();
+        assert_eq!(stored["code"], json!({"provider": "claudeAgent", "model": "claude-opus-5-5", "options": {}}));
+        assert!(stored["updated_at"].is_string());
+
+        // stale_models follows the active runner's entry, not the (clean) legacy block.
+        assert_eq!(get(&r)["stale_models"], json!([]));
+        crate::testkit::set_runner_models(&r, "external:mock", json!({"code": {"provider": "claudeAgent", "model": "claude-retired-1"}}));
+        assert_eq!(get(&r)["stale_models"], json!([crate::task_models::CODE]));
     }
 
     #[test]

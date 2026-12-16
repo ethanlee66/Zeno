@@ -14,7 +14,7 @@ use std::{
 /// First line of every managed file.
 pub const MARKER: &str = "<!-- zeno:managed — edits are overwritten; delete this line to take ownership -->";
 /// Directories every data root needs.
-pub const SKELETON_DIRS: &[&str] = &["config", "state", "inbox/wechat/queue", "todos", "memory", "briefs"];
+pub const SKELETON_DIRS: &[&str] = &["config", "state", "inbox/wechat/queue", "todos", "memory"];
 /// Managed file names, in write order.
 pub const MANAGED: &[&str] = &["CLAUDE.md", "AGENTS.md", "GEMINI.md"];
 
@@ -189,9 +189,10 @@ mod tests {
         let r = dir.path().join("ZenoData");
         let first = init_root(&r, Some(Locale::En)).unwrap();
         let created: Vec<&str> = first["created"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-        for want in [".", "config", "state", "inbox/wechat/queue", "todos", "memory", "briefs", "CLAUDE.local.md", "todos/README.md"] {
+        for want in [".", "config", "state", "inbox/wechat/queue", "todos", "memory", "CLAUDE.local.md", "todos/README.md"] {
             assert!(created.contains(&want), "{want} in {created:?}");
         }
+        assert!(!r.join("briefs").exists());
         assert_eq!((&first["locale"], &first["managed"]["CLAUDE.md"]), (&json!("en"), &json!("created")));
         assert!(crate::demo::is_first_run(&r) && !r.join("config/domains.json").exists() && !r.join(".gitignore").exists());
         assert!(crate::memory::starter_files().iter().all(|(rel, _)| created.contains(rel) && r.join(rel).is_file()));

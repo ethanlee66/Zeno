@@ -21,42 +21,6 @@ export interface TodoItem {
 export interface TodoWriteResult { ok: boolean; todo: TodoItem | null; version: string; done?: boolean; line?: number; error?: string; code?: string; }
 export interface TodoConflictBody { ok: false; code: "conflict"; error: string; version: string; todos?: TodoItem[]; }
 
-export type BriefDecision = "approved" | "rejected" | "later";
-export interface TriageItem {
-  index: number; key: string; domain: DomainId | null; domain_tag: string; priority: string;
-  title: string; bullets: string[]; source_ids: string[]; todo_id: string | null;
-  decision: { decision: BriefDecision; at: string; title: string; domain: DomainId | null; todo_id: string | null } | null;
-}
-export interface BriefSourceStatus { domain: DomainId | null; label: string; status: "ok" | "warn" | "error" | string; delta: string; detail: string; }
-export interface BriefMetric { label: string; value: string; tone: "ok" | "warn" | "error" | "neutral" | string; }
-export interface BriefFilteredGroup { chat: string; count: number; reason: string; time_range: string; source_ids: string[]; }
-export interface BriefAiAction { domain: DomainId | null; title: string; detail: string; }
-export interface BriefFyiItem { domain: DomainId | null; topic: string; summary: string; owner: string; chat: string; time: string; outcome: string; source_ids: string[]; }
-export interface BriefRadarItem { domain: DomainId | null; kind: "stalled" | "waiting_other" | "overdue" | "system" | string; title: string; detail: string; counterpart: string; badge: string; source_ids: string[]; }
-export interface BriefHorizonItem { date: string; time: string; domain: DomainId | null; title: string; note: string; source_ids: string[]; }
-export interface BriefEngineeringItem { domain: DomainId | null; label: string; status: "ok" | "warn" | "error" | string; summary: string; metrics: BriefMetric[]; notes: string[]; }
-
-export interface BriefStructured {
-  version: number; kind: "daily" | "morning" | "evening" | "weekly" | string;
-  title: string; generated_at: string; headline: string; takeaways?: string[];
-  stats: { pending_triage?: number | null; new_todos?: number | null; closed_todos?: number | null; filtered_noise?: number | null; noise_ratio: string };
-  focus: Array<{ domain: DomainId | null; priority: string; title: string; reason: string; source_ids: string[] }>;
-  sources: BriefSourceStatus[]; fyi?: BriefFyiItem[]; radar?: BriefRadarItem[];
-  horizon?: BriefHorizonItem[]; engineering?: BriefEngineeringItem[];
-  domains: Array<{
-    domain: DomainId | null; label: string; status: "quiet" | "active" | "attention" | string;
-    summary: string; metrics: BriefMetric[];
-    highlights: Array<{ kind: "new" | "progress" | "closed" | "risk" | "open" | "info" | string; title: string; detail: string; chat: string; time: string; due: string; source_ids: string[] }>;
-    filtered?: { count: number; summary: string; groups: BriefFilteredGroup[] } | null;
-  }>;
-  ai_ready: BriefAiAction[]; inferred: boolean; md_sha256?: string | null;
-}
-
-export interface BriefData {
-  filename: string; date?: string; raw: string; triage_items: TriageItem[];
-  structured?: BriefStructured | null; history?: string[]; weekly_history?: string[];
-}
-
 export interface DaemonInfo { key: string; label: string; title: string; loaded: boolean; running: boolean; pid: string | null; last_exit: string | null; managed_by?: string; }
 export interface FeishuStreamSpec { enabled: boolean; domain: string; profile: string; event_key: string; as: string; note?: string; }
 export interface HealthAlert { key: string; level: "warn" | "error"; message: string; since?: string; kind?: string; }
@@ -117,7 +81,6 @@ export interface BrainTestResponse {
 interface HealthEngineState { mode?: string; provider?: string; label?: string; last_ok_at?: string | null; last_error?: string | null; last_error_at?: string | null; consecutive_failures?: number; }
 export interface ZenoHealth {
   updated_at?: string; brain?: HealthEngineState; webhook?: HealthEngineState;
-  brief?: { date?: string; exists?: boolean; checked_at?: string };
   sources?: Record<string, { status?: string; bad_runs?: number; last_error?: string | null }>;
   alerts: HealthAlert[];
 }
@@ -144,9 +107,7 @@ export interface OverviewResponse {
   event_state: {
     last_catchup_at?: string; last_catchup_result?: string; last_watch_trigger_at?: string;
     last_prescreen_at?: string; last_prescreen_result?: string; last_reminders_at?: string;
-    last_morning_brief_at?: string; last_morning_brief_result?: string;
-    last_evening_wrapup_at?: string; last_evening_wrapup_result?: string;
-    last_weekly_review_at?: string; last_weekly_review_result?: string;
+    last_housekeeping_at?: string;
   };
   schedules?: SchedulesConfig;
   events_config: {
@@ -156,7 +117,7 @@ export interface OverviewResponse {
     schedules?: SchedulesConfig; feishu_streams: FeishuStreamSpec[];
   };
   daemons: DaemonInfo[]; event_log: string[]; feishu_stream_log: string[];
-  brief: BriefData; todo_versions?: Record<DomainId, string>; todos: Record<DomainId, TodoItem[]>;
+  todo_versions?: Record<DomainId, string>; todos: Record<DomainId, TodoItem[]>;
   merge_hints?: Record<DomainId, Record<string, MergeHint>>;
   channels?: {
     domains?: Record<DomainId, { mail?: Record<string, MailAccountStatus>; [extra: string]: unknown }>;
@@ -256,6 +217,7 @@ export interface ZenoDesktopBridge {
   testNotification: () => Promise<{ ok: boolean }>;
   openPath: (kind: "logs" | "workspace") => Promise<{ ok: boolean }>;
   openLocalFile?: (filePath: string, opts?: { reveal?: boolean }) => Promise<{ ok: boolean; path?: string; error?: string }>;
+  pickDirectory?: (opts?: { title?: string; defaultPath?: string }) => Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>;
   windowControl?: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
   requestCalendarAccess?: () => Promise<CalendarAccessResult>;
   onAction: (cb: (action: "open-settings") => void) => () => void;
@@ -263,8 +225,7 @@ export interface ZenoDesktopBridge {
 }
 
 // Ask Zeno Chat, Schedules, Task Session Proposals & Settings Panels
-export interface RhythmRule { enabled: boolean; time: string; days: number[]; }
-export interface SchedulesConfig { reminders: { enabled: boolean; interval_minutes: number }; morning_brief: RhythmRule; evening_wrapup: RhythmRule; weekly_review: RhythmRule; }
+export interface SchedulesConfig { reminders: { enabled: boolean; interval_minutes: number }; }
 export interface ChatToolRecord { id: string; name: string; status: "running" | "complete" | "error" | "pending" | "interrupted"; summary?: string; arguments?: Record<string, unknown>; }
 export interface DomainRepo { name: string; path: string; exists: boolean; is_git: boolean; default_branch?: string | null; keywords: string[]; cnb_repo?: string | null; source: string; }
 
@@ -276,9 +237,12 @@ export interface RunnerCapabilities {
 export interface RunnerSummary {
   id: string; label: string; active: boolean; available: boolean; error?: string | null;
   builtin: boolean; capabilities: RunnerCapabilities;
+  /** Effective: Ask Zeno may start chat sub-agents on this runner (config + defaults + codex sandbox). */
+  allow_spawn?: boolean;
 }
 export interface ExternalRunnerConfig {
   command: string; args?: string[]; env?: Record<string, string>; label?: string | null;
+  start_timeout_secs?: number | null; allow_spawn?: boolean;
 }
 export interface RunnersConfigResponse {
   ok: boolean; active: string; timeout_secs: number;
@@ -310,8 +274,6 @@ export interface SessionProposalPayload {
   model_options?: Record<string, string>; open_app: boolean; move_todo_to_active: boolean; reason?: string;
   /** Two-phase: runner first writes a 1-page plan (no code), implementation starts after the owner approves it. */
   design_first?: boolean;
-  /** Pre-dispatch candidate paths appended to the session prompt on approve (part of content_hash). */
-  context_files?: string[];
   /** Task-session workspace (derived by the backend for old cards). */
   workspace_kind?: WorkspaceKind;
   /** Owner-editable acceptance checklist (0–7 items). */
@@ -355,13 +317,6 @@ export interface TaskDelivery {
 }
 export interface TodoArtifactRun { run_id: string; kind: string; title: string; markdown: string; created_at: string; provider: string; }
 export interface TodoArtifactDoc { todo_id: string; domain: DomainId; status: string; updated_at: string; runs: TodoArtifactRun[]; }
-export interface PreDispatchFile { path: string; reason: string; }
-export interface PreDispatch {
-  status: "queued" | "running" | "ready" | "needs_clarification" | "skipped" | "error";
-  repo_path: string; summary: string; candidate_files: PreDispatchFile[]; ambiguities: string[];
-  checked_at?: string | null; error?: string | null;
-  clarify_draft_id?: string | null; clarify_draft_text?: string | null; clarify_error?: string | null;
-}
 export type DesignPhase = "design" | "design_ready" | "dispatching" | "implementing";
 export interface SessionExecutionReceipt {
   runner_id: string; session_id: string; project_id?: string | null; title: string; link?: string | null; repo_path: string;
@@ -392,25 +347,17 @@ export interface GateResult {
   status: "passed" | "failed" | "timed_out" | "inconclusive" | "skipped";
 }
 export interface PausedGate { name: string; cmd: string[]; reason: string; }
-export interface SpecCheck { requirement: string; status: "met" | "partial" | "missing"; evidence: string; }
-export interface BlockingIssue {
-  id: string; category: "bug" | "security" | "spec_gap" | "regression" | "policy"; severity: "critical" | "high";
-  file: string; line?: number | null; title: string; evidence: string; fix_hint: string;
-}
-export interface Verdict {
-  verdict: "pass" | "pass_with_notes" | "block"; confidence: number; spec_checks: SpecCheck[];
-  verified_claims: string[]; unverified_gaps: string[]; blocking_issues: BlockingIssue[]; advisory_notes: string[];
-  refuted?: string[]; engine?: string; model?: string | null;
-}
 export interface VerificationRound {
   round: number; started_at: string; finished_at?: string | null; base_sha?: string | null; head_sha?: string | null;
   diff: { files: DiffFileStat[]; total_files: number; insertions: number; deletions: number };
   dirty_files: DirtyFile[]; diff_hash?: string | null; gates: GateResult[]; paused_gates: PausedGate[];
-  review?: Verdict | null; failure_fingerprint?: string | null; fix_dispatched_at?: string | null;
+  /** Notes on how the gates ran (e.g. a gate skipped because a tool is missing); any note keeps the conclusion off `pass`. */
+  gate_notes?: string[];
+  failure_fingerprint?: string | null; fix_dispatched_at?: string | null;
   risk_tier?: RiskTier | null; spread_alert?: string | null; auto_dispatched?: boolean;
-  /** Non-code review: deterministic hard fails of this round. */
+  /** Non-code card: deterministic hard fails of this round. */
   hard_fails?: HardFail[];
-  /** Non-code review: manifest version (`receipt.delivery.round`) the round reviewed. */
+  /** Non-code card: manifest version (`receipt.delivery.round`) the round checked. */
   delivery_round?: number | null;
 }
 export type HardFail = "missing_delivery_md" | "external_action_claim";
@@ -418,11 +365,14 @@ export type HardFail = "missing_delivery_md" | "external_action_claim";
 export interface VerificationNote { action: "dismiss" | "fix"; note: string; at: string; round: number; }
 export interface PrDraft { title: string; base: string; head: string; body: string; }
 export interface VerificationDelivery {
-  conclusion: "pass" | "pass_with_notes" | "no_diff" | "unverifiable" | "blocked" | "escalated" | "dismissed" | "error";
+  /** `unverified`: gates paused (the change modified build/test scripts) or none available for a non-empty diff. */
+  conclusion: "pass" | "pass_with_notes" | "unverified" | "no_diff" | "unverifiable" | "blocked" | "escalated" | "dismissed" | "error";
   headline: string; summary_markdown: string;
   pr_draft?: PrDraft | null; reply_draft_id?: string | null; reply_draft_text?: string | null;
   reply_draft_error?: string | null; warnings: string[]; generated_at: string;
 }
+/** The session's own final report (`session`) or a non-code card's DELIVERY.md (`delivery_md`); redacted markdown. */
+export interface SessionSummary { source: "session" | "delivery_md"; text: string; }
 export interface VerificationRecord {
   /** `general` = non-code review of a session-folder card's deliverables; empty / `code` = git snapshot + gates. */
   kind?: "code" | "general" | "";
@@ -433,6 +383,7 @@ export interface VerificationRecord {
   current_round: number; max_fix_rounds: number; budget_started_at: string; llm_calls: number;
   trust_modified_scripts: boolean; dismissed: boolean; trigger: "auto" | "manual" | "rework";
   rounds: VerificationRound[]; delivery?: VerificationDelivery | null; last_error?: string | null;
+  session_summary?: SessionSummary | null;
   created_at: string; updated_at: string;
 }
 export interface VerificationResponse {
@@ -444,7 +395,6 @@ export interface ActionProposal {
   id: string; kind: "task_session" | string; domain: DomainId; todo_id?: string | null; session_id?: string | null;
   status: ProposalStatus; content_hash: string; created_by: string; created_at: string; updated_at: string;
   payload: SessionProposalPayload; receipt?: SessionExecutionReceipt | null; last_error?: string | null; source_ids?: string[]; session_active?: boolean;
-  predispatch?: PreDispatch | null;
   /** Owner's optional reason when the pending card was rejected. */
   reject_reason?: string | null; rejected_at?: string | null;
   /** Task group (Ask Zeno split-and-summarize) this card is a child or the review card of. */
@@ -456,6 +406,8 @@ export interface ActionProposal {
   queued_at?: string | null; dequeued_at?: string | null; auto_stopped_at?: string | null; auto_note?: string | null;
   /** Queued full-auto card held until its attachments arrive (WeChat files not downloaded yet / picks to make). */
   waiting_inputs?: WaitingInputs | null;
+  /** Ask Zeno chat sub-agent (`created_by: "ask_zeno_spawn"`): the chat and run that spawned it. */
+  spawn?: { chat_session: string; run_id: string; followup_at?: string | null; reported?: boolean } | null;
 }
 export interface WaitingInputs { files: string[]; picks?: string[]; since: string; }
 export type AutoState = "queued" | "started" | "stopped" | "manual";
@@ -481,7 +433,6 @@ export interface LoopStats {
   verifications: number; rounds: number;
   first_pass: LoopRate & { passed: number; total: number };
   rework: LoopRate & { converged: number; total: number };
-  false_positive: LoopRate & { refuted: number; confirmed: number };
   dismissed: number; avg_duration_s: number | null;
   escalations: Record<EscalationReason, number>;
   by_tier: Record<RiskTier, number>;
@@ -489,14 +440,16 @@ export interface LoopStats {
 /** `config/events.json` → `coding_loop`, the keys the console edits (`repos: null` ⇒ every repository). */
 export interface CodingLoopConfig {
   enabled: boolean; domains: string[]; exclude_domains: string[]; repos: string[] | null;
-  max_fix_rounds: number; budget_minutes: number; max_llm_calls: number; reviewer: { effort: string };
-  notify_on_harvest: boolean; auto_draft_reply: boolean; predispatch_timeout_secs: number;
+  max_fix_rounds: number; budget_minutes: number;
+  notify_on_harvest: boolean; auto_draft_reply: boolean;
   /** Non-code (session-folder) review; independent of the code loop's domain scope. */
   general: CodingLoopGeneralConfig;
   /** Full-auto mode per domain (absent domain ⇒ manual). */
   auto_mode: AutoModeConfig;
-  /** Default models for cards that name none (design task-sessions.md §16). */
+  /** Legacy runner-independent default models (design task-sessions.md §16); used for a runner without its own entry. */
   models: TaskModelsConfig;
+  /** Default models per task runner id; an entry is authoritative for its runner (absent on older backends). */
+  models_by_runner?: Record<string, RunnerTaskModels>;
   /** Triage auto-drafting of task-session cards, code and non-code (`config/events.json` → `auto_session_proposals`). */
   auto_draft: AutoDraftConfig;
 }
@@ -509,28 +462,32 @@ export interface TaskModelSel { provider: string; model: string; options?: Recor
 /** `null` follows the next layer (type ⇒ global ⇒ runner); `"runner_default"` (type rows only) stops at the runner's default. */
 export type TypeModelValue = TaskModelSel | "runner_default" | null;
 export interface TaskModelsConfig { default: TaskModelSel | null; code: TypeModelValue; general: TypeModelValue; }
+/** One runner's saved defaults (`coding_loop.models_by_runner.<runner id>`). */
+export interface RunnerTaskModels extends TaskModelsConfig { updated_at?: string; }
 export type AutoDomainMode = "manual" | "auto";
 export interface AutoModeConfig { domains: Record<string, AutoDomainMode>; max_running: number; paused: boolean; }
-export interface AutoQueueItem { domain: DomainId; id: string; title: string; group_id?: string | null; queued_at: string; waiting_inputs?: WaitingInputs | null; }
+export interface AutoQueueItem { domain: DomainId; id: string; title: string; group_id?: string | null; queued_at: string; waiting_inputs?: WaitingInputs | null; spawn?: boolean; }
 export interface AutoModeStatus {
   paused: boolean; max_running: number; running: number; queued: number; waiting?: number; queue: AutoQueueItem[];
 }
 export interface CodingLoopGeneralConfig {
   enabled: boolean; domains: string[]; exclude_domains: string[]; auto_rework: boolean; max_input_mb: number; max_delivery_mb: number;
 }
-export type CodingLoopPatch = Partial<Omit<CodingLoopConfig, "reviewer" | "general" | "auto_mode" | "models" | "auto_draft">> & {
-  reviewer?: { effort: string }; general?: Partial<CodingLoopGeneralConfig>; auto_mode?: Partial<AutoModeConfig>; models?: Partial<TaskModelsConfig>;
+export type CodingLoopPatch = Partial<Omit<CodingLoopConfig, "general" | "auto_mode" | "models" | "models_by_runner" | "auto_draft">> & {
+  general?: Partial<CodingLoopGeneralConfig>; auto_mode?: Partial<AutoModeConfig>;
+  /** Replaces the named runners' entries (all three keys each); the legacy `models` block is no longer written. */
+  models_by_runner?: Record<string, Partial<TaskModelsConfig>>;
   auto_draft?: Partial<AutoDraftConfig>;
 };
 export interface CodingLoopRepo { path: string; name: string; domains: string[]; auto_rework: boolean; }
 export interface CodingLoopConfigResponse {
-  ok: true; config: CodingLoopConfig; version: string; efforts: string[];
-  limits: Record<"max_fix_rounds" | "budget_minutes" | "max_llm_calls" | "predispatch_timeout_secs" | "general.max_input_mb" | "general.max_delivery_mb"
+  ok: true; config: CodingLoopConfig; version: string;
+  limits: Record<"max_fix_rounds" | "budget_minutes" | "general.max_input_mb" | "general.max_delivery_mb"
     | "auto_mode.max_running"
     | "auto_draft.expire_days", { min: number; max: number }>;
   repos: CodingLoopRepo[];
   auto_status?: AutoModeStatus;
-  /** `models` keys whose saved model the active runner no longer lists (skipped when cards resolve). */
+  /** Keys of the active runner's effective defaults it no longer lists (the console recomputes this client-side). */
   stale_models?: ("default" | TaskType)[];
 }
 export interface LoopMetricsResponse { ok: true; days: number; total: LoopStats; by_domain: Record<string, LoopStats>; }
@@ -550,8 +507,20 @@ export type ChatAttachmentKind = "image" | "file";
 export interface ChatAttachmentMeta { id: string; name: string; mime: string; size: number; kind?: ChatAttachmentKind; }
 /** Upload response (`POST /api/chat/attachments/<session_id>`); `text_chars` / `note` are only set for files. */
 export interface ChatUploadedAttachment extends ChatAttachmentMeta { kind: ChatAttachmentKind; text_chars?: number; note?: string; }
+/** State of a chat sub-agent (a task session `zeno_spawn_agent` started without approval); `GET /api/chat/spawns`. */
+export type SpawnState = "queued" | "running" | "completed" | "failed" | "cancelled" | "not_started" | "stopped" | "expired";
+/** A sub-agent on a spawning reply (`state` unset) or on a `subagent_report` record (terminal `state`). */
+export interface SpawnItem { proposal_id: string; domain: DomainId; title: string; state?: SpawnState; }
+/** One child of `GET /api/chat/spawns?session_id=&run_id=`; `reason` is set for `not_started` / `stopped`. */
+export interface SpawnChild {
+  proposal_id: string; domain: DomainId; title: string; state: SpawnState; reason?: string | null;
+  started_at?: string | null; finished_at?: string | null; latest_text?: string | null;
+  /** When a follow-up turn reported this child (null until then). */
+  followup_at?: string | null;
+}
 export interface ChatRecord {
-  role: "user" | "assistant" | "system_event"; content: string; at: string; engine?: string; model?: string;
+  /** `subagent_report`: the stored "user side" of a sub-agent follow-up turn (content = digest of the batch). */
+  role: "user" | "assistant" | "system_event" | "subagent_report"; content: string; at: string; engine?: string; model?: string;
   attachments?: ChatAttachmentMeta[];
   tool_calls?: ChatToolRecord[]; proposal_ids?: string[]; proposals?: ActionProposal[]; drafts?: Draft[];
   group_ids?: string[]; task_groups?: TaskGroupView[];
@@ -559,11 +528,18 @@ export interface ChatRecord {
   channel?: string; event_kind?: string; event_domain?: string; event_ref?: string; triage?: ChatTriageRef;
   /** A message the owner inserted into the following assistant reply while it ran; `steer_at` = char offset in that reply. */
   steer?: boolean; steer_at?: number;
+  /** Run of a reply that started sub-agents, or the batch a `subagent_report` record reports on. */
+  run_id?: string; spawns?: SpawnItem[];
 }
 export interface ChatSession {
   id: string; domain: DomainScope; todo_id?: string | null; title: string; created_at: string; updated_at: string;
   messages: ChatRecord[]; engine_pref?: ChatEnginePref | null; rolling_summary?: string | null;
   last_compacted_at?: string | null; archived_count?: number;
+}
+export interface ChatSessionSummary {
+  id: string; domain: DomainScope; todo_id?: string | null; title: string; created_at: string; updated_at: string;
+  message_count: number; is_main: boolean; archived_count?: number; has_summary?: boolean; last_compacted_at?: string | null;
+  running?: boolean; pending_permission?: boolean; queue_count?: number;
 }
 
 export interface FeishuBotConfig { profile: string; owner_open_id: string; allow_all_domains: boolean; default_domain: string; push_events: string[]; engine_override?: string | null; }
@@ -574,7 +550,7 @@ export interface BotConfigResponse {
 }
 
 export interface EvolutionProposal {
-  id: string; kind: "memory_update" | "skill_evolution"; scope: string; title: string; reason: string;
+  id: string; kind: "memory_update" | "skill_evolution" | "note_edit"; scope: string; title: string; reason: string;
   target: string; section_or_skill: string; local_only: boolean; content: string; evidence_ids: string[];
   status: "pending_approval" | "approved" | "rejected"; content_hash: string; created_by: string;
   created_at: string; updated_at: string; applied_path?: string | null; applied_at?: string | null;
@@ -608,13 +584,14 @@ export interface ChatEngines { default: ChatEnginePref | null; options: ChatEngi
 export type ChatSteerStatus = "delivered" | "deferred" | "dropped";
 export type ChatSteerRefusal = "unsupported" | "pending_permission" | "has_pending_approval" | "has_attachments" | "no_active_run" | "deferred" | "steer_limit" | "too_long";
 export type ChatSteerResult = { ok: true; steer_id: string; mode: "steer" } | { ok: false; code?: ChatSteerRefusal; error?: string };
-/** Who started a chat run: the console, the private Feishu bot, or the server-side queue dispatcher. */
-export type ChatRunOrigin = "console" | "feishu_bot" | "queue";
-export interface ChatRunUser { text: string; attachments?: ChatAttachmentMeta[]; }
+/** Who started a chat run: the console, the private Feishu bot, the server-side queue dispatcher, or a sub-agent follow-up. */
+export type ChatRunOrigin = "console" | "feishu_bot" | "queue" | "subagents";
+/** A follow-up run's user side is the batch report (`role: "subagent_report"`, `text` = digest). */
+export interface ChatRunUser { text: string; attachments?: ChatAttachmentMeta[]; role?: "user" | "subagent_report"; run_id?: string; spawns?: SpawnItem[]; }
 /** First frame of every run (`run_started`). */
 export interface ChatRunStarted { seq?: number; run_id: string; session_id: string; domain: DomainScope; origin: ChatRunOrigin; started_at: string; user: ChatRunUser; }
 /** `GET /api/chat/active` → the session's running turn (null when idle). */
-export interface ChatActiveRun { run_id: string; session_id: string; origin: ChatRunOrigin; started_at: string; user: ChatRunUser; steps: number; elapsed_seconds: number; }
+export interface ChatActiveRun { run_id: string; session_id: string; origin: ChatRunOrigin; started_at: string; user: ChatRunUser; steps: number; elapsed_seconds: number; pending_permission?: boolean; }
 export type ChatQueuePauseReason = "stopped" | "needs_owner" | "error" | "restart";
 export interface ChatQueueItem {
   id: string; text: string; attachment_ids: string[]; attachments?: ChatAttachmentMeta[]; domain: DomainScope; todo_id?: string | null; created_at: string;
@@ -623,7 +600,6 @@ export interface ChatQueueItem {
 export interface ChatQueue { items: ChatQueueItem[]; paused: boolean; pause_reason?: ChatQueuePauseReason | null; }
 export type ChatStreamEvent =
   | { event: "run_started"; data: ChatRunStarted }
-  | { event: "heavy"; data: { seq?: number; steps: number; elapsed_seconds: number } }
   | { event: "meta"; data: { session_id: string; domain: DomainScope; engine: string; model: string; engine_pref?: ChatEnginePref; engine_notice?: string; chat_permission_mode?: ChatPermissionMode } }
   | { event: "tool"; data: { id?: string; name: string; status: "running" | "done"; ok?: boolean; summary?: string; arguments?: Record<string, unknown> } }
   | { event: "proposal"; data: ActionProposal }
@@ -633,13 +609,16 @@ export type ChatStreamEvent =
   | { event: "permission_resolved"; data: { request_id: string; decision: ChatPermissionStatus } }
   | { event: "delta"; data: { text: string } }
   | { event: "steer"; data: { steer_id: string; status: ChatSteerStatus; steer_at?: number } }
+  /** The reply started a sub-agent (no `proposal` frame follows for it). */
+  | { event: "spawn"; data: { proposal_id: string; domain: DomainId; title: string; state: "queued"; status: ProposalStatus; run_id: string } }
   | { event: "done"; data: {
       ok: true; session_id?: string; domain: DomainScope; engine: string; model: string; full_text: string; proposals?: ActionProposal[]; drafts?: Draft[];
       task_groups?: TaskGroupView[];
       duration_seconds: number; cancelled?: boolean; usage?: TokenUsage; user_attachments?: ChatAttachmentMeta[];
       steers?: Array<{ steer_id: string; text: string; steer_at: number }>; undelivered_steers?: Array<{ steer_id: string; status: ChatSteerStatus }>;
+      run_id?: string; spawns?: SpawnItem[];
     } }
-  | { event: "error"; data: { ok: false; error: string; code?: string } };
+  | { event: "error"; data: { ok: false; error: string; code?: string; run_id?: string; spawns?: SpawnItem[] } };
 /** A parsed SSE frame; `seq` comes from the `id:` line (or `data.seq`) on backends with run reattach. */
 export type ChatStreamFrame = ChatStreamEvent & { seq?: number };
 

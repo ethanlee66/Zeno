@@ -1,6 +1,6 @@
 //! Native business endpoints shared by HTTP, MCP and command-line clients.
 use crate::{
-    briefs, config_api, context,
+    config_api, context,
     signals::Signals,
     sources,
     store::{Operation, Request, Store},
@@ -303,10 +303,9 @@ impl Api {
             "/api/outbox" => crate::outbox::list_api(&self.root, q.get("domain"), q.get("status")),
             "/api/calendar/status" => Ok((200, crate::calendar::status(&self.root))),
             "/api/calendar/events" => ok_status(crate::calendar::query(&self.root, q.get("from"), q.get("to"))),
-            "/api/brief" => briefs::read_file(&self.root, q.get("file")),
             "/api/schedules" => {
                 let ev = util::read_json(&self.root.join("config/events.json"));
-                Ok((200, json!({"ok": true, "schedules": crate::events::rhythms::schedules(&ev), "event_state": util::read_json(&self.root.join("state/event_state.json"))})))
+                Ok((200, json!({"ok": true, "schedules": crate::events::schedules::schedules(&ev), "event_state": util::read_json(&self.root.join("state/event_state.json"))})))
             }
             "/api/task_groups" => crate::task_groups::get_api(&self.root, q.get("domain"), q.get("gid")),
             "/api/auto_mode/status" => crate::auto_mode::status_api(&self.root),
@@ -316,6 +315,7 @@ impl Api {
             "/api/chat/engines" => crate::chat::engines(&self.root),
             "/api/chat/active" => crate::chat::active_api(q.get("session_id")),
             "/api/chat/queue" => crate::chat_queue::get_api(&self.root, q.get("session_id")),
+            "/api/chat/spawns" => crate::chat_followup::spawns_api(&self.root, q.get("session_id"), q.get("run_id")),
             "/api/bot" => crate::bot::get_config_api(&self.root),
             "/api/evolution/proposals" => crate::evolution::list_api(&self.root, q.opt("status")),
             "/api/memory/facts" => crate::memory::facts_api(&self.root, q.get("domain"), q.flag("include_archived")),
@@ -323,6 +323,10 @@ impl Api {
             "/api/memory/dreams" => Ok(crate::memory::dream::dreams_api(&self.root, q.get("limit").parse::<usize>().unwrap_or(30))),
             "/api/memory/config" => crate::memory::config_api(&self.root),
             "/api/memory/eval" => crate::brain::memory_eval::eval_api(&self.root),
+            "/api/notes/config" => crate::notes::config_get_api(&self.root),
+            "/api/notes/list" => crate::notes::list_api(&self.root, q.get("domain"), q.opt("q"), q.get("limit").parse::<usize>().unwrap_or(50)),
+            "/api/notes/search" => crate::notes::search_api(&self.root, q.get("domain"), q.get("q"), q.opt("tag"), q.get("limit").parse::<usize>().unwrap_or(20)),
+            "/api/notes/read" => crate::notes::read_api(&self.root, q.get("domain"), q.get("path"), q.get("max_chars").parse::<usize>().unwrap_or(crate::notes::DEFAULT_READ_CHARS)),
             "/api/skills" => crate::skills::skills_api(&self.root),
             "/api/hooks" => crate::hooks::get_config_api(&self.root),
             "/api/personas" => crate::personas::get_config_api(&self.root),
@@ -336,7 +340,7 @@ impl Api {
     }
     pub fn post(&mut self, path: &str, body: &Value) -> Result<Http> {
         match path {
-            "/api/sync" | "/api/triage/run" | "/api/catchup" | "/api/rhythm/run" | "/api/daemons/restart" | "/api/files/open" | "/api/wechat/vault/sync" => crate::actions::post(self, path, body),
+            "/api/sync" | "/api/triage/run" | "/api/catchup" | "/api/rhythm/run" | "/api/daemons/restart" | "/api/files/open" | "/api/files/pick-dir" | "/api/wechat/vault/sync" => crate::actions::post(self, path, body),
             "/api/rules/classify" => crate::wechat_api::classify(&self.root, body),
             "/api/config" => config_api::save(&self.root, body),
             "/api/settings/locale" => self.put(path, body),
@@ -354,21 +358,31 @@ impl Api {
             "/api/brain/test" => crate::brain::api::test(&self.root, body),
             "/api/brain/fast-key" => crate::brain::api::save_fast_key(&self.root, body),
             "/api/brain/fast/test" => crate::brain::api::test_fast(&self.root, body),
-            "/api/schedules" => crate::events::rhythms::save_schedules(&self.root, body),
+            "/api/schedules" => crate::events::schedules::save_schedules(&self.root, body),
             "/api/coding-loop/config" => crate::verify::settings::save_api(&self.root, body),
             "/api/runners" => self.put(path, body),
             "/api/bot" => crate::bot::save_config_api(&self.root, body),
             "/api/bot/test" => crate::bot::test_push_api(&self.root),
             "/api/evolution/approve" => crate::evolution::approve_api(&self.root, body),
             "/api/evolution/reject" => crate::evolution::reject_api(&self.root, body),
-            "/api/memory/edit" => crate::memory::edit_api(&self.root, body),
+            "/api/memory/edit" => {
+                let res = crate::memory::edit_api(&self.root, body)?;
+                if res.0 == 200 {
+                    if let Some(scope) = body.get("scope").and_then(Value::as_str).filter(|s| !s.is_empty() && *s != "global") {
+                        let _ = crate::notes::sync_domain_memory_view(&self.root, scope);
+                    }
+                }
+                Ok(res)
+            }
             "/api/memory/checkup/run" => crate::evolution::checkup_run_api(&self.root),
             "/api/memory/config" => crate::memory::config_save_api(&self.root, body),
             "/api/memory/dream/run" => crate::events::dream::run_api(&self.root, body),
+            "/api/notes/config" => crate::notes::config_save_api(&self.root, body),
+            "/api/notes/save" => crate::notes::save_api(&self.root, body),
+            "/api/notes/export-memory" => crate::notes::export_memory_api(&self.root, body),
             "/api/hooks" => crate::hooks::save_config_api(&self.root, body),
             "/api/hooks/secret" => crate::hooks::save_secret_api(&self.root, body),
             "/api/personas" => crate::personas::save_config_api(&self.root, body),
-            "/api/brief/decision" => briefs::decide(&self.root, body),
             "/api/outbox/update" => crate::outbox::update_api(&self.root, body),
             "/api/todos/preexec" => ok_or_400(crate::artifacts::trigger_preexec(&self.root, &s(&body["domain"]), &s(&body["todo_id"]), "manual_preexec", opt_str(body, "instruction"), opt_str(body, "kind"))),
             "/api/chat/session/delete" => crate::chat::delete_session(&self.root, body),
@@ -380,6 +394,7 @@ impl Api {
             "/api/chat/handoff_session" => crate::chat::handoff_session(&self.root, body),
             "/api/chat/permission/request" => Ok((200, crate::chat_permissions::broker().request(body))),
             "/api/chat/permission/decide" => Ok(crate::chat_permissions::broker().decide(body)),
+            "/api/chat/spawn" => crate::chat_spawns::spawn_api(&self.root, body),
             "/api/proposals/session/draft" => crate::proposals::draft_for_todo(&self.root, body),
             "/api/proposals/session/approve" => crate::proposals::approve_session(&self.root, body),
             "/api/proposals/session/reject" => crate::proposals::reject(&self.root, body),
@@ -438,6 +453,7 @@ impl Api {
                 })
             }
             "/api/runners" => crate::runners::registry::put_api(&self.root, body),
+            "/api/notes/config" => crate::notes::config_save_api(&self.root, body),
             _ => Ok(error(404, "not found")),
         }
     }
@@ -482,7 +498,7 @@ mod locale_tests {
         // Overview degrades on a fresh root instead of failing: no domains, first_run flag, the usual shape.
         let (st, v) = Api::new(fresh.path()).get("/api/overview", &[]).unwrap();
         assert_eq!((st, &v["first_run"], &v["demo"], &v["todos"], &v["channels"]["domains"]), (200, &json!(true), &json!(false), &json!({}), &json!({})), "{v}");
-        assert!(v["config_error"].as_str().is_some_and(|e| e.contains("config/domains.json")) && v["brief"]["triage_items"].is_array() && v["daemons"].is_array(), "{v}");
+        assert!(v["config_error"].as_str().is_some_and(|e| e.contains("config/domains.json")) && v.get("brief").is_none() && v["daemons"].is_array(), "{v}");
         let dir = tempfile::tempdir().unwrap();
         let root = crate::demo::prepare(&dir.path().join("demo"), crate::i18n::Locale::En, false).unwrap();
         let mut api = Api::new(&root);
@@ -490,6 +506,6 @@ mod locale_tests {
         assert_eq!((&v["first_run"], &v["demo"], &v["locale"]), (&json!(false), &json!(true), &json!("en")), "{v}");
         let v = api.get("/api/overview", &[]).unwrap().1;
         assert_eq!((&v["demo"], &v["first_run"], v["todos"]["work"].as_array().map(Vec::len)), (&json!(true), &json!(false), Some(5)));
-        assert_eq!(v["brief"]["structured"]["triage"].as_array().map(Vec::len), Some(3));
+        assert!(v.get("brief").is_none());
     }
 }

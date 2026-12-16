@@ -1,7 +1,7 @@
 //! Bounded rework (design §3.5, M3): sends the structured rework ticket back to the original task session — on the
 //! owner's click, or automatically in `active` mode (opted in per repo) — behind four fuses: round cap and
 //! same-error fingerprint (decided in `settle_blocked`), spread (file-count growth / new sensitive paths) and the
-//! cumulative time + LLM budget wall. Only owner actions reset the budget, so auto rounds can never extend it.
+//! cumulative time budget wall. Only owner actions reset the budget, so auto rounds can never extend it.
 use super::{RoundRecord, VerificationRecord, budget_exceeded, config::CodingLoopConfig, delivery, runner_opt, save, short_nonce};
 use crate::{events, runners, util::{Result, iso_now}};
 use std::path::Path;
@@ -13,7 +13,10 @@ pub const SPREAD_MAX_NEW_FILES: i64 = 10;
 pub fn dispatch_fix(root: &Path, rec: &mut VerificationRecord, note: &str, by: &str) -> Result<String> {
     let prev_state = rec.state.clone();
     let nonce = short_nonce();
-    let ticket = if rec.is_general() { super::general::fix_ticket(root, rec, &nonce, note) } else { delivery::fix_ticket(rec, &nonce, note) };
+    let ticket = if rec.is_general() {
+        let p = crate::proposals::read_proposal(root, &rec.domain, &rec.proposal_id).ok().flatten();
+        super::general::fix_ticket(root, rec, p.as_ref(), &nonce, note)
+    } else { delivery::fix_ticket(rec, &nonce, note) };
     (rec.fix_nonce, rec.state) = (Some(nonce), "dispatching_fix".into());
     save(root, rec)?;
     match runners::send_followup(root, runner_opt(&rec.runner_id), &rec.session_id, &ticket) {

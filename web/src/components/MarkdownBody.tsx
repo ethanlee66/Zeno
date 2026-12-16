@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 import { Check } from "lucide-react";
-import { renderInlineRich } from "../utils/richText";
+import { renderInlineRich, stripMarkdownToPlain } from "../utils/richText";
 
 interface MarkdownBodyProps {
   markdown: string; onMessageId?: (id: string) => void; className?: string; depth?: number;
@@ -132,6 +132,40 @@ function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, k
 
 const alignCls = (a: TableAlign) => (a === "center" ? "text-center" : a === "right" ? "text-right" : "text-left");
 
+/** Approximate display width in half-width (ASCII) units; CJK / full-width chars count as 2. */
+function visualWidth(raw: string): number {
+  let max = 0;
+  for (const seg of raw.split(BR_RE)) {
+    const plain = stripMarkdownToPlain(seg);
+    let w = 0;
+    if (plain) {
+      for (const ch of plain) w += (ch.codePointAt(0) ?? 0) > 0x7f ? 2 : 1;
+    } else if (seg.trim()) {
+      w = 6;
+    }
+    if (w > max) max = w;
+  }
+  return max;
+}
+
+/** Per-column sizing so wide Markdown tables scroll horizontally instead of crushing CJK columns to 1 char/line. */
+function columnSizing(headers: string[], rows: string[][]): Array<{ thInner: string; td: string }> {
+  return headers.map((h, c) => {
+    const headW = visualWidth(h);
+    let bodyW = 0;
+    for (const r of rows) {
+      const w = visualWidth(r[c] ?? "");
+      if (w > bodyW) bodyW = w;
+    }
+    const minW = bodyW > 56 ? "min-w-60" : bodyW > 30 ? "min-w-48" : bodyW > 14 ? "min-w-36" : "";
+    const headWrap = headW <= 24 ? "whitespace-nowrap" : "min-w-32";
+    return {
+      thInner: [headWrap, minW].filter(Boolean).join(" "),
+      td: bodyW <= 14 ? "whitespace-nowrap tabular-nums" : "break-words",
+    };
+  });
+}
+
 export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0, plain = false, compact = false }: MarkdownBodyProps) {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const blocks: Block[] = [];
@@ -174,7 +208,7 @@ export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0,
   }
 
   return (
-    <div className={`space-y-2.5 text-sm leading-[1.65] text-stone-700 ${className}`}>
+    <div className={`min-w-0 space-y-2.5 text-sm leading-[1.65] text-stone-700 ${className}`}>
       {blocks.map((b, idx) => {
         if (b.type === "code") return (
           <pre key={idx} className={`${plain ? "whitespace-pre-wrap break-words" : "overflow-x-auto"} rounded-lg bg-stone-900 px-3 py-2.5 font-mono text-xs leading-relaxed text-stone-100`}>
@@ -193,22 +227,35 @@ export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0,
             {depth < 3 ? <MarkdownBody markdown={b.text} onMessageId={onMessageId} className="text-stone-600" depth={depth + 1} plain={plain} compact={compact} /> : <p className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>}
           </blockquote>
         );
-        if (b.type === "table") return (
-          <div key={idx} className={`${plain ? "overflow-hidden" : "overflow-x-auto"} rounded-lg border border-stone-200/90`}>
-            <table className="w-full border-collapse text-sm leading-[1.6]">
-              <thead className="border-b border-stone-200/90 bg-stone-50/90">
-                <tr>{b.headers.map((hc, c) => <th key={c} className={`border-r border-stone-200/70 px-3 py-2 align-top font-semibold text-stone-800 last:border-r-0 ${alignCls(b.aligns[c])}`}>{renderSplitRich(hc, BR_RE, onMessageId, true, plain)}</th>)}</tr>
-              </thead>
-              <tbody className="divide-y divide-stone-200/70 bg-white">
-                {b.rows.map((row, r) => (
-                  <tr key={r} className="hover:bg-stone-50/50">
-                    {row.map((cell, c) => <td key={c} className={`border-r border-stone-200/70 px-3 py-2 align-top break-words text-stone-700 last:border-r-0 ${alignCls(b.aligns[c])}`}>{renderSplitRich(cell, BR_RE, onMessageId, true, plain)}</td>)}
+        if (b.type === "table") {
+          const cols = plain ? null : columnSizing(b.headers, b.rows);
+          return (
+            <div key={idx} className={`${plain ? "overflow-hidden" : "overflow-x-auto overscroll-x-contain"} rounded-lg border border-stone-200/90 bg-white`}>
+              <table className="w-full border-collapse text-sm leading-[1.6]">
+                <thead className="border-b border-stone-200/90 bg-stone-50/90">
+                  <tr>
+                    {b.headers.map((hc, c) => (
+                      <th key={c} className={`border-r border-stone-200/70 px-3 py-2 align-top font-semibold text-stone-800 last:border-r-0 ${alignCls(b.aligns[c])}`}>
+                        {cols ? <div className={cols[c].thInner}>{renderSplitRich(hc, BR_RE, onMessageId, true, plain)}</div> : renderSplitRich(hc, BR_RE, onMessageId, true, plain)}
+                      </th>
+                    ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
+                </thead>
+                <tbody className="divide-y divide-stone-200/70 bg-white">
+                  {b.rows.map((row, r) => (
+                    <tr key={r} className="hover:bg-stone-50/50">
+                      {row.map((cell, c) => (
+                        <td key={c} className={`border-r border-stone-200/70 px-3 py-2 align-top text-stone-700 last:border-r-0 ${cols ? cols[c].td : "break-words"} ${alignCls(b.aligns[c])}`}>
+                          {renderSplitRich(cell, BR_RE, onMessageId, true, plain)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
         if (b.type === "ul" || b.type === "ol") return renderListBlock(b, onMessageId, idx, false, plain, compact);
         return <p key={idx} className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>;
       })}

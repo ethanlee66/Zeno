@@ -9,16 +9,20 @@ use crate::{
     todos::Todos,
     util::{self, Lock, Result, s},
 };
-use chrono::{Duration, Local};
+use chrono::{DateTime, Duration, Local};
 use rusqlite::{Connection, ToSql, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    sync::{LazyLock, Mutex},
+    time::{Instant, UNIX_EPOCH},
 };
+
+const NOTES_SCAN_COOLDOWN_SECS: u64 = 15;
+static NOTES_LAST_SCAN: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone, Debug, Default)]
 pub struct HistoryQuery {
@@ -204,6 +208,66 @@ fn parse_markdown_chunks(root: &Path, path: &Path, domain: &str, channel: &str, 
     rows
 }
 
+fn parse_note_chunks(path: &Path, domain: &str, rel_path: &str, mtime_sec: i64) -> Vec<DocRow> {
+    let Ok(text) = util::read_text(path) else { return vec![]; };
+    let (fm, body_raw) = crate::notes::parse_frontmatter(&text);
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| rel_path.into());
+    let base_title = fm.title.unwrap_or(stem);
+    let tag_suffix = if fm.tags.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", fm.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "))
+    };
+    let alias_hint = if fm.aliases.is_empty() { String::new() } else { format!(" ({})", fm.aliases.join(", ")) };
+    let ts_hint = fm.date
+        .or_else(|| DateTime::from_timestamp(mtime_sec, 0).map(|dt| dt.with_timezone(&Local).format("%Y-%m-%d").to_string()))
+        .unwrap_or_default();
+
+    let (mut rows, mut heading, mut buf, mut idx) = (vec![], format!("{base_title}{alias_hint}{tag_suffix}"), vec![], 0usize);
+    let mut flush = |heading: &str, buf: &mut Vec<&str>| {
+        let body = buf.join("\n").trim().to_string();
+        buf.clear();
+        if !body.is_empty() {
+            rows.push(DocRow {
+                doc_id: format!("notes:{domain}:{rel_path}:{idx}"),
+                domain: domain.into(),
+                channel: "notes".into(),
+                title: heading.into(),
+                sender: rel_path.into(),
+                ts: ts_hint.clone(),
+                body: redact(&body, 2000),
+                direction: String::new(),
+            });
+            idx += 1;
+        }
+    };
+    for line in body_raw.lines() {
+        let trimmed = line.trim();
+        if let Some(h) = trimmed.strip_prefix("## ").or_else(|| trimmed.strip_prefix("### ")) {
+            flush(&heading, &mut buf);
+            heading = format!("{base_title} · {}{tag_suffix}", h.trim());
+        } else {
+            buf.push(line);
+            if buf.len() >= 25 { flush(&heading, &mut buf); }
+        }
+    }
+    flush(&heading, &mut buf);
+    // Keep frontmatter-only / empty-body notes discoverable by title/tags.
+    if rows.is_empty() && !base_title.trim().is_empty() {
+        rows.push(DocRow {
+            doc_id: format!("notes:{domain}:{rel_path}:0"),
+            domain: domain.into(),
+            channel: "notes".into(),
+            title: heading,
+            sender: rel_path.into(),
+            ts: ts_hint,
+            body: redact(&base_title, 2000),
+            direction: String::new(),
+        });
+    }
+    rows
+}
+
 fn push_dir_files(
     out: &mut Vec<(PathBuf, String, String)>, dir: PathBuf, domain: &str, kind: &str,
     pred: impl Fn(&str, &Path) -> bool,
@@ -229,7 +293,6 @@ fn collect_candidate_files(root: &Path, reg: &crate::config::Domains) -> Vec<(Pa
         let prefix = format!("{}-", d.id);
         push_dir_files(&mut out, root.join("todos/archive"), &d.id, "todo", |n, _| n.starts_with(&prefix) && n.ends_with(".md"));
     }
-    push_dir_files(&mut out, root.join("briefs"), "all", "brief", |n, _| n.ends_with(".md"));
     let ids: Vec<String> = reg.domains.iter().map(|d| d.id.clone()).collect();
     out.extend(crate::memory::index_files(root, &ids).into_iter().map(|(p, dom)| (p, dom, "memory".into())));
     push_dir_files(&mut out, root.join("state/chat"), "all", "main_chat", |n, _| n.starts_with("main-") && n.ends_with(".jsonl"));
@@ -240,6 +303,26 @@ fn collect_candidate_files(root: &Path, reg: &crate::config::Domains) -> Vec<(Pa
 }
 
 pub fn sync_index(root: &Path) -> Result<usize> {
+    sync_index_inner(root, false)
+}
+
+/// Like [`sync_index`], bypassing the Obsidian directory-scan cooldown (used after note saves, config edits and daily housekeeping).
+pub fn sync_index_force_notes(root: &Path) -> Result<usize> {
+    sync_index_inner(root, true)
+}
+
+fn should_scan_notes(root: &Path, force: bool) -> bool {
+    let key = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut map = NOTES_LAST_SCAN.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if !force && map.get(&key).is_some_and(|t| now.duration_since(*t).as_secs() < NOTES_SCAN_COOLDOWN_SECS) {
+        return false;
+    }
+    map.insert(key, now);
+    true
+}
+
+fn sync_index_inner(root: &Path, force_notes: bool) -> Result<usize> {
     let _lock = Lock::wait(&root.join("state/locks/search-db.lock"), 10.0)?;
     let reg = Todos::new(root).registry()?;
     let mut conn = open_db(root)?;
@@ -278,11 +361,39 @@ pub fn sync_index(root: &Path) -> Result<usize> {
         updated += 1;
     }
 
+    let scan_notes = should_scan_notes(root, force_notes);
+    if scan_notes {
+        for (abs_path, domain, rel_note) in crate::notes::index_files(root) {
+            let Some((mtime, size)) = file_sig(&abs_path) else { continue; };
+            let key = format!("notes:{domain}:{rel_note}");
+            seen_rel.insert(key.clone());
+            let unchanged = conn.query_row(
+                "SELECT mtime_sec = ?1 AND size = ?2 FROM indexed_files WHERE path = ?3",
+                params![mtime, size, key], |r| r.get::<_, bool>(0),
+            ).unwrap_or(false);
+            if unchanged { continue; }
+            let rows = parse_note_chunks(&abs_path, &domain, &rel_note, mtime);
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM docs WHERE source_file = ?1", params![key]).map_err(|e| e.to_string())?;
+            {
+                let mut stmt = tx.prepare(
+                    "INSERT OR REPLACE INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body, direction) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"
+                ).map_err(|e| e.to_string())?;
+                for r in rows {
+                    stmt.execute(params![r.doc_id, key, r.domain, r.channel, r.title, r.sender, r.ts, r.body, r.direction]).map_err(|e| e.to_string())?;
+                }
+            }
+            tx.execute("INSERT OR REPLACE INTO indexed_files(path, mtime_sec, size) VALUES (?1, ?2, ?3)", params![key, mtime, size]).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            updated += 1;
+        }
+    }
+
     let existing: Vec<String> = {
         let mut stmt = conn.prepare("SELECT path FROM indexed_files").map_err(|e| e.to_string())?;
         stmt.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.flatten().collect()
     };
-    for old in existing.into_iter().filter(|p| !seen_rel.contains(p)) {
+    for old in existing.into_iter().filter(|p| !seen_rel.contains(p) && (scan_notes || !p.starts_with("notes:"))) {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM docs WHERE source_file = ?1", params![old]).map_err(|e| e.to_string())?;
         tx.execute("DELETE FROM indexed_files WHERE path = ?1", params![old]).map_err(|e| e.to_string())?;
@@ -444,6 +555,26 @@ mod tests {
     }
 
     #[test]
+    fn briefs_are_not_indexed_and_previously_indexed_briefs_are_dropped() {
+        let root = work_root();
+        let r = root.path();
+        util::atomic_write(&r.join("briefs/2026-12-01.md"), "# 简报\n## 工作重点\n- 灰度发布节奏\n".as_bytes()).unwrap();
+        util::atomic_write(&r.join("todos/archive/personal-2026-10.md"), "# archive\n- [x] `P1` 灰度发布复盘 2026-10-08\n".as_bytes()).unwrap();
+        // A database written by a version that still indexed briefs/.
+        sync_index(r).unwrap();
+        {
+            let conn = Connection::open(r.join("state/search.db")).unwrap();
+            conn.execute("INSERT INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body) VALUES ('brief:briefs/2026-12-01.md:0', 'briefs/2026-12-01.md', 'all', 'brief', '简报', '', '2026-12-01', '灰度发布节奏')", []).unwrap();
+            conn.execute("INSERT INTO indexed_files(path, mtime_sec, size) VALUES ('briefs/2026-12-01.md', 1, 1)", []).unwrap();
+        }
+        let hits = query_history(r, &HistoryQuery { domain: "all".into(), query: "灰度发布".into(), limit: 10, ..Default::default() }).unwrap();
+        assert!(!hits.is_empty() && hits.iter().all(|h| h.channel != "brief"), "{hits:?}");
+        let conn = Connection::open(r.join("state/search.db")).unwrap();
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM docs WHERE source_file LIKE 'briefs/%'", [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
     fn direction_column_is_added_to_an_existing_old_schema_db_and_filled() {
         let root = work_root();
         let r = root.path();
@@ -513,5 +644,30 @@ mod tests {
         assert!(!all.iter().any(|h| h.doc_id.contains("hook-") || h.doc_id.starts_with("chat:main:")));
         fs::remove_file(dir.join("s_work01.json")).unwrap();
         assert!(q("work").is_empty());
+    }
+
+    #[test]
+    fn obsidian_notes_are_indexed_per_domain_with_frontmatter_and_isolation() {
+        let root = work_root();
+        let vaults = tempfile::tempdir().unwrap();
+        let work_v = vaults.path().join("WorkVault");
+        let pers_v = vaults.path().join("PersonalVault");
+        fs::create_dir_all(&work_v).unwrap();
+        fs::create_dir_all(&pers_v).unwrap();
+        let mut cfg = crate::notes::NotesConfig::default();
+        cfg.domains.insert("work".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: work_v.to_string_lossy().into(), ..Default::default() });
+        cfg.domains.insert("personal".into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: pers_v.to_string_lossy().into(), ..Default::default() });
+        crate::notes::config::save(root.path(), &cfg).unwrap();
+
+        util::atomic_write(&work_v.join("Architecture.md"), b"---\ntitle: \"Gateway Design\"\ntags: [arch, gateway]\n---\n\n## Routing\nWe use canary rollout for gateway traffic.\n").unwrap();
+        util::atomic_write(&pers_v.join("Coffee.md"), b"# Coffee\nFavorite pour-over bean notes.\n").unwrap();
+        sync_index_force_notes(root.path()).unwrap();
+
+        let hits = query_history(root.path(), &HistoryQuery { domain: "work".into(), query: "canary".into(), channel: Some("notes".into()), limit: 10, ..Default::default() }).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].domain, "work");
+        assert!(hits[0].title.contains("Gateway Design") && hits[0].title.contains("#arch"));
+        assert!(query_history(root.path(), &HistoryQuery { domain: "personal".into(), query: "canary".into(), channel: Some("notes".into()), limit: 10, ..Default::default() }).unwrap().is_empty());
+        assert_eq!(query_history(root.path(), &HistoryQuery { domain: "personal".into(), query: "pour-over".into(), channel: Some("notes".into()), limit: 10, ..Default::default() }).unwrap().len(), 1);
     }
 }

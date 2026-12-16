@@ -22,7 +22,7 @@
     "expire_days": 7
   },
   "coding_loop": {
-    "_comment": "验证优先编码闭环（docs/design/coding-loop.md）。enabled=true 时任务会话结束后先静默进入验收（真实 worktree 快照 → 确定性门禁 → 零上下文只读独立验收 → 证据化交付包），出结论后再推一条结构化卡片；false 时完全保持原有完工通知，仍可在控制台「质检与交付」手动运行验收。自动返工（M3，四道熔断）只在 config/projects.yaml 对应仓库 verify.mode: \"active\" 时生效，其余仓库一律 advisory（只出报告 + 控制台一键发回会话返工）；先出方案（verify.require_design_first 或卡片勾选）与「先定位」（只读预定位，predispatch_timeout_secs）见 M4。所有对外动作止步于草稿/本地分支。可选 repos：试点仓库绝对路径数组（缺省=全部仓库，[]=都不自动跑）。以上开关可在控制台「设置 → 编码闭环」编辑。",
+    "_comment": "验证优先编码闭环（docs/design/coding-loop.md）。enabled=true 时任务会话结束后先静默进入验收（真实 worktree 快照 → 确定性门禁 → 证据化交付包，附会话自己的总结；不再有 AI 独立验收，会话停止前按验收清单自检），出结论后再推一条结构化卡片；false 时完全保持原有完工通知，仍可在控制台「质检与交付」手动运行验收。budget_minutes 为验证+自动返工的累计时间预算墙。失败或已取消的会话不做验收。自动返工（M3，四道熔断）只在 config/projects.yaml 对应仓库 verify.mode: \"active\" 时生效，其余仓库一律 advisory（只出报告 + 控制台一键发回会话返工）；先出方案（verify.require_design_first 或卡片勾选）见 M4。所有对外动作止步于草稿/本地分支。可选 repos：试点仓库绝对路径数组（缺省=全部仓库，[]=都不自动跑）。以上开关可在控制台「设置 → 编码闭环」编辑。",
     "enabled": false,
     "mode": "advisory",
     "domains": ["*"],
@@ -30,16 +30,13 @@
     "max_concurrent": 1,
     "max_fix_rounds": 2,
     "budget_minutes": 25,
-    "max_llm_calls": 6,
     "gate_timeout_secs": 180,
     "total_gate_timeout_secs": 420,
     "allow_auto_detect_gates": true,
-    "reviewer": { "engine": "readonly", "model": "", "t3_model": "", "effort": "medium", "cross_model_for_t3": true },
     "notify_on_harvest": false,
     "auto_draft_reply": true,
-    "predispatch_timeout_secs": 60,
     "general": {
-      "_comment": "任务会话（docs/design/task-sessions.md §3）：没有 Git 仓库的会话目录卡片的非代码验收。enabled=true 时收割后自动零上下文审查交付物（对照验收清单），关闭时仍可在卡片上手动运行；auto_rework=true 时不通过会自动发回原会话返工（默认只给出「发回返工」按钮）。domains / exclude_domains 与代码任务的域范围相互独立；max_input_mb / max_delivery_mb 为输入材料与交付归档的总大小上限（1–1024）。",
+      "_comment": "任务会话（docs/design/task-sessions.md §3）：没有 Git 仓库的会话目录卡片的非代码验收。enabled=true 时收割后自动做确定性检查（缺少 DELIVERY.md、声称已执行对外动作即阻塞；否则就绪，以 DELIVERY.md 作为总结），关闭时仍可在卡片上手动运行；auto_rework=true 时不通过会自动发回原会话返工（默认只给出「发回返工」按钮）。domains / exclude_domains 与代码任务的域范围相互独立；max_input_mb / max_delivery_mb 为输入材料与交付归档的总大小上限（1–1024）。",
       "enabled": false,
       "domains": ["*"],
       "exclude_domains": [],
@@ -49,10 +46,7 @@
     }
   },
   "schedules": {
-    "reminders": { "enabled": true, "interval_minutes": 2 },
-    "morning_brief": { "enabled": true, "time": "08:30", "days": [1, 2, 3, 4, 5, 6, 7] },
-    "evening_wrapup": { "enabled": true, "time": "22:30", "days": [1, 2, 3, 4, 5, 6, 7] },
-    "weekly_review": { "enabled": true, "time": "20:00", "days": [7] }
+    "reminders": { "enabled": true, "interval_minutes": 2 }
   },
   "feishu_streams": [
     {

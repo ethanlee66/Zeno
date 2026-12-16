@@ -1,8 +1,9 @@
 # Zeno 验证优先编码闭环设计（Coding Loop v1）
 
-> **English summary:** Design of the verification-first coding loop (implemented, off by default): after an approved task session finishes, Zeno snapshots the real worktree, assigns a risk tier, runs deterministic gates, gets a zero-context read-only review, optionally sends bounded rework back to the session (only for `verify.mode: active` repos), and assembles an evidence-based delivery pack — never pushing or sending anything itself. English overview: [../coding-loop.md](../coding-loop.md). The document below is in Chinese.
+> **English summary:** Design of the verification-first coding loop (implemented, off by default): after an approved task session finishes, Zeno snapshots the real worktree, assigns a risk tier, runs deterministic gates, shows the session's own summary (the zero-context read-only review was removed on 2026-12-15, see §9), optionally sends bounded rework back to the session (only for `verify.mode: active` repos), and assembles an evidence-based delivery pack — never pushing or sending anything itself. English overview: [../coding-loop.md](../coding-loop.md). The document below is in Chinese.
 
 > 状态：已落地（2026-12-10）—— 2026-12-09 拍板（方案 C，默认配置见 §8），M1–M4 均已实现并合入主干；默认关闭（`events.json` 的 `coding_loop.enabled=false`），自动返工仅对 `verify.mode: active` 的仓库生效。
+> **2026-12-15 修订（主人决定）：移除零上下文 AI 独立验收（§3.4），代码与非代码卡片都不再由 Zeno 判断验收项。** 现行流程见 §9；下文 §1–§8 中关于独立验收、Verdict、T3 双步证伪、`max_llm_calls` 的内容保留为历史设计。
 > 参考与依据：本仓既有架构（`proposals.rs`、`runners/`、`merge_watch.rs`、`draft_compose.rs`、`events/mod.rs`、`docs/design/memory-system.md`），以及 2026 年底一线工程实践（前置设计/分诊、确定性工程门禁优先、零上下文独立实测验收、权责分离的 PR Steward 限次返工与声明式风险分级）。
 > 本文件不含任何凭据或个人数据；示例中的仓库名、分支名、ID 均为占位。
 
@@ -30,7 +31,7 @@ Zeno 当前已打通了「消息分拣 → 起草 任务会话卡片 → 主人�
 | P3 | **权责分离（实现 ≠ 质检 ≠ 拍板）** | 实现与返工在原 任务会话执行；质检由 Zeno 独立编排且只读；push / 创建 PR / 合并 / 对外发消息的拍板权永远留在主人手里（`CLAUDE.md` 铁律 2） |
 | P4 | **风险分级，按需加码** | 按改动规模与路径敏感度分为 `T0`–`T3` 四级，纯排查不误跑门禁，小改动快进，高危改动强审计 |
 | P5 | **返工有硬上限，严防死循环** | 通过 `runner.send_followup` 自动回灌阻塞项，严格限制最大轮次、同错熔断、范围扩散熔断与总时间/成本墙 |
-| P6 | **前置分诊防返工** | 高优或模糊需求在派给任务会话 之前可做轻量只读定位，信息不足时先澄清，不在错误假设上写代码 |
+| P6 | **前置分诊防返工** | 高优或模糊需求在派给任务会话 之前可做轻量只读定位，信息不足时先澄清，不在错误假设上写代码（只读定位已于 2026-12-15 移除，见 §4；仍保留高危先审设计） |
 | P7 | **严格域隔离与投毒防护** | 单域仓库白名单、`domain_guard` 出入双检、原始消息/日志/代码注释均视为不可信数据；不自动执行本次 diff 新改动的未知脚本 |
 | P8 | **非阻塞、极简编排** | 不引入复杂多 Agent 编排网；验证器独立成 `verify/` 模块异步执行，绝不阻塞 `events` 2 分钟心跳 |
 
@@ -43,14 +44,9 @@ Zeno 当前已打通了「消息分拣 → 起草 任务会话卡片 → 主人�
 ```
 [消息 / 待办 / 对话]
         │
-        ▼  (M4 可选：前置分诊调研)
-┌──────────────────────────────────────────────────────────┐
-│ 阶段 0：Pre-Dispatch Triage（只读定位，限时 60s）         │
-│  · 定位候选文件（≤5）与上下文                             │
-│  · 判定 ready / needs_clarification（缺信息则先给反问草稿）│
-│  · 高危任务可开 require_design_first（先出设计再编码）     │
-└──────────────────────────┬───────────────────────────────┘
-                           ▼  主人批准 任务会话卡片（现有 approve_session）
+        ▼  主人批准 任务会话卡片（现有 approve_session；
+        │  高危任务可开 require_design_first，先出设计再编码，见 §4）
+        ▼
 ┌──────────────────────────────────────────────────────────┐
 │ 阶段 1：任务会话隔离实现（执行器会话 + git worktree）        │
 │  · 仅可改本地 worktree 分支；禁 push / merge / 发消息     │
@@ -269,6 +265,8 @@ L1 基础复用   runners · projects · merge_watch(git plumbing) · domain_gua
 
 ### 3.4 零上下文独立验收与双步对抗审计（`verify/reviewer.rs`）
 
+> **已于 2026-12-15 移除（主人决定）**：`verify/reviewer.rs`、`review_agent` / `review_refute` / `review_general` 提示词、`coding_loop.reviewer` 与 `max_llm_calls` 一并删除；改为会话自检 + 确定性门禁 + 会话总结，见 §9。本节保留为历史设计。
+
 #### 为什么必须「零上下文」且「证据驱动」
 
 原 任务会话里沉淀了实现过程中的所有假设与妥协，同一上下文复审极易出现「自己说服自己」。独立验收采用**全新只读会话**，不传实现聊天记录，只喂四类一手信息：
@@ -362,13 +360,7 @@ L1 基础复用   runners · projects · merge_watch(git plumbing) · domain_gua
 
 为从源头减少「需求模糊导致写错重来」，在派发给任务会话 之前增加两项轻量前置开关（不强行拦截所有任务）：
 
-1. **轻量只读分诊（Pre-Dispatch Triage）**：
-   - 触发条件：仅针对 `auto_triage` 准备起草 任务会话卡片的 P0/P1 任务，或主人在控制台点击「先定位再起草」；
-   - 方式：单域只读定位（限时 60s，只允许读目标仓库），输出：
-     - `readiness`: `ready` | `needs_clarification`
-     - `candidate_files`: ≤ 5 个最相关文件及一句话依据
-     - `ambiguities`: 若为 `needs_clarification`，列出 ≤ 2 个必须先确认的问题
-   - 效果：`ready` 时直接把 `candidate_files` 注入会话 prompt 提升首轮命中率；`needs_clarification` 时 任务会话卡片标记「待澄清」，同时附一条隔离反问草稿供主人确认发送。
+1. ~~**轻量只读分诊（Pre-Dispatch Triage）**~~：**已于 2026-12-15 移除**（主人决定）。任务会话自己会定位代码，预定位按钮、后台 worker、`POST …/predispatch[/clarify]` 接口、`predispatch_timeout_secs` 与卡片 `payload.context_files` 一并删除；旧卡片照常加载，残留的 `predispatch` 结果不再显示，下次保存卡片时丢弃。
 2. **高危先审设计（`require_design_first`）**：
    - 对仓库配置开启该项、或主人在起草卡片时勾选的任务，会话首轮 prompt 明确要求「只输出 1 页设计方案与改动清单，先不要改代码，等待下一步确认」；
    - 首轮结束后走 `T0` 渠道把设计方案呈给主人，主人点击「批准方案并开始实现」后，Zeno 通过 `runner.send_followup` 下发「方案已批准，请按方案实现并跑测试」。
@@ -456,7 +448,7 @@ L1 基础复用   runners · projects · merge_watch(git plumbing) · domain_gua
 
 **试点仓库 `repos`（2026-12-11 新增）**：键**缺省 ⇒ 全部仓库**；给出数组 ⇒ 只有列出的仓库参与自动工作；**空数组 ⇒ 一个都不跑**。路径存为规范化绝对路径（展开 `~`、解析软链），比较时两侧都规范化。判定入口 `verify::config::repo_allowed` / `auto_enabled_for_repo`，在以下各处生效：收割后自动入队（`enqueue_after_harvest`、`tick` 兜底入队、`verify_deferred` 与静默收割判断）、worker 出队执行时复核（`trigger=auto` 的首轮若已出范围则删除记录、清空回执摘要并补发原「任务会话已完成」通知）、每次自动返工前复核（`settle_blocked`）。控制台「运行验收」等主人手动触发不受限制。
 
-**控制台编辑**：设置 →「编码闭环」面板通过 `GET/POST /api/coding-loop/config` 读写 `coding_loop`，只暴露 `enabled`、`domains`、`exclude_domains`、`repos`、`max_fix_rounds`、`budget_minutes`、`max_llm_calls`、`reviewer.effort`、`notify_on_harvest`、`auto_draft_reply`（`predispatch_timeout_secs` 只读返回）；全局 `mode` 实际不生效（自动返工按仓库 `verify.mode`），不暴露。写入规则：
+**控制台编辑**：设置 →「编码闭环」面板通过 `GET/POST /api/coding-loop/config` 读写 `coding_loop`，只暴露 `enabled`、`domains`、`exclude_domains`、`repos`、`max_fix_rounds`、`budget_minutes`、`max_llm_calls`、`reviewer.effort`、`notify_on_harvest`、`auto_draft_reply`；全局 `mode` 实际不生效（自动返工按仓库 `verify.mode`），不暴露。写入规则：
 - 乐观锁：`version` 为 `coding_loop` 子树（键排序后）的哈希，不一致返回 409；
 - 校验不夹取：越界、类型错误、未知域、未知字段、非法 effort 一律 400 并给出可读错误；
 - 只合并已知键：保留 `_comment`、未暴露键与 `reviewer` 其余字段；`repos: null` 删除该键（回到全部仓库）；
@@ -500,7 +492,7 @@ L1 基础复用   runners · projects · merge_watch(git plumbing) · domain_gua
 | **M1：确定性门禁与真实快照** | `worktree_path` 解析、`verify/{mod,git_snap,policy,gates}.rs`、非阻塞异步执行、`GET/POST verification` API、控制台与飞书门禁结果卡片（`mode: advisory`） | 在 2 个试点仓库实跑 1 周：能准确识别 0 diff / dirty tree / 门禁失败，不阻塞 `reminders`，误报率为 0 | 小～中 |
 | **M2：零上下文独立验收与交付包** | `verify/{reviewer,delivery}.rs`、`runners::send_followup`、结构化 Verdict 校验、T3 双步证伪、PR 草稿 + 隔离回复草稿、控制台「一键发回会话返工」按钮 | 连续 10 个真实任务实跑，记录独立验收抓出的真实缺陷数与误报率，调优提示词与敏感路径规则 | 中 |
 | **M3：限次自动返工与可观测体检** | `verify/steward.rs`（`mode: active` + 四道熔断）、验证指标写入状态（首轮通过率、返工收敛率、误报率、均耗）并接入周报体检 | 故意构造 3 类失败样例（编译错、单测错、死循环错）验证：前两类 1–2 轮收敛，第三类触发同错熔断并准确升级 | 中 |
-| **M4：前置分诊与高危先审设计** | `auto_triage` / 详情页轻量只读定位（`ready` vs `needs_clarification`）、`require_design_first` 两段式执行 | 对模糊需求能先产出反问草稿而非盲开代码；高危改造可先审设计再放行编码 | 小～中 |
+| **M4：前置分诊与高危先审设计** | ~~`auto_triage` / 详情页轻量只读定位（`ready` vs `needs_clarification`）~~（2026-12-15 移除，见 §4）、`require_design_first` 两段式执行 | 对模糊需求能先产出反问草稿而非盲开代码；高危改造可先审设计再放行编码 | 小～中 |
 
 ---
 
@@ -515,3 +507,19 @@ L1 基础复用   runners · projects · merge_watch(git plumbing) · domain_gua
 | 3 | **仓库门禁命令来源** | 优先读取 `config/projects.yaml` 显式登记 + 未登记仓库允许安全白名单探测（`Cargo.toml` / 未改动的 `scripts/check.sh` / 未改动的 `package.json`） | 仅执行 `config/projects.yaml` 显式登记命令 |
 | 4 | **通知节奏** | 开启闭环后，任务会话完工先静默进入验收，验收出结论后再发一条完整结构化卡片（减少打扰）；关闭闭环时完全保持原有通知行为 | 完工先推一条轻通知，验收完再补推结论卡 |
 | 5 | **首期启用策略** | 代码合入默认 `coding_loop.enabled: false`，支持随时在控制台手动点击「运行验收」按需体验，待试点 1–2 个仓库稳定后再开启自动触发 | 全量域默认自动开启 |
+
+---
+
+## 9. 2026-12-15 修订：移除 AI 独立验收（主人决定）
+
+**动机**：零上下文审查员没有实现上下文，噪声大（误报、空泛的「未验证盲区」），每张卡多一次模型调用，主人仍要自己读结论；任务会话本身更清楚做了什么。主人决定：代码与非代码卡片都不再做 AI 独立验收，Zeno 不再判断验收项；页面展示**会话自己的总结**；减少噪声。
+
+1. **会话自检（派发提示词）**：`task_session::closing_sections` 在硬性规则之后追加「收尾自检」：停止前逐条对照验收清单；代码卡有改动时运行仓库检查命令（批准时由 `verify::policy::check_commands` 算出：`projects.yaml` 的 `verify.gates`，否则在允许自动探测时用安全预设；已知时逐条列出），失败就修复重跑；最终回复以逐项 ✅ / ❌ / ⚠️ + 一句说明的清单结尾。非代码卡把同样的清单写进 `DELIVERY.md` 末尾「逐项自检」一节。
+2. **确定性结论**（`delivery::conclusion`）：`pass`（至少一条门禁运行且全部通过、无暂停、无门禁说明）/ `pass_with_notes`（有未得出结论或经信任后运行的门禁等）/ `unverified`（新增：门禁被暂停、缺失或都没得出结论；标签「未核实：门禁未运行」）/ `no_diff` / `unverifiable` / `blocked` / `escalated` / `dismissed` / `error`。门禁通过后直接进 `building_delivery` → `ready`；不再写 `running_review` / `passed` / `passed_with_notes`（旧记录若停在前者，按中断恢复为 `error`）。「验收期间工作树变化」保护保留：门禁后取基线，组装交付包前复核。
+3. **暂停的门禁是提醒、不是阻塞**：脚本被本次改动修改的门禁暂停后，若其余门禁没有失败，结论 `ready` + `unverified`；「信任并运行」照旧重跑。全自动卡片 `ready` 仍等待主人确认，`unverified` 的通知带「未核实」，不会被当成已核实。
+4. **会话总结**：收割与返工收割把会话最后一条消息（完整、脱敏、上限 8000 字，超出加「…」）写到 `state/proposals/<域>/<id>.summary.md`（`receipt.result_summary` 仍是 360 字短摘要）。超长时保留开头约 1500 字 + `\n…\n` + 结尾约 6400 字（自检清单在结尾；`util::clip_middle`，PR 草稿 3000 字同理）。验收记录新增 `session_summary {source: session | delivery_md, text}`，每轮刷新；非代码卡优先用 `DELIVERY.md`。报告与 PR 草稿中的「独立验收」段落换成「会话总结（会话自述，未经 Zeno 核实）」段落，正文逐行以 `> ` 引用，会话文本里的标题、表格、「结论」行无法冒充报告内容。新一轮验收入队（重跑、信任并运行、返工）或 `error` 时清空上一轮交付包，回执的 `verification_verdict` 不会残留旧结论。问 Zeno 聚焦待办时带入的最新产出物（可能是验收报告 / 会话结果）用 UNTRUSTED 标记隔离。
+5. **返工单**：只列失败门禁（日志按不可信数据隔离）+ 主人说明 + 硬性规则，抬头改为「上一轮门禁检查未通过」（无失败门禁时为「主人发回返工」）。失败指纹只取门禁（非代码卡另加硬失败代码）。非代码卡：缺少 `DELIVERY.md`、声称已执行对外动作两项确定性硬失败 ⇒ `blocked`，其余 ⇒ `ready`；返工单列出这些硬失败。
+6. **预算只剩时间**：`budget_minutes` 是唯一预算墙；`max_llm_calls` 与 `reviewer` 从配置与设置接口移除（旧控制台仍可提交，接受后丢弃）。记录里的 `llm_calls` 保留，只统计回复草稿的模型调用。指标去掉误报代理（证伪驳回占比）及周报对应一行；`unverified` 计入首轮总数但不算通过。
+7. **失败会话不自动质检**：回执 `session_status` 为 `failed` / `cancelled` 时，收割不再排队验收（`verify_deferred=false`，照常发普通完工通知），自动入队、兜底与任务组等待均跳过，非手动触发的运行以 `error` 结束；主人可能已在执行器里续跑，手动 `POST …/verify` 照常执行。返工轮的会话失败（派单后快照为 failed / cancelled）直接以 `error` 结束并写明原因，不再等 12 小时超时。
+8. **diff 基线 = 会话分支的真实起点**：不论执行器从哪个检出建的工作树，基线取 `refs/heads/<分支>` 最早一条 reflog（工作树共享主仓库 `logs/refs`；须仍是分支顶端的祖先），否则 `merge-base(base_ref, 分支)`，再否则沿用旧值（`merge_watch::branch_fork_point`）。第一轮验收记录基线后固定，返工轮沿用；批准时钉住的错误 `base_sha` 仅在第一轮之前纠正（同时改写回执）。实际起点与批准时 `rev_parse(base_ref)` 不一致时，在 `risk_reasons` 加一条「会话实际起点 <短哈希> 与要求的 <base_ref> 不一致（执行器可能从当前检出分支建的工作树），改动按实际起点统计」（记录字段 `base_note`）。收割时若尚未钉住基线，也用同一规则。
+

@@ -8,8 +8,7 @@ use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex};
 
 pub const DEFAULT_PUSH_EVENTS: &[&str] = &[
-    "morning_brief", "evening_wrapup", "weekly_review", "due_soon_15m",
-    "session_proposal", "session_finished", "evolution_proposal", "inbound_hook",
+    "due_soon_15m", "session_proposal", "session_finished", "evolution_proposal", "inbound_hook",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -186,9 +185,6 @@ fn push_event(root: &Path, event: &str, domain: Option<&str>, idem: Option<&str>
 
 fn hash_idem(prefix: &str, key: &str) -> String { format!("{prefix}-{}", util::sha256(key, 24)) }
 
-pub fn push_rhythm(root: &Path, kind: &str, title: &str, body_md: &str, idempotency_key: &str) {
-    push_event(root, kind, None, Some(idempotency_key), &format!("push ({kind})"), || cards::rhythm_card(crate::runtime::locale(root), kind, title, body_md));
-}
 pub fn push_reminder(root: &Path, domain: &str, todo_id: &str, kind: &str, message: &str, key: &str) {
     if matches!(kind, "soon_15m" | "overdue") {
         push_event(root, "due_soon_15m", Some(domain), Some(&hash_idem("rem", key)), "reminder push", || {
@@ -329,7 +325,13 @@ mod tests {
         let (ok, saved) = save_config_api(root.path(), &json!({"enabled": true, "provider": "feishu", "feishu": {"profile": "personal_bot", "owner_open_id": "ou_test_owner", "allow_all_domains": true}})).unwrap();
         assert_eq!((ok, saved["ready"].as_bool()), (200, Some(true)));
         let reloaded = load_config(root.path());
-        assert!(reloaded.pushes("session_proposal") && reloaded.pushes("morning_brief"));
+        assert!(reloaded.pushes("session_proposal") && reloaded.pushes("due_soon_15m") && !reloaded.pushes("morning_brief"));
+        // Push events of removed features in an older bot.json are ignored, not an error.
+        util::write_json(&root.path().join("config/bot.json"), &json!({"enabled": true, "feishu": {"profile": "personal_bot", "owner_open_id": "ou_test_owner",
+            "push_events": ["morning_brief", "weekly_review", "session_proposal"]}})).unwrap();
+        let legacy = load_config(root.path());
+        assert!(legacy.is_ready() && legacy.pushes("session_proposal") && !legacy.pushes("due_soon_15m"));
+        assert_eq!(get_config_api(root.path()).unwrap().1["available_push_events"], json!(DEFAULT_PUSH_EVENTS));
     }
 
     #[test]
@@ -370,8 +372,6 @@ mod tests {
     #[test]
     fn restricted_pushes_only_send_pinned_domain_items() {
         let fire_all = |p: &Path| {
-            push_rhythm(p, "morning_brief", "晨报", "多域内容", "rb-1");
-            push_rhythm(p, "weekly_review", "周报", "多域内容", "rb-2");
             for (d, id, msg, k) in [("personal", "t1", "personal reminder", "k1"), ("work", "t2", "work reminder", "k2")] {
                 push_reminder(p, d, id, "soon_15m", msg, k);
                 let card = sample_session(d, &format!("prop_{id}"));
@@ -386,7 +386,7 @@ mod tests {
         let sent = with_outbox(|| fire_all(r));
         let all = serde_json::to_string(&sent).unwrap();
         assert_eq!(sent.len(), 5, "{all}");
-        for denied in ["晨报", "周报", "personal reminder", "personal task", "global memo", "personal memo", "hook personal"] { assert!(!all.contains(denied)); }
+        for denied in ["personal reminder", "personal task", "global memo", "personal memo", "hook personal"] { assert!(!all.contains(denied)); }
         for allowed in ["work reminder", "work task", "work memo", "hook work"] { assert!(all.contains(allowed)); }
         let ghost = restricted_root("ghost");
         assert!(with_outbox(|| fire_all(ghost.path())).is_empty());
@@ -394,8 +394,8 @@ mod tests {
         cfg.feishu.allow_all_domains = true;
         util::write_typed(&r.join("config/bot.json"), &cfg).unwrap();
         assert_eq!(with_outbox(|| {
-            push_rhythm(r, "morning_brief", "晨报", "多域内容", "rb-4");
             push_evolution_proposal(r, &sample_evo("global"));
+            push_evolution_proposal(r, &sample_evo("personal"));
         }).len(), 2);
     }
 }

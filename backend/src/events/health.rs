@@ -1,6 +1,5 @@
 use super::*;
 use crate::i18n;
-use chrono::{Datelike, Timelike};
 
 pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: Option<&str>, sync_result: Option<&Value>, send_notifications: bool) -> Result<Value> {
     let (now, path) = (Local::now().fixed_offset(), root.join("state/health.json"));
@@ -26,9 +25,8 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
     }
     health["brain"] = wh.clone();
     health["webhook"] = wh.clone();
-    let today = now.format("%Y-%m-%d").to_string();
-    let brief = root.join("briefs").join(format!("{today}.md")).is_file();
-    health["brief"] = json!({"date": today, "exists": brief, "checked_at": stamp});
+    // Written by versions that still had the brief feature.
+    if let Some(o) = health.as_object_mut() { o.remove("brief"); }
 
     let sync = util::read_json(&root.join("state/sync_status.json"));
     let fresh = util::present(&sync["last_sync_at"]) && sync["last_sync_at"] != health["sources_synced_at"];
@@ -67,10 +65,6 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
         add("brain_failing".into(), "brain", "error", msg);
     }
     if let Some(msg) = crate::brain::providers::agy_mcp_binding_warning(&brain_cfg) { add("agy_global_mcp_unbound".into(), "config", "warn", msg); }
-    let (h0, h1) = active_hours(cfg);
-    if !brief && now.weekday().num_days_from_monday() < 5 && (now.hour(), now.minute()) >= (9, 30) && (h0..=h1).contains(&now.hour()) {
-        add("brief_missing".into(), "brief", "warn", i18n::t(root, "health.brief_missing", &[("path", &format!("briefs/{today}.md"))]));
-    }
     let mut names: Vec<_> = sources.as_object().unwrap().keys().collect();
     names.sort();
     for name in names {

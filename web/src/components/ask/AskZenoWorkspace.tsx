@@ -1,31 +1,30 @@
 import {
-  memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
+  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject,
 } from "react";
-import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronRight, CircleAlert, ClipboardList, Compass, Copy, CornerDownRight, Download, ExternalLink,
+  ArrowDown, ArrowUp, ArrowUpRight, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, ClipboardList, Compass, Copy, CornerDownRight, Download, ExternalLink,
   File as FileIcon, FileCode, FileJson, FileSpreadsheet, FileText, History, ImageOff, ListChecks, ListEnd, LoaderCircle, Maximize2,
-  Layers, Paperclip, Presentation, Share, ShieldAlert, Sparkles, Square, Timer, Wrench, X, type LucideIcon,
+  Layers, MessageSquarePlus, Paperclip, Presentation, Share, ShieldAlert, Sparkles, Square, Timer, Wrench, X, type LucideIcon,
 } from "lucide-react";
 import { settingsSectionRequest } from "../../configBus";
 import { DOM_CLS, domStyle, useDomains } from "../../domains";
-import type { ActionProposal, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatQueuePauseReason, DomainId, DomainScope, Draft, TaskGroupView, TokenUsage } from "../../types";
+import type { ActionProposal, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatQueuePauseReason, ChatSessionSummary, DomainId, DomainScope, Draft, TaskGroupView, TokenUsage } from "../../types";
 import { cn } from "../../utils/cn";
-import { errMsg, formatClock, useCopyFeedback } from "../../utils/common";
-import { EASE_OUT, FAST_EASE, SPRING_LAYOUT, SPRING_POP } from "../../utils/motion";
+import { errMsg, formatClock, readJsonStorage, useCopyFeedback, writeJsonStorage } from "../../utils/common";
+import { EASE_OUT, FAST_EASE, SPRING_POP } from "../../utils/motion";
 import type { ToastFn } from "../../utils/useTodoActions";
-import type { BriefTarget } from "../BriefModal";
 import { MarkdownBody } from "../MarkdownBody";
 import { ZenoLogo } from "../ZenoLogo";
 import { SessionApprovalCard } from "../SessionApprovalCard";
+import { SaveToObsidianDialog, type SaveToObsidianSource } from "../notes/SaveToObsidianDialog";
 import { TaskGroupCard } from "./TaskGroupCard";
 import {
   Badge, Button, Checkbox, Collapsible, CopyIcon, Dialog, DialogContent, DialogTitle, Popover, PopoverContent, PopoverTrigger, Select, Tooltip, useConfirm,
   type SelectOption,
 } from "../ui";
 import { AgentProcessPanel } from "./AgentProcessPanel";
-import { ChatPermissionControl } from "./ChatPermissionControl";
 import {
   CHAT_ATTACH_ACCEPT, CHAT_ATTACHMENT_MAX_COUNT, CHAT_IMAGE_MAX_COUNT, attachmentCapError, extOf, formatBytes, imageAttachments,
   isReadyAttachment, type AskAttachment, type ComposerAttachment,
@@ -36,8 +35,11 @@ import { DraftCard } from "./DraftCard";
 import { formatChatPermissionMode } from "./engineDisplay";
 import { EnginePicker } from "./EnginePicker";
 import { PermissionCard } from "./PermissionCard";
+import { SessionSidebar, SessionSwitcher } from "./SessionRail";
+import { SpawnCardDrawer, type SpawnCardTarget } from "./SpawnCardDrawer";
+import { SubagentGroup, SubagentReport } from "./SubagentGroup";
 import { copyImage, downloadImage, eventKindLabel, isShareable, renderShareImage, ShareTooLongError } from "./ShareImage";
-import { type AskMessage, type AskSteer, type AskZenoController, type HandoffResult, type SteerMode } from "./useAskZeno";
+import { MAIN_SESSION_ID, type AskMessage, type AskSteer, type AskZenoController, type HandoffResult, type SteerMode } from "./useAskZeno";
 import { tr, useT, type Messages } from "../../i18n";
 import { formatCompact, formatDuration, formatNumber } from "../../i18n/format";
 
@@ -50,8 +52,6 @@ export interface AskZenoWorkspaceProps {
   onOpenMessage: (domain: DomainId, id: string) => void;
   onToast: ToastFn;
   onTodoChanged?: () => void;
-  /** Opens the global brief modal (digest cards from 晨报 / 晚间复盘 / 周报 link to their full brief). */
-  onOpenBrief?: (target: BriefTarget) => void;
 }
 
 const ALL_ICONS = [Compass, ShieldAlert, ClipboardList, ListChecks];
@@ -67,7 +67,7 @@ function buildSuggestions(t: Messages["ask"]["suggestions"], domain: string, tod
 
 const formatRunMeta = (m: AskMessage) => [
   m.engine, m.model, m.chatPermissionMode && formatChatPermissionMode(m.chatPermissionMode),
-  typeof m.durationSeconds === "number" && m.durationSeconds > 0 && tr().ask.tookSeconds(Number(m.durationSeconds.toFixed(1))),
+  typeof m.durationSeconds === "number" && m.durationSeconds > 0 && tr().ask.tookSeconds(formatDuration(m.durationSeconds)),
 ].filter(Boolean).join(" · ");
 
 // Locale-aware (zh-CN: 1.2万 / 2分5秒; en: 1.2K / 2m 5s); see i18n/format.ts.
@@ -179,6 +179,17 @@ function ShareIconButton({ onClick }: { onClick: () => void }) {
     <Tooltip content={label}>
       <button type="button" onClick={onClick} aria-label={label} className="inline-flex items-center rounded-chip px-1.5 py-1 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink">
         <Share className="h-3.5 w-3.5" />
+      </button>
+    </Tooltip>
+  );
+}
+
+function SaveNoteIconButton({ onClick }: { onClick: () => void }) {
+  const label = useT().notes.saveDialog.trigger;
+  return (
+    <Tooltip content={label}>
+      <button type="button" onClick={onClick} aria-label={label} className="inline-flex items-center gap-1 rounded-chip px-1.5 py-1 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink">
+        <BookMarked className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </Tooltip>
   );
@@ -410,39 +421,90 @@ function QueueBar({ queue, streaming, action, onEdit, onDelete, onResume }: {
 const MOD_KEY = typeof navigator === "undefined" || /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "") ? "⌘" : "Ctrl";
 const STEER_MODES: SteerMode[] = ["steer", "queue"];
 
-/** While a reply runs: what Enter does (the other choice stays on ⌘/Ctrl+Enter). Saved per browser. */
-function SteerModeControl({ mode, onChange }: { mode: SteerMode; onChange: (next: SteerMode) => void }) {
-  const t = useT().ask.steer;
+/** While a reply runs and the composer has content: unified split send control for 插话 / 排队 / 新话题发送. */
+function StreamingSendControl({
+  mode, effectiveAction, canSend, uploading, compact, onSubmit, onModeChange, onSendInNew,
+}: {
+  mode: SteerMode; effectiveAction: SteerMode; canSend: boolean; uploading: boolean; compact?: boolean;
+  onSubmit: () => void; onModeChange: (next: SteerMode) => void; onSendInNew?: () => void;
+}) {
+  const t = useT().ask.composer, ts = useT().ask.steer;
   const [open, setOpen] = useState(false);
-  const Icon = mode === "steer" ? CornerDownRight : ListEnd;
+  const steering = effectiveAction === "steer";
+  const Icon = steering ? CornerDownRight : ListEnd;
+  const shortLabel = steering ? ts.steerShort : ts.queue;
+  const altTip = t.altTip(MOD_KEY, mode === "steer" ? ts.queue : ts.steer);
+  const sendTip = uploading ? t.uploading : steering ? t.steerTip(altTip) : t.queueTip(altTip);
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <Tooltip content={t.tip(mode === "steer" ? t.steer : t.queue)} disabled={open}>
-        <PopoverTrigger asChild>
-          <button type="button" aria-label={t.aria} className={cn("flex size-8 shrink-0 items-center justify-center rounded-full text-ink-2 transition hover:bg-hover-2 hover:text-ink", open && "bg-hover-2 text-ink")}>
-            <Icon className="h-4 w-4" />
+      <div className={cn(
+        "inline-flex h-8 shrink-0 items-center overflow-hidden rounded-full transition",
+        canSend ? "bg-accent text-[var(--text-on-accent)]" : "bg-hover-2 text-ink-3",
+      )}>
+        <Tooltip content={sendTip} shortcut={uploading ? undefined : "Enter"} disabled={open}>
+          <button
+            type="button" disabled={!canSend} onClick={onSubmit} aria-label={steering ? ts.steer : t.queueSend}
+            className={cn(
+              "inline-flex h-full items-center gap-1 transition active:scale-[0.97] disabled:cursor-default",
+              compact ? "pl-2.5 pr-1.5" : "pl-3 pr-2 text-xs font-medium",
+              canSend && "hover:bg-black/10",
+            )}
+          >
+            <Icon className="h-3.5 w-3.5 shrink-0" />
+            {!compact && <span className="whitespace-nowrap">{shortLabel}</span>}
           </button>
-        </PopoverTrigger>
-      </Tooltip>
+        </Tooltip>
+        <span aria-hidden="true" className={cn("h-4 w-px shrink-0", canSend ? "bg-white/25" : "bg-black/10")} />
+        <Tooltip content={ts.aria} disabled={open}>
+          <PopoverTrigger asChild>
+            <button
+              type="button" aria-label={ts.aria}
+              className={cn(
+                "inline-flex h-full items-center justify-center pl-1.5 pr-2 transition",
+                canSend ? "hover:bg-black/10" : "hover:bg-black/[0.06]",
+                open && (canSend ? "bg-black/15" : "bg-black/[0.08]"),
+              )}
+            >
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            </button>
+          </PopoverTrigger>
+        </Tooltip>
+      </div>
       <PopoverContent align="end" side="top" sideOffset={8} className="w-[280px] max-w-[calc(100vw-24px)] space-y-2 p-2.5">
-        <div className="px-1 text-xs font-medium text-stone-500">{t.title}</div>
+        <div className="px-1 text-xs font-medium text-stone-500">{ts.title}</div>
         {STEER_MODES.map((id) => {
-          const opt = { id, label: t[id], description: id === "steer" ? t.steerDesc : t.queueDesc };
+          const opt = { id, label: ts[id], description: id === "steer" ? ts.steerDesc : ts.queueDesc };
           const selected = mode === opt.id;
           return (
             <button
-              key={opt.id} type="button" aria-pressed={selected} onClick={() => { setOpen(false); onChange(opt.id); }}
+              key={opt.id} type="button" aria-pressed={selected} onClick={() => { setOpen(false); onModeChange(opt.id); }}
               className={cn("block w-full rounded-lg border p-2.5 text-left transition", selected ? "border-stone-900 bg-stone-900/[0.03] ring-1 ring-stone-900" : "border-stone-200 hover:border-stone-300 hover:bg-stone-50/70")}
             >
               <div className="flex items-center justify-between gap-2 text-sm font-semibold text-stone-900">
-                <span>{opt.label}{opt.id === "steer" && <span className="ml-1.5 text-xs font-normal text-stone-400">{t.default}</span>}</span>
+                <span>{opt.label}{opt.id === "steer" && <span className="ml-1.5 text-xs font-normal text-stone-400">{ts.default}</span>}</span>
                 {selected && <Check className="h-3.5 w-3.5 shrink-0 text-stone-900" />}
               </div>
               <p className="mt-1 text-xs leading-relaxed text-stone-500">{opt.description}</p>
             </button>
           );
         })}
-        <div className="px-1 text-xs text-stone-400">{t.hint(MOD_KEY)}</div>
+        <div className="px-1 text-xs text-stone-400">{ts.hint(MOD_KEY)}</div>
+        {onSendInNew && (
+          <div className="border-t border-stone-100 pt-2">
+            <button
+              type="button" disabled={!canSend}
+              onClick={() => { setOpen(false); onSendInNew(); }}
+              className="flex w-full items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/60 p-2.5 text-left transition hover:bg-amber-50 disabled:cursor-default disabled:opacity-50"
+            >
+              <MessageSquarePlus className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-stone-900">{t.sendInNew}</div>
+                <p className="mt-0.5 text-xs leading-relaxed text-stone-500">{t.sendInNewTip}</p>
+              </div>
+            </button>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
@@ -451,21 +513,22 @@ function SteerModeControl({ mode, onChange }: { mode: SteerMode; onChange: (next
 interface ComposerBoxProps {
   variant: "welcome" | "thread"; value: string; onChange: (next: string) => void;
   /** `alt`: ⌘/Ctrl+Enter — while a reply runs it does the opposite of the steer mode. */
-  onSubmit: (alt?: boolean) => void; onStop: () => void; streaming: boolean; placeholder: string;
+  onSubmit: (alt?: boolean) => void; onSendInNew?: () => void; onStop: () => void; streaming: boolean; compact?: boolean; placeholder: string;
   steerMode: SteerMode; onSteerModeChange: (next: SteerMode) => void;
-  inputRef?: RefObject<HTMLTextAreaElement | null>; permissionControl?: ReactNode; enginePicker?: ReactNode;
+  inputRef?: RefObject<HTMLTextAreaElement | null>; enginePicker?: ReactNode;
   attachments: ComposerAttachment[]; onAddFiles: (files: File[]) => void; onRemoveAttachment: (key: string) => void;
 }
 
-function ComposerBox({ variant, value, onChange, onSubmit, onStop, streaming, placeholder, steerMode, onSteerModeChange, inputRef, permissionControl, enginePicker, attachments, onAddFiles, onRemoveAttachment }: ComposerBoxProps) {
-  const t = useT().ask.composer, ts = useT().ask.steer;
+function ComposerBox({ variant, value, onChange, onSubmit, onSendInNew, onStop, streaming, compact, placeholder, steerMode, onSteerModeChange, inputRef, enginePicker, attachments, onAddFiles, onRemoveAttachment }: ComposerBoxProps) {
+  const t = useT().ask.composer;
   const localRef = useRef<HTMLTextAreaElement>(null);
   const taRef = inputRef ?? localRef;
   const fileRef = useRef<HTMLInputElement>(null);
-  const [focused, setFocused] = useState(false);
   const uploading = attachments.some((a) => !isReadyAttachment(a));
-  const canSend = !uploading && (Boolean(value.trim()) || attachments.length > 0);
+  const hasContent = Boolean(value.trim()) || attachments.length > 0;
+  const canSend = !uploading && hasContent;
   const attachFull = attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
+  const effectiveStreamingAction: SteerMode = attachments.length > 0 ? "queue" : steerMode;
 
   function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
     const files = Array.from(e.clipboardData.files);
@@ -490,27 +553,16 @@ function ComposerBox({ variant, value, onChange, onSubmit, onStop, streaming, pl
   }
 
   const isWelcome = variant === "welcome";
-  const steering = streaming && steerMode === "steer";
-  const altTip = t.altTip(MOD_KEY, steering ? ts.queue : ts.steer);
-  let sendLabel = t.send, sendTip = t.send;
-  if (streaming) {
-    sendLabel = steering ? ts.steer : t.queueSend;
-    sendTip = steering ? t.steerTip(altTip) : t.queueTip(altTip);
-  }
-  if (uploading) sendTip = t.uploading;
   return (
     <div className={`bui-composer ${streaming ? "bui-composer-streaming" : ""}`}>
       <AttachmentStrip items={attachments} onRemove={onRemoveAttachment} />
       <textarea
         ref={taRef} rows={isWelcome ? 3 : 1} value={value} onChange={(e) => onChange(e.target.value)}
-        onKeyDown={onKeyDown} onPaste={onPaste} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} placeholder={placeholder}
+        onKeyDown={onKeyDown} onPaste={onPaste} placeholder={placeholder}
         className={`w-full resize-none bg-transparent text-sm leading-relaxed text-ink outline-none placeholder:text-ink-3 ${isWelcome ? "min-h-[76px] px-4 pt-3.5 pb-1" : "max-h-[160px] min-h-[38px] px-4 pt-3 pb-1"}`}
       />
       <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-        <span aria-hidden={!focused} className={`min-w-0 flex-1 truncate pl-1 text-xs text-ink-3 transition-opacity select-none ${focused ? "opacity-100" : "opacity-0"}`}>
-          {!streaming ? t.hintIdle : t.hintStreaming(steering ? ts.steer : ts.queue, altTip)}
-        </span>
-        <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1">
           <input
             ref={fileRef} type="file" accept={CHAT_ATTACH_ACCEPT} multiple hidden
             onChange={(e) => { onAddFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }}
@@ -523,17 +575,30 @@ function ComposerBox({ variant, value, onChange, onSubmit, onStop, streaming, pl
               <Paperclip className="h-4 w-4" />
             </button>
           </Tooltip>
-          {permissionControl}
           {enginePicker}
-          {streaming && <SteerModeControl mode={steerMode} onChange={onSteerModeChange} />}
-          {streaming && (
-            <Tooltip content={t.stop}><button type="button" onClick={onStop} aria-label={t.stop} className="flex size-8 shrink-0 items-center justify-center rounded-full bg-inset text-ink transition hover:bg-hover active:scale-[0.94]">
-              <Square className="h-3.5 w-3.5 fill-current" />
-            </button></Tooltip>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {streaming ? (
+            <>
+              <Tooltip content={t.stop}>
+                <button type="button" onClick={onStop} aria-label={t.stop} className="flex size-8 shrink-0 items-center justify-center rounded-full bg-inset text-ink transition hover:bg-hover active:scale-[0.94]">
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </button>
+              </Tooltip>
+              {hasContent && (
+                <StreamingSendControl
+                  mode={steerMode} effectiveAction={effectiveStreamingAction} canSend={canSend} uploading={uploading} compact={compact}
+                  onSubmit={() => onSubmit()} onModeChange={onSteerModeChange} onSendInNew={onSendInNew}
+                />
+              )}
+            </>
+          ) : (
+            <Tooltip content={uploading ? t.uploading : t.send} shortcut={uploading ? undefined : "Enter"}>
+              <button type="button" disabled={!canSend} onClick={() => onSubmit()} aria-label={t.send} className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-[var(--text-on-accent)] transition hover:opacity-90 active:scale-[0.94] disabled:cursor-default disabled:bg-hover-2 disabled:text-ink-3">
+                <ArrowUp className="h-4 w-4" />
+              </button>
+            </Tooltip>
           )}
-          <Tooltip content={sendTip} shortcut="Enter"><button type="button" disabled={!canSend} onClick={() => onSubmit()} aria-label={sendLabel} className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-[var(--text-on-accent)] transition hover:opacity-90 active:scale-[0.94] disabled:cursor-default disabled:bg-hover-2 disabled:text-ink-3">
-            <ArrowUp className="h-4 w-4" />
-          </button></Tooltip>
         </div>
       </div>
     </div>
@@ -618,20 +683,14 @@ interface MessageCtx {
   onTodoChanged: () => void;
   toggleSelect: (id: string) => void;
   startShare: (id: string) => void;
-  openBrief?: (target: BriefTarget) => void;
+  saveToObsidian: (id: string, body: string) => void;
   openImage: (messageId: string, index: number) => void;
   handoffToSession: (messageId: string, domain?: DomainId) => Promise<HandoffResult>;
-  dismissHeavy: (messageId: string) => void;
+  /** Session the rendered messages belong to (sub-agent status lookups). */
+  sessionId: () => string | undefined;
+  openSpawnCard: (target: SpawnCardTarget) => void;
+  syncSubagents: (sessionId: string, followupStarted: boolean) => void;
   domainOptions: SelectOption<DomainId>[];
-}
-
-const BRIEF_EVENT_KINDS = new Set(["morning_brief", "evening_wrapup", "weekly_review"]);
-// Rhythm digests carry event_ref "<kind>:<YYYY-MM-DD>"; daily ones map to that day's brief file, weekly to the newest weekly review.
-function briefTargetOf(m: AskMessage): BriefTarget | null {
-  if (m.role !== "system_event" || !m.eventKind || !BRIEF_EVENT_KINDS.has(m.eventKind)) return null;
-  if (m.eventKind === "weekly_review") return { weekly: true };
-  const date = m.eventRef?.split(":")[1] ?? "";
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? { file: `${date}.md` } : {};
 }
 
 const renderProposals = (ctx: MessageCtx, compact: boolean, list: ActionProposal[], fallbackDom?: string, cls = "space-y-2 pt-1") =>
@@ -643,40 +702,57 @@ const renderProposals = (ctx: MessageCtx, compact: boolean, list: ActionProposal
     </div>
   );
 
-/** Inline offer inside a running reply the server flagged as heavy: hand it to a task session (picking a domain if needed) or keep going. */
-function HeavyBanner({ m, ctx }: { m: AskMessage; ctx: MessageCtx }) {
+/** Handoff control in a running reply's header: move the reply to a task session (picking a domain if needed). */
+function QuickHandoffControl({ m, ctx }: { m: AskMessage; ctx: MessageCtx }) {
   const tt = useT(), t = tt.ask.heavy;
-  const [picking, setPicking] = useState(false);
+  const [open, setOpen] = useState(false);
   const [domain, setDomain] = useState<DomainId>("");
   const [busy, setBusy] = useState(false);
-  const steps = m.heavy?.steps ?? 0;
+  const needsPick = !m.runDomain || m.runDomain === "all";
+
   const submit = async (dom?: DomainId) => {
     setBusy(true);
     const res = await ctx.handoffToSession(m.id, dom);
     setBusy(false);
-    if (res === "need_domain") setPicking(true);
+    if (res === "need_domain") setOpen(true);
+    else if (res === "ok") setOpen(false);
   };
-  const start = () => { if (!m.runDomain || m.runDomain === "all") setPicking(true); else void submit(); };
+
+  if (!needsPick) {
+    return (
+      <Tooltip content={t.handoffNowTip}>
+        <button
+          type="button" disabled={busy} onClick={() => void submit()}
+          className="inline-flex items-center gap-1 rounded-chip px-1.5 py-0.5 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink disabled:opacity-50"
+        >
+          {busy ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Wrench className="h-3 w-3" />}
+          <span>{t.handoffNow}</span>
+        </button>
+      </Tooltip>
+    );
+  }
   return (
-    <div className="rounded-card border border-amber-200/80 bg-accent-tint px-3.5 py-2.5 text-xs text-accent-ink">
-      <div className="flex items-start gap-2">
-        <Wrench className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        <p className="min-w-0 flex-1 leading-relaxed">{t.prompt(steps)}</p>
-      </div>
-      {picking ? (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-5.5">
-          <span className="text-ink-2">{t.pickDomain}</span>
-          <Select value={domain} onValueChange={setDomain} options={ctx.domainOptions} placeholder={t.selectDomain} aria-label={t.selectDomainAria} />
+    <Popover open={open} onOpenChange={setOpen}>
+      <Tooltip content={t.handoffNowTip} disabled={open}>
+        <PopoverTrigger asChild>
+          <button
+            type="button" disabled={busy}
+            className={cn("inline-flex items-center gap-1 rounded-chip px-1.5 py-0.5 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink disabled:opacity-50", open && "bg-hover-2 text-ink")}
+          >
+            <Wrench className="h-3 w-3" />
+            <span>{t.handoffNow}</span>
+          </button>
+        </PopoverTrigger>
+      </Tooltip>
+      <PopoverContent align="end" side="bottom" sideOffset={6} className="w-64 space-y-2.5 p-3">
+        <div className="text-xs font-medium text-stone-700">{t.pickDomain}</div>
+        <Select value={domain} onValueChange={setDomain} options={ctx.domainOptions} placeholder={t.selectDomain} aria-label={t.selectDomainAria} />
+        <div className="flex items-center justify-end gap-1.5">
+          <Button variant="ghost" size="xs" disabled={busy} onClick={() => setOpen(false)}>{tt.common.cancel}</Button>
           <Button variant="primary" size="xs" disabled={!domain} loading={busy} onClick={() => void submit(domain)}>{t.handoff}</Button>
-          <Button variant="ghost" size="xs" disabled={busy} onClick={() => setPicking(false)}>{tt.common.cancel}</Button>
         </div>
-      ) : (
-        <div className="mt-2 flex items-center gap-1.5 pl-5.5">
-          <Button variant="primary" size="xs" loading={busy} onClick={start}>{t.handoff}</Button>
-          <Button variant="ghost" size="xs" disabled={busy} onClick={() => ctx.dismissHeavy(m.id)}>{t.stayHere}</Button>
-        </div>
-      )}
-    </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -746,7 +822,6 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
     );
   }
   if (m.role === "system_event") {
-    const briefTarget = ctx.openBrief ? briefTargetOf(m) : null;
     return (
       <ZenoMessageRow compact={isCompact}>
         <div className="space-y-2 rounded-xl border border-stone-200/85 bg-[#faf9f6] px-3.5 py-2.5">
@@ -757,19 +832,21 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
           </div>
           <div className="text-sm leading-relaxed text-stone-700"><MarkdownBody markdown={m.content} onMessageId={ctx.onMsgId} /></div>
           {renderProposals(ctx, isCompact, m.proposals ?? [])}
-          {briefTarget && (
-            <button type="button" onClick={() => ctx.openBrief?.(briefTarget)} className="inline-flex items-center gap-1 rounded-md text-xs font-medium text-stone-600 transition hover:text-stone-950">
-              {t.viewBrief}<ArrowUpRight className="h-3.5 w-3.5" />
-            </button>
-          )}
         </div>
+      </ZenoMessageRow>
+    );
+  }
+  if (m.role === "subagent_report") {
+    return (
+      <ZenoMessageRow compact={isCompact}>
+        <SubagentReport spawns={m.spawns ?? []} digest={m.content} clock={clock} hint={m.origin === "subagents" ? t.fromSubagents : null} onOpenCard={ctx.openSpawnCard} />
       </ZenoMessageRow>
     );
   }
   if (m.role === "user") {
     const thumb = isCompact ? "size-16" : "size-24";
     // Turns this tab picked up by re-attaching say where they came from (persisted Feishu turns keep their channel).
-    const originHint = m.channel === "feishu_bot" || m.origin === "feishu_bot" ? t.fromFeishu : m.origin === "queue" ? t.fromQueue : null;
+    const originHint = m.channel === "feishu_bot" || m.origin === "feishu_bot" ? t.fromFeishu : m.origin === "queue" ? t.fromQueue : m.origin === "subagents" ? t.fromSubagents : null;
     const images = imageAttachments(m.attachments), files = (m.attachments ?? []).filter((a) => a.kind === "file");
     return (
       <div className="group flex flex-col items-end gap-1">
@@ -801,12 +878,15 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
           down so its first line centers on the avatar. */}
       <div className={cn("space-y-2.5", !running && (isCompact ? "pt-0.5" : "pt-1"))}>
         {running && (
-          <div className={`flex items-center ${isCompact ? "h-6" : "h-7"}`}>
+          <div className={`flex items-center justify-between gap-2 ${isCompact ? "h-6" : "h-7"}`}>
             <span className="text-2xs font-medium text-accent-ink">{t.responding}</span>
+            {!m.handedOff && <QuickHandoffControl m={m} ctx={ctx} />}
           </div>
         )}
         <AgentProcessPanel toolCalls={m.toolCalls ?? []} running={running} hasText={Boolean(m.content)} hasError={m.status === "error"} durationSeconds={m.durationSeconds} />
-        {running && m.heavy && !m.heavy.dismissed && !m.heavy.handedOff && <HeavyBanner m={m} ctx={ctx} />}
+        {!!m.spawns?.length && (
+          <SubagentGroup spawns={m.spawns} runId={m.runId} sessionId={ctx.sessionId()} onOpenCard={ctx.openSpawnCard} onToast={ctx.onToast} onSync={ctx.syncSubagents} />
+        )}
         {!!m.permissions?.length && (
           <div className="space-y-2">{m.permissions.map((p) => <PermissionCard key={p.request_id} permission={p} onDecide={(id, d) => void ctx.decidePermission(id, d)} />)}</div>
         )}
@@ -845,6 +925,7 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
         {!running && (m.content || m.errorText || m.engine) && (
           <footer className="flex flex-wrap items-center gap-2.5 pt-0.5 text-xs text-ink-3">
             {body && <CopyIconButton text={body} label={ta.copyAnswer} />}
+            {body && <SaveNoteIconButton onClick={() => ctx.saveToObsidian(m.id, body)} />}
             <ShareIconButton onClick={() => ctx.startShare(m.id)} />
             <span className="ml-auto flex min-w-0 items-center gap-2">
               <RunCost m={m} />
@@ -858,19 +939,30 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
 }
 
 export function AskZenoWorkspace({
-  controller, mode, onClose, onExpandToPage, domainScope = "all", onOpenMessage, onToast, onTodoChanged, onOpenBrief,
+  controller, mode, onClose, onExpandToPage, domainScope = "all", onOpenMessage, onToast, onTodoChanged,
 }: AskZenoWorkspaceProps) {
   const domains = useDomains();
   const tt = useT(), t = tt.ask;
   const {
+    sessions, maxConcurrent, unreadIds, isNewDraft, canUnbindTodo,
+    selectSession, createNewSession, sendInNewSession, deleteSession,
     activeDomain, sessionId, todoId, todoTitle, rollingSummary, archivedCount, messages: sessionMessages,
     updateDraft, ensureDefaultSession, input, setInput, streaming, sendMessage,
     attachments, addFiles, removeAttachment, takeAttachments, queue, queueSupported, queueAction, queueMessage, removeQueued, editQueued, resumeQueue,
-    steerMessage, steerMode, setSteerMode, handoffToSession, dismissHeavy,
+    steerMessage, steerMode, setSteerMode, handoffToSession, syncSubagents,
     stopStreaming, stopBackgroundRun, clearBoundTodo, updateProposal, updateTaskGroup, decidePermission,
     engines, enginePref, chooseEnginePref, refreshEngines,
     chatPermissionMode, savingPermissionMode, setChatPermissionMode,
   } = controller;
+
+  const [railOpen, setRailOpen] = useState<boolean>(() => readJsonStorage<boolean>("zeno.ask.railOpen", true));
+  const toggleRail = useCallback(() => {
+    setRailOpen((prev) => {
+      const next = !prev;
+      writeJsonStorage("zeno.ask.railOpen", next);
+      return next;
+    });
+  }, []);
 
   const messages = useMemo(
     () => sessionMessages.filter((m) => !(m.role === "system_event" && (m.eventKind === "reminder" || m.eventKind === "triage"))),
@@ -884,6 +976,8 @@ export function AskZenoWorkspace({
     for (const m of messages) {
       if (m.role === "assistant") { lastAsst = m.id; pending.push(m.id); }
       else if (m.role === "user") { for (const id of pending) replies.set(id, m.content); pending = []; }
+      // A follow-up report is that turn's user side: earlier choices stay unanswered but are no longer pending.
+      else if (m.role === "subagent_report") pending = [];
     }
     return { lastAsst, replies };
   }, [messages]);
@@ -912,7 +1006,6 @@ export function AskZenoWorkspace({
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
 
-  const layoutGroupId = useId();
   const isCompact = mode === "drawer";
   const domainMeta = activeDomain === "all" ? undefined : domains.byId[activeDomain];
   const scopeForLinks = activeDomain !== "all" ? activeDomain : domainScope;
@@ -980,6 +1073,33 @@ export function AskZenoWorkspace({
     nearBottomRef.current = true;
     void sendMessage(msg, { attachments: items, restoreText: true });
   };
+  const submitInNewChat = () => {
+    const msg = input.trim();
+    if (attachments.some((a) => !isReadyAttachment(a)) || (!msg && !attachments.length)) return;
+    const cap = attachmentCapError(attachments);
+    if (cap) { onToast(cap); return; }
+    const items = takeAttachments();
+    setInput("");
+    nearBottomRef.current = true;
+    void sendInNewSession(msg, items);
+  };
+  const handleNewSession = useCallback(() => {
+    if (isNewDraft && messages.length === 0 && !input && !attachments.length) {
+      composerRef.current?.focus();
+      return;
+    }
+    createNewSession();
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }, [attachments.length, createNewSession, input, isNewDraft, messages.length]);
+  const handleDeleteSession = useCallback(async (s: ChatSessionSummary) => {
+    const ok = await confirm({
+      title: t.sessions.deleteConfirmTitle,
+      description: t.sessions.deleteConfirmDesc(Boolean(s.running)),
+      confirmText: tt.common.delete, cancelText: tt.common.cancel, tone: "danger",
+    });
+    if (!ok) return;
+    void deleteSession(s.id);
+  }, [confirm, deleteSession, t.sessions, tt.common.cancel, tt.common.delete]);
   const resumeQueued = () => { nearBottomRef.current = true; void resumeQueue(); };
   const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
   const dropHandlers = selecting ? {} : {
@@ -1008,7 +1128,8 @@ export function AskZenoWorkspace({
     const idx = messages.findIndex((m) => m.id === id);
     if (idx === -1) return;
     const next = new Set([id]);
-    for (let i = idx - 1; i >= 0; i--) if (messages[i].role === "user") { next.add(messages[i].id); break; }
+    // The turn's user side: the owner's message, or the batch report of a sub-agent follow-up.
+    for (let i = idx - 1; i >= 0; i--) if (messages[i].role === "user" || messages[i].role === "subagent_report") { next.add(messages[i].id); break; }
     setSelection(next);
   };
   const cancelSelection = useCallback(() => setSelection(null), []);
@@ -1049,12 +1170,36 @@ export function AskZenoWorkspace({
     void setChatPermissionMode(nextMode);
   }, [chatPermissionMode, confirm, setChatPermissionMode, t, tt]);
 
+  const [saveNoteSource, setSaveNoteSource] = useState<SaveToObsidianSource | null>(null);
+  const saveToObsidian = (id: string, body: string) => {
+    const firstHeading = body.match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim();
+    const idx = messages.findIndex((m) => m.id === id);
+    let userPrompt = "";
+    for (let i = idx - 1; i >= 0; i--) {
+      if (messages[i].role === "user" && messages[i].content.trim()) {
+        userPrompt = messages[i].content.trim().split("\n")[0];
+        break;
+      }
+    }
+    const fallbackLine = body.trim().split("\n").find((l) => l.trim())?.replace(/^[#>*\-\s]+/, "").trim() ?? "";
+    const rawTitle = firstHeading || todoTitle || userPrompt || fallbackLine || "Zeno";
+    setSaveNoteSource({
+      domain: activeDomain !== "all" ? activeDomain : undefined,
+      title: rawTitle.slice(0, 72),
+      content: body,
+      sourceKind: "ask_zeno",
+      todoId: todoId ?? undefined,
+    });
+  };
+
   // Latest-ref pattern: row callbacks keep a stable identity across keystrokes / streamed tokens.
-  const latestRef = useRef({ onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, onOpenBrief, handoffToSession, dismissHeavy });
-  latestRef.current = { onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, onOpenBrief, handoffToSession, dismissHeavy };
+  const latestRef = useRef({ onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId });
+  latestRef.current = { onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId };
   const openImage = useCallback((messageId: string, index: number) => setLightboxTarget({ messageId, index }), []);
+  const [spawnCard, setSpawnCard] = useState<SpawnCardTarget | null>(null);
+  // A sub-agent card belongs to the session it was opened from.
+  useEffect(() => { setSpawnCard(null); }, [sessionId]);
   const canOpenMsg = scopeForLinks !== "all";
-  const canOpenBrief = Boolean(onOpenBrief);
   const ctx = useMemo<MessageCtx>(() => {
     const L = () => latestRef.current;
     return {
@@ -1072,13 +1217,15 @@ export function AskZenoWorkspace({
       onTodoChanged: () => L().onTodoChanged?.(),
       toggleSelect,
       startShare: (id) => L().startShare(id),
-      openBrief: canOpenBrief ? (target) => L().onOpenBrief?.(target) : undefined,
+      saveToObsidian: (id, body) => L().saveToObsidian(id, body),
       openImage,
       handoffToSession: (messageId, domain) => L().handoffToSession(messageId, domain),
-      dismissHeavy: (messageId) => L().dismissHeavy(messageId),
+      sessionId: () => L().sessionId ?? MAIN_SESSION_ID,
+      openSpawnCard: (target) => setSpawnCard(target),
+      syncSubagents: (sid, followupStarted) => L().syncSubagents(sid, followupStarted),
       domainOptions: domains.list.map((d) => ({ value: d.id, label: d.label, dotColor: d.color })),
     };
-  }, [canOpenMsg, canOpenBrief, domains, toggleSelect, openImage]);
+  }, [canOpenMsg, domains, toggleSelect, openImage]);
   const summaryBody = useMemo(() => rollingSummary ? <MarkdownBody markdown={rollingSummary} onMessageId={ctx.onMsgId} /> : null, [rollingSummary, ctx]);
 
   const runExport = (kind: "copy" | "download") => {
@@ -1099,18 +1246,21 @@ export function AskZenoWorkspace({
   };
 
   const composerShared = {
-    value: input, onChange: setInput, onSubmit: submitCurrentInput, onStop: stopStreaming,
-    streaming, placeholder: t.composer.placeholder, inputRef: composerRef, steerMode, onSteerModeChange: setSteerMode,
+    value: input, onChange: setInput, onSubmit: submitCurrentInput, onSendInNew: submitInNewChat, onStop: stopStreaming,
+    streaming, compact: isCompact, placeholder: t.composer.placeholder, inputRef: composerRef, steerMode, onSteerModeChange: setSteerMode,
     attachments, onAddFiles: addFiles, onRemoveAttachment: removeAttachment,
-    permissionControl: enginePref?.engine === "local_cli" ? (
-      <ChatPermissionControl
-        provider={enginePref.provider} mode={chatPermissionMode} disabled={streaming} saving={savingPermissionMode}
-        onSelectMode={(next) => void handleSelectChatPermissionMode(next)} onOpenSettings={openBrainSettings} onOpen={() => void refreshEngines()}
-      />
-    ) : null,
     enginePicker: (
-      <EnginePicker engines={engines} value={enginePref} onChange={chooseEnginePref} onOpen={() => void refreshEngines()} disabled={streaming} chatPermissionMode={chatPermissionMode} onOpenBrainSettings={openBrainSettings} />
+      <EnginePicker
+        engines={engines} value={enginePref} onChange={chooseEnginePref} onOpen={() => void refreshEngines()} disabled={streaming} align="start"
+        chatPermissionMode={chatPermissionMode} savingPermissionMode={savingPermissionMode}
+        onSelectPermissionMode={(next) => void handleSelectChatPermissionMode(next)} onOpenBrainSettings={openBrainSettings}
+      />
     ),
+  };
+
+  const sessionListProps = {
+    sessions, activeId: sessionId ?? MAIN_SESSION_ID, isNewDraft, streaming, maxConcurrent, unreadIds,
+    onSelect: selectSession, onNew: handleNewSession, onDelete: (s: ChatSessionSummary) => void handleDeleteSession(s),
   };
 
   const queuedBar = (
@@ -1136,10 +1286,13 @@ export function AskZenoWorkspace({
     </Tooltip>
   );
 
+  const threadMaxW = isCompact ? "max-w-full" : "max-w-[clamp(760px,80cqi,1200px)]";
+  const welcomeMaxW = isCompact ? "max-w-full" : "max-w-[clamp(660px,68cqi,920px)]";
+
   return (
-    <LayoutGroup id={`ask-${mode}-${layoutGroupId}`}>
     <div className="beautiful-ui flex h-full min-h-0 flex-1 overflow-hidden bg-surface text-ink">
-      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface" {...dropHandlers}>
+      {!isCompact && <SessionSidebar open={railOpen} onToggle={toggleRail} {...sessionListProps} />}
+      <div className="@container relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface" {...dropHandlers}>
         <AnimatePresence>
           {dragging && (
             <motion.div
@@ -1156,45 +1309,50 @@ export function AskZenoWorkspace({
             </motion.div>
           )}
         </AnimatePresence>
-        {isCompact && (
+        {isCompact ? (
           <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-[#fdfcfa]/90 px-4 py-2 backdrop-blur-xs">
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 items-center gap-2">
               <InteractiveZenoButton size={26} busy={streaming} label="Zeno" className="group flex shrink-0 items-center justify-center rounded-lg p-0.5 transition active:scale-[0.95]" />
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <h2 className="truncate text-base font-semibold tracking-[-0.025em] text-ink">Zeno</h2>
-                {domainChip}
-                {streaming && (
-                  <span className="inline-flex items-center gap-1.5 rounded-chip border border-amber-200/80 bg-accent-tint px-2 py-0.5 text-xs font-medium leading-4 text-accent-ink">
-                    <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />{t.header.thinking}
-                  </span>
-                )}
-              </div>
+              <SessionSwitcher {...sessionListProps} />
+              {domainChip}
             </div>
             <div className="flex shrink-0 items-center gap-1">
               {onExpandToPage && <Tooltip content={t.header.expandTip} side="bottom"><Button variant="ghost" size="xs" onClick={onExpandToPage}><Maximize2 className="h-3.5 w-3.5" />{t.header.expand}</Button></Tooltip>}
               {onClose && <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={tt.common.close}><X className="h-4 w-4" /></Button>}
             </div>
           </header>
+        ) : (
+          <div className={cn("shrink-0 items-center justify-between gap-2 border-b border-line bg-[#fdfcfa]/90 px-4 py-2 backdrop-blur-xs", railOpen ? "flex md:hidden" : "flex")}>
+            <SessionSwitcher {...sessionListProps} showExpandRail={!railOpen} onExpandRail={toggleRail} />
+            <div className="flex shrink-0 items-center gap-2">
+              {domainChip}
+              {streaming && (
+                <span className="inline-flex items-center gap-1.5 rounded-chip border border-amber-200/80 bg-accent-tint px-2 py-0.5 text-xs font-medium leading-4 text-accent-ink">
+                  <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />{t.header.thinking}
+                </span>
+              )}
+            </div>
+          </div>
         )}
 
         {todoId && (
-          <div className="shrink-0 space-y-1.5 border-b border-line bg-page px-4 py-2">
-            <div className="mx-auto flex max-w-[740px] items-center justify-between gap-2 rounded-control border border-amber-200/80 bg-accent-tint px-2.5 py-1 text-xs text-accent-ink">
+          <div className="shrink-0 space-y-1.5 border-b border-line bg-page px-4 py-2 sm:px-6">
+            <div className={`mx-auto flex ${threadMaxW} items-center justify-between gap-2 rounded-control border border-amber-200/80 bg-accent-tint px-2.5 py-1 text-xs text-accent-ink`}>
               <span className="truncate"><span className="opacity-70">{t.header.focusLabel}</span>{todoTitle || todoId}</span>
-              <Tooltip content={t.header.unbind}><button type="button" onClick={clearBoundTodo} aria-label={t.header.unbind} className="shrink-0 rounded p-0.5 opacity-70 transition hover:bg-amber-200/50 hover:opacity-100"><X className="h-3 w-3" /></button></Tooltip>
+              {canUnbindTodo && <Tooltip content={t.header.unbind}><button type="button" onClick={clearBoundTodo} aria-label={t.header.unbind} className="shrink-0 rounded p-0.5 opacity-70 transition hover:bg-amber-200/50 hover:opacity-100"><X className="h-3 w-3" /></button></Tooltip>}
             </div>
           </div>
         )}
 
         {messages.length === 0 ? (
           <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 py-8">
-            <div className={`w-full space-y-6 ${isCompact ? "max-w-full" : "max-w-[660px]"}`}>
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.28, ease: EASE_OUT }}
-                className="flex flex-col items-center space-y-3 text-center"
-              >
+            <motion.div
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={FAST_EASE}
+              className={`w-full space-y-6 ${welcomeMaxW}`}
+            >
+              <div className="flex flex-col items-center space-y-3 text-center">
                 <InteractiveZenoButton size={isCompact ? 48 : 60} busy={streaming} label={t.welcome.greet} glow logoClassName="relative" className="relative flex items-center justify-center rounded-3xl p-2 transition active:scale-[0.96]" />
                 <div className="space-y-1.5">
                   <h1 className={`font-semibold tracking-tight text-ink ${isCompact ? "text-base" : "text-xl"}`}>{todoId ? t.welcome.todoTitle : t.welcome.title}</h1>
@@ -1202,21 +1360,18 @@ export function AskZenoWorkspace({
                     {activeDomain === "all" ? t.welcome.allSub : t.welcome.domainSub(domainMeta?.label ?? activeDomain)}
                   </p>
                 </div>
-              </motion.div>
-              <motion.div layoutId="zeno-composer" layout="position" transition={SPRING_LAYOUT}>
+              </div>
+              <div>
                 {queuedBar}
                 <ComposerBox variant="welcome" {...composerShared} />
-              </motion.div>
+              </div>
               <div className="space-y-2">
                 <div className="px-0.5 text-xs font-medium text-ink-3">{t.welcome.start}</div>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {suggestions.map(({ Icon, title, description, prompt }, idx) => (
-                    <motion.button
+                  {suggestions.map(({ Icon, title, description, prompt }) => (
+                    <button
                       key={title}
                       type="button"
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: 0.04 + idx * 0.045, duration: 0.26, ease: EASE_OUT }}
                       onClick={() => runPrompt(prompt)}
                       className="bui-suggestion-card group"
                     >
@@ -1226,16 +1381,16 @@ export function AskZenoWorkspace({
                         <ArrowUpRight className="ml-auto h-3.5 w-3.5 -translate-x-0.5 translate-y-0.5 text-ink-3 opacity-0 transition group-hover:translate-x-0 group-hover:translate-y-0 group-hover:text-accent-ink group-hover:opacity-100" />
                       </span>
                       <span className="line-clamp-2 text-xs leading-relaxed text-ink-2">{description}</span>
-                    </motion.button>
+                    </button>
                   ))}
                 </div>
               </div>
-            </div>
+            </motion.div>
           </div>
         ) : (
           <>
             <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-4 pt-6 pb-10 sm:px-6">
-              <div ref={contentRef} className={`mx-auto space-y-6 ${isCompact ? "max-w-full" : "max-w-[760px]"}`}>
+              <div ref={contentRef} className={`mx-auto space-y-6 ${threadMaxW}`}>
                 {rollingSummary && (
                   <div className="rounded-xl border border-stone-200/90 bg-stone-50/70 px-3.5 py-2.5">
                     <button type="button" onClick={() => setSummaryOpen((v) => !v)} className="flex w-full items-center justify-between gap-2 text-left text-xs font-medium text-stone-700">
@@ -1283,7 +1438,7 @@ export function AskZenoWorkspace({
                   </motion.div>
                 )}
               </AnimatePresence>
-              <div className={`mx-auto ${isCompact ? "max-w-full" : "max-w-[760px]"}`}>
+              <div className={`mx-auto ${threadMaxW}`}>
                 {selecting ? (
                   <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={FAST_EASE}>
                     <ShareBar
@@ -1292,10 +1447,10 @@ export function AskZenoWorkspace({
                     />
                   </motion.div>
                 ) : (
-                  <motion.div layoutId="zeno-composer" layout="position" transition={SPRING_LAYOUT}>
+                  <div>
                     {queuedBar}
                     <ComposerBox variant="thread" {...composerShared} />
-                  </motion.div>
+                  </div>
                 )}
               </div>
             </div>
@@ -1303,6 +1458,8 @@ export function AskZenoWorkspace({
         )}
       </div>
       {confirmDialog}
+      <SaveToObsidianDialog open={saveNoteSource !== null} source={saveNoteSource} onClose={() => setSaveNoteSource(null)} onToast={onToast} />
+      <SpawnCardDrawer target={spawnCard} onClose={() => setSpawnCard(null)} onToast={onToast} onTodoChanged={onTodoChanged} />
       <Dialog open={lightbox !== null} onOpenChange={(open) => { if (!open) setLightboxTarget(null); }}>
         {activeLightbox && (
           <DialogContent aria-label={activeLightbox.name} className="flex max-h-[92vh] w-auto max-w-[min(92vw,1200px)] flex-col bg-white p-0">
@@ -1322,6 +1479,5 @@ export function AskZenoWorkspace({
         )}
       </Dialog>
     </div>
-    </LayoutGroup>
   );
 }

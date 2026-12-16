@@ -5,17 +5,16 @@ import path from "node:path";
 import { calendarHelperPath } from "./calendar";
 import { t, type Locale } from "./i18n";
 
-export type DaemonKey = "feishu_events" | "feishu_bot" | "reminders" | "prescreen" | "watch" | "catchup" | "rhythms" | "memory_dream";
-export type RhythmKind = "morning_brief" | "evening_wrapup" | "weekly_review" | "memory_dream";
-export type RhythmMode = "morning-brief" | "evening-wrapup" | "weekly-review" | "memory-dream";
+export type DaemonKey = "feishu_events" | "feishu_bot" | "reminders" | "prescreen" | "watch" | "catchup" | "housekeeping" | "memory_dream";
+export type RhythmKind = "housekeeping" | "memory_dream";
+export type RhythmMode = "housekeeping" | "memory-dream";
 type KeepAliveKey = "web" | "feishu_events" | "feishu_bot";
 
 export interface RhythmRule { enabled: boolean; time: string; days: number[] }
 export interface SchedulesConfig {
   reminders: { enabled: boolean; intervalMinutes: number };
-  morning_brief: RhythmRule;
-  evening_wrapup: RhythmRule;
-  weekly_review: RhythmRule;
+  /** Deterministic daily housekeeping (archive, recurring hints, memory checkup, search sync): fixed, not configurable. */
+  housekeeping: RhythmRule;
   /** Nightly memory consolidation: time from `config/memory.json` `dreaming.time`, off when `dreaming.mode` is "off". */
   memory_dream: RhythmRule;
 }
@@ -44,11 +43,11 @@ const JOB_SPECS: Record<"web" | DaemonKey, readonly [suffix: string, logStem: st
   prescreen: ["prescreen", "launchd-prescreen"],
   watch: ["watch", "launchd-watch"],
   catchup: ["catchup", "launchd-catchup"],
-  rhythms: ["rhythms", "launchd-rhythms"],
+  housekeeping: ["housekeeping", "launchd-housekeeping"],
   memory_dream: ["memory-dream", "launchd-memory-dream"],
 };
-const DAEMON_ORDER: DaemonKey[] = ["feishu_events", "feishu_bot", "reminders", "prescreen", "watch", "catchup", "rhythms", "memory_dream"];
-const RHYTHM_KINDS: readonly RhythmKind[] = ["morning_brief", "evening_wrapup", "weekly_review", "memory_dream"];
+const DAEMON_ORDER: DaemonKey[] = ["feishu_events", "feishu_bot", "reminders", "prescreen", "watch", "catchup", "housekeeping", "memory_dream"];
+const RHYTHM_KINDS: readonly RhythmKind[] = ["housekeeping", "memory_dream"];
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const KEEP_LOG_BYTES = 1024 * 1024;
 export const FEISHU_BOT_CONFIG_INVALID_EXIT = 1;
@@ -57,9 +56,7 @@ export const RHYTHM_GRACE_MS = 10 * 60_000;
 
 const DEFAULT_SCHEDULES: SchedulesConfig = {
   reminders: { enabled: true, intervalMinutes: 2 },
-  morning_brief: { enabled: true, time: "08:30", days: [1, 2, 3, 4, 5, 6, 7] },
-  evening_wrapup: { enabled: true, time: "22:30", days: [1, 2, 3, 4, 5, 6, 7] },
-  weekly_review: { enabled: true, time: "20:00", days: [7] },
+  housekeeping: { enabled: true, time: "23:00", days: [1, 2, 3, 4, 5, 6, 7] },
   memory_dream: { enabled: true, time: "23:30", days: [1, 2, 3, 4, 5, 6, 7] },
 };
 const STRIP_ENV_EXACT = new Set(["ELECTRON_RUN_AS_NODE", "CLAUDECODE", "GEMINI_HOME", "CODEX_THREAD_ID"]);
@@ -127,14 +124,6 @@ export const isPrescreenDue = isIntervalDue;
 export const isRemindersDue = (nowMs: number, lastRunMs: number, intervalMin: number, bootHoldUntilMs: number): boolean =>
   isIntervalDue(nowMs, lastRunMs, Math.max(1, Math.min(REMINDERS_MAX_INTERVAL_MINUTES, intervalMin)), bootHoldUntilMs);
 
-function parseScheduleRule(raw: unknown, fallback: RhythmRule): RhythmRule {
-  if (!raw || typeof raw !== "object") return structuredClone(fallback);
-  const obj = raw as Record<string, unknown>;
-  const timeStr = typeof obj.time === "string" ? obj.time.trim() : "";
-  const days = Array.isArray(obj.days) ? obj.days.map(Number).filter((d) => Number.isInteger(d) && d >= 1 && d <= 7) : [];
-  return { enabled: obj.enabled !== false, time: /^\d{2}:\d{2}$/.test(timeStr) ? timeStr : fallback.time, days: days.length ? days : [...fallback.days] };
-}
-
 /** `memory-dream` runs daily at `dreaming.time` (config/memory.json) unless `dreaming.mode` is "off". */
 export function readMemoryDreamRule(zenoRoot: string): RhythmRule {
   const d = readJsonObj(path.join(zenoRoot, "config", "memory.json"))?.dreaming;
@@ -147,14 +136,13 @@ export function readMemoryDreamRule(zenoRoot: string): RhythmRule {
 export function readSchedulesConfig(zenoRoot: string): SchedulesConfig {
   const raw = readJsonObj(path.join(zenoRoot, "config", "events.json"));
   if (!raw) return { ...structuredClone(DEFAULT_SCHEDULES), memory_dream: readMemoryDreamRule(zenoRoot) };
+  // Only `schedules.reminders` is read; legacy brief keys (`morning_brief` …) are ignored.
   const sched = (raw.schedules && typeof raw.schedules === "object" ? raw.schedules : {}) as Record<string, unknown>;
   const rem = (sched.reminders && typeof sched.reminders === "object" ? sched.reminders : {}) as Record<string, unknown>;
   const n = Number(rem.interval_minutes);
   return {
     reminders: { enabled: rem.enabled !== false, intervalMinutes: Number.isFinite(n) ? Math.max(1, Math.min(REMINDERS_MAX_INTERVAL_MINUTES, Math.trunc(n))) : 2 },
-    morning_brief: parseScheduleRule(sched.morning_brief, DEFAULT_SCHEDULES.morning_brief),
-    evening_wrapup: parseScheduleRule(sched.evening_wrapup, DEFAULT_SCHEDULES.evening_wrapup),
-    weekly_review: parseScheduleRule(sched.weekly_review, DEFAULT_SCHEDULES.weekly_review),
+    housekeeping: structuredClone(DEFAULT_SCHEDULES.housekeeping),
     memory_dream: readMemoryDreamRule(zenoRoot),
   };
 }
@@ -193,7 +181,7 @@ export function runDueRhythms(
     const mode = kind.replaceAll("_", "-") as RhythmMode;
     const isRetry = prev === `${slot.key}#failed`;
     const onFailed = () => { if (consumedSlots.get(kind) === slot.key) consumedSlots.set(kind, `${slot.key}#failed`); };
-    // A refusal means that kind's job is still running; kinds on other jobs (memory-dream) still get their turn.
+    // A refusal means that kind's job is still running; kinds on other jobs still get their turn.
     if (!trigger(mode, onFailed)) continue;
     consumedSlots.set(kind, isRetry ? `${slot.key}#retried` : slot.key);
     return mode;
@@ -402,8 +390,8 @@ export class ZenoSupervisor {
       runDueRhythms(
         now, sched, this.lastRhythmSlots,
         (kind) => readEventStateTimestampMs(this.opts.zenoRoot, `last_${kind}_at`),
-        // Dreaming has its own job and lock so it never waits on (or blocks) briefs and triage.
-        (mode, onFailed) => this.triggerRouterMode(mode === "memory-dream" ? "memory_dream" : "rhythms", mode, (c) => { if (c !== 0) onFailed(); }),
+        // Housekeeping and dreaming each run on their own job, so neither waits on (or blocks) the other.
+        (mode, onFailed) => this.triggerRouterMode(mode === "memory-dream" ? "memory_dream" : "housekeeping", mode, (c) => { if (c !== 0) onFailed(); }),
       );
     }
   }

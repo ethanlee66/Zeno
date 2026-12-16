@@ -243,7 +243,7 @@ pub fn latest(root: &Path) -> Option<CheckupReport> { util::read_typed(&root.joi
 impl CheckupReport {
     pub fn total_issues(&self) -> usize { self.scopes.iter().map(|s| s.issues.len()).sum() }
 
-    /// Counts only (per scope, per issue type) for the weekly rhythm summary given to the model.
+    /// Counts only (per scope, per issue type), e.g. for the housekeeping run output.
     pub fn summary(&self) -> Value {
         let scopes: serde_json::Map<String, Value> = self.scopes.iter().filter(|s| !s.counts.is_empty())
             .map(|s| (s.scope.clone(), json!(s.counts))).collect();
@@ -252,22 +252,6 @@ impl CheckupReport {
             "normalized_ids": self.scopes.iter().map(|s| s.normalized_ids).sum::<usize>(),
             "archive_proposals": self.proposals.len(), "archive_ops": self.proposals.iter().map(|p| p.ops).sum::<usize>(),
         })
-    }
-
-    /// Markdown body of the weekly brief's 记忆体检 section: counts per scope, no fact text.
-    pub fn markdown(&self) -> String {
-        let mut lines: Vec<String> = self.scopes.iter().map(|s| {
-            let parts: Vec<String> = ISSUE_LABELS.iter().filter_map(|(k, l)| s.counts.get(*k).map(|n| format!("{l} {n}"))).collect();
-            format!("- **{}**：{}", s.label, if parts.is_empty() { "无异常".into() } else { parts.join(" · ") })
-        }).collect();
-        let normalized: usize = self.scopes.iter().map(|s| s.normalized_ids).sum();
-        if normalized > 0 { lines.push(format!("- 已为 {normalized} 条记忆自动补齐 `mem:` ID")); }
-        if !self.proposals.is_empty() {
-            let ops: usize = self.proposals.iter().map(|p| p.ops).sum();
-            lines.push(format!("- 已生成 {} 个体检提案（归档 / 拆分实体页，共 {ops} 条待审），请在控制台「设置 → 记忆与技能 → 提案」逐条审批", self.proposals.len()));
-        }
-        if !self.errors.is_empty() { lines.push(format!("- 有 {} 个域的体检提案生成失败，详见控制台「体检」页", self.errors.len())); }
-        lines.join("\n")
     }
 }
 
@@ -326,10 +310,9 @@ mod tests {
         let ops: Vec<_> = drafts[0].ops.iter().map(|o| match &o.op { MemoryOp::Archive { id, .. } => id.clone(), _ => panic!() }).collect();
         assert_eq!((drafts[0].scope.as_str(), ops), ("work", vec!["0a000002".to_string(), "0a000004".into()]));
         // Nothing in the report or its summaries carries fact text.
-        let blob = format!("{}{}{}", serde_json::to_string(&report).unwrap(), report.summary(), report.markdown());
+        let blob = format!("{}{}", serde_json::to_string(&report).unwrap(), report.summary());
         for text in ["张三", "李四", "王五", "评审", "老项目", "上线日", "火星", "简洁"] { assert!(!blob.contains(text), "{text} leaked"); }
         assert_eq!(report.summary()["issues_by_scope"]["work"][EXPIRED], 1);
-        assert!(report.markdown().contains("**Acme**：已过期 1 · 重复 1"), "{}", report.markdown());
     }
 
     #[test]
@@ -397,7 +380,7 @@ mod tests {
         }).collect();
         assert_eq!(splits.iter().map(|s| (s.0.as_str(), s.1.len())).collect::<Vec<_>>(), vec![("张三", 2), ("王五", 2)]);
         assert_eq!(splits[0].2, Some(facts::slugify("张三")));
-        let blob = format!("{}{}", serde_json::to_string(&report).unwrap(), report.markdown());
+        let blob = serde_json::to_string(&report).unwrap();
         for text in ["张三", "王五", "幽灵", "项目甲", "孤儿", "二期"] { assert!(!blob.contains(text), "{text} leaked"); }
 
         // Approving the splits shrinks the file under budget; a re-run proposes no further split and finds no new issue.

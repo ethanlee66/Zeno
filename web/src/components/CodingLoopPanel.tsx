@@ -1,71 +1,46 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, Terminal, Trash2 } from "lucide-react";
-import { ApiError, fetchCodingLoopConfig, fetchRunners, saveCodingLoopConfig, saveRunners } from "../api";
+import { AlertTriangle, ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
+import { ApiError, fetchCodingLoopConfig, saveCodingLoopConfig } from "../api";
 import { DOM_CLS, domStyle, useDomains } from "../domains";
 import { tr, useT } from "../i18n";
 import type {
   AutoDomainMode, AutoDraftConfig, AutoModeConfig, CodingLoopConfig, CodingLoopConfigResponse, CodingLoopGeneralConfig, CodingLoopPatch,
-  ExternalRunnerConfig, RunnerModelsResponse, RunnersConfigResponse, TaskModelSel, TaskModelsConfig, TypeModelValue,
+  RunnerModelsResponse, TaskModelsConfig, TypeModelValue,
 } from "../types";
 import { errMsg } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
+import { ErrorAlert, incompleteModel, inRange, ModelsSection, TaskRunnerSection } from "./CodingLoopRunnerSection";
 import { FieldError, LabeledField, StatusDot } from "./FormBits";
-import { EMPTY_RUNNER_SELECTION, invalidateRunnerModelsCache, loadRunnerModelsCached, RunnerModelPicker, runnerModelLabel, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
+import { invalidateRunnerModelsCache, loadRunnerModelsCached } from "./RunnerModelPicker";
+import { deriveCarryOver, effectiveRunnerModels, EMPTY_MODELS, MODEL_KEYS, modelsPatchRows, type ModelKey, sameModel, sameModels } from "./runnerModelDefaults";
 import { Badge, Button, Checkbox, Collapsible, Input, SegmentedControl, Skeleton, Switch, Tooltip } from "./ui";
 import { WorktreeInventory } from "./WorktreeInventory";
 
 type Tab = "settings" | "worktree";
 type Mode = "all" | "selected";
-type NumKey = "max_fix_rounds" | "budget_minutes" | "max_llm_calls";
-const NUM_KEYS: NumKey[] = ["max_fix_rounds", "budget_minutes", "max_llm_calls"];
-/** `general.*` size caps (MB); `limits` keys are `general.<key>`. */
-type MbKey = "max_input_mb" | "max_delivery_mb";
-const MB_KEYS: MbKey[] = ["max_input_mb", "max_delivery_mb"];
+type NumKey = "max_fix_rounds" | "budget_minutes";
+const NUM_KEYS: NumKey[] = ["max_fix_rounds", "budget_minutes"];
 
-/** `auto_mode.*` counters; `limits` keys are `auto_mode.<key>`. Only the concurrency cap: no daily quota (§15.1). */
 type AutoNumKey = "max_running";
 const AUTO_NUM_KEYS: AutoNumKey[] = ["max_running"];
-/** Full-auto mode (`coding_loop.auto_mode`): per-domain mode, counters as strings while typing, global pause. */
 interface AutoDraft { domains: Record<string, AutoDomainMode>; nums: Record<AutoNumKey, string>; paused: boolean; }
 
-/** Triage auto-drafting (`auto_session_proposals`) counters; `limits` keys are `auto_draft.<key>`. No daily caps: the
- *  backend only has a fixed runaway guard (20 auto-drafted cards per domain per day). */
 type DraftNumKey = "expire_days";
 const DRAFT_NUM_KEYS: DraftNumKey[] = ["expire_days"];
-
-/** `coding_loop.models` rows (design task-sessions.md §16): the global default, then one per task type. */
-type ModelKey = keyof TaskModelsConfig;
-const MODEL_KEYS: ModelKey[] = ["default", "code", "general"];
-
-/** Same key order as the saved value, so re-picking the saved model is not a change. */
-const normSel = (v: TaskModelSel): TaskModelSel => ({ provider: v.provider, model: v.model, options: { ...(v.options ?? {}) } });
-const normModel = (v: TypeModelValue): TypeModelValue => (v === null || v === "runner_default" ? v : normSel(v));
-const toModels = (m: TaskModelsConfig | undefined): TaskModelsConfig => ({
-  default: m?.default ? normSel(m.default) : null, code: normModel(m?.code ?? null), general: normModel(m?.general ?? null),
-});
-const selOf = (v: TypeModelValue): RunnerModelSelection =>
-  (v === null || v === "runner_default" ? EMPTY_RUNNER_SELECTION : toRunnerSelection(v.provider, v.model, v.options));
-/** Picker value → saved value: an empty pick is the runner's default (`null` on the global row, `"runner_default"` on a type row). */
-const valueOf = (key: ModelKey, s: RunnerModelSelection): TypeModelValue => {
-  if (!s.provider && !s.model) return key === "default" ? null : "runner_default";
-  return { provider: s.provider, model: s.model, options: s.optionId && s.optionValue ? { [s.optionId]: s.optionValue } : {} };
-};
-/** A provider picked without a model (custom id still empty) cannot be saved. */
-const incompleteModel = (v: TypeModelValue) => v !== null && v !== "runner_default" && (!v.provider.trim() || !v.model.trim());
 
 /** Domain scope as edited: everything minus `exclude`, or only `domains`. */
 interface Scope { mode: Mode; domains: string[]; exclude: string[]; }
 /** Non-code task review (`coding_loop.general`). */
-interface GeneralDraft { enabled: boolean; scope: Scope; auto_rework: boolean; mb: Record<MbKey, string>; }
-
+interface GeneralDraft { enabled: boolean; scope: Scope; auto_rework: boolean; }
 /** Triage auto-drafting (`auto_session_proposals`): one switch for code and non-code cards. */
 interface TriageDraft { enabled: boolean; scope: Scope; nums: Record<DraftNumKey, string>; notify: boolean; }
 
 /** Form state: numbers stay strings while typing so out-of-range input can be flagged instead of clamped. */
 interface Draft {
   enabled: boolean; domainsMode: Mode; domains: string[]; exclude: string[]; reposMode: Mode; repos: string[];
-  effort: string; nums: Record<NumKey, string>; notify_on_harvest: boolean; auto_draft_reply: boolean; general: GeneralDraft;
-  auto: AutoDraft; models: TaskModelsConfig; triage: TriageDraft;
+  nums: Record<NumKey, string>; notify_on_harvest: boolean; auto_draft_reply: boolean; general: GeneralDraft;
+  auto: AutoDraft; triage: TriageDraft;
+  models: TaskModelsConfig; modelsRunner: string | null;
 }
 
 const toScope = (domains: string[], exclude: string[]): Scope => {
@@ -74,41 +49,44 @@ const toScope = (domains: string[], exclude: string[]): Scope => {
 };
 const toGeneral = (g: CodingLoopGeneralConfig): GeneralDraft => ({
   enabled: g.enabled, scope: toScope(g.domains, g.exclude_domains), auto_rework: g.auto_rework,
-  mb: { max_input_mb: String(g.max_input_mb), max_delivery_mb: String(g.max_delivery_mb) },
 });
-
 const toAuto = (a: AutoModeConfig): AutoDraft => ({
-  // Only `auto` entries are kept (absent ⇒ manual), so switching back and forth leaves no phantom change.
   domains: Object.fromEntries(Object.entries(a.domains).filter(([, m]) => m === "auto")), paused: a.paused,
   nums: { max_running: String(a.max_running) },
 });
-
 const toTriage = (a: AutoDraftConfig): TriageDraft => ({
   enabled: a.enabled, scope: toScope(a.domains, a.exclude_domains), notify: a.notify,
   nums: { expire_days: String(a.expire_days) },
 });
-
 const toDraft = (c: CodingLoopConfig): Draft => {
   const scope = toScope(c.domains, c.exclude_domains);
   return {
     enabled: c.enabled, domainsMode: scope.mode, domains: scope.domains, exclude: scope.exclude,
-    reposMode: c.repos === null ? "all" : "selected", repos: [...(c.repos ?? [])], effort: c.reviewer.effort,
-    nums: { max_fix_rounds: String(c.max_fix_rounds), budget_minutes: String(c.budget_minutes), max_llm_calls: String(c.max_llm_calls) },
+    reposMode: c.repos === null ? "all" : "selected", repos: [...(c.repos ?? [])],
+    nums: { max_fix_rounds: String(c.max_fix_rounds), budget_minutes: String(c.budget_minutes) },
     notify_on_harvest: c.notify_on_harvest, auto_draft_reply: c.auto_draft_reply, general: toGeneral(c.general),
-    auto: toAuto(c.auto_mode), models: toModels(c.models), triage: toTriage(c.auto_draft),
+    auto: toAuto(c.auto_mode), triage: toTriage(c.auto_draft), models: { ...EMPTY_MODELS }, modelsRunner: null,
   };
 };
 
-const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+function rebaseModels(saved: Draft, draft: Draft, config: CodingLoopConfig, rm: RunnerModelsResponse): { saved: Draft; draft: Draft } {
+  const runner = rm.runner_id ?? null;
+  const next = effectiveRunnerModels(config, rm).models;
+  const models = { ...next };
+  const sameRunner = draft.modelsRunner === null || draft.modelsRunner === runner;
+  if (sameRunner) for (const k of MODEL_KEYS) if (!sameModel(draft.models[k], saved.models[k])) (models as Record<ModelKey, TypeModelValue>)[k] = draft.models[k];
+  return { saved: { ...saved, models: next, modelsRunner: runner }, draft: { ...draft, models, modelsRunner: runner } };
+}
 
-/** Only the keys that differ from the saved config; the backend merges them into `coding_loop`. */
-function buildPatch(saved: Draft, d: Draft): CodingLoopPatch {
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+const toggle = (list: string[], id: string, on: boolean) => (on ? Array.from(new Set([...list, id])) : list.filter((x) => x !== id));
+
+function buildPatch(saved: Draft, d: Draft, config: CodingLoopConfig, rm: RunnerModelsResponse | null): CodingLoopPatch {
   const p: CodingLoopPatch = {};
   if (d.enabled !== saved.enabled) p.enabled = d.enabled;
   if (d.domainsMode !== saved.domainsMode || !sameSet(d.domains, saved.domains)) p.domains = d.domainsMode === "all" ? ["*"] : d.domains;
   if (!sameSet(d.exclude, saved.exclude)) p.exclude_domains = d.exclude;
   if (d.reposMode !== saved.reposMode || !sameSet(d.repos, saved.repos)) p.repos = d.reposMode === "all" ? null : d.repos;
-  if (d.effort !== saved.effort) p.reviewer = { effort: d.effort };
   for (const k of NUM_KEYS) if (d.nums[k] !== saved.nums[k]) p[k] = Number(d.nums[k]);
   if (d.notify_on_harvest !== saved.notify_on_harvest) p.notify_on_harvest = d.notify_on_harvest;
   if (d.auto_draft_reply !== saved.auto_draft_reply) p.auto_draft_reply = d.auto_draft_reply;
@@ -117,7 +95,6 @@ function buildPatch(saved: Draft, d: Draft): CodingLoopPatch {
   if (gd.scope.mode !== gs.scope.mode || !sameSet(gd.scope.domains, gs.scope.domains)) g.domains = gd.scope.mode === "all" ? ["*"] : gd.scope.domains;
   if (!sameSet(gd.scope.exclude, gs.scope.exclude)) g.exclude_domains = gd.scope.exclude;
   if (gd.auto_rework !== gs.auto_rework) g.auto_rework = gd.auto_rework;
-  for (const k of MB_KEYS) if (gd.mb[k] !== gs.mb[k]) g[k] = Number(gd.mb[k]);
   if (Object.keys(g).length) p.general = g;
   const a: Partial<AutoModeConfig> = {}, sa = saved.auto, ad = d.auto;
   const modeOf = (x: AutoDraft, id: string): AutoDomainMode => x.domains[id] ?? "manual";
@@ -126,9 +103,9 @@ function buildPatch(saved: Draft, d: Draft): CodingLoopPatch {
   for (const k of AUTO_NUM_KEYS) if (ad.nums[k] !== sa.nums[k]) a[k] = Number(ad.nums[k]);
   if (ad.paused !== sa.paused) a.paused = ad.paused;
   if (Object.keys(a).length) p.auto_mode = a;
-  const m: Partial<TaskModelsConfig> = {};
-  for (const k of MODEL_KEYS) if (JSON.stringify(d.models[k]) !== JSON.stringify(saved.models[k])) (m as Record<ModelKey, TypeModelValue>)[k] = d.models[k];
-  if (Object.keys(m).length) p.models = m;
+  const rows = d.modelsRunner && rm?.runner_id === d.modelsRunner
+    ? modelsPatchRows(rm, Boolean(config.models_by_runner?.[d.modelsRunner]), saved.models, d.models) : null;
+  if (d.modelsRunner && rows) p.models_by_runner = { [d.modelsRunner]: rows };
   const t: Partial<AutoDraftConfig> = {}, st = saved.triage, td = d.triage;
   if (td.enabled !== st.enabled) t.enabled = td.enabled;
   if (td.scope.mode !== st.scope.mode || !sameSet(td.scope.domains, st.scope.domains)) t.domains = td.scope.mode === "all" ? ["*"] : td.scope.domains;
@@ -139,28 +116,25 @@ function buildPatch(saved: Draft, d: Draft): CodingLoopPatch {
   return p;
 }
 
-/** Whole number within `[min, max]`? (inputs stay strings while typing) */
-const inRange = (raw: string, min: number, max: number) => {
-  const t = raw.trim(), n = Number(t);
-  return /^\d+$/.test(t) && n >= min && n <= max;
-};
-
-const ErrorAlert = ({ text }: { text: string }) => (
-  <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{text}</div>
-);
-
-const toggle = (list: string[], id: string, on: boolean) => (on ? Array.from(new Set([...list, id])) : list.filter((x) => x !== id));
+function scopeSummary(scope: Scope, t: ReturnType<typeof useT>["settings"]["coding"]): string {
+  if (scope.mode === "selected") return t.scopeSelectedSummary(scope.domains.length);
+  return scope.exclude.length > 0 ? t.scopeExcludeSummary(scope.exclude.length) : t.scopeAllSummary;
+}
 
 /** Domain checkboxes: in "all" mode they pick exclusions, in "selected" mode the included domains. */
-function DomainScopePicker({ scope, onChange, invalid, excludeHelp }: {
-  scope: Scope; onChange: (next: Scope) => void; invalid: boolean; excludeHelp?: string;
+function DomainScopePicker({ scope, onChange, invalid }: {
+  scope: Scope; onChange: (next: Scope) => void; invalid: boolean;
 }) {
   const t = useT().settings.coding;
   const domains = useDomains();
   const excl = scope.mode === "all";
   return (
-    <div className="space-y-1.5">
-      {excl && <div className="text-xs font-medium text-stone-500">{t.exclude}</div>}
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-stone-500">{excl ? t.exclude : t.scopeTitle}</span>
+        <SegmentedControl<Mode> value={scope.mode} onChange={(mode) => onChange({ ...scope, mode })}
+          options={[{ value: "all", label: t.domainsAll }, { value: "selected", label: t.domainsSelected }]} />
+      </div>
       <div className="flex flex-wrap gap-2">
         {domains.list.map((d) => {
           const checked = excl ? scope.exclude.includes(d.id) : scope.domains.includes(d.id);
@@ -173,32 +147,18 @@ function DomainScopePicker({ scope, onChange, invalid, excludeHelp }: {
           );
         })}
       </div>
-      {excl && <p className="text-xs text-stone-400">{excludeHelp ?? t.excludeHelp}</p>}
       <FieldError message={invalid ? t.domainsNone : null} />
     </div>
   );
 }
 
-const ScopeModeControl = ({ value, onChange }: { value: Mode; onChange: (m: Mode) => void }) => {
-  const t = useT().settings.coding;
-  return <SegmentedControl<Mode> value={value} onChange={onChange} options={[{ value: "all", label: t.domainsAll }, { value: "selected", label: t.domainsSelected }]} />;
-};
-
-/** Group label separating code-task, non-code-task and shared settings. */
-const GroupLabel = ({ children }: { children: string }) => (
-  <div className="flex items-center gap-2 pt-1 text-xs font-medium text-stone-500">
-    <span className="shrink-0">{children}</span><span aria-hidden="true" className="h-px flex-1 bg-stone-200/80" />
-  </div>
-);
-
-/** Settings → 任务会话 → 分拣自动起草 (`auto_session_proposals`): the one switch for triage drafting code and non-code cards,
- *  its domain scope, card expiry and the drafting notification (no daily caps; the backend has a fixed runaway guard). */
-function TriageDraftSection({ draft, meta, errors, invalidScope, onChange }: {
-  draft: TriageDraft; meta: CodingLoopConfigResponse; errors: Partial<Record<DraftNumKey, string>>; invalidScope: boolean; onChange: (p: Partial<TriageDraft>) => void;
+/** Settings → 任务会话 → 分拣自动起草: collapses domain scope behind a 1-line summary until adjusted. */
+function TriageDraftSection({ draft, invalidScope, onChange }: {
+  draft: TriageDraft; invalidScope: boolean; onChange: (p: Partial<TriageDraft>) => void;
 }) {
   const t = useT().settings.coding;
-  const labels: Record<DraftNumKey, string> = { expire_days: t.draftExpireDays };
-  const off = draft.enabled ? "" : "opacity-65";
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const expanded = scopeOpen || invalidScope;
   return (
     <section className="space-y-3 rounded-xl border border-stone-200/90 bg-white p-4">
       <div>
@@ -208,34 +168,26 @@ function TriageDraftSection({ draft, meta, errors, invalidScope, onChange }: {
         </div>
         <p className="mt-1 text-xs leading-relaxed text-stone-500">{t.draftHelp}</p>
       </div>
-      <div className={`space-y-3 border-t border-stone-100 pt-3 transition-opacity ${off}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-sm font-medium text-stone-900">{t.scopeTitle}</div>
-          <ScopeModeControl value={draft.scope.mode} onChange={(mode) => onChange({ scope: { ...draft.scope, mode } })} />
+      <Collapsible open={draft.enabled}>
+        <div className="space-y-2.5 border-t border-stone-100 pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-stone-500">{t.scopeTitle} · <span className="font-medium text-stone-700">{scopeSummary(draft.scope, t)}</span></span>
+            <Button variant="ghost" size="xs" onClick={() => setScopeOpen((v) => !v)} className="text-stone-500 hover:text-stone-800">
+              {expanded ? t.collapse : t.adjust}
+            </Button>
+          </div>
+          <Collapsible open={expanded}>
+            <div className="pt-1">
+              <DomainScopePicker scope={draft.scope} invalid={invalidScope} onChange={(scope) => onChange({ scope })} />
+            </div>
+          </Collapsible>
         </div>
-        <DomainScopePicker scope={draft.scope} invalid={invalidScope} excludeHelp={t.draftExcludeHelp} onChange={(scope) => onChange({ scope })} />
-        <div className="space-y-3">
-          {DRAFT_NUM_KEYS.map((k) => {
-            const lim = meta.limits[`auto_draft.${k}`];
-            const hint = lim ? t.draftExpireHint(lim.min, lim.max) : undefined;
-            return (
-              <LabeledField key={k} label={labels[k]} hint={hint} error={errors[k]}>
-                <Input size="sm" type="number" min={lim?.min} max={lim?.max} value={draft.nums[k]} error={Boolean(errors[k])} className="w-28 font-mono"
-                  onChange={(e) => onChange({ nums: { ...draft.nums, [k]: e.target.value } })} />
-              </LabeledField>
-            );
-          })}
-        </div>
-        <div className="border-t border-stone-100 pt-3">
-          <Switch checked={draft.notify} onCheckedChange={(notify) => onChange({ notify })} label={t.draftNotify} />
-        </div>
-      </div>
+      </Collapsible>
     </section>
   );
 }
 
-/** Settings → 任务会话 → 全自动执行 (design task-sessions.md §15): per-domain manual / full-auto, the concurrency cap
- *  (the only throttle; no daily quota), the global pause, and the live queue (counts; the queued cards on demand). */
+/** Settings → 任务会话 → 按域全自动执行: hides concurrency / pause / queue until at least one domain or item is active. */
 function AutoModeSection({ draft, meta, errors, onChange }: {
   draft: AutoDraft; meta: CodingLoopConfigResponse; errors: Partial<Record<AutoNumKey, string>>; onChange: (p: Partial<AutoDraft>) => void;
 }) {
@@ -243,9 +195,9 @@ function AutoModeSection({ draft, meta, errors, onChange }: {
   const domains = useDomains();
   const [queueOpen, setQueueOpen] = useState(false);
   const st = meta.auto_status;
-  const labels: Record<AutoNumKey, string> = { max_running: t.maxRunning };
-  const helps: Record<AutoNumKey, string> = { max_running: t.maxRunningHelp(draft.nums.max_running) };
   const anyAuto = Object.values(draft.domains).some((m) => m === "auto");
+  const hasQueueActivity = Boolean(st && (st.queued > 0 || st.running > 0));
+  const showControls = anyAuto || draft.paused || hasQueueActivity || Object.keys(errors).length > 0;
   return (
     <section className="space-y-3 rounded-xl border border-stone-200/90 bg-white p-4">
       <div>
@@ -270,326 +222,180 @@ function AutoModeSection({ draft, meta, errors, onChange }: {
           </div>
         ))}
       </div>
-      <div className="space-y-3">
-        {AUTO_NUM_KEYS.map((k) => {
-          const lim = meta.limits[`auto_mode.${k}`];
-          return (
-            <LabeledField key={k} label={labels[k]} hint={lim ? t.range(lim.min, lim.max) : undefined} help={helps[k]} error={errors[k]}>
-              <Input size="sm" type="number" min={lim?.min} max={lim?.max} value={draft.nums[k]} error={Boolean(errors[k])} className="w-28 font-mono"
-                onChange={(e) => onChange({ nums: { ...draft.nums, [k]: e.target.value } })} />
-            </LabeledField>
-          );
-        })}
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-3">
-        <div className="min-w-0">
-          <div className="text-sm font-medium text-stone-900">{t.autoPaused}</div>
-          <p className="text-xs leading-relaxed text-stone-500">{t.autoPausedHelp}</p>
-        </div>
-        <Switch checked={draft.paused} onCheckedChange={(paused) => onChange({ paused })} aria-label={t.autoPaused} />
-      </div>
-      {st && (
-        <div className="border-t border-stone-100 pt-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => setQueueOpen((o) => !o)} disabled={st.queue.length === 0}
-              className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 transition hover:text-indigo-800 disabled:cursor-default disabled:text-stone-500">
-              {st.queue.length > 0 && (queueOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />)}
-              <span className="tabular-nums">{t.autoQueue(st.queued, st.running, st.max_running)}</span>
-            </button>
-          </div>
-          <Collapsible open={queueOpen && st.queue.length > 0}>
-            <ol className="mt-2 space-y-1">
-              {st.queue.map((q, i) => (
-                <li key={q.id} className="flex items-center gap-2 text-xs text-stone-600">
-                  <span className="w-4 shrink-0 text-right tabular-nums text-stone-400">{i + 1}</span>
-                  <Badge color={domains.colorOf(q.domain)}>{domains.shortOf(q.domain)}</Badge>
-                  <span className="min-w-0 truncate" title={q.title}>{q.title}</span>
-                  {q.waiting_inputs && (
-                    <Tooltip content={t.autoQueueWaitingTip([...q.waiting_inputs.files, ...(q.waiting_inputs.picks ?? [])])}>
-                      <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-2xs font-medium text-amber-700">{t.autoQueueWaiting}</span>
-                    </Tooltip>
-                  )}
-                </li>
-              ))}
-            </ol>
-          </Collapsible>
-        </div>
-      )}
-    </section>
-  );
-}
-
-// Mirrors backend `runners::valid_runner_name`: 1–48 chars of a–z, 0–9, -, _, not starting with "-".
-const EXT_NAME_RE = /^[a-z0-9_][a-z0-9_-]{0,47}$/;
-// Mirrors backend `put_api` / `managed_cli::timeout_secs` clamp.
-const TIMEOUT_MIN = 60;
-const TIMEOUT_MAX = 7200;
-
-/** Settings → 任务会话 → 任务执行器 (`config/runtime.json → task_runner`): choose built-in CLI runner or external plugin. */
-function TaskRunnerSection({ onToast, onSaved }: { onToast: ToastFn; onSaved: () => void }) {
-  const t = useT().settings.coding;
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [errorText, setErrorText] = useState("");
-  const [data, setData] = useState<RunnersConfigResponse | null>(null);
-  const [active, setActive] = useState("codex");
-  const [timeoutStr, setTimeoutStr] = useState("1800");
-  const [external, setExternal] = useState<Record<string, ExternalRunnerConfig>>({});
-  const [addOpen, setAddOpen] = useState(false);
-  const [extName, setExtName] = useState("");
-  const [extLabel, setExtLabel] = useState("");
-  const [extCommand, setExtCommand] = useState("");
-  const [extArgs, setExtArgs] = useState("");
-  const [extError, setExtError] = useState("");
-
-  const apply = (res: RunnersConfigResponse) => {
-    setData(res);
-    setActive(res.active || "codex");
-    setTimeoutStr(String(res.timeout_secs || 1800));
-    setExternal(res.external ?? {});
-  };
-
-  const load = useCallback(async () => {
-    setLoading(true); setErrorText("");
-    try {
-      apply(await fetchRunners());
-    } catch (err) {
-      setErrorText(errMsg(err, tr().settings.coding.runnerLoadFailed));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
-
-  const timeoutInvalid = !inRange(timeoutStr, TIMEOUT_MIN, TIMEOUT_MAX);
-  const dirty = useMemo(() => {
-    if (!data) return false;
-    return active !== data.active || timeoutStr !== String(data.timeout_secs) || JSON.stringify(external) !== JSON.stringify(data.external ?? {});
-  }, [data, active, timeoutStr, external]);
-
-  const rows = useMemo(() => {
-    const base = data?.runners ?? [];
-    const byId = new Map(base.map((r) => [r.id, r]));
-    const out = base.filter((r) => r.builtin || (r.id.startsWith("external:") && r.id.slice(9) in external));
-    for (const [name, cfg] of Object.entries(external)) {
-      const id = `external:${name}`;
-      if (!byId.has(id)) {
-        out.push({
-          id, label: cfg.label || name, active: active === id, available: true, builtin: false,
-          capabilities: { id, label: cfg.label || name, manages_worktree: false, supports_followup: false, supports_design_mode: false, supports_model_catalog: false, supports_open_external: false },
-        });
-      }
-    }
-    return out;
-  }, [data, external, active]);
-
-  function addExternal() {
-    const name = extName.trim(), command = extCommand.trim();
-    if (!EXT_NAME_RE.test(name) || !command) { setExtError(t.runnerExternalNeedFields); return; }
-    const args = extArgs.trim() ? extArgs.trim().split(/\s+/) : [];
-    const label = extLabel.trim() || undefined;
-    setExternal((prev) => ({ ...prev, [name]: { command, ...(args.length ? { args } : {}), ...(label ? { label } : {}) } }));
-    setExtName(""); setExtLabel(""); setExtCommand(""); setExtArgs(""); setExtError(""); setAddOpen(false);
-  }
-
-  function removeExternal(name: string) {
-    setExternal((prev) => {
-      const next = { ...prev };
-      delete next[name];
-      return next;
-    });
-    if (active === `external:${name}`) setActive("codex");
-  }
-
-  async function handleSave() {
-    if (!dirty || timeoutInvalid || saving) return;
-    setSaving(true); setErrorText("");
-    try {
-      const res = await saveRunners({ active, timeout_secs: Number(timeoutStr), external });
-      apply(res);
-      invalidateRunnerModelsCache();
-      onSaved();
-      onToast(t.runnerSaved);
-    } catch (err) {
-      setErrorText(errMsg(err, t.runnerSaveFailed));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <section className="space-y-3 rounded-xl border border-stone-200/90 bg-white p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <Terminal className="h-4 w-4 text-stone-700" />
-            <h3 className="text-sm font-semibold text-stone-900">{t.runnerTitle}</h3>
-          </div>
-          <p className="mt-1 text-xs leading-relaxed text-stone-500">{t.runnerHelp}</p>
-        </div>
-        <Button variant="secondary" size="xs" loading={loading} onClick={() => void load()}>
-          {!loading && <RefreshCw className="h-3 w-3" />}{t.runnerRefresh}
-        </Button>
-      </div>
-
-      {errorText && <ErrorAlert text={errorText} />}
-
-      {loading && !data ? (
-        <Skeleton className="h-28 w-full rounded-lg" />
-      ) : (
-        <>
-          <div className="divide-y divide-stone-100 overflow-hidden rounded-lg border border-stone-200/80">
-            {rows.map((r) => {
-              const selected = active === r.id;
-              const extKey = r.id.startsWith("external:") ? r.id.slice(9) : null;
-              const caps = r.capabilities;
-              return (
-                <div key={r.id} className={`flex flex-wrap items-start gap-3 px-3 py-2.5 transition-colors ${selected ? "bg-indigo-50/45" : "hover:bg-stone-50/70"}`}>
-                  <button
-                    type="button"
-                    onClick={() => setActive(r.id)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 text-left"
-                  >
-                    <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${selected ? "border-indigo-600 bg-indigo-600 text-white" : "border-stone-300 bg-white"}`}>
-                      {selected && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-                    </span>
-                    <span className="min-w-0 flex-1 space-y-1">
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-sm font-medium text-stone-900">{r.label}</span>
-                        <span className="font-mono text-2xs text-stone-400">{r.id}</span>
-                        <Badge tone={r.builtin ? "neutral" : "indigo"}>{r.builtin ? t.runnerBuiltin : t.runnerExternal}</Badge>
-                        <span className="inline-flex items-center gap-1 text-xs">
-                          <StatusDot ok={r.available} warn={!r.available} />
-                          <span className={r.available ? "text-emerald-700" : "text-amber-700"}>{r.available ? t.runnerAvailable : t.runnerUnavailable}</span>
-                        </span>
-                      </span>
-                      <span className="flex flex-wrap items-center gap-1">
-                        {caps.manages_worktree && <Badge>{t.runnerCapWorktree}</Badge>}
-                        {caps.supports_followup && <Badge>{t.runnerCapFollowup}</Badge>}
-                        {caps.supports_design_mode && <Badge>{t.runnerCapDesign}</Badge>}
-                        {caps.supports_model_catalog && <Badge>{t.runnerCapModels}</Badge>}
-                        {caps.supports_open_external && <Badge>{t.runnerCapExternalUi}</Badge>}
-                      </span>
-                      {!r.available && r.error && <span className="block text-xs text-amber-700">{r.error}</span>}
-                    </span>
-                  </button>
-                  {extKey && (
-                    <Tooltip content={t.runnerExternalRemove}>
-                      <Button variant="danger-ghost" size="icon-xs" aria-label={t.runnerExternalRemove} onClick={() => removeExternal(extKey)}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </Tooltip>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-end justify-between gap-3 border-t border-stone-100 pt-3">
-            <LabeledField label={t.runnerTimeout} hint={t.runnerTimeoutHint} error={timeoutInvalid ? t.outOfRange(TIMEOUT_MIN, TIMEOUT_MAX) : undefined}>
-              <Input size="sm" type="number" min={TIMEOUT_MIN} max={TIMEOUT_MAX} value={timeoutStr} error={timeoutInvalid} className="w-32 font-mono"
-                onChange={(e) => setTimeoutStr(e.target.value)} />
-            </LabeledField>
-            <Button variant="secondary" size="xs" onClick={() => { setAddOpen((o) => !o); setExtError(""); }}>
-              <Plus className="h-3 w-3" />{t.runnerExternalAdd}
-            </Button>
-          </div>
-
-          <Collapsible open={addOpen}>
-            <div className="space-y-2.5 rounded-lg border border-stone-200/80 bg-stone-50/60 p-3">
-              <div className="text-xs font-medium text-stone-700">{t.runnerExternalTitle}</div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <LabeledField label={t.runnerExternalName}>
-                  <Input size="sm" value={extName} onChange={(e) => setExtName(e.target.value)} placeholder={t.runnerExternalNamePlaceholder} className="bg-white font-mono" />
-                </LabeledField>
-                <LabeledField label={t.runnerExternalLabel}>
-                  <Input size="sm" value={extLabel} onChange={(e) => setExtLabel(e.target.value)} placeholder={t.runnerExternalLabelPlaceholder} className="bg-white" />
-                </LabeledField>
-                <LabeledField label={t.runnerExternalCommand}>
-                  <Input size="sm" value={extCommand} onChange={(e) => setExtCommand(e.target.value)} placeholder={t.runnerExternalCommandPlaceholder} className="bg-white font-mono" />
-                </LabeledField>
-                <LabeledField label={t.runnerExternalArgs}>
-                  <Input size="sm" value={extArgs} onChange={(e) => setExtArgs(e.target.value)} placeholder={t.runnerExternalArgsPlaceholder} className="bg-white font-mono" />
-                </LabeledField>
-              </div>
-              <FieldError message={extError || null} />
-              <div className="flex justify-end gap-1.5">
-                <Button variant="ghost" size="xs" onClick={() => setAddOpen(false)}>{t.revert}</Button>
-                <Button variant="secondary" size="xs" onClick={addExternal}>{t.runnerExternalAddBtn}</Button>
-              </div>
+      <Collapsible open={showControls}>
+        <div className="space-y-3 border-t border-stone-100 pt-3">
+          {(anyAuto || Object.keys(errors).length > 0) && AUTO_NUM_KEYS.map((k) => {
+            const lim = meta.limits[`auto_mode.${k}`];
+            return (
+              <LabeledField key={k} label={t.maxRunning} hint={lim ? t.range(lim.min, lim.max) : undefined} help={t.maxRunningHelp(draft.nums[k])} error={errors[k]}>
+                <Input size="sm" type="number" min={lim?.min} max={lim?.max} value={draft.nums[k]} error={Boolean(errors[k])} className="w-28 font-mono"
+                  onChange={(e) => onChange({ nums: { ...draft.nums, [k]: e.target.value } })} />
+              </LabeledField>
+            );
+          })}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-stone-900">{t.autoPaused}</div>
+              <p className="text-xs text-stone-500">{t.autoPausedHelp}</p>
             </div>
-          </Collapsible>
-
-          {dirty && (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-2.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700"><StatusDot warn />{t.unsaved}</span>
-              <div className="flex items-center gap-1.5">
-                <Button variant="secondary" size="xs" disabled={saving} onClick={() => { if (data) apply(data); setErrorText(""); }}>
-                  <RotateCcw className="h-3 w-3" />{t.revert}
-                </Button>
-                <Button variant="primary" size="xs" loading={saving} disabled={timeoutInvalid} onClick={() => void handleSave()}>
-                  {saving ? t.saving : t.runnerSave}
-                </Button>
-              </div>
+            <Switch checked={draft.paused} onCheckedChange={(paused) => onChange({ paused })} aria-label={t.autoPaused} />
+          </div>
+          {st && (anyAuto || hasQueueActivity) && (
+            <div className="border-t border-stone-100 pt-2.5">
+              <button type="button" onClick={() => setQueueOpen((o) => !o)} disabled={st.queue.length === 0}
+                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 transition hover:text-indigo-800 disabled:cursor-default disabled:text-stone-500">
+                {st.queue.length > 0 && (queueOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />)}
+                <span className="tabular-nums">{t.autoQueue(st.queued, st.running, st.max_running)}</span>
+              </button>
+              <Collapsible open={queueOpen && st.queue.length > 0}>
+                <ol className="mt-2 space-y-1">
+                  {st.queue.map((q, i) => (
+                    <li key={q.id} className="flex items-center gap-2 text-xs text-stone-600">
+                      <span className="w-4 shrink-0 text-right tabular-nums text-stone-400">{i + 1}</span>
+                      <Badge color={domains.colorOf(q.domain)}>{domains.shortOf(q.domain)}</Badge>
+                      <span className="min-w-0 truncate" title={q.title}>{q.title}</span>
+                      {q.spawn && <Badge tone="indigo">{t.autoQueueSpawn}</Badge>}
+                      {q.waiting_inputs && (
+                        <Tooltip content={t.autoQueueWaitingTip([...q.waiting_inputs.files, ...(q.waiting_inputs.picks ?? [])])}>
+                          <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-2xs font-medium text-amber-700">{t.autoQueueWaiting}</span>
+                        </Tooltip>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </Collapsible>
             </div>
           )}
-        </>
-      )}
+        </div>
+      </Collapsible>
     </section>
   );
 }
 
-/** Settings → 任务会话 → 默认模型 (design task-sessions.md §16): the global default and one model per task type, each
- *  picked from the active runner's catalog; type rows may follow the global default or stop at the runner's own default. */
-function ModelsSection({ draft, saved, stale, onChange, refreshKey }: {
-  draft: TaskModelsConfig; saved: TaskModelsConfig; stale: string[]; onChange: (p: Partial<TaskModelsConfig>) => void; refreshKey: number;
+/** Settings → 任务会话 → 自动验收: merges code & non-code verification into one card with on-demand scope controls. */
+function VerificationSection({ draft, meta, domainsInvalid, generalDomainsInvalid, onPatch, onPatchGeneral }: {
+  draft: Draft; meta: CodingLoopConfigResponse; domainsInvalid: boolean; generalDomainsInvalid: boolean;
+  onPatch: (p: Partial<Draft>) => void; onPatchGeneral: (p: Partial<GeneralDraft>) => void;
 }) {
   const t = useT().settings.coding;
-  const tp = useT().verify.picker;
-  const [runnerModels, setRunnerModels] = useState<RunnerModelsResponse | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    void loadRunnerModelsCached().then((res) => { if (!cancelled) setRunnerModels(res); }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [refreshKey]);
-  const globalSummary = draft.default ? runnerModelLabel(runnerModels, draft.default.provider, draft.default.model) : tp.runnerDefault;
+  const domains = useDomains();
+  const [codeScopeOpen, setCodeScopeOpen] = useState(false);
+  const [genScopeOpen, setGenScopeOpen] = useState(false);
+
+  const codeScope: Scope = { mode: draft.domainsMode, domains: draft.domains, exclude: draft.exclude };
+  const scopeDomains = draft.domainsMode === "all" ? domains.list.map((d) => d.id).filter((id) => !draft.exclude.includes(id)) : draft.domains;
+  const repoRows = meta.repos.filter((r) => draft.repos.includes(r.path) || r.domains.some((d) => scopeDomains.includes(d)));
+  const reposSummary = draft.reposMode === "all" ? t.reposAllSummary : t.reposSelectedSummary(draft.repos.length);
+  const codeNeedsAttention = domainsInvalid || (draft.reposMode === "selected" && draft.repos.length === 0);
+  const codeExpanded = codeScopeOpen || codeNeedsAttention;
+  const genExpanded = genScopeOpen || generalDomainsInvalid;
+  const gen = draft.general;
+
   return (
     <section className="space-y-3 rounded-xl border border-stone-200/90 bg-white p-4">
-      <div>
-        <h3 className="text-sm font-semibold text-stone-900">{t.modelsTitle}</h3>
-        <p className="mt-1 text-xs leading-relaxed text-stone-500">{t.modelsHelp}</p>
-      </div>
-      <div className="divide-y divide-stone-100 overflow-hidden rounded-lg border border-stone-200/80">
-        {MODEL_KEYS.map((k) => {
-          const v = draft[k];
-          const isStale = stale.includes(k) && JSON.stringify(v) === JSON.stringify(saved[k]);
-          return (
-            <div key={k} className="grid grid-cols-1 items-center gap-2 px-3 py-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
-              <div className="min-w-0">
-                <div className="text-sm font-medium text-stone-900">{t.modelsRows[k]}</div>
-                <p className="text-xs leading-relaxed text-stone-500">{t.modelsRowHelp[k]}</p>
-              </div>
-              <div className="min-w-0 space-y-1">
-                <RunnerModelPicker
-                  runnerModels={runnerModels} value={selOf(v)} onChange={(s) => onChange({ [k]: valueOf(k, s) })}
-                  inherit={k === "default" ? undefined : { label: t.followGlobal, summary: globalSummary, active: v === null, onPick: () => onChange({ [k]: null }) }}
-                />
-                <FieldError message={(isStale && t.modelStale) || (incompleteModel(v) && tp.pickModel) || null} />
-              </div>
+      <h3 className="text-sm font-semibold text-stone-900">{t.verifyTitle}</h3>
+
+      <div className="space-y-2.5 border-t border-stone-100 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-stone-900">{t.enable}</div>
+            <p className="text-xs leading-relaxed text-stone-500">{t.enableHelp}</p>
+          </div>
+          <Switch checked={draft.enabled} onCheckedChange={(enabled) => onPatch({ enabled })} aria-label={t.enable} />
+        </div>
+        <Collapsible open={draft.enabled}>
+          <div className="space-y-3 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-stone-500">
+                {t.scopeTitle} · <span className="font-medium text-stone-700">{scopeSummary(codeScope, t)} · {reposSummary}</span>
+              </span>
+              <Button variant="ghost" size="xs" onClick={() => setCodeScopeOpen((v) => !v)} className="text-stone-500 hover:text-stone-800">
+                {codeExpanded ? t.collapse : t.adjust}
+              </Button>
             </div>
-          );
-        })}
+            <Collapsible open={codeExpanded}>
+              <div className="space-y-3 rounded-lg border border-stone-200/80 bg-stone-50/50 p-3">
+                <DomainScopePicker scope={codeScope} invalid={domainsInvalid}
+                  onChange={(s) => onPatch({ domainsMode: s.mode, domains: s.domains, exclude: s.exclude })} />
+                <div className="space-y-2 border-t border-stone-200/70 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-stone-500">{t.reposTitle}</span>
+                    <SegmentedControl<Mode> value={draft.reposMode} onChange={(reposMode) => onPatch({ reposMode })}
+                      options={[{ value: "all", label: t.reposAll }, { value: "selected", label: t.reposSelected }]} />
+                  </div>
+                  {draft.reposMode === "selected" && (
+                    <div className="space-y-2">
+                      <p className="text-xs text-stone-500">{t.reposHelp}</p>
+                      {draft.repos.length === 0 && (
+                        <div role="alert" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{t.reposNone}
+                        </div>
+                      )}
+                      {repoRows.length === 0 ? <p className="text-xs text-stone-400">{t.reposEmpty}</p> : (
+                        <div className="divide-y divide-stone-100 overflow-hidden rounded-lg border border-stone-200/80 bg-white">
+                          {repoRows.map((r) => (
+                            <label key={r.path} className="flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors hover:bg-stone-50/70">
+                              <Checkbox checked={draft.repos.includes(r.path)} onCheckedChange={(on) => onPatch({ repos: toggle(draft.repos, r.path, on) })} />
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-sm font-medium text-stone-900">{r.name}</span>
+                                <span className="block truncate font-mono text-xs text-stone-400" title={r.path}>{r.path}</span>
+                              </span>
+                              {r.auto_rework && <Tooltip content={t.autoReworkTip}><span className="inline-flex"><Badge tone="indigo">{t.autoRework}</Badge></span></Tooltip>}
+                              {r.domains.length === 0 && <Badge>{t.unregistered}</Badge>}
+                              {r.domains.map((d) => <Badge key={d} color={domains.colorOf(d)}>{domains.shortOf(d)}</Badge>)}
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </Collapsible>
+          </div>
+        </Collapsible>
+      </div>
+
+      <div className="space-y-2.5 border-t border-stone-100 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-medium text-stone-900">{t.generalEnable}</div>
+            <p className="text-xs leading-relaxed text-stone-500">{t.generalEnableHelp}</p>
+          </div>
+          <Switch checked={gen.enabled} onCheckedChange={(enabled) => onPatchGeneral({ enabled })} aria-label={t.generalEnable} />
+        </div>
+        <Collapsible open={gen.enabled}>
+          <div className="space-y-2.5 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-stone-700">{t.autoRework}</div>
+                <p className="text-xs text-stone-400">{t.generalAutoReworkHelp}</p>
+              </div>
+              <Switch checked={gen.auto_rework} onCheckedChange={(auto_rework) => onPatchGeneral({ auto_rework })} aria-label={t.autoRework} />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-stone-500">{t.scopeTitle} · <span className="font-medium text-stone-700">{scopeSummary(gen.scope, t)}</span></span>
+              <Button variant="ghost" size="xs" onClick={() => setGenScopeOpen((v) => !v)} className="text-stone-500 hover:text-stone-800">
+                {genExpanded ? t.collapse : t.adjust}
+              </Button>
+            </div>
+            <Collapsible open={genExpanded}>
+              <div className="rounded-lg border border-stone-200/80 bg-stone-50/50 p-3">
+                <DomainScopePicker scope={gen.scope} invalid={generalDomainsInvalid} onChange={(scope) => onPatchGeneral({ scope })} />
+              </div>
+            </Collapsible>
+          </div>
+        </Collapsible>
       </div>
     </section>
   );
 }
 
-/** Settings → Coding loop: task runner & loop settings, plus the worktree inventory tab. */
+/** Settings → 任务会话: runner & models, auto-draft & full-auto, unified verification, advanced options, and workspaces tab. */
 export function CodingLoopPanel({ onToast, onDirtyChange }: {
   onToast: ToastFn; onDirtyChange?: (dirty: boolean) => void;
 }) {
   const t = useT().settings.coding;
-  const domains = useDomains();
   const [tab, setTab] = useState<Tab>("settings");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -597,8 +403,21 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
   const [meta, setMeta] = useState<CodingLoopConfigResponse | null>(null);
   const [saved, setSaved] = useState<Draft | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [runnerDirty, setRunnerDirty] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0);
+  const [runnerModels, setRunnerModels] = useState<RunnerModelsResponse | null>(null);
+  const [runnerModelsError, setRunnerModelsError] = useState("");
+  const [dismissedSuggest, setDismissedSuggest] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setRunnerModelsError("");
+    loadRunnerModelsCached()
+      .then((res) => { if (!cancelled) setRunnerModels(res); })
+      .catch((err) => { if (!cancelled) setRunnerModelsError(errMsg(err, tr().settings.coding.modelsLoadFailed)); });
+    return () => { cancelled = true; };
+  }, [modelsRefreshKey]);
 
   const apply = (res: CodingLoopConfigResponse) => {
     setMeta(res);
@@ -618,8 +437,20 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
   }, []);
   useEffect(() => { void load(); }, [load]);
 
+  useEffect(() => {
+    if (!meta || !runnerModels || !saved || !draft) return;
+    const next = rebaseModels(saved, draft, meta.config, runnerModels);
+    if (JSON.stringify(next.saved) !== JSON.stringify(saved)) setSaved(next.saved);
+    if (JSON.stringify(next.draft) !== JSON.stringify(draft)) setDraft(next.draft);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new config / model list re-derives
+  }, [meta, runnerModels]);
+
+  const suggestion = useMemo(() => (meta && runnerModels ? deriveCarryOver(meta.config, runnerModels) : null), [meta, runnerModels]);
+  const suggestionShown = Boolean(suggestion && draft && runnerModels?.runner_id && !dismissedSuggest.includes(runnerModels.runner_id)
+    && draft.modelsRunner === runnerModels.runner_id && !sameModels(draft.models, suggestion.models));
+
   const dirty = useMemo(() => Boolean(saved && draft && JSON.stringify(saved) !== JSON.stringify(draft)), [saved, draft]);
-  useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
+  useEffect(() => { onDirtyChange?.(dirty || runnerDirty); }, [dirty, runnerDirty, onDirtyChange]);
 
   const numErrors = useMemo(() => {
     const out: Partial<Record<NumKey, string>> = {};
@@ -627,15 +458,6 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
     for (const k of NUM_KEYS) {
       const { min, max } = meta.limits[k];
       if (!inRange(draft.nums[k], min, max)) out[k] = t.outOfRange(min, max);
-    }
-    return out;
-  }, [draft, meta, t]);
-  const mbErrors = useMemo(() => {
-    const out: Partial<Record<MbKey, string>> = {};
-    if (!draft || !meta) return out;
-    for (const k of MB_KEYS) {
-      const lim = meta.limits[`general.${k}`];
-      if (lim && !inRange(draft.general.mb[k], lim.min, lim.max)) out[k] = t.outOfRange(lim.min, lim.max);
     }
     return out;
   }, [draft, meta, t]);
@@ -657,12 +479,13 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
     }
     return out;
   }, [draft, meta, t]);
+
   const triageDomainsInvalid = Boolean(draft && draft.triage.scope.mode === "selected" && draft.triage.scope.domains.length === 0);
   const domainsInvalid = Boolean(draft && draft.domainsMode === "selected" && draft.domains.length === 0);
   const generalDomainsInvalid = Boolean(draft && draft.general.scope.mode === "selected" && draft.general.scope.domains.length === 0);
   const modelsInvalid = Boolean(draft && MODEL_KEYS.some((k) => incompleteModel(draft.models[k])));
-  const invalid = modelsInvalid || domainsInvalid || generalDomainsInvalid || triageDomainsInvalid || Object.keys(numErrors).length > 0
-    || Object.keys(mbErrors).length > 0 || Object.keys(autoErrors).length > 0 || Object.keys(draftErrors).length > 0;
+  const advInvalid = Object.keys(numErrors).length > 0 || Object.keys(draftErrors).length > 0;
+  const invalid = modelsInvalid || domainsInvalid || generalDomainsInvalid || triageDomainsInvalid || advInvalid || Object.keys(autoErrors).length > 0;
 
   const patch = (p: Partial<Draft>) => setDraft((d) => (d ? { ...d, ...p } : d));
   const patchGeneral = (p: Partial<GeneralDraft>) => setDraft((d) => (d ? { ...d, general: { ...d.general, ...p } } : d));
@@ -674,10 +497,9 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
     if (!saved || !draft || !meta || invalid || saving) return;
     setSaving(true); setErrorText("");
     try {
-      const patchBody = buildPatch(saved, draft);
+      const patchBody = buildPatch(saved, draft, meta.config, runnerModels);
       apply(await saveCodingLoopConfig(patchBody, meta.version));
-      // Cards preview their default model from the models list; fetch it again after the defaults changed.
-      if (patchBody.models) { invalidateRunnerModelsCache(); setModelsRefreshKey((n) => n + 1); }
+      if (patchBody.models_by_runner) { invalidateRunnerModelsCache(); setModelsRefreshKey((n) => n + 1); }
       onToast(t.saved);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -693,7 +515,7 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
 
   const header = (
     <SegmentedControl size="md" value={tab} onChange={setTab} options={[
-      { value: "settings", label: <span className="inline-flex items-center gap-1.5">{t.tabs.settings}{dirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-label={t.unsaved} />}</span> },
+      { value: "settings", label: <span className="inline-flex items-center gap-1.5">{t.tabs.settings}{(dirty || runnerDirty) && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-label={t.unsaved} />}</span> },
       { value: "worktree", label: t.tabs.worktree },
     ]} />
   );
@@ -726,133 +548,45 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
     );
   }
 
-  // Repositories worth listing: those in the effective domain scope, plus anything already selected.
-  const scopeDomains = draft.domainsMode === "all" ? domains.list.map((d) => d.id).filter((id) => !draft.exclude.includes(id)) : draft.domains;
-  const repoRows = meta.repos.filter((r) => draft.repos.includes(r.path) || r.domains.some((d) => scopeDomains.includes(d)));
-  const off = draft.enabled ? "" : "opacity-65";
-  const gen = draft.general;
-  const genOff = gen.enabled ? "" : "opacity-65";
-  const sharedOff = draft.enabled || gen.enabled ? "" : "opacity-65";
+  const advExpanded = advancedOpen || advInvalid;
+  const expireLim = meta.limits["auto_draft.expire_days"];
 
   return (
     <div className="space-y-4">
       {header}
-
       {errorText && <ErrorAlert text={errorText} />}
 
-      <GroupLabel>{t.groupRunner}</GroupLabel>
-      <TaskRunnerSection onToast={onToast} onSaved={() => setModelsRefreshKey((n) => n + 1)} />
-
-      <GroupLabel>{t.groupDraft}</GroupLabel>
-      <TriageDraftSection draft={draft.triage} meta={meta} errors={draftErrors} invalidScope={triageDomainsInvalid} onChange={patchTriage} />
-
-      <GroupLabel>{t.groupAuto}</GroupLabel>
+      <TaskRunnerSection onToast={onToast} onSaved={() => setModelsRefreshKey((n) => n + 1)} onDirtyChange={setRunnerDirty} />
+      <ModelsSection
+        runnerModels={runnerModels} loadError={runnerModelsError} draft={draft.models} saved={saved?.models ?? draft.models}
+        suggestion={suggestionShown ? suggestion : null} onChange={patchModels}
+        onApplySuggestion={() => { if (suggestion) patch({ models: { ...suggestion.models } }); }}
+        onDismissSuggestion={() => { const id = runnerModels?.runner_id; if (id) setDismissedSuggest((l) => [...l, id]); }}
+      />
+      <TriageDraftSection draft={draft.triage} invalidScope={triageDomainsInvalid} onChange={patchTriage} />
       <AutoModeSection draft={draft.auto} meta={meta} errors={autoErrors} onChange={patchAuto} />
-
-      <GroupLabel>{t.groupModels}</GroupLabel>
-      <ModelsSection draft={draft.models} saved={saved?.models ?? draft.models} stale={meta.stale_models ?? []} onChange={patchModels} refreshKey={modelsRefreshKey} />
-
-      <GroupLabel>{t.groupCode}</GroupLabel>
-
-      <section className="rounded-xl border border-stone-200/90 bg-white p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-semibold text-stone-900">{t.enable}</h3>
-          <Switch checked={draft.enabled} onCheckedChange={(enabled) => patch({ enabled })} aria-label={t.enable} />
-        </div>
-        <p className="mt-1 text-xs leading-relaxed text-stone-500">{t.enableHelp}</p>
-      </section>
-
-      <section className={`space-y-3 rounded-xl border border-stone-200/90 bg-white p-4 transition-opacity ${off}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-stone-900">{t.scopeTitle}</h3>
-          <ScopeModeControl value={draft.domainsMode} onChange={(domainsMode) => patch({ domainsMode })} />
-        </div>
-        <DomainScopePicker scope={{ mode: draft.domainsMode, domains: draft.domains, exclude: draft.exclude }} invalid={domainsInvalid}
-          onChange={(s) => patch({ domains: s.domains, exclude: s.exclude })} />
-      </section>
-
-      <section className={`space-y-3 rounded-xl border border-stone-200/90 bg-white p-4 transition-opacity ${off}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-stone-900">{t.reposTitle}</h3>
-          <SegmentedControl<Mode> value={draft.reposMode} onChange={(reposMode) => patch({ reposMode })}
-            options={[{ value: "all", label: t.reposAll }, { value: "selected", label: t.reposSelected }]} />
-        </div>
-        <p className="text-xs leading-relaxed text-stone-500">{t.reposHelp}</p>
-        {draft.reposMode === "selected" && (
-          <div className="space-y-2">
-            {draft.repos.length === 0 && (
-              <div role="alert" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{t.reposNone}
-              </div>
-            )}
-            {repoRows.length === 0 ? <p className="text-xs text-stone-400">{t.reposEmpty}</p> : (
-              <div className="divide-y divide-stone-100 overflow-hidden rounded-lg border border-stone-200/80">
-                {repoRows.map((r) => (
-                  <label key={r.path} className="flex cursor-pointer items-center gap-2.5 px-3 py-2 transition-colors hover:bg-stone-50/70">
-                    <Checkbox checked={draft.repos.includes(r.path)} onCheckedChange={(on) => patch({ repos: toggle(draft.repos, r.path, on) })} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium text-stone-900">{r.name}</span>
-                      <span className="block truncate font-mono text-xs text-stone-400" title={r.path}>{r.path}</span>
-                    </span>
-                    {r.auto_rework && <Tooltip content={t.autoReworkTip}><span className="inline-flex"><Badge tone="indigo">{t.autoRework}</Badge></span></Tooltip>}
-                    {r.domains.length === 0 && <Badge>{t.unregistered}</Badge>}
-                    {r.domains.map((d) => <Badge key={d} color={domains.colorOf(d)}>{domains.shortOf(d)}</Badge>)}
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
-      <GroupLabel>{t.groupGeneral}</GroupLabel>
-
-      <section className="rounded-xl border border-stone-200/90 bg-white p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 className="text-sm font-semibold text-stone-900">{t.generalEnable}</h3>
-          <Switch checked={gen.enabled} onCheckedChange={(enabled) => patchGeneral({ enabled })} aria-label={t.generalEnable} />
-        </div>
-        <p className="mt-1 text-xs leading-relaxed text-stone-500">{t.generalEnableHelp}</p>
-      </section>
-
-      <section className={`space-y-3 rounded-xl border border-stone-200/90 bg-white p-4 transition-opacity ${genOff}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-stone-900">{t.scopeTitle}</h3>
-          <ScopeModeControl value={gen.scope.mode} onChange={(mode) => patchGeneral({ scope: { ...gen.scope, mode } })} />
-        </div>
-        <DomainScopePicker scope={gen.scope} invalid={generalDomainsInvalid} onChange={(scope) => patchGeneral({ scope })} />
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-3">
-          <div className="min-w-0">
-            <div className="text-sm font-medium text-stone-900">{t.autoRework}</div>
-            <p className="text-xs leading-relaxed text-stone-500">{t.generalAutoReworkHelp}</p>
-          </div>
-          <Switch checked={gen.auto_rework} onCheckedChange={(auto_rework) => patchGeneral({ auto_rework })} aria-label={t.autoRework} />
-        </div>
-      </section>
-
-      <GroupLabel>{t.groupShared}</GroupLabel>
-
-      <section className={`space-y-2 rounded-xl border border-stone-200/90 bg-white p-4 transition-opacity ${sharedOff}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-stone-900">{t.effortTitle}</h3>
-          <SegmentedControl value={draft.effort} onChange={(effort) => patch({ effort })}
-            options={meta.efforts.map((e) => ({ value: e, label: t.efforts[e] ?? e }))} />
-        </div>
-        <p className="text-xs leading-relaxed text-stone-500">{t.effortHelp}</p>
-      </section>
+      <VerificationSection
+        draft={draft} meta={meta} domainsInvalid={domainsInvalid} generalDomainsInvalid={generalDomainsInvalid}
+        onPatch={patch} onPatchGeneral={patchGeneral}
+      />
 
       <div className="overflow-hidden rounded-xl border border-stone-200/90 bg-white">
-        <button type="button" onClick={() => setAdvancedOpen((o) => !o)} className="flex w-full items-center gap-1.5 px-4 py-2.5 text-left text-xs font-medium text-stone-600 transition hover:text-stone-900">
-          {advancedOpen ? <ChevronDown className="h-3.5 w-3.5 text-stone-400" /> : <ChevronRight className="h-3.5 w-3.5 text-stone-400" />}
+        <button type="button" onClick={() => setAdvancedOpen((o) => !o)} aria-expanded={advExpanded}
+          className="flex w-full cursor-pointer items-center gap-1.5 px-4 py-2.5 text-left text-xs font-medium text-stone-600 transition hover:text-stone-900">
+          {advExpanded ? <ChevronDown className="h-3.5 w-3.5 text-stone-400" /> : <ChevronRight className="h-3.5 w-3.5 text-stone-400" />}
           <span>{t.advanced}</span>
-          {!advancedOpen && <span className="truncate font-normal text-stone-400">{t.advancedSummary(Number(draft.nums.max_fix_rounds), Number(draft.nums.budget_minutes))}</span>}
+          {!advExpanded && (
+            <span className="truncate font-normal tabular-nums text-stone-400">
+              {t.advancedSummary(Number(draft.nums.max_fix_rounds), Number(draft.nums.budget_minutes), Number(draft.triage.nums.expire_days))}
+            </span>
+          )}
         </button>
-        <Collapsible open={advancedOpen}>
+        <Collapsible open={advExpanded}>
           <div className="space-y-3 border-t border-stone-100 p-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               {NUM_KEYS.map((k) => {
                 const { min, max } = meta.limits[k];
-                const label = { max_fix_rounds: t.maxFixRounds, budget_minutes: t.budgetMinutes, max_llm_calls: t.maxLlmCalls }[k];
+                const label = { max_fix_rounds: t.maxFixRounds, budget_minutes: t.budgetMinutes }[k];
                 return (
                   <LabeledField key={k} label={label} hint={t.range(min, max)} error={numErrors[k]}>
                     <Input size="sm" type="number" min={min} max={max} value={draft.nums[k]} error={Boolean(numErrors[k])} className="font-mono"
@@ -860,19 +594,13 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
                   </LabeledField>
                 );
               })}
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {MB_KEYS.map((k) => {
-                const lim = meta.limits[`general.${k}`];
-                return (
-                  <LabeledField key={k} label={k === "max_input_mb" ? t.maxInputMb : t.maxDeliveryMb} hint={lim ? t.range(lim.min, lim.max) : undefined} error={mbErrors[k]}>
-                    <Input size="sm" type="number" min={lim?.min} max={lim?.max} value={gen.mb[k]} error={Boolean(mbErrors[k])} className="font-mono"
-                      onChange={(e) => patchGeneral({ mb: { ...gen.mb, [k]: e.target.value } })} />
-                  </LabeledField>
-                );
-              })}
+              <LabeledField label={t.draftExpireDays} hint={expireLim ? t.draftExpireHint(expireLim.min, expireLim.max) : undefined} error={draftErrors.expire_days}>
+                <Input size="sm" type="number" min={expireLim?.min} max={expireLim?.max} value={draft.triage.nums.expire_days} error={Boolean(draftErrors.expire_days)} className="font-mono"
+                  onChange={(e) => patchTriage({ nums: { ...draft.triage.nums, expire_days: e.target.value } })} />
+              </LabeledField>
             </div>
             <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-stone-100 pt-3">
+              <Switch checked={draft.triage.notify} onCheckedChange={(notify) => patchTriage({ notify })} label={t.draftNotify} />
               <Switch checked={draft.notify_on_harvest} onCheckedChange={(notify_on_harvest) => patch({ notify_on_harvest })} label={t.notifyOnHarvest} />
               <Switch checked={draft.auto_draft_reply} onCheckedChange={(auto_draft_reply) => patch({ auto_draft_reply })} label={t.autoDraftReply} />
             </div>

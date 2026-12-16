@@ -1,18 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { Bell, Check, Clock, Loader2, X } from "lucide-react";
-import { ApiError, briefDecision } from "../api";
-import { zenoReaction } from "../configBus";
-import type { BriefData, BriefDecision, DomainId, TodoItem } from "../types";
+import { Bell, Check } from "lucide-react";
+import type { DomainId, TodoItem } from "../types";
 import { DOM_CLS, domStyle, useDomains } from "../domains";
 import { useT, type Messages } from "../i18n";
-import { buildDetailSections, buildQueue, cleanBriefHeading, type BriefEntity } from "../utils/cockpit";
-import { errMsg } from "../utils/common";
 import { SPRING_LAYOUT, SPRING_POP } from "../utils/motion";
 import { stripMarkdownToPlain } from "../utils/richText";
 import { dueDeadline, formatWhen, isOverdueOpen, isSnoozedNow } from "../utils/todoMeta";
-import { todoConflictMsg, todoKey, useTodoActions, type ReplaceTodosFn, type ToastFn } from "../utils/useTodoActions";
-import { Button, Popover, PopoverContent, PopoverTrigger, Tooltip } from "./ui";
+import { todoKey, useTodoActions, type PatchTodoFn, type ReplaceTodosFn, type ToastFn } from "../utils/useTodoActions";
+import { Popover, PopoverContent, PopoverTrigger, Tooltip } from "./ui";
 
 const MIN_MS = 60_000, HOUR_MS = 60 * MIN_MS, DAY_MS = 24 * HOUR_MS;
 interface Entry { item: TodoItem; deadline: number; }
@@ -20,40 +16,24 @@ type Tone = "overdue" | "soon" | "normal";
 
 const TONE_CLS: Record<Tone, string> = { overdue: "text-rose-600", soon: "font-medium text-amber-700", normal: "text-stone-400" };
 type ReminderMsgs = Messages["shell"]["reminders"];
-const TRIAGE_BTNS: Array<[BriefDecision, "ghost" | "danger-ghost" | "primary", typeof Check, "later" | "reject" | "approve"]> = [
-  ["later", "ghost", Clock, "later"], ["rejected", "danger-ghost", X, "reject"], ["approved", "primary", Check, "approve"],
-];
-const triageToast = (m: ReminderMsgs, decision: BriefDecision, hasTodo: boolean): string => ({
-  approved: hasTodo ? m.toast.approved : m.toast.approvedNoTodo,
-  rejected: hasTodo ? m.toast.rejected : m.toast.rejectedNoTodo,
-  later: hasTodo ? m.toast.later : m.toast.laterNoTodo,
-})[decision];
 
 const durationLabel = (m: ReminderMsgs, ms: number) =>
   ms < HOUR_MS ? m.minutes(Math.max(1, Math.round(ms / MIN_MS))) : ms < DAY_MS ? m.hours(Math.round(ms / HOUR_MS)) : m.days(Math.round(ms / DAY_MS));
 const relative = (m: ReminderMsgs, dl: number, now: number) => (dl >= now ? m.inFuture(durationLabel(m, dl - now)) : m.overdueBy(durationLabel(m, now - dl)));
 const isStartingSoon = ({ item, deadline }: Entry, now: number) => item.due_has_time && deadline - now <= HOUR_MS;
 
-export function ReminderBell({ brief, todos, onChanged, onToast, onTodosReplaced, className = "" }: {
-  brief?: BriefData; todos: Record<DomainId, TodoItem[]> | undefined; onChanged: () => void;
-  onToast: ToastFn; onTodosReplaced?: ReplaceTodosFn; className?: string;
+export function ReminderBell({ todos, onChanged, onToast, onTodosReplaced, onTodoPatched, className = "" }: {
+  todos: Record<DomainId, TodoItem[]> | undefined; onChanged: () => void;
+  onToast: ToastFn; onTodosReplaced?: ReplaceTodosFn; onTodoPatched?: PatchTodoFn; className?: string;
 }) {
   const domains = useDomains();
   const t = useT();
   const m = t.shell.reminders;
   const [now, setNow] = useState(() => Date.now());
   const [open, setOpen] = useState(false);
-  const [localDecisions, setLocalDecisions] = useState<Record<string, BriefDecision>>({});
-  const [busyTriageKey, setBusyTriageKey] = useState("");
-  const todoActions = useTodoActions({ onChanged, onToast, onTodosReplaced });
+  const todoActions = useTodoActions({ onChanged, onToast, onTodosReplaced, onTodoPatched });
 
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(timer); }, []);
-  useEffect(() => { setLocalDecisions({}); }, [brief?.date]);
-
-  const pendingTriage = useMemo(
-    () => (brief && todos ? buildQueue(brief, todos, "all", domains.ids, localDecisions, null, new Date(now)).pendingBrief : []),
-    [brief, todos, domains.ids, localDecisions, now],
-  );
 
   const { upcoming, overdue } = useMemo(() => {
     const nowDate = new Date(now), up: Entry[] = [], late: Entry[] = [];
@@ -71,24 +51,9 @@ export function ReminderBell({ brief, todos, onChanged, onToast, onTodosReplaced
     return { upcoming: up, overdue: late };
   }, [todos, domains.ids, now]);
 
-  async function decideTriage({ item }: BriefEntity, decision: BriefDecision) {
-    if (!item.domain || !brief?.date || !item.key) { onToast(!item.domain ? m.noDomain : m.noDate); return; }
-    setBusyTriageKey(item.key);
-    try {
-      const res = await briefDecision({ date: brief.date, key: item.key, decision });
-      setLocalDecisions((prev) => ({ ...prev, [item.key]: decision }));
-      if (decision === "approved") zenoReaction.emit(pendingTriage.length <= 1 ? "happy_orbit" : "wink");
-      onToast(triageToast(m, decision, Boolean(res.todo)));
-      onChanged();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) { onToast(todoConflictMsg()); onChanged(); }
-      else onToast(errMsg(err, m.decideFailed));
-    } finally { setBusyTriageKey(""); }
-  }
-
   const freshOverdue = overdue.filter((e) => now - e.deadline <= DAY_MS).length;
-  const badge = pendingTriage.length + upcoming.filter((e) => isStartingSoon(e, now)).length + freshOverdue;
-  const total = pendingTriage.length + upcoming.length + overdue.length;
+  const badge = upcoming.filter((e) => isStartingSoon(e, now)).length + freshOverdue;
+  const total = upcoming.length + overdue.length;
 
   const [ringNonce, setRingNonce] = useState(0);
   const prevBadgeRef = useRef(badge);
@@ -154,46 +119,14 @@ export function ReminderBell({ brief, todos, onChanged, onToast, onTodosReplaced
         <LayoutGroup id="reminder-bell-list">
         <div className="max-h-[460px] space-y-3 overflow-y-auto px-1.5 py-2">
           {total === 0 && <div className="px-2 py-6 text-center text-xs text-stone-500">{m.empty}</div>}
-          {pendingTriage.length > 0 && (
-            <section>
-              <div className="px-2 pb-1 text-xs font-medium text-amber-700">{m.pendingTriage(pendingTriage.length)}</div>
-              <ul className="space-y-1">
-                {pendingTriage.map((entity) => {
-                  const { item } = entity, sections = buildDetailSections(item.bullets ?? [], []), hint = sections.advice[0] || sections.background[0], domId = item.domain ?? "";
-                  return (
-                    <motion.li key={entity.key} layout="position" transition={SPRING_LAYOUT} style={domId ? domStyle(domains.colorOf(domId)) : undefined} className="space-y-1.5 rounded-lg px-2 py-2 transition hover:bg-stone-50">
-                      <div className="min-w-0">
-                        <div className="line-clamp-2 text-[13px] font-medium leading-5 text-stone-800">
-                          {item.priority && <span className="mr-1.5 rounded-md bg-stone-100 px-1.5 py-0.5 text-xs font-semibold leading-4 text-stone-500">{item.priority}</span>}
-                          {stripMarkdownToPlain(cleanBriefHeading(item.title))}
-                        </div>
-                        {hint && <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-stone-500">{stripMarkdownToPlain(hint)}</p>}
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5 text-xs text-stone-500">
-                          {domId && (<><span className={`size-1.5 shrink-0 rounded-full ${DOM_CLS.dot}`} /><span className={`truncate ${DOM_CLS.text}`}>{domains.shortOf(domId)}</span></>)}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {busyTriageKey === item.key && <Loader2 className="h-3.5 w-3.5 animate-spin text-stone-400" />}
-                          {TRIAGE_BTNS.map(([dec, variant, Icon, label]) => (
-                            <Button key={dec} variant={variant} size="xs" disabled={Boolean(busyTriageKey)} onClick={() => void decideTriage(entity, dec)}><Icon className="h-3 w-3" />{m[label]}</Button>
-                          ))}
-                        </div>
-                      </div>
-                    </motion.li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
           {upcoming.length > 0 && (
-            <section className={pendingTriage.length > 0 ? "border-t border-stone-100 pt-2" : undefined}>
+            <section>
               <div className="px-2 pb-1 text-xs font-medium text-stone-500">{m.upcoming}</div>
               <ul>{upcoming.map((e) => renderRow(e, isStartingSoon(e, now) ? "soon" : "normal"))}</ul>
             </section>
           )}
           {overdue.length > 0 && (
-            <section className={pendingTriage.length > 0 || upcoming.length > 0 ? "border-t border-stone-100 pt-2" : undefined}>
+            <section className={upcoming.length > 0 ? "border-t border-stone-100 pt-2" : undefined}>
               <div className="px-2 pb-1 text-xs font-medium text-rose-600">{m.overdue}</div>
               <ul>{overdue.map((e) => renderRow(e, "overdue"))}</ul>
             </section>
