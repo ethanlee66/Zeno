@@ -5,7 +5,7 @@ use crate::{
     util::{self, Result, s},
 };
 use serde_json::{Value, json};
-use std::{fs::OpenOptions, os::unix::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}, time::Instant};
+use std::{fs::OpenOptions, path::{Path, PathBuf}, process::{Command, Stdio}, time::Instant};
 
 pub fn syncing(root: &Path) -> bool {
     util::Lock::wait(&root.join("state/locks/sync.lock"), 0.0).ok().is_some_and(|l| l.is_none())
@@ -53,9 +53,11 @@ pub fn router(root: &Path, mode: &str, body: &Value) -> Result<Value> {
         let mut env = runtime::environment(root);
         env.retain(|k, _| !matches!(k.as_str(), "ELECTRON_RUN_AS_NODE" | "CLAUDECODE" | "GEMINI_HOME" | "CODEX_THREAD_ID")
             && !["CLAUDE_CODE_", "ANTIGRAVITY_", "AGY_", "CODEX_SANDBOX"].iter().any(|p| k.starts_with(p)));
-        let child = Command::new(&args[0]).args(&args[1..]).current_dir(root).env_clear().envs(env)
-            .stdin(Stdio::null()).stdout(Stdio::from(open("out")?)).stderr(Stdio::from(open("err")?))
-            .process_group(0).spawn().map_err(|e| format!("failed to start router ({mode}): {e}"))?;
+        let mut cmd = Command::new(&args[0]);
+        cmd.args(&args[1..]).current_dir(root).env_clear().envs(env)
+            .stdin(Stdio::null()).stdout(Stdio::from(open("out")?)).stderr(Stdio::from(open("err")?));
+        crate::platform::configure_child(&mut cmd);
+        let child = cmd.spawn().map_err(|e| format!("failed to start router ({mode}): {e}"))?;
         let label = crate::brain::runner_label(&brain_cfg);
         let stdout = if housekeeping { format!("已在后台启动每日整理（PID {}）。", child.id()) }
             else { format!("已在后台启动本地 AI 引擎（{label}，PID {}），完成后将自动更新待办。", child.id()) };
@@ -151,7 +153,7 @@ pub fn resolve_local_file_path(raw: &str) -> std::result::Result<PathBuf, (u16, 
     for cand in &candidates {
         let p = Path::new(cand);
         if p.is_absolute() && std::fs::metadata(p).is_ok() {
-            return Ok(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+            return Ok(util::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
         }
     }
     Err((404, format!("文件不存在：{}", candidates.last().unwrap_or(&decoded))))

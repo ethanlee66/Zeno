@@ -2,11 +2,11 @@
 //! stripped, per-gate + total timeouts, output captured to a file (so a timed-out run keeps its evidence), redacted
 //! head/tail extraction and a full redacted log under `state/verifications/<domain>/logs/`.
 use super::policy::GatePlan;
-use crate::{runtime, util};
+use crate::{platform, runtime, util};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap, fs, os::unix::process::{CommandExt, ExitStatusExt}, path::Path,
-    process::{Command, Stdio}, time::{Duration, Instant},
+    collections::BTreeMap, fs, path::Path,
+    process::Stdio, time::{Duration, Instant},
 };
 
 const HEAD_LINES: usize = 20;
@@ -57,7 +57,7 @@ pub fn should_strip(name: &str, value: &str) -> bool {
 }
 pub fn gate_env(root: &Path) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = runtime::environment(root).into_iter().filter(|(k, v)| !should_strip(k, v)).collect();
-    let path = runtime::cli_search_paths(root).into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(":");
+    let path = platform::join_paths(runtime::cli_search_paths(root));
     env.insert("PATH".into(), path);
     for (k, v) in [("CI", "true"), ("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never"), ("NO_COLOR", "1"), ("CARGO_TERM_COLOR", "never"), ("FORCE_COLOR", "0")] {
         env.insert(k.into(), v.into());
@@ -104,26 +104,27 @@ fn read_capped(path: &Path) -> String {
 fn exec(wt: &Path, cmd: &[String], env: &BTreeMap<String, String>, timeout: Duration, raw_log: &Path) -> (Option<i32>, bool, Option<String>) {
     let file = match fs::File::create(raw_log) { Ok(f) => f, Err(e) => return (None, false, Some(format!("无法创建日志文件：{e}"))) };
     let Ok(err_file) = file.try_clone() else { return (None, false, Some("无法复制日志句柄".into())) };
-    let mut c = Command::new(&cmd[0]);
-    c.args(&cmd[1..]).current_dir(wt).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::from(file)).stderr(Stdio::from(err_file)).process_group(0);
+    let mut c = platform::command(&cmd[0], env.get("PATH").map(String::as_str));
+    c.args(&cmd[1..]).current_dir(wt).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::from(file)).stderr(Stdio::from(err_file));
+    platform::configure_child(&mut c);
     let mut child = match c.spawn() {
         Ok(ch) => ch,
         Err(e) => return (Some(if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 }), false, Some(format!("无法启动 `{}`：{e}", cmd[0]))),
     };
-    let mut group = runtime::ChildGroup::track(child.id());
+    let mut group = runtime::ChildGroup::track_child(&child);
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(st)) => { group.disarm(); return (Some(st.code().unwrap_or_else(|| -st.signal().unwrap_or(1))), false, None); }
+            Ok(Some(st)) => { group.disarm(); return (Some(platform::exit_code(st)), false, None); }
             Ok(None) if start.elapsed() >= timeout || runtime::cancelled() => break,
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => return (None, false, Some(e.to_string())),
         }
     }
-    group.signal(libc::SIGTERM);
+    group.terminate_graceful();
     let grace = Instant::now();
     while grace.elapsed() < Duration::from_secs(3) && matches!(child.try_wait(), Ok(None)) { std::thread::sleep(Duration::from_millis(50)); }
-    group.signal(libc::SIGKILL);
+    group.kill_force();
     let _ = child.wait();
     group.disarm();
     (None, true, None)

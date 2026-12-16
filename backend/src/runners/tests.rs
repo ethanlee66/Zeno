@@ -434,13 +434,17 @@ fn allow_spawn_defaults_sandbox_rule_and_api_round_trip() {
     assert_eq!(flags(r), [true, true, false, false, false]);
     set(json!({"external": {"t3": {"command": "/bin/echo", "allow_spawn": true}}, "runners": {"opencode": {"allow_spawn": true}, "agy": {"allow_spawn": false}}}));
     assert_eq!(flags(r), [true, false, true, true, false]);
-    // codex only ever with workspace-write or a stricter sandbox, whatever the flag says.
-    for (sandbox, flag, want) in [("read-only", None, true), ("danger-full-access", None, false), ("danger-full-access", Some(true), false), ("workspace-write", Some(false), false)] {
+    // codex / agy default allow_spawn=true while sandboxed, false when full_access (owner can explicitly opt back in).
+    for (sandbox, flag, want) in [("read-only", None, true), ("danger-full-access", None, false), ("danger-full-access", Some(true), true), ("workspace-write", Some(false), false)] {
         let mut c = json!({"sandbox": sandbox});
         if let Some(f) = flag { c["allow_spawn"] = json!(f); }
         set(json!({"runners": {"codex": c}}));
         assert_eq!(allow_spawn(r, "codex"), want, "{sandbox} {flag:?}");
     }
+    set(json!({"runners": {"agy": {"permission_mode": "full_access"}}}));
+    assert!(!allow_spawn(r, "agy"));
+    set(json!({"runners": {"agy": {"permission_mode": "full_access", "allow_spawn": true}}}));
+    assert!(allow_spawn(r, "agy"));
     // GET / PUT keep the flags, drop legacy spawn_daily_max on save, and each runner row reports its effective flag.
     set(json!({"spawn_daily_max": 10}));
     let (code, out) = registry::put_api(r, &json!({
@@ -510,18 +514,23 @@ fn agy_runner_grants_worktree_git_common_dir_in_sandbox() {
     let git_common_s = git_common.to_string_lossy().into_owned();
     let repo_canon_s = fs::canonicalize(repo).unwrap().to_string_lossy().into_owned();
 
-    let settings = agy::build_session_settings(r, &wt, false);
+    let settings = agy::build_session_settings(r, &wt, false, false);
     let allow: Vec<String> = settings["permissions"]["allow"].as_array().unwrap()
         .iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
     assert!(allow.contains(&format!("read_file({git_common_s})")), "{allow:?}");
     assert!(allow.contains(&format!("write_file({git_common_s})")), "{allow:?}");
     assert!(!allow.contains(&format!("read_file({repo_canon_s})")), "must not expose main working tree: {allow:?}");
 
-    let design_settings = agy::build_session_settings(r, &wt, true);
+    let design_settings = agy::build_session_settings(r, &wt, true, true);
     let design_allow: Vec<String> = design_settings["permissions"]["allow"].as_array().unwrap()
         .iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
     assert!(design_allow.contains(&format!("read_file({git_common_s})")), "{design_allow:?}");
     assert!(!design_allow.contains(&format!("write_file({git_common_s})")), "{design_allow:?}");
+
+    let full_settings = agy::build_session_settings(r, &wt, false, true);
+    assert_eq!(full_settings["enableTerminalSandbox"], json!(false));
+    assert_eq!(full_settings["allowNonWorkspaceAccess"], json!(true));
+    assert_eq!(full_settings["permissions"]["deny"], json!([]));
 
     let meta = managed_cli::ManagedSessionMeta {
         workspace_path: wt.to_string_lossy().into(),
@@ -531,6 +540,42 @@ fn agy_runner_grants_worktree_git_common_dir_in_sandbox() {
     let args = agy::build_turn_args(r, &meta, Path::new("/bin/agy"), Path::new("/tmp/s.json"), 120);
     let add_dirs: Vec<&str> = args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].as_str()).collect();
     assert_eq!(add_dirs, vec![git_common_s.as_str()], "{args:?}");
+    assert!(args.iter().any(|a| a == "--sandbox") && !args.iter().any(|a| a == "--dangerously-skip-permissions"));
+
+    // Per-session full_access override switches agy and codex to bypass flags while keeping design_only read-only.
+    let mut full_meta = meta.clone();
+    full_meta.permission_mode = Some("full_access".into());
+    let agy_full_args = agy::build_turn_args(r, &full_meta, Path::new("/bin/agy"), Path::new("/tmp/s.json"), 120);
+    assert!(agy_full_args.iter().any(|a| a == "--dangerously-skip-permissions") && !agy_full_args.iter().any(|a| a == "--sandbox"), "{agy_full_args:?}");
+    let codex_full_args = codex::build_turn_args(r, &full_meta, Path::new("/bin/codex"));
+    assert!(codex_full_args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox") && !codex_full_args.iter().any(|a| a == "--approve-for-me"), "{codex_full_args:?}");
+    full_meta.native_session_id = Some("thr-1".into());
+    let codex_resume_full = codex::build_turn_args(r, &full_meta, Path::new("/bin/codex"));
+    assert!(codex_resume_full.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_resume_full:?}");
+    full_meta.design_only = true;
+    full_meta.native_session_id = None;
+    let agy_design_args = agy::build_turn_args(r, &full_meta, Path::new("/bin/agy"), Path::new("/tmp/s.json"), 120);
+    assert!(agy_design_args.iter().any(|a| a == "--sandbox") && !agy_design_args.iter().any(|a| a == "--dangerously-skip-permissions"), "{agy_design_args:?}");
+    let codex_design_args = codex::build_turn_args(r, &full_meta, Path::new("/bin/codex"));
+    assert!(codex_design_args.windows(2).any(|w| w == ["-s", "read-only"]) && !codex_design_args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_design_args:?}");
+
+    // registry::put_api validates permission_mode (incl. non-string) and clears legacy codex danger-full-access when switched back to sandbox.
+    let (bad_code, _) = registry::put_api(r, &json!({"runners_config": {"agy": {"permission_mode": "invalid"}}})).unwrap();
+    assert_eq!(bad_code, 400);
+    let (bad_type_code, _) = registry::put_api(r, &json!({"runners_config": {"agy": {"permission_mode": 123}}})).unwrap();
+    assert_eq!(bad_type_code, 400);
+    // Per-card sandbox override clamps legacy codex danger-full-access back to workspace-write.
+    util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"runners": {"codex": {"sandbox": "danger-full-access"}}}})).unwrap();
+    let mut sb_meta = meta.clone();
+    sb_meta.permission_mode = Some("sandbox".into());
+    let codex_sb_args = codex::build_turn_args(r, &sb_meta, Path::new("/bin/codex"));
+    assert!(codex_sb_args.windows(2).any(|w| w == ["-s", "workspace-write"]) && !codex_sb_args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_sb_args:?}");
+    let (ok_code, out) = registry::put_api(r, &json!({"runners_config": {"agy": {"permission_mode": "full_access"}, "codex": {"sandbox": "danger-full-access", "permission_mode": "sandbox"}}})).unwrap();
+    assert_eq!(ok_code, 200, "{out}");
+    assert_eq!(out["runners_config"]["agy"]["permission_mode"], json!("full_access"));
+    assert!(out["runners_config"]["codex"].get("sandbox").is_none());
+    let agy_row = out["runners"].as_array().unwrap().iter().find(|x| x["id"] == "agy").unwrap();
+    assert_eq!(agy_row["permission_mode"], json!("full_access"));
 }
 
 #[test]

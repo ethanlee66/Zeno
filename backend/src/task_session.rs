@@ -19,7 +19,6 @@ use std::{
     collections::HashSet,
     fs,
     io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -298,7 +297,7 @@ fn resolve_local(root: &Path, raw: &str) -> Result<(InputRef, PathBuf)> {
     if !md.is_file() { return Err(format!("只能添加普通文件：{}", p.display())); }
     if md.len() > INPUT_FILE_MAX_BYTES { return Err(format!("文件超过 20 MB 上限：{}", p.display())); }
     // Zeno's own data root holds every domain's inbox / todos / memory: never an input source.
-    if let (Ok(c), Ok(rc)) = (fs::canonicalize(&p), fs::canonicalize(root)) && c.starts_with(&rc) {
+    if let (Ok(c), Ok(rc)) = (util::canonicalize(&p), util::canonicalize(root)) && c.starts_with(&rc) {
         return Err("不能从 Zeno 数据目录添加文件".into());
     }
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -524,16 +523,16 @@ pub fn input_file_names(refs: &[InputRef]) -> Vec<String> {
 }
 
 /// Copies one regular file (never through a symlink; the opened inode must be the one that was checked), at most
-/// `max` bytes, into a new file with `mode`. Returns (bytes, sha256 hex).
-fn copy_regular(src: &Path, dest: &Path, max: u64, mode: u32) -> Result<(u64, String)> {
+/// `max` bytes, into a new file (`readonly` = 0444/read-only, else private 0600). Returns (bytes, sha256 hex).
+fn copy_regular(src: &Path, dest: &Path, max: u64, readonly: bool) -> Result<(u64, String)> {
     let md = fs::symlink_metadata(src).map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
     if !md.is_file() { return Err(format!("不是普通文件：{}", src.display())); }
     if md.len() > max { return Err(format!("文件超过大小上限：{}", src.display())); }
-    let mut f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(src).map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
+    let mut f = crate::platform::open_regular_nofollow(src).map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
     let fmd = f.metadata().map_err(|e| e.to_string())?;
-    if fmd.ino() != md.ino() || fmd.dev() != md.dev() || !fmd.is_file() { return Err(format!("文件在复制时被替换：{}", src.display())); }
+    if !crate::platform::file_identity_matches(&md, &fmd) { return Err(format!("文件在复制时被替换：{}", src.display())); }
     if fs::symlink_metadata(dest).is_ok() { fs::remove_file(dest).map_err(|e| format!("覆盖 {} 失败：{e}", dest.display()))?; }
-    let mut out = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(dest).map_err(|e| format!("写入 {} 失败：{e}", dest.display()))?;
+    let mut out = crate::platform::create_new_private(dest).map_err(|e| format!("写入 {} 失败：{e}", dest.display()))?;
     let (mut hasher, mut buf, mut total) = (Sha256::new(), vec![0u8; 64 * 1024], 0u64);
     let res: std::result::Result<(), String> = (|| {
         loop {
@@ -548,7 +547,7 @@ fn copy_regular(src: &Path, dest: &Path, max: u64, mode: u32) -> Result<(u64, St
     })();
     drop(out);
     if let Err(e) = res { let _ = fs::remove_file(dest); return Err(e); }
-    let _ = fs::set_permissions(dest, fs::Permissions::from_mode(mode));
+    if readonly { crate::platform::set_readonly(dest); } else { crate::platform::set_private_file(dest); }
     Ok((total, format!("{:x}", hasher.finalize())))
 }
 
@@ -557,7 +556,7 @@ fn copy_regular(src: &Path, dest: &Path, max: u64, mode: u32) -> Result<(u64, St
 pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef], private: bool) -> Result<Vec<InputRef>> {
     let resolved = resolve_inputs(root, domain, refs)?;
     fs::create_dir_all(dir.join(DELIVERABLES_DIR)).map_err(|e| format!("无法创建会话目录 {}：{e}", dir.display()))?;
-    if private { let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700)); }
+    if private { crate::platform::set_private_dir(dir); }
     if resolved.is_empty() { return Ok(resolved); }
     let inputs_dir = dir.join(INPUTS_DIR);
     fs::create_dir_all(&inputs_dir).map_err(|e| format!("无法创建 inputs 目录：{e}"))?;
@@ -566,7 +565,7 @@ pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef
     for (r, name) in resolved.iter().zip(input_file_names(&resolved)) {
         let (_, src) = source_of(root, domain, r)?;
         let dest = inputs_dir.join(&name);
-        let (n, sha) = copy_regular(&src, &dest, INPUT_FILE_MAX_BYTES.min(cap - total), 0o444)?;
+        let (n, sha) = copy_regular(&src, &dest, INPUT_FILE_MAX_BYTES.min(cap - total), true)?;
         if (r.kind == INPUT_SOURCE || r.kind == INPUT_GROUP) && sha != r.attachment_id {
             let _ = fs::remove_file(&dest);
             return Err(format!("来源附件「{}」内容与记录不一致，已拒绝", r.name));
@@ -708,8 +707,8 @@ fn looks_secret(path: &Path, size: u64) -> bool {
 pub fn read_delivery_md(dir: &Path) -> Option<String> {
     let p = dir.join(DELIVERY_MD);
     let md = fs::symlink_metadata(&p).ok().filter(|m| m.is_file())?;
-    let mut f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&p).ok()?;
-    if f.metadata().ok()?.ino() != md.ino() { return None; }
+    let mut f = crate::platform::open_regular_nofollow(&p).ok()?;
+    if !crate::platform::file_identity_matches(&md, &f.metadata().ok()?) { return None; }
     let mut bytes = vec![];
     Read::by_ref(&mut f).take(DELIVERY_MD_MAX_BYTES).read_to_end(&mut bytes).ok()?;
     let text = providers::redact_secrets(String::from_utf8_lossy(&bytes).trim());
@@ -750,7 +749,7 @@ pub fn archive_round(root: &Path, domain: &str, proposal_id: &str, session_dir: 
         let mut f = DeliveryFile { index: i + 1, name: rel, size, ..Default::default() };
         if i < MAX_DELIVERY_FILES && out.stored_bytes + size <= cap && fs::create_dir_all(&files_dir).is_ok() {
             let target = files_dir.join(f.index.to_string());
-            if let Ok((n, sha)) = copy_regular(&path, &target, cap - out.stored_bytes, 0o600) {
+            if let Ok((n, sha)) = copy_regular(&path, &target, cap - out.stored_bytes, false) {
                 (f.size, f.sha256, f.stored) = (n, sha, true);
                 f.suspected_secret = looks_secret(&target, n);
                 out.stored_bytes += n;

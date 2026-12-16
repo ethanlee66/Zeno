@@ -163,7 +163,7 @@ export const testFastBrain = (fastBrain?: FastBrainConfig) => post<BrainTestResp
 
 export interface LarkProfileInfo { name: string; brand: string; authenticated: boolean; user_name: string; token_status: string; }
 export interface SourceDiscovery {
-  ok: boolean; macos: boolean; lark_cli: { installed: boolean; profiles: LarkProfileInfo[] };
+  ok: boolean; macos: boolean; keychain_supported?: boolean; lark_cli: { installed: boolean; profiles: LarkProfileInfo[] };
   gh: { installed: boolean; authenticated: boolean }; github_device_flow_ready?: boolean;
   git_credentials?: { cnb: boolean; github: boolean };
   git_remotes?: { gitlab_hosts: string[]; cnb_repos: string[]; github_repos: string[] };

@@ -77,6 +77,9 @@ pub struct StartSessionRequest {
     #[serde(default)]
     pub model_options: BTreeMap<String, String>,
     pub open_app: bool,
+    /// Per-session permission mode override (`"sandbox"` | `"full_access"`); `None` follows runner config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -384,7 +387,39 @@ pub fn validate_request_tokens(req: &StartSessionRequest) -> Result<()> {
             return Err(format!("执行器模型参数格式无效：{k}={v}"));
         }
     }
+    if let Some(pm) = trim_opt(req.permission_mode.as_deref()) && normalize_permission_mode(Some(pm)).is_none() {
+        return Err(format!("执行器权限模式无效：{pm}（仅支持 sandbox / full_access）"));
+    }
     Ok(())
+}
+
+pub const PERM_SANDBOX: &str = "sandbox";
+pub const PERM_FULL_ACCESS: &str = "full_access";
+
+pub fn normalize_permission_mode(raw: Option<&str>) -> Option<&'static str> {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("full_access" | "full-access" | "danger-full-access" | "bypass") => Some(PERM_FULL_ACCESS),
+        Some("sandbox" | "workspace-write" | "workspace_write") => Some(PERM_SANDBOX),
+        _ => None,
+    }
+}
+
+/// Effective permission mode configured on `task_runner.runners.<runner_id>` (defaults to `"sandbox"`).
+pub fn configured_permission_mode(root: &Path, runner_id: &str) -> &'static str {
+    let id = runner_id.trim();
+    let cfg = &runtime::config(root)["task_runner"]["runners"][id];
+    if let Some(m) = normalize_permission_mode(cfg["permission_mode"].as_str()) {
+        return m;
+    }
+    if id == "codex" && trim_opt(cfg["sandbox"].as_str()) == Some("danger-full-access") {
+        return PERM_FULL_ACCESS;
+    }
+    PERM_SANDBOX
+}
+
+/// Effective permission mode for a session: explicit per-session override → runner config → `"sandbox"`.
+pub fn effective_permission_mode(root: &Path, runner_id: &str, session_override: Option<&str>) -> &'static str {
+    normalize_permission_mode(session_override).unwrap_or_else(|| configured_permission_mode(root, runner_id))
 }
 
 // ---- Facade functions used by proposals, verify, auto_mode, task_models, worktrees, reclaim ----
@@ -404,17 +439,20 @@ pub fn is_available(root: &Path) -> bool {
 
 /// Whether Ask Zeno may start chat sub-agents on `runner_id` (design chat-subagents.md §2.6): the owner's
 /// `task_runner.runners.<id>.allow_spawn` (built-ins) or `task_runner.external.<name>.allow_spawn` (plugins). Defaults:
-/// `agy` on (terminal sandbox); `codex` on, and only ever while its sandbox is `workspace-write` or stricter;
+/// `agy` / `codex` on while sandboxed, off when switched to `full_access` (owner can opt back in explicitly);
 /// `opencode` (no sandbox) and external plugins (opaque to Zeno) off.
 pub fn allow_spawn(root: &Path, runner_id: &str) -> bool {
     let tr = &runtime::config(root)["task_runner"];
     let flag = |id: &str, default: bool| tr["runners"][id]["allow_spawn"].as_bool().unwrap_or(default);
     match runner_id.trim() {
         "codex" => {
-            let sandbox = trim_opt(tr["runners"]["codex"]["sandbox"].as_str()).unwrap_or("workspace-write");
-            matches!(sandbox, "workspace-write" | "read-only") && flag("codex", true)
+            let full = configured_permission_mode(root, "codex") == PERM_FULL_ACCESS;
+            flag("codex", !full)
         }
-        "agy" => flag("agy", true),
+        "agy" => {
+            let full = configured_permission_mode(root, "agy") == PERM_FULL_ACCESS;
+            flag("agy", !full)
+        }
         "opencode" => flag("opencode", false),
         other => other.strip_prefix("external:").and_then(|n| external::external_entries(root).remove(n)).is_some_and(|c| c.allow_spawn),
     }

@@ -283,6 +283,7 @@ fn archive_ref_names_are_valid_refs() {
     assert!(protected_branch("main", None) && protected_branch("develop", Some("origin/develop")) && !protected_branch("feat/a", Some("origin/main")));
 }
 
+#[cfg(unix)]
 #[test]
 fn session_dirs_reclaim_and_reject_path_escapes() {
     let f = Fx::new();

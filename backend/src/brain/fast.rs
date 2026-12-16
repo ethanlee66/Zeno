@@ -112,7 +112,7 @@ pub fn resolve_api_key(root: &Path, cfg: &FastBrainConfig) -> Option<String> {
         }
     }
     let service = if cfg.keychain_service.trim().is_empty() { "zeno-fast-llm-api-key" } else { cfg.keychain_service.trim() };
-    (is_valid_keychain_service(service) && cfg!(target_os = "macos")).then(|| util::keychain_get(root, service).ok()).flatten()
+    (is_valid_keychain_service(service) && crate::platform::credential_store_supported()).then(|| util::keychain_get(root, service).ok()).flatten()
 }
 
 pub fn is_local_endpoint(base_url: &str) -> bool {
@@ -129,24 +129,16 @@ pub fn save_keychain_key(root: &Path, service: &str, api_key: &str, clear: bool)
     if !is_valid_keychain_service(service) {
         return Err("keychain_service 格式无效（仅允许字母、数字、.、_、-，最多 64 位）".into());
     }
-    if !cfg!(target_os = "macos") {
-        return Err("仅支持 macOS Keychain；其他平台请通过环境变量配置 API Key".into());
+    if !crate::platform::credential_store_supported() {
+        return Err("当前平台不支持系统凭据库；请通过环境变量配置 API Key".into());
     }
     if clear {
-        let _ = runtime::run(root, &runtime::strings(&["security", "delete-generic-password", "-s", service]), 5.0, None, None);
-        return Ok(());
+        return crate::platform::credential_delete(root, service);
     }
     let key = api_key.trim();
     if key.is_empty() { return Err("api_key 不能为空".into()); }
     if key.contains(['\n', '\r']) { return Err("api_key 不能包含换行符".into()); }
-    let hex_key: String = key.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
-    let script = format!("add-generic-password -U -a zeno -s {service} -X {hex_key}\n");
-    let out = runtime::run(root, &runtime::strings(&["security", "-i"]), 5.0, None, Some(&script));
-    if out.code != 0 { return Err(format!("写入钥匙串失败：{}", redact(&out.stderr, 160))); }
-    if util::keychain_get(root, service).ok().as_deref() != Some(key) {
-        return Err("写入钥匙串后校验失败，请检查系统钥匙串锁定状态".into());
-    }
-    Ok(())
+    crate::platform::credential_set(root, service, key)
 }
 
 pub fn overlay_llm_config(root: &Path, cfg: &mut BrainConfig) {

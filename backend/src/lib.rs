@@ -38,6 +38,7 @@ pub mod notes;
 pub mod outbox;
 pub mod overview;
 pub mod personas;
+pub mod platform;
 pub mod prompts;
 pub mod projects;
 pub mod proposals;

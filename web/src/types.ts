@@ -234,11 +234,14 @@ export interface RunnerCapabilities {
   supports_design_mode: boolean; supports_model_catalog: boolean; supports_open_external: boolean;
   worktree_root?: string | null;
 }
+export type RunnerPermissionMode = "sandbox" | "full_access";
 export interface RunnerSummary {
   id: string; label: string; active: boolean; available: boolean; error?: string | null;
   builtin: boolean; capabilities: RunnerCapabilities;
-  /** Effective: Ask Zeno may start chat sub-agents on this runner (config + defaults + codex sandbox). */
+  /** Effective: Ask Zeno may start chat sub-agents on this runner (config + defaults + permission mode). */
   allow_spawn?: boolean;
+  /** Configured execution permission mode for sandbox-capable built-in runners (`codex`, `agy`). */
+  permission_mode?: RunnerPermissionMode | null;
 }
 export interface ExternalRunnerConfig {
   command: string; args?: string[]; env?: Record<string, string>; label?: string | null;
@@ -274,6 +277,8 @@ export interface SessionProposalPayload {
   model_options?: Record<string, string>; open_app: boolean; move_todo_to_active: boolean; reason?: string;
   /** Two-phase: runner first writes a 1-page plan (no code), implementation starts after the owner approves it. */
   design_first?: boolean;
+  /** Optional per-card permission override (`"sandbox"` | `"full_access"`); empty follows the runner default. */
+  permission_mode?: RunnerPermissionMode | "";
   /** Task-session workspace (derived by the backend for old cards). */
   workspace_kind?: WorkspaceKind;
   /** Owner-editable acceptance checklist (0–7 items). */

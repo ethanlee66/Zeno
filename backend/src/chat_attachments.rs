@@ -17,7 +17,6 @@ use serde_json::Value;
 use std::{
     collections::HashSet,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -465,9 +464,9 @@ pub struct StagedAttachments { _dir: tempfile::TempDir, pub dir: PathBuf, pub fi
 pub fn stage(atts: &[StoredAttachment], session_id: &str) -> Result<Option<StagedAttachments>> {
     if atts.is_empty() { return Ok(None); }
     let tmp = tempfile::Builder::new().prefix(&format!("zeno-chat-img-{session_id}-")).tempdir().map_err(|e| format!("创建附件临时目录失败：{e}"))?;
-    let _ = fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700));
+    crate::platform::set_private_dir(tmp.path());
     // Canonical spelling (`/private/var/...` on macOS) so CLI path rules and the prompt lines agree.
-    let dir = fs::canonicalize(tmp.path()).map_err(|e| format!("创建附件临时目录失败：{e}"))?;
+    let dir = util::canonicalize(tmp.path()).map_err(|e| format!("创建附件临时目录失败：{e}"))?;
     let files = atts.iter().map(|att| {
         let dest = dir.join(&att.meta.id);
         if !dest.exists() { fs::copy(&att.path, &dest).map_err(|e| format!("准备附件失败：{e}"))?; }
@@ -766,8 +765,12 @@ mod tests {
         assert!(stage(&[], "s_abc123").unwrap().is_none());
         let staged = stage(&stored, "s_abc123").unwrap().unwrap();
         let dir = staged.dir.clone();
-        assert!(!dir.starts_with(root.path()) && dir == fs::canonicalize(&dir).unwrap());
-        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(!dir.starts_with(root.path()) && dir == util::canonicalize(&dir).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         assert_eq!(staged.files.len(), 1);
         assert_eq!(fs::read(&staged.files[0].path).unwrap(), PNG_1PX);
         assert!(staged.files[0].text.is_none());

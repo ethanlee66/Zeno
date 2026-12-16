@@ -32,9 +32,19 @@ mac:
   target:
     - dir
 win:
-  icon: build/icon.png
+  icon: build/icon.ico
+  artifactName: "${productName}-${version}-win-${arch}.${ext}"
   target:
-    - nsis
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
 linux:
   icon: build/icon.png
   category: Utility

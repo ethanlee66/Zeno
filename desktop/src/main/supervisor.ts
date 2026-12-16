@@ -1,4 +1,4 @@
-import { ChildProcess, spawn } from "node:child_process";
+import { ChildProcess, execFile, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -459,10 +459,19 @@ export class ZenoSupervisor {
     if (child.exitCode !== null || child.killed) return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
-      const finish = () => { if (!settled) { settled = true; clearTimeout(killTimer); resolve(); } };
+      let killTimer: NodeJS.Timeout | undefined;
+      const finish = () => { if (!settled) { settled = true; if (killTimer) clearTimeout(killTimer); resolve(); } };
       child.once("exit", finish);
+      if (process.platform === "win32" && child.pid) {
+        // Kill the entire Windows process tree so grandchildren (lark-cli, AI CLIs) are never orphaned.
+        execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {
+          try { if (child.exitCode === null) child.kill(); } catch { /* ignore */ }
+        });
+        killTimer = setTimeout(() => { try { if (child.exitCode === null) child.kill(); } catch { /* ignore */ } finish(); }, graceMs);
+        return;
+      }
       try { child.kill("SIGTERM"); } catch { return finish(); }
-      const killTimer = setTimeout(() => { try { if (child.exitCode === null) child.kill("SIGKILL"); } catch { /* ignore */ } finish(); }, graceMs);
+      killTimer = setTimeout(() => { try { if (child.exitCode === null) child.kill("SIGKILL"); } catch { /* ignore */ } finish(); }, graceMs);
     });
   }
 

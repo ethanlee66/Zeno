@@ -228,7 +228,7 @@ pub fn detect_default_branch(repo_path: &Path) -> Option<String> {
 fn build_repo_entry(name: String, raw_path: &str, keywords: Vec<String>, cnb_repo: Option<String>, source: &str) -> ProjectRepo {
     let expanded = expand(raw_path.trim());
     let exists = expanded.is_dir();
-    let canonical = if exists { fs::canonicalize(&expanded).unwrap_or(expanded) } else { expanded };
+    let canonical = if exists { util::canonicalize(&expanded).unwrap_or(expanded) } else { expanded };
     let is_git = exists && canonical.join(".git").exists();
     let display_name = match name.trim() {
         "" => canonical.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| canonical.to_string_lossy().into_owned()),
@@ -309,7 +309,7 @@ pub fn compact_repo_line(loc: crate::i18n::Locale, r: &ProjectRepo) -> String {
 
 fn find_repo<'a>(repos: &'a [ProjectRepo], hint: &str) -> Option<&'a ProjectRepo> {
     let expanded = expand(hint);
-    let (canonical, lower) = (fs::canonicalize(&expanded).unwrap_or(expanded).to_string_lossy().into_owned(), hint.to_lowercase());
+    let (canonical, lower) = (util::canonicalize(&expanded).unwrap_or(expanded).to_string_lossy().into_owned(), hint.to_lowercase());
     repos.iter().find(|r| r.path == canonical || r.path == hint)
         .or_else(|| repos.iter().find(|r| r.name.to_lowercase() == lower))
         .or_else(|| repos.iter().find(|r| r.cnb_repo.as_deref().is_some_and(|c| c.to_lowercase() == lower)))
@@ -359,7 +359,7 @@ pub fn is_legacy_scratch(root: &Path, dom_id: &str, hint: &str) -> bool {
     let hint = hint.trim();
     if hint.is_empty() { return false; }
     let (expanded, ws) = (expand(hint), workspace_dir(root, dom_id));
-    expanded == ws || (expanded.is_dir() && fs::canonicalize(&expanded).ok() == fs::canonicalize(&ws).ok())
+    expanded == ws || (expanded.is_dir() && util::canonicalize(&expanded).ok() == util::canonicalize(&ws).ok())
 }
 
 /// Target entry of a task-session card's own directory (non-git; it may not exist before approval).
@@ -381,7 +381,7 @@ pub fn resolve_any_repo(root: &Path, domain: &str, hint: &str) -> Result<Project
     let dom_id = reg.resolve(domain.trim()).ok_or_else(|| format!("unknown domain: {domain}"))?;
     let expanded = expand(hint);
     let ws = workspace_dir(root, &dom_id);
-    if expanded == ws || (expanded.is_dir() && fs::canonicalize(&expanded).ok() == fs::canonicalize(&ws).ok()) {
+    if expanded == ws || (expanded.is_dir() && util::canonicalize(&expanded).ok() == util::canonicalize(&ws).ok()) {
         return scratch_workspace(root, &dom_id);
     }
     let mut all = list_by_domain(root)?;
@@ -410,7 +410,7 @@ pub fn registered_repo_domains(root: &Path, hint: &str) -> Vec<String> {
 /// Whether `path` (compared canonically, never by name) is a repository registered to domain `domain` itself
 /// (full-auto target rule, design §15.1 #5).
 pub fn registered_in_domain(root: &Path, domain: &str, path: &str) -> bool {
-    let canon = |raw: &str| { let p = expand(raw.trim()); fs::canonicalize(&p).unwrap_or(p) };
+    let canon = |raw: &str| { let p = expand(raw.trim()); util::canonicalize(&p).unwrap_or(p) };
     let want = canon(path);
     !path.trim().is_empty() && list_by_domain(root).ok().into_iter().flatten()
         .any(|(d, repos)| d == domain && repos.iter().any(|r| canon(&r.path) == want))
@@ -419,7 +419,7 @@ pub fn registered_in_domain(root: &Path, domain: &str, path: &str) -> bool {
 /// Host-side (`config/projects.yaml`, any domain) verify policy for a repository path; `None` when unregistered.
 pub fn verify_config_for(root: &Path, repo_path: &str) -> Option<RepoVerifyConfig> {
     let text = util::read_text(&root.join("config/projects.yaml")).ok()?;
-    let canon = |raw: &str| { let p = expand(raw.trim()); fs::canonicalize(&p).unwrap_or(p) };
+    let canon = |raw: &str| { let p = expand(raw.trim()); util::canonicalize(&p).unwrap_or(p) };
     let want = canon(repo_path);
     parse_projects_yaml(&text).into_values().flatten()
         .find(|e| e.verify.is_some() && canon(&e.path) == want)

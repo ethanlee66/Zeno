@@ -1,10 +1,10 @@
 //! Deployment settings and bounded child processes, shared by collectors, MCP and the desktop bridge.
-use crate::{i18n::Locale, sources, todos::Todos, util::{self, Result, s, expand}};
+use crate::{i18n::Locale, platform, sources, todos::Todos, util::{self, Result, s, expand}};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap, env, io::{Read, Write}, net::{TcpStream, ToSocketAddrs},
-    os::unix::process::{CommandExt, ExitStatusExt}, path::{Path, PathBuf}, process::{ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant},
+    collections::{BTreeMap, HashSet}, env, io::{Read, Write}, net::{TcpStream, ToSocketAddrs},
+    path::{Path, PathBuf}, process::{ChildStdin, Stdio},
+    sync::{Arc, Mutex, MutexGuard}, time::{Duration, Instant},
 };
 
 pub const CANCELLED_EXIT_CODE: i32 = 130;
@@ -13,12 +13,23 @@ const STDOUT_MAX_BYTES: usize = 16 * 1024 * 1024;
 // Standard tool locations prepended to child PATHs (launchd / desktop-spawned processes get a bare PATH).
 #[cfg(target_os = "macos")]
 const SYS_BINS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const SYS_BINS: &[&str] = &["/usr/local/bin", "/usr/bin", "/bin"];
+#[cfg(windows)]
+const SYS_BINS: &[&str] = &[];
 #[cfg(target_os = "macos")]
 const USER_BINS: &[&str] = &["~/.volta/bin", "~/Library/pnpm", "~/.local/bin", "~/.opencode/bin", "~/.npm-global/bin", "~/.cargo/bin"];
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 const USER_BINS: &[&str] = &["~/.volta/bin", "~/.local/share/pnpm", "~/.local/bin", "~/.opencode/bin", "~/.npm-global/bin", "~/.cargo/bin"];
+#[cfg(windows)]
+const USER_BINS: &[&str] = &[
+    "~/.volta/bin",
+    "~/.local/bin",
+    "~/.opencode/bin",
+    "~/.cargo/bin",
+    "~/AppData/Roaming/npm",
+    "~/AppData/Local/pnpm",
+];
 const DAEMONS: [(&str, &str, &str); 6] = [
     ("feishu_events", "feishu-events", "飞书 WebSocket 事件流"),
     ("reminders", "reminders", "2分钟 到期提醒检查"),
@@ -28,42 +39,7 @@ const DAEMONS: [(&str, &str, &str); 6] = [
     ("housekeeping", "housekeeping", "每日整理：归档已完成待办 / 规则提示 / 每周记忆体检"),
 ];
 
-static CANCELLED: AtomicBool = AtomicBool::new(false);
-static CHILDREN: Mutex<Vec<i32>> = Mutex::new(Vec::new());
-static CLEANUP_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-pub fn register_cleanup_file(path: &Path) {
-    let mut files = CLEANUP_FILES.lock().unwrap();
-    if !files.iter().any(|p| p == path) { files.push(path.to_path_buf()); }
-}
-pub fn unregister_cleanup_file(path: &Path) { CLEANUP_FILES.lock().unwrap().retain(|p| p != path); }
-pub fn cancelled() -> bool { CANCELLED.load(Ordering::Relaxed) }
-
-pub struct ChildGroup { pgid: i32, armed: bool }
-impl ChildGroup {
-    pub fn track(pid: u32) -> Self { CHILDREN.lock().unwrap().push(pid as i32); Self { pgid: pid as i32, armed: true } }
-    pub fn signal(&self, signal: i32) { if self.armed { unsafe { libc::kill(-self.pgid, signal); } } }
-    pub fn disarm(&mut self) { self.armed = false; }
-}
-impl Drop for ChildGroup {
-    fn drop(&mut self) { self.signal(libc::SIGKILL); CHILDREN.lock().unwrap().retain(|pid| *pid != self.pgid); }
-}
-
-pub fn install_signal_cleanup() -> Result<()> {
-    let mut signals = signal_hook::iterator::Signals::new([libc::SIGTERM, libc::SIGINT]).map_err(|e| e.to_string())?;
-    std::thread::spawn(move || {
-        if let Some(signal) = signals.forever().next() {
-            CANCELLED.store(true, Ordering::Relaxed);
-            for path in CLEANUP_FILES.lock().unwrap().iter() { let _ = std::fs::remove_file(path); }
-            for sig in [libc::SIGTERM, libc::SIGKILL] {
-                for pid in CHILDREN.lock().unwrap().iter() { unsafe { libc::kill(-*pid, sig); } }
-                if sig == libc::SIGTERM { std::thread::sleep(Duration::from_secs(2)); }
-            }
-            std::process::exit(128 + signal);
-        }
-    });
-    Ok(())
-}
+pub use platform::{ChildGroup, cancelled, install_signal_cleanup, register_cleanup_file, unregister_cleanup_file};
 
 pub fn config(root: &Path) -> Value { util::read_json(&root.join("config/runtime.json")) }
 pub fn prefix(root: &Path) -> String {
@@ -148,17 +124,7 @@ fn owner_data_is_chinese(root: &Path) -> bool {
 }
 
 #[cfg(not(test))]
-fn system_locale() -> Option<String> {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(v) = env::var(key) && !v.trim().is_empty() && !matches!(v.trim(), "C" | "POSIX") && !v.starts_with("C.") { return Some(v); }
-    }
-    if cfg!(target_os = "macos") {
-        let out = Command::new("/usr/bin/defaults").args(["read", "-g", "AppleLocale"]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-        let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if out.status.success() && !v.is_empty() { return Some(v); }
-    }
-    None
-}
+fn system_locale() -> Option<String> { platform::system_locale() }
 /// Tests keep the pre-i18n (Chinese) behaviour unless they set `locale` explicitly; resolution order is tested
 /// through [`resolve_locale`] with an injected system locale.
 #[cfg(test)]
@@ -190,24 +156,48 @@ pub fn locale_json(root: &Path) -> Value {
     json!({"ok": true, "locale": l.as_str(), "source": src.as_str()})
 }
 
-fn push_expanded(out: &mut Vec<PathBuf>, raw: &str) {
-    let t = raw.trim();
-    if !t.is_empty() { let p = expand(t); if !out.contains(&p) { out.push(p); } }
+fn push_unique_path(out: &mut Vec<PathBuf>, seen: &mut HashSet<String>, p: PathBuf) {
+    if p.as_os_str().is_empty() { return; }
+    let raw = p.to_string_lossy();
+    let key = if cfg!(windows) { raw.to_ascii_lowercase() } else { raw.into_owned() };
+    if seen.insert(key) { out.push(p); }
 }
 
-pub fn child_path(root: &Path) -> String {
+fn push_expanded(out: &mut Vec<PathBuf>, seen: &mut HashSet<String>, raw: &str) {
+    let t = raw.trim();
+    if !t.is_empty() { push_unique_path(out, seen, expand(t)); }
+}
+
+fn child_path_entries(root: &Path) -> Vec<PathBuf> {
     let raw = config(root);
     let extras: Vec<String> = if raw["extra_path"].is_string() { vec![s(&raw["extra_path"])] }
         else { raw["extra_path"].as_array().into_iter().flatten().map(s).collect() };
-    let mut out = vec![];
-    for p in extras.iter().map(String::as_str).chain(SYS_BINS.iter().copied()) { push_expanded(&mut out, p); }
-    out.into_iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(":")
+    let (mut out, mut seen) = (vec![], HashSet::new());
+    for p in extras.iter().map(String::as_str).chain(SYS_BINS.iter().copied()) {
+        push_expanded(&mut out, &mut seen, p);
+    }
+    out
+}
+
+pub fn child_path(root: &Path) -> String {
+    platform::join_paths(child_path_entries(root))
 }
 
 pub fn cli_search_paths(root: &Path) -> Vec<PathBuf> {
-    let (mut out, cp, env_path) = (vec![], child_path(root), env::var("PATH").unwrap_or_default());
-    for p in cp.split(':').chain(USER_BINS.iter().copied()).chain(SYS_BINS.iter().copied()).chain(env_path.split(':')) {
-        push_expanded(&mut out, p);
+    let (mut out, mut seen) = (vec![], HashSet::new());
+    for p in child_path_entries(root) { push_unique_path(&mut out, &mut seen, p); }
+    for p in USER_BINS.iter().copied().chain(SYS_BINS.iter().copied()) {
+        push_expanded(&mut out, &mut seen, p);
+    }
+    #[cfg(windows)]
+    for key in ["APPDATA", "LOCALAPPDATA"] {
+        if let Ok(base) = env::var(key) && !base.trim().is_empty() {
+            let suffix = if key == "APPDATA" { "npm" } else { "pnpm" };
+            push_unique_path(&mut out, &mut seen, PathBuf::from(base).join(suffix));
+        }
+    }
+    for p in platform::split_paths(&env::var("PATH").unwrap_or_default()) {
+        push_unique_path(&mut out, &mut seen, p);
     }
     out
 }
@@ -237,7 +227,13 @@ pub fn environment(root: &Path) -> BTreeMap<String, String> {
     let mut out: BTreeMap<_, _> = env::vars().collect();
     out.insert("ZENO_ROOT".into(), root.to_string_lossy().into());
     out.insert("LARK_CLI_NO_PROXY_WARN".into(), "1".into());
-    out.insert("PATH".into(), with_exe_dir(&format!("{}:{}", child_path(root), env::var("PATH").unwrap_or_default())));
+    let (mut path_entries, mut seen) = (vec![], HashSet::new());
+    if let Some(dir) = exe_dir() { push_unique_path(&mut path_entries, &mut seen, dir); }
+    for p in child_path_entries(root) { push_unique_path(&mut path_entries, &mut seen, p); }
+    for p in platform::split_paths(&env::var("PATH").unwrap_or_default()) {
+        push_unique_path(&mut path_entries, &mut seen, p);
+    }
+    out.insert("PATH".into(), platform::join_paths(&path_entries));
     if !["HTTPS_PROXY", "https_proxy"].iter().any(|k| out.get(*k).is_some_and(|v| !v.is_empty())) {
         let proxy = s(&config(root)["http_proxy"]).trim().to_string();
         if !proxy.is_empty() && reachable(&proxy) {
@@ -353,18 +349,19 @@ pub fn run_controlled(
         if let Some(prefix) = pat.strip_suffix('*') { env_map.retain(|k, _| !k.starts_with(prefix)); }
         else { env_map.remove(*pat); }
     }
-    let mut cmd = Command::new(&args[0]);
+    let mut cmd = platform::command(&args[0], env_map.get("PATH").map(String::as_str));
     let live = ctl.live_stdin.clone();
     cmd.args(&args[1..]).env_clear().envs(env_map)
         .stdin(if input.is_some() || live.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        .stdout(Stdio::piped()).stderr(Stdio::piped());
+    platform::configure_child(&mut cmd);
     if let Some(cwd) = cwd { cmd.current_dir(cwd); }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return fail(if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 1 }, format!("command {}: {e}", args[0])),
     };
-    let (stdout, stderr, pid) = (child.stdout.take().unwrap(), child.stderr.take().unwrap(), child.id());
-    let (mut group, on_line) = (ChildGroup::track(pid), ctl.on_stdout_line.clone());
+    let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let (mut group, on_line) = (ChildGroup::track_child(&child), ctl.on_stdout_line.clone());
     let (out, err) = (std::thread::spawn(move || drain(stdout, on_line)), std::thread::spawn(move || drain(stderr, None)));
     let writer = child.stdin.take().map(|mut stdin| {
         let (bytes, live) = (input.unwrap_or("").as_bytes().to_vec(), live.clone());
@@ -375,32 +372,29 @@ pub fn run_controlled(
         })
     });
     let (start, timeout) = (Instant::now(), Duration::from_secs_f64(seconds));
-    let exited = || {
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
-        rc != 0 || unsafe { info.si_pid() } != 0
-    };
     let (mut timed_out, mut user_cancelled) = (false, false);
-    while !exited() {
+    while !platform::child_has_exited(&child) {
         let cancel_req = ctl.cancel.is_some_and(|c| c());
         if start.elapsed() >= timeout || cancelled() || cancel_req {
-            group.signal(libc::SIGTERM);
+            group.terminate_graceful();
             let grace = Instant::now();
-            while grace.elapsed() < Duration::from_secs(3) && !exited() { std::thread::sleep(Duration::from_millis(20)); }
+            while grace.elapsed() < Duration::from_secs(3) && !platform::child_has_exited(&child) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             if cancel_req { user_cancelled = true; } else { timed_out = true; }
             break;
         }
         if let Some(tick) = ctl.tick { tick(); }
         std::thread::sleep(Duration::from_millis(20));
     }
-    group.signal(libc::SIGKILL);
+    group.kill_force();
     let status = child.wait();
     group.disarm();
     if let Some(live) = &live { live.lock().close(); }
     if let Some(w) = writer { let _ = w.join(); }
     let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     let code = if timed_out { 124 } else if user_cancelled { CANCELLED_EXIT_CODE } else {
-        status.map_or(1, |s| s.code().unwrap_or_else(|| -s.signal().unwrap_or(1)))
+        status.map_or(1, platform::exit_code)
     };
     Output {
         code,
@@ -436,13 +430,18 @@ pub(crate) fn code_dir_with(env_dir: Option<String>, exe: Option<PathBuf>, build
 /// `zeno-domains` resolve to the sibling binaries, then `rest`.
 pub fn with_exe_dir(rest: &str) -> String {
     match exe_dir() {
-        Some(dir) => format!("{}:{rest}", dir.to_string_lossy()),
+        Some(dir) => {
+            let mut entries = vec![dir];
+            entries.extend(platform::split_paths(rest));
+            platform::join_paths(&entries)
+        }
         None => rest.to_string(),
     }
 }
 
 pub fn binary(name: &str) -> Result<PathBuf> {
-    let path = env::current_exe().map_err(|e| e.to_string())?.parent().ok_or("executable parent unavailable")?.join(name);
+    let file_name = format!("{name}{}", env::consts::EXE_SUFFIX);
+    let path = env::current_exe().map_err(|e| e.to_string())?.parent().ok_or("executable parent unavailable")?.join(&file_name);
     if path.is_file() { Ok(path) } else { Err(format!("missing Rust binary {}: build the backend binaries together", path.display())) }
 }
 
@@ -499,14 +498,21 @@ pub fn restart(root: &Path, body: &Value) -> (u16, Value) {
         Some(Err(e)) => return crate::api::error(503, e),
         None => {}
     }
-    if !cfg!(target_os = "macos") { return crate::api::error(501, "当前平台未使用 launchd，也未连接桌面端托管服务"); }
-    let (label, uid) = (format!("{}.{name}", prefix(root)), unsafe { libc::getuid() });
-    let out = run(root, &strings(&["launchctl", "kickstart", "-k", &format!("gui/{uid}/{label}")]), 15.0, None, None);
-    if out.code != 0 {
-        let err = if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr };
-        return (500, json!({"ok": false, "label": label, "error": format!("重启失败（launchctl 退出码 {}）：{}", out.code, tail(err, 400))}));
+    #[cfg(target_os = "macos")]
+    {
+        let (label, uid) = (format!("{}.{name}", prefix(root)), unsafe { libc::getuid() });
+        let out = run(root, &strings(&["launchctl", "kickstart", "-k", &format!("gui/{uid}/{label}")]), 15.0, None, None);
+        if out.code != 0 {
+            let err = if out.stderr.trim().is_empty() { &out.stdout } else { &out.stderr };
+            return (500, json!({"ok": false, "label": label, "error": format!("重启失败（launchctl 退出码 {}）：{}", out.code, tail(err, 400))}));
+        }
+        (200, json!({"ok": true, "label": label}))
     }
-    (200, json!({"ok": true, "label": label}))
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (root, name);
+        crate::api::error(501, "当前平台未使用 launchd，也未连接桌面端托管服务")
+    }
 }
 
 pub fn tail(text: &str, len: usize) -> String {
@@ -546,9 +552,11 @@ mod tests {
     #[test]
     fn agent_path_starts_with_the_executable_dir() {
         let root = tempfile::tempdir().unwrap();
-        let exe_dir = exe_dir().unwrap().to_string_lossy().into_owned();
-        assert!(environment(root.path())["PATH"].starts_with(&format!("{exe_dir}:")));
-        assert_eq!(with_exe_dir("/usr/bin"), format!("{exe_dir}:/usr/bin"));
+        let exe = exe_dir().unwrap();
+        let env_paths = platform::split_paths(&environment(root.path())["PATH"]);
+        assert_eq!(env_paths.first(), Some(&exe));
+        let joined = platform::split_paths(&with_exe_dir("/usr/bin"));
+        assert_eq!(joined, vec![exe, PathBuf::from("/usr/bin")]);
     }
 
     #[test]
@@ -598,6 +606,7 @@ mod tests {
         assert_eq!(set_locale(d2.path(), "en").unwrap(), Ok((Locale::En, LocaleSource::Config)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn commands_capture_both_pipes_and_timeout_their_own_group() {
         let root = tempfile::tempdir().unwrap();
@@ -612,6 +621,7 @@ mod tests {
         assert_eq!((out.code, out.stdout.as_str()), (0, "||ok"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_controlled_cancel_kills_group_and_keeps_partial_stdout() {
         let root = tempfile::tempdir().unwrap();
@@ -627,6 +637,7 @@ mod tests {
         assert_ne!(unsafe { libc::kill(gc, 0) }, 0, "grandchild survived");
     }
 
+    #[cfg(unix)]
     #[test]
     fn live_stdin_takes_later_writes_in_order_and_closes_cleanly() {
         let root = tempfile::tempdir().unwrap();
@@ -653,6 +664,7 @@ mod tests {
         assert!(live.lock().is_closed() && !live.lock().write("too late\n"), "closed is final");
     }
 
+    #[cfg(unix)]
     #[test]
     fn live_stdin_left_open_ends_by_tick_or_timeout() {
         let root = tempfile::tempdir().unwrap();
@@ -671,6 +683,7 @@ mod tests {
         assert!(out.code == 124 && started.elapsed() < Duration::from_secs(5));
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_controlled_streams_stdout_lines() {
         let root = tempfile::tempdir().unwrap();

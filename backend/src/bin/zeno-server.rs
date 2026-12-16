@@ -575,7 +575,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         root
     } else {
         zeno::root_init::ensure_skeleton(&args.root).map_err(io::Error::other)?;
-        std::fs::canonicalize(args.root)?
+        zeno::util::canonicalize(&args.root)?
     };
     eprintln!("zeno-server: data root {} (source: {}), code dir {}", root.display(), if args.demo { "demo" } else { root_source }, zeno::runtime::code_dir().display());
     zeno::root_init::refresh_managed_files(&root);
@@ -821,7 +821,7 @@ mod tests {
         let script = format!("#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' '{delta}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nprintf '%s\\n' '{result}'\n", gate.display());
         let fake = r.join("fake-agy.sh");
         std::fs::write(&fake, script).unwrap();
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        zeno::platform::set_executable(&fake);
         std::fs::write(r.join("config/brain.json"), json!({"mode": "local_cli", "provider": "agy", "binary": fake}).to_string()).unwrap();
         let app = test_app(r);
         let json_ct = [("content-type", "application/json")];

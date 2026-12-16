@@ -13,7 +13,7 @@ use crate::{
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 
 const STATE_FILE: &str = "state/merge_hints.json";
 const LOCK_NAME: &str = "merge-watch.lock";
@@ -169,7 +169,7 @@ fn open_active(t: &Todo) -> bool { t.section_key == Some("active") && !t.done &&
 
 fn canonical(raw: &str) -> String {
     let p = util::expand_home(raw.trim());
-    fs::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned()
+    crate::util::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned()
 }
 
 /// Commits made by a task session: `base..head` (non-merge, newest first) committed at/after the session
@@ -407,7 +407,7 @@ pub fn public_hints(root: &Path, todos: &Value) -> Value {
 mod tests {
     use super::*;
     use crate::testkit::root_with_domains;
-    use std::process::Command;
+    use std::{fs, process::Command};
 
     const OLD: &str = "2026-01-01T00:00:00+00:00";
     const EXEC_AT: &str = "2026-02-01T00:00:00+00:00";

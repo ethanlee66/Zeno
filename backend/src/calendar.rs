@@ -5,7 +5,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-pub const MISSING_HELPER: &str = "未安装日历组件，请重新安装 Zeno.app";
+pub const MISSING_HELPER: &str = if cfg!(target_os = "macos") {
+    "未安装日历组件，请重新安装 Zeno.app"
+} else {
+    "当前系统不支持 Apple 日历组件（仅支持 macOS）"
+};
 pub const MAX_RANGE_DAYS: i64 = 62;
 const DEFAULT_RANGE_DAYS: i64 = 7;
 const TIMEOUT_SECS: f64 = 10.0;
@@ -128,6 +132,7 @@ pub(crate) mod tests {
         ))
     }
 
+    #[cfg(unix)]
     #[test]
     fn helper_events_errors_env_and_range_validation() {
         let root = util::test_root();

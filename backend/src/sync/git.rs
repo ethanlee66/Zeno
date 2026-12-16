@@ -25,7 +25,7 @@ pub fn scan(root: &Path, roots: &[String], hours: i64) -> Vec<Value> {
             ps
         };
         for repo in candidates {
-            let Ok(real) = fs::canonicalize(&repo) else { continue };
+            let Ok(real) = util::canonicalize(&repo) else { continue };
             if !seen.insert(real.clone()) { continue; }
             let call = |args: &[&str]| {
                 let mut cmd = runtime::strings(&["git", "-C", &real.to_string_lossy()]);

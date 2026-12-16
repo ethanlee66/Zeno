@@ -3,7 +3,6 @@ use crate::{todos::Todos, util::{self, Result}};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Component, Path, PathBuf},
 };
 
@@ -103,7 +102,7 @@ impl Default for NotesConfig {
 /// Lexically normalizes `.` and `..` without hitting the disk; if the path (or an existing ancestor)
 /// exists on disk, canonicalizes that existing prefix so symlinks like `/var` → `/private/var` match.
 pub(crate) fn canonical_or_normalize(path: &Path) -> PathBuf {
-    if let Ok(c) = fs::canonicalize(path) { return c; }
+    if let Ok(c) = crate::util::canonicalize(path) { return c; }
     let mut tail = vec![];
     let mut cur = path;
     while !cur.exists() {
@@ -112,7 +111,7 @@ pub(crate) fn canonical_or_normalize(path: &Path) -> PathBuf {
         let Some(parent) = cur.parent() else { break; };
         cur = parent;
     }
-    let mut base = fs::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
+    let mut base = crate::util::canonicalize(cur).unwrap_or_else(|_| cur.to_path_buf());
     for seg in tail.into_iter().rev() { base.push(seg); }
     base
 }

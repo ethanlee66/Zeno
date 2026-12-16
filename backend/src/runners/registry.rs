@@ -120,7 +120,7 @@ pub(crate) fn acceptable_worktree_root(wt: &Path, home: &Path, data_root: &Path)
             if rest.components().count() < 2 { return false; }
         }
     }
-    let canon = |p: &Path| std::fs::canonicalize(p).ok();
+    let canon = |p: &Path| crate::util::canonicalize(p).ok();
     let wt_forms: Vec<PathBuf> = [Some(wt.to_path_buf()), canon(wt)].into_iter().flatten().collect();
     let protected: Vec<PathBuf> = [home, data_root]
         .into_iter()
@@ -147,6 +147,8 @@ pub fn summary_list(root: &Path) -> Value {
                 ..Default::default()
             }
         };
+        let perm_mode = matches!(caps.id.as_str(), "codex" | "agy")
+            .then(|| super::configured_permission_mode(root, &caps.id));
         json!({
             "id": caps.id,
             "label": caps.label,
@@ -155,6 +157,7 @@ pub fn summary_list(root: &Path) -> Value {
             "error": avail.err(),
             "builtin": BUILTIN_IDS.contains(&caps.id.as_str()),
             "allow_spawn": super::allow_spawn(root, &caps.id),
+            "permission_mode": perm_mode,
             "capabilities": caps,
         })
     }).collect();
@@ -204,7 +207,35 @@ pub fn put_api(root: &Path, body: &Value) -> Result<Http> {
     if !active.is_empty() { tr["active"] = json!(active); }
     if let Some(t) = timeout_secs { tr["timeout_secs"] = json!(t); }
     if let Some(obj) = tr.as_object_mut() { obj.remove("spawn_daily_max"); }
-    if body["runners_config"].is_object() { tr["runners"] = body["runners_config"].clone(); }
+    if body["runners_config"].is_object() {
+        let mut rc = body["runners_config"].clone();
+        if let Some(map) = rc.as_object_mut() {
+            for (id, entry) in map.iter_mut() {
+                if let Some(obj) = entry.as_object_mut()
+                    && let Some(raw_val) = obj.get("permission_mode").cloned()
+                {
+                    if raw_val.is_null() {
+                        obj.remove("permission_mode");
+                    } else if let Some(raw_pm) = raw_val.as_str() {
+                        if raw_pm.trim().is_empty() {
+                            obj.remove("permission_mode");
+                        } else if let Some(norm) = super::normalize_permission_mode(Some(raw_pm)) {
+                            obj.insert("permission_mode".into(), json!(norm));
+                            // Switching codex back to sandbox clears legacy `sandbox: "danger-full-access"`.
+                            if id == "codex" && norm == super::PERM_SANDBOX && obj.get("sandbox").and_then(Value::as_str) == Some("danger-full-access") {
+                                obj.remove("sandbox");
+                            }
+                        } else {
+                            return Ok(crate::api::error(400, format!("执行器 {id} 的权限模式无效：{raw_pm}（仅支持 sandbox / full_access）")));
+                        }
+                    } else {
+                        return Ok(crate::api::error(400, format!("执行器 {id} 的权限模式格式无效（仅支持 sandbox / full_access）")));
+                    }
+                }
+            }
+        }
+        tr["runners"] = rc;
+    }
     if body["external"].is_object() { tr["external"] = serde_json::to_value(&external_map).unwrap_or_else(|_| json!({})); }
     doc["task_runner"] = tr;
     util::write_json(&path, &doc)?;

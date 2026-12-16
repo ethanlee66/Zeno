@@ -3869,8 +3869,8 @@ mod tests {
         let watcher = std::thread::spawn(move || { assert!(wait_until(Duration::from_secs(10), || fs::read_to_string(&pf).is_ok_and(|p| !p.trim().is_empty()))); cancel_run(&json!({"session_id": "s_cancel1"})).unwrap().0 });
         let evs = collect_stream(root.path(), json!({"domain": "personal", "message": "写方案", "session_id": "s_cancel1"}));
         assert!(watcher.join().unwrap() == 200 && evs.iter().any(|(e, v)| e == "done" && v["cancelled"] == true));
-        let pid: i32 = fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
-        assert!(wait_until(Duration::from_secs(3), || unsafe { libc::kill(pid, 0) != 0 }));
+        let pid: u32 = fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        assert!(wait_until(Duration::from_secs(3), || !crate::platform::pid_alive(pid)));
         let stored = read_session(root.path(), "s_cancel1").unwrap().unwrap();
         assert!(stored.messages.last().unwrap().cancelled && stored.messages.last().unwrap().content.contains(CANCELLED_MARKER));
 

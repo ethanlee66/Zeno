@@ -17,7 +17,7 @@ export interface ResolveWorkspaceOptions {
 const STANDARD_PATHS: Record<string, string[]> = {
   darwin: ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"],
   linux: ["~/.local/bin", "~/.cargo/bin", "~/.local/share/pnpm", "~/.volta/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"],
-  win32: [],
+  win32: ["~/.local/bin", "~/.cargo/bin", "~/.volta/bin", "~/.opencode/bin", "~/AppData/Roaming/npm", "~/AppData/Local/pnpm"],
 };
 
 export const BACKEND_BINARIES = ["zeno-server", "zeno-event-router", "zeno-sync", "zeno-mcp"] as const;

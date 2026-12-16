@@ -154,22 +154,23 @@ fn discover_git_remotes(root: &Path) -> Value {
 }
 
 fn has_keychain_entry(root: &Path, service: &str) -> bool {
-    cfg!(target_os = "macos") && fast::is_valid_keychain_service(service) && util::keychain_get(root, service).is_ok()
+    crate::platform::credential_store_supported() && fast::is_valid_keychain_service(service) && util::keychain_get(root, service).is_ok()
 }
 
 pub fn discover(root: &Path, services_csv: &str) -> Result<Http> {
     let lark_installed = runtime::run(root, &runtime::strings(&["lark-cli", "--version"]), 3.0, None, None).code == 0;
     let gh = runtime::run(root, &runtime::strings(&["gh", "auth", "status"]), 3.0, None, None);
     let mut keychain = json!({});
-    if cfg!(target_os = "macos") {
+    let keychain_supported = crate::platform::credential_store_supported();
+    if keychain_supported {
         for svc in services_csv.split(',').map(str::trim).filter(|s| fast::is_valid_keychain_service(s)) {
             keychain[svc] = json!(has_keychain_entry(root, svc));
         }
     }
     Ok((200, json!({
-        "ok": true, "macos": cfg!(target_os = "macos"),
+        "ok": true, "macos": cfg!(target_os = "macos"), "keychain_supported": keychain_supported,
         "lark_cli": {"installed": lark_installed, "profiles": lark_profiles(root, lark_installed)},
-        "gh": {"installed": gh.code == 0 || !gh.stderr.contains("not found"), "authenticated": gh.code == 0},
+        "gh": {"installed": gh.code != 127, "authenticated": gh.code == 0},
         "github_device_flow_ready": default_github_client_id().is_some(),
         "git_credentials": {"cnb": git_credential_fill(root, "https://cnb.cool").is_some(), "github": git_credential_fill(root, "https://github.com").is_some()},
         "git_remotes": discover_git_remotes(root),

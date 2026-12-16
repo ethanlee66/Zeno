@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Path, PathBuf},
     sync::{Mutex, atomic::{AtomicBool, Ordering}},
 };
@@ -139,7 +138,7 @@ pub(crate) fn parse_porcelain(text: &str) -> Vec<Entry> {
     }).collect()
 }
 
-pub(crate) fn canonical(p: &Path) -> PathBuf { fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) }
+pub(crate) fn canonical(p: &Path) -> PathBuf { crate::util::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) }
 pub(crate) fn repo_name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
 
 /// Runners name a worktree directory `<slug>-<hex>`, where slug is the branch with `/` → `-`, possibly truncated.
@@ -229,13 +228,13 @@ fn fresh(e: &SizeEntry, head: Option<&str>, now: DateTime<Utc>) -> bool {
         && DateTime::parse_from_rfc3339(&e.computed_at).is_ok_and(|t| (now - t.with_timezone(&Utc)).num_seconds() < SIZE_TTL_SECS)
 }
 
-/// Runs `du -sk` for each `(path, head)` and records it in the size cache; prunes entries whose directory is gone.
+/// Computes directory size in KiB for each `(path, head)` and records it in the size cache; prunes entries whose directory is gone.
 pub fn compute_sizes(root: &Path, items: &[(String, Option<String>)]) {
     for (path, head) in items {
-        if !Path::new(path).is_dir() { continue; }
-        let out = runtime::run(root, &runtime::strings(&["du", "-sk", path]), DU_SECS, None, None);
-        // `du` exits non-zero on unreadable subdirectories but still prints a total.
-        let Some(kb) = out.stdout.split_whitespace().next().and_then(|k| k.parse::<u64>().ok()) else { continue };
+        let p = Path::new(path);
+        if !p.is_dir() { continue; }
+        let kb = dir_size_kb(root, p);
+        let Some(kb) = kb else { continue };
         let _g = SIZE_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut cache = read_sizes(root);
         cache.insert(path.clone(), SizeEntry { kb, computed_at: iso_now(), head: head.clone() });
@@ -246,6 +245,21 @@ pub fn compute_sizes(root: &Path, items: &[(String, Option<String>)]) {
     let before = cache.len();
     cache.retain(|p, _| Path::new(p).is_dir());
     if cache.len() != before { let _ = util::write_typed(&root.join(SIZES_FILE), &cache); }
+}
+
+fn dir_size_kb(root: &Path, path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let out = runtime::run(root, &runtime::strings(&["du", "-sk", &path.to_string_lossy()]), DU_SECS, None, None);
+        // `du` exits non-zero on unreadable subdirectories but still prints a total.
+        if let Some(kb) = out.stdout.split_whitespace().next().and_then(|k| k.parse::<u64>().ok()) {
+            return Some(kb);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = root;
+    crate::platform::dir_size_bytes(path, 50_000, std::time::Duration::from_secs_f64(DU_SECS))
+        .map(|bytes| bytes.div_ceil(1024))
 }
 
 /// Drops cache entries for directories that were just removed (reclaim).
@@ -448,7 +462,7 @@ pub fn api(root: &Path, domain: &str, refresh: bool) -> Result<Http> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use std::{fs, process::Command};
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git").arg("-C").arg(dir).args(args)

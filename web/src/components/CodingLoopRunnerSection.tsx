@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, Sparkles, Terminal, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, ShieldAlert, ShieldCheck, Sparkles, Terminal, Trash2 } from "lucide-react";
 import { fetchRunners, saveRunners } from "../api";
 import { tr, useT } from "../i18n";
-import type { ExternalRunnerConfig, RunnerModelsResponse, RunnersConfigResponse, TaskModelsConfig, TypeModelValue } from "../types";
+import type { ExternalRunnerConfig, RunnerModelsResponse, RunnerPermissionMode, RunnersConfigResponse, TaskModelsConfig, TypeModelValue } from "../types";
 import { errMsg } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
 import { FieldError, LabeledField, StatusDot } from "./FormBits";
@@ -17,16 +17,24 @@ const TIMEOUT_MIN = 60;
 const TIMEOUT_MAX = 7200;
 /** Built-in runners with an owner `allow_spawn` switch in `task_runner.runners.<id>`, and its default when unset. */
 const SPAWN_DEFAULTS: Record<string, boolean> = { codex: true, agy: true, opencode: false };
+const PERM_RUNNERS = ["codex", "agy"] as const;
 
-const codexSandboxed = (rc: RunnersConfigResponse["runners_config"]) => {
-  const sb = typeof rc?.codex?.sandbox === "string" ? rc.codex.sandbox.trim() : "";
-  return !sb || sb === "workspace-write" || sb === "read-only";
-};
+const permModesOf = (rc: RunnersConfigResponse["runners_config"]): Record<string, RunnerPermissionMode> => Object.fromEntries(
+  PERM_RUNNERS.map((id) => {
+    const raw = typeof rc?.[id]?.permission_mode === "string" ? rc[id].permission_mode.trim() : "";
+    if (raw === "full_access" || raw === "sandbox") return [id, raw];
+    if (id === "codex" && typeof rc?.codex?.sandbox === "string" && rc.codex.sandbox.trim() === "danger-full-access") {
+      return [id, "full_access"];
+    }
+    return [id, "sandbox"];
+  }),
+) as Record<string, RunnerPermissionMode>;
 
-const spawnFlagsOf = (rc: RunnersConfigResponse["runners_config"]) => Object.fromEntries(
+const spawnFlagsOf = (rc: RunnersConfigResponse["runners_config"], perms: Record<string, RunnerPermissionMode>) => Object.fromEntries(
   Object.entries(SPAWN_DEFAULTS).map(([id, def]) => {
     const v = rc?.[id]?.allow_spawn;
-    return [id, typeof v === "boolean" ? v : def];
+    const effectiveDef = id in perms ? perms[id] !== "full_access" : def;
+    return [id, typeof v === "boolean" ? v : effectiveDef];
   }),
 ) as Record<string, boolean>;
 
@@ -63,7 +71,8 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   const [active, setActive] = useState("codex");
   const [timeoutStr, setTimeoutStr] = useState("1800");
   const [external, setExternal] = useState<Record<string, ExternalRunnerConfig>>({});
-  const [spawnFlags, setSpawnFlags] = useState<Record<string, boolean>>(() => spawnFlagsOf(undefined));
+  const [permModes, setPermModes] = useState<Record<string, RunnerPermissionMode>>(() => permModesOf(undefined));
+  const [spawnFlags, setSpawnFlags] = useState<Record<string, boolean>>(() => spawnFlagsOf(undefined, permModesOf(undefined)));
   const [advOpen, setAdvOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [extName, setExtName] = useState("");
@@ -73,11 +82,13 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   const [extError, setExtError] = useState("");
 
   const apply = (res: RunnersConfigResponse) => {
+    const nextPerms = permModesOf(res.runners_config);
     setData(res);
     setActive(res.active || "codex");
     setTimeoutStr(String(res.timeout_secs || 1800));
     setExternal(res.external ?? {});
-    setSpawnFlags(spawnFlagsOf(res.runners_config));
+    setPermModes(nextPerms);
+    setSpawnFlags(spawnFlagsOf(res.runners_config, nextPerms));
   };
 
   const load = useCallback(async () => {
@@ -93,15 +104,16 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   useEffect(() => { void load(); }, [load]);
 
   const timeoutInvalid = !inRange(timeoutStr, TIMEOUT_MIN, TIMEOUT_MAX);
-  const savedSpawnFlags = useMemo(() => spawnFlagsOf(data?.runners_config), [data]);
+  const savedPermModes = useMemo(() => permModesOf(data?.runners_config), [data]);
+  const savedSpawnFlags = useMemo(() => spawnFlagsOf(data?.runners_config, savedPermModes), [data, savedPermModes]);
+  const permModesChanged = PERM_RUNNERS.some((id) => permModes[id] !== savedPermModes[id]);
   const spawnFlagsChanged = Object.keys(SPAWN_DEFAULTS).some((id) => spawnFlags[id] !== savedSpawnFlags[id]);
   const dirty = useMemo(() => {
     if (!data) return false;
     return active !== data.active || timeoutStr !== String(data.timeout_secs) || JSON.stringify(external) !== JSON.stringify(data.external ?? {})
-      || spawnFlagsChanged;
-  }, [data, active, timeoutStr, external, spawnFlagsChanged]);
+      || spawnFlagsChanged || permModesChanged;
+  }, [data, active, timeoutStr, external, spawnFlagsChanged, permModesChanged]);
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
-  const codexSpawnBlocked = !codexSandboxed(data?.runners_config);
 
   const rows = useMemo(() => {
     const base = data?.runners ?? [];
@@ -146,10 +158,15 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
     setSaving(true); setErrorText("");
     try {
       let runnersConfig: Record<string, Record<string, unknown>> | undefined;
-      if (spawnFlagsChanged) {
+      if (spawnFlagsChanged || permModesChanged) {
         runnersConfig = { ...(data?.runners_config ?? {}) };
         for (const id of Object.keys(SPAWN_DEFAULTS)) {
-          if (spawnFlags[id] !== savedSpawnFlags[id]) runnersConfig[id] = { ...(runnersConfig[id] ?? {}), allow_spawn: spawnFlags[id] };
+          if (spawnFlags[id] !== savedSpawnFlags[id] || (id in permModes && permModes[id] !== savedPermModes[id])) {
+            runnersConfig[id] = { ...(runnersConfig[id] ?? {}), allow_spawn: spawnFlags[id] };
+          }
+        }
+        for (const id of PERM_RUNNERS) {
+          if (permModes[id] !== savedPermModes[id]) runnersConfig[id] = { ...(runnersConfig[id] ?? {}), permission_mode: permModes[id] };
         }
       }
       const res = await saveRunners({
@@ -195,8 +212,15 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
               const selected = active === r.id;
               const extKey = r.id.startsWith("external:") ? r.id.slice(9) : null;
               const spawnBuiltin = r.id in SPAWN_DEFAULTS;
-              const spawnBlocked = r.id === "codex" && codexSpawnBlocked;
-              const spawnOn = spawnBlocked ? false : extKey ? Boolean(external[extKey]?.allow_spawn) : spawnBuiltin ? spawnFlags[r.id] : null;
+              const hasPerm = r.id in permModes;
+              const permMode = hasPerm ? permModes[r.id] : null;
+              const spawnOn = extKey ? Boolean(external[extKey]?.allow_spawn) : spawnBuiltin ? spawnFlags[r.id] : null;
+              const setPerm = (next: RunnerPermissionMode) => {
+                setPermModes((prev) => ({ ...prev, [r.id]: next }));
+                if (typeof data?.runners_config?.[r.id]?.allow_spawn !== "boolean") {
+                  setSpawnFlags((prev) => ({ ...prev, [r.id]: next !== "full_access" }));
+                }
+              };
               const setSpawn = (on: boolean) => {
                 if (extKey) {
                   setExternal((prev) => {
@@ -226,10 +250,36 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
                       {!r.available && r.error && <span className="block text-xs text-amber-700">{r.error}</span>}
                     </span>
                   </button>
+                  {permMode !== null && (
+                    <div className="inline-flex shrink-0 items-center rounded-lg border border-stone-200/90 bg-stone-100/70 p-0.5">
+                      <Tooltip content={t.runnerPermSandboxTip}>
+                        <button
+                          type="button"
+                          aria-pressed={permMode === "sandbox"}
+                          onClick={() => setPerm("sandbox")}
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition focus-visible:ring-2 focus-visible:ring-indigo-500/40 ${permMode === "sandbox" ? "bg-white text-stone-900 shadow-2xs" : "text-stone-500 hover:text-stone-800"}`}
+                        >
+                          <ShieldCheck className={`h-3 w-3 ${permMode === "sandbox" ? "text-emerald-600" : "text-stone-400"}`} aria-hidden="true" />
+                          <span>{t.runnerPermSandbox}</span>
+                        </button>
+                      </Tooltip>
+                      <Tooltip content={t.runnerPermFullTip}>
+                        <button
+                          type="button"
+                          aria-pressed={permMode === "full_access"}
+                          onClick={() => setPerm("full_access")}
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition focus-visible:ring-2 focus-visible:ring-amber-500/40 ${permMode === "full_access" ? "bg-amber-50 text-amber-900 ring-1 ring-amber-200/90" : "text-stone-500 hover:text-stone-800"}`}
+                        >
+                          <ShieldAlert className={`h-3 w-3 ${permMode === "full_access" ? "text-amber-600" : "text-stone-400"}`} aria-hidden="true" />
+                          <span>{t.runnerPermFull}</span>
+                        </button>
+                      </Tooltip>
+                    </div>
+                  )}
                   {spawnOn !== null && (
-                    <Tooltip content={spawnBlocked ? t.runnerAllowSpawnCodexDanger : t.runnerAllowSpawnTip}>
+                    <Tooltip content={t.runnerAllowSpawnTip}>
                       <span className="inline-flex shrink-0">
-                        <Switch checked={spawnOn} disabled={spawnBlocked} onCheckedChange={setSpawn} label={t.runnerAllowSpawn} />
+                        <Switch checked={spawnOn} onCheckedChange={setSpawn} label={t.runnerAllowSpawn} />
                       </span>
                     </Tooltip>
                   )}

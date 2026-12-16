@@ -14,7 +14,7 @@
 //! Text runs of claude / codex start in a fresh empty 0700 temp dir removed afterwards.
 use super::{BrainConfig, fast, providers::{self, CliRunResult, SandboxHost, SandboxSpec}};
 use crate::{events::redact, runtime, util::Result};
-use std::{os::unix::fs::PermissionsExt, path::{Path, PathBuf}, time::Instant};
+use std::{path::{Path, PathBuf}, time::Instant};
 
 /// Error prefix for configurations without a sandboxed single shot.
 pub const UNSUPPORTED: &str = "unsupported_provider";
@@ -57,7 +57,7 @@ pub fn usage_identity<'a>(res: &CliRunResult, cfg: &'a BrainConfig) -> (&'static
 
 fn private_empty_dir() -> Result<tempfile::TempDir> {
     let dir = tempfile::Builder::new().prefix("zeno-oneshot-").tempdir().map_err(|e| format!("create single-shot empty cwd: {e}"))?;
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("chmod single-shot empty cwd: {e}"))?;
+    crate::platform::set_private_dir(dir.path());
     Ok(dir)
 }
 
@@ -74,12 +74,12 @@ fn cli_shot(
         Need::Text if provider == "agy" => {
             let empty_cwd = std::env::temp_dir().join(EMPTY_CWD);
             std::fs::create_dir_all(&empty_cwd).map_err(|e| format!("create triage empty cwd: {e}"))?;
-            let _ = std::fs::set_permissions(&empty_cwd, std::fs::Permissions::from_mode(0o700));
+            crate::platform::set_private_dir(&empty_cwd);
             empty_cwd
         }
         Need::Text => {
             let dir = private_empty_dir()?;
-            let path = std::fs::canonicalize(dir.path()).unwrap_or_else(|_| dir.path().to_path_buf());
+            let path = crate::util::canonicalize(dir.path()).unwrap_or_else(|_| dir.path().to_path_buf());
             _fresh = Some(dir);
             path
         }
@@ -151,7 +151,7 @@ pub fn readonly(root: &Path, cfg: &BrainConfig, prompt: &str, effort: &str, read
         Engine::Cli(p) => p,
         Engine::FastBrain | Engine::Unsupported(_) => return Err(format!("{UNSUPPORTED}: {} / {}", cfg.mode, cfg.provider)),
     };
-    let read_dir = std::fs::canonicalize(read_dir).map_err(|e| format!("验收目录不可用：{e}"))?;
+    let read_dir = crate::util::canonicalize(read_dir).map_err(|e| format!("验收目录不可用：{e}"))?;
     cli_shot(root, cfg, provider, Need::ReadOnly(&read_dir), prompt, effort, None, false, max_timeout.max(30))
 }
 

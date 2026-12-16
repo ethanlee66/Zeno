@@ -38,6 +38,10 @@ jobs:
             os: ubuntu-latest
             platform: linux
             arch: x64
+          - label: Windows x64
+            os: windows-latest
+            platform: win32
+            arch: x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -90,6 +94,7 @@ jobs:
           pnpm build
 
       - name: Build desktop TypeScript & calendar helper
+        shell: bash
         working-directory: desktop
         run: |
           pnpm install --frozen-lockfile
@@ -107,7 +112,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
 
-      - name: Package standalone CLI + Web tarball
+      - name: Package standalone CLI + Web archive
         shell: bash
         run: |
           set -euo pipefail
@@ -117,7 +122,11 @@ jobs:
           mkdir -p "dist-artifacts/${NAME}/web"
           cp -R desktop/.staged-resources/web/dist "dist-artifacts/${NAME}/web/dist"
           cp README.md README.zh-CN.md LICENSE NOTICE "dist-artifacts/${NAME}/"
-          tar -C dist-artifacts -czf "dist-artifacts/${NAME}.tar.gz" "${NAME}"
+          if [[ "${{ matrix.platform }}" == "win32" ]]; then
+            powershell.exe -NoProfile -Command "Compress-Archive -Path 'dist-artifacts/${NAME}' -DestinationPath 'dist-artifacts/${NAME}.zip' -Force"
+          else
+            tar -C dist-artifacts -czf "dist-artifacts/${NAME}.tar.gz" "${NAME}"
+          fi
           rm -rf "dist-artifacts/${NAME}"
 
       - name: Package macOS desktop app (unsigned / ad-hoc signed DMG)
@@ -135,6 +144,14 @@ jobs:
         run: |
           pnpm exec electron-builder --linux AppImage deb --x64
           cp release/*.AppImage release/*.deb ../dist-artifacts/
+
+      - name: Package Windows desktop app (NSIS installer)
+        if: matrix.platform == 'win32'
+        shell: bash
+        working-directory: desktop
+        run: |
+          pnpm exec electron-builder --win nsis --x64
+          cp release/*.exe ../dist-artifacts/
 
       - name: Verify staged artifacts
         shell: bash
@@ -194,6 +211,7 @@ jobs:
           |---|---|---|
           | **macOS Apple Silicon (\`arm64\`)** | \`Zeno-*-mac-arm64.dmg\` | \`zeno-*-darwin-arm64.tar.gz\` |
           | **Linux (\`x64\`)** | \`Zeno-*-linux-x64.AppImage\` / \`.deb\` *(experimental)* | \`zeno-*-linux-x64.tar.gz\` |
+          | **Windows (\`x64\`)** | \`Zeno-*-win-x64.exe\` *(unsigned NSIS installer)* | \`zeno-*-win32-x64.zip\` |
 
           ### macOS First Launch (Unsigned Build) / macOS 首次打开说明
 
@@ -204,6 +222,10 @@ jobs:
           \`\`\`bash
           xattr -cr /Applications/Zeno.app
           \`\`\`
+
+          ### Windows First Launch (Unsigned Installer) / Windows 首次安装说明
+
+          The Windows NSIS installer is currently **unsigned**. If Microsoft Defender SmartScreen shows a warning on first run, click **More info → Run anyway** (「更多信息 → 仍要运行」).
 
           ### CLI + Web Tarball Quick Start / 命令行包快速启动
 

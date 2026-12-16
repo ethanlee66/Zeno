@@ -102,7 +102,7 @@ fn resolve_path(raw: &str, base: Option<&Path>) -> PathBuf {
     let abs = lexical(&if expanded.is_absolute() { expanded } else { base.map(|b| b.join(&expanded)).unwrap_or(expanded) });
     let (mut existing, mut rest) = (abs.as_path(), vec![]);
     loop {
-        if let Ok(c) = existing.canonicalize() { return rest.iter().rev().fold(c, |acc, part| acc.join(part)); }
+        if let Ok(c) = crate::util::canonicalize(existing) { return rest.iter().rev().fold(c, |acc, part| acc.join(part)); }
         match (existing.parent(), existing.file_name()) {
             (Some(parent), Some(name)) => { rest.push(name); existing = parent; }
             _ => return abs,
@@ -166,7 +166,7 @@ impl Broker {
         work_dirs: &[PathBuf], secrets: &[String], cancel: Option<Arc<AtomicBool>>,
     ) -> RunGuard {
         let nonce = random_hex();
-        let work_dirs = work_dirs.iter().map(|d| d.canonicalize().unwrap_or_else(|_| d.clone())).collect();
+        let work_dirs = work_dirs.iter().map(|d| crate::util::canonicalize(d).unwrap_or_else(|_| d.clone())).collect();
         self.state.lock().unwrap().runs.insert(
             nonce.clone(),
             Run { session: session.into(), sink, work_dirs, secrets: secrets.to_vec(), seen_tool_use: HashSet::new(), cancel },

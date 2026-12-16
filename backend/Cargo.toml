@@ -40,20 +40,39 @@ indexmap = "2"
 html-escape = "0.2"
 clap = { version = "4", features = ["derive", "env"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-libc = "0.2"
 url = "2"
-signal-hook = "0.3"
+# Cross-platform OS helpers: strip Windows \\?\ verbatim prefixes, CSPRNG without /dev/urandom, OS locale.
+dunce = "1"
+getrandom = "0.4"
+sys-locale = "0.3"
 # Mail collector: hand-written read-only IMAP over rustls (same rustls/ring/webpki-roots reqwest already pulls in).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 # EWS provider: NTLMv2 needs MD4 for the NT hash (pure Rust RustCrypto, same `digest` as md-5).
 md4 = "0.10"
-# Ask Zeno document attachments: GBK/UTF-16 text decoding and OOXML (docx/pptx/xlsx) text extraction (deflate only).
+# Ask Zeno document attachments: GBK/UTF-16 text decoding, OOXML text extraction, and cross-platform PDF fallback.
 encoding_rs = "0.8"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Backend for zip's deflate: flate2's default pure-Rust miniz_oxide.
 flate2 = "1"
+lopdf = { version = "0.36", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+signal-hook = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+junction = "1"
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [lints.clippy]
 # Newer clippy (1.92) style lints the codebase predates; rewriting every site is out of scope.

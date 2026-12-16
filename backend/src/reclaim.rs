@@ -161,10 +161,10 @@ fn session_path(root: &Path, domain: &str, id: &str, recorded: &str) -> std::res
     let meta = fs::symlink_metadata(&expected).map_err(|_| "missing")?;
     if meta.file_type().is_symlink() { return Err("symlink"); }
     if !meta.is_dir() { return Err("missing"); }
-    let canon = fs::canonicalize(&expected).map_err(|_| "missing")?;
-    let base = fs::canonicalize(projects::workspace_root(root)).map_err(|_| "missing")?;
+    let canon = util::canonicalize(&expected).map_err(|_| "missing")?;
+    let base = util::canonicalize(projects::workspace_root(root)).map_err(|_| "missing")?;
     if canon != base.join(domain).join(id) { return Err("outside_workspace"); }
-    if fs::canonicalize(util::expand_home(recorded.trim())).ok().as_ref() != Some(&canon) { return Err("not_session_workspace"); }
+    if util::canonicalize(util::expand_home(recorded.trim())).ok().as_ref() != Some(&canon) { return Err("not_session_workspace"); }
     Ok(canon)
 }
 
@@ -484,13 +484,19 @@ fn tree_bytes(p: &Path) -> u64 {
     total
 }
 
-/// Size estimate: the inventory's cached `du`, else a bounded synchronous `du -sk`.
+/// Size estimate: the inventory's cached `du`, else a bounded synchronous `du -sk` (or timed pure-Rust walk on Windows).
 fn estimate_bytes(root: &Path, path: &Path) -> Option<u64> {
     let key = path.to_string_lossy().into_owned();
     if let Some(e) = worktrees::read_sizes(root).get(&key) { return Some(e.kb * 1024); }
     if !path.is_dir() { return None; }
-    let out = runtime::run(root, &runtime::strings(&["du", "-sk", &key]), DU_SECS, None, None);
-    out.stdout.split_whitespace().next().and_then(|k| k.parse::<u64>().ok()).map(|kb| kb * 1024)
+    #[cfg(unix)]
+    {
+        let out = runtime::run(root, &runtime::strings(&["du", "-sk", &key]), DU_SECS, None, None);
+        if let Some(bytes) = out.stdout.split_whitespace().next().and_then(|k| k.parse::<u64>().ok()).map(|kb| kb * 1024) {
+            return Some(bytes);
+        }
+    }
+    crate::platform::dir_size_bytes(path, WALK_MAX_ENTRIES, std::time::Duration::from_secs_f64(DU_SECS))
 }
 
 #[derive(Clone, Debug, Serialize)]

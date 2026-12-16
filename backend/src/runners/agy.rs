@@ -102,17 +102,17 @@ pub(crate) fn worktree_git_dirs(root: &Path, workspace: &Path) -> Vec<PathBuf> {
         let p = PathBuf::from(target_raw);
         if p.is_absolute() { p } else { workspace.join(p) }
     };
-    let git_dir = fs::canonicalize(&git_dir_raw).unwrap_or(git_dir_raw);
+    let git_dir = crate::util::canonicalize(&git_dir_raw).unwrap_or(git_dir_raw);
     let common_dir = fs::read_to_string(git_dir.join("commondir")).ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(|s| {
             let p = PathBuf::from(s);
             let joined = if p.is_absolute() { p } else { git_dir.join(p) };
-            fs::canonicalize(&joined).unwrap_or(joined)
+            crate::util::canonicalize(&joined).unwrap_or(joined)
         });
-    let root_canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let ws_canon = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let root_canon = crate::util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let ws_canon = crate::util::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let fence_root = !ws_canon.starts_with(&root_canon);
     let mut dirs: Vec<PathBuf> = vec![];
     let mut push_ext = |p: PathBuf| {
@@ -130,15 +130,28 @@ pub(crate) fn worktree_git_dirs(root: &Path, workspace: &Path) -> Vec<PathBuf> {
 
 /// Official session-scoped `--settings` JSON restricting `agy` to the target workspace while denying
 /// sensitive credential paths and (when the workspace is outside `root`) Zeno's data root.
-pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only: bool) -> Value {
+/// When `full_access` is enabled (and not `design_only`), mirrors `brain::providers::agy_chat_settings(FullAccess)`
+/// by disabling the terminal sandbox and allowing non-workspace access so browser CDP / network / deploy commands work.
+pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only: bool, full_access: bool) -> Value {
+    if !design_only && full_access {
+        return json!({
+            "agentMode": "",
+            "allowNonWorkspaceAccess": true,
+            "enableTerminalSandbox": false,
+            "permissions": {
+                "allow": [],
+                "deny": [],
+            }
+        });
+    }
     let ws = workspace.to_string_lossy().into_owned();
     let git_dirs = worktree_git_dirs(root, workspace);
     let mut deny: Vec<String> = providers::chat_secret_paths(root)
         .into_iter()
         .flat_map(|p| [format!("read_file({p})"), format!("write_file({p})")])
         .collect();
-    let root_canon = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let ws_canon = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let root_canon = crate::util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let ws_canon = crate::util::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     if !ws_canon.starts_with(&root_canon) {
         let r = root_canon.to_string_lossy().into_owned();
         deny.push(format!("read_file({r})"));
@@ -189,6 +202,8 @@ pub(crate) fn build_turn_args(
     timeout_secs: u64,
 ) -> Vec<String> {
     let cfg = runner_cfg(root);
+    let full_access = !meta.design_only
+        && super::effective_permission_mode(root, "agy", meta.permission_mode.as_deref()) == super::PERM_FULL_ACCESS;
     let mode = if meta.design_only {
         "plan"
     } else {
@@ -200,10 +215,13 @@ pub(crate) fn build_turn_args(
         "--output-format".into(), "stream-json".into(),
         "--disable-slash-commands".into(),
         "--print-timeout".into(), format!("{timeout_secs}s"),
-        "--sandbox".into(),
-        "--mode".into(), mode.into(),
-        "--settings".into(), settings_path.to_string_lossy().into_owned(),
     ];
+    if full_access {
+        args.push("--dangerously-skip-permissions".into());
+    } else {
+        args.extend(["--sandbox".into(), "--mode".into(), mode.into()]);
+    }
+    args.extend(["--settings".into(), settings_path.to_string_lossy().into_owned()]);
     for d in worktree_git_dirs(root, Path::new(&meta.workspace_path)) {
         args.extend(["--add-dir".into(), d.to_string_lossy().into_owned()]);
     }
@@ -313,7 +331,9 @@ pub fn execute_turn(
     let bin = find_binary(root)?;
     let cwd = PathBuf::from(&meta.workspace_path);
     let settings_path = stdout_log.with_extension("agy-settings.json");
-    let settings = build_session_settings(root, &cwd, meta.design_only);
+    let full_access = !meta.design_only
+        && super::effective_permission_mode(root, "agy", meta.permission_mode.as_deref()) == super::PERM_FULL_ACCESS;
+    let settings = build_session_settings(root, &cwd, meta.design_only, full_access);
     util::write_json(&settings_path, &settings)?;
     runtime::register_cleanup_file(&settings_path);
     let timeout = managed_cli::timeout_secs(root);

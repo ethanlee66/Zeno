@@ -2,7 +2,7 @@
 use super::{BrainConfig, ChatPermissionMode, scope_paths::{self, ScopePaths}};
 use crate::{events::redact, runtime, usage::TokenUsage, util::{self, Result, s, expand}};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, time::{Duration, Instant}};
+use std::{collections::BTreeMap, path::{Path, PathBuf}, time::{Duration, Instant}};
 
 pub const PROVIDERS: &[&str] = &["claude", "codex", "agy", "opencode", "custom"];
 pub const EFFORTS: &[&str] = &["", "low", "medium", "high", "xhigh", "max"];
@@ -135,14 +135,14 @@ pub fn chat_turn_access_with_extra(root: &Path, domain: &str, images: &ChatImage
         if let Some(sc) = access.scope.as_mut() && !sc.allow_read.contains(dir) { sc.allow_read.push(dir.clone()); }
     }
     if !extra_read_dirs.is_empty() {
-        let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let root_canon = util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         for raw in extra_read_dirs {
             if !raw.is_dir() { continue; }
-            let canon = std::fs::canonicalize(raw).unwrap_or_else(|_| raw.clone());
+            let canon = util::canonicalize(raw).unwrap_or_else(|_| raw.clone());
             if raw.starts_with(root) || canon.starts_with(&root_canon) { continue; }
             if let Some(sc) = access.scope.as_ref() {
                 let denied = sc.deny_read.iter().any(|d| {
-                    let dc = std::fs::canonicalize(d).unwrap_or_else(|_| d.clone());
+                    let dc = util::canonicalize(d).unwrap_or_else(|_| d.clone());
                     raw.starts_with(d) || canon.starts_with(d) || raw.starts_with(&dc) || canon.starts_with(&dc)
                 });
                 if denied { continue; }
@@ -161,7 +161,7 @@ pub fn chat_turn_access_with_extra(root: &Path, domain: &str, images: &ChatImage
 fn home_dir() -> PathBuf { expand("~") }
 
 fn claude_path_rule(tool: &str, pattern: &str) -> String {
-    let p = pattern.trim();
+    let p = pattern.trim().replace('\\', "/");
     if p.starts_with("~/") { format!("{tool}({p})") }
     else if let Some(rest) = p.strip_prefix("**/") { format!("{tool}(//**/{rest})") }
     else if let Some(rest) = p.strip_prefix('/') { format!("{tool}(//{rest})") }
@@ -179,7 +179,7 @@ fn claude_protected_rules(root: &Path, mcp_config: &Path) -> Vec<String> {
 /// (probe-validated: `Read(//abs)` / `Read(//abs/**)`; Read rules also gate Grep and Glob).
 fn claude_scope_rules(tool: &str, paths: &[PathBuf]) -> Vec<String> {
     paths.iter().flat_map(|p| {
-        let raw = p.to_string_lossy();
+        let raw = p.to_string_lossy().replace('\\', "/");
         [claude_path_rule(tool, &raw), claude_path_rule(tool, &format!("{}/**", raw.trim_end_matches('/')))]
     }).collect()
 }
@@ -192,8 +192,10 @@ fn flag_safe(rules: &[String]) -> Vec<String> { rules.iter().filter(|r| !r.conta
 
 fn agy_read_rules(pattern: &str, read_dirs: &[PathBuf]) -> Vec<String> {
     let p = pattern.trim().trim_end_matches("/**");
-    if let Some(rest) = p.strip_prefix("~/") { return vec![format!("read_file({})", home_dir().join(rest).display())]; }
-    if p.starts_with('/') { return vec![format!("read_file({p})")]; }
+    if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
+        return vec![format!("read_file({})", home_dir().join(rest).display())];
+    }
+    if Path::new(p).is_absolute() || p.starts_with('/') { return vec![format!("read_file({p})")]; }
     let name = p.strip_prefix("**/").unwrap_or(p);
     let names: Vec<String> = if let Some(prefix) = name.strip_suffix('*') {
         ["local", "development", "production", "test"].iter().map(|v| format!("{prefix}{v}")).collect()
@@ -226,23 +228,23 @@ pub fn agy_chat_settings(access: &ChatAccess, mode: ChatPermissionMode) -> Value
 }
 
 fn is_executable(path: &Path) -> bool {
-    path.is_file() && path.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    crate::platform::is_executable(path)
 }
 
 pub fn resolve_binary(root: &Path, name_or_path: &str) -> Option<PathBuf> {
     let raw = name_or_path.trim();
     if raw.is_empty() { return None; }
-    if raw.contains('/') || raw.starts_with('~') {
+    if crate::platform::has_path_sep(raw) || raw.starts_with('~') {
         let p = expand(raw);
-        return is_executable(&p).then_some(p);
+        return crate::platform::resolve_explicit_binary(&p);
     }
-    runtime::cli_search_paths(root).into_iter().map(|d| d.join(raw)).find(|c| is_executable(c))
+    let dirs = runtime::cli_search_paths(root);
+    crate::platform::resolve_in_dirs(raw, &dirs)
 }
 
 /// Agent env: the CLI search path behind the running executable's dir, so agents can run bare `zeno-sync` etc.
 pub(super) fn cli_env(root: &Path) -> BTreeMap<String, String> {
-    let joined = runtime::cli_search_paths(root).into_iter()
-        .map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(":");
+    let joined = crate::platform::join_paths(runtime::cli_search_paths(root));
     BTreeMap::from([("PATH".into(), runtime::with_exe_dir(&joined))])
 }
 
@@ -280,12 +282,13 @@ pub fn discover(root: &Path, cfg: &BrainConfig) -> Vec<Value> {
 /// Sibling `zeno-mcp` of the running binary, else a build of it in the code dir, else bare `zeno-mcp` (PATH).
 pub fn mcp_binary_path() -> PathBuf {
     if let Ok(path) = runtime::binary("zeno-mcp") { return path; }
+    let bin = format!("zeno-mcp{}", std::env::consts::EXE_SUFFIX);
     let code = runtime::code_dir();
-    for rel in ["backend/target/release/zeno-mcp", "backend/target/debug/zeno-mcp"] {
-        let cand = code.join(rel);
+    for rel in ["backend/target/release", "backend/target/debug"] {
+        let cand = code.join(rel).join(&bin);
         if is_executable(&cand) { return cand; }
     }
-    PathBuf::from("zeno-mcp")
+    PathBuf::from(bin)
 }
 
 pub struct Invocation { pub args: Vec<String>, pub stdin: Option<String>, pub preview: String }
@@ -1919,6 +1922,7 @@ mod tests {
 
     /// Real-CLI check of the chat image path (focused domain, Review mode, staged copy outside the repo):
     /// `ZENO_REAL_IMAGE=/abs/synthetic.png cargo test --release --lib real_cli_reads_staged_chat_image -- --ignored --nocapture`
+    #[cfg(unix)]
     #[test]
     #[ignore = "runs the installed claude / agy CLIs against ZENO_REAL_IMAGE"]
     fn real_cli_reads_staged_chat_image() {
@@ -1952,6 +1956,7 @@ mod tests {
     }
 
     /// Real-CLI check of mid-turn steering: `cargo test --lib real_cli_absorbs_a_mid_turn_steer -- --ignored --nocapture`
+    #[cfg(unix)]
     #[test]
     #[ignore = "runs the installed claude CLI"]
     fn real_cli_absorbs_a_mid_turn_steer() {

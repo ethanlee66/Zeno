@@ -7,7 +7,6 @@ use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
 };
@@ -104,9 +103,6 @@ pub fn spaced_json(value: &Value, sort: bool) -> String {
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or("missing parent directory")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let mode = fs::metadata(path)
-        .map(|m| m.permissions().mode() & 0o777)
-        .unwrap_or(0o644);
     let mut file = tempfile::Builder::new()
         .prefix(".zeno-")
         .suffix(".tmp")
@@ -115,13 +111,24 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     file.write_all(bytes)
         .and_then(|_| file.as_file().sync_all())
         .map_err(|e| e.to_string())?;
-    file.as_file()
-        .set_permissions(fs::Permissions::from_mode(mode))
-        .map_err(|e| e.to_string())?;
-    file.persist(path).map_err(|e| e.to_string())?;
-    File::open(parent)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| e.to_string())
+    crate::platform::copy_mode_or_default(path, file.as_file()).map_err(|e| e.to_string())?;
+    persist_replace(file, path)?;
+    crate::platform::sync_dir(parent).map_err(|e| e.to_string())
+}
+fn persist_replace(mut file: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match file.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(e) if cfg!(windows) && attempt < 2 && e.error.kind() == std::io::ErrorKind::PermissionDenied => {
+                file = e.file;
+                last_err = Some(e.error.to_string());
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| "persist failed".into()))
 }
 pub fn write_json(path: &Path, value: &Value) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
@@ -302,9 +309,13 @@ pub fn first_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
 }
 pub fn default_true() -> bool { true }
-pub fn home_dir() -> PathBuf { PathBuf::from(std::env::var("HOME").unwrap_or_default()) }
+pub fn home_dir() -> PathBuf { crate::platform::home_dir() }
+pub fn canonicalize<P: AsRef<Path>>(path: P) -> std::io::Result<PathBuf> { crate::platform::canonicalize(path.as_ref()) }
 pub fn expand_home(raw: &str) -> PathBuf {
-    raw.strip_prefix("~/").map(|r| home_dir().join(r)).unwrap_or_else(|| PathBuf::from(raw))
+    raw.strip_prefix("~/")
+        .or_else(|| raw.strip_prefix("~\\"))
+        .map(|r| home_dir().join(r))
+        .unwrap_or_else(|| PathBuf::from(raw))
 }
 /// [`expand_home`] that also maps a bare `~` to the home directory.
 pub fn expand(path: &str) -> PathBuf {
@@ -335,18 +346,18 @@ pub fn write_private_json(path: &Path, value: &Value) -> Result<()> {
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or("missing parent directory")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    crate::platform::set_private_dir(parent);
     let mut f = tempfile::Builder::new().prefix(".zeno-").suffix(".tmp").tempfile_in(parent).map_err(|e| e.to_string())?;
-    f.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    crate::platform::set_file_private(f.as_file()).map_err(|e| e.to_string())?;
     f.write_all(bytes).and_then(|_| f.as_file().sync_all()).map_err(|e| e.to_string())?;
-    f.persist(path).map_err(|e| e.to_string())?;
+    persist_replace(f, path)?;
     Ok(())
 }
 /// A real directory (a symlink to one does not count).
 pub fn real_dir(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) }
 pub fn write_temp_json(prefix: &str, value: &Value) -> Result<tempfile::NamedTempFile> {
     let mut f = tempfile::Builder::new().prefix(prefix).suffix(".json").tempfile().map_err(|e| e.to_string())?;
-    let _ = f.as_file().set_permissions(fs::Permissions::from_mode(0o600));
+    let _ = crate::platform::set_file_private(f.as_file());
     serde_json::to_writer_pretty(f.as_file_mut(), value).map_err(|e| e.to_string())?;
     f.as_file().sync_all().map_err(|e| e.to_string())?;
     Ok(f)
@@ -373,19 +384,7 @@ pub fn keychain_get(root: &Path, service: &str) -> Result<String> {
     })
 }
 fn keychain_get_exact(root: &Path, service: &str) -> Result<String> {
-    let out = crate::runtime::run(
-        root,
-        &crate::runtime::strings(&["security", "find-generic-password", "-s", service, "-w"]),
-        10.0,
-        None,
-        None,
-    );
-    if out.code == 0 {
-        let secret = out.stdout.trim().to_string();
-        if !secret.is_empty() { return Ok(secret); }
-    }
-    let err = out.stderr.trim();
-    Err(if err.is_empty() { format!("keychain item {service} not found") } else { err.to_string() })
+    crate::platform::credential_get_exact(root, service)
 }
 /// Copy `data` to `state/backups/<name>-<timestamp>.json`, keeping the newest 20 per name.
 /// Failing to write the backup is an error; failing to prune an old one is not.

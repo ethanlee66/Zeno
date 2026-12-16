@@ -82,6 +82,9 @@ pub struct SessionProposalPayload {
     /// `runner_default`. Empty on cards drafted before default models (see [`Self::model_source`]); not hashed.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub model_source: String,
+    /// Optional per-card permission mode override (`"sandbox"` | `"full_access"`); empty follows the runner's default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub permission_mode: String,
 }
 
 impl SessionProposalPayload {
@@ -382,6 +385,7 @@ struct SessionParams {
     #[serde(default, deserialize_with = "some_val")] model: Option<Value>,
     #[serde(default, deserialize_with = "some_val")] model_options: Option<Value>,
     open_app: Option<bool>, move_todo_to_active: Option<bool>, design_first: Option<bool>,
+    permission_mode: Option<String>,
     workspace_kind: Option<String>,
     #[serde(default, deserialize_with = "some_val")] acceptance: Option<Value>,
     #[serde(default, deserialize_with = "some_val")] inputs: Option<Value>,
@@ -441,6 +445,7 @@ pub fn compute_content_hash(domain: &str, payload: &SessionProposalPayload) -> S
     });
     // Hashed only when set, so cards drafted before these fields keep their hash.
     if payload.design_first { material["design_first"] = json!(true); }
+    if !payload.permission_mode.is_empty() { material["permission_mode"] = json!(payload.permission_mode); }
     if payload.task_session_version > 0 {
         material["task_session"] = json!([payload.task_session_version, payload.kind()]);
         if !payload.acceptance.is_empty() { material["acceptance"] = json!(payload.acceptance); }
@@ -618,6 +623,13 @@ fn validate_session_params(root: &Path, domain: &str, id: &str, payload: &mut Se
     }
     let acceptance = p.acceptance.as_ref().map(task_session::clean_acceptance).unwrap_or_else(|| payload.acceptance.clone());
     let (inputs, source_attachments) = apply_input_edits(root, domain, payload, p.inputs.as_ref(), p.attachment_picks.as_ref())?;
+    let permission_mode = match p.permission_mode.as_deref() {
+        Some(raw) if raw.trim().is_empty() => String::new(),
+        Some(raw) => runners::normalize_permission_mode(Some(raw))
+            .ok_or_else(|| format!("执行器权限模式无效：{}（仅支持 sandbox / full_access）", raw.trim()))?
+            .to_string(),
+        None => payload.permission_mode.clone(),
+    };
 
     *payload = SessionProposalPayload {
         repo_name: repo.name.clone(), repo_path: repo.path.clone(), title, prompt, use_worktree, base_ref, branch,
@@ -627,7 +639,7 @@ fn validate_session_params(root: &Path, domain: &str, id: &str, payload: &mut Se
         reason: payload.reason.clone(),
         design_first: p.design_first.unwrap_or(payload.design_first) || repo_requires_design(root, &repo.path),
         workspace_kind: new_kind.into(), acceptance, inputs, task_session_version: payload.task_session_version,
-        source_attachments, model_source,
+        source_attachments, model_source, permission_mode,
     };
     Ok(repo)
 }
@@ -733,7 +745,7 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
         open_app: input.open_app.unwrap_or(true), move_todo_to_active: input.move_todo_to_active.unwrap_or(true), reason,
         design_first,
         workspace_kind: kind.into(), acceptance: task_session::clean_acceptance_list(&input.acceptance), inputs,
-        task_session_version: task_session::VERSION, source_attachments,
+        task_session_version: task_session::VERSION, source_attachments, permission_mode: String::new(),
     };
     let content_hash = compute_content_hash(&domain, &payload);
     let doc = ActionProposal {
@@ -1368,6 +1380,7 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
         model: doc.payload.model.clone(),
         model_options: doc.payload.model_options.clone(),
         open_app: doc.payload.open_app,
+        permission_mode: non_empty_str(Some(&doc.payload.permission_mode)).map(str::to_string),
     };
     match runners::start_session(root, requested_runner.as_deref(), &req) {
         Ok(res) => {
@@ -1931,7 +1944,6 @@ mod tests {
     use crate::testkit::{root_with_domains, set_external_runner, set_missing_runner};
     use crate::untrusted::{BEGIN as UNTRUSTED_BEGIN, END as UNTRUSTED_END};
     use sha2::Digest;
-    use std::os::unix::fs::PermissionsExt;
 
     fn setup_repo() -> tempfile::TempDir {
         let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
@@ -2358,6 +2370,28 @@ mod tests {
         assert!(stored.get("predispatch").is_none() && stored["payload"].get("context_files").is_none(), "{stored}");
     }
 
+    #[test]
+    fn permission_mode_is_hashed_validated_and_sent_on_approve() {
+        let tmp = setup_repo(); let r = tmp.path();
+        let cap = r.join("stdin-pm.json");
+        set_capture_runner(r, "fake-runner-pm.sh", &cap, r#"{"session_id":"sess-pm-1"}"#);
+        let p = create_session_proposal(r, mk_in("ask_zeno", "Deploy blog", "Bind custom domain.")).unwrap();
+        let base_hash = p.content_hash.clone();
+        let mut payload = p.payload.clone();
+        assert_eq!(payload.permission_mode, "");
+        assert_eq!(compute_content_hash("work", &payload), base_hash);
+        payload.permission_mode = "full_access".into();
+        assert_ne!(compute_content_hash("work", &payload), base_hash);
+
+        let (bad_code, _) = approve_session(r, &json!({"domain": "work", "id": p.id, "confirm": true, "payload": {"permission_mode": "bogus", "open_app": false}})).unwrap();
+        assert_eq!(bad_code, 400);
+
+        let (code, out) = approve_session(r, &json!({"domain": "work", "id": p.id, "confirm": true, "payload": {"permission_mode": "full_access", "open_app": false}})).unwrap();
+        assert_eq!(code, 200, "{out}");
+        assert_eq!(util::read_json(&cap)["permission_mode"], json!("full_access"));
+        assert_eq!(get_p(r, &p.id).payload.permission_mode, "full_access");
+    }
+
     fn snap_payload(kind: &str, prompt: String, acceptance: &[&str], inputs: &[&str]) -> SessionProposalPayload {
         SessionProposalPayload {
             prompt, workspace_kind: kind.into(), task_session_version: task_session::VERSION, use_worktree: kind == task_session::WORKTREE,
@@ -2619,7 +2653,11 @@ mod tests {
         assert_eq!(fs::read(dir.join("inputs/plan.pdf")).unwrap(), b"%PDF-plan");
         assert_eq!(fs::read(dir.join("inputs/合同(1).pdf")).unwrap(), b"v2");
         assert!(!dir.join("inputs/合同.pdf").exists(), "unpicked candidate is not copied");
-        assert_eq!(fs::metadata(dir.join("inputs/plan.pdf")).unwrap().permissions().mode() & 0o333, 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(dir.join("inputs/plan.pdf")).unwrap().permissions().mode() & 0o333, 0);
+        }
         assert!(s(&util::read_json(&cap)["prompt"]).contains("`inputs/plan.pdf`"));
 
         let tid2 = add_todo(r, &format!("再看一次 `{mail_w}`"));
@@ -2630,8 +2668,10 @@ mod tests {
         assert!(get_p(r, &id2).payload.inputs.is_empty() && !projects::session_workspace_dir(r, "work", &id2).join("inputs").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn session_dir_is_created_on_approve_with_inputs_copied_under_the_rules() {
+        use std::os::unix::fs::PermissionsExt;
         let tmp = setup_repo(); let r = tmp.path();
         let cap = r.join("stdin.json");
         set_capture_runner(r, "fake-runner-sd.sh", &cap, r#"{"session_id":"sess-sd-1"}"#);
@@ -2696,6 +2736,7 @@ mod tests {
         (p.id, tid, dir)
     }
 
+    #[cfg(unix)]
     #[test]
     fn harvest_archives_deliverables_and_serves_them_by_index_only() {
         let tmp = setup_repo(); let r = tmp.path();

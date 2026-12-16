@@ -171,6 +171,7 @@ fn round_cap_escalates_and_failed_send_restores_state() {
     assert!(rec.state == "escalated" && rec.last_error.unwrap().contains("返工上限"));
 }
 
+#[cfg(unix)]
 #[test]
 fn poisoned_gate_is_a_reminder_until_trusted_then_runs() {
     let env = setup("[\"./check.sh\"]", json!({}));

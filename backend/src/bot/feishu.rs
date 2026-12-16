@@ -11,9 +11,9 @@ use chrono::{Duration as ChronoDuration, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque, io::{BufRead, BufReader, Read}, os::unix::process::CommandExt,
+    collections::VecDeque, io::{BufRead, BufReader, Read},
     path::{Path, PathBuf}, process::{Command, Stdio},
-    sync::{Mutex, atomic::{AtomicBool, Ordering}, mpsc}, time::{Duration, Instant},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}, time::{Duration, Instant},
 };
 
 const MAX_SEEN_IDS: usize = 600;
@@ -541,44 +541,43 @@ fn wait_backoff(seconds: u64, stop: &AtomicBool) {
 struct ConsumersFile { profile: String, pids: Vec<u32>, updated_at: String }
 
 /// Live `lark-cli event consume` children mirrored to `state/bot_consumers.json` for crash reaping.
-struct ConsumerRegistry { root: PathBuf, profile: String, pids: Mutex<Vec<u32>> }
+struct ConsumerRegistry { root: PathBuf, profile: String, live: Mutex<Vec<(u32, Arc<ChildGroup>)>> }
 
 impl ConsumerRegistry {
     fn new(root: &Path, profile: &str) -> Self {
-        Self { root: root.to_path_buf(), profile: profile.into(), pids: Mutex::new(vec![]) }
+        Self { root: root.to_path_buf(), profile: profile.into(), live: Mutex::new(vec![]) }
     }
-    fn persist(&self, pids: &[u32]) {
-        let doc = ConsumersFile { profile: self.profile.clone(), pids: pids.to_vec(), updated_at: util::iso_now() };
+    fn persist(&self, live: &[(u32, Arc<ChildGroup>)]) {
+        let pids: Vec<u32> = live.iter().map(|(pid, _)| *pid).collect();
+        let doc = ConsumersFile { profile: self.profile.clone(), pids, updated_at: util::iso_now() };
         let _ = util::write_typed(&self.root.join(CONSUMERS_FILE), &doc);
     }
-    fn register(&self, pid: u32) {
-        let mut pids = self.pids.lock().unwrap_or_else(|e| e.into_inner());
-        pids.push(pid);
-        self.persist(&pids);
+    fn register(&self, pid: u32, group: Arc<ChildGroup>) {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.push((pid, group));
+        self.persist(&live);
     }
-    /// Must be called before the child is reaped so `kill_all` never signals a recycled pgid.
+    /// Must be called before the child is reaped so `stop_all` never signals a recycled pgid.
     fn unregister(&self, pid: u32) {
-        let mut pids = self.pids.lock().unwrap_or_else(|e| e.into_inner());
-        pids.retain(|p| *p != pid);
-        self.persist(&pids);
-    }
-    fn kill_all(&self, signal: i32) {
-        for pid in self.pids.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            unsafe { libc::kill(-(*pid as i32), signal); }
-        }
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.retain(|(p, _)| *p != pid);
+        self.persist(&live);
     }
     fn stop_all(&self) {
-        self.kill_all(libc::SIGTERM);
+        let snapshot: Vec<Arc<ChildGroup>> = self.live.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, g)| Arc::clone(g)).collect();
+        for g in &snapshot { g.terminate_graceful(); }
         let deadline = Instant::now() + Duration::from_secs(3);
-        while !self.pids.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && Instant::now() < deadline {
+        while !self.live.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
         }
-        self.kill_all(libc::SIGKILL);
+        let remaining: Vec<Arc<ChildGroup>> = self.live.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(_, g)| Arc::clone(g)).collect();
+        for g in &remaining { g.kill_force(); }
     }
     fn clear_file(&self) { let _ = std::fs::remove_file(self.root.join(CONSUMERS_FILE)); }
 }
 
 /// True only for a `lark-cli … event consume …` command line running under exactly `profile`.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn is_bot_consumer_cmdline(cmdline: &str, profile: &str) -> bool {
     let profile = profile.trim();
     if profile.is_empty() { return false; }
@@ -588,6 +587,7 @@ fn is_bot_consumer_cmdline(cmdline: &str, profile: &str) -> bool {
         && tokens.windows(2).any(|w| w == ["--profile", profile])
 }
 
+#[cfg(unix)]
 fn ps_lookup(pid: u32) -> Option<(i32, String)> {
     let out = Command::new("ps").args(["-o", "pgid=,command=", "-p", &pid.to_string()])
         .stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
@@ -596,6 +596,7 @@ fn ps_lookup(pid: u32) -> Option<(i32, String)> {
     Some((pgid.trim().parse().ok()?, cmd.trim().to_string()))
 }
 
+#[cfg(unix)]
 fn signal_verified_consumer(pid: u32, profile: &str, signal: i32) -> bool {
     let Some((pgid, cmd)) = ps_lookup(pid) else { return false };
     if !is_bot_consumer_cmdline(&cmd, profile) { return false; }
@@ -607,14 +608,17 @@ fn signal_verified_consumer(pid: u32, profile: &str, signal: i32) -> bool {
 /// Kills orphaned consumers recorded by a previous (crashed) bot process under the same bot profile.
 fn reap_stale_consumers(root: &Path) {
     let path = root.join(CONSUMERS_FILE);
-    let Some(doc) = util::read_typed::<ConsumersFile>(&path).ok().flatten() else { return };
-    let killed: Vec<u32> = doc.pids.into_iter()
-        .filter(|&p| p > 1 && p <= i32::MAX as u32 && signal_verified_consumer(p, &doc.profile, libc::SIGTERM))
-        .collect();
-    if !killed.is_empty() {
-        std::thread::sleep(Duration::from_millis(500));
-        killed.iter().for_each(|&pid| { signal_verified_consumer(pid, &doc.profile, libc::SIGKILL); });
-        events::log(root, &format!("Feishu bot reaped {} stale lark-cli consumer(s)", killed.len()));
+    #[cfg(unix)]
+    {
+        let Some(doc) = util::read_typed::<ConsumersFile>(&path).ok().flatten() else { return };
+        let killed: Vec<u32> = doc.pids.into_iter()
+            .filter(|&p| p > 1 && p <= i32::MAX as u32 && signal_verified_consumer(p, &doc.profile, libc::SIGTERM))
+            .collect();
+        if !killed.is_empty() {
+            std::thread::sleep(Duration::from_millis(500));
+            killed.iter().for_each(|&pid| { signal_verified_consumer(pid, &doc.profile, libc::SIGKILL); });
+            events::log(root, &format!("Feishu bot reaped {} stale lark-cli consumer(s)", killed.len()));
+        }
     }
     let _ = std::fs::remove_file(path);
 }
@@ -622,10 +626,12 @@ fn reap_stale_consumers(root: &Path) {
 fn spawn_event_consumer(root: &Path, profile: &str, event_key: &'static str, tx: mpsc::SyncSender<Value>, stop: &AtomicBool, registry: &ConsumerRegistry) {
     let mut backoff = 3u64;
     while !stopping(stop) {
-        let mut cmd = Command::new("lark-cli");
+        let env_map = runtime::environment(root);
+        let mut cmd = crate::platform::command("lark-cli", env_map.get("PATH").map(String::as_str));
         if !profile.trim().is_empty() { cmd.args(["--profile", profile.trim()]); }
-        cmd.args(["event", "consume", event_key, "--as", "bot"]).envs(runtime::environment(root))
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        cmd.args(["event", "consume", event_key, "--as", "bot"]).envs(env_map)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        crate::platform::configure_child(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -636,8 +642,8 @@ fn spawn_event_consumer(root: &Path, profile: &str, event_key: &'static str, tx:
             }
         };
         let (pid, started) = (child.id(), Instant::now());
-        let group = ChildGroup::track(pid);
-        registry.register(pid);
+        let group = Arc::new(ChildGroup::track_child(&child));
+        registry.register(pid, Arc::clone(&group));
         let stderr = child.stderr.take().unwrap();
         let err_thread = std::thread::spawn(move || {
             let (mut reader, mut tail, mut buf) = (BufReader::new(stderr), VecDeque::with_capacity(4096), [0u8; 1024]);

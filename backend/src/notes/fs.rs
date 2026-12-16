@@ -275,7 +275,7 @@ fn require_existing_vault_root(cfg: &DomainNotesConfig, domain: &str) -> Result<
     if !meta.is_dir() && !expanded.is_dir() {
         return Err(format!("域「{domain}」的 Vault 路径不是目录：{}", expanded.display()));
     }
-    fs::canonicalize(&expanded).map_err(|e| format!("无法访问 Vault 目录：{e}"))
+    crate::util::canonicalize(&expanded).map_err(|e| format!("无法访问 Vault 目录：{e}"))
 }
 
 fn resolve_existing_note(canon_root: &Path, rel: &str) -> Result<PathBuf> {
@@ -284,7 +284,7 @@ fn resolve_existing_note(canon_root: &Path, rel: &str) -> Result<PathBuf> {
     if sm.file_type().is_symlink() || !sm.is_file() {
         return Err(format!("目标不是普通 Markdown 文件：{rel}"));
     }
-    let canon = fs::canonicalize(&candidate).map_err(|_| format!("无法读取笔记：{rel}"))?;
+    let canon = crate::util::canonicalize(&candidate).map_err(|_| format!("无法读取笔记：{rel}"))?;
     if !canon.starts_with(canon_root) {
         return Err("笔记路径越界（拒绝符号链接逃逸）".into());
     }
@@ -303,7 +303,7 @@ fn ensure_dir_inside_vault(canon_root: &Path, rel_dir: &str) -> Result<PathBuf> 
         } else {
             fs::create_dir(&cur).map_err(|e| format!("创建目录失败（{rel_dir}）：{e}"))?;
         }
-        let canon = fs::canonicalize(&cur).map_err(|e| format!("校验目录失败：{e}"))?;
+        let canon = crate::util::canonicalize(&cur).map_err(|e| format!("校验目录失败：{e}"))?;
         if !canon.starts_with(canon_root) {
             return Err("目标目录超出 Vault 范围".into());
         }

@@ -44,7 +44,7 @@ pub fn managed_content(name: &str, locale: Locale) -> Option<String> {
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+    match (crate::util::canonicalize(a), crate::util::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
     }
@@ -113,7 +113,7 @@ pub fn ensure_skeleton(root: &Path) -> Result<Vec<String>> {
 /// console still opens on its first-run welcome.
 pub fn init_root(root: &Path, locale: Option<Locale>) -> Result<Value> {
     let mut created = ensure_skeleton(root)?;
-    let root = std::fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let root = crate::util::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
     if let Some(l) = locale {
         runtime::set_locale(&root, l.as_str())?.map_err(|bad| format!("invalid locale {bad}"))?;
     }

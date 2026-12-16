@@ -34,7 +34,7 @@ fn ensure_mirror_dir(canon_root: &Path) -> Result<PathBuf> {
     } else {
         fs::create_dir(&dir).map_err(|e| format!("创建 {MEMORY_VIEW_DIR} 失败：{e}"))?;
     }
-    let canon = fs::canonicalize(&dir).map_err(|e| format!("校验 {MEMORY_VIEW_DIR} 失败：{e}"))?;
+    let canon = crate::util::canonicalize(&dir).map_err(|e| format!("校验 {MEMORY_VIEW_DIR} 失败：{e}"))?;
     if !canon.starts_with(canon_root) {
         return Err(format!("{MEMORY_VIEW_DIR} 超出 Vault 范围"));
     }
@@ -64,7 +64,7 @@ fn export_one_domain(root: &Path, domain: &str, label: &str, cfg: &DomainNotesCo
     if !expanded.is_dir() {
         return Err(format!("域「{domain}」的 Vault 目录不存在：{}", expanded.display()));
     }
-    let canon_root = fs::canonicalize(&expanded).map_err(|e| format!("无法访问 Vault 目录：{e}"))?;
+    let canon_root = crate::util::canonicalize(&expanded).map_err(|e| format!("无法访问 Vault 目录：{e}"))?;
     let _lock = Lock::acquire(root, &format!("notes-{domain}.lock"))?;
     let mirror = ensure_mirror_dir(&canon_root)?;
 

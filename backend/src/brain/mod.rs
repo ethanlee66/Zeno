@@ -195,8 +195,8 @@ pub fn running_status(root: &Path) -> Value {
     let path = root.join("state/brain_running.json");
     let mut doc = util::read_json(&path);
     if !doc.is_object() { return json!({"running": false}); }
-    let pid = doc["pid"].as_i64().unwrap_or(0) as i32;
-    if pid <= 0 || unsafe { libc::kill(pid, 0) } != 0 {
+    let pid = doc["pid"].as_i64().unwrap_or(0);
+    if pid <= 0 || pid > u32::MAX as i64 || !crate::platform::pid_alive(pid as u32) {
         let _ = std::fs::remove_file(&path);
         return json!({"running": false});
     }

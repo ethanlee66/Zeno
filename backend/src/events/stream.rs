@@ -1,6 +1,6 @@
 use super::*;
 use crate::{runtime::ChildGroup, todos::Todos};
-use std::{collections::{BTreeMap, VecDeque}, io::{BufRead, BufReader, Read}, os::unix::process::CommandExt, process::{Command, Stdio}, sync::mpsc, time::Instant};
+use std::{collections::{BTreeMap, VecDeque}, io::{BufRead, BufReader, Read}, process::Stdio, sync::mpsc, time::Instant};
 
 const MAX_WAIT_FACTOR: u32 = 4;
 
@@ -33,9 +33,11 @@ fn wait(seconds: u64) {
 fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
     let mut backoff = 3;
     while !runtime::cancelled() {
-        let mut cmd = Command::new("lark-cli");
+        let env_map = runtime::environment(root);
+        let mut cmd = crate::platform::command("lark-cli", env_map.get("PATH").map(String::as_str));
         cmd.args(["--profile", &spec.profile, "event", "consume", &spec.key, "--as", &spec.auth])
-            .envs(runtime::environment(root)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+            .envs(env_map).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        crate::platform::configure_child(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -43,7 +45,7 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
                 wait(backoff); backoff = (backoff * 2).min(600); continue;
             }
         };
-        let (group, started, stderr) = (ChildGroup::track(child.id()), Instant::now(), child.stderr.take().unwrap());
+        let (group, started, stderr) = (ChildGroup::track_child(&child), Instant::now(), child.stderr.take().unwrap());
         let err = std::thread::spawn(move || {
             let (mut r, mut tail, mut buf) = (BufReader::new(stderr), VecDeque::with_capacity(4096), [0; 1024]);
             while let Ok(n) = r.read(&mut buf) {

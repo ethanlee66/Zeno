@@ -1,14 +1,14 @@
 //! Read-only file cache. A changed file is reparsed; a racing read is never cached.
-use crate::store::StoreError;
+use crate::{platform, store::StoreError};
 use serde_json::Value;
-use std::{collections::{HashMap, VecDeque}, fs, os::unix::fs::MetadataExt, path::{Path, PathBuf}, sync::Arc};
+use std::{collections::{HashMap, VecDeque}, fs, path::{Path, PathBuf}, sync::Arc};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Signature(u64, Option<std::time::SystemTime>, (u64, u64, i64, i64));
+pub struct Signature(u64, Option<std::time::SystemTime>, platform::FileFingerprint);
 
 pub fn signature(path: &Path) -> Result<Option<Signature>, StoreError> {
     match fs::metadata(path) {
-        Ok(m) => Ok(Some(Signature(m.len(), m.modified().ok(), (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())))),
+        Ok(m) => Ok(Some(Signature(m.len(), m.modified().ok(), platform::file_fingerprint(&m)))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(StoreError::Read),
     }

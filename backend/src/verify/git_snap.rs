@@ -85,7 +85,7 @@ pub fn resolve_worktree_path(root: &Path, repo_path: &Path, branch: &str) -> Res
     let hit = parse_worktree_porcelain(&listing).into_iter().find(|w| w.branch.as_deref() == Some(branch.trim()))
         .ok_or_else(|| format!("工作树已不存在：未找到检出分支 `{branch}` 的 git worktree（可能已被清理或分支已删除）"))?;
     if !hit.path.is_dir() || !is_git_dir(&hit.path) { return Err(format!("工作树已不存在：{}", hit.path.display())); }
-    Ok(fs::canonicalize(&hit.path).unwrap_or(hit.path))
+    Ok(util::canonicalize(&hit.path).unwrap_or(hit.path))
 }
 
 fn parse_numstat_z(raw: &str) -> Vec<FileStat> {
@@ -105,7 +105,7 @@ pub fn safe_regular_file(dir: &Path, rel: &str) -> Option<PathBuf> {
     if rel.is_empty() || rel.starts_with('/') || rel.split('/').any(|s| s == "..") { return None; }
     let p = dir.join(rel);
     if !fs::symlink_metadata(&p).ok()?.file_type().is_file() { return None; }
-    let (canon_dir, canon) = (fs::canonicalize(dir).ok()?, fs::canonicalize(&p).ok()?);
+    let (canon_dir, canon) = (util::canonicalize(dir).ok()?, util::canonicalize(&p).ok()?);
     canon.starts_with(&canon_dir).then_some(p)
 }
 /// Contents of a small safe regular file (`None` when unsafe or larger than `max` bytes).
@@ -142,7 +142,7 @@ pub fn snapshot(root: &Path, inp: &SnapInput) -> Result<Snapshot> {
     let repo = inp.repo_path;
     if !repo.is_dir() { return Err(format!("仓库目录已不存在：{}", repo.display())); }
     if !is_git_dir(repo) {
-        return Ok(Snapshot { worktree_path: fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf()), ..Default::default() });
+        return Ok(Snapshot { worktree_path: util::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf()), ..Default::default() });
     }
     let branch = inp.branch.map(str::trim).filter(|b| !b.is_empty());
     let wt = match (inp.use_worktree, branch) {
@@ -153,7 +153,7 @@ pub fn snapshot(root: &Path, inp: &SnapInput) -> Result<Snapshot> {
                 let cur = git_out(root, repo, &["symbolic-ref", "--short", "-q", "HEAD"], GIT_SECS).stdout.trim().to_string();
                 if cur != b { return Err(format!("主仓库当前检出 `{cur}`，与会话分支 `{b}` 不一致，已拒绝验证（避免测错分支）")); }
             }
-            fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf())
+            util::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf())
         }
     };
     let head = hex(Some(&git_ok(root, &wt, &["rev-parse", "HEAD"])?)).ok_or("无法解析 HEAD 提交")?;
@@ -236,9 +236,12 @@ pub(crate) mod tests {
         assert_eq!(current_diff_hash(r, &wt), s2.diff_hash);
 
         // Symlinks are never read (untracked link pointing outside the worktree): counted, no line count.
-        std::os::unix::fs::symlink(r.join("repo/README.md"), wt.join("leak")).unwrap();
-        let s3 = snapshot(r, &inp).unwrap();
-        assert!(s3.diff.files.iter().any(|f| f.path == "leak" && f.insertions.is_none()), "{:?}", s3.diff);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(r.join("repo/README.md"), wt.join("leak")).unwrap();
+            let s3 = snapshot(r, &inp).unwrap();
+            assert!(s3.diff.files.iter().any(|f| f.path == "leak" && f.insertions.is_none()), "{:?}", s3.diff);
+        }
 
         g(&repo, &["worktree", "remove", "--force", &wt.to_string_lossy()]);
         assert!(snapshot(r, &inp).unwrap_err().contains("工作树已不存在"));
@@ -259,11 +262,14 @@ pub(crate) mod tests {
         g(&repo, &["commit", "-qam", "direct"]);
         assert_eq!(snapshot(r, &SnapInput { branch: Some("main"), base_sha: Some(&head), ..inp }).unwrap().diff.total_files, 1);
         // Intermediate directory symlink escaping the dir is refused.
-        let outside = r.join("outside");
-        fs::create_dir_all(&outside).unwrap();
-        fs::write(outside.join("secret.txt"), "k").unwrap();
-        std::os::unix::fs::symlink(&outside, repo.join("cfg")).unwrap();
-        assert!(safe_regular_file(&repo, "cfg/secret.txt").is_none() && safe_regular_file(&repo, "README.md").is_some());
+        #[cfg(unix)]
+        {
+            let outside = r.join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("secret.txt"), "k").unwrap();
+            std::os::unix::fs::symlink(&outside, repo.join("cfg")).unwrap();
+            assert!(safe_regular_file(&repo, "cfg/secret.txt").is_none() && safe_regular_file(&repo, "README.md").is_some());
+        }
         let plain = r.join("plain");
         fs::create_dir_all(&plain).unwrap();
         let s = snapshot(r, &SnapInput { repo_path: &plain, branch: None, use_worktree: false, base_ref: None, base_sha: None }).unwrap();

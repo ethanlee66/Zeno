@@ -10,7 +10,7 @@ import { startBridge, type SupervisorBridge } from "./bridge";
 import { requestCalendarAccess } from "./calendar";
 import { loadDesktopConfig, saveDesktopConfig, type DesktopConfig, type WindowBounds } from "./config";
 import {
-  adoptExistingDefaultRoot, buildChildPath, checkDataRootChoice, defaultDataRoot, hasDataRootConfig, isValidWorkspaceDir, resolveAssetPath,
+  adoptExistingDefaultRoot, buildChildPath, checkDataRootChoice, defaultDataRoot, expandTilde, hasDataRootConfig, isValidWorkspaceDir, resolveAssetPath,
   resolveBackendDir, resolveDataRoot, resolveWorkspace, type WorkspaceLocation,
 } from "./paths";
 import { ZenoSupervisor } from "./supervisor";
@@ -317,8 +317,8 @@ function resolveLocalFilePath(raw: string): { ok: true; path: string } | { ok: f
     if (/^localhost\//i.test(rest)) rest = rest.slice(9);
     try { decoded = decodeURIComponent(rest); } catch { decoded = rest; }
     if (process.platform === "win32" && /^\/[A-Za-z]:/.test(decoded)) decoded = decoded.slice(1);
-  } else if (text.startsWith("~/")) {
-    decoded = path.join(os.homedir(), text.slice(2));
+  } else if (text.startsWith("~/") || text.startsWith("~\\")) {
+    decoded = expandTilde(text);
   }
   const candidates = [decoded];
   const hashIdx = decoded.indexOf("#");
@@ -362,7 +362,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("zeno:pick-directory", async (_e, opts?: { title?: string; defaultPath?: string }) => {
     const rawDefault = typeof opts?.defaultPath === "string" ? opts.defaultPath.trim() : "";
-    const expanded = rawDefault.startsWith("~/") ? path.join(os.homedir(), rawDefault.slice(2)) : rawDefault;
+    const expanded = rawDefault ? expandTilde(rawDefault) : "";
     const defaultPath = expanded && fs.existsSync(expanded)
       ? (fs.statSync(expanded).isDirectory() ? expanded : path.dirname(expanded))
       : undefined;
@@ -378,7 +378,7 @@ function registerIpc(): void {
     return { ok: true, canceled: false, path: pick.filePaths[0] };
   });
   ipcMain.handle("zeno:calendar-request-access", async () =>
-    workspace ? requestCalendarAccess(workspace.codeDir) : { ok: false, permission: "unknown", error: tr("workspace.not_ready") },
+    workspace ? requestCalendarAccess(workspace.codeDir, 310_000, uiLocale()) : { ok: false, permission: "unknown", error: tr("workspace.not_ready") },
   );
   ipcMain.handle("zeno:window-control", (_e, action: WindowControlAction) => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };

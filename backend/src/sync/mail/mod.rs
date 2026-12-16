@@ -263,7 +263,6 @@ pub fn sync_with(out: &Path, col: &Collector, seen: &mut Value, cursor: &Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     struct Fake { folders: Vec<Folder>, batches: std::collections::HashMap<String, Vec<(String, Vec<u8>)>>, seen_cursors: Vec<Value>, fail: bool }
     impl MailProvider for Fake {
@@ -304,7 +303,11 @@ mod tests {
         assert_eq!((res["status"].as_str(), res["new_count"].as_u64(), res["new_bulk_count"].as_u64(), res["messages_count"].as_u64()), (Some("ok"), Some(3), Some(1), Some(3)), "{res}");
         assert_eq!(res["cursor"]["folders"]["&XfJT0ZAB-"], json!({"uidvalidity": 1, "last_uid": 1}));
         let path = out.join("latest.json");
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         let doc = util::read_json(&path);
         assert_eq!(doc["folders"], json!([{"name": "INBOX", "is_sent": false}, {"name": "已发送", "is_sent": true}]));
         assert!(doc["messages"].as_array().unwrap().iter().all(|m| m["id"].as_str().unwrap().starts_with("mail:") && m.get("raw").is_none()));

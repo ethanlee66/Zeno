@@ -30,11 +30,11 @@ pub fn prepare(dir: &Path, locale: Locale, reset: bool) -> Result<PathBuf> {
     }
     let seeded_locale = util::read_json(&dir.join(MARKER))["locale"].as_str().and_then(Locale::parse);
     if has_entries && !reset && seeded_locale == Some(locale) {
-        return std::fs::canonicalize(dir).map_err(|e| e.to_string());
+        return util::canonicalize(dir).map_err(|e| e.to_string());
     }
     if has_entries { std::fs::remove_dir_all(dir).map_err(|e| format!("reset {}: {e}", dir.display()))?; }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let root = std::fs::canonicalize(dir).map_err(|e| e.to_string())?;
+    let root = util::canonicalize(dir).map_err(|e| e.to_string())?;
     seed(&root, locale, Local::now().date_naive())?;
     Ok(root)
 }

@@ -452,7 +452,7 @@ pub(crate) fn has_cjk(s: &str) -> bool { s.chars().any(|c| ('\u{4e00}'..='\u{9ff
 pub(crate) fn assert_zh_snapshot(name: &str, text: &str, root: Option<&std::path::Path>) {
     let mut norm = text.to_string();
     if let Some(r) = root {
-        for p in [std::fs::canonicalize(r).ok(), Some(r.to_path_buf())].into_iter().flatten() {
+        for p in [crate::util::canonicalize(r).ok(), Some(r.to_path_buf())].into_iter().flatten() {
             norm = norm.replace(&p.display().to_string(), "<ROOT>");
         }
     }

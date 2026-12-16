@@ -1147,7 +1147,7 @@ function CollectorBlock({ type, domainId, domainLabel, schema, value, savedValue
     const saved = Array.isArray(savedValue?.[lf.key]) ? (savedValue[lf.key] as Item[]) : [];
     const common = { field: lf, items, active: value.enabled === true, errorKey, errorMessage, onChange: (v: Item[]) => setField(lf.key, v), renderField: renderItemField(lf) };
     return type === "mail"
-      ? <MailAccountsEditor key={lf.key} {...common} domainId={domainId} savedItems={saved} macos={discovery?.macos ?? true} onRegisterPreSave={onRegisterPreSave} />
+      ? <MailAccountsEditor key={lf.key} {...common} domainId={domainId} savedItems={saved} keychainSupported={discovery?.keychain_supported ?? discovery?.macos ?? true} onRegisterPreSave={onRegisterPreSave} />
       : (
         <div key={lf.key} className="space-y-1.5">
           <div className="text-xs font-medium text-stone-600">{lf.label}</div>
@@ -1222,7 +1222,7 @@ function CollectorBlock({ type, domainId, domainLabel, schema, value, savedValue
         )}
         {schema.fields.some((f) => f.key === "keychain_service") && (
           <CollectorAuthBanner
-            collectorType={type} label={label} macos={discovery?.macos ?? true} ghAuthenticated={discovery?.gh.authenticated ?? false}
+            collectorType={type} label={label} keychainSupported={discovery?.keychain_supported ?? discovery?.macos ?? true} ghAuthenticated={discovery?.gh.authenticated ?? false}
             gitCredentialAvailable={type === "cnb" ? Boolean(discovery?.git_credentials?.cnb) : type === "github" ? Boolean(discovery?.git_credentials?.github) : false}
             host={type === "gitlab" && typeof value.base_url === "string" ? value.base_url.trim() : type === "cnb" && typeof value.host === "string" ? value.host.trim() : undefined}
             service={configuredService} defaultService={defaultService} initialConfigured={configuredService ? discovery?.keychain?.[configuredService] : undefined}
@@ -1493,8 +1493,8 @@ function FeishuAuthBanner({ domainId, profile, larkInstalled, profiles, onSelect
   );
 }
 
-function CollectorAuthBanner({ collectorType, label, macos, ghAuthenticated, gitCredentialAvailable, host, service, defaultService, initialConfigured, tokenUrl, onEnsureService }: {
-  collectorType: string; label: string; macos: boolean; ghAuthenticated: boolean; gitCredentialAvailable: boolean;
+function CollectorAuthBanner({ collectorType, label, keychainSupported, ghAuthenticated, gitCredentialAvailable, host, service, defaultService, initialConfigured, tokenUrl, onEnsureService }: {
+  collectorType: string; label: string; keychainSupported: boolean; ghAuthenticated: boolean; gitCredentialAvailable: boolean;
   host?: string; service: string; defaultService: string; initialConfigured?: boolean; tokenUrl?: string; onEnsureService: (svc: string) => void;
 }) {
   const hasOneClick = (collectorType === "github" && (ghAuthenticated || gitCredentialAvailable)) || (collectorType === "cnb" && gitCredentialAvailable);
@@ -1620,7 +1620,7 @@ function CollectorAuthBanner({ collectorType, label, macos, ghAuthenticated, git
           <li>{tk.dingtalk3}</li>
         </ol>
       )}
-      {!macos && <div className="rounded-md border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-800">{tk.nonMacos(<code className="font-mono">env_var</code>)}</div>}
+      {!keychainSupported && <div className="rounded-md border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-800">{tk.nonMacos(<code className="font-mono">env_var</code>)}</div>}
       {showManual && (
         <div className="flex flex-wrap items-center gap-1.5">
           <Input size="sm" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={tk.pastePlaceholder(secretLabel)} className="min-w-[14rem] flex-1 bg-white" />

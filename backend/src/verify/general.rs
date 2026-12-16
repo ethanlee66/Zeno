@@ -13,7 +13,7 @@ use crate::{
     task_session::{self, DELIVERABLES_DIR, DELIVERY_MD},
     util::{self, clip},
 };
-use std::{fs, os::unix::fs::MetadataExt, path::{Path, PathBuf}};
+use std::{fs, path::{Path, PathBuf}};
 
 /// Record kind of a non-code (session-directory) verification.
 pub const KIND: &str = "general";
@@ -103,7 +103,9 @@ pub fn recorded_hard_fails(root: &Path, rec: &VerificationRecord, p: &ActionProp
     out
 }
 
-fn mtime_ns(md: &fs::Metadata) -> i64 { md.mtime() * 1_000_000_000 + md.mtime_nsec() }
+fn mtime_ns(md: &fs::Metadata) -> u128 {
+    md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
+}
 
 /// Cheap fingerprint of `DELIVERY.md` + the `deliverables/` listing (names, sizes, mtimes) for mid-run change detection.
 fn dir_fingerprint(dir: &Path) -> String {

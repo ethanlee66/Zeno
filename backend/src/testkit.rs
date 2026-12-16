@@ -1,7 +1,7 @@
 //! Shared test fixtures and stub helpers to avoid repeating domains/scripts boilerplate.
-use crate::util;
+use crate::{platform, util};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}};
+use std::{fs, path::{Path, PathBuf}};
 use tempfile::TempDir;
 
 pub fn root_with_domains(domains: Value) -> TempDir {
@@ -23,7 +23,7 @@ pub fn write_exec_script(dir: &Path, name: &str, body: &str) -> PathBuf {
         fs::create_dir_all(p).unwrap();
     }
     fs::write(&path, body).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    platform::set_executable(&path);
     path
 }
 

@@ -24,7 +24,6 @@ use std::{
     collections::HashSet,
     fs,
     io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -193,7 +192,7 @@ pub fn collection_blocked(root: &Path) -> bool {
 fn ensure_private_dir(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir).map_err(|e| format!("无法创建附件目录：{e}"))?;
     if fs::symlink_metadata(dir).map_err(|e| e.to_string())?.file_type().is_symlink() { return Err("附件目录是符号链接，已拒绝".into()); }
-    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    crate::platform::set_private_dir(dir);
     Ok(())
 }
 
@@ -202,9 +201,9 @@ pub(crate) fn read_regular(path: &Path, max: u64) -> std::result::Result<Vec<u8>
     let md = fs::symlink_metadata(path).map_err(|_| REASON_NOT_FOUND)?;
     if !md.is_file() { return Err(REASON_NOT_FOUND); }
     if md.len() > max { return Err(REASON_TOO_LARGE); }
-    let mut f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|_| REASON_NOT_FOUND)?;
+    let mut f = crate::platform::open_regular_nofollow(path).map_err(|_| REASON_NOT_FOUND)?;
     let fmd = f.metadata().map_err(|_| REASON_NOT_FOUND)?;
-    if fmd.ino() != md.ino() || fmd.dev() != md.dev() || !fmd.is_file() { return Err(REASON_NOT_FOUND); }
+    if !crate::platform::file_identity_matches(&md, &fmd) { return Err(REASON_NOT_FOUND); }
     let mut out = vec![];
     Read::by_ref(&mut f).take(max + 1).read_to_end(&mut out).map_err(|_| REASON_NOT_FOUND)?;
     if out.len() as u64 > max { return Err(REASON_TOO_LARGE); }
@@ -339,7 +338,7 @@ pub fn lookup(root: &Path, domain: &str, source_id: &str, attachment_id: &str) -
     let dir = domain_source_dir(root, domain, sid);
     let meta = read_metas(&dir).into_iter().find(|m| m.sha256 == attachment_id && m.source_id == sid)?;
     let path = blob_path(&dir, &meta);
-    let (canon, allowed) = (fs::canonicalize(&path).ok()?, fs::canonicalize(base(root).join(domain)).ok()?);
+    let (canon, allowed) = (util::canonicalize(&path).ok()?, util::canonicalize(base(root).join(domain)).ok()?);
     canon.starts_with(&allowed).then_some((meta, path))
 }
 
@@ -823,7 +822,11 @@ mod tests {
         let parts = vec![Part::fetched("../../evil/plan.pdf", b"%PDF-plan".to_vec()), Part::missing("big.zip", 30_000_000, REASON_TOO_LARGE)];
         assert_eq!(cache_mail(r, "work_mail_main", "work", id, parts).unwrap(), 1);
         let cdir = cache_dir(r, "work_mail_main", id);
-        assert_eq!(fs::metadata(&cdir).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&cdir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         // Names never reach the disk: content hash + sanitized extension only.
         let files: Vec<String> = fs::read_dir(&cdir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(files.iter().all(|f| !f.contains("evil") && !f.contains("plan")), "{files:?}");
@@ -839,7 +842,11 @@ mod tests {
         assert_eq!((fs::read(&path).unwrap(), meta.sha256.len()), (b"%PDF-plan".to_vec(), 64));
         assert!(path.starts_with(r.join("state/attachments/work")));
         assert!(lookup(r, "side", id, &m.sha256).is_none() && lookup(r, "work", id, "../x").is_none());
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
 
         // Cache expiry deletes the cache only; the domain copy stays while referenced.
         mark_triaged(r, &[id.to_string(), "wx3:1".into()]);
@@ -880,11 +887,14 @@ mod tests {
         assert_eq!((l.items.len(), l.unavailable[0].name.as_str(), l.unavailable[0].reason.as_str()), (MAX_PER_MESSAGE, "eleven.txt", "over_limit"));
         assert!(store_bytes(r, "nope", sid, KIND_FEISHU, "x", b"x", Match::exact()).is_err());
 
-        let outside = r.join("outside.txt");
-        fs::write(&outside, b"secret").unwrap();
-        let link = r.join("link.txt");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
-        assert_eq!(store_file(r, "work", "om_cap2", KIND_FEISHU, "link.txt", &link, Match::exact()).unwrap_err(), REASON_NOT_FOUND);
+        #[cfg(unix)]
+        {
+            let outside = r.join("outside.txt");
+            fs::write(&outside, b"secret").unwrap();
+            let link = r.join("link.txt");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert_eq!(store_file(r, "work", "om_cap2", KIND_FEISHU, "link.txt", &link, Match::exact()).unwrap_err(), REASON_NOT_FOUND);
+        }
 
         util::write_json(&r.join("config/wxvault3.json"), &json!({"redaction_mode": "strict"})).unwrap();
         assert!(collection_blocked(r));

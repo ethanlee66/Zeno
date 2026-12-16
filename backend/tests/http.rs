@@ -2,7 +2,6 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc,
@@ -47,7 +46,13 @@ impl Server {
     }
 }
 impl Drop for Server {
-    fn drop(&mut self) { unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM); } let _ = self.child.wait(); }
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM); }
+        #[cfg(not(unix))]
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 fn root() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
@@ -66,7 +71,7 @@ fn seed_custom_brain(root: &Path) {
 fn seed_claude_stub(root: &Path, script: &str, timeout: u64) {
     let stub = root.join("stub-claude.sh");
     std::fs::write(&stub, script).unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    zeno::platform::set_executable(&stub);
     util::write_json(&root.join("config/brain.json"), &json!({"mode": "local_cli", "provider": "claude", "binary": stub.to_string_lossy(), "timeout_seconds": timeout})).unwrap();
 }
 fn seed_sleepy_claude(root: &Path) -> PathBuf {
@@ -135,9 +140,14 @@ fn localhost_guards_and_static_paths_cannot_be_bypassed() {
     let root = root();
     let secret = root.path().join("secret.txt");
     util::atomic_write(&secret, b"private").unwrap();
-    std::os::unix::fs::symlink(&secret, root.path().join("web/dist/leak")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&secret, root.path().join("web/dist/leak")).unwrap();
+    }
     let s = Server::start(root.path());
-    assert_eq!((s.get("/leak").status().as_u16(), s.get("/%2e%2e%2fsecret.txt").status().as_u16()), (403, 403));
+    #[cfg(unix)]
+    assert_eq!(s.get("/leak").status().as_u16(), 403);
+    assert_eq!(s.get("/%2e%2e%2fsecret.txt").status().as_u16(), 403);
     assert_eq!(s.client(15).get(format!("{}/api/health", s.base)).header("Origin", "https://evil.example").send().unwrap().status(), 403);
     assert_eq!(s.client(15).post(format!("{}/api/todos/add", s.base)).header("Content-Type", "text/plain").body("{}").send().unwrap().status(), 415);
     assert!(s.raw(&format!("GET /api/health HTTP/1.1\r\nHost: localhost:{0}\r\nHost: localhost:{0}\r\nConnection: close\r\n\r\n", s.port)).starts_with("HTTP/1.1 400"));
@@ -352,13 +362,14 @@ fn phase1_event_router_reminders_and_housekeeping_dry_run() {
 
 /// End-to-end chat sub-agent spawn without an LLM: the claude stub calls the real `zeno-mcp` `zeno_spawn_agent` with
 /// the spawn channel from its per-run MCP config; the server queues and starts the card on a fake runner.
+#[cfg(unix)]
 #[test]
 fn chat_spawn_round_trip_through_zeno_mcp() {
     let root = root();
     let r = root.path();
     let runner = r.join("stub-runner.sh");
     std::fs::write(&runner, "#!/bin/sh\ncase \"$1\" in\n  manifest) echo '{\"protocol_version\":1,\"manages_worktree\":true}' ;;\n  start) /bin/cat >/dev/null; echo '{\"session_id\":\"sess-e2e-1\"}' ;;\n  status) echo '{\"state\":\"running\"}' ;;\n  *) exit 1 ;;\nesac\n").unwrap();
-    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    zeno::platform::set_executable(&runner);
     util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "external:stub", "external": {"stub": {"command": runner.to_string_lossy(), "allow_spawn": true}}}})).unwrap();
     seed_claude_stub(r, &format!(
         r#"#!/bin/sh

@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let matches = Args::command().get_matches();
     let args = Args::from_arg_matches(&matches)?;
     runtime::install_signal_cleanup().map_err(io::Error::other)?;
-    let root = std::fs::canonicalize(&args.root)?;
+    let root = zeno::util::canonicalize(&args.root)?;
     // stderr only: stdout is the JSON-RPC channel.
     eprintln!("zeno-mcp: data root {} (source: {})", root.display(), zeno::legacy::root_source(&matches, "root"));
     let mut api = Api::new(root);

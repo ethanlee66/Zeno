@@ -312,7 +312,7 @@ pub fn sync_index_force_notes(root: &Path) -> Result<usize> {
 }
 
 fn should_scan_notes(root: &Path, force: bool) -> bool {
-    let key = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let key = util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut map = NOTES_LAST_SCAN.lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
     if !force && map.get(&key).is_some_and(|t| now.duration_since(*t).as_secs() < NOTES_SCAN_COOLDOWN_SECS) {

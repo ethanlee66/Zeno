@@ -3,7 +3,7 @@
 use crate::{todos::Todos, util::{self, s}};
 use serde::Serialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 pub const HARD_MAX_FIX_ROUNDS: u32 = 3;
 /// Accepted range of `coding_loop.general.max_input_mb` / `max_delivery_mb` (parse clamps, the console validates).
@@ -94,7 +94,7 @@ pub struct CodingLoopConfig {
 /// Canonical form used to store and compare repository paths (`~` expanded, symlinks resolved when it exists).
 pub fn canonical_repo(raw: &str) -> String {
     let p = util::expand(raw.trim());
-    fs::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned()
+    util::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned()
 }
 
 fn str_list(v: &Value) -> Vec<String> {
@@ -269,8 +269,10 @@ mod tests {
         assert!(!auto_enabled_for(r, "work") && auto_enabled_for(r, "side"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn repos_absent_means_all_empty_means_none_and_paths_are_canonical() {
+        use std::fs;
         let tmp = crate::testkit::root_with_domains(json!([{"id": "work", "label": "W", "is_default": true}]));
         let r = fs::canonicalize(tmp.path()).unwrap();
         let (a, b) = (r.join("repo-a"), r.join("repo-b"));

@@ -80,23 +80,38 @@ fn normalize_effort(raw: &str) -> Option<&'static str> {
 
 pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path) -> Vec<String> {
     let cfg = runner_cfg(root);
+    let full_access = !meta.design_only
+        && super::effective_permission_mode(root, "codex", meta.permission_mode.as_deref()) == super::PERM_FULL_ACCESS;
     let sandbox_cfg = trim_opt(cfg["sandbox"].as_str()).unwrap_or("workspace-write");
-    let sandbox = if meta.design_only { "read-only" } else { sandbox_cfg };
+    let sandbox = if meta.design_only {
+        "read-only"
+    } else if full_access {
+        "danger-full-access"
+    } else if sandbox_cfg == "danger-full-access" {
+        "workspace-write"
+    } else {
+        sandbox_cfg
+    };
     let effort = meta.model_options.get("reasoningEffort")
         .or_else(|| meta.model_options.get("effort"))
         .and_then(|v| normalize_effort(v));
 
-    let approve_for_me = !meta.design_only && sandbox == "workspace-write" && cfg["approve_for_me"].as_bool().unwrap_or(true);
+    let approve_for_me = !meta.design_only && !full_access && sandbox == "workspace-write" && cfg["approve_for_me"].as_bool().unwrap_or(true);
 
     let mut args = vec![bin.to_string_lossy().into_owned(), "exec".into()];
     if let Some(tid) = trim_opt(meta.native_session_id.as_deref()) {
         // `codex exec resume` has no `-s` / `--approve-for-me`; pass the same policy as config overrides
         // (`--approve-for-me` == approvals_reviewer="auto_review" + approval_policy="on-request" + workspace-write).
+        // When `full_access` is active, both `exec` and `exec resume` accept `--dangerously-bypass-approvals-and-sandbox`.
         args.extend(["resume".into(), tid.into(), "--json".into()]);
-        args.extend(["-c".into(), format!("sandbox_mode=\"{sandbox}\"")]);
-        if approve_for_me {
-            args.extend(["-c".into(), "approvals_reviewer=\"auto_review\"".into()]);
-            args.extend(["-c".into(), "approval_policy=\"on-request\"".into()]);
+        if full_access {
+            args.push("--dangerously-bypass-approvals-and-sandbox".into());
+        } else {
+            args.extend(["-c".into(), format!("sandbox_mode=\"{sandbox}\"")]);
+            if approve_for_me {
+                args.extend(["-c".into(), "approvals_reviewer=\"auto_review\"".into()]);
+                args.extend(["-c".into(), "approval_policy=\"on-request\"".into()]);
+            }
         }
         if meta.workspace_kind == crate::task_session::SESSION_DIR {
             args.push("--skip-git-repo-check".into());
@@ -107,9 +122,14 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
         return args;
     }
 
-    args.extend(["--json".into(), "-C".into(), meta.workspace_path.clone(), "-s".into(), sandbox.into()]);
-    if approve_for_me {
-        args.push("--approve-for-me".into());
+    args.extend(["--json".into(), "-C".into(), meta.workspace_path.clone()]);
+    if full_access {
+        args.push("--dangerously-bypass-approvals-and-sandbox".into());
+    } else {
+        args.extend(["-s".into(), sandbox.into()]);
+        if approve_for_me {
+            args.push("--approve-for-me".into());
+        }
     }
     if meta.workspace_kind == crate::task_session::SESSION_DIR {
         args.push("--skip-git-repo-check".into());

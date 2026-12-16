@@ -10,6 +10,7 @@ import { Input, PopoverTrigger, Tooltip } from "./ui";
 const RUNNER_FAVORITES_KEY = "zeno.runner.favoriteModels";
 let RUNNER_MODELS_CACHE: RunnerModelsResponse | null = null;
 let RUNNER_MODELS_INFLIGHT: Promise<RunnerModelsResponse> | null = null;
+const INVALIDATE_LISTENERS = new Set<() => void>();
 
 /** Active runner's model list (plus task-type default previews), fetched once per page and shared by every picker. */
 export function loadRunnerModelsCached(): Promise<RunnerModelsResponse> {
@@ -20,8 +21,16 @@ export function loadRunnerModelsCached(): Promise<RunnerModelsResponse> {
   return RUNNER_MODELS_INFLIGHT;
 }
 export const cachedRunnerModels = () => RUNNER_MODELS_CACHE;
-/** Drop the cached list (the active runner or default models changed, so cards' previews must be fetched again). */
-export function invalidateRunnerModelsCache() { RUNNER_MODELS_CACHE = null; }
+/** Subscribe to cache invalidation so mounted cards refresh runner defaults (models, permission mode) immediately. */
+export function subscribeRunnerModelsInvalidated(fn: () => void): () => void {
+  INVALIDATE_LISTENERS.add(fn);
+  return () => { INVALIDATE_LISTENERS.delete(fn); };
+}
+/** Drop the cached list (the active runner, permission mode, or default models changed). */
+export function invalidateRunnerModelsCache() {
+  RUNNER_MODELS_CACHE = null;
+  for (const fn of INVALIDATE_LISTENERS) fn();
+}
 
 export interface RunnerModelSelection { provider: string; model: string; optionId: string; optionValue: string; }
 export const EMPTY_RUNNER_SELECTION: RunnerModelSelection = { provider: "", model: "", optionId: "", optionValue: "" };

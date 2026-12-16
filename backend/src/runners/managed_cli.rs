@@ -38,6 +38,8 @@ pub struct ManagedSessionMeta {
     pub workspace_kind: String,
     pub design_only: bool,
     pub use_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,11 +136,7 @@ fn new_session_id(runner_id: &str) -> String {
 }
 
 fn pid_alive(pid: u32) -> bool {
-    if pid == 0 { return false; }
-    // `kill(pid, 0)` returns 0 if the process exists and we may signal it, or -1 with EPERM if it exists under another uid.
-    let rc = unsafe { libc::kill(pid as i32, 0) };
-    if rc == 0 { return true; }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    crate::platform::pid_alive(pid)
 }
 
 pub fn timeout_secs(root: &Path) -> u64 {
@@ -171,22 +169,22 @@ fn kick_worker(root: &Path, session_id: &str) -> Result<()> {
     let log_dir = session_dir(root, session_id);
     fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
     let open = |name: &str| OpenOptions::new().create(true).append(true).open(log_dir.join(name)).map_err(|e| e.to_string());
-    use std::os::unix::process::CommandExt;
     let mut env = runtime::environment(root);
     env.retain(|k, _| {
         !RUNNER_STRIP_ENV.iter().any(|pat| {
             if let Some(prefix) = pat.strip_suffix('*') { k.starts_with(prefix) } else { k == pat }
         })
     });
-    let mut child = std::process::Command::new(exe)
-        .args(["--root", &root.to_string_lossy(), "--mode", "runner-worker", "--session", session_id])
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--root", &root.to_string_lossy(), "--mode", "runner-worker", "--session", session_id])
         .current_dir(root)
         .env_clear()
         .envs(env)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(open("worker.out.log")?))
-        .stderr(std::process::Stdio::from(open("worker.err.log")?))
-        .process_group(0)
+        .stderr(std::process::Stdio::from(open("worker.err.log")?));
+    crate::platform::configure_child(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动任务执行 worker 失败：{e}"))?;
     let pid = child.id();
@@ -226,6 +224,7 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
         workspace_kind: req.workspace_kind.clone(),
         design_only: req.design_only,
         use_worktree: req.use_worktree,
+        permission_mode: super::normalize_permission_mode(req.permission_mode.as_deref()).map(str::to_string),
         base_ref: base_ref.clone(),
         branch: branch.clone(),
         title: req.title.clone(),

@@ -49,7 +49,7 @@ pub fn for_run(root: &Path, domain: &str) -> Result<Option<ScopePaths>> {
         }
     }
     // Deny wins over allow in both CLIs: never deny an allowed path or one of its ancestors (shared repo roots).
-    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canon = |p: &Path| crate::util::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let allow_canon: Vec<PathBuf> = allow_read.iter().map(|a| canon(a)).collect();
     deny_read.retain(|d| {
         let dc = canon(d);
@@ -73,7 +73,7 @@ fn todo_archives(root: &Path, id: &str) -> Vec<PathBuf> {
 fn expand(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = vec![];
     for p in paths {
-        let canon = fs::canonicalize(&p).ok().filter(|c| *c != p);
+        let canon = crate::util::canonicalize(&p).ok().filter(|c| *c != p);
         for q in std::iter::once(p).chain(canon) { if !out.contains(&q) { out.push(q); } }
     }
     out
@@ -85,19 +85,19 @@ fn expand(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 /// it is not an enforcement boundary (absolute paths stay readable unless the CLI's own sandbox blocks them).
 pub struct ViewDir(PathBuf);
 impl ViewDir { pub fn path(&self) -> &Path { &self.0 } }
-impl Drop for ViewDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+impl Drop for ViewDir { fn drop(&mut self) { let _ = crate::platform::remove_view_dir(&self.0); } }
 
 pub fn build_view(root: &Path, scope: &ScopePaths) -> Result<ViewDir> {
     let base = root.join("state/views").join(&scope.domain);
     fs::create_dir_all(&base).map_err(|e| format!("create view dir: {e}"))?;
     let day_ago = SystemTime::now() - Duration::from_secs(86_400);
     for stale in fs::read_dir(&base).into_iter().flatten().flatten() {
-        if stale.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < day_ago) { let _ = fs::remove_dir_all(stale.path()); }
+        if stale.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < day_ago) { let _ = crate::platform::remove_view_dir(&stale.path()); }
     }
     let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let view = ViewDir(base.join(format!("run-{}-{nanos}", std::process::id())));
     fs::create_dir_all(view.path()).map_err(|e| format!("create view dir: {e}"))?;
-    let canon_root = fs::canonicalize(root).ok();
+    let canon_root = crate::util::canonicalize(root).ok();
     for target in scope.allow_read.iter().filter(|p| p.exists()) {
         let rel = target.strip_prefix(root).ok().or_else(|| canon_root.as_deref().and_then(|c| target.strip_prefix(c).ok()));
         let link = match rel {
@@ -107,7 +107,7 @@ pub fn build_view(root: &Path, scope: &ScopePaths) -> Result<ViewDir> {
         // Skip duplicates (canonical spellings) and anything nested under an already-linked directory.
         if link.symlink_metadata().is_ok() || link.ancestors().skip(1).take_while(|a| *a != view.path()).any(|a| a.is_symlink()) { continue; }
         if let Some(parent) = link.parent() { fs::create_dir_all(parent).map_err(|e| format!("create view dir: {e}"))?; }
-        std::os::unix::fs::symlink(target, &link).map_err(|e| format!("link view entry: {e}"))?;
+        crate::platform::link_view_entry(target, &link).map_err(|e| format!("link view entry: {e}"))?;
     }
     Ok(view)
 }

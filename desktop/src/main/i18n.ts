@@ -144,6 +144,10 @@ const DICT = {
   "daemon.catchup": ["工作日 12:30/18:30 兜底预检", "Weekday 12:30/18:30 catch-up check"],
   "daemon.housekeeping": ["每日整理（归档 / 周期规则 / 记忆体检 / 搜索索引）", "Daily housekeeping (archive / recurring rules / memory checkup / search index)"],
   "daemon.memory_dream": ["夜间记忆整理", "Nightly memory consolidation"],
+  "calendar.macos_only": ["仅支持 macOS", "Apple Calendar is only supported on macOS"],
+  "calendar.missing_helper": ["未找到日历助手，请先运行 pnpm --dir desktop build:calendar", "Calendar helper not found; run pnpm --dir desktop build:calendar first"],
+  "calendar.no_output": ["日历助手无输出", "Calendar helper produced no output"],
+  "calendar.parse_error": ["日历助手输出无法解析", "Failed to parse calendar helper output"],
 } as const satisfies Record<string, readonly [zh: string, en: string]>;
 
 export type MessageKey = keyof typeof DICT;

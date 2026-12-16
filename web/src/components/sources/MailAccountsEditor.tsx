@@ -293,14 +293,14 @@ const MORE_KEYS = new Set([
 ]);
 
 export function MailAccountsEditor({
-  field, domainId, items, savedItems, active, macos, errorKey, errorMessage, onChange, renderField, onRegisterPreSave,
+  field, domainId, items, savedItems, active, keychainSupported, errorKey, errorMessage, onChange, renderField, onRegisterPreSave,
 }: {
   field: CollectorField;
   domainId: DomainId;
   items: Item[];
   savedItems: Item[];
   active: boolean;
-  macos: boolean;
+  keychainSupported: boolean;
   errorKey: string | null;
   errorMessage?: string;
   onChange: (items: Item[]) => void;
@@ -413,7 +413,7 @@ export function MailAccountsEditor({
     }
     const rawPw = draftPwRef.current[index] ?? "";
     if (!clear && !rawPw.trim()) return true;
-    if (!macos && !clear) {
+    if (!keychainSupported && !clear) {
       setPwMsg((m) => ({ ...m, [index]: { ok: false, text: tm.notMacos } }));
       return false;
     }
@@ -445,7 +445,7 @@ export function MailAccountsEditor({
     } finally {
       setPwBusy((b) => ({ ...b, [index]: false }));
     }
-  }, [confirm, domainId, macos, tm]);
+  }, [confirm, domainId, keychainSupported, tm]);
 
   // Flush any typed (unsaved) passwords into macOS Keychain right before the user clicks "Save changes".
   useEffect(() => {
@@ -505,7 +505,7 @@ export function MailAccountsEditor({
     if (!ok) return;
     const svc = mailServiceFor(domainId, item);
     const shared = items.some((o, i) => i !== index && mailServiceFor(domainId, o) === svc);
-    if (svc && keychain[svc] === true && !shared && macos) {
+    if (svc && keychain[svc] === true && !shared && keychainSupported) {
       const del = await confirm({
         title: tm.removeSecretTitle,
         description: tm.removeSecretDesc(svc),
@@ -931,13 +931,13 @@ export function MailAccountsEditor({
                     {envVar && kcState !== true && !pwEdit[index] ? (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200/80 bg-white px-2.5 py-1.5 text-xs text-stone-600">
                         <span>{tm.usingEnv(<code className="rounded bg-stone-100 px-1 py-0.5 font-mono text-stone-800">{envVar}</code>)}</span>
-                        {macos && (
+                        {keychainSupported && (
                           <button type="button" onClick={() => setPwEdit((e) => ({ ...e, [index]: true }))} className="text-stone-400 transition hover:text-stone-800 hover:underline">
                             {tm.switchToKeychain}
                           </button>
                         )}
                       </div>
-                    ) : !macos ? (
+                    ) : !keychainSupported ? (
                       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-800">
                         <span>{tm.nonMacosEnv(<code className="font-mono">env_var</code>)}</span>
                         <button type="button" onClick={() => setMoreOpen((m) => ({ ...m, [index]: true }))} className="font-medium underline">{tm.goFill}</button>

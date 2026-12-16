@@ -24,7 +24,7 @@ pub fn index_files(root: &Path) -> Vec<(PathBuf, String, String)> {
     for (dom, cfg) in config::enabled_domains(root) {
         if !cfg.index_for_search { continue; }
         let Some(expanded) = cfg.expanded_root() else { continue; };
-        let Ok(canon) = std::fs::canonicalize(&expanded) else { continue; };
+        let Ok(canon) = crate::util::canonicalize(&expanded) else { continue; };
         if !canon.is_dir() { continue; }
         for (abs, rel, _, _) in fs::walk_vault_md(&canon, &cfg.exclude_dirs) {
             out.push((abs, dom.clone(), rel));
@@ -81,7 +81,7 @@ pub fn config_get_api(root: &Path) -> Result<Http> {
             let exists = expanded.as_ref().is_some_and(|p| p.is_dir());
             let note_count = if c.enabled && exists {
                 expanded.as_ref()
-                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .and_then(|p| crate::util::canonicalize(p).ok())
                     .map(|canon| fs::walk_vault_md(&canon, &c.exclude_dirs).len())
                     .unwrap_or(0)
             } else { 0 };

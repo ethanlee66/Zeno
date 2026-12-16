@@ -324,7 +324,7 @@ const domains = {
     dingtalk2: (stream: ReactNode) => <>Under the app's Events & Callbacks, set the push mode to {stream} (no public IP needed).</>,
     dingtalkStream: "Stream mode",
     dingtalk3: "This beta supports to-do sync (enter the UnionID under Scope) and a Stream gateway connectivity check; live group message listening is planned.",
-    nonMacos: (code: ReactNode) => <>Not on macOS, so saving to the Keychain here isn't available. Open "Advanced" and set a token environment variable name ({code}).</>,
+    nonMacos: (code: ReactNode) => <>Saving to the system credential store isn't available on this platform. Open "Advanced" and set a token environment variable name ({code}).</>,
     pastePlaceholder: (label: string) => `Paste ${label}`,
     saving: "Saving...",
     save: "Save",

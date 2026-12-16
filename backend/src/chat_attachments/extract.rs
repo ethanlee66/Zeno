@@ -209,11 +209,14 @@ fn extract_xlsx(zip: &mut Zip) -> Result<String, String> {
 
 pub(super) enum PdfText { Text(String), OpenFailed, Unavailable }
 
-/// PDF text via PDFKit (`osascript`), else `pdftotext`; each killed after 20s. `Unavailable` means neither tool is
-/// present (or both failed / timed out) — the caller reports "PDF 解析不可用".
+/// PDF text via PDFKit (`osascript`), else `pdftotext`, else pure-Rust `lopdf` fallback.
+/// `Unavailable` means no extractor could run; `OpenFailed` means the PDF is unreadable or encrypted.
 pub(super) fn extract_pdf(root: &Path, path: &Path) -> PdfText {
     match extract_pdf_pdfkit(root, path) {
-        PdfText::Unavailable => extract_pdf_poppler(root, path),
+        PdfText::Unavailable => match extract_pdf_poppler(root, path) {
+            PdfText::Unavailable => extract_pdf_lopdf(path),
+            done => done,
+        },
         done => done,
     }
 }
@@ -230,7 +233,8 @@ fn extract_pdf_pdfkit(root: &Path, path: &Path) -> PdfText {
 
 /// poppler `pdftotext -enc UTF-8 <pdf> -`: exit 1 = cannot open, 3 = permission (encrypted) → `OpenFailed`.
 fn extract_pdf_poppler(root: &Path, path: &Path) -> PdfText {
-    let Some(bin) = crate::runtime::cli_search_paths(root).into_iter().map(|d| d.join("pdftotext")).find(|p| p.is_file()) else {
+    let dirs = crate::runtime::cli_search_paths(root);
+    let Some(bin) = crate::platform::resolve_in_dirs("pdftotext", &dirs) else {
         return PdfText::Unavailable;
     };
     let args = vec![bin.to_string_lossy().into_owned(), "-q".into(), "-enc".into(), "UTF-8".into(), path.to_string_lossy().into_owned(), "-".into()];
@@ -240,6 +244,48 @@ fn extract_pdf_poppler(root: &Path, path: &Path) -> PdfText {
         1 | 3 => PdfText::OpenFailed,
         _ => PdfText::Unavailable,
     }
+}
+
+/// Pure-Rust PDF text fallback (used on Windows and Linux environments without `pdftotext`).
+/// Bounded by wall-clock deadline, page cap, char cap, and `catch_unwind` so malformed/huge PDFs cannot hang or crash.
+fn extract_pdf_lopdf(path: &Path) -> PdfText {
+    const MAX_PAGES: usize = 200;
+    const MAX_CHARS: usize = super::TEXT_MAX_CHARS + 1024;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let path = path.to_path_buf();
+    let res = std::panic::catch_unwind(move || {
+        let Ok(doc) = lopdf::Document::load(&path) else {
+            return PdfText::OpenFailed;
+        };
+        if doc.is_encrypted() {
+            return PdfText::OpenFailed;
+        }
+        let mut out = String::new();
+        let mut chars = 0usize;
+        let mut pages_read = 0usize;
+        for page_num in doc.get_pages().keys().copied().take(MAX_PAGES) {
+            if std::time::Instant::now() >= deadline {
+                return if out.is_empty() { PdfText::Unavailable } else { PdfText::Text(out) };
+            }
+            if let Ok(text) = doc.extract_text(&[page_num]) {
+                let chunk = text.trim_end_matches(['\n', '\u{c}']);
+                if !chunk.is_empty() {
+                    if !out.is_empty() {
+                        out.push('\n');
+                        chars += 1;
+                    }
+                    out.push_str(chunk);
+                    chars += chunk.chars().count();
+                }
+            }
+            pages_read += 1;
+            if chars >= MAX_CHARS {
+                break;
+            }
+        }
+        if pages_read == 0 { PdfText::Text(String::new()) } else { PdfText::Text(out) }
+    });
+    res.unwrap_or(PdfText::Unavailable)
 }
 
 #[cfg(test)]
@@ -266,6 +312,7 @@ mod tests {
     const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
     const A: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
 
+    #[cfg(unix)]
     #[test]
     fn pdftotext_fallback_maps_exit_codes() {
         use std::os::unix::fs::PermissionsExt;

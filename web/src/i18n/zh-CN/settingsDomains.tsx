@@ -322,7 +322,7 @@ const domains = {
     dingtalk2: (stream: ReactNode) => <>在应用「事件与回调」中将推送方式设为 {stream}（免公网 IP）。</>,
     dingtalkStream: "Stream 模式",
     dingtalk3: "当前 Beta 版本支持待办同步（需在「采集范围」填写 UnionID）与 Stream 网关连通校验；常驻实时群消息监听规划中。",
-    nonMacos: (code: ReactNode) => <>当前非 macOS 环境，界面直存钥匙串不可用；请展开「高级设置」配置 Token 环境变量名（{code}）。</>,
+    nonMacos: (code: ReactNode) => <>当前系统不支持界面直存凭据库；请展开「高级设置」配置 Token 环境变量名（{code}）。</>,
     pastePlaceholder: (label: string) => `粘贴 ${label}`,
     saving: "保存中...",
     save: "保存",
