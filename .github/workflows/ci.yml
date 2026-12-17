@@ -18,6 +18,7 @@ env:
 jobs:
   backend:
     name: backend (${{ matrix.os }})
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -34,10 +35,16 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings
       - name: Test
+        if: runner.os != 'Windows'
         run: cargo test --locked --manifest-path backend/Cargo.toml
+      # Many backend tests spawn POSIX `#!/bin/sh` stub scripts; compile all test targets on Windows until stubs are cross-platform.
+      - name: Build tests (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test --locked --manifest-path backend/Cargo.toml --no-run
 
   web:
     name: web (${{ matrix.os }})
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +70,7 @@ jobs:
 
   desktop:
     name: desktop (${{ matrix.os }})
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

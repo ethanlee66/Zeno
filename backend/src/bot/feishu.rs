@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque, io::{BufRead, BufReader, Read},
-    path::{Path, PathBuf}, process::{Command, Stdio},
+    path::{Path, PathBuf}, process::Stdio,
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}, time::{Duration, Instant},
 };
 
@@ -589,7 +589,7 @@ fn is_bot_consumer_cmdline(cmdline: &str, profile: &str) -> bool {
 
 #[cfg(unix)]
 fn ps_lookup(pid: u32) -> Option<(i32, String)> {
-    let out = Command::new("ps").args(["-o", "pgid=,command=", "-p", &pid.to_string()])
+    let out = std::process::Command::new("ps").args(["-o", "pgid=,command=", "-p", &pid.to_string()])
         .stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let (pgid, cmd) = text.lines().find(|l| !l.trim().is_empty())?.trim().split_once(char::is_whitespace)?;

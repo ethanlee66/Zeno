@@ -11,7 +11,7 @@ use crate::{
     merge_watch::{self, git_out, is_hex_oid, parse_ts},
     projects,
     proposals::{self, KIND_TASK_SESSION, SessionExecutionReceipt},
-    runners, runtime,
+    runners,
     todos::Todos,
     util::{self, Lock, Result, iso_now, real_dir},
     verify,
@@ -491,7 +491,7 @@ fn estimate_bytes(root: &Path, path: &Path) -> Option<u64> {
     if !path.is_dir() { return None; }
     #[cfg(unix)]
     {
-        let out = runtime::run(root, &runtime::strings(&["du", "-sk", &key]), DU_SECS, None, None);
+        let out = crate::runtime::run(root, &crate::runtime::strings(&["du", "-sk", &key]), DU_SECS, None, None);
         if let Some(bytes) = out.stdout.split_whitespace().next().and_then(|k| k.parse::<u64>().ok()).map(|kb| kb * 1024) {
             return Some(bytes);
         }

@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use crate::task_session;
 use std::process::Command;
 
@@ -79,6 +80,7 @@ impl Fx {
     }
     fn proposal(&self, domain: &str, id: &str) -> proposals::ActionProposal { proposals::read_proposal(self.r(), domain, id).unwrap().unwrap() }
     /// Session-directory card whose directory exists under the test workspace root.
+    #[cfg(unix)]
     fn session(&self, domain: &str, id: &str, harvested_days_ago: i64, thread: &str) -> PathBuf {
         let dir = projects::session_workspace_dir(self.r(), domain, id);
         fs::create_dir_all(dir.join("deliverables")).unwrap();
@@ -87,6 +89,7 @@ impl Fx {
         self.session_doc(domain, id, harvested_days_ago, thread, &dir);
         dir
     }
+    #[cfg(unix)]
     fn session_doc(&self, domain: &str, id: &str, harvested_days_ago: i64, session_id: &str, recorded: &Path) {
         let at = ago(harvested_days_ago);
         util::write_json(&self.r().join(format!("state/proposals/{domain}/{id}.json")), &json!({

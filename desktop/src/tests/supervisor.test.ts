@@ -42,7 +42,9 @@ describe("desktop paths & config", () => {
       writeJson(path.join(tmp, "config", "runtime.json"), { extra_path: ["~/custom-bin", "/opt/tools/bin"] });
       assert.deepEqual(resolveWorkspace({ env: { ZENO_CODE_DIR: tmp }, isPackaged: true, mainDir: "/nonexistent", homeDir: tmp }), { codeDir: path.resolve(tmp), zenoRoot: path.join(tmp, "ZenoData"), rootSource: "default" });
       assert.deepEqual(readRuntimeJson(tmp, tmp).extraPath, [path.join(tmp, "custom-bin"), "/opt/tools/bin"]);
-      const parts = buildChildPath(tmp, "/usr/bin:/opt/tools/bin", "linux", tmp).split(":");
+      const platform = process.platform === "win32" ? "win32" : "linux";
+      const delim = platform === "win32" ? ";" : ":";
+      const parts = buildChildPath(tmp, ["/usr/bin", "/opt/tools/bin"].join(delim), platform, tmp).split(delim);
       assert.deepEqual([parts[0], parts[1], parts.filter((p) => p === "/opt/tools/bin").length], [path.join(tmp, "custom-bin"), "/opt/tools/bin", 1]);
       assert.ok(parts.includes(path.join(tmp, ".local", "bin")) && parts.includes("/usr/bin") && !parts.some((p) => p.startsWith("~")));
     });

@@ -120,7 +120,7 @@ fn query_with(root: &Path, bin: &Path, from: &str, to: &str) -> Value {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
     use crate::testkit::write_exec_script;
@@ -132,7 +132,6 @@ pub(crate) mod tests {
         ))
     }
 
-    #[cfg(unix)]
     #[test]
     fn helper_events_errors_env_and_range_validation() {
         let root = util::test_root();
