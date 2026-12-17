@@ -157,9 +157,19 @@ pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only:
         deny.push(format!("read_file({r})"));
         deny.push(format!("write_file({r})"));
     }
+    let ws_canon_s = ws_canon.to_string_lossy().into_owned();
+    let push_ws = |allow: &mut Vec<String>, write: bool| {
+        allow.push(format!("read_file({ws})"));
+        if write { allow.push(format!("write_file({ws})")); }
+        if ws_canon_s != ws {
+            allow.push(format!("read_file({ws_canon_s})"));
+            if write { allow.push(format!("write_file({ws_canon_s})")); }
+        }
+    };
     if design_only {
         deny.extend(runtime::strings(&["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"]));
-        let mut allow = vec![format!("read_file({ws})")];
+        let mut allow = vec![];
+        push_ws(&mut allow, false);
         for d in &git_dirs { allow.push(format!("read_file({})", d.display())); }
         json!({
             "toolPermission": "request-review",
@@ -169,7 +179,8 @@ pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only:
             }
         })
     } else {
-        let mut allow = vec![format!("read_file({ws})"), format!("write_file({ws})")];
+        let mut allow = vec![];
+        push_ws(&mut allow, true);
         for d in &git_dirs {
             let ds = d.display();
             allow.push(format!("read_file({ds})"));
@@ -356,7 +367,6 @@ pub fn execute_turn(
     );
     runtime::unregister_cleanup_file(&settings_path);
     let _ = fs::remove_file(&settings_path);
-    let _ = fs::write(stdout_log, &out.stdout);
     let _ = fs::write(stderr_log, &out.stderr);
     let parsed = parse_agy_stream_json(&out.stdout);
     if out.code != 0 || (parsed.err.is_some() && !parsed.saw_success) {

@@ -658,7 +658,8 @@ pub fn build_invocation(
             if is_probe || cfg.permission_mode == "triage_safe" {
                 args.extend(runtime::strings(&["-s", "read-only"]));
             } else {
-                args.extend(runtime::strings(&["-s", "workspace-write", "--approve-for-me"]));
+                // `--approve-for-me` implies `workspace-write` sandbox and conflicts with `-s`/`--sandbox`.
+                args.push("--approve-for-me".into());
             }
             args.extend(cfg.extra_args.iter().cloned());
             args.push("-".into());

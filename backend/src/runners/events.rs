@@ -654,6 +654,7 @@ impl SessionEventRecorder {
             duration_ms: Some(elapsed),
             ..Default::default()
         });
+        g.stdout_log = None;
     }
 }
 

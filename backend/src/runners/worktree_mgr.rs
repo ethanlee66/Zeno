@@ -3,17 +3,30 @@
 use super::{trim_opt, valid_git_ref};
 use crate::{
     events::redact,
-    merge_watch::git_env,
+    merge_watch::{git_env, git_out},
     runtime,
     util::Result,
 };
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
+const WORKTREE_ADD_TIMEOUT_SECS: f64 = 90.0;
+const GIT_META_TIMEOUT_SECS: f64 = 5.0;
+
 static WT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Non-interactive git env for `worktree add`: keeps prompt/lock hardening from `git_env()`,
+/// but allows promisor lazy-fetch so blobless partial clones (`--filter=blob:none`) can check out
+/// refs whose blobs are not yet in the local object store.
+fn worktree_add_env() -> BTreeMap<String, String> {
+    let mut env = git_env();
+    env.remove("GIT_NO_LAZY_FETCH");
+    env
+}
 
 /// Root directory for Zeno-managed task-session git worktrees.
 pub fn default_worktree_root(root: &Path) -> PathBuf {
@@ -79,11 +92,36 @@ pub fn create_worktree(
     }
     let repo_str = repo_path.to_string_lossy().into_owned();
     let wt_str = wt_dir.to_string_lossy().into_owned();
+    let full_ref = format!("refs/heads/{branch_name}");
+    // Remember whether `branch_name` was absent before `worktree add -b`: if git creates the branch
+    // and then fails mid-checkout (e.g. network error on a partial clone), roll back the orphan
+    // branch so retrying the card with the same branch name does not hit "already exists".
+    let branch_was_absent =
+        git_out(root, repo_path, &["show-ref", "--verify", "--quiet", &full_ref], GIT_META_TIMEOUT_SECS).code == 1;
     let args = runtime::strings(&["git", "-C", &repo_str, "worktree", "add", "-b", &branch_name, &wt_str, base]);
-    let out = runtime::run_with_env(root, &args, 30.0, None, None, &git_env(), &[]);
+    let out = runtime::run_with_env(
+        root,
+        &args,
+        WORKTREE_ADD_TIMEOUT_SECS,
+        None,
+        None,
+        &worktree_add_env(),
+        &["GIT_NO_LAZY_FETCH"],
+    );
     if out.code != 0 {
+        if branch_was_absent {
+            let _ = git_out(root, repo_path, &["branch", "-D", "--", &branch_name], GIT_META_TIMEOUT_SECS);
+        }
         let detail = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
         return Err(format!("创建 git worktree 失败：{}", redact(detail, 260)));
     }
     Ok((wt_dir, branch_name))
+}
+
+/// Best-effort rollback of a worktree and branch that `create_worktree` just created when session
+/// startup fails before any worker runs (so retrying the same card does not collide on the branch).
+pub fn rollback_fresh_worktree(root: &Path, repo_path: &Path, wt_dir: &Path, branch: &str) {
+    let wt_str = wt_dir.to_string_lossy().into_owned();
+    let _ = git_out(root, repo_path, &["worktree", "remove", "--force", &wt_str], GIT_META_TIMEOUT_SECS);
+    let _ = git_out(root, repo_path, &["branch", "-D", "--", branch], GIT_META_TIMEOUT_SECS);
 }

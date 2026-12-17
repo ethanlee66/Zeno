@@ -197,7 +197,7 @@ fn kick_worker(root: &Path, session_id: &str) -> Result<()> {
 pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) -> Result<StartSessionResult> {
     let clean_prompt = providers::redact_secrets(req.prompt.trim());
     if clean_prompt.is_empty() { return Err("任务 Prompt 不能为空".into()); }
-    let (workspace_path, worktree_path, branch, base_ref) = if req.use_worktree {
+    let (workspace_path, worktree_path, branch, base_ref, fresh_wt) = if req.use_worktree {
         let repo = PathBuf::from(trim_opt(req.repo_path.as_deref()).unwrap_or(&req.workspace_path));
         let (wt_dir, br) = worktree_mgr::create_worktree(
             root,
@@ -208,13 +208,21 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
         )?;
         let wt_str = wt_dir.to_string_lossy().into_owned();
         let base = trim_opt(req.base_ref.as_deref()).unwrap_or("HEAD").to_string();
-        (wt_str.clone(), Some(wt_str), Some(br), Some(base))
+        (wt_str.clone(), Some(wt_str), Some(br.clone()), Some(base), Some((repo, wt_dir, br)))
     } else {
-        (req.workspace_path.clone(), None, req.branch.clone(), req.base_ref.clone())
+        (req.workspace_path.clone(), None, req.branch.clone(), req.base_ref.clone(), None)
+    };
+    let rollback_wt = || {
+        if let Some((repo, wt_dir, br)) = &fresh_wt {
+            worktree_mgr::rollback_fresh_worktree(root, repo, wt_dir, br);
+        }
     };
     let session_id = new_session_id(runner_id);
     let dir = session_dir(root, &session_id);
-    fs::create_dir_all(dir.join("turns")).map_err(|e| format!("创建会话目录失败：{e}"))?;
+    if let Err(e) = fs::create_dir_all(dir.join("turns")) {
+        rollback_wt();
+        return Err(format!("创建会话目录失败：{e}"));
+    }
     let now = iso_now();
     let meta = ManagedSessionMeta {
         session_id: session_id.clone(),
@@ -239,15 +247,20 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
         updated_at: now,
         error: None,
     };
-    util::atomic_write(&turn_prompt_path(root, &session_id, 1), clean_prompt.as_bytes())?;
-    append_message(root, &session_id, "user", &clean_prompt)?;
-    write_meta(root, &meta)?;
+    let init_res = util::atomic_write(&turn_prompt_path(root, &session_id, 1), clean_prompt.as_bytes())
+        .and_then(|_| append_message(root, &session_id, "user", &clean_prompt))
+        .and_then(|_| write_meta(root, &meta));
+    if let Err(e) = init_res {
+        rollback_wt();
+        return Err(e);
+    }
     if let Err(e) = kick_worker(root, &session_id) {
         let mut failed = meta;
         failed.state = SessionState::Failed;
         failed.error = Some(e.clone());
         failed.updated_at = iso_now();
         let _ = write_meta(root, &failed);
+        rollback_wt();
         return Err(e);
     }
     Ok(StartSessionResult {
@@ -289,7 +302,17 @@ pub fn send_followup(root: &Path, session_id: &str, message: &str) -> Result<Val
     append_message(root, session_id, "user", &clean)?;
     write_meta(root, &meta)?;
     drop(_lock);
-    kick_worker(root, session_id)?;
+    if let Err(e) = kick_worker(root, session_id) {
+        if let Ok(_lock) = session_lock(root, session_id) {
+            let mut failed = read_meta(root, session_id).ok().flatten().unwrap_or(meta);
+            failed.state = SessionState::Failed;
+            failed.active_pid = None;
+            failed.error = Some(e.clone());
+            failed.updated_at = iso_now();
+            let _ = write_meta(root, &failed);
+        }
+        return Err(e);
+    }
     Ok(json!({"ok": true, "session_id": session_id, "turn": turn}))
 }
 

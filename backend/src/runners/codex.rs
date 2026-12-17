@@ -125,11 +125,11 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
     args.extend(["--json".into(), "-C".into(), meta.workspace_path.clone()]);
     if full_access {
         args.push("--dangerously-bypass-approvals-and-sandbox".into());
+    } else if approve_for_me {
+        // `--approve-for-me` implies `workspace-write` sandbox and conflicts with `-s`/`--sandbox` in codex CLI.
+        args.push("--approve-for-me".into());
     } else {
         args.extend(["-s".into(), sandbox.into()]);
-        if approve_for_me {
-            args.push("--approve-for-me".into());
-        }
     }
     if meta.workspace_kind == crate::task_session::SESSION_DIR {
         args.push("--skip-git-repo-check".into());
@@ -144,38 +144,53 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
     args
 }
 
-pub(crate) fn parse_codex_jsonl(stdout: &str) -> (Option<String>, Option<String>, Option<String>) {
-    let (mut thread_id, mut last_text, mut last_err) = (None, None, None);
+#[derive(Debug, Default)]
+pub(crate) struct CodexTurnParsed {
+    pub thread_id: Option<String>,
+    pub text: Option<String>,
+    pub err: Option<String>,
+    pub turn_failed: bool,
+    pub saw_turn_completed: bool,
+}
+
+pub(crate) fn parse_codex_jsonl(stdout: &str) -> CodexTurnParsed {
+    let mut parsed = CodexTurnParsed::default();
     for line in stdout.lines().map(str::trim).filter(|l| l.starts_with('{')) {
         let Ok(doc) = serde_json::from_str::<Value>(line) else { continue };
         let ty = s(&doc["type"]);
         if ty == "thread.started" {
             if let Some(tid) = first_str(&doc, &["thread_id", "threadId", "id"]) {
-                thread_id = Some(tid.to_string());
+                parsed.thread_id = Some(tid.to_string());
             }
         } else if ty == "item.completed" {
             let item = &doc["item"];
             let item_type = s(&item["type"]);
             if item_type.is_empty() || item_type == "agent_message" || item_type == "message" {
                 if let Some(text) = first_str(item, &["text", "content"]).map(str::trim).filter(|t| !t.is_empty()) {
-                    last_text = Some(text.to_string());
+                    parsed.text = Some(text.to_string());
                 }
             }
+        } else if ty == "turn.completed" {
+            parsed.saw_turn_completed = true;
+            parsed.turn_failed = false;
         } else if matches!(ty.as_str(), "turn.failed" | "error") {
+            if ty == "turn.failed" {
+                parsed.turn_failed = true;
+            }
             let msg = first_str(&doc, &["message", "error"])
                 .or_else(|| first_str(&doc["error"], &["message"]))
                 .unwrap_or("");
-            if !msg.trim().is_empty() { last_err = Some(msg.trim().to_string()); }
+            if !msg.trim().is_empty() { parsed.err = Some(msg.trim().to_string()); }
         }
     }
-    (thread_id, last_text, last_err)
+    parsed
 }
 
 pub fn execute_turn(
     root: &Path,
     meta: &ManagedSessionMeta,
     prompt: &str,
-    stdout_log: &Path,
+    _stdout_log: &Path,
     stderr_log: &Path,
     recorder: &Arc<SessionEventRecorder>,
 ) -> Result<TurnOutput> {
@@ -189,28 +204,27 @@ pub fn execute_turn(
         ..Default::default()
     };
     let out = runtime::run_controlled(root, &args, timeout, Some(&cwd), Some(prompt), &BTreeMap::new(), RUNNER_STRIP_ENV, &ctl);
-    let _ = fs::write(stdout_log, &out.stdout);
     let _ = fs::write(stderr_log, &out.stderr);
-    let (thread_id, last_text, parsed_err) = parse_codex_jsonl(&out.stdout);
-    let fallback_text = last_text.or_else(|| {
+    let parsed = parse_codex_jsonl(&out.stdout);
+    let fallback_text = parsed.text.or_else(|| {
         let t = out.stdout.trim();
         (!t.is_empty() && !t.starts_with('{')).then(|| t.to_string())
     });
-    if out.code != 0 {
-        let detail = parsed_err.unwrap_or_else(|| {
+    if out.code != 0 || parsed.turn_failed || (parsed.err.is_some() && !parsed.saw_turn_completed && fallback_text.is_none()) {
+        let detail = parsed.err.unwrap_or_else(|| {
             let raw = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
             redact(raw, 320)
         });
         return Ok(TurnOutput {
             ok: false,
-            native_session_id: thread_id,
+            native_session_id: parsed.thread_id,
             assistant_text: fallback_text,
             error: Some(format!("codex exec 失败（exit {}）：{detail}", out.code)),
         });
     }
     Ok(TurnOutput {
         ok: true,
-        native_session_id: thread_id,
+        native_session_id: parsed.thread_id,
         assistant_text: fallback_text,
         error: None,
     })

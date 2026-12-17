@@ -123,6 +123,8 @@ pub(crate) fn build_turn_args(
         args.push("Follow the full task instructions in the attached file.".into());
         args.extend(["-f".into(), pf.to_string_lossy().into_owned()]);
     } else {
+        // End option parsing before an inline prompt so prompts starting with `-` (e.g. markdown lists) aren't parsed as flags.
+        args.push("--".into());
         args.push(prompt.to_string());
     }
     args
@@ -180,14 +182,13 @@ pub fn execute_turn(
     };
     let out = runtime::run_controlled(root, &args, timeout, Some(&cwd), None, &BTreeMap::new(), RUNNER_STRIP_ENV, &ctl);
     if let Some(pf) = &prompt_file { let _ = fs::remove_file(pf); }
-    let _ = fs::write(stdout_log, &out.stdout);
     let _ = fs::write(stderr_log, &out.stderr);
     let (session_id, text, parsed_err) = parse_opencode_json(&out.stdout);
     let fallback_text = text.or_else(|| {
         let t = out.stdout.trim();
         (!t.is_empty() && !t.starts_with('{')).then(|| t.to_string())
     });
-    if out.code != 0 {
+    if out.code != 0 || (parsed_err.is_some() && fallback_text.is_none()) {
         let detail = parsed_err.unwrap_or_else(|| {
             let raw = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
             redact(raw, 320)

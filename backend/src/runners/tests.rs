@@ -113,6 +113,7 @@ fn codex_runner_exec_and_resume_end_to_end() {
     assert!(replied_after_nonce(&snap2, "n42", &util::iso_now()));
     let logged = fs::read_to_string(&log_args).unwrap();
     assert!(logged.contains("exec --json") && logged.contains("--approve-for-me"));
+    assert!(!logged.lines().next().unwrap_or("").contains(" -s "), "codex CLI rejects `-s` alongside `--approve-for-me`: {logged}");
     assert!(logged.contains("exec resume codex-thr-99 --json"));
 }
 
@@ -564,12 +565,15 @@ fn agy_runner_grants_worktree_git_common_dir_in_sandbox() {
     assert_eq!(bad_code, 400);
     let (bad_type_code, _) = registry::put_api(r, &json!({"runners_config": {"agy": {"permission_mode": 123}}})).unwrap();
     assert_eq!(bad_type_code, 400);
-    // Per-card sandbox override clamps legacy codex danger-full-access back to workspace-write.
+    // Per-card sandbox override clamps legacy codex danger-full-access back to workspace-write (`--approve-for-me` implies workspace-write and conflicts with `-s`).
     util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"runners": {"codex": {"sandbox": "danger-full-access"}}}})).unwrap();
     let mut sb_meta = meta.clone();
     sb_meta.permission_mode = Some("sandbox".into());
     let codex_sb_args = codex::build_turn_args(r, &sb_meta, Path::new("/bin/codex"));
-    assert!(codex_sb_args.windows(2).any(|w| w == ["-s", "workspace-write"]) && !codex_sb_args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_sb_args:?}");
+    assert!(codex_sb_args.iter().any(|a| a == "--approve-for-me") && !codex_sb_args.iter().any(|a| a == "-s" || a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_sb_args:?}");
+    util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"runners": {"codex": {"sandbox": "danger-full-access", "approve_for_me": false}}}})).unwrap();
+    let codex_sb_no_afm = codex::build_turn_args(r, &sb_meta, Path::new("/bin/codex"));
+    assert!(codex_sb_no_afm.windows(2).any(|w| w == ["-s", "workspace-write"]) && !codex_sb_no_afm.iter().any(|a| a == "--approve-for-me" || a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_sb_no_afm:?}");
     let (ok_code, out) = registry::put_api(r, &json!({"runners_config": {"agy": {"permission_mode": "full_access"}, "codex": {"sandbox": "danger-full-access", "permission_mode": "sandbox"}}})).unwrap();
     assert_eq!(ok_code, 200, "{out}");
     assert_eq!(out["runners_config"]["agy"]["permission_mode"], json!("full_access"));
@@ -696,4 +700,156 @@ fn read_events_from_offset_tails_incrementally_and_skips_partial_lines() {
     let (batch3, off3) = events::read_events_from_offset(r, sid, off2, 2, 100);
     assert!(batch3.is_empty());
     assert_eq!(off3, off2);
+}
+
+#[test]
+fn create_worktree_allows_partial_clone_lazy_fetch_and_rolls_back_orphan_branch() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let sandbox = tempfile::tempdir().unwrap();
+    let origin = sandbox.path().join("origin");
+    let clone = sandbox.path().join("clone");
+    init_git_repo(&origin);
+
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Zeno Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Zeno Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {:?} in {} failed: {}", args, dir.display(), String::from_utf8_lossy(&out.stderr));
+    };
+
+    // Enable partial-clone filtering on the local origin and add two extra branches whose blobs
+    // won't be fetched during a blobless clone of `main`.
+    git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+    git(&origin, &["checkout", "-b", "prod"]);
+    fs::write(origin.join("prod.txt"), "lazy-fetched-blob\n").unwrap();
+    git(&origin, &["add", "prod.txt"]);
+    git(&origin, &["commit", "-m", "add prod file"]);
+    git(&origin, &["checkout", "main"]);
+    git(&origin, &["checkout", "-b", "broken"]);
+    fs::write(origin.join("broken.txt"), "unreachable-blob\n").unwrap();
+    git(&origin, &["add", "broken.txt"]);
+    git(&origin, &["commit", "-m", "add broken file"]);
+    git(&origin, &["checkout", "main"]);
+
+    let p = origin.to_string_lossy().replace('\\', "/");
+    let origin_url = if p.starts_with('/') { format!("file://{p}") } else { format!("file:///{p}") };
+    git(sandbox.path(), &["clone", "--filter=blob:none", "--branch", "main", &origin_url, &clone.to_string_lossy()]);
+
+    // Confirm `origin/prod:prod.txt` is truly missing locally (would fail under GIT_NO_LAZY_FETCH=1).
+    let missing = std::process::Command::new("git")
+        .current_dir(&clone)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args(["cat-file", "-e", "origin/prod:prod.txt"])
+        .status()
+        .unwrap();
+    assert!(!missing.success(), "expected blobless partial clone to lack origin/prod:prod.txt locally");
+
+    // 1) `create_worktree` must lazy-fetch the missing blob from the promisor remote and succeed.
+    let (wt_dir, branch) = worktree_mgr::create_worktree(r, &clone, Some("origin/prod"), Some("zeno/partial-ok"), "partial ok").unwrap();
+    assert_eq!(branch, "zeno/partial-ok");
+    assert_eq!(fs::read_to_string(wt_dir.join("prod.txt")).unwrap(), "lazy-fetched-blob\n");
+
+    // 2) If checkout fails mid-way (promisor remote gone), the freshly-created branch must be rolled back.
+    fs::remove_dir_all(&origin).unwrap();
+    let err = worktree_mgr::create_worktree(r, &clone, Some("origin/broken"), Some("zeno/should-rollback"), "rollback").unwrap_err();
+    assert!(err.contains("创建 git worktree 失败"), "unexpected error: {err}");
+    let rolled_back = std::process::Command::new("git")
+        .current_dir(&clone)
+        .args(["show-ref", "--verify", "--quiet", "refs/heads/zeno/should-rollback"])
+        .status()
+        .unwrap();
+    assert!(!rolled_back.success(), "orphan branch should have been deleted on worktree add failure");
+
+    // 3) Failing because the target branch already existed must NOT delete the pre-existing branch.
+    let dup_err = worktree_mgr::create_worktree(r, &clone, Some("HEAD"), Some("main"), "dup").unwrap_err();
+    assert!(dup_err.contains("创建 git worktree 失败"), "unexpected error: {dup_err}");
+    let main_still_there = std::process::Command::new("git")
+        .current_dir(&clone)
+        .args(["show-ref", "--verify", "--quiet", "refs/heads/main"])
+        .status()
+        .unwrap();
+    assert!(main_still_there.success(), "pre-existing branch must never be deleted on failure");
+
+    // 4) `rollback_fresh_worktree` removes both the freshly created worktree directory and branch.
+    worktree_mgr::rollback_fresh_worktree(r, &clone, &wt_dir, "zeno/partial-ok");
+    assert!(!wt_dir.exists(), "rolled-back worktree dir should be removed");
+    let gone = std::process::Command::new("git")
+        .current_dir(&clone)
+        .args(["show-ref", "--verify", "--quiet", "refs/heads/zeno/partial-ok"])
+        .status()
+        .unwrap();
+    assert!(!gone.success(), "rolled-back branch should be deleted");
+}
+
+#[test]
+fn codex_and_opencode_fail_on_exit_zero_error_events_and_opencode_guards_dash_prompt() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let ws = r.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+
+    // Codex emits turn.failed with exit 0 -> must mark failed.
+    let fake_codex = write_exec_script(r, "fake-codex-fail.sh", "\
+#!/bin/sh
+cat >/dev/null
+echo '{\"type\":\"thread.started\",\"thread_id\":\"thr-fail-1\"}'
+echo '{\"type\":\"turn.failed\",\"error\":{\"message\":\"quota exceeded\"}}'
+exit 0
+");
+    // OpenCode emits error with exit 0 -> must mark failed.
+    let fake_oc = write_exec_script(r, "fake-oc-fail.sh", "\
+#!/bin/sh
+echo '{\"type\":\"error\",\"sessionID\":\"ses-fail-1\",\"error\":{\"message\":\"provider auth failed\"}}'
+exit 0
+");
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": {
+            "active": "codex",
+            "runners": {
+                "codex": { "binary": fake_codex },
+                "opencode": { "binary": fake_oc }
+            }
+        }
+    })).unwrap();
+
+    let codex_req = StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "Codex turn.failed".into(),
+        prompt: "Check".into(),
+        workspace_kind: "session_dir".into(),
+        ..Default::default()
+    };
+    let s1 = start_session(r, Some("codex"), &codex_req).unwrap();
+    let o1 = run_worker(r, &s1.session_id).unwrap();
+    assert_eq!(o1["ok"], false, "{o1}");
+    assert_eq!(o1["state"], "failed", "{o1}");
+    assert!(o1["error"].as_str().unwrap_or("").contains("quota exceeded"), "{o1}");
+
+    let oc_req = StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "OpenCode error".into(),
+        prompt: "- bullet prompt".into(),
+        workspace_kind: "session_dir".into(),
+        ..Default::default()
+    };
+    let oc_args = opencode::build_turn_args(r, &managed_cli::ManagedSessionMeta {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "OpenCode error".into(),
+        ..Default::default()
+    }, Path::new("/bin/opencode"), "- bullet prompt", None);
+    let tail: Vec<&str> = oc_args.iter().rev().take(2).map(String::as_str).collect();
+    assert_eq!(tail, vec!["- bullet prompt", "--"], "expected `--` before inline prompt: {oc_args:?}");
+
+    let s2 = start_session(r, Some("opencode"), &oc_req).unwrap();
+    let o2 = run_worker(r, &s2.session_id).unwrap();
+    assert_eq!(o2["ok"], false, "{o2}");
+    assert_eq!(o2["state"], "failed", "{o2}");
+    assert!(o2["error"].as_str().unwrap_or("").contains("provider auth failed"), "{o2}");
 }
