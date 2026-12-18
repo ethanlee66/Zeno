@@ -51,13 +51,11 @@ pub fn router(root: &Path, mode: &str, body: &Value) -> Result<Value> {
         let _ = std::fs::create_dir_all(&state_dir);
         let open = |ext| OpenOptions::new().create(true).append(true).open(state_dir.join(format!("{stem}.{ext}.log"))).map_err(|e| e.to_string());
         let mut env = runtime::environment(root);
-        env.retain(|k, _| !matches!(k.as_str(), "ELECTRON_RUN_AS_NODE" | "CLAUDECODE" | "GEMINI_HOME" | "CODEX_THREAD_ID")
-            && !["CLAUDE_CODE_", "ANTIGRAVITY_", "AGY_", "CODEX_SANDBOX"].iter().any(|p| k.starts_with(p)));
+        runtime::strip_env(&mut env, crate::runners::RUNNER_STRIP_ENV);
         let mut cmd = Command::new(&args[0]);
         cmd.args(&args[1..]).current_dir(root).env_clear().envs(env)
             .stdin(Stdio::null()).stdout(Stdio::from(open("out")?)).stderr(Stdio::from(open("err")?));
-        crate::platform::configure_child(&mut cmd);
-        let child = cmd.spawn().map_err(|e| format!("failed to start router ({mode}): {e}"))?;
+        let child = crate::platform::spawn_detached(&mut cmd).map_err(|e| format!("failed to start router ({mode}): {e}"))?;
         let label = crate::brain::runner_label(&brain_cfg);
         let stdout = if housekeeping { format!("已在后台启动每日整理（PID {}）。", child.id()) }
             else { format!("已在后台启动本地 AI 引擎（{label}，PID {}），完成后将自动更新待办。", child.id()) };
@@ -185,11 +183,12 @@ pub fn open_local_file(body: &Value) -> Http {
 
     #[cfg(target_os = "windows")]
     {
-        let res = if reveal {
-            Command::new("explorer").arg(format!("/select,{}", resolved.display())).spawn()
-        } else {
-            Command::new("cmd").args(["/C", "start", "", &resolved.to_string_lossy()]).spawn()
-        };
+        use std::os::windows::process::CommandExt as _;
+        // explorer opens with the default app, without a shell (`&` / `^` stay literal) or a console window. It splits
+        // its own command line on commas, so the path is always quoted by hand (Windows paths cannot contain `"`).
+        let quoted = format!("\"{}\"", resolved.display());
+        let arg = if reveal { format!("/select,{quoted}") } else { quoted };
+        let res = Command::new("explorer").raw_arg(arg).spawn();
         match res {
             Ok(_) => opened(),
             Err(e) => crate::api::error(500, format!("打开文件失败：{e}")),

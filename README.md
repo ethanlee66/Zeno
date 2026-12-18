@@ -124,6 +124,15 @@ git clone <repo-url> zeno && cd zeno
 backend/target/release/zeno-server --demo       # http://127.0.0.1:3721 (--reset, --locale en|zh-CN)
 ```
 
+On Windows (PowerShell; `scripts/bootstrap.sh` is macOS / Linux only), build the backend and console directly:
+
+```powershell
+git clone <repo-url> zeno; cd zeno
+cd backend; cargo build --locked --release; cd ..
+cd web; pnpm install --frozen-lockfile; pnpm build; cd ..
+.\backend\target\release\zeno-server.exe --demo   # http://127.0.0.1:3721
+```
+
 Demo Mode runs on a throwaway data root (`$TMPDIR/zeno-demo`) with sample domains and todos — all collectors are off and AI auto-triage is paused.
 
 To run against your own data folder (`~/ZenoData`, overridable via `ZENO_ROOT` / `--root`):
@@ -135,6 +144,14 @@ ZENO_ROOT=~/ZenoData backend/target/release/zeno-server   # open http://127.0.0.
 export ZENO_ROOT=~/ZenoData PATH="$PWD/backend/target/release:$PATH"
 zeno-sync     # incremental collection (--only <domain|wechat|feishu>)
 zeno-status   # status panel
+```
+
+On Windows (PowerShell):
+
+```powershell
+.\backend\target\release\zeno-runtime.exe init-root --root "$HOME\ZenoData"
+$env:ZENO_ROOT = "$HOME\ZenoData"
+.\backend\target\release\zeno-server.exe   # open http://127.0.0.1:3721
 ```
 
 Optionally install `launchd` agents ([docs/background-services.md](docs/background-services.md)), or build and install `Zeno.app` locally (see [desktop/README.md](desktop/README.md)).

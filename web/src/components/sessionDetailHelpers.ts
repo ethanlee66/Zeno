@@ -66,7 +66,7 @@ const CHIP_RULES: Array<[string[], boolean, ((s: string) => string)?]> = [
 ];
 
 export function compactPath(raw: string): string {
-  const parts = raw.split("/").filter(Boolean);
+  const parts = raw.split(/[\\/]/).filter(Boolean);
   return parts.length > 2 && raw.length > 36 ? `…/${parts.slice(-2).join("/")}` : raw;
 }
 

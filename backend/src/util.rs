@@ -16,11 +16,21 @@ pub type Result<T> = std::result::Result<T, String>;
 pub fn sha(data: impl AsRef<[u8]>, n: usize) -> String {
     format!("{:x}", Sha1::digest(data.as_ref()))[..n].into()
 }
+/// Windows `ERROR_SHARING_VIOLATION` (32) / `ERROR_LOCK_VIOLATION` (33): another process holds the file (e.g. an
+/// `append_jsonl` writer's mandatory `LockFileEx` lock) for a moment, so the read is worth retrying.
+fn transient_lock_error(e: &std::io::Error, windows: bool) -> bool { windows && matches!(e.raw_os_error(), Some(32 | 33)) }
 pub fn read(path: &Path) -> Result<Vec<u8>> {
-    match fs::read(path) {
-        Ok(b) => Ok(b),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(e.to_string()),
+    let mut attempt = 0;
+    loop {
+        match fs::read(path) {
+            Ok(b) => return Ok(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) if attempt < 5 && transient_lock_error(&e, cfg!(windows)) => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
     }
 }
 pub fn read_text(path: &Path) -> Result<String> {
@@ -42,32 +52,36 @@ pub fn read_json_opt(path: &Path) -> Result<Option<Value>> {
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
+/// Unreadable → empty; callers that rewrite or publish derived state read via `read_text` + [`parse_jsonl`] instead.
 pub fn jsonl(path: &Path) -> Vec<Value> {
-    read_text(path)
-        .map(|text| {
-            lines(&text)
-                .into_iter()
-                .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
-                .filter(Value::is_object)
-                .collect()
-        })
-        .unwrap_or_default()
+    read_text(path).map(|text| parse_jsonl(&text)).unwrap_or_default()
+}
+pub fn parse_jsonl(text: &str) -> Vec<Value> {
+    lines(text)
+        .into_iter()
+        .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+        .filter(Value::is_object)
+        .collect()
 }
 pub fn append_jsonl(path: &Path, rows: &[Value]) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
-    fs::create_dir_all(path.parent().ok_or("missing parent")?).map_err(|e| e.to_string())?;
+    let parent = path.parent().ok_or("missing parent")?;
+    fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
+    // `.read(true)` is required on Windows: `.append(true)` alone only grants `FILE_APPEND_DATA`,
+    // which causes `LockFileEx` (`fs2::lock_exclusive`) to fail with `ERROR_ACCESS_DENIED` (os error 5).
     let mut file = OpenOptions::new()
+        .read(true)
         .create(true)
         .append(true)
         .open(path)
-        .map_err(|e| e.to_string())?;
-    fs2::FileExt::lock_exclusive(&file).map_err(|e| e.to_string())?;
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+    fs2::FileExt::lock_exclusive(&file).map_err(|e| format!("lock {}: {e}", path.display()))?;
     for row in rows {
-        writeln!(file, "{row}").map_err(|e| e.to_string())?;
+        writeln!(file, "{row}").map_err(|e| format!("write {}: {e}", path.display()))?;
     }
-    file.sync_all().map_err(|e| e.to_string())
+    file.sync_all().map_err(|e| format!("sync {}: {e}", path.display()))
 }
 pub fn sha256(data: impl AsRef<[u8]>, len: usize) -> String {
     use sha2::Sha256;
@@ -121,7 +135,9 @@ fn persist_replace(mut file: tempfile::NamedTempFile, path: &Path) -> Result<()>
         match file.persist(path) {
             Ok(_) => return Ok(()),
             Err(e) if cfg!(windows) && attempt < 4 && e.error.kind() == std::io::ErrorKind::PermissionDenied => {
+                // Clearing the read-only attribute is correct on Windows; the lint targets Unix world-writable perms.
                 #[cfg(windows)]
+                #[allow(clippy::permissions_set_readonly_false)]
                 if let Ok(mut perms) = fs::metadata(path).map(|m| m.permissions())
                     && perms.readonly()
                 {
@@ -142,25 +158,34 @@ pub fn write_json(path: &Path, value: &Value) -> Result<()> {
     bytes.push(b'\n');
     atomic_write(path, &bytes)
 }
+fn is_lock_contended(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::WouldBlock
+        || err.raw_os_error().is_some_and(|code| Some(code) == fs2::lock_contended_error().raw_os_error())
+}
+
 pub struct Lock(File);
 impl Lock {
     pub fn wait(path: &Path, seconds: f64) -> Result<Option<Self>> {
         use std::time::{Duration, Instant};
-        fs::create_dir_all(path.parent().ok_or("missing lock parent")?)
-            .map_err(|e| e.to_string())?;
+        let parent = path.parent().ok_or("missing lock parent")?;
+        fs::create_dir_all(parent).map_err(|e| format!("create lock dir {}: {e}", parent.display()))?;
+        // Open with read+write (not append-only): Windows `LockFileEx` rejects `FILE_APPEND_DATA`-only
+        // handles with `ERROR_ACCESS_DENIED` (os error 5).
         let file = OpenOptions::new()
+            .read(true)
+            .write(true)
             .create(true)
-            .append(true)
+            .truncate(false)
             .open(path)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("open lock {}: {e}", path.display()))?;
         let timeout = Duration::try_from_secs_f64(seconds)
             .map_err(|_| format!("invalid lock wait: {seconds}"))?;
         let start = Instant::now();
         loop {
             match fs2::FileExt::try_lock_exclusive(&file) {
                 Ok(()) => return Ok(Some(Self(file))),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(e) => return Err(e.to_string()),
+                Err(e) if is_lock_contended(&e) => {}
+                Err(e) => return Err(format!("lock {}: {e}", path.display())),
             }
             if start.elapsed() >= timeout {
                 return Ok(None);
@@ -172,18 +197,19 @@ impl Lock {
     }
     fn open_lock(root: &Path, name: &str) -> Result<File> {
         let dir = root.join("state/locks");
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&dir).map_err(|e| format!("create lock dir {}: {e}", dir.display()))?;
+        let path = dir.join(name);
         OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(dir.join(name))
-            .map_err(|e| e.to_string())
+            .open(&path)
+            .map_err(|e| format!("open lock {}: {e}", path.display()))
     }
     pub fn acquire(root: &Path, name: &str) -> Result<Self> {
         let file = Self::open_lock(root, name)?;
-        fs2::FileExt::lock_exclusive(&file).map_err(|e| e.to_string())?;
+        fs2::FileExt::lock_exclusive(&file).map_err(|e| format!("lock {name}: {e}"))?;
         Ok(Self(file))
     }
     /// Non-blocking variant: `None` when another holder (thread or live process) owns the lock.
@@ -352,11 +378,17 @@ pub fn write_private_json(path: &Path, value: &Value) -> Result<()> {
 /// Atomic write of a 0600 file; the parent directory is created 0700.
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or("missing parent directory")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
     crate::platform::set_private_dir(parent);
-    let mut f = tempfile::Builder::new().prefix(".zeno-").suffix(".tmp").tempfile_in(parent).map_err(|e| e.to_string())?;
-    crate::platform::set_file_private(f.as_file()).map_err(|e| e.to_string())?;
-    f.write_all(bytes).and_then(|_| f.as_file().sync_all()).map_err(|e| e.to_string())?;
+    let mut f = tempfile::Builder::new()
+        .prefix(".zeno-")
+        .suffix(".tmp")
+        .tempfile_in(parent)
+        .map_err(|e| format!("create temp file in {}: {e}", parent.display()))?;
+    crate::platform::set_file_private(f.as_file()).map_err(|e| format!("chmod {}: {e}", path.display()))?;
+    f.write_all(bytes)
+        .and_then(|_| f.as_file().sync_all())
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
     persist_replace(f, path)?;
     Ok(())
 }
@@ -449,6 +481,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn read_retries_only_windows_lock_errors() {
+        let os = std::io::Error::from_raw_os_error;
+        assert!(transient_lock_error(&os(32), true) && transient_lock_error(&os(33), true));
+        assert!(!transient_lock_error(&os(32), false) && !transient_lock_error(&os(33), false));
+        assert!(!transient_lock_error(&os(5), true) && !transient_lock_error(&std::io::Error::other("x"), true));
+    }
+
+    #[test]
     fn clip_middle_keeps_head_and_end() {
         assert_eq!(clip_middle("short", 10), "short");
         let text = format!("HEAD{}\n- ✅ item one\n- ❌ item two", "x".repeat(20_000));
@@ -467,6 +507,9 @@ mod tests {
         let held = Lock::wait(&path, 0.0).unwrap();
         assert!(held.is_some());
         assert!(Lock::wait(&path, 0.0).unwrap().is_none());
+        let log = dir.path().join("events.jsonl");
+        append_jsonl(&log, &[json!({"n": 1}), json!({"n": 2})]).unwrap();
+        assert_eq!(jsonl(&log).len(), 2);
     }
     #[test]
     fn text_helpers_are_plain_json() {

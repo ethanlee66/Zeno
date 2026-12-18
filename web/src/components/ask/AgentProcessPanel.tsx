@@ -34,7 +34,7 @@ const argLabel = (tool: string, k: string) => {
   const t = tr().ask.process;
   return k === "to" && bareToolName(tool) === "draft_reply" ? t.recipient : t.args[k] ?? k;
 };
-const compactPath = (raw: string) => { const p = raw.split("/").filter(Boolean); return p.length > 2 && raw.length > 32 ? `…/${p.slice(-2).join("/")}` : raw; };
+const compactPath = (raw: string) => { const p = raw.split(/[\\/]/).filter(Boolean); return p.length > 2 && raw.length > 32 ? `…/${p.slice(-2).join("/")}` : raw; };
 const strArg = (args: Record<string, unknown>, keys: string[]) => { for (const k of keys) if (typeof args[k] === "string" && args[k].trim()) return args[k].trim(); return null; };
 
 const CHIP_RULES: Array<[string[], boolean, ((s: string) => string)?]> = [

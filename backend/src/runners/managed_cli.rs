@@ -170,11 +170,7 @@ fn kick_worker(root: &Path, session_id: &str) -> Result<()> {
     fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
     let open = |name: &str| OpenOptions::new().create(true).append(true).open(log_dir.join(name)).map_err(|e| e.to_string());
     let mut env = runtime::environment(root);
-    env.retain(|k, _| {
-        !RUNNER_STRIP_ENV.iter().any(|pat| {
-            if let Some(prefix) = pat.strip_suffix('*') { k.starts_with(prefix) } else { k == pat }
-        })
-    });
+    runtime::strip_env(&mut env, RUNNER_STRIP_ENV);
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["--root", &root.to_string_lossy(), "--mode", "runner-worker", "--session", session_id])
         .current_dir(root)
@@ -183,9 +179,7 @@ fn kick_worker(root: &Path, session_id: &str) -> Result<()> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(open("worker.out.log")?))
         .stderr(std::process::Stdio::from(open("worker.err.log")?));
-    crate::platform::configure_child(&mut cmd);
-    let mut child = cmd
-        .spawn()
+    let mut child = crate::platform::spawn_detached(&mut cmd)
         .map_err(|e| format!("启动任务执行 worker 失败：{e}"))?;
     let pid = child.id();
     std::thread::spawn(move || { let _ = child.wait(); });

@@ -7,6 +7,7 @@ import {
   type DiscoveredVault, type DomainNotesConfig, type DomainNotesStatus, type NotesConfig,
 } from "../../notesApi";
 import { cloneJson, errMsg, stableStringify } from "../../utils/common";
+import { isWindowsPlatform } from "../../utils/shortcuts";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { FieldError } from "../FormBits";
 import { Badge, Button, Input, Skeleton, Switch, Tooltip } from "../ui";
@@ -205,7 +206,7 @@ export function ObsidianConfigCard({ onToast }: { onToast: ToastFn }) {
                         id={`obs-root-${dom.id}`}
                         size="sm"
                         value={cfg.root_dir}
-                        placeholder={tn.fields.rootDirPlaceholder}
+                        placeholder={tn.fields.rootDirPlaceholder(isWindowsPlatform(window.zenoDesktop?.platform))}
                         wrapperClassName="min-w-0 flex-1"
                         className={cfg.root_dir ? "font-mono" : undefined}
                         onChange={(e) => updateDomain(dom.id, { root_dir: e.target.value })}

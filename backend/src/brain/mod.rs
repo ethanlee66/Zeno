@@ -213,7 +213,9 @@ pub fn recent_runs(root: &Path, limit: usize) -> Vec<Value> {
 fn append_run(root: &Path, record: &Value) {
     let path = root.join("state/brain_runs.jsonl");
     let Ok(_lock) = Lock::wait(&root.join("state/locks/brain-runs.lock"), 5.0) else { return };
-    let mut rows = util::jsonl(&path);
+    // A failed read (e.g. a Windows lock) must not replace the history with this one row.
+    let Ok(text) = util::read_text(&path) else { return };
+    let mut rows = util::parse_jsonl(&text);
     rows.push(record.clone());
     let mut bytes = Vec::new();
     for row in util::retained_tail(rows, 200) {
@@ -615,6 +617,19 @@ pub fn probe(root: &Path, cfg: &BrainConfig) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_run_keeps_history_when_the_read_fails() {
+        let root = util::test_root();
+        let path = root.path().join("state/brain_runs.jsonl");
+        append_run(root.path(), &json!({"n": 1}));
+        append_run(root.path(), &json!({"n": 2}));
+        assert_eq!(util::jsonl(&path).len(), 2);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        append_run(root.path(), &json!({"n": 3}));
+        assert!(path.is_dir());
+    }
     use crate::testkit::{root_with_domains, write_exec_script};
 
     fn write_custom_cfg(root: &Path, bin: &Path, args: &[&str], window: u64) {

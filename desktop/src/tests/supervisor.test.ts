@@ -7,7 +7,7 @@ import { startBridge } from "../main/bridge";
 import { loadDesktopConfig, saveDesktopConfig } from "../main/config";
 import { BACKEND_BINARIES, buildChildPath, readRuntimeJson, resolveBackendDir, resolveWorkspace } from "../main/paths";
 import {
-  botConfigSignature, FEISHU_BOT_CONFIG_INVALID_EXIT, getCatchupSlotKey, isPrescreenDue, isRemindersDue,
+  botConfigSignature, buildChildEnv, FEISHU_BOT_CONFIG_INVALID_EXIT, getCatchupSlotKey, isPrescreenDue, isRemindersDue,
   matchRhythmSlot, readBotEnabled, readPrescreenSettings, readSchedulesConfig, readWecomStreamEnabled, runDueRhythms,
   shouldRestartFeishuBot, wecomStreamSignature, type DaemonStatusItem, type RhythmKind, type RhythmMode,
 } from "../main/supervisor";
@@ -77,6 +77,17 @@ describe("desktop paths & config", () => {
       fs.unlinkSync(path.join(binDir, "zeno-sync" + ext));
       assert.equal(resolveBackendDir(tmp, undefined, process.platform, {}), null);
     });
+  });
+
+  it("deduplicates Windows mixed-case Path and strips mixed-case agent env vars", () => {
+    const env = buildChildEnv(
+      { codeDir: "/code", zenoRoot: "/data", childPath: "/custom;/sys", bridgeUrl: "http://127.0.0.1:9", bridgeToken: "tok" },
+      { Path: "C:\\Windows\\System32", Agy_Session: "1", KEEP_PROXY: "http://127.0.0.1:7897" },
+    );
+    assert.equal(env.Path, undefined);
+    assert.equal(env.PATH, "/custom;/sys");
+    assert.equal(env.Agy_Session, undefined);
+    assert.equal(env.KEEP_PROXY, "http://127.0.0.1:7897");
   });
 });
 

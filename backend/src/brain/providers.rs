@@ -161,7 +161,13 @@ pub fn chat_turn_access_with_extra(root: &Path, domain: &str, images: &ChatImage
 fn home_dir() -> PathBuf { expand("~") }
 
 fn claude_path_rule(tool: &str, pattern: &str) -> String {
-    let p = pattern.trim().replace('\\', "/");
+    let mut p = pattern.trim().replace('\\', "/");
+    if let Some(rest) = p.strip_prefix("//?/") { p = rest.to_string(); }
+    // Claude matches Windows paths in POSIX form: `C:\Users\x` is `/c/Users/x`.
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/') {
+        p = format!("/{}{}", (b[0] as char).to_ascii_lowercase(), &p[2..]);
+    }
     if p.starts_with("~/") { format!("{tool}({p})") }
     else if let Some(rest) = p.strip_prefix("**/") { format!("{tool}(//**/{rest})") }
     else if let Some(rest) = p.strip_prefix('/') { format!("{tool}(//{rest})") }
@@ -291,8 +297,26 @@ pub fn mcp_binary_path() -> PathBuf {
     PathBuf::from(bin)
 }
 
-pub struct Invocation { pub args: Vec<String>, pub stdin: Option<String>, pub preview: String }
+/// `prompt_file`: a temp file the args point at (Windows opencode); kept alive with the invocation, removed on drop.
+pub struct Invocation { pub args: Vec<String>, pub stdin: Option<String>, pub preview: String, pub prompt_file: Option<tempfile::TempPath> }
 fn toml_string(value: &str) -> String { serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\"")) }
+/// opencode takes the prompt as a positional arg. On Windows it is an npm `.cmd` shim and std refuses `\r`/`\n` in
+/// batch-file args, so the prompt goes to a private temp file via `-f` (message first: `-f` is a yargs array option).
+fn push_opencode_prompt(args: &mut Vec<String>, prompt: &str, windows: bool) -> Result<Option<tempfile::TempPath>> {
+    if !windows { args.push(prompt.into()); return Ok(None); }
+    let mut f = tempfile::Builder::new().prefix("zeno-opencode-prompt-").suffix(".md").tempfile()
+        .map_err(|e| format!("创建 OpenCode 临时指令文件失败：{e}"))?;
+    let _ = crate::platform::set_file_private(f.as_file());
+    std::io::Write::write_all(f.as_file_mut(), prompt.as_bytes()).and_then(|_| f.as_file().sync_all())
+        .map_err(|e| format!("写入 OpenCode 临时指令文件失败：{e}"))?;
+    args.extend(["Follow the full task instructions in the attached file.".into(), "-f".into(), f.path().to_string_lossy().into_owned()]);
+    Ok(Some(f.into_temp_path()))
+}
+/// A multi-line prompt in the argv of a Windows `.cmd` / `.bat` program fails at spawn ("batch file arguments are invalid").
+fn batch_argv_rejects(binary: &Path, prompt: &str, windows: bool) -> bool {
+    windows && prompt.contains(['\r', '\n'])
+        && binary.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
 fn push_opt_flag(args: &mut Vec<String>, flag: &str, val: &str) { if !val.is_empty() { args.extend([flag.into(), val.into()]); } }
 fn push_add_dirs(args: &mut Vec<String>, access: &ChatAccess) {
     for dir in access.read_dirs.iter().skip(1) { args.extend(["--add-dir".into(), dir.to_string_lossy().into_owned()]); }
@@ -618,6 +642,7 @@ pub fn build_invocation(
     let timeout = if is_probe { cfg.timeout_seconds.min(60) } else { cfg.timeout_seconds };
     let mut args = vec![binary.to_string_lossy().into_owned()];
     let mut stdin: Option<String> = None;
+    let mut prompt_file = None;
 
     match cfg.provider.as_str() {
         "claude" => {
@@ -684,7 +709,7 @@ pub fn build_invocation(
             push_opt_flag(&mut args, "--variant", effort);
             if !is_probe && cfg.permission_mode == "workspace_auto" { args.push("--auto".into()); }
             args.extend(cfg.extra_args.iter().cloned());
-            args.push(prompt.into());
+            prompt_file = push_opencode_prompt(&mut args, prompt, cfg!(windows))?;
         }
         "custom" => {
             if cfg.custom.binary.trim().is_empty() { return Err("custom.binary 不能为空".into()); }
@@ -701,12 +726,15 @@ pub fn build_invocation(
                 if cfg.custom.prompt_via == "arg" { args.push(prompt.into()); }
                 else { stdin = Some(prompt.into()); }
             }
+            if stdin.is_none() && batch_argv_rejects(binary, prompt, cfg!(windows)) {
+                return Err("自定义 CLI 是 .cmd/.bat 脚本，Windows 不允许多行命令行参数：请把 custom.prompt_via 改为 stdin 并去掉 args 中的 {prompt}".into());
+            }
         }
         other => return Err(format!("未知的 CLI provider: {other}")),
     }
 
     let preview = invocation_preview(&args, prompt);
-    Ok(Invocation { args, stdin, preview })
+    Ok(Invocation { args, stdin, preview, prompt_file })
 }
 
 pub struct CliRunResult {
@@ -1242,7 +1270,7 @@ pub fn build_chat_invocation(
         other => return Err(format!("{other} 不支持对话模式（对话仅支持 {}）", CHAT_PROVIDERS.join(" / "))),
     };
     let preview = invocation_preview(&args, prompt);
-    Ok(Invocation { args, stdin: Some(stdin), preview })
+    Ok(Invocation { args, stdin: Some(stdin), preview, prompt_file: None })
 }
 
 pub struct ChatPermissionChannel { pub nonce: String, pub url: String }
@@ -1422,6 +1450,39 @@ pub fn execute_chat_streaming(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opencode_prompt_goes_to_a_temp_file_on_windows() {
+        let prompt = "line 1\r\nline 2";
+        let mut args = vec!["opencode".to_string()];
+        assert!(push_opencode_prompt(&mut args, prompt, false).unwrap().is_none());
+        assert_eq!(args, ["opencode", prompt]);
+        let mut args = vec!["opencode".to_string()];
+        let f = push_opencode_prompt(&mut args, prompt, true).unwrap().unwrap();
+        let path = f.to_path_buf();
+        assert_eq!(&args[1..], ["Follow the full task instructions in the attached file.", "-f", &*path.to_string_lossy()]);
+        assert!(args.iter().all(|a| !a.contains(['\r', '\n'])));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), prompt);
+        drop(f);
+        assert!(!path.exists());
+        assert!(batch_argv_rejects(Path::new(r"C:\npm\x.CMD"), "a\nb", true) && batch_argv_rejects(Path::new("x.bat"), "a\rb", true));
+        assert!(!batch_argv_rejects(Path::new("x.cmd"), "a\nb", false) && !batch_argv_rejects(Path::new("x.cmd"), "ab", true));
+        assert!(!batch_argv_rejects(Path::new("x.exe"), "a\nb", true));
+    }
+
+    #[test]
+    fn claude_path_rule_uses_posix_form_for_windows_paths() {
+        assert_eq!(claude_path_rule("Read", r"C:\Users\you\ZenoData\todos\a.md"), "Read(//c/Users/you/ZenoData/todos/a.md)");
+        assert_eq!(claude_path_rule("Edit", r"\\?\D:\data\x"), "Edit(//d/data/x)");
+        assert_eq!(claude_path_rule("Read", r"C:\Users\you\**"), "Read(//c/Users/you/**)");
+        assert_eq!(claude_path_rule("Read", "C:"), "Read(//c)");
+        assert_eq!(claude_path_rule("Read", "C:foo"), "Read(C:foo)");
+        assert_eq!(claude_scope_rules("Read", &[PathBuf::from(r"C:\Users\you")]), ["Read(//c/Users/you)", "Read(//c/Users/you/**)"]);
+        assert_eq!(claude_path_rule("Read", "/abs/p"), "Read(//abs/p)");
+        assert_eq!(claude_path_rule("Edit", "~/.claude/**"), "Edit(~/.claude/**)");
+        assert_eq!(claude_path_rule("Read", "**/.env"), "Read(//**/.env)");
+        assert_eq!(claude_path_rule("Read", "rel/p"), "Read(rel/p)");
+    }
 
     #[test]
     fn agy_global_mcp_without_binding_file_is_flagged() {

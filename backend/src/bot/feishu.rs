@@ -627,7 +627,7 @@ fn spawn_event_consumer(root: &Path, profile: &str, event_key: &'static str, tx:
     let mut backoff = 3u64;
     while !stopping(stop) {
         let env_map = runtime::environment(root);
-        let mut cmd = crate::platform::command("lark-cli", env_map.get("PATH").map(String::as_str));
+        let mut cmd = crate::platform::command("lark-cli", runtime::env_get(&env_map, "PATH"));
         if !profile.trim().is_empty() { cmd.args(["--profile", profile.trim()]); }
         cmd.args(["event", "consume", event_key, "--as", "bot"]).envs(env_map)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

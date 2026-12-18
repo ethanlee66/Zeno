@@ -93,7 +93,7 @@ const settingsGeneral = {
     tzPresetsLabel: "Common timezones",
     extraPathLabel: "Extra CLI PATH entries",
     extraPathHint: "Add directories containing CLI tools when desktop apps don't inherit your full shell PATH.",
-    extraPathPlaceholder: "/opt/homebrew/bin or ~/.local/bin",
+    extraPathPlaceholder: (win: boolean) => (win ? "C:\\Users\\you\\AppData\\Roaming\\npm" : "/opt/homebrew/bin or ~/.local/bin"),
     addPath: "Add path",
     removePath: "Remove path",
     extraPathEmpty: "No extra paths configured; standard system directories are still searched.",

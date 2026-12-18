@@ -15,7 +15,7 @@ const notes = {
   noteCount: (n: number) => `${n} notes`,
   fields: {
     rootDir: "Vault folder path",
-    rootDirPlaceholder: "/Users/you/Vaults/Work or ~/Vaults/Work",
+    rootDirPlaceholder: (win: boolean) => (win ? "C:\\Users\\you\\Vaults\\Work or ~/Vaults/Work" : "/Users/you/Vaults/Work or ~/Vaults/Work"),
     rootDirHint: "Each domain must use its own separate vault folder, never overlapping another domain or inside the Zeno data root.",
     browseDir: "Browse…",
     pickPrompt: (label: string) => `Choose Obsidian vault folder for "${label}"`,

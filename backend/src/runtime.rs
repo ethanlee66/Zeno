@@ -187,6 +187,7 @@ pub fn runtime_settings_json(root: &Path) -> Value {
     let eff_home = crate::tz::home_offset(root, now_ts).to_string();
     let eff_disp = crate::tz::display_offset(root, now_ts).to_string();
     let proxy_reachable = if http_proxy.is_empty() { None } else { Some(reachable(&http_proxy)) };
+    let system_proxy = platform::system_proxy().and_then(|sp| sp.https.or(sp.http));
     json!({
         "ok": true,
         "config": {
@@ -199,6 +200,7 @@ pub fn runtime_settings_json(root: &Path) -> Value {
             "home_offset": eff_home,
             "display_offset": eff_disp,
             "proxy_reachable": proxy_reachable,
+            "system_proxy": system_proxy,
         }
     })
 }
@@ -428,25 +430,140 @@ fn reachable(url: &str) -> bool {
     let Ok(u) = reqwest::Url::parse(url) else { return false; };
     let Some(host) = u.host_str() else { return false; };
     (host, u.port_or_known_default().unwrap_or(80)).to_socket_addrs().ok()
-        .is_some_and(|mut a| a.any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok()))
+        .is_some_and(|mut a| a.any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()))
+}
+
+fn env_set_with_case(map: &mut BTreeMap<String, String>, key: impl Into<String>, value: String, case_insensitive: bool) {
+    let key = key.into();
+    if case_insensitive {
+        map.retain(|k, _| !k.eq_ignore_ascii_case(&key));
+    }
+    map.insert(key, value);
+}
+
+fn env_get_with_case<'a>(map: &'a BTreeMap<String, String>, key: &str, case_insensitive: bool) -> Option<&'a str> {
+    if !case_insensitive {
+        return map.get(key).map(String::as_str);
+    }
+    map.get(key)
+        .or_else(|| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v))
+        .map(String::as_str)
+}
+
+fn strip_env_with_case(map: &mut BTreeMap<String, String>, patterns: &[&str], case_insensitive: bool) {
+    for pat in patterns {
+        if let Some(prefix) = pat.strip_suffix('*') {
+            if case_insensitive {
+                let p_low = prefix.to_ascii_lowercase();
+                map.retain(|k, _| !k.to_ascii_lowercase().starts_with(&p_low));
+            } else {
+                map.retain(|k, _| !k.starts_with(prefix));
+            }
+        } else if case_insensitive {
+            map.retain(|k, _| !k.eq_ignore_ascii_case(pat));
+        } else {
+            map.remove(*pat);
+        }
+    }
+}
+
+/// Inserts an environment variable, removing any case-colliding key on Windows so a trailing
+/// mixed-case entry (such as `Path` or `https_proxy`) can never overwrite our canonical key.
+pub fn env_set(map: &mut BTreeMap<String, String>, key: impl Into<String>, value: String) {
+    env_set_with_case(map, key, value, cfg!(windows));
+}
+
+/// Looks up an environment variable (case-insensitively on Windows).
+pub fn env_get<'a>(map: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    env_get_with_case(map, key, cfg!(windows))
+}
+
+/// Removes environment variables matching exact names or `PREFIX*` globs (case-insensitively on Windows).
+pub fn strip_env(map: &mut BTreeMap<String, String>, patterns: &[&str]) {
+    strip_env_with_case(map, patterns, cfg!(windows));
+}
+
+fn merge_no_proxy(existing: Option<&str>, base: &str, extra: &[String]) -> String {
+    let mut hosts: Vec<String> = Vec::new();
+    let mut push = |raw: &str| {
+        for part in raw.split(',') {
+            let t = part.trim();
+            if !t.is_empty() && !hosts.iter().any(|h| h.eq_ignore_ascii_case(t)) {
+                hosts.push(t.to_string());
+            }
+        }
+    };
+    if let Some(ex) = existing { push(ex); }
+    push(base);
+    for item in extra { push(item); }
+    hosts.join(",")
+}
+
+fn apply_proxy_env(
+    out: &mut BTreeMap<String, String>,
+    configured_proxy: &str,
+    system: Option<&platform::SystemProxy>,
+    base_no_proxy: &str,
+    is_reachable: &dyn Fn(&str) -> bool,
+    case_insensitive: bool,
+) {
+    let env_nonempty = |map: &BTreeMap<String, String>, upper: &str, lower: &str| -> Option<String> {
+        env_get_with_case(map, upper, case_insensitive)
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| (!case_insensitive).then(|| map.get(lower).map(String::as_str)).flatten().filter(|v| !v.trim().is_empty()))
+            .map(|v| v.trim().to_string())
+    };
+    if env_nonempty(out, "HTTPS_PROXY", "https_proxy").is_some() {
+        return;
+    }
+    let existing_no_proxy = env_nonempty(out, "NO_PROXY", "no_proxy");
+    let set_proxy = |out: &mut BTreeMap<String, String>, http_url: String, https_url: String, extra_no_proxy: &[String]| {
+        env_set_with_case(out, "HTTP_PROXY", http_url, case_insensitive);
+        env_set_with_case(out, "HTTPS_PROXY", https_url, case_insensitive);
+        env_set_with_case(out, "NO_PROXY", merge_no_proxy(existing_no_proxy.as_deref(), base_no_proxy, extra_no_proxy), case_insensitive);
+    };
+
+    let cfg_proxy = configured_proxy.trim();
+    if !cfg_proxy.is_empty() && valid_proxy_url(cfg_proxy) && is_reachable(cfg_proxy) {
+        set_proxy(out, cfg_proxy.to_string(), cfg_proxy.to_string(), &[]);
+        return;
+    }
+    if let Some(all) = env_nonempty(out, "ALL_PROXY", "all_proxy")
+        && valid_proxy_url(&all)
+        && is_reachable(&all)
+    {
+        let http_url = env_nonempty(out, "HTTP_PROXY", "http_proxy")
+            .filter(|h| valid_proxy_url(h) && is_reachable(h))
+            .unwrap_or_else(|| all.clone());
+        set_proxy(out, http_url, all, &[]);
+        return;
+    }
+    if let Some(sp) = system
+        && let Some(https_p) = sp.https.as_deref().or(sp.http.as_deref())
+        && valid_proxy_url(https_p)
+        && is_reachable(https_p)
+    {
+        let http_p = sp.http.as_deref()
+            .filter(|h| valid_proxy_url(h) && is_reachable(h))
+            .unwrap_or(https_p);
+        set_proxy(out, http_p.to_string(), https_p.to_string(), &sp.no_proxy);
+    }
 }
 
 pub fn environment(root: &Path) -> BTreeMap<String, String> {
-    let mut out: BTreeMap<_, _> = env::vars().collect();
-    out.insert("ZENO_ROOT".into(), root.to_string_lossy().into());
-    out.insert("LARK_CLI_NO_PROXY_WARN".into(), "1".into());
+    let mut out = BTreeMap::new();
+    for (k, v) in env::vars() {
+        env_set(&mut out, k, v);
+    }
+    env_set(&mut out, "ZENO_ROOT", root.to_string_lossy().into_owned());
+    env_set(&mut out, "LARK_CLI_NO_PROXY_WARN", "1".into());
     let (mut path_entries, mut seen) = (vec![], HashSet::new());
     if let Some(dir) = exe_dir() { push_unique_path(&mut path_entries, &mut seen, dir); }
     for p in cli_search_paths(root) { push_unique_path(&mut path_entries, &mut seen, p); }
-    out.insert("PATH".into(), platform::join_paths(&path_entries));
-    if !["HTTPS_PROXY", "https_proxy"].iter().any(|k| out.get(*k).is_some_and(|v| !v.is_empty())) {
-        let proxy = s(&config(root)["http_proxy"]).trim().to_string();
-        if !proxy.is_empty() && reachable(&proxy) {
-            out.insert("HTTP_PROXY".into(), proxy.clone());
-            out.insert("HTTPS_PROXY".into(), proxy);
-            out.insert("NO_PROXY".into(), no_proxy(root));
-        }
-    }
+    env_set(&mut out, "PATH", platform::join_paths(&path_entries));
+    let configured_proxy = s(&config(root)["http_proxy"]).trim().to_string();
+    let sys_proxy = platform::system_proxy();
+    apply_proxy_env(&mut out, &configured_proxy, sys_proxy.as_ref(), &no_proxy(root), &reachable, cfg!(windows));
     out
 }
 
@@ -549,12 +666,9 @@ pub fn run_controlled(
     let fail = |code, msg| Output { code, stdout: String::new(), stderr: msg };
     if args.is_empty() { return fail(1, "empty command".into()); }
     let mut env_map = environment(root);
-    env_map.extend(extra_env.iter().map(|(k, v)| (k.clone(), v.clone())));
-    for pat in remove_env {
-        if let Some(prefix) = pat.strip_suffix('*') { env_map.retain(|k, _| !k.starts_with(prefix)); }
-        else { env_map.remove(*pat); }
-    }
-    let mut cmd = platform::command(&args[0], env_map.get("PATH").map(String::as_str));
+    for (k, v) in extra_env { env_set(&mut env_map, k.clone(), v.clone()); }
+    strip_env(&mut env_map, remove_env);
+    let mut cmd = platform::command(&args[0], env_get(&env_map, "PATH"));
     let live = ctl.live_stdin.clone();
     cmd.args(&args[1..]).env_clear().envs(env_map)
         .stdin(if input.is_some() || live.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -938,5 +1052,45 @@ mod tests {
         let out = run_controlled(root.path(), &strings(&["/bin/sh", "-c", &script]), 10.0, None, None, &BTreeMap::new(), &[], &ctl);
         let lines = seen.lock().unwrap().clone();
         assert_eq!((out.code, lines.len(), lines[0].len(), lines[1].as_str(), out.stdout.len()), (0, 2, STREAM_LINE_MAX_BYTES, "end", STREAM_LINE_MAX_BYTES + "\nend\n".len()));
+    }
+
+    #[test]
+    fn windows_case_insensitive_env_replaces_mixed_case_keys_and_falls_back_to_system_proxy() {
+        let mut env = BTreeMap::from([
+            ("Path".into(), r"C:\Windows\System32".into()),
+            ("https_proxy".into(), String::new()),
+            ("Agy_Session".into(), "stale".into()),
+        ]);
+        env_set_with_case(&mut env, "PATH", r"C:\Zeno;C:\Windows\System32".into(), true);
+        assert!(!env.contains_key("Path") && env.get("PATH").map(String::as_str) == Some(r"C:\Zeno;C:\Windows\System32"));
+        strip_env_with_case(&mut env, &["AGY_*"], true);
+        assert!(!env.contains_key("Agy_Session"));
+
+        let sys = platform::SystemProxy {
+            http: Some("http://127.0.0.1:7897".into()),
+            https: Some("http://127.0.0.1:7897".into()),
+            no_proxy: vec![".corp.local".into()],
+        };
+        apply_proxy_env(&mut env, "", Some(&sys), "localhost,127.0.0.1", &|_| true, true);
+        assert!(!env.contains_key("https_proxy"), "empty lowercase key must not remain to clobber HTTPS_PROXY");
+        assert_eq!(env.get("HTTP_PROXY").map(String::as_str), Some("http://127.0.0.1:7897"));
+        assert_eq!(env.get("HTTPS_PROXY").map(String::as_str), Some("http://127.0.0.1:7897"));
+        assert_eq!(env.get("NO_PROXY").map(String::as_str), Some("localhost,127.0.0.1,.corp.local"));
+
+        // Explicit config http_proxy takes precedence over Windows system proxy.
+        let mut env2 = BTreeMap::new();
+        apply_proxy_env(&mut env2, "http://127.0.0.1:8080", Some(&sys), "localhost", &|_| true, true);
+        assert_eq!(env2.get("HTTPS_PROXY").map(String::as_str), Some("http://127.0.0.1:8080"));
+
+        // Existing non-empty mixed-case Https_Proxy in env wins over config and system proxy.
+        let mut env3 = BTreeMap::from([("Https_Proxy".into(), "http://127.0.0.1:9999".into())]);
+        apply_proxy_env(&mut env3, "http://127.0.0.1:8080", Some(&sys), "localhost", &|_| true, true);
+        assert_eq!(env_get_with_case(&env3, "HTTPS_PROXY", true), Some("http://127.0.0.1:9999"));
+        assert!(!env3.contains_key("HTTP_PROXY"));
+
+        // ALL_PROXY propagates to HTTPS_PROXY for Go CLIs when HTTPS_PROXY is unset.
+        let mut env4 = BTreeMap::from([("ALL_PROXY".into(), "socks5://127.0.0.1:7898".into())]);
+        apply_proxy_env(&mut env4, "", Some(&sys), "localhost", &|_| true, true);
+        assert_eq!(env4.get("HTTPS_PROXY").map(String::as_str), Some("socks5://127.0.0.1:7898"));
     }
 }

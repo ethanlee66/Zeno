@@ -324,13 +324,11 @@ pub fn kick(root: &Path) {
         fs::create_dir_all(&state).map_err(|e| e.to_string())?;
         let open = |ext| fs::OpenOptions::new().create(true).append(true).open(state.join(format!("launchd-verify.{ext}.log"))).map_err(|e| e.to_string());
         let mut env = crate::runtime::environment(root);
-        env.retain(|k, _| !matches!(k.as_str(), "ELECTRON_RUN_AS_NODE" | "CLAUDECODE" | "GEMINI_HOME" | "CODEX_THREAD_ID")
-            && !["CLAUDE_CODE_", "ANTIGRAVITY_", "AGY_", "CODEX_SANDBOX"].iter().any(|p| k.starts_with(p)));
+        crate::runtime::strip_env(&mut env, crate::runners::RUNNER_STRIP_ENV);
         let mut cmd = std::process::Command::new(exe);
         cmd.args(["--mode", "verify-worker"]).current_dir(root).env_clear().envs(env)
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::from(open("out")?)).stderr(std::process::Stdio::from(open("err")?));
-        crate::platform::configure_child(&mut cmd);
-        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        let child = crate::platform::spawn_detached(&mut cmd).map_err(|e| e.to_string())?;
         let pid = child.id();
         // Reap it from long-lived callers (the API server) so no zombie is left behind.
         let mut child = child;

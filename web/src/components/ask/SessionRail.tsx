@@ -1,12 +1,13 @@
 import { useState, type ComponentPropsWithRef } from "react";
 import {
-  ChevronDown, MessageSquare, PanelLeftClose, PanelLeftOpen, Plus, ShieldAlert, Trash2,
+  ChevronDown, PanelLeftClose, PanelLeftOpen, Pin, Plus, ShieldAlert, Trash2,
 } from "lucide-react";
 import { useDomains } from "../../domains";
 import { useT } from "../../i18n";
 import type { ChatSessionSummary } from "../../types";
 import { cn } from "../../utils/cn";
 import { formatClock } from "../../utils/common";
+import { ZenoLogo } from "../ZenoLogo";
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Tooltip } from "../ui";
 import { MAIN_SESSION_ID } from "./useAskZeno";
 
@@ -94,6 +95,16 @@ function SessionRows({
   const parallels = sessions.filter((s) => !s.is_main && s.id !== MAIN_SESSION_ID);
   const mainSelected = activeId === MAIN_SESSION_ID && !isNewDraft;
   const mainRunning = mainSelected ? streaming || main.running : main.running;
+  const mainUnread = unreadIds.has(MAIN_SESSION_ID);
+  const mainHasStatus = Boolean(mainRunning || main.pending_permission || mainUnread);
+  const mainQueueCount = main.queue_count ?? 0;
+  const mainCardCls = compact
+    ? mainSelected
+      ? "border-brand-border bg-brand-tint/80 text-stone-950"
+      : "border-border-subtle bg-subtle text-stone-800 hover:border-brand-border/75 hover:bg-brand-tint/40 hover:text-stone-950"
+    : mainSelected
+      ? "border-brand-border bg-brand-tint/80 text-stone-950 shadow-2xs"
+      : "border-border-default/80 bg-white/90 text-stone-800 shadow-2xs hover:border-brand-border/80 hover:bg-white hover:text-stone-950";
   const rowSelectedCls = compact
     ? "bg-pill text-stone-950"
     : "bg-white text-stone-950 shadow-pill-active";
@@ -102,26 +113,38 @@ function SessionRows({
     : "text-stone-700 hover:bg-pill/80 hover:text-stone-950";
 
   return (
-    <div className="space-y-2">
+    <div className={compact ? "space-y-2.5" : "space-y-3"}>
       <button
         type="button"
+        aria-current={mainSelected ? "page" : undefined}
         onClick={() => onSelect(MAIN_SESSION_ID)}
         className={cn(
-          "group flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors",
-          mainSelected ? rowSelectedCls : rowIdleCls,
+          "group flex w-full items-center gap-2.5 rounded-xl border px-2.5 text-left transition-colors",
+          compact ? "py-1.5" : "py-2",
+          mainCardCls,
         )}
       >
-        <MessageSquare className={cn("h-3.5 w-3.5 shrink-0", mainSelected ? "text-stone-900" : "text-stone-500")} />
+        <ZenoLogo size={compact ? 20 : 24} animated={false} trackCursor={false} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="truncate text-sm font-medium">{t.main}</span>
-            {(main.queue_count ?? 0) > 0 && <Badge tone="neutral">{t.queued(main.queue_count!)}</Badge>}
+            <span className={cn("truncate text-sm", mainSelected ? "font-semibold" : "font-medium")}>{t.main}</span>
+            {mainQueueCount > 0 && <Badge tone="neutral">{t.queued(mainQueueCount)}</Badge>}
           </div>
         </div>
-        <SessionStatusIndicator running={mainRunning} pendingPermission={main.pending_permission} unread={unreadIds.has(MAIN_SESSION_ID)} />
+        {mainHasStatus ? (
+          <SessionStatusIndicator running={mainRunning} pendingPermission={main.pending_permission} unread={mainUnread} />
+        ) : (
+          <Pin
+            aria-hidden="true"
+            className={cn(
+              "h-3.5 w-3.5 shrink-0 transition-colors",
+              mainSelected ? "text-brand" : "text-stone-400 group-hover:text-stone-500",
+            )}
+          />
+        )}
       </button>
 
-      <div className="border-t border-stone-200/80 pt-2">
+      <div>
         <div className="mb-1 flex items-center justify-between px-2 text-xs font-medium text-stone-400">
           <span>{t.parallel}</span>
           {parallels.length > 0 && <span className="tabular-nums">{parallels.length}</span>}

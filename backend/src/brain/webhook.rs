@@ -79,11 +79,11 @@ pub fn send(
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15));
         let env = runtime::environment(root);
-        if let Some(proxy) = env.get("HTTPS_PROXY").or_else(|| env.get("https_proxy")) {
-            let excl = env.get("NO_PROXY").or_else(|| env.get("no_proxy"));
+        if let Some(proxy) = runtime::env_get(&env, "HTTPS_PROXY").or_else(|| env.get("https_proxy").map(String::as_str)) {
+            let excl = runtime::env_get(&env, "NO_PROXY").or_else(|| env.get("no_proxy").map(String::as_str));
             builder = builder.proxy(
                 reqwest::Proxy::all(proxy).map_err(|e| e.to_string())?
-                    .no_proxy(excl.and_then(|v| reqwest::NoProxy::from_string(v))),
+                    .no_proxy(excl.and_then(reqwest::NoProxy::from_string)),
             );
         }
         let resp = builder.build().map_err(|e| e.to_string())?

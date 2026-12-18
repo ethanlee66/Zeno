@@ -14,7 +14,7 @@ const notes = {
   noteCount: (n: number) => `${n} 篇笔记`,
   fields: {
     rootDir: "Vault 目录路径",
-    rootDirPlaceholder: "/Users/you/Vaults/Work 或 ~/Vaults/Work",
+    rootDirPlaceholder: (win: boolean): string => (win ? "C:\\Users\\you\\Vaults\\Work 或 ~/Vaults/Work" : "/Users/you/Vaults/Work 或 ~/Vaults/Work"),
     rootDirHint: "每个域必须使用独立的 Vault 目录，不得重合、嵌套或位于 Zeno 数据目录内。",
     browseDir: "选择目录",
     pickPrompt: (label: string) => `为「${label}」选择 Obsidian Vault 目录`,

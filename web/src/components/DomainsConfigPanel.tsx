@@ -18,6 +18,7 @@ import type {
   RulesPolicy, SourcesConfig,
 } from "../types";
 import { cloneJson as clone, errMsg, stableStringify, useCopyFeedback } from "../utils/common";
+import { isWindowsPlatform } from "../utils/shortcuts";
 import {
   bucketDomainOf, classifyLocal, cloneBuckets, normalizeBuckets, normalizeBucketsDoc,
   normalizePolicy, patternError, uniqueBucketName,
@@ -1109,7 +1110,7 @@ function CollectorBlock({ type, domainId, domainLabel, schema, value, savedValue
     onChange(undefined);
     if (secrets.length && await confirm({
       title: tc.removeSecretsTitle(secrets.length),
-      description: tc.removeSecretsDesc(secrets.map((x) => x.service)),
+      description: tc.removeSecretsDesc(secrets.map((x) => x.service), isWindowsPlatform(window.zenoDesktop?.platform)),
       confirmText: tc.removeSecretsConfirm, cancelText: tc.keep, tone: "danger",
     })) {
       await Promise.all(secrets.map((x) => saveSourceKeychainToken({ keychain_service: x.service, clear: true }).catch(() => null)));

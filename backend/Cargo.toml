@@ -39,7 +39,7 @@ md-5 = "0.10"
 indexmap = "2"
 html-escape = "0.2"
 clap = { version = "4", features = ["derive", "env"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "socks"] }
 url = "2"
 # Cross-platform OS helpers: strip Windows \\?\ verbatim prefixes, CSPRNG without /dev/urandom, OS locale.
 dunce = "1"
@@ -69,6 +69,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_JobObjects",
+    "Win32_System_Registry",
     "Win32_System_Threading",
 ] }
 junction = "1"

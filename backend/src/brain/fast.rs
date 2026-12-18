@@ -159,9 +159,9 @@ fn build_http_client(root: &Path, base_url: &str, timeout_secs: u64) -> Result<r
         b = b.no_proxy();
     } else {
         let env = runtime::environment(root);
-        if let Some(proxy) = env.get("HTTPS_PROXY").or_else(|| env.get("https_proxy")) {
-            let excl = env.get("NO_PROXY").or_else(|| env.get("no_proxy"));
-            b = b.proxy(reqwest::Proxy::all(proxy).map_err(|e| e.to_string())?.no_proxy(excl.and_then(|v| reqwest::NoProxy::from_string(v))));
+        if let Some(proxy) = runtime::env_get(&env, "HTTPS_PROXY").or_else(|| env.get("https_proxy").map(String::as_str)) {
+            let excl = runtime::env_get(&env, "NO_PROXY").or_else(|| env.get("no_proxy").map(String::as_str));
+            b = b.proxy(reqwest::Proxy::all(proxy).map_err(|e| e.to_string())?.no_proxy(excl.and_then(reqwest::NoProxy::from_string)));
         }
     }
     b.build().map_err(|e| e.to_string())

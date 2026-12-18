@@ -3,10 +3,12 @@
 //! - [`fs`]: symlink-safe regular reads, opaque file fingerprints, permissions, scoped views, bounded dir sizing.
 //! - [`exec`]: `PATH` / `PATHEXT` resolution and Windows-aware `Command` construction.
 //! - [`cred`]: macOS Keychain (`security` CLI) and Windows Credential Manager (`keyring`).
+//! - [`proxy`]: Windows WinINET system proxy detection.
 pub mod cred;
 pub mod exec;
 pub mod fs;
 pub mod process;
+pub mod proxy;
 
 pub use cred::{credential_delete, credential_get_exact, credential_set, credential_store_supported};
 pub use exec::{
@@ -19,8 +21,9 @@ pub use fs::{
 };
 pub use process::{
     ChildGroup, cancelled, child_has_exited, configure_child, exit_code, install_signal_cleanup, pid_alive,
-    register_cleanup_file, unregister_cleanup_file,
+    register_cleanup_file, spawn_detached, unregister_cleanup_file,
 };
+pub use proxy::{SystemProxy, system_proxy};
 
 use crate::util::Result;
 use std::{

@@ -234,16 +234,23 @@ export function buildChildEnv(
   opts: Pick<SupervisorOptions, "codeDir" | "zenoRoot" | "childPath" | "bridgeUrl" | "bridgeToken" | "stateDir">,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    ...baseEnv, PATH: opts.childPath, LARK_CLI_NO_PROXY_WARN: "1",
-    ZENO_SUPERVISOR_URL: opts.bridgeUrl, ZENO_SUPERVISOR_TOKEN: opts.bridgeToken,
-    ZENO_ROOT: opts.zenoRoot, ZENO_CODE_DIR: opts.codeDir,
-  };
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  // Windows carries `Path` (mixed case); drop any case-variant before writing `PATH` so they cannot collide.
+  for (const k of Object.keys(env)) {
+    if (k.toLowerCase() === "path" && k !== "PATH") delete env[k];
+  }
+  env.PATH = opts.childPath;
+  env.LARK_CLI_NO_PROXY_WARN = "1";
+  env.ZENO_SUPERVISOR_URL = opts.bridgeUrl;
+  env.ZENO_SUPERVISOR_TOKEN = opts.bridgeToken;
+  env.ZENO_ROOT = opts.zenoRoot;
+  env.ZENO_CODE_DIR = opts.codeDir;
   const calendarBin = calendarHelperPath(opts.codeDir);
   if (fs.existsSync(calendarBin)) env.ZENO_CALENDAR_BIN = calendarBin;
   if (opts.stateDir) env.ZENO_STATE_DIR = opts.stateDir;
   for (const k of Object.keys(env)) {
-    if (STRIP_ENV_EXACT.has(k) || STRIP_ENV_PREFIXES.some((p) => k.startsWith(p))) delete env[k];
+    const upper = k.toUpperCase();
+    if (STRIP_ENV_EXACT.has(upper) || STRIP_ENV_PREFIXES.some((p) => upper.startsWith(p))) delete env[k];
   }
   return env;
 }

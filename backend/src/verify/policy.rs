@@ -114,10 +114,13 @@ fn candidate_dirs(wt: &Path, marker: &str) -> Vec<String> {
 }
 
 /// Fixed safe presets (design §3.2 #2): cargo test, package.json `typecheck` / `test`, unmodified `scripts/check.sh`.
-pub fn auto_detect_gates(wt: &Path, timeout: u64) -> Vec<GatePlan> {
+pub fn auto_detect_gates(wt: &Path, timeout: u64) -> Vec<GatePlan> { auto_detect_gates_for(wt, timeout, cfg!(windows)) }
+
+/// `windows`: no `scripts/check.sh` preset — Windows cannot execute a shell script directly (os error 193).
+fn auto_detect_gates_for(wt: &Path, timeout: u64, windows: bool) -> Vec<GatePlan> {
     let mut out = vec![];
     let mk = |name: String, cmd: Vec<&str>| GatePlan { name, cmd: cmd.into_iter().map(str::to_string).collect(), timeout_secs: timeout, source: "auto".into(), ..Default::default() };
-    if super::git_snap::safe_regular_file(wt, "scripts/check.sh").is_some() { out.push(mk("check".into(), vec!["./scripts/check.sh"])); }
+    if !windows && super::git_snap::safe_regular_file(wt, "scripts/check.sh").is_some() { out.push(mk("check".into(), vec!["./scripts/check.sh"])); }
     for dir in candidate_dirs(wt, "Cargo.toml").into_iter().take(2) {
         let manifest = format!("{dir}/Cargo.toml");
         let mut cmd = vec!["cargo", "test", "--no-fail-fast"];
@@ -266,6 +269,8 @@ mod tests {
         let clean = assess(&snap(&[("src/lib.rs", 5)], &[], wt), None, &c, false);
         assert!(clean.tier == "T1" && clean.gates.iter().all(|g| g.paused.is_none()));
         assert_eq!(clean.gates.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["check", "cargo-test"]);
+        let names = |windows| auto_detect_gates_for(wt, 60, windows).into_iter().map(|g| g.name).collect::<Vec<_>>();
+        assert_eq!((names(false), names(true)), (vec!["check".to_string(), "cargo-test".into()], vec!["cargo-test".to_string()]));
         let poisoned = assess(&snap(&[("scripts/check.sh", 2)], &[], wt), None, &c, false);
         assert!(poisoned.tier == "T3" && poisoned.gates[0].paused.is_some() && poisoned.gates[1].paused.is_none());
         let build = assess(&snap(&[("build.rs", 2)], &[], wt), None, &c, false);

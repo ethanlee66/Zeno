@@ -346,6 +346,15 @@ fn opencode_prompt_file_puts_message_before_file_flag() {
 }
 
 #[test]
+fn opencode_prompt_file_always_on_windows() {
+    let big = "x".repeat(60 * 1024 + 1);
+    assert!(!opencode::use_prompt_file("line 1\nline 2", false));
+    assert!(opencode::use_prompt_file(&big, false));
+    assert!(opencode::use_prompt_file("short", true));
+    assert!(opencode::use_prompt_file("line 1\nline 2", true));
+}
+
+#[test]
 fn agy_exit_zero_without_success_result_fails_the_turn() {
     let tmp = util::test_root();
     let r = tmp.path();

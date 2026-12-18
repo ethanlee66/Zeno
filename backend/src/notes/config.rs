@@ -278,16 +278,22 @@ pub struct DiscoveredVault {
     pub path: String,
 }
 
+/// Obsidian's vault registry: `%APPDATA%\obsidian\obsidian.json` on Windows (else `~/AppData/Roaming`).
+fn obsidian_registry(home: &Path, appdata: Option<&str>, macos: bool, windows: bool) -> PathBuf {
+    if macos { return home.join("Library/Application Support/obsidian/obsidian.json"); }
+    if !windows { return home.join(".config/obsidian/obsidian.json"); }
+    appdata.map(str::trim).filter(|a| !a.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData").join("Roaming")).join("obsidian").join("obsidian.json")
+}
+
 /// Best-effort read-only discovery of existing Obsidian vaults from Obsidian's own local registry
-/// (`~/Library/Application Support/obsidian/obsidian.json` on macOS, `~/.config/obsidian/obsidian.json` on Linux).
+/// (`~/Library/Application Support/obsidian/obsidian.json` on macOS, `~/.config/obsidian/obsidian.json` on Linux,
+/// see [`obsidian_registry`] for Windows).
 pub fn discover_obsidian_vaults(zeno_root: &Path) -> Vec<DiscoveredVault> {
     let home = util::home_dir();
     if home.as_os_str().is_empty() { return vec![]; }
-    let registry = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/obsidian/obsidian.json")
-    } else {
-        home.join(".config/obsidian/obsidian.json")
-    };
+    let appdata = std::env::var("APPDATA").ok();
+    let registry = obsidian_registry(&home, appdata.as_deref(), cfg!(target_os = "macos"), cfg!(windows));
     let doc = util::read_json(&registry);
     let Some(vaults) = doc.get("vaults").and_then(serde_json::Value::as_object) else { return vec![]; };
     let norm_root = canonical_or_normalize(zeno_root);
@@ -308,4 +314,19 @@ pub fn discover_obsidian_vaults(zeno_root: &Path) -> Vec<DiscoveredVault> {
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.name.cmp(&b.2.name)));
     rows.into_iter().map(|(_, _, v)| v).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn obsidian_registry_per_platform() {
+        let home = Path::new("/h");
+        assert_eq!(obsidian_registry(home, None, true, false), home.join("Library/Application Support/obsidian/obsidian.json"));
+        assert_eq!(obsidian_registry(home, Some("/ad"), false, false), home.join(".config/obsidian/obsidian.json"));
+        assert_eq!(obsidian_registry(home, Some("/ad"), false, true), Path::new("/ad").join("obsidian").join("obsidian.json"));
+        assert_eq!(obsidian_registry(home, Some(" "), false, true), home.join("AppData").join("Roaming").join("obsidian").join("obsidian.json"));
+        assert_eq!(obsidian_registry(home, None, false, true), home.join("AppData").join("Roaming").join("obsidian").join("obsidian.json"));
+    }
 }

@@ -57,11 +57,13 @@ Configure collectors under `domains.<domain id>`. Every template ships `enabled:
 | `dingtalk` | enterprise internal app: `client_id`, app secret via `keychain_service` / `env_var`, `union_id` for your todos |
 | `mail` | IMAP or Exchange EWS accounts; password via Keychain / env (see [design/mail-collector.md](design/mail-collector.md)) |
 
-Tokens only ever go into the Keychain or an environment variable; the config holds the name. For example on macOS:
+Tokens only ever go into the system credential store (macOS Keychain / Windows Credential Manager) or an environment variable; the config holds the name. For example on macOS:
 
 ```zsh
 read -s "PAT?GitLab PAT: " && security add-generic-password -U -a "$USER" -s "zeno-work-gitlab-token" -w "$PAT" && unset PAT
 ```
+
+On Windows, tokens are stored in **Windows Credential Manager** (Control Panel → Credential Manager → Windows Credentials → Generic Credentials) as the entry `zeno.<service>` (user `zeno`), e.g. `zeno.zeno-work-gitlab-token`. Save them from the console (the token fields in **Settings → Domains & sources** write there directly); you can inspect or remove an entry in Credential Manager.
 
 On Linux (no Keychain) use the `env_var` you configured.
 

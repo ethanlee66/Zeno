@@ -37,9 +37,13 @@ pub fn record(root: &Path, rec: &VerificationRecord) {
     if std::fs::metadata(&p).is_ok_and(|m| m.len() > COMPACT_BYTES) { compact(&p); }
 }
 
+/// Never rewrites from a failed or unparsable read (e.g. a Windows lock that outlasted `util::read`'s retries).
 fn compact(p: &Path) {
+    let Ok(text) = util::read_text(p) else { return };
+    let rows = util::parse_jsonl(&text);
+    if rows.is_empty() && !text.trim().is_empty() { return; }
     let cutoff = chrono::Utc::now() - chrono::Duration::days(KEEP_DAYS);
-    let keep: Vec<Value> = util::jsonl(p).into_iter().filter(|r| chrono::DateTime::parse_from_rfc3339(&s(&r["ts"])).is_ok_and(|t| t >= cutoff)).collect();
+    let keep: Vec<Value> = rows.into_iter().filter(|r| chrono::DateTime::parse_from_rfc3339(&s(&r["ts"])).is_ok_and(|t| t >= cutoff)).collect();
     let body: String = keep.iter().map(|r| format!("{r}\n")).collect();
     let _ = util::atomic_write(p, body.as_bytes());
 }
@@ -104,6 +108,24 @@ pub fn api(root: &Path, days_raw: &str) -> Http { (200, summary(root, days_raw.t
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_never_rewrites_from_a_failed_or_unparsable_read() {
+        let tmp = util::test_root();
+        let p = tmp.path().join("metrics.jsonl");
+        std::fs::write(&p, "garbage\nmore garbage\n").unwrap();
+        compact(&p);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "garbage\nmore garbage\n");
+        let dir = tmp.path().join("dir.jsonl");
+        std::fs::create_dir_all(&dir).unwrap();
+        compact(&dir);
+        assert!(dir.is_dir());
+        let old = json!({"ts": "2000-01-01T00:00:00Z"});
+        let fresh = json!({"ts": iso_now()});
+        util::append_jsonl(&p, &[old, fresh.clone()]).unwrap();
+        compact(&p);
+        assert_eq!(util::jsonl(&p), [fresh]);
+    }
 
     #[test]
     fn summary_dedups_rounds_and_computes_rates() {

@@ -124,6 +124,15 @@ git clone <repo-url> zeno && cd zeno
 backend/target/release/zeno-server --demo       # http://127.0.0.1:3721（可加 --reset、--locale en|zh-CN）
 ```
 
+Windows（PowerShell；`scripts/bootstrap.sh` 仅支持 macOS / Linux）下直接构建后端与控制台：
+
+```powershell
+git clone <repo-url> zeno; cd zeno
+cd backend; cargo build --locked --release; cd ..
+cd web; pnpm install --frozen-lockfile; pnpm build; cd ..
+.\backend\target\release\zeno-server.exe --demo   # http://127.0.0.1:3721
+```
+
 演示模式运行在一次性目录（`$TMPDIR/zeno-demo`），内置示例域与待办；所有采集器关闭、AI 自动分拣暂停，不抓数据也不产生费用。
 
 使用你自己的数据目录（默认 `~/ZenoData`，可通过 `ZENO_ROOT` / `--root` 指定）：
@@ -135,6 +144,14 @@ ZENO_ROOT=~/ZenoData backend/target/release/zeno-server   # 打开 http://127.0.
 export ZENO_ROOT=~/ZenoData PATH="$PWD/backend/target/release:$PATH"
 zeno-sync     # 增量采集（--only <域|wechat|feishu>）
 zeno-status   # 状态面板
+```
+
+Windows（PowerShell）：
+
+```powershell
+.\backend\target\release\zeno-runtime.exe init-root --root "$HOME\ZenoData"
+$env:ZENO_ROOT = "$HOME\ZenoData"
+.\backend\target\release\zeno-server.exe   # 打开 http://127.0.0.1:3721
 ```
 
 需要后台常驻时可配置 `launchd`（[docs/zh-CN/background-services.md](docs/zh-CN/background-services.md)），或本地构建安装 `Zeno.app`（见 [desktop/README.md](desktop/README.md)）。

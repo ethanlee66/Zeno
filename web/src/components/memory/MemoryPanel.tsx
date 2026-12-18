@@ -14,6 +14,7 @@ import {
 import type { HistorySearchHit } from "../../types";
 import { errMsg } from "../../utils/common";
 import { renderInlineRich } from "../../utils/richText";
+import { isMacPlatform } from "../../utils/shortcuts";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { Badge, Button, Checkbox, Input, Select, Skeleton, Switch, Textarea, Tooltip, useConfirm } from "../ui";
 
@@ -363,7 +364,7 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && draft.text.trim()) { e.preventDefault(); void add(); }
               if (e.key === "Escape") setComposerOpen(false);
             }}
-            placeholder={isGlobal ? tp.globalPlaceholder : tp.domainPlaceholder}
+            placeholder={(isGlobal ? tp.globalPlaceholder : tp.domainPlaceholder)(isMacPlatform(window.zenoDesktop?.platform) ? "⌘" : "Ctrl+")}
           />
           <div className="flex flex-wrap items-center gap-2">
             {isGlobal && (

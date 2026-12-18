@@ -27,6 +27,10 @@ pub struct OpenCodeRunner;
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
 const INLINE_PROMPT_MAX_BYTES: usize = 60 * 1024;
 
+/// Windows always uses the file: `opencode` is an npm `.cmd` shim there, and std refuses `\r`/`\n` in batch-file
+/// arguments (command lines also cap at 32,767 chars).
+pub(crate) fn use_prompt_file(prompt: &str, windows: bool) -> bool { windows || prompt.len() > INLINE_PROMPT_MAX_BYTES }
+
 type ModelCacheEntry = (PathBuf, Instant, Vec<String>);
 static MODEL_CACHE: LazyLock<Mutex<Option<ModelCacheEntry>>> = LazyLock::new(Default::default);
 
@@ -165,7 +169,7 @@ pub fn execute_turn(
     recorder: &Arc<SessionEventRecorder>,
 ) -> Result<TurnOutput> {
     let bin = find_binary(root)?;
-    let prompt_file = (prompt.len() > INLINE_PROMPT_MAX_BYTES).then(|| {
+    let prompt_file = use_prompt_file(prompt, cfg!(windows)).then(|| {
         stdout_log.with_extension("input.md")
     });
     if let Some(pf) = &prompt_file {

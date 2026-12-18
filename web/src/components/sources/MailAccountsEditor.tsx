@@ -11,6 +11,7 @@ import {
 import { allMessages, tr, useT } from "../../i18n";
 import type { CollectorField, DomainId, MailAccountStatus } from "../../types";
 import { errMsg, formatShortTime } from "../../utils/common";
+import { isWindowsPlatform } from "../../utils/shortcuts";
 import { FieldError, StatusDot } from "../FormBits";
 import {
   Badge, Button, Input, Popover, PopoverContent, PopoverTrigger,
@@ -508,7 +509,7 @@ export function MailAccountsEditor({
     if (svc && keychain[svc] === true && !shared && keychainSupported) {
       const del = await confirm({
         title: tm.removeSecretTitle,
-        description: tm.removeSecretDesc(svc),
+        description: tm.removeSecretDesc(svc, isWindowsPlatform(window.zenoDesktop?.platform)),
         confirmText: tm.removeSecretConfirm, cancelText: tm.removeSecretKeep, tone: "danger",
       });
       if (del) {

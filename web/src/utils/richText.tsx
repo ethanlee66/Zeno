@@ -38,7 +38,7 @@ export const stripMarkdownToPlain = (text: string): string =>
 export const MESSAGE_ID_RE = /^(wx3:\d+|om_[0-9a-z]+|mail:[0-9a-f]{12})$/;
 
 const INLINE_TOKEN_RE =
-  /(`https?:\/\/[^`]+`|`[^`]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\[[^\]\n]+\]\(<(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])[^>\n]+>\)|\[[^\]\n]+\]\((?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])(?:[^()\n]|\([^()\n]*\))+\)|\*\*\*(?!\s)(?:(?!\*\*\*).)+?(?<!\s)\*\*\*|\*\*(?!\s)(?:(?!\*\*).)+?(?<!\s)\*\*|~~(?!\s)(?:(?!~~).)+?(?<!\s)~~|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*)|https?:\/\/[^\s)）\]。，；]+|file:\/\/[^\s)）\]。，；]+|(?<![A-Za-z0-9_./:-])(?:\/(?:Users|Volumes|tmp|private|home)\/[^\s)）\]」』】，。；："'`<>]+|~\/[^\s)）\]」』】，。；："'`<>]+))/g; // i18n-ignore: strips full-width punctuation from AI-written text
+  /(`https?:\/\/[^`]+`|`[^`]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\[[^\]\n]+\]\(<(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])[^>\n]+>\)|\[[^\]\n]+\]\((?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])(?:[^()\n]|\([^()\n]*\))+\)|\*\*\*(?!\s)(?:(?!\*\*\*).)+?(?<!\s)\*\*\*|\*\*(?!\s)(?:(?!\*\*).)+?(?<!\s)\*\*|~~(?!\s)(?:(?!~~).)+?(?<!\s)~~|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*)|https?:\/\/[^\s)）\]。，；]+|file:\/\/[^\s)）\]。，；]+|(?<![A-Za-z0-9_./:-])(?:\/(?:Users|Volumes|tmp|private|home)\/[^\s)）\]」』】，。；："'`<>]+|~\/[^\s)）\]」』】，。；："'`<>]+|[A-Za-z]:[\\/][^\s)）\]」』】，。；："'`<>]+))/g; // i18n-ignore: strips full-width punctuation from AI-written text
 
 const MD_LOCAL_LINK_RE = /^\[([^\]\n]+)\]\((<(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])[^>\n]+>|(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])(?:[^()\n]|\([^()\n]*\))+)\)$/;
 
@@ -164,7 +164,7 @@ export function renderInlineRich(text: string, onMessageId?: (id: string) => voi
       const href = cleanUrl(part);
       return <span key={idx}>{plain ? <PlainLink label={shortHref(href)} /> : <ExtLink href={href} />}{part.slice(href.length)}</span>;
     }
-    if (part.startsWith("file://") || part.startsWith("~/") || part.startsWith("/")) {
+    if (part.startsWith("file://") || part.startsWith("~/") || part.startsWith("/") || /^[A-Za-z]:[\\/]/.test(part)) {
       const cleaned = cleanUrl(part);
       if (isLikelyLocalFilePath(cleaned, false)) {
         return <span key={idx}>{plain ? <PlainFile path={cleaned} /> : <LocalFileChip path={cleaned} />}{part.slice(cleaned.length)}</span>;

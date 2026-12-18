@@ -7,6 +7,7 @@ import type { ActionProposal, DomainRepo, ModelSource, RunnerModelsResponse, Run
 import { useDomains } from "../domains";
 import { errMsg, readJsonStorage, useAllDomainRepos, useDomainRepos, writeJsonStorage } from "../utils/common";
 import { stripMarkdownToPlain } from "../utils/richText";
+import { isWindowsPlatform } from "../utils/shortcuts";
 import type { ToastFn } from "../utils/useTodoActions";
 import { CardChip, DecisionCard, StatusPill, type DecisionCardState } from "./ask/DecisionCard";
 import { cachedRunnerModels, EMPTY_RUNNER_SELECTION, loadRunnerModelsCached, RunnerModelPicker, subscribeRunnerModelsInvalidated, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
@@ -481,7 +482,7 @@ export function SessionApprovalCard({
               <label className="flex items-center gap-1.5 text-xs font-medium text-stone-500">{form.session ? <FolderOpen className="h-3.5 w-3.5 text-stone-400" /> : <FolderGit2 className="h-3.5 w-3.5 text-stone-400" />}{tc.repo}</label>
               <Select value={workspaceValue(form.session, customPath, form.repoPath)} onValueChange={handleRepoChange} options={repoOptions} size="md" disabled={busy !== null} aria-label={tc.repoAria} triggerClassName="h-9 w-full px-3 text-sm font-medium text-stone-800" contentClassName="max-w-[min(520px,calc(100vw-2rem))]" />
               {customPath !== null && (
-                <Input size="sm" type="text" value={customPath} disabled={busy !== null} autoFocus placeholder="/Users/you/code/project" aria-label={tc.customPathAria}
+                <Input size="sm" type="text" value={customPath} disabled={busy !== null} autoFocus placeholder={tc.customPathPlaceholder(isWindowsPlatform(window.zenoDesktop?.platform))} aria-label={tc.customPathAria}
                   onChange={(e) => { setCustomPath(e.target.value); patchForm({ repoPath: e.target.value }); }} className="bg-stone-50/70 font-mono text-xs focus:bg-white" />
               )}
             </div>

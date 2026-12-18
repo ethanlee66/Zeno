@@ -517,7 +517,7 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
 
   const fastAdvancedSummary = [
     tb.timeoutSummary(fast.timeout_seconds),
-    fast.keychain_service ? `Keychain: ${fast.keychain_service}` : null,
+    fast.keychain_service ? `${tb.keychainService}: ${fast.keychain_service}` : null,
     fast.env_var ? `Env: ${fast.env_var}` : null,
   ].filter(Boolean).join(" · ");
 
@@ -875,7 +875,7 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
                   <LabeledField label={tb.timeoutSecs}>
                     <ClampedNumberInput min={10} max={300} fallback={60} value={fast.timeout_seconds} onCommit={(v) => updateFast({ timeout_seconds: v })} className="font-mono" />
                   </LabeledField>
-                  <LabeledField label="Keychain Service">
+                  <LabeledField label={tb.keychainService}>
                     <Input size="sm" value={fast.keychain_service} onChange={(e) => updateFast({ keychain_service: e.target.value })} placeholder="zeno-fast-llm-api-key" className="font-mono" />
                   </LabeledField>
                   <LabeledField label={tb.backupEnvVar}>

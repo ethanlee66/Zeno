@@ -6,6 +6,7 @@ import { useT } from "../i18n";
 import type { ActionProposal, AttachmentNote, TaskInputRef } from "../types";
 import type { SessionProgressSummary } from "../sessionDetailTypes";
 import { errMsg, useCopyFeedback } from "../utils/common";
+import { isWindowsPlatform } from "../utils/shortcuts";
 import { formatWhen } from "../utils/todoMeta";
 import type { ToastFn } from "../utils/useTodoActions";
 import { formatBytes } from "./ask/chatAttachments";
@@ -472,7 +473,7 @@ export function InputsEditor({ domain, items, onChange, disabled, sessionDir, so
         <>
           <div className="flex flex-wrap items-center gap-1.5">
             <Input
-              size="sm" value={path} disabled={disabled} placeholder={tc.inputPathPlaceholder} aria-label={tc.inputPathAria} error={Boolean(err)}
+              size="sm" value={path} disabled={disabled} placeholder={tc.inputPathPlaceholder(isWindowsPlatform(window.zenoDesktop?.platform))} aria-label={tc.inputPathAria} error={Boolean(err)}
               wrapperClassName="min-w-0 flex-1" className={path ? "font-mono" : undefined}
               onChange={(e) => { setPath(e.target.value); if (err) setErr(null); }}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); addPath(); } }}

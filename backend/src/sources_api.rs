@@ -613,14 +613,16 @@ struct CliInitSpec<'a> {
 fn start_cli_init(root: &Path, spec: CliInitSpec<'_>) -> Result<Http> {
     if let Ok(mut g) = CLI_INIT_SESSIONS.lock() { g.retain(|_, v| v.created_at.elapsed() < Duration::from_secs(600)); }
     let mut env_map = runtime::environment(root);
-    for (k, v) in spec.extra_env { env_map.insert(k, v); }
-    let mut cmd = crate::platform::command(spec.bin, env_map.get("PATH").map(String::as_str));
+    for (k, v) in spec.extra_env { runtime::env_set(&mut env_map, k, v); }
+    let mut cmd = crate::platform::command(spec.bin, runtime::env_get(&env_map, "PATH"));
     crate::platform::configure_child(&mut cmd);
     cmd.args(&spec.args).envs(env_map).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return Ok(error(400, format!("{}{e}", spec.spawn_err))),
     };
+    // Kill the whole tree on cancel / timeout: with an npm `.cmd` shim `child` is only cmd.exe.
+    let mut group = crate::platform::ChildGroup::track_child(&child);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let sid = format!("{}_{nanos}", spec.prefix);
     CLI_INIT_SESSIONS.lock().unwrap().insert(sid.clone(), CliInitSession {
@@ -650,15 +652,19 @@ fn start_cli_init(root: &Path, spec: CliInitSpec<'_>) -> Result<Http> {
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(180);
         let outcome = loop {
+            // Once reaped the pid / process group may be reused, so the group is disarmed before it drops.
             if abort_w.load(Ordering::Relaxed) {
-                let _ = child.kill();
+                group.kill_force();
                 let _ = child.wait();
+                group.disarm();
                 break Err(timeout_err.clone());
             }
             match child.try_wait() {
-                Ok(Some(st)) if st.success() => break Ok(()),
-                Ok(Some(st)) => break Err(format!("{exit_label} 退出失败 (rc={:?})", st.code())),
-                Ok(None) if Instant::now() >= deadline => { let _ = child.kill(); let _ = child.wait(); break Err(timeout_err); }
+                Ok(Some(st)) => {
+                    group.disarm();
+                    break if st.success() { Ok(()) } else { Err(format!("{exit_label} 退出失败 (rc={:?})", st.code())) };
+                }
+                Ok(None) if Instant::now() >= deadline => { group.kill_force(); let _ = child.wait(); group.disarm(); break Err(timeout_err); }
                 Ok(None) => std::thread::sleep(Duration::from_millis(250)),
                 Err(e) => break Err(format!("等待 {bin_name} 失败：{e}")),
             }

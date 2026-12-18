@@ -7,7 +7,7 @@ import type {
   ZenoDesktopInfo, ZenoDesktopSettingsPatch,
 } from "../../types";
 import { errMsg } from "../../utils/common";
-import { getShortcutItems, isMacPlatform, useSingleKeyShortcuts } from "../../utils/shortcuts";
+import { getShortcutItems, isMacPlatform, isWindowsPlatform, useSingleKeyShortcuts } from "../../utils/shortcuts";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { Badge, Button, Input, Kbd, Skeleton, Switch } from "../ui";
 import { SettingRow, SettingSection } from "./SettingRow";
@@ -310,7 +310,7 @@ export function GeneralNetworkShortcutsTab({
                   value={newPath}
                   onChange={(e) => setNewPath(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addExtraPath(); } }}
-                  placeholder={tn.extraPathPlaceholder}
+                  placeholder={tn.extraPathPlaceholder(isWindowsPlatform(desktopInfo?.platform))}
                   className="flex-1 font-mono"
                   aria-label={tn.extraPathLabel}
                 />

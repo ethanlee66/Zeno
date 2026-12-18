@@ -54,6 +54,11 @@ export function isMacPlatform(desktopPlatform?: string | null): boolean {
   return typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
 }
 
+export function isWindowsPlatform(desktopPlatform?: string | null): boolean {
+  if (desktopPlatform) return desktopPlatform === "win32";
+  return typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent);
+}
+
 const EDITABLE_ROLES = new Set([
   "textbox", "searchbox", "combobox", "listbox", "option", "switch", "slider", "spinbutton", "menuitem",
 ]);

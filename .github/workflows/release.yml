@@ -135,14 +135,14 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          pnpm exec electron-builder --mac dmg --arm64 -c.mac.identity=null
+          pnpm exec electron-builder --mac dmg --arm64 -c.mac.identity=null --publish never
           cp release/*.dmg ../dist-artifacts/
 
       - name: Package Linux desktop app (AppImage + deb)
         if: matrix.platform == 'linux'
         working-directory: desktop
         run: |
-          pnpm exec electron-builder --linux AppImage deb --x64
+          pnpm exec electron-builder --linux AppImage deb --x64 --publish never
           cp release/*.AppImage release/*.deb ../dist-artifacts/
 
       - name: Package Windows desktop app (NSIS installer)
@@ -150,7 +150,7 @@ jobs:
         shell: bash
         working-directory: desktop
         run: |
-          pnpm exec electron-builder --win nsis --x64
+          pnpm exec electron-builder --win nsis --x64 --publish never
           cp release/*.exe ../dist-artifacts/
 
       - name: Verify staged artifacts
@@ -232,6 +232,9 @@ jobs:
           \`\`\`bash
           tar -xzf zeno-*.tar.gz && cd zeno-*
           ./bin/zeno-server --demo    # http://127.0.0.1:3721
+
+          # Windows (PowerShell, after extracting zeno-*-win32-x64.zip)
+          .\bin\zeno-server.exe --demo
           \`\`\`
           EOF
 

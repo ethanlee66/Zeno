@@ -92,7 +92,7 @@ const settingsGeneral = {
     tzPresetsLabel: "常用时区",
     extraPathLabel: "CLI 工具搜索路径（extra_path）",
     extraPathHint: "桌面端未继承完整 Shell PATH 时，在此补充 CLI 工具所在目录（如 ~/.local/bin）。",
-    extraPathPlaceholder: "/opt/homebrew/bin 或 ~/.local/bin",
+    extraPathPlaceholder: (win: boolean): string => (win ? "C:\\Users\\you\\AppData\\Roaming\\npm" : "/opt/homebrew/bin 或 ~/.local/bin"),
     addPath: "添加路径",
     removePath: "移除路径",
     extraPathEmpty: "暂未添加额外路径，默认搜索系统常见目录。",

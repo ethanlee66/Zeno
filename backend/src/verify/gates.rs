@@ -58,9 +58,9 @@ pub fn should_strip(name: &str, value: &str) -> bool {
 pub fn gate_env(root: &Path) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = runtime::environment(root).into_iter().filter(|(k, v)| !should_strip(k, v)).collect();
     let path = platform::join_paths(runtime::cli_search_paths(root));
-    env.insert("PATH".into(), path);
+    runtime::env_set(&mut env, "PATH", path);
     for (k, v) in [("CI", "true"), ("GIT_TERMINAL_PROMPT", "0"), ("GCM_INTERACTIVE", "never"), ("NO_COLOR", "1"), ("CARGO_TERM_COLOR", "never"), ("FORCE_COLOR", "0")] {
-        env.insert(k.into(), v.into());
+        runtime::env_set(&mut env, k, v.into());
     }
     env
 }
@@ -104,7 +104,7 @@ fn read_capped(path: &Path) -> String {
 fn exec(wt: &Path, cmd: &[String], env: &BTreeMap<String, String>, timeout: Duration, raw_log: &Path) -> (Option<i32>, bool, Option<String>) {
     let file = match fs::File::create(raw_log) { Ok(f) => f, Err(e) => return (None, false, Some(format!("无法创建日志文件：{e}"))) };
     let Ok(err_file) = file.try_clone() else { return (None, false, Some("无法复制日志句柄".into())) };
-    let mut c = platform::command(&cmd[0], env.get("PATH").map(String::as_str));
+    let mut c = platform::command(&cmd[0], runtime::env_get(env, "PATH"));
     c.args(&cmd[1..]).current_dir(wt).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::from(file)).stderr(Stdio::from(err_file));
     platform::configure_child(&mut c);
     let mut child = match c.spawn() {

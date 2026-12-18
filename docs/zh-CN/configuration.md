@@ -57,11 +57,13 @@ cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # �
 | `dingtalk` | 企业内部应用：`client_id`、应用密钥（`keychain_service` / `env_var`）、用于读取个人待办的 `union_id` |
 | `mail` | IMAP 或 Exchange EWS 账户；密码走钥匙串 / 环境变量（见 [design/mail-collector.md](../design/mail-collector.md)） |
 
-Token 只放钥匙串或环境变量，配置里只写名字，例如 macOS：
+Token 只放系统凭据库（macOS 钥匙串 / Windows 凭据管理器）或环境变量，配置里只写名字，例如 macOS：
 
 ```zsh
 read -s "PAT?GitLab PAT: " && security add-generic-password -U -a "$USER" -s "zeno-work-gitlab-token" -w "$PAT" && unset PAT
 ```
+
+Windows 上 Token 保存在 **Windows 凭据管理器**（控制面板 → 凭据管理器 → Windows 凭据 → 普通凭据），条目名为 `zeno.<service>`（用户名 `zeno`），例如 `zeno.zeno-work-gitlab-token`。建议直接在控制台保存（**设置 → 域与数据源**中的 Token 输入框会直接写入）；需要查看或删除时在凭据管理器中操作即可。
 
 Linux（无钥匙串）使用配置的 `env_var`。
 

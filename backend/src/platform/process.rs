@@ -49,6 +49,28 @@ pub fn configure_child(cmd: &mut Command) {
     }
 }
 
+/// Spawn a background worker that must outlive the tracked child that started it. On Windows a tracked child's Job
+/// (KILL_ON_JOB_CLOSE, terminated on exit) would otherwise take the worker down too, so it breaks away from the Job;
+/// if an outer Job forbids breakaway, CreateProcess fails and we retry inside the Job (previous behaviour).
+pub fn spawn_detached(cmd: &mut Command) -> std::io::Result<Child> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+        };
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+        cmd.spawn().or_else(|_| {
+            cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+            cmd.spawn()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        configure_child(cmd);
+        cmd.spawn()
+    }
+}
+
 pub fn exit_code(status: ExitStatus) -> i32 {
     #[cfg(unix)]
     {
@@ -203,8 +225,8 @@ mod imp {
         System::{
             Console::{CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler},
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
                 SetInformationJobObject, TerminateJobObject,
             },
             Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
@@ -243,7 +265,8 @@ mod imp {
                     return Self { job: 0, fallback_pid: pid, armed: true };
                 }
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                info.BasicLimitInformation.LimitFlags =
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
                 let _ = SetInformationJobObject(
                     job,
                     JobObjectExtendedLimitInformation,

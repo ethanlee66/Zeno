@@ -34,7 +34,7 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
     let mut backoff = 3;
     while !runtime::cancelled() {
         let env_map = runtime::environment(root);
-        let mut cmd = crate::platform::command("lark-cli", env_map.get("PATH").map(String::as_str));
+        let mut cmd = crate::platform::command("lark-cli", runtime::env_get(&env_map, "PATH"));
         cmd.args(["--profile", &spec.profile, "event", "consume", &spec.key, "--as", &spec.auth])
             .envs(env_map).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         crate::platform::configure_child(&mut cmd);
