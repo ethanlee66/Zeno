@@ -44,7 +44,7 @@ node scripts/install-macos.mjs --switch-from-launchd   # coming from launchd: un
 
 - A usable code-signing identity is needed (Apple Development / Developer ID certificate, or set `CSC_NAME`) so macOS notification and automation permissions survive upgrades.
 - **Do not run launchd jobs and the desktop app at the same time**: each starts its own services and they fight over port 3721.
-- The full backend targets macOS / Unix; there is no native Windows backend, and Linux has not been integration-tested as a whole.
+- Native builds are supported on macOS (`arm64`), Windows (`x64`, unsigned NSIS installer), and Linux (`x64`, experimental `AppImage` / `.deb`).
 
 ## Where it finds code and data
 

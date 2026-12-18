@@ -12,7 +12,7 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0 License" /></a>
   <img src="https://img.shields.io/badge/Rust-%E2%89%A5_1.89-orange.svg?style=flat-square&logo=rust" alt="Rust >= 1.89" />
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5_20-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20" />
-  <img src="https://img.shields.io/badge/Platform-macOS_First_%7C_Linux_Experimental-lightgrey.svg?style=flat-square" alt="Platform: macOS First, Linux Experimental" />
+  <img src="https://img.shields.io/badge/Platform-macOS_%7C_Windows_%7C_Linux-lightgrey.svg?style=flat-square" alt="Platform: macOS, Windows, Linux" />
   <img src="https://img.shields.io/badge/MCP-stdio_%26_HTTP-6E56CF.svg?style=flat-square" alt="MCP Ready" />
 </p>
 
@@ -48,7 +48,7 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
     </td>
     <td width="50%" valign="top">
       <h3>✅ Human-in-the-Loop by Default</h3>
-      <p>Collectors are read-only and tokens stay in Keychain or env vars. Outbound messages, pushes/PRs, edits to existing notes, and unapproved agent actions wait for your explicit approval (<a href="SECURITY.md">Security Model</a>).</p>
+      <p>Collectors are read-only and tokens stay in macOS Keychain, Windows Credential Manager, or env vars. Outbound messages, pushes/PRs, edits to existing notes, and unapproved agent actions wait for your explicit approval (<a href="SECURITY.md">Security Model</a>).</p>
     </td>
   </tr>
   <tr>
@@ -73,7 +73,7 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
   </tr>
 </table>
 
-> **Platform:** **macOS first** (Electron tray desktop app, Keychain, calendar, PDFKit). **Linux is experimental** (backend, CLIs, web console, plus experimental `AppImage` / `.deb` desktop packages; env-var tokens, `pdftotext` for PDFs, no calendar). **Windows is not supported** (use WSL2 with the Linux build).
+> **Platform:** **macOS** (`arm64` Electron tray desktop app, Keychain, Apple Calendar, PDFKit), **Windows** (`x64` NSIS installer & standalone `.zip`, Windows Credential Manager, built-in PDF text extraction, no Apple Calendar), and **Linux** (`x64` experimental `AppImage` / `.deb` & standalone `.tar.gz`, env-var tokens, `pdftotext` / built-in PDF extraction, no Apple Calendar).
 
 ---
 
@@ -87,18 +87,23 @@ Grab the latest build from **GitHub Releases** — no source checkout, Rust, or 
   ```bash
   xattr -cr /Applications/Zeno.app
   ```
+- **Windows (`x64`)**: download `Zeno-*-win-x64.exe` (unsigned NSIS installer — if SmartScreen warns on first run, click **More info → Run anyway**) or `zeno-*-win32-x64.zip` (CLI + Web console).
 - **Linux (`x64`)**: download `Zeno-*-linux-*.AppImage` / `.deb` (experimental desktop app) or `zeno-*-linux-x64.tar.gz` (CLI + Web console).
-- **Standalone CLI + Web tarball** (`darwin-arm64` / `linux-x64`):
+- **Standalone CLI + Web archive** (`darwin-arm64` / `linux-x64` / `win32-x64`):
   ```bash
+  # macOS / Linux
   tar -xzf zeno-*.tar.gz && cd zeno-*
   ./bin/zeno-server --demo    # try Demo Mode at http://127.0.0.1:3721
+
+  # Windows (PowerShell, after extracting zeno-*-win32-x64.zip)
+  .\bin\zeno-server.exe --demo
   ```
 
 On first launch, pick or confirm your [separate data folder](docs/configuration.md) (default `~/ZenoData`), then set up your domains in **Settings → Domains & sources** and pick an AI engine (local CLI such as Claude Code / `agy` / Codex / OpenCode, or an API key via Fast Brain; see [docs/ai-engines.md](docs/ai-engines.md)) in **Settings → AI engine**. `lark-cli` is only needed if you enable Feishu.
 
 ### 2. Build from Source
 
-**Requirements:** macOS or Linux, **Rust ≥ 1.89**, **Node.js ≥ 20**, **pnpm** (`corepack enable`).
+**Requirements:** macOS, Windows, or Linux, **Rust ≥ 1.89**, **Node.js ≥ 20**, **pnpm** (`corepack enable`).
 
 <details>
 <summary><strong>Demo Mode &amp; CLI / Web Console from Source</strong></summary>
@@ -143,7 +148,7 @@ flowchart LR
         D[("Isolated Data Root<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
         V[("Local Obsidian Vaults<br/>(per-domain · optional)")]
         M["Local MCP Server<br/>(zeno-mcp · single-domain guard)"]
-        UI["React Console (:3721)<br/>& macOS Desktop App"]
+        UI["React Console (:3721)<br/>& Desktop App"]
     end
 
     subgraph AI["Your Chosen AI & Runners"]

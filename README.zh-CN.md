@@ -12,7 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0 许可证" /></a>
   <img src="https://img.shields.io/badge/Rust-%E2%89%A5_1.89-orange.svg?style=flat-square&logo=rust" alt="Rust >= 1.89" />
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5_20-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20" />
-  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS_%E4%BC%98%E5%85%88_%7C_Linux_%E5%AE%9E%E9%AA%8C%E6%80%A7-lightgrey.svg?style=flat-square" alt="macOS 优先 | Linux 实验性" />
+  <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS_%7C_Windows_%7C_Linux-lightgrey.svg?style=flat-square" alt="macOS | Windows | Linux" />
   <img src="https://img.shields.io/badge/MCP-stdio_%26_HTTP-6E56CF.svg?style=flat-square" alt="支持 MCP" />
 </p>
 
@@ -48,7 +48,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>✅ 默认人在回路</h3>
-      <p>采集器全部只读，凭据只存钥匙串或环境变量。对外发消息、push/PR、修改已有笔记及高风险 Agent 操作都必须由你明确批准后才执行（见 <a href="SECURITY.md">安全模型</a>）。</p>
+      <p>采集器全部只读，凭据只存系统凭据库（macOS 钥匙串 / Windows 凭据管理器）或环境变量。对外发消息、push/PR、修改已有笔记及高风险 Agent 操作都必须由你明确批准后才执行（见 <a href="SECURITY.md">安全模型</a>）。</p>
     </td>
   </tr>
   <tr>
@@ -73,7 +73,7 @@
   </tr>
 </table>
 
-> **平台支持：** **macOS 优先**（Electron 托盘桌面端、Keychain、系统日历、PDFKit）；**Linux 实验性**（后端 / CLI / Web 控制台及实验性 `AppImage` / `.deb` 桌面端，Token 走环境变量，PDF 附件需 `pdftotext`，无日历）；**Windows 不支持**（可使用 WSL2 运行 Linux 版）。
+> **平台支持：** **macOS**（`arm64` Electron 托盘桌面端、钥匙串、Apple 日历、PDFKit）、**Windows**（`x64` NSIS 安装包与独立 `.zip`、Windows 凭据管理器、内置 PDF 文本提取，无 Apple 日历）、**Linux**（`x64` 实验性 `AppImage` / `.deb` 与独立 `.tar.gz`，Token 走环境变量，PDF 支持 `pdftotext` / 内置提取，无 Apple 日历）。
 
 ---
 
@@ -87,18 +87,23 @@
   ```bash
   xattr -cr /Applications/Zeno.app
   ```
+- **Windows（`x64`）**：下载 `Zeno-*-win-x64.exe`（未签名 NSIS 安装包，首次安装若 SmartScreen 拦截请点「更多信息 → 仍要运行」），或下载 `zeno-*-win32-x64.zip`（CLI + Web 控制台）。
 - **Linux（`x64`）**：下载 `Zeno-*-linux-*.AppImage` / `.deb`（实验性桌面端），或下载 `zeno-*-linux-x64.tar.gz`（CLI + Web 控制台）。
-- **命令行 + Web 压缩包**（`darwin-arm64` / `linux-x64`）：
+- **命令行 + Web 压缩包**（`darwin-arm64` / `linux-x64` / `win32-x64`）：
   ```bash
+  # macOS / Linux
   tar -xzf zeno-*.tar.gz && cd zeno-*
   ./bin/zeno-server --demo    # 体验演示模式：http://127.0.0.1:3721
+
+  # Windows（解压 zeno-*-win32-x64.zip 后在 PowerShell 运行）
+  .\bin\zeno-server.exe --demo
   ```
 
 首次启动后确认[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`），随后在**设置 → 域与数据源**配置你的域，并在**设置 → AI 引擎**选好本机 AI CLI（Claude Code / `agy` / Codex / OpenCode）或直接填 API Key 使用 Fast Brain（详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)）即可开始使用。仅在接入飞书时才需要安装 `lark-cli`。
 
 ### 2. 从源码构建
 
-**环境要求：** macOS 或 Linux、**Rust ≥ 1.89**、**Node.js ≥ 20**、**pnpm**（`corepack enable`）。
+**环境要求：** macOS、Windows 或 Linux、**Rust ≥ 1.89**、**Node.js ≥ 20**、**pnpm**（`corepack enable`）。
 
 <details>
 <summary><strong>展开查看：演示模式与源码运行方式</strong></summary>
@@ -143,7 +148,7 @@ flowchart LR
         D[("隔离数据目录<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
         V[("本地 Obsidian 库<br/>（按域独立 · 可选）")]
         M["本地 MCP 服务<br/>（zeno-mcp · 单域校验）"]
-        UI["React 控制台 (:3721)<br/>& macOS 桌面端"]
+        UI["React 控制台 (:3721)<br/>& 桌面端"]
     end
 
     subgraph AI["你选择的 AI 引擎与执行器"]
