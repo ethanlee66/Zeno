@@ -18,17 +18,21 @@ const SYS_BINS: &[&str] = &["/usr/local/bin", "/usr/bin", "/bin"];
 #[cfg(windows)]
 const SYS_BINS: &[&str] = &[];
 #[cfg(target_os = "macos")]
-const USER_BINS: &[&str] = &["~/.volta/bin", "~/Library/pnpm", "~/.local/bin", "~/.opencode/bin", "~/.npm-global/bin", "~/.cargo/bin"];
+const USER_BINS: &[&str] = &["~/.volta/bin", "~/Library/pnpm", "~/.local/bin", "~/.opencode/bin", "~/.npm-global/bin", "~/.bun/bin", "~/.cargo/bin"];
 #[cfg(all(unix, not(target_os = "macos")))]
-const USER_BINS: &[&str] = &["~/.volta/bin", "~/.local/share/pnpm", "~/.local/bin", "~/.opencode/bin", "~/.npm-global/bin", "~/.cargo/bin"];
+const USER_BINS: &[&str] = &["~/.volta/bin", "~/.local/share/pnpm", "~/.local/bin", "~/.opencode/bin", "~/.npm-global/bin", "~/.bun/bin", "~/.cargo/bin"];
 #[cfg(windows)]
 const USER_BINS: &[&str] = &[
     "~/.volta/bin",
     "~/.local/bin",
     "~/.opencode/bin",
+    "~/.bun/bin",
     "~/.cargo/bin",
+    "~/scoop/shims",
     "~/AppData/Roaming/npm",
     "~/AppData/Local/pnpm",
+    "~/AppData/Local/agy/bin",
+    "~/AppData/Local/Microsoft/WinGet/Links",
 ];
 const DAEMONS: [(&str, &str, &str); 6] = [
     ("feishu_events", "feishu-events", "飞书 WebSocket 事件流"),
@@ -381,10 +385,23 @@ pub fn cli_search_paths(root: &Path) -> Vec<PathBuf> {
         push_expanded(&mut out, &mut seen, p);
     }
     #[cfg(windows)]
-    for key in ["APPDATA", "LOCALAPPDATA"] {
-        if let Ok(base) = env::var(key) && !base.trim().is_empty() {
-            let suffix = if key == "APPDATA" { "npm" } else { "pnpm" };
-            push_unique_path(&mut out, &mut seen, PathBuf::from(base).join(suffix));
+    {
+        for (key, suffix) in [
+            ("APPDATA", Some("npm")),
+            ("LOCALAPPDATA", Some("pnpm")),
+            ("LOCALAPPDATA", Some("agy\\bin")),
+            ("LOCALAPPDATA", Some("Microsoft\\WinGet\\Links")),
+            ("NVM_SYMLINK", None),
+            ("ProgramFiles", Some("nodejs")),
+            ("ProgramData", Some("chocolatey\\bin")),
+        ] {
+            if let Ok(base) = env::var(key) && !base.trim().is_empty() {
+                let p = match suffix {
+                    Some(sub) => PathBuf::from(base).join(sub),
+                    None => PathBuf::from(base),
+                };
+                push_unique_path(&mut out, &mut seen, p);
+            }
         }
     }
     for p in platform::split_paths(&env::var("PATH").unwrap_or_default()) {
@@ -420,10 +437,7 @@ pub fn environment(root: &Path) -> BTreeMap<String, String> {
     out.insert("LARK_CLI_NO_PROXY_WARN".into(), "1".into());
     let (mut path_entries, mut seen) = (vec![], HashSet::new());
     if let Some(dir) = exe_dir() { push_unique_path(&mut path_entries, &mut seen, dir); }
-    for p in child_path_entries(root) { push_unique_path(&mut path_entries, &mut seen, p); }
-    for p in platform::split_paths(&env::var("PATH").unwrap_or_default()) {
-        push_unique_path(&mut path_entries, &mut seen, p);
-    }
+    for p in cli_search_paths(root) { push_unique_path(&mut path_entries, &mut seen, p); }
     out.insert("PATH".into(), platform::join_paths(&path_entries));
     if !["HTTPS_PROXY", "https_proxy"].iter().any(|k| out.get(*k).is_some_and(|v| !v.is_empty())) {
         let proxy = s(&config(root)["http_proxy"]).trim().to_string();

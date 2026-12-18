@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckCheck, FlaskConical, Inbox, ListChecks, Settings2, X } from "lucide-react";
+import { CheckCheck, Cpu, FlaskConical, Inbox, ListChecks, Settings2, Terminal, X } from "lucide-react";
 import { fetchBrainSettings } from "../api";
 import { LOCALE_NAMES, LOCALES, useLocale, useT, type Locale } from "../i18n";
 import type { BrainProviderInfo } from "../types";
@@ -79,7 +79,9 @@ function DetectedEngines() {
 const PITCH_ICONS = [Inbox, ListChecks, CheckCheck];
 
 /** First-run welcome: one panel, no wizard. `onDismiss` persists; `onSetup` only hides it for this session. */
-export function WelcomePanel({ open, onSetup, onDismiss, onHide }: { open: boolean; onSetup: () => void; onDismiss: () => void; onHide: () => void }) {
+export function WelcomePanel({ open, isDesktop = false, onSetup, onSetupBrain, onSetupRunner, onDismiss, onHide }: {
+  open: boolean; isDesktop?: boolean; onSetup: () => void; onSetupBrain?: () => void; onSetupRunner?: () => void; onDismiss: () => void; onHide: () => void;
+}) {
   const t = useT().onboarding.welcome;
   const { locale, setLocale } = useLocale();
   const [showDemo, setShowDemo] = useState(false);
@@ -121,17 +123,31 @@ export function WelcomePanel({ open, onSetup, onDismiss, onHide }: { open: boole
 
           <DetectedEngines />
 
-          <div className="space-y-3 border-t border-stone-100 pt-4">
+          <div className="space-y-2.5 border-t border-stone-100 pt-4">
             <div className="space-y-1.5">
               <Button variant="primary" size="md" className="w-full" onClick={onSetup}><Settings2 className="h-3.5 w-3.5" />{t.setup}</Button>
               <p className="text-center text-xs text-stone-400">{t.setupHint}</p>
             </div>
-            <Button variant="secondary" size="md" className="w-full" onClick={() => setShowDemo((v) => !v)} aria-expanded={showDemo}><FlaskConical className="h-3.5 w-3.5" />{t.demo}</Button>
-            {showDemo && (
-              <div className="zeno-detail-enter space-y-1.5">
-                <p className="text-xs leading-relaxed text-stone-500">{t.demoHint}</p>
-                <CommandLine command={DEMO_COMMAND} />
+            {(onSetupBrain || onSetupRunner) && (
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {onSetupBrain && (
+                  <Button variant="secondary" size="sm" className="w-full" onClick={onSetupBrain}><Cpu className="h-3.5 w-3.5" />{t.setupBrain}</Button>
+                )}
+                {onSetupRunner && (
+                  <Button variant="secondary" size="sm" className="w-full" onClick={onSetupRunner}><Terminal className="h-3.5 w-3.5" />{t.setupRunner}</Button>
+                )}
               </div>
+            )}
+            {!isDesktop && (
+              <>
+                <Button variant="ghost" size="sm" className="w-full text-stone-500" onClick={() => setShowDemo((v) => !v)} aria-expanded={showDemo}><FlaskConical className="h-3.5 w-3.5" />{t.demo}</Button>
+                {showDemo && (
+                  <div className="zeno-detail-enter space-y-1.5">
+                    <p className="text-xs leading-relaxed text-stone-500">{t.demoHint}</p>
+                    <CommandLine command={DEMO_COMMAND} />
+                  </div>
+                )}
+              </>
             )}
             <div className="text-center">
               <button type="button" onClick={onDismiss} className="text-xs text-stone-400 underline-offset-2 transition hover:text-stone-700 hover:underline">{t.dismiss}</button>

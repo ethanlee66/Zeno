@@ -105,6 +105,8 @@ const brain = {
   fastOk: "Fast Brain is reachable",
   fastFail: "Fast Brain is unreachable",
   fastDesc: "For quick chats and summaries; falls back to the main engine when unavailable",
+  fastPresets: "Quick presets:",
+  fastAutoEnabled: "Fast Brain probe succeeded and was enabled—click Save to apply.",
   enabled: "Enabled",
   notEnabled: "Disabled",
   baseUrlPlaceholder: "https://api.openai.com/v1 or http://127.0.0.1:11434/v1",

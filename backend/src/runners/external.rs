@@ -64,13 +64,10 @@ impl ExternalRunner {
     fn resolve_command(&self, root: &Path) -> Result<PathBuf> {
         let raw = self.cfg.command.trim();
         if raw.is_empty() { return Err(format!("外部执行器 {} 未配置 command", self.name)); }
-        let expanded = expand(raw);
-        if expanded.is_absolute() || raw.contains('/') {
-            return if expanded.is_file() {
-                Ok(expanded)
-            } else {
-                Err(format!("外部执行器 {} 的命令不存在：{}", self.name, expanded.display()))
-            };
+        if crate::platform::has_path_sep(raw) || raw.starts_with('~') {
+            let expanded = expand(raw);
+            return crate::platform::resolve_explicit_binary(&expanded)
+                .ok_or_else(|| format!("外部执行器 {} 的命令不存在：{}", self.name, expanded.display()));
         }
         providers::resolve_binary(root, raw)
             .ok_or_else(|| format!("未在 PATH 中找到外部执行器 {} 的命令：{raw}", self.name))

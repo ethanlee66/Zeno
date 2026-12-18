@@ -58,7 +58,23 @@ export function EnginePicker({
     if (closeAfter || (sameProvider && model === value.model) || !canEffort) setOpen(false);
   }, [value, onChange]);
 
-  if (!engines || engines.options.length === 0 || !value) return null;
+  if (!engines) return null;
+  if (engines.options.length === 0) {
+    if (!onOpenBrainSettings) return null;
+    return (
+      <Tooltip content={t.noEngineTip}>
+        <button
+          type="button"
+          onClick={onOpenBrainSettings}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-200/90 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 transition hover:bg-amber-100/80"
+        >
+          <Zap className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
+          <span>{t.noEngineBtn}</span>
+        </button>
+      </Tooltip>
+    );
+  }
+  if (!value) return null;
 
   const showEffort = current ? effortAllowed(current, value.model) : false;
   const activeEffort = showEffort && value.effort ? getEffortDisplay(value.effort) : null;

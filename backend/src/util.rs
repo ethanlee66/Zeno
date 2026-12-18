@@ -102,33 +102,40 @@ pub fn spaced_json(value: &Value, sort: bool) -> String {
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().ok_or("missing parent directory")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("create dir {}: {e}", parent.display()))?;
     let mut file = tempfile::Builder::new()
         .prefix(".zeno-")
         .suffix(".tmp")
         .tempfile_in(parent)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("create temp file in {}: {e}", parent.display()))?;
     file.write_all(bytes)
         .and_then(|_| file.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
-    crate::platform::copy_mode_or_default(path, file.as_file()).map_err(|e| e.to_string())?;
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    crate::platform::copy_mode_or_default(path, file.as_file()).map_err(|e| format!("chmod {}: {e}", path.display()))?;
     persist_replace(file, path)?;
-    crate::platform::sync_dir(parent).map_err(|e| e.to_string())
+    crate::platform::sync_dir(parent).map_err(|e| format!("sync dir {}: {e}", parent.display()))
 }
 fn persist_replace(mut file: tempfile::NamedTempFile, path: &Path) -> Result<()> {
     let mut last_err = None;
-    for attempt in 0..3 {
+    for attempt in 0..5 {
         match file.persist(path) {
             Ok(_) => return Ok(()),
-            Err(e) if cfg!(windows) && attempt < 2 && e.error.kind() == std::io::ErrorKind::PermissionDenied => {
+            Err(e) if cfg!(windows) && attempt < 4 && e.error.kind() == std::io::ErrorKind::PermissionDenied => {
+                #[cfg(windows)]
+                if let Ok(mut perms) = fs::metadata(path).map(|m| m.permissions())
+                    && perms.readonly()
+                {
+                    perms.set_readonly(false);
+                    let _ = fs::set_permissions(path, perms);
+                }
                 file = e.file;
                 last_err = Some(e.error.to_string());
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::thread::sleep(std::time::Duration::from_millis(20 * (attempt as u64 + 1)));
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(format!("persist {}: {e}", path.display())),
         }
     }
-    Err(last_err.unwrap_or_else(|| "persist failed".into()))
+    Err(format!("persist {}: {}", path.display(), last_err.unwrap_or_else(|| "persist failed".into())))
 }
 pub fn write_json(path: &Path, value: &Value) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
@@ -356,10 +363,11 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 /// A real directory (a symlink to one does not count).
 pub fn real_dir(p: &Path) -> bool { fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) }
 pub fn write_temp_json(prefix: &str, value: &Value) -> Result<tempfile::NamedTempFile> {
-    let mut f = tempfile::Builder::new().prefix(prefix).suffix(".json").tempfile().map_err(|e| e.to_string())?;
+    let mut f = tempfile::Builder::new().prefix(prefix).suffix(".json").tempfile()
+        .map_err(|e| format!("create temp json ({prefix}): {e}"))?;
     let _ = crate::platform::set_file_private(f.as_file());
-    serde_json::to_writer_pretty(f.as_file_mut(), value).map_err(|e| e.to_string())?;
-    f.as_file().sync_all().map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(f.as_file_mut(), value).map_err(|e| format!("write temp json ({prefix}): {e}"))?;
+    f.as_file().sync_all().map_err(|e| format!("sync temp json ({prefix}): {e}"))?;
     Ok(f)
 }
 pub fn valid_store_id(id: &str) -> bool {

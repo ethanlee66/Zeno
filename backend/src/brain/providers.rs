@@ -376,7 +376,8 @@ pub fn ensure_agy_workspace_mcp(root: &Path) -> Result<()> {
         return Ok(());
     }
     let path = root.join(".agents/mcp_config.json");
-    let mut doc = if path.is_file() { util::read_json(&path) } else { json!({}) };
+    let existing = if path.is_file() { Some(util::read_json(&path)) } else { None };
+    let mut doc = existing.clone().unwrap_or_else(|| json!({}));
     if !doc.is_object() { doc = json!({}); }
     if !doc["mcpServers"].is_object() { doc["mcpServers"] = json!({}); }
     let binding_file = crate::mcp::binding::run_binding_path(root);
@@ -386,6 +387,7 @@ pub fn ensure_agy_workspace_mcp(root: &Path) -> Result<()> {
         "command": mcp_binary_path().to_string_lossy(),
         "args": ["--root", root.to_string_lossy(), "--binding-file", binding_file.to_string_lossy()],
     });
+    if existing.as_ref() == Some(&doc) { return Ok(()); }
     util::write_json(&path, &doc)
 }
 

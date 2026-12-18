@@ -37,6 +37,38 @@ const FALLBACK_FAST_PROVIDERS: Array<{ id: FastBrainProviderId; label: string; d
   { id: "gemini", label: "Gemini API", default_base_url: "https://generativelanguage.googleapis.com/v1beta", default_model: "gemini-2.5-flash" },
   { id: "ollama", get label() { return tr().settings.brain.fastProviders.ollama; }, default_base_url: "http://127.0.0.1:11434/v1", default_model: "qwen2.5:7b" },
 ];
+
+const FAST_BRAIN_PRESETS: Array<{ id: string; label: string; provider: FastBrainProviderId; base_url: string; model: string }> = [
+  { id: "deepseek", label: "DeepSeek", provider: "openai_compatible", base_url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  { id: "openrouter", label: "OpenRouter", provider: "openai_compatible", base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+  { id: "openai", label: "OpenAI", provider: "openai_compatible", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  { id: "ollama", label: "Ollama", provider: "ollama", base_url: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
+];
+
+function ClampedNumberInput({ value, min, max, fallback, onCommit, className }: {
+  value: number; min: number; max: number; fallback: number;
+  onCommit: (next: number) => void; className?: string;
+}) {
+  const [raw, setRaw] = useState(String(value));
+  useEffect(() => { setRaw(String(value)); }, [value]);
+  const clamp = (s: string) => {
+    const n = Number(s.trim());
+    if (!s.trim() || !Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  };
+  return (
+    <Input
+      size="sm" type="number" min={min} max={max} value={raw} className={className}
+      onChange={(e) => {
+        const next = e.target.value;
+        setRaw(next);
+        const n = Number(next.trim());
+        if (next.trim() !== "" && Number.isFinite(n) && n >= min && n <= max) onCommit(Math.round(n));
+      }}
+      onBlur={() => { const c = clamp(raw); setRaw(String(c)); onCommit(c); }}
+    />
+  );
+}
 // Mode / permission copy comes from the `settings.brain` dictionary (modes, perm, chatPerm) and overrides backend labels.
 const fallbackChatModes = (): Array<{ id: ChatPermissionMode; label: string; hint: string }> => [
   { id: "review", ...tr().settings.brain.chatPerm.review },
@@ -330,7 +362,8 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
 
   const engineDirty = useMemo(() => Boolean(draft && savedConfig && engineSlice(draft) !== engineSlice(savedConfig)), [draft, savedConfig]);
   const permDirty = useMemo(() => Boolean(draft && savedConfig && permSlice(draft) !== permSlice(savedConfig)), [draft, savedConfig]);
-  const fastDirty = useMemo(() => Boolean(draft && savedConfig && fastSlice(draft) !== fastSlice(savedConfig)), [draft, savedConfig]);
+  const fastKeyPending = Boolean(fastKeyInput.trim() && (draft?.fast_brain?.provider ?? DEFAULT_FAST_BRAIN.provider) !== "ollama");
+  const fastDirty = useMemo(() => Boolean((draft && savedConfig && fastSlice(draft) !== fastSlice(savedConfig)) || fastKeyPending), [draft, savedConfig, fastKeyPending]);
   const dirty = engineDirty || permDirty || fastDirty;
 
   const dirtyRef = useRef(false); dirtyRef.current = dirty;
@@ -345,19 +378,47 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
     if (!savedConfig) return;
     const norm = cloneConfig(savedConfig);
     setDraft(norm); setExtraArgsText(norm.extra_args.join("\n")); setCustomArgsText(norm.custom.args.join("\n"));
-    setTestResult(null); setFastTestResult(null);
+    setFastKeyInput(""); setTestResult(null); setFastTestResult(null);
+  }
+
+  async function flushPendingFastKey(fast: FastBrainConfig): Promise<boolean> {
+    if (!fastKeyInput.trim() || fast.provider === "ollama") return true;
+    setSavingKey(true);
+    try {
+      const res = await saveFastBrainKey({ keychain_service: fast.keychain_service, api_key: fastKeyInput.trim(), clear: false });
+      setFastKeyConfigured(Boolean(res.key_configured));
+      setFastKeyInput("");
+      return true;
+    } catch (err) {
+      onToast(errMsg(err, tb.keyFailed));
+      return false;
+    } finally {
+      setSavingKey(false);
+    }
   }
 
   async function handleSave() {
     if (!draft) return;
     setSaving(true);
     try {
-      const res = await saveBrainSettings({ config: draft, expected_version: version });
+      const fastCfg = draft.fast_brain ?? DEFAULT_FAST_BRAIN;
+      if (!(await flushPendingFastKey(fastCfg))) return;
+      const clampedDraft: BrainConfig = {
+        ...draft,
+        timeout_seconds: Math.max(30, Math.min(1800, Math.round(draft.timeout_seconds || 300))),
+        coalesce_window_seconds: Math.max(0, Math.min(3600, Math.round(draft.coalesce_window_seconds || 0))),
+        fast_brain: {
+          ...fastCfg,
+          timeout_seconds: Math.max(10, Math.min(300, Math.round(fastCfg.timeout_seconds || 60))),
+        },
+      };
+      const res = await saveBrainSettings({ config: clampedDraft, expected_version: version });
       if (res.ok && res.config) {
-        const missingChatPerm = res.config.chat_permission_mode === undefined && draft.chat_permission_mode === "full_access";
+        const missingChatPerm = res.config.chat_permission_mode === undefined && clampedDraft.chat_permission_mode === "full_access";
         const norm = cloneConfig(res.config);
         setVersion(res.version ?? ""); setSavedConfig(norm); setDraft(norm);
-        setData((p) => (p ? { ...p, source: "file", version: res.version ?? p.version, config: norm, providers: res.providers ?? p.providers } : p));
+        if (typeof res.fast_key_configured === "boolean") setFastKeyConfigured(res.fast_key_configured);
+        setData((p) => (p ? { ...p, source: "file", version: res.version ?? p.version, config: norm, providers: res.providers ?? p.providers, fast_key_configured: res.fast_key_configured ?? p.fast_key_configured } : p));
         brainConfigChanged.emit("settings");
         onToast(missingChatPerm ? tb.chatPermMissing : tb.saved);
         onChanged();
@@ -369,13 +430,23 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
 
   async function runProbe(isFast: boolean) {
     if (!draft) return;
-    const fast = draft.fast_brain ?? DEFAULT_FAST_BRAIN;
+    const rawFast = draft.fast_brain ?? DEFAULT_FAST_BRAIN;
+    const fast: FastBrainConfig = {
+      ...rawFast,
+      timeout_seconds: Math.max(10, Math.min(300, Math.round(rawFast.timeout_seconds || 60))),
+    };
     const setBusy = isFast ? setFastTesting : setTesting, setRes = isFast ? setFastTestResult : setTestResult;
     setBusy(true); setRes(null);
     try {
+      if (isFast && !(await flushPendingFastKey(fast))) return;
       const res = isFast ? await testFastBrain(fast) : await testBrainSettings(draft);
       setRes(res);
-      onToast(res.ok ? tb.probeOk(isFast, res.duration_seconds) : (res.error || tb.probeFailed(isFast)));
+      if (isFast && res.ok && !rawFast.enabled) {
+        updateFast({ enabled: true });
+        onToast(tb.fastAutoEnabled);
+      } else {
+        onToast(res.ok ? tb.probeOk(isFast, res.duration_seconds) : (res.error || tb.probeFailed(isFast)));
+      }
     } catch (err) {
       const msg = errMsg(err, tb.probeError(isFast));
       setRes({ ok: false, mode: isFast ? "fast_brain" : draft.mode, provider: isFast ? fast.provider : draft.provider, error: msg });
@@ -554,7 +625,7 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
                     }}
                   />
 
-                  {activeProvider && activeProvider.id !== "custom" && !activeProvider.installed && (
+                  {activeProvider && activeProvider.id !== "custom" && !activeProvider.installed && !draft.binary.trim() && !testResult?.ok && (
                     <div className="rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-800">
                       {tb.cliMissing(activeProvider.label)}
                     </div>
@@ -587,10 +658,10 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
                   <div className="space-y-3 p-3.5">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <LabeledField label={tb.timeoutField}>
-                        <Input size="sm" type="number" min={30} max={1800} value={String(draft.timeout_seconds)} className="font-mono" onChange={(e) => updateDraft({ timeout_seconds: Math.max(30, Math.min(1800, Number(e.target.value) || 300)) })} />
+                        <ClampedNumberInput min={30} max={1800} fallback={300} value={draft.timeout_seconds} className="font-mono" onCommit={(v) => updateDraft({ timeout_seconds: v })} />
                       </LabeledField>
                       <LabeledField label={tb.coalesceField}>
-                        <Input size="sm" type="number" min={0} max={3600} value={String(draft.coalesce_window_seconds)} className="font-mono" onChange={(e) => updateDraft({ coalesce_window_seconds: Math.max(0, Math.min(3600, Number(e.target.value) || 0)) })} />
+                        <ClampedNumberInput min={0} max={3600} fallback={0} value={draft.coalesce_window_seconds} className="font-mono" onCommit={(v) => updateDraft({ coalesce_window_seconds: v })} />
                       </LabeledField>
                     </div>
                     {draft.provider !== "custom" && (
@@ -731,9 +802,22 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
             </div>
 
             <div className={`space-y-3.5 border-t border-stone-100 pt-3.5 transition-opacity ${fast.enabled ? "" : "opacity-65"}`}>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-stone-500">{tb.fastPresets}</span>
+                {FAST_BRAIN_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => updateFast({ enabled: true, provider: preset.provider, base_url: preset.base_url, model: preset.model })}
+                    className="cursor-pointer rounded-md border border-stone-200/90 bg-stone-50 px-2 py-0.5 text-xs font-medium text-stone-700 transition hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <LabeledField label="API Provider">
-                  <Select value={fast.provider} onValueChange={(v) => selectFastProvider(v as FastBrainProviderId)} options={fastProviders.map((p) => ({ value: p.id, label: p.label }))} triggerClassName="w-full" />
+                  <Select value={fast.provider} onValueChange={(v) => selectFastProvider(v as FastBrainProviderId)} options={fastProviders.map((p) => ({ value: p.id, label: (tb.fastProviders as Record<string, string>)[p.id] ?? p.label }))} triggerClassName="w-full" />
                 </LabeledField>
                 <LabeledField label="Model">
                   <Input size="sm" value={fast.model} onChange={(e) => updateFast({ model: e.target.value })} placeholder="gpt-4o-mini / claude-3-5-haiku-latest" className="font-mono" />
@@ -789,7 +873,7 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
               >
                 <div className="grid grid-cols-1 gap-3 p-3.5 sm:grid-cols-3">
                   <LabeledField label={tb.timeoutSecs}>
-                    <Input size="sm" type="number" min={5} max={600} value={fast.timeout_seconds} onChange={(e) => updateFast({ timeout_seconds: Math.max(5, Number(e.target.value) || 60) })} className="font-mono" />
+                    <ClampedNumberInput min={10} max={300} fallback={60} value={fast.timeout_seconds} onCommit={(v) => updateFast({ timeout_seconds: v })} className="font-mono" />
                   </LabeledField>
                   <LabeledField label="Keychain Service">
                     <Input size="sm" value={fast.keychain_service} onChange={(e) => updateFast({ keychain_service: e.target.value })} placeholder="zeno-fast-llm-api-key" className="font-mono" />

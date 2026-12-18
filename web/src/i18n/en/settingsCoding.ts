@@ -1,7 +1,7 @@
 import type { Messages } from "../zh-CN";
 
 const coding = {
-  tabs: { settings: "General", worktree: "Workspaces" },
+  tabs: { settings: "General", worktree: "Workspaces & cleanup" },
   loadFailed: "Failed to load task session settings",
   saveFailed: "Failed to save task session settings",
   saved: "Task session settings saved",
@@ -67,6 +67,14 @@ const coding = {
   runnerPermFull: "Full access",
   runnerPermSandboxTip: "Terminal sandbox: restricts local ports and network; best for local code edits and unit tests.",
   runnerPermFullTip: "Full access: disables terminal sandbox and skips prompts for network, deploy, and Chrome CDP.",
+  runnerCopyCmd: "Copy command",
+  runnerCopied: "Copied",
+  runnerInstallPrefix: "Install:",
+  runnerAgyInstallHint: "Install Antigravity CLI (agy) first, or set a custom binary path under Advanced below.",
+  runnerBinaryTitle: "Custom CLI paths (optional)",
+  runnerBinaryHint: "If auto-detection misses a CLI, enter its full executable path (e.g. C:\\Users\\you\\AppData\\Roaming\\npm\\codex.cmd). Leave blank to search PATH.",
+  runnerBinaryPlaceholder: "Auto-detect from PATH",
+  runnerPluginNote: "Want Claude Code or another custom agent? Click \"Add external plugin\" below using the zeno-runner-v1 protocol.",
   modelsTitle: (runner: string | null) => (runner ? `${runner} default models` : "Default models"),
   modelsHelp: "Picked by task type when a card names no model; editable before approval.",
   modelsLoadFailed: "Failed to load the runner's model list",

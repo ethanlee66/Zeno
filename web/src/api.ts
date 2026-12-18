@@ -127,7 +127,7 @@ export const fetchBrainSettings = () => get<BrainSettingsResponse>("/api/brain",
 export async function saveBrainSettings(payload: { config: BrainConfig; expected_version: string }) {
   const { res, data } = await rawPost("/api/brain", payload);
   if (data && typeof data === "object" && typeof data.ok === "boolean") {
-    return data as OkErr & { code?: string; version?: string; config?: BrainConfig; providers?: BrainSettingsResponse["providers"] };
+    return data as OkErr & { code?: string; version?: string; config?: BrainConfig; providers?: BrainSettingsResponse["providers"]; fast_key_configured?: boolean };
   }
   throw new ApiError(apiErrorText(data, tr().errors.http(res.status)), res.status, data);
 }

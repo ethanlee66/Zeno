@@ -158,24 +158,45 @@ fn has_keychain_entry(root: &Path, service: &str) -> bool {
 }
 
 pub fn discover(root: &Path, services_csv: &str) -> Result<Http> {
-    let lark_installed = runtime::run(root, &runtime::strings(&["lark-cli", "--version"]), 3.0, None, None).code == 0;
-    let wecom_installed = runtime::run(root, &runtime::strings(&["wecom-cli", "--version"]), 3.0, None, None).code == 0;
-    let gh = runtime::run(root, &runtime::strings(&["gh", "auth", "status"]), 3.0, None, None);
-    let mut keychain = json!({});
     let keychain_supported = crate::platform::credential_store_supported();
-    if keychain_supported {
-        for svc in services_csv.split(',').map(str::trim).filter(|s| fast::is_valid_keychain_service(s)) {
-            keychain[svc] = json!(has_keychain_entry(root, svc));
+    let (lark, wecom_res, gh, git_creds, git_remotes, keychain) = std::thread::scope(|scope| {
+        let t_lark = scope.spawn(|| {
+            let installed = runtime::run(root, &runtime::strings(&["lark-cli", "--version"]), 3.0, None, None).code == 0;
+            let profiles = lark_profiles(root, installed);
+            (installed, profiles)
+        });
+        let t_wecom = scope.spawn(|| {
+            let installed = runtime::run(root, &runtime::strings(&["wecom-cli", "--version"]), 3.0, None, None).code == 0;
+            let profiles = wecom::discover_profiles(root, installed);
+            (installed, profiles)
+        });
+        let t_gh = scope.spawn(|| runtime::run(root, &runtime::strings(&["gh", "auth", "status"]), 3.0, None, None));
+        let t_cnb = scope.spawn(|| git_credential_fill(root, "https://cnb.cool").is_some());
+        let t_gh_cred = scope.spawn(|| git_credential_fill(root, "https://github.com").is_some());
+        let t_remotes = scope.spawn(|| discover_git_remotes(root));
+        let mut kc = json!({});
+        if keychain_supported {
+            for svc in services_csv.split(',').map(str::trim).filter(|s| fast::is_valid_keychain_service(s)) {
+                kc[svc] = json!(has_keychain_entry(root, svc));
+            }
         }
-    }
+        (
+            t_lark.join().unwrap_or_else(|_| (false, vec![])),
+            t_wecom.join().unwrap_or_else(|_| (false, vec![])),
+            t_gh.join().unwrap_or(runtime::Output { code: 127, stdout: String::new(), stderr: String::new() }),
+            (t_cnb.join().unwrap_or(false), t_gh_cred.join().unwrap_or(false)),
+            t_remotes.join().unwrap_or_else(|_| json!([])),
+            kc,
+        )
+    });
     Ok((200, json!({
         "ok": true, "macos": cfg!(target_os = "macos"), "keychain_supported": keychain_supported,
-        "lark_cli": {"installed": lark_installed, "profiles": lark_profiles(root, lark_installed)},
-        "wecom_cli": {"installed": wecom_installed, "profiles": wecom::discover_profiles(root, wecom_installed)},
+        "lark_cli": {"installed": lark.0, "profiles": lark.1},
+        "wecom_cli": {"installed": wecom_res.0, "profiles": wecom_res.1},
         "gh": {"installed": gh.code != 127, "authenticated": gh.code == 0},
         "github_device_flow_ready": default_github_client_id().is_some(),
-        "git_credentials": {"cnb": git_credential_fill(root, "https://cnb.cool").is_some(), "github": git_credential_fill(root, "https://github.com").is_some()},
-        "git_remotes": discover_git_remotes(root),
+        "git_credentials": {"cnb": git_creds.0, "github": git_creds.1},
+        "git_remotes": git_remotes,
         "keychain": keychain,
     })))
 }
@@ -313,7 +334,7 @@ pub fn test_collector(root: &Path, body: &Value) -> Result<Http> {
         "dingtalk" => {
             let client_id = s(&cfg["client_id"]).trim().to_string();
             if client_id.is_empty() { return Ok(error(400, "请先填写钉钉 Client ID (AppKey)")); }
-            let Some(secret) = git::token(root, cfg) else { return Ok(error(400, "未检测到钉钉 Client Secret（请存入 macOS 钥匙串或配置环境变量）")); };
+            let Some(secret) = git::token(root, cfg) else { return Ok(error(400, "未检测到钉钉 Client Secret（请存入系统凭据库或配置环境变量）")); };
             if let Err(err) = dingtalk::fetch_access_token(cfg, &client_id, &secret) { return Ok(error(400, format!("钉钉认证失败：{err}"))); }
             let msg = if cfg.get("stream_enabled").and_then(Value::as_bool).unwrap_or(true) {
                 match dingtalk::probe_stream_gateway(cfg, &client_id, &secret) {
@@ -594,6 +615,7 @@ fn start_cli_init(root: &Path, spec: CliInitSpec<'_>) -> Result<Http> {
     let mut env_map = runtime::environment(root);
     for (k, v) in spec.extra_env { env_map.insert(k, v); }
     let mut cmd = crate::platform::command(spec.bin, env_map.get("PATH").map(String::as_str));
+    crate::platform::configure_child(&mut cmd);
     cmd.args(&spec.args).envs(env_map).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,

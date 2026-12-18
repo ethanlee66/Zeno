@@ -38,12 +38,11 @@ pub fn find_binary(root: &Path) -> Result<PathBuf> {
     let cfg = runner_cfg(root);
     let configured = s(&cfg["binary"]);
     if let Some(raw) = trim_opt(Some(&configured)) {
-        let p = expand(raw);
-        if p.is_file() { return Ok(p); }
-        return Err(format!("config/runtime.json 配置的 agy binary 不存在：{}", p.display()));
+        return providers::resolve_binary(root, raw)
+            .ok_or_else(|| format!("config/runtime.json 配置的 agy binary 不存在：{}", expand(raw).display()));
     }
     providers::resolve_binary(root, "agy")
-        .ok_or_else(|| "未找到 agy CLI（已检查 PATH 与 ~/.local/bin/agy），请先安装 Antigravity CLI 或在 config/runtime.json 配置 task_runner.runners.agy.binary".into())
+        .ok_or_else(|| "未找到 agy CLI（已检查 PATH 与常用目录），请先安装 Antigravity CLI，或在「设置 → 常规 → 网络与快捷键」补充额外 PATH，或在 config/runtime.json 配置 task_runner.runners.agy.binary".into())
 }
 
 fn effort_option() -> ModelOptionDesc {

@@ -104,6 +104,8 @@ const brain = {
   fastOk: "Fast Brain 连通正常",
   fastFail: "Fast Brain 连通失败",
   fastDesc: "用于快速对话与摘要，不可用时回退主引擎",
+  fastPresets: "快捷预设：",
+  fastAutoEnabled: "Fast Brain 测试通过，已自动开启开关，请记得点「保存配置」生效。",
   enabled: "已启用",
   notEnabled: "未启用",
   baseUrlPlaceholder: "https://api.openai.com/v1 或 http://127.0.0.1:11434/v1",

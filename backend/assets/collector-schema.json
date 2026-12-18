@@ -48,7 +48,7 @@
       {"key": "base_url", "type": "string", "label": "GitLab 地址", "required": true, "placeholder": "https://gitlab.example.com"},
       {"key": "no_proxy", "type": "bool", "label": "绕过代理", "default": false, "help": "内网 GitLab 勾选，主机名会加入 NO_PROXY", "advanced": true},
       {"key": "env_var", "type": "string", "label": "Token 环境变量名", "placeholder": "ZENO_WORK_GITLAB_TOKEN", "help": "只填变量名，不要填 Token 本身", "advanced": true},
-      {"key": "keychain_service", "type": "string", "label": "Token 钥匙串服务名", "placeholder": "zeno-work-gitlab-token", "help": "macOS 钥匙串 service 名（通常自动管理，无需手动修改）", "advanced": true},
+      {"key": "keychain_service", "type": "string", "label": "Token 钥匙串服务名", "placeholder": "zeno-work-gitlab-token", "help": "系统凭据库 service 名（通常自动管理，无需手动修改）", "advanced": true},
       {"key": "local_repo_roots", "type": "string_list", "label": "本地仓库根目录", "placeholder": "/path/to/repos", "help": "扫描其下 git 仓库的近期提交与未提交改动", "section": "scope"},
       {"key": "recent_commit_hours", "type": "int", "label": "近期提交窗口（小时）", "placeholder": "72", "advanced": true}
     ]
@@ -60,7 +60,7 @@
       {"key": "host", "type": "string", "label": "CNB 地址", "placeholder": "https://cnb.cool", "advanced": true},
       {"key": "api_base", "type": "string", "label": "API 地址", "placeholder": "https://api.cnb.cool", "help": "留空则为 https://api.<host>", "advanced": true},
       {"key": "no_proxy", "type": "bool", "label": "绕过代理", "default": false, "advanced": true},
-      {"key": "keychain_service", "type": "string", "label": "Token 钥匙串服务名", "placeholder": "zeno-work-cnb-token", "help": "macOS 钥匙串 service 名（通常自动管理，无需手动修改）", "advanced": true},
+      {"key": "keychain_service", "type": "string", "label": "Token 钥匙串服务名", "placeholder": "zeno-work-cnb-token", "help": "系统凭据库 service 名（通常自动管理，无需手动修改）", "advanced": true},
       {"key": "env_var", "type": "string", "label": "Token 环境变量名", "placeholder": "ZENO_WORK_CNB_TOKEN", "help": "只填变量名，不要填 Token 本身", "advanced": true},
       {"key": "credential_workdir", "type": "string", "label": "git 凭据工作目录", "placeholder": "/path/to/some-repo", "help": "未配置 Token 时，在此目录执行 git credential fill 获取访问凭据", "advanced": true},
       {"key": "repos", "type": "string_list", "label": "关注仓库", "placeholder": "owner/repo"},
@@ -72,7 +72,7 @@
     "label": "GitHub",
     "fields": [
       {"key": "enabled", "type": "bool", "label": "启用"},
-      {"key": "keychain_service", "type": "string", "label": "Token 钥匙串服务名", "placeholder": "zeno-work-github-token", "help": "macOS 钥匙串 service 名（通常自动管理，无需手动修改）", "advanced": true},
+      {"key": "keychain_service", "type": "string", "label": "Token 钥匙串服务名", "placeholder": "zeno-work-github-token", "help": "系统凭据库 service 名（通常自动管理，无需手动修改）", "advanced": true},
       {"key": "repos", "type": "string_list", "label": "额外关注仓库", "placeholder": "owner/repo", "help": "留空时默认采集分配给你的 Issues / PR 与未读通知；填写后额外拉取指定仓库", "section": "scope"},
       {"key": "local_repo_roots", "type": "string_list", "label": "本地仓库根目录", "placeholder": "/path/to/repos", "help": "扫描其下 git 仓库的近期提交与未提交改动", "section": "scope"},
       {"key": "api_base", "type": "string", "label": "API 地址", "placeholder": "https://api.github.com", "help": "GitHub Enterprise 可填 https://github.example.com/api/v3", "advanced": true},
@@ -86,7 +86,7 @@
     "fields": [
       {"key": "enabled", "type": "bool", "label": "启用"},
       {"key": "client_id", "type": "string", "label": "Client ID (AppKey)", "required": true, "placeholder": "dingxxxxxxxxxxxxxxxx", "help": "钉钉开放平台企业内部应用的 Client ID / AppKey"},
-      {"key": "keychain_service", "type": "string", "label": "Client Secret 钥匙串服务名", "placeholder": "zeno-work-dingtalk-secret", "help": "macOS 钥匙串 service 名（通常自动管理，无需手动修改）", "advanced": true},
+      {"key": "keychain_service", "type": "string", "label": "Client Secret 钥匙串服务名", "placeholder": "zeno-work-dingtalk-secret", "help": "系统凭据库 service 名（通常自动管理，无需手动修改）", "advanced": true},
       {"key": "union_id", "type": "string", "label": "用户 UnionID（可选）", "placeholder": "xxxxxx", "help": "填写后可同步个人钉钉待办；留空时仅校验连接与 Stream 网关", "section": "scope"},
       {"key": "stream_enabled", "type": "bool", "label": "启用 Stream 模式校验", "default": true, "help": "测试连接与同步时校验钉钉 Stream 长连接网关权限（免公网 IP）", "section": "scope"},
       {"key": "collect_todos", "type": "bool", "label": "采集钉钉待办", "default": true, "advanced": true},
@@ -122,7 +122,7 @@
           {"value": "basic", "label": "Basic", "hint": "仅 https；服务器需开启基本认证", "show_if": {"provider": ["ews"]}}
         ]},
         {"key": "username", "type": "string", "label": "登录账号", "required": true, "placeholder": "you@example.com", "help": "EWS 可填 UPN（you@example.com）或 DOMAIN\\user"},
-        {"key": "keychain_service", "type": "string", "label": "密码钥匙串服务名", "placeholder": "zeno-mail-work-main", "help": "macOS 钥匙串 service 名，默认按「zeno-mail-<域>-<账号 ID>」自动生成；只填名称，不要填密码本身", "advanced": true},
+        {"key": "keychain_service", "type": "string", "label": "密码钥匙串服务名", "placeholder": "zeno-mail-work-main", "help": "系统凭据库 service 名，默认按「zeno-mail-<域>-<账号 ID>」自动生成；只填名称，不要填密码本身", "advanced": true},
         {"key": "env_var", "type": "string", "label": "密码环境变量名", "placeholder": "ZENO_WORK_MAIL_PASSWORD", "help": "只填变量名；设置后优先于钥匙串", "advanced": true},
         {"key": "folders", "type": "string_list", "label": "采集文件夹", "placeholder": "INBOX", "help": "留空默认收件箱 + 已发送", "section": "scope"},
         {"key": "include_sent", "type": "bool", "label": "采集已发送", "default": true, "section": "scope"},

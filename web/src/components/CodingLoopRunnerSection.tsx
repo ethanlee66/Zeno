@@ -8,7 +8,7 @@ import type { ToastFn } from "../utils/useTodoActions";
 import { FieldError, LabeledField, StatusDot } from "./FormBits";
 import { EMPTY_RUNNER_SELECTION, invalidateRunnerModelsCache, RunnerModelPicker, runnerModelLabel, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
 import { type CarryOverSuggestion, MODEL_KEYS, type ModelKey, sameModel, staleModelKeys } from "./runnerModelDefaults";
-import { Badge, Button, Collapsible, Input, Skeleton, Switch, Tooltip } from "./ui";
+import { Badge, Button, Collapsible, CopyIcon, Input, Skeleton, Switch, Tooltip } from "./ui";
 
 // Mirrors backend `runners::valid_runner_name`: 1–48 chars of a–z, 0–9, -, _, not starting with "-".
 const EXT_NAME_RE = /^[a-z0-9_][a-z0-9_-]{0,47}$/;
@@ -18,6 +18,19 @@ const TIMEOUT_MAX = 7200;
 /** Built-in runners with an owner `allow_spawn` switch in `task_runner.runners.<id>`, and its default when unset. */
 const SPAWN_DEFAULTS: Record<string, boolean> = { codex: true, agy: true, opencode: false };
 const PERM_RUNNERS = ["codex", "agy"] as const;
+const BUILTIN_BINARY_RUNNERS = [
+  { id: "codex", label: "Codex CLI" },
+  { id: "opencode", label: "OpenCode CLI" },
+  { id: "agy", label: "Antigravity CLI" },
+] as const;
+const RUNNER_INSTALL_CMD: Record<string, string> = {
+  codex: "npm install -g @openai/codex",
+  opencode: "npm install -g opencode-ai",
+};
+
+const binaryPathsOf = (rc: RunnersConfigResponse["runners_config"]): Record<string, string> => Object.fromEntries(
+  BUILTIN_BINARY_RUNNERS.map(({ id }) => [id, typeof rc?.[id]?.binary === "string" ? rc[id].binary : ""]),
+);
 
 const permModesOf = (rc: RunnersConfigResponse["runners_config"]): Record<string, RunnerPermissionMode> => Object.fromEntries(
   PERM_RUNNERS.map((id) => {
@@ -73,6 +86,8 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   const [external, setExternal] = useState<Record<string, ExternalRunnerConfig>>({});
   const [permModes, setPermModes] = useState<Record<string, RunnerPermissionMode>>(() => permModesOf(undefined));
   const [spawnFlags, setSpawnFlags] = useState<Record<string, boolean>>(() => spawnFlagsOf(undefined, permModesOf(undefined)));
+  const [binaryPaths, setBinaryPaths] = useState<Record<string, string>>(() => binaryPathsOf(undefined));
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [advOpen, setAdvOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [extName, setExtName] = useState("");
@@ -89,6 +104,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
     setExternal(res.external ?? {});
     setPermModes(nextPerms);
     setSpawnFlags(spawnFlagsOf(res.runners_config, nextPerms));
+    setBinaryPaths(binaryPathsOf(res.runners_config));
   };
 
   const load = useCallback(async () => {
@@ -106,13 +122,15 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   const timeoutInvalid = !inRange(timeoutStr, TIMEOUT_MIN, TIMEOUT_MAX);
   const savedPermModes = useMemo(() => permModesOf(data?.runners_config), [data]);
   const savedSpawnFlags = useMemo(() => spawnFlagsOf(data?.runners_config, savedPermModes), [data, savedPermModes]);
+  const savedBinaryPaths = useMemo(() => binaryPathsOf(data?.runners_config), [data]);
   const permModesChanged = PERM_RUNNERS.some((id) => permModes[id] !== savedPermModes[id]);
   const spawnFlagsChanged = Object.keys(SPAWN_DEFAULTS).some((id) => spawnFlags[id] !== savedSpawnFlags[id]);
+  const binaryPathsChanged = BUILTIN_BINARY_RUNNERS.some(({ id }) => (binaryPaths[id] ?? "").trim() !== (savedBinaryPaths[id] ?? "").trim());
   const dirty = useMemo(() => {
     if (!data) return false;
     return active !== data.active || timeoutStr !== String(data.timeout_secs) || JSON.stringify(external) !== JSON.stringify(data.external ?? {})
-      || spawnFlagsChanged || permModesChanged;
-  }, [data, active, timeoutStr, external, spawnFlagsChanged, permModesChanged]);
+      || spawnFlagsChanged || permModesChanged || binaryPathsChanged;
+  }, [data, active, timeoutStr, external, spawnFlagsChanged, permModesChanged, binaryPathsChanged]);
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   const rows = useMemo(() => {
@@ -158,7 +176,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
     setSaving(true); setErrorText("");
     try {
       let runnersConfig: Record<string, Record<string, unknown>> | undefined;
-      if (spawnFlagsChanged || permModesChanged) {
+      if (spawnFlagsChanged || permModesChanged || binaryPathsChanged) {
         runnersConfig = { ...(data?.runners_config ?? {}) };
         for (const id of Object.keys(SPAWN_DEFAULTS)) {
           if (spawnFlags[id] !== savedSpawnFlags[id] || (id in permModes && permModes[id] !== savedPermModes[id])) {
@@ -167,6 +185,16 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
         }
         for (const id of PERM_RUNNERS) {
           if (permModes[id] !== savedPermModes[id]) runnersConfig[id] = { ...(runnersConfig[id] ?? {}), permission_mode: permModes[id] };
+        }
+        for (const { id } of BUILTIN_BINARY_RUNNERS) {
+          const nextBin = (binaryPaths[id] ?? "").trim();
+          const prevBin = (savedBinaryPaths[id] ?? "").trim();
+          if (nextBin !== prevBin) {
+            const cur = { ...(runnersConfig[id] ?? {}) };
+            if (nextBin) cur.binary = nextBin;
+            else delete cur.binary;
+            runnersConfig[id] = cur;
+          }
         }
       }
       const res = await saveRunners({
@@ -248,6 +276,28 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
                         {!r.available && <span className="text-xs text-amber-700">{t.runnerUnavailable}</span>}
                       </span>
                       {!r.available && r.error && <span className="block text-xs text-amber-700">{r.error}</span>}
+                      {!r.available && r.builtin && RUNNER_INSTALL_CMD[r.id] && (
+                        <span className="mt-1 inline-flex flex-wrap items-center gap-1.5 rounded-md border border-amber-200/80 bg-amber-50/70 px-2 py-0.5 font-mono text-2xs text-stone-700" onClick={(e) => e.stopPropagation()}>
+                          <span className="font-sans text-amber-800">{t.runnerInstallPrefix}</span>
+                          <code className="select-all">{RUNNER_INSTALL_CMD[r.id]}</code>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void navigator.clipboard?.writeText(RUNNER_INSTALL_CMD[r.id]);
+                              setCopiedId(r.id);
+                              window.setTimeout(() => setCopiedId((cur) => (cur === r.id ? null : cur)), 1500);
+                            }}
+                            className="inline-flex cursor-pointer items-center gap-1 font-sans text-2xs font-medium text-indigo-600 hover:text-indigo-700"
+                          >
+                            <CopyIcon copied={copiedId === r.id} className="h-3 w-3" />
+                            <span>{copiedId === r.id ? t.runnerCopied : t.runnerCopyCmd}</span>
+                          </button>
+                        </span>
+                      )}
+                      {!r.available && r.id === "agy" && (
+                        <span className="block text-2xs text-stone-500">{t.runnerAgyInstallHint}</span>
+                      )}
                     </span>
                   </button>
                   {permMode !== null && (
@@ -315,12 +365,33 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
             </Button>
           </div>
 
+          <p className="text-2xs text-stone-500">{t.runnerPluginNote}</p>
+
           <Collapsible open={advExpanded}>
-            <div className="border-t border-stone-100 pt-3">
+            <div className="space-y-3 border-t border-stone-100 pt-3">
               <LabeledField label={t.runnerTimeout} hint={t.runnerTimeoutHint} error={timeoutInvalid ? t.outOfRange(TIMEOUT_MIN, TIMEOUT_MAX) : undefined}>
                 <Input size="sm" type="number" min={TIMEOUT_MIN} max={TIMEOUT_MAX} value={timeoutStr} error={timeoutInvalid} className="w-32 font-mono"
                   onChange={(e) => setTimeoutStr(e.target.value)} />
               </LabeledField>
+              <div className="space-y-2 border-t border-stone-100 pt-3">
+                <div>
+                  <div className="text-xs font-medium text-stone-700">{t.runnerBinaryTitle}</div>
+                  <p className="mt-0.5 text-2xs text-stone-500">{t.runnerBinaryHint}</p>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {BUILTIN_BINARY_RUNNERS.map(({ id, label }) => (
+                    <LabeledField key={id} label={label}>
+                      <Input
+                        size="sm"
+                        value={binaryPaths[id] ?? ""}
+                        onChange={(e) => setBinaryPaths((prev) => ({ ...prev, [id]: e.target.value }))}
+                        placeholder={t.runnerBinaryPlaceholder}
+                        className="font-mono"
+                      />
+                    </LabeledField>
+                  ))}
+                </div>
+              </div>
             </div>
           </Collapsible>
 

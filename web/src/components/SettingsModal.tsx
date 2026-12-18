@@ -24,12 +24,14 @@ const SECTION_ICONS: { id: SettingsSection; icon: typeof Activity }[] = [
 interface SettingsModalProps {
   open: boolean; section: SettingsSection; onSectionChange: (s: SettingsSection) => void; onClose: () => void;
   generalDirty?: boolean; domainsDirty?: boolean; brainDirty?: boolean; botDirty?: boolean; codingDirty?: boolean; statusDirty?: boolean;
+  attention?: Partial<Record<SettingsSection, boolean>>;
   general: ReactNode; domains: ReactNode; brain: ReactNode; bot: ReactNode; coding: ReactNode; evolution: ReactNode; status: ReactNode;
 }
 
 /** Global settings dialog opened from the sidebar settings link. Stays mounted (forceMount) to preserve unsaved drafts. */
 export function SettingsModal({
   open, section, onSectionChange, onClose, generalDirty = false, domainsDirty = false, brainDirty = false, botDirty = false, codingDirty = false, statusDirty = false,
+  attention,
   general, domains, brain, bot, coding, evolution, status,
 }: SettingsModalProps) {
   const dirty: Partial<Record<SettingsSection, boolean>> = { general: generalDirty, domains: domainsDirty, brain: brainDirty, bot: botDirty, coding: codingDirty, status: statusDirty };
@@ -66,7 +68,11 @@ export function SettingsModal({
                   <Icon className={`relative z-10 h-4 w-4 shrink-0 transition-colors duration-150 ${active ? "text-brand" : "text-stone-400"}`} />
                   <span className={`relative z-10 flex min-w-0 flex-1 items-center gap-1.5 truncate text-sm ${active ? "font-semibold" : "font-medium"}`}>
                     <span className="truncate">{label}</span>
-                    {dirty[id] && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" aria-label={t.common.unsavedDraft} />}
+                    {dirty[id] ? (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" aria-label={t.common.unsavedDraft} />
+                    ) : attention?.[id] ? (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                    ) : null}
                   </span>
                 </button>
               );

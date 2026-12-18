@@ -1,6 +1,6 @@
 // Settings → 任务会话 (CodingLoopPanel): config/events.json → coding_loop, plus the worktree tab.
 const coding = {
-  tabs: { settings: "通用设置", worktree: "工作区" },
+  tabs: { settings: "通用设置", worktree: "会话工作区与清理" },
   loadFailed: "任务会话设置加载失败",
   saveFailed: "任务会话设置保存失败",
   saved: "任务会话设置已保存",
@@ -66,6 +66,14 @@ const coding = {
   runnerPermFull: "全权限",
   runnerPermSandboxTip: "终端沙箱模式：限制本机端口与联网，适合纯本地代码修改与单测。",
   runnerPermFullTip: "全权限模式：关闭终端沙箱并免审批执行，支持联网、部署与 Chrome CDP。",
+  runnerCopyCmd: "复制命令",
+  runnerCopied: "已复制",
+  runnerInstallPrefix: "安装命令：",
+  runnerAgyInstallHint: "请先安装 Antigravity CLI（agy），或在下方「高级选项」指定可执行文件路径。",
+  runnerBinaryTitle: "自定义 CLI 路径（可选）",
+  runnerBinaryHint: "自动检测不到时可直接填可执行文件绝对路径（如 C:\\Users\\you\\AppData\\Roaming\\npm\\codex.cmd），留空则自动探测 PATH。",
+  runnerBinaryPlaceholder: "留空自动检测",
+  runnerPluginNote: "需要使用 Claude Code 或其他自定义 Agent？点击右下角「添加外部插件」按 zeno-runner-v1 协议接入。",
   modelsTitle: (runner: string | null) => (runner ? `${runner} 默认模型` : "默认模型"),
   modelsHelp: "按任务类型默认选用，批准前可在卡片上改选。",
   modelsLoadFailed: "加载执行器的模型列表失败",

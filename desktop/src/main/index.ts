@@ -420,6 +420,7 @@ async function resolveOrPickWorkspace(): Promise<WorkspaceLocation | null> {
 }
 
 const tildify = (p: string): string => {
+  if (process.platform === "win32") return p;
   const home = os.homedir();
   if (p === home) return "~";
   return p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p;

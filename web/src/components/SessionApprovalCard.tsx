@@ -59,7 +59,7 @@ const SESSION_DIR_OPTION = "__session_dir__";
 const isTaskSession = (p: ActionProposal) => (p.payload.task_session_version ?? 0) >= 1;
 /** The card's own `<state>/session-workspaces/<domain>/<id>` folder (a custom non-git directory is also `session_dir`, but not this). */
 const isOwnSessionDir = (p: ActionProposal) =>
-  isTaskSession(p) && p.payload.workspace_kind === "session_dir" && p.payload.repo_path.replace(/\/+$/, "").endsWith(`/${p.domain}/${p.id}`);
+  isTaskSession(p) && p.payload.workspace_kind === "session_dir" && p.payload.repo_path.replace(/\\/g, "/").replace(/\/+$/, "").endsWith(`/${p.domain}/${p.id}`);
 const plainTitle = (raw: string) => stripMarkdownToPlain(raw) || raw.trim();
 /** Default models (design task-sessions.md §16): a session folder is a non-code task, anything else a code task. */
 const typeOfKind = (kind: string | undefined): TaskType => (kind === "session_dir" ? "general" : "code");

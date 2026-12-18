@@ -577,7 +577,7 @@ export function DomainsConfigPanel({ onToast, onChanged, onDirtyChange }: {
           domain={editingDomain} tab={editing.tab} onTabChange={(tab) => setEditing((prev) => (prev ? { ...prev, tab } : prev))} isNew={!baselineIds.has(editingDomain.id)}
           isDirty={isDomainDirty(editingDomain)} anyDirty={anyDirty} saving={saving} baseline={cfg.domains.find((b) => b.id === editingDomain.id)}
           others={draft.domains.filter((o) => o.id !== editingDomain.id)} usage={cfg.usage[editingDomain.id] ?? EMPTY_USAGE} sources={draft.sources[editingDomain.id]} savedSources={cfg.sources[editingDomain.id]}
-          schema={cfg.collector_schema} wechatCount={wechatFor(editingDomain.id).names.length} error={saveError?.domainId === editingDomain.id ? saveError : null}
+          schema={cfg.collector_schema} wechatCount={wechatFor(editingDomain.id).names.length} error={saveError && (!saveError.domainId || saveError.domainId === editingDomain.id) ? saveError : null}
           wechatEditor={<DomainBucketsEditor domainId={editingDomain.id} registry={draftRegistry} buckets={draft.buckets} derivedDefault={normalizedDraftBuckets.default_bucket} defaultDomainLabel={draftRegistry.labelOf(draftRegistry.defaultId)} savedNames={savedNames} renames={renames} highlightBucket={editing.bucket} error={saveError?.domainId === editingDomain.id && saveError.field?.startsWith("buckets") ? saveError : null} confirm={confirm} onChange={setBuckets} />}
           onPatch={(patch) => patchDomain(editingDomain.id, patch)} onCollector={(t, v) => setCollector(editingDomain.id, t, v)}
           onMakeDefault={() => void changeDefault(editingDomain.id)} onSave={async () => { if (await save()) setEditing(null); }} onClose={() => setEditing(null)}
@@ -849,7 +849,13 @@ function DomainEditDialog({
                   <div className="px-2.5 py-1 text-xs font-medium text-stone-400">{tg.pickCollector}</div>
                   <div className="space-y-0.5">
                     {unconfiguredTypes.map((type) => (
-                      <button key={type} type="button" onClick={() => { onCollector(type, newCollectorValue(schema[type])); onTabChange(`collector:${type}`); setAddSourceOpen(false); }}
+                      <button key={type} type="button" onClick={() => {
+                        const cliMissing = (type === "feishu" && discovery != null && !discovery.lark_cli.installed)
+                          || (type === "wecom" && discovery != null && !discovery.wecom_cli?.installed);
+                        onCollector(type, newCollectorValue(schema[type], !cliMissing));
+                        onTabChange(`collector:${type}`);
+                        setAddSourceOpen(false);
+                      }}
                         className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-stone-700 transition hover:bg-stone-100 hover:text-stone-950">
                         <span className="flex items-center gap-1.5">
                           {type === "mail" ? <Mail className="h-3.5 w-3.5 text-stone-400" /> : <Plus className="h-3.5 w-3.5 text-stone-400" />}
@@ -939,7 +945,7 @@ function DomainEditDialog({
                   : anyDirty ? <span className="inline-flex items-center gap-1.5 text-amber-700"><span className="h-1.5 w-1.5 rounded-full bg-amber-400" />{tg.otherDirty}</span> : null}
               </span>
               <div className="flex items-center gap-1.5">
-                <Button variant={anyDirty ? "secondary" : "primary"} size="sm" onClick={onClose}>{tg.done}</Button>
+                <Button variant={anyDirty ? "secondary" : "primary"} size="sm" onClick={onClose}>{anyDirty ? tg.closeDraft : tg.done}</Button>
                 {anyDirty && <Button variant="primary" size="sm" loading={saving} onClick={() => void handleDialogSave()}>{saving ? tg.saving : tg.saveChanges}</Button>}
               </div>
             </div>
@@ -1004,9 +1010,9 @@ function AliasInput({ aliases, inUse, ownSpellings, otherSpellings, error, onCha
   );
 }
 
-/** A freshly added collector: enabled, with its object lists (e.g. mail accounts) present but empty. */
-function newCollectorValue(entry: CollectorSchemaEntry | undefined): Record<string, unknown> {
-  const out: Record<string, unknown> = { enabled: true };
+/** A freshly added collector: enabled unless its CLI is not installed yet, with its object lists (e.g. mail accounts) present but empty. */
+function newCollectorValue(entry: CollectorSchemaEntry | undefined, enabled = true): Record<string, unknown> {
+  const out: Record<string, unknown> = { enabled };
   for (const f of entry?.fields ?? []) if (f.type === "object_list") out[f.key] = [];
   return out;
 }
@@ -1163,7 +1169,7 @@ function CollectorBlock({ type, domainId, domainLabel, schema, value, savedValue
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {type !== "mail" && (
-            <Button variant="secondary" size="xs" disabled={testing} onClick={() => void runTest()}>
+            <Button variant="secondary" size="xs" disabled={testing || (type === "feishu" && discovery != null && !discovery.lark_cli.installed) || (type === "wecom" && discovery != null && !discovery.wecom_cli?.installed)} onClick={() => void runTest()}>
               <PlugZap className={`h-3 w-3 ${testing ? "animate-pulse" : ""}`} />{testing ? tc.testing : tc.testConnection}
             </Button>
           )}
@@ -1191,10 +1197,14 @@ function CollectorBlock({ type, domainId, domainLabel, schema, value, savedValue
         )}
         {listFields.map(renderList)}
         {type === "feishu" && (
-          <FeishuAuthBanner domainId={domainId} profile={typeof value.profile === "string" ? value.profile.trim() : ""} larkInstalled={discovery?.lark_cli.installed ?? true} profiles={discovery?.lark_cli.profiles ?? []} onSelectProfile={(p) => setField("profile", p)} onRefreshDiscovery={onRefreshDiscovery} />
+          discovery === null
+            ? <Skeleton className="h-16 w-full rounded-xl" />
+            : <FeishuAuthBanner domainId={domainId} profile={typeof value.profile === "string" ? value.profile.trim() : ""} larkInstalled={discovery.lark_cli.installed} profiles={discovery.lark_cli.profiles ?? []} onSelectProfile={(p) => onChange({ ...value, profile: p, enabled: true })} onRefreshDiscovery={onRefreshDiscovery} />
         )}
         {type === "wecom" && (
-          <WecomAuthBanner domainId={domainId} profile={typeof value.profile === "string" ? value.profile.trim() : ""} configDir={typeof value.config_dir === "string" ? value.config_dir.trim() : ""} installed={discovery?.wecom_cli?.installed ?? true} profiles={discovery?.wecom_cli?.profiles ?? []} onSelectProfile={(p) => setField("profile", p)} onRefreshDiscovery={onRefreshDiscovery} />
+          discovery === null
+            ? <Skeleton className="h-16 w-full rounded-xl" />
+            : <WecomAuthBanner domainId={domainId} profile={typeof value.profile === "string" ? value.profile.trim() : ""} configDir={typeof value.config_dir === "string" ? value.config_dir.trim() : ""} installed={discovery.wecom_cli?.installed ?? false} profiles={discovery.wecom_cli?.profiles ?? []} onSelectProfile={(p) => onChange({ ...value, profile: p, enabled: true })} onRefreshDiscovery={onRefreshDiscovery} />
         )}
         {schema.fields.some((f) => f.key === "keychain_service") && (type !== "wecom" || value.stream_enabled === true || Boolean(typeof value.bot_id === "string" && value.bot_id.trim())) && (
           <CollectorAuthBanner
@@ -1403,7 +1413,7 @@ function FeishuAuthBanner({ domainId, profile, larkInstalled, profiles, onSelect
   }
 
   if (!larkInstalled) {
-    const installCmd = "npm install -g @larksuiteoapi/lark-cli";
+    const installCmd = "npm install -g @larksuite/cli";
     return (
       <div className="space-y-2 rounded-lg border border-amber-200/80 bg-amber-50/70 p-3 text-xs text-amber-900">
         <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-medium">{tf.notInstalled}</span><Button variant="soft" size="xs" onClick={onRefreshDiscovery}><RefreshCw className="h-3 w-3" />{tf.redetect}</Button></div>

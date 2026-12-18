@@ -306,6 +306,8 @@ const ask = {
     effortLabel: (label: string, desc: string) => `${label}（${desc}）`,
     default: "默认",
     cliDefaultModel: "CLI 默认模型",
+    noEngineBtn: "未配置 AI 引擎 · 去设置",
+    noEngineTip: "问 Zeno 需要本机 Claude / Antigravity CLI，或在「AI 引擎 → Fast Brain」配置 API Key / Ollama。",
     providerDefault: (provider: string) => `${provider} 默认`,
     permFull: "全权限",
     permReview: "逐项确认",

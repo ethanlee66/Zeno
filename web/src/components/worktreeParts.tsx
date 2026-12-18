@@ -8,9 +8,9 @@ export function formatSize(bytes: number): string {
   return `${formatNumber(mb, { maximumFractionDigits: mb >= 10 ? 0 : 1 })} MB`;
 }
 
-/** `/Users/<name>/…` → `~/…`; keeps the last few segments readable. */
-export const shortPath = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, "~");
-export const baseName = (p: string) => p.split("/").filter(Boolean).pop() ?? p;
+/** `/Users/<name>/…` or `C:\Users\<name>\…` → `~/…`; keeps the last few segments readable. */
+export const shortPath = (p: string) => p.replace(/^\/(Users|home)\/[^/]+/, "~").replace(/^[A-Za-z]:\\Users\\[^\\]+/i, "~");
+export const baseName = (p: string) => p.split(/[/\\]/).filter(Boolean).pop() ?? p;
 
 export const DomainChip = ({ domain }: { domain: string }) => {
   const domains = useDomains();

@@ -10,7 +10,7 @@ import { errMsg } from "../utils/common";
 import { cn } from "../utils/cn";
 import { ReclaimDialog, itemLabel, reasonText } from "./ReclaimDialog";
 import { Badge, Button, Checkbox, Collapsible, CopyIcon, Skeleton, Tooltip } from "./ui";
-import { DomainChip, formatSize, shortPath } from "./worktreeParts";
+import { baseName, DomainChip, formatSize, shortPath } from "./worktreeParts";
 
 const POLL_MS = 3000;
 /** Blockers already shown by the inventory's own badges (merged / dirty / locked / folder match / unlinked). */
@@ -75,7 +75,7 @@ function Row({ w, pending, selected, confirming, onToggle, onConfirm, onCancel }
 }) {
   const t = useT().worktrees;
   const changed = w.dirty ? w.dirty.modified + w.dirty.untracked : 0;
-  const name = w.branch ?? w.path.split("/").pop() ?? w.path;
+  const name = w.branch ?? baseName(w.path);
   return (
     <li className="flex items-start gap-3 px-4 py-2.5">
       <SelectBox checked={selected} disabled={!(w.reclaimable || w.confirmable) || !w.head} onChange={onToggle} />

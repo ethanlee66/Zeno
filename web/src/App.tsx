@@ -301,7 +301,7 @@ export default function App() {
     <MotionConfig reducedMotion="user">
     <TooltipProvider>
       <div className="flex h-dvh flex-col overflow-hidden bg-shell text-stone-900 lg:flex-row lg:p-2">
-        <Toaster theme={theme} position="bottom-right" richColors closeButton toastOptions={{ className: "text-xs font-medium" }} />
+        <Toaster theme={theme} position="top-center" richColors closeButton toastOptions={{ className: "text-xs font-medium" }} />
         <Sidebar
           activeView={view} onViewChange={setView}
           activeSegment={todaySegment} onSegmentChange={setTodaySegment}
@@ -375,7 +375,10 @@ export default function App() {
 
         <WelcomePanel
           open={welcomeOpen}
+          isDesktop={Boolean(desktopInfo)}
           onSetup={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("domains"); }}
+          onSetupBrain={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("brain"); }}
+          onSetupRunner={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("coding"); }}
           onHide={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); }}
           onDismiss={() => { writeWelcomeDismissed(true); setWelcomeDismissed(true); setWelcomeManualOpen(false); }}
         />
@@ -383,6 +386,7 @@ export default function App() {
           <SettingsModal
             open={settingsOpen} section={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}
             generalDirty={generalDirty} domainsDirty={domainsDirty} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
+            attention={{ domains: Boolean(data?.first_run), status: Boolean(data?.health?.alerts?.length) }}
             general={(
               <GeneralSettingsPanel
                 data={data}

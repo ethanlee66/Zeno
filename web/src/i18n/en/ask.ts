@@ -304,6 +304,8 @@ const ask = {
     effortLabel: (label: string, desc: string) => `${label} (${desc})`,
     default: "Default",
     cliDefaultModel: "CLI default model",
+    noEngineBtn: "No AI engine · Set up",
+    noEngineTip: "Ask Zeno requires local Claude / Antigravity CLI, or an API key / Ollama under AI Engine → Fast Brain.",
     providerDefault: (provider: string) => `${provider} default`,
     permFull: "Full access",
     permReview: "Approve each",

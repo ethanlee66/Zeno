@@ -27,7 +27,8 @@ const sameInput = (a: TaskInputRef, b: TaskInputRef) => a.kind === b.kind && (a.
 const inputKey = (it: TaskInputRef) => `${it.kind}|${it.path ?? ""}|${it.session ?? ""}|${it.id ?? ""}|${it.source_id ?? ""}|${it.attachment_id ?? ""}|${it.proposal ?? ""}|${it.index ?? ""}`;
 /** Collected source-message attachments (third-party content) are listed apart from the owner's own inputs. */
 export const isThirdParty = (it: TaskInputRef) => it.kind === "source_attachment" || Boolean(it.third_party);
-const baseName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
+const baseName = (p: string) => p.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || p;
+const isAbsolutePath = (p: string) => p.startsWith("/") || p.startsWith("~/") || p.startsWith("~\\") || /^[A-Za-z]:[/\\]/.test(p) || /^\\\\[^\\]+\\[^\\]+/.test(p);
 /** Trimmed, de-duplicated checklist as the approve endpoint expects it. */
 export const cleanAcceptance = (items: string[]) => Array.from(new Set(items.map((s) => s.trim()).filter(Boolean))).slice(0, MAX_ACCEPTANCE);
 /** `[文件] 标题` is how WeChat attachments appear in message text. */
@@ -444,7 +445,7 @@ export function InputsEditor({ domain, items, onChange, disabled, sessionDir, so
   function addPath() {
     const p = path.trim();
     if (!p) return;
-    if (!p.startsWith("/") && !p.startsWith("~/")) { setErr(tc.inputNeedAbsolute); return; }
+    if (!isAbsolutePath(p)) { setErr(tc.inputNeedAbsolute); return; }
     if (items.length >= MAX_INPUTS) { setErr(tc.inputMax(MAX_INPUTS)); return; }
     const next: TaskInputRef = { kind: "local_file", path: p, name: baseName(p), size: UNCHECKED_SIZE };
     if (items.some((x) => sameInput(x, next))) { setErr(tc.inputDuplicate); return; }
