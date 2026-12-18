@@ -147,12 +147,12 @@ export function WelcomePanel({ open, onSetup, onDismiss, onHide }: { open: boole
 export function DemoBanner() {
   const t = useT().onboarding.demo;
   return (
-    <div role="status" className="flex shrink-0 flex-wrap items-center justify-center gap-x-2 gap-y-0.5 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-center text-xs text-amber-900">
-      <FlaskConical className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+    <div role="status" className="flex shrink-0 flex-wrap items-center justify-center gap-x-2 gap-y-0.5 border-b border-brand-border/80 bg-brand-tint/70 px-3 py-1.5 text-center text-xs text-brand-ink">
+      <FlaskConical className="h-3.5 w-3.5 shrink-0 text-brand" />
       <span className="min-w-0">{t.banner}</span>
       <Popover>
         <PopoverTrigger asChild>
-          <button type="button" className="font-medium underline underline-offset-2 hover:text-amber-700">{t.howTo}</button>
+          <button type="button" className="font-medium underline underline-offset-2 hover:text-brand-hover">{t.howTo}</button>
         </PopoverTrigger>
         <PopoverContent align="center" className="w-80 max-w-[calc(100vw-2rem)] space-y-2 p-3">
           <p className="text-xs leading-relaxed text-stone-600">{t.howToBody}</p>

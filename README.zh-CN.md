@@ -33,7 +33,7 @@
 
 <div align="center">
   <img src="docs/assets/console-today-zh.png" alt="Zeno 控制台 — 今日聚焦视图" width="100%" />
-  <p><em>今日聚焦（Today Focus）驾驶舱 —— 多域筛选、跨域优先级待办、到期提醒与 AI 建议下一步。</em></p>
+  <p><em>今日聚焦（Today Focus）驾驶舱 —— 可折叠侧边栏与自定义工作域图标、全局命令搜索（⌘K / Ctrl+K）、跨域优先级待办、到期提醒与 AI 建议下一步。</em></p>
 </div>
 
 ---
@@ -69,6 +69,16 @@
     <td width="50%" valign="top">
       <h3>📓 按域接入本地 Obsidian 库</h3>
       <p>为每个域绑定独立本地 Obsidian 库（<code>config/notes.json</code>），支持增量全文索引、MCP 笔记检索与读写、一键导出回复与任务交付、修改已有笔记走审批提案，以及可选的只读记忆镜像。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎨 深浅主题、全局搜索与防误触快捷键</h3>
+      <p>支持浅色 / 深色 / 跟随系统与 4 套品牌强调色、列表密度调节、可平滑折叠的图标窄栏与低饱和可编辑工作域图标、全局搜索浮窗（<code>⌘K</code> / <code>Ctrl+K</code>）及防误触组合键。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔔 免打扰提醒、运行环境与一键导出</h3>
+      <p>在「设置 → 通用」可视化配置免打扰时段、提醒优先级门槛、托盘驻留、自定义全局唤醒快捷键、HTTP 代理与时区，并支持一键导出全部待办与长期记忆（Markdown / JSON，不含凭据）。</p>
     </td>
   </tr>
 </table>
@@ -138,7 +148,7 @@ zeno-status   # 状态面板
 ```mermaid
 flowchart LR
     subgraph Sources["外部信号源（只读）"]
-        S1["飞书 · 钉钉 · 微信队列"]
+        S1["飞书 · 企业微信 · 钉钉 · 微信队列"]
         S2["GitHub · GitLab · CNB · 本地 Git"]
         S3["IMAP · Exchange EWS 邮件"]
     end
@@ -180,7 +190,7 @@ flowchart LR
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/console-settings-zh.png" alt="域与数据源设置" width="100%" />
-      <p align="center"><strong>域与数据源</strong> —— 域、采集器、隔离规则与按域 Obsidian 本地库配置。</p>
+      <p align="center"><strong>设置与域管理</strong> —— 通用偏好（深浅主题、免打扰、代理时区、快捷键与导出）、域采集器、隔离规则与按域 Obsidian 本地库配置。</p>
     </td>
   </tr>
 </table>

@@ -1,0 +1,174 @@
+/* Zeno Dark Mode Tailwind Palette Remaps & Surface Overrides.
+ * Remaps Tailwind v4 CSS variables so opacity modifiers (/60, /80), gradients (from-/via-/to-),
+ * borders, rings, and hover states stay WCAG AA legible in dark mode without breaking solid buttons. */
+
+:root[data-theme="dark"] {
+  /* Neutral safety net: keep slate/zinc/gray/neutral aligned with the inverted stone scale */
+  --color-slate-50: #15171d;
+  --color-slate-100: #22252f;
+  --color-slate-200: #2d313e;
+  --color-slate-300: #3d4253;
+  --color-slate-400: #8f94a8;
+  --color-slate-500: #a5aab9;
+  --color-slate-600: #c1c5d4;
+  --color-slate-700: #d8dbe5;
+  --color-slate-800: #e9ebf2;
+  --color-slate-900: #f2f3f7;
+  --color-slate-950: #f8f9fc;
+
+  --color-zinc-50: #15171d;
+  --color-zinc-100: #22252f;
+  --color-zinc-200: #2d313e;
+  --color-zinc-300: #3d4253;
+  --color-zinc-400: #8f94a8;
+  --color-zinc-500: #a5aab9;
+  --color-zinc-600: #c1c5d4;
+  --color-zinc-700: #d8dbe5;
+  --color-zinc-800: #e9ebf2;
+  --color-zinc-900: #f2f3f7;
+  --color-zinc-950: #f8f9fc;
+
+  /* Chromatic soft surfaces (50/100/200/300) and dark-surface inks (700/800/900/950).
+   * Mid shades (400/500/600, plus rose-700 & indigo-700) stay saturated for dots and solid buttons. */
+  --color-amber-50: #292012;
+  --color-amber-100: #3b2c15;
+  --color-amber-200: #5c431c;
+  --color-amber-300: #7a5822;
+  --color-amber-700: #fbbf24;
+  --color-amber-800: #fcd34d;
+  --color-amber-900: #fde68a;
+  --color-amber-950: #fef3c7;
+
+  --color-rose-50: #2e151d;
+  --color-rose-100: #421c28;
+  --color-rose-200: #66263a;
+  --color-rose-300: #8a324d;
+  --color-rose-900: #fecdd3;
+
+  --color-emerald-50: #112620;
+  --color-emerald-100: #18382e;
+  --color-emerald-200: #225444;
+  --color-emerald-700: #6ee7b7;
+  --color-emerald-800: #86efac;
+  --color-emerald-900: #a7f3d0;
+  --color-emerald-950: #d1fae5;
+
+  --color-indigo-50: #191c33;
+  --color-indigo-100: #23284a;
+  --color-indigo-200: #343c70;
+  --color-indigo-300: #4c5699;
+  --color-indigo-800: #c7d2fe;
+  --color-indigo-900: #e0e7ff;
+
+  --color-violet-50: #201933;
+  --color-violet-100: #2e234a;
+  --color-violet-200: #463570;
+  --color-violet-600: #a78bfa;
+  --color-violet-700: #c4b5fd;
+  --color-violet-800: #ddd6fe;
+
+  --color-blue-50: #132138;
+  --color-blue-100: #1b2f4f;
+  --color-blue-200: #284673;
+  --color-blue-300: #3b63a0;
+  --color-blue-500: #60a5fa;
+  --color-blue-600: #60a5fa;
+  --color-blue-700: #93c5fd;
+  --color-blue-800: #bfdbfe;
+  --color-blue-900: #dbeafe;
+
+  --color-sky-50: #102438;
+  --color-sky-200: #1e4b6e;
+  --color-sky-700: #7dd3fc;
+}
+
+/* ==================== White Surface & Gradient Overrides (Preserving text-white) ==================== */
+
+:root[data-theme="dark"] .bg-white { background-color: var(--surface-card); }
+:root[data-theme="dark"] .bg-white\/95 { background-color: color-mix(in srgb, var(--surface-card) 95%, transparent); }
+:root[data-theme="dark"] .bg-white\/90 { background-color: color-mix(in srgb, var(--surface-card) 90%, transparent); }
+:root[data-theme="dark"] .bg-white\/80 { background-color: color-mix(in srgb, var(--surface-card) 82%, transparent); }
+:root[data-theme="dark"] .bg-white\/75 { background-color: color-mix(in srgb, var(--surface-card) 75%, transparent); }
+:root[data-theme="dark"] .bg-white\/70 { background-color: color-mix(in srgb, var(--surface-card) 70%, transparent); }
+:root[data-theme="dark"] .bg-white\/60 { background-color: color-mix(in srgb, var(--surface-card) 60%, transparent); }
+:root[data-theme="dark"] .hover\:bg-white:hover,
+:root[data-theme="dark"] .hover\:bg-white\/95:hover { background-color: var(--surface-pill); }
+:root[data-theme="dark"] .hover\:bg-white\/70:hover { background-color: color-mix(in srgb, var(--surface-pill) 75%, transparent); }
+:root[data-theme="dark"] .focus\:bg-white:focus { background-color: var(--surface-card); }
+:root[data-theme="dark"] .ring-white { --tw-ring-color: var(--surface-sidebar); }
+:root[data-theme="dark"] .border-white { border-color: var(--surface-card); }
+:root[data-theme="dark"] .from-white { --tw-gradient-from: var(--surface-card); }
+:root[data-theme="dark"] .via-white\/85 { --tw-gradient-via: color-mix(in srgb, var(--surface-card) 85%, transparent); }
+:root[data-theme="dark"] .to-white { --tw-gradient-to: var(--surface-card); }
+
+/* Elevate active segmented pill above the pill track in dark mode */
+:root[data-theme="dark"] .bg-pill .bg-white.shadow-pill-active {
+  background-color: #343948;
+}
+
+/* Preserve crisp white controls inside permanently dark EffortSlider */
+:root[data-theme="dark"] .bg-\[\#0a0d14\] .bg-white { background-color: #ffffff; }
+:root[data-theme="dark"] .bg-\[\#0a0d14\] .bg-white\/90 { background-color: rgb(255 255 255 / 0.9); }
+:root[data-theme="dark"] .bg-\[\#0a0d14\] .ring-white { --tw-ring-color: #ffffff; }
+
+/* Warm cream surfaces in AskZenoWorkspace */
+:root[data-theme="dark"] .bg-\[\#faf9f6\] { background-color: var(--surface-subtle); }
+:root[data-theme="dark"] .bg-\[\#fdfcfa\]\/90 { background-color: color-mix(in srgb, var(--surface-sidebar) 90%, transparent); }
+
+/* Subtle dark-on-light hover washes flipped to white washes */
+:root[data-theme="dark"] .hover\:bg-black\/5:hover,
+:root[data-theme="dark"] .hover\:bg-black\/\[0\.05\]:hover,
+:root[data-theme="dark"] .hover\:bg-black\/\[0\.06\]:hover { background-color: rgb(255 255 255 / 0.08); }
+:root[data-theme="dark"] .bg-black\/\[0\.08\],
+:root[data-theme="dark"] .bg-black\/10 { background-color: rgb(255 255 255 / 0.12); }
+
+/* ==================== Inverted Dark Pills, Code Blocks & Modal Backdrops ==================== */
+
+:root[data-theme="dark"] .bg-stone-900.text-white,
+:root[data-theme="dark"] .bg-stone-800.text-white,
+:root[data-theme="dark"] .bg-stone-900.text-white .text-white,
+:root[data-theme="dark"] .bg-stone-800.text-white .text-white {
+  color: #15171d;
+}
+:root[data-theme="dark"] .bg-stone-900.text-white .bg-white\/20 {
+  background-color: rgb(21 23 29 / 0.14);
+}
+:root[data-theme="dark"] .bg-stone-900.text-stone-100 {
+  background-color: #111318;
+  color: #eceef4;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+:root[data-theme="dark"] .bg-stone-900.text-stone-100 .text-stone-300 {
+  color: #a5aab9;
+}
+:root[data-theme="dark"] .bg-stone-900.text-stone-100 .hover\:bg-stone-700:hover {
+  background-color: #252832;
+}
+:root[data-theme="dark"] .bg-stone-900\/25 { background-color: rgb(0 0 0 / 0.55); }
+:root[data-theme="dark"] .bg-stone-900\/30 { background-color: rgb(0 0 0 / 0.62); }
+:root[data-theme="dark"] .bg-stone-900\/35 { background-color: rgb(0 0 0 / 0.66); }
+:root[data-theme="dark"] .bg-stone-900\/65 { background-color: rgb(0 0 0 / 0.78); }
+:root[data-theme="dark"] .hover\:bg-stone-900\/85:hover { background-color: rgb(0 0 0 / 0.9); }
+
+/* ==================== Chromatic Text & Border Overrides for Button-Shared Shades ==================== */
+
+:root[data-theme="dark"] .text-amber-600 { color: #fbbf24; }
+:root[data-theme="dark"] .text-amber-600\/75 { color: rgb(251 191 36 / 0.8); }
+
+:root[data-theme="dark"] .text-rose-600,
+:root[data-theme="dark"] .hover\:text-rose-600:hover { color: #fb7185; }
+:root[data-theme="dark"] .text-rose-700,
+:root[data-theme="dark"] .hover\:text-rose-700:hover { color: #fda4af; }
+
+:root[data-theme="dark"] .text-emerald-600,
+:root[data-theme="dark"] .hover\:text-emerald-600:hover { color: #34d399; }
+:root[data-theme="dark"] .border-emerald-300,
+:root[data-theme="dark"] .border-emerald-300\/85 { border-color: #2b6e57; }
+
+:root[data-theme="dark"] .text-indigo-600,
+:root[data-theme="dark"] .group:hover .group-hover\:text-indigo-600 { color: #a5b4fc; }
+:root[data-theme="dark"] .text-indigo-700,
+:root[data-theme="dark"] .hover\:text-indigo-700:hover { color: #c7d2fe; }
+:root[data-theme="dark"] .text-indigo-700\/80 { color: rgb(199 210 254 / 0.85); }
+:root[data-theme="dark"] .hover\:text-indigo-800:hover,
+:root[data-theme="dark"] .hover\:text-indigo-900:hover { color: #e0e7ff; }

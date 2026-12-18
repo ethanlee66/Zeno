@@ -74,18 +74,18 @@ export function EnginePicker({
   ].filter(Boolean).join(" · ");
 
   const AccessIcon = accessInfo.tone === "full_access" ? ShieldAlert : accessInfo.tone === "approval" ? ShieldCheck : accessInfo.tone === "fast" ? Zap : Shield;
-  const accessIconCls = accessInfo.tone === "full_access" ? "text-amber-600" : accessInfo.tone === "fast" ? "text-amber-500" : "text-zinc-500";
+  const accessIconCls = accessInfo.tone === "full_access" ? "text-amber-600" : accessInfo.tone === "fast" ? "text-amber-500" : "text-stone-500";
 
   const footerLeft = showEffort && value.effort ? (
     <Tooltip content={t.clearEffortTip}>
-      <button type="button" onClick={() => onChange({ ...value, effort: "" })} className="text-xs text-zinc-400 opacity-0 transition hover:text-zinc-700 group-hover/footer:opacity-100 focus-visible:opacity-100">
+      <button type="button" onClick={() => onChange({ ...value, effort: "" })} className="text-xs text-stone-400 opacity-0 transition hover:text-stone-700 group-hover/footer:opacity-100 focus-visible:opacity-100">
         {t.resetDefault}
       </button>
     </Tooltip>
   ) : showEffort ? (
-    <span className="text-xs text-zinc-400">{t.cliDefaultEffort}</span>
+    <span className="text-xs text-stone-400">{t.cliDefaultEffort}</span>
   ) : isLocalCli && current.efforts.length > 0 ? (
-    <span className="text-xs text-zinc-400">{current.effort_needs_model && !value.model ? t.needsModel : t.builtInEffort}</span>
+    <span className="text-xs text-stone-400">{current.effort_needs_model && !value.model ? t.needsModel : t.builtInEffort}</span>
   ) : null;
 
   return (
@@ -101,12 +101,12 @@ export function EnginePicker({
           <PopoverTrigger asChild>
             <button
               type="button" disabled={disabled} aria-label={t.pickAria}
-              className={`inline-flex h-[30px] min-w-0 max-w-[240px] items-center gap-1.5 rounded-[8px] px-2 text-xs transition disabled:cursor-default disabled:opacity-50 ${open ? "bg-[#dce5f0] text-[#18181b]" : "text-[#27272a] hover:bg-black/[0.055]"}`}
+              className={`inline-flex h-7 min-w-0 max-w-[240px] items-center gap-1.5 rounded-lg px-2 text-sub transition disabled:cursor-default disabled:opacity-50 ${open ? "bg-pill-hover text-stone-900" : "text-stone-800 hover:bg-pill"}`}
             >
               <ProviderIcon engine={value.engine} provider={value.provider} size={16} />
               <span className="truncate font-normal tracking-[-0.01em]">{formatTriggerLabel(current, value.model)}</span>
               {activeEffort && (
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-[#18181b]">
+                <span className="inline-flex shrink-0 items-center gap-1.5 text-stone-900">
                   <EffortDot dotColor={activeEffort.dotColor} glowColor={activeEffort.glowColor} />
                   <span className="font-normal tracking-[-0.01em]">{activeEffort.label}</span>
                 </span>
@@ -129,15 +129,15 @@ export function EnginePicker({
                   permOpen
                     ? accessInfo.tone === "full_access"
                       ? "bg-amber-500/12 font-medium text-amber-900"
-                      : "bg-black/[0.07] font-normal text-zinc-900"
+                      : "bg-pill-hover font-normal text-stone-900"
                     : accessInfo.tone === "full_access"
                       ? "font-medium text-amber-700 hover:bg-amber-500/10 hover:text-amber-900"
-                      : "font-normal text-zinc-600 hover:bg-black/[0.05] hover:text-zinc-900"
+                      : "font-normal text-stone-600 hover:bg-pill hover:text-stone-900"
                 }`}
               >
                 <AccessIcon className={`h-[15px] w-[15px] ${accessIconCls}`} />
                 <span>{accessInfo.shortLabel}</span>
-                <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-150 ${accessInfo.tone === "full_access" ? "text-amber-600/75" : "text-zinc-400"} ${permOpen ? "translate-x-0.5" : ""}`} />
+                <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-150 ${accessInfo.tone === "full_access" ? "text-amber-600/75" : "text-stone-400"} ${permOpen ? "translate-x-0.5" : ""}`} />
               </button>
             </PopoverTrigger>
           </Tooltip>
@@ -145,7 +145,7 @@ export function EnginePicker({
             side="right"
             align="end"
             sideOffset={14}
-            className={`z-[70] max-w-[calc(100vw-24px)] rounded-[12px] border border-black/[0.09] bg-[#f5f5f6] text-[#18181b] shadow-[0_12px_32px_-8px_rgba(0,0,0,0.16),0_2px_6px_rgba(0,0,0,0.06)] ${
+            className={`z-[70] max-w-[calc(100vw-24px)] rounded-xl border border-border-default bg-white text-stone-900 shadow-xl ${
               isLocalCli && onSelectPermissionMode ? "w-[196px] space-y-0.5 p-1.5" : "w-[232px] space-y-1 p-2.5"
             }`}
           >
@@ -175,32 +175,32 @@ export function EnginePicker({
                     className={`flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left transition disabled:cursor-default disabled:opacity-60 ${
                       selected
                         ? isFullOpt
-                          ? "bg-amber-500/12 text-amber-950"
-                          : "bg-black/[0.07] text-zinc-950"
-                        : "text-zinc-700 hover:bg-black/[0.045]"
+                          ? "bg-amber-500/12 text-amber-900"
+                          : "bg-pill-hover text-stone-900"
+                        : "text-stone-700 hover:bg-pill"
                     }`}
                   >
-                    <ItemIcon className={`h-4 w-4 shrink-0 ${isFullOpt ? "text-amber-600" : "text-zinc-500"}`} />
+                    <ItemIcon className={`h-4 w-4 shrink-0 ${isFullOpt ? "text-amber-600" : "text-stone-500"}`} />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-medium leading-4">{label}</div>
-                      <div className="truncate text-[11px] leading-4 text-zinc-500">{hint}</div>
+                      <div className="truncate text-sub font-medium leading-5">{label}</div>
+                      <div className="truncate text-xs leading-4 text-stone-500">{hint}</div>
                     </div>
-                    {selected && <Check className={`h-3.5 w-3.5 shrink-0 ${isFullOpt ? "text-amber-700" : "text-zinc-700"}`} />}
+                    {selected && <Check className={`h-3.5 w-3.5 shrink-0 ${isFullOpt ? "text-amber-700" : "text-stone-700"}`} />}
                   </button>
                 );
               })
             ) : (
               <>
-                <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-900">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-stone-900">
                   <AccessIcon className={`h-3.5 w-3.5 shrink-0 ${accessIconCls}`} />
                   <span>{accessInfo.shortLabel}</span>
                 </div>
-                <p className="text-[11px] leading-relaxed text-zinc-500">{accessInfo.detail}</p>
+                <p className="text-xs leading-relaxed text-stone-500">{accessInfo.detail}</p>
                 {isLocalCli && onOpenBrainSettings && (
                   <button
                     type="button"
                     onClick={() => { setPermOpen(false); setOpen(false); onOpenBrainSettings(); }}
-                    className="text-[11px] font-medium text-zinc-700 underline decoration-zinc-300 underline-offset-2 transition hover:text-zinc-950"
+                    className="text-xs font-medium text-stone-700 underline decoration-stone-300 underline-offset-2 transition hover:text-stone-950"
                   >
                     {t.adjustPermission}
                   </button>

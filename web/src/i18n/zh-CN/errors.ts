@@ -86,6 +86,9 @@ const errors = {
     notesList: "Obsidian 笔记列表",
     saveNote: "保存到 Obsidian",
     exportNotesMemory: "同步只读记忆视图",
+    runtimeSettings: "网络与环境配置",
+    settingsInfo: "环境与版本信息",
+    settingsExport: "数据导出",
   },
   /**
    * Known machine `code`s from backend error bodies. In zh-CN the backend's own `error` text wins (it is the
@@ -108,6 +111,13 @@ const errors = {
     auth_failed: "认证失败，请检查账号或凭据",
     timeout: "请求超时",
     unreachable: "无法连接到服务器",
+    runtime_object: "运行时配置必须为 JSON 对象",
+    runtime_config_malformed: "现有 runtime.json 格式异常，请修复后再保存",
+    invalid_http_proxy: "代理地址格式无效，请使用 http://、https:// 或 socks5://",
+    invalid_timezone: "无效的时区名称或偏移量",
+    invalid_extra_path: "CLI 工具路径列表无效",
+    reminder_min_level: "提醒过滤门槛必须是 all、high 或 overdue",
+    reminder_quiet_time: "免打扰时段必须是 HH:MM 格式",
   },
 };
 

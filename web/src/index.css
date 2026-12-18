@@ -1,14 +1,22 @@
 @import "tailwindcss";
+@import "./theme.css";
+@import "./theme-dark.css";
 @import "./components/beautiful-ui/foundation.css";
 
 @theme {
-  --text-2xs: 0.6875rem;
+  /* Typography scale aligned with frontend-standards: minimum 12px (no 10px/11px). */
+  --text-2xs: 0.75rem;
   --text-2xs--line-height: 1rem;
+  --text-sub: 0.8125rem;
+  --text-sub--line-height: 1.25rem;
 }
 
 @layer base {
   body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  button, input, textarea, select {
+    font-family: inherit;
   }
   code, pre, .font-mono {
     font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -22,17 +30,17 @@
   }
   button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible,
   [role="combobox"]:focus-visible, [role="switch"]:focus-visible, [role="checkbox"]:focus-visible {
-    outline: 2px solid rgb(28 25 23 / 0.16);
+    outline: 2px solid var(--focus-outline);
     outline-offset: 1px;
   }
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgb(214 211 209 / 0.7) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   *::-webkit-scrollbar { width: 6px; height: 6px; }
   *::-webkit-scrollbar-track { background: transparent; }
-  *::-webkit-scrollbar-thumb { border-radius: 9999px; background-color: rgb(214 211 209 / 0.7); }
-  *::-webkit-scrollbar-thumb:hover { background-color: rgb(168 162 158 / 0.85); }
+  *::-webkit-scrollbar-thumb { border-radius: 9999px; background-color: var(--scrollbar-thumb); }
+  *::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
 }
 
 .zeno-drag { -webkit-app-region: drag; }

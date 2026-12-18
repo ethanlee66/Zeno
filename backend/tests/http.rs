@@ -197,8 +197,20 @@ fn phase1_preexec_artifacts_and_schedules() {
     assert_eq!(sched_get.status(), 200);
     let mut sched_cfg = sched_get.json::<Value>().unwrap()["schedules"].clone();
     sched_cfg["reminders"]["interval_minutes"] = json!(3);
+    sched_cfg["reminders"]["min_level"] = json!("high");
+    sched_cfg["reminders"]["quiet_hours"] = json!({"enabled": true, "start": "22:30", "end": "08:00"});
     assert_eq!(s.post("/api/schedules", &json!({"schedules": sched_cfg})).status(), 200);
-    assert_eq!(s.get_json("/api/schedules")["schedules"], json!({"reminders": {"enabled": true, "interval_minutes": 3}}));
+    assert_eq!(
+        s.get_json("/api/schedules")["schedules"],
+        json!({"reminders": {"enabled": true, "interval_minutes": 3, "min_level": "high", "quiet_hours": {"enabled": true, "start": "22:30", "end": "08:00"}}})
+    );
+    // Runtime network/timezone, info & export endpoints.
+    assert_eq!(s.get_json("/api/settings/runtime")["ok"], true);
+    let rt_saved = s.post("/api/settings/runtime", &json!({"config": {"http_proxy": "", "home_timezone": "Asia/Shanghai", "display_timezone": "Asia/Tokyo", "extra_path": ["/opt/homebrew/bin"]}}));
+    assert_eq!(rt_saved.status(), 200);
+    assert_eq!(rt_saved.json::<Value>().unwrap()["config"]["display_timezone"], "Asia/Tokyo");
+    assert_eq!(s.get_json("/api/settings/info")["ok"], true);
+    assert_eq!(s.get_json("/api/settings/export")["ok"], true);
     // The brief feature is gone: its endpoints, MCP tool and overview key.
     assert_eq!((s.get("/api/brief").status().as_u16(), s.post("/api/brief/decision", &json!({})).status().as_u16()), (404, 404));
     let gone = s.post_json("/mcp", &json!({"id": 12, "method": "tools/call", "params": {"name": "zeno_write_brief", "arguments": {"markdown": "x"}}}));

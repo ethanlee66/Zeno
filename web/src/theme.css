@@ -1,0 +1,459 @@
+/* Zeno Theme Tokens — Light & Dark surfaces, 4 accent palettes, and list density variables.
+ * Single source of truth for surfaces, borders, ink hierarchy, brand accents, and elevation. */
+
+:root {
+  /* Surfaces (Light) */
+  --surface-shell: #f2f2f5;
+  --surface-sidebar: #ffffff;
+  --surface-card: #ffffff;
+  --surface-subtle: #fafafa;
+  --surface-pill: #f3f3f6;
+  --surface-pill-hover: #eaeaf0;
+  --surface-tooltip: #17171a;
+  --ink-tooltip: #fafafa;
+
+  /* Borders */
+  --border-subtle: #ededf1;
+  --border-default: #e4e4ea;
+  --border-strong: #d4d4dc;
+
+  /* Typography Ink */
+  --ink-primary: #17171a;
+  --ink-secondary: #52525b;
+  --ink-muted: #71717a;
+  --ink-subtle: #a1a1aa;
+
+  /* Domain badge mixing */
+  --dom-mix-target: #000000;
+  --dom-text-ratio: 82%;
+  --dom-bg-ratio: 10%;
+
+  /* Signature Brand Accent — Vermilion (default) */
+  --brand: #ef4023;
+  --brand-hover: #dc3419;
+  --brand-active: #c82b12;
+  --brand-ink: #c93219;
+  --on-brand: #ffffff;
+  --brand-tint: #fff3f0;
+  --brand-tint-hover: #ffe6df;
+  --brand-border: #fdd4ca;
+  --brand-ring: rgb(239 64 35 / 0.22);
+  --brand-ring-subtle: rgb(239 64 35 / 0.14);
+  --brand-glow: radial-gradient(circle, rgb(239 64 35 / 0.16) 0%, rgb(239 64 35 / 0) 72%);
+  --shadow-brand-btn: 0 1px 2px rgb(239 64 35 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.18);
+
+  /* Accent swatch tokens (for Settings preview dots) */
+  --swatch-vermilion: #ef4023;
+  --swatch-charcoal: #22242a;
+  --swatch-emerald: #0d9468;
+  --swatch-cobalt: #2563eb;
+
+  /* AI, Live & Danger Accents */
+  --ai-tint: #f5f3ff;
+  --ai-border: #e9e4ff;
+  --ai-ink: #5b46d6;
+  --live-ink: #16a34a;
+  --live-tint: #f0fdf4;
+  --danger-ink: #dc2626;
+  --danger-tint: rgb(220 38 38 / 0.1);
+  --switch-thumb: #ffffff;
+
+  /* Permanently dark terminal / log viewer palette */
+  --terminal-bg: #111318;
+  --terminal-border: #272a35;
+  --terminal-text: #d5d8e2;
+  --terminal-muted: #8f94a8;
+  --terminal-hover-bg: #22252f;
+  --terminal-hover-text: #f2f3f7;
+
+  /* Elevation */
+  --shadow-sidebar: 0 1px 2px rgb(15 15 20 / 0.04), 0 8px 24px -14px rgb(15 15 20 / 0.08);
+  --shadow-float-card: 0 10px 26px -10px rgb(15 15 20 / 0.12), 0 2px 6px -1px rgb(15 15 20 / 0.05), 0 0 0 1px rgb(15 15 20 / 0.055);
+  --shadow-card-subtle: 0 1px 2px rgb(15 15 20 / 0.03), 0 0 0 1px rgb(15 15 20 / 0.05);
+  --shadow-card-hover: 0 4px 12px -4px rgb(15 15 20 / 0.08), 0 0 0 1px rgb(15 15 20 / 0.09);
+  --shadow-pill-active: 0 1px 2px rgb(15 15 20 / 0.07), 0 0 0 0.5px rgb(15 15 20 / 0.06);
+
+  /* Focus Ring & Scrollbars */
+  --focus-outline: var(--brand-ring);
+  --scrollbar-thumb: rgb(161 161 170 / 0.35);
+  --scrollbar-thumb-hover: rgb(113 113 122 / 0.55);
+
+  /* Zeno Brand Logo Gradients (Vermilion default) */
+  --logo-bg-start: #f95c37;
+  --logo-bg-mid: #ef4023;
+  --logo-bg-end: #d52b12;
+  --logo-glow-start: #ffd9cb;
+  --logo-glow-mid: #ff8c69;
+  --logo-crescent-start: #ffe6dc;
+  --logo-crescent-mid: #ffffff;
+  --logo-crescent-end: #ffd5c5;
+  --logo-orb-0: #ffffff;
+  --logo-orb-1: #fffdfa;
+  --logo-orb-2: #f3ece9;
+  --logo-orb-3: #e8ddd8;
+  --logo-orb-4: #f7dfd5;
+  --logo-shadow: #6e1508;
+  --logo-eye-0: #272226;
+  --logo-eye-1: #161519;
+  --logo-eye-2: #0d0c10;
+
+  /* List Density (Comfortable default) */
+  --queue-row-py: 0.625rem;
+  --queue-row-px: 0.875rem;
+  --queue-row-mb: 0.5rem;
+  --queue-meta-mt: 0.25rem;
+}
+
+/* ==================== Accent Palettes ==================== */
+
+:root[data-accent="charcoal"] {
+  --brand: #1c1d22;
+  --brand-hover: #2d3038;
+  --brand-active: #111216;
+  --brand-ink: #1c1d22;
+  --on-brand: #ffffff;
+  --brand-tint: #f1f2f5;
+  --brand-tint-hover: #e6e8ee;
+  --brand-border: #d5d7df;
+  --brand-ring: rgb(28 29 34 / 0.2);
+  --brand-ring-subtle: rgb(28 29 34 / 0.12);
+  --brand-glow: radial-gradient(circle, rgb(212 169 104 / 0.24) 0%, rgb(212 169 104 / 0) 72%);
+  --shadow-brand-btn: 0 1px 2px rgb(15 15 20 / 0.22), inset 0 1px 0 rgb(255 255 255 / 0.12);
+
+  --logo-bg-start: #2c3037;
+  --logo-bg-mid: #1a1d22;
+  --logo-bg-end: #0f1115;
+  --logo-glow-start: #f8d286;
+  --logo-glow-mid: #e6b260;
+  --logo-crescent-start: #d8af6f;
+  --logo-crescent-mid: #fff4d4;
+  --logo-crescent-end: #ebc585;
+  --logo-shadow: #07090c;
+}
+
+:root[data-accent="emerald"] {
+  --brand: #0d9468;
+  --brand-hover: #0a7e58;
+  --brand-active: #086848;
+  --brand-ink: #0a7854;
+  --on-brand: #ffffff;
+  --brand-tint: #ecfdf5;
+  --brand-tint-hover: #d8faea;
+  --brand-border: #b3eed5;
+  --brand-ring: rgb(13 148 104 / 0.24);
+  --brand-ring-subtle: rgb(13 148 104 / 0.14);
+  --brand-glow: radial-gradient(circle, rgb(13 148 104 / 0.18) 0%, rgb(13 148 104 / 0) 72%);
+  --shadow-brand-btn: 0 1px 2px rgb(13 148 104 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.18);
+
+  --logo-bg-start: #22b884;
+  --logo-bg-mid: #0d9468;
+  --logo-bg-end: #086b4a;
+  --logo-glow-start: #c8f9e4;
+  --logo-glow-mid: #5fe0ae;
+  --logo-crescent-start: #d8faec;
+  --logo-crescent-mid: #ffffff;
+  --logo-crescent-end: #c4f6e1;
+  --logo-shadow: #063d2a;
+}
+
+:root[data-accent="cobalt"] {
+  --brand: #2563eb;
+  --brand-hover: #1d4ed8;
+  --brand-active: #1e40af;
+  --brand-ink: #1d4ed8;
+  --on-brand: #ffffff;
+  --brand-tint: #eff6ff;
+  --brand-tint-hover: #deecff;
+  --brand-border: #c2dcff;
+  --brand-ring: rgb(37 99 235 / 0.24);
+  --brand-ring-subtle: rgb(37 99 235 / 0.14);
+  --brand-glow: radial-gradient(circle, rgb(37 99 235 / 0.18) 0%, rgb(37 99 235 / 0) 72%);
+  --shadow-brand-btn: 0 1px 2px rgb(37 99 235 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.18);
+
+  --logo-bg-start: #4a84ff;
+  --logo-bg-mid: #2563eb;
+  --logo-bg-end: #1b46b5;
+  --logo-glow-start: #d4e4ff;
+  --logo-glow-mid: #7ea8ff;
+  --logo-crescent-start: #dce9ff;
+  --logo-crescent-mid: #ffffff;
+  --logo-crescent-end: #cde0ff;
+  --logo-shadow: #0d2361;
+}
+
+/* ==================== Dark Theme (Layered Charcoal, WCAG AA) ==================== */
+
+:root[data-theme="dark"] {
+  --surface-shell: #0f1014;
+  --surface-subtle: #14151b;
+  --surface-sidebar: #171920;
+  --surface-card: #1c1e26;
+  --surface-pill: #252832;
+  --surface-pill-hover: #2f3340;
+  --surface-tooltip: #2c303c;
+  --ink-tooltip: #f3f4f8;
+
+  --border-subtle: #272a35;
+  --border-default: #323644;
+  --border-strong: #454a5c;
+
+  --ink-primary: #f2f3f7;
+  --ink-secondary: #c1c5d4;
+  --ink-muted: #989db0;
+  --ink-subtle: #7f8497;
+
+  --dom-mix-target: #ffffff;
+  --dom-text-ratio: 72%;
+  --dom-bg-ratio: 18%;
+
+  /* Dark Vermilion defaults */
+  --brand: #f25134;
+  --brand-hover: #ff6245;
+  --brand-active: #de4024;
+  --brand-ink: #ff856c;
+  --on-brand: #ffffff;
+  --brand-tint: rgb(242 81 52 / 0.15);
+  --brand-tint-hover: rgb(242 81 52 / 0.23);
+  --brand-border: rgb(242 81 52 / 0.34);
+  --brand-ring: rgb(242 81 52 / 0.32);
+  --brand-ring-subtle: rgb(242 81 52 / 0.2);
+
+  --swatch-charcoal: #d6d8e2;
+  --swatch-emerald: #10b981;
+
+  --ai-tint: rgb(139 116 248 / 0.16);
+  --ai-border: rgb(139 116 248 / 0.34);
+  --ai-ink: #b9aaff;
+  --live-ink: #4ade80;
+  --live-tint: rgb(74 222 128 / 0.14);
+  --danger-ink: #fb7185;
+  --danger-tint: rgb(244 63 94 / 0.14);
+  --switch-thumb: #e7e9f0;
+
+  --shadow-sidebar: 0 1px 2px rgb(0 0 0 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.04);
+  --shadow-float-card: 0 10px 26px -8px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.08);
+  --shadow-card-subtle: 0 1px 2px rgb(0 0 0 / 0.24), 0 0 0 1px rgb(255 255 255 / 0.06);
+  --shadow-card-hover: 0 6px 16px -4px rgb(0 0 0 / 0.42), 0 0 0 1px rgb(255 255 255 / 0.12);
+  --shadow-pill-active: 0 1px 2px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(255 255 255 / 0.07);
+
+  --scrollbar-thumb: rgb(140 145 165 / 0.26);
+  --scrollbar-thumb-hover: rgb(165 170 190 / 0.44);
+
+  /* Inverted layered neutral scale for all Tailwind stone-* components */
+  --color-stone-50: #15171d;
+  --color-stone-100: #22252f;
+  --color-stone-200: #2d313e;
+  --color-stone-300: #3d4253;
+  --color-stone-400: #8f94a8;
+  --color-stone-500: #a5aab9;
+  --color-stone-600: #c1c5d4;
+  --color-stone-700: #d8dbe5;
+  --color-stone-800: #e9ebf2;
+  --color-stone-900: #f2f3f7;
+  --color-stone-950: #f8f9fc;
+}
+
+:root[data-theme="dark"][data-accent="charcoal"] {
+  --brand: #e4e6ee;
+  --brand-hover: #f2f3f8;
+  --brand-active: #cfd2de;
+  --brand-ink: #e4e6ee;
+  --on-brand: #15171d;
+  --brand-tint: rgb(255 255 255 / 0.1);
+  --brand-tint-hover: rgb(255 255 255 / 0.16);
+  --brand-border: rgb(255 255 255 / 0.22);
+  --brand-ring: rgb(255 255 255 / 0.24);
+  --brand-ring-subtle: rgb(255 255 255 / 0.14);
+  --shadow-brand-btn: 0 1px 2px rgb(0 0 0 / 0.35);
+}
+
+:root[data-theme="dark"][data-accent="emerald"] {
+  --brand: #10b981;
+  --brand-hover: #22c991;
+  --brand-active: #059669;
+  --brand-ink: #4adeaa;
+  --on-brand: #06281c;
+  --brand-tint: rgb(16 185 129 / 0.15);
+  --brand-tint-hover: rgb(16 185 129 / 0.23);
+  --brand-border: rgb(16 185 129 / 0.34);
+  --brand-ring: rgb(16 185 129 / 0.3);
+  --brand-ring-subtle: rgb(16 185 129 / 0.18);
+}
+
+:root[data-theme="dark"][data-accent="cobalt"] {
+  --brand: #3b82f6;
+  --brand-hover: #5293ff;
+  --brand-active: #2563eb;
+  --brand-ink: #7eb0ff;
+  --on-brand: #ffffff;
+  --brand-tint: rgb(59 130 246 / 0.16);
+  --brand-tint-hover: rgb(59 130 246 / 0.24);
+  --brand-border: rgb(59 130 246 / 0.35);
+  --brand-ring: rgb(59 130 246 / 0.32);
+  --brand-ring-subtle: rgb(59 130 246 / 0.18);
+}
+
+/* ==================== List Density ==================== */
+
+:root[data-density="compact"] {
+  --queue-row-py: 0.375rem;
+  --queue-row-px: 0.75rem;
+  --queue-row-mb: 0.25rem;
+  --queue-meta-mt: 0.125rem;
+}
+
+/* ==================== Tailwind Theme Bindings ==================== */
+
+@theme {
+  --color-stone-50: #fafafa;
+  --color-stone-100: #f4f4f6;
+  --color-stone-200: #e8e8ec;
+  --color-stone-300: #d5d5dc;
+  --color-stone-400: #9d9da8;
+  --color-stone-500: #71717a;
+  --color-stone-600: #52525b;
+  --color-stone-700: #3f3f46;
+  --color-stone-800: #27272a;
+  --color-stone-900: #17171a;
+  --color-stone-950: #09090b;
+}
+
+@theme inline {
+  --color-shell: var(--surface-shell);
+  --color-sidebar: var(--surface-sidebar);
+  --color-card: var(--surface-card);
+  --color-subtle: var(--surface-subtle);
+  --color-pill: var(--surface-pill);
+  --color-pill-hover: var(--surface-pill-hover);
+  --color-tooltip: var(--surface-tooltip);
+  --color-tooltip-ink: var(--ink-tooltip);
+
+  --color-border-subtle: var(--border-subtle);
+  --color-border-default: var(--border-default);
+  --color-border-strong: var(--border-strong);
+
+  --color-ink-primary: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-subtle: var(--ink-subtle);
+
+  --color-brand: var(--brand);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-active: var(--brand-active);
+  --color-brand-ink: var(--brand-ink);
+  --color-on-brand: var(--on-brand);
+  --color-brand-tint: var(--brand-tint);
+  --color-brand-tint-hover: var(--brand-tint-hover);
+  --color-brand-border: var(--brand-border);
+
+  --color-ai-tint: var(--ai-tint);
+  --color-ai-border: var(--ai-border);
+  --color-ai-ink: var(--ai-ink);
+  --color-live-ink: var(--live-ink);
+  --color-live-tint: var(--live-tint);
+
+  --shadow-sidebar: var(--shadow-sidebar);
+  --shadow-float-card: var(--shadow-float-card);
+  --shadow-card-subtle: var(--shadow-card-subtle);
+  --shadow-card-hover: var(--shadow-card-hover);
+  --shadow-pill-active: var(--shadow-pill-active);
+  --shadow-brand-btn: var(--shadow-brand-btn);
+}
+
+/* ==================== Reusable Semantic Component Classes ==================== */
+
+.zeno-space-badge {
+  background: color-mix(in srgb, var(--dom) 9%, var(--surface-pill));
+  color: color-mix(in srgb, var(--dom) 52%, var(--ink-secondary));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dom) 14%, var(--border-subtle));
+}
+
+:root[data-theme="dark"] .zeno-space-badge {
+  background: color-mix(in srgb, var(--dom) 13%, var(--surface-pill));
+  color: color-mix(in srgb, var(--dom) 48%, var(--ink-primary));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dom) 22%, var(--border-subtle));
+}
+
+.zeno-space-badge-mono {
+  background: var(--surface-pill);
+  color: var(--ink-secondary);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.zeno-brand-glow {
+  background: var(--brand-glow);
+}
+
+.zeno-selection-ring {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--dom) 62%, transparent),
+    0 4px 14px -4px rgb(15 15 20 / 0.08),
+    0 1px 4px color-mix(in srgb, var(--dom) 14%, transparent);
+}
+
+:root[data-theme="dark"] .zeno-selection-ring {
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--dom) 72%, transparent),
+    0 6px 18px -4px rgb(0 0 0 / 0.42),
+    0 1px 4px color-mix(in srgb, var(--dom) 22%, transparent);
+}
+
+.zeno-switch-thumb {
+  background-color: var(--switch-thumb);
+}
+
+:root[data-theme="dark"] .zeno-switch-thumb[data-state="checked"] {
+  background-color: var(--on-brand);
+}
+
+.zeno-terminal {
+  background-color: var(--terminal-bg);
+  border-color: var(--terminal-border);
+}
+
+.zeno-terminal-bar {
+  border-color: var(--terminal-border);
+  color: var(--terminal-muted);
+}
+
+.zeno-terminal-title {
+  color: var(--terminal-text);
+}
+
+.zeno-terminal-btn {
+  color: var(--terminal-muted);
+}
+
+.zeno-terminal-btn:hover {
+  background-color: var(--terminal-hover-bg);
+  color: var(--terminal-hover-text);
+}
+
+.zeno-terminal-body {
+  color: var(--terminal-text);
+}
+
+.zeno-queue-row-wrap {
+  margin-bottom: var(--queue-row-mb);
+}
+.zeno-queue-row-wrap:last-child {
+  margin-bottom: 0;
+}
+
+.zeno-queue-card {
+  padding: var(--queue-row-py) var(--queue-row-px);
+}
+
+.zeno-queue-meta {
+  margin-top: var(--queue-meta-mt);
+}
+
+:root[data-density="compact"] .zeno-queue-title {
+  -webkit-line-clamp: 1;
+}
+
+.zeno-swatch-vermilion { background-color: var(--swatch-vermilion); }
+.zeno-swatch-charcoal { background-color: var(--swatch-charcoal); }
+.zeno-swatch-emerald { background-color: var(--swatch-emerald); }
+.zeno-swatch-cobalt { background-color: var(--swatch-cobalt); }
+.zeno-logo-shadow { filter: drop-shadow(0 2px 6px var(--brand-ring)); }

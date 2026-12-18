@@ -33,7 +33,7 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
 
 <div align="center">
   <img src="docs/assets/console-today-en.png" alt="Zeno Console — Today Focus view" width="100%" />
-  <p><em>Today Focus cockpit — prioritized todos across domains, domain filters, due reminders, and suggested next steps.</em></p>
+  <p><em>Today Focus cockpit — collapsible sidebar with customizable domain icons, Spotlight-style global search (⌘K / Ctrl+K), prioritized cross-domain todos, due reminders, and suggested next steps.</em></p>
 </div>
 
 ---
@@ -69,6 +69,16 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
     <td width="50%" valign="top">
       <h3>📓 Per-Domain Obsidian Vaults</h3>
       <p>Bind each domain to its own local Obsidian vault (<code>config/notes.json</code>) for incremental full-text search, MCP note tools, one-click export of replies and task deliverables, approval-gated edits to existing notes, and an optional read-only memory mirror.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎨 Themes, Search &amp; Ergonomic Console</h3>
+      <p>Light, dark, and system themes with 4 brand accent palettes, adjustable list density, a collapsible icon rail with customizable low-saturation domain icons, Spotlight-style global search (<code>⌘K</code> / <code>Ctrl+K</code>), and accidental-hit-safe shortcuts.</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔔 Quiet Hours, Runtime &amp; Export</h3>
+      <p>Configure do-not-disturb schedules, reminder priority thresholds, close-to-tray behavior, custom desktop wake shortcuts, HTTP proxy &amp; timezones, and one-click Markdown / JSON backups (never including credentials).</p>
     </td>
   </tr>
 </table>
@@ -138,7 +148,7 @@ Optionally install `launchd` agents ([docs/background-services.md](docs/backgrou
 ```mermaid
 flowchart LR
     subgraph Sources["External Signals (Read-Only)"]
-        S1["Feishu · DingTalk · WeChat Queue"]
+        S1["Feishu · WeCom · DingTalk · WeChat Queue"]
         S2["GitHub · GitLab · CNB · Local Git"]
         S3["IMAP · Exchange EWS Mail"]
     end
@@ -180,7 +190,7 @@ flowchart LR
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/console-settings-en.png" alt="Domains and Sources Settings" width="100%" />
-      <p align="center"><strong>Domains &amp; Sources</strong> — Domains, collectors, isolation rules, and per-domain Obsidian vaults.</p>
+      <p align="center"><strong>Settings &amp; Domains</strong> — General preferences (themes, quiet hours, proxy, shortcuts, export), domain collectors, isolation rules, and per-domain Obsidian vaults.</p>
     </td>
   </tr>
 </table>

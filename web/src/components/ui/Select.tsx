@@ -36,8 +36,8 @@ export function Select<T extends string = string>({
       <RadixSelect.Trigger
         aria-label={ariaLabel}
         className={cn(
-          "group inline-flex shrink-0 items-center justify-between gap-1.5 rounded-lg border border-stone-200 bg-white font-medium text-stone-700 transition hover:border-stone-300 hover:bg-stone-50/70 focus:border-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-900/10 disabled:cursor-not-allowed disabled:opacity-50",
-          size === "sm" ? "h-7 px-2.5 text-xs" : "h-8 px-3 text-xs",
+          "group inline-flex shrink-0 items-center justify-between gap-1.5 rounded-lg border border-border-default bg-white font-medium text-stone-700 transition hover:border-border-strong hover:bg-subtle focus:border-brand/55 focus:outline-none focus:ring-2 focus:ring-brand/15 disabled:cursor-not-allowed disabled:opacity-50",
+          size === "sm" ? "h-7 px-2.5 text-sub" : "h-8 px-3 text-sm",
           triggerClassName,
         )}
       >
@@ -50,22 +50,22 @@ export function Select<T extends string = string>({
       <RadixSelect.Portal>
         <RadixSelect.Content
           position="popper" sideOffset={4} collisionPadding={8} data-zeno-popover=""
-          className={cn("zeno-animate-zoom z-[70] max-h-72 min-w-[var(--radix-select-trigger-width)] origin-[var(--radix-select-content-transform-origin)] overflow-hidden rounded-xl border border-stone-200 bg-white p-1 shadow-lg", contentClassName)}
+          className={cn("zeno-animate-zoom z-[70] max-h-72 min-w-[var(--radix-select-trigger-width)] origin-[var(--radix-select-content-transform-origin)] overflow-hidden rounded-xl border border-border-default bg-white p-1 shadow-lg", contentClassName)}
         >
           <RadixSelect.Viewport className="space-y-0.5">
             {options.map((opt) => (
               <RadixSelect.Item
                 key={encode(opt.value)} value={encode(opt.value)} disabled={opt.disabled}
-                className="relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-stone-700 outline-none transition data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-stone-100 data-[highlighted]:text-stone-900 data-[state=checked]:font-semibold data-[state=checked]:text-stone-900"
+                className="relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-sub text-stone-700 transition focus-visible:outline-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-pill data-[highlighted]:text-stone-900 data-[state=checked]:font-semibold data-[state=checked]:text-stone-900"
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <OptionDot opt={opt} />
                   <span className="min-w-0">
                     <RadixSelect.ItemText>{opt.label}</RadixSelect.ItemText>
-                    {opt.description && <span className="block text-2xs font-normal text-stone-400">{opt.description}</span>}
+                    {opt.description && <span className="block text-xs font-normal text-stone-400">{opt.description}</span>}
                   </span>
                 </span>
-                <RadixSelect.ItemIndicator className="shrink-0 text-stone-900"><Check className="h-3.5 w-3.5" /></RadixSelect.ItemIndicator>
+                <RadixSelect.ItemIndicator className="shrink-0 text-brand"><Check className="h-3.5 w-3.5" /></RadixSelect.ItemIndicator>
               </RadixSelect.Item>
             ))}
           </RadixSelect.Viewport>

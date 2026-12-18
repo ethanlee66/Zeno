@@ -5,8 +5,10 @@ import App from "./App";
 import { DomainsProvider } from "./domains";
 import { I18nProvider } from "./i18n";
 import { migrateLegacyStorage } from "./legacy";
+import { initAppearance } from "./utils/appearance";
 
 migrateLegacyStorage();
+initAppearance();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

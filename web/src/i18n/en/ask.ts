@@ -137,7 +137,6 @@ const ask = {
   },
   sessions: {
     main: "Ask Zeno",
-    mainSub: "Long-term · updates",
     parallel: "Threads",
     newChat: "New thread",
     newChatTip: "Start a new thread while the current task keeps running in the background",

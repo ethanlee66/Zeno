@@ -17,21 +17,34 @@
 }
 
 .beautiful-ui {
-  --page: #f8f7f4; --canvas: #ebeae5; --surface: #ffffff; --inset: #f4f3ef; --field: #f5f4f0;
-  --hover: #efede8; --hover-2: rgb(28 25 23 / 0.055);
-  --ink: #1c1917; --ink-2: #57534e; --ink-3: #78716c;
-  --line: #e7e5e0; --line-strong: #d6d3cd;
-  --accent: #1c1917; --accent-ink: #8a5a14; --accent-tint: #fbf5e8; --text-on-accent: #ffffff; --gold: #d49b3b;
-  --green: #15803d; --green-tint: rgb(21 128 61 / 0.1);
-  --orange: #b45309; --orange-tint: rgb(180 83 9 / 0.11);
-  --red: #be123c; --red-tint: rgb(190 18 60 / 0.1);
+  --page: var(--surface-subtle); --canvas: var(--surface-shell); --surface: var(--surface-card); --inset: var(--surface-pill); --field: var(--surface-pill);
+  --hover: var(--surface-pill-hover); --hover-2: rgb(23 23 26 / 0.05);
+  --ink: var(--ink-primary); --ink-2: var(--ink-secondary); --ink-3: var(--ink-muted);
+  --line: var(--border-subtle); --line-strong: var(--border-default);
+  --accent: var(--brand); --accent-ink: var(--brand-ink); --accent-tint: var(--brand-tint); --text-on-accent: var(--on-brand); --gold: var(--brand);
+  --green: var(--live-ink); --green-tint: rgb(22 163 74 / 0.1);
+  --orange: var(--brand-ink); --orange-tint: rgb(239 64 35 / 0.1);
+  --red: var(--brand-active); --red-tint: rgb(200 43 18 / 0.1);
   --shadow-hairline: 0 0 0 1px var(--line);
-  --shadow-btn: 0 0 0 1px var(--line-strong), 0 1px 2px rgb(28 25 23 / 0.04);
-  --shadow-card: 0 0 0 1px var(--line), 0 1px 3px rgb(28 25 23 / 0.05), 0 4px 14px rgb(28 25 23 / 0.04);
-  --shadow-raised: 0 0 0 1px var(--line), 0 4px 16px rgb(28 25 23 / 0.08);
-  --shadow-overlay: 0 0 0 1px var(--line), 0 10px 30px rgb(28 25 23 / 0.12);
-  --shadow-inset-field: inset 0 1px 2px rgb(28 25 23 / 0.06);
+  --shadow-btn: 0 0 0 1px var(--line-strong), 0 1px 2px rgb(15 15 20 / 0.04);
+  --shadow-card: 0 0 0 1px var(--line), 0 1px 3px rgb(15 15 20 / 0.045), 0 6px 16px -6px rgb(15 15 20 / 0.05);
+  --shadow-raised: 0 0 0 1px var(--line), 0 4px 16px rgb(15 15 20 / 0.08);
+  --shadow-overlay: 0 0 0 1px var(--line), 0 10px 30px rgb(15 15 20 / 0.12);
+  --shadow-inset-field: inset 0 1px 2px rgb(15 15 20 / 0.05);
   min-width: 0; line-height: 1.5; color: var(--ink);
+}
+
+:root[data-theme="dark"] .beautiful-ui {
+  --hover-2: rgb(255 255 255 / 0.07);
+  --green-tint: rgb(74 222 128 / 0.14);
+  --orange-tint: rgb(251 191 36 / 0.14);
+  --red: var(--danger-ink);
+  --red-tint: var(--danger-tint);
+  --shadow-btn: 0 0 0 1px var(--line-strong), 0 1px 2px rgb(0 0 0 / 0.28);
+  --shadow-card: 0 0 0 1px var(--line), 0 2px 8px rgb(0 0 0 / 0.34);
+  --shadow-raised: 0 0 0 1px var(--line-strong), 0 6px 20px rgb(0 0 0 / 0.45);
+  --shadow-overlay: 0 0 0 1px var(--line-strong), 0 12px 32px rgb(0 0 0 / 0.58);
+  --shadow-inset-field: inset 0 1px 2px rgb(0 0 0 / 0.28);
 }
 
 @layer base {
@@ -53,16 +66,16 @@
   display: flex; flex-direction: column; border-radius: 20px; border: 1px solid var(--line-strong);
   background: var(--surface); box-shadow: var(--shadow-card); transition: border-color 160ms ease, box-shadow 160ms ease;
 }
-.beautiful-ui .bui-composer:hover { border-color: #c7c3bc; }
-.beautiful-ui .bui-composer:focus-within { border-color: rgb(184 128 38 / 0.45); box-shadow: 0 0 0 3px rgb(245 199 115 / 0.18), var(--shadow-card); }
-.beautiful-ui .bui-composer-streaming { border-color: rgb(212 155 59 / 0.52); box-shadow: 0 0 0 3px rgb(245 199 115 / 0.14), var(--shadow-card); }
+.beautiful-ui .bui-composer:hover { border-color: var(--border-strong); }
+.beautiful-ui .bui-composer:focus-within { border-color: var(--brand-border); box-shadow: 0 0 0 3px var(--brand-ring-subtle), var(--shadow-card); }
+.beautiful-ui .bui-composer-streaming { border-color: var(--brand-border); box-shadow: 0 0 0 3px var(--brand-ring-subtle), var(--shadow-card); }
 
 .beautiful-ui .bui-suggestion-card {
   display: flex; min-width: 0; flex-direction: column; align-items: stretch; gap: 6px; padding: 14px 16px;
   border: 1px solid var(--line); border-radius: 14px; background: var(--page); text-align: left;
   transition: background 160ms var(--ease-out-strong), border-color 160ms var(--ease-out-strong), box-shadow 160ms var(--ease-out-strong), transform 160ms var(--ease-out-strong);
 }
-.beautiful-ui .bui-suggestion-card:hover { border-color: rgb(198 139 44 / 0.38); background: var(--surface); box-shadow: var(--shadow-card); transform: translateY(-1px); }
+.beautiful-ui .bui-suggestion-card:hover { border-color: var(--brand-border); background: var(--surface); box-shadow: var(--shadow-card); transform: translateY(-1px); }
 .beautiful-ui .bui-suggestion-card:active { transform: translateY(0); }
 
 .beautiful-ui .bui-caret {

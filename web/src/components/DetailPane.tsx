@@ -12,6 +12,7 @@ import {
 } from "../utils/cockpit";
 import { FAST_EASE } from "../utils/motion";
 import { renderInlineRich, stripMarkdownToPlain } from "../utils/richText";
+import { isMacPlatform, shortcutHint } from "../utils/shortcuts";
 import { formatWhen } from "../utils/todoMeta";
 import type { ToastFn } from "../utils/useTodoActions";
 import { ZenoGlyph } from "./ZenoLogo";
@@ -95,22 +96,22 @@ function AskZenoSplitButton({ domain, todoId, plainTitle, onAskZeno }: {
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <div className="inline-flex h-7 shrink-0 items-center rounded-lg border border-stone-200/90 bg-white shadow-2xs transition-colors hover:border-stone-300">
+      <div className="inline-flex h-7 shrink-0 items-center rounded-lg border border-border-default bg-white shadow-2xs transition-colors hover:border-border-strong">
         <button
           type="button"
           onClick={() => onAskZeno({ domain, todoId, title: plainTitle })}
-          className="inline-flex h-full items-center gap-1.5 rounded-l-[7px] px-2.5 text-xs font-medium text-stone-700 transition hover:bg-stone-50 hover:text-stone-900 active:scale-[0.98] focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900/15"
+          className="inline-flex h-full items-center gap-1.5 rounded-l-[7px] px-2.5 text-sub font-medium text-stone-700 transition hover:bg-subtle hover:text-stone-900 active:scale-[0.98] focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25"
         >
-          <ZenoGlyph className="h-3.5 w-3.5 text-amber-700" />
+          <ZenoGlyph className="h-3.5 w-3.5 text-brand" />
           <span>{ai.ask}</span>
         </button>
-        <span aria-hidden="true" className="h-3.5 w-px bg-stone-200/90" />
+        <span aria-hidden="true" className="h-3.5 w-px bg-border-subtle" />
         <Tooltip content={ai.more} disabled={open}>
           <PopoverTrigger asChild>
             <button
               type="button"
               aria-label={ai.moreAria}
-              className={`inline-flex h-full items-center justify-center rounded-r-[7px] px-1.5 transition focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900/15 ${open ? "bg-stone-100 text-stone-900" : "text-stone-400 hover:bg-stone-50 hover:text-stone-700"}`}
+              className={`inline-flex h-full items-center justify-center rounded-r-[7px] px-1.5 transition focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25 ${open ? "bg-pill text-stone-900" : "text-stone-400 hover:bg-subtle hover:text-stone-700"}`}
             >
               <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-150 ${open ? "rotate-180" : ""}`} />
             </button>
@@ -128,7 +129,7 @@ function AskZenoSplitButton({ domain, todoId, plainTitle, onAskZeno }: {
                 setOpen(false);
                 onAskZeno({ domain, todoId, title: plainTitle, initialPrompt: prompt });
               }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-stone-700 transition hover:bg-stone-100 hover:text-stone-900 focus-visible:bg-stone-100 focus-visible:outline-none"
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-stone-700 transition hover:bg-pill hover:text-stone-900 focus-visible:bg-pill focus-visible:outline-none"
             >
               <Icon className="h-3.5 w-3.5 shrink-0 text-stone-400" />
               <span>{label}</span>
@@ -158,7 +159,7 @@ function DetailHeader({ dInfo, priority, statusText, statusBadgeCls, extraBadges
         </div>
         {actions}
       </div>
-      <h2 className="text-xl font-semibold leading-[1.38] tracking-[-0.015em] text-stone-900">{renderInlineRich(titleRaw, onMsg)}</h2>
+      <h2 className="text-xl font-bold leading-[1.35] tracking-[-0.02em] text-stone-900">{renderInlineRich(titleRaw, onMsg)}</h2>
       {linkedTodo && <p className="text-xs leading-relaxed text-stone-500"><span className="text-stone-400">{linkedLabel}</span>{renderInlineRich(linkedTodo, onMsg)}</p>}
     </div>
   );
@@ -192,7 +193,7 @@ export function DetailPane(p: DetailPaneProps) {
           <Tooltip content={td.close} shortcut="Esc"><Button variant="ghost" size="icon-sm" onClick={p.onClose} aria-label={td.closeAria}><X className="h-4 w-4" /></Button></Tooltip>
         </div>
       )}
-      <div ref={p.detailRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto px-6 py-6 outline-none sm:px-8 sm:py-7">
+      <div ref={p.detailRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7">
         <motion.div
           key={p.entity?.key ?? "overview"}
           initial={{ opacity: 0, y: 5 }}
@@ -212,7 +213,7 @@ export function DetailPane(p: DetailPaneProps) {
           )}
         </motion.div>
       </div>
-      {p.actionBar && <div className="shrink-0 border-t border-stone-200/90 bg-[#f8f7f4] px-6 py-3.5 sm:px-8"><div className="mx-auto max-w-[680px]">{p.actionBar}</div></div>}
+      {p.actionBar && <div className="shrink-0 border-t border-border-subtle bg-subtle px-6 py-3.5 sm:px-8"><div className="mx-auto max-w-[680px]">{p.actionBar}</div></div>}
     </>
   );
 }
@@ -247,8 +248,8 @@ function ProposalDetail({ entity, onOpenMessage, onAskZeno, onChanged, onProposa
         dInfo={domainBadgeInfo(useDomains(), domain)} priority={todo?.priority || ""} statusText={statusText} statusBadgeCls={statusBadgeCls}
         extraBadges={<>{proposal.created_by === "auto_triage" && <span className="rounded-md border border-violet-200/80 bg-violet-50 px-2 py-0.5 text-xs font-medium leading-4 text-violet-700">{ts.autoDrafted}</span>}{todo && <DueBadge item={todo} />}</>}
         actions={onAskZeno && (
-          <Button variant="secondary" size="sm" className="border-stone-200/90 shadow-2xs" onClick={() => onAskZeno({ domain, todoId: todo?.id, title: plainTitle })}>
-            <ZenoGlyph className="h-3.5 w-3.5 text-amber-700" />{tt.ai.ask}
+          <Button variant="secondary" size="sm" onClick={() => onAskZeno({ domain, todoId: todo?.id, title: plainTitle })}>
+            <ZenoGlyph className="h-3.5 w-3.5 text-brand" />{tt.ai.ask}
           </Button>
         )}
         titleRaw={titleRaw} linkedTodo={todo && !areSimilarTexts(titleRaw, todoTitle, 0.45) ? todoTitle : undefined} onMsg={onMsg}
@@ -297,7 +298,7 @@ function MergeHintCard({ hint }: { hint: MergeHint }) {
         })}
       </ul>
       {(hint.unresolved ?? 0) > 0 && <p className="mt-1.5 text-xs text-amber-700">{td.unresolved(hint.unresolved ?? 0)}</p>}
-      <p className="mt-2 border-t border-emerald-200/50 pt-2 text-2xs leading-relaxed text-stone-500">{td.mergeNote}</p>
+      <p className="mt-2 border-t border-emerald-200/50 pt-2 text-xs leading-relaxed text-stone-500">{td.mergeNote}</p>
     </div>
   );
 }
@@ -370,8 +371,8 @@ function ItemDetail({ entity, now, mergeHint, onOpenMessage, onAskZeno, onChange
           <div className="flex shrink-0 items-center gap-1.5">
             {canDraftSession && (
               <Tooltip content={matchedRepo ? td.sessionStartTip(matchedRepo.name) : td.sessionDraftTip}>
-                <Button variant="secondary" size="sm" disabled={draftingSession} onClick={() => void handleDraftSession()} className="border-stone-200/90 shadow-2xs">
-                  {draftingSession ? <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" /> : <Terminal className="h-3.5 w-3.5 text-indigo-600" />}{td.sessionStart}
+                <Button variant="secondary" size="sm" disabled={draftingSession} onClick={() => void handleDraftSession()}>
+                  {draftingSession ? <Loader2 className="h-3.5 w-3.5 animate-spin text-ai-ink" /> : <Terminal className="h-3.5 w-3.5 text-ai-ink" />}{td.sessionStart}
                 </Button>
               </Tooltip>
             )}
@@ -402,9 +403,9 @@ function ItemDetail({ entity, now, mergeHint, onOpenMessage, onAskZeno, onChange
             {parsedBg.entries.map((entry, idx) => (
               <li key={idx} className="relative flex gap-3 pb-3 last:pb-0">
                 {idx < parsedBg.entries.length - 1 && <span aria-hidden="true" className="absolute top-[13px] bottom-0 left-[5px] w-px bg-stone-200/90" />}
-                <span aria-hidden="true" className={`relative mt-[7px] h-[11px] w-[11px] shrink-0 rounded-full border-2 border-white ${entry.emphasis ? "bg-amber-500 shadow-[0_0_0_2px_rgba(245,158,11,0.2)]" : "bg-stone-300"}`} />
+                <span aria-hidden="true" className={`relative mt-[7px] h-[11px] w-[11px] shrink-0 rounded-full border-2 border-white ${entry.emphasis ? "bg-brand shadow-[0_0_0_2px_var(--brand-ring)]" : "bg-stone-300"}`} />
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  {entry.time && <div className={`font-mono text-xs tabular-nums leading-none ${entry.emphasis ? "font-semibold text-amber-700" : "text-stone-400"}`}>{entry.time}</div>}
+                  {entry.time && <div className={`text-xs tabular-nums leading-none ${entry.emphasis ? "font-semibold text-brand-ink" : "text-stone-400"}`}>{entry.time}</div>}
                   <p className={`text-sm leading-[1.68] break-words ${entry.emphasis ? "font-medium text-stone-900" : "text-stone-600"}`}>{renderInlineRich(entry.body, onMsg)}</p>
                 </div>
               </li>
@@ -414,7 +415,7 @@ function ItemDetail({ entity, now, mergeHint, onOpenMessage, onAskZeno, onChange
       ) : parsedBg.paragraphs.length === 1 ? (
         <div className="space-y-1.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold tracking-wider text-stone-400">
-            <span>{td.background}</span>{singleProseMatch && <><span className="text-stone-300">·</span><span className="font-mono font-normal tabular-nums">{singleProseMatch[1]}</span></>}
+            <span>{td.background}</span>{singleProseMatch && <><span className="text-stone-300">·</span><span className="font-normal tabular-nums">{singleProseMatch[1]}</span></>}
           </div>
           <p className="text-sm leading-[1.75] text-stone-700 break-words">{renderInlineRich(singleProseMatch ? singleProseMatch[2] : parsedBg.paragraphs[0], onMsg)}</p>
         </div>
@@ -428,11 +429,11 @@ function ItemDetail({ entity, now, mergeHint, onOpenMessage, onAskZeno, onChange
       ) : null}
 
       {(sections.advice.length > 0 || sections.ai.length > 0) && (
-        <div className="rounded-xl border border-indigo-200/65 bg-gradient-to-br from-indigo-50/55 via-indigo-50/30 to-white px-4 py-3">
+        <div className="rounded-xl border border-brand-border/80 bg-gradient-to-br from-brand-tint/70 via-brand-tint/30 to-white px-4 py-3">
           <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-indigo-600"><Sparkles className="h-3.5 w-3.5 shrink-0" /><span>{sections.advice.length > 0 ? td.nextStep : td.aiCanHelp}</span></div>
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-brand-ink"><Sparkles className="h-3.5 w-3.5 shrink-0" /><span>{sections.advice.length > 0 ? td.nextStep : td.aiCanHelp}</span></div>
             {domain && onAskZeno && aiQuickAction.kind !== "ask" && (
-              <button type="button" onClick={() => onAskZeno({ domain, todoId: todo.id, title: plainTitle, initialPrompt: aiQuickAction.prompt })} className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-indigo-600 transition hover:bg-indigo-100/70 hover:text-indigo-800">
+              <button type="button" onClick={() => onAskZeno({ domain, todoId: todo.id, title: plainTitle, initialPrompt: aiQuickAction.prompt })} className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-brand-ink transition hover:bg-brand-tint-hover">
                 <span>{aiQuickAction.label}</span><ArrowUpRight className="h-3 w-3" />
               </button>
             )}
@@ -441,8 +442,8 @@ function ItemDetail({ entity, now, mergeHint, onOpenMessage, onAskZeno, onChange
             {(sections.advice.length > 0 ? sections.advice : sections.ai).map((line, i) => <p key={i} className="text-sm font-medium leading-[1.6] text-stone-900 break-words">{renderInlineRich(line, onMsg)}</p>)}
           </div>
           {sections.advice.length > 0 && sections.ai.length > 0 && (
-            <div className="mt-2.5 flex items-baseline gap-2 border-t border-indigo-200/45 pt-2 text-xs leading-relaxed text-stone-600">
-              <span className="shrink-0 rounded-md bg-indigo-100/75 px-2 py-0.5 text-xs font-medium leading-4 text-indigo-700">{td.delegable}</span>
+            <div className="mt-2.5 flex items-baseline gap-2 border-t border-brand-border/60 pt-2 text-xs leading-relaxed text-stone-600">
+              <span className="shrink-0 rounded-md bg-brand-tint px-2 py-0.5 text-xs font-medium leading-4 text-brand-ink">{td.delegable}</span>
               <span className="min-w-0 break-words">{sections.ai.map((line, i) => <span key={i}>{i > 0 && " · "}{renderInlineRich(line, onMsg)}</span>)}</span>
             </div>
           )}
@@ -475,7 +476,7 @@ function TodoButtons({ t, busy, onToggle, onSnooze, onDue }: { t: TodoItem; busy
   const td = useT().todos.detail;
   return (
     <>
-      <Tooltip content={t.done ? td.restoreTodo : td.markDone} shortcut="X">
+      <Tooltip content={t.done ? td.restoreTodo : td.markDone} shortcut={shortcutHint("toggleDone", isMacPlatform(window.zenoDesktop?.platform))}>
         <Button variant={t.done ? "secondary" : "primary"} size="sm" disabled={busy} onClick={() => onToggle(t)}><Check className="h-3.5 w-3.5" />{t.done ? td.restoreTodo : td.markDoneShort}</Button>
       </Tooltip>
       {!t.done && (

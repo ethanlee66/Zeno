@@ -17,7 +17,7 @@ export const eventKindLabel = (kind?: string) => (kind && tr().ask.share.eventKi
 export const isShareable = (m: AskMessage) => m.status !== "running";
 
 const SHARE_WIDTH = 800;
-const SHARE_BG = "#f3f2ed";
+const getShareBg = () => (typeof window !== "undefined" ? getComputedStyle(document.documentElement).getPropertyValue("--surface-shell").trim() : "") || "var(--surface-shell)";
 const MAX_PIXELS_TALL = 16000;
 
 function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShort: (id: string) => string | undefined; replyText?: string }) {
@@ -59,7 +59,7 @@ function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShor
     const isCard = m.runId?.startsWith("card:");
     const heading = isCard ? t.reportCardDone : eventKindLabel("subagents_done");
     return (
-      <div className="space-y-2 rounded-xl border border-stone-200/85 bg-[#faf9f6] px-4 py-3">
+      <div className="space-y-2 rounded-xl border border-border-default bg-subtle px-4 py-3">
         <div className="flex items-center gap-2 text-xs text-stone-500">
           <span className="rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600">{heading}</span>
         </div>
@@ -86,7 +86,7 @@ function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShor
   if (m.role === "system_event") {
     const dom = m.eventDomain ? domainShort(m.eventDomain) : undefined;
     return (
-      <div className="space-y-2.5 rounded-xl border border-stone-200/85 bg-[#faf9f6] px-4 py-3">
+      <div className="space-y-2.5 rounded-xl border border-border-default bg-subtle px-4 py-3">
         <div className="flex items-center gap-2 text-xs text-stone-500">
           <span className="rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600">{eventKindLabel(m.eventKind)}</span>
           {dom && <span className="font-medium text-stone-600">{dom}</span>}
@@ -149,7 +149,7 @@ export interface ShareCanvasProps {
 /** Fixed-width, light, non-interactive export layout (not a screenshot of the live thread). */
 export function ShareCanvas({ messages, domainShort, replies }: ShareCanvasProps) {
   return (
-    <div style={{ width: SHARE_WIDTH, background: SHARE_BG }} className="px-9 py-10 text-stone-800 antialiased">
+    <div style={{ width: SHARE_WIDTH }} className="bg-shell px-9 py-10 text-stone-800 antialiased">
       <div className="space-y-7">
         {messages.map((m) => <ShareMessage key={m.id} m={m} domainShort={domainShort} replyText={replies?.get(m.id)} />)}
       </div>
@@ -186,7 +186,7 @@ export async function renderShareImage(messages: AskMessage[], domainShort: Shar
     const scale = Math.max(1, Math.min(2, MAX_PIXELS_TALL / height));
     // Loaded on demand (only needed for export). System fonts only, so skip web-font embedding.
     const { domToBlob } = await import("modern-screenshot");
-    return await domToBlob(node, { scale, backgroundColor: SHARE_BG, type: "image/png", font: false });
+    return await domToBlob(node, { scale, backgroundColor: getShareBg(), type: "image/png", font: false });
   } finally {
     root.unmount();
     host.remove();

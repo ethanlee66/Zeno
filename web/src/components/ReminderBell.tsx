@@ -22,9 +22,10 @@ const durationLabel = (m: ReminderMsgs, ms: number) =>
 const relative = (m: ReminderMsgs, dl: number, now: number) => (dl >= now ? m.inFuture(durationLabel(m, dl - now)) : m.overdueBy(durationLabel(m, now - dl)));
 const isStartingSoon = ({ item, deadline }: Entry, now: number) => item.due_has_time && deadline - now <= HOUR_MS;
 
-export function ReminderBell({ todos, onChanged, onToast, onTodosReplaced, onTodoPatched, className = "" }: {
+export function ReminderBell({ todos, onChanged, onToast, onTodosReplaced, onTodoPatched, className = "", variant = "default" }: {
   todos: Record<DomainId, TodoItem[]> | undefined; onChanged: () => void;
   onToast: ToastFn; onTodosReplaced?: ReplaceTodosFn; onTodoPatched?: PatchTodoFn; className?: string;
+  variant?: "default" | "dot";
 }) {
   const domains = useDomains();
   const t = useT();
@@ -75,7 +76,7 @@ export function ReminderBell({ todos, onChanged, onToast, onTodosReplaced, onTod
         <Check className="size-3" />
       </button></Tooltip>
       <div className="min-w-0 flex-1">
-        <div className="line-clamp-2 text-[13px] leading-5 text-stone-800">{stripMarkdownToPlain(item.text)}</div>
+        <div className="line-clamp-2 text-sm leading-5 text-stone-800">{stripMarkdownToPlain(item.text)}</div>
         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-stone-500">
           <span className={`size-1.5 shrink-0 rounded-full ${DOM_CLS.dot}`} /><span className={DOM_CLS.text}>{domains.shortOf(item.domain)}</span><span>·</span>
           <span className="tabular-nums">{formatWhen(item.due, item.due_has_time, new Date(now))}</span>
@@ -87,31 +88,44 @@ export function ReminderBell({ todos, onChanged, onToast, onTodosReplaced, onTod
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          onMouseEnter={() => { if (badge > 0 && !open) triggerRing(); }}
-          aria-label={badge > 0 ? m.ariaWithCount(badge) : m.title}
-          className={`relative inline-flex size-7 items-center justify-center rounded-lg text-stone-600 transition hover:bg-stone-900/[0.05] hover:text-stone-900 active:scale-95 data-[state=open]:bg-stone-900/[0.06] ${className}`}
-        >
-          <Bell key={ringNonce} className={`h-4 w-4 ${ringNonce > 0 ? "zeno-bell-ring" : ""}`} />
-          <AnimatePresence mode="popLayout">
-            {badge > 0 && (
-              <motion.span
-                key={badge}
-                initial={{ scale: 0.55, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.5, opacity: 0 }}
-                transition={SPRING_POP}
-                className={`absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-white tabular-nums ring-2 ring-[#f8f7f4] ${freshOverdue > 0 ? "bg-rose-500" : "bg-amber-500"}`}
-              >
-                {badge}
-              </motion.span>
-            )}
-          </AnimatePresence>
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-[410px] max-w-[calc(100vw-2rem)] p-0">
+      <Tooltip content={badge > 0 ? m.ariaWithCount(badge) : m.title} disabled={open} side="bottom">
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            onMouseEnter={() => { if (badge > 0 && !open) triggerRing(); }}
+            aria-label={badge > 0 ? m.ariaWithCount(badge) : m.title}
+            className={`relative inline-flex size-7 items-center justify-center rounded-lg text-stone-500 transition hover:bg-pill hover:text-stone-900 active:scale-95 data-[state=open]:bg-pill data-[state=open]:text-stone-900 ${className}`}
+          >
+            <Bell key={ringNonce} className={`h-4 w-4 ${ringNonce > 0 ? "zeno-bell-ring" : ""}`} />
+            <AnimatePresence mode="popLayout">
+              {badge > 0 && (
+                variant === "dot" ? (
+                  <motion.span
+                    key="dot"
+                    initial={{ scale: 0.4, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    exit={{ scale: 0.4, opacity: 0 }}
+                    transition={SPRING_POP}
+                    className={`absolute top-1 right-1 size-2 rounded-full ring-2 ring-white ${freshOverdue > 0 ? "bg-brand" : "bg-amber-500"}`}
+                  />
+                ) : (
+                  <motion.span
+                    key={badge}
+                    initial={{ scale: 0.55, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    exit={{ scale: 0.5, opacity: 0 }}
+                    transition={SPRING_POP}
+                    className={`absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-xs font-semibold leading-none text-white tabular-nums ring-2 ring-white ${freshOverdue > 0 ? "bg-brand" : "bg-amber-500"}`}
+                  >
+                    {badge}
+                  </motion.span>
+                )
+              )}
+            </AnimatePresence>
+          </button>
+        </PopoverTrigger>
+      </Tooltip>
+      <PopoverContent align={variant === "dot" ? "start" : "end"} className="w-[410px] max-w-[calc(100vw-2rem)] p-0">
         <div className="flex items-center justify-between border-b border-stone-200/80 px-3.5 py-2.5">
           <span className="text-sm font-semibold text-stone-900">{m.title}</span>
           <span className="text-xs tabular-nums text-stone-500">{total > 0 ? t.common.items(total) : ""}</span>

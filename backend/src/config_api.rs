@@ -448,7 +448,8 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
     plan.sort_by_key(|(name, _, _)| usize::from(if removed.is_empty() { *name != "domains" } else { *name == "domains" }));
     write_plan_with_rollback(root, plan)?;
 
-    for d in added {
+    let init_domains: Vec<_> = if dk != "file" { new.domains.iter().collect() } else { added };
+    for d in init_domains {
         std::fs::create_dir_all(root.join(&d.inbox)).map_err(|e| e.to_string())?;
         let p = root.join(format!("todos/{}.md", d.id));
         if !p.exists() { util::atomic_write(&p, todos::Todos::new(root).template(&d.id)?.as_bytes())?; }

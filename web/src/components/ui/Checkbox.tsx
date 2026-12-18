@@ -30,10 +30,11 @@ export function Checkbox({ checked, onCheckedChange, color, shape = "square", di
       aria-label={ariaLabel} style={color ? domStyle(color) : undefined}
       onClick={(e) => { if (stopPropagation) e.stopPropagation(); }}
       className={cn(
-        "relative flex shrink-0 items-center justify-center bg-white text-white transition-[background-color,border-color,transform] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900/15 disabled:cursor-not-allowed disabled:opacity-45",
+        "relative flex shrink-0 items-center justify-center bg-white transition-[background-color,border-color,transform] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25 disabled:cursor-not-allowed disabled:opacity-45",
+        color ? "text-white" : "text-on-brand",
         isCircle ? "h-5 w-5 rounded-full border-[1.5px] border-stone-300/90 active:scale-[0.86]" : "h-4 w-4 rounded border border-stone-300 hover:border-stone-500 active:scale-90",
-        isCircle && (color ? "hover:border-[var(--dom)] hover:bg-[color:color-mix(in_srgb,var(--dom)_8%,white)]" : "hover:border-stone-500 hover:bg-stone-50"),
-        color ? "data-[state=checked]:border-[var(--dom)] data-[state=checked]:bg-[var(--dom)]" : "data-[state=checked]:border-stone-900 data-[state=checked]:bg-stone-900",
+        isCircle && (color ? "hover:border-[var(--dom)] hover:bg-[color:color-mix(in_srgb,var(--dom)_14%,var(--surface-card))]" : "hover:border-brand hover:bg-brand-tint"),
+        color ? "data-[state=checked]:border-[var(--dom)] data-[state=checked]:bg-[var(--dom)]" : "data-[state=checked]:border-brand data-[state=checked]:bg-brand",
         className,
       )}
     >
@@ -41,7 +42,7 @@ export function Checkbox({ checked, onCheckedChange, color, shape = "square", di
         <span
           aria-hidden="true"
           className="zeno-check-ripple pointer-events-none absolute -inset-0.5 rounded-full border-2"
-          style={{ borderColor: color || "#1c1917" }}
+          style={{ borderColor: color || "var(--brand)" }}
         />
       )}
       <RadixCheckbox.Indicator className="flex items-center justify-center">

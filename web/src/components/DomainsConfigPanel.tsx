@@ -202,6 +202,7 @@ export function DomainsConfigPanel({ onToast, onChanged, onDirtyChange }: {
   const wechatDirty = !!(cfg && draft && isWechatDirty(wechatFields, cfg.wechat ?? {}, draft.wechat));
   const bucketsDirty = !!(cfg && draft && bucketsKey(cfg.buckets) !== bucketsKey(draft.buckets));
   const policyDirty = !!(cfg && draft && stableStringify(normalizePolicy(cfg.policy)) !== stableStringify(draft.policy));
+  const needsInitialSave = Boolean(cfg && cfg.domains_source !== "file");
   const anyDirty = domainsDirty || sourcesDirty || wechatDirty || bucketsDirty || policyDirty;
 
   useEffect(() => { onDirtyChange?.(anyDirty); }, [anyDirty, onDirtyChange]);
@@ -410,7 +411,7 @@ export function DomainsConfigPanel({ onToast, onChanged, onDirtyChange }: {
     }
     const sent = draft.domains, baselineDefault = cfg.domains.find((d) => d.is_default)?.id, draftDefault = draft.domains.find((d) => d.is_default)?.id;
     const payload: Parameters<typeof saveConfig>[0] = { expected_versions: { ...cfg.versions } };
-    if (domainsDirty) payload.domains = sent;
+    if (domainsDirty || needsInitialSave) payload.domains = sent;
     if (sourcesDirty) payload.sources = draft.sources;
     if (wechatDirty) payload.wechat = wechatPatch(wechatFields, cfg.wechat ?? {}, draft.wechat);
     if (bucketsDirty || domainsDirty) payload.buckets = normalizeBuckets(draft.buckets, draftRegistry);
@@ -528,9 +529,16 @@ export function DomainsConfigPanel({ onToast, onChanged, onDirtyChange }: {
         <Button variant="secondary" size="sm" onClick={() => void handleReload()}><RefreshCw className="h-3.5 w-3.5" />{td.reload}</Button>
       </div>
       {(cfg.domains_source !== "file" || cfg.sources_source !== "file") && (
-        <div className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200">
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{td.usingExample}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{td.usingExample}</span>
+          </div>
+          {needsInitialSave && !anyDirty && (
+            <Button variant="primary" size="xs" disabled={saving} loading={saving} onClick={() => void save()}>
+              {saving ? td.saving : td.save}
+            </Button>
+          )}
         </div>
       )}
       {notices.length > 0 && (
@@ -556,7 +564,7 @@ export function DomainsConfigPanel({ onToast, onChanged, onDirtyChange }: {
           />
         )}
       />
-      <ObsidianConfigCard onToast={onToast} />
+      {cfg.domains_source === "file" && <ObsidianConfigCard onToast={onToast} />}
       <div className="space-y-3">
         {draft.domains.map((d, idx) => (
           <DomainCard key={d.id} domain={d} index={idx} total={draft.domains.length} isNew={!baselineIds.has(d.id)} isDirty={isDomainDirty(d)} usage={cfg.usage[d.id] ?? EMPTY_USAGE}

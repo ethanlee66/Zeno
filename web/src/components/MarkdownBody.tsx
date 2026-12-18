@@ -112,7 +112,7 @@ function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, k
         it.checked !== undefined ? (
           <li key={j} className="list-none break-words">
             <div className="flex items-start gap-2">
-              <span aria-hidden="true" className={`mt-[3px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${it.checked ? "border-stone-500 bg-stone-600 text-white" : "border-stone-300 bg-white"}`}>
+              <span aria-hidden="true" className={`mt-[3px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${it.checked ? "border-brand bg-brand text-on-brand" : "border-stone-300 bg-white"}`}>
                 {it.checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
               </span>
               <div className={`min-w-0 flex-1 ${it.checked && !compact ? "text-stone-400 line-through" : ""}`}>{renderSplitRich(it.text, "\n", onMessageId, false, plain)}</div>

@@ -1,3 +1,5 @@
+import type { SchedulesConfig } from "./settingsTypes";
+
 export type DomainId = string;
 export type DomainScope = "all" | DomainId;
 
@@ -7,7 +9,7 @@ export interface DomainInfo {
   color: string; isolation: "strict" | "normal"; work: boolean; is_default: boolean;
   description: string; collectors: DomainCollector[];
 }
-export interface DomainsResponse { ok: boolean; default: DomainId; collector_labels: Record<string, string>; domains: DomainInfo[]; error?: string; }
+export interface DomainsResponse { ok: boolean; default: DomainId; collector_labels: Record<string, string>; domains: DomainInfo[]; first_run?: boolean; error?: string; }
 
 export interface TodoItem {
   id: string; version: string; domain: DomainId; line: number; end_line?: number;
@@ -201,7 +203,7 @@ export interface ZenoDesktopInfo {
   version: string; platform: string; isPackaged: boolean; isFullScreen?: boolean; shortcut: string;
   launchAtLogin: boolean; closeToTray: boolean; releaseWindowOnHide: boolean; codeDir: string; zenoRoot: string; port: number;
 }
-export interface ZenoDesktopSettingsPatch { launchAtLogin?: boolean; closeToTray?: boolean; releaseWindowOnHide?: boolean; }
+export interface ZenoDesktopSettingsPatch { launchAtLogin?: boolean; closeToTray?: boolean; releaseWindowOnHide?: boolean; shortcut?: string; }
 export type CalendarPermission = "granted" | "denied" | "not_determined" | "restricted" | "unknown";
 export interface CalendarAccessResult { ok: boolean; permission: CalendarPermission; error?: string; }
 export interface CalendarStatusResponse { ok: boolean; permission?: CalendarPermission; error?: string; }
@@ -225,7 +227,10 @@ export interface ZenoDesktopBridge {
 }
 
 // Ask Zeno Chat, Schedules, Task Session Proposals & Settings Panels
-export interface SchedulesConfig { reminders: { enabled: boolean; interval_minutes: number }; }
+export type {
+  QuietHoursConfig, ReminderMinLevel, RuntimeSettingsConfig, RuntimeSettingsResponse,
+  SchedulesConfig, SettingsExportResponse, SettingsInfoResponse,
+} from "./settingsTypes";
 export interface ChatToolRecord { id: string; name: string; status: "running" | "complete" | "error" | "pending" | "interrupted"; summary?: string; arguments?: Record<string, unknown>; }
 export interface DomainRepo { name: string; path: string; exists: boolean; is_git: boolean; default_branch?: string | null; keywords: string[]; cnb_repo?: string | null; source: string; }
 

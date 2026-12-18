@@ -152,7 +152,7 @@ const PiGlyph = ({ size }: { size: number }) => (
 );
 
 export function ProviderIcon({ engine, provider, size = 16, className = "" }: { engine: string; provider: string; size?: number; className?: string }) {
-  const wrap = (node: ReactNode, tone = "text-[#18181b]", sized = false) => (
+  const wrap = (node: ReactNode, tone = "text-stone-900", sized = false) => (
     <span className={`inline-flex shrink-0 items-center justify-center ${tone} ${className}`} style={sized ? { width: size, height: size } : undefined}>{node}</span>
   );
   if (engine === "fast_brain") {

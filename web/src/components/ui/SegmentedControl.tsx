@@ -16,7 +16,7 @@ export function SegmentedControl<T extends string = string>({ options, value, on
   const pillId = useId();
 
   return (
-    <div role="tablist" className={cn("inline-flex min-w-0 items-center gap-0.5 rounded-lg bg-stone-100/90 p-0.5", className)}>
+    <div role="tablist" className={cn("inline-flex min-w-0 items-center gap-0.5 rounded-lg bg-pill p-0.5", className)}>
       {options.map((opt) => {
         const active = opt.value === value;
         const btn = (
@@ -24,8 +24,8 @@ export function SegmentedControl<T extends string = string>({ options, value, on
             key={opt.value} type="button" role="tab" aria-selected={active}
             onClick={() => onChange(opt.value)}
             className={cn(
-              "relative inline-flex items-center gap-1 whitespace-nowrap rounded-md text-xs font-medium transition-colors duration-150",
-              size === "sm" ? "px-2 py-1" : "px-2.5 py-1",
+              "relative inline-flex items-center gap-1 whitespace-nowrap rounded-md font-medium transition-colors duration-150",
+              size === "sm" ? "px-2 py-1 text-xs" : "px-2.5 py-1 text-sub",
               active ? "text-stone-900" : "text-stone-500 hover:text-stone-900",
             )}
           >
@@ -34,7 +34,7 @@ export function SegmentedControl<T extends string = string>({ options, value, on
                 layoutId={`seg-${pillId}`}
                 transition={SPRING_SNAPPY}
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 rounded-md bg-white shadow-2xs"
+                className="pointer-events-none absolute inset-0 rounded-md bg-white shadow-pill-active"
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1">

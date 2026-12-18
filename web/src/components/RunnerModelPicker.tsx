@@ -143,7 +143,7 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
           <PopoverTrigger asChild>
             <button
               type="button" disabled={disabled} aria-label={tp.triggerAria}
-              className={`flex h-9 w-full items-center justify-between gap-2 rounded-lg border bg-white px-3 text-left text-xs transition outline-none disabled:cursor-not-allowed disabled:opacity-50 ${open ? "border-indigo-400 shadow-[0_0_0_2px_rgba(99,102,241,0.14)]" : "border-stone-200 hover:border-stone-300"}`}
+              className={`flex h-9 w-full items-center justify-between gap-2 rounded-lg border bg-white px-3 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25 disabled:cursor-not-allowed disabled:opacity-50 ${open ? "border-brand/60 ring-2 ring-brand/15" : "border-stone-200 hover:border-stone-300"}`}
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 <ProviderIcon engine="local_cli" provider={triggerDriver} size={16} />
@@ -168,34 +168,34 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
           </PopoverTrigger>
         }
         topBar={
-          <div className="border-b border-black/[0.07] px-2.5 py-1.5">
+          <div className="border-b border-border-subtle px-2.5 py-1.5">
             {inherit && (
               <button
                 type="button" onClick={() => { setCustomMode(false); inherit.onPick(); setOpen(false); }}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${inheriting ? "bg-black/[0.06] text-[#18181b]" : "text-zinc-600 hover:bg-black/[0.045] hover:text-[#18181b]"}`}
+                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${inheriting ? "bg-pill-hover text-stone-900" : "text-stone-600 hover:bg-pill hover:text-stone-900"}`}
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  <RotateCcw className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0 text-stone-500" />
                   <span className="shrink-0 text-xs font-medium">{inherit.label}</span>
-                  {inherit.summary && <span className="truncate text-xs text-zinc-500" title={inherit.summary}>{inherit.summary}</span>}
+                  {inherit.summary && <span className="truncate text-xs text-stone-500" title={inherit.summary}>{inherit.summary}</span>}
                 </span>
-                {inheriting && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-600" strokeWidth={2} />}
+                {inheriting && <Check className="h-3.5 w-3.5 shrink-0 text-stone-600" strokeWidth={2} />}
               </button>
             )}
             <button
               type="button" onClick={() => { setCustomMode(false); onChange(EMPTY_RUNNER_SELECTION); setOpen(false); }}
-              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${isFollowingDefault ? "bg-black/[0.06] text-[#18181b]" : "text-zinc-600 hover:bg-black/[0.045] hover:text-[#18181b]"}`}
+              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${isFollowingDefault ? "bg-pill-hover text-stone-900" : "text-stone-600 hover:bg-pill hover:text-stone-900"}`}
             >
               <span className="flex min-w-0 items-center gap-2">
-                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-stone-500" />
                 <span className="shrink-0 text-xs font-medium">{tp.followDefault}</span>
-                {defaultSummary && <span className="truncate text-xs text-zinc-500" title={defaultSummary}>{defaultSummary}</span>}
+                {defaultSummary && <span className="truncate text-xs text-stone-500" title={defaultSummary}>{defaultSummary}</span>}
               </span>
-              {isFollowingDefault && <Check className="h-3.5 w-3.5 shrink-0 text-zinc-600" strokeWidth={2} />}
+              {isFollowingDefault && <Check className="h-3.5 w-3.5 shrink-0 text-stone-600" strokeWidth={2} />}
             </button>
           </div>
         }
-        renderTabHeader={(id) => { const p = providerById.get(id); return p ? <div className="flex items-center justify-between px-3 pt-1.5 pb-0.5 text-2xs font-medium text-zinc-400"><span>{p.label}</span><span>{tp.modelCount(p.models.length)}</span></div> : null; }}
+        renderTabHeader={(id) => { const p = providerById.get(id); return p ? <div className="flex items-center justify-between px-3 pt-1.5 pb-0.5 text-2xs font-medium text-stone-400"><span>{p.label}</span><span>{tp.modelCount(p.models.length)}</span></div> : null; }}
         renderListFooter={(id) => {
           const p = providerById.get(id);
           if (!p) return null;
@@ -208,9 +208,9 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
                 onChange({ provider: p.id, model: value.provider === p.id ? value.model : "", optionId: fb?.id ?? "", optionValue: "" });
                 setOpen(false);
               }}
-              className="mt-1 flex h-[32px] w-full items-center gap-2 rounded-[7px] px-2 text-xs text-zinc-500 transition hover:bg-black/[0.05] hover:text-zinc-800"
+              className="mt-1 flex h-[32px] w-full items-center gap-2 rounded-[7px] px-2 text-xs text-stone-500 transition hover:bg-pill hover:text-stone-800"
             >
-              <PencilLine className="h-3.5 w-3.5 shrink-0 text-zinc-400" /><span>{tp.customFor(p.label)}</span>
+              <PencilLine className="h-3.5 w-3.5 shrink-0 text-stone-400" /><span>{tp.customFor(p.label)}</span>
             </button>
           );
         }}
@@ -221,9 +221,9 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
               {effectiveOpt.label}{activeEffort ? tp.effortSuffix(activeEffort.label, activeEffort.zh) : ""}
               {!hasExplicitEffort && fallbackOptVal ? (isFollowingDefault ? tp.runnerDefaultSuffix : tp.modelDefaultSuffix) : ""}
             </span>
-          ) : <span className="text-zinc-400">{tp.noEffort}</span>
+          ) : <span className="text-stone-400">{tp.noEffort}</span>
         }
-        footerRight={hasExplicitEffort ? <button type="button" onClick={() => onChange({ provider: value.provider, model: value.model, optionId: effectiveOpt?.id ?? "", optionValue: "" })} className="shrink-0 text-xs text-zinc-500 transition hover:text-zinc-900">{tp.resetDefault}</button> : undefined}
+        footerRight={hasExplicitEffort ? <button type="button" onClick={() => onChange({ provider: value.provider, model: value.model, optionId: effectiveOpt?.id ?? "", optionValue: "" })} className="shrink-0 text-xs text-stone-500 transition hover:text-stone-900">{tp.resetDefault}</button> : undefined}
       />
 
       {customMode && value.provider && (

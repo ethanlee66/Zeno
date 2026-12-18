@@ -266,7 +266,7 @@ export function SubagentReport({ spawns, digest, clock, hint, runId, onOpenCard 
   const partial = !spawns.length || spawns.some((s) => !isTerminalSpawn(s.state));
   const heading = partial ? t.reportPartial : runId?.startsWith("card:") ? t.reportCardDone : t.reportDone(spawns.length);
   return (
-    <div className="space-y-2 rounded-xl border border-stone-200/85 bg-[#faf9f6] px-3.5 py-2.5">
+    <div className="space-y-2 rounded-xl border border-border-default bg-subtle px-3.5 py-2.5">
       <button
         type="button" onClick={() => setOpen(!open)} aria-expanded={open} disabled={!spawns.length}
         className="flex w-full items-center gap-2 text-left text-xs text-stone-500"

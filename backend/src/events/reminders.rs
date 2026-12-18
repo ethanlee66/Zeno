@@ -56,8 +56,31 @@ pub fn matches_since(
     out
 }
 
+/// Whether `now_hm` (minutes since midnight) falls inside `[start_hm, end_hm)` (supports overnight ranges like 22:00 → 08:30).
+pub(crate) fn in_quiet_hours(now_hm: u16, start_hm: u16, end_hm: u16) -> bool {
+    if start_hm == end_hm { return false; }
+    if start_hm < end_hm { now_hm >= start_hm && now_hm < end_hm }
+    else { now_hm >= start_hm || now_hm < end_hm }
+}
+
+pub(crate) fn passes_min_level(min_level: &str, kind: &str, priority: Option<&str>) -> bool {
+    match min_level {
+        "high" => matches!(priority, Some("P0" | "P1")),
+        "overdue" => kind == "overdue",
+        _ => true,
+    }
+}
+
 pub fn check(root: &Path, now: DateTime<FixedOffset>, dry: bool) -> Result<Value> {
     let now_disp = now.with_timezone(&tz::display_offset(root, now.timestamp()));
+    let ev_cfg = util::read_json(&root.join("config/events.json"));
+    let rem_cfg = super::schedules::reminders_cfg(&ev_cfg);
+    let now_hm = (now_disp.hour() * 60 + now_disp.minute()) as u16;
+    let quiet_now = rem_cfg.quiet_hours.enabled
+        && super::schedules::parse_hm(&rem_cfg.quiet_hours.start)
+            .zip(super::schedules::parse_hm(&rem_cfg.quiet_hours.end))
+            .is_some_and(|(st, en)| in_quiet_hours(now_hm, st, en));
+
     let todos: Vec<_> = active(root, now_disp)?.into_iter().filter(|t| t.due.is_some()).collect();
     let reg = Todos::new(root).registry()?;
     let loc = crate::runtime::locale(root);
@@ -78,15 +101,22 @@ pub fn check(root: &Path, now: DateTime<FixedOffset>, dry: bool) -> Result<Value
         let label = reg.domains.iter().find(|d| d.id == todo.domain).map(|d| d.short_label.as_str()).unwrap_or(&todo.domain);
         let text = util::clip(&util::clean(&todo.text), 59);
         for (kind, when) in windows {
+            if !passes_min_level(&rem_cfg.min_level, kind, todo.priority.as_deref()) { continue; }
             let key = format!("{}|{due}|{kind}", todo.id);
             if pruned.get(&key).is_some() { already += 1; continue; }
             fired.push(json!({"key": key, "kind": kind, "domain": todo.domain, "todo_id": todo.id, "message": format!("[{label}] {text} · {when}")}));
-            if !dry { pruned[&key] = json!(iso(now)); }
+            if !dry && !quiet_now { pruned[&key] = json!(iso(now)); }
         }
     }
     if !dry && pruned != sent { util::write_json(&path, &pruned)?; }
     drop(lock);
-    if !dry { let _ = update_state(root, |st| { st["last_reminders_at"] = json!(iso(now)); }); }
+    if !dry && !quiet_now { let _ = update_state(root, |st| { st["last_reminders_at"] = json!(iso(now)); }); }
+    if quiet_now {
+        if !fired.is_empty() {
+            log(root, &format!("Quiet hours ({}–{}): suppressed {} due reminder(s)", rem_cfg.quiet_hours.start, rem_cfg.quiet_hours.end, fired.len()));
+        }
+        return Ok(json!({"ok": true, "available": true, "considered": todos.len(), "fired": [], "suppressed_quiet": fired.len(), "already_sent": already}));
+    }
     for item in &fired {
         let kind = s(&item["kind"]);
         log(root, &format!("{}Due reminder [{kind}]", if dry { "[DRY-RUN] " } else { "" }));
@@ -167,5 +197,41 @@ mod tests {
         util::atomic_write(&root.path().join("todos/personal.md"), b"# Personal\n- [ ] `P1` timed task `due:2026-12-05T10:10`\n").unwrap();
         let fired = check(root.path(), local("2026-12-05T10:00:00"), true).unwrap();
         assert!(s(&fired["fired"][0]["message"]).ends_with("· within 15 min"), "{fired}");
+    }
+
+    #[test]
+    fn quiet_hours_and_min_level_filter_reminders() {
+        // Overnight quiet window 22:00..08:30
+        assert!(in_quiet_hours(23 * 60, 22 * 60, 8 * 60 + 30));
+        assert!(in_quiet_hours(7 * 60 + 15, 22 * 60, 8 * 60 + 30));
+        assert!(!in_quiet_hours(8 * 60 + 30, 22 * 60, 8 * 60 + 30));
+        assert!(!in_quiet_hours(14 * 60, 22 * 60, 8 * 60 + 30));
+        // Daytime quiet window 12:00..14:00
+        assert!(in_quiet_hours(12 * 60 + 30, 12 * 60, 14 * 60));
+        assert!(!in_quiet_hours(14 * 60, 12 * 60, 14 * 60));
+
+        assert!(passes_min_level("all", "soon_60m", Some("P2")));
+        assert!(passes_min_level("high", "soon_60m", Some("P1")));
+        assert!(!passes_min_level("high", "soon_60m", Some("P2")));
+        assert!(passes_min_level("overdue", "overdue", Some("P3")));
+        assert!(!passes_min_level("overdue", "soon_15m", Some("P0")));
+
+        let root = util::test_root();
+        util::atomic_write(&root.path().join("todos/personal.md"), b"# Personal\n- [ ] `P2` low task `due:2026-12-05T10:10`\n- [ ] `P1` high task `due:2026-12-05T10:10`\n").unwrap();
+        util::write_json(&root.path().join("config/events.json"), &json!({
+            "schedules": {"reminders": {"enabled": true, "interval_minutes": 2, "min_level": "high", "quiet_hours": {"enabled": false, "start": "22:00", "end": "08:30"}}}
+        })).unwrap();
+        let res = check(root.path(), local("2026-12-05T10:00:00"), true).unwrap();
+        assert_eq!(res["fired"].as_array().unwrap().len(), 1);
+        assert!(s(&res["fired"][0]["message"]).contains("high task"));
+
+        // Enable quiet hours covering 10:00 -> suppressed without marking sent
+        util::write_json(&root.path().join("config/events.json"), &json!({
+            "schedules": {"reminders": {"enabled": true, "interval_minutes": 2, "min_level": "all", "quiet_hours": {"enabled": true, "start": "09:00", "end": "11:00"}}}
+        })).unwrap();
+        let quiet_res = check(root.path(), local("2026-12-05T10:00:00"), false).unwrap();
+        assert!(quiet_res["fired"].as_array().unwrap().is_empty());
+        assert_eq!(quiet_res["suppressed_quiet"], 2);
+        assert!(!root.path().join("state/reminders.json").exists());
     }
 }

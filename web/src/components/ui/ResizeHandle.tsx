@@ -114,14 +114,14 @@ export function ResizeHandle({ label, dragging, valueNow, valueMin, valueMax, on
       aria-valuenow={valueNow} aria-valuemin={valueMin} aria-valuemax={valueMax}
       tabIndex={0}
       onPointerDown={onPointerDown} onDoubleClick={onDoubleClick} onKeyDown={handleKeyDown}
-      className={cn("zeno-no-drag group/resize relative z-20 w-px shrink-0 cursor-col-resize bg-stone-300/75 select-none outline-none transition-colors hover:bg-stone-400/90 focus-visible:bg-indigo-500", dragging && "bg-indigo-500/85", className)}
+      className={cn("zeno-no-drag group/resize relative z-20 w-px shrink-0 cursor-col-resize bg-border-subtle select-none transition-colors hover:bg-stone-300 focus-visible:outline-none focus-visible:bg-brand", dragging && "bg-brand", className)}
     >
       <span aria-hidden="true" className="absolute inset-y-0 -left-[5px] w-[11px] cursor-col-resize" />
       <span
         aria-hidden="true"
         className={cn(
           "pointer-events-none absolute inset-y-0 left-0 w-[2px] -translate-x-[0.5px] transition-opacity duration-150",
-          dragging ? "bg-indigo-500 opacity-100" : "bg-stone-400/90 opacity-0 group-hover/resize:opacity-100 group-focus-visible/resize:bg-indigo-500 group-focus-visible/resize:opacity-100",
+          dragging ? "bg-brand opacity-100" : "bg-stone-300 opacity-0 group-hover/resize:opacity-100 group-focus-visible/resize:bg-brand group-focus-visible/resize:opacity-100",
         )}
       />
     </div>

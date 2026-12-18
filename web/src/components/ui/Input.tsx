@@ -7,8 +7,8 @@ export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 
   size?: "sm" | "md"; leftIcon?: ReactNode; clearable?: boolean; onClear?: () => void; error?: boolean; wrapperClassName?: string;
 }
 
-const FIELD_BASE = "w-full border bg-white text-stone-900 placeholder:text-stone-400 transition focus:outline-none focus:ring-2 focus:ring-stone-900/10 disabled:cursor-not-allowed disabled:bg-stone-50";
-const FIELD_BORDER = (error?: boolean) => (error ? "border-rose-300 focus:border-rose-500" : "border-stone-200 focus:border-stone-900");
+const FIELD_BASE = "w-full border bg-white text-stone-900 placeholder:text-stone-400 transition focus:outline-none focus:ring-2 focus:ring-brand/15 disabled:cursor-not-allowed disabled:bg-stone-50";
+const FIELD_BORDER = (error?: boolean) => (error ? "border-rose-300 focus:border-rose-500 focus:ring-rose-500/15" : "border-border-default focus:border-brand/55");
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   { size = "md", leftIcon, clearable, onClear, error, wrapperClassName, className, value, ...rest }, ref,

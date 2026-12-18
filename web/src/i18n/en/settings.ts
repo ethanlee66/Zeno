@@ -3,6 +3,7 @@ import bot from "./settingsBot";
 import coding from "./settingsCoding";
 import brain from "./settingsBrain";
 import domains from "./settingsDomains";
+import general from "./settingsGeneral";
 import status from "./settingsStatus";
 
 const settings = {
@@ -10,6 +11,7 @@ const settings = {
   description: "Manage Zeno domains and sources, AI engine, and service status",
   close: "Close settings",
   sections: {
+    general: "General",
     domains: "Domains & sources",
     brain: "AI engine",
     bot: "Private bot",
@@ -17,6 +19,7 @@ const settings = {
     evolution: "Memory & skills",
     status: "Status",
   },
+  general,
   bot,
   brain,
   coding,

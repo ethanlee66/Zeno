@@ -7,7 +7,7 @@ export interface DesktopInfo {
   shortcut: string; launchAtLogin: boolean; closeToTray: boolean; releaseWindowOnHide: boolean;
   codeDir: string; zenoRoot: string; port: number;
 }
-export interface DesktopSettingsPatch { launchAtLogin?: boolean; closeToTray?: boolean; releaseWindowOnHide?: boolean }
+export interface DesktopSettingsPatch { launchAtLogin?: boolean; closeToTray?: boolean; releaseWindowOnHide?: boolean; shortcut?: string }
 export interface CalendarAccessResult {
   ok: boolean; permission: "granted" | "denied" | "not_determined" | "restricted" | "unknown"; error?: string;
 }

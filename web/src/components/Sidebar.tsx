@@ -1,153 +1,543 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
-import { ChartNoAxesColumn, CircleAlert, Keyboard, ListTodo, Menu, Minus, Settings, Square, TriangleAlert, X } from "lucide-react";
-import type { DomainScope, ZenoHealth } from "../types";
-import { DOM_CLS, domStyle, useDomains } from "../domains";
-import { useT, type Messages } from "../i18n";
+import {
+  Activity, AlarmClock, CheckCircle2, ChevronsUpDown, Home, Keyboard, Layers,
+  PanelLeftClose, PieChart, Plus, RefreshCw, Search, Settings, SlidersHorizontal, WandSparkles, X,
+} from "lucide-react";
+import type { DomainId, DomainScope, ZenoHealth } from "../types";
+import { generalSettingsTabRequest } from "../configBus";
+import { useDomains } from "../domains";
+import { useT } from "../i18n";
+import type { Segment } from "../utils/cockpit";
 import { formatClock } from "../utils/common";
 import { SPRING_SNAPPY } from "../utils/motion";
-import { ZenoLogo, ZenoGlyph } from "./ZenoLogo";
+import { getShortcutItems, isMacPlatform, shortcutHint, useSingleKeyShortcuts } from "../utils/shortcuts";
+import type { SettingsSection } from "./SettingsModal";
+import { DomainIconPicker } from "./DomainIconPicker";
+import { FocusProgressCard, type NavView } from "./SidebarParts";
+import { SidebarRail } from "./SidebarRail";
 import { UsageDialog } from "./UsageDialog";
+import { ZenoLogo } from "./ZenoLogo";
 import { Button, Dialog, DialogDescription, DialogTitle, Kbd, Popover, PopoverContent, PopoverTrigger, ResizeHandle, SheetContent, Tooltip, useResizableWidth } from "./ui";
 
-export type NavView = "today" | "ask";
-export interface ScopeOption { id: DomainScope; label: string; count: number; }
+export { DomainScopeBar, MobileTopBar, type NavView, type ScopeOption } from "./SidebarParts";
+
 export interface SidebarProps {
-  activeView: NavView; onViewChange: (v: NavView) => void; todayCount: number;
-  askRunning?: number; askNeedsApproval?: boolean; askUnread?: number;
+  activeView: NavView;
+  onViewChange: (v: NavView) => void;
+  activeSegment: Segment;
+  onSegmentChange: (seg: Segment) => void;
+  domainScope: DomainScope;
+  onDomainScopeChange: (scope: DomainScope) => void;
+  domainCounts: Record<DomainId, number>;
+  liveDomains: Set<DomainId>;
+  openCount: number;
+  snoozedCount: number;
+  doneCount: number;
+  monthDay: string;
+  askRunning?: number;
+  askNeedsApproval?: boolean;
+  askUnread?: number;
   syncTime?: string | null;
-  syncing?: boolean; feishuRunning?: boolean; health?: ZenoHealth | null; rulesDirty: boolean;
-  onOpenSettings: (section?: "domains" | "status") => void; mobileOpen?: boolean; onMobileOpenChange?: (open: boolean) => void;
-  desktopPlatform?: string | null; desktopFullScreen?: boolean;
+  syncing?: boolean;
+  feishuRunning?: boolean;
+  health?: ZenoHealth | null;
+  rulesDirty: boolean;
+  reminders?: ReactNode;
+  onSearch?: () => void;
+  onSync?: () => void;
+  onOpenSettings: (section?: SettingsSection) => void;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
+  layoutResetNonce?: number;
+  mobileOpen?: boolean;
+  onMobileOpenChange?: (open: boolean) => void;
+  desktopPlatform?: string | null;
+  desktopFullScreen?: boolean;
 }
 
-type ShortcutKey = keyof Messages["shell"]["shortcuts"];
-export const SHORTCUT_ITEMS: { keys: string[]; desc: Exclude<ShortcutKey, "title"> }[] = [
-  { keys: ["J", "K"], desc: "moveSelection" }, { keys: ["L"], desc: "later" }, { keys: ["X"], desc: "toggleDone" },
-  { keys: ["N"], desc: "quickAdd" }, { keys: ["/"], desc: "search" },
-  { keys: ["1–3"], desc: "switchTabs" }, { keys: ["Enter"], desc: "focusDetail" },
-  { keys: ["Esc"], desc: "back" }, { keys: ["⌘", "J"], desc: "askZeno" },
-];
-
-const NAV_VIEWS: Array<[NavView, typeof ListTodo | typeof ZenoGlyph]> = [["today", ListTodo], ["ask", ZenoGlyph]];
-const WIN_CONTROLS: Array<["minimize" | "maximize" | "close", typeof Minus, string]> = [
-  ["minimize", Minus, "hover:bg-stone-200/70 hover:text-stone-900"],
-  ["maximize", Square, "hover:bg-stone-200/70 hover:text-stone-900"],
-  ["close", X, "hover:bg-rose-100 hover:text-rose-700"],
-];
-const DOCK_BTN = "flex h-8 w-8 items-center justify-center rounded-md text-stone-600 transition hover:bg-stone-300/45 hover:text-stone-950";
+const HEADER_ICON_BTN = "inline-flex size-7 items-center justify-center rounded-lg text-stone-500 transition hover:bg-pill hover:text-stone-900 active:scale-95";
+const NAV_ROW_BASE = "group relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-[7px] text-sm transition-colors duration-150";
+const UTILITY_ROW = "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-[7px] text-sm text-stone-600 transition-colors hover:bg-pill/80 hover:text-stone-900";
 
 function SidebarBody({
-  activeView, onViewChange, todayCount, askRunning = 0, askNeedsApproval = false, askUnread = 0, syncTime, syncing, feishuRunning, health, rulesDirty,
-  onOpenSettings, onCloseMobile, onOpenUsage, desktopPlatform, desktopFullScreen,
-}: Omit<SidebarProps, "mobileOpen" | "onMobileOpenChange"> & { onCloseMobile?: () => void; onOpenUsage: () => void }) {
+  activeView, onViewChange, activeSegment, onSegmentChange, domainScope, onDomainScopeChange,
+  domainCounts, liveDomains, openCount, snoozedCount, doneCount, monthDay,
+  askRunning = 0, askNeedsApproval = false, askUnread = 0,
+  syncTime, syncing, feishuRunning, health, rulesDirty,
+  reminders, onSearch, onSync, onOpenSettings, onCollapse, onCloseMobile, onOpenUsage,
+  desktopPlatform, desktopFullScreen, listenLogoReactions = true,
+}: Omit<SidebarProps, "mobileOpen" | "onMobileOpenChange" | "collapsed" | "onCollapsedChange"> & {
+  onCollapse?: () => void;
+  onCloseMobile?: () => void;
+  onOpenUsage: () => void;
+  listenLogoReactions?: boolean;
+}) {
+  const domains = useDomains();
   const t = useT();
+  const ts = t.shell.sidebar;
+  const [singleKeyShortcuts] = useSingleKeyShortcuts();
+  const isMac = isMacPlatform(desktopPlatform);
+  const shortcutItems = getShortcutItems(isMac, singleKeyShortcuts);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [brandMenuOpen, setBrandMenuOpen] = useState(false);
   const [brandHovered, setBrandHovered] = useState(false);
   const [pokeCount, setPokeCount] = useState(0);
-  const navPillId = useId();
+  const quickPillId = useId();
   const hasAlerts = Array.isArray(health?.alerts) && health.alerts.length > 0;
   const showMacStrip = !onCloseMobile && desktopPlatform === "darwin" && !desktopFullScreen;
   const dragCls = !onCloseMobile && desktopPlatform ? "zeno-drag" : "";
   const noDragCls = !onCloseMobile && desktopPlatform ? "zeno-no-drag" : "";
 
-  const syncBtn = (
-    <Tooltip content={t.shell.lastSync(syncTime || "—")}>
-      <button type="button" onClick={() => { onOpenSettings("status"); onCloseMobile?.(); }} className={`${noDragCls} inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-stone-500 transition hover:bg-stone-300/45 hover:text-stone-900`}>
-        <span className={`h-1.5 w-1.5 rounded-full ${feishuRunning ? "bg-emerald-500" : "bg-amber-500"}`} />
-        <span className="font-mono tabular-nums">{formatClock(syncTime)}</span>
-      </button>
-    </Tooltip>
-  );
+  const selectTodaySegment = (seg: Segment) => {
+    onViewChange("today");
+    onDomainScopeChange("all");
+    onSegmentChange(seg);
+    onCloseMobile?.();
+  };
+
+  const selectSpace = (id: DomainId) => {
+    if (activeView === "today" && domainScope === id) {
+      onDomainScopeChange("all");
+      onSegmentChange("queue");
+    } else {
+      onDomainScopeChange(id);
+      onSegmentChange("queue");
+      if (activeView !== "today") onViewChange("today");
+    }
+    onCloseMobile?.();
+  };
+
+  const navItems: Array<{
+    key: string;
+    label: string;
+    Icon: typeof Layers;
+    active: boolean;
+    count: number | null;
+    onClick: () => void;
+  }> = [
+    {
+      key: "queue",
+      label: ts.nav.queue,
+      Icon: Layers,
+      active: activeView === "today" && activeSegment === "queue" && domainScope === "all",
+      count: openCount > 0 ? openCount : null,
+      onClick: () => selectTodaySegment("queue"),
+    },
+    {
+      key: "snoozed",
+      label: ts.nav.snoozed,
+      Icon: AlarmClock,
+      active: activeView === "today" && activeSegment === "snoozed" && domainScope === "all",
+      count: snoozedCount > 0 ? snoozedCount : null,
+      onClick: () => selectTodaySegment("snoozed"),
+    },
+    {
+      key: "done",
+      label: ts.nav.done,
+      Icon: CheckCircle2,
+      active: activeView === "today" && activeSegment === "done" && domainScope === "all",
+      count: doneCount > 0 ? doneCount : null,
+      onClick: () => selectTodaySegment("done"),
+    },
+  ];
 
   return (
-    <div className="flex h-full flex-col bg-[#ebeae5] text-stone-800 select-none">
-      {showMacStrip && <div className="zeno-drag flex h-11 shrink-0 items-center justify-end px-3">{syncBtn}</div>}
-      <div className={`flex items-center justify-between gap-2 px-3.5 pb-2.5 ${showMacStrip ? "pt-0.5" : "pt-3"} ${dragCls}`}>
-        <button type="button" onClick={() => setPokeCount((n) => n + 1)} onMouseEnter={() => setBrandHovered(true)} onMouseLeave={() => setBrandHovered(false)} aria-label="Zeno" className={`${noDragCls} group -mx-1.5 flex min-w-0 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-stone-900/[0.045] active:scale-[0.985]`}>
-          <ZenoLogo size={34} busy={Boolean(syncing)} hovered={brandHovered} pokeSignal={pokeCount} listenReactions={!onCloseMobile} />
-          <span className="truncate text-xl font-semibold leading-none tracking-[-0.035em] text-stone-900">Zeno</span>
-        </button>
-        <div className="flex items-center gap-1.5">
-          {!showMacStrip && syncBtn}
-          {onCloseMobile && <Button variant="ghost" size="icon-xs" onClick={onCloseMobile} aria-label={t.shell.closeNav}><X className="h-4 w-4" /></Button>}
+    <div className="flex h-full flex-col bg-sidebar text-stone-900 select-none">
+      {showMacStrip && <div className="zeno-drag h-8 shrink-0" />}
+
+      {/* Top Brand Header + Utility Icon Trio */}
+      <div className={`flex shrink-0 items-center justify-between gap-1 px-3 pb-2 ${showMacStrip ? "pt-0.5" : "pt-3"} ${dragCls}`}>
+        <div className={`flex shrink-0 items-center gap-1 ${noDragCls}`}>
+          <button
+            type="button"
+            onClick={() => setPokeCount((n) => n + 1)}
+            onMouseEnter={() => setBrandHovered(true)}
+            onMouseLeave={() => setBrandHovered(false)}
+            aria-label="Zeno"
+            className="flex shrink-0 items-center justify-center rounded-lg p-0.5 transition active:scale-[0.95]"
+          >
+            <ZenoLogo size={28} busy={Boolean(syncing)} hovered={brandHovered} pokeSignal={pokeCount} listenReactions={listenLogoReactions && !onCloseMobile} />
+          </button>
+          <Popover open={brandMenuOpen} onOpenChange={setBrandMenuOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                aria-label={ts.workspaceMenu}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-1 text-left transition hover:bg-pill"
+              >
+                <span className="whitespace-nowrap text-base font-semibold leading-none tracking-[-0.025em] text-stone-900">Zeno</span>
+                <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-stone-400" aria-hidden="true" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" sideOffset={6} className="w-56 space-y-1 p-1.5">
+              {onSync && (
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => { setBrandMenuOpen(false); onSync(); }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sub font-medium text-stone-700 transition hover:bg-pill hover:text-stone-900 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 text-stone-400 ${syncing ? "animate-spin" : ""}`} />
+                  <span className="min-w-0 flex-1 truncate">{syncing ? ts.syncing : ts.syncNow}</span>
+                  {syncTime && <span className="shrink-0 text-xs tabular-nums text-stone-400">{formatClock(syncTime)}</span>}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => { setBrandMenuOpen(false); onOpenSettings("status"); onCloseMobile?.(); }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sub font-medium text-stone-700 transition hover:bg-pill hover:text-stone-900"
+              >
+                <Activity className="h-3.5 w-3.5 text-stone-400" />
+                <span className="min-w-0 flex-1 truncate">{ts.runtimeStatus}</span>
+                <span className={`size-1.5 shrink-0 rounded-full ${hasAlerts ? "bg-brand" : feishuRunning ? "bg-emerald-500" : "bg-amber-500"}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => { setBrandMenuOpen(false); onOpenSettings("general"); onCloseMobile?.(); }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sub font-medium text-stone-700 transition hover:bg-pill hover:text-stone-900"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-stone-400" />
+                <span>{ts.generalSettings}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setBrandMenuOpen(false); onOpenSettings("domains"); onCloseMobile?.(); }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sub font-medium text-stone-700 transition hover:bg-pill hover:text-stone-900"
+              >
+                <Settings className="h-3.5 w-3.5 text-stone-400" />
+                <span>{ts.manageSpaces}</span>
+              </button>
+            </PopoverContent>
+          </Popover>
+        </div>
+
+        <div className={`flex shrink-0 items-center gap-0.5 ${noDragCls}`}>
+          {reminders}
+          {onSearch && (
+            <Tooltip content={ts.search} shortcut={shortcutHint("search", isMac)} side="bottom">
+              <button type="button" onClick={() => { onSearch(); onCloseMobile?.(); }} aria-label={ts.search} className={HEADER_ICON_BTN}>
+                <Search className="h-4 w-4" />
+              </button>
+            </Tooltip>
+          )}
+          {onCloseMobile ? (
+            <Button variant="ghost" size="icon-xs" onClick={onCloseMobile} aria-label={t.shell.closeNav}>
+              <X className="h-4 w-4" />
+            </Button>
+          ) : onCollapse ? (
+            <Tooltip content={ts.collapse} side="bottom">
+              <button type="button" onClick={onCollapse} aria-label={ts.collapse} className={HEADER_ICON_BTN}>
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
+            </Tooltip>
+          ) : null}
         </div>
       </div>
-      <div className="mx-3.5 mb-2 border-b border-stone-900/[0.06]" />
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-2.5 py-1">
-        <nav className="space-y-1" aria-label={t.shell.mainViews}>
-          {NAV_VIEWS.map(([id, Icon]) => {
-            const active = activeView === id, count = id === "today" && todayCount > 0 ? todayCount : null;
-            return (
-              <button key={id} type="button" onClick={() => { onViewChange(id); onCloseMobile?.(); }} className={`relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors duration-150 ${active ? "font-semibold text-stone-950" : "text-stone-700 hover:bg-stone-300/45 hover:text-stone-950"}`}>
-                {active && (
-                  <motion.span
-                    layoutId={`nav-${navPillId}`}
-                    transition={SPRING_SNAPPY}
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 z-[1] rounded-lg bg-white shadow-xs ring-1 ring-stone-900/[0.08]"
-                  />
-                )}
-                <Icon className={`relative z-10 h-4 w-4 shrink-0 transition-colors duration-150 ${active ? "text-stone-950" : "text-stone-500"}`} />
-                <span className="relative z-10 min-w-0 flex-1 truncate text-left">{t.shell.views[id]}</span>
-                {count !== null && <span className={`relative z-10 text-xs tabular-nums transition-colors duration-150 ${active ? "font-medium text-stone-600" : "text-stone-500"}`}>{count}</span>}
-                {id === "ask" && (askNeedsApproval || askRunning > 0 || askUnread > 0) && (
-                  <span className="relative z-10 inline-flex items-center gap-1">
-                    {askNeedsApproval ? (
-                      <span className="size-2 rounded-full bg-rose-500" />
-                    ) : askRunning > 0 ? (
-                      <>
-                        <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
-                        <span className="text-xs tabular-nums text-amber-700">{askRunning}</span>
-                      </>
-                    ) : (
-                      <span className="size-2 rounded-full bg-emerald-500" />
-                    )}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
+
+      {/* Primary Two-Pill Quick Switcher (Home / Ask Zeno) */}
+      <div className="flex shrink-0 items-center gap-1 px-3 pt-1 pb-2.5" role="tablist" aria-label={t.shell.mainViews}>
+        {(
+          [
+            { id: "today" as const, Icon: Home, label: t.shell.views.today },
+            { id: "ask" as const, Icon: WandSparkles, label: t.shell.views.ask },
+          ]
+        ).map(({ id, Icon, label }) => {
+          const active = activeView === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                onViewChange(id);
+                if (id === "today") { onDomainScopeChange("all"); onSegmentChange("queue"); }
+                onCloseMobile?.();
+              }}
+              className={`relative inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm transition-colors duration-150 ${
+                active ? "font-semibold text-stone-900" : "font-medium text-stone-500 hover:bg-pill/70 hover:text-stone-900"
+              }`}
+            >
+              {active && (
+                <motion.span
+                  layoutId={`quick-${quickPillId}`}
+                  transition={SPRING_SNAPPY}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-[1] rounded-full bg-pill"
+                />
+              )}
+              <Icon className={`relative z-10 h-3.5 w-3.5 shrink-0 ${active ? "text-stone-900" : "text-stone-400"}`} aria-hidden="true" />
+              <span className="relative z-10 whitespace-nowrap">{label}</span>
+              {id === "ask" && (askNeedsApproval || askRunning > 0 || askUnread > 0) && (
+                <span className="relative z-10 inline-flex items-center gap-1">
+                  {askNeedsApproval ? (
+                    <span className="size-1.5 rounded-full bg-brand" />
+                  ) : askRunning > 0 ? (
+                    <span className="size-1.5 animate-pulse rounded-full bg-brand" />
+                  ) : (
+                    <span className="size-1.5 rounded-full bg-emerald-500" />
+                  )}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
-      <div className="shrink-0 border-t border-stone-300/70 px-2.5 py-2">
-        <div className="flex items-center justify-start gap-0.5 px-0.5 text-stone-600">
-          <Tooltip content={t.shell.usage}><button type="button" aria-label={t.shell.usage} onClick={() => { onOpenUsage(); onCloseMobile?.(); }} className={DOCK_BTN}><ChartNoAxesColumn className="h-4 w-4" /></button></Tooltip>
+
+      {/* Scrollable Navigation + Spaces */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
+        <nav className="space-y-0.5" aria-label={t.shell.mainViews}>
+          {navItems.map(({ key, label, Icon, active, count, onClick }) => (
+            <button
+              key={key}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={onClick}
+              className={`${NAV_ROW_BASE} ${
+                active
+                  ? "bg-brand-tint/80 font-medium text-brand-ink"
+                  : "text-stone-700 hover:bg-pill/75 hover:text-stone-900"
+              }`}
+            >
+              <Icon className={`h-4 w-4 shrink-0 transition-colors ${active ? "text-brand" : "text-stone-400 group-hover:text-stone-600"}`} aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+              {count !== null && (
+                <span className={`shrink-0 text-xs tabular-nums ${active ? "font-semibold text-brand-ink" : "text-stone-400"}`}>
+                  {count}
+                </span>
+              )}
+            </button>
+          ))}
+        </nav>
+
+        {/* Spaces (Domains) Section */}
+        <div className="mt-5">
+          <div className="group/sp mb-1.5 flex items-center justify-between px-2.5">
+            <span className="text-xs font-medium text-stone-400">{ts.spaces}</span>
+            <div className="flex items-center gap-1">
+              {domainScope !== "all" && (
+                <button
+                  type="button"
+                  onClick={() => onDomainScopeChange("all")}
+                  className="rounded px-1.5 py-0.5 text-xs font-medium text-brand-ink transition hover:bg-brand-tint"
+                >
+                  {ts.allSpaces}
+                </button>
+              )}
+              <Tooltip content={ts.manageSpaces} side="right">
+                <button
+                  type="button"
+                  onClick={() => { onOpenSettings("domains"); onCloseMobile?.(); }}
+                  aria-label={ts.manageSpaces}
+                  className="flex size-5 items-center justify-center rounded-md text-stone-400 opacity-0 transition group-hover/sp:opacity-100 hover:bg-pill hover:text-stone-700 focus-visible:opacity-100"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+            </div>
+          </div>
+          <div className="space-y-0.5" role="group" aria-label={t.shell.scopeSwitch}>
+            {domains.list.map((d, idx) => {
+              const active = activeView === "today" && domainScope === d.id;
+              const count = domainCounts[d.id] ?? 0;
+              const isLive = liveDomains.has(d.id);
+              return (
+                <div
+                  key={d.id}
+                  className={`group relative flex w-full items-center rounded-xl transition-colors duration-150 ${
+                    active
+                      ? "bg-pill font-medium text-stone-900"
+                      : "text-stone-700 hover:bg-pill/75 hover:text-stone-900"
+                  }`}
+                >
+                  <div className="pl-2">
+                    <DomainIconPicker domain={d} index={idx} />
+                  </div>
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => selectSpace(d.id)}
+                    className="flex min-w-0 flex-1 items-center gap-2 py-[7px] pr-2.5 pl-2 text-left text-sm"
+                  >
+                    <span className="min-w-0 flex-1 truncate">{d.label}</span>
+                    {isLive && (
+                      <span className="shrink-0 text-xs font-semibold tracking-tight text-live-ink">
+                        {ts.liveTag}
+                      </span>
+                    )}
+                    {count > 0 && (
+                      <span className={`shrink-0 text-xs tabular-nums ${active ? "font-medium text-stone-600" : "text-stone-400"}`}>
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Floating Focus Progress Card + Utility Links + Recessed Status Footer */}
+      <div className="shrink-0 space-y-2.5 px-2.5 pt-2 pb-2.5">
+        <FocusProgressCard
+          doneCount={doneCount}
+          openCount={openCount}
+          monthDay={monthDay}
+          onClick={() => selectTodaySegment(activeSegment === "done" ? "queue" : "done")}
+        />
+
+        <div className="space-y-0.5 pt-0.5">
+          <button type="button" onClick={() => { onOpenUsage(); onCloseMobile?.(); }} className={UTILITY_ROW}>
+            <PieChart className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
+            <span className="truncate">{t.shell.usage}</span>
+          </button>
+
           <Popover open={shortcutsOpen} onOpenChange={setShortcutsOpen}>
-            <Tooltip content={t.shell.shortcuts.title} shortcut="?"><PopoverTrigger asChild><button type="button" aria-label={t.shell.shortcuts.title} className={DOCK_BTN}><Keyboard className="h-4 w-4" /></button></PopoverTrigger></Tooltip>
-            <PopoverContent align="start" side="top" className="w-72 space-y-2">
+            <PopoverTrigger asChild>
+              <button type="button" className={UTILITY_ROW}>
+                <Keyboard className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate text-left">{t.shell.shortcuts.title}</span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" side="right" sideOffset={10} className="w-80 space-y-2.5">
               <div className="text-xs font-semibold text-stone-900">{t.shell.shortcuts.title}</div>
               <ul className="space-y-1.5">
-                {SHORTCUT_ITEMS.map((item) => (
+                {shortcutItems.map((item) => (
                   <li key={item.desc} className="flex items-center justify-between gap-2 text-xs">
                     <span className="text-stone-600">{t.shell.shortcuts[item.desc]}</span>
-                    <span className="flex shrink-0 items-center gap-1">{item.keys.map((k) => <Kbd key={k}>{k}</Kbd>)}</span>
+                    <span className="flex shrink-0 items-center gap-1">
+                      {item.keys.map((k, idx) => <Kbd key={`${item.desc}-${idx}`}>{k}</Kbd>)}
+                      {item.singleKeys && (
+                        <>
+                          <span className="px-0.5 text-2xs text-stone-400">/</span>
+                          {item.singleKeys.map((k, idx) => <Kbd key={`${item.desc}-s-${idx}`}>{k}</Kbd>)}
+                        </>
+                      )}
+                    </span>
                   </li>
                 ))}
               </ul>
+              <div className="flex justify-end border-t border-border-subtle pt-2">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setShortcutsOpen(false);
+                    generalSettingsTabRequest.emit("network");
+                    onOpenSettings("general");
+                    onCloseMobile?.();
+                  }}
+                >
+                  {t.shell.shortcuts.customize}
+                </Button>
+              </div>
             </PopoverContent>
           </Popover>
-          <Tooltip content={t.shell.settingsTooltip} shortcut="⌘,">
-            <button type="button" aria-label={t.shell.settings} onClick={() => { onOpenSettings(); onCloseMobile?.(); }} className={`relative ${DOCK_BTN}`}>
-              <Settings className="h-4 w-4" />
-              {(hasAlerts || rulesDirty) && <span className={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full ${hasAlerts ? "bg-rose-500" : "bg-amber-400"}`} />}
-            </button>
-          </Tooltip>
+
+          <button type="button" onClick={() => { onOpenSettings(); onCloseMobile?.(); }} className={UTILITY_ROW}>
+            <Settings className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate text-left">{t.shell.settings}</span>
+            {(hasAlerts || rulesDirty) && (
+              <span className={`size-1.5 shrink-0 rounded-full ${hasAlerts ? "bg-brand" : "bg-amber-400"}`} />
+            )}
+          </button>
         </div>
       </div>
     </div>
   );
 }
 
-export function Sidebar({ mobileOpen = false, onMobileOpenChange, ...bodyProps }: SidebarProps) {
+export function Sidebar({
+  collapsed = false, onCollapsedChange, layoutResetNonce = 0, mobileOpen = false, onMobileOpenChange, ...bodyProps
+}: SidebarProps) {
   const t = useT();
   const [usageOpen, setUsageOpen] = useState(false);
   const openUsage = () => setUsageOpen(true);
-  const sidebarResize = useResizableWidth({ storageKey: "zeno.layout.sidebarWidth", defaultWidth: 224, min: 180, max: 320 });
+  const sidebarResize = useResizableWidth({ storageKey: "zeno.layout.sidebarWidth.v2", defaultWidth: 260, min: 244, max: 320 });
+  const resetSidebarWidth = sidebarResize.reset;
+  useEffect(() => { if (layoutResetNonce > 0) resetSidebarWidth(); }, [layoutResetNonce, resetSidebarWidth]);
+
+  const showMacStrip = bodyProps.desktopPlatform === "darwin" && !bodyProps.desktopFullScreen;
+  const railWidth = showMacStrip ? 72 : 56;
+  const currentWidth = collapsed ? railWidth : sidebarResize.width;
+
   return (
     <>
-      <aside style={{ width: sidebarResize.width }} className="hidden h-full shrink-0 flex-col overflow-hidden bg-[#ebeae5] lg:flex"><SidebarBody {...bodyProps} onOpenUsage={openUsage} /></aside>
-      <ResizeHandle {...sidebarResize.handleProps} label={t.shell.resizeSidebar} className="hidden lg:block" />
+      <aside
+        style={{ width: currentWidth }}
+        className={`relative hidden h-full shrink-0 overflow-hidden rounded-2xl border border-border-subtle bg-sidebar shadow-sidebar lg:flex ${
+          sidebarResize.dragging
+            ? "transition-none"
+            : "transition-[width] duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+        }`}
+      >
+        {/* Full sidebar content stays at its true width so text never wraps or squishes during transition */}
+        <div
+          inert={collapsed}
+          aria-hidden={collapsed || undefined}
+          style={{ width: sidebarResize.width }}
+          className={`h-full shrink-0 transition-[opacity,transform] duration-180 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+            collapsed ? "pointer-events-none -translate-x-2 opacity-0" : "translate-x-0 opacity-100"
+          }`}
+        >
+          <SidebarBody
+            {...bodyProps}
+            reminders={collapsed ? undefined : bodyProps.reminders}
+            listenLogoReactions={!collapsed}
+            onOpenUsage={openUsage}
+            onCollapse={onCollapsedChange ? () => onCollapsedChange(true) : undefined}
+          />
+        </div>
+
+        {/* Slim collapsed icon rail crossfades in-place with zero vertical layout shift on the main pane */}
+        <div
+          inert={!collapsed}
+          aria-hidden={!collapsed || undefined}
+          className={`absolute inset-0 transition-[opacity,transform] duration-180 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+            collapsed ? "translate-x-0 opacity-100" : "pointer-events-none translate-x-1 opacity-0"
+          }`}
+        >
+          <SidebarRail
+            activeView={bodyProps.activeView}
+            onViewChange={bodyProps.onViewChange}
+            activeSegment={bodyProps.activeSegment}
+            onSegmentChange={bodyProps.onSegmentChange}
+            domainScope={bodyProps.domainScope}
+            onDomainScopeChange={bodyProps.onDomainScopeChange}
+            domainCounts={bodyProps.domainCounts}
+            openCount={bodyProps.openCount}
+            snoozedCount={bodyProps.snoozedCount}
+            doneCount={bodyProps.doneCount}
+            askRunning={bodyProps.askRunning}
+            askNeedsApproval={bodyProps.askNeedsApproval}
+            askUnread={bodyProps.askUnread}
+            syncing={bodyProps.syncing}
+            health={bodyProps.health}
+            rulesDirty={bodyProps.rulesDirty}
+            reminders={collapsed ? bodyProps.reminders : undefined}
+            onSearch={bodyProps.onSearch}
+            onOpenSettings={bodyProps.onOpenSettings}
+            onExpand={() => onCollapsedChange?.(false)}
+            desktopPlatform={bodyProps.desktopPlatform}
+            desktopFullScreen={bodyProps.desktopFullScreen}
+          />
+        </div>
+      </aside>
+      <div
+        inert={collapsed}
+        aria-hidden={collapsed || undefined}
+        className={`hidden h-full shrink-0 transition-opacity duration-150 lg:flex ${
+          collapsed ? "pointer-events-none opacity-0" : "opacity-100"
+        }`}
+      >
+        <ResizeHandle
+          {...sidebarResize.handleProps}
+          label={t.shell.resizeSidebar}
+          className="mx-0.5 bg-transparent"
+        />
+      </div>
       {onMobileOpenChange && (
         <Dialog open={mobileOpen} onOpenChange={onMobileOpenChange}>
           <SheetContent side="left" aria-label={t.shell.navAria}>
@@ -159,107 +549,5 @@ export function Sidebar({ mobileOpen = false, onMobileOpenChange, ...bodyProps }
       )}
       <UsageDialog open={usageOpen} onOpenChange={setUsageOpen} />
     </>
-  );
-}
-
-export function DomainScopeBar({
-  domainScope, onScopeChange, scopeOptions, showScopes = true, desktopPlatform, health, onOpenSettings, reminders,
-}: {
-  domainScope: DomainScope; onScopeChange: (s: DomainScope) => void; scopeOptions: ScopeOption[];
-  /** Hide the domain tabs on views they don't filter (the bar stays for reminders, alerts and window dragging). */
-  showScopes?: boolean;
-  desktopPlatform?: string | null; health?: ZenoHealth | null;
-  onOpenSettings?: (section?: "domains" | "status") => void; reminders?: ReactNode;
-}) {
-  const domains = useDomains();
-  const t = useT();
-  const [alertsOpen, setAlertsOpen] = useState(false);
-  const scopePillId = useId();
-  const alerts = Array.isArray(health?.alerts) ? health.alerts : [];
-  const hasErrorAlert = alerts.some((a) => a.level === "error");
-  const noDrag = desktopPlatform ? "zeno-no-drag" : "";
-
-  return (
-    <div className={`flex h-11 shrink-0 items-center justify-between gap-3 border-b border-stone-200/90 bg-[#f8f7f4] px-4 select-none ${desktopPlatform ? "zeno-drag" : ""} ${desktopPlatform === "win32" ? "pr-[140px]" : ""}`}>
-      <div className="min-w-0 overflow-x-auto py-1">
-        {showScopes && <div className={`inline-flex items-center gap-0.5 rounded-[9px] bg-[#eae8e2] p-[3px] ${noDrag}`} role="radiogroup" aria-label={t.shell.scopeSwitch}>
-          {scopeOptions.map((opt) => {
-            const active = domainScope === opt.id, isDomain = opt.id !== "all";
-            return (
-              <button key={opt.id} type="button" role="radio" aria-checked={active} onClick={() => onScopeChange(opt.id)} style={isDomain ? domStyle(domains.colorOf(opt.id)) : undefined} className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-[7px] px-3 py-1 text-sm font-medium transition-colors duration-150 ${active ? "text-stone-900" : "text-stone-600 hover:text-stone-900"}`}>
-                {active && (
-                  <motion.span
-                    layoutId={`scope-${scopePillId}`}
-                    transition={SPRING_SNAPPY}
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 z-[1] rounded-[7px] bg-white shadow-[0_1px_2px_rgba(28,25,23,0.08),0_0_0_0.5px_rgba(28,25,23,0.06)]"
-                  />
-                )}
-                {isDomain && <span className={`relative z-10 h-1.5 w-1.5 shrink-0 rounded-full ${DOM_CLS.dot}`} />}
-                <span className="relative z-10">{isDomain ? domains.labelOf(opt.id) : opt.label}</span>
-                <span className={`relative z-10 text-xs tabular-nums transition-colors duration-150 ${active ? (isDomain ? DOM_CLS.text : "text-stone-500") : "text-stone-400"}`}>{opt.count}</span>
-              </button>
-            );
-          })}
-        </div>}
-      </div>
-
-      <div className="flex shrink-0 items-center gap-3">
-        {reminders && <div className={noDrag}>{reminders}</div>}
-        {alerts.length > 0 && (
-          <Popover open={alertsOpen} onOpenChange={setAlertsOpen}>
-            <PopoverTrigger asChild>
-              <button type="button" aria-label={t.shell.alerts} className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ring-1 ring-inset transition hover:brightness-95 ${hasErrorAlert ? "bg-rose-50 text-rose-700 ring-rose-200/80" : "bg-amber-50 text-amber-800 ring-amber-200/80"} ${noDrag}`}>
-                {hasErrorAlert ? <CircleAlert className="h-3.5 w-3.5 shrink-0" /> : <TriangleAlert className="h-3.5 w-3.5 shrink-0" />}
-                <span>{t.shell.alertCount(alerts.length)}</span>
-              </button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-[360px] max-w-[calc(100vw-2rem)] space-y-2">
-              <div className="text-xs font-semibold text-stone-900">{t.shell.alerts}</div>
-              <ul className="max-h-72 space-y-1.5 overflow-y-auto">
-                {alerts.map((a, i) => (
-                  <li key={i} className="flex items-start gap-2 text-xs leading-5 text-stone-700">
-                    {a.level === "error" ? <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" /> : <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />}
-                    <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">{a.message}</span>
-                  </li>
-                ))}
-              </ul>
-              {onOpenSettings && <div className="flex justify-end border-t border-stone-200/80 pt-2"><Button variant="ghost" size="sm" onClick={() => { setAlertsOpen(false); onOpenSettings("status"); }}>{t.shell.viewStatus}</Button></div>}
-            </PopoverContent>
-          </Popover>
-        )}
-        {desktopPlatform === "linux" && (
-          <div className="zeno-no-drag flex items-center gap-1">
-            {WIN_CONTROLS.map(([act, Icon, hoverCls]) => (
-              <button key={act} type="button" aria-label={t.shell.window[act]} onClick={() => void window.zenoDesktop?.windowControl?.(act)} className={`flex h-6 w-6 items-center justify-center rounded-md text-stone-500 transition ${hoverCls}`}><Icon className="h-3.5 w-3.5" /></button>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-export function MobileTopBar({ activeView, hasAlerts, onOpenNav, onOpenAskZeno, desktopPlatform, desktopFullScreen }: {
-  activeView: NavView; hasAlerts: boolean; onOpenNav: () => void; onOpenAskZeno?: () => void; desktopPlatform?: string | null; desktopFullScreen?: boolean;
-}) {
-  const t = useT();
-  const noDrag = desktopPlatform ? "zeno-no-drag" : "";
-  return (
-    <header className={`flex h-12 shrink-0 items-center justify-between gap-2 border-b border-stone-300/75 bg-[#ebeae5] px-3 lg:hidden ${desktopPlatform ? "zeno-drag" : ""} ${desktopPlatform === "darwin" && !desktopFullScreen ? "pl-[78px]" : ""} ${desktopPlatform === "win32" ? "pr-[140px]" : ""}`}>
-      <div className="flex min-w-0 items-center gap-2">
-        <Button variant="ghost" size="icon-sm" onClick={onOpenNav} aria-label={t.shell.openNav} className={`relative ${noDrag}`}>
-          <Menu className="h-4 w-4" />{hasAlerts && <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-rose-500" />}
-        </Button>
-        <span className="truncate text-sm font-semibold text-stone-900">{t.shell.views[activeView]}</span>
-      </div>
-      <div className={`flex shrink-0 items-center gap-1.5 ${noDrag}`}>
-        {onOpenAskZeno && (
-          <Button variant="secondary" size="sm" onClick={onOpenAskZeno} className="border-stone-300/85 bg-white text-stone-800 hover:border-amber-400/75 hover:bg-[#fdfaf2]">
-            <ZenoGlyph className="h-3.5 w-3.5 text-amber-700" />{t.shell.askZeno}
-          </Button>
-        )}
-      </div>
-    </header>
   );
 }

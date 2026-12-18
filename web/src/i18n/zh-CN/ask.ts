@@ -136,7 +136,6 @@ const ask = {
   },
   sessions: {
     main: "问 Zeno",
-    mainSub: "长期记忆 · 系统推送",
     parallel: "话题",
     newChat: "新话题",
     newChatTip: "新开一个话题，不影响当前任务在后台继续执行",

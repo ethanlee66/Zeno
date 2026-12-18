@@ -43,7 +43,11 @@ fn bucket(root: &Path, name: &str, content: &str, compiled: &Rules) -> Result<Va
     Ok(json!({"bucket": out["bucket"], "domain": domain, "matched_keyword": out["matched_keyword"], "ignored": out["ignored"]}))
 }
 pub fn get_rules(root: &Path) -> Result<Http> {
-    let (policy, raw, reg) = (Policy::load(&policy_path(root))?, rules::load(root)?, Todos::new(root).registry()?);
+    let (policy, raw) = (Policy::load(&policy_path(root))?, rules::load(root)?);
+    if crate::demo::is_first_run(root) {
+        return Ok((200, json!({"ok": true, "policy": policy.public(), "buckets": {"default_bucket": "", "buckets": {}}, "buckets_version": rules::version(root)?, "recent_chats": [], "recent_chats_source": "deny_chats"})));
+    }
+    let reg = Todos::new(root).registry()?;
     let (compiled, buckets) = (rules::compile_with(&raw, &policy.path)?, rules::normalize(&raw, &reg, false)?);
     let mut chats = vec![];
     let source = if let Some(listed) = recent_chats(root) {

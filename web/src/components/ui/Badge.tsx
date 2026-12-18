@@ -2,16 +2,17 @@ import type { HTMLAttributes, ReactNode } from "react";
 import { DOM_CLS, domStyle } from "../../domains";
 import { cn } from "../../utils/cn";
 
-export type BadgeTone = "neutral" | "danger" | "warn" | "success" | "indigo" | "violet" | "dark";
+export type BadgeTone = "neutral" | "danger" | "warn" | "success" | "indigo" | "violet" | "dark" | "brand";
 
 const TONE: Record<BadgeTone, [string, string]> = {
-  neutral: ["bg-stone-100 text-stone-600", "border border-stone-200/80"],
+  neutral: ["bg-pill text-stone-600", "border border-border-default"],
   danger: ["bg-rose-50 text-rose-700", "border border-rose-200/80"],
   warn: ["bg-amber-50 text-amber-700", "border border-amber-200/80"],
   success: ["bg-emerald-50 text-emerald-700", "border border-emerald-200/80"],
   indigo: ["bg-indigo-50 text-indigo-600", "border border-indigo-200/80"],
-  violet: ["bg-violet-50 text-violet-700", "border border-violet-200/80"],
-  dark: ["bg-stone-800 text-white", "border border-stone-800"],
+  violet: ["bg-ai-tint text-ai-ink", "border border-ai-border"],
+  dark: ["bg-stone-900 text-white", "border border-stone-900"],
+  brand: ["bg-brand-tint text-brand-ink", "border border-brand-border"],
 };
 
 export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {

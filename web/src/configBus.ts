@@ -24,6 +24,22 @@ function channel<T>() {
 
 export const settingsSectionRequest = channel<SettingsSectionRequest>();
 
+export type GeneralSettingsTab = "appearance" | "notifications" | "network" | "data";
+const generalTabChannel = channel<GeneralSettingsTab>();
+let pendingGeneralTab: GeneralSettingsTab | null = null;
+export const generalSettingsTabRequest = {
+  emit(tab: GeneralSettingsTab) {
+    pendingGeneralTab = tab;
+    generalTabChannel.emit(tab);
+  },
+  on: generalTabChannel.on,
+  consumePending(): GeneralSettingsTab | null {
+    const t = pendingGeneralTab;
+    pendingGeneralTab = null;
+    return t;
+  },
+};
+
 export type BrainConfigChangeSource = "settings" | "ask";
 
 /** Fired after POST /api/brain succeeds so BrainConfigPanel and Ask Zeno stay in sync. */

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Activity, Bell, CalendarClock, FolderOpen, Mail, Monitor, Play,
+  Activity, CalendarClock, FolderOpen, Mail, Play,
   RefreshCw, RotateCcw, Search, Sparkles, Terminal, X,
 } from "lucide-react";
 import { fetchSchedules, runAiTriage, runCatchup, runRhythm, saveSchedules } from "../api";
@@ -9,7 +9,6 @@ import { tr, useT } from "../i18n";
 import type { DomainId, ZenoDesktopInfo, MailAccountStatus, OverviewResponse, SchedulesConfig } from "../types";
 import { errMsg, formatShortTime, useCopyFeedback } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
-import { CalendarAccessCard } from "./CalendarAccessCard";
 import { CodingLoopMetricsCard } from "./CodingLoopMetricsCard";
 import { StatusDot } from "./FormBits";
 import { HealthBanner } from "./HealthBanner";
@@ -21,10 +20,28 @@ type LogChannel = "all" | "event" | "feishu";
 /** Kinds accepted by `/api/rhythm/run`. */
 type JobKind = "reminders" | "housekeeping";
 
-const DEFAULT_SCHEDULES: SchedulesConfig = { reminders: { enabled: true, interval_minutes: 2 } };
+const DEFAULT_SCHEDULES: SchedulesConfig = {
+  reminders: {
+    enabled: true,
+    interval_minutes: 2,
+    min_level: "all",
+    quiet_hours: { enabled: false, start: "22:00", end: "08:30" },
+  },
+};
 
-// Only `reminders` is configurable; drop keys an older backend may still return.
-const cloneSchedules = (s: SchedulesConfig): SchedulesConfig => ({ reminders: { ...DEFAULT_SCHEDULES.reminders, ...s.reminders } });
+// Only `reminders` is configurable; drop keys an older backend may still return while preserving min_level & quiet_hours.
+const cloneSchedules = (s: SchedulesConfig): SchedulesConfig => ({
+  reminders: {
+    ...DEFAULT_SCHEDULES.reminders,
+    ...s.reminders,
+    min_level: s.reminders?.min_level ?? DEFAULT_SCHEDULES.reminders.min_level,
+    quiet_hours: {
+      enabled: Boolean(s.reminders?.quiet_hours?.enabled),
+      start: s.reminders?.quiet_hours?.start || "22:00",
+      end: s.reminders?.quiet_hours?.end || "08:30",
+    },
+  },
+});
 
 export interface StatusPanelProps {
   data: OverviewResponse | null;
@@ -32,7 +49,6 @@ export interface StatusPanelProps {
   syncing: boolean;
   onSync: () => Promise<void>;
   onReload: () => Promise<void>;
-  onPatchDesktop: (patch: { launchAtLogin?: boolean; releaseWindowOnHide?: boolean }) => void;
   onOpenSection: (section: SettingsSection) => void;
   onToast: ToastFn;
   onDirtyChange?: (dirty: boolean) => void;
@@ -65,7 +81,7 @@ function JobFooter({ lastAt, runLabel, running, disabled, onRun }: { lastAt?: st
 }
 
 export function StatusPanel({
-  data, desktopInfo, syncing, onSync, onReload, onPatchDesktop, onOpenSection, onToast, onDirtyChange, onBusyChange,
+  data, desktopInfo, syncing, onSync, onReload, onOpenSection, onToast, onDirtyChange, onBusyChange,
 }: StatusPanelProps) {
   const domains = useDomains();
   const ts = useT().settings.status;
@@ -365,15 +381,15 @@ export function StatusPanel({
             </div>
 
             {cmdOutput && (
-              <div className="overflow-hidden rounded-lg border border-stone-800 bg-stone-950">
-                <div className="flex items-center justify-between border-b border-stone-800 px-3 py-1.5 text-2xs text-stone-400">
-                  <span className="font-medium text-stone-300">{cmdOutput.title}</span>
+              <div className="zeno-terminal overflow-hidden rounded-lg border">
+                <div className="zeno-terminal-bar flex items-center justify-between border-b px-3 py-1.5 text-2xs">
+                  <span className="zeno-terminal-title font-medium">{cmdOutput.title}</span>
                   <div className="flex items-center gap-1">
-                    <button type="button" onClick={() => copyOutput.copy(cmdOutput.text)} className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-stone-400 transition hover:bg-stone-800 hover:text-stone-200">
+                    <button type="button" onClick={() => copyOutput.copy(cmdOutput.text)} className="zeno-terminal-btn inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 transition">
                       <CopyIcon copied={copyOutput.copied} className="h-3 w-3" checkClassName="text-emerald-400" />
                       {copyOutput.copied ? ts.copied : ts.copy}
                     </button>
-                    <button type="button" onClick={() => setCmdOutput(null)} aria-label={ts.closeOutput} className="cursor-pointer rounded p-0.5 text-stone-400 transition hover:bg-stone-800 hover:text-stone-200">
+                    <button type="button" onClick={() => setCmdOutput(null)} aria-label={ts.closeOutput} className="zeno-terminal-btn cursor-pointer rounded p-0.5 transition">
                       <X className="h-3 w-3" />
                     </button>
                   </div>
@@ -510,10 +526,10 @@ export function StatusPanel({
             </div>
 
             {cmdOutput && (
-              <div className="overflow-hidden rounded-lg border border-stone-800 bg-stone-950">
-                <div className="flex items-center justify-between border-b border-stone-800 px-3 py-1.5 text-2xs text-stone-400">
-                  <span className="font-medium text-stone-300">{cmdOutput.title}</span>
-                  <button type="button" onClick={() => setCmdOutput(null)} aria-label={ts.closeOutput} className="cursor-pointer rounded p-0.5 text-stone-400 transition hover:bg-stone-800 hover:text-stone-200">
+              <div className="zeno-terminal overflow-hidden rounded-lg border">
+                <div className="zeno-terminal-bar flex items-center justify-between border-b px-3 py-1.5 text-2xs">
+                  <span className="zeno-terminal-title font-medium">{cmdOutput.title}</span>
+                  <button type="button" onClick={() => setCmdOutput(null)} aria-label={ts.closeOutput} className="zeno-terminal-btn cursor-pointer rounded p-0.5 transition">
                     <X className="h-3 w-3" />
                   </button>
                 </div>
@@ -524,47 +540,9 @@ export function StatusPanel({
         </div>
       )}
 
-      {/* TAB 3: Desktop, OS Permissions & Searchable Raw Logs */}
+      {/* TAB 3: Searchable Raw Logs */}
       {tab === "system" && (
         <div className="space-y-4">
-          {desktopInfo && (
-            <section className="space-y-3 rounded-xl border border-stone-200/90 bg-white p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Monitor className="h-4 w-4 text-stone-700" />
-                  <h3 className="text-sm font-semibold text-stone-900">{ts.desktopTitle}</h3>
-                  <Badge tone="success" className="rounded-full px-2">{ts.desktopManaged}</Badge>
-                </div>
-                <span className="rounded-md bg-stone-100 px-2 py-0.5 font-mono text-xs leading-4 text-stone-600">
-                  {ts.globalHotkey(desktopInfo.platform === "darwin" ? "⌘⇧J" : "Ctrl+Shift+J")}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-3">
-                <div className="flex flex-wrap items-center gap-5">
-                  <Switch checked={desktopInfo.launchAtLogin} label={ts.launchAtLogin} onCheckedChange={(launchAtLogin) => onPatchDesktop({ launchAtLogin })} />
-                  <Switch checked={desktopInfo.releaseWindowOnHide} label={ts.releaseOnHide} onCheckedChange={(releaseWindowOnHide) => onPatchDesktop({ releaseWindowOnHide })} />
-                </div>
-                <Button variant="secondary" size="xs" onClick={() => void window.zenoDesktop?.testNotification()}>
-                  <Bell className="h-3 w-3" />{ts.testNotification}
-                </Button>
-              </div>
-              {desktopInfo.zenoRoot && (
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-stone-700">{ts.dataFolder}</p>
-                    <p className="mt-0.5 truncate font-mono text-xs text-stone-500" title={desktopInfo.zenoRoot}>{desktopInfo.zenoRoot}</p>
-                    <p className="mt-0.5 text-2xs text-stone-400">{ts.dataFolderHint}</p>
-                  </div>
-                  <Button variant="secondary" size="xs" onClick={() => void window.zenoDesktop?.openPath("workspace")}>
-                    <FolderOpen className="h-3 w-3" />{ts.dataFolder}
-                  </Button>
-                </div>
-              )}
-            </section>
-          )}
-
-          <CalendarAccessCard onToast={onToast} />
-
           <section className="overflow-hidden rounded-xl border border-stone-200/90 bg-white">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-stone-50/60 px-4 py-2.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -593,7 +571,7 @@ export function StatusPanel({
                 </Button>
               </div>
             </div>
-            <pre className="max-h-[340px] overflow-y-auto whitespace-pre-wrap bg-stone-950 p-4 font-mono text-xs leading-relaxed text-stone-300">
+            <pre className="zeno-terminal zeno-terminal-body max-h-[340px] overflow-y-auto whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed">
               {filteredLogLines.length > 0 ? filteredLogLines.join("\n") : (logQuery.trim() ? ts.logNoMatch(logQuery.trim()) : ts.noLogs)}
             </pre>
           </section>

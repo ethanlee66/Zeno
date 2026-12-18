@@ -73,9 +73,20 @@ export function useTodoActions({ onChanged, onToast, onTodosReplaced, onTodoPatc
   }, [run, onToast]);
 
   const setSnooze = useCallback(async (item: TodoItem, snooze: string | null): Promise<boolean> => {
+    const prevSnooze = item.snooze ?? null;
     const res = await run(item, (version) => updateTodo({ domain: item.domain, id: item.id, version, snooze }));
     if (!res?.ok) return false;
-    onToast(snooze && res.todo?.snooze ? tr().todos.snoozed(formatWhen(res.todo.snooze, true), shortText(item.text, 20)) : tr().todos.snoozeCleared);
+    const after = res.todo ?? item;
+    const t = tr().todos;
+    const msg = snooze && res.todo?.snooze ? t.snoozed(formatWhen(res.todo.snooze, true), shortText(item.text, 20)) : t.snoozeCleared;
+    onToast(msg, {
+      label: t.undo,
+      run: () => {
+        void run({ domain: after.domain, id: after.id, version: res.version }, (version) =>
+          updateTodo({ domain: after.domain, id: after.id, version, snooze: prevSnooze }),
+        ).then((u) => { if (u?.ok) onToast(tr().todos.undone); });
+      },
+    });
     return true;
   }, [run, onToast]);
 

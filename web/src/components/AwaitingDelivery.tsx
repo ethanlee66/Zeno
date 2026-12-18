@@ -4,6 +4,7 @@ import { sendBackAutoDelivery } from "../api";
 import { useT } from "../i18n";
 import type { TodoItem } from "../types";
 import { errMsg } from "../utils/common";
+import { isMacPlatform, shortcutHint } from "../utils/shortcuts";
 import type { ToastFn } from "../utils/useTodoActions";
 import { Button, Dialog, DialogContent, DialogTitle, SegmentedControl, Textarea, Tooltip } from "./ui";
 
@@ -36,7 +37,7 @@ export function AwaitingDeliveryActions({ todo, busy, onConfirm, onToast, onChan
 
   return (
     <>
-      <Tooltip content={td.confirmDeliveryTip} shortcut="X">
+      <Tooltip content={td.confirmDeliveryTip} shortcut={shortcutHint("toggleDone", isMacPlatform(window.zenoDesktop?.platform))}>
         <Button variant="primary" size="sm" disabled={busy} onClick={() => onConfirm(todo)}><Check className="h-3.5 w-3.5" />{td.confirmDelivery}</Button>
       </Tooltip>
       <Button variant="secondary" size="sm" disabled={busy} onClick={() => { setNote(""); setAction("rework"); setOpen(true); }}>

@@ -107,7 +107,7 @@ export function UsageAreaChart({ buckets, series, formatValue, formatAxis, integ
                   animate={{ cy: yAt(s.values[hover] ?? 0) }}
                   transition={SPRING_SNAPPY}
                   r={3.25}
-                  fill="white"
+                  fill="var(--surface-card)"
                   stroke={s.color}
                   strokeWidth={1.75}
                 />

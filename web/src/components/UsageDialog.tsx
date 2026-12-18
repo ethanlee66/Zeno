@@ -154,9 +154,9 @@ export function UsageDialog({ open, onOpenChange }: { open: boolean; onOpenChang
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent aria-label={t.aria} className="flex h-[88vh] w-[calc(100vw-2rem)] max-w-6xl flex-col bg-[#f6f6f4] sm:w-[calc(100vw-3rem)]">
+        <DialogContent aria-label={t.aria} className="flex h-[88dvh] w-[calc(100vw-2rem)] max-w-6xl flex-col bg-subtle sm:w-[calc(100vw-3rem)]">
           <DialogDescription className="sr-only">{t.description}</DialogDescription>
-          <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-stone-200/80 px-4 py-2.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-border-subtle bg-white px-4 py-2.5">
             <div className="flex min-w-0 flex-wrap items-center gap-0.5">
               <DialogTitle className="px-1.5 text-base font-semibold text-stone-900">{t.title}</DialogTitle>
               {filters.map(([val, setVal, opts, aria]) => (
@@ -189,7 +189,7 @@ export function UsageDialog({ open, onOpenChange }: { open: boolean; onOpenChang
                 <>
                   <section className="grid gap-8 lg:grid-cols-[18rem_minmax(0,1fr)] lg:gap-10">
                     <div className="min-w-0">
-                      <div className="text-xl font-semibold tracking-tight text-stone-900 tabular-nums">{fmtMetric(metric, Math.round(animTokens), totals.cost === null ? null : animCost)}</div>
+                      <div className="text-2xl font-bold tracking-[-0.02em] text-stone-900 tabular-nums">{fmtMetric(metric, Math.round(animTokens), totals.cost === null ? null : animCost)}</div>
                       <div className="mt-1 text-xs text-stone-400">{t.callsSessions(fmtCount(totals.calls), fmtCount(totals.sessions.size))}</div>
                       {totals.unmetered > 0 && <div className="mt-0.5 text-xs text-stone-400">{t.unmeteredCalls(fmtCount(totals.unmetered))}</div>}
                       {metric === "cost" && totals.cost === null && <div className="mt-0.5 text-xs text-stone-400">{t.noCost}</div>}
@@ -225,7 +225,7 @@ export function UsageDialog({ open, onOpenChange }: { open: boolean; onOpenChang
                     <h3 className="mb-3 text-sm font-semibold text-stone-900">{t.totals}</h3>
                     <div className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-6">
                       {[[t.totalTokens, fmtCompact(Math.round(animTokens))], [t.cachedInput, fmtCompact(Math.round(animCacheRead))], [t.uncachedInput, fmtCompact(Math.round(animInput))], [t.cacheHit, promptTotal > 0 ? fmtPct(animHitRate) : "—"], [t.output, fmtCompact(Math.round(animOutput))], [t.reportedCost, totals.cost === null ? "—" : fmtUsd(animCost)]].map(([label, val]) => (
-                        <div key={label} className="min-w-0"><div className="text-xs text-stone-500">{label}</div><div className="mt-1 truncate text-base text-stone-500 tabular-nums">{val}</div></div>
+                        <div key={label} className="min-w-0"><div className="text-xs text-stone-500">{label}</div><div className="mt-1 truncate text-base font-semibold text-stone-900 tabular-nums">{val}</div></div>
                       ))}
                     </div>
                   </section>
@@ -292,7 +292,7 @@ function DetailTable({ rows, mode, hourly, metricOf, totalMetric, costMode }: {
                   {r.provider !== undefined && r.engine !== undefined && <ProviderIcon engine={r.engine} provider={r.provider} size={15} />}
                   <span className={`truncate text-sm ${strong ? "text-stone-900" : "text-stone-500"}`} title={r.label}>{r.label}</span>
                 </div>
-                <div className="mt-1.5 max-w-xs"><div className="h-0.5 rounded-full transition-[width] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none" style={{ width: `${topValue > 0 ? Math.max(3, (value / topValue) * 100) : 3}%`, background: r.provider !== undefined ? providerColor(r.provider) : "#a8a29e" }} /></div>
+                <div className="mt-1.5 max-w-xs"><div className="h-0.5 rounded-full transition-[width] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none" style={{ width: `${topValue > 0 ? Math.max(3, (value / topValue) * 100) : 3}%`, background: r.provider !== undefined ? providerColor(r.provider) : "var(--ink-subtle)" }} /></div>
               </td>
               <td className={`py-3 text-right align-top text-sm tabular-nums ${strong ? "text-stone-900" : "text-stone-400"}`}>{r.cost === null ? "—" : fmtUsd(r.cost)}</td>
               <td className={`py-3 text-right align-top text-sm tabular-nums ${strong ? "text-stone-700" : "text-stone-400"}`}>{costMode && r.cost === null ? "—" : fmtPct(share)}</td>

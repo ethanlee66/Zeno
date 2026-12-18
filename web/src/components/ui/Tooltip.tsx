@@ -20,7 +20,7 @@ export function Tooltip({ content, shortcut, side = "top", align = "center", dis
       <RadixTooltip.Portal>
         <RadixTooltip.Content
           side={side} align={align} sideOffset={6} collisionPadding={8}
-          className={cn("zeno-animate-zoom z-[90] flex max-w-xs origin-[var(--radix-tooltip-content-transform-origin)] items-center gap-1.5 whitespace-pre-line rounded-lg bg-stone-900 px-2.5 py-1.5 text-xs font-medium text-white shadow-lg", className)}
+          className={cn("zeno-animate-zoom z-[90] flex max-w-xs origin-[var(--radix-tooltip-content-transform-origin)] items-center gap-1.5 whitespace-pre-line rounded-lg border border-white/10 bg-tooltip px-2.5 py-1.5 text-xs font-medium text-tooltip-ink shadow-lg", className)}
         >
           <span>{content}</span>
           {shortcut && <Kbd dark>{shortcut}</Kbd>}

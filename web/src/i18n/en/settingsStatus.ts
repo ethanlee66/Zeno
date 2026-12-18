@@ -37,7 +37,7 @@ const status = {
   tabOverview: "Overview",
   tabSchedules: "Schedules",
   unsavedChanges: "Unsaved changes",
-  tabSystem: "System & logs",
+  tabSystem: "Logs",
   syncing: "Syncing…",
   syncNow: "Sync now",
   triaging: "Triaging…",

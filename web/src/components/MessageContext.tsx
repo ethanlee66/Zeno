@@ -104,11 +104,11 @@ export function MailCard({ m, highlight, parentSubject }: { m: ContextMessage; h
           ) : (
             <>
               <span className="truncate font-semibold text-stone-800">{name || tm.sender}</span>
-              {addr && <span className="truncate font-mono text-2xs text-stone-400">{addr}</span>}
+              {addr && <span className="truncate font-mono text-xs text-stone-400">{addr}</span>}
             </>
           )}
         </div>
-        <span className="shrink-0 font-mono text-2xs tabular-nums text-stone-400">{formatContextTs(m.timestamp)}</span>
+        <span className="shrink-0 text-xs tabular-nums text-stone-400">{formatContextTs(m.timestamp)}</span>
       </div>
       <div className="space-y-1.5 px-3.5 py-2.5 text-sm leading-relaxed text-stone-800">
         {showSubject && <div className="text-xs font-medium text-stone-500">{tm.subject(m.chat_name ?? "")}</div>}
@@ -126,7 +126,7 @@ export function Bubble({ m, highlight }: { m: ContextMessage; highlight?: boolea
       <div className={`flex max-w-[85%] flex-col gap-1 ${out ? "items-end text-right" : "items-start"}`}>
         <div className="flex items-center gap-1.5 text-xs text-stone-400">
           {!out && <span className="font-medium text-stone-500">{m.sender || tm.other}</span>}
-          <span className="font-mono">{formatContextTs(m.timestamp)}</span>
+          <span className="tabular-nums">{formatContextTs(m.timestamp)}</span>
           {out && <span className="font-medium text-stone-500">{tm.me}</span>}
         </div>
         <div className={`whitespace-pre-wrap break-words rounded-2xl px-3.5 py-2 text-left text-sm leading-relaxed ${highlight ? "bg-amber-50/90 text-stone-900 ring-1 ring-amber-300/90" : out ? "bg-stone-900 text-white" : "bg-stone-100 text-stone-800"}`}>
@@ -146,7 +146,7 @@ function CompactLine({ m, highlight }: { m: ContextMessage; highlight?: boolean 
     <div className={highlight ? "rounded-lg border-l-2 border-amber-400 bg-amber-50/60 py-2 pr-3 pl-3" : "px-3 py-1.5"}>
       <div className="flex items-baseline gap-2 text-xs text-stone-400">
         <span className={`font-medium ${out ? "text-stone-900" : "text-stone-600"}`}>{sender}</span>
-        <span className="font-mono text-xs">{formatContextTs(m.timestamp)}</span>
+        <span className="text-xs tabular-nums">{formatContextTs(m.timestamp)}</span>
       </div>
       <div className={`mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed ${highlight ? "text-stone-900" : "line-clamp-2 text-stone-600"}`}>{renderMessageContent(m.content)}</div>
     </div>
@@ -173,13 +173,13 @@ export function MessageContext({ domain, id, before = 1, after = 1, sourceIndex 
   const msgTs = okData ? formatContextTs(okData.message.timestamp) : "";
 
   return (
-    <div className="group/quote overflow-hidden rounded-xl border border-stone-200/85 bg-white shadow-[0_1px_2px_rgba(28,25,23,0.03)]">
-      <div className="flex items-center gap-2 border-b border-stone-100 bg-[#faf9f6] px-3.5 py-2 text-xs text-stone-400">
+    <div className="group/quote overflow-hidden rounded-xl border border-border-default bg-white shadow-2xs">
+      <div className="flex items-center gap-2 border-b border-border-subtle bg-subtle px-3.5 py-2 text-xs text-stone-400">
         <div className="flex min-w-0 items-center gap-1.5">
           {isMail ? <Mail className="h-3.5 w-3.5 shrink-0 text-stone-400" aria-label={tm.mail} /> : <MessageCircle className="h-3.5 w-3.5 shrink-0 text-stone-400" />}
           <span className="min-w-0 truncate font-medium text-stone-700">{chatName || (isMail ? tm.mailExcerpt : tm.excerpt)}</span>
           {isCompactCollapsed && msgSender && msgSender !== chatName && (<><span className="text-stone-300">·</span><span className="shrink-0 truncate max-w-[14rem] text-stone-500">{isMail ? splitMailSender(msgSender).name || msgSender : msgSender}</span></>)}
-          {isCompactCollapsed && msgTs && (<><span className="text-stone-300">·</span><span className="shrink-0 font-mono text-xs tabular-nums text-stone-400">{msgTs}</span></>)}
+          {isCompactCollapsed && msgTs && (<><span className="text-stone-300">·</span><span className="shrink-0 text-xs tabular-nums text-stone-400">{msgTs}</span></>)}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           {isCompactCollapsed && hidden > 0 && (

@@ -68,7 +68,7 @@ export function QuickPickChips<T extends string>({ items, selected, onPick, clas
         <button
           type="button" onClick={() => onPick(it.value)}
           className={`rounded-md border px-2 py-0.5 text-xs font-medium leading-4 transition ${
-            selected === it.value ? "border-indigo-300 bg-indigo-50 text-indigo-700" : "border-stone-200 bg-white text-stone-600 hover:border-stone-300 hover:text-stone-900"
+            selected === it.value ? "border-brand-border bg-brand-tint text-brand-ink" : "border-border-default bg-white text-stone-600 hover:border-border-strong hover:text-stone-900"
           }`}
         >
           {it.label}
@@ -88,7 +88,7 @@ export function TestResultBanner({ ok, message, detail, className = "" }: {
       <Icon className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${ok ? "text-emerald-600" : "text-rose-600"}`} />
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="font-medium break-words">{message}</div>
-        {detail && <div className="text-2xs opacity-85 break-words">{detail}</div>}
+        {detail && <div className="text-xs opacity-85 break-words">{detail}</div>}
       </div>
     </div>
   );
@@ -101,7 +101,7 @@ export function SelectableCard({ selected, disabled, onClick, children, classNam
     <button
       type="button" disabled={disabled} onClick={onClick}
       className={`w-full rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
-        selected ? "border-stone-900 bg-stone-50/80 ring-1 ring-stone-900/10" : "border-stone-200 bg-white hover:border-stone-300 hover:bg-stone-50/40"
+        selected ? "border-brand bg-brand-tint/45 ring-1 ring-brand/15" : "border-border-default bg-white hover:border-border-strong hover:bg-subtle"
       } ${className}`}
     >
       {children}

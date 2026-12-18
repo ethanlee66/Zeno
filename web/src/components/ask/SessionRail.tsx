@@ -29,7 +29,7 @@ function RunningSpinner({
       role="status"
       aria-label={label}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center text-amber-600",
+        "inline-flex shrink-0 items-center justify-center text-brand",
         size === "sm" ? "size-3" : "size-4",
         className,
       )}
@@ -58,7 +58,7 @@ function SessionStatusIndicator({ running, pendingPermission, unread }: { runnin
   if (pendingPermission) {
     return (
       <Tooltip content={t.waitingPermission}>
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-2xs font-medium text-amber-800">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-800">
           <ShieldAlert className="h-3 w-3 shrink-0" />
           <span>{t.waitingPermission}</span>
         </span>
@@ -95,11 +95,11 @@ function SessionRows({
   const mainSelected = activeId === MAIN_SESSION_ID && !isNewDraft;
   const mainRunning = mainSelected ? streaming || main.running : main.running;
   const rowSelectedCls = compact
-    ? "bg-stone-100/90 text-stone-950"
-    : "bg-white text-stone-950 shadow-2xs ring-1 ring-inset ring-stone-200/90";
+    ? "bg-pill text-stone-950"
+    : "bg-white text-stone-950 shadow-pill-active";
   const rowIdleCls = compact
-    ? "text-stone-700 hover:bg-stone-100/70 hover:text-stone-950"
-    : "text-stone-700 hover:bg-stone-200/55 hover:text-stone-950";
+    ? "text-stone-700 hover:bg-pill/70 hover:text-stone-950"
+    : "text-stone-700 hover:bg-pill/80 hover:text-stone-950";
 
   return (
     <div className="space-y-2">
@@ -117,7 +117,6 @@ function SessionRows({
             <span className="truncate text-sm font-medium">{t.main}</span>
             {(main.queue_count ?? 0) > 0 && <Badge tone="neutral">{t.queued(main.queue_count!)}</Badge>}
           </div>
-          {!compact && <div className="truncate text-xs text-stone-400">{t.mainSub}</div>}
         </div>
         <SessionStatusIndicator running={mainRunning} pendingPermission={main.pending_permission} unread={unreadIds.has(MAIN_SESSION_ID)} />
       </button>
@@ -130,8 +129,8 @@ function SessionRows({
 
         <div className="space-y-0.5">
           {isNewDraft && (
-            <div className="flex items-center gap-2 rounded-lg border border-dashed border-amber-300/90 bg-amber-50/60 px-2.5 py-2 text-left text-stone-900">
-              <Plus className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+            <div className="flex items-center gap-2 rounded-lg border border-dashed border-brand-border bg-brand-tint/70 px-2.5 py-2 text-left text-stone-900">
+              <Plus className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
               <span className="min-w-0 flex-1 truncate text-sm font-medium">{t.untitled}</span>
             </div>
           )}
@@ -157,7 +156,7 @@ function SessionRows({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium leading-snug" title={title}>{title}</div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-2xs text-stone-400">
+                    <div className="mt-0.5 flex items-center gap-1.5 text-xs text-stone-400">
                       {domLabel && <span className="truncate font-medium text-stone-500">{domLabel}</span>}
                       {domLabel && time && <span aria-hidden>·</span>}
                       {time && <span className="tabular-nums">{time}</span>}
@@ -215,15 +214,15 @@ export function SessionSidebar({
 
   if (!open) return null;
   return (
-    <aside className="hidden w-[232px] shrink-0 flex-col border-r border-stone-200/80 bg-[#f6f6f4] md:flex">
-      <div className="flex items-center justify-between gap-1.5 border-b border-stone-200/70 px-3 py-2.5">
+    <aside className="hidden w-[232px] shrink-0 flex-col border-r border-border-subtle bg-subtle md:flex">
+      <div className="flex items-center justify-between gap-1.5 border-b border-border-subtle px-3 py-2.5">
         <Tooltip content={t.newChatTip} side="bottom">
-          <Button variant="secondary" size="xs" onClick={props.onNew} className="flex-1 justify-center border-stone-300/80 bg-white text-stone-800 hover:border-amber-400/75 hover:bg-[#fdfaf2]">
-            <Plus className="h-3.5 w-3.5" />{t.newChat}
+          <Button variant="secondary" size="md" onClick={props.onNew} className="flex-1 justify-center hover:border-brand-border hover:bg-brand-tint/60">
+            <Plus className="h-4 w-4" />{t.newChat}
           </Button>
         </Tooltip>
         <Tooltip content={t.toggleSidebar} side="bottom">
-          <Button variant="ghost" size="icon-xs" onClick={onToggle} aria-label={t.toggleSidebar} className="text-stone-500 hover:text-stone-900">
+          <Button variant="ghost" size="icon-sm" onClick={onToggle} aria-label={t.toggleSidebar} className="h-8 w-8 text-stone-500 hover:text-stone-900">
             <PanelLeftClose className="h-4 w-4" />
           </Button>
         </Tooltip>
@@ -260,7 +259,7 @@ export function SessionSwitcher({
           >
             <PanelLeftOpen className="h-4 w-4" />
             {hasBgBadge && (
-              <span className={cn("absolute top-1 right-1 size-1.5 rounded-full", bg.pendingPermission > 0 ? "bg-rose-500" : bg.running > 0 ? "bg-amber-500 animate-pulse" : "bg-emerald-500")} />
+              <span className={cn("absolute top-1 right-1 size-1.5 rounded-full", bg.pendingPermission > 0 ? "bg-rose-500" : bg.running > 0 ? "bg-brand animate-pulse" : "bg-emerald-500")} />
             )}
           </button>
         </Tooltip>
@@ -290,7 +289,7 @@ export function SessionSwitcher({
         <PopoverContent align="start" side="bottom" sideOffset={6} className="w-[288px] max-w-[calc(100vw-24px)] p-2">
           <div className="mb-2 flex items-center justify-between gap-2 px-1">
             <span className="text-xs font-medium text-stone-500">{t.switchChat}</span>
-            <Button variant="secondary" size="xs" onClick={() => { setOpen(false); onNew(); }}>
+            <Button variant="secondary" size="sm" onClick={() => { setOpen(false); onNew(); }}>
               <Plus className="h-3.5 w-3.5" />{t.newChat}
             </Button>
           </div>

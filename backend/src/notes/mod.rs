@@ -71,8 +71,15 @@ pub fn search_notes(root: &Path, domain: &str, query: &str, tag: Option<&str>, l
 
 /// `GET /api/notes/config`: returns per-domain Obsidian config plus runtime status (dir exists, note count, last memory export).
 pub fn config_get_api(root: &Path) -> Result<Http> {
-    let reg = Todos::new(root).registry()?;
     let cfg = load_config(root);
+    let discovered = config::discover_obsidian_vaults(root);
+    let reg = match Todos::new(root).registry() {
+        Ok(reg) => reg,
+        Err(_) if crate::demo::is_first_run(root) => {
+            return Ok((200, json!({"ok": true, "config": cfg, "status": {}, "discovered_vaults": discovered})));
+        }
+        Err(e) => return Err(e),
+    };
     let exported = export::last_export_map(root);
     let mut status = serde_json::Map::new();
     for d in &reg.domains {
@@ -98,7 +105,6 @@ pub fn config_get_api(root: &Path) -> Result<Http> {
             }));
         }
     }
-    let discovered = config::discover_obsidian_vaults(root);
     Ok((200, json!({"ok": true, "config": cfg, "status": status, "discovered_vaults": discovered})))
 }
 

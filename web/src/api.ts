@@ -5,7 +5,7 @@ import type {
   ConfigSaveResult, ConfigVersions, DomainConfig, DomainId, DomainRepo, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, SpawnChild,
-  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, SchedulesConfig, SessionProposalPayload, SourcesConfig, TaskGroupChildResult, TaskGroupView, TodoArtifactDoc, WorkspaceKind,
+  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SettingsExportResponse, SettingsInfoResponse, SourcesConfig, TaskGroupChildResult, TaskGroupView, TodoArtifactDoc, WorkspaceKind,
   TodoWriteResult, UsageBreakdownResponse, UsageRange, VerificationRecord, VerificationResponse, WechatPatch,
 } from "./types";
 import type { SessionEventsResponse } from "./sessionDetailTypes";
@@ -210,6 +210,10 @@ export const pollGithubDeviceFlow = (payload: { client_id: string; device_code: 
 
 export const fetchSchedules = () => get<OkErr & { schedules: SchedulesConfig; event_state?: Record<string, string> }>("/api/schedules", undefined, "schedules");
 export const saveSchedules = (schedules: SchedulesConfig) => post<OkErr & { schedules: SchedulesConfig }>("/api/schedules", { schedules });
+export const fetchRuntimeSettings = () => get<RuntimeSettingsResponse>("/api/settings/runtime", undefined, "runtimeSettings");
+export const saveRuntimeSettings = (config: Partial<RuntimeSettingsConfig>) => post<RuntimeSettingsResponse>("/api/settings/runtime", { config }, "runtimeSettings");
+export const fetchSettingsInfo = () => get<SettingsInfoResponse>("/api/settings/info", undefined, "settingsInfo");
+export const fetchSettingsExport = () => get<SettingsExportResponse>("/api/settings/export", undefined, "settingsExport");
 export const fetchCodingLoopConfig = (domain?: string) =>
   get<CodingLoopConfigResponse>("/api/coding-loop/config", { domain }, "codingLoopConfig");
 /** Throws `ApiError` with status 409 when `version` is stale (reload, then edit again). */

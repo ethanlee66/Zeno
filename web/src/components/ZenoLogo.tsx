@@ -192,24 +192,24 @@ export function ZenoLogo({ size = 34, className = "", animated = true, trackCurs
   }, []);
 
   return (
-    <svg ref={svgRef} width={size} height={size} viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" className={`shrink-0 drop-shadow-[0_2px_4px_rgba(15,23,42,0.22)] select-none ${className}`}>
+    <svg ref={svgRef} width={size} height={size} viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" className={`zeno-logo-shadow shrink-0 select-none ${className}`}>
       <defs>
         <clipPath id={id("sq")}><path d="M50 0 C76 0,86 0,93 7 C100 14,100 24,100 50 C100 76,100 86,93 93 C86 100,76 100,50 100 C24 100,14 100,7 93 C0 86,0 76,0 50 C0 24,0 14,7 7 C14 0,24 0,50 0 Z" /></clipPath>
-        <linearGradient id={id("bg")} x1="50" y1="0" x2="50" y2="100" gradientUnits="userSpaceOnUse"><stop offset="0%" stopColor="#272B2F" /><stop offset="54%" stopColor="#191D21" /><stop offset="100%" stopColor="#0E1114" /></linearGradient>
-        <radialGradient id={id("glow")} cx="34" cy="66" r="46" gradientUnits="userSpaceOnUse"><stop offset="0%" stopColor="#F8D286" stopOpacity="0.85" /><stop offset="52%" stopColor="#E6B260" stopOpacity="0.28" /><stop offset="100%" stopColor="#0E1114" stopOpacity="0" /></radialGradient>
-        <linearGradient id={id("cgrad")} x1="16" y1="24" x2="76" y2="86" gradientUnits="userSpaceOnUse"><stop offset="0%" stopColor="#D4A968" /><stop offset="48%" stopColor="#FFF4D4" /><stop offset="82%" stopColor="#EBC585" /><stop offset="100%" stopColor="#C99B58" /></linearGradient>
+        <linearGradient id={id("bg")} x1="20" y1="0" x2="80" y2="100" gradientUnits="userSpaceOnUse"><stop offset="0%" stopColor="var(--logo-bg-start)" /><stop offset="52%" stopColor="var(--logo-bg-mid)" /><stop offset="100%" stopColor="var(--logo-bg-end)" /></linearGradient>
+        <radialGradient id={id("glow")} cx="34" cy="66" r="46" gradientUnits="userSpaceOnUse"><stop offset="0%" stopColor="var(--logo-glow-start)" stopOpacity="0.85" /><stop offset="52%" stopColor="var(--logo-glow-mid)" stopOpacity="0.3" /><stop offset="100%" stopColor="var(--logo-bg-end)" stopOpacity="0" /></radialGradient>
+        <linearGradient id={id("cgrad")} x1="16" y1="24" x2="76" y2="86" gradientUnits="userSpaceOnUse"><stop offset="0%" stopColor="var(--logo-crescent-start)" /><stop offset="48%" stopColor="var(--logo-crescent-mid)" /><stop offset="82%" stopColor="var(--logo-crescent-end)" /><stop offset="100%" stopColor="var(--logo-crescent-start)" /></linearGradient>
         <mask id={id("cmask")}><rect width="100" height="100" fill="white" /><circle cx="53.5" cy="46.5" r="39" fill="black" /></mask>
         <filter id={id("blur")} x="-25%" y="-25%" width="150%" height="150%"><feGaussianBlur stdDeviation="2.6" /></filter>
         <clipPath id={id("orbclip")}><circle cx={ORB.cx} cy={ORB.cy} r={ORB.r - 0.5} /></clipPath>
-        <radialGradient ref={orbGradRef} id={id("orb")} cx="52.5" cy="47.5" fx="40" fy="35" r="30" gradientUnits="userSpaceOnUse"><stop offset="0%" stopColor="#FFFFFF" /><stop offset="52%" stopColor="#F8F5EE" /><stop offset="80%" stopColor="#DDD7CA" /><stop offset="93%" stopColor="#CBC3B4" /><stop offset="100%" stopColor="#EAD7B6" /></radialGradient>
-        <radialGradient id={id("oshad")} cx="52.5" cy="51" r="30" gradientUnits="userSpaceOnUse"><stop offset="65%" stopColor="#07090C" stopOpacity="0.52" /><stop offset="100%" stopColor="#07090C" stopOpacity="0" /></radialGradient>
-        <linearGradient id={id("eye")} x1="-4" y1="-9" x2="4" y2="9" gradientUnits="userSpaceOnUse"><stop offset="0%" stopColor="#2E2A25" /><stop offset="45%" stopColor="#17181A" /><stop offset="100%" stopColor="#0F1012" /></linearGradient>
+        <radialGradient ref={orbGradRef} id={id("orb")} cx="52.5" cy="47.5" fx="40" fy="35" r="30" gradientUnits="userSpaceOnUse"><stop offset="0%" stopColor="var(--logo-orb-0)" /><stop offset="52%" stopColor="var(--logo-orb-1)" /><stop offset="80%" stopColor="var(--logo-orb-2)" /><stop offset="93%" stopColor="var(--logo-orb-3)" /><stop offset="100%" stopColor="var(--logo-orb-4)" /></radialGradient>
+        <radialGradient id={id("oshad")} cx="52.5" cy="51" r="30" gradientUnits="userSpaceOnUse"><stop offset="65%" stopColor="var(--logo-shadow)" stopOpacity="0.34" /><stop offset="100%" stopColor="var(--logo-shadow)" stopOpacity="0" /></radialGradient>
+        <linearGradient id={id("eye")} x1="-4" y1="-9" x2="4" y2="9" gradientUnits="userSpaceOnUse"><stop offset="0%" stopColor="var(--logo-eye-0)" /><stop offset="45%" stopColor="var(--logo-eye-1)" /><stop offset="100%" stopColor="var(--logo-eye-2)" /></linearGradient>
       </defs>
       <g clipPath={`url(#${id("sq")})`}>
         <rect width="100" height="100" fill={`url(#${id("bg")})`} />
         <g ref={crescentGroupRef}>
           <circle ref={glowCircleRef} cx="34" cy="66" r="46" fill={`url(#${id("glow")})`} opacity="0.42" />
-          <circle cx="49" cy="51" r="38" fill="#F5C773" fillOpacity="0.42" mask={`url(#${id("cmask")})`} filter={`url(#${id("blur")})`} />
+          <circle cx="49" cy="51" r="38" fill="var(--logo-glow-start)" fillOpacity="0.48" mask={`url(#${id("cmask")})`} filter={`url(#${id("blur")})`} />
           <circle cx="49" cy="51" r="38" fill={`url(#${id("cgrad")})`} mask={`url(#${id("cmask")})`} />
         </g>
         <g ref={orbGroupRef}>
@@ -219,12 +219,12 @@ export function ZenoLogo({ size = 34, className = "", animated = true, trackCurs
             {[0, 1].map((i) => (
               <g key={i} ref={(el) => { eyeGroups.current[i] = el; }}>
                 <rect ref={(el) => { capsules.current[i] = el; }} x={-EYE.w / 2} y={-EYE.h / 2} width={EYE.w} height={EYE.h} rx={EYE.w / 2} fill={`url(#${id("eye")})`} />
-                <path ref={(el) => { happys.current[i] = el; }} d="M -5.4 1.8 Q 0 -5.6 5.4 1.8" stroke="#17181A" strokeWidth="3.6" strokeLinecap="round" fill="none" opacity="0" />
+                <path ref={(el) => { happys.current[i] = el; }} d="M -5.4 1.8 Q 0 -5.6 5.4 1.8" stroke="var(--logo-eye-1)" strokeWidth="3.6" strokeLinecap="round" fill="none" opacity="0" />
               </g>
             ))}
           </g>
         </g>
-        <path d="M50 0.75 C75.7 0.75,85.6 0.75,92.47 7.53 C99.25 14.4,99.25 24.3,99.25 50 C99.25 75.7,99.25 85.6,92.47 92.47 C85.6 99.25,75.7 99.25,50 99.25 C24.3 99.25,14.4 99.25,7.53 92.47 C0.75 85.6,0.75 75.7,0.75 50 C0.75 24.3,0.75 14.4,7.53 7.53 C14.4 0.75,24.3 0.75,50 0.75 Z" stroke="white" strokeOpacity="0.16" strokeWidth="1.2" />
+        <path d="M50 0.75 C75.7 0.75,85.6 0.75,92.47 7.53 C99.25 14.4,99.25 24.3,99.25 50 C99.25 75.7,99.25 85.6,92.47 92.47 C85.6 99.25,75.7 99.25,50 99.25 C24.3 99.25,14.4 99.25,7.53 92.47 C0.75 85.6,0.75 75.7,0.75 50 C0.75 24.3,0.75 14.4,7.53 7.53 C14.4 0.75,24.3 0.75,50 0.75 Z" stroke="white" strokeOpacity="0.24" strokeWidth="1.2" />
       </g>
     </svg>
   );

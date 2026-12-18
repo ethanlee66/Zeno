@@ -47,7 +47,7 @@ export function QuickAddDialog({ open, domainScope, onClose, onChanged, onToast 
   async function submit(e: FormEvent) {
     e.preventDefault();
     const body = text.trim();
-    if (!body || busy) return;
+    if (!body || !domain || busy) return;
     setBusy(true);
     try {
       await addTodo({ domain, section, priority: prio, text: body, ...(due ? { due } : {}) });
@@ -93,7 +93,7 @@ export function QuickAddDialog({ open, domainScope, onClose, onChanged, onToast 
               <span className="inline-flex items-center gap-1"><Kbd>Esc</Kbd>{t.common.cancel}</span>
             </div>
             <Button variant="secondary" size="md" onClick={onClose}>{t.common.cancel}</Button>
-            <Button type="submit" variant="primary" size="md" disabled={!text.trim()} loading={busy}>{t.common.add}</Button>
+            <Button type="submit" variant="primary" size="md" disabled={!text.trim() || !domain} loading={busy}>{t.common.add}</Button>
           </div>
         </form>
       </DialogContent>

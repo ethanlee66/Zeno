@@ -36,7 +36,7 @@ const status = {
   tabOverview: "运行概览",
   tabSchedules: "定时节奏",
   unsavedChanges: "有未保存修改",
-  tabSystem: "本机与日志",
+  tabSystem: "运行日志",
   syncing: "同步中…",
   syncNow: "立即同步",
   triaging: "分拣中…",

@@ -156,6 +156,197 @@ pub fn locale_json(root: &Path) -> Value {
     json!({"ok": true, "locale": l.as_str(), "source": src.as_str()})
 }
 
+fn extra_path_list(doc: &Value) -> Vec<String> {
+    if let Some(one) = doc["extra_path"].as_str() {
+        let t = one.trim();
+        return if t.is_empty() { vec![] } else { vec![t.to_string()] };
+    }
+    doc["extra_path"].as_array().into_iter().flatten()
+        .filter_map(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string).collect()
+}
+
+fn valid_proxy_url(raw: &str) -> bool {
+    if raw.is_empty() { return true; }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) { return false; }
+    let Ok(u) = reqwest::Url::parse(raw) else { return false; };
+    matches!(u.scheme(), "http" | "https" | "socks5" | "socks5h") && u.host_str().is_some_and(|h| !h.is_empty())
+}
+
+/// `GET /api/settings/runtime`: exposes user-editable keys of `config/runtime.json` with resolved offset / reachability hints.
+pub fn runtime_settings_json(root: &Path) -> Value {
+    let doc = config(root);
+    let http_proxy = s(&doc["http_proxy"]).trim().to_string();
+    let home_timezone = s(&doc["home_timezone"]).trim().to_string();
+    let display_timezone = s(&doc["display_timezone"]).trim().to_string();
+    let extra_path = extra_path_list(&doc);
+    let now_ts = chrono::Utc::now().timestamp();
+    let eff_home = crate::tz::home_offset(root, now_ts).to_string();
+    let eff_disp = crate::tz::display_offset(root, now_ts).to_string();
+    let proxy_reachable = if http_proxy.is_empty() { None } else { Some(reachable(&http_proxy)) };
+    json!({
+        "ok": true,
+        "config": {
+            "http_proxy": http_proxy,
+            "home_timezone": home_timezone,
+            "display_timezone": display_timezone,
+            "extra_path": extra_path,
+        },
+        "effective": {
+            "home_offset": eff_home,
+            "display_offset": eff_disp,
+            "proxy_reachable": proxy_reachable,
+        }
+    })
+}
+
+/// `PUT/POST /api/settings/runtime`: validates and atomically persists proxy, timezone, and `extra_path` into `config/runtime.json`.
+pub fn save_runtime_settings(root: &Path, body: &Value) -> Result<crate::api::Http> {
+    let raw = if body["config"].is_object() { &body["config"] } else { body };
+    if !raw.is_object() { return Ok(crate::api::error_tr(root, 400, "runtime_object", &[])); }
+    let now_ts = chrono::Utc::now().timestamp();
+
+    let next_proxy = match raw.get("http_proxy") {
+        Some(v) => {
+            let Some(text) = v.as_str() else { return Ok(crate::api::error_tr(root, 400, "invalid_http_proxy", &[("value", &v.to_string())])); };
+            let t = text.trim();
+            if !valid_proxy_url(t) { return Ok(crate::api::error_tr(root, 400, "invalid_http_proxy", &[("value", t)])); }
+            Some(t.to_string())
+        }
+        None => None,
+    };
+
+    let parse_tz_field = |key: &str| -> std::result::Result<Option<String>, crate::api::Http> {
+        match raw.get(key) {
+            Some(v) => {
+                let Some(text) = v.as_str() else { return Err(crate::api::error_tr(root, 400, "invalid_timezone", &[("value", &v.to_string())])); };
+                let t = text.trim();
+                if !t.is_empty() && crate::tz::parse_offset(t, now_ts).is_none() {
+                    return Err(crate::api::error_tr(root, 400, "invalid_timezone", &[("value", t)]));
+                }
+                Ok(Some(t.to_string()))
+            }
+            None => Ok(None),
+        }
+    };
+    let next_home_tz = match parse_tz_field("home_timezone") { Ok(v) => v, Err(resp) => return Ok(resp) };
+    let next_disp_tz = match parse_tz_field("display_timezone") { Ok(v) => v, Err(resp) => return Ok(resp) };
+
+    let next_extra_path = match raw.get("extra_path") {
+        Some(v) => {
+            let Some(arr) = v.as_array() else { return Ok(crate::api::error_tr(root, 400, "invalid_extra_path", &[])); };
+            if arr.len() > 32 { return Ok(crate::api::error_tr(root, 400, "invalid_extra_path", &[])); }
+            let mut cleaned = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(str_val) = item.as_str() else { return Ok(crate::api::error_tr(root, 400, "invalid_extra_path", &[])); };
+                let t = str_val.trim();
+                if t.is_empty() { continue; }
+                if t.chars().any(char::is_control) { return Ok(crate::api::error_tr(root, 400, "invalid_extra_path", &[])); }
+                if !cleaned.iter().any(|x| x == t) { cleaned.push(t.to_string()); }
+            }
+            Some(cleaned)
+        }
+        None => None,
+    };
+
+    let _lock = util::Lock::acquire(root, "config.lock")?;
+    let path = root.join("config/runtime.json");
+    let prev = util::read(&path)?;
+    let mut doc = if prev.is_empty() { json!({}) } else {
+        match serde_json::from_slice::<Value>(&prev) {
+            Ok(v) if v.is_object() => v,
+            Ok(_) => return Ok(crate::api::error_tr(root, 422, "runtime_config_malformed", &[("error", "root is not an object")])),
+            Err(e) => return Ok(crate::api::error_tr(root, 422, "runtime_config_malformed", &[("error", &e.to_string())])),
+        }
+    };
+    if let Some(p) = next_proxy { doc["http_proxy"] = json!(p); }
+    if let Some(tz) = next_home_tz { doc["home_timezone"] = json!(tz); }
+    if let Some(tz) = next_disp_tz { doc["display_timezone"] = json!(tz); }
+    if let Some(paths) = next_extra_path { doc["extra_path"] = json!(paths); }
+    let mut bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    if bytes != prev {
+        if !prev.is_empty() { util::backup(root, "runtime", &prev)?; }
+        util::atomic_write(&path, &bytes)?;
+    }
+    Ok((200, runtime_settings_json(root)))
+}
+
+/// `GET /api/settings/info`: safe environment & diagnostics summary (never includes secrets or credentials).
+pub fn settings_info_json(root: &Path) -> Value {
+    let now = chrono::Local::now().fixed_offset();
+    let (domains_count, todos_open, todos_done) = match Todos::new(root).registry() {
+        Ok(reg) => {
+            let (mut open, mut done) = (0usize, 0usize);
+            for d in &reg.domains {
+                let text = util::read_text(&root.join("todos").join(format!("{}.md", d.id))).unwrap_or_default();
+                for item in crate::todos::parse(&d.id, &util::lines(&text), now) {
+                    if item.done { done += 1; } else if !item.rejected { open += 1; }
+                }
+            }
+            (reg.domains.len(), open, done)
+        }
+        Err(_) => (0, 0, 0),
+    };
+    json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "platform": env::consts::OS,
+        "arch": env::consts::ARCH,
+        "data_root": root.display().to_string(),
+        "demo": crate::demo::is_demo(root),
+        "locale": locale(root).as_str(),
+        "domains_count": domains_count,
+        "todos_open": todos_open,
+        "todos_done": todos_done,
+    })
+}
+
+/// `GET /api/settings/export`: exports user todos and memory markdown files (never config secrets or credentials).
+pub fn settings_export_json(root: &Path) -> Result<Value> {
+    let exported_at = chrono::Utc::now().to_rfc3339();
+    let mut todo_docs = vec![];
+    let mut domain_memory_docs = vec![];
+    if let Ok(reg) = Todos::new(root).registry() {
+        for d in &reg.domains {
+            let todo_md = util::read_text(&root.join("todos").join(format!("{}.md", d.id))).unwrap_or_default();
+            todo_docs.push(json!({"domain": d.id, "label": d.label, "markdown": todo_md}));
+            let mem_md = util::read_text(&root.join("memory/domains").join(format!("{}.md", d.id))).unwrap_or_default();
+            if !mem_md.trim().is_empty() {
+                domain_memory_docs.push(json!({"domain": d.id, "label": d.label, "markdown": mem_md}));
+            }
+        }
+    }
+    let mut global_memory = serde_json::Map::new();
+    for (key, rel) in [("soul", "memory/SOUL.md"), ("memory", "memory/MEMORY.md"), ("decisions", "memory/DECISIONS.md")] {
+        let text = util::read_text(&root.join(rel)).unwrap_or_default();
+        if !text.trim().is_empty() { global_memory.insert(key.into(), json!(text)); }
+    }
+
+    let mut md = format!("# Zeno Backup\n\n- Exported: {exported_at}\n- Version: {}\n\n", env!("CARGO_PKG_VERSION"));
+    md.push_str("## Todos\n\n");
+    for d in &todo_docs {
+        md.push_str(&format!("### {} (`{}`)\n\n", s(&d["label"]), s(&d["domain"])));
+        let body = s(&d["markdown"]);
+        if body.trim().is_empty() { md.push_str("_(empty)_\n\n"); } else { md.push_str(body.trim_end()); md.push_str("\n\n"); }
+    }
+    md.push_str("## Memory\n\n");
+    for (k, v) in &global_memory {
+        md.push_str(&format!("### {k}\n\n{}\n\n", s(v).trim_end()));
+    }
+    for d in &domain_memory_docs {
+        md.push_str(&format!("### {} (`{}`)\n\n{}\n\n", s(&d["label"]), s(&d["domain"]), s(&d["markdown"]).trim_end()));
+    }
+
+    Ok(json!({
+        "ok": true,
+        "exported_at": exported_at,
+        "version": env!("CARGO_PKG_VERSION"),
+        "todos": todo_docs,
+        "memory": { "global": global_memory, "domains": domain_memory_docs },
+        "markdown": md,
+    }))
+}
+
 fn push_unique_path(out: &mut Vec<PathBuf>, seen: &mut HashSet<String>, p: PathBuf) {
     if p.as_os_str().is_empty() { return; }
     let raw = p.to_string_lossy();
@@ -604,6 +795,42 @@ mod tests {
         // A missing file is created.
         let d2 = tempfile::tempdir().unwrap();
         assert_eq!(set_locale(d2.path(), "en").unwrap(), Ok((Locale::En, LocaleSource::Config)));
+    }
+
+    #[test]
+    fn runtime_settings_validation_persistence_and_export_work() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        write(r, "config/runtime.json", "{\n  \"locale\": \"zh-CN\",\n  \"launchd_prefix\": \"com.custom\"\n}\n");
+        // Validation rejects bad proxy / timezone / extra_path
+        assert_eq!(save_runtime_settings(r, &json!({"http_proxy": "not-a-url"})).unwrap().0, 400);
+        assert_eq!(save_runtime_settings(r, &json!({"http_proxy": "ftp://127.0.0.1:21"})).unwrap().0, 400);
+        assert_eq!(save_runtime_settings(r, &json!({"home_timezone": "../etc/passwd"})).unwrap().0, 400);
+        assert_eq!(save_runtime_settings(r, &json!({"extra_path": "bad"})).unwrap().0, 400);
+        // Valid save persists and preserves unrelated keys
+        let (code, body) = save_runtime_settings(r, &json!({
+            "http_proxy": "http://127.0.0.1:8080",
+            "home_timezone": "+08:00",
+            "display_timezone": "+09:00",
+            "extra_path": ["~/.volta/bin", " ~/.local/bin ", "~/.volta/bin"]
+        })).unwrap();
+        assert_eq!(code, 200);
+        assert_eq!(body["config"]["http_proxy"], "http://127.0.0.1:8080");
+        assert_eq!(body["config"]["home_timezone"], "+08:00");
+        assert_eq!(body["config"]["display_timezone"], "+09:00");
+        assert_eq!(body["config"]["extra_path"], json!(["~/.volta/bin", "~/.local/bin"]));
+        let raw_doc = util::read_json(&r.join("config/runtime.json"));
+        assert_eq!((raw_doc["locale"].as_str(), raw_doc["launchd_prefix"].as_str()), (Some("zh-CN"), Some("com.custom")));
+        // Export reads todos and memory only
+        let root = util::test_root();
+        write(root.path(), "todos/personal.md", "# Personal\n- [ ] `P1` export check\n");
+        write(root.path(), "memory/MEMORY.md", "# Memory\n- prefers concise replies\n");
+        let exp = settings_export_json(root.path()).unwrap();
+        assert_eq!(exp["ok"], true);
+        assert!(s(&exp["markdown"]).contains("export check"));
+        assert!(s(&exp["markdown"]).contains("prefers concise replies"));
+        let info = settings_info_json(root.path());
+        assert_eq!((info["ok"].as_bool(), info["todos_open"].as_u64()), (Some(true), Some(1)));
     }
 
     #[cfg(unix)]

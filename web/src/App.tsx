@@ -11,6 +11,8 @@ import { BrainConfigPanel } from "./components/BrainConfigPanel";
 import { type AskZenoLaunch } from "./components/DetailPane";
 import { DomainsConfigPanel } from "./components/DomainsConfigPanel";
 import { EvolutionPanel } from "./components/EvolutionPanel";
+import { GeneralSettingsPanel } from "./components/GeneralSettingsPanel";
+import { GlobalSearchDialog } from "./components/GlobalSearchDialog";
 import { DemoBanner, readWelcomeDismissed, WelcomePanel, writeWelcomeDismissed } from "./components/Onboarding";
 import { MessageContextDrawer, type MessageContextTarget } from "./components/MessageContextDrawer";
 import { QuickAddDialog } from "./components/QuickAddDialog";
@@ -18,32 +20,64 @@ import { ReminderBell } from "./components/ReminderBell";
 import { SettingsModal, normalizeSettingsSection, type SettingsSection, type SettingsSectionRequest } from "./components/SettingsModal";
 import { DomainScopeBar, MobileTopBar, Sidebar, type NavView, type ScopeOption } from "./components/Sidebar";
 import { StatusPanel } from "./components/StatusPanel";
-import { hasOpenOverlay, isEditable, TodayCockpit } from "./components/TodayCockpit";
+import { TodayCockpit, type GroupBy } from "./components/TodayCockpit";
 import { TooltipProvider } from "./components/ui";
 import { settingsSectionRequest } from "./configBus";
 import { useDomains } from "./domains";
 import { tr, useT } from "./i18n";
-import type { DomainId, DomainScope, ZenoDesktopInfo, OverviewResponse, TodoItem } from "./types";
-import { buildQueue, countQueueOpen } from "./utils/cockpit";
-import { errMsg } from "./utils/common";
+import type { DomainId, DomainScope, ZenoDesktopInfo, ZenoDesktopSettingsPatch, OverviewResponse, TodoItem } from "./types";
+import { buildDone, buildQueue, buildSnoozed, countQueueOpen, todoEntityKey, type Segment } from "./utils/cockpit";
+import { useAppearance } from "./utils/appearance";
+import { hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isPlainSingleKey, isPrimaryMod, useSingleKeyShortcuts } from "./utils/shortcuts";
+import { errMsg, readJsonStorage, writeJsonStorage } from "./utils/common";
 import type { AttentionKind } from "./utils/todoMeta";
 import type { ToastAction } from "./utils/useTodoActions";
 
 export default function App() {
   const domains = useDomains();
   const t = useT();
+  const { theme } = useAppearance();
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
-  const [view, setView] = useState<NavView>("today");
+  const [defaultView, setDefaultViewState] = useState<NavView>(() => {
+    const stored = readJsonStorage<string>("zeno.pref.defaultView", "today");
+    return stored === "ask" ? "ask" : "today";
+  });
+  const setDefaultView = useCallback((next: NavView) => {
+    setDefaultViewState(next);
+    writeJsonStorage("zeno.pref.defaultView", next);
+  }, []);
+  const [groupBy, setGroupByState] = useState<GroupBy>(() => {
+    try {
+      const v = localStorage.getItem("zeno.cockpit.groupBy");
+      return v === "domain" || v === "priority" || v === "urgency" ? v : "urgency";
+    } catch { return "urgency"; }
+  });
+  const setGroupBy = useCallback((g: GroupBy) => {
+    setGroupByState(g);
+    try { localStorage.setItem("zeno.cockpit.groupBy", g); } catch { /* ignore */ }
+  }, []);
+  const [layoutResetNonce, setLayoutResetNonce] = useState(0);
+  const [view, setView] = useState<NavView>(defaultView);
+  const [todaySegment, setTodaySegment] = useState<Segment>("queue");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [focusTodoRequest, setFocusTodoRequest] = useState<{ key: string; nonce: number } | null>(null);
   const [domainScope, setDomainScope] = useState<DomainScope>("all");
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(() => readJsonStorage<boolean>("zeno.layout.sidebarCollapsed", false));
+  const setSidebarCollapsed = useCallback((next: boolean) => { setSidebarCollapsedState(next); writeJsonStorage("zeno.layout.sidebarCollapsed", next); }, []);
+  const resetLayout = useCallback(() => {
+    setSidebarCollapsed(false);
+    setLayoutResetNonce((n) => n + 1);
+  }, [setSidebarCollapsed]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => { if (domainScope !== "all" && !domains.byId[domainScope]) setDomainScope("all"); }, [domainScope, domains]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("domains");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [settingsMounted, setSettingsMounted] = useState(false);
+  const [generalDirty, setGeneralDirty] = useState(false);
   const [domainsDirty, setDomainsDirty] = useState(false);
   const [brainDirty, setBrainDirty] = useState(false);
   const [botDirty, setBotDirty] = useState(false);
@@ -56,7 +90,7 @@ export default function App() {
   const [queueAttention, setQueueAttention] = useState<AttentionKind | null>(null);
   const [attentionNonce, setAttentionNonce] = useState(0);
   const [msgTarget, setMsgTarget] = useState<MessageContextTarget | null>(null);
-  const shortcutsBlocked = Boolean(msgTarget) || settingsOpen || mobileNavOpen || askOpen || quickAddOpen;
+  const [singleKeyShortcuts] = useSingleKeyShortcuts();
   const desktopPlatform = window.zenoDesktop?.platform ?? null;
   const [desktopInfo, setDesktopInfo] = useState<ZenoDesktopInfo | null>(null);
   const [desktopFullScreen, setDesktopFullScreen] = useState(false);
@@ -64,6 +98,10 @@ export default function App() {
   const [setupFlags, setSetupFlags] = useState<{ firstRun: boolean; demo: boolean }>({ firstRun: false, demo: false });
   const [welcomeDismissed, setWelcomeDismissed] = useState(readWelcomeDismissed);
   const [welcomeHidden, setWelcomeHidden] = useState(false);
+  const [welcomeManualOpen, setWelcomeManualOpen] = useState(false);
+  const isDemo = setupFlags.demo || data?.demo === true;
+  const welcomeOpen = welcomeManualOpen || (setupFlags.firstRun && !isDemo && !welcomeDismissed && !welcomeHidden);
+  const shortcutsBlocked = Boolean(msgTarget) || settingsOpen || mobileNavOpen || askOpen || quickAddOpen || searchOpen || welcomeOpen;
 
   const showToast = useCallback((msg: string, action?: ToastAction) => {
     const opts = { duration: action ? 6000 : 3200, ...(action ? { action: { label: action.label, onClick: () => action.run() } } : {}) };
@@ -118,21 +156,43 @@ export default function App() {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") { e.preventDefault(); setAskOpen((v) => (view === "ask" && !v ? false : !v)); }
-      else if ((e.metaKey || e.ctrlKey) && e.key === ",") { e.preventDefault(); setSettingsMounted(true); setSettingsOpen((v) => !v); }
-      else if (e.key.toLowerCase() === "n" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !e.isComposing && !shortcutsBlocked && !isEditable(e.target) && !hasOpenOverlay()) {
-        e.preventDefault(); setQuickAddOpen(true);
+      if (e.defaultPrevented || e.repeat) return;
+      if (isPrimaryMod(e) && e.code === "KeyK") {
+        if (!searchOpen && (Boolean(msgTarget) || settingsOpen || mobileNavOpen || quickAddOpen || welcomeOpen)) return;
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      } else if (isPrimaryMod(e) && e.code === "KeyJ") {
+        e.preventDefault();
+        setAskOpen((v) => (view === "ask" && !v ? false : !v));
+      } else if (isPrimaryMod(e) && (e.code === "Comma" || e.key === ",")) {
+        e.preventDefault();
+        setSettingsMounted(true);
+        setSettingsOpen((v) => !v);
+      } else if (
+        !shortcutsBlocked && !isEditableTarget(e.target) && !hasOpenOverlay()
+        && ((isAltOnly(e) && e.code === "KeyN")
+          || (singleKeyShortcuts && view === "today" && isPlainSingleKey(e) && e.code === "KeyN" && !hasTextSelection()))
+      ) {
+        e.preventDefault();
+        if (domains.list.length === 0) { setSettingsSection("domains"); setSettingsMounted(true); setSettingsOpen(true); }
+        else setQuickAddOpen(true);
+      } else if (
+        singleKeyShortcuts && !shortcutsBlocked && !isEditableTarget(e.target) && !hasOpenOverlay()
+        && isPlainSingleKey(e) && e.key === "/" && !hasTextSelection()
+      ) {
+        e.preventDefault();
+        setSearchOpen(true);
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [view, shortcutsBlocked]);
+  }, [view, domains.list.length, shortcutsBlocked, singleKeyShortcuts, searchOpen, msgTarget, settingsOpen, mobileNavOpen, quickAddOpen, welcomeOpen]);
 
   useEffect(() => {
     const bridge = window.zenoDesktop;
     if (!bridge) return;
     void bridge.getInfo().then((info) => { setDesktopInfo(info); if (typeof info.isFullScreen === "boolean") setDesktopFullScreen(info.isFullScreen); }).catch(() => {});
-    const offAction = bridge.onAction((action) => { if (action === "open-settings") { setSettingsSection("status"); setSettingsMounted(true); setSettingsOpen(true); } });
+    const offAction = bridge.onAction((action) => { if (action === "open-settings") { setSettingsSection("general"); setSettingsMounted(true); setSettingsOpen(true); } });
     const offFs = bridge.onFullscreenChange?.(setDesktopFullScreen);
     return () => { offAction(); offFs?.(); };
   }, []);
@@ -147,15 +207,50 @@ export default function App() {
   }
 
   const now = useMemo(() => new Date(), [data]);
-  const scopeOptions = useMemo<ScopeOption[]>(() => {
-    const countFor = (s: DomainScope) => (data ? countQueueOpen(buildQueue(data.todos, s, domains.ids, null, now)) : 0);
-    return [{ id: "all", label: t.shell.scopeAll, count: countFor("all") }, ...domains.list.map((d) => ({ id: d.id, label: d.short_label, count: countFor(d.id) }))];
-  }, [data, now, domains, t]);
-  const todayCount = scopeOptions.find((o) => o.id === domainScope)?.count ?? 0;
+  const domainCounts = useMemo<Record<DomainId, number>>(() => {
+    const out: Record<DomainId, number> = {};
+    for (const d of domains.list) out[d.id] = data ? countQueueOpen(buildQueue(data.todos, d.id, domains.ids, null, now)) : 0;
+    return out;
+  }, [data, now, domains]);
+  const totalOpenCount = useMemo(() => (data ? countQueueOpen(buildQueue(data.todos, "all", domains.ids, null, now)) : 0), [data, now, domains]);
+  const totalSnoozedCount = useMemo(() => (data ? buildSnoozed(data.todos, "all", domains.ids, now).length : 0), [data, now, domains]);
+  const totalDoneCount = useMemo(() => (data ? buildDone(data.todos, "all", domains.ids, new Set(), now).length : 0), [data, now, domains]);
+  const scopeOptions = useMemo<ScopeOption[]>(() => [
+    { id: "all", label: t.shell.scopeAll, count: totalOpenCount },
+    ...domains.list.map((d) => ({ id: d.id, label: d.short_label, count: domainCounts[d.id] ?? 0 })),
+  ], [totalOpenCount, domains, domainCounts, t]);
+  const monthDay = useMemo(() => t.todos.monthDay(now.getMonth() + 1, now.getDate()), [now, t]);
 
-  const toggleAttention = useCallback((kind: AttentionKind) => { setView("today"); setQueueAttention((p) => (p === kind ? null : kind)); setAttentionNonce((n) => n + 1); }, []);
+  const toggleAttention = useCallback((kind: AttentionKind) => { setView("today"); setTodaySegment("queue"); setQueueAttention((p) => (p === kind ? null : kind)); setAttentionNonce((n) => n + 1); }, []);
   const clearAttention = useCallback(() => setQueueAttention(null), []);
   const feishuDaemon = data?.daemons.find((d) => d.key === "feishu_events");
+  const liveDomains = useMemo<Set<DomainId>>(() => {
+    const s = new Set<DomainId>();
+    if (!feishuDaemon?.running) return s;
+    for (const st of data?.events_config?.feishu_streams ?? []) {
+      if (st.enabled && st.domain) s.add(st.domain);
+    }
+    return s;
+  }, [data?.events_config?.feishu_streams, feishuDaemon?.running]);
+  const openGlobalSearch = useCallback(() => {
+    setSearchOpen(true);
+  }, []);
+  const handleSelectTodoFromSearch = useCallback((todo: TodoItem, segment: Segment) => {
+    setView("today");
+    setTodaySegment(segment);
+    setDomainScope((prev) => (prev !== "all" && prev !== todo.domain ? "all" : prev));
+    setQueueAttention(null);
+    setFocusTodoRequest({ key: todoEntityKey(todo), nonce: Date.now() });
+  }, []);
+  const handleSelectDomainFromSearch = useCallback((scope: DomainScope) => {
+    setView("today");
+    setDomainScope(scope);
+  }, []);
+  const handleSelectSessionFromSearch = useCallback((sessionId: string) => {
+    setAskOpen(false);
+    setView("ask");
+    void askController.selectSession(sessionId);
+  }, [askController.selectSession]);
 
   const openMessage = useCallback((domain: DomainId, id: string) => setMsgTarget({ domain, id }), []);
   const closeMessage = useCallback(() => setMsgTarget(null), []);
@@ -166,8 +261,24 @@ export default function App() {
     setSettingsMounted(true); setSettingsOpen(true);
   }, []);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
-  const isDemo = setupFlags.demo || data?.demo === true;
-  const welcomeOpen = setupFlags.firstRun && !isDemo && !welcomeDismissed && !welcomeHidden;
+  const reopenWelcome = useCallback(() => {
+    writeWelcomeDismissed(false);
+    setWelcomeDismissed(false);
+    setWelcomeHidden(false);
+    setWelcomeManualOpen(true);
+    setSettingsOpen(false);
+  }, []);
+  const patchDesktop = useCallback(async (patch: ZenoDesktopSettingsPatch): Promise<boolean> => {
+    if (!window.zenoDesktop) return false;
+    try {
+      const info = await window.zenoDesktop.updateSettings(patch);
+      setDesktopInfo(info);
+      return true;
+    } catch {
+      if (!patch.shortcut) showToast(t.shell.desktopSettingsFailed);
+      return false;
+    }
+  }, [showToast, t.shell.desktopSettingsFailed]);
   useEffect(() => settingsSectionRequest.on((s) => openSettings(s)), [openSettings]);
 
   if (loading && !data) {
@@ -175,58 +286,114 @@ export default function App() {
     return <div className="zeno-splash" role="status" aria-label={t.shell.splashAria}><img src="/favicon.svg" alt="" /><span>{t.shell.splashText}</span></div>;
   }
 
-  const patchDesktop = (patch: { launchAtLogin?: boolean; releaseWindowOnHide?: boolean }) => {
-    void window.zenoDesktop?.updateSettings(patch).then(setDesktopInfo).catch(() => showToast(t.shell.desktopSettingsFailed));
-  };
+  const sidebarReminderBell = data ? (
+    <ReminderBell variant="dot" todos={data.todos} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} />
+  ) : undefined;
+  const hasHealthAlerts = (data?.health?.alerts?.length ?? 0) > 0;
+  const needDesktopTopBar = hasHealthAlerts || desktopPlatform === "win32" || desktopPlatform === "linux";
+  const showTopBarOnDesktop = needDesktopTopBar ? "" : "lg:hidden";
+  const showScopeBar = view !== "ask" || needDesktopTopBar;
+  const mobileReminderBell = data ? (
+    <ReminderBell variant="dot" todos={data.todos} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} />
+  ) : undefined;
 
   return (
     <MotionConfig reducedMotion="user">
     <TooltipProvider>
-      <div className="flex h-screen flex-col overflow-hidden bg-[#ebeae5] text-stone-900 lg:flex-row">
-        <Toaster position="bottom-right" richColors closeButton toastOptions={{ className: "text-xs font-medium" }} />
+      <div className="flex h-dvh flex-col overflow-hidden bg-shell text-stone-900 lg:flex-row lg:p-2">
+        <Toaster theme={theme} position="bottom-right" richColors closeButton toastOptions={{ className: "text-xs font-medium" }} />
         <Sidebar
-          activeView={view} onViewChange={setView} todayCount={todayCount}
+          activeView={view} onViewChange={setView}
+          activeSegment={todaySegment} onSegmentChange={setTodaySegment}
+          domainScope={domainScope} onDomainScopeChange={setDomainScope}
+          domainCounts={domainCounts} liveDomains={liveDomains}
+          openCount={totalOpenCount} snoozedCount={totalSnoozedCount} doneCount={totalDoneCount} monthDay={monthDay}
           askRunning={askController.sessions.filter((s) => (s.id === askController.sessionId && !askController.isNewDraft ? askController.streaming || s.running : s.running)).length + (askController.isNewDraft && askController.streaming ? 1 : 0)}
           askNeedsApproval={askController.sessions.some((s) => s.pending_permission)}
           askUnread={askController.unreadIds.size}
           syncTime={data?.sync_status.last_sync_at}
           syncing={syncing || statusBusy || askController.streaming || askController.sessions.some((s) => s.running)}
           feishuRunning={feishuDaemon?.running} health={data?.health}
-          rulesDirty={domainsDirty || brainDirty || botDirty || codingDirty || statusDirty}
-          onOpenSettings={openSettings} mobileOpen={mobileNavOpen} onMobileOpenChange={setMobileNavOpen}
+          rulesDirty={generalDirty || domainsDirty || brainDirty || botDirty || codingDirty || statusDirty}
+          reminders={sidebarReminderBell} onSearch={openGlobalSearch} onSync={() => void handleSync("all")}
+          onOpenSettings={openSettings}
+          collapsed={sidebarCollapsed} onCollapsedChange={setSidebarCollapsed} layoutResetNonce={layoutResetNonce}
+          mobileOpen={mobileNavOpen} onMobileOpenChange={setMobileNavOpen}
           desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen}
         />
-        <MobileTopBar activeView={view} hasAlerts={(data?.health?.alerts?.length ?? 0) > 0} onOpenNav={() => setMobileNavOpen(true)} onOpenAskZeno={() => openAskZeno()} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} />
+        <MobileTopBar activeView={view} hasAlerts={(data?.health?.alerts?.length ?? 0) > 0} onOpenNav={() => setMobileNavOpen(true)} onSearch={openGlobalSearch} onOpenAskZeno={() => openAskZeno()} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} reminders={mobileReminderBell} />
 
-        <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
-          <DomainScopeBar
-            domainScope={domainScope} onScopeChange={setDomainScope} scopeOptions={scopeOptions} showScopes={view !== "ask"}
-            desktopPlatform={desktopPlatform}
-            health={data?.health} onOpenSettings={openSettings}
-            reminders={data ? <ReminderBell todos={data.todos} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} /> : undefined}
-          />
+        <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white lg:rounded-2xl lg:border lg:border-border-subtle lg:shadow-sidebar">
+          {showScopeBar && (
+            <DomainScopeBar
+              domainScope={domainScope} onScopeChange={setDomainScope} scopeOptions={scopeOptions}
+              showScopes={view !== "ask"} hideScopesOnDesktop
+              desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen}
+              health={data?.health} onOpenSettings={openSettings}
+              className={showTopBarOnDesktop}
+            />
+          )}
           {/* Below the scope bar so desktop window controls / drag region keep the top strip. */}
           {isDemo && <DemoBanner />}
           <div className="flex min-h-0 flex-1 overflow-hidden">
-            {data && view === "today" && <TodayCockpit data={data} domainScope={domainScope} attention={queueAttention} attentionNonce={attentionNonce} onToggleAttention={toggleAttention} onClearAttention={clearAttention} keyboardEnabled={!shortcutsBlocked} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} onOpenMessage={openMessage} onAskZeno={openAskZeno} onOpenQuickAdd={() => setQuickAddOpen(true)} />}
+            {data && view === "today" && (
+              <TodayCockpit
+                data={data} domainScope={domainScope} segment={todaySegment} onSegmentChange={setTodaySegment}
+                showSegmentTabs={domainScope !== "all"}
+                groupBy={groupBy} onGroupByChange={setGroupBy} layoutResetNonce={layoutResetNonce}
+                focusRequest={focusTodoRequest}
+                attention={queueAttention} attentionNonce={attentionNonce}
+                onToggleAttention={toggleAttention} onClearAttention={clearAttention}
+                keyboardEnabled={!shortcutsBlocked} onChanged={reloadData} onToast={showToast}
+                onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo}
+                onOpenMessage={openMessage} onAskZeno={openAskZeno} onOpenQuickAdd={() => { if (domains.list.length === 0) openSettings("domains"); else setQuickAddOpen(true); }}
+              />
+            )}
             {data && view === "ask" && <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} />}
           </div>
         </main>
 
         <MessageContextDrawer target={msgTarget} onClose={closeMessage} />
+        <GlobalSearchDialog
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          data={data}
+          sessions={askController.sessions}
+          domainCounts={domainCounts}
+          activeView={view}
+          onSelectTodo={handleSelectTodoFromSearch}
+          onSelectSession={handleSelectSessionFromSearch}
+          onSelectDomain={handleSelectDomainFromSearch}
+          onSelectView={setView}
+          onQuickAdd={() => { if (domains.list.length === 0) openSettings("domains"); else setQuickAddOpen(true); }}
+          onSync={() => void handleSync("all")}
+          onOpenSettings={openSettings}
+          onAskPrompt={(prompt) => openAskZeno({ domain: domainScope, initialPrompt: prompt })}
+        />
         <QuickAddDialog open={quickAddOpen} domainScope={domainScope} onClose={() => setQuickAddOpen(false)} onChanged={reloadData} onToast={showToast} />
         <AskZenoDrawer open={askOpen} onClose={() => setAskOpen(false)} onExpandToPage={() => { setAskOpen(false); setView("ask"); }} domainScope={domainScope} controller={askController} onToast={showToast} onOpenMessage={openMessage} onTodoChanged={reloadData} />
 
         <WelcomePanel
           open={welcomeOpen}
-          onSetup={() => { setWelcomeHidden(true); openSettings("domains"); }}
-          onHide={() => setWelcomeHidden(true)}
-          onDismiss={() => { writeWelcomeDismissed(true); setWelcomeDismissed(true); }}
+          onSetup={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("domains"); }}
+          onHide={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); }}
+          onDismiss={() => { writeWelcomeDismissed(true); setWelcomeDismissed(true); setWelcomeManualOpen(false); }}
         />
         {settingsMounted && (
           <SettingsModal
             open={settingsOpen} section={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}
-            domainsDirty={domainsDirty} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
+            generalDirty={generalDirty} domainsDirty={domainsDirty} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
+            general={(
+              <GeneralSettingsPanel
+                data={data}
+                defaultView={defaultView} onDefaultViewChange={setDefaultView}
+                groupBy={groupBy} onGroupByChange={setGroupBy}
+                onResetLayout={resetLayout}
+                desktopInfo={desktopInfo} onPatchDesktop={patchDesktop}
+                onReload={reloadData} onReopenWelcome={reopenWelcome}
+                onToast={showToast} onDirtyChange={setGeneralDirty}
+              />
+            )}
             domains={<DomainsConfigPanel onToast={showToast} onChanged={onDomainsSaved} onDirtyChange={setDomainsDirty} />}
             brain={<BrainConfigPanel onToast={showToast} onChanged={() => { reloadData(); void askController.refreshEngines(); }} onDirtyChange={setBrainDirty} />}
             bot={<BotConfigPanel onToast={showToast} onChanged={reloadData} onDirtyChange={setBotDirty} />}
@@ -235,7 +402,7 @@ export default function App() {
             status={(
               <StatusPanel
                 data={data} desktopInfo={desktopInfo} syncing={syncing} onSync={() => handleSync("all")} onReload={loadData}
-                onPatchDesktop={patchDesktop} onOpenSection={setSettingsSection} onToast={showToast}
+                onOpenSection={setSettingsSection} onToast={showToast}
                 onDirtyChange={setStatusDirty} onBusyChange={setStatusBusy}
               />
             )}

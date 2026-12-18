@@ -56,10 +56,10 @@ export const domStyle =(color: string | null | undefined): CSSProperties => ({ "
 
 export const DOM_CLS = {
   dot: "bg-[var(--dom)]",
-  text: "text-[color:color-mix(in_srgb,var(--dom)_82%,black)]",
-  softBg: "bg-[color:color-mix(in_srgb,var(--dom)_10%,transparent)]",
-  ring: "shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--dom)_26%,transparent)]",
-  chip: "bg-[color:color-mix(in_srgb,var(--dom)_10%,transparent)] text-[color:color-mix(in_srgb,var(--dom)_82%,black)]",
+  text: "text-[color:color-mix(in_srgb,var(--dom)_var(--dom-text-ratio),var(--dom-mix-target))]",
+  softBg: "bg-[color:color-mix(in_srgb,var(--dom)_var(--dom-bg-ratio),transparent)]",
+  ring: "shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--dom)_28%,transparent)]",
+  chip: "bg-[color:color-mix(in_srgb,var(--dom)_var(--dom-bg-ratio),transparent)] text-[color:color-mix(in_srgb,var(--dom)_var(--dom-text-ratio),var(--dom-mix-target))]",
   borderL: "border-l-[var(--dom)]",
   beforeBar: "before:bg-[var(--dom)]",
 } as const;
@@ -79,6 +79,9 @@ export function useReloadDomains(): () => Promise<boolean> {
   return ctx;
 }
 
+const isUsableDomainsPayload = (res: DomainsResponse) =>
+  res.ok && Array.isArray(res.domains) && (res.domains.length > 0 || res.first_run === true);
+
 export function DomainsProvider({ children }: { children: ReactNode }) {
   const t = useT();
   const [payload, setPayload] = useState<DomainsResponse | null>(null);
@@ -89,7 +92,7 @@ export function DomainsProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     setError("");
     fetchDomains()
-      .then((res) => { if (!cancelled) { if (!res.ok || !Array.isArray(res.domains) || !res.domains.length) setError(res.error || tr().shell.domainsEmpty); else setPayload(res); } })
+      .then((res) => { if (!cancelled) { if (!isUsableDomainsPayload(res)) setError(res.error || tr().shell.domainsEmpty); else setPayload(res); } })
       .catch((err) => { if (!cancelled) setError(errMsg(err, tr().shell.domainsLoadFailed)); });
     return () => { cancelled = true; };
   }, [attempt]);
@@ -97,20 +100,20 @@ export function DomainsProvider({ children }: { children: ReactNode }) {
   const registry = useMemo(() => (payload ? buildRegistry(payload) : null), [payload]);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   const reload = useCallback(async () => {
-    try { const res = await fetchDomains(); if (!res.ok || !Array.isArray(res.domains) || !res.domains.length) return false; setPayload(res); return true; }
+    try { const res = await fetchDomains(); if (!isUsableDomainsPayload(res)) return false; setPayload(res); return true; }
     catch { return false; }
   }, []);
 
   if (!registry) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-2.5 bg-[#ebeae5] text-sm text-stone-500">
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-2.5 bg-shell text-sm text-stone-500">
         {error ? (
           <>
             <span className="text-rose-600">{t.shell.domainsLoadError(error)}</span>
-            <button type="button" onClick={retry} className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 transition hover:bg-stone-50"><RefreshCw className="h-3 w-3" />{t.shell.retry}</button>
+            <button type="button" onClick={retry} className="inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-elevated px-3 py-1.5 text-xs font-medium text-stone-700 shadow-2xs transition hover:bg-subtle"><RefreshCw className="h-3 w-3" />{t.shell.retry}</button>
           </>
         ) : (
-          <><Loader2 className="h-5 w-5 animate-spin text-stone-400" /><span>{t.shell.domainsLoading}</span></>
+          <><Loader2 className="h-5 w-5 animate-spin text-brand" /><span>{t.shell.domainsLoading}</span></>
         )}
       </div>
     );

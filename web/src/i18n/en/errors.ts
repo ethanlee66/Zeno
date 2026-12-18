@@ -86,6 +86,9 @@ const errors = {
     notesList: "Obsidian notes list",
     saveNote: "Save to Obsidian",
     exportNotesMemory: "Sync read-only memory view",
+    runtimeSettings: "Runtime & network settings",
+    settingsInfo: "Environment & version info",
+    settingsExport: "Data export",
   },
   codes: {
     reclaim_busy: "Another reclaim is running; try again shortly",
@@ -104,6 +107,13 @@ const errors = {
     auth_failed: "Authentication failed. Check the account or credential.",
     timeout: "Request timed out",
     unreachable: "Can't reach the server",
+    runtime_object: "Runtime settings payload must be a JSON object",
+    runtime_config_malformed: "Existing runtime.json is malformed; fix it before saving",
+    invalid_http_proxy: "Invalid proxy URL; use http://, https://, or socks5://",
+    invalid_timezone: "Invalid timezone name or UTC offset",
+    invalid_extra_path: "Invalid extra PATH list",
+    reminder_min_level: "Reminder threshold must be all, high, or overdue",
+    reminder_quiet_time: "Quiet hours must be in HH:MM format",
   },
 } satisfies Messages["errors"];
 
