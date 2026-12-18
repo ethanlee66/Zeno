@@ -149,17 +149,20 @@ impl Lock {
         fs::create_dir_all(path.parent().ok_or("missing lock parent")?)
             .map_err(|e| e.to_string())?;
         let file = OpenOptions::new()
+            .read(true)
+            .write(true)
             .create(true)
-            .append(true)
+            .truncate(false)
             .open(path)
             .map_err(|e| e.to_string())?;
         let timeout = Duration::try_from_secs_f64(seconds)
             .map_err(|_| format!("invalid lock wait: {seconds}"))?;
+        let lock_contended = fs2::lock_contended_error().raw_os_error();
         let start = Instant::now();
         loop {
             match fs2::FileExt::try_lock_exclusive(&file) {
                 Ok(()) => return Ok(Some(Self(file))),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) if e.raw_os_error() == lock_contended => {}
                 Err(e) => return Err(e.to_string()),
             }
             if start.elapsed() >= timeout {
