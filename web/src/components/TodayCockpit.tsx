@@ -1,24 +1,24 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { LayoutGroup, motion } from "motion/react";
 import { CheckCircle2, Plus, X } from "lucide-react";
-import { fetchProposals } from "../api";
 import { zenoReaction } from "../configBus";
 import { DOM_CLS, domStyle, useDomains, type OpenMessageFn } from "../domains";
-import type { ActionProposal, DomainScope, OverviewResponse, TodoItem } from "../types";
+import type { DomainScope, OverviewResponse, TodoItem } from "../types";
 import { tr, useT } from "../i18n";
 import {
-  buildDone, buildQueue, buildSnoozed, withoutProposalTodos, compareActiveEntities, compareOpenTodos,
-  compareTodosByPriority, mergeHintFor, proposalEntityKey, SEGMENT_ORDER, todoEntityKey,
-  type ProposalEntity, type Segment, type TodoEntity,
+  buildDone, buildQueue, buildSnoozed, compareActiveEntities, compareOpenTodos,
+  compareTodosByPriority, countQueueOpen, mergeHintFor, SEGMENT_ORDER, todoEntityKey,
+  type Segment, type TodoEntity,
 } from "../utils/cockpit";
 import { SPRING_SNAPPY } from "../utils/motion";
 import {
   hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isImeComposing,
   isMacPlatform, isPlainSingleKey, isPrimaryMod, shortcutHint, useSingleKeyShortcuts,
 } from "../utils/shortcuts";
-import { attentionCounts, matchesAttention, snoozePreset, type AttentionKind } from "../utils/todoMeta";
+import { attentionCounts, snoozePreset, type AttentionKind } from "../utils/todoMeta";
 import { todoKey, useTodoActions, type PatchTodoFn, type ReplaceTodosFn, type ToastFn } from "../utils/useTodoActions";
-import { ActionBar, DetailPane, type AskZenoLaunch, type QueueEntity } from "./DetailPane";
+import { DetailPane } from "./DetailPane";
+import type { TodoAdeComposerHandle } from "./todo-workbench/TodoAdeComposer";
 import { EmptyLine, FirstStepsEmpty, InboxZeroCelebration, QueueRow, QueueSection, type RowFx } from "./TodayQueueParts";
 import { Button, Dialog, DialogDescription, DialogTitle, ResizeHandle, Select, SheetContent, Tooltip, useResizableWidth, type SelectOption } from "./ui";
 
@@ -48,11 +48,10 @@ interface TodayCockpitProps {
   attention: AttentionKind | null; attentionNonce: number;
   onToggleAttention: (kind: AttentionKind) => void; onClearAttention: () => void; keyboardEnabled: boolean;
   onChanged: () => void; onToast: ToastFn; onTodosReplaced: ReplaceTodosFn; onTodoPatched?: PatchTodoFn; onOpenMessage: OpenMessageFn;
-  onAskZeno?: (launch: AskZenoLaunch) => void; onOpenQuickAdd: () => void;
+  onOpenQuickAdd: () => void;
 }
 
 export type GroupBy = "urgency" | "domain" | "priority";
-const isClosedSession = (p: ActionProposal) => p.status === "rejected" || p.status === "expired";
 const GROUP_BY_KEY = "zeno.cockpit.groupBy";
 const prefersReducedMotion = () => typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 const waitMs = (ms: number) => new Promise<void>((r) => { window.setTimeout(r, ms); });
@@ -61,7 +60,7 @@ export function TodayCockpit({
   data, domainScope, segment: controlledSegment, onSegmentChange, showSegmentTabs = false,
   groupBy: controlledGroupBy, onGroupByChange, layoutResetNonce = 0, focusRequest = null,
   attention, attentionNonce, onToggleAttention, onClearAttention,
-  keyboardEnabled, onChanged, onToast, onTodosReplaced, onTodoPatched, onOpenMessage, onAskZeno, onOpenQuickAdd,
+  keyboardEnabled, onChanged, onToast, onTodosReplaced, onTodoPatched, onOpenMessage, onOpenQuickAdd,
 }: TodayCockpitProps) {
   const domains = useDomains();
   const t = useT().todos;
@@ -104,57 +103,28 @@ export function TodayCockpit({
   const cockpitRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<TodoAdeComposerHandle | null>(null);
   const queueResize = useResizableWidth({ storageKey: "zeno.layout.cockpitQueueWidth", defaultWidth: 416, min: 300, max: 680, containerRef: cockpitRef, minSiblingWidth: 360 });
   const resetQueueWidth = queueResize.reset;
   useEffect(() => { if (layoutResetNonce > 0) resetQueueWidth(); }, [layoutResetNonce, resetQueueWidth]);
   const todoActions = useTodoActions({ onChanged, onToast, onTodosReplaced, onTodoPatched });
 
-  const [sessionPending, setSessionPending] = useState<ActionProposal[]>([]);
-  const sessionProposalKeysRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    let cancelled = false;
-    void fetchProposals({ sessionLive: true }).then((res) => {
-      if (cancelled) return;
-      const next = (res.proposals ?? []).filter((p) => {
-        const key = proposalEntityKey(p);
-        if (isClosedSession(p)) { sessionProposalKeysRef.current.delete(key); return false; }
-        if (p.session_active) sessionProposalKeysRef.current.add(key);
-        return p.status === "pending_approval" || p.status === "failed" || p.status === "executing" || sessionProposalKeysRef.current.has(key);
-      });
-      setSessionPending((prev) => next.map((p) => {
-        const old = prev.find((o) => o.id === p.id && o.domain === p.domain);
-        return old && old.updated_at === p.updated_at && old.content_hash === p.content_hash && old.session_active === p.session_active ? old : p;
-      }));
-    }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [data.generated_at]);
-
-  const visibleSessions = useMemo(() => (domainScope === "all" ? sessionPending : sessionPending.filter((p) => p.domain === domainScope)), [sessionPending, domainScope]);
-  const updateSessionProposal = useCallback((next: ActionProposal) => {
-    const key = proposalEntityKey(next);
-    if (isClosedSession(next)) {
-      sessionProposalKeysRef.current.delete(key);
-      setSessionPending((prev) => prev.filter((p) => !(p.id === next.id && p.domain === next.domain)));
-      return;
-    }
-    sessionProposalKeysRef.current.add(key);
-    setSessionPending((prev) => {
-      const idx = prev.findIndex((p) => p.id === next.id && p.domain === next.domain);
-      if (idx >= 0) return prev.map((p, i) => (i === idx ? next : p));
-      return next.status === "pending_approval" || next.status === "failed" ? [next, ...prev] : prev;
-    });
-  }, []);
-
   useEffect(() => { if (attentionNonce > 0) { setSegment("queue"); setSelectedKey(null); autoSelectRef.current = true; } }, [attentionNonce, setSegment]);
 
   const now = useMemo(() => new Date(), [data]);
-  const queue = useMemo(() => withoutProposalTodos(buildQueue(data.todos, domainScope, domains.ids, attention, now), visibleSessions), [data.todos, domainScope, domains.ids, attention, now, visibleSessions]);
-  const queueUnfiltered = useMemo(() => (attention ? withoutProposalTodos(buildQueue(data.todos, domainScope, domains.ids, null, now), visibleSessions) : queue), [attention, data.todos, domainScope, domains.ids, now, queue, visibleSessions]);
+  const workbenches = data.todo_workbenches;
+  const queue = useMemo(() => buildQueue(data.todos, domainScope, domains.ids, attention, now, workbenches), [data.todos, domainScope, domains.ids, attention, now, workbenches]);
+  const queueUnfiltered = useMemo(() => (attention ? buildQueue(data.todos, domainScope, domains.ids, null, now, workbenches) : queue), [attention, data.todos, domainScope, domains.ids, now, workbenches, queue]);
 
   const att = useMemo(() => {
     const per = domains.scopeIds(domainScope).map((d) => attentionCounts(data.todos[d] ?? [], now));
-    return { overdue: per.reduce((n, d) => n + d.overdue, 0), today: per.reduce((n, d) => n + d.today, 0) };
-  }, [data.todos, domainScope, domains, now]);
+    const actionQueue = buildQueue(data.todos, domainScope, domains.ids, "action", now, workbenches);
+    return {
+      overdue: per.reduce((n, d) => n + d.overdue, 0),
+      today: per.reduce((n, d) => n + d.today, 0),
+      action: countQueueOpen(actionQueue),
+    };
+  }, [data.todos, domainScope, domains, now, workbenches]);
 
   const awaitingRows = queue.awaitingRows;
   const filteredActiveRows = useMemo(() => queue.activeRows.slice().sort((a, b) => compareActiveEntities(a, b, groupBy, domains.ids, now)), [queue.activeRows, groupBy, domains.ids, now]);
@@ -172,21 +142,14 @@ export function TodayCockpit({
   const snoozedRows = useMemo(() => buildSnoozed(data.todos, domainScope, domains.ids, now), [data.todos, domainScope, domains.ids, now]);
   const doneRows = useMemo(() => buildDone(data.todos, domainScope, domains.ids, sessionDone, now), [data.todos, domainScope, domains.ids, sessionDone, now]);
 
-  const proposalRows = useMemo<ProposalEntity[]>(() =>
-    visibleSessions
-      .map((proposal): ProposalEntity => ({ kind: "proposal", key: proposalEntityKey(proposal), proposal, todo: proposal.todo_id ? (data.todos[proposal.domain] ?? []).find((t) => t.id === proposal.todo_id) ?? null : null }))
-      .filter((e) => !attention || Boolean(e.todo && matchesAttention(e.todo, attention, now))),
-    [visibleSessions, data.todos, attention, now]
-  );
-
-  const rows = useMemo<QueueEntity[]>(() =>
+  const rows = useMemo<TodoEntity[]>(() =>
     segment === "snoozed" ? snoozedRows : segment === "done" ? doneRows
-      : [...proposalRows, ...awaitingRows, ...filteredActiveRows, ...todoGroups.flatMap((g) => g.rows)],
-    [segment, proposalRows, awaitingRows, filteredActiveRows, todoGroups, snoozedRows, doneRows]
+      : [...awaitingRows, ...filteredActiveRows, ...todoGroups.flatMap((g) => g.rows)],
+    [segment, awaitingRows, filteredActiveRows, todoGroups, snoozedRows, doneRows]
   );
 
   const counts: Record<Segment, number> = {
-    queue: visibleSessions.filter((p) => p.status === "pending_approval" || p.status === "failed").length + queueUnfiltered.awaitingRows.length + queueUnfiltered.activeRows.length + queueUnfiltered.todoRows.length,
+    queue: countQueueOpen(queueUnfiltered),
     snoozed: snoozedRows.length,
     done: doneRows.length,
   };
@@ -222,13 +185,17 @@ export function TodayCockpit({
 
   const select = useCallback((key: string | null) => { autoSelectRef.current = key !== null; setSelectedKey(key); }, []);
   const switchSegment = useCallback((seg: Segment) => { setSegment(seg); setSelectedKey(null); autoSelectRef.current = true; }, [setSegment]);
-
-  const isActionable = (e: QueueEntity) => e.kind !== "proposal" || e.proposal.status === "pending_approval" || e.proposal.status === "failed";
+  const selectedIdx = useMemo(() => (selectedKey ? rows.findIndex((r) => r.key === selectedKey) : -1), [rows, selectedKey]);
+  const stepSelect = useCallback((dir: -1 | 1) => {
+    if (!rows.length) return;
+    const cur = selectedKey ? rows.findIndex((r) => r.key === selectedKey) : -1;
+    select(rows[cur < 0 ? (dir > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, cur + dir))].key);
+  }, [rows, selectedKey, select]);
 
   const nextKeyAfter = (key: string) => {
     const i = rows.findIndex((r) => r.key === key);
     if (i < 0) return null;
-    return rows.slice(i + 1).find(isActionable)?.key ?? rows.slice(0, i).find(isActionable)?.key ?? (rows[i + 1] ?? rows[i - 1])?.key ?? null;
+    return (rows[i + 1] ?? rows[i - 1])?.key ?? null;
   };
 
   async function toggleTodo(t: TodoItem, fromKey: string) {
@@ -305,22 +272,23 @@ export function TodayCockpit({
     if (k === "ArrowDown" || k === "ArrowUp") {
       if (!rows.length) return;
       e.preventDefault();
-      const dir = k === "ArrowDown" ? 1 : -1;
-      const cur = selectedKey ? rows.findIndex((r) => r.key === selectedKey) : -1;
-      select(rows[cur < 0 ? (dir > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, cur + dir))].key);
+      stepSelect(k === "ArrowDown" ? 1 : -1);
       return;
     }
     if (k === "Escape") { if (selectedKey) select(null); return; }
     if (k === "Enter" && !e.repeat) { const tag = (e.target as HTMLElement | null)?.tagName; if (tag !== "BUTTON" && tag !== "A" && selected) { e.preventDefault(); detailRef.current?.focus(); } return; }
+    if (e.code === "KeyR" && !e.repeat && !hasTextSelection() && selected?.kind === "todo") {
+      e.preventDefault();
+      composerRef.current?.focus();
+      return;
+    }
 
     // Optional single-key shortcuts (advanced mode, opt-in via Settings)
     if (!singleKeyShortcuts || hasTextSelection()) return;
     if (e.code === "KeyJ" || e.code === "KeyK") {
       if (!rows.length) return;
       e.preventDefault();
-      const dir = e.code === "KeyJ" ? 1 : -1;
-      const cur = selectedKey ? rows.findIndex((r) => r.key === selectedKey) : -1;
-      select(rows[cur < 0 ? (dir > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, cur + dir))].key);
+      stepSelect(e.code === "KeyJ" ? 1 : -1);
       return;
     }
     if (k >= "1" && k <= "3" && !e.repeat) { e.preventDefault(); switchSegment(SEGMENT_ORDER[Number(k) - 1]); return; }
@@ -335,40 +303,40 @@ export function TodayCockpit({
   const showDetailSheet = !isWide && selected !== null;
   const showDomainOnRow = domainScope === "all" && !(segment === "queue" && groupBy === "domain");
   const showPriorityOnRow = !(segment === "queue" && groupBy === "priority");
-  const hasTodayQueueItems = proposalRows.length > 0 || awaitingRows.length > 0 || filteredActiveRows.length > 0 || filteredTodoRows.length > 0;
-  const pendingSessionCount = proposalRows.filter((e) => e.proposal.status === "pending_approval" || e.proposal.status === "failed").length;
+  const hasTodayQueueItems = awaitingRows.length > 0 || filteredActiveRows.length > 0 || filteredTodoRows.length > 0;
 
-  const renderRow = (e: QueueEntity, opts: { showDomain: boolean; showPriority: boolean; seg?: Segment; layoutPrefix?: string }) => {
-    const t = e.kind === "todo" ? e.todo : null;
+  const renderRow = (e: TodoEntity, opts: { showDomain: boolean; showPriority: boolean; seg?: Segment; layoutPrefix?: string }) => {
+    const t = e.todo;
     const fx = rowFx[e.key];
     return (
       <QueueRow
         key={e.key} e={e} now={now} segment={opts.seg ?? "queue"}
         selected={e.key === selectedKey} showDomain={opts.showDomain} showPriority={opts.showPriority}
-        busy={Boolean((t && todoActions.busyKey === todoKey(t)) || fx)} onToggle={t ? () => void toggleTodo(t, e.key) : undefined} onSelect={select}
-        codeMerged={Boolean(mergeHintFor(data, t)?.all_merged)} fx={fx}
+        busy={Boolean(todoActions.busyKey === todoKey(t) || fx)} onToggle={() => void toggleTodo(t, e.key)} onSelect={select}
+        codeMerged={Boolean(mergeHintFor(data, t)?.all_merged)} workbench={workbenches?.[t.domain]?.[t.id] ?? null} fx={fx}
         layoutId={opts.layoutPrefix ? `${opts.layoutPrefix}:${e.key}` : undefined}
         selectionRingId={`sel-${segment}-${domainScope}`}
       />
     );
   };
 
-  const lastMobileSelectedRef = useRef<QueueEntity | null>(null);
+  const lastMobileSelectedRef = useRef<TodoEntity | null>(null);
   if (selected) lastMobileSelectedRef.current = selected;
   const detailEntity = isWide ? selected : (selected ?? lastMobileSelectedRef.current);
 
   const detail = (
     <DetailPane
-      entity={detailEntity} now={now} domainScope={domainScope} data={data} detailRef={detailRef}
-      onOpenMessage={onOpenMessage} onAskZeno={onAskZeno} onChanged={onChanged} onProposalUpdated={updateSessionProposal} onToast={onToast}
+      entity={detailEntity} now={now} data={data} detailRef={detailRef} composerRef={composerRef}
+      segment={segment}
+      busyTodo={detailEntity ? todoActions.busyKey === todoKey(detailEntity.todo) : false}
+      canStepPrev={selectedIdx > 0}
+      canStepNext={selectedIdx >= 0 && selectedIdx < rows.length - 1}
+      onStepSelect={rows.length > 1 ? stepSelect : undefined}
+      onToggleTodo={detailEntity ? (t) => void toggleTodo(t, detailEntity.key) : undefined}
+      onSnoozeTodo={detailEntity ? (t, s) => void snoozeTodo(t, s, detailEntity.key) : undefined}
+      onDueTodo={detailEntity ? (t, d) => void todoActions.setDue(t, d) : undefined}
+      onOpenMessage={onOpenMessage} onChanged={onChanged} onToast={onToast}
       onClose={isWide ? undefined : () => select(null)}
-      actionBar={detailEntity && detailEntity.kind !== "proposal" ? (
-        <ActionBar
-          entity={detailEntity} segment={segment} busyTodo={todoActions.busyKey === todoKey(detailEntity.todo)}
-          onToggle={(t) => void toggleTodo(t, detailEntity.key)} onSnooze={(t, s) => void snoozeTodo(t, s, detailEntity.key)} onDue={(t, d) => void todoActions.setDue(t, d)}
-          onToast={onToast} onChanged={onChanged}
-        />
-      ) : null}
     />
   );
 
@@ -397,15 +365,16 @@ export function TodayCockpit({
               )}
               <span className="shrink-0 text-xs tabular-nums text-stone-400 @max-[22rem]:hidden">{formatMonthDay(now)}</span>
             </div>
-            {(att.overdue > 0 || att.today > 0) && segment === "queue" && (
+            {(att.overdue > 0 || att.today > 0 || att.action > 0) && segment === "queue" && (
               <div className="flex shrink-0 items-center gap-1.5">
                 {att.overdue > 0 && <button type="button" onClick={() => onToggleAttention("overdue")} className={`inline-flex h-6 items-center rounded-full px-2 text-xs font-medium tabular-nums transition ${attention === "overdue" ? "bg-rose-600 text-white" : "bg-rose-50 text-rose-700 hover:bg-rose-100"}`}>{tc.overdue(att.overdue)}</button>}
                 {att.today > 0 && <button type="button" onClick={() => onToggleAttention("today")} className={`inline-flex h-6 items-center rounded-full px-2 text-xs font-medium tabular-nums transition ${attention === "today" ? "bg-amber-600 text-white" : "bg-amber-50 text-amber-800 hover:bg-amber-100"}`}>{tc.dueToday(att.today)}</button>}
+                {att.action > 0 && <button type="button" onClick={() => onToggleAttention("action")} className={`inline-flex h-6 items-center rounded-full px-2 text-xs font-medium tabular-nums transition ${attention === "action" ? "bg-brand text-white" : "bg-brand-tint text-brand-ink hover:bg-brand-tint-hover"}`}>{tc.needsAction(att.action)}</button>}
               </div>
             )}
             {!renderInlineTabs && attention && segment === "queue" && (
               <button type="button" onClick={onClearAttention} className="zeno-badge-pop inline-flex h-6 items-center gap-0.5 rounded-full bg-pill px-2.5 text-xs font-medium text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
-                {tc.onlyShow(attention === "overdue")}<X className="h-3 w-3" />
+                {tc.onlyShowKind(attention)}<X className="h-3 w-3" />
               </button>
             )}
           </div>
@@ -440,29 +409,24 @@ export function TodayCockpit({
             </div>
             {attention && segment === "queue" && (
               <button type="button" onClick={onClearAttention} className="zeno-badge-pop mb-1 inline-flex items-center gap-0.5 rounded-full bg-pill px-2.5 py-0.5 text-xs font-medium leading-4 text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
-                {tc.onlyShow(attention === "overdue")}<X className="h-3 w-3" />
+                {tc.onlyShowKind(attention)}<X className="h-3 w-3" />
               </button>
             )}
           </div>
         )}
 
-        <motion.div ref={listRef} layoutScroll className="min-h-0 flex-1 overflow-y-auto">
+        <motion.div ref={listRef} layoutScroll className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
           <LayoutGroup id={`cockpit-${segment}-${domainScope}`}>
             <div className="px-3.5 pt-2.5 pb-6">
               {segment === "queue" ? (
                 <div className="space-y-4">
-                  {proposalRows.length > 0 && (
-                    <QueueSection title={pendingSessionCount > 0 ? tc.sessionPending : tc.sessionCards} count={pendingSessionCount || proposalRows.length} accent="amber">
-                      {proposalRows.map((e) => renderRow(e, { showDomain: domainScope === "all", showPriority: true, layoutPrefix: `q-${domainScope}` }))}
-                    </QueueSection>
-                  )}
                   {!hasTodayQueueItems ? (
                     attention ? (
                       <div className="zeno-detail-enter flex flex-col items-center justify-center gap-1.5 px-6 py-16 text-center">
                         <CheckCircle2 className="h-5 w-5 text-emerald-500/70" />
-                        <p className="text-xs font-medium text-stone-600">{tc.noneAttention(attention === "overdue")}</p>
+                        <p className="text-xs font-medium text-stone-600">{tc.noneAttentionKind(attention)}</p>
                       </div>
-                    ) : scopeBlank && proposalRows.length === 0 ? (
+                    ) : scopeBlank ? (
                       <FirstStepsEmpty onOpenQuickAdd={onOpenQuickAdd} />
                     ) : (
                       <InboxZeroCelebration scoped={domainScope !== "all"} />

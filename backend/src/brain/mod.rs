@@ -276,6 +276,7 @@ fn summary_text(v: &Value) -> String {
 
 fn auto_session_prompt_section(root: &Path, domain: &str, run_token: Option<&str>) -> Option<String> {
     let id = crate::proposals::auto_session_enabled_domain(root, domain)?;
+    if !crate::auto_mode::load(root).is_auto(&id) { return None; }
     let repos: Vec<_> = crate::projects::list_for_domain(root, &id).unwrap_or_default().into_iter().filter(|r| r.exists).collect();
     let loc = crate::runtime::locale(root);
     let lines = if repos.is_empty() { crate::prompts::text(loc, "patrol.session.no_repos").to_string() }
@@ -845,6 +846,14 @@ mod tests {
             root.join("code/work-api").display(), root.join("code/side-app").display()
         )).unwrap();
         util::write_json(&root.join("config/events.json"), &json!({"auto_session_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
+        crate::testkit::set_external_runner(root, "fake", "fake-runner.sh", "#!/bin/sh\nexit 0\n");
+        // Manual domains never auto-draft pending session plans during triage.
+        assert!(!build_triage_prompt(root, "work", "prescreen_guard", &json!({}), "e0_manual").unwrap().contains("自动起草任务会话卡片（仅本域"));
+
+        util::write_json(&root.join("config/events.json"), &json!({
+            "auto_session_proposals": {"enabled": true, "domains": ["work"]},
+            "coding_loop": {"auto_mode": {"domains": {"work": "auto"}}},
+        })).unwrap();
         crate::testkit::set_missing_runner(root);
         assert!(!build_triage_prompt(root, "work", "prescreen_guard", &json!({}), "e0").unwrap().contains("自动起草任务会话卡片（仅本域"));
 
@@ -934,7 +943,10 @@ mod tests {
         use crate::prompts::{assert_zh_snapshot as snap, snapshot_root};
         let tmp = snapshot_root();
         let r = tmp.path();
-        util::write_json(&r.join("config/events.json"), &json!({"auto_session_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
+        util::write_json(&r.join("config/events.json"), &json!({
+            "auto_session_proposals": {"enabled": true, "domains": ["work"]},
+            "coding_loop": {"auto_mode": {"domains": {"work": "auto"}}},
+        })).unwrap();
         crate::testkit::set_external_runner(r, "fake", "fake-runner.sh", "#!/bin/sh\nexit 0\n");
         let (tok, sum) = ("f".repeat(32), json!({"message_ids": ["wx3:w1"]}));
         snap("triage_work_tagged", &build_triage_prompt_for_run(r, "work", "prescreen_guard", &sum, "evt1", Some(&tok), true).unwrap(), Some(r));
@@ -950,7 +962,10 @@ mod tests {
         use crate::prompts::{assert_en as en, en_root};
         let tmp = en_root();
         let r = tmp.path();
-        util::write_json(&r.join("config/events.json"), &json!({"auto_session_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
+        util::write_json(&r.join("config/events.json"), &json!({
+            "auto_session_proposals": {"enabled": true, "domains": ["work"]},
+            "coding_loop": {"auto_mode": {"domains": {"work": "auto"}}},
+        })).unwrap();
         let fake_runner = write_exec_script(r, "fake-runner.sh", "#!/bin/sh\nexit 0\n");
         util::write_json(&r.join("config/runtime.json"), &json!({
             "locale": "en",

@@ -112,6 +112,8 @@ pub struct ChatNeighbours {
     pub domain: String,
     /// The source message's time (unix seconds).
     pub at: i64,
+    /// Raw row of the source message itself (already loaded during lookup).
+    pub source_row: Value,
     /// Other rows of the same chat and domain in the window, with their time (unix seconds); unordered.
     pub rows: Vec<(i64, Value)>,
 }
@@ -155,7 +157,7 @@ pub fn chat_neighbours(root: &Path, id: &str, window_secs: i64) -> Option<ChatNe
         let t = row_secs(&r, time_key)?;
         ((t - at).abs() <= window_secs).then_some((t, r))
     }).collect();
-    Some(ChatNeighbours { domain, at, rows })
+    Some(ChatNeighbours { domain, at, source_row: src, rows })
 }
 
 pub fn task_evidence_id(domain: &str, proposal_id: &str) -> String { format!("task:{domain}:{proposal_id}") }

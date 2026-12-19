@@ -215,11 +215,6 @@ pub fn push_task_group_done(root: &Path, group: &crate::task_groups::TaskGroup, 
         cards::task_group_card(crate::runtime::locale(root), group, &group_label(root, group), &[], Some(summary))
     });
 }
-/// Coding-loop verdict card; shares the `session_finished` push switch (it replaces that card while the loop is on).
-pub fn push_session_verified(root: &Path, proposal: &ActionProposal, label: &str, conclusion: &str, body: &str) {
-    let key = format!("{}|{}|{}", proposal.id, conclusion, util::sha256(body, 8));
-    push_event(root, "session_finished", Some(&proposal.domain), Some(&hash_idem("sesv", &key)), "task verification push", || cards::session_verified_card(crate::runtime::locale(root), proposal, label, conclusion, body));
-}
 pub fn push_evolution_proposal(root: &Path, proposal: &crate::evolution::EvolutionProposal) {
     push_event(root, "evolution_proposal", Some(&proposal.scope), Some(&hash_idem("evo", &proposal.id)), "evolution proposal push", || cards::evolution_proposal_card(crate::runtime::locale(root), proposal, None));
 }

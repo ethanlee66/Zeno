@@ -1,39 +1,72 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
-import { AlarmClock, AlertCircle, Check, ChevronRight, FolderGit2, Inbox, Plus, Settings2, Terminal, X } from "lucide-react";
+import { AlarmClock, ChevronRight, Inbox, Paperclip, Plus, Settings2 } from "lucide-react";
 import { settingsSectionRequest } from "../configBus";
 import { DOM_CLS, domainBadgeInfo, domStyle, useDomains } from "../domains";
-import type { DomainId, TodoItem } from "../types";
+import type { DomainId, TodoItem, TodoWorkbenchSummary } from "../types";
 import { tr, useT } from "../i18n";
-import { extractCardSource, parseRowDisplay, rowTitle, type Segment } from "../utils/cockpit";
+import { extractCardSource, parseRowDisplay, type CardSourceInfo, type Segment, type TodoEntity } from "../utils/cockpit";
 import { SPRING_LAYOUT, SPRING_SNAPPY } from "../utils/motion";
 import { dueState, formatWhen } from "../utils/todoMeta";
-import type { QueueEntity } from "./DetailPane";
+import { SourceIcon } from "./SourceIcon";
 import { ZenoLogo } from "./ZenoLogo";
 import { Checkbox, Kbd, Tooltip } from "./ui";
 
 export type RowFx = { kind: "done" | "snooze"; stage: "mark" | "leave" };
 
-interface RightTimeMeta { text: string; pill?: "overdue" | "soon"; cls?: string; isSnooze?: boolean; }
+interface RightTimeMeta {
+  text: string;
+  pill?: "overdue" | "soon";
+  cls?: string;
+  isSnooze?: boolean;
+  tooltip?: string;
+}
 
-function todoLine1Time(t: TodoItem, now: Date, segment: Segment): RightTimeMeta | null {
+function formatSourceAge(rawDate: string | undefined, now: Date): string {
+  if (!rawDate) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return formatWhen(rawDate, false, now);
+  return rawDate;
+}
+
+function todoLine1Time(t: TodoItem, now: Date, segment: Segment, sourceDate?: string): RightTimeMeta | null {
   const ts = tr().todos.status;
-  if (segment === "done") return t.rejected ? { text: ts.rejected, cls: "text-rose-500" } : { text: ts.done, cls: "text-emerald-600" };
+  const tc = tr().todos.cockpit;
+  if (segment === "done") return t.rejected ? { text: ts.rejected, cls: "text-rose-500" } : null;
   if (segment === "snoozed" && t.snooze) return { text: formatWhen(t.snooze, true, now), isSnooze: true, cls: "text-stone-400" };
-  if (!t.due) return null;
+  if (!t.due) {
+    const age = segment === "queue" ? formatSourceAge(sourceDate, now) : "";
+    return age ? { text: age, cls: "text-stone-400/80", tooltip: tc.sourceDateTip(age) } : null;
+  }
   const st = dueState(t, now);
   const label = formatWhen(t.due, t.due_has_time, now);
-  return st === "overdue" ? { text: tr().todos.cockpit.overduePrefix(label), pill: "overdue" } : st === "soon" ? { text: label, pill: "soon" } : { text: label, cls: "text-stone-400" };
+  return st === "overdue"
+    ? { text: label, pill: "overdue", tooltip: tc.overduePrefix(label) }
+    : st === "soon"
+      ? { text: label, pill: "soon" }
+      : { text: label, cls: "text-stone-400" };
 }
 
 function CardTimeInline({ meta }: { meta: RightTimeMeta | null }) {
   if (!meta) return null;
-  if (meta.pill) return <span className={`shrink-0 whitespace-nowrap font-medium tabular-nums ${meta.pill === "overdue" ? "text-rose-600" : "text-amber-600"}`}>{meta.text}</span>;
-  return (
+  if (meta.pill === "overdue") {
+    const node = (
+      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-medium tabular-nums text-rose-600">
+        <AlarmClock className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>{meta.text}</span>
+      </span>
+    );
+    return meta.tooltip ? <Tooltip content={meta.tooltip}>{node}</Tooltip> : node;
+  }
+  if (meta.pill === "soon") {
+    return <span className="shrink-0 whitespace-nowrap font-medium tabular-nums text-amber-600">{meta.text}</span>;
+  }
+  const node = (
     <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap tabular-nums ${meta.cls ?? "text-stone-500"}`}>
-      {meta.isSnooze && <AlarmClock className="h-3 w-3 shrink-0" />}<span>{meta.isSnooze ? tr().todos.cockpit.wakeAt(meta.text) : meta.text}</span>
+      {meta.isSnooze && <AlarmClock className="h-3 w-3 shrink-0" aria-hidden="true" />}
+      <span>{meta.isSnooze ? tr().todos.cockpit.wakeAt(meta.text) : meta.text}</span>
     </span>
   );
+  return meta.tooltip ? <Tooltip content={meta.tooltip}>{node}</Tooltip> : node;
 }
 
 const ACCENT_DOT: Record<"amber" | "emerald" | "violet", string> = { amber: "bg-brand", emerald: "bg-emerald-500", violet: "bg-ai-ink" };
@@ -56,7 +89,6 @@ export function QueueSection({ title, count, accent, bodyClassName = "pt-1", chi
 }
 
 export const EmptyLine = ({ text }: { text: string }) => <div className="px-4 py-8 text-center text-xs text-stone-400">{text}</div>;
-const CircleIcon = ({ cls, children }: { cls: string; children: ReactNode }) => <span className={`flex h-5 w-5 items-center justify-center rounded-full ${cls}`}>{children}</span>;
 
 export function FirstStepsEmpty({ onOpenQuickAdd }: { onOpenQuickAdd: () => void }) {
   const te = useT().onboarding.empty;
@@ -109,28 +141,48 @@ export function InboxZeroCelebration({ scoped }: { scoped: boolean }) {
   );
 }
 
-function PriorityPill({ prio }: { prio?: string }) {
-  if (!prio) return null;
-  const cls = prio === "P0" ? "bg-rose-50 text-rose-600 font-semibold" : prio === "P1" ? "bg-amber-50 text-amber-700 font-semibold" : "bg-pill text-stone-500 font-medium";
-  return <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs leading-4 ${cls}`}>{prio}</span>;
-}
-
-function DomainInline({ domain }: { domain: DomainId | null }) {
-  const info = domainBadgeInfo(useDomains(), domain);
+function CardSourceInline({ source, fallbackText }: { source: CardSourceInfo; fallbackText?: string }) {
+  if (!source.label) {
+    return fallbackText ? <span className="min-w-0 truncate text-stone-400" title={fallbackText}>{fallbackText}</span> : null;
+  }
+  if (!source.channel) {
+    return <span className="min-w-0 truncate text-stone-400" title={source.label}>{source.label}</span>;
+  }
+  const text = source.peer || source.channelLabel;
   return (
-    <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium leading-4 ${info.id ? DOM_CLS.chip : "bg-pill text-stone-500"}`} style={info.id ? domStyle(info.color) : undefined}>
-      <span className={`h-1.5 w-1.5 rounded-full ${info.id ? DOM_CLS.dot : "bg-stone-400"}`} /><span>{info.label}</span>
+    <span className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden text-stone-400">
+      <Tooltip content={source.channelLabel} disabled={!source.peer || !source.channelLabel}>
+        <span className="inline-flex shrink-0 items-center" aria-label={source.channelLabel || undefined}>
+          <SourceIcon source={source.channel} size={14} />
+        </span>
+      </Tooltip>
+      {text && <span className="min-w-0 truncate" title={text}>{text}</span>}
     </span>
   );
 }
 
-export function QueueRow({ e, now, segment, selected, showDomain, showPriority, busy, onToggle, onSelect, codeMerged, fx, layoutId, selectionRingId }: {
-  e: QueueEntity; now: Date; segment: Segment; selected: boolean;
-  showDomain: boolean; showPriority: boolean; busy: boolean; onToggle?: () => void; onSelect: (key: string) => void; codeMerged?: boolean; fx?: RowFx; layoutId?: string; selectionRingId?: string;
+function PriorityPill({ prio }: { prio?: string }) {
+  if (prio !== "P0" && prio !== "P1") return null;
+  const cls = prio === "P0" ? "bg-rose-50 text-rose-600" : "bg-amber-50 text-amber-700";
+  return <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-2xs font-semibold leading-4 ${cls}`}>{prio}</span>;
+}
+
+function DomainInline({ domain, muted }: { domain: DomainId | null; muted?: boolean }) {
+  const info = domainBadgeInfo(useDomains(), domain);
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-stone-400">
+      <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${muted ? "bg-stone-300" : DOM_CLS.dot}`} />
+      <span>{info.label}</span>
+    </span>
+  );
+}
+
+export function QueueRow({ e, now, segment, selected, showDomain, showPriority, busy, onToggle, onSelect, codeMerged, workbench, fx, layoutId, selectionRingId }: {
+  e: TodoEntity; now: Date; segment: Segment; selected: boolean;
+  showDomain: boolean; showPriority: boolean; busy: boolean; onToggle?: () => void; onSelect: (key: string) => void; codeMerged?: boolean; workbench?: TodoWorkbenchSummary | null; fx?: RowFx; layoutId?: string; selectionRingId?: string;
 }) {
   const domains = useDomains();
   const tt = useT().todos;
-  const ts = tt.status;
   const isDoneFx = fx?.kind === "done";
   const isLeaving = fx?.stage === "leave";
   const [prevSelected, setPrevSelected] = useState(selected);
@@ -144,87 +196,88 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
     const t = window.setTimeout(() => setRingGliding(false), 320);
     return () => window.clearTimeout(t);
   }, [ringGliding]);
-  let accentColor: string; let mutedBar = false; let dim = false; let done = false;
-  let title = ""; let meta: ReactNode = null; let rightSlot: ReactNode = null;
 
-  if (e.kind === "proposal") {
-    const { proposal: p, todo } = e;
-    const isExecuted = p.status === "executed";
-    const isFailed = p.status === "failed";
-    const isRejected = p.status === "rejected" || p.status === "expired";
-    accentColor = domains.colorOf(p.domain); mutedBar = isRejected; dim = isExecuted || isRejected; done = isRejected;
-    title = rowTitle(p.payload.title);
-    const st = p.status === "executing" ? { text: ts.creating, cls: "text-ai-ink" }
-      : isExecuted && p.session_active ? { text: ts.sessionRunning, cls: "text-ai-ink" }
-      : isExecuted ? { text: ts.created, cls: "text-emerald-600" }
-      : isFailed ? { text: ts.createFailed, cls: "text-rose-600" }
-      : isRejected ? { text: p.status === "expired" ? ts.expired : ts.cancelled, cls: "text-stone-400" } : null;
-    rightSlot = isExecuted ? <CircleIcon cls="bg-emerald-50 text-emerald-600"><Check className="h-3 w-3 stroke-[2.5]" /></CircleIcon>
-      : isFailed ? <CircleIcon cls="bg-rose-50 text-rose-500"><AlertCircle className="h-3 w-3" /></CircleIcon>
-      : isRejected ? <CircleIcon cls="bg-pill text-stone-400"><X className="h-3 w-3 stroke-[2.5]" /></CircleIcon>
-      : <CircleIcon cls="bg-ai-tint text-ai-ink"><Terminal className="h-3 w-3" /></CircleIcon>;
-    meta = (
-      <>
-        <CardTimeInline meta={todo?.due ? todoLine1Time(todo, now, "queue") : null} />
-        {p.payload.repo_name && <span className="inline-flex min-w-0 max-w-[160px] items-center gap-1 truncate text-stone-500"><FolderGit2 className="h-3 w-3 shrink-0 text-stone-400" /><span className="truncate">{p.payload.repo_name}</span></span>}
-        {st && <span className={`shrink-0 font-medium ${st.cls}`}>{st.text}</span>}
-        {showDomain && <DomainInline domain={p.domain} />}
-        {showPriority && todo?.priority && <PriorityPill prio={todo.priority} />}
-        {p.created_by === "auto_triage" && !isRejected && <span className="shrink-0 text-xs font-medium text-ai-ink">{ts.autoDrafted}</span>}
-      </>
-    );
-  } else {
-    const t = e.todo;
-    const parsed = parseRowDisplay(t.text);
-    title = parsed.title;
-    const timeMeta = todoLine1Time(t, now, segment);
-    const source = extractCardSource(t.details, t.source_ids ?? [], parsed.context);
-    const prio = t.priority;
-    const showNew = !t.done && t.is_new;
-    const showMerged = Boolean(codeMerged && !t.done);
+  const t = e.todo;
+  const parsed = parseRowDisplay(t.text);
+  const title = parsed.title;
+  const source = extractCardSource(t.details, t.source_ids ?? [], parsed.context);
+  const timeMeta = todoLine1Time(t, now, segment, source.sourceDate);
+  const prio = t.priority;
+  const showUrgentPrio = showPriority && (prio === "P0" || prio === "P1");
+  const showMerged = Boolean(codeMerged && !t.done);
+  const hasOpenDraft = !t.done && (workbench?.open_draft_count ?? 0) > 0;
+  const hasAttachments = Boolean(workbench?.has_attachments || source.mentionsAttachment);
+  const sesStatus = (workbench?.session_status ?? "").toLowerCase();
+  const isSesRunning = !t.done && (sesStatus === "running" || sesStatus === "working" || sesStatus === "executing");
+  const isSesDelivered = !t.done && !isSesRunning && !showMerged && sesStatus === "completed";
 
-    accentColor = domains.colorOf(t.domain);
-    done = t.done || isDoneFx; dim = done;
-    mutedBar = t.done || t.rejected || isDoneFx;
+  const statusBadge: ReactNode = isSesRunning ? (
+    <span className="shrink-0 rounded-full bg-ai-tint px-2 py-0.5 text-2xs font-medium leading-4 text-ai-ink">{tt.cockpit.badgeRunning}</span>
+  ) : hasOpenDraft ? (
+    <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-2xs font-medium leading-4 text-amber-800">{tt.cockpit.badgeDraft}</span>
+  ) : showMerged ? (
+    <Tooltip content={tt.cockpit.mergedTip}>
+      <span className="shrink-0 cursor-default rounded-full bg-emerald-50 px-2 py-0.5 text-2xs font-medium leading-4 text-emerald-700">{tt.cockpit.merged}</span>
+    </Tooltip>
+  ) : isSesDelivered ? (
+    <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-2xs font-medium leading-4 text-emerald-700">{tt.cockpit.badgeDelivered}</span>
+  ) : null;
 
-    if (onToggle) {
-      rightSlot = <Checkbox shape="circle" checked={t.done || isDoneFx} onCheckedChange={onToggle} color={accentColor} disabled={busy && !isDoneFx} className={isDoneFx ? "pointer-events-none" : undefined} stopPropagation aria-label={t.done ? tt.cockpit.markUndone : tt.cockpit.markDone} />;
-    }
+  const accentColor = domains.colorOf(t.domain);
+  const done = t.done || isDoneFx;
+  const dim = done;
+  const mutedBar = t.done || t.rejected || isDoneFx;
+  const checkVisible = done || selected || busy;
+  const rightSlot: ReactNode = onToggle ? (
+    <div
+      className={`mt-0.5 shrink-0 transition-opacity duration-150 ${
+        checkVisible
+          ? "opacity-100"
+          : "opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+      }`}
+    >
+      <Checkbox
+        shape="circle"
+        size="sm"
+        checked={t.done || isDoneFx}
+        onCheckedChange={onToggle}
+        color={accentColor}
+        disabled={busy && !isDoneFx}
+        className={isDoneFx ? "pointer-events-none" : undefined}
+        stopPropagation
+        aria-label={t.done ? tt.cockpit.markUndone : tt.cockpit.markDone}
+      />
+    </div>
+  ) : null;
 
-    if (timeMeta || source.label || (!source.coversContext && parsed.context) || showDomain || (showPriority && prio) || showNew || showMerged) {
-      meta = (
-        <>
-          <CardTimeInline meta={timeMeta} />
-          {source.label && <span className="min-w-0 max-w-[180px] truncate text-stone-400">{source.label}</span>}
-          {!source.coversContext && parsed.context && <span className="min-w-0 max-w-[150px] truncate text-stone-400">{parsed.context}</span>}
-          {showDomain && <DomainInline domain={t.domain} />}
-          {showPriority && <PriorityPill prio={prio} />}
-          {showNew && <span className="shrink-0 text-xs font-semibold text-brand-ink">{tt.cockpit.new}</span>}
-          {showMerged && <Tooltip content={tt.cockpit.mergedTip}><span className="shrink-0 cursor-default text-xs font-medium text-emerald-600">{tt.cockpit.merged}</span></Tooltip>}
-        </>
-      );
-    }
-  }
+  const fallbackContext = !source.coversContext ? parsed.context : "";
+  const hasLeftSource = Boolean(source.label || fallbackContext);
+  const hasLeftMeta = hasLeftSource || hasAttachments || showDomain;
+  const hasRightMeta = Boolean(showUrgentPrio || statusBadge || timeMeta);
+  const hasMeta = hasLeftMeta || hasRightMeta;
 
   const leaveTransform = !isLeaving ? ""
     : fx?.kind === "snooze" ? "translate-x-4 opacity-0"
     : "translate-x-2 scale-[0.985] opacity-0";
 
   const rowZ = isLeaving ? "z-0" : selected ? (ringGliding ? "z-[15]" : "z-[5]") : "z-0";
+  const cardSurfaceCls = dim
+    ? "bg-white/75 hover:bg-white/95"
+    : selected
+      ? "zeno-queue-card-selected"
+      : "bg-white";
 
   return (
     <motion.div
       layout={isLeaving ? false : "position"}
       layoutId={isLeaving ? undefined : layoutId}
       transition={SPRING_LAYOUT}
-      className={`relative grid transition-[grid-template-rows,opacity,margin] duration-[190ms] ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none ${rowZ} ${isLeaving ? "pointer-events-none mb-0 grid-rows-[0fr] opacity-0" : "zeno-queue-row-wrap grid-rows-[1fr] opacity-100"}`}
+      className={`relative grid min-w-0 grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity,margin] duration-[190ms] ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none ${rowZ} ${isLeaving ? "pointer-events-none mb-0 grid-rows-[0fr] opacity-0" : "zeno-queue-row-wrap grid-rows-[1fr] opacity-100"}`}
     >
-      <div className={isLeaving ? "min-h-0 overflow-hidden" : "min-h-0"}>
+      <div className={isLeaving ? "min-h-0 min-w-0 overflow-hidden" : "min-h-0 min-w-0"}>
         <div
           data-key={e.key} onClick={() => onSelect(e.key)} style={domStyle(accentColor)}
-          className={`zeno-queue-card group relative cursor-pointer scroll-my-12 rounded-xl text-left transition-[background-color,box-shadow,transform,opacity] duration-150 ease-out ${leaveTransform} ${
-            dim ? "bg-white/75 hover:bg-white/95" : "bg-white"
-          } ${
+          className={`zeno-queue-card group relative cursor-pointer scroll-my-12 rounded-xl text-left transition-[background-color,box-shadow,transform,opacity] duration-150 ease-out ${leaveTransform} ${cardSurfaceCls} ${
             selected ? "" : "shadow-card-subtle hover:shadow-card-hover"
           }`}
         >
@@ -237,15 +290,37 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
               className="zeno-selection-ring pointer-events-none absolute inset-0 z-20 rounded-xl"
             />
           )}
-          <div className={`relative z-10 flex items-start gap-2.5 transition-opacity duration-150 ${dim ? "opacity-75 group-hover:opacity-100" : ""}`}>
-            <div className="flex min-w-0 flex-1 items-stretch gap-2.5">
-              <span aria-hidden="true" className={`my-[3px] shrink-0 rounded-full transition-all duration-200 ${selected ? "w-[3.5px]" : "w-[3px]"} ${mutedBar ? "bg-stone-300" : DOM_CLS.dot}`} />
-              <div className="min-w-0 flex-1">
-                <div className={`zeno-queue-title line-clamp-2 text-sm leading-[1.45] tracking-[-0.01em] transition-colors duration-150 ${done ? "font-normal text-stone-400 line-through" : "font-medium text-stone-900"}`}>{title}</div>
-                {meta && <div className="zeno-queue-meta flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs leading-[1.35] text-stone-400">{meta}</div>}
-              </div>
+          <div className={`relative z-10 min-w-0 overflow-hidden transition-opacity duration-150 ${dim ? "opacity-75 group-hover:opacity-100" : ""}`}>
+            <div className="flex items-start justify-between gap-2">
+              <div className={`zeno-queue-title min-w-0 flex-1 line-clamp-2 text-sm leading-[1.45] tracking-[-0.01em] transition-colors duration-150 ${done ? "font-normal text-stone-400 line-through" : "font-medium text-stone-900"}`}>{title}</div>
+              {rightSlot}
             </div>
-            {rightSlot && <div className="mt-0.5 shrink-0">{rightSlot}</div>}
+            {hasMeta && (
+              <div className="zeno-queue-meta flex min-h-5 items-center justify-between gap-2 text-xs leading-4 text-stone-400">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <CardSourceInline source={source} fallbackText={fallbackContext} />
+                  {hasAttachments && (
+                    <Tooltip content={tt.cockpit.hasAttachmentTip}>
+                      <span className="inline-flex shrink-0 items-center text-stone-400/85" aria-label={tt.cockpit.hasAttachmentTip}>
+                        <Paperclip className="h-3 w-3" aria-hidden="true" />
+                      </span>
+                    </Tooltip>
+                  )}
+                  {showDomain && (
+                    <span className={(hasLeftSource || hasAttachments) ? "ml-1 shrink-0" : "shrink-0"}>
+                      <DomainInline domain={t.domain} muted={mutedBar} />
+                    </span>
+                  )}
+                </div>
+                {hasRightMeta && (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {showUrgentPrio && <PriorityPill prio={prio} />}
+                    {statusBadge}
+                    <CardTimeInline meta={timeMeta} />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

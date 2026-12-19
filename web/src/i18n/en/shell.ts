@@ -66,7 +66,6 @@ const shell = {
     spaces: "Spaces",
     allSpaces: "All",
     manageSpaces: "Manage spaces & sources",
-    liveTag: "/LIVE",
     focusProgress: (monthDay: string) => `Today · ${monthDay}`,
     focusProgressTip: (done: number, open: number) => `${done} done · ${open} open`,
     generalSettings: "General settings",

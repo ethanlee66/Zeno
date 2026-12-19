@@ -9,7 +9,6 @@ import { tr, useT } from "../i18n";
 import type { DomainId, ZenoDesktopInfo, MailAccountStatus, OverviewResponse, SchedulesConfig } from "../types";
 import { errMsg, formatShortTime, useCopyFeedback } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
-import { CodingLoopMetricsCard } from "./CodingLoopMetricsCard";
 import { StatusDot } from "./FormBits";
 import { HealthBanner } from "./HealthBanner";
 import type { SettingsSection } from "./SettingsModal";
@@ -398,8 +397,6 @@ export function StatusPanel({
               </div>
             )}
           </section>
-
-          <CodingLoopMetricsCard />
 
           {/* Mail Collectors Status (shown when at least one mail account is active) */}
           {mailAccounts.length > 0 && (

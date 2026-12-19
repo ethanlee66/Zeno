@@ -135,7 +135,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for FlexVec<T> {
 
 #[derive(Deserialize, Default)] #[serde(default)]
 struct AddAction {
-    title: Str, sec: Str, prio: Str, due: Str, msg: Value, detail: Str, ai: Str,
+    title: Str, sec: Str, prio: Str, due: Str, msg: Value, detail: Str,
     ext: Value, session_repo: Str, session_summary: Str, session_reason: Str, session_acceptance: Value,
 }
 #[derive(Deserialize, Default)] #[serde(default)]
@@ -187,20 +187,20 @@ fn short_hhmm(raw: &str) -> String {
     t.chars().take(16).collect()
 }
 
-/// One mail line; every mail-derived field is flattened / defused by `untrusted::line`.
+/// One mail line; every mail-derived field is flattened / defused without truncating body content.
 fn format_mail_line(loc: Locale, m: &IndexedMsg) -> String {
-    use crate::untrusted::line;
+    use crate::untrusted::{line, line_full};
     let flag = if m.direction == "out" { ">" } else if m.at_me { "@" } else { "" };
     let ext = if m.external { prompts::text(loc, "triage.external") } else { "" };
     let snd = if m.direction == "out" { prompts::text(loc, "triage.me").into() } else { line(&m.sender, 40) };
-    format!("#{}|{}|{}|{snd}{ext}{flag}:{}", m.index, short_hhmm(&m.timestamp), line(&m.chat_name, 60), line(&m.content, 300))
+    format!("#{}|{}|{}|{snd}{ext}{flag}:{}", m.index, short_hhmm(&m.timestamp), line(&m.chat_name, 120), line_full(&m.content))
 }
 
 fn format_indexed_line(loc: Locale, m: &IndexedMsg) -> String {
     let g = if m.chat_type == "group" { prompts::text(loc, "triage.group") } else { "" };
     let snd = if m.direction == "out" { prompts::text(loc, "triage.me").into() } else { trunc_chars(&m.sender, 10) };
     let flag = if m.at_me { "@" } else if m.direction == "out" { ">" } else { "" };
-    format!("#{}|{}|{}{}|{}{}:{}", m.index, short_hhmm(&m.timestamp), g, trunc_chars(&m.chat_name, 18), snd, flag, trunc_chars(&m.content, 180))
+    format!("#{}|{}|{}{}|{}{}:{}", m.index, short_hhmm(&m.timestamp), g, trunc_chars(&m.chat_name, 18), snd, flag, util::clean(&m.content))
 }
 
 fn format_open_todo_line(loc: Locale, t: &Todo, session_active: bool, closed_refs: &[String]) -> String {
@@ -353,7 +353,7 @@ fn build_domain_prompt(
         if fb["has_hints"] == true { out.push_str(&tr("triage.feedback", &[("hints", &trunc_chars(&fb.to_string(), 320))])); }
         let decs = if live_hints { compact_decisions_for_domain(root, domain) } else { vec![] };
         if !decs.is_empty() { out.push_str(&tr("triage.decisions", &[("items", &decs.join(" ; "))])); }
-        if live_hints && proposals::auto_session_enabled_domain(root, domain).is_some() {
+        if live_hints && crate::auto_mode::load(root).is_auto(domain) && proposals::auto_session_enabled_domain(root, domain).is_some() {
             let names: Vec<String> = projects::list_for_domain(root, domain).unwrap_or_default().into_iter().filter(|r| r.exists).take(10).map(|r| projects::compact_repo_line(loc, &r)).collect();
             let listed = if names.is_empty() { p("triage.no_repos").to_string() } else { names.join(" ; ") };
             out.push_str(&tr("triage.session", &[("repos", &listed)]));
@@ -579,15 +579,31 @@ pub fn run_domain_triage(
         let mut children = vec![];
         if !item.detail.trim().is_empty() { children.push(item.detail.trim().into()); }
         if let Some(m) = msg {
+            let existing_blob = format!("{title}\n{}", item.detail.trim());
+            let link_prefix = match loc { Locale::En => "Link: ", Locale::ZhCn => "链接：" };
+            let mut urls = todos::plain_urls(&m.content);
+            // Also preserve URLs sent in adjacent messages of the same chat by the same sender in this batch.
+            for peer in batch.iter().filter(|p| p.id != m.id && !m.chat_name.is_empty() && p.chat_name == m.chat_name && p.sender == m.sender && p.index.abs_diff(m.index) <= 2) {
+                for u in todos::plain_urls(&peer.content) {
+                    if !urls.contains(&u) { urls.push(u); }
+                }
+            }
+            for u in urls {
+                if !existing_blob.contains(&u) {
+                    children.push(format!("{link_prefix}{u}"));
+                }
+            }
             let mut parts = vec![m.channel.clone()];
-            if !m.chat_name.trim().is_empty() { parts.push(format!("`{}`", m.chat_name.trim())); }
+            let cname = m.chat_name.trim();
+            if !cname.is_empty() && !crate::sync::feishu::is_raw_chat_id(cname) {
+                parts.push(format!("`{cname}`"));
+            }
             if !m.sender.trim().is_empty() { parts.push(m.sender.trim().into()); }
             if !m.timestamp.trim().is_empty() { parts.push(m.timestamp.chars().take(16).collect::<String>().replace('T', " ")); }
             parts.push(format!("`{}`", m.id));
             children.push(format!("{}{}", i18n::child_prefix(loc, i18n::SOURCE_PREFIXES), parts.join(" · ")));
         }
         if let Some(line) = todos::format_external_refs_child(&ext_refs) { children.push(line); }
-        if !item.ai.trim().is_empty() { children.push(format!("{}{}", i18n::child_prefix(loc, i18n::AI_ASSIST_PREFIXES), item.ai.trim())); }
         let due_val = if item.due.trim().is_empty() { Value::Null } else { json!(item.due.trim()) };
         if let Ok(added) = todos_store.add(&dom_id, sec, prio, &format!("**{title}**"), &json!({
             "due": due_val, "children": children, "dedupe_id": mid, "dedupe_refs": ext_refs,
@@ -595,7 +611,7 @@ pub fn run_domain_triage(
             if added["ok"] == true && added["already_exists"] != true {
                 added_titles.push(title);
                 let (new_id, ses_sum) = (s(&added["todo"]["id"]), item.session_summary.trim());
-                if !new_id.is_empty() && !ses_sum.is_empty() && proposals::auto_session_enabled_domain(root, &dom_id).is_some() {
+                if !new_id.is_empty() && !ses_sum.is_empty() && crate::auto_mode::load(root).is_auto(&dom_id) && proposals::auto_session_enabled_domain(root, &dom_id).is_some() {
                     let _ = proposals::propose_auto_session(root, Some(&bound_run), proposals::AutoProposeInput {
                         domain: dom_id.clone(), todo_id: new_id, repo: item.session_repo.trim().into(),
                         summary: ses_sum.into(), reason: item.session_reason.trim().into(),
@@ -891,7 +907,10 @@ mod tests {
         snap("triage_domain_full", &build_domain_prompt(r, "work", "工作", "catchup_guard", &sum, &open, &open, &sessions, &closed, &batch, false, &opts), Some(r));
         snap("triage_domain_resumed", &build_domain_prompt(r, "work", "工作", "prescreen_guard", &json!({}), &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], true, &opts), Some(r));
         snap("triage_domain_mail_only", &build_domain_prompt(r, "work", "工作", "prescreen_guard", &json!({}), &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch[2..], false, &opts), Some(r));
-        util::write_json(&r.join("config/events.json"), &json!({"auto_session_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
+        util::write_json(&r.join("config/events.json"), &json!({
+            "auto_session_proposals": {"enabled": true, "domains": ["work"]},
+            "coding_loop": {"auto_mode": {"domains": {"work": "auto"}}},
+        })).unwrap();
         crate::testkit::set_external_runner(r, "fake", "fake-runner.sh", "#!/bin/sh\nexit 0\n");
         util::write_json(&r.join("state/decisions.json"), &json!({date(): {"wx3:9": {"decision": "rejected", "title": "周报自动发群", "domain": "work"}}})).unwrap();
         let live = PromptOpts { memory: None, live_hints: true, today: Some("2026-12-05") };

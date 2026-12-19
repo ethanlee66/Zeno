@@ -337,9 +337,7 @@ pub fn running_count(root: &Path) -> usize {
 pub fn is_running(p: &ActionProposal) -> bool {
     if p.kind != KIND_TASK_SESSION { return false; }
     if p.status == "executing" { return true; }
-    p.status == "executed" && p.receipt.as_ref().is_some_and(|r| {
-        (r.harvested_at.is_none() && recent(&r.executed_at)) || r.verification_state.as_deref() == Some("waiting_session")
-    })
+    p.status == "executed" && p.receipt.as_ref().is_some_and(|r| r.harvested_at.is_none() && recent(&r.executed_at))
 }
 
 /// Next entry to start, or `None` (paused, no free slot, nothing startable). Drops entries whose card left the queue
@@ -605,7 +603,14 @@ pub fn send_back_api(root: &Path, body: &Value) -> Result<Http> {
     let Some(card) = cards.into_iter().next() else { return Ok(crate::api::error_tr(root, 404, "auto_no_card", &[])) };
     let note = proposals::feedback_text(&body["note"]);
     let resp = match s(&body["action"]).trim() {
-        "rework" => crate::verify::owner_send_back(root, &domain, &card.id, &note)?,
+        "rework" => {
+            let msg = if note.trim().is_empty() {
+                "主人发回返工：请在原工作目录补充修改并重新汇总结果。".into()
+            } else {
+                format!("主人发回返工：{note}")
+            };
+            proposals::followup_session(root, &json!({"domain": domain, "id": card.id, "message": msg}))?
+        }
         "manual" => {
             let p = stop_card(root, &domain, &card.id)?.or_else(|| proposals::read_proposal(root, &domain, &card.id).ok().flatten());
             let (base, text) = (self::note(root, "sent_back_manual", &[]), note.trim());

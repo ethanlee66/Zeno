@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Info, KeyRound, Lock,
-  Mail, MessageCircle, Pencil, PlugZap, Plus, RefreshCw, RotateCw, ShieldCheck, SlidersHorizontal, Trash2, TriangleAlert, X,
+  Pencil, PlugZap, Plus, RefreshCw, RotateCw, ShieldCheck, SlidersHorizontal, Trash2, TriangleAlert, X,
 } from "lucide-react";
 import {
   ApiError, apiErrorText, completeFeishuAuth, discoverSources, fetchConfig, fetchFeishuChats, fetchRules,
@@ -36,6 +36,7 @@ import { configuredMailKeychainItems, mailAdjustField, MailAccountsEditor } from
 import { objectListError, ObjectListEditor, visibleOptions, type Item } from "./sources/ObjectListEditor";
 import { ConnectedBar, ExtLink, PendingLinkBox, StatusLine, useAuthState, type StatusMsg } from "./sources/AuthBannerBits";
 import { WecomAuthBanner } from "./sources/WecomAuthBanner";
+import { SourceIcon, isKnownSourceIcon } from "./SourceIcon";
 import {
   Badge, Button, COLOR_SWATCHES, ColorPicker, CopyIcon, Dialog, DialogContent, DialogDescription, DialogTitle,
   Input, Popover, PopoverContent, PopoverTrigger, SegmentedControl, Select, Skeleton, Switch, Textarea, Tooltip, useConfirm,
@@ -704,7 +705,7 @@ function DomainCard({ domain: d, index, total, isNew, isDirty, usage, sources, s
               return (
                 <button key={t} type="button" onClick={() => onEdit(`collector:${t}`)} className="inline-flex items-center gap-1 rounded-md border border-stone-200/80 bg-stone-50/80 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600 transition hover:border-stone-300 hover:bg-stone-100 hover:text-stone-900">
                   <StatusDot ok={info.ok} warn={info.warn} />
-                  {t === "mail" && <Mail className="h-3 w-3 text-stone-400" />}
+                  {isKnownSourceIcon(t) && <SourceIcon source={t} size={13} />}
                   <span className="max-w-[14rem] truncate">{info.label}</span>
                   {info.meta && <span className="text-stone-400">{info.meta}</span>}
                 </button>
@@ -712,7 +713,7 @@ function DomainCard({ domain: d, index, total, isNew, isDirty, usage, sources, s
             })}
             {wxCount > 0 && (
               <button type="button" onClick={() => onEdit("wechat")} className="inline-flex items-center gap-1 rounded-md border border-stone-200/80 bg-stone-50/80 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600 transition hover:border-stone-300 hover:bg-stone-100 hover:text-stone-900">
-                <MessageCircle className="h-3 w-3 text-stone-400" /><span className="max-w-[16rem] truncate">{tc.wechatChip(wechat.names)}</span><span className="text-stone-400">{tc.keywords(wechat.keywords)}</span>
+                <SourceIcon source="wechat" size={13} /><span className="max-w-[16rem] truncate">{tc.wechatChip(wechat.names)}</span><span className="text-stone-400">{tc.keywords(wechat.keywords)}</span>
               </button>
             )}
             {configured.length === 0 && wxCount === 0 && <button type="button" onClick={() => onEdit("wechat")} className="text-xs text-stone-400 transition hover:text-stone-700">{tc.noSources}</button>}
@@ -797,12 +798,17 @@ function DomainEditDialog({
       return {
         id: `collector:${type}` as DomainEditTab,
         label: schema[type]?.label || type,
-        icon: <span className={`h-2 w-2 rounded-full ${dotCls}`} />,
+        icon: (
+          <span className="inline-flex items-center gap-1.5">
+            <span className={`h-1.5 w-1.5 rounded-full ${dotCls}`} />
+            {isKnownSourceIcon(type) && <SourceIcon source={type} size={14} />}
+          </span>
+        ),
         badge: mailAccounts && mailAccounts.length > 0 ? <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-xs leading-4 text-stone-500">{mailAccounts.length}</span> : undefined,
         hasErr: Boolean(errField?.startsWith(`sources.${type}`)),
       };
     }),
-    { id: "wechat", label: tg.tabWechat, icon: <MessageCircle className="h-4 w-4" />, badge: wechatCount > 0 ? <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-xs leading-4 text-stone-500">{wechatCount}</span> : undefined, hasErr: Boolean(errField?.startsWith("buckets")) },
+    { id: "wechat", label: tg.tabWechat, icon: <SourceIcon source="wechat" size={14} />, badge: wechatCount > 0 ? <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-xs leading-4 text-stone-500">{wechatCount}</span> : undefined, hasErr: Boolean(errField?.startsWith("buckets")) },
   ];
 
   const toggleCards = [
@@ -859,7 +865,7 @@ function DomainEditDialog({
                       }}
                         className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm font-medium text-stone-700 transition hover:bg-stone-100 hover:text-stone-950">
                         <span className="flex items-center gap-1.5">
-                          {type === "mail" ? <Mail className="h-3.5 w-3.5 text-stone-400" /> : <Plus className="h-3.5 w-3.5 text-stone-400" />}
+                          {isKnownSourceIcon(type) ? <SourceIcon source={type} size={14} /> : <Plus className="h-3.5 w-3.5 text-stone-400" />}
                           {schema[type]?.label || type}
                         </span>
                         {type === "mail" && <span className="text-2xs font-normal text-stone-400">IMAP / EWS</span>}

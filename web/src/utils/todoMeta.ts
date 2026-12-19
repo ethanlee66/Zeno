@@ -1,8 +1,8 @@
 import { tr } from "../i18n";
-import type { DomainId, TodoItem } from "../types";
+import type { DomainId, TodoItem, TodoWorkbenchSummary } from "../types";
 
 export type DueState = "overdue" | "soon" | "normal";
-export type AttentionKind = "overdue" | "today";
+export type AttentionKind = "overdue" | "today" | "action";
 export interface AttentionCounts { overdue: number; today: number; }
 export interface AttentionFocus { domain: DomainId; kind: AttentionKind; nonce: number; }
 
@@ -63,8 +63,20 @@ export function attentionCounts(items: TodoItem[], now = new Date()): AttentionC
   return { overdue, today };
 }
 
-export const matchesAttention = (item: TodoItem, kind: AttentionKind, now = new Date()): boolean =>
-  kind === "overdue" ? isOverdueOpen(item, now) : isDueTodayOpen(item, now);
+export const matchesAttention = (
+  item: TodoItem,
+  kind: AttentionKind,
+  now = new Date(),
+  wb?: TodoWorkbenchSummary | null,
+): boolean => {
+  if (kind === "overdue") return isOverdueOpen(item, now);
+  if (kind === "today") return isDueTodayOpen(item, now);
+  return !item.done && !isSnoozedNow(item, now) && Boolean(
+    item.awaiting_confirmation
+    || (wb?.open_draft_count ?? 0) > 0
+    || (wb?.proposal_status === "executed" && wb?.session_status === "completed"),
+  );
+};
 
 export function snoozePreset(kind: "tonight" | "tomorrow" | "inTwoDays" | "nextMonday", now = new Date()): string {
   const d = startOfDay(now);

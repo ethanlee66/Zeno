@@ -184,6 +184,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
             Ok(()) => Ok(crate::calendar::query(&api.root, &s(&args["from"]), &s(&args["to"]))),
         },
         "zeno_draft_reply" => draft_reply(api, args),
+        "zeno_save_todo_draft" => save_todo_draft(api, args),
         "zeno_get_decisions" => decisions(api, args),
         _ => {
             let Some(domain) = api.todos.lookup(&s(&args["domain"]))? else {
@@ -194,6 +195,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
                 "zeno_get_todos" => Ok(json!({"ok": true, "domain": domain, "version": api.todos.version(&domain)?, "items": todos(api, &domain, args["include_completed"] == true)?})),
                 "zeno_get_inbox" => inbox(api, &domain, args),
                 "zeno_search_wechat" => search(api, &domain, args),
+                "zeno_get_message_context" => message_context(api, &domain, args),
                 "zeno_search_history" => search_history(api, &domain, args),
                 "zeno_read_note" => read_note(api, &domain, args),
                 "zeno_save_note" => save_note(api, &domain, args),
@@ -209,6 +211,24 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
     }
 }
 
+fn message_context(api: &Api, domain: &str, args: &Value) -> Result<Value> {
+    let id = s(&args["id"]).trim().to_string();
+    if id.is_empty() {
+        return Ok(error("id 必填（如 wx3:... / om_... / mail:... / wecom:... / dingtalk:...）"));
+    }
+    match crate::context::Context::new(&api.root).query(date(), domain, &id) {
+        Ok((200, mut doc)) => {
+            doc["ok"] = json!(true);
+            Ok(doc)
+        }
+        Ok((_, doc)) => {
+            let msg = s(&doc["error"]);
+            Ok(error(if msg.trim().is_empty() { format!("未找到归属域 `{domain}` 的消息 `{id}`") } else { msg }))
+        }
+        Err(e) => Ok(error(e.code())),
+    }
+}
+
 fn draft_reply(api: &Api, args: &Value) -> Result<Value> {
     let Some(domain) = api.todos.lookup(&s(&args["domain"]))? else {
         return Ok(error(format!("domain 必填且必须为 {} 之一；草稿只能属于单一域。", sources::choices(&api.todos.registry()?))));
@@ -221,6 +241,29 @@ fn draft_reply(api: &Api, args: &Value) -> Result<Value> {
     };
     Ok(match crate::draft_compose::compose_isolated(&api.root, input) {
         Ok(d) => json!({"ok": true, "id": d.id, "domain": d.domain, "status": d.status, "text": d.text, "note": "已在该域的隔离上下文中拟稿并存入草稿箱，未发送。须由主人在控制台复制后亲自发送。"}),
+        Err(e) => error(e),
+    })
+}
+
+fn save_todo_draft(api: &Api, args: &Value) -> Result<Value> {
+    if !api.mcp_binding.is_todo_ade() {
+        return Ok(error("zeno_save_todo_draft 仅限单域绑定的待办工作台（todo_ade）会话调用；主会话请改用 zeno_draft_reply。"));
+    }
+    let Some(domain) = api.todos.lookup(&s(&args["domain"]))? else {
+        return Ok(error(format!("domain 必填且必须为 {} 之一；草稿只能属于单一域。", sources::choices(&api.todos.registry()?))));
+    };
+    if let Some(e) = cross_domain(api, &domain) { return Ok(e); }
+    let input = crate::outbox::NewDraft {
+        domain,
+        channel: s_or(args, "channel", "other"),
+        to: s(&args["to"]),
+        text: s(&args["text"]),
+        intent: s(&args["intent"]),
+        todo_id: opt_str(args, "todo_id"),
+        source_ids: str_vec(args, "source_ids"),
+    };
+    Ok(match crate::outbox::upsert_for_todo(&api.root, input) {
+        Ok(d) => json!({"ok": true, "id": d.id, "domain": d.domain, "todo_id": d.todo_id, "status": d.status, "text": d.text, "note": "已更新该待办的就地回复草稿（未对外发送），主人可在待办详情直接复制。"}),
         Err(e) => error(e),
     })
 }
@@ -897,7 +940,6 @@ fn add(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     let loc = crate::runtime::locale(&api.root);
     if !parts.is_empty() { children.push(format!("{}{}", crate::i18n::child_prefix(loc, crate::i18n::SOURCE_PREFIXES), parts.join(" · "))); }
     if let Some(line) = crate::todos::format_external_refs_child(&ext_refs) { children.push(line); }
-    if let Some(sg) = opt_str(args, "ai_suggestion") { children.push(format!("{}{}", crate::i18n::child_prefix(loc, crate::i18n::AI_ASSIST_PREFIXES), sg.trim())); }
     let res = api.todos.add(domain, section, priority, &format!("**{title}**"), &json!({"due": args["due"], "children": children, "dedupe_id": mid, "dedupe_refs": ext_refs}))?;
     if res["ok"] != true { return Ok(res); }
     Ok(json!({

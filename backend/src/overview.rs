@@ -6,7 +6,7 @@ use crate::{
 use chrono::{Duration, Local};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::{BTreeSet, HashSet}, path::Path};
 
 pub fn last(rows: Vec<Value>, limit: usize) -> Vec<Value> { util::retained_tail(rows, limit) }
 
@@ -27,9 +27,41 @@ pub fn feishu(root: &Path, inbox: &str, days: usize) -> Value {
     }
     insert_rows(&mut by_id, array(&latest["window_messages"]).iter().cloned());
     let mut rows: Vec<_> = by_id.into_values().collect();
+    crate::sync::feishu::backfill_p2p_chat_names(&mut rows, &crate::sync::feishu::cached_p2p_peers(root));
     rows.sort_by_key(|r| std::cmp::Reverse(s(&r["create_time"])));
     latest["window_messages"] = json!(rows);
     latest
+}
+
+fn enrich_todo_feishu_peers(root: &Path, inbox: &str, items: &mut [Value]) {
+    let mut needed = HashSet::new();
+    for item in items.iter() {
+        for line in item["details"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if !line.contains("oc_") { continue; }
+            for m in util::matches(r"\b(oc_[0-9a-f]{10,})\b", line) {
+                needed.insert(m.groups[1].clone());
+            }
+        }
+    }
+    if needed.is_empty() { return; }
+    let peers = crate::sync::feishu::resolve_p2p_peers_for_ids(root, inbox, &needed);
+    if peers.is_empty() { return; }
+    for item in items.iter_mut() {
+        let Some(details) = item["details"].as_array_mut() else { continue };
+        for val in details.iter_mut() {
+            let Some(orig) = val.as_str() else { continue };
+            if !orig.contains("oc_") { continue; }
+            let mut next = orig.to_string();
+            for (cid, peer) in &peers {
+                if next.contains(cid) {
+                    next = next.replace(&format!("`{cid}`"), &format!("`{peer}`")).replace(cid, peer);
+                }
+            }
+            if next != orig {
+                *val = Value::String(next);
+            }
+        }
+    }
 }
 
 pub fn wechat_rows(root: &Path, hours: i64, limit_per_file: usize) -> Vec<Value> {
@@ -100,7 +132,9 @@ pub fn build(api: &Api) -> Result<Value> {
             }
         }
         domains[&d.id] = ch;
-        todos[&d.id] = json!(api.list_todos(&d.id)?);
+        let mut dom_todos = api.list_todos(&d.id)?;
+        enrich_todo_feishu_peers(root, &d.inbox, &mut dom_todos);
+        todos[&d.id] = json!(dom_todos);
         versions[&d.id] = json!(api.todos.version(&d.id)?);
     }
     let mut health = util::read_json_opt(&root.join("state/health.json")).ok().flatten().filter(Value::is_object).unwrap_or(Value::Null);
@@ -112,6 +146,7 @@ pub fn build(api: &Api) -> Result<Value> {
     }
     let (pub_ev, schedules) = events_config(root);
     let merge_hints = crate::merge_watch::public_hints(root, &todos);
+    let todo_workbenches = workbench_summaries(root, &reg, &todos);
     Ok(json!({
         "generated_at": util::iso_now(), "locale": runtime::locale(root).as_str(), "demo": crate::demo::is_demo(root), "first_run": false,
         "syncing": crate::actions::syncing(root), "brain": crate::brain::public_summary(root),
@@ -120,7 +155,7 @@ pub fn build(api: &Api) -> Result<Value> {
         "daemons": daemons, "daemons_error": daemons_error, "sources_error": sources_error,
         "event_log": util::tail(&root.join("state/events.log"), 40), "feishu_stream_log": util::tail(&root.join("state/launchd-feishu.out.log"), 20), "wecom_stream_log": util::tail(&root.join("state/launchd-wecom.out.log"), 20),
         "converted_message_ids": converted(api)?, "todos": todos, "todo_versions": versions,
-        "artifacts": crate::artifacts::summary_map(root)?, "merge_hints": merge_hints,
+        "artifacts": crate::artifacts::summary_map(root)?, "merge_hints": merge_hints, "todo_workbenches": todo_workbenches,
         "channels": {"domains": domains, "wechat": wechat(root), "wechat_buckets": rules::load(root).unwrap_or_else(|_| json!({})),
             "wechat_vault": crate::wechat_api::vault_default_status(root)},
     }))
@@ -147,7 +182,56 @@ pub fn first_run(root: &Path, config_error: &str) -> Value {
         "event_state": util::read_json(&root.join("state/event_state.json")), "events_config": pub_ev, "schedules": schedules,
         "daemons": [], "daemons_error": Value::Null, "sources_error": Value::Null,
         "event_log": util::tail(&root.join("state/events.log"), 40), "feishu_stream_log": [],
-        "converted_message_ids": [], "todos": {}, "todo_versions": {}, "artifacts": {}, "merge_hints": {},
+        "converted_message_ids": [], "todos": {}, "todo_versions": {}, "artifacts": {}, "merge_hints": {}, "todo_workbenches": {},
         "channels": {"domains": {}, "wechat": wechat(root), "wechat_buckets": {}, "wechat_vault": crate::wechat_api::vault_default_status(root)},
     })
+}
+
+fn workbench_summaries(root: &Path, reg: &crate::config::Domains, todos: &Value) -> Value {
+    let mut by_dom = json!({});
+    let att_root = root.join("state/attachments");
+    for d in &reg.domains {
+        let mut dom_map: serde_json::Map<String, Value> = serde_json::Map::new();
+        if let Ok(drafts) = crate::outbox::list(root, Some(&d.id), Some("draft")) {
+            for dr in drafts {
+                let Some(tid) = dr.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { continue };
+                let entry = dom_map.entry(tid.to_string()).or_insert_with(|| json!({"open_draft_count": 0}));
+                let count = entry["open_draft_count"].as_u64().unwrap_or(0) + 1;
+                entry["open_draft_count"] = json!(count);
+                if count == 1 {
+                    entry["draft_id"] = json!(dr.id);
+                    entry["draft_to"] = json!(dr.to);
+                    entry["draft_channel"] = json!(dr.channel);
+                    entry["draft_updated_at"] = json!(dr.updated_at);
+                }
+            }
+        }
+        for (tid, ses) in crate::proposals::todo_session_summaries(root, &d.id) {
+            let entry = dom_map.entry(tid).or_insert_with(|| json!({"open_draft_count": 0}));
+            entry["proposal_id"] = ses["proposal_id"].clone();
+            entry["proposal_status"] = ses["status"].clone();
+            entry["runner_id"] = ses["runner_id"].clone();
+            entry["session_id"] = ses["session_id"].clone();
+            entry["session_status"] = ses["session_status"].clone();
+            entry["finished_at"] = ses["finished_at"].clone();
+        }
+        if att_root.join(&d.id).is_dir() {
+            for item in todos[&d.id].as_array().into_iter().flatten() {
+                if item["done"] == true || item["rejected"] == true { continue; }
+                let tid = s(&item["id"]);
+                if tid.is_empty() { continue; }
+                let has_att = std::iter::once(format!("upload:{tid}"))
+                    .chain(item["source_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string))
+                    .any(|sid| !crate::attachments::list(root, &d.id, &sid).items.is_empty());
+                if has_att {
+                    let entry = dom_map.entry(tid).or_insert_with(|| json!({"open_draft_count": 0}));
+                    entry["has_attachments"] = json!(true);
+                }
+            }
+        }
+        if !dom_map.is_empty() {
+            by_dom[&d.id] = Value::Object(dom_map);
+        }
+    }
+    by_dom
 }

@@ -1,5 +1,5 @@
 import { Fragment } from "react";
-import { Check } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, XCircle } from "lucide-react";
 import { renderInlineRich, stripMarkdownToPlain } from "../utils/richText";
 
 interface MarkdownBodyProps {
@@ -16,10 +16,12 @@ const DELIM_CELL_RE = /^:?-{1,}:?$/;
 const UL_RE = /^(\s*)[-*+]\s+(.*)$/;
 const OL_RE = /^(\s*)(\d+)\.\s+(.*)$/;
 const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
+const STATUS_EMOJI_RE = /^(\u2705|\u2611\uFE0F?|\u26A0\uFE0F?|\u274C)\s*(.*)$/;
 const BR_RE = /<br\s*\/?>/gi;
 
 type TableAlign = "left" | "center" | "right" | undefined;
-interface ListItem { text: string; checked?: boolean; children?: ListBlock[]; }
+type ItemStatus = "done" | "warn" | "fail";
+interface ListItem { text: string; checked?: boolean; status?: ItemStatus; children?: ListBlock[]; }
 type ListBlock = { type: "ul"; start: 1; items: ListItem[] } | { type: "ol"; start: number; items: ListItem[] };
 type Block =
   | { type: "code"; lang: string; text: string }
@@ -33,16 +35,41 @@ type Block =
 const indentOf = (s: string) => s.replace(/\t/g, "  ").length;
 const leadingIndent = (line: string) => indentOf(line.match(/^(\s*)/)?.[1] ?? "");
 
-function matchListLine(line: string) {
+function parseLeadingStatus(rest: string): { text: string; status?: ItemStatus } {
+  const m = rest.match(STATUS_EMOJI_RE);
+  if (!m) return { text: rest };
+  const raw = m[1];
+  const status: ItemStatus = raw.startsWith("\u26A0")
+    ? "warn"
+    : raw.startsWith("\u274C")
+      ? "fail"
+      : "done";
+  return { text: m[2].trim(), status };
+}
+
+interface MatchedListLine {
+  indent: number;
+  type: "ul" | "ol";
+  start: number;
+  text: string;
+  checked?: boolean;
+  status?: ItemStatus;
+}
+
+function matchListLine(line: string): MatchedListLine | null {
   const ul = line.match(UL_RE);
   if (ul) {
     const rest = ul[2].trim(), task = rest.match(TASK_RE);
-    return task
-      ? { indent: indentOf(ul[1]), type: "ul" as const, start: 1, text: task[2].trim(), checked: task[1].toLowerCase() === "x" }
-      : { indent: indentOf(ul[1]), type: "ul" as const, start: 1, text: rest };
+    if (task) {
+      return { indent: indentOf(ul[1]), type: "ul" as const, start: 1, text: task[2].trim(), checked: task[1].toLowerCase() === "x" };
+    }
+    const st = parseLeadingStatus(rest);
+    return { indent: indentOf(ul[1]), type: "ul" as const, start: 1, text: st.text, ...(st.status ? { status: st.status } : {}) };
   }
   const ol = line.match(OL_RE);
-  return ol ? { indent: indentOf(ol[1]), type: "ol" as const, start: Number(ol[2]), text: ol[3].trim() } : null;
+  if (!ol) return null;
+  const st = parseLeadingStatus(ol[3].trim());
+  return { indent: indentOf(ol[1]), type: "ol" as const, start: Number(ol[2]), text: st.text, ...(st.status ? { status: st.status } : {}) };
 }
 
 function splitTableRow(line: string): string[] {
@@ -90,7 +117,13 @@ function parseList(lines: string[], startIdx: number): { block: ListBlock; nextI
     if (m.indent < first.indent) break;
     if (m.indent === first.indent) {
       if (m.type !== block.type) break;
-      block.items.push({ text: m.text, ...(m.checked !== undefined ? { checked: m.checked } : {}) }); i++; continue;
+      block.items.push({
+        text: m.text,
+        ...(m.checked !== undefined ? { checked: m.checked } : {}),
+        ...(m.status !== undefined ? { status: m.status } : {}),
+      });
+      i++;
+      continue;
     }
     if (!block.items.length) break;
     const child = parseList(lines, i), parent = block.items[block.items.length - 1];
@@ -103,11 +136,17 @@ function parseList(lines: string[], startIdx: number): { block: ListBlock; nextI
 const renderSplitRich = (text: string, sep: string | RegExp, onMessageId?: (id: string) => void, trim = false, plain = false) =>
   text.split(sep).map((part, k) => <Fragment key={k}>{k > 0 && <br />}{renderInlineRich(trim ? part.trim() : part, onMessageId, 0, plain)}</Fragment>);
 
+function StatusMarker({ status }: { status: ItemStatus }) {
+  if (status === "warn") return <AlertTriangle className="mt-[4px] h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />;
+  if (status === "fail") return <XCircle className="mt-[4px] h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />;
+  return <CheckCircle2 className="mt-[4px] h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />;
+}
+
 function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, key?: number, nested = false, plain = false, compact = false) {
   const Tag = block.type === "ol" ? "ol" : "ul";
-  const hasTasks = block.type === "ul" && block.items.some((it) => it.checked !== undefined);
+  const hasCustomLead = block.type === "ul" && block.items.some((it) => it.checked !== undefined || it.status !== undefined);
   return (
-    <Tag key={key} {...(block.type === "ol" ? { start: block.start } : {})} className={`space-y-1 ${hasTasks ? "pl-1" : "pl-4"} ${nested ? "mt-1" : ""}`}>
+    <Tag key={key} {...(block.type === "ol" ? { start: block.start } : {})} className={`space-y-1.5 ${hasCustomLead ? "pl-0.5" : "pl-4"} ${nested ? "mt-1.5" : ""}`}>
       {block.items.map((it, j) =>
         it.checked !== undefined ? (
           <li key={j} className="list-none break-words">
@@ -116,6 +155,14 @@ function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, k
                 {it.checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
               </span>
               <div className={`min-w-0 flex-1 ${it.checked && !compact ? "text-stone-400 line-through" : ""}`}>{renderSplitRich(it.text, "\n", onMessageId, false, plain)}</div>
+            </div>
+            {it.children && <div className="pl-5">{it.children.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain, compact))}</div>}
+          </li>
+        ) : block.type === "ul" && it.status !== undefined ? (
+          <li key={j} className="list-none break-words">
+            <div className="flex items-start gap-2">
+              <StatusMarker status={it.status} />
+              <div className="min-w-0 flex-1">{renderSplitRich(it.text, "\n", onMessageId, false, plain)}</div>
             </div>
             {it.children && <div className="pl-5">{it.children.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain, compact))}</div>}
           </li>
@@ -208,7 +255,7 @@ export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0,
   }
 
   return (
-    <div className={`min-w-0 space-y-2.5 text-sm leading-[1.65] text-stone-700 ${className}`}>
+    <div className={`min-w-0 space-y-2.5 text-sm leading-[1.7] text-stone-700 ${className}`}>
       {blocks.map((b, idx) => {
         if (b.type === "code") return (
           <pre key={idx} className={`${plain ? "whitespace-pre-wrap break-words" : "overflow-x-auto"} rounded-lg bg-stone-900 px-3 py-2.5 font-mono text-xs leading-relaxed text-stone-100`}>

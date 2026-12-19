@@ -1,4 +1,4 @@
-import type { ActionProposal, DomainId, DomainScope, MergeHint, OverviewResponse, TodoItem } from "../types";
+import type { DomainId, DomainScope, MergeHint, OverviewResponse, TodoItem } from "../types";
 import { tr } from "../i18n";
 import { cleanUrl, stripMarkdownToPlain, stripMetaTokens } from "./richText";
 import { isDueTodayOpen, isOverdueOpen, isSnoozedNow, localDateStr, matchesAttention, type AttentionKind } from "./todoMeta";
@@ -8,12 +8,10 @@ export const SEGMENT_ORDER: Segment[] = ["queue", "snoozed", "done"];
 export const scopeDomains = (scope: DomainScope, domainIds: DomainId[]): DomainId[] => (scope === "all" ? domainIds : [scope]);
 
 export interface TodoEntity { kind: "todo"; key: string; todo: TodoItem; }
-export interface ProposalEntity { kind: "proposal"; key: string; proposal: ActionProposal; todo: TodoItem | null; }
 /** `awaitingRows`: open todos whose full-auto task session delivered and passed review (「待你确认交付」). */
 export interface QueueModel { awaitingRows: TodoEntity[]; activeRows: TodoEntity[]; todoRows: TodoEntity[]; }
 
 export const todoEntityKey = (t: Pick<TodoItem, "domain" | "id">) => `t:${t.domain}:${t.id}`;
-export const proposalEntityKey = (p: Pick<ActionProposal, "domain" | "id">) => `p:${p.domain}:${p.id}`;
 /** Merge-watch hint for an open 进行中 todo (never for done / rejected / other sections). */
 export const mergeHintFor = (data: Pick<OverviewResponse, "merge_hints">, t: TodoItem | null | undefined): MergeHint | null =>
   t && t.section_key === "active" && !t.done && !t.rejected ? data.merge_hints?.[t.domain]?.[t.id] ?? null : null;
@@ -72,26 +70,22 @@ export const scopedTodos = (todos: TodosByDomain, scope: DomainScope, domainIds:
 
 export const countQueueOpen = (q: QueueModel): number => q.awaitingRows.length + q.activeRows.length + q.todoRows.length;
 
-export function buildQueue(todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], attention: AttentionKind | null, now: Date): QueueModel {
+export function buildQueue(
+  todos: TodosByDomain,
+  scope: DomainScope,
+  domainIds: DomainId[],
+  attention: AttentionKind | null,
+  now: Date,
+  workbenches?: OverviewResponse["todo_workbenches"],
+): QueueModel {
   const toEntity = (todo: TodoItem): TodoEntity => ({ kind: "todo", key: todoEntityKey(todo), todo });
-  const scoped = scopedTodos(todos, scope, domainIds).filter((t) => !t.done && !t.rejected && (!attention || matchesAttention(t, attention, now)));
+  const scoped = scopedTodos(todos, scope, domainIds).filter((t) => !t.done && !t.rejected && (!attention || matchesAttention(t, attention, now, workbenches?.[t.domain]?.[t.id])));
   // A delivery waiting for the owner's confirmation is listed (once) in its own group.
   const awaitingRows = scoped.filter((t) => t.awaiting_confirmation).sort((a, b) => compareOpenTodos(a, b, now)).map(toEntity);
   const open = scoped.filter((t) => !t.awaiting_confirmation && !isSnoozedNow(t, now));
   const activeRows = open.filter((t) => t.section_key === "active").sort((a, b) => compareOpenTodos(a, b, now)).map(toEntity);
   const todoRows = open.filter((t) => t.section_key !== "active").sort((a, b) => compareOpenTodos(a, b, now)).map(toEntity);
   return { awaitingRows, activeRows, todoRows };
-}
-
-// A todo with a task session card still awaiting approval (or failed) is represented by that card row;
-// hide its todo row so the same item is not listed (and counted) twice.
-export function withoutProposalTodos(q: QueueModel, proposals: ActionProposal[]): QueueModel {
-  const held = new Set(proposals
-    .filter((p) => p.todo_id && (p.status === "pending_approval" || p.status === "failed"))
-    .map((p) => todoEntityKey({ domain: p.domain, id: p.todo_id! })));
-  if (!held.size) return q;
-  const keep = (e: TodoEntity) => !held.has(todoEntityKey(e.todo));
-  return { ...q, activeRows: q.activeRows.filter(keep), todoRows: q.todoRows.filter(keep) };
 }
 
 export const buildSnoozed = (todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], now: Date): TodoEntity[] =>
@@ -115,7 +109,7 @@ export function buildDone(todos: TodosByDomain, scope: DomainScope, domainIds: D
 export const cleanTodoTitle = (raw: string) => raw.trim().replace(/\*\*([^*]+?)[：:]\*\*[：:]?$/, "**$1**").replace(/[：:]\s*$/, ""); // i18n-ignore: parses AI-written todo markdown
 export const rowTitle = (raw: string) => stripMarkdownToPlain(cleanTodoTitle(raw)).replace(/\s+/g, " ") || raw;
 
-const CHAT_PREFIX_RE = /群|私聊|微信|飞书|CNB/; // i18n-ignore: parses AI-written todo markdown
+const CHAT_PREFIX_RE = /群|私聊|微信|飞书|企业微信|企微|钉钉|CNB|GitHub|GitLab/i; // i18n-ignore: parses AI-written todo markdown
 const OPEN_BRACKETS = new Set(["“", "「", "『", "（", "(", "《", "【", "["]); // i18n-ignore: parses AI-written todo markdown
 const CLOSE_BRACKETS = new Set(["”", "」", "』", "）", ")", "》", "】", "]"]); // i18n-ignore: parses AI-written todo markdown
 
@@ -149,7 +143,7 @@ export function parseRowDisplay(raw: string): { title: string; context: string }
   const split = findTopLevelColonSplit(plain);
   if (split) {
     if (CHAT_PREFIX_RE.test(split.prefix) && split.body.length >= 6) {
-      const ctx = split.prefix.replace(/^(?:微信|飞书)(?:群|私聊)?[「『]([^」』]+)[」』]$/, "$1").replace(/^(?:微信|飞书)(?:群|私聊)\s+/, "").trim(); // i18n-ignore: parses AI-written todo markdown
+      const ctx = split.prefix.replace(/^(?:微信|飞书|企业微信|企微|钉钉)(?:群|私聊)?[「『]([^」』]+)[」』]$/, "$1").replace(/^(?:微信|飞书|企业微信|企微|钉钉)(?:群|私聊)\s+/, "").trim(); // i18n-ignore: parses AI-written todo markdown
       return { title: split.body, context: joinCtx(ctx) };
     }
     if (split.prefix.length >= 8 && split.prefix.length <= 30 && split.body.length >= 16) {
@@ -159,13 +153,12 @@ export function parseRowDisplay(raw: string): { title: string; context: string }
   return { title: plain || raw, context: statusNote };
 }
 
-export interface DetailSections { background: string[]; advice: string[]; ai: string[]; sources: string[]; links: Array<{ label: string; url: string }>; }
+export interface DetailSections { background: string[]; sources: string[]; links: Array<{ label: string; url: string }>; }
 const ADVICE_RE = /^(?:\*\*)?(?:建议|Suggestion|Advice)(?:\*\*)?[：:]\s*/i; // i18n-ignore: parses AI-written todo markdown
 const AI_RE = /^(?:\*\*)?(?:(?:建议\s*[&＆]\s*)?AI\s*(?:可预执行|已预执行|预执行|预协助|can pre-run|pre-ran|assist)(?:[（(][^）)]*[）)])?)(?:\*\*)?[：:]\s*/; // i18n-ignore: parses AI-written todo markdown
 const SOURCE_RE = /^(?:\*\*)?(?:来源|Source)(?:\*\*)?[：:]\s*/i; // i18n-ignore: parses AI-written todo markdown
 const BG_RE = /^(?:\*\*)?(?:背景|Context|Background)(?:\*\*)?[：:]\s*/i; // i18n-ignore: parses AI-written todo markdown
 const LABELED_URL_RE = /^([^：:]{1,16})[：:]\s*`?(https?:\/\/[^\s`'"<>）)]+)`?[；;。]?$/; // i18n-ignore: parses AI-written todo markdown
-const TRIVIAL_AI_FILLER_RE = /^(?:记录完成状态|记录日历提醒|标记完成|已记录)[。.]?$/; // i18n-ignore: parses AI-written todo markdown
 
 function pushRichUnique(list: string[], candidate: string, threshold = 0.42) {
   const cleanPlain = stripMarkdownToPlain(candidate);
@@ -176,9 +169,8 @@ function pushRichUnique(list: string[], candidate: string, threshold = 0.42) {
 }
 
 export function buildDetailSections(todoDetails: string[]): DetailSections {
-  const out: DetailSections = { background: [], advice: [], ai: [], sources: [], links: [] };
+  const out: DetailSections = { background: [], sources: [], links: [] };
   const seenUrls = new Set<string>();
-  const buckets: Array<[RegExp, string[]]> = [[ADVICE_RE, out.advice], [AI_RE, out.ai], [SOURCE_RE, out.sources]];
   for (const raw of todoDetails) {
     const line = raw.replace(/^\s*(?:-\s*|\*\s+)/, "").trim();
     if (!line) continue;
@@ -189,13 +181,10 @@ export function buildDetailSections(todoDetails: string[]): DetailSections {
       continue;
     }
     const clean = stripMetaTokens(line);
-    if (!clean) continue;
-    const [re, target] = buckets.find(([r]) => r.test(clean)) ?? [BG_RE, out.background];
-    const body = stripMetaTokens(clean.replace(re, ""));
-    if (body) pushRichUnique(target, body);
-  }
-  if (out.advice.length > 0) {
-    out.ai = out.ai.filter((ai) => !TRIVIAL_AI_FILLER_RE.test(stripMarkdownToPlain(ai)) && !out.advice.some((adv) => areSimilarTexts(ai, adv, 0.4)));
+    if (!clean || ADVICE_RE.test(clean) || AI_RE.test(clean)) continue;
+    const isSource = SOURCE_RE.test(clean);
+    const body = stripMetaTokens(clean.replace(isSource ? SOURCE_RE : BG_RE, ""));
+    if (body) pushRichUnique(isSource ? out.sources : out.background, body);
   }
   return out;
 }
@@ -244,69 +233,124 @@ export function parseBackgroundTimeline(lines: string[]): ParsedBackground {
   return timedCount >= 2 || (timedCount >= 1 && entries.length >= 2) ? { mode: "timeline", entries } : { mode: "prose", paragraphs: lines };
 }
 
-export type CardSourceChannel = "wechat" | "feishu" | "mail" | "cnb" | "gitlab" | "local" | null;
-export interface CardSourceInfo { label: string; channel: CardSourceChannel; coversContext: boolean; }
+export type CardSourceChannel = "wechat" | "feishu" | "wecom" | "dingtalk" | "mail" | "github" | "cnb" | "gitlab" | "local" | null;
+export interface CardSourceInfo {
+  label: string;
+  channelLabel: string;
+  peer: string;
+  channel: CardSourceChannel;
+  coversContext: boolean;
+  sourceDate?: string;
+  mentionsAttachment?: boolean;
+}
+
+export function sourceChannelFromId(id: string | null | undefined): CardSourceChannel {
+  if (!id) return null;
+  if (id.startsWith("wx3:")) return "wechat";
+  if (id.startsWith("om_")) return "feishu";
+  if (id.startsWith("wecom:")) return "wecom";
+  if (id.startsWith("mail:")) return "mail";
+  if (id.startsWith("dingtalk:") || id.startsWith("dt:")) return "dingtalk";
+  return null;
+}
+
+const RAW_SOURCE_ID_RE = /^(?:wx3:|om_|mail:|wecom:|dingtalk:|dt:|oc_[0-9a-f]{10,}$|ou_[0-9a-f]{10,}$)/i;
 
 function peerFromSourceBody(body: string, prefixRe: RegExp): string {
   const after = body.replace(prefixRe, "").trim();
   if (!after) return "";
-  const tick = after.match(/^(?:[·•]\s*)?`([^`]+)`/);
-  if (tick && !/^(?:wx3:|om_|mail:)/i.test(tick[1])) return tick[1].trim();
-  const firstSeg = stripMetaTokens(after).replace(/^[·•]\s*/, "").trim().split(/\s*[·•]\s*/)[0] ?? "";
-  return firstSeg.replace(/\*\*|`/g, "").replace(/[（(][^）)]*(?:\d{2,4}[-/:]\d{2}|桶|wx3:|om_|mail:)[^）)]*[）)]/g, "") // i18n-ignore: parses AI-written todo markdown
-    .replace(/\s*[·•]\s*(?:\d{4}-)?\d{2}-\d{2}.*$/, "").replace(/\s*(?:\/|[&＆])\s*.*$/, "").trim(); // i18n-ignore: parses AI-written todo markdown
+  for (const m of after.matchAll(/`([^`]+)`/g)) {
+    const candidate = m[1].trim();
+    if (candidate && !RAW_SOURCE_ID_RE.test(candidate)) return candidate;
+  }
+  const segs = stripMetaTokens(after)
+    .replace(/^[·•]\s*/, "")
+    .split(/\s*[·•]\s*/)
+    .map((seg) => seg
+      .replace(/\*\*|`/g, "")
+      .replace(/[（(][^）)]*(?:\d{2,4}[-/:]\d{2}|桶|wx3:|om_|mail:|wecom:|dingtalk:|dt:)[^）)]*[）)]/g, "") // i18n-ignore: parses AI-written todo markdown
+      .replace(/\s*(?:\/|[&＆])\s*.*$/, "") // i18n-ignore: parses AI-written todo markdown
+      .trim())
+    .filter((seg) => Boolean(seg) && !RAW_SOURCE_ID_RE.test(seg) && !/^(?:\d{4}-)?\d{1,2}-\d{1,2}(?:\s+\d{1,2}:\d{2})?$/.test(seg));
+  return segs[0] ?? "";
 }
 
 type ChannelName = keyof ReturnType<typeof tr>["todos"]["channel"];
 // `re` / `prefixRe` match the (Chinese) source markers the AI writes into todo markdown; `name` / `fallback` are display labels.
 const CHANNEL_RULES: Array<{ re: RegExp; prefixRe: RegExp; name: ChannelName | string; fallback?: ChannelName; channel: CardSourceChannel; tailPath?: boolean }> = [
-  { re: /^微信/, prefixRe: /^微信(?:群|私聊)?/, name: "wechat", channel: "wechat" }, // i18n-ignore: source marker in todo markdown
-  { re: /^飞书/, prefixRe: /^飞书(?:群|私聊)?/, name: "feishu", channel: "feishu" }, // i18n-ignore: source marker in todo markdown
-  { re: /^邮件/, prefixRe: /^邮件/, name: "mail", channel: "mail" }, // i18n-ignore: source marker in todo markdown
-  { re: /^CNB/i, prefixRe: /^CNB/i, name: "CNB", channel: "cnb", tailPath: true },
-  { re: /^GitLab/i, prefixRe: /^GitLab/i, name: "GitLab", channel: "gitlab", tailPath: true },
-  { re: /^本地仓库/, prefixRe: /^本地仓库/, name: "repo", fallback: "localRepo", channel: "local", tailPath: true }, // i18n-ignore: source marker in todo markdown
+  { re: /^微信|^WeChat\b/i, prefixRe: /^(?:微信(?:群|私聊)?|WeChat)/i, name: "wechat", channel: "wechat" }, // i18n-ignore: source marker in todo markdown
+  { re: /^飞书|^Lark\b|^Feishu\b/i, prefixRe: /^(?:飞书(?:群|私聊)?|Lark|Feishu)/i, name: "feishu", channel: "feishu" }, // i18n-ignore: source marker in todo markdown
+  { re: /^企业微信|^企微|^WeCom\b/i, prefixRe: /^(?:(?:企业微信|企微)(?:群|私聊)?|WeCom)/i, name: "wecom", channel: "wecom" }, // i18n-ignore: source marker in todo markdown
+  { re: /^钉钉|^DingTalk\b/i, prefixRe: /^(?:钉钉(?:群|私聊)?|DingTalk)/i, name: "dingtalk", channel: "dingtalk" }, // i18n-ignore: source marker in todo markdown
+  { re: /^邮件|^Mail\b/i, prefixRe: /^(?:邮件|Mail)/i, name: "mail", channel: "mail" }, // i18n-ignore: source marker in todo markdown
+  { re: /^GitHub\b/i, prefixRe: /^GitHub/i, name: "GitHub", channel: "github", tailPath: true },
+  { re: /^CNB\b/i, prefixRe: /^CNB/i, name: "CNB", channel: "cnb", tailPath: true },
+  { re: /^GitLab\b/i, prefixRe: /^GitLab/i, name: "GitLab", channel: "gitlab", tailPath: true },
+  { re: /^本地仓库|^Local\s*repo\b/i, prefixRe: /^(?:本地仓库|Local\s*repo)/i, name: "repo", fallback: "localRepo", channel: "local", tailPath: true }, // i18n-ignore: source marker in todo markdown
 ];
 const channelName = (name: string): string => {
   const labels = tr().todos.channel;
   return name in labels ? labels[name as ChannelName] : name;
 };
 
+const SOURCE_DATE_RE = /(?:(20\d{2})[-/])?(0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])(?:\s+\d{1,2}:\d{2})?/;
+const ATTACHMENT_MENTION_RE = /\[(?:文件|图片)\]|<(?:file|image)\b|!\[[^\]]*\]\((?:img_v\d+_|image_)/i; // i18n-ignore: raw message markers
+
+function extractSourceDate(rawSource: string, lines: string[]): string | undefined {
+  const formatMatch = (m: RegExpMatchArray): string => {
+    const mm = m[2].padStart(2, "0");
+    const dd = m[3].padStart(2, "0");
+    return m[1] ? `${m[1]}-${mm}-${dd}` : `${mm}-${dd}`;
+  };
+  if (rawSource) {
+    const m = rawSource.match(SOURCE_DATE_RE);
+    if (m) return formatMatch(m);
+  }
+  for (const raw of lines) {
+    const m = raw.match(SOURCE_DATE_RE);
+    if (m) return formatMatch(m);
+  }
+  return undefined;
+}
+
 export function extractCardSource(lines: string[], sourceIds: string[], context = ""): CardSourceInfo {
   const ctxNorm = context.trim().toLowerCase();
   const covers = (label: string, peer = "") => Boolean(ctxNorm) && (label.toLowerCase().includes(ctxNorm) || (Boolean(peer) && ctxNorm.includes(peer.toLowerCase())));
   const rawSource = lines.map((l) => l.replace(/^\s*(?:-\s*|\*\s+)/, "").trim()).find((l) => SOURCE_RE.test(l))?.replace(SOURCE_RE, "").trim() ?? "";
+  const sourceDate = extractSourceDate(rawSource, lines);
+  const mentionsAttachment = lines.some((l) => ATTACHMENT_MENTION_RE.test(l));
 
+  const trimmedCtx = context.trim();
   if (rawSource) {
     const rule = CHANNEL_RULES.find((r) => r.re.test(rawSource));
     if (rule) {
       let peer = peerFromSourceBody(rawSource, rule.prefixRe);
       if (rule.tailPath && peer.includes("/")) peer = peer.split("/").filter(Boolean).pop() ?? peer;
-      const label = peer ? `${channelName(rule.name)} · ${peer}` : channelName(rule.fallback ?? rule.name);
-      return { label, channel: rule.channel, coversContext: covers(label, peer) };
+      if (!peer && trimmedCtx) peer = trimmedCtx;
+      const appName = channelName(rule.fallback ?? rule.name);
+      const label = peer ? `${channelName(rule.name)} · ${peer}` : appName;
+      return { label, channelLabel: appName, peer, channel: rule.channel, coversContext: covers(label, peer), sourceDate, mentionsAttachment };
     }
   }
   const ch = tr().todos.channel;
-  const withCtx = (name: string) => (context ? `${name} · ${context}` : name);
-  if (sourceIds.some((id) => id.startsWith("wx3:"))) return { label: withCtx(ch.wechat), channel: "wechat", coversContext: Boolean(context) };
-  if (sourceIds.some((id) => id.startsWith("om_"))) return { label: withCtx(ch.feishu), channel: "feishu", coversContext: Boolean(context) };
-  if (sourceIds.some((id) => id.startsWith("mail:"))) return { label: withCtx(ch.mail), channel: "mail", coversContext: Boolean(context) };
-  return context ? { label: context, channel: null, coversContext: true } : { label: "", channel: null, coversContext: false };
-}
-
-export interface CardAiAction { kind: "draft" | "plan" | "ask"; label: string; prompt?: string; }
-export function suggestCardAiAction(title: string, details: string[], extraHints: string[] = []): CardAiAction {
-  const hint = [
-    ...details.map((r) => r.replace(/^\s*(?:-\s*|\*\s+)/, "").trim()).filter((l) => ADVICE_RE.test(l) || AI_RE.test(l)),
-    ...extraHints,
-  ].map(stripMarkdownToPlain).join(" ");
-  const signal = `${title} ${hint}`;
-  const ai = tr().todos.ai;
-  if (/回复|答复|拟稿|起草|通知|催办|同步.*结果|确认.*方式|给.*发/.test(signal)) { // i18n-ignore: keyword detection on todo text
-    return { kind: "draft", label: ai.draft, prompt: ai.draftPrompt(title) };
+  const fromId = (channel: NonNullable<CardSourceChannel>, name: string): CardSourceInfo => ({
+    label: trimmedCtx ? `${name} · ${trimmedCtx}` : name,
+    channelLabel: name,
+    peer: trimmedCtx,
+    channel,
+    coversContext: Boolean(trimmedCtx),
+    sourceDate,
+    mentionsAttachment,
+  });
+  for (const id of sourceIds) {
+    const matched = sourceChannelFromId(id);
+    if (matched === "wechat") return fromId("wechat", ch.wechat);
+    if (matched === "feishu") return fromId("feishu", ch.feishu);
+    if (matched === "wecom") return fromId("wecom", ch.wecom);
+    if (matched === "mail") return fromId("mail", ch.mail);
+    if (matched === "dingtalk") return fromId("dingtalk", ch.dingtalk);
   }
-  if (/清单|议题|方案|评估|排查|修复|准备|筹备|整理|梳理|规划|预约|预订|行程|备忘/.test(signal)) { // i18n-ignore: keyword detection on todo text
-    return { kind: "plan", label: ai.plan, prompt: ai.planPrompt(title) };
-  }
-  return { kind: "ask", label: ai.ask };
+  return trimmedCtx
+    ? { label: trimmedCtx, channelLabel: "", peer: trimmedCtx, channel: null, coversContext: true, sourceDate, mentionsAttachment }
+    : { label: "", channelLabel: "", peer: "", channel: null, coversContext: false, sourceDate, mentionsAttachment };
 }

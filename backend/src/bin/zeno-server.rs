@@ -353,7 +353,8 @@ async fn route(app: &App, request: Request) -> Response {
             let ct = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim();
             // Raw uploads use application/octet-stream: like application/json it is not a CORS-simple type, so a
             // cross-site page cannot send it without a preflight (and `guard` already rejected foreign origins).
-            let want = if upload_session(path).is_some() { "application/octet-stream" } else { "application/json" };
+            let is_raw_upload = upload_session(path).is_some() || path == "/api/todos/attachments/upload";
+            let want = if is_raw_upload { "application/octet-stream" } else { "application/json" };
             if !ct.eq_ignore_ascii_case(want) { return error(415, &format!("Content-Type must be {want}")); }
         }
         Method::GET => {
@@ -440,6 +441,35 @@ async fn route(app: &App, request: Request) -> Response {
             Ok(Some(v)) => json_response(200, v),
             Ok(None) => Response::builder().status(202).body(Body::empty()).unwrap(),
             Err(_) => error(500, "MCP operation failed; check state before retrying"),
+        };
+    }
+    if native_post && path == "/api/todos/attachments/upload" {
+        let params: Vec<_> = form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+        let first = |k| params.iter().find(|(p, v)| p == k && !v.is_empty()).map(|(_, v)| v.clone()).unwrap_or_default();
+        let (domain, todo_id, name) = (first("domain"), first("todo_id"), first("name"));
+        let bytes = match timeout(Duration::from_secs(CHAT_UPLOAD_BODY_TIMEOUT_SECS), to_bytes(request.into_body(), CHAT_UPLOAD_BODY_LIMIT)).await {
+            Ok(Ok(b)) => b,
+            Ok(Err(_)) => return invalid_attachment(413, &zeno::i18n::t(&app.api.root, "err.attachment_too_large", &[])),
+            Err(_) => return error(408, "request body timeout"),
+        };
+        let root = app.api.root.clone();
+        return match tokio::task::spawn_blocking(move || -> std::result::Result<zeno::task_session::InputRef, String> {
+            let trimmed_dom = domain.trim();
+            if trimmed_dom.is_empty() || trimmed_dom == "all" {
+                return Err("domain 必须为单一明确域".into());
+            }
+            let store = zeno::todos::Todos::new(&root);
+            let Some(dom) = store.lookup(trimmed_dom)? else {
+                return Err(format!("unknown domain: {trimmed_dom}"));
+            };
+            let meta = zeno::attachments::store_upload(&root, &dom, &todo_id, &name, &bytes)?;
+            let r = zeno::task_session::InputRef::source_attachment(&meta.source_id, &meta.sha256);
+            let mut resolved = zeno::task_session::resolve_inputs(&root, &dom, &[r])?;
+            resolved.pop().ok_or_else(|| "无法解析上传附件".into())
+        }).await {
+            Ok(Ok(inp)) => json_response(200, json!({"ok": true, "input": inp})),
+            Ok(Err(e)) => invalid_attachment(400, &e),
+            Err(_) => error(500, "attachment upload failed"),
         };
     }
     if native_post && let Some(sid) = upload_session(path) {

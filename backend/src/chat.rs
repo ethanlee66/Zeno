@@ -1176,22 +1176,22 @@ fn bound_todo_block(root: &Path, store: &Todos, dom: &Domain, todo_id: &str) -> 
     let Some(t) = store.get(&dom.id, todo_id)? else { return Ok(String::new()) };
     let loc = crate::runtime::locale(root);
     let mut parts = vec![prompts::tr(loc, "chat.bound.head", &[("todo", &compact_todo_line(loc, &t))])];
-    let details: Vec<String> = t.children.iter().chain(&t.details).map(|l| one_line(l, 200)).filter(|l| !l.is_empty()).take(8).collect();
+    let details: Vec<String> = t.children.iter().chain(&t.details).map(|l| crate::untrusted::line_full(l)).filter(|l| !l.is_empty()).collect();
     if !details.is_empty() { parts.push(details.join("\n")); }
     if let Some(art) = artifacts::get(root, &dom.id, &t.id).ok().flatten() {
         let body = art.runs.iter().find(|r| art.active_run_id.as_deref() == Some(r.run_id.as_str())).or_else(|| art.runs.last())
             // Artifacts quote session-written text (final messages, DELIVERY.md, verification reports): fenced as data.
-            .map(|r| prompts::tr(loc, "chat.bound.run", &[("title", &crate::untrusted::line(&r.title, 120)), ("kind", &r.kind), ("body", &format!("{}\n{}\n{}",
-                crate::untrusted::BEGIN, crate::untrusted::text(&clip(&r.markdown, 1200, prompts::text(loc, "chat.clipped"))).trim_end(), crate::untrusted::END))])).unwrap_or_default();
+            .map(|r| prompts::tr(loc, "chat.bound.run", &[("title", &crate::untrusted::line_full(&r.title)), ("kind", &r.kind), ("body", &format!("{}\n{}\n{}",
+                crate::untrusted::BEGIN, crate::untrusted::text(&r.markdown).trim_end(), crate::untrusted::END))])).unwrap_or_default();
         parts.push(prompts::tr(loc, "chat.bound.artifact", &[("status", &art.status), ("body", &body)]));
     }
     let (mut ctx, day) = (Context::new(root), date());
-    let msg_ctx: Vec<Value> = t.source_ids.iter().filter(|id| !id.starts_with("id:")).take(3)
+    let msg_ctx: Vec<Value> = t.source_ids.iter().filter(|id| !id.starts_with("id:"))
         .filter_map(|sid| ctx.query(day.clone(), &dom.id, sid).ok().and_then(|(c, v)| (c == 200).then_some(v))).collect();
     if !msg_ctx.is_empty() {
         parts.push(prompts::tr(loc, "chat.bound.context", &[("context", &serde_json::to_string(&msg_ctx).unwrap_or_else(|_| "[]".into()))]));
     }
-    Ok(clip(&parts.join("\n\n"), 3500, prompts::text(loc, "chat.clipped")))
+    Ok(parts.join("\n\n"))
 }
 
 fn build_system_context(root: &Path, domain: &str, todo_id: Option<&str>, mem: &crate::memory::ChatMemory) -> Result<SystemContext> {

@@ -86,7 +86,7 @@ function LocalFileChip({ path, label }: { path: string; label?: string }) {
   };
 
   return (
-    <span className="group/file inline-flex max-w-full items-center align-baseline rounded-md bg-blue-50/90 text-blue-700 ring-1 ring-inset ring-blue-200/80 transition hover:bg-blue-100/80 hover:ring-blue-300/90">
+    <span className="group/file inline-flex max-w-full items-center align-baseline rounded-md border border-blue-200/80 bg-blue-50/90 text-blue-700 transition hover:border-blue-300/90 hover:bg-blue-100/80">
       <Tooltip content={tx.clickToOpen(normalizedPath)} className="max-w-md break-all">
         <button
           type="button"
@@ -118,7 +118,7 @@ function LocalFileChip({ path, label }: { path: string; label?: string }) {
 const shortHref = (href: string) => (href.length > 52 ? `${href.slice(0, 49)}…` : href);
 const PlainLink = ({ label }: { label: ReactNode }) => <span className="wrap-anywhere font-medium text-blue-600 underline decoration-blue-300 underline-offset-2">{label}</span>;
 const PlainFile = ({ path, label }: { path: string; label?: string }) => (
-  <span className="inline-flex max-w-full items-center gap-1 rounded-md bg-blue-50/90 px-1.5 py-0.5 align-baseline text-[0.92em] font-medium leading-snug text-blue-700 ring-1 ring-inset ring-blue-200/80">
+  <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-blue-200/80 bg-blue-50/90 px-1.5 py-0.5 align-baseline text-xs font-medium leading-snug text-blue-700">
     <FileTypeIcon ext={getFileExtension(path)} />
     <span className="min-w-0 break-words">{extractFileDisplayName(path, label)}</span>
   </span>
@@ -138,7 +138,7 @@ export function renderInlineRich(text: string, onMessageId?: (id: string) => voi
       if (onMessageId && !plain && MESSAGE_ID_RE.test(code)) {
         return (
           <Tooltip key={idx} content={tr().misc.richText.viewContext(code)}>
-            <button type="button" aria-label={tr().misc.richText.viewOriginal(code)} onClick={(e) => { e.stopPropagation(); onMessageId(code); }} className="inline-flex items-center gap-0.5 rounded bg-pill px-1.5 py-0.5 align-baseline text-2xs font-medium text-stone-600 ring-1 ring-inset ring-border-default transition hover:bg-pill-hover hover:text-stone-900">
+            <button type="button" aria-label={tr().misc.richText.viewOriginal(code)} onClick={(e) => { e.stopPropagation(); onMessageId(code); }} className="inline-flex items-center gap-0.5 rounded border border-border-default bg-pill px-1.5 py-0.5 align-baseline text-2xs font-medium text-stone-600 transition hover:bg-pill-hover hover:text-stone-900">
               <MessageSquareText className="h-3 w-3 shrink-0" />{tr().misc.richText.original}
             </button>
           </Tooltip>
@@ -147,7 +147,7 @@ export function renderInlineRich(text: string, onMessageId?: (id: string) => voi
       if (isLikelyLocalFilePath(code, false)) {
         return plain ? <PlainFile key={idx} path={code} /> : <LocalFileChip key={idx} path={code} />;
       }
-      return <code key={idx} className="rounded bg-pill px-1.5 py-0.5 font-mono text-xs font-medium text-stone-800 ring-1 ring-inset ring-border-subtle">{code}</code>;
+      return <code key={idx} className="mx-[1.5px] rounded-[5px] border border-stone-200/75 bg-stone-100/75 px-1.5 py-[1px] font-mono text-xs font-normal text-stone-700">{code}</code>;
     }
     if (part.startsWith("[") && part.endsWith(")")) {
       const m = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);

@@ -32,10 +32,10 @@ interface TodoActionsMenuProps {
   item: TodoItem; busy?: boolean;
   onSetDue: (item: TodoItem, due: string | null) => void;
   onSetSnooze: (item: TodoItem, snooze: string | null) => void;
-  variant?: "button"; only?: "due" | "snooze"; label?: ReactNode;
+  variant?: "button" | "icon"; only?: "due" | "snooze"; label?: ReactNode;
 }
 
-export function TodoActionsMenu({ item, busy, onSetDue, onSetSnooze, only, label }: TodoActionsMenuProps) {
+export function TodoActionsMenu({ item, busy, onSetDue, onSetSnooze, variant = "button", only, label }: TodoActionsMenuProps) {
   const t = useT();
   const tb = t.todos.bits;
   const [open, setOpen] = useState(false);
@@ -65,9 +65,15 @@ export function TodoActionsMenu({ item, busy, onSetDue, onSetSnooze, only, label
     <Popover open={open} onOpenChange={handleOpenChange}>
       <Tooltip content={triggerTip} disabled={open}>
         <PopoverTrigger asChild>
-          <Button variant="secondary" size="sm" disabled={busy} onClick={(e) => e.stopPropagation()}>
-            {label ?? (<><CalendarClock className="h-3.5 w-3.5" />{tb.dueSlashSnooze}</>)}
-          </Button>
+          {variant === "icon" ? (
+            <Button variant="ghost" size="icon-sm" aria-label={triggerTip} disabled={busy} onClick={(e) => e.stopPropagation()} className="text-stone-500 hover:text-stone-900">
+              {label ?? <CalendarClock className="h-3.5 w-3.5" />}
+            </Button>
+          ) : (
+            <Button variant="secondary" size="sm" disabled={busy} onClick={(e) => e.stopPropagation()}>
+              {label ?? (<><CalendarClock className="h-3.5 w-3.5" />{tb.dueSlashSnooze}</>)}
+            </Button>
+          )}
         </PopoverTrigger>
       </Tooltip>
 

@@ -26,6 +26,8 @@ pub const CREATED_BY_AUTO_TRIAGE: &str = "auto_triage";
 pub const CREATED_BY_SPAWN: &str = "ask_zeno_spawn";
 /// The owner's one-click draft from the console detail pane (`/api/proposals/session/draft`).
 pub const CREATED_BY_DETAIL_PANE: &str = "detail_pane";
+/// Inline Todo ADE workbench session started directly from a todo's composer (`/api/proposals/session/todo-send`).
+pub const CREATED_BY_TODO_ADE: &str = "todo_ade";
 
 const MAX_PROPOSALS_PER_DOMAIN: usize = 80;
 const AUTO_AUDIT_LOG: &str = "state/proposals/auto_triage.log";
@@ -39,7 +41,7 @@ thread_local! {
 }
 const MIN_IDLE_HARVEST_GRACE_SECS: i64 = 120;
 const SESSION_LIVE_TTL: Duration = Duration::from_secs(20);
-use crate::untrusted::{self, line as untrusted_line};
+use crate::untrusted;
 
 type LiveCache = HashMap<(PathBuf, String, String), (Instant, bool)>;
 static PROPOSAL_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -133,16 +135,9 @@ pub struct SessionExecutionReceipt {
     /// Session branch tip at harvest time, so merge watch survives branch / worktree deletion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head_sha: Option<String>,
-    /// Real git worktree directory resolved by the coding loop (`verify::git_snap`), not the base ref.
+    /// Real git worktree directory, not the base ref.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
-    /// Light coding-loop summary mirrored from `state/verifications/…` (full record lives there).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub verification_state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub verification_verdict: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub risk_tier: Option<String>,
     /// Design-first phase: `design` → `design_ready` → (`dispatching`) → `implementing`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub design_phase: Option<String>,
@@ -156,6 +151,9 @@ pub struct SessionExecutionReceipt {
     /// Session directory prepared at approval (task-session cards); harvest archives its `deliverables/`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_dir: Option<String>,
+    /// External read-only `inputs/` directory prepared at approval for code (`worktree` / `repo`) sessions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inputs_dir: Option<String>,
     /// Archived deliverables manifest + `DELIVERY.md` status (download: `/api/deliverables/<domain>/<id>/<index>`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivery: Option<TaskDelivery>,
@@ -169,14 +167,8 @@ pub struct SessionExecutionReceipt {
 }
 
 impl SessionExecutionReceipt {
-    /// The session ended `failed` / `cancelled`: it gets no post-session QA (owner decision 2026-12-15), only the
-    /// plain "session finished" notice.
     pub fn session_failed(&self) -> bool { matches!(self.session_status.as_deref(), Some("failed" | "cancelled")) }
 }
-
-/// Fields `verify` mirrors onto the receipt after each state change.
-#[derive(Clone, Debug, Default)]
-pub struct VerificationSummary { pub state: Option<String>, pub verdict: Option<String>, pub risk_tier: Option<String>, pub worktree_path: Option<String> }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -691,15 +683,11 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
     let source_attachments = if todo_id.is_some() {
         let mut sids = todo_sources;
         for sid in &input.source_ids { if !sids.contains(sid) { sids.push(sid.clone()); } }
-        let reference = |sid: &str| crate::attachments::reference(root, sid, &domain);
-        let (auto, mut notes) = task_session::source_attachment_inputs(root, &sids, &inputs, reference);
-        inputs.extend(auto);
-        // Files sent as separate messages of the same chat (§11.9), with their own budget.
         let text = format!("{todo_text}\n{clean_title}\n{task}");
-        let siblings = crate::attachments::sibling_sources(root, &domain, &sids, &text);
-        let (more, more_notes) = task_session::source_attachment_inputs(root, &siblings, &inputs, reference);
-        inputs.extend(more);
-        notes.extend(more_notes);
+        let (auto, notes) = task_session::collect_todo_attachments(
+            root, &domain, &sids, &text, &inputs, |sid| crate::attachments::reference(root, sid, &domain),
+        );
+        inputs.extend(auto);
         notes
     } else { vec![] };
 
@@ -897,10 +885,10 @@ pub fn propose_auto_session(root: &Path, bound: Option<&crate::mcp::binding::Bou
     if !artifacts::valid_todo_id(&todo_id) { return Ok(refused("todo_id 格式无效")); }
     let Some(todo) = store.get(&domain, &todo_id)? else { return Ok(refused(format!("todo_id {todo_id} 不属于域 {domain} 或不存在"))); };
     if todo.done || todo.rejected { return Ok(skipped("todo_closed", "该待办已完成或已驳回，不再起草任务会话卡片", json!({"todo_id": todo_id}))); }
-    let (summary, reason) = (untrusted_line(&input.summary, 600), untrusted_line(&input.reason, 200));
+    let (summary, reason) = (untrusted::line_full(&input.summary), untrusted::line_full(&input.reason));
     let mut source_ids: Vec<String> = vec![];
     for sid in input.source_ids.iter().chain(todo.source_ids.iter()).map(|s| s.trim()) {
-        if valid_source_id(sid) && !source_ids.iter().any(|x| x == sid) && source_ids.len() < 10 { source_ids.push(sid.into()); }
+        if valid_source_id(sid) && !source_ids.iter().any(|x| x == sid) { source_ids.push(sid.into()); }
     }
     let target = match pick_auto_target(root, &domain, input.repo.trim(), &format!("{}\n{summary}", todo.text))? {
         Ok(t) => t, Err(msg) => return Ok(skipped("no_repo", msg, json!({"todo_id": todo_id}))),
@@ -1053,24 +1041,68 @@ fn todo_brief(loc: Locale, title: &str, summary: Option<&str>, details: &[String
     let mut bg = vec![];
     let task = match summary {
         Some(summary) => {
-            bg.push(prompts::tr(loc, "session.bg.title", &[("title", &untrusted_line(title, 120))]));
-            if !summary.trim().is_empty() { bg.push(prompts::tr(loc, "session.auto.summary", &[("summary", &untrusted_line(summary, 600))])); }
+            bg.push(prompts::tr(loc, "session.bg.title", &[("title", &untrusted::line_full(title))]));
+            if !summary.trim().is_empty() { bg.push(prompts::tr(loc, "session.auto.summary", &[("summary", &untrusted::line_full(summary))])); }
             t("session.task.auto").to_string()
         }
-        None => prompts::tr(loc, "session.task.todo", &[("title", &untrusted_line(title, 120))]),
+        None => prompts::tr(loc, "session.task.todo", &[("title", &untrusted::line_full(title))]),
     };
-    let detail_take = if summary.is_some() { 6 } else { 10 };
-    for (heading, items, take, cap) in [(t("session.auto.details"), details, detail_take, 200), (t("session.auto.messages"), msg_snippets, 3, 400)] {
-        if !items.is_empty() {
-            let mut chunk = heading.to_string();
-            for line in items.iter().take(take) { chunk.push_str(&format!("- {}\n", untrusted_line(line.trim_start_matches("- "), cap))); }
-            bg.push(chunk);
+    if !details.is_empty() {
+        let mut chunk = t("session.auto.details").to_string();
+        for line in details {
+            let cleaned = untrusted::line_full(line.trim_start_matches("- "));
+            if !cleaned.is_empty() { chunk.push_str(&format!("- {cleaned}\n")); }
         }
+        bg.push(chunk);
+    }
+    if !msg_snippets.is_empty() {
+        let mut chunk = t("session.auto.messages").to_string();
+        for snippet in msg_snippets {
+            let defused = untrusted::text(snippet.trim_start_matches("- ").trim());
+            let mut lines = defused.lines();
+            if let Some(first) = lines.next() {
+                chunk.push_str(&format!("- {}\n", first.trim()));
+                for rest in lines {
+                    chunk.push_str(&format!("  {rest}\n"));
+                }
+            }
+        }
+        bg.push(chunk);
     }
     if let Some((a_title, markdown)) = analysis {
-        bg.push(prompts::tr(loc, "session.bg.analysis", &[("title", &untrusted_line(a_title, 80)), ("markdown", &clip(&untrusted::text(markdown), 1200))]));
+        bg.push(prompts::tr(loc, "session.bg.analysis", &[("title", &untrusted::line_full(a_title)), ("markdown", &untrusted::text(markdown))]));
     }
     (task, bg)
+}
+
+fn format_context_msg_line(m: &Value, cited: bool) -> Option<String> {
+    let content = s(&m["content"]);
+    if content.trim().is_empty() { return None; }
+    let id = s(&m["id"]);
+    let ts = s(&m["timestamp"]);
+    let sender = if m["direction"] == "out" {
+        let snd = s(&m["sender"]);
+        if snd.trim().is_empty() { "我".into() } else { format!("{snd}(我)") }
+    } else {
+        let snd = s(&m["sender"]);
+        if snd.trim().is_empty() { "对方".into() } else { snd }
+    };
+    let tag = if cited { " [当前引用]" } else { "" };
+    let head = match (!ts.trim().is_empty(), !id.trim().is_empty()) {
+        (true, true) => format!("[{ts} · {id}]{tag} {sender}: "),
+        (true, false) => format!("[{ts}]{tag} {sender}: "),
+        (false, true) => format!("[{id}]{tag} {sender}: "),
+        (false, false) => format!("{sender}{tag}: "),
+    };
+    let mut lines = content.lines();
+    let first = lines.next().unwrap_or("");
+    let mut out = format!("{head}{first}");
+    for rest in lines {
+        out.push('\n');
+        out.push_str("    ");
+        out.push_str(rest);
+    }
+    Some(out)
 }
 
 /// Builds and stores a `pending_approval` task-session proposal for a todo without any HTTP layer.
@@ -1100,11 +1132,51 @@ pub fn draft_proposal(root: &Path, input: DraftInput) -> Result<std::result::Res
     let mut msg_snippets = vec![];
     if !source_ids.is_empty() {
         let (mut ctx, day) = (Context::new(root), events::date());
-        for sid in source_ids.iter().filter(|id| !id.starts_with("id:")).take(3) {
+        let mut seen_msg_ids = std::collections::HashSet::new();
+        for sid in source_ids.iter().filter(|id| !id.starts_with("id:")) {
             if let Ok((200, doc)) = ctx.query(day.clone(), &domain, sid) {
                 let m = &doc["message"];
-                let content: String = s(&m["content"]).chars().take(400).collect();
-                if !content.trim().is_empty() { msg_snippets.push(format!("[{sid}] {} / {}: {content}", s(&m["chat_name"]), s(&m["sender"]))); }
+                let before = doc["before"].as_array().cloned().unwrap_or_default();
+                let after = doc["after"].as_array().cloned().unwrap_or_default();
+                let chat_name = s(&m["chat_name"]);
+                let channel = s(&m["channel"]);
+                if before.is_empty() && after.is_empty() {
+                    let content = s(&m["content"]);
+                    if !content.trim().is_empty() && seen_msg_ids.insert(sid.clone()) {
+                        msg_snippets.push(format!("[{sid}] {} / {}: {content}", chat_name, s(&m["sender"])));
+                    }
+                } else {
+                    let mut thread_lines = Vec::new();
+                    for bm in &before {
+                        let bid = s(&bm["id"]);
+                        if (bid.is_empty() || seen_msg_ids.insert(bid))
+                            && let Some(l) = format_context_msg_line(bm, false)
+                        {
+                            thread_lines.push(format!("  {l}"));
+                        }
+                    }
+                    seen_msg_ids.insert(sid.clone());
+                    if let Some(l) = format_context_msg_line(m, true) {
+                        thread_lines.push(format!("  {l}"));
+                    }
+                    for am in &after {
+                        let aid = s(&am["id"]);
+                        if (aid.is_empty() || seen_msg_ids.insert(aid))
+                            && let Some(l) = format_context_msg_line(am, false)
+                        {
+                            thread_lines.push(format!("  {l}"));
+                        }
+                    }
+                    if !thread_lines.is_empty() {
+                        let head_label = match (!channel.is_empty(), !chat_name.is_empty()) {
+                            (true, true) => format!("[{sid}] {channel} · {chat_name}（含前后对话脉络）："),
+                            (_, true) => format!("[{sid}] {chat_name}（含前后对话脉络）："),
+                            (true, false) => format!("[{sid}] {channel}（含前后对话脉络）："),
+                            (false, false) => format!("[{sid}] 对话上下文："),
+                        };
+                        msg_snippets.push(format!("{head_label}\n{}", thread_lines.join("\n")));
+                    }
+                }
             }
         }
     }
@@ -1175,7 +1247,7 @@ fn attach_session_artifact(root: &Path, doc: &ActionProposal, parsed: Option<&Pa
         if !r.external_refs.is_empty() {
             md.push_str(&format!("- **关联外部事项**：{}\n", r.external_refs.iter().map(|e| format!("`{e}`")).collect::<Vec<_>>().join(" · ")));
         }
-        let body = p.latest_text.as_deref().map(|t| clip(t, 1500)).unwrap_or_else(|| "（会话未输出最终文本总结，请在任务执行器中查看详情）".into());
+        let body = p.latest_text.as_deref().map(str::to_string).unwrap_or_else(|| "（会话未输出最终文本总结，请在任务执行器中查看详情）".into());
         md.push_str(&format!("\n### 执行结论\n\n{body}\n\n> 请核实代码变更 / 测试 / 合并或对外回复是否均已落实，再确认闭环该待办。\n"));
         (format!("会话执行结果：{}", r.title), "session-harvest")
     } else { (format!("任务会话：{}", r.title), "session-dispatch") };
@@ -1202,15 +1274,11 @@ fn attach_delivery(root: &Path, doc: &mut ActionProposal, md: Option<&str>, last
 }
 
 const DESIGN_PLAN_MAX: usize = 8000;
-/// Cap of the session's full final message kept for the verification page (`receipt.result_summary` stays short).
-pub const SESSION_SUMMARY_MAX: usize = 8000;
-
-/// `state/proposals/<domain>/<id>.summary.md`: the session's last assistant message (redacted, capped), refreshed on
+/// `state/proposals/<domain>/<id>.summary.md`: the session's last assistant message (redacted), refreshed on
 /// every harvest and rework harvest (not `*.json`, so listings never load it).
 fn session_summary_path(root: &Path, domain: &str, id: &str) -> PathBuf { domain_dir(root, domain).join(format!("{id}.summary.md")) }
 fn write_session_summary(root: &Path, domain: &str, id: &str, text: Option<&str>) {
-    // Keep the end: the session's final message closes with its per-item self-check list.
-    let body = text.map(|t| util::clip_middle(providers::redact_secrets(t).trim(), SESSION_SUMMARY_MAX)).unwrap_or_default();
+    let body = text.map(|t| providers::redact_secrets(t).trim().to_string()).unwrap_or_default();
     let _ = util::atomic_write(&session_summary_path(root, domain, id), body.as_bytes());
 }
 /// Full final message of the card's session (falls back to the short `result_summary` for cards harvested before
@@ -1235,12 +1303,21 @@ fn repo_requires_design(root: &Path, repo_path: &str) -> bool {
 /// closing self-check (`checks`: the repository's check commands, also computed at dispatch; may be empty).
 /// Cards drafted before task sessions keep their baked prompt (they never get a reference block).
 fn dispatch_prompt_with(loc: Locale, p: &SessionProposalPayload, reference: &str, checks: &[String]) -> String {
+    dispatch_prompt_with_inputs(loc, p, reference, checks, None)
+}
+fn dispatch_prompt_with_inputs(
+    loc: Locale,
+    p: &SessionProposalPayload,
+    reference: &str,
+    checks: &[String],
+    code_inputs_dir: Option<&Path>,
+) -> String {
     let mut out = String::new();
     if p.design_first { out.push_str(prompts::text(loc, "session.design_first")); }
     out.push_str(&p.prompt);
     if p.task_session_version >= task_session::VERSION {
         out.push_str(reference);
-        out.push_str(&task_session::closing_sections(loc, p.kind(), &p.acceptance, &p.inputs, checks));
+        out.push_str(&task_session::closing_sections_with_inputs(loc, p.kind(), &p.acceptance, &p.inputs, checks, code_inputs_dir));
     }
     out
 }
@@ -1347,13 +1424,25 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
     };
     if let Err(e) = task_session::check_group_inputs(doc.group_id.as_deref(), &doc.payload.inputs) { return Ok(crate::api::error(400, e)); }
     // Session directory + inputs are created only now, never at draft time (design §2.3).
-    let session_dir = if doc.payload.is_session_dir() {
+    // Code / worktree cards with attachments also get a read-only external `inputs/` sidecar directory outside the
+    // repository so screenshots, logs and documents reach the runner without polluting `git status`.
+    let (session_dir, code_inputs_dir) = if doc.payload.is_session_dir() {
         let private = Path::new(&repo.path) == projects::session_workspace_dir(root, &domain, &id);
         match task_session::prepare_workspace(root, &domain, Path::new(&repo.path), &doc.payload.inputs, private) {
-            Ok(inputs) => { doc.payload.inputs = inputs; Some(repo.path.clone()) }
+            Ok(inputs) => { doc.payload.inputs = inputs; (Some(repo.path.clone()), None) }
             Err(e) => return Ok(crate::api::error(400, e)),
         }
-    } else { None };
+    } else if doc.payload.task_session_version >= task_session::VERSION && !doc.payload.inputs.is_empty() {
+        let sidecar = projects::session_workspace_dir(root, &domain, &id).join(task_session::INPUTS_DIR);
+        match task_session::prepare_inputs_dir(root, &domain, &sidecar, &doc.payload.inputs, true) {
+            Ok(inputs) => {
+                let dir = (!inputs.is_empty()).then_some(sidecar);
+                doc.payload.inputs = inputs;
+                (None, dir)
+            }
+            Err(e) => return Ok(crate::api::error(400, e)),
+        }
+    } else { (None, None) };
     doc.content_hash = compute_content_hash(&domain, &doc.payload);
     doc.status = "executing".into();
     doc.last_error = None;
@@ -1365,22 +1454,30 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
     let reference = reference_block(root, &domain, &doc.payload);
     let checks = session_check_commands(root, &doc.payload, &repo);
     let requested_runner = non_empty_value(&body["runner_id"]);
+    let reuse_wt = non_empty_value(&body["reuse_worktree_path"])
+        .filter(|p| Path::new(p).is_dir());
+    let reuse_br = non_empty_value(&body["reuse_branch"]);
+    let inputs_dir_str = code_inputs_dir.as_ref().map(|p| p.to_string_lossy().into_owned());
     let req = StartSessionRequest {
-        workspace_path: repo.path.clone(),
+        workspace_path: reuse_wt.clone().unwrap_or_else(|| repo.path.clone()),
         repo_path: Some(repo.path.clone()),
         project_title: Some(if session_dir.is_some() { format!("{} · {}", repo.name, clip(&doc.payload.title, 40)) } else { repo.name.clone() }),
         title: doc.payload.title.clone(),
-        prompt: dispatch_prompt_with(crate::runtime::locale(root), &doc.payload, &reference, &checks),
+        prompt: dispatch_prompt_with_inputs(crate::runtime::locale(root), &doc.payload, &reference, &checks, code_inputs_dir.as_deref()),
         workspace_kind: doc.payload.workspace_kind.clone(),
         design_only: doc.payload.design_first,
-        use_worktree: doc.payload.use_worktree,
+        use_worktree: if reuse_wt.is_some() { false } else { doc.payload.use_worktree },
         base_ref: doc.payload.base_ref.clone(),
-        branch: doc.payload.branch.clone(),
+        branch: reuse_br.clone().or_else(|| doc.payload.branch.clone()),
         provider: doc.payload.provider.clone(),
         model: doc.payload.model.clone(),
         model_options: doc.payload.model_options.clone(),
         open_app: doc.payload.open_app,
         permission_mode: non_empty_str(Some(&doc.payload.permission_mode)).map(str::to_string),
+        domain: Some(domain.clone()),
+        todo_id: doc.todo_id.clone(),
+        display_prompt: non_empty_value(&body["display_prompt"]),
+        inputs_dir: inputs_dir_str.clone(),
     };
     match runners::start_session(root, requested_runner.as_deref(), &req) {
         Ok(res) => {
@@ -1409,10 +1506,11 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
             }
             doc.receipt = Some(SessionExecutionReceipt {
                 runner_id: res.runner_id, session_id: res.session_id, project_id: res.project_id, title: res.title, link: res.link,
-                repo_path: repo.path, worktree: res.base_ref, branch: res.branch, provider: res.provider,
+                repo_path: repo.path, worktree: res.base_ref, branch: res.branch.or(reuse_br), provider: res.provider,
                 model: res.model, todo_moved, app_opened: res.app_opened, executed_at: now, base_sha,
-                worktree_path: res.worktree_path,
+                worktree_path: res.worktree_path.or(reuse_wt),
                 design_phase: doc.payload.design_first.then(|| "design".into()), session_dir,
+                inputs_dir: inputs_dir_str,
                 reference_block: (!reference.is_empty()).then_some(reference), ..Default::default()
             });
             if doc.spawn.is_none() && doc.group_id.is_none()
@@ -1592,18 +1690,24 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, parsed: &ParsedSessionRe
     if let Some(tid) = non_empty_str(doc.todo_id.as_deref()).filter(|_| !parsed.external_refs.is_empty()) {
         let _ = Todos::new(root).update(domain, tid, &json!({"add_external_refs": parsed.external_refs}));
     }
+    if doc.created_by == CREATED_BY_TODO_ADE
+        && let Some(tid) = non_empty_str(doc.todo_id.as_deref())
+        && let Some(text) = parsed.latest_text.as_deref().map(util::clean).filter(|t| !t.is_empty())
+    {
+        let has_open_draft = crate::outbox::list_filtered(root, Some(domain), Some("draft"), Some(tid)).is_ok_and(|l| !l.is_empty());
+        if !has_open_draft {
+            let line1 = text.lines().find(|l| !l.trim().is_empty()).unwrap_or(&text);
+            let branch_prefix = doc.receipt.as_ref().and_then(|r| r.branch.as_deref()).filter(|b| !b.is_empty()).map(|b| format!("`{b}` · ")).unwrap_or_default();
+            let _ = Todos::new(root).upsert_workbench_note(domain, tid, &format!("{branch_prefix}{}", clip(line1, 140)));
+        }
+    }
     let receipt = doc.receipt.as_ref().unwrap();
     events::log(root, &format!("Task session harvested (domain={domain}, proposal_id={id}, session_id={}, status={})", receipt.session_id, parsed.normalized_status));
 
     // Design plans always notify ("方案待审"); otherwise the coding loop keeps the harvest silent (§8 decision 4).
     // Session-directory deliveries stay silent only while an automatic non-code review follows (the verdict notifies).
     // Auto-started cards are always reviewed (design §15.2 step 3): the verdict notifies.
-    // A failed / cancelled session gets no QA, so its plain notice always goes out.
-    let silent = !receipt.session_failed() && (crate::auto_mode::forces_review(&doc) || match &delivery_md {
-        Some(_) => crate::verify::config::general_silent_harvest(root, domain),
-        None => crate::verify::config::silent_harvest(root, domain, &receipt.repo_path),
-    });
-    if notify_owner && (design_ready || !silent) {
+    if notify_owner {
         notify_session_finished(root, &doc, parsed.latest_text.as_deref());
     }
     Ok(Some(doc))
@@ -1639,20 +1743,7 @@ pub fn notify_session_finished(root: &Path, doc: &ActionProposal, full_summary: 
     crate::bot::push_session_finished(root, doc, &label, st_label, final_summary);
 }
 
-/// Mirrors the coding-loop light summary onto the receipt (locked, best-effort).
-pub fn set_verification_summary(root: &Path, domain: &str, id: &str, sum: VerificationSummary) {
-    with_locked_proposal(root, domain, id, false, |doc| {
-        let Some(r) = doc.receipt.as_mut() else { return false };
-        let before = (r.verification_state.clone(), r.verification_verdict.clone(), r.risk_tier.clone(), r.worktree_path.clone());
-        r.verification_state = sum.state.clone();
-        r.verification_verdict = sum.verdict.clone();
-        if sum.risk_tier.is_some() { r.risk_tier = sum.risk_tier.clone(); }
-        if sum.worktree_path.is_some() { r.worktree_path = sum.worktree_path.clone(); }
-        before != (r.verification_state.clone(), r.verification_verdict.clone(), r.risk_tier.clone(), r.worktree_path.clone())
-    });
-}
-
-/// Re-harvest after a coding-loop rework round (the receipt was already harvested once): refresh the final
+/// Re-harvest after a rework round (the receipt was already harvested once): refresh the final
 /// summary / status / pinned head and attach the new result to the todo. Caller verified the round finished.
 pub fn persist_rework_harvest(root: &Path, domain: &str, id: &str, snap: &SessionSnapshot) -> Result<Option<ActionProposal>> {
     let Some(parsed) = parse_finished_snapshot(snap, "1970-01-01T00:00:00+00:00") else { return Ok(None) };
@@ -1728,7 +1819,7 @@ pub(crate) fn probe_session(root: &Path, p: &ActionProposal) -> Option<SessionSn
 
 /// One card of the harvest (`p` as read before probing, `snap` its runner snapshot): when the session finished,
 /// persists the result (notifying the owner, see [`persist_harvest`]) and returns the harvest row `{domain,
-/// proposal_id, todo_id, session_id, session_status, design_ready, verify_deferred, delivery_*}` that drives the
+/// proposal_id, todo_id, session_id, session_status, design_ready, session_failed, delivery_*}` that drives the
 /// post-harvest hooks (`events::after_harvest`). `None` when still running or already harvested by someone else.
 pub(crate) fn harvest_probed(root: &Path, p: &ActionProposal, snap: &SessionSnapshot, dry: bool) -> Option<Value> {
     let r = harvest_target(p)?;
@@ -1740,13 +1831,8 @@ pub(crate) fn harvest_probed(root: &Path, p: &ActionProposal, snap: &SessionSnap
     let mut r = row(&doc.id, &doc.todo_id);
     let design_ready = doc.receipt.as_ref().is_some_and(|r| r.design_phase.as_deref() == Some("design_ready"));
     r["design_ready"] = json!(design_ready);
-    let repo_path = doc.receipt.as_ref().map(|r| r.repo_path.as_str()).unwrap_or_default();
-    let delivered = doc.receipt.as_ref().is_some_and(|r| r.delivery.is_some());
-    let auto = crate::auto_mode::forces_review(&doc)
-        || if delivered { crate::verify::config::general_enabled_for(root, domain) } else { crate::verify::config::auto_enabled_for_repo(root, domain, repo_path) };
-    // Failed / cancelled sessions get no QA (the harvest notice already went out).
     let failed = doc.receipt.as_ref().is_some_and(SessionExecutionReceipt::session_failed);
-    r["verify_deferred"] = json!(!design_ready && !failed && auto);
+    r["session_failed"] = json!(failed);
     if let Some(d) = doc.receipt.as_ref().and_then(|r| r.delivery.as_ref()) { r["delivery_files"] = json!(d.files.len()); r["delivery_md"] = json!(d.delivery_md); }
     Some(r)
 }
@@ -1819,9 +1905,16 @@ pub fn session_events_api(root: &Path, domain: &str, id: &str, after_seq: u64, l
     if target.managed {
         let meta = runners::managed_cli::read_meta(root, &target.session_id)?;
         let turn_count = meta.as_ref().map_or(1, |m| m.turn_count);
-        let snap = runners::managed_cli::poll_status(root, &target.session_id, 20)?;
+        let snap = runners::managed_cli::poll_status(root, &target.session_id, 50)?;
         let events = runners::events::read_events(root, &target.session_id, after_seq, cap);
-        let summary = read_session_summary(root, &target.proposal);
+        let mut proposal = target.proposal;
+        if !runners::is_active(&snap) && harvest_target(&proposal).is_some()
+            && let Some(row) = harvest_probed(root, &proposal, &snap, false)
+        {
+            let _ = crate::events::after_harvest_immediate(root, &row);
+            proposal = read_proposal(root, &proposal.domain, &proposal.id)?.unwrap_or(proposal);
+        }
+        let summary = read_session_summary(root, &proposal);
         return Ok((200, json!({
             "ok": true,
             "session_id": target.session_id,
@@ -1830,22 +1923,29 @@ pub fn session_events_api(root: &Path, domain: &str, id: &str, after_seq: u64, l
             "turn_count": turn_count,
             "snapshot": snap,
             "events": events,
-            "proposal": target.proposal,
+            "proposal": proposal,
             "summary": summary,
         })));
     }
-    match runners::poll_status(root, runner_opt(&target.runner_id), &target.session_id, 20, 15.0) {
+    match runners::poll_status(root, runner_opt(&target.runner_id), &target.session_id, 50, 15.0) {
         Ok(snap) => {
-            let summary = read_session_summary(root, &target.proposal);
+            let mut proposal = target.proposal;
+            if !runners::is_active(&snap) && harvest_target(&proposal).is_some()
+                && let Some(row) = harvest_probed(root, &proposal, &snap, false)
+            {
+                let _ = crate::events::after_harvest_immediate(root, &row);
+                proposal = read_proposal(root, &proposal.domain, &proposal.id)?.unwrap_or(proposal);
+            }
+            let summary = read_session_summary(root, &proposal);
             Ok((200, json!({
                 "ok": true,
                 "session_id": target.session_id,
                 "runner_id": target.runner_id,
                 "supports_events": false,
-                "turn_count": 1,
+                "turn_count": (snap.messages.iter().filter(|m| m.role == "user").count()).max(1),
                 "snapshot": snap,
                 "events": [],
-                "proposal": target.proposal,
+                "proposal": proposal,
                 "summary": summary,
             })))
         }
@@ -1891,23 +1991,55 @@ pub fn expire_pending_auto_proposals_for_todo(root: &Path, domain: &str, todo_id
     expired
 }
 
+pub fn expire_all_pending_proposals_for_todo(root: &Path, domain: &str, todo_id: &str, reason: &str) -> usize {
+    let Some(tid) = non_empty_str(Some(todo_id)) else { return 0 };
+    let mut expired = 0;
+    for p in read_domain_proposals(root, domain) {
+        if p.kind != KIND_TASK_SESSION || p.status != "pending_approval" || p.todo_id.as_deref() != Some(tid) {
+            continue;
+        }
+        let mut did = false;
+        if let Some(fresh) = with_locked_proposal(root, domain, &p.id, false, |doc| {
+            if doc.status != "pending_approval" { return false; }
+            doc.status = "expired".into(); doc.updated_at = iso_now(); doc.last_error = Some(reason.into());
+            did = true; true
+        }) && did {
+            if fresh.created_by == CREATED_BY_AUTO_TRIAGE { remember_auto_seen(root, &fresh); }
+            expired += 1;
+        }
+    }
+    expired
+}
+
 /// Lightweight map of `todo_id -> { proposal_id, status, runner_id, session_id, provider, model, ... }` for MCP todo listing.
 pub fn todo_session_summaries(root: &Path, domain: &str) -> BTreeMap<String, Value> {
     let mut list = read_domain_proposals(root, domain);
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let mut map = BTreeMap::new();
     for p in list {
-        if p.kind != KIND_TASK_SESSION || matches!(p.status.as_str(), "rejected" | "expired") { continue; }
+        if p.kind != KIND_TASK_SESSION
+            || matches!(p.status.as_str(), "rejected" | "expired")
+            || (p.status == "pending_approval" && !crate::auto_mode::is_queued(&p))
+        {
+            continue;
+        }
         let Some(tid) = non_empty_str(p.todo_id.as_deref()) else { continue };
         map.entry(tid.to_string()).or_insert_with(|| {
             let r = p.receipt.as_ref();
+            let effective_status = r.and_then(|r| r.session_status.clone()).or_else(|| {
+                if p.status == "executing" || (p.status == "executed" && r.is_some_and(|r| r.harvested_at.is_none())) {
+                    Some("running".into())
+                } else {
+                    None
+                }
+            });
             json!({
                 "proposal_id": p.id, "status": p.status,
                 "runner_id": r.and_then(|r| non_empty_str(Some(&r.runner_id)).map(str::to_string)),
                 "session_id": r.map(|r| r.session_id.clone()),
                 "provider": r.and_then(|r| r.provider.clone()).or(p.payload.provider.clone()),
                 "model": r.and_then(|r| r.model.clone()).or(p.payload.model.clone()),
-                "session_status": r.and_then(|r| r.session_status.clone()), "finished_at": r.and_then(|r| r.finished_at.clone()),
+                "session_status": effective_status, "finished_at": r.and_then(|r| r.finished_at.clone()),
                 "result_summary": r.and_then(|r| r.result_summary.clone()),
                 "harvested": r.is_some_and(|r| r.harvested_at.is_some()),
                 "external_refs": r.map(|r| r.external_refs.clone()).unwrap_or_default(),
@@ -1936,6 +2068,480 @@ pub fn open_session(root: &Path, body: &Value) -> Result<Http> {
         Ok(v) => Ok((200, v)),
         Err(e) => Ok(crate::api::error(500, e)),
     }
+}
+
+fn proposal_inputs_dir(root: &Path, domain: &str, id: &str, doc: &ActionProposal) -> (PathBuf, bool) {
+    if doc.payload.is_session_dir() {
+        let dir = doc.receipt.as_ref().and_then(|r| r.session_dir.as_deref()).unwrap_or(&doc.payload.repo_path);
+        (Path::new(dir).join(task_session::INPUTS_DIR), true)
+    } else {
+        let dir = doc.receipt.as_ref()
+            .and_then(|r| r.inputs_dir.as_deref())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| projects::session_workspace_dir(root, domain, id).join(task_session::INPUTS_DIR));
+        (dir, false)
+    }
+}
+
+fn format_display_with_uploads(loc: Locale, base_msg: &str, upload_names: &[String]) -> String {
+    if upload_names.is_empty() {
+        return base_msg.to_string();
+    }
+    let tag = match loc {
+        Locale::En => format!("[Attachments: {}]", upload_names.join(", ")),
+        Locale::ZhCn => format!("[附件：{}]", upload_names.join("、")),
+    };
+    if base_msg.trim().is_empty() { tag } else { format!("{base_msg}\n{tag}") }
+}
+
+/// `GET /api/todos/attachments?domain=<d>&todo_id=<tid>&refresh=<0|1>`: lists auto-collected source attachments,
+/// ambiguous/unavailable attachment notes, and any unconsumed workbench uploads for `todo_id`.
+/// When `refresh == false` (passive UI selection), uses fast local-only inspection without spawning `lark-cli`;
+/// when `refresh == true` (owner clicked re-check), runs full [`crate::attachments::reference`].
+pub fn todo_attachments_api(root: &Path, raw_domain: &str, raw_todo_id: &str, refresh: bool) -> Result<Http> {
+    let domain = match resolve_single_domain(root, raw_domain, "domain 必须为单一明确域")? {
+        Ok(d) => d,
+        Err(r) => return Ok(r),
+    };
+    let todo_id = raw_todo_id.trim();
+    if !artifacts::valid_todo_id(todo_id) {
+        return Ok(crate::api::error(400, "todo_id 格式无效"));
+    }
+    let Some(todo) = Todos::new(root).get(&domain, todo_id)? else {
+        return Ok(crate::api::error(404, format!("todo_id {todo_id} 不属于域 {domain}")));
+    };
+    let mut inputs: Vec<InputRef> = Vec::new();
+    let upload_sid = format!("upload:{todo_id}");
+    let uploaded_items = crate::attachments::list(root, &domain, &upload_sid).items;
+    if !uploaded_items.is_empty() {
+        let used_uploads: std::collections::HashSet<String> = read_domain_proposals(root, &domain)
+            .into_iter()
+            .filter(|p| {
+                p.kind == KIND_TASK_SESSION
+                    && p.todo_id.as_deref() == Some(todo_id)
+                    && matches!(p.status.as_str(), "executing" | "executed")
+            })
+            .flat_map(|p| p.payload.inputs.into_iter())
+            .filter(|i| i.source_kind == crate::attachments::KIND_UPLOAD)
+            .map(|i| i.attachment_id)
+            .collect();
+        for meta in uploaded_items {
+            if used_uploads.contains(&meta.sha256) {
+                continue;
+            }
+            if let Ok(mut resolved) = task_session::resolve_inputs(root, &domain, &[InputRef::source_attachment(&upload_sid, &meta.sha256)]) {
+                inputs.append(&mut resolved);
+            }
+        }
+    }
+
+    let todo_text = format!("{}\n{}", todo.text, todo.details.join("\n"));
+    let (auto, notes) = task_session::collect_todo_attachments(
+        root,
+        &domain,
+        &todo.source_ids,
+        &todo_text,
+        &inputs,
+        |sid| {
+            if refresh {
+                crate::attachments::reference(root, sid, &domain)
+            } else {
+                crate::attachments::inspect_local(root, sid, &domain)
+            }
+        },
+    );
+    inputs.extend(auto);
+
+    Ok((200, json!({
+        "ok": true,
+        "domain": domain,
+        "todo_id": todo_id,
+        "inputs": inputs,
+        "source_attachments": notes,
+    })))
+}
+
+/// `POST /api/todos/attachments/remove` `{domain, todo_id, attachment_id}`: deletes an unconsumed manual workbench upload.
+pub fn todo_remove_upload_api(root: &Path, body: &Value) -> Result<Http> {
+    let domain = match resolve_single_domain(root, &s(&body["domain"]), "domain 必须为单一明确域")? {
+        Ok(d) => d,
+        Err(r) => return Ok(r),
+    };
+    let todo_id = s(&body["todo_id"]).trim().to_string();
+    if !artifacts::valid_todo_id(&todo_id) {
+        return Ok(crate::api::error(400, "todo_id 格式无效"));
+    }
+    let attachment_id = s(&body["attachment_id"]).trim().to_string();
+    if !crate::attachments::valid_attachment_id(&attachment_id) {
+        return Ok(crate::api::error(400, "attachment_id 格式无效"));
+    }
+    let in_use = read_domain_proposals(root, &domain).into_iter().any(|p| {
+        p.kind == KIND_TASK_SESSION
+            && p.todo_id.as_deref() == Some(todo_id.as_str())
+            && matches!(p.status.as_str(), "executing" | "executed")
+            && p.payload.inputs.iter().any(|i| i.attachment_id == attachment_id)
+    });
+    if in_use {
+        return Ok((200, json!({"ok": true, "removed": false, "in_use": true})));
+    }
+    match crate::attachments::remove_upload(root, &domain, &todo_id, &attachment_id) {
+        Ok(removed) => Ok((200, json!({"ok": true, "removed": removed}))),
+        Err(e) => Ok(crate::api::error(400, e)),
+    }
+}
+
+/// `POST /api/proposals/session/followup` `{domain, id, message, inputs?}`: appends a multi-turn owner message to an executed
+/// task session (`agy --resume`, `codex exec resume`, `opencode --session`, or `external` `send`).
+pub fn followup_session(root: &Path, body: &Value) -> Result<Http> {
+    let (domain, id) = match resolve_proposal_target(root, &s(&body["domain"]), &s(&body["id"]))? {
+        Ok(t) => t,
+        Err(resp) => return Ok(resp),
+    };
+    let raw_inputs_val = body.get("inputs").or_else(|| body.get("extra_inputs")).filter(|v| !v.is_null());
+    let extra_inputs = match raw_inputs_val {
+        Some(v) => match task_session::parse_inputs(v, true) {
+            Ok(list) => list,
+            Err(e) => return Ok(crate::api::error(400, e)),
+        },
+        None => vec![],
+    };
+    let loc = crate::runtime::locale(root);
+    let mut msg = s(&body["message"]).trim().to_string();
+    if msg.is_empty() {
+        if extra_inputs.is_empty() {
+            return Ok(crate::api::error(400, "消息内容不能为空"));
+        }
+        msg = match loc {
+            Locale::En => "Please inspect the newly attached files or screenshots and continue.".into(),
+            Locale::ZhCn => "请查看本轮附上的截图或文件并继续处理。".into(),
+        };
+    }
+    let _lock = proposal_lock(root, &domain, &id)?;
+    let Some(mut doc) = read_proposal(root, &domain, &id)? else { return Ok(not_found()); };
+    if doc.kind != KIND_TASK_SESSION || doc.status != "executed" {
+        return Ok(crate::api::error(400, "只有已启动的任务会话才能发送后续指令"));
+    }
+    let (runner_id, session_id, reclaimed) = match doc.receipt.as_ref() {
+        Some(r) => (r.runner_id.clone(), r.session_id.clone(), r.workspace_reclaimed_at.is_some()),
+        None => return Ok(crate::api::error(400, "任务会话缺少执行凭据")),
+    };
+    if reclaimed {
+        return Ok(crate::api::error(400, "该会话的工作目录已回收，请重新发起新一轮会话"));
+    }
+    let mut new_inputs_dir: Option<String> = None;
+    let mut runner_msg = msg.clone();
+    let mut added_names: Vec<String> = Vec::new();
+    if !extra_inputs.is_empty() {
+        let (inputs_dir, is_session_dir) = proposal_inputs_dir(root, &domain, &id, &doc);
+        let (combined, added_paths) = match task_session::append_inputs_to_dir(
+            root, &domain, &inputs_dir, &doc.payload.inputs, &extra_inputs, !is_session_dir,
+        ) {
+            Ok(v) => v,
+            Err(e) => return Ok(crate::api::error(400, e)),
+        };
+        if !added_paths.is_empty() {
+            doc.payload.inputs = combined;
+            doc.content_hash = compute_content_hash(&domain, &doc.payload);
+            if !is_session_dir {
+                let dir_str = inputs_dir.to_string_lossy().into_owned();
+                let _ = runners::managed_cli::update_session_inputs_dir(root, &session_id, &dir_str);
+                new_inputs_dir = Some(dir_str);
+            }
+            added_names = added_paths.iter()
+                .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
+                .collect();
+            let listed = task_session::format_input_prompt_lines(
+                &added_names,
+                (!is_session_dir).then_some(inputs_dir.as_path()),
+                "",
+            );
+            runner_msg.push_str(&prompts::tr(loc, "session.followup_inputs", &[("inputs", &listed)]));
+        }
+    }
+    let next_model = body.get("model").and_then(|v| {
+        if v.is_null() { return Some(None); }
+        v.as_str().map(|raw| {
+            let clean = raw.trim();
+            (!clean.is_empty() && runners::valid_model_token(clean)).then(|| clean.to_string())
+        })
+    });
+    let next_opts = body.get("model_options").filter(|v| v.is_object()).map(parse_model_options_value);
+    if next_model.is_some() || next_opts.is_some() {
+        let _ = runners::managed_cli::update_session_model(root, &session_id, next_model.clone(), next_opts.clone());
+    }
+    let display_msg = format_display_with_uploads(loc, &msg, &added_names);
+    let sent = match if runner_msg != msg {
+        runners::send_followup_with_display(root, runner_opt(&runner_id), &session_id, &runner_msg, Some(&display_msg))
+    } else {
+        runners::send_followup(root, runner_opt(&runner_id), &session_id, &msg)
+    } {
+        Ok(v) => v,
+        Err(e) => return Ok(crate::api::error(400, redact(&e, 320))),
+    };
+    let now = iso_now();
+    doc.updated_at = now;
+    if let Some(ref nm) = next_model {
+        doc.payload.model = nm.clone();
+    }
+    if let Some(ref no) = next_opts {
+        doc.payload.model_options = no.clone();
+    }
+    if let Some(r) = doc.receipt.as_mut() {
+        if let Some(nm) = next_model {
+            r.model = nm;
+        }
+        if let Some(dir) = new_inputs_dir {
+            r.inputs_dir = Some(dir);
+        }
+        r.session_status = Some("running".into());
+        r.harvested_at = None;
+        r.finished_at = None;
+        r.pending_nonce = None;
+        r.nonce_sent_at = None;
+    }
+    save_proposal(root, &doc)?;
+    if let Ok(mut cache) = SESSION_LIVE_CACHE.lock() {
+        cache.insert((root.to_path_buf(), domain.clone(), id.clone()), (Instant::now(), true));
+    }
+    let mut prop_json = json!(doc);
+    prop_json["session_active"] = json!(true);
+    Ok((200, json!({"ok": true, "mode": "followup", "proposal": prop_json, "result": sent})))
+}
+
+/// `POST /api/proposals/session/todo-send`: unified Todo ADE entry point. Continues the todo's active/executed
+/// runner session via [`followup_session`] when one exists, else drafts + starts a pre-contextualized
+/// single-domain ADE session immediately without an intermediate approval card ceremony.
+pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
+    let domain = match resolve_single_domain(root, &s(&body["domain"]), "domain 必须为单一明确域")? {
+        Ok(d) => d,
+        Err(r) => return Ok(r),
+    };
+    let todo_id = s(&body["todo_id"]).trim().to_string();
+    if !artifacts::valid_todo_id(&todo_id) {
+        return Ok(crate::api::error(400, "todo_id 格式无效"));
+    }
+    let store = Todos::new(root);
+    let Some(todo) = store.get(&domain, &todo_id)? else {
+        return Ok(crate::api::error(404, format!("todo_id {todo_id} 不属于域 {domain}")));
+    };
+    let extra_inputs = match body.get("extra_inputs").filter(|v| !v.is_null()) {
+        Some(v) => match task_session::parse_inputs(v, true) {
+            Ok(list) => list,
+            Err(e) => return Ok(crate::api::error(400, e)),
+        },
+        None => vec![],
+    };
+    let has_body_inputs = body.get("inputs").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+        || !extra_inputs.is_empty();
+    let loc = crate::runtime::locale(root);
+    let mut msg = s(&body["message"]).trim().to_string();
+    if msg.is_empty() {
+        if !has_body_inputs {
+            return Ok(crate::api::error(400, "消息内容不能为空"));
+        }
+        msg = match loc {
+            Locale::En => "Please inspect the attached files or screenshots and handle this todo.".into(),
+            Locale::ZhCn => "请查看我附上的截图或文件并处理本条待办。".into(),
+        };
+    }
+
+    let mut prev_worktree_reuse: Option<(String, Option<String>)> = None;
+    let mut prev_repo_hint: Option<String> = None;
+    let mut prev_ws_kind: Option<String> = None;
+    let mut prev_summary_note: Option<String> = None;
+    let mut prev_exact_inputs: Option<Vec<InputRef>> = None;
+
+    let explicit_pid = non_empty_value(&body["proposal_id"]);
+    let reusable = if let Some(pid) = explicit_pid {
+        read_proposal(root, &domain, &pid)?.filter(|p| {
+            p.kind == KIND_TASK_SESSION
+                && p.todo_id.as_deref() == Some(todo_id.as_str())
+                && p.status == "executed"
+                && p.receipt.as_ref().is_some_and(|r| r.workspace_reclaimed_at.is_none())
+        })
+    } else {
+        let mut candidates: Vec<_> = read_domain_proposals(root, &domain).into_iter()
+            .filter(|p| {
+                p.kind == KIND_TASK_SESSION
+                    && p.todo_id.as_deref() == Some(todo_id.as_str())
+                    && p.status == "executed"
+                    && p.receipt.as_ref().is_some_and(|r| r.workspace_reclaimed_at.is_none())
+            })
+            .collect();
+        candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        candidates.into_iter().next()
+    };
+    if let Some(existing) = reusable {
+        let req_runner = non_empty_value(&body["runner_id"]);
+        let cur_runner = existing.receipt.as_ref().map(|r| r.runner_id.as_str()).unwrap_or("");
+        let runner_changed = req_runner.as_deref().is_some_and(|rr| !cur_runner.is_empty() && rr != cur_runner);
+        if !runner_changed {
+            let mut follow_body = json!({"domain": domain, "id": existing.id, "message": s(&body["message"])});
+            if let Some(m) = body.get("model") { follow_body["model"] = m.clone(); }
+            if let Some(mo) = body.get("model_options") { follow_body["model_options"] = mo.clone(); }
+            if let Some(inp) = body.get("inputs").or_else(|| body.get("extra_inputs")) {
+                follow_body["inputs"] = inp.clone();
+            }
+            return followup_session(root, &follow_body);
+        }
+        // Switching runners mid-thread: preserve the previous session's exact input selection (honoring any Turn-1
+        // removals of auto source attachments) plus any new Turn-2 uploads.
+        let mut carried = existing.payload.inputs.clone();
+        for ext in &extra_inputs {
+            if !carried.iter().any(|x| x.same_source(ext)) {
+                carried.push(ext.clone());
+            }
+        }
+        if let Some(arr) = body.get("inputs").filter(|v| v.is_array())
+            && let Ok(parsed) = task_session::parse_inputs(arr, true)
+        {
+            for ext in parsed {
+                if !carried.iter().any(|x| x.same_source(&ext)) {
+                    carried.push(ext);
+                }
+            }
+        }
+        prev_exact_inputs = Some(carried);
+        if let Some(r) = existing.receipt.as_ref() {
+            if let Some(wt) = r.worktree_path.as_deref().filter(|p| Path::new(p).is_dir()) {
+                prev_worktree_reuse = Some((wt.to_string(), r.branch.clone()));
+            }
+            if existing.payload.is_session_dir() {
+                prev_ws_kind = Some(SESSION_DIR.into());
+            } else if !existing.payload.repo_path.trim().is_empty() {
+                prev_repo_hint = Some(existing.payload.repo_path.clone());
+            }
+            if let Some(sum) = read_session_summary(root, &existing).or_else(|| r.result_summary.clone()).filter(|s| !s.trim().is_empty()) {
+                prev_summary_note = Some(format!("上一轮（{cur_runner}）执行摘要：{}", sum.trim()));
+            }
+        }
+    }
+
+    let _ = expire_all_pending_proposals_for_todo(root, &domain, &todo_id, "主人已在待办工作台直接启动会话");
+
+    let mut extra_details = Vec::new();
+    if let Some(note) = prev_summary_note {
+        extra_details.push(note);
+    }
+    if let Ok(open_drafts) = crate::outbox::list_filtered(root, Some(&domain), Some("draft"), Some(&todo_id))
+        && let Some(d) = open_drafts.first()
+    {
+        extra_details.push(format!("当前待发送回复草稿（渠道={}，收件人={}，ID={}）：{}", d.channel, d.to, d.id, d.text));
+    }
+    let req_kind = non_empty_value(&body["workspace_kind"]).or(prev_ws_kind);
+    let repo_hint = if req_kind.as_deref() == Some(SESSION_DIR) {
+        String::new()
+    } else {
+        non_empty_value(&body["repo"]).or(prev_repo_hint).unwrap_or_default()
+    };
+    // When `body["inputs"]` or `prev_exact_inputs` provides the full authoritative list, pass it as an approval
+    // override; otherwise pass `extra_inputs` to `DraftInput` so auto-collected attachments merge with owner uploads.
+    let draft_inputs = if prev_exact_inputs.is_some() || body.get("inputs").is_some_and(Value::is_array) {
+        vec![]
+    } else {
+        extra_inputs
+    };
+    let input = DraftInput {
+        domain: domain.clone(),
+        todo_id: Some(todo_id.clone()),
+        title: util::clean(&todo.text.replace("**", "")),
+        details: extra_details,
+        source_ids: todo.source_ids.clone(),
+        repo_hint,
+        created_by: CREATED_BY_TODO_ADE.into(),
+        use_worktree: body["use_worktree"].as_bool(),
+        base_ref: non_empty_value(&body["base_ref"]),
+        branch: non_empty_value(&body["branch"]),
+        provider: non_empty_value(&body["provider"]),
+        model: non_empty_value(&body["model"]),
+        model_options: parse_model_options_value(&body["model_options"]),
+        open_app: Some(false),
+        move_todo_to_active: Some(true),
+        design_first: Some(body["design_first"] == true),
+        suggest_acceptance: false,
+        workspace_kind: req_kind,
+        inputs: draft_inputs,
+        ..Default::default()
+    };
+    let mut proposal = match draft_proposal(root, input)? {
+        Ok((p, _)) => p,
+        Err((code, err)) => return Ok(crate::api::error(code, err)),
+    };
+
+    let ade_lead = match loc {
+        Locale::En => format!(
+            "Owner instruction for this todo (`domain={domain}`, `todo_id={todo_id}`):\n{}\n\n(Note: `zeno-mcp` is bound to `{domain}`. When drafting or updating a reply for this todo, call `zeno_save_todo_draft` with `domain=\"{domain}\"` and `todo_id=\"{todo_id}\"` so it updates the todo's inline draft directly.)\n\n",
+            providers::redact_secrets(&msg)
+        ),
+        Locale::ZhCn => format!(
+            "主人针对本条待办（`domain={domain}`，`todo_id={todo_id}`）的当前指令：\n{}\n\n（提示：当前会话已挂载绑定到 `{domain}` 域的 `zeno-mcp`；如需为本待办起草或修改对外回复草稿，请直接调用 `zeno_save_todo_draft` 并传入 `domain=\"{domain}\"`、`todo_id=\"{todo_id}\"`，即可原地刷新待办详情页上的草稿框，严禁直接对外发送。）\n\n",
+            providers::redact_secrets(&msg)
+        ),
+    };
+    {
+        let _lock = proposal_lock(root, &domain, &proposal.id)?;
+        proposal.payload.prompt = format!("{ade_lead}{}", proposal.payload.prompt);
+        proposal.content_hash = compute_content_hash(&domain, &proposal.payload);
+        save_proposal(root, &proposal)?;
+    }
+
+    let (reuse_wt_val, reuse_br_val) = match prev_worktree_reuse {
+        Some((wt, br)) => (json!(wt), json!(br)),
+        None => (Value::Null, Value::Null),
+    };
+    let mut approve_payload = serde_json::Map::new();
+    if let Some(carried) = prev_exact_inputs {
+        approve_payload.insert("inputs".into(), json!(carried));
+    } else if let Some(inp) = body.get("inputs").filter(|v| v.is_array()) {
+        approve_payload.insert("inputs".into(), inp.clone());
+    }
+    if let Some(picks) = body.get("attachment_picks").filter(|v| v.is_array()) {
+        approve_payload.insert("attachment_picks".into(), picks.clone());
+    }
+    // Include owner-uploaded attachment names in the visible timeline message when present.
+    let upload_names_for_display: Vec<String> = if let Some(inp_val) = approve_payload.get("inputs") {
+        task_session::parse_inputs(inp_val, true)
+            .ok()
+            .and_then(|list| task_session::resolve_inputs(root, &domain, &list).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| i.source_kind == crate::attachments::KIND_UPLOAD)
+            .map(|i| i.name)
+            .collect()
+    } else {
+        proposal.payload.inputs.iter()
+            .filter(|i| i.source_kind == crate::attachments::KIND_UPLOAD)
+            .map(|i| i.name.clone())
+            .collect()
+    };
+    let display_prompt = format_display_with_uploads(loc, &msg, &upload_names_for_display);
+    let (code, mut resp) = approve_session_by(
+        root,
+        &json!({
+            "confirm": true,
+            "domain": domain,
+            "id": proposal.id,
+            "expected_hash": proposal.content_hash,
+            "runner_id": body["runner_id"],
+            "display_prompt": display_prompt,
+            "reuse_worktree_path": reuse_wt_val,
+            "reuse_branch": reuse_br_val,
+            "payload": Value::Object(approve_payload),
+        }),
+        false,
+        APPROVED_BY_OWNER,
+    )?;
+    if code != 200 || resp["ok"] != true {
+        discard_proposal(root, &domain, &proposal.id);
+        return Ok((code, json!({"ok": false, "error": resp["error"]})));
+    }
+    if let Some(obj) = resp.as_object_mut() {
+        obj.insert("mode".into(), json!("started"));
+        if let Some(p) = obj.get_mut("proposal").and_then(Value::as_object_mut) {
+            p.insert("session_active".into(), json!(true));
+        }
+    }
+    Ok((200, resp))
 }
 
 #[cfg(test)]
@@ -2463,14 +3069,14 @@ mod tests {
         let pr = dispatch_prompt_with(Locale::ZhCn, &p, "", &checks);
         let pos = |t: &str| pr.find(t).unwrap_or_else(|| panic!("{t} missing:\n{pr}"));
         assert!(pos("## 硬性规则") < pos("## 收尾自检") && pos("本仓库的检查命令") < pos("   - `cargo test --no-fail-fast`\n") && pr.contains("`pnpm run 'typecheck'`"), "{pr}");
-        assert!(pos("3. 最终回复以逐项结果清单结尾") > pos("pnpm run"), "the list sits inside item 2");
+        assert!(pos("3. 最终回复保持自然精炼") > pos("pnpm run"), "the list sits inside item 2");
         let bare = dispatch_prompt_with(Locale::ZhCn, &p, "", &[]);
         assert!(bare.contains("## 收尾自检") && !bare.contains("本仓库的检查命令"), "no list when no command is known");
         let en = dispatch_prompt_with(Locale::En, &snap_payload(task_session::WORKTREE, task_session::session_body(Locale::En, "Fix the login timeout", &[]), &["respond in 3s"], &[]), "", &["make test".to_string()]);
         crate::prompts::assert_en("session_self_check", &en);
-        assert!(en.contains("## Final self-check") && en.contains("   - `make test`\n") && en.contains("✅"), "{en}");
+        assert!(en.contains("## Final self-check") && en.contains("   - `make test`\n") && en.contains("without a boilerplate self-check checklist or emojis"), "{en}");
         let general = dispatch_prompt_with(Locale::ZhCn, &snap_payload(task_session::SESSION_DIR, task_session::session_body(Locale::ZhCn, "整理纪要", &[]), &["列出待办"], &[]), "", &checks);
-        assert!(general.contains("「逐项自检」") && !general.contains("cargo test"), "non-code cards self-check in DELIVERY.md and never get commands");
+        assert!(general.contains("`DELIVERY.md`") && general.contains("不要使用 Emoji") && !general.contains("cargo test"), "non-code cards self-check in DELIVERY.md and never get commands");
     }
 
     fn seed_reference_memory(r: &Path) {
@@ -2756,7 +3362,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), del.join("linkdir")).unwrap();
         let h = harvest_finished_sessions(r, false).unwrap();
         let row = h["harvested"].as_array().unwrap().iter().find(|x| x["proposal_id"] == pid).cloned().unwrap();
-        assert!(row["verify_deferred"] == false && row["delivery_md"] == true, "{row}");
+        assert!(row["session_failed"] == false && row["delivery_md"] == true, "{row}");
         let d = get_p(r, &pid).receipt.unwrap().delivery.unwrap();
         let names: Vec<&str> = d.files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["keys.txt", "report.md", "sub/data.csv", "zz-big.bin"]);
@@ -2862,5 +3468,146 @@ mod tests {
         run(&["update-ref", "refs/remotes/origin/main", &c2]);
         run(&["reset", "--hard", &c1]);
         assert_eq!(default_worktree_base_ref(r, &repo), "origin/main");
+    }
+
+    #[test]
+    fn todo_ade_send_starts_bound_session_and_routes_second_turn_to_followup() {
+        let tmp = setup_repo();
+        let r = tmp.path();
+        let start_cap = r.join("ade-start.json");
+        let send_cap = r.join("ade-send.json");
+        set_runner(r, "fake-ade-runner.sh", &format!(
+            "#!/bin/sh\ncmd=\"$1\"; shift\ncase \"$cmd\" in\n  manifest) echo '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}' ;;\n  start) cat > \"{}\" ; echo '{{\"session_id\":\"sess_ade_1\",\"branch\":\"fix/auth-lock\",\"title\":\"ADE\"}}' ;;\n  send) cat > \"{}\" ; echo '{{\"ok\":true,\"turn\":2}}' ;;\n  status) echo '{{\"state\":\"completed\",\"messages\":[{{\"role\":\"user\",\"text\":\"t1\"}},{{\"role\":\"assistant\",\"text\":\"done\"}}]}}' ;;\n  *) echo '{{\"ok\":true}}' ;;\nesac\n",
+            start_cap.display(), send_cap.display()
+        ));
+        let tid = add_todo(r, "修复 service-a 登录超时");
+        let _ = crate::outbox::upsert_for_todo(r, crate::outbox::NewDraft {
+            domain: "work".into(), channel: "wechat".into(), to: "李四".into(),
+            text: "初版回复草稿".into(), intent: String::new(), todo_id: Some(tid.clone()), source_ids: vec![],
+        }).unwrap();
+
+        let (code1, out1) = todo_ade_send(r, &json!({
+            "domain": "work", "todo_id": tid, "message": "排查 auth 锁超时并补单测",
+        })).unwrap();
+        assert_eq!((code1, out1["ok"].as_bool(), out1["mode"].as_str()), (200, Some(true), Some("started")), "{out1}");
+        let pid = s(&out1["proposal"]["id"]);
+        let start_req: Value = util::read_json(&start_cap);
+        assert_eq!(start_req["domain"], "work");
+        assert_eq!(start_req["todo_id"], tid);
+        assert_eq!(start_req["display_prompt"], "排查 auth 锁超时并补单测");
+        assert!(s(&start_req["prompt"]).contains("zeno_save_todo_draft") && s(&start_req["prompt"]).contains("初版回复草稿"));
+
+        // Harvest Turn 1, then send Turn 2 through the same endpoint: must route to followup_session and clear harvested_at.
+        let _ = refresh_session_status(r, "work", &pid).unwrap();
+        assert!(get_p(r, &pid).receipt.unwrap().harvested_at.is_some());
+        let (code2, out2) = todo_ade_send(r, &json!({
+            "domain": "work", "todo_id": tid, "message": "把超时时间抽成环境变量",
+        })).unwrap();
+        assert_eq!((code2, out2["ok"].as_bool(), out2["mode"].as_str()), (200, Some(true), Some("followup")), "{out2}");
+        assert_eq!(s(&out2["proposal"]["id"]), pid);
+        assert_eq!(util::read_json(&send_cap)["message"], "把超时时间抽成环境变量");
+        let after = get_p(r, &pid).receipt.unwrap();
+        assert!(after.harvested_at.is_none() && after.session_status.as_deref() == Some("running"));
+    }
+
+    #[test]
+    fn todo_ade_worktree_carries_unlimited_thread_context_readonly_inputs_and_followup_uploads() {
+        let tmp = setup_repo();
+        let r = tmp.path();
+        let start_cap = r.join("ade-wt-start.json");
+        let send_cap = r.join("ade-wt-send.json");
+        set_runner(r, "fake-ade-wt-runner.sh", &format!(
+            "#!/bin/sh\ncmd=\"$1\"; shift\ncase \"$cmd\" in\n  manifest) echo '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}' ;;\n  start) cat > \"{}\" ; echo '{{\"session_id\":\"sess_wt_1\",\"branch\":\"zeno/fix-auth\",\"title\":\"ADE\"}}' ;;\n  send) cat > \"{}\" ; echo '{{\"ok\":true,\"turn\":2}}' ;;\n  status) echo '{{\"state\":\"completed\",\"messages\":[{{\"role\":\"assistant\",\"text\":\"ok\"}}]}}' ;;\n  *) echo '{{\"ok\":true}}' ;;\nesac\n",
+            start_cap.display(), send_cap.display()
+        ));
+
+        // Seed a multi-message Feishu conversation thread with >3000-char body and a collected screenshot.
+        let long_msg = format!("关键报错日志与链接 https://internal.example.com/trace/42 ：{}", "堆栈详情_".repeat(650));
+        let day = crate::events::date();
+        util::append_jsonl(&r.join("inbox/work/feishu").join(format!("{day}.jsonl")), &[
+            json!({"id": "om_ctxbefore01", "chat_id": "oc_team1", "chat_name": "后端值班群", "chat_type": "group", "sender": "张三", "create_time": format!("{day} 09:59:00"), "content": "前置现象：早上九点后鉴权延迟飙升"}),
+            json!({"id": "om_ctxcited02", "chat_id": "oc_team1", "chat_name": "后端值班群", "chat_type": "group", "sender": "李四", "create_time": format!("{day} 10:00:00"), "content": long_msg}),
+            json!({"id": "om_ctxafter03", "chat_id": "oc_team1", "chat_name": "后端值班群", "chat_type": "group", "sender": "王五", "create_time": format!("{day} 10:01:00"), "content": "后续补充：只影响 v2 token"}),
+        ]).unwrap();
+        crate::attachments::store_bytes(
+            r, "work", "om_ctxcited02", crate::attachments::KIND_FEISHU, "error-trace.png", b"fake-png-1",
+            crate::attachments::Match::exact(),
+        ).unwrap();
+
+        let tid = s(&Todos::new(r).add("work", "triage", "P0", "修复 service-a auth 超时 `om_ctxcited02`", &json!({})).unwrap()["todo"]["id"]);
+
+        // 1. `todo_attachments_api` discovers the auto-collected source image without spawning external commands.
+        let (att_code, att_doc) = todo_attachments_api(r, "work", &tid, false).unwrap();
+        assert_eq!(att_code, 200);
+        assert_eq!(att_doc["inputs"].as_array().unwrap().len(), 1);
+        assert_eq!(att_doc["inputs"][0]["name"], "error-trace.png");
+
+        // 1b. Unconsumed manual upload can be deleted cleanly before starting a session; fast-paste `extra_inputs`
+        // merges with auto-collected `error-trace.png` without dropping it.
+        let tmp_up = crate::attachments::store_upload(r, "work", &tid, "discard-me.png", b"discard").unwrap();
+        let (rm_code, rm_doc) = todo_remove_upload_api(r, &json!({
+            "domain": "work", "todo_id": tid, "attachment_id": tmp_up.sha256,
+        })).unwrap();
+        assert_eq!((rm_code, rm_doc["removed"].as_bool()), (200, Some(true)));
+        assert!(crate::attachments::lookup(r, "work", &tmp_up.source_id, &tmp_up.sha256).is_none());
+
+        let turn1_up = crate::attachments::store_upload(r, "work", &tid, "pasted-fast.png", b"fast-png").unwrap();
+
+        // 2. Start Turn 1 in Git worktree mode with a >5000-char owner instruction + `extra_inputs` (must keep BOTH auto + uploaded).
+        let long_instruction = format!("请完整排查以下长指令：{}", "定位步骤说明_".repeat(800));
+        let (code1, out1) = todo_ade_send(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "repo": r.join("code/service-a"),
+            "use_worktree": true,
+            "message": long_instruction,
+            "extra_inputs": [{
+                "kind": "source_attachment",
+                "source_id": turn1_up.source_id,
+                "attachment_id": turn1_up.sha256,
+            }],
+        })).unwrap();
+        assert_eq!((code1, out1["ok"].as_bool()), (200, Some(true)), "{out1}");
+        let pid = s(&out1["proposal"]["id"]);
+        let start_req: Value = util::read_json(&start_cap);
+        let prompt = s(&start_req["prompt"]);
+        assert!(prompt.contains(&long_instruction), "owner instruction over 4000 chars must not be rejected or clipped");
+        assert!(prompt.contains(&long_msg), "cited message over 1000 chars must be preserved in full");
+        assert!(prompt.contains("前置现象：早上九点后鉴权延迟飙升") && prompt.contains("后续补充：只影响 v2 token"), "before and after chat context must be included");
+        assert!(s(&start_req["display_prompt"]).contains("[附件：pasted-fast.png]"), "timeline display_prompt must record uploaded file name");
+
+        // In-use upload of an executed session cannot be deleted behind the session's back.
+        let (_, rm_in_use) = todo_remove_upload_api(r, &json!({
+            "domain": "work", "todo_id": tid, "attachment_id": turn1_up.sha256,
+        })).unwrap();
+        assert_eq!((rm_in_use["removed"].as_bool(), rm_in_use["in_use"].as_bool()), (Some(false), Some(true)));
+
+        // Worktree session receives external read-only `inputs/` sidecar outside the Git repo with BOTH files.
+        let inputs_dir = PathBuf::from(s(&start_req["inputs_dir"]));
+        assert_eq!(inputs_dir, projects::session_workspace_dir(r, "work", &pid).join("inputs"));
+        assert!(inputs_dir.is_dir() && !inputs_dir.starts_with(r.join("code/service-a")));
+        let copied_img = inputs_dir.join("error-trace.png");
+        let copied_fast = inputs_dir.join("pasted-fast.png");
+        assert_eq!(fs::read(&copied_img).unwrap(), b"fake-png-1");
+        assert_eq!(fs::read(&copied_fast).unwrap(), b"fast-png");
+        assert!(prompt.contains(&copied_img.display().to_string()) && prompt.contains(&copied_fast.display().to_string()));
+
+        // 3. Upload a new screenshot on Turn 2 follow-up and verify it is appended to `inputs/` and announced in prompt.
+        let up_meta = crate::attachments::store_upload(r, "work", &tid, "repro-step2.png", b"fake-png-2").unwrap();
+        let (code2, out2) = todo_ade_send(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "message": "再看下这张复现截图",
+            "inputs": [{
+                "kind": "source_attachment",
+                "source_id": up_meta.source_id,
+                "attachment_id": up_meta.sha256,
+            }],
+        })).unwrap();
+        assert_eq!((code2, out2["mode"].as_str()), (200, Some("followup")), "{out2}");
+        let followup_img = inputs_dir.join("repro-step2.png");
+        assert_eq!(fs::read(&followup_img).unwrap(), b"fake-png-2");
+        let sent_msg = s(&util::read_json(&send_cap)["message"]);
+        assert!(sent_msg.contains("再看下这张复现截图") && sent_msg.contains(&followup_img.display().to_string()), "{sent_msg}");
     }
 }

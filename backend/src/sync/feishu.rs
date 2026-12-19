@@ -3,7 +3,7 @@ use crate::{runtime, sources::Collector, timestamps, todos::Todos, util::{self, 
 use chrono::{DateTime, Duration, FixedOffset, Local, SecondsFormat, Utc};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
-use std::{collections::HashSet, fs, path::Path};
+use std::{collections::{HashMap, HashSet}, fs, path::Path};
 
 /// Run `lark-cli` and return `data`. Success JSON goes to stdout; error JSON (`error.message`) to stderr.
 pub fn call(root: &Path, profile: &str, args: &[String], timeout: u64) -> Result<Value> {
@@ -26,8 +26,114 @@ pub fn call(root: &Path, profile: &str, args: &[String], timeout: u64) -> Result
 }
 
 const SELF_CACHE: &str = "state/feishu_self.json";
+const P2P_PEER_CACHE: &str = "state/feishu_p2p_peers.json";
 const SELF_REFRESH_SECS: i64 = 86_400;
 const SELF_RETRY_SECS: i64 = 3_600;
+
+fn is_hex_prefixed(raw: &str, prefix: &str) -> bool {
+    let t = raw.trim();
+    t.starts_with(prefix) && t.len() >= prefix.len() + 7 && t[prefix.len()..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// True when `raw` is a bare Feishu chat id (`oc_<hex>`), which 1:1 (`p2p`) chats fall back to when unnamed.
+pub fn is_raw_chat_id(raw: &str) -> bool {
+    is_hex_prefixed(raw, "oc_")
+}
+
+pub fn is_human_peer_name(raw: &str) -> bool {
+    let t = raw.trim();
+    !(t.is_empty() || is_raw_chat_id(t) || is_hex_prefixed(t, "ou_"))
+}
+
+pub fn known_self_open_ids(root: &Path) -> HashSet<String> {
+    util::read_json(&root.join(SELF_CACHE))
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(_, v)| s(&v["open_id"]).trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+pub fn cached_p2p_peers(root: &Path) -> HashMap<String, String> {
+    util::read_json(&root.join(P2P_PEER_CACHE))
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| {
+            let name = s(v).trim().to_string();
+            (!k.trim().is_empty() && is_human_peer_name(&name)).then(|| (k.trim().to_string(), name))
+        })
+        .collect()
+}
+
+fn save_p2p_peers(root: &Path, peers: &HashMap<String, String>) {
+    let mut obj = serde_json::Map::new();
+    let mut entries: Vec<_> = peers.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    for (k, v) in entries {
+        obj.insert(k.clone(), json!(v));
+    }
+    let _ = util::write_json(&root.join(P2P_PEER_CACHE), &Value::Object(obj));
+}
+
+pub fn backfill_p2p_chat_names(rows: &mut [Value], peers: &HashMap<String, String>) {
+    for row in rows {
+        let (cid, cname) = (s(&row["chat_id"]), s(&row["chat_name"]));
+        if cname.is_empty() || (!cid.is_empty() && cname == cid) || is_raw_chat_id(&cname) {
+            if let Some(peer) = peers.get(&cid) {
+                row["chat_name"] = json!(peer);
+            }
+        }
+    }
+}
+
+/// Resolve `oc_... -> peer display name` for 1:1 Feishu chats, reading `state/feishu_p2p_peers.json` first and
+/// lazily scanning `inbox/<domain>/feishu/` JSONL snapshots only when a requested chat id is missing from cache.
+pub fn resolve_p2p_peers_for_ids(root: &Path, inbox: &str, needed: &HashSet<String>) -> HashMap<String, String> {
+    let mut peers = cached_p2p_peers(root);
+    if needed.is_empty() || needed.iter().all(|id| peers.contains_key(id)) {
+        return peers;
+    }
+    let out = root.join(inbox).join("feishu");
+    let mut self_ids = known_self_open_ids(root);
+    let latest = util::read_json(&out.join("latest.json"));
+    let mut files: Vec<_> = fs::read_dir(&out).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.is_file() && p.file_name().is_some_and(|n| util::is_match(r"^....-..-..\.jsonl$", &n.to_string_lossy())))
+        .collect();
+    files.sort_by(|a, b| b.cmp(a));
+
+    let mut dirty = false;
+    let mut harvest = |rows: &[Value], self_ids: &mut HashSet<String>, peers: &mut HashMap<String, String>| {
+        for r in rows {
+            if r["direction"] == "out" {
+                let sid = s(&r["sender_id"]).trim().to_string();
+                if !sid.is_empty() { self_ids.insert(sid); }
+            }
+        }
+        for r in rows {
+            if !s(&r["chat_type"]).eq_ignore_ascii_case("p2p") || r["direction"] != "in" { continue; }
+            let sid = s(&r["sender_id"]).trim().to_string();
+            if !sid.is_empty() && self_ids.contains(&sid) { continue; }
+            let (cid, snd) = (s(&r["chat_id"]).trim().to_string(), s(&r["sender"]).trim().to_string());
+            if !cid.is_empty() && is_human_peer_name(&snd) && !peers.contains_key(&cid) {
+                peers.insert(cid, snd);
+                dirty = true;
+            }
+        }
+    };
+    let latest_rows = arr(&latest["window_messages"]);
+    harvest(&latest_rows, &mut self_ids, &mut peers);
+    for file in files {
+        if needed.iter().all(|id| peers.contains_key(id)) { break; }
+        let rows = util::jsonl(&file);
+        harvest(&rows, &mut self_ids, &mut peers);
+    }
+    if dirty {
+        save_p2p_peers(root, &peers);
+    }
+    peers
+}
 
 /// Owner openId from `lark-cli whoami` JSON (`onBehalfOf.openId`, also accepted under `data`). Only this field is
 /// read; token status and every other field are ignored and never logged.
@@ -84,7 +190,7 @@ pub fn normalize(data: &Value, tag: &str, chat_name: &str, chat_type: &str, self
             "chat_id": cid, "chat_type": or(&m["chat_type"], chat_type),
             "sender": or(&m["sender"]["name"], &s(&m["sender"]["id"])),
             "sender_type": s(&m["sender"]["sender_type"]), "create_time": m["create_time"],
-            "content": s(&m["content"]).chars().take(2000).collect::<String>(),
+            "content": s(&m["content"]),
             "sender_id": sender_id, "direction": direction,
         })
     }).collect()
@@ -267,7 +373,22 @@ pub fn sync_with(
         }
     }
 
-    let messages: Vec<_> = messages.into_values().collect();
+    let mut messages: Vec<_> = messages.into_values().collect();
+    let mut peers = cached_p2p_peers(root);
+    let mut peers_dirty = false;
+    if let Some(me) = self_id {
+        for m in &messages {
+            if s(&m["chat_type"]).eq_ignore_ascii_case("p2p") && m["direction"] == "in" && s(&m["sender_id"]) != me {
+                let (cid, snd) = (s(&m["chat_id"]).trim().to_string(), s(&m["sender"]).trim().to_string());
+                if !cid.is_empty() && is_human_peer_name(&snd) && peers.get(&cid) != Some(&snd) {
+                    peers.insert(cid, snd);
+                    peers_dirty = true;
+                }
+            }
+        }
+        if peers_dirty { save_p2p_peers(root, &peers); }
+    }
+    backfill_p2p_chat_names(&mut messages, &peers);
     let new: Vec<_> = messages.iter().filter(|m| !seen_set.contains(&s(&m["id"]))).cloned().collect();
     seen_set.extend(new.iter().map(|m| s(&m["id"])));
     seen[&seen_key] = retained_set(&seen_set, 5000);

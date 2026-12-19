@@ -97,6 +97,12 @@ export interface MergeHint {
   target: string; repos: string[]; commits: MergeHintCommit[]; checked_at: string; unresolved?: number;
 }
 
+export interface TodoWorkbenchSummary {
+  open_draft_count: number; draft_id?: string; draft_to?: string; draft_channel?: DraftChannel; draft_updated_at?: string;
+  proposal_id?: string; proposal_status?: string; runner_id?: string | null; session_id?: string | null; session_status?: string | null; finished_at?: string | null;
+  has_attachments?: boolean;
+}
+
 export interface OverviewResponse {
   // `demo`: served from the demo root (`zeno-server --demo`); missing on older backends → false.
   // `first_run`: fresh data root without config/domains.json (no domains yet; `config_error` says why).
@@ -121,6 +127,7 @@ export interface OverviewResponse {
   daemons: DaemonInfo[]; event_log: string[]; feishu_stream_log: string[];
   todo_versions?: Record<DomainId, string>; todos: Record<DomainId, TodoItem[]>;
   merge_hints?: Record<DomainId, Record<string, MergeHint>>;
+  todo_workbenches?: Record<DomainId, Record<string, TodoWorkbenchSummary>>;
   channels?: {
     domains?: Record<DomainId, { mail?: Record<string, MailAccountStatus>; [extra: string]: unknown }>;
     [extra: string]: unknown;
@@ -261,7 +268,7 @@ export interface RunnersConfigResponse {
 
 export interface RunnerModelOptionDesc { id: string; label: string; values: string[]; default?: string | null; }
 export interface RunnerModelEntry { id: string; label: string; option?: RunnerModelOptionDesc | null; }
-export interface RunnerProviderOption { id: string; driver: string; label: string; models: RunnerModelEntry[]; }
+export interface RunnerProviderOption { id: string; driver: string; label: string; models: RunnerModelEntry[]; runner_id?: string; }
 /** Where a card's model came from (design task-sessions.md §16); absent on older cards. */
 export type ModelSource = "explicit" | "type_default" | "global_default" | "runner_default";
 /** What a card of a task type gets when it names no model (empty provider / model ⇒ runner default). */
@@ -269,7 +276,7 @@ export interface TaskModelPreview { provider: string; model: string; options: Re
 export interface RunnerModelsResponse {
   ok: boolean; runner_available: boolean; runner_id?: string; capabilities?: RunnerCapabilities | null;
   default?: { provider: string; model: string; options?: Record<string, string> } | null;
-  providers: RunnerProviderOption[]; error?: string;
+  providers: RunnerProviderOption[]; all_providers?: RunnerProviderOption[]; error?: string;
   task_defaults?: Record<TaskType, TaskModelPreview>;
   runners?: RunnerSummary[];
 }
@@ -301,7 +308,7 @@ export type WorkspaceKind = "worktree" | "repo" | "session_dir";
 export interface TaskInputRef {
   kind: "chat_attachment" | "local_file" | "source_attachment" | "group_deliverable"; session?: string; id?: string; path?: string; name: string; size: number;
   /** `source_attachment`: message id + sha256 of the collected file (`state/attachments/<domain>/…`). */
-  source_id?: string; attachment_id?: string; source_kind?: "mail" | "feishu" | "wechat";
+  source_id?: string; attachment_id?: string; source_kind?: "mail" | "feishu" | "wechat" | "upload";
   /** Added automatically from the todo's source messages. */
   auto?: boolean;
   /** Third-party file from a message (always set for `source_attachment`). */
@@ -334,72 +341,12 @@ export interface SessionExecutionReceipt {
   todo_moved?: boolean; app_opened?: boolean; executed_at: string;
   /** Harvest: when the finished session was collected, and its normalized end status. */
   harvested_at?: string | null; session_status?: string | null; finished_at?: string | null; result_summary?: string | null;
-  worktree_path?: string | null; verification_state?: VerificationState | null;
-  verification_verdict?: "pass" | "pass_with_notes" | "block" | null; risk_tier?: RiskTier | null;
+  worktree_path?: string | null;
   design_phase?: DesignPhase | null; design_warning?: string | null;
-  /** Session folder prepared at approval (task-session cards). */
-  session_dir?: string | null; delivery?: TaskDelivery | null; workspace_reclaimed_at?: string | null;
+  /** Session folder prepared at approval (task-session cards) or external read-only `inputs/` sidecar for code cards. */
+  session_dir?: string | null; inputs_dir?: string | null; delivery?: TaskDelivery | null; workspace_reclaimed_at?: string | null;
 }
 
-// Coding Loop verification (质检与交付)
-export type VerificationState =
-  | "queued" | "collecting_diff" | "running_gates" | "running_review" | "building_delivery"
-  | "passed" | "passed_with_notes" | "skipped_no_diff" | "needs_fix"
-  | "dispatching_fix" | "waiting_session"
-  | "ready" | "blocked" | "escalated" | "error";
-export type RiskTier = "T0" | "T1" | "T2" | "T3";
-export interface DiffFileStat { path: string; insertions: number | null; deletions: number | null; }
-export interface DirtyFile { path: string; code: string; }
-export interface GateResult {
-  name: string; cmd: string[]; exit_code: number | null; duration_ms: number; passed: boolean; timed_out: boolean;
-  skipped: boolean; skip_reason?: string | null; summary: string; tail_log: string; source: "config" | "auto";
-  /** Only "failed" blocks delivery; timed_out / inconclusive (exit 127, deps missing) cap the verdict at pass_with_notes. */
-  status: "passed" | "failed" | "timed_out" | "inconclusive" | "skipped";
-}
-export interface PausedGate { name: string; cmd: string[]; reason: string; }
-export interface VerificationRound {
-  round: number; started_at: string; finished_at?: string | null; base_sha?: string | null; head_sha?: string | null;
-  diff: { files: DiffFileStat[]; total_files: number; insertions: number; deletions: number };
-  dirty_files: DirtyFile[]; diff_hash?: string | null; gates: GateResult[]; paused_gates: PausedGate[];
-  /** Notes on how the gates ran (e.g. a gate skipped because a tool is missing); any note keeps the conclusion off `pass`. */
-  gate_notes?: string[];
-  failure_fingerprint?: string | null; fix_dispatched_at?: string | null;
-  risk_tier?: RiskTier | null; spread_alert?: string | null; auto_dispatched?: boolean;
-  /** Non-code card: deterministic hard fails of this round. */
-  hard_fails?: HardFail[];
-  /** Non-code card: manifest version (`receipt.delivery.round`) the round checked. */
-  delivery_round?: number | null;
-}
-export type HardFail = "missing_delivery_md" | "external_action_claim";
-/** An owner dismiss / send-back action with its optional note (feedback for lesson drafting). */
-export interface VerificationNote { action: "dismiss" | "fix"; note: string; at: string; round: number; }
-export interface PrDraft { title: string; base: string; head: string; body: string; }
-export interface VerificationDelivery {
-  /** `unverified`: gates paused (the change modified build/test scripts) or none available for a non-empty diff. */
-  conclusion: "pass" | "pass_with_notes" | "unverified" | "no_diff" | "unverifiable" | "blocked" | "escalated" | "dismissed" | "error";
-  headline: string; summary_markdown: string;
-  pr_draft?: PrDraft | null; reply_draft_id?: string | null; reply_draft_text?: string | null;
-  reply_draft_error?: string | null; warnings: string[]; generated_at: string;
-}
-/** The session's own final report (`session`) or a non-code card's DELIVERY.md (`delivery_md`); redacted markdown. */
-export interface SessionSummary { source: "session" | "delivery_md"; text: string; }
-export interface VerificationRecord {
-  /** `general` = non-code review of a session-folder card's deliverables; empty / `code` = git snapshot + gates. */
-  kind?: "code" | "general" | "";
-  notes?: VerificationNote[];
-  proposal_id: string; domain: string; todo_id?: string | null; repo_name: string; repo_path: string;
-  worktree_path?: string | null; branch?: string | null; base_ref?: string | null; runner_id: string; session_id: string;
-  mode: "advisory" | "active"; state: VerificationState; risk_tier?: RiskTier | null; risk_reasons: string[];
-  current_round: number; max_fix_rounds: number; budget_started_at: string; llm_calls: number;
-  trust_modified_scripts: boolean; dismissed: boolean; trigger: "auto" | "manual" | "rework";
-  rounds: VerificationRound[]; delivery?: VerificationDelivery | null; last_error?: string | null;
-  session_summary?: SessionSummary | null;
-  created_at: string; updated_at: string;
-}
-export interface VerificationResponse {
-  ok: boolean; error?: string; enabled: boolean; general_enabled?: boolean; mode: "advisory" | "active"; verification: VerificationRecord | null;
-  can_fix: boolean; fix_block_reason: string | null; can_dismiss: boolean;
-}
 export type ProposalStatus = "pending_approval" | "executing" | "executed" | "failed" | "rejected" | "expired";
 export interface ActionProposal {
   id: string; kind: "task_session" | string; domain: DomainId; todo_id?: string | null; session_id?: string | null;
@@ -439,16 +386,6 @@ export interface TaskGroup {
 /** `GET /api/task_groups` shape: the group with its cards (children in order, optional review card). */
 export interface TaskGroupView { group: TaskGroup; children: ActionProposal[]; review?: ActionProposal | null; }
 export interface DesignResponse { ok: boolean; design_phase: DesignPhase | null; plan: string | null; design_warning: string | null; }
-export type EscalationReason = "round_cap" | "same_error" | "spread" | "budget" | "timeout" | "other";
-export interface LoopRate { rate: number | null; }
-export interface LoopStats {
-  verifications: number; rounds: number;
-  first_pass: LoopRate & { passed: number; total: number };
-  rework: LoopRate & { converged: number; total: number };
-  dismissed: number; avg_duration_s: number | null;
-  escalations: Record<EscalationReason, number>;
-  by_tier: Record<RiskTier, number>;
-}
 /** `config/events.json` → `coding_loop`, the keys the console edits (`repos: null` ⇒ every repository). */
 export interface CodingLoopConfig {
   enabled: boolean; domains: string[]; exclude_domains: string[]; repos: string[] | null;
@@ -462,12 +399,6 @@ export interface CodingLoopConfig {
   models: TaskModelsConfig;
   /** Default models per task runner id; an entry is authoritative for its runner (absent on older backends). */
   models_by_runner?: Record<string, RunnerTaskModels>;
-  /** Triage auto-drafting of task-session cards, code and non-code (`config/events.json` → `auto_session_proposals`). */
-  auto_draft: AutoDraftConfig;
-}
-/** `domains: ["*"]` ⇒ every domain; `expire_days: 0` ⇒ unapproved cards never expire. */
-export interface AutoDraftConfig {
-  enabled: boolean; domains: string[]; exclude_domains: string[]; expire_days: number; notify: boolean;
 }
 /** One saved default model (`options` like a card's `model_options`). */
 export interface TaskModelSel { provider: string; model: string; options?: Record<string, string>; }
@@ -485,24 +416,20 @@ export interface AutoModeStatus {
 export interface CodingLoopGeneralConfig {
   enabled: boolean; domains: string[]; exclude_domains: string[]; auto_rework: boolean; max_input_mb: number; max_delivery_mb: number;
 }
-export type CodingLoopPatch = Partial<Omit<CodingLoopConfig, "general" | "auto_mode" | "models" | "models_by_runner" | "auto_draft">> & {
+export type CodingLoopPatch = Partial<Omit<CodingLoopConfig, "general" | "auto_mode" | "models" | "models_by_runner">> & {
   general?: Partial<CodingLoopGeneralConfig>; auto_mode?: Partial<AutoModeConfig>;
   /** Replaces the named runners' entries (all three keys each); the legacy `models` block is no longer written. */
   models_by_runner?: Record<string, Partial<TaskModelsConfig>>;
-  auto_draft?: Partial<AutoDraftConfig>;
 };
 export interface CodingLoopRepo { path: string; name: string; domains: string[]; auto_rework: boolean; }
 export interface CodingLoopConfigResponse {
   ok: true; config: CodingLoopConfig; version: string;
-  limits: Record<"max_fix_rounds" | "budget_minutes" | "general.max_input_mb" | "general.max_delivery_mb"
-    | "auto_mode.max_running"
-    | "auto_draft.expire_days", { min: number; max: number }>;
+  limits: Record<string, { min: number; max: number } | undefined>;
   repos: CodingLoopRepo[];
   auto_status?: AutoModeStatus;
   /** Keys of the active runner's effective defaults it no longer lists (the console recomputes this client-side). */
   stale_models?: ("default" | TaskType)[];
 }
-export interface LoopMetricsResponse { ok: true; days: number; total: LoopStats; by_domain: Record<string, LoopStats>; }
 
 export interface ChatTriageRef { date: string; keys: string[]; }
 export interface TokenUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost_usd?: number; metered: boolean; calls: number; }

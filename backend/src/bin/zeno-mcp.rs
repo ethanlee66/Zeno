@@ -7,10 +7,10 @@ use zeno::{api::Api, mcp, runtime};
 struct Args {
     #[arg(long, env = "ZENO_ROOT", default_value_os_t = zeno::legacy::default_root())]
     root: PathBuf,
-    /// Bind this server to one background triage run's domain (set by Zeno, never by the agent).
-    #[arg(long)] bind_domain: Option<String>,
-    /// Permission mode of the bound run (e.g. triage_safe).
-    #[arg(long)] bind_permission_mode: Option<String>,
+    /// Bind this server to one background triage / Todo ADE run's domain (set by Zeno, never by the agent).
+    #[arg(long, env = "ZENO_BIND_DOMAIN")] bind_domain: Option<String>,
+    /// Permission mode of the bound run (e.g. triage_safe, todo_ade).
+    #[arg(long, env = "ZENO_BIND_PERMISSION_MODE")] bind_permission_mode: Option<String>,
     /// Run binding file written by the brain dispatcher (read on every tool call).
     #[arg(long)] binding_file: Option<PathBuf>,
     /// Who drives this server (e.g. `chat` for Ask Zeno); todo writes by `chat` are audited.

@@ -174,7 +174,7 @@ impl TaskRunner for ExternalRunner {
             "status".into(),
             session_id.into(),
             "--messages".into(),
-            messages.clamp(1, 20).to_string(),
+            messages.clamp(1, 50).to_string(),
         ];
         let doc = self.run_json(root, &args, timeout_secs, None, &format!("外部执行器 {} status 失败", self.name))?;
         snapshot_from_json(&doc)

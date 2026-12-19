@@ -1,10 +1,11 @@
 import { useEffect, type ReactNode } from "react";
-import { ArrowUpRight, ChevronDown, ChevronUp, FlaskConical, Info, MessageCircle, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronUp, FlaskConical, Info, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import type { WechatConfig, WechatSchema } from "../../configTypes";
 import { DOM_CLS, domStyle } from "../../domains";
 import { useT } from "../../i18n";
 import type { DomainId, RecentChat, RulesPolicy } from "../../types";
 import { FieldError } from "../FormBits";
+import { SourceIcon } from "../SourceIcon";
 import { Badge, Input, Select, Switch, Tooltip } from "../ui";
 import { PrivacyEditor, type PrivacyFocusRequest } from "./PrivacyEditor";
 import { boolField, editableWechatFields, getPath, setPath } from "./routing";
@@ -68,7 +69,7 @@ export function WechatSourceCard({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
-              <MessageCircle className="h-4 w-4 text-stone-500" />
+              <SourceIcon source="wechat" size={16} />
               <span className="text-sm font-semibold text-stone-900">{m.title}</span>
               <Badge tone="neutral" ring>{m.usedBy(usedBy)}</Badge>
               {dirty && <Badge tone="warn">{m.unsaved}</Badge>}

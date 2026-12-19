@@ -3,7 +3,7 @@
 //! each turn in a detached `zeno-event-router --mode runner-worker --session <id>` process.
 use super::{
     RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
-    StartSessionResult, agy, codex,
+    StartSessionResult, agy, claude, codex,
     events::{self as session_events, SessionEventRecorder},
     opencode, trim_opt, valid_session_id, worktree_mgr,
 };
@@ -40,6 +40,14 @@ pub struct ManagedSessionMeta {
     pub use_worktree: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_user_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs_dir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -218,6 +226,10 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
         return Err(format!("创建会话目录失败：{e}"));
     }
     let now = iso_now();
+    let initial_user_text = trim_opt(req.display_prompt.as_deref())
+        .map(providers::redact_secrets)
+        .filter(|s| !s.is_empty());
+    let first_user_msg = initial_user_text.clone().unwrap_or_else(|| clean_prompt.clone());
     let meta = ManagedSessionMeta {
         session_id: session_id.clone(),
         runner_id: runner_id.into(),
@@ -227,6 +239,10 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
         design_only: req.design_only,
         use_worktree: req.use_worktree,
         permission_mode: super::normalize_permission_mode(req.permission_mode.as_deref()).map(str::to_string),
+        domain: trim_opt(req.domain.as_deref()).map(str::to_string),
+        todo_id: trim_opt(req.todo_id.as_deref()).map(str::to_string),
+        initial_user_text,
+        inputs_dir: trim_opt(req.inputs_dir.as_deref()).map(str::to_string),
         base_ref: base_ref.clone(),
         branch: branch.clone(),
         title: req.title.clone(),
@@ -242,7 +258,7 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
         error: None,
     };
     let init_res = util::atomic_write(&turn_prompt_path(root, &session_id, 1), clean_prompt.as_bytes())
-        .and_then(|_| append_message(root, &session_id, "user", &clean_prompt))
+        .and_then(|_| append_message(root, &session_id, "user", &first_user_msg))
         .and_then(|_| write_meta(root, &meta));
     if let Err(e) = init_res {
         rollback_wt();
@@ -273,10 +289,55 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
     })
 }
 
+/// Updates model / effort options on an existing managed CLI session before a follow-up turn.
+pub fn update_session_model(
+    root: &Path,
+    session_id: &str,
+    model: Option<Option<String>>,
+    model_options: Option<BTreeMap<String, String>>,
+) -> Result<()> {
+    let Ok(_lock) = session_lock(root, session_id) else { return Ok(()) };
+    let Ok(Some(mut meta)) = read_meta(root, session_id) else { return Ok(()) };
+    let mut changed = false;
+    if let Some(next_model) = model && meta.model != next_model {
+        meta.model = next_model;
+        changed = true;
+    }
+    if let Some(next_opts) = model_options && meta.model_options != next_opts {
+        meta.model_options = next_opts;
+        changed = true;
+    }
+    if changed {
+        write_meta(root, &meta)?;
+    }
+    Ok(())
+}
+
+/// Records or updates the external read-only `inputs/` directory on an existing managed CLI session (e.g. when the
+/// first screenshot or attachment is added on a follow-up turn of a worktree session).
+pub fn update_session_inputs_dir(root: &Path, session_id: &str, inputs_dir: &str) -> Result<()> {
+    let clean = inputs_dir.trim();
+    if clean.is_empty() { return Ok(()); }
+    let _lock = session_lock(root, session_id)?;
+    let Some(mut meta) = read_meta(root, session_id)? else { return Ok(()) };
+    if meta.inputs_dir.as_deref() != Some(clean) {
+        meta.inputs_dir = Some(clean.into());
+        write_meta(root, &meta)?;
+    }
+    Ok(())
+}
+
 /// Appends a follow-up turn to an idle/completed managed CLI session and launches a detached worker.
 pub fn send_followup(root: &Path, session_id: &str, message: &str) -> Result<Value> {
-    let clean = providers::redact_secrets(message.trim());
+    send_followup_with_display(root, session_id, message, None)
+}
+
+/// [`send_followup`] with an optional separate display string recorded in the user-visible message log when the
+/// runner prompt has extra system metadata (such as newly attached `inputs/` paths) appended.
+pub fn send_followup_with_display(root: &Path, session_id: &str, prompt_for_runner: &str, display_text: Option<&str>) -> Result<Value> {
+    let clean = providers::redact_secrets(prompt_for_runner.trim());
     if clean.is_empty() { return Err("消息内容不能为空".into()); }
+    let shown = display_text.map(|d| providers::redact_secrets(d.trim())).filter(|d| !d.is_empty()).unwrap_or_else(|| clean.clone());
     let _lock = session_lock(root, session_id)?;
     let mut meta = read_meta(root, session_id)?.ok_or_else(|| format!("未找到任务会话：{session_id}"))?;
     // A Running session may only be re-kicked once its worker is provably gone: pid recorded and dead,
@@ -293,7 +354,7 @@ pub fn send_followup(root: &Path, session_id: &str, message: &str) -> Result<Val
     meta.error = None;
     meta.updated_at = iso_now();
     util::atomic_write(&turn_prompt_path(root, session_id, turn), clean.as_bytes())?;
-    append_message(root, session_id, "user", &clean)?;
+    append_message(root, session_id, "user", &shown)?;
     write_meta(root, &meta)?;
     drop(_lock);
     if let Err(e) = kick_worker(root, session_id) {
@@ -375,9 +436,15 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
         .map_err(|e| format!("读取任务会话 Prompt 失败：{e}"))?;
     let (stdout_log, stderr_log) = turn_log_paths(root, session_id, turn);
     let recorder = Arc::new(SessionEventRecorder::new(root, session_id, turn, &meta.runner_id, &stdout_log));
-    recorder.emit_turn_start(&prompt);
+    let shown_prompt = if turn == 1 {
+        meta.initial_user_text.as_deref().unwrap_or(&prompt)
+    } else {
+        &prompt
+    };
+    recorder.emit_turn_start(shown_prompt);
     let res = match meta.runner_id.as_str() {
         "codex" => codex::execute_turn(root, &meta, &prompt, &stdout_log, &stderr_log, &recorder),
+        "claude" => claude::execute_turn(root, &meta, &prompt, &stdout_log, &stderr_log, &recorder),
         "opencode" => opencode::execute_turn(root, &meta, &prompt, &stdout_log, &stderr_log, &recorder),
         "agy" => agy::execute_turn(root, &meta, &prompt, &stdout_log, &stderr_log, &recorder),
         other => Err(format!("不支持的托管 CLI 执行器：{other}")),

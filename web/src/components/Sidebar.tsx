@@ -30,7 +30,6 @@ export interface SidebarProps {
   domainScope: DomainScope;
   onDomainScopeChange: (scope: DomainScope) => void;
   domainCounts: Record<DomainId, number>;
-  liveDomains: Set<DomainId>;
   openCount: number;
   snoozedCount: number;
   doneCount: number;
@@ -62,7 +61,7 @@ const UTILITY_ROW = "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-[7px]
 
 function SidebarBody({
   activeView, onViewChange, activeSegment, onSegmentChange, domainScope, onDomainScopeChange,
-  domainCounts, liveDomains, openCount, snoozedCount, doneCount, monthDay,
+  domainCounts, openCount, snoozedCount, doneCount, monthDay,
   askRunning = 0, askNeedsApproval = false, askUnread = 0,
   syncTime, syncing, feishuRunning, health, rulesDirty,
   reminders, onSearch, onSync, onOpenSettings, onCollapse, onCloseMobile, onOpenUsage,
@@ -341,7 +340,6 @@ function SidebarBody({
             {domains.list.map((d, idx) => {
               const active = activeView === "today" && domainScope === d.id;
               const count = domainCounts[d.id] ?? 0;
-              const isLive = liveDomains.has(d.id);
               return (
                 <div
                   key={d.id}
@@ -361,11 +359,6 @@ function SidebarBody({
                     className="flex min-w-0 flex-1 items-center gap-2 py-[7px] pr-2.5 pl-2 text-left text-sm"
                   >
                     <span className="min-w-0 flex-1 truncate">{d.label}</span>
-                    {isLive && (
-                      <span className="shrink-0 text-xs font-semibold tracking-tight text-live-ink">
-                        {ts.liveTag}
-                      </span>
-                    )}
                     {count > 0 && (
                       <span className={`shrink-0 text-xs tabular-nums ${active ? "font-medium text-stone-600" : "text-stone-400"}`}>
                         {count}

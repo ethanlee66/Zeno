@@ -224,14 +224,6 @@ export default function App() {
   const toggleAttention = useCallback((kind: AttentionKind) => { setView("today"); setTodaySegment("queue"); setQueueAttention((p) => (p === kind ? null : kind)); setAttentionNonce((n) => n + 1); }, []);
   const clearAttention = useCallback(() => setQueueAttention(null), []);
   const feishuDaemon = data?.daemons.find((d) => d.key === "feishu_events");
-  const liveDomains = useMemo<Set<DomainId>>(() => {
-    const s = new Set<DomainId>();
-    if (!feishuDaemon?.running) return s;
-    for (const st of data?.events_config?.feishu_streams ?? []) {
-      if (st.enabled && st.domain) s.add(st.domain);
-    }
-    return s;
-  }, [data?.events_config?.feishu_streams, feishuDaemon?.running]);
   const openGlobalSearch = useCallback(() => {
     setSearchOpen(true);
   }, []);
@@ -306,7 +298,7 @@ export default function App() {
           activeView={view} onViewChange={setView}
           activeSegment={todaySegment} onSegmentChange={setTodaySegment}
           domainScope={domainScope} onDomainScopeChange={setDomainScope}
-          domainCounts={domainCounts} liveDomains={liveDomains}
+          domainCounts={domainCounts}
           openCount={totalOpenCount} snoozedCount={totalSnoozedCount} doneCount={totalDoneCount} monthDay={monthDay}
           askRunning={askController.sessions.filter((s) => (s.id === askController.sessionId && !askController.isNewDraft ? askController.streaming || s.running : s.running)).length + (askController.isNewDraft && askController.streaming ? 1 : 0)}
           askNeedsApproval={askController.sessions.some((s) => s.pending_permission)}
@@ -346,7 +338,7 @@ export default function App() {
                 onToggleAttention={toggleAttention} onClearAttention={clearAttention}
                 keyboardEnabled={!shortcutsBlocked} onChanged={reloadData} onToast={showToast}
                 onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo}
-                onOpenMessage={openMessage} onAskZeno={openAskZeno} onOpenQuickAdd={() => { if (domains.list.length === 0) openSettings("domains"); else setQuickAddOpen(true); }}
+                onOpenMessage={openMessage} onOpenQuickAdd={() => { if (domains.list.length === 0) openSettings("domains"); else setQuickAddOpen(true); }}
               />
             )}
             {data && view === "ask" && <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} />}

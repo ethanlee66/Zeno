@@ -65,7 +65,6 @@ const shell = {
     spaces: "工作域",
     allSpaces: "全部",
     manageSpaces: "管理工作域与数据源",
-    liveTag: "/LIVE",
     focusProgress: (monthDay: string) => `今日进度 · ${monthDay}`,
     focusProgressTip: (done: number, open: number) => `已完成 ${done} 项 · 待处理 ${open} 项`,
     generalSettings: "通用设置",

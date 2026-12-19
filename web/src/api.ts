@@ -1,12 +1,12 @@
 import type {
-  ActionProposal, BotConfig, DesignResponse, LoopMetricsResponse, BotConfigResponse, BrainConfig, BrainSettingsResponse, BrainTestResponse,
+  ActionProposal, AttachmentNote, BotConfig, DesignResponse, BotConfigResponse, BrainConfig, BrainSettingsResponse, BrainTestResponse,
   BucketsConfig, CalendarStatusResponse, CodingLoopConfigResponse, CodingLoopPatch, ChatEnginePref, ChatEngines,
   ChatActiveRun, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
   ConfigSaveResult, ConfigVersions, DomainConfig, DomainId, DomainRepo, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, SpawnChild,
-  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SettingsExportResponse, SettingsInfoResponse, SourcesConfig, TaskGroupChildResult, TaskGroupView, TodoArtifactDoc, WorkspaceKind,
-  TodoWriteResult, UsageBreakdownResponse, UsageRange, VerificationRecord, VerificationResponse, WechatPatch,
+  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SettingsExportResponse, SettingsInfoResponse, SourcesConfig, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
+  TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatPatch,
 } from "./types";
 import type { SessionEventsResponse } from "./sessionDetailTypes";
 import { getLocale, tr, type Messages } from "./i18n";
@@ -372,8 +372,8 @@ async function readChatSse(res: Response, onEvent: (ev: ChatStreamFrame) => void
 // ---------------- Calendar, Outbox, Domain Repos & Task Session Proposals ----------------
 
 export const fetchCalendarStatus = () => get<CalendarStatusResponse>("/api/calendar/status");
-export const fetchOutbox = (opts?: { domain?: string; status?: DraftStatus }) =>
-  get<OkErr & { items: Draft[] }>("/api/outbox", { domain: opts?.domain, status: opts?.status }, "outbox");
+export const fetchOutbox = (opts?: { domain?: string; status?: DraftStatus; todoId?: string }) =>
+  get<OkErr & { items: Draft[] }>("/api/outbox", { domain: opts?.domain, status: opts?.status, todo_id: opts?.todoId }, "outbox");
 export const updateOutboxDraft = (payload: { id: string; status: DraftStatus } | { id: string; text: string }) =>
   post<OkErr & { draft: Draft }>("/api/outbox/update", payload, "outboxUpdate");
 export const fetchDomainRepos = (domain: DomainId) =>
@@ -390,11 +390,6 @@ export type TaskInputParam = { session: string; id: string } | { path: string } 
   | { kind: "group_deliverable"; group: string; proposal: string; index: number };
 /** Owner's choice for an ambiguous source attachment (`payload.source_attachments[].key`). */
 export interface AttachmentPick { key: string; attachment_id: string; }
-/** Without `acceptance` the backend asks the fast brain for a checklist (may come back empty); no `repo` ⇒ keyword match, else a session folder. */
-export const draftSessionProposal = (payload: {
-  domain: DomainId; todo_id?: string; title?: string; details?: string[]; source_ids?: string[]; repo?: string; use_worktree?: boolean; design_first?: boolean;
-  workspace_kind?: WorkspaceKind; acceptance?: string[]; inputs?: TaskInputParam[];
-}) => post<OkErr & { proposal: ActionProposal; repos: DomainRepo[] }>("/api/proposals/session/draft", payload, "draftSession");
 
 export type SessionApprovePayload = Omit<Partial<SessionProposalPayload>, "inputs" | "source_attachments"> & { inputs?: TaskInputParam[]; attachment_picks?: AttachmentPick[] };
 export async function approveSessionProposal(body: { domain: DomainId; id: string; expected_hash?: string; payload: SessionApprovePayload }) {
@@ -434,36 +429,76 @@ export const saveRunners = (body: { active?: string; timeout_secs?: number; runn
 export const fetchRunnerModels = (runner?: string) =>
   get<RunnerModelsResponse>("/api/runners/models", runner ? { runner } : undefined, "runnerModels");
 export const openSessionExternal = (domain: DomainId, id: string) => post<OkErr & { repo_path?: string }>("/api/proposals/session/open", { domain, id }, "openSession");
+export const sendSessionFollowup = (payload: { domain: DomainId; id: string; message: string }) =>
+  post<OkErr & { mode: "followup"; proposal: ActionProposal }>("/api/proposals/session/followup", payload, "sessionFollowup");
+export const sendTodoAdeMessage = (payload: {
+  domain: DomainId;
+  todo_id: string;
+  message: string;
+  proposal_id?: string;
+  repo?: string;
+  workspace_kind?: WorkspaceKind;
+  use_worktree?: boolean;
+  runner_id?: string;
+  provider?: string;
+  model?: string;
+  model_options?: Record<string, string>;
+  inputs?: TaskInputParam[];
+  extra_inputs?: TaskInputParam[];
+  attachment_picks?: AttachmentPick[];
+}) => post<OkErr & { mode: "started" | "followup"; proposal: ActionProposal; todo_moved?: boolean }>("/api/proposals/session/todo-send", payload, "todoAdeSend");
+
+export const fetchTodoAttachments = (domain: DomainId, todoId: string, refresh = false) =>
+  get<OkErr & { domain: DomainId; todo_id: string; inputs: TaskInputRef[]; source_attachments: AttachmentNote[] }>(
+    "/api/todos/attachments",
+    { domain, todo_id: todoId, refresh: refresh ? 1 : undefined },
+  );
+
+export const removeTodoAttachment = (domain: DomainId, todoId: string, attachmentId: string) =>
+  post<OkErr & { removed?: boolean }>("/api/todos/attachments/remove", {
+    domain,
+    todo_id: todoId,
+    attachment_id: attachmentId,
+  });
+
+export async function uploadTodoAttachment(
+  domain: DomainId,
+  todoId: string,
+  name: string,
+  body: Blob,
+  signal?: AbortSignal,
+): Promise<TaskInputRef> {
+  const qs = new URLSearchParams({ domain, todo_id: todoId, name });
+  const res = await fetch(`/api/todos/attachments/upload?${qs.toString()}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body,
+    signal,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok || !data.input) {
+    const fallback = res.status === 413 ? tr().errors.attachmentTooLarge : tr().errors.attachmentUploadFailed(res.status);
+    throw new ApiError(apiErrorText(data, fallback), res.status, data);
+  }
+  return data.input as TaskInputRef;
+}
 /** Download URL of an archived deliverable (1-based manifest index; only `stored` files). */
 export const deliverableUrl = (domain: string, id: string, index: number) =>
   `/api/deliverables/${encodeURIComponent(domain)}/${encodeURIComponent(id)}/${index}`;
 export const fetchTodoArtifact = (domain: DomainId, todoId: string) =>
   get<OkErr & { artifact: TodoArtifactDoc | null }>("/api/todos/artifacts", { domain, todo_id: todoId }, "todoArtifacts");
 
-// Coding Loop verification (质检与交付)
-const proposalPath = (domain: string, id: string) => `/api/proposals/${encodeURIComponent(domain)}/${encodeURIComponent(id)}`;
-export const fetchVerification = (domain: string, id: string) =>
-  get<VerificationResponse>(`${proposalPath(domain, id)}/verification`, undefined, "verification");
-export const runVerification = (domain: string, id: string, body: { trust_modified_scripts?: boolean } = {}) =>
-  post<OkErr & { queued: boolean; verification: VerificationRecord }>(`${proposalPath(domain, id)}/verify`, body, "runVerification");
-export const sendVerificationFix = (domain: string, id: string, body: { note?: string } = {}) =>
-  post<OkErr & { verification: VerificationRecord; message: string }>(`${proposalPath(domain, id)}/fix`, body, "verificationFix");
-export const dismissVerification = (domain: string, id: string, body: { note?: string } = {}) =>
-  post<OkErr & { verification: VerificationRecord }>(`${proposalPath(domain, id)}/verification/dismiss`, body, "dismissVerification");
-
 // Shared request helpers for feature API modules (memoryApi.ts).
 export { get, post };
 
-// Coding Loop M3: design-first (先出方案)
+// Design-first (先出方案)
+const proposalPath = (domain: string, id: string) => `/api/proposals/${encodeURIComponent(domain)}/${encodeURIComponent(id)}`;
 export const fetchDesign = (domain: string, id: string) =>
   get<DesignResponse>(`${proposalPath(domain, id)}/design`, undefined, "design");
 export const approveDesign = (domain: string, id: string, body: { note?: string } = {}) =>
   post<OkErr & { proposal: ActionProposal; message: string }>(`${proposalPath(domain, id)}/design/approve`, body, "approveDesign");
 export const reviseDesign = (domain: string, id: string, note: string) =>
   post<OkErr & { proposal: ActionProposal; message: string }>(`${proposalPath(domain, id)}/design/revise`, { note }, "reviseDesign");
-// Coding Loop M4: metrics
-export const fetchLoopMetrics = (days = 7) =>
-  get<LoopMetricsResponse>("/api/verifications/metrics", { days }, "loopMetrics");
 // Worktree inventory (read-only)
 export interface WorktreeLink { domain: DomainId; proposal_id: string; todo_id: string | null; title: string; executed_at: string }
 export interface WorktreeEntry {

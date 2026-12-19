@@ -175,7 +175,7 @@ mod tests {
         let mut api = Api::new(root.path());
         assert!(handle(&mut api, &json!({"method": "notifications/initialized"})).is_none());
         assert_eq!(handle(&mut api, &json!({"id": 1, "method": "initialize", "params": {"protocolVersion": "unknown"}})).unwrap()["result"]["protocolVersion"], PROTOCOLS[0]);
-        assert_eq!(handle(&mut api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 21);
+        assert_eq!(handle(&mut api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().len(), 22);
 
         let args = json!({"domain": "personal", "title": "One task", "message_id": "wx3:123"});
         let first = call(&mut api, "zeno_add_todo", args.clone());
@@ -207,10 +207,11 @@ mod tests {
         api.mcp_binding = binding::McpBinding::explicit("company", "triage_safe");
         let refused = |v: &Value| v["ok"] == false && s(&v["error"]).contains("严禁串域");
         type ArgsFor = fn(&str) -> Value;
-        let reads: [(&str, ArgsFor); 6] = [
+        let reads: [(&str, ArgsFor); 7] = [
             ("zeno_get_todos", |d| json!({"domain": d})),
             ("zeno_get_inbox", |d| json!({"domain": d})),
             ("zeno_search_wechat", |d| json!({"domain": d, "keyword": "x"})),
+            ("zeno_get_message_context", |d| json!({"domain": d, "id": "om_1"})),
             ("zeno_search_history", |d| json!({"domain": d, "query": "x"})),
             ("zeno_get_decisions", |d| json!({"domain": d})),
             ("zeno_add_todo", |d| json!({"domain": d, "title": "t", "message_id": "wx3:1"})),
@@ -239,7 +240,7 @@ mod tests {
             handle(api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|t| s(&t["name"])).collect()
         };
         let full: Vec<String> = [
-            "zeno_status", "zeno_sync", "zeno_list_domains", "zeno_get_inbox", "zeno_search_wechat", "zeno_get_todos",
+            "zeno_status", "zeno_sync", "zeno_list_domains", "zeno_get_inbox", "zeno_search_wechat", "zeno_get_message_context", "zeno_get_todos",
             "zeno_get_decisions", "zeno_add_todo", "zeno_complete_todo", "zeno_update_todo",
             "zeno_attach_artifact", "zeno_propose_task_session", "zeno_propose_memory", "zeno_get_memory", "zeno_propose_skill",
             "zeno_search_history", "zeno_search_notes", "zeno_read_note", "zeno_save_note",
@@ -838,5 +839,33 @@ mod tests {
         api.mcp_binding = binding::McpBinding::explicit("personal", "triage_safe");
         assert_eq!(call(&mut api, "zeno_save_note", json!({"domain": "personal", "title": "t", "content": "c"}))["ok"], false);
         assert!(s(&call(&mut api, "zeno_read_note", json!({"domain": "work", "path": "Specs/Auth.md"}))["error"]).contains("严禁串域"));
+    }
+
+    #[test]
+    fn todo_ade_mcp_saves_and_updates_draft_in_place_with_workbench_note() {
+        let root = root_work_personal();
+        let r = root.path();
+        let tid = s(&crate::todos::Todos::new(r).add("work", "triage", "P1", "回复王五接口排期", &json!({})).unwrap()["todo"]["id"]);
+        let mut api = Api::new(r);
+
+        // Unbound / chat / triage_safe runs cannot call zeno_save_todo_draft.
+        assert_eq!(call(&mut api, "zeno_save_todo_draft", json!({"domain": "work", "todo_id": tid, "channel": "wechat", "to": "王五", "text": "周五给"}))["ok"], false);
+
+        api.mcp_binding = binding::McpBinding::explicit("work", binding::PERM_TODO_ADE);
+        let listed: Vec<String> = handle(&mut api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"]
+            .as_array().unwrap().iter().map(|t| s(&t["name"])).collect();
+        assert!(listed.contains(&"zeno_save_todo_draft".to_string()));
+
+        // Cross-domain is strictly refused.
+        assert!(s(&call(&mut api, "zeno_save_todo_draft", json!({"domain": "personal", "todo_id": tid, "channel": "wechat", "to": "王五", "text": "周五给"}))["error"]).contains("严禁串域"));
+
+        let d1 = call(&mut api, "zeno_save_todo_draft", json!({"domain": "work", "todo_id": tid, "channel": "wechat", "to": "王五", "text": "初版：今晚 18:00 发你"}));
+        assert_eq!(d1["ok"], true, "{d1}");
+        let d2 = call(&mut api, "zeno_save_todo_draft", json!({"domain": "work", "todo_id": tid, "channel": "wechat", "to": "王五", "text": "改版：今晚 20:00 发群里"}));
+        assert_eq!((&d2["ok"], &d2["id"], &d2["text"]), (&json!(true), &d1["id"], &json!("改版：今晚 20:00 发群里")), "updated in place, no duplicate drafts");
+        assert_eq!(crate::outbox::list_filtered(r, Some("work"), Some("draft"), Some(&tid)).unwrap().len(), 1);
+
+        let todo = crate::todos::Todos::new(r).get("work", &tid).unwrap().unwrap();
+        assert_eq!(todo.details.iter().filter(|l| l.contains("工作台进展")).count(), 1, "workbench child line replaced idempotently: {:?}", todo.details);
     }
 }

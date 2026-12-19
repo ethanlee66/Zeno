@@ -14,7 +14,6 @@ use crate::{
     runners,
     todos::Todos,
     util::{self, Lock, Result, iso_now, real_dir},
-    verify,
     worktrees::{self, Dirty, Entry, LiveFn, Receipt, Worktree, canonical},
 };
 use chrono::{DateTime, Utc};
@@ -45,8 +44,6 @@ const LIVE_TTL: Duration = Duration::from_secs(60);
 
 /// Blockers the owner may override per item with an explicit confirmation.
 pub const SOFT: &[&str] = &["guessed_match", "unlinked"];
-/// Verification states in which nothing is queued, running or waiting for the task session.
-const SETTLED: &[&str] = &["ready", "blocked", "escalated", "error", "cancelled"];
 
 type LiveCache = HashMap<String, (Instant, Option<bool>)>;
 static LIVE_CACHE: Mutex<Option<LiveCache>> = Mutex::new(None);
@@ -72,26 +69,22 @@ pub fn cached_live(root: &Path, runner_id: Option<&str>, session_id: &str) -> Op
     v
 }
 
-/// The card behind a worktree or session directory, for the session / verification checks.
-pub(crate) struct SessionRef<'a> { pub domain: &'a str, pub proposal_id: &'a str, pub runner_id: Option<&'a str>, pub session_id: &'a str, pub harvested: bool, pub pending_nonce: bool }
+/// The card behind a worktree or session directory, for the live-session check.
+pub(crate) struct SessionRef<'a> { pub runner_id: Option<&'a str>, pub session_id: &'a str, pub harvested: bool, pub pending_nonce: bool }
 impl<'a> SessionRef<'a> {
     pub(crate) fn of(r: &'a Receipt) -> Self {
         let rid = (!r.runner_id.is_empty()).then_some(r.runner_id.as_str());
-        SessionRef { domain: &r.linked.domain, proposal_id: &r.linked.proposal_id, runner_id: rid, session_id: &r.session_id, harvested: r.harvested, pending_nonce: r.pending_nonce }
+        SessionRef { runner_id: rid, session_id: &r.session_id, harvested: r.harvested, pending_nonce: r.pending_nonce }
     }
-    fn of_receipt(domain: &'a str, proposal_id: &'a str, r: &'a SessionExecutionReceipt) -> Self {
+    fn of_receipt(r: &'a SessionExecutionReceipt) -> Self {
         let rid = (!r.runner_id.trim().is_empty()).then_some(r.runner_id.trim());
-        SessionRef { domain, proposal_id, runner_id: rid, session_id: r.session_id.trim(), harvested: r.harvested_at.is_some(), pending_nonce: r.pending_nonce.is_some() }
+        SessionRef { runner_id: rid, session_id: r.session_id.trim(), harvested: r.harvested_at.is_some(), pending_nonce: r.pending_nonce.is_some() }
     }
 }
 
-/// `verification_active` (queued / running / waiting for session), `live_session` (running or awaiting a follow-up reply)
-/// or `session_unknown` (runner cannot tell and Zeno never harvested the session). The runner probe runs only when the
-/// verification check passes.
+/// `live_session` (running or awaiting a follow-up reply) or `session_unknown` (runner cannot tell and Zeno never
+/// harvested the session).
 pub(crate) fn session_blockers(root: &Path, s: &SessionRef, live: LiveFn) -> Vec<&'static str> {
-    if let Some(rec) = verify::read_record(root, s.domain, s.proposal_id) && !SETTLED.contains(&rec.state.as_str()) {
-        return vec!["verification_active"];
-    }
     if s.pending_nonce { return vec!["live_session"]; }
     let probed = runners::valid_session_id(s.session_id).then(|| live(root, s.runner_id, s.session_id)).flatten();
     match probed {
@@ -211,8 +204,7 @@ pub(crate) fn session_dirs(root: &Path, domains: &[String], live: LiveFn) -> Vec
     // Live probes in parallel (each bounded by the runner call's own timeout).
     let found: Vec<(usize, Vec<&'static str>)> = std::thread::scope(|s| {
         let handles: Vec<_> = threads.iter().map(|(i, r)| {
-            let (dom, pid) = (out[*i].domain.clone(), out[*i].proposal_id.clone());
-            s.spawn(move || (*i, session_blockers(root, &SessionRef::of_receipt(&dom, &pid, r), live)))
+            s.spawn(move || (*i, session_blockers(root, &SessionRef::of_receipt(r), live)))
         }).collect();
         handles.into_iter().filter_map(|h| h.join().ok()).collect()
     });
@@ -448,7 +440,7 @@ fn plan_session_dir(root: &Path, ctx: &Ctx, sc: &Scope, domain: &str, id: &str) 
     let Some(recorded) = r.session_dir.as_deref().filter(|s| !s.trim().is_empty()) else { return Err(skip("not_session_dir")) };
     let path = session_path(root, &dom, id, recorded).map_err(skip)?;
     if let Some(code) = dir_static_blockers(r, Utc::now()).first() { return Err(skip(code)); }
-    if let Some(code) = session_blockers(root, &SessionRef::of_receipt(&dom, id, r), ctx.live).first() { return Err(skip(code)); }
+    if let Some(code) = session_blockers(root, &SessionRef::of_receipt(r), ctx.live).first() { return Err(skip(code)); }
     Ok(DirPlan { domain: dom, proposal_id: id.to_string(), title: card_title(&p, r), path })
 }
 
@@ -678,7 +670,13 @@ fn exec_worktree(root: &Path, ctx: &Ctx, sc: &Scope, out: &mut Outcome, (repo_pa
         None => format!("git -C {repo_q} worktree add {} {name}", sh_quote(&path_s)),
     });
     worktrees::forget_sizes(root, &[path_s]);
-    if let Some((d, pid, _)) = p.linked.as_ref() { mark_reclaimed(root, d, pid); }
+    if let Some((d, pid, _)) = p.linked.as_ref() {
+        let sidecar = projects::session_workspace_dir(root, d, pid);
+        if fs::symlink_metadata(&sidecar).is_ok_and(|m| m.is_dir()) {
+            let _ = fs::remove_dir_all(&sidecar);
+        }
+        mark_reclaimed(root, d, pid);
+    }
     Ok(())
 }
 

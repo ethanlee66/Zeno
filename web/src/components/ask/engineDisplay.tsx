@@ -83,11 +83,25 @@ export function getAccessBoundary(opt: ChatEngineOption | undefined, mode: ChatP
   return { shortLabel: t.restricted, detail: t.sandbox(opt.label), tone: "readonly" };
 }
 
+const AGY_ARCH_PATH = [
+  "M12 3.1",
+  "C14.2 3.1 15.7 5.5 17.4 12.0",
+  "C18.4 15.8 19.4 18.5 21.1 20.3",
+  "C21.7 20.9 21.1 21.7 20.1 21.3",
+  "C18.7 20.7 17.5 18.8 16.4 16.6",
+  "C15.2 14.3 13.8 13.3 12.0 13.3",
+  "C10.2 13.3 8.8 14.3 7.6 16.6",
+  "C6.5 18.8 5.3 20.7 3.9 21.3",
+  "C2.9 21.7 2.3 20.9 2.9 20.3",
+  "C4.6 18.5 5.6 15.8 6.6 12.0",
+  "C8.3 5.5 9.8 3.1 12.0 3.1Z",
+].join(" ");
+
 const AGY_GRADS: Array<[string, string, Array<[string, string, string?]>]> = [
-  ["red", "translate(11.6 4.8) scale(7.2 6.8)", [["0%", "#EA4335"], ["65%", "#EA4335", "0.65"], ["100%", "#EA4335", "0"]]],
-  ["yellow", "translate(9.6 8.8) scale(6.4 5.8)", [["0%", "#FBBC05"], ["60%", "#FBBC05", "0.55"], ["100%", "#FBBC05", "0"]]],
-  ["green", "translate(7.4 12.8) scale(5.4 5.4)", [["0%", "#34A853", "0.92"], ["60%", "#34A853", "0.4"], ["100%", "#34A853", "0"]]],
-  ["sky", "translate(16.8 15.2) scale(7.5 8.5)", [["0%", "#5B9BFF"], ["100%", "#4285F4", "0"]]],
+  ["coral", "translate(14.8 4.8) scale(7.6 7.0)", [["0%", "#F65E44"], ["55%", "#F65E44", "0.72"], ["100%", "#F65E44", "0"]]],
+  ["amber", "translate(11.2 3.6) scale(6.2 5.4)", [["0%", "#F8B133"], ["55%", "#F8B133", "0.65"], ["100%", "#F8B133", "0"]]],
+  ["green", "translate(7.8 7.4) scale(6.4 6.2)", [["0%", "#36C25B", "0.92"], ["55%", "#36C25B", "0.48"], ["100%", "#36C25B", "0"]]],
+  ["cyan", "translate(4.8 19.2) scale(6.8 6.8)", [["0%", "#62ACFF", "0.85"], ["100%", "#3E8CF9", "0"]]],
 ];
 
 function AntigravityGlyph({ size }: { size: number }) {
@@ -95,7 +109,7 @@ function AntigravityGlyph({ size }: { size: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0">
       <defs>
-        <clipPath id={`${uid}-clip`}><path d="M4.2 19.6C6.2 14.4 8.5 6.8 10.6 3.9C11.3 3.0 12.7 3.0 13.4 3.9C15.5 6.8 17.8 14.4 19.8 19.6C20.2 20.6 19.1 21.4 18.2 20.7C16.1 19.0 14.3 12.9 12.0 12.9C9.7 12.9 7.9 19.0 5.8 20.7C4.9 21.4 3.8 20.6 4.2 19.6Z" /></clipPath>
+        <clipPath id={`${uid}-clip`}><path d={AGY_ARCH_PATH} /></clipPath>
         {AGY_GRADS.map(([k, tf, stops]) => (
           <radialGradient key={k} id={`${uid}-${k}`} cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform={tf}>
             {stops.map(([off, c, op]) => <stop key={off} offset={off} stopColor={c} stopOpacity={op} />)}
@@ -103,8 +117,8 @@ function AntigravityGlyph({ size }: { size: number }) {
         ))}
       </defs>
       <g clipPath={`url(#${uid}-clip)`}>
-        <rect width="24" height="24" fill="#4285F4" />
-        {["sky", "green", "yellow", "red"].map((k) => <rect key={k} width="24" height="24" fill={`url(#${uid}-${k})`} />)}
+        <rect width="24" height="24" fill="#3E8CF9" />
+        {["cyan", "green", "amber", "coral"].map((k) => <rect key={k} width="24" height="24" fill={`url(#${uid}-${k})`} />)}
       </g>
     </svg>
   );

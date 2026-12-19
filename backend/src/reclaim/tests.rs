@@ -99,9 +99,6 @@ impl Fx {
                         "session_dir": recorded, "delivery": {"delivery_md": true, "archived_at": at}},
         })).unwrap();
     }
-    fn verification(&self, domain: &str, id: &str, state: &str) {
-        util::write_json(&self.r().join(format!("state/verifications/{domain}/{id}.json")), &json!({"proposal_id": id, "domain": domain, "state": state})).unwrap();
-    }
 }
 fn find<'a>(inv: &'a worktrees::Inventory, dir: &str) -> &'a Worktree { inv.worktrees.iter().find(|w| w.path.ends_with(dir)).unwrap() }
 fn reasons(out: &Value) -> Vec<String> {
@@ -187,9 +184,6 @@ fn skips_everything_that_is_not_safe() {
     let unlinked = f.merged("sess-51219ba5-28da221cdd5db5e7", "session/other");
     let live = f.merged("live-0123456789abcdef", "feat/live");
     f.receipt("personal", "pv01", "feat/live", "th-live");
-    let verifying = f.merged("ver-0123456789abcdef", "feat/ver");
-    f.receipt("personal", "pr01", "feat/ver", "th-idle");
-    f.verification("personal", "pr01", "running_gates");
     let unknown = f.merged("unk-0123456789abcdef", "feat/unk");
     f.receipt("personal", "pk01", "feat/unk", "th-gone");
     let mut doc: Value = util::read_json(&f.r().join("state/proposals/personal/pk01.json"));
@@ -200,9 +194,9 @@ fn skips_everything_that_is_not_safe() {
     wrong_head["head"] = json!("0".repeat(40));
     let main_item = json!({"kind": "worktree", "repo_path": f.repo, "path": f.repo, "head": f.head(&f.repo)});
     let items = json!([f.item(&dirty), f.item(&untracked), f.item(&unmerged), wrong_head, f.item(&locked), main_item, f.item(&outside),
-                       f.item(&guessed), f.item(&unlinked), f.item(&live), f.item(&verifying), f.item(&unknown), {"kind": "bogus"}]);
+                       f.item(&guessed), f.item(&unlinked), f.item(&live), f.item(&unknown), {"kind": "bogus"}]);
     let expected = vec!["dirty", "dirty", "not_merged", "head_changed", "locked", "main", "outside_worktree_root", "needs_confirm", "needs_confirm",
-                        "live_session", "verification_active", "session_unknown", "invalid_item"];
+                        "live_session", "session_unknown", "invalid_item"];
 
     // Inventory agrees with the execution checks (soft blockers are confirmable).
     let inv = f.inv(None);
@@ -214,7 +208,6 @@ fn skips_everything_that_is_not_safe() {
     assert!(g.confirmable && !g.reclaimable && g.reclaim_blockers == vec!["guessed_match"]);
     assert_eq!(find(&inv, "sess-51219ba5-28da221cdd5db5e7").reclaim_blockers, vec!["unlinked"]);
     assert_eq!(find(&inv, "live-0123456789abcdef").reclaim_blockers, vec!["live_session"]);
-    assert_eq!(find(&inv, "ver-0123456789abcdef").reclaim_blockers, vec!["verification_active"]);
     assert_eq!(find(&inv, "unk-0123456789abcdef").reclaim_blockers, vec!["session_unknown"]);
     assert_eq!(inv.totals.reclaimable, 1, "only the wrong-head item (still merged and clean) is reclaimable as listed");
 
@@ -225,7 +218,7 @@ fn skips_everything_that_is_not_safe() {
     let (code, out) = f.exec(items, "all");
     assert_eq!(code, 200);
     assert_eq!(reasons(&out), expected);
-    for p in [&dirty, &untracked, &unmerged, &changed, &locked, &outside, &guessed, &unlinked, &live, &verifying, &unknown] { assert!(p.exists(), "{}", p.display()); }
+    for p in [&dirty, &untracked, &unmerged, &changed, &locked, &outside, &guessed, &unlinked, &live, &unknown] { assert!(p.exists(), "{}", p.display()); }
     assert!(git_ok(&f.repo, &["rev-parse", "--verify", "--quiet", "refs/heads/feat/d"]));
     assert!(git(&f.repo, &["for-each-ref", "refs/zeno/"]).is_empty(), "skipped items write no archive refs");
 
@@ -302,8 +295,6 @@ fn session_dirs_reclaim_and_reject_path_escapes() {
     std::os::unix::fs::symlink(&keep, ok.join("deliverables/link")).unwrap();
     f.session("personal", "ps02", 0, "th-idle");
     f.session("personal", "ps05", 4, "th-live");
-    f.session("personal", "ps06", 4, "th-idle");
-    f.verification("personal", "ps06", "queued");
     f.session("work", "ws01", 4, "th-idle");
     // The card directory itself is a symlink to somewhere else.
     let outside = canonical(f.base.path()).join("outside");
@@ -325,16 +316,15 @@ fn session_dirs_reclaim_and_reject_path_escapes() {
     assert_eq!(by_id("ps02").reclaim_blockers, vec!["too_recent"]);
     assert_eq!(by_id("ps03").reclaim_blockers, vec!["symlink"]);
     assert_eq!(by_id("ps05").reclaim_blockers, vec!["live_session"]);
-    assert_eq!(by_id("ps06").reclaim_blockers, vec!["verification_active"]);
     assert!(inv.session_dirs.iter().all(|d| d.domain == "personal" && d.proposal_id != "ps04"), "owner directories are not listed");
 
     let sd = |d: &str, id: &str| json!({"kind": "session_dir", "domain": d, "proposal_id": id});
     let pv = f.preview(json!([sd("personal", "ps01")]), "personal");
     assert!(pv["items"][0]["ok"] == true && pv["items"][0]["steps"][0]["op"] == "remove_dir", "{pv}");
     let items = json!([sd("personal", "ps01"), sd("personal", "ps02"), sd("personal", "ps03"), sd("personal", "ps04"), sd("personal", "ps05"),
-                       sd("personal", "ps06"), sd("work", "ws01"), sd("personal", "../personal/ps01"), sd("personal", "ps01/.."), sd("nope", "ps01")]);
+                       sd("work", "ws01"), sd("personal", "../personal/ps01"), sd("personal", "ps01/.."), sd("nope", "ps01")]);
     let (_, out) = f.exec(items, "personal");
-    assert_eq!(reasons(&out), vec!["ok", "too_recent", "symlink", "not_session_workspace", "live_session", "verification_active", "out_of_scope",
+    assert_eq!(reasons(&out), vec!["ok", "too_recent", "symlink", "not_session_workspace", "live_session", "out_of_scope",
                                    "invalid_item", "invalid_item", "invalid_item"]);
     assert!(!ok.exists());
     assert!(keep.join("precious.txt").exists() && outside.join("data.txt").exists() && owner.exists() && link.exists());

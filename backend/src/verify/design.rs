@@ -88,7 +88,6 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
         Ok(_) => {
             r.design_phase = Some(if approve { "implementing" } else { "design" }.into());
             (r.pending_nonce, r.nonce_sent_at, r.harvested_at, r.design_warning) = (Some(nonce), Some(iso_now()), None, None);
-            (r.verification_state, r.verification_verdict) = (None, None);
             doc.last_error = None;
             events::log(root, &format!("Design follow-up sent (domain={domain}, proposal_id={pid}, approve={approve})"));
             None

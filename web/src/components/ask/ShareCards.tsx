@@ -1,4 +1,4 @@
-import { AlertCircle, Check, CheckCircle2, CornerDownRight, Cpu, FolderGit2, FolderOpen, GitBranch, Layers, ListChecks, Loader2, Package, PenLine, ShieldCheck, Terminal, Trash2, X, type LucideIcon } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, CornerDownRight, Cpu, FolderGit2, FolderOpen, GitBranch, Layers, ListChecks, Loader2, Package, PenLine, Terminal, Trash2, X, type LucideIcon } from "lucide-react";
 import { tr } from "../../i18n";
 import type { ActionProposal, Draft, SpawnItem, TaskGroupReviewState, TaskGroupStatus, TaskGroupView } from "../../types";
 import { stripMarkdownToPlain } from "../../utils/richText";
@@ -68,7 +68,7 @@ function proposalStatusKey(p: ActionProposal): ProposalStatusKey {
 }
 
 export function ShareProposalCard({ proposal: p, domainShort }: { proposal: ActionProposal; domainShort: (id: string) => string | undefined }) {
-  const tt = tr(), tc = tt.verify.card, tv = tt.verify.panel, ts = tt.ask.share;
+  const tt = tr(), tc = tt.verify.card, ts = tt.ask.share;
   const key = proposalStatusKey(p);
   const badge = PROPOSAL_BADGE[key];
   const receipt = p.receipt;
@@ -84,7 +84,6 @@ export function ShareProposalCard({ proposal: p, domainShort }: { proposal: Acti
   const reason = p.payload.reason?.trim();
   const acceptanceCount = p.payload.acceptance?.length ?? 0;
   const deliveryFiles = receipt?.delivery?.files.length ?? 0;
-  const qaLabel = receipt?.verification_state ? (tv.state[receipt.verification_state] ?? receipt.verification_state) : null;
 
   return (
     <DecisionCard
@@ -128,11 +127,10 @@ export function ShareProposalCard({ proposal: p, domainShort }: { proposal: Acti
         {isRejected && p.reject_reason && (
           <p className="text-xs leading-relaxed text-stone-500">{tc.rejectReason(p.reject_reason)}</p>
         )}
-        {(acceptanceCount > 0 || deliveryFiles > 0 || qaLabel) && (
+        {(acceptanceCount > 0 || deliveryFiles > 0) && (
           <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-stone-500">
             {acceptanceCount > 0 && <span className="inline-flex items-center gap-1"><ListChecks className="h-3 w-3 text-stone-400" />{ts.acceptanceCount(acceptanceCount)}</span>}
             {deliveryFiles > 0 && <span className="inline-flex items-center gap-1"><Package className="h-3 w-3 text-stone-400" />{ts.deliveryFiles(deliveryFiles)}</span>}
-            {qaLabel && <span className="inline-flex items-center gap-1"><ShieldCheck className="h-3 w-3 text-stone-400" />{ts.qaStatus(qaLabel)}</span>}
           </div>
         )}
       </div>

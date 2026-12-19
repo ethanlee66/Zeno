@@ -49,7 +49,7 @@ const TOOL_ICON: Record<string, StepIconKind> = {
   search_history: "read", search_notes: "read", read_note: "read",
   write_file: "write", write: "write", edit_file: "write", edit: "write", multiedit: "write",
   add_todo: "write", complete_todo: "write", update_todo: "write", attach_artifact: "write",
-  draft_reply: "write", save_note: "write",
+  draft_reply: "write", save_todo_draft: "write", save_note: "write",
   run_command: "run", bash: "run", sync: "run", propose_task_session: "run", propose_task_group: "run",
   spawn_agent: "run", daily_triage: "run",
   invoke_subagent: "think", update_steps: "think", agent: "think", task: "think", todowrite: "think",

@@ -183,7 +183,24 @@ pub fn execute_turn(
         on_stdout_line: Some(Arc::new(move |line: &str| { rec.on_stdout_line(line); true })),
         ..Default::default()
     };
-    let out = runtime::run_controlled(root, &args, timeout, Some(&cwd), None, &BTreeMap::new(), RUNNER_STRIP_ENV, &ctl);
+    let (mut extra_env, strip_env) = super::session_env_and_strip(root, meta.domain.as_deref());
+    if let Some(spec) = super::bound_mcp_spec(root, meta.domain.as_deref())
+        && std::env::var_os("OPENCODE_CONFIG_CONTENT").is_none()
+    {
+        let mut cmd = vec![spec.command];
+        cmd.extend(spec.args);
+        let cfg_json = serde_json::json!({
+            "mcp": {
+                "zeno": {
+                    "type": "local",
+                    "command": cmd,
+                    "enabled": true,
+                }
+            }
+        });
+        extra_env.insert("OPENCODE_CONFIG_CONTENT".into(), cfg_json.to_string());
+    }
+    let out = runtime::run_controlled(root, &args, timeout, Some(&cwd), None, &extra_env, strip_env, &ctl);
     if let Some(pf) = &prompt_file { let _ = fs::remove_file(pf); }
     let _ = fs::write(stderr_log, &out.stderr);
     let (session_id, text, parsed_err) = parse_opencode_json(&out.stdout);
@@ -251,6 +268,7 @@ impl TaskRunner for OpenCodeRunner {
                 driver: "opencode".into(),
                 label: "OpenCode".into(),
                 models,
+                runner_id: None,
             }],
         }
     }

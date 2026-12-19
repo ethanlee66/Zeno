@@ -131,7 +131,18 @@ pub(crate) fn worktree_git_dirs(root: &Path, workspace: &Path) -> Vec<PathBuf> {
 /// sensitive credential paths and (when the workspace is outside `root`) Zeno's data root.
 /// When `full_access` is enabled (and not `design_only`), mirrors `brain::providers::agy_chat_settings(FullAccess)`
 /// by disabling the terminal sandbox and allowing non-workspace access so browser CDP / network / deploy commands work.
+#[cfg(test)]
 pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only: bool, full_access: bool) -> Value {
+    build_session_settings_with_inputs(root, workspace, design_only, full_access, None)
+}
+
+pub(crate) fn build_session_settings_with_inputs(
+    root: &Path,
+    workspace: &Path,
+    design_only: bool,
+    full_access: bool,
+    inputs_dir: Option<&Path>,
+) -> Value {
     if !design_only && full_access {
         return json!({
             "agentMode": "",
@@ -151,7 +162,9 @@ pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only:
         .collect();
     let root_canon = crate::util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let ws_canon = crate::util::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-    if !ws_canon.starts_with(&root_canon) {
+    let inputs_canon = inputs_dir.map(|d| (d.to_string_lossy().into_owned(), crate::util::canonicalize(d).unwrap_or_else(|_| d.to_path_buf())));
+    let inputs_in_root = inputs_canon.as_ref().is_some_and(|(_, ic)| ic.starts_with(&root_canon));
+    if !ws_canon.starts_with(&root_canon) && !inputs_in_root {
         let r = root_canon.to_string_lossy().into_owned();
         deny.push(format!("read_file({r})"));
         deny.push(format!("write_file({r})"));
@@ -163,6 +176,11 @@ pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only:
         if ws_canon_s != ws {
             allow.push(format!("read_file({ws_canon_s})"));
             if write { allow.push(format!("write_file({ws_canon_s})")); }
+        }
+        if let Some((raw_i, canon_i)) = &inputs_canon {
+            allow.push(format!("read_file({raw_i})"));
+            let cs = canon_i.to_string_lossy().into_owned();
+            if cs != *raw_i { allow.push(format!("read_file({cs})")); }
         }
     };
     if design_only {
@@ -234,6 +252,9 @@ pub(crate) fn build_turn_args(
     args.extend(["--settings".into(), settings_path.to_string_lossy().into_owned()]);
     for d in worktree_git_dirs(root, Path::new(&meta.workspace_path)) {
         args.extend(["--add-dir".into(), d.to_string_lossy().into_owned()]);
+    }
+    if let Some(idir) = trim_opt(meta.inputs_dir.as_deref()).filter(|p| Path::new(p).is_dir()) {
+        args.extend(["--add-dir".into(), idir.into()]);
     }
     if let Some(cid) = trim_opt(meta.native_session_id.as_deref()) {
         args.extend(["--resume".into(), cid.into()]);
@@ -343,7 +364,8 @@ pub fn execute_turn(
     let settings_path = stdout_log.with_extension("agy-settings.json");
     let full_access = !meta.design_only
         && super::effective_permission_mode(root, "agy", meta.permission_mode.as_deref()) == super::PERM_FULL_ACCESS;
-    let settings = build_session_settings(root, &cwd, meta.design_only, full_access);
+    let inputs_path = trim_opt(meta.inputs_dir.as_deref()).map(Path::new).filter(|p| p.is_dir());
+    let settings = build_session_settings_with_inputs(root, &cwd, meta.design_only, full_access, inputs_path);
     util::write_json(&settings_path, &settings)?;
     runtime::register_cleanup_file(&settings_path);
     let timeout = managed_cli::timeout_secs(root);
@@ -354,16 +376,33 @@ pub fn execute_turn(
         on_stdout_line: Some(Arc::new(move |line: &str| { rec.on_stdout_line(line); true })),
         ..Default::default()
     };
+    let (env, strip_env) = super::session_env_and_strip(root, meta.domain.as_deref());
+    let mut temp_mcp_cfg: Option<(PathBuf, bool)> = None;
+    if let Some(spec) = super::bound_mcp_spec(root, meta.domain.as_deref()) {
+        let ws_mcp = cwd.join(".agents/mcp_config.json");
+        if !providers::agy_global_has_zeno() && !ws_mcp.exists() {
+            let had_dir = cwd.join(".agents").exists();
+            if util::write_json(&ws_mcp, &spec.mcp_servers_json()).is_ok() {
+                runtime::register_cleanup_file(&ws_mcp);
+                temp_mcp_cfg = Some((ws_mcp, had_dir));
+            }
+        }
+    }
     let out = runtime::run_controlled(
         root,
         &args,
         (timeout + 30) as f64,
         Some(&cwd),
         Some(&stdin_payload),
-        &BTreeMap::new(),
-        RUNNER_STRIP_ENV,
+        &env,
+        strip_env,
         &ctl,
     );
+    if let Some((ws_mcp, had_dir)) = temp_mcp_cfg {
+        runtime::unregister_cleanup_file(&ws_mcp);
+        let _ = fs::remove_file(&ws_mcp);
+        if !had_dir { let _ = fs::remove_dir(cwd.join(".agents")); }
+    }
     runtime::unregister_cleanup_file(&settings_path);
     let _ = fs::remove_file(&settings_path);
     let _ = fs::write(stderr_log, &out.stderr);
@@ -468,6 +507,7 @@ impl TaskRunner for AgyRunner {
                 driver: "agy".into(),
                 label: "Antigravity".into(),
                 models,
+                runner_id: None,
             }],
         }
     }

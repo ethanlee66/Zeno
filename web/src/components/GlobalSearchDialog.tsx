@@ -7,12 +7,13 @@ import { generalSettingsTabRequest } from "../configBus";
 import { DOM_CLS, domStyle, useDomains } from "../domains";
 import { useT } from "../i18n";
 import type { ChatSessionSummary, DomainId, DomainScope, OverviewResponse, TodoItem } from "../types";
-import { compareOpenTodos, extractCardSource, parseRowDisplay, todoEntityKey, type Segment } from "../utils/cockpit";
+import { compareOpenTodos, extractCardSource, parseRowDisplay, todoEntityKey, type CardSourceChannel, type Segment } from "../utils/cockpit";
 import { isMacPlatform, shortcutHint } from "../utils/shortcuts";
 import { dueState, formatWhen, isSnoozedNow } from "../utils/todoMeta";
 import { MAIN_SESSION_ID } from "./ask/useAskZeno";
 import type { SettingsSectionRequest } from "./SettingsModal";
 import { SpaceIconBadge, type NavView } from "./SidebarParts";
+import { SourceIcon } from "./SourceIcon";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, Kbd } from "./ui";
 
 export interface GlobalSearchDialogProps {
@@ -37,6 +38,7 @@ interface SearchRow {
   group: "todos" | "sessions" | "quick";
   title: string;
   subtitle?: string;
+  subtitleNode?: ReactNode;
   icon?: ReactNode;
   trailing?: ReactNode;
   accentColor?: string;
@@ -115,7 +117,10 @@ export function GlobalSearchDialog({
 
   const todoRows = useMemo<SearchRow[]>(() => {
     if (!data) return [];
-    const all: Array<{ todo: TodoItem; seg: Segment; title: string; subtitle: string; titleHit: boolean }> = [];
+    const all: Array<{
+      todo: TodoItem; seg: Segment; title: string; subtitle: string;
+      domShort: string; sourceChannel: CardSourceChannel; sourceText: string; timePart: string; titleHit: boolean;
+    }> = [];
     for (const domId of domains.ids) {
       const domLabel = domains.labelOf(domId);
       const domShort = domains.shortOf(domId);
@@ -136,8 +141,9 @@ export function GlobalSearchDialog({
           : seg === "queue" && todo.due
             ? (dueState(todo, now) === "overdue" ? tt.cockpit.overduePrefix(formatWhen(todo.due, todo.due_has_time, now)) : formatWhen(todo.due, todo.due_has_time, now))
             : "";
+        const sourceText = src.channel ? (src.peer || src.channelLabel) : (src.label || parsed.context);
         const subParts = [domShort, src.label || parsed.context, timePart].filter(Boolean);
-        all.push({ todo, seg, title: parsed.title, subtitle: subParts.join(" · "), titleHit });
+        all.push({ todo, seg, title: parsed.title, subtitle: subParts.join(" · "), domShort, sourceChannel: src.channel, sourceText, timePart, titleHit });
       }
     }
 
@@ -150,15 +156,32 @@ export function GlobalSearchDialog({
     });
 
     const limit = isQuerying ? 16 : 5;
-    return all.slice(0, limit).map(({ todo, seg, title, subtitle }) => {
+    return all.slice(0, limit).map(({ todo, seg, title, subtitle, domShort, sourceChannel, sourceText, timePart }) => {
       const color = domains.colorOf(todo.domain);
       const isOverdue = seg === "queue" && Boolean(todo.due) && dueState(todo, now) === "overdue";
       const prio = todo.priority && ["P0", "P1", "P2"].includes(todo.priority) ? todo.priority : "";
+      const subtitleNode = sourceChannel ? (
+        <span className="inline-flex max-w-full items-center gap-1.5">
+          {domShort && <span className="shrink-0"><HighlightText text={domShort} tokens={tokens} /></span>}
+          {domShort && (sourceText || timePart) && <span aria-hidden="true" className="shrink-0 text-stone-300">·</span>}
+          <span className="inline-flex min-w-0 items-center gap-1">
+            <SourceIcon source={sourceChannel} size={13} />
+            {sourceText && <span className="min-w-0 truncate"><HighlightText text={sourceText} tokens={tokens} /></span>}
+          </span>
+          {timePart && (
+            <>
+              <span aria-hidden="true" className="shrink-0 text-stone-300">·</span>
+              <span className="shrink-0"><HighlightText text={timePart} tokens={tokens} /></span>
+            </>
+          )}
+        </span>
+      ) : undefined;
       return {
         id: `todo:${todoEntityKey(todo)}`,
         group: "todos",
         title,
         subtitle,
+        subtitleNode,
         accentColor: color,
         muted: seg === "done",
         trailing: (
@@ -445,9 +468,9 @@ export function GlobalSearchDialog({
                         <div className={`truncate text-sm leading-snug ${row.muted ? "text-stone-400 line-through" : "font-medium text-stone-900"}`}>
                           <HighlightText text={row.title} tokens={tokens} />
                         </div>
-                        {row.subtitle && (
+                        {(row.subtitleNode || row.subtitle) && (
                           <div className="mt-0.5 truncate text-xs text-stone-400">
-                            <HighlightText text={row.subtitle} tokens={tokens} />
+                            {row.subtitleNode ?? <HighlightText text={row.subtitle ?? ""} tokens={tokens} />}
                           </div>
                         )}
                       </div>

@@ -1,6 +1,6 @@
 //! Registry & HTTP settings API for pluggable task runners (`GET /api/runners`, `PUT /api/runners`).
 use super::{
-    TaskRunner, agy::AgyRunner, codex::CodexRunner,
+    TaskRunner, agy::AgyRunner, claude::ClaudeRunner, codex::CodexRunner,
     external::{self, ExternalRunner, ExternalRunnerConfig},
     opencode::OpenCodeRunner, trim_opt, valid_runner_name, worktree_mgr,
 };
@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const BUILTIN_IDS: &[&str] = &["codex", "opencode", "agy"];
+pub const BUILTIN_IDS: &[&str] = &["codex", "claude", "agy", "opencode"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -36,9 +36,10 @@ pub fn load_config(root: &Path) -> TaskRunnerConfig {
 
 pub fn all(root: &Path) -> Vec<Box<dyn TaskRunner>> {
     let mut list: Vec<Box<dyn TaskRunner>> = vec![
-        Box::new(CodexRunner),
-        Box::new(OpenCodeRunner),
         Box::new(AgyRunner),
+        Box::new(CodexRunner),
+        Box::new(ClaudeRunner),
+        Box::new(OpenCodeRunner),
     ];
     for (name, cfg) in external::external_entries(root) {
         list.push(Box::new(ExternalRunner::new(&name, cfg)));
@@ -50,6 +51,7 @@ pub fn get_by_id(root: &Path, id: &str) -> Option<Box<dyn TaskRunner>> {
     let trimmed = id.trim();
     match trimmed {
         "codex" => Some(Box::new(CodexRunner)),
+        "claude" => Some(Box::new(ClaudeRunner)),
         "opencode" => Some(Box::new(OpenCodeRunner)),
         "agy" => Some(Box::new(AgyRunner)),
         other => {
@@ -71,7 +73,7 @@ pub fn active_id(root: &Path) -> String {
         let r = ExternalRunner::new(&name, ecfg);
         if r.is_available(root).is_ok() { return r.id().to_string(); }
     }
-    for id in ["codex", "agy", "opencode"] {
+    for id in ["codex", "agy", "claude", "opencode"] {
         if let Some(r) = get_by_id(root, id) && r.is_available(root).is_ok() {
             return id.to_string();
         }
@@ -140,6 +142,7 @@ pub fn summary_list(root: &Path) -> Value {
                 id: r.id().into(),
                 label: match r.id() {
                     "codex" => "Codex CLI".into(),
+                    "claude" => "Claude Code".into(),
                     "opencode" => "OpenCode CLI".into(),
                     "agy" => "Antigravity CLI".into(),
                     other => other.into(),
@@ -147,7 +150,7 @@ pub fn summary_list(root: &Path) -> Value {
                 ..Default::default()
             }
         };
-        let perm_mode = matches!(caps.id.as_str(), "codex" | "agy")
+        let perm_mode = matches!(caps.id.as_str(), "codex" | "claude" | "agy")
             .then(|| super::configured_permission_mode(root, &caps.id));
         json!({
             "id": caps.id,

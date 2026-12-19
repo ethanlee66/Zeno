@@ -5,12 +5,17 @@ use crate::util::clip;
 pub const BEGIN: &str = "<<<UNTRUSTED_INPUT_BEGIN>>>";
 pub const END: &str = "<<<UNTRUSTED_INPUT_END>>>";
 
+/// Flattens `raw` to one whitespace-collapsed line without any character cap, with the block delimiters and any
+/// `<<<` / `>>>` runs defused so the text cannot terminate (or fake) an untrusted block.
+pub fn line_full(raw: &str) -> String {
+    raw.replace(BEGIN, "").replace(END, "").replace("<<<", "‹‹‹").replace(">>>", "›››")
+        .split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Flattens `raw` to one whitespace-collapsed line capped at `cap` chars, with the block delimiters and any
 /// `<<<` / `>>>` runs defused so the text cannot terminate (or fake) an untrusted block.
 pub fn line(raw: &str, cap: usize) -> String {
-    let flat = raw.replace(BEGIN, "").replace(END, "").replace("<<<", "‹‹‹").replace(">>>", "›››")
-        .split_whitespace().collect::<Vec<_>>().join(" ");
-    clip(&flat, cap)
+    clip(&line_full(raw), cap)
 }
 
 /// Multi-line variant of [`line`] for document text: keeps line breaks and indentation (normalized to `\n`) but

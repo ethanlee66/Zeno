@@ -77,6 +77,15 @@ fn normalize_effort(raw: &str) -> Option<&'static str> {
     }
 }
 
+fn append_bound_mcp_args(root: &Path, meta: &ManagedSessionMeta, args: &mut Vec<String>) {
+    let Some(spec) = super::bound_mcp_spec(root, meta.domain.as_deref()) else { return };
+    let serialized = spec.args.iter().map(|a| providers::toml_string(a)).collect::<Vec<_>>().join(",");
+    args.extend([
+        "-c".into(), format!("mcp_servers.zeno.command={}", providers::toml_string(&spec.command)),
+        "-c".into(), format!("mcp_servers.zeno.args=[{serialized}]"),
+    ]);
+}
+
 pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path) -> Vec<String> {
     let cfg = runner_cfg(root);
     let full_access = !meta.design_only
@@ -115,6 +124,7 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
         if meta.workspace_kind == crate::task_session::SESSION_DIR {
             args.push("--skip-git-repo-check".into());
         }
+        append_bound_mcp_args(root, meta, &mut args);
         if let Some(m) = trim_opt(meta.model.as_deref()) { args.extend(["-m".into(), m.into()]); }
         if let Some(e) = effort { args.extend(["-c".into(), format!("model_reasoning_effort=\"{e}\"")]); }
         args.push("-".into());
@@ -133,6 +143,7 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
     if meta.workspace_kind == crate::task_session::SESSION_DIR {
         args.push("--skip-git-repo-check".into());
     }
+    append_bound_mcp_args(root, meta, &mut args);
     if let Some(m) = trim_opt(meta.model.as_deref()) {
         args.extend(["-m".into(), m.into()]);
     }
@@ -275,6 +286,7 @@ impl TaskRunner for CodexRunner {
                 driver: "codex".into(),
                 label: "Codex".into(),
                 models,
+                runner_id: None,
             }],
         }
     }

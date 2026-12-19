@@ -11,7 +11,6 @@ import { isWindowsPlatform } from "../utils/shortcuts";
 import type { ToastFn } from "../utils/useTodoActions";
 import { CardChip, DecisionCard, StatusPill, type DecisionCardState } from "./ask/DecisionCard";
 import { cachedRunnerModels, EMPTY_RUNNER_SELECTION, loadRunnerModelsCached, RunnerModelPicker, subscribeRunnerModelsInvalidated, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
-import { VerificationPanel } from "./VerificationPanel";
 import { DesignReviewSection, isDesignGate } from "./CodingLoopSections";
 import { SessionDetailDrawer } from "./SessionDetailDrawer";
 import {
@@ -322,7 +321,7 @@ export function SessionApprovalCard({
         const newlyHarvested = !prev.receipt?.harvested_at && Boolean(next.receipt?.harvested_at);
         if (proposalStatusChanged(prev, next)) {
           setProposal(next);
-          if (notifyUpdate || newlyHarvested || startedFollowup || prev.receipt?.verification_state !== next.receipt?.verification_state) onUpdated?.(next);
+          if (notifyUpdate || newlyHarvested || startedFollowup) onUpdated?.(next);
         }
         if (startedFollowup) onFollowupSync?.(true);
         else if ((newlyHarvested || next.receipt?.harvested_at) && next.chat_followup && !next.chat_followup.followup_at) onFollowupSync?.(false);
@@ -359,13 +358,7 @@ export function SessionApprovalCard({
   const isLiveDone = isExecuted && !isLiveRunning && (liveKey === "completed" || liveKey === "done");
   const isLiveCancelled = isExecuted && !isLiveRunning && (liveKey === "cancelled" || liveKey === "canceled" || liveKey === "aborted");
 
-  // A failed / cancelled session gets no automatic QA, so the section is hidden unless a record exists. The live
-  // status wins when known: a session the owner resumed in the runner shows the section (manual QA) again.
   const receiptStatus = proposal.receipt?.session_status?.toLowerCase() ?? "";
-  const sessionEndedBad = liveKey
-    ? isLiveFailed || isLiveCancelled
-    : ["failed", "error", "cancelled", "canceled", "aborted"].includes(receiptStatus);
-  const hideQa = sessionEndedBad && !proposal.receipt?.verification_state;
 
   const receipt = proposal.receipt;
   // Full-auto mode (design task-sessions.md §15): queued / running state and the owner's stop switch.
@@ -430,7 +423,6 @@ export function SessionApprovalCard({
   const showFullAccessChip = editable && !spawnLocked && runnerPermMode !== null && effectiveFullAccess;
   const acceptanceVisible = showAcceptance || form.acceptance.length > 0;
   const inputsVisible = showInputs || form.inputs.length > 0 || attachmentNotes.length > 0 || sourceHasFiles;
-  const deliveryRendersMd = Boolean(proposal.todo_id && receipt?.delivery?.archived_at && receipt?.delivery?.delivery_md);
   const settledHarvested = Boolean(receipt?.harvested_at) && (isLiveDone || (!isLiveRunning && receiptStatus === "completed"));
   const finishedMarkdown = liveStatus?.fullText || savedSummary || receipt?.result_summary || undefined;
 
@@ -636,10 +628,6 @@ export function SessionApprovalCard({
           {taskSession && <ExecutedSpecCollapse acceptance={proposal.payload.acceptance ?? []} inputs={proposal.payload.inputs ?? []} resetKey={proposal.id} />}
           {receipt.delivery && <TaskDeliveryPanel proposal={proposal} onToast={onToast} />}
           {isDesignGate(designPhase) && <DesignReviewSection proposal={proposal} onProposal={adoptProposal} onStale={refreshStatusSilently} onToast={onToast} />}
-
-          {proposal.kind === "task_session" && !hideQa && (
-            <VerificationPanel proposal={proposal} onToast={onToast} hideDeliverySummary={deliveryRendersMd} runBlockedReason={isDesignGate(designPhase) ? tc.designBlocksRun : null} />
-          )}
         </div>
       )}
 

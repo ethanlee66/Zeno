@@ -399,7 +399,7 @@ const ask = {
       get_inbox: "读取收件箱",
       get_artifacts: "读取预执行产出", attach_artifact: "附加产出物", list_domains: "读取域列表",
       status: "查看状态", sync: "同步渠道", propose_task_session: "生成任务会话卡片", propose_task_group: "拆分任务组", spawn_agent: "派出子任务",
-      calendar_events: "查看日程", draft_reply: "起草回复", propose_memory: "提议记忆",
+      calendar_events: "查看日程", draft_reply: "起草回复", save_todo_draft: "更新待办草稿", propose_memory: "提议记忆",
       propose_skill: "提议技能", search_history: "检索历史", search_notes: "检索笔记", read_note: "读取笔记", save_note: "保存笔记", daily_triage: "每日分拣",
       read_file: "读取文件", write_file: "写入文件", edit_file: "编辑文件",
       run_command: "运行命令", search_web: "网络搜索", read_url_content: "读取网页",

@@ -3,6 +3,7 @@
 //! single coding agent. Built-in adapters (`codex`, `opencode`, `agy`) share Zeno's managed worktree
 //! and background worker host; `external` adapters speak the `zeno-runner-v1` JSON CLI protocol.
 pub mod agy;
+pub mod claude;
 pub mod codex;
 pub mod events;
 pub mod external;
@@ -27,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Host-agent environment variables stripped before launching any task runner child process.
+/// Host-agent environment variables stripped before launching an unbound task runner child process.
 pub const RUNNER_STRIP_ENV: &[&str] = &[
     "ELECTRON_RUN_AS_NODE",
     "CLAUDECODE",
@@ -37,7 +38,75 @@ pub const RUNNER_STRIP_ENV: &[&str] = &[
     "ANTIGRAVITY_*",
     "AGY_*",
     "CODEX_SANDBOX*",
+    "ZENO_BIND_*",
+    "ZENO_MCP_ACTOR",
 ];
+
+/// Strip list when the session intentionally exports `ZENO_BIND_DOMAIN` and `ZENO_BIND_PERMISSION_MODE` in `extra_env`
+/// (`runtime::run_controlled` runs `strip_env` after `extra_env`, so `"ZENO_BIND_*"` would delete them).
+pub const RUNNER_BOUND_STRIP_ENV: &[&str] = &[
+    "ELECTRON_RUN_AS_NODE",
+    "CLAUDECODE",
+    "GEMINI_HOME",
+    "CODEX_THREAD_ID",
+    "CLAUDE_CODE_*",
+    "ANTIGRAVITY_*",
+    "AGY_*",
+    "CODEX_SANDBOX*",
+    "ZENO_BIND_RUN_TOKEN",
+    "ZENO_BIND_TRIAGE_EVENT",
+    "ZENO_MCP_ACTOR",
+];
+
+#[derive(Clone, Debug)]
+pub(crate) struct BoundMcpSpec {
+    pub domain: String,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+impl BoundMcpSpec {
+    pub fn mcp_servers_json(&self) -> Value {
+        json!({
+            "mcpServers": {
+                "zeno": {
+                    "command": self.command,
+                    "args": self.args,
+                }
+            }
+        })
+    }
+}
+
+pub(crate) fn bound_mcp_spec(root: &Path, raw_domain: Option<&str>) -> Option<BoundMcpSpec> {
+    let dom = trim_opt(raw_domain).filter(|d| !d.eq_ignore_ascii_case("all"))?;
+    let command = providers::mcp_binary_path().to_string_lossy().into_owned();
+    let root_str = root.to_string_lossy().into_owned();
+    let args = vec![
+        "--root".into(),
+        root_str,
+        "--bind-domain".into(),
+        dom.to_string(),
+        "--bind-permission-mode".into(),
+        crate::mcp::binding::PERM_TODO_ADE.into(),
+    ];
+    Some(BoundMcpSpec { domain: dom.to_string(), command, args })
+}
+
+pub(crate) fn session_env_and_strip(
+    root: &Path,
+    raw_domain: Option<&str>,
+) -> (BTreeMap<String, String>, &'static [&'static str]) {
+    let mut env = BTreeMap::new();
+    if let Some(spec) = bound_mcp_spec(root, raw_domain) {
+        env.insert("ZENO_ROOT".into(), root.to_string_lossy().into_owned());
+        env.insert(crate::mcp::binding::ENV_BIND_DOMAIN.into(), spec.domain);
+        env.insert(crate::mcp::binding::ENV_BIND_PERMISSION_MODE.into(), crate::mcp::binding::PERM_TODO_ADE.into());
+        (env, RUNNER_BOUND_STRIP_ENV)
+    } else {
+        (env, RUNNER_STRIP_ENV)
+    }
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -80,6 +149,18 @@ pub struct StartSessionRequest {
     /// Per-session permission mode override (`"sandbox"` | `"full_access"`); `None` follows runner config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// Single canonical domain bound to this runner session (`zeno-mcp --bind-domain`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// Optional todo ID this session serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_id: Option<String>,
+    /// Human-typed instruction for Turn 1 shown in the UI timeline instead of the full system template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_prompt: Option<String>,
+    /// Optional external read-only directory holding `inputs/` (attachments / screenshots) for code/worktree sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs_dir: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -203,6 +284,8 @@ pub struct ModelProviderEntry {
     pub driver: String,
     pub label: String,
     pub models: Vec<ModelEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -449,6 +532,10 @@ pub fn allow_spawn(root: &Path, runner_id: &str) -> bool {
             let full = configured_permission_mode(root, "codex") == PERM_FULL_ACCESS;
             flag("codex", !full)
         }
+        "claude" => {
+            let full = configured_permission_mode(root, "claude") == PERM_FULL_ACCESS;
+            flag("claude", !full)
+        }
         "agy" => {
             let full = configured_permission_mode(root, "agy") == PERM_FULL_ACCESS;
             flag("agy", !full)
@@ -496,6 +583,40 @@ pub fn models_api(root: &Path, runner_id: Option<&str>) -> Result<Http> {
     let mut out = list_models_for(root, runner_id);
     out["task_defaults"] = crate::task_models::preview(root, &out);
     out["runners"] = registry::summary_list(root);
+    if trim_opt(runner_id).is_none() {
+        let active_id = s(&out["runner_id"]);
+        let mut all_providers: Vec<ModelProviderEntry> = serde_json::from_value(out["providers"].clone())
+            .unwrap_or_default();
+        for p in &mut all_providers {
+            if p.runner_id.is_none() && !active_id.is_empty() {
+                p.runner_id = Some(active_id.clone());
+            }
+        }
+        let norm_drv = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
+            "antigravity" => "agy".to_string(),
+            "claudeagent" => "claude".to_string(),
+            other => other.to_string(),
+        };
+        let mut seen_drivers: Vec<String> = all_providers.iter().map(|p| norm_drv(&p.driver)).collect();
+        for runner in registry::all(root) {
+            let rid = runner.id().to_string();
+            if rid == active_id || runner.is_available(root).is_err() {
+                continue;
+            }
+            let cat = runner.list_models(root);
+            if !cat.available { continue; }
+            for mut p in cat.providers {
+                let nd = norm_drv(&p.driver);
+                if seen_drivers.contains(&nd) {
+                    continue;
+                }
+                seen_drivers.push(nd);
+                p.runner_id = Some(rid.clone());
+                all_providers.push(p);
+            }
+        }
+        out["all_providers"] = serde_json::to_value(&all_providers).unwrap_or_else(|_| json!([]));
+    }
     Ok((200, out))
 }
 
@@ -519,10 +640,23 @@ pub fn probe_idle(root: &Path, runner_id: Option<&str>, session_id: &str) -> Res
 }
 
 pub fn send_followup(root: &Path, runner_id: Option<&str>, session_id: &str, message: &str) -> Result<Value> {
+    send_followup_with_display(root, runner_id, session_id, message, None)
+}
+
+pub fn send_followup_with_display(
+    root: &Path,
+    runner_id: Option<&str>,
+    session_id: &str,
+    message: &str,
+    display_text: Option<&str>,
+) -> Result<Value> {
     let sid = session_id.trim();
     if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
     let clean = providers::redact_secrets(message.trim());
     if clean.is_empty() { return Err("消息内容不能为空".into()); }
+    if display_text.is_some() && managed_cli::read_meta(root, sid)?.is_some() {
+        return managed_cli::send_followup_with_display(root, sid, &clean, display_text);
+    }
     let runner = registry::resolve(root, runner_id)?;
     let caps = runner.capabilities(root);
     if !caps.supports_followup {

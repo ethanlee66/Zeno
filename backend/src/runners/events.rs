@@ -314,8 +314,95 @@ impl RecorderInner {
         let Ok(doc) = serde_json::from_str::<Value>(trimmed) else { return };
         match self.runner_id.as_str() {
             "agy" => self.decode_agy(&doc),
+            "claude" => self.decode_claude(&doc),
             "codex" => self.decode_codex(&doc),
             "opencode" => self.decode_opencode(&doc),
+            _ => {}
+        }
+    }
+
+    fn decode_claude(&mut self, doc: &Value) {
+        if !doc["parent_tool_use_id"].is_null() {
+            return;
+        }
+        match doc["type"].as_str() {
+            Some("stream_event") => {
+                let ev = &doc["event"];
+                match ev["type"].as_str() {
+                    Some("content_block_start") if ev["content_block"]["type"] == "tool_use" => {
+                        let name = s(&ev["content_block"]["name"]);
+                        if !name.is_empty() {
+                            let raw_id = s(&ev["content_block"]["id"]);
+                            let id = if raw_id.is_empty() {
+                                format!("claude-step-{}", self.next_seq)
+                            } else {
+                                raw_id
+                            };
+                            self.record_tool_start(id, name, sanitize_args(&ev["content_block"]["input"]));
+                        }
+                    }
+                    Some("content_block_delta") if ev["delta"]["type"] == "text_delta" => {
+                        let chunk = s(&ev["delta"]["text"]);
+                        if !chunk.is_empty() {
+                            self.push_text_delta(Some(format!("claude-turn-{}", self.turn)), &chunk);
+                        }
+                    }
+                    Some("content_block_delta") if ev["delta"]["type"] == "thinking_delta" => {
+                        let chunk = s(&ev["delta"]["thinking"]);
+                        if !chunk.is_empty() {
+                            self.push_thinking_delta(Some(format!("claude-think-{}", self.turn)), &chunk);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some("assistant") => {
+                for block in doc["message"]["content"].as_array().into_iter().flatten() {
+                    match block["type"].as_str() {
+                        Some("tool_use") => {
+                            let id = s(&block["id"]);
+                            let name = s(&block["name"]);
+                            if !id.is_empty() && !name.is_empty() {
+                                self.record_tool_start(id, name, sanitize_args(&block["input"]));
+                            }
+                        }
+                        Some("thinking") => {
+                            if let Some(t) = block["thinking"].as_str().filter(|t| !t.trim().is_empty()) {
+                                self.push_thinking_delta(Some(format!("claude-think-{}", self.turn)), t);
+                                self.flush_thinking();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some("user") if doc["isReplay"] != true => {
+                for block in doc["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "tool_result" {
+                        let id = s(&block["tool_use_id"]);
+                        if !id.is_empty() {
+                            let ok = block["is_error"] != true;
+                            let summary = block["content"]
+                                .as_str()
+                                .map(str::to_string)
+                                .or_else(|| {
+                                    block["content"].as_array().map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|b| b["text"].as_str())
+                                            .collect::<Vec<_>>()
+                                            .join("\n")
+                                    })
+                                })
+                                .unwrap_or_default();
+                            self.record_tool_done(id, String::new(), ok, summary, json!({}));
+                        }
+                    }
+                }
+            }
+            Some("result") => {
+                self.flush_thinking();
+                self.flush_text();
+            }
             _ => {}
         }
     }

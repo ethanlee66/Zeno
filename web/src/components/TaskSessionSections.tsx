@@ -83,7 +83,6 @@ export function proposalStatusChanged(prev: ActionProposal, next: ActionProposal
     || a?.design_phase !== b?.design_phase || a?.design_warning !== b?.design_warning
     || a?.harvested_at !== b?.harvested_at || a?.session_status !== b?.session_status
     || a?.result_summary !== b?.result_summary
-    || a?.verification_state !== b?.verification_state || a?.verification_verdict !== b?.verification_verdict
     || a?.delivery?.archived_at !== b?.delivery?.archived_at;
 }
 

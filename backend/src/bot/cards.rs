@@ -193,16 +193,6 @@ pub fn task_group_card(loc: Locale, group: &crate::task_groups::TaskGroup, domai
     card_shell(&t1(loc, "card.group.title", "status", &status), Some(domain_label), if done { "green" } else { "indigo" }, elements)
 }
 
-/// Concise coding-loop verdict: conclusion, risk tier, gates and blind spots first; details stay in the console.
-pub fn session_verified_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, conclusion: &str, body: &str) -> Value {
-    let template = match conclusion { "通过" | "有提醒可放行" | "纯排查无代码改动" => "green", "阻塞需拍板" | "已升级需拍板" | "异常" => "orange", _ => "blue" };
-    let mut lines = task_repo_lines(loc, proposal);
-    lines.push(t1(loc, "card.verify.conclusion", "text", &clip(body, 1200)));
-    let mut elements = vec![md(&lines.join("\n"))];
-    push_footer(&mut elements, &t(loc, "card.verify.footer"));
-    card_shell(&t1(loc, "card.verify.title", "conclusion", conclusion), Some(domain_label), template, elements)
-}
-
 /// Memory proposals with several ops are reviewed op by op in the console: the card offers only "全部驳回".
 /// A single op (or a skill / legacy proposal) keeps one-click approval unless its content is clipped.
 pub fn evolution_proposal_card(loc: Locale, proposal: &crate::evolution::EvolutionProposal, status_override: Option<&str>) -> Value {

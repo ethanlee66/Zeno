@@ -1,10 +1,10 @@
 import {
   memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
-  type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject,
+  type ClipboardEvent, type DragEvent, type ReactNode, type RefObject,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowDown, ArrowUp, ArrowUpRight, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, ClipboardList, Compass, Copy, CornerDownRight, Download, ExternalLink,
+  ArrowDown, ArrowUpRight, BookMarked, Check, ChevronDown, ChevronRight, CircleAlert, ClipboardList, Compass, Copy, CornerDownRight, Download, ExternalLink,
   File as FileIcon, FileCode, FileJson, FileSpreadsheet, FileText, History, ImageOff, ListChecks, ListEnd, LoaderCircle, Maximize2,
   Layers, MessageSquarePlus, Paperclip, Presentation, Share, ShieldAlert, Sparkles, Square, Timer, Wrench, X, type LucideIcon,
 } from "lucide-react";
@@ -33,6 +33,7 @@ import { choiceReply, chosenOptionId, extractChoice } from "./choice";
 import { ChoiceCard, type ChoiceState } from "./ChoiceCard";
 import { DraftCard } from "./DraftCard";
 import { formatChatPermissionMode } from "./engineDisplay";
+import { ZenoComposerBox } from "./ZenoComposerBox";
 import { EnginePicker } from "./EnginePicker";
 import { PermissionCard } from "./PermissionCard";
 import { SessionSidebar, SessionSwitcher } from "./SessionRail";
@@ -522,8 +523,6 @@ interface ComposerBoxProps {
 
 function ComposerBox({ variant, value, onChange, onSubmit, onSendInNew, onStop, streaming, compact, placeholder, steerMode, onSteerModeChange, inputRef, enginePicker, attachments, onAddFiles, onRemoveAttachment }: ComposerBoxProps) {
   const t = useT().ask.composer;
-  const localRef = useRef<HTMLTextAreaElement>(null);
-  const taRef = inputRef ?? localRef;
   const fileRef = useRef<HTMLInputElement>(null);
   const uploading = attachments.some((a) => !isReadyAttachment(a));
   const hasContent = Boolean(value.trim()) || attachments.length > 0;
@@ -539,31 +538,21 @@ function ComposerBox({ variant, value, onChange, onSubmit, onSendInNew, onStop, 
     onAddFiles(files);
   }
 
-  useEffect(() => {
-    const el = taRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-  }, [value, taRef]);
-
-  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      if (canSend) onSubmit(e.metaKey || e.ctrlKey);
-    }
-  }
-
-  const isWelcome = variant === "welcome";
   return (
-    <div className={`bui-composer ${streaming ? "bui-composer-streaming" : ""}`}>
-      <AttachmentStrip items={attachments} onRemove={onRemoveAttachment} />
-      <textarea
-        ref={taRef} rows={isWelcome ? 3 : 1} value={value} onChange={(e) => onChange(e.target.value)}
-        onKeyDown={onKeyDown} onPaste={onPaste} placeholder={placeholder}
-        className={`w-full resize-none bg-transparent text-sm leading-relaxed text-ink outline-none placeholder:text-ink-3 ${isWelcome ? "min-h-[76px] px-4 pt-3.5 pb-1" : "max-h-[160px] min-h-[38px] px-4 pt-3 pb-1"}`}
-      />
-      <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-        <div className="flex min-w-0 items-center gap-1">
+    <ZenoComposerBox
+      variant={variant}
+      value={value}
+      onChange={onChange}
+      onSubmit={onSubmit}
+      placeholder={placeholder}
+      canSend={canSend}
+      streaming={streaming}
+      sendTooltip={uploading ? t.uploading : t.send}
+      inputRef={inputRef}
+      onPaste={onPaste}
+      topSlot={<AttachmentStrip items={attachments} onRemove={onRemoveAttachment} />}
+      leftActions={
+        <>
           <input
             ref={fileRef} type="file" accept={CHAT_ATTACH_ACCEPT} multiple hidden
             onChange={(e) => { onAddFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }}
@@ -577,32 +566,26 @@ function ComposerBox({ variant, value, onChange, onSubmit, onSendInNew, onStop, 
             </button>
           </Tooltip>
           {enginePicker}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {streaming ? (
-            <>
-              <Tooltip content={t.stop}>
-                <button type="button" onClick={onStop} aria-label={t.stop} className="flex size-8 shrink-0 items-center justify-center rounded-full bg-inset text-ink transition hover:bg-hover active:scale-[0.94]">
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                </button>
-              </Tooltip>
-              {hasContent && (
-                <StreamingSendControl
-                  mode={steerMode} effectiveAction={effectiveStreamingAction} canSend={canSend} uploading={uploading} compact={compact}
-                  onSubmit={() => onSubmit()} onModeChange={onSteerModeChange} onSendInNew={onSendInNew}
-                />
-              )}
-            </>
-          ) : (
-            <Tooltip content={uploading ? t.uploading : t.send} shortcut={uploading ? undefined : "Enter"}>
-              <button type="button" disabled={!canSend} onClick={() => onSubmit()} aria-label={t.send} className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-[var(--text-on-accent)] transition hover:opacity-90 active:scale-[0.94] disabled:cursor-default disabled:bg-hover-2 disabled:text-ink-3">
-                <ArrowUp className="h-4 w-4" />
+        </>
+      }
+      rightActions={
+        streaming ? (
+          <>
+            <Tooltip content={t.stop}>
+              <button type="button" onClick={onStop} aria-label={t.stop} className="flex size-8 shrink-0 items-center justify-center rounded-full bg-inset text-ink transition hover:bg-hover active:scale-[0.94]">
+                <Square className="h-3.5 w-3.5 fill-current" />
               </button>
             </Tooltip>
-          )}
-        </div>
-      </div>
-    </div>
+            {hasContent && (
+              <StreamingSendControl
+                mode={steerMode} effectiveAction={effectiveStreamingAction} canSend={canSend} uploading={uploading} compact={compact}
+                onSubmit={() => onSubmit()} onModeChange={onSteerModeChange} onSendInNew={onSendInNew}
+              />
+            )}
+          </>
+        ) : undefined
+      }
+    />
   );
 }
 

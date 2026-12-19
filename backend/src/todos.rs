@@ -8,7 +8,7 @@ use std::{collections::{BTreeMap, HashMap, HashSet}, path::PathBuf};
 pub const TASK: &str = r"^(\s*)- \[( |x|X)\]\s";
 const HEADING: &str = r"^##\s+(.+)$";
 const ID: &str = r"`?(?<![A-Za-z0-9_])id\s*[:：]\s*([A-Za-z0-9][A-Za-z0-9_.\-]*)`?";
-pub const SOURCE: &str = r"(?<![A-Za-z0-9_])(wx3:[0-9]+|om_[0-9a-z]+|mail:[0-9a-f]{12}(?![0-9A-Za-z_]))";
+pub const SOURCE: &str = r"(?<![A-Za-z0-9_])(wx3:[0-9]+|om_[0-9a-z]+|mail:[0-9a-f]{12}(?![0-9A-Za-z_])|wecom:(?!todo:|approval:)[A-Za-z0-9_\-.]+|(?:dingtalk|dt):(?!todo:)[A-Za-z0-9_\-.]+)";
 const EXTERNAL_REF_TOKEN: &str = r"(?i)(?<![A-Za-z0-9_/:])(cnb:(?:pr|issue):[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*#[0-9]+|gitlab:mr:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)?![0-9]+|gitlab:issue:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)?#[0-9]+|gitlab:todo:[0-9]+|github:(?:pr|issue):[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+#[0-9]+|feishu:task:[A-Za-z0-9_\-]{4,128}|wecom:(?:todo|approval):[A-Za-z0-9_\-]{2,128}|dingtalk:todo:[A-Za-z0-9_\-]{2,128}|commit:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*@)?[0-9a-fA-F]{7,40}|deploy:[A-Za-z0-9][A-Za-z0-9_.\-:/]{0,119})(?![A-Za-z0-9_])";
 const EXTERNAL_REF_URL: &str = r"https?://[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+";
 /// (key, emoji, i18n key of the heading). Sections are matched by emoji only, so headings in any language (or
@@ -29,6 +29,7 @@ const WORK_ITEM_PREFIXES: &[&str] = &[
     "cnb:pr:", "cnb:issue:", "gitlab:mr:", "gitlab:issue:", "gitlab:todo:",
     "github:pr:", "github:issue:", "feishu:task:", "dingtalk:todo:",
 ];
+const WORKBENCH_PREFIXES: &[&str] = &["工作台进展（", "工作台进展(", "Workbench ("];
 
 fn token_dt(raw: &str) -> Option<(DateTime<FixedOffset>, bool)> {
     let m = first(r"^(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}:\d{2}))?$", raw.trim())?;
@@ -208,6 +209,19 @@ pub fn external_refs(text: &str) -> Vec<String> {
     found.sort_by_key(|(pos, _)| *pos);
     let mut out = vec![];
     for (_, norm) in found { push_ci_unique(&mut out, norm); }
+    out
+}
+
+/// Extracts non-PR/MR HTTP(S) URLs from message text (stripping trailing punctuation) so triage can preserve
+/// document / page links on the created todo without truncating them.
+pub fn plain_urls(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    for m in matches(EXTERNAL_REF_URL, text) {
+        let u = m.groups[0].trim().trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']).to_string();
+        if u.len() > 10 && url_to_external_ref(&u).is_none() && !out.contains(&u) {
+            out.push(u);
+        }
+    }
     out
 }
 
@@ -485,6 +499,38 @@ impl Todos {
                 return Ok(fail("not_found", format!("todo id not found: {id}"), version));
             };
             self.apply_update_locked(&dom, lines, &item, changes, version)
+        })
+    }
+    /// Idempotently writes or refreshes one workbench summary child line on `id` so global reviews see the latest draft / ADE outcome.
+    pub fn upsert_workbench_note(&self, domain: &str, id: &str, note: &str) -> Result<bool> {
+        let cleaned = util::clip(&clean(note), 180);
+        if cleaned.is_empty() { return Ok(false); }
+        let Some(dom) = self.lookup(domain)? else { return Ok(false); };
+        let stamp = Local::now().format("%m-%d %H:%M").to_string();
+        let entry = match self.locale() {
+            Locale::En => format!("Workbench ({stamp}): {cleaned}"),
+            Locale::ZhCn => format!("工作台进展（{stamp}）：{cleaned}"),
+        };
+        self.mutate_locked(&dom, false, |lines, _| {
+            let Some(item) = self.parse_lines(&dom, lines, Local::now().fixed_offset()).into_iter().find(|i| i.id == id) else {
+                return Ok(false);
+            };
+            let idx = item.line - 1;
+            let Some(task) = first(TASK, &lines[idx]) else { return Ok(false); };
+            let child_line = format!("{}  - {entry}", task.groups[1]);
+            let existing = (item.line..item.end_line.min(lines.len())).find(|&li| {
+                let trimmed = lines[li].trim_start();
+                let body = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).unwrap_or("");
+                WORKBENCH_PREFIXES.iter().any(|p| body.starts_with(p))
+            });
+            if let Some(li) = existing {
+                lines[li] = child_line;
+            } else {
+                let insert_at = item.end_line.min(lines.len());
+                lines.insert(insert_at, child_line);
+            }
+            self.write(&dom, lines)?;
+            Ok(true)
         })
     }
     pub fn add(&self, domain: &str, section: &str, priority: &str, text: &str, options: &Value) -> Result<Value> {

@@ -299,7 +299,7 @@ pub fn mcp_binary_path() -> PathBuf {
 
 /// `prompt_file`: a temp file the args point at (Windows opencode); kept alive with the invocation, removed on drop.
 pub struct Invocation { pub args: Vec<String>, pub stdin: Option<String>, pub preview: String, pub prompt_file: Option<tempfile::TempPath> }
-fn toml_string(value: &str) -> String { serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\"")) }
+pub(crate) fn toml_string(value: &str) -> String { serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\"")) }
 /// opencode takes the prompt as a positional arg. On Windows it is an npm `.cmd` shim and std refuses `\r`/`\n` in
 /// batch-file args, so the prompt goes to a private temp file via `-f` (message first: `-f` is a yargs array option).
 fn push_opencode_prompt(args: &mut Vec<String>, prompt: &str, windows: bool) -> Result<Option<tempfile::TempPath>> {
@@ -394,9 +394,13 @@ fn agy_binding_warning_at(cfg: &BrainConfig, global_cfg: &Path) -> Option<String
     })
 }
 
-pub fn ensure_agy_workspace_mcp(root: &Path) -> Result<()> {
+pub(crate) fn agy_global_has_zeno() -> bool {
     let global_cfg = expand(AGY_GLOBAL_MCP);
-    if global_cfg.is_file() && crate::legacy::mcp_server_entry(&util::read_json(&global_cfg)).is_object() {
+    global_cfg.is_file() && crate::legacy::mcp_server_entry(&util::read_json(&global_cfg)).is_object()
+}
+
+pub fn ensure_agy_workspace_mcp(root: &Path) -> Result<()> {
+    if agy_global_has_zeno() {
         return Ok(());
     }
     let path = root.join(".agents/mcp_config.json");

@@ -8,6 +8,10 @@ pub const MAX_BINDING_TTL_SECS: i64 = 2 * 3600;
 /// thus the binding file; agy passes its environment to the MCP servers it spawns, so a `zeno-mcp` applies the file
 /// only when its `env_token` equals the file's run token.
 pub const ENV_RUN_TOKEN: &str = "ZENO_RUN_TOKEN";
+pub const ENV_BIND_DOMAIN: &str = "ZENO_BIND_DOMAIN";
+pub const ENV_BIND_PERMISSION_MODE: &str = "ZENO_BIND_PERMISSION_MODE";
+/// Permission mode tying a single-domain Todo ADE runner's MCP server to its todo domain.
+pub const PERM_TODO_ADE: &str = "todo_ade";
 
 #[derive(Clone, Debug, Default)]
 pub struct McpBinding { pub domain: Option<String>, pub permission_mode: Option<String>, pub binding_file: Option<PathBuf>, pub env_token: Option<String> }
@@ -61,6 +65,9 @@ impl McpBinding {
         let bound = read_binding_file(self.binding_file.as_ref()?)?;
         let env = self.env_token()?;
         (bound.run_token.as_deref() == Some(env)).then_some(bound)
+    }
+    pub fn is_todo_ade(&self) -> bool {
+        self.resolve().is_some_and(|b| b.domain != "all" && b.permission_mode == PERM_TODO_ADE)
     }
     fn env_token(&self) -> Option<&str> { self.env_token.as_deref().map(str::trim).filter(|t| !t.is_empty()) }
     /// Fail-closed check for every tool / resource call: a process started with a run token belongs to a background

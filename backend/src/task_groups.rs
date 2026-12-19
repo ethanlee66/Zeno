@@ -30,8 +30,6 @@ const SUMMARY_MAX_CHARS: usize = 8_000;
 const EXCERPT_CHARS: usize = 1_500;
 const FALLBACK_EXCERPT_CHARS: usize = 300;
 const EVENT_BODY_CHARS: usize = 3_000;
-/// Harvested children without a verification record wait this long for the coding-loop backstop to queue one.
-const BACKSTOP_WAIT_MINUTES: i64 = 35;
 const MAX_LISTED: usize = 30;
 static GROUP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -509,7 +507,7 @@ fn minutes_since(at: &str) -> i64 {
 
 /// Terminal = delivered (harvested, and its verification — if one runs — ended), failed, rejected, expired, or never
 /// started although the group was approved (`approved`). A design-first card waiting for the owner is not.
-pub fn child_state(root: &Path, p: &ActionProposal, approved: bool) -> ChildState {
+pub fn child_state(_root: &Path, p: &ActionProposal, approved: bool) -> ChildState {
     let st = |terminal, executed, code| ChildState { terminal, executed, code };
     match p.status.as_str() {
         // Still waiting in the full-auto queue (design §15): not started yet, but it will be.
@@ -521,18 +519,9 @@ pub fn child_state(root: &Path, p: &ActionProposal, approved: bool) -> ChildStat
         "expired" => st(true, false, "expired"),
         "executed" => {
             let Some(r) = p.receipt.as_ref() else { return st(false, true, "running") };
-            let Some(harvested) = r.harvested_at.as_deref() else { return st(false, true, "running") };
+            if r.harvested_at.is_none() { return st(false, true, "running"); }
             if crate::verify::design::blocks_verification(p) { return st(false, true, "design"); }
-            match crate::verify::read_record(root, &p.domain, &p.id) {
-                Some(rec) if matches!(rec.state.as_str(), "ready" | "blocked" | "escalated" | "error" | "cancelled") => st(true, true, "reviewed"),
-                Some(_) => st(false, true, "reviewing"),
-                None => {
-                    // A failed / cancelled session gets no QA: nothing to wait for.
-                    let auto = !r.session_failed() && (crate::auto_mode::forces_review(p) || if r.delivery.is_some() { crate::verify::config::general_enabled_for(root, &p.domain) }
-                        else { crate::verify::config::auto_enabled_for_repo(root, &p.domain, &r.repo_path) });
-                    if auto && minutes_since(harvested) < BACKSTOP_WAIT_MINUTES { st(false, true, "reviewing") } else { st(true, true, "delivered") }
-                }
-            }
+            st(true, true, "delivered")
         }
         _ => st(true, false, "unknown"),
     }
@@ -622,17 +611,13 @@ pub fn tick(root: &Path) -> Value {
 // ---------------------------------------------------------------------------
 
 fn status_label(loc: i18n::Locale, p: &ActionProposal, st: &ChildState) -> String {
-    let base = match st.code {
+    match st.code {
         "not_started" | "start_failed" | "rejected" | "expired" | "unknown" => prompts::text(loc, &format!("group.st.{}", st.code)).to_string(),
         _ => match p.receipt.as_ref().and_then(|r| r.session_status.as_deref()) {
             Some("failed") => prompts::text(loc, "group.st.failed").into(),
             Some("cancelled") => prompts::text(loc, "group.st.cancelled").into(),
             _ => prompts::text(loc, "group.st.completed").into(),
         },
-    };
-    match p.receipt.as_ref().and_then(|r| r.verification_verdict.as_deref().or(r.verification_state.as_deref())) {
-        Some(v) if st.code == "reviewed" => prompts::tr(loc, "group.st.with_review", &[("status", &base), ("verdict", v)]),
-        _ => base,
     }
 }
 /// A child counts as failed in the summary when it never ran or its session failed / was cancelled.

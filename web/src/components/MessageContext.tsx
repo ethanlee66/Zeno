@@ -1,10 +1,15 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, ExternalLink, Mail, MessageCircle } from "lucide-react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  ChevronDown, ChevronUp,
+  Image as ImageIcon, MessageCircle, Paperclip,
+} from "lucide-react";
 import { ApiError, fetchMessageContext } from "../api";
 import { tr, useT } from "../i18n";
 import type { ContextMessage, DomainId, MessageContextResponse } from "../types";
-import { errMsg, useCopyFeedback } from "../utils/common";
-import { Button, Collapsible, CopyIcon, Skeleton, Tooltip } from "./ui";
+import { sourceChannelFromId } from "../utils/cockpit";
+import { errMsg } from "../utils/common";
+import { SourceIcon } from "./SourceIcon";
+import { Button, Skeleton } from "./ui";
 
 export type MessageContextState = { kind: "loading" } | { kind: "ok"; data: MessageContextResponse } | { kind: "error"; message: string };
 
@@ -64,20 +69,91 @@ export function formatContextTs(ts?: string) {
   return m ? `${m[2]} ${m[3]}` : ts.slice(0, 16).replace("T", " ");
 }
 
-function renderMessageContent(content: string | undefined, dark = false): ReactNode {
-  if (!content) return <span className="italic text-stone-400">{tr().todos.message.empty}</span>;
+const INLINE_TOKEN_RE = /(!\[[^\]]*\]\((?:img_v\d+_[^)\s]+|image_[^)\s]+)\)|<image\b[^>]*\/?>|<file\b[^>]*\/?>|<(?:media|audio)\b[^>]*\/?>|https?:\/\/[^\s<>"'`）)]+)/gi; // i18n-ignore: fullwidth paren delimiter
+
+function extractXmlAttr(tag: string, attr: string): string {
+  const m = tag.match(new RegExp(`${attr}\\s*=\\s*"([^"]+)"`, "i"));
+  return m ? m[1].trim() : "";
+}
+
+function renderRichLineTokens(text: string): ReactNode {
+  const tm = tr().todos.message;
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let k = 0;
+  for (const m of text.matchAll(INLINE_TOKEN_RE)) {
+    const idx = m.index ?? 0;
+    if (idx > last) nodes.push(text.slice(last, idx));
+    const tok = m[0];
+    if (/^(!\[|<image\b)/i.test(tok)) {
+      nodes.push(
+        <span key={k++} className="my-0.5 mr-1 inline-flex items-center gap-1 rounded-md border border-border-default/80 bg-subtle px-2 py-0.5 align-middle text-xs font-medium text-stone-600">
+          <ImageIcon className="h-3 w-3 shrink-0 text-stone-400" aria-hidden="true" />
+          <span>{tm.attachmentImage}</span>
+        </span>,
+      );
+    } else if (/^<(?:file|media|audio)\b/i.test(tok)) {
+      const fileName = extractXmlAttr(tok, "name") || tm.attachmentFile;
+      nodes.push(
+        <span key={k++} className="my-0.5 mr-1 inline-flex max-w-full items-center gap-1 rounded-md border border-border-default/80 bg-subtle px-2 py-0.5 align-middle text-xs font-medium text-stone-600">
+          <Paperclip className="h-3 w-3 shrink-0 text-stone-400" aria-hidden="true" />
+          <span className="truncate">{fileName}</span>
+        </span>,
+      );
+    } else {
+      nodes.push(
+        <a
+          key={k++}
+          href={tok}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="break-all underline decoration-stone-300 underline-offset-2 transition hover:text-brand-ink hover:decoration-brand-ink"
+        >
+          {tok}
+        </a>,
+      );
+    }
+    last = idx + tok.length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes.length === 1 ? nodes[0] : nodes;
+}
+
+function renderLines(lines: string[]): ReactNode {
+  return lines.map((line, idx) => (
+    <Fragment key={idx}>
+      {idx > 0 && "\n"}
+      {renderRichLineTokens(line)}
+    </Fragment>
+  ));
+}
+
+function renderMessageContent(content: string | undefined): ReactNode {
+  if (!content || !content.trim()) return <span className="italic text-stone-400">{tr().todos.message.empty}</span>;
   const blocks: Array<{ kind: "text" | "quote"; lines: string[] }> = [];
   for (const raw of content.split(/\r?\n/)) {
-    const isQuote = /^\s*>\s?/.test(raw), kind = isQuote ? "quote" : "text", line = isQuote ? raw.replace(/^\s*>\s?/, "") : raw;
+    const isQuote = /^\s*>\s?/.test(raw);
+    const kind = isQuote ? "quote" : "text";
+    const line = isQuote ? raw.replace(/^\s*>\s?/, "") : raw;
     const prev = blocks[blocks.length - 1];
-    if (prev?.kind === kind) prev.lines.push(line); else blocks.push({ kind, lines: [line] });
+    if (prev?.kind === kind) prev.lines.push(line);
+    else blocks.push({ kind, lines: [line] });
   }
-  if (!blocks.some((b) => b.kind === "quote")) return content;
+  if (!blocks.some((b) => b.kind === "quote")) {
+    return renderLines(blocks[0]?.lines ?? [content]);
+  }
   return (
-    <div className="space-y-2">
-      {blocks.map((b, i) => b.kind === "quote"
-        ? <div key={i} className={`rounded-lg border-l-2 px-2.5 py-1.5 text-xs leading-relaxed ${dark ? "border-white/30 bg-white/10 text-stone-300" : "border-stone-300/90 bg-stone-100/80 text-stone-500"}`}>{b.lines.join("\n")}</div>
-        : <div key={i} className="whitespace-pre-wrap break-words">{b.lines.join("\n")}</div>)}
+    <div className="space-y-1.5">
+      {blocks.map((b, i) => (b.kind === "quote" ? (
+        <div key={i} className="whitespace-pre-wrap break-words rounded-lg border-l-2 border-border-strong bg-subtle/90 px-2.5 py-1.5 text-xs leading-relaxed text-stone-500">
+          {renderLines(b.lines)}
+        </div>
+      ) : (
+        <div key={i} className="whitespace-pre-wrap break-words">
+          {renderLines(b.lines)}
+        </div>
+      )))}
     </div>
   );
 }
@@ -87,25 +163,46 @@ function splitMailSender(sender: string): { name: string; addr: string } {
   return m ? { name: m[1].trim(), addr: m[2].trim() } : { name: sender.trim(), addr: "" };
 }
 
+function senderInitial(name: string): string {
+  const clean = name.replace(/^[@[\]【】()（）\s]+/, "").trim(); // i18n-ignore: strips CJK brackets around sender display name
+  const first = [...clean][0];
+  return first ? first.toUpperCase() : "?";
+}
+
+export function isSameBubbleSpeaker(prev: ContextMessage | undefined, curr: ContextMessage): boolean {
+  if (!prev) return false;
+  const prevOut = prev.direction === "out";
+  const currOut = curr.direction === "out";
+  if (prevOut !== currOut) return false;
+  if (currOut) return true;
+  return Boolean(prev.sender && curr.sender && prev.sender === curr.sender);
+}
+
 export function MailCard({ m, highlight, parentSubject }: { m: ContextMessage; highlight?: boolean; parentSubject?: string }) {
   const tm = useT().todos.message;
   const out = m.direction === "out";
   const { name, addr } = splitMailSender(m.sender || "");
   const showSubject = Boolean(m.chat_name?.trim() && m.chat_name.trim() !== parentSubject?.trim());
   return (
-    <div className={`overflow-hidden rounded-xl border transition-colors ${highlight ? "border-amber-300/90 bg-amber-50/55 ring-1 ring-amber-200/80" : "border-stone-200/85 bg-white"}`}>
-      <div className={`flex flex-wrap items-baseline justify-between gap-2 border-b px-3.5 py-2 text-xs ${highlight ? "border-amber-200/70 bg-amber-50/70" : "border-stone-100 bg-stone-50/55"}`}>
-        <div className="flex min-w-0 items-baseline gap-1.5">
+    <div className={`overflow-hidden rounded-xl border transition-colors ${highlight ? "border-brand-border bg-brand-tint/35 shadow-2xs" : "border-border-default/85 bg-white"}`}>
+      <div className={`flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 text-xs ${highlight ? "border-brand-border/65 bg-brand-tint/55" : "border-border-subtle bg-subtle/70"}`}>
+        <div className="flex min-w-0 items-center gap-1.5">
           {out ? (
             <>
               <span className="font-semibold text-stone-900">{tm.me}</span>
-              <span className="rounded-md bg-stone-200/80 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600">{tm.sent}</span>
+              <span className="rounded-md bg-pill px-2 py-0.5 text-xs font-medium leading-4 text-stone-600">{tm.sent}</span>
             </>
           ) : (
             <>
               <span className="truncate font-semibold text-stone-800">{name || tm.sender}</span>
               {addr && <span className="truncate font-mono text-xs text-stone-400">{addr}</span>}
             </>
+          )}
+          {highlight && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-brand-tint px-1.5 py-0.5 text-2xs font-medium leading-none text-brand-ink">
+              <span aria-hidden="true" className="h-1 w-1 rounded-full bg-brand" />
+              {tm.cited}
+            </span>
           )}
         </div>
         <span className="shrink-0 text-xs tabular-nums text-stone-400">{formatContextTs(m.timestamp)}</span>
@@ -118,115 +215,209 @@ export function MailCard({ m, highlight, parentSubject }: { m: ContextMessage; h
   );
 }
 
-export function Bubble({ m, highlight }: { m: ContextMessage; highlight?: boolean }) {
+export function Bubble({ m, highlight, compact = false }: { m: ContextMessage; highlight?: boolean; compact?: boolean }) {
   const tm = useT().todos.message;
   const out = m.direction === "out";
-  return (
-    <div className={`flex ${out ? "justify-end" : "justify-start"}`}>
-      <div className={`flex max-w-[85%] flex-col gap-1 ${out ? "items-end text-right" : "items-start"}`}>
-        <div className="flex items-center gap-1.5 text-xs text-stone-400">
-          {!out && <span className="font-medium text-stone-500">{m.sender || tm.other}</span>}
-          <span className="tabular-nums">{formatContextTs(m.timestamp)}</span>
-          {out && <span className="font-medium text-stone-500">{tm.me}</span>}
+  const showMeta = !compact || Boolean(highlight);
+  const senderLabel = m.sender?.trim() || tm.other;
+
+  const citedBadge = highlight ? (
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-brand-tint px-1.5 py-0.5 text-2xs font-medium leading-none text-brand-ink">
+      <span aria-hidden="true" className="h-1 w-1 rounded-full bg-brand" />
+      {tm.cited}
+    </span>
+  ) : null;
+
+  if (out) {
+    return (
+      <div className="flex justify-end">
+        <div className="flex max-w-[84%] min-w-0 flex-col items-end gap-1">
+          {showMeta && (
+            <div className="flex flex-wrap items-center justify-end gap-1.5 pr-0.5 text-xs text-stone-400">
+              {citedBadge}
+              <span className="tabular-nums">{formatContextTs(m.timestamp)}</span>
+              <span className="font-medium text-stone-600">{tm.me}</span>
+            </div>
+          )}
+          <div
+            className={`whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm border px-3.5 py-2 text-left text-sm leading-[1.62] ${
+              highlight
+                ? "border-brand-border bg-brand-tint/75 text-stone-900 shadow-2xs"
+                : "border-border-default/90 bg-pill text-stone-900"
+            }`}
+          >
+            {renderMessageContent(m.content)}
+          </div>
         </div>
-        <div className={`whitespace-pre-wrap break-words rounded-2xl px-3.5 py-2 text-left text-sm leading-relaxed ${highlight ? "bg-amber-50/90 text-stone-900 ring-1 ring-amber-300/90" : out ? "bg-stone-900 text-white" : "bg-stone-100 text-stone-800"}`}>
-          {renderMessageContent(m.content, out && !highlight)}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-start gap-2">
+      {showMeta ? (
+        <span
+          aria-hidden="true"
+          className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border-default/80 bg-white text-2xs font-semibold text-stone-600 shadow-2xs"
+        >
+          {senderInitial(senderLabel)}
+        </span>
+      ) : (
+        <span aria-hidden="true" className="w-6 shrink-0" />
+      )}
+      <div className="flex max-w-[84%] min-w-0 flex-col items-start gap-1">
+        {showMeta && (
+          <div className="flex flex-wrap items-center gap-1.5 pl-0.5 text-xs text-stone-400">
+            <span className="max-w-[13rem] truncate font-medium text-stone-600">{senderLabel}</span>
+            <span className="tabular-nums">{formatContextTs(m.timestamp)}</span>
+            {citedBadge}
+          </div>
+        )}
+        <div
+          className={`whitespace-pre-wrap break-words rounded-2xl rounded-tl-sm border px-3.5 py-2 text-left text-sm leading-[1.62] ${
+            highlight
+              ? "border-brand-border bg-brand-tint/65 text-stone-900 shadow-2xs"
+              : "border-border-default/85 bg-white text-stone-800 shadow-2xs"
+          }`}
+        >
+          {renderMessageContent(m.content)}
         </div>
       </div>
     </div>
   );
 }
 
-function CompactLine({ m, highlight }: { m: ContextMessage; highlight?: boolean }) {
-  const out = m.direction === "out";
-  const tm = useT().todos.message;
-  const isMail = m.id.startsWith("mail:");
-  const sender = out ? tm.me : (isMail ? splitMailSender(m.sender || "").name : m.sender) || tm.other;
-  return (
-    <div className={highlight ? "rounded-lg border-l-2 border-amber-400 bg-amber-50/60 py-2 pr-3 pl-3" : "px-3 py-1.5"}>
-      <div className="flex items-baseline gap-2 text-xs text-stone-400">
-        <span className={`font-medium ${out ? "text-stone-900" : "text-stone-600"}`}>{sender}</span>
-        <span className="text-xs tabular-nums">{formatContextTs(m.timestamp)}</span>
-      </div>
-      <div className={`mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed ${highlight ? "text-stone-900" : "line-clamp-2 text-stone-600"}`}>{renderMessageContent(m.content)}</div>
-    </div>
-  );
-}
-
-export function MessageContext({ domain, id, before = 1, after = 1, sourceIndex = 0, sourceTotal = 1, onSelectSource, onOpenFull }: {
-  domain: DomainId; id: string; before?: number; after?: number; sourceIndex?: number; sourceTotal?: number; onSelectSource?: (idx: number) => void; onOpenFull?: () => void;
+export function MessageContext({ domain, id, before = 1, after = 1 }: {
+  domain: DomainId; id: string; before?: number; after?: number;
 }) {
   const tm = useT().todos.message;
   const state = useMessageContext(domain, id);
   const [expanded, setExpanded] = useState(false);
-  const { copied, copy } = useCopyFeedback();
+  const scrollBoxRef = useRef<HTMLDivElement | null>(null);
+  const targetItemRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => { setExpanded(false); }, [domain, id]);
 
   const okData = state?.kind === "ok" ? state.data : null;
+  const totalContext = okData ? okData.before.length + okData.after.length : 0;
   const shownBefore = okData ? (expanded ? okData.before : before > 0 ? okData.before.slice(-before) : []) : [];
   const shownAfter = okData ? (expanded ? okData.after : after > 0 ? okData.after.slice(0, after) : []) : [];
   const hidden = okData ? okData.before.length - shownBefore.length + (okData.after.length - shownAfter.length) : 0;
+
+  const rawContent = okData?.message.content ?? "";
+  const isLongSingle = rawContent.length > 160 || rawContent.split(/\r?\n/).length > 3;
   const isCompactCollapsed = !expanded && before === 0 && after === 0;
+  const canToggleExpand = totalContext > 0 || isLongSingle;
+
+  useLayoutEffect(() => {
+    if (!expanded || state?.kind !== "ok") return;
+    const box = scrollBoxRef.current;
+    const target = targetItemRef.current;
+    if (!box || !target) return;
+    const top = target.offsetTop - box.offsetTop - (box.clientHeight - target.offsetHeight) / 2;
+    box.scrollTop = Math.max(0, top);
+  }, [expanded, state?.kind, id]);
+
   const isMail = id.startsWith("mail:");
+  const sourceChannel = sourceChannelFromId(id);
   const chatName = okData?.message.chat_name?.trim() || "";
   const msgSender = okData ? (okData.message.direction === "out" ? tm.me : okData.message.sender || tm.other) : "";
   const msgTs = okData ? formatContextTs(okData.message.timestamp) : "";
 
+  const toggleLabel = expanded
+    ? (totalContext > 0 ? tm.collapse(isMail) : tm.collapseBody)
+    : (hidden > 0 ? tm.expand(isMail, hidden) : tm.expandBody);
+
+  const threadItems: Array<{ m: ContextMessage; highlight: boolean }> = okData
+    ? [
+        ...shownBefore.map((m) => ({ m, highlight: false })),
+        { m: okData.message, highlight: true },
+        ...shownAfter.map((m) => ({ m, highlight: false })),
+      ]
+    : [];
+
   return (
-    <div className="group/quote overflow-hidden rounded-xl border border-border-default bg-white shadow-2xs">
+    <div className="overflow-hidden rounded-xl border border-border-default bg-white shadow-2xs">
       <div className="flex items-center gap-2 border-b border-border-subtle bg-subtle px-3.5 py-2 text-xs text-stone-400">
         <div className="flex min-w-0 items-center gap-1.5">
-          {isMail ? <Mail className="h-3.5 w-3.5 shrink-0 text-stone-400" aria-label={tm.mail} /> : <MessageCircle className="h-3.5 w-3.5 shrink-0 text-stone-400" />}
+          {sourceChannel ? <SourceIcon source={sourceChannel} size={14} /> : <MessageCircle className="h-3.5 w-3.5 shrink-0 text-stone-400" />}
           <span className="min-w-0 truncate font-medium text-stone-700">{chatName || (isMail ? tm.mailExcerpt : tm.excerpt)}</span>
-          {isCompactCollapsed && msgSender && msgSender !== chatName && (<><span className="text-stone-300">·</span><span className="shrink-0 truncate max-w-[14rem] text-stone-500">{isMail ? splitMailSender(msgSender).name || msgSender : msgSender}</span></>)}
-          {isCompactCollapsed && msgTs && (<><span className="text-stone-300">·</span><span className="shrink-0 text-xs tabular-nums text-stone-400">{msgTs}</span></>)}
+          {isCompactCollapsed && msgSender && msgSender !== chatName && (
+            <>
+              <span className="text-stone-300">·</span>
+              <span className="max-w-[14rem] shrink-0 truncate text-stone-500">{isMail ? splitMailSender(msgSender).name || msgSender : msgSender}</span>
+            </>
+          )}
+          {isCompactCollapsed && msgTs && (
+            <>
+              <span className="text-stone-300">·</span>
+              <span className="shrink-0 text-xs tabular-nums text-stone-400">{msgTs}</span>
+            </>
+          )}
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {isCompactCollapsed && hidden > 0 && (
-            <button type="button" onClick={() => setExpanded(true)} className="rounded-md border border-stone-200/80 bg-white px-2 py-0.5 text-xs font-medium text-stone-600 transition hover:border-stone-300 hover:text-stone-900">
-              {tm.expand(isMail, hidden)}
-            </button>
-          )}
-          {sourceTotal > 1 && onSelectSource && (
-            <div className="inline-flex items-center rounded-md border border-stone-200/80 bg-white px-0.5 text-xs tabular-nums text-stone-500">
-              <button type="button" disabled={sourceIndex <= 0} onClick={() => onSelectSource(sourceIndex - 1)} aria-label={tm.prevSource} className="p-0.5 transition hover:text-stone-900 disabled:opacity-35"><ChevronLeft className="h-3 w-3" /></button>
-              <span className="px-1">{sourceIndex + 1}/{sourceTotal}</span>
-              <button type="button" disabled={sourceIndex >= sourceTotal - 1} onClick={() => onSelectSource(sourceIndex + 1)} aria-label={tm.nextSource} className="p-0.5 transition hover:text-stone-900 disabled:opacity-35"><ChevronRight className="h-3 w-3" /></button>
-            </div>
-          )}
-          <Tooltip content={copied ? tm.copiedId(id) : tm.copyIdTip(isMail, id)}>
-            <Button variant="ghost" size="icon-xs" onClick={() => copy(id)} aria-label={tm.copyIdAria(isMail)} className="text-stone-400 opacity-0 transition-opacity group-hover/quote:opacity-100 focus-visible:opacity-100">
-              <CopyIcon copied={copied} className="h-3 w-3" />
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {okData && canToggleExpand && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-expanded={expanded}
+              aria-label={toggleLabel}
+              onClick={() => setExpanded((v) => !v)}
+              className="text-stone-500 hover:text-stone-900"
+            >
+              {expanded ? <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
             </Button>
-          </Tooltip>
-          {onOpenFull && (
-            <Tooltip content={tm.openFullTip(isMail)}>
-              <Button variant="ghost" size="icon-xs" onClick={onOpenFull} aria-label={tm.openFullAria(isMail)} className="text-stone-400 hover:text-stone-700"><ExternalLink className="h-3 w-3" /></Button>
-            </Tooltip>
           )}
         </div>
       </div>
+
       {!state || state.kind === "loading" ? (
         <div className="space-y-2 px-3.5 py-3"><Skeleton className="h-3.5 w-2/3" /><Skeleton className="h-4 w-full" /></div>
       ) : state.kind === "error" ? (
         <div className="px-3.5 py-3 text-xs text-stone-400">{state.message}</div>
-      ) : (
-        <div key={id} className="zeno-detail-enter px-2 py-2">
-          <Collapsible open={!isCompactCollapsed && shownBefore.length > 0}>
-            <div className="space-y-1 pb-1">{shownBefore.map((m) => <CompactLine key={m.id} m={m} />)}</div>
-          </Collapsible>
-          {isCompactCollapsed ? (
-            <div className="px-2 py-1 text-sm leading-[1.65] text-stone-900">{renderMessageContent(state.data.message.content)}</div>
-          ) : (
-            <CompactLine m={state.data.message} highlight />
+      ) : isCompactCollapsed ? (
+        <div className="zeno-detail-enter relative px-3.5 py-2.5">
+          <div className={`whitespace-pre-wrap break-words text-sm leading-[1.65] text-stone-800 ${isLongSingle ? "max-h-28 overflow-hidden" : ""}`}>
+            {renderMessageContent(state.data.message.content)}
+          </div>
+          {isLongSingle && (
+            <div aria-hidden="true" className="pointer-events-none absolute inset-x-3.5 bottom-2.5 h-8 bg-gradient-to-t from-white via-white/85 to-transparent" />
           )}
-          <Collapsible open={!isCompactCollapsed && shownAfter.length > 0}>
-            <div className="space-y-1 pt-1">{shownAfter.map((m) => <CompactLine key={m.id} m={m} />)}</div>
-          </Collapsible>
-          {!isCompactCollapsed && (hidden > 0 || expanded) && (
-            <div className="mt-1.5 border-t border-stone-100 pt-1.5 pl-2">
-              <button type="button" onClick={() => setExpanded((v) => !v)} className="text-xs font-medium text-stone-500 transition hover:text-stone-900">
-                {expanded ? tm.collapse(isMail) : tm.expandMore(isMail, hidden)}
+        </div>
+      ) : (
+        <div
+          key={id}
+          ref={scrollBoxRef}
+          className="zeno-detail-enter relative max-h-[340px] overflow-y-auto overscroll-contain bg-subtle/45 px-3.5 py-3.5"
+        >
+          {isMail ? (
+            <div className="space-y-2.5">
+              {threadItems.map(({ m, highlight }) => (
+                <div key={m.id} ref={highlight ? targetItemRef : undefined}>
+                  <MailCard m={m} highlight={highlight} parentSubject={state.data.message.chat_name} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div>
+              {threadItems.map(({ m, highlight }, idx) => {
+                const compact = idx > 0 && !highlight && !threadItems[idx - 1].highlight && isSameBubbleSpeaker(threadItems[idx - 1].m, m);
+                return (
+                  <div
+                    key={m.id}
+                    ref={highlight ? targetItemRef : undefined}
+                    className={idx === 0 ? "" : compact ? "mt-1.5" : "mt-3"}
+                  >
+                    <Bubble m={m} highlight={highlight} compact={compact} />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {!expanded && hidden > 0 && (
+            <div className="mt-2.5 border-t border-border-subtle pt-2 pl-1">
+              <button type="button" onClick={() => setExpanded(true)} className="text-xs font-medium text-stone-500 transition hover:text-stone-900">
+                {tm.expandMore(isMail, hidden)}
               </button>
             </div>
           )}

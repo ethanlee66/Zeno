@@ -1,16 +1,9 @@
 use super::*;
 use crate::{
-    outbox, proposals::CreateSessionProposalInput, task_groups::CreateGroupInput,
+    proposals::CreateSessionProposalInput, task_groups::CreateGroupInput,
     testkit::root_with_domains,
-    verify::{self, Engines},
 };
 use std::{cell::RefCell, fs, path::PathBuf};
-
-/// Fake engines: replies are never drafted (there is no AI reviewer; non-code rounds fail only on hard fails).
-struct Fake;
-impl Engines for Fake {
-    fn compose(&self, _: &Path, _: outbox::NewDraft) -> Result<outbox::Draft> { Err("no drafts in tests".into()) }
-}
 
 struct Env { _tmp: tempfile::TempDir, root: PathBuf }
 impl Env {
@@ -275,54 +268,9 @@ fn deliver(e: &Env, p: &ActionProposal) {
     fs::write(dir.join(task_session::DELIVERY_MD), "# 结论\n推荐 A。\n\n## 交付物\n- deliverables/report.md\n").unwrap();
     fs::write(dir.join("deliverables/report.md"), "# 对比\nA 优于 B\n").unwrap();
 }
-/// Deliverables without `DELIVERY.md` (hard fail `missing_delivery_md`).
-fn deliver_without_md(e: &Env, p: &ActionProposal) {
-    let dir = session_dir(e, p);
-    let _ = fs::remove_file(dir.join(task_session::DELIVERY_MD));
-    fs::write(dir.join("deliverables/report.md"), "# 对比\nA 优于 B\n").unwrap();
-}
-/// A `DELIVERY.md` claiming an external action (hard fail `external_action_claim`, a different fingerprint).
-fn deliver_claiming(e: &Env, p: &ActionProposal) {
-    fs::write(session_dir(e, p).join(task_session::DELIVERY_MD), "# 结论\n推荐 A，报价单已发送给供应商。\n").unwrap();
-}
-/// The fake session answered the rework ticket that carries the record's nonce.
-fn answer_rework(e: &Env, pid: &str) {
-    let nonce = verify::read_record(e.r(), "work", pid).unwrap().fix_nonce.unwrap();
-    e.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "user", "text": format!("返工 [ref:{nonce}]")}, {"role": "assistant", "text": "已修改"}]}));
-    verify::tick(e.r(), false);
-}
 
 #[test]
-fn auto_cards_are_always_reviewed_rework_twice_then_stop() {
-    let e = env(); let r = e.r();
-    let tid = e.todo("调研供应商");
-    let p = on_card_created(r, e.draft("调研供应商", Some(&tid)));
-    assert_eq!(p.status, "executed");
-    deliver_without_md(&e, &p);
-    // Review is off in the config (`general.enabled` false), yet the auto card is reviewed after the harvest.
-    let h = crate::events::harvest_and_enqueue(r, false).unwrap();
-    assert_eq!(h["harvested"][0]["verify_deferred"], true, "{h}");
-    let rec = verify::read_record(r, "work", &p.id).unwrap();
-    assert!(rec.state == "queued" && rec.max_fix_rounds == 2 && rec.trigger == "auto", "{rec:?}");
-    verify::run_pending(r, &Fake);
-    let rec = verify::read_record(r, "work", &p.id).unwrap();
-    assert!(rec.state == "waiting_session" && rec.current_round == 1 && rec.mode == "active" && e.sends() == 1, "{rec:?}");
-    assert_eq!(running_count(r), 1, "a rework round occupies a slot");
-    deliver_claiming(&e, &p);
-    answer_rework(&e, &p.id);
-    verify::run_pending(r, &Fake);
-    assert_eq!((verify::read_record(r, "work", &p.id).unwrap().current_round, e.sends()), (2, 2));
-    deliver_without_md(&e, &p);
-    answer_rework(&e, &p.id);
-    verify::run_pending(r, &Fake);
-    let rec = verify::read_record(r, "work", &p.id).unwrap();
-    assert!(rec.state == "escalated" && rec.escalation.as_deref() == Some("round_cap") && e.sends() == 2, "stops after two rounds: {rec:?}");
-    assert!(!Todos::new(r).get("work", &tid).unwrap().unwrap().awaiting_confirmation, "a failing delivery is not offered for confirmation");
-    assert_eq!(e.runs("review_stopped"), 1);
-}
-
-#[test]
-fn stop_removes_a_queued_card_and_prevents_further_rework() {
+fn stop_removes_a_queued_card_and_marks_running_card_stopped() {
     let e = env(); let r = e.r();
     e.set_auto(json!({"domains": {"work": "auto"}, "max_running": 1}));
     let a = e.create("运行中");
@@ -333,19 +281,9 @@ fn stop_removes_a_queued_card_and_prevents_further_rework() {
     assert_eq!(stop_api(r, &json!({"domain": "work", "id": b.id})).unwrap().0, 200, "idempotent");
     let manual = e.draft("手动卡", None);
     assert_eq!(stop_api(r, &json!({"domain": "work", "id": manual.id})).unwrap().0, 409, "not an auto card");
-    // The running card: one automatic rework round, then the owner stops it.
-    deliver_without_md(&e, &a);
-    crate::events::harvest_and_enqueue(r, false);
-    assert_eq!(e.card("work", &b.id).status, "pending_approval", "a stopped card never starts");
-    verify::run_pending(r, &Fake);
-    assert_eq!(e.sends(), 1);
     assert_eq!(stop_api(r, &json!({"domain": "work", "id": a.id})).unwrap().0, 200);
     assert!(!forces_review(&e.card("work", &a.id)));
-    deliver_claiming(&e, &a);
-    answer_rework(&e, &a.id);
-    verify::run_pending(r, &Fake);
-    let rec = verify::read_record(r, "work", &a.id).unwrap();
-    assert!(rec.state == "blocked" && rec.mode == "advisory" && e.sends() == 1, "no automatic rework after stop: {rec:?}");
+    assert_eq!(e.card("work", &b.id).status, "pending_approval", "a stopped card never starts");
 }
 
 #[test]
@@ -355,19 +293,17 @@ fn a_pass_waits_for_confirmation_and_send_back_reworks_or_turns_manual() {
     let p = on_card_created(r, e.draft("写调研报告", Some(&tid)));
     deliver(&e, &p);
     crate::events::harvest_and_enqueue(r, false);
-    verify::run_pending(r, &Fake);
-    assert_eq!(verify::read_record(r, "work", &p.id).unwrap().state, "ready");
     let store = Todos::new(r);
     let t = store.get("work", &tid).unwrap().unwrap();
     assert!(t.awaiting_confirmation && !t.done && t.raw.contains("`status:awaiting_confirmation`"), "{t:?}");
-    // 打回 → rework: the note goes back to the session; the marker clears until the next pass.
+    // 打回 → rework: the note goes back to the session; the marker clears until the next harvest.
     let (code, out) = send_back_api(r, &json!({"domain": "work", "todo_id": tid, "note": "推荐需要给出价格依据", "action": "rework"})).unwrap();
     assert_eq!(code, 200, "{out}");
     assert!(e.sends() == 1 && fs::read_dir(r.join("sends")).unwrap().flatten().any(|f| fs::read_to_string(f.path()).unwrap().contains("价格依据")));
     assert!(!store.get("work", &tid).unwrap().unwrap().awaiting_confirmation);
-    answer_rework(&e, &p.id);
-    verify::run_pending(r, &Fake);
-    assert!(store.get("work", &tid).unwrap().unwrap().awaiting_confirmation, "passed again ⇒ waiting again");
+    e.show(json!({"thread": {"status": "completed"}, "messages": [{"role": "user", "text": "价格依据"}, {"role": "assistant", "text": "已补充价格依据"}]}));
+    crate::events::harvest_and_enqueue(r, false);
+    assert!(store.get("work", &tid).unwrap().unwrap().awaiting_confirmation, "harvested again ⇒ waiting again");
     // 打回 → manual: full-auto stops for the card; the todo stays open for the owner.
     let (code, out) = send_back_api(r, &json!({"domain": "work", "todo_id": tid, "action": "manual"})).unwrap();
     assert_eq!(code, 200, "{out}");

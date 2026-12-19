@@ -299,7 +299,6 @@ impl Api {
                 Ok(limit) => crate::reclaim::log_api(&self.root, q.get("domain"), limit),
                 Err(h) => Ok(h),
             },
-            "/api/verifications/metrics" => Ok(crate::verify::metrics::api(&self.root, q.get("days"))),
             "/api/coding-loop/config" => crate::verify::settings::get_api(&self.root, q.get("domain")),
             "/api/config" => {
                 let first_run = crate::demo::is_first_run(&self.root);
@@ -326,12 +325,13 @@ impl Api {
             "/api/usage" => Ok((200, crate::usage::summary(&self.root, q.get("days").parse::<u32>().unwrap_or(7).clamp(1, 90)))),
             "/api/usage/breakdown" => Ok((200, crate::usage::breakdown(&self.root, q.get("range")))),
             "/api/todos/artifacts" => ok_or_400(crate::artifacts::list(&self.root, q.opt("domain"), q.opt("todo_id"))),
+            "/api/todos/attachments" => crate::proposals::todo_attachments_api(&self.root, q.get("domain"), q.get("todo_id"), q.flag("refresh")),
             "/api/outbox" => {
                 let dom = q.get("domain");
                 if crate::demo::is_first_run(&self.root) && (dom.trim().is_empty() || dom.trim() == "all") {
                     return Ok((200, json!({"ok": true, "items": []})));
                 }
-                crate::outbox::list_api(&self.root, dom, q.get("status"))
+                crate::outbox::list_api_filtered(&self.root, dom, q.get("status"), q.get("todo_id"))
             }
             "/api/calendar/status" => Ok((200, crate::calendar::status(&self.root))),
             "/api/calendar/events" => ok_status(crate::calendar::query(&self.root, q.get("from"), q.get("to"))),
@@ -417,7 +417,9 @@ impl Api {
             "/api/hooks/secret" => crate::hooks::save_secret_api(&self.root, body),
             "/api/personas" => crate::personas::save_config_api(&self.root, body),
             "/api/outbox/update" => crate::outbox::update_api(&self.root, body),
+            "/api/outbox/upsert-todo" => crate::outbox::upsert_todo_api(&self.root, body),
             "/api/todos/preexec" => ok_or_400(crate::artifacts::trigger_preexec(&self.root, &s(&body["domain"]), &s(&body["todo_id"]), "manual_preexec", opt_str(body, "instruction"), opt_str(body, "kind"))),
+            "/api/todos/attachments/remove" => crate::proposals::todo_remove_upload_api(&self.root, body),
             "/api/chat/session/delete" => crate::chat::delete_session(&self.root, body),
             "/api/chat/cancel" => crate::chat::cancel_run(body),
             "/api/chat/steer" => crate::chat::steer_run(&self.root, body),
@@ -432,6 +434,8 @@ impl Api {
             "/api/proposals/session/approve" => crate::proposals::approve_session(&self.root, body),
             "/api/proposals/session/reject" => crate::proposals::reject(&self.root, body),
             "/api/proposals/session/open" => crate::proposals::open_session(&self.root, body),
+            "/api/proposals/session/followup" => crate::proposals::followup_session(&self.root, body),
+            "/api/proposals/session/todo-send" => crate::proposals::todo_ade_send(&self.root, body),
             "/api/task_groups/approve" => crate::task_groups::approve_api(&self.root, body),
             "/api/task_groups/reject" => crate::task_groups::reject_api(&self.root, body),
             "/api/auto_mode/stop" => crate::auto_mode::stop_api(&self.root, body),

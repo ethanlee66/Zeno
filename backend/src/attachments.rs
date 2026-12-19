@@ -52,6 +52,7 @@ const NAME_MAX_CHARS: usize = 200;
 pub const KIND_MAIL: &str = "mail";
 pub const KIND_FEISHU: &str = "feishu";
 pub const KIND_WECHAT: &str = "wechat";
+pub const KIND_UPLOAD: &str = "upload";
 
 /// Match kinds: `exact` (the message names the file: mail part, Feishu file key), `size_time` (WeChat: exactly
 /// one file of the announced size, closest in time) and `ambiguous` (several candidates: the owner picks on the card).
@@ -158,6 +159,7 @@ pub fn valid_attachment_id(id: &str) -> bool { id.len() == 64 && id.bytes().all(
 fn valid_ext(e: &str) -> bool { (1..=10).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) }
 /// Attachment-capable source kind of a source id.
 pub fn kind_of(source_id: &str) -> Option<&'static str> {
+    if source_id.trim().starts_with("upload:") { return Some(KIND_UPLOAD); }
     match evidence::Source::of(source_id)? {
         evidence::Source::Mail => Some(KIND_MAIL), evidence::Source::Feishu => Some(KIND_FEISHU), evidence::Source::Wechat => Some(KIND_WECHAT),
         _ => None,
@@ -295,6 +297,75 @@ pub fn store_bytes(root: &Path, domain: &str, source_id: &str, kind: &str, origi
     }
 }
 
+/// Stores an owner-uploaded file or pasted screenshot for `(domain, todo_id)` in the Todo workbench.
+pub fn store_upload(root: &Path, domain: &str, todo_id: &str, original_name: &str, bytes: &[u8]) -> Result<Meta> {
+    if !domain_ok(root, domain) { return Err(format!("unknown domain: {domain}")); }
+    let tid = todo_id.trim();
+    if !crate::artifacts::valid_todo_id(tid) { return Err("todo_id 格式无效".into()); }
+    if Todos::new(root).get(domain, tid)?.is_none() { return Err(format!("todo_id {tid} 不属于域 {domain} 或不存在")); }
+    if bytes.is_empty() { return Err("上传文件不能为空".into()); }
+    let sid = format!("upload:{tid}");
+    let dir = domain_source_dir(root, domain, &sid);
+    let _lock = Lock::acquire(root, LOCK)?;
+    match store_in(&dir, &sid, KIND_UPLOAD, original_name, bytes, Match::exact()) {
+        Ok(m) => { upsert_manifest(&dir, &sid, KIND_UPLOAD, domain, vec![])?; Ok(m) }
+        Err(REASON_TOO_LARGE) => Err("上传文件超过 20 MB 上限".into()),
+        Err(REASON_OVER_LIMIT) => Err(format!("单条待办最多上传 {MAX_PER_MESSAGE} 个文件")),
+        Err(r) => Err(format!("保存上传文件失败：{r}")),
+    }
+}
+/// Deletes one owner-uploaded blob + sidecar metadata from `upload:<todo_id>` in `domain`.
+pub fn remove_upload(root: &Path, domain: &str, todo_id: &str, attachment_id: &str) -> Result<bool> {
+    if !domain_ok(root, domain) { return Err(format!("unknown domain: {domain}")); }
+    let tid = todo_id.trim();
+    if !crate::artifacts::valid_todo_id(tid) { return Err("todo_id 格式无效".into()); }
+    let aid = attachment_id.trim();
+    if !valid_attachment_id(aid) { return Err("attachment_id 格式无效".into()); }
+    let sid = format!("upload:{tid}");
+    let dir = domain_source_dir(root, domain, &sid);
+    let _lock = Lock::acquire(root, LOCK)?;
+    let Some(meta) = read_metas(&dir).into_iter().find(|m| m.source_id == sid && m.sha256 == aid) else {
+        return Ok(false);
+    };
+    let _ = fs::remove_file(blob_path(&dir, &meta));
+    let _ = fs::remove_file(dir.join(format!("{aid}{META_SUFFIX}")));
+    Ok(true)
+}
+
+/// Fast local-only attachment lookup for passive UI previews (`GET /api/todos/attachments` without `refresh=1`):
+/// copies cached mail attachments and inspects local WeChat / already-collected Feishu directories, but never spawns
+/// external `lark-cli` network downloads on list navigation.
+pub fn inspect_local(root: &Path, source_id: &str, domain: &str) -> Result<SourceAttachments> {
+    let sid = source_id.trim();
+    let kind = kind_of(sid).ok_or("该来源类型不支持附件")?;
+    if !domain_ok(root, domain) { return Err(format!("unknown domain: {domain}")); }
+    let dir = domain_source_dir(root, domain, sid);
+    if sid.starts_with("upload:") { return Ok(list(root, domain, sid)); }
+    let (row_domain, row) = match evidence::source_row(root, sid) {
+        Some(r) => r,
+        None if read_manifest(&dir).is_some() => return Ok(list(root, domain, sid)),
+        None => return Err("找不到附件的来源消息".into()),
+    };
+    if row_domain != domain { return Err("附件来源消息属于其他域，已拦截串域".into()); }
+    if collection_blocked(root) { return Ok(blocked_view(sid, kind, &row)); }
+    match kind {
+        KIND_MAIL => reference_mail(root, domain, sid, &row, &dir)?,
+        KIND_WECHAT => {
+            if read_manifest(&dir).is_none() {
+                collect_wechat(root, domain, sid, &row)?;
+            }
+        }
+        KIND_FEISHU => {
+            if read_manifest(&dir).is_none() {
+                // Uncollected Feishu message: preview without blocking on `lark-cli`.
+                return Ok(list(root, domain, sid));
+            }
+        }
+        _ => {}
+    }
+    Ok(list(root, domain, sid))
+}
+
 /// [`store_bytes`] from a file on disk: regular files only, never through a symlink, ≤ 20 MB.
 pub fn store_file(root: &Path, domain: &str, source_id: &str, kind: &str, original_name: &str, src: &Path, matched: Match) -> Result<Meta> {
     match read_regular(src, MAX_FILE_BYTES) {
@@ -420,6 +491,7 @@ pub fn reference_with(root: &Path, source_id: &str, domain: &str, run: Runner) -
     let kind = kind_of(sid).ok_or("该来源类型不支持附件")?;
     if !domain_ok(root, domain) { return Err(format!("unknown domain: {domain}")); }
     let dir = domain_source_dir(root, domain, sid);
+    if sid.starts_with("upload:") { return Ok(list(root, domain, sid)); }
     let (row_domain, row) = match evidence::source_row(root, sid) {
         Some(r) => r,
         // The message aged out of the inbox after collection: what was collected stays usable.
@@ -479,7 +551,8 @@ fn reference_mail(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Path)
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeishuResource { pub key: String, pub name: String, pub image: bool }
 
-/// `<file key="…" name="…"/>` and `<image key="…"/>` tags of a Feishu message (lark-cli's flattened content).
+/// `<file key="…" name="…"/>` / `<image key="…"/>` tags and rich-text Markdown images `![…](img_v3_…)` of a Feishu
+/// message (`lark-cli`'s flattened content).
 pub fn feishu_resources(content: &str) -> Vec<FeishuResource> {
     let mut out: Vec<FeishuResource> = vec![];
     for tag in util::matches(r"<(file|image)\b([^<>]*?)/?>", content) {
@@ -492,6 +565,13 @@ pub fn feishu_resources(content: &str) -> Vec<FeishuResource> {
         let image = tag.groups[1] == "image";
         let name = attr("name").map(|n| clean_name(&n)).filter(|n| !n.is_empty()).unwrap_or_else(|| if image { "image".into() } else { "file".into() });
         out.push(FeishuResource { key, name, image });
+    }
+    for md in util::matches(r"!\[([^\]]*)\]\(((?:img_v\d+_|image_)[A-Za-z0-9_\-]{1,194})\)", content) {
+        let key = md.groups[2].clone();
+        if out.iter().any(|r| r.key == key) { continue; }
+        let alt = clean_name(&md.groups[1]);
+        let name = if !alt.is_empty() && alt != "图片" && !alt.eq_ignore_ascii_case("image") { alt } else { "image".into() };
+        out.push(FeishuResource { key, name, image: true });
     }
     out
 }
@@ -562,13 +642,20 @@ pub fn wechat_mentions(content: &str) -> Vec<String> {
 // Sibling file messages (design task-sessions.md §11.9)
 // ---------------------------------------------------------------------------
 
-/// A todo's source text often only talks about files ("看下两个需求文档") that were sent as separate messages of the
-/// same chat. Window around each source message in which such file messages are looked for.
+/// A todo's source text often only talks about files ("看下两个需求文档") or screenshots that were sent as separate
+/// messages of the same chat. Window around each source message in which such file/image messages are looked for.
 pub const SIBLING_WINDOW_SECS: i64 = 24 * 3600;
+/// Tight burst window within which an image sent alongside the cited message by the same speaker is auto-attached
+/// even when the text only says "看下这里 / 这个怎么处理" without explicitly naming "截图".
+pub const SIBLING_IMAGE_BURST_SECS: u64 = 10 * 60;
 /// Sibling file messages a card takes (their own budget, apart from the todo's own source messages).
 pub const MAX_SIBLING_FILES: usize = 5;
+/// Sibling image messages (screenshots) a card takes (separate budget so screenshots never crowd out documents).
+pub const MAX_SIBLING_IMAGES: usize = 4;
 /// Generic words that make a text "talk about files" (lower case; ASCII ones match whole words, plural `s` allowed).
-const FILE_WORDS: &[&str] = &["文档", "文件", "附件", "表格", "资料", "截图", "file", "attachment", "doc", "document", "spreadsheet"];
+const FILE_WORDS: &[&str] = &["文档", "文件", "附件", "表格", "资料", "file", "attachment", "doc", "document", "spreadsheet"];
+/// Words that make a text "talk about screenshots / images" across the ±24 h chat window.
+const IMAGE_WORDS: &[&str] = &["截图", "图片", "配图", "照片", "看图", "如图", "报错图", "screenshot", "photo", "picture", "pic"];
 
 /// One file of a message in a source message's chat (a Feishu message with several files gives several).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -583,9 +670,17 @@ pub struct SiblingFile {
 }
 
 fn has_file_word(text: &str) -> bool {
+    has_keyword(text, FILE_WORDS)
+}
+
+pub fn has_image_word(text: &str) -> bool {
+    has_keyword(text, IMAGE_WORDS)
+}
+
+fn has_keyword(text: &str, dict: &[&str]) -> bool {
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    FILE_WORDS.iter().any(|k| if k.is_ascii() { words.iter().any(|w| w == k || w.strip_suffix('s') == Some(k)) } else { lower.contains(k) })
+    dict.iter().any(|k| if k.is_ascii() { words.iter().any(|w| w == k || w.strip_suffix('s') == Some(k)) } else { lower.contains(k) })
 }
 
 /// `text` names the file: its full name, or its stem when that is at least 3 characters long (case-insensitive).
@@ -629,11 +724,42 @@ fn row_file_names(sid: &str, row: &Value) -> Vec<String> {
     }
 }
 
-/// Sibling file messages for a card of `domain` drafted from a todo (design §11.9): file messages of the same chat
-/// and domain within ±24 h of each WeChat / Feishu source, selected by [`select_sibling_files`] against `text` (todo
-/// title + details, card title + prompt). Source ids already in `source_ids` are never returned.
+/// Whether a chat row carries at least one collectable image (WeChat `msg_type == 3` or `[图片]`, Feishu `<image …/>`
+/// or inline Markdown `![](img_v3_…)`).
+fn row_has_image(sid: &str, row: &Value) -> bool {
+    match kind_of(sid) {
+        Some(KIND_WECHAT) => row["msg_type"].as_i64() == Some(3) || wechat_mentions(&s(&row["content"])).iter().any(|n| n == "[图片]"),
+        Some(KIND_FEISHU) => feishu_resources(&s(&row["content"])).iter().any(|r| r.image),
+        _ => false,
+    }
+}
+
+fn same_row_speaker(a: &Value, b: &Value) -> bool {
+    let (da, db) = (s(&a["direction"]), s(&b["direction"]));
+    if !da.is_empty() && !db.is_empty() && da != db { return false; }
+    if da == "out" && db == "out" { return true; }
+    let (sa, sb) = (s(&a["sender_id"]).trim().to_string(), s(&b["sender_id"]).trim().to_string());
+    if !sa.is_empty() && !sb.is_empty() { return sa == sb; }
+    let (na, nb) = (s(&a["sender"]).trim().to_string(), s(&b["sender"]).trim().to_string());
+    if !na.is_empty() && !nb.is_empty() { return na == nb; }
+    true
+}
+
+/// Sibling file and screenshot messages for a card of `domain` drafted from a todo (design §11.9):
+/// - File messages of the same chat and domain within ±24 h of each WeChat / Feishu source, selected by
+///   [`select_sibling_files`] against `text`.
+/// - Image / screenshot messages of the same chat and domain: picked when sent in a tight ±10 min burst by the same
+///   speaker as the source message, or within ±24 h when `text` mentions screenshots / images ([`has_image_word`]).
+///
+/// Source ids already in `source_ids` are never returned.
 pub fn sibling_sources(root: &Path, domain: &str, source_ids: &[String], text: &str) -> Vec<String> {
     let mut cands: Vec<SiblingFile> = vec![];
+    let mut img_cands: Vec<(u64, bool, String)> = vec![];
+    let mut stored_cache: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let mut is_stored = |rid: &str| -> bool {
+        *stored_cache.entry(rid.to_string()).or_insert_with(|| !list(root, domain, rid).items.is_empty())
+    };
+    let wants_images = has_image_word(text);
     let own: HashSet<&str> = source_ids.iter().map(|s| s.trim()).collect();
     for sid in source_ids.iter().map(|s| s.trim()).filter(|s| matches!(kind_of(s), Some(KIND_WECHAT | KIND_FEISHU))) {
         let Some(n) = evidence::chat_neighbours(root, sid, SIBLING_WINDOW_SECS) else { continue };
@@ -645,12 +771,30 @@ pub fn sibling_sources(root: &Path, domain: &str, source_ids: &[String], text: &
             for name in row_file_names(&rid, row) {
                 match cands.iter_mut().find(|c| c.source_id == rid && c.name == name) {
                     Some(c) => c.distance = c.distance.min(distance),
-                    None => cands.push(SiblingFile { stored: !list(root, domain, &rid).items.is_empty(), source_id: rid.clone(), name, distance }),
+                    None => {
+                        let stored = is_stored(&rid);
+                        cands.push(SiblingFile { stored, source_id: rid.clone(), name, distance });
+                    }
+                }
+            }
+            if row_has_image(&rid, row) {
+                let same_speaker = same_row_speaker(&n.source_row, row);
+                if wants_images || (distance <= SIBLING_IMAGE_BURST_SECS && same_speaker) {
+                    let stored = is_stored(&rid);
+                    match img_cands.iter_mut().find(|(_, _, id)| *id == rid) {
+                        Some((d, st, _)) => { *d = (*d).min(distance); *st |= stored; }
+                        None => img_cands.push((distance, stored, rid)),
+                    }
                 }
             }
         }
     }
-    select_sibling_files(&cands, text, MAX_SIBLING_FILES)
+    let mut out = select_sibling_files(&cands, text, MAX_SIBLING_FILES);
+    img_cands.sort_by(|a, b| (!a.1, a.0, &a.2).cmp(&(!b.1, b.0, &b.2)));
+    for (_, _, rid) in img_cands.into_iter().take(MAX_SIBLING_IMAGES) {
+        if !out.contains(&rid) { out.push(rid); }
+    }
+    out
 }
 
 /// Only `not_found` misses (WeChat had not downloaded the file yet) are worth another look.
@@ -706,7 +850,12 @@ fn is_active_card(p: &crate::proposals::ActionProposal) -> bool {
 /// not yet reclaimed). `None` when the todos cannot be read (retention then keeps everything).
 fn referenced_sources(root: &Path, domain: &str) -> Option<HashSet<String>> {
     let mut out: HashSet<String> = HashSet::new();
-    for t in Todos::new(root).list(domain, true).ok()? { if !t.done && !t.rejected { out.extend(t.source_ids); } }
+    for t in Todos::new(root).list(domain, true).ok()? {
+        if !t.done && !t.rejected {
+            out.insert(format!("upload:{}", t.id));
+            out.extend(t.source_ids);
+        }
+    }
     for p in crate::proposals::read_domain_proposals(root, domain).into_iter().filter(is_active_card) {
         out.extend(p.payload.inputs.iter().filter(|i| i.kind == crate::task_session::INPUT_SOURCE).map(|i| i.source_id.clone()));
         // Sibling file messages (§11.9) a card is still waiting for or offers a pick from.
@@ -1056,5 +1205,43 @@ mod tests {
         assert_eq!(gc(r, now() + Duration::days(3))["domain_removed"], 0);
         assert_eq!(gc(r, now() + Duration::days(RETENTION_DAYS) + Duration::minutes(1))["domain_removed"], 1);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn feishu_markdown_inline_images_sibling_screenshots_and_todo_uploads_work() {
+        let tmp = root();
+        let r = tmp.path();
+        // 1. Feishu rich-text Markdown inline images (`![...](img_v3_...)` / `![...](image_...)`) + XML tags.
+        let res = feishu_resources("报错如图 ![截图A](img_v3_02ab_cd-ef12) 以及 ![](image_legacy99) 和 <image key=\"img_v3_xml01\"/>");
+        let keys: Vec<&str> = res.iter().map(|it| { assert!(it.image); it.key.as_str() }).collect();
+        assert_eq!(keys, ["img_v3_xml01", "img_v3_02ab_cd-ef12", "image_legacy99"]);
+
+        // 2. Sibling screenshot collection: same-speaker burst (≤10 min) OR explicit image keyword within 24 h.
+        let t0 = Local::now().fixed_offset();
+        let iso = |mins: i64| (t0 - Duration::minutes(mins)).to_rfc3339();
+        util::append_jsonl(&r.join("inbox/wechat").join(format!("processed-{}.jsonl", t0.format("%Y-%m-%d"))), &[
+            json!({"id": "wx3:burst_src", "domain": "work", "chat_username": "chat_img", "sender": "alice", "timestamp": iso(10), "msg_type": 1, "content": "线上登录报错了，帮看下"}),
+            json!({"id": "wx3:burst_shot", "domain": "work", "chat_username": "chat_img", "sender": "alice", "timestamp": iso(8), "msg_type": 3, "content": "[图片]"}),
+            json!({"id": "wx3:other_speaker_shot", "domain": "work", "chat_username": "chat_img", "sender": "bob", "timestamp": iso(9), "msg_type": 3, "content": "[图片]"}),
+            json!({"id": "wx3:old_shot", "domain": "work", "chat_username": "chat_img", "sender": "alice", "timestamp": iso(120), "msg_type": 3, "content": "[图片]"}),
+        ]).unwrap();
+        let sids = vec!["wx3:burst_src".to_string()];
+        // Without image keyword: only same-speaker burst screenshot within 10 min is collected.
+        assert_eq!(sibling_sources(r, "work", &sids, "线上登录报错了，帮看下"), ["wx3:burst_shot"]);
+        // With image keyword ("报错截图"): screenshots within 24 h in the same chat are also collected (nearest first).
+        assert_eq!(
+            sibling_sources(r, "work", &sids, "请结合报错截图排查"),
+            ["wx3:other_speaker_shot", "wx3:burst_shot", "wx3:old_shot"],
+        );
+
+        // 3. Owner workbench upload (`upload:<todo_id>`) is domain-isolated and retained while the todo is open.
+        let store = Todos::new(r);
+        let tid = s(&store.add("work", "triage", "P1", "排查报错截图", &json!({})).unwrap()["todo"]["id"]);
+        assert!(store_upload(r, "side", &tid, "shot.png", b"png-bytes").is_err(), "cross-domain upload must fail");
+        let meta = store_upload(r, "work", &tid, "shot.png", b"png-bytes").unwrap();
+        assert_eq!((meta.source_id.as_str(), meta.source_kind.as_str()), (format!("upload:{tid}").as_str(), KIND_UPLOAD));
+        assert!(lookup(r, "work", &format!("upload:{tid}"), &meta.sha256).is_some());
+        gc(r, now() + Duration::days(10));
+        assert!(lookup(r, "work", &format!("upload:{tid}"), &meta.sha256).is_some(), "open todo keeps uploaded file");
     }
 }

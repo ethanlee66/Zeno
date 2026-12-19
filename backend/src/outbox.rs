@@ -83,6 +83,17 @@ fn prune(root: &Path, domain: &str) {
     }
 }
 
+fn sync_todo_draft_note(root: &Path, d: &Draft, copied: bool) {
+    let Some(tid) = d.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { return };
+    let note = match (crate::runtime::locale(root), copied) {
+        (crate::i18n::Locale::En, true) => format!("Copied {} reply draft to \"{}\"", d.channel, d.to),
+        (crate::i18n::Locale::En, false) => format!("Updated {} reply draft to \"{}\"", d.channel, d.to),
+        (crate::i18n::Locale::ZhCn, true) => format!("已复制致「{}」的回复草稿", d.to),
+        (crate::i18n::Locale::ZhCn, false) => format!("已更新致「{}」的回复草稿", d.to),
+    };
+    let _ = Todos::new(root).upsert_workbench_note(&d.domain, tid, &note);
+}
+
 pub fn create(root: &Path, input: NewDraft) -> Result<Draft> {
     let domain = resolve_domain(root, &input.domain)?;
     let channel = crate::api::choice(&input.channel, "channel", CHANNELS, "other")?.to_string();
@@ -110,17 +121,73 @@ pub fn create(root: &Path, input: NewDraft) -> Result<Draft> {
     };
     util::write_typed(&draft_path(root, &draft.domain, &draft.id), &draft)?;
     prune(root, &domain);
+    drop(_lock);
+    sync_todo_draft_note(root, &draft, false);
     Ok(draft)
 }
 
+/// Creates or updates in place the active (`status == "draft"`) reply draft bound to `(input.domain, input.todo_id)`.
+pub fn upsert_for_todo(root: &Path, input: NewDraft) -> Result<Draft> {
+    let domain = resolve_domain(root, &input.domain)?;
+    let todo_id = input.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty())
+        .ok_or_else(|| "todo_id 必填".to_string())?.to_string();
+    if !util::is_match(r"^[A-Za-z0-9_.:-]{1,64}$", &todo_id) { return Err("todo_id 格式无效".into()); }
+    if Todos::new(root).get(&domain, &todo_id)?.is_none() {
+        return Err(format!("todo_id {todo_id} 不属于域 {domain}"));
+    }
+    let channel = crate::api::choice(&input.channel, "channel", CHANNELS, "other")?.to_string();
+    let to = util::clean(&input.to);
+    if to.is_empty() { return Err("to 不能为空".into()); }
+    if to.chars().count() > MAX_TO_CHARS { return Err(format!("to 超过 {MAX_TO_CHARS} 字")); }
+    let text = clean_text(&input.text)?;
+    let intent: String = redact_secrets(&input.intent).chars().take(MAX_TEXT_CHARS).collect();
+    crate::domain_guard::enforce(root, "draft", &domain, &[&to, &text, &intent])?;
+    let mut source_ids: Vec<String> = vec![];
+    for sid in input.source_ids.iter().map(|r| util::clean(r)).filter(|s| !s.is_empty()) {
+        if source_ids.contains(&sid) { continue; }
+        if sid.chars().count() > MAX_SOURCE_ID_CHARS { return Err("source_ids 单项过长".into()); }
+        source_ids.push(sid);
+    }
+    if source_ids.len() > MAX_SOURCE_IDS { return Err(format!("source_ids 最多 {MAX_SOURCE_IDS} 项")); }
+    let existing_id = {
+        let _lock = lock(root)?;
+        let mut open: Vec<Draft> = load_domain(root, &domain).into_iter()
+            .filter(|d| d.status == "draft" && d.todo_id.as_deref() == Some(todo_id.as_str()))
+            .collect();
+        open.sort_by(|a, b| time_key(b).cmp(&time_key(a)));
+        open.first().map(|d| d.id.clone())
+    };
+    if let Some(id) = existing_id {
+        let updated = mutate(root, &id, |d| {
+            d.channel = channel;
+            d.to = to;
+            d.text = text;
+            if !intent.is_empty() { d.intent = intent; }
+            if !source_ids.is_empty() { d.source_ids = source_ids; }
+            Ok(())
+        })?;
+        sync_todo_draft_note(root, &updated, false);
+        return Ok(updated);
+    }
+    create(root, NewDraft { domain, channel, to, text, intent, todo_id: Some(todo_id), source_ids })
+}
+
 pub fn list(root: &Path, domain: Option<&str>, status: Option<&str>) -> Result<Vec<Draft>> {
+    list_filtered(root, domain, status, None)
+}
+
+pub fn list_filtered(root: &Path, domain: Option<&str>, status: Option<&str>, todo_id: Option<&str>) -> Result<Vec<Draft>> {
     let status = status.map(str::trim).filter(|v| !v.is_empty())
         .map(|v| crate::api::choice(v, "status", STATUSES, "draft")).transpose()?;
+    let todo_filter = todo_id.map(str::trim).filter(|v| !v.is_empty());
     let rows = match domain.map(str::trim).filter(|d| !d.is_empty()) {
         Some(d) if !d.eq_ignore_ascii_case("all") => load_domain(root, &resolve_domain(root, d)?),
         _ => load_all(root)?,
     };
-    let mut out: Vec<Draft> = rows.into_iter().filter(|d| status.is_none_or(|st| d.status == st)).collect();
+    let mut out: Vec<Draft> = rows.into_iter()
+        .filter(|d| status.is_none_or(|st| d.status == st))
+        .filter(|d| todo_filter.is_none_or(|tid| d.todo_id.as_deref() == Some(tid)))
+        .collect();
     out.sort_by(|a, b| time_key(b).cmp(&time_key(a)));
     Ok(out)
 }
@@ -140,16 +207,25 @@ fn mutate(root: &Path, id: &str, f: impl FnOnce(&mut Draft) -> Result<()>) -> Re
 
 pub fn update_status(root: &Path, id: &str, status: &str) -> Result<Draft> {
     let st = crate::api::choice(status, "status", STATUSES, "draft")?;
-    mutate(root, id, |d| { d.status = st.into(); Ok(()) })
+    let updated = mutate(root, id, |d| { d.status = st.into(); Ok(()) })?;
+    if st == "copied" { sync_todo_draft_note(root, &updated, true); }
+    Ok(updated)
 }
 
 pub fn update_text(root: &Path, id: &str, text: &str) -> Result<Draft> {
     let text = clean_text(text)?;
-    mutate(root, id, |d| {
+    let dom_check = domain_ids(root)?;
+    let target_dom = dom_check.into_iter().find(|dom| draft_path(root, dom, id.trim()).is_file());
+    if let Some(dom) = target_dom.as_deref() {
+        crate::domain_guard::enforce(root, "draft", dom, &[&text])?;
+    }
+    let updated = mutate(root, id, |d| {
         if d.status == "discarded" { return Err("草稿已丢弃，不能再编辑".into()); }
         d.text = text;
         Ok(())
-    })
+    })?;
+    sync_todo_draft_note(root, &updated, false);
+    Ok(updated)
 }
 
 pub fn created_since(root: &Path, since_iso: &str) -> Vec<Draft> {
@@ -161,7 +237,11 @@ pub fn created_since(root: &Path, since_iso: &str) -> Vec<Draft> {
 }
 
 pub fn list_api(root: &Path, domain: &str, status: &str) -> Result<(u16, Value)> {
-    Ok(match list(root, Some(domain).filter(|d| !d.is_empty()), Some(status).filter(|v| !v.is_empty())) {
+    list_api_filtered(root, domain, status, "")
+}
+
+pub fn list_api_filtered(root: &Path, domain: &str, status: &str, todo_id: &str) -> Result<(u16, Value)> {
+    Ok(match list_filtered(root, Some(domain).filter(|d| !d.is_empty()), Some(status).filter(|v| !v.is_empty()), Some(todo_id).filter(|v| !v.is_empty())) {
         Ok(items) => (200, json!({"ok": true, "items": items})),
         Err(e) => (400, json!({"ok": false, "error": e})),
     })
@@ -177,6 +257,23 @@ pub fn update_api(root: &Path, body: &Value) -> Result<(u16, Value)> {
     Ok(match res {
         Ok(draft) => (200, json!({"ok": true, "draft": draft})),
         Err(e) if e.starts_with("草稿不存在") => (404, json!({"ok": false, "error": e})),
+        Err(e) => (400, json!({"ok": false, "error": e})),
+    })
+}
+
+pub fn upsert_todo_api(root: &Path, body: &Value) -> Result<(u16, Value)> {
+    let source_ids: Vec<String> = body["source_ids"].as_array().into_iter().flatten().map(s).collect();
+    let input = NewDraft {
+        domain: s(&body["domain"]),
+        channel: if s(&body["channel"]).trim().is_empty() { "other".into() } else { s(&body["channel"]) },
+        to: s(&body["to"]),
+        text: s(&body["text"]),
+        intent: s(&body["intent"]),
+        todo_id: Some(s(&body["todo_id"])),
+        source_ids,
+    };
+    Ok(match upsert_for_todo(root, input) {
+        Ok(draft) => (200, json!({"ok": true, "draft": draft})),
         Err(e) => (400, json!({"ok": false, "error": e})),
     })
 }

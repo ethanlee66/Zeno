@@ -7,6 +7,7 @@ import type { Draft } from "../../types";
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { Button, CopyIcon, Textarea } from "../ui";
+import { SourceIcon, isKnownSourceIcon } from "../SourceIcon";
 import { CardChip, DecisionCard, StatusPill } from "./DecisionCard";
 
 export interface DraftCardProps { draft: Draft; onUpdated: (next: Draft) => void; onToast: ToastFn; }
@@ -48,7 +49,17 @@ export function DraftCard({ draft, onUpdated, onToast }: DraftCardProps) {
     } finally { setBusy(null); }
   }
 
-  const chips = (<><CardChip>{channelLabel}</CardChip>{domainLabel && <CardChip>{domainLabel}</CardChip>}</>);
+  const chips = (
+    <>
+      <CardChip>
+        <span className="inline-flex items-center gap-1">
+          {isKnownSourceIcon(draft.channel) && <SourceIcon source={draft.channel} size={12} />}
+          <span>{channelLabel}</span>
+        </span>
+      </CardChip>
+      {domainLabel && <CardChip>{domainLabel}</CardChip>}
+    </>
+  );
   if (draft.status === "discarded") {
     return (
       <DecisionCard state="muted" accent="amber" icon={PenLine} compact className="py-2.5" title={t.title} chips={chips} status={<StatusPill tone="muted" icon={Trash2}>{t.discarded}</StatusPill>}>

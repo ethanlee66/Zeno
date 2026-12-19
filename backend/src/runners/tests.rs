@@ -862,3 +862,83 @@ exit 0
     assert_eq!(o2["state"], "failed", "{o2}");
     assert!(o2["error"].as_str().unwrap_or("").contains("provider auth failed"), "{o2}");
 }
+
+#[test]
+fn claude_runner_exec_resume_and_all_providers_aggregation() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let ws = r.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let log_args = r.join("claude-args.log");
+    let fake_claude = write_exec_script(r, "fake-claude.sh", &format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncat >/dev/null\necho '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"Read\",\"input\":{{\"file_path\":\"README.md\"}}}}]}}}}'\necho '{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"tu_1\",\"content\":\"ok\"}}]}}}}'\necho '{{\"type\":\"result\",\"is_error\":false,\"session_id\":\"claude-sid-77\",\"result\":\"Completed Claude turn\"}}'\n",
+        log_args.display()
+    ));
+    let fake_codex = write_exec_script(r, "fake-codex-cat.sh", "#!/bin/sh\nexit 0\n");
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": {
+            "active": "claude",
+            "runners": {
+                "claude": { "binary": fake_claude },
+                "codex": { "binary": fake_codex }
+            }
+        }
+    })).unwrap();
+
+    let (_, models_doc) = models_api(r, None).unwrap();
+    let all_provs = models_doc["all_providers"].as_array().unwrap();
+    assert!(all_provs.iter().any(|p| p["driver"] == "claude" && p["runner_id"] == "claude"), "{all_provs:?}");
+    assert!(all_provs.iter().any(|p| p["driver"] == "codex" && p["runner_id"] == "codex"), "{all_provs:?}");
+
+    let sidecar_inputs = r.join("state/session_workspaces/work/p_test/inputs");
+    fs::create_dir_all(&sidecar_inputs).unwrap();
+    let req = StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(),
+        title: "Claude ADE test".into(),
+        prompt: "Inspect workspace".into(),
+        workspace_kind: "session_dir".into(),
+        domain: Some("work".into()),
+        todo_id: Some("td_1".into()),
+        model: Some("opus".into()),
+        model_options: BTreeMap::from([("effort".into(), "high".into())]),
+        inputs_dir: Some(sidecar_inputs.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let started = start_session(r, Some("claude"), &req).unwrap();
+    assert_eq!(started.runner_id, "claude");
+    let w1 = run_worker(r, &started.session_id).unwrap();
+    assert_eq!(w1["ok"], true, "{w1}");
+    let snap1 = poll_status(r, Some("claude"), &started.session_id, 6, 5.0).unwrap();
+    assert_eq!(snap1.state, SessionState::Completed);
+    assert_eq!(latest_assistant_text(&snap1).as_deref(), Some("Completed Claude turn"));
+
+    send_followup(r, Some("claude"), &started.session_id, "Follow up question").unwrap();
+    let w2 = run_worker(r, &started.session_id).unwrap();
+    assert_eq!(w2["ok"], true, "{w2}");
+    let logged = fs::read_to_string(&log_args).unwrap();
+    assert!(logged.contains("--mcp-config") && logged.contains("--model opus") && logged.contains("--effort high"), "{logged}");
+    assert!(logged.contains("--resume claude-sid-77"), "{logged}");
+    assert!(
+        logged.contains("mcp__zeno__zeno_get_message_context")
+            && logged.contains("mcp__zeno__zeno_save_todo_draft")
+            && !logged.contains("mcp__zeno__get_todos"),
+        "{logged}"
+    );
+    assert!(logged.contains(&format!("--add-dir {}", sidecar_inputs.display())), "{logged}");
+
+    // Verify `session_env_and_strip` preserves explicit `ZENO_BIND_DOMAIN` / `ZENO_BIND_PERMISSION_MODE` across
+    // `runtime::run_with_env` while stripping host `ZENO_BIND_RUN_TOKEN` and `ZENO_MCP_ACTOR` (regression for agy).
+    let (mut bound_env, bound_strip) = session_env_and_strip(r, Some("work"));
+    bound_env.insert("ZENO_BIND_RUN_TOKEN".into(), "leak_tok".into());
+    bound_env.insert("ZENO_MCP_ACTOR".into(), "chat".into());
+    let env_probe = crate::runtime::run_with_env(
+        r,
+        &crate::runtime::strings(&["/bin/sh", "-c", "printf '%s|%s|%s|%s' \"$ZENO_BIND_DOMAIN\" \"$ZENO_BIND_PERMISSION_MODE\" \"$ZENO_BIND_RUN_TOKEN\" \"$ZENO_MCP_ACTOR\""]),
+        3.0,
+        None,
+        None,
+        &bound_env,
+        bound_strip,
+    );
+    assert_eq!(env_probe.stdout, "work|todo_ade||");
+}

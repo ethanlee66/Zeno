@@ -117,6 +117,34 @@ fn read_feishu(root: &Path, dates: &[String], domain: &Domain, files: &mut Files
     for day in dates {
         for v in files.read(&base.join(format!("{day}.jsonl")))?.as_array().into_iter().flatten() { append(v)?; }
     }
+    let mut self_ids = crate::sync::feishu::known_self_open_ids(root);
+    for r in &rows {
+        if r.value["direction"] == "out" {
+            let sid = str_field(&r.value, "sender_id");
+            if !sid.is_empty() { self_ids.insert(sid); }
+        }
+    }
+    let mut peers = crate::sync::feishu::cached_p2p_peers(root);
+    for r in &rows {
+        if str_field(&r.value, "chat_type").eq_ignore_ascii_case("p2p") && r.value["direction"] == "in" {
+            let sid = str_field(&r.value, "sender_id");
+            if !sid.is_empty() && self_ids.contains(&sid) { continue; }
+            let (cid, snd) = (str_field(&r.value, "chat_id"), str_field(&r.value, "sender"));
+            if !cid.is_empty() && crate::sync::feishu::is_human_peer_name(&snd) {
+                peers.entry(cid).or_insert(snd);
+            }
+        }
+    }
+    for r in &mut rows {
+        let (cid, cname) = (str_field(&r.value, "chat_id"), str_field(&r.value, "chat_name"));
+        if cname.is_empty() || (!cid.is_empty() && cname == cid) || crate::sync::feishu::is_raw_chat_id(&cname) {
+            if let Some(peer) = peers.get(&cid) {
+                r.value["chat_name"] = json!(peer);
+            } else if crate::sync::feishu::is_raw_chat_id(&cname) {
+                r.value["chat_name"] = json!("");
+            }
+        }
+    }
     Ok(rows)
 }
 

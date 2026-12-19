@@ -394,7 +394,7 @@ const ask = {
       get_inbox: "Read inbox",
       get_artifacts: "Read pre-run outputs", attach_artifact: "Attach output", list_domains: "List domains",
       status: "Check status", sync: "Sync channels", propose_task_session: "Draft task session card", propose_task_group: "Split into a task group", spawn_agent: "Start sub-agent",
-      calendar_events: "View calendar", draft_reply: "Draft reply", propose_memory: "Propose memory",
+      calendar_events: "View calendar", draft_reply: "Draft reply", save_todo_draft: "Update reply draft", propose_memory: "Propose memory",
       propose_skill: "Propose skill", search_history: "Search history", search_notes: "Search notes", read_note: "Read note", save_note: "Save note", daily_triage: "Daily triage",
       read_file: "Read file", write_file: "Write file", edit_file: "Edit file",
       run_command: "Run command", search_web: "Web search", read_url_content: "Read web page",

@@ -21,7 +21,7 @@ pub fn public_message(row: &Value) -> Value {
         "id": text(&row["id"]), "channel": row["_channel"], "timestamp": ts,
         "chat_name": text(&row["chat_name"]), "chat_type": text(&row["chat_type"]),
         "sender": text(&row["sender"]), "direction": if dir.is_empty() { "in" } else { dir },
-        "content": text(&row["content"]).chars().take(1000).collect::<String>(),
+        "content": text(&row["content"]),
     })
 }
 
@@ -31,7 +31,56 @@ fn mail_message(rec: &Value) -> Value {
     json!({
         "id": text(&rec["id"]), "channel": "mail", "timestamp": text(&rec["date"]), "chat_name": text(&rec["subject"]),
         "chat_type": "mail", "sender": if name.is_empty() { addr.to_string() } else { format!("{name} <{addr}>") },
-        "direction": if rec["direction"] == "out" { "out" } else { "in" }, "content": text(&rec["snippet"]).chars().take(1000).collect::<String>(),
+        "direction": if rec["direction"] == "out" { "out" } else { "in" }, "content": text(&rec["snippet"]),
+    })
+}
+
+fn event_stream_rows(root: &std::path::Path, inbox: &str, channel: &str, api_file: &str) -> Vec<Value> {
+    let inbox_base = root.join(inbox);
+    let sub_dir = inbox_base.join(channel);
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut push = |row: Value| {
+        let id = text(&row["id"]).trim().to_string();
+        if !id.is_empty() && seen.insert(id) { out.push(row); }
+    };
+    let scan_jsonl = |dir: &std::path::Path, prefix: &str, push: &mut dyn FnMut(Value)| {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            let mut paths: Vec<_> = rd.flatten().map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "jsonl") && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(prefix)))
+                .collect();
+            paths.sort();
+            for p in paths {
+                for row in crate::util::jsonl(&p) { push(row); }
+            }
+        }
+    };
+    scan_jsonl(&sub_dir, "events", &mut push);
+    scan_jsonl(&inbox_base, &format!("{channel}_events"), &mut push);
+    if channel == "wecom" {
+        scan_jsonl(&inbox_base, "events-", &mut push);
+    }
+    for api_path in [sub_dir.join(api_file), inbox_base.join(api_file)] {
+        for row in crate::util::read_json(&api_path)["events"].as_array().cloned().unwrap_or_default() {
+            push(row);
+        }
+    }
+    out
+}
+
+fn stream_event_message(row: &Value, channel: &str) -> Value {
+    let ts = [text(&row["timestamp"]), text(&row["create_time"]), text(&row["received_at"])]
+        .into_iter().find(|s| !s.trim().is_empty()).unwrap_or("");
+    let chat_name = {
+        let cn = text(&row["chat_name"]);
+        if !cn.is_empty() { cn } else { text(&row["chat_id"]) }
+    };
+    let dir = text(&row["direction"]);
+    json!({
+        "id": text(&row["id"]), "channel": channel, "timestamp": ts,
+        "chat_name": chat_name, "chat_type": text(&row["chat_type"]),
+        "sender": text(&row["sender"]), "direction": if dir.is_empty() { "in" } else { dir },
+        "content": text(&row["content"]),
     })
 }
 
@@ -61,6 +110,41 @@ impl Context {
         (200, json!({"ok": true, "domain": domain, "message": mail_message(target), "before": before.into_iter().map(mail_message).collect::<Vec<_>>(), "after": after.into_iter().map(mail_message).collect::<Vec<_>>()}))
     }
 
+    /// `wecom:` / `dingtalk:` (`dt:`) event ids resolve strictly within this domain's stream snapshots, with
+    /// surrounding messages from the same chat (`chat_id`, else `chat_name`).
+    fn stream_context(&self, reg: &Domains, domain: &str, id: &str, channel: &str, api_file: &str) -> (u16, Value) {
+        let err = |st, code: &str, msg: &str| (st, json!({"ok": false, "code": code, "error": msg}));
+        let Some(d) = reg.domains.iter().find(|d| d.id == domain) else { return err(400, "invalid_domain", "未知域") };
+        let recs = event_stream_rows(&self.root, &d.inbox, channel, api_file);
+        let Some(target) = recs.iter().find(|r| r["id"] == id) else {
+            let elsewhere = reg.domains.iter().any(|o| o.id != domain && event_stream_rows(&self.root, &o.inbox, channel, api_file).iter().any(|r| r["id"] == id));
+            return if elsewhere { err(403, "domain_mismatch", "该消息不属于此域") } else { err(404, "not_found", "本地快照中未找到该消息") };
+        };
+        let chat_key_of = |r: &Value| {
+            let cid = text(&r["chat_id"]).trim();
+            if !cid.is_empty() { cid.to_string() } else { text(&r["chat_name"]).trim().to_string() }
+        };
+        let row_order = |r: &Value| {
+            let ts_val = [&r["timestamp"], &r["create_time"], &r["received_at"]]
+                .into_iter().find(|v| !text(v).trim().is_empty()).unwrap_or(&Value::Null);
+            (timestamps::parse(ts_val).map_or_else(timestamps::minimum_micros, |t| t.micros), text(&r["id"]).to_string())
+        };
+        let target_chat = chat_key_of(target);
+        let target_ord = row_order(target);
+        let (mut before, mut after) = (vec![], vec![]);
+        if !target_chat.is_empty() {
+            let mut keyed: Vec<((i64, String), &Value)> = recs.iter()
+                .filter(|r| r["id"] != id && chat_key_of(r) == target_chat)
+                .map(|r| (row_order(r), r))
+                .collect();
+            keyed.sort_by(|a, b| a.0.cmp(&b.0));
+            let split = keyed.partition_point(|(ord, _)| *ord < target_ord);
+            before = keyed[split.saturating_sub(8)..split].iter().map(|(_, r)| stream_event_message(r, channel)).collect();
+            after = keyed[split..].iter().take(4).map(|(_, r)| stream_event_message(r, channel)).collect();
+        }
+        (200, json!({"ok": true, "domain": domain, "message": stream_event_message(target, channel), "before": before, "after": after}))
+    }
+
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         Self { store: Store::new(&root), root, configs: Files::default() }
@@ -75,9 +159,15 @@ impl Context {
         let id = id.trim();
         if id.is_empty() { return err(400, "invalid_id", "id 不能为空".into()); }
         if id.starts_with("mail:") { return Ok(self.mail_context(&reg, &domain, id)); }
-        let res = self.store.handle(Request { day, days: 7, operation: Operation::Lookup { domain: domain.clone(), id: id.into() } });
+        if id.starts_with("wecom:") { return Ok(self.stream_context(&reg, &domain, id, "wecom", "wecom_api.json")); }
+        if id.starts_with("dingtalk:") || id.starts_with("dt:") { return Ok(self.stream_context(&reg, &domain, id, "dingtalk", "dingtalk_api.json")); }
+        let mut res = Value::Null;
+        for days in [7usize, 90, 366] {
+            res = self.store.handle(Request { day: day.clone(), days, operation: Operation::Lookup { domain: domain.clone(), id: id.into() } });
+            if res["status"].as_str() != Some("not_found") { break; }
+        }
         match res["status"].as_str() {
-            Some("not_found") => return err(404, "not_found", "本地仅保留近 7 天消息，未找到该消息".into()),
+            Some("not_found") => return err(404, "not_found", "本地快照中未找到该消息".into()),
             Some("domain_mismatch") => return err(403, "domain_mismatch", "该消息不属于此域".into()),
             Some("ok") => (),
             _ => return Err(StoreError::UnsupportedData),
@@ -108,5 +198,60 @@ mod mail_tests {
         assert_eq!((st, v["message"]["sender"].as_str(), v["before"].as_array().unwrap().len(), v["after"].as_array().unwrap().len()), (200, Some("A <a@example.org>"), 1, 0));
         assert_eq!(ctx.query("2026-12-08".into(), "personal", "mail:00000000000a").unwrap().0, 403);
         assert_eq!(ctx.query("2026-12-08".into(), "work", "mail:ffffffffffff").unwrap().0, 404);
+    }
+
+    #[test]
+    fn feishu_historical_lookup_expands_past_seven_days_and_resolves_p2p_peer_name() {
+        let root = crate::testkit::root_with_domains(json!([{"id": "work"}, {"id": "personal", "is_default": true}]));
+        let r = root.path();
+        let cid = "oc_00000000000000000000000000000001";
+        crate::util::append_jsonl(&r.join("inbox/work/feishu/2026-12-09.jsonl"), &[
+            json!({
+                "id": "om_peer_in", "chat_id": cid, "chat_name": cid, "chat_type": "p2p",
+                "sender": "Alice", "sender_id": "ou_11111111111111111111111111111111",
+                "direction": "in", "create_time": "2026-12-09 17:41", "content": "了解下",
+            }),
+            json!({
+                "id": "om_me_out", "chat_id": cid, "chat_name": cid, "chat_type": "p2p",
+                "sender": "Owner", "sender_id": "ou_22222222222222222222222222222222",
+                "direction": "out", "create_time": "2026-12-09 17:42", "content": "行 这块我学习下",
+            }),
+        ]).unwrap();
+        let mut ctx = Context::new(r);
+        let (st, v) = ctx.query("2026-12-19".into(), "work", "om_me_out").unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(v["message"]["chat_name"].as_str(), Some("Alice"));
+        assert_eq!(v["before"][0]["chat_name"].as_str(), Some("Alice"));
+        assert_eq!(ctx.query("2026-12-19".into(), "personal", "om_me_out").unwrap().0, 403);
+    }
+
+    #[test]
+    fn context_preserves_full_untruncated_text_and_resolves_wecom_and_dingtalk_threads() {
+        let root = crate::testkit::root_with_domains(json!([
+            {"id": "work", "inbox_dir": "inbox/work"},
+            {"id": "personal", "inbox_dir": "inbox/personal", "is_default": true}
+        ]));
+        let r = root.path();
+        let long_body = "长文本验证ABC123_".repeat(320); // > 4000 chars (well above old 1000-char limit)
+        crate::util::append_jsonl(&r.join("inbox/work/wecom_events.jsonl"), &[
+            json!({"id": "wecom:m1", "chat_id": "wc_room_1", "chat_name": "企微架构群", "sender": "王五", "timestamp": "2026-12-19T10:00:00+08:00", "content": "前置讨论"}),
+            json!({"id": "wecom:m2", "chat_id": "wc_room_1", "chat_name": "企微架构群", "sender": "赵六", "timestamp": "2026-12-19T10:01:00+08:00", "content": long_body}),
+            json!({"id": "wecom:m3", "chat_id": "wc_room_1", "chat_name": "企微架构群", "sender": "王五", "timestamp": "2026-12-19T10:02:00+08:00", "content": "补充链接 https://example.com/spec"}),
+        ]).unwrap();
+        crate::util::append_jsonl(&r.join("inbox/work/dingtalk_events.jsonl"), &[
+            json!({"id": "dt:d1", "chat_id": "dt_chat_9", "chat_name": "钉钉发布群", "sender": "孙七", "timestamp": "2026-12-19T11:00:00+08:00", "content": "钉钉消息正文"}),
+        ]).unwrap();
+
+        let mut ctx = Context::new(r);
+        let (st, v) = ctx.query("2026-12-19".into(), "work", "wecom:m2").unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(v["message"]["content"].as_str(), Some(long_body.as_str()));
+        assert_eq!(v["before"][0]["id"].as_str(), Some("wecom:m1"));
+        assert_eq!(v["after"][0]["id"].as_str(), Some("wecom:m3"));
+        assert_eq!(ctx.query("2026-12-19".into(), "personal", "wecom:m2").unwrap().0, 403);
+
+        let (st_dt, v_dt) = ctx.query("2026-12-19".into(), "work", "dt:d1").unwrap();
+        assert_eq!((st_dt, v_dt["message"]["chat_name"].as_str()), (200, Some("钉钉发布群")));
+        assert_eq!(ctx.query("2026-12-19".into(), "personal", "dt:d1").unwrap().0, 403);
     }
 }

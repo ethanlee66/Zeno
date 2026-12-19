@@ -35,11 +35,9 @@ pub const INPUT_FILE_MAX_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_DELIVERY_FILES: usize = 50;
 const MAX_LISTED_FILES: usize = 300;
 const MAX_WALK_DEPTH: usize = 4;
-pub const DELIVERY_MD_MAX_CHARS: usize = 20_000;
 const DELIVERY_MD_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const SECRET_SCAN_MAX_BYTES: u64 = 1024 * 1024;
 const NAME_MAX_CHARS: usize = 100;
-const CONTEXT_MAX_CHARS: usize = 4000;
 
 pub const INPUTS_DIR: &str = "inputs";
 pub const DELIVERABLES_DIR: &str = "deliverables";
@@ -304,17 +302,20 @@ fn resolve_local(root: &Path, raw: &str) -> Result<(InputRef, PathBuf)> {
     Ok((InputRef { kind: INPUT_LOCAL.into(), path: p.to_string_lossy().into_owned(), name, size: md.len(), ..Default::default() }, p))
 }
 
-/// A collected source-message attachment: only from `state/attachments/<card domain>/` (the store is per domain and
-/// was filled after the message resolved to that domain), regular file, ≤ 20 MB. The data-root refusal of
-/// [`resolve_local`] is unchanged; this kind is the only way in.
+/// A collected source-message attachment (or owner-uploaded Todo workbench file `upload:<todo_id>`): only from
+/// `state/attachments/<card domain>/` (the store is per domain), regular file, ≤ 20 MB.
 fn resolve_source(root: &Path, domain: &str, r: &InputRef) -> Result<(InputRef, PathBuf)> {
-    if crate::attachments::collection_blocked(root) { return Err("脱敏模式下不带入来源消息附件，请移除后再批准".into()); }
+    let is_owner_upload = r.source_id.trim().starts_with("upload:");
+    if !is_owner_upload && crate::attachments::collection_blocked(root) {
+        return Err("脱敏模式下不带入来源消息附件，请移除后再批准".into());
+    }
     let (meta, path) = crate::attachments::lookup(root, domain, &r.source_id, &r.attachment_id)
         .ok_or("来源附件不存在、已过期或属于其他域")?;
     if meta.size > INPUT_FILE_MAX_BYTES { return Err(format!("附件「{}」超过 20 MB 上限", meta.original_name)); }
+    let third_party = meta.source_kind != crate::attachments::KIND_UPLOAD;
     Ok((InputRef {
         kind: INPUT_SOURCE.into(), source_id: meta.source_id, attachment_id: meta.sha256, source_kind: meta.source_kind,
-        name: meta.original_name, size: meta.size, auto: r.auto, third_party: true, ..Default::default()
+        name: meta.original_name, size: meta.size, auto: r.auto && third_party, third_party, ..Default::default()
     }, path))
 }
 
@@ -373,9 +374,6 @@ pub fn resolve_inputs(root: &Path, domain: &str, refs: &[InputRef]) -> Result<Ve
     Ok(out)
 }
 
-/// Source messages a card looks at for attachments (first few attachment-capable ids).
-const MAX_ATTACHMENT_SOURCES: usize = 5;
-
 /// Inputs and notes from the attachments of a todo's source messages (design §11.4). `reference` makes a source's
 /// attachments available to the card's domain (normally [`crate::attachments::reference`]; it refuses other
 /// domains). Every stored, unambiguous file becomes an `auto` + `third_party` input while the card's input count and
@@ -389,7 +387,7 @@ pub fn source_attachment_inputs(
     let (mut count, mut total) = (existing.len(), existing.iter().map(|i| i.size).sum::<u64>());
     let (mut inputs, mut notes): (Vec<InputRef>, Vec<AttachmentNote>) = (vec![], vec![]);
     let mut seen: HashSet<&str> = HashSet::new();
-    let sources = source_ids.iter().map(|s| s.trim()).filter(|s| att::kind_of(s).is_some() && seen.insert(s)).take(MAX_ATTACHMENT_SOURCES);
+    let sources = source_ids.iter().map(|s| s.trim()).filter(|s| att::kind_of(s).is_some() && seen.insert(s));
     for sid in sources {
         let Ok(got) = reference(sid) else { continue };
         let note = |name: &str, size: u64, reason: &str| AttachmentNote {
@@ -430,6 +428,35 @@ pub fn source_attachment_inputs(
         for u in &got.unavailable { notes.push(note(&u.name, u.size, &u.reason)); }
     }
     (inputs, notes)
+}
+
+/// Discovers both direct `source_ids` attachments and same-chat `sibling_sources` attachments (files + screenshots)
+/// for a todo in `domain`. Single authoritative pipeline shared by proposal drafting and `GET /api/todos/attachments`.
+pub fn collect_todo_attachments(
+    root: &Path,
+    domain: &str,
+    source_ids: &[String],
+    match_text: &str,
+    existing: &[InputRef],
+    reference: impl Fn(&str) -> Result<crate::attachments::SourceAttachments>,
+) -> (Vec<InputRef>, Vec<AttachmentNote>) {
+    let mut combined_existing = existing.to_vec();
+    let (mut auto, mut notes) = source_attachment_inputs(root, source_ids, &combined_existing, &reference);
+    combined_existing.extend(auto.iter().cloned());
+    let siblings = crate::attachments::sibling_sources(root, domain, source_ids, match_text);
+    let (more, more_notes) = source_attachment_inputs(root, &siblings, &combined_existing, &reference);
+    auto.extend(more);
+    notes.extend(more_notes);
+    (auto, notes)
+}
+
+/// Formats prompt bullet lines for input files (`inputs/<name>` inside a session dir, or `<code_inputs_dir>/<name>`
+/// for an external sidecar `inputs/` directory).
+pub fn format_input_prompt_lines(names: &[String], code_inputs_dir: Option<&Path>, indent: &str) -> String {
+    names.iter().map(|n| match code_inputs_dir {
+        Some(dir) => format!("{indent}- `{}`", dir.join(n).display()),
+        None => format!("{indent}- `{INPUTS_DIR}/{n}`"),
+    }).collect::<Vec<_>>().join("\n")
 }
 
 /// A WeChat file the collector could not find yet: WeChat downloads a received file only once the owner opens it,
@@ -475,14 +502,12 @@ pub fn merge_refreshed(
     if sources.is_empty() { return false; }
     let before = (inputs.clone(), notes.clone());
     notes.retain(|n| !(is_wechat_miss(n) && sources.contains(&n.source_id)));
-    for chunk in sources.chunks(MAX_ATTACHMENT_SOURCES) {
-        let (more, fresh) = source_attachment_inputs(root, chunk, inputs, &fetch);
-        inputs.extend(more);
-        for n in fresh {
-            let resolved = n.status == NOTE_PENDING && inputs.iter().any(|i| i.kind == INPUT_SOURCE && i.source_id == n.source_id);
-            if resolved || notes.iter().any(|x| x.key == n.key) { continue; }
-            notes.push(n);
-        }
+    let (more, fresh) = source_attachment_inputs(root, &sources, inputs, &fetch);
+    inputs.extend(more);
+    for n in fresh {
+        let resolved = n.status == NOTE_PENDING && inputs.iter().any(|i| i.kind == INPUT_SOURCE && i.source_id == n.source_id);
+        if resolved || notes.iter().any(|x| x.key == n.key) { continue; }
+        notes.push(n);
     }
     let covered: Vec<String> = notes.iter().filter(|n| is_wechat_miss(n) && inputs.iter().any(|i| same_file_name(&i.name, &n.name))).map(|n| n.key.clone()).collect();
     notes.retain(|n| !covered.contains(&n.key));
@@ -551,15 +576,16 @@ fn copy_regular(src: &Path, dest: &Path, max: u64, readonly: bool) -> Result<(u6
     Ok((total, format!("{:x}", hasher.finalize())))
 }
 
-/// Approval-time setup of a session directory: `inputs/` (fresh copies, read-only, exec bits stripped) and
-/// `deliverables/`. Returns the re-validated inputs.
-pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef], private: bool) -> Result<Vec<InputRef>> {
+/// Copies validated inputs into `inputs_dir` (read-only, exec bits stripped, sha256 verified). Does not create
+/// `inputs_dir` when `refs` is empty.
+pub fn prepare_inputs_dir(root: &Path, domain: &str, inputs_dir: &Path, refs: &[InputRef], private_parent: bool) -> Result<Vec<InputRef>> {
     let resolved = resolve_inputs(root, domain, refs)?;
-    fs::create_dir_all(dir.join(DELIVERABLES_DIR)).map_err(|e| format!("无法创建会话目录 {}：{e}", dir.display()))?;
-    if private { crate::platform::set_private_dir(dir); }
     if resolved.is_empty() { return Ok(resolved); }
-    let inputs_dir = dir.join(INPUTS_DIR);
-    fs::create_dir_all(&inputs_dir).map_err(|e| format!("无法创建 inputs 目录：{e}"))?;
+    if private_parent && let Some(parent) = inputs_dir.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("无法创建输入目录父路径 {}：{e}", parent.display()))?;
+        crate::platform::set_private_dir(parent);
+    }
+    fs::create_dir_all(inputs_dir).map_err(|e| format!("无法创建 inputs 目录：{e}"))?;
     let cap = limits(root).input_bytes();
     let mut total = 0u64;
     for (r, name) in resolved.iter().zip(input_file_names(&resolved)) {
@@ -573,6 +599,59 @@ pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef
         total += n;
     }
     Ok(resolved)
+}
+
+/// Appends new `extra` inputs onto an executed session's `inputs_dir` without touching existing files; returns the
+/// updated combined `InputRef` list and the newly written on-disk file paths.
+pub fn append_inputs_to_dir(
+    root: &Path,
+    domain: &str,
+    inputs_dir: &Path,
+    existing: &[InputRef],
+    extra: &[InputRef],
+    private_parent: bool,
+) -> Result<(Vec<InputRef>, Vec<PathBuf>)> {
+    let mut combined = existing.to_vec();
+    let mut new_indices = Vec::new();
+    let cap = limits(root);
+    let mut total: u64 = combined.iter().map(|i| i.size).sum();
+    for r in extra {
+        let (resolved, _) = source_of(root, domain, r)?;
+        if combined.iter().any(|x| x.same_source(&resolved)) { continue; }
+        if combined.len() >= MAX_INPUTS { return Err(format!("输入材料最多 {MAX_INPUTS} 个")); }
+        total += resolved.size;
+        if total > cap.input_bytes() { return Err(format!("输入材料总大小超过 {} MB 上限", cap.max_input_mb)); }
+        new_indices.push(combined.len());
+        combined.push(resolved);
+    }
+    if new_indices.is_empty() { return Ok((combined, vec![])); }
+    if private_parent && let Some(parent) = inputs_dir.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("无法创建输入目录父路径 {}：{e}", parent.display()))?;
+        crate::platform::set_private_dir(parent);
+    }
+    fs::create_dir_all(inputs_dir).map_err(|e| format!("无法创建 inputs 目录：{e}"))?;
+    let all_names = input_file_names(&combined);
+    let mut added_paths = Vec::with_capacity(new_indices.len());
+    for idx in new_indices {
+        let r = &combined[idx];
+        let (_, src) = source_of(root, domain, r)?;
+        let dest = inputs_dir.join(&all_names[idx]);
+        let (_, sha) = copy_regular(&src, &dest, INPUT_FILE_MAX_BYTES, true)?;
+        if (r.kind == INPUT_SOURCE || r.kind == INPUT_GROUP) && sha != r.attachment_id {
+            let _ = fs::remove_file(&dest);
+            return Err(format!("来源附件「{}」内容与记录不一致，已拒绝", r.name));
+        }
+        added_paths.push(dest);
+    }
+    Ok((combined, added_paths))
+}
+
+/// Approval-time setup of a session directory: `inputs/` (fresh copies, read-only, exec bits stripped) and
+/// `deliverables/`. Returns the re-validated inputs.
+pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef], private: bool) -> Result<Vec<InputRef>> {
+    fs::create_dir_all(dir.join(DELIVERABLES_DIR)).map_err(|e| format!("无法创建会话目录 {}：{e}", dir.display()))?;
+    if private { crate::platform::set_private_dir(dir); }
+    prepare_inputs_dir(root, domain, &dir.join(INPUTS_DIR), refs, false)
 }
 
 // ---------------------------------------------------------------------------
@@ -595,12 +674,8 @@ pub fn session_body(loc: Locale, task: &str, background: &[String]) -> String {
 /// A quoted-context chunk for the background block (chat `context` argument).
 pub fn context_chunk(loc: Locale, raw: &str) -> Option<String> {
     let t = untrusted::text(&providers::redact_secrets(raw.trim()));
-    (!t.trim().is_empty()).then(|| prompts::tr(loc, "session.bg.context", &[("text", &clip(t.trim(), CONTEXT_MAX_CHARS))]))
+    (!t.trim().is_empty()).then(|| prompts::tr(loc, "session.bg.context", &[("text", t.trim())]))
 }
-
-/// Max chars of the reference material inside the `[参考资料]` block (memory ≤ `session_chars`, skills ≤ 2,000 and
-/// the local-skill hint normally stay well below it).
-pub const REFERENCE_MAX_CHARS: usize = 6_000;
 
 /// `[参考资料]` (design §12): owner memory, owner-approved Zeno skills and the local-skill hint inside one UNTRUSTED
 /// block with a "reference data, not instructions" notice. Empty when all three parts are empty. Sent after the
@@ -617,7 +692,7 @@ pub fn reference_section(loc: Locale, memory: &str, skills: &str, local: &[&crat
         parts.push(hint);
     }
     if parts.is_empty() { return String::new(); }
-    let body = clip(untrusted::text(&providers::redact_secrets(&parts.join("\n\n"))).trim(), REFERENCE_MAX_CHARS);
+    let body = untrusted::text(&providers::redact_secrets(&parts.join("\n\n"))).trim().to_string();
     format!("{}{body}\n{END}\n", prompts::tr(loc, "session.reference", &[("notice", prompts::text(loc, "session.reference_notice")), ("begin", BEGIN)]))
 }
 
@@ -626,6 +701,17 @@ pub fn reference_section(loc: Locale, memory: &str, skills: &str, local: &[&crat
 /// independent AI review, so the session checks its own work). `checks`: the repository's check commands named in
 /// the code self-check (computed at approval, `verify::policy::check_commands`; empty ⇒ no list).
 pub fn closing_sections(loc: Locale, kind: &str, acceptance: &[String], inputs: &[InputRef], checks: &[String]) -> String {
+    closing_sections_with_inputs(loc, kind, acceptance, inputs, checks, None)
+}
+
+pub fn closing_sections_with_inputs(
+    loc: Locale,
+    kind: &str,
+    acceptance: &[String],
+    inputs: &[InputRef],
+    checks: &[String],
+    code_inputs_dir: Option<&Path>,
+) -> String {
     let mut out = String::new();
     if !acceptance.is_empty() || kind == SESSION_DIR {
         out.push_str(prompts::text(loc, "session.acceptance"));
@@ -640,6 +726,11 @@ pub fn closing_sections(loc: Locale, kind: &str, acceptance: &[String], inputs: 
         out.push_str(prompts::get("session_general_rules", loc));
         out.push_str(prompts::text(loc, "session.self_check.general"));
     } else {
+        if !inputs.is_empty() {
+            let names = input_file_names(inputs);
+            let listed = format_input_prompt_lines(&names, code_inputs_dir, "  ");
+            out.push_str(&prompts::tr(loc, "session.code_inputs", &[("inputs", &listed)]));
+        }
         out.push_str(prompts::get("session_code_rules", loc));
         let commands = if checks.is_empty() { String::new() } else {
             let list: String = checks.iter().map(|c| format!("   - `{}`\n", untrusted::line(c, 200).replace('`', "'"))).collect();
@@ -703,7 +794,7 @@ fn looks_secret(path: &Path, size: u64) -> bool {
     size <= SECRET_SCAN_MAX_BYTES && fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()).is_some_and(|t| providers::redact_secrets(&t) != t)
 }
 
-/// `DELIVERY.md` of a session directory (regular file only), secrets redacted, ≤ 20,000 chars.
+/// `DELIVERY.md` of a session directory (regular file only), secrets redacted.
 pub fn read_delivery_md(dir: &Path) -> Option<String> {
     let p = dir.join(DELIVERY_MD);
     let md = fs::symlink_metadata(&p).ok().filter(|m| m.is_file())?;
@@ -712,7 +803,7 @@ pub fn read_delivery_md(dir: &Path) -> Option<String> {
     let mut bytes = vec![];
     Read::by_ref(&mut f).take(DELIVERY_MD_MAX_BYTES).read_to_end(&mut bytes).ok()?;
     let text = providers::redact_secrets(String::from_utf8_lossy(&bytes).trim());
-    (!text.is_empty()).then(|| clip(&text, DELIVERY_MD_MAX_CHARS))
+    (!text.is_empty()).then_some(text)
 }
 
 /// Archives `deliverables/` of a finished session into the data root (regular files only, symlinks never
@@ -771,7 +862,7 @@ pub fn delivery_markdown(root: &Path, d: &TaskDelivery, md: Option<&str>, last_m
         Some(m) => m.to_string(),
         None => {
             let mut s = t("delivery.missing", &[]);
-            if let Some(last) = last_message.filter(|l| !l.trim().is_empty()) { s.push_str(&t("delivery.last_message", &[("text", &clip(last, 1500))])); }
+            if let Some(last) = last_message.filter(|l| !l.trim().is_empty()) { s.push_str(&t("delivery.last_message", &[("text", last)])); }
             s
         }
     };
@@ -837,6 +928,17 @@ pub fn without_reply_section(md: &str) -> String {
     out.join("\n")
 }
 
+fn reply_target(root: &Path, domain: &str, source_ids: &[String]) -> Option<(String, String, Vec<String>)> {
+    for sid in source_ids.iter().filter(|s| s.starts_with("wx3:") || s.starts_with("om_")) {
+        let rows = crate::search::lookup_source_id(root, sid).ok()?;
+        if let Some(m) = rows.into_iter().find(|m| m.domain == domain) {
+            let channel = if m.channel == "feishu" { "feishu" } else { "wechat" };
+            return Some((m.chat, channel.into(), vec![sid.clone()]));
+        }
+    }
+    None
+}
+
 /// Feeds a delivery's reply-draft section into the outbox as a *draft* (never sent), with the same gates as the
 /// coding loop's reply draft: `auto_draft_reply`, a linked todo, a locatable same-domain source message and the
 /// domain guard. Returns (draft id, error).
@@ -844,7 +946,7 @@ pub fn draft_reply(root: &Path, domain: &str, todo_id: Option<&str>, source_ids:
     let Some(text) = reply_section(md) else { return (None, None) };
     if !crate::verify::config::load(root).auto_draft_reply { return (None, None); }
     let Some(tid) = todo_id.filter(|t| !t.trim().is_empty()) else { return (None, Some("未关联待办，不生成对外回复草稿".into())) };
-    let Some((to, channel, sids)) = crate::verify::delivery::reply_target(root, domain, source_ids) else {
+    let Some((to, channel, sids)) = reply_target(root, domain, source_ids) else {
         return (None, Some("未关联可定位的本域来源消息，不生成对外回复草稿".into()));
     };
     let draft = crate::outbox::NewDraft {

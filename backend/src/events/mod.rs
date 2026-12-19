@@ -145,32 +145,24 @@ pub fn harvest_one_with_hooks(root: &Path, domain: &str, id: &str, snap: Option<
     Some(row)
 }
 
-/// Immediate post-harvest hooks for one harvest row (fast: design-ready git check + verification enqueue with
-/// fallback notification). Returns `Some((domain, pid))` when the card is ready for a task-group join check.
+/// Immediate post-harvest hooks for one harvest row (design-ready git check + auto-mode confirmation marker).
+/// Returns `Some((domain, pid))` when the card is ready for a task-group join check.
 pub(crate) fn after_harvest_immediate(root: &Path, row: &Value) -> Option<(String, String)> {
     let (domain, pid) = (s(&row["domain"]), s(&row["proposal_id"]));
     if row["design_ready"] == true {
         crate::verify::design::on_design_ready(root, &domain, &pid);
         return None;
     }
-    if row["verify_deferred"] == true {
-        if let Err(e) = crate::verify::enqueue_after_harvest(root, &domain, &pid) {
-            log(root, &format!("Verification enqueue failed ({domain}/{pid}): {}", redact(&e, 160)));
-            if let Ok(Some(doc)) = crate::proposals::read_proposal(root, &domain, &pid) {
-                crate::proposals::notify_session_finished(root, &doc, None);
-                // An auto-started card whose review could not be queued: nothing to review, the owner confirms.
-                crate::auto_mode::after_review(root, &doc, "ready");
-            }
-            return Some((domain, pid));
-        }
-        return None;
+    if row["session_failed"] != true
+        && let Ok(Some(doc)) = crate::proposals::read_proposal(root, &domain, &pid)
+    {
+        crate::auto_mode::after_review(root, &doc, "ready");
     }
     Some((domain, pid))
 }
 
-/// Post-harvest hooks for harvest rows (`proposals::harvest_probed`): design plans ready for review, verification
-/// enqueue (falling back to the finished notification), then task-group joins for rows without a pending
-/// verification (the others join at the end of their verification, `verify::finish_with_delivery`).
+/// Post-harvest hooks for harvest rows (`proposals::harvest_probed`): design plans ready for review, auto-mode
+/// confirmation marking, and task-group joins.
 pub(crate) fn after_harvest(root: &Path, rows: &[Value]) {
     let joinable: Vec<_> = rows.iter().filter_map(|row| after_harvest_immediate(root, row)).collect();
     for (domain, pid) in joinable { crate::task_groups::check_join(root, &domain, &pid); }
@@ -188,7 +180,6 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         "feishu-bot" => return crate::bot::run_daemon(root, options.dry_run),
         "housekeeping" => return housekeeping::run(root, &cfg, options),
         "memory-dream" => return dream::run(root, &cfg, options),
-        "verify-worker" => return crate::verify::run_worker(root),
         "runner-worker" => {
             let sid = options.session.as_deref().unwrap_or("").trim();
             return crate::runners::run_worker(root, sid);
@@ -198,8 +189,6 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
             if let Some(h) = harvest_and_enqueue(root, options.dry_run) { res["sessions_harvested"] = h["harvested"].clone(); }
             // Task-group backstop: joins missed by a hook, deliveries a running chat turn held back.
             if !options.dry_run { res["task_groups"] = crate::task_groups::tick(root); }
-            // Non-blocking: housekeeping + spawn a detached verify worker when work is queued.
-            res["verify"] = crate::verify::tick(root, options.dry_run);
             // Source-message attachments: copy / download for open todos, then cache + retention cleanup.
             res["attachments"] = crate::attachments::tick(root, options.dry_run);
             health::update(root, &cfg, None, None, None, false)?;
