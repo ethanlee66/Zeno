@@ -23,10 +23,13 @@ import { DomainScopeBar, MobileTopBar, Sidebar, type NavView, type ScopeOption }
 import { StatusPanel } from "./components/StatusPanel";
 import { TodayCockpit, type GroupBy } from "./components/TodayCockpit";
 import { TooltipProvider } from "./components/ui";
-import { conversationalSetupRequest, domainsConfigChanged, settingsSectionRequest } from "./configBus";
+import { conversationalSetupRequest, domainsConfigChanged, generalSettingsTabRequest, settingsSectionRequest } from "./configBus";
 import { useDomains } from "./domains";
 import { tr, useT } from "./i18n";
-import type { DomainId, DomainScope, ZenoDesktopInfo, ZenoDesktopSettingsPatch, OverviewResponse, TodoItem } from "./types";
+import type {
+  DomainId, DomainScope, ZenoDesktopInfo, ZenoDesktopSettingsPatch,
+  ZenoUpdateState, OverviewResponse, TodoItem,
+} from "./types";
 import { buildDone, buildQueue, buildSnoozed, countQueueOpen, todoEntityKey, type Segment } from "./utils/cockpit";
 import { useAppearance } from "./utils/appearance";
 import { hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isPlainSingleKey, isPrimaryMod, useSingleKeyShortcuts } from "./utils/shortcuts";
@@ -95,6 +98,7 @@ export default function App() {
   const [singleKeyShortcuts] = useSingleKeyShortcuts();
   const desktopPlatform = window.zenoDesktop?.platform ?? null;
   const [desktopInfo, setDesktopInfo] = useState<ZenoDesktopInfo | null>(null);
+  const [updateState, setUpdateState] = useState<ZenoUpdateState | null>(null);
   const [desktopFullScreen, setDesktopFullScreen] = useState(false);
   // First-run / demo flags from GET /api/config (older backends omit them → false).
   const [setupFlags, setSetupFlags] = useState<{ firstRun: boolean; demo: boolean }>({ firstRun: false, demo: false });
@@ -202,9 +206,18 @@ export default function App() {
     const bridge = window.zenoDesktop;
     if (!bridge) return;
     void bridge.getInfo().then((info) => { setDesktopInfo(info); if (typeof info.isFullScreen === "boolean") setDesktopFullScreen(info.isFullScreen); }).catch(() => {});
-    const offAction = bridge.onAction((action) => { if (action === "open-settings") { setSettingsSection("general"); setSettingsMounted(true); setSettingsOpen(true); } });
+    void bridge.getUpdateState?.().then((st) => { if (st) setUpdateState(st); }).catch(() => {});
+    const offAction = bridge.onAction((action) => {
+      if (action === "open-settings") {
+        setSettingsSection("general"); setSettingsMounted(true); setSettingsOpen(true);
+      } else if (action === "open-updates") {
+        generalSettingsTabRequest.emit("data");
+        setSettingsSection("general"); setSettingsMounted(true); setSettingsOpen(true);
+      }
+    });
     const offFs = bridge.onFullscreenChange?.(setDesktopFullScreen);
-    return () => { offAction(); offFs?.(); };
+    const offUp = bridge.onUpdateState?.(setUpdateState);
+    return () => { offAction(); offFs?.(); offUp?.(); };
   }, []);
 
   async function handleSync(only = "all") {
@@ -406,14 +419,19 @@ export default function App() {
           <SettingsModal
             open={settingsOpen} section={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}
             generalDirty={generalDirty} domainsDirty={domainsDirty} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
-            attention={{ domains: Boolean(data?.first_run), status: Boolean(data?.health?.alerts?.length) }}
+            attention={{
+              general: updateState?.status === "available" || updateState?.status === "downloading" || updateState?.status === "downloaded",
+              domains: Boolean(data?.first_run),
+              status: Boolean(data?.health?.alerts?.length),
+            }}
             general={(
               <GeneralSettingsPanel
                 data={data}
                 defaultView={defaultView} onDefaultViewChange={setDefaultView}
                 groupBy={groupBy} onGroupByChange={setGroupBy}
                 onResetLayout={resetLayout}
-                desktopInfo={desktopInfo} onPatchDesktop={patchDesktop}
+                desktopInfo={desktopInfo} updateState={updateState}
+                onPatchDesktop={patchDesktop} onUpdateStateChange={setUpdateState}
                 onReload={reloadData} onReopenWelcome={reopenWelcome}
                 onToast={showToast} onDirtyChange={setGeneralDirty}
               />

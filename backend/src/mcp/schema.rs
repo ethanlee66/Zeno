@@ -167,7 +167,7 @@ pub fn tools(api: &Api) -> Result<Value> {
         ("todo_id", sp("Stable id of the linked todo")), ("source_ids", sarr(Some("Original message IDs this reply answers (wx3:... / om_... / mail:...)"), Some(20))),
     ], &["domain", "channel", "to", "intent"]);
     if api.mcp_binding.is_todo_ade() {
-        add("zeno_save_todo_draft", &owner_text("Single-domain Todo ADE only: create or update in place the reply draft shown on this todo's detail workbench. Drafts only, never sends anything externally; the owner reviews and copies it."), &[
+        add("zeno_save_todo_draft", &owner_text("Single-domain Todo ADE only: create or update in place the reply draft shown on this todo's detail workbench. Call ONLY when the owner explicitly asks to draft or update an outbound reply — never call proactively during investigation, analysis, discussion, or code changes. Drafts only, never sends anything externally; the owner reviews and copies it."), &[
             ("domain", domain.clone()),
             ("todo_id", sp("Stable id of the current todo")),
             ("channel", en(crate::outbox::CHANNELS, Some("wechat"), Some("Reply channel"))),

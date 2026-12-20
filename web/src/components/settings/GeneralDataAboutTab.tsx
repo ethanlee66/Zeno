@@ -2,10 +2,14 @@ import { useEffect, useState } from "react";
 import { Compass, Download, FileCode2, FileText, Info } from "lucide-react";
 import { fetchSettingsExport, fetchSettingsInfo } from "../../api";
 import { useT } from "../../i18n";
-import type { OverviewResponse, SettingsInfoResponse, ZenoDesktopInfo } from "../../types";
+import type {
+  OverviewResponse, SettingsInfoResponse, ZenoDesktopInfo,
+  ZenoDesktopSettingsPatch, ZenoUpdateState,
+} from "../../types";
 import { errMsg, useCopyFeedback } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { Badge, Button, CopyIcon, Skeleton } from "../ui";
+import { DesktopUpdateSection } from "./DesktopUpdateSection";
 import { SettingRow, SettingSection } from "./SettingRow";
 
 function downloadBlob(filename: string, content: string, mime: string) {
@@ -31,12 +35,15 @@ function todayStamp(): string {
 export interface GeneralDataAboutTabProps {
   data: OverviewResponse | null;
   desktopInfo: ZenoDesktopInfo | null;
+  updateState: ZenoUpdateState | null;
+  onPatchDesktop: (patch: ZenoDesktopSettingsPatch) => Promise<boolean>;
+  onUpdateStateChange: (next: ZenoUpdateState) => void;
   onReopenWelcome: () => void;
   onToast: ToastFn;
 }
 
 export function GeneralDataAboutTab({
-  data, desktopInfo, onReopenWelcome, onToast,
+  data, desktopInfo, updateState, onPatchDesktop, onUpdateStateChange, onReopenWelcome, onToast,
 }: GeneralDataAboutTabProps) {
   const td = useT().settings.general.data;
   const [info, setInfo] = useState<SettingsInfoResponse | null>(null);
@@ -105,6 +112,16 @@ export function GeneralDataAboutTab({
 
   return (
     <div className="space-y-6">
+      {desktopInfo && (
+        <DesktopUpdateSection
+          desktopInfo={desktopInfo}
+          updateState={updateState}
+          onPatchDesktop={onPatchDesktop}
+          onUpdateStateChange={onUpdateStateChange}
+          onToast={onToast}
+        />
+      )}
+
       {/* Backup & Export */}
       <SettingSection icon={<Download className="h-4 w-4" />} title={td.exportTitle} subtitle={td.exportHint}>
         <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-border-default bg-white p-4">

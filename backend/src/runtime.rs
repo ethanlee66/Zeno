@@ -296,6 +296,7 @@ pub fn settings_info_json(root: &Path) -> Value {
     json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
+        "edition": if crate::wechat_api::VAULT_ENABLED { "private" } else { "public" },
         "platform": env::consts::OS,
         "arch": env::consts::ARCH,
         "data_root": root.display().to_string(),

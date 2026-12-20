@@ -65,6 +65,30 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Building Zeno ${VERSION} (${TAG})"
 
+      - name: Stamp release version across backend, web & desktop
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const ver = process.env.RELEASE_VERSION;
+            for (const file of ["desktop/package.json", "web/package.json"]) {
+              const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+              pkg.version = ver;
+              if (file === "desktop/package.json" && process.env.GITHUB_REPOSITORY) {
+                pkg.zenoUpdateRepo = process.env.GITHUB_REPOSITORY;
+              }
+              fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
+            }
+            const cargoToml = fs.readFileSync("backend/Cargo.toml", "utf8")
+              .replace(/^(\[package\][\s\S]*?\nversion\s*=\s*)"[^"]+"/m, `$1"${ver}"`);
+            fs.writeFileSync("backend/Cargo.toml", cargoToml);
+            const cargoLock = fs.readFileSync("backend/Cargo.lock", "utf8")
+              .replace(/(\[\[package\]\]\r?\nname\s*=\s*"zeno"\r?\nversion\s*=\s*)"[^"]+"/, `$1"${ver}"`);
+            fs.writeFileSync("backend/Cargo.lock", cargoLock);
+          '
+
       - name: Install Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustc --version
 
@@ -98,19 +122,11 @@ jobs:
         working-directory: desktop
         run: |
           pnpm install --frozen-lockfile
-          node -e "
-            const fs = require('fs');
-            const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-            p.version = process.env.RELEASE_VERSION;
-            fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
-          "
           pnpm build:ts
           if [[ "${{ matrix.platform }}" == "darwin" ]]; then
             pnpm build:calendar
           fi
           pnpm stage
-        env:
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
 
       - name: Package standalone CLI + Web archive
         shell: bash
@@ -129,14 +145,14 @@ jobs:
           fi
           rm -rf "dist-artifacts/${NAME}"
 
-      - name: Package macOS desktop app (unsigned / ad-hoc signed DMG)
+      - name: Package macOS desktop app (unsigned / ad-hoc signed DMG + ZIP)
         if: matrix.platform == 'darwin'
         working-directory: desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          pnpm exec electron-builder --mac dmg --arm64 -c.mac.identity=null --publish never
-          cp release/*.dmg ../dist-artifacts/
+          pnpm exec electron-builder --mac dmg zip --arm64 -c.mac.identity=null --publish never
+          cp release/*.dmg release/*.zip ../dist-artifacts/
 
       - name: Package Linux desktop app (AppImage + deb)
         if: matrix.platform == 'linux'
@@ -202,41 +218,8 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
           fi
 
-          sed 's/^          //' > /tmp/release-notes.md <<EOF
-          ## Zeno ${TAG}
-
-          ### Downloads / 下载说明
-
-          | Platform | Desktop App | CLI + Web Console |
-          |---|---|---|
-          | **macOS Apple Silicon (\`arm64\`)** | \`Zeno-*-mac-arm64.dmg\` | \`zeno-*-darwin-arm64.tar.gz\` |
-          | **Linux (\`x64\`)** | \`Zeno-*-linux-x64.AppImage\` / \`.deb\` *(experimental)* | \`zeno-*-linux-x64.tar.gz\` |
-          | **Windows (\`x64\`)** | \`Zeno-*-win-x64.exe\` *(unsigned NSIS installer)* | \`zeno-*-win32-x64.zip\` |
-
-          ### macOS First Launch (Unsigned Build) / macOS 首次打开说明
-
-          This build is **ad-hoc signed without an Apple Developer ID certificate or notarization**. After dragging \`Zeno.app\` to \`/Applications\`, clear the quarantine attribute once before opening:
-
-          本版本使用 **ad-hoc 自签名（无 Apple 开发者签名与公证）**。将 \`Zeno.app\` 拖入「应用程序」后，首次打开前请先在终端执行一次：
-
-          \`\`\`bash
-          xattr -cr /Applications/Zeno.app
-          \`\`\`
-
-          ### Windows First Launch (Unsigned Installer) / Windows 首次安装说明
-
-          The Windows NSIS installer is currently **unsigned**. If Microsoft Defender SmartScreen shows a warning on first run, click **More info → Run anyway** (「更多信息 → 仍要运行」).
-
-          ### CLI + Web Tarball Quick Start / 命令行包快速启动
-
-          \`\`\`bash
-          tar -xzf zeno-*.tar.gz && cd zeno-*
-          ./bin/zeno-server --demo    # http://127.0.0.1:3721
-
-          # Windows (PowerShell, after extracting zeno-*-win32-x64.zip)
-          .\bin\zeno-server.exe --demo
-          \`\`\`
-          EOF
+          node scripts/release_notes.mjs --version "${TAG#v}" --tag "${TAG}" > /tmp/release-notes.md
+          cat /tmp/release-notes.md
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber

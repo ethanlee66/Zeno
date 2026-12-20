@@ -8,12 +8,14 @@ export interface DesktopConfig {
   /** Per-user state dir passed to services as ZENO_STATE_DIR (unset = backend default). */
   stateDir?: string;
   port: number; shortcut: string; launchAtLogin: boolean; closeToTray: boolean;
-  releaseWindowOnHide: boolean; hideReleaseDelayMs: number; windowBounds?: WindowBounds;
+  releaseWindowOnHide: boolean; hideReleaseDelayMs: number; autoCheckUpdates: boolean;
+  notifiedUpdateVersion?: string; windowBounds?: WindowBounds;
 }
 
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   port: 3721, shortcut: "CommandOrControl+Shift+J", launchAtLogin: true,
   closeToTray: true, releaseWindowOnHide: true, hideReleaseDelayMs: 5 * 60 * 1000,
+  autoCheckUpdates: true,
 };
 
 export function loadDesktopConfig(configPath: string): DesktopConfig {
@@ -22,13 +24,13 @@ export function loadDesktopConfig(configPath: string): DesktopConfig {
     const raw = JSON.parse(fs.readFileSync(configPath, "utf-8"));
     if (!raw || typeof raw !== "object") return { ...DEFAULT_DESKTOP_CONFIG };
     const cfg: DesktopConfig = { ...DEFAULT_DESKTOP_CONFIG };
-    for (const k of ["codeDir", "dataRoot", "backendDir", "stateDir", "shortcut"] as const) {
+    for (const k of ["codeDir", "dataRoot", "backendDir", "stateDir", "shortcut", "notifiedUpdateVersion"] as const) {
       if (typeof raw[k] === "string" && raw[k].trim()) cfg[k] = raw[k].trim();
     }
     // Pre-rename key (see legacy.ts); dropped from the file on the next save.
     if (!cfg.dataRoot && typeof raw.jarvisRoot === "string" && raw.jarvisRoot.trim()) cfg.dataRoot = raw.jarvisRoot.trim();
     if (typeof raw.port === "number" && raw.port > 0 && raw.port < 65536) cfg.port = Math.trunc(raw.port);
-    for (const k of ["launchAtLogin", "closeToTray", "releaseWindowOnHide"] as const) {
+    for (const k of ["launchAtLogin", "closeToTray", "releaseWindowOnHide", "autoCheckUpdates"] as const) {
       if (typeof raw[k] === "boolean") cfg[k] = raw[k];
     }
     if (typeof raw.hideReleaseDelayMs === "number" && raw.hideReleaseDelayMs >= 5000) cfg.hideReleaseDelayMs = Math.trunc(raw.hideReleaseDelayMs);

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { generalSettingsTabRequest, type GeneralSettingsTab } from "../configBus";
 import { useT } from "../i18n";
-import type { OverviewResponse, ZenoDesktopInfo, ZenoDesktopSettingsPatch } from "../types";
+import type {
+  OverviewResponse, ZenoDesktopInfo, ZenoDesktopSettingsPatch, ZenoUpdateState,
+} from "../types";
 import type { ToastFn } from "../utils/useTodoActions";
 import type { NavView } from "./SidebarParts";
 import type { GroupBy } from "./TodayCockpit";
@@ -19,7 +21,9 @@ export interface GeneralSettingsPanelProps {
   onGroupByChange: (g: GroupBy) => void;
   onResetLayout: () => void;
   desktopInfo: ZenoDesktopInfo | null;
+  updateState: ZenoUpdateState | null;
   onPatchDesktop: (patch: ZenoDesktopSettingsPatch) => Promise<boolean>;
+  onUpdateStateChange: (next: ZenoUpdateState) => void;
   onReload: () => void;
   onReopenWelcome: () => void;
   onToast: ToastFn;
@@ -28,7 +32,7 @@ export interface GeneralSettingsPanelProps {
 
 export function GeneralSettingsPanel({
   data, defaultView, onDefaultViewChange, groupBy, onGroupByChange, onResetLayout,
-  desktopInfo, onPatchDesktop, onReload, onReopenWelcome, onToast, onDirtyChange,
+  desktopInfo, updateState, onPatchDesktop, onUpdateStateChange, onReload, onReopenWelcome, onToast, onDirtyChange,
 }: GeneralSettingsPanelProps) {
   const tg = useT().settings.general;
   const [tab, setTab] = useState<GeneralSettingsTab>(() => generalSettingsTabRequest.consumePending() ?? "appearance");
@@ -71,7 +75,17 @@ export function GeneralSettingsPanel({
                 </span>
               ),
             },
-            { value: "data", label: tg.tabs.data },
+            {
+              value: "data",
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  {tg.tabs.data}
+                  {(updateState?.status === "available" || updateState?.status === "downloading" || updateState?.status === "downloaded") && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-brand" />
+                  )}
+                </span>
+              ),
+            },
           ]}
         />
       </div>
@@ -111,6 +125,9 @@ export function GeneralSettingsPanel({
         <GeneralDataAboutTab
           data={data}
           desktopInfo={desktopInfo}
+          updateState={updateState}
+          onPatchDesktop={onPatchDesktop}
+          onUpdateStateChange={onUpdateStateChange}
           onReopenWelcome={onReopenWelcome}
           onToast={onToast}
         />

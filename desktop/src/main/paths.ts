@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -186,3 +187,72 @@ export function resolveBackendDir(
 
 export const resolveAssetPath = (filename: string, isPackaged: boolean, resourcesPath: string, mainDir: string): string =>
   isPackaged ? path.join(resourcesPath, "assets", filename) : path.resolve(mainDir, "../../build", filename);
+
+export type LocalFileErrorCode = "empty" | "invalid_chars" | "not_absolute" | "not_found";
+
+export function resolveLocalFileCandidate(
+  raw: string,
+  platform: NodeJS.Platform = process.platform,
+  homeDir = os.homedir(),
+): { ok: true; path: string } | { ok: false; code: LocalFileErrorCode; candidate?: string } {
+  let text = String(raw ?? "").trim();
+  if (text.startsWith("<") && text.endsWith(">") && text.length >= 2) text = text.slice(1, -1);
+  if (!text) return { ok: false, code: "empty" };
+  if (/[\0\r\n]/.test(text)) return { ok: false, code: "invalid_chars" };
+  let decoded = text;
+  if (/^file:\/\//i.test(text)) {
+    let rest = text.slice(7);
+    if (/^localhost\//i.test(rest)) rest = rest.slice(9);
+    try { decoded = decodeURIComponent(rest); } catch { decoded = rest; }
+    if (platform === "win32" && /^\/[A-Za-z]:/.test(decoded)) decoded = decoded.slice(1);
+  } else if (text.startsWith("~/") || text.startsWith("~\\")) {
+    decoded = expandTilde(text, homeDir);
+  }
+  const candidates = [decoded];
+  const hashIdx = decoded.indexOf("#");
+  if (hashIdx > 0) {
+    const beforeHash = decoded.slice(0, hashIdx);
+    candidates.push(beforeHash);
+    const stripped = beforeHash.replace(/:\d+(?::\d+)?$/, "");
+    if (stripped && stripped !== beforeHash) candidates.push(stripped);
+  } else {
+    const stripped = decoded.replace(/:\d+(?::\d+)?$/, "");
+    if (stripped && stripped !== decoded) candidates.push(stripped);
+  }
+  if (!path.isAbsolute(candidates[0])) return { ok: false, code: "not_absolute" };
+  for (const cand of candidates) {
+    if (path.isAbsolute(cand) && fs.existsSync(cand)) return { ok: true, path: cand };
+  }
+  return { ok: false, code: "not_found", candidate: candidates[candidates.length - 1] };
+}
+
+export function tildifyPath(p: string, platform: NodeJS.Platform = process.platform, homeDir = os.homedir()): string {
+  if (platform === "win32") return p;
+  if (p === homeDir) return "~";
+  return p.startsWith(homeDir + path.sep) ? `~${p.slice(homeDir.length)}` : p;
+}
+
+/** Best effort `zeno-runtime init-root` (idempotent skeleton + managed CLAUDE.md); output goes to state/init-root.log. */
+export function runInitRootCommand(opts: { root: string; backendDir: string; codeDir: string; locale: string }): Promise<void> {
+  const { root, backendDir, codeDir, locale } = opts;
+  const bin = path.join(backendDir, process.platform === "win32" ? "zeno-runtime.exe" : "zeno-runtime");
+  const log = (line: string) => {
+    console.log(`[zeno] ${line}`);
+    try {
+      fs.mkdirSync(path.join(root, "state"), { recursive: true });
+      fs.appendFileSync(path.join(root, "state", "init-root.log"), `${new Date().toISOString()} ${line}\n`);
+    } catch { /* ignore disk errors */ }
+  };
+  if (!fs.existsSync(bin)) { log(`init-root skipped: ${bin} not found`); return Promise.resolve(); }
+  try { fs.mkdirSync(root, { recursive: true }); } catch (err) { log(`init-root: cannot create ${root}: ${String(err)}`); return Promise.resolve(); }
+  return new Promise((resolve) => {
+    execFile(bin, ["init-root", "--root", root, "--locale", locale], {
+      cwd: root, timeout: 60_000, windowsHide: true,
+      env: { ...process.env, PATH: buildChildPath(root, process.env.PATH), ZENO_ROOT: root, ...(codeDir ? { ZENO_CODE_DIR: codeDir } : {}) },
+    }, (err, stdout, stderr) => {
+      if (err) log(`init-root failed: ${err.message}${stderr ? `\n${stderr.trim()}` : ""}`);
+      else log(`init-root ok: ${stdout.trim()}`);
+      resolve();
+    });
+  });
+}

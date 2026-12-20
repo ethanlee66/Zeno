@@ -105,14 +105,16 @@ const { identity, adhoc } = detectSigningIdentity();
 if (adhoc) warnAdhoc(); else console.log(`Using signing identity: ${identity}`);
 signCalendarHelper(identity);
 stageResources();
+const isPrivateCheckout = fs.existsSync(path.join(CODE_DIR, "backend", "src", "vault"));
+const extraBuilderArgs = isPrivateCheckout ? ["-c.extraMetadata.zenoEdition=private"] : [];
 if (adhoc) {
   // electron-builder skips signing; the whole bundle is then ad-hoc signed in one pass.
   const env = { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: "false" };
   delete env.CSC_NAME;
-  run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), ["--mac", "dir", "-c.mac.identity=null"], { cwd: DESKTOP_DIR, env });
+  run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), ["--mac", "dir", "-c.mac.identity=null", ...extraBuilderArgs], { cwd: DESKTOP_DIR, env });
   run("codesign", ["--force", "--deep", "-s", "-", findBuiltApp()]);
 } else {
-  run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), ["--mac", "dir"], {
+  run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), ["--mac", "dir", ...extraBuilderArgs], {
     cwd: DESKTOP_DIR,
     env: { ...process.env, CSC_NAME: identity, CSC_IDENTITY_AUTO_DISCOVERY: "true" },
   });

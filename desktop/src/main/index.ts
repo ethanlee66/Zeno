@@ -1,32 +1,42 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
-  BrowserWindow, Menu, Notification, app, dialog, globalShortcut, ipcMain,
-  nativeImage, powerMonitor, screen, shell, type MenuItemConstructorOptions,
+  BrowserWindow, Notification, app, dialog, globalShortcut, ipcMain,
+  nativeImage, net, powerMonitor, screen, shell,
 } from "electron";
 import { startBridge, type SupervisorBridge } from "./bridge";
 import { requestCalendarAccess } from "./calendar";
 import { loadDesktopConfig, saveDesktopConfig, type DesktopConfig, type WindowBounds } from "./config";
+import { buildLoadingDataUrl, installApplicationMenu } from "./menu";
 import {
   adoptExistingDefaultRoot, buildChildPath, checkDataRootChoice, defaultDataRoot, expandTilde, hasDataRootConfig, isValidWorkspaceDir, resolveAssetPath,
-  resolveBackendDir, resolveDataRoot, resolveWorkspace, type WorkspaceLocation,
+  resolveBackendDir, resolveDataRoot, resolveLocalFileCandidate, resolveWorkspace, runInitRootCommand, tildifyPath, type WorkspaceLocation,
 } from "./paths";
 import { ZenoSupervisor } from "./supervisor";
 import { updateGlobalShortcut } from "./shortcut";
 import { createZenoTray, type TrayController } from "./tray";
+import { ZenoUpdater } from "./updater";
 import { currentLocale, t, type Locale } from "./i18n";
 import type { DesktopAction, DesktopSettingsPatch, WindowControlAction } from "../preload/index";
 import { envCompat } from "./legacy";
 
+function readAppPackageMeta(): { zenoAppName?: string; zenoEdition?: string; zenoUpdateRepo?: string } {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf-8")) ?? {};
+  } catch { return {}; }
+}
+
 /** `zenoAppName` in the packaged package.json (set via `-c.extraMetadata.zenoAppName=...`) gives a side-by-side
  *  build (e.g. "Zeno Trial") its own userData, desktop-config.json and single-instance lock. */
 function sideBySideName(): string | undefined {
-  try {
-    const v = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf-8")).zenoAppName;
-    return typeof v === "string" && v.trim() ? v.trim() : undefined;
-  } catch { return undefined; }
+  const v = readAppPackageMeta().zenoAppName;
+  return typeof v === "string" && v.trim() ? v.trim() : undefined;
+}
+
+function resolveAppEdition(codeDir?: string): "public" | "private" {
+  if (readAppPackageMeta().zenoEdition === "private") return "private";
+  if (codeDir && fs.existsSync(path.join(codeDir, "backend", "src", "vault"))) return "private";
+  return "public";
 }
 
 app.setName(sideBySideName() ?? "Zeno");
@@ -37,6 +47,7 @@ if (!gotSingleInstanceLock) app.quit();
 let mainWindow: BrowserWindow | null = null;
 let tray: TrayController | null = null;
 let supervisor: ZenoSupervisor | null = null;
+let updater: ZenoUpdater | null = null;
 let bridge: SupervisorBridge | null = null;
 let workspace: WorkspaceLocation | null = null;
 let backendDir = "";
@@ -50,19 +61,9 @@ let pendingAction: DesktopAction | null = null;
 let isQuitting = false;
 let cleanupStarted = false;
 
-/** Loading-page badge: `web/public/favicon.svg` (the app logo), inlined at 44 px. */
-const LOGO_SVG =
-  '<svg width="44" height="44" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><clipPath id="sq"><path d="M50 0 C76 0,86 0,93 7 C100 14,100 24,100 50 C100 76,100 86,93 93 C86 100,76 100,50 100 C24 100,14 100,7 93 C0 86,0 76,0 50 C0 24,0 14,7 7 C14 0,24 0,50 0 Z"/></clipPath><linearGradient id="bg" x1="20" y1="0" x2="80" y2="100" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#F95C37"/><stop offset="52%" stop-color="#EF4023"/><stop offset="100%" stop-color="#D52B12"/></linearGradient><radialGradient id="glow" cx="36" cy="66" r="46" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFD9CB" stop-opacity="0.55"/><stop offset="58%" stop-color="#FF8C69" stop-opacity="0.16"/><stop offset="100%" stop-color="#D52B12" stop-opacity="0"/></radialGradient><linearGradient id="crescent" x1="16" y1="26" x2="72" y2="84" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFE6DC"/><stop offset="52%" stop-color="#FFFFFF"/><stop offset="100%" stop-color="#FFD5C5"/></linearGradient><mask id="crescent-cut"><rect width="100" height="100" fill="white"/><circle cx="56.5" cy="43.5" r="39.5" fill="black"/></mask><radialGradient id="orb" cx="48" cy="36" r="38" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#FFFFFF"/><stop offset="62%" stop-color="#FFFDFA"/><stop offset="88%" stop-color="#F3ECE9"/><stop offset="100%" stop-color="#F7DFD5"/></radialGradient></defs><g clip-path="url(#sq)"><rect width="100" height="100" fill="url(#bg)"/><rect width="100" height="100" fill="url(#glow)"/><circle cx="50" cy="50" r="37.5" fill="url(#crescent)" mask="url(#crescent-cut)"/><circle cx="54.5" cy="45.5" r="27" fill="url(#orb)"/><rect x="50.4" y="34.2" width="7.8" height="18" rx="3.9" fill="#161519" transform="rotate(-31 54.3 43.2)"/><rect x="66.5" y="27.8" width="6.2" height="15.8" rx="3.1" fill="#272226" transform="rotate(-31 69.6 35.7)"/><path d="M50 0.75 C75.7 0.75,85.6 0.75,92.47 7.53 C99.25 14.4,99.25 24.3,99.25 50 C99.25 75.7,99.25 85.6,92.47 92.47 C85.6 99.25,75.7 99.25,50 99.25 C24.3 99.25,14.4 99.25,7.53 92.47 C0.75 85.6,0.75 75.7,0.75 50 C0.75 24.3,0.75 14.4,7.53 7.53 C14.4 0.75,24.3 0.75,50 0.75 Z" stroke="white" stroke-opacity="0.24" stroke-width="1.2"/></g></svg>';
-
 /** Effective UI locale: config/runtime.json `locale` → Chinese owner data → system locale → en (see i18n.ts). */
 const uiLocale = (): Locale => currentLocale(workspace?.zenoRoot, app.getLocale());
 const tr = (key: string, args?: Record<string, string | number>) => t(uiLocale(), key, args);
-
-const escapeHtml = (text: string) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-const buildLoadingDataUrl = (title: string, subtitle: string) =>
-  `data:text/html;charset=utf-8,${encodeURIComponent(
-    `<!doctype html><html lang="${uiLocale()}"><head><meta charset="utf-8"><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#f2f2f5;color:#17171a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-app-region:drag;user-select:none;}.box{text-align:center;max-width:380px;padding:24px;}.badge{width:44px;height:44px;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;}h1{font-size:16px;margin:0 0 6px;font-weight:600;}p{font-size:13px;color:#71717a;margin:0;line-height:1.5;}</style></head><body><div class="box"><div class="badge">${LOGO_SVG}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(subtitle)}</p></div></body></html>`,
-  )}`;
 
 const syncLoginItem = (enabled: boolean) => {
   if (!app.isPackaged) return;
@@ -76,11 +77,24 @@ const persistConfig = () => {
   try { saveDesktopConfig(configFilePath, desktopConfig); } catch { /* ignore */ }
 };
 
+const activeUpdateVersion = (): string | null => {
+  const st = updater?.getState();
+  if (!st || !st.latestVersion) return null;
+  return st.status === "available" || st.status === "downloading" || st.status === "downloaded" || st.status === "installing"
+    ? st.latestVersion
+    : null;
+};
+
 const refreshTray = () =>
-  tray?.update(supervisor?.getSnapshot() ?? { webRunning: false, webPid: null, webLastExit: null, daemons: [] }, desktopConfig);
+  tray?.update(
+    supervisor?.getSnapshot() ?? { webRunning: false, webPid: null, webLastExit: null, daemons: [] },
+    desktopConfig,
+    activeUpdateVersion(),
+  );
 
 const getDesktopInfo = () => ({
   version: app.getVersion(),
+  edition: resolveAppEdition(workspace?.codeDir),
   platform: process.platform,
   isPackaged: app.isPackaged,
   isFullScreen: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()),
@@ -88,6 +102,7 @@ const getDesktopInfo = () => ({
   launchAtLogin: desktopConfig.launchAtLogin,
   closeToTray: desktopConfig.closeToTray,
   releaseWindowOnHide: desktopConfig.releaseWindowOnHide,
+  autoCheckUpdates: desktopConfig.autoCheckUpdates,
   codeDir: workspace?.codeDir || "",
   zenoRoot: workspace?.zenoRoot || "",
   port: desktopConfig.port,
@@ -106,12 +121,16 @@ function updateDesktopSettings(patch: DesktopSettingsPatch) {
     desktopConfig.releaseWindowOnHide = patch.releaseWindowOnHide;
     if (!patch.releaseWindowOnHide) cancelHideReleaseTimer();
   }
+  if (typeof patch.autoCheckUpdates === "boolean") {
+    desktopConfig.autoCheckUpdates = patch.autoCheckUpdates;
+    updater?.setAutoCheck(patch.autoCheckUpdates);
+  }
   persistConfig();
   refreshTray();
   return getDesktopInfo();
 }
 
-function showNativeNotification(title: string, body: string, subtitle = ""): void {
+function showNativeNotification(title: string, body: string, subtitle = "", action?: DesktopAction): void {
   if (!Notification.isSupported()) return;
   const iconPath = resolveAssetPath("tray.png", app.isPackaged, process.resourcesPath, __dirname);
   const note = new Notification({
@@ -120,7 +139,7 @@ function showNativeNotification(title: string, body: string, subtitle = ""): voi
     body,
     icon: fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : undefined,
   });
-  note.on("click", () => showMainWindow());
+  note.on("click", () => showMainWindow(action));
   note.show();
 }
 
@@ -249,13 +268,14 @@ function loadConsole(win: BrowserWindow): void {
     void win.loadURL(devUrl);
     return;
   }
-  void win.loadURL(buildLoadingDataUrl(tr("loading.title"), tr("loading.subtitle", { port: desktopConfig.port })));
+  const loc = uiLocale();
+  void win.loadURL(buildLoadingDataUrl(loc, tr("loading.title"), tr("loading.subtitle", { port: desktopConfig.port })));
   void supervisor?.waitForWebReady(15_000).then((ready) => {
     if (win.isDestroyed()) return;
     void win.loadURL(
       ready
         ? `http://127.0.0.1:${desktopConfig.port}`
-        : buildLoadingDataUrl(tr("loading.timeout_title"), tr("loading.timeout_body")),
+        : buildLoadingDataUrl(uiLocale(), tr("loading.timeout_title"), tr("loading.timeout_body")),
     );
   });
 }
@@ -283,63 +303,38 @@ function toggleMainWindow(): void {
   else showMainWindow();
 }
 
+function openUpdatesSettings(): void {
+  showMainWindow("open-updates");
+  const st = updater?.getState();
+  if (updater && (!st || st.status === "idle" || st.status === "up_to_date" || st.status === "error")) {
+    void updater.checkForUpdates({ silent: false });
+  }
+}
+
 let appMenuLocale: Locale | null = null;
+let appMenuUpdateVer: string | null = null;
 
 function setupApplicationMenu(): void {
   const locale = uiLocale();
+  const upVer = activeUpdateVersion();
   appMenuLocale = locale;
-  const L = (key: string) => t(locale, key);
-  const sep: MenuItemConstructorOptions = { type: "separator" };
-  const macMenu: MenuItemConstructorOptions[] = process.platform === "darwin"
-    ? [{
-        label: app.name,
-        submenu: [
-          { role: "about", label: L("menu.about") }, sep,
-          { label: L("menu.preferences"), accelerator: "CommandOrControl+,", click: () => showMainWindow("open-settings") }, sep,
-          { role: "services" }, sep,
-          { role: "hide", label: L("menu.hide") }, { role: "hideOthers" }, { role: "unhide" }, sep,
-          { role: "quit", label: L("menu.quit") },
-        ],
-      }]
-    : [];
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
-    ...macMenu,
-    { label: L("menu.edit"), submenu: [{ role: "undo", label: L("menu.undo") }, { role: "redo", label: L("menu.redo") }, sep, { role: "cut", label: L("menu.cut") }, { role: "copy", label: L("menu.copy") }, { role: "paste", label: L("menu.paste") }, { role: "selectAll", label: L("menu.select_all") }] },
-    { label: L("menu.view"), submenu: [{ role: "reload", label: L("menu.reload") }, { role: "forceReload", label: L("menu.force_reload") }, { role: "toggleDevTools", label: L("menu.devtools") }, sep, { role: "resetZoom", label: L("menu.reset_zoom") }, { role: "zoomIn", label: L("menu.zoom_in") }, { role: "zoomOut", label: L("menu.zoom_out") }, sep, { role: "togglefullscreen", label: L("menu.fullscreen") }] },
-    { label: L("menu.window"), submenu: [{ role: "minimize", label: L("menu.minimize") }, { role: "zoom", label: L("menu.zoom") }, { role: "close", label: L("menu.close") }] },
-  ]));
+  appMenuUpdateVer = upVer;
+  installApplicationMenu({
+    appName: app.name,
+    locale,
+    updateVersion: upVer,
+    onOpenSettings: () => showMainWindow("open-settings"),
+    onCheckUpdates: () => openUpdatesSettings(),
+  });
 }
 
 function resolveLocalFilePath(raw: string): { ok: true; path: string } | { ok: false; error: string } {
-  let text = String(raw ?? "").trim();
-  if (text.startsWith("<") && text.endsWith(">") && text.length >= 2) text = text.slice(1, -1);
-  if (!text) return { ok: false, error: tr("file.empty") };
-  if (/[\0\r\n]/.test(text)) return { ok: false, error: tr("file.invalid_chars") };
-  let decoded = text;
-  if (/^file:\/\//i.test(text)) {
-    let rest = text.slice(7);
-    if (/^localhost\//i.test(rest)) rest = rest.slice(9);
-    try { decoded = decodeURIComponent(rest); } catch { decoded = rest; }
-    if (process.platform === "win32" && /^\/[A-Za-z]:/.test(decoded)) decoded = decoded.slice(1);
-  } else if (text.startsWith("~/") || text.startsWith("~\\")) {
-    decoded = expandTilde(text);
-  }
-  const candidates = [decoded];
-  const hashIdx = decoded.indexOf("#");
-  if (hashIdx > 0) {
-    const beforeHash = decoded.slice(0, hashIdx);
-    candidates.push(beforeHash);
-    const stripped = beforeHash.replace(/:\d+(?::\d+)?$/, "");
-    if (stripped && stripped !== beforeHash) candidates.push(stripped);
-  } else {
-    const stripped = decoded.replace(/:\d+(?::\d+)?$/, "");
-    if (stripped && stripped !== decoded) candidates.push(stripped);
-  }
-  if (!path.isAbsolute(candidates[0])) return { ok: false, error: tr("file.not_absolute") };
-  for (const cand of candidates) {
-    if (path.isAbsolute(cand) && fs.existsSync(cand)) return { ok: true, path: cand };
-  }
-  return { ok: false, error: tr("file.not_found", { path: candidates[candidates.length - 1] }) };
+  const res = resolveLocalFileCandidate(raw, process.platform);
+  if (res.ok) return res;
+  if (res.code === "empty") return { ok: false, error: tr("file.empty") };
+  if (res.code === "invalid_chars") return { ok: false, error: tr("file.invalid_chars") };
+  if (res.code === "not_absolute") return { ok: false, error: tr("file.not_absolute") };
+  return { ok: false, error: tr("file.not_found", { path: res.candidate ?? "" }) };
 }
 
 function registerIpc(): void {
@@ -391,6 +386,10 @@ function registerIpc(): void {
     else if (action === "close") mainWindow.close();
     return { ok: true };
   });
+  ipcMain.handle("zeno:update-get-state", () => updater?.getState() ?? null);
+  ipcMain.handle("zeno:update-check", () => updater ? updater.checkForUpdates({ silent: false }) : null);
+  ipcMain.handle("zeno:update-download", () => updater ? updater.downloadUpdate() : null);
+  ipcMain.handle("zeno:update-install", () => updater ? updater.installUpdate() : { ok: false, error: "updater not ready" });
 }
 
 async function resolveOrPickWorkspace(): Promise<WorkspaceLocation | null> {
@@ -419,13 +418,6 @@ async function resolveOrPickWorkspace(): Promise<WorkspaceLocation | null> {
   return { codeDir, ...resolveDataRoot({ env: process.env, codeDir, configuredRoot: desktopConfig.dataRoot }) };
 }
 
-const tildify = (p: string): string => {
-  if (process.platform === "win32") return p;
-  const home = os.homedir();
-  if (p === home) return "~";
-  return p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p;
-};
-
 /** Folder picker for the data root; re-prompts while the choice sits inside the code dir. Null on cancel. */
 async function pickDataRootFolder(codeDir: string, defaultPath: string): Promise<string | null> {
   for (;;) {
@@ -446,7 +438,7 @@ async function pickDataRootFolder(codeDir: string, defaultPath: string): Promise
 /** First run without a configured / env / legacy root: use ~/ZenoData or pick a folder. Null = cancelled. */
 async function chooseInitialDataRoot(codeDir: string): Promise<string | null> {
   const fallback = defaultDataRoot();
-  const shown = tildify(fallback);
+  const shown = tildifyPath(fallback);
   const { response } = await dialog.showMessageBox({
     type: "question", title: tr("dataroot.first_title"), message: tr("dataroot.first_message"),
     detail: tr("dataroot.first_detail", { path: shown }),
@@ -458,30 +450,8 @@ async function chooseInitialDataRoot(codeDir: string): Promise<string | null> {
   return pickDataRootFolder(codeDir, path.dirname(fallback));
 }
 
-/** Best effort `zeno-runtime init-root` (idempotent skeleton + managed CLAUDE.md); output goes to state/init-root.log. */
-function runInitRoot(root: string): Promise<void> {
-  const codeDir = workspace?.codeDir ?? "";
-  const bin = path.join(backendDir, process.platform === "win32" ? "zeno-runtime.exe" : "zeno-runtime");
-  const log = (line: string) => {
-    console.log(`[zeno] ${line}`);
-    try {
-      fs.mkdirSync(path.join(root, "state"), { recursive: true });
-      fs.appendFileSync(path.join(root, "state", "init-root.log"), `${new Date().toISOString()} ${line}\n`);
-    } catch { /* ignore disk errors */ }
-  };
-  if (!fs.existsSync(bin)) { log(`init-root skipped: ${bin} not found`); return Promise.resolve(); }
-  try { fs.mkdirSync(root, { recursive: true }); } catch (err) { log(`init-root: cannot create ${root}: ${String(err)}`); return Promise.resolve(); }
-  return new Promise((resolve) => {
-    execFile(bin, ["init-root", "--root", root, "--locale", uiLocale()], {
-      cwd: root, timeout: 60_000, windowsHide: true,
-      env: { ...process.env, PATH: buildChildPath(root, process.env.PATH), ZENO_ROOT: root, ...(codeDir ? { ZENO_CODE_DIR: codeDir } : {}) },
-    }, (err, stdout, stderr) => {
-      if (err) log(`init-root failed: ${err.message}${stderr ? `\n${stderr.trim()}` : ""}`);
-      else log(`init-root ok: ${stdout.trim()}`);
-      resolve();
-    });
-  });
-}
+const runInitRoot = (root: string): Promise<void> =>
+  runInitRootCommand({ root, backendDir, codeDir: workspace?.codeDir ?? "", locale: uiLocale() });
 
 function startSupervisor(ws: WorkspaceLocation): void {
   supervisor = new ZenoSupervisor({
@@ -586,12 +556,38 @@ async function bootstrap(): Promise<void> {
   });
 
   startSupervisor(workspace);
+  updater = new ZenoUpdater({
+    currentVersion: app.getVersion(),
+    edition: resolveAppEdition(workspace.codeDir),
+    isPackaged: app.isPackaged,
+    repo: readAppPackageMeta().zenoUpdateRepo,
+    initialAutoCheck: desktopConfig.autoCheckUpdates,
+    initialNotifiedVersion: desktopConfig.notifiedUpdateVersion,
+    fetchFn: (input, init) => net.fetch(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url, init),
+    onStateChange: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("zeno:update-state", state);
+      }
+      refreshTray();
+      if (activeUpdateVersion() !== appMenuUpdateVer) setupApplicationMenu();
+    },
+    onNewVersionNotify: (version) => {
+      desktopConfig.notifiedUpdateVersion = version;
+      persistConfig();
+      showNativeNotification(tr("notify.update_title"), tr("notify.update_body", { version }), undefined, "open-updates");
+    },
+    onQuitForInstall: () => {
+      isQuitting = true;
+      app.quit();
+    },
+  });
   setupApplicationMenu();
   registerIpc();
 
   tray = createZenoTray({
     isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDir: __dirname,
     initialConfig: desktopConfig, initialSnapshot: supervisor!.getSnapshot(),
+    initialUpdateVersion: activeUpdateVersion(),
     onShowWindow: () => showMainWindow(),
     onTriggerPrescreen: () => void supervisor?.triggerPrescreenNow(),
     onTriggerReminders: () => void supervisor?.triggerRemindersNow(),
@@ -601,11 +597,13 @@ async function bootstrap(): Promise<void> {
     onOpenLogs: () => { if (workspace) void shell.openPath(path.join(workspace.zenoRoot, "state")); },
     onOpenWorkspace: () => { if (workspace) void shell.openPath(workspace.zenoRoot); },
     onChangeDataRoot: () => void showDataRootDialog(),
+    onCheckUpdates: () => openUpdatesSettings(),
     onQuit: () => { isQuitting = true; app.quit(); },
     onNotify: (title, body) => showNativeNotification(title, body),
     getLocale: uiLocale,
   });
   stopLocaleWatch = watchLocale(workspace.zenoRoot);
+  updater.startBackgroundChecks();
 
   syncLoginItem(desktopConfig.launchAtLogin);
   try { globalShortcut.register(desktopConfig.shortcut, toggleMainWindow); } catch { /* ignore conflict */ }
@@ -629,6 +627,7 @@ if (gotSingleInstanceLock) {
     event.preventDefault();
     cancelHideReleaseTimer();
     if (boundsSaveTimer) { clearTimeout(boundsSaveTimer); boundsSaveTimer = null; }
+    updater?.stopBackgroundChecks();
     globalShortcut.unregisterAll();
     tray?.destroy();
     tray = null;

@@ -207,10 +207,14 @@ export type ConfigSaveResult =
   | { ok: false; code: "invalid" | "conflict" | "in_use" | "confirm_required" | string; error: string; field?: string; versions?: ConfigVersions };
 
 export interface ZenoDesktopInfo {
-  version: string; platform: string; isPackaged: boolean; isFullScreen?: boolean; shortcut: string;
-  launchAtLogin: boolean; closeToTray: boolean; releaseWindowOnHide: boolean; codeDir: string; zenoRoot: string; port: number;
+  version: string; edition?: "public" | "private"; platform: string; isPackaged: boolean; isFullScreen?: boolean; shortcut: string;
+  launchAtLogin: boolean; closeToTray: boolean; releaseWindowOnHide: boolean; autoCheckUpdates?: boolean;
+  codeDir: string; zenoRoot: string; port: number;
 }
-export interface ZenoDesktopSettingsPatch { launchAtLogin?: boolean; closeToTray?: boolean; releaseWindowOnHide?: boolean; shortcut?: string; }
+export interface ZenoDesktopSettingsPatch {
+  launchAtLogin?: boolean; closeToTray?: boolean; releaseWindowOnHide?: boolean;
+  autoCheckUpdates?: boolean; shortcut?: string;
+}
 export type CalendarPermission = "granted" | "denied" | "not_determined" | "restricted" | "unknown";
 export interface CalendarAccessResult { ok: boolean; permission: CalendarPermission; error?: string; }
 export interface CalendarStatusResponse { ok: boolean; permission?: CalendarPermission; error?: string; }
@@ -229,14 +233,20 @@ export interface ZenoDesktopBridge {
   pickDirectory?: (opts?: { title?: string; defaultPath?: string }) => Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>;
   windowControl?: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
   requestCalendarAccess?: () => Promise<CalendarAccessResult>;
-  onAction: (cb: (action: "open-settings") => void) => () => void;
+  getUpdateState?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
+  checkForUpdates?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
+  downloadUpdate?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
+  installUpdate?: () => Promise<{ ok: boolean; error?: string }>;
+  onAction: (cb: (action: "open-settings" | "open-updates") => void) => () => void;
   onFullscreenChange?: (cb: (isFullScreen: boolean) => void) => () => void;
+  onUpdateState?: (cb: (state: import("./settingsTypes").ZenoUpdateState) => void) => () => void;
 }
 
 // Ask Zeno Chat, Schedules, Task Session Proposals & Settings Panels
 export type {
   QuietHoursConfig, ReminderMinLevel, RuntimeSettingsConfig, RuntimeSettingsResponse,
   SchedulesConfig, SettingsExportResponse, SettingsInfoResponse,
+  ZenoUpdateDisabledReason, ZenoUpdateState, ZenoUpdateStatus,
 } from "./settingsTypes";
 export interface ChatToolRecord {
   id: string; name: string; status: "running" | "complete" | "error" | "pending" | "interrupted";

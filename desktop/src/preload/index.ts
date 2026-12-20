@@ -1,13 +1,17 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { UpdateState } from "../main/updater";
 
-export type DesktopAction = "open-settings";
+export type DesktopAction = "open-settings" | "open-updates";
 export type WindowControlAction = "minimize" | "maximize" | "close";
 export interface DesktopInfo {
-  version: string; platform: NodeJS.Platform; isPackaged: boolean; isFullScreen: boolean;
+  version: string; edition: "public" | "private"; platform: NodeJS.Platform; isPackaged: boolean; isFullScreen: boolean;
   shortcut: string; launchAtLogin: boolean; closeToTray: boolean; releaseWindowOnHide: boolean;
-  codeDir: string; zenoRoot: string; port: number;
+  autoCheckUpdates: boolean; codeDir: string; zenoRoot: string; port: number;
 }
-export interface DesktopSettingsPatch { launchAtLogin?: boolean; closeToTray?: boolean; releaseWindowOnHide?: boolean; shortcut?: string }
+export interface DesktopSettingsPatch {
+  launchAtLogin?: boolean; closeToTray?: boolean; releaseWindowOnHide?: boolean;
+  autoCheckUpdates?: boolean; shortcut?: string;
+}
 export interface CalendarAccessResult {
   ok: boolean; permission: "granted" | "denied" | "not_determined" | "restricted" | "unknown"; error?: string;
 }
@@ -33,6 +37,11 @@ contextBridge.exposeInMainWorld("zenoDesktop", {
     ipcRenderer.invoke("zeno:pick-directory", opts),
   requestCalendarAccess: (): Promise<CalendarAccessResult> => ipcRenderer.invoke("zeno:calendar-request-access"),
   windowControl: (action: WindowControlAction): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:window-control", action),
+  getUpdateState: (): Promise<UpdateState> => ipcRenderer.invoke("zeno:update-get-state"),
+  checkForUpdates: (): Promise<UpdateState> => ipcRenderer.invoke("zeno:update-check"),
+  downloadUpdate: (): Promise<UpdateState> => ipcRenderer.invoke("zeno:update-download"),
+  installUpdate: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke("zeno:update-install"),
   onAction: (cb: (action: DesktopAction) => void): (() => void) => subscribe("zeno:action", cb),
   onFullscreenChange: (cb: (isFullScreen: boolean) => void): (() => void) => subscribe("zeno:fullscreen", cb),
+  onUpdateState: (cb: (state: UpdateState) => void): (() => void) => subscribe("zeno:update-state", cb),
 });

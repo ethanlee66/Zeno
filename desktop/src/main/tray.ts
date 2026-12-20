@@ -6,17 +6,19 @@ import { resolveAssetPath } from "./paths";
 import type { SupervisorStatusSnapshot } from "./supervisor";
 
 export interface TrayController {
-  update: (snapshot: SupervisorStatusSnapshot, config: DesktopConfig) => void;
+  update: (snapshot: SupervisorStatusSnapshot, config: DesktopConfig, updateVersion?: string | null) => void;
   destroy: () => void;
 }
 
 export interface CreateTrayOptions {
   isPackaged: boolean; resourcesPath: string; mainDir: string;
   initialConfig: DesktopConfig; initialSnapshot: SupervisorStatusSnapshot;
+  initialUpdateVersion?: string | null;
   onShowWindow: () => void; onTriggerPrescreen: () => void; onTriggerReminders?: () => void;
   onRestartFeishu: () => Promise<void>; onToggleLaunchAtLogin: (next: boolean) => void;
   onToggleReleaseOnHide: (next: boolean) => void; onOpenLogs: () => void;
-  onOpenWorkspace: () => void; onChangeDataRoot?: () => void; onQuit: () => void; onNotify: (title: string, body: string) => void;
+  onOpenWorkspace: () => void; onChangeDataRoot?: () => void; onCheckUpdates?: () => void;
+  onQuit: () => void; onNotify: (title: string, body: string) => void;
   /** Re-read on every menu rebuild, so a locale change applies on the next status update / refresh. */
   getLocale?: () => Locale;
 }
@@ -49,12 +51,13 @@ function loadTrayIcon(isPackaged: boolean, resourcesPath: string, mainDir: strin
 export interface TrayMenuHandlers {
   onShowWindow: () => void; onSyncAll: () => void; onTriggerPrescreen: () => void; onTriggerReminders?: () => void;
   onRestartFeishu: () => void; onToggleLaunchAtLogin: (next: boolean) => void; onToggleReleaseOnHide: (next: boolean) => void;
-  onOpenLogs: () => void; onOpenWorkspace: () => void; onChangeDataRoot?: () => void; onQuit: () => void;
+  onOpenLogs: () => void; onOpenWorkspace: () => void; onChangeDataRoot?: () => void; onCheckUpdates?: () => void; onQuit: () => void;
 }
 
 /** Pure tray menu template (no Electron calls) so labels can be tested per locale. */
 export function buildTrayTemplate(
-  locale: Locale, snap: SupervisorStatusSnapshot, cfg: DesktopConfig, h: TrayMenuHandlers, isMac = process.platform === "darwin",
+  locale: Locale, snap: SupervisorStatusSnapshot, cfg: DesktopConfig, h: TrayMenuHandlers,
+  isMac = process.platform === "darwin", updateVersion: string | null = null,
 ): MenuItemConstructorOptions[] {
   const sep: MenuItemConstructorOptions = { type: "separator" };
   const colon = locale === "en" ? ": " : "：";
@@ -62,6 +65,9 @@ export function buildTrayTemplate(
     label: `${title}${colon}${running ? `${t(locale, "tray.running")}${pid ? ` (PID ${pid})` : ""}` : idle}`,
     enabled: false,
   });
+  const updateLabel = updateVersion
+    ? t(locale, "tray.update_available", { version: updateVersion })
+    : t(locale, "tray.check_updates");
   return [
     { label: t(locale, "tray.open"), accelerator: isMac ? "Command+Shift+J" : "Control+Shift+J", click: () => h.onShowWindow() },
     sep,
@@ -80,6 +86,7 @@ export function buildTrayTemplate(
     { label: t(locale, "tray.open_logs"), click: () => h.onOpenLogs() },
     { label: t(locale, "tray.open_workspace"), click: () => h.onOpenWorkspace() },
     ...(h.onChangeDataRoot ? [{ label: t(locale, "tray.data_folder"), click: () => h.onChangeDataRoot?.() }] : []),
+    ...(h.onCheckUpdates ? [{ label: updateLabel, click: () => h.onCheckUpdates?.() }] : []),
     sep,
     { label: t(locale, "tray.quit"), click: () => h.onQuit() },
   ];
@@ -93,6 +100,7 @@ export function createZenoTray(opts: CreateTrayOptions): TrayController {
 
   let snap = opts.initialSnapshot;
   let cfg = opts.initialConfig;
+  let updateVer = opts.initialUpdateVersion ?? null;
   const rebuildMenu = () => {
     const locale = opts.getLocale?.() ?? "zh-CN";
     tray.setToolTip(t(locale, "tray.tooltip"));
@@ -106,13 +114,19 @@ export function createZenoTray(opts: CreateTrayOptions): TrayController {
       onRestartFeishu: () => void opts.onRestartFeishu(),
       onToggleLaunchAtLogin: opts.onToggleLaunchAtLogin,
       onToggleReleaseOnHide: opts.onToggleReleaseOnHide,
-      onOpenLogs: opts.onOpenLogs, onOpenWorkspace: opts.onOpenWorkspace, onChangeDataRoot: opts.onChangeDataRoot, onQuit: opts.onQuit,
-    }, isMac)));
+      onOpenLogs: opts.onOpenLogs, onOpenWorkspace: opts.onOpenWorkspace,
+      onChangeDataRoot: opts.onChangeDataRoot, onCheckUpdates: opts.onCheckUpdates, onQuit: opts.onQuit,
+    }, isMac, updateVer)));
   };
 
   rebuildMenu();
   return {
-    update: (nextSnap, nextCfg) => { snap = nextSnap; cfg = nextCfg; rebuildMenu(); },
+    update: (nextSnap, nextCfg, nextUpdateVer) => {
+      snap = nextSnap;
+      cfg = nextCfg;
+      if (nextUpdateVer !== undefined) updateVer = nextUpdateVer;
+      rebuildMenu();
+    },
     destroy: () => tray.destroy(),
   };
 }
