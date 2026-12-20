@@ -202,7 +202,7 @@ flowchart LR
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/console-ask-zh.png" alt="问 Zeno 对话抽屉" width="100%" />
+      <img src="docs/assets/console-ask-zh.png" alt="问 Zeno 对话工作区" width="100%" />
       <p align="center"><strong>问 Zeno</strong> —— 并发多对话、紧凑穿插执行轨迹、服务端排队与中断续发、附件内联预览、沙箱子任务与一键导出 Obsidian。</p>
     </td>
     <td width="50%" valign="top">

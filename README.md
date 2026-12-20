@@ -202,7 +202,7 @@ flowchart LR
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/console-ask-en.png" alt="Ask Zeno Drawer" width="100%" />
+      <img src="docs/assets/console-ask-en.png" alt="Ask Zeno Workspace" width="100%" />
       <p align="center"><strong>Ask Zeno</strong> — Parallel cross-domain threads, compact interleaved execution trace, FIFO turn queue &amp; live steering, inline file preview, sandboxed sub-agents, and one-click Obsidian export.</p>
     </td>
     <td width="50%" valign="top">
