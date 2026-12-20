@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Official marketing website & GitHub Pages deployment (`website/`)**: added a standalone bilingual (`zh-CN` / `en`), dual-theme static website built with React, TypeScript, Vite, Tailwind CSS, and Radix UI — featuring a live 60fps solar-crescent orbit canvas, spring-physics cursor-tracking Zeno logo, an interactive timeline-scrubbable Todo workbench cursor demo, and automated GitHub Pages deployment (`.github/workflows/pages.yml`).
+
 ## [0.1.9] - 2026-12-20
 
 ### Added

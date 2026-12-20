@@ -1,0 +1,262 @@
+/* Single source of truth for Zeno Official Website design tokens (Light & Dark).
+ * Unified with Zeno's Signature Vermilion Crescent-Orb Logo:
+ * Warm Porcelain Ivory + Sunset Vermilion-Coral + Espresso Obsidian Ink. */
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Typography Single Source of Truth */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Warm Porcelain & Peach-Ivory Surfaces (Echoing the Logo's Orb & Crescent) */
+  --bg-page: #fcf9f6;
+  --bg-page-subtle: #f7f1ec;
+  --bg-topbar: rgb(252 249 246 / 0.82);
+  --bg-topbar-solid: #fcf9f6;
+  --bg-panel: #f8f3ee;
+  --bg-elevated: #ffffff;
+  --bg-pill: #f2ebe4;
+  --bg-pill-hover: #eadfd6;
+  --bg-code: #1a1617;
+  --ink-code: #f5efec;
+  --ink-code-muted: #a39693;
+
+  /* Warm Translucent Sunset-Glass Stage Rim cradling the App Window */
+  --stage-rim-bg: linear-gradient(
+    180deg,
+    rgb(255 236 228 / 0.72) 0%,
+    rgb(255 247 243 / 0.52) 100%
+  );
+  --stage-rim-border: rgb(239 64 35 / 0.2);
+  --stage-rim-shadow:
+    0 32px 80px -24px rgb(168 45 20 / 0.16),
+    0 8px 24px -8px rgb(40 20 15 / 0.06),
+    inset 0 1px 0 rgb(255 255 255 / 0.85);
+
+  /* App Window Shell Surfaces */
+  --app-shell: #faf6f3;
+  --app-sidebar: #fbf8f5;
+  --app-surface: #ffffff;
+  --app-subtle: #f7f3ef;
+  --app-draft-bg: #fff8f4;
+  --app-draft-border: #fad6c8;
+  --app-selected: #fff2ed;
+
+  /* Warm Stone-Porcelain Hairlines */
+  --line-rail: #ece4dc;
+  --line-subtle: #efe8e1;
+  --line-default: #e4dbd2;
+  --line-strong: #d3c6ba;
+
+  /* Warm Espresso-Obsidian Ink Hierarchy (Matching Logo Eye Ink #161519) */
+  --ink-primary: #1a1617;
+  --ink-secondary: #524846;
+  --ink-muted: #7c6f6c;
+  --ink-subtle: #a69894;
+  --ink-on-dark: #fffdfa;
+
+  /* Signature Zeno Logo Vermilion & Gradient */
+  --brand: #ef4023;
+  --brand-hover: #dd3418;
+  --brand-active: #c52a10;
+  --brand-ink: #c93218;
+  --on-brand: #ffffff;
+  --brand-tint: #fff1ec;
+  --brand-border: #fccbc0;
+  --brand-gradient: linear-gradient(180deg, #f95c37 0%, #ef4023 58%, #dc3115 100%);
+  --brand-btn-shadow:
+    0 8px 22px -6px rgb(239 64 35 / 0.44),
+    0 1px 2px rgb(239 64 35 / 0.28),
+    inset 0 1px 0 rgb(255 255 255 / 0.28);
+  --focus-ring: rgb(239 64 35 / 0.36);
+
+  /* Secondary Dark Espresso CTA */
+  --cta-bg: #1e191a;
+  --cta-bg-hover: #30282a;
+  --cta-ink: #fffdfa;
+
+  /* Isolated Domain Accents */
+  --dom-work: #2563eb;
+  --dom-work-bg: #eff5ff;
+  --dom-side: #0d9468;
+  --dom-side-bg: #ecfdf6;
+  --dom-personal: #d97706;
+  --dom-personal-bg: #fef7e8;
+
+  /* Isolated Status Semantics */
+  --status-ok: #15803d;
+  --status-ok-bg: #eefbf2;
+  --status-ok-border: #c8ebd5;
+  --status-warn: #c2410c;
+  --status-warn-bg: #fff4ed;
+  --status-warn-border: #fed7bf;
+  --status-danger: #dc2626;
+  --status-danger-bg: #fef2f2;
+
+  /* Precision Cursor & Warm Vermilion HUD */
+  --cursor-fill: #1e191a;
+  --cursor-stroke: #ffffff;
+  --cursor-hud-bg: #1e191a;
+  --cursor-hud-ink: #fffdfa;
+  --cursor-hud-border: rgb(255 255 255 / 0.16);
+
+  /* Terminal Diff Highlighting (Rendered inside dark bg-code terminal) */
+  --diff-del-bg: rgb(244 63 94 / 0.18);
+  --diff-del-ink: #fda4af;
+  --diff-add-bg: rgb(34 197 94 / 0.18);
+  --diff-add-ink: #86efac;
+
+  /* Living Hero Canvas Palette (RGB triplets read by LivingOrbitCanvas) */
+  --orbit-primary-rgb: 239, 64, 35;
+  --orbit-secondary-rgb: 255, 136, 92;
+  --orbit-warm-rgb: 255, 190, 152;
+  --orbit-ring-alpha: 0.24;
+  --orbit-glow-alpha: 0.2;
+
+  /* Elevation Budget */
+  --shadow-window: 0 24px 60px -20px rgb(120 35 16 / 0.14), 0 0 0 1px rgb(239 64 35 / 0.1);
+  --shadow-dialog: 0 28px 70px -20px rgb(30 18 16 / 0.26), 0 0 0 1px rgb(30 18 16 / 0.08);
+  --shadow-cursor: 0 8px 20px -4px rgb(40 16 12 / 0.32);
+  --overlay-scrim: rgb(24 18 18 / 0.45);
+
+  /* Zeno Animated SVG Logo Tokens */
+  --logo-bg-start: #f95c37;
+  --logo-bg-mid: #ef4023;
+  --logo-bg-end: #d52b12;
+  --logo-glow-start: #ffd9cb;
+  --logo-glow-mid: #ff8c69;
+  --logo-crescent-start: #ffe6dc;
+  --logo-crescent-mid: #ffffff;
+  --logo-crescent-end: #ffd5c5;
+  --logo-orb-0: #ffffff;
+  --logo-orb-1: #fffdfa;
+  --logo-orb-2: #f3ece9;
+  --logo-orb-3: #e8ddd8;
+  --logo-orb-4: #f7dfd5;
+  --logo-shadow: #6e1508;
+  --logo-eye-0: #272226;
+  --logo-eye-1: #161519;
+  --logo-eye-2: #0d0c10;
+
+  /* Third-party Vector Icon Tokens */
+  --icon-feishu-teal: #00d6b9;
+  --icon-feishu-navy: #163c9a;
+  --icon-feishu-blue: #3370ff;
+  --icon-wecom: #2e7cf6;
+  --icon-dingtalk: #0089ff;
+  --icon-mail-base: #2563eb;
+  --icon-mail-flap: #60a5fa;
+  --icon-mail-line: #ffffff;
+  --icon-gitlab-red: #e24329;
+  --icon-gitlab-orange: #fc6d26;
+  --icon-gitlab-gold: #fca326;
+  --icon-cnb: #ff6200;
+  --icon-claude: #d97757;
+  --icon-obsidian: #7c3aed;
+  --icon-codex: #10a37f;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Warm Ember-Obsidian Night Surfaces */
+  --bg-page: #110e0f;
+  --bg-page-subtle: #171315;
+  --bg-topbar: rgb(17 14 15 / 0.82);
+  --bg-topbar-solid: #110e0f;
+  --bg-panel: #191517;
+  --bg-elevated: #201b1d;
+  --bg-pill: #2a2326;
+  --bg-pill-hover: #352c30;
+  --bg-code: #0c0a0b;
+  --ink-code: #f4eeec;
+  --ink-code-muted: #9e918e;
+
+  --stage-rim-bg: linear-gradient(
+    180deg,
+    rgb(242 81 52 / 0.16) 0%,
+    rgb(32 24 26 / 0.65) 100%
+  );
+  --stage-rim-border: rgb(242 85 56 / 0.28);
+  --stage-rim-shadow:
+    0 36px 90px -20px rgb(0 0 0 / 0.72),
+    0 0 60px -18px rgb(239 64 35 / 0.18),
+    inset 0 1px 0 rgb(255 255 255 / 0.1);
+
+  --app-shell: #171315;
+  --app-sidebar: #1a1618;
+  --app-surface: #1f1a1c;
+  --app-subtle: #161214;
+  --app-draft-bg: #261c19;
+  --app-draft-border: #4f332a;
+  --app-selected: #2c1e1c;
+
+  --line-rail: #282124;
+  --line-subtle: #2a2326;
+  --line-default: #362d31;
+  --line-strong: #4a3d42;
+
+  --ink-primary: #f7f2f0;
+  --ink-secondary: #cbbeba;
+  --ink-muted: #9c8e8a;
+  --ink-subtle: #736663;
+  --ink-on-dark: #181415;
+
+  --brand: #f25134;
+  --brand-hover: #ff6447;
+  --brand-active: #de4024;
+  --brand-ink: #ff8a73;
+  --on-brand: #ffffff;
+  --brand-tint: rgb(242 81 52 / 0.16);
+  --brand-border: rgb(242 81 52 / 0.36);
+  --brand-gradient: linear-gradient(180deg, #ff6b4a 0%, #f25134 58%, #d93b1e 100%);
+  --brand-btn-shadow:
+    0 10px 26px -6px rgb(242 81 52 / 0.45),
+    inset 0 1px 0 rgb(255 255 255 / 0.25);
+  --focus-ring: rgb(242 81 52 / 0.42);
+
+  --cta-bg: #f7f2f0;
+  --cta-bg-hover: #ffffff;
+  --cta-ink: #181415;
+
+  --dom-work: #60a5fa;
+  --dom-work-bg: rgb(59 130 246 / 0.16);
+  --dom-side: #34d399;
+  --dom-side-bg: rgb(16 185 129 / 0.16);
+  --dom-personal: #fbbf24;
+  --dom-personal-bg: rgb(245 158 11 / 0.16);
+
+  --status-ok: #4ade80;
+  --status-ok-bg: rgb(34 197 94 / 0.15);
+  --status-ok-border: rgb(34 197 94 / 0.32);
+  --status-warn: #fb923c;
+  --status-warn-bg: rgb(249 115 22 / 0.16);
+  --status-warn-border: rgb(249 115 22 / 0.34);
+  --status-danger: #fb7185;
+  --status-danger-bg: rgb(244 63 94 / 0.15);
+
+  --cursor-fill: #fffdfa;
+  --cursor-stroke: #181415;
+  --cursor-hud-bg: #ef4023;
+  --cursor-hud-ink: #ffffff;
+  --cursor-hud-border: rgb(255 255 255 / 0.24);
+
+  --diff-del-bg: rgb(244 63 94 / 0.18);
+  --diff-del-ink: #fda4af;
+  --diff-add-bg: rgb(34 197 94 / 0.18);
+  --diff-add-ink: #86efac;
+
+  --orbit-primary-rgb: 245, 84, 52;
+  --orbit-secondary-rgb: 255, 132, 84;
+  --orbit-warm-rgb: 255, 180, 136;
+  --orbit-ring-alpha: 0.3;
+  --orbit-glow-alpha: 0.24;
+
+  --shadow-window: 0 28px 70px -18px rgb(0 0 0 / 0.65), 0 0 0 1px rgb(255 255 255 / 0.08);
+  --shadow-dialog: 0 32px 80px -18px rgb(0 0 0 / 0.75), 0 0 0 1px rgb(255 255 255 / 0.12);
+  --shadow-cursor: 0 8px 20px -4px rgb(0 0 0 / 0.6);
+  --overlay-scrim: rgb(8 5 6 / 0.7);
+}

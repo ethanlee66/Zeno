@@ -58,6 +58,9 @@ __pycache__/
 web/node_modules/
 web/dist/
 web/*.tsbuildinfo
+website/node_modules/
+website/dist/
+website/*.tsbuildinfo
 desktop/node_modules/
 desktop/dist/
 desktop/release/
