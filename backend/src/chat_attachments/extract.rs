@@ -4,12 +4,11 @@ pub(super) use crate::doc_extract::{
     validate_ooxml,
 };
 #[cfg(test)]
-pub(super) use crate::doc_extract::{Zip, ZipLimits, column_index, extract_pdf_poppler, test_zip};
+pub(super) use crate::doc_extract::{Zip, ZipLimits, column_index, test_zip};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use test_zip::build;
 
     const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
@@ -18,7 +17,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pdftotext_fallback_maps_exit_codes() {
+        use crate::doc_extract::extract_pdf_poppler;
         use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
         let root = tempfile::tempdir().unwrap();
         let (r, bin) = (root.path(), root.path().join("bin"));
         std::fs::create_dir_all(&bin).unwrap();
