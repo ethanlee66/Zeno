@@ -33,7 +33,7 @@
 
 <div align="center">
   <img src="docs/assets/console-today-zh.png" alt="Zeno 控制台 — 今日聚焦视图" width="100%" />
-  <p><em>今日聚焦（Today Focus）驾驶舱 —— 可折叠侧边栏与自定义工作域图标、全局命令搜索（⌘K / Ctrl+K）、跨域优先级待办、到期提醒与 AI 建议下一步。</em></p>
+  <p><em>今日聚焦（Today Focus）驾驶舱 —— 可折叠侧边栏与自定义工作域图标、全局命令搜索（⌘K / Ctrl+K）、跨域优先级待办、到期提醒，以及支持无模式编码、附件内联预览与回复草稿的待办内联工作台。</em></p>
 </div>
 
 ---
@@ -47,38 +47,38 @@
       <p>全部状态落在本地纯文件（<code>todos/*.md</code>、<code>inbox/</code>、<code>memory/</code>）。每个域有独立收件箱、待办与采集器；本地 MCP 强制单域校验，拒绝跨域调用。</p>
     </td>
     <td width="50%" valign="top">
-      <h3>✅ 默认人在回路</h3>
-      <p>采集器全部只读，凭据只存系统凭据库（macOS 钥匙串 / Windows 凭据管理器）或环境变量。对外发消息、push/PR、修改已有笔记及高风险 Agent 操作都必须由你明确批准后才执行（见 <a href="SECURITY.md">安全模型</a>）。</p>
+      <h3>✅ 默认人在回路与可控沙箱</h3>
+      <p>采集器全部只读，凭据只存系统凭据库（macOS 钥匙串 / Windows 凭据管理器）或环境变量。Agent 会话默认在授权工作区沙箱内运行，对外发消息、push/PR 及修改已有笔记必须由你明确拍板（见 <a href="SECURITY.md">安全模型</a>）。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>⚡ 0-Token 预筛</h3>
-      <p>本地规则、文件 Watch 与事件流只在出现新信号时唤醒 AI，把多渠道噪音沉淀成纯文本 Markdown 待办。</p>
+      <h3>🛠️ 待办内联工作台与无模式编码</h3>
+      <p>在待办右侧直接打开内联工作台：带全保真上下文、图片 / PDF / Office / 表格 / 代码内联预览与一键回复草稿（<code>⌘⇧C</code> / <code>Ctrl+Shift+C</code>）。Agent 默认只读直通域内代码仓或任意自选本地目录，需改代码时同回合按需拉出隔离 Git Worktree（<code>zeno_prepare_worktree</code>），不断原生 <code>--resume</code>。</p>
     </td>
     <td width="50%" valign="top">
-      <h3>🔌 自选 AI 引擎与执行器</h3>
-      <p>支持 <strong>Claude Code、Antigravity（<code>agy</code>）、Codex CLI、OpenCode 与 Fast Brain</strong> 负责分拣与对话；代码与非代码任务会话可由内置 CLI 执行器或 <a href="docs/zh-CN/coding-runners.md"><code>zeno-runner-v1</code> 外部插件</a>运行，并支持按执行器独立配置默认模型。</p>
+      <h3>💬 问 Zeno 并发对话、紧凑轨迹与子任务</h3>
+      <p>在<a href="docs/zh-CN/ask-zeno.md">问 Zeno</a> 中不限数量并行运行多条独立对话，共享紧凑穿插的执行轨迹（实时耗时、思考与工具单行穿插展开）、服务端 FIFO 排队与中断续发（<code>Enter</code> 入队、<code>⌘/Ctrl+Enter</code> 中断发送）、对话式配置引导与沙箱并行子任务。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>💬 问 Zeno 并发对话与子任务</h3>
-      <p>在<a href="docs/zh-CN/ask-zeno.md">问 Zeno</a> 中同时运行多条独立对话（保留完整历史、随时交接给任务会话）；适合拆分的任务自动并行派出沙箱子任务，完成后自动跟进对照验收清单核对交付。</p>
+      <h3>🔌 自选 AI 引擎与可插拔执行器</h3>
+      <p>统一支持 <strong>Claude Code（<code>claude</code>）、Antigravity（<code>agy</code>）、Codex CLI（<code>codex</code>）、OpenCode（<code>opencode</code>）、Fast Brain（<code>fast</code>）</strong> 与 <a href="docs/zh-CN/coding-runners.md"><code>zeno-runner-v1</code> 外部插件</a>负责分拣、对话与任务执行；支持会话中途切换引擎/模型、按执行器保存默认模型及配置沙箱/完全访问模式。</p>
     </td>
+    <td width="50%" valign="top">
+      <h3>⚡ 0-Token 预筛与全保真上下文</h3>
+      <p>本地规则、文件 Watch 与事件流（飞书、企微长连接、钉钉、微信、Git、邮件）只在出现新信号时唤醒 AI，把多渠道噪音沉淀成 Markdown 待办，同时完整保留无截断消息上下文与源消息附件。</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <h3>📓 按域接入本地 Obsidian 库</h3>
       <p>为每个域绑定独立本地 Obsidian 库（<code>config/notes.json</code>），支持增量全文索引、MCP 笔记检索与读写、一键导出回复与任务交付、修改已有笔记走审批提案，以及可选的只读记忆镜像。</p>
     </td>
-  </tr>
-  <tr>
     <td width="50%" valign="top">
-      <h3>🎨 深浅主题、全局搜索与防误触快捷键</h3>
-      <p>支持浅色 / 深色 / 跟随系统与 4 套品牌强调色、列表密度调节、可平滑折叠的图标窄栏与低饱和可编辑工作域图标、全局搜索浮窗（<code>⌘K</code> / <code>Ctrl+K</code>）及防误触组合键。</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>🔔 免打扰提醒、运行环境与一键导出</h3>
-      <p>在「设置 → 通用」可视化配置免打扰时段、提醒优先级门槛、托盘驻留、自定义全局唤醒快捷键、HTTP 代理与时区，并支持一键导出全部待办与长期记忆（Markdown / JSON，不含凭据）。</p>
+      <h3>🎨 主题、全局搜索、免打扰与导出</h3>
+      <p>支持浅色 / 深色 / 跟随系统与 4 套品牌强调色、列表密度调节、可折叠图标窄栏与自定义工作域图标、全局搜索浮窗（<code>⌘K</code> / <code>Ctrl+K</code>）、免打扰时段、HTTP 代理与时区，以及一键无凭据导出（Markdown / JSON）。</p>
     </td>
   </tr>
 </table>
@@ -91,7 +91,7 @@
 
 ### 1. 直接下载安装包（推荐，无需编译）
 
-从 **GitHub Releases** 页面下载对应平台的预编译包——不需要拉源码，也无需安装 Rust 或 Node.js：
+从 **[GitHub Releases](../../releases)** 页面下载对应平台的预编译包——不需要拉源码，也无需安装 Rust 或 Node.js：
 
 - **macOS Apple Silicon（`arm64`）**：下载 `Zeno-*-mac-arm64.dmg`，将 `Zeno.app` 拖入「应用程序」。因当前版本使用 ad-hoc 自签名（无 Apple 开发者证书与公证），首次打开前请在终端执行一次：
   ```bash
@@ -109,7 +109,7 @@
   .\bin\zeno-server.exe --demo
   ```
 
-首次启动后确认[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`），随后在**设置 → 域与数据源**配置你的域，并在**设置 → AI 引擎**选好本机 AI CLI（Claude Code / `agy` / Codex / OpenCode）或直接填 API Key 使用 Fast Brain（详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)）即可开始使用。仅在接入飞书时才需要安装 `lark-cli`。
+首次启动后确认[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`），在欢迎向导中一步选好已检测到的本机 AI CLI（如 Claude Code / `agy`）或直接内联配置 **Fast Brain**（内置 DeepSeek、OpenRouter、OpenAI、Anthropic、Gemini 与本地 Ollama 预设，API Key 直存系统凭据库；详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)）。完成后将直接进入**问 Zeno**，通过自然对话即可创建工作域、微信路由分桶与数据源采集器（需填密钥或扫码/OAuth 授权时自动弹出内联配置卡片，原始凭据绝不进入对话上下文）；你也可以随时在**设置 → 域与数据源**与**设置 → AI 引擎**中手动配置。仅在接入飞书或企业微信时才分别需要安装 `lark-cli` 或 `wecom-cli`。
 
 ### 2. 从源码构建
 
@@ -175,12 +175,12 @@ flowchart LR
         D[("隔离数据目录<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
         V[("本地 Obsidian 库<br/>（按域独立 · 可选）")]
         M["本地 MCP 服务<br/>（zeno-mcp · 单域校验）"]
-        UI["React 控制台 (:3721)<br/>& 桌面端"]
+        UI["React 控制台 (:3721)<br/>待办工作台 · 问 Zeno · 桌面端"]
     end
 
     subgraph AI["你选择的 AI 引擎与执行器"]
         E["Claude Code · Antigravity<br/>Codex · OpenCode · Fast Brain"]
-        R["任务会话执行器与子任务<br/>（内置 CLI · zeno-runner-v1）"]
+        R["无模式会话执行器与子任务<br/>（内置 CLI · fast · zeno-runner-v1）"]
     end
 
     S1 & S2 & S3 --> C
@@ -203,7 +203,7 @@ flowchart LR
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/console-ask-zh.png" alt="问 Zeno 对话抽屉" width="100%" />
-      <p align="center"><strong>问 Zeno</strong> —— 并发多对话、沙箱子任务、一键导出 Obsidian，风险操作逐项弹出审批卡片。</p>
+      <p align="center"><strong>问 Zeno</strong> —— 并发多对话、紧凑穿插执行轨迹、服务端排队与中断续发、附件内联预览、沙箱子任务与一键导出 Obsidian。</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/console-settings-zh.png" alt="域与数据源设置" width="100%" />

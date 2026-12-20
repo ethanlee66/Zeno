@@ -33,7 +33,7 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
 
 <div align="center">
   <img src="docs/assets/console-today-en.png" alt="Zeno Console — Today Focus view" width="100%" />
-  <p><em>Today Focus cockpit — collapsible sidebar with customizable domain icons, Spotlight-style global search (⌘K / Ctrl+K), prioritized cross-domain todos, due reminders, and suggested next steps.</em></p>
+  <p><em>Today Focus cockpit — collapsible sidebar with customizable domain icons, Spotlight-style global search (⌘K / Ctrl+K), prioritized cross-domain todos, due reminders, and an inline Todo workbench for mode-less agent turns, file previews, and reply drafts.</em></p>
 </div>
 
 ---
@@ -47,38 +47,38 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
       <p>Plain files on your machine (<code>todos/*.md</code>, <code>inbox/</code>, <code>memory/</code>). Each domain has its own inbox, todos, and collectors; local MCP enforces a single explicit domain and refuses cross-domain calls.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>✅ Human-in-the-Loop by Default</h3>
-      <p>Collectors are read-only and tokens stay in macOS Keychain, Windows Credential Manager, or env vars. Outbound messages, pushes/PRs, edits to existing notes, and unapproved agent actions wait for your explicit approval (<a href="SECURITY.md">Security Model</a>).</p>
+      <h3>✅ Human-in-the-Loop &amp; Configurable Sandbox</h3>
+      <p>Collectors are read-only and tokens stay in macOS Keychain, Windows Credential Manager, or env vars. Agent turns run inside workspace-scoped sandboxes by default while outbound messages, pushes/PRs, and edits to existing notes wait for your explicit approval (<a href="SECURITY.md">Security Model</a>).</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>⚡ Zero-Token Prescreen</h3>
-      <p>Local rules, file watch, and event streams wake your AI only when new signals arrive — turning noise into plain Markdown todos.</p>
+      <h3>🛠️ Inline Todo Workbench &amp; Mode-less Coding</h3>
+      <p>Work through any todo inline with full-fidelity message context, inline previews for images / PDFs / Office docs / spreadsheets / code, and one-click reply drafts (<code>⌘⇧C</code> / <code>Ctrl+Shift+C</code>). Agents read domain repos or any picked local folder directly and check out an isolated Git worktree on demand (<code>zeno_prepare_worktree</code>) without breaking <code>--resume</code>.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>🔌 Bring Your Own AI &amp; Runners</h3>
-      <p>Triage and chat via <strong>Claude Code, Antigravity (<code>agy</code>), Codex CLI, OpenCode, or Fast Brain</strong>. Run code and non-code task sessions on built-in CLI runners or <a href="docs/coding-runners.md"><code>zeno-runner-v1</code> external plugins</a>, each with its own default models.</p>
+      <h3>💬 Parallel Ask Zeno, Compact Trace &amp; Sub-Agents</h3>
+      <p>Run uncapped <a href="docs/ask-zeno.md">Ask Zeno</a> threads in parallel with a unified compact execution trace (interleaved reasoning &amp; tool rows with live duration), persistent FIFO turn queuing (<code>Enter</code> to queue, <code>⌘/Ctrl+Enter</code> to interrupt &amp; steer), conversational setup, and sandboxed sub-agents.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>💬 Parallel Ask Zeno &amp; Sub-Agents</h3>
-      <p>Keep multiple <a href="docs/ask-zeno.md">Ask Zeno</a> threads running in parallel with full history and anytime handoff to task sessions. When work splits cleanly, Ask Zeno spawns sandboxed sub-agents and automatically checks deliveries against your acceptance list.</p>
+      <h3>🔌 Bring Your Own AI &amp; Pluggable Runners</h3>
+      <p>Triage, chat, and run tasks via <strong>Claude Code (<code>claude</code>), Antigravity (<code>agy</code>), Codex CLI (<code>codex</code>), OpenCode (<code>opencode</code>), Fast Brain (<code>fast</code>)</strong>, or <a href="docs/coding-runners.md"><code>zeno-runner-v1</code> external plugins</a> — with mid-thread engine/model switching, per-runner default models, and sandbox vs. full-access controls.</p>
     </td>
+    <td width="50%" valign="top">
+      <h3>⚡ Zero-Token Prescreen &amp; Full-Fidelity Context</h3>
+      <p>Local rules, file watch, and event streams (Feishu, WeCom WebSocket, DingTalk, WeChat, Git, Mail) wake your AI only when new signals arrive — distilling noise into Markdown todos while keeping untruncated thread history and source attachments intact.</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <h3>📓 Per-Domain Obsidian Vaults</h3>
       <p>Bind each domain to its own local Obsidian vault (<code>config/notes.json</code>) for incremental full-text search, MCP note tools, one-click export of replies and task deliverables, approval-gated edits to existing notes, and an optional read-only memory mirror.</p>
     </td>
-  </tr>
-  <tr>
     <td width="50%" valign="top">
-      <h3>🎨 Themes, Search &amp; Ergonomic Console</h3>
-      <p>Light, dark, and system themes with 4 brand accent palettes, adjustable list density, a collapsible icon rail with customizable low-saturation domain icons, Spotlight-style global search (<code>⌘K</code> / <code>Ctrl+K</code>), and accidental-hit-safe shortcuts.</p>
-    </td>
-    <td width="50%" valign="top">
-      <h3>🔔 Quiet Hours, Runtime &amp; Export</h3>
-      <p>Configure do-not-disturb schedules, reminder priority thresholds, close-to-tray behavior, custom desktop wake shortcuts, HTTP proxy &amp; timezones, and one-click Markdown / JSON backups (never including credentials).</p>
+      <h3>🎨 Themes, Search, Quiet Hours &amp; Export</h3>
+      <p>Light, dark, and system themes with 4 brand accent palettes, adjustable list density, a collapsible icon rail with customizable domain icons, Spotlight-style global search (<code>⌘K</code> / <code>Ctrl+K</code>), do-not-disturb schedules, proxy &amp; timezone controls, and credential-free Markdown / JSON backups.</p>
     </td>
   </tr>
 </table>
@@ -91,7 +91,7 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
 
 ### 1. Download a Prebuilt Release (Recommended)
 
-Grab the latest build from **GitHub Releases** — no source checkout, Rust, or Node.js required:
+Grab the latest build from **[GitHub Releases](../../releases)** — no source checkout, Rust, or Node.js required:
 
 - **macOS Apple Silicon (`arm64`)**: download `Zeno-*-mac-arm64.dmg` and drag `Zeno.app` to `/Applications`. Because releases are ad-hoc signed (no Apple Developer certificate), clear quarantine once before opening:
   ```bash
@@ -109,7 +109,7 @@ Grab the latest build from **GitHub Releases** — no source checkout, Rust, or 
   .\bin\zeno-server.exe --demo
   ```
 
-On first launch, pick or confirm your [separate data folder](docs/configuration.md) (default `~/ZenoData`), then set up your domains in **Settings → Domains & sources** and pick an AI engine (local CLI such as Claude Code / `agy` / Codex / OpenCode, or an API key via Fast Brain; see [docs/ai-engines.md](docs/ai-engines.md)) in **Settings → AI engine**. `lark-cli` is only needed if you enable Feishu.
+On first launch, confirm your [separate data folder](docs/configuration.md) (default `~/ZenoData`), then pick a detected local AI CLI (such as Claude Code or `agy`) or configure **Fast Brain** inline (presets for DeepSeek, OpenRouter, OpenAI, Anthropic, Gemini, and local Ollama — API keys go straight to the system credential store; see [docs/ai-engines.md](docs/ai-engines.md)). Zeno immediately opens **Ask Zeno** so you can set up domains, WeChat routing buckets, and data-source collectors through conversation (rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), or configure everything manually anytime in **Settings → Domains & sources** and **Settings → AI engine**. `lark-cli` / `wecom-cli` are only needed if you enable Feishu or WeCom.
 
 ### 2. Build from Source
 
@@ -175,12 +175,12 @@ flowchart LR
         D[("Isolated Data Root<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
         V[("Local Obsidian Vaults<br/>(per-domain · optional)")]
         M["Local MCP Server<br/>(zeno-mcp · single-domain guard)"]
-        UI["React Console (:3721)<br/>& Desktop App"]
+        UI["React Console (:3721)<br/>Todo Workbench · Ask Zeno · Desktop App"]
     end
 
     subgraph AI["Your Chosen AI & Runners"]
         E["Claude Code · Antigravity<br/>Codex · OpenCode · Fast Brain"]
-        R["Task-Session Runners & Sub-Agents<br/>(built-in CLI · zeno-runner-v1)"]
+        R["Mode-less Session Runners & Sub-Agents<br/>(built-in CLI · fast · zeno-runner-v1)"]
     end
 
     S1 & S2 & S3 --> C
@@ -203,7 +203,7 @@ flowchart LR
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/console-ask-en.png" alt="Ask Zeno Drawer" width="100%" />
-      <p align="center"><strong>Ask Zeno</strong> — Parallel cross-domain threads, sandboxed sub-agents, one-click Obsidian export, and per-action permission cards.</p>
+      <p align="center"><strong>Ask Zeno</strong> — Parallel cross-domain threads, compact interleaved execution trace, FIFO turn queue &amp; live steering, inline file preview, sandboxed sub-agents, and one-click Obsidian export.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/console-settings-en.png" alt="Domains and Sources Settings" width="100%" />
