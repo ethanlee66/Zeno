@@ -129,11 +129,13 @@ export function extractAssetExpectedSha256(
 
 /** Resolve the `.app` bundle directory from a macOS packaged executable (`.../Zeno.app/Contents/MacOS/Zeno`). */
 export function resolveMacAppBundlePath(execPath: string): string | null {
-  const normalized = path.resolve(execPath);
-  const parts = normalized.split(path.sep);
+  const raw = String(execPath ?? "").trim().replace(/\\/g, "/");
+  if (!raw.startsWith("/")) return null;
+  const normalized = path.posix.normalize(raw);
+  const parts = normalized.split("/");
   for (let i = parts.length - 1; i >= 1; i--) {
     if (parts[i].toLowerCase().endsWith(".app")) {
-      return parts.slice(0, i + 1).join(path.sep) || null;
+      return parts.slice(0, i + 1).join("/") || null;
     }
   }
   return null;
@@ -170,7 +172,7 @@ export function detectInstallSupport(opts: InstallSupportOptions): {
     const bundlePath = resolveMacAppBundlePath(opts.execPath);
     if (!bundlePath) return { supported: false, reason: "unwritable_dir", targetPath: null };
     if (bundlePath.startsWith("/Volumes/")) return { supported: false, reason: "readonly_volume", targetPath: bundlePath };
-    if (!isWritable(path.dirname(bundlePath)) || !isWritable(bundlePath)) {
+    if (!isWritable(path.posix.dirname(bundlePath)) || !isWritable(bundlePath)) {
       return { supported: false, reason: "unwritable_dir", targetPath: bundlePath };
     }
     return { supported: true, reason: null, targetPath: bundlePath };

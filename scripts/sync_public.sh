@@ -51,7 +51,7 @@ bash "$CODE_DIR/scripts/verify_export.sh" --edition "$EDITION" --tree "$EXP"
 git -C "$EXP" clean -fdxq
 [ -z "$(git -C "$EXP" status --porcelain)" ] || { echo "verification modified the exported sources:" >&2; git -C "$EXP" status --short >&2; exit 1; }
 
-rsync -a --delete --exclude /.git "$EXP/" "$CLONE/"
+rsync -ac --delete --exclude /.git "$EXP/" "$CLONE/"
 cd "$CLONE"
 git add -A
 if git diff --cached --quiet; then
