@@ -157,19 +157,23 @@ fn has_keychain_entry(root: &Path, service: &str) -> bool {
     crate::platform::credential_store_supported() && fast::is_valid_keychain_service(service) && util::keychain_get(root, service).is_ok()
 }
 
+pub fn probe_lark_cli(root: &Path) -> (bool, Vec<Value>) {
+    let installed = runtime::run(root, &runtime::strings(&["lark-cli", "--version"]), 3.0, None, None).code == 0;
+    let profiles = lark_profiles(root, installed);
+    (installed, profiles)
+}
+
+pub fn probe_wecom_cli(root: &Path) -> (bool, Vec<Value>) {
+    let installed = runtime::run(root, &runtime::strings(&["wecom-cli", "--version"]), 3.0, None, None).code == 0;
+    let profiles = wecom::discover_profiles(root, installed);
+    (installed, profiles)
+}
+
 pub fn discover(root: &Path, services_csv: &str) -> Result<Http> {
     let keychain_supported = crate::platform::credential_store_supported();
     let (lark, wecom_res, gh, git_creds, git_remotes, keychain) = std::thread::scope(|scope| {
-        let t_lark = scope.spawn(|| {
-            let installed = runtime::run(root, &runtime::strings(&["lark-cli", "--version"]), 3.0, None, None).code == 0;
-            let profiles = lark_profiles(root, installed);
-            (installed, profiles)
-        });
-        let t_wecom = scope.spawn(|| {
-            let installed = runtime::run(root, &runtime::strings(&["wecom-cli", "--version"]), 3.0, None, None).code == 0;
-            let profiles = wecom::discover_profiles(root, installed);
-            (installed, profiles)
-        });
+        let t_lark = scope.spawn(|| probe_lark_cli(root));
+        let t_wecom = scope.spawn(|| probe_wecom_cli(root));
         let t_gh = scope.spawn(|| runtime::run(root, &runtime::strings(&["gh", "auth", "status"]), 3.0, None, None));
         let t_cnb = scope.spawn(|| git_credential_fill(root, "https://cnb.cool").is_some());
         let t_gh_cred = scope.spawn(|| git_credential_fill(root, "https://github.com").is_some());

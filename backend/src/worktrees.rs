@@ -155,19 +155,103 @@ pub(crate) fn receipts(root: &Path, domains: &[String]) -> Vec<Receipt> {
     for d in domains {
         for p in proposals::read_domain_proposals(root, d) {
             if p.kind != KIND_TASK_SESSION || p.status != "executed" { continue; }
-            let Some(r) = p.receipt.as_ref().filter(|r| !r.repo_path.trim().is_empty()) else { continue };
-            let branch = r.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
-            let worktree_path = r.worktree_path.as_deref().map(str::trim).filter(|w| !w.is_empty()).map(|w| canonical(&util::expand_home(w)));
-            if branch.is_none() && worktree_path.is_none() { continue; } // ran in the main checkout: no worktree to track
+            let Some(r) = p.receipt.as_ref() else { continue };
             if r.workspace_reclaimed_at.is_some() { continue; } // reclaimed by Zeno: neither linked nor "missing"
             let title = Some(p.payload.title.trim()).filter(|t| !t.is_empty()).unwrap_or(r.title.trim()).to_string();
-            out.push(Receipt {
-                linked: Linked { domain: d.clone(), proposal_id: p.id.clone(), todo_id: p.todo_id.clone(), title, executed_at: r.executed_at.clone() },
-                repo: canonical(&util::expand_home(r.repo_path.trim())),
-                branch, worktree_path,
-                runner_id: r.runner_id.trim().to_string(),
-                session_id: r.session_id.trim().to_string(), harvested: r.harvested_at.is_some(), pending_nonce: r.pending_nonce.is_some(),
-            });
+            let mut emitted_wts: Vec<PathBuf> = Vec::new();
+            for aw in &r.attached_worktrees {
+                if aw.repo_path.trim().is_empty() || aw.worktree_path.trim().is_empty() { continue; }
+                let wt_canon = canonical(&util::expand_home(aw.worktree_path.trim()));
+                if emitted_wts.contains(&wt_canon) { continue; }
+                emitted_wts.push(wt_canon.clone());
+                out.push(Receipt {
+                    linked: Linked { domain: d.clone(), proposal_id: p.id.clone(), todo_id: p.todo_id.clone(), title: title.clone(), executed_at: r.executed_at.clone() },
+                    repo: canonical(&util::expand_home(aw.repo_path.trim())),
+                    branch: aw.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string),
+                    worktree_path: Some(wt_canon),
+                    runner_id: r.runner_id.trim().to_string(),
+                    session_id: r.session_id.trim().to_string(),
+                    harvested: r.harvested_at.is_some(),
+                    pending_nonce: r.pending_nonce.is_some(),
+                });
+            }
+            if !r.repo_path.trim().is_empty() {
+                let branch = r.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
+                let worktree_path = r.worktree_path.as_deref().map(str::trim).filter(|w| !w.is_empty()).map(|w| canonical(&util::expand_home(w)));
+                if (branch.is_some() || worktree_path.is_some())
+                    && worktree_path.as_ref().is_none_or(|wt| !emitted_wts.contains(wt))
+                {
+                    out.push(Receipt {
+                        linked: Linked { domain: d.clone(), proposal_id: p.id.clone(), todo_id: p.todo_id.clone(), title, executed_at: r.executed_at.clone() },
+                        repo: canonical(&util::expand_home(r.repo_path.trim())),
+                        branch,
+                        worktree_path,
+                        runner_id: r.runner_id.trim().to_string(),
+                        session_id: r.session_id.trim().to_string(),
+                        harvested: r.harvested_at.is_some(),
+                        pending_nonce: r.pending_nonce.is_some(),
+                    });
+                }
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(root.join("state/runner_sessions")) {
+        let mut domain_repo_lookup: Option<Vec<(String, Vec<PathBuf>)>> = None;
+        for entry in entries.flatten() {
+            let sid = entry.file_name().to_string_lossy().into_owned();
+            if !crate::runners::valid_session_id(&sid) { continue; }
+            let Some(meta) = crate::runners::managed_cli::read_meta(root, &sid).ok().flatten() else { continue };
+            if !meta.is_chat() || meta.proposal_id.is_some() { continue; }
+            let attached = meta.all_attached_worktrees();
+            if attached.is_empty() { continue; }
+            let chat_sid = meta.resolved_chat_session_id().unwrap_or(&sid);
+            let idle = !crate::chat::session_running(chat_sid) && meta.state.is_terminal();
+            let title = if meta.title.trim().is_empty() {
+                format!("问 Zeno ({chat_sid})")
+            } else {
+                meta.title.clone()
+            };
+            let explicit_dom = meta
+                .domain
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && *d != "all")
+                .map(str::to_string);
+            for aw in attached {
+                let repo_canon = canonical(&util::expand_home(aw.repo_path.trim()));
+                let wt_canon = canonical(&util::expand_home(aw.worktree_path.trim()));
+                let branch = aw.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
+                let dom = explicit_dom
+                    .clone()
+                    .or_else(|| {
+                        let table = domain_repo_lookup.get_or_insert_with(|| {
+                            crate::projects::list_by_domain(root)
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|(d, rs)| (d, rs.into_iter().map(|r| canonical(Path::new(&r.path))).collect()))
+                                .collect()
+                        });
+                        table.iter().find_map(|(d, paths)| paths.contains(&repo_canon).then(|| d.clone()))
+                    })
+                    .unwrap_or_else(|| "all".into());
+                if dom != "all" && !domains.contains(&dom) { continue; }
+                out.push(Receipt {
+                    linked: Linked {
+                        domain: dom,
+                        proposal_id: sid.clone(),
+                        todo_id: meta.todo_id.clone(),
+                        title: title.clone(),
+                        executed_at: meta.updated_at.clone(),
+                    },
+                    repo: repo_canon,
+                    branch,
+                    worktree_path: Some(wt_canon),
+                    runner_id: meta.runner_id.clone(),
+                    session_id: sid.clone(),
+                    harvested: idle,
+                    pending_nonce: false,
+                });
+            }
         }
     }
     // Newest first, so a worktree reused by several sessions links to the latest one.

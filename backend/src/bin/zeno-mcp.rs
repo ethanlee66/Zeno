@@ -11,6 +11,10 @@ struct Args {
     #[arg(long, env = "ZENO_BIND_DOMAIN")] bind_domain: Option<String>,
     /// Permission mode of the bound run (e.g. triage_safe, todo_ade).
     #[arg(long, env = "ZENO_BIND_PERMISSION_MODE")] bind_permission_mode: Option<String>,
+    /// Managed runner session id bound to this MCP process (`zeno_prepare_worktree`).
+    #[arg(long, env = "ZENO_BIND_SESSION_ID")] bind_session_id: Option<String>,
+    /// Optional task-session proposal id bound to this MCP process.
+    #[arg(long, env = "ZENO_BIND_PROPOSAL_ID")] bind_proposal_id: Option<String>,
     /// Run binding file written by the brain dispatcher (read on every tool call).
     #[arg(long)] binding_file: Option<PathBuf>,
     /// Who drives this server (e.g. `chat` for Ask Zeno); todo writes by `chat` are audited.
@@ -40,6 +44,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     api.mcp_binding = mcp::binding::McpBinding {
         domain: args.bind_domain, permission_mode: args.bind_permission_mode, binding_file: args.binding_file,
         env_token: std::env::var(mcp::binding::ENV_RUN_TOKEN).ok(),
+        session_id: args.bind_session_id,
+        proposal_id: args.bind_proposal_id,
     };
     api.mcp_actor = mcp::McpActor {
         actor: args.actor.unwrap_or_default(), session: args.chat_session.unwrap_or_default(),

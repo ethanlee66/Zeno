@@ -23,7 +23,6 @@ Zeno 将任务会话编排层（审批卡片、Git Worktree 隔离、先出方�
 {
   "task_runner": {
     "active": "codex",
-    "timeout_secs": 1800,
     "runners": {
       "codex": { "binary": "codex", "sandbox": "workspace-write" },
       "opencode": { "binary": "opencode" },

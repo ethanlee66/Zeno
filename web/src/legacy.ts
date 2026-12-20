@@ -18,3 +18,27 @@ export function migrateLegacyStorage(): void {
 /** Bare MCP tool name; chat history recorded before the rename still carries `mcp__jarvis__` / `jarvis_` prefixes. */
 export const bareToolName = (name: string): string =>
   name.trim().toLowerCase().replace(/^mcp__(zeno|jarvis)__/, "").replace(/^(zeno|jarvis)_/, "");
+
+/** Unwraps lazy-loaded `call_mcp_tool({ ToolName, Arguments })` records emitted by Antigravity CLI. */
+export function unwrapToolCall(
+  name: string,
+  args?: Record<string, unknown>,
+): { name: string; bare: string; args: Record<string, unknown> } {
+  if (name === "call_mcp_tool" && args) {
+    const innerName = typeof args.ToolName === "string" ? args.ToolName : typeof args.tool_name === "string" ? args.tool_name : "";
+    if (innerName.trim()) {
+      const rawInner = args.Arguments ?? args.arguments;
+      let parsed: Record<string, unknown> = {};
+      if (typeof rawInner === "string") {
+        try {
+          const doc: unknown = JSON.parse(rawInner);
+          if (doc && typeof doc === "object" && !Array.isArray(doc)) parsed = doc as Record<string, unknown>;
+        } catch { /* ignore */ }
+      } else if (rawInner && typeof rawInner === "object" && !Array.isArray(rawInner)) {
+        parsed = rawInner as Record<string, unknown>;
+      }
+      return { name: innerName.trim(), bare: bareToolName(innerName), args: parsed };
+    }
+  }
+  return { name, bare: bareToolName(name), args: args ?? {} };
+}

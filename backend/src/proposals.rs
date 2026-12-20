@@ -44,8 +44,11 @@ const SESSION_LIVE_TTL: Duration = Duration::from_secs(20);
 use crate::untrusted;
 
 type LiveCache = HashMap<(PathBuf, String, String), (Instant, bool)>;
+type ProposalDirStamp = Vec<(String, u64, Option<std::time::SystemTime>, u64)>;
+type SummaryCache = HashMap<PathBuf, (ProposalDirStamp, BTreeMap<String, Value>)>;
 static PROPOSAL_SEQ: AtomicU64 = AtomicU64::new(1);
 static SESSION_LIVE_CACHE: LazyLock<Mutex<LiveCache>> = LazyLock::new(Default::default);
+static TODO_SUMMARY_CACHE: LazyLock<Mutex<SummaryCache>> = LazyLock::new(Default::default);
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -84,9 +87,6 @@ pub struct SessionProposalPayload {
     /// `runner_default`. Empty on cards drafted before default models (see [`Self::model_source`]); not hashed.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub model_source: String,
-    /// Optional per-card permission mode override (`"sandbox"` | `"full_access"`); empty follows the runner's default.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub permission_mode: String,
 }
 
 impl SessionProposalPayload {
@@ -138,6 +138,9 @@ pub struct SessionExecutionReceipt {
     /// Real git worktree directory, not the base ref.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
+    /// All git worktrees attached during this session (multi-repo `zeno_prepare_worktree` inventory tracking).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_worktrees: Vec<runners::managed_cli::AttachedWorktree>,
     /// Design-first phase: `design` → `design_ready` → (`dispatching`) → `implementing`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub design_phase: Option<String>,
@@ -377,7 +380,6 @@ struct SessionParams {
     #[serde(default, deserialize_with = "some_val")] model: Option<Value>,
     #[serde(default, deserialize_with = "some_val")] model_options: Option<Value>,
     open_app: Option<bool>, move_todo_to_active: Option<bool>, design_first: Option<bool>,
-    permission_mode: Option<String>,
     workspace_kind: Option<String>,
     #[serde(default, deserialize_with = "some_val")] acceptance: Option<Value>,
     #[serde(default, deserialize_with = "some_val")] inputs: Option<Value>,
@@ -437,7 +439,6 @@ pub fn compute_content_hash(domain: &str, payload: &SessionProposalPayload) -> S
     });
     // Hashed only when set, so cards drafted before these fields keep their hash.
     if payload.design_first { material["design_first"] = json!(true); }
-    if !payload.permission_mode.is_empty() { material["permission_mode"] = json!(payload.permission_mode); }
     if payload.task_session_version > 0 {
         material["task_session"] = json!([payload.task_session_version, payload.kind()]);
         if !payload.acceptance.is_empty() { material["acceptance"] = json!(payload.acceptance); }
@@ -547,7 +548,7 @@ fn kind_of(repo: &ProjectRepo, use_worktree: bool) -> &'static str {
 /// Default worktree base ref for `repo`: prefers `repo.default_branch` (typically `origin/main`),
 /// except when the matching local branch is strictly ahead of `origin/<branch>` (unpushed local commits,
 /// e.g. right after a local merge) — in which case it uses the local branch so follow-up work builds on top of it.
-fn default_worktree_base_ref(root: &Path, repo: &ProjectRepo) -> String {
+pub(crate) fn default_worktree_base_ref(root: &Path, repo: &ProjectRepo) -> String {
     let Some(base) = repo.default_branch.as_deref() else { return "HEAD".into() };
     if let Some(local) = base.strip_prefix("origin/") {
         let repo_path = Path::new(&repo.path);
@@ -615,13 +616,6 @@ fn validate_session_params(root: &Path, domain: &str, id: &str, payload: &mut Se
     }
     let acceptance = p.acceptance.as_ref().map(task_session::clean_acceptance).unwrap_or_else(|| payload.acceptance.clone());
     let (inputs, source_attachments) = apply_input_edits(root, domain, payload, p.inputs.as_ref(), p.attachment_picks.as_ref())?;
-    let permission_mode = match p.permission_mode.as_deref() {
-        Some(raw) if raw.trim().is_empty() => String::new(),
-        Some(raw) => runners::normalize_permission_mode(Some(raw))
-            .ok_or_else(|| format!("执行器权限模式无效：{}（仅支持 sandbox / full_access）", raw.trim()))?
-            .to_string(),
-        None => payload.permission_mode.clone(),
-    };
 
     *payload = SessionProposalPayload {
         repo_name: repo.name.clone(), repo_path: repo.path.clone(), title, prompt, use_worktree, base_ref, branch,
@@ -631,7 +625,7 @@ fn validate_session_params(root: &Path, domain: &str, id: &str, payload: &mut Se
         reason: payload.reason.clone(),
         design_first: p.design_first.unwrap_or(payload.design_first) || repo_requires_design(root, &repo.path),
         workspace_kind: new_kind.into(), acceptance, inputs, task_session_version: payload.task_session_version,
-        source_attachments, model_source, permission_mode,
+        source_attachments, model_source,
     };
     Ok(repo)
 }
@@ -733,7 +727,7 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
         open_app: input.open_app.unwrap_or(true), move_todo_to_active: input.move_todo_to_active.unwrap_or(true), reason,
         design_first,
         workspace_kind: kind.into(), acceptance: task_session::clean_acceptance_list(&input.acceptance), inputs,
-        task_session_version: task_session::VERSION, source_attachments, permission_mode: String::new(),
+        task_session_version: task_session::VERSION, source_attachments,
     };
     let content_hash = compute_content_hash(&domain, &payload);
     let doc = ActionProposal {
@@ -1302,6 +1296,33 @@ fn repo_requires_design(root: &Path, repo_path: &str) -> bool {
 /// (`reference`, §12; may be empty), `[验收清单]`, `[工作区约定]`, the hard rules of the final workspace kind and the
 /// closing self-check (`checks`: the repository's check commands, also computed at dispatch; may be empty).
 /// Cards drafted before task sessions keep their baked prompt (they never get a reference block).
+fn is_ade_light_chat(created_by: &str, p: &SessionProposalPayload) -> bool {
+    created_by == CREATED_BY_TODO_ADE && p.is_session_dir() && p.acceptance.is_empty()
+}
+
+fn dispatch_prompt_for_doc(
+    root: &Path,
+    loc: Locale,
+    doc: &ActionProposal,
+    reference: &str,
+    checks: &[String],
+    code_inputs_dir: Option<&Path>,
+) -> String {
+    if !is_ade_light_chat(&doc.created_by, &doc.payload) {
+        return dispatch_prompt_with_inputs(loc, &doc.payload, reference, checks, code_inputs_dir);
+    }
+    let p = &doc.payload;
+    let mut out = String::new();
+    if p.design_first { out.push_str(prompts::text(loc, "session.design_first")); }
+    out.push_str(&p.prompt);
+    if p.task_session_version >= task_session::VERSION {
+        out.push_str(reference);
+        let dom_repos = projects::list_for_domain(root, &doc.domain).unwrap_or_default();
+        out.push_str(&task_session::ade_chat_closing_sections_with_repos(loc, &p.inputs, &doc.domain, &dom_repos));
+    }
+    out
+}
+
 fn dispatch_prompt_with(loc: Locale, p: &SessionProposalPayload, reference: &str, checks: &[String]) -> String {
     dispatch_prompt_with_inputs(loc, p, reference, checks, None)
 }
@@ -1463,7 +1484,7 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
         repo_path: Some(repo.path.clone()),
         project_title: Some(if session_dir.is_some() { format!("{} · {}", repo.name, clip(&doc.payload.title, 40)) } else { repo.name.clone() }),
         title: doc.payload.title.clone(),
-        prompt: dispatch_prompt_with_inputs(crate::runtime::locale(root), &doc.payload, &reference, &checks, code_inputs_dir.as_deref()),
+        prompt: dispatch_prompt_for_doc(root, crate::runtime::locale(root), &doc, &reference, &checks, code_inputs_dir.as_deref()),
         workspace_kind: doc.payload.workspace_kind.clone(),
         design_only: doc.payload.design_first,
         use_worktree: if reuse_wt.is_some() { false } else { doc.payload.use_worktree },
@@ -1473,11 +1494,12 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
         model: doc.payload.model.clone(),
         model_options: doc.payload.model_options.clone(),
         open_app: doc.payload.open_app,
-        permission_mode: non_empty_str(Some(&doc.payload.permission_mode)).map(str::to_string),
         domain: Some(domain.clone()),
         todo_id: doc.todo_id.clone(),
+        proposal_id: Some(id.clone()),
         display_prompt: non_empty_value(&body["display_prompt"]),
         inputs_dir: inputs_dir_str.clone(),
+        turn_inputs: doc.payload.inputs.clone(),
     };
     match runners::start_session(root, requested_runner.as_deref(), &req) {
         Ok(res) => {
@@ -1665,11 +1687,18 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, parsed: &ParsedSessionRe
     }
     pin_session_shas(root, r);
     // Task-session directory: archive deliverables (+ DELIVERY.md) into the data root before releasing the card.
+    // Lightweight Todo ADE chats running in a session directory omit `DELIVERY.md` by design: when no `DELIVERY.md`
+    // and no files under `deliverables/` were produced, skip storing an empty delivery manifest so the timeline stays clean.
     let delivery_md = match r.session_dir.clone().filter(|_| !design_ready) {
         Some(dir) => {
             let (d, md) = task_session::archive(root, domain, id, Path::new(&dir));
-            r.delivery = Some(d);
-            Some(md)
+            if doc.created_by == CREATED_BY_TODO_ADE && !d.delivery_md && d.files.is_empty() {
+                let _ = fs::remove_dir_all(task_session::archive_dir(root, domain, id));
+                None
+            } else {
+                r.delivery = Some(d);
+                Some(md)
+            }
         }
         None => None,
     };
@@ -1691,14 +1720,22 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, parsed: &ParsedSessionRe
         let _ = Todos::new(root).update(domain, tid, &json!({"add_external_refs": parsed.external_refs}));
     }
     if doc.created_by == CREATED_BY_TODO_ADE
+        && parsed.normalized_status == "completed"
         && let Some(tid) = non_empty_str(doc.todo_id.as_deref())
-        && let Some(text) = parsed.latest_text.as_deref().map(util::clean).filter(|t| !t.is_empty())
+        && let Some(raw_text) = parsed.latest_text.as_deref()
     {
-        let has_open_draft = crate::outbox::list_filtered(root, Some(domain), Some("draft"), Some(tid)).is_ok_and(|l| !l.is_empty());
-        if !has_open_draft {
-            let line1 = text.lines().find(|l| !l.trim().is_empty()).unwrap_or(&text);
+        let conclusion = summarize_ade_conclusion(raw_text);
+        if !conclusion.is_empty() {
             let branch_prefix = doc.receipt.as_ref().and_then(|r| r.branch.as_deref()).filter(|b| !b.is_empty()).map(|b| format!("`{b}` · ")).unwrap_or_default();
-            let _ = Todos::new(root).upsert_workbench_note(domain, tid, &format!("{branch_prefix}{}", clip(line1, 140)));
+            let draft_suffix = crate::outbox::list_filtered(root, Some(domain), Some("draft"), Some(tid))
+                .ok()
+                .and_then(|l| l.into_iter().next())
+                .map(|d| match crate::runtime::locale(root) {
+                    Locale::En => format!(" (draft ready -> {})", d.to),
+                    Locale::ZhCn => format!("（待发草稿 → {}）", d.to),
+                })
+                .unwrap_or_default();
+            let _ = Todos::new(root).upsert_workbench_note(domain, tid, &format!("{branch_prefix}{conclusion}{draft_suffix}"));
         }
     }
     let receipt = doc.receipt.as_ref().unwrap();
@@ -1710,6 +1747,7 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, parsed: &ParsedSessionRe
     if notify_owner {
         notify_session_finished(root, &doc, parsed.latest_text.as_deref());
     }
+    crate::sessions::on_proposal_harvested(root, &doc, &parsed.normalized_status);
     Ok(Some(doc))
 }
 
@@ -1837,6 +1875,35 @@ pub(crate) fn harvest_probed(root: &Path, p: &ActionProposal, snap: &SessionSnap
     Some(r)
 }
 
+fn run_post_harvest_hooks(root: &Path, doc: &mut ActionProposal, row: &Value) {
+    let joinable = crate::events::after_harvest_immediate(root, row);
+    if let Ok(Some(fresh)) = read_proposal(root, &doc.domain, &doc.id) {
+        *doc = fresh;
+    }
+    let sid_bg = doc.chat_followup.as_ref().map(|f| f.chat_session.clone())
+        .or_else(|| doc.spawn.as_ref().map(|s| s.chat_session.clone()));
+    let r_bg = root.to_path_buf();
+    let run_bg = move || {
+        if let Some((d, pid)) = joinable { crate::task_groups::check_join(&r_bg, &d, &pid); }
+        crate::auto_mode::tick(&r_bg);
+        if let Some(sid) = sid_bg.as_deref() { crate::chat_followup::poke(&r_bg, sid); }
+    };
+    if cfg!(test) { run_bg(); } else { std::thread::spawn(run_bg); }
+}
+
+/// Immediately harvests an executed task-session proposal when an SSE stream (`stream_session_events`) observes a
+/// terminal/idle snapshot, settling `receipt.harvested_at`, `todos/<domain>.md` conclusion notes, `summary.md`, and
+/// delivery manifests before the client receives `done`.
+pub fn harvest_stream_completion(root: &Path, domain: &str, id: &str, snap: &SessionSnapshot) -> bool {
+    let Ok(Some(mut doc)) = read_proposal(root, domain, id) else { return false };
+    if harvest_target(&doc).is_none() { return false; }
+    if let Some(row) = harvest_probed(root, &doc, snap, false) {
+        run_post_harvest_hooks(root, &mut doc, &row);
+        return true;
+    }
+    false
+}
+
 pub fn refresh_session_status(root: &Path, domain: &str, id: &str) -> Result<Http> {
     let (domain, id) = match resolve_proposal_target(root, domain, id)? { Ok(t) => t, Err(resp) => return Ok(resp) };
     let Some(mut doc) = read_proposal(root, &domain, &id)? else { return Ok(not_found()); };
@@ -1846,17 +1913,7 @@ pub fn refresh_session_status(root: &Path, domain: &str, id: &str) -> Result<Htt
             if harvest_target(&doc).is_some()
                 && let Some(row) = harvest_probed(root, &doc, &snap, false)
             {
-                let joinable = crate::events::after_harvest_immediate(root, &row);
-                doc = read_proposal(root, &domain, &id)?.unwrap_or(doc);
-                let sid_bg = doc.chat_followup.as_ref().map(|f| f.chat_session.clone())
-                    .or_else(|| doc.spawn.as_ref().map(|s| s.chat_session.clone()));
-                let r_bg = root.to_path_buf();
-                let run_bg = move || {
-                    if let Some((d, pid)) = joinable { crate::task_groups::check_join(&r_bg, &d, &pid); }
-                    crate::auto_mode::tick(&r_bg);
-                    if let Some(sid) = sid_bg.as_deref() { crate::chat_followup::poke(&r_bg, sid); }
-                };
-                if cfg!(test) { run_bg(); } else { std::thread::spawn(run_bg); }
+                run_post_harvest_hooks(root, &mut doc, &row);
             }
             if doc.receipt.as_ref().is_some_and(|r| (r.link.is_none() && snap.link.is_some()) || (r.provider.is_none() && snap.provider.is_some()) || (r.model.is_none() && snap.model.is_some()) || (r.worktree_path.is_none() && snap.worktree_path.is_some()))
                 && let Some(fresh) = with_locked_proposal(root, &domain, &id, false, |f| f.receipt.as_mut().is_some_and(|r| backfill_receipt(r, &snap.link, &snap.provider, &snap.model, &snap.branch, &snap.worktree_path)))
@@ -1883,7 +1940,7 @@ pub fn resolve_session_stream_target(root: &Path, domain: &str, id: &str) -> Res
     let (domain, id) = match resolve_proposal_target(root, domain, id)? { Ok(t) => t, Err(resp) => return Ok(Err(resp)) };
     let Some(doc) = read_proposal(root, &domain, &id)? else { return Ok(Err(not_found())); };
     let Some(receipt) = doc.receipt.as_ref() else { return Ok(Err(crate::api::error(400, "该提案尚未创建任务会话"))); };
-    let managed = matches!(receipt.runner_id.as_str(), "agy" | "codex" | "opencode")
+    let managed = runners::is_managed_cli_runner(&receipt.runner_id)
         || runners::managed_cli::read_meta(root, &receipt.session_id).ok().flatten().is_some();
     Ok(Ok(SessionStreamTarget {
         domain,
@@ -1905,14 +1962,13 @@ pub fn session_events_api(root: &Path, domain: &str, id: &str, after_seq: u64, l
     if target.managed {
         let meta = runners::managed_cli::read_meta(root, &target.session_id)?;
         let turn_count = meta.as_ref().map_or(1, |m| m.turn_count);
-        let snap = runners::managed_cli::poll_status(root, &target.session_id, 50)?;
+        let snap = runners::managed_cli::poll_status(root, &target.session_id, 200)?;
         let events = runners::events::read_events(root, &target.session_id, after_seq, cap);
         let mut proposal = target.proposal;
         if !runners::is_active(&snap) && harvest_target(&proposal).is_some()
             && let Some(row) = harvest_probed(root, &proposal, &snap, false)
         {
-            let _ = crate::events::after_harvest_immediate(root, &row);
-            proposal = read_proposal(root, &proposal.domain, &proposal.id)?.unwrap_or(proposal);
+            run_post_harvest_hooks(root, &mut proposal, &row);
         }
         let summary = read_session_summary(root, &proposal);
         return Ok((200, json!({
@@ -1927,14 +1983,13 @@ pub fn session_events_api(root: &Path, domain: &str, id: &str, after_seq: u64, l
             "summary": summary,
         })));
     }
-    match runners::poll_status(root, runner_opt(&target.runner_id), &target.session_id, 50, 15.0) {
+    match runners::poll_status(root, runner_opt(&target.runner_id), &target.session_id, 200, 15.0) {
         Ok(snap) => {
             let mut proposal = target.proposal;
             if !runners::is_active(&snap) && harvest_target(&proposal).is_some()
                 && let Some(row) = harvest_probed(root, &proposal, &snap, false)
             {
-                let _ = crate::events::after_harvest_immediate(root, &row);
-                proposal = read_proposal(root, &proposal.domain, &proposal.id)?.unwrap_or(proposal);
+                run_post_harvest_hooks(root, &mut proposal, &row);
             }
             let summary = read_session_summary(root, &proposal);
             Ok((200, json!({
@@ -1963,9 +2018,9 @@ pub fn active_session_for_todo(root: &Path, domain: &str, todo_id: &str) -> Opti
         if p.status == "executing" { return Some((p.id, "executing".into(), String::new())); }
         if p.status == "executed"
             && let Some(r) = p.receipt.as_ref().filter(|r| r.harvested_at.is_none())
-            && let Some(snap) = runners::poll_status(root, runner_opt(&r.runner_id), &r.session_id, 1, 5.0).ok().filter(runners::is_active)
+            && runners::probe_idle(root, runner_opt(&r.runner_id), &r.session_id).ok() == Some(false)
         {
-            return Some((p.id, snap.state.as_str().into(), r.session_id.clone()));
+            return Some((p.id, "running".into(), r.session_id.clone()));
         }
     }
     None
@@ -2011,8 +2066,42 @@ pub fn expire_all_pending_proposals_for_todo(root: &Path, domain: &str, todo_id:
     expired
 }
 
-/// Lightweight map of `todo_id -> { proposal_id, status, runner_id, session_id, provider, model, ... }` for MCP todo listing.
+fn proposal_dir_stamp(dir: &Path) -> Option<ProposalDirStamp> {
+    let rd = fs::read_dir(dir).ok()?;
+    let mut entries: ProposalDirStamp = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if !name.ends_with(".json") { return None; }
+            let md = e.metadata().ok()?;
+            #[cfg(unix)]
+            let ino = {
+                use std::os::unix::fs::MetadataExt;
+                md.ino()
+            };
+            #[cfg(not(unix))]
+            let ino = 0u64;
+            Some((name, md.len(), md.modified().ok(), ino))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(entries)
+}
+
+/// Lightweight map of `todo_id -> { proposal_id, status, runner_id, session_id, provider, model, ... }` for MCP todo listing
+/// and `/api/overview`, backed by an mtime + inode directory-signature cache so unchanged proposal files are not re-parsed.
 pub fn todo_session_summaries(root: &Path, domain: &str) -> BTreeMap<String, Value> {
+    let dir = domain_dir(root, domain);
+    let stamp = match proposal_dir_stamp(&dir) {
+        Some(st) if !st.is_empty() => st,
+        _ => return BTreeMap::new(),
+    };
+    if let Ok(cache) = TODO_SUMMARY_CACHE.lock()
+        && let Some((prev_stamp, cached)) = cache.get(&dir)
+        && prev_stamp == &stamp
+    {
+        return cached.clone();
+    }
     let mut list = read_domain_proposals(root, domain);
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let mut map = BTreeMap::new();
@@ -2045,6 +2134,12 @@ pub fn todo_session_summaries(root: &Path, domain: &str) -> BTreeMap<String, Val
                 "external_refs": r.map(|r| r.external_refs.clone()).unwrap_or_default(),
             })
         });
+    }
+    if let Ok(mut cache) = TODO_SUMMARY_CACHE.lock() {
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(dir, (stamp, map.clone()));
     }
     map
 }
@@ -2231,7 +2326,9 @@ pub fn followup_session(root: &Path, body: &Value) -> Result<Http> {
     let mut new_inputs_dir: Option<String> = None;
     let mut runner_msg = msg.clone();
     let mut added_names: Vec<String> = Vec::new();
+    let mut added_refs: Vec<InputRef> = Vec::new();
     if !extra_inputs.is_empty() {
+        let prev_len = doc.payload.inputs.len();
         let (inputs_dir, is_session_dir) = proposal_inputs_dir(root, &domain, &id, &doc);
         let (combined, added_paths) = match task_session::append_inputs_to_dir(
             root, &domain, &inputs_dir, &doc.payload.inputs, &extra_inputs, !is_session_dir,
@@ -2240,6 +2337,7 @@ pub fn followup_session(root: &Path, body: &Value) -> Result<Http> {
             Err(e) => return Ok(crate::api::error(400, e)),
         };
         if !added_paths.is_empty() {
+            added_refs = combined.get(prev_len..).unwrap_or(&[]).to_vec();
             doc.payload.inputs = combined;
             doc.content_hash = compute_content_hash(&domain, &doc.payload);
             if !is_session_dir {
@@ -2270,11 +2368,14 @@ pub fn followup_session(root: &Path, body: &Value) -> Result<Http> {
         let _ = runners::managed_cli::update_session_model(root, &session_id, next_model.clone(), next_opts.clone());
     }
     let display_msg = format_display_with_uploads(loc, &msg, &added_names);
-    let sent = match if runner_msg != msg {
-        runners::send_followup_with_display(root, runner_opt(&runner_id), &session_id, &runner_msg, Some(&display_msg))
-    } else {
-        runners::send_followup(root, runner_opt(&runner_id), &session_id, &msg)
-    } {
+    let sent = match runners::send_followup_with_meta(
+        root,
+        runner_opt(&runner_id),
+        &session_id,
+        &runner_msg,
+        (runner_msg != msg || !added_names.is_empty()).then_some(display_msg.as_str()),
+        &added_refs,
+    ) {
         Ok(v) => v,
         Err(e) => return Ok(crate::api::error(400, redact(&e, 320))),
     };
@@ -2308,10 +2409,322 @@ pub fn followup_session(root: &Path, body: &Value) -> Result<Http> {
     Ok((200, json!({"ok": true, "mode": "followup", "proposal": prop_json, "result": sent})))
 }
 
-/// `POST /api/proposals/session/todo-send`: unified Todo ADE entry point. Continues the todo's active/executed
-/// runner session via [`followup_session`] when one exists, else drafts + starts a pre-contextualized
-/// single-domain ADE session immediately without an intermediate approval card ceremony.
+/// Extracts a concise substantive conclusion from a multi-line Todo ADE reply (skipping polite conversational
+/// preambles, raw headings, and code fences) so `todos/<domain>.md` and Ask Zeno global reviews see real conclusions.
+pub(crate) fn summarize_ade_conclusion(raw: &str) -> String {
+    let mut non_code_lines: Vec<String> = Vec::new();
+    let mut code_lines: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            if !t.is_empty() { code_lines.push(t.to_string()); }
+            continue;
+        }
+        if !t.is_empty() && t != "---" && t != "***" {
+            non_code_lines.push(t.to_string());
+        }
+    }
+    let source = if non_code_lines.is_empty() { &code_lines } else { &non_code_lines };
+    if source.is_empty() {
+        return String::new();
+    }
+
+    let is_conclusion_heading = |l: &str| {
+        let Some(rest) = l.strip_prefix('#').map(|s| s.trim_start_matches('#').trim()) else { return false };
+        let lower = rest.to_ascii_lowercase();
+        ["结论", "总结", "小结", "执行结论", "排查结论", "conclusion", "summary", "tl;dr"]
+            .iter()
+            .any(|k| rest.starts_with(k) || lower.starts_with(k))
+    };
+
+    let clean_bullet = |l: &str| -> String {
+        let mut s = l.trim();
+        for p in ["- [x] ", "- [ ] ", "- ", "* ", "• "] {
+            if let Some(r) = s.strip_prefix(p) { s = r.trim(); break; }
+        }
+        if let Some(dot) = s.find(". ").or_else(|| s.find("、"))
+            && dot <= 3
+            && s[..dot].chars().all(|c| c.is_ascii_digit())
+        {
+            s = s[dot + if s[dot..].starts_with("、") { "、".len() } else { 2 }..].trim();
+        }
+        util::clean(&s.replace("**", ""))
+    };
+
+    let is_preamble = |s: &str| -> bool {
+        let trimmed = s.trim_end_matches(['：', ':']);
+        if !(s.ends_with('：') || s.ends_with(':')) || trimmed.chars().count() > 42 {
+            return false;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        ["好的", "收到", "没问题", "已为你", "我已经", "我看了", "我查看了", "以下是", "梳理如下", "分析如下", "主要有以下"]
+            .iter().any(|p| trimmed.starts_with(p) || trimmed.contains(p))
+            || ["sure", "okay", "got it", "here is", "here's", "here are", "i have", "i've"]
+                .iter().any(|p| lower.starts_with(p))
+    };
+
+    // 1. Explicit inline `结论：...` / `Summary: ...` bullet or paragraph.
+    for line in source {
+        if line.starts_with('#') { continue; }
+        let plain = clean_bullet(line);
+        for prefix in ["结论：", "总结：", "核心结论：", "排查结论：", "Conclusion:", "Summary:", "TL;DR:"] {
+            if let Some(rest) = plain.strip_prefix(prefix).map(str::trim).filter(|r| !r.is_empty()) {
+                return clip(rest, 180);
+            }
+        }
+    }
+
+    // 2. Lines under an explicit `## 结论` / `## Summary` heading, else the body as a whole.
+    let start_idx = source.iter().position(|l| is_conclusion_heading(l)).map_or(0, |i| i + 1);
+    let mut parts: Vec<String> = Vec::new();
+    for line in &source[start_idx..] {
+        if line.starts_with('#') {
+            if !parts.is_empty() { break; }
+            continue;
+        }
+        let plain = clean_bullet(line);
+        if plain.is_empty() || plain == "（已停止）" || plain == "(Stopped)" {
+            continue;
+        }
+        if parts.is_empty() && is_preamble(&plain) {
+            continue;
+        }
+        parts.push(plain);
+        if parts.len() >= 3 || parts.iter().map(|p| p.chars().count()).sum::<usize>() >= 160 {
+            break;
+        }
+    }
+    if parts.is_empty() {
+        let fallback = clean_bullet(source[0].trim_start_matches('#'));
+        if fallback == "（已停止）" || fallback == "(Stopped)" { return String::new(); }
+        return clip(&fallback, 180);
+    }
+    clip(&parts.join("；"), 180)
+}
+
+fn strip_ade_lead_from_user_msg(raw: &str) -> String {
+    let t = raw.trim();
+    for marker in ["的当前指令：\n", "):\n"] {
+        if (t.starts_with("主人针对本条待办") || t.starts_with("Owner instruction for this todo"))
+            && let Some(pos) = t.find(marker)
+        {
+            let body = &t[pos + marker.len()..];
+            let cut = body.find("\n\n（提示：当前会话已挂载")
+                .or_else(|| body.find("\n\n(Note: `zeno-mcp` is bound"))
+                .unwrap_or(body.len());
+            return body[..cut].trim().to_string();
+        }
+    }
+    t.to_string()
+}
+
+fn collect_prior_ade_context(root: &Path, existing: &ActionProposal) -> Option<String> {
+    let r = existing.receipt.as_ref()?;
+    let cur_runner = if r.runner_id.is_empty() { "session" } else { r.runner_id.as_str() };
+    if let Ok(snap) = runners::poll_status(root, runner_opt(&r.runner_id), &r.session_id, 12, 3.0)
+        && !snap.messages.is_empty()
+    {
+        let mut lines = Vec::new();
+        for m in snap.messages.iter().rev().take(8).collect::<Vec<_>>().into_iter().rev() {
+            let role = if m.role.eq_ignore_ascii_case("user") { "主人" } else { "助手" };
+            let text = if role == "主人" { strip_ade_lead_from_user_msg(&m.text) } else { m.text.trim().to_string() };
+            let clean = clip(&util::clean(&text), 380);
+            if !clean.is_empty() {
+                lines.push(format!("- {role}：{clean}"));
+            }
+        }
+        if !lines.is_empty() {
+            return Some(format!("前序工作台对话记录（{cur_runner}）：\n{}", clip(&lines.join("\n"), 2200)));
+        }
+    }
+    read_session_summary(root, existing)
+        .or_else(|| r.result_summary.clone())
+        .filter(|s| !s.trim().is_empty())
+        .map(|sum| format!("上一轮（{cur_runner}）执行摘要：{}", clip(sum.trim(), 900)))
+}
+
+fn same_repo_target(root: &Path, domain: &str, existing_repo_path: &str, requested_repo: &str) -> bool {
+    let norm = |p: &Path| util::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let cur = norm(Path::new(existing_repo_path.trim()));
+    if let Ok(resolved) = projects::resolve_any_repo(root, domain, requested_repo.trim()) {
+        return norm(Path::new(&resolved.path)) == cur;
+    }
+    norm(Path::new(requested_repo.trim())) == cur
+}
+
+/// `POST /api/proposals/session/stop` `{domain, id}`: stops an in-flight task session turn cleanly without destroying
+/// its workspace or native resume handle so follow-up turns can steer immediately.
+pub fn stop_session_api(root: &Path, body: &Value) -> Result<Http> {
+    let (domain, id) = match resolve_proposal_target(root, &s(&body["domain"]), &s(&body["id"]))? {
+        Ok(t) => t,
+        Err(resp) => return Ok(resp),
+    };
+    let (runner_id, session_id) = {
+        let _lock = proposal_lock(root, &domain, &id)?;
+        let Some(doc) = read_proposal(root, &domain, &id)? else { return Ok(not_found()); };
+        if doc.kind != KIND_TASK_SESSION || !matches!(doc.status.as_str(), "executing" | "executed") {
+            return Ok(crate::api::error(400, "只有运行中的任务会话才能停止"));
+        }
+        match doc.receipt.as_ref() {
+            Some(r) => (r.runner_id.clone(), r.session_id.clone()),
+            None => return Ok(crate::api::error(400, "任务会话仍在初始化，请稍后重试")),
+        }
+    };
+    let stop_res = match runners::stop_session(root, runner_opt(&runner_id), &session_id) {
+        Ok(v) => v,
+        Err(e) => return Ok(crate::api::error(400, redact(&e, 320))),
+    };
+    let _lock = proposal_lock(root, &domain, &id)?;
+    let Some(mut doc) = read_proposal(root, &domain, &id)? else { return Ok(not_found()); };
+    let now = iso_now();
+    doc.status = "executed".into();
+    doc.updated_at = now.clone();
+    if let Some(r) = doc.receipt.as_mut() {
+        r.session_status = Some("cancelled".into());
+        r.finished_at = Some(now.clone());
+        r.harvested_at = Some(now);
+        r.pending_nonce = None;
+        r.nonce_sent_at = None;
+    }
+    save_proposal(root, &doc)?;
+    let stopped_todo_id = doc.todo_id.clone();
+    drop(_lock);
+    if let Some(tid) = stopped_todo_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        crate::sessions::queue::pause_if_non_empty(root, &domain, tid, "cancelled");
+    }
+    if let Ok(mut cache) = SESSION_LIVE_CACHE.lock() {
+        cache.insert((root.to_path_buf(), domain, id), (Instant::now(), false));
+    }
+    let mut prop_json = json!(doc);
+    prop_json["session_active"] = json!(false);
+    Ok((200, json!({"ok": true, "proposal": prop_json, "result": stop_res})))
+}
+
+/// Binds an on-demand repository worktree (or direct-edit repository) onto an executing/executed task-session proposal
+/// so live SSE snapshots, follow-up turns, harvest git SHA pinning, verification, merge watch, and worktree reclaim
+/// track the attached repository and branch without restarting the session.
+pub fn attach_proposal_worktree(
+    root: &Path,
+    domain: &str,
+    proposal_id: &str,
+    repo: &projects::ProjectRepo,
+    worktree_path: Option<&str>,
+    branch: Option<&str>,
+    base_ref: Option<&str>,
+) -> Result<()> {
+    if !valid_proposal_id(proposal_id) {
+        return Err("proposal_id 格式无效".into());
+    }
+    let _lock = proposal_lock(root, domain, proposal_id)?;
+    let Some(mut doc) = read_proposal(root, domain, proposal_id)? else {
+        return Ok(());
+    };
+    if doc.kind != KIND_TASK_SESSION {
+        return Ok(());
+    }
+    if let Some(wt) = non_empty_str(worktree_path) {
+        doc.payload.repo_name = repo.name.clone();
+        doc.payload.repo_path = repo.path.clone();
+        doc.payload.workspace_kind = task_session::WORKTREE.into();
+        doc.payload.use_worktree = true;
+        doc.payload.branch = non_empty_str(branch).map(str::to_string);
+        doc.payload.base_ref = non_empty_str(base_ref).map(str::to_string);
+        if let Some(r) = doc.receipt.as_mut() {
+            if !r.repo_path.trim().is_empty()
+                && let Some(prev_wt) = non_empty_str(r.worktree_path.as_deref()).map(str::to_string)
+            {
+                let prev_canon = util::canonicalize(Path::new(&prev_wt)).unwrap_or_else(|_| PathBuf::from(&prev_wt));
+                let already = r.attached_worktrees.iter().any(|item| {
+                    let c = util::canonicalize(Path::new(&item.worktree_path))
+                        .unwrap_or_else(|_| PathBuf::from(&item.worktree_path));
+                    c == prev_canon
+                });
+                if !already {
+                    r.attached_worktrees.push(runners::managed_cli::AttachedWorktree {
+                        repo_path: r.repo_path.clone(),
+                        worktree_path: prev_wt,
+                        branch: r.branch.clone(),
+                        base_ref: r.worktree.clone(),
+                    });
+                }
+            }
+            let repo_canon = util::canonicalize(Path::new(&repo.path)).unwrap_or_else(|_| PathBuf::from(&repo.path));
+            let clean_br = non_empty_str(branch).map(str::to_string);
+            let clean_base = non_empty_str(base_ref).map(str::to_string);
+            if let Some(slot) = r.attached_worktrees.iter_mut().find(|item| {
+                let c = util::canonicalize(Path::new(&item.repo_path)).unwrap_or_else(|_| PathBuf::from(&item.repo_path));
+                c == repo_canon
+            }) {
+                slot.repo_path = repo.path.clone();
+                slot.worktree_path = wt.to_string();
+                if clean_br.is_some() { slot.branch = clean_br.clone(); }
+                if clean_base.is_some() { slot.base_ref = clean_base.clone(); }
+            } else {
+                r.attached_worktrees.push(runners::managed_cli::AttachedWorktree {
+                    repo_path: repo.path.clone(),
+                    worktree_path: wt.to_string(),
+                    branch: clean_br.clone(),
+                    base_ref: clean_base.clone(),
+                });
+            }
+            r.repo_path = repo.path.clone();
+            r.worktree_path = Some(wt.to_string());
+            r.branch = clean_br;
+            r.worktree = clean_base.clone();
+            r.base_sha = clean_base
+                .as_deref()
+                .or(repo.is_git.then_some("HEAD"))
+                .and_then(|b| crate::merge_watch::rev_parse(root, Path::new(&repo.path), b));
+            if r.inputs_dir.is_none()
+                && let Some(sdir) = r.session_dir.as_deref()
+            {
+                let in_dir = Path::new(sdir).join(task_session::INPUTS_DIR);
+                if in_dir.is_dir() {
+                    r.inputs_dir = Some(in_dir.to_string_lossy().into_owned());
+                }
+            }
+        }
+    } else if doc.receipt.as_ref().and_then(|r| non_empty_str(r.worktree_path.as_deref())).is_none()
+        && !doc.payload.use_worktree
+    {
+        // Only record a `direct` directory as the primary workspace when no git worktree is already attached!
+        doc.payload.repo_name = repo.name.clone();
+        doc.payload.repo_path = repo.path.clone();
+        doc.payload.workspace_kind = task_session::REPO.into();
+        doc.payload.use_worktree = false;
+        if let Some(r) = doc.receipt.as_mut() {
+            r.repo_path = repo.path.clone();
+            r.worktree_path = None;
+            r.branch = None;
+            r.worktree = None;
+            r.base_sha = repo.is_git
+                .then(|| crate::merge_watch::rev_parse(root, Path::new(&repo.path), "HEAD"))
+                .flatten();
+        }
+    }
+    doc.content_hash = compute_content_hash(domain, &doc.payload);
+    doc.updated_at = iso_now();
+    save_proposal(root, &doc)?;
+    Ok(())
+}
+
+/// Test convenience wrapper around `crate::sessions::send_todo_api`.
+#[cfg(test)]
 pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
+    crate::sessions::send_todo_api(root, body)
+}
+
+/// Direct start/follow-up dispatcher invoked when `(domain, todo_id)` has no active turn (or after an explicit
+/// `interrupt: true` stop or queue pop). Continues the todo's active/executed
+/// runner session via [`followup_session`] when one exists (and neither runner nor workspace mode changed),
+/// else starts a lightweight Todo chat (`session_dir`, zero git worktree overhead by default) or escalates cleanly
+/// to a git repository worktree carrying prior dialogue context and attachments.
+pub fn todo_ade_send_direct(root: &Path, body: &Value) -> Result<Http> {
     let domain = match resolve_single_domain(root, &s(&body["domain"]), "domain 必须为单一明确域")? {
         Ok(d) => d,
         Err(r) => return Ok(r),
@@ -2371,11 +2784,24 @@ pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
         candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         candidates.into_iter().next()
     };
+    let explicit_ws_kind = non_empty_value(&body["workspace_kind"]);
+    let explicit_repo = non_empty_value(&body["repo"]);
+    let mut workspace_switched = false;
+
     if let Some(existing) = reusable {
         let req_runner = non_empty_value(&body["runner_id"]);
         let cur_runner = existing.receipt.as_ref().map(|r| r.runner_id.as_str()).unwrap_or("");
         let runner_changed = req_runner.as_deref().is_some_and(|rr| !cur_runner.is_empty() && rr != cur_runner);
-        if !runner_changed {
+        let ws_changed = if existing.payload.is_session_dir() {
+            explicit_repo.is_some()
+        } else if explicit_ws_kind.as_deref() == Some(SESSION_DIR) {
+            true
+        } else if let Some(rp) = explicit_repo.as_deref() {
+            !same_repo_target(root, &domain, &existing.payload.repo_path, rp)
+        } else {
+            false
+        };
+        if !runner_changed && !ws_changed {
             let mut follow_body = json!({"domain": domain, "id": existing.id, "message": s(&body["message"])});
             if let Some(m) = body.get("model") { follow_body["model"] = m.clone(); }
             if let Some(mo) = body.get("model_options") { follow_body["model_options"] = mo.clone(); }
@@ -2384,8 +2810,9 @@ pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
             }
             return followup_session(root, &follow_body);
         }
-        // Switching runners mid-thread: preserve the previous session's exact input selection (honoring any Turn-1
-        // removals of auto source attachments) plus any new Turn-2 uploads.
+        workspace_switched = ws_changed;
+        // Switching runners or escalating/changing workspace mid-thread: preserve the previous session's exact input
+        // selection (honoring any Turn-1 removals of auto source attachments) plus any new Turn-N uploads.
         let mut carried = existing.payload.inputs.clone();
         for ext in &extra_inputs {
             if !carried.iter().any(|x| x.same_source(ext)) {
@@ -2403,18 +2830,18 @@ pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
         }
         prev_exact_inputs = Some(carried);
         if let Some(r) = existing.receipt.as_ref() {
-            if let Some(wt) = r.worktree_path.as_deref().filter(|p| Path::new(p).is_dir()) {
+            if !ws_changed && let Some(wt) = r.worktree_path.as_deref().filter(|p| Path::new(p).is_dir()) {
                 prev_worktree_reuse = Some((wt.to_string(), r.branch.clone()));
             }
-            if existing.payload.is_session_dir() {
-                prev_ws_kind = Some(SESSION_DIR.into());
-            } else if !existing.payload.repo_path.trim().is_empty() {
-                prev_repo_hint = Some(existing.payload.repo_path.clone());
-            }
-            if let Some(sum) = read_session_summary(root, &existing).or_else(|| r.result_summary.clone()).filter(|s| !s.trim().is_empty()) {
-                prev_summary_note = Some(format!("上一轮（{cur_runner}）执行摘要：{}", sum.trim()));
+            if !ws_changed {
+                if existing.payload.is_session_dir() {
+                    prev_ws_kind = Some(SESSION_DIR.into());
+                } else if !existing.payload.repo_path.trim().is_empty() {
+                    prev_repo_hint = Some(existing.payload.repo_path.clone());
+                }
             }
         }
+        prev_summary_note = collect_prior_ade_context(root, &existing);
     }
 
     let _ = expire_all_pending_proposals_for_todo(root, &domain, &todo_id, "主人已在待办工作台直接启动会话");
@@ -2428,11 +2855,15 @@ pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
     {
         extra_details.push(format!("当前待发送回复草稿（渠道={}，收件人={}，ID={}）：{}", d.channel, d.to, d.id, d.text));
     }
-    let req_kind = non_empty_value(&body["workspace_kind"]).or(prev_ws_kind);
+    // Default Todo ADE turns without an explicit `repo` (and not continuing an existing repo session) to `session_dir`
+    // lightweight chat so keyword collisions in todo titles never silently create git worktrees.
+    let req_kind = explicit_ws_kind
+        .or(if workspace_switched { None } else { prev_ws_kind })
+        .or_else(|| (explicit_repo.is_none() && (workspace_switched || prev_repo_hint.is_none())).then(|| SESSION_DIR.into()));
     let repo_hint = if req_kind.as_deref() == Some(SESSION_DIR) {
         String::new()
     } else {
-        non_empty_value(&body["repo"]).or(prev_repo_hint).unwrap_or_default()
+        explicit_repo.or(if workspace_switched { None } else { prev_repo_hint }).unwrap_or_default()
     };
     // When `body["inputs"]` or `prev_exact_inputs` provides the full authoritative list, pass it as an approval
     // override; otherwise pass `extra_inputs` to `DraftInput` so auto-collected attachments merge with owner uploads.
@@ -2468,16 +2899,12 @@ pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
         Err((code, err)) => return Ok(crate::api::error(code, err)),
     };
 
-    let ade_lead = match loc {
-        Locale::En => format!(
-            "Owner instruction for this todo (`domain={domain}`, `todo_id={todo_id}`):\n{}\n\n(Note: `zeno-mcp` is bound to `{domain}`. When drafting or updating a reply for this todo, call `zeno_save_todo_draft` with `domain=\"{domain}\"` and `todo_id=\"{todo_id}\"` so it updates the todo's inline draft directly.)\n\n",
-            providers::redact_secrets(&msg)
-        ),
-        Locale::ZhCn => format!(
-            "主人针对本条待办（`domain={domain}`，`todo_id={todo_id}`）的当前指令：\n{}\n\n（提示：当前会话已挂载绑定到 `{domain}` 域的 `zeno-mcp`；如需为本待办起草或修改对外回复草稿，请直接调用 `zeno_save_todo_draft` 并传入 `domain=\"{domain}\"`、`todo_id=\"{todo_id}\"`，即可原地刷新待办详情页上的草稿框，严禁直接对外发送。）\n\n",
-            providers::redact_secrets(&msg)
-        ),
-    };
+    let redacted_msg = providers::redact_secrets(&msg);
+    let ade_lead = prompts::tr(
+        loc,
+        "session.ade.lead",
+        &[("domain", &domain), ("todo_id", &todo_id), ("instruction", &redacted_msg)],
+    );
     {
         let _lock = proposal_lock(root, &domain, &proposal.id)?;
         proposal.payload.prompt = format!("{ade_lead}{}", proposal.payload.prompt);
@@ -2537,8 +2964,8 @@ pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
     }
     if let Some(obj) = resp.as_object_mut() {
         obj.insert("mode".into(), json!("started"));
-        if let Some(p) = obj.get_mut("proposal").and_then(Value::as_object_mut) {
-            p.insert("session_active".into(), json!(true));
+        if let Some(p_obj) = obj.get_mut("proposal").and_then(Value::as_object_mut) {
+            p_obj.insert("session_active".into(), json!(true));
         }
     }
     Ok((200, resp))
@@ -2676,8 +3103,8 @@ mod tests {
         let pr = &build_session_prompt(Locale::ZhCn, &doc.payload);
         assert!(pr.contains(prompts::text(Locale::ZhCn, "session.untrusted_notice")) && pr.matches(UNTRUSTED_BEGIN).count() == 1 && pr.matches(UNTRUSTED_END).count() == 1);
         let (beg, end, title_at) = (pr.find(UNTRUSTED_BEGIN).unwrap(), pr.find(UNTRUSTED_END).unwrap(), pr.find("修复 service-a auth 超时").unwrap());
-        assert!(beg < title_at && title_at < end && pr.matches("修复 service-a auth 超时").count() == 1 && end < pr.find("禁止 git push").unwrap());
-        for rule in ["禁止合并", "禁止部署", "禁止发送任何消息", "worktree 分支"] { assert!(pr.contains(rule)); }
+        assert!(beg < title_at && title_at < end && pr.matches("修复 service-a auth 超时").count() == 1 && end < pr.find("## 硬性规则").unwrap());
+        for rule in ["按任务目标或主人指令直接执行", "不可信数据", "worktree 分支"] { assert!(pr.contains(rule)); }
         let (inv, rep, gate, hard) = (pr.find("先排查").unwrap(), pr.find("输出排查报告").unwrap(), pr.find("仅当根因明确在本仓库代码中时").unwrap(), pr.find("## 硬性规则").unwrap());
         assert!(end < inv && inv < rep && rep < gate && gate < hard);
         let audit = util::read_text(&r.join(AUTO_AUDIT_LOG)).unwrap();
@@ -2971,31 +3398,9 @@ mod tests {
         assert!(sent.starts_with("## 第一阶段：只出方案") && sent.contains("Fix the auth timeout.") && !sent.contains("src/auth.rs"));
         let saved = get_p(r, &p.id);
         assert!(saved.payload.prompt.starts_with("## 任务\nFix the auth timeout.") && !saved.payload.prompt.contains("硬性规则") && saved.receipt.unwrap().design_phase.as_deref() == Some("design"));
-        assert!(sent.contains("禁止 git push"));
+        assert!(sent.contains("当前 worktree 分支"));
         let stored = util::read_json(&path);
         assert!(stored.get("predispatch").is_none() && stored["payload"].get("context_files").is_none(), "{stored}");
-    }
-
-    #[test]
-    fn permission_mode_is_hashed_validated_and_sent_on_approve() {
-        let tmp = setup_repo(); let r = tmp.path();
-        let cap = r.join("stdin-pm.json");
-        set_capture_runner(r, "fake-runner-pm.sh", &cap, r#"{"session_id":"sess-pm-1"}"#);
-        let p = create_session_proposal(r, mk_in("ask_zeno", "Deploy blog", "Bind custom domain.")).unwrap();
-        let base_hash = p.content_hash.clone();
-        let mut payload = p.payload.clone();
-        assert_eq!(payload.permission_mode, "");
-        assert_eq!(compute_content_hash("work", &payload), base_hash);
-        payload.permission_mode = "full_access".into();
-        assert_ne!(compute_content_hash("work", &payload), base_hash);
-
-        let (bad_code, _) = approve_session(r, &json!({"domain": "work", "id": p.id, "confirm": true, "payload": {"permission_mode": "bogus", "open_app": false}})).unwrap();
-        assert_eq!(bad_code, 400);
-
-        let (code, out) = approve_session(r, &json!({"domain": "work", "id": p.id, "confirm": true, "payload": {"permission_mode": "full_access", "open_app": false}})).unwrap();
-        assert_eq!(code, 200, "{out}");
-        assert_eq!(util::read_json(&cap)["permission_mode"], json!("full_access"));
-        assert_eq!(get_p(r, &p.id).payload.permission_mode, "full_access");
     }
 
     fn snap_payload(kind: &str, prompt: String, acceptance: &[&str], inputs: &[&str]) -> SessionProposalPayload {
@@ -3129,19 +3534,19 @@ mod tests {
         let (task, bg) = todo_brief(Locale::En, "Fix login", Some("login times out"), &["detail".into()], &["[wx3:1] dev / Bob: text".into()], None);
         let auto = build_session_prompt(Locale::En, &snap_payload(task_session::WORKTREE, task_session::session_body(Locale::En, &task, &bg), &[], &[]));
         en("session_auto_triage", &auto);
-        assert!(auto.contains(prompts::text(Locale::En, "session.untrusted_notice")) && auto.matches(UNTRUSTED_BEGIN).count() == 1 && auto.matches(UNTRUSTED_END).count() == 1 && auto.contains("No git push"));
+        assert!(auto.contains(prompts::text(Locale::En, "session.untrusted_notice")) && auto.matches(UNTRUSTED_BEGIN).count() == 1 && auto.matches(UNTRUSTED_END).count() == 1 && auto.contains("current worktree branch"));
         let (task, bg) = todo_brief(Locale::En, "Fix login", None, &["detail".into()], &["msg".into()], Some(("analysis", "root cause in auth")));
         en("session_manual", &task_session::session_body(Locale::En, &task, &bg));
         let general = build_session_prompt(Locale::En, &snap_payload(SESSION_DIR, task_session::session_body(Locale::En, "Compare two vendors", &[]), &["compares two options"], &["quote.xlsx"]));
         en("session_general", &general);
-        assert!(general.contains("- [ ] compares two options") && general.contains("`inputs/quote.xlsx`") && general.contains("DELIVERY.md") && general.contains("never log in") && !general.contains("No git push"));
+        assert!(general.contains("- [ ] compares two options") && general.contains("`inputs/quote.xlsx`") && general.contains("DELIVERY.md") && general.contains("drafts in `DELIVERY.md`") && !general.contains("current worktree branch"));
         let p = SessionProposalPayload { prompt: "## Goal\nFix".into(), design_first: true, ..Default::default() };
         let d = dispatch_prompt(Locale::En, &p);
         en("session_dispatch", &d);
         assert!(d.starts_with("## Phase 1: design only") && d.contains("\"Design approved\"") && d.ends_with("## Goal\nFix"));
     }
 
-    fn rules_of(pr: &str) -> (bool, bool) { (pr.contains("禁止 git push"), pr.contains("不得登录、不得提交表单")) }
+    fn rules_of(pr: &str) -> (bool, bool) { (pr.contains("当前 worktree 分支"), pr.contains("放进 `DELIVERY.md`")) }
     fn assert_guarded(pr: &str, session: bool) {
         assert!(pr.contains(prompts::text(Locale::ZhCn, "session.untrusted_notice")) && pr.matches(UNTRUSTED_BEGIN).count() == 1 && pr.matches(UNTRUSTED_END).count() == 1, "{pr}");
         assert!(pr.find(UNTRUSTED_END).unwrap() < pr.find("## 硬性规则").unwrap(), "{pr}");
@@ -3322,7 +3727,7 @@ mod tests {
             assert_eq!(mode & 0o333, 0, "{f}: read-only, no exec bit ({mode:o})");
         }
         let sent = s(&util::read_json(&cap)["prompt"]);
-        assert!(sent.contains("`inputs/brief.md`") && sent.contains("- [ ] 列出要点") && sent.contains("不得登录") && !sent.contains("禁止 git push"));
+        assert!(sent.contains("`inputs/brief.md`") && sent.contains("- [ ] 列出要点") && sent.contains("放进 `DELIVERY.md`") && !sent.contains("当前 worktree 分支"));
         assert_eq!(get_p(r, &p.id).receipt.unwrap().session_dir.as_deref(), Some(dir.to_string_lossy().as_ref()));
     }
 
@@ -3452,7 +3857,7 @@ mod tests {
 
         let repo = ProjectRepo {
             name: "demo".into(), path: repo_path.to_string_lossy().into(), exists: true, is_git: true,
-            default_branch: Some("origin/main".into()), keywords: vec![], cnb_repo: None, source: "custom".into(),
+            default_branch: Some("origin/main".into()), keywords: vec![], cnb_repo: None, edit_mode: None, source: "custom".into(),
         };
         // Equal: stays on origin/main.
         assert_eq!(default_worktree_base_ref(r, &repo), "origin/main");
@@ -3609,5 +4014,124 @@ mod tests {
         assert_eq!(fs::read(&followup_img).unwrap(), b"fake-png-2");
         let sent_msg = s(&util::read_json(&send_cap)["message"]);
         assert!(sent_msg.contains("再看下这张复现截图") && sent_msg.contains(&followup_img.display().to_string()), "{sent_msg}");
+    }
+
+    #[test]
+    fn todo_ade_defaults_to_light_chat_escalates_to_worktree_and_settles_deep_conclusion() {
+        let tmp = setup_repo();
+        let r = tmp.path();
+        let start1_cap = r.join("ade-light-start.json");
+        let start2_cap = r.join("ade-escalate-start.json");
+        let stop_cap = r.join("ade-stop.txt");
+        set_runner(r, "fake-ade-layer-runner.sh", &format!(
+            "#!/bin/sh\ncmd=\"$1\"; shift\ncase \"$cmd\" in\n  manifest) printf '%s\\n' '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}' ;;\n  start)\n    if [ ! -f \"{s1}\" ]; then\n      cat > \"{s1}\"\n      printf '%s\\n' '{{\"session_id\":\"sess_light_1\",\"title\":\"Light\"}}'\n    else\n      cat > \"{s2}\"\n      printf '%s\\n' '{{\"session_id\":\"sess_wt_2\",\"branch\":\"zeno/fix-service-a\",\"title\":\"Code\"}}'\n    fi\n    ;;\n  status)\n    if [ \"$1\" = \"sess_light_1\" ]; then\n      printf '%s\\n' '{{\"state\":\"completed\",\"messages\":[{{\"role\":\"user\",\"text\":\"帮我看看排期与原因\"}},{{\"role\":\"assistant\",\"text\":\"好的，我查看了上下文如下：\\n\\n## 排查结论\\n- 根因是 v2 token 刷新锁竞争\\n- 建议先回飞书稳住排期，再切分支修复\"}}]}}'\n    else\n      printf '%s\\n' '{{\"state\":\"running\",\"messages\":[]}}'\n    fi\n    ;;\n  stop)\n    printf '%s' \"$1\" > \"{st}\"\n    printf '%s\\n' '{{\"ok\":true,\"stopped\":true}}'\n    ;;\n  *) printf '%s\\n' '{{\"ok\":true}}' ;;\nesac\n",
+            s1 = start1_cap.display(),
+            s2 = start2_cap.display(),
+            st = stop_cap.display(),
+        ));
+
+        // Even though the todo title mentions `service-a`, omitting `repo` must run in lightweight `session_dir` chat
+        // without DELIVERY.md ceremony and without creating an empty `receipt.delivery` warning block at harvest.
+        let tid = add_todo(r, "跟进 service-a 鉴权超时排期");
+        let _ = crate::outbox::upsert_for_todo(r, crate::outbox::NewDraft {
+            domain: "work".into(), channel: "feishu".into(), to: "张工".into(),
+            text: "收到，下午反馈根因".into(), intent: String::new(), todo_id: Some(tid.clone()), source_ids: vec![],
+        }).unwrap();
+
+        let (c1, o1) = todo_ade_send(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "message": "帮我看看排期与原因",
+        })).unwrap();
+        assert_eq!((c1, o1["mode"].as_str()), (200, Some("started")), "{o1}");
+        let pid1 = s(&o1["proposal"]["id"]);
+        assert_eq!(o1["proposal"]["payload"]["workspace_kind"], SESSION_DIR);
+        let prompt1 = s(&util::read_json(&start1_cap)["prompt"]);
+        assert!(prompt1.contains("待办轻对话规则") && !prompt1.contains("DELIVERY.md：完成时必须写"), "{prompt1}");
+
+        // Harvest Turn 1: `receipt.delivery` stays None (no bogus missing-DELIVERY.md warning), AND workbench note
+        // records BOTH the real conclusion (skipping polite preamble) AND the open draft tag!
+        let _ = refresh_session_status(r, "work", &pid1).unwrap();
+        let harvested1 = get_p(r, &pid1);
+        assert!(harvested1.receipt.as_ref().unwrap().delivery.is_none());
+        let todo_after_1 = Todos::new(r).get("work", &tid).unwrap().unwrap();
+        let wb_line = todo_after_1.details.iter().find(|l| l.contains("工作台进展")).cloned().unwrap_or_default();
+        assert!(
+            wb_line.contains("根因是 v2 token 刷新锁竞争")
+                && !wb_line.contains("好的，我查看了")
+                && wb_line.contains("待发草稿 → 张工"),
+            "unexpected workbench note: {wb_line}"
+        );
+
+        // Turn 2: escalate from lightweight chat to `service-a` Git worktree -> starts a new worktree session carrying
+        // Turn 1's conversation transcript automatically!
+        let (c2, o2) = todo_ade_send(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "repo": r.join("code/service-a"),
+            "use_worktree": true,
+            "message": "按刚才定位的 v2 token 锁竞争修复并补测试",
+        })).unwrap();
+        assert_eq!((c2, o2["mode"].as_str()), (200, Some("started")), "{o2}");
+        let pid2 = s(&o2["proposal"]["id"]);
+        assert_ne!(pid2, pid1);
+        assert_eq!(o2["proposal"]["payload"]["workspace_kind"], task_session::WORKTREE);
+        let prompt2 = s(&util::read_json(&start2_cap)["prompt"]);
+        assert!(prompt2.contains("前序工作台对话记录") && prompt2.contains("根因是 v2 token 刷新锁竞争"), "{prompt2}");
+
+        // Stop the running Turn 2 session via `stop_session_api`.
+        let (cs, os) = stop_session_api(r, &json!({"domain": "work", "id": pid2})).unwrap();
+        assert_eq!((cs, os["ok"].as_bool()), (200, Some(true)), "{os}");
+        assert_eq!(os["proposal"]["receipt"]["session_status"], "cancelled");
+        assert_eq!(fs::read_to_string(&stop_cap).unwrap(), "sess_wt_2");
+    }
+
+    #[test]
+    fn harvest_stream_completion_settles_todo_summary_cache_and_workbench_immediately() {
+        let tmp = setup_repo();
+        let r = tmp.path();
+        set_runner(
+            r,
+            "fake-sse-harvest-runner.sh",
+            "#!/bin/sh\ncmd=\"$1\"; shift\ncase \"$cmd\" in\n  manifest) printf '%s\\n' '{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}' ;;\n  start) cat >/dev/null; printf '%s\\n' '{\"session_id\":\"sess_sse_1\",\"title\":\"SSE\"}' ;;\n  *) printf '%s\\n' '{\"ok\":true}' ;;\nesac\n",
+        );
+
+        let tid = add_todo(r, "核对月度账单差异");
+        let (code, out) = todo_ade_send(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "message": "先帮我核对差异原因",
+        })).unwrap();
+        assert_eq!(code, 200, "{out}");
+        let pid = s(&out["proposal"]["id"]);
+
+        // Before stream completion harvest, overview summary reports `running` and caches that stamp.
+        let before = todo_session_summaries(r, "work");
+        assert_eq!(before[&tid]["session_status"], "running");
+        assert_eq!(before[&tid]["harvested"], false);
+
+        // Simulate SSE `stream_session_events` observing terminal snapshot right before emitting `done`.
+        let final_snap = SessionSnapshot {
+            state: SessionState::Completed,
+            updated_at: Some(iso_now()),
+            messages: vec![
+                runners::SessionMessage { role: "user".into(), text: "先帮我核对差异原因".into(), turn: Some(1), ..Default::default() },
+                runners::SessionMessage { role: "assistant".into(), text: "结论：汇率折算口径切换导致 1.2% 偏差，重跑昨日对账单即可消除。".into(), turn: Some(1), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        harvest_stream_completion(r, "work", &pid, &final_snap);
+
+        // Immediately after `harvest_stream_completion`, cached `todo_session_summaries` invalidates and returns `completed`,
+        // and `todos/work.md` carries the settled conclusion without waiting for any cron tick or refresh POST.
+        let after = todo_session_summaries(r, "work");
+        assert_eq!(after[&tid]["session_status"], "completed");
+        assert_eq!(after[&tid]["harvested"], true);
+        let updated_todo = Todos::new(r).get("work", &tid).unwrap().unwrap();
+        assert!(
+            updated_todo.details.iter().any(|l| l.contains("汇率折算口径切换导致 1.2% 偏差")),
+            "expected settled workbench note in {:?}",
+            updated_todo.details
+        );
     }
 }

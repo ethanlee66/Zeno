@@ -1,7 +1,6 @@
 //! Built-in Antigravity CLI (`agy`) task runner adapter.
-//! Strictly uses official documented CLI flags (`--input-format stream-json`, `--output-format stream-json`,
-//! `--disable-slash-commands`, `--sandbox`, `--mode`, `--settings`, `--resume`) and session-scoped sandbox
-//! settings. Never passes `--dangerously-skip-permissions` and never mutates global user settings.
+//! Runs normal execution turns in full-access mode (`--dangerously-skip-permissions`) and restricts
+//! Phase-1 `design_only` turns to read-only plan mode (`--sandbox --mode plan`). Never mutates global user settings.
 use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry, RUNNER_STRIP_ENV,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
@@ -87,63 +86,23 @@ fn discover_cli_models(root: &Path, bin: &Path) -> Vec<String> {
     items
 }
 
-/// External Git metadata dirs referenced by a git worktree's `.git` file (`commondir`, plus its
-/// per-worktree `gitdir` if not nested inside `commondir`). Skips dirs inside `workspace` and
-/// (when `workspace` is outside `root`) dirs inside Zeno's data root. Empty for normal repos and plain dirs.
-pub(crate) fn worktree_git_dirs(root: &Path, workspace: &Path) -> Vec<PathBuf> {
-    let dot_git = workspace.join(".git");
-    if !dot_git.is_file() { return vec![]; }
-    let Ok(raw) = fs::read_to_string(&dot_git) else { return vec![] };
-    let Some(target_raw) = raw.trim().strip_prefix("gitdir:").map(str::trim).filter(|s| !s.is_empty()) else {
-        return vec![];
-    };
-    let git_dir_raw = {
-        let p = PathBuf::from(target_raw);
-        if p.is_absolute() { p } else { workspace.join(p) }
-    };
-    let git_dir = crate::util::canonicalize(&git_dir_raw).unwrap_or(git_dir_raw);
-    let common_dir = fs::read_to_string(git_dir.join("commondir")).ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            let p = PathBuf::from(s);
-            let joined = if p.is_absolute() { p } else { git_dir.join(p) };
-            crate::util::canonicalize(&joined).unwrap_or(joined)
-        });
-    let root_canon = crate::util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let ws_canon = crate::util::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-    let fence_root = !ws_canon.starts_with(&root_canon);
-    let mut dirs: Vec<PathBuf> = vec![];
-    let mut push_ext = |p: PathBuf| {
-        if !p.is_dir() || p.starts_with(&ws_canon) { return; }
-        if fence_root && p.starts_with(&root_canon) { return; }
-        if dirs.iter().any(|d| p.starts_with(d)) { return; }
-        dirs.push(p);
-    };
-    if let Some(common) = common_dir {
-        push_ext(common);
-    }
-    push_ext(git_dir);
-    dirs
-}
+pub(crate) use super::worktree_mgr::worktree_git_dirs;
 
-/// Official session-scoped `--settings` JSON restricting `agy` to the target workspace while denying
-/// sensitive credential paths and (when the workspace is outside `root`) Zeno's data root.
-/// When `full_access` is enabled (and not `design_only`), mirrors `brain::providers::agy_chat_settings(FullAccess)`
-/// by disabling the terminal sandbox and allowing non-workspace access so browser CDP / network / deploy commands work.
+/// Session-scoped `--settings` JSON: full access during normal execution turns (`!design_only`),
+/// and read-only workspace/repo access when `design_only` is active.
 #[cfg(test)]
-pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only: bool, full_access: bool) -> Value {
-    build_session_settings_with_inputs(root, workspace, design_only, full_access, None)
+pub(crate) fn build_session_settings(root: &Path, workspace: &Path, design_only: bool) -> Value {
+    build_session_settings_with_mounts(root, workspace, design_only, None, &super::ScopedRepoMounts::default())
 }
 
-pub(crate) fn build_session_settings_with_inputs(
+pub(crate) fn build_session_settings_with_mounts(
     root: &Path,
     workspace: &Path,
     design_only: bool,
-    full_access: bool,
     inputs_dir: Option<&Path>,
+    mounts: &super::ScopedRepoMounts,
 ) -> Value {
-    if !design_only && full_access {
+    if !design_only {
         return json!({
             "agentMode": "",
             "allowNonWorkspaceAccess": true,
@@ -156,10 +115,21 @@ pub(crate) fn build_session_settings_with_inputs(
     }
     let ws = workspace.to_string_lossy().into_owned();
     let git_dirs = worktree_git_dirs(root, workspace);
-    let mut deny: Vec<String> = providers::chat_secret_paths(root)
-        .into_iter()
-        .flat_map(|p| [format!("read_file({p})"), format!("write_file({p})")])
-        .collect();
+    let mut secret_bases = vec![workspace.to_path_buf()];
+    for r in mounts.readonly_repos.iter().chain(&mounts.direct_write_repos) {
+        if !secret_bases.contains(r) { secret_bases.push(r.clone()); }
+    }
+    let mut deny: Vec<String> = Vec::new();
+    for secret in providers::chat_secret_paths(root) {
+        let reads = providers::agy_read_rules(&secret, &secret_bases);
+        let writes: Vec<String> = reads
+            .iter()
+            .filter_map(|r| r.strip_prefix("read_file(").map(|rest| format!("write_file({rest}")))
+            .collect();
+        for rule in reads.into_iter().chain(writes) {
+            if !deny.contains(&rule) { deny.push(rule); }
+        }
+    }
     let root_canon = crate::util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let ws_canon = crate::util::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
     let inputs_canon = inputs_dir.map(|d| (d.to_string_lossy().into_owned(), crate::util::canonicalize(d).unwrap_or_else(|_| d.to_path_buf())));
@@ -169,57 +139,42 @@ pub(crate) fn build_session_settings_with_inputs(
         deny.push(format!("read_file({r})"));
         deny.push(format!("write_file({r})"));
     }
-    let ws_canon_s = ws_canon.to_string_lossy().into_owned();
-    let push_ws = |allow: &mut Vec<String>, write: bool| {
-        allow.push(format!("read_file({ws})"));
-        if write { allow.push(format!("write_file({ws})")); }
-        if ws_canon_s != ws {
-            allow.push(format!("read_file({ws_canon_s})"));
-            if write { allow.push(format!("write_file({ws_canon_s})")); }
-        }
-        if let Some((raw_i, canon_i)) = &inputs_canon {
-            allow.push(format!("read_file({raw_i})"));
-            let cs = canon_i.to_string_lossy().into_owned();
-            if cs != *raw_i { allow.push(format!("read_file({cs})")); }
+    let push_ro_dir = |allow: &mut Vec<String>, p: &Path| {
+        let ps = p.to_string_lossy().into_owned();
+        let r_rule = format!("read_file({ps})");
+        if !allow.contains(&r_rule) { allow.push(r_rule); }
+        let canon = crate::util::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let cs = canon.to_string_lossy().into_owned();
+        if cs != ps {
+            let rc = format!("read_file({cs})");
+            if !allow.contains(&rc) { allow.push(rc); }
         }
     };
-    if design_only {
-        deny.extend(runtime::strings(&["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"]));
-        let mut allow = vec![];
-        push_ws(&mut allow, false);
-        for d in &git_dirs { allow.push(format!("read_file({})", d.display())); }
-        json!({
-            "toolPermission": "request-review",
-            "permissions": {
-                "allow": allow,
-                "deny": deny,
-            }
-        })
-    } else {
-        let mut allow = vec![];
-        push_ws(&mut allow, true);
-        for d in &git_dirs {
-            let ds = d.display();
-            allow.push(format!("read_file({ds})"));
-            allow.push(format!("write_file({ds})"));
+    let ws_canon_s = ws_canon.to_string_lossy().into_owned();
+    deny.extend(runtime::strings(&["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"]));
+    let mcp_schema_dir = expand("~/.gemini/antigravity-cli/mcp").to_string_lossy().into_owned();
+    let mut allow: Vec<String> = crate::legacy::MCP_SERVER_KEYS.iter().map(|k| format!("mcp({k}/*)")).collect();
+    allow.push(format!("read_file({mcp_schema_dir})"));
+    allow.push(format!("read_file({ws})"));
+    if ws_canon_s != ws {
+        allow.push(format!("read_file({ws_canon_s})"));
+    }
+    if let Some((raw_i, canon_i)) = &inputs_canon {
+        allow.push(format!("read_file({raw_i})"));
+        let cs = canon_i.to_string_lossy().into_owned();
+        if cs != *raw_i { allow.push(format!("read_file({cs})")); }
+    }
+    for d in &git_dirs { push_ro_dir(&mut allow, d); }
+    for d in &mounts.readonly_repos { push_ro_dir(&mut allow, d); }
+    for d in &mounts.direct_write_repos { push_ro_dir(&mut allow, d); }
+    json!({
+        "toolPermission": "request-review",
+        "allowNonWorkspaceAccess": false,
+        "permissions": {
+            "allow": allow,
+            "deny": deny,
         }
-        json!({
-            "toolPermission": "proceed-in-sandbox",
-            "enableTerminalSandbox": true,
-            "permissions": {
-                "allow": allow,
-                "deny": deny,
-            }
-        })
-    }
-}
-
-fn normalize_mode(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "auto" => "auto",
-        "plan" => "plan",
-        _ => "accept-edits",
-    }
+    })
 }
 
 pub(crate) fn build_turn_args(
@@ -227,30 +182,39 @@ pub(crate) fn build_turn_args(
     meta: &ManagedSessionMeta,
     bin: &Path,
     settings_path: &Path,
-    timeout_secs: u64,
 ) -> Vec<String> {
-    let cfg = runner_cfg(root);
-    let full_access = !meta.design_only
-        && super::effective_permission_mode(root, "agy", meta.permission_mode.as_deref()) == super::PERM_FULL_ACCESS;
-    let mode = if meta.design_only {
-        "plan"
-    } else {
-        normalize_mode(trim_opt(cfg["mode"].as_str()).unwrap_or("accept-edits"))
-    };
     let mut args = vec![
         bin.to_string_lossy().into_owned(),
         "--input-format".into(), "stream-json".into(),
         "--output-format".into(), "stream-json".into(),
         "--disable-slash-commands".into(),
-        "--print-timeout".into(), format!("{timeout_secs}s"),
+        "--print-timeout".into(), "0s".into(),
     ];
-    if full_access {
-        args.push("--dangerously-skip-permissions".into());
+    if meta.design_only {
+        args.extend(["--sandbox".into(), "--mode".into(), "plan".into()]);
     } else {
-        args.extend(["--sandbox".into(), "--mode".into(), mode.into()]);
+        args.push("--dangerously-skip-permissions".into());
     }
     args.extend(["--settings".into(), settings_path.to_string_lossy().into_owned()]);
-    for d in worktree_git_dirs(root, Path::new(&meta.workspace_path)) {
+    let mut add_dirs: Vec<PathBuf> = worktree_git_dirs(root, Path::new(&meta.workspace_path));
+    if let Some(wt) = trim_opt(meta.worktree_path.as_deref()).map(Path::new).filter(|p| p.is_dir()) {
+        if !add_dirs.iter().any(|d| d == wt) { add_dirs.push(wt.to_path_buf()); }
+        for gd in worktree_git_dirs(root, wt) {
+            if !add_dirs.contains(&gd) { add_dirs.push(gd); }
+        }
+    }
+    let mounts = super::scoped_repo_mounts(root, meta);
+    if let Some(slot) = mounts.worktree_slot {
+        if !add_dirs.contains(&slot) { add_dirs.push(slot); }
+    }
+    for d in mounts.direct_write_repos
+        .into_iter()
+        .chain(mounts.readonly_repos)
+        .chain(mounts.readonly_repo_git_dirs)
+    {
+        if !add_dirs.contains(&d) { add_dirs.push(d); }
+    }
+    for d in add_dirs {
         args.extend(["--add-dir".into(), d.to_string_lossy().into_owned()]);
     }
     if let Some(idir) = trim_opt(meta.inputs_dir.as_deref()).filter(|p| Path::new(p).is_dir()) {
@@ -284,9 +248,11 @@ pub(crate) fn build_turn_args(
 #[derive(Debug, Default)]
 pub(crate) struct AgyTurnParsed {
     pub conv_id: Option<String>,
+    pub resolved_model: Option<String>,
     pub text: Option<String>,
     pub err: Option<String>,
     pub saw_success: bool,
+    pub print_timeout: bool,
     pub denied_actions: Vec<String>,
 }
 
@@ -313,21 +279,31 @@ pub(crate) fn extract_denied_actions(val: &Value) -> Vec<String> {
 }
 
 pub(crate) fn parse_agy_stream_json(stdout: &str) -> AgyTurnParsed {
-    let (mut conv_id, mut result_text, mut streamed, mut err, mut saw_success) = (None, None, String::new(), None, false);
+    let (mut conv_id, mut resolved_model, mut result_text, mut streamed, mut err, mut saw_success, mut print_timeout) =
+        (None, None, None, String::new(), None, false, false);
     let mut denied_actions = vec![];
     for line in stdout.lines().map(str::trim).filter(|l| l.starts_with('{')) {
         let Ok(doc) = serde_json::from_str::<Value>(line) else { continue };
         if conv_id.is_none() {
             conv_id = first_str(&doc, &["conversation_id", "conversationId", "session_id"])
                 .or_else(|| first_str(&doc["init"], &["conversation_id", "conversationId", "session_id"]))
+                .or_else(|| first_str(&doc["step_update"], &["conversation_id", "conversationId", "session_id"]))
                 .or_else(|| first_str(&doc["result"], &["conversation_id", "conversationId", "session_id"]))
                 .map(str::to_string);
+        }
+        if resolved_model.is_none()
+            && let Some(m) = first_str(&doc["init"], &["model"]).map(str::trim).filter(|m| !m.is_empty())
+        {
+            resolved_model = Some(m.to_string());
         }
         let ev = s(&doc["event"]);
         if ev == "result" || doc["result"].is_object() {
             let res = if doc["result"].is_object() { &doc["result"] } else { &doc };
             let status = s(&res["status"]).to_ascii_uppercase();
             if status == "SUCCESS" || status == "OK" { saw_success = true; }
+            if s(&res["finished_reason"]).eq_ignore_ascii_case("print_timeout") {
+                print_timeout = true;
+            }
             if let Some(r) = first_str(res, &["response", "text", "content"]).map(str::trim).filter(|t| !t.is_empty()) {
                 result_text = Some(r.to_string());
             }
@@ -336,6 +312,13 @@ pub(crate) fn parse_agy_stream_json(stdout: &str) -> AgyTurnParsed {
             }
             if !status.is_empty() && status != "SUCCESS" && status != "OK" {
                 err = first_str(res, &["error", "message"]).map(str::to_string).or(Some(format!("agy 返回状态 {status}")));
+            }
+        } else if ev == "step_update" {
+            let su = &doc["step_update"];
+            if su["step_type"] == "agent_response"
+                && let Some(chunk) = su["text_delta"].as_str().filter(|t| !t.is_empty())
+            {
+                streamed.push_str(chunk);
             }
         } else if ev == "error" {
             err = first_str(&doc, &["error", "message"])
@@ -348,7 +331,7 @@ pub(crate) fn parse_agy_stream_json(stdout: &str) -> AgyTurnParsed {
         }
     }
     let text = result_text.or_else(|| (!streamed.trim().is_empty()).then(|| streamed.trim().to_string()));
-    AgyTurnParsed { conv_id, text, err, saw_success, denied_actions }
+    AgyTurnParsed { conv_id, resolved_model, text, err, saw_success, print_timeout, denied_actions }
 }
 
 pub fn execute_turn(
@@ -362,23 +345,22 @@ pub fn execute_turn(
     let bin = find_binary(root)?;
     let cwd = PathBuf::from(&meta.workspace_path);
     let settings_path = stdout_log.with_extension("agy-settings.json");
-    let full_access = !meta.design_only
-        && super::effective_permission_mode(root, "agy", meta.permission_mode.as_deref()) == super::PERM_FULL_ACCESS;
     let inputs_path = trim_opt(meta.inputs_dir.as_deref()).map(Path::new).filter(|p| p.is_dir());
-    let settings = build_session_settings_with_inputs(root, &cwd, meta.design_only, full_access, inputs_path);
+    let mounts = super::scoped_repo_mounts(root, meta);
+    let settings = build_session_settings_with_mounts(
+        root,
+        &cwd,
+        meta.design_only,
+        inputs_path,
+        &mounts,
+    );
     util::write_json(&settings_path, &settings)?;
     runtime::register_cleanup_file(&settings_path);
-    let timeout = managed_cli::timeout_secs(root);
-    let args = build_turn_args(root, meta, &bin, &settings_path, timeout);
+    let args = build_turn_args(root, meta, &bin, &settings_path);
     let stdin_payload = format!("{}\n", json!({"event": "user", "message": {"content": prompt}}));
-    let rec = Arc::clone(recorder);
-    let ctl = runtime::RunControl {
-        on_stdout_line: Some(Arc::new(move |line: &str| { rec.on_stdout_line(line); true })),
-        ..Default::default()
-    };
-    let (env, strip_env) = super::session_env_and_strip(root, meta.domain.as_deref());
+    let (env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
     let mut temp_mcp_cfg: Option<(PathBuf, bool)> = None;
-    if let Some(spec) = super::bound_mcp_spec(root, meta.domain.as_deref()) {
+    if let Some(spec) = super::bound_mcp_spec_for_meta(root, meta) {
         let ws_mcp = cwd.join(".agents/mcp_config.json");
         if !providers::agy_global_has_zeno() && !ws_mcp.exists() {
             let had_dir = cwd.join(".agents").exists();
@@ -388,16 +370,9 @@ pub fn execute_turn(
             }
         }
     }
-    let out = runtime::run_controlled(
-        root,
-        &args,
-        (timeout + 30) as f64,
-        Some(&cwd),
-        Some(&stdin_payload),
-        &env,
-        strip_env,
-        &ctl,
-    );
+    let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
+        runtime::run_controlled(root, &args, 0.0, Some(&cwd), Some(&stdin_payload), &env, strip_env, ctl)
+    });
     if let Some((ws_mcp, had_dir)) = temp_mcp_cfg {
         runtime::unregister_cleanup_file(&ws_mcp);
         let _ = fs::remove_file(&ws_mcp);
@@ -406,7 +381,22 @@ pub fn execute_turn(
     runtime::unregister_cleanup_file(&settings_path);
     let _ = fs::remove_file(&settings_path);
     let _ = fs::write(stderr_log, &out.stderr);
+    let usage = providers::cli_usage("agy", &out.stdout);
     let parsed = parse_agy_stream_json(&out.stdout);
+    let resolved_model = parsed.resolved_model.or_else(|| meta.model.clone());
+    if out.code == runtime::CANCELLED_EXIT_CODE
+        || managed_cli::is_turn_cancelled(root, &meta.session_id, meta.turn_count.max(1))
+    {
+        return Ok(TurnOutput {
+            ok: false,
+            cancelled: true,
+            native_session_id: parsed.conv_id,
+            assistant_text: parsed.text,
+            error: None,
+            usage,
+            resolved_model,
+        });
+    }
     if out.code != 0 || (parsed.err.is_some() && !parsed.saw_success) {
         let detail = parsed.err.unwrap_or_else(|| {
             let raw = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
@@ -414,18 +404,38 @@ pub fn execute_turn(
         });
         return Ok(TurnOutput {
             ok: false,
+            cancelled: false,
             native_session_id: parsed.conv_id,
             assistant_text: parsed.text,
             error: Some(format!("agy 执行失败（exit {}）：{detail}", out.code)),
+            usage,
+            resolved_model,
         });
     }
     if !parsed.saw_success {
         // Parity with `brain::providers`: exit 0 without a SUCCESS result event is a truncated / aborted turn.
         return Ok(TurnOutput {
             ok: false,
+            cancelled: false,
             native_session_id: parsed.conv_id,
             assistant_text: parsed.text,
             error: Some(format!("agy 未返回最终结果（exit {}）", out.code)),
+            usage,
+            resolved_model,
+        });
+    }
+    let timed_out = parsed.print_timeout || out.stderr.contains("reason\":\"print_timeout\"") || out.stderr.contains("print timeout after");
+    if timed_out {
+        return Ok(TurnOutput {
+            ok: false,
+            cancelled: false,
+            native_session_id: parsed.conv_id,
+            assistant_text: parsed.text,
+            error: Some(
+                "单轮执行触发了 CLI 超时中断，当前回合已安全暂停；已产生的工作区改动与会话上下文均完整保留，直接发送一条跟进消息即可继续收尾。".into()
+            ),
+            usage,
+            resolved_model,
         });
     }
     if parsed.text.is_none() {
@@ -442,16 +452,22 @@ pub fn execute_turn(
         };
         return Ok(TurnOutput {
             ok: false,
+            cancelled: false,
             native_session_id: parsed.conv_id,
             assistant_text: None,
             error: Some(error),
+            usage,
+            resolved_model,
         });
     }
     Ok(TurnOutput {
         ok: true,
+        cancelled: false,
         native_session_id: parsed.conv_id,
         assistant_text: parsed.text,
         error: None,
+        usage,
+        resolved_model,
     })
 }
 
@@ -522,5 +538,9 @@ impl TaskRunner for AgyRunner {
 
     fn send_followup(&self, root: &Path, session_id: &str, message: &str) -> Result<Value> {
         managed_cli::send_followup(root, session_id, message)
+    }
+
+    fn stop_session(&self, root: &Path, session_id: &str) -> Result<Value> {
+        managed_cli::stop_session(root, session_id)
     }
 }

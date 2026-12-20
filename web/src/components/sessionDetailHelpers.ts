@@ -46,11 +46,13 @@ const TOOL_ICON: Record<string, StepIconKind> = {
   list_dir: "read", search_web: "read", websearch: "read", read_url_content: "read", webfetch: "read",
   get_todos: "read", search_messages: "read", search_wechat: "read", get_message_context: "read",
   get_inbox: "read", get_artifacts: "read", list_domains: "read", status: "read", calendar_events: "read",
-  search_history: "read", search_notes: "read", read_note: "read",
+  search_history: "read", search_notes: "read", read_note: "read", get_setup: "read",
   write_file: "write", write: "write", edit_file: "write", edit: "write", multiedit: "write",
+  file_change: "write", configure_domains: "write", configure_source: "write",
   add_todo: "write", complete_todo: "write", update_todo: "write", attach_artifact: "write",
   draft_reply: "write", save_todo_draft: "write", save_note: "write",
-  run_command: "run", bash: "run", sync: "run", propose_task_session: "run", propose_task_group: "run",
+  run_command: "run", bash: "run", command_execution: "run", prepare_worktree: "run", test_source: "run",
+  sync: "run", propose_task_session: "run", propose_task_group: "run",
   spawn_agent: "run", daily_triage: "run",
   invoke_subagent: "think", update_steps: "think", agent: "think", task: "think", todowrite: "think",
   propose_memory: "think", propose_skill: "think",
@@ -147,6 +149,22 @@ export function buildTurnGroups(events: SessionEventRecord[], sessionActive: boo
     const group = ensureTurn(ev.turn);
     if (ev.kind === "turn_start") {
       if (ev.text?.trim() && !group.promptPreview) group.promptPreview = ev.text.trim();
+      continue;
+    }
+    if (ev.kind === "turn_end") {
+      const failed = ev.ok === false;
+      for (const item of group.items) {
+        if (item.kind === "tool" && item.status === "running") {
+          item.status = failed ? "error" : "done";
+        }
+      }
+      const errText = failed ? ev.text?.trim() : "";
+      if (errText) {
+        const last = group.items[group.items.length - 1];
+        if (!(last && last.kind === "error" && last.text === errText)) {
+          group.items.push({ kind: "error", id: `turn-error-${ev.seq}`, seq: ev.seq, ts: ev.ts, text: errText });
+        }
+      }
       continue;
     }
     if (ev.kind === "tool_start") {

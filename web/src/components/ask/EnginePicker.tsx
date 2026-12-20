@@ -8,9 +8,10 @@ import { formatModelDisplay, formatTriggerLabel, getAccessBoundary, getEffortDis
 import { effortAllowed, findEngineOption } from "./useAskZeno";
 
 const FAVORITES_KEY = "zeno.ask.favoriteModels";
-const PERMISSION_MODES: ChatPermissionMode[] = ["review", "full_access"];
+const PERMISSION_MODES: ChatPermissionMode[] = ["sandbox", "review", "full_access"];
 const optKey = (o: Pick<ChatEngineOption, "engine" | "provider">) => `${o.engine}:${o.provider}`;
-const providerTag = (o: ChatEngineOption) => (o.provider === "agy" ? "Agy" : o.provider === "claude" ? "Claude" : o.label);
+const providerTag = (o: ChatEngineOption) =>
+  o.provider === "agy" ? "Agy" : o.provider === "claude" ? "Claude" : o.provider === "codex" ? "Codex" : o.provider === "opencode" ? "OpenCode" : o.label;
 
 export interface EnginePickerProps {
   engines: ChatEngines | null; value: ChatEnginePref | null; onChange: (next: ChatEnginePref) => void;
@@ -78,7 +79,7 @@ export function EnginePicker({
 
   const showEffort = current ? effortAllowed(current, value.model) : false;
   const activeEffort = showEffort && value.effort ? getEffortDisplay(value.effort) : null;
-  const effectivePermissionMode = chatPermissionMode ?? engines.chat_permission_mode ?? "review";
+  const effectivePermissionMode = chatPermissionMode ?? engines.chat_permission_mode ?? "full_access";
   const isLocalCli = current?.engine === "local_cli";
   const isFullAccess = isLocalCli && effectivePermissionMode === "full_access";
   const accessInfo = getAccessBoundary(current, effectivePermissionMode);
@@ -89,8 +90,20 @@ export function EnginePicker({
     isLocalCli ? accessInfo.shortLabel : null,
   ].filter(Boolean).join(" · ");
 
-  const AccessIcon = accessInfo.tone === "full_access" ? ShieldAlert : accessInfo.tone === "approval" ? ShieldCheck : accessInfo.tone === "fast" ? Zap : Shield;
-  const accessIconCls = accessInfo.tone === "full_access" ? "text-amber-600" : accessInfo.tone === "fast" ? "text-amber-500" : "text-stone-500";
+  const AccessIcon = accessInfo.tone === "full_access"
+    ? ShieldAlert
+    : accessInfo.tone === "approval" || accessInfo.tone === "sandbox"
+      ? ShieldCheck
+      : accessInfo.tone === "fast"
+        ? Zap
+        : Shield;
+  const accessIconCls = accessInfo.tone === "full_access"
+    ? "text-amber-600"
+    : accessInfo.tone === "sandbox"
+      ? "text-emerald-600"
+      : accessInfo.tone === "fast"
+        ? "text-amber-500"
+        : "text-stone-500";
 
   const footerLeft = showEffort && value.effort ? (
     <Tooltip content={t.clearEffortTip}>
@@ -162,20 +175,23 @@ export function EnginePicker({
             align="end"
             sideOffset={14}
             className={`z-[70] max-w-[calc(100vw-24px)] rounded-xl border border-border-default bg-white text-stone-900 shadow-xl ${
-              isLocalCli && onSelectPermissionMode ? "w-[196px] space-y-0.5 p-1.5" : "w-[232px] space-y-1 p-2.5"
+              isLocalCli && onSelectPermissionMode ? "w-[224px] space-y-0.5 p-1.5" : "w-[232px] space-y-1 p-2.5"
             }`}
           >
             {isLocalCli && onSelectPermissionMode ? (
               PERMISSION_MODES.map((modeId) => {
                 const selected = effectivePermissionMode === modeId;
                 const isFullOpt = modeId === "full_access";
-                const ItemIcon = isFullOpt ? ShieldAlert : value.provider === "claude" ? ShieldCheck : Shield;
+                const isSandboxOpt = modeId === "sandbox";
+                const ItemIcon = isFullOpt ? ShieldAlert : isSandboxOpt || value.provider === "claude" ? ShieldCheck : Shield;
                 const label = tp.modes[modeId].label;
                 const hint = isFullOpt
                   ? tp.modes.full_access.short
-                  : value.provider === "claude"
-                    ? tp.modes.review.short
-                    : tp.modes.review.shortReadonly;
+                  : isSandboxOpt
+                    ? tp.modes.sandbox.short
+                    : value.provider === "claude"
+                      ? tp.modes.review.short
+                      : tp.modes.review.shortReadonly;
                 return (
                   <button
                     key={modeId}
@@ -196,7 +212,7 @@ export function EnginePicker({
                         : "text-stone-700 hover:bg-pill"
                     }`}
                   >
-                    <ItemIcon className={`h-4 w-4 shrink-0 ${isFullOpt ? "text-amber-600" : "text-stone-500"}`} />
+                    <ItemIcon className={`h-4 w-4 shrink-0 ${isFullOpt ? "text-amber-600" : isSandboxOpt ? "text-emerald-600" : "text-stone-500"}`} />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sub font-medium leading-5">{label}</div>
                       <div className="truncate text-xs leading-4 text-stone-500">{hint}</div>

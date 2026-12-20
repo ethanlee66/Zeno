@@ -178,9 +178,23 @@ pub fn stream_chat<F: FnMut(&str)>(
     stream_chat_cancellable(root, cfg, system, messages, tools, on_delta, &|| false)
 }
 
+pub enum FastStreamDelta<'a> {
+    Text(&'a str),
+    Thinking(&'a str),
+}
+
 pub fn stream_chat_cancellable<F: FnMut(&str)>(
     root: &Path, cfg: &FastBrainConfig, system: &str, messages: &[ChatTurnMessage],
     tools: &[ChatToolDef], mut on_delta: F, cancel: &dyn Fn() -> bool,
+) -> Result<FastChatResponse> {
+    stream_chat_with_thinking(root, cfg, system, messages, tools, |ev| {
+        if let FastStreamDelta::Text(t) = ev { on_delta(t); }
+    }, cancel)
+}
+
+pub fn stream_chat_with_thinking<F: FnMut(FastStreamDelta<'_>)>(
+    root: &Path, cfg: &FastBrainConfig, system: &str, messages: &[ChatTurnMessage],
+    tools: &[ChatToolDef], mut on_event: F, cancel: &dyn Fn() -> bool,
 ) -> Result<FastChatResponse> {
     let (base, model) = (effective_base_url(cfg), effective_model(cfg));
     if cancel() { return Ok(FastChatResponse::cancelled(String::new(), model, TokenUsage::default())); }
@@ -191,9 +205,9 @@ pub fn stream_chat_cancellable<F: FnMut(&str)>(
     let client = build_http_client(root, &base, cfg.timeout_seconds)?;
     let req = StreamReq { client: &client, base: &base, model: &model, api_key: api_key.as_deref(), system, messages, tools };
     match cfg.provider.as_str() {
-        "anthropic" => stream_anthropic(&req, &mut on_delta, cancel),
-        "gemini" => stream_gemini(&req, &mut on_delta, cancel),
-        _ => stream_openai(&req, &mut on_delta, cancel),
+        "anthropic" => stream_anthropic(&req, &mut on_event, cancel),
+        "gemini" => stream_gemini(&req, &mut on_event, cancel),
+        _ => stream_openai(&req, &mut on_event, cancel),
     }
 }
 
@@ -258,7 +272,7 @@ fn push_grouped_user_block(msgs: &mut Vec<Value>, field: &str, block: Value, mat
     }
 }
 
-fn stream_openai(req: &StreamReq<'_>, on_delta: &mut dyn FnMut(&str), cancel: &dyn Fn() -> bool) -> Result<FastChatResponse> {
+fn stream_openai(req: &StreamReq<'_>, on_event: &mut dyn FnMut(FastStreamDelta<'_>), cancel: &dyn Fn() -> bool) -> Result<FastChatResponse> {
     let endpoint = if req.base.ends_with("/chat/completions") { req.base.into() } else { format!("{}/chat/completions", req.base) };
     let mut wire_msgs: Vec<Value> = (!req.system.trim().is_empty()).then(|| json!({"role": "system", "content": req.system})).into_iter().collect();
     for m in req.messages {
@@ -311,7 +325,10 @@ fn stream_openai(req: &StreamReq<'_>, on_delta: &mut dyn FnMut(&str), cancel: &d
         if doc["usage"].is_object() { usage = TokenUsage::from_openai(&doc["usage"]); }
         else if doc["choices"][0]["usage"].is_object() { usage = TokenUsage::from_openai(&doc["choices"][0]["usage"]); }
         let delta = &doc["choices"][0]["delta"];
-        if let Some(txt) = delta["content"].as_str().filter(|s| !s.is_empty()) { full_text.push_str(txt); on_delta(txt); }
+        if let Some(think) = delta["reasoning_content"].as_str().or_else(|| delta["reasoning"].as_str()).filter(|s| !s.is_empty()) {
+            on_event(FastStreamDelta::Thinking(think));
+        }
+        if let Some(txt) = delta["content"].as_str().filter(|s| !s.is_empty()) { full_text.push_str(txt); on_event(FastStreamDelta::Text(txt)); }
         for (pos, tc) in array(&delta["tool_calls"]).iter().enumerate() {
             let e = partial_tools.entry(tc["index"].as_u64().map(|n| n as usize).unwrap_or(pos)).or_default();
             if let Some(id) = tc["id"].as_str().filter(|s| !s.is_empty()) { e.0 = id.into(); }
@@ -323,7 +340,7 @@ fn stream_openai(req: &StreamReq<'_>, on_delta: &mut dyn FnMut(&str), cancel: &d
     Ok(FastChatResponse::finish(cancelled, full_text, finalize_tool_calls(partial_tools, "call"), resolved_model, usage))
 }
 
-fn stream_anthropic(req: &StreamReq<'_>, on_delta: &mut dyn FnMut(&str), cancel: &dyn Fn() -> bool) -> Result<FastChatResponse> {
+fn stream_anthropic(req: &StreamReq<'_>, on_event: &mut dyn FnMut(FastStreamDelta<'_>), cancel: &dyn Fn() -> bool) -> Result<FastChatResponse> {
     let endpoint = if req.base.ends_with("/v1/messages") { req.base.into() }
         else if req.base.ends_with("/v1") { format!("{}/messages", req.base) }
         else { format!("{}/v1/messages", req.base) };
@@ -372,7 +389,9 @@ fn stream_anthropic(req: &StreamReq<'_>, on_delta: &mut dyn FnMut(&str), cancel:
             "content_block_delta" => {
                 let (idx, d) = (doc["index"].as_u64().unwrap_or(0) as usize, &doc["delta"]);
                 if d["type"] == "text_delta" {
-                    if let Some(txt) = d["text"].as_str().filter(|s| !s.is_empty()) { full_text.push_str(txt); on_delta(txt); }
+                    if let Some(txt) = d["text"].as_str().filter(|s| !s.is_empty()) { full_text.push_str(txt); on_event(FastStreamDelta::Text(txt)); }
+                } else if d["type"] == "thinking_delta" {
+                    if let Some(think) = d["thinking"].as_str().filter(|s| !s.is_empty()) { on_event(FastStreamDelta::Thinking(think)); }
                 } else if d["type"] == "input_json_delta" {
                     if let (Some(e), Some(part)) = (blocks.get_mut(&idx), d["partial_json"].as_str()) { e.2.push_str(part); }
                 }
@@ -385,7 +404,7 @@ fn stream_anthropic(req: &StreamReq<'_>, on_delta: &mut dyn FnMut(&str), cancel:
     Ok(FastChatResponse::finish(cancelled, full_text, finalize_tool_calls(blocks, "ant"), resolved_model, usage))
 }
 
-fn stream_gemini(req: &StreamReq<'_>, on_delta: &mut dyn FnMut(&str), cancel: &dyn Fn() -> bool) -> Result<FastChatResponse> {
+fn stream_gemini(req: &StreamReq<'_>, on_event: &mut dyn FnMut(FastStreamDelta<'_>), cancel: &dyn Fn() -> bool) -> Result<FastChatResponse> {
     let prefix = if req.base.ends_with("/v1beta") { req.base.into() } else { format!("{}/v1beta", req.base) };
     let endpoint = format!("{prefix}/models/{}:streamGenerateContent?alt=sse", req.model);
     let mut contents: Vec<Value> = vec![];
@@ -419,7 +438,11 @@ fn stream_gemini(req: &StreamReq<'_>, on_delta: &mut dyn FnMut(&str), cancel: &d
         if doc["usageMetadata"].is_object() { usage = TokenUsage::from_gemini(&doc["usageMetadata"]); }
         if let Some(m) = doc["modelVersion"].as_str().filter(|s| !s.is_empty()) { resolved_model = m.into(); }
         for part in array(&doc["candidates"][0]["content"]["parts"]) {
-            if let Some(txt) = part["text"].as_str().filter(|s| !s.is_empty()) { full_text.push_str(txt); on_delta(txt); }
+            if part["thought"] == true {
+                if let Some(think) = part["text"].as_str().filter(|s| !s.is_empty()) { on_event(FastStreamDelta::Thinking(think)); }
+            } else if let Some(txt) = part["text"].as_str().filter(|s| !s.is_empty()) {
+                full_text.push_str(txt); on_event(FastStreamDelta::Text(txt));
+            }
             if part["functionCall"].is_object() {
                 let name = s(&part["functionCall"]["name"]);
                 if !name.is_empty() {

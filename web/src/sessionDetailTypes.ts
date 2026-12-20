@@ -1,4 +1,4 @@
-import type { ActionProposal } from "./types";
+import type { ActionProposal, TaskInputRef } from "./types";
 
 export interface SessionEventRecord {
   seq: number;
@@ -27,6 +27,8 @@ export interface SessionProgressSummary {
 export interface SessionMessageItem {
   role: string;
   text: string;
+  turn?: number;
+  inputs?: TaskInputRef[];
 }
 
 export interface SessionSnapshotData {

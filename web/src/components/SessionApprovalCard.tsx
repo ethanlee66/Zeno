@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, AlertCircle, CheckCircle2, ChevronDown, Cpu, ExternalLink, FolderGit2, FolderOpen, GitBranch, Loader2, OctagonX, Paperclip, Plus, RefreshCw, RotateCcw, ShieldAlert, SlidersHorizontal, Terminal, X } from "lucide-react";
+import { Activity, AlertCircle, CheckCircle2, ChevronDown, Cpu, ExternalLink, FolderGit2, FolderOpen, GitBranch, Loader2, OctagonX, Paperclip, Plus, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, X } from "lucide-react";
 import { ApiError, approveSessionProposal, type SessionApprovePayload, type TaskInputParam, fetchSessionProposalStatus, openSessionExternal, rejectSessionProposal, stopAutoCard } from "../api";
 import { zenoReaction } from "../configBus";
 import { useT } from "../i18n";
-import type { ActionProposal, DomainRepo, ModelSource, RunnerModelsResponse, RunnerPermissionMode, TaskInputRef, TaskType } from "../types";
+import type { ActionProposal, DomainRepo, ModelSource, RunnerModelsResponse, TaskInputRef, TaskType } from "../types";
 import { useDomains } from "../domains";
 import { errMsg, readJsonStorage, useAllDomainRepos, useDomainRepos, writeJsonStorage } from "../utils/common";
 import { stripMarkdownToPlain } from "../utils/richText";
@@ -47,7 +47,7 @@ export interface GroupMemberProps {
 }
 
 interface SessionFormState {
-  repoPath: string; title: string; prompt: string; useWorktree: boolean; baseRef: string; branch: string; openApp: boolean; moveTodo: boolean; designFirst: boolean; permissionMode: RunnerPermissionMode | "";
+  repoPath: string; title: string; prompt: string; useWorktree: boolean; baseRef: string; branch: string; openApp: boolean; moveTodo: boolean; designFirst: boolean;
   /** Task sessions: run in the card's own session folder instead of a repo / directory. */
   session: boolean; acceptance: string[]; inputs: TaskInputRef[];
   /** Owner's picks for ambiguous source attachments: note key → attachment id. */
@@ -72,7 +72,7 @@ const sourceKey = (source: ModelSource | undefined, type: TaskType) => {
 const formFromProposal = (p: ActionProposal): SessionFormState => ({
   repoPath: p.payload.repo_path, title: plainTitle(p.payload.title), prompt: p.payload.prompt,
   useWorktree: p.payload.use_worktree, baseRef: p.payload.base_ref ?? "", branch: p.payload.branch ?? "",
-  openApp: p.payload.open_app, moveTodo: p.payload.move_todo_to_active, designFirst: p.payload.design_first ?? false, permissionMode: p.payload.permission_mode ?? "",
+  openApp: p.payload.open_app, moveTodo: p.payload.move_todo_to_active, designFirst: p.payload.design_first ?? false,
   session: isOwnSessionDir(p), acceptance: p.payload.acceptance ?? [], inputs: p.payload.inputs ?? [], picks: {},
 });
 /** Workspace picker value: the session-folder option, the custom-path option, or the selected repo. */
@@ -218,8 +218,6 @@ export function SessionApprovalCard({
   const activeProv = (runnerModels?.providers ?? []).find((p) => p.id === modelSelection.provider);
   const activeOptDesc = activeProv?.models.find((m) => m.id === modelSelection.model)?.option ?? activeProv?.models.find((m) => m.option)?.option ?? null;
   const supportsOpenExternal = Boolean(runnerModels?.capabilities?.supports_open_external);
-  const runnerPermMode = runnerModels?.runners?.find((r) => r.id === runnerModels.runner_id)?.permission_mode ?? null;
-  const effectiveFullAccess = form.permissionMode ? form.permissionMode === "full_access" : runnerPermMode === "full_access";
 
   function handleRepoChange(nextPath: string) {
     // A new target never inherits the previous repo's base ref; worktree follows whether it is git.
@@ -256,7 +254,6 @@ export function SessionApprovalCard({
             model_options: cleanProvider && cleanModel && optId && optVal ? { [optId]: optVal } : {},
           } : {}),
           open_app: form.openApp, move_todo_to_active: form.moveTodo,
-          ...(form.permissionMode ? { permission_mode: form.permissionMode } : {}),
           ...(taskSession ? { acceptance: cleanAcceptance(form.acceptance), inputs: form.inputs.map(inputParam) } : {}),
           ...(taskSession && Object.keys(form.picks).length > 0 ? { attachment_picks: Object.entries(form.picks).map(([key, attachment_id]) => ({ key, attachment_id })) } : {}),
       },
@@ -420,7 +417,6 @@ export function SessionApprovalCard({
   const canOpenExternal = executedRunner ? executedRunner.capabilities.supports_open_external : supportsOpenExternal;
   const showAutoDraftChip = isAuto && showContext;
   const showSpawnChip = isSpawn && statusKey !== "spawn_queued";
-  const showFullAccessChip = editable && !spawnLocked && runnerPermMode !== null && effectiveFullAccess;
   const acceptanceVisible = showAcceptance || form.acceptance.length > 0;
   const inputsVisible = showInputs || form.inputs.length > 0 || attachmentNotes.length > 0 || sourceHasFiles;
   const settledHarvested = Boolean(receipt?.harvested_at) && (isLiveDone || (!isLiveRunning && receiptStatus === "completed"));
@@ -429,13 +425,12 @@ export function SessionApprovalCard({
   return (
     <DecisionCard
       state={cardState} accent="indigo" icon={Terminal} title={tc.title} compact={compact} active={isLiveRunning || proposal.status === "executing"}
-      chips={domainLabel || inferredLabel || showAutoDraftChip || showSpawnChip || showFullAccessChip || autoChip || groupMember?.badge || groupMember?.warnBadge ? (<>
+      chips={domainLabel || inferredLabel || showAutoDraftChip || showSpawnChip || autoChip || groupMember?.badge || groupMember?.warnBadge ? (<>
         {inferredLabel ? (
           <Tooltip content={proposal.domain_reason || inferredLabel}><span><CardChip className="border-sky-200 bg-sky-50 text-sky-700">{inferredLabel}</CardChip></span></Tooltip>
         ) : domainLabel && <CardChip>{domainLabel}</CardChip>}
         {showAutoDraftChip && <CardChip className="border-violet-200 bg-violet-50 text-violet-700">{tc.autoDrafted}</CardChip>}
         {showSpawnChip && <CardChip className="border-indigo-200 bg-indigo-50 text-indigo-700">{tc.spawnBadge}</CardChip>}
-        {showFullAccessChip && <Tooltip content={tc.fullAccessTip}><span><CardChip className="border-amber-200 bg-amber-50 text-amber-800">{tc.fullAccessBadge}</CardChip></span></Tooltip>}
         {autoChip && <CardChip className={autoChipClass}>{autoChip}</CardChip>}
         {groupMember?.badge && <CardChip className="border-indigo-200 bg-indigo-50 text-indigo-700">{groupMember.badge}</CardChip>}
         {groupMember?.warnBadge && <CardChip className="border-amber-200 bg-amber-50 text-amber-700">{groupMember.warnBadge}</CardChip>}
@@ -534,7 +529,6 @@ export function SessionApprovalCard({
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 text-xs text-stone-600">
                 {supportsOpenExternal && <CheckLabel checked={form.openApp} disabled={busy !== null} onChange={(openApp) => patchForm({ openApp })} label={tc.openApp} />}
                 {!form.session && <CheckLabel checked={form.designFirst} disabled={busy !== null} onChange={(designFirst) => patchForm({ designFirst })} label={tc.designFirst} />}
-                {runnerPermMode !== null && <Tooltip content={tc.fullAccessTip}><span className="inline-flex"><CheckLabel checked={effectiveFullAccess} disabled={busy !== null} onChange={(on) => patchForm({ permissionMode: on ? "full_access" : "sandbox" })} label={tc.fullAccess} icon={<ShieldAlert className={`h-3.5 w-3.5 shrink-0 ${effectiveFullAccess ? "text-amber-600" : "text-stone-400"}`} aria-hidden="true" />} className={effectiveFullAccess ? "font-medium text-amber-800" : undefined} /></span></Tooltip>}
                 {proposal.todo_id && <CheckLabel checked={form.moveTodo} disabled={busy !== null} onChange={(moveTodo) => patchForm({ moveTodo })} label={tc.moveTodo} />}
               </div>
             </div>

@@ -7,6 +7,7 @@ pub mod claude;
 pub mod codex;
 pub mod events;
 pub mod external;
+pub mod fast;
 pub mod managed_cli;
 pub mod opencode;
 pub mod registry;
@@ -55,7 +56,54 @@ pub const RUNNER_BOUND_STRIP_ENV: &[&str] = &[
     "CODEX_SANDBOX*",
     "ZENO_BIND_RUN_TOKEN",
     "ZENO_BIND_TRIAGE_EVENT",
+    "ZENO_BIND_SESSION_ID",
+    "ZENO_BIND_PROPOSAL_ID",
     "ZENO_MCP_ACTOR",
+];
+
+pub const RUNNER_SESSION_STRIP_NO_PROPOSAL: &[&str] = &[
+    "ELECTRON_RUN_AS_NODE",
+    "CLAUDECODE",
+    "GEMINI_HOME",
+    "CODEX_THREAD_ID",
+    "CLAUDE_CODE_*",
+    "ANTIGRAVITY_*",
+    "AGY_*",
+    "CODEX_SANDBOX*",
+    "ZENO_BIND_RUN_TOKEN",
+    "ZENO_BIND_TRIAGE_EVENT",
+    "ZENO_BIND_PROPOSAL_ID",
+    "ZENO_MCP_ACTOR",
+];
+
+pub const RUNNER_SESSION_STRIP_WITH_PROPOSAL: &[&str] = &[
+    "ELECTRON_RUN_AS_NODE",
+    "CLAUDECODE",
+    "GEMINI_HOME",
+    "CODEX_THREAD_ID",
+    "CLAUDE_CODE_*",
+    "ANTIGRAVITY_*",
+    "AGY_*",
+    "CODEX_SANDBOX*",
+    "ZENO_BIND_RUN_TOKEN",
+    "ZENO_BIND_TRIAGE_EVENT",
+    "ZENO_MCP_ACTOR",
+];
+
+pub const RUNNER_CHAT_STRIP_ENV: &[&str] = &[
+    "ELECTRON_RUN_AS_NODE",
+    "CLAUDECODE",
+    "GEMINI_HOME",
+    "CODEX_THREAD_ID",
+    "CLAUDE_CODE_*",
+    "ANTIGRAVITY_*",
+    "AGY_*",
+    "CODEX_SANDBOX*",
+    "ZENO_BIND_RUN_TOKEN",
+    "ZENO_BIND_TRIAGE_EVENT",
+    "ZENO_BIND_DOMAIN",
+    "ZENO_BIND_PERMISSION_MODE",
+    "ZENO_BIND_PROPOSAL_ID",
 ];
 
 #[derive(Clone, Debug)]
@@ -78,11 +126,16 @@ impl BoundMcpSpec {
     }
 }
 
-pub(crate) fn bound_mcp_spec(root: &Path, raw_domain: Option<&str>) -> Option<BoundMcpSpec> {
+pub(crate) fn bound_mcp_spec_for_session(
+    root: &Path,
+    raw_domain: Option<&str>,
+    session_id: Option<&str>,
+    proposal_id: Option<&str>,
+) -> Option<BoundMcpSpec> {
     let dom = trim_opt(raw_domain).filter(|d| !d.eq_ignore_ascii_case("all"))?;
     let command = providers::mcp_binary_path().to_string_lossy().into_owned();
     let root_str = root.to_string_lossy().into_owned();
-    let args = vec![
+    let mut args = vec![
         "--root".into(),
         root_str,
         "--bind-domain".into(),
@@ -90,22 +143,193 @@ pub(crate) fn bound_mcp_spec(root: &Path, raw_domain: Option<&str>) -> Option<Bo
         "--bind-permission-mode".into(),
         crate::mcp::binding::PERM_TODO_ADE.into(),
     ];
+    if let Some(sid) = trim_opt(session_id) {
+        args.extend(["--bind-session-id".into(), sid.to_string()]);
+    }
+    if let Some(pid) = trim_opt(proposal_id) {
+        args.extend(["--bind-proposal-id".into(), pid.to_string()]);
+    }
     Some(BoundMcpSpec { domain: dom.to_string(), command, args })
 }
 
+pub(crate) fn bound_mcp_spec_for_meta(
+    root: &Path,
+    meta: &managed_cli::ManagedSessionMeta,
+) -> Option<BoundMcpSpec> {
+    if meta.is_chat() && let Some(chat_sid) = meta.resolved_chat_session_id() {
+        let command = providers::mcp_binary_path().to_string_lossy().into_owned();
+        let mut args = vec![
+            "--root".into(),
+            root.to_string_lossy().into_owned(),
+            "--actor".into(),
+            "chat".into(),
+            "--chat-session".into(),
+            chat_sid.to_string(),
+            "--bind-session-id".into(),
+            meta.session_id.clone(),
+        ];
+        if let Some(pid) = trim_opt(meta.proposal_id.as_deref()) {
+            args.extend(["--bind-proposal-id".into(), pid.to_string()]);
+        }
+        return Some(BoundMcpSpec {
+            domain: trim_opt(meta.domain.as_deref()).unwrap_or("all").to_string(),
+            command,
+            args,
+        });
+    }
+    bound_mcp_spec_for_session(
+        root,
+        meta.domain.as_deref(),
+        Some(&meta.session_id),
+        meta.proposal_id.as_deref(),
+    )
+}
+
+#[allow(dead_code)]
 pub(crate) fn session_env_and_strip(
     root: &Path,
     raw_domain: Option<&str>,
 ) -> (BTreeMap<String, String>, &'static [&'static str]) {
+    session_env_and_strip_for(root, raw_domain, None, None)
+}
+
+pub(crate) fn session_env_and_strip_for(
+    root: &Path,
+    raw_domain: Option<&str>,
+    session_id: Option<&str>,
+    proposal_id: Option<&str>,
+) -> (BTreeMap<String, String>, &'static [&'static str]) {
     let mut env = BTreeMap::new();
-    if let Some(spec) = bound_mcp_spec(root, raw_domain) {
+    if let Some(spec) = bound_mcp_spec_for_session(root, raw_domain, session_id, proposal_id) {
         env.insert("ZENO_ROOT".into(), root.to_string_lossy().into_owned());
         env.insert(crate::mcp::binding::ENV_BIND_DOMAIN.into(), spec.domain);
         env.insert(crate::mcp::binding::ENV_BIND_PERMISSION_MODE.into(), crate::mcp::binding::PERM_TODO_ADE.into());
+        if let Some(sid) = trim_opt(session_id) {
+            env.insert(crate::mcp::binding::ENV_BIND_SESSION_ID.into(), sid.to_string());
+            if let Some(pid) = trim_opt(proposal_id) {
+                env.insert(crate::mcp::binding::ENV_BIND_PROPOSAL_ID.into(), pid.to_string());
+                return (env, RUNNER_SESSION_STRIP_WITH_PROPOSAL);
+            }
+            return (env, RUNNER_SESSION_STRIP_NO_PROPOSAL);
+        }
         (env, RUNNER_BOUND_STRIP_ENV)
     } else {
         (env, RUNNER_STRIP_ENV)
     }
+}
+
+pub(crate) fn session_env_and_strip_for_meta(
+    root: &Path,
+    meta: &managed_cli::ManagedSessionMeta,
+) -> (BTreeMap<String, String>, &'static [&'static str]) {
+    if meta.is_chat() && let Some(chat_sid) = meta.resolved_chat_session_id() {
+        let mut env = BTreeMap::new();
+        env.insert("ZENO_ROOT".into(), root.to_string_lossy().into_owned());
+        env.insert(crate::mcp::ENV_MCP_ACTOR.into(), "chat".into());
+        if crate::util::valid_store_id(chat_sid) {
+            env.insert(crate::mcp::ENV_CHAT_SESSION.into(), chat_sid.to_string());
+        }
+        env.insert(crate::mcp::binding::ENV_BIND_SESSION_ID.into(), meta.session_id.clone());
+        return (env, RUNNER_CHAT_STRIP_ENV);
+    }
+    session_env_and_strip_for(
+        root,
+        meta.domain.as_deref(),
+        Some(&meta.session_id),
+        meta.proposal_id.as_deref(),
+    )
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScopedRepoMounts {
+    /// Existing git repos in the session's domain mounted read-only on their working tree.
+    pub readonly_repos: Vec<PathBuf>,
+    /// `.git` / `commondir` directories of `readonly_repos` so worktrees checked out into `worktree_slot` can commit.
+    pub readonly_repo_git_dirs: Vec<PathBuf>,
+    /// Repos configured with `edit_mode: direct` (or non-git local folders) mounted read-write.
+    pub direct_write_repos: Vec<PathBuf>,
+    /// Pre-authorized `<worktree_root>/<session_id>` directory where `zeno_prepare_worktree` creates branches live.
+    pub worktree_slot: Option<PathBuf>,
+}
+
+pub(crate) fn scoped_repo_mounts(
+    root: &Path,
+    meta: &managed_cli::ManagedSessionMeta,
+) -> ScopedRepoMounts {
+    let slot_dir = worktree_mgr::session_worktree_slot(root, &meta.session_id);
+    let is_chat_all = meta.is_chat()
+        && trim_opt(meta.domain.as_deref()).is_none_or(|d| d.eq_ignore_ascii_case("all"));
+    let dom_opt = trim_opt(meta.domain.as_deref()).filter(|d| !d.eq_ignore_ascii_case("all"));
+    if dom_opt.is_none() && !is_chat_all {
+        return ScopedRepoMounts::default();
+    }
+    let root_canon = crate::util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let ws_canon = crate::util::canonicalize(Path::new(&meta.workspace_path))
+        .unwrap_or_else(|_| PathBuf::from(&meta.workspace_path));
+    let fence_root = !ws_canon.starts_with(&root_canon);
+
+    let mut out = ScopedRepoMounts::default();
+    if !meta.design_only && slot_dir.is_dir() {
+        out.worktree_slot = Some(slot_dir);
+    }
+    let uses_repo_catalog = meta.workspace_kind == crate::task_session::SESSION_DIR
+        || !meta.attached_worktrees.is_empty()
+        || out.worktree_slot.is_some();
+    if !uses_repo_catalog {
+        return out;
+    }
+    let repos: Vec<crate::projects::ProjectRepo> = if let Some(dom) = dom_opt {
+        crate::projects::list_for_domain(root, dom).unwrap_or_default()
+    } else {
+        crate::projects::list_by_domain(root)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|(_, rs)| rs)
+            .collect()
+    };
+    if !meta.design_only {
+        for aw in meta.all_attached_worktrees() {
+            let wt_p = PathBuf::from(&aw.worktree_path);
+            if !wt_p.is_dir() { continue; }
+            let wt_canon = crate::util::canonicalize(&wt_p).unwrap_or(wt_p);
+            if wt_canon == ws_canon || (fence_root && wt_canon.starts_with(&root_canon)) {
+                continue;
+            }
+            let covered_by_slot = out.worktree_slot.as_ref().is_some_and(|s| wt_canon.starts_with(s));
+            if !covered_by_slot && !out.direct_write_repos.contains(&wt_canon) {
+                out.direct_write_repos.push(wt_canon.clone());
+            }
+            for gd in worktree_mgr::worktree_git_dirs(root, &wt_canon) {
+                let fenced = fence_root && gd.starts_with(&root_canon);
+                if !fenced && !out.readonly_repo_git_dirs.contains(&gd) {
+                    out.readonly_repo_git_dirs.push(gd);
+                }
+            }
+        }
+    }
+    for repo in repos.into_iter().filter(|r| r.exists) {
+        let p = PathBuf::from(&repo.path);
+        let canon = crate::util::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if canon == ws_canon || (fence_root && canon.starts_with(&root_canon)) {
+            continue;
+        }
+        if repo.is_direct_edit() {
+            if !out.direct_write_repos.contains(&canon) {
+                out.direct_write_repos.push(canon);
+            }
+        } else if repo.is_git {
+            if !out.readonly_repos.contains(&canon) {
+                for gd in worktree_mgr::repo_git_dirs(root, &canon) {
+                    let fenced = fence_root && gd.starts_with(&root_canon);
+                    if !fenced && !out.readonly_repo_git_dirs.contains(&gd) {
+                        out.readonly_repo_git_dirs.push(gd);
+                    }
+                }
+                out.readonly_repos.push(canon);
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -146,21 +370,24 @@ pub struct StartSessionRequest {
     #[serde(default)]
     pub model_options: BTreeMap<String, String>,
     pub open_app: bool,
-    /// Per-session permission mode override (`"sandbox"` | `"full_access"`); `None` follows runner config.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_mode: Option<String>,
     /// Single canonical domain bound to this runner session (`zeno-mcp --bind-domain`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
     /// Optional todo ID this session serves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo_id: Option<String>,
+    /// Optional task-session proposal ID backing this session (`zeno_prepare_worktree` syncs its receipt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<String>,
     /// Human-typed instruction for Turn 1 shown in the UI timeline instead of the full system template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_prompt: Option<String>,
     /// Optional external read-only directory holding `inputs/` (attachments / screenshots) for code/worktree sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs_dir: Option<String>,
+    /// Structured attachments associated with Turn 1 so the UI timeline renders per-turn attachment chips directly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_inputs: Vec<crate::task_session::InputRef>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -184,8 +411,6 @@ pub struct StartSessionResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub app_opened: bool,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    pub raw: Value,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +455,10 @@ impl SessionState {
 pub struct SessionMessage {
     pub role: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<crate::task_session::InputRef>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -315,6 +544,9 @@ pub trait TaskRunner: Send + Sync {
     fn start_session(&self, root: &Path, req: &StartSessionRequest) -> Result<StartSessionResult>;
     fn poll_status(&self, root: &Path, session_id: &str, messages: usize, timeout_secs: f64) -> Result<SessionSnapshot>;
     fn send_followup(&self, root: &Path, session_id: &str, message: &str) -> Result<Value>;
+    fn stop_session(&self, _root: &Path, _session_id: &str) -> Result<Value> {
+        Err(format!("执行器 {} 不支持停止运行中的会话", self.id()))
+    }
     fn open_external(&self, _root: &Path, _session_id: &str, _workspace_path: &Path) -> Result<Value> {
         Err(format!("执行器 {} 不支持在外部应用打开会话", self.id()))
     }
@@ -430,7 +662,7 @@ pub fn snapshot_from_json(doc: &Value) -> Result<SessionSnapshot> {
                 })
             })?;
         let cleaned = providers::redact_secrets(&text).trim().to_string();
-        (!cleaned.is_empty()).then_some(SessionMessage { role, text: cleaned })
+        (!cleaned.is_empty()).then_some(SessionMessage { role, text: cleaned, ..Default::default() })
     }).collect();
     let pick = |keys: &[&str]| first_str(root_obj, keys).or_else(|| first_str(doc, keys)).map(str::to_string);
     Ok(SessionSnapshot {
@@ -470,42 +702,14 @@ pub fn validate_request_tokens(req: &StartSessionRequest) -> Result<()> {
             return Err(format!("执行器模型参数格式无效：{k}={v}"));
         }
     }
-    if let Some(pm) = trim_opt(req.permission_mode.as_deref()) && normalize_permission_mode(Some(pm)).is_none() {
-        return Err(format!("执行器权限模式无效：{pm}（仅支持 sandbox / full_access）"));
-    }
     Ok(())
 }
 
-pub const PERM_SANDBOX: &str = "sandbox";
-pub const PERM_FULL_ACCESS: &str = "full_access";
-
-pub fn normalize_permission_mode(raw: Option<&str>) -> Option<&'static str> {
-    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("full_access" | "full-access" | "danger-full-access" | "bypass") => Some(PERM_FULL_ACCESS),
-        Some("sandbox" | "workspace-write" | "workspace_write") => Some(PERM_SANDBOX),
-        _ => None,
-    }
-}
-
-/// Effective permission mode configured on `task_runner.runners.<runner_id>` (defaults to `"sandbox"`).
-pub fn configured_permission_mode(root: &Path, runner_id: &str) -> &'static str {
-    let id = runner_id.trim();
-    let cfg = &runtime::config(root)["task_runner"]["runners"][id];
-    if let Some(m) = normalize_permission_mode(cfg["permission_mode"].as_str()) {
-        return m;
-    }
-    if id == "codex" && trim_opt(cfg["sandbox"].as_str()) == Some("danger-full-access") {
-        return PERM_FULL_ACCESS;
-    }
-    PERM_SANDBOX
-}
-
-/// Effective permission mode for a session: explicit per-session override → runner config → `"sandbox"`.
-pub fn effective_permission_mode(root: &Path, runner_id: &str, session_override: Option<&str>) -> &'static str {
-    normalize_permission_mode(session_override).unwrap_or_else(|| configured_permission_mode(root, runner_id))
-}
-
 // ---- Facade functions used by proposals, verify, auto_mode, task_models, worktrees, reclaim ----
+
+pub fn is_managed_cli_runner(id: &str) -> bool {
+    matches!(id.trim(), "claude" | "codex" | "agy" | "opencode" | "fast")
+}
 
 pub fn active_runner_id(root: &Path) -> String {
     registry::active_id(root)
@@ -522,24 +726,14 @@ pub fn is_available(root: &Path) -> bool {
 
 /// Whether Ask Zeno may start chat sub-agents on `runner_id` (design chat-subagents.md §2.6): the owner's
 /// `task_runner.runners.<id>.allow_spawn` (built-ins) or `task_runner.external.<name>.allow_spawn` (plugins). Defaults:
-/// `agy` / `codex` on while sandboxed, off when switched to `full_access` (owner can opt back in explicitly);
-/// `opencode` (no sandbox) and external plugins (opaque to Zeno) off.
+/// built-in `codex` / `claude` / `agy` on (`true`); `opencode` and external plugins off unless opted in.
 pub fn allow_spawn(root: &Path, runner_id: &str) -> bool {
     let tr = &runtime::config(root)["task_runner"];
     let flag = |id: &str, default: bool| tr["runners"][id]["allow_spawn"].as_bool().unwrap_or(default);
     match runner_id.trim() {
-        "codex" => {
-            let full = configured_permission_mode(root, "codex") == PERM_FULL_ACCESS;
-            flag("codex", !full)
-        }
-        "claude" => {
-            let full = configured_permission_mode(root, "claude") == PERM_FULL_ACCESS;
-            flag("claude", !full)
-        }
-        "agy" => {
-            let full = configured_permission_mode(root, "agy") == PERM_FULL_ACCESS;
-            flag("agy", !full)
-        }
+        "codex" => flag("codex", true),
+        "claude" => flag("claude", true),
+        "agy" => flag("agy", true),
         "opencode" => flag("opencode", false),
         other => other.strip_prefix("external:").and_then(|n| external::external_entries(root).remove(n)).is_some_and(|c| c.allow_spawn),
     }
@@ -555,6 +749,7 @@ pub fn spawn_allowed(root: &Path) -> std::result::Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn capabilities(root: &Path, runner_id: Option<&str>) -> Option<RunnerCapabilities> {
     registry::resolve(root, runner_id).ok().map(|r| r.capabilities(root))
 }
@@ -597,14 +792,27 @@ pub fn models_api(root: &Path, runner_id: Option<&str>) -> Result<Http> {
             "claudeagent" => "claude".to_string(),
             other => other.to_string(),
         };
+        let others: Vec<Box<dyn TaskRunner>> = registry::all(root)
+            .into_iter()
+            .filter(|r| r.id() != active_id)
+            .collect();
+        let probed: Vec<(String, ModelCatalog)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = others
+                .iter()
+                .map(|runner| {
+                    scope.spawn(move || {
+                        if runner.is_available(root).is_err() {
+                            return None;
+                        }
+                        let cat = runner.list_models(root);
+                        cat.available.then(|| (runner.id().to_string(), cat))
+                    })
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+        });
         let mut seen_drivers: Vec<String> = all_providers.iter().map(|p| norm_drv(&p.driver)).collect();
-        for runner in registry::all(root) {
-            let rid = runner.id().to_string();
-            if rid == active_id || runner.is_available(root).is_err() {
-                continue;
-            }
-            let cat = runner.list_models(root);
-            if !cat.available { continue; }
+        for (rid, cat) in probed {
             for mut p in cat.providers {
                 let nd = norm_drv(&p.driver);
                 if seen_drivers.contains(&nd) {
@@ -631,31 +839,40 @@ pub fn poll_status(root: &Path, runner_id: Option<&str>, session_id: &str, messa
     let sid = session_id.trim();
     if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
     let runner = registry::resolve(root, runner_id)?;
-    runner.poll_status(root, sid, messages.clamp(1, 20), timeout_secs)
+    runner.poll_status(root, sid, messages.clamp(1, 200), timeout_secs)
 }
 
 pub fn probe_idle(root: &Path, runner_id: Option<&str>, session_id: &str) -> Result<bool> {
-    let snap = poll_status(root, runner_id, session_id, 1, 6.0)?;
+    let sid = session_id.trim();
+    if !valid_session_id(sid) {
+        return Err("session_id 格式无效".into());
+    }
+    if managed_cli::read_meta(root, sid)?.is_some() {
+        let meta = managed_cli::poll_meta_only(root, sid)?;
+        return Ok(meta.state != SessionState::Running);
+    }
+    let snap = poll_status(root, runner_id, sid, 1, 6.0)?;
     Ok(!is_active(&snap))
 }
 
 pub fn send_followup(root: &Path, runner_id: Option<&str>, session_id: &str, message: &str) -> Result<Value> {
-    send_followup_with_display(root, runner_id, session_id, message, None)
+    send_followup_with_meta(root, runner_id, session_id, message, None, &[])
 }
 
-pub fn send_followup_with_display(
+pub fn send_followup_with_meta(
     root: &Path,
     runner_id: Option<&str>,
     session_id: &str,
     message: &str,
     display_text: Option<&str>,
+    turn_inputs: &[crate::task_session::InputRef],
 ) -> Result<Value> {
     let sid = session_id.trim();
     if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
     let clean = providers::redact_secrets(message.trim());
     if clean.is_empty() { return Err("消息内容不能为空".into()); }
-    if display_text.is_some() && managed_cli::read_meta(root, sid)?.is_some() {
-        return managed_cli::send_followup_with_display(root, sid, &clean, display_text);
+    if managed_cli::read_meta(root, sid)?.is_some() {
+        return managed_cli::send_followup_with_meta(root, sid, &clean, display_text, turn_inputs);
     }
     let runner = registry::resolve(root, runner_id)?;
     let caps = runner.capabilities(root);
@@ -663,6 +880,16 @@ pub fn send_followup_with_display(
         return Err(format!("执行器 {} 不支持向已有会话发送跟进消息", caps.label));
     }
     runner.send_followup(root, sid, &clean)
+}
+
+pub fn stop_session(root: &Path, runner_id: Option<&str>, session_id: &str) -> Result<Value> {
+    let sid = session_id.trim();
+    if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
+    if managed_cli::read_meta(root, sid)?.is_some() {
+        return managed_cli::stop_session(root, sid);
+    }
+    let runner = registry::resolve(root, runner_id)?;
+    runner.stop_session(root, sid)
 }
 
 pub fn open_external(root: &Path, runner_id: Option<&str>, session_id: &str, workspace_path: &Path) -> Result<Value> {

@@ -294,6 +294,8 @@ impl Api {
             }
             "/api/runners" => crate::runners::registry::get_api(&self.root),
             "/api/runners/models" => crate::runners::models_api(&self.root, q.opt("runner")),
+            "/api/projects/inspect" => Ok(crate::projects::inspect_dir_api(q.get("path"))),
+            "/api/sessions/queue" => crate::sessions::queue::get_api(&self.root, q.get("domain"), q.get("todo_id")),
             "/api/worktrees" => crate::worktrees::api(&self.root, q.get("domain"), q.flag("refresh")),
             "/api/reclaim/log" => match q.int("limit", 50) {
                 Ok(limit) => crate::reclaim::log_api(&self.root, q.get("domain"), limit),
@@ -326,6 +328,7 @@ impl Api {
             "/api/usage/breakdown" => Ok((200, crate::usage::breakdown(&self.root, q.get("range")))),
             "/api/todos/artifacts" => ok_or_400(crate::artifacts::list(&self.root, q.opt("domain"), q.opt("todo_id"))),
             "/api/todos/attachments" => crate::proposals::todo_attachments_api(&self.root, q.get("domain"), q.get("todo_id"), q.flag("refresh")),
+            "/api/files/preview" => crate::file_preview::preview_api(&self.root, q.0),
             "/api/outbox" => {
                 let dom = q.get("domain");
                 if crate::demo::is_first_run(&self.root) && (dom.trim().is_empty() || dom.trim() == "all") {
@@ -434,8 +437,11 @@ impl Api {
             "/api/proposals/session/approve" => crate::proposals::approve_session(&self.root, body),
             "/api/proposals/session/reject" => crate::proposals::reject(&self.root, body),
             "/api/proposals/session/open" => crate::proposals::open_session(&self.root, body),
+            "/api/proposals/session/stop" => crate::proposals::stop_session_api(&self.root, body),
             "/api/proposals/session/followup" => crate::proposals::followup_session(&self.root, body),
-            "/api/proposals/session/todo-send" => crate::proposals::todo_ade_send(&self.root, body),
+            "/api/sessions/send" => crate::sessions::send_todo_api(&self.root, body),
+            "/api/sessions/queue/remove" => crate::sessions::queue::remove_api(&self.root, body),
+            "/api/sessions/queue/resume" => crate::sessions::queue::resume_api(&self.root, body),
             "/api/task_groups/approve" => crate::task_groups::approve_api(&self.root, body),
             "/api/task_groups/reject" => crate::task_groups::reject_api(&self.root, body),
             "/api/auto_mode/stop" => crate::auto_mode::stop_api(&self.root, body),

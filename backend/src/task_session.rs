@@ -56,7 +56,7 @@ pub const INPUT_GROUP: &str = "group_deliverable";
 
 /// One input material of a card: an Ask Zeno upload (`session` + `id`), a file on the owner's machine (`path`) or
 /// a collected source-message attachment (`source_id` + `attachment_id`).
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct InputRef {
     /// `chat_attachment` | `local_file`
@@ -704,6 +704,40 @@ pub fn closing_sections(loc: Locale, kind: &str, acceptance: &[String], inputs: 
     closing_sections_with_inputs(loc, kind, acceptance, inputs, checks, None)
 }
 
+/// Lightweight conversational closing sections for inline Todo ADE turns running without a pre-allocated git repository
+/// (`workspace_kind == "session_dir"` and no formal acceptance checklist): skips `DELIVERY.md` ceremony while
+/// listing domain repositories for direct code reading and on-demand `zeno_prepare_worktree` branch editing.
+pub fn ade_chat_closing_sections(loc: Locale, inputs: &[InputRef]) -> String {
+    ade_chat_closing_sections_with_repos(loc, inputs, "", &[])
+}
+
+pub fn ade_chat_closing_sections_with_repos(
+    loc: Locale,
+    inputs: &[InputRef],
+    domain: &str,
+    repos: &[crate::projects::ProjectRepo],
+) -> String {
+    let mut out = String::new();
+    let names = input_file_names(inputs);
+    if !names.is_empty() {
+        let listed = names.iter().map(|n| format!("  - `{INPUTS_DIR}/{n}`")).collect::<Vec<_>>().join("\n");
+        out.push_str(&prompts::tr(loc, "session.ade_chat.inputs", &[("inputs", &listed)]));
+    }
+    let repo_lines: Vec<String> = repos
+        .iter()
+        .filter(|r| r.exists)
+        .map(|r| {
+            let key = if r.is_direct_edit() { "session.ade_chat.repo_direct" } else { "session.ade_chat.repo_wt" };
+            prompts::tr(loc, key, &[("name", &r.name), ("path", &r.path), ("domain", domain)])
+        })
+        .collect();
+    if !repo_lines.is_empty() {
+        out.push_str(&prompts::tr(loc, "session.ade_chat.repos", &[("repos", &repo_lines.join("\n"))]));
+    }
+    out.push_str(prompts::text(loc, "session.ade_chat.rules"));
+    out
+}
+
 pub fn closing_sections_with_inputs(
     loc: Locale,
     kind: &str,
@@ -963,20 +997,45 @@ pub fn draft_reply(root: &Path, domain: &str, todo_id: Option<&str>, source_ids:
 #[derive(Debug, PartialEq)]
 pub struct Served { pub mime: String, pub bytes: Vec<u8>, pub name: String }
 
+/// Resolves and validates an archived deliverable entry (`(safe_name, size, sha256, path)`) without reading its body.
+pub fn inspect_deliverable(
+    root: &Path,
+    domain: &str,
+    proposal_id: &str,
+    index: &str,
+) -> std::result::Result<(String, u64, String, PathBuf), u16> {
+    let reg = crate::todos::Todos::new(root).registry().map_err(|_| 404u16)?;
+    if !reg.domains.iter().any(|d| d.id == domain) || !crate::proposals::valid_proposal_id(proposal_id) {
+        return Err(404);
+    }
+    let idx: usize = index.parse().map_err(|_| 404u16)?;
+    let doc = crate::proposals::read_proposal(root, domain, proposal_id).ok().flatten().ok_or(404u16)?;
+    if doc.domain != domain {
+        return Err(404);
+    }
+    let entry = doc
+        .receipt
+        .as_ref()
+        .and_then(|r| r.delivery.as_ref())
+        .and_then(|d| d.files.iter().find(|f| f.index == idx && f.stored))
+        .cloned()
+        .ok_or(404u16)?;
+    let path = archive_dir(root, domain, proposal_id).join("files").join(idx.to_string());
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == entry.size) {
+        return Err(404);
+    }
+    let name = safe_name(&entry.name.replace('/', "_"), &format!("deliverable-{idx}"));
+    Ok((name, entry.size, entry.sha256, path))
+}
+
 /// `GET /api/deliverables/<domain>/<proposal_id>/<index>`: only a stored manifest entry of a card of that exact
 /// domain, looked up by index (never by name or path). Every failure is 404.
 pub fn serve(root: &Path, domain: &str, proposal_id: &str, index: &str) -> std::result::Result<Served, u16> {
-    let reg = crate::todos::Todos::new(root).registry().map_err(|_| 404u16)?;
-    if !reg.domains.iter().any(|d| d.id == domain) || !crate::proposals::valid_proposal_id(proposal_id) { return Err(404); }
-    let idx: usize = index.parse().map_err(|_| 404u16)?;
-    let doc = crate::proposals::read_proposal(root, domain, proposal_id).ok().flatten().ok_or(404u16)?;
-    if doc.domain != domain { return Err(404); }
-    let entry = doc.receipt.as_ref().and_then(|r| r.delivery.as_ref()).and_then(|d| d.files.iter().find(|f| f.index == idx && f.stored)).cloned().ok_or(404u16)?;
-    let path = archive_dir(root, domain, proposal_id).join("files").join(idx.to_string());
-    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) { return Err(404); }
+    let (name, size, sha256, path) = inspect_deliverable(root, domain, proposal_id, index)?;
     let bytes = fs::read(&path).map_err(|_| 404u16)?;
-    if bytes.len() as u64 != entry.size || format!("{:x}", Sha256::digest(&bytes)) != entry.sha256 { return Err(404); }
-    let name = safe_name(&entry.name.replace('/', "_"), &format!("deliverable-{idx}"));
+    if bytes.len() as u64 != size || format!("{:x}", Sha256::digest(&bytes)) != sha256 {
+        return Err(404);
+    }
     let mime = mime_guess::from_path(&name).first_or_octet_stream().essence_str().to_string();
     Ok(Served { mime, bytes, name })
 }

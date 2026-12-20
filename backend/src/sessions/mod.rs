@@ -1,0 +1,315 @@
+//! Unified mode-less `AgentSession` runtime facade (`docs/design/unified-agent-sessions.md`).
+//!
+//! Bridges Todo Workbench sessions onto pluggable `TaskRunner` adapters (`agy`, `codex`, `claude`,
+//! `opencode`, `fast`, `external:*`) with:
+//! - per-todo serialized dispatch locking (`queue::dispatch_lock`);
+//! - persistent server-side FIFO turn queuing (`Enter` queues while running; `interrupt: true` / `⌘+Enter`
+//!   stops the active turn and sends immediately);
+//! - zero-overhead automatic continuation when a managed CLI worker or external runner finishes a turn.
+pub mod queue;
+
+use crate::{
+    api::Http,
+    artifacts,
+    proposals::{self, ActionProposal},
+    runners::managed_cli::ManagedSessionMeta,
+    todos::Todos,
+    util::{Result, s},
+};
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// Hook invoked at the end of `managed_cli::run_worker` so finished turns settle their proposal summary
+/// immediately and drain any queued follow-up turn without waiting for a browser SSE connection.
+pub fn on_managed_turn_finished(root: &Path, meta: &ManagedSessionMeta) {
+    let Some(dom) = meta.domain.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all")) else {
+        return;
+    };
+    let mut harvested = false;
+    if let Some(pid) = meta.proposal_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(snap) = crate::runners::managed_cli::poll_status(root, &meta.session_id, 200)
+    {
+        harvested = proposals::harvest_stream_completion(root, dom, pid, &snap);
+    }
+    if !harvested
+        && let Some(tid) = meta.todo_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        queue::on_todo_turn_settled(root, dom, tid, meta.state.as_str());
+    }
+}
+
+/// Hook invoked by `proposals::persist_harvest` so both managed CLI and external runners (`external:*`)
+/// drain queued turns on completion (or pause non-empty queues on failure/cancellation).
+pub fn on_proposal_harvested(root: &Path, prop: &ActionProposal, normalized_status: &str) {
+    if let Some(tid) = prop.todo_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        queue::on_todo_turn_settled(root, &prop.domain, tid, normalized_status);
+    }
+}
+
+/// `POST /api/sessions/send`:
+/// - Serialized per `(domain, todo_id)` via `queue::dispatch_lock` so concurrent sends or settle hooks
+///   never double-pop or spawn duplicate sessions.
+/// - When no turn is running (and queue has no paused backlog): starts or resumes the session immediately (`mode: "started" | "followup"`).
+/// - When a turn is running and `interrupt != true` (default `Enter`): enqueues into the persistent FIFO turn queue (`mode: "queued"`).
+/// - When `interrupt == true` (`⌘/Ctrl + Enter` or Interrupt button): stops the active turn, unpauses any queue, and sends immediately.
+pub fn send_todo_api(root: &Path, body: &Value) -> Result<Http> {
+    let store = Todos::new(root);
+    let Some(domain) = store.lookup(s(&body["domain"]).trim())? else {
+        return Ok(crate::api::error(400, "domain 必须为单一明确域"));
+    };
+    let todo_id = s(&body["todo_id"]).trim().to_string();
+    if !artifacts::valid_todo_id(&todo_id) {
+        return Ok(crate::api::error(400, "todo_id 格式无效"));
+    }
+    if store.get(&domain, &todo_id)?.is_none() {
+        return Ok(crate::api::error(404, format!("todo_id {todo_id} 不属于域 {domain}")));
+    }
+
+    let _dispatch_guard = queue::dispatch_lock(root, &domain, &todo_id)?;
+    let interrupt = body["interrupt"] == true;
+    let active = proposals::active_session_for_todo(root, &domain, &todo_id);
+
+    if interrupt {
+        if let Some((active_pid, _, _)) = active {
+            let _ = proposals::stop_session_api(root, &json!({"domain": domain, "id": active_pid}));
+        }
+        queue::unpause_if_present(root, &domain, &todo_id);
+        let (code, mut resp) = proposals::todo_ade_send_direct(root, body)?;
+        if let Some(obj) = resp.as_object_mut() {
+            obj.insert("queue".into(), json!(queue::load_todo_queue(root, &domain, &todo_id)));
+        }
+        return Ok((code, resp));
+    }
+
+    let cur_queue = queue::load_todo_queue(root, &domain, &todo_id);
+    if active.is_some() || (cur_queue.paused && !cur_queue.items.is_empty()) {
+        match queue::enqueue_todo(root, &domain, &todo_id, body)? {
+            Ok(q_view) => {
+                // Re-check under `dispatch_lock`: if the active turn finished right as we enqueued, drain immediately!
+                if !q_view.paused && proposals::active_session_for_todo(root, &domain, &todo_id).is_none() {
+                    if let Some(mut dispatched) = queue::drain_next_under_dispatch_lock(root, &domain, &todo_id)? {
+                        if let Some(obj) = dispatched.as_object_mut() {
+                            obj.insert("queue".into(), json!(queue::load_todo_queue(root, &domain, &todo_id)));
+                        }
+                        return Ok((200, dispatched));
+                    }
+                }
+                let active_prop = active
+                    .and_then(|(pid, _, _)| proposals::read_proposal(root, &domain, &pid).ok().flatten())
+                    .map(|p| {
+                        let mut v = json!(p);
+                        v["session_active"] = json!(true);
+                        v
+                    });
+                return Ok((
+                    200,
+                    json!({
+                        "ok": true,
+                        "mode": "queued",
+                        "queue": q_view,
+                        "proposal": active_prop,
+                    }),
+                ));
+            }
+            Err(http) => return Ok(http),
+        }
+    }
+
+    let (code, mut resp) = proposals::todo_ade_send_direct(root, body)?;
+    if let Some(obj) = resp.as_object_mut() {
+        obj.insert("queue".into(), json!(queue::load_todo_queue(root, &domain, &todo_id)));
+    }
+    Ok((code, resp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::fast::test_support::{canned_server, sse};
+    use crate::testkit::{root_with_domains, write_exec_script};
+    use crate::util;
+    use std::fs;
+
+    fn setup_domains() -> tempfile::TempDir {
+        root_with_domains(json!([
+            {"id": "work", "label": "Work", "isolation": "strict"},
+            {"id": "personal", "label": "Personal", "is_default": true}
+        ]))
+    }
+
+    #[test]
+    fn fast_runner_executes_bound_mcp_tools_streams_events_and_preserves_multiturn_history() {
+        let tmp = setup_domains();
+        let r = tmp.path();
+        let tid = s(&Todos::new(r).add("work", "triage", "P1", "回复架构评审结论", &json!({})).unwrap()["todo"]["id"]);
+
+        let round1 = sse(&[
+            json!({
+                "model": "fast-mock-1",
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_draft_1",
+                            "function": {
+                                "name": "zeno_save_todo_draft",
+                                "arguments": format!("{{\"domain\":\"work\",\"todo_id\":\"{tid}\",\"channel\":\"feishu\",\"to\":\"架构组\",\"text\":\"评审通过，周三上线\"}}")
+                            }
+                        }]
+                    }
+                }]
+            }),
+        ]) + "data: [DONE]\n\n";
+        let round2 = sse(&[
+            json!({"model": "fast-mock-1", "choices": [{"delta": {"content": "已为你准备好致架构组的飞书回复草稿。"}}]}),
+        ]) + "data: [DONE]\n\n";
+        let turn2_reply = sse(&[
+            json!({"model": "fast-mock-1", "choices": [{"delta": {"content": "好的，已记下周四复盘安排。"}}]}),
+        ]) + "data: [DONE]\n\n";
+
+        let (base, srv) = canned_server(vec![(200, round1), (200, round2), (200, turn2_reply)]);
+        util::write_json(&r.join("config/brain.json"), &json!({
+            "mode": "local_cli",
+            "provider": "claude",
+            "fast_brain": {
+                "enabled": true,
+                "provider": "openai_compatible",
+                "base_url": format!("{base}/v1"),
+                "model": "fast-mock-1"
+            }
+        })).unwrap();
+
+        let (_, models_doc) = crate::runners::models_api(r, None).unwrap();
+        let all_provs = models_doc["all_providers"].as_array().unwrap();
+        assert!(all_provs.iter().any(|p| p["runner_id"] == "fast" && p["driver"] == "fast"), "{all_provs:?}");
+
+        let (c1, o1) = send_todo_api(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "runner_id": "fast",
+            "message": "帮我拟一条评审通过的草稿给架构组",
+        })).unwrap();
+        assert_eq!((c1, o1["mode"].as_str()), (200, Some("started")), "{o1}");
+        let sid = s(&o1["proposal"]["receipt"]["session_id"]);
+
+        let w1 = crate::runners::run_worker(r, &sid).unwrap();
+        assert_eq!(w1["ok"], true, "{w1}");
+
+        let drafts = crate::outbox::list_filtered(r, Some("work"), Some("draft"), Some(&tid)).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].text, "评审通过，周三上线");
+
+        let events = crate::runners::events::read_events(r, &sid, 0, 100);
+        assert!(events.iter().any(|e| e.kind == "tool_done" && e.name.as_deref() == Some("zeno_save_todo_draft")));
+        assert!(events.iter().any(|e| e.kind == "text"));
+
+        // Turn 2 follow-up on `fast` runner carries Turn 1 messages into the API request.
+        let (c2, o2) = send_todo_api(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "runner_id": "fast",
+            "message": "再补充下周四复盘",
+        })).unwrap();
+        assert_eq!((c2, o2["mode"].as_str()), (200, Some("followup")), "{o2}");
+        let w2 = crate::runners::run_worker(r, &sid).unwrap();
+        assert_eq!(w2["ok"], true, "{w2}");
+
+        let captured_requests = srv.join().unwrap();
+        assert_eq!(captured_requests.len(), 3);
+        assert!(captured_requests[2].contains("已为你准备好致架构组的飞书回复草稿"), "Turn 2 request must carry Turn 1 assistant reply: {}", captured_requests[2]);
+        assert!(captured_requests[2].contains("回复架构评审结论") && captured_requests[2].contains(&tid), "Turn 2 request must retain Turn 1 Todo context & todo_id: {}", captured_requests[2]);
+    }
+
+    #[test]
+    fn todo_session_queues_while_running_auto_drains_pauses_on_stop_and_supports_interrupt() {
+        let tmp = setup_domains();
+        let r = tmp.path();
+        let bin_dir = r.join("fake-q-bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let log_prompts = r.join("prompts.log");
+        let claude_bin = write_exec_script(&bin_dir, "claude", &format!(
+            "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n---TURN---\\n' >> \"{}\"\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-q-1\"}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"claude-q-1\",\"result\":\"Turn done\"}}'\n",
+            log_prompts.display(),
+            log_prompts.display(),
+        ));
+        util::write_json(&r.join("config/runtime.json"), &json!({
+            "task_runner": {
+                "active": "claude",
+                "runners": { "claude": { "binary": claude_bin } }
+            }
+        })).unwrap();
+
+        let tid = s(&Todos::new(r).add("work", "triage", "P1", "梳理支付对账链路", &json!({})).unwrap()["todo"]["id"]);
+
+        // 1. Start Turn 1 (remains Running in `cfg!(test)` until `run_worker` is invoked).
+        let (c1, o1) = send_todo_api(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "message": "第一轮：查对账异常原因",
+        })).unwrap();
+        assert_eq!((c1, o1["mode"].as_str()), (200, Some("started")), "{o1}");
+        let sid = s(&o1["proposal"]["receipt"]["session_id"]);
+
+        // 2. While Turn 1 is Running, default send (`interrupt` omitted/false) enqueues FIFO instead of killing Turn 1!
+        let (cq1, oq1) = send_todo_api(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "message": "第二轮：顺便输出修复排期",
+        })).unwrap();
+        assert_eq!((cq1, oq1["mode"].as_str()), (200, Some("queued")), "{oq1}");
+        assert_eq!(oq1["queue"]["items"].as_array().unwrap().len(), 1);
+
+        let (cq2, oq2) = send_todo_api(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "message": "误发的一条排队消息",
+        })).unwrap();
+        assert_eq!((cq2, oq2["mode"].as_str()), (200, Some("queued")));
+        let rm_id = s(&oq2["queue"]["items"][1]["id"]);
+
+        // Remove the second queued item (returns its text for recall/edit).
+        let (crm, orm) = queue::remove_api(r, &json!({"domain": "work", "todo_id": tid, "id": rm_id})).unwrap();
+        assert_eq!(crm, 200, "{orm}");
+        assert_eq!(orm["removed"]["text"], "误发的一条排队消息");
+        assert_eq!(orm["queue"]["items"].as_array().unwrap().len(), 1);
+
+        // 3. Finish Turn 1 -> `on_managed_turn_finished` automatically harvests Turn 1 AND pops Turn 2 into Running!
+        let w1 = crate::runners::run_worker(r, &sid).unwrap();
+        assert_eq!(w1["ok"], true, "{w1}");
+        let q_after_drain = queue::load_todo_queue(r, "work", &tid);
+        assert!(q_after_drain.items.is_empty(), "queued item auto-popped on Turn 1 completion");
+        let meta_turn2 = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap();
+        assert_eq!(meta_turn2.turn_count, 2);
+        assert_eq!(meta_turn2.state.as_str(), "running");
+
+        // 4. Enqueue Turn 3 while Turn 2 is Running, then manually stop Turn 2 -> queue pauses!
+        let (_, oq3) = send_todo_api(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "message": "第三轮：生成飞书草稿",
+        })).unwrap();
+        assert_eq!(oq3["mode"], "queued");
+        let pid = s(&o1["proposal"]["id"]);
+        let (cs, _) = proposals::stop_session_api(r, &json!({"domain": "work", "id": pid})).unwrap();
+        assert_eq!(cs, 200);
+        let q_paused = queue::load_todo_queue(r, "work", &tid);
+        assert!(q_paused.paused && q_paused.items.len() == 1, "{q_paused:?}");
+
+        // 5. Resume queue -> unpauses and dispatches Turn 3 immediately!
+        let (cres, ores) = queue::resume_api(r, &json!({"domain": "work", "todo_id": tid})).unwrap();
+        assert_eq!((cres, ores["dispatched"].as_bool()), (200, Some(true)), "{ores}");
+        assert!(queue::load_todo_queue(r, "work", &tid).items.is_empty());
+
+        // 6. While Turn 3 is Running, `interrupt: true` (`⌘/Ctrl + Enter`) stops Turn 3 and immediately sends Turn 4!
+        let (cint, oint) = send_todo_api(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "interrupt": true,
+            "message": "第四轮（紧急插队改口）：改为明早发",
+        })).unwrap();
+        assert_eq!((cint, oint["mode"].as_str()), (200, Some("followup")), "{oint}");
+        let meta_turn4 = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap();
+        assert_eq!(meta_turn4.turn_count, 4);
+        assert_eq!(proposals::active_session_for_todo(r, "work", &tid).map(|x| x.0), Some(pid));
+    }
+}

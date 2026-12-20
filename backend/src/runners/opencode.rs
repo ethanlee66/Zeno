@@ -45,6 +45,13 @@ pub fn find_binary(root: &Path) -> Result<PathBuf> {
         return providers::resolve_binary(root, raw)
             .ok_or_else(|| format!("config/runtime.json 配置的 opencode binary 不存在：{}", expand(raw).display()));
     }
+    if let Some(doc) = crate::util::read_json_opt(&root.join("config/brain.json")).ok().flatten()
+        && s(&doc["provider"]).trim().eq_ignore_ascii_case("opencode")
+        && let Some(raw) = trim_opt(doc["binary"].as_str())
+    {
+        return providers::resolve_binary(root, raw)
+            .ok_or_else(|| format!("config/brain.json 配置的 opencode binary 不存在：{}", expand(raw).display()));
+    }
     providers::resolve_binary(root, "opencode")
         .ok_or_else(|| "未找到 opencode CLI（已检查 PATH 与常用目录），请先安装 OpenCode，或在「设置 → 常规 → 网络与快捷键」补充额外 PATH，或在 config/runtime.json 配置 task_runner.runners.opencode.binary".into())
 }
@@ -168,6 +175,21 @@ pub fn execute_turn(
     stderr_log: &Path,
     recorder: &Arc<SessionEventRecorder>,
 ) -> Result<TurnOutput> {
+    execute_turn_with_env(root, meta, prompt, stdout_log, stderr_log, recorder, None)
+}
+
+pub fn execute_turn_with_env(
+    root: &Path,
+    meta: &ManagedSessionMeta,
+    prompt: &str,
+    stdout_log: &Path,
+    stderr_log: &Path,
+    recorder: &Arc<SessionEventRecorder>,
+    transient_env: Option<&BTreeMap<String, String>>,
+) -> Result<TurnOutput> {
+    if meta.design_only {
+        return Err("OpenCode CLI 暂不支持只读审查/方案模式（无内建只读沙箱），请改用沙箱执行模式或切换为 Claude / Antigravity / Codex".into());
+    }
     let bin = find_binary(root)?;
     let prompt_file = use_prompt_file(prompt, cfg!(windows)).then(|| {
         stdout_log.with_extension("input.md")
@@ -177,14 +199,13 @@ pub fn execute_turn(
     }
     let args = build_turn_args(root, meta, &bin, prompt, prompt_file.as_deref());
     let cwd = PathBuf::from(&meta.workspace_path);
-    let timeout = managed_cli::timeout_secs(root) as f64;
-    let rec = Arc::clone(recorder);
-    let ctl = runtime::RunControl {
-        on_stdout_line: Some(Arc::new(move |line: &str| { rec.on_stdout_line(line); true })),
-        ..Default::default()
-    };
-    let (mut extra_env, strip_env) = super::session_env_and_strip(root, meta.domain.as_deref());
-    if let Some(spec) = super::bound_mcp_spec(root, meta.domain.as_deref())
+    let (mut extra_env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
+    if let Some(extra) = transient_env {
+        for (k, v) in extra {
+            extra_env.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(spec) = super::bound_mcp_spec_for_meta(root, meta)
         && std::env::var_os("OPENCODE_CONFIG_CONTENT").is_none()
     {
         let mut cmd = vec![spec.command];
@@ -200,14 +221,31 @@ pub fn execute_turn(
         });
         extra_env.insert("OPENCODE_CONFIG_CONTENT".into(), cfg_json.to_string());
     }
-    let out = runtime::run_controlled(root, &args, timeout, Some(&cwd), None, &extra_env, strip_env, &ctl);
+    let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
+        runtime::run_controlled(root, &args, 0.0, Some(&cwd), None, &extra_env, strip_env, ctl)
+    });
     if let Some(pf) = &prompt_file { let _ = fs::remove_file(pf); }
     let _ = fs::write(stderr_log, &out.stderr);
+    let usage = providers::cli_usage("opencode", &out.stdout);
+    let resolved_model = meta.model.clone();
     let (session_id, text, parsed_err) = parse_opencode_json(&out.stdout);
     let fallback_text = text.or_else(|| {
         let t = out.stdout.trim();
         (!t.is_empty() && !t.starts_with('{')).then(|| t.to_string())
     });
+    if out.code == runtime::CANCELLED_EXIT_CODE
+        || managed_cli::is_turn_cancelled(root, &meta.session_id, meta.turn_count.max(1))
+    {
+        return Ok(TurnOutput {
+            ok: false,
+            cancelled: true,
+            native_session_id: session_id,
+            assistant_text: fallback_text,
+            error: None,
+            usage,
+            resolved_model,
+        });
+    }
     if out.code != 0 || (parsed_err.is_some() && fallback_text.is_none()) {
         let detail = parsed_err.unwrap_or_else(|| {
             let raw = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
@@ -215,16 +253,22 @@ pub fn execute_turn(
         });
         return Ok(TurnOutput {
             ok: false,
+            cancelled: false,
             native_session_id: session_id,
             assistant_text: fallback_text,
             error: Some(format!("opencode run 失败（exit {}）：{detail}", out.code)),
+            usage,
+            resolved_model,
         });
     }
     Ok(TurnOutput {
         ok: true,
+        cancelled: false,
         native_session_id: session_id,
         assistant_text: fallback_text,
         error: None,
+        usage,
+        resolved_model,
     })
 }
 
@@ -283,5 +327,9 @@ impl TaskRunner for OpenCodeRunner {
 
     fn send_followup(&self, root: &Path, session_id: &str, message: &str) -> Result<Value> {
         managed_cli::send_followup(root, session_id, message)
+    }
+
+    fn stop_session(&self, root: &Path, session_id: &str) -> Result<Value> {
+        managed_cli::stop_session(root, session_id)
     }
 }

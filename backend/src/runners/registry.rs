@@ -2,6 +2,7 @@
 use super::{
     TaskRunner, agy::AgyRunner, claude::ClaudeRunner, codex::CodexRunner,
     external::{self, ExternalRunner, ExternalRunnerConfig},
+    fast::FastRunner,
     opencode::OpenCodeRunner, trim_opt, valid_runner_name, worktree_mgr,
 };
 use crate::{
@@ -16,13 +17,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const BUILTIN_IDS: &[&str] = &["codex", "claude", "agy", "opencode"];
+pub const BUILTIN_IDS: &[&str] = &["codex", "claude", "agy", "opencode", "fast"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaskRunnerConfig {
     pub active: String,
-    pub timeout_secs: Option<u64>,
     #[serde(default)]
     pub runners: BTreeMap<String, Value>,
     #[serde(default)]
@@ -40,6 +40,7 @@ pub fn all(root: &Path) -> Vec<Box<dyn TaskRunner>> {
         Box::new(CodexRunner),
         Box::new(ClaudeRunner),
         Box::new(OpenCodeRunner),
+        Box::new(FastRunner),
     ];
     for (name, cfg) in external::external_entries(root) {
         list.push(Box::new(ExternalRunner::new(&name, cfg)));
@@ -54,6 +55,7 @@ pub fn get_by_id(root: &Path, id: &str) -> Option<Box<dyn TaskRunner>> {
         "claude" => Some(Box::new(ClaudeRunner)),
         "opencode" => Some(Box::new(OpenCodeRunner)),
         "agy" => Some(Box::new(AgyRunner)),
+        "fast" => Some(Box::new(FastRunner)),
         other => {
             let name = other.strip_prefix("external:")?;
             let cfg = external::external_entries(root).remove(name)?;
@@ -145,13 +147,12 @@ pub fn summary_list(root: &Path) -> Value {
                     "claude" => "Claude Code".into(),
                     "opencode" => "OpenCode CLI".into(),
                     "agy" => "Antigravity CLI".into(),
+                    "fast" => "Fast Brain".into(),
                     other => other.into(),
                 },
                 ..Default::default()
             }
         };
-        let perm_mode = matches!(caps.id.as_str(), "codex" | "claude" | "agy")
-            .then(|| super::configured_permission_mode(root, &caps.id));
         json!({
             "id": caps.id,
             "label": caps.label,
@@ -160,7 +161,6 @@ pub fn summary_list(root: &Path) -> Value {
             "error": avail.err(),
             "builtin": BUILTIN_IDS.contains(&caps.id.as_str()),
             "allow_spawn": super::allow_spawn(root, &caps.id),
-            "permission_mode": perm_mode,
             "capabilities": caps,
         })
     }).collect();
@@ -173,7 +173,6 @@ pub fn get_api(root: &Path) -> Result<Http> {
     Ok((200, json!({
         "ok": true,
         "active": active,
-        "timeout_secs": cfg.timeout_secs.unwrap_or(1800),
         "runners_config": cfg.runners,
         "external": cfg.external,
         "runners": summary_list(root),
@@ -182,7 +181,6 @@ pub fn get_api(root: &Path) -> Result<Http> {
 
 pub fn put_api(root: &Path, body: &Value) -> Result<Http> {
     let active = s(&body["active"]).trim().to_string();
-    let timeout_secs = body["timeout_secs"].as_u64().map(|t| t.clamp(60, 7200));
     let mut external_map: BTreeMap<String, ExternalRunnerConfig> = BTreeMap::new();
     if let Some(ext_obj) = body["external"].as_object() {
         for (name, val) in ext_obj {
@@ -208,32 +206,17 @@ pub fn put_api(root: &Path, body: &Value) -> Result<Http> {
     if !doc.is_object() { doc = json!({}); }
     let mut tr = if doc["task_runner"].is_object() { doc["task_runner"].clone() } else { json!({}) };
     if !active.is_empty() { tr["active"] = json!(active); }
-    if let Some(t) = timeout_secs { tr["timeout_secs"] = json!(t); }
-    if let Some(obj) = tr.as_object_mut() { obj.remove("spawn_daily_max"); }
+    if let Some(obj) = tr.as_object_mut() {
+        obj.remove("spawn_daily_max");
+        obj.remove("timeout_secs");
+    }
     if body["runners_config"].is_object() {
         let mut rc = body["runners_config"].clone();
         if let Some(map) = rc.as_object_mut() {
-            for (id, entry) in map.iter_mut() {
-                if let Some(obj) = entry.as_object_mut()
-                    && let Some(raw_val) = obj.get("permission_mode").cloned()
-                {
-                    if raw_val.is_null() {
-                        obj.remove("permission_mode");
-                    } else if let Some(raw_pm) = raw_val.as_str() {
-                        if raw_pm.trim().is_empty() {
-                            obj.remove("permission_mode");
-                        } else if let Some(norm) = super::normalize_permission_mode(Some(raw_pm)) {
-                            obj.insert("permission_mode".into(), json!(norm));
-                            // Switching codex back to sandbox clears legacy `sandbox: "danger-full-access"`.
-                            if id == "codex" && norm == super::PERM_SANDBOX && obj.get("sandbox").and_then(Value::as_str) == Some("danger-full-access") {
-                                obj.remove("sandbox");
-                            }
-                        } else {
-                            return Ok(crate::api::error(400, format!("执行器 {id} 的权限模式无效：{raw_pm}（仅支持 sandbox / full_access）")));
-                        }
-                    } else {
-                        return Ok(crate::api::error(400, format!("执行器 {id} 的权限模式格式无效（仅支持 sandbox / full_access）")));
-                    }
+            for entry in map.values_mut() {
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.remove("permission_mode");
+                    obj.remove("sandbox");
                 }
             }
         }

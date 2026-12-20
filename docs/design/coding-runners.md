@@ -298,7 +298,7 @@ pub trait TaskRunner: Send + Sync {
     --input-format stream-json
     --output-format stream-json
     --disable-slash-commands
-    --print-timeout <timeout>s
+    --print-timeout 0s
     --sandbox
     --mode <plan | accept-edits>           # design_only => plan；正常任务 => accept-edits（可通过配置选 auto）
     --settings <session_settings.json>     # 临时会话级设置文件，退出即清理
@@ -332,7 +332,6 @@ pub trait TaskRunner: Send + Sync {
 {
   "task_runner": {
     "active": "codex",
-    "timeout_secs": 1800,
     "runners": {
       "codex": { "binary": "", "sandbox": "workspace-write" },
       "opencode": { "binary": "", "auto_approve": false },

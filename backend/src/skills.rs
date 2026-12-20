@@ -166,11 +166,11 @@ fn wants(skill: &LocalSkill, text: &str, exts: &[String]) -> bool {
         || skill.keywords.iter().any(|k| if k.is_ascii() { word_hit(text, k) } else { text.contains(k) })
 }
 
-/// Skill directories of a runner provider instance under `home` (`claudeAgent` → `.claude/skills`; `codex` →
-/// `.codex/skills`, `.agents/skills`). Other providers (and the runner default, `None`) get none.
+/// Skill directories of a runner provider instance under `home` (`claude` / `claudeAgent` → `.claude/skills`; `codex`
+/// → `.codex/skills`, `.agents/skills`). Other providers (and the runner default, `None`) get none.
 pub fn provider_skill_dirs(provider: Option<&str>, home: &Path) -> Vec<PathBuf> {
     match provider.map(str::trim) {
-        Some("claudeAgent") => vec![home.join(".claude/skills")],
+        Some("claude" | "claudeAgent") => vec![home.join(".claude/skills")],
         Some("codex") => vec![home.join(".codex/skills"), home.join(".agents/skills")],
         _ => vec![],
     }
@@ -267,6 +267,7 @@ mod tests {
         fs::create_dir_all(h.join(".codex/skills/pptx")).unwrap();
         let names = |p: Option<&str>, t: &str, inputs: &[&str]| local_skill_hints(p, t, inputs, h).iter().map(|s| s.name).collect::<Vec<_>>();
         assert_eq!(names(Some("claudeAgent"), "把季度数据做成幻灯片", &[]), ["pptx"]);
+        assert_eq!(names(Some("claude"), "把季度数据做成幻灯片", &[]), ["pptx"]);
         assert_eq!(names(Some("claudeAgent"), "Build a slide deck", &["q3.XLSX"]), ["pptx", "xlsx"], "input extensions count");
         assert!(names(None, "做成 PPT", &["a.pptx"]).is_empty(), "no provider ⇒ no hint");
         assert!(names(Some("antigravity"), "做成 PPT", &["a.pptx"]).is_empty());

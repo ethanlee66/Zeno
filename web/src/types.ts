@@ -30,7 +30,7 @@ export interface HealthAlert { key: string; level: "warn" | "error"; message: st
 export type BrainMode = "local_cli" | "webhook" | "disabled";
 export type BrainProviderId = "claude" | "codex" | "agy" | "opencode" | "custom";
 export type BrainPermissionMode = "triage_safe" | "workspace_auto";
-export type ChatPermissionMode = "review" | "full_access";
+export type ChatPermissionMode = "sandbox" | "review" | "full_access";
 export type FastBrainProviderId = "openai_compatible" | "anthropic" | "gemini" | "ollama";
 
 interface FastBrainBase { enabled: boolean; provider: FastBrainProviderId; base_url: string; model: string; fallback_on_deep_failure: boolean; allow_oneshot_fallback?: boolean; }
@@ -238,7 +238,12 @@ export type {
   QuietHoursConfig, ReminderMinLevel, RuntimeSettingsConfig, RuntimeSettingsResponse,
   SchedulesConfig, SettingsExportResponse, SettingsInfoResponse,
 } from "./settingsTypes";
-export interface ChatToolRecord { id: string; name: string; status: "running" | "complete" | "error" | "pending" | "interrupted"; summary?: string; arguments?: Record<string, unknown>; }
+export interface ChatToolRecord {
+  id: string; name: string; status: "running" | "complete" | "error" | "pending" | "interrupted";
+  summary?: string; arguments?: Record<string, unknown>;
+  order?: number; at?: string; duration_ms?: number;
+}
+export interface ChatThoughtRecord { id: string; text: string; order?: number; at?: string; }
 export interface DomainRepo { name: string; path: string; exists: boolean; is_git: boolean; default_branch?: string | null; keywords: string[]; cnb_repo?: string | null; source: string; }
 
 export interface RunnerCapabilities {
@@ -246,21 +251,18 @@ export interface RunnerCapabilities {
   supports_design_mode: boolean; supports_model_catalog: boolean; supports_open_external: boolean;
   worktree_root?: string | null;
 }
-export type RunnerPermissionMode = "sandbox" | "full_access";
 export interface RunnerSummary {
   id: string; label: string; active: boolean; available: boolean; error?: string | null;
   builtin: boolean; capabilities: RunnerCapabilities;
-  /** Effective: Ask Zeno may start chat sub-agents on this runner (config + defaults + permission mode). */
+  /** Effective: Ask Zeno may start chat sub-agents on this runner. */
   allow_spawn?: boolean;
-  /** Configured execution permission mode for sandbox-capable built-in runners (`codex`, `agy`). */
-  permission_mode?: RunnerPermissionMode | null;
 }
 export interface ExternalRunnerConfig {
   command: string; args?: string[]; env?: Record<string, string>; label?: string | null;
   start_timeout_secs?: number | null; allow_spawn?: boolean;
 }
 export interface RunnersConfigResponse {
-  ok: boolean; active: string; timeout_secs: number;
+  ok: boolean; active: string;
   runners_config?: Record<string, Record<string, unknown>>;
   external: Record<string, ExternalRunnerConfig>;
   runners: RunnerSummary[];
@@ -289,8 +291,6 @@ export interface SessionProposalPayload {
   model_options?: Record<string, string>; open_app: boolean; move_todo_to_active: boolean; reason?: string;
   /** Two-phase: runner first writes a 1-page plan (no code), implementation starts after the owner approves it. */
   design_first?: boolean;
-  /** Optional per-card permission override (`"sandbox"` | `"full_access"`); empty follows the runner default. */
-  permission_mode?: RunnerPermissionMode | "";
   /** Task-session workspace (derived by the backend for old cards). */
   workspace_kind?: WorkspaceKind;
   /** Owner-editable acceptance checklist (0–7 items). */
@@ -461,7 +461,7 @@ export interface ChatRecord {
   /** `subagent_report`: the stored "user side" of a sub-agent follow-up turn (content = digest of the batch). */
   role: "user" | "assistant" | "system_event" | "subagent_report"; content: string; at: string; engine?: string; model?: string;
   attachments?: ChatAttachmentMeta[];
-  tool_calls?: ChatToolRecord[]; proposal_ids?: string[]; proposals?: ActionProposal[]; drafts?: Draft[];
+  tool_calls?: ChatToolRecord[]; thoughts?: ChatThoughtRecord[]; proposal_ids?: string[]; proposals?: ActionProposal[]; drafts?: Draft[];
   group_ids?: string[]; task_groups?: TaskGroupView[];
   duration_seconds?: number; cancelled?: boolean; error?: string; usage?: TokenUsage;
   channel?: string; event_kind?: string; event_domain?: string; event_ref?: string; triage?: ChatTriageRef;
@@ -540,7 +540,8 @@ export interface ChatQueue { items: ChatQueueItem[]; paused: boolean; pause_reas
 export type ChatStreamEvent =
   | { event: "run_started"; data: ChatRunStarted }
   | { event: "meta"; data: { session_id: string; domain: DomainScope; engine: string; model: string; engine_pref?: ChatEnginePref; engine_notice?: string; chat_permission_mode?: ChatPermissionMode } }
-  | { event: "tool"; data: { id?: string; name: string; status: "running" | "done"; ok?: boolean; summary?: string; arguments?: Record<string, unknown> } }
+  | { event: "tool"; data: { id?: string; name: string; status: "running" | "done"; ok?: boolean; summary?: string; arguments?: Record<string, unknown>; order?: number; at?: string; duration_ms?: number } }
+  | { event: "thinking"; data: { id: string; text: string; order?: number; at?: string } }
   | { event: "proposal"; data: ActionProposal }
   | { event: "task_group"; data: TaskGroupView }
   | { event: "draft"; data: Draft }
@@ -553,6 +554,7 @@ export type ChatStreamEvent =
   | { event: "done"; data: {
       ok: true; session_id?: string; domain: DomainScope; engine: string; model: string; full_text: string; proposals?: ActionProposal[]; drafts?: Draft[];
       task_groups?: TaskGroupView[];
+      thoughts?: ChatThoughtRecord[];
       duration_seconds: number; cancelled?: boolean; usage?: TokenUsage; user_attachments?: ChatAttachmentMeta[];
       steers?: Array<{ steer_id: string; text: string; steer_at: number }>; undelivered_steers?: Array<{ steer_id: string; status: ChatSteerStatus }>;
       run_id?: string; spawns?: SpawnItem[];
@@ -560,6 +562,56 @@ export type ChatStreamEvent =
   | { event: "error"; data: { ok: false; error: string; code?: string; run_id?: string; spawns?: SpawnItem[] } };
 /** A parsed SSE frame; `seq` comes from the `id:` line (or `data.seq`) on backends with run reattach. */
 export type ChatStreamFrame = ChatStreamEvent & { seq?: number };
+
+export type FilePreviewTarget =
+  | { kind: "source_attachment"; domain: DomainId; source_id: string; attachment_id: string }
+  | { kind: "chat_attachment"; session: string; id: string }
+  | { kind: "deliverable"; domain: DomainId; proposal_id: string; index: number };
+
+export type FilePreviewViewerKind = "image" | "pdf" | "spreadsheet" | "markdown" | "document" | "code" | "unsupported";
+
+export interface FilePreviewSheet {
+  name: string;
+  rows: string[][];
+  total_rows: number;
+  total_cols: number;
+  truncated: boolean;
+}
+
+export interface FilePreviewResponse {
+  ok: boolean;
+  error?: string;
+  name: string;
+  ext: string;
+  size: number;
+  mime?: string;
+  viewer: FilePreviewViewerKind;
+  subkind?: string;
+  language?: string;
+  text?: string;
+  sheets?: FilePreviewSheet[];
+  truncated?: boolean;
+  can_extract_text?: boolean;
+  reason?: string;
+}
+
+export interface SessionQueuedTurnView {
+  id: string;
+  domain: DomainId;
+  todo_id: string;
+  text: string;
+  attachment_names?: string[];
+  inputs?: unknown[];
+  runner_id?: string;
+  model?: string;
+  created_at: string;
+}
+
+export interface SessionQueueView {
+  paused: boolean;
+  pause_reason?: string;
+  items: SessionQueuedTurnView[];
+}
 
 declare global {
   interface Window { zenoDesktop?: ZenoDesktopBridge; }

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, ShieldAlert, ShieldCheck, Sparkles, Terminal, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, Sparkles, Terminal, Trash2 } from "lucide-react";
 import { fetchRunners, saveRunners } from "../api";
 import { tr, useT } from "../i18n";
-import type { ExternalRunnerConfig, RunnerModelsResponse, RunnerPermissionMode, RunnersConfigResponse, TaskModelsConfig, TypeModelValue } from "../types";
+import type { ExternalRunnerConfig, RunnerModelsResponse, RunnersConfigResponse, TaskModelsConfig, TypeModelValue } from "../types";
 import { errMsg } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
 import { FieldError, LabeledField, StatusDot } from "./FormBits";
@@ -12,12 +12,8 @@ import { Badge, Button, Collapsible, CopyIcon, Input, Skeleton, Switch, Tooltip 
 
 // Mirrors backend `runners::valid_runner_name`: 1–48 chars of a–z, 0–9, -, _, not starting with "-".
 const EXT_NAME_RE = /^[a-z0-9_][a-z0-9_-]{0,47}$/;
-// Mirrors backend `put_api` / `managed_cli::timeout_secs` clamp.
-const TIMEOUT_MIN = 60;
-const TIMEOUT_MAX = 7200;
 /** Built-in runners with an owner `allow_spawn` switch in `task_runner.runners.<id>`, and its default when unset. */
-const SPAWN_DEFAULTS: Record<string, boolean> = { codex: true, agy: true, opencode: false };
-const PERM_RUNNERS = ["codex", "agy"] as const;
+const SPAWN_DEFAULTS: Record<string, boolean> = { codex: true, claude: true, agy: true, opencode: false };
 const BUILTIN_BINARY_RUNNERS = [
   { id: "codex", label: "Codex CLI" },
   { id: "opencode", label: "OpenCode CLI" },
@@ -32,22 +28,10 @@ const binaryPathsOf = (rc: RunnersConfigResponse["runners_config"]): Record<stri
   BUILTIN_BINARY_RUNNERS.map(({ id }) => [id, typeof rc?.[id]?.binary === "string" ? rc[id].binary : ""]),
 );
 
-const permModesOf = (rc: RunnersConfigResponse["runners_config"]): Record<string, RunnerPermissionMode> => Object.fromEntries(
-  PERM_RUNNERS.map((id) => {
-    const raw = typeof rc?.[id]?.permission_mode === "string" ? rc[id].permission_mode.trim() : "";
-    if (raw === "full_access" || raw === "sandbox") return [id, raw];
-    if (id === "codex" && typeof rc?.codex?.sandbox === "string" && rc.codex.sandbox.trim() === "danger-full-access") {
-      return [id, "full_access"];
-    }
-    return [id, "sandbox"];
-  }),
-) as Record<string, RunnerPermissionMode>;
-
-const spawnFlagsOf = (rc: RunnersConfigResponse["runners_config"], perms: Record<string, RunnerPermissionMode>) => Object.fromEntries(
+const spawnFlagsOf = (rc: RunnersConfigResponse["runners_config"]) => Object.fromEntries(
   Object.entries(SPAWN_DEFAULTS).map(([id, def]) => {
     const v = rc?.[id]?.allow_spawn;
-    const effectiveDef = id in perms ? perms[id] !== "full_access" : def;
-    return [id, typeof v === "boolean" ? v : effectiveDef];
+    return [id, typeof v === "boolean" ? v : def];
   }),
 ) as Record<string, boolean>;
 
@@ -82,10 +66,8 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   const [errorText, setErrorText] = useState("");
   const [data, setData] = useState<RunnersConfigResponse | null>(null);
   const [active, setActive] = useState("codex");
-  const [timeoutStr, setTimeoutStr] = useState("1800");
   const [external, setExternal] = useState<Record<string, ExternalRunnerConfig>>({});
-  const [permModes, setPermModes] = useState<Record<string, RunnerPermissionMode>>(() => permModesOf(undefined));
-  const [spawnFlags, setSpawnFlags] = useState<Record<string, boolean>>(() => spawnFlagsOf(undefined, permModesOf(undefined)));
+  const [spawnFlags, setSpawnFlags] = useState<Record<string, boolean>>(() => spawnFlagsOf(undefined));
   const [binaryPaths, setBinaryPaths] = useState<Record<string, string>>(() => binaryPathsOf(undefined));
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [advOpen, setAdvOpen] = useState(false);
@@ -97,13 +79,10 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   const [extError, setExtError] = useState("");
 
   const apply = (res: RunnersConfigResponse) => {
-    const nextPerms = permModesOf(res.runners_config);
     setData(res);
     setActive(res.active || "codex");
-    setTimeoutStr(String(res.timeout_secs || 1800));
     setExternal(res.external ?? {});
-    setPermModes(nextPerms);
-    setSpawnFlags(spawnFlagsOf(res.runners_config, nextPerms));
+    setSpawnFlags(spawnFlagsOf(res.runners_config));
     setBinaryPaths(binaryPathsOf(res.runners_config));
   };
 
@@ -119,18 +98,15 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   }, []);
   useEffect(() => { void load(); }, [load]);
 
-  const timeoutInvalid = !inRange(timeoutStr, TIMEOUT_MIN, TIMEOUT_MAX);
-  const savedPermModes = useMemo(() => permModesOf(data?.runners_config), [data]);
-  const savedSpawnFlags = useMemo(() => spawnFlagsOf(data?.runners_config, savedPermModes), [data, savedPermModes]);
+  const savedSpawnFlags = useMemo(() => spawnFlagsOf(data?.runners_config), [data]);
   const savedBinaryPaths = useMemo(() => binaryPathsOf(data?.runners_config), [data]);
-  const permModesChanged = PERM_RUNNERS.some((id) => permModes[id] !== savedPermModes[id]);
   const spawnFlagsChanged = Object.keys(SPAWN_DEFAULTS).some((id) => spawnFlags[id] !== savedSpawnFlags[id]);
   const binaryPathsChanged = BUILTIN_BINARY_RUNNERS.some(({ id }) => (binaryPaths[id] ?? "").trim() !== (savedBinaryPaths[id] ?? "").trim());
   const dirty = useMemo(() => {
     if (!data) return false;
-    return active !== data.active || timeoutStr !== String(data.timeout_secs) || JSON.stringify(external) !== JSON.stringify(data.external ?? {})
-      || spawnFlagsChanged || permModesChanged || binaryPathsChanged;
-  }, [data, active, timeoutStr, external, spawnFlagsChanged, permModesChanged, binaryPathsChanged]);
+    return active !== data.active || JSON.stringify(external) !== JSON.stringify(data.external ?? {})
+      || spawnFlagsChanged || binaryPathsChanged;
+  }, [data, active, external, spawnFlagsChanged, binaryPathsChanged]);
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
 
   const rows = useMemo(() => {
@@ -172,19 +148,16 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   }
 
   async function handleSave() {
-    if (!dirty || timeoutInvalid || saving) return;
+    if (!dirty || saving) return;
     setSaving(true); setErrorText("");
     try {
       let runnersConfig: Record<string, Record<string, unknown>> | undefined;
-      if (spawnFlagsChanged || permModesChanged || binaryPathsChanged) {
+      if (spawnFlagsChanged || binaryPathsChanged) {
         runnersConfig = { ...(data?.runners_config ?? {}) };
         for (const id of Object.keys(SPAWN_DEFAULTS)) {
-          if (spawnFlags[id] !== savedSpawnFlags[id] || (id in permModes && permModes[id] !== savedPermModes[id])) {
+          if (spawnFlags[id] !== savedSpawnFlags[id]) {
             runnersConfig[id] = { ...(runnersConfig[id] ?? {}), allow_spawn: spawnFlags[id] };
           }
-        }
-        for (const id of PERM_RUNNERS) {
-          if (permModes[id] !== savedPermModes[id]) runnersConfig[id] = { ...(runnersConfig[id] ?? {}), permission_mode: permModes[id] };
         }
         for (const { id } of BUILTIN_BINARY_RUNNERS) {
           const nextBin = (binaryPaths[id] ?? "").trim();
@@ -198,7 +171,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
         }
       }
       const res = await saveRunners({
-        active, timeout_secs: Number(timeoutStr), external,
+        active, external,
         ...(runnersConfig ? { runners_config: runnersConfig } : {}),
       });
       apply(res);
@@ -211,8 +184,6 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
       setSaving(false);
     }
   }
-
-  const advExpanded = advOpen || timeoutInvalid;
 
   return (
     <section className="space-y-3 rounded-xl border border-stone-200/90 bg-white p-4">
@@ -240,15 +211,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
               const selected = active === r.id;
               const extKey = r.id.startsWith("external:") ? r.id.slice(9) : null;
               const spawnBuiltin = r.id in SPAWN_DEFAULTS;
-              const hasPerm = r.id in permModes;
-              const permMode = hasPerm ? permModes[r.id] : null;
               const spawnOn = extKey ? Boolean(external[extKey]?.allow_spawn) : spawnBuiltin ? spawnFlags[r.id] : null;
-              const setPerm = (next: RunnerPermissionMode) => {
-                setPermModes((prev) => ({ ...prev, [r.id]: next }));
-                if (typeof data?.runners_config?.[r.id]?.allow_spawn !== "boolean") {
-                  setSpawnFlags((prev) => ({ ...prev, [r.id]: next !== "full_access" }));
-                }
-              };
               const setSpawn = (on: boolean) => {
                 if (extKey) {
                   setExternal((prev) => {
@@ -300,32 +263,6 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
                       )}
                     </span>
                   </button>
-                  {permMode !== null && (
-                    <div className="inline-flex shrink-0 items-center rounded-lg border border-stone-200/90 bg-stone-100/70 p-0.5">
-                      <Tooltip content={t.runnerPermSandboxTip}>
-                        <button
-                          type="button"
-                          aria-pressed={permMode === "sandbox"}
-                          onClick={() => setPerm("sandbox")}
-                          className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition focus-visible:ring-2 focus-visible:ring-indigo-500/40 ${permMode === "sandbox" ? "bg-white text-stone-900 shadow-2xs" : "text-stone-500 hover:text-stone-800"}`}
-                        >
-                          <ShieldCheck className={`h-3 w-3 ${permMode === "sandbox" ? "text-emerald-600" : "text-stone-400"}`} aria-hidden="true" />
-                          <span>{t.runnerPermSandbox}</span>
-                        </button>
-                      </Tooltip>
-                      <Tooltip content={t.runnerPermFullTip}>
-                        <button
-                          type="button"
-                          aria-pressed={permMode === "full_access"}
-                          onClick={() => setPerm("full_access")}
-                          className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition focus-visible:ring-2 focus-visible:ring-amber-500/40 ${permMode === "full_access" ? "bg-amber-50 text-amber-900 ring-1 ring-amber-200/90" : "text-stone-500 hover:text-stone-800"}`}
-                        >
-                          <ShieldAlert className={`h-3 w-3 ${permMode === "full_access" ? "text-amber-600" : "text-stone-400"}`} aria-hidden="true" />
-                          <span>{t.runnerPermFull}</span>
-                        </button>
-                      </Tooltip>
-                    </div>
-                  )}
                   {spawnOn !== null && (
                     <Tooltip content={t.runnerAllowSpawnTip}>
                       <span className="inline-flex shrink-0">
@@ -349,16 +286,11 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
             <button
               type="button"
               onClick={() => setAdvOpen((o) => !o)}
-              aria-expanded={advExpanded}
+              aria-expanded={advOpen}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-800"
             >
-              {advExpanded ? <ChevronDown className="h-3.5 w-3.5 text-stone-400" /> : <ChevronRight className="h-3.5 w-3.5 text-stone-400" />}
+              {advOpen ? <ChevronDown className="h-3.5 w-3.5 text-stone-400" /> : <ChevronRight className="h-3.5 w-3.5 text-stone-400" />}
               <span>{t.runnerAdvanced}</span>
-              {!advExpanded && (
-                <span className="font-normal tabular-nums text-stone-400">
-                  {t.runnerAdvancedSummary(Number(timeoutStr) || 1800)}
-                </span>
-              )}
             </button>
             <Button variant="ghost" size="xs" onClick={() => { setAddOpen((o) => !o); setExtError(""); }} className="text-stone-500 hover:text-stone-800">
               <Plus className="h-3 w-3" />{t.runnerExternalAdd}
@@ -367,30 +299,24 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
 
           <p className="text-2xs text-stone-500">{t.runnerPluginNote}</p>
 
-          <Collapsible open={advExpanded}>
-            <div className="space-y-3 border-t border-stone-100 pt-3">
-              <LabeledField label={t.runnerTimeout} hint={t.runnerTimeoutHint} error={timeoutInvalid ? t.outOfRange(TIMEOUT_MIN, TIMEOUT_MAX) : undefined}>
-                <Input size="sm" type="number" min={TIMEOUT_MIN} max={TIMEOUT_MAX} value={timeoutStr} error={timeoutInvalid} className="w-32 font-mono"
-                  onChange={(e) => setTimeoutStr(e.target.value)} />
-              </LabeledField>
-              <div className="space-y-2 border-t border-stone-100 pt-3">
-                <div>
-                  <div className="text-xs font-medium text-stone-700">{t.runnerBinaryTitle}</div>
-                  <p className="mt-0.5 text-2xs text-stone-500">{t.runnerBinaryHint}</p>
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  {BUILTIN_BINARY_RUNNERS.map(({ id, label }) => (
-                    <LabeledField key={id} label={label}>
-                      <Input
-                        size="sm"
-                        value={binaryPaths[id] ?? ""}
-                        onChange={(e) => setBinaryPaths((prev) => ({ ...prev, [id]: e.target.value }))}
-                        placeholder={t.runnerBinaryPlaceholder}
-                        className="font-mono"
-                      />
-                    </LabeledField>
-                  ))}
-                </div>
+          <Collapsible open={advOpen}>
+            <div className="space-y-2 border-t border-stone-100 pt-3">
+              <div>
+                <div className="text-xs font-medium text-stone-700">{t.runnerBinaryTitle}</div>
+                <p className="mt-0.5 text-2xs text-stone-500">{t.runnerBinaryHint}</p>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {BUILTIN_BINARY_RUNNERS.map(({ id, label }) => (
+                  <LabeledField key={id} label={label}>
+                    <Input
+                      size="sm"
+                      value={binaryPaths[id] ?? ""}
+                      onChange={(e) => setBinaryPaths((prev) => ({ ...prev, [id]: e.target.value }))}
+                      placeholder={t.runnerBinaryPlaceholder}
+                      className="font-mono"
+                    />
+                  </LabeledField>
+                ))}
               </div>
             </div>
           </Collapsible>
@@ -427,7 +353,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
                 <Button variant="secondary" size="xs" disabled={saving} onClick={() => { if (data) apply(data); setErrorText(""); }}>
                   <RotateCcw className="h-3 w-3" />{t.revert}
                 </Button>
-                <Button variant="primary" size="xs" loading={saving} disabled={timeoutInvalid} onClick={() => void handleSave()}>
+                <Button variant="primary" size="xs" loading={saving} onClick={() => void handleSave()}>
                   {saving ? t.saving : t.runnerSave}
                 </Button>
               </div>

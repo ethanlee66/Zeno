@@ -55,7 +55,7 @@ impl Default for FastBrainConfig {
 /// Chat permissions are independent of background triage permissions.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum ChatPermissionMode { #[default] Review, FullAccess }
+pub enum ChatPermissionMode { #[default] Review, Sandbox, FullAccess }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -143,8 +143,9 @@ pub fn validate(raw: &Value) -> Result<BrainConfig> {
     for raw_id in &cfg.chat_providers {
         let id = raw_id.trim().to_lowercase();
         if id.is_empty() || chat_providers.contains(&id) { continue; }
-        if id != "fast_brain" && !providers::CHAT_PROVIDERS.contains(&id.as_str()) {
-            return Err(format!("chat_providers 无效：{id}（可选 {} / fast_brain）", providers::CHAT_PROVIDERS.join(" / ")));
+        let valid_ext = id.strip_prefix("external:").is_some_and(crate::runners::valid_runner_name);
+        if id != "fast_brain" && !providers::CHAT_PROVIDERS.contains(&id.as_str()) && !valid_ext {
+            return Err(format!("chat_providers 无效：{id}（可选 {} / external:<name> / fast_brain）", providers::CHAT_PROVIDERS.join(" / ")));
         }
         chat_providers.push(id);
     }

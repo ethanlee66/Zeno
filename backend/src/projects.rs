@@ -15,16 +15,31 @@ pub struct ProjectRepo {
     #[serde(default)] pub default_branch: Option<String>,
     #[serde(default)] pub keywords: Vec<String>,
     #[serde(default)] pub cnb_repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub edit_mode: Option<String>,
     pub source: String,
+}
+
+impl ProjectRepo {
+    /// True when the repository is configured for in-place direct editing (`edit_mode: direct`) or is a non-git folder.
+    pub fn is_direct_edit(&self) -> bool {
+        self.edit_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("direct"))
+            || (!self.is_git && self.exists)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 struct RawProjectEntry {
     name: String, path: String, cnb_repo: Option<String>, keywords: Vec<String>,
+    edit_mode: Option<String>,
     /// Optional repo-level coding-loop policy (`verify:` block); host config outranks anything in the repo.
     verify: Option<Value>,
     #[serde(skip)] verify_lines: Vec<(usize, String)>,
+}
+
+fn normalize_edit_mode(raw: &str) -> Option<String> {
+    let m = raw.trim().to_ascii_lowercase();
+    matches!(m.as_str(), "direct" | "worktree").then_some(m)
 }
 
 /// One deterministic gate command (argv form, never a shell string).
@@ -130,6 +145,7 @@ fn parse_projects_yaml(text: &str) -> HashMap<String, Vec<RawProjectEntry>> {
             let entries: Vec<_> = d.active_projects.into_iter().filter_map(|mut e| {
                 (e.name, e.path) = (e.name.trim().into(), e.path.trim().into());
                 e.cnb_repo = e.cnb_repo.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                e.edit_mode = e.edit_mode.as_deref().and_then(normalize_edit_mode);
                 e.keywords = e.keywords.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                 (!e.path.is_empty()).then_some(e)
             }).collect();
@@ -187,6 +203,7 @@ fn parse_projects_yaml(text: &str) -> HashMap<String, Vec<RawProjectEntry>> {
                 "name" => e.name = unquote(val),
                 "path" => e.path = unquote(val),
                 "cnb_repo" | "repo" | "remote_repo" => { let s = unquote(val); if !s.is_empty() { e.cnb_repo = Some(s); } }
+                "edit_mode" => e.edit_mode = normalize_edit_mode(&unquote(val)),
                 "keywords" if val.is_empty() => kw_i = Some(indent),
                 "verify" if val.is_empty() => verify_i = Some(indent),
                 "verify" => e.verify = Some(yaml_scalar(val)),
@@ -234,11 +251,11 @@ fn build_repo_entry(name: String, raw_path: &str, keywords: Vec<String>, cnb_rep
         "" => canonical.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| canonical.to_string_lossy().into_owned()),
         n => n.into(),
     };
-    ProjectRepo {
-        name: display_name, path: canonical.to_string_lossy().into_owned(), exists, is_git,
-        default_branch: is_git.then(|| detect_default_branch(&canonical)).flatten(),
-        keywords, cnb_repo, source: source.into(),
-    }
+        ProjectRepo {
+            name: display_name, path: canonical.to_string_lossy().into_owned(), exists, is_git,
+            default_branch: is_git.then(|| detect_default_branch(&canonical)).flatten(),
+            keywords, cnb_repo, edit_mode: None, source: source.into(),
+        }
 }
 
 fn scan_git_roots(roots: &[String]) -> Vec<PathBuf> {
@@ -266,11 +283,13 @@ fn load_yaml_for_domains(root: &Path, reg: &Domains) -> HashMap<String, Vec<RawP
 fn list_in(yaml_map: &HashMap<String, Vec<RawProjectEntry>>, cols: Option<&[sources::Collector]>, dom_id: &str) -> Vec<ProjectRepo> {
     let (mut repos, mut by_path): (Vec<ProjectRepo>, HashMap<String, usize>) = (vec![], HashMap::new());
     for e in yaml_map.get(dom_id).into_iter().flatten().filter(|e| !e.path.trim().is_empty()) {
-        let repo = build_repo_entry(e.name.clone(), &e.path, e.keywords.clone(), e.cnb_repo.clone(), "projects_yaml");
+        let mut repo = build_repo_entry(e.name.clone(), &e.path, e.keywords.clone(), e.cnb_repo.clone(), "projects_yaml");
+        repo.edit_mode = e.edit_mode.clone();
         if let Some(&idx) = by_path.get(&repo.path) {
             let ex = &mut repos[idx];
             for kw in repo.keywords { if !ex.keywords.iter().any(|k| k.eq_ignore_ascii_case(&kw)) { ex.keywords.push(kw); } }
             if ex.cnb_repo.is_none() { ex.cnb_repo = repo.cnb_repo; }
+            if ex.edit_mode.is_none() { ex.edit_mode = repo.edit_mode; }
         } else { by_path.insert(repo.path.clone(), repos.len()); repos.push(repo); }
     }
     let roots: Vec<_> = cols.into_iter().flatten().filter(|c| c.domain == dom_id && c.enabled()).flat_map(|c| git::roots(&c.config)).collect();
@@ -367,7 +386,7 @@ pub fn session_repo(root: &Path, dom_id: &str, proposal_id: &str, label: &str) -
     let dir = session_workspace_dir(root, dom_id, proposal_id);
     ProjectRepo {
         name: label.into(), path: dir.to_string_lossy().into_owned(), exists: dir.is_dir(), is_git: false,
-        default_branch: None, keywords: vec![], cnb_repo: None, source: "session".into(),
+        default_branch: None, keywords: vec![], cnb_repo: None, edit_mode: None, source: "session".into(),
     }
 }
 
@@ -389,6 +408,27 @@ pub fn resolve_any_repo(root: &Path, domain: &str, hint: &str) -> Result<Project
     if let Some(found) = all.iter().find_map(|(_, repos)| find_repo(repos, hint).filter(|r| r.exists)) { return Ok(found.clone()); }
     if expanded.is_absolute() && expanded.is_dir() { return Ok(build_repo_entry(String::new(), hint, vec![], None, "custom")); }
     Err(format!("未找到仓库或目录 `{hint}`：请填写已登记的仓库名，或本机已存在目录的绝对路径"))
+}
+
+/// Inspects an owner-picked local directory (`~/` or absolute path) and returns its [`ProjectRepo`] metadata
+/// (`name`, canonical `path`, `is_git`, `default_branch`).
+pub fn inspect_local_dir(raw_path: &str) -> Result<ProjectRepo> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("目录路径不能为空".into());
+    }
+    let expanded = expand(trimmed);
+    if !expanded.is_absolute() || !expanded.is_dir() {
+        return Err(format!("所选目录不存在或不是有效本地文件夹：{trimmed}"));
+    }
+    Ok(build_repo_entry(String::new(), trimmed, vec![], None, "custom"))
+}
+
+pub fn inspect_dir_api(raw_path: &str) -> crate::api::Http {
+    match inspect_local_dir(raw_path) {
+        Ok(repo) => (200, serde_json::json!({"ok": true, "repo": repo})),
+        Err(msg) => crate::api::error(400, msg),
+    }
 }
 
 /// Domain of the registered repository `hint` names (path, name, remote or unique directory name), first domain in
@@ -493,6 +533,11 @@ mod tests {
         assert!(cross.is_git && cross.source == "projects_yaml" && resolve_any_repo(root, "work", "org/side-web").unwrap().path == cross.path);
         let custom = resolve_any_repo(root, "work", &plain.to_string_lossy()).unwrap();
         assert!(custom.exists && !custom.is_git && custom.source == "custom" && custom.name == "notes");
+        let inspected_git = inspect_local_dir(&repo_b.to_string_lossy()).unwrap();
+        assert!(inspected_git.exists && inspected_git.is_git && inspected_git.name == "side-web");
+        let inspected_plain = inspect_local_dir(&plain.to_string_lossy()).unwrap();
+        assert!(inspected_plain.exists && !inspected_plain.is_git && inspected_plain.name == "notes");
+        assert!(inspect_local_dir(&root.join("missing").to_string_lossy()).is_err() && inspect_local_dir("relative/dir").is_err());
         assert!(resolve_any_repo(root, "work", &root.join("missing").to_string_lossy()).is_err() && resolve_any_repo(root, "work", "notes").is_err() && resolve_any_repo(root, "work", " ").is_err());
         let ws = scratch_workspace(root, "work").unwrap();
         assert!(ws.exists && !ws.is_git && ws.source == "workspace" && ws.name == "zeno-workspace-work" && Path::new(&ws.path).ends_with("session-workspaces/work"));

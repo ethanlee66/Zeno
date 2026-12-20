@@ -6,7 +6,8 @@ import { useT } from "../i18n";
 import type { Segment, TodoEntity } from "../utils/cockpit";
 import type { ToastFn } from "../utils/useTodoActions";
 import { MessageContext } from "./MessageContext";
-import type { TodoAdeComposerHandle } from "./todo-workbench/TodoAdeComposer";
+import type { AgentSessionHandle } from "./session";
+import type { TodoDraftSectionHandle } from "./todo-workbench/TodoDraftSection";
 import { TodoWorkbenchPane } from "./todo-workbench/TodoWorkbenchPane";
 import { Button, Tooltip } from "./ui";
 
@@ -18,7 +19,8 @@ export interface DetailPaneProps {
   now: Date;
   data: OverviewResponse;
   detailRef: RefObject<HTMLDivElement | null>;
-  composerRef?: RefObject<TodoAdeComposerHandle | null>;
+  composerRef?: RefObject<AgentSessionHandle | null>;
+  draftRef?: RefObject<TodoDraftSectionHandle | null>;
   segment?: Segment;
   busyTodo?: boolean;
   canStepPrev?: boolean;
@@ -165,6 +167,7 @@ export function DetailPane(p: DetailPaneProps) {
       data={p.data}
       detailRef={p.detailRef}
       composerRef={p.composerRef}
+      draftRef={p.draftRef}
       segment={p.segment}
       busyTodo={p.busyTodo}
       canStepPrev={p.canStepPrev}

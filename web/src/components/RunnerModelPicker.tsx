@@ -231,7 +231,11 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
       ? "Claude"
       : triggerDriver === "codex"
         ? "Codex"
-        : triggerProvLabel;
+        : triggerDriver === "opencode"
+          ? "OpenCode"
+          : triggerDriver === "fast" || triggerDriver === "fast_brain"
+            ? "Fast Brain"
+            : triggerProvLabel;
   const inlineLabel = inheriting
     ? inherit?.summary || inherit?.label || tp.inherit
     : isFollowingDefault

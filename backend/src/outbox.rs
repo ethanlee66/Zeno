@@ -85,13 +85,79 @@ fn prune(root: &Path, domain: &str) {
 
 fn sync_todo_draft_note(root: &Path, d: &Draft, copied: bool) {
     let Some(tid) = d.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { return };
-    let note = match (crate::runtime::locale(root), copied) {
-        (crate::i18n::Locale::En, true) => format!("Copied {} reply draft to \"{}\"", d.channel, d.to),
-        (crate::i18n::Locale::En, false) => format!("Updated {} reply draft to \"{}\"", d.channel, d.to),
-        (crate::i18n::Locale::ZhCn, true) => format!("已复制致「{}」的回复草稿", d.to),
-        (crate::i18n::Locale::ZhCn, false) => format!("已更新致「{}」的回复草稿", d.to),
+    let preview = util::clip(&util::clean(&d.text), 56);
+    let note = match (crate::runtime::locale(root), copied, preview.is_empty()) {
+        (crate::i18n::Locale::En, true, false) => format!("Copied {} reply draft to \"{}\": \"{}\"", d.channel, d.to, preview),
+        (crate::i18n::Locale::En, true, true) => format!("Copied {} reply draft to \"{}\"", d.channel, d.to),
+        (crate::i18n::Locale::En, false, false) => format!("Updated {} reply draft to \"{}\": \"{}\"", d.channel, d.to, preview),
+        (crate::i18n::Locale::En, false, true) => format!("Updated {} reply draft to \"{}\"", d.channel, d.to),
+        (crate::i18n::Locale::ZhCn, true, false) => format!("已复制致「{}」的回复草稿：「{}」", d.to, preview),
+        (crate::i18n::Locale::ZhCn, true, true) => format!("已复制致「{}」的回复草稿", d.to),
+        (crate::i18n::Locale::ZhCn, false, false) => format!("已更新致「{}」的回复草稿：「{}」", d.to, preview),
+        (crate::i18n::Locale::ZhCn, false, true) => format!("已更新致「{}」的回复草稿", d.to),
     };
     let _ = Todos::new(root).upsert_workbench_note(&d.domain, tid, &note);
+}
+
+fn infer_todo_draft_defaults(root: &Path, domain: &str, todo_id: &str) -> (String, String, Vec<String>) {
+    let mut existing = load_domain(root, domain);
+    existing.sort_by(|a, b| time_key(b).cmp(&time_key(a)));
+    if let Some(prev) = existing.into_iter().find(|d| d.todo_id.as_deref() == Some(todo_id) && d.status != "discarded") {
+        return (prev.channel, prev.to, prev.source_ids);
+    }
+    let fallback_to = match crate::runtime::locale(root) {
+        crate::i18n::Locale::En => "Recipient".to_string(),
+        crate::i18n::Locale::ZhCn => "对方".to_string(),
+    };
+    let Ok(Some(todo)) = Todos::new(root).get(domain, todo_id) else {
+        return ("other".into(), fallback_to, vec![]);
+    };
+    let sids = todo.source_ids.clone();
+    let mut channel = sids.first().map(|sid| {
+        if sid.starts_with("om_") { "feishu" }
+        else if sid.starts_with("wx3:") { "wechat" }
+        else { "other" }
+    }).unwrap_or("other").to_string();
+    let blob = format!("{}\n{}", todo.text, todo.details.join("\n"));
+    if channel == "other" {
+        if blob.contains("飞书") { channel = "feishu".into(); }
+        else if blob.contains("微信") && !blob.contains("企业微信") { channel = "wechat".into(); }
+    }
+    let mut to = String::new();
+    if let Some(first_sid) = sids.first() {
+        let mut ctx = crate::context::Context::new(root);
+        if let Ok((200, doc)) = ctx.query(crate::events::date(), domain, first_sid) {
+            let pm = &doc["message"];
+            let sender = util::clean(&s(&pm["sender"]));
+            let chat_name = util::clean(&s(&pm["chat_name"]));
+            if !sender.is_empty() && !matches!(sender.to_ascii_lowercase().as_str(), "owner" | "me" | "self") && sender != "我" {
+                to = sender;
+            } else if !chat_name.is_empty() {
+                to = chat_name;
+            }
+        }
+    }
+    if to.is_empty() {
+        for line in &todo.details {
+            let trimmed = line.trim().trim_start_matches(['-', '*', ' ']);
+            if let Some(rest) = trimmed.strip_prefix("来源：").or_else(|| trimmed.strip_prefix("Source:")) {
+                if let Some(m) = util::matches(r"[「『]([^」』]{1,40})[」』]", rest).into_iter().next() {
+                    to = util::clean(&m.groups[1]);
+                    break;
+                }
+            }
+        }
+    }
+    if to.is_empty()
+        && let Some(m) = util::matches(r"^(?:微信|飞书|企业微信|企微|钉钉)(?:群|私聊)?[「『]([^」』]{1,40})[」』]", &util::clean(&todo.text)).into_iter().next()
+    {
+        to = util::clean(&m.groups[1]);
+    }
+    if to.is_empty() {
+        to = fallback_to;
+    }
+    to = util::clip(&to, MAX_TO_CHARS);
+    (channel, to, sids)
 }
 
 pub fn create(root: &Path, input: NewDraft) -> Result<Draft> {
@@ -135,15 +201,24 @@ pub fn upsert_for_todo(root: &Path, input: NewDraft) -> Result<Draft> {
     if Todos::new(root).get(&domain, &todo_id)?.is_none() {
         return Err(format!("todo_id {todo_id} 不属于域 {domain}"));
     }
-    let channel = crate::api::choice(&input.channel, "channel", CHANNELS, "other")?.to_string();
-    let to = util::clean(&input.to);
+    let need_defaults = input.to.trim().is_empty() || input.channel.trim().is_empty() || input.source_ids.is_empty();
+    let (def_channel, def_to, def_sids) = if need_defaults {
+        infer_todo_draft_defaults(root, &domain, &todo_id)
+    } else {
+        (String::new(), String::new(), vec![])
+    };
+    let raw_channel = if input.channel.trim().is_empty() { &def_channel } else { input.channel.as_str() };
+    let channel = crate::api::choice(raw_channel, "channel", CHANNELS, "other")?.to_string();
+    let raw_to = if input.to.trim().is_empty() { &def_to } else { input.to.as_str() };
+    let to = util::clean(raw_to);
     if to.is_empty() { return Err("to 不能为空".into()); }
     if to.chars().count() > MAX_TO_CHARS { return Err(format!("to 超过 {MAX_TO_CHARS} 字")); }
     let text = clean_text(&input.text)?;
     let intent: String = redact_secrets(&input.intent).chars().take(MAX_TEXT_CHARS).collect();
     crate::domain_guard::enforce(root, "draft", &domain, &[&to, &text, &intent])?;
+    let source_input = if input.source_ids.is_empty() { &def_sids } else { &input.source_ids };
     let mut source_ids: Vec<String> = vec![];
-    for sid in input.source_ids.iter().map(|r| util::clean(r)).filter(|s| !s.is_empty()) {
+    for sid in source_input.iter().map(|r| util::clean(r)).filter(|s| !s.is_empty()) {
         if source_ids.contains(&sid) { continue; }
         if sid.chars().count() > MAX_SOURCE_ID_CHARS { return Err("source_ids 单项过长".into()); }
         source_ids.push(sid);
@@ -265,7 +340,7 @@ pub fn upsert_todo_api(root: &Path, body: &Value) -> Result<(u16, Value)> {
     let source_ids: Vec<String> = body["source_ids"].as_array().into_iter().flatten().map(s).collect();
     let input = NewDraft {
         domain: s(&body["domain"]),
-        channel: if s(&body["channel"]).trim().is_empty() { "other".into() } else { s(&body["channel"]) },
+        channel: s(&body["channel"]),
         to: s(&body["to"]),
         text: s(&body["text"]),
         intent: s(&body["intent"]),
@@ -335,5 +410,26 @@ mod tests {
         }
         create(r2, input("work", "new")).unwrap();
         assert_eq!((list(r2, Some("work"), None).unwrap().len(), list(r2, Some("work"), Some("draft")).unwrap().len()), (KEEP_PER_DOMAIN, 6));
+
+        // `upsert_todo_api` infers channel, recipient, and source_ids from the todo when omitted.
+        let added = Todos::new(r).add(
+            "work",
+            "triage",
+            "P1",
+            "飞书私聊「王总」：确认周五方案 `om_msg999`",
+            &json!({"children": ["来源：飞书私聊「王总」 · `om_msg999`"]}),
+        ).unwrap();
+        let tid = s(&added["todo"]["id"]);
+        let (st, res) = upsert_todo_api(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "text": "王总好，周五中午前把初版方案发您审阅。",
+        })).unwrap();
+        assert_eq!(st, 200, "{res}");
+        assert_eq!(res["draft"]["channel"], "feishu");
+        assert_eq!(res["draft"]["to"], "王总");
+        assert_eq!(res["draft"]["source_ids"], json!(["om_msg999"]));
+        let updated_todo = Todos::new(r).get("work", &tid).unwrap().unwrap();
+        assert!(updated_todo.details.iter().any(|l| l.contains("王总") && l.contains("周五中午前")), "{:?}", updated_todo.details);
     }
 }

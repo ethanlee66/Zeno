@@ -1,0 +1,402 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { openSessionExternal } from "../../api";
+import { useT } from "../../i18n";
+import { bareToolName } from "../../legacy";
+import type { SessionMessageItem } from "../../sessionDetailTypes";
+import type { ActionProposal, ChatThoughtRecord, ChatToolRecord, DomainId, RunnerSummary } from "../../types";
+import { errMsg } from "../../utils/common";
+import { previewItemsFromTaskInputs } from "../../utils/filePreviewBus";
+import type { ToastFn } from "../../utils/useTodoActions";
+import { SessionDetailDrawer } from "../SessionDetailDrawer";
+import { buildTurnGroups, type TimelineNoteItem, type TimelineToolStep } from "../sessionDetailHelpers";
+import { TaskDeliveryPanel } from "../TaskSessionSections";
+import { isSessionStateActive, useSessionDetailStream } from "../useSessionDetailStream";
+import { cleanOwnerPrompt, formatRunnerShort, stripAttachmentDisplayTag } from "./draftExtract";
+import { SessionTurnRow } from "./SessionTurnRow";
+import type { SessionTurnItem } from "./sessionTypes";
+
+interface SessionSegmentStreamProps {
+  domain: DomainId;
+  proposal: ActionProposal;
+  runners?: RunnerSummary[];
+  isLatestProposal: boolean;
+  reloadSignal: number;
+  onMessageId?: (id: string) => void;
+  onActiveChange?: (active: boolean) => void;
+  onLiveBranchChange?: (branch: string) => void;
+  onTurnSettled?: () => void;
+  onDraftSaved?: () => void;
+  onApplyDraft?: (text: string) => Promise<void> | void;
+  onToast?: ToastFn;
+}
+
+function SessionSegmentStream({
+  domain,
+  proposal,
+  runners,
+  isLatestProposal,
+  reloadSignal,
+  onMessageId,
+  onActiveChange,
+  onLiveBranchChange,
+  onTurnSettled,
+  onDraftSaved,
+  onApplyDraft,
+  onToast,
+}: SessionSegmentStreamProps) {
+  const tw = useT().todos.workbench;
+  const stream = useSessionDetailStream(domain, proposal.id, true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    if (reloadSignal > 0 && isLatestProposal) stream.refresh();
+  }, [reloadSignal, isLatestProposal, stream.refresh]);
+
+  const runnerId = stream.runnerId || proposal.receipt?.runner_id || "";
+  const hasRealTargetDir = Boolean(
+    stream.snapshot?.worktree_path
+    || proposal.receipt?.worktree_path
+    || proposal.receipt?.repo_path
+    || (proposal.payload.workspace_kind !== "session_dir" && proposal.payload.repo_path),
+  );
+  const canOpenExternal = useMemo(() => {
+    if (!hasRealTargetDir || !runners?.length) return false;
+    const found = runnerId ? runners.find((r) => r.id === runnerId) : runners[0];
+    return Boolean(found?.capabilities.supports_open_external);
+  }, [hasRealTargetDir, runnerId, runners]);
+
+  const rawState = (stream.snapshot?.state ?? stream.snapshot?.status ?? proposal.receipt?.session_status ?? "").toLowerCase();
+  const isActive = isSessionStateActive(rawState || undefined)
+    || proposal.status === "executing"
+    || (stream.snapshot === null && Boolean(proposal.session_active));
+  const isCancelled = !isActive && (rawState === "cancelled" || rawState === "canceled" || rawState === "aborted");
+  const isFailed = !isActive && !isCancelled && (rawState === "failed" || proposal.status === "failed");
+  const prevActiveRef = useRef(isActive);
+
+  useEffect(() => {
+    if (!isLatestProposal) return;
+    onActiveChange?.(isActive);
+    if (prevActiveRef.current && !isActive) {
+      onTurnSettled?.();
+    }
+    prevActiveRef.current = isActive;
+  }, [isActive, isLatestProposal, onActiveChange, onTurnSettled]);
+
+  const completedDraftSteps = useMemo(() => {
+    let count = 0;
+    for (const ev of stream.events) {
+      if (ev.kind === "tool_done" && ev.ok !== false && ev.name && bareToolName(ev.name) === "save_todo_draft") {
+        count += 1;
+      }
+    }
+    return count;
+  }, [stream.events]);
+  const prevDraftStepsRef = useRef(0);
+  useEffect(() => {
+    if (completedDraftSteps > prevDraftStepsRef.current) {
+      prevDraftStepsRef.current = completedDraftSteps;
+      onDraftSaved?.();
+    }
+  }, [completedDraftSteps, onDraftSaved]);
+
+  const groups = useMemo(
+    () => buildTurnGroups(stream.events, isActive, isFailed || isCancelled),
+    [stream.events, isActive, isFailed, isCancelled],
+  );
+  const messages = stream.snapshot?.messages ?? [];
+
+  const turnMeta = useMemo(() => {
+    const bounds = new Map<number, { min: number; max: number; firstTs: string; endDurationMs?: number }>();
+    for (const ev of stream.events) {
+      const turnNum = ev.turn > 0 ? ev.turn : 1;
+      const ms = Date.parse(ev.ts);
+      let cur = bounds.get(turnNum);
+      if (!cur) {
+        cur = {
+          min: Number.isNaN(ms) ? Number.POSITIVE_INFINITY : ms,
+          max: Number.isNaN(ms) ? Number.NEGATIVE_INFINITY : ms,
+          firstTs: ev.ts || "",
+        };
+        bounds.set(turnNum, cur);
+      } else if (!Number.isNaN(ms)) {
+        if (ms < cur.min) {
+          cur.min = ms;
+          if (ev.ts) cur.firstTs = ev.ts;
+        }
+        if (ms > cur.max) cur.max = ms;
+      }
+      if (ev.kind === "turn_end" && typeof ev.duration_ms === "number" && ev.duration_ms > 0) {
+        cur.endDurationMs = ev.duration_ms;
+      }
+    }
+    const durations = new Map<number, number>();
+    const starts = new Map<number, string>();
+    for (const [turnNum, b] of bounds) {
+      if (b.firstTs) starts.set(turnNum, b.firstTs);
+      if (typeof b.endDurationMs === "number") {
+        durations.set(turnNum, Math.max(1, Math.round(b.endDurationMs / 1000)));
+      } else if (Number.isFinite(b.min) && Number.isFinite(b.max) && b.max > b.min) {
+        durations.set(turnNum, Math.max(1, Math.round((b.max - b.min) / 1000)));
+      }
+    }
+    return { durations, starts };
+  }, [stream.events]);
+
+  const turns = useMemo<SessionTurnItem[]>(() => {
+    const groupByTurn = new Map(groups.map((g) => [g.turn, g]));
+    const hasStampedTurns = messages.some((m) => typeof m.turn === "number" && m.turn > 0);
+    const userByTurn = new Map<number, SessionMessageItem>();
+    const asstByTurn = new Map<number, SessionMessageItem>();
+    let seqUserTurn = 0;
+    let seqAsstTurn = 0;
+    for (const m of messages) {
+      if (m.role === "user") {
+        seqUserTurn += 1;
+        const tNum = hasStampedTurns && m.turn && m.turn > 0 ? m.turn : seqUserTurn;
+        userByTurn.set(tNum, m);
+      } else if (m.role === "assistant") {
+        seqAsstTurn += 1;
+        const tNum = hasStampedTurns && m.turn && m.turn > 0 ? m.turn : seqAsstTurn;
+        const prev = asstByTurn.get(tNum);
+        asstByTurn.set(tNum, prev ? { ...prev, text: `${prev.text}\n\n${m.text}` } : m);
+      }
+    }
+
+    let maxTurn = Math.max(stream.turnCount || 1, 1);
+    for (const k of groupByTurn.keys()) if (k > maxTurn) maxTurn = k;
+    for (const k of userByTurn.keys()) if (k > maxTurn) maxTurn = k;
+    for (const k of asstByTurn.keys()) if (k > maxTurn) maxTurn = k;
+
+    const list: SessionTurnItem[] = [];
+    for (let turnNum = 1; turnNum <= maxTurn; turnNum++) {
+      const g = groupByTurn.get(turnNum);
+      const userMsg = userByTurn.get(turnNum);
+      const asstMsg = asstByTurn.get(turnNum);
+      if (!g && !userMsg && !asstMsg && turnNum < maxTurn) {
+        continue;
+      }
+      const steps = (g?.items ?? []).filter((it): it is TimelineToolStep => it.kind === "tool");
+      const toolCalls: ChatToolRecord[] = steps.map((s) => ({
+        id: s.id,
+        name: s.name,
+        status: s.status === "done" ? "complete" : s.status,
+        summary: s.summary || undefined,
+        arguments: s.arguments,
+        order: s.seq,
+        at: s.startedTs || undefined,
+        duration_ms: s.durationMs,
+      }));
+      const thoughts: ChatThoughtRecord[] = (g?.items ?? [])
+        .filter((it): it is TimelineNoteItem => it.kind === "thinking")
+        .map((it) => ({
+          id: it.id,
+          text: it.text,
+          order: it.seq,
+          at: it.ts || undefined,
+        }));
+      const textNotes = (g?.items ?? [])
+        .filter((it) => it.kind === "text")
+        .map((it) => (it.kind === "text" ? it.text : ""))
+        .join("\n\n");
+      const recordedErr = (g?.items ?? []).find((it) => it.kind === "error");
+      const turnInputs = (userMsg?.inputs?.length ?? 0) > 0
+        ? (userMsg?.inputs ?? [])
+        : turnNum === 1
+          ? (proposal.payload.inputs ?? [])
+          : [];
+      const previewItems = previewItemsFromTaskInputs(
+        domain,
+        turnInputs,
+        (inp) => (inp.auto ? tw.sourceBadgeAuto : undefined),
+      );
+      const allowFallbackSummary = asstByTurn.size === 0 && turnNum === maxTurn && !isActive && !isFailed;
+      const fallbackSummary = allowFallbackSummary ? (stream.summary || proposal.receipt?.result_summary || "") : "";
+      const stepSumMs = steps.reduce((acc, s) => acc + (s.durationMs ?? 0), 0);
+      const durationSeconds = turnMeta.durations.get(turnNum)
+        ?? (stepSumMs > 0 ? Math.max(1, Math.round(stepSumMs / 1000)) : undefined);
+      const fallbackStart = turnNum === maxTurn
+        ? (stream.snapshot?.progress?.started_at || proposal.updated_at || proposal.receipt?.executed_at || undefined)
+        : undefined;
+      const startedAt = turnMeta.starts.get(turnNum) ?? fallbackStart;
+      const rawUser = cleanOwnerPrompt(userMsg?.text ?? g?.promptPreview ?? "");
+      const userText = previewItems.length > 0 ? stripAttachmentDisplayTag(rawUser) : rawUser;
+      list.push({
+        turn: turnNum,
+        userText,
+        assistantText: asstMsg?.text || textNotes || fallbackSummary,
+        toolCalls,
+        thoughts: thoughts.length > 0 ? thoughts : undefined,
+        previewItems,
+        turnError: recordedErr && recordedErr.kind === "error" ? recordedErr.text : undefined,
+        durationSeconds,
+        startedAt,
+      });
+    }
+    return list;
+  }, [
+    domain,
+    groups,
+    isActive,
+    isFailed,
+    messages,
+    proposal.payload.inputs,
+    proposal.receipt?.executed_at,
+    proposal.receipt?.result_summary,
+    proposal.updated_at,
+    stream.snapshot?.progress?.started_at,
+    stream.summary,
+    stream.turnCount,
+    turnMeta,
+    tw.sourceBadgeAuto,
+  ]);
+
+  const liveBranch = stream.snapshot?.branch || proposal.receipt?.branch || "";
+  useEffect(() => {
+    if (!isLatestProposal) return;
+    onLiveBranchChange?.(liveBranch);
+  }, [isLatestProposal, liveBranch, onLiveBranchChange]);
+
+  const branchOrWorkspace = liveBranch
+    || (proposal.payload.workspace_kind !== "session_dir" ? proposal.payload.repo_name : "")
+    || "";
+
+  const rawProvider = stream.snapshot?.provider
+    || proposal.receipt?.provider
+    || proposal.payload.provider
+    || (runnerId && !runnerId.startsWith("external:") ? runnerId : "");
+  const rawModel = stream.snapshot?.model
+    || proposal.receipt?.model
+    || proposal.payload.model
+    || "";
+  const runnerBadge = rawProvider ? formatRunnerShort(rawProvider, rawModel) : "";
+  const errorText = stream.snapshot?.error ?? proposal.last_error ?? undefined;
+
+  const handleOpenExternal = useCallback(async () => {
+    try {
+      await openSessionExternal(domain, proposal.id);
+      onToast?.(tw.openExternalDone);
+    } catch (err) {
+      onToast?.(errMsg(err, tw.openExternalFailed));
+    }
+  }, [domain, onToast, proposal.id, tw.openExternalDone, tw.openExternalFailed]);
+
+  const triggerOpenExternal = useCallback(() => {
+    void handleOpenExternal();
+  }, [handleOpenExternal]);
+
+  const triggerOpenFullLog = useCallback(() => {
+    setDrawerOpen(true);
+  }, []);
+
+  return (
+    <div className="space-y-5">
+      {turns.map((turn, idx) => {
+        const isLatestTurn = idx === turns.length - 1;
+        const turnRunning = isLatestTurn && isActive;
+        const activeError = turn.turnError || (isLatestTurn && isFailed ? errorText : undefined);
+        return (
+          <SessionTurnRow
+            key={turn.turn}
+            turn={turn}
+            turnRunning={turnRunning}
+            isLatestTurn={isLatestTurn}
+            activeError={activeError}
+            branchOrWorkspace={branchOrWorkspace}
+            rawProvider={rawProvider}
+            runnerBadge={runnerBadge}
+            canOpenExternal={canOpenExternal}
+            onMessageId={onMessageId}
+            onApplyDraft={onApplyDraft}
+            onOpenExternal={triggerOpenExternal}
+            onOpenFullLog={triggerOpenFullLog}
+          />
+        );
+      })}
+
+      {Boolean(proposal.receipt?.delivery) && (
+        <div className="sm:pl-10">
+          <TaskDeliveryPanel proposal={proposal} onToast={onToast} />
+        </div>
+      )}
+
+      <SessionDetailDrawer
+        open={drawerOpen}
+        onOpenChange={setDrawerOpen}
+        proposal={proposal}
+        canOpenExternal={canOpenExternal}
+        onOpenExternal={triggerOpenExternal}
+        onSessionSettled={onTurnSettled}
+      />
+    </div>
+  );
+}
+
+export interface ZenoSessionThreadProps {
+  domain: DomainId;
+  proposals: ActionProposal[];
+  runners?: RunnerSummary[];
+  reloadSignal: number;
+  onMessageId?: (id: string) => void;
+  onActiveChange?: (active: boolean) => void;
+  onLiveBranchChange?: (branch: string) => void;
+  onTurnSettled?: () => void;
+  onDraftSaved?: () => void;
+  onApplyDraft?: (text: string) => Promise<void> | void;
+  onToast?: ToastFn;
+}
+
+export function ZenoSessionThread({
+  domain,
+  proposals,
+  runners,
+  reloadSignal,
+  onMessageId,
+  onActiveChange,
+  onLiveBranchChange,
+  onTurnSettled,
+  onDraftSaved,
+  onApplyDraft,
+  onToast,
+}: ZenoSessionThreadProps) {
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const [latestActive, setLatestActive] = useState(false);
+
+  const handleLatestActive = useCallback((act: boolean) => {
+    setLatestActive(act);
+    onActiveChange?.(act);
+  }, [onActiveChange]);
+
+  useEffect(() => {
+    if (latestActive) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [latestActive, proposals.length]);
+
+  if (!proposals.length) return null;
+
+  return (
+    <div className="space-y-5">
+      {proposals.map((p, idx) => {
+        const isLatest = idx === proposals.length - 1;
+        return (
+          <SessionSegmentStream
+            key={p.id}
+            domain={domain}
+            proposal={p}
+            runners={runners}
+            isLatestProposal={isLatest}
+            reloadSignal={reloadSignal}
+            onMessageId={onMessageId}
+            onActiveChange={isLatest ? handleLatestActive : undefined}
+            onLiveBranchChange={isLatest ? onLiveBranchChange : undefined}
+            onTurnSettled={isLatest ? onTurnSettled : undefined}
+            onDraftSaved={onDraftSaved}
+            onApplyDraft={onApplyDraft}
+            onToast={onToast}
+          />
+        );
+      })}
+      <div ref={bottomRef} />
+    </div>
+  );
+}

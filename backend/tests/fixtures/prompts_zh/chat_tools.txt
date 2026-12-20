@@ -437,6 +437,133 @@
     }
   },
   {
+    "name": "get_setup",
+    "description": "读取当前已配置的域、脱敏后的信源采集器、微信分桶规则，以及本机自动探测到的 CLI 与凭据状态（lark-cli、wecom-cli、gh、Git 凭据、远端仓库）。配置域或信源前请先调用。",
+    "parameters": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "configure_domains",
+    "description": "在「全部」视角下新增、更新或删除隔离域（config/domains.json），并可同时配置微信群自动分桶规则（inbox/wechat/buckets.json）。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "upsert",
+            "replace"
+          ],
+          "description": "upsert=按 id 新增或更新（默认）；replace=完整替换域列表"
+        },
+        "domains": {
+          "type": "array",
+          "description": "要创建或更新的域数组，每项含 id（小写英文标识，如 work / personal / side）、label（显示名），可选 color、isolation（strict/normal，默认 strict）、work（布尔）、is_default（布尔）、aliases、description",
+          "items": {
+            "type": "object"
+          }
+        },
+        "remove_domains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "description": "可选：要移除的域 id 数组（仍在使用的域会被拒绝删除）"
+        },
+        "confirm_default_change": {
+          "type": "boolean",
+          "description": "仅当主人已明确确认更改现有默认域时设为 true"
+        },
+        "wechat_buckets": {
+          "type": "object",
+          "description": "可选微信分桶配置：{default_bucket, ignore_chats, add_ignore_chats, upsert_buckets: {桶名: {domain, chat_keywords, content_keywords}}, remove_buckets}"
+        }
+      }
+    }
+  },
+  {
+    "name": "configure_source",
+    "description": "为指定域配置或更新数据源采集器（feishu / wecom / github / cnb / gitlab / dingtalk / mail，或全局 wechat）。严禁传入任何明文密码或 Token：系统会自动尝试导入本机 gh / Git 凭据，若仍需密码或扫码授权，主人在你回复下方的安全卡片中直接填写即可。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": "string",
+          "description": "目标域 id 或别名（kind=wechat 时不填）"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "feishu",
+            "wecom",
+            "github",
+            "cnb",
+            "gitlab",
+            "dingtalk",
+            "mail",
+            "wechat"
+          ],
+          "description": "信源类型：feishu / wecom / github / cnb / gitlab / dingtalk / mail / wechat"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "是否启用（默认 true）"
+        },
+        "config": {
+          "type": "object",
+          "description": "该信源的配置对象（字段参考 get_setup 返回的 collector_guide，切勿包含明文密码或密钥）"
+        },
+        "auto_import_credential": {
+          "type": "boolean",
+          "description": "是否自动尝试从本机 gh / Git 凭据助手导入凭据（默认 true）"
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    }
+  },
+  {
+    "name": "test_source",
+    "description": "测试已保存的域信源连通性（使用系统凭据库或本地 CLI 授权），可选在连通后立即执行首次增量同步。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": "string",
+          "description": "目标域 id 或别名"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "feishu",
+            "wecom",
+            "github",
+            "cnb",
+            "gitlab",
+            "dingtalk",
+            "mail"
+          ],
+          "description": "要测试的信源类型：feishu / wecom / github / cnb / gitlab / dingtalk / mail"
+        },
+        "account_id": {
+          "type": "string",
+          "description": "可选：kind=mail 时指定测试的邮箱账号 id（默认第一个启用账号）"
+        },
+        "sync_on_success": {
+          "type": "boolean",
+          "description": "连通测试成功后是否立即同步该域（默认 false）"
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    }
+  },
+  {
     "name": "zeno_spawn_agent",
     "description": "把应交给任务会话的工作直接派给一个子任务：建好卡片后立即排队启动，不需要主人批准，工具立刻返回，不等它启动或完成，结束后结果会回到本对话。适用于：写代码、修 Bug、处理 PR，会实际改动本机或外部系统的批量或不可逆操作，需要无人值守长时间运行的任务，逐条处理一大批对象，浏览器自动化（查公开网页不算），以及需要等待外部事件再继续的任务；问答、排查、调研、给结论、写一篇文档或方案留在对话中完成，不用此工具。能拆成彼此独立部分的就分别派出（每轮最多 5 个），派完可以继续做能在对话里完成的部分。主人要求先看方案、改动大或方向不清时改为起草卡片（propose_task_session / 任务组）。返回 state=refused 时按 reason 改为起草卡片。子任务属于本轮所在的域，不能指定域；在「全部」视角下，只有 repo 是恰好登记在一个域里的仓库（或本轮关联了某个域的待办）时才能派出，否则改为起草卡片。对外写操作（推送、合并、发消息、发邮件、改线上配置）子任务只会起草，不会执行。",
     "parameters": {

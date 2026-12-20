@@ -7,8 +7,9 @@ pub const NAMES: &[&str] = &[
     "zeno_update_todo", "zeno_attach_artifact",
     "zeno_propose_task_session", "zeno_propose_memory", "zeno_propose_skill", "zeno_get_memory",
     "zeno_search_history", "zeno_search_notes", "zeno_read_note", "zeno_save_note",
-    "zeno_calendar_events", "zeno_draft_reply", "zeno_save_todo_draft", "zeno_get_decisions", "permission_prompt",
-    "zeno_spawn_agent",
+    "zeno_calendar_events", "zeno_draft_reply", "zeno_save_todo_draft", "zeno_prepare_worktree",
+    "zeno_get_decisions", "permission_prompt", "zeno_spawn_agent",
+    "zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source",
 ];
 
 /// Patrol-only tools: hidden from (and refused for) Ask Zeno chat runs; every other actor sees the full list.
@@ -30,13 +31,24 @@ const OWNER_LANGUAGE: &str = " Write owner-facing text (titles, notes, summaries
 /// Tool / resource / prompt descriptions are English only (one source for every locale); owner-facing text follows
 /// the owner's language, as `OWNER_LANGUAGE` tells the model.
 pub fn tools(api: &Api) -> Result<Value> {
-    let reg = api.todos.registry()?;
-    let labels = reg.domains.iter().map(|d| format!("{} ({})", d.id, d.label)).collect::<Vec<_>>().join(" | ");
-    let domain = json!({"type": "string", "enum": reg.domains.iter().map(|d| &d.id).collect::<Vec<_>>(), "description": format!("A single domain: {labels}. The server also accepts the configured aliases; never mix domains.")});
+    let reg_opt = match api.todos.registry() {
+        Ok(r) => Some(r),
+        Err(_) if crate::demo::is_first_run(&api.root) => None,
+        Err(e) => return Err(e),
+    };
+    let domain = match &reg_opt {
+        Some(reg) => {
+            let labels = reg.domains.iter().map(|d| format!("{} ({})", d.id, d.label)).collect::<Vec<_>>().join(" | ");
+            json!({"type": "string", "enum": reg.domains.iter().map(|d| &d.id).collect::<Vec<_>>(), "description": format!("A single domain: {labels}. The server also accepts the configured aliases; never mix domains.")})
+        }
+        None => json!({"type": "string", "description": "A single domain id (no domains configured yet; create domains first with zeno_configure_domains)."}),
+    };
     let mut only = vec!["all".to_string(), "wechat".into(), "feishu".into()];
-    for d in &reg.domains {
-        for v in std::iter::once(d.id.clone()).chain(d.aliases.iter().cloned()) {
-            if !only.contains(&v) { only.push(v); }
+    if let Some(reg) = &reg_opt {
+        for d in &reg.domains {
+            for v in std::iter::once(d.id.clone()).chain(d.aliases.iter().cloned()) {
+                if !only.contains(&v) { only.push(v); }
+            }
         }
     }
     let ext_refs = sarr(Some("Linked external item IDs (cnb:pr:org/repo#12, gitlab:mr:group/proj!42, gitlab:issue:..., gitlab:todo:99, github:pr:owner/repo#5, feishu:task:<guid>, wecom:todo:<id>, wecom:approval:<id>, dingtalk:todo:<id>, commit:<sha>, deploy:<id>, or a PR/MR/Issue URL)"), None);
@@ -156,7 +168,7 @@ pub fn tools(api: &Api) -> Result<Value> {
     ], &["domain", "channel", "to", "intent"]);
     if api.mcp_binding.is_todo_ade() {
         add("zeno_save_todo_draft", &owner_text("Single-domain Todo ADE only: create or update in place the reply draft shown on this todo's detail workbench. Drafts only, never sends anything externally; the owner reviews and copies it."), &[
-            ("domain", domain),
+            ("domain", domain.clone()),
             ("todo_id", sp("Stable id of the current todo")),
             ("channel", en(crate::outbox::CHANNELS, Some("wechat"), Some("Reply channel"))),
             ("to", smax(crate::outbox::MAX_TO_CHARS, "Recipient or group name")),
@@ -164,6 +176,38 @@ pub fn tools(api: &Api) -> Result<Value> {
             ("intent", smax(crate::outbox::MAX_TEXT_CHARS, "Optional summary of reply points")),
             ("source_ids", sarr(Some("Original message IDs this reply answers"), Some(20))),
         ], &["domain", "todo_id", "channel", "to", "text"]);
+    }
+    // Conversational setup tools: strictly Ask Zeno chat runs only (never patrol, triage, or unbound background runs).
+    if super::tools::is_chat_run(api) {
+        add("zeno_get_setup", "Chat only: inspect current domains, masked collector configs, WeChat routing buckets, and auto-detected local CLIs / credentials (lark-cli, wecom-cli, gh, Git credentials, remotes, Keychain status). Call this first before configuring domains or data sources.", &[], &[]);
+        add("zeno_configure_domains", &owner_text("Chat only (requires 'all' unbound view): create, update, or remove isolated domains in config/domains.json and optionally configure WeChat routing buckets in inbox/wechat/buckets.json."), &[
+            ("mode", en(&["upsert", "replace"], Some("upsert"), Some("upsert = add or update domains by id; replace = replace the entire domain list"))),
+            ("domains", json!({"type": "array", "description": "Domains to create or update ({id, label, short_label?, brief_tag?, color?, isolation?: 'strict'|'normal', work?: bool, is_default?: bool, calendar?: bool, aliases?: string[], description?: string})", "items": {"type": "object"}})),
+            ("remove_domains", sarr(Some("Domain ids to remove (refused if still in use by todos, buckets, or collectors)"), Some(16))),
+            ("confirm_default_change", bp(false, Some("Set true only after the owner explicitly confirms changing an existing default domain"))),
+            ("wechat_buckets", json!({"type": "object", "description": "Optional WeChat routing update: {default_bucket?, ignore_chats?, add_ignore_chats?, upsert_buckets?: {[bucketName]: {domain, chat_keywords?, content_keywords?}}, remove_buckets?: string[]}"})),
+        ], &[]);
+        add("zeno_configure_source", "Chat only: configure or update a data-source collector (feishu, wecom, github, cnb, gitlab, dingtalk, mail, or global wechat) in config/sources.json. Never pass raw passwords, API keys, or tokens — auto-imports local gh/git credentials when available, and otherwise prompts an inline secure credential card for the owner.", &[
+            ("domain", sp("Target domain id or alias (required except when kind='wechat')")),
+            ("kind", en(&["feishu", "wecom", "github", "cnb", "gitlab", "dingtalk", "mail", "wechat"], None, Some("Collector type"))),
+            ("enabled", bp(true, Some("Whether this collector is enabled"))),
+            ("config", json!({"type": "object", "description": "Collector settings matching collector_guide from zeno_get_setup (never include raw passwords or tokens)"})),
+            ("auto_import_credential", bp(true, Some("Automatically import local gh / Git credentials into Keychain when available"))),
+        ], &["kind"]);
+        add("zeno_test_source", "Chat only: test connectivity of a saved domain collector (feishu, wecom, github, cnb, gitlab, dingtalk, mail) using stored Keychain / CLI credentials, and optionally run an initial sync on success.", &[
+            ("domain", sp("Target domain id or alias")),
+            ("kind", en(&["feishu", "wecom", "github", "cnb", "gitlab", "dingtalk", "mail"], None, Some("Collector type to test"))),
+            ("account_id", sp("Optional mail account id when kind='mail' (defaults to the first enabled account)")),
+            ("sync_on_success", bp(false, Some("Run incremental sync for this domain immediately if the connection test succeeds"))),
+        ], &["kind"]);
+    }
+    if api.mcp_binding.is_todo_ade() || api.mcp_binding.session_id.is_some() {
+        add("zeno_prepare_worktree", "Session-bound code editing: check out (or reuse) an isolated Git worktree branch for a registered repository of this domain so you can edit code and run builds/tests in the current turn without modifying the repository's main checkout. Read-only code inspection does not need this tool. For repositories configured with edit_mode=direct or non-git folders, returns the direct workspace path.", &[
+            ("domain", domain),
+            ("repo", sp("Registered repository name, remote repo slug, folder basename, or canonical path belonging to this domain")),
+            ("branch", sp("Optional custom branch name (defaults to zeno/<task-slug>-<short-id>)")),
+            ("base_ref", sp("Optional git base ref (defaults to HEAD)")),
+        ], &["domain", "repo"]);
     }
     // Chat sub-agents: only a chat run registered for them (interactive owner turn) sees the tool.
     if super::tools::is_chat_run(api) && api.mcp_actor.can_spawn() {
@@ -182,8 +226,10 @@ pub fn tools(api: &Api) -> Result<Value> {
         ], &["tool_name", "input"]);
         if let Some(last) = list.last_mut() { last["inputSchema"]["additionalProperties"] = json!(true); }
     }
-    // Memory proposals and note writes are chat-only: background runs never see these tools.
-    if super::tools::is_background_run(api) { list.retain(|t| !matches!(t["name"].as_str(), Some("zeno_propose_memory" | "zeno_save_note"))); }
+    // Memory proposals, note writes, and setup mutations are chat-only: background runs never see these tools.
+    if super::tools::is_background_run(api) {
+        list.retain(|t| !matches!(t["name"].as_str(), Some("zeno_propose_memory" | "zeno_save_note" | "zeno_get_setup" | "zeno_configure_domains" | "zeno_configure_source" | "zeno_test_source")));
+    }
     if super::tools::is_chat_run(api) { list.retain(|t| !CHAT_HIDDEN_TOOLS.contains(&t["name"].as_str().unwrap_or_default())); }
     Ok(json!(list))
 }

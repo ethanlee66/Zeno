@@ -6,6 +6,7 @@ import { useT } from "../i18n";
 import type { ActionProposal, AttachmentNote, TaskInputRef } from "../types";
 import type { SessionProgressSummary } from "../sessionDetailTypes";
 import { errMsg, useCopyFeedback } from "../utils/common";
+import { filePreviewBus, previewItemsFromDeliverables } from "../utils/filePreviewBus";
 import { isWindowsPlatform } from "../utils/shortcuts";
 import { formatWhen } from "../utils/todoMeta";
 import type { ToastFn } from "../utils/useTodoActions";
@@ -518,8 +519,13 @@ function deliveryNotes(md: string): string {
 export function TaskDeliveryPanel({ proposal, onToast }: { proposal: ActionProposal; onToast?: ToastFn }) {
   const tc = useT().verify.card;
   const tn = useT().notes.saveDialog;
+  const tw = useT().todos.workbench;
   const td = tc.delivery;
   const delivery = proposal.receipt?.delivery ?? null;
+  const deliverablePreviews = useMemo(
+    () => (delivery ? previewItemsFromDeliverables(proposal.domain, proposal.id, delivery.files) : []),
+    [delivery, proposal.domain, proposal.id],
+  );
   const todoId = proposal.todo_id ?? null;
   const archivedAt = delivery?.archived_at ?? "";
   const [notes, setNotes] = useState<string | null>(null);
@@ -575,20 +581,35 @@ export function TaskDeliveryPanel({ proposal, onToast }: { proposal: ActionPropo
 
       {delivery.files.length > 0 ? (
         <ul className="space-y-0.5">
-          {delivery.files.map((f) => (
-            <li key={f.index} className="flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-stone-50">
-              <span className="w-4 shrink-0 text-right font-mono text-xs tabular-nums text-stone-400">{f.index}</span>
-              <FileText className="h-3.5 w-3.5 shrink-0 text-stone-400" />
-              <span className="min-w-0 flex-1 truncate text-xs text-stone-700" title={f.name}>{f.name}</span>
-              <span className="shrink-0 text-xs tabular-nums text-stone-400">{formatBytes(f.size)}</span>
-              {f.suspected_secret && <Badge tone="danger" className="text-2xs">{td.secret}</Badge>}
-              {f.stored ? (
-                <a href={deliverableUrl(proposal.domain, proposal.id, f.index)} download className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-stone-600 transition hover:bg-stone-100 hover:text-stone-900">
-                  <Download className="h-3 w-3" />{td.download}
-                </a>
-              ) : <Badge tone="warn" className="text-2xs">{td.notStored}</Badge>}
-            </li>
-          ))}
+          {delivery.files.map((f) => {
+            const pvIdx = f.stored ? deliverablePreviews.findIndex((p) => p.key === `deliverable:${proposal.domain}:${proposal.id}:${f.index}`) : -1;
+            return (
+              <li key={f.index} className="flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-stone-50">
+                <span className="w-4 shrink-0 text-right font-mono text-xs tabular-nums text-stone-400">{f.index}</span>
+                <FileText className="h-3.5 w-3.5 shrink-0 text-stone-400" aria-hidden="true" />
+                {pvIdx >= 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => filePreviewBus.open({ items: deliverablePreviews, index: pvIdx })}
+                    aria-label={tw.previewAttachment(f.name)}
+                    title={f.name}
+                    className="min-w-0 flex-1 cursor-pointer truncate rounded text-left text-xs text-stone-700 underline-offset-2 transition hover:text-stone-900 hover:underline focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
+                  >
+                    {f.name}
+                  </button>
+                ) : (
+                  <span className="min-w-0 flex-1 truncate text-xs text-stone-700" title={f.name}>{f.name}</span>
+                )}
+                <span className="shrink-0 text-xs tabular-nums text-stone-400">{formatBytes(f.size)}</span>
+                {f.suspected_secret && <Badge tone="danger" className="text-2xs">{td.secret}</Badge>}
+                {f.stored ? (
+                  <a href={deliverableUrl(proposal.domain, proposal.id, f.index)} download className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-stone-600 transition hover:bg-stone-100 hover:text-stone-900">
+                    <Download className="h-3 w-3" aria-hidden="true" />{td.download}
+                  </a>
+                ) : <Badge tone="warn" className="text-2xs">{td.notStored}</Badge>}
+              </li>
+            );
+          })}
         </ul>
       ) : <p className="text-xs text-stone-400">{td.noFiles}</p>}
       {delivery.ignored > 0 && <p className="text-xs text-stone-400">{td.ignored(delivery.ignored)}</p>}

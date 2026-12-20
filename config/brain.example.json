@@ -7,7 +7,7 @@
   "triage_effort": "low",
   "triage_reuse_session": true,
   "permission_mode": "triage_safe",
-  "chat_permission_mode": "review",
+  "chat_permission_mode": "full_access",
   "timeout_seconds": 300,
   "coalesce_window_seconds": 180,
   "_chat_providers_comment": "Optional chat engine allowlist (claude / agy / fast_brain); empty or omitted = all chat-capable engines.",

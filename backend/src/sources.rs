@@ -48,6 +48,38 @@ pub fn mail_keychain_service(domain: &str, account: &str) -> String {
     format!("zeno-mail-{}-{}", dom.trim_end_matches('-'), account.trim())
 }
 
+/// Canonical Keychain service name for single-secret domain collectors (`zeno-<domain ≤ 24>-<kind>-token|secret`).
+pub fn collector_keychain_service(domain: &str, kind: &str) -> Option<String> {
+    let dom: String = domain.trim().chars().take(24).collect();
+    let dom = dom.trim_end_matches('-');
+    if dom.is_empty() { return None; }
+    Some(match kind {
+        "github" => format!("zeno-{dom}-github-token"),
+        "gitlab" => format!("zeno-{dom}-gitlab-token"),
+        "cnb" => format!("zeno-{dom}-cnb-token"),
+        "dingtalk" => format!("zeno-{dom}-dingtalk-secret"),
+        "wecom" => format!("zeno-{dom}-wecom-secret"),
+        _ => return None,
+    })
+}
+
+/// Canonical environment variable fallback for single-secret domain collectors (`ZENO_<DOMAIN>_<KIND>_TOKEN|SECRET`).
+pub fn collector_env_var(domain: &str, kind: &str) -> Option<String> {
+    let dom: String = domain.trim().chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .collect();
+    let dom = dom.trim_matches('_');
+    if dom.is_empty() { return None; }
+    Some(match kind {
+        "github" => format!("ZENO_{dom}_GITHUB_TOKEN"),
+        "gitlab" => format!("ZENO_{dom}_GITLAB_TOKEN"),
+        "cnb" => format!("ZENO_{dom}_CNB_TOKEN"),
+        "dingtalk" => format!("ZENO_{dom}_DINGTALK_SECRET"),
+        "wecom" => format!("ZENO_{dom}_WECOM_SECRET"),
+        _ => return None,
+    })
+}
+
 /// Removes secret-like keys (`password`, `token`, …) from every mail account so a pasted password can never be
 /// written to `sources.json`; returns the removed keys. Secrets live in the Keychain / environment only.
 pub fn strip_mail_secrets(cfg: &mut Value) -> Vec<String> {
@@ -331,6 +363,11 @@ mod tests {
         let long = mail_keychain_service(&format!("a{}", "-b".repeat(20)), &"x".repeat(32));
         assert!(crate::brain::fast::is_valid_keychain_service(&long) && long.len() <= 64, "{long}");
         assert!(!long.contains("--"), "{long}");
+        for kind in ["github", "gitlab", "cnb", "dingtalk", "wecom"] {
+            let svc = collector_keychain_service(&format!("a{}", "-b".repeat(20)), kind).unwrap();
+            assert!(crate::brain::fast::is_valid_keychain_service(&svc) && svc.len() <= 64, "{svc}");
+        }
+        assert_eq!(collector_env_var("my-work", "gitlab").as_deref(), Some("ZENO_MY_WORK_GITLAB_TOKEN"));
     }
 
     #[test]

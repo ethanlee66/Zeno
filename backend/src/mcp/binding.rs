@@ -10,11 +10,20 @@ pub const MAX_BINDING_TTL_SECS: i64 = 2 * 3600;
 pub const ENV_RUN_TOKEN: &str = "ZENO_RUN_TOKEN";
 pub const ENV_BIND_DOMAIN: &str = "ZENO_BIND_DOMAIN";
 pub const ENV_BIND_PERMISSION_MODE: &str = "ZENO_BIND_PERMISSION_MODE";
+pub const ENV_BIND_SESSION_ID: &str = "ZENO_BIND_SESSION_ID";
+pub const ENV_BIND_PROPOSAL_ID: &str = "ZENO_BIND_PROPOSAL_ID";
 /// Permission mode tying a single-domain Todo ADE runner's MCP server to its todo domain.
 pub const PERM_TODO_ADE: &str = "todo_ade";
 
 #[derive(Clone, Debug, Default)]
-pub struct McpBinding { pub domain: Option<String>, pub permission_mode: Option<String>, pub binding_file: Option<PathBuf>, pub env_token: Option<String> }
+pub struct McpBinding {
+    pub domain: Option<String>,
+    pub permission_mode: Option<String>,
+    pub binding_file: Option<PathBuf>,
+    pub env_token: Option<String>,
+    pub session_id: Option<String>,
+    pub proposal_id: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundRun { pub domain: String, pub permission_mode: String, pub run_token: Option<String>, pub triage_event: Option<String> }
@@ -57,6 +66,12 @@ impl McpBinding {
     pub fn explicit(domain: &str, permission_mode: &str) -> Self {
         let trim = |s: &str| Some(s.trim().to_string()).filter(|v| !v.is_empty());
         Self { domain: trim(domain), permission_mode: trim(permission_mode), ..Default::default() }
+    }
+    pub fn with_session(mut self, session_id: Option<&str>, proposal_id: Option<&str>) -> Self {
+        let trim = |s: Option<&str>| s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+        self.session_id = trim(session_id);
+        self.proposal_id = trim(proposal_id);
+        self
     }
     pub fn resolve(&self) -> Option<BoundRun> {
         if let Some(d) = self.domain.as_deref().filter(|d| !d.trim().is_empty()) {

@@ -129,6 +129,21 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
     if name == "zeno_save_note" && is_background_run(api) {
         return Ok(error("保存笔记仅限对话：后台运行（巡检 / 分拣 / 预执行）不能写入 Obsidian 笔记"));
     }
+    if matches!(name, "zeno_get_setup" | "zeno_configure_domains" | "zeno_configure_source" | "zeno_test_source") {
+        if !is_chat_run(api) {
+            return Ok(error("域与信源配置工具仅限 Ask Zeno 对话调用，后台运行（巡检 / 分拣 / 预执行）不可调用"));
+        }
+        let session = api.mcp_actor.session.trim();
+        let meta = (!session.is_empty()).then(|| crate::evidence::chat_session_meta(&api.root, session)).flatten();
+        let focus = match bound_domain(api) {
+            Err(e) => return Ok(error(e)),
+            Ok(Some(b)) => Some(b),
+            Ok(None) => meta.map(|m| m.domain).filter(|d| !d.is_empty() && d != "all"),
+        };
+        if let Some(out) = crate::setup_tools::dispatch_chat_setup_tool(&api.root, focus.as_deref(), session, name, args) {
+            return Ok(out);
+        }
+    }
     if matches!(name, "zeno_propose_memory" | "zeno_propose_skill") {
         if let Some(e) = scope_refusal(api, &s(&args["scope"])) { return Ok(e); }
     }
@@ -185,6 +200,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
         },
         "zeno_draft_reply" => draft_reply(api, args),
         "zeno_save_todo_draft" => save_todo_draft(api, args),
+        "zeno_prepare_worktree" => prepare_worktree(api, args),
         "zeno_get_decisions" => decisions(api, args),
         _ => {
             let Some(domain) = api.todos.lookup(&s(&args["domain"]))? else {
@@ -266,6 +282,188 @@ fn save_todo_draft(api: &Api, args: &Value) -> Result<Value> {
         Ok(d) => json!({"ok": true, "id": d.id, "domain": d.domain, "todo_id": d.todo_id, "status": d.status, "text": d.text, "note": "已更新该待办的就地回复草稿（未对外发送），主人可在待办详情直接复制。"}),
         Err(e) => error(e),
     })
+}
+
+fn prepare_worktree(api: &Api, args: &Value) -> Result<Value> {
+    let Some(session_id) = api.mcp_binding.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(error("zeno_prepare_worktree 仅限已绑定会话（ZENO_BIND_SESSION_ID）的工作台或任务会话内调用。"));
+    };
+    if !crate::runners::valid_session_id(session_id) {
+        return Ok(error("绑定的 session_id 格式无效。"));
+    }
+    let Some(domain) = api.todos.lookup(&s(&args["domain"]))? else {
+        return Ok(error(format!("domain 必填且必须为 {} 之一。", sources::choices(&api.todos.registry()?))));
+    };
+    if let Some(e) = cross_domain(api, &domain) { return Ok(e); }
+    let mut chat_init_ctx: Option<(String, Option<String>, Option<String>, String)> = None;
+    if api.mcp_actor.is_chat() && !api.mcp_actor.session.trim().is_empty() {
+        let chat_sid = api.mcp_actor.session.trim().to_string();
+        if let Ok(Some(chat_sess)) = crate::chat::read_session(&api.root, &chat_sid) {
+            if !chat_sess.domain.trim().is_empty()
+                && chat_sess.domain != "all"
+                && chat_sess.domain != domain
+            {
+                return Ok(error(format!(
+                    "当前对话已聚焦锁定域 `{}`，不能操作域 `{domain}` 的代码仓库（严禁串域）。",
+                    chat_sess.domain
+                )));
+            }
+            let title = if chat_sess.title.trim().is_empty() {
+                format!("问 Zeno ({chat_sid})")
+            } else {
+                chat_sess.title
+            };
+            chat_init_ctx = Some((chat_sid, Some(chat_sess.domain), chat_sess.todo_id, title));
+        } else {
+            chat_init_ctx = Some((chat_sid.clone(), Some(domain.clone()), None, format!("问 Zeno ({chat_sid})")));
+        }
+    } else if let Some(chat_sid) = session_id.strip_prefix("chat-").filter(|s| !s.trim().is_empty()) {
+        chat_init_ctx = Some((chat_sid.to_string(), Some(domain.clone()), None, format!("问 Zeno ({chat_sid})")));
+    }
+    let as_chat_init = || {
+        chat_init_ctx.as_ref().map(|(csid, dom, tid, title)| crate::runners::managed_cli::ChatWorktreeInit {
+            chat_session_id: csid.as_str(),
+            domain: dom.as_deref(),
+            todo_id: tid.as_deref(),
+            title: title.as_str(),
+        })
+    };
+    let existing_meta_guard = crate::runners::managed_cli::read_meta(&api.root, session_id).ok().flatten();
+    if let Some(m) = existing_meta_guard.as_ref() {
+        if let Some(md) = m.domain.as_deref().map(str::trim).filter(|d| !d.is_empty() && *d != "all")
+            && md != domain
+        {
+            return Ok(error(format!("当前会话已绑定域 `{md}`，不能操作域 `{domain}` 的代码仓库（严禁串域）。")));
+        }
+        if m.design_only {
+            return Ok(error("当前会话处于只出方案（design-only）阶段，禁止创建分支或修改代码。"));
+        }
+    }
+    let repo_hint = s(&args["repo"]);
+    let repo = match crate::projects::resolve_allowed_repo(&api.root, &domain, &repo_hint) {
+        Ok(r) => r,
+        Err(e) => return Ok(error(e)),
+    };
+    let proposal_id = api.mcp_binding.proposal_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    if repo.is_direct_edit() {
+        let _ = crate::runners::managed_cli::attach_session_worktree(
+            &api.root,
+            session_id,
+            &repo.path,
+            None,
+            None,
+            None,
+            as_chat_init(),
+        );
+        if let Some(pid) = proposal_id {
+            let _ = crate::proposals::attach_proposal_worktree(&api.root, &domain, pid, &repo, None, None, None);
+        }
+        return Ok(json!({
+            "ok": true,
+            "mode": "direct",
+            "reused": true,
+            "domain": domain,
+            "repo": repo.name,
+            "repo_path": repo.path,
+            "workspace_path": repo.path,
+            "note": "该目录已启用直改模式，可直接进入 workspace_path 修改代码并运行测试。",
+        }));
+    }
+
+    let existing_meta = crate::runners::managed_cli::read_meta(&api.root, session_id).ok().flatten();
+    if let Some(meta) = existing_meta.as_ref()
+        && let Some(existing_wt) = meta.worktree_for_repo(&repo.path)
+    {
+        let _ = crate::runners::managed_cli::attach_session_worktree(
+            &api.root,
+            session_id,
+            &repo.path,
+            Some(&existing_wt.worktree_path),
+            existing_wt.branch.as_deref(),
+            existing_wt.base_ref.as_deref(),
+            as_chat_init(),
+        );
+        if let Some(pid) = proposal_id {
+            let _ = crate::proposals::attach_proposal_worktree(
+                &api.root,
+                &domain,
+                pid,
+                &repo,
+                Some(&existing_wt.worktree_path),
+                existing_wt.branch.as_deref(),
+                existing_wt.base_ref.as_deref(),
+            );
+        }
+        return Ok(json!({
+            "ok": true,
+            "mode": "worktree",
+            "reused": true,
+            "domain": domain,
+            "repo": repo.name,
+            "repo_path": repo.path,
+            "worktree_path": existing_wt.worktree_path,
+            "branch": existing_wt.branch,
+            "base_ref": existing_wt.base_ref,
+            "note": "已复用本会话挂载的 Git worktree 分支；请继续在 worktree_path 内修改与验证。",
+        }));
+    }
+
+    let effective_base = opt_str(args, "base_ref")
+        .unwrap_or_else(|| crate::proposals::default_worktree_base_ref(&api.root, &repo));
+    let req_branch = opt_str(args, "branch");
+    let title = existing_meta
+        .as_ref()
+        .map(|m| m.title.trim())
+        .filter(|t| !t.is_empty())
+        .or_else(|| chat_init_ctx.as_ref().map(|(_, _, _, t)| t.trim()).filter(|t| !t.is_empty()))
+        .unwrap_or(&repo.name);
+    let (wt_dir, branch_name) = match crate::runners::worktree_mgr::create_worktree_in_slot(
+        &api.root,
+        session_id,
+        std::path::Path::new(&repo.path),
+        Some(&effective_base),
+        req_branch.as_deref(),
+        title,
+    ) {
+        Ok(pair) => pair,
+        Err(e) => return Ok(error(e)),
+    };
+    let wt_str = wt_dir.to_string_lossy().into_owned();
+    let _ = crate::runners::managed_cli::attach_session_worktree(
+        &api.root,
+        session_id,
+        &repo.path,
+        Some(&wt_str),
+        Some(&branch_name),
+        Some(&effective_base),
+        as_chat_init(),
+    );
+    if let Some(pid) = proposal_id {
+        let _ = crate::proposals::attach_proposal_worktree(
+            &api.root,
+            &domain,
+            pid,
+            &repo,
+            Some(&wt_str),
+            Some(&branch_name),
+            Some(&effective_base),
+        );
+    }
+    let checks = crate::verify::policy::check_commands(&api.root, &repo.path);
+    Ok(json!({
+        "ok": true,
+        "mode": "worktree",
+        "reused": false,
+        "domain": domain,
+        "repo": repo.name,
+        "repo_path": repo.path,
+        "worktree_path": wt_str,
+        "branch": branch_name,
+        "base_ref": effective_base,
+        "check_commands": checks,
+        "note": "已在预授权工作区拉出隔离 Git worktree 分支；请进入 worktree_path 修改代码并运行测试，切勿直接修改原仓库主目录。",
+    }))
 }
 
 /// Recent owner decisions (`state/decisions.json`). A run bound to one domain only ever sees that domain; unbound

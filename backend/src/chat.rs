@@ -92,6 +92,22 @@ pub struct ChatToolRecord {
     pub summary: String,
     #[serde(default)]
     pub arguments: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ChatThoughtRecord {
+    pub id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -105,6 +121,8 @@ pub struct ChatRecord {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ChatToolRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thoughts: Vec<ChatThoughtRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proposal_ids: Vec<String>,
     /// Task groups drafted in this reply (`task_groups`, hydrated as `task_groups` by `get_session`).
@@ -188,6 +206,22 @@ pub struct MainTriageRef {
     pub keys: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeResumeContext {
+    pub permission_mode: brain::ChatPermissionMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct NativeHandle {
+    provider: String,
+    session_id: String,
+    context: Option<NativeResumeContext>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ChatSession {
     pub id: String,
@@ -207,6 +241,12 @@ pub struct ChatSession {
     pub last_compacted_at: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub archived_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_resume_ctx: Option<NativeResumeContext>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -272,6 +312,15 @@ fn effort_blocked(provider: &str, model: &str) -> bool {
 }
 
 fn engine_options(root: &Path, cfg: &brain::BrainConfig) -> Vec<EngineOption> {
+    engine_options_with_probes(root, cfg, true, true)
+}
+
+fn engine_options_with_probes(
+    root: &Path,
+    cfg: &brain::BrainConfig,
+    probe_external: bool,
+    probe_codex_catalog: bool,
+) -> Vec<EngineOption> {
     let mut out = vec![];
     if cfg.fast_brain.enabled && fast::has_api_key(root, &cfg.fast_brain) {
         out.push(EngineOption {
@@ -283,14 +332,62 @@ fn engine_options(root: &Path, cfg: &brain::BrainConfig) -> Vec<EngineOption> {
         let Some(spec) = providers::spec(id) else { continue };
         if providers::chat_binary(root, cfg, id).is_none() { continue; }
         let mut models: Vec<String> = spec.models.iter().filter(|m| !m.is_empty()).map(|m| (*m).into()).collect();
+        let mut efforts: Vec<String> = spec.efforts.iter().filter(|e| !e.is_empty()).map(|e| (*e).into()).collect();
+        if *id == "codex" && probe_codex_catalog {
+            let cat = crate::runners::TaskRunner::list_models(&crate::runners::codex::CodexRunner, root);
+            for p in cat.providers {
+                for m in p.models {
+                    if !m.id.is_empty() && !models.contains(&m.id) { models.push(m.id); }
+                    if let Some(opt) = m.option {
+                        for v in opt.values { if !v.is_empty() && !efforts.contains(&v) { efforts.push(v); } }
+                    }
+                }
+            }
+        } else if *id == "opencode" {
+            for item in crate::runtime::config(root)["task_runner"]["runners"]["opencode"]["models"].as_array().into_iter().flatten() {
+                let mid = s(item).trim().to_string();
+                if !mid.is_empty() && crate::runners::valid_model_token(&mid) && !models.contains(&mid) {
+                    models.push(mid);
+                }
+            }
+        }
         let cm = cfg.model.trim();
         if cfg.provider == *id && !cm.is_empty() && !cm.starts_with('-') && !models.iter().any(|m| m == cm) {
             models.insert(0, cm.into());
         }
         out.push(EngineOption {
             engine: "local_cli", provider: (*id).into(), label: spec.label.into(), models,
-            efforts: spec.efforts.iter().filter(|e| !e.is_empty()).map(|e| (*e).into()).collect(),
+            efforts,
             configured: cfg.mode == "local_cli" && cfg.provider == *id,
+        });
+    }
+    for (name, ecfg) in crate::runners::external::external_entries(root) {
+        let fallback_label = ecfg.label.clone().unwrap_or_else(|| format!("External ({name})"));
+        let runner = crate::runners::external::ExternalRunner::new(&name, ecfg);
+        if crate::runners::TaskRunner::is_available(&runner, root).is_err() { continue; }
+        let (label, models, efforts) = if probe_external {
+            let caps = crate::runners::TaskRunner::capabilities(&runner, root);
+            let cat = crate::runners::TaskRunner::list_models(&runner, root);
+            let (mut models, mut efforts) = (Vec::<String>::new(), Vec::<String>::new());
+            for p in cat.providers {
+                for m in p.models {
+                    if !m.id.is_empty() && !models.contains(&m.id) { models.push(m.id); }
+                    if let Some(opt) = m.option {
+                        for v in opt.values { if !v.is_empty() && !efforts.contains(&v) { efforts.push(v); } }
+                    }
+                }
+            }
+            (caps.label, models, efforts)
+        } else {
+            (fallback_label, vec![], vec![])
+        };
+        out.push(EngineOption {
+            engine: "local_cli",
+            provider: format!("external:{name}"),
+            label,
+            models,
+            efforts,
+            configured: false,
         });
     }
     out.retain(|o| cfg.chat_engine_allowed(o.engine, &o.provider));
@@ -356,8 +453,9 @@ fn chat_cli_config(cfg: &brain::BrainConfig, pref: &EnginePref) -> brain::BrainC
     run.effort = pref.effort.clone();
     run.permission_mode = "triage_safe".into();
     run.extra_args.clear();
-    // Chat turns get their own budget; `brain.timeout_seconds` is the background-triage budget.
-    run.timeout_seconds = providers::CHAT_TIMEOUT_CAP_SECONDS;
+    // Interactive console turns run without a wall-clock cap (`0` = until completion or manual Stop);
+    // `brain.timeout_seconds` is the background-triage budget, and external channels apply `EXTERNAL_CHAT_TIMEOUT_SECONDS`.
+    run.timeout_seconds = 0;
     run
 }
 
@@ -483,6 +581,8 @@ fn apply_compaction_to(sess: &mut ChatSession, split: usize, summary: String) {
     sess.archived_count = sess.archived_count.saturating_add(split);
     if !summary.is_empty() { sess.rolling_summary = Some(summary); }
     sess.last_compacted_at = Some(iso_now());
+    sess.native_session_id = None;
+    sess.native_provider = None;
 }
 
 fn compact_main_session(root: &Path, sess: &mut ChatSession, allow_llm: bool) -> bool {
@@ -535,7 +635,14 @@ fn apply_main_compaction(root: &Path, snapshot: &ChatSession, split: usize, last
     })
 }
 
-fn persist_main_turn(root: &Path, records: &[ChatRecord], engine_pref: Option<&EnginePref>, ts: &str, deleted: impl Fn() -> bool) -> Result<bool> {
+fn persist_main_turn(
+    root: &Path,
+    records: &[ChatRecord],
+    engine_pref: Option<&EnginePref>,
+    native_handle: Option<&NativeHandle>,
+    ts: &str,
+    deleted: impl Fn() -> bool,
+) -> Result<bool> {
     append_main_archive(root, records);
     let _io_lock = match main_io_lock(root, MAIN_SAVE_LOCK_WAIT_SECS) {
         Ok(Some(l)) => l,
@@ -549,6 +656,17 @@ fn persist_main_turn(root: &Path, records: &[ChatRecord], engine_pref: Option<&E
     };
     latest.updated_at = ts.into();
     if let Some(pref) = engine_pref { latest.engine_pref = Some(pref.clone()); }
+    if let Some(nh) = native_handle {
+        if nh.session_id.trim().is_empty() {
+            latest.native_session_id = None;
+            latest.native_provider = None;
+            latest.native_resume_ctx = None;
+        } else {
+            latest.native_session_id = Some(nh.session_id.clone());
+            latest.native_provider = Some(nh.provider.clone());
+            latest.native_resume_ctx = nh.context.clone();
+        }
+    }
     latest.messages.extend(records.iter().cloned());
     if latest.messages.len() > MAIN_WINDOW_TRIGGER * 2 {
         compact_main_session(root, &mut latest, false);
@@ -851,6 +969,7 @@ pub fn delete_session(root: &Path, body: &Value) -> Result<Http> {
         if path.is_file() { fs::remove_file(&path).map_err(|e| e.to_string())?; }
         chat_attachments::delete_session(root, &id);
         chat_queue::delete(root, &id);
+        crate::runners::managed_cli::delete_chat_runner_session_if_clean(root, &id);
         Ok(())
     })?;
     Ok((200, json!({"ok": true, "id": id})))
@@ -1082,12 +1201,11 @@ pub fn strip_choice_block(text: &str) -> String {
 
 
 fn cli_permission_rules(loc: Locale, cfg: &brain::BrainConfig, interactive: bool) -> &'static str {
-    prompts::text(loc, if cfg.chat_permission_mode == brain::ChatPermissionMode::FullAccess {
-        "chat.perm.full"
-    } else if cfg.provider == "claude" && interactive {
-        "chat.perm.review"
-    } else {
-        "chat.perm.background"
+    prompts::text(loc, match cfg.chat_permission_mode {
+        brain::ChatPermissionMode::FullAccess => "chat.perm.full",
+        brain::ChatPermissionMode::Sandbox => "chat.perm.sandbox",
+        brain::ChatPermissionMode::Review if cfg.provider == "claude" && interactive => "chat.perm.review",
+        brain::ChatPermissionMode::Review => "chat.perm.background",
     })
 }
 
@@ -1197,12 +1315,22 @@ fn bound_todo_block(root: &Path, store: &Todos, dom: &Domain, todo_id: &str) -> 
 fn build_system_context(root: &Path, domain: &str, todo_id: Option<&str>, mem: &crate::memory::ChatMemory) -> Result<SystemContext> {
     let (store, loc) = (Todos::new(root), crate::runtime::locale(root));
     let (t, tr) = (|key: &str| prompts::text(loc, key), |key: &str, args: &[(&str, &str)]| prompts::tr(loc, key, args));
-    let reg = store.registry()?;
-    let overview_lines: Vec<String> = reg.domains.iter().map(|d| {
-        let open = store.list(&d.id, false).unwrap_or_default();
-        tr("chat.overview_line", &[("label", &d.label), ("id", &d.id), ("open", &open.len().to_string()), ("overdue", &open.iter().filter(|t| t.overdue).count().to_string())])
-    }).collect();
-    let focus = (domain != "all").then(|| reg.domains.iter().find(|d| d.id == domain).ok_or_else(|| format!("unknown domain: {domain}"))).transpose()?;
+    let reg_opt = match store.registry() {
+        Ok(r) => Some(r),
+        Err(_) if crate::demo::is_first_run(root) && domain == "all" => None,
+        Err(e) => return Err(e),
+    };
+    let overview_lines: Vec<String> = match &reg_opt {
+        Some(reg) => reg.domains.iter().map(|d| {
+            let open = store.list(&d.id, false).unwrap_or_default();
+            tr("chat.overview_line", &[("label", &d.label), ("id", &d.id), ("open", &open.len().to_string()), ("overdue", &open.iter().filter(|t| t.overdue).count().to_string())])
+        }).collect(),
+        None => vec![t("chat.first_run_overview").to_string()],
+    };
+    let focus = match &reg_opt {
+        Some(reg) => (domain != "all").then(|| reg.domains.iter().find(|d| d.id == domain).ok_or_else(|| format!("unknown domain: {domain}"))).transpose()?,
+        None => None,
+    };
     let (intro, domain_mem_section) = match focus {
         None => (t("chat.intro.all").to_string(), String::new()),
         Some(dom) => {
@@ -1210,19 +1338,22 @@ fn build_system_context(root: &Path, domain: &str, todo_id: Option<&str>, mem: &
             (tr("chat.intro.focus", &[("id", &dom.id), ("label", &dom.label)]), mem_sec)
         }
     };
+    let repos_text = match &reg_opt {
+        Some(reg) => repo_section(root, reg, focus),
+        None => tr("chat.repos.head", &[("body", t("chat.repos.none"))]),
+    };
     let stable = format!(
         "{intro}\n\n{}\n{}\n{}\n{}\n{}\n{domain_mem_section}\n{}\n\n{}\n{}\n",
         prompts::get("chat_rules", loc), prompts::get("chat_answer_style", loc), prompts::get("chat_choice", loc), t("chat.h.pinned"),
-        mem.pinned, repo_section(root, &reg, focus), prompts::get("chat_capabilities", loc), crate::memory::prompt_fragments(loc, crate::memory::Scenario::Chat),
+        mem.pinned, repos_text, prompts::get("chat_capabilities", loc), crate::memory::prompt_fragments(loc, crate::memory::Scenario::Chat),
     );
     let colon = t("chat.colon");
-    let dynamic = match focus {
-        None => tr("chat.dynamic.all", &[("overview", &overview_lines.join("\n"))]),
-        Some(dom) => {
+    let dynamic = match (focus, &reg_opt) {
+        (Some(dom), Some(reg)) => {
             let open_todos: Vec<String> = store.list(&dom.id, false)?.iter().map(|t| compact_todo_line(loc, t)).collect();
             let bound = match todo_id.map(str::trim).filter(|s| !s.is_empty()) { Some(tid) => bound_todo_block(root, &store, dom, tid)?, None => String::new() };
             let wechat: Vec<String> = overview::wechat_rows(root, 48, 200).into_iter()
-                .filter(|r| message_domain(&reg, &r["domain"]).is_some_and(|id| id == dom.id)).rev()
+                .filter(|r| message_domain(reg, &r["domain"]).is_some_and(|id| id == dom.id)).rev()
                 .map(|r| format!("- {} {} / {}{} `{}`{colon}{}", s(&r["timestamp"]), s(&r["chat_name"]), s(&r["sender"]), if r["direction"] == "out" { t("chat.owner_sent") } else { "" }, s(&r["id"]), one_line(&s(&r["content"]), 160)))
                 .collect();
             let feishu_doc = overview::feishu(root, &dom.inbox, 1);
@@ -1236,6 +1367,7 @@ fn build_system_context(root: &Path, domain: &str, todo_id: Option<&str>, mem: &
                 ("feishu", &cap_lines(loc, feishu, 10, 2000, t("chat.hint.messages"))),
             ])
         }
+        _ => tr("chat.dynamic.all", &[("overview", &overview_lines.join("\n"))]),
     };
     Ok(SystemContext { stable, dynamic })
 }
@@ -1320,6 +1452,27 @@ fn chat_tools(loc: Locale) -> Vec<fast::ChatToolDef> {
                 "acceptance": {"type": "array", "items": {"type": "string"}, "maxItems": 7, "description": d("ctool.propose_task_session.acceptance")},
             }},
         }), &["goal", "tasks"]),
+        tool("get_setup", json!({}), &[]),
+        tool("configure_domains", json!({
+            "mode": {"type": "string", "enum": ["upsert", "replace"], "description": d("ctool.configure_domains.mode")},
+            "domains": {"type": "array", "description": d("ctool.configure_domains.domains"), "items": {"type": "object"}},
+            "remove_domains": {"type": "array", "items": {"type": "string"}, "maxItems": 16, "description": d("ctool.configure_domains.remove_domains")},
+            "confirm_default_change": p("boolean", "ctool.configure_domains.confirm_default_change"),
+            "wechat_buckets": {"type": "object", "description": d("ctool.configure_domains.wechat_buckets")},
+        }), &[]),
+        tool("configure_source", json!({
+            "domain": p("string", "ctool.configure_source.domain"),
+            "kind": {"type": "string", "enum": ["feishu", "wecom", "github", "cnb", "gitlab", "dingtalk", "mail", "wechat"], "description": d("ctool.configure_source.kind")},
+            "enabled": p("boolean", "ctool.configure_source.enabled"),
+            "config": {"type": "object", "description": d("ctool.configure_source.config")},
+            "auto_import_credential": p("boolean", "ctool.configure_source.auto_import_credential"),
+        }), &["kind"]),
+        tool("test_source", json!({
+            "domain": p("string", "ctool.test_source.domain"),
+            "kind": {"type": "string", "enum": ["feishu", "wecom", "github", "cnb", "gitlab", "dingtalk", "mail"], "description": d("ctool.test_source.kind")},
+            "account_id": p("string", "ctool.test_source.account_id"),
+            "sync_on_success": p("boolean", "ctool.test_source.sync_on_success"),
+        }), &["kind"]),
     ]
 }
 
@@ -1696,6 +1849,9 @@ fn cap_tool_result(v: &Value, max: usize) -> String {
 
 /// `session` is the Ask Zeno session running the tool (its recent user turns back memory proposals as evidence).
 fn execute_chat_tool(root: &Path, focus: &str, session: &str, name: &str, args: &Value) -> Value {
+    if let Some(out) = crate::setup_tools::dispatch_chat_setup_tool(root, Some(focus), session, name, args) {
+        return out;
+    }
     let store = Todos::new(root);
     let Ok(reg) = store.registry() else { return json!({"ok": false, "error": "无法加载域配置"}) };
     let raw = s(&args["domain"]).trim().to_string();
@@ -1972,9 +2128,84 @@ struct TurnCtx {
     run_cancel: RunCancel,
 }
 
+const MAX_THOUGHT_CHARS: usize = 2400;
+const THOUGHT_FLUSH_INTERVAL: Duration = Duration::from_millis(220);
+const THOUGHT_FLUSH_BYTES: usize = 160;
+
+#[derive(Default)]
+struct TraceState {
+    thoughts: Vec<ChatThoughtRecord>,
+    seq: u32,
+    thought_open: bool,
+    raw_open_thought: String,
+    dirty_bytes: usize,
+    last_emit: Option<Instant>,
+    tool_starts: HashMap<String, Instant>,
+}
+
+impl TraceState {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn push_thinking(&mut self, delta: &str, emit: &mut dyn FnMut(&str, Value)) {
+        if delta.is_empty() { return; }
+        if !self.thought_open {
+            if delta.trim().is_empty() { return; }
+            self.seq += 1;
+            let id = format!("think-{}", self.seq);
+            self.thoughts.push(ChatThoughtRecord {
+                id,
+                text: String::new(),
+                order: Some(self.seq),
+                at: Some(iso_now()),
+            });
+            self.thought_open = true;
+            self.raw_open_thought.clear();
+            self.dirty_bytes = 0;
+            self.last_emit = None;
+        }
+        if self.raw_open_thought.chars().count() < MAX_THOUGHT_CHARS + 512 {
+            self.raw_open_thought.push_str(delta);
+        }
+        let redacted = providers::redact_secrets(&util::redact_secret_patterns(&self.raw_open_thought));
+        let clean = util::clip(redacted.trim(), MAX_THOUGHT_CHARS.saturating_sub(1));
+        if let Some(cur) = self.thoughts.last_mut() {
+            cur.text = clean;
+        }
+        self.dirty_bytes += delta.len();
+        let should_emit = self.last_emit.is_none()
+            || self.dirty_bytes >= THOUGHT_FLUSH_BYTES
+            || delta.contains('\n')
+            || self.last_emit.is_some_and(|t| t.elapsed() >= THOUGHT_FLUSH_INTERVAL);
+        if should_emit {
+            self.flush_open_thought(emit, false);
+        }
+    }
+
+    fn flush_open_thought(&mut self, emit: &mut dyn FnMut(&str, Value), close: bool) {
+        if !self.thought_open { return; }
+        if self.dirty_bytes > 0 || self.last_emit.is_none() {
+            if let Some(cur) = self.thoughts.last().filter(|c| !c.text.is_empty()) {
+                emit("thinking", json!({"id": cur.id, "text": cur.text, "order": cur.order, "at": cur.at}));
+            }
+            self.dirty_bytes = 0;
+            self.last_emit = Some(Instant::now());
+        }
+        if close {
+            if self.thoughts.last().is_some_and(|c| c.text.trim().is_empty()) {
+                self.thoughts.pop();
+            }
+            self.thought_open = false;
+            self.raw_open_thought.clear();
+        }
+    }
+}
+
 #[derive(Default)]
 struct TurnState {
     tools_used: Vec<ChatToolRecord>,
+    trace: TraceState,
     proposals_created: Vec<ActionProposal>,
     /// `task_groups::view` of every group drafted this turn.
     groups_created: Vec<Value>,
@@ -1995,6 +2226,8 @@ struct TurnState {
     /// This run's id and the chat sub-agents it queued (stored on the reply).
     run_id: String,
     spawns: Vec<SpawnItem>,
+    /// Native CLI/runner session handle established or refreshed by this turn.
+    native_handle: Option<NativeHandle>,
 }
 
 impl TurnCtx {
@@ -2121,8 +2354,18 @@ fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_claim: Optio
     let convo_messages = session.messages.iter().filter(|m| m.role != "system_event" && main_record_in_scope(m, history_scope.as_deref())).cloned().collect();
 
     let (_, cfg) = brain::load(root, &util::read_json(&root.join("config/events.json"))).map_err(|e| TurnError::msg(redact(&e, 200)))?;
-    let (options, mut engine_notice) = (engine_options(root, &cfg), String::new());
-    let (pref, explicit) = match requested_pref(body) {
+    let req_pref = requested_pref(body);
+    let needs_ext_probe = req_pref.as_ref().is_some_and(|p| p.provider.trim().starts_with("external:"))
+        || session.engine_pref.as_ref().is_some_and(|p| p.provider.trim().starts_with("external:"))
+        || cfg.chat_providers.iter().any(|p| p.starts_with("external:"));
+    let needs_codex_probe = req_pref.as_ref().is_some_and(|p| p.provider.trim() == "codex")
+        || session.engine_pref.as_ref().is_some_and(|p| p.provider.trim() == "codex")
+        || cfg.provider.trim() == "codex";
+    let (options, mut engine_notice) = (
+        engine_options_with_probes(root, &cfg, needs_ext_probe, needs_codex_probe),
+        String::new(),
+    );
+    let (pref, explicit) = match req_pref {
         Some(req) => match allowlist_fallback(&cfg, &options, &req) {
             Some(fb) => { engine_notice = format!("{} 不在允许的对话引擎列表内，已改用 {}", req.label(), fb.label()); session.engine_pref = Some(fb.clone()); (Some(fb), true) }
             None => { let p = validate_pref(&options, &req).map_err(TurnError::msg)?; session.engine_pref = Some(p.clone()); (Some(p), true) }
@@ -2175,16 +2418,35 @@ fn create_and_emit_group(root: &Path, ctx: &TurnCtx, st: &mut TurnState, spec: &
     Ok(view)
 }
 
-fn upsert_tool_event(tools: &mut Vec<ChatToolRecord>, emit: &mut dyn FnMut(&str, Value), id: String, name: String, done: Option<(bool, String)>, arguments: Value) {
+#[allow(clippy::too_many_arguments)]
+fn upsert_tool_event(
+    tools: &mut Vec<ChatToolRecord>,
+    trace: &mut TraceState,
+    emit: &mut dyn FnMut(&str, Value),
+    id: String,
+    name: String,
+    done: Option<(bool, String)>,
+    arguments: Value,
+    explicit_at: Option<String>,
+    explicit_dur_ms: Option<u64>,
+) {
+    trace.flush_open_thought(emit, true);
     let has_args = arguments.as_object().is_some_and(|m| !m.is_empty());
     let emit_rec = |r: &ChatToolRecord, done_ok: Option<bool>, emit: &mut dyn FnMut(&str, Value)| {
-        emit("tool", match done_ok {
+        let mut payload = match done_ok {
             Some(ok) => json!({"id": r.id, "name": r.name, "status": "done", "ok": ok, "summary": r.summary, "arguments": r.arguments}),
             None => json!({"id": r.id, "name": r.name, "status": "running", "arguments": r.arguments}),
-        });
+        };
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(ord) = r.order { obj.insert("order".into(), json!(ord)); }
+            if let Some(ref at) = r.at { obj.insert("at".into(), json!(at)); }
+            if let Some(ms) = r.duration_ms { obj.insert("duration_ms".into(), json!(ms)); }
+        }
+        emit("tool", payload);
     };
     if let Some(ex) = tools.iter_mut().find(|tc| tc.id == id) {
         if !name.is_empty() && ex.name.is_empty() { ex.name = name; }
+        if ex.at.is_none() && explicit_at.is_some() { ex.at = explicit_at; }
         match done {
             None if has_args && ex.arguments != arguments => { ex.arguments = arguments; emit_rec(ex, None, emit); }
             None => {}
@@ -2192,15 +2454,23 @@ fn upsert_tool_event(tools: &mut Vec<ChatToolRecord>, emit: &mut dyn FnMut(&str,
                 if has_args { ex.arguments = arguments; }
                 ex.status = if ok { "complete" } else { "error" }.into();
                 ex.summary = summary;
+                let dur = explicit_dur_ms.or_else(|| trace.tool_starts.remove(&id).map(|t| t.elapsed().as_millis() as u64));
+                if dur.is_some() { ex.duration_ms = dur; }
                 emit_rec(ex, Some(ok), emit);
             }
         }
     } else if done.is_none() || !name.is_empty() {
-        let (status, summary, done_ok) = match done {
-            None => ("running", String::new(), None),
-            Some((ok, summary)) => (if ok { "complete" } else { "error" }, summary, Some(ok)),
+        trace.seq += 1;
+        let order = Some(trace.seq);
+        let at = explicit_at.filter(|s| !s.is_empty()).or_else(|| Some(iso_now()));
+        let (status, summary, done_ok, duration_ms) = match done {
+            None => {
+                trace.tool_starts.insert(id.clone(), Instant::now());
+                ("running", String::new(), None, None)
+            }
+            Some((ok, summary)) => (if ok { "complete" } else { "error" }, summary, Some(ok), explicit_dur_ms),
         };
-        tools.push(ChatToolRecord { id, name, status: status.into(), summary, arguments });
+        tools.push(ChatToolRecord { id, name, status: status.into(), summary, arguments, order, at, duration_ms });
         emit_rec(tools.last().unwrap(), done_ok, emit);
     }
 }
@@ -2320,11 +2590,18 @@ fn run_fast_brain(root: &Path, ctx: &TurnCtx, spawn: Option<&chat_spawns::SpawnG
         }
         let active_tools: &[fast::ChatToolDef] = if turn < MAX_TOOL_TURNS { &tools } else { &[] };
         let mut turn_text = String::new();
-        match fast::stream_chat_cancellable(root, &ctx.cfg.fast_brain, &system, &turns, active_tools, |chunk| {
-            turn_text.push_str(chunk);
-            emit("delta", json!({"text": chunk}));
+        match fast::stream_chat_with_thinking(root, &ctx.cfg.fast_brain, &system, &turns, active_tools, |ev| match ev {
+            fast::FastStreamDelta::Text(chunk) => {
+                st.trace.flush_open_thought(emit, true);
+                turn_text.push_str(chunk);
+                emit("delta", json!({"text": chunk}));
+            }
+            fast::FastStreamDelta::Thinking(think) => {
+                st.trace.push_thinking(think, emit);
+            }
         }, &stop) {
             Ok(resp) => {
+                st.trace.flush_open_thought(emit, true);
                 if resp.usage.calls > 0 {
                     st.usage_total.add(&resp.usage);
                     record_chat_usage(root, &ctx.domain, &ctx.session_id, "fast_brain", &ctx.cfg.fast_brain.provider, &resp.model, !resp.cancelled, None, &resp.usage);
@@ -2342,7 +2619,7 @@ fn run_fast_brain(root: &Path, ctx: &TurnCtx, spawn: Option<&chat_spawns::SpawnG
                 for tc in resp.tool_calls {
                     if stop() { st.cancelled = true; break; }
                     ctx.note_steer_tool(&tc.name);
-                    upsert_tool_event(&mut st.tools_used, emit, tc.id.clone(), tc.name.clone(), None, tc.arguments.clone());
+                    upsert_tool_event(&mut st.tools_used, &mut st.trace, emit, tc.id.clone(), tc.name.clone(), None, tc.arguments.clone(), None, None);
                     let out = if tc.name == "propose_task_session" {
                         match create_and_emit_proposal(root, ctx, st, &tc.arguments, emit) {
                             Ok(prop) => {
@@ -2375,7 +2652,7 @@ fn run_fast_brain(root: &Path, ctx: &TurnCtx, spawn: Option<&chat_spawns::SpawnG
                     };
                     let ok = out["ok"] == true;
                     let summary = if ok { "已返回" } else { first_str(&out, &["error", "reason"]).unwrap_or("失败") }.into();
-                    upsert_tool_event(&mut st.tools_used, emit, tc.id.clone(), tc.name.clone(), Some((ok, summary)), tc.arguments.clone());
+                    upsert_tool_event(&mut st.tools_used, &mut st.trace, emit, tc.id.clone(), tc.name.clone(), Some((ok, summary)), tc.arguments.clone(), None, None);
                     turns.push(fast::ChatTurnMessage::tool_result(tc.id, tc.name, cap_tool_result(&out, TOOL_RESULT_MAX_CHARS)));
                 }
                 if st.cancelled { break; }
@@ -2406,24 +2683,334 @@ fn cli_turn_prompt(loc: Locale, system: &str, retrieval: &str, permission_rules:
     ])
 }
 
+fn cli_resumed_turn_prompt(main_events: &str, retrieval: &str, permission_rules: &str, owner_text: &str) -> String {
+    let mut parts = Vec::new();
+    if !main_events.trim().is_empty() { parts.push(main_events.trim().to_string()); }
+    if !retrieval.trim().is_empty() { parts.push(retrieval.trim().to_string()); }
+    if !permission_rules.trim().is_empty() { parts.push(permission_rules.trim().to_string()); }
+    parts.push(owner_text.to_string());
+    parts.join("\n\n")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_task_runner_chat(
+    root: &Path,
+    ctx: &TurnCtx,
+    run_cfg: &brain::BrainConfig,
+    local_pref: &EnginePref,
+    resume_id: Option<&str>,
+    full_prompt: &str,
+    resumed_prompt: Option<&str>,
+    staged_dir: Option<&Path>,
+    spawn: Option<&chat_spawns::SpawnGuard>,
+    st: &mut TurnState,
+    emit: &mut dyn FnMut(&str, Value),
+) -> std::result::Result<(), TurnError> {
+    let stop = || ctx.run_cancel.is_cancelled();
+    let provider = local_pref.provider.as_str();
+    let title = if ctx.session.title.trim().is_empty() {
+        format!("问 Zeno ({})", ctx.session_id)
+    } else {
+        ctx.session.title.clone()
+    };
+
+    let native_ctx = NativeResumeContext {
+        permission_mode: run_cfg.chat_permission_mode,
+        model: local_pref.model.trim().to_string(),
+        effort: local_pref.effort.trim().to_string(),
+    };
+
+    if provider.starts_with("external:") {
+        let runner = crate::runners::registry::get_by_id(root, provider)
+            .ok_or_else(|| TurnError::msg(format!("外部执行器未注册或不可用：{provider}")))?;
+        let mut gate = CliDeltaGate::default();
+        let mut active_sid = resume_id.map(str::to_string);
+        let mut baseline_msg_count = 0usize;
+        let mut baseline_last_asst = String::new();
+        if let Some(ref sid) = active_sid {
+            if let Ok(prev_snap) = runner.poll_status(root, sid, 50, 5.0) {
+                baseline_msg_count = prev_snap.messages.len();
+                if let Some(prev_asst) = prev_snap.messages.iter().rfind(|m| m.role == "assistant") {
+                    baseline_last_asst = prev_asst.text.clone();
+                }
+            }
+            let prompt_to_send = resumed_prompt.unwrap_or(full_prompt);
+            if runner.send_followup(root, sid, prompt_to_send).is_err() {
+                active_sid = None;
+                baseline_msg_count = 0;
+                baseline_last_asst.clear();
+            }
+        }
+        if active_sid.is_none() {
+            let mut opts = std::collections::BTreeMap::new();
+            if !local_pref.effort.trim().is_empty() {
+                opts.insert("effort".into(), local_pref.effort.clone());
+                opts.insert("reasoningEffort".into(), local_pref.effort.clone());
+            }
+            let ext_ws = crate::runners::managed_cli::chat_workspace_dir(root, &ctx.session_id);
+            let _ = fs::create_dir_all(&ext_ws);
+            let req = crate::runners::StartSessionRequest {
+                workspace_path: ext_ws.to_string_lossy().into_owned(),
+                title,
+                prompt: full_prompt.to_string(),
+                workspace_kind: crate::task_session::SESSION_DIR.into(),
+                design_only: run_cfg.chat_permission_mode == brain::ChatPermissionMode::Review,
+                use_worktree: false,
+                domain: Some(ctx.domain.clone()),
+                todo_id: ctx.effective_todo_id.clone(),
+                model: (!local_pref.model.trim().is_empty()).then(|| local_pref.model.clone()),
+                model_options: opts,
+                ..Default::default()
+            };
+            let started = runner.start_session(root, &req).map_err(TurnError::msg)?;
+            active_sid = Some(started.session_id);
+        }
+        let sid = active_sid.unwrap();
+        let mut last_reply = String::new();
+        let mut saw_new_turn_asst = baseline_msg_count == 0 && baseline_last_asst.is_empty();
+        let deadline = (run_cfg.timeout_seconds > 0)
+            .then(|| std::time::Instant::now() + std::time::Duration::from_secs(run_cfg.timeout_seconds));
+        loop {
+            if stop() {
+                let _ = runner.stop_session(root, &sid);
+                st.cancelled = true;
+                break;
+            }
+            if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                let _ = runner.stop_session(root, &sid);
+                st.error = Some(format!("本轮执行超过 {} 分钟上限，已被中断", (run_cfg.timeout_seconds / 60).max(1)));
+                break;
+            }
+            match runner.poll_status(root, &sid, 50, 10.0) {
+                Ok(snap) => {
+                    if let Some(asst) = snap.messages.iter().rfind(|m| m.role == "assistant") {
+                        if !saw_new_turn_asst
+                            && (snap.messages.len() > baseline_msg_count || asst.text != baseline_last_asst)
+                        {
+                            saw_new_turn_asst = true;
+                        }
+                        if saw_new_turn_asst && asst.text != last_reply {
+                            if asst.text.len() > last_reply.len() && asst.text.starts_with(&last_reply) {
+                                let chunk = &asst.text[last_reply.len()..];
+                                let delta = gate.push(chunk);
+                                if !delta.is_empty() { emit("delta", json!({"text": delta})); }
+                            }
+                            last_reply = asst.text.clone();
+                        }
+                    }
+                    if snap.state.is_terminal() {
+                        if snap.state == crate::runners::SessionState::Failed {
+                            st.error = Some(redact(&snap.error.unwrap_or_else(|| "外部执行器执行失败".into()), 220));
+                        } else if snap.state == crate::runners::SessionState::Cancelled {
+                            st.cancelled = true;
+                        }
+                        break;
+                    }
+                }
+                Err(e) => {
+                    st.error = Some(redact(&e, 220));
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(180));
+        }
+        let tail = gate.finish();
+        if !tail.is_empty() { emit("delta", json!({"text": tail})); }
+        st.native_handle = Some(NativeHandle {
+            provider: provider.to_string(),
+            session_id: sid,
+            context: Some(native_ctx),
+        });
+        if st.error.is_none() && !st.cancelled {
+            let (clean_text, cli_specs, cli_groups) = extract_cli_blocks(&providers::redact_secrets(&last_reply));
+            for spec in cli_specs { let _ = create_and_emit_proposal(root, ctx, st, &spec, emit); }
+            for spec in cli_groups { let _ = create_and_emit_group(root, ctx, st, &spec, emit); }
+            st.final_text = clean_text;
+            if !st.final_text.is_empty() && !gate.emitted { emit("delta", json!({"text": st.final_text})); }
+            st.handled = true;
+        } else {
+            st.final_text = gate.streamed;
+        }
+        return Ok(());
+    }
+
+    let spawn_pair = spawn.and_then(|g| chat_spawns::spawn_url().map(|url| (g.nonce.clone(), url)));
+    let spawn_ref = spawn_pair.as_ref().map(|(n, u)| (n.as_str(), u.as_str()));
+    let mut gate = CliDeltaGate::default();
+    let run_once = |rid: Option<&str>, prompt_str: &str, gate: &mut CliDeltaGate, tools: &mut Vec<ChatToolRecord>, trace: &mut TraceState, emit: &mut dyn FnMut(&str, Value)| {
+        crate::runners::managed_cli::execute_chat_runner_turn(
+            root,
+            &ctx.session_id,
+            provider,
+            &ctx.domain,
+            ctx.effective_todo_id.as_deref(),
+            &title,
+            &local_pref.model,
+            &local_pref.effort,
+            run_cfg.chat_permission_mode,
+            rid,
+            staged_dir,
+            spawn_ref,
+            prompt_str,
+            &stop,
+            &mut |ev| {
+                let ev_at = (!ev.ts.is_empty()).then(|| ev.ts.clone());
+                let delta = match ev.kind.as_str() {
+                    "text" => {
+                        trace.flush_open_thought(emit, true);
+                        gate.push(ev.text.as_deref().unwrap_or(""))
+                    }
+                    "thinking" => {
+                        if let Some(txt) = ev.text.as_deref().filter(|t| !t.trim().is_empty()) {
+                            trace.push_thinking(txt, emit);
+                            trace.flush_open_thought(emit, true);
+                        }
+                        String::new()
+                    }
+                    "tool_start" => {
+                        let id = ev.step_id.clone().unwrap_or_else(|| format!("step-{}", ev.seq));
+                        let name = ev.name.clone().unwrap_or_else(|| "tool".into());
+                        ctx.note_steer_tool(&name);
+                        upsert_tool_event(tools, trace, emit, id, name, None, ev.arguments.clone().unwrap_or_else(|| json!({})), ev_at, None);
+                        gate.block_end()
+                    }
+                    "tool_done" => {
+                        let id = ev.step_id.clone().unwrap_or_else(|| format!("step-{}", ev.seq));
+                        let name = ev.name.clone().unwrap_or_else(|| "tool".into());
+                        upsert_tool_event(
+                            tools,
+                            trace,
+                            emit,
+                            id,
+                            name,
+                            Some((ev.ok.unwrap_or(true), ev.summary.clone().unwrap_or_default())),
+                            ev.arguments.clone().unwrap_or_else(|| json!({})),
+                            ev_at,
+                            ev.duration_ms,
+                        );
+                        String::new()
+                    }
+                    _ => String::new(),
+                };
+                if !delta.is_empty() { emit("delta", json!({"text": delta})); }
+            },
+        )
+    };
+
+    let mut out = if let (Some(rid), Some(rp)) = (resume_id, resumed_prompt) {
+        let first = run_once(Some(rid), rp, &mut gate, &mut st.tools_used, &mut st.trace, emit);
+        if matches!(&first, Ok(o) if !o.ok && !o.cancelled && !gate.emitted && st.tools_used.is_empty()) {
+            st.trace.reset();
+            run_once(None, full_prompt, &mut gate, &mut st.tools_used, &mut st.trace, emit)
+        } else {
+            first
+        }
+    } else {
+        run_once(None, full_prompt, &mut gate, &mut st.tools_used, &mut st.trace, emit)
+    };
+    st.trace.flush_open_thought(emit, true);
+    let tail = gate.finish();
+    if !tail.is_empty() { emit("delta", json!({"text": tail})); }
+
+    let dur = (ctx.started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
+    let ok_for_usage = out.as_ref().is_ok_and(|o| o.ok && !o.cancelled);
+    let turn_usage = out.as_ref().map(|o| o.usage.clone()).unwrap_or_default();
+    st.usage_total.add(&turn_usage);
+    if let Ok(ref res) = out
+        && let Some(rm) = res.resolved_model.as_deref().filter(|m| !m.trim().is_empty())
+    {
+        st.model_used = rm.to_string();
+    }
+    record_chat_usage(root, &ctx.domain, &ctx.session_id, "local_cli", provider, &st.model_used, ok_for_usage, Some(dur), &turn_usage);
+
+    match &mut out {
+        Ok(res) if res.cancelled || stop() => {
+            st.cancelled = true;
+            if let Some(nsid) = res.native_session_id.take().filter(|s| !s.trim().is_empty()) {
+                st.native_handle = Some(NativeHandle {
+                    provider: provider.to_string(),
+                    session_id: nsid,
+                    context: Some(native_ctx),
+                });
+            }
+            st.final_text = if let Some(txt) = res.assistant_text.as_deref().filter(|t| !t.trim().is_empty() && !gate.emitted) {
+                extract_cli_blocks(&providers::redact_secrets(txt)).0
+            } else {
+                gate.streamed
+            };
+        }
+        Ok(res) if res.ok => {
+            if let Some(nsid) = res.native_session_id.take().filter(|s| !s.trim().is_empty()) {
+                st.native_handle = Some(NativeHandle {
+                    provider: provider.to_string(),
+                    session_id: nsid,
+                    context: Some(native_ctx),
+                });
+            }
+            let raw_text = res.assistant_text.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&gate.streamed);
+            let (clean_text, cli_specs, cli_groups) = extract_cli_blocks(&providers::redact_secrets(raw_text));
+            for spec in cli_specs {
+                if let Err(e) = create_and_emit_proposal(root, ctx, st, &spec, emit) && ctx.webhook_turn {
+                    events::log(root, &format!("Ask Zeno webhook task card rejected: {}", redact(&e, 160)));
+                }
+            }
+            for spec in cli_groups {
+                if let Err(e) = create_and_emit_group(root, ctx, st, &spec, emit) {
+                    events::log(root, &format!("Ask Zeno task group rejected: {}", redact(&e, 160)));
+                }
+            }
+            st.final_text = clean_text;
+            if !st.final_text.is_empty() && !gate.emitted { emit("delta", json!({"text": st.final_text})); }
+            st.handled = true;
+        }
+        Ok(res) => {
+            let err = res.error.clone().unwrap_or_else(|| format!("{provider} 执行失败"));
+            (st.error, st.final_text) = (Some(redact(&err, 220)), gate.streamed);
+        }
+        Err(e) => {
+            (st.error, st.final_text) = (Some(redact(e, 220)), gate.streamed);
+        }
+    }
+    Ok(())
+}
+
 fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissions::ChatEventSink>>, spawn: Option<&chat_spawns::SpawnGuard>, st: &mut TurnState, emit: &mut dyn FnMut(&str, Value)) -> std::result::Result<(), TurnError> {
     let stop = || ctx.run_cancel.is_cancelled();
     let local_pref = ctx.local_pref.as_ref().ok_or_else(|| TurnError::msg("未启用 Fast Brain，且当前 AI 引擎模式不可用于对话（请在「设置 → AI 引擎」配置 Fast Brain 或本地 CLI）"))?;
     let mut run_cfg = chat_cli_config(&ctx.cfg, local_pref);
-    if ctx.is_external_channel { run_cfg.chat_permission_mode = brain::ChatPermissionMode::Review; }
+    if ctx.is_external_channel {
+        run_cfg.chat_permission_mode = brain::ChatPermissionMode::Review;
+        run_cfg.timeout_seconds = providers::EXTERNAL_CHAT_TIMEOUT_SECONDS;
+    }
     let permission_rules = cli_permission_rules(ctx.loc, &run_cfg, sink.as_ref().and_then(|s| s.permission_url()).is_some());
     st.engine_used = "local_cli".into();
-    st.model_used = brain::runner_label(&run_cfg);
+    st.model_used = if local_pref.provider.starts_with("external:") {
+        if local_pref.model.is_empty() { local_pref.provider.clone() } else { format!("{} ({})", local_pref.provider, local_pref.model) }
+    } else {
+        brain::runner_label(&run_cfg)
+    };
     st.announced = true;
     emit("meta", json!({"session_id": ctx.session_id, "domain": ctx.domain, "engine": "local_cli", "model": st.model_used, "engine_pref": local_pref, "engine_notice": ctx.engine_notice, "chat_permission_mode": run_cfg.chat_permission_mode, "persona": ctx.persona_json}));
 
+    let resume_ctx_compatible = ctx.session.native_resume_ctx.as_ref().is_none_or(|nc| {
+        nc.permission_mode == run_cfg.chat_permission_mode
+            && (nc.model.trim().is_empty() || !local_pref.model.trim().is_empty())
+            && (nc.effort.trim().is_empty() || !local_pref.effort.trim().is_empty())
+    });
+    let resume_id = (!ctx.is_external_channel
+        && !ctx.convo_messages.is_empty()
+        && ctx.session.native_provider.as_deref() == Some(local_pref.provider.as_str())
+        && resume_ctx_compatible)
+    .then(|| ctx.session.native_session_id.clone())
+    .flatten()
+    .filter(|s| !s.trim().is_empty());
+
     let remaining = CONTEXT_BUDGET_CHARS.saturating_sub(ctx.system.chars().count());
     let window = history_window_indexed(ctx.loc, &ctx.convo_messages, 8, (remaining * 2 / 3).clamp(HISTORY_MIN_CHARS, HISTORY_MAX_CHARS), HISTORY_MSG_MAX_CHARS);
-    let earlier_docs = window_documents(root, ctx, &window);
+    let earlier_docs = if resume_id.is_some() { vec![] } else { window_documents(root, ctx, &window) };
     let history_text = window.into_iter().map(|(_, r, c)| format!("{r}: {c}")).collect::<Vec<_>>().join("\n\n");
     let retrieval = if ctx.followup.is_some() { String::new() } else { retrieval_block_capped(root, &ctx.domain, &ctx.user_msg, remaining.saturating_sub(history_text.chars().count()).clamp(1500, RETRIEVAL_MAX_CHARS)) };
-    // This turn's attachments plus the window's earlier documents, copied into a private per-run dir that is the only
-    // attachment path the CLI may read. Documents go as paths (original + extracted text), never as native blocks.
+    // This turn's attachments plus (when not natively resuming) the window's earlier documents, copied into a private per-run dir.
     let to_stage: Vec<StoredAttachment> = ctx.attachments.iter().chain(&earlier_docs).cloned().collect();
     let staged = chat_attachments::stage(&to_stage, &ctx.session_id).map_err(TurnError::msg)?;
     let staged_files = staged.as_ref().map_or(&[][..], |st| st.files.as_slice());
@@ -2443,8 +3030,32 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
         owner_text.push_str(&format!("\n\n{}", steer_engine_text(ctx.loc, &text)));
         deliver_steer(&mut st.steers, emit, id, text, "");
     }
-    let prompt = cli_turn_prompt(ctx.loc, &ctx.system, &retrieval, permission_rules, &history_text, &owner_text);
+    let full_prompt = cli_turn_prompt(ctx.loc, &ctx.system, &retrieval, permission_rules, &history_text, &owner_text);
+    let resumed_prompt = resume_id.as_ref().map(|_| {
+        let recent_events = main_context_block(ctx.loc, &ctx.session, None);
+        cli_resumed_turn_prompt(&recent_events, &retrieval, permission_rules, &owner_text)
+    });
 
+    if !providers::STREAMING_CHAT_PROVIDERS.contains(&run_cfg.provider.as_str()) {
+        let res = run_task_runner_chat(
+            root, ctx, &run_cfg, local_pref, resume_id.as_deref(),
+            &full_prompt, resumed_prompt.as_deref(), staged.as_ref().map(|s| s.dir.as_path()),
+            spawn, st, emit,
+        );
+        drop(staged);
+        res?;
+        for tc in st.tools_used.iter_mut().filter(|t| t.status == "running") {
+            let (status, fallback) = if st.cancelled { ("pending", "已中止") } else if st.handled { ("complete", "已完成") }
+                else if st.error.is_some() { ("interrupted", "中断时仍在执行，结果未知") } else { ("error", "执行中断") };
+            tc.status = status.into();
+            if tc.summary.is_empty() { tc.summary = fallback.into(); }
+        }
+        st.drafts_created = crate::outbox::created_since(root, &ctx.now_iso);
+        for draft in &st.drafts_created { emit("draft", json!(draft)); }
+        return Ok(());
+    }
+
+    let prompt = resumed_prompt.as_deref().unwrap_or(&full_prompt);
     let extra_read_dirs: Vec<PathBuf> = ctx.followup.as_ref().map(|f| f.extra_read_dirs.clone()).unwrap_or_default();
     let (before, access) = (
         (run_cfg.provider == "agy").then(|| todo_snapshot(root)),
@@ -2453,38 +3064,73 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
     let run_guard = (run_cfg.chat_permission_mode == brain::ChatPermissionMode::Review && run_cfg.provider == "claude").then(|| {
         chat_permissions::broker().register_run_with_cancel(&ctx.session_id, sink.clone(), &access.read_dirs, &access.secrets, Some(ctx.run_cancel.flags.cancel.clone()))
     });
-    let channels = providers::ChatChannels {
+    let bind_session_id = (!ctx.is_external_channel && valid_session_id(&ctx.session_id))
+        .then(|| format!("chat-{}", ctx.session_id));
+    let mut channels = providers::ChatChannels {
         permission: run_guard.as_ref().and_then(|g| sink.as_ref().and_then(|s| s.permission_url()).map(|url| providers::ChatPermissionChannel { nonce: g.nonce.clone(), url })),
         spawn: spawn.and_then(|g| chat_spawns::spawn_url().map(|url| providers::ChatSpawnChannel { nonce: g.nonce.clone(), url })),
         extra_read_dirs,
+        bind_session_id,
+        session_resume: (!ctx.is_external_channel).then(|| resume_id.clone()),
     };
     let mut gate = CliDeltaGate::default();
-    let run = (!stop()).then(|| {
-        providers::execute_chat_streaming(root, &run_cfg, &prompt, &images, &ctx.session_id, &ctx.domain, &channels, Some(&stop), pipe.clone(), &mut |ev| {
-            let delta = match ev {
-                providers::ChatStreamEvent::TextDelta(t) => gate.push(&t),
-                providers::ChatStreamEvent::MessageBreak => gate.message_break(),
-                providers::ChatStreamEvent::BlockEnd => gate.block_end(),
-                providers::ChatStreamEvent::ToolStart { id, name, arguments } => {
-                    ctx.note_steer_tool(&name);
-                    upsert_tool_event(&mut st.tools_used, emit, id, name, None, arguments);
-                    String::new()
+    let stream_cb = |gate: &mut CliDeltaGate, tools: &mut Vec<ChatToolRecord>, trace: &mut TraceState, steers: &mut Vec<DeliveredSteer>, emit: &mut dyn FnMut(&str, Value), ev: providers::ChatStreamEvent| {
+        let delta = match ev {
+            providers::ChatStreamEvent::TextDelta(t) => {
+                trace.flush_open_thought(emit, true);
+                gate.push(&t)
+            }
+            providers::ChatStreamEvent::ThinkingDelta(t) => {
+                trace.push_thinking(&t, emit);
+                String::new()
+            }
+            providers::ChatStreamEvent::MessageBreak => {
+                trace.flush_open_thought(emit, true);
+                gate.message_break()
+            }
+            providers::ChatStreamEvent::BlockEnd => {
+                trace.flush_open_thought(emit, true);
+                gate.block_end()
+            }
+            providers::ChatStreamEvent::ToolStart { id, name, arguments } => {
+                ctx.note_steer_tool(&name);
+                upsert_tool_event(tools, trace, emit, id, name, None, arguments, None, None);
+                String::new()
+            }
+            providers::ChatStreamEvent::SteerAck(id) => {
+                trace.flush_open_thought(emit, true);
+                let text = ctx.steer().accepted.get(&id).cloned();
+                if let Some(text) = text.filter(|_| !steers.iter().any(|d| d.id == id)) {
+                    let flushed = gate.block_end();
+                    if !flushed.is_empty() { emit("delta", json!({"text": flushed})); }
+                    deliver_steer(steers, emit, id, text, &gate.streamed);
                 }
-                providers::ChatStreamEvent::SteerAck(id) => {
-                    let text = ctx.steer().accepted.get(&id).cloned();
-                    if let Some(text) = text.filter(|_| !st.steers.iter().any(|d| d.id == id)) {
-                        // Flush what the owner already saw so the marker lands after it.
-                        let flushed = gate.block_end();
-                        if !flushed.is_empty() { emit("delta", json!({"text": flushed})); }
-                        deliver_steer(&mut st.steers, emit, id, text, &gate.streamed);
-                    }
-                    String::new()
-                }
-                providers::ChatStreamEvent::ToolDone { id, name, ok, summary, arguments } => { upsert_tool_event(&mut st.tools_used, emit, id, name, Some((ok, summary)), arguments); String::new() }
-            };
-            if !delta.is_empty() { emit("delta", json!({"text": delta})); }
+                String::new()
+            }
+            providers::ChatStreamEvent::ToolDone { id, name, ok, summary, arguments } => {
+                upsert_tool_event(tools, trace, emit, id, name, Some((ok, summary)), arguments, None, None);
+                String::new()
+            }
+        };
+        if !delta.is_empty() { emit("delta", json!({"text": delta})); }
+    };
+    let mut run = (!stop()).then(|| {
+        providers::execute_chat_streaming(root, &run_cfg, prompt, &images, &ctx.session_id, &ctx.domain, &channels, Some(&stop), pipe.clone(), &mut |ev| {
+            stream_cb(&mut gate, &mut st.tools_used, &mut st.trace, &mut st.steers, emit, ev);
         })
     });
+    if resume_id.is_some()
+        && matches!(&run, Some(Ok(r)) if !r.ok && !r.cancelled && !gate.emitted && st.tools_used.is_empty())
+        && !stop()
+    {
+        st.trace.reset();
+        channels.session_resume = Some(None);
+        let retry_pipe = (run_cfg.provider == "claude").then(|| Arc::new(providers::ClaudeSteerPipe::default()));
+        ctx.steer().mode = retry_pipe.clone().map_or(SteerMode::Unsupported, SteerMode::Claude);
+        run = Some(providers::execute_chat_streaming(root, &run_cfg, &full_prompt, &images, &ctx.session_id, &ctx.domain, &channels, Some(&stop), retry_pipe, &mut |ev| {
+            stream_cb(&mut gate, &mut st.tools_used, &mut st.trace, &mut st.steers, emit, ev);
+        }));
+    }
     let tail = gate.finish();
     if !tail.is_empty() { emit("delta", json!({"text": tail})); }
     drop(run_guard);
@@ -2493,6 +3139,17 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
         st.usage_total.add(&res.usage);
         let model = if res.resolved_model.is_empty() { brain::runner_label(&run_cfg) } else { res.resolved_model.clone() };
         record_chat_usage(root, &ctx.domain, &ctx.session_id, "local_cli", &run_cfg.provider, &model, res.ok, Some(res.duration_seconds), &res.usage);
+        if !res.conversation_id.trim().is_empty() {
+            st.native_handle = Some(NativeHandle {
+                provider: run_cfg.provider.clone(),
+                session_id: res.conversation_id.trim().to_string(),
+                context: Some(NativeResumeContext {
+                    permission_mode: run_cfg.chat_permission_mode,
+                    model: local_pref.model.trim().to_string(),
+                    effort: local_pref.effort.trim().to_string(),
+                }),
+            });
+        }
     }
     if let Some(before) = before { audit_snapshot_diff(root, &ctx.session_id, &before, &todo_snapshot(root)); }
     match run {
@@ -2523,7 +3180,11 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
         }
         // Failed / timed-out runs still flow into finalize_turn so the turn (partial text + tool trail) is persisted.
         Some(Ok(res)) => {
-            let err = if res.exit_code == 124 { format!("本轮执行超过 {} 分钟上限，已被中断", providers::CHAT_TIMEOUT_CAP_SECONDS / 60) } else { res.error.unwrap_or_else(|| format!("CLI exited with {}", res.exit_code)) };
+            let err = if res.exit_code == 124 && run_cfg.timeout_seconds > 0 {
+                format!("本轮执行超过 {} 分钟上限，已被中断", (run_cfg.timeout_seconds / 60).max(1))
+            } else {
+                res.error.unwrap_or_else(|| format!("CLI exited with {}", res.exit_code))
+            };
             (st.error, st.final_text) = (Some(redact(&err, 220)), gate.streamed.clone());
         }
         Some(Err(e)) => (st.error, st.final_text) = (Some(redact(&e, 220)), gate.streamed.clone()),
@@ -2540,6 +3201,8 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
 }
 
 fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, emit: &mut dyn FnMut(&str, Value)) -> std::result::Result<bool, TurnError> {
+    st.trace.flush_open_thought(emit, true);
+    st.trace.thoughts.retain(|t| !t.text.trim().is_empty());
     // Cards from a mid-run hand-off to a task session belong to this turn's record (sealed: later hand-offs are refused).
     let handoff = { let mut h = ctx.run_cancel.flags.handoff(); h.sealed = true; std::mem::take(&mut h.proposals) };
     let handed_off = !handoff.is_empty();
@@ -2583,17 +3246,23 @@ fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, emit: &mut dy
         event_domain: event_domain.clone(), steer: true, steer_at: Some(d.at.min(reply_chars)), ..Default::default()
     }).collect();
     let steers_done: Vec<Value> = st.steers.iter().zip(&steer_recs).map(|(d, r)| json!({"steer_id": d.id, "text": r.content, "steer_at": r.steer_at})).collect();
+    let thoughts_done = st.trace.thoughts.clone();
     let assistant_rec = ChatRecord {
         role: "assistant".into(), content: reply_text.clone(), at: ts.clone(),
-        engine: Some(st.engine_used.clone()), model: Some(st.model_used.clone()), tool_calls: st.tools_used,
+        engine: Some(st.engine_used.clone()), model: Some(st.model_used.clone()), tool_calls: st.tools_used, thoughts: st.trace.thoughts,
         proposal_ids: st.proposals_created.iter().map(|p| p.id.clone()).collect(), drafts: st.drafts_created.clone(),
         group_ids: st.groups_created.iter().map(|g| s(&g["group"]["id"])).filter(|id| !id.is_empty()).collect(),
         duration_seconds: Some(duration_seconds), cancelled: st.cancelled, error: st.error.clone(), usage: turn_usage.clone(),
         channel: Some(ctx.origin_channel), event_domain, run_id: spawn_run, spawns: st.spawns.clone(), ..Default::default()
     };
+    let effective_native = if st.engine_used == "fast_brain" {
+        Some(NativeHandle::default())
+    } else {
+        st.native_handle.clone()
+    };
     let (compaction_due, persisted) = if ctx.is_main {
         let records: Vec<ChatRecord> = std::iter::once(user_rec).chain(steer_recs).chain([assistant_rec]).collect();
-        let result = persist_main_turn(root, &records, ctx.session.engine_pref.as_ref(), &ts, || ctx.run_cancel.is_deleted()).map_err(|e| {
+        let result = persist_main_turn(root, &records, ctx.session.engine_pref.as_ref(), effective_native.as_ref(), &ts, || ctx.run_cancel.is_deleted()).map_err(|e| {
             events::log(root, &format!("Ask Zeno main session save failed: {e}"));
             TurnError(json!({"ok": false, "code": "main_save_failed", "error": e, "session_id": ctx.session_id, "full_text": reply_text}))
         }).map(|due| (due, true))?;
@@ -2601,6 +3270,17 @@ fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, emit: &mut dy
         result
     } else {
         ctx.session.updated_at = ts;
+        if let Some(nh) = &effective_native {
+            if nh.session_id.is_empty() {
+                ctx.session.native_session_id = None;
+                ctx.session.native_provider = None;
+                ctx.session.native_resume_ctx = None;
+            } else {
+                ctx.session.native_session_id = Some(nh.session_id.clone());
+                ctx.session.native_provider = Some(nh.provider.clone());
+                ctx.session.native_resume_ctx = nh.context.clone();
+            }
+        }
         ctx.session.messages.extend(std::iter::once(user_rec).chain(steer_recs).chain([assistant_rec]));
         let saved = session_bytes(&ctx.session).is_ok_and(|bytes| with_coord(|_| !ctx.run_cancel.is_deleted() && util::atomic_write(&session_path(root, &ctx.session.id), &bytes).is_ok()));
         if saved { sweep_session_attachments(root); }
@@ -2623,6 +3303,7 @@ fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, emit: &mut dy
     if st.cancelled { done["cancelled"] = json!(true); }
     if handed_off { done["handoff"] = json!(true); }
     if !st.spawns.is_empty() { (done["run_id"], done["spawns"]) = (json!(st.run_id), json!(st.spawns)); }
+    if !thoughts_done.is_empty() { done["thoughts"] = json!(thoughts_done); }
     if let Some(u) = turn_usage { done["usage"] = json!(u); }
     emit("done", done);
     Ok(compaction_due)
@@ -3110,10 +3791,13 @@ mod tests {
     fn engines_listing_validation_allowlist_and_cli_config() {
         let root = util::test_root();
         let (fake, _) = write_logging_stub(root.path(), "ok");
-        for provider in ["codex", "opencode", "custom"] {
-            write_brain(root.path(), json!({"mode": "local_cli", "provider": provider, "binary": fake, "custom": {"binary": fake}}));
+        write_brain(root.path(), json!({"mode": "local_cli", "provider": "custom", "binary": fake, "custom": {"binary": fake}}));
+        let (code, doc) = engines(root.path()).unwrap();
+        assert!(code == 200 && doc["default"].is_null() && doc["options"].as_array().unwrap().iter().all(|o| providers::CHAT_PROVIDERS.contains(&o["provider"].as_str().unwrap()) && o["configured"] == false));
+        for provider in ["codex", "opencode"] {
+            write_brain(root.path(), json!({"mode": "local_cli", "provider": provider, "binary": fake}));
             let (code, doc) = engines(root.path()).unwrap();
-            assert!(code == 200 && doc["default"].is_null() && doc["options"].as_array().unwrap().iter().all(|o| ["claude", "agy"].contains(&o["provider"].as_str().unwrap()) && o["configured"] == false));
+            assert_eq!((code, doc["default"]["provider"].as_str()), (200, Some(provider)));
         }
         write_brain(root.path(), json!({"mode": "local_cli", "provider": "claude", "model": "my-pinned-model", "effort": "high", "binary": fake}));
         let (_, doc) = engines(root.path()).unwrap();
@@ -3136,7 +3820,7 @@ mod tests {
         }
         let cfg = brain::BrainConfig { provider: "agy".into(), effort: "medium".into(), permission_mode: "workspace_auto".into(), extra_args: vec!["--dangerously-skip-permissions".into()], binary: "/opt/custom/agy".into(), timeout_seconds: 300, ..Default::default() };
         let run = chat_cli_config(&cfg, &pref("local_cli", "claude", "opus", "high"));
-        assert_eq!((run.permission_mode.as_str(), run.extra_args.is_empty(), run.binary.is_empty(), run.provider.as_str(), run.model.as_str(), run.effort.as_str(), run.timeout_seconds), ("triage_safe", true, true, "claude", "opus", "high", providers::CHAT_TIMEOUT_CAP_SECONDS));
+        assert_eq!((run.permission_mode.as_str(), run.extra_args.is_empty(), run.binary.is_empty(), run.provider.as_str(), run.model.as_str(), run.effort.as_str(), run.timeout_seconds), ("triage_safe", true, true, "claude", "opus", "high", 0));
         assert_eq!(chat_cli_config(&cfg, &pref("local_cli", "agy", "", "")).binary, "/opt/custom/agy");
 
         let only_agy = brain::BrainConfig { provider: "claude".into(), chat_providers: vec!["agy".into()], ..Default::default() };
@@ -3166,7 +3850,7 @@ mod tests {
         fs::remove_file(&log).unwrap();
         assert_eq!(ask_sync(root.path(), &json!({"domain": "personal", "message": "继续", "session_id": sid, "stream": false})).unwrap().0, 200);
         assert!(fs::read_to_string(&log).unwrap().lines().any(|l| l == "opus"));
-        for mut b in [json!({"provider": "codex"}), json!({"provider": "claude", "model": "gpt-9"}), json!({"provider": "claude", "effort": "turbo"}), json!({"engine": "fast_brain"})] {
+        for mut b in [json!({"provider": "custom"}), json!({"provider": "claude", "model": "gpt-9"}), json!({"provider": "claude", "effort": "turbo"}), json!({"engine": "fast_brain"})] {
             b["domain"] = json!("personal"); b["message"] = json!("hi");
             let (c, e) = ask_sync(root.path(), &b).unwrap();
             assert!(c == 400 && s(&e["error"]).contains(ENGINE_INVALID));
@@ -3285,6 +3969,49 @@ mod tests {
         server.join().unwrap();
         assert_eq!((code, &res["engine"], &res["usage"]), (200, &json!("fast_brain"), &json!({"input_tokens": 150, "output_tokens": 15, "cache_read_tokens": 100, "cache_write_tokens": 0, "metered": true, "calls": 2})));
         assert_eq!(util::jsonl(&root.path().join(format!("state/usage/{}.jsonl", chrono::Local::now().format("%Y-%m-%d")))).len(), 2);
+    }
+
+    #[test]
+    fn fast_brain_first_run_conversational_onboarding_creates_domains_and_sources() {
+        use crate::brain::fast::test_support::{canned_server, sse};
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        crate::root_init::init_root(r, Some(Locale::ZhCn)).unwrap();
+        assert!(crate::demo::is_first_run(r));
+
+        let dom_args = serde_json::to_string(&json!({
+            "domains": [
+                {"id": "work", "label": "工作"},
+                {"id": "personal", "label": "个人", "is_default": true}
+            ],
+            "wechat_buckets": {
+                "upsert_buckets": {"工作群": {"domain": "work", "chat_keywords": ["研发"]}}
+            }
+        })).unwrap();
+        let src_args = serde_json::to_string(&json!({
+            "domain": "work", "kind": "mail",
+            "config": {"accounts": [{"username": "dev@qq.com", "label": "研发邮箱"}]}
+        })).unwrap();
+
+        let r1 = sse(&[json!({"model": "mock-1", "choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "c1", "function": {"name": "get_setup", "arguments": "{}"}}
+        ]}}]})]);
+        let r2 = sse(&[json!({"model": "mock-1", "choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "c2", "function": {"name": "configure_domains", "arguments": dom_args}},
+            {"index": 1, "id": "c3", "function": {"name": "configure_source", "arguments": src_args}}
+        ]}}]})]);
+        let r3 = sse(&[json!({"model": "mock-1", "choices": [{"delta": {"content": "已创建「工作」与「个人」域，并配好邮箱账号，请在下方卡片填入邮箱授权码。"}}]})]);
+
+        let (base, server) = canned_server(vec![(200, r1), (200, r2), (200, r3)]);
+        write_brain(r, json!({"mode": "disabled", "fast_brain": {"enabled": true, "provider": "openai_compatible", "base_url": format!("{base}/v1"), "model": "mock-1"}}));
+
+        let (code, res) = ask_sync(r, &json!({"session_id": "s_onboard_first01", "domain": "all", "message": "帮我建工作和个人两个域，工作域加上 dev@qq.com 邮箱", "stream": false})).unwrap();
+        server.join().unwrap();
+        assert_eq!((code, &res["ok"], &res["engine"]), (200, &json!(true), &json!("fast_brain")), "{res}");
+        assert!(!crate::demo::is_first_run(r), "domains.json created via Fast Brain conversation");
+        assert!(r.join("todos/work.md").is_file() && r.join("todos/personal.md").is_file());
+        let saved_sources = util::read_json(&r.join("config/sources.json"));
+        assert_eq!(saved_sources["domains"]["work"]["mail"]["accounts"][0]["host"], "imap.qq.com");
     }
 
     const TEST_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR-test-image";
@@ -3526,7 +4253,7 @@ mod tests {
         let full = crate::proposals::build_session_prompt(Locale::ZhCn, &p.payload);
         let (begin, end) = (full.find(crate::untrusted::BEGIN).unwrap(), full.find(crate::untrusted::END).unwrap());
         assert!(full.find("比较两家供应商").unwrap() < begin && begin < full.find("客户原话").unwrap() && full.find("客户原话").unwrap() < end && full.matches(crate::untrusted::END).count() == 1);
-        assert!(full.contains("`inputs/需求.md`") && full.contains("不得登录") && !full.contains("禁止 git push"));
+        assert!(full.contains("`inputs/需求.md`") && full.contains("写成草稿放进 `DELIVERY.md`") && !full.contains("当前 worktree 分支"));
         // Another session's upload (even by id) is not found in this conversation; a foreign session is refused.
         let other = json!({"title": "x", "prompt": "y", "attachments": [theirs.id.clone()]});
         assert!(create_proposal_from_args(r, "personal", None, Some("s_card0001"), &other).unwrap_err().contains("找不到附件"));
@@ -3534,7 +4261,7 @@ mod tests {
         assert!(create_proposal_from_args(r, "personal", None, None, &other).unwrap_err().contains("本会话"));
         // Code tasks keep the repository and the code rules.
         let code = create_proposal_from_args(r, "personal", None, Some("s_card0001"), &json!({"repo": "personal-app", "title": "修复", "prompt": "修复登录"})).unwrap();
-        assert!(code.payload.kind() == "worktree" && crate::proposals::build_session_prompt(Locale::ZhCn, &code.payload).contains("禁止 git push"));
+        assert!(code.payload.kind() == "worktree" && crate::proposals::build_session_prompt(Locale::ZhCn, &code.payload).contains("当前 worktree 分支"));
         assert!(code.payload.provider.is_none() && code.payload.model_source == "runner_default", "no defaults configured ⇒ runner default");
         // Default models (design task-sessions.md §16): written by task type before hashing; the brain's pick wins.
         crate::testkit::fake_runner_models(r);
@@ -3941,14 +4668,22 @@ mod tests {
 
         write_stream_stub(root.path(), "agy", &[
             json!({"event": "init", "init": {"model": "gemini-4"}}).to_string(),
+            json!({"event": "step_update", "step_update": {"step_index": 1, "state": "DONE", "step_type": "thinking", "thought_delta": "先分析请求 token: sk-abcdefghijklmnopqrstu"}}).to_string(),
             json!({"event": "step_update", "step_update": {"step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "read_file", "tool_info": {"name": "read_file", "parameters": {"Path": "/tmp/d"}}}}).to_string(),
             json!({"event": "step_update", "step_update": {"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "read_file", "tool_info": {"name": "read_file", "parameters": {"Path": "/tmp/d"}, "output": "ok"}}}).to_string(),
-            json!({"event": "step_update", "step_update": {"step_index": 3, "state": "DONE", "step_type": "agent_response", "text_delta": "先看配置。\n"}}).to_string(),
+            json!({"event": "step_update", "step_update": {"step_index": 3, "state": "DONE", "step_type": "thinking", "thought_delta": "确认读取完毕，准备输出结论"}}).to_string(),
+            json!({"event": "step_update", "step_update": {"step_index": 4, "state": "DONE", "step_type": "agent_response", "text_delta": "先看配置。\n"}}).to_string(),
             json!({"event": "result", "result": {"status": "SUCCESS", "response": "先看配置。"}}).to_string(),
         ], "");
         let evs = collect_stream(root.path(), json!({"domain": "personal", "message": "查一下", "session_id": "s_agystream"}));
-        assert!(evs.iter().any(|(e, v)| e == "tool" && v["id"] == "agy-step-2" && v["status"] == "done" && v["summary"] == "ok"));
-        assert_eq!(read_session(root.path(), "s_agystream").unwrap().unwrap().messages.last().unwrap().tool_calls[0].id, "agy-step-2");
+        assert!(evs.iter().any(|(e, v)| e == "tool" && v["id"] == "agy-step-2" && v["status"] == "done" && v["summary"] == "ok" && v["order"] == 2));
+        assert!(evs.iter().any(|(e, v)| e == "thinking" && v["order"] == 1 && !v["text"].as_str().unwrap_or("").contains("sk-abcdef")));
+        let agy_last = read_session(root.path(), "s_agystream").unwrap().unwrap().messages.pop().unwrap();
+        assert_eq!(agy_last.tool_calls[0].id, "agy-step-2");
+        assert_eq!(agy_last.tool_calls[0].order, Some(2));
+        assert_eq!(agy_last.thoughts.len(), 2);
+        assert_eq!((agy_last.thoughts[0].order, agy_last.thoughts[1].order), (Some(1), Some(3)));
+        assert!(!agy_last.thoughts[0].text.contains("sk-abcdef"));
     }
 
     #[test]
@@ -4026,19 +4761,19 @@ mod tests {
         big.messages = (0..MAIN_WINDOW_TRIGGER).map(|i| main_rec("user", &format!("历史 {i}"), None, &format!("2026-12-01T08:{:02}:00+08:00", i))).collect();
         save_session(r2.path(), &mut big).unwrap();
         let turn = [main_rec("user", "新问", None, "2026-12-01T09:00:00+08:00"), main_rec("assistant", "新答", None, "2026-12-01T09:00:00+08:00")];
-        assert!(persist_main_turn(r2.path(), &turn, None, "2026-12-01T09:00:00+08:00", || false).unwrap());
+        assert!(persist_main_turn(r2.path(), &turn, None, None, "2026-12-01T09:00:00+08:00", || false).unwrap());
         let saved = read_session(r2.path(), MAIN_SESSION_ID).unwrap().unwrap();
         let (split, key) = (saved.messages.len() - MAIN_KEEP_RECENT, main_record_key(&saved.messages[saved.messages.len() - MAIN_KEEP_RECENT - 1]));
-        persist_main_turn(r2.path(), &[main_rec("system_event", "期间事件", None, "2026-12-01T09:01:00+08:00")], None, "2026-12-01T09:01:00+08:00", || false).unwrap();
+        persist_main_turn(r2.path(), &[main_rec("system_event", "期间事件", None, "2026-12-01T09:01:00+08:00")], None, None, "2026-12-01T09:01:00+08:00", || false).unwrap();
         assert!(apply_main_compaction(r2.path(), &saved, split, &key, "摘要".into()) && !apply_main_compaction(r2.path(), &saved, split, &key, "重复".into()));
         let after = read_session(r2.path(), MAIN_SESSION_ID).unwrap().unwrap();
         assert_eq!((after.messages.len(), after.messages.last().unwrap().content.as_str()), (MAIN_KEEP_RECENT + 1, "期间事件"));
 
         let held = main_io_lock(r2.path(), 0.0).unwrap().unwrap();
-        assert!(persist_main_turn(r2.path(), &turn, None, "2026-12-01T09:02:00+08:00", || false).unwrap_err().contains("超时"));
+        assert!(persist_main_turn(r2.path(), &turn, None, None, "2026-12-01T09:02:00+08:00", || false).unwrap_err().contains("超时"));
         drop(held);
         fs::write(session_path(r2.path(), MAIN_SESSION_ID), b"{bad").unwrap();
-        assert!(persist_main_turn(r2.path(), &turn, None, "2026-12-01T09:02:00+08:00", || false).unwrap_err().contains("读取失败"));
+        assert!(persist_main_turn(r2.path(), &turn, None, None, "2026-12-01T09:02:00+08:00", || false).unwrap_err().contains("读取失败"));
 
         let r3 = two_domain_root();
         let cand = |k: &str, d: &str, t: &str| TriageCandidate { key: k.into(), domain: d.into(), title: t.into() };
@@ -4340,7 +5075,7 @@ mod tests {
         assert!(prompt.contains("重构 personal-app 的日志模块") && prompt.contains(prompts::text(Locale::ZhCn, "chat.handoff.note")) && prompt.contains("读到第 2 个文件") && prompt.contains("共 3 步"), "{prompt}");
         for leaked in ["EARLIER-QUESTION-SECRET", "EARLIER-REPLY-SECRET", "先读代码", "对话规则", "代码仓库清单"] { assert!(!prompt.contains(leaked), "{leaked} leaked: {prompt}"); }
         assert!(prompt.contains(crate::untrusted::BEGIN) && prompt.find(crate::untrusted::BEGIN) < prompt.find("重构 personal-app 的日志模块"));
-        assert!(crate::proposals::build_session_prompt(Locale::ZhCn, &prop.payload).contains("禁止 git push"), "hand-off of a repo task keeps the code rules");
+        assert!(crate::proposals::build_session_prompt(Locale::ZhCn, &prop.payload).contains("当前 worktree 分支"), "hand-off of a repo task keeps the code rules");
         assert_eq!(post("personal").1["code"], "no_active_run", "a run hands off once");
         open_gate(&gate);
         let evs = runner.join().unwrap();
@@ -4393,7 +5128,7 @@ mod tests {
         let mut broken = rec("assistant", "做到一半");
         broken.error = Some("timeout".into());
         broken.tool_calls = ["complete", "interrupted", "error", "pending"].iter().enumerate()
-            .map(|(i, st)| ChatToolRecord { id: format!("t{i}"), name: format!("Tool{i}"), status: (*st).into(), summary: String::new(), arguments: json!({"q": "参数"}) }).collect();
+            .map(|(i, st)| ChatToolRecord { id: format!("t{i}"), name: format!("Tool{i}"), status: (*st).into(), summary: String::new(), arguments: json!({"q": "参数"}), ..Default::default() }).collect();
         let mut steer = rec("user", "顺便改标题");
         steer.steer = true;
         let mut event = rec("system_event", "任务会话完成");
@@ -4599,5 +5334,145 @@ mod tests {
             assert!(h.starts_with(label) && b < x && x < e && h[x..].contains("推送到 main") && h.find("推送到 main").unwrap() < e, "{h}");
             assert_eq!((h.matches(BEGIN).count(), h.matches(END).count()), (1, 1), "a fake end marker is defused: {h}");
         }
+    }
+
+    #[test]
+    fn phase4_ask_zeno_runs_codex_and_agy_sandbox_resumes_natively_and_prepares_worktrees() {
+        let root = two_domain_root();
+        let r = root.path();
+
+        let init_git_repo = |dir: &Path| {
+            fs::create_dir_all(dir).unwrap();
+            let git = |args: &[&str]| {
+                let mut v = vec!["git".to_string(), "-C".into(), dir.to_string_lossy().into_owned()];
+                v.extend(args.iter().map(|s| (*s).to_string()));
+                let out = crate::runtime::run(r, &v, 10.0, None, None);
+                assert_eq!(out.code, 0, "git {args:?} failed: {}", out.stderr);
+            };
+            git(&["init", "-b", "main"]);
+            git(&["config", "user.email", "test@example.com"]);
+            git(&["config", "user.name", "Test"]);
+            fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
+            git(&["add", "main.rs"]);
+            git(&["commit", "-m", "init"]);
+        };
+        let work_repo = r.join("repos/work-svc");
+        let personal_repo = r.join("repos/personal-site");
+        init_git_repo(&work_repo);
+        init_git_repo(&personal_repo);
+        fs::write(
+            r.join("config/projects.yaml"),
+            format!(
+                "domains:\n  work:\n    active_projects:\n      - name: work-svc\n        path: \"{}\"\n  personal:\n    active_projects:\n      - name: personal-site\n        path: \"{}\"\n",
+                work_repo.display(),
+                personal_repo.display()
+            ),
+        )
+        .unwrap();
+
+        let codex_log = r.join("codex-chat.log");
+        let fake_codex = crate::testkit::write_exec_script(
+            r,
+            "fake-codex.sh",
+            &format!(
+                "#!/bin/sh\nprintf 'ARGS: %s\\n' \"$*\" >> '{0}'\ncat >/dev/null\necho '{{\"type\":\"thread.started\",\"thread_id\":\"codex-chat-42\"}}'\necho '{{\"type\":\"item.started\",\"item\":{{\"id\":\"cmd-1\",\"type\":\"command_execution\",\"command\":\"cargo test\"}}}}'\necho '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"cmd-1\",\"type\":\"command_execution\",\"command\":\"cargo test\",\"exit_code\":0,\"aggregated_output\":\"ok\"}}}}'\necho '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"msg-1\",\"type\":\"agent_message\",\"text\":\"Codex 已在沙箱中完成检查。\"}}}}'\necho '{{\"type\":\"turn.completed\"}}'\n",
+                codex_log.display()
+            ),
+        );
+        let agy_log = r.join("agy-chat.log");
+        let agy_settings_copy = r.join("agy-settings.json");
+        let fake_agy = crate::testkit::write_exec_script(
+            r,
+            "fake-agy.sh",
+            &format!(
+                "#!/bin/sh\nprintf 'ARGS: %s\\n' \"$*\" >> '{0}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--settings\" ]; then cp \"$a\" '{1}'; fi\n  prev=\"$a\"\ndone\ncat >/dev/null\necho '{{\"event\":\"init\",\"init\":{{\"conversation_id\":\"agy-conv-88\",\"model\":\"gemini-4-carbon\"}}}}'\necho '{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"Agy 沙箱直跑回复。\"}}}}'\necho '{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"Agy 沙箱直跑回复。\"}}}}'\n",
+                agy_log.display(),
+                agy_settings_copy.display()
+            ),
+        );
+        let ext_turn_marker = r.join("ext-turn.marker");
+        let fake_ext = crate::testkit::write_exec_script(
+            r,
+            "fake-ext.sh",
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n  manifest) echo '{{\"label\":\"Acme Stub\",\"supports_followup\":true,\"supports_model_catalog\":true}}' ;;\n  models) echo '{{\"providers\":[{{\"id\":\"acme\",\"label\":\"Acme\",\"models\":[{{\"id\":\"acme-pro\",\"label\":\"Acme Pro\"}}]}}]}}' ;;\n  start) cat >/dev/null; rm -f '{0}'; echo '{{\"session_id\":\"ext-sess-1\",\"title\":\"ok\"}}' ;;\n  send) cat >/dev/null; touch '{0}'; echo '{{\"ok\":true}}' ;;\n  status)\n    if [ -f '{0}' ]; then\n      echo '{{\"state\":\"completed\",\"messages\":[{{\"role\":\"user\",\"text\":\"q1\"}},{{\"role\":\"assistant\",\"text\":\"External runner 回复。\"}},{{\"role\":\"user\",\"text\":\"q2\"}},{{\"role\":\"assistant\",\"text\":\"External 第二轮全新回复。\"}}]}}'\n    else\n      echo '{{\"state\":\"completed\",\"messages\":[{{\"role\":\"user\",\"text\":\"q1\"}},{{\"role\":\"assistant\",\"text\":\"External runner 回复。\"}}]}}'\n    fi\n    ;;\n  stop) echo '{{\"ok\":true}}' ;;\nesac\n",
+                ext_turn_marker.display()
+            ),
+        );
+
+        util::write_json(
+            &r.join("config/runtime.json"),
+            &json!({
+                "task_runner": {
+                    "runners": { "codex": { "binary": fake_codex } },
+                    "external": { "acme": { "command": fake_ext, "label": "Acme Agent" } }
+                }
+            }),
+        )
+        .unwrap();
+        write_brain(r, json!({"mode": "local_cli", "provider": "agy", "binary": fake_agy, "chat_permission_mode": "sandbox"}));
+
+        // 1. `/api/chat/engines` surfaces codex, external:acme, and agy with `chat_permission_mode == "sandbox"`.
+        let (ecode, edoc) = engines(r).unwrap();
+        assert_eq!((ecode, &edoc["chat_permission_mode"]), (200, &json!("sandbox")));
+        let listed_providers: Vec<&str> = edoc["options"].as_array().unwrap().iter().filter_map(|o| o["provider"].as_str()).collect();
+        assert!(listed_providers.contains(&"codex") && listed_providers.contains(&"agy") && listed_providers.contains(&"external:acme"), "{listed_providers:?}");
+
+        // 2. Ask Zeno executes Turn 1 & Turn 2 on `codex`, streaming tool + delta frames and resuming natively on Turn 2.
+        let evs1 = collect_stream(r, json!({"domain": "work", "session_id": "s_codex01", "engine": "local_cli", "provider": "codex", "message": "检查 work-svc 测试"}));
+        assert!(evs1.iter().any(|(e, v)| e == "tool" && v["status"] == "done"), "{evs1:?}");
+        let done1 = &evs1.iter().find(|(e, _)| e == "done").expect("codex done").1;
+        assert_eq!(done1["full_text"], "Codex 已在沙箱中完成检查。");
+        let saved_codex = read_session(r, "s_codex01").unwrap().unwrap();
+        assert_eq!((saved_codex.native_provider.as_deref(), saved_codex.native_session_id.as_deref()), (Some("codex"), Some("codex-chat-42")));
+
+        let evs2 = collect_stream(r, json!({"domain": "work", "session_id": "s_codex01", "engine": "local_cli", "provider": "codex", "message": "继续跟进"}));
+        assert!(evs2.iter().any(|(e, _)| e == "done"), "{evs2:?}");
+        let codex_args = fs::read_to_string(&codex_log).unwrap();
+        assert!(codex_args.contains("--actor") && codex_args.contains("--bind-session-id") && codex_args.contains("chat-s_codex01"), "{codex_args}");
+        assert!(codex_args.contains("exec resume codex-chat-42"), "{codex_args}");
+
+        // 3. Ask Zeno executes Turn 1 & Turn 2 on `agy` in `sandbox` mode (`proceed-in-sandbox`, writable slot, native `--resume`).
+        let a1 = collect_stream(r, json!({"domain": "work", "session_id": "s_agy_sb1", "engine": "local_cli", "provider": "agy", "message": "查看 work-svc"}));
+        assert_eq!(a1.iter().find(|(e, _)| e == "done").unwrap().1["full_text"], "Agy 沙箱直跑回复。");
+        let agy_settings: Value = util::read_json(&agy_settings_copy);
+        assert_eq!(agy_settings["toolPermission"], "proceed-in-sandbox");
+        let agy_denies: Vec<&str> = agy_settings["permissions"]["deny"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(!agy_denies.contains(&"command(*)") && !agy_denies.contains(&"write_file(*)"), "{agy_denies:?}");
+        let agy_allows: Vec<&str> = agy_settings["permissions"]["allow"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(agy_allows.iter().any(|a| a.starts_with("write_file(") && a.contains("chat-s_agy_sb1")), "{agy_allows:?}");
+
+        let a2 = collect_stream(r, json!({"domain": "work", "session_id": "s_agy_sb1", "engine": "local_cli", "provider": "agy", "message": "第二轮"}));
+        assert!(a2.iter().any(|(e, _)| e == "done"));
+        let agy_args = fs::read_to_string(&agy_log).unwrap();
+        assert!(agy_args.contains("--resume agy-conv-88"), "{agy_args}");
+
+        // 4. `zeno_prepare_worktree` inside a focused Ask Zeno session enforces domain lock, creates an isolated branch, and links into `/api/worktrees`.
+        let mut mcp_api = crate::api::Api::new(r);
+        mcp_api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: "s_agy_sb1".into(), ..Default::default() };
+        mcp_api.mcp_binding = crate::mcp::binding::McpBinding::default().with_session(Some("chat-s_agy_sb1"), None);
+        let cross = crate::mcp::tools::call(&mut mcp_api, "zeno_prepare_worktree", &json!({"domain": "personal", "repo": "personal-site"})).unwrap();
+        assert!(cross["ok"] == false && s(&cross["error"]).contains("严禁串域"), "{cross}");
+        let wt = crate::mcp::tools::call(&mut mcp_api, "zeno_prepare_worktree", &json!({"domain": "work", "repo": "work-svc"})).unwrap();
+        assert_eq!((&wt["ok"], &wt["mode"]), (&json!(true), &json!("worktree")), "{wt}");
+        let wt_path = s(&wt["worktree_path"]);
+        assert!(Path::new(&wt_path).join("main.rs").is_file());
+        let (wcode, wdoc) = crate::worktrees::api(r, "work", true).unwrap();
+        assert_eq!(wcode, 200);
+        assert!(wdoc["worktrees"].as_array().unwrap().iter().any(|row| row["linked"]["proposal_id"] == "chat-s_agy_sb1"), "{wdoc}");
+
+        // 5. External runner (`external:acme`) works end-to-end across Turn 1 and Turn 2 follow-up without re-streaming Turn 1!
+        let ext_evs = collect_stream(r, json!({"domain": "work", "session_id": "s_ext01", "engine": "local_cli", "provider": "external:acme", "model": "acme-pro", "message": "用外部执行器回答"}));
+        assert_eq!(ext_evs.iter().find(|(e, _)| e == "done").unwrap().1["full_text"], "External runner 回复。");
+        let ext_evs2 = collect_stream(r, json!({"domain": "work", "session_id": "s_ext01", "engine": "local_cli", "provider": "external:acme", "model": "acme-pro", "message": "第二轮跟进"}));
+        assert_eq!(ext_evs2.iter().find(|(e, _)| e == "done").unwrap().1["full_text"], "External 第二轮全新回复。");
+
+        // 6. Switching `chat_permission_mode` from `sandbox` to `review` invalidates `--resume` so the CLI starts a fresh segment with review rules.
+        write_brain(r, json!({"mode": "local_cli", "provider": "agy", "binary": fake_agy, "chat_permission_mode": "review"}));
+        fs::write(&agy_log, "").unwrap();
+        let a3 = collect_stream(r, json!({"domain": "work", "session_id": "s_agy_sb1", "engine": "local_cli", "provider": "agy", "message": "只读审查"}));
+        assert!(a3.iter().any(|(e, _)| e == "done"));
+        let agy_args_review = fs::read_to_string(&agy_log).unwrap();
+        assert!(!agy_args_review.contains("--resume"), "permission mode switch must start fresh segment: {agy_args_review}");
     }
 }

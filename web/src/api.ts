@@ -3,9 +3,9 @@ import type {
   BucketsConfig, CalendarStatusResponse, CodingLoopConfigResponse, CodingLoopPatch, ChatEnginePref, ChatEngines,
   ChatActiveRun, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
   ConfigSaveResult, ConfigVersions, DomainConfig, DomainId, DomainRepo, DomainScope, DomainsResponse,
-  Draft, DraftStatus, EvolutionProposal, FastBrainConfig, HistorySearchHit, HookRule, HooksConfigResponse,
+  Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, SpawnChild,
-  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SettingsExportResponse, SettingsInfoResponse, SourcesConfig, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
+  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, SourcesConfig, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
   TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatPatch,
 } from "./types";
 import type { SessionEventsResponse } from "./sessionDetailTypes";
@@ -44,7 +44,7 @@ export function apiErrorText(data: unknown, fallback: string): string {
 
 type QueryParams = Record<string, string | number | boolean | undefined>;
 /** Endpoint label key (errors.endpoints) used in the "<label> unavailable" message. */
-export type EndpointKey = keyof Messages["errors"]["endpoints"];
+type EndpointKey = keyof Messages["errors"]["endpoints"];
 type OkErr = { ok: boolean; error?: string };
 type KeychainRes = OkErr & { keychain_service: string; configured: boolean; username?: string };
 
@@ -68,8 +68,8 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-const get = async <T,>(url: string, params?: QueryParams, what?: EndpointKey): Promise<T> => {
-  const data = await jsonFetch<T | null>(withQuery(url, params));
+const get = async <T,>(url: string, params?: QueryParams, what?: EndpointKey, signal?: AbortSignal): Promise<T> => {
+  const data = await jsonFetch<T | null>(withQuery(url, params), signal ? { signal } : undefined);
   return what ? requireOk(data, what) : (data as T);
 };
 
@@ -233,7 +233,6 @@ export const fetchBotConfig = () => get<BotConfigResponse>("/api/bot", undefined
 export const saveBotConfig = (config: BotConfig) => post<OkErr & { config: BotConfig; ready: boolean }>("/api/bot", { config }, "saveBotConfig");
 export const testBotPush = () => post<OkErr & { message_id?: string; message?: string }>("/api/bot/test", {}, "botTestCard");
 
-export const fetchEvolutionProposals = (status?: string) => get<{ ok: boolean; proposals: EvolutionProposal[] }>("/api/evolution/proposals", status ? { status } : undefined, "evolutionProposals");
 export const approveEvolutionProposal = (id: string, contentHash: string) =>
   post<OkErr & { proposal: EvolutionProposal; applied_path?: string }>("/api/evolution/approve", { id, confirm: true, content_hash: contentHash }, "approveEvolution");
 export const rejectEvolutionProposal = (id: string) => post<OkErr & { proposal: EvolutionProposal }>("/api/evolution/reject", { id }, "rejectEvolution");
@@ -263,8 +262,6 @@ export const isMissingRoute = (err: unknown): boolean =>
 
 export const fetchActiveChatRun = (sessionId: string) =>
   get<{ ok: boolean; run: ChatActiveRun | null }>("/api/chat/active", { session_id: sessionId }, "activeRun");
-export const fetchActiveChatRuns = () =>
-  get<{ ok: boolean; runs: ChatActiveRun[]; max_concurrent?: number }>("/api/chat/active", undefined, "activeRun");
 export const fetchChatQueue = (sessionId: string) => get<{ ok: boolean; queue: ChatQueue }>("/api/chat/queue", { session_id: sessionId }, "chatQueue");
 export const enqueueChatMessage = (payload: { session_id: string; text: string; attachment_ids?: string[]; domain: DomainScope; todo_id?: string }) =>
   post<{ ok: boolean; queue: ChatQueue }>("/api/chat/queue", payload, "chatQueue");
@@ -376,6 +373,8 @@ export const fetchOutbox = (opts?: { domain?: string; status?: DraftStatus; todo
   get<OkErr & { items: Draft[] }>("/api/outbox", { domain: opts?.domain, status: opts?.status, todo_id: opts?.todoId }, "outbox");
 export const updateOutboxDraft = (payload: { id: string; status: DraftStatus } | { id: string; text: string }) =>
   post<OkErr & { draft: Draft }>("/api/outbox/update", payload, "outboxUpdate");
+export const upsertTodoOutboxDraft = (payload: { domain: DomainId; todo_id: string; text: string; channel?: Draft["channel"]; to?: string; intent?: string }) =>
+  post<OkErr & { draft: Draft }>("/api/outbox/upsert-todo", payload, "outboxUpdate");
 export const fetchDomainRepos = (domain: DomainId) =>
   get<OkErr & { domain: DomainId; repos: DomainRepo[] }>("/api/domains/repos", { domain }, "domainRepos");
 export const fetchAllDomainRepos = () =>
@@ -424,17 +423,19 @@ export const fetchSessionProposalEvents = (domain: DomainId, id: string, afterSe
 export const sessionProposalStreamUrl = (domain: DomainId, id: string, afterSeq = 0) =>
   `/api/proposals/session/stream?domain=${encodeURIComponent(domain)}&id=${encodeURIComponent(id)}&after_seq=${afterSeq}`;
 export const fetchRunners = () => get<RunnersConfigResponse>("/api/runners", undefined, "runners");
-export const saveRunners = (body: { active?: string; timeout_secs?: number; runners_config?: Record<string, Record<string, unknown>>; external?: Record<string, ExternalRunnerConfig> }) =>
+export const saveRunners = (body: { active?: string; runners_config?: Record<string, Record<string, unknown>>; external?: Record<string, ExternalRunnerConfig> }) =>
   post<RunnersConfigResponse>("/api/runners", body, "runners");
 export const fetchRunnerModels = (runner?: string) =>
   get<RunnerModelsResponse>("/api/runners/models", runner ? { runner } : undefined, "runnerModels");
+export const inspectLocalDirectory = (path: string) =>
+  get<OkErr & { repo: DomainRepo }>("/api/projects/inspect", { path });
 export const openSessionExternal = (domain: DomainId, id: string) => post<OkErr & { repo_path?: string }>("/api/proposals/session/open", { domain, id }, "openSession");
-export const sendSessionFollowup = (payload: { domain: DomainId; id: string; message: string }) =>
-  post<OkErr & { mode: "followup"; proposal: ActionProposal }>("/api/proposals/session/followup", payload, "sessionFollowup");
+export const stopTaskSession = (domain: DomainId, id: string) => post<OkErr & { proposal: ActionProposal }>("/api/proposals/session/stop", { domain, id }, "sessionFollowup");
 export const sendTodoAdeMessage = (payload: {
   domain: DomainId;
   todo_id: string;
   message: string;
+  interrupt?: boolean;
   proposal_id?: string;
   repo?: string;
   workspace_kind?: WorkspaceKind;
@@ -446,7 +447,33 @@ export const sendTodoAdeMessage = (payload: {
   inputs?: TaskInputParam[];
   extra_inputs?: TaskInputParam[];
   attachment_picks?: AttachmentPick[];
-}) => post<OkErr & { mode: "started" | "followup"; proposal: ActionProposal; todo_moved?: boolean }>("/api/proposals/session/todo-send", payload, "todoAdeSend");
+}) => post<OkErr & {
+  mode: "started" | "followup" | "queued";
+  proposal?: ActionProposal | null;
+  queue?: SessionQueueView;
+  todo_moved?: boolean;
+}>("/api/sessions/send", payload, "todoAdeSend");
+
+export const fetchTodoSessionQueue = (domain: DomainId, todoId: string) =>
+  get<OkErr & { domain: DomainId; todo_id: string; queue: SessionQueueView }>(
+    "/api/sessions/queue",
+    { domain, todo_id: todoId },
+    "chatQueue",
+  );
+
+export const removeTodoSessionQueueItem = (domain: DomainId, todoId: string, id: string) =>
+  post<OkErr & { removed: SessionQueuedTurnView; queue: SessionQueueView }>(
+    "/api/sessions/queue/remove",
+    { domain, todo_id: todoId, id },
+    "chatQueue",
+  );
+
+export const resumeTodoSessionQueue = (domain: DomainId, todoId: string) =>
+  post<OkErr & {
+    dispatched: boolean;
+    result?: { mode?: "started" | "followup"; proposal?: ActionProposal; todo_moved?: boolean } | null;
+    queue: SessionQueueView;
+  }>("/api/sessions/queue/resume", { domain, todo_id: todoId }, "chatQueue");
 
 export const fetchTodoAttachments = (domain: DomainId, todoId: string, refresh = false) =>
   get<OkErr & { domain: DomainId; todo_id: string; inputs: TaskInputRef[]; source_attachments: AttachmentNote[] }>(
@@ -485,6 +512,47 @@ export async function uploadTodoAttachment(
 /** Download URL of an archived deliverable (1-based manifest index; only `stored` files). */
 export const deliverableUrl = (domain: string, id: string, index: number) =>
   `/api/deliverables/${encodeURIComponent(domain)}/${encodeURIComponent(id)}/${index}`;
+
+function fileTargetParams(target: FilePreviewTarget): Record<string, string | number> {
+  if (target.kind === "source_attachment") {
+    return {
+      kind: "source_attachment",
+      domain: target.domain,
+      source_id: target.source_id,
+      attachment_id: target.attachment_id,
+    };
+  }
+  if (target.kind === "chat_attachment") {
+    return { kind: "chat_attachment", session: target.session, id: target.id };
+  }
+  return {
+    kind: "deliverable",
+    domain: target.domain,
+    proposal_id: target.proposal_id,
+    index: target.index,
+  };
+}
+
+export function buildFileRawUrl(target: FilePreviewTarget, inline = false): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(fileTargetParams(target))) {
+    qs.set(k, String(v));
+  }
+  if (inline) qs.set("inline", "1");
+  return `/api/files/raw?${qs.toString()}`;
+}
+
+export const fetchFilePreview = (
+  target: FilePreviewTarget,
+  extractText = false,
+  signal?: AbortSignal,
+) =>
+  get<FilePreviewResponse>(
+    "/api/files/preview",
+    { ...fileTargetParams(target), ...(extractText ? { extract_text: 1 } : {}) },
+    undefined,
+    signal,
+  );
 export const fetchTodoArtifact = (domain: DomainId, todoId: string) =>
   get<OkErr & { artifact: TodoArtifactDoc | null }>("/api/todos/artifacts", { domain, todo_id: todoId }, "todoArtifacts");
 
@@ -500,7 +568,7 @@ export const approveDesign = (domain: string, id: string, body: { note?: string 
 export const reviseDesign = (domain: string, id: string, note: string) =>
   post<OkErr & { proposal: ActionProposal; message: string }>(`${proposalPath(domain, id)}/design/revise`, { note }, "reviseDesign");
 // Worktree inventory (read-only)
-export interface WorktreeLink { domain: DomainId; proposal_id: string; todo_id: string | null; title: string; executed_at: string }
+interface WorktreeLink { domain: DomainId; proposal_id: string; todo_id: string | null; title: string; executed_at: string }
 export interface WorktreeEntry {
   repo_path: string; repo: string; path: string; branch: string | null; head: string | null;
   detached: boolean; locked: boolean; prunable: boolean;
@@ -510,13 +578,13 @@ export interface WorktreeEntry {
   /** All reclaim conditions hold; `confirmable`: only soft blockers (guessed match / unlinked) — needs an explicit confirm. */
   reclaimable: boolean; confirmable: boolean; reclaim_blockers: string[];
 }
-export interface WorktreeMissing extends WorktreeLink { repo_path: string; repo: string; branch: string | null; repo_exists: boolean }
+interface WorktreeMissing extends WorktreeLink { repo_path: string; repo: string; branch: string | null; repo_exists: boolean }
 export interface SessionDirEntry {
   domain: DomainId; proposal_id: string; todo_id: string | null; title: string; path: string; size_bytes: number | null;
   harvested_at: string | null; archived_at: string | null; reclaimable: boolean; reclaim_blockers: string[];
 }
-export interface WorktreeStray { path: string; repo: string; size_bytes: number | null }
-export interface PrunableRepo { repo_path: string; repo: string; paths: string[] }
+interface WorktreeStray { path: string; repo: string; size_bytes: number | null }
+interface PrunableRepo { repo_path: string; repo: string; paths: string[] }
 export interface WorktreesResponse {
   ok: boolean; scope: DomainScope; worktrees: WorktreeEntry[]; missing: WorktreeMissing[];
   errors: { repo_path: string; error: string }[];
@@ -539,7 +607,7 @@ interface ReclaimHead {
   kind: ReclaimItem["kind"] | "unknown"; path?: string; repo_path?: string; domain?: DomainId; proposal_id?: string;
   title?: string; branch?: string; head?: string;
 }
-export interface ReclaimIgnored { count: number; total_bytes: number; entries: { path: string; bytes: number; dir: boolean }[]; truncated: boolean }
+interface ReclaimIgnored { count: number; total_bytes: number; entries: { path: string; bytes: number; dir: boolean }[]; truncated: boolean }
 export interface ReclaimPreviewItem extends ReclaimHead {
   ok: boolean; skipped_reason?: string; detail?: string; needs_confirm: boolean; steps: ReclaimStep[];
   archive_ref?: string; ignored?: ReclaimIgnored; bytes: number | null;

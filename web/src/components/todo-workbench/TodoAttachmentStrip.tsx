@@ -1,8 +1,10 @@
+import { useMemo } from "react";
 import {
-  AlertCircle, Check, FileText, Image as ImageIcon, Loader2, RefreshCw, X,
+  AlertCircle, Check, Eye, FileText, Image as ImageIcon, Loader2, RefreshCw, X,
 } from "lucide-react";
 import { useT } from "../../i18n";
-import type { AttachmentNote, TaskInputRef } from "../../types";
+import type { AttachmentNote, DomainId, TaskInputRef } from "../../types";
+import { filePreviewBus, targetFromTaskInput, type FilePreviewItem } from "../../utils/filePreviewBus";
 import { Tooltip } from "../ui";
 
 export interface TodoComposerAttachment {
@@ -13,6 +15,7 @@ export interface TodoComposerAttachment {
   status: "uploading" | "ready";
   auto?: boolean;
   previewUrl?: string;
+  localFile?: File;
   inputRef?: TaskInputRef;
 }
 
@@ -46,6 +49,7 @@ function sameWechatFileName(a: string, b: string): boolean {
 }
 
 export interface TodoAttachmentStripProps {
+  domain: DomainId;
   items: TodoComposerAttachment[];
   notes: AttachmentNote[];
   picks: Record<string, string>;
@@ -57,6 +61,7 @@ export interface TodoAttachmentStripProps {
 }
 
 export function TodoAttachmentStrip({
+  domain,
   items,
   notes,
   picks,
@@ -67,6 +72,21 @@ export function TodoAttachmentStrip({
   onRecheckWechat,
 }: TodoAttachmentStripProps) {
   const tw = useT().todos.workbench;
+
+  const previewItems = useMemo<FilePreviewItem[]>(
+    () =>
+      items.map((item) => ({
+        key: item.key,
+        name: item.name,
+        size: item.size,
+        badge: item.auto ? tw.sourceBadgeAuto : undefined,
+        isImage: item.isImage,
+        localPreviewUrl: item.previewUrl,
+        localFile: item.localFile,
+        target: item.inputRef ? targetFromTaskInput(domain, item.inputRef) : undefined,
+      })),
+    [domain, items, tw.sourceBadgeAuto],
+  );
 
   const wechatMisses = notes.filter(
     (n) =>
@@ -87,44 +107,53 @@ export function TodoAttachmentStrip({
     <div className="space-y-1.5 border-b border-stone-200/60 px-3.5 pt-2.5 pb-2">
       {items.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {items.map((item) => {
+          {items.map((item, idx) => {
             const sizeText = formatBytes(item.size);
             return (
               <div
                 key={item.key}
-                className="group inline-flex max-w-[260px] items-center gap-1.5 rounded-lg bg-inset px-2 py-1 text-xs text-ink"
+                className="group inline-flex max-w-[268px] items-center rounded-lg bg-inset text-xs text-ink transition hover:bg-hover-2"
               >
-                {item.status === "uploading" ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-3" aria-hidden="true" />
-                ) : item.previewUrl ? (
-                  <img
-                    src={item.previewUrl}
-                    alt={item.name}
-                    className="size-5 shrink-0 rounded object-cover"
-                  />
-                ) : item.isImage ? (
-                  <ImageIcon className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
-                ) : (
-                  <FileText className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
-                )}
-                <span className="truncate font-normal" title={item.name}>
-                  {item.name}
-                </span>
-                {sizeText && (
-                  <span className="shrink-0 font-mono text-2xs text-ink-3">{sizeText}</span>
-                )}
-                {item.auto && (
-                  <span className="shrink-0 rounded bg-hover-2 px-1 py-0.5 text-2xs text-ink-3">
-                    {tw.sourceBadgeAuto}
-                  </span>
-                )}
+                <Tooltip content={tw.previewAttachment(item.name)}>
+                  <button
+                    type="button"
+                    onClick={() => filePreviewBus.open({ items: previewItems, index: idx })}
+                    aria-label={tw.previewAttachment(item.name)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-l-lg py-1 pr-1.5 pl-2 text-left focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
+                  >
+                    {item.status === "uploading" ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-3" aria-hidden="true" />
+                    ) : item.previewUrl ? (
+                      <img
+                        src={item.previewUrl}
+                        alt={item.name}
+                        className="size-5 shrink-0 rounded object-cover"
+                      />
+                    ) : item.isImage ? (
+                      <ImageIcon className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
+                    ) : (
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
+                    )}
+                    <span className="truncate font-normal" title={item.name}>
+                      {item.name}
+                    </span>
+                    {sizeText && (
+                      <span className="shrink-0 font-mono text-2xs tabular-nums text-ink-3">{sizeText}</span>
+                    )}
+                    {item.auto && (
+                      <span className="shrink-0 rounded bg-hover-2 px-1 py-0.5 text-2xs text-ink-3 group-hover:bg-surface/80">
+                        {tw.sourceBadgeAuto}
+                      </span>
+                    )}
+                  </button>
+                </Tooltip>
                 {!disabled && (
                   <Tooltip content={tw.removeAttachment(item.name)}>
                     <button
                       type="button"
                       onClick={() => onRemove(item.key)}
                       aria-label={tw.removeAttachment(item.name)}
-                      className="ml-0.5 flex size-4 shrink-0 items-center justify-center rounded text-ink-3 transition hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25"
+                      className="mr-1 flex size-4 shrink-0 items-center justify-center rounded text-ink-3 transition hover:bg-surface hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
                     >
                       <X className="h-3 w-3" aria-hidden="true" />
                     </button>
@@ -138,28 +167,53 @@ export function TodoAttachmentStrip({
 
       {pendingPicks.map((note) => {
         const chosen = picks[note.key] ?? "";
+        const cands = note.candidates ?? [];
+        const candPreviews: FilePreviewItem[] = cands.map((c) => ({
+          key: `cand:${note.key}:${c.attachment_id}`,
+          name: c.name,
+          size: c.size,
+          isImage: isImageFileName(c.name),
+          target: {
+            kind: "source_attachment",
+            domain,
+            source_id: note.source_id,
+            attachment_id: c.attachment_id,
+          },
+        }));
         return (
           <div key={note.key} className="flex flex-wrap items-center gap-1.5 text-xs text-ink-2">
             <span className="text-ink-3">{tw.ambiguousPickHint(note.name)}</span>
-            {note.candidates?.map((cand) => {
+            {cands.map((cand, cIdx) => {
               const active = chosen === cand.attachment_id;
               const sizeLabel = formatBytes(cand.size);
               return (
-                <button
+                <div
                   key={cand.attachment_id}
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => onPickCandidate(note.key, active ? "" : cand.attachment_id)}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25 ${
-                    active
-                      ? "bg-stone-800 text-stone-50"
-                      : "bg-inset text-ink-2 hover:bg-hover-2 hover:text-ink"
+                  className={`inline-flex items-center rounded-md text-xs transition ${
+                    active ? "bg-stone-800 text-stone-50" : "bg-inset text-ink-2 hover:bg-hover-2 hover:text-ink"
                   }`}
                 >
-                  {active && <Check className="h-3 w-3 shrink-0" aria-hidden="true" />}
-                  <span className="max-w-[160px] truncate">{cand.name}</span>
-                  {sizeLabel && <span className="font-mono text-2xs opacity-75">{sizeLabel}</span>}
-                </button>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onPickCandidate(note.key, active ? "" : cand.attachment_id)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-l-md py-0.5 pr-1.5 pl-2 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
+                  >
+                    {active && <Check className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                    <span className="max-w-[160px] truncate">{cand.name}</span>
+                    {sizeLabel && <span className="font-mono text-2xs tabular-nums opacity-75">{sizeLabel}</span>}
+                  </button>
+                  <Tooltip content={tw.previewAttachment(cand.name)}>
+                    <button
+                      type="button"
+                      onClick={() => filePreviewBus.open({ items: candPreviews, index: cIdx })}
+                      aria-label={tw.previewAttachment(cand.name)}
+                      className="mr-0.5 flex size-5 items-center justify-center rounded opacity-75 transition hover:opacity-100 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
+                    >
+                      <Eye className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                </div>
               );
             })}
           </div>
@@ -176,7 +230,7 @@ export function TodoAttachmentStrip({
             type="button"
             disabled={rechecking || disabled}
             onClick={onRecheckWechat}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-100/90 px-2 py-0.5 text-xs font-medium text-amber-900 transition hover:bg-amber-200/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25 disabled:opacity-60"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-100/90 px-2 py-0.5 text-xs font-medium text-amber-900 transition hover:bg-amber-200/80 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none disabled:opacity-60"
           >
             <RefreshCw className={`h-3 w-3 ${rechecking ? "animate-spin" : ""}`} aria-hidden="true" />
             <span>{rechecking ? tw.recheckingWechat : tw.recheckWechat}</span>

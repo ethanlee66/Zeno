@@ -45,6 +45,14 @@ export type BrainConfigChangeSource = "settings" | "ask";
 /** Fired after POST /api/brain succeeds so BrainConfigPanel and Ask Zeno stay in sync. */
 export const brainConfigChanged = channel<BrainConfigChangeSource>();
 
+export type DomainsConfigChangeSource = "settings" | "ask";
+
+/** Fired when domains or collector configs change (either in Settings or via conversational setup tools). */
+export const domainsConfigChanged = channel<DomainsConfigChangeSource>();
+
+/** Fired to switch to Ask Zeno for conversational domain & source setup (optional starter prompt). */
+export const conversationalSetupRequest = channel<string | undefined>();
+
 export type ZenoReactionKind = "wink" | "happy_orbit" | "curious";
 
 /** Fired on user accomplishments (closing high-priority todos, inbox zero, approvals) so Zeno's mascot reacts. */

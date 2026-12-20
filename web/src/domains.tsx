@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
 import { fetchDomains } from "./api";
+import { domainsConfigChanged } from "./configBus";
 import { tr, useT } from "./i18n";
 import type { DomainId, DomainInfo, DomainScope, DomainsResponse } from "./types";
 import { errMsg } from "./utils/common";
@@ -103,6 +104,8 @@ export function DomainsProvider({ children }: { children: ReactNode }) {
     try { const res = await fetchDomains(); if (!isUsableDomainsPayload(res)) return false; setPayload(res); return true; }
     catch { return false; }
   }, []);
+
+  useEffect(() => domainsConfigChanged.on(() => { void reload(); }), [reload]);
 
   if (!registry) {
     return (

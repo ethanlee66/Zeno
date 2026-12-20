@@ -41,8 +41,9 @@ pub fn get(root: &Path) -> Result<Http> {
                 {"id": "workspace_auto", "label": "工作区自动模式", "hint": "允许在工作区内直接编辑文件（适合需要修改本地文档的 CLI）"}
             ],
             "chat_permission_modes": [
-                {"id": "review", "label": "逐项确认", "hint": "Claude 对需要授权的操作逐项审批；Antigravity 无法在后台询问，未放行的操作会被拒绝"},
-                {"id": "full_access", "label": "全权限", "hint": "聊天中的 Claude / Antigravity 可直接读写文件、运行命令和联网，不再逐项审批；仍受系统和 CLI 自身策略约束，不改变后台分拣或 Fast Brain 的工具范围"}
+                {"id": "sandbox", "label": "工作区沙箱（默认）", "hint": "在已授权工作区与按需分支槽位内免弹窗直跑（读代码、拉隔离分支改代码、跑构建与测试）；硬性封锁密钥路径与 Zeno 核心控制文件"},
+                {"id": "review", "label": "逐项确认", "hint": "Claude 对需要授权的操作逐项审批；Antigravity 等后台执行器仅放行只读与 Zeno MCP"},
+                {"id": "full_access", "label": "全权限", "hint": "对话执行器可直接读写文件、运行命令和联网，不再逐项审批；仍受系统和 CLI 自身策略约束，不改变后台分拣或 Fast Brain 的工具范围"}
             ],
             "efforts": [
                 {"id": "", "label": "跟随 CLI 默认"}, {"id": "low", "label": "低（快 / 省额度）"},
@@ -129,12 +130,14 @@ mod tests {
     fn chat_permissions_round_trip_and_legacy_saves_preserve_them() {
         let root = util::test_root();
         let (_, init) = get(root.path()).unwrap();
-        assert_eq!((&init["config"]["chat_permission_mode"], &init["schema"]["chat_permission_modes"][1]["id"]), (&json!("review"), &json!("full_access")));
+        assert_eq!((&init["config"]["chat_permission_mode"], &init["schema"]["chat_permission_modes"][0]["id"], &init["schema"]["chat_permission_modes"][2]["id"]), (&json!("full_access"), &json!("sandbox"), &json!("full_access")));
         for bad in [json!("auto"), json!(true), Value::Null] {
             assert_eq!(save(root.path(), &json!({"config": {"chat_permission_mode": bad}})).unwrap().0, 400);
             assert!(!root.path().join("config/brain.json").exists());
         }
-        let (code, saved) = save(root.path(), &json!({"config": {"chat_permission_mode": "full_access", "permission_mode": "triage_safe"}})).unwrap();
+        let (code, sb) = save(root.path(), &json!({"config": {"chat_permission_mode": "sandbox", "permission_mode": "triage_safe"}})).unwrap();
+        assert_eq!((code, &sb["config"]["chat_permission_mode"]), (200, &json!("sandbox")));
+        let (code, saved) = save(root.path(), &json!({"expected_version": sb["version"], "config": {"chat_permission_mode": "full_access", "permission_mode": "triage_safe"}})).unwrap();
         assert_eq!(code, 200);
         let (_, loaded) = get(root.path()).unwrap();
         assert_eq!((&loaded["config"]["chat_permission_mode"], &loaded["config"]["permission_mode"]), (&json!("full_access"), &json!("triage_safe")));
@@ -150,11 +153,12 @@ mod tests {
     #[test]
     fn chat_provider_allowlist_validates_and_survives_legacy_saves() {
         let root = util::test_root();
-        assert_eq!(save(root.path(), &json!({"config": {"chat_providers": ["codex"]}})).unwrap().0, 400);
-        let (code, saved) = save(root.path(), &json!({"config": {"chat_providers": [" AGY ", "agy", ""]}})).unwrap();
-        assert_eq!((code, &saved["config"]["chat_providers"]), (200, &json!(["agy"])));
+        assert_eq!(save(root.path(), &json!({"config": {"chat_providers": ["custom"]}})).unwrap().0, 400);
+        assert_eq!(save(root.path(), &json!({"config": {"chat_providers": ["external:bad/name"]}})).unwrap().0, 400);
+        let (code, saved) = save(root.path(), &json!({"config": {"chat_providers": [" AGY ", "agy", "Codex", "external:t3", ""]}})).unwrap();
+        assert_eq!((code, &saved["config"]["chat_providers"]), (200, &json!(["agy", "codex", "external:t3"])));
         let (code, legacy) = save(root.path(), &json!({"expected_version": saved["version"], "config": {"effort": "high"}})).unwrap();
-        assert_eq!((code, &legacy["config"]["chat_providers"]), (200, &json!(["agy"])));
+        assert_eq!((code, &legacy["config"]["chat_providers"]), (200, &json!(["agy", "codex", "external:t3"])));
         let (code, cleared) = save(root.path(), &json!({"expected_version": legacy["version"], "config": {"chat_providers": []}})).unwrap();
         assert_eq!((code, &cleared["config"]["chat_providers"]), (200, &json!([])));
     }

@@ -195,6 +195,7 @@ export function useTodoAttachments({
         status: "uploading" as const,
         auto: false,
         previewUrl: a.previewUrl,
+        localFile: a.file,
       })),
     ]);
 
@@ -342,6 +343,57 @@ export function useTodoAttachments({
     };
   }, [hasBoundSession, autoLoaded, attachmentsTouched, userUploadedAttachments, readyAttachments, picks]);
 
+  const restoreQueuedInputs = useCallback((rawInputs?: unknown[], fallbackNames?: string[]) => {
+    if (!rawInputs?.length) return;
+    const restored: TodoComposerAttachment[] = [];
+    rawInputs.forEach((raw, idx) => {
+      if (!raw || typeof raw !== "object") return;
+      const obj = raw as Record<string, unknown>;
+      const fallbackName = fallbackNames?.[idx] || "attachment";
+      if (typeof obj.source_id === "string" && typeof obj.attachment_id === "string") {
+        const ref: TaskInputRef = {
+          kind: "source_attachment",
+          source_id: obj.source_id,
+          attachment_id: obj.attachment_id,
+          source_kind: obj.source_id.startsWith("upload:") ? "upload" : undefined,
+          name: fallbackName,
+          size: 0,
+        };
+        restored.push(toComposerAttachment(ref));
+      } else if (typeof obj.path === "string" && obj.path) {
+        const name = obj.path.split(/[\\/]/).pop() || fallbackName;
+        const ref: TaskInputRef = {
+          kind: "local_file",
+          path: obj.path,
+          name,
+          size: 0,
+        };
+        restored.push(toComposerAttachment(ref));
+      } else if (typeof obj.session === "string" && typeof obj.id === "string") {
+        const ref: TaskInputRef = {
+          kind: "chat_attachment",
+          session: obj.session,
+          id: obj.id,
+          name: fallbackName,
+          size: 0,
+        };
+        restored.push(toComposerAttachment(ref));
+      }
+    });
+    if (!restored.length) return;
+    setAttachmentsTouched(true);
+    updateAttachments((prev) => {
+      const merged = [...prev];
+      for (const item of restored) {
+        removedKeysRef.current.delete(item.key);
+        if (!merged.some((m) => m.key === item.key)) {
+          merged.push({ ...item, auto: false });
+        }
+      }
+      return merged;
+    });
+  }, [updateAttachments]);
+
   return {
     attachments,
     notes,
@@ -358,5 +410,6 @@ export function useTodoAttachments({
     dragHandlers,
     buildPayloadFields,
     clearAfterSend,
+    restoreQueuedInputs,
   };
 }

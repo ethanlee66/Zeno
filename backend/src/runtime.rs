@@ -690,11 +690,15 @@ pub fn run_controlled(
             if let Some(live) = live { if ok { live.lock().attach(stdin); } else { live.lock().close(); } }
         })
     });
-    let (start, timeout) = (Instant::now(), Duration::from_secs_f64(seconds));
+    let (start, timeout) = (
+        Instant::now(),
+        (seconds > 0.0 && seconds.is_finite()).then(|| Duration::from_secs_f64(seconds)),
+    );
     let (mut timed_out, mut user_cancelled) = (false, false);
     while !platform::child_has_exited(&child) {
         let cancel_req = ctl.cancel.is_some_and(|c| c());
-        if start.elapsed() >= timeout || cancelled() || cancel_req {
+        let deadline_hit = timeout.is_some_and(|t| start.elapsed() >= t);
+        if deadline_hit || cancelled() || cancel_req {
             group.terminate_graceful();
             let grace = Instant::now();
             while grace.elapsed() < Duration::from_secs(3) && !platform::child_has_exited(&child) {
@@ -1036,6 +1040,39 @@ mod tests {
         let ctl = RunControl { live_stdin: Some(LiveStdin::default()), ..Default::default() };
         let out = run_controlled(root.path(), &args, 0.3, None, Some("x\n"), &BTreeMap::new(), &[], &ctl);
         assert!(out.code == 124 && started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zero_timeout_disables_wall_clock_limit_while_keeping_cancel() {
+        let root = tempfile::tempdir().unwrap();
+        let out = run_controlled(
+            root.path(),
+            &strings(&["/bin/sh", "-c", "sleep 0.1; printf ok"]),
+            0.0,
+            None,
+            None,
+            &BTreeMap::new(),
+            &[],
+            &RunControl::default(),
+        );
+        assert_eq!((out.code, out.stdout.as_str()), (0, "ok"));
+
+        let started = Instant::now();
+        let cancel = || started.elapsed() >= Duration::from_millis(120);
+        let ctl = RunControl { cancel: Some(&cancel), ..Default::default() };
+        let cancelled_out = run_controlled(
+            root.path(),
+            &strings(&["/bin/sh", "-c", "sleep 30"]),
+            0.0,
+            None,
+            None,
+            &BTreeMap::new(),
+            &[],
+            &ctl,
+        );
+        assert_eq!(cancelled_out.code, CANCELLED_EXIT_CODE);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[cfg(unix)]

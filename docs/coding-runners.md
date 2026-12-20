@@ -23,7 +23,6 @@ For built-in CLI runners (`codex`, `opencode`, `agy`), Zeno itself manages isola
 {
   "task_runner": {
     "active": "codex",
-    "timeout_secs": 1800,
     "runners": {
       "codex": { "binary": "codex", "sandbox": "workspace-write" },
       "opencode": { "binary": "opencode" },

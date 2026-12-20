@@ -1,95 +1,350 @@
-import { useState } from "react";
-import { AlertCircle, CheckCircle2 } from "lucide-react";
-import type { ChatToolRecord } from "../../types";
-import { tr, useT } from "../../i18n";
-import { formatDuration } from "../../i18n/format";
-import { bareToolName } from "../../legacy";
-import LoadingState from "../beautiful-ui/LoadingState";
-import ThinkingState from "../beautiful-ui/ThinkingState";
-import ToolChips, { type ToolStep } from "../beautiful-ui/ToolChips";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  AlertCircle, ChevronRight, CirclePlay, Compass, FilePenLine, FileText,
+  FolderOpen, GitFork, Globe, Layers, ListChecks, Loader2, Search, Sparkles,
+} from "lucide-react";
+import { useT } from "../../i18n";
+import type { ChatThoughtRecord, ChatToolRecord } from "../../types";
+import { cn } from "../../utils/cn";
+import { useCopyFeedback } from "../../utils/common";
+import { MarkdownBody } from "../MarkdownBody";
+import { Collapsible, CopyIcon, Tooltip } from "../ui";
+import {
+  buildAgentTraceSteps, buildTraceSummaryText, formatWorkDuration,
+  type AgentTraceStep, type TraceVisualKind,
+} from "./agentTraceHelpers";
 
-// Tool name → step icon; labels come from the `ask.process.tools` dictionary.
-const TOOL_ICON: Record<string, ToolStep["icon"]> = {
-  get_todos: "read", add_todo: "write", complete_todo: "write", update_todo: "write",
-  search_messages: "read", search_wechat: "read", get_message_context: "read",
-  get_inbox: "read",
-  get_artifacts: "read", attach_artifact: "write", list_domains: "read",
-  status: "read", sync: "run", propose_task_session: "run", propose_task_group: "run", spawn_agent: "run",
-  calendar_events: "read", draft_reply: "write", save_todo_draft: "write", propose_memory: "think",
-  propose_skill: "think", search_history: "read", search_notes: "read", read_note: "read", save_note: "write", daily_triage: "run",
-  read_file: "read", write_file: "write", edit_file: "write",
-  run_command: "run", command_execution: "run", file_change: "write", search_web: "read", read_url_content: "read",
-  grep_search: "read", find_by_name: "read", list_dir: "read",
-  invoke_subagent: "think", update_steps: "think",
-  read: "read", write: "write", edit: "write", multiedit: "write",
-  bash: "run", websearch: "read", webfetch: "read",
-  grep: "read", glob: "read", agent: "think", task: "think", todowrite: "think",
-};
+const MAX_VISIBLE_STEPS = 18;
 
-const resolveToolMeta = (name: string): { label: string; icon: ToolStep["icon"] } => {
-  const bare = bareToolName(name), icon = TOOL_ICON[bare];
-  return icon ? { label: tr().ask.process.tools[bare] ?? bare, icon } : { label: name, icon: "run" };
-};
-const argLabel = (tool: string, k: string) => {
-  const t = tr().ask.process;
-  return k === "to" && bareToolName(tool) === "draft_reply" ? t.recipient : t.args[k] ?? k;
-};
-const compactPath = (raw: string) => { const p = raw.split(/[\\/]/).filter(Boolean); return p.length > 2 && raw.length > 32 ? `…/${p.slice(-2).join("/")}` : raw; };
-const strArg = (args: Record<string, unknown>, keys: string[]) => { for (const k of keys) if (typeof args[k] === "string" && args[k].trim()) return args[k].trim(); return null; };
-
-const CHIP_RULES: Array<[string[], boolean, ((s: string) => string)?]> = [
-  [["CommandLine", "command"], true], [["query", "Query"], false], [["pattern", "Pattern"], true], [["url", "Url"], true],
-  [["Path", "path", "file_path", "TargetFile", "AbsolutePath", "DirectoryPath"], true, compactPath], [["Role", "role", "description"], false],
-];
-const FALLBACK_KEYS: Array<[string, boolean]> = [["repo", true], ["keyword", false], ["todo_id", true], ["id", true], ["domain", true]];
-
-function chipForTool(tc: ChatToolRecord): { text: string; mono: boolean } {
-  const args = tc.arguments;
-  if (args) {
-    for (const [keys, mono, fmt] of CHIP_RULES) { const v = strArg(args, keys); if (v) return { text: fmt ? fmt(v) : v, mono }; }
-    if (typeof args.text === "string" && typeof args.to === "string" && args.to.trim()) return { text: tr().ask.process.chipTo(args.to.trim()), mono: false };
-    if (typeof args.from === "string" && args.from.trim()) return { text: `${args.from.trim()}${typeof args.to === "string" && args.to.trim() ? ` → ${args.to.trim()}` : ""}`, mono: true };
-    for (const [k, mono] of FALLBACK_KEYS) { const v = strArg(args, [k]); if (v) return { text: v, mono }; }
+function TraceKindIcon({ kind, status }: { kind: TraceVisualKind; status: AgentTraceStep["status"] }) {
+  if (status === "running") {
+    return <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-2" aria-hidden="true" />;
   }
-  return { text: tc.summary?.trim() || "", mono: false };
+  if (status === "error") {
+    return <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red" aria-hidden="true" />;
+  }
+  const cls = "h-3.5 w-3.5 shrink-0 text-ink-3";
+  switch (kind) {
+    case "thinking": return <Sparkles className={cls} aria-hidden="true" />;
+    case "command": return <CirclePlay className={cls} aria-hidden="true" />;
+    case "read": return <FileText className={cls} aria-hidden="true" />;
+    case "folder": return <FolderOpen className={cls} aria-hidden="true" />;
+    case "write": return <FilePenLine className={cls} aria-hidden="true" />;
+    case "search": return <Search className={cls} aria-hidden="true" />;
+    case "web": return <Globe className={cls} aria-hidden="true" />;
+    case "subagent": return <GitFork className={cls} aria-hidden="true" />;
+    case "plan": return <ListChecks className={cls} aria-hidden="true" />;
+    default: return <Compass className={cls} aria-hidden="true" />;
+  }
 }
 
-const fmtArg = (v: unknown) => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : (() => { try { return JSON.stringify(v); } catch { return String(v); } })());
-
-export interface AgentProcessPanelProps { toolCalls: ChatToolRecord[]; running: boolean; hasText: boolean; hasError: boolean; durationSeconds?: number; }
-
-export function AgentProcessPanel({ toolCalls, running, hasText, hasError, durationSeconds }: AgentProcessPanelProps) {
+const LiveWorkingTimer = memo(function LiveWorkingTimer({
+  startedAt,
+  fallbackSeconds,
+}: {
+  startedAt?: string;
+  fallbackSeconds?: number;
+}) {
   const t = useT().ask.process;
-  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
-  const hasTools = toolCalls.length > 0;
-  if (!running && !hasTools) return null;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const mountMsRef = useRef(Date.now());
 
-  const runningTool = [...toolCalls].reverse().find((tc) => tc.status === "running");
-  const title = running ? t.titleRunning : hasError ? t.titleError : t.titleDone;
-  const summary = running
-    ? runningTool ? (() => { const m = resolveToolMeta(runningTool.name), c = chipForTool(runningTool).text; return c ? `${m.label} · ${c}` : m.label; })() : hasText ? t.composing : t.thinking
-    : [hasTools && t.toolsUsed(toolCalls.length), typeof durationSeconds === "number" && durationSeconds > 0 && t.took(formatDuration(durationSeconds))].filter(Boolean).join(" · ");
-  const icon = running ? <LoadingState /> : hasError || toolCalls.some((t) => t.status === "error") ? <AlertCircle className="h-4 w-4 text-red" aria-hidden="true" /> : <CheckCircle2 className="h-4 w-4 text-green" aria-hidden="true" />;
+  useEffect(() => {
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
-  const steps: ToolStep[] = toolCalls.map((tc, idx) => {
-    const meta = resolveToolMeta(tc.name), chip = chipForTool(tc);
-    const entries = Object.entries(tc.arguments ?? {}).filter(([, v]) => v !== undefined && v !== null);
-    return {
-      id: tc.id || `${tc.name}-${idx}`, icon: meta.icon, label: meta.label, chip: chip.text, mono: chip.mono,
-      status: tc.status, statusLabel: t.status[tc.status] ?? t.returned,
-      detail: (
-        <dl>
-          {entries.map(([k, v]) => <div key={k}><dt>{argLabel(tc.name, k)}</dt><dd className="font-mono text-xs">{fmtArg(v)}</dd></div>)}
-          <div><dt>{t.result}</dt><dd>{tc.summary || (t.resultFallback[tc.status] ?? t.completed)}</dd></div>
-        </dl>
-      ),
-    };
-  });
+  const parsedStart = startedAt ? Date.parse(startedAt) : Number.NaN;
+  const baseMs = !Number.isNaN(parsedStart) ? parsedStart : mountMsRef.current;
+  const elapsed = typeof fallbackSeconds === "number" && fallbackSeconds > 0 && Number.isNaN(parsedStart)
+    ? fallbackSeconds
+    : Math.max(0, Math.floor((nowMs - baseMs) / 1000));
 
   return (
-    <ThinkingState title={title} summary={summary} working={running} expanded={manualOpen ?? true} onOpenChange={setManualOpen} icon={icon} className="mb-1">
-      {!hasTools && running && <p className="py-1 text-xs text-ink-3">{t.preparing}</p>}
-      {hasTools && <ToolChips steps={steps} label={t.toolCalls(toolCalls.length)} defaultOpen={running} maxVisible={3} />}
-    </ThinkingState>
+    <span role="status" className="text-xs tabular-nums text-ink-3">
+      {t.workingFor(formatWorkDuration(elapsed))}
+    </span>
+  );
+});
+
+const TraceStepDetail = memo(function TraceStepDetail({ step }: { step: AgentTraceStep }) {
+  const ta = useT().ask;
+  const t = ta.process;
+  const { copied, copy } = useCopyFeedback();
+
+  if (step.detailKind === "thinking" && step.thoughtText) {
+    return (
+      <div className="ml-2 border-l border-line-strong py-1.5 pl-3.5 pr-1">
+        <MarkdownBody
+          markdown={step.thoughtText}
+          compact
+          className="text-xs leading-relaxed text-ink-2"
+        />
+      </div>
+    );
+  }
+
+  const args = step.toolArgs ?? [];
+  const output = step.toolOutput ?? "";
+  const copySource = [
+    ...args.map(([k, v]) => `${k}: ${v}`),
+    output ? `${args.length > 0 ? `\n--- ${t.outputLabel} ---\n` : ""}${output}` : "",
+  ].filter(Boolean).join("\n");
+  const showCopy = copySource.length > 80 || copySource.includes("\n");
+
+  return (
+    <div className="ml-2 space-y-1.5 border-l border-line-strong py-1.5 pl-3.5 pr-1 text-xs">
+      {args.length > 0 && (
+        <dl className="space-y-1">
+          {args.map(([label, val], idx) => (
+            <div key={`${label}-${idx}`} className="grid grid-cols-[72px_minmax(0,1fr)] gap-2">
+              <dt className="truncate text-ink-3">{label}</dt>
+              <dd className="min-w-0 whitespace-pre-wrap break-words font-mono text-ink-2">{val}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {output && (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-ink-3">{t.outputLabel}</span>
+            {showCopy && (
+              <Tooltip content={copied ? ta.copied : ta.copyContent}>
+                <button
+                  type="button"
+                  onClick={() => copy(copySource)}
+                  aria-label={ta.copyContent}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-ink-3 transition hover:bg-hover-2 hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
+                >
+                  <CopyIcon copied={copied} className="h-3 w-3" checkClassName="text-green" />
+                  <span>{copied ? ta.copied : ta.copy}</span>
+                </button>
+              </Tooltip>
+            )}
+          </div>
+          <pre
+            className={cn(
+              "max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-inset/75 px-2.5 py-2 font-mono text-xs leading-relaxed",
+              step.status === "error" ? "text-red" : "text-ink-2",
+            )}
+          >
+            {output}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+});
+
+const TraceStepRow = memo(function TraceStepRow({
+  step,
+  open,
+  onToggle,
+}: {
+  step: AgentTraceStep;
+  open: boolean;
+  onToggle: (id: string) => void;
+}) {
+  const isErr = step.status === "error";
+  const fullLine = [step.prefix, step.primary].filter(Boolean).join(" ");
+  const rightMeta = step.showClock
+    ? step.clock
+    : step.durationLabel || "";
+  const hoverClock = !step.showClock && step.clock ? step.clock : "";
+
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        disabled={!step.hasDetail}
+        aria-expanded={step.hasDetail ? open : undefined}
+        onClick={() => step.hasDetail && onToggle(step.id)}
+        className={cn(
+          "group/trace flex min-h-7 w-full min-w-0 items-center gap-2.5 rounded-control px-1.5 py-0.5 text-left text-xs leading-5 transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none",
+          step.hasDetail ? "cursor-pointer hover:bg-hover-2" : "cursor-default",
+        )}
+      >
+        <TraceKindIcon kind={step.visualKind} status={step.status} />
+
+        <span className="min-w-0 flex-1 truncate" title={fullLine}>
+          {step.prefix && (
+            <span className={cn(isErr ? "text-red" : step.primary ? "text-ink-2" : "text-ink-2")}>
+              {step.prefix}
+              {step.primary ? (step.visualKind === "read" || step.visualKind === "write" || step.visualKind === "folder" ? " " : " · ") : ""}
+            </span>
+          )}
+          {step.primary && (
+            <span
+              className={cn(
+                step.monoPrimary && "font-mono",
+                isErr ? "text-red" : step.visualKind === "thinking" ? "text-ink-3" : "text-ink-2",
+              )}
+            >
+              {step.primary}
+            </span>
+          )}
+        </span>
+
+        {(rightMeta || hoverClock || step.hasDetail) && (
+          <span className="flex shrink-0 items-center gap-1.5 pl-1 tabular-nums text-ink-3">
+            {rightMeta ? (
+              <span>{rightMeta}</span>
+            ) : hoverClock ? (
+              <span className="opacity-0 transition-opacity duration-100 group-hover/trace:opacity-100">
+                {hoverClock}
+              </span>
+            ) : null}
+            {step.hasDetail && (
+              <ChevronRight
+                aria-hidden="true"
+                className={cn(
+                  "h-3.5 w-3.5 text-ink-3/70 transition-transform duration-150 group-hover/trace:text-ink-2",
+                  open && "rotate-90 text-ink-2",
+                )}
+              />
+            )}
+          </span>
+        )}
+      </button>
+
+      {step.hasDetail && (
+        <Collapsible open={open} mountOnFirstOpen className="grid-cols-[minmax(0,1fr)]" innerClassName="min-w-0">
+          <TraceStepDetail step={step} />
+        </Collapsible>
+      )}
+    </div>
+  );
+});
+
+export interface AgentProcessPanelProps {
+  toolCalls: ChatToolRecord[];
+  thoughts?: ChatThoughtRecord[];
+  running: boolean;
+  hasText: boolean;
+  hasError: boolean;
+  durationSeconds?: number;
+  startedAt?: string;
+  defaultExpanded?: boolean;
+  headerExtra?: ReactNode;
+}
+
+export function AgentProcessPanel({
+  toolCalls,
+  thoughts,
+  running,
+  hasText,
+  hasError,
+  durationSeconds,
+  startedAt,
+  defaultExpanded = true,
+  headerExtra,
+}: AgentProcessPanelProps) {
+  const t = useT().ask.process;
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
+  const [showAllSteps, setShowAllSteps] = useState(false);
+  const sawRunningRef = useRef(running);
+  if (running) sawRunningRef.current = true;
+
+  const steps = useMemo(
+    () => buildAgentTraceSteps(toolCalls, thoughts),
+    [toolCalls, thoughts],
+  );
+  const hasSteps = steps.length > 0;
+  if (!running && !hasSteps) return null;
+
+  const summary = buildTraceSummaryText(steps, running, hasText);
+  const hasStepError = hasError || steps.some((s) => s.status === "error");
+  const expanded = manualOpen ?? (running || sawRunningRef.current || defaultExpanded);
+
+  const hiddenCount = steps.length > MAX_VISIBLE_STEPS ? steps.length - MAX_VISIBLE_STEPS : 0;
+  const visibleSteps = hiddenCount > 0 && !showAllSteps
+    ? steps.slice(-MAX_VISIBLE_STEPS)
+    : steps;
+
+  const showDurationBar = running || (typeof durationSeconds === "number" && durationSeconds > 0);
+
+  const toggleRow = (id: string) => {
+    setOpenRows((cur) => ({ ...cur, [id]: !(cur[id] ?? false) }));
+  };
+
+  return (
+    <section className="w-full min-w-0 space-y-2 pb-1">
+      {showDurationBar && (
+        <div className="flex min-w-0 items-center justify-between gap-2 border-b border-line pb-2">
+          {running ? (
+            <LiveWorkingTimer startedAt={startedAt} fallbackSeconds={durationSeconds} />
+          ) : (
+            <span className="text-xs tabular-nums text-ink-3">
+              {t.workedFor(formatWorkDuration(durationSeconds ?? 0))}
+            </span>
+          )}
+          {headerExtra}
+        </div>
+      )}
+
+      <div className="min-w-0">
+        <button
+          type="button"
+          disabled={!hasSteps}
+          aria-expanded={hasSteps ? expanded : undefined}
+          aria-label={`${t.toggleTraceAria} · ${summary}`}
+          onClick={() => hasSteps && setManualOpen(!expanded)}
+          className={cn(
+            "group/summary flex max-w-full min-w-0 items-center gap-2 rounded-control px-1.5 py-1 text-left text-xs transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none",
+            hasSteps ? "cursor-pointer hover:bg-hover-2" : "cursor-default",
+          )}
+        >
+          {running ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-brand" aria-hidden="true" />
+          ) : hasStepError ? (
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red" aria-hidden="true" />
+          ) : (
+            <Layers className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
+          )}
+
+          <span className={cn("truncate font-medium tabular-nums", hasStepError && !running ? "text-red" : "text-ink-2")}>
+            {summary}
+          </span>
+
+          {hasSteps && (
+            <ChevronRight
+              aria-hidden="true"
+              className={cn(
+                "h-3.5 w-3.5 shrink-0 text-ink-3/75 transition-transform duration-150 group-hover/summary:text-ink-2",
+                expanded && "rotate-90",
+              )}
+            />
+          )}
+        </button>
+
+        {hasSteps && (
+          <Collapsible open={expanded} className="grid-cols-[minmax(0,1fr)]" innerClassName="min-w-0">
+            <div className="mt-1 flex min-w-0 flex-col gap-0.5">
+              {hiddenCount > 0 && (
+                <button
+                  type="button"
+                  aria-expanded={showAllSteps}
+                  onClick={() => setShowAllSteps((v) => !v)}
+                  className="flex min-h-6 w-fit items-center rounded-control px-1.5 py-0.5 text-xs tabular-nums text-ink-3 transition-colors duration-100 hover:bg-hover-2 hover:text-ink-2 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
+                >
+                  {showAllSteps ? t.collapseEarlierSteps(MAX_VISIBLE_STEPS) : t.showEarlierSteps(hiddenCount)}
+                </button>
+              )}
+
+              {visibleSteps.map((step) => (
+                <TraceStepRow
+                  key={step.id}
+                  step={step}
+                  open={openRows[step.id] ?? step.status === "error"}
+                  onToggle={toggleRow}
+                />
+              ))}
+            </div>
+          </Collapsible>
+        )}
+      </div>
+    </section>
   );
 }

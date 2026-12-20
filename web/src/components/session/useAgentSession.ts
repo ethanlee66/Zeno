@@ -1,0 +1,548 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  fetchProposals, fetchTodoSessionQueue, inspectLocalDirectory, removeTodoSessionQueueItem,
+  resumeTodoSessionQueue, sendTodoAdeMessage, stopTaskSession,
+} from "../../api";
+import { useT } from "../../i18n";
+import { pickLocalDirectory } from "../../notesApi";
+import type {
+  ActionProposal, DomainId, DomainRepo, RunnerModelsResponse,
+  SessionQueuedTurnView, SessionQueueView,
+} from "../../types";
+import { errMsg, readJsonStorage, writeJsonStorage } from "../../utils/common";
+import type { ToastFn } from "../../utils/useTodoActions";
+import {
+  EMPTY_RUNNER_SELECTION, loadRunnerModelsCached,
+  subscribeRunnerModelsInvalidated, type RunnerModelSelection,
+} from "../RunnerModelPicker";
+import { useTodoAttachments } from "../todo-workbench/useTodoAttachments";
+import type { SessionWorkspaceChoice } from "./sessionTypes";
+
+const MAX_RECENT_CUSTOM_DIRS = 6;
+const customDirsStorageKey = (domain: DomainId) => `zeno.todo.customDirs.${domain}`;
+
+function loadRecentCustomDirs(domain: DomainId): DomainRepo[] {
+  const raw = readJsonStorage<unknown>(customDirsStorageKey(domain), []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is DomainRepo => (
+    Boolean(item && typeof item === "object" && typeof (item as DomainRepo).path === "string" && typeof (item as DomainRepo).name === "string")
+  )).slice(0, MAX_RECENT_CUSTOM_DIRS);
+}
+
+export interface UseAgentSessionOptions {
+  domain: DomainId;
+  todoId: string;
+  entityKey: string;
+  workbenchProposalSig: string;
+  repos: DomainRepo[];
+  matchedRepo: DomainRepo | null;
+  onChanged?: () => void;
+  onTurnSettledExtra?: () => void;
+  onToast?: ToastFn;
+}
+
+export function useAgentSession({
+  domain,
+  todoId,
+  entityKey,
+  workbenchProposalSig,
+  repos,
+  matchedRepo,
+  onChanged,
+  onTurnSettledExtra,
+  onToast,
+}: UseAgentSessionOptions) {
+  const tw = useT().todos.workbench;
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const entityKeyRef = useRef(entityKey);
+  entityKeyRef.current = entityKey;
+  const drainTimerRef = useRef<number | null>(null);
+
+  const [proposals, setProposals] = useState<ActionProposal[]>([]);
+  const [loadedEntityKey, setLoadedEntityKey] = useState("");
+  const [sessionRunning, setSessionRunning] = useState(false);
+  const [liveBranch, setLiveBranch] = useState("");
+  const [reloadSignal, setReloadSignal] = useState(0);
+
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [pickingDir, setPickingDir] = useState(false);
+  const [useWorktree, setUseWorktree] = useState(true);
+  const [customDirs, setCustomDirs] = useState<DomainRepo[]>(() => loadRecentCustomDirs(domain));
+  const [manualWs, setManualWs] = useState<SessionWorkspaceChoice | null>(null);
+
+  const [runnerModels, setRunnerModels] = useState<RunnerModelsResponse | null>(null);
+  const [modelSel, setModelSel] = useState<RunnerModelSelection>(EMPTY_RUNNER_SELECTION);
+  const userPickedModelRef = useRef(false);
+
+  const [queue, setQueue] = useState<SessionQueueView | null>(null);
+  const [queueBusyId, setQueueBusyId] = useState<string | null>(null);
+  const [resumingQueue, setResumingQueue] = useState(false);
+
+  const proposalsLoaded = loadedEntityKey === entityKey;
+
+  useEffect(() => {
+    setCustomDirs(loadRecentCustomDirs(domain));
+  }, [domain]);
+
+  useEffect(() => () => {
+    if (drainTimerRef.current !== null) window.clearTimeout(drainTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (drainTimerRef.current !== null) {
+      window.clearTimeout(drainTimerRef.current);
+      drainTimerRef.current = null;
+    }
+    setProposals([]);
+    setSessionRunning(false);
+    setLiveBranch("");
+    setReloadSignal(0);
+    setText("");
+    setSending(false);
+    setStopping(false);
+    setPickingDir(false);
+    setManualWs(null);
+    setUseWorktree(true);
+    setQueue(null);
+    setQueueBusyId(null);
+    setResumingQueue(false);
+    userPickedModelRef.current = false;
+    setModelSel(EMPTY_RUNNER_SELECTION);
+  }, [entityKey]);
+
+  const loadProposals = useCallback(async (sessionLive = false): Promise<ActionProposal[] | null> => {
+    if (!domain || !todoId) return null;
+    const key = entityKeyRef.current;
+    try {
+      const res = await fetchProposals({ domain, todoId, ...(sessionLive ? { sessionLive: true } : {}) });
+      if (entityKeyRef.current !== key) return null;
+      const filtered = (res.proposals ?? []).filter((p) => p.status !== "rejected" && p.status !== "expired");
+      setProposals(filtered);
+      return filtered;
+    } catch {
+      return null;
+    }
+  }, [domain, todoId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const key = entityKey;
+    void fetchProposals({ domain, todoId })
+      .then((res) => {
+        if (!cancelled) {
+          setProposals((res.proposals ?? []).filter((p) => p.status !== "rejected" && p.status !== "expired"));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadedEntityKey(key);
+      });
+    return () => { cancelled = true; };
+  }, [domain, todoId, entityKey, workbenchProposalSig]);
+
+  const sessionProposals = useMemo(() => {
+    return proposals
+      .filter((p) => p.status === "executing" || p.status === "executed" || p.status === "failed")
+      .slice()
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+  }, [proposals]);
+
+  const activeProposal = useMemo(() => {
+    if (!sessionProposals.length) return null;
+    return sessionProposals
+      .slice()
+      .sort((a, b) => (b.updated_at || b.created_at).localeCompare(a.updated_at || a.created_at))[0] ?? null;
+  }, [sessionProposals]);
+
+  const effectiveRunning = sessionRunning || Boolean(
+    activeProposal && (activeProposal.status === "executing" || activeProposal.session_active),
+  );
+
+  const hasBoundSession = Boolean(
+    activeProposal
+    && activeProposal.status === "executed"
+    && !activeProposal.receipt?.workspace_reclaimed_at,
+  );
+
+  const att = useTodoAttachments({
+    domain,
+    todoId,
+    proposalsLoaded,
+    hasBoundSession,
+    sending,
+    onToast,
+  });
+
+  useEffect(() => {
+    if (userPickedModelRef.current || !activeProposal) return;
+    const runnerId = activeProposal.receipt?.runner_id || undefined;
+    const provider = activeProposal.receipt?.provider || activeProposal.payload.provider || "";
+    const model = activeProposal.receipt?.model || activeProposal.payload.model || "";
+    const optEntries = Object.entries(activeProposal.payload.model_options ?? {});
+    const [optionId = "", optionValue = ""] = optEntries[0] ?? [];
+    if (runnerId || provider || model) {
+      setModelSel({ runnerId, provider, model, optionId, optionValue });
+    }
+  }, [
+    activeProposal?.id,
+    activeProposal?.receipt?.runner_id,
+    activeProposal?.receipt?.provider,
+    activeProposal?.receipt?.model,
+    activeProposal?.payload.provider,
+    activeProposal?.payload.model,
+    activeProposal?.payload.model_options,
+  ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const sync = () => {
+      void loadRunnerModelsCached()
+        .then((res) => { if (!cancelled) setRunnerModels(res); })
+        .catch(() => {});
+    };
+    sync();
+    const unsub = subscribeRunnerModelsInvalidated(sync);
+    return () => { cancelled = true; unsub(); };
+  }, []);
+
+  const reloadQueue = useCallback(async (): Promise<SessionQueueView | null> => {
+    if (!domain || !todoId) return null;
+    const key = entityKeyRef.current;
+    try {
+      const res = await fetchTodoSessionQueue(domain, todoId);
+      if (entityKeyRef.current !== key) return null;
+      const next = res.queue ?? null;
+      setQueue(next);
+      return next;
+    } catch {
+      return null;
+    }
+  }, [domain, todoId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const key = entityKey;
+    void fetchTodoSessionQueue(domain, todoId)
+      .then((res) => {
+        if (!cancelled && entityKeyRef.current === key) {
+          setQueue(res.queue ?? null);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [domain, todoId, entityKey]);
+
+  const existingRepos = useMemo(() => {
+    const valid = repos.filter((r) => r.exists);
+    if (!matchedRepo) return valid;
+    return [matchedRepo, ...valid.filter((r) => r.path !== matchedRepo.path)];
+  }, [repos, matchedRepo]);
+
+  const visibleCustomDirs = useMemo(() => {
+    const regPaths = new Set(existingRepos.map((r) => r.path));
+    return customDirs.filter((r) => !regPaths.has(r.path));
+  }, [customDirs, existingRepos]);
+
+  const activeBoundRepo = useMemo<DomainRepo | null>(() => {
+    if (!hasBoundSession || !activeProposal || activeProposal.payload.workspace_kind === "session_dir") {
+      return null;
+    }
+    return existingRepos.find((r) => r.path === activeProposal.payload.repo_path)
+      ?? customDirs.find((r) => r.path === activeProposal.payload.repo_path)
+      ?? (activeProposal.payload.repo_path
+        ? {
+            name: activeProposal.payload.repo_name || activeProposal.payload.repo_path,
+            path: activeProposal.payload.repo_path,
+            exists: true,
+            is_git: activeProposal.payload.workspace_kind === "worktree" || activeProposal.payload.workspace_kind === "repo",
+            keywords: [],
+            source: "proposal",
+          }
+        : null);
+  }, [activeProposal, customDirs, existingRepos, hasBoundSession]);
+
+  const effectiveWs: SessionWorkspaceChoice = useMemo(() => {
+    if (manualWs) return manualWs;
+    if (activeBoundRepo) return { kind: "repo", repo: activeBoundRepo };
+    return { kind: "session_dir" };
+  }, [manualWs, activeBoundRepo]);
+
+  const persistCustomDirs = useCallback((next: DomainRepo[]) => {
+    const capped = next.slice(0, MAX_RECENT_CUSTOM_DIRS);
+    setCustomDirs(capped);
+    writeJsonStorage(customDirsStorageKey(domain), capped);
+  }, [domain]);
+
+  const removeCustomDir = useCallback((targetPath: string) => {
+    const next = customDirs.filter((d) => d.path !== targetPath);
+    persistCustomDirs(next);
+    setManualWs((cur) => (cur?.kind === "repo" && cur.repo.path === targetPath ? null : cur));
+  }, [customDirs, persistCustomDirs]);
+
+  const handlePickLocalDirectory = useCallback(async () => {
+    if (pickingDir) return;
+    const key = entityKeyRef.current;
+    setPickingDir(true);
+    const defaultPath = effectiveWs.kind === "repo" ? effectiveWs.repo.path : undefined;
+    try {
+      const picked = await pickLocalDirectory(tw.pickCustomDirPrompt, defaultPath);
+      if (entityKeyRef.current !== key) return;
+      if (!picked.ok) {
+        onToast?.(picked.error || tw.pickCustomDirFailed);
+        return;
+      }
+      if (picked.canceled || !picked.path) return;
+      const inspected = await inspectLocalDirectory(picked.path);
+      if (entityKeyRef.current !== key) return;
+      const repo = inspected.repo;
+      const existingMatch = existingRepos.find((r) => r.path === repo.path);
+      if (existingMatch) {
+        setManualWs({ kind: "repo", repo: existingMatch });
+        setUseWorktree(existingMatch.is_git);
+      } else {
+        const next = [repo, ...customDirs.filter((d) => d.path !== repo.path)];
+        persistCustomDirs(next);
+        setManualWs({ kind: "repo", repo });
+        setUseWorktree(repo.is_git);
+      }
+    } catch (err) {
+      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.pickCustomDirFailed));
+    } finally {
+      if (entityKeyRef.current === key) setPickingDir(false);
+    }
+  }, [customDirs, effectiveWs, existingRepos, onToast, persistCustomDirs, pickingDir, tw.pickCustomDirFailed, tw.pickCustomDirPrompt]);
+
+  const isContinuingSameRepo = Boolean(
+    hasBoundSession
+    && activeBoundRepo
+    && effectiveWs.kind === "repo"
+    && effectiveWs.repo.path === activeBoundRepo.path,
+  );
+  const activeStreamBranch = (!manualWs || isContinuingSameRepo)
+    ? (liveBranch.trim() || (isContinuingSameRepo ? (activeProposal?.receipt?.branch || "") : ""))
+    : "";
+
+  const workspaceSwitchedFromBound = Boolean(
+    hasBoundSession && (
+      (activeBoundRepo && (effectiveWs.kind === "session_dir" || effectiveWs.repo.path !== activeBoundRepo.path))
+      || (!activeBoundRepo && effectiveWs.kind === "repo")
+    ),
+  );
+
+  const handleTurnSettled = useCallback(() => {
+    const key = entityKeyRef.current;
+    onTurnSettledExtra?.();
+    onChanged?.();
+    const checkAutoDrain = async (attempt: number) => {
+      const [freshProps, freshQueue] = await Promise.all([loadProposals(true), reloadQueue()]);
+      if (entityKeyRef.current !== key) return;
+      const nowActive = Boolean(freshProps?.some((p) => p.status === "executing" || p.session_active));
+      if (nowActive) {
+        setSessionRunning(true);
+        setReloadSignal((n) => n + 1);
+        return;
+      }
+      const hasUnpausedQueue = Boolean(freshQueue && !freshQueue.paused && freshQueue.items.length > 0);
+      if (hasUnpausedQueue && attempt < 4) {
+        if (drainTimerRef.current !== null) window.clearTimeout(drainTimerRef.current);
+        drainTimerRef.current = window.setTimeout(() => {
+          drainTimerRef.current = null;
+          void checkAutoDrain(attempt + 1);
+        }, 650);
+      }
+    };
+    void checkAutoDrain(0);
+  }, [loadProposals, onChanged, onTurnSettledExtra, reloadQueue]);
+
+  const applyDispatchedProposal = useCallback((nextProposal: ActionProposal, mode: "started" | "followup", todoMoved?: boolean) => {
+    setProposals((prev) => [nextProposal, ...prev.filter((p) => p.id !== nextProposal.id && p.status !== "pending_approval")]);
+    setSessionRunning(true);
+    setReloadSignal((n) => n + 1);
+    if (todoMoved || mode === "started") onChanged?.();
+  }, [onChanged]);
+
+  const handleStop = useCallback(async () => {
+    if (!activeProposal || stopping) return;
+    const key = entityKeyRef.current;
+    setStopping(true);
+    try {
+      const res = await stopTaskSession(domain, activeProposal.id);
+      if (entityKeyRef.current !== key) return;
+      setProposals((prev) => [res.proposal, ...prev.filter((p) => p.id !== res.proposal.id)]);
+      setSessionRunning(false);
+      setReloadSignal((n) => n + 1);
+      void reloadQueue();
+      onChanged?.();
+      onToast?.(tw.stoppedToast);
+    } catch (err) {
+      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.stopFailed));
+    } finally {
+      if (entityKeyRef.current === key) setStopping(false);
+    }
+  }, [activeProposal, domain, onChanged, onToast, reloadQueue, stopping, tw.stopFailed, tw.stoppedToast]);
+
+  const handleQueueRemove = useCallback(async (item: SessionQueuedTurnView, recallToInput: boolean) => {
+    if (queueBusyId) return;
+    const key = entityKeyRef.current;
+    setQueueBusyId(item.id);
+    try {
+      const res = await removeTodoSessionQueueItem(domain, todoId, item.id);
+      if (entityKeyRef.current !== key) return;
+      setQueue(res.queue);
+      if (recallToInput) {
+        const removed = res.removed ?? item;
+        if (removed.text) {
+          setText((prev) => (prev.trim() ? `${prev.trim()}\n${removed.text}` : removed.text));
+        }
+        att.restoreQueuedInputs(removed.inputs, removed.attachment_names);
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }
+    } catch (err) {
+      if (entityKeyRef.current === key) {
+        onToast?.(errMsg(err, tw.sendFailed));
+        void reloadQueue();
+      }
+    } finally {
+      if (entityKeyRef.current === key) setQueueBusyId(null);
+    }
+  }, [att, domain, onToast, queueBusyId, reloadQueue, todoId, tw.sendFailed]);
+
+  const handleQueueResume = useCallback(async () => {
+    if (resumingQueue) return;
+    const key = entityKeyRef.current;
+    setResumingQueue(true);
+    try {
+      const res = await resumeTodoSessionQueue(domain, todoId);
+      if (entityKeyRef.current !== key) return;
+      setQueue(res.queue);
+      if (res.dispatched && res.result?.proposal) {
+        const mode = res.result.mode === "started" ? "started" : "followup";
+        applyDispatchedProposal(res.result.proposal, mode, res.result.todo_moved);
+      }
+    } catch (err) {
+      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.sendFailed));
+    } finally {
+      if (entityKeyRef.current === key) setResumingQueue(false);
+    }
+  }, [applyDispatchedProposal, domain, onToast, resumingQueue, todoId, tw.sendFailed]);
+
+  const submit = useCallback(async (interrupt = false) => {
+    const body = text.trim();
+    if ((!body && !att.hasUserUploads) || att.uploading || sending || stopping) return;
+    if (effectiveRunning && !activeProposal) return;
+    const key = entityKeyRef.current;
+    setSending(true);
+    try {
+      const canReuse = Boolean(
+        activeProposal
+        && activeProposal.status === "executed"
+        && !activeProposal.receipt?.workspace_reclaimed_at,
+      );
+      const modelOptions = modelSel.optionId && modelSel.optionValue
+        ? { [modelSel.optionId]: modelSel.optionValue }
+        : undefined;
+      const includeModel = Boolean(modelSel.model) || (canReuse && userPickedModelRef.current);
+      const includeOptions = Boolean(modelOptions) || (canReuse && userPickedModelRef.current);
+      const passWorkspace = !canReuse || workspaceSwitchedFromBound;
+
+      const res = await sendTodoAdeMessage({
+        domain,
+        todo_id: todoId,
+        message: body,
+        ...(interrupt ? { interrupt: true } : {}),
+        ...(canReuse && activeProposal ? { proposal_id: activeProposal.id } : {}),
+        ...(passWorkspace && effectiveWs.kind === "repo"
+          ? { repo: effectiveWs.repo.path, use_worktree: effectiveWs.repo.is_git && useWorktree }
+          : passWorkspace
+            ? { workspace_kind: "session_dir" as const }
+            : {}),
+        ...(modelSel.runnerId ? { runner_id: modelSel.runnerId } : {}),
+        ...(modelSel.provider ? { provider: modelSel.provider } : {}),
+        ...(includeModel ? { model: modelSel.model } : {}),
+        ...(includeOptions ? { model_options: modelOptions ?? {} } : {}),
+        ...att.buildPayloadFields(),
+      });
+      if (entityKeyRef.current !== key) return;
+      userPickedModelRef.current = false;
+      setManualWs(null);
+      setText("");
+      att.clearAfterSend();
+      if (res.queue) setQueue(res.queue);
+      if (res.mode === "queued") {
+        onToast?.(tw.queuedToast);
+      } else if (res.proposal) {
+        applyDispatchedProposal(res.proposal, res.mode, res.todo_moved);
+      }
+    } catch (err) {
+      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.sendFailed));
+    } finally {
+      if (entityKeyRef.current === key) setSending(false);
+    }
+  }, [
+    activeProposal,
+    applyDispatchedProposal,
+    att,
+    domain,
+    effectiveRunning,
+    effectiveWs,
+    modelSel,
+    onToast,
+    sending,
+    stopping,
+    text,
+    todoId,
+    tw.queuedToast,
+    tw.sendFailed,
+    useWorktree,
+    workspaceSwitchedFromBound,
+  ]);
+
+  const pickModel = useCallback((next: RunnerModelSelection) => {
+    userPickedModelRef.current = true;
+    setModelSel(next);
+  }, []);
+
+  return {
+    inputRef,
+    sessionProposals,
+    activeProposal,
+    proposalsLoaded,
+    effectiveRunning,
+    hasBoundSession,
+    reloadSignal,
+    setSessionRunning,
+    setLiveBranch,
+    handleTurnSettled,
+    text,
+    setText,
+    sending,
+    stopping,
+    att,
+    existingRepos,
+    visibleCustomDirs,
+    matchedRepo,
+    activeBoundRepo,
+    effectiveWs,
+    setManualWs,
+    pickingDir,
+    useWorktree,
+    setUseWorktree,
+    handlePickLocalDirectory,
+    removeCustomDir,
+    activeStreamBranch,
+    runnerModels,
+    modelSel,
+    pickModel,
+    queue,
+    queueBusyId,
+    resumingQueue,
+    submit,
+    handleStop,
+    handleQueueRemove,
+    handleQueueResume,
+  };
+}
+
+export type AgentSessionController = ReturnType<typeof useAgentSession>;

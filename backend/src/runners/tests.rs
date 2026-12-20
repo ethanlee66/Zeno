@@ -37,7 +37,7 @@ fn token_validators_and_nonce_reply_work() {
 
     let waiting = SessionSnapshot {
         state: SessionState::Completed,
-        messages: vec![SessionMessage { role: "user".into(), text: "fix it [ref:n1]".into() }],
+        messages: vec![SessionMessage { role: "user".into(), text: "fix it [ref:n1]".into(), ..Default::default() }],
         ..Default::default()
     };
     assert!(!replied_after_nonce(&waiting, "n1", old));
@@ -45,8 +45,8 @@ fn token_validators_and_nonce_reply_work() {
     let answered = SessionSnapshot {
         state: SessionState::Completed,
         messages: vec![
-            SessionMessage { role: "user".into(), text: "fix it [ref:n1]".into() },
-            SessionMessage { role: "assistant".into(), text: "done".into() },
+            SessionMessage { role: "user".into(), text: "fix it [ref:n1]".into(), ..Default::default() },
+            SessionMessage { role: "assistant".into(), text: "done".into(), ..Default::default() },
         ],
         ..Default::default()
     };
@@ -54,7 +54,7 @@ fn token_validators_and_nonce_reply_work() {
 
     let scrolled_new = SessionSnapshot {
         state: SessionState::Completed,
-        messages: vec![SessionMessage { role: "assistant".into(), text: "older".into() }],
+        messages: vec![SessionMessage { role: "assistant".into(), text: "older".into(), ..Default::default() }],
         ..Default::default()
     };
     assert!(!replied_after_nonce(&scrolled_new, "n1", &now));
@@ -112,9 +112,8 @@ fn codex_runner_exec_and_resume_end_to_end() {
     let snap2 = poll_status(r, Some("codex"), &started.session_id, 6, 5.0).unwrap();
     assert!(replied_after_nonce(&snap2, "n42", &util::iso_now()));
     let logged = fs::read_to_string(&log_args).unwrap();
-    assert!(logged.contains("exec --json") && logged.contains("--approve-for-me"));
-    assert!(!logged.lines().next().unwrap_or("").contains(" -s "), "codex CLI rejects `-s` alongside `--approve-for-me`: {logged}");
-    assert!(logged.contains("exec resume codex-thr-99 --json"));
+    assert!(logged.contains("exec --json") && logged.contains("--dangerously-bypass-approvals-and-sandbox"), "{logged}");
+    assert!(logged.contains("exec resume codex-thr-99 --json --dangerously-bypass-approvals-and-sandbox"), "{logged}");
 }
 
 #[test]
@@ -158,15 +157,15 @@ fn agy_runner_uses_official_flags_and_session_sandbox_settings() {
     let settings_doc = util::read_json(&cap_settings);
     assert_eq!(settings_doc["toolPermission"], "request-review");
 
-    // Follow-up switches out of design_only into accept-edits + `--resume conv-agy-77`
+    // Follow-up switches out of design_only into default full_access (`--dangerously-skip-permissions`) + `--resume conv-agy-77`
     send_followup(r, Some("agy"), &started.session_id, "Approved, go ahead [ref:d1]").unwrap();
     assert_eq!(run_worker(r, &started.session_id).unwrap()["ok"], true);
     let args_text = fs::read_to_string(&cap_args).unwrap();
-    assert!(args_text.contains("--mode accept-edits"));
+    assert!(args_text.contains("--dangerously-skip-permissions"));
     assert!(args_text.contains("--resume conv-agy-77"));
     let settings_doc = util::read_json(&cap_settings);
-    assert_eq!(settings_doc["toolPermission"], "proceed-in-sandbox");
-    assert_eq!(settings_doc["enableTerminalSandbox"], true);
+    assert_eq!(settings_doc["enableTerminalSandbox"], false);
+    assert_eq!(settings_doc["allowNonWorkspaceAccess"], true);
 }
 
 #[test]
@@ -315,19 +314,17 @@ fn codex_resume_keeps_sandbox_approval_and_git_check_overrides() {
     };
     let args = codex::build_turn_args(r, &meta, bin);
     assert_eq!(&args[1..5], ["exec", "resume", "thr-1", "--json"]);
-    assert!(args.windows(2).any(|w| w == ["-c", "sandbox_mode=\"workspace-write\""]));
-    assert!(args.windows(2).any(|w| w == ["-c", "approvals_reviewer=\"auto_review\""]));
-    assert!(args.windows(2).any(|w| w == ["-c", "approval_policy=\"on-request\""]));
+    assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
     assert!(args.contains(&"--skip-git-repo-check".to_string()));
     assert_eq!(args.last().map(String::as_str), Some("-"));
     assert_eq!(args.iter().filter(|a| *a == "-").count(), 1);
 
-    // Design-only resume stays read-only without auto-approval; git workspaces keep the trust check.
+    // Design-only resume stays read-only without bypass; git workspaces keep the trust check.
     meta.design_only = true;
     meta.workspace_kind = crate::task_session::WORKTREE.into();
     let args = codex::build_turn_args(r, &meta, bin);
     assert!(args.windows(2).any(|w| w == ["-c", "sandbox_mode=\"read-only\""]));
-    assert!(!args.iter().any(|a| a.contains("approvals_reviewer") || a.contains("approval_policy")));
+    assert!(!args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
     assert!(!args.contains(&"--skip-git-repo-check".to_string()));
     assert_eq!(args.last().map(String::as_str), Some("-"));
 }
@@ -440,36 +437,26 @@ fn allow_spawn_defaults_sandbox_rule_and_api_round_trip() {
     set(json!({}));
     let ids = ["codex", "agy", "opencode", "external:t3", "nope"];
     let flags = |r: &Path| ids.map(|id| allow_spawn(r, id));
-    // Defaults: codex (workspace-write) and agy on; opencode and plugins off.
+    // Defaults: built-in codex / claude / agy on; opencode and external plugins off unless opted in.
     assert_eq!(flags(r), [true, true, false, false, false]);
     set(json!({"external": {"t3": {"command": "/bin/echo", "allow_spawn": true}}, "runners": {"opencode": {"allow_spawn": true}, "agy": {"allow_spawn": false}}}));
     assert_eq!(flags(r), [true, false, true, true, false]);
-    // codex / agy default allow_spawn=true while sandboxed, false when full_access (owner can explicitly opt back in).
-    for (sandbox, flag, want) in [("read-only", None, true), ("danger-full-access", None, false), ("danger-full-access", Some(true), true), ("workspace-write", Some(false), false)] {
-        let mut c = json!({"sandbox": sandbox});
-        if let Some(f) = flag { c["allow_spawn"] = json!(f); }
-        set(json!({"runners": {"codex": c}}));
-        assert_eq!(allow_spawn(r, "codex"), want, "{sandbox} {flag:?}");
-    }
-    set(json!({"runners": {"agy": {"permission_mode": "full_access"}}}));
-    assert!(!allow_spawn(r, "agy"));
-    set(json!({"runners": {"agy": {"permission_mode": "full_access", "allow_spawn": true}}}));
-    assert!(allow_spawn(r, "agy"));
-    // GET / PUT keep the flags, drop legacy spawn_daily_max on save, and each runner row reports its effective flag.
-    set(json!({"spawn_daily_max": 10}));
+    // GET / PUT keep the flags, drop legacy spawn_daily_max / timeout_secs / permission_mode / sandbox on save, and each runner row reports its effective flag.
+    set(json!({"spawn_daily_max": 10, "timeout_secs": 1800}));
     let (code, out) = registry::put_api(r, &json!({
-        "runners_config": {"opencode": {"allow_spawn": true}},
+        "runners_config": {"opencode": {"allow_spawn": true}, "agy": {"permission_mode": "sandbox"}, "codex": {"sandbox": "workspace-write"}},
         "external": {"t3": {"command": "/bin/echo", "allow_spawn": true}, "other": {"command": "/bin/echo"}},
     })).unwrap();
     assert_eq!(code, 200, "{out}");
-    assert!(out.get("spawn_daily_max").is_none());
+    assert!(out.get("spawn_daily_max").is_none() && out.get("timeout_secs").is_none());
+    assert!(out["runners_config"]["agy"].get("permission_mode").is_none() && out["runners_config"]["codex"].get("sandbox").is_none());
     assert_eq!((&out["external"]["t3"]["allow_spawn"], &out["runners_config"]["opencode"]["allow_spawn"]), (&json!(true), &json!(true)));
     assert!(out["external"]["other"].get("allow_spawn").is_none());
     let row = |id: &str| out["runners"].as_array().unwrap().iter().find(|x| x["id"] == id).cloned().unwrap_or_default();
     assert_eq!((&row("external:t3")["allow_spawn"], &row("external:other")["allow_spawn"], &row("opencode")["allow_spawn"]), (&json!(true), &json!(false), &json!(true)));
     let stored = util::read_json(&r.join("config/runtime.json"))["task_runner"].clone();
     assert_eq!(&stored["external"]["t3"]["allow_spawn"], &json!(true));
-    assert!(stored.get("spawn_daily_max").is_none());
+    assert!(stored.get("spawn_daily_max").is_none() && stored.get("timeout_secs").is_none());
 }
 
 #[test]
@@ -524,71 +511,41 @@ fn agy_runner_grants_worktree_git_common_dir_in_sandbox() {
     let git_common_s = git_common.to_string_lossy().into_owned();
     let repo_canon_s = fs::canonicalize(repo).unwrap().to_string_lossy().into_owned();
 
-    let settings = agy::build_session_settings(r, &wt, false, false);
-    let allow: Vec<String> = settings["permissions"]["allow"].as_array().unwrap()
-        .iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
-    assert!(allow.contains(&format!("read_file({git_common_s})")), "{allow:?}");
-    assert!(allow.contains(&format!("write_file({git_common_s})")), "{allow:?}");
-    assert!(!allow.contains(&format!("read_file({repo_canon_s})")), "must not expose main working tree: {allow:?}");
-
-    let design_settings = agy::build_session_settings(r, &wt, true, true);
+    let design_settings = agy::build_session_settings(r, &wt, true);
     let design_allow: Vec<String> = design_settings["permissions"]["allow"].as_array().unwrap()
         .iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
     assert!(design_allow.contains(&format!("read_file({git_common_s})")), "{design_allow:?}");
     assert!(!design_allow.contains(&format!("write_file({git_common_s})")), "{design_allow:?}");
+    assert!(!design_allow.contains(&format!("read_file({repo_canon_s})")), "must not expose main working tree: {design_allow:?}");
 
-    let full_settings = agy::build_session_settings(r, &wt, false, true);
+    let full_settings = agy::build_session_settings(r, &wt, false);
     assert_eq!(full_settings["enableTerminalSandbox"], json!(false));
     assert_eq!(full_settings["allowNonWorkspaceAccess"], json!(true));
     assert_eq!(full_settings["permissions"]["deny"], json!([]));
 
-    let meta = managed_cli::ManagedSessionMeta {
+    let mut meta = managed_cli::ManagedSessionMeta {
         workspace_path: wt.to_string_lossy().into(),
         use_worktree: true,
         ..Default::default()
     };
-    let args = agy::build_turn_args(r, &meta, Path::new("/bin/agy"), Path::new("/tmp/s.json"), 120);
-    let add_dirs: Vec<&str> = args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].as_str()).collect();
-    assert_eq!(add_dirs, vec![git_common_s.as_str()], "{args:?}");
-    assert!(args.iter().any(|a| a == "--sandbox") && !args.iter().any(|a| a == "--dangerously-skip-permissions"));
-
-    // Per-session full_access override switches agy and codex to bypass flags while keeping design_only read-only.
-    let mut full_meta = meta.clone();
-    full_meta.permission_mode = Some("full_access".into());
-    let agy_full_args = agy::build_turn_args(r, &full_meta, Path::new("/bin/agy"), Path::new("/tmp/s.json"), 120);
+    let agy_full_args = agy::build_turn_args(r, &meta, Path::new("/bin/agy"), Path::new("/tmp/s.json"));
+    let add_dirs: Vec<&str> = agy_full_args.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].as_str()).collect();
+    assert_eq!(add_dirs, vec![git_common_s.as_str()], "{agy_full_args:?}");
+    assert!(agy_full_args.windows(2).any(|w| w == ["--print-timeout", "0s"]), "{agy_full_args:?}");
     assert!(agy_full_args.iter().any(|a| a == "--dangerously-skip-permissions") && !agy_full_args.iter().any(|a| a == "--sandbox"), "{agy_full_args:?}");
-    let codex_full_args = codex::build_turn_args(r, &full_meta, Path::new("/bin/codex"));
-    assert!(codex_full_args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox") && !codex_full_args.iter().any(|a| a == "--approve-for-me"), "{codex_full_args:?}");
-    full_meta.native_session_id = Some("thr-1".into());
-    let codex_resume_full = codex::build_turn_args(r, &full_meta, Path::new("/bin/codex"));
-    assert!(codex_resume_full.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_resume_full:?}");
-    full_meta.design_only = true;
-    full_meta.native_session_id = None;
-    let agy_design_args = agy::build_turn_args(r, &full_meta, Path::new("/bin/agy"), Path::new("/tmp/s.json"), 120);
-    assert!(agy_design_args.iter().any(|a| a == "--sandbox") && !agy_design_args.iter().any(|a| a == "--dangerously-skip-permissions"), "{agy_design_args:?}");
-    let codex_design_args = codex::build_turn_args(r, &full_meta, Path::new("/bin/codex"));
-    assert!(codex_design_args.windows(2).any(|w| w == ["-s", "read-only"]) && !codex_design_args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_design_args:?}");
 
-    // registry::put_api validates permission_mode (incl. non-string) and clears legacy codex danger-full-access when switched back to sandbox.
-    let (bad_code, _) = registry::put_api(r, &json!({"runners_config": {"agy": {"permission_mode": "invalid"}}})).unwrap();
-    assert_eq!(bad_code, 400);
-    let (bad_type_code, _) = registry::put_api(r, &json!({"runners_config": {"agy": {"permission_mode": 123}}})).unwrap();
-    assert_eq!(bad_type_code, 400);
-    // Per-card sandbox override clamps legacy codex danger-full-access back to workspace-write (`--approve-for-me` implies workspace-write and conflicts with `-s`).
-    util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"runners": {"codex": {"sandbox": "danger-full-access"}}}})).unwrap();
-    let mut sb_meta = meta.clone();
-    sb_meta.permission_mode = Some("sandbox".into());
-    let codex_sb_args = codex::build_turn_args(r, &sb_meta, Path::new("/bin/codex"));
-    assert!(codex_sb_args.iter().any(|a| a == "--approve-for-me") && !codex_sb_args.iter().any(|a| a == "-s" || a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_sb_args:?}");
-    util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"runners": {"codex": {"sandbox": "danger-full-access", "approve_for_me": false}}}})).unwrap();
-    let codex_sb_no_afm = codex::build_turn_args(r, &sb_meta, Path::new("/bin/codex"));
-    assert!(codex_sb_no_afm.windows(2).any(|w| w == ["-s", "workspace-write"]) && !codex_sb_no_afm.iter().any(|a| a == "--approve-for-me" || a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_sb_no_afm:?}");
-    let (ok_code, out) = registry::put_api(r, &json!({"runners_config": {"agy": {"permission_mode": "full_access"}, "codex": {"sandbox": "danger-full-access", "permission_mode": "sandbox"}}})).unwrap();
-    assert_eq!(ok_code, 200, "{out}");
-    assert_eq!(out["runners_config"]["agy"]["permission_mode"], json!("full_access"));
-    assert!(out["runners_config"]["codex"].get("sandbox").is_none());
-    let agy_row = out["runners"].as_array().unwrap().iter().find(|x| x["id"] == "agy").unwrap();
-    assert_eq!(agy_row["permission_mode"], json!("full_access"));
+    let codex_full_args = codex::build_turn_args(r, &meta, Path::new("/bin/codex"));
+    assert!(codex_full_args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_full_args:?}");
+    meta.native_session_id = Some("thr-1".into());
+    let codex_resume_full = codex::build_turn_args(r, &meta, Path::new("/bin/codex"));
+    assert!(codex_resume_full.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_resume_full:?}");
+
+    meta.design_only = true;
+    meta.native_session_id = None;
+    let agy_design_args = agy::build_turn_args(r, &meta, Path::new("/bin/agy"), Path::new("/tmp/s.json"));
+    assert!(agy_design_args.iter().any(|a| a == "--sandbox") && !agy_design_args.iter().any(|a| a == "--dangerously-skip-permissions"), "{agy_design_args:?}");
+    let codex_design_args = codex::build_turn_args(r, &meta, Path::new("/bin/codex"));
+    assert!(codex_design_args.windows(2).any(|w| w == ["-s", "read-only"]) && !codex_design_args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_design_args:?}");
 }
 
 #[test]
@@ -941,4 +898,197 @@ fn claude_runner_exec_resume_and_all_providers_aggregation() {
         bound_strip,
     );
     assert_eq!(env_probe.stdout, "work|todo_ade||");
+}
+
+#[test]
+fn managed_cli_stop_session_cancels_running_turn_preserves_partial_reply_and_allows_followup() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let bin_dir = r.join("fake-stop-bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let claude_bin = write_exec_script(&bin_dir, "claude", r#"#!/bin/sh
+cat >/dev/null
+case "$*" in
+  *--resume*)
+    echo '{"type":"system","subtype":"init","session_id":"claude-stop-sid"}'
+    echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Resumed cleanly after stop"}]}}'
+    echo '{"type":"result","subtype":"success","is_error":false,"session_id":"claude-stop-sid","result":"Resumed cleanly after stop"}'
+    ;;
+  *)
+    echo '{"type":"system","subtype":"init","session_id":"claude-stop-sid"}'
+    echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Partial investigation finding"}]}}'
+    sleep 30
+    ;;
+esac
+"#);
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": {
+            "active": "claude",
+            "runners": { "claude": { "binary": claude_bin } }
+        }
+    })).unwrap();
+
+    let ws = r.join("ws-stop");
+    fs::create_dir_all(&ws).unwrap();
+    let started = start_session(r, Some("claude"), &StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into_owned(),
+        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        title: "Stop & steer test".into(),
+        prompt: "Long task".into(),
+        ..Default::default()
+    }).unwrap();
+    let sid = started.session_id.clone();
+
+    let root_bg = r.to_path_buf();
+    let sid_bg = sid.clone();
+    let worker_handle = std::thread::spawn(move || run_worker(&root_bg, &sid_bg));
+
+    let wait_start = std::time::Instant::now();
+    while wait_start.elapsed() < std::time::Duration::from_secs(15) {
+        if managed_cli::read_meta(r, &sid).unwrap().and_then(|m| m.active_pid).is_some()
+            && session_dir_has_events(r, &sid)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    assert!(session_dir_has_events(r, &sid), "worker did not emit partial output within 15s");
+
+    let stop_res = stop_session(r, Some("claude"), &sid).unwrap();
+    assert_eq!(stop_res["ok"], true, "{stop_res}");
+    assert_eq!(stop_res["state"], "cancelled", "{stop_res}");
+    let worker_out = worker_handle.join().unwrap().unwrap();
+    assert_eq!(worker_out["state"], "cancelled", "{worker_out}");
+
+    let snap1 = poll_status(r, Some("claude"), &sid, 10, 5.0).unwrap();
+    assert_eq!(snap1.state, SessionState::Cancelled);
+    assert!(snap1.error.is_none());
+    assert_eq!(snap1.messages.len(), 2, "must preserve 1:1 user/assistant pairing: {:?}", snap1.messages);
+    assert!(snap1.messages[1].text.contains("Partial investigation finding"));
+
+    send_followup(r, Some("claude"), &sid, "Steered instruction").unwrap();
+    let w2 = run_worker(r, &sid).unwrap();
+    assert_eq!(w2["ok"], true, "{w2}");
+    let snap2 = poll_status(r, Some("claude"), &sid, 10, 5.0).unwrap();
+    assert_eq!(snap2.state, SessionState::Completed);
+    assert_eq!(snap2.messages.len(), 4);
+    assert_eq!(snap2.messages[3].text, "Resumed cleanly after stop");
+}
+
+fn session_dir_has_events(root: &Path, session_id: &str) -> bool {
+    let (stdout_log, _) = managed_cli::turn_log_paths(root, session_id, 1);
+    fs::read_to_string(stdout_log).is_ok_and(|t| t.contains("Partial"))
+}
+
+#[test]
+fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_exports_bound_env() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let bin_dir = r.join("fake-unresumed-bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let turn2_stdin = r.join("turn2-stdin.txt");
+    let flag_file = r.join("turn1-ran.flag");
+    let claude_bin = write_exec_script(&bin_dir, "claude", &format!(
+        "#!/bin/sh\nif [ ! -f \"{flag}\" ]; then\n  cat >/dev/null\n  touch \"{flag}\"\n  echo 'fatal simulated CLI crash before init' >&2\n  exit 1\nfi\ncat > \"{cap}\"\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-recovered-sid\"}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"claude-recovered-sid\",\"result\":\"Recovered with full todo context\"}}'\n",
+        flag = flag_file.display(),
+        cap = turn2_stdin.display(),
+    ));
+    let codex_env_out = r.join("codex-bound-env.txt");
+    let codex_bin = write_exec_script(&bin_dir, "codex", &format!(
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s|%s' \"$ZENO_BIND_DOMAIN\" \"$ZENO_BIND_PERMISSION_MODE\" > \"{env_out}\"\necho '{{\"type\":\"thread.started\",\"thread_id\":\"cx-1\"}}'\necho '{{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":\"ok\"}}}}'\necho '{{\"type\":\"turn.completed\"}}'\n",
+        env_out = codex_env_out.display(),
+    ));
+    util::write_json(&r.join("config/runtime.json"), &json!({
+        "task_runner": {
+            "active": "claude",
+            "runners": {
+                "claude": { "binary": claude_bin },
+                "codex": { "binary": codex_bin }
+            }
+        }
+    })).unwrap();
+
+    let ws = r.join("ws-unresumed");
+    fs::create_dir_all(&ws).unwrap();
+    let inp1 = crate::task_session::InputRef {
+        kind: crate::task_session::INPUT_SOURCE.into(),
+        name: "first-shot.png".into(),
+        size: 128,
+        source_id: "upload:t1".into(),
+        attachment_id: "a".repeat(64),
+        source_kind: "upload".into(),
+        ..Default::default()
+    };
+    let started = start_session(r, Some("claude"), &StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into_owned(),
+        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        title: "Unresumed context recovery".into(),
+        prompt: "UNIQUE_TODO_BG_MARKER: original WeChat context + zeno_save_todo_draft rules".into(),
+        display_prompt: Some("先帮我分析异常".into()),
+        domain: Some("work".into()),
+        turn_inputs: vec![inp1.clone()],
+        ..Default::default()
+    }).unwrap();
+    let sid = started.session_id.clone();
+
+    // Turn 1 crashes before emitting `native_session_id` (and produces no assistant message).
+    let w1 = run_worker(r, &sid).unwrap();
+    assert_eq!(w1["state"], "failed", "{w1}");
+    assert!(managed_cli::read_meta(r, &sid).unwrap().unwrap().native_session_id.is_none());
+
+    // Turn 2 adds a new attachment and a short follow-up instruction with hidden system input metadata.
+    let inp2 = crate::task_session::InputRef {
+        kind: crate::task_session::INPUT_SOURCE.into(),
+        name: "second-log.txt".into(),
+        size: 256,
+        source_id: "upload:t1".into(),
+        attachment_id: "b".repeat(64),
+        source_kind: "upload".into(),
+        ..Default::default()
+    };
+    send_followup_with_meta(
+        r,
+        Some("claude"),
+        &sid,
+        "改为只看最近三天\n\n## 本轮新增输入材料（只读附件与截图）\n- `inputs/second-log.txt`",
+        Some("改为只看最近三天"),
+        std::slice::from_ref(&inp2),
+    ).unwrap();
+    let w2 = run_worker(r, &sid).unwrap();
+    assert_eq!(w2["ok"], true, "{w2}");
+
+    // Turn 2's prompt recovered Turn 1's full Todo context even without `--resume`.
+    let captured_prompt = fs::read_to_string(&turn2_stdin).unwrap();
+    assert!(captured_prompt.contains("UNIQUE_TODO_BG_MARKER"), "{captured_prompt}");
+    assert!(captured_prompt.contains("改为只看最近三天"), "{captured_prompt}");
+
+    // `events.jsonl` turn_start for Turn 2 used clean `turn-2.display` without leaking `## 本轮新增输入材料`.
+    let evs = events::read_events(r, &sid, 0, 50);
+    let t2_start = evs.iter().find(|e| e.turn == 2 && e.kind == "turn_start").unwrap();
+    assert_eq!(t2_start.text.as_deref(), Some("改为只看最近三天"));
+
+    // Messages carry explicit `turn` numbers and per-turn `inputs` so failed Turn 1 never shifts Turn 2's reply.
+    let snap = poll_status(r, Some("claude"), &sid, 50, 5.0).unwrap();
+    assert_eq!(snap.messages.len(), 3, "{:?}", snap.messages);
+    assert_eq!((snap.messages[0].role.as_str(), snap.messages[0].turn, snap.messages[0].inputs.len()), ("user", Some(1), 1));
+    assert_eq!(snap.messages[0].inputs[0].name, "first-shot.png");
+    assert_eq!((snap.messages[1].role.as_str(), snap.messages[1].turn, snap.messages[1].inputs.len()), ("user", Some(2), 1));
+    assert_eq!(snap.messages[1].inputs[0].name, "second-log.txt");
+    assert_eq!((snap.messages[2].role.as_str(), snap.messages[2].turn), ("assistant", Some(2)));
+    assert_eq!(snap.messages[2].text, "Recovered with full todo context");
+
+    // Verify CodexRunner exports bound MCP domain & permission mode env vars to child processes.
+    let ws_cx = r.join("ws-codex-env");
+    fs::create_dir_all(&ws_cx).unwrap();
+    let cx = start_session(r, Some("codex"), &StartSessionRequest {
+        workspace_path: ws_cx.to_string_lossy().into_owned(),
+        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        title: "Codex bound env".into(),
+        prompt: "Check env".into(),
+        domain: Some("work".into()),
+        ..Default::default()
+    }).unwrap();
+    let cx_out = run_worker(r, &cx.session_id).unwrap();
+    assert_eq!(cx_out["ok"], true, "{cx_out}");
+    assert_eq!(fs::read_to_string(&codex_env_out).unwrap(), "work|todo_ade");
 }

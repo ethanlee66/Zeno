@@ -5,7 +5,7 @@
 use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
-    agy, events::SessionEventRecorder,
+    events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
     trim_opt, valid_model_token, worktree_mgr,
 };
@@ -78,13 +78,14 @@ fn claude_rule(tool: &str, pattern: &str) -> String {
     }
 }
 
-pub(crate) fn build_session_settings_with_inputs(
+pub(crate) fn build_session_settings_with_mounts(
     root: &Path,
     workspace: &Path,
-    full_access: bool,
+    design_only: bool,
     inputs_dir: Option<&Path>,
+    mounts: &super::ScopedRepoMounts,
 ) -> Value {
-    if full_access {
+    if !design_only {
         return json!({"sandbox": {"enabled": false}});
     }
     let mut deny: Vec<String> = providers::chat_secret_paths(root)
@@ -104,6 +105,14 @@ pub(crate) fn build_session_settings_with_inputs(
             deny.push(claude_rule(tool, &r_sub));
         }
     }
+    for ro in &mounts.readonly_repos {
+        let rp = ro.to_string_lossy().replace('\\', "/");
+        let rp_sub = format!("{}/**", rp.trim_end_matches('/'));
+        for tool in ["Edit", "Write"] {
+            deny.push(claude_rule(tool, &rp));
+            deny.push(claude_rule(tool, &rp_sub));
+        }
+    }
     json!({
         "permissions": {
             "deny": deny,
@@ -118,19 +127,6 @@ pub(crate) fn build_turn_args(
     settings_json: &str,
     mcp_config_path: Option<&Path>,
 ) -> Vec<String> {
-    let cfg = runner_cfg(root);
-    let full_access = !meta.design_only
-        && super::effective_permission_mode(root, "claude", meta.permission_mode.as_deref()) == super::PERM_FULL_ACCESS;
-    let mode = if meta.design_only {
-        "plan"
-    } else {
-        match trim_opt(cfg["mode"].as_str()).unwrap_or("auto") {
-            "acceptEdits" | "accept-edits" => "acceptEdits",
-            "plan" => "plan",
-            _ => "auto",
-        }
-    };
-
     let mut args = vec![
         bin.to_string_lossy().into_owned(),
         "-p".into(),
@@ -139,17 +135,18 @@ pub(crate) fn build_turn_args(
         "--disable-slash-commands".into(),
         "--settings".into(), settings_json.into(),
     ];
-    if full_access {
-        args.push("--dangerously-skip-permissions".into());
-    } else {
-        args.extend(["--permission-mode".into(), mode.into()]);
-    }
     if meta.design_only {
-        args.extend(["--tools".into(), "Read,Glob,Grep,WebFetch,WebSearch".into()]);
+        args.extend([
+            "--permission-mode".into(), "plan".into(),
+            "--tools".into(), "Read,Glob,Grep,WebFetch,WebSearch".into(),
+        ]);
+    } else {
+        args.push("--dangerously-skip-permissions".into());
     }
     if let Some(mcp_path) = mcp_config_path {
         args.extend(["--mcp-config".into(), mcp_path.to_string_lossy().into_owned()]);
         let allowed = [
+            "mcp__zeno__zeno_prepare_worktree",
             "mcp__zeno__zeno_save_todo_draft",
             "mcp__zeno__zeno_draft_reply",
             "mcp__zeno__zeno_get_todos",
@@ -167,7 +164,25 @@ pub(crate) fn build_turn_args(
         ].join(",");
         args.extend(["--allowedTools".into(), allowed]);
     }
-    for d in agy::worktree_git_dirs(root, Path::new(&meta.workspace_path)) {
+    let mut add_dirs: Vec<PathBuf> = worktree_mgr::worktree_git_dirs(root, Path::new(&meta.workspace_path));
+    if let Some(wt) = trim_opt(meta.worktree_path.as_deref()).map(Path::new).filter(|p| p.is_dir()) {
+        if !add_dirs.iter().any(|d| d == wt) { add_dirs.push(wt.to_path_buf()); }
+        for gd in worktree_mgr::worktree_git_dirs(root, wt) {
+            if !add_dirs.contains(&gd) { add_dirs.push(gd); }
+        }
+    }
+    let mounts = super::scoped_repo_mounts(root, meta);
+    if let Some(slot) = mounts.worktree_slot {
+        if !add_dirs.contains(&slot) { add_dirs.push(slot); }
+    }
+    for d in mounts.direct_write_repos
+        .into_iter()
+        .chain(mounts.readonly_repos)
+        .chain(mounts.readonly_repo_git_dirs)
+    {
+        if !add_dirs.contains(&d) { add_dirs.push(d); }
+    }
+    for d in add_dirs {
         args.extend(["--add-dir".into(), d.to_string_lossy().into_owned()]);
     }
     if let Some(idir) = trim_opt(meta.inputs_dir.as_deref()).filter(|p| Path::new(p).is_dir()) {
@@ -193,6 +208,7 @@ pub(crate) fn build_turn_args(
 #[derive(Debug, Default)]
 pub(crate) struct ClaudeTurnParsed {
     pub session_id: Option<String>,
+    pub resolved_model: Option<String>,
     pub text: Option<String>,
     pub err: Option<String>,
     pub is_error: bool,
@@ -211,6 +227,11 @@ pub(crate) fn parse_claude_stream_json(stdout: &str) -> ClaudeTurnParsed {
         }
         match doc["type"].as_str() {
             Some("assistant") if doc["parent_tool_use_id"].is_null() => {
+                if parsed.resolved_model.is_none()
+                    && let Some(m) = first_str(&doc["message"], &["model"]).map(str::trim).filter(|m| !m.is_empty())
+                {
+                    parsed.resolved_model = Some(m.to_string());
+                }
                 let mut turn_text = Vec::new();
                 for block in doc["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] == "text"
@@ -228,6 +249,12 @@ pub(crate) fn parse_claude_stream_json(stdout: &str) -> ClaudeTurnParsed {
                 parsed.is_error = doc["is_error"] == true;
                 if let Some(sid) = first_str(&doc, &["session_id", "sessionId"]) {
                     parsed.session_id = Some(sid.to_string());
+                }
+                if let Some((name, _)) = doc["modelUsage"]
+                    .as_object()
+                    .and_then(|m| m.iter().max_by_key(|(_, u)| u["outputTokens"].as_u64().unwrap_or(0)))
+                {
+                    parsed.resolved_model = Some(name.clone());
                 }
                 let res_text = s(&doc["result"]);
                 if !res_text.trim().is_empty() {
@@ -262,13 +289,12 @@ pub fn execute_turn(
 ) -> Result<TurnOutput> {
     let bin = find_binary(root)?;
     let cwd = PathBuf::from(&meta.workspace_path);
-    let full_access = !meta.design_only
-        && super::effective_permission_mode(root, "claude", meta.permission_mode.as_deref()) == super::PERM_FULL_ACCESS;
     let inputs_path = trim_opt(meta.inputs_dir.as_deref()).map(Path::new).filter(|p| p.is_dir());
-    let settings = build_session_settings_with_inputs(root, &cwd, full_access, inputs_path);
+    let mounts = super::scoped_repo_mounts(root, meta);
+    let settings = build_session_settings_with_mounts(root, &cwd, meta.design_only, inputs_path, &mounts);
     let settings_json = serde_json::to_string(&settings).unwrap_or_else(|_| "{}".into());
 
-    let mcp_path = if let Some(spec) = super::bound_mcp_spec(root, meta.domain.as_deref()) {
+    let mcp_path = if let Some(spec) = super::bound_mcp_spec_for_meta(root, meta) {
         let p = stdout_log.with_extension("claude-mcp.json");
         util::write_json(&p, &spec.mcp_servers_json())?;
         runtime::register_cleanup_file(&p);
@@ -278,30 +304,32 @@ pub fn execute_turn(
     };
 
     let args = build_turn_args(root, meta, &bin, &settings_json, mcp_path.as_deref());
-    let timeout = managed_cli::timeout_secs(root) as f64;
-    let rec = Arc::clone(recorder);
-    let ctl = runtime::RunControl {
-        on_stdout_line: Some(Arc::new(move |line: &str| { rec.on_stdout_line(line); true })),
-        ..Default::default()
-    };
-    let (mut env, strip_env) = super::session_env_and_strip(root, meta.domain.as_deref());
+    let (mut env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
     env.insert("MCP_TOOL_TIMEOUT".into(), providers::CHAT_MCP_TOOL_TIMEOUT_MS.to_string());
-    let out = runtime::run_controlled(
-        root,
-        &args,
-        timeout,
-        Some(&cwd),
-        Some(prompt),
-        &env,
-        strip_env,
-        &ctl,
-    );
+    let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
+        runtime::run_controlled(root, &args, 0.0, Some(&cwd), Some(prompt), &env, strip_env, ctl)
+    });
     if let Some(p) = &mcp_path {
         runtime::unregister_cleanup_file(p);
         let _ = fs::remove_file(p);
     }
     let _ = fs::write(stderr_log, &out.stderr);
+    let usage = providers::cli_usage("claude", &out.stdout);
     let parsed = parse_claude_stream_json(&out.stdout);
+    let resolved_model = parsed.resolved_model.or_else(|| meta.model.clone());
+    if out.code == runtime::CANCELLED_EXIT_CODE
+        || managed_cli::is_turn_cancelled(root, &meta.session_id, meta.turn_count.max(1))
+    {
+        return Ok(TurnOutput {
+            ok: false,
+            cancelled: true,
+            native_session_id: parsed.session_id,
+            assistant_text: parsed.text,
+            error: None,
+            usage,
+            resolved_model,
+        });
+    }
     if out.code != 0 || parsed.is_error || !parsed.saw_result {
         let detail = parsed.err.unwrap_or_else(|| {
             let raw = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
@@ -310,16 +338,22 @@ pub fn execute_turn(
         });
         return Ok(TurnOutput {
             ok: false,
+            cancelled: false,
             native_session_id: parsed.session_id,
             assistant_text: parsed.text,
             error: Some(format!("claude 执行失败（exit {}）：{detail}", out.code)),
+            usage,
+            resolved_model,
         });
     }
     Ok(TurnOutput {
         ok: true,
+        cancelled: false,
         native_session_id: parsed.session_id,
         assistant_text: parsed.text,
         error: None,
+        usage,
+        resolved_model,
     })
 }
 
@@ -380,5 +414,9 @@ impl TaskRunner for ClaudeRunner {
 
     fn send_followup(&self, root: &Path, session_id: &str, message: &str) -> Result<Value> {
         managed_cli::send_followup(root, session_id, message)
+    }
+
+    fn stop_session(&self, root: &Path, session_id: &str) -> Result<Value> {
+        managed_cli::stop_session(root, session_id)
     }
 }

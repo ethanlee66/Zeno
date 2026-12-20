@@ -100,21 +100,29 @@ export function isPrimaryMod(e: KeyboardEvent): boolean {
   return (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && !isImeComposing(e);
 }
 
+export function isModShift(e: KeyboardEvent): boolean {
+  return (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && !isImeComposing(e);
+}
+
 export function isAltOnly(e: KeyboardEvent): boolean {
   return e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && !isImeComposing(e);
 }
 
 export function shortcutHint(
-  action: "search" | "quickAdd" | "toggleDone" | "later" | "tab1" | "tab2" | "tab3",
+  action: "search" | "quickAdd" | "toggleDone" | "later" | "copyDraftDone" | "editDraft" | "replyInTodo" | "tab1" | "tab2" | "tab3",
   isMac = isMacPlatform(),
 ): string {
   const mod = isMac ? "⌘" : "Ctrl+";
+  const shift = isMac ? "⇧" : "Shift+";
   const alt = isMac ? "⌥" : "Alt+";
   switch (action) {
     case "search": return `${mod}K`;
     case "quickAdd": return `${alt}N`;
     case "toggleDone": return `${mod}↵`;
     case "later": return `${alt}L`;
+    case "copyDraftDone": return `${mod}${shift}C`;
+    case "editDraft": return "E";
+    case "replyInTodo": return "R";
     case "tab1": return `${alt}1`;
     case "tab2": return `${alt}2`;
     case "tab3": return `${alt}3`;
@@ -123,11 +131,15 @@ export function shortcutHint(
 
 export function getShortcutItems(isMac: boolean, singleKeyEnabled: boolean): ShortcutEntry[] {
   const mod = isMac ? "⌘" : "Ctrl";
+  const shift = isMac ? "⇧" : "Shift";
   const alt = isMac ? "⌥" : "Alt";
   const opt = (keys: string[]) => (singleKeyEnabled ? keys : undefined);
   return [
     { desc: "moveSelection", keys: ["↑", "↓"], singleKeys: opt(["J", "K"]) },
     { desc: "toggleDone", keys: [mod, "↵"], singleKeys: opt(["X"]) },
+    { desc: "copyDraftDone", keys: [mod, shift, "C"] },
+    { desc: "editDraft", keys: ["E"] },
+    { desc: "replyInTodo", keys: ["R"] },
     { desc: "later", keys: [alt, "L"], singleKeys: opt(["L"]) },
     { desc: "quickAdd", keys: [alt, "N"], singleKeys: opt(["N"]) },
     { desc: "search", keys: [mod, "K"], singleKeys: opt(["/"]) },

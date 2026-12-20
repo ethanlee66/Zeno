@@ -1,28 +1,30 @@
-import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
-import { motion } from "motion/react";
-import { AlarmClock, ArrowUpRight, CalendarClock, Check, GitMerge } from "lucide-react";
-import { fetchProposals } from "../../api";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { AlarmClock, ArrowUpRight, CalendarClock, Check, ChevronDown, GitMerge } from "lucide-react";
+import { upsertTodoOutboxDraft } from "../../api";
 import { domainBadgeInfo, useDomains, type OpenMessageFn } from "../../domains";
-import type { ActionProposal, DomainId, DomainRepo, MergeHint, OverviewResponse, TodoItem } from "../../types";
+import type { DomainId, DomainRepo, MergeHint, OverviewResponse, TodoItem } from "../../types";
 import { useT } from "../../i18n";
-import { useDomainRepos } from "../../utils/common";
+import { errMsg, useDomainRepos } from "../../utils/common";
 import {
   buildDetailSections, cleanTodoTitle, mergeHintFor, parseBackgroundTimeline,
   type Segment, type TodoEntity,
 } from "../../utils/cockpit";
-import { FAST_EASE } from "../../utils/motion";
+import { FAST_EASE, SPRING_POP } from "../../utils/motion";
 import { renderInlineRich, stripMarkdownToPlain } from "../../utils/richText";
 import { isMacPlatform, shortcutHint } from "../../utils/shortcuts";
 import { formatWhen } from "../../utils/todoMeta";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { DetailTopBar, SourceEvidence } from "../DetailPane";
 import { AwaitingDeliveryActions } from "../AwaitingDelivery";
+import {
+  SessionComposer, useAgentSession, ZenoSessionThread,
+  type AgentSessionHandle,
+} from "../session";
 import { DueBadge, TodoActionsMenu } from "../TodoBits";
 import { ZenoLogo } from "../ZenoLogo";
 import { Badge, Button, Tooltip } from "../ui";
-import { TodoDraftSection } from "./TodoDraftSection";
-import { TodoAdeTimeline } from "./TodoAdeTimeline";
-import { TodoAdeComposer, type TodoAdeComposerHandle } from "./TodoAdeComposer";
+import { TodoDraftSection, type TodoDraftSectionHandle } from "./TodoDraftSection";
 
 const SINGLE_TIME_PREFIX_RE = /^((?:(?:20\d{2}-)?\d{1,2}-\d{1,2}\s+)?\d{1,2}:\d{2}(?:\s*[–-]\s*\d{1,2}:\d{2})?)\s+(.+)$/;
 const WORKBENCH_NOTE_RE = /^[-*•]?\s*(?:工作台进展\s*[（(]|Workbench\s*\()/i; // i18n-ignore: matches backend todos.rs WORKBENCH_PREFIXES
@@ -98,7 +100,8 @@ export interface TodoWorkbenchPaneProps {
   now: Date;
   data: OverviewResponse;
   detailRef: RefObject<HTMLDivElement | null>;
-  composerRef?: RefObject<TodoAdeComposerHandle | null>;
+  composerRef?: RefObject<AgentSessionHandle | null>;
+  draftRef?: RefObject<TodoDraftSectionHandle | null>;
   segment?: Segment;
   busyTodo?: boolean;
   canStepPrev?: boolean;
@@ -119,6 +122,7 @@ export function TodoWorkbenchPane({
   data,
   detailRef,
   composerRef,
+  draftRef,
   segment = "queue",
   busyTodo = false,
   canStepPrev,
@@ -137,109 +141,127 @@ export function TodoWorkbenchPane({
   const onMsg = useCallback((id: string) => onOpenMessage(domain, id), [domain, onOpenMessage]);
   const { repos: domainRepos } = useDomainRepos(domain);
 
-  const [proposals, setProposals] = useState<ActionProposal[]>([]);
-  const [loadedEntityKey, setLoadedEntityKey] = useState("");
-  const [sessionRunning, setSessionRunning] = useState(false);
-  const [reloadSignal, setReloadSignal] = useState(0);
+  const localDraftRef = useRef<TodoDraftSectionHandle | null>(null);
+  const resolvedDraftRef = draftRef ?? localDraftRef;
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const nearBottomRef = useRef(true);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [draftRefreshNonce, setDraftRefreshNonce] = useState(0);
   const [hasActiveDraft, setHasActiveDraft] = useState(false);
-  const proposalsLoaded = loadedEntityKey === entity.key;
 
   useEffect(() => {
-    setProposals([]);
-    setSessionRunning(false);
-    setReloadSignal(0);
     setDraftRefreshNonce(0);
     setHasActiveDraft(false);
+    nearBottomRef.current = true;
+    setShowScrollBottom(false);
   }, [entity.key]);
 
-  const loadProposals = useCallback(async () => {
-    if (!domain || !todo.id) return;
-    try {
-      const res = await fetchProposals({ domain, todoId: todo.id });
-      setProposals((res.proposals ?? []).filter((p) => p.status !== "rejected" && p.status !== "expired"));
-    } catch {
-      // Non-blocking
-    }
-  }, [domain, todo.id]);
+  const wbSummary = data.todo_workbenches?.[domain]?.[todo.id];
+  const workbenchProposalSig = wbSummary
+    ? `${wbSummary.proposal_id ?? ""}|${wbSummary.proposal_status ?? ""}|${wbSummary.session_id ?? ""}|${wbSummary.session_status ?? ""}|${wbSummary.finished_at ?? ""}`
+    : "";
 
-  useEffect(() => {
-    let cancelled = false;
-    const key = entity.key;
-    void fetchProposals({ domain, todoId: todo.id })
-      .then((res) => {
-        if (!cancelled) {
-          setProposals((res.proposals ?? []).filter((p) => p.status !== "rejected" && p.status !== "expired"));
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setLoadedEntityKey(key);
-      });
-    return () => { cancelled = true; };
-  }, [domain, todo.id, entity.key, data.generated_at]);
+  const titleRaw = cleanTodoTitle(todo.text);
+  const plainTitle = stripMarkdownToPlain(titleRaw);
+  const rawSections = useMemo(() => buildDetailSections(todo.details), [todo.details]);
+  const matchedRepo = useMemo(
+    () => matchTaskRepo(plainTitle, todo.details, rawSections.links.map((l) => l.url), domainRepos),
+    [plainTitle, todo.details, rawSections.links, domainRepos],
+  );
 
-  const adeProposals = useMemo(() => {
-    return proposals
-      .filter((p) => p.status === "executing" || p.status === "executed" || p.status === "failed")
-      .slice()
-      .sort((a, b) => a.created_at.localeCompare(b.created_at));
-  }, [proposals]);
-  const latestAdeProposal = useMemo(() => {
-    if (!adeProposals.length) return null;
-    return adeProposals
-      .slice()
-      .sort((a, b) => (b.updated_at || b.created_at).localeCompare(a.updated_at || a.created_at))[0] ?? null;
-  }, [adeProposals]);
+  const bumpDraftRefresh = useCallback(() => {
+    setDraftRefreshNonce((n) => n + 1);
+  }, []);
+
+  const session = useAgentSession({
+    domain,
+    todoId: todo.id,
+    entityKey: entity.key,
+    workbenchProposalSig,
+    repos: domainRepos,
+    matchedRepo,
+    onChanged,
+    onTurnSettledExtra: bumpDraftRefresh,
+    onToast,
+  });
 
   const displayDetails = useMemo(() => {
-    if (adeProposals.length === 0 && !hasActiveDraft) return todo.details;
+    if (session.sessionProposals.length === 0 && !hasActiveDraft) return todo.details;
     return todo.details.filter((line) => !WORKBENCH_NOTE_RE.test(line.trim()));
-  }, [todo.details, adeProposals.length, hasActiveDraft]);
+  }, [todo.details, session.sessionProposals.length, hasActiveDraft]);
 
   const mergeHint = useMemo(() => mergeHintFor(data, todo), [data, todo]);
   const sections = useMemo(() => buildDetailSections(displayDetails), [displayDetails]);
   const sourceIds = useMemo(() => Array.from(new Set(todo.source_ids ?? [])), [todo.source_ids]);
   const domains = useDomains();
-  const tt = useT().todos;
+  const tAll = useT();
+  const tt = tAll.todos;
   const ts = tt.status;
   const td = tt.detail;
+  const scrollBottomLabel = tAll.ask.scrollBottom;
 
-  const titleRaw = cleanTodoTitle(todo.text);
-  const plainTitle = stripMarkdownToPlain(titleRaw);
+  const hasSessionTurns = session.sessionProposals.length > 0;
+  const handleDetailScroll = useCallback(() => {
+    const el = detailRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
+    nearBottomRef.current = near;
+    setShowScrollBottom(hasSessionTurns && !near && el.scrollHeight > el.clientHeight + 80);
+  }, [detailRef, hasSessionTurns]);
+
+  const scrollDetailToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const el = detailRef.current;
+    if (!el) return;
+    nearBottomRef.current = true;
+    setShowScrollBottom(false);
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, [detailRef]);
+
+  useEffect(() => {
+    if (!session.effectiveRunning) return;
+    const el = detailRef.current;
+    const content = contentRef.current;
+    if (!el || !content || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (nearBottomRef.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [detailRef, session.effectiveRunning]);
+
   const cleanSources = useMemo(() => sections.sources.map(stripMarkdownToPlain).filter(Boolean), [sections.sources]);
   const parsedBg = useMemo(() => parseBackgroundTimeline(sections.background), [sections.background]);
-  const matchedRepo = useMemo(
-    () => matchTaskRepo(plainTitle, todo.details, sections.links.map((l) => l.url), domainRepos),
-    [plainTitle, todo.details, sections.links, domainRepos],
-  );
-
-  const effectiveRunning = sessionRunning || Boolean(
-    latestAdeProposal && (latestAdeProposal.status === "executing" || latestAdeProposal.session_active),
-  );
 
   const [statusText, statusBadgeCls] = todo.rejected
     ? [ts.rejected, "border border-rose-200/80 bg-rose-50 text-rose-700"]
     : todo.done
       ? [ts.done, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
-      : effectiveRunning
+      : session.effectiveRunning
         ? [ts.sessionRunning, "border border-sky-200/80 bg-sky-50 text-sky-700"]
         : todo.section_key === "active"
           ? [ts.active, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
           : [ts.todo, "bg-stone-100 text-stone-600"];
 
-  const handleTurnSettled = useCallback(() => {
-    setDraftRefreshNonce((n) => n + 1);
-    void loadProposals();
-    onChanged?.();
-  }, [loadProposals, onChanged]);
+  const entityKeyRef = useRef(entity.key);
+  entityKeyRef.current = entity.key;
 
-  const handleComposerSent = useCallback((nextProposal: ActionProposal, mode: "started" | "followup", todoMoved?: boolean) => {
-    setProposals((prev) => [nextProposal, ...prev.filter((p) => p.id !== nextProposal.id && p.status !== "pending_approval")]);
-    setSessionRunning(true);
-    setReloadSignal((n) => n + 1);
-    if (todoMoved || mode === "started") onChanged?.();
-  }, [onChanged]);
+  const handleApplyDraftFromTurn = useCallback(async (draftText: string) => {
+    const clean = draftText.trim();
+    if (!clean) return;
+    const key = entityKeyRef.current;
+    try {
+      await upsertTodoOutboxDraft({ domain, todo_id: todo.id, text: clean });
+      if (entityKeyRef.current !== key) return;
+      setDraftRefreshNonce((n) => n + 1);
+      onChanged?.();
+      onToast?.(tt.workbench.filledDraftToast);
+      window.setTimeout(() => {
+        if (entityKeyRef.current === key) resolvedDraftRef.current?.focusDraft();
+      }, 60);
+    } catch (err) {
+      if (entityKeyRef.current === key) onToast?.(errMsg(err, tt.workbench.fillDraftFailed));
+    }
+  }, [domain, onChanged, onToast, resolvedDraftRef, todo.id, tt.workbench]);
 
   const singleProseMatch = parsedBg.mode === "prose" && parsedBg.paragraphs.length === 1
     ? parsedBg.paragraphs[0].match(SINGLE_TIME_PREFIX_RE)
@@ -319,8 +341,9 @@ export function TodoWorkbenchPane({
         onClose={onClose}
       />
 
-      <div ref={detailRef} tabIndex={-1} className="beautiful-ui min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7">
+      <div ref={detailRef} onScroll={handleDetailScroll} tabIndex={-1} className="beautiful-ui min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7">
         <motion.div
+          ref={contentRef}
           key={entity.key}
           initial={{ opacity: 0, y: 5 }}
           animate={{ opacity: 1, y: 0 }}
@@ -420,24 +443,29 @@ export function TodoWorkbenchPane({
             />
           )}
 
-          {adeProposals.length > 0 && (
-            <TodoAdeTimeline
+          {session.sessionProposals.length > 0 && (
+            <ZenoSessionThread
               domain={domain}
-              proposals={adeProposals}
-              reloadSignal={reloadSignal}
+              proposals={session.sessionProposals}
+              runners={session.runnerModels?.runners}
+              reloadSignal={session.reloadSignal}
               onMessageId={onMsg}
-              onActiveChange={setSessionRunning}
-              onTurnSettled={handleTurnSettled}
+              onActiveChange={session.setSessionRunning}
+              onLiveBranchChange={session.setLiveBranch}
+              onTurnSettled={session.handleTurnSettled}
+              onDraftSaved={bumpDraftRefresh}
+              onApplyDraft={handleApplyDraftFromTurn}
               onToast={onToast}
             />
           )}
 
           <TodoDraftSection
+            ref={resolvedDraftRef}
             domain={domain}
             todoId={todo.id}
             todoDone={Boolean(todo.done)}
             refreshNonce={draftRefreshNonce}
-            showAvatar={!hasBriefing && adeProposals.length === 0}
+            showAvatar={!hasBriefing && session.sessionProposals.length === 0}
             onHasDraftChange={setHasActiveDraft}
             onCompleteTodo={onToggleTodo ? () => onToggleTodo(todo) : undefined}
             onChanged={onChanged}
@@ -446,18 +474,34 @@ export function TodoWorkbenchPane({
         </motion.div>
       </div>
 
-      <TodoAdeComposer
-        ref={composerRef}
-        domain={domain}
-        todoId={todo.id}
-        repos={domainRepos}
-        matchedRepo={matchedRepo}
-        activeProposal={latestAdeProposal}
-        proposalsLoaded={proposalsLoaded}
-        sessionRunning={effectiveRunning}
-        onSent={handleComposerSent}
-        onToast={onToast}
-      />
+      <div className="relative shrink-0">
+        <AnimatePresence>
+          {showScrollBottom && hasSessionTurns && (
+            <motion.div
+              initial={{ opacity: 0, y: 10, scale: 0.9 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.9 }}
+              transition={SPRING_POP}
+              className="beautiful-ui absolute -top-9 left-1/2 z-10 -translate-x-1/2"
+            >
+              <button
+                type="button"
+                onClick={() => scrollDetailToBottom("smooth")}
+                aria-label={scrollBottomLabel}
+                className="inline-flex items-center gap-1 rounded-full border border-stone-200/90 bg-surface/95 px-3 py-1 text-xs font-medium text-ink-2 shadow-md backdrop-blur-xs transition hover:border-amber-400/75 hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none active:scale-95"
+              >
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{scrollBottomLabel}</span>
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <SessionComposer
+          ref={composerRef}
+          domain={domain}
+          controller={session}
+        />
+      </div>
     </>
   );
 }

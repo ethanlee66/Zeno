@@ -503,7 +503,7 @@ impl Todos {
     }
     /// Idempotently writes or refreshes one workbench summary child line on `id` so global reviews see the latest draft / ADE outcome.
     pub fn upsert_workbench_note(&self, domain: &str, id: &str, note: &str) -> Result<bool> {
-        let cleaned = util::clip(&clean(note), 180);
+        let cleaned = util::clip(&clean(note), 260);
         if cleaned.is_empty() { return Ok(false); }
         let Some(dom) = self.lookup(domain)? else { return Ok(false); };
         let stamp = Local::now().format("%m-%d %H:%M").to_string();

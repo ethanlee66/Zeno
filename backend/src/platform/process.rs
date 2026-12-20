@@ -192,6 +192,17 @@ mod imp {
         }
     }
 
+    pub fn terminate_pid_tree(pid: u32) {
+        if pid == 0 || pid > i32::MAX as u32 {
+            return;
+        }
+        let pg = pid as i32;
+        unsafe {
+            let _ = libc::kill(-pg, libc::SIGTERM);
+            let _ = libc::kill(pg, libc::SIGTERM);
+        }
+    }
+
     pub fn install_signal_cleanup() -> Result<()> {
         let mut signals =
             signal_hook::iterator::Signals::new([libc::SIGTERM, libc::SIGINT]).map_err(|e| e.to_string())?;
@@ -339,6 +350,10 @@ mod imp {
         0
     }
 
+    pub fn terminate_pid_tree(pid: u32) {
+        terminate_pid_fallback(pid);
+    }
+
     pub fn install_signal_cleanup() -> Result<()> {
         let ok = unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), 1) };
         if ok == 0 {
@@ -358,7 +373,8 @@ mod imp {
         pub fn kill_force(&self) {}
         pub fn disarm(&mut self) {}
     }
+    pub fn terminate_pid_tree(_pid: u32) {}
     pub fn install_signal_cleanup() -> Result<()> { Ok(()) }
 }
 
-pub use imp::{ChildGroup, install_signal_cleanup};
+pub use imp::{ChildGroup, install_signal_cleanup, terminate_pid_tree};

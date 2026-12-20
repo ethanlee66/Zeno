@@ -165,7 +165,6 @@ impl TaskRunner for ExternalRunner {
             provider: first_str(&doc, &["provider", "providerInstanceId"]).map(str::to_string).or_else(|| req.provider.clone()),
             model: first_str(&doc, &["model"]).map(str::to_string).or_else(|| req.model.clone()),
             app_opened: doc["app_opened"].as_bool().unwrap_or(false),
-            raw: doc,
         })
     }
 
@@ -185,6 +184,11 @@ impl TaskRunner for ExternalRunner {
             .map_err(|e| e.to_string())?;
         let args = vec!["send".into(), session_id.into()];
         self.run_json(root, &args, 25.0, Some(&payload), &format!("外部执行器 {} send 失败", self.name))
+    }
+
+    fn stop_session(&self, root: &Path, session_id: &str) -> Result<Value> {
+        let args = vec!["stop".into(), session_id.into()];
+        self.run_json(root, &args, 15.0, None, &format!("外部执行器 {} stop 失败", self.name))
     }
 
     fn open_external(&self, root: &Path, session_id: &str, workspace_path: &Path) -> Result<Value> {

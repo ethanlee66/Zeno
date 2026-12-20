@@ -51,6 +51,16 @@ fn file_stamp(path: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
+struct StreamPollTick {
+    snap: zeno::runners::SessionSnapshot,
+    events: Vec<zeno::runners::events::SessionEvent>,
+    turn_count: u32,
+    next_offset: u64,
+    msg_stamp: Option<(u64, std::time::SystemTime)>,
+    messages: Vec<zeno::runners::SessionMessage>,
+    progress_acc: zeno::runners::events::ProgressAccumulator,
+}
+
 async fn stream_session_events(
     root: PathBuf,
     target: zeno::proposals::SessionStreamTarget,
@@ -61,6 +71,9 @@ async fn stream_session_events(
     let mut events_offset: u64 = 0;
     let mut last_events_stamp: Option<(u64, std::time::SystemTime)> = None;
     let mut last_meta_stamp: Option<(u64, std::time::SystemTime)> = None;
+    let mut last_messages_stamp: Option<(u64, std::time::SystemTime)> = None;
+    let mut cached_messages: Vec<zeno::runners::SessionMessage> = Vec::new();
+    let mut progress_acc = zeno::runners::events::ProgressAccumulator::default();
     let mut last_snap_sig = String::new();
     let mut idle_ticks: u32 = 0;
     let mut ticks_since_liveness: u32 = 0;
@@ -68,17 +81,23 @@ async fn stream_session_events(
     let ping_every: u32 = if target.managed { 60 } else { 5 };
     let events_file = zeno::runners::events::events_path(&root, &target.session_id);
     let meta_file = zeno::runners::managed_cli::session_dir(&root, &target.session_id).join("meta.json");
+    let messages_file = zeno::runners::managed_cli::messages_path(&root, &target.session_id);
 
     loop {
         if tx.is_closed() { break; }
 
-        // Fast stat-only gate for managed CLI sessions: when neither events.jsonl nor meta.json changed
-        // since the previous tick, skip all file reads and JSON parsing (re-check PID liveness every ~2s).
+        // Fast stat-only gate for managed CLI sessions: when events.jsonl, meta.json, and messages.jsonl
+        // are all unchanged since the previous tick, skip file reads and JSON parsing (re-check PID liveness every ~5s).
         if target.managed && !last_snap_sig.is_empty() {
             let ev_st = file_stamp(&events_file);
             let mt_st = file_stamp(&meta_file);
+            let msg_st = file_stamp(&messages_file);
             ticks_since_liveness += 1;
-            if ev_st == last_events_stamp && mt_st == last_meta_stamp && ticks_since_liveness < 20 {
+            if ev_st == last_events_stamp
+                && mt_st == last_meta_stamp
+                && msg_st == last_messages_stamp
+                && ticks_since_liveness < 20
+            {
                 idle_ticks += 1;
                 if idle_ticks >= ping_every {
                     idle_ticks = 0;
@@ -90,28 +109,91 @@ async fn stream_session_events(
             ticks_since_liveness = 0;
         }
 
-        let (r, sid, rid, managed, after, cur_offset) = (
+        let (r, dom, pid, sid, rid, managed, after, cur_offset, prev_msg_stamp, prev_msgs, mut acc) = (
             root.clone(),
+            target.domain.clone(),
+            target.id.clone(),
             target.session_id.clone(),
             target.runner_id.clone(),
             target.managed,
             last_seq,
             events_offset,
+            last_messages_stamp,
+            cached_messages,
+            progress_acc,
         );
-        let polled = tokio::task::spawn_blocking(move || -> std::result::Result<(zeno::runners::SessionSnapshot, Vec<zeno::runners::events::SessionEvent>, u32, u64), String> {
+        let polled = tokio::task::spawn_blocking(move || -> std::result::Result<StreamPollTick, String> {
             if managed {
-                let (events, next_offset) = zeno::runners::events::read_events_from_offset(&r, &sid, cur_offset, after, 500);
-                let snap = zeno::runners::managed_cli::poll_status(&r, &sid, 20)?;
-                let turn_count = zeno::runners::managed_cli::read_meta(&r, &sid).ok().flatten().map_or(1, |m| m.turn_count);
-                Ok((snap, events, turn_count, next_offset))
+                let msg_path = zeno::runners::managed_cli::messages_path(&r, &sid);
+                let ev_path = zeno::runners::events::events_path(&r, &sid);
+                let ev_len = std::fs::metadata(&ev_path).map(|m| m.len()).unwrap_or(0);
+                let start_offset = if cur_offset > ev_len {
+                    acc.reset();
+                    0
+                } else {
+                    cur_offset
+                };
+                let (new_events, next_offset) = zeno::runners::events::read_events_from_offset(&r, &sid, start_offset, 0, 0);
+                acc.ingest(&new_events);
+                let mut outbound_events: Vec<_> = new_events.into_iter().filter(|e| e.seq > after).collect();
+                if outbound_events.len() > 500 {
+                    outbound_events = outbound_events.split_off(outbound_events.len() - 500);
+                }
+                let meta = zeno::runners::managed_cli::poll_meta_only(&r, &sid)?;
+                let turn_count = meta.turn_count.max(1);
+                let progress = acc.snapshot(&meta);
+                let cur_msg_stamp = file_stamp(&msg_path);
+                let msgs = if cur_msg_stamp != prev_msg_stamp || (prev_msgs.is_empty() && cur_msg_stamp.is_some()) {
+                    zeno::runners::managed_cli::read_messages(&r, &sid, 200)
+                } else {
+                    prev_msgs
+                };
+                let resolved_wt = meta.effective_worktree_path();
+                let snap = zeno::runners::SessionSnapshot {
+                    state: meta.state,
+                    started_at: Some(meta.started_at),
+                    updated_at: Some(meta.updated_at),
+                    messages: msgs.clone(),
+                    link: None,
+                    provider: meta.provider,
+                    model: meta.model,
+                    branch: meta.branch,
+                    worktree_path: resolved_wt,
+                    error: meta.error,
+                    progress: Some(progress),
+                };
+                if !zeno::runners::is_active(&snap) {
+                    zeno::proposals::harvest_stream_completion(&r, &dom, &pid, &snap);
+                }
+                Ok(StreamPollTick {
+                    snap,
+                    events: outbound_events,
+                    turn_count,
+                    next_offset,
+                    msg_stamp: cur_msg_stamp,
+                    messages: msgs,
+                    progress_acc: acc,
+                })
             } else {
                 let r_opt = (!rid.trim().is_empty()).then_some(rid.as_str());
-                let snap = zeno::runners::poll_status(&r, r_opt, &sid, 20, 15.0)?;
-                Ok((snap, vec![], 1, cur_offset))
+                let snap = zeno::runners::poll_status(&r, r_opt, &sid, 200, 15.0)?;
+                if !zeno::runners::is_active(&snap) {
+                    zeno::proposals::harvest_stream_completion(&r, &dom, &pid, &snap);
+                }
+                let tc = (snap.messages.iter().filter(|m| m.role == "user").count() as u32).max(1);
+                Ok(StreamPollTick {
+                    snap,
+                    events: vec![],
+                    turn_count: tc,
+                    next_offset: cur_offset,
+                    msg_stamp: None,
+                    messages: vec![],
+                    progress_acc: acc,
+                })
             }
         }).await;
 
-        let Ok(Ok((snap, events, turn_count, next_offset))) = polled else {
+        let Ok(Ok(tick)) = polled else {
             let msg: String = match polled {
                 Ok(Err(e)) => e,
                 _ => "读取会话详情失败".into(),
@@ -120,7 +202,11 @@ async fn stream_session_events(
             break;
         };
 
+        let StreamPollTick { snap, events, turn_count, next_offset, msg_stamp, messages: next_msgs, progress_acc: next_acc } = tick;
         events_offset = next_offset;
+        last_messages_stamp = msg_stamp;
+        cached_messages = next_msgs;
+        progress_acc = next_acc;
         if target.managed {
             last_events_stamp = file_stamp(&events_file);
             last_meta_stamp = file_stamp(&meta_file);
@@ -136,10 +222,12 @@ async fn stream_session_events(
         }
 
         let snap_sig = format!(
-            "{}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}",
+            "{}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}",
             snap.state.as_str(),
             snap.updated_at,
             snap.error,
+            snap.branch,
+            snap.worktree_path,
             snap.messages.len(),
             snap.progress.as_ref().map_or(0, |p| p.step_count),
             snap.progress.as_ref().map_or(0, |p| p.active_steps),
@@ -215,12 +303,13 @@ fn invalid_attachment(status: u16, message: &str) -> Response {
 }
 /// `POST /api/chat/attachments/<session_id>` → the session id (the GET route has a second `/<id>` segment).
 fn upload_session(path: &str) -> Option<&str> { path.strip_prefix("/api/chat/attachments/").filter(|rest| !rest.is_empty() && !rest.contains('/')) }
-/// RFC 5987 / 6266 `attachment; filename*=UTF-8''…` (attr-chars kept, everything else percent-encoded).
-fn content_disposition(name: &str) -> String {
+/// RFC 5987 / 6266 `<mode>; filename*=UTF-8''…` (attr-chars kept, everything else percent-encoded).
+fn content_disposition_mode(mode: &str, name: &str) -> String {
     const ATTR: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
         .remove(b'!').remove(b'#').remove(b'$').remove(b'&').remove(b'+').remove(b'-').remove(b'.').remove(b'^').remove(b'_').remove(b'`').remove(b'|').remove(b'~');
-    format!("attachment; filename*=UTF-8''{}", percent_encoding::utf8_percent_encode(name, ATTR))
+    format!("{mode}; filename*=UTF-8''{}", percent_encoding::utf8_percent_encode(name, ATTR))
 }
+fn content_disposition(name: &str) -> String { content_disposition_mode("attachment", name) }
 fn allowed_origin(origin: &str, port: u16) -> bool {
     [port, 5173].into_iter().any(|p| ["127.0.0.1", "localhost"].into_iter().any(|h| origin == format!("http://{h}:{p}")))
 }
@@ -406,6 +495,28 @@ async fn route(app: &App, request: Request) -> Response {
                     }
                     Ok(Err(400)) => error(400, "invalid attachment path"),
                     _ => error(404, "attachment not found"),
+                };
+            }
+            if path == "/api/files/raw" {
+                let params: Vec<_> = form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+                let root = app.api.root.clone();
+                return match tokio::task::spawn_blocking(move || zeno::file_preview::serve_raw(&root, &params)).await {
+                    Ok(Ok(served)) => {
+                        let mut r = Response::builder()
+                            .header(header::CONTENT_TYPE, served.mime)
+                            .header(header::CACHE_CONTROL, "private, no-store")
+                            .header("X-Content-Type-Options", "nosniff");
+                        if served.inline {
+                            r = r.header(header::CONTENT_DISPOSITION, content_disposition_mode("inline", &served.name));
+                        } else {
+                            r = r
+                                .header(header::CONTENT_DISPOSITION, content_disposition(&served.name))
+                                .header(header::CONTENT_SECURITY_POLICY, "sandbox");
+                        }
+                        r.body(Body::from(served.bytes)).unwrap()
+                    }
+                    Ok(Err((400, msg))) => error(400, msg),
+                    _ => error(404, "file not found"),
                 };
             }
             if let Some(rest) = path.strip_prefix("/api/deliverables/") {
@@ -881,6 +992,68 @@ mod tests {
         for (m, p) in [(Method::GET, "/api/hooks/ci-alerts"), (Method::POST, "/api/hooks/secret"), (Method::POST, "/api/hooks"), (Method::POST, "/api/hooks/"), (Method::POST, "/api/hooks/a/b"), (Method::POST, "/api/hooks/../config"), (Method::POST, "/api/chat/ask"), (Method::POST, "/mcp"), (Method::POST, "/api/config"), (Method::GET, "/")] {
             assert!(hooks_listener_target(&m, p).is_none(), "{m} {p}");
         }
+    }
+
+    #[tokio::test]
+    async fn files_preview_and_raw_http_routes_enforce_magic_byte_inline_safety_and_domain_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        zeno::util::write_json(
+            &r.join("config/domains.json"),
+            &json!({"domains": [{"id": "work", "inbox_dir": "inbox/work"}, {"id": "side", "inbox_dir": "inbox/side", "is_default": true}]}),
+        )
+        .unwrap();
+        zeno::util::write_json(&r.join("config/wechat_policy.json"), &json!({"redaction_mode": "standard"})).unwrap();
+
+        let png = b"\x89PNG\r\n\x1a\n0000IHDR";
+        let img = zeno::attachments::store_bytes(r, "work", "om_f1", "feishu", "截图.png", png, zeno::attachments::Match::exact()).unwrap();
+        let html_spoof = zeno::attachments::store_bytes(r, "work", "om_f2", "feishu", "trap.png", b"<script>alert(1)</script>", zeno::attachments::Match::exact()).unwrap();
+
+        let app = test_app(r);
+        let inline_img = route(
+            &app,
+            req(
+                Method::GET,
+                &format!("/api/files/raw?kind=source_attachment&domain=work&source_id=om_f1&attachment_id={}&inline=1", img.sha256),
+                "127.0.0.1:3721",
+                &[],
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(inline_img.status(), 200);
+        assert_eq!(inline_img.headers()[header::CONTENT_TYPE].to_str().unwrap(), "image/png");
+        assert!(inline_img.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("inline;"));
+
+        let spoof_res = route(
+            &app,
+            req(
+                Method::GET,
+                &format!("/api/files/raw?kind=source_attachment&domain=work&source_id=om_f2&attachment_id={}&inline=1", html_spoof.sha256),
+                "127.0.0.1:3721",
+                &[],
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(spoof_res.status(), 200);
+        assert_eq!(spoof_res.headers()[header::CONTENT_TYPE].to_str().unwrap(), "application/octet-stream");
+        assert_eq!(spoof_res.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap(), "sandbox");
+        assert!(spoof_res.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().starts_with("attachment;"));
+
+        // Cross-domain is 404.
+        let cross = route(
+            &app,
+            req(
+                Method::GET,
+                &format!("/api/files/preview?kind=source_attachment&domain=side&source_id=om_f1&attachment_id={}", img.sha256),
+                "127.0.0.1:3721",
+                &[],
+                "",
+            ),
+        )
+        .await;
+        assert_eq!(cross.status(), 404);
     }
 
     #[tokio::test]

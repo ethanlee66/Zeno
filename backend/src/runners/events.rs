@@ -15,9 +15,9 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -153,11 +153,14 @@ fn agy_tool_args(su: &Value) -> Value {
     args
 }
 
+pub type EventListener = Arc<dyn Fn(&SessionEvent) + Send + Sync>;
+
 struct RecorderInner {
     runner_id: String,
     turn: u32,
     events_file: Option<File>,
     stdout_log: Option<File>,
+    listener: Option<EventListener>,
     next_seq: u64,
     turn_started: Instant,
     step_starts: HashMap<String, Instant>,
@@ -183,6 +186,9 @@ impl RecorderInner {
             && let Ok(line) = serde_json::to_string(&ev)
         {
             let _ = writeln!(f, "{line}");
+        }
+        if let Some(cb) = &self.listener {
+            cb(&ev);
         }
     }
 
@@ -429,13 +435,28 @@ impl RecorderInner {
                     }
                 } else if step_type == "tool" || su["subagent_info"].is_object() {
                     let id = step_id.unwrap_or_else(|| format!("agy-step-{}", self.next_seq));
-                    let name = [s(&su["tool_name"]), s(&su["tool_info"]["name"])]
+                    let raw_name = [s(&su["tool_name"]), s(&su["tool_info"]["name"])]
                         .into_iter()
                         .find(|n| !n.is_empty())
                         .unwrap_or_else(|| {
                             if su["subagent_info"].is_object() { "invoke_subagent" } else { "tool" }.into()
                         });
-                    let arguments = agy_tool_args(su);
+                    let params = &su["tool_info"]["parameters"];
+                    let (name, arguments) = if raw_name == "call_mcp_tool" {
+                        let inner_tool = first_str(params, &["ToolName", "tool_name", "name"]).unwrap_or("");
+                        let inner_srv = first_str(params, &["ServerName", "server_name", "server"]).unwrap_or("");
+                        let inner_args = params.get("Arguments").or_else(|| params.get("arguments")).unwrap_or(params);
+                        let resolved = if !inner_tool.is_empty() && (inner_srv.is_empty() || crate::legacy::MCP_SERVER_KEYS.contains(&inner_srv)) {
+                            inner_tool.to_string()
+                        } else if !inner_tool.is_empty() {
+                            format!("mcp__{inner_srv}__{inner_tool}")
+                        } else {
+                            raw_name
+                        };
+                        (resolved, sanitize_args(inner_args))
+                    } else {
+                        (raw_name, agy_tool_args(su))
+                    };
                     if matches!(state.as_str(), "ACTIVE" | "RUNNING" | "PENDING") {
                         self.record_tool_start(id, name, arguments);
                     } else if !state.is_empty() {
@@ -672,17 +693,40 @@ pub struct SessionEventRecorder {
     inner: Mutex<RecorderInner>,
 }
 
+fn last_event_seq(path: &Path) -> u64 {
+    let Ok(mut f) = File::open(path) else { return 0 };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if len == 0 { return 0; }
+    let tail_bytes = len.min(16 * 1024);
+    if f.seek(SeekFrom::End(-(tail_bytes as i64))).is_err() {
+        return 0;
+    }
+    let mut buf = Vec::with_capacity(tail_bytes as usize);
+    if f.read_to_end(&mut buf).is_err() {
+        return 0;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    text.lines()
+        .rev()
+        .find_map(|l| serde_json::from_str::<SessionEvent>(l.trim()).ok().map(|e| e.seq))
+        .unwrap_or(0)
+}
+
 impl SessionEventRecorder {
     pub fn new(root: &Path, session_id: &str, turn: u32, runner_id: &str, stdout_log: &Path) -> Self {
+        Self::with_listener(root, session_id, turn, runner_id, stdout_log, None)
+    }
+
+    pub fn with_listener(
+        root: &Path,
+        session_id: &str,
+        turn: u32,
+        runner_id: &str,
+        stdout_log: &Path,
+        listener: Option<EventListener>,
+    ) -> Self {
         let path = events_path(root, session_id);
-        let existing_seq = fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| {
-                raw.lines()
-                    .rev()
-                    .find_map(|l| serde_json::from_str::<SessionEvent>(l).ok().map(|e| e.seq))
-            })
-            .unwrap_or(0);
+        let existing_seq = last_event_seq(&path);
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -698,6 +742,7 @@ impl SessionEventRecorder {
                 turn,
                 events_file,
                 stdout_log: log_file,
+                listener,
                 next_seq: existing_seq + 1,
                 turn_started: now,
                 step_starts: HashMap::new(),
@@ -726,6 +771,30 @@ impl SessionEventRecorder {
     pub fn on_stdout_line(&self, line: &str) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.decode_line(line);
+    }
+
+    pub fn emit_text_delta(&self, delta: &str) {
+        if delta.is_empty() { return; }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let step = Some(format!("{}-turn-{}", g.runner_id, g.turn));
+        g.push_text_delta(step, delta);
+    }
+
+    pub fn emit_thinking_delta(&self, delta: &str) {
+        if delta.is_empty() { return; }
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let step = Some(format!("{}-think-{}", g.runner_id, g.turn));
+        g.push_thinking_delta(step, delta);
+    }
+
+    pub fn emit_tool_start(&self, step_id: &str, name: &str, arguments: Value) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.record_tool_start(step_id.to_string(), name.to_string(), sanitize_args(&arguments));
+    }
+
+    pub fn emit_tool_done(&self, step_id: &str, name: &str, ok: bool, summary: &str, arguments: Value) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.record_tool_done(step_id.to_string(), name.to_string(), ok, summary.to_string(), sanitize_args(&arguments));
     }
 
     pub fn finish_turn(&self, ok: bool, error: Option<&str>) {
@@ -830,88 +899,110 @@ fn compact_arg_hint(args: Option<&Value>) -> Option<String> {
     None
 }
 
+/// Incremental O(Δ) progress aggregator over `SessionEvent` batches (`events.jsonl`), shared by single-shot
+/// [`summarize_progress`] and long-lived SSE stream tailing (`stream_session_events`).
+#[derive(Clone, Debug, Default)]
+pub struct ProgressAccumulator {
+    seen: HashSet<String>,
+    active: Vec<(String, Option<String>, Option<String>)>,
+    completed: HashSet<String>,
+    last_label: Option<String>,
+    last_detail: Option<String>,
+}
+
+impl ProgressAccumulator {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn ingest(&mut self, events: &[SessionEvent]) {
+        for ev in events {
+            match ev.kind.as_str() {
+                "turn_start" | "turn_end" => {
+                    self.active.clear();
+                }
+                "tool_start" => {
+                    let raw_id = ev.step_id.clone().unwrap_or_else(|| format!("seq-{}", ev.seq));
+                    let id = format!("{}:{raw_id}", ev.turn);
+                    self.seen.insert(id.clone());
+                    let hint = compact_arg_hint(ev.arguments.as_ref());
+                    if let Some(entry) = self.active.iter_mut().find(|(k, _, _)| k == &id) {
+                        if ev.name.is_some() { entry.1 = ev.name.clone(); }
+                        if hint.is_some() { entry.2 = hint.clone(); }
+                    } else if !self.completed.contains(&id) {
+                        self.active.push((id, ev.name.clone(), hint.clone()));
+                    }
+                    self.last_label = ev.name.clone();
+                    self.last_detail = hint;
+                }
+                "tool_done" => {
+                    let raw_id = ev.step_id.clone().unwrap_or_else(|| format!("seq-{}", ev.seq));
+                    let id = format!("{}:{raw_id}", ev.turn);
+                    self.seen.insert(id.clone());
+                    self.completed.insert(id.clone());
+                    self.active.retain(|(k, _, _)| k != &id);
+                    if ev.name.is_some() {
+                        self.last_label = ev.name.clone();
+                    }
+                    if let Some(hint) = compact_arg_hint(ev.arguments.as_ref()).or_else(|| ev.summary.as_deref().map(|s| util::clip(s, 80))) {
+                        self.last_detail = Some(hint);
+                    }
+                }
+                "thinking" => {
+                    if self.active.is_empty() {
+                        self.last_label = Some("thinking".into());
+                        self.last_detail = ev.text.as_deref().map(|t| util::clip(t, 80));
+                    }
+                }
+                "text" => {
+                    if self.active.is_empty() {
+                        self.last_label = Some("responding".into());
+                        self.last_detail = ev.text.as_deref().map(|t| util::clip(t, 80));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn snapshot(&self, meta: &ManagedSessionMeta) -> SessionProgress {
+        let (current_label, current_detail) = if meta.state == SessionState::Running {
+            if let Some((_, name, hint)) = self.active.last() {
+                (name.clone(), hint.clone())
+            } else {
+                (self.last_label.clone(), self.last_detail.clone())
+            }
+        } else {
+            (None, None)
+        };
+
+        let elapsed_seconds = chrono::DateTime::parse_from_rfc3339(&meta.started_at).ok().map(|start| {
+            let end = if meta.state == SessionState::Running {
+                chrono::Utc::now()
+            } else {
+                chrono::DateTime::parse_from_rfc3339(&meta.updated_at)
+                    .map(|t| t.with_timezone(&chrono::Utc))
+                    .unwrap_or_else(|_| chrono::Utc::now())
+            };
+            (end - start.with_timezone(&chrono::Utc)).num_seconds().max(0) as u64
+        });
+
+        SessionProgress {
+            step_count: self.seen.len(),
+            active_steps: if meta.state == SessionState::Running { self.active.len() } else { 0 },
+            completed_steps: self.completed.len(),
+            current_label,
+            current_detail,
+            started_at: trim_opt(Some(&meta.started_at)).map(str::to_string),
+            elapsed_seconds,
+        }
+    }
+}
+
 /// Computes a lightweight progress summary for `SessionSnapshot` from `events.jsonl` + session metadata.
 pub fn summarize_progress(root: &Path, meta: &ManagedSessionMeta) -> SessionProgress {
     let events = read_events(root, &meta.session_id, 0, 1000);
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut active: Vec<(String, Option<String>, Option<String>)> = vec![];
-    let mut completed: HashSet<String> = HashSet::new();
-    let mut last_label: Option<String> = None;
-    let mut last_detail: Option<String> = None;
-
-    for ev in &events {
-        match ev.kind.as_str() {
-            "tool_start" => {
-                let raw_id = ev.step_id.clone().unwrap_or_else(|| format!("seq-{}", ev.seq));
-                let id = format!("{}:{raw_id}", ev.turn);
-                seen.insert(id.clone());
-                let hint = compact_arg_hint(ev.arguments.as_ref());
-                if let Some(entry) = active.iter_mut().find(|(k, _, _)| k == &id) {
-                    if ev.name.is_some() { entry.1 = ev.name.clone(); }
-                    if hint.is_some() { entry.2 = hint.clone(); }
-                } else if !completed.contains(&id) {
-                    active.push((id, ev.name.clone(), hint.clone()));
-                }
-                last_label = ev.name.clone();
-                last_detail = hint;
-            }
-            "tool_done" => {
-                let raw_id = ev.step_id.clone().unwrap_or_else(|| format!("seq-{}", ev.seq));
-                let id = format!("{}:{raw_id}", ev.turn);
-                seen.insert(id.clone());
-                completed.insert(id.clone());
-                active.retain(|(k, _, _)| k != &id);
-                if ev.name.is_some() {
-                    last_label = ev.name.clone();
-                }
-                if let Some(hint) = compact_arg_hint(ev.arguments.as_ref()).or_else(|| ev.summary.as_deref().map(|s| util::clip(s, 80))) {
-                    last_detail = Some(hint);
-                }
-            }
-            "thinking" => {
-                if active.is_empty() {
-                    last_label = Some("thinking".into());
-                    last_detail = ev.text.as_deref().map(|t| util::clip(t, 80));
-                }
-            }
-            "text" => {
-                if active.is_empty() {
-                    last_label = Some("responding".into());
-                    last_detail = ev.text.as_deref().map(|t| util::clip(t, 80));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let (current_label, current_detail) = if meta.state == SessionState::Running {
-        if let Some((_, name, hint)) = active.last() {
-            (name.clone(), hint.clone())
-        } else {
-            (last_label, last_detail)
-        }
-    } else {
-        (None, None)
-    };
-
-    let elapsed_seconds = chrono::DateTime::parse_from_rfc3339(&meta.started_at).ok().map(|start| {
-        let end = if meta.state == SessionState::Running {
-            chrono::Utc::now()
-        } else {
-            chrono::DateTime::parse_from_rfc3339(&meta.updated_at)
-                .map(|t| t.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|_| chrono::Utc::now())
-        };
-        (end - start.with_timezone(&chrono::Utc)).num_seconds().max(0) as u64
-    });
-
-    SessionProgress {
-        step_count: seen.len(),
-        active_steps: if meta.state == SessionState::Running { active.len() } else { 0 },
-        completed_steps: completed.len(),
-        current_label,
-        current_detail,
-        started_at: trim_opt(Some(&meta.started_at)).map(str::to_string),
-        elapsed_seconds,
-    }
+    let mut acc = ProgressAccumulator::default();
+    acc.ingest(&events);
+    acc.snapshot(meta)
 }

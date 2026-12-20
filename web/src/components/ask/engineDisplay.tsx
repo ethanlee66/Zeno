@@ -1,11 +1,24 @@
 import { useId, type ReactNode } from "react";
 import { Cpu, Zap } from "lucide-react";
 import { tr } from "../../i18n";
-import type { ChatEngineOption, ChatPermissionMode } from "../../types";
+import type { ChatEngineOption, ChatEnginePref, ChatEngines, ChatPermissionMode } from "../../types";
+
+export const normalizeChatPermissionMode = (mode?: string | null): ChatPermissionMode =>
+  mode === "full_access" ? "full_access" : mode === "review" ? "review" : "sandbox";
+
+/** True when the active Ask Zeno engine supports live in-flight message steering without killing the turn (`claude`, `fast_brain`). */
+export function engineSupportsLiveSteer(
+  pref: ChatEnginePref | null | undefined,
+  engines: ChatEngines | null | undefined,
+): boolean {
+  const effective = pref ?? engines?.default ?? null;
+  if (!effective) return false;
+  return effective.engine === "fast_brain" || (effective.engine === "local_cli" && effective.provider === "claude");
+}
 
 /** `zh` is the localized one-word description (field name kept for existing callers). */
 export interface EffortDisplay { id: string; label: string; shortLabel?: string; zh: string; dotColor: string; glowColor: string; }
-export interface AccessBoundaryInfo { shortLabel: string; detail: string; tone: "approval" | "readonly" | "fast" | "full_access"; }
+export interface AccessBoundaryInfo { shortLabel: string; detail: string; tone: "sandbox" | "approval" | "readonly" | "fast" | "full_access"; }
 interface ModelLabelEntry { display: string; short: string; }
 
 const EFFORT_ROWS: Array<[string, string, string, string, string]> = [
@@ -64,13 +77,22 @@ export function formatModelDisplay(model: string, providerLabel?: string): Model
 
 export function formatTriggerLabel(opt: ChatEngineOption | undefined, model: string): string {
   const t = model.trim(), te = tr().ask.engine;
-  if (!t) return !opt ? te.default : te.providerDefault(opt.provider === "claude" ? "Claude" : opt.provider === "agy" ? "Antigravity" : opt.label);
+  if (!t) {
+    if (!opt) return te.default;
+    const p = opt.provider === "claude" ? "Claude" : opt.provider === "agy" ? "Antigravity" : opt.provider === "codex" ? "Codex" : opt.provider === "opencode" ? "OpenCode" : opt.label;
+    return te.providerDefault(p);
+  }
   return formatModelDisplay(t, opt?.label).short;
 }
 
-export const formatChatPermissionMode = (mode?: ChatPermissionMode): string => (mode === "full_access" ? tr().ask.engine.permFull : tr().ask.engine.permReview);
+export const formatChatPermissionMode = (mode?: ChatPermissionMode): string => {
+  const t = tr().ask.engine;
+  if (mode === "full_access") return t.permFull;
+  if (mode === "review") return t.permReview;
+  return t.permSandbox;
+};
 
-export function getAccessBoundary(opt: ChatEngineOption | undefined, mode: ChatPermissionMode = "review"): AccessBoundaryInfo {
+export function getAccessBoundary(opt: ChatEngineOption | undefined, mode: ChatPermissionMode = "sandbox"): AccessBoundaryInfo {
   const t = tr().ask.engine;
   if (!opt) return { shortLabel: t.restricted, detail: t.restrictedDetail, tone: "readonly" };
   if (opt.engine === "fast_brain") return { shortLabel: t.fastShort, detail: t.fastDetail, tone: "fast" };
@@ -78,9 +100,12 @@ export function getAccessBoundary(opt: ChatEngineOption | undefined, mode: ChatP
     const detail = opt.provider === "claude" ? t.fullClaude : opt.provider === "agy" ? t.fullAgy : t.fullOther(opt.label);
     return { shortLabel: t.permFull, detail, tone: "full_access" };
   }
+  if (mode === "sandbox") {
+    return { shortLabel: t.permSandbox, detail: t.sandboxDetail(opt.label), tone: "sandbox" };
+  }
   if (opt.provider === "claude") return { shortLabel: t.permReview, detail: t.reviewClaude, tone: "approval" };
   if (opt.provider === "agy") return { shortLabel: t.permReadonly, detail: t.reviewAgy, tone: "readonly" };
-  return { shortLabel: t.restricted, detail: t.sandbox(opt.label), tone: "readonly" };
+  return { shortLabel: t.permReadonly, detail: t.sandbox(opt.label), tone: "readonly" };
 }
 
 const AGY_ARCH_PATH = [
@@ -176,6 +201,7 @@ export function ProviderIcon({ engine, provider, size = 16, className = "" }: { 
     return wrap(<Zap style={{ width: size - 1, height: size - 1 }} className="fill-amber-400/30" />, "text-amber-500", true);
   }
   const key = provider.trim().toLowerCase();
+  if (key === "fast" || key === "fast_brain") return wrap(<Zap style={{ width: size - 1, height: size - 1 }} className="fill-amber-400/30" />, "text-amber-500", true);
   if (key === "agy" || key === "antigravity") return <AntigravityGlyph size={size} />;
   if (key === "claude" || key === "claudeagent") return <ClaudeGlyph size={size} />;
   if (key === "codex" || key === "openai_compatible") return wrap(<OpenAiGlyph size={size} />);

@@ -1,7 +1,7 @@
 //! Built-in Codex CLI (`codex`) task runner adapter.
 //! Uses `codex exec --json` for the initial turn and `codex exec resume <thread_id> --json` for follow-ups.
 use super::{
-    ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry, RUNNER_STRIP_ENV,
+    ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
@@ -19,10 +19,40 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock, Mutex},
+    time::SystemTime,
 };
 
 pub struct CodexRunner;
+
+type CodexCacheEntry = (PathBuf, Option<SystemTime>, Vec<(String, Option<String>)>);
+static CODEX_MODEL_CACHE: LazyLock<Mutex<Option<CodexCacheEntry>>> = LazyLock::new(Default::default);
+
+fn cached_codex_models() -> Vec<(String, Option<String>)> {
+    let cache_path = expand("~/.codex/models_cache.json");
+    let mtime = fs::metadata(&cache_path).ok().and_then(|m| m.modified().ok());
+    if let Ok(guard) = CODEX_MODEL_CACHE.lock()
+        && let Some((prev_path, prev_mtime, items)) = guard.as_ref()
+        && prev_path == &cache_path
+        && *prev_mtime == mtime
+    {
+        return items.clone();
+    }
+    let cache = util::read_json(&cache_path);
+    let rows: Vec<CacheModelRow> = serde_json::from_value(cache["models"].clone()).unwrap_or_default();
+    let mut items = Vec::new();
+    for row in rows {
+        if row.visibility.as_deref() == Some("list")
+            && let Some(slug) = trim_opt(row.slug.as_deref())
+        {
+            items.push((slug.to_string(), row.display_name));
+        }
+    }
+    if let Ok(mut guard) = CODEX_MODEL_CACHE.lock() {
+        *guard = Some((cache_path, mtime, items.clone()));
+    }
+    items
+}
 
 fn runner_cfg(root: &Path) -> Value {
     runtime::config(root)["task_runner"]["runners"]["codex"].clone()
@@ -34,6 +64,13 @@ pub fn find_binary(root: &Path) -> Result<PathBuf> {
     if let Some(raw) = trim_opt(Some(&configured)) {
         return providers::resolve_binary(root, raw)
             .ok_or_else(|| format!("config/runtime.json 配置的 codex binary 不存在：{}", expand(raw).display()));
+    }
+    if let Some(doc) = util::read_json_opt(&root.join("config/brain.json")).ok().flatten()
+        && s(&doc["provider"]).trim().eq_ignore_ascii_case("codex")
+        && let Some(raw) = trim_opt(doc["binary"].as_str())
+    {
+        return providers::resolve_binary(root, raw)
+            .ok_or_else(|| format!("config/brain.json 配置的 codex binary 不存在：{}", expand(raw).display()));
     }
     providers::resolve_binary(root, "codex")
         .ok_or_else(|| "未找到 codex CLI（已检查 PATH 与常用目录），请先安装 Codex CLI，或在「设置 → 常规 → 网络与快捷键」补充额外 PATH，或在 config/runtime.json 配置 task_runner.runners.codex.binary".into())
@@ -78,7 +115,7 @@ fn normalize_effort(raw: &str) -> Option<&'static str> {
 }
 
 fn append_bound_mcp_args(root: &Path, meta: &ManagedSessionMeta, args: &mut Vec<String>) {
-    let Some(spec) = super::bound_mcp_spec(root, meta.domain.as_deref()) else { return };
+    let Some(spec) = super::bound_mcp_spec_for_meta(root, meta) else { return };
     let serialized = spec.args.iter().map(|a| providers::toml_string(a)).collect::<Vec<_>>().join(",");
     args.extend([
         "-c".into(), format!("mcp_servers.zeno.command={}", providers::toml_string(&spec.command)),
@@ -87,39 +124,17 @@ fn append_bound_mcp_args(root: &Path, meta: &ManagedSessionMeta, args: &mut Vec<
 }
 
 pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path) -> Vec<String> {
-    let cfg = runner_cfg(root);
-    let full_access = !meta.design_only
-        && super::effective_permission_mode(root, "codex", meta.permission_mode.as_deref()) == super::PERM_FULL_ACCESS;
-    let sandbox_cfg = trim_opt(cfg["sandbox"].as_str()).unwrap_or("workspace-write");
-    let sandbox = if meta.design_only {
-        "read-only"
-    } else if full_access {
-        "danger-full-access"
-    } else if sandbox_cfg == "danger-full-access" {
-        "workspace-write"
-    } else {
-        sandbox_cfg
-    };
     let effort = meta.model_options.get("reasoningEffort")
         .or_else(|| meta.model_options.get("effort"))
         .and_then(|v| normalize_effort(v));
 
-    let approve_for_me = !meta.design_only && !full_access && sandbox == "workspace-write" && cfg["approve_for_me"].as_bool().unwrap_or(true);
-
     let mut args = vec![bin.to_string_lossy().into_owned(), "exec".into()];
     if let Some(tid) = trim_opt(meta.native_session_id.as_deref()) {
-        // `codex exec resume` has no `-s` / `--approve-for-me`; pass the same policy as config overrides
-        // (`--approve-for-me` == approvals_reviewer="auto_review" + approval_policy="on-request" + workspace-write).
-        // When `full_access` is active, both `exec` and `exec resume` accept `--dangerously-bypass-approvals-and-sandbox`.
         args.extend(["resume".into(), tid.into(), "--json".into()]);
-        if full_access {
-            args.push("--dangerously-bypass-approvals-and-sandbox".into());
+        if meta.design_only {
+            args.extend(["-c".into(), "sandbox_mode=\"read-only\"".into()]);
         } else {
-            args.extend(["-c".into(), format!("sandbox_mode=\"{sandbox}\"")]);
-            if approve_for_me {
-                args.extend(["-c".into(), "approvals_reviewer=\"auto_review\"".into()]);
-                args.extend(["-c".into(), "approval_policy=\"on-request\"".into()]);
-            }
+            args.push("--dangerously-bypass-approvals-and-sandbox".into());
         }
         if meta.workspace_kind == crate::task_session::SESSION_DIR {
             args.push("--skip-git-repo-check".into());
@@ -132,13 +147,10 @@ pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path
     }
 
     args.extend(["--json".into(), "-C".into(), meta.workspace_path.clone()]);
-    if full_access {
-        args.push("--dangerously-bypass-approvals-and-sandbox".into());
-    } else if approve_for_me {
-        // `--approve-for-me` implies `workspace-write` sandbox and conflicts with `-s`/`--sandbox` in codex CLI.
-        args.push("--approve-for-me".into());
+    if meta.design_only {
+        args.extend(["-s".into(), "read-only".into()]);
     } else {
-        args.extend(["-s".into(), sandbox.into()]);
+        args.push("--dangerously-bypass-approvals-and-sandbox".into());
     }
     if meta.workspace_kind == crate::task_session::SESSION_DIR {
         args.push("--skip-git-repo-check".into());
@@ -200,26 +212,55 @@ pub fn execute_turn(
     root: &Path,
     meta: &ManagedSessionMeta,
     prompt: &str,
+    stdout_log: &Path,
+    stderr_log: &Path,
+    recorder: &Arc<SessionEventRecorder>,
+) -> Result<TurnOutput> {
+    execute_turn_with_env(root, meta, prompt, stdout_log, stderr_log, recorder, None)
+}
+
+pub fn execute_turn_with_env(
+    root: &Path,
+    meta: &ManagedSessionMeta,
+    prompt: &str,
     _stdout_log: &Path,
     stderr_log: &Path,
     recorder: &Arc<SessionEventRecorder>,
+    transient_env: Option<&BTreeMap<String, String>>,
 ) -> Result<TurnOutput> {
     let bin = find_binary(root)?;
     let args = build_turn_args(root, meta, &bin);
     let cwd = PathBuf::from(&meta.workspace_path);
-    let timeout = managed_cli::timeout_secs(root) as f64;
-    let rec = Arc::clone(recorder);
-    let ctl = runtime::RunControl {
-        on_stdout_line: Some(Arc::new(move |line: &str| { rec.on_stdout_line(line); true })),
-        ..Default::default()
-    };
-    let out = runtime::run_controlled(root, &args, timeout, Some(&cwd), Some(prompt), &BTreeMap::new(), RUNNER_STRIP_ENV, &ctl);
+    let (mut env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
+    if let Some(extra) = transient_env {
+        for (k, v) in extra {
+            env.insert(k.clone(), v.clone());
+        }
+    }
+    let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
+        runtime::run_controlled(root, &args, 0.0, Some(&cwd), Some(prompt), &env, strip_env, ctl)
+    });
     let _ = fs::write(stderr_log, &out.stderr);
+    let usage = providers::cli_usage("codex", &out.stdout);
+    let resolved_model = meta.model.clone();
     let parsed = parse_codex_jsonl(&out.stdout);
     let fallback_text = parsed.text.or_else(|| {
         let t = out.stdout.trim();
         (!t.is_empty() && !t.starts_with('{')).then(|| t.to_string())
     });
+    if out.code == runtime::CANCELLED_EXIT_CODE
+        || managed_cli::is_turn_cancelled(root, &meta.session_id, meta.turn_count.max(1))
+    {
+        return Ok(TurnOutput {
+            ok: false,
+            cancelled: true,
+            native_session_id: parsed.thread_id,
+            assistant_text: fallback_text,
+            error: None,
+            usage,
+            resolved_model,
+        });
+    }
     if out.code != 0 || parsed.turn_failed || (parsed.err.is_some() && !parsed.saw_turn_completed && fallback_text.is_none()) {
         let detail = parsed.err.unwrap_or_else(|| {
             let raw = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
@@ -227,16 +268,22 @@ pub fn execute_turn(
         });
         return Ok(TurnOutput {
             ok: false,
+            cancelled: false,
             native_session_id: parsed.thread_id,
             assistant_text: fallback_text,
             error: Some(format!("codex exec 失败（exit {}）：{detail}", out.code)),
+            usage,
+            resolved_model,
         });
     }
     Ok(TurnOutput {
         ok: true,
+        cancelled: false,
         native_session_id: parsed.thread_id,
         assistant_text: fallback_text,
         error: None,
+        usage,
+        resolved_model,
     })
 }
 
@@ -266,12 +313,8 @@ impl TaskRunner for CodexRunner {
         for item in runner_cfg(root)["models"].as_array().into_iter().flatten() {
             push_model(&mut models, &s(item), None);
         }
-        let cache = util::read_json(&expand("~/.codex/models_cache.json"));
-        let rows: Vec<CacheModelRow> = serde_json::from_value(cache["models"].clone()).unwrap_or_default();
-        for row in rows {
-            if row.visibility.as_deref() == Some("list") && let Some(slug) = trim_opt(row.slug.as_deref()) {
-                push_model(&mut models, slug, row.display_name.as_deref());
-            }
+        for (slug, display_name) in cached_codex_models() {
+            push_model(&mut models, &slug, display_name.as_deref());
         }
         if models.is_empty() {
             for slug in ["gpt-5.4", "gpt-5.3-codex", "o3"] {
@@ -301,5 +344,9 @@ impl TaskRunner for CodexRunner {
 
     fn send_followup(&self, root: &Path, session_id: &str, message: &str) -> Result<Value> {
         managed_cli::send_followup(root, session_id, message)
+    }
+
+    fn stop_session(&self, root: &Path, session_id: &str) -> Result<Value> {
+        managed_cli::stop_session(root, session_id)
     }
 }

@@ -8,7 +8,8 @@ const brain = {
     workspace_auto: { label: "Workspace auto", hint: "May edit files directly inside the workspace" },
   },
   chatPerm: {
-    review: { label: "Ask each time", hint: "Approve sensitive actions one by one (Antigravity is read-only by default)" },
+    sandbox: { label: "Workspace sandbox", hint: "Read/edit code in isolated worktree branches and run tests without popups; blocks secret & control files" },
+    review: { label: "Ask each time", hint: "Approve sensitive actions one by one (non-Claude runners stay read-only + Zeno MCP)" },
     full_access: { label: "Full access", hint: "Read/write files, run commands and use the network without approval" },
   },
   picker: {

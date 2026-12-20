@@ -13,12 +13,13 @@ import {
 import { SPRING_SNAPPY } from "../utils/motion";
 import {
   hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isImeComposing,
-  isMacPlatform, isPlainSingleKey, isPrimaryMod, shortcutHint, useSingleKeyShortcuts,
+  isMacPlatform, isModShift, isPlainSingleKey, isPrimaryMod, shortcutHint, useSingleKeyShortcuts,
 } from "../utils/shortcuts";
 import { attentionCounts, snoozePreset, type AttentionKind } from "../utils/todoMeta";
 import { todoKey, useTodoActions, type PatchTodoFn, type ReplaceTodosFn, type ToastFn } from "../utils/useTodoActions";
 import { DetailPane } from "./DetailPane";
-import type { TodoAdeComposerHandle } from "./todo-workbench/TodoAdeComposer";
+import type { AgentSessionHandle } from "./session";
+import type { TodoDraftSectionHandle } from "./todo-workbench/TodoDraftSection";
 import { EmptyLine, FirstStepsEmpty, InboxZeroCelebration, QueueRow, QueueSection, type RowFx } from "./TodayQueueParts";
 import { Button, Dialog, DialogDescription, DialogTitle, ResizeHandle, Select, SheetContent, Tooltip, useResizableWidth, type SelectOption } from "./ui";
 
@@ -32,8 +33,6 @@ function useMediaQuery(query: string): boolean {
   }, [query]);
   return match;
 }
-
-export { hasOpenOverlay, isEditableTarget as isEditable } from "../utils/shortcuts";
 
 const formatMonthDay = (now: Date) => tr().todos.monthDay(now.getMonth() + 1, now.getDate());
 
@@ -103,7 +102,8 @@ export function TodayCockpit({
   const cockpitRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLDivElement>(null);
-  const composerRef = useRef<TodoAdeComposerHandle | null>(null);
+  const composerRef = useRef<AgentSessionHandle | null>(null);
+  const draftRef = useRef<TodoDraftSectionHandle | null>(null);
   const queueResize = useResizableWidth({ storageKey: "zeno.layout.cockpitQueueWidth", defaultWidth: 416, min: 300, max: 680, containerRef: cockpitRef, minSiblingWidth: 360 });
   const resetQueueWidth = queueResize.reset;
   useEffect(() => { if (layoutResetNonce > 0) resetQueueWidth(); }, [layoutResetNonce, resetQueueWidth]);
@@ -245,7 +245,16 @@ export function TodayCockpit({
 
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e: KeyboardEvent) => {
-    if (!keyboardEnabled || e.defaultPrevented || isImeComposing(e) || isEditableTarget(e.target) || hasOpenOverlay()) return;
+    if (!keyboardEnabled || e.defaultPrevented || isImeComposing(e) || hasOpenOverlay()) return;
+    // `⌘⇧C` / `Ctrl+Shift+C` works anywhere on the selected todo (except when copying selected text): copies reply draft & marks done.
+    if (isModShift(e) && e.code === "KeyC" && !e.repeat && !hasTextSelection() && selected?.kind === "todo") {
+      if (todoActions.busyKey !== todoKey(selected.todo)) {
+        e.preventDefault();
+        void draftRef.current?.copyAndComplete();
+      }
+      return;
+    }
+    if (isEditableTarget(e.target)) return;
     const k = e.key;
 
     // Safe modifier combos (always enabled, immune to accidental typing / IME)
@@ -265,6 +274,10 @@ export function TodayCockpit({
         void snoozeTodo(selected.todo, snoozePreset("tomorrow"), selected.key);
         return;
       }
+      if (isAltOnly(e) && e.code === "KeyE") {
+        if (draftRef.current?.focusDraft()) e.preventDefault();
+        return;
+      }
     }
 
     // Safe navigation keys
@@ -280,6 +293,10 @@ export function TodayCockpit({
     if (e.code === "KeyR" && !e.repeat && !hasTextSelection() && selected?.kind === "todo") {
       e.preventDefault();
       composerRef.current?.focus();
+      return;
+    }
+    if (e.code === "KeyE" && !e.repeat && !hasTextSelection() && selected?.kind === "todo") {
+      if (draftRef.current?.focusDraft()) e.preventDefault();
       return;
     }
 
@@ -326,7 +343,7 @@ export function TodayCockpit({
 
   const detail = (
     <DetailPane
-      entity={detailEntity} now={now} data={data} detailRef={detailRef} composerRef={composerRef}
+      entity={detailEntity} now={now} data={data} detailRef={detailRef} composerRef={composerRef} draftRef={draftRef}
       segment={segment}
       busyTodo={detailEntity ? todoActions.busyKey === todoKey(detailEntity.todo) : false}
       canStepPrev={selectedIdx > 0}

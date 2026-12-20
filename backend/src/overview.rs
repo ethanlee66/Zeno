@@ -216,16 +216,22 @@ fn workbench_summaries(root: &Path, reg: &crate::config::Domains, todos: &Value)
             entry["finished_at"] = ses["finished_at"].clone();
         }
         if att_root.join(&d.id).is_dir() {
-            for item in todos[&d.id].as_array().into_iter().flatten() {
-                if item["done"] == true || item["rejected"] == true { continue; }
-                let tid = s(&item["id"]);
-                if tid.is_empty() { continue; }
-                let has_att = std::iter::once(format!("upload:{tid}"))
-                    .chain(item["source_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string))
-                    .any(|sid| !crate::attachments::list(root, &d.id, &sid).items.is_empty());
-                if has_att {
-                    let entry = dom_map.entry(tid).or_insert_with(|| json!({"open_draft_count": 0}));
-                    entry["has_attachments"] = json!(true);
+            let existing_digests = crate::attachments::existing_source_digests(root, &d.id);
+            if !existing_digests.is_empty() {
+                for item in todos[&d.id].as_array().into_iter().flatten() {
+                    if item["done"] == true || item["rejected"] == true { continue; }
+                    let tid = s(&item["id"]);
+                    if tid.is_empty() { continue; }
+                    let has_att = std::iter::once(format!("upload:{tid}"))
+                        .chain(item["source_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string))
+                        .any(|sid| {
+                            existing_digests.contains(&crate::attachments::source_digest(&sid))
+                                && crate::attachments::has_stored_items(root, &d.id, &sid)
+                        });
+                    if has_att {
+                        let entry = dom_map.entry(tid).or_insert_with(|| json!({"open_draft_count": 0}));
+                        entry["has_attachments"] = json!(true);
+                    }
                 }
             }
         }

@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
-import { AlarmClock, ChevronRight, Inbox, Paperclip, Plus, Settings2 } from "lucide-react";
-import { settingsSectionRequest } from "../configBus";
+import { AlarmClock, ChevronRight, Inbox, MessageSquareText, Paperclip, Plus, Settings2 } from "lucide-react";
+import { conversationalSetupRequest, settingsSectionRequest } from "../configBus";
 import { DOM_CLS, domainBadgeInfo, domStyle, useDomains } from "../domains";
 import type { DomainId, TodoItem, TodoWorkbenchSummary } from "../types";
 import { tr, useT } from "../i18n";
@@ -101,6 +101,9 @@ export function FirstStepsEmpty({ onOpenQuickAdd }: { onOpenQuickAdd: () => void
         <p className="text-xs leading-relaxed text-stone-400">{te.body}</p>
       </div>
       <div className="w-full space-y-1.5">
+        <button type="button" onClick={() => conversationalSetupRequest.emit(undefined)} className={`${step} transition hover:border-brand/50 hover:text-stone-900`}>
+          <MessageSquareText className="h-3.5 w-3.5 shrink-0 text-brand" /><span className="min-w-0 flex-1 font-medium text-stone-800">{te.chatSetup}</span><ChevronRight className="h-3.5 w-3.5 shrink-0 text-stone-300" />
+        </button>
         <button type="button" onClick={onOpenQuickAdd} className={`${step} transition hover:border-border-strong hover:text-stone-900`}>
           <Plus className="h-3.5 w-3.5 shrink-0 text-stone-400" /><span className="min-w-0 flex-1">{te.quickAdd}</span><Kbd>N</Kbd>
         </button>

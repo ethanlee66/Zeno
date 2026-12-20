@@ -99,7 +99,11 @@ pub fn handle(api: &mut Api, msg: &Value) -> Option<Value> {
                 let req = params["protocolVersion"].as_str().unwrap_or("2024-11-05");
                 let version = if PROTOCOLS.contains(&req) { req } else { PROTOCOLS[0] };
                 let loc = crate::runtime::locale(&api.root);
-                let domains = api.todos.registry()?.domains.iter().map(|d| format!("{} = {}", d.id, d.label)).collect::<Vec<_>>().join(prompts::text(loc, "mcp.domain_sep"));
+                let domains = match api.todos.registry() {
+                    Ok(reg) => reg.domains.iter().map(|d| format!("{} = {}", d.id, d.label)).collect::<Vec<_>>().join(prompts::text(loc, "mcp.domain_sep")),
+                    Err(_) if crate::demo::is_first_run(&api.root) => prompts::text(loc, "mcp.first_run_domains").into(),
+                    Err(e) => return Err(e.into()),
+                };
                 let instructions = init_instructions(loc, &domains, tools::is_chat_run(api));
                 Ok(json!({
                     "protocolVersion": version,
@@ -259,7 +263,8 @@ mod tests {
         assert!(names(&mut api).contains(&"zeno_sync".to_string()));
         api.mcp_binding = binding::McpBinding::default();
 
-        let chat: Vec<String> = full.iter().filter(|n| !schema::CHAT_HIDDEN_TOOLS.contains(&n.as_str())).cloned().collect();
+        let mut chat: Vec<String> = full.iter().filter(|n| !schema::CHAT_HIDDEN_TOOLS.contains(&n.as_str())).cloned().collect();
+        chat.extend(["zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source"].map(String::from));
         let refused = |v: &Value| v["ok"] == false && s(&v["error"]).contains("Ask Zeno 对话不可调用");
         let instructions = |api: &mut Api| s(&handle(api, &json!({"id": 1, "method": "initialize", "params": {}})).unwrap()["result"]["instructions"]);
         // agy chat (env marker + env session) and claude chat (--actor chat + --chat-session).
@@ -867,5 +872,226 @@ mod tests {
 
         let todo = crate::todos::Todos::new(r).get("work", &tid).unwrap().unwrap();
         assert_eq!(todo.details.iter().filter(|l| l.contains("工作台进展")).count(), 1, "workbench child line replaced idempotently: {:?}", todo.details);
+    }
+
+    #[test]
+    fn first_run_chat_mcp_initializes_and_configures_domains_and_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        crate::root_init::init_root(r, Some(Locale::ZhCn)).unwrap();
+        assert!(crate::demo::is_first_run(r));
+
+        let mut api = Api::new(r);
+        api.mcp_actor = McpActor { actor: "chat".into(), session: "main".into(), ..Default::default() };
+
+        // 1. initialize & tools/list succeed on a fresh root with no config/domains.json and no empty JSON Schema enums.
+        let init = handle(&mut api, &json!({"id": 1, "method": "initialize", "params": {}})).unwrap();
+        assert!(s(&init["result"]["instructions"]).contains("zeno_configure_domains"), "{init}");
+        let tools_res = handle(&mut api, &json!({"id": 2, "method": "tools/list"})).unwrap();
+        let tools_str = tools_res.to_string();
+        assert!(!tools_str.contains("\"enum\":[]"), "empty JSON schema enum breaks LLM tool definitions: {tools_str}");
+
+        // 2. Non-chat / webhook runs are refused setup mutations.
+        let mut bg = Api::new(r);
+        assert_eq!(call(&mut bg, "zeno_configure_domains", json!({"domains": [{"id": "work"}]}))["ok"], false);
+        let mut hook = Api::new(r);
+        hook.mcp_actor = McpActor { actor: "chat".into(), session: "hook-work-123".into(), ..Default::default() };
+        assert_eq!(call(&mut hook, "zeno_get_setup", json!({}))["ok"], false);
+
+        // 3. Chat run inspects setup, creates domains, and configures a source without raw secrets.
+        let st = call(&mut api, "zeno_get_setup", json!({}));
+        assert_eq!((&st["ok"], &st["first_run"], &st["domains"]), (&json!(true), &json!(true), &json!([])));
+        let doms = call(&mut api, "zeno_configure_domains", json!({
+            "domains": [{"id": "work", "label": "工作"}, {"id": "personal", "label": "个人", "is_default": true}]
+        }));
+        assert_eq!(doms["ok"], true, "{doms}");
+        assert!(!crate::demo::is_first_run(r));
+        let src = call(&mut api, "zeno_configure_source", json!({
+            "domain": "work", "kind": "github", "auto_import_credential": false,
+            "config": {"repos": ["acme/core"]}
+        }));
+        assert_eq!(src["ok"], true, "{src}");
+    }
+
+    #[test]
+    fn todo_ade_prepare_worktree_attaches_live_branch_keeps_cwd_and_blocks_cross_domain() {
+        let root = root_work_personal();
+        let r = root.path();
+
+        let init_git_repo = |dir: &std::path::Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            let git = |args: &[&str]| {
+                let mut v = vec!["git".to_string(), "-C".into(), dir.to_string_lossy().into_owned()];
+                v.extend(args.iter().map(|s| (*s).to_string()));
+                let out = crate::runtime::run(r, &v, 10.0, None, None);
+                assert_eq!(out.code, 0, "git {args:?} failed: {}", out.stderr);
+            };
+            git(&["init", "-b", "main"]);
+            git(&["config", "user.email", "test@example.com"]);
+            git(&["config", "user.name", "Test"]);
+            std::fs::write(dir.join("lib.rs"), "pub fn timeout() -> u64 { 5 }\n").unwrap();
+            git(&["add", "lib.rs"]);
+            git(&["commit", "-m", "initial"]);
+        };
+
+        let work_repo = r.join("repos/work-gateway");
+        let direct_dir = r.join("repos/work-scripts");
+        let personal_repo = r.join("repos/personal-blog");
+        init_git_repo(&work_repo);
+        init_git_repo(&personal_repo);
+        std::fs::create_dir_all(&direct_dir).unwrap();
+        std::fs::write(direct_dir.join("run.sh"), "echo ok\n").unwrap();
+
+        std::fs::write(
+            r.join("config/projects.yaml"),
+            format!(
+                "domains:\n  work:\n    active_projects:\n      - name: gateway\n        path: \"{}\"\n      - name: scripts\n        path: \"{}\"\n        edit_mode: direct\n  personal:\n    active_projects:\n      - name: blog\n        path: \"{}\"\n",
+                work_repo.display(),
+                direct_dir.display(),
+                personal_repo.display(),
+            ),
+        )
+        .unwrap();
+
+        // Configure a fake claude binary so Todo ADE starts a managed CLI session in `session_dir` with 0 git overhead.
+        let bin_dir = r.join("fake-bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let log_args = r.join("claude-args.log");
+        let claude_bin = bin_dir.join("claude");
+        std::fs::write(
+            &claude_bin,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\ncat >/dev/null\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-ade-99\"}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"claude-ade-99\",\"result\":\"ok\"}}'\n",
+                log_args.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&claude_bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&claude_bin, perms).unwrap();
+        }
+        crate::util::write_json(
+            &r.join("config/runtime.json"),
+            &json!({"task_runner": {"active": "claude", "runners": {"claude": {"binary": claude_bin}}}}),
+        )
+        .unwrap();
+
+        let tid = s(&crate::todos::Todos::new(r).add("work", "triage", "P1", "排查并修复 gateway 超时", &json!({})).unwrap()["todo"]["id"]);
+        let (code, started) = crate::proposals::todo_ade_send(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "message": "先读一下 gateway 代码确认超时配置",
+        })).unwrap();
+        assert_eq!(code, 200, "{started}");
+        let pid = s(&started["proposal"]["id"]);
+        let sid = s(&started["proposal"]["receipt"]["session_id"]);
+        assert_eq!(started["proposal"]["payload"]["workspace_kind"], "session_dir");
+
+        // Prompt lists domain repos + `zeno_prepare_worktree` instruction, and no worktree exists yet.
+        let p_doc = crate::proposals::read_proposal(r, "work", &pid).unwrap().unwrap();
+        let initial_cwd = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap().workspace_path;
+        assert!(!crate::runners::worktree_mgr::session_worktree_slot(r, &sid).exists());
+
+        // Turn 1 runs without calling zeno_prepare_worktree -> slot is granted to claude and auto-cleaned afterwards.
+        let w1 = crate::runners::run_worker(r, &sid).unwrap();
+        assert_eq!(w1["ok"], true, "{w1}");
+        let args_logged = std::fs::read_to_string(&log_args).unwrap();
+        assert!(args_logged.contains("mcp__zeno__zeno_prepare_worktree"), "{args_logged}");
+        assert!(args_logged.contains(&work_repo.to_string_lossy().into_owned()), "{args_logged}");
+        assert!(!crate::runners::worktree_mgr::session_worktree_slot(r, &sid).exists(), "empty slot removed after turn");
+
+        // Now simulate the bound MCP server calling `zeno_prepare_worktree` during a coding turn.
+        let mut api = Api::new(r);
+        assert_eq!(call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "gateway"}))["ok"], false, "unbound call refused");
+
+        api.mcp_binding = binding::McpBinding::explicit("work", binding::PERM_TODO_ADE)
+            .with_session(Some(&sid), Some(&pid));
+        assert!(s(&call(&mut api, "zeno_prepare_worktree", json!({"domain": "personal", "repo": "blog"}))["error"]).contains("严禁串域"));
+        assert_eq!(call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "blog"}))["ok"], false, "other domain repo rejected");
+
+        // Direct-edit folder returns mode=direct without creating a git worktree.
+        let direct_res = call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "scripts"}));
+        assert_eq!((&direct_res["ok"], &direct_res["mode"]), (&json!(true), &json!("direct")), "{direct_res}");
+
+        // Git repo checks out an isolated worktree in `<worktree_root>/<sid>/`, updates proposal & meta, keeps `cwd` intact!
+        let wt_res = call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "gateway"}));
+        assert_eq!((&wt_res["ok"], &wt_res["mode"], &wt_res["reused"]), (&json!(true), &json!("worktree"), &json!(false)), "{wt_res}");
+        let wt_path = s(&wt_res["worktree_path"]);
+        let branch = s(&wt_res["branch"]);
+        assert!(std::path::Path::new(&wt_path).join("lib.rs").is_file());
+        assert!(branch.starts_with("zeno/"), "{branch}");
+
+        // Second call for the same repo is idempotent.
+        let wt_reuse = call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "gateway"}));
+        assert_eq!((&wt_reuse["ok"], &wt_reuse["reused"], &wt_reuse["worktree_path"]), (&json!(true), &json!(true), &json!(wt_path)));
+
+        let meta_after = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap();
+        assert_eq!(meta_after.workspace_path, initial_cwd, "cwd stays pinned so --resume never breaks");
+        assert_eq!(meta_after.effective_worktree_path().as_deref(), Some(wt_path.as_str()));
+        assert_eq!(meta_after.branch.as_deref(), Some(branch.as_str()));
+
+        let prop_after = crate::proposals::read_proposal(r, "work", &pid).unwrap().unwrap();
+        assert_eq!(prop_after.payload.workspace_kind, "worktree");
+        assert_eq!(prop_after.receipt.as_ref().unwrap().worktree_path.as_deref(), Some(wt_path.as_str()));
+        assert_eq!(prop_after.receipt.as_ref().unwrap().branch.as_deref(), Some(branch.as_str()));
+        assert_ne!(prop_after.content_hash, p_doc.content_hash);
+
+        // Follow-up turn via `todo_ade_send` continues the SAME session (`mode == "followup"`) with `--resume`!
+        let (c2, f2) = crate::proposals::todo_ade_send(r, &json!({
+            "domain": "work",
+            "todo_id": tid,
+            "proposal_id": pid,
+            "message": "把 timeout 改成 30 并跑测试",
+        })).unwrap();
+        assert_eq!((c2, f2["mode"].as_str()), (200, Some("followup")), "{f2}");
+        let w2 = crate::runners::run_worker(r, &sid).unwrap();
+        assert_eq!(w2["ok"], true, "{w2}");
+        let args_after = std::fs::read_to_string(&log_args).unwrap();
+        assert!(args_after.contains("--resume claude-ade-99"), "{args_after}");
+        assert!(std::path::Path::new(&wt_path).is_dir(), "non-empty worktree slot is preserved after turn");
+
+        // Multi-repo `zeno_prepare_worktree`: calling a direct-edit directory does NOT clobber `gateway`'s worktree,
+        // checking out a second git repo (`billing`) tracks BOTH worktrees in `/api/worktrees`, and re-calling `gateway` reuses `wt_path`!
+        let billing_repo = r.join("repos/billing");
+        init_git_repo(&billing_repo);
+        std::fs::write(
+            r.join("config/projects.yaml"),
+            format!(
+                "domains:\n  work:\n    active_projects:\n      - name: gateway\n        path: '{}'\n      - name: scripts\n        path: '{}'\n        edit_mode: direct\n      - name: billing\n        path: '{}'\n  personal:\n    active_projects:\n      - name: blog\n        path: '{}'\n",
+                work_repo.display(),
+                direct_dir.display(),
+                billing_repo.display(),
+                personal_repo.display()
+            ),
+        )
+        .unwrap();
+
+        let direct_again = call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "scripts"}));
+        assert_eq!((&direct_again["ok"], &direct_again["mode"]), (&json!(true), &json!("direct")));
+        let meta_mid = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap();
+        assert_eq!(meta_mid.effective_worktree_path().as_deref(), Some(wt_path.as_str()), "direct edit must not clobber gateway worktree");
+        let prop_mid = crate::proposals::read_proposal(r, "work", &pid).unwrap().unwrap();
+        assert_eq!(prop_mid.receipt.as_ref().unwrap().worktree_path.as_deref(), Some(wt_path.as_str()));
+
+        let wt_billing = call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "billing"}));
+        assert_eq!((&wt_billing["ok"], &wt_billing["mode"], &wt_billing["reused"]), (&json!(true), &json!("worktree"), &json!(false)), "{wt_billing}");
+        let billing_wt_path = s(&wt_billing["worktree_path"]);
+        assert_ne!(billing_wt_path, wt_path);
+
+        let wt_gateway_reused = call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "gateway"}));
+        assert_eq!((&wt_gateway_reused["ok"], &wt_gateway_reused["reused"], &wt_gateway_reused["worktree_path"]), (&json!(true), &json!(true), &json!(wt_path)));
+
+        let (wcode, wdoc) = crate::worktrees::api(r, "work", true).unwrap();
+        assert_eq!(wcode, 200);
+        let linked_for_prop: Vec<&Value> = wdoc["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["linked"]["proposal_id"] == pid)
+            .collect();
+        assert_eq!(linked_for_prop.len(), 2, "both gateway and billing worktrees must stay linked: {wdoc}");
     }
 }

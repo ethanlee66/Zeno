@@ -401,6 +401,37 @@ pub fn list(root: &Path, domain: &str, source_id: &str) -> SourceAttachments {
     out
 }
 
+/// Directory names (`source_digest(source_id)`) present under `state/attachments/<domain>/`, allowing callers such as
+/// `/api/overview` to skip non-existent source directories with a single `read_dir` per domain.
+pub fn existing_source_digests(root: &Path, domain: &str) -> std::collections::HashSet<String> {
+    if !valid_dir_name(domain) { return std::collections::HashSet::new(); }
+    fs::read_dir(base(root).join(domain))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .collect()
+}
+
+/// Fast existence check for at least one valid stored attachment of `source_id` in `domain` (short-circuits on the
+/// first valid `.meta.json` sidecar without reading remaining metadata files or `manifest.json`).
+pub fn has_stored_items(root: &Path, domain: &str, source_id: &str) -> bool {
+    let sid = source_id.trim();
+    if sid.is_empty() || !valid_dir_name(domain) { return false; }
+    let dir = domain_source_dir(root, domain, sid);
+    fs::read_dir(&dir).into_iter().flatten().flatten().any(|e| {
+        let Some(name) = e.file_name().to_str().map(str::to_string) else { return false };
+        let Some(sha) = name.strip_suffix(META_SUFFIX).filter(|s| valid_attachment_id(s)) else { return false };
+        let path = e.path();
+        if !fs::symlink_metadata(&path).is_ok_and(|md| md.is_file()) { return false; }
+        let Some(m) = util::read_typed::<Meta>(&path).ok().flatten() else { return false };
+        m.source_id == sid
+            && m.sha256 == sha
+            && valid_ext(&m.ext)
+            && fs::symlink_metadata(blob_path(&dir, &m)).is_ok_and(|md| md.is_file() && md.len() == m.size)
+    })
+}
+
 /// One stored file of `source_id` in `domain` by content hash: only from `state/attachments/<domain>/`, regular
 /// file, recorded size. The caller re-checks the hash when copying.
 pub fn lookup(root: &Path, domain: &str, source_id: &str, attachment_id: &str) -> Option<(Meta, PathBuf)> {

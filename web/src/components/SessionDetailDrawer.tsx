@@ -1,8 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertCircle, Bot, Brain, CheckCircle2, ChevronRight, ExternalLink, FileCode2,
-  FileText, GitBranch, Loader2, Maximize2, Minimize2, Pencil, RefreshCw,
-  Terminal, Workflow, X,
+  AlertCircle, Bot, CheckCircle2, ChevronRight, CirclePlay, ExternalLink, FileCode2,
+  FilePenLine, FileText, GitBranch, Loader2, Maximize2, Minimize2, RefreshCw,
+  Sparkles, Workflow, X,
 } from "lucide-react";
 import { useDomains } from "../domains";
 import { useT } from "../i18n";
@@ -31,9 +31,9 @@ export interface SessionDetailDrawerProps {
 
 function StepKindIcon({ kind }: { kind: StepIconKind }) {
   if (kind === "read") return <FileText className="h-3.5 w-3.5 text-stone-500" aria-hidden="true" />;
-  if (kind === "write") return <Pencil className="h-3.5 w-3.5 text-stone-600" aria-hidden="true" />;
-  if (kind === "think") return <Brain className="h-3.5 w-3.5 text-indigo-500" aria-hidden="true" />;
-  return <Terminal className="h-3.5 w-3.5 text-stone-600" aria-hidden="true" />;
+  if (kind === "write") return <FilePenLine className="h-3.5 w-3.5 text-stone-600" aria-hidden="true" />;
+  if (kind === "think") return <Sparkles className="h-3.5 w-3.5 text-indigo-500" aria-hidden="true" />;
+  return <CirclePlay className="h-3.5 w-3.5 text-stone-600" aria-hidden="true" />;
 }
 
 /** Isolated 1-second clock tick so running timers never trigger full drawer / timeline re-renders. */
@@ -206,7 +206,7 @@ const SessionFooter = memo(function SessionFooter({
           {activeStep ? (
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-500" aria-hidden="true" />
           ) : (
-            <Brain className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
+            <Sparkles className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
           )}
           <span className="truncate">{liveActivity}</span>
         </div>

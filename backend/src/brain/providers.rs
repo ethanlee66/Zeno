@@ -54,8 +54,10 @@ pub const CATALOG: &[ProviderSpec] = &[
 
 pub fn spec(id: &str) -> Option<&'static ProviderSpec> { CATALOG.iter().find(|p| p.id == id) }
 
-pub const CHAT_PROVIDERS: &[&str] = &["claude", "agy"];
-pub const CHAT_TIMEOUT_CAP_SECONDS: u64 = 900;
+pub const STREAMING_CHAT_PROVIDERS: &[&str] = &["claude", "agy"];
+pub const CHAT_PROVIDERS: &[&str] = &["claude", "agy", "codex", "opencode"];
+/// Safety wall-clock cap applied only to unattended external inbound chat channels (Feishu bot / webhooks).
+pub const EXTERNAL_CHAT_TIMEOUT_SECONDS: u64 = 900;
 pub const CHAT_MCP_TOOL_TIMEOUT_MS: u64 = 330_000;
 pub const CHAT_PERMISSION_PROMPT_TOOL: &str = "mcp__zeno__permission_prompt";
 pub const CHAT_SECRET_PATHS: &[&str] = &[
@@ -76,13 +78,25 @@ pub(super) const STRIPPED_ENV: &[&str] = &[
 
 pub fn chat_binary(root: &Path, cfg: &BrainConfig, provider: &str) -> Option<PathBuf> {
     if !CHAT_PROVIDERS.contains(&provider) { return None; }
-    let query = if provider == cfg.provider && !cfg.binary.trim().is_empty() { cfg.binary.trim() } else { spec(provider)?.default_binary };
-    resolve_binary(root, query)
+    if provider == cfg.provider && !cfg.binary.trim().is_empty() {
+        return resolve_binary(root, cfg.binary.trim());
+    }
+    match provider {
+        "codex" => crate::runners::codex::find_binary(root).ok(),
+        "opencode" => crate::runners::opencode::find_binary(root).ok(),
+        _ => resolve_binary(root, spec(provider)?.default_binary),
+    }
 }
 
 /// `scope` is set for focused-domain chats (design §10A).
 #[derive(Clone, Debug, Default)]
-pub struct ChatAccess { pub read_dirs: Vec<PathBuf>, pub secrets: Vec<String>, pub scope: Option<ScopePaths> }
+pub struct ChatAccess {
+    pub read_dirs: Vec<PathBuf>,
+    pub writable_dirs: Vec<PathBuf>,
+    pub readonly_repos: Vec<PathBuf>,
+    pub secrets: Vec<String>,
+    pub scope: Option<ScopePaths>,
+}
 
 pub fn chat_secret_paths(root: &Path) -> Vec<String> {
     let mut out: Vec<String> = CHAT_SECRET_PATHS.iter().map(|p| (*p).into()).collect();
@@ -103,13 +117,25 @@ pub fn chat_access(root: &Path, domain: &str) -> Result<ChatAccess> {
         None => crate::todos::Todos::new(root).registry().map(|r| r.domains.into_iter().map(|d| d.id).collect()).unwrap_or_default(),
     };
     let mut read_dirs = vec![root.to_path_buf()];
+    let mut writable_dirs = vec![];
+    let mut readonly_repos = vec![];
     for id in &ids {
         for repo in crate::projects::list_for_domain(root, id).unwrap_or_default() {
             let path = PathBuf::from(&repo.path);
-            if repo.exists && path.is_dir() && !read_dirs.contains(&path) { read_dirs.push(path); }
+            if repo.exists && path.is_dir() {
+                if !read_dirs.contains(&path) { read_dirs.push(path.clone()); }
+                if repo.is_direct_edit() {
+                    if !writable_dirs.contains(&path) { writable_dirs.push(path); }
+                } else {
+                    if !readonly_repos.contains(&path) { readonly_repos.push(path.clone()); }
+                    for gd in crate::runners::worktree_mgr::repo_git_dirs(root, &path) {
+                        if !writable_dirs.contains(&gd) { writable_dirs.push(gd); }
+                    }
+                }
+            }
         }
     }
-    Ok(ChatAccess { read_dirs, secrets: chat_secret_paths(root), scope })
+    Ok(ChatAccess { read_dirs, writable_dirs, readonly_repos, secrets: chat_secret_paths(root), scope })
 }
 
 /// Current-turn chat attachments: `dir` is the run's private copy (see `chat_attachments::stage`; images and
@@ -122,6 +148,7 @@ pub struct ChatImageFile { pub path: PathBuf, pub mime: String }
 
 /// `chat_access` plus read access to this turn's staged image dir (an extra workspace dir, and an allowed read
 /// path for focused-domain scopes).
+#[cfg(test)]
 pub fn chat_turn_access(root: &Path, domain: &str, images: &ChatImages) -> Result<ChatAccess> {
     chat_turn_access_with_extra(root, domain, images, &[])
 }
@@ -196,7 +223,7 @@ fn agy_scope_rules(kind: &str, paths: &[PathBuf]) -> Vec<String> { paths.iter().
 /// Rules safe to pass as CLI flag values (claude splits flag lists on commas/whitespace); the rest go via `--settings`.
 fn flag_safe(rules: &[String]) -> Vec<String> { rules.iter().filter(|r| !r.contains(char::is_whitespace) && !r.contains(',')).cloned().collect() }
 
-fn agy_read_rules(pattern: &str, read_dirs: &[PathBuf]) -> Vec<String> {
+pub(crate) fn agy_read_rules(pattern: &str, read_dirs: &[PathBuf]) -> Vec<String> {
     let p = pattern.trim().trim_end_matches("/**");
     if let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) {
         return vec![format!("read_file({})", home_dir().join(rest).display())];
@@ -209,6 +236,15 @@ fn agy_read_rules(pattern: &str, read_dirs: &[PathBuf]) -> Vec<String> {
     read_dirs.iter().flat_map(|dir| names.iter().map(move |n| format!("read_file({})", dir.join(n).display()))).collect()
 }
 
+fn push_agy_rule_with_canon(out: &mut Vec<String>, kind: &str, path: &Path) {
+    let raw = format!("{kind}({})", path.display());
+    if !out.contains(&raw) { out.push(raw); }
+    if let Ok(canon) = util::canonicalize(path) && canon != path {
+        let cr = format!("{kind}({})", canon.display());
+        if !out.contains(&cr) { out.push(cr); }
+    }
+}
+
 pub fn agy_chat_settings(access: &ChatAccess, mode: ChatPermissionMode) -> Value {
     if mode == ChatPermissionMode::FullAccess {
         return json!({"agentMode": "", "allowNonWorkspaceAccess": true, "enableTerminalSandbox": false, "permissions": {"allow": [], "deny": []}});
@@ -218,8 +254,45 @@ pub fn agy_chat_settings(access: &ChatAccess, mode: ChatPermissionMode) -> Value
     let mut allow: Vec<String> = crate::legacy::MCP_SERVER_KEYS.iter().map(|k| format!("mcp({k}/*)")).collect();
     allow.push(format!("read_file({mcp_schema_dir})"));
     match &access.scope {
-        Some(sc) => allow.extend(agy_scope_rules("read_file", &sc.allow_read)),
-        None => allow.extend(access.read_dirs.iter().map(|d| format!("read_file({})", d.display()))),
+        Some(sc) => {
+            for d in &sc.allow_read {
+                push_agy_rule_with_canon(&mut allow, "read_file", d);
+            }
+        }
+        None => {
+            for d in &access.read_dirs {
+                push_agy_rule_with_canon(&mut allow, "read_file", d);
+            }
+        }
+    }
+    if mode == ChatPermissionMode::Sandbox {
+        for d in &access.writable_dirs {
+            push_agy_rule_with_canon(&mut allow, "read_file", d);
+            push_agy_rule_with_canon(&mut allow, "write_file", d);
+        }
+        let mut deny: Vec<String> = runtime::strings(&["execute_url(*)", "download_url(*)"]);
+        if let Some(root) = access.read_dirs.first() {
+            for rel in CHAT_PROTECTED_PATHS.iter().copied().chain(["memory"]) {
+                let clean = rel.trim_end_matches("/**");
+                push_agy_rule_with_canon(&mut deny, "write_file", &root.join(clean));
+            }
+        }
+        let scoped_deny = access.scope.iter().flat_map(|sc| {
+            agy_scope_rules("read_file", &sc.deny_read)
+                .into_iter()
+                .chain(agy_scope_rules("write_file", &sc.deny_read))
+        });
+        for rule in access.secrets.iter().flat_map(|p| {
+            let reads = agy_read_rules(p, &access.read_dirs);
+            let writes: Vec<String> = reads.iter().filter_map(|r| r.strip_prefix("read_file(").map(|rest| format!("write_file({rest}"))).collect();
+            reads.into_iter().chain(writes)
+        }).chain(scoped_deny) {
+            if !deny.contains(&rule) { deny.push(rule); }
+        }
+        return json!({
+            "toolPermission": "proceed-in-sandbox", "agentMode": "", "allowNonWorkspaceAccess": false,
+            "enableTerminalSandbox": true, "permissions": {"allow": allow, "deny": deny},
+        });
     }
     let mut deny: Vec<String> = ["write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]
         .into_iter().chain(AGY_CHAT_COMMAND_DENIES.iter().copied()).map(str::to_string).collect();
@@ -803,6 +876,7 @@ pub fn redact_secrets(raw: &str) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChatStreamEvent {
     TextDelta(String),
+    ThinkingDelta(String),
     MessageBreak,
     BlockEnd,
     ToolStart { id: String, name: String, arguments: Value },
@@ -815,6 +889,13 @@ fn sanitize_tool_text(raw: &str, max_chars: usize) -> String {
     let compact = util::clean(&util::redact_secret_patterns(raw));
     if compact.chars().count() <= max_chars { compact }
     else { util::clip(&compact, max_chars.saturating_sub(1)) }
+}
+
+fn sanitize_tool_output(raw: &str, max_chars: usize) -> String {
+    let redacted = redact_secrets(&util::redact_secret_patterns(raw));
+    let trimmed = redacted.trim();
+    if trimmed.chars().count() <= max_chars { trimmed.to_string() }
+    else { util::clip(trimmed, max_chars.saturating_sub(1)) }
 }
 
 fn is_sensitive_arg_key(key: &str) -> bool {
@@ -843,10 +924,10 @@ fn sanitize_tool_args(val: &Value) -> Value {
 }
 
 fn claude_tool_result_summary(content: &Value) -> String {
-    if let Some(text) = content.as_str() { return sanitize_tool_text(text, 180); }
+    if let Some(text) = content.as_str() { return sanitize_tool_output(text, 800); }
     let Some(arr) = content.as_array() else { return String::new() };
-    let joined = arr.iter().filter_map(|i| i.get("text").and_then(Value::as_str).or_else(|| i.as_str())).collect::<Vec<_>>().join(" ");
-    sanitize_tool_text(&joined, 180)
+    let joined = arr.iter().filter_map(|i| i.get("text").and_then(Value::as_str).or_else(|| i.as_str())).collect::<Vec<_>>().join("\n");
+    sanitize_tool_output(&joined, 800)
 }
 
 fn agy_tool_args(su: &Value) -> Value {
@@ -872,9 +953,35 @@ fn agy_tool_args(su: &Value) -> Value {
     args
 }
 
+fn unwrap_agy_mcp_call(name: String, su: &Value) -> (String, Value) {
+    let params = &su["tool_info"]["parameters"];
+    if name == "call_mcp_tool" {
+        let tool_name = [s(&params["ToolName"]), s(&params["tool_name"])]
+            .into_iter().find(|n| !n.trim().is_empty()).unwrap_or_default();
+        if !tool_name.is_empty() {
+            let server = [s(&params["ServerName"]), s(&params["server_name"])]
+                .into_iter().find(|n| !n.trim().is_empty()).unwrap_or_default();
+            let resolved = if !server.is_empty() && !tool_name.starts_with("mcp__") {
+                format!("mcp__{}__{}", server.trim(), tool_name.trim())
+            } else {
+                tool_name.trim().to_string()
+            };
+            let raw_args = params.get("Arguments").or_else(|| params.get("arguments"));
+            let parsed_args = match raw_args {
+                Some(Value::String(text)) => serde_json::from_str::<Value>(text).unwrap_or_else(|_| json!({})),
+                Some(v @ Value::Object(_)) => v.clone(),
+                _ => json!({}),
+            };
+            return (resolved, sanitize_tool_args(&parsed_args));
+        }
+    }
+    (name, agy_tool_args(su))
+}
+
 #[derive(Default)]
 struct StreamLineDecoder {
     agy_last_text_step: Option<u64>,
+    claude_saw_thinking_delta: bool,
 }
 
 impl StreamLineDecoder {
@@ -907,13 +1014,19 @@ impl StreamLineDecoder {
                         events.push(ChatStreamEvent::TextDelta(delta));
                     }
                     if state == "DONE" { events.push(ChatStreamEvent::BlockEnd); }
+                } else if matches!(step_type.as_str(), "thinking" | "thought" | "reasoning") {
+                    let delta = crate::util::first_str(su, &["text_delta", "thought_delta", "text", "content"]).unwrap_or("");
+                    if !delta.is_empty() {
+                        events.push(ChatStreamEvent::ThinkingDelta(delta.to_string()));
+                    }
+                    if state == "DONE" { events.push(ChatStreamEvent::BlockEnd); }
                 } else if step_type == "tool" || su["subagent_info"].is_object() {
                     let id = step_index.map_or_else(|| "agy-step".into(), |i| format!("agy-step-{i}"));
-                    let name = [s(&su["tool_name"]), s(&su["tool_info"]["name"])].into_iter()
+                    let raw_name = [s(&su["tool_name"]), s(&su["tool_info"]["name"])].into_iter()
                         .find(|n| !n.is_empty())
                         .unwrap_or_else(|| if su["subagent_info"].is_object() { "invoke_subagent" } else { "tool" }.into());
+                    let (name, arguments) = unwrap_agy_mcp_call(raw_name, su);
                     if name != CHAT_PERMISSION_PROMPT_TOOL {
-                        let arguments = agy_tool_args(su);
                         if state == "ACTIVE" {
                             events.extend([ChatStreamEvent::BlockEnd, ChatStreamEvent::ToolStart { id, name, arguments }]);
                         } else if !state.is_empty() {
@@ -927,7 +1040,7 @@ impl StreamLineDecoder {
                             } else if !ok {
                                 format!("状态：{state}")
                             } else {
-                                su["tool_info"]["output"].as_str().map(|o| sanitize_tool_text(o, 160))
+                                su["tool_info"]["output"].as_str().map(|o| sanitize_tool_output(o, 800))
                                     .filter(|o| !o.is_empty()).unwrap_or_else(|| "已返回".into())
                             };
                             events.push(ChatStreamEvent::ToolDone { id, name, ok, summary, arguments });
@@ -948,7 +1061,10 @@ impl StreamLineDecoder {
                 let ev = &doc["event"];
                 if is_main {
                     match ev["type"].as_str() {
-                        Some("message_start") => events.push(ChatStreamEvent::MessageBreak),
+                        Some("message_start") => {
+                            self.claude_saw_thinking_delta = false;
+                            events.push(ChatStreamEvent::MessageBreak);
+                        }
                         Some("content_block_stop" | "message_stop") => events.push(ChatStreamEvent::BlockEnd),
                         Some("content_block_start") if ev["content_block"]["type"] == "tool_use" => {
                             events.push(ChatStreamEvent::BlockEnd);
@@ -963,6 +1079,13 @@ impl StreamLineDecoder {
                             let text = s(&ev["delta"]["text"]);
                             if !text.is_empty() { events.push(ChatStreamEvent::TextDelta(text)); }
                         }
+                        Some("content_block_delta") if ev["delta"]["type"] == "thinking_delta" => {
+                            let text = s(&ev["delta"]["thinking"]);
+                            if !text.is_empty() {
+                                self.claude_saw_thinking_delta = true;
+                                events.push(ChatStreamEvent::ThinkingDelta(text));
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -976,6 +1099,11 @@ impl StreamLineDecoder {
                             let (id, name) = (s(&block["id"]), s(&block["name"]));
                             if !id.is_empty() && !name.is_empty() && name != CHAT_PERMISSION_PROMPT_TOOL {
                                 events.push(ChatStreamEvent::ToolStart { id, name, arguments: sanitize_tool_args(&block["input"]) });
+                            }
+                        } else if block["type"] == "thinking" && !self.claude_saw_thinking_delta {
+                            if let Some(t) = block["thinking"].as_str().filter(|t| !t.trim().is_empty()) {
+                                events.push(ChatStreamEvent::ThinkingDelta(t.to_string()));
+                                events.push(ChatStreamEvent::BlockEnd);
                             }
                         }
                     }
@@ -1009,6 +1137,7 @@ impl StreamLineDecoder {
     }
 }
 
+#[cfg(test)]
 pub fn stream_line_event(provider: &str, line: &str) -> (Vec<ChatStreamEvent>, bool) {
     StreamLineDecoder::default().decode(provider, line)
 }
@@ -1031,7 +1160,7 @@ fn claude_result_doc(stdout: &str) -> Option<Value> {
     claude_result_docs(stdout).pop().or_else(|| parse_last_json(stdout).filter(|doc| !is_claude_stream_line(doc)))
 }
 
-fn cli_usage(provider: &str, stdout: &str) -> TokenUsage {
+pub(crate) fn cli_usage(provider: &str, stdout: &str) -> TokenUsage {
     let mut usage = match provider {
         "claude" => claude_result_doc(stdout).map(|d| TokenUsage::from_claude_cli(&d)).unwrap_or_default(),
         "codex" => TokenUsage::from_codex_stdout(stdout),
@@ -1117,15 +1246,28 @@ pub fn parse_output_full(provider: &str, code: i32, stdout: &str, stderr: &str) 
                     let m = s(&ev["init"]["model"]);
                     if !m.is_empty() { meta.resolved_model = m; }
                     meta.set_cid(&ev["conversation_id"]);
+                    if meta.conversation_id.is_empty() { meta.set_cid(&ev["init"]["conversation_id"]); }
                 }
-                "result" if ev["result"].is_object() => { meta.set_cid(&ev["result"]["conversation_id"]); final_result = Some(ev["result"].clone()); }
+                "result" if ev["result"].is_object() => {
+                    meta.set_cid(&ev["result"]["conversation_id"]);
+                    if meta.conversation_id.is_empty() { meta.set_cid(&ev["conversation_id"]); }
+                    final_result = Some(ev["result"].clone());
+                }
                 _ if ev["status"].is_string() && (ev.get("response").is_some() || ev.get("error").is_some()) => { meta.set_cid(&ev["conversation_id"]); final_result = Some(ev); }
                 _ => {}
             }
         }
         if let Some(doc) = final_result {
-            let (status, response, err_field) = (s(&doc["status"]), s(&doc["response"]), s(&doc["error"]));
+            let (status, response, err_field, finished_reason) = (
+                s(&doc["status"]),
+                s(&doc["response"]),
+                s(&doc["error"]),
+                s(&doc["finished_reason"]),
+            );
             meta.num_turns = doc["num_turns"].as_u64();
+            if finished_reason.eq_ignore_ascii_case("print_timeout") || stderr.contains("reason\":\"print_timeout\"") {
+                return meta.err_raw("单轮对话执行已达超时上限，已产生的上下文已保留，可直接继续发送消息接着处理。".into());
+            }
             if code == 0 && status == "SUCCESS" && err_field.is_empty() {
                 if response.trim().is_empty() {
                     let denied = crate::runners::agy::extract_denied_actions(&doc["denied_actions"]);
@@ -1152,6 +1294,7 @@ pub fn parse_output_full(provider: &str, code: i32, stdout: &str, stderr: &str) 
     if code == 0 { meta.ok(stdout) } else { meta.err(&first_nonempty(&[stderr, stdout], format!("{provider} exited with code {code}"))) }
 }
 
+#[cfg(test)]
 pub fn parse_output(provider: &str, code: i32, stdout: &str, stderr: &str) -> (bool, String, Option<String>, String, Option<u64>, Option<f64>) {
     let p = parse_output_full(provider, code, stdout, stderr);
     (p.ok, p.summary, p.error, p.resolved_model, p.num_turns, p.cost_usd)
@@ -1214,39 +1357,82 @@ pub fn execute_with_binding(
     let mut env = cli_env(root);
     if let Some(tok) = run_token { env.insert(crate::mcp::binding::ENV_RUN_TOKEN.into(), tok.into()); }
     // Background runs never inherit a chat actor marker (it would give their MCP server the chat tool subset).
-    let stripped: Vec<&str> = STRIPPED_ENV.iter().copied().chain([crate::mcp::ENV_MCP_ACTOR, crate::chat_spawns::ENV_SPAWN_NONCE, crate::chat_spawns::ENV_SPAWN_URL]).collect();
+    let stripped: Vec<&str> = STRIPPED_ENV.iter().copied().chain([
+        crate::mcp::ENV_MCP_ACTOR,
+        crate::chat_spawns::ENV_SPAWN_NONCE,
+        crate::chat_spawns::ENV_SPAWN_URL,
+        crate::mcp::binding::ENV_BIND_SESSION_ID,
+        crate::mcp::binding::ENV_BIND_PROPOSAL_ID,
+    ]).collect();
     let out = runtime::run_with_env(root, &inv.args, timeout as f64, Some(cwd), inv.stdin.as_deref(), &env, &stripped);
     Ok(CliRunResult::from_parsed(parse_output_full(&cfg.provider, out.code, &out.stdout, &out.stderr), out.code, round_dur(started), inv.preview, false))
 }
 
-fn chat_timeout(cfg: &BrainConfig) -> u64 { cfg.timeout_seconds.clamp(1, CHAT_TIMEOUT_CAP_SECONDS) }
+fn chat_timeout(cfg: &BrainConfig) -> u64 { cfg.timeout_seconds }
 
 /// `images` only change the claude invocation (native image blocks in its stream-json stdin message); agy reads them
 /// from the paths listed in `prompt` because its stream-json input accepts text blocks only.
+#[cfg(test)]
 pub fn build_chat_invocation(
     cfg: &BrainConfig, binary: &Path, access: &ChatAccess, mcp_config: Option<&Path>, agy_settings: Option<&Path>, prompt: &str, images: &[ChatImageFile],
 ) -> Result<Invocation> {
-    let (model, effort, full_access) = (cfg.model.trim(), cfg.effort.trim(), cfg.chat_permission_mode == ChatPermissionMode::FullAccess);
+    build_chat_invocation_with_session(cfg, binary, access, mcp_config, agy_settings, prompt, images, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_chat_invocation_with_session(
+    cfg: &BrainConfig, binary: &Path, access: &ChatAccess, mcp_config: Option<&Path>, agy_settings: Option<&Path>,
+    prompt: &str, images: &[ChatImageFile], session_resume: Option<Option<&str>>,
+) -> Result<Invocation> {
+    let (model, effort, full_access, sandbox) = (
+        cfg.model.trim(),
+        cfg.effort.trim(),
+        cfg.chat_permission_mode == ChatPermissionMode::FullAccess,
+        cfg.chat_permission_mode == ChatPermissionMode::Sandbox,
+    );
     let mut args = vec![binary.to_string_lossy().into_owned()];
     let stdin = match cfg.provider.as_str() {
         "claude" => {
             let mcp = mcp_config.ok_or("claude 对话缺少 MCP 配置")?;
             let root = access.read_dirs.first().ok_or("claude 对话缺少工作目录")?;
             let mut hard_deny = if full_access { vec![] } else { claude_protected_rules(root, mcp) };
+            if sandbox {
+                for tool in ["Edit", "Write"] {
+                    hard_deny.extend(claude_scope_rules(tool, &access.readonly_repos));
+                }
+                for secret in &access.secrets {
+                    for tool in ["Read", "Edit", "Write"] {
+                        hard_deny.push(claude_path_rule(tool, secret));
+                    }
+                }
+            }
             if let Some(sc) = access.scope.as_ref().filter(|_| !full_access) {
                 for tool in ["Read", "Edit", "Write"] { hard_deny.extend(claude_scope_rules(tool, &sc.deny_read)); }
             }
-            let settings = if full_access { json!({"sandbox": {"enabled": false}}) } else {
+            let settings = if full_access {
+                json!({"sandbox": {"enabled": false}})
+            } else if sandbox {
+                json!({"permissions": {"deny": hard_deny}})
+            } else {
                 json!({"permissions": {"ask": access.secrets.iter().map(|p| claude_path_rule("Read", p)).collect::<Vec<_>>(), "deny": hard_deny}})
             };
+            args.push("-p".into());
+            if session_resume.is_none() {
+                args.push("--no-session-persistence".into());
+            }
             args.extend(runtime::strings(&[
-                "-p", "--no-session-persistence", "--output-format", "stream-json", "--verbose",
+                "--output-format", "stream-json", "--verbose",
                 "--include-partial-messages", "--mcp-config", &mcp.to_string_lossy(),
                 "--strict-mcp-config", "--disable-slash-commands",
                 "--setting-sources", if full_access { "" } else { "project" }, "--settings", &settings.to_string(),
             ]));
-            if full_access { args.push("--dangerously-skip-permissions".into()); }
-            else { args.extend(runtime::strings(&["--permission-mode", "default", "--permission-prompt-tool", CHAT_PERMISSION_PROMPT_TOOL])); }
+            if full_access {
+                args.push("--dangerously-skip-permissions".into());
+            } else if sandbox {
+                args.extend(runtime::strings(&["--permission-mode", "auto"]));
+            } else {
+                args.extend(runtime::strings(&["--permission-mode", "default", "--permission-prompt-tool", CHAT_PERMISSION_PROMPT_TOOL]));
+            }
             push_add_dirs(&mut args, access);
             push_opt_flag(&mut args, "--model", model);
             push_opt_flag(&mut args, "--effort", effort);
@@ -1259,19 +1445,29 @@ pub fn build_chat_invocation(
                 args.extend(flag_safe(&hard_deny));
             }
             args.extend(["--tools".into(), if full_access { "default" } else { CLAUDE_CHAT_TOOLS }.into()]);
+            if let Some(Some(rid)) = session_resume.map(|r| r.map(str::trim).filter(|s| !s.is_empty())) {
+                args.extend(["--resume".into(), rid.into()]);
+            }
             // Always stream-json input, so a running turn can take steers on the same stdin (see `ClaudeSteerPipe`).
             args.extend(runtime::strings(&["--input-format", "stream-json", "--replay-user-messages"]));
             claude_stream_user_stdin(prompt, images)?
         }
         "agy" => {
-            // agy stops itself shortly before the outer kill so it can still flush its final events.
-            agy_stream_base_args(&mut args, chat_timeout(cfg).saturating_sub(15).max(1), Some(agy_settings.ok_or("agy 对话缺少会话级权限配置")?));
+            // `0` tells agy to wait until the turn completes; positive timeouts stop shortly before the outer kill to flush events.
+            let print_timeout = match chat_timeout(cfg) {
+                0 => 0,
+                t => t.saturating_sub(15).max(1),
+            };
+            agy_stream_base_args(&mut args, print_timeout, Some(agy_settings.ok_or("agy 对话缺少会话级权限配置")?));
             push_add_dirs(&mut args, access);
             append_agy_model_args(&mut args, model, effort);
+            if let Some(Some(rid)) = session_resume.map(|r| r.map(str::trim).filter(|s| !s.is_empty())) {
+                args.extend(["--resume".into(), rid.into()]);
+            }
             args.push(if full_access { "--dangerously-skip-permissions" } else { "--sandbox" }.into());
             agy_user_stdin(prompt)
         }
-        other => return Err(format!("{other} 不支持对话模式（对话仅支持 {}）", CHAT_PROVIDERS.join(" / "))),
+        other => return Err(format!("{other} 不支持流式直连对话（仅支持 {}）", STREAMING_CHAT_PROVIDERS.join(" / "))),
     };
     let preview = invocation_preview(&args, prompt);
     Ok(Invocation { args, stdin: Some(stdin), preview, prompt_file: None })
@@ -1288,6 +1484,8 @@ pub struct ChatChannels {
     pub permission: Option<ChatPermissionChannel>,
     pub spawn: Option<ChatSpawnChannel>,
     pub extra_read_dirs: Vec<PathBuf>,
+    pub bind_session_id: Option<String>,
+    pub session_resume: Option<Option<String>>,
 }
 
 /// Silence after a `result` before a still-open steer stdin is closed anyway, so a missed close cannot hang the run.
@@ -1348,18 +1546,38 @@ impl ClaudeSteerPipe {
 pub fn execute_chat(
     root: &Path, cfg: &BrainConfig, prompt: &str, images: &ChatImages, session_id: &str, domain: &str, channels: &ChatChannels, ctl: &runtime::RunControl,
 ) -> Result<CliRunResult> {
-    if !CHAT_PROVIDERS.contains(&cfg.provider.as_str()) {
-        return Err(format!("{} 不支持对话模式（对话仅支持 {}）", cfg.provider, CHAT_PROVIDERS.join(" / ")));
+    if !STREAMING_CHAT_PROVIDERS.contains(&cfg.provider.as_str()) {
+        return Err(format!("{} 不支持对话模式（对话仅支持 {}）", cfg.provider, STREAMING_CHAT_PROVIDERS.join(" / ")));
     }
     let binary = chat_binary(root, cfg, &cfg.provider)
         .ok_or_else(|| format!("未找到 CLI 可执行文件：{}（请确认已安装并在 PATH / 自定义路径中可用）", cfg.provider))?;
-    let access = chat_turn_access_with_extra(root, domain, images, &channels.extra_read_dirs)?;
+    let mut access = chat_turn_access_with_extra(root, domain, images, &channels.extra_read_dirs)?;
+    let wt_slot = channels.bind_session_id.as_deref()
+        .filter(|sid| crate::runners::valid_session_id(sid) && matches!(cfg.chat_permission_mode, ChatPermissionMode::Sandbox | ChatPermissionMode::FullAccess))
+        .map(|sid| crate::runners::worktree_mgr::session_worktree_slot(root, sid));
+    if let Some(slot) = &wt_slot {
+        let _ = std::fs::create_dir_all(slot);
+        if !access.read_dirs.contains(slot) { access.read_dirs.push(slot.clone()); }
+        if !access.writable_dirs.contains(slot) { access.writable_dirs.push(slot.clone()); }
+        if let Some(sc) = access.scope.as_mut() && !sc.allow_read.contains(slot) {
+            sc.allow_read.push(slot.clone());
+        }
+        for gd in &access.writable_dirs {
+            if !access.read_dirs.contains(gd) { access.read_dirs.push(gd.clone()); }
+            if let Some(sc) = access.scope.as_mut() && !sc.allow_read.contains(gd) {
+                sc.allow_read.push(gd.clone());
+            }
+        }
+    }
     let (mcp_file, agy_settings_file) = if cfg.provider == "agy" {
         ensure_agy_workspace_mcp(root)?;
         (None, Some(util::write_temp_json("zeno-agy-chat-settings-", &agy_chat_settings(&access, cfg.chat_permission_mode))?))
     } else {
         let mut mcp_args = vec!["--root".into(), root.to_string_lossy().into_owned(), "--actor".into(), "chat".into()];
         if !session_id.trim().is_empty() { mcp_args.extend(["--chat-session".into(), session_id.trim().into()]); }
+        if let Some(bsid) = channels.bind_session_id.as_deref().filter(|s| crate::runners::valid_session_id(s)) {
+            mcp_args.extend(["--bind-session-id".into(), bsid.into()]);
+        }
         let mut server = json!({"command": mcp_binary_path().to_string_lossy(), "args": mcp_args});
         let mut env = serde_json::Map::new();
         if let Some(p) = channels.permission.as_ref().filter(|_| cfg.chat_permission_mode == ChatPermissionMode::Review) {
@@ -1373,7 +1591,8 @@ pub fn execute_chat(
         if !env.is_empty() { server["env"] = Value::Object(env); }
         (Some(util::write_temp_json("zeno-chat-mcp-", &json!({"mcpServers": {"zeno": server}}))?), None)
     };
-    let inv = build_chat_invocation(cfg, &binary, &access, mcp_file.as_ref().map(|f| f.path()), agy_settings_file.as_ref().map(|f| f.path()), prompt, &images.files)?;
+    let resume_ref = channels.session_resume.as_ref().map(|opt| opt.as_deref());
+    let inv = build_chat_invocation_with_session(cfg, &binary, &access, mcp_file.as_ref().map(|f| f.path()), agy_settings_file.as_ref().map(|f| f.path()), prompt, &images.files, resume_ref)?;
     let mut extra = cli_env(root);
     if cfg.provider == "claude" { extra.insert("MCP_TOOL_TIMEOUT".into(), CHAT_MCP_TOOL_TIMEOUT_MS.to_string()); }
     // agy shares the workspace MCP config, so the chat identity and session reach its MCP server only through the
@@ -1381,6 +1600,9 @@ pub fn execute_chat(
     if cfg.provider == "agy" {
         extra.insert(crate::mcp::ENV_MCP_ACTOR.into(), "chat".into());
         if util::valid_store_id(session_id.trim()) { extra.insert(crate::mcp::ENV_CHAT_SESSION.into(), session_id.trim().into()); }
+        if let Some(bsid) = channels.bind_session_id.as_deref().filter(|s| crate::runners::valid_session_id(s)) {
+            extra.insert(crate::mcp::binding::ENV_BIND_SESSION_ID.into(), bsid.into());
+        }
         if let Some(sp) = channels.spawn.as_ref() {
             extra.insert(crate::chat_spawns::ENV_SPAWN_NONCE.into(), sp.nonce.clone());
             extra.insert(crate::chat_spawns::ENV_SPAWN_URL.into(), sp.url.clone());
@@ -1388,6 +1610,9 @@ pub fn execute_chat(
     }
     let started = Instant::now();
     let out = runtime::run_controlled(root, &inv.args, chat_timeout(cfg) as f64, Some(root), inv.stdin.as_deref(), &extra, STRIPPED_ENV, ctl);
+    if let Some(slot) = &wt_slot {
+        let _ = std::fs::remove_dir(slot);
+    }
     let cancelled = out.code == runtime::CANCELLED_EXIT_CODE && ctl.cancel.is_some_and(|c| c());
     let mut parsed = parse_output_full(&cfg.provider, out.code, &out.stdout, &out.stderr);
     if parsed.ok && !cancelled && parsed.full_text.trim().is_empty() {
@@ -1521,6 +1746,7 @@ mod tests {
             read_dirs: vec![PathBuf::from("/data/zeno"), PathBuf::from("/code/repo-a")],
             secrets: CHAT_SECRET_PATHS.iter().map(|p| (*p).into()).chain(["/keys/wechat.json".into()]).collect(),
             scope: None,
+            ..Default::default()
         }
     }
 
@@ -1660,9 +1886,12 @@ mod tests {
         let user_line = json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]}});
         assert_eq!(serde_json::from_str::<Value>(claude.stdin.as_deref().unwrap().trim()).unwrap(), user_line);
         assert!(build_chat_invocation(&chat_cfg("claude"), bin, &access, None, None, "hi", &[]).is_err());
+        let mut unlimited = chat_cfg("claude");
+        unlimited.timeout_seconds = 0;
+        assert_eq!(chat_timeout(&unlimited), 0);
         let mut long = chat_cfg("claude");
         long.timeout_seconds = 5000;
-        assert_eq!(chat_timeout(&long), CHAT_TIMEOUT_CAP_SECONDS);
+        assert_eq!(chat_timeout(&long), 5000);
     }
 
     #[test]
@@ -1698,10 +1927,13 @@ mod tests {
     fn agy_chat_denies_every_command() {
         let (bin, access, settings) = (Path::new("/usr/bin/true"), test_access(), Path::new("/tmp/agy-settings.json"));
         let mut agy_cfg = chat_cfg("agy");
+        agy_cfg.timeout_seconds = 0;
+        let agy_unlimited = build_chat_invocation(&agy_cfg, bin, &access, None, Some(settings), "hello", &[]).unwrap();
+        assert!(agy_unlimited.args.windows(2).any(|w| w == ["--print-timeout", "0s"]));
         agy_cfg.timeout_seconds = 3600;
         let agy = build_chat_invocation(&agy_cfg, bin, &access, None, Some(settings), "hello", &[]).unwrap();
         let a = &agy.args;
-        assert!(a.iter().any(|x| x == "885s") && a.iter().any(|x| x == "--sandbox"));
+        assert!(a.iter().any(|x| x == "3585s") && a.iter().any(|x| x == "--sandbox"));
         assert_eq!((values_after(a, "--add-dir"), values_after(a, "--settings")), (vec!["/code/repo-a"], vec!["/tmp/agy-settings.json"]));
         for bad in ["--mode", "auto", "--dangerously-skip-permissions", "/"] { assert!(!a.iter().any(|x| x == bad)); }
         assert!(build_chat_invocation(&chat_cfg("agy"), bin, &access, None, None, "hi", &[]).is_err());
@@ -2188,6 +2420,10 @@ mod tests {
         let mut d = StreamLineDecoder::default();
         assert_eq!(d.decode("agy", &json!({"event":"init","init":{"model":"gemini-4-hydrogen"}}).to_string()), (vec![], true));
         let su = |d: &mut StreamLineDecoder, v: Value| d.decode("agy", &json!({"event":"step_update","step_update":v}).to_string());
+        assert_eq!(su(&mut d, json!({"step_index":0,"state":"ACTIVE","step_type":"thinking","thought_delta":"分析请求意图"})),
+            (vec![ChatStreamEvent::ThinkingDelta("分析请求意图".into())], false));
+        assert_eq!(su(&mut d, json!({"step_index":0,"state":"DONE","step_type":"thinking"})),
+            (vec![ChatStreamEvent::BlockEnd], false));
         assert_eq!(su(&mut d, json!({"step_index":1,"state":"DONE","step_type":"agent_response"})), (vec![ChatStreamEvent::BlockEnd], false));
         assert_eq!(su(&mut d, json!({"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/tmp/a.txt","api_key":"secret123"}}})),
             (vec![ChatStreamEvent::BlockEnd, ChatStreamEvent::ToolStart { id: "agy-step-2".into(), name: "read_file".into(), arguments: json!({"Path":"/tmp/a.txt","api_key":"<redacted>"}) }], false));
@@ -2200,12 +2436,16 @@ mod tests {
         assert_eq!(su(&mut d, json!({"step_index":5,"state":"ACTIVE","step_type":"agent_response","text_delta":"第一段"})), (vec![ChatStreamEvent::TextDelta("第一段".into())], false));
         assert_eq!(su(&mut d, json!({"step_index":5,"state":"DONE","step_type":"agent_response","text_delta":"\n"})), (vec![ChatStreamEvent::TextDelta("\n".into()), ChatStreamEvent::BlockEnd], false));
         assert_eq!(su(&mut d, json!({"step_index":6,"state":"ACTIVE","step_type":"agent_response","text_delta":"第二段"})), (vec![ChatStreamEvent::MessageBreak, ChatStreamEvent::TextDelta("第二段".into())], false));
+        assert_eq!(su(&mut d, json!({"step_index":7,"state":"ACTIVE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"ServerName":"zeno","ToolName":"zeno_configure_source","Arguments":"{\"domain\":\"work\",\"kind\":\"gitlab\"}"}}})),
+            (vec![ChatStreamEvent::BlockEnd, ChatStreamEvent::ToolStart { id: "agy-step-7".into(), name: "mcp__zeno__zeno_configure_source".into(), arguments: json!({"domain":"work","kind":"gitlab"}) }], false));
         assert_eq!(d.decode("agy", &json!({"event":"result","result":{"status":"SUCCESS","response":"ok"}}).to_string()), (vec![], true));
     }
 
     #[test]
     fn stream_line_event_parses_claude_tool_lifecycle() {
         let mut d = StreamLineDecoder::default();
+        assert_eq!(d.decode("claude", &json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"先查配置项"}}}).to_string()),
+            (vec![ChatStreamEvent::ThinkingDelta("先查配置项".into())], false));
         assert_eq!(d.decode("claude", &json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_abc","name":"Bash","input":{}}}}).to_string()),
             (vec![ChatStreamEvent::BlockEnd, ChatStreamEvent::ToolStart { id: "toolu_abc".into(), name: "Bash".into(), arguments: json!({}) }], false));
         assert_eq!(d.decode("claude", &json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_abc","name":"Bash","input":{"command":"echo hi","token":"secret"}}]}}).to_string()),

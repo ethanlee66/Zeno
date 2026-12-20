@@ -11,6 +11,7 @@ import { BrainConfigPanel } from "./components/BrainConfigPanel";
 import { type AskZenoLaunch } from "./components/DetailPane";
 import { DomainsConfigPanel } from "./components/DomainsConfigPanel";
 import { EvolutionPanel } from "./components/EvolutionPanel";
+import { FilePreviewDialog } from "./components/file-preview/FilePreviewDialog";
 import { GeneralSettingsPanel } from "./components/GeneralSettingsPanel";
 import { GlobalSearchDialog } from "./components/GlobalSearchDialog";
 import { DemoBanner, readWelcomeDismissed, WelcomePanel, writeWelcomeDismissed } from "./components/Onboarding";
@@ -22,7 +23,7 @@ import { DomainScopeBar, MobileTopBar, Sidebar, type NavView, type ScopeOption }
 import { StatusPanel } from "./components/StatusPanel";
 import { TodayCockpit, type GroupBy } from "./components/TodayCockpit";
 import { TooltipProvider } from "./components/ui";
-import { settingsSectionRequest } from "./configBus";
+import { conversationalSetupRequest, domainsConfigChanged, settingsSectionRequest } from "./configBus";
 import { useDomains } from "./domains";
 import { tr, useT } from "./i18n";
 import type { DomainId, DomainScope, ZenoDesktopInfo, ZenoDesktopSettingsPatch, OverviewResponse, TodoItem } from "./types";
@@ -87,6 +88,7 @@ export default function App() {
 
   const [askOpen, setAskOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [filePreviewOpen, setFilePreviewOpen] = useState(false);
   const [queueAttention, setQueueAttention] = useState<AttentionKind | null>(null);
   const [attentionNonce, setAttentionNonce] = useState(0);
   const [msgTarget, setMsgTarget] = useState<MessageContextTarget | null>(null);
@@ -101,7 +103,7 @@ export default function App() {
   const [welcomeManualOpen, setWelcomeManualOpen] = useState(false);
   const isDemo = setupFlags.demo || data?.demo === true;
   const welcomeOpen = welcomeManualOpen || (setupFlags.firstRun && !isDemo && !welcomeDismissed && !welcomeHidden);
-  const shortcutsBlocked = Boolean(msgTarget) || settingsOpen || mobileNavOpen || askOpen || quickAddOpen || searchOpen || welcomeOpen;
+  const shortcutsBlocked = Boolean(msgTarget) || filePreviewOpen || settingsOpen || mobileNavOpen || askOpen || quickAddOpen || searchOpen || welcomeOpen;
 
   const showToast = useCallback((msg: string, action?: ToastAction) => {
     const opts = { duration: action ? 6000 : 3200, ...(action ? { action: { label: action.label, onClick: () => action.run() } } : {}) };
@@ -143,8 +145,16 @@ export default function App() {
       if (!flags.firstRun && readWelcomeDismissed()) { writeWelcomeDismissed(false); setWelcomeDismissed(false); }
     } catch { /* older backend / offline: keep defaults */ }
   }, []);
-  const onDomainsSaved = useCallback(() => { reloadData(); void loadSetupFlags(); }, [reloadData, loadSetupFlags]);
+  const onDomainsSaved = useCallback(() => {
+    domainsConfigChanged.emit("settings");
+    reloadData();
+    void loadSetupFlags();
+  }, [reloadData, loadSetupFlags]);
   const askController = useAskZeno({ onToast: showToast });
+
+  useEffect(() => domainsConfigChanged.on((src) => {
+    if (src !== "settings") { reloadData(); void loadSetupFlags(); }
+  }), [reloadData, loadSetupFlags]);
 
   useEffect(() => { void loadSetupFlags(); }, [loadSetupFlags]);
 
@@ -272,6 +282,12 @@ export default function App() {
     }
   }, [showToast, t.shell.desktopSettingsFailed]);
   useEffect(() => settingsSectionRequest.on((s) => openSettings(s)), [openSettings]);
+  useEffect(() => conversationalSetupRequest.on((prompt) => {
+    setSettingsOpen(false);
+    setAskOpen(false);
+    setView("ask");
+    if (prompt) launchAsk({ domain: "all", initialPrompt: prompt, nonce: Date.now() });
+  }), [launchAsk]);
 
   if (loading && !data) {
     // Same markup as the boot splash in index.html, so the hand-off from HTML to React is seamless.
@@ -368,11 +384,23 @@ export default function App() {
         <WelcomePanel
           open={welcomeOpen}
           isDesktop={Boolean(desktopInfo)}
-          onSetup={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("domains"); }}
-          onSetupBrain={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("brain"); }}
-          onSetupRunner={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("coding"); }}
+          firstRun={setupFlags.firstRun}
+          onStartChatSetup={() => {
+            writeWelcomeDismissed(true);
+            setWelcomeDismissed(true);
+            setWelcomeHidden(true);
+            setWelcomeManualOpen(false);
+            reloadData();
+            void askController.refreshEngines();
+            if (setupFlags.firstRun) {
+              setAskOpen(false);
+              setView("ask");
+            }
+          }}
+          onOpenManualSettings={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("domains"); }}
           onHide={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); }}
           onDismiss={() => { writeWelcomeDismissed(true); setWelcomeDismissed(true); setWelcomeManualOpen(false); }}
+          onToast={showToast}
         />
         {settingsMounted && (
           <SettingsModal
@@ -404,6 +432,7 @@ export default function App() {
             )}
           />
         )}
+        <FilePreviewDialog onOpenChange={setFilePreviewOpen} />
       </div>
     </TooltipProvider>
     </MotionConfig>

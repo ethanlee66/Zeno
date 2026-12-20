@@ -7,7 +7,8 @@ const brain = {
     workspace_auto: { label: "工作区自动", hint: "允许在工作区内直接编辑文件" },
   },
   chatPerm: {
-    review: { label: "逐项确认", hint: "敏感操作逐项审批（Antigravity 默认只读）" },
+    sandbox: { label: "工作区沙箱", hint: "授权工作区与按需分支槽位内免弹窗读改代码、跑测试；硬封锁密钥与控制文件" },
+    review: { label: "逐项确认", hint: "敏感操作逐项审批（非 Claude 执行器保持只读与 Zeno MCP）" },
     full_access: { label: "全权限", hint: "免审批读写文件、执行命令与联网" },
   },
   picker: {

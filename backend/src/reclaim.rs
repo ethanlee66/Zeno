@@ -52,6 +52,18 @@ static LIVE_CACHE: Mutex<Option<LiveCache>> = Mutex::new(None);
 
 /// Fresh probe through the session's runner (fail-closed parse; `None` when the runner cannot answer).
 pub fn default_live(root: &Path, runner_id: Option<&str>, session_id: &str) -> Option<bool> {
+    if let Ok(Some(meta)) = runners::managed_cli::read_meta(root, session_id)
+        && meta.is_chat()
+        && let Some(chat_sid) = meta.resolved_chat_session_id()
+        && crate::chat::session_running(chat_sid)
+    {
+        return Some(true);
+    }
+    if let Some(chat_sid) = session_id.strip_prefix("chat-").filter(|s| !s.trim().is_empty())
+        && crate::chat::session_running(chat_sid)
+    {
+        return Some(true);
+    }
     runners::probe_idle(root, runner_id, session_id).ok().map(|idle| !idle)
 }
 
@@ -671,11 +683,20 @@ fn exec_worktree(root: &Path, ctx: &Ctx, sc: &Scope, out: &mut Outcome, (repo_pa
     });
     worktrees::forget_sizes(root, &[path_s]);
     if let Some((d, pid, _)) = p.linked.as_ref() {
-        let sidecar = projects::session_workspace_dir(root, d, pid);
-        if fs::symlink_metadata(&sidecar).is_ok_and(|m| m.is_dir()) {
-            let _ = fs::remove_dir_all(&sidecar);
+        let is_chat_meta = runners::managed_cli::read_meta(root, pid)
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.is_chat())
+            || pid.starts_with("chat-");
+        if is_chat_meta {
+            crate::runners::managed_cli::clear_chat_session_worktree(root, pid, Some(&p.path));
+        } else {
+            let sidecar = projects::session_workspace_dir(root, d, pid);
+            if fs::symlink_metadata(&sidecar).is_ok_and(|m| m.is_dir()) {
+                let _ = fs::remove_dir_all(&sidecar);
+            }
+            mark_reclaimed(root, d, pid);
         }
-        mark_reclaimed(root, d, pid);
     }
     Ok(())
 }

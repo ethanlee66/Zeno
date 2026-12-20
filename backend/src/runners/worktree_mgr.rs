@@ -37,6 +37,68 @@ pub fn default_worktree_root(root: &Path) -> PathBuf {
     }
 }
 
+/// Per-session pre-authorized directory `<default_worktree_root>/<session_id>` where `zeno_prepare_worktree`
+/// checks out branches on demand without restarting the running CLI process.
+pub fn session_worktree_slot(root: &Path, session_id: &str) -> PathBuf {
+    default_worktree_root(root).join(session_id)
+}
+
+/// External Git metadata dirs referenced by a git worktree's `.git` file (`commondir`, plus its
+/// per-worktree `gitdir` if not nested inside `commondir`). Skips dirs inside `workspace` and
+/// (when `workspace` is outside `root`) dirs inside Zeno's data root. Empty for normal repos and plain dirs.
+pub fn worktree_git_dirs(root: &Path, workspace: &Path) -> Vec<PathBuf> {
+    let dot_git = workspace.join(".git");
+    if !dot_git.is_file() { return vec![]; }
+    let Ok(raw) = fs::read_to_string(&dot_git) else { return vec![]; };
+    let Some(target_raw) = raw.trim().strip_prefix("gitdir:").map(str::trim).filter(|s| !s.is_empty()) else {
+        return vec![];
+    };
+    let git_dir_raw = {
+        let p = PathBuf::from(target_raw);
+        if p.is_absolute() { p } else { workspace.join(p) }
+    };
+    let git_dir = crate::util::canonicalize(&git_dir_raw).unwrap_or(git_dir_raw);
+    let common_dir = fs::read_to_string(git_dir.join("commondir")).ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let p = PathBuf::from(s);
+            let joined = if p.is_absolute() { p } else { git_dir.join(p) };
+            crate::util::canonicalize(&joined).unwrap_or(joined)
+        });
+    let root_canon = crate::util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let ws_canon = crate::util::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let fence_root = !ws_canon.starts_with(&root_canon);
+    let mut dirs: Vec<PathBuf> = vec![];
+    let mut push_ext = |p: PathBuf| {
+        if !p.is_dir() || p.starts_with(&ws_canon) { return; }
+        if fence_root && p.starts_with(&root_canon) { return; }
+        if dirs.iter().any(|d| p.starts_with(d)) { return; }
+        dirs.push(p);
+    };
+    if let Some(common) = common_dir {
+        push_ext(common);
+    }
+    push_ext(git_dir);
+    dirs
+}
+
+/// Git metadata directories (`.git` directory or linked `commondir` + `gitdir`) of `repo_path`,
+/// fenced against exposing `root` when `repo_path` lives outside `root`.
+pub fn repo_git_dirs(root: &Path, repo_path: &Path) -> Vec<PathBuf> {
+    let dot_git = repo_path.join(".git");
+    if dot_git.is_dir() {
+        let root_canon = crate::util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let repo_canon = crate::util::canonicalize(repo_path).unwrap_or_else(|_| repo_path.to_path_buf());
+        let git_canon = crate::util::canonicalize(&dot_git).unwrap_or(dot_git);
+        if !repo_canon.starts_with(&root_canon) && git_canon.starts_with(&root_canon) {
+            return vec![];
+        }
+        return vec![git_canon];
+    }
+    worktree_git_dirs(root, repo_path)
+}
+
 fn slug(raw: &str, max_len: usize) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
@@ -69,6 +131,32 @@ pub fn create_worktree(
     branch: Option<&str>,
     title: &str,
 ) -> Result<(PathBuf, String)> {
+    create_worktree_inner(root, None, repo_path, base_ref, branch, title)
+}
+
+/// Creates a dedicated git worktree inside `<default_worktree_root>/<session_id>/` and returns `(worktree_path, branch)`.
+pub fn create_worktree_in_slot(
+    root: &Path,
+    session_id: &str,
+    repo_path: &Path,
+    base_ref: Option<&str>,
+    branch: Option<&str>,
+    title: &str,
+) -> Result<(PathBuf, String)> {
+    if !super::valid_session_id(session_id) {
+        return Err("session_id 格式无效".into());
+    }
+    create_worktree_inner(root, Some(session_id), repo_path, base_ref, branch, title)
+}
+
+fn create_worktree_inner(
+    root: &Path,
+    session_slot: Option<&str>,
+    repo_path: &Path,
+    base_ref: Option<&str>,
+    branch: Option<&str>,
+    title: &str,
+) -> Result<(PathBuf, String)> {
     if !repo_path.is_dir() {
         return Err(format!("目标仓库目录不存在：{}", repo_path.display()));
     }
@@ -86,7 +174,10 @@ pub fn create_worktree(
     };
     let repo_slug = repo_path.file_name().and_then(|n| n.to_str()).map(|s| slug(s, 32)).unwrap_or_else(|| "repo".into());
     let dir_name = format!("{}-{suffix}", slug(&branch_name, 36));
-    let wt_dir = default_worktree_root(root).join(&repo_slug).join(&dir_name);
+    let wt_dir = match session_slot {
+        Some(sid) => session_worktree_slot(root, sid).join(&dir_name),
+        None => default_worktree_root(root).join(&repo_slug).join(&dir_name),
+    };
     if let Some(parent) = wt_dir.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建 worktree 父目录失败：{e}"))?;
     }

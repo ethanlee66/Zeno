@@ -21,7 +21,7 @@ pub use fs::{
 };
 pub use process::{
     ChildGroup, cancelled, child_has_exited, configure_child, exit_code, install_signal_cleanup, pid_alive,
-    register_cleanup_file, spawn_detached, unregister_cleanup_file,
+    register_cleanup_file, spawn_detached, terminate_pid_tree, unregister_cleanup_file,
 };
 pub use proxy::{SystemProxy, system_proxy};
 
