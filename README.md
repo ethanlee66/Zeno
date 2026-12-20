@@ -4,9 +4,9 @@
 
 # Zeno
 
-**A local-first personal agent.**
+**A local-first personal agent — don't just track todos, get the work done right inside them.**
 
-Pull work and life signals onto your own machine, isolate them by domain, triage them with your local AI engine over MCP, and keep every external action behind explicit human approval.
+Pull chat, mail, and Git signals onto your machine with strict per-domain isolation, distill noise into todos with zero-token prescreening, and work right inside any todo to inspect context, edit code in on-demand Git worktrees, run tests, preview files, and draft replies — keeping every external action behind your explicit approval.
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0 License" /></a>
@@ -21,6 +21,7 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
 </p>
 
 <p>
+  <a href="#work-right-inside-every-todo">Work Inside Todos</a> ·
   <a href="#why-zeno">Why Zeno</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#architecture">Architecture</a> ·
@@ -32,9 +33,20 @@ Pull work and life signals onto your own machine, isolate them by domain, triage
 <br />
 
 <div align="center">
-  <img src="docs/assets/console-today-en.png" alt="Zeno Console — Today Focus view" width="100%" />
-  <p><em>Today Focus cockpit — collapsible sidebar with customizable domain icons, Spotlight-style global search (⌘K / Ctrl+K), prioritized cross-domain todos, due reminders, and an inline Todo workbench for mode-less agent turns, file previews, and reply drafts.</em></p>
+  <img src="docs/assets/console-today-en.png" alt="Zeno Console — Today Focus & Inline Todo Workbench" width="100%" />
+  <p><em>Today Focus &amp; Inline Todo Workbench — open any todo to inspect its source message, read and edit code on an on-demand isolated Git worktree branch, run tests, and close the loop with a ready-to-copy reply draft (<code>⌘⇧C</code> / <code>Ctrl+Shift+C</code>).</em></p>
 </div>
+
+---
+
+## Work Right Inside Every Todo
+
+In most todo apps, capturing a task is where the tool stops — you still jump back into chat threads for context, switch to a terminal or IDE to do the actual work, and write a reply by hand. In Zeno, **every todo is an isolated, live agent workbench**:
+
+1. **Full context &amp; files already there** — The surrounding conversation window and source attachments (Feishu, WeCom, WeChat, Mail) stay linked to the todo, with built-in inline preview for images, PDFs, Office docs, spreadsheets, Markdown, and code.
+2. **Mode-less investigation &amp; coding** — Type directly in the todo's composer: agents read domain repos (or any local folder you pick) with zero initial Git overhead, and when code changes are needed, check out an isolated Git worktree branch on demand (`zeno_prepare_worktree`) in the same turn to edit files and run tests — without touching your main checkout or breaking native `--resume`.
+3. **Compact execution trace &amp; live steering** — Reasoning, file reads/edits, commands, and worktree actions interleave chronologically in a flat single-line trace expandable inline; press `Enter` while running to queue follow-ups, or `⌘/Ctrl+Enter` to interrupt and steer immediately.
+4. **Reply drafted, one shortcut to close** — Finished turns draft your outbound reply right inside the todo. Review or tweak it (`E`) and press `⌘⇧C` (`Ctrl+Shift+C` on Windows/Linux) to copy the reply and mark the todo done in one keystroke.
 
 ---
 
