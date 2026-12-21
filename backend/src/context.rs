@@ -35,7 +35,13 @@ fn mail_message(rec: &Value) -> Value {
     })
 }
 
-fn event_stream_rows(root: &std::path::Path, inbox: &str, channel: &str, api_file: &str) -> Vec<Value> {
+/// Snapshot dirs of a domain's extra (non-primary) `channel` connections, e.g. `<inbox>/dingtalk/<connection>`.
+fn extra_dirs(root: &std::path::Path, reg: &Domains, domain: &str, channel: &str) -> Vec<PathBuf> {
+    crate::sources::load(root, reg).map(|(_, cols)| cols.into_iter()
+        .filter(|c| c.domain == domain && c.kind == channel && !c.primary).map(|c| root.join(c.out_rel())).collect()).unwrap_or_default()
+}
+
+fn event_stream_rows(root: &std::path::Path, inbox: &str, channel: &str, api_file: &str, extra: &[PathBuf]) -> Vec<Value> {
     let inbox_base = root.join(inbox);
     let sub_dir = inbox_base.join(channel);
     let mut seen = std::collections::HashSet::new();
@@ -60,7 +66,8 @@ fn event_stream_rows(root: &std::path::Path, inbox: &str, channel: &str, api_fil
     if channel == "wecom" {
         scan_jsonl(&inbox_base, "events-", &mut push);
     }
-    for api_path in [sub_dir.join(api_file), inbox_base.join(api_file)] {
+    for dir in extra { scan_jsonl(dir, "events", &mut push); }
+    for api_path in [sub_dir.join(api_file), inbox_base.join(api_file)].into_iter().chain(extra.iter().map(|d| d.join(api_file))) {
         for row in crate::util::read_json(&api_path)["events"].as_array().cloned().unwrap_or_default() {
             push(row);
         }
@@ -115,9 +122,9 @@ impl Context {
     fn stream_context(&self, reg: &Domains, domain: &str, id: &str, channel: &str, api_file: &str) -> (u16, Value) {
         let err = |st, code: &str, msg: &str| (st, json!({"ok": false, "code": code, "error": msg}));
         let Some(d) = reg.domains.iter().find(|d| d.id == domain) else { return err(400, "invalid_domain", "未知域") };
-        let recs = event_stream_rows(&self.root, &d.inbox, channel, api_file);
+        let recs = event_stream_rows(&self.root, &d.inbox, channel, api_file, &extra_dirs(&self.root, reg, domain, channel));
         let Some(target) = recs.iter().find(|r| r["id"] == id) else {
-            let elsewhere = reg.domains.iter().any(|o| o.id != domain && event_stream_rows(&self.root, &o.inbox, channel, api_file).iter().any(|r| r["id"] == id));
+            let elsewhere = reg.domains.iter().any(|o| o.id != domain && event_stream_rows(&self.root, &o.inbox, channel, api_file, &extra_dirs(&self.root, reg, &o.id, channel)).iter().any(|r| r["id"] == id));
             return if elsewhere { err(403, "domain_mismatch", "该消息不属于此域") } else { err(404, "not_found", "本地快照中未找到该消息") };
         };
         let chat_key_of = |r: &Value| {
@@ -198,6 +205,21 @@ mod mail_tests {
         assert_eq!((st, v["message"]["sender"].as_str(), v["before"].as_array().unwrap().len(), v["after"].as_array().unwrap().len()), (200, Some("A <a@example.org>"), 1, 0));
         assert_eq!(ctx.query("2026-12-08".into(), "personal", "mail:00000000000a").unwrap().0, 403);
         assert_eq!(ctx.query("2026-12-08".into(), "work", "mail:ffffffffffff").unwrap().0, 404);
+    }
+
+    #[test]
+    fn dingtalk_ids_resolve_in_extra_connections_and_keep_domain_walls() {
+        let root = crate::testkit::root_with_domains(json!([{"id": "work"}, {"id": "personal", "is_default": true}]));
+        let r = root.path();
+        crate::util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [
+            {"id": "dt-2", "kind": "dingtalk", "workspace": "work", "primary": false, "config": {}},
+        ]})).unwrap();
+        crate::util::write_json(&r.join("inbox/work/dingtalk/dt-2/dingtalk_api.json"), &json!({"events": [
+            {"id": "dingtalk:evt1", "chat_id": "c1", "timestamp": "2026-12-08T10:00:00+08:00", "content": "hi"},
+        ]})).unwrap();
+        let mut ctx = Context::new(r);
+        assert_eq!(ctx.query("2026-12-08".into(), "work", "dingtalk:evt1").unwrap().0, 200);
+        assert_eq!(ctx.query("2026-12-08".into(), "personal", "dingtalk:evt1").unwrap().0, 403);
     }
 
     #[test]

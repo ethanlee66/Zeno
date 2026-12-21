@@ -8,7 +8,7 @@ const sources = {
     defaultNoun: "item",
     idEmpty: (noun: string) => `${noun} ID can't be empty`,
     idInvalid: (noun: string, key: string) => `${noun} ID "${key}" is invalid: lowercase letters, digits, _ and - only, starting with a letter or digit, up to 32 characters`,
-    idDuplicate: (noun: string, key: string) => `${noun} ID "${key}" is already used in this domain`,
+    idDuplicate: (noun: string, key: string) => `${noun} ID "${key}" is already used`,
     requiredField: (noun: string, key: string, field: string) => `Enabled ${lower(noun)} "${key}" needs "${field}"`,
     invalid: "Invalid",
     empty: (noun: string) => `No ${lower(noun)} yet`,
@@ -161,7 +161,7 @@ const sources = {
     addAccount: "Add mail account",
     pickType: "Pick a provider",
     port: "Port",
-    idHelp: "Short ID: lowercase letters, digits, _ and -, unique within the domain; can't change after saving",
+    idHelp: "Short ID: lowercase letters, digits, _ and -, must be unique; can't change after saving",
     accountId: "Account ID",
   },
 } satisfies Messages["sources"];

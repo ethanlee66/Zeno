@@ -36,6 +36,7 @@ bash scripts/uninstall_launchd.sh
 - The label prefix is `ZENO_LAUNCHD_PREFIX` > `launchd_prefix` in `config/runtime.json` > `com.zeno`.
 - Job PATH = `extra_path` from `config/runtime.json` + Homebrew / system directories. `http_proxy` from `runtime.json` is injected into collector child processes only while it is reachable.
 - launchd installs only the five jobs above; reminders, housekeeping and memory consolidation are supervised by the desktop app.
+- Fast Brain chat in Ask Zeno runs a Node worker from the checkout: build it once with `pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker build` (rebuild after updates), and make Node ≥ 22.19 reachable on the job PATH (or set `ZENO_PI_NODE` to a node binary).
 
 ## Common notes
 

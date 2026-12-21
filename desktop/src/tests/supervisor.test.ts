@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -318,7 +319,7 @@ describe("desktop supervisor rhythm scheduling", () => {
       assert.equal(botConfigSignature(dir), blocked);
       writeJson(botFile, botCfg("personal_bot")); assert.notEqual(botConfigSignature(dir), blocked);
       writeJson(botFile, botCfg("acme")); assert.equal(botConfigSignature(dir), blocked);
-      writeJson(path.join(dir, "config", "sources.json"), { domains: {} }); assert.notEqual(botConfigSignature(dir), blocked);
+      writeJson(path.join(dir, "config", "sources.json"), { version: 2, connections: [] }); assert.notEqual(botConfigSignature(dir), blocked);
     });
   });
 
@@ -326,18 +327,40 @@ describe("desktop supervisor rhythm scheduling", () => {
     withTempDir("zeno-wecom-cfg-", (dir) => {
       const srcFile = path.join(dir, "config", "sources.json");
       assert.equal(readWecomStreamEnabled(dir), false);
+      const doc = (enabled: boolean, config: Record<string, unknown>) => ({ version: 2, connections: [{ id: "work-wecom", kind: "wecom", workspace: "work", enabled, config }] });
       for (const [cfg, expected] of [
-        [{ domains: { work: { wecom: { enabled: true, stream_enabled: false, bot_id: "bot_1" } } } }, false],
-        [{ domains: { work: { wecom: { enabled: true, stream_enabled: true, bot_id: "" } } } }, false],
-        [{ domains: { work: { wecom: { enabled: false, stream_enabled: true, bot_id: "bot_1" } } } }, false],
-        [{ domains: { work: { wecom: { enabled: true, stream_enabled: true, bot_id: "bot_1" } } } }, true],
+        [doc(true, { stream_enabled: false, bot_id: "bot_1" }), false],
+        [doc(true, { stream_enabled: true, bot_id: "" }), false],
+        [doc(false, { stream_enabled: true, bot_id: "bot_1" }), false],
+        [doc(true, { stream_enabled: true, bot_id: "bot_1" }), true],
       ] as const) {
         writeJson(srcFile, cfg);
         assert.equal(readWecomStreamEnabled(dir), expected);
       }
       const sig1 = wecomStreamSignature(dir);
-      writeJson(srcFile, { domains: { work: { wecom: { enabled: true, stream_enabled: true, bot_id: "bot_2" } } } });
+      assert.equal(sig1, crypto.createHash("sha256").update("work#work-wecom|bot_1|||").digest("hex"));
+      writeJson(srcFile, doc(true, { stream_enabled: true, bot_id: "bot_2" }));
       assert.notEqual(wecomStreamSignature(dir), sig1);
+    });
+  });
+
+  it("reads only sources.json connections for the wecom stream (the old domains layout has none)", () => {
+    withTempDir("zeno-wecom-v2-", (dir) => {
+      const srcFile = path.join(dir, "config", "sources.json");
+      const conn = (extra: Record<string, unknown>) => ({ id: "work-wecom", kind: "wecom", workspace: "work", enabled: true, config: { stream_enabled: true, bot_id: "bot_1" }, ...extra });
+      writeJson(srcFile, { domains: { work: { wecom: { enabled: true, stream_enabled: true, bot_id: "bot_1" } } } });
+      assert.equal(readWecomStreamEnabled(dir), false);
+      writeJson(srcFile, { version: 2, connections: [conn({ enabled: false })] });
+      assert.equal(readWecomStreamEnabled(dir), false);
+      writeJson(srcFile, { version: 2, connections: [conn({})] });
+      assert.equal(readWecomStreamEnabled(dir), true);
+      const sig1 = wecomStreamSignature(dir);
+      writeJson(srcFile, { version: 2, connections: [conn({ config: { stream_enabled: true, bot_id: "bot_2" } })] });
+      assert.notEqual(wecomStreamSignature(dir), sig1);
+      writeJson(srcFile, { version: 2, connections: [{ id: "work-github", kind: "github", enabled: true, config: { stream_enabled: true, bot_id: "x" } }] });
+      assert.equal(readWecomStreamEnabled(dir), false);
+      writeJson(srcFile, { version: 2, connections: "bad" });
+      assert.equal(readWecomStreamEnabled(dir), false);
     });
   });
 });

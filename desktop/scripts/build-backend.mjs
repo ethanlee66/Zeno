@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Release build of the Rust backend. Private checkouts that still carry the optional local WeChat
-// snapshot sources build with `--features wechat-vault`; public exports build without.
+// Release build of the Rust backend. Private checkouts build with the optional private features whose sources
+// they carry (e.g. `--features wechat-vault` for the local WeChat snapshot); public exports build without.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";

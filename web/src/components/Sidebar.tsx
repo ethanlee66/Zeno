@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import type { DomainId, DomainScope, ZenoHealth } from "../types";
 import { generalSettingsTabRequest } from "../configBus";
-import { useDomains } from "../domains";
+import { isSingleSpace, useDomains } from "../domains";
 import { useT } from "../i18n";
 import type { Segment } from "../utils/cockpit";
 import { formatClock } from "../utils/common";
@@ -201,7 +201,7 @@ function SidebarBody({
               </button>
               <button
                 type="button"
-                onClick={() => { setBrandMenuOpen(false); onOpenSettings("domains"); onCloseMobile?.(); }}
+                onClick={() => { setBrandMenuOpen(false); onOpenSettings("sources"); onCloseMobile?.(); }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sub font-medium text-stone-700 transition hover:bg-pill hover:text-stone-900"
               >
                 <Settings className="h-3.5 w-3.5 text-stone-400" />
@@ -310,66 +310,68 @@ function SidebarBody({
           ))}
         </nav>
 
-        {/* Spaces (Domains) Section */}
-        <div className="mt-5">
-          <div className="group/sp mb-1.5 flex items-center justify-between px-2.5">
-            <span className="text-xs font-medium text-stone-400">{ts.spaces}</span>
-            <div className="flex items-center gap-1">
-              {domainScope !== "all" && (
-                <button
-                  type="button"
-                  onClick={() => onDomainScopeChange("all")}
-                  className="rounded px-1.5 py-0.5 text-xs font-medium text-brand-ink transition hover:bg-brand-tint"
-                >
-                  {ts.allSpaces}
-                </button>
-              )}
-              <Tooltip content={ts.manageSpaces} side="right">
-                <button
-                  type="button"
-                  onClick={() => { onOpenSettings("domains"); onCloseMobile?.(); }}
-                  aria-label={ts.manageSpaces}
-                  className="flex size-5 items-center justify-center rounded-md text-stone-400 opacity-0 transition group-hover/sp:opacity-100 hover:bg-pill hover:text-stone-700 focus-visible:opacity-100"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-              </Tooltip>
-            </div>
-          </div>
-          <div className="space-y-0.5" role="group" aria-label={t.shell.scopeSwitch}>
-            {domains.list.map((d, idx) => {
-              const active = activeView === "today" && domainScope === d.id;
-              const count = domainCounts[d.id] ?? 0;
-              return (
-                <div
-                  key={d.id}
-                  className={`group relative flex w-full items-center rounded-xl transition-colors duration-150 ${
-                    active
-                      ? "bg-pill font-medium text-stone-900"
-                      : "text-stone-700 hover:bg-pill/75 hover:text-stone-900"
-                  }`}
-                >
-                  <div className="pl-2">
-                    <DomainIconPicker domain={d} index={idx} />
-                  </div>
+        {/* Spaces (Domains) Section — hidden in single-space mode */}
+        {!isSingleSpace(domains.list) && (
+          <div className="mt-5">
+            <div className="group/sp mb-1.5 flex items-center justify-between px-2.5">
+              <span className="text-xs font-medium text-stone-400">{ts.spaces}</span>
+              <div className="flex items-center gap-1">
+                {domainScope !== "all" && (
                   <button
                     type="button"
-                    aria-pressed={active}
-                    onClick={() => selectSpace(d.id)}
-                    className="flex min-w-0 flex-1 items-center gap-2 py-[7px] pr-2.5 pl-2 text-left text-sm"
+                    onClick={() => onDomainScopeChange("all")}
+                    className="rounded px-1.5 py-0.5 text-xs font-medium text-brand-ink transition hover:bg-brand-tint"
                   >
-                    <span className="min-w-0 flex-1 truncate">{d.label}</span>
-                    {count > 0 && (
-                      <span className={`shrink-0 text-xs tabular-nums ${active ? "font-medium text-stone-600" : "text-stone-400"}`}>
-                        {count}
-                      </span>
-                    )}
+                    {ts.allSpaces}
                   </button>
-                </div>
-              );
-            })}
+                )}
+                <Tooltip content={ts.manageSpaces} side="right">
+                  <button
+                    type="button"
+                    onClick={() => { onOpenSettings("workspaces"); onCloseMobile?.(); }}
+                    aria-label={ts.manageSpaces}
+                    className="flex size-5 items-center justify-center rounded-md text-stone-400 opacity-0 transition group-hover/sp:opacity-100 hover:bg-pill hover:text-stone-700 focus-visible:opacity-100"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
+            <div className="space-y-0.5" role="group" aria-label={t.shell.scopeSwitch}>
+              {domains.list.map((d, idx) => {
+                const active = activeView === "today" && domainScope === d.id;
+                const count = domainCounts[d.id] ?? 0;
+                return (
+                  <div
+                    key={d.id}
+                    className={`group relative flex w-full items-center rounded-xl transition-colors duration-150 ${
+                      active
+                        ? "bg-pill font-medium text-stone-900"
+                        : "text-stone-700 hover:bg-pill/75 hover:text-stone-900"
+                    }`}
+                  >
+                    <div className="pl-2">
+                      <DomainIconPicker domain={d} index={idx} />
+                    </div>
+                    <button
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => selectSpace(d.id)}
+                      className="flex min-w-0 flex-1 items-center gap-2 py-[7px] pr-2.5 pl-2 text-left text-sm"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{d.label}</span>
+                      {count > 0 && (
+                        <span className={`shrink-0 text-xs tabular-nums ${active ? "font-medium text-stone-600" : "text-stone-400"}`}>
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Bottom Floating Focus Progress Card + Utility Links + Recessed Status Footer */}

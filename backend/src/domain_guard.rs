@@ -92,10 +92,30 @@ fn raw_terms(root: &Path, reg: &Domains) -> HashMap<String, Vec<(String, &'stati
     out
 }
 
+/// `config/domain_guard.json`: missing = no tuning; present but unreadable, not JSON or not the documented shape
+/// (`extra_terms`: object of string arrays, `allow_terms`: string array) = `Err`, so every guard caller fails closed
+/// instead of silently losing the extra terms.
+fn read_config(root: &Path) -> Result<Value> {
+    let bad = |e: String| crate::i18n::t(root, "err.domain_guard_config_malformed", &[("file", CONFIG_FILE), ("error", &e)]);
+    let raw = match std::fs::read(root.join(CONFIG_FILE)) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(bad(e.to_string())),
+    };
+    let cfg: Value = serde_json::from_slice(&raw).map_err(|e| bad(e.to_string()))?;
+    let strings = |v: &Value| v.as_array().is_some_and(|a| a.iter().all(Value::is_string));
+    if !cfg.is_object() { return Err(bad("not a JSON object".into())); }
+    if let Some(x) = cfg.get("extra_terms") && !x.as_object().is_some_and(|m| m.values().all(strings)) {
+        return Err(bad("extra_terms must be an object of string arrays".into()));
+    }
+    if let Some(x) = cfg.get("allow_terms") && !strings(x) { return Err(bad("allow_terms must be an array of strings".into())); }
+    Ok(cfg)
+}
+
 fn build(root: &Path) -> Result<Markers> {
     let reg = Todos::new(root).registry()?;
     let self_aliases: Vec<_> = crate::triage_ledger::self_aliases(root).iter().map(|a| key(a)).filter(|a| !a.is_empty()).collect();
-    let cfg = util::read_json(&root.join(CONFIG_FILE));
+    let cfg = read_config(root)?;
     let allow: HashSet<_> = cfg["allow_terms"].as_array().into_iter().flatten().map(|v| key(&s(v))).filter(|v| !v.is_empty()).collect();
     let stop: HashSet<&str> = STOPLIST.split_ascii_whitespace().collect();
     let mut terms = raw_terms(root, &reg);
@@ -193,6 +213,26 @@ pub fn refusal_message(root: &Path, target_domain: &str, hits: &[Hit]) -> String
     }
 }
 
+/// Owner-facing list of the first hits, in the root's locale: each matched term with its workspace's label.
+pub fn describe_hits(root: &Path, hits: &[Hit]) -> String {
+    let m = markers(root).ok();
+    let sep = if crate::runtime::locale(root) == crate::i18n::Locale::En { ", " } else { "、" };
+    hits.iter().take(3).map(|h| {
+        let label = m.as_ref().and_then(|m| m.labels.get(&h.domain)).unwrap_or(&h.domain);
+        crate::i18n::t(root, "guard.hit", &[("label", label), ("term", &h.term)])
+    }).collect::<Vec<_>>().join(sep)
+}
+
+/// Refusal for a call from an Ask Zeno topic fenced to the strict workspace `workspace` (focused on it or auto-bound
+/// to it, design lightweight-workspaces §3.1–3.2) that targets `domain` (canonical, or `all`). Shared by the MCP tools
+/// and the in-process Fast Brain chat tools.
+pub(crate) fn topic_fence_refusal(workspace: &str, domain: &str) -> String {
+    if domain == "all" {
+        return format!("当前话题已聚焦隔离工作区 `{workspace}`，不能跨全部域查询（domain=all，严禁串域）。省略 domain 即为 `{workspace}`；其他域请另开一个新话题或切换话题聚焦后再处理。");
+    }
+    format!("当前话题已聚焦隔离工作区 `{workspace}`，不能访问域 `{domain}`（严禁串域）。请另开一个新话题或切换话题聚焦后再处理 `{domain}`。")
+}
+
 pub(crate) fn log_refusal(root: &Path, artifact: &str, target_domain: &str, hits: &[Hit]) {
     let ts = util::iso_now();
     let rows: Vec<Value> = hits.iter().map(|h| json!({"ts": ts, "artifact": artifact, "target": target_domain, "hit_domain": h.domain, "term": h.term, "kind": h.kind})).collect();
@@ -225,7 +265,7 @@ pub(crate) mod tests {
             "F":{"domain":"fam","chat_keywords":["徒步小分队"]}
         }})).unwrap();
         util::write_json(&r.join("config/events.json"), &json!({"triage_prescreen":{"self_aliases":["Owner"]}})).unwrap();
-        util::write_json(&r.join("config/sources.json"), &json!({"domains":{"side":{"cnb":{"enabled":false,"repos":["orgx/side/side-engine"]}}}})).unwrap();
+        util::write_json(&r.join("config/sources.json"), &json!({"version":2,"connections":[{"id":"side-cnb","kind":"cnb","workspace":"side","config":{"repos":["orgx/side/side-engine"]}}]})).unwrap();
         std::fs::write(r.join("config/projects.yaml"), r#"{"domains":{"side":{"active_projects":[{"name":"side-api","path":"/nonexistent/zeno-test/side-api","cnb_repo":"orgx/side/sideapi"}]},"work":{"active_projects":[{"name":"acme-portal","path":"/nonexistent/zeno-test/acme-portal"}]}}}"#).unwrap();
         root
     }
@@ -277,6 +317,29 @@ pub(crate) mod tests {
         util::write_json(&r.join(CONFIG_FILE), &json!({"extra_terms":{"side":["SK"]},"allow_terms":["sidekick"]})).unwrap();
         let hits = check(r, "personal", &["SK 项目"]).unwrap();
         assert!(check(r, "personal", &["Sidekick"]).unwrap().is_empty() && (hits[0].term.as_str(), hits[0].kind.as_str()) == ("SK", "extra"));
+    }
+
+    #[test]
+    fn malformed_config_fails_closed_until_fixed() {
+        let root = guard_root();
+        let r = root.path();
+        // Missing file: no extra terms, no error. A valid file is cached; breaking it is noticed (never stale terms).
+        assert!(check(r, "personal", &["SK 项目"]).unwrap().is_empty());
+        util::write_json(&r.join(CONFIG_FILE), &json!({"extra_terms":{"side":["SK"]}})).unwrap();
+        assert_eq!(check(r, "personal", &["SK 项目"]).unwrap().len(), 1);
+        for bad in ["{\"extra_terms\": {\"side\": [\"SK\"]", "[1, 2]", "{\"extra_terms\": [\"SK\"]}", "{\"extra_terms\": {\"side\": \"SK\"}}",
+            "{\"extra_terms\": {\"side\": [1]}}", "{\"allow_terms\": \"sk\"}"] {
+            std::fs::write(r.join(CONFIG_FILE), bad).unwrap();
+            for err in [check(r, "personal", &["无关内容"]).unwrap_err(), enforce(r, "draft", "personal", &["无关内容"]).unwrap_err(),
+                infer_domain(r, &["无关内容"]).unwrap_err()] {
+                assert!(err.contains(CONFIG_FILE) && err.contains("无法解析"), "{bad}: {err}");
+            }
+        }
+        // Comment keys of the shipped example are fine; fixing the file restores the guard.
+        std::fs::write(r.join(CONFIG_FILE), include_str!("../../config/domain_guard.example.json")).unwrap();
+        assert!(check(r, "personal", &["无关内容"]).unwrap().is_empty());
+        util::write_json(&r.join(CONFIG_FILE), &json!({"_comment": "x", "extra_terms":{"side":["SK"], "unknown_ws": ["zz"]}, "allow_terms": []})).unwrap();
+        assert_eq!(check(r, "personal", &["SK 项目"]).unwrap().len(), 1);
     }
 
     #[test]

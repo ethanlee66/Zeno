@@ -22,6 +22,7 @@ import {
   type AgentSessionHandle,
 } from "../session";
 import { DueBadge, TodoActionsMenu } from "../TodoBits";
+import { TagChip } from "../TodayQueueParts";
 import { ZenoLogo } from "../ZenoLogo";
 import { Badge, Button, Tooltip } from "../ui";
 import { TodoDraftSection, type TodoDraftSectionHandle } from "./TodoDraftSection";
@@ -161,8 +162,9 @@ export function TodoWorkbenchPane({
     ? `${wbSummary.proposal_id ?? ""}|${wbSummary.proposal_status ?? ""}|${wbSummary.session_id ?? ""}|${wbSummary.session_status ?? ""}|${wbSummary.finished_at ?? ""}`
     : "";
 
-  const titleRaw = cleanTodoTitle(todo.text);
-  const plainTitle = stripMarkdownToPlain(titleRaw);
+  const titleRaw = cleanTodoTitle(todo.text_untagged ?? todo.text);
+  // Repo matching keeps the tags (a `#repo-name` tag may name the repository).
+  const plainTitle = stripMarkdownToPlain(cleanTodoTitle(todo.text));
   const rawSections = useMemo(() => buildDetailSections(todo.details), [todo.details]);
   const matchedRepo = useMemo(
     () => matchTaskRepo(plainTitle, todo.details, rawSections.links.map((l) => l.url), domainRepos),
@@ -352,6 +354,7 @@ export function TodoWorkbenchPane({
         >
           <h2 className="text-xl font-bold leading-[1.35] tracking-[-0.02em] text-ink">
             {renderInlineRich(titleRaw, onMsg)}
+            {todo.tags?.map((tag) => <span key={tag} className="ml-1.5 inline-block -translate-y-0.5"><TagChip tag={tag} /></span>)}
           </h2>
 
           {mergeHint && mergeHint.commits.length > 0 && <MergeHintCard hint={mergeHint} />}

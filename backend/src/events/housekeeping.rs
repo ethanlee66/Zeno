@@ -86,11 +86,12 @@ mod tests {
         let r = root.path();
         let todo = "# Personal\n\n## ✅ 近期已完成\n- [x] `P2` **旧的已完成事项** 2026-01-02\n";
         util::atomic_write(&r.join("todos/personal.md"), todo.as_bytes()).unwrap();
-        util::atomic_write(&r.join("memory/domains/personal.md"), "# P\n\n## 事实\n\n- 机密的过期安排 `kind:fact` `by:owner` `seen:2026-01-02` `until:2026-01-31`\n".as_bytes()).unwrap();
+        // The built-in `personal` pool has no domain memory: its facts are global.
+        util::atomic_write(&r.join("memory/MEMORY.md"), "# M\n\n## 事实\n\n- 机密的过期安排 `kind:fact` `by:owner` `seen:2026-01-02` `until:2026-01-31`\n".as_bytes()).unwrap();
 
         // Dry run: checkup report only, nothing on disk changes.
         let dry = run(r, &json!({}), &opts(true)).unwrap();
-        assert_eq!((&dry["ok"], dry["memory_checkup"]["issues_by_scope"]["personal"]["expired"].as_u64()), (&json!(true), Some(1)));
+        assert_eq!((&dry["ok"], dry["memory_checkup"]["issues_by_scope"]["global"]["expired"].as_u64()), (&json!(true), Some(1)));
         assert!(!dry.to_string().contains("机密"), "{dry}");
         assert_eq!(util::read_text(&r.join("todos/personal.md")).unwrap(), todo);
         assert!(!r.join("state/event_state.json").exists() && !r.join("todos/archive").exists() && !r.join("state/memory/checkup.json").exists());

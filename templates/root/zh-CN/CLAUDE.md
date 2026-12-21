@@ -7,8 +7,8 @@
 ## 一、核心铁律（最高优先级）
 
 1. **域间严格隔离**
-   - 域（domain）由 `config/domains.json` 定义；采集器由 `config/sources.json` 绑定到域；微信分桶由 `inbox/wechat/buckets.json` 映射到域。**域地图见 `zeno-domains`**（每个域的待办文件、快照目录与文件、微信分桶、标签、隔离级别）。
-   - 每个域的数据边界：该域的 `<inbox_dir>/`（含 `<inbox_dir>/wechat_today.json`）、`todos/<id>.md`、该域采集器对应的本地仓库/代码托管地址/飞书 profile，以及映射到该域的微信分桶。
+   - 域（domain）由 `config/domains.json` 定义（该文件不存在时，整个数据目录就是一个内置的默认域 `personal`，isolation=normal）；数据源连接由 `config/sources.json` 绑定到域（`connections[]`，每个连接带 `workspace`）；微信分流规则由 `inbox/wechat/buckets.json` 把会话映射到域。**域地图见 `zeno-domains`**（每个域的待办文件、快照目录与文件、微信分流规则、标签、隔离级别）。
+   - 每个域的数据边界：该域的 `<inbox_dir>/`（含 `<inbox_dir>/wechat_today.json`）、`todos/<id>.md`、该域连接对应的本地仓库/代码托管地址/飞书 profile，以及路由到该域的微信会话。
    - **严禁串域**：`isolation=strict` 的域之间，绝不允许将一个域的内部聊天、代码、需求同步或引用到另一个域的渠道/仓库/文档，反之亦然。
 2. **只读采集 + 先拟稿后拍板（Human-in-the-loop）**
    - 采集（含微信消息）、去噪、归类、排优先级、生成方案/回复草稿可以自动执行。
@@ -45,6 +45,7 @@
    - `` `snooze:YYYY-MM-DDTHH:MM` ``：已延后，到期前不要再次提起，也不要删除该 token。
    - `` `status:rejected` ``：主人已驳回，不要再提，除非出现新的同源消息且内容有实质变化。
    - `` `status:awaiting_confirmation` ``：全自动启动的任务会话已交付并通过验收，等待主人确认；不要自行勾选完成、不要删除该 token（主人在控制台「确认完成」或「打回」）。按域开启的全自动模式只会自动启动任务会话，对外动作（发送、推送、PR、合并）仍须主人确认。
+   - `#标签`（如 `#家庭`、`#Side-Project`，写在标题后、标签内不含空格）用于控制台归类筛选；明确合适时可以加，已有标签原样保留（增删标签不改变待办 ID）。
    - 已有的 `due:` / `snooze:` / `status:` token 一律原样保留。
 4. **「🟡 进行中」不等于授权对外发送**：对进行中的事项，AI 只可执行**本地/只读**的预处理（定位代码、写草稿、整理方案）；**任何对外写操作（发消息、合并、改线上配置）仍须在对话中获得明确确认**。
 

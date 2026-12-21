@@ -226,16 +226,18 @@ fn add_open_ref(open_set: &mut HashSet<String>, raw: &str) {
     }
 }
 
-fn closed_external_refs_for_domain(root: &Path, domain: &str, inbox_rel: &str, open_todos: &[Todo]) -> BTreeMap<String, Vec<String>> {
+fn closed_external_refs_for_domain(root: &Path, domain: &str, open_todos: &[Todo]) -> BTreeMap<String, Vec<String>> {
     let mut out = BTreeMap::new();
     if !open_todos.iter().any(|t| !t.external_refs.is_empty()) { return out; }
     let Ok(reg) = Todos::new(root).registry() else { return out };
     let Ok((_, cols)) = sources::load(root, &reg) else { return out };
-    let (mut open_set, mut healthy) = (HashSet::new(), HashSet::new());
+    // A kind counts as healthy only when every enabled instance of it is (extra connections included): a ref missing
+    // from one instance's unhealthy snapshot must never read as closed.
+    let (mut open_set, mut healthy, mut sick) = (HashSet::new(), HashSet::new(), HashSet::new());
     let api_ok = |d: &Value| d.is_object() && s(&d["api_status"]) == "ok" && d["stale"] != true && array(&d["errors"]).is_empty();
 
     for col in cols.iter().filter(|c| c.domain == domain && c.enabled()) {
-        let base = root.join(inbox_rel).join(&col.kind);
+        let base = root.join(col.out_rel());
         match col.kind.as_str() {
             "cnb" | "github" => {
                 let doc = util::read_json(&base.join(format!("{}_api.json", col.kind)));
@@ -248,7 +250,7 @@ fn closed_external_refs_for_domain(root: &Path, domain: &str, inbox_rel: &str, o
                             add_open_ref(&mut open_set, &format!("{}:{tag}:{repo}#{}", col.kind, s(&item["number"])));
                         }
                     }
-                }
+                } else { sick.insert(col.kind.as_str()); }
             }
             "gitlab" => {
                 let doc = util::read_json(&base.join("gitlab_api.json"));
@@ -265,7 +267,7 @@ fn closed_external_refs_for_domain(root: &Path, domain: &str, inbox_rel: &str, o
                         let tid = s(&t["id"]);
                         if !tid.is_empty() { open_set.insert(format!("gitlab:todo:{tid}").to_ascii_lowercase()); }
                     }
-                }
+                } else { sick.insert("gitlab"); }
             }
             "feishu" => {
                 let latest = util::read_json(&base.join("latest.json"));
@@ -287,7 +289,7 @@ fn closed_external_refs_for_domain(root: &Path, domain: &str, inbox_rel: &str, o
     for todo in open_todos {
         let closed: Vec<String> = todo.external_refs.iter().filter(|er| {
             let lower = er.to_ascii_lowercase();
-            PREFIXES.iter().find(|(p, _)| lower.starts_with(p)).is_some_and(|(_, k)| healthy.contains(k) && !open_set.contains(&lower))
+            PREFIXES.iter().find(|(p, _)| lower.starts_with(p)).is_some_and(|(_, k)| healthy.contains(k) && !sick.contains(k) && !open_set.contains(&lower))
         }).cloned().collect();
         if !closed.is_empty() { out.insert(todo.id.clone(), closed); }
     }
@@ -538,7 +540,7 @@ pub fn run_domain_triage(
     let mut batch = util::retained_tail(eligible, MAX_BATCH_MSGS);
     for (i, m) in batch.iter_mut().enumerate() { m.index = i + 1; }
 
-    let closed_refs = closed_external_refs_for_domain(root, &dom_id, &dom_spec.inbox, &open_todos);
+    let closed_refs = closed_external_refs_for_domain(root, &dom_id, &open_todos);
     let collector_delta = source == "catchup_guard" && has_collector_changes(summary);
     if batch.is_empty() && closed_refs.is_empty() && !collector_delta {
         let _ = triage_ledger::commit_direct(root, event_id, &dom_id, &auto_filtered);
@@ -672,12 +674,32 @@ mod tests {
     use super::*;
     use crate::testkit::{root_with_domains, write_exec_script};
 
+    #[test]
+    fn closed_refs_need_every_instance_of_the_kind_healthy() {
+        let root = root_with_domains(json!([{"id": "work", "is_default": true}]));
+        let r = root.path();
+        util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [
+            {"id": "gh", "kind": "github", "enabled": true, "config": {"repos": ["a/b"]}},
+            {"id": "gh-oss", "kind": "github", "enabled": true, "primary": false, "config": {"repos": ["c/d"]}},
+        ]})).unwrap();
+        let snap = |repo: &str, ok: bool| json!({"api_status": if ok { "ok" } else { "partial" }, "stale": !ok, "errors": [], "issues": [], "pulls": [{"repo": repo, "number": 1}]});
+        util::write_json(&r.join("inbox/work/github/github_api.json"), &snap("a/b", true)).unwrap();
+        util::write_json(&r.join("inbox/work/github/gh-oss/github_api.json"), &snap("c/d", false)).unwrap();
+        let refs = ["github:pr:a/b#1", "github:pr:c/d#1", "github:pr:c/d#9"].map(String::from);
+        Todos::new(r).add("work", "active", "", "跟进 PR", &json!({"children": [crate::todos::format_external_refs_child(&refs).unwrap()]})).unwrap();
+        assert_eq!(Todos::new(r).list("work", false).unwrap()[0].external_refs, refs);
+        let open = Todos::new(r).list("work", false).unwrap();
+        assert!(closed_external_refs_for_domain(r, "work", &open).is_empty());
+        util::write_json(&r.join("inbox/work/github/gh-oss/github_api.json"), &snap("c/d", true)).unwrap();
+        assert_eq!(closed_external_refs_for_domain(r, "work", &open).into_values().collect::<Vec<_>>(), [vec!["github:pr:c/d#9".to_string()]]);
+    }
+
     fn agy_cfg(bin: &str) -> BrainConfig {
         BrainConfig { provider: "agy".into(), model: "gemini-4-hydrogen-medium".into(), effort: "medium".into(), triage_effort: "low".into(), binary: bin.into(), ..Default::default() }
     }
     fn setup_domains(domains: Value) -> tempfile::TempDir {
         let tmp = root_with_domains(domains);
-        util::write_json(&tmp.path().join("config/sources.json"), &json!({"domains": {}})).unwrap();
+        util::write_json(&tmp.path().join("config/sources.json"), &json!({"version": 2, "connections": []})).unwrap();
         tmp
     }
 
@@ -805,7 +827,7 @@ mod tests {
         let tmp = setup_domains(json!([{"id":"work","label":"Work","isolation":"strict"},{"id":"personal","label":"Personal","is_default":true}]));
         let r = tmp.path();
         let acct = json!({"id": "main", "host": "imap.example.com", "username": "you@example.com", "keychain_service": "zeno-test"});
-        util::write_json(&r.join("config/sources.json"), &json!({"domains": {"work": {"mail": {"enabled": true, "accounts": [acct.clone()]}}, "personal": {"mail": {"enabled": true, "accounts": [acct]}}}})).unwrap();
+        util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "work-mail", "kind": "mail", "workspace": "work", "enabled": true, "config": {"accounts": [acct.clone()]}}, {"id": "personal-mail", "kind": "mail", "workspace": "personal", "enabled": true, "config": {"accounts": [acct]}}]})).unwrap();
         let now = util::iso_now();
         let rec = |id: &str, subject: &str, snippet: &str, extra: Value| {
             let mut v = json!({"id": id, "message_id_hash": id, "account": "main", "folder": "INBOX", "direction": "in", "date": now,

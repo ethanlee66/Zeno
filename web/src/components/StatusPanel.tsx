@@ -409,7 +409,7 @@ export function StatusPanel({
                     {ts.mailHealthy(healthyMailCount, mailAccounts.length)}
                   </Badge>
                 </div>
-                <Button variant="ghost" size="xs" onClick={() => onOpenSection("domains")}>
+                <Button variant="ghost" size="xs" onClick={() => onOpenSection("sources")}>
                   {ts.manageMail}
                 </Button>
               </div>

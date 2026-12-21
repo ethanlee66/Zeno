@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
-use zeno::{brain::memory_eval, memory, root_init, runtime, sources, todos::Todos, util::{self, Result}};
+use zeno::{brain::memory_eval, evolution, memory, root_init, runtime, sources, sources_migration, todo_ids_migration, todos::Todos, util::{self, Result}};
 
 #[derive(Parser)]
 #[command(about = "Runtime settings and launchd definition generator")]
@@ -15,7 +15,7 @@ enum Action {
     LaunchdPrefix,
     ExtraPath,
     /// Idempotently set up a data root: skeleton dirs, starter files (only if absent) and the managed agent manuals.
-    /// Does not create config/domains.json (the console's first-run welcome does that).
+    /// Does not create config/domains.json (the root runs on the built-in `personal` domain until the owner adds domains).
     InitRoot {
         /// Agent manual / console language to persist in config/runtime.json: en or zh-CN.
         #[arg(long)] locale: Option<String>,
@@ -23,6 +23,31 @@ enum Action {
     GenerateLaunchd { #[arg(long)] code_dir: PathBuf, #[arg(long)] output: PathBuf },
     /// One-shot memory v2 migration: prints a diff (default `--dry-run`); `--apply` backs up then writes.
     MemoryMigrate {
+        #[arg(long, conflicts_with = "apply")] dry_run: bool,
+        #[arg(long)] apply: bool,
+    },
+    /// Merge the default pool's legacy domain memory file (with its entity pages and archive) into the global layer
+    /// (the global memory file and global people / project pages). Prints the plan (default `--dry-run`); `--apply`
+    /// backs up to state/backups/memory-merge-pool-<time>/ then writes and removes the legacy files. A line naming one
+    /// strict workspace moves to that workspace's memory; one naming several is archived (global archive). Pending
+    /// proposals for the pool's old domain memory become global `memory` proposals. zeno-server also does this
+    /// automatically at start.
+    MemoryMergePool {
+        #[arg(long, conflicts_with = "apply")] dry_run: bool,
+        #[arg(long)] apply: bool,
+    },
+    /// Migrate config/sources.json from the old `domains` layout to `connections` (ids, snapshot dirs, sync cursors and
+    /// credential names unchanged). Prints the plan (default `--dry-run`, never a config value); `--apply` backs up
+    /// to state/backups/sources-v2-<time>/ then writes. zeno-server also does this automatically at start.
+    MigrateSources {
+        #[arg(long, conflicts_with = "apply")] dry_run: bool,
+        #[arg(long)] apply: bool,
+    },
+    /// Pin the pre-`#tag` id of todos whose id changed when `#tag` labels arrived (tag-like text such as `#fff` used to
+    /// be part of the id hash): appends `id:<old>` to each such task line whose old id is still referenced under state/
+    /// and whose current id is not. Prints the plan (default `--dry-run`, counts and ids only); `--apply` backs up to
+    /// state/backups/todo-ids-pin-<time>/ then writes. zeno-server also does this automatically at start.
+    TodoIdsPin {
         #[arg(long, conflicts_with = "apply")] dry_run: bool,
         #[arg(long)] apply: bool,
     },
@@ -81,6 +106,16 @@ fn generate(root: &Path, code: &Path, output: &Path) -> Result<()> {
     }
     Ok(())
 }
+/// Pool memory migration by hand (also run at `zeno-server` start): legacy files, then pending proposals naming them.
+fn memory_merge_pool(root: &Path, apply: bool) -> Result<()> {
+    print!("{}", memory::merge_pool(root, apply)?);
+    let ids = evolution::retarget_pool_memory_proposals(root, apply)?;
+    if !ids.is_empty() {
+        println!("{} 个待审批的主池旧记忆提案{}改为全局 memory 提案：{}", ids.len(), if apply { "已" } else { "将" }, ids.join(", "));
+    }
+    Ok(())
+}
+
 fn init_root(root: &Path, locale: Option<&str>) -> Result<()> {
     let locale = locale.map(|raw| zeno::i18n::Locale::parse(raw).filter(|_| matches!(raw.trim(), "en" | "zh-CN")).ok_or_else(|| format!("--locale must be en or zh-CN, got {raw}"))).transpose()?;
     println!("{}", root_init::init_root(root, locale)?);
@@ -94,6 +129,9 @@ fn main() {
         Action::InitRoot { locale } => init_root(&args.root, locale.as_deref()),
         Action::GenerateLaunchd { code_dir, output } => generate(&args.root, &code_dir, &output),
         Action::MemoryMigrate { apply, .. } => memory::migrate(&args.root, apply).map(|out| print!("{out}")),
+        Action::MemoryMergePool { apply, .. } => memory_merge_pool(&args.root, apply),
+        Action::MigrateSources { apply, .. } => sources_migration::run(&args.root, apply).map(|out| print!("{out}")),
+        Action::TodoIdsPin { apply, .. } => todo_ids_migration::run(&args.root, apply).map(|out| print!("{out}")),
         Action::MemoryEval { samples, domain, variants, refresh, dry_run } => memory_eval::parse_variants(&variants)
             .and_then(|variants| memory_eval::run(&args.root, &memory_eval::Options { samples, domain, variants, refresh, dry_run }))
             .map(|out| print!("{out}")),
@@ -122,6 +160,26 @@ mod tests {
         assert_eq!((samples, variants.as_str()), (10, "none,current,dreamed"));
     }
     #[test]
+    fn migrate_sources_cli_dry_runs_by_default() {
+        let root = tempfile::tempdir().unwrap();
+        util::write_json(&root.path().join("config/sources.json"), &json!({"domains": {"personal": {"github": {"enabled": true, "token": "fake"}}}})).unwrap();
+        let args = Args::try_parse_from(["zeno-runtime", "--root", root.path().to_str().unwrap(), "migrate-sources"]).unwrap();
+        let Action::MigrateSources { apply, .. } = args.command else { panic!("migrate-sources") };
+        let out = sources_migration::run(&args.root, apply).unwrap();
+        assert!(!apply && out.contains("personal-github") && !out.contains("fake"), "{out}");
+        assert!(util::read_json(&root.path().join("config/sources.json")).get("domains").is_some());
+        assert!(Args::try_parse_from(["zeno-runtime", "migrate-sources", "--dry-run", "--apply"]).is_err());
+    }
+    #[test]
+    fn todo_ids_pin_cli_dry_runs_by_default() {
+        let root = tempfile::tempdir().unwrap();
+        util::write_json(&root.path().join("config/domains.json"), &json!({"domains": [{"id": "personal", "is_default": true}]})).unwrap();
+        let args = Args::try_parse_from(["zeno-runtime", "--root", root.path().to_str().unwrap(), "todo-ids-pin"]).unwrap();
+        let Action::TodoIdsPin { apply, .. } = args.command else { panic!("todo-ids-pin") };
+        assert!(!apply && todo_ids_migration::run(&args.root, apply).unwrap().contains("无需固定"));
+        assert!(Args::try_parse_from(["zeno-runtime", "todo-ids-pin", "--dry-run", "--apply"]).is_err());
+    }
+    #[test]
     fn init_root_cli_parses_root_and_locale() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("data");
@@ -134,7 +192,7 @@ mod tests {
     #[test]
     fn generated_plists_escape_paths_and_have_native_programs() {
         let (root, out) = (tempfile::Builder::new().prefix("zeno & data").tempdir().unwrap(), tempfile::tempdir().unwrap());
-        util::write_json(&root.path().join("config/sources.json"), &json!({"domains": {}})).unwrap();
+        util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": []})).unwrap();
         util::write_json(&root.path().join("config/domains.json"), &json!({"domains": [{"id": "personal", "is_default": true}]})).unwrap();
         generate(root.path(), Path::new("/code & checkout"), out.path()).unwrap();
         for entry in std::fs::read_dir(out.path()).unwrap() {

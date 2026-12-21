@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { LayoutGroup, motion } from "motion/react";
 import { CheckCircle2, Plus, X } from "lucide-react";
 import { zenoReaction } from "../configBus";
-import { DOM_CLS, domStyle, useDomains, type OpenMessageFn } from "../domains";
+import { DOM_CLS, domStyle, isSingleSpace, useDomains, type OpenMessageFn } from "../domains";
 import type { DomainScope, OverviewResponse, TodoItem } from "../types";
 import { tr, useT } from "../i18n";
 import {
@@ -15,6 +15,7 @@ import {
   hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isImeComposing,
   isMacPlatform, isModShift, isPlainSingleKey, isPrimaryMod, shortcutHint, useSingleKeyShortcuts,
 } from "../utils/shortcuts";
+import { sameTag, tagCounts } from "../utils/tags";
 import { attentionCounts, snoozePreset, type AttentionKind } from "../utils/todoMeta";
 import { todoKey, useTodoActions, type PatchTodoFn, type ReplaceTodosFn, type ToastFn } from "../utils/useTodoActions";
 import { DetailPane } from "./DetailPane";
@@ -46,6 +47,8 @@ interface TodayCockpitProps {
   focusRequest?: { key: string; nonce: number } | null;
   attention: AttentionKind | null; attentionNonce: number;
   onToggleAttention: (kind: AttentionKind) => void; onClearAttention: () => void; keyboardEnabled: boolean;
+  /** `#tag` filter (App-level, not persisted): applies to every segment; null = all. */
+  tag: string | null; onToggleTag: (tag: string) => void; onClearTag: () => void;
   onChanged: () => void; onToast: ToastFn; onTodosReplaced: ReplaceTodosFn; onTodoPatched?: PatchTodoFn; onOpenMessage: OpenMessageFn;
   onOpenQuickAdd: () => void;
 }
@@ -58,7 +61,7 @@ const waitMs = (ms: number) => new Promise<void>((r) => { window.setTimeout(r, m
 export function TodayCockpit({
   data, domainScope, segment: controlledSegment, onSegmentChange, showSegmentTabs = false,
   groupBy: controlledGroupBy, onGroupByChange, layoutResetNonce = 0, focusRequest = null,
-  attention, attentionNonce, onToggleAttention, onClearAttention,
+  attention, attentionNonce, onToggleAttention, onClearAttention, tag, onToggleTag, onClearTag,
   keyboardEnabled, onChanged, onToast, onTodosReplaced, onTodoPatched, onOpenMessage, onOpenQuickAdd,
 }: TodayCockpitProps) {
   const domains = useDomains();
@@ -66,7 +69,9 @@ export function TodayCockpit({
   const tc = t.cockpit;
   const [singleKeyShortcuts] = useSingleKeyShortcuts();
   const isMac = isMacPlatform(window.zenoDesktop?.platform);
-  const GROUP_BY_OPTIONS: SelectOption<GroupBy>[] = (["urgency", "domain", "priority"] as const).map((g) => ({ value: g, label: tc.groupBy[g] }));
+  // Single-space mode: no domain badges and no "by domain" grouping.
+  const single = isSingleSpace(domains.list);
+  const GROUP_BY_OPTIONS: SelectOption<GroupBy>[] = (single ? (["urgency", "priority"] as const) : (["urgency", "domain", "priority"] as const)).map((g) => ({ value: g, label: tc.groupBy[g] }));
   const [localSegment, setLocalSegment] = useState<Segment>("queue");
   const segment = controlledSegment ?? localSegment;
   const setSegment = useCallback((seg: Segment) => {
@@ -91,7 +96,8 @@ export function TodayCockpit({
     try { const v = localStorage.getItem(GROUP_BY_KEY); return v === "domain" || v === "priority" || v === "urgency" ? v : "urgency"; }
     catch { return "urgency"; }
   });
-  const groupBy = controlledGroupBy ?? localGroupBy;
+  const rawGroupBy = controlledGroupBy ?? localGroupBy;
+  const groupBy: GroupBy = single && rawGroupBy === "domain" ? "urgency" : rawGroupBy;
   const setGroupBy = (g: GroupBy) => {
     setLocalGroupBy(g);
     onGroupByChange?.(g);
@@ -113,8 +119,9 @@ export function TodayCockpit({
 
   const now = useMemo(() => new Date(), [data]);
   const workbenches = data.todo_workbenches;
-  const queue = useMemo(() => buildQueue(data.todos, domainScope, domains.ids, attention, now, workbenches), [data.todos, domainScope, domains.ids, attention, now, workbenches]);
-  const queueUnfiltered = useMemo(() => (attention ? buildQueue(data.todos, domainScope, domains.ids, null, now, workbenches) : queue), [attention, data.todos, domainScope, domains.ids, now, workbenches, queue]);
+  const queue = useMemo(() => buildQueue(data.todos, domainScope, domains.ids, attention, now, workbenches, tag), [data.todos, domainScope, domains.ids, attention, now, workbenches, tag]);
+  // Tab counts and the inbox-zero reaction ignore both filters (attention and #tag).
+  const queueUnfiltered = useMemo(() => (attention || tag ? buildQueue(data.todos, domainScope, domains.ids, null, now, workbenches) : queue), [attention, tag, data.todos, domainScope, domains.ids, now, workbenches, queue]);
 
   const att = useMemo(() => {
     const per = domains.scopeIds(domainScope).map((d) => attentionCounts(data.todos[d] ?? [], now));
@@ -139,8 +146,22 @@ export function TodayCockpit({
   }, [filteredTodoRows, groupBy, domains, tc]);
 
   const scopeBlank = useMemo(() => domains.scopeIds(domainScope).every((d) => (data.todos[d] ?? []).length === 0), [data.todos, domainScope, domains]);
-  const snoozedRows = useMemo(() => buildSnoozed(data.todos, domainScope, domains.ids, now), [data.todos, domainScope, domains.ids, now]);
-  const doneRows = useMemo(() => buildDone(data.todos, domainScope, domains.ids, sessionDone, now), [data.todos, domainScope, domains.ids, sessionDone, now]);
+  const snoozedAll = useMemo(() => buildSnoozed(data.todos, domainScope, domains.ids, now), [data.todos, domainScope, domains.ids, now]);
+  const doneAll = useMemo(() => buildDone(data.todos, domainScope, domains.ids, sessionDone, now), [data.todos, domainScope, domains.ids, sessionDone, now]);
+  const snoozedRows = useMemo(() => (tag ? buildSnoozed(data.todos, domainScope, domains.ids, now, tag) : snoozedAll), [tag, data.todos, domainScope, domains.ids, now, snoozedAll]);
+  const doneRows = useMemo(() => (tag ? buildDone(data.todos, domainScope, domains.ids, sessionDone, now, tag) : doneAll), [tag, data.todos, domainScope, domains.ids, sessionDone, now, doneAll]);
+  // Tag pills: the tags of the current segment's list before the tag filter (so picking one never hides the others).
+  const tagStats = useMemo(() => {
+    const base = segment === "snoozed" ? snoozedAll : segment === "done" ? doneAll
+      : (() => { const q = attention ? buildQueue(data.todos, domainScope, domains.ids, attention, now, workbenches) : queueUnfiltered; return [...q.awaitingRows, ...q.activeRows, ...q.todoRows]; })();
+    const all = tagCounts(base.map((e) => e.todo));
+    const stats = all.slice(0, 8);
+    if (tag && !stats.some((x) => sameTag(x.tag, tag))) stats.push(all.find((x) => sameTag(x.tag, tag)) ?? { tag, count: 0 });
+    return stats;
+  }, [segment, snoozedAll, doneAll, attention, data.todos, domainScope, domains.ids, now, workbenches, queueUnfiltered, tag]);
+  // Drop a filter whose tag no longer exists anywhere in scope (edited away / todo deleted).
+  const tagExists = useMemo(() => !tag || domains.scopeIds(domainScope).some((d) => (data.todos[d] ?? []).some((t) => (t.tags ?? []).some((x) => sameTag(x, tag)))), [tag, data.todos, domainScope, domains]);
+  useEffect(() => { if (!tagExists) onClearTag(); }, [tagExists, onClearTag]);
 
   const rows = useMemo<TodoEntity[]>(() =>
     segment === "snoozed" ? snoozedRows : segment === "done" ? doneRows
@@ -150,8 +171,8 @@ export function TodayCockpit({
 
   const counts: Record<Segment, number> = {
     queue: countQueueOpen(queueUnfiltered),
-    snoozed: snoozedRows.length,
-    done: doneRows.length,
+    snoozed: snoozedAll.length,
+    done: doneAll.length,
   };
   const tabUnderlineId = useId();
   const prevQueueRef = useRef({ scope: domainScope, count: counts.queue });
@@ -318,7 +339,8 @@ export function TodayCockpit({
   useEffect(() => { const h = (e: KeyboardEvent) => keyHandlerRef.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
 
   const showDetailSheet = !isWide && selected !== null;
-  const showDomainOnRow = domainScope === "all" && !(segment === "queue" && groupBy === "domain");
+  const showDomainAll = domainScope === "all" && !single;
+  const showDomainOnRow = showDomainAll && !(segment === "queue" && groupBy === "domain");
   const showPriorityOnRow = !(segment === "queue" && groupBy === "priority");
   const hasTodayQueueItems = awaitingRows.length > 0 || filteredActiveRows.length > 0 || filteredTodoRows.length > 0;
 
@@ -333,6 +355,7 @@ export function TodayCockpit({
         codeMerged={Boolean(mergeHintFor(data, t)?.all_merged)} workbench={workbenches?.[t.domain]?.[t.id] ?? null} fx={fx}
         layoutId={opts.layoutPrefix ? `${opts.layoutPrefix}:${e.key}` : undefined}
         selectionRingId={`sel-${segment}-${domainScope}`}
+        activeTag={tag} onTag={onToggleTag}
       />
     );
   };
@@ -389,9 +412,27 @@ export function TodayCockpit({
                 {att.action > 0 && <button type="button" onClick={() => onToggleAttention("action")} className={`inline-flex h-6 items-center rounded-full px-2 text-xs font-medium tabular-nums transition ${attention === "action" ? "bg-brand text-white" : "bg-brand-tint text-brand-ink hover:bg-brand-tint-hover"}`}>{tc.needsAction(att.action)}</button>}
               </div>
             )}
+            {tagStats.length > 0 && (
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5" role="group" aria-label={tc.tagFilterAria}>
+                {tagStats.map(({ tag: tg, count }) => {
+                  const active = Boolean(tag && sameTag(tag, tg));
+                  return (
+                    <button key={tg} type="button" aria-pressed={active} onClick={() => onToggleTag(tg)} className={`inline-flex h-6 max-w-[11rem] items-center gap-1 rounded-full px-2 text-xs font-medium transition ${active ? "bg-stone-800 text-white" : "bg-pill text-stone-600 hover:bg-pill-hover hover:text-stone-900"}`}>
+                      <span className="truncate">#{tg}</span>
+                      {count > 0 && <span className={`tabular-nums ${active ? "text-white/70" : "text-stone-400"}`}>{count}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {!renderInlineTabs && attention && segment === "queue" && (
               <button type="button" onClick={onClearAttention} className="zeno-badge-pop inline-flex h-6 items-center gap-0.5 rounded-full bg-pill px-2.5 text-xs font-medium text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
                 {tc.onlyShowKind(attention)}<X className="h-3 w-3" />
+              </button>
+            )}
+            {!renderInlineTabs && tag && (
+              <button type="button" onClick={onClearTag} className="zeno-badge-pop inline-flex h-6 max-w-[12rem] items-center gap-0.5 rounded-full bg-pill px-2.5 text-xs font-medium text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
+                <span className="truncate">{tc.onlyShowTag(tag)}</span><X className="h-3 w-3 shrink-0" />
               </button>
             )}
           </div>
@@ -424,10 +465,19 @@ export function TodayCockpit({
                 );
               })}
             </div>
-            {attention && segment === "queue" && (
-              <button type="button" onClick={onClearAttention} className="zeno-badge-pop mb-1 inline-flex items-center gap-0.5 rounded-full bg-pill px-2.5 py-0.5 text-xs font-medium leading-4 text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
-                {tc.onlyShowKind(attention)}<X className="h-3 w-3" />
-              </button>
+            {((attention && segment === "queue") || tag) && (
+              <div className="mb-1 flex min-w-0 items-center gap-1.5">
+                {attention && segment === "queue" && (
+                  <button type="button" onClick={onClearAttention} className="zeno-badge-pop inline-flex items-center gap-0.5 rounded-full bg-pill px-2.5 py-0.5 text-xs font-medium leading-4 text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
+                    {tc.onlyShowKind(attention)}<X className="h-3 w-3" />
+                  </button>
+                )}
+                {tag && (
+                  <button type="button" onClick={onClearTag} className="zeno-badge-pop inline-flex max-w-[12rem] items-center gap-0.5 rounded-full bg-pill px-2.5 py-0.5 text-xs font-medium leading-4 text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
+                    <span className="truncate">{tc.onlyShowTag(tag)}</span><X className="h-3 w-3 shrink-0" />
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -438,10 +488,11 @@ export function TodayCockpit({
               {segment === "queue" ? (
                 <div className="space-y-4">
                   {!hasTodayQueueItems ? (
-                    attention ? (
+                    attention || tag ? (
                       <div className="zeno-detail-enter flex flex-col items-center justify-center gap-1.5 px-6 py-16 text-center">
                         <CheckCircle2 className="h-5 w-5 text-emerald-500/70" />
-                        <p className="text-xs font-medium text-stone-600">{tc.noneAttentionKind(attention)}</p>
+                        <p className="text-xs font-medium text-stone-600">{attention ? tc.noneAttentionKind(attention) : tc.noneTag(tag ?? "")}</p>
+                        {tag && <Button variant="ghost" size="sm" onClick={onClearTag}>{tc.onlyShowTag(tag)}<X className="h-3 w-3" /></Button>}
                       </div>
                     ) : scopeBlank ? (
                       <FirstStepsEmpty onOpenQuickAdd={onOpenQuickAdd} />
@@ -450,8 +501,8 @@ export function TodayCockpit({
                     )
                   ) : (
                     <>
-                      {awaitingRows.length > 0 && <QueueSection title={tc.awaitingDelivery} count={awaitingRows.length} accent="violet">{awaitingRows.map((e) => renderRow(e, { showDomain: domainScope === "all", showPriority: true, layoutPrefix: `q-${domainScope}` }))}</QueueSection>}
-                      {filteredActiveRows.length > 0 && <QueueSection title={tc.inProgress} count={filteredActiveRows.length} accent="emerald">{filteredActiveRows.map((e) => renderRow(e, { showDomain: domainScope === "all", showPriority: true, layoutPrefix: `q-${domainScope}` }))}</QueueSection>}
+                      {awaitingRows.length > 0 && <QueueSection title={tc.awaitingDelivery} count={awaitingRows.length} accent="violet">{awaitingRows.map((e) => renderRow(e, { showDomain: showDomainAll, showPriority: true, layoutPrefix: `q-${domainScope}` }))}</QueueSection>}
+                      {filteredActiveRows.length > 0 && <QueueSection title={tc.inProgress} count={filteredActiveRows.length} accent="emerald">{filteredActiveRows.map((e) => renderRow(e, { showDomain: showDomainAll, showPriority: true, layoutPrefix: `q-${domainScope}` }))}</QueueSection>}
                       {filteredTodoRows.length > 0 && (
                         <QueueSection title={tc.upNext} count={filteredTodoRows.length} bodyClassName="space-y-3 pt-1">
                           {todoGroups.map((g) => (
@@ -475,8 +526,8 @@ export function TodayCockpit({
                 </div>
               ) : (() => {
                 const list: TodoEntity[] = segment === "snoozed" ? snoozedRows : doneRows;
-                const emptyText = segment === "snoozed" ? tc.emptySnoozed : tc.emptyDone;
-                return list.length === 0 ? <EmptyLine text={emptyText} /> : <div>{list.map((e) => renderRow(e, { seg: segment, showDomain: domainScope === "all", showPriority: segment === "snoozed" }))}</div>;
+                const emptyText = tag ? tc.noneTag(tag) : segment === "snoozed" ? tc.emptySnoozed : tc.emptyDone;
+                return list.length === 0 ? <EmptyLine text={emptyText} /> : <div>{list.map((e) => renderRow(e, { seg: segment, showDomain: showDomainAll, showPriority: segment === "snoozed" }))}</div>;
               })()}
             </div>
           </LayoutGroup>

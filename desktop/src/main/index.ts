@@ -9,7 +9,7 @@ import { requestCalendarAccess } from "./calendar";
 import { loadDesktopConfig, saveDesktopConfig, type DesktopConfig, type WindowBounds } from "./config";
 import { buildLoadingDataUrl, installApplicationMenu } from "./menu";
 import {
-  adoptExistingDefaultRoot, buildChildPath, checkDataRootChoice, defaultDataRoot, expandTilde, hasDataRootConfig, isValidWorkspaceDir, resolveAssetPath,
+  adoptExistingDefaultRoot, buildChildPath, checkDataRootChoice, defaultDataRoot, expandTilde, isInitializedDataRoot, isValidWorkspaceDir, resolveAssetPath,
   resolveBackendDir, resolveDataRoot, resolveLocalFileCandidate, resolveWorkspace, runInitRootCommand, tildifyPath, type WorkspaceLocation,
 } from "./paths";
 import { ZenoSupervisor } from "./supervisor";
@@ -547,7 +547,7 @@ async function bootstrap(): Promise<void> {
     persistConfig();
     workspace = { ...workspace, zenoRoot: chosen, rootSource: "config" };
   }
-  if (!hasDataRootConfig(workspace.zenoRoot)) await runInitRoot(workspace.zenoRoot);
+  if (!isInitializedDataRoot(workspace.zenoRoot)) await runInitRoot(workspace.zenoRoot);
 
   bridge = await startBridge({
     getDaemonStatuses: () => supervisor?.getDaemonStatuses() ?? [],

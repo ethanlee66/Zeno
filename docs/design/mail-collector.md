@@ -135,7 +135,7 @@ Unimplemented providers are rejected at config validation with a clear message.
 - **Connection test**: authenticate + `GetFolder` Inbox / Sent Items; reports their total counts, fetches no
   message.
 
-## Console (「设置 → 域与数据源」)
+## Console (「设置 → 数据源」)
 
 - The 邮件 collector renders `accounts` with the generic `object_list` editor (`web/src/components/sources/ObjectListEditor.tsx`),
   driven by the schema's `item_fields`. Schema extensions used by it: `options` (enum select; per-option `show_if`,
@@ -149,7 +149,7 @@ Unimplemented providers are rejected at config validation with a clear message.
   never pre-filled and no API returns it. Config saves strip secret-like keys (`password`, `token`, …) from every
   account (`sources::strip_mail_secrets`), so a password can never land in `sources.json`.
 - Test: `POST /api/sources/test` with `{type: "mail", domain, account: {...}}` (draft) or `{type: "mail", domain,
-  account_id}` (saved); the legacy `{config}` form still works. Only stored secrets are used. Errors carry a `code`
+  account_id}` (saved). Only stored secrets are used. Errors carry a `code`
   (`auth_failed`, `access_disabled`, `ntlm_unavailable`, `tls_error`, `dns_error`, `connect_error`, `not_found`,
   `credential_missing`, `invalid`, `error`) with a Chinese message and the clipped raw `detail`. One test per mailbox
   (provider + endpoint + login) per 10 s; otherwise `429 rate_limited` with `retry_after`.

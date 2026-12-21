@@ -257,7 +257,11 @@ mod tests {
         assert_eq!(s.handle(req("2026-12-04", "work"))["rows"], json!([]));
         atomic_write(&root.path().join("inbox/wechat/buckets.json"), b"{").unwrap();
         assert_eq!(s.handle(req("2026-12-04", "personal"))["status"], "invalid_json");
-        std::fs::remove_file(root.path().join("config/domains.json")).unwrap();
+        atomic_write(&root.path().join("inbox/wechat/buckets.json"), b"{}").unwrap();
+        atomic_write(&root.path().join("config/domains.json"), b"{").unwrap();
         assert_eq!(s.handle(req("2026-12-04", "personal"))["status"], "invalid_config");
+        // Without domains.json the root runs on the built-in `personal` pool.
+        std::fs::remove_file(root.path().join("config/domains.json")).unwrap();
+        assert_eq!(s.handle(req("2026-12-04", "personal"))["status"], "ok");
     }
 }

@@ -1,6 +1,7 @@
 //! Idempotent startup migration of WeChat settings into one place:
 //! legacy `ignore_chats` → policy `deny_chats`, redaction override → policy `redaction_mode`,
-//! and buckets.json sorted by domain order when that changes no chat's domain.
+//! and buckets.json sorted by domain order when that changes no chat's domain. `run` first migrates sources.json to
+//! the connections layout (`sources_migration`).
 use crate::{
     config::{Domains, Rules}, rules, todos::Todos,
     util::{self, Lock, Result, s},
@@ -54,11 +55,17 @@ pub fn domain_changes(reg: &Domains, before: &Value, after: &Value, chats: &BTre
     let (old, new) = (Rules::parse(before).map_err(|e| e.to_string())?, Rules::parse(after).map_err(|e| e.to_string())?);
     let mut out = vec![];
     let chat_dom = |r: &Rules, c: &str| -> Result<Option<String>> { Ok(r.chat_bucket(c).map_err(|e| e.to_string())?.and_then(|(b, _)| resolved(reg, &b.domain))) };
+    // Scoped rules also need the content to match, so the first chat-matching bucket is not enough: compare the
+    // workspace sequence of every bucket whose scoped rules match the chat (consecutive repeats collapsed).
     let scoped_dom = |r: &Rules, c: &str| -> Result<Option<String>> {
+        let mut seq: Vec<String> = vec![];
         for b in &r.buckets {
-            for sr in &b.scoped { for p in &sr.chat { if p.matches(c).map_err(|e| e.to_string())? { return Ok(resolved(reg, &b.domain)); } } }
+            let mut hit = false;
+            for sr in &b.scoped { for p in &sr.chat { hit = hit || p.matches(c).map_err(|e| e.to_string())?; } }
+            let d = resolved(reg, &b.domain).unwrap_or_default();
+            if hit && seq.last() != Some(&d) { seq.push(d); }
         }
-        Ok(None)
+        Ok((!seq.is_empty()).then(|| seq.join(" / ")))
     };
     for chat in chats {
         let (a, b) = (chat_dom(&old, chat)?, chat_dom(&new, chat)?);
@@ -122,7 +129,7 @@ pub fn plan(root: &Path) -> Result<Plan> {
                 buckets = sorted; b_chg = true;
                 plan.log.push(format!("buckets.json 已按域顺序排序（检查了 {} 个会话，无归属变化）", chats.len()));
             } else {
-                plan.warnings.push(format!("buckets.json 未按域顺序排序：以下会话的归属域会改变，请在「域与数据源」中手动确认后保存：{}", changes.join("；")));
+                plan.warnings.push(format!("buckets.json 未按域顺序排序：以下会话的归属域会改变，请在「设置 → 数据源 → 微信 → 隔离工作区分流规则」中手动确认后保存：{}", changes.join("；")));
             }
         }
     }
@@ -132,9 +139,34 @@ pub fn plan(root: &Path) -> Result<Plan> {
     Ok(plan)
 }
 
+/// Runs at `zeno-server` start: first migrates sources.json to the connections layout (`sources_migration`; a
+/// failure is a warning and leaves the file untouched), then merges the default pool's legacy memory files into the
+/// global layer (`memory::merge_pool_at_start`, plus pending proposals naming the pool's old domain memory; a
+/// failure is a warning and writes nothing — no reader uses the legacy files), pins the pre-`#tag` ids of referenced
+/// todos (`todo_ids_migration`; a failure is a warning), then plans and writes the WeChat settings steps.
 pub fn run(root: &Path) -> Result<Plan> {
     let (_c, _b) = (Lock::acquire(root, "config.lock")?, Lock::acquire(root, "buckets.lock")?);
-    let plan = plan(root)?;
+    let (mut lines, mut warnings) = match crate::sources_migration::migrate_locked(root) {
+        Ok(lines) => (lines, vec![]),
+        Err(e) => (vec![], vec![format!("sources.json 未迁移：{e}")]),
+    };
+    match crate::memory::merge_pool_at_start(root) {
+        Ok(l) => lines.extend(l.into_iter().map(|x| format!("memory: {x}"))),
+        Err(e) => warnings.push(format!("主池旧记忆未合并（这些文件不会被读取；运行 zeno-runtime memory-merge-pool 查看）：{e}")),
+    }
+    match crate::evolution::retarget_pool_memory_proposals(root, true) {
+        Ok(ids) if !ids.is_empty() => lines.push(format!("memory: {} 个待审批的主池旧记忆提案改为全局 memory 提案：{}", ids.len(), ids.join(", "))),
+        Ok(_) => {}
+        Err(e) => warnings.push(format!("主池旧记忆提案未迁移：{e}")),
+    }
+    match crate::todo_ids_migration::migrate(root) {
+        Ok(l) => lines.extend(l.into_iter().map(|x| format!("todo ids: {x}"))),
+        Err(e) => warnings.push(format!("待办旧 id 未固定（运行 zeno-runtime todo-ids-pin 查看）：{e}")),
+    }
+    // The steps above are already on disk: a failing WeChat step must not hide their log lines.
+    let mut plan = plan(root).unwrap_or_else(|e| Plan { warnings: vec![format!("微信设置迁移已跳过：{e}")], ..Plan::default() });
+    plan.log.splice(0..0, lines);
+    plan.warnings.splice(0..0, warnings);
     for (name, path, data) in &plan.writes {
         let prev = util::read(path)?;
         if !prev.is_empty() { util::backup(root, name, &prev)?; }
@@ -184,9 +216,94 @@ mod tests {
         util::append_jsonl(&r3.join("inbox/wechat/processed-2026-12-01.jsonl"), &[json!({"id":"1","chat_name":"team chat"})]).unwrap();
         let p = run(r3).unwrap();
         assert!(p.writes.is_empty() && p.warnings[0].contains("team chat: work → home"));
+        // Restarting on the same unsorted file keeps warning and never rewrites it.
+        assert!(run(r3).unwrap().writes.is_empty() && util::read_json(&rules::path(r3))["buckets"].as_object().unwrap().keys().next().unwrap() == "w");
         std::fs::remove_file(r3.join("inbox/wechat/processed-2026-12-01.jsonl")).unwrap();
         assert_eq!(run(r3).unwrap().writes.len(), 1);
         let keys: Vec<_> = util::read_json(&rules::path(r3))["buckets"].as_object().unwrap().keys().cloned().collect();
         assert!(keys == ["inbox", "w"] && run(r3).unwrap().writes.is_empty());
+    }
+
+    #[test]
+    fn run_migrates_old_sources_first_and_warns_when_it_cannot() {
+        let dir = setup();
+        let r = dir.path();
+        util::write_json(&r.join("config/sources.json"), &json!({"domains": {"work": {"github": {"enabled": true}}}, "wechat": {"wxvault3": {"redaction_mode": "strict"}}})).unwrap();
+        let p = run(r).unwrap();
+        assert!(p.log[0].contains("connections") && p.log.iter().any(|l| l.contains("redaction_mode")), "{:?}", p.log);
+        let src = util::read_json(&r.join("config/sources.json"));
+        assert_eq!((&src["connections"][0]["id"], src.get("domains"), src["wechat"]["wxvault3"].get("redaction_mode")), (&json!("work-github"), None, None));
+        assert!(run(r).unwrap().log.is_empty());
+        util::write_json(&r.join("config/sources.json"), &json!({"domains": {"nope": {}}})).unwrap();
+        let p = run(r).unwrap();
+        assert!(p.warnings[0].contains("nope") && util::read_json(&r.join("config/sources.json")).get("domains").is_some(), "{:?}", p.warnings);
+        // A broken WeChat file skips only the WeChat steps; the sources migration and its log lines stay.
+        util::write_json(&r.join("config/sources.json"), &json!({"domains": {"work": {"cnb": {}}}})).unwrap();
+        util::atomic_write(&rules::path(r), b"{not json").unwrap();
+        let p = run(r).unwrap();
+        assert!(p.log.first().is_some_and(|l| l.contains("connections")) && p.warnings.iter().any(|w| w.contains("跳过")), "{:?} {:?}", p.log, p.warnings);
+        assert_eq!(util::read_json(&r.join("config/sources.json"))["connections"][0]["id"], "work-cnb");
+    }
+
+    #[test]
+    fn run_merges_the_pools_legacy_memory_once() {
+        let dir = setup();
+        let r = dir.path();
+        let backups_named = |prefix: &str| std::fs::read_dir(r.join("state/backups")).map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(prefix)).count()).unwrap_or(0);
+        // Nothing to merge: no log line, no backup.
+        let p = run(r).unwrap();
+        assert!(p.log.is_empty() && p.warnings.is_empty() && backups_named("memory-merge-pool-") == 0, "{:?} {:?}", p.log, p.warnings);
+        util::atomic_write(&r.join("memory/domains/home.md"), "# Home 记忆\n\n## 事实\n\n- 喜欢清晨散步\n".as_bytes()).unwrap();
+        let p = run(r).unwrap();
+        assert!(p.log.first().is_some_and(|l| l.starts_with("memory: ") && !l.contains("散步")) && p.warnings.is_empty(), "{:?} {:?}", p.log, p.warnings);
+        assert!(!r.join("memory/domains/home.md").exists() && util::read_text(&r.join("memory/MEMORY.md")).unwrap().contains("- 喜欢清晨散步 `mem:"));
+        let backup = std::fs::read_dir(r.join("state/backups")).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("memory-merge-pool-")).unwrap();
+        assert!(backup.join("memory/domains/home.md").is_file());
+        let p = run(r).unwrap();
+        assert!(p.log.is_empty() && backups_named("memory-merge-pool-") == 1, "{:?}", p.log);
+        // A registry that does not load: a warning (no memory text), nothing written, start goes on.
+        let legacy = "# Home 记忆\n\n## 事实\n\n- 喜欢傍晚骑车\n";
+        util::atomic_write(&r.join("memory/domains/home.md"), legacy.as_bytes()).unwrap();
+        util::atomic_write(&r.join("config/domains.json"), b"{not json").unwrap();
+        let p = run(r).unwrap();
+        assert!(p.warnings.iter().any(|w| w.starts_with("主池旧记忆未合并") && !w.contains("骑车")), "{:?}", p.warnings);
+        assert_eq!(util::read_text(&r.join("memory/domains/home.md")).unwrap(), legacy);
+        assert_eq!(backups_named("memory-merge-pool-"), 1);
+    }
+
+    #[test]
+    fn run_pins_pre_tag_todo_ids_once() {
+        let dir = setup();
+        let r = dir.path();
+        util::atomic_write(&r.join("todos/home.md"), "# Home\n\n## 🔴 待确认\n- [ ] 改主题色 #fff\n".as_bytes()).unwrap();
+        let old = util::sha("home|改主题色 #fff", 10);
+        util::atomic_write(&r.join(format!("state/sessions/todos/home/{old}.json")), b"{}").unwrap();
+        let p = run(r).unwrap();
+        assert!(p.log.iter().any(|l| l.starts_with("todo ids: ") && l.contains("1 条")) && p.log.iter().all(|l| !l.contains("主题色")), "{:?}", p.log);
+        assert_eq!(Todos::new(r).list("home", true).unwrap()[0].id, old);
+        assert!(run(r).unwrap().log.is_empty());
+        // Once done, later starts never rescan: a tagged todo whose old-hash id has state (impossible after the
+        // upgrade, simulated here) stays as it is.
+        util::atomic_write(&r.join("todos/home.md"), "# Home\n\n## 🔴 待确认\n- [ ] 换图标 #abc\n".as_bytes()).unwrap();
+        let old2 = util::sha("home|换图标 #abc", 10);
+        util::atomic_write(&r.join(format!("state/sessions/todos/home/{old2}.json")), b"{}").unwrap();
+        assert!(run(r).unwrap().log.is_empty());
+        assert_ne!(Todos::new(r).list("home", true).unwrap()[0].id, old2);
+        assert!(crate::todo_ids_migration::run(r, false).unwrap().contains("1"), "manual command still plans");
+    }
+
+    #[test]
+    fn scoped_rules_that_flip_only_for_later_buckets_are_flagged() {
+        let dir = setup();
+        let r = dir.path();
+        // home(scoped t + x), work(scoped t + y), home(scoped t + y): content "y" in chat "t" goes to work today; the
+        // domain sort (home, home, work) would send it home.
+        let sc = |c: &str| json!([{"chat_keywords": ["t"], "content_keywords": [c]}]);
+        util::write_json(&rules::path(r), &json!({"default_bucket": "a", "buckets": {"a": {"domain": "home", "scoped_rules": sc("x")},
+            "w": {"domain": "work", "scoped_rules": sc("y")}, "b": {"domain": "home", "scoped_rules": sc("y")}}})).unwrap();
+        util::write_json(&r.join("config/wxvault3.json"), &json!({"data_dir": r.join("vault")})).unwrap();
+        util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-01.jsonl"), &[json!({"id":"1","chat_name":"t"})]).unwrap();
+        let p = run(r).unwrap();
+        assert!(p.writes.is_empty() && p.warnings.first().is_some_and(|w| w.contains("t（组合规则）")), "{:?}", p.warnings);
     }
 }

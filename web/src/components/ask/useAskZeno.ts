@@ -514,7 +514,20 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     }
   }, [onToast, refreshSessions]);
 
-  const updateProposal = useCallback((next: ActionProposal) => setMessages((p) => replaceMessageItem(p, "proposals", next)), []);
+  // A card not shown yet is a retry clone: it goes right after its original in the latest message holding it (the
+  // server records it there too, so a reload keeps the same place); anything else unknown is ignored.
+  const updateProposal = useCallback((next: ActionProposal) => setMessages((p) => {
+    if (p.some((m) => m.proposals?.some((x) => x.id === next.id))) return replaceMessageItem(p, "proposals", next);
+    let at = -1;
+    p.forEach((m, i) => { if (next.retry_of && m.proposals?.some((x) => x.id === next.retry_of)) at = i; });
+    if (at < 0) return p;
+    return p.map((m, i) => {
+      if (i !== at || !m.proposals) return m;
+      const list = [...m.proposals];
+      list.splice(list.findIndex((x) => x.id === next.retry_of) + 1, 0, next);
+      return { ...m, proposals: list };
+    });
+  }), []);
   const updateTaskGroup = useCallback((next: TaskGroupView) => setMessages((p) => p.map((m) => (
     m.taskGroups?.some((g) => groupKey(g) === groupKey(next)) ? { ...m, taskGroups: m.taskGroups.map((g) => (groupKey(g) === groupKey(next) ? next : g)) } : m
   ))), []);

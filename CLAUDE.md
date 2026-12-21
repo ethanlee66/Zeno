@@ -10,6 +10,8 @@ managed `CLAUDE.md` (plus `AGENTS.md` / `GEMINI.md` pointers). Edit the template
   `zeno-status`, `zeno-domains`, `zeno-event-router`, `zeno-runtime`). Integration tests in `backend/tests/`.
 - `web/` — console (React + Vite), served by `zeno-server` from `web/dist`. UI rules: `web/AGENTS.md`.
 - `desktop/` — Electron app (`Zeno.app`) that supervises the backend services.
+- `pi-worker/` — Node worker (pi-agent-core / pi-ai) that runs Ask Zeno's Fast Brain chat, spawned by `backend/src/chat/pi.rs`.
+  Its bundle `pi-worker/dist` is gitignored: build it before running the backend from a checkout.
 - `scripts/prompts/{zh-CN,en}/` — LLM prompts embedded at build time (`backend/build.rs`).
 - `templates/root/` — managed agent manuals; `config/*.example.*`, `memory/*.example.md`, `CLAUDE.local.example.md`
   — templates embedded in the binary (examples are code; they are never read from a data root).
@@ -23,10 +25,11 @@ Code dir and data root are separate: data comes from `--root` / `ZENO_ROOT`, els
 ```bash
 cd backend && cargo build --release
 cd backend && cargo test
-cd backend && cargo test --features wechat-vault        # private builds only
+cd backend && cargo test --all-features                # private builds only (every private-only feature)
 cd backend && cargo clippy --all-targets -- -D warnings
 cd web && npm run build && node scripts/check-i18n.mjs
 cd desktop && npm test
+pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker test   # also builds pi-worker/dist
 ```
 
 Run `zeno-server --demo` (fictional data in `$TMPDIR/zeno-demo`) or point `ZENO_ROOT` at a temp dir to try changes.

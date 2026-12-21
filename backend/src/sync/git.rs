@@ -240,10 +240,12 @@ fn cnb_password(root: &Path, cfg: &Value, repo: &str, host: &str) -> Option<Stri
     (out.code == 0).then(|| out.stdout.lines().find_map(|l| l.strip_prefix("password=").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))).flatten()
 }
 
-pub fn cnb(root: &Path, cfg: &Value, out: &Path) -> Result<Value> {
+/// `machine_identity`: a primary connection may fall back to this machine's Git credential helper; an extra
+/// connection uses only its own stored credential.
+pub fn cnb(root: &Path, cfg: &Value, out: &Path, machine_identity: bool) -> Result<Value> {
     if cfg["enabled"] != true { return Ok(json!({"status": "disabled"})); }
     let (local, repos, (web, api)) = (local(root, cfg, out)?, repos_from_cfg(cfg), cnb_urls(cfg)?);
-    let tok = (!repos.is_empty()).then(|| token(root, cfg).or_else(|| cnb_password(root, cfg, &repos[0], &web))).flatten();
+    let tok = (!repos.is_empty()).then(|| token(root, cfg).or_else(|| machine_identity.then(|| cnb_password(root, cfg, &repos[0], &web)).flatten())).flatten();
     let client = Http::new(cfg)?;
     cnb_api(out, local, &repos, &web, &api, tok.as_deref(), &|url, h| client.get(url, h, 3))
 }
@@ -297,8 +299,10 @@ fn cnb_api(out: &Path, local: usize, repos: &[String], web: &str, api: &str, tok
     cs.finalize(json!({"pulls_count": pc, "issues_count": ic, "pulls": pulls, "issues": issues}), json!({"active_local_repos": local, "open_pulls": pc, "open_issues": ic}), true)
 }
 
-pub fn github_token(root: &Path, cfg: &Value) -> Option<String> {
+/// The stored credential, else (only with `machine_identity`, i.e. for a primary connection) the local `gh` login.
+pub fn github_token(root: &Path, cfg: &Value, machine_identity: bool) -> Option<String> {
     token(root, cfg).or_else(|| {
+        if !machine_identity { return None; }
         let out = runtime::run(root, &runtime::strings(&["gh", "auth", "token"]), 5.0, None, None);
         (out.code == 0 && !out.stdout.trim().is_empty()).then(|| out.stdout.trim().into())
     })
@@ -310,9 +314,9 @@ pub fn github_api_base(cfg: &Value) -> String {
     util::first_str(cfg, &["api_base"]).map(|s| s.trim_end_matches('/').into()).unwrap_or_else(|| "https://api.github.com".into())
 }
 
-pub fn github(root: &Path, cfg: &Value, out: &Path) -> Result<Value> {
+pub fn github(root: &Path, cfg: &Value, out: &Path, machine_identity: bool) -> Result<Value> {
     if cfg["enabled"] != true { return Ok(json!({"status": "disabled"})); }
-    let (local, repos, api, tok, client) = (local(root, cfg, out)?, repos_from_cfg(cfg), github_api_base(cfg), github_token(root, cfg), Http::new(cfg)?);
+    let (local, repos, api, tok, client) = (local(root, cfg, out)?, repos_from_cfg(cfg), github_api_base(cfg), github_token(root, cfg, machine_identity), Http::new(cfg)?);
     github_api(cfg, out, local, &repos, &api, tok.as_deref(), &|url, h| client.get(url, h, 2))
 }
 

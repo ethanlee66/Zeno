@@ -54,6 +54,10 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("err.schedules_object", "schedules 必须是 JSON 对象", "schedules must be a JSON object"),
     ("err.reminder_interval", "reminders.interval_minutes 必须在 1 到 10 之间", "reminders.interval_minutes must be between 1 and 10"),
     ("err.events_config_malformed", "config/events.json 不是有效的 JSON 对象，已拒绝覆盖，请先手动修复（{error}）", "config/events.json is not a valid JSON object; refusing to overwrite it — fix the file by hand first ({error})"),
+    ("err.domain_guard_config_malformed", "{file} 无法解析：{error}，请修复后重试", "{file} cannot be parsed: {error}; fix it and try again"),
+    ("guard.hit", "「{label}」工作区的标识「{term}」", "\"{term}\" (a marker of the \"{label}\" workspace)"),
+    ("err.memory_approve_guard", "无法批准：要写入全局记忆的内容含严格隔离工作区的标识（{hits}）。全局记忆会注入每个工作区的会话，不能含隔离工作区的信息；请驳回该提案，或让 Zeno 改为提议到该工作区的记忆。", "Cannot approve: the text to be written to global memory contains markers of isolated workspaces ({hits}). Global memory is injected into every workspace's sessions; reject this proposal, or have Zeno propose it to that workspace's memory instead."),
+    ("err.memory_restore_guard", "无法恢复到全局记忆：该条含严格隔离工作区的标识（{hits}）。全局记忆会注入每个工作区的会话，不能含隔离工作区的信息；如仍需要，请在对应工作区的记忆里另写一条。", "Cannot restore into global memory: the line contains markers of isolated workspaces ({hits}). Global memory is injected into every workspace's sessions; if you still need it, write it again in that workspace's memory."),
     ("err.coding_loop_conflict", "编码闭环配置已在别处修改，请重新加载后再保存", "The coding loop config was changed elsewhere; reload it and save again"),
     ("err.coding_loop_patch", "patch 必须是 JSON 对象", "patch must be a JSON object"),
     ("err.coding_loop_unknown_key", "不支持修改的字段：{key}", "Unsupported field: {key}"),
@@ -178,7 +182,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("lessons.trigger.send_back", "主人发回返工并留言", "owner sent it back for rework with a note"),
     ("notify.health.title", "Zeno", "Zeno"),
     // Health alerts (events/health.rs).
-    ("health.source_auth", "数据源 {name} 认证失败，需要你处理：{error}。请到「设置 → 域与数据源」更新密码或令牌（Keychain）。", "Data source {name} failed to authenticate and needs you: {error}. Update the password or token in Settings → Domains & sources (Keychain)."),
+    ("health.source_auth", "数据源 {name} 认证失败，需要你处理：{error}。请到「设置 → 数据源」更新密码或令牌（Keychain）。", "Data source {name} failed to authenticate and needs you: {error}. Update the password or token in Settings → Sources (Keychain)."),
     ("health.source_offline", "数据源 {name} 连不上（已 {n} 次），可能不在内网或网络断开，恢复后会自动继续：{error}", "Data source {name} is unreachable ({n} runs) — maybe off the intranet or offline; it resumes on its own: {error}"),
     ("health.source_failing", "数据源 {name} 连续 {n} 次异常（{status}）：{error}", "Data source {name} failed {n} runs in a row ({status}): {error}"),
     ("health.brain_failing", "AI 引擎（{runner}）连续失败 {n} 次：{error}", "AI engine ({runner}) failed {n} times in a row: {error}"),
@@ -361,9 +365,6 @@ pub fn has_child_prefix(line: &str, prefixes: &[&str]) -> bool { prefixes.iter()
 pub fn strip_child_prefix<'a>(line: &'a str, prefixes: &[&str]) -> Option<&'a str> {
     prefixes.iter().find_map(|p| line.strip_prefix(p)).map(str::trim)
 }
-
-/// Picks the zh-CN (`[0]`) or en (`[1]`) spelling from a two-element alias list.
-pub fn pick_alias(locale: Locale, aliases: &[&'static str; 2]) -> &'static str { match locale { Locale::ZhCn => aliases[0], Locale::En => aliases[1] } }
 
 #[cfg(test)]
 mod tests {

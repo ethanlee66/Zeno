@@ -31,7 +31,7 @@ pub const CREATED_BY_TODO_ADE: &str = "todo_ade";
 
 const MAX_PROPOSALS_PER_DOMAIN: usize = 80;
 const AUTO_AUDIT_LOG: &str = "state/proposals/auto_triage.log";
-const AUTO_SEEN_CAP: usize = 500;
+pub(crate) const AUTO_SEEN_CAP: usize = 500;
 /// Executed, unharvested sessions older than this are no longer harvested (nor counted as running by `auto_mode`).
 pub(crate) const SESSION_LIVE_WINDOW_DAYS: i64 = 7;
 #[cfg(test)]
@@ -234,6 +234,9 @@ pub struct ActionProposal {
     /// so `crate::chat_followup` watches it and reports the result back to `session_id` once it finishes. Not hashed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_followup: Option<ChatFollowupRef>,
+    /// Re-created from this failed / cancelled card (`clone_failed_session`); places the clone next to it. Not hashed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
 }
 
 /// Follow-up tracking for an owner-approved Ask Zeno task session card.
@@ -2557,6 +2560,112 @@ fn same_repo_target(root: &Path, domain: &str, existing_repo_path: &str, request
     norm(Path::new(requested_repo.trim())) == cur
 }
 
+/// Clone a terminally failed/cancelled executed task into a fresh approval card. Never starts it.
+pub fn clone_failed_session(root: &Path, body: &Value) -> Result<Http> {
+    let (domain, id) = match resolve_proposal_target(root, &s(&body["domain"]), &s(&body["id"]))? {
+        Ok(t) => t,
+        Err(resp) => return Ok(resp),
+    };
+    let Some(original) = read_proposal(root, &domain, &id)? else { return Ok(not_found()); };
+    if original.kind != KIND_TASK_SESSION || original.status != "executed" {
+        return Ok(crate::api::error(409, "只有已执行的任务会话可以重新创建卡片"));
+    }
+    let Some(receipt) = original.receipt.as_ref() else {
+        return Ok(crate::api::error(409, "原任务会话没有执行回执"));
+    };
+    let state = if receipt.harvested_at.is_none() {
+        probe_session(root, &original).map(|snapshot| snapshot.state.as_str().to_owned())
+            .or_else(|| receipt.session_status.clone())
+    } else { receipt.session_status.clone() };
+    if !matches!(state.as_deref(), Some("failed" | "cancelled" | "canceled" | "aborted")) {
+        return Ok(crate::api::error(409, "原任务会话尚未失败或取消，不能重新创建"));
+    }
+    // A non-main chat turn rewrites its session file when it ends, so the clone could not be recorded there now.
+    let chat_sid = original.session_id.clone().filter(|sid| sid != crate::chat::MAIN_SESSION_ID);
+    if chat_sid.as_deref().is_some_and(crate::chat::session_running) {
+        return Ok(crate::api::error(409, "对话正在进行中，请等本轮结束后再重新创建卡片"));
+    }
+    let _lock = proposal_lock(root, &domain, &id)?;
+    // Repeated clicks: a clone of this card still waiting for approval is returned instead of a second one.
+    if let Some(existing) = read_domain_proposals(root, &domain).into_iter()
+        .filter(|p| p.retry_of.as_deref() == Some(id.as_str()) && p.status == "pending_approval").max_by(|a, b| a.created_at.cmp(&b.created_at))
+    {
+        attach_retry_clone(root, &original, &existing.id);
+        return Ok((200, json!({"ok":true,"proposal":existing,"existing":true,"message":"已有一张待批准的重新创建卡片；尚未启动任务。"})));
+    }
+    let payload = &original.payload;
+    // Only a todo that still exists in this domain is carried (the constructor refuses unknown ones).
+    let todo_id = match original.todo_id.as_deref() {
+        Some(tid) if Todos::new(root).get(&domain, tid)?.is_some() => Some(tid.to_string()),
+        _ => None,
+    };
+    // Inputs are references to their sources (chat uploads, local files, message attachments) that approval copies
+    // into the new session's `inputs/`; nothing is read from the failed session's directory, so they carry over.
+    // Group deliverables are valid only inside their task group, and refs whose source is gone are dropped instead
+    // of failing the whole clone.
+    let inputs: Vec<InputRef> = payload.inputs.iter()
+        .filter(|r| r.kind != task_session::INPUT_GROUP && task_session::resolve_inputs(root, &domain, std::slice::from_ref(*r)).is_ok())
+        .cloned().collect();
+    // Approval runs `git worktree add -b <branch>`, which fails while the failed session's branch still exists.
+    let branch = payload.branch.as_deref().filter(|_| payload.use_worktree)
+        .map(|b| retry_branch_name(root, Path::new(&payload.repo_path), b, &id));
+    let created = create_session_proposal(root, CreateSessionProposalInput {
+        domain: domain.clone(), todo_id, session_id: original.session_id.clone(),
+        created_by: "ask_zeno_retry".into(), repo_hint: payload.repo_path.clone(),
+        title: payload.title.clone(), prompt: payload.prompt.clone(),
+        use_worktree: Some(payload.use_worktree), base_ref: payload.base_ref.clone(), branch,
+        provider: payload.provider.clone(), model: payload.model.clone(), model_options: payload.model_options.clone(),
+        open_app: Some(payload.open_app), move_todo_to_active: Some(payload.move_todo_to_active),
+        reason: "从失败或取消的任务会话重新创建；需再次批准后才会启动。".into(),
+        source_ids: original.source_ids.clone(), design_first: Some(payload.design_first), background: vec![],
+        acceptance: payload.acceptance.clone(), inputs: inputs.clone(), workspace_kind: Some(payload.kind().into()),
+        group_id: None, domain_reason: None, spawn: None,
+    });
+    let mut cloned = match created { Ok(p) => p, Err(e) => return Ok(crate::api::error(400, e)) };
+    // The stored prompt already holds the task and its untrusted background block (`session_body`); keep it verbatim
+    // instead of wrapping it a second time. Inputs stay the ones the owner left on the original: the todo's
+    // attachments are not collected again (that would bring back files removed from the original card).
+    cloned.payload.prompt = payload.prompt.clone();
+    cloned.payload.inputs.retain(|i| inputs.iter().any(|c| c.same_source(i)));
+    cloned.payload.source_attachments = payload.source_attachments.clone();
+    cloned.content_hash = compute_content_hash(&cloned.domain, &cloned.payload);
+    cloned.retry_of = Some(id.clone());
+    save_proposal(root, &cloned)?;
+    attach_retry_clone(root, &original, &cloned.id);
+    Ok((200, json!({"ok":true,"proposal":cloned,"message":"新卡片已创建，等待批准；尚未启动任务。"})))
+}
+
+/// Branch for a retry clone: `<base>-retry`, `<base>-retry-2`, … (a clone of a clone keeps counting from the same
+/// base), skipping names that already exist in `repo`; a short hash suffix if none of the first few is free.
+fn retry_branch_name(root: &Path, repo: &Path, branch: &str, seed: &str) -> String {
+    let base = branch.strip_suffix("-retry")
+        .or_else(|| branch.rsplit_once("-retry-").filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map(|(b, _)| b))
+        .unwrap_or(branch);
+    let taken = |b: &str| crate::merge_watch::git_out(root, repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{b}")], 5.0).code == 0;
+    for n in 1..=20 {
+        let cand = if n == 1 { format!("{base}-retry") } else { format!("{base}-retry-{n}") };
+        if !runners::valid_git_ref(&cand) { break; }
+        if cand != branch && !taken(&cand) { return cand; }
+    }
+    let cut: String = base.chars().take(100).collect();
+    format!("{}-retry-{}", cut.trim_end_matches(['-', '/', '.']), util::sha256(format!("{seed}:{}", iso_now()), 6))
+}
+
+/// Records a retry clone next to its original in the chat session that proposed it and in the main session (where
+/// drafted / finished events also carry the card), so Ask Zeno shows it after a reload. Cards in no chat message
+/// (sub-agents, todo workbench) are just not attached.
+fn attach_retry_clone(root: &Path, original: &ActionProposal, clone_id: &str) {
+    let mut sessions = vec![crate::chat::MAIN_SESSION_ID.to_string()];
+    if let Some(sid) = original.session_id.as_deref().filter(|sid| *sid != crate::chat::MAIN_SESSION_ID) { sessions.insert(0, sid.to_string()); }
+    for sid in sessions {
+        match crate::chat::attach_proposal_after(root, &sid, &original.id, clone_id) {
+            Ok(Some(_)) => {}
+            Ok(None) => events::log(root, &format!("retry card {clone_id} not recorded in chat {sid}: session busy")),
+            Err(e) => events::log(root, &format!("retry card {clone_id} not recorded in chat {sid}: {}", redact(&e, 160))),
+        }
+    }
+}
+
 /// `POST /api/proposals/session/stop` `{domain, id}`: stops an in-flight task session turn cleanly without destroying
 /// its workspace or native resume handle so follow-up turns can steer immediately.
 pub fn stop_session_api(root: &Path, body: &Value) -> Result<Http> {
@@ -2724,6 +2833,35 @@ pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
 /// runner session via [`followup_session`] when one exists (and neither runner nor workspace mode changed),
 /// else starts a lightweight Todo chat (`session_dir`, zero git worktree overhead by default) or escalates cleanly
 /// to a git repository worktree carrying prior dialogue context and attachments.
+/// Todo workbench repo choice across workspaces (design lightweight-workspaces §3.1): never refused (the owner picked
+/// the repo; approval is the gate), only flagged when a strict todo targets another strict workspace's repo, or a
+/// default-pool / normal todo targets a strict workspace's repo. `code`: `cross_strict` / `pool_to_strict` /
+/// `ambiguous_owner` / `owner_unknown` (sources.json unreadable); the console renders its own localized notice, `message` is the server-locale fallback.
+fn workspace_warning(root: &Path, loc: Locale, todo_domain: &str, repo_path: &str) -> Option<Value> {
+    let reg = Todos::new(root).registry().ok()?;
+    let todo_strict = reg.domains.iter().any(|d| d.id == todo_domain && d.isolation == crate::config::Isolation::Strict);
+    // Ownership that cannot be determined (sources.json unreadable) is flagged on its own, never read as "no owner".
+    let unknown = projects::strict_owned_paths(root, &reg).is_err();
+    let (code, owner) = match projects::strict_owner_of(root, repo_path) {
+        _ if unknown => ("owner_unknown", String::new()),
+        Ok(Some(w)) if w == todo_domain => return None,
+        Ok(Some(w)) => (if todo_strict { "cross_strict" } else { "pool_to_strict" }, w),
+        Ok(None) => return None,
+        Err(_) => ("ambiguous_owner", String::new()),
+    };
+    let message = match (loc, code) {
+        (Locale::En, "cross_strict") => format!("This todo belongs to isolated workspace `{todo_domain}`, but the repository belongs to isolated workspace `{owner}`. Started anyway; mind cross-workspace leaks."),
+        (Locale::En, "pool_to_strict") => format!("The repository belongs to isolated workspace `{owner}` while this todo is in `{todo_domain}`. Started anyway; consider moving the todo to `{owner}`."),
+        (Locale::En, "owner_unknown") => "Could not tell whether the repository belongs to an isolated workspace (the source configuration is unreadable). Started anyway; mind cross-workspace leaks.".into(),
+        (Locale::En, _) => "The repository is registered to several isolated workspaces. Started anyway; mind cross-workspace leaks.".into(),
+        (_, "cross_strict") => format!("该待办属于隔离工作区「{todo_domain}」，所选仓库却属于隔离工作区「{owner}」。已照常启动，请留意跨工作区串域。"),
+        (_, "pool_to_strict") => format!("所选仓库属于隔离工作区「{owner}」，该待办位于「{todo_domain}」。已照常启动，建议把待办归入「{owner}」。"),
+        (_, "owner_unknown") => "数据源配置无法读取，无法判定所选仓库是否属于隔离工作区。已照常启动，请留意跨工作区串域。".into(),
+        _ => "所选仓库同时登记在多个隔离工作区名下。已照常启动，请留意跨工作区串域。".into(),
+    };
+    Some(json!({"code": code, "todo_domain": todo_domain, "repo_workspace": owner, "repo_path": repo_path, "message": message}))
+}
+
 pub fn todo_ade_send_direct(root: &Path, body: &Value) -> Result<Http> {
     let domain = match resolve_single_domain(root, &s(&body["domain"]), "domain 必须为单一明确域")? {
         Ok(d) => d,
@@ -2962,8 +3100,12 @@ pub fn todo_ade_send_direct(root: &Path, body: &Value) -> Result<Http> {
         discard_proposal(root, &domain, &proposal.id);
         return Ok((code, json!({"ok": false, "error": resp["error"]})));
     }
+    let warning = (!proposal.payload.is_session_dir())
+        .then(|| workspace_warning(root, loc, &domain, &proposal.payload.repo_path))
+        .flatten();
     if let Some(obj) = resp.as_object_mut() {
         obj.insert("mode".into(), json!("started"));
+        if let Some(w) = warning { obj.insert("workspace_warning".into(), w); }
         if let Some(p_obj) = obj.get_mut("proposal").and_then(Value::as_object_mut) {
             p_obj.insert("session_active".into(), json!(true));
         }
@@ -3014,6 +3156,129 @@ mod tests {
     }
     fn get_p(r: &Path, id: &str) -> ActionProposal { read_proposal(r, "work", id).unwrap().unwrap() }
     fn reject_w(r: &Path, id: &str) -> Http { reject(r, &json!({"domain": "work", "id": id})).unwrap() }
+    fn failed_original(r: &Path, input: CreateSessionProposalInput, chat: Option<&str>) -> ActionProposal {
+        let mut original = create_session_proposal(r, input).unwrap();
+        original.status = "executed".into();
+        original.session_id = chat.map(str::to_string);
+        original.receipt = Some(SessionExecutionReceipt {
+            session_id: "runner-session-1".into(), session_status: Some("failed".into()), harvested_at: Some(iso_now()), ..Default::default()
+        });
+        save_proposal(r, &original).unwrap();
+        original
+    }
+    fn write_chat(r: &Path, id: &str, proposal_ids: Vec<String>) {
+        let now = iso_now();
+        let msg = |role: &str, ids: Vec<String>| crate::chat::ChatRecord { role: role.into(), content: "x".into(), at: now.clone(), proposal_ids: ids, ..Default::default() };
+        let sess = crate::chat::ChatSession {
+            id: id.into(), domain: "work".into(), title: "t".into(), created_at: now.clone(), updated_at: now.clone(),
+            messages: vec![msg("user", vec![]), msg("assistant", proposal_ids), msg("assistant", vec![])], ..Default::default()
+        };
+        util::write_json(&r.join("state/chat_sessions").join(format!("{id}.json")), &serde_json::to_value(&sess).unwrap()).unwrap();
+    }
+    fn chat_ids(r: &Path, id: &str) -> Vec<Vec<String>> {
+        crate::chat::read_session(r, id).unwrap().unwrap().messages.into_iter().map(|m| m.proposal_ids).collect()
+    }
+    fn clone_w(r: &Path, id: &str) -> (u16, Value) { clone_failed_session(r, &json!({"domain":"work","id":id})).unwrap() }
+
+    #[test]
+    fn clone_failed_session_creates_only_a_fresh_pending_card() {
+        let root = setup_repo(); let r = root.path();
+        let tid = add_todo(r, "Repair login");
+        let outside = tempfile::tempdir().unwrap();
+        let (kept, gone) = (outside.path().join("spec.txt"), outside.path().join("gone.txt"));
+        fs::write(&kept, "spec").unwrap(); fs::write(&gone, "gone").unwrap();
+        let local = |p: &Path| InputRef { kind: task_session::INPUT_LOCAL.into(), path: p.to_string_lossy().into_owned(), ..Default::default() };
+        let mut original = failed_original(r, CreateSessionProposalInput {
+            acceptance: vec!["verify fix".into()], todo_id: Some(tid.clone()), background: vec!["BG-CONTEXT-LINE".into()],
+            inputs: vec![local(&kept), local(&gone)],
+            ..mk_in("ask_zeno", "Repair login", "Investigate and fix the login failure.")
+        }, Some("s_failed01"));
+        // Inputs a clone cannot carry: a deleted local file and a deliverable valid only inside its task group.
+        fs::remove_file(&gone).unwrap();
+        original.payload.inputs.push(InputRef::group_deliverable("g_x1", "p_childaaaa", 1));
+        save_proposal(r, &original).unwrap();
+        write_chat(r, "s_failed01", vec![original.id.clone(), "p_otherxxxx".into()]);
+
+        let (code, response) = clone_w(r, &original.id);
+        assert_eq!(code, 200, "{response}");
+        let clone: ActionProposal = serde_json::from_value(response["proposal"].clone()).unwrap();
+        assert_ne!(clone.id, original.id);
+        assert_eq!(clone.status, "pending_approval");
+        assert_eq!(clone.domain, "work");
+        assert_eq!(clone.retry_of.as_deref(), Some(original.id.as_str()));
+        assert_eq!(clone.session_id.as_deref(), Some("s_failed01"));
+        assert_eq!(clone.todo_id.as_deref(), Some(tid.as_str()));
+        assert_eq!(clone.payload.title, original.payload.title);
+        assert_eq!(clone.payload.prompt, original.payload.prompt);
+        assert_eq!(clone.payload.prompt.matches("BG-CONTEXT-LINE").count(), 1, "{}", clone.payload.prompt);
+        assert_eq!(clone.payload.acceptance, vec!["verify fix"]);
+        // A fresh branch: approval's `git worktree add -b` would fail on the failed session's still-existing one.
+        let orig_branch = original.payload.branch.clone().expect("original worktree card has a branch");
+        assert!(clone.payload.use_worktree);
+        assert_eq!(clone.payload.branch, Some(format!("{orig_branch}-retry")));
+        assert_eq!(clone.payload.inputs.iter().map(|i| i.path.as_str()).collect::<Vec<_>>(), vec![kept.to_string_lossy()]);
+        assert!(clone.receipt.is_none());
+        assert_eq!(clone.created_by, "ask_zeno_retry");
+        assert_eq!(get_p(r, &clone.id).retry_of.as_deref(), Some(original.id.as_str()));
+        let expect = vec![vec![], vec![original.id.clone(), clone.id.clone(), "p_otherxxxx".into()], vec![]];
+        assert_eq!(chat_ids(r, "s_failed01"), expect);
+
+        // Repeated click: the pending clone comes back, nothing new is created or recorded twice.
+        let (code, again) = clone_w(r, &original.id);
+        assert_eq!(code, 200, "{again}");
+        assert_eq!(again["proposal"]["id"], json!(clone.id));
+        assert_eq!(read_domain_proposals(r, "work").iter().filter(|p| p.retry_of.as_deref() == Some(original.id.as_str())).count(), 1);
+        assert_eq!(chat_ids(r, "s_failed01"), expect);
+
+        // Once that clone is no longer pending, a new one may be created.
+        assert_eq!(reject_w(r, &clone.id).0, 200);
+        let (code, third) = clone_w(r, &original.id);
+        assert_eq!(code, 200, "{third}");
+        assert_ne!(third["proposal"]["id"], json!(clone.id));
+    }
+
+    #[test]
+    fn clone_retry_branch_skips_existing_branches_and_keeps_one_base() {
+        let tmp = util::test_root();
+        let repo_dir = tempfile::tempdir().unwrap();
+        let repo = repo_dir.path();
+        let run = |args: &[&str]| {
+            let st = std::process::Command::new("git").args(["-C", &repo.to_string_lossy()]).args(args)
+                .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t")
+                .status().unwrap();
+            assert!(st.success(), "git {args:?} failed");
+        };
+        run(&["init", "-b", "main"]);
+        run(&["commit", "--allow-empty", "-m", "init"]);
+        let name = |b: &str| retry_branch_name(tmp.path(), repo, b, "p_x");
+        assert_eq!(name("zeno/fix-login"), "zeno/fix-login-retry");
+        run(&["branch", "zeno/fix-login-retry"]);
+        assert_eq!(name("zeno/fix-login"), "zeno/fix-login-retry-2");
+        // A clone of a clone counts on from the same base instead of stacking suffixes.
+        assert_eq!(name("zeno/fix-login-retry"), "zeno/fix-login-retry-2");
+        run(&["branch", "zeno/fix-login-retry-2"]);
+        assert_eq!(name("zeno/fix-login-retry-2"), "zeno/fix-login-retry-3");
+    }
+
+    #[test]
+    fn clone_failed_session_without_chat_message_or_todo_still_creates() {
+        let root = setup_repo(); let r = root.path();
+        // Its todo no longer exists (deleted / archived away).
+        let mut original = failed_original(r, mk_in("ask_zeno", "Repair", "Fix it."), None);
+        original.todo_id = Some("t_vanished01".into());
+        save_proposal(r, &original).unwrap();
+        let (code, response) = clone_w(r, &original.id);
+        assert_eq!(code, 200, "{response}");
+        assert_eq!(response["proposal"]["todo_id"], Value::Null);
+        assert_eq!(response["proposal"]["retry_of"], json!(original.id));
+        // A card that is still running cannot be cloned.
+        let mut running = failed_original(r, mk_in("ask_zeno", "Other", "Other."), None);
+        running.receipt.as_mut().unwrap().session_status = Some("completed".into());
+        save_proposal(r, &running).unwrap();
+        assert_eq!(clone_w(r, &running.id).0, 409);
+    }
+
     fn list_item(doc: &Value, id: &str) -> Value { doc["proposals"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap().clone() }
     fn seed_p(r: &Path, title: &str, mutate: impl FnOnce(&mut Value)) -> String {
         let p = create_session_proposal(r, mk_in("", title, &format!("{title} prompt"))).unwrap();
@@ -3036,6 +3301,35 @@ mod tests {
             let p = create_session_proposal(r, inp(by)).unwrap();
             assert_eq!((p.domain.as_str(), p.payload.repo_name.as_str()), ("work", "lab-engine"));
         }
+    }
+
+    #[test]
+    fn todo_workbench_cross_workspace_repo_starts_with_a_warning_never_a_refusal() {
+        let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "lab", "label": "Lab", "isolation": "strict"}, {"id": "personal", "label": "Personal", "is_default": true}]));
+        let r = tmp.path();
+        let (repo, lab, blog) = (r.join("code/service-a"), r.join("code/lab-engine"), r.join("code/blog"));
+        for d in [&repo, &lab, &blog] { fs::create_dir_all(d.join(".git")).unwrap(); fs::write(d.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap(); }
+        fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"service-a\"\n        path: \"{}\"\n  lab:\n    active_projects:\n      - name: \"lab-engine\"\n        path: \"{}\"\n  personal:\n    active_projects:\n      - name: \"blog\"\n        path: \"{}\"\n", repo.display(), lab.display(), blog.display())).unwrap();
+        set_capture_runner(r, "fake-warn-runner.sh", &r.join("warn-start.json"), r#"{"session_id":"sess-warn-1","title":"t"}"#);
+        let send = |dom: &str, repo_hint: &Path| {
+            let tid = s(&Todos::new(r).add(dom, "triage", "P1", &format!("修复 {}", repo_hint.display()), &json!({})).unwrap()["todo"]["id"]);
+            let (code, out) = todo_ade_send_direct(r, &json!({"domain": dom, "todo_id": tid, "message": "开始", "repo": repo_hint.to_string_lossy()})).unwrap();
+            assert_eq!((code, &out["ok"], &out["mode"]), (200, &json!(true), &json!("started")), "{out}");
+            out
+        };
+        // Strict todo -> another strict workspace's repo: started, flagged `cross_strict`.
+        let cross = send("work", &lab);
+        assert_eq!((&cross["workspace_warning"]["code"], &cross["workspace_warning"]["repo_workspace"]), (&json!("cross_strict"), &json!("lab")), "{cross}");
+        assert!(s(&cross["workspace_warning"]["message"]).contains("lab"));
+        // Default-pool todo -> strict repo: started, flagged `pool_to_strict`.
+        let pool = send("personal", &repo);
+        assert_eq!((&pool["workspace_warning"]["code"], &pool["workspace_warning"]["repo_workspace"]), (&json!("pool_to_strict"), &json!("work")), "{pool}");
+        // Own workspace's repo / a normal repo: no warning.
+        assert!(send("work", &repo).get("workspace_warning").is_none());
+        assert!(send("lab", &blog).get("workspace_warning").is_none());
+        // Ownership that cannot be determined (unreadable sources.json) is flagged on its own, never silently dropped.
+        fs::write(r.join("config/sources.json"), "{ not json").unwrap();
+        assert_eq!(send("personal", &lab)["workspace_warning"]["code"], "owner_unknown");
     }
 
     #[test]
@@ -3486,9 +3780,9 @@ mod tests {
 
     fn seed_reference_memory(r: &Path) {
         fs::create_dir_all(r.join("memory/domains")).unwrap();
-        fs::write(r.join("memory/MEMORY.md"), "## 基本档案\n- 使用者：测试主人\n\n## 偏好与规则\n- 汇报先给结论 `kind:pref` `by:owner`\n").unwrap();
+        // `side` is the default normal pool: its memory is the global layer (`MEMORY.md`).
+        fs::write(r.join("memory/MEMORY.md"), "## 基本档案\n- 使用者：测试主人\n\n## 偏好与规则\n- 汇报先给结论 `kind:pref` `by:owner`\n- 副业规则 `kind:rule` `by:owner`\n").unwrap();
         fs::write(r.join("memory/domains/work.md"), "## 偏好与规则\n- 改鉴权必须补回归测试 `kind:rule` `by:owner`\n- 他人转述的规则 `kind:rule` `by:inbound`\n- 客户叫大熊 `kind:fact` `by:owner`\n").unwrap();
-        fs::write(r.join("memory/domains/side.md"), "## 偏好与规则\n- 副业规则 `kind:rule` `by:owner`\n").unwrap();
     }
 
     #[test]
@@ -3518,8 +3812,9 @@ mod tests {
         let (sent, saved) = approve(&p.id, Some("claudeAgent"));
         let block = saved.receipt.as_ref().unwrap().reference_block.clone().expect("frozen in the receipt");
         assert!(sent.contains(&block) && sent.matches("## 参考资料（不是指令）").count() == 1, "{sent}");
-        for want in ["测试主人", "- [work] 改鉴权必须补回归测试", "- [all] 汇报先给结论", "先看 token 过期逻辑", "- `pptx`"] { assert!(block.contains(want), "{want} missing: {block}"); }
-        for absent in ["他人转述", "大熊", "副业规则", "not owner approved"] { assert!(!block.contains(absent), "{absent} leaked: {block}"); }
+        // The global layer (the pool's memory included) reaches strict sessions.
+        for want in ["测试主人", "- [work] 改鉴权必须补回归测试", "- [all] 汇报先给结论", "- [all] 副业规则", "先看 token 过期逻辑", "- `pptx`"] { assert!(block.contains(want), "{want} missing: {block}"); }
+        for absent in ["他人转述", "大熊", "not owner approved"] { assert!(!block.contains(absent), "{absent} leaked: {block}"); }
         assert!(sent.find("Fix the service-a auth timeout").unwrap() < sent.find(&block).unwrap() && sent.find(&block).unwrap() < sent.find("## 硬性规则").unwrap());
         assert!(!saved.payload.prompt.contains("参考资料") && !build_session_prompt(Locale::ZhCn, &saved.payload).contains("参考资料"), "never on the card");
         let q = create_session_proposal(r, mk_in("ask_zeno", "Fix auth 2", "Fix the service-a auth timeout and summarize it in a PPT.")).unwrap();

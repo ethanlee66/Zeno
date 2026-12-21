@@ -18,12 +18,16 @@ export const registryOf = (domains: DomainConfig[]): DomainRegistry => buildRegi
 export const formatLast = formatShortTime;
 export const chatTypeLabel = (t: string) => (t === "group" ? tr().wechat.chatType.group : t === "p2p" ? tr().wechat.chatType.p2p : t || "—");
 
-export function PatternChip({ value, onRemove, onClick, tooltip, small, tone = "bg-white text-stone-700 ring-stone-200" }: {
+export function PatternChip({ value, onRemove, onClick, tooltip, small, tone = "bg-white text-stone-700 shadow-[inset_0_0_0_1px_var(--color-stone-200)]" }: {
   value: string; onRemove?: () => void; onClick?: () => void; tooltip?: string; small?: boolean; tone?: string;
 }) {
   const t = useT();
   const re = isRegexPattern(value), invalid = re && patternError(value) !== null;
-  const cls = invalid ? "bg-rose-50 text-rose-700 ring-rose-300" : re ? "bg-violet-50 font-mono text-violet-700 ring-violet-200" : tone;
+  const cls = invalid
+    ? "bg-rose-50 text-rose-700 shadow-[inset_0_0_0_1px_var(--color-rose-300)]"
+    : re
+      ? "bg-violet-50 font-mono text-violet-700 shadow-[inset_0_0_0_1px_var(--color-violet-200)]"
+      : tone;
   const body = (
     <>
       {re && <span className="font-semibold text-violet-400">re</span>}
@@ -32,7 +36,7 @@ export function PatternChip({ value, onRemove, onClick, tooltip, small, tone = "
       {onRemove && <button type="button" onClick={onRemove} aria-label={t.wechat.removeAria(value)} className="shrink-0 text-stone-400 transition hover:text-rose-600"><X className="h-3 w-3" /></button>}
     </>
   );
-  const sharedCls = `inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 ring-1 ring-inset ${small ? "text-2xs" : "text-xs"} ${cls}`;
+  const sharedCls = `inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 ${small ? "text-2xs" : "text-xs"} ${cls}`;
   return (
     <Tooltip content={tooltip ?? (re ? t.wechat.regexTip : t.wechat.substringTip)}>
       {onClick ? (

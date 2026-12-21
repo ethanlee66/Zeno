@@ -13,4 +13,5 @@ One todo file per domain: `todos/<domain id>.md` (domain ids come from `config/d
 
 - Sections are recognized by the leading emoji (🔴 / 🟡 / 🟢 / ✅); the rest of the heading can be edited freely. Existing files are never rewritten when you switch languages; a missing section is added in the current language.
 - Child lines may use either `来源：` or `Source:` for source IDs.
+- `#tag` labels on the task line (not on child lines) group and filter todos in the console; see [configuration.md](../docs/configuration.md#tags).
 - Task line format and inline metadata (`due:` / `snooze:` / `status:` / source IDs) are described in the agent manual `CLAUDE.md` that Zeno maintains in the data root (source: `templates/root/` in the code repository).

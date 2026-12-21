@@ -36,7 +36,8 @@ fn first_scoped<'a>(scoped: &'a [ScopedRule], chat: &str, content: &str) -> Resu
     Ok(None)
 }
 
-fn resolve_domain(reg: &Domains, spelling: &str) -> Option<String> {
+/// Canonical domain of a bucket's `domain` spelling (empty = the default domain).
+pub fn resolve_domain(reg: &Domains, spelling: &str) -> Option<String> {
     if spelling.trim().is_empty() { Some(reg.default_domain().id.clone()) } else { reg.resolve(spelling) }
 }
 
@@ -120,13 +121,13 @@ pub fn normalize_fields(raw: &Value, reg: &Domains, strict: bool, require_defaul
     for (name, b) in raw["buckets"].as_object().into_iter().flatten() {
         let name = name.trim();
         let valid = (|| -> Fielded<Value> {
-            if name.is_empty() { return Err(top("桶名称不能为空")); }
-            if buckets.contains_key(name) { return Err((format!("桶名称重复: {name}"), name.into())); }
-            if !b.is_object() { return Err((format!("桶 {name} 必须是对象"), name.into())); }
+            if name.is_empty() { return Err(top("微信分流规则名称不能为空")); }
+            if buckets.contains_key(name) { return Err((format!("微信分流规则名称重复: {name}"), name.into())); }
+            if !b.is_object() { return Err((format!("微信分流规则「{name}」必须是对象"), name.into())); }
             let domain = s(&b["domain"]).trim().to_string();
             if reg.resolve(&domain).is_none() {
                 let valid: Vec<_> = reg.domains.iter().flat_map(|d| std::iter::once(d.id.as_str()).chain(d.aliases.iter().map(String::as_str))).collect();
-                return Err((format!("桶 {name} 的 domain 必须是 {} 之一", valid.join(" / ")), format!("{name}.domain")));
+                return Err((format!("微信分流规则「{name}」的工作区（domain）必须是 {} 之一", valid.join(" / ")), format!("{name}.domain")));
             }
             let mut bucket = json!({"domain": domain});
             for key in ["chat_keywords", "content_keywords"] {
@@ -162,22 +163,26 @@ pub fn sort_by_domain(doc: &Value, reg: &Domains) -> Value {
     out
 }
 
-pub fn arrange(doc: &Value, reg: &Domains, preferred: &str) -> Value {
+/// The default bucket rule: `preferred` when it routes to the default domain, else the first bucket that does, else a
+/// new empty bucket for the default domain (appended to `buckets`).
+pub fn pick_default(buckets: &mut Map<String, Value>, reg: &Domains, preferred: &str) -> String {
     let (default_id, preferred) = (&reg.default_domain().id, preferred.trim());
-    let mut buckets = doc["buckets"].as_object().cloned().unwrap_or_default();
     let in_default = |b: &Value| resolve_domain(reg, &s(&b["domain"])).as_ref() == Some(default_id);
-    let default = if buckets.get(preferred).is_some_and(in_default) { preferred.to_string() }
-        else if let Some((name, _)) = buckets.iter().find(|(_, b)| in_default(b)) { name.clone() }
-        else {
-            let label = &reg.default_domain().label;
-            let (mut name, mut n) = (label.clone(), 1);
-            while buckets.contains_key(&name) {
-                name = if n == 1 { format!("{label} 默认") } else { format!("{label} 默认{n}") };
-                n += 1;
-            }
-            buckets.insert(name.clone(), json!({"domain": default_id, "chat_keywords": [], "content_keywords": []}));
-            name
-        };
+    if buckets.get(preferred).is_some_and(in_default) { return preferred.to_string(); }
+    if let Some((name, _)) = buckets.iter().find(|(_, b)| in_default(b)) { return name.clone(); }
+    let label = &reg.default_domain().label;
+    let (mut name, mut n) = (label.clone(), 1);
+    while buckets.contains_key(&name) {
+        name = if n == 1 { format!("{label} 默认") } else { format!("{label} 默认{n}") };
+        n += 1;
+    }
+    buckets.insert(name.clone(), json!({"domain": default_id, "chat_keywords": [], "content_keywords": []}));
+    name
+}
+
+pub fn arrange(doc: &Value, reg: &Domains, preferred: &str) -> Value {
+    let mut buckets = doc["buckets"].as_object().cloned().unwrap_or_default();
+    let default = pick_default(&mut buckets, reg, preferred);
     let mut out = json!({"default_bucket": default});
     if doc["ignore_chats"].as_array().is_some_and(|a| !a.is_empty()) { out["ignore_chats"] = doc["ignore_chats"].clone(); }
     out["buckets"] = Value::Object(buckets);

@@ -228,9 +228,8 @@ impl<'a> Guard<'a> {
             } else if matches!(col.kind.as_str(), "gitlab" | "cnb" | "github" | "dingtalk" | "wecom" | "mail") {
                 let fp = fingerprint_doc(&col.kind, &doc);
                 if check && !is_hard_failure(&doc, sync_source) {
-                    // Mail is keyed per account so two accounts in one domain do not overwrite each other.
-                    let key = col.account.as_ref().map_or_else(|| col.kind.clone(), |a| format!("{}:{a}", col.kind));
-                    per_domain[&col.domain][&key] = changes(&col.kind, &fp, prev_opt.unwrap_or(&fp), healthy);
+                    // Keyed per mail account / extra connection so two instances in one domain never overwrite each other.
+                    per_domain[&col.domain][&col.instance_key()] = changes(&col.kind, &fp, prev_opt.unwrap_or(&fp), healthy);
                 }
                 if healthy { fingerprints[&col.source_key] = fp; }
             }
@@ -379,7 +378,7 @@ mod tests {
 
     #[test]
     fn catchup_keeps_failed_delivery_after_incremental_counts_return_to_zero() {
-        let fx = GuardFixture::new(json!([{"id": "work"}, {"id": "personal", "is_default": true}]), json!({"domains": {"work": {"feishu": {"enabled": true, "profile": "test"}}}}));
+        let fx = GuardFixture::new(json!([{"id": "work"}, {"id": "personal", "is_default": true}]), json!({"version": 2, "connections": [{"id": "work-feishu", "kind": "feishu", "workspace": "work", "enabled": true, "config": {"profile": "test"}}]}));
         fx.write("inbox/wechat/latest.json", &json!({"recent_items": [{"id": "wx-1", "domain": "personal", "content": "note"}]}));
         let (_, cols) = sources::load(fx.path(), &Todos::new(fx.path()).registry().unwrap()).unwrap();
         let mut sync = json!({"sources": {"wechat": {"new_count": 1}}});
@@ -393,7 +392,7 @@ mod tests {
 
     #[test]
     fn collector_without_baseline_is_seeded_silently_not_from_legacy_keys() {
-        let fx = GuardFixture::new(json!([{"id": "shop"}, {"id": "personal", "is_default": true}]), json!({"domains": {"shop": {"cnb": {"enabled": true, "repos": ["a/b"]}}}}));
+        let fx = GuardFixture::new(json!([{"id": "shop"}, {"id": "personal", "is_default": true}]), json!({"version": 2, "connections": [{"id": "shop-cnb", "kind": "cnb", "workspace": "shop", "enabled": true, "config": {"repos": ["a/b"]}}]}));
         fx.write("state/event_state.json", &json!({"cnb_fingerprint": {"pulls": ["x/y|9|t"], "issues": []}}));
         fx.write("inbox/shop/cnb/cnb_api.json", &json!({"pulls": [{"repo": "a/b", "number": 1, "updated_at": "t1"}]}));
         let mut sent = vec![];
@@ -405,8 +404,26 @@ mod tests {
     }
 
     #[test]
+    fn catchup_keys_extra_connections_apart_from_the_primary() {
+        let fx = GuardFixture::new(json!([{"id": "shop", "is_default": true}]), json!({"version": 2, "connections": [
+            {"id": "cnb-main", "kind": "cnb", "enabled": true, "config": {"repos": ["a/b"]}},
+            {"id": "cnb-oss", "kind": "cnb", "enabled": true, "primary": false, "config": {"repos": ["c/d"]}},
+        ]}));
+        let pulls = |n: &str| json!({"api_status": "ok", "stale": false, "issues": [], "pulls": [{"repo": "a/b", "number": 1, "updated_at": n}]});
+        fx.write("inbox/shop/cnb/cnb_api.json", &pulls("t1"));
+        fx.write("inbox/shop/cnb/cnb-oss/cnb_api.json", &pulls("t1"));
+        let mut calls = vec![];
+        fx.catchup(&json!({}), &mut |_, _, s, _| { calls.push(s.clone()); true });
+        assert!(calls.is_empty());
+        assert!(fx.state()["collector_fingerprints"]["shop_cnb_cnb-oss"].is_object());
+        fx.write("inbox/shop/cnb/cnb-oss/cnb_api.json", &pulls("t2"));
+        fx.catchup(&json!({}), &mut |_, _, s, _| { calls.push(s.clone()); true });
+        assert_eq!((calls.len(), &calls[0]["collectors"]["cnb:cnb-oss"]["updated_pulls"], &calls[0]["collectors"]["cnb"]["updated_pulls"]), (1, &json!(1), &json!(0)));
+    }
+
+    #[test]
     fn failed_prescreen_retries_only_failed_domain_and_dry_run_does_not_ack() {
-        let fx = GuardFixture::new(json!([{"id": "work", "label": "Work"}, {"id": "personal", "label": "Personal", "is_default": true}]), json!({"domains": {}}));
+        let fx = GuardFixture::new(json!([{"id": "work", "label": "Work"}, {"id": "personal", "label": "Personal", "is_default": true}]), json!({"version": 2, "connections": []}));
         util::append_jsonl(&fx.path().join(format!("inbox/wechat/processed-{}.jsonl", date())), &[
             json!({"id": "a", "domain": "work", "content": "check"}),
             json!({"id": "b", "domain": "personal", "content": "reply"}),
@@ -426,7 +443,7 @@ mod tests {
 
     #[test]
     fn catchup_triggers_on_closed_items_without_false_closure_on_update() {
-        let fx = GuardFixture::new(json!([{"id": "work"}, {"id": "personal", "is_default": true}]), json!({"domains": {"work": {"cnb": {"enabled": true, "repos": ["a/b"]}, "gitlab": {"enabled": true, "base_url": "https://gl.invalid"}, "feishu": {"enabled": true, "profile": "p"}}}}));
+        let fx = GuardFixture::new(json!([{"id": "work"}, {"id": "personal", "is_default": true}]), json!({"version": 2, "connections": [{"id": "work-cnb", "kind": "cnb", "workspace": "work", "enabled": true, "config": {"repos": ["a/b"]}}, {"id": "work-gitlab", "kind": "gitlab", "workspace": "work", "enabled": true, "config": {"base_url": "https://gl.invalid"}}, {"id": "work-feishu", "kind": "feishu", "workspace": "work", "enabled": true, "config": {"profile": "p"}}]}));
         fx.write("inbox/work/cnb/cnb_api.json", &json!({"api_status": "ok", "stale": false, "pulls": [{"repo": "a/b", "number": 1, "updated_at": "t1"}], "issues": []}));
         fx.write("inbox/work/gitlab/gitlab_api.json", &json!({"api_status": "ok", "stale": false, "todos": [], "assigned_mrs": [{"iid": 10, "updated_at": "t1"}], "created_mrs": [], "assigned_issues": []}));
         fx.write("inbox/work/feishu/latest.json", &json!({"incomplete": false, "errors": [], "warnings": [], "flags": [], "tasks": [{"guid": "tsk_1", "summary": "Task 1"}]}));
@@ -445,7 +462,7 @@ mod tests {
 
     #[test]
     fn catchup_ignores_removals_and_preserves_baseline_when_snapshot_unhealthy() {
-        let fx = GuardFixture::new(json!([{"id": "work"}, {"id": "personal", "is_default": true}]), json!({"domains": {"work": {"gitlab": {"enabled": true, "base_url": "https://gl.invalid"}}}}));
+        let fx = GuardFixture::new(json!([{"id": "work"}, {"id": "personal", "is_default": true}]), json!({"version": 2, "connections": [{"id": "work-gitlab", "kind": "gitlab", "workspace": "work", "enabled": true, "config": {"base_url": "https://gl.invalid"}}]}));
         fx.write("inbox/work/gitlab/gitlab_api.json", &json!({"api_status": "ok", "stale": false, "todos": [], "assigned_mrs": [{"iid": 7, "updated_at": "t1"}], "created_mrs": [], "assigned_issues": []}));
         let mut dispatches = vec![];
         fx.catchup(&json!({}), &mut |_, _, s, _| { dispatches.push(s.clone()); true });
@@ -466,7 +483,7 @@ mod tests {
 
     #[test]
     fn prescreen_keeps_unconsumed_overflow_ids_for_next_batch() {
-        let fx = GuardFixture::new(json!([{"id": "work", "label": "Work", "is_default": true}]), json!({"domains": {}}));
+        let fx = GuardFixture::new(json!([{"id": "work", "label": "Work", "is_default": true}]), json!({"version": 2, "connections": []}));
         util::append_jsonl(&fx.path().join(format!("inbox/wechat/processed-{}.jsonl", date())), &[
             json!({"id": "wx3:1", "domain": "work", "content": "m1"}), json!({"id": "wx3:2", "domain": "work", "content": "m2"}),
             json!({"id": "wx3:3", "domain": "work", "content": "m3"}), json!({"id": "wx3:4", "domain": "work", "content": "m4"}),
@@ -495,7 +512,7 @@ mod tests {
     #[test]
     fn prescreen_and_catchup_see_mail_per_account_without_bulk() {
         let acct = |id: &str| json!({"id": id, "host": "imap.example.com", "username": "you@example.com", "env_var": "X"});
-        let fx = GuardFixture::new(json!([{"id": "work", "label": "Work", "is_default": true}]), json!({"domains": {"work": {"mail": {"enabled": true, "accounts": [acct("a"), acct("b")]}}}}));
+        let fx = GuardFixture::new(json!([{"id": "work", "label": "Work", "is_default": true}]), json!({"version": 2, "connections": [{"id": "work-mail", "kind": "mail", "workspace": "work", "enabled": true, "config": {"accounts": [acct("a"), acct("b")]}}]}));
         let now = util::iso_now();
         let rec = |id: &str, extra: Value| { let mut v = json!({"id": id, "date": now, "subject": "s", "from": {"addr": "x@example.org"}, "is_direct": true, "direction": "in"}); crate::sync::merge_obj(&mut v, extra); v };
         fx.write("inbox/work/mail/a/latest.json", &json!({"api_status": "ok", "messages": [rec("mail:00000000000a", json!({})), rec("mail:00000000000b", json!({"is_bulk": true}))]}));

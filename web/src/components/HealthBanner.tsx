@@ -22,8 +22,8 @@ export function HealthBanner({ health, className }: { health?: ZenoHealth | null
   const hasError = sorted.some((a) => a.level === "error");
   return (
     <div
-      className={`${className ?? "mb-4"} rounded-xl px-3.5 py-2.5 text-xs ring-1 ring-inset ${
-        hasError ? "bg-rose-50 ring-rose-200" : "bg-amber-50 ring-amber-200"
+      className={`${className ?? "mb-4"} rounded-xl border px-3.5 py-2.5 text-xs ${
+        hasError ? "border-rose-200 bg-rose-50" : "border-amber-200 bg-amber-50"
       }`}
     >
       <ul className="space-y-1">

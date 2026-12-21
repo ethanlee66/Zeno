@@ -18,11 +18,18 @@ pub fn default_bucket_name(raw: &Value) -> String {
 pub fn example(name: &str) -> Option<&'static str> {
     Some(match name {
         "brain" => include_str!("../../config/brain.example.json"),
-        "domains" => include_str!("../../config/domains.example.json"),
         "events" => include_str!("../../config/events.example.json"),
-        "sources" => include_str!("../../config/sources.example.json"),
         _ => return None,
     })
+}
+/// Built-in registry of a data root without `config/domains.json`: one default `personal` pool (isolation normal),
+/// labelled in the root's locale. The file is only written once the owner customises it or adds a second domain.
+pub fn builtin_domains(root: &Path) -> Value {
+    let label = match crate::runtime::locale(root) { crate::i18n::Locale::ZhCn => "个人", crate::i18n::Locale::En => "Personal" };
+    serde_json::json!({"version": 1, "domains": [{
+        "id": "personal", "label": label, "color": "#d97706", "inbox_dir": "inbox/personal", "isolation": "normal",
+        "work": false, "is_default": true, "calendar": true, "description": "",
+    }]})
 }
 pub const WATCHED: [&str; 3] = ["config/domains.json", "inbox/wechat/buckets.json", "config/sources.json"];
 
@@ -62,7 +69,7 @@ pub struct Domains { pub domains: Vec<Domain>, aliases: HashMap<String, String> 
 impl Domains {
     pub fn load(root: &Path, files: &mut Files) -> Result<Self, StoreError> {
         let raw = match files.read(&root.join("config/domains.json")) {
-            Ok(raw) if raw.is_null() => return Err(invalid("config/domains.json", "缺少 config/domains.json：请在控制台首次运行向导或「设置 → 域与数据源」中创建")),
+            Ok(raw) if raw.is_null() => return Self::parse(&builtin_domains(root)),
             Ok(raw) => raw,
             Err(StoreError::Json) => return Err(invalid("config/domains.json", "config/domains.json 不是合法 JSON，请先手动修复该文件")),
             Err(e) => return Err(e),
@@ -109,6 +116,12 @@ impl Domains {
             if path.is_absolute() || path.components().any(|p| p == Component::ParentDir) {
                 return Err(invalid(format!("{at}.inbox_dir"), format!("inbox_dir「{inbox}」必须是 Zeno 根目录下的相对路径，且不能包含 ..")));
             }
+            // `inbox/<name>[/…]`, never `inbox/` itself or the WeChat history dir: merges and deletes move / remove it.
+            let parts: Vec<_> = path.components().collect();
+            let normal = |c: &Component| matches!(c, Component::Normal(_));
+            if parts.len() < 2 || !parts.iter().all(normal) || parts[0].as_os_str() != "inbox" || parts[1].as_os_str().eq_ignore_ascii_case("wechat") {
+                return Err(invalid(format!("{at}.inbox_dir"), format!("inbox_dir「{inbox}」必须位于 inbox/ 之下（如 inbox/{id}），且不能是 inbox/wechat")));
+            }
             let inbox_key = path.file_name().and_then(|p| p.to_str()).unwrap_or("").to_string();
             let mut pub_aliases: Vec<&str> = Vec::new();
             if !raw["aliases"].is_null() {
@@ -150,6 +163,8 @@ impl Domains {
         else { self.default_domain().id == id }
     }
     pub fn resolve(&self, raw: &str) -> Option<String> { self.aliases.get(&raw.trim().to_lowercase()).cloned() }
+    /// Whether `id` (canonical) is an `isolation: strict` workspace.
+    pub fn is_strict(&self, id: &str) -> bool { self.domains.iter().any(|d| d.id == id && d.isolation == Isolation::Strict) }
     /// Domain of a collected message's `domain` field (id / alias / inbox key); empty → the default domain.
     pub fn message_domain(&self, raw: &str) -> Option<String> {
         if raw.is_empty() { return Some(self.default_domain().id.clone()); }
@@ -299,14 +314,26 @@ mod tests {
             (json!({"domains":[{"id":"a","is_default":true,"label":" "}]}), "domains[0].label"),
             (json!({"domains":[{"id":"a","is_default":true},{"id":"b","aliases":["A"]}]}), "domains[1]"),
             (json!({"domains":[{"id":"a","is_default":true},{"id":"b","is_default":true}]}), "domains[1].is_default"),
+            (json!({"domains":[{"id":"a","is_default":true,"inbox_dir":"."}]}), "domains[0].inbox_dir"),
+            (json!({"domains":[{"id":"a","is_default":true,"inbox_dir":"state"}]}), "domains[0].inbox_dir"),
+            (json!({"domains":[{"id":"a","is_default":true,"inbox_dir":"inbox"}]}), "domains[0].inbox_dir"),
+            (json!({"domains":[{"id":"a","is_default":true,"inbox_dir":"inbox/"}]}), "domains[0].inbox_dir"),
+            (json!({"domains":[{"id":"a","is_default":true,"inbox_dir":"./inbox/a"}]}), "domains[0].inbox_dir"),
+            (json!({"domains":[{"id":"a","is_default":true,"inbox_dir":"inbox/wechat"}]}), "domains[0].inbox_dir"),
+            (json!({"domains":[{"id":"a","is_default":true,"inbox_dir":"inbox/WeChat/a"}]}), "domains[0].inbox_dir"),
         ] { assert!(matches!(Domains::parse(&doc), Err(StoreError::Config { field, .. }) if field == exp)); }
+        let reg = Domains::parse(&json!({"domains":[{"id":"a","is_default":true,"inbox_dir":"inbox/lab/"},{"id":"b","inbox_dir":"inbox/x/studio"}]})).unwrap();
+        assert_eq!((reg.domains[0].inbox.as_str(), reg.domains[0].inbox_key.as_str(), reg.domains[1].inbox.as_str()), ("inbox/lab/", "lab", "inbox/x/studio"));
         let reg = Domains::parse(&json!({"domains":[{"id":"a","label":"Alpha","aliases":["Side"],"is_default":true}]})).unwrap();
         assert_eq!((reg.resolve(" side ").as_deref(), reg.resolve("alpha").as_deref(), reg.resolve("b")), (Some("a"), Some("a"), None));
 
         let root = tempfile::tempdir().unwrap();
         let mut files = Files::default();
         atomic_write(&root.path().join("config/domains.example.json"), br#"{"domains":[{"id":"a","is_default":true}]}"#).unwrap();
-        assert!(matches!(Domains::load(root.path(), &mut files), Err(StoreError::Config { message, .. }) if message.contains("缺少 config/domains.json") && !message.contains("cp ")));
+        // No domains.json: the built-in single `personal` pool (normal isolation, default), not the stray example.
+        let reg = Domains::load(root.path(), &mut files).unwrap();
+        assert_eq!((reg.domains.len(), reg.default_domain().id.as_str(), reg.domains[0].isolation, reg.domains[0].label.as_str()), (1, "personal", Isolation::Normal, "个人"));
+        assert!(reg.domains[0].calendar && !reg.domains[0].work && reg.domains[0].inbox == "inbox/personal");
         atomic_write(&root.path().join("inbox/wechat/buckets.example.json"), br#"{"buckets":{"x":{"domain":"a"}}}"#).unwrap();
         atomic_write(&root.path().join("config/wxvault3.example.json"), br#"{"deny_chats":["x"]}"#).unwrap();
         let rules = Rules::load(root.path(), &mut files).unwrap();

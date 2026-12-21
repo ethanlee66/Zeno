@@ -6,12 +6,12 @@
 
 **A local-first personal agent — don't just track todos, get the work done right inside them.**
 
-Pull chat, mail, and Git signals onto your machine with strict per-domain isolation, distill noise into todos with zero-token prescreening, and work right inside any todo to inspect context, edit code in on-demand Git worktrees, run tests, preview files, and draft replies — keeping every external action behind your explicit approval.
+Pull chat, mail, and Git signals onto your machine — one zero-config space by default, isolated workspaces only where you need a firewall — distill noise into todos with zero-token prescreening, and work right inside any todo to inspect context, edit code in on-demand Git worktrees, run tests, preview files, and draft replies — keeping every external action behind your explicit approval.
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0 License" /></a>
   <img src="https://img.shields.io/badge/Rust-%E2%89%A5_1.89-orange.svg?style=flat-square&logo=rust" alt="Rust >= 1.89" />
-  <img src="https://img.shields.io/badge/Node.js-%E2%89%A5_20-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 20" />
+  <img src="https://img.shields.io/badge/Node.js-%E2%89%A5_22.19-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.19" />
   <img src="https://img.shields.io/badge/Platform-macOS_%7C_Windows_%7C_Linux-lightgrey.svg?style=flat-square" alt="Platform: macOS, Windows, Linux" />
   <img src="https://img.shields.io/badge/MCP-stdio_%26_HTTP-6E56CF.svg?style=flat-square" alt="MCP Ready" />
 </p>
@@ -44,7 +44,7 @@ Pull chat, mail, and Git signals onto your machine with strict per-domain isolat
 In most todo apps, capturing a task is where the tool stops — you still jump back into chat threads for context, switch to a terminal or IDE to do the actual work, and write a reply by hand. In Zeno, **every todo is an isolated, live agent workbench**:
 
 1. **Full context &amp; files already there** — The surrounding conversation window and source attachments (Feishu, WeCom, WeChat, Mail) stay linked to the todo, with built-in inline preview for images, PDFs, Office docs, spreadsheets, Markdown, and code.
-2. **Mode-less investigation &amp; coding** — Type directly in the todo's composer: agents read domain repos (or any local folder you pick) with zero initial Git overhead, and when code changes are needed, check out an isolated Git worktree branch on demand (`zeno_prepare_worktree`) in the same turn to edit files and run tests — without touching your main checkout or breaking native `--resume`.
+2. **Mode-less investigation &amp; coding** — Type directly in the todo's composer: agents read your registered repos (or any local folder you pick) with zero initial Git overhead, and when code changes are needed, check out an isolated Git worktree branch on demand (`zeno_prepare_worktree`) in the same turn to edit files and run tests — without touching your main checkout or breaking native `--resume`.
 3. **Compact execution trace &amp; live steering** — Reasoning, file reads/edits, commands, and worktree actions interleave chronologically in a flat single-line trace expandable inline; press `Enter` while running to queue follow-ups, or `⌘/Ctrl+Enter` to interrupt and steer immediately.
 4. **Reply drafted, one shortcut to close** — Finished turns draft your outbound reply right inside the todo. Review or tweak it (`E`) and press `⌘⇧C` (`Ctrl+Shift+C` on Windows/Linux) to copy the reply and mark the todo done in one keystroke.
 
@@ -55,8 +55,8 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🗂️ Local-First &amp; Strictly Isolated</h3>
-      <p>Plain files on your machine (<code>todos/*.md</code>, <code>inbox/</code>, <code>memory/</code>). Each domain has its own inbox, todos, and collectors; local MCP enforces a single explicit domain and refuses cross-domain calls.</p>
+      <h3>🗂️ Local-First &amp; Lightweight Workspaces</h3>
+      <p>Plain files on your machine (<code>todos/*.md</code>, <code>inbox/</code>, <code>memory/</code>). Start with one zero-config default space; add <strong>isolated workspaces</strong> only where needed — they are fenced from each other and from the default space (repos, inbox, todos, memory, notes) while normal spaces share, and local MCP refuses cross-workspace calls from runs and topics bound to one. Fold a workspace back into the default space anytime (merge wizard or <code>zeno-domains merge</code>).</p>
     </td>
     <td width="50%" valign="top">
       <h3>✅ Human-in-the-Loop &amp; Configurable Sandbox</h3>
@@ -66,11 +66,11 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
   <tr>
     <td width="50%" valign="top">
       <h3>🛠️ Inline Todo Workbench &amp; Mode-less Coding</h3>
-      <p>Work through any todo inline with full-fidelity message context, inline previews for images / PDFs / Office docs / spreadsheets / code, and one-click reply drafts (<code>⌘⇧C</code> / <code>Ctrl+Shift+C</code>). Agents read domain repos or any picked local folder directly and check out an isolated Git worktree on demand (<code>zeno_prepare_worktree</code>) without breaking <code>--resume</code>.</p>
+      <p>Work through any todo inline with full-fidelity message context, inline previews for images / PDFs / Office docs / spreadsheets / code, and one-click reply drafts (<code>⌘⇧C</code> / <code>Ctrl+Shift+C</code>). Agents read workspace repos or any picked local folder directly and check out an isolated Git worktree on demand (<code>zeno_prepare_worktree</code>) without breaking <code>--resume</code>.</p>
     </td>
     <td width="50%" valign="top">
       <h3>💬 Parallel Ask Zeno, Compact Trace &amp; Sub-Agents</h3>
-      <p>Run uncapped <a href="docs/ask-zeno.md">Ask Zeno</a> threads in parallel with a unified compact execution trace (interleaved reasoning &amp; tool rows with live duration), persistent FIFO turn queuing (<code>Enter</code> to queue, <code>⌘/Ctrl+Enter</code> to interrupt &amp; steer), conversational setup, and sandboxed sub-agents.</p>
+      <p>Run uncapped <a href="docs/ask-zeno.md">Ask Zeno</a> threads in parallel with a unified compact execution trace (interleaved reasoning &amp; tool rows with live duration), persistent FIFO turn queuing (<code>Enter</code> to queue, <code>⌘/Ctrl+Enter</code> to interrupt &amp; steer), conversational setup, and sandboxed sub-agents. Fast Brain chat runs on the bundled Pi worker.</p>
     </td>
   </tr>
   <tr>
@@ -79,18 +79,18 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
       <p>Triage, chat, and run tasks via <strong>Claude Code (<code>claude</code>), Antigravity (<code>agy</code>), Codex CLI (<code>codex</code>), OpenCode (<code>opencode</code>), Fast Brain (<code>fast</code>)</strong>, or <a href="docs/coding-runners.md"><code>zeno-runner-v1</code> external plugins</a> — with mid-thread engine/model switching, per-runner default models, and sandbox vs. full-access controls.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>⚡ Zero-Token Prescreen &amp; Full-Fidelity Context</h3>
-      <p>Local rules, file watch, and event streams (Feishu, WeCom WebSocket, DingTalk, WeChat, Git, Mail) wake your AI only when new signals arrive — distilling noise into Markdown todos while keeping untruncated thread history and source attachments intact.</p>
+      <h3>⚡ Sources &amp; Zero-Token Prescreen</h3>
+      <p>Every source is a connection in <strong>Settings → Sources</strong> — several GitHub / GitLab / CNB / DingTalk connections per workspace, plus WeChat routing rules by chat name. Local rules, file watch, and event streams (Feishu, WeCom WebSocket, DingTalk, WeChat, Git, Mail) wake your AI only when new signals arrive, distilling noise into Markdown todos with untruncated thread history and attachments.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>📓 Per-Domain Obsidian Vaults</h3>
-      <p>Bind each domain to its own local Obsidian vault (<code>config/notes.json</code>) for incremental full-text search, MCP note tools, one-click export of replies and task deliverables, approval-gated edits to existing notes, and an optional read-only memory mirror.</p>
+      <h3>📓 Personal Memory &amp; Obsidian Vaults</h3>
+      <p>The default space's memory is your general personal memory; isolated workspaces keep their own. Normal spaces may share one local Obsidian vault while an isolated workspace gets its own folder (<code>config/notes.json</code>), with incremental full-text search, MCP note tools, one-click export of replies and task deliverables, approval-gated edits to existing notes, and an optional read-only memory mirror.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>🎨 Themes, Search, Quiet Hours &amp; Export</h3>
-      <p>Light, dark, and system themes with 4 brand accent palettes, adjustable list density, a collapsible icon rail with customizable domain icons, Spotlight-style global search (<code>⌘K</code> / <code>Ctrl+K</code>), do-not-disturb schedules, proxy &amp; timezone controls, and credential-free Markdown / JSON backups.</p>
+      <h3>🏷️ Tags, Themes, Search &amp; Quiet Hours</h3>
+      <p><code>#tag</code> labels on todos with filter pills in Today, light / dark / system themes with 4 accent palettes, adjustable list density, a collapsible icon rail with customizable workspace icons, Spotlight-style global search (<code>⌘K</code> / <code>Ctrl+K</code>), do-not-disturb schedules, proxy &amp; timezone controls, and credential-free Markdown / JSON backups.</p>
     </td>
   </tr>
 </table>
@@ -121,11 +121,11 @@ Grab the latest build from **[GitHub Releases](../../releases)** — no source c
   .\bin\zeno-server.exe --demo
   ```
 
-On first launch, confirm your [separate data folder](docs/configuration.md) (default `~/ZenoData`), then pick a detected local AI CLI (such as Claude Code or `agy`) or configure **Fast Brain** inline (presets for DeepSeek, OpenRouter, OpenAI, Anthropic, Gemini, and local Ollama — API keys go straight to the system credential store; see [docs/ai-engines.md](docs/ai-engines.md)). Zeno immediately opens **Ask Zeno** so you can set up domains, WeChat routing buckets, and data-source collectors through conversation (rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), or configure everything manually anytime in **Settings → Domains & sources** and **Settings → AI engine**. `lark-cli` / `wecom-cli` are only needed if you enable Feishu or WeCom.
+On first launch, confirm your [separate data folder](docs/configuration.md) (default `~/ZenoData`), then pick a detected local AI CLI (such as Claude Code or `agy`) or configure **Fast Brain** inline (presets for DeepSeek, OpenRouter, OpenAI, Anthropic, Gemini, and local Ollama — API keys go straight to the system credential store; see [docs/ai-engines.md](docs/ai-engines.md)). No workspace setup is needed: everything starts in one default space. Zeno then opens **Ask Zeno** so you can connect sources, add WeChat routing rules, and create isolated workspaces through conversation (rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), or configure everything manually anytime in **Settings → Sources**, **Settings → Isolated workspaces**, and **Settings → AI engine**. `lark-cli` / `wecom-cli` are only needed if you enable Feishu or WeCom.
 
 ### 2. Build from Source
 
-**Requirements:** macOS, Windows, or Linux, **Rust ≥ 1.89**, **Node.js ≥ 20**, **pnpm** (`corepack enable`).
+**Requirements:** macOS, Windows, or Linux, **Rust ≥ 1.89**, **Node.js ≥ 22.19**, **pnpm** (`corepack enable`).
 
 <details>
 <summary><strong>Demo Mode &amp; CLI / Web Console from Source</strong></summary>
@@ -142,10 +142,11 @@ On Windows (PowerShell; `scripts/bootstrap.sh` is macOS / Linux only), build the
 git clone <repo-url> zeno; cd zeno
 cd backend; cargo build --locked --release; cd ..
 cd web; pnpm install --frozen-lockfile; pnpm build; cd ..
+cd pi-worker; pnpm install --frozen-lockfile; pnpm build; cd ..
 .\backend\target\release\zeno-server.exe --demo   # http://127.0.0.1:3721
 ```
 
-Demo Mode runs on a throwaway data root (`$TMPDIR/zeno-demo`) with sample domains and todos — all collectors are off and AI auto-triage is paused.
+Demo Mode runs on a throwaway data root (`$TMPDIR/zeno-demo`) with sample workspaces and todos — all collectors are off and AI auto-triage is paused.
 
 To run against your own data folder (`~/ZenoData`, overridable via `ZENO_ROOT` / `--root`):
 
@@ -154,7 +155,7 @@ backend/target/release/zeno-runtime init-root --root ~/ZenoData
 ZENO_ROOT=~/ZenoData backend/target/release/zeno-server   # open http://127.0.0.1:3721
 
 export ZENO_ROOT=~/ZenoData PATH="$PWD/backend/target/release:$PATH"
-zeno-sync     # incremental collection (--only <domain|wechat|feishu>)
+zeno-sync     # incremental collection (--only <workspace|connection id|wechat|feishu>)
 zeno-status   # status panel
 ```
 
@@ -185,8 +186,8 @@ flowchart LR
     subgraph Local["Your Machine (Local-First)"]
         C["zeno-sync & Event Router<br/>(0-Token Prescreen)"]
         D[("Isolated Data Root<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
-        V[("Local Obsidian Vaults<br/>(per-domain · optional)")]
-        M["Local MCP Server<br/>(zeno-mcp · single-domain guard)"]
+        V[("Local Obsidian Vaults<br/>(shared or per-workspace · optional)")]
+        M["Local MCP Server<br/>(zeno-mcp · workspace guard)"]
         UI["React Console (:3721)<br/>Todo Workbench · Ask Zeno · Desktop App"]
     end
 
@@ -215,11 +216,11 @@ flowchart LR
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/console-ask-en.png" alt="Ask Zeno Workspace" width="100%" />
-      <p align="center"><strong>Ask Zeno</strong> — Parallel cross-domain threads, compact interleaved execution trace, FIFO turn queue &amp; live steering, inline file preview, sandboxed sub-agents, and one-click Obsidian export.</p>
+      <p align="center"><strong>Ask Zeno</strong> — Parallel cross-workspace threads, compact interleaved execution trace, FIFO turn queue &amp; live steering, inline file preview, sandboxed sub-agents, and one-click Obsidian export.</p>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/console-settings-en.png" alt="Domains and Sources Settings" width="100%" />
-      <p align="center"><strong>Settings &amp; Domains</strong> — General preferences (themes, quiet hours, proxy, shortcuts, export), domain collectors, isolation rules, and per-domain Obsidian vaults.</p>
+      <img src="docs/assets/console-settings-en.png" alt="Settings" width="100%" />
+      <p align="center"><strong>Settings</strong> — General preferences (themes, quiet hours, proxy, shortcuts, export), source connections and WeChat routing rules, isolated workspaces, and Obsidian vaults.</p>
     </td>
   </tr>
 </table>

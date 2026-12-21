@@ -85,9 +85,12 @@ pub fn normalize_only(root: &Path, raw: &str) -> Result<String> {
 pub fn resolve_only(root: &Path, raw: &str) -> Result<Option<String>> {
     let only = raw.trim().to_lowercase();
     if only.is_empty() || only == "all" { return Ok(Some("all".into())); }
-    if matches!(only.as_str(), "wechat" | "feishu" | "wecom" | "mail") { return Ok(Some(only)); }
+    if sources::SYNC_KEYWORDS.contains(&only.as_str()) { return Ok(Some(only)); }
     let reg = Todos::new(root).registry()?;
-    let Some(domain) = reg.resolve(&only) else { return Ok(None) };
+    // Channel keywords and domains win; a connection id selects that one connection.
+    let Some(domain) = reg.resolve(&only) else {
+        return Ok(sources::load(root, &reg).ok().filter(|(_, cols)| cols.iter().any(|c| c.connection == only)).map(|_| only));
+    };
     let (_, cols) = sources::load(root, &reg)?;
     Ok(Some(if cols.iter().any(|c| c.domain == domain && c.enabled()) { domain } else { "wechat".into() }))
 }
@@ -107,8 +110,9 @@ fn collect(root: &Path, col: &Collector, seen: &mut Value, cursors: &Value) -> R
         "feishu" => feishu::sync(root, col, seen, &cursors[&col.source_key]),
         "wecom" => wecom::sync(root, &col.config, &out),
         "gitlab" => git::gitlab(root, &col.config, &out),
-        "cnb" => git::cnb(root, &col.config, &out),
-        "github" => git::github(root, &col.config, &out),
+        // Extra connections never borrow this machine's gh / Git identity.
+        "cnb" => git::cnb(root, &col.config, &out, col.primary),
+        "github" => git::github(root, &col.config, &out, col.primary),
         "dingtalk" => dingtalk::sync(root, &col.config, &out),
         "mail" => mail::sync(root, col, seen, &cursors[&col.source_key]),
         kind => Err(format!("unsupported collector: {kind}")),
@@ -133,8 +137,10 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
     let previous = state_object(root, "state/sync_status.json")?;
     let mut seen = state_object(root, "state/seen_ids.json")?;
     let (mut cursors, mut results) = (obj(&previous["cursors"]), json!({}));
+    let by_domain = reg.domains.iter().any(|d| d.id == only);
     let selected: Vec<_> = collectors.iter().filter(|c| match only.as_str() {
-        "all" => true, "wechat" => false, "feishu" => c.kind == "feishu", "wecom" => c.kind == "wecom", "mail" => c.kind == "mail", _ => c.domain == only,
+        "all" => true, "wechat" => false, "feishu" => c.kind == "feishu", "wecom" => c.kind == "wecom", "mail" => c.kind == "mail",
+        _ if by_domain => c.domain == only, _ => c.connection == only,
     }).collect();
     for chunk in selected.chunks(6) {
         let outcomes = std::thread::scope(|scope| {
@@ -193,7 +199,7 @@ mod tests {
     #[test]
     fn busy_sync_does_not_touch_state_and_success_keeps_unselected_sources() {
         let root = util::test_root();
-        util::write_json(&root.path().join("config/sources.json"), &json!({"domains": {}, "wechat": {"enabled": false}})).unwrap();
+        util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [], "wechat": {"enabled": false}})).unwrap();
         let prev = json!({"sources": {"other": {"status": "ok"}}, "cursors": {"other": "old"}});
         util::write_json(&root.path().join("state/sync_status.json"), &prev).unwrap();
         let lock = Lock::wait(&root.path().join("state/locks/sync.lock"), 0.0).unwrap().unwrap();
@@ -207,7 +213,7 @@ mod tests {
     #[test]
     fn corrupt_state_aborts_without_rewriting() {
         let root = util::test_root();
-        util::write_json(&root.path().join("config/sources.json"), &json!({"domains": {}, "wechat": {"enabled": false}})).unwrap();
+        util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [], "wechat": {"enabled": false}})).unwrap();
         for rel in ["state/seen_ids.json", "state/sync_status.json"] {
             let path = root.path().join(rel);
             util::atomic_write(&path, b"{not json").unwrap();
@@ -221,9 +227,19 @@ mod tests {
     #[test]
     fn domain_without_collectors_syncs_wechat_not_all() {
         let root = crate::testkit::root_with_domains(json!([{"id": "work"}, {"id": "personal", "is_default": true}]));
-        util::write_json(&root.path().join("config/sources.json"), &json!({"domains": {"work": {"feishu": {"enabled": true, "profile": "x"}}}})).unwrap();
+        util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "work-feishu", "kind": "feishu", "workspace": "work", "enabled": true, "config": {"profile": "x"}}]})).unwrap();
         assert_eq!((normalize_only(root.path(), "personal").unwrap(), normalize_only(root.path(), "work").unwrap()), ("wechat".into(), "work".into()));
         assert!(normalize_only(root.path(), "nope").is_err());
         assert_eq!(normalize_only(root.path(), "mail").unwrap(), "mail");
+        // A connection id selects that connection; domains keep winning.
+        assert_eq!(normalize_only(root.path(), "work-feishu").unwrap(), "work-feishu");
+        util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [
+            {"id": "personal-github", "kind": "github", "workspace": "personal", "enabled": true}, {"id": "gh-2", "kind": "github", "workspace": "personal", "primary": false}]})).unwrap();
+        assert_eq!((normalize_only(root.path(), "work").unwrap(), normalize_only(root.path(), "GH-2").unwrap()), ("wechat".into(), "gh-2".into()));
+        // A connection named like a workspace or a channel keyword could never be synced alone: the file is refused.
+        for id in ["work", "mail"] {
+            util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [{"id": id, "kind": "github", "workspace": "personal", "enabled": true}]})).unwrap();
+            assert!(run(root.path(), &Options { only: id.into(), lock_wait: Some(0.0), ..Default::default() }).unwrap_err().contains("zeno-sync --only"), "{id}");
+        }
     }
 }

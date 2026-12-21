@@ -17,7 +17,7 @@ const errors = {
     messageContext: "Message context",
     recentChats: "Recent chats",
     rulesTest: "Rule test",
-    config: "Domains & sources",
+    config: "Sources & workspaces",
     openLocalFile: "Open local file",
     pickLocalDir: "Pick local folder",
     brain: "AI engine",

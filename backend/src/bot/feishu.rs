@@ -1017,6 +1017,7 @@ mod tests {
         assert_eq!(approve["op_ids"], json!([q.ops[0].id]));
         handle_card_action(root.path(), &cfg, &tr, &card_act("ev_sess", "sess", approve));
         assert_eq!(crate::evolution::read(root.path(), &q.id).unwrap().unwrap().status, "approved");
-        assert!(crate::memory::read_domain_raw(root.path(), "personal").contains("卡片一键批准的条目"));
+        let global = crate::memory::target_rel(root.path(), "memory", "global").unwrap();
+        assert!(util::read_text(&root.path().join(global)).unwrap().contains("卡片一键批准的条目"), "the pool's memory is global");
     }
 }

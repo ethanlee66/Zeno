@@ -261,7 +261,7 @@ const renderProposals = (ctx: MessageCtx, compact: boolean, list: ActionProposal
       {list.map((p) => (
         <SessionApprovalCard
           key={p.id} proposal={p} domainLabel={ctx.domLabel(p.domain) || fallbackDom} compact={compact}
-          onUpdated={ctx.updateProposal} onToast={ctx.onToast} onTodoChanged={ctx.onTodoChanged}
+          onUpdated={ctx.updateProposal} onCloned={ctx.updateProposal} onToast={ctx.onToast} onTodoChanged={ctx.onTodoChanged}
           onFollowupSync={(started) => { const sid = ctx.sessionId(); if (sid) ctx.syncSubagents(sid, started); }}
         />
       ))}
@@ -273,7 +273,9 @@ function QuickHandoffControl({ m, ctx }: { m: AskMessage; ctx: MessageCtx }) {
   const [open, setOpen] = useState(false);
   const [domain, setDomain] = useState<DomainId>("");
   const [busy, setBusy] = useState(false);
-  const needsPick = !m.runDomain || m.runDomain === "all";
+  // Single-space mode: the sole domain is the handoff target, so there is never a domain picker.
+  const soleDomain = ctx.domainOptions.length === 1 ? ctx.domainOptions[0].value : undefined;
+  const needsPick = !soleDomain && (!m.runDomain || m.runDomain === "all");
 
   const submit = async (dom?: DomainId) => {
     setBusy(true);
@@ -287,7 +289,7 @@ function QuickHandoffControl({ m, ctx }: { m: AskMessage; ctx: MessageCtx }) {
     return (
       <Tooltip content={t.handoffNowTip}>
         <button
-          type="button" disabled={busy} onClick={() => void submit()}
+          type="button" disabled={busy} onClick={() => void submit(m.runDomain && m.runDomain !== "all" ? undefined : soleDomain)}
           className="inline-flex items-center gap-1 rounded-chip px-1.5 py-0.5 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink disabled:opacity-50"
         >
           {busy ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Wrench className="h-3 w-3" />}

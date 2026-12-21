@@ -93,7 +93,7 @@ fn main() {
         "fda_required" => "○待开FDA", "ready_to_sync" => "◐待首次同步", "feature_disabled" => "仅队列投递", _ => state,
     };
     println!(
-        "[微信通道] {} | 本地快照 {vault} | 今日分桶: {buckets}{}{}",
+        "[微信通道] {} | 本地快照 {vault} | 今日分流: {buckets}{}{}",
         badge(wc["status"].as_str().unwrap_or("unknown")),
         if wc["vault_backlog"] == true { " | ◐ 积压追赶中" } else { "" },
         problems(wc)

@@ -1,13 +1,24 @@
-//! Memory scope & write policy: scope resolution (registry aliases), domain attribution of legacy global lines,
-//! proposal target gating (global only from chat), same-scope near-duplicate checks that never echo text, and the
-//! code-computed origin (§4.2 / §4.3): evidence scope, origin derivation and the origin → kind matrix.
+//! Memory scope & write policy: scope resolution (registry aliases; the default normal pool is the global layer),
+//! domain attribution of legacy global lines, proposal target gating, same-scope near-duplicate checks that never echo
+//! text, and the code-computed origin (§4.2 / §4.3): evidence scope, origin derivation and the origin → kind matrix.
 use super::facts::{self, Fact, FactKind, Origin, Scope};
-use crate::{evidence::{Direction, Evidence, Source}, todos::Todos, util::Result};
+use crate::{config::{Domains, Isolation}, evidence::{Direction, Evidence, Source}, todos::Todos, util::Result};
 use std::path::Path;
 
-/// Registry names a domain can be referred to by (id, label, short label, brief tag, aliases), lowercased.
+/// The default pool (lightweight workspaces, owner decision 2026-12-20): the registry's default domain when its
+/// isolation is `normal`. It has no memory layer of its own — its facts, people, projects and preferences live in the
+/// global ("通用个人") layer. A strict default domain, and every other domain, keep their own domain file.
+pub fn pool_domain(reg: &Domains) -> Option<String> {
+    reg.domains.iter().find(|d| d.is_default && d.isolation == Isolation::Normal).map(|d| d.id.clone())
+}
+
+/// [`pool_domain`] of the data root's registry (`None` when the registry cannot be read).
+pub fn pool_id(root: &Path) -> Option<String> { Todos::new(root).registry().ok().as_ref().and_then(pool_domain) }
+
+/// Registry names a domain can be referred to by (id, label, short label, brief tag, aliases), lowercased. Names of
+/// the pool attribute to the global layer (`attribute` / `decision_row_scope` never return the pool).
 #[derive(Clone, Debug)]
-pub struct DomainNames { pub id: String, names: Vec<String> }
+pub struct DomainNames { pub id: String, names: Vec<String>, pool: bool }
 
 impl DomainNames {
     pub fn new(id: &str, label: &str, extra: &[&str]) -> Self {
@@ -15,17 +26,20 @@ impl DomainNames {
             .map(|n| n.trim().to_lowercase()).filter(|n| n.chars().count() >= 2).collect();
         names.sort();
         names.dedup();
-        Self { id: id.into(), names }
+        Self { id: id.into(), names, pool: false }
     }
     fn matches_in(&self, hay: &str) -> bool { self.names.iter().any(|n| contains_name(hay, n)) }
     fn is_named(&self, raw: &str) -> bool { let r = raw.trim().to_lowercase(); self.names.contains(&r) }
 }
 
 pub fn domain_names(root: &Path) -> Vec<DomainNames> {
-    Todos::new(root).registry().map(|reg| reg.domains.iter().map(|d| {
-        let extra: Vec<&str> = [d.short_label.as_str(), d.brief_tag.as_str()].into_iter().chain(d.aliases.iter().map(String::as_str)).collect();
-        DomainNames::new(&d.id, &d.label, &extra)
-    }).collect()).unwrap_or_default()
+    Todos::new(root).registry().map(|reg| {
+        let pool = pool_domain(&reg);
+        reg.domains.iter().map(|d| {
+            let extra: Vec<&str> = [d.short_label.as_str(), d.brief_tag.as_str()].into_iter().chain(d.aliases.iter().map(String::as_str)).collect();
+            DomainNames { pool: pool.as_deref() == Some(d.id.as_str()), ..DomainNames::new(&d.id, &d.label, &extra) }
+        }).collect()
+    }).unwrap_or_default()
 }
 
 fn contains_name(hay_lower: &str, name: &str) -> bool {
@@ -36,11 +50,35 @@ fn contains_name(hay_lower: &str, name: &str) -> bool {
     })
 }
 
-/// Resolves a scope string: ``/`global`/`all` → Global; otherwise a registry id or alias → canonical domain.
-pub fn resolve_scope(root: &Path, raw: &str) -> Result<Scope> {
+/// Canonical domain a scope string names, the pool included (`None` for ``/`global`/`all`). Read paths use this:
+/// the pool's sessions still see "their" memory, which is the global layer.
+pub fn lookup_domain(root: &Path, raw: &str) -> Result<Option<String>> {
     match raw.trim() {
-        "" | "global" | "all" => Ok(Scope::Global),
-        t => Todos::new(root).lookup(t)?.map(Scope::Domain).ok_or_else(|| format!("unknown domain scope: {t}")),
+        "" | "global" | "all" => Ok(None),
+        t => Todos::new(root).lookup(t)?.map(Some).ok_or_else(|| format!("unknown domain scope: {t}")),
+    }
+}
+
+/// Memory write scope of a scope string: ``/`global`/`all` and the pool → Global; otherwise a registry id or alias →
+/// canonical domain.
+pub fn resolve_scope(root: &Path, raw: &str) -> Result<Scope> {
+    Ok(match lookup_domain(root, raw)? {
+        Some(id) if pool_id(root).as_deref() != Some(id.as_str()) => Scope::Domain(id),
+        _ => Scope::Global,
+    })
+}
+
+/// Whether a scope string names the pool (by id or alias).
+pub fn is_pool(root: &Path, raw: &str) -> bool {
+    lookup_domain(root, raw).ok().flatten().is_some_and(|id| pool_id(root).as_deref() == Some(id.as_str()))
+}
+
+/// Memory proposal `(scope, target)` of a domain's own background writers (nightly dream, checkup): the pool writes
+/// the global `memory` file, every other domain its domain file.
+pub fn write_target(root: &Path, domain: &str) -> (String, &'static str) {
+    match resolve_scope(root, domain) {
+        Ok(Scope::Domain(id)) => (id, "domain_memory"),
+        _ => ("global".into(), "memory"),
     }
 }
 
@@ -48,13 +86,16 @@ pub fn resolve_scope(root: &Path, raw: &str) -> Result<Scope> {
 /// (`**Acme · …**`) naming exactly one domain. Ambiguous or unmatched lines stay global (`None`).
 pub fn attribute(names: &[DomainNames], tag: Option<&str>, text: &str) -> Option<String> {
     if let Some(tag) = tag.filter(|t| *t != "all") {
-        return names.iter().find(|d| d.is_named(tag)).map(|d| d.id.clone());
+        return names.iter().find(|d| d.is_named(tag)).filter(|d| !d.pool).map(|d| d.id.clone());
     }
     let lead = text.trim_start().strip_prefix("**")?.split("**").next()?.to_lowercase();
     let mut hits = names.iter().filter(|d| d.matches_in(&lead));
     let first = hits.next()?;
-    hits.next().is_none().then(|| first.id.clone())
+    hits.next().is_none().then_some(first).filter(|d| !d.pool).map(|d| d.id.clone())
 }
+
+/// Whether a `[tag]` names the pool (such legacy tags are dropped: the pool is the global layer).
+pub fn names_pool(names: &[DomainNames], tag: &str) -> bool { names.iter().any(|d| d.pool && d.is_named(tag)) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowScope { Global, Domain(String), Unknown }
@@ -63,20 +104,32 @@ pub enum RowScope { Global, Domain(String), Unknown }
 pub fn decision_row_scope(names: &[DomainNames], cell: &str) -> RowScope {
     let c = facts::strip_line_tokens(cell).trim().trim_matches('`').to_string();
     if c.is_empty() || ["system", "global", "all", "系统", "全局", "通用"].contains(&c.to_lowercase().as_str()) { return RowScope::Global; }
-    names.iter().find(|d| d.is_named(&c)).map_or(RowScope::Unknown, |d| RowScope::Domain(d.id.clone()))
+    match names.iter().find(|d| d.is_named(&c)) {
+        Some(d) if d.pool => RowScope::Global,
+        Some(d) => RowScope::Domain(d.id.clone()),
+        None => RowScope::Unknown,
+    }
 }
 
-/// Proposal target after policy: a domain scope always writes the domain file; global targets
-/// (`memory` / `decisions` / `soul`) are only accepted from chat.
-pub fn proposal_target(scope: &Scope, requested: &str, created_by: &str) -> Result<&'static str> {
+/// Writers that may propose global memory by naming `global`: chat, the pool's nightly dream and todo workbench
+/// (`todo_ade`) sessions.
+pub const GLOBAL_PROPOSERS: [&str; 3] = ["chat", "dream", "todo_ade"];
+
+/// Proposal target after policy: a domain scope always writes the domain file. A scope naming the pool (`pooled`) is
+/// the global layer: its domain-memory target becomes `memory`, and whoever could propose into a domain may propose
+/// into it. An explicit global scope (`memory` / `decisions` / `soul`) is accepted only from [`GLOBAL_PROPOSERS`].
+pub fn proposal_target(scope: &Scope, requested: &str, created_by: &str, pooled: bool) -> Result<&'static str> {
     let requested = match requested.trim() {
         "" | "memory" => "memory", "decisions" => "decisions", "soul" => "soul", "domain_memory" => "domain_memory",
         _ => return Err("target 必须为 memory | decisions | soul | domain_memory".into()),
     };
     match scope {
         Scope::Domain(_) => Ok("domain_memory"),
+        // Like a domain scope forcing its file: only global proposers may pick the persona / decisions via the pool.
+        Scope::Global if pooled && (requested == "domain_memory" || !GLOBAL_PROPOSERS.contains(&created_by)) => Ok("memory"),
+        Scope::Global if pooled => Ok(requested),
         Scope::Global if requested == "domain_memory" => Err("target=domain_memory 时必须指定单一明确域".into()),
-        Scope::Global if created_by != "chat" => Err("全局记忆（memory / decisions / soul）只能由对话提议；请指定单一域写入域记忆".into()),
+        Scope::Global if !GLOBAL_PROPOSERS.contains(&created_by) => Err("全局记忆（memory / decisions / soul）只能由对话、默认主池的夜间整理或待办工作台提议；请指定单一域写入域记忆".into()),
         Scope::Global => Ok(requested),
     }
 }
@@ -98,12 +151,15 @@ pub fn check_duplicate(root: &Path, scope: &Scope, text: &str) -> Result<()> {
 }
 
 /// Evidence a proposal in `scope` may cite. A domain accepts its own raw records plus the owner's all-view chat
-/// turns (owner words are not another domain's data; the text itself still passes domain_guard). Global content is
-/// owner-authored only, so it accepts owner-typed chat turns and decisions (by code-decided direction: webhook-relayed
-/// chat turns are inbound) but never raw WeChat / Feishu messages.
-pub fn evidence_in_scope(scope: &Scope, ev: &Evidence) -> bool {
+/// turns (owner words are not another domain's data; the text itself still passes domain_guard). Global accepts the
+/// owner's own words from any view — owner-typed chat turns and decisions (by code-decided direction) — plus the
+/// `pool`'s own raw records (WeChat / Feishu / mail / task cards of the default pool, whose memory is the global
+/// layer). Webhook-relayed chat turns (inbound) and any other domain's raw records are never global evidence.
+pub fn evidence_in_scope(scope: &Scope, ev: &Evidence, pool: Option<&str>) -> bool {
     match scope {
-        Scope::Global => matches!(ev.source, Source::Chat | Source::Decision) && matches!(ev.direction, Direction::Owner | Direction::Decision),
+        Scope::Global if ev.source == Source::Chat && ev.direction == Direction::Inbound => false,
+        Scope::Global => (matches!(ev.source, Source::Chat | Source::Decision) && matches!(ev.direction, Direction::Owner | Direction::Decision))
+            || pool.is_some_and(|p| ev.domain == p),
         Scope::Domain(d) => ev.domain == *d || (ev.source == Source::Chat && ev.domain == "all"),
     }
 }
@@ -128,10 +184,13 @@ pub fn quotes(text: &str, excerpt: &str) -> bool {
     !quote.is_empty() && text.contains(&quote) && (quote.chars().count() >= MIN_EXCERPT_CHARS || quote == text)
 }
 
-/// Global content needs the owner's own words: at least one owner evidence and nothing but owner / decision evidence.
-pub fn check_global_evidence(dirs: &[Direction]) -> Result<()> {
-    if dirs.contains(&Direction::Owner) && derive_origin(dirs) != Origin::Inbound { Ok(()) }
-    else { Err("全局记忆只能依据主人本人的发言（可附拍板），不接受他人消息或无法核实的证据".into()) }
+/// Extra evidence bar of a global target. The persona and the global decisions ledger need the owner's own words (at
+/// least one owner evidence and nothing but owner / decision evidence). The global `memory` file holds the pool's
+/// facts, so it takes the same §4.2 origin → kind matrix as a domain file (others' messages: people / projects /
+/// facts / commitments, never preferences or rules).
+pub fn check_global_evidence(target: &str, dirs: &[Direction]) -> Result<()> {
+    if target == "memory" || (dirs.contains(&Direction::Owner) && derive_origin(dirs) != Origin::Inbound) { Ok(()) }
+    else { Err("人格与全局决策只能依据主人本人的发言（可附拍板），不接受他人消息或无法核实的证据".into()) }
 }
 
 /// A chat focused on one domain may only propose into that domain or global (`focus` canonical id or `all`).
@@ -204,12 +263,55 @@ mod tests {
     }
 
     #[test]
-    fn proposal_target_forces_domain_and_limits_global_to_chat() {
+    fn proposal_target_forces_domain_and_limits_global_to_chat_dream_and_workbench() {
         let d = Scope::Domain("studio".into());
-        for t in ["memory", "decisions", "soul", "domain_memory", ""] { assert_eq!(proposal_target(&d, t, "mcp").unwrap(), "domain_memory"); }
-        assert!(proposal_target(&Scope::Global, "memory", "triage").is_err() && proposal_target(&Scope::Global, "memory", "dream").is_err());
-        assert_eq!(proposal_target(&Scope::Global, "soul", "chat").unwrap(), "soul");
-        assert!(proposal_target(&Scope::Global, "domain_memory", "chat").is_err() && proposal_target(&d, "bogus", "chat").is_err());
+        for t in ["memory", "decisions", "soul", "domain_memory", ""] { assert_eq!(proposal_target(&d, t, "mcp", false).unwrap(), "domain_memory"); }
+        assert!(proposal_target(&Scope::Global, "memory", "triage", false).is_err() && proposal_target(&Scope::Global, "memory", "mcp_agent", false).is_err());
+        for by in GLOBAL_PROPOSERS { assert_eq!(proposal_target(&Scope::Global, "memory", by, false).unwrap(), "memory", "{by}"); }
+        assert_eq!(proposal_target(&Scope::Global, "soul", "chat", false).unwrap(), "soul");
+        assert!(proposal_target(&Scope::Global, "domain_memory", "chat", false).is_err() && proposal_target(&d, "bogus", "chat", false).is_err());
+        // The pool is the global layer: its domain-memory target is `memory`, open to whoever could write a domain.
+        assert_eq!(proposal_target(&Scope::Global, "domain_memory", "task_review", true).unwrap(), "memory");
+        assert_eq!(proposal_target(&Scope::Global, "", "mcp_agent", true).unwrap(), "memory");
+        assert_eq!(proposal_target(&Scope::Global, "soul", "mcp_agent", true).unwrap(), "memory", "the pool alias never opens the persona");
+        assert_eq!(proposal_target(&Scope::Global, "soul", "chat", true).unwrap(), "soul");
+    }
+
+    #[test]
+    fn pool_is_the_global_layer_for_scope_attribution_and_evidence() {
+        let root = crate::testkit::root_with_domains(serde_json::json!([
+            {"id": "personal", "label": "个人", "aliases": ["私聊"], "is_default": true},
+            {"id": "company", "label": "Acme", "aliases": ["acme"], "isolation": "strict"},
+            {"id": "side", "label": "Side", "isolation": "normal"}
+        ]));
+        let r = root.path();
+        assert_eq!(pool_id(r).as_deref(), Some("personal"));
+        assert_eq!(resolve_scope(r, "私聊").unwrap(), Scope::Global);
+        assert_eq!(resolve_scope(r, "side").unwrap(), Scope::Domain("side".into()), "other normal domains keep their own file");
+        assert_eq!(lookup_domain(r, "私聊").unwrap().as_deref(), Some("personal"));
+        assert!(is_pool(r, "personal") && !is_pool(r, "global") && !is_pool(r, "company"));
+        assert_eq!(write_target(r, "personal"), ("global".into(), "memory"));
+        assert_eq!(write_target(r, "company"), ("company".into(), "domain_memory"));
+        let n = domain_names(r);
+        assert_eq!(attribute(&n, Some("私聊"), "x"), None);
+        assert_eq!(attribute(&n, None, "**个人 · 作息**：早睡"), None);
+        assert_eq!(attribute(&n, None, "**Acme · 看板**").as_deref(), Some("company"));
+        assert_eq!(decision_row_scope(&n, "个人"), RowScope::Global);
+        assert!(names_pool(&n, "personal") && !names_pool(&n, "company"));
+        // A strict default domain is not a pool.
+        let strict = crate::testkit::root_with_domains(serde_json::json!([{"id": "work", "label": "Work", "is_default": true, "isolation": "strict"}]));
+        assert_eq!((pool_id(strict.path()), resolve_scope(strict.path(), "work").unwrap()), (None, Scope::Domain("work".into())));
+        // Global evidence: owner words from any view + the pool's own raw records; never strict raw records.
+        let ev = |source, domain: &str, direction| Evidence { id: "x".into(), source, domain: domain.into(), direction, ts: String::new(), text: String::new() };
+        let pool = Some("personal");
+        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Wechat, "personal", Direction::Inbound), pool));
+        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Mail, "personal", Direction::Inbound), pool));
+        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Wechat, "company", Direction::Owner), pool));
+        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Feishu, "side", Direction::Owner), pool));
+        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Wechat, "personal", Direction::Inbound), None));
+        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Task, "company", Direction::Owner), pool), "a strict domain's task card is its own record");
+        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Task, "personal", Direction::Inbound), pool));
+        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Chat, "personal", Direction::Inbound), pool), "webhook-relayed turns never");
     }
 
     #[test]
@@ -223,13 +325,13 @@ mod tests {
         assert!(check_origin(Person, Origin::Decision, 5, min).is_err() && check_origin(Rule, Origin::Legacy, 9, min).is_err());
         let ev = |source, domain: &str| Evidence { id: "x".into(), source, domain: domain.into(), direction: Direction::Owner, ts: String::new(), text: String::new() };
         let sw = Scope::Domain("studio".into());
-        assert!(evidence_in_scope(&sw, &ev(Source::Wechat, "studio")) && !evidence_in_scope(&sw, &ev(Source::Wechat, "company")));
-        assert!(evidence_in_scope(&sw, &ev(Source::Chat, "all")) && !evidence_in_scope(&sw, &ev(Source::Chat, "company")));
-        assert!(!evidence_in_scope(&sw, &ev(Source::Wechat, "all")));
-        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Chat, "company")) && evidence_in_scope(&Scope::Global, &ev(Source::Decision, "studio")));
-        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Feishu, "studio")) && !evidence_in_scope(&Scope::Global, &ev(Source::Wechat, "personal")));
+        assert!(evidence_in_scope(&sw, &ev(Source::Wechat, "studio"), None) && !evidence_in_scope(&sw, &ev(Source::Wechat, "company"), None));
+        assert!(evidence_in_scope(&sw, &ev(Source::Chat, "all"), None) && !evidence_in_scope(&sw, &ev(Source::Chat, "company"), None));
+        assert!(!evidence_in_scope(&sw, &ev(Source::Wechat, "all"), None) && !evidence_in_scope(&sw, &ev(Source::Wechat, "personal"), Some("personal")));
+        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Chat, "company"), None) && evidence_in_scope(&Scope::Global, &ev(Source::Decision, "studio"), None));
+        assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Feishu, "studio"), None) && !evidence_in_scope(&Scope::Global, &ev(Source::Wechat, "personal"), None));
         let hook_turn = Evidence { direction: Direction::Inbound, ..ev(Source::Chat, "studio") };
-        assert!(!evidence_in_scope(&Scope::Global, &hook_turn), "webhook-relayed chat turns are inbound: never global evidence");
+        assert!(!evidence_in_scope(&Scope::Global, &hook_turn, None), "webhook-relayed chat turns are inbound: never global evidence");
     }
 
     #[test]
@@ -243,9 +345,13 @@ mod tests {
         assert_eq!(derive_origin(&[Owner, Owner]), Origin::Owner);
         assert_eq!(derive_origin(&[]), Origin::Inbound);
         assert!(check_origin(FactKind::Rule, derive_origin(&[Owner, Inbound]), 0, 2).is_err(), "a rule mixed with inbound evidence is refused");
-        // Global: at least one owner evidence and nothing but owner / decision.
-        assert!(check_global_evidence(&[Owner]).is_ok() && check_global_evidence(&[Owner, Decision]).is_ok());
-        assert!(check_global_evidence(&[]).is_err() && check_global_evidence(&[Decision]).is_err() && check_global_evidence(&[Owner, Inbound]).is_err());
+        // Persona / decisions: at least one owner evidence and nothing but owner / decision. Global `memory` takes the
+        // origin → kind matrix instead (others' messages may back people / projects / facts there).
+        for t in ["soul", "decisions"] {
+            assert!(check_global_evidence(t, &[Owner]).is_ok() && check_global_evidence(t, &[Owner, Decision]).is_ok());
+            assert!(check_global_evidence(t, &[]).is_err() && check_global_evidence(t, &[Decision]).is_err() && check_global_evidence(t, &[Owner, Inbound]).is_err());
+        }
+        assert!(check_global_evidence("memory", &[Inbound]).is_ok());
         // Excerpts: ≥ 8 chars of the text, or the entire (short) text.
         assert!(!quotes("好的，那就按这个方案推进吧", "好") && !quotes("好的，那就按这个方案推进吧", ""));
         assert!(quotes("好", " 好 ") && quotes("好的，那就按这个方案推进吧", "那就按这个方案推进"));
@@ -273,9 +379,9 @@ mod tests {
         assert!(duplicate_in(&all, &sw, "报价统一走工单流程").is_some() && duplicate_in(&all, &co, "报价统一走工单流程").is_none());
         assert!(duplicate_in(&all, &Scope::Global, "报价统一走工单流程").is_none() && duplicate_in(&all, &co, "不喝咖啡，只喝茶").is_some());
         let root = crate::util::test_root();
-        crate::util::atomic_write(&root.path().join("memory/domains/personal.md"), "- 周末去爬山的秘密计划\n".as_bytes()).unwrap();
-        let err = check_duplicate(root.path(), &Scope::Domain("personal".into()), "周末去爬山的秘密计划").unwrap_err();
+        crate::util::atomic_write(&root.path().join("memory/MEMORY.md"), "- 周末去爬山的秘密计划\n".as_bytes()).unwrap();
+        let err = check_duplicate(root.path(), &Scope::Global, "周末去爬山的秘密计划").unwrap_err();
         assert!(err.starts_with("已存在相似记忆") && !err.contains("爬山"), "{err}");
-        assert!(check_duplicate(root.path(), &Scope::Domain("personal".into()), "周末去爬山的秘密计划 `kind:fact` `until:2099-01-01`").is_err(), "metadata tokens do not hide duplicates");
+        assert!(check_duplicate(root.path(), &Scope::Global, "周末去爬山的秘密计划 `kind:fact` `until:2099-01-01`").is_err(), "metadata tokens do not hide duplicates");
     }
 }

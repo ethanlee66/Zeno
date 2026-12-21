@@ -126,6 +126,14 @@ pub fn build(api: &Api) -> Result<Value> {
                 // Per-account status only; message records stay in the snapshot.
                 if !ch["mail"].is_object() { ch["mail"] = json!({}); }
                 ch["mail"][acct] = crate::sync::mail::status_summary(root, col);
+            } else if !col.primary {
+                // Extra instances (`<inbox>/<kind>/<connection>`) sit beside the primary keys, keyed by connection id.
+                let dir = root.join(col.out_rel());
+                if !ch["connections"].is_object() { ch["connections"] = json!({}); }
+                ch["connections"][&col.connection] = json!({
+                    "kind": col.kind, "source_key": col.source_key, "label": col.display(),
+                    "api": util::read_json(&dir.join(format!("{}_api.json", col.kind))), "repos": util::read_json(&dir.join("local_repos.json")),
+                });
             } else {
                 ch[format!("{}_api", col.kind)] = util::read_json(&base.join(&col.kind).join(format!("{}_api.json", col.kind)));
                 ch[format!("{}_repos", col.kind)] = util::read_json(&base.join(&col.kind).join("local_repos.json"));
@@ -169,22 +177,6 @@ fn events_config(root: &Path) -> (Value, Value) {
     for (k, v) in pub_ev.as_object_mut().unwrap() { if let Some(ev) = events.get(k) { *v = ev.clone(); } }
     pub_ev["schedules"] = schedules.clone();
     (pub_ev, schedules)
-}
-
-/// Overview for a fresh data root without `config/domains.json`: same shape as [`build`] with no domains, so the
-/// console can render its first-run welcome instead of an error. `config_error` carries the registry error.
-pub fn first_run(root: &Path, config_error: &str) -> Value {
-    let (pub_ev, schedules) = events_config(root);
-    json!({
-        "generated_at": util::iso_now(), "locale": runtime::locale(root).as_str(), "demo": crate::demo::is_demo(root), "first_run": true,
-        "config_error": config_error, "syncing": crate::actions::syncing(root), "brain": crate::brain::public_summary(root),
-        "health": Value::Null, "sync_status": util::read_json(&root.join("state/sync_status.json")),
-        "event_state": util::read_json(&root.join("state/event_state.json")), "events_config": pub_ev, "schedules": schedules,
-        "daemons": [], "daemons_error": Value::Null, "sources_error": Value::Null,
-        "event_log": util::tail(&root.join("state/events.log"), 40), "feishu_stream_log": [],
-        "converted_message_ids": [], "todos": {}, "todo_versions": {}, "artifacts": {}, "merge_hints": {}, "todo_workbenches": {},
-        "channels": {"domains": {}, "wechat": wechat(root), "wechat_buckets": {}, "wechat_vault": crate::wechat_api::vault_default_status(root)},
-    })
 }
 
 fn workbench_summaries(root: &Path, reg: &crate::config::Domains, todos: &Value) -> Value {
@@ -240,4 +232,23 @@ fn workbench_summaries(root: &Path, reg: &crate::config::Domains, todos: &Value)
         }
     }
     by_dom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_connections_sit_beside_the_primary_channel_keys() {
+        let root = crate::testkit::root_with_domains(json!([{"id": "work", "is_default": true}]));
+        let r = root.path();
+        util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [
+            {"id": "gh", "kind": "github", "enabled": true, "config": {}},
+            {"id": "gh-oss", "kind": "github", "enabled": true, "primary": false, "config": {}},
+        ]})).unwrap();
+        util::write_json(&r.join("inbox/work/github/github_api.json"), &json!({"n": 1})).unwrap();
+        util::write_json(&r.join("inbox/work/github/gh-oss/github_api.json"), &json!({"n": 2})).unwrap();
+        let ch = &build(&Api::new(r)).unwrap()["channels"]["domains"]["work"];
+        assert_eq!((&ch["github_api"]["n"], &ch["connections"]["gh-oss"]["api"]["n"], &ch["connections"]["gh-oss"]["source_key"]), (&json!(1), &json!(2), &json!("work_github_gh-oss")));
+    }
 }

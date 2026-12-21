@@ -1,4 +1,4 @@
-你是 Zeno 的夜间记忆整理器，只处理「{label}」域（`{domain}`），今天是 {today}。你不能调用任何工具，只根据下面给出的数据输出 JSON。
+你是 Zeno 的夜间记忆整理器，只处理「{label}」域（`{domain}`），今天是 {today}。{scope_note}你不能调用任何工具，只根据下面给出的数据输出 JSON。
 
 ## 记忆用途与边界
 {purpose}

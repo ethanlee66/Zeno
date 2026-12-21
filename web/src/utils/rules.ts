@@ -62,7 +62,7 @@ export function classifyLocal(cfg: BucketsConfig, chatName: string, domains: Dom
 }
 
 export function uniqueBucketName(base: string, taken: string[]): string {
-  const lc = new Set(taken.map((t) => t.trim().toLowerCase())), root = base.trim() || tr().wechat.buckets.defaultName;
+  const lc = new Set(taken.map((t) => t.trim().toLowerCase())), root = base.trim() || tr().wechat.routingRules.defaultName;
   if (!lc.has(root.toLowerCase())) return root;
   for (let i = 2; i < 1000; i++) if (!lc.has(`${root} ${i}`.toLowerCase())) return `${root} ${i}`;
   return `${root} ${Date.now().toString(36).slice(-4)}`;
@@ -98,8 +98,4 @@ export const normalizePolicy = (p: Partial<RulesPolicy> | undefined | null): Rul
   deny_chats: [...(p?.deny_chats ?? [])], mention_only_chats: [...(p?.mention_only_chats ?? [])], allow_chats: [...(p?.allow_chats ?? [])],
   redaction_mode: p?.redaction_mode ?? "standard", ignore_official_accounts: p?.ignore_official_accounts ?? true,
   ignore_filehelper: p?.ignore_filehelper ?? true, ignore_system_messages: p?.ignore_system_messages ?? true,
-});
-export const cloneBuckets = (cfg: BucketsConfig): BucketsConfig => cloneJson(cfg);
-export const normalizeBucketsDoc = (b: Partial<BucketsConfig> | undefined | null): BucketsConfig => ({
-  default_bucket: b?.default_bucket ?? "", buckets: cloneJson(b?.buckets ?? {}),
 });

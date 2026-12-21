@@ -421,6 +421,15 @@ async fn dispatch_inbound_hook(root: PathBuf, hook_id: String, request: Request,
     }, "inbound hook failed", expose_err).await
 }
 
+/// 415 for a POST whose Content-Type does not match the endpoint.
+fn post_content_type_error(path: &str, ct: &str) -> Option<Response> {
+    // Raw uploads use application/octet-stream: like application/json it is not a CORS-simple type, so a
+    // cross-site page cannot send it without a preflight (and `guard` already rejected foreign origins).
+    let is_raw_upload = upload_session(path).is_some() || path == "/api/todos/attachments/upload";
+    let want = if is_raw_upload { "application/octet-stream" } else { "application/json" };
+    (!ct.eq_ignore_ascii_case(want)).then(|| error(415, &format!("Content-Type must be {want}")))
+}
+
 async fn route(app: &App, request: Request) -> Response {
     let is_inbound_hook = request.method() == Method::POST && is_hook_path(request.uri().path());
     if let Err(r) = reject_forwarded(request.headers()).and_then(|()| guard(request.headers(), app.port)) { return r; }
@@ -440,11 +449,7 @@ async fn route(app: &App, request: Request) -> Response {
         }
         Method::POST => {
             let ct = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim();
-            // Raw uploads use application/octet-stream: like application/json it is not a CORS-simple type, so a
-            // cross-site page cannot send it without a preflight (and `guard` already rejected foreign origins).
-            let is_raw_upload = upload_session(path).is_some() || path == "/api/todos/attachments/upload";
-            let want = if is_raw_upload { "application/octet-stream" } else { "application/json" };
-            if !ct.eq_ignore_ascii_case(want) { return error(415, &format!("Content-Type must be {want}")); }
+            if let Some(rejected) = post_content_type_error(path, ct) { return rejected; }
         }
         Method::GET => {
             if path == "/api/health" {

@@ -57,7 +57,7 @@ impl Drop for Server {
 fn root() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     util::write_json(&root.path().join("config/domains.json"), &json!({"domains": [{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "personal", "label": "Personal", "is_default": true}]})).unwrap();
-    util::write_json(&root.path().join("config/sources.json"), &json!({"domains": {}, "wechat": {"enabled": false}})).unwrap();
+    util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [], "wechat": {"enabled": false}})).unwrap();
     util::atomic_write(&root.path().join("web/dist/index.html"), b"<!doctype html><title>Native console</title>").unwrap();
     util::atomic_write(&root.path().join("web/dist/assets/app.js"), b"console.log('native')").unwrap();
     root

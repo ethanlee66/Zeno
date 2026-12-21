@@ -1,19 +1,16 @@
 import { useId, type ReactNode } from "react";
 import { motion } from "motion/react";
-import { Activity, Bot, Boxes, Cpu, GitPullRequestArrow, Settings, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { Activity, Bot, Cable, Cpu, GitPullRequestArrow, Settings, ShieldCheck, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { useT } from "../i18n";
 import { SPRING_SNAPPY } from "../utils/motion";
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, SegmentedControl, Tooltip } from "./ui";
 
-export type SettingsSection = "general" | "domains" | "brain" | "bot" | "coding" | "evolution" | "status";
-export type SettingsSectionRequest = SettingsSection | "rules";
-
-export const normalizeSettingsSection = (s: SettingsSectionRequest | undefined | null): SettingsSection =>
-  s === "rules" ? "domains" : s || "general";
+export type SettingsSection = "general" | "sources" | "workspaces" | "brain" | "bot" | "coding" | "evolution" | "status";
 
 const SECTION_ICONS: { id: SettingsSection; icon: typeof Activity }[] = [
   { id: "general", icon: SlidersHorizontal },
-  { id: "domains", icon: Boxes },
+  { id: "sources", icon: Cable },
+  { id: "workspaces", icon: ShieldCheck },
   { id: "brain", icon: Cpu },
   { id: "bot", icon: Bot },
   { id: "coding", icon: GitPullRequestArrow },
@@ -23,19 +20,19 @@ const SECTION_ICONS: { id: SettingsSection; icon: typeof Activity }[] = [
 
 interface SettingsModalProps {
   open: boolean; section: SettingsSection; onSectionChange: (s: SettingsSection) => void; onClose: () => void;
-  generalDirty?: boolean; domainsDirty?: boolean; brainDirty?: boolean; botDirty?: boolean; codingDirty?: boolean; statusDirty?: boolean;
+  generalDirty?: boolean; sourcesDirty?: boolean; workspacesDirty?: boolean; brainDirty?: boolean; botDirty?: boolean; codingDirty?: boolean; statusDirty?: boolean;
   attention?: Partial<Record<SettingsSection, boolean>>;
-  general: ReactNode; domains: ReactNode; brain: ReactNode; bot: ReactNode; coding: ReactNode; evolution: ReactNode; status: ReactNode;
+  general: ReactNode; sources: ReactNode; workspaces: ReactNode; brain: ReactNode; bot: ReactNode; coding: ReactNode; evolution: ReactNode; status: ReactNode;
 }
 
 /** Global settings dialog opened from the sidebar settings link. Stays mounted (forceMount) to preserve unsaved drafts. */
 export function SettingsModal({
-  open, section, onSectionChange, onClose, generalDirty = false, domainsDirty = false, brainDirty = false, botDirty = false, codingDirty = false, statusDirty = false,
+  open, section, onSectionChange, onClose, generalDirty = false, sourcesDirty = false, workspacesDirty = false, brainDirty = false, botDirty = false, codingDirty = false, statusDirty = false,
   attention,
-  general, domains, brain, bot, coding, evolution, status,
+  general, sources, workspaces, brain, bot, coding, evolution, status,
 }: SettingsModalProps) {
-  const dirty: Partial<Record<SettingsSection, boolean>> = { general: generalDirty, domains: domainsDirty, brain: brainDirty, bot: botDirty, coding: codingDirty, status: statusDirty };
-  const panels: Record<SettingsSection, ReactNode> = { general, domains, brain, bot, coding, evolution, status };
+  const dirty: Partial<Record<SettingsSection, boolean>> = { general: generalDirty, sources: sourcesDirty, workspaces: workspacesDirty, brain: brainDirty, bot: botDirty, coding: codingDirty, status: statusDirty };
+  const panels: Record<SettingsSection, ReactNode> = { general, sources, workspaces, brain, bot, coding, evolution, status };
   const navId = useId();
   const t = useT();
   const SECTIONS = SECTION_ICONS.map((s) => ({ ...s, label: t.settings.sections[s.id] }));

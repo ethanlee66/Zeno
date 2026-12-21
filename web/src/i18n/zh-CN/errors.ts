@@ -17,7 +17,7 @@ const errors = {
     messageContext: "消息上下文",
     recentChats: "最近会话",
     rulesTest: "规则测试",
-    config: "域与数据源",
+    config: "数据源与工作区",
     openLocalFile: "打开本地文件",
     pickLocalDir: "选择本地目录",
     brain: "AI 引擎",

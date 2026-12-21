@@ -90,7 +90,103 @@ pub fn canonical_dt(raw: &Value, kind: &str) -> Result<String> {
     Ok(dt.format(if timed { "%Y-%m-%dT%H:%M" } else { "%Y-%m-%d" }).to_string())
 }
 
-fn normalize_id(body: &str) -> String {
+// `#tag` labels on the task line (design lightweight-workspaces.md §4.2). Parsed from the task body only, never
+// from child lines (`关联：…#12`, `链接：url#frag`); `text` / `raw` keep them verbatim.
+const TAG_MAX: usize = 32;
+const TAG_URL: &str = r"https?://\S+";
+fn is_hash(c: char) -> bool { c == '#' || c == '＃' }
+fn tag_char(c: char) -> bool { c.is_alphanumeric() || matches!(c, '_' | '-' | '/') }
+/// Characters allowed right before a bare `#` (besides the start of the body): whitespace, emphasis markers and
+/// opening brackets / CJK or ASCII separators. Word chars, `&` (`&#39;`), `/`, `.` and `#` never are.
+fn tag_lead(c: char) -> bool { c.is_whitespace() || "*~>([{（【「『《〈“‘\"'，、。；：！？,;:!".contains(c) }
+fn cjk_punct(c: char) -> bool { matches!(c, '\u{2010}'..='\u{206F}' | '\u{3000}'..='\u{303F}' | '\u{FE30}'..='\u{FE4F}' | '\u{FF00}'..='\u{FFEF}') }
+/// Characters that may end a tag (besides the end of the body). A second `#` never does (`#话题#` is not a tag).
+fn tag_end(c: char) -> bool { !is_hash(c) && (c.is_whitespace() || c == '`' || c.is_ascii_punctuation() || cjk_punct(c)) }
+
+/// A tag label (without `#`): 1..=32 letters / digits / CJK / `_` / `-` / `/`, starting with a letter or digit and
+/// containing at least one letter (so `#12`, `#3-1` and `#_` stay issue numbers / noise).
+pub fn valid_tag(label: &str) -> bool {
+    let n = label.chars().count();
+    (1..=TAG_MAX).contains(&n) && label.chars().all(tag_char)
+        && label.chars().next().is_some_and(char::is_alphanumeric) && label.chars().any(char::is_alphabetic)
+}
+
+/// Turns a workspace label ("小满", "Side Project") into a tag label (spaces become `-`); `None` when impossible.
+pub fn tag_from_label(label: &str) -> Option<String> {
+    let tag = label.split_whitespace().collect::<Vec<_>>().join("-");
+    valid_tag(&tag).then_some(tag)
+}
+
+/// `(start, end, label)` byte spans of the tags in a task body; the span covers the `#` (or the backticks of the
+/// explicit `` `#tag` `` form). URLs and other code spans are skipped.
+fn tag_spans(body: &str) -> Vec<(usize, usize, String)> {
+    let urls: Vec<(usize, usize)> = matches(TAG_URL, body).into_iter().map(|m| (m.start, m.end)).collect();
+    let in_url = |i: usize| urls.iter().any(|&(a, b)| a <= i && i < b);
+    let mut code: Vec<(usize, usize)> = vec![];
+    let mut out = vec![];
+    let ticks: Vec<usize> = body.match_indices('`').map(|(i, _)| i).filter(|&i| !in_url(i)).collect();
+    for pair in ticks.chunks_exact(2) {
+        let (a, b) = (pair[0], pair[1]);
+        code.push((a, b + 1));
+        let inner = &body[a + 1..b];
+        if let Some(label) = inner.strip_prefix('#').or_else(|| inner.strip_prefix('＃')) && valid_tag(label) {
+            out.push((a, b + 1, label.to_string()));
+        }
+    }
+    let masked = |i: usize| in_url(i) || code.iter().any(|&(a, b)| a <= i && i < b);
+    let chars: Vec<(usize, char)> = body.char_indices().collect();
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        if !is_hash(c) || masked(i) { continue; }
+        let prev = k.checked_sub(1).map(|p| chars[p].1);
+        if prev.is_some_and(|p| !tag_lead(p)) { continue; }
+        if prev == Some('(') && k >= 2 && chars[k - 2].1 == ']' { continue; } // `[text](#anchor)`
+        let run = chars[k + 1..].iter().take_while(|(_, ch)| tag_char(*ch)).count();
+        let next = chars.get(k + 1 + run).map(|&(_, ch)| ch);
+        if next.is_some_and(|n| !tag_end(n)) { continue; }
+        let end = chars.get(k + 1 + run).map_or(body.len(), |&(j, _)| j);
+        let label = &body[i + c.len_utf8()..end];
+        if valid_tag(label) { out.push((i, end, label.to_string())); }
+    }
+    out.sort_by_key(|t| t.0);
+    out
+}
+
+/// Tag labels of a task body, deduped case-insensitively (first spelling and order kept).
+pub fn parse_tags(body: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for (_, _, tag) in tag_spans(body) {
+        if !out.iter().any(|e| e.to_lowercase() == tag.to_lowercase()) { out.push(tag); }
+    }
+    out
+}
+
+/// The body without its tags (and the whitespace right before each), so ids and similarity ignore them.
+fn strip_tags(body: &str) -> String {
+    remove_spans(body, tag_spans(body).into_iter().map(|(a, b, _)| (body[..a].trim_end().len(), b)).collect())
+}
+
+/// Display text without the tags ([`display`] of the body with each tag removed, plus the whitespace on one side, or
+/// the brackets of `（#tag）`). `None` when the body has no tag to remove, or nothing readable would be left (a body
+/// that is only tags keeps showing them). A tag that is a link's whole label (`[#tag](url)`) stays.
+fn display_untagged(body: &str) -> Option<String> {
+    let mut cut: Vec<(usize, usize)> = vec![];
+    for (mut a, mut b, _) in tag_spans(body) {
+        if body[..a].ends_with('[') && body[b..].starts_with("](") { continue; }
+        if let (Some(o), Some(c)) = (body[..a].chars().next_back(), body[b..].chars().next()) && matches!((o, c), ('(' | '（', ')' | '）')) {
+            (a, b) = (a - o.len_utf8(), b + c.len_utf8());
+        }
+        let before = body[..a].len() - body[..a].trim_end().len();
+        if before > 0 { a -= before; } else { b += body[b..].len() - body[b..].trim_start().len(); }
+        match cut.last_mut() { Some(last) if a <= last.1 => last.1 = last.1.max(b), _ => cut.push((a, b)) }
+    }
+    if cut.is_empty() { return None; }
+    let text = display(&remove_spans(body, cut));
+    text.chars().any(char::is_alphanumeric).then_some(text)
+}
+
+fn normalize_id(body: &str) -> String { normalize_core(&strip_tags(body)) }
+/// [`normalize_id`] without the tag stripping: tokens, `[NEW]` / priority markers, backticks and bold removed.
+pub(crate) fn normalize_core(body: &str) -> String {
     let mut text = strip_tokens(body);
     for p in [r"`?\[NEW\]`?", r"(?<![A-Za-z0-9])NEW(?![A-Za-z0-9])", r"\[P[0-3]\]", r"(?<![A-Za-z0-9])P[0-3](?![0-9A-Za-z])"] {
         text = replace(p, &text, " ");
@@ -265,6 +361,13 @@ pub struct Todo {
     pub source_ids: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub external_refs: Vec<String>,
+    /// `#tag` labels of the task line ([`parse_tags`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// `text` without its tags, for display next to the tag chips ([`display_untagged`]; omitted when there is
+    /// nothing to remove or nothing readable would be left: show `text` then).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_untagged: Option<String>,
     pub children: Vec<String>,
     pub details: Vec<String>,
 }
@@ -308,7 +411,7 @@ pub fn parse_in(domain: &str, lines: &[String], now: DateTime<FixedOffset>, loca
             due: due.map(|(d, _)| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)), due_has_time: due.is_some_and(|(_, t)| t),
             snooze: snooze.map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)), snoozed: snooze.is_some_and(|d| d > now),
             overdue: !done && due.is_some_and(|(d, t)| now >= if t { d } else { d + Duration::days(1) }),
-            source_ids: sources, external_refs: ext_refs, details: children.clone(), children,
+            source_ids: sources, external_refs: ext_refs, tags: parse_tags(body), text_untagged: display_untagged(body), details: children.clone(), children,
         });
     }
     let mut seen = HashMap::new();
@@ -343,7 +446,7 @@ fn ensure_section_heading(lines: &mut Vec<String>, key: &str, locale: Locale) ->
     })
 }
 fn bigram_overlap_pct(a: &str, b: &str) -> i32 {
-    let chars = |s: &str| strip_tokens(s).to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
+    let chars = |s: &str| strip_tokens(&strip_tags(s)).to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
     let (ca, cb) = (chars(a), chars(b));
     if ca.len() < 2 || cb.len() < 2 { return if !ca.is_empty() && ca == cb { 100 } else { 0 }; }
     let (sa, sb): (HashSet<_>, HashSet<_>) = (ca.windows(2).map(|w| (w[0], w[1])).collect(), cb.windows(2).map(|w| (w[0], w[1])).collect());
@@ -359,6 +462,98 @@ fn insert(lines: &mut Vec<String>, h: usize, block: Vec<String>, at_top: bool) -
     let pos = if at_top { h + 1 } else { (h + 1..section_end(lines, h)).rev().find(|&i| !lines[i].trim().is_empty()).map_or(h + 1, |i| i + 1) };
     lines.splice(pos..pos, block);
     pos
+}
+
+/// Result of [`merge_into`]: the target file text and what moved.
+#[derive(Debug, Default)]
+pub struct TodoMerge {
+    pub text: String,
+    /// Ids of the moved tasks (nested sub-tasks included), unchanged by the move.
+    pub moved_ids: Vec<String>,
+    /// Moved tasks that are still open (not done / rejected), and how many of them got the tag.
+    pub open: usize, pub tagged: usize,
+    /// Tasks skipped because the target already holds their id (a resumed merge).
+    pub already: Vec<String>,
+}
+
+pub(crate) fn stamp_task(line: &str, body_at: usize, id: &str, tag: Option<&str>) -> String {
+    let body = &line[body_at..];
+    let mut out = line.trim_end().to_string();
+    if let Some(tag) = tag && !parse_tags(body).iter().any(|t| t.to_lowercase() == tag.to_lowercase()) { out.push_str(&format!(" #{tag}")); }
+    if first(ID, body).is_none() { out.push_str(&format!(" `id:{id}`")); }
+    out
+}
+
+/// Appends every task of `src_text` (the todo file of `src_dom`) to the same section of `dst_text` (the file of
+/// `dst_dom`, never empty: pass a template for a new file), matching sections by emoji. Each moved task line without
+/// an explicit `id:` gets one, so its id (derived from `src_dom`) survives the move; open top-level tasks also get
+/// `#tag` when given. Tasks above the first heading go to 🔴, sections without a known emoji are appended verbatim
+/// at the end. Tasks whose id `dst_text` already holds are skipped (reported in `already`). Fails when a moved id
+/// would not parse back unchanged.
+pub fn merge_into(src_dom: &str, src_text: &str, dst_dom: &str, dst_text: &str, tag: Option<&str>, locale: Locale) -> Result<TodoMerge> {
+    let now = Local::now().fixed_offset();
+    let src = util::lines(src_text);
+    let mut dst = util::lines(dst_text.trim_end_matches('\n'));
+    let dst_ids: HashSet<String> = parse_in(dst_dom, &dst, now, locale).into_iter().map(|t| t.id).collect();
+    let items: HashMap<usize, Todo> = parse_in(src_dom, &src, now, locale).into_iter().map(|t| (t.line - 1, t)).collect();
+    let mut out = TodoMerge::default();
+    // (target section: known key or a verbatim heading line, lines in file order)
+    let mut chunks: Vec<(std::result::Result<&'static str, String>, Vec<String>)> = vec![];
+    let (mut target, mut seen_heading, mut skip_to) = (Ok("triage"), false, None::<usize>);
+    for (i, line) in src.iter().enumerate() {
+        if skip_to.is_some_and(|end| i <= end) { continue; }
+        if let Some(h) = first(HEADING, line) {
+            seen_heading = true;
+            let title = h.groups[1].trim().to_string();
+            target = SECTIONS.iter().find(|(_, e, _)| title.starts_with(e)).map(|(k, _, _)| *k).ok_or_else(|| line.clone());
+            continue;
+        }
+        let t = line.trim();
+        if !seen_heading && (t.starts_with("# ") || t.starts_with('>') || t.is_empty()) { continue; }
+        if t.starts_with("# ") { continue; }
+        if util::is_match(r"^\s*-\s*（[^）]*）\s*$", line) || util::is_match(r"^-\s*\([^()]*\)\s*$", line) { continue; }
+        let text = match (items.get(&i), first(TASK, line)) {
+            (Some(item), Some(task)) => {
+                if dst_ids.contains(&item.id) {
+                    out.already.push(item.id.clone());
+                    skip_to = Some(item.end_line - 1);
+                    continue;
+                }
+                let open = !item.done && !item.rejected;
+                let top = indent(line) == 0;
+                if top && open { out.open += 1; }
+                let tag = tag.filter(|_| top && open);
+                if tag.is_some_and(|t| !parse_tags(&line[task.end..]).iter().any(|x| x.to_lowercase() == t.to_lowercase())) { out.tagged += 1; }
+                out.moved_ids.push(item.id.clone());
+                stamp_task(line, task.end, &item.id, tag)
+            }
+            _ => line.clone(),
+        };
+        match chunks.last_mut() {
+            Some((k, lines)) if *k == target => lines.push(text),
+            _ => chunks.push((target.clone(), vec![text])),
+        }
+    }
+    for (key, mut block) in chunks {
+        while block.first().is_some_and(|l| l.trim().is_empty()) { block.remove(0); }
+        while block.last().is_some_and(|l| l.trim().is_empty()) { block.pop(); }
+        if block.is_empty() { continue; }
+        match key {
+            Ok(key) => {
+                let h = ensure_section_heading(&mut dst, key, locale).ok_or("todo section missing")?;
+                insert(&mut dst, h, block, false);
+            }
+            Err(heading) => {
+                if dst.last().is_some_and(|l| !l.trim().is_empty()) { dst.push(String::new()); }
+                dst.push(heading);
+                dst.extend(block);
+            }
+        }
+    }
+    let after: HashSet<String> = parse_in(dst_dom, &dst, now, locale).into_iter().map(|t| t.id).collect();
+    if let Some(lost) = out.moved_ids.iter().find(|id| !after.contains(*id)) { return Err(format!("todo id {lost} would change in the merged file")); }
+    out.text = format!("{}\n", dst.join("\n"));
+    Ok(out)
 }
 
 #[derive(Clone)]
@@ -419,6 +614,16 @@ impl Todos {
         if create && !self.path(dom).exists() { util::atomic_write(&self.path(dom), self.template(dom)?.as_bytes())?; }
         let (mut lines, version) = self.read(dom)?;
         f(&mut lines, &version)
+    }
+    /// Rewrites `todos/<dom>.md` under its lock: `f` gets the current bytes and returns the new text, or `None` to
+    /// leave the file untouched. `Ok(false)` when the file is missing or `f` returned `None`.
+    pub(crate) fn rewrite_locked(&self, dom: &str, f: impl FnOnce(&[u8]) -> Result<Option<String>>) -> Result<bool> {
+        let _lock = Lock::acquire(&self.root, &format!("todos-{dom}.lock"))?;
+        let path = self.path(dom);
+        if !path.is_file() { return Ok(false); }
+        let Some(text) = f(&util::read(&path)?)? else { return Ok(false) };
+        util::atomic_write(&path, text.as_bytes())?;
+        Ok(true)
     }
     pub fn template(&self, domain: &str) -> Result<String> {
         let reg = self.registry()?;
@@ -563,8 +768,20 @@ impl Todos {
                     }
                 }
             }
+            let now = Local::now().fixed_offset();
+            let before: HashSet<String> = self.parse_lines(&dom, lines, now).into_iter().map(|t| t.id).collect();
             let pos = if let Some(h) = ensure_section_heading(lines, section, self.locale()).or_else(|| heading(lines, "triage")) { insert(lines, h, block, true) }
             else { let p = lines.len(); lines.extend(block); p };
+            // A new line whose derived id equals an existing one (same title, or differing only by #tags) would take that
+            // id — and its session / card state — while the existing line slides to `-2`: pin the new one to a fresh id.
+            let after = self.parse_lines(&dom, lines, now);
+            if after.iter().find(|t| t.line == pos + 1).is_some_and(|t| before.contains(&t.id)) {
+                let taken: HashSet<String> = before.iter().cloned().chain(after.iter().map(|t| t.id.clone())).collect();
+                // Outside the `<hash>-<n>` namespace the parser gives unpinned twins, so a hand-added twin can't collide.
+                let base = after.iter().find(|t| t.line == pos + 1).map(|t| t.id.clone()).unwrap_or_default();
+                let fresh = (1..).map(|n| sha(format!("{dom}|{base}|pin|{n}"), 10)).find(|c| !taken.contains(c)).unwrap();
+                lines[pos] = stamp_task(&lines[pos], "- [ ] ".len(), &fresh, None);
+            }
             let version = self.write(&dom, lines)?;
             let todo = self.parse_lines(&dom, lines, Local::now().fixed_offset()).into_iter().find(|i| i.line == pos + 1);
             Ok(json!({"ok": true, "already_exists": false, "line": pos + 1, "todo": todo, "version": version}))
@@ -661,6 +878,91 @@ mod tests {
     }
 
     #[test]
+    fn tags_parse_only_real_labels() {
+        let cases: &[(&str, &[&str])] = &[
+            ("**买菜** #家庭", &["家庭"]),
+            ("**买菜 #家庭**", &["家庭"]),
+            ("#start of body", &["start"]),
+            ("a #Side-Project and #side-project", &["Side-Project"]),
+            ("x #a/b, #v2。#c_d！", &["a/b", "v2", "c_d"]),
+            ("（#小满）、#工作 (#Work)", &["小满", "工作", "Work"]),
+            ("full-width ＃标签 too", &["标签"]),
+            ("explicit `#tag` form", &["tag"]),
+            ("explicit `＃标签`", &["标签"]),
+            ("**修复** `#tag`#x", &["tag"]),
+            ("a #tag. b #tag2:", &["tag", "tag2"]),
+            ("tag in quotes \"#q\" “#引号”", &["q", "引号"]),
+            // Collisions that must never become tags.
+            ("fix repo#12 and project#7", &[]),
+            ("learn C# and F#", &[]),
+            ("issue #12 and #3", &[]),
+            ("#12-3 #_ #/ #-x", &[]),
+            ("## heading # space", &[]),
+            ("emoji #️⃣ keycap", &[]),
+            ("#话题# double-hash", &[]),
+            ("#a#b", &[]),
+            ("entity &#39; &#x27;", &[]),
+            ("see https://x.com/a#frag and http://y.cn/#/route", &[]),
+            ("path/#frag a.b#c", &[]),
+            ("code `foo #bar` and `#bad tag`", &[]),
+            ("gitlab:issue:#12 github:pr:a/b#12 cnb:pr:o/r#3", &[]),
+            ("[见上](#section)", &[]),
+            ("#tag😀", &[]),
+            ("买菜#家庭", &[]),
+            ("#abcdefghijklmnopqrstuvwxyz0123456", &[]),
+            ("#abcdefghijklmnopqrstuvwxyz012345", &["abcdefghijklmnopqrstuvwxyz012345"]),
+        ];
+        for (body, want) in cases { assert_eq!(parse_tags(body), *want, "{body}"); }
+        for label in ["家庭", "Side-Project", "a/b", "v2", "小满", "x_1", "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二"] {
+            assert!(valid_tag(label), "{label}");
+            assert_eq!(parse_tags(&format!("**t** #{label}")), [label], "{label}");
+            assert_eq!(parse_tags(&format!("**t** `#{label}`")), [label], "{label}");
+        }
+        for bad in ["", "12", "_a", "-a", "a b", "a#b", "a.b", &"x".repeat(33)] { assert!(!valid_tag(bad), "{bad}"); }
+        assert_eq!(tag_from_label("Side Project").as_deref(), Some("Side-Project"));
+        assert_eq!(tag_from_label(" 小满 ").as_deref(), Some("小满"));
+        assert_eq!((tag_from_label("R&D"), tag_from_label("2026"), tag_from_label("")), (None, None, None));
+    }
+
+    #[test]
+    fn text_untagged_drops_tags_with_the_backend_grammar() {
+        let now = dt("2026-12-04 12:00");
+        let cases: &[(&str, Option<&str>)] = &[
+            ("`[P1]` **买菜** #家庭 `due:2026-12-05`", Some("**买菜**")),
+            ("**#家庭 买菜**", Some("**买菜**")),
+            ("**买菜 #家庭 回家**", Some("**买菜 回家**")),
+            ("（#小满）买菜 (#Work)", Some("买菜")),
+            ("买菜 `#周末` #a #b", Some("买菜")),
+            ("code `foo #bar` and #x", Some("code `foo #bar` and")),
+            ("see https://x.com/a#frag #x", Some("see https://x.com/a#frag")),
+            // A body that is only tags keeps its text; a tag that is a link's whole label stays.
+            ("#家庭", None),
+            ("**#家庭** `#周末`", None),
+            ("[#家庭](https://x)", None),
+            ("买菜 [#家庭](https://x) #y", Some("买菜 [#家庭](https://x)")),
+            ("no tags C# repo#12", None),
+        ];
+        for (body, want) in cases {
+            let it = parse("personal", &util::lines(&format!("- [ ] {body}\n")), now).remove(0);
+            assert_eq!(it.text_untagged.as_deref(), *want, "{body}");
+            assert_eq!(serde_json::to_value(&it).unwrap().get("text_untagged").is_some(), want.is_some(), "{body}");
+        }
+    }
+
+    #[test]
+    fn tags_do_not_change_ids_text_or_similarity() {
+        let now = dt("2026-12-04 12:00");
+        let md = "## 🔴 待确认\n- [ ] `[NEW][P1]` **买菜**\n## 🟡 进行中\n- [ ] `[P1]` **买菜** #家庭 `#周末`\n  - 关联：`github:pr:a/b#12` · 链接：https://x.com/a#frag\n";
+        let it = parse("personal", &util::lines(md), now);
+        assert_eq!((it[0].tags.len(), it[1].tags.as_slice()), (0, &["家庭".to_string(), "周末".to_string()][..]));
+        assert_eq!(it[1].id, format!("{}-2", it[0].id), "same title with / without tags → same id hash");
+        assert_eq!((it[1].text.as_str(), it[1].raw.as_str()), ("**买菜** #家庭 `#周末`", "`[P1]` **买菜** #家庭 `#周末`"));
+        assert_eq!(normalize_title("**买菜 #家庭**"), normalize_title("**买菜**"));
+        assert_eq!(bigram_overlap_pct("**买菜** #家庭 #周末 #采购", "**买菜**"), 100);
+        assert!(serde_json::to_value(&it[0]).unwrap().get("tags").is_none());
+    }
+
+    #[test]
     fn parse_markdown_ids_tokens_sections_and_flags() {
         let now = dt("2026-12-04 12:00");
         let md = concat!(
@@ -681,6 +983,37 @@ mod tests {
         assert_eq!((it[5].id.as_str(), &it[5].snooze.as_deref().unwrap()[..19], it[5].snoozed, it[5].source_ids.as_slice()), ("my-slug", "2026-12-05T09:00:00", true, &["id:my-slug".to_string()][..]));
         assert_eq!((it[6].section_key, it[6].children.is_empty(), it[7].id.as_str(), it[7].section_key, it[7].done, it[7].rejected, it[7].priority.as_deref()), (Some("active"), true, "f43fe12ec0", Some("done"), true, true, Some("P0")));
         assert_eq!(parse("personal", &util::lines("## 🔴 待确认\n- [ ] `[NEW][P1]` **转账**\n  - 来源：`wx3:1000000000000000001`\n"), now)[0].id, "fd166a38ac");
+    }
+
+    #[test]
+    fn adding_a_same_title_todo_never_takes_an_existing_id() {
+        let dir = util::test_root();
+        let todos = Todos::new(dir.path());
+        let id_of = |v: Value| s(&v["todo"]["id"]);
+        let first = id_of(todos.add("personal", "triage", "", "买菜", &json!({})).unwrap());
+        // Differs only by a tag (tags are not hashed), then an exact duplicate: both go on top of the section.
+        let tagged = id_of(todos.add("personal", "triage", "", "买菜 #周末", &json!({})).unwrap());
+        let dup = id_of(todos.add("personal", "triage", "", "买菜", &json!({})).unwrap());
+        let ids: Vec<String> = todos.list("personal", false).unwrap().into_iter().map(|t| t.id).collect();
+        assert!(ids.contains(&first) && ids.contains(&tagged) && ids.contains(&dup), "{ids:?}");
+        assert!(tagged != first && dup != first && dup != tagged, "{first} {tagged} {dup}");
+        let text = util::read_text(&todos.path("personal")).unwrap();
+        assert!(text.contains(&format!("`id:{tagged}`")) && text.contains(&format!("`id:{dup}`")) && !text.contains(&format!("`id:{first}`")), "{text}");
+        // Pins never look like positional twins (`<hash>-<n>`), so a twin added by hand below keeps a unique id.
+        assert!(!tagged.contains('-') && !dup.contains('-'), "{tagged} {dup}");
+        let mut lines = util::lines(&text);
+        let at = lines.iter().position(|l| l.ends_with("买菜") && !l.contains("id:")).unwrap();
+        lines.insert(at + 1, "- [ ] 买菜".into());
+        util::atomic_write(&todos.path("personal"), lines.join("\n").as_bytes()).unwrap();
+        let ids: Vec<String> = todos.list("personal", false).unwrap().into_iter().map(|t| t.id).collect();
+        assert!(ids.contains(&first) && ids.len() == 4 && ids.iter().collect::<HashSet<_>>().len() == 4, "{ids:?}");
+        // A done same-title todo (a recurring task) keeps its id too.
+        let done_line = todos.list("personal", false).unwrap().into_iter().find(|t| t.id == first).unwrap().line;
+        assert_eq!(todos.complete_match("personal", "买菜", Some(done_line)).unwrap()["ok"], true);
+        assert!(todos.list("personal", true).unwrap().iter().any(|t| t.id == first && t.done));
+        let again = id_of(todos.add("personal", "triage", "", "买菜", &json!({})).unwrap());
+        let all: Vec<String> = todos.list("personal", true).unwrap().into_iter().map(|t| t.id).collect();
+        assert!(all.iter().collect::<HashSet<_>>().len() == all.len() && !ids.contains(&again), "{all:?}");
     }
 
     #[test]

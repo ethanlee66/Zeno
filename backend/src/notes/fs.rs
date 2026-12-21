@@ -98,14 +98,25 @@ pub struct NoteEditPayload {
     pub obsidian_uri: Option<String>,
 }
 
-/// Builds `obsidian://open?vault=<name>&file=<rel_without_md>`.
+/// Write lock keyed by the canonical vault root, not the domain: normal spaces may share one vault (and its
+/// `Inbox/Zeno/`), so the collision-free filename pick and hash-checked edits must serialize across them.
+fn vault_lock(root: &Path, canon_root: &Path) -> Result<Lock> {
+    Lock::acquire(root, &format!("notes-vault-{}.lock", util::sha256(canon_root.to_string_lossy().as_bytes(), 16)))
+}
+
+/// Builds `obsidian://open?vault=<name>&file=<rel_without_md>`; `rel_path` is relative to `root_dir` and `file=` is
+/// relative to the vault base (they differ when `root_dir` is a subfolder of a vault).
 pub fn obsidian_uri(cfg: &DomainNotesConfig, rel_path: &str) -> Option<String> {
     let vault = cfg.effective_vault_name()?;
     let rel = rel_path.trim().replace('\\', "/");
+    let prefix = cfg.expanded_root().zip(cfg.vault_base())
+        .and_then(|(root, base)| root.strip_prefix(&base).ok().map(|p| p.to_string_lossy().replace('\\', "/")))
+        .filter(|p| !p.is_empty());
     let no_ext = rel.strip_suffix(".md").unwrap_or(&rel);
     if no_ext.is_empty() { return None; }
+    let no_ext = match prefix { Some(p) => format!("{p}/{}", no_ext.trim_start_matches('/')), None => no_ext.to_string() };
     let v = utf8_percent_encode(&vault, URI_ENCODE_SET);
-    let f = utf8_percent_encode(no_ext, URI_ENCODE_SET);
+    let f = utf8_percent_encode(&no_ext, URI_ENCODE_SET);
     Some(format!("obsidian://open?vault={v}&file={f}"))
 }
 
@@ -505,15 +516,16 @@ fn build_note_markdown(req: &SaveNoteRequest, domain: &str, title: &str, body: &
     format!("{}\n\n# {title}\n\n{trimmed_body}\n", fm.join("\n"))
 }
 
-fn guard_warnings(root: &Path, domain: &str, texts: &[&str]) -> Vec<String> {
-    let hits = domain_guard::check(root, domain, texts).unwrap_or_default();
+/// Domain-guard hits on owner text become warnings; a guard that cannot run refuses the save (fail closed).
+fn guard_warnings(root: &Path, domain: &str, texts: &[&str]) -> Result<Vec<String>> {
+    let hits = domain_guard::check(root, domain, texts)?;
     let reg = Todos::new(root).registry().ok();
-    hits.iter().map(|h| {
+    Ok(hits.iter().map(|h| {
         let label = reg.as_ref()
             .and_then(|r| r.domains.iter().find(|d| d.id == h.domain))
             .map_or(h.domain.as_str(), |d| d.label.as_str());
         format!("内容含「{label}」域的标识「{}」，已按主人保存写入；请确认没有串域", h.term)
-    }).collect()
+    }).collect())
 }
 
 /// Saves a **new** Markdown note into the domain's vault. Never overwrites an existing file
@@ -521,7 +533,7 @@ fn guard_warnings(root: &Path, domain: &str, texts: &[&str]) -> Vec<String> {
 /// `inbox_subdir` confinement, and `domain_guard::enforce`.
 pub fn save_new_note(root: &Path, req: SaveNoteRequest) -> Result<SaveNoteResult> {
     let Some((dom, cfg)) = config::for_domain(root, &req.domain)? else {
-        return Err(format!("域「{}」未启用 Obsidian 笔记，请先在「设置 → 域与数据源」中配置 Vault 目录", req.domain));
+        return Err(format!("域「{}」未启用 Obsidian 笔记，请先在「设置 → 数据源 → Obsidian 笔记库」中配置 Vault 目录", req.domain));
     };
     let is_ai = req.actor != "owner";
     if is_ai && !cfg.allow_ai_write {
@@ -536,7 +548,7 @@ pub fn save_new_note(root: &Path, req: SaveNoteRequest) -> Result<SaveNoteResult
         domain_guard::enforce(root, "notes_save", &dom, &[&title, &body])?;
         vec![]
     } else {
-        guard_warnings(root, &dom, &[&title, &body])
+        guard_warnings(root, &dom, &[&title, &body])?
     };
 
     let inbox = cfg.clean_inbox_subdir();
@@ -558,7 +570,7 @@ pub fn save_new_note(root: &Path, req: SaveNoteRequest) -> Result<SaveNoteResult
     };
 
     let canon_root = require_existing_vault_root(&cfg, &dom)?;
-    let _lock = Lock::acquire(root, &format!("notes-{dom}.lock"))?;
+    let _lock = vault_lock(root, &canon_root)?;
     let dir_abs = ensure_dir_inside_vault(&canon_root, &target_dir_rel)?;
 
     let stem = note_filename_stem(&title);
@@ -700,7 +712,7 @@ pub fn apply_approved_edit(root: &Path, domain: &str, payload: &Value) -> Result
     let canon_root = require_existing_vault_root(&cfg, &dom)?;
     let rel = validate_rel_path(&edit.path, false)?;
 
-    let _lock = Lock::acquire(root, &format!("notes-{dom}.lock"))?;
+    let _lock = vault_lock(root, &canon_root)?;
     let abs = resolve_existing_note(&canon_root, &rel)?;
     let current = util::read_text(&abs)?;
     let cur_hash = util::sha256(current.as_bytes(), 24);

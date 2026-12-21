@@ -7,6 +7,7 @@ import type { DomainId, TodoItem, TodoWorkbenchSummary } from "../types";
 import { tr, useT } from "../i18n";
 import { extractCardSource, parseRowDisplay, type CardSourceInfo, type Segment, type TodoEntity } from "../utils/cockpit";
 import { SPRING_LAYOUT, SPRING_SNAPPY } from "../utils/motion";
+import { sameTag } from "../utils/tags";
 import { dueState, formatWhen } from "../utils/todoMeta";
 import { SourceIcon } from "./SourceIcon";
 import { ZenoLogo } from "./ZenoLogo";
@@ -111,7 +112,7 @@ export function FirstStepsEmpty({ onOpenQuickAdd }: { onOpenQuickAdd: () => void
           <Inbox className="h-3.5 w-3.5 shrink-0 text-stone-400" />
           <span className="min-w-0 flex-1">{te.dropFile} <code className="rounded bg-pill px-1 py-0.5 font-mono text-xs text-stone-700">inbox/wechat/queue/</code>{te.dropFileSuffix}</span>
         </div>
-        <button type="button" onClick={() => settingsSectionRequest.emit("domains")} className={`${step} transition hover:border-border-strong hover:text-stone-900`}>
+        <button type="button" onClick={() => settingsSectionRequest.emit("sources")} className={`${step} transition hover:border-border-strong hover:text-stone-900`}>
           <Settings2 className="h-3.5 w-3.5 shrink-0 text-stone-400" /><span className="min-w-0 flex-1">{te.configure}</span><ChevronRight className="h-3.5 w-3.5 shrink-0 text-stone-300" />
         </button>
       </div>
@@ -170,6 +171,19 @@ function PriorityPill({ prio }: { prio?: string }) {
   return <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-2xs font-semibold leading-4 ${cls}`}>{prio}</span>;
 }
 
+/** Neutral `#tag` chip (inline after a todo title); clickable when `onClick` is given (toggles the tag filter). */
+export function TagChip({ tag, active = false, onClick }: { tag: string; active?: boolean; onClick?: (tag: string) => void }) {
+  const cls = `inline-block max-w-[10rem] shrink-0 truncate rounded-full px-1.5 align-middle text-2xs font-medium leading-4 transition ${
+    active ? "bg-stone-800 text-white" : "bg-pill text-stone-500"
+  }`;
+  if (!onClick) return <span className={cls}>#{tag}</span>;
+  return (
+    <button type="button" aria-label={tr().todos.cockpit.tagChipTip(tag)} aria-pressed={active}
+      onClick={(ev) => { ev.stopPropagation(); onClick(tag); }}
+      className={`${cls} ${active ? "" : "hover:bg-pill-hover hover:text-stone-800"}`}>#{tag}</button>
+  );
+}
+
 function DomainInline({ domain, muted }: { domain: DomainId | null; muted?: boolean }) {
   const info = domainBadgeInfo(useDomains(), domain);
   return (
@@ -180,9 +194,11 @@ function DomainInline({ domain, muted }: { domain: DomainId | null; muted?: bool
   );
 }
 
-export function QueueRow({ e, now, segment, selected, showDomain, showPriority, busy, onToggle, onSelect, codeMerged, workbench, fx, layoutId, selectionRingId }: {
+export function QueueRow({ e, now, segment, selected, showDomain, showPriority, busy, onToggle, onSelect, codeMerged, workbench, fx, layoutId, selectionRingId, activeTag = null, onTag }: {
   e: TodoEntity; now: Date; segment: Segment; selected: boolean;
   showDomain: boolean; showPriority: boolean; busy: boolean; onToggle?: () => void; onSelect: (key: string) => void; codeMerged?: boolean; workbench?: TodoWorkbenchSummary | null; fx?: RowFx; layoutId?: string; selectionRingId?: string;
+  /** `#tag` chips: the active filter tag is highlighted; clicking a chip toggles the filter. */
+  activeTag?: string | null; onTag?: (tag: string) => void;
 }) {
   const domains = useDomains();
   const tt = useT().todos;
@@ -201,7 +217,8 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
   }, [ringGliding]);
 
   const t = e.todo;
-  const parsed = parseRowDisplay(t.text);
+  const tags = t.tags ?? [];
+  const parsed = parseRowDisplay(t.text_untagged ?? t.text);
   const title = parsed.title;
   const source = extractCardSource(t.details, t.source_ids ?? [], parsed.context);
   const timeMeta = todoLine1Time(t, now, segment, source.sourceDate);
@@ -255,7 +272,7 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
 
   const fallbackContext = !source.coversContext ? parsed.context : "";
   const hasLeftSource = Boolean(source.label || fallbackContext);
-  const hasLeftMeta = hasLeftSource || hasAttachments || showDomain;
+  const hasLeftMeta = hasLeftSource || hasAttachments || showDomain || tags.length > 0;
   const hasRightMeta = Boolean(showUrgentPrio || statusBadge || timeMeta);
   const hasMeta = hasLeftMeta || hasRightMeta;
 
@@ -301,6 +318,8 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
             {hasMeta && (
               <div className="zeno-queue-meta flex min-h-5 items-center justify-between gap-2 text-xs leading-4 text-stone-400">
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  {/* `#tag` chips lead the meta line so a long (clamped) title never hides them. */}
+                  {tags.map((tag) => <TagChip key={tag} tag={tag} active={Boolean(activeTag && sameTag(activeTag, tag))} onClick={onTag} />)}
                   <CardSourceInline source={source} fallbackText={fallbackContext} />
                   {hasAttachments && (
                     <Tooltip content={tt.cockpit.hasAttachmentTip}>

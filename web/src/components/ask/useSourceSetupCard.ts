@@ -65,8 +65,9 @@ export function useSourceSetupCard({
       if (force) invalidateSourceSetupCache();
       const cfgRes = await fetchSetupConfigCached(force);
       if (!mountedRef.current) return;
-      const domSources = (cfgRes.sources?.[resolvedDomain] ?? {}) as Record<string, Record<string, unknown>>;
-      const col = domSources[target.kind] ?? null;
+      // The workspace's primary connection of this kind (collector settings plus `enabled`).
+      const conn = cfgRes.connections.find((c) => c.workspace === resolvedDomain && c.kind === target.kind && c.primary !== false);
+      const col: Record<string, unknown> | null = conn ? { ...conn.config, enabled: conn.enabled } : null;
       setSavedCfg(col);
       if (!col) {
         setDiscovery(null);

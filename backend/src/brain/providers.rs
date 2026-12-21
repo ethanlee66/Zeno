@@ -2143,7 +2143,9 @@ mod tests {
         let a = build_chat_invocation(&chat_cfg("claude"), Path::new("/usr/bin/true"), &access, Some(Path::new("/tmp/m.json")), None, "hi", &[]).unwrap().args;
         let denied = values_after(&a, "--disallowedTools");
         for t in ["Read", "Edit", "Write"] { assert!(denied.contains(&rule(t, "todos/company.md").as_str()) && denied.contains(&rule(t, "inbox/company/**").as_str()), "{t}"); }
-        assert!(!denied.iter().any(|d| d.contains("personal")));
+        // Nothing of the pool's own data is denied — only its legacy memory paths (its memory is the global layer).
+        assert!(!denied.iter().any(|d| d.contains("personal") && !d.contains("memory/domains/personal") && !d.contains("memory/archive/personal")), "{denied:?}");
+        assert!(denied.contains(&rule("Read", "memory/domains/personal.md").as_str()));
         let settings: Value = serde_json::from_str(values_after(&a, "--settings")[0]).unwrap();
         assert!(strs(&settings["permissions"]["deny"]).contains(&rule("Read", "state/**")));
     }

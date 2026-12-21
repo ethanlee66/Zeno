@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import {
   AlarmClock, CheckCircle2, Home, Layers, PanelLeftOpen, Search, Settings, WandSparkles,
 } from "lucide-react";
-import { useDomains } from "../domains";
+import { isSingleSpace, useDomains } from "../domains";
 import { useT } from "../i18n";
 import type { DomainId, DomainScope, ZenoHealth } from "../types";
 import type { Segment } from "../utils/cockpit";
@@ -171,9 +171,9 @@ export function SidebarRail({
           );
         })}
 
-        <div className="my-1 h-px w-6 shrink-0 bg-border-subtle" />
+        {!isSingleSpace(domains.list) && <div className="my-1 h-px w-6 shrink-0 bg-border-subtle" />}
 
-        {domains.list.map((d, idx) => {
+        {!isSingleSpace(domains.list) && domains.list.map((d, idx) => {
           const active = activeView === "today" && domainScope === d.id;
           const cnt = domainCounts[d.id] ?? 0;
           return (

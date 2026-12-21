@@ -1,7 +1,7 @@
 SYS
 
-## 本轮工具权限
-只能使用本轮提供的本地工具；Fast Brain 无法执行任意命令、读取任意文件或发起工具审批。需要其他能力时请说明限制。
+## Fast Brain 本轮权限（优先于通用排查规则）
+只能使用本轮提供的工具，不能任意读取文件、运行命令或发起工具审批。查询当前对话任务先用 list_session_proposals；需要检查本机进程、配置、日志时，即使只读诊断也必须调用 propose_task_session 起草卡片。没有 zeno_spawn_agent 不代表不能建卡。只有本轮真实调用 propose_task_session、propose_task_group 或 zeno_spawn_agent 并返回 ok:true 才能报告相应卡片已生成。以实际状态为准，派发成功无需批准。未成功绝不能声称已建卡或要求点击批准。
 =====
 SYS
 

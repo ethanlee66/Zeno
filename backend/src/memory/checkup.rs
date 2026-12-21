@@ -25,12 +25,9 @@ pub const BROKEN_LINK: &str = "broken_link";
 pub const ORPHAN_PAGE: &str = "orphan_page";
 pub const PAGE_OVER_BUDGET: &str = "page_over_budget";
 pub const DUPLICATE_SLUG: &str = "duplicate_slug";
-/// Issue types in display order with their Chinese labels.
-pub const ISSUE_LABELS: [(&str, &str); 12] = [
-    (EXPIRED, "已过期"), (DUPLICATE, "重复"), (MISSING_SOURCE, "缺来源"), (OVER_BUDGET, "超预算（建议拆分实体页）"),
-    (UNKNOWN_DOMAIN, "未知域"), (STALE_CONFLICT, "冲突久未裁决"), (STALE, "久未佐证"), (MISSING_ID, "缺 ID"),
-    (BROKEN_LINK, "断链"), (ORPHAN_PAGE, "孤立实体页"), (PAGE_OVER_BUDGET, "实体页超预算"), (DUPLICATE_SLUG, "实体页重名"),
-];
+/// A legacy pool memory file is still on disk (normally merged at `zeno-server` start). No reader uses it; run
+/// `zeno-runtime memory-merge-pool --apply`.
+pub const LEGACY_POOL: &str = "legacy_pool";
 /// A single 人物 / 项目 line longer than this is worth its own page.
 const SPLIT_SINGLE_CHARS: usize = 120;
 /// Entity names longer than this (text before `：`) are not treated as names.
@@ -77,7 +74,8 @@ pub struct CheckupReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub errors: Vec<String>,
 }
 
-/// Ops for one domain: `Archive` for expired / duplicate lines, `SplitEntity` when the domain file is over budget.
+/// Ops for one domain: `Archive` for expired / duplicate lines, `SplitEntity` when the domain file is over budget. For
+/// `scope == "global"` (target `memory`) only `SplitEntity` of the global 人物 / 项目 sections.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchiveDraft { pub scope: String, pub ops: Vec<ReviewOp> }
 
@@ -97,9 +95,14 @@ pub fn run(root: &Path, today: NaiveDate, normalize: bool) -> Result<Checkup> {
     let cfg = config::load(root);
     let reg = Todos::new(root).registry()?;
     let ids: Vec<String> = reg.domains.iter().map(|d| d.id.clone()).collect();
+    let pool = super::policy::pool_domain(&reg);
     let mut report = CheckupReport { generated_at: util::iso_now(), today: today.format("%Y-%m-%d").to_string(), ..Default::default() };
     let mut drafts = vec![];
-    let scopes = std::iter::once((None, "全局".to_string())).chain(reg.domains.iter().map(|d| (Some(d.id.clone()), d.label.clone())));
+    // The pool has no domain file of its own (its memory is the global scope); a leftover legacy pool file is only
+    // reported (no reader uses it).
+    let scopes = std::iter::once((None, "全局".to_string()))
+        .chain(reg.domains.iter().filter(|d| pool.as_deref() != Some(d.id.as_str())).map(|d| (Some(d.id.clone()), d.label.clone())));
+    let mut global_splits: Vec<ReviewOp> = vec![];
     for (domain, label) in scopes {
         let mut sr = ScopeReport { scope: domain.clone().unwrap_or_else(|| "global".into()), label, ..Default::default() };
         let mut ops: Vec<ReviewOp> = vec![];
@@ -116,7 +119,7 @@ pub fn run(root: &Path, today: NaiveDate, normalize: bool) -> Result<Checkup> {
             if let Some(id) = domain.as_deref() {
                 (sr.chars, sr.max_chars) = (b.main().chars().count(), cfg.budgets.domain_file_max_chars);
                 if sr.chars > sr.max_chars {
-                    let splits = split_ops(&b, id, &cfg, &report.today);
+                    let splits = split_ops(&b, id, &[], &cfg, &report.today);
                     sr.issues.push(issue(OVER_BUDGET, None, target, format!("{}/{} 字，建议拆分实体页（可拆 {} 组）", sr.chars, sr.max_chars, splits.len())));
                     ops.extend(splits);
                 }
@@ -125,13 +128,30 @@ pub fn run(root: &Path, today: NaiveDate, normalize: bool) -> Result<Checkup> {
                 for f in files::load_all(root).iter().filter(|f| f.source_file == t.rel && f.domain != "all" && !ids.contains(&f.domain)) {
                     sr.issues.push(issue(UNKNOWN_DOMAIN, f.id.as_ref(), target, format!("域标记 {} 未注册", f.domain)));
                 }
+                if t.pages.is_some() {
+                    // The global `memory` file holds the pool's people / projects: split them out the same way.
+                    let main = b.main().chars().count();
+                    if main > cfg.budgets.domain_file_max_chars {
+                        // Lines attributed to a domain stay in `memory` (a global page would make them global).
+                        let held = files::attributed_ids(root, None, b.main());
+                        global_splits.extend(split_ops(&b, "all", &held, &cfg, &report.today));
+                    }
+                    page_issues(&mut sr, &b, target, cfg.budgets.entity_page_max_chars);
+                }
             }
         }
         if domain.is_none() {
             for rel in files::unknown_domain_files(root, &ids) { sr.issues.push(issue(UNKNOWN_DOMAIN, None, "", format!("{rel} 不属于任何已注册域"))); }
+            if let Some(p) = pool.as_deref().filter(|p| files::pool_legacy_exists(root, p)) {
+                sr.issues.push(issue(LEGACY_POOL, None, "memory", format!("主池 {p} 仍有旧记忆文件（启动时合并未完成），这些内容不会被读取；运行 zeno-runtime memory-merge-pool --apply 合并")));
+            }
         }
         for i in &sr.issues { *sr.counts.entry(i.kind.clone()).or_default() += 1; }
-        if let Some(d) = &domain && !ops.is_empty() { drafts.push(ArchiveDraft { scope: d.clone(), ops }); }
+        match &domain {
+            Some(d) if !ops.is_empty() => drafts.push(ArchiveDraft { scope: d.clone(), ops }),
+            None if !global_splits.is_empty() => drafts.push(ArchiveDraft { scope: "global".into(), ops: std::mem::take(&mut global_splits) }),
+            _ => {}
+        }
         report.scopes.push(sr);
     }
     Ok(Checkup { report, drafts })
@@ -211,10 +231,10 @@ fn summary_of(text: &str, name: &str) -> String {
 /// `SplitEntity` drafts for an over-budget domain file: 人物 / 项目 lines (not standing kinds, conflicts or index lines)
 /// grouped by entity name; groups of ≥2 lines or a single line over `SPLIT_SINGLE_CHARS`, largest first, each applied
 /// to a working copy until the file is back within budget. Slugs are fixed now so the owner sees the page each op
-/// creates.
-fn split_ops(b: &Bundle, domain: &str, cfg: &MemoryConfig, today: &str) -> Vec<ReviewOp> {
+/// creates. `held` lines (`files::attributed_ids`) are never grouped.
+fn split_ops(b: &Bundle, domain: &str, held: &[(String, String)], cfg: &MemoryConfig, today: &str) -> Vec<ReviewOp> {
     let mut groups: Vec<(Entity, String, Vec<Fact>)> = vec![];
-    for f in facts::parse(b.main(), "", domain) {
+    for f in facts::parse(b.main(), "", domain).into_iter().filter(|f| !held.iter().any(|(h, _)| f.id.as_ref() == Some(h))) {
         let entity = match f.section.as_str() { s if s == FactKind::Person.section() => Entity::Person, s if s == FactKind::Project.section() => Entity::Project, _ => continue };
         if f.id.is_none() || !matches!(f.kind, None | Some(FactKind::Person | FactKind::Project | FactKind::Fact)) || facts::page_link(&f.text).is_some() { continue; }
         let Some(name) = entity_name(&f.text) else { continue };
@@ -230,7 +250,7 @@ fn split_ops(b: &Bundle, domain: &str, cfg: &MemoryConfig, today: &str) -> Vec<R
             entity, slug: Some(review::resolve_slug(&work, entity, &title)), summary: summary_of(&lines[0].text, &title), title,
             ids: lines.iter().filter_map(|f| f.id.clone()).collect(), base_text_hashes: lines.iter().map(|f| f.text_hash.clone()).collect(),
         };
-        let applied = review::Split::of(&op).is_some_and(|s| review::split(&mut work, &s, None, today, cfg.budgets.fact_max_chars).is_ok());
+        let applied = review::Split::of(&op, held).is_some_and(|s| review::split(&mut work, &s, None, today, cfg.budgets.fact_max_chars).is_ok());
         if applied { out.push(ReviewOp { op, by: None }); }
     }
     out
@@ -393,5 +413,43 @@ mod tests {
         assert!(again.drafts.iter().flat_map(|d| &d.ops).all(|o| !matches!(o.op, MemoryOp::SplitEntity { .. })));
         assert_eq!((w2.counts.get(ORPHAN_PAGE), w2.counts.get(BROKEN_LINK), w2.counts.get(MISSING_ID)), (Some(&1), Some(&1), None));
         assert_eq!(w2.normalized_ids, 1, "lazy ids reach page lines");
+    }
+
+    #[test]
+    fn global_split_never_moves_lines_attributed_to_a_strict_workspace() {
+        let root = root_with_domains(json!([{"id": "personal", "label": "个人", "is_default": true}, {"id": "lab", "label": "Lab", "isolation": "strict"}]));
+        let r = root.path();
+        util::atomic_write(&r.join("config/memory.json"), br#"{"budgets": {"domain_file_max_chars": 100}}"#).unwrap();
+        let long = "细节".repeat(30);
+        let line = |text: &str, id: &str| format!("- {text} `mem:{id}` `kind:person` `by:owner` `seen:2026-12-01`\n");
+        let mut doc = String::from("# Zeno 长期记忆\n\n## 人物\n\n");
+        doc += &line(&format!("[lab] **张三**：负责实验 {long}"), "0d000001");
+        doc += &line(&format!("[lab] **张三**：周三值班 {long}"), "0d000002");
+        doc += &line(&format!("**Lab · 李四**：负责采购 {long}"), "0d000003");
+        doc += &line(&format!("**Lab · 李四**：周五请假 {long}"), "0d000004");
+        doc += &line("**王五**：负责测试", "0d000005");
+        doc += &line("[personal] **王五**：周五请假", "0d000006");
+        util::atomic_write(&r.join("memory/MEMORY.md"), doc.as_bytes()).unwrap();
+
+        // The checkup proposes only the global 王五 group (a pool tag is global); lab lines stay in MEMORY.md.
+        let Checkup { drafts, .. } = run(r, day("2026-12-09"), false).unwrap();
+        let global: Vec<Vec<String>> = drafts.iter().filter(|d| d.scope == "global").flat_map(|d| &d.ops).filter_map(|o| match &o.op {
+            MemoryOp::SplitEntity { ids, .. } => Some(ids.clone()), _ => None,
+        }).collect();
+        assert_eq!(global, vec![vec!["0d000005".to_string(), "0d000006".to_string()]]);
+
+        // A hand-made op (proposal or owner edit) cannot de-scope them either.
+        let split = |ids: &[&str], title: &str| MemoryOp::SplitEntity {
+            entity: Entity::Person, title: title.into(), slug: None, summary: String::new(), ids: ids.iter().map(|i| i.to_string()).collect(), base_text_hashes: vec![],
+        };
+        for (ids, title) in [(["0d000001", "0d000002"], "张三"), (["0d000003", "0d000004"], "Lab · 李四")] {
+            assert!(review::prepare(r, &super::super::facts::Scope::Global, "memory", vec![split(&ids, title)]).unwrap_err().contains("lab"));
+            let rep = review::apply(r, "global", "memory", "", &[("s0".into(), ReviewOp { op: split(&ids, title), by: None })]).unwrap();
+            assert_eq!(rep.results[0].outcome, review::Outcome::Rejected, "{rep:?}");
+            let (code, _) = super::super::edit_api(r, &json!({"scope": "global", "action": "split", "ids": ids, "title": title, "kind": "person"})).unwrap();
+            assert_eq!(code, 400);
+        }
+        assert_eq!(util::read_text(&r.join("memory/MEMORY.md")).unwrap(), doc);
+        assert!(!r.join("memory/people").exists());
     }
 }

@@ -49,9 +49,12 @@ export function stageResources(opts = {}) {
   }
 
   fs.rmSync(stageDir, { recursive: true, force: true });
+  const workerPath = opts.workerPath ?? path.join(CODE_DIR, "pi-worker", "dist", "zeno-pi-worker.mjs");
+  if (!fs.existsSync(workerPath)) throw new Error("Missing Pi worker (run: pnpm --dir desktop build:pi)");
   const outBin = path.join(stageDir, "bin");
   const outWeb = path.join(stageDir, "web", "dist");
   fs.mkdirSync(outBin, { recursive: true });
+  fs.copyFileSync(workerPath, path.join(outBin, "zeno-pi-worker.mjs"));
   fs.mkdirSync(path.dirname(outWeb), { recursive: true });
 
   const stagedBins = [];

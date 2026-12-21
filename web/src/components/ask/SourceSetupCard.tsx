@@ -59,7 +59,7 @@ export function SourceSetupCard({
               <RefreshCw className="h-3 w-3" />{busyAction === "sync" ? t.syncing : t.syncBtn}
             </Button>
           )}
-          <Button variant="ghost" size="xs" onClick={() => settingsSectionRequest.emit("domains")}>
+          <Button variant="ghost" size="xs" onClick={() => settingsSectionRequest.emit("sources")}>
             <SlidersHorizontal className="h-3 w-3" />{t.openSettings}
           </Button>
         </div>

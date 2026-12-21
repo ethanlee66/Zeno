@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { CalendarClock, X } from "lucide-react";
 import { addTodo } from "../api";
-import { useDomains } from "../domains";
+import { isSingleSpace, useDomains } from "../domains";
 import { useT } from "../i18n";
 import type { DomainId, DomainScope } from "../types";
 import { errMsg } from "../utils/common";
@@ -41,6 +41,8 @@ export function QuickAddDialog({ open, domainScope, onClose, onChanged, onToast 
     setPrio("P1"); setSection("triage"); setText(""); setDueDate(""); setDueTime(""); setDueOpen(false); setBusy(false);
   }, [open]);
 
+  // Single-space mode: no domain row; the to-do lands in the default domain.
+  const single = isSingleSpace(domains.list);
   const domainOptions: SelectOption<DomainId>[] = domains.list.map((d) => ({ value: d.id, label: d.short_label, dotColor: d.color }));
   const due = dueDate ? (dueTime ? `${dueDate}T${dueTime}` : dueDate) : "";
 
@@ -51,7 +53,7 @@ export function QuickAddDialog({ open, domainScope, onClose, onChanged, onToast 
     setBusy(true);
     try {
       await addTodo({ domain, section, priority: prio, text: body, ...(due ? { due } : {}) });
-      onClose(); onChanged(); onToast(tq.added(domains.shortOf(domain)));
+      onClose(); onChanged(); onToast(single ? tq.addedPlain : tq.added(domains.shortOf(domain)));
     } catch (err) { onToast(errMsg(err, tq.failed)); } finally { setBusy(false); }
   }
 
@@ -60,11 +62,15 @@ export function QuickAddDialog({ open, domainScope, onClose, onChanged, onToast 
       <DialogContent className="max-w-md" aria-label={tq.title}>
         <form onSubmit={submit} className="p-5">
           <DialogTitle className="text-base font-semibold text-stone-900">{tq.title}</DialogTitle>
-          <DialogDescription className="sr-only">{tq.desc}</DialogDescription>
+          <DialogDescription className="sr-only">{single ? tq.descPlain : tq.desc}</DialogDescription>
           <Input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder={tq.placeholder} aria-label={tq.contentAria} wrapperClassName="mt-4" />
           <div className="mt-4 grid grid-cols-[3.5rem_1fr] items-center gap-x-3 gap-y-2.5 text-xs">
-            <span className="font-medium text-stone-500">{tq.domain}</span>
-            <div><Select value={domain} onValueChange={setDomain} options={domainOptions} aria-label={tq.pickDomain} /></div>
+            {!single && (
+              <>
+                <span className="font-medium text-stone-500">{tq.domain}</span>
+                <div><Select value={domain} onValueChange={setDomain} options={domainOptions} aria-label={tq.pickDomain} /></div>
+              </>
+            )}
             <span className="font-medium text-stone-500">{tq.priority}</span>
             <div><SegmentedControl options={PRIO_OPTIONS} value={prio} onChange={setPrio} /></div>
             <span className="font-medium text-stone-500">{tq.sectionLabel}</span>

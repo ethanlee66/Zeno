@@ -2,26 +2,26 @@
 
 [English](../configuration.md)
 
-配置放在**数据目录**里，而不是代码检出目录；下文路径均相对数据目录。仓库只提交 `*.example.*` 模板（同时内置在程序里）。下文所有配置都可以手改；域、数据源、微信分桶、微信隐私策略与 AI 引擎也可以在控制台「设置」里图形化编辑。
+配置放在**数据目录**里，而不是代码检出目录；下文路径均相对数据目录。仓库只提交 `*.example.*` 模板（同时内置在程序里）。下文所有配置都可以手改；域、数据源、微信分流规则、微信隐私策略与 AI 引擎也可以在控制台「设置」里图形化编辑。
 
 ## 数据目录
 
 确定顺序（后端、命令行、MCP 与桌面端一致）：`ZENO_ROOT`（或 `--root`；桌面端的 `dataRoot` 设置紧随环境变量之后）→ 已含 `config/domains.json` 的旧版单目录检出（单目录部署继续可用）→ `~/ZenoData`。
 
-只需初始化一次——桌面端首次启动时会自动完成（询问目录，默认 `~/ZenoData`；若 `~/ZenoData` 已有 `config/domains.json` 则直接沿用、不再询问）；命令行方式：
+只需初始化一次——桌面端首次启动时会自动完成（询问目录，默认 `~/ZenoData`；若 `~/ZenoData` 已有 `config/domains.json` 或 `CLAUDE.local.md` 则直接沿用、不再询问）；命令行方式：
 
 ```bash
 backend/target/release/zeno-runtime init-root --root ~/ZenoData [--locale en|zh-CN]
 ```
 
-`init-root` 可重复执行：创建 `config/ state/ inbox/wechat/queue/ todos/ memory/`，仅在缺失时写入起步文件（`CLAUDE.local.md`、`todos/README.md`、记忆模板），并写入托管的 agent 手册。它**不会**生成 `config/domains.json`：由控制台首次运行欢迎页或「设置 → 域与数据源」生成（此时把 example 当模板显示，保存即生成真实文件）。`zeno-sync`、`zeno-domains`、`zeno-mcp` 在该文件存在前会拒绝运行。可选文件可从检出目录里的模板起步：
+`init-root` 可重复执行：创建 `config/ state/ inbox/wechat/queue/ todos/ memory/`，仅在缺失时写入起步文件（`CLAUDE.local.md`、`todos/README.md`、记忆模板），并写入托管的 agent 手册。它**不会**生成 `config/domains.json`，也不需要：缺少该文件时 Zeno 以内置的单一默认空间 `personal`（isolation `normal`）运行。只有在「设置 → 隔离工作区」或对话中修改该空间、或新增第二个（隔离）工作区时才会写入该文件。可选文件可从检出目录里的模板起步：
 
 ```bash
 cp config/sources.example.json  ~/ZenoData/config/sources.json    # 模板里的采集器全部 enabled=false
 cp config/events.example.json   ~/ZenoData/config/events.json     # 可选，缺失时使用内置默认
 cp config/brain.example.json    ~/ZenoData/config/brain.json      # 可选，AI 引擎（也可在「设置 → AI 引擎」编辑）
 cp config/projects.example.yaml ~/ZenoData/config/projects.yaml   # 可选
-cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # 可选，缺失时所有会话归默认桶
+cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # 可选，缺失时所有会话归默认工作区
 ```
 
 由桌面端或后端启动的服务会拿到 `ZENO_ROOT`，并把后端程序目录加入 `PATH`，因此 agent 直接调用 `zeno-sync` / `zeno-status` / `zeno-domains`。在自己的终端里，导出 `ZENO_ROOT` 并把 `backend/target/release` 加入 `PATH` 即可同样使用。
@@ -36,24 +36,63 @@ cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # �
 
 每个域一个对象，恰好一个 `is_default: true`（未匹配任何规则的消息归入它）。
 
-- `id` 是待办文件名（`todos/<id>.md`）且参与每条待办的稳定 ID：**一旦投入使用就不要改名**；旧写法、简称一律加到 `aliases`，所有入口（API、MCP、域标签、分桶）都会解析别名。
+- `id` 是待办文件名（`todos/<id>.md`）且参与每条待办的稳定 ID：**一旦投入使用就不要改名**；旧写法、简称一律加到 `aliases`，所有入口（API、MCP、域标签、微信分流规则）都会解析别名。
 - `isolation: "strict"` 的域之间严禁串用内容；`work: true` 的域参与工作类预筛。
 - `calendar: true`：绑定该域的 AI 运行可只读查询系统日历（`zeno_calendar_events`，macOS）；没有任何域设置时，只有默认域可读。
-- `inbox_dir` 是该域的快照目录；`short_label` 用于控制台；`brief_tag`（沿用历史字段名）是该域在 agent 域地图里的标签（`[<brief_tag> · P0-P3]`）。
+- `inbox_dir` 是该域的快照目录（`inbox/<名称>`，不能是 `inbox/wechat`）；`short_label` 用于控制台；`brief_tag`（沿用历史字段名）是该域在 agent 域地图里的标签（`[<brief_tag> · P0-P3]`）。
 
 用 `backend/target/release/zeno-domains`（加 `--json` 输出机器可读格式）检查结果。
 
+### 把工作区合并回默认空间
+
+删除工作区（设置 → 隔离工作区、`zeno_configure_domains`）只适用于已无任何引用的工作区：只要待办、分流规则、数据源连接、近期消息，
+或下文合并会迁移的任一存储（`projects.yaml`、笔记、记忆、`events.json`、任务卡等按工作区存放的状态……）仍指向它，删除就会被拒绝，
+并列出这些引用、提示改用合并。
+
+不再需要单独隔离的工作区（例如早年的 `family` 域）可以并入默认空间，或用 `--into` 并入另一个 `normal` 空间：
+
+```bash
+zeno-domains merge --from family                # 预演：会移动什么、哪些内容会变得可见、注意事项
+zeno-domains merge --from family --apply        # 先备份，再合并
+```
+
+它的待办按分区追加到目标待办文件，**ID 保持不变**（未完成的自动加 `#<名称>` 标签；可用 `--tag <标签>` 或
+`--no-tag`）；记忆并入通用个人记忆（只提到一个其他隔离工作区的行转入该工作区的记忆，提到多个的行移到记忆归档）；数据源连接、快照与同步游标、
+微信分流规则、`events.json` / `projects.yaml` / 笔记 / 角色 / 技能中的引用，以及按域存放的状态（任务卡、草稿、附件、交付物、对话）
+随之迁移；它的所有旧写法（ID、名称、别名、收件目录名）都变成目标空间的别名，历史记录照常解析。合并 `strict` 工作区还需加
+`--allow-strict`：预演会列出合并后对默认空间可见的内容。该工作区仍有进行中的工作（同步、对话、任务会话、排队项）时会拒绝；
+无法自动解决的冲突（第二个飞书 / 企业微信连接、两边都配了 Obsidian Vault、两边有同名邮箱账号或同 ID 待办）同样拒绝。
+所有改动前的文件先复制到 `state/backups/domain-merge-<id>-<时间>/`；中途中断（或因数据在合并期间发生变化而停止）时重新运行同一命令即可续完，也可以用 `zeno-domains merge --from <id> --abandon` 放弃这次合并（不会撤销已完成的部分；需要时先从备份的 `files/` 还原）。若移动了飞书连接或事件流，
+完成后重启 `feishu-events`。命令行合并前请先退出 Zeno（或停止其后台服务）；在控制台合并后请重启后台服务。细节见 `docs/design/phase4-merge-api.md`。
+
 ## 采集器（`config/sources.json`）
 
-在 `domains.<域 id>` 下配置。模板全部 `enabled: false`；关闭的采集器会被跳过，不发任何网络请求。
+每个采集器都是 `connections` 列表里的一个**连接**，用 `workspace` 绑定到域。模板全部 `enabled: false`；关闭的连接会被跳过，不发任何网络请求。
+
+```json
+{
+  "version": 2,
+  "connections": [
+    {"id": "work-github", "kind": "github", "label": "GitHub", "enabled": true, "workspace": "work", "primary": true, "config": {"repos": ["acme/core"]}},
+    {"id": "work-github-2", "kind": "github", "label": "开源", "enabled": true, "workspace": "work", "primary": false, "config": {"repos": ["acme/oss"]}}
+  ],
+  "wechat": {"enabled": false}
+}
+```
+
+- `workspace` 为域 id 或别名（省略 = 默认域；不存在的会报错）。id 仅限小写字母、数字与 `-`（≤ 48 位），以字母或数字开头和结尾，且不能等于 `all`、`wechat`、`feishu`、`wecom`、`mail` 或任一工作区的 id、别名、名称（`zeno-sync --only` 会优先按这些解析）；同样，工作区的写法也不能与已有连接 id 相同。`config` 是采集器设置（见下表），不含 `enabled`。
+- 某 `(工作区, 类型)` 的**主连接**同步到 `<inbox>/<kind>`，source key 为 `<inbox_key>_<kind>`，默认凭据 `zeno-<域>-<kind>-token|secret` / `ZENO_<域>_<KIND>_TOKEN|SECRET`。只有 `github`、`gitlab`、`cnb`、`dingtalk` 可以有额外连接（`"primary": false`）：同步到 `<inbox>/<kind>/<id>`，source key 为 `<inbox_key>_<kind>_<id>`，默认凭据 `zeno-<域>-<kind>-<id>-token|secret` / `ZENO_<域>_<KIND>_<ID>_TOKEN|SECRET`。飞书、企业微信每个工作区一个连接；邮箱每个工作区一个连接、可含多个 `accounts`。已保存的连接只要还在原工作区，`primary` 就不会变（要换主连接请删除后重建）。额外连接不会回退到本机的 `gh` 登录或 Git 凭据助手，需要单独保存自己的 Token。把连接移到其他工作区时，会把它此前使用的凭据名写进它的配置，已存的 Token 继续可用。
+- 把连接改到其他工作区或删除连接时，它原来的快照目录会移到 `state/archived-snapshots/<时间戳>/<source_key>/`，不会留在原工作区里被读到。
+- `zeno-sync --only <连接 id>` 只同步这一个连接。
+- **旧文件。** 旧格式（`domains.<域 id>.<类型>`）不再被读取。`zeno-server` 启动时会自动转换（每个分区变成主连接 `<域>-<类型>`，快照目录、同步游标与凭据名都不变；原文件备份到 `state/backups/sources-v2-<时间>/`）；也可以手动执行 `zeno-runtime migrate-sources`（预演）与 `zeno-runtime migrate-sources --apply`。见 [MIGRATING.md](../MIGRATING.md)。
 
 | 类型 | 主要配置 |
 | --- | --- |
 | `feishu` | `lark-cli` profile、回溯时长、采集哪些类型、`watch_chat_ids` |
 | `wecom` | 官方 `@wecom/cli`（`wecom-cli` profile / 独立隔离 `WECOM_CLI_CONFIG_DIR`），采集待办、日程、会议、机器人会话与可选审批；可选开启 `stream_enabled` + `bot_id` + Bot Secret（`keychain_service` / `env_var`）通过智能机器人长连接（`wss://openws.work.weixin.qq.com`）实时监听单聊与群 `@` 消息 |
 | `gitlab` | `base_url`、Token（`keychain_service` / `env_var`）、`local_repo_roots` |
-| `github` | `repos`、Token（`keychain_service` / `env_var`，都没有时回退 `gh auth token`）、可选 `api_base` |
-| `cnb` | `repos`（`owner/repo`，直接粘贴仓库网址也行）、Token（`keychain_service` / `env_var`，都没配时回退到 `credential_workdir` 的 git 凭据）；读取 PR / issue 需要令牌带 `repo-pr:r`、`repo-issue:r`、`repo-basic-info:r` |
+| `github` | `repos`、Token（`keychain_service` / `env_var`，都没有时主连接回退 `gh auth token`）、可选 `api_base` |
+| `cnb` | `repos`（`owner/repo`，直接粘贴仓库网址也行）、Token（`keychain_service` / `env_var`，都没配时主连接回退到 `credential_workdir` 的 git 凭据）；读取 PR / issue 需要令牌带 `repo-pr:r`、`repo-issue:r`、`repo-basic-info:r` |
 | `dingtalk` | 企业内部应用：`client_id`、应用密钥（`keychain_service` / `env_var`）、用于读取个人待办的 `union_id` |
 | `mail` | IMAP 或 Exchange EWS 账户；密码走钥匙串 / 环境变量（见 [design/mail-collector.md](../design/mail-collector.md)） |
 
@@ -63,15 +102,15 @@ Token 只放系统凭据库（macOS 钥匙串 / Windows 凭据管理器）或环
 read -s "PAT?GitLab PAT: " && security add-generic-password -U -a "$USER" -s "zeno-work-gitlab-token" -w "$PAT" && unset PAT
 ```
 
-Windows 上 Token 保存在 **Windows 凭据管理器**（控制面板 → 凭据管理器 → Windows 凭据 → 普通凭据），条目名为 `zeno.<service>`（用户名 `zeno`），例如 `zeno.zeno-work-gitlab-token`。建议直接在控制台保存（**设置 → 域与数据源**中的 Token 输入框会直接写入）；需要查看或删除时在凭据管理器中操作即可。
+Windows 上 Token 保存在 **Windows 凭据管理器**（控制面板 → 凭据管理器 → Windows 凭据 → 普通凭据），条目名为 `zeno.<service>`（用户名 `zeno`），例如 `zeno.zeno-work-gitlab-token`。建议直接在控制台保存（**设置 → 数据源**中的 Token 输入框会直接写入）；需要查看或删除时在凭据管理器中操作即可。
 
 Linux（无钥匙串）使用配置的 `env_var`。
 
-## 微信队列与分桶（`inbox/wechat/buckets.json`）
+## 微信队列与分流规则（`inbox/wechat/buckets.json`）
 
 微信消息只通过你投递到 `inbox/wechat/queue/` 的文件进入（JSON / JSONL / Markdown / TXT，格式见 [`inbox/wechat/README.md`](../../inbox/wechat/README.md)），下次 `zeno-sync`（或桌面端 Watch）时入库。
 
-分桶规则：会话名关键词（支持 `re:` 正则）→ 桶 → 域。匹配顺序：各桶 `chat_keywords` → 各桶可选的 `scoped_rules`（`[{"chat_keywords": [...], "content_keywords": [...]}]`，会话名**且**内容同时命中才归入该桶，适合只把某个私聊里与特定项目相关的消息分到该域）→ 各桶 `content_keywords` → `default_bucket`（由默认域自动推导）。桶的优先级 = 域在 `domains.json` 中的顺序，域内按桶顺序。
+分流规则按会话名（关键词，支持 `re:` 正则）或内容把会话归到某个工作区。在控制台和对话里它们就是一串有序规则 `{workspace, chat_keywords, content_keywords, scoped_rules}`；一条都没命中的会话留在默认工作区。磁盘上仍存于 `inbox/wechat/buckets.json`（每条规则是一个有名字的「桶」；名字保持不变，因为队列文件可以显式写 `bucket`、计数也按它统计；`ignore_chats` 也在这里）。匹配顺序：各规则 `chat_keywords` → 各规则可选的 `scoped_rules`（`[{"chat_keywords": [...], "content_keywords": [...]}]`，会话名**且**内容同时命中才归入，适合只把某个私聊里与特定项目相关的消息分到该域）→ 各规则 `content_keywords` → `default_bucket`（默认域的一条规则）。规则按文件顺序尝试，且每次保存都让文件保持工作区顺序：规则按 `domains.json` 中的域顺序稳定排序，同一工作区内保留你的顺序（一个会话同时命中两个工作区的规则时，`domains.json` 中靠前的工作区优先）。保存时若重排了规则，会在提示里说明；未改动的保存从不重排。旧版本写出的、未按工作区顺序排列的文件，只有在不改变任何已知会话归属时才会在服务启动时自动排序；否则服务只记录告警、保持原样，等你检查并保存分流规则。
 
 微信隐私策略（黑名单——不再采集且隐藏已采集的历史消息、只放行 @我、脱敏级别、自动忽略公众号 / 文件传输助手 / 系统提示）有内置默认值，推荐在控制台编辑。
 
@@ -79,9 +118,9 @@ Linux（无钥匙串）使用配置的 `env_var`。
 
 保存时带版本号检测冲突、写前自动备份到 `state/backups/`、原子写入。
 
-- **域与数据源**：所有改动进同一份草稿，一次保存（一个请求原子写入 `config/domains.json`、`config/sources.json`、`inbox/wechat/buckets.json` 与微信隐私策略）。
+- **数据源 / 隔离工作区**（两个设置分区共用一份草稿）：所有改动进同一份草稿，一次保存（一个请求原子写入 `config/domains.json`、`config/sources.json`、`inbox/wechat/buckets.json` 与微信隐私策略）。
   - 顶部「共享数据源 · 微信」卡片：微信开关；隐私策略；测试工具（输入会话名 / 正文看归属与跨域重叠，最近会话列表可一键「归到某域」「加入黑名单」）；默认折叠的高级参数。
-  - 每个域：名称 / 颜色 / 别名 / 标签 / 隔离级别 / 默认域、飞书 / GitLab / GitHub / CNB / 邮件采集器，以及属于该域的微信分桶。
+  - 每个域：名称 / 颜色 / 别名 / 标签 / 隔离级别 / 默认域、飞书 / GitLab / GitHub / CNB / 邮件采集器，以及属于该域的微信分流规则。
   - 保存前会列出归属将改变的会话。域 `id` 与收件目录建好后只读；仍有待办、采集器或近期消息的域不能删；被引用的别名不能删；切换默认域需二次确认。
 - **AI 引擎**：运行模式（本地 CLI / 通用 Webhook / 暂停）、自动探测本机 CLI（Claude Code / Codex / Antigravity / OpenCode 等）、模型、推理深度、权限模式、合并窗口与超时，一键只读连通测试与近期调度日志。
 - **运行状态**：后台任务、预筛兜底、日志；桌面端里还有开机自启、托盘等设置。
@@ -94,3 +133,12 @@ Linux（无钥匙串）使用配置的 `env_var`。
 ## 待办文件
 
 待办文件在第一次写入时按模板自动创建，含四个分区；见 [`todos/README.md`](../../todos/README.md) 与 [CLAUDE.md 中文版](../../templates/root/zh-CN/CLAUDE.md)（写入数据目录） 里的行内 token 约定。
+
+### 标签
+
+在待办任务行里写 `#标签` 即可归类（如 `- [ ] **买菜** #家庭`）；快速新建、`zeno_add_todo`（`tags` 参数）与 agent 都可以写。今日列表把标签显示为小胶囊，并在顶部按标签给出筛选按钮，对待处理 / 已延后 / 已完成都生效；`zeno_get_todos` 返回 `tags`，可用 `tag` 参数筛选。增删标签不会改变待办的稳定 ID。规则：
+
+- `#`（或全角 `＃`）须位于行首，或紧跟空格、左括号、标点之后；不能紧跟字母、数字、汉字，所以 `repo#12`、`C#`、`F#`、`买菜#家庭` 都不是标签。
+- 之后是 1–32 个字母、数字、汉字、`_`、`-` 或 `/`，以字母、数字或汉字开头，至少含一个字母或汉字；遇到空格、标点、右括号、`*` 或反引号结束。`#12`、`##`、`# `、`#话题#` 这类双井号写法以及 `&#39;` 这类 HTML 实体都不算。
+- URL 与 `代码片段` 内的不算，显式写法 `` `#标签` `` 除外；加粗内也有效（`**买菜 #家庭**`）。子项（来源、链接、`关联：`）不参与解析。
+- 不区分大小写，显示首次出现的写法。

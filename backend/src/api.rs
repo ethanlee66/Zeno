@@ -238,12 +238,7 @@ impl Api {
     pub fn get(&mut self, path: &str, query: &[(String, String)]) -> Result<Http> {
         let q = Query(query);
         match path {
-            "/api/overview" => match crate::overview::build(self) {
-                Ok(v) => Ok((200, v)),
-                // Fresh root without config/domains.json: the console polls this before the welcome screen saves one.
-                Err(e) if crate::demo::is_first_run(&self.root) => Ok((200, crate::overview::first_run(&self.root, &e))),
-                Err(e) => Err(e),
-            },
+            "/api/overview" => crate::overview::build(self).map(|v| (200, v)),
             "/api/rules" => crate::wechat_api::get_rules(&self.root),
             "/api/wechat/vault/status" => Ok((200, crate::wechat_api::vault_status(&self.root, q.flag("doctor")))),
             #[cfg(not(feature = "wechat-vault"))]
@@ -264,23 +259,12 @@ impl Api {
                 }.unwrap_or_else(|e| if search { json!({"ok": false, "error": e, "messages": []}) } else { json!({"ok": false, "error": e, "conversations": []}) });
                 Ok((if search && res["ok"] != true { 400 } else { 200 }, res))
             }
-            "/api/domains" => match self.todos.registry() {
-                Ok(reg) => Ok((200, sources::public_domains(&self.root, &reg))),
-                // Fresh root without config/domains.json: let the console mount and show the welcome panel.
-                Err(_) if crate::demo::is_first_run(&self.root) => Ok((200, json!({
-                    "ok": true, "domains": [], "default": "", "collector_labels": sources::labels(), "first_run": true
-                }))),
-                Err(e) => Err(e),
-            },
+            "/api/domains" => self.todos.registry().map(|reg| (200, sources::public_domains(&self.root, &reg))),
             "/api/domains/repos" => match q.get("domain").trim() {
-                "" | "all" if crate::demo::is_first_run(&self.root) => Ok((200, json!({"ok": true, "by_domain": {}}))),
                 "" | "all" => ok_or_400(crate::projects::list_all_by_domain(&self.root).map(|m| json!({"ok": true, "by_domain": m}))),
                 d => ok_or_400(crate::projects::list_for_domain(&self.root, d).map(|r| json!({"ok": true, "domain": d, "repos": r}))),
             },
             "/api/proposals" => {
-                if crate::demo::is_first_run(&self.root) && q.opt("domain").is_none_or(|d| d.trim().is_empty() || d.trim() == "all") {
-                    return Ok((200, json!({"ok": true, "proposals": []})));
-                }
                 ok_or_400(crate::proposals::list(&self.root, q.opt("domain"), q.opt("todo_id"), q.opt("session_id")).map(|mut v| {
                     if q.get("session_live") == "1" { crate::proposals::annotate_session_live(&self.root, &mut v); }
                     v
@@ -303,15 +287,10 @@ impl Api {
             },
             "/api/coding-loop/config" => crate::verify::settings::get_api(&self.root, q.get("domain")),
             "/api/config" => {
-                let first_run = crate::demo::is_first_run(&self.root);
-                let mut v = match config_api::get(&self.root) {
-                    Ok(v) => v,
-                    // Fresh root whose config cannot be read: still answer so the console can show the welcome screen.
-                    Err(e) if first_run => json!({"ok": true, "domains": [], "sources": {}, "wechat": {}, "config_error": e}),
-                    Err(e) => return Err(e),
-                };
+                let mut v = config_api::get(&self.root)?;
                 v["locale"] = json!(crate::runtime::locale(&self.root).as_str());
-                (v["demo"], v["first_run"]) = (json!(crate::demo::is_demo(&self.root)), json!(first_run));
+                // first_run = onboarding (engine choice) not finished yet; a root without domains.json is fully usable.
+                (v["demo"], v["first_run"]) = (json!(crate::demo::is_demo(&self.root)), json!(crate::demo::is_first_run(&self.root)));
                 Ok((200, v))
             }
             "/api/settings/locale" => Ok((200, crate::runtime::locale_json(&self.root))),
@@ -330,11 +309,7 @@ impl Api {
             "/api/todos/attachments" => crate::proposals::todo_attachments_api(&self.root, q.get("domain"), q.get("todo_id"), q.flag("refresh")),
             "/api/files/preview" => crate::file_preview::preview_api(&self.root, q.0),
             "/api/outbox" => {
-                let dom = q.get("domain");
-                if crate::demo::is_first_run(&self.root) && (dom.trim().is_empty() || dom.trim() == "all") {
-                    return Ok((200, json!({"ok": true, "items": []})));
-                }
-                crate::outbox::list_api_filtered(&self.root, dom, q.get("status"), q.get("todo_id"))
+                crate::outbox::list_api_filtered(&self.root, q.get("domain"), q.get("status"), q.get("todo_id"))
             }
             "/api/calendar/status" => Ok((200, crate::calendar::status(&self.root))),
             "/api/calendar/events" => ok_status(crate::calendar::query(&self.root, q.get("from"), q.get("to"))),
@@ -378,6 +353,7 @@ impl Api {
             "/api/sync" | "/api/triage/run" | "/api/catchup" | "/api/rhythm/run" | "/api/daemons/restart" | "/api/files/open" | "/api/files/pick-dir" | "/api/wechat/vault/sync" => crate::actions::post(self, path, body),
             "/api/rules/classify" => crate::wechat_api::classify(&self.root, body),
             "/api/config" => config_api::save(&self.root, body),
+            "/api/config/merge" => config_api::merge(&self.root, body),
             "/api/settings/locale" | "/api/settings/runtime" => self.put(path, body),
             "/api/sources/keychain" => crate::sources_api::save_keychain(&self.root, body),
             "/api/sources/test" => crate::sources_api::test_collector(&self.root, body),
@@ -435,6 +411,7 @@ impl Api {
             "/api/chat/spawn" => crate::chat_spawns::spawn_api(&self.root, body),
             "/api/proposals/session/draft" => crate::proposals::draft_for_todo(&self.root, body),
             "/api/proposals/session/approve" => crate::proposals::approve_session(&self.root, body),
+            "/api/proposals/session/clone-failed" => crate::proposals::clone_failed_session(&self.root, body),
             "/api/proposals/session/reject" => crate::proposals::reject(&self.root, body),
             "/api/proposals/session/open" => crate::proposals::open_session(&self.root, body),
             "/api/proposals/session/stop" => crate::proposals::stop_session_api(&self.root, body),
@@ -539,34 +516,29 @@ mod locale_tests {
         let fresh = tempfile::tempdir().unwrap();
         let (st, v) = Api::new(fresh.path()).get("/api/config", &[]).unwrap();
         assert_eq!((st, &v["ok"], &v["first_run"], &v["demo"]), (200, &json!(true), &json!(true), &json!(false)), "{v}");
-        // Overview degrades on a fresh root instead of failing: no domains, first_run flag, the usual shape.
+        assert_eq!((v["domains_source"].as_str(), v["domains"][0]["id"].as_str(), v["domains"].as_array().map(Vec::len)), (Some("builtin"), Some("personal"), Some(1)), "{v}");
+        // A fresh root runs on the built-in `personal` pool: every startup endpoint answers normally, no first-run shapes.
         let (st, v) = Api::new(fresh.path()).get("/api/overview", &[]).unwrap();
-        assert_eq!((st, &v["first_run"], &v["demo"], &v["todos"], &v["channels"]["domains"]), (200, &json!(true), &json!(false), &json!({}), &json!({})), "{v}");
-        assert!(v["config_error"].as_str().is_some_and(|e| e.contains("config/domains.json")) && v.get("brief").is_none() && v["daemons"].is_array(), "{v}");
-        // Startup & settings endpoints must also succeed on a fresh root so DomainsProvider lets the welcome screen mount.
+        assert_eq!((st, &v["first_run"], &v["demo"], &v["todos"]["personal"]), (200, &json!(false), &json!(false), &json!([])), "{v}");
+        assert!(v.get("config_error").is_none() && v.get("brief").is_none() && v["daemons"].is_array(), "{v}");
         let (st, v) = Api::new(fresh.path()).get("/api/domains", &[]).unwrap();
-        assert_eq!((st, &v["ok"], &v["first_run"], &v["domains"]), (200, &json!(true), &json!(true), &json!([])), "{v}");
+        assert_eq!((st, &v["ok"], &v["default"], v["domains"].as_array().map(Vec::len)), (200, &json!(true), &json!("personal"), Some(1)), "{v}");
+        assert!(v.get("first_run").is_none());
         let (st, v) = Api::new(fresh.path()).get("/api/proposals", &[]).unwrap();
         assert_eq!((st, &v["ok"], &v["proposals"]), (200, &json!(true), &json!([])), "{v}");
         let (st, v) = Api::new(fresh.path()).get("/api/domains/repos", &[("domain".into(), "all".into())]).unwrap();
-        assert_eq!((st, &v["ok"], &v["by_domain"]), (200, &json!(true), &json!({})), "{v}");
+        assert_eq!((st, &v["ok"]), (200, &json!(true)), "{v}");
         let (st, v) = Api::new(fresh.path()).get("/api/outbox", &[]).unwrap();
         assert_eq!((st, &v["ok"], &v["items"]), (200, &json!(true), &json!([])), "{v}");
         let (st, v) = Api::new(fresh.path()).get("/api/rules", &[]).unwrap();
-        assert_eq!((st, &v["ok"], &v["recent_chats"]), (200, &json!(true), &json!([])), "{v}");
+        assert!(st == 200 && v["ok"] == true && v["recent_chats"].is_array(), "{v}");
         let (st, v) = Api::new(fresh.path()).get("/api/notes/config", &[]).unwrap();
-        assert_eq!((st, &v["ok"], &v["status"]), (200, &json!(true), &json!({})), "{v}");
-        // Saving the example domains from /api/config transitions first_run → false and populates /api/domains.
-        let (_, cfg) = Api::new(fresh.path()).get("/api/config", &[]).unwrap();
-        let (st, saved) = Api::new(fresh.path()).post("/api/config", &json!({
-            "expected_versions": cfg["versions"],
-            "domains": cfg["domains"],
-        })).unwrap();
-        assert_eq!((st, &saved["ok"]), (200, &json!(true)), "{saved}");
-        let (st, v) = Api::new(fresh.path()).get("/api/domains", &[]).unwrap();
-        assert_eq!((st, &v["ok"], v["domains"].as_array().map(Vec::len)), (200, &json!(true), Some(3)), "{v}");
-        assert!(v.get("first_run").is_none());
-        assert!(fresh.path().join("todos/work.md").is_file(), "initial save seeds domain todo files");
+        assert_eq!((st, &v["ok"]), (200, &json!(true)), "{v}");
+        assert!(!fresh.path().join("config/domains.json").exists(), "reads never materialise domains.json");
+        // first_run = onboarding not finished: saving an engine (config/brain.json) ends it, domains.json or not.
+        util::write_json(&fresh.path().join("config/brain.json"), &json!({"mode": "disabled"})).unwrap();
+        let (_, v) = Api::new(fresh.path()).get("/api/config", &[]).unwrap();
+        assert_eq!((&v["first_run"], &v["domains_source"]), (&json!(false), &json!("builtin")), "{v}");
         let dir = tempfile::tempdir().unwrap();
         let root = crate::demo::prepare(&dir.path().join("demo"), crate::i18n::Locale::En, false).unwrap();
         let mut api = Api::new(&root);

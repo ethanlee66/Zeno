@@ -4,7 +4,6 @@ const onboarding = {
     aria: "欢迎使用 Zeno",
     title: "欢迎使用 Zeno",
     subtitle: "选好 AI 引擎即可开始",
-    language: "界面语言",
     modeCli: "本地 CLI",
     modeFast: "API / Ollama",
     enginesLoading: "正在检测…",
@@ -26,7 +25,7 @@ const onboarding = {
     testing: "测试中…",
     testOk: (model?: string) => `连通正常${model ? ` · ${model}` : ""}`,
     testFail: "连通未通过",
-    startChat: "开始对话",
+    getStarted: "开始使用",
     saveOnly: "保存",
     saving: "保存中…",
     saveFailed: "保存失败",
@@ -46,11 +45,11 @@ const onboarding = {
   empty: {
     title: "这里还空着",
     body: "Zeno 会把采集到的消息分拣成待办。现在可以先这样开始：",
-    chatSetup: "对话配置域与数据源",
+    chatSetup: "在问 Zeno 直接开聊",
     quickAdd: "手动新增一条待办",
     dropFile: "把聊天记录文件放进",
     dropFileSuffix: "，下次同步时导入",
-    configure: "手动设置域与数据源",
+    configure: "连接飞书 / GitHub / 邮箱 / 微信",
   },
 };
 

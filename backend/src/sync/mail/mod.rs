@@ -281,7 +281,7 @@ mod tests {
 
     fn col() -> Collector {
         Collector { domain: "work".into(), kind: "mail".into(), config: json!({"enabled": true, "username": "you@example.com", "label": "Work"}),
-            source_key: "work_mail_main".into(), inbox: "inbox/work".into(), inbox_key: "work".into(), account: Some("main".into()) }
+            source_key: "work_mail_main".into(), inbox: "inbox/work".into(), inbox_key: "work".into(), account: Some("main".into()), connection: "work-mail".into(), primary: true, label: String::new() }
     }
     fn mail(mid: &str, from: &str, extra: &str) -> Vec<u8> {
         let date = Local::now().to_rfc2822();

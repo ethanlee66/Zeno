@@ -1,0 +1,176 @@
+# Zeno Console Feature Map
+
+> 从真实用户视角梳理 Zeno 控制台的核心用户路径，为日常改动自检、运行时巡检（`scripts/verify-runtime.mjs`）和回归验收提供统一地图。
+> 维护原则：只记录真实存在的入口、行为与验证锚点；每当控制台新增核心路径、重命名设置分区或调整关键接口时，同步更新本文。
+
+## 使用方式
+
+1. **改代码前**：按改动范围定位受影响的路径与不变量（尤其是单空间/多工作区隔离、人机审批门禁、只读接口语义）。
+2. **改代码后**：先运行 `node scripts/verify-runtime.mjs` 对隔离 `--demo` 实例做首页与核心只读 API 巡检；涉及前端 UI 或交互变更时，追加 `--browser` 执行无头浏览器零报错巡检并查看临时截图，再对照下文锚点核对改动路径。
+
+---
+
+## 1. 首次引导（Onboarding 与 Demo 横幅）
+
+### 入口
+- **自动触发**：首次访问控制台首页 `/` 时，若 `GET /api/config` 返回 `first_run: true` 且 `demo: false`，同时浏览器 `localStorage["zeno.welcome.dismissed"] !== "1"`，自动弹出 `WelcomePanel`（`web/src/components/Onboarding.tsx`）。
+- **手动重开**：在「设置 → 常规（General）」中触发重新打开欢迎向导（`onReopenWelcome`）。
+- **演示模式横幅**：以 `zeno-server --demo` 启动时，`GET /api/config` 返回 `demo: true`（`GET /api/overview` 亦返回 `demo: true`），控制台主区域顶部展示 `DemoBanner`，且不自动弹出 `WelcomePanel`。
+
+### 预期行为
+- 用户可在 `WelcomePanel` 顶部切换界面语言（`zh-CN` / `en`），在「本地 CLI（`claude` / `agy`）」与「Fast Brain（API / Ollama）」两种引擎模式之间切换，支持探测可用性与保存 API Key（Keychain / 环境变量名）。
+- 保存引擎配置后立即关闭引导并落到可用的 Today 视图——默认内置 `personal` 池无需预先建域即可使用。
+- 已完成初始化（存在 `config/domains.json` 或 `config/brain.json`）后，`first_run` 变为 `false`，并自动清理本地 `zeno.welcome.dismissed` 标记。
+- Demo 模式下所有外部采集器默认关闭、AI 自动分拣暂停，不触碰真实用户数据目录（数据位于隔离临时目录 `$TMPDIR/zeno-demo`）。
+
+### 验证锚点
+- **源码锚点**：`web/src/App.tsx`（`setupFlags` / `welcomeOpen` / `isDemo`）、`web/src/components/Onboarding.tsx`（`WelcomePanel`、`DemoBanner`）、`backend/src/demo.rs`（`is_demo`、`is_first_run`）。
+- **API 锚点**：
+  - `GET /api/config`：返回 `200`，包含布尔字段 `demo`、`first_run` 与字符串 `locale`。
+  - `GET /api/brain`：返回 `200`，包含 `config` 与 `providers` 列表。
+- **DOM / 行为锚点**：
+  - `--demo` 实例打开 `/` 后，页面完成挂载（退出 `.zeno-splash` 启动占位），主内容区可见 Demo 横幅与三个演示域（`work`、`side`、`personal`）。
+  - 首屏加载过程无未捕获 `console.error` 与 `pageerror`。
+
+---
+
+## 2. Today 队列与行内 Todo 工作台
+
+### 入口
+- **默认主视图**：访问 `/` 默认进入 Today 视图（`view === "today"`，可在「设置 → 常规」将默认视图切换为 `today` 或 `ask`）。
+- **左侧导航栏（`Sidebar`）**：切换「待处理队列（`queue`）」、「已延后（`snoozed`）」、「已完成（`done`）」及多空间模式下的工作区范围（`all` 或具体域 ID）。
+- **快捷入口**：
+  - 新建待办：`Alt+N`（或单键快捷键模式下的 `N`）打开 `QuickAddDialog`。
+  - 全局搜索：`Cmd/Ctrl+K`（或单键 `/`）打开 `GlobalSearchDialog`，可直接跳转到对应 Todo、工作区或对话会话。
+  - 提醒铃铛：侧栏/顶栏 `ReminderBell` 查看临期或逾期提醒。
+
+### 预期行为
+- **队列分层与筛选**：按待交付（awaiting）、进行中（active）、普通待办（todo）组织列表；支持按紧急度（`urgency`）、优先级（`priority`）和工作区（`domain`，单空间模式下自动隐藏）分组；支持关注过滤（逾期/今日/待动作）与 `#tag` 标签过滤。
+- **行内 Todo 工作台（`TodoWorkbenchPane`）**：宽屏右侧分栏、窄屏抽屉展示选中 Todo 的完整上下文，包含：
+  - 来源证据（`SourceEvidence`），点击可拉起 `MessageContextDrawer` 查看同域原消息上下文（`GET /api/message/context`）。
+  - 合并提示卡（`MergeHintCard`），仅提示关联提交已合入，不自动关闭待办或外发消息。
+  - 附件条（`TodoAttachmentStrip`）与预览弹窗（`FilePreviewDialog`，`GET /api/todos/attachments`、`GET /api/files/preview`）。
+  - 行内外发草稿区（`TodoDraftSection`），遵循「所有外发先拟稿、人工确认后再发」红线。
+  - 行内 Agent 会话线程（`ZenoSessionThread` + `SessionComposer`），按当前 Todo 所属域自动绑定隔离边界。
+- **空态与完成反馈**：勾选完成、延后、改截止时间时通过 `todo_versions` 乐观锁防止并发覆盖，冲突时返回 `409` 并带最新列表回刷。
+
+### 验证锚点
+- **源码锚点**：`web/src/components/TodayCockpit.tsx`、`web/src/components/TodayQueueParts.tsx`、`web/src/components/todo-workbench/TodoWorkbenchPane.tsx`、`web/src/components/QuickAddDialog.tsx`、`web/src/components/GlobalSearchDialog.tsx`、`web/src/components/MessageContextDrawer.tsx`。
+- **API 锚点**：
+  - `GET /api/overview`：返回 `200`，包含 `todos`（按域聚合的数组）、`todo_versions`、`todo_workbenches`、`merge_hints`、`demo`。
+  - `GET /api/domains`：返回 `200`，包含当前生效的工作区清单（`--demo` 下为 `work` / `side` / `personal`）。
+  - `GET /api/outbox`、`GET /api/todos/attachments`、`GET /api/message/context`：均严格按单域隔离返回，跨域查询不泄漏数据。
+- **DOM / 行为锚点**：
+  - Demo 模式下 Today 队列非空，切换 `queue` / `snoozed` / `done` 与点击任意待办行可正常展开右侧工作台，无运行时报错或白屏。
+
+---
+
+## 3. Ask Zeno 对话与卡片
+
+### 入口
+- **全页模式**：点击左侧导航「Ask Zeno」切换 `view === "ask"`（`AskZenoWorkspace mode="page"`）。
+- **全局抽屉模式**：任意页面按 `Cmd/Ctrl+J`（或移动端顶栏入口）唤起 `AskZenoDrawer`（`AskZenoWorkspace mode="drawer"`），支持一键展开到全页。
+- **上下文带入**：从 Todo 工作台、全局搜索快捷提问或设置引导（`conversationalSetupRequest`）带预设提示词进入对话。
+
+### 预期行为
+- **多会话与流式运行**：左侧 `SessionRail` 管理主会话与历史会话（支持未读角标、运行中状态、待审批提示）；发送消息走 `POST /api/chat/ask` SSE 流，页面刷新或重连后通过 `POST /api/chat/attach` 从 `after_seq` 续播同一运行日志；运行中支持排队（`/api/chat/queue`）与支持引擎的实时引导（`/api/chat/steer`）。
+- **引擎与权限控制**：顶部 `EnginePicker` 切换聊天引擎、模型与推理强度（`EffortSlider`），并可配置对话权限模式。
+- **富交互卡片（`AskMessageRow`）**：
+  - `ChoiceCard`：结构化选项快速回复。
+  - `DraftCard`：受控外发草稿审阅卡（批准/编辑/丢弃）。
+  - `PermissionCard`：工具调用权限审批卡。
+  - `SourceSetupCard`：对话式信源配置引导卡。
+  - `SessionApprovalCard` & `TaskGroupCard`：单任务或任务组的会话提案审批卡。
+  - `SubagentGroup` + `SpawnCardDrawer`：子 Agent 并行执行进度与回报抽屉。
+- **附件与分享**：支持拖拽/选择图片与文档上传（`POST /api/chat/attachments/<session_id>`，文档以 `sandbox` 下载提供、不内联执行脚本）及多选消息生成分享图。
+
+### 验证锚点
+- **源码锚点**：`web/src/components/ask/AskZenoWorkspace.tsx`、`web/src/components/AskZenoDrawer.tsx`、`web/src/components/ask/useAskZeno.ts`、`web/src/components/ask/AskMessageRow.tsx`。
+- **API 锚点**：
+  - `GET /api/chat/sessions`：返回 `200`，列出当前会话摘要。
+  - `GET /api/chat/engines`：返回 `200`，返回可用聊天引擎与模型目录。
+  - `GET /api/chat/main`：返回 `200`，返回主会话信息。
+- **DOM / 行为锚点**：
+  - 切换到 Ask Zeno 视图或按下 `Cmd/Ctrl+J` 打开抽屉时，建议提示词、会话侧栏与输入框正常渲染；无引擎配置时明确提示而不崩溃。
+
+---
+
+## 4. Sources 与隔离工作区设置
+
+### 入口
+- **快捷键与侧栏**：按 `Cmd/Ctrl+,` 或点击左侧栏底部「设置」打开 `SettingsModal`（`web/src/components/SettingsModal.tsx`）。
+- **分区导航**：
+  - **数据源（`sources`）**：管理所有一级化数据源连接、微信隐私/路由规则与 Obsidian 笔记库（兼容旧深链 `domains` / `rules`，均归一化到 `sources`）。
+  - **隔离工作区（`workspaces`）**：按需创建、编辑、调整顺序、设为默认、合并或删除隔离工作区。
+
+### 预期行为
+- **单空间零配置隐身**：当仅存在 1 个工作区时，控制台全局隐藏域筛选器、域徽标与按域分组；「隔离工作区」面板展示引导说明与「新建隔离工作区」按钮；「数据源」面板隐藏归属工作区选择器与微信路由编辑。
+- **数据源一级化（`SourcesConfigPanel`）**：
+  - 支持新增 `feishu`、`wecom`、`github`、`cnb`、`gitlab`、`dingtalk`、`mail` 等连接器，自动探测本机 CLI 与 Keychain 凭据状态（`GET /api/sources/discover`）。
+  - 多工作区模式下支持将连接器分配或迁移至指定工作区（已保存连接迁移需二次确认），并管理微信路由规则与敏感会话黑名单（`deny_chats` / `mention_only_chats`）。
+- **工作区管理与合并（`WorkspacesConfigPanel`）**：
+  - 新增/编辑工作区时校验 ID 规则与保留字，支持切换 `strict` / `normal` 隔离级别；修改默认工作区或删除工作区均通过 `ConfirmDialog` 二次确认，删除支持 Toast 撤销。
+  - 非默认且已保存的工作区支持通过 `WorkspaceMergeDialog` 合并到其他工作区。
+- **统一草稿与保存栏（`ConfigDraftProvider`）**：`sources` 与 `workspaces` 共享草稿上下文，仅在存在未保存修改或保存报错时显示底部 `ConfigSaveBar`（无脏改时隐藏）；侧栏与设置分区显示未保存圆点提示。
+
+### 验证锚点
+- **源码锚点**：`web/src/components/SettingsModal.tsx`、`web/src/components/settings/ConfigDraftProvider.tsx`、`web/src/components/settings/SourcesConfigPanel.tsx`、`web/src/components/settings/WorkspacesConfigPanel.tsx`。
+- **API 锚点**：
+  - `GET /api/config`：返回 `200`，包含 `domains`、`connections`、`collector_schema`、`reserved_ids`、`usage`。
+  - `GET /api/rules`：返回 `200`，返回微信路由与隐私规则。
+  - `GET /api/sources/discover`：返回 `200`，返回本机 CLI/环境探测结果。
+- **DOM / 行为锚点**：
+  - 打开设置弹窗并依次切换到「数据源（`sources`）」与「隔离工作区（`workspaces`）」后，可见连接器卡片（`[data-connection-card]`）、微信源区块（`[data-wechat-source]`）与工作区卡片（`[data-domain-card]`），且 `Esc` 关闭弹窗正常、无控制台报错。
+
+---
+
+## 5. 任务会话审批与详情
+
+### 入口
+- **审批卡片入口**：在 Ask Zeno 对话流、Today 工作台或任务组卡片中渲染的 `SessionApprovalCard`（`web/src/components/SessionApprovalCard.tsx`）。
+- **详情抽屉入口**：点击审批卡片上的详情/进度入口，打开 `SessionDetailDrawer`（`web/src/components/SessionDetailDrawer.tsx`），支持抽屉与宽屏弹窗形态切换。
+- **相关设置入口**：「设置 → 编程闭环（`coding`）」中的工作树清单（`WorktreeInventory`）与运行器配置（`CodingLoopPanel`）。
+
+### 预期行为
+- **人机审批门禁（`SessionApprovalCard`）**：
+  - 展示提案状态（`pending`、`auto_waiting`、`auto_queued`、`spawn_queued`、`executing`、`live_running`、`executed`、`failed`、`rejected`、`expired`）。
+  - 批准前允许审阅并修改标题、提示词、目标工作区（已登记仓库 + 可选 Git worktree 分支 / 自定义目录 / 卡片专属 `session_dir`）、执行器与模型（`RunnerModelPicker`）、验收标准（`AcceptanceEditor`）、输入附件（`InputsEditor`）以及是否开启设计先行门禁（`designFirst`）。
+  - 属于任务组且被挂起（`groupMember.held`）的卡片不单独展示批准按钮，由父级 `TaskGroupCard` 统一触发。
+  - 仅在用户显式点击批准后才会实际启动后台执行器或变更工作树；运行中支持取消/停止与外部打开。
+- **实时详情与交付物（`SessionDetailDrawer` + `TaskDeliveryPanel`）**：
+  - 通过 `GET /api/proposals/session/stream`（SSE）持续订阅运行快照与结构化工具步事件（`read` / `write` / `think` / 命令执行及实时计时器），降级支持轮询 `/api/proposals/session/status` 与 `/api/proposals/session/events`。
+  - 会话终态后展示总结与产物清单，附件下载走 `/api/deliverables/<domain>/<proposal_id>/<index>`（按域与索引强校验并强制 `Content-Security-Policy: sandbox`）。
+
+### 验证锚点
+- **源码锚点**：`web/src/components/SessionApprovalCard.tsx`、`web/src/components/SessionDetailDrawer.tsx`、`web/src/components/TaskSessionSections.tsx`、`web/src/components/CodingLoopPanel.tsx`、`web/src/components/WorktreeInventory.tsx`。
+- **API 锚点**：
+  - `GET /api/proposals`：返回 `200`，返回提案列表对象。
+  - `GET /api/runners` & `GET /api/runners/models`：返回 `200`，返回已注册执行器与模型列表。
+  - `GET /api/worktrees`：返回 `200`，返回托管 Git worktree 清单。
+- **DOM / 行为锚点**：
+  - 打开「设置 → 编程闭环」无报错；有提案数据时审批卡状态徽标、工作区选择与详情抽屉可正常打开关闭，SSE 断连或无活动会话时优雅降级不抛未捕获异常。
+
+---
+
+## 6. 运行状态与健康横幅
+
+### 入口
+- **顶栏告警角标（`DomainScopeBar`）**：当 `data.health.alerts` 非空时，桌面与移动端顶栏自动显示告警计数按钮（错误为红色、警告为琥珀色），点击弹出告警摘要并支持一键跳入状态面板。
+- **设置 → 运行状态（`status`）**：点击侧栏同步/状态区域或「设置 → 运行状态」进入 `StatusPanel`（`web/src/components/StatusPanel.tsx`），包含三个子 Tab：`overview`（总览）、`schedules`（定时与提醒节奏）、`system`（守护进程与日志）。
+
+### 预期行为
+- **健康横幅（`HealthBanner`）**：无告警时返回 `null` 不占位；存在告警时按严重级别排序（`error` 优先于 `warn`），展示时间戳及大脑最近一次成功运行时间（`brain.last_ok_at`）。
+- **状态总览与手动操作（`StatusPanel`）**：
+  - `overview`：展示各工作区信源（飞书、企业微信、GitHub/GitLab/CNB、邮箱、微信）采集状态与最近同步时间；支持手动触发同步（`POST /api/sync`）、AI 分拣/预筛 dry-run、补抓与提醒/清理任务，并展示命令输出预览。
+  - `schedules`：配置提醒轮询开关、间隔分钟数、最低提醒级别与免打扰静音时段；存在未保存改动时通过 `statusDirty` 在侧栏和设置导航标红点。
+  - `system`：展示后台守护进程（`daemons`）运行态、事件日志（`event_log`）与飞书/企微流日志，支持按通道筛选、关键词搜索与一键复制。
+
+### 验证锚点
+- **源码锚点**：`web/src/components/HealthBanner.tsx`、`web/src/components/SidebarParts.tsx`（`DomainScopeBar` 告警角标）、`web/src/components/StatusPanel.tsx`。
+- **API 锚点**：
+  - `GET /api/health`：返回 `200`，`{"ok": true, "time": "<RFC3339>"}`。
+  - `GET /api/overview`：返回 `200`，包含 `health`、`sync_status`、`daemons`、`schedules`、`event_log`。
+  - `GET /api/schedules`：返回 `200`，返回当前调度配置与 `event_state`。
+  - `GET /api/settings/runtime` & `GET /api/settings/info`：返回 `200`，返回运行态基础信息。
+- **DOM / 行为锚点**：
+  - Demo 模式下访问 `/` 与打开「设置 → 运行状态」三个子 Tab 均正常渲染；不存在真实外部采集器错误时顶部不误报阻塞型错误横幅，日志区可正常过滤且无控制台报错。

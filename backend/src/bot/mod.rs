@@ -70,11 +70,10 @@ fn push_feishu_profiles(val: &Value, loc: &str, out: &mut Vec<(String, String)>)
 fn collector_feishu_profiles(root: &Path) -> Vec<(String, String)> {
     let mut out = vec![];
     let sources = util::read_json_opt(&root.join("config/sources.json")).ok().flatten().unwrap_or(Value::Null);
-    for (dom, section) in sources["domains"].as_object().into_iter().flatten() {
-        for (key, col) in section.as_object().into_iter().flatten() {
-            if key.to_lowercase().starts_with("feishu") || col["type"] == "feishu" || col["kind"] == "feishu" {
-                push_feishu_profiles(col, &format!("sources.json 域「{dom}」的 {key} 采集器"), &mut out);
-            }
+    for e in crate::sources::raw_entries(&sources) {
+        let (dom, key, col) = (e.workspace, e.kind, &e.config);
+        if key.to_lowercase().starts_with("feishu") || col["type"] == "feishu" || col["kind"] == "feishu" {
+            push_feishu_profiles(col, &format!("sources.json 域「{dom}」的 {key} 采集器"), &mut out);
         }
     }
     let events = util::read_json_opt(&root.join("config/events.json")).ok().flatten().unwrap_or(Value::Null);
@@ -332,7 +331,7 @@ mod tests {
     #[test]
     fn profile_conflict_blocks_collector_and_stream_profiles() {
         let root = util::test_root();
-        util::write_json(&root.path().join("config/sources.json"), &json!({"domains": {"work": {"feishu": {"enabled": false, "profile": "work_app"}}}})).unwrap();
+        util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "work-feishu", "kind": "feishu", "workspace": "work", "config": {"profile": "work_app"}}]})).unwrap();
         util::write_json(&root.path().join("config/events.json"), &json!({"feishu_streams": [{"domain": "work", "profile": "stream_app", "event_key": "im.message.receive_v1"}]})).unwrap();
         assert!(profile_conflict(root.path(), "personal_bot").is_none() && profile_conflict(root.path(), "").is_none());
         assert!(profile_conflict(root.path(), "work_app").unwrap().contains("sources.json"));

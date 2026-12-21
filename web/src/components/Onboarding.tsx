@@ -90,7 +90,8 @@ function CommandLine({ command }: { command: string }) {
 type EngineTab = "cli" | "fast";
 
 /**
- * Minimal first-run welcome: pick a local chat CLI or API / Ollama and jump straight into Zeno.
+ * Minimal first-run welcome: pick a local chat CLI or API / Ollama and land straight on a usable Today view
+ * (the built-in default domain needs no setup).
  */
 export function WelcomePanel({
   open, isDesktop = false, firstRun = true, onStartChatSetup, onOpenManualSettings, onDismiss, onHide, onToast,
@@ -466,7 +467,7 @@ export function WelcomePanel({
               disabled={loading || (engineTab === "cli" && installedChatClis.length === 0)}
               onClick={() => void handleSaveAndContinue()}
             >
-              {saving ? t.saving : firstRun ? t.startChat : t.saveOnly}
+              {saving ? t.saving : firstRun ? t.getStarted : t.saveOnly}
             </Button>
 
             <div className="flex items-center justify-between gap-2 text-xs text-stone-400">

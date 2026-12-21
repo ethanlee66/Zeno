@@ -136,7 +136,9 @@ fn check_evidence(refs: &[EvidenceRef], corpus: &Corpus) -> std::result::Result<
 
 /// Validates every model op for `domain` against the corpus and the memory lines shown to the model.
 pub fn check(root: &Path, domain: &str, ops: &[Value], corpus: &Corpus, lines: &[Fact], cfg: &MemoryConfig, today: NaiveDate) -> Checked {
-    let scope = Scope::Domain(domain.into());
+    // The pool's dream writes the global `memory` file (global guard and evidence rules apply).
+    let (scope_name, target) = policy::write_target(root, domain);
+    let scope = if target == "memory" { Scope::Global } else { Scope::Domain(scope_name) };
     let mut out = Checked { model_ops: ops.len(), ..Default::default() };
     for v in ops {
         if v.get("by").is_some() || v.get("origin").is_some() { out.claimed_origin += 1; }
@@ -146,7 +148,7 @@ pub fn check(root: &Path, domain: &str, ops: &[Value], corpus: &Corpus, lines: &
         let id = op_id(&op);
         let refs = match &op { MemoryOp::Touch { .. } => evidence_of(v), _ => op.evidence().to_vec() };
         if let Err(reason) = check_evidence(&refs, corpus) { out.drops.push(dropped(reason, id)); continue; }
-        let reviewed = match review::prepare(root, &scope, "domain_memory", vec![op]) {
+        let reviewed = match review::prepare(root, &scope, target, vec![op]) {
             Ok(mut r) if r.len() == 1 => r.remove(0),
             Ok(_) => { out.drops.push(dropped(INVALID, id)); continue; }
             Err(e) => { out.drops.push(dropped(classify(&e), id)); continue; }

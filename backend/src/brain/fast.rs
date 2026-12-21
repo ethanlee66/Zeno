@@ -15,7 +15,7 @@ use std::{
 
 pub const FAST_PROVIDERS: &[&str] = &["openai_compatible", "anthropic", "gemini", "ollama"];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ChatToolDef { pub name: String, pub description: String, pub parameters: Value }
 
 #[derive(Clone, Debug)]
@@ -545,7 +545,13 @@ pub(crate) mod test_support {
     }
 
     pub fn sse(events: &[serde_json::Value]) -> String {
-        events.iter().map(|e| format!("data: {e}\n\n")).collect()
+        let mut out: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+        if !events.iter().any(|e| e["choices"].as_array().is_some_and(|choices| choices.iter().any(|c| !c["finish_reason"].is_null()))) {
+            let reason = if events.iter().any(|e| e["choices"].as_array().is_some_and(|choices| choices.iter().any(|c| c["delta"]["tool_calls"].is_array()))) { "tool_calls" } else { "stop" };
+            out.push_str(&format!("data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"{reason}\"}}]}}\n\n"));
+        }
+        out.push_str("data: [DONE]\n\n");
+        out
     }
 }
 

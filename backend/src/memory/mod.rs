@@ -16,7 +16,9 @@ pub mod review;
 pub use facts::{Entity, EvidenceRef, Fact, FactKind, MemoryOp, Origin, Scope, split_legacy_date, split_tokens};
 pub use checkup::{ArchiveDraft, CheckupReport};
 pub use files::{global_decisions_text, global_memory_text, index_files, read_domain_raw, scoped_read_paths, soul_text, starter_files, target_rel};
-pub use policy::{check_duplicate, check_focus, proposal_target, resolve_scope};
+/// Building blocks of `domain_merge` (a workspace merged into another space).
+pub use files::{domain_has_memory, pool_legacy_exists, Guard, HeldLine, PoolMergePlan, apply_pool_merge, domain_memory_rels, plan_domain_into_domain, plan_domain_into_global};
+pub use policy::{check_duplicate, check_focus, is_pool, pool_domain, pool_id, proposal_target, resolve_scope, write_target};
 pub use config::{MemoryConfig, load as load_config};
 pub use retrieve::{ChatMemory, Scenario, get_for_mcp, inject_chat, inject_draft, inject_patrol, inject_preexec, inject_session, inject_triage, pinned_profile, prompt_fragments, relevant, tokens};
 
@@ -81,9 +83,10 @@ pub struct PageView {
     pub linked: bool,
 }
 
-/// Entity pages of a canonical domain.
+/// Entity pages of a canonical domain; the pool's (and `global`'s) are the global layer's `memory/people|projects/`.
 pub fn list_pages(root: &Path, domain: &str) -> Vec<PageView> {
-    let Some((_, t)) = files::scope_targets(Some(domain)).into_iter().next() else { return vec![] };
+    let global = domain == "global" || pool_id(root).as_deref() == Some(domain);
+    let Some((_, t)) = files::scope_targets((!global).then_some(domain)).into_iter().next() else { return vec![] };
     let b = files::read_bundle(root, &t);
     let links: Vec<String> = facts::parse(b.main(), "", domain).iter().filter_map(|f| facts::page_link(&f.text).map(|(k, _)| k.to_string())).collect();
     b.docs[1..].iter().filter_map(|d| {
@@ -93,11 +96,16 @@ pub fn list_pages(root: &Path, domain: &str) -> Vec<PageView> {
     }).collect()
 }
 
-/// Every line of a scope's memory files (global: MEMORY / DECISIONS / SOUL; domain: its file then its entity pages),
-/// optionally with archived lines.
+/// Every line of a scope's memory files (global: MEMORY with the global entity pages, DECISIONS, SOUL; domain: its
+/// file then its entity pages), optionally with archived lines. `Scope::Domain(<pool>)` (e.g. the pool's Obsidian
+/// view) lists the pool's part of the global layer: `memory` lines not attributed to another domain and the global
+/// entity pages.
 pub fn list_facts(root: &Path, scope: &Scope, include_archived: bool) -> Vec<FactView> {
-    let domain = match scope { Scope::Global => None, Scope::Domain(d) => Some(d.as_str()) };
     let today = chrono::Local::now().date_naive();
+    if let Scope::Domain(d) = scope && pool_id(root).as_deref() == Some(d.as_str()) {
+        return files::global_memory_lines(root).into_iter().map(|f| view("memory", f, false, "", today)).collect();
+    }
+    let domain = match scope { Scope::Global => None, Scope::Domain(d) => Some(d.as_str()) };
     let mut out = vec![];
     for (target, t) in files::scope_targets(domain) {
         for d in files::read_bundle(root, &t).docs {
@@ -145,14 +153,30 @@ fn parse_until(raw: &str) -> Result<Option<String>> {
     }
 }
 
-/// Domain-guard hits on owner text become warnings: the owner may write anything, but should know.
-fn guard_warnings(root: &Path, scope: &str, text: &str) -> Vec<String> {
-    let hits = domain_guard::check(root, scope, &[text]).unwrap_or_default();
+/// Domain-guard hits on owner text become warnings: the owner may write anything, but should know. A guard that
+/// cannot run (e.g. a malformed `config/domain_guard.json`) refuses the edit (fail closed).
+fn guard_warnings(root: &Path, scope: &str, text: &str) -> Result<Vec<String>> {
+    let hits = domain_guard::check(root, scope, &[text])?;
     let reg = Todos::new(root).registry().ok();
-    hits.iter().map(|h| {
+    Ok(hits.iter().map(|h| {
         let label = reg.as_ref().and_then(|r| r.domains.iter().find(|d| d.id == h.domain)).map_or(h.domain.as_str(), |d| d.label.as_str());
         format!("内容含「{label}」域的标识「{}」，已按主人直改写入；请确认没有串域", h.term)
-    }).collect()
+    }).collect())
+}
+
+/// A line restored into a global file must pass the global guard like any other global write (e.g. a line the pool
+/// merge archived because it names several strict workspaces). `scoped`: it lands in the main `MEMORY.md` /
+/// `DECISIONS.md`, whose readers re-scope a line to the workspace its `[tag]` or bold lead names (`policy::attribute`),
+/// so it is checked as that workspace's; on a global entity page or in the persona it is read by every session and
+/// checked as global. A hit or a guard that cannot run refuses.
+fn guard_restore(root: &Path, line: &review::LineRef, scoped: bool) -> Result<()> {
+    let tag = line.tag.as_deref().map(|t| t.trim().trim_start_matches('[').trim_end_matches(']').to_lowercase());
+    let attributed = scoped.then(|| policy::attribute(&policy::domain_names(root), tag.as_deref(), &line.text)).flatten();
+    let target = attributed.unwrap_or_else(|| "global".into());
+    let hits = domain_guard::check(root, &target, &[&line.text])?;
+    if hits.is_empty() { return Ok(()); }
+    domain_guard::log_refusal(root, "memory_restore", &target, &hits);
+    Err(crate::i18n::t(root, "err.memory_restore_guard", &[("hits", &domain_guard::describe_hits(root, &hits))]))
 }
 
 /// Owner direct edit (W2): no proposal and no origin matrix (the owner is the source, `by:owner`); the file and its
@@ -176,7 +200,7 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
             let kind = parse_kind(e.kind.as_deref())?.unwrap_or(FactKind::Fact);
             let until = parse_until(e.until.as_deref().unwrap_or(""))?;
             check_duplicate(root, &scope, &text)?;
-            warnings = guard_warnings(root, scope_name(&scope), &text);
+            warnings = guard_warnings(root, scope_name(&scope), &text)?;
             files::edit_bundle(root, &t, "memory-owner", |b, _| {
                 b.with_ids();
                 out_id = files::unique_id(&text, &b.ids());
@@ -191,7 +215,7 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
             let text = e.text.as_deref().map(|x| review::clean_text(x, max)).transpose()?;
             let kind = parse_kind(e.kind.as_deref())?;
             let until = e.until.as_deref().map(parse_until).transpose()?;
-            if let Some(x) = &text { warnings = guard_warnings(root, scope_name(&scope), x); }
+            if let Some(x) = &text { warnings = guard_warnings(root, scope_name(&scope), x)?; }
             files::edit_bundle(root, &t, "memory-owner", |b, _| {
                 b.with_ids();
                 let (di, line) = review::find_in(b, &id).ok_or_else(|| missing(&id))?;
@@ -199,7 +223,7 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
                 (meta.origin, meta.seen) = (Some(Origin::Owner), Some(today.clone()));
                 if let Some(k) = kind { meta.kind = Some(k); }
                 if let Some(u) = until { meta.until = u; }
-                let body = text.clone().unwrap_or(line.text.clone());
+                let body = line.tagged(text.as_deref().unwrap_or(&line.text));
                 b.docs[di].text = review::set_line(&b.docs[di].text, line.idx, Some(&review::render(&line.indent, &body, &meta)));
                 Ok(())
             })?;
@@ -210,7 +234,7 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
             files::edit_bundle(root, &t, "memory-owner", |b, arch| {
                 b.with_ids();
                 let (di, line) = review::find_in(b, &id).ok_or_else(|| missing(&id))?;
-                let archived = review::render("", &line.text, &Meta { page: b.docs[di].page.clone(), ..line.meta.clone() });
+                let archived = review::render("", &line.tagged(&line.text), &Meta { page: b.docs[di].page.clone(), ..line.meta.clone() });
                 b.docs[di].text = review::set_line(&b.docs[di].text, line.idx, None);
                 *arch = files::archive_append(&t, arch, target, &archived);
                 Ok(())
@@ -224,11 +248,13 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
                 if review::find_in(b, &id).is_some() { return Err(format!("条目 mem:{id} 已在记忆中")); }
                 let mut line = review::find_line(arch, &id).ok_or_else(|| format!("归档中没有条目 mem:{id}"))?;
                 // Lines archived from an entity page go back to that page while it exists, else to the domain file.
-                match line.meta.page.take().and_then(|k| b.page(&k)) {
-                    Some(pi) => { let d = &mut b.docs[pi]; d.text = format!("{}\n{}\n", d.text.trim_end(), review::render("", &line.text, &line.meta)); }
+                let page = line.meta.page.take().and_then(|k| b.page(&k));
+                if scope == Scope::Global { guard_restore(root, &line, page.is_none() && target != "soul")?; }
+                match page {
+                    Some(pi) => { let d = &mut b.docs[pi]; d.text = format!("{}\n{}\n", d.text.trim_end(), review::render("", &line.tagged(&line.text), &line.meta)); }
                     None => {
                         let sec = section.unwrap_or(line.meta.kind.unwrap_or(FactKind::Fact).section());
-                        b.docs[0].text = files::append_to_section(b.main(), sec, &review::render("", &line.text, &line.meta));
+                        b.docs[0].text = files::append_to_section(b.main(), sec, &review::render("", &line.tagged(&line.text), &line.meta));
                     }
                 }
                 *arch = review::set_line(arch, line.idx, None);
@@ -237,15 +263,16 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
             out_id = id;
         }
         EditAction::Split => {
-            if t.domain.is_none() { return Err("全局记忆没有实体页，拆分只适用于域记忆".into()); }
+            if t.pages.is_none() { return Err("全局人格与决策没有实体页，拆分只适用于域记忆与全局 memory".into()); }
             let entity = e.kind.as_deref().and_then(Entity::parse).ok_or("拆分需要 kind = person | project")?;
             let title = review::clean_text(e.title.as_deref().unwrap_or(""), max)?;
             let summary = e.text.as_deref().map(|x| x.trim()).filter(|x| !x.is_empty()).map(|x| review::clean_text(x, max)).transpose()?.unwrap_or_default();
             let ids: Vec<String> = e.ids.iter().map(|i| i.trim().trim_start_matches("mem:").to_lowercase()).filter(|i| !i.is_empty()).collect();
-            warnings = guard_warnings(root, scope_name(&scope), &format!("{title} {summary}"));
+            warnings = guard_warnings(root, scope_name(&scope), &format!("{title} {summary}"))?;
             files::edit_bundle(root, &t, "memory-owner", |b, _| {
                 b.with_ids();
-                let s = review::Split { entity, title: &title, slug: e.slug.as_deref(), ids: &ids, hashes: &[], summary: &summary };
+                let held = files::attributed_ids(root, t.domain.as_deref(), b.main());
+                let s = review::Split { entity, title: &title, slug: e.slug.as_deref(), ids: &ids, hashes: &[], summary: &summary, held: &held };
                 out_id = review::split(b, &s, Some(Origin::Owner), &today, max).map_err(|(_, err)| err)?;
                 Ok(())
             })?;
@@ -260,7 +287,7 @@ pub fn facts_api(root: &Path, domain: &str, include_archived: bool) -> Result<Re
     let scope = match resolve_scope(root, domain) { Ok(sc) => sc, Err(e) => return Ok(reply_err(400, e)) };
     let b = load_config(root).budgets;
     let chars = match &scope { Scope::Domain(d) => read_domain_raw(root, d).chars().count(), Scope::Global => 0 };
-    let pages = match &scope { Scope::Domain(d) => list_pages(root, d), Scope::Global => vec![] };
+    let pages = list_pages(root, scope_name(&scope));
     Ok((200, json!({
         "ok": true, "scope": scope_name(&scope), "facts": list_facts(root, &scope, include_archived),
         "chars": chars, "max_chars": b.domain_file_max_chars, "pages": pages, "page_max_chars": b.entity_page_max_chars,
@@ -310,6 +337,36 @@ pub fn config_save_api(root: &Path, body: &Value) -> Result<Reply> {
     })
 }
 
+/// `zeno-runtime memory-merge-pool`: merges the default pool's legacy domain memory into the global layer (lines naming
+/// strict workspaces go to that workspace or the archive, see `files::plan_domain_into_global`) and removes the
+/// legacy files. Returns the rendered plan (dry-run by default); writes only when `apply`, after backing up every
+/// touched file. `zeno-server` runs the same merge at start ([`merge_pool_at_start`]).
+pub fn merge_pool(root: &Path, apply: bool) -> Result<String> {
+    let now = chrono::Local::now();
+    let plan = files::plan_pool_merge(root, &now.format("%Y-%m-%d").to_string())?;
+    let mut out = plan.render();
+    if !apply && !plan.is_empty() { out.push_str("（预演：未写入任何文件；确认后加 --apply 执行）\n"); }
+    if apply && !plan.is_empty() {
+        let backup = files::apply_pool_merge(root, &plan, &now.format("%Y%m%d-%H%M%S").to_string())?;
+        out.push_str(&format!("已写入；原文件备份于 {}\n", backup.display()));
+    }
+    Ok(out)
+}
+
+/// Server-start pool merge: a no-op (the registry plus a few `stat`s, no log line) without a pool or without legacy
+/// pool files; otherwise plans and applies [`merge_pool`]'s merge (backup under `state/backups/memory-merge-pool-*`)
+/// and returns log lines with counts only — never memory text. A registry that does not load is an error (the caller
+/// warns), never a silent "no pool".
+pub fn merge_pool_at_start(root: &Path) -> Result<Vec<String>> {
+    let Some(pool) = pool_domain(&Todos::new(root).registry()?) else { return Ok(vec![]) };
+    if !files::pool_legacy_exists(root, &pool) { return Ok(vec![]); }
+    let now = chrono::Local::now();
+    let plan = files::plan_pool_merge(root, &now.format("%Y-%m-%d").to_string())?;
+    if plan.is_empty() { return Ok(vec![]); }
+    let backup = files::apply_pool_merge(root, &plan, &now.format("%Y%m%d-%H%M%S").to_string())?;
+    Ok(vec![plan.summary(), format!("  原文件已备份到 {}", backup.display())])
+}
+
 /// `zeno-runtime memory-migrate`: returns the rendered diff; writes (with backup) only when `apply`.
 pub fn migrate(root: &Path, apply: bool) -> Result<String> {
     let now = chrono::Local::now();
@@ -333,6 +390,33 @@ mod tests {
     }
     fn backups(r: &Path) -> usize {
         std::fs::read_dir(r.join("state/backups")).map_or(0, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("memory-owner-")).count())
+    }
+
+    #[test]
+    fn rewriting_a_global_line_keeps_its_workspace_tag() {
+        use review::{Outcome, ReviewOp};
+        let root = crate::testkit::root_with_domains(json!([{"id": "personal", "label": "个人", "is_default": true}, {"id": "lab", "label": "Lab", "isolation": "strict"}]));
+        let r = root.path();
+        let id = "0d000001";
+        util::atomic_write(&r.join("memory/MEMORY.md"), format!("# Zeno 长期记忆\n\n## 人物\n\n- [lab] **张三**：负责实验 `mem:{id}` `kind:person` `by:owner` `seen:2026-12-01`\n").as_bytes()).unwrap();
+        let scope_of = || files::load_all(r).into_iter().find(|f| f.id.as_deref() == Some(id)).map(|f| (f.domain, f.text));
+        let file = || util::read_text(&r.join("memory/MEMORY.md")).unwrap();
+        let apply = |op: MemoryOp| review::apply(r, "global", "memory", "", &[("op".into(), ReviewOp { op, by: Some(Origin::Owner) })]).unwrap().results[0].outcome;
+        let hash = || facts::text_hash(&scope_of().unwrap().1, Some(FactKind::Person));
+
+        // Review: Touch and Replace.
+        assert_eq!(apply(MemoryOp::Touch { id: id.into(), seen: "2026-12-20".into(), add_src: vec![] }), Outcome::Approved);
+        assert_eq!(scope_of(), Some(("lab".into(), "**张三**：负责实验".into())), "touch: {}", file());
+        assert_eq!(apply(MemoryOp::Replace { id: id.into(), base_text_hash: hash(), text: "**张三**：负责实验与采购".into(), evidence: vec![], reason: String::new() }), Outcome::Approved);
+        assert_eq!(scope_of(), Some(("lab".into(), "**张三**：负责实验与采购".into())), "replace: {}", file());
+        // Owner edits: Replace, then Archive → Restore.
+        owner_edit(r, &edit("global", "memory", EditAction::Replace, Some(id), Some("**张三**：负责实验室采购"))).unwrap();
+        assert_eq!(scope_of(), Some(("lab".into(), "**张三**：负责实验室采购".into())), "owner replace: {}", file());
+        owner_edit(r, &edit("global", "memory", EditAction::Archive, Some(id), None)).unwrap();
+        assert_eq!(scope_of(), None);
+        owner_edit(r, &edit("global", "memory", EditAction::Restore, Some(id), None)).unwrap();
+        assert_eq!(scope_of(), Some(("lab".into(), "**张三**：负责实验室采购".into())), "restore: {}", file());
+        assert!(file().contains("- [lab] **张三**：负责实验室采购 `mem:0d000001`"), "{}", file());
     }
 
     #[test]
@@ -390,6 +474,44 @@ mod tests {
     }
 
     #[test]
+    fn restoring_into_global_memory_runs_the_domain_guard() {
+        let root = domain_guard::tests::guard_root();
+        let r = root.path();
+        // The pool merge archives a line naming two strict workspaces in the global archive.
+        util::atomic_write(&r.join(domain_memory_rels("personal")[0].as_str()), "## 事实\n\n- Acme 和 Sidekick 合办年会 `mem:0f000001`\n- 周末不安排工作 `mem:0f000002`\n".as_bytes()).unwrap();
+        let plan = files::plan_pool_merge(r, "2026-12-21").unwrap();
+        files::apply_pool_merge(r, &plan, "test").unwrap();
+        let (mem, garch) = (|| util::read_text(&r.join(target_rel(r, "memory", "global").unwrap())).unwrap(), || util::read_text(&r.join("memory/archive/global.md")).unwrap_or_default());
+        assert!(garch().contains("合办年会 `mem:0f000001`") && !mem().contains("合办年会"), "{}", garch());
+        let err = owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000001"), None)).unwrap_err();
+        assert!(err.contains("Acme") && err.contains("Sidekick"), "{err}");
+        assert!(garch().contains("合办年会 `mem:0f000001`") && !mem().contains("合办年会"), "nothing moved");
+        assert_eq!(edit_api(r, &json!({"scope": "global", "action": "restore", "id": "0f000001"})).unwrap().0, 400);
+        // A clean archived line restores; a guard that cannot run refuses.
+        owner_edit(r, &edit("global", "memory", EditAction::Archive, Some("0f000002"), None)).unwrap();
+        std::fs::write(r.join(domain_guard::CONFIG_FILE), "{").unwrap();
+        assert!(owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000002"), None)).unwrap_err().contains(domain_guard::CONFIG_FILE));
+        std::fs::remove_file(r.join(domain_guard::CONFIG_FILE)).unwrap();
+        owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000002"), None)).unwrap();
+        assert!(mem().contains("周末不安排工作 `mem:0f000002`"));
+        // A bold lead scopes a line to its workspace only in the main MEMORY.md: restored onto a global entity page or
+        // into the persona it would be read by every session, so it is checked as global there.
+        util::atomic_write(&r.join("memory/people/lao-zhang.md"), "# 老张\n\n- 邻居 `mem:0f000009` `kind:person`\n".as_bytes()).unwrap();
+        let arch = format!("{}\n## memory\n\n- **Acme** 的老张周五值班 `mem:0f000003` `kind:person` `page:people/lao-zhang`\n\n## soul\n\n- **Acme** 内部口径先报结论 `mem:0f000004` `kind:pref`\n", garch().trim_end());
+        util::atomic_write(&r.join("memory/archive/global.md"), arch.as_bytes()).unwrap();
+        assert!(owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000003"), None)).unwrap_err().contains("Acme"));
+        assert!(owner_edit(r, &edit("global", "soul", EditAction::Restore, Some("0f000004"), None)).unwrap_err().contains("Acme"));
+        assert!(!util::read_text(&r.join("memory/people/lao-zhang.md")).unwrap().contains("值班"));
+        // In the main file the same bold lead scopes the line to `work`, as reads do: checked as work's, so restored.
+        owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000004"), None)).unwrap();
+        assert!(mem().contains("**Acme** 内部口径先报结论"));
+        // Restoring into a workspace's own memory is not a global write: unaffected.
+        let out = owner_edit(r, &edit("work", "", EditAction::Append, None, Some("Sidekick 的人来 Acme 开会"))).unwrap();
+        owner_edit(r, &edit("work", "", EditAction::Archive, Some(&out.id), None)).unwrap();
+        owner_edit(r, &edit("work", "", EditAction::Restore, Some(&out.id), None)).unwrap();
+    }
+
+    #[test]
     fn api_handlers_validate_scope_action_and_id() {
         let root = domain_guard::tests::guard_root();
         let r = root.path();
@@ -408,6 +530,10 @@ mod tests {
         let (_, listed) = facts_api(r, "work", false).unwrap();
         assert_eq!((listed["facts"][0]["id"].as_str(), listed["facts"][0]["kind"].as_str(), listed["facts"][0]["by"].as_str()), (out["id"].as_str(), Some("person"), Some("owner")));
         assert_eq!(checkup_api(r).unwrap().1["report"], Value::Null);
+        // A malformed guard config refuses the owner's edit (fail closed) instead of dropping the warnings.
+        std::fs::write(r.join(domain_guard::CONFIG_FILE), "{").unwrap();
+        let (code, out) = post(json!({"scope": "work", "action": "append", "text": "王五负责测试", "kind": "person"}));
+        assert!(code == 400 && out["error"].as_str().is_some_and(|e| e.contains(domain_guard::CONFIG_FILE)), "{out}");
     }
 
     #[test]
@@ -420,7 +546,8 @@ mod tests {
         assert_eq!(post(json!({"scope": "work", "action": "split", "title": "张三", "kind": "person"})).0, 400, "ids required");
         assert_eq!(post(json!({"scope": "work", "action": "split", "ids": [a], "title": "张三", "kind": "fact"})).0, 400);
         assert_eq!(post(json!({"scope": "work", "action": "split", "ids": [a], "title": "张三", "kind": "person", "slug": "../x"})).0, 400);
-        assert_eq!(post(json!({"scope": "global", "action": "split", "ids": [a], "title": "张三", "kind": "person"})).0, 400);
+        assert_eq!(post(json!({"scope": "global", "action": "split", "ids": [a], "title": "张三", "kind": "person"})).0, 404, "global memory has pages too; the id is not there");
+        assert_eq!(post(json!({"scope": "global", "target": "soul", "action": "split", "ids": [a], "title": "张三", "kind": "person"})).0, 400, "the persona has no pages");
         assert_eq!(post(json!({"scope": "work", "action": "split", "ids": [facts::mem_id("汇报先给结论")], "title": "x", "kind": "person"})).0, 400);
         let (code, out) = post(json!({"scope": "work", "action": "split", "ids": [format!("mem:{a}"), b], "title": "张三", "kind": "person", "text": "前端负责人", "slug": "zhang-san"}));
         assert_eq!((code, out["id"].as_str()), (200, Some("people/zhang-san")), "{out}");

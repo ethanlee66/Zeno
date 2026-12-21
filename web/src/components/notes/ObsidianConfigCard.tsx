@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { BookMarked, ChevronDown, ChevronRight, FolderOpen, RefreshCw } from "lucide-react";
-import { DOM_CLS, domStyle, useDomains } from "../../domains";
+import { DOM_CLS, domStyle, isSingleSpace, useDomains } from "../../domains";
 import { useT } from "../../i18n";
 import {
   DEFAULT_DOMAIN_NOTES, exportNotesMemoryView, fetchNotesConfig, pickLocalDirectory, saveNotesConfig,
@@ -12,7 +12,7 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import { FieldError } from "../FormBits";
 import { Badge, Button, Input, Skeleton, Switch, Tooltip } from "../ui";
 
-/** Settings → Domains & sources: per-domain independent Obsidian vault configuration card. */
+/** Settings → Sources: per-workspace Obsidian vault configuration card. */
 export function ObsidianConfigCard({ onToast }: { onToast: ToastFn }) {
   const domains = useDomains();
   const tn = useT().notes;
@@ -255,7 +255,7 @@ export function ObsidianConfigCard({ onToast }: { onToast: ToastFn }) {
                         </div>
                       );
                     })()}
-                    <p className="text-xs leading-relaxed text-stone-400">{tn.fields.rootDirHint}</p>
+                    <p className="text-xs leading-relaxed text-stone-400">{!isSingleSpace(domains.list) ? tn.fields.rootDirHint : tn.fields.rootDirHintSingle}</p>
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

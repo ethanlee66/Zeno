@@ -120,10 +120,8 @@ fn parse_git_remote(raw_url: &str) -> Option<(String, String)> {
 fn discover_git_remotes(root: &Path) -> Value {
     let mut scan_roots = vec![];
     let sdoc = util::read_json(&root.join("config/sources.json"));
-    for cols in sdoc["domains"].as_object().into_iter().flat_map(|m| m.values()) {
-        for cfg in cols.as_object().into_iter().flat_map(|m| m.values()) {
-            for r in git::roots(cfg) { push_unique(&mut scan_roots, r, usize::MAX); }
-        }
+    for e in crate::sources::raw_entries(&sdoc) {
+        for r in git::roots(&e.config) { push_unique(&mut scan_roots, r, usize::MAX); }
     }
     if let Ok(by_domain) = crate::projects::list_all_by_domain(root) {
         for item in by_domain.values().flatten() {
@@ -264,12 +262,36 @@ fn ok_connected(label: &str, user: &str) -> Http {
     (200, json!({"ok": true, "message": msg}))
 }
 
+/// `{connection_id, account_id?}` → the test body for that stored connection (`Err` = a 400 message).
+fn stored_connection_test(root: &Path, body: &Value) -> Result<std::result::Result<Value, String>> {
+    let id = s(&body["connection_id"]).trim().to_string();
+    let reg = crate::todos::Todos::new(root).registry()?;
+    let (_, conns) = crate::sources::load_connections(root, &reg)?;
+    let Some(c) = conns.into_iter().find(|c| c.id == id) else { return Ok(Err(format!("没有已保存的连接「{id}」（新连接请先保存）"))) };
+    if c.kind != "mail" { return Ok(Ok(json!({"type": c.kind, "config": c.config, "primary": c.primary}))); }
+    let mut account = s(&body["account_id"]).trim().to_string();
+    if account.is_empty() {
+        account = c.config["accounts"].as_array().and_then(|a| a.iter().find(|x| x["enabled"] != false).or_else(|| a.first())).map(|x| s(&x["id"])).unwrap_or_default();
+    }
+    if account.is_empty() { return Ok(Err(format!("连接「{id}」下没有可测试的邮箱账号"))); }
+    Ok(Ok(json!({"type": "mail", "domain": c.workspace, "account_id": account})))
+}
+
 pub fn test_collector(root: &Path, body: &Value) -> Result<Http> {
+    if body["connection_id"].as_str().is_some_and(|id| !id.trim().is_empty()) {
+        return match stored_connection_test(root, body)? {
+            Ok(test) => test_collector(root, &test),
+            Err(msg) => Ok(error(400, msg)),
+        };
+    }
     let kind = s(&body["type"]).trim().to_string();
-    // Mail tests one account: `account` / `account_id` (+ `domain`) or the legacy `config` object.
+    // Mail tests one account: `account` / `account_id` (+ `domain`).
     if kind == "mail" { return test_mail(root, body); }
     let cfg = &body["config"];
     if !cfg.is_object() { return Ok(error(400, "config 必须是对象")); }
+    // `primary: false` (an extra connection, stored or draft): only its own stored credential counts, never this
+    // machine's gh login / Git credential helper.
+    let machine_identity = body["primary"] != false;
     match kind.as_str() {
         "feishu" => {
             let profile = s(&cfg["profile"]).trim().to_string();
@@ -329,7 +351,10 @@ pub fn test_collector(root: &Path, body: &Value) -> Result<Http> {
             else { Ok(error(400, "未检测到 CNB Token（请存入钥匙串、配置环境变量或指定本地仓库）")) }
         }
         "github" => {
-            let Some(tok) = git::github_token(root, cfg) else {
+            let Some(tok) = git::github_token(root, cfg, machine_identity) else {
+                if !machine_identity {
+                    return Ok(error(400, "该连接尚未配置凭据：额外连接不会使用本机的 gh 登录，请为它单独授权（Device Flow）或写入 Token"));
+                }
                 return Ok(error(400, "未检测到 GitHub Token（可点击一键导入 gh 凭据、Device Flow 授权或写入钥匙串）"));
             };
             let (ok, _, user, err) = probe_git_user(cfg, "github", "", &tok)?;
@@ -375,7 +400,7 @@ fn mail_rate_key(acct: &Value) -> String {
 }
 
 /// Resolves the account to test: `account` (a draft object, optionally with `domain` for the default Keychain
-/// service), `domain` + `account_id` (a saved account from `sources.json`), or the legacy `config` object.
+/// service), or `domain` + `account_id` (a saved account from `sources.json`).
 fn mail_test_account(root: &Path, body: &Value) -> std::result::Result<Value, String> {
     let domain_raw = s(&body["domain"]).trim().to_string();
     let account_id = s(&body["account_id"]).trim().to_string();
@@ -384,12 +409,11 @@ fn mail_test_account(root: &Path, body: &Value) -> std::result::Result<Value, St
         if domain_raw.is_empty() { return Err("按账号 ID 测试时需要提供 domain".into()); }
         let reg = crate::todos::Todos::new(root).registry()?;
         let dom = reg.resolve(&domain_raw).ok_or_else(|| format!("未知域「{domain_raw}」"))?;
-        let (doc, _) = crate::sources::load(root, &reg)?;
-        let section = crate::sources::canonical(&doc, &reg)[&dom]["mail"].clone();
+        let (_, conns) = crate::sources::load_connections(root, &reg)?;
+        let section = conns.into_iter().find(|c| c.workspace == dom && c.kind == "mail").map(|c| c.config).unwrap_or_default();
         section["accounts"].as_array().into_iter().flatten().find(|a| s(&a["id"]) == account_id).cloned()
             .ok_or_else(|| format!("域「{dom}」中没有已保存的邮箱账号「{account_id}」（新账号请先保存，或直接提交 account 对象）"))?
     }
-    else if body["config"].is_object() { body["config"].clone() }
     else { return Err("请提供 account 对象或 domain + account_id".into()) };
     if !acct.is_object() { return Err("account 必须是对象".into()); }
     // Only stored secrets (Keychain / environment) are used; a password in the request body is ignored.
@@ -780,25 +804,59 @@ mod tests {
         let (c, b) = test_collector(tmp.path(), &json!({"type": "gitlab", "config": {"base_url": ""}})).unwrap();
         assert!(c == 400 && s(&b["error"]).contains("GitLab"));
         // Mail: validation and provider checks happen before any credential lookup or network access.
-        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "config": {"host": "", "username": "you@example.com", "env_var": "X"}})).unwrap();
+        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "account": {"host": "", "username": "you@example.com", "env_var": "X"}})).unwrap();
         assert!(c == 400 && s(&b["error"]).contains("host"), "{b}");
-        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "config": {"provider": "graph", "host": "h", "username": "u", "env_var": "X"}})).unwrap();
+        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "account": {"provider": "graph", "host": "h", "username": "u", "env_var": "X"}})).unwrap();
         assert!(c == 400 && s(&b["error"]).contains("尚未支持"), "{b}");
-        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "config": {"host": "imap.example.com", "username": "u", "env_var": "ZENO_TEST_UNSET_MAIL_SECRET"}})).unwrap();
+        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "account": {"host": "imap.example.com", "username": "u", "env_var": "ZENO_TEST_UNSET_MAIL_SECRET"}})).unwrap();
         assert!(c == 400 && s(&b["error"]).contains("授权码"), "{b}");
-        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "config": {"provider": "ews", "ews_url": "http://mail.example.com/EWS/Exchange.asmx", "username": "u", "env_var": "X"}})).unwrap();
+        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "account": {"provider": "ews", "ews_url": "http://mail.example.com/EWS/Exchange.asmx", "username": "u", "env_var": "X"}})).unwrap();
         assert!(c == 400 && s(&b["error"]).contains("ews_url"), "{b}");
-        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "config": {"provider": "ews", "host": "mail.example.com", "username": "u", "env_var": "ZENO_TEST_UNSET_MAIL_SECRET"}})).unwrap();
+        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "account": {"provider": "ews", "host": "mail.example.com", "username": "u", "env_var": "ZENO_TEST_UNSET_MAIL_SECRET"}})).unwrap();
         assert!(c == 400 && s(&b["error"]).contains("授权码"), "{b}");
+        // The former `config` shape (one account as the collector config) is not a mail test request.
+        let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "config": {"host": "imap.example.com", "username": "u", "env_var": "X"}})).unwrap();
+        assert!(c == 400 && s(&b["error"]).contains("account"), "{b}");
+    }
+
+    #[test]
+    fn test_by_connection_id_uses_the_stored_connection() {
+        let root = util::test_root();
+        let r = root.path();
+        util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [
+            {"id": "gl-2", "kind": "gitlab", "workspace": "personal", "primary": false, "config": {"base_url": ""}},
+            {"id": "m", "kind": "mail", "workspace": "personal", "config": {"accounts": []}},
+        ]})).unwrap();
+        let (c, b) = test_collector(r, &json!({"connection_id": "gl-2"})).unwrap();
+        assert!(c == 400 && s(&b["error"]).contains("GitLab 地址"), "{b}");
+        let (c, b) = test_collector(r, &json!({"connection_id": "m"})).unwrap();
+        assert!(c == 400 && s(&b["error"]).contains("邮箱账号"), "{b}");
+        let (c, b) = test_collector(r, &json!({"connection_id": "nope", "type": "github"})).unwrap();
+        assert!(c == 400 && s(&b["error"]).contains("nope"), "{b}");
+    }
+
+    #[test]
+    fn extra_connections_never_fall_back_to_the_local_gh_login() {
+        // No stored credential and `primary: false`: reported as unconfigured before any `gh` call or network access.
+        let root = util::test_root();
+        let r = root.path();
+        util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [
+            {"id": "gh-2", "kind": "github", "workspace": "personal", "primary": false, "enabled": true, "config": {"env_var": "ZENO_TEST_UNSET_GH_EXTRA"}},
+        ]})).unwrap();
+        let (c, b) = test_collector(r, &json!({"connection_id": "gh-2"})).unwrap();
+        assert!(c == 400 && s(&b["error"]).contains("额外连接不会使用本机的 gh 登录"), "{b}");
+        let (c, b) = test_collector(r, &json!({"type": "github", "primary": false, "config": {}})).unwrap();
+        assert!(c == 400 && s(&b["error"]).contains("尚未配置凭据"), "{b}");
+        assert_eq!(git::github_token(r, &json!({}), false), None);
     }
 
     #[test]
     fn mail_test_resolves_single_accounts_and_derives_the_keychain_service() {
         let root = util::test_root();
         let r = root.path();
-        util::write_json(&r.join("config/sources.json"), &json!({"domains": {"personal": {"mail": {"enabled": false, "accounts": [
+        util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "personal-mail", "kind": "mail", "workspace": "personal", "enabled": false, "config": {"accounts": [
             {"id": "main", "host": "imap.example.com", "username": "you@example.com", "env_var": "ZENO_TEST_UNSET_MAIL_SECRET"},
-        ]}}}})).unwrap();
+        ]}}]})).unwrap();
         // Draft account object + domain: the default Keychain service is derived; a body password is dropped.
         let a = mail_test_account(r, &json!({"domain": "personal", "account": {"id": "new", "host": "h", "username": "u", "password": "nope"}})).unwrap();
         assert_eq!((s(&a["keychain_service"]).as_str(), a.get("password").is_none(), a["enabled"].as_bool()), ("zeno-mail-personal-new", true, Some(true)));
@@ -863,9 +921,9 @@ mod tests {
     fn mail_status_reports_per_account_snapshots_without_messages() {
         let root = util::test_root();
         let r = root.path();
-        util::write_json(&r.join("config/sources.json"), &json!({"domains": {"personal": {"mail": {"enabled": true, "accounts": [
+        util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "personal-mail", "kind": "mail", "workspace": "personal", "enabled": true, "config": {"accounts": [
             {"id": "main", "label": "Main", "host": "imap.example.com", "username": "you@example.com", "env_var": "X"},
-        ]}}}})).unwrap();
+        ]}}]})).unwrap();
         util::write_json(&r.join("inbox/personal/mail/main/latest.json"), &json!({"api_status": "ok", "new_count": 2, "last_ok_at": "2026-01-01T00:00:00+00:00", "messages": [{"subject": "secret subject"}]})).unwrap();
         let (c, b) = mail_status(r, "personal").unwrap();
         assert_eq!(c, 200, "{b}");

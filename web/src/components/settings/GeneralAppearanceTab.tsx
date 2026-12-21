@@ -1,5 +1,6 @@
 import { Check, Languages, Monitor, Moon, Palette, RotateCcw, SlidersHorizontal, Sun } from "lucide-react";
 import { toast } from "sonner";
+import { isSingleSpace, useDomains } from "../../domains";
 import { LOCALE_NAMES, LOCALES, useLocale, useT, type Locale } from "../../i18n";
 import {
   ACCENT_ORDER, useAppearance, type AccentColor, type ListDensity, type ThemeMode,
@@ -33,6 +34,7 @@ export function GeneralAppearanceTab({
   const tg = t.settings.general;
   const ta = tg.appearance;
   const { locale, setLocale } = useLocale();
+  const single = isSingleSpace(useDomains().list);
   const { theme, accent, density, setTheme, setAccent, setDensity } = useAppearance();
 
   const onLocaleChange = (next: Locale) => {
@@ -141,7 +143,7 @@ export function GeneralAppearanceTab({
               size="md"
               value={groupBy}
               onChange={onGroupByChange}
-              options={(["urgency", "domain", "priority"] as const).map((g) => ({
+              options={(single ? (["urgency", "priority"] as const) : (["urgency", "domain", "priority"] as const)).map((g) => ({
                 value: g,
                 label: t.todos.cockpit.groupBy[g],
               }))}

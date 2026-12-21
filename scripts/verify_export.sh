@@ -1,8 +1,9 @@
 #!/bin/bash
 # Export the working tree (uncommitted changes included) to a temp dir and prove it builds on its own.
 # Usage: scripts/verify_export.sh [--keep] [--edition public|private] [--patterns <file>] [--require-patterns]
-#   --edition private  export the private edition (WeChat snapshot included) and additionally build, test
-#                      and lint with --features wechat-vault; the default-feature build is still checked.
+#   --edition private  export the private edition (private-only sources included) and additionally build, test
+#                      and lint with --all-features (every private cargo feature); the default-feature build is
+#                      still checked.
 #   --tree <dir>       verify an already exported tree (as scripts/sync_public.sh does) instead of exporting
 set -uo pipefail
 
@@ -38,6 +39,8 @@ step() {
 }
 export_tree() { bash "$CODE_DIR/scripts/export_public.sh" --worktree --edition "$EDITION" ${EXPORT_ARGS[@]+"${EXPORT_ARGS[@]}"} "$OUT"; }
 cargo_in() { local sub="$1"; shift; cargo "$sub" --manifest-path "$OUT/backend/Cargo.toml" "$@"; }
+# The backend's Fast Brain tests spawn the bundled Node worker (pi-worker/dist, gitignored): build it first.
+pi_worker_build() { pnpm --dir "$OUT/pi-worker" install --frozen-lockfile && pnpm --dir "$OUT/pi-worker" build; }
 web_build() { (cd "$OUT/web" && pnpm install --frozen-lockfile && pnpm build); }
 
 # The project's former name may appear only at explicit compatibility sites (docs/MIGRATING.md).
@@ -76,13 +79,15 @@ if [ -z "$TREE" ]; then step "export + leak scan" export_tree; else echo "Verify
 if [ "$FAILED" = 0 ]; then
   # Separate target dir so the private checkout's build cache never masks a missing source file.
   export CARGO_TARGET_DIR="$WORK/target"
+  step "pi-worker build" pi_worker_build
   step "cargo build --release" cargo_in build --locked --release
   step "cargo test" cargo_in test --locked
   step "cargo clippy -D warnings" cargo_in clippy --locked --all-targets -- -D warnings
   if [ "$EDITION" = "private" ]; then
-    step "cargo build --release (wechat-vault,runner-t3)" cargo_in build --locked --release --features wechat-vault,runner-t3
-    step "cargo test (wechat-vault,runner-t3)" cargo_in test --locked --features wechat-vault,runner-t3
-    step "cargo clippy -D warnings (wechat-vault,runner-t3)" cargo_in clippy --locked --all-targets --features wechat-vault,runner-t3 -- -D warnings
+    # All features = every private-only feature (WeChat snapshot, private runner plugins, ...) the private export carries.
+    step "cargo build --release (all features)" cargo_in build --locked --release --all-features
+    step "cargo test (all features)" cargo_in test --locked --all-features
+    step "cargo clippy -D warnings (all features)" cargo_in clippy --locked --all-targets --all-features -- -D warnings
   fi
   step "web build" web_build
 fi

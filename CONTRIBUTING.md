@@ -49,9 +49,9 @@ Your own config, todos, inbox snapshots, memory, `state/`, `CLAUDE.local.md` and
 
 ## For maintainers: editions and releases
 
-Zeno is developed in a private repository and published as two editions: **private** (adds the local WeChat snapshot, `wechat-vault`) and **public** (everything else). Paths in the private-only block of `.gitattributes` and Markdown sections between `zeno:private-begin` / `zeno:private-end` HTML comments exist only in the private edition.
+Zeno is developed in a private repository and published as two editions: **private** (adds the local WeChat snapshot, `wechat-vault`) and **public** (everything else). Paths in the private-only block of `.gitattributes`, Markdown sections between `zeno:private-begin` / `zeno:private-end` HTML comments, and source lines between the same markers written as whole-line comments (`//`, `#`, or `{/* */}` in JSX) exist only in the private edition.
 
-- `bash scripts/verify_export.sh [--edition private]` exports the current working tree (including uncommitted changes) to a temporary directory, runs the path denylist, leak scan and legacy-name guard, then builds, tests, lints (also with `--features wechat-vault` for the private edition) and builds the console inside the export.
+- `bash scripts/verify_export.sh [--edition private]` exports the current working tree (including uncommitted changes) to a temporary directory, runs the path denylist, leak scan and legacy-name guard, then builds, tests, lints (also with `--all-features` for the private edition) and builds the console inside the export.
 - `bash scripts/export_public.sh [--edition public|private] [--require-patterns] <empty dir>` produces a copy via `git archive HEAD` with fresh history and fails on personal-data paths or leak hits. Owner-specific leak patterns come from `--patterns <file>`, `$ZENO_ROOT/config/leak_patterns.txt` or `config/leak_patterns.txt`.
 - **Releases go through `bash scripts/sync_public.sh <clone dir> [--edition public|private]`**: it exports `HEAD` with `--require-patterns`, verifies the export, mirrors it into a local clone of the target repository (`rsync --delete`, the clone's `.git` untouched) and commits `Sync from private <sha>`. It never pushes — review the commit, then push yourself.
 

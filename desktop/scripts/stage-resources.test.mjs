@@ -20,17 +20,23 @@ describe("stage-resources", () => {
       fs.writeFileSync(path.join(webDist, "assets", "app.js"), "console.log('ok');\n");
       fs.writeFileSync(calendarBin, "#!/bin/sh\n");
 
-      const mac = stageResources({ platform: "darwin", backendDir, webDist, stageDir, calendarBin });
+      const workerPath = path.join(tmp, "worker.mjs");
+      fs.writeFileSync(workerPath, "// pi");
+      const mac = stageResources({ platform: "darwin", backendDir, webDist, stageDir, calendarBin, workerPath });
       assert.equal(mac.stagedBins.includes("zeno-calendar"), true);
       assert.equal(fs.existsSync(path.join(stageDir, "bin", "zeno-server")), true);
       assert.equal(fs.existsSync(path.join(stageDir, "bin", "zeno-calendar")), true);
       assert.equal(fs.existsSync(path.join(stageDir, "web", "dist", "index.html")), true);
       assert.equal(fs.existsSync(path.join(stageDir, "web", "dist", "assets", "app.js")), true);
 
-      const linux = stageResources({ platform: "linux", backendDir, webDist, stageDir, calendarBin });
+      const linux = stageResources({ platform: "linux", backendDir, webDist, stageDir, calendarBin, workerPath });
       assert.equal(linux.stagedBins.includes("zeno-calendar"), false);
       assert.equal(fs.existsSync(path.join(stageDir, "bin", "zeno-calendar")), false);
       assert.equal(fs.existsSync(path.join(stageDir, "bin", "zeno-server")), true);
+      for (const name of RELEASE_BINARIES) fs.writeFileSync(path.join(backendDir, name + ".exe"), "win");
+      const win = stageResources({ platform: "win32", backendDir, webDist, stageDir, workerPath });
+      assert.equal(fs.readFileSync(path.join(win.outBin, "zeno-pi-worker.mjs"), "utf8"), "// pi");
+      assert.ok(fs.existsSync(path.join(win.outBin, "zeno-server.exe")));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

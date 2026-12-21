@@ -26,6 +26,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.6.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker test
       - name: Install the toolchain pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version && cargo clippy --version
       - uses: Swatinem/rust-cache@v2
@@ -67,6 +74,8 @@ jobs:
       - run: pnpm build
       - name: No hard-coded CJK strings outside web/src/i18n
         run: node scripts/check-i18n.mjs --max 0
+      - name: UI guardrails (zero violations + ratchet baselines)
+        run: pnpm check:ui
 
   desktop:
     name: desktop (${{ matrix.os }})
@@ -99,6 +108,13 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.6.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker test
       - name: Install the toolchain pinned in rust-toolchain.toml
         run: rustup toolchain install && rustc --version && cargo clippy --version
       - uses: Swatinem/rust-cache@v2

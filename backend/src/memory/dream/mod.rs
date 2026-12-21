@@ -138,8 +138,10 @@ pub fn commit(root: &Path, domain: &str, outcome: &mut DreamOutcome, advance: bo
 }
 
 /// Memory lines shown to the model: the domain file, then its entity pages' lines (page key set); only lines with a
-/// `mem:` id are addressable.
+/// `mem:` id are addressable. The pool's memory is the global `memory` file (lines attributed to another domain are
+/// never shown) with the global entity pages.
 fn domain_lines(root: &Path, domain: &str) -> Vec<Fact> {
+    if super::policy::pool_id(root).as_deref() == Some(domain) { return files::global_memory_lines(root); }
     let mut lines = facts::parse(&super::read_domain_raw(root, domain), "", domain);
     lines.extend(files::load_pages(root, domain));
     lines
@@ -179,8 +181,10 @@ pub fn build_prompt(root: &Path, domain: &str, lines: &[Fact], corpus: &Corpus, 
     let label = Todos::new(root).registry().ok().and_then(|r| r.domains.iter().find(|d| d.id == domain).map(|d| d.label.clone())).unwrap_or_else(|| domain.into());
     let loc = crate::runtime::locale(root);
     let history = if corpus.history.is_empty() { String::new() } else { prompts::tr(loc, "dream.history", &[("items", &jsonl_block(&corpus.history))]) };
+    let pooled = super::policy::pool_id(root).as_deref() == Some(domain);
     prompts::render("memory_dream_prompt", loc, &[
         ("label", &label), ("domain", domain), ("today", &today.to_string()),
+        ("scope_note", if pooled { prompts::text(loc, "dream.pool_note") } else { "" }),
         ("purpose", prompts::get("memory_purpose", loc).trim()), ("data_rule", prompts::get("memory_data_not_instructions", loc).trim()),
         ("rules", prompts::get("memory_dream", loc).trim()), ("memory", &render_lines(loc, lines, today)),
         ("evidence", &jsonl_block(&corpus.items)), ("history", &history),
@@ -213,7 +217,8 @@ pub fn run_domain(root: &Path, domain: &str, cfg: &MemoryConfig, trigger: &str, 
         corpus.since.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(), corpus.items.len(), corpus.new_count(), corpus.history.len(), corpus.dropped, corpus.chars,
     );
     if corpus.new_count() == 0 { return finish(out, STATUS_SKIPPED, "no_new_evidence"); }
-    if mode == Mode::Propose && let Some((_, t)) = files::scope_targets(Some(domain)).into_iter().next() { let _ = files::normalize_ids(root, &t); }
+    let (scope, target) = super::policy::write_target(root, domain);
+    if mode == Mode::Propose && let Ok(t) = files::resolve_target(root, target, &scope) { let _ = files::normalize_ids(root, &t); }
     let archives = checkup_archives(root, domain, today);
     out.record.checkup_archives = archives.len();
     let lines = domain_lines(root, domain);

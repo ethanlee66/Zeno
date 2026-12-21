@@ -73,13 +73,7 @@ pub fn search_notes(root: &Path, domain: &str, query: &str, tag: Option<&str>, l
 pub fn config_get_api(root: &Path) -> Result<Http> {
     let cfg = load_config(root);
     let discovered = config::discover_obsidian_vaults(root);
-    let reg = match Todos::new(root).registry() {
-        Ok(reg) => reg,
-        Err(_) if crate::demo::is_first_run(root) => {
-            return Ok((200, json!({"ok": true, "config": cfg, "status": {}, "discovered_vaults": discovered})));
-        }
-        Err(e) => return Err(e),
-    };
+    let reg = Todos::new(root).registry()?;
     let exported = export::last_export_map(root);
     let mut status = serde_json::Map::new();
     for d in &reg.domains {
@@ -311,6 +305,13 @@ mod tests {
             content: "提一句 AcmeCorp".into(), actor: "owner".into(), ..Default::default()
         }).unwrap();
         assert!(!owner_res.warnings.is_empty());
+
+        // A malformed guard config refuses both (never a silent "no warnings").
+        std::fs::write(r.join(crate::domain_guard::CONFIG_FILE), "{").unwrap();
+        for actor in ["owner", "ai"] {
+            let err = save_new_note(r, SaveNoteRequest { domain: "personal".into(), title: "备忘".into(), content: "无关内容".into(), actor: actor.into(), ..Default::default() }).unwrap_err();
+            assert!(err.contains(crate::domain_guard::CONFIG_FILE), "{actor}: {err}");
+        }
     }
 
     #[test]
@@ -341,8 +342,9 @@ mod tests {
         let (zeno, vaults) = two_domain_root();
         let r = zeno.path();
         enable_vaults(r, vaults.path());
-        util::atomic_write(&r.join("memory/domains/personal.md"),
-            "# 个人 记忆\n\n## 偏好与规则\n\n- 周末喜欢去图书馆 `mem:a1b2c3d4` `kind:pref` `by:owner` `seen:2026-12-10`\n".as_bytes()).unwrap();
+        // The pool's memory view mirrors its part of the global layer.
+        util::atomic_write(&r.join("memory/MEMORY.md"),
+            "# 长期记忆\n\n## 偏好与规则\n\n- 周末喜欢去图书馆 `mem:a1b2c3d4` `kind:pref` `by:owner` `seen:2026-12-10`\n".as_bytes()).unwrap();
         let sum = sync_domain_memory_view(r, "personal").unwrap().unwrap();
         assert!(sum.files_written >= 2);
         let mem_md = util::read_text(&vaults.path().join("Personal/_ZenoMemory/Memory.md")).unwrap();
@@ -350,5 +352,97 @@ mod tests {
         // Vault walker skips `_ZenoMemory` so search never double-indexes memory.
         let walked = fs::walk_vault_md(&std::fs::canonicalize(vaults.path().join("Personal")).unwrap(), &[]);
         assert!(walked.is_empty(), "expected _ZenoMemory skipped, got {walked:?}");
+    }
+
+    fn three_space_root() -> (tempfile::TempDir, tempfile::TempDir) {
+        let zeno = root_with_domains(json!([
+            {"id": "work", "label": "工作", "isolation": "strict", "inbox_dir": "inbox/work"},
+            {"id": "personal", "label": "个人", "is_default": true},
+            {"id": "family", "label": "家庭", "isolation": "normal", "inbox_dir": "inbox/family"}
+        ]));
+        let vaults = tempfile::tempdir().unwrap();
+        for d in ["Main/.obsidian", "Main/Work", "Main/Personal"] { std::fs::create_dir_all(vaults.path().join(d)).unwrap(); }
+        (zeno, vaults)
+    }
+
+    fn vault(dir: &Path, export: bool) -> DomainNotesConfig {
+        DomainNotesConfig { enabled: true, root_dir: dir.to_string_lossy().into(), export_memory_view: export, ..Default::default() }
+    }
+
+    #[test]
+    fn overlap_check_applies_only_when_a_strict_space_is_involved() {
+        let (zeno, vaults) = three_space_root();
+        let (r, main) = (zeno.path(), vaults.path().join("Main"));
+        // Two normal spaces may share one vault root, or nest.
+        let mut shared = NotesConfig::default();
+        shared.domains.insert("personal".into(), vault(&main, false));
+        shared.domains.insert("family".into(), vault(&main, false));
+        config::save(r, &shared).unwrap();
+        shared.domains.insert("family".into(), vault(&main.join("Personal"), false));
+        config::save(r, &shared).unwrap();
+        assert_eq!(config::enabled_domains(r).len(), 2);
+
+        // A strict space may not share the root with (or nest in / around) a normal one.
+        for (work_dir, personal_dir) in [(main.clone(), main.clone()), (main.join("Work"), main.clone()), (main.clone(), main.join("Personal"))] {
+            let mut bad = NotesConfig::default();
+            bad.domains.insert("work".into(), vault(&work_dir, false));
+            bad.domains.insert("personal".into(), vault(&personal_dir, false));
+            let err = config::save(r, &bad).unwrap_err();
+            assert!(err.contains("重合或嵌套") && err.contains("严格隔离的域「work」"), "{err}");
+        }
+
+        // Sibling subfolders of one vault pass: the strict space gets its own directory.
+        let mut siblings = NotesConfig::default();
+        siblings.domains.insert("work".into(), vault(&main.join("Work"), false));
+        siblings.domains.insert("personal".into(), vault(&main.join("Personal"), false));
+        siblings.domains.insert("family".into(), vault(&main.join("Personal"), false));
+        config::save(r, &siblings).unwrap();
+        assert_eq!(config::enabled_domains(r).len(), 3);
+    }
+
+    #[test]
+    fn subfolder_roots_link_into_the_enclosing_obsidian_vault() {
+        let (_zeno, vaults) = three_space_root();
+        let main = vaults.path().join("Main");
+        let sub = vault(&main.join("Work"), false);
+        assert_eq!(sub.vault_base().unwrap(), main);
+        assert_eq!(sub.effective_vault_name().as_deref(), Some("Main"));
+        assert_eq!(obsidian_uri(&sub, "Inbox/Zeno/Plan A.md").as_deref(), Some("obsidian://open?vault=Main&file=Work%2FInbox%2FZeno%2FPlan%20A"));
+        assert_eq!(obsidian_uri(&sub, ""), None);
+        // Explicit vault_name only renames; the subfolder prefix stays.
+        let named = DomainNotesConfig { vault_name: "My Vault".into(), ..sub.clone() };
+        assert_eq!(obsidian_uri(&named, "x.md").as_deref(), Some("obsidian://open?vault=My%20Vault&file=Work%2Fx"));
+        // `.obsidian` in root_dir itself, or nowhere: unchanged behaviour (root basename, path relative to root).
+        let at_root = vault(&main, false);
+        assert_eq!(obsidian_uri(&at_root, "x.md").as_deref(), Some("obsidian://open?vault=Main&file=x"));
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(plain.path().join("Loose")).unwrap();
+        let loose = vault(&plain.path().join("Loose"), false);
+        assert_eq!((loose.vault_base().unwrap(), loose.effective_vault_name().unwrap()), (plain.path().join("Loose"), "Loose".to_string()));
+        assert_eq!(obsidian_uri(&loose, "x.md").as_deref(), Some("obsidian://open?vault=Loose&file=x"));
+    }
+
+    #[test]
+    fn shared_vault_memory_views_use_per_domain_subfolders() {
+        let (zeno, vaults) = three_space_root();
+        let (r, main) = (zeno.path(), vaults.path().join("Main/Personal"));
+        let mut cfg = NotesConfig::default();
+        cfg.domains.insert("personal".into(), vault(&main, true));
+        cfg.domains.insert("family".into(), vault(&main, true));
+        config::save(r, &cfg).unwrap();
+        util::atomic_write(&r.join("memory/MEMORY.md"), "# 长期记忆\n\n## 偏好\n\n- 喜欢图书馆 `mem:a1b2c3d4` `kind:pref` `by:owner`\n".as_bytes()).unwrap();
+        util::atomic_write(&r.join("memory/domains/family.md"), "# 家庭 记忆\n\n## 偏好\n\n- 周日家庭聚餐 `mem:b1b2c3d4` `kind:pref` `by:owner`\n".as_bytes()).unwrap();
+        let sums = sync_all_memory_views(r);
+        assert!(sums.iter().all(Result::is_ok), "{:?}", sums.iter().filter_map(|s| s.as_ref().err()).collect::<Vec<_>>());
+        let view = main.join(config::MEMORY_VIEW_DIR);
+        let (p, f) = (util::read_text(&view.join("personal/Memory.md")).unwrap(), util::read_text(&view.join("family/Memory.md")).unwrap());
+        assert!(p.contains("喜欢图书馆") && !p.contains("周日家庭聚餐") && f.contains("周日家庭聚餐") && !f.contains("喜欢图书馆"));
+        assert!(util::read_text(&view.join("family/README.md")).unwrap().contains("[[Personal/_ZenoMemory/family/Memory|Memory]]"));
+        assert!(!view.join("Memory.md").exists(), "shared vault must not get a flat mirror");
+        // Both spaces write the same `Inbox/Zeno/` of the shared vault without clobbering each other.
+        let save = |dom: &str| save_new_note(r, SaveNoteRequest { domain: dom.into(), title: "同名".into(), content: dom.into(), actor: "owner".into(), ..Default::default() }).unwrap();
+        let (a, b) = (save("personal"), save("family"));
+        assert_ne!(a.abs_path, b.abs_path);
+        assert!(a.obsidian_uri.unwrap().contains("file=Personal%2FInbox%2FZeno%2F"));
     }
 }

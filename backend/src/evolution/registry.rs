@@ -205,6 +205,27 @@ pub fn load_locked(root: &Path, id: &str) -> Result<Option<(Lock, EvolutionPropo
     Ok(read(root, id)?.map(|d| (lock, d)))
 }
 
+/// Pending memory proposals whose `scope` names the default pool (`is_pool`) with target `domain_memory` — drafted
+/// before the pool's memory became the global layer — as ids; with `apply` each becomes a global `memory` proposal
+/// (hash refreshed; the original is backed up to `state/backups/evolution-<id>-*.json` first). Only intact proposals:
+/// one whose file no longer matches its hash stays as it is (approval refuses it), never re-signed here. Part of the
+/// pool memory migration.
+pub fn retarget_pool_memory(root: &Path, is_pool: &dyn Fn(&str) -> bool, apply: bool) -> Result<Vec<String>> {
+    let mut out = vec![];
+    for p in list_all(root, Some(STATUS_PENDING)) {
+        if p.kind != KIND_MEMORY_UPDATE || p.target != "domain_memory" || !is_pool(&p.scope) || !intact(&p) { continue; }
+        out.push(p.id.clone());
+        if !apply { continue; }
+        let Some((_lock, mut d)) = load_locked(root, &p.id)? else { continue };
+        if d.status != STATUS_PENDING || d.target != "domain_memory" || !intact(&d) { continue; }
+        util::backup(root, &format!("evolution-{}", d.id), &serde_json::to_vec_pretty(&d).map_err(|e| e.to_string())?)?;
+        (d.scope, d.target) = ("global".into(), "memory".into());
+        refresh_derived(&mut d);
+        save(root, &d)?;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

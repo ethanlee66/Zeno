@@ -2,7 +2,7 @@ import { useState, type ComponentPropsWithRef } from "react";
 import {
   ChevronDown, PanelLeftClose, PanelLeftOpen, Pin, Plus, ShieldAlert, Trash2,
 } from "lucide-react";
-import { useDomains } from "../../domains";
+import { isSingleSpace, useDomains } from "../../domains";
 import { useT } from "../../i18n";
 import type { ChatSessionSummary } from "../../types";
 import { cn } from "../../utils/cn";
@@ -161,7 +161,7 @@ function SessionRows({
           {parallels.map((s) => {
             const selected = activeId === s.id && !isNewDraft;
             const running = selected ? streaming || s.running : s.running;
-            const domLabel = s.domain !== "all" ? (domains.byId[s.domain]?.short_label || domains.byId[s.domain]?.label) : undefined;
+            const domLabel = s.domain !== "all" && !isSingleSpace(domains.list) ? (domains.byId[s.domain]?.short_label || domains.byId[s.domain]?.label) : undefined;
             const time = s.updated_at ? formatClock(s.updated_at) : "";
             const title = s.title?.trim() || t.untitled;
             return (

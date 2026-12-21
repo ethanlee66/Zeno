@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Save } from "lucide-react";
+import { Clock, Save } from "lucide-react";
 import { fetchMemoryConfig, saveMemoryConfig } from "../../memoryApi";
 import { useT } from "../../i18n";
 import { DREAM_MODES, type DreamMode, type MemoryConfig, type MemoryConfigPatch } from "../../memoryTypes";
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
-import { Button, Input, SegmentedControl, Skeleton, Switch } from "../ui";
+import { Button, Input, Popover, PopoverContent, PopoverTrigger, SegmentedControl, Skeleton, Switch, TimePicker } from "../ui";
 
 type Form = { mode: DreamMode; time: string; maxOps: string; minConfidence: string; autoTouch: boolean; weekly: boolean };
 
@@ -67,7 +67,17 @@ export function MemorySettingsCard({ onToast }: { onToast: ToastFn }) {
         <SegmentedControl value={form.mode} onChange={(v) => set("mode", v as DreamMode)} options={MODE_OPTIONS} />
       </Field>
       <Field label={ts.time} hint={ts.daily}>
-        <Input type="time" size="sm" className="w-28" value={form.time} onChange={(e) => set("time", e.target.value)} />
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button variant="secondary" size="sm" className="w-28 justify-start font-mono tabular-nums" aria-label={ts.time}>
+              <Clock className="h-3.5 w-3.5 text-stone-400" />
+              {form.time || "00:00"}
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-[240px]">
+            <TimePicker value={form.time} onChange={(v) => set("time", v)} optional={false} />
+          </PopoverContent>
+        </Popover>
       </Field>
       <Field label={ts.maxOps} hint={ts.maxOpsHint}>
         <Input type="number" size="sm" className="w-20" min={1} max={10} value={form.maxOps} onChange={(e) => set("maxOps", e.target.value)} />

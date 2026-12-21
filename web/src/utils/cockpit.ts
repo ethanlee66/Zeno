@@ -1,6 +1,7 @@
 import type { DomainId, DomainScope, MergeHint, OverviewResponse, TodoItem } from "../types";
 import { tr } from "../i18n";
 import { cleanUrl, stripMarkdownToPlain, stripMetaTokens } from "./richText";
+import { hasTag } from "./tags";
 import { isDueTodayOpen, isOverdueOpen, isSnoozedNow, localDateStr, matchesAttention, type AttentionKind } from "./todoMeta";
 
 export type Segment = "queue" | "snoozed" | "done";
@@ -65,8 +66,9 @@ export function compareActiveEntities(a: TodoEntity, b: TodoEntity, mode: "urgen
     (mode === "priority" ? compareTodosByPriority(ta, tb, now) : compareOpenTodos(ta, tb, now));
 }
 
-export const scopedTodos = (todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[]): TodoItem[] =>
-  scopeDomains(scope, domainIds).flatMap((d) => todos[d] ?? []);
+/** `tag`: only todos carrying that `#tag` label (case-insensitive); null = no tag filter. */
+export const scopedTodos = (todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], tag: string | null = null): TodoItem[] =>
+  scopeDomains(scope, domainIds).flatMap((d) => todos[d] ?? []).filter((t) => !tag || hasTag(t, tag));
 
 export const countQueueOpen = (q: QueueModel): number => q.awaitingRows.length + q.activeRows.length + q.todoRows.length;
 
@@ -77,9 +79,10 @@ export function buildQueue(
   attention: AttentionKind | null,
   now: Date,
   workbenches?: OverviewResponse["todo_workbenches"],
+  tag: string | null = null,
 ): QueueModel {
   const toEntity = (todo: TodoItem): TodoEntity => ({ kind: "todo", key: todoEntityKey(todo), todo });
-  const scoped = scopedTodos(todos, scope, domainIds).filter((t) => !t.done && !t.rejected && (!attention || matchesAttention(t, attention, now, workbenches?.[t.domain]?.[t.id])));
+  const scoped = scopedTodos(todos, scope, domainIds, tag).filter((t) => !t.done && !t.rejected && (!attention || matchesAttention(t, attention, now, workbenches?.[t.domain]?.[t.id])));
   // A delivery waiting for the owner's confirmation is listed (once) in its own group.
   const awaitingRows = scoped.filter((t) => t.awaiting_confirmation).sort((a, b) => compareOpenTodos(a, b, now)).map(toEntity);
   const open = scoped.filter((t) => !t.awaiting_confirmation && !isSnoozedNow(t, now));
@@ -88,12 +91,12 @@ export function buildQueue(
   return { awaitingRows, activeRows, todoRows };
 }
 
-export const buildSnoozed = (todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], now: Date): TodoEntity[] =>
-  scopedTodos(todos, scope, domainIds).filter((t) => isSnoozedNow(t, now))
+export const buildSnoozed = (todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], now: Date, tag: string | null = null): TodoEntity[] =>
+  scopedTodos(todos, scope, domainIds, tag).filter((t) => isSnoozedNow(t, now))
     .sort((a, b) => (a.snooze || "").localeCompare(b.snooze || ""))
     .map((todo) => ({ kind: "todo", key: todoEntityKey(todo), todo }));
 
-export function buildDone(todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], sessionDone: Set<string>, now: Date): TodoEntity[] {
+export function buildDone(todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], sessionDone: Set<string>, now: Date, tag: string | null = null): TodoEntity[] {
   const iso = localDateStr(now);
   const md = iso.slice(5);
   const rank = (t: TodoItem) => {
@@ -101,7 +104,7 @@ export function buildDone(todos: TodosByDomain, scope: DomainScope, domainIds: D
     const blob = `${t.text} ${t.details.join(" ")}`;
     return blob.includes(iso) || blob.includes(md) ? 1 : 2;
   };
-  return scopedTodos(todos, scope, domainIds).filter((t) => t.done)
+  return scopedTodos(todos, scope, domainIds, tag).filter((t) => t.done)
     .sort((a, b) => rank(a) - rank(b) || a.line - b.line)
     .map((todo) => ({ kind: "todo", key: todoEntityKey(todo), todo }));
 }

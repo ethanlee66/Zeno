@@ -303,6 +303,20 @@ pub fn begin_chat_turn(root: &Path, session: &str, domain: &str, channel: &str, 
     Ok(PendingTurn(path))
 }
 
+/// Narrows the in-flight turn of an `all` session to `domain` (workspace auto-binding, design lightweight-workspaces
+/// §3.3 出口二), so later tool calls of the same turn see the bound focus. No-op without an in-flight turn or when the
+/// turn is already focused. Returns whether the marker changed.
+pub fn bind_pending_turn_domain(root: &Path, session: &str, domain: &str) -> Result<bool> {
+    if !util::valid_store_id(session) { return Ok(false); }
+    let path = root.join(PENDING_DIR).join(format!("{session}.json"));
+    let mut doc = util::read_json(&path);
+    let Some(obj) = doc.as_object_mut().filter(|o| !o.is_empty()) else { return Ok(false) };
+    if !matches!(util::s(&obj["domain"]).trim(), "" | "all") { return Ok(false); }
+    obj.insert("domain".into(), json!(domain));
+    util::write_json(&path, &doc)?;
+    Ok(true)
+}
+
 fn jsonl_files(dir: &Path, prefix: &str, since: Option<NaiveDate>) -> Vec<PathBuf> {
     let mut files: Vec<(NaiveDate, PathBuf)> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
         .filter_map(|p| {

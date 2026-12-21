@@ -1,8 +1,8 @@
-import type { SettingsSectionRequest } from "./components/SettingsModal";
+import type { SettingsSection } from "./components/SettingsModal";
 
 /**
  * Tiny in-page event bus for jumping into the settings modal from elsewhere in the console:
- * - settingsSectionRequest: open the settings modal on a section (App listens; a stale "rules" maps to "domains").
+ * - settingsSectionRequest: open the settings modal on a section (App listens).
  */
 
 type Listener<T> = (value: T) => void;
@@ -22,7 +22,7 @@ function channel<T>() {
   };
 }
 
-export const settingsSectionRequest = channel<SettingsSectionRequest>();
+export const settingsSectionRequest = channel<SettingsSection>();
 
 export type GeneralSettingsTab = "appearance" | "notifications" | "network" | "data";
 const generalTabChannel = channel<GeneralSettingsTab>();

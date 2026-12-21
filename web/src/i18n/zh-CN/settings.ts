@@ -2,17 +2,20 @@ import bot from "./settingsBot";
 import coding from "./settingsCoding";
 import brain from "./settingsBrain";
 import domains from "./settingsDomains";
+import sources from "./settingsSources";
+import workspaces from "./settingsWorkspaces";
 import general from "./settingsGeneral";
 import status from "./settingsStatus";
 
 // Settings dialog chrome (sections, language switcher). Panel copy lives in its own namespaces.
 const settings = {
   title: "设置",
-  description: "管理 Zeno 域与数据源、AI 引擎和运行状态",
+  description: "管理 Zeno 的数据源、AI 引擎和运行状态",
   close: "关闭设置",
   sections: {
     general: "通用",
-    domains: "域与数据源",
+    sources: "数据源",
+    workspaces: "隔离工作区",
     brain: "AI 引擎",
     bot: "私人 Bot",
     coding: "任务会话",
@@ -24,6 +27,8 @@ const settings = {
   brain,
   coding,
   domains,
+  sources,
+  workspaces,
   status,
 };
 

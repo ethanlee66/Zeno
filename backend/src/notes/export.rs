@@ -25,20 +25,32 @@ pub struct ExportSummary {
     pub exported_at: String,
 }
 
-fn ensure_mirror_dir(canon_root: &Path) -> Result<PathBuf> {
-    let dir = canon_root.join(MEMORY_VIEW_DIR);
-    if let Ok(sm) = fs::symlink_metadata(&dir) {
-        if sm.file_type().is_symlink() || !sm.is_dir() {
-            return Err(format!("{MEMORY_VIEW_DIR} 不是普通目录，跳过记忆投影"));
-        }
-    } else {
-        fs::create_dir(&dir).map_err(|e| format!("创建 {MEMORY_VIEW_DIR} 失败：{e}"))?;
+/// `<vault>/_ZenoMemory/` (or `<vault>/_ZenoMemory/<domain>/` when several spaces share the vault root), refusing
+/// symlinks and anything escaping the vault. Tolerates a concurrent creator (exports of different domains hold
+/// different locks).
+fn ensure_mirror_dir(canon_root: &Path, sub: Option<&str>) -> Result<PathBuf> {
+    let mut dir = canon_root.join(MEMORY_VIEW_DIR);
+    ensure_plain_dir(&dir)?;
+    if let Some(sub) = sub {
+        dir = dir.join(sub);
+        ensure_plain_dir(&dir)?;
     }
     let canon = crate::util::canonicalize(&dir).map_err(|e| format!("校验 {MEMORY_VIEW_DIR} 失败：{e}"))?;
     if !canon.starts_with(canon_root) {
         return Err(format!("{MEMORY_VIEW_DIR} 超出 Vault 范围"));
     }
     Ok(canon)
+}
+
+fn ensure_plain_dir(dir: &Path) -> Result<()> {
+    if fs::symlink_metadata(dir).is_err() && let Err(e) = fs::create_dir(dir) && e.kind() != std::io::ErrorKind::AlreadyExists {
+        return Err(format!("创建 {MEMORY_VIEW_DIR} 失败：{e}"));
+    }
+    let sm = fs::symlink_metadata(dir).map_err(|e| format!("校验 {MEMORY_VIEW_DIR} 失败：{e}"))?;
+    if sm.file_type().is_symlink() || !sm.is_dir() {
+        return Err(format!("{MEMORY_VIEW_DIR} 不是普通目录，跳过记忆投影"));
+    }
+    Ok(())
 }
 
 fn render_fact_line(f: &FactView) -> String {
@@ -66,7 +78,16 @@ fn export_one_domain(root: &Path, domain: &str, label: &str, cfg: &DomainNotesCo
     }
     let canon_root = crate::util::canonicalize(&expanded).map_err(|e| format!("无法访问 Vault 目录：{e}"))?;
     let _lock = Lock::acquire(root, &format!("notes-{domain}.lock"))?;
-    let mirror = ensure_mirror_dir(&canon_root)?;
+    // Normal spaces may share one vault root: give each its own `_ZenoMemory/<domain>/` so their mirrors (and the
+    // stale-page prune below) never overwrite or delete each other's files. A vault of its own keeps the flat layout.
+    let shared = config::enabled_domains(root).iter().any(|(d, c)| {
+        d != domain && c.expanded_root().and_then(|p| crate::util::canonicalize(&p).ok()).as_ref() == Some(&canon_root)
+    });
+    let mirror = ensure_mirror_dir(&canon_root, shared.then_some(domain))?;
+    // Vault-relative link target (the space may be a subfolder of the vault, see `DomainNotesConfig::vault_base`).
+    let in_vault = cfg.vault_base().and_then(|base| expanded.strip_prefix(&base).ok().map(|p| p.to_string_lossy().replace('\\', "/")))
+        .filter(|p| !p.is_empty()).map_or_else(String::new, |p| format!("{p}/"));
+    let memory_link = if shared { format!("[[{in_vault}{MEMORY_VIEW_DIR}/{domain}/Memory|Memory]]") } else { "[[Memory]]".to_string() };
 
     let facts = memory::list_facts(root, &Scope::Domain(domain.into()), false);
     let pages = memory::list_pages(root, domain);
@@ -76,7 +97,7 @@ fn export_one_domain(root: &Path, domain: &str, label: &str, cfg: &DomainNotesCo
 
     // 1. README.md
     let readme = format!(
-        "---\ntitle: \"Zeno Memory (Read-Only)\"\ndomain: {domain}\nzeno_readonly: true\nupdated: {now}\n---\n\n{BANNER}\n\n# Zeno 只读记忆视图（{label}）\n\n此目录由 Zeno 根据域 `{domain}` 的长期记忆自动单向同步，方便在 Obsidian 中通过双链和图谱联动查看。\n\n- 真源仍在 Zeno 内部记忆系统；请勿直接编辑此目录中的文件（下次同步会被覆盖）。\n- 入口：[[Memory]]\n"
+        "---\ntitle: \"Zeno Memory (Read-Only)\"\ndomain: {domain}\nzeno_readonly: true\nupdated: {now}\n---\n\n{BANNER}\n\n# Zeno 只读记忆视图（{label}）\n\n此目录由 Zeno 根据域 `{domain}` 的长期记忆自动单向同步，方便在 Obsidian 中通过双链和图谱联动查看。\n\n- 真源仍在 Zeno 内部记忆系统；请勿直接编辑此目录中的文件（下次同步会被覆盖）。\n- 入口：{memory_link}\n"
     );
     if write_if_changed(&mirror.join("README.md"), &readme)? { written += 1; }
 
@@ -125,7 +146,7 @@ fn export_one_domain(root: &Path, domain: &str, label: &str, cfg: &DomainNotesCo
             body.push_str(&render_fact_line(f));
             body.push('\n');
         }
-        body.push_str("\n---\n返回：[[Memory]]\n");
+        body.push_str(&format!("\n---\n返回：{memory_link}\n"));
         let page_abs = mirror.join(format!("{}.md", page.key));
         if write_if_changed(&page_abs, &body)? { written += 1; }
     }

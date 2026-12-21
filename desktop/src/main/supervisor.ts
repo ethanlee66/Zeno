@@ -92,19 +92,29 @@ export function readBotEnabled(zenoRoot: string): boolean {
   return profile.length > 0 && owner.startsWith("ou_");
 }
 
+/** Active WeCom stream bots as `(workspace#id, enabled, config)` from sources.json `connections`. A file still in the
+ *  old `domains` layout has none until zeno-server migrates it at start. */
+function wecomEntries(raw: Record<string, unknown>): Array<[string, boolean, Record<string, unknown>]> {
+  const out: Array<[string, boolean, Record<string, unknown>]> = [];
+  const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+  if (!Array.isArray(raw.connections)) return out;
+  for (const c of raw.connections) {
+    if (!isObj(c) || c.kind !== "wecom") continue;
+    const ws = typeof c.workspace === "string" ? c.workspace.trim() : "";
+    out.push([`${ws}#${typeof c.id === "string" ? c.id : ""}`, c.enabled === true, isObj(c.config) ? c.config : {}]);
+  }
+  return out.sort(([a], [b]) => a.localeCompare(b));
+}
+
 export function wecomStreamSignature(zenoRoot: string): string {
   const raw = readJsonObj(path.join(zenoRoot, "config", "sources.json"));
-  if (!raw || !raw.domains || typeof raw.domains !== "object") return "";
+  if (!raw) return "";
   const active: string[] = [];
-  for (const [domId, dom] of Object.entries(raw.domains as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))) {
-    if (!dom || typeof dom !== "object") continue;
-    const w = (dom as Record<string, unknown>).wecom;
-    if (!w || typeof w !== "object") continue;
-    const cfg = w as Record<string, unknown>;
+  for (const [key, enabled, cfg] of wecomEntries(raw)) {
     const botId = typeof cfg.bot_id === "string" ? cfg.bot_id.trim() : "";
-    if (cfg.enabled === true && cfg.stream_enabled === true && botId.length > 0) {
+    if (enabled && cfg.stream_enabled === true && botId.length > 0) {
       const str = (k: string) => (typeof cfg[k] === "string" ? (cfg[k] as string).trim() : "");
-      active.push(`${domId}|${botId}|${str("ws_url")}|${str("keychain_service")}|${str("env_var")}`);
+      active.push(`${key}|${botId}|${str("ws_url")}|${str("keychain_service")}|${str("env_var")}`);
     }
   }
   return active.length > 0 ? crypto.createHash("sha256").update(active.join("\n")).digest("hex") : "";
@@ -245,6 +255,7 @@ export function buildChildEnv(
   env.ZENO_SUPERVISOR_TOKEN = opts.bridgeToken;
   env.ZENO_ROOT = opts.zenoRoot;
   env.ZENO_CODE_DIR = opts.codeDir;
+  env.ZENO_PI_NODE = process.execPath;
   const calendarBin = calendarHelperPath(opts.codeDir);
   if (fs.existsSync(calendarBin)) env.ZENO_CALENDAR_BIN = calendarBin;
   if (opts.stateDir) env.ZENO_STATE_DIR = opts.stateDir;

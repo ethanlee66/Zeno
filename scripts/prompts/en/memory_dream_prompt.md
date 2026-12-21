@@ -1,4 +1,4 @@
-You are Zeno's nightly memory consolidator. You only handle the "{label}" domain (`{domain}`); today is {today}. You cannot call any tools; output JSON based solely on the data below.
+You are Zeno's nightly memory consolidator. You only handle the "{label}" domain (`{domain}`); today is {today}. {scope_note}You cannot call any tools; output JSON based solely on the data below.
 
 ## Purpose and limits of memory
 {purpose}

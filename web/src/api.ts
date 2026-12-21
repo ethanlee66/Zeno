@@ -1,12 +1,12 @@
 import type {
   ActionProposal, AttachmentNote, BotConfig, DesignResponse, BotConfigResponse, BrainConfig, BrainSettingsResponse, BrainTestResponse,
-  BucketsConfig, CalendarStatusResponse, CodingLoopConfigResponse, CodingLoopPatch, ChatEnginePref, ChatEngines,
+  CalendarStatusResponse, CodingLoopConfigResponse, CodingLoopPatch, ChatEnginePref, ChatEngines,
   ChatActiveRun, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
-  ConfigSaveResult, ConfigVersions, DomainConfig, DomainId, DomainRepo, DomainScope, DomainsResponse,
+  ConfigSaveResult, ConfigVersions, ConnectionPayload, MergeRequest, MergeResponse, DomainConfig, DomainId, DomainRepo, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, SpawnChild,
-  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, SourcesConfig, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
-  TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatPatch,
+  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
+  TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatPatch, WechatRoutingEntry,
 } from "./types";
 import type { SessionEventsResponse } from "./sessionDetailTypes";
 import { getLocale, tr, type Messages } from "./i18n";
@@ -107,12 +107,18 @@ export const classifyChat = (payload: { chat_name: string; content?: string }, s
 export const fetchConfig = () => get<ConfigResponse>("/api/config", undefined, "config");
 
 export async function saveConfig(payload: {
-  domains?: DomainConfig[]; sources?: SourcesConfig; wechat?: WechatPatch;
-  buckets?: Partial<Pick<BucketsConfig, "default_bucket">> & Pick<BucketsConfig, "buckets">;
+  domains?: DomainConfig[]; connections?: ConnectionPayload[]; wechat_routing?: WechatRoutingEntry[]; wechat?: WechatPatch;
   policy?: Partial<RulesPolicy>; expected_versions: Partial<ConfigVersions>; confirm_default_change?: boolean;
 }): Promise<ConfigSaveResult> {
   const { res, data } = await rawPost("/api/config", payload);
   if (data && typeof data === "object" && typeof data.ok === "boolean" && (data.ok || typeof data.code === "string")) return data as ConfigSaveResult;
+  throw new ApiError(apiErrorText(data, tr().errors.http(res.status)), res.status, data);
+}
+
+/** Merge a workspace into a normal space (dry run or apply). Refusals come back as `{ok: false, code, reasons?}`. */
+export async function mergeWorkspace(payload: MergeRequest): Promise<MergeResponse> {
+  const { res, data } = await rawPost("/api/config/merge", payload);
+  if (data && typeof data === "object" && typeof data.ok === "boolean" && (data.ok || typeof data.code === "string")) return data as MergeResponse;
   throw new ApiError(apiErrorText(data, tr().errors.http(res.status)), res.status, data);
 }
 
@@ -179,7 +185,11 @@ export interface GithubDeviceStartResponse {
 export const discoverSources = (services: string[] = []) => get<SourceDiscovery>("/api/sources/discover", services.length ? { services: services.join(",") } : undefined);
 export const getSourceKeychainStatus = (service: string) => get<KeychainRes>("/api/sources/keychain", { service });
 export const saveSourceKeychainToken = (payload: { keychain_service: string; token?: string; clear?: boolean }) => post<KeychainRes>("/api/sources/keychain", payload);
-export const testSourceCollector = (type: string, config: Record<string, unknown>) => post<OkErr & { message?: string }>("/api/sources/test", { type, config });
+/** Tests a draft collector config. `primary: false` (an extra connection) makes the server use only its own credential. */
+export const testSourceCollector = (type: string, config: Record<string, unknown>, primary?: boolean) =>
+  post<OkErr & { message?: string }>("/api/sources/test", primary === false ? { type, config, primary } : { type, config });
+/** Tests one stored connection (sources.json v2) by id; the server uses its saved config and credentials. */
+export const testSourceConnection = (connection_id: string) => post<OkErr & { message?: string }>("/api/sources/test", { connection_id });
 export type MailTestResult = OkErr & { message?: string; code?: string; detail?: string; retry_after?: number; field?: string };
 /** Tests one mail account: a draft `account` object or a saved `account_id`. Never sends a password. */
 export const testMailAccount = (payload: { domain: DomainId; account?: Record<string, unknown>; account_id?: string }) =>
@@ -416,6 +426,8 @@ export const stopAutoCard = (domain: DomainId, id: string) =>
 /** 打回 a delivery waiting for confirmation: `rework` sends the note back to the session, `manual` stops full-auto. */
 export const sendBackAutoDelivery = (payload: { domain: DomainId; todo_id: string; note?: string; action: "rework" | "manual" }) =>
   post<OkErr>("/api/auto_mode/send_back", payload, "autoSendBack");
+export const cloneFailedSessionProposal = (domain: DomainId, id: string) =>
+  post<OkErr & { proposal: ActionProposal; message: string }>("/api/proposals/session/clone-failed", { domain, id }, "sessionStatus");
 export const fetchSessionProposalStatus = (domain: DomainId, id: string) =>
   get<OkErr & { proposal: ActionProposal; snapshot: Record<string, unknown>; summary?: string | null }>("/api/proposals/session/status", { domain, id }, "sessionStatus");
 export const fetchSessionProposalEvents = (domain: DomainId, id: string, afterSeq = 0, limit = 600) =>
@@ -452,6 +464,8 @@ export const sendTodoAdeMessage = (payload: {
   proposal?: ActionProposal | null;
   queue?: SessionQueueView;
   todo_moved?: boolean;
+  /** Repo picked across workspaces: started anyway, flagged for the owner. */
+  workspace_warning?: { code: "cross_strict" | "pool_to_strict" | "ambiguous_owner" | "owner_unknown"; todo_domain: DomainId; repo_workspace: string; message: string };
 }>("/api/sessions/send", payload, "todoAdeSend");
 
 export const fetchTodoSessionQueue = (domain: DomainId, todoId: string) =>

@@ -91,10 +91,13 @@ function updateUserDesktopConfig() {
 if (process.platform !== "darwin") throw new Error("install-macos.mjs only runs on macOS");
 const switchFromLaunchd = process.argv.includes("--switch-from-launchd");
 
-console.log("1/5 Building native Rust backend & web console...");
+console.log("1/5 Building native Rust backend, web console & Pi worker...");
 run("cargo", backendBuildArgs(CODE_DIR));
 maybeCreateLegacyAliases(CODE_DIR);
 run("pnpm", ["--dir", path.join(CODE_DIR, "web"), "build"]);
+// Fast Brain chat worker (pi-worker/dist is gitignored; stageResources copies it into the app).
+run("pnpm", ["--dir", path.join(CODE_DIR, "pi-worker"), "install", "--frozen-lockfile"]);
+run("pnpm", ["--dir", path.join(CODE_DIR, "pi-worker"), "build"]);
 
 console.log("2/5 Compiling desktop main/preload & calendar helper...");
 run(path.join(DESKTOP_DIR, "node_modules", ".bin", "tsc"), ["-p", "tsconfig.json"], { cwd: DESKTOP_DIR });

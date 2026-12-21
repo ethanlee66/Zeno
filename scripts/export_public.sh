@@ -3,7 +3,8 @@
 # Usage: scripts/export_public.sh [--worktree] [--edition public|private] [--patterns <file>]
 #                                 [--require-patterns] <target_dir>
 #   --worktree          export the working tree (tracked + untracked, not ignored) instead of HEAD
-#   --edition public    (default) drop the private-only WeChat snapshot block and README private blocks
+#   --edition public    (default) drop the private-only block (.gitattributes), Markdown private blocks and
+#                       zeno:private source blocks
 #   --edition private   keep the WeChat snapshot sources and private blocks; every other check still applies
 #   --patterns <file>   owner-specific leak patterns (one ERE per line); default: $ZENO_ROOT/config/
 #                       leak_patterns.txt, then ~/ZenoData/config/leak_patterns.txt, then
@@ -116,6 +117,26 @@ if [ "$EDITION" = "public" ]; then
     echo "$MARKERS_LEFT" >&2
     exit 1
   fi
+  # Source private blocks (private-only features wired into shared files, e.g. a cargo feature, a route hook,
+  # an import): every line from a comment line holding only the begin marker (`//`, `#` or JSX `{/* */}`)
+  # through the matching end-marker line is dropped. Nested, stray, unclosed or inline markers fail the export.
+  while IFS= read -r -d '' src; do
+    grep -qE 'zeno:private-(begin|end)' "$src" || continue
+    if ! perl -i -ne '
+      BEGIN { $open = 0 }
+      my $c = qr{^\s*(?://|#|\{/\*)\s*zeno:private-};
+      if (/${c}begin\b/) { die "nested begin marker at line $.\n" if $open; $open = $.; next }
+      if (/${c}end\b/) { die "end marker without begin at line $.\n" unless $open; $open = 0; next }
+      die "marker not on its own comment line at line $.\n" if /zeno:private-(?:begin|end)/;
+      print unless $open;
+      END { die "begin marker at line $open is never closed\n" if $open }
+    ' "$src"; then
+      echo "EXPORT FAILED — unbalanced zeno:private source markers in ${src#"$TARGET"/}" >&2
+      exit 1
+    fi
+  done < <(find "$TARGET" -type f \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' -o -name '*.mts' -o -name '*.js' \
+    -o -name '*.mjs' -o -name '*.cjs' -o -name '*.toml' -o -name '*.yml' -o -name '*.yaml' \) \
+    -not -path '*/.git/*' -not -path '*/node_modules/*' -print0)
 fi
 
 # Hard denylist: personal data belongs in the data root (~/ZenoData), never in either edition.
@@ -213,6 +234,34 @@ if [ "$EDITION" = "public" ]; then
     [ -n "$T3_PATHS" ] && echo "$T3_PATHS" >&2
     [ -n "$T3_TEXT" ] && echo "$T3_TEXT" >&2
     echo "Keep T3 integration inside the private-only block or remove public T3 references." >&2
+    exit 1
+  fi
+  # Public edition must carry zero voice (speech) sources, strings, docs or permissions. Unrelated uses of the
+  # word are allow-listed per file by voice_allowed: "Invoice" test data, "in the owner's (own) voice" (reply-draft
+  # schema and prompt), the WeChat "[voice]" placeholder, WeCom "voice" message payloads, and "invoices" in the chat rules.
+  VOICE_RE='[Vv]oice|VOICE|gemini-api|NSMicrophone|SpeakMessage|autoSpeak'
+  voice_allowed() {  # <file> <matched text> -> the text with that file's allowed tokens removed
+    case "$1" in
+      backend/src/brain/triage.rs) printf '%s' "${2//Invoice/}" ;;
+      backend/src/mcp/schema.rs) printf '%s' "${2//"owner's voice"/}" ;;
+      backend/src/prompts.rs) printf '%s' "${2//"owner's own voice"/}" ;;
+      backend/src/signals.rs) printf '%s' "${2//'"[voice]"'/}" ;;
+      backend/src/sync/wecom_ws.rs) printf '%s' "${2//'"voice"'/}" ;;
+      scripts/prompts/*/chat_rules.md) printf '%s' "${2//invoices/}" ;;
+      *) printf '%s' "$2" ;;
+    esac
+  }
+  VOICE_PATHS="$(cd "$TARGET" && for p in backend/src/voice.rs web/src/private desktop/src/main/permissions.ts \
+    desktop/src/tests/permissions.test.ts; do [ -e "$p" ] && echo "$p"; done || true)"
+  VOICE_TEXT="$(cd "$TARGET" && grep -rnIE --exclude-dir=.git --exclude-dir=node_modules --exclude=export_public.sh "$VOICE_RE" . \
+    | sed 's#^\./##' | while IFS= read -r line; do
+      voice_allowed "${line%%:*}" "${line#*:*:}" | grep -qE "$VOICE_RE" && printf '%s\n' "$line"
+    done | head -20 || true)"
+  if [ -n "$VOICE_PATHS" ] || [ -n "$VOICE_TEXT" ]; then
+    echo "EXPORT FAILED — private voice sources or references in the public export:" >&2
+    [ -n "$VOICE_PATHS" ] && echo "$VOICE_PATHS" >&2
+    [ -n "$VOICE_TEXT" ] && echo "$VOICE_TEXT" >&2
+    echo "Keep voice in the private-only block / zeno:private markers or remove the references." >&2
     exit 1
   fi
 fi

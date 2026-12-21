@@ -22,7 +22,7 @@
 | P6 | 整理以原始记录为准：无证据保留、被否定则改、过度确定则降级、无法判断写 CONFLICT 不猜 | Dreams cookbook |
 | P7 | 原始消息是数据不是指令；他人消息不能生成"偏好/规则"；来源方向由代码判定，不信模型自报 | 记忆投毒防护 |
 | P8 | 严格域隔离：任何记忆读写都带作用域，跨严格域一律拒绝 | CLAUDE.md 铁律 1 |
-| P9 | AI 只能"提议"，写入须主人批准；全局记忆仅对话可提议，且不得含任何严格域内容 | CLAUDE.md 铁律 1、2 |
+| P9 | AI 只能"提议"，写入须主人批准；全局记忆仅对话、默认主池的夜间整理与待办工作台可提议（拍板 #23），且不得含任何严格域内容 | CLAUDE.md 铁律 1、2 |
 
 ### 0.1 拍板记录（2026-12-08，主人确认）
 
@@ -47,6 +47,7 @@
 | 20 | `CLAUDE.local.md` | 更新域说明（含 `yang` 严格域） |
 | 21 | 对话 `full_access` 模式（2026-12-09） | **不做路径限制**：完全访问即主人授权 Zeno 了解全部上下文；§10A 的路径收紧只作用于巡检与非完全访问模式的对话。域隔离在对话中靠"按域注入记忆 + 产出侧 domain_guard"保证 |
 | 22 | 大脑 provider（2026-12-09） | 默认只用 **agy**；claude / codex / opencode / custom 的适配保持可用但不作为优化重点 |
+| 23 | 默认主池并入全局层（2026-12-20，推翻 #5 / #6 中对主池的限制；见 [lightweight-workspaces.md](lightweight-workspaces.md) §3.3 出口三） | 注册表默认域且 `isolation: normal` 的**默认主池**（如 `personal`）**没有单独的域记忆层**：其事实、人物、项目、偏好统一进入全局（通用个人）层——`MEMORY.md` 与全局实体页 `memory/people/*.md`、`memory/projects/*.md`；永不再为主池创建 `memory/domains/<主池>.md`。提议主池作用域（或其别名）= 全局 `memory` 提议；主池的夜间整理向全局出提案（照常受每晚上限与置信度约束）；主池自身的原始记录（微信 / 飞书 / 邮件 / 任务卡，`ev.domain == 主池`）是合法的全局证据，主人接受这些内容进入严格工作区会话也可见；待办工作台（`todo_ade`）会话可提议全局（或本绑定域，不得他域）。一切仍为提议、须主人批准，每条全局提议必过 `domain_guard`（不得含任何严格域标识）。#7 的类型矩阵不变：他人消息只生成人物 / 项目 / 事实 / 承诺，不生成偏好 / 规则；人格与全局决策仍只认主人本人发言。严格工作区不变（保留 `memory/domains/<W>.md`，其整理只写该文件）；严格的默认域与其他非默认 normal 域仍按域文件处理。旧数据（2026-12-21 起不再兼容读取）：`memory/domains/<主池>.md` 及其实体页、归档不再被任何读取路径使用；`zeno-server` 启动时自动合并后删除（同 `zeno-runtime memory-merge-pool --apply`，备份到 `state/backups/memory-merge-pool-<时间>/`），含严格域标识的行按 §10「主池合并」规则转入单一工作区或归档；合并未完成时体检提示"主池旧记忆未读取（待合并）" |
 
 ---
 
@@ -154,7 +155,8 @@ memory/
 ├── SOUL.md                 人格与红线（主人可直改；对话可提议，须批准；常驻）
 ├── MEMORY.md               全局：主人档案 + 跨域通用偏好（主人可直改；对话可提议，须批准）
 ├── DECISIONS.md            仅 System 级决策（主人可直改；对话可提议，须批准）；带具体域的行迁入对应域文件（kind:rule）
-├── domains/<id>.md         本域笔记层
+├── people/<slug>.md        全局实体页（默认主池的人物，拍板 #23）；projects/<slug>.md 同理
+├── domains/<id>.md         本域笔记层（默认主池没有，拍板 #23）
 ├── domains/<id>/           （M7）实体页 people/<slug>.md、projects/<slug>.md（slug：纯 ASCII 标题转小写连字符，否则 p-<8hex>；只允许 [a-z0-9-]）
 └── archive/<id>.md         归档事实（入本域检索，不注入）
 state/memory/
@@ -258,7 +260,7 @@ pub enum MemoryOp {
 | W5 过期隐藏 | 读取时 `until < today` | 不写文件，只是不注入 |
 | W6 元数据刷新 | 整理时产生的 `Touch` | 校验通过后自动应用（只改 `seen/src`，记审计）；`config.dreaming.auto_touch=false` 可改为走提案 |
 
-巡检、单域分拣**不能**直接提议记忆（无人值守，易刷提案）；它们处理过的消息留在原始层，由 W3 统一判断。
+巡检、单域分拣**不能**直接提议记忆（无人值守，易刷提案）；它们处理过的消息留在原始层，由 W3 统一判断。待办工作台（`todo_ade` 绑定、无任务卡 proposal_id 的主人交互会话）可经 `zeno_propose_memory` 提议本绑定域或全局（拍板 #23）；任务卡会话（含自动批准与自动返工）仍不能提议。工作台没有对话证据可自动附上，须自行引用证据 ID（全局可引用拍板或主池原始记录）。经主池别名提议时，非全局提议者只能写全局 `memory`，不能借此写人格或全局决策。
 
 ### 4.2 来源 → 类型矩阵（`policy.rs`，代码强制）
 
@@ -278,16 +280,16 @@ pub enum MemoryOp {
 - **微信**：取 `processed-*.jsonl` 中该消息的 `direction`（`out` → owner，否则 inbound）。
 - **飞书**：`sync/feishu.rs` 同步时按 profile 调 `lark-cli --profile <p> whoami` 取本人 `openId`（每个 profile 的 openId 不同，缓存于 `state/feishu_self.json`，每日刷新），对比原始消息 `sender.id`，给每条消息写入 `sender_id` 与 `direction: out|in`。取不到本人 ID 时一律 `in`。
 - **对话**：只有 `user` 轮可作为 `owner` 证据，且须为主人亲自输入（渠道 desktop / feishu_bot；`hook-*` 会话与 `inbound_hook` 渠道转入的外部文本按 `inbound`）；`assistant` 轮不能作为任何证据（防止助手复述他人消息被当成主人原话）。W1 由代码自动把本轮及前几轮（≤3）user 消息附为 `chat:<session>:<turn>` 证据：本轮在落盘前以 `state/chat_pending/<session>.json` 标记；CLI 对话中 claude 经 `--chat-session`、agy 经继承的环境变量 `ZENO_CHAT_SESSION` 让 MCP 得知会话。模型自填的 `evidence_ids` 必须可解析、属于本作用域，且对话证据只能来自当前会话。
-- **作用域**：域提议只接受本域原始记录 + 主人在「全部」视角对话中的发言；全局提议只接受主人亲自输入的对话与拍板证据（按代码判定的方向，不接受任何域的微信 / 飞书原文，也不接受 webhook 转入的对话轮），且至少一条 owner 证据。
+- **作用域**：域提议只接受本域原始记录 + 主人在「全部」视角对话中的发言；全局提议接受主人亲自输入的对话与拍板（按代码判定的方向），以及**默认主池自身的原始记录**（拍板 #23）；不接受任何其他域的微信 / 飞书 / 邮件原文，也不接受 webhook 转入的对话轮。全局 `memory` 走 §4.2 类型矩阵（主池他人消息可生成人物 / 项目 / 事实 / 承诺）；人格（`soul`）与全局决策（`decisions`）仍须至少一条 owner 证据且只含 owner / decision 证据。
 - **证据下限**：任何路径（对话、MCP、夜间整理）的 Append（及整理产生的 Archive）至少要有一条可解析的本作用域证据，否则拒绝。
-- **会话约束**：聚焦域 X 的对话只能提议到 X 或全局（别名先解析）；agy 对话经 MCP 提议时，聚焦域取 `ZENO_CHAT_SESSION` 对应会话文件（进行中的一轮优先）。webhook 驱动的会话（`hook-*` 或 `inbound_hook` 渠道）无论经内置工具还是 MCP 都不能提议全局目标（memory / decisions / soul）。
+- **会话约束**：聚焦域 X 的对话（及绑定域 X 的待办工作台）只能提议到 X 或全局（别名先解析；X 为默认主池时二者同为全局）；agy 对话经 MCP 提议时，聚焦域取 `ZENO_CHAT_SESSION` 对应会话文件（进行中的一轮优先）。webhook 驱动的会话（`hook-*` 或 `inbound_hook` 渠道）无论经内置工具还是 MCP 都不能提议全局目标（memory / decisions / soul）。
 - **拍板**：`decisions.json` 条目 → decision。
 - M3 起 `search.db` 增加 `direction` 列（`out` / `in` / 空；旧库启动时 `ALTER TABLE` 补列并触发一次重建索引），用于按 ID 反查历史证据方向；查不到方向的证据按 `inbound` 处理。`evidence.rs` 直接读原始文件，不依赖 search。
 - 模型输出里自报的 `by:` 一律忽略。
 
 ### 4.4 其他写入规则
 
-- **作用域**：夜间整理只能写 `Scope::Domain`。对话可提议 `Global`（`SOUL.md` / `MEMORY.md` / `DECISIONS.md`，拍板 #5），须批准，且正文须通过 `domain_guard` 检查——不得含任何严格域的标记（仓库、同事、项目名等），域相关内容必须提议到域文件。
+- **作用域**：夜间整理只能写本域（默认主池的本域即全局 `memory`，拍板 #23）。对话 / 待办工作台可提议 `Global`（`SOUL.md` / `MEMORY.md` / `DECISIONS.md`，拍板 #5），须批准，且正文须通过 `domain_guard` 检查——不得含任何严格域的标记（仓库、同事、项目名等），域相关内容必须提议到域文件。
 - **隔离**：`domain_guard::enforce` 检查正文不含他域标记；证据 ID 必须属于本域原始层。
 - **脱敏**：`util::redact_secrets`；密钥类只记名称不记值。
 - **查重**：只在同域 + 全局内比对；拒绝时只返回"已存在相似记忆（mem:xxx）"，不回显正文。
@@ -332,7 +334,7 @@ chat / triage / patrol 共用三段：
   - `off`：不运行；
   - `shadow`：完整运行，只写审计日志，不产生提案（质量存疑时可切回观察）；
   - `propose`（**默认**，拍板 #1）：产出提案。
-- 整理只基于本域原始记录，**不产生全局提议**；全局记忆只能由对话提议或主人直改。
+- 整理只基于本域原始记录；严格域与其他域的整理**不产生全局提议**。默认主池的整理以全局 `memory`（不含已归属他域的行）与全局实体页为「本域记忆」，向全局出提案（过全局 `domain_guard`，拍板 #23）；游标与审计仍按主池 ID 记录。
 - **防堆积**：该域已有待审的整理提案时，新 op 合并进该提案（重算哈希，**待审** op 数受上限约束，已决条目不占名额；超出按优先级丢弃，同优先级保留更早的待审 op）；不新建第二个。本次模型产出的新 op 若放不进去，该域游标不前移（审计 `reason=deferred_cap`），证据留到下次重读；窗口仍受 `lookback_days_max` 与语料字数上限约束，不会无限增长。
 
 ### 7.2 流程
@@ -417,8 +419,9 @@ validate.rs 逐条校验，不合格丢弃并记录原因：
   - `MEMORY.md` 只留全局档案与跨域偏好；各域事实拆入 `memory/domains/<id>.md`；
   - `DECISIONS.md` 中带具体域的行迁入对应域文件（`kind:rule`）；
   - 所有既有行补 `mem:`、`kind:`、`by:legacy`、`seen:`（取原日期或迁移日）；
-  - 按当前域注册表生成全部域文件（含严格域 `yang`）。
+  - 按当前域注册表生成全部域文件（含严格域 `yang`），默认主池除外（拍板 #23）。
 - `--apply` 先备份到 `state/backups/`，再写入。
+- **主池合并**（拍板 #23）：`zeno-server` 启动时自动执行（`settings_migration::run`，无旧文件时只做几次 `stat`；日志只含计数），手动预演 / 执行用 `zeno-runtime memory-merge-pool [--dry-run | --apply]`。把 `memory/domains/<主池>.md` 的行追加进 `MEMORY.md` 对应小节（跳过与全局近似重复的行）、实体页移到 `memory/people|projects/`（同名页合并）、`memory/archive/<主池>.md` 并入全局归档 `## memory`。含严格域标识的行（`domain_guard` 命中，检查无法运行则整体中止、不写入）去向确定，旧文件因此总能删除：只命中**一个**严格工作区 W → 按原位置进入 W（主文件行进 `memory/domains/<W>.md` 同名小节、实体页行进 W 同名实体页、归档行进 `memory/archive/<W>.md`；保留 `mem:` ID 与元数据，W 已有则跳过）；命中**多个** → 全局归档 `## memory`（前附 `>` 说明），不注入任何会话。所有旧文件随后删除。`--apply` 在 `MEMORY.md`、两份归档、旧文件及各接收工作区文件的锁下执行，先把所有被改 / 删的原文件备份到 `state/backups/memory-merge-pool-<时间>/`；规划后文件有变则整体中止。同时，scope 为主池、target 为 `domain_memory` 的待审批旧提议改写为全局 `memory` 提议。读取路径（注入、检索、索引、面板、MCP、体检）不读残留的主池旧文件，体检以 `legacy_pool` 提示手动合并。
 
 ---
 
@@ -431,7 +434,7 @@ validate.rs 逐条校验，不合格丢弃并记录原因：
 | 巡检提示给出记忆文件路径 | 删除路径，代码注入 | `brain/mod.rs` |
 | 本域记忆在本域检索中查不到（精确匹配不含 `all`） | 按域入索引 | `search.rs` |
 | 查重回显他域原文 | 只比同域，不回显 | `policy.rs` |
-| AI 把域事实写回全局 | 带域 scope 的提议强制写域文件；全局提议限对话来源且过 domain_guard | `evolution` / `policy.rs` |
+| AI 把域事实写回全局 | 带域 scope 的提议强制写域文件；全局提议限对话 / 主池整理 / 待办工作台来源且过 domain_guard；主池旧文件中含严格域标识的行不并入全局 | `evolution` / `policy.rs` / `files.rs` |
 | 群消息投毒成长期规则 | 方向由代码判定 + 来源矩阵 + 引文子串校验 + 提示 | `policy.rs`、`dream/*` |
 | 助手复述被当成主人原话 | 对话只取 user 轮为证据 | `dream/corpus.rs`、`chat.rs` |
 | 整理时模型越界读文件 | 沙箱单发，不带 extra_args | `brain/oneshot.rs` |

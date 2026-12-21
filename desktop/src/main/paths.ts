@@ -81,9 +81,21 @@ export const DEFAULT_DATA_ROOT_NAME = "ZenoData";
 export const defaultDataRoot = (homeDir = os.homedir()): string => path.join(homeDir, DEFAULT_DATA_ROOT_NAME);
 export const isExplicitDataRoot = (source: DataRootSource): boolean => source === "env" || source === "config";
 
-/** A data root is initialized once it has `config/domains.json` (written by `zeno-runtime init-root`). */
+/** `dir` holds owner domain config (`config/domains.json`): marks a legacy code dir that doubles as the data root. */
 export function hasDataRootConfig(dir: string): boolean {
   try { return fs.existsSync(path.join(dir, "config", "domains.json")); } catch { return false; }
+}
+
+/**
+ * Markers of an initialized data root. A single-space root runs on the built-in default domain and may never get
+ * `config/domains.json`, so the `CLAUDE.local.md` starter (seeded by every `zeno-runtime init-root`) counts too.
+ * `config/brain.json` alone does not: init-root is idempotent, so a root missing its starter files just gets them.
+ */
+const DATA_ROOT_MARKERS = [["config", "domains.json"], ["CLAUDE.local.md"]] as const;
+
+/** A data root is initialized (adopt it, skip `zeno-runtime init-root`) once any of `DATA_ROOT_MARKERS` exists. */
+export function isInitializedDataRoot(dir: string): boolean {
+  try { return DATA_ROOT_MARKERS.some((rel) => fs.existsSync(path.join(dir, ...rel))); } catch { return false; }
 }
 
 /** env ZENO_ROOT (or its legacy alias, see legacy.ts) → desktop-config `dataRoot` → code dir holding config/domains.json (legacy) → ~/ZenoData. */
@@ -99,11 +111,11 @@ export function resolveDataRoot(opts: ResolveDataRootOptions): { zenoRoot: strin
 }
 
 /**
- * First launch with no explicit root (`rootSource === "default"`): an existing ~/ZenoData that already holds
- * config/domains.json is adopted silently (returned, to be saved as `dataRoot`); null means ask the owner.
+ * First launch with no explicit root (`rootSource === "default"`): an existing ~/ZenoData that is already initialized
+ * (see `isInitializedDataRoot`) is adopted silently (returned, to be saved as `dataRoot`); null means ask the owner.
  */
 export function adoptExistingDefaultRoot(ws: { zenoRoot: string; rootSource: DataRootSource }): string | null {
-  return ws.rootSource === "default" && hasDataRootConfig(ws.zenoRoot) ? path.resolve(ws.zenoRoot) : null;
+  return ws.rootSource === "default" && isInitializedDataRoot(ws.zenoRoot) ? path.resolve(ws.zenoRoot) : null;
 }
 
 /** realpath of the deepest existing ancestor + the not-yet-created tail (so /tmp vs /private/tmp compare equal). */

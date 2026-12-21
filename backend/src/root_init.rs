@@ -109,8 +109,8 @@ pub fn ensure_skeleton(root: &Path) -> Result<Vec<String>> {
 }
 
 /// `zeno-runtime init-root`: idempotent data-root setup. Creates the skeleton, persists `locale` when given, seeds
-/// the starter files that are absent and refreshes the managed files. Never creates `config/domains.json`, so the
-/// console still opens on its first-run welcome.
+/// the starter files that are absent and refreshes the managed files. Never creates `config/domains.json` (the root
+/// runs on the built-in `personal` pool) or `config/brain.json`, so the console still opens on its first-run welcome.
 pub fn init_root(root: &Path, locale: Option<Locale>) -> Result<Value> {
     let mut created = ensure_skeleton(root)?;
     let root = crate::util::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
@@ -203,7 +203,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(r.join("CLAUDE.local.md")).unwrap(), "mine\n");
         assert!(crate::demo::is_first_run(&r));
         let cfg = crate::config_api::get(&r).unwrap();
-        assert_eq!(cfg["domains_source"], "example");
+        assert_eq!((&cfg["domains_source"], &cfg["domains"][0]["id"], &cfg["domains"][0]["label"]), (&json!("builtin"), &json!("personal"), &json!("Personal")));
+        assert!(!r.join("config/brain.json").exists());
         // Without --locale nothing is persisted, and the seeded README (which quotes `来源：`) is not owner data.
         let bare = dir.path().join("bare");
         init_root(&bare, None).unwrap();

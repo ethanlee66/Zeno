@@ -36,6 +36,7 @@ bash scripts/uninstall_launchd.sh
 - 标签前缀取 `ZENO_LAUNCHD_PREFIX` > `config/runtime.json` 的 `launchd_prefix` > `com.zeno`。
 - 任务的 PATH 为 `runtime.json` 的 `extra_path` + Homebrew / 系统目录；`http_proxy` 仅在可连通时注入给采集子进程。
 - launchd 只安装上述五个任务；提醒、每日整理与夜间记忆整理由桌面端托管。
+- Ask Zeno 的 Fast Brain 对话会从代码目录启动一个 Node worker：先执行一次 `pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker build`（更新代码后重新构建），并确保任务 PATH 上有 Node ≥ 22.19（或用 `ZENO_PI_NODE` 指定 node 可执行文件）。
 
 ## 通用说明
 

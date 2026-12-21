@@ -79,7 +79,7 @@ export function DomainIconPicker({ domain, index }: DomainIconPickerProps) {
                   onClick={() => pick(id)}
                   className={`flex size-9 items-center justify-center rounded-lg transition-colors duration-100 ${
                     selected
-                      ? "bg-brand-tint text-brand-ink ring-1 ring-inset ring-brand-border"
+                      ? "border border-brand-border bg-brand-tint text-brand-ink"
                       : "text-stone-600 hover:bg-pill hover:text-stone-900"
                   }`}
                 >

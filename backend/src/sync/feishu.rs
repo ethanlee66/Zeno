@@ -415,7 +415,7 @@ mod tests {
     use std::cell::RefCell;
 
     fn col(config: Value) -> Collector {
-        Collector { domain: "personal".into(), kind: "feishu".into(), config, source_key: "feishu".into(), inbox: "inbox/personal".into(), inbox_key: "personal".into(), account: None }
+        Collector { domain: "personal".into(), kind: "feishu".into(), config, source_key: "feishu".into(), inbox: "inbox/personal".into(), inbox_key: "personal".into(), account: None, connection: "personal-feishu".into(), primary: true, label: String::new() }
     }
 
     #[test]

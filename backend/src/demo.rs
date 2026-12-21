@@ -15,8 +15,9 @@ pub const MARKER: &str = ".zeno-demo";
 /// Whether `root` is a demo data root created by [`prepare`].
 pub fn is_demo(root: &Path) -> bool { root.join(MARKER).is_file() }
 
-/// Whether `root` has not been set up yet (no `config/domains.json`).
-pub fn is_first_run(root: &Path) -> bool { !root.join("config/domains.json").is_file() }
+/// Whether onboarding has not finished yet: no AI engine saved (`config/brain.json`) and no `config/domains.json`.
+/// A root without domains.json still works (built-in `personal` pool, see [`crate::config::builtin_domains`]).
+pub fn is_first_run(root: &Path) -> bool { !root.join("config/domains.json").is_file() && !root.join("config/brain.json").is_file() }
 
 /// Default demo root: `$TMPDIR/zeno-demo` (never the repository or the configured data root).
 pub fn default_dir() -> PathBuf { std::env::temp_dir().join("zeno-demo") }
@@ -60,17 +61,20 @@ pub fn seed(root: &Path, locale: Locale, today: NaiveDate) -> Result<()> {
          "aliases": ["startup"], "color": "#059669", "inbox_dir": "inbox/side", "isolation": "strict", "work": true, "is_default": false,
          "description": p("Fictional side business: the Pebbleboard note app.", "虚构副业：卵石笔记 App。")},
         {"id": "personal", "label": p("Personal", "个人"), "short_label": p("Personal", "个人"), "brief_tag": p("Personal", "个人"),
-         "aliases": ["private"], "color": "#d97706", "inbox_dir": "inbox/personal", "isolation": "strict", "work": false, "is_default": true,
+         "aliases": ["private"], "color": "#d97706", "inbox_dir": "inbox/personal", "isolation": "normal", "work": false, "is_default": true,
          "description": p("Personal life and private chats.", "个人生活与私聊。")}
     ]}))?;
     w("config/sources.json", &json!({
         "_comment": "Demo data root: every collector is disabled, nothing is fetched.",
-        "domains": {
-            "work": {"gitlab": {"enabled": false, "base_url": "https://gitlab.example.com", "keychain_service": "zeno-work-gitlab-token",
+        "version": 2,
+        "connections": [
+            {"id": "work-gitlab", "kind": "gitlab", "label": "GitLab", "enabled": false, "workspace": "work", "primary": true,
+             "config": {"base_url": "https://gitlab.example.com", "keychain_service": "zeno-work-gitlab-token",
                 "env_var": "ZENO_WORK_GITLAB_TOKEN", "local_repo_roots": [], "recent_commit_hours": 72}},
-            "side": {"cnb": {"enabled": false, "host": "https://cnb.example.com", "keychain_service": "zeno-side-cnb-token",
+            {"id": "side-cnb", "kind": "cnb", "label": "CNB", "enabled": false, "workspace": "side", "primary": true,
+             "config": {"host": "https://cnb.example.com", "keychain_service": "zeno-side-cnb-token",
                 "env_var": "ZENO_SIDE_CNB_TOKEN", "repos": [], "local_repo_roots": [], "recent_commit_hours": 72}}
-        },
+        ],
         "wechat": {"enabled": true, "queue_dir": "inbox/wechat/queue", "buckets_file": "inbox/wechat/buckets.json",
             "wxvault3": {"enabled": false, "config_file": "config/wxvault3.json"}}
     }))?;
@@ -197,6 +201,23 @@ mod tests {
         std::fs::write(foreign.join("config/domains.json"), "{}").unwrap();
         assert!(prepare(&foreign, Locale::En, true).is_err());
         assert!(foreign.join("config/domains.json").is_file());
-        assert!(is_first_run(dir.path()));
+        assert!(is_first_run(dir.path()) && !is_first_run(&foreign), "domains.json alone means onboarding is done");
+    }
+
+    #[test]
+    fn fresh_root_is_a_single_personal_pool_until_onboarding_saves_an_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        let reg = Domains::load(r, &mut Files::default()).unwrap();
+        assert_eq!(reg.domains.iter().map(|d| (d.id.as_str(), d.isolation, d.is_default)).collect::<Vec<_>>(),
+            [("personal", crate::config::Isolation::Normal, true)]);
+        assert!(is_first_run(r));
+        util::write_json(&r.join("config/brain.json"), &json!({"mode": "disabled"})).unwrap();
+        assert!(!is_first_run(r) && !r.join("config/domains.json").exists());
+        // The built-in label follows the root's locale.
+        util::write_json(&r.join("config/runtime.json"), &json!({"locale": "en"})).unwrap();
+        crate::runtime::forget_locale(r);
+        assert_eq!(Domains::load(r, &mut Files::default()).unwrap().domains[0].label, "Personal");
+        crate::runtime::forget_locale(r);
     }
 }

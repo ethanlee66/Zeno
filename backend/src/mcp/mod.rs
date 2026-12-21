@@ -99,11 +99,7 @@ pub fn handle(api: &mut Api, msg: &Value) -> Option<Value> {
                 let req = params["protocolVersion"].as_str().unwrap_or("2024-11-05");
                 let version = if PROTOCOLS.contains(&req) { req } else { PROTOCOLS[0] };
                 let loc = crate::runtime::locale(&api.root);
-                let domains = match api.todos.registry() {
-                    Ok(reg) => reg.domains.iter().map(|d| format!("{} = {}", d.id, d.label)).collect::<Vec<_>>().join(prompts::text(loc, "mcp.domain_sep")),
-                    Err(_) if crate::demo::is_first_run(&api.root) => prompts::text(loc, "mcp.first_run_domains").into(),
-                    Err(e) => return Err(e.into()),
-                };
+                let domains = api.todos.registry()?.domains.iter().map(|d| format!("{} = {}", d.id, d.label)).collect::<Vec<_>>().join(prompts::text(loc, "mcp.domain_sep"));
                 let instructions = init_instructions(loc, &domains, tools::is_chat_run(api));
                 Ok(json!({
                     "protocolVersion": version,
@@ -170,7 +166,8 @@ mod tests {
         let mem = read(&mut api, "zeno://rules/memory");
         assert!(mem.contains("主人") && mem.contains("- 全局偏好先结论\n") && !mem.contains("内网地址") && !mem.contains("工作群约定"), "{mem}");
         let dec = read(&mut api, "zeno://rules/decisions");
-        assert!(dec.contains("| 日期 | 域 | 决策内容 |") && dec.contains("系统级决定") && !dec.contains("工作域决定") && !dec.contains("个人决定"), "{dec}");
+        assert!(dec.contains("| 日期 | 域 | 决策内容 |") && dec.contains("系统级决定") && !dec.contains("工作域决定"), "{dec}");
+        assert!(dec.contains("个人决定"), "the default pool's rows are global: {dec}");
     }
 
     #[test]
@@ -384,7 +381,38 @@ mod tests {
         // A webhook-driven session never proposes global targets.
         api.mcp_actor.session = "hook-company-abc".into();
         assert!(s(&propose(&mut api, "global", "告警后先重启")["error"]).contains("Webhook"));
-        assert!(s(&propose(&mut api, "personal", "告警后先重启")["error"]).contains("严禁串域"));
+        assert!(s(&propose(&mut api, "personal", "告警后先重启")["error"]).contains("Webhook"), "the pool is the global layer");
+    }
+
+    #[test]
+    fn workbench_sessions_propose_memory_but_other_background_runs_cannot() {
+        let root = testkit::root_work_personal();
+        let r = root.path();
+        util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-08.jsonl"), &[
+            json!({"id": "wx3:pin", "domain": "personal", "timestamp": "2026-12-08T09:00:00+08:00", "content": "群友：下周起由我负责转发群消息"}),
+            json!({"id": "wx3:cin", "domain": "company", "timestamp": "2026-12-08T09:00:00+08:00", "content": "同事：网关项目年底上线"}),
+        ]).unwrap();
+        wjson(r, crate::domain_guard::CONFIG_FILE, json!({"extra_terms": {"company": ["蓝鲸网关"]}}));
+        let mut api = Api::new(r);
+        let propose = |api: &mut Api, scope: &str, ev: &str, content: &str| call(api, "zeno_propose_memory", json!({"scope": scope, "target": "memory", "kind": "person", "content": content, "evidence_ids": [ev]}));
+        let names = |api: &Api| schema::tools(api).unwrap().as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect::<Vec<_>>();
+        // Todo workbench bound to the strict `company` domain: its own domain, or global (pool evidence), never another domain.
+        api.mcp_binding = binding::McpBinding::explicit("company", binding::PERM_TODO_ADE);
+        assert!(names(&api).iter().any(|n| n == "zeno_propose_memory"));
+        let own = propose(&mut api, "company", "wx3:cin", "同事负责网关项目");
+        assert_eq!((own["ok"].as_bool(), own["proposal"]["scope"].as_str(), own["proposal"]["target"].as_str(), own["proposal"]["created_by"].as_str()), (Some(true), Some("company"), Some("domain_memory"), Some("todo_ade")), "{own}");
+        let global = propose(&mut api, "global", "wx3:pin", "群友下周起负责转发群消息");
+        assert_eq!((global["ok"].as_bool(), global["proposal"]["scope"].as_str(), global["proposal"]["target"].as_str()), (Some(true), Some("global"), Some("memory")), "{global}");
+        assert!(s(&propose(&mut api, "personal", "wx3:pin", "群友负责转发")["error"]).contains("严禁串域"), "a bound session names no other domain");
+        assert!(s(&propose(&mut api, "global", "wx3:cin", "同事负责网关")["error"]).contains("严禁串域"), "strict records are never global evidence");
+        assert!(s(&propose(&mut api, "global", "wx3:pin", "蓝鲸网关的群友负责转发")["error"]).contains("域隔离"), "global content passes the guard");
+        // Task-card sessions (unattended, proposal-bound) and patrol / triage runs still cannot.
+        api.mcp_binding = binding::McpBinding::explicit("company", binding::PERM_TODO_ADE).with_session(Some("ms_1"), Some("prop_1"));
+        assert!(!names(&api).iter().any(|n| n == "zeno_propose_memory"));
+        assert!(s(&propose(&mut api, "global", "wx3:pin", "群友负责转发群消息")["error"]).contains("仅限对话"));
+        api.mcp_binding = binding::McpBinding::explicit("company", "triage_safe");
+        assert!(!names(&api).iter().any(|n| n == "zeno_propose_memory"));
+        assert!(s(&propose(&mut api, "global", "wx3:pin", "群友负责转发群消息")["error"]).contains("仅限对话"));
     }
 
     #[test]
@@ -425,16 +453,19 @@ mod tests {
 
         // zeno_get_memory: bound runs see only their domain; unbound picks one domain or the labelled all-view.
         util::atomic_write(&r.join("memory/domains/company.md"), "# 工作 记忆\n\n## 项目\n\n- 网关项目年底上线 `mem:0a0b0c0d` `kind:project`\n".as_bytes()).unwrap();
-        util::atomic_write(&r.join("memory/domains/personal.md"), "# 个人 记忆\n\n## 事实\n\n- 网关附近新开了咖啡馆 `mem:0b0b0c0d` `kind:fact`\n".as_bytes()).unwrap();
-        util::atomic_write(&r.join("memory/archive/personal.md"), "- 旧网关会员卡 `mem:0c0b0c0d` `kind:fact`\n".as_bytes()).unwrap();
+        util::atomic_write(&r.join("memory/archive/company.md"), "- 旧网关会员卡 `mem:0c0b0c0d` `kind:fact`\n".as_bytes()).unwrap();
+        // The pool's memory is the global layer; a leftover legacy pool file is never read.
+        util::atomic_write(&r.join("memory/MEMORY.md"), "# 长期记忆\n\n## 事实\n\n- 网关附近新开了咖啡馆 `mem:0b0b0c0d` `kind:fact`\n".as_bytes()).unwrap();
+        util::atomic_write(&r.join("memory/domains/personal.md"), "- 网关旁的旧健身房 `mem:0d0b0c0d` `kind:fact`\n".as_bytes()).unwrap();
         let get = |api: &mut Api, args: Value| call(api, "zeno_get_memory", args);
         let own = get(&mut api, json!({"query": "网关"}));
-        assert!(own["scope"] == "personal" && s(&own["memory"]).contains("咖啡馆") && s(&own["memory"]).contains("（已归档）旧网关") && !s(&own["memory"]).contains("年底上线"), "{own}");
+        assert!(own["scope"] == "personal" && s(&own["memory"]).contains("咖啡馆") && !s(&own["memory"]).contains("健身房") && !s(&own["memory"]).contains("年底上线"), "{own}");
         assert!(s(&get(&mut api, json!({"domain": "company"}))["error"]).contains("严禁串域"));
         api.mcp_binding = binding::McpBinding::default();
-        assert!(s(&get(&mut api, json!({"domain": "工作"}))["memory"]).contains("年底上线"));
+        let company = get(&mut api, json!({"domain": "工作"}));
+        assert!(s(&company["memory"]).contains("年底上线") && s(&company["memory"]).contains("（已归档）旧网关"), "{company}");
         let all = get(&mut api, json!({"query": "网关"}));
-        assert!(all["scope"] == "all" && s(&all["memory"]).contains("[company] 网关项目") && s(&all["memory"]).contains("[personal] 网关附近"), "{all}");
+        assert!(all["scope"] == "all" && s(&all["memory"]).contains("[company] 网关项目") && s(&all["memory"]).contains("[all] 网关附近") && !s(&all["memory"]).contains("健身房"), "{all}");
         assert_eq!(get(&mut api, json!({"domain": "nope"}))["ok"], false);
     }
 
@@ -556,7 +587,7 @@ mod tests {
             ("wx3:d", "personal", 4, false, ""), ("wx3:e", "work", 5, true, ""), ("wx3:f", "work", 6, false, "out"), ("wx3:g", "work", 7, false, ""),
         ].into_iter().map(|(id, dom, m, at_me, dir)| json!({"id":id,"domain":dom,"chat_name":"g","timestamp":ts(m),"at_me":at_me,"direction":dir,"content":id})).collect();
         util::append_jsonl(&r.join(format!("inbox/wechat/processed-{}.jsonl", crate::events::date())), &wx_rows).unwrap();
-        wjson(r, "config/sources.json", json!({"domains":{"work":{"feishu":{"enabled":true,"profile":"p"}}}}));
+        wjson(r, "config/sources.json", json!({"version":2,"connections":[{"id":"work-feishu","kind":"feishu","workspace":"work","enabled":true,"config":{"profile":"p"}}]}));
         wjson(r, "config/events.json", json!({"triage_prescreen":{"self_aliases":["Owner"]}}));
         let fs_rows: Vec<Value> = [("om_n", 1, "p2p", "Colleague"), ("om_at", 2, "at_me", "Colleague"), ("om_self", 3, "p2p", "owner"), ("om_new", 4, "p2p", "Colleague")]
             .into_iter().map(|(id, m, tag, sender)| json!({"id":id,"source_tag":tag,"chat_name":"c","chat_type":"p2p","sender":sender,"sender_type":"user","create_time":ts(m),"content":"x"})).collect();
@@ -608,10 +639,60 @@ mod tests {
     }
 
     #[test]
+    fn inbox_serves_extra_connections_without_clobbering_the_primary() {
+        let root = root_work_only();
+        let r = root.path();
+        wjson(r, "config/sources.json", json!({"version": 2, "connections": [
+            {"id": "gh", "kind": "github", "enabled": true, "config": {"repos": ["a/b"]}},
+            {"id": "gh-oss", "kind": "github", "enabled": true, "primary": false, "label": "OSS", "config": {"repos": ["c/d"]}},
+        ]}));
+        let snap = |repo: &str, num: u64, ok: bool| json!({"synced_at": "2026-12-07T15:00:00+09:00", "api_status": if ok { "ok" } else { "partial" }, "stale": !ok, "errors": [],
+            "pulls": [{"repo": repo, "number": num, "title": format!("PR {num}")}], "issues": []});
+        wjson(r, "inbox/work/github/github_api.json", snap("a/b", 1, true));
+        wjson(r, "inbox/work/github/gh-oss/github_api.json", snap("c/d", 2, true));
+        let mut api = Api::new(r);
+        let t = call(&mut api, "zeno_add_todo", json!({"domain": "work", "title": "跟进 PR", "section": "active", "external_refs": ["github:pr:a/b#1", "github:pr:c/d#2", "github:pr:c/d#3"]}));
+        let states = |inbox: &Value| inbox["current_open_todos"].as_array().unwrap().iter().find(|x| x["id"] == t["id"]).unwrap()["external_ref_status"]
+            .as_array().unwrap().iter().map(|v| s(&v["state"])).collect::<Vec<_>>();
+        let inbox = call(&mut api, "zeno_get_inbox", json!({"domain": "work"}));
+        let col = &inbox["collectors"];
+        assert_eq!((&col["github"]["open_pulls"][0]["ref_id"], &col["connections"]["gh-oss"]["open_pulls"][0]["ref_id"]), (&json!("github:pr:a/b#1"), &json!("github:pr:c/d#2")));
+        assert_eq!((&col["connections"]["gh-oss"]["kind"], &col["connections"]["gh-oss"]["source_key"]), (&json!("github"), &json!("work_github_gh-oss")));
+        assert_eq!(crate::sources::public_domains(r, &api.todos.registry().unwrap())["domains"][0]["collectors"][1]["label"], "GitHub(OSS)");
+        assert_eq!(states(&inbox), ["open", "open", "not_in_open_list"]);
+        // An unhealthy extra makes the combined github state uncertain instead of claiming the ref closed.
+        wjson(r, "inbox/work/github/gh-oss/github_api.json", snap("c/d", 2, false));
+        assert_eq!(states(&call(&mut api, "zeno_get_inbox", json!({"domain": "work"}))), ["open", "open", "unknown_stale"]);
+    }
+
+    #[test]
+    fn todo_tags_add_list_and_filter() {
+        let root = root_work_only();
+        let mut api = Api::new(root.path());
+        let a = call(&mut api, "zeno_add_todo", json!({"domain": "work", "title": "买菜 #家庭", "tags": ["#周末", "家庭", "＃Side-Project"]}));
+        assert_eq!((&a["ok"], &a["tags"]), (&json!(true), &json!(["家庭", "周末", "Side-Project"])), "{a}");
+        let b = call(&mut api, "zeno_add_todo", json!({"domain": "work", "title": "写周报"}));
+        assert_eq!(b["tags"], json!([]));
+        for bad in [json!(["a b"]), json!(["12"]), json!("x")] {
+            assert_eq!(call(&mut api, "zeno_add_todo", json!({"domain": "work", "title": "bad", "tags": bad}))["ok"], false, "{bad}");
+        }
+        let all = call(&mut api, "zeno_get_todos", json!({"domain": "work"}));
+        let items = all["items"].as_array().unwrap();
+        let tagged = items.iter().find(|t| t["id"] == a["id"]).unwrap();
+        assert_eq!((&tagged["text"], &tagged["tags"]), (&json!("**买菜 #家庭** #周末 #Side-Project"), &a["tags"]));
+        assert_eq!(items.iter().find(|t| t["id"] == b["id"]).unwrap()["tags"], json!([]));
+        for tag in ["side-project", "#周末"] {
+            let f = call(&mut api, "zeno_get_todos", json!({"domain": "work", "tag": tag}));
+            assert_eq!(f["items"].as_array().map(|v| v.iter().map(|t| t["id"].clone()).collect::<Vec<_>>()), Some(vec![a["id"].clone()]), "{tag}");
+        }
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "work", "tag": "a b"}))["ok"], false);
+    }
+
+    #[test]
     fn inbox_metadata_todo_lifecycle_and_external_refs() {
         let root = root_work_only();
         let r = root.path();
-        wjson(r, "config/sources.json", json!({"domains":{"work":{"feishu":{"enabled":true,"profile":"p","collect_tasks":true},"gitlab":{"enabled":true,"base_url":"https://gitlab.example"},"cnb":{"enabled":true,"repos":["org/repo"]}}}}));
+        wjson(r, "config/sources.json", json!({"version":2,"connections":[{"id":"work-feishu","kind":"feishu","workspace":"work","enabled":true,"config":{"profile":"p","collect_tasks":true}},{"id":"work-gitlab","kind":"gitlab","workspace":"work","enabled":true,"config":{"base_url":"https://gitlab.example"}},{"id":"work-cnb","kind":"cnb","workspace":"work","enabled":true,"config":{"repos":["org/repo"]}}]}));
         let today = crate::events::date();
         let old_day = (chrono::Local::now().date_naive() - chrono::Duration::days(15)).format("%Y-%m-%d").to_string();
         std::fs::create_dir_all(r.join("todos")).unwrap();
@@ -723,7 +804,7 @@ mod tests {
         let mut api = Api::new(root.path());
         let tools = handle(&mut api, &json!({"id": 1, "method": "tools/list"})).unwrap()["result"]["tools"].clone();
         let sw = tools.as_array().unwrap().iter().find(|t| t["name"] == "zeno_search_wechat").unwrap();
-        assert_eq!(sw["inputSchema"]["required"], json!(["domain"]));
+        assert!(sw["inputSchema"].get("required").is_none(), "domain is optional (omitted = bound / default domain): {sw}");
         for args in [json!({"domain": "work"}), json!({"domain": "work", "keyword": "  ", "chat": ""})] {
             let out = call(&mut api, "zeno_search_wechat", args);
             assert!(out["ok"] == false && s(&out["error"]).contains("keyword 和 chat 至少需要提供一个"), "{out}");
@@ -875,21 +956,24 @@ mod tests {
     }
 
     #[test]
-    fn first_run_chat_mcp_initializes_and_configures_domains_and_sources() {
+    fn fresh_root_chat_mcp_runs_on_the_builtin_pool_and_configures_domains_and_sources() {
         let tmp = tempfile::tempdir().unwrap();
         let r = tmp.path();
         crate::root_init::init_root(r, Some(Locale::ZhCn)).unwrap();
-        assert!(crate::demo::is_first_run(r));
+        assert!(crate::demo::is_first_run(r) && !r.join("config/domains.json").exists());
 
         let mut api = Api::new(r);
         api.mcp_actor = McpActor { actor: "chat".into(), session: "main".into(), ..Default::default() };
 
-        // 1. initialize & tools/list succeed on a fresh root with no config/domains.json and no empty JSON Schema enums.
+        // 1. initialize & tools/list name the built-in `personal` pool; no empty JSON Schema enums, domain never required.
         let init = handle(&mut api, &json!({"id": 1, "method": "initialize", "params": {}})).unwrap();
-        assert!(s(&init["result"]["instructions"]).contains("zeno_configure_domains"), "{init}");
+        assert!(s(&init["result"]["instructions"]).contains("personal = 个人"), "{init}");
         let tools_res = handle(&mut api, &json!({"id": 2, "method": "tools/list"})).unwrap();
         let tools_str = tools_res.to_string();
         assert!(!tools_str.contains("\"enum\":[]"), "empty JSON schema enum breaks LLM tool definitions: {tools_str}");
+        for t in tools_res["result"]["tools"].as_array().unwrap() {
+            assert!(!t["inputSchema"]["required"].as_array().is_some_and(|r| r.contains(&json!("domain"))), "{} still requires domain", t["name"]);
+        }
 
         // 2. Non-chat / webhook runs are refused setup mutations.
         let mut bg = Api::new(r);
@@ -898,19 +982,168 @@ mod tests {
         hook.mcp_actor = McpActor { actor: "chat".into(), session: "hook-work-123".into(), ..Default::default() };
         assert_eq!(call(&mut hook, "zeno_get_setup", json!({}))["ok"], false);
 
-        // 3. Chat run inspects setup, creates domains, and configures a source without raw secrets.
+        // 3. Chat run inspects setup, connects a source without creating domains, then adds an isolated domain.
         let st = call(&mut api, "zeno_get_setup", json!({}));
-        assert_eq!((&st["ok"], &st["first_run"], &st["domains"]), (&json!(true), &json!(true), &json!([])));
-        let doms = call(&mut api, "zeno_configure_domains", json!({
-            "domains": [{"id": "work", "label": "工作"}, {"id": "personal", "label": "个人", "is_default": true}]
-        }));
+        assert_eq!((&st["ok"], &st["first_run"], &st["domains"][0]["id"], &st["domains_source"]), (&json!(true), &json!(true), &json!("personal"), &json!("builtin")));
+        let src = call(&mut api, "zeno_configure_source", json!({"kind": "github", "auto_import_credential": false, "config": {"repos": ["acme/core"]}}));
+        assert_eq!((&src["ok"], &src["domain"]), (&json!(true), &json!("personal")), "{src}");
+        assert!(!r.join("config/domains.json").exists());
+        let doms = call(&mut api, "zeno_configure_domains", json!({"domains": [{"id": "work", "label": "工作"}]}));
         assert_eq!(doms["ok"], true, "{doms}");
-        assert!(!crate::demo::is_first_run(r));
+        let reg = crate::todos::Todos::new(r).registry().unwrap();
+        assert_eq!((reg.domains.len(), reg.default_domain().id.as_str()), (2, "personal"));
         let src = call(&mut api, "zeno_configure_source", json!({
             "domain": "work", "kind": "github", "auto_import_credential": false,
             "config": {"repos": ["acme/core"]}
         }));
         assert_eq!(src["ok"], true, "{src}");
+    }
+
+    #[test]
+    fn omitted_domain_resolves_to_the_bound_then_focused_then_default_domain() {
+        // Builtin root (no domains.json): an unbound zeno_add_todo without domain lands in todos/personal.md.
+        let fresh = tempfile::tempdir().unwrap();
+        let mut api = Api::new(fresh.path());
+        let added = call(&mut api, "zeno_add_todo", json!({"title": "第一条待办", "message_id": "wx3:fresh1"}));
+        assert_eq!((&added["ok"], &added["domain"]), (&json!(true), &json!("personal")), "{added}");
+        assert!(std::fs::read_to_string(fresh.path().join("todos/personal.md")).unwrap().contains("第一条待办"));
+        assert!(!fresh.path().join("config/domains.json").exists());
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["items"].as_array().map(Vec::len), Some(1));
+        // An explicit unknown domain or `all` is still refused, never defaulted.
+        for bad in ["unknown", "all"] { assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": bad}))["ok"], false, "{bad}"); }
+
+        let root = root_work_personal();
+        let r = root.path();
+        let mut api = Api::new(r);
+        // Unbound: the default domain (personal).
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["domain"], "personal");
+        assert_eq!(call(&mut api, "zeno_add_todo", json!({"title": "默认域", "message_id": "wx3:d1"}))["domain"], "personal");
+        // Bound to the strict `work` domain: the bound domain, never the default; explicit other domains stay refused.
+        api.mcp_binding = binding::McpBinding::explicit("work", "triage_safe");
+        for (tool, args) in [("zeno_get_todos", json!({})), ("zeno_get_inbox", json!({})), ("zeno_search_history", json!({"query": "x"}))] {
+            let out = call(&mut api, tool, args);
+            assert!(out["ok"] == true && (out["domain"] == "work" || out.get("domain").is_none()), "{tool}: {out}");
+        }
+        let bound = call(&mut api, "zeno_add_todo", json!({"title": "绑定域", "message_id": "wx3:b1"}));
+        assert_eq!((&bound["ok"], &bound["domain"]), (&json!(true), &json!("work")), "{bound}");
+        assert!(std::fs::read_to_string(r.join("todos/work.md")).unwrap().contains("绑定域"));
+        assert!(!std::fs::read_to_string(r.join("todos/personal.md")).unwrap_or_default().contains("绑定域"));
+        assert!(s(&call(&mut api, "zeno_get_todos", json!({"domain": "personal"}))["error"]).contains("严禁串域"));
+        let drafted = call(&mut api, "zeno_propose_task_session", json!({"todo_id": "t_abcdef12", "summary": "x"}));
+        assert!(!s(&drafted["error"]).contains("unknown domain") && !s(&drafted["error"]).contains("不一致"), "{drafted}");
+        // A binding that does not resolve is refused instead of widening to the default domain.
+        api.mcp_binding = binding::McpBinding::explicit("company-gone", "triage_safe");
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["ok"], false);
+        assert_eq!(call(&mut api, "zeno_add_todo", json!({"title": "不应写入", "message_id": "wx3:x1"}))["ok"], false);
+        // An `all`-bound background run has no single domain: with several domains an omitted domain is refused.
+        api.mcp_binding = binding::McpBinding::explicit("all", "triage_safe");
+        assert!(s(&call(&mut api, "zeno_get_todos", json!({}))["error"]).contains("必须显式传 domain"));
+        assert_eq!(call(&mut api, "zeno_add_todo", json!({"title": "不应落默认域", "message_id": "wx3:a1"}))["ok"], false);
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "work"}))["domain"], "work");
+        api.mcp_binding = binding::McpBinding::default();
+        api.mcp_actor = McpActor { triage_event: "evt_1".into(), ..Default::default() };
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["ok"], false, "triage-tagged run must name the domain");
+        api.mcp_actor = McpActor::default();
+        // ...but on a single-domain root there is nothing to mis-route: the sole domain.
+        let mut fresh_api = Api::new(fresh.path());
+        fresh_api.mcp_binding = binding::McpBinding::explicit("all", "triage_safe");
+        assert_eq!(call(&mut fresh_api, "zeno_get_todos", json!({}))["domain"], "personal");
+        // Unbound chat focused on `work`: the focused domain.
+        api.mcp_binding = binding::McpBinding::default();
+        util::write_json(&r.join("state/chat_sessions/s_focus_work01.json"), &json!({"id": "s_focus_work01", "domain": "work", "messages": []})).unwrap();
+        api.mcp_actor = McpActor { actor: "chat".into(), session: "s_focus_work01".into(), ..Default::default() };
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["domain"], "work");
+    }
+
+    #[test]
+    fn chat_focused_on_a_strict_workspace_is_fenced_like_a_bound_run() {
+        // Design lightweight-workspaces §3.1–3.2: strict `lab` / `studio`, normal default `pool` and normal `garden`.
+        let root = testkit::root_with_domains(json!([
+            {"id": "lab", "label": "Lab", "isolation": "strict"}, {"id": "studio", "label": "Studio", "isolation": "strict"},
+            {"id": "pool", "label": "Pool", "is_default": true}, {"id": "garden", "label": "Garden"},
+        ]));
+        let r = root.path();
+        let vaults = tempfile::tempdir().unwrap();
+        let mut cfg = crate::notes::NotesConfig::default();
+        for (d, title) in [("lab", "Lab"), ("studio", "Studio")] {
+            let v = vaults.path().join(title);
+            util::atomic_write(&v.join("Specs/Plan.md"), format!("# {title} plan\n\nrotation schedule for {d}\n").as_bytes()).unwrap();
+            cfg.domains.insert(d.into(), crate::notes::DomainNotesConfig { enabled: true, root_dir: v.to_string_lossy().into(), vault_name: title.into(), ..Default::default() });
+        }
+        crate::notes::config::save(r, &cfg).unwrap();
+        util::atomic_write(&r.join("memory/domains/lab.md"), "# Lab 记忆\n\n## 项目\n\n- 网关实验月底完成 `mem:1a0b0c0d` `kind:project`\n".as_bytes()).unwrap();
+        util::atomic_write(&r.join("memory/domains/studio.md"), "# Studio 记忆\n\n## 项目\n\n- 网关报价下周发出 `mem:1b0b0c0d` `kind:project`\n".as_bytes()).unwrap();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        wjson(r, "state/decisions.json", json!({today: {"om_l1": {"decision": "approved", "title": "lab 事项", "domain": "lab"}, "om_s1": {"decision": "rejected", "title": "studio 事项", "domain": "studio"}}}));
+        for (sid, dom) in [("s_lab01", "lab"), ("s_pool01", "pool"), ("s_all01", "all")] {
+            wjson(r, &format!("state/chat_sessions/{sid}.json"), json!({"id": sid, "domain": dom, "messages": []}));
+        }
+        let mut api = Api::new(r);
+        let chat = |sid: &str| McpActor { actor: "chat".into(), session: sid.into(), ..Default::default() };
+        let refused = |v: &Value| v["ok"] == false && s(&v["error"]).contains("严禁串域") && s(&v["error"]).contains("新话题");
+
+        // Focused on strict `lab`: other workspaces are refused, an omitted domain is `lab`.
+        api.mcp_actor = chat("s_lab01");
+        for (tool, args) in [
+            ("zeno_get_todos", json!({"domain": "studio"})), ("zeno_get_todos", json!({"domain": "pool"})),
+            ("zeno_get_inbox", json!({"domain": "studio"})), ("zeno_search_history", json!({"domain": "studio", "query": "x"})),
+            ("zeno_add_todo", json!({"domain": "studio", "title": "不应写入", "message_id": "wx3:s1"})),
+            ("zeno_read_note", json!({"domain": "studio", "path": "Specs/Plan.md"})),
+            ("zeno_search_notes", json!({"domain": "studio", "query": "rotation"})),
+            ("zeno_get_memory", json!({"domain": "studio"})), ("zeno_get_decisions", json!({"domain": "studio"})),
+            ("zeno_save_note", json!({"domain": "studio", "title": "t", "content": "c"})),
+            ("zeno_search_wechat", json!({"domain": "studio", "keyword": "x"})),
+            ("zeno_get_message_context", json!({"domain": "studio", "message_id": "wx3:s1"})),
+            ("zeno_update_todo", json!({"domain": "studio", "todo_id": "t_abcdef12", "priority": "P0"})),
+            ("zeno_complete_todo", json!({"domain": "studio", "todo_id": "t_abcdef12"})),
+            ("zeno_attach_artifact", json!({"domain": "studio", "todo_id": "t_abcdef12", "kind": "note", "title": "t", "markdown": "m"})),
+            ("zeno_draft_reply", json!({"domain": "studio", "message_id": "wx3:s1", "reply": "好的"})),
+            ("zeno_propose_memory", json!({"scope": "studio", "target": "domain_memory", "kind": "fact", "content": "studio 事实"})),
+            ("zeno_propose_skill", json!({"scope": "studio", "skill_id": "studio-flow", "title": "t", "content": "c", "reason": "r"})),
+        ] {
+            let out = call(&mut api, tool, args.clone());
+            assert!(refused(&out), "{tool} {args}: {out}");
+        }
+        assert!(!std::fs::read_to_string(r.join("todos/studio.md")).unwrap_or_default().contains("不应写入"));
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["domain"], "lab");
+        let added = call(&mut api, "zeno_add_todo", json!({"title": "lab 待办", "message_id": "wx3:l1"}));
+        assert_eq!((&added["ok"], &added["domain"]), (&json!(true), &json!("lab")), "{added}");
+        let mem = call(&mut api, "zeno_get_memory", json!({"query": "网关"}));
+        assert!(mem["scope"] == "lab" && s(&mem["memory"]).contains("月底完成") && !s(&mem["memory"]).contains("报价"), "{mem}");
+        let notes = call(&mut api, "zeno_search_notes", json!({"query": "rotation"}));
+        assert!(notes["scope"] == "lab" && notes["count"] == 1, "{notes}");
+        let dec = call(&mut api, "zeno_get_decisions", json!({}));
+        assert!(dec["scope"] == "lab" && dec["count"] == 1 && dec["items"][0]["source_id"] == "om_l1", "{dec}");
+        assert_eq!(call(&mut api, "zeno_read_note", json!({"path": "Specs/Plan.md"}))["ok"], true);
+        let own_note = call(&mut api, "zeno_save_note", json!({"domain": "lab", "title": "lab 笔记", "content": "记录"}));
+        assert_eq!(own_note["ok"], true, "a strict-focused chat is still a chat: {own_note}");
+        // Global and pool memory scopes stay with the evolution policy (the pool is the global layer, §3.3 出口三).
+        for scope in ["global", "pool"] {
+            let out = call(&mut api, "zeno_propose_memory", json!({"scope": scope, "target": "memory", "kind": "rule", "content": "周报一律用表格"}));
+            assert!(!s(&out["error"]).contains("当前话题已聚焦"), "{scope}: {out}");
+        }
+
+        // Overview topic auto-bound mid-turn (zeno_prepare_worktree narrows the in-flight turn): fenced from the next call.
+        wjson(r, "state/chat_sessions/s_bind01.json", json!({"id": "s_bind01", "domain": "all", "messages": []}));
+        let _turn = crate::evidence::begin_chat_turn(r, "s_bind01", "all", "desktop", "看看 lab 的代码").unwrap();
+        api.mcp_actor = chat("s_bind01");
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "studio"}))["ok"], true, "overview before binding");
+        assert!(crate::evidence::bind_pending_turn_domain(r, "s_bind01", "lab").unwrap());
+        assert!(refused(&call(&mut api, "zeno_get_todos", json!({"domain": "studio"}))));
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["domain"], "lab");
+
+        // Focused on the normal pool: normal spaces stay reachable (owner relaxed normal isolation; unchanged).
+        api.mcp_actor = chat("s_pool01");
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({}))["domain"], "pool");
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "garden"}))["ok"], true);
+        assert_eq!(call(&mut api, "zeno_get_decisions", json!({}))["scope"], "all");
+        // The overview chat keeps cross-space reads (unchanged).
+        api.mcp_actor = chat("s_all01");
+        assert_eq!(call(&mut api, "zeno_get_todos", json!({"domain": "studio"}))["ok"], true);
+        assert_eq!(call(&mut api, "zeno_read_note", json!({"domain": "studio", "path": "Specs/Plan.md"}))["ok"], true);
+        let all_mem = call(&mut api, "zeno_get_memory", json!({"query": "网关"}));
+        assert!(all_mem["scope"] == "all" && s(&all_mem["memory"]).contains("报价"), "{all_mem}");
+        assert_eq!(call(&mut api, "zeno_search_notes", json!({"query": "rotation"}))["count"], 2);
     }
 
     #[test]

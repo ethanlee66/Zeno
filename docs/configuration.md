@@ -2,26 +2,26 @@
 
 [简体中文](zh-CN/configuration.md)
 
-Your configuration lives in the **data folder**, not in the code checkout; all paths below are relative to it. The repository only ships `*.example.*` templates (also embedded in the binaries). Everything below can be edited by hand or — for domains, sources, WeChat buckets, the WeChat privacy policy and the AI engine — in the console's **Settings**.
+Your configuration lives in the **data folder**, not in the code checkout; all paths below are relative to it. The repository only ships `*.example.*` templates (also embedded in the binaries). Everything below can be edited by hand or — for domains, sources, WeChat routing rules, the WeChat privacy policy and the AI engine — in the console's **Settings**.
 
 ## The data folder
 
 Resolution order (backend, CLIs, MCP server and desktop app): `ZENO_ROOT` (or `--root`; the desktop app's `dataRoot` setting comes right after the environment) → a legacy checkout that already holds `config/domains.json` (single-directory installs keep working) → `~/ZenoData`.
 
-Set it up once — the desktop app does this on first launch (asking for the folder, defaulting to `~/ZenoData`, and reusing an existing `~/ZenoData` that already has `config/domains.json` without asking); from the command line:
+Set it up once — the desktop app does this on first launch (asking for the folder, defaulting to `~/ZenoData`, and reusing an existing `~/ZenoData` that already holds `config/domains.json` or `CLAUDE.local.md` without asking); from the command line:
 
 ```bash
 backend/target/release/zeno-runtime init-root --root ~/ZenoData [--locale en|zh-CN]
 ```
 
-`init-root` is idempotent: it creates `config/ state/ inbox/wechat/queue/ todos/ memory/`, seeds starter files only when absent (`CLAUDE.local.md`, `todos/README.md`, memory starters) and writes the managed agent manuals. It does **not** create `config/domains.json`: the console's first-run welcome or **Settings → Domains & sources** does (it shows the example as a template — "Using the example config; saving makes it yours"). `zeno-sync`, `zeno-domains` and `zeno-mcp` refuse to run until it exists. Optional files can be started from the templates in the checkout:
+`init-root` is idempotent: it creates `config/ state/ inbox/wechat/queue/ todos/ memory/`, seeds starter files only when absent (`CLAUDE.local.md`, `todos/README.md`, memory starters) and writes the managed agent manuals. It does **not** create `config/domains.json`, and none is needed: without it Zeno runs as one built-in default space `personal` (isolation `normal`). The file is written only when you change that space or add a second (isolated) workspace in **Settings → Isolated workspaces** or by asking Zeno. Optional files can be started from the templates in the checkout:
 
 ```bash
 cp config/sources.example.json  ~/ZenoData/config/sources.json    # all collectors ship enabled=false
 cp config/events.example.json   ~/ZenoData/config/events.json     # optional; built-in defaults when missing
 cp config/brain.example.json    ~/ZenoData/config/brain.json      # optional; AI engine (also Settings → AI engine)
 cp config/projects.example.yaml ~/ZenoData/config/projects.yaml   # optional
-cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # optional; else every chat goes to the default bucket
+cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # optional; else every chat goes to the default workspace
 ```
 
 Services started by the desktop app or the backend get `ZENO_ROOT` and the backend binary directory on `PATH`, so agents call bare `zeno-sync` / `zeno-status` / `zeno-domains`. In your own shell, export `ZENO_ROOT` and add `backend/target/release` to `PATH` to do the same.
@@ -36,24 +36,69 @@ Services started by the desktop app or the backend get `ZENO_ROOT` and the backe
 
 One object per domain; exactly one has `is_default: true` (messages that match no rule land there).
 
-- `id` is the todo file stem (`todos/<id>.md`) and part of every todo's stable ID: **never rename it once in use**. Put old spellings and short names in `aliases`; every entry point (API, MCP, domain tags, buckets) resolves aliases.
+- `id` is the todo file stem (`todos/<id>.md`) and part of every todo's stable ID: **never rename it once in use**. Put old spellings and short names in `aliases`; every entry point (API, MCP, domain tags, WeChat routing rules) resolves aliases.
 - `isolation: "strict"` domains never share content with each other; `work: true` domains take part in work-type prescreening.
 - `calendar: true` lets AI runs bound to that domain read the system calendar (`zeno_calendar_events`, macOS). When no domain sets it, only the default domain may.
-- `inbox_dir` is the domain's snapshot directory; `short_label` is used in the console; `brief_tag` (kept under its historical name) is the domain's tag in the agent domain map (`[<brief_tag> · P0-P3]`).
+- `inbox_dir` is the domain's snapshot directory (`inbox/<name>`, never `inbox/wechat`); `short_label` is used in the console; `brief_tag` (kept under its historical name) is the domain's tag in the agent domain map (`[<brief_tag> · P0-P3]`).
 
 Check the result with `backend/target/release/zeno-domains` (add `--json` for machine output).
 
+### Merging a workspace into the default space
+
+Deleting a workspace (Settings → Isolated workspaces, `zeno_configure_domains`) is only for one nothing refers to any
+more: while todos, routing rules, connections, recent messages, or any store the merge below would move (`projects.yaml`,
+notes, memory, `events.json`, cards and other per-workspace state, …) still name it, the delete is refused with the list
+and a pointer to merging instead.
+
+A workspace you no longer need to keep apart (say an old `family` domain) can be folded into the default space, or into
+another `normal` space with `--into`:
+
+```bash
+zeno-domains merge --from family                # dry run: what moves, what becomes visible, notices
+zeno-domains merge --from family --apply        # back up, then merge
+```
+
+Its todos join the same sections of the target's todo file with **unchanged ids** (open ones get `#<label>`; use
+`--tag <label>` or `--no-tag`), its memory joins the general personal memory (a line naming one other isolated workspace
+moves into that workspace's memory, one naming several goes to the memory archive), connections, snapshots and sync cursors, WeChat routing rules,
+`events.json` / `projects.yaml` / notes / personas / skills references and per-domain state (cards, drafts,
+attachments, deliveries, chat sessions) move with it, and every old spelling (id, label, aliases, inbox folder name)
+becomes an alias of the target so history keeps resolving. A `strict` workspace also needs `--allow-strict`: the dry run
+lists what becomes visible to the default space. Work still running for the workspace (sync, chats, task sessions,
+queued items) makes it refuse; so do clashes it cannot resolve (a second Feishu / WeCom connection, two Obsidian vaults,
+the same mail account or todo id on both sides). Every touched file is first copied to
+`state/backups/domain-merge-<id>-<time>/`; if the merge is interrupted (or stops because something changed meanwhile), run the same command again to finish it, or give it up with `zeno-domains merge --from <id> --abandon` (nothing is rolled back; restore the backup's `files/` first if needed). Restart
+`feishu-events` afterwards when a Feishu connection or stream moved. Quit Zeno (or stop its background services) before
+merging from the command line; after a merge from the console, restart the background services. Details: `docs/design/phase4-merge-api.md`.
+
 ## Collectors (`config/sources.json`)
 
-Configure collectors under `domains.<domain id>`. Every template ships `enabled: false`; disabled collectors are skipped and make no network calls.
+Every collector is a **connection** in the `connections` list, bound to a domain by `workspace`. Every template ships `enabled: false`; disabled connections are skipped and make no network calls.
+
+```json
+{
+  "version": 2,
+  "connections": [
+    {"id": "work-github", "kind": "github", "label": "GitHub", "enabled": true, "workspace": "work", "primary": true, "config": {"repos": ["acme/core"]}},
+    {"id": "work-github-2", "kind": "github", "label": "Open source", "enabled": true, "workspace": "work", "primary": false, "config": {"repos": ["acme/oss"]}}
+  ],
+  "wechat": {"enabled": false}
+}
+```
+
+- `workspace` is a domain id or alias (omitted = the default domain; an unknown one is an error). Ids are lowercase letters, digits and `-` (≤ 48), starting and ending with a letter or digit, and may not equal `all`, `wechat`, `feishu`, `wecom`, `mail` or any workspace id, alias or label (`zeno-sync --only` resolves those first); likewise a workspace spelling may not equal an existing connection id. `config` holds the collector settings (table below), without `enabled`.
+- The **primary** connection of a `(workspace, kind)` syncs to `<inbox>/<kind>` with source key `<inbox_key>_<kind>` and default credentials `zeno-<domain>-<kind>-token|secret` / `ZENO_<DOMAIN>_<KIND>_TOKEN|SECRET`. Only `github`, `gitlab`, `cnb` and `dingtalk` may have extra connections (`"primary": false`): they sync to `<inbox>/<kind>/<id>` with source key `<inbox_key>_<kind>_<id>` and default credentials `zeno-<domain>-<kind>-<id>-token|secret` / `ZENO_<DOMAIN>_<KIND>_<ID>_TOKEN|SECRET`. Feishu and WeCom have one connection per workspace; mail has one per workspace with several `accounts`. A saved connection keeps its `primary` flag while it stays in its workspace (to swap, delete and re-create). Extra connections never fall back to this machine's `gh` login or Git credential helper; they need their own stored token. Moving a connection to another workspace writes the credential names it used so far into its config, so its stored token keeps working.
+- Moving a connection to another workspace or deleting it moves its old snapshot directory to `state/archived-snapshots/<timestamp>/<source_key>/`, so it never stays readable in the old workspace.
+- `zeno-sync --only <connection id>` syncs one connection.
+- **Older files.** The previous layout (`domains.<domain id>.<kind>`) is no longer read. `zeno-server` converts it automatically at start (each section becomes the primary connection `<domain>-<kind>` with the same snapshot directory, sync cursor and credential names; the original is backed up to `state/backups/sources-v2-<time>/`); to do it by hand run `zeno-runtime migrate-sources` (dry run) and `zeno-runtime migrate-sources --apply`. See [MIGRATING.md](MIGRATING.md).
 
 | Type | Key settings |
 | --- | --- |
 | `feishu` | `lark-cli` profile, lookback, which item kinds to collect, `watch_chat_ids` |
 | `wecom` | official `@wecom/cli` (`wecom-cli` profile / isolated `WECOM_CLI_CONFIG_DIR`) for todos, schedules, meetings, bot sessions and optional approvals; optional `stream_enabled` + `bot_id` + Bot Secret (`keychain_service` / `env_var`) for real-time AI Bot WebSocket messages (`wss://openws.work.weixin.qq.com`) |
 | `gitlab` | `base_url`, token via `keychain_service` / `env_var`, `local_repo_roots` |
-| `github` | `repos`, token via `keychain_service` / `env_var` (falls back to `gh auth token`), optional `api_base` |
-| `cnb` | `repos` (`owner/repo` or a pasted URL), token via `keychain_service` / `env_var`, falling back to the git credentials of `credential_workdir`; reading PRs / issues needs `repo-pr:r`, `repo-issue:r`, `repo-basic-info:r` |
+| `github` | `repos`, token via `keychain_service` / `env_var` (the primary connection falls back to `gh auth token`), optional `api_base` |
+| `cnb` | `repos` (`owner/repo` or a pasted URL), token via `keychain_service` / `env_var`, the primary connection falling back to the git credentials of `credential_workdir`; reading PRs / issues needs `repo-pr:r`, `repo-issue:r`, `repo-basic-info:r` |
 | `dingtalk` | enterprise internal app: `client_id`, app secret via `keychain_service` / `env_var`, `union_id` for your todos |
 | `mail` | IMAP or Exchange EWS accounts; password via Keychain / env (see [design/mail-collector.md](design/mail-collector.md)) |
 
@@ -63,15 +108,15 @@ Tokens only ever go into the system credential store (macOS Keychain / Windows C
 read -s "PAT?GitLab PAT: " && security add-generic-password -U -a "$USER" -s "zeno-work-gitlab-token" -w "$PAT" && unset PAT
 ```
 
-On Windows, tokens are stored in **Windows Credential Manager** (Control Panel → Credential Manager → Windows Credentials → Generic Credentials) as the entry `zeno.<service>` (user `zeno`), e.g. `zeno.zeno-work-gitlab-token`. Save them from the console (the token fields in **Settings → Domains & sources** write there directly); you can inspect or remove an entry in Credential Manager.
+On Windows, tokens are stored in **Windows Credential Manager** (Control Panel → Credential Manager → Windows Credentials → Generic Credentials) as the entry `zeno.<service>` (user `zeno`), e.g. `zeno.zeno-work-gitlab-token`. Save them from the console (the token fields in **Settings → Sources** write there directly); you can inspect or remove an entry in Credential Manager.
 
 On Linux (no Keychain) use the `env_var` you configured.
 
-## WeChat queue and buckets (`inbox/wechat/buckets.json`)
+## WeChat queue and routing (`inbox/wechat/buckets.json`)
 
 WeChat messages arrive only as files you drop into `inbox/wechat/queue/` (JSON / JSONL / Markdown / TXT; format in [`inbox/wechat/README.md`](../inbox/wechat/README.md)). The next `zeno-sync` (or the desktop app's Watch) ingests them.
 
-Bucket rules map chat names (keywords, `re:` regex) → bucket → domain. Match order: each bucket's `chat_keywords` → each bucket's optional `scoped_rules` (`[{"chat_keywords": [...], "content_keywords": [...]}]` — chat name **and** content must both match; handy for routing only project-related messages from one private chat) → each bucket's `content_keywords` → `default_bucket` (derived from the default domain). Bucket priority follows domain order in `domains.json`, then bucket order within the domain.
+Routing rules send a chat to a workspace by chat name (keywords, `re:` regex) or content. In the console and in chat these are just ordered rules `{workspace, chat_keywords, content_keywords, scoped_rules}`; chats that match nothing stay in the default workspace. On disk they are still stored in `inbox/wechat/buckets.json` (each rule is a named "bucket"; the names are kept stable because queue files may name a `bucket` explicitly and counters use them, and `ignore_chats` lives there too). Match order: each rule's `chat_keywords` → each rule's optional `scoped_rules` (`[{"chat_keywords": [...], "content_keywords": [...]}]` — chat name **and** content must both match; handy for routing only project-related messages from one private chat) → each rule's `content_keywords` → `default_bucket` (a rule of the default domain). Rules are tried in file order, and every save keeps that file in workspace order: rules are stably sorted by the domain order in `domains.json`, keeping your order within each workspace (so when a chat matches rules of two workspaces, the one listed first in `domains.json` wins). A save that reorders rules says so in its notice; an untouched save never reorders. A file written by an older version that is not in workspace order is sorted at server start only when that changes no known chat's workspace; otherwise the server logs a warning and leaves it until you review and save the routing rules.
 
 The WeChat privacy policy (blacklist — stop collecting and hide history; @me-only; redaction level; auto-ignore official accounts / file transfer / system notices) has built-in defaults and is best edited in the console.
 
@@ -79,9 +124,9 @@ The WeChat privacy policy (blacklist — stop collecting and hide history; @me-o
 
 Saves carry a version for conflict detection, back up to `state/backups/` first, and write atomically.
 
-- **Domains & sources** — one draft for everything, saved in a single atomic request (`config/domains.json`, `config/sources.json`, `inbox/wechat/buckets.json` and the WeChat privacy policy).
+- **Sources / Isolated workspaces** (two settings sections sharing one draft) — one draft for everything, saved in a single atomic request (`config/domains.json`, `config/sources.json`, `inbox/wechat/buckets.json` and the WeChat privacy policy).
   - The shared **WeChat** card: on/off switch, privacy policy, a tester (type a chat name / text to see which domain it lands in and any overlaps; recent chats can be assigned to a domain or blacklisted in one click), and collapsed advanced settings.
-  - Per domain: name, color, aliases, tag, isolation, default flag, Feishu / GitLab / GitHub / CNB / mail collectors, and the domain's WeChat buckets.
+  - Per domain: name, color, aliases, tag, isolation, default flag, Feishu / GitLab / GitHub / CNB / mail collectors, and the domain's WeChat routing rules.
   - Before saving you see which chats would move between domains. Domain `id` and inbox dir are read-only once created; domains that still have todos, collectors or recent messages cannot be deleted; aliases in use cannot be removed; switching the default domain asks twice.
 - **AI engine** — mode (local CLI / webhook / paused), auto-detected CLIs (Claude Code, Codex, Antigravity, OpenCode …), model, effort, permission mode, coalescing window and timeout, a read-only connectivity test, and recent dispatch logs.
 - **Status** — background jobs, prescreen fallback, logs; in the desktop app also launch-at-login and tray options.
@@ -94,3 +139,12 @@ All keys optional: `http_proxy` (injected into collector child processes only wh
 ## Todo files
 
 Todo files are created on first write from a template with four sections; see [`todos/README.md`](../todos/README.md) and the inline token rules in the agent manual [`CLAUDE.md`](../templates/root/en/CLAUDE.md) (written into your data root).
+
+### Tags
+
+Add `#tag` labels to a todo's task line (for example `- [ ] **Buy groceries** #family`); quick add, `zeno_add_todo` (`tags`) and agents may write them. The Today list shows them as chips and offers a pill per tag to filter every list (queue, snoozed, done); `zeno_get_todos` returns `tags` and filters with `tag`. Adding or removing a tag never changes the todo's stable ID. Rules:
+
+- `#` (or full-width `＃`) at the start of the line or after a space, an opening bracket or punctuation — never after a letter or digit, so `repo#12`, `C#` and `F#` are not tags.
+- Then 1–32 letters, digits, CJK characters, `_`, `-` or `/`, starting with a letter or digit and containing at least one letter; the tag ends at a space, punctuation, a closing bracket, `*` or a backtick. `#12`, `##`, `# `, `#话题#` (double-hash) and HTML entities like `&#39;` are not tags.
+- Nothing inside URLs or `code spans` counts, except the explicit form `` `#tag` ``. Tags work inside bold (`**Buy groceries #family**`). Child lines (sources, links, `关联：` refs) are never scanned.
+- Matching is case-insensitive; the first spelling is shown.

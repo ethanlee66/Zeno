@@ -11,7 +11,7 @@ import { compareOpenTodos, extractCardSource, parseRowDisplay, todoEntityKey, ty
 import { isMacPlatform, shortcutHint } from "../utils/shortcuts";
 import { dueState, formatWhen, isSnoozedNow } from "../utils/todoMeta";
 import { MAIN_SESSION_ID } from "./ask/useAskZeno";
-import type { SettingsSectionRequest } from "./SettingsModal";
+import type { SettingsSection } from "./SettingsModal";
 import { SpaceIconBadge, type NavView } from "./SidebarParts";
 import { SourceIcon } from "./SourceIcon";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, Kbd } from "./ui";
@@ -29,7 +29,7 @@ export interface GlobalSearchDialogProps {
   onSelectView: (view: NavView) => void;
   onQuickAdd: () => void;
   onSync: () => void;
-  onOpenSettings: (section?: SettingsSectionRequest) => void;
+  onOpenSettings: (section?: SettingsSection) => void;
   onAskPrompt: (prompt: string) => void;
 }
 
@@ -127,11 +127,11 @@ export function GlobalSearchDialog({
       for (const todo of data.todos[domId] ?? []) {
         if (todo.rejected) continue;
         const seg = segmentOfTodo(todo, now);
-        const parsed = parseRowDisplay(todo.text);
+        const parsed = parseRowDisplay(todo.text_untagged ?? todo.text);
         const src = extractCardSource(todo.details, todo.source_ids, parsed.context);
         const detailBlob = todo.details.join(" ");
         const segLabel = tt.segment[seg];
-        const haystack = `${parsed.title} ${parsed.context} ${src.label} ${detailBlob} ${domLabel} ${domShort} ${todo.priority ?? ""} ${segLabel} ${todo.id}`;
+        const haystack = `${parsed.title} ${(todo.tags ?? []).map((tg) => `#${tg}`).join(" ")} ${parsed.context} ${src.label} ${detailBlob} ${domLabel} ${domShort} ${todo.priority ?? ""} ${segLabel} ${todo.id}`;
         if (isQuerying && !matchesAll(haystack)) continue;
         if (!isQuerying && seg !== "queue") continue;
         const titleLower = parsed.title.toLowerCase();

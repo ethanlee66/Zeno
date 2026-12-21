@@ -9,7 +9,7 @@ export interface DomainInfo {
   color: string; isolation: "strict" | "normal"; work: boolean; is_default: boolean;
   description: string; collectors: DomainCollector[];
 }
-export interface DomainsResponse { ok: boolean; default: DomainId; collector_labels: Record<string, string>; domains: DomainInfo[]; first_run?: boolean; error?: string; }
+export interface DomainsResponse { ok: boolean; default: DomainId; collector_labels: Record<string, string>; domains: DomainInfo[]; error?: string; }
 
 export interface TodoItem {
   id: string; version: string; domain: DomainId; line: number; end_line?: number;
@@ -17,6 +17,10 @@ export interface TodoItem {
   done: boolean; rejected: boolean; priority: string; is_new: boolean; text: string; raw: string;
   due: string | null; due_has_time: boolean; snooze: string | null; snoozed: boolean; overdue: boolean;
   source_ids: string[]; children?: string[]; details: string[];
+  /** `#tag` labels parsed from the task line (omitted when none). */
+  tags?: string[];
+  /** `text` without its tags (backend `display_untagged`, same grammar as `tags`); omitted when equal to `text`. */
+  text_untagged?: string;
   /** `status:awaiting_confirmation`: an auto-started task session delivered and passed review; the owner confirms. */
   awaiting_confirmation?: boolean;
 }
@@ -104,9 +108,8 @@ export interface TodoWorkbenchSummary {
 }
 
 export interface OverviewResponse {
-  // `demo`: served from the demo root (`zeno-server --demo`); missing on older backends → false.
-  // `first_run`: fresh data root without config/domains.json (no domains yet; `config_error` says why).
-  generated_at: string; syncing: boolean; demo?: boolean; first_run?: boolean; config_error?: string; brain?: BrainSummary; health?: ZenoHealth | null;
+  // `demo`: served from the demo root (`zeno-server --demo`).
+  generated_at: string; syncing: boolean; demo: boolean; brain?: BrainSummary; health?: ZenoHealth | null;
   sync_status: {
     day?: string; last_sync_at?: string; duration_seconds?: number; schedule_hint?: string;
     daily_increments?: { wechat_buckets?: Record<string, number>; [sourceKey: string]: number | Record<string, number> | undefined };
@@ -178,9 +181,22 @@ export interface CollectorField {
   item_key?: string; item_label?: string; item_noun?: string; item_fields?: CollectorField[];
 }
 export interface CollectorSchemaEntry { label: string; fields: CollectorField[]; }
-export type SourcesConfig = Record<DomainId, Record<string, Record<string, unknown>>>;
 export interface DomainUsage { todo_items: number; todo_open: number; buckets: string[]; feishu_streams: number | string[]; recent_messages: number; spellings_in_use: string[]; }
 export interface ConfigVersions { domains: string; sources: string; buckets: string; policy: string; }
+/** One source connection (sources.json v2 `connections[]`); `config` carries no `enabled` and secrets come back masked. */
+export interface ConnectionInfo {
+  id: string; kind: string; label: string; enabled: boolean; workspace: DomainId; primary: boolean;
+  config: Record<string, unknown>; source_key?: string; out_rel?: string;
+}
+/** POST `/api/config` `connections[]` entry: omitted `id` / `workspace` / `primary` are derived by the server. */
+export interface ConnectionPayload {
+  id?: string; kind: string; label?: string; enabled: boolean; workspace?: DomainId; primary?: boolean; config: Record<string, unknown>;
+}
+/** One WeChat routing rule (derived view of inbox/wechat/buckets.json, in match order); `bucket` is a hidden stable name. */
+export interface WechatRoutingEntry {
+  bucket?: string; workspace: DomainId; chat_keywords: string[]; content_keywords: string[];
+  scoped_rules: { chat_keywords: string[]; content_keywords: string[] }[]; is_default: boolean;
+}
 
 export type WechatFieldType = "bool" | "int" | "enum";
 export interface WechatFieldOption { value: string; label: string; }
@@ -190,21 +206,40 @@ export type WechatConfig = Record<string, unknown>;
 export type WechatPatch = Record<string, unknown>;
 
 export interface ConfigResponse {
-  ok: boolean; versions: ConfigVersions; domains_source: "file" | "example"; sources_source: "file" | "example" | "missing";
-  domains: DomainConfig[]; sources: SourcesConfig; collector_schema: Record<string, CollectorSchemaEntry>;
-  reserved_ids: string[]; id_pattern: string; usage: Record<DomainId, DomainUsage>;
-  buckets: BucketsConfig; policy: RulesPolicy; buckets_error?: string; policy_error?: string; error?: string;
-  /** Optional backend features; `wechat_vault: false` means WeChat is queue-drop only. */
-  capabilities?: { wechat_vault?: boolean };
-  /** Server runs on the bundled demo root (`zeno-server --demo`); missing on older backends → false. */
-  demo?: boolean;
-  /** No config/domains.json yet (fresh install); missing on older backends → false. */
-  first_run?: boolean;
+  /** `builtin`: no config/domains.json yet, running on the built-in default pool. `missing`: no sources.json yet. */
+  ok: boolean; versions: ConfigVersions; domains_source: "file" | "builtin"; sources_source: "file" | "missing";
+  domains: DomainConfig[]; collector_schema: Record<string, CollectorSchemaEntry>;
+  /** `usage` is absent when `usage_error` is set. */
+  reserved_ids: string[]; id_pattern: string; usage?: Record<DomainId, DomainUsage>; usage_error?: string;
+  policy: RulesPolicy; buckets_error?: string; policy_error?: string; error?: string;
+  /** Backend features; `wechat_vault: false` means WeChat is queue-drop only. */
+  capabilities: { wechat_vault: boolean };
+  /** Server runs on the bundled demo root (`zeno-server --demo`). */
+  demo: boolean;
+  /** Onboarding not finished (no config/domains.json and no config/brain.json). */
+  first_run: boolean;
+  /** Source connections (sources.json `connections[]`, empty when the file is invalid: see `sources_error`). */
+  connections: ConnectionInfo[]; multi_instance_kinds: string[]; wechat_routing: WechatRoutingEntry[]; sources_error?: string;
 }
-export type ConfigResponseWithWechat = ConfigResponse & { wechat?: WechatConfig; wechat_schema?: WechatSchema };
+export type ConfigResponseWithWechat = ConfigResponse & { wechat: WechatConfig; wechat_schema: WechatSchema };
 export type ConfigSaveResult =
-  | { ok: true; versions: ConfigVersions; domains: DomainConfig[]; sources: SourcesConfig; buckets?: BucketsConfig; policy?: RulesPolicy; notices: string[] }
+  | { ok: true; versions: ConfigVersions; domains: DomainConfig[]; policy: RulesPolicy; notices: string[]; connections: ConnectionInfo[]; wechat_routing: WechatRoutingEntry[] }
   | { ok: false; code: "invalid" | "conflict" | "in_use" | "confirm_required" | string; error: string; field?: string; versions?: ConfigVersions };
+/** POST `/api/config/merge`: one planned (or performed) action of a merge step (counts and relative paths; text in the root locale). */
+export interface MergeAction { step: string; summary: string; paths?: string[]; }
+export interface MergePlan {
+  from: DomainId; into: DomainId; from_label: string; into_label: string; strict: boolean; tag: string | null;
+  aliases: string[]; actions: MergeAction[]; visibility: string[]; notices: string[]; resume: boolean;
+}
+export interface MergeResult extends MergePlan { backup: string; steps_done: string[]; }
+export interface MergeRequest {
+  from: DomainId; into?: DomainId; /** omitted = default tag, `null` = no tag */ tag?: string | null;
+  allow_strict: boolean; dry_run: boolean; expected_versions?: Partial<ConfigVersions>;
+}
+export type MergeResponse =
+  | { ok: true; dry_run: true; plan: MergePlan; notices: string[]; versions: ConfigVersions }
+  | { ok: true; dry_run: false; result: MergeResult; notices: string[]; versions: ConfigVersions }
+  | { ok: false; code: "invalid" | "not_found" | "conflict" | "refused" | "busy" | "confirm_required" | "write_failed" | string; error: string; reasons?: string[]; visibility?: string[]; versions?: ConfigVersions };
 
 export interface ZenoDesktopInfo {
   version: string; edition?: "public" | "private"; platform: string; isPackaged: boolean; isFullScreen?: boolean; shortcut: string;
@@ -377,6 +412,8 @@ export interface ActionProposal {
   spawn?: { chat_session: string; run_id: string; followup_at?: string | null; reported?: boolean } | null;
   /** Owner-approved Ask Zeno task-session card follow-up state. */
   chat_followup?: { chat_session: string; followup_at?: string | null; reported?: boolean } | null;
+  /** Re-created from this failed / cancelled card ("Create a new card"); the clone is shown right after it. */
+  retry_of?: string | null;
 }
 export interface WaitingInputs { files: string[]; picks?: string[]; since: string; }
 export type AutoState = "queued" | "started" | "stopped" | "manual";
@@ -568,8 +605,10 @@ export type ChatStreamEvent =
       duration_seconds: number; cancelled?: boolean; usage?: TokenUsage; user_attachments?: ChatAttachmentMeta[];
       steers?: Array<{ steer_id: string; text: string; steer_at: number }>; undelivered_steers?: Array<{ steer_id: string; status: ChatSteerStatus }>;
       run_id?: string; spawns?: SpawnItem[];
+      /** Set when this turn auto-bound an overview topic to a strict workspace (`zeno_prepare_worktree`). */
+      bound_domain?: DomainId; bound_domain_label?: string;
     } }
-  | { event: "error"; data: { ok: false; error: string; code?: string; run_id?: string; spawns?: SpawnItem[] } };
+  | { event: "error"; data: { ok: false; error: string; code?: string; run_id?: string; spawns?: SpawnItem[]; bound_domain?: DomainId; bound_domain_label?: string } };
 /** A parsed SSE frame; `seq` comes from the `id:` line (or `data.seq`) on backends with run reattach. */
 export type ChatStreamFrame = ChatStreamEvent & { seq?: number };
 

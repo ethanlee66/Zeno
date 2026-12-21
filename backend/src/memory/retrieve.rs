@@ -2,7 +2,7 @@
 //! recency boost), budgeted rendering per scenario (§5, budgets from `config/memory.json`) and prompt fragments (§6).
 //! Entity-page lines (layer ③) are never injected wholesale: they join only the query-ranked part of a block, so a
 //! page surfaces when the query matches its title (the lines' section) or its content.
-use super::{config, facts::{Fact, FactKind, Origin, Scope}, files, policy};
+use super::{config, facts::{Fact, FactKind, Origin}, files, policy};
 use crate::{i18n::Locale, prompts, todos::Todos, util};
 use chrono::NaiveDate;
 use std::{collections::BTreeSet, path::Path};
@@ -55,10 +55,23 @@ fn today() -> NaiveDate { chrono::Local::now().date_naive() }
 /// Injectable facts: non-expired, from global + domain files (archives are never loaded here).
 fn live_facts(root: &Path, today: NaiveDate) -> Vec<Fact> { files::load_all(root).into_iter().filter(|f| !f.expired(today)).collect() }
 
-/// Live entity-page facts of one canonical domain, or of every domain (`None`).
+/// Live entity-page facts of one canonical domain plus the global layer's pages, or of every domain (`None`).
 fn page_facts(root: &Path, domain: Option<&str>, today: NaiveDate) -> Vec<Fact> {
-    let all = match domain { Some(id) => files::load_pages(root, id), None => files::load_all_pages(root) };
+    let all = match domain {
+        Some(id) if policy::pool_id(root).as_deref() == Some(id) => files::load_global_pages(root),
+        Some(id) => [files::load_pages(root, id), files::load_global_pages(root)].concat(),
+        None => files::load_all_pages(root),
+    };
     all.into_iter().filter(|f| !f.expired(today)).collect()
+}
+
+/// Whether `f` is one of domain `id`'s own facts: its domain file's lines, or — for the pool, whose memory is the
+/// global layer — the global (`all`) lines other than the 基本档案 profile (pinned / session blocks carry it).
+fn own(f: &Fact, id: &str, pool: Option<&str>) -> bool { f.domain == id || (pool == Some(id) && f.domain == "all" && f.section != PROFILE_SECTION) }
+
+/// `facts` with domain `id`'s own facts (see [`own`]) tagged `id`, for the single-domain blocks.
+fn owned(facts: &[Fact], id: &str, pool: Option<&str>) -> Vec<Fact> {
+    facts.iter().map(|f| if own(f, id, pool) { Fact { domain: id.into(), ..f.clone() } } else { f.clone() }).collect()
 }
 
 /// Untagged legacy lines count as plain facts.
@@ -71,10 +84,8 @@ fn fit(text: &str, max: usize) -> String {
     if chars(text) <= max { text.into() } else if max == 0 { String::new() } else { util::clip(text, max - 1) }
 }
 
-/// Canonical id of a single-domain scope; `None` for `all` / global / unknown.
-fn domain_id(root: &Path, domain: &str) -> Option<String> {
-    match policy::resolve_scope(root, domain) { Ok(Scope::Domain(id)) => Some(id), _ => None }
-}
+/// Canonical id of a single-domain scope (the pool included); `None` for `all` / global / unknown.
+fn domain_id(root: &Path, domain: &str) -> Option<String> { policy::lookup_domain(root, domain).ok().flatten() }
 
 fn pinned_within(root: &Path, max: usize) -> String {
     let soul = files::soul_text(root).unwrap_or_default();
@@ -169,11 +180,11 @@ pub struct ChatMemory { pub pinned: String, pub standing: String, pub relevant: 
 
 pub fn inject_chat(root: &Path, domain: &str, query: &str) -> ChatMemory {
     let (b, today) = (config::load(root).budgets, today());
-    let (pinned, facts, focus) = (pinned_within(root, b.pinned_chars), live_facts(root, today), domain_id(root, domain));
+    let (pinned, facts, focus, pool) = (pinned_within(root, b.pinned_chars), live_facts(root, today), domain_id(root, domain), policy::pool_id(root));
     let standing_kinds = [FactKind::Rule, FactKind::Pref, FactKind::Commit];
-    let is_standing = |f: &Fact| focus.as_deref() == Some(f.domain.as_str()) && standing_kinds.contains(&kind(f));
+    let is_standing = |f: &Fact| focus.as_deref().is_some_and(|id| own(f, id, pool.as_deref())) && standing_kinds.contains(&kind(f));
     let standing = match &focus {
-        Some(id) => domain_part(&facts, id, &standing_kinds, "", false, b.chat_domain_chars, b.fact_max_chars),
+        Some(id) => domain_part(&owned(&facts, id, pool.as_deref()), id, &standing_kinds, "", false, b.chat_domain_chars, b.fact_max_chars),
         None => String::new(),
     };
     let room = b.chat_domain_chars.saturating_sub(chars(&standing) + usize::from(!standing.is_empty()));
@@ -186,9 +197,9 @@ pub fn inject_chat(root: &Path, domain: &str, query: &str) -> ChatMemory {
 /// Single-domain triage (§5): the domain's pref/rule + top-k by the batch's message text, ≤ triage_chars.
 pub fn inject_triage(root: &Path, domain: &str, query: &str) -> String {
     let Some(id) = domain_id(root, domain) else { return String::new() };
-    let (b, today) = (config::load(root).budgets, today());
+    let (b, today, pool) = (config::load(root).budgets, today(), policy::pool_id(root));
     let facts = [live_facts(root, today), page_facts(root, Some(&id), today)].concat();
-    domain_part(&facts, &id, &[FactKind::Rule, FactKind::Pref], query, false, b.triage_chars, b.fact_max_chars)
+    domain_part(&owned(&facts, &id, pool.as_deref()), &id, &[FactKind::Rule, FactKind::Pref], query, false, b.triage_chars, b.fact_max_chars)
 }
 
 /// Task-session reference memory (`docs/design/task-sessions.md` §12): the global 基本档案 profile (≤ 2/5 of the
@@ -218,17 +229,17 @@ pub fn inject_session(root: &Path, domain: &str) -> String {
 /// facts when nothing matches) ≤ triage_chars; for `all`, each domain's pref/rule ≤ patrol_per_domain_chars, labelled.
 pub fn inject_patrol(root: &Path, domain: &str, query: &str) -> String {
     let (b, loc) = (config::load(root).budgets, crate::runtime::locale(root));
-    let (facts, standing) = (live_facts(root, today()), [FactKind::Rule, FactKind::Pref]);
+    let (facts, standing, pool) = (live_facts(root, today()), [FactKind::Rule, FactKind::Pref], policy::pool_id(root));
     let mut parts = vec![];
     let pinned = pinned_within(root, b.pinned_chars);
     if !pinned.is_empty() { parts.push(format!("{}\n{pinned}", prompts::text(loc, "mem.h.pinned"))); }
     if let Some(id) = domain_id(root, domain) {
         let facts = [facts, page_facts(root, Some(&id), today())].concat();
-        let block = domain_part(&facts, &id, &standing, query, true, b.triage_chars, b.fact_max_chars);
+        let block = domain_part(&owned(&facts, &id, pool.as_deref()), &id, &standing, query, true, b.triage_chars, b.fact_max_chars);
         if !block.is_empty() { parts.push(format!("{}\n{block}", prompts::tr(loc, "mem.h.domain", &[("id", &id)]))); }
     } else {
         for d in Todos::new(root).registry().map(|r| r.domains).unwrap_or_default() {
-            let block = domain_part(&facts, &d.id, &standing, "", false, b.patrol_per_domain_chars, b.fact_max_chars);
+            let block = domain_part(&owned(&facts, &d.id, pool.as_deref()), &d.id, &standing, "", false, b.patrol_per_domain_chars, b.fact_max_chars);
             if !block.is_empty() { parts.push(format!("{}\n{block}", prompts::tr(loc, "mem.h.domain_of", &[("label", &d.label), ("id", &d.id)]))); }
         }
     }
@@ -240,7 +251,8 @@ pub fn inject_patrol(root: &Path, domain: &str, query: &str) -> String {
 pub fn get_for_mcp(root: &Path, domain: &str, query: &str) -> String {
     let Some(id) = domain_id(root, domain) else { return String::new() };
     let (b, today) = (config::load(root).budgets, today());
-    let live: Vec<Fact> = live_facts(root, today).into_iter().filter(|f| f.domain == id).collect();
+    let pool = policy::pool_id(root);
+    let live: Vec<Fact> = live_facts(root, today).into_iter().filter(|f| own(f, &id, pool.as_deref())).collect();
     let pool = live.iter().cloned().chain(page_facts(root, Some(&id), today)).collect();
     let hits = rank(pool, "", Some(&id), query, TOP_K, today);
     let rest = live.iter().filter(|f| !hits.contains(f));
@@ -253,9 +265,10 @@ pub fn get_for_mcp(root: &Path, domain: &str, query: &str) -> String {
 pub fn inject_draft(root: &Path, domain: &str, query: &str) -> Vec<String> {
     let Some(id) = domain_id(root, domain) else { return vec![] };
     let (b, today) = (config::load(root).budgets, today());
-    let own = live_facts(root, today).into_iter().chain(page_facts(root, Some(&id), today)).filter(|f| f.domain == id && kind(f) != FactKind::Conflict).collect();
+    let pool = policy::pool_id(root);
+    let mine = live_facts(root, today).into_iter().chain(page_facts(root, Some(&id), today)).filter(|f| own(f, &id, pool.as_deref()) && kind(f) != FactKind::Conflict).collect();
     let (mut out, mut used) = (vec![], 0);
-    for f in rank(own, "", Some(id.as_str()), query, TOP_K, today) {
+    for f in rank(mine, "", Some(id.as_str()), query, TOP_K, today) {
         let text = fit(&f.text, b.fact_max_chars);
         let n = chars(&text) + 3;
         if used + n > b.draft_chars { break; }
@@ -269,7 +282,8 @@ pub fn inject_draft(root: &Path, domain: &str, query: &str) -> Vec<String> {
 pub fn inject_preexec(root: &Path, domain: &str) -> String {
     let Some(id) = domain_id(root, domain) else { return String::new() };
     let max_text = config::load(root).budgets.fact_max_chars;
-    pack(live_facts(root, today()).iter().filter(|f| f.domain == id && kind(f) != FactKind::Conflict).map(|f| render(f, false, max_text)), PREEXEC_DOMAIN_CHARS)
+    let pool = policy::pool_id(root);
+    pack(live_facts(root, today()).iter().filter(|f| own(f, &id, pool.as_deref()) && kind(f) != FactKind::Conflict).map(|f| render(f, false, max_text)), PREEXEC_DOMAIN_CHARS)
 }
 
 #[cfg(test)]
@@ -307,7 +321,7 @@ mod tests {
         let facts = files::load_all(root.path());
         assert!(!facts.iter().any(|f| f.text.contains("代码块") || f.text.contains("决策内容")));
         let coffee = facts.iter().find(|f| f.text.starts_with("不喝咖啡")).unwrap();
-        assert_eq!((coffee.domain.as_str(), coffee.section.as_str(), coffee.source_file.as_str(), coffee.date.as_deref()), ("personal", "偏好与习惯", "memory/MEMORY.md", Some("2026-12-07")));
+        assert_eq!((coffee.domain.as_str(), coffee.section.as_str(), coffee.source_file.as_str(), coffee.date.as_deref()), ("all", "偏好与习惯", "memory/MEMORY.md", Some("2026-12-07")), "a [pool] tag is global");
         let dom = |needle: &str| facts.iter().find(|f| f.text.contains(needle)).unwrap().domain.clone();
         assert_eq!((dom("已完成的勾选项"), dom("是链接"), dom("Webhook"), dom("变更单"), dom("内网 GitLab"), dom("大熊")), ("all".into(), "all".into(), "all".into(), "company".into(), "company".into(), "studio".into()));
         assert_eq!((dom("CNB"), dom("周五")), ("studio".into(), "studio".into()));
@@ -374,10 +388,11 @@ mod tests {
         let (company, owner) = (relevant(root.path(), Some("company"), q, 20), relevant(root.path(), None, q, 20));
         assert!(company.iter().any(|f| f.text.contains("周三")) && company.iter().any(|f| f.text.contains("变更单")) && company.iter().any(|f| f.text.contains("Webhook")));
         assert!(company.iter().all(|f| f.domain == "company" || f.domain == "all"), "{company:?}");
-        assert!(!company.iter().any(|f| f.text.contains("报价") || f.text.contains("咖啡") || f.text.contains("周五")));
-        assert!(owner.iter().any(|f| f.domain == "studio") && owner.iter().any(|f| f.domain == "personal"));
+        assert!(!company.iter().any(|f| f.text.contains("报价") || f.text.contains("周五")));
+        assert!(company.iter().any(|f| f.text.contains("咖啡")), "the pool's facts are the global layer");
+        assert!(owner.iter().any(|f| f.domain == "studio") && owner.iter().all(|f| f.domain != "personal"));
         let chat = inject_chat(root.path(), "acme", q);
-        assert!(!format!("{chat:?}").contains("报价") && !format!("{chat:?}").contains("咖啡"));
+        assert!(!format!("{chat:?}").contains("报价"));
         assert!(inject_draft(root.path(), "company", q).iter().all(|t| !t.contains("Webhook") && !t.contains("报价")), "drafts see the target domain only");
     }
 

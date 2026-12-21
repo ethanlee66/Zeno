@@ -85,7 +85,7 @@ export function Calendar({ value, onChange, showPresets = true }: CalendarProps)
               className={cn(
                 "flex h-7 w-full items-center justify-center rounded-md text-xs tabular-nums transition",
                 isSelected ? "bg-stone-900 font-semibold text-white"
-                  : isToday ? "bg-stone-100 font-semibold text-stone-900 ring-1 ring-inset ring-stone-300 hover:bg-stone-200"
+                  : isToday ? "border border-stone-300 bg-stone-100 font-semibold text-stone-900 hover:bg-stone-200"
                     : c.inMonth ? "text-stone-700 hover:bg-stone-100" : "text-stone-300 hover:bg-stone-50 hover:text-stone-500",
               )}
             >

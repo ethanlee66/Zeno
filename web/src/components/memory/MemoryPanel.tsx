@@ -16,7 +16,7 @@ import { errMsg } from "../../utils/common";
 import { renderInlineRich } from "../../utils/richText";
 import { isMacPlatform } from "../../utils/shortcuts";
 import type { ToastFn } from "../../utils/useTodoActions";
-import { Badge, Button, Checkbox, Input, Select, Skeleton, Switch, Textarea, Tooltip, useConfirm } from "../ui";
+import { Badge, Button, Calendar as DateCalendar, Checkbox, Input, Popover, PopoverContent, PopoverTrigger, Select, Skeleton, Switch, Textarea, Tooltip, useConfirm } from "../ui";
 
 const GLOBAL = "global";
 type MemoryMessages = Messages["memory"];
@@ -35,6 +35,31 @@ const splittable = (f: MemoryFact) => !!f.id && f.editable && !f.archived && !f.
 
 const THIS_YEAR = String(new Date().getFullYear());
 const shortDate = (d: string) => (d.startsWith(`${THIS_YEAR}-`) ? d.slice(5) : d);
+
+function ExpiryDatePicker({ value, label, clearLabel, onChange }: {
+  value: string; label: string; clearLabel: string; onChange: (v: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex items-center gap-1">
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button variant={value ? "secondary" : "ghost"} size="sm" className={value ? "font-mono tabular-nums" : "text-stone-500"} aria-label={label}>
+            <Calendar className="h-3.5 w-3.5" />{value || label}
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-[272px]">
+          <DateCalendar value={value} onChange={(d) => { onChange(d); setOpen(false); }} />
+        </PopoverContent>
+      </Popover>
+      {value && (
+        <Button variant="ghost" size="icon-xs" aria-label={clearLabel} onClick={() => onChange("")}>
+          <X className="h-3.5 w-3.5" />
+        </Button>
+      )}
+    </div>
+  );
+}
 
 /** Strip raw filenames / backticks from markdown section headers so group titles stay human-readable. */
 function cleanSectionName(raw: string): string {
@@ -122,7 +147,6 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ key: string; draft: Draft } | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
-  const [showExpiry, setShowExpiry] = useState(false);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [addTarget, setAddTarget] = useState<MemoryTarget>("memory");
   const [openPages, setOpenPages] = useState<string[]>([]);
@@ -246,7 +270,6 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
     const req: Omit<MemoryEditRequest, "scope"> = { action: "append", text, kind: draft.kind, until: draft.until || undefined, target: isGlobal ? addTarget : undefined };
     if (await run("add", req, tp.added)) {
       setDraft(EMPTY_DRAFT);
-      setShowExpiry(false);
       setComposerOpen(false);
     }
   }
@@ -262,7 +285,12 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
   const pageOf = (key: string): MemoryPage | undefined => data?.pages?.find((p) => p.key === key);
   const pageOver = (p?: MemoryPage) => !!p && !!data?.page_max_chars && p.chars > data.page_max_chars;
 
-  const scopeOptions = [{ value: GLOBAL, label: tm.global }, ...domains.list.map((d) => ({ value: d.id, label: d.label }))];
+  // The default normal pool has no memory of its own: its facts live in the global scope.
+  const pool = domains.list.find((d) => d.is_default && d.isolation === "normal");
+  const scopeOptions = [
+    { value: GLOBAL, label: pool ? tm.globalWithPool(pool.label) : tm.global },
+    ...domains.list.filter((d) => d.id !== pool?.id).map((d) => ({ value: d.id, label: d.label })),
+  ];
   const overBudget = data && !isGlobal && data.chars > data.max_chars;
 
   return (
@@ -371,23 +399,10 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
               <Select size="sm" triggerClassName="w-28" value={addTarget} onValueChange={(v) => setAddTarget(v as MemoryTarget)} options={GLOBAL_TARGET_OPTIONS} />
             )}
             <Select size="sm" triggerClassName="w-22" value={draft.kind} onValueChange={(v) => setDraft({ ...draft, kind: v as FactKind })} options={KIND_OPTIONS} />
-            {showExpiry || draft.until ? (
-              <div className="flex items-center gap-1">
-                <div className="w-36">
-                  <Input size="sm" className="h-7 text-xs" type="date" value={draft.until} onChange={(e) => setDraft({ ...draft, until: e.target.value })} aria-label={tp.until} />
-                </div>
-                <Button variant="ghost" size="icon-xs" aria-label={tp.clearUntil} onClick={() => { setDraft({ ...draft, until: "" }); setShowExpiry(false); }}>
-                  <X className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            ) : (
-              <Button variant="ghost" size="sm" className="text-stone-500" onClick={() => setShowExpiry(true)}>
-                <Calendar className="h-3.5 w-3.5" />{tp.until}
-              </Button>
-            )}
+            <ExpiryDatePicker value={draft.until} label={tp.until} clearLabel={tp.clearUntil} onChange={(until) => setDraft({ ...draft, until })} />
             {isGlobal && <span className="hidden text-2xs text-stone-400 md:inline">{tp.globalWarn}</span>}
             <div className="ml-auto flex items-center gap-1.5">
-              <Button variant="ghost" size="sm" onClick={() => { setComposerOpen(false); setDraft(EMPTY_DRAFT); setShowExpiry(false); }}>{tc.cancel}</Button>
+              <Button variant="ghost" size="sm" onClick={() => { setComposerOpen(false); setDraft(EMPTY_DRAFT); }}>{tc.cancel}</Button>
               <Button variant="primary" size="sm" loading={busy === "add"} disabled={!draft.text.trim() || (busy !== null && busy !== "add")} onClick={() => void add()}>
                 <Check className="h-3.5 w-3.5" />{tc.add}
               </Button>
@@ -545,7 +560,8 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
   function factRow(f: MemoryFact, i: number, groupTitle: string, groupAllReadOnly: boolean) {
     const key = factKey(f, i);
     const isEditing = editing?.key === key;
-    const canSplit = !isGlobal && splittable(f);
+    // Global `memory` lines (the default pool's people / projects) split into global entity pages too.
+    const canSplit = (!isGlobal || f.target === "memory") && splittable(f);
     const pipe = !isEditing ? parsePipeRecord(f.text) : null;
     const showKind = !isRedundantKind(f.kind, groupTitle, f.target);
     const showInbound = f.by === "inbound";
@@ -568,7 +584,7 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
             />
             <div className="flex flex-wrap items-center gap-2">
               <Select size="sm" triggerClassName="w-22" value={editing.draft.kind} onValueChange={(v) => setEditing({ key, draft: { ...editing.draft, kind: v as FactKind } })} options={KIND_OPTIONS} />
-              <div className="w-36"><Input size="sm" className="h-7 text-xs" type="date" value={editing.draft.until} onChange={(e) => setEditing({ key, draft: { ...editing.draft, until: e.target.value } })} aria-label={tp.until} /></div>
+              <ExpiryDatePicker value={editing.draft.until} label={tp.until} clearLabel={tp.clearUntil} onChange={(until) => setEditing({ key, draft: { ...editing.draft, until } })} />
               <div className="ml-auto flex items-center gap-1.5">
                 <Button variant="ghost" size="sm" onClick={() => setEditing(null)}><X className="h-3.5 w-3.5" />{tc.cancel}</Button>
                 <Button variant="primary" size="sm" loading={busy === key} disabled={!editing.draft.text.trim()} onClick={() => void saveEdit(f, key)}><Check className="h-3.5 w-3.5" />{tc.save}</Button>

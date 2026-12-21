@@ -51,7 +51,7 @@ export interface MemoryProposal extends Omit<EvolutionProposal, "status"> {
 
 export type CheckupIssueType =
   | "expired" | "duplicate" | "missing_source" | "over_budget" | "unknown_domain" | "stale_conflict" | "stale" | "missing_id"
-  | "broken_link" | "orphan_page" | "page_over_budget" | "duplicate_slug";
+  | "broken_link" | "orphan_page" | "page_over_budget" | "duplicate_slug" | "legacy_pool";
 export interface CheckupIssue { type: CheckupIssueType; id?: string; target: MemoryTarget | ""; detail: string; page?: string; }
 export interface CheckupScopeReport {
   scope: string; label: string; facts: number; chars: number; max_chars: number; normalized_ids: number;
@@ -64,7 +64,7 @@ export interface CheckupResponse { ok: boolean; report: CheckupReport | null; we
 /** Display order of checkup issue types (labels live in `t.memory.labels.checkupIssue`). */
 export const CHECKUP_ISSUE_ORDER: CheckupIssueType[] = [
   "expired", "duplicate", "missing_source", "over_budget", "unknown_domain", "stale_conflict", "stale", "missing_id",
-  "broken_link", "orphan_page", "page_over_budget", "duplicate_slug",
+  "broken_link", "orphan_page", "page_over_budget", "duplicate_slug", "legacy_pool",
 ];
 /** Selectable fact kinds, in display order. */
 export const FACT_KINDS: FactKind[] = ["person", "project", "pref", "rule", "commit", "fact", "conflict"];

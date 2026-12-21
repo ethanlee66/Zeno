@@ -22,6 +22,10 @@ export interface DomainRegistry {
 
 const norm = (s: string) => s.trim().toLowerCase();
 
+/** Single-space mode: at most one workspace, so workspace pickers, scope pills and domain chips are hidden. Takes a
+ *  registry's `list` or a config draft's `domains`. */
+export const isSingleSpace = (domains: { length: number }): boolean => domains.length <= 1;
+
 export function buildRegistry(payload: Pick<DomainsResponse, "domains" | "default" | "collector_labels">): DomainRegistry {
   const list = payload.domains ?? [], ids = list.map((d) => d.id);
   const byId: Record<DomainId, DomainInfo> = Object.fromEntries(list.map((d) => [d.id, d]));
@@ -81,7 +85,7 @@ export function useReloadDomains(): () => Promise<boolean> {
 }
 
 const isUsableDomainsPayload = (res: DomainsResponse) =>
-  res.ok && Array.isArray(res.domains) && (res.domains.length > 0 || res.first_run === true);
+  res.ok && Array.isArray(res.domains) && res.domains.length > 0;
 
 export function DomainsProvider({ children }: { children: ReactNode }) {
   const t = useT();

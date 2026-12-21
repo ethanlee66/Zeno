@@ -1,7 +1,7 @@
 {
   "name": "zeno-desktop",
   "private": true,
-  "version": "0.1.9",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "author": "Zeno Contributors <zeno@example.com>",
   "homepage": "https://zeno.local",
@@ -19,11 +19,12 @@
     "install:mac": "node scripts/install-macos.mjs",
     "build:calendar": "node scripts/build-calendar-helper.mjs",
     "test": "tsc -p tsconfig.json && node --test dist/tests/*.test.js scripts/*.test.mjs",
-    "build:backend": "node scripts/build-backend.mjs"
+    "build:pi": "pnpm --dir ../pi-worker install --frozen-lockfile && pnpm --dir ../pi-worker build",
+    "build:backend": "pnpm build:pi && node scripts/build-backend.mjs"
   },
   "packageManager": "pnpm@10.6.5",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.19.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

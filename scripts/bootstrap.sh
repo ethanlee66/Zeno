@@ -43,6 +43,10 @@ version_ge "$RUSTC_VER" "$RUST_MIN" || fail "rustc $RUSTC_VER is older than the 
 ok "rustc $RUSTC_VER (>= $RUST_MIN)"
 
 # --- Node / pnpm -------------------------------------------------------------------------------------------------
+echo "Building the Fast Brain chat worker..."
+(cd pi-worker && pnpm install --frozen-lockfile && pnpm build)
+ok "Pi worker built: pi-worker/dist/zeno-pi-worker.mjs"
+
 if [ "$SKIP_WEB" -eq 0 ]; then
   command -v node >/dev/null 2>&1 || fail "node not found. Install Node.js >= 20 (https://nodejs.org)."
   NODE_VER="$(node --version | sed 's/^v//')"

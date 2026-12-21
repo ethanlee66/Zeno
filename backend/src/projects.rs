@@ -137,6 +137,9 @@ fn parse_inline_list(raw: &str) -> Vec<String> {
     split_unquoted(inner, ',').into_iter().map(unquote).filter(|v| !v.is_empty()).collect()
 }
 
+/// Entries per domain key (as written) of a projects.yaml text, as the loader reads it (used to verify rewrites).
+pub(crate) fn entry_counts(text: &str) -> HashMap<String, usize> { parse_projects_yaml(text).into_iter().map(|(k, v)| (k, v.len())).collect() }
+
 fn parse_projects_yaml(text: &str) -> HashMap<String, Vec<RawProjectEntry>> {
     #[derive(Deserialize, Default)] struct YamlDom { #[serde(default)] active_projects: Vec<RawProjectEntry> }
     #[derive(Deserialize, Default)] struct YamlDoc { #[serde(default)] domains: HashMap<String, YamlDom> }
@@ -456,6 +459,48 @@ pub fn registered_in_domain(root: &Path, domain: &str, path: &str) -> bool {
         .any(|(d, repos)| d == domain && repos.iter().any(|r| canon(&r.path) == want))
 }
 
+/// Strict workspace that owns `path` (design lightweight-workspaces §3.1 / §3.3 出口二): canonical, component-wise
+/// prefix match against every repository registered to an `isolation: strict` domain (`projects.yaml` entries,
+/// scanned repos) and against those domains' `local_repo_roots` scan directories themselves, so a path at or inside a
+/// strict repo / scan root counts. Normal domains never own a path (strict wins). `None` for unregistered or
+/// normal-only paths; `Err` when two different strict domains claim it or `config/sources.json` cannot be read (fail
+/// closed). Paths come from [`strict_owned_paths`].
+pub fn strict_owner_of(root: &Path, path: &str) -> Result<Option<String>> {
+    if path.trim().is_empty() { return Ok(None); }
+    let canon = |p: &Path| util::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let want = canon(&expand(path.trim()));
+    let reg = Todos::new(root).registry()?;
+    let mut owners: Vec<String> = vec![];
+    for (dom, paths) in strict_owned_paths(root, &reg)? {
+        if paths.iter().any(|p| !p.as_os_str().is_empty() && want.starts_with(canon(p))) { owners.push(dom); }
+    }
+    match owners.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(one.clone())),
+        many => Err(format!("路径 `{}` 同时登记在多个隔离工作区（{}）名下，无法判定归属，已拒绝", want.display(), many.join(" / "))),
+    }
+}
+
+/// Paths each `isolation: strict` domain owns (registry order), the one definition behind [`strict_owner_of`] and the
+/// hard denies of `brain::scope_paths`: its `projects.yaml` repositories (existing or not), the `local_repo_roots` scan
+/// directories of every one of its connections — enabled or not, ownership is not about whether sync runs — and the
+/// git repositories found under them. Paths as configured (`~` expanded, not canonicalized: callers compare both
+/// spellings). `Err` when `config/sources.json` cannot be read, so callers fail closed instead of owning nothing.
+pub fn strict_owned_paths(root: &Path, reg: &Domains) -> Result<Vec<(String, Vec<PathBuf>)>> {
+    let strict: Vec<&str> = reg.domains.iter().filter(|d| d.isolation == crate::config::Isolation::Strict).map(|d| d.id.as_str()).collect();
+    if strict.is_empty() { return Ok(vec![]); }
+    let yaml_map = load_yaml_for_domains(root, reg);
+    let (_, cols) = sources::load(root, reg).map_err(|e| format!("无法读取数据源配置，不能判定隔离工作区的仓库归属：{e}"))?;
+    Ok(strict.into_iter().map(|dom| {
+        let mut paths: Vec<PathBuf> = yaml_map.get(dom).into_iter().flatten().map(|e| expand(e.path.trim())).collect();
+        let roots: Vec<String> = cols.iter().filter(|c| c.domain == dom).flat_map(|c| git::roots(&c.config)).collect();
+        paths.extend(roots.iter().map(|r| expand(r)));
+        paths.extend(scan_git_roots(&roots));
+        paths.retain(|p| !p.as_os_str().is_empty());
+        (dom.to_string(), paths)
+    }).collect())
+}
+
 /// Host-side (`config/projects.yaml`, any domain) verify policy for a repository path; `None` when unregistered.
 pub fn verify_config_for(root: &Path, repo_path: &str) -> Option<RepoVerifyConfig> {
     let text = util::read_text(&root.join("config/projects.yaml")).ok()?;
@@ -542,6 +587,56 @@ mod tests {
         let ws = scratch_workspace(root, "work").unwrap();
         assert!(ws.exists && !ws.is_git && ws.source == "workspace" && ws.name == "zeno-workspace-work" && Path::new(&ws.path).ends_with("session-workspaces/work"));
         assert_eq!(resolve_any_repo(root, "work", &ws.path).unwrap(), ws);
+    }
+
+    #[test]
+    fn strict_owner_of_matches_strict_repos_and_scan_roots_canonically() {
+        let tmp = root_with_domains(json!([
+            {"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "isolation": "strict"},
+            {"id": "personal", "label": "Personal", "is_default": true}
+        ]));
+        let root = tmp.path();
+        let (work_api, side_web, blog, scan, loose) = (root.join("repos/work-api"), root.join("repos/side-web"), root.join("repos/blog"), root.join("side-scan"), root.join("misc/loose"));
+        for d in [&work_api, &side_web, &blog, &scan.join("side-app")] { fs::create_dir_all(d.join(".git")).unwrap(); }
+        fs::create_dir_all(work_api.join("src")).unwrap();
+        fs::create_dir_all(&loose).unwrap();
+        fs::write(root.join("config/projects.yaml"), format!(
+            "domains:\n  work:\n    active_projects:\n      - name: work-api\n        path: \"{}\"\n  personal:\n    active_projects:\n      - name: blog\n        path: \"{}\"\n      - name: shared\n        path: \"{}\"\n",
+            work_api.display(), blog.display(), work_api.display())).unwrap();
+        util::write_json(&root.join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "side-github", "kind": "github", "workspace": "side", "enabled": true, "config": {"local_repo_roots": [scan.to_string_lossy()]}}]})).unwrap();
+        let owner = |p: &Path| strict_owner_of(root, &p.to_string_lossy());
+        // Registered to strict `work` (and also to normal `personal`): strict wins; a subdirectory counts too.
+        assert_eq!(owner(&work_api).unwrap().as_deref(), Some("work"));
+        assert_eq!(owner(&work_api.join("src")).unwrap().as_deref(), Some("work"));
+        // Non-canonical spelling of the same path still matches.
+        assert_eq!(owner(&root.join("repos/../repos/work-api")).unwrap().as_deref(), Some("work"));
+        // Scan root of strict `side`: the root itself and repos found under it.
+        assert_eq!(owner(&scan).unwrap().as_deref(), Some("side"));
+        assert_eq!(owner(&scan.join("side-app")).unwrap().as_deref(), Some("side"));
+        // Normal-only, unregistered, sibling-with-common-prefix and empty paths have no strict owner.
+        for p in [&blog, &loose, &side_web, &root.join("repos/work-api-old")] { assert_eq!(owner(p).unwrap(), None, "{}", p.display()); }
+        assert_eq!(strict_owner_of(root, " ").unwrap(), None);
+        // Two different strict owners: refused.
+        fs::write(root.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: a\n        path: \"{0}\"\n  side:\n    active_projects:\n      - name: b\n        path: \"{0}\"\n", work_api.display())).unwrap();
+        assert!(owner(&work_api).unwrap_err().contains("多个隔离工作区"));
+    }
+
+    #[test]
+    fn strict_owner_of_fails_closed_and_counts_disabled_connections() {
+        let tmp = root_with_domains(json!([{"id": "lab", "label": "Lab", "isolation": "strict"}, {"id": "pool", "label": "Pool", "is_default": true}]));
+        let root = tmp.path();
+        let (scan, inside) = (root.join("lab-scan"), root.join("lab-scan/lab-app"));
+        fs::create_dir_all(inside.join(".git")).unwrap();
+        let owner = |p: &Path| strict_owner_of(root, &p.to_string_lossy());
+        // No sources.json at all: nothing configured, not an error.
+        assert_eq!(owner(&inside).unwrap(), None);
+        // A disabled connection still owns its scan roots (ownership is not about whether sync runs).
+        util::write_json(&root.join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "lab-github", "kind": "github", "workspace": "lab", "enabled": false, "config": {"local_repo_roots": [scan.to_string_lossy()]}}]})).unwrap();
+        assert_eq!(owner(&scan).unwrap().as_deref(), Some("lab"));
+        assert_eq!(owner(&inside).unwrap().as_deref(), Some("lab"));
+        // An unreadable sources.json is an error, never "no owner".
+        fs::write(root.join("config/sources.json"), "{ not json").unwrap();
+        assert!(owner(&inside).is_err());
     }
 
     #[test]

@@ -8,7 +8,7 @@ import {
   Layers, ListChecks, Maximize2, Paperclip, ShieldAlert, Sparkles, Wrench, X,
 } from "lucide-react";
 import { settingsSectionRequest } from "../../configBus";
-import { DOM_CLS, domStyle, useDomains } from "../../domains";
+import { DOM_CLS, domStyle, isSingleSpace, useDomains } from "../../domains";
 import { useT, type Messages } from "../../i18n";
 import type { ChatPermissionMode, ChatSessionSummary, DomainId, DomainScope } from "../../types";
 import { cn } from "../../utils/cn";
@@ -99,7 +99,9 @@ export function AskZenoWorkspace({
   const { confirm, dialog: confirmDialog } = useConfirm();
   const ensureDefaultRef = useRef(ensureDefaultSession);
   ensureDefaultRef.current = ensureDefaultSession;
-  useEffect(() => { ensureDefaultRef.current(); }, []);
+  useEffect(() => {
+    ensureDefaultRef.current();
+  }, []);
 
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
@@ -120,8 +122,13 @@ export function AskZenoWorkspace({
 
   const isCompact = mode === "drawer";
   const hasDomains = domains.list.length > 0;
+  // Single-space mode: one domain, so the scope stays on "all" and no scope chip is shown.
+  const single = isSingleSpace(domains.list);
   const domainMeta = activeDomain === "all" ? undefined : domains.byId[activeDomain];
-  const scopeForLinks = activeDomain !== "all" ? activeDomain : domainScope;
+  // Message links need a concrete domain; in single-space mode that is the sole domain.
+  let scopeForLinks = domainScope;
+  if (activeDomain !== "all") scopeForLinks = activeDomain;
+  else if (single && domains.list[0]) scopeForLinks = domains.list[0].id;
   const suggestions = useMemo(() => buildSuggestions(t.suggestions, activeDomain, hasDomains, todoId, todoTitle), [t, activeDomain, hasDomains, todoId, todoTitle]);
   const supportsLiveSteer = useMemo(() => engineSupportsLiveSteer(enginePref, engines), [enginePref, engines]);
 
@@ -266,7 +273,9 @@ export function AskZenoWorkspace({
   const allSelected = shareableIds.length > 0 && selectedMessages.length === shareableIds.length;
   const toggleSelectAll = () => setSelection(allSelected ? new Set() : new Set(shareableIds));
 
-  useEffect(() => { setSelection(null); }, [sessionId]);
+  useEffect(() => {
+    setSelection(null);
+  }, [sessionId]);
 
   useEffect(() => {
     if (!selecting) return;
@@ -396,7 +405,7 @@ export function AskZenoWorkspace({
     </AnimatePresence>
   );
 
-  const domainChip = domainMeta ? (
+  const domainChip = single ? null : domainMeta ? (
     <Tooltip side="bottom" content={t.header.domainTip(domainMeta.label)}>
       <span className={`inline-flex cursor-default items-center gap-1.5 rounded-chip px-2 py-0.5 text-xs font-medium leading-4 ${DOM_CLS.chip}`} style={domStyle(domainMeta.color)}>
         <span className={`size-1.5 rounded-full ${DOM_CLS.dot}`} />{domainMeta.label} · {t.header.focus}
@@ -484,7 +493,7 @@ export function AskZenoWorkspace({
                     {!hasDomains && !todoId
                       ? t.welcome.setupSub
                       : activeDomain === "all"
-                        ? t.welcome.allSub
+                        ? (single ? t.welcome.singleSub : t.welcome.allSub)
                         : t.welcome.domainSub(domainMeta?.label ?? activeDomain)}
                   </p>
                 </div>

@@ -6,7 +6,7 @@ const sources = {
     defaultNoun: "条目",
     idEmpty: (noun: string) => `${noun} ID 不能为空`,
     idInvalid: (noun: string, key: string) => `${noun} ID「${key}」无效：仅限小写字母、数字、_、-，以字母或数字开头，最长 32 位`,
-    idDuplicate: (noun: string, key: string) => `${noun} ID「${key}」重复（域内唯一）`,
+    idDuplicate: (noun: string, key: string) => `${noun} ID「${key}」重复（需唯一）`,
     requiredField: (noun: string, key: string, field: string) => `启用的${noun}「${key}」需要填写「${field}」`,
     invalid: "无效",
     empty: (noun: string) => `还没有${noun}`,
@@ -159,7 +159,7 @@ const sources = {
     addAccount: "添加邮箱账号",
     pickType: "选择邮箱类型",
     port: "端口",
-    idHelp: "短标识：小写字母、数字、_、-，域内唯一；保存后不可修改",
+    idHelp: "短标识：小写字母、数字、_、-，需唯一；保存后不可修改",
     accountId: "账号 ID",
   },
 };

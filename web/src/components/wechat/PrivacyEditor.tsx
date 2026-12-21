@@ -232,7 +232,7 @@ export function PrivacyEditor({ policy, onChange, recentChats, confirm, error, f
                     data-deny-pattern={p}
                     className={`grid grid-cols-[minmax(0,1fr)_84px_40px] items-center gap-2 px-3 py-1.5 transition-colors ${
                       isHit
-                        ? "bg-amber-50/90 ring-1 ring-inset ring-amber-300"
+                        ? "bg-amber-50/90 shadow-[inset_0_0_0_1px_var(--color-amber-300)]"
                         : mentionOn
                           ? "bg-violet-50/35 hover:bg-violet-50/60"
                           : "hover:bg-stone-50/70"

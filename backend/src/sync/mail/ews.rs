@@ -819,7 +819,7 @@ mod tests {
 
     fn col() -> crate::sources::Collector {
         crate::sources::Collector { domain: "work".into(), kind: "mail".into(), config: json!({"enabled": true, "provider": "ews", "username": "EXAMPLE\\jdoe", "self_aliases": ["you@example.com"], "label": "Exchange"}),
-            source_key: "work_mail_ex".into(), inbox: "inbox/work".into(), inbox_key: "work".into(), account: Some("ex".into()) }
+            source_key: "work_mail_ex".into(), inbox: "inbox/work".into(), inbox_key: "work".into(), account: Some("ex".into()), connection: "work-mail".into(), primary: true, label: String::new() }
     }
 
     #[test]

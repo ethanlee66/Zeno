@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, AlertCircle, CheckCircle2, ChevronDown, Cpu, ExternalLink, FolderGit2, FolderOpen, GitBranch, Loader2, OctagonX, Paperclip, Plus, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, X } from "lucide-react";
-import { ApiError, approveSessionProposal, type SessionApprovePayload, type TaskInputParam, fetchSessionProposalStatus, openSessionExternal, rejectSessionProposal, stopAutoCard } from "../api";
+import { ApiError, approveSessionProposal, type SessionApprovePayload, type TaskInputParam, fetchSessionProposalStatus, cloneFailedSessionProposal, openSessionExternal, rejectSessionProposal, stopAutoCard } from "../api";
 import { zenoReaction } from "../configBus";
 import { useT } from "../i18n";
 import type { ActionProposal, DomainRepo, ModelSource, RunnerModelsResponse, TaskInputRef, TaskType } from "../types";
@@ -33,6 +33,9 @@ export interface SessionApprovalCardProps {
   groupMember?: GroupMemberProps;
   /** Ask Zeno chat callback: checks for (or reloads after) a server-initiated follow-up summary turn. */
   onFollowupSync?: (followupStarted: boolean) => void;
+  /** Places a fresh card re-created from this failed / cancelled one (`retry_of`); without it the retry button is
+   *  hidden, since only a host that can show a new card next to this one may offer it. */
+  onCloned?: (clone: ActionProposal) => void;
 }
 /** The approve body this card would send, or why it cannot be approved yet. */
 export type GroupMemberEdit = { ok: true; hash: string; payload: SessionApprovePayload } | { ok: false; error: string };
@@ -104,7 +107,7 @@ const STATUS_BADGE_MAP = {
 
 export function SessionApprovalCard({
   proposal: initialProposal, repos: providedRepos, onUpdated, onTodoChanged, onToast,
-  compact = false, showContext = true, domainLabel, todoDone = false, onReopenTodo, sourceText, groupMember, onFollowupSync,
+  compact = false, showContext = true, domainLabel, todoDone = false, onReopenTodo, sourceText, groupMember, onFollowupSync, onCloned,
 }: SessionApprovalCardProps) {
   const t = useT();
   const tc = t.verify.card;
@@ -142,7 +145,7 @@ export function SessionApprovalCard({
 
   const [modelSelection, setModelSelection] = useState<RunnerModelSelection>(initialModel.sel);
   const [modelTouched, setModelTouched] = useState(initialModel.touched);
-  const [busy, setBusy] = useState<"approve" | "reject" | "open" | "status" | "reopen" | "stop" | null>(null);
+  const [busy, setBusy] = useState<"approve" | "reject" | "open" | "status" | "reopen" | "stop" | "clone" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(initialProposal.last_error ?? null);
   const [liveStatus, setLiveStatus] = useState<LiveSessionSummary | null>(null);
   const [savedSummary, setSavedSummary] = useState<string | null>(null);
@@ -610,6 +613,21 @@ export function SessionApprovalCard({
               </Button>
             )}
             {receipt.link && <a href={receipt.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition hover:bg-stone-50">{tc.openLink}<ExternalLink className="h-3 w-3 text-stone-400" /></a>}
+            {onCloned && (isLiveFailed || isLiveCancelled) && (
+              <Button variant="secondary" size="xs" disabled={busy !== null} loading={busy === "clone"} onClick={async () => {
+                if (busy) return;
+                setBusy("clone"); setErrorMsg(null);
+                try {
+                  const res = await cloneFailedSessionProposal(proposal.domain, proposal.id);
+                  onCloned(res.proposal);
+                  onToast?.(tc.retryCardDone);
+                } catch (err) {
+                  const msg = errMsg(err, tc.retryCardFailed); setErrorMsg(msg); onToast?.(msg);
+                } finally { setBusy(null); }
+              }}>
+                {busy !== "clone" && <RotateCcw className="h-3 w-3" />}{tc.retryCard}
+              </Button>
+            )}
             {!settledHarvested && (
               <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => !busy && void pollLiveStatus(false)} className="text-stone-500 hover:text-stone-900">
                 <RefreshCw className={`h-3 w-3 ${busy === "status" ? "animate-spin" : ""}`} />{tc.refresh}

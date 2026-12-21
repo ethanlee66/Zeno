@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { loadDesktopConfig, saveDesktopConfig } from "../main/config";
-import { adoptExistingDefaultRoot, BACKEND_BINARIES, checkDataRootChoice, isExplicitDataRoot, isValidBundledResources, resolveBackendDir, resolveDataRoot, resolveWorkspace } from "../main/paths";
+import { adoptExistingDefaultRoot, BACKEND_BINARIES, checkDataRootChoice, isExplicitDataRoot, isInitializedDataRoot, isValidBundledResources, resolveBackendDir, resolveDataRoot, resolveWorkspace } from "../main/paths";
 import { buildChildEnv } from "../main/supervisor";
 
 function withTempDir(fn: (dir: string) => void): void {
@@ -64,6 +64,36 @@ describe("desktop data root", () => {
       for (const rootSource of ["env", "config", "legacy"] as const) {
         assert.equal(adoptExistingDefaultRoot({ zenoRoot: path.join(home, "ZenoData"), rootSource }), null);
       }
+    });
+  });
+
+  it("adopts a single-space ~/ZenoData that never got config/domains.json", () => {
+    withTempDir((tmp) => {
+      const { code, home } = fixture(tmp);
+      const data = path.join(home, "ZenoData");
+      fs.mkdirSync(path.join(data, "config"), { recursive: true });
+      assert.equal(isInitializedDataRoot(data), false);
+      // Seeded by every `zeno-runtime init-root`.
+      fs.writeFileSync(path.join(data, "CLAUDE.local.md"), "");
+      assert.equal(isInitializedDataRoot(data), true);
+      assert.equal(adoptExistingDefaultRoot(resolveWith(code, home, {})!), data);
+      // The AI engine config alone does not count: init-root (idempotent) still seeds the starter files.
+      fs.rmSync(path.join(data, "CLAUDE.local.md"));
+      fs.writeFileSync(path.join(data, "config", "brain.json"), "{}");
+      assert.equal(isInitializedDataRoot(data), false);
+      assert.equal(isInitializedDataRoot(path.join(tmp, "missing")), false);
+    });
+  });
+
+  it("keeps the legacy code-dir checks strict on config/domains.json", () => {
+    withTempDir((tmp) => {
+      const { code, home } = fixture(tmp);
+      fs.mkdirSync(path.join(code, "config"), { recursive: true });
+      fs.writeFileSync(path.join(code, "CLAUDE.local.md"), "");
+      fs.writeFileSync(path.join(code, "config", "brain.json"), "{}");
+      // A checkout with contributor files is not a legacy data root, and still may not be chosen as one.
+      assert.equal(resolveWith(code, home, {})?.rootSource, "default");
+      assert.equal(checkDataRootChoice(code, code), "inside_code_dir");
     });
   });
 

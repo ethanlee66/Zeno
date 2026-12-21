@@ -5,7 +5,6 @@ const onboarding = {
     aria: "Welcome to Zeno",
     title: "Welcome to Zeno",
     subtitle: "Pick an AI engine to get started",
-    language: "Language",
     modeCli: "Local CLI",
     modeFast: "API / Ollama",
     enginesLoading: "Detecting…",
@@ -27,7 +26,7 @@ const onboarding = {
     testing: "Testing…",
     testOk: (model?: string) => `Connected${model ? ` · ${model}` : ""}`,
     testFail: "Connection failed",
-    startChat: "Start chatting",
+    getStarted: "Get started",
     saveOnly: "Save",
     saving: "Saving…",
     saveFailed: "Save failed",
@@ -47,11 +46,11 @@ const onboarding = {
   empty: {
     title: "Nothing here yet",
     body: "Zeno turns collected messages into to-dos. To get started, you can:",
-    chatSetup: "Set up domains & sources in chat",
+    chatSetup: "Just ask Zeno in chat",
     quickAdd: "Add a to-do by hand",
     dropFile: "Drop a chat export into",
     dropFileSuffix: " to import it on the next sync",
-    configure: "Manual domains & sources settings",
+    configure: "Connect Feishu / GitHub / mail / WeChat",
   },
 } satisfies Messages["onboarding"];
 

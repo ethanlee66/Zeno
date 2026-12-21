@@ -69,11 +69,13 @@ fn payload_id(op: &ReviewOp) -> String { serde_json::to_value(op).map(|v| regist
 /// ops that do not fit are deferred (`deferred_cap`): the cursor stays so their evidence is re-read next time (the
 /// window stays bounded by `lookback_days_max` and the corpus char cap).
 fn apply(root: &Path, domain: &str, cfg: &memory::MemoryConfig, out: &mut DreamOutcome, rejected: &[String]) -> bool {
+    // The pool's consolidation proposes into the global `memory` file; every other domain into its own file.
+    let (scope, target) = memory::write_target(root, domain);
     let rec = &mut out.record;
     let mut touch = std::mem::take(&mut out.touch);
     if cfg.dreaming.auto_touch && !touch.is_empty() {
         let ops: Vec<(String, ReviewOp)> = touch.drain(..).enumerate().map(|(i, o)| (format!("touch{i}"), o)).collect();
-        match review::apply(root, domain, "domain_memory", "", &ops) {
+        match review::apply(root, &scope, target, "", &ops) {
             Ok(rep) => rec.touch_applied = rep.results.iter().filter(|r| r.outcome == Outcome::Approved).count(),
             Err(e) => { log(root, &format!("Memory dream touch failed ({domain}): {}", redact(&e, 160))); (rec.status, rec.reason) = (dream::STATUS_FAILED.into(), "touch_failed".into()); return false; }
         }
@@ -95,7 +97,7 @@ fn apply(root: &Path, domain: &str, cfg: &memory::MemoryConfig, out: &mut DreamO
     evidenced.extend(touch.iter().map(payload_id));
     content.extend(touch);
     if content.is_empty() { return true; }
-    match evolution::submit_memory_ops(root, domain, "domain_memory", "", TITLE, REASON, CREATOR, &content, Some(cap)) {
+    match evolution::submit_memory_ops(root, &scope, target, "", TITLE, REASON, CREATOR, &content, Some(cap)) {
         Ok((doc, how, deferred)) => {
             rec.proposal_id = Some(doc.id);
             rec.proposal_status = Some(match how { Submitted::Created => "created", Submitted::Merged => "merged", Submitted::Duplicate => "unchanged" }.into());
@@ -210,6 +212,38 @@ mod tests {
         let (code, body) = evolution::approve_api(r, &json!({"id": doc.id, "confirm": true, "content_hash": doc.content_hash, "op_ids": [conflict.id]})).unwrap();
         assert_eq!((code, body["results"][0]["outcome"].as_str()), (200, Some("approved")), "{body}");
         assert!(file(r).contains("## 冲突待定"));
+    }
+
+    #[test]
+    fn the_pools_dream_proposes_into_global_memory_and_never_sees_strict_lines() {
+        let root = dream_root();
+        let r = root.path();
+        util::write_json(&r.join(crate::domain_guard::CONFIG_FILE), &json!({"extra_terms": {"work": ["蓝鲸"]}})).unwrap();
+        let mem = memory::target_rel(r, "memory", "global").unwrap();
+        util::atomic_write(&r.join(&mem), "# M\n\n## 人物\n\n- 老王是邻居 `mem:0b000001` `kind:person` `by:owner` `seen:2026-12-01`\n- **Work · 机密**：内部代号蓝鲸 `mem:0b000002` `kind:fact`\n".as_bytes()).unwrap();
+        today_msg(r, "wx3:pnew", "老王下周搬去城东住，蓝鲸那边也知道");
+        let ev = json!([{"src_id": "wx3:pnew", "excerpt": "老王下周搬去城东住"}]);
+        let reply = json!({"ops": [
+            {"op": "append", "kind": "person", "text": "老王下周搬去城东", "confidence": 0.9, "evidence": ev},
+            {"op": "append", "kind": "pref", "text": "周末都去城东逛逛", "confidence": 0.9, "evidence": ev},
+            {"op": "append", "kind": "fact", "text": "蓝鲸项目也知道老王搬家", "confidence": 0.9, "evidence": ev},
+        ]}).to_string();
+        let mut prompt = String::new();
+        run_with(r, &manual("personal", false), &mut |_, p| { prompt = p.into(); Ok(reply.clone()) }).unwrap();
+        assert!(prompt.contains("mem:0b000001") && prompt.contains("默认主池") && !prompt.contains("内部代号"), "{prompt}");
+        let pending = list_all(r, Some("pending_approval"));
+        assert_eq!(pending.len(), 1);
+        let p = &pending[0];
+        assert_eq!((p.created_by.as_str(), p.scope.as_str(), p.target.as_str(), p.ops.len()), ("dream", "global", "memory", 1));
+        let row = &dream::recent_runs(r, 1)[0];
+        let reasons: Vec<&str> = row.drops.iter().map(|d| d.reason.as_str()).collect();
+        assert!(reasons.contains(&dream::validate::ORIGIN_MATRIX) && reasons.contains(&dream::validate::DOMAIN_GUARD), "{reasons:?}");
+        assert!(row.domain == "personal" && dream::load_cursors(r).contains_key("personal"), "cursor and audit stay keyed by the pool");
+        assert_eq!(evolution::approve_api(r, &json!({"id": p.id, "confirm": true, "content_hash": p.content_hash})).unwrap().0, 200);
+        assert!(util::read_text(&r.join(&mem)).unwrap().contains("- 老王下周搬去城东 `mem:") && !r.join("memory/domains/personal.md").exists());
+        // A strict domain's dream still writes only its own file.
+        run_with(r, &manual("work", false), &mut |_, _| Ok(model_reply())).unwrap();
+        assert!(list_all(r, Some("pending_approval")).iter().any(|p| p.scope == "work" && p.target == "domain_memory"));
     }
 
     #[test]

@@ -9,7 +9,9 @@ import { BotConfigPanel } from "./components/BotConfigPanel";
 import { CodingLoopPanel } from "./components/CodingLoopPanel";
 import { BrainConfigPanel } from "./components/BrainConfigPanel";
 import { type AskZenoLaunch } from "./components/DetailPane";
-import { DomainsConfigPanel } from "./components/DomainsConfigPanel";
+import { ConfigDraftProvider } from "./components/settings/ConfigDraftProvider";
+import { SourcesConfigPanel } from "./components/settings/SourcesConfigPanel";
+import { WorkspacesConfigPanel } from "./components/settings/WorkspacesConfigPanel";
 import { EvolutionPanel } from "./components/EvolutionPanel";
 import { FilePreviewDialog } from "./components/file-preview/FilePreviewDialog";
 import { GeneralSettingsPanel } from "./components/GeneralSettingsPanel";
@@ -18,13 +20,13 @@ import { DemoBanner, readWelcomeDismissed, WelcomePanel, writeWelcomeDismissed }
 import { MessageContextDrawer, type MessageContextTarget } from "./components/MessageContextDrawer";
 import { QuickAddDialog } from "./components/QuickAddDialog";
 import { ReminderBell } from "./components/ReminderBell";
-import { SettingsModal, normalizeSettingsSection, type SettingsSection, type SettingsSectionRequest } from "./components/SettingsModal";
+import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
 import { DomainScopeBar, MobileTopBar, Sidebar, type NavView, type ScopeOption } from "./components/Sidebar";
 import { StatusPanel } from "./components/StatusPanel";
 import { TodayCockpit, type GroupBy } from "./components/TodayCockpit";
 import { TooltipProvider } from "./components/ui";
 import { conversationalSetupRequest, domainsConfigChanged, generalSettingsTabRequest, settingsSectionRequest } from "./configBus";
-import { useDomains } from "./domains";
+import { isSingleSpace, useDomains } from "./domains";
 import { tr, useT } from "./i18n";
 import type {
   DomainId, DomainScope, ZenoDesktopInfo, ZenoDesktopSettingsPatch,
@@ -39,6 +41,8 @@ import type { ToastAction } from "./utils/useTodoActions";
 
 export default function App() {
   const domains = useDomains();
+  // Single-space mode: only one domain, so every domain picker / badge / scope switch is hidden.
+  const single = isSingleSpace(domains.list);
   const t = useT();
   const { theme } = useAppearance();
   const [data, setData] = useState<OverviewResponse | null>(null);
@@ -52,7 +56,7 @@ export default function App() {
     setDefaultViewState(next);
     writeJsonStorage("zeno.pref.defaultView", next);
   }, []);
-  const [groupBy, setGroupByState] = useState<GroupBy>(() => {
+  const [storedGroupBy, setGroupByState] = useState<GroupBy>(() => {
     try {
       const v = localStorage.getItem("zeno.cockpit.groupBy");
       return v === "domain" || v === "priority" || v === "urgency" ? v : "urgency";
@@ -62,6 +66,8 @@ export default function App() {
     setGroupByState(g);
     try { localStorage.setItem("zeno.cockpit.groupBy", g); } catch { /* ignore */ }
   }, []);
+  // "By domain" is meaningless with one domain; the stored choice is kept for when more domains are added.
+  const groupBy: GroupBy = single && storedGroupBy === "domain" ? "urgency" : storedGroupBy;
   const [layoutResetNonce, setLayoutResetNonce] = useState(0);
   const [view, setView] = useState<NavView>(defaultView);
   const [todaySegment, setTodaySegment] = useState<Segment>("queue");
@@ -76,13 +82,14 @@ export default function App() {
   }, [setSidebarCollapsed]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  useEffect(() => { if (domainScope !== "all" && !domains.byId[domainScope]) setDomainScope("all"); }, [domainScope, domains]);
+  useEffect(() => { if (domainScope !== "all" && (single || !domains.byId[domainScope])) setDomainScope("all"); }, [domainScope, domains, single]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [settingsMounted, setSettingsMounted] = useState(false);
   const [generalDirty, setGeneralDirty] = useState(false);
-  const [domainsDirty, setDomainsDirty] = useState(false);
+  const [configDirty, setConfigDirty] = useState<Record<"sources" | "workspaces", boolean>>({ sources: false, workspaces: false });
+  const domainsDirty = configDirty.sources || configDirty.workspaces;
   const [brainDirty, setBrainDirty] = useState(false);
   const [botDirty, setBotDirty] = useState(false);
   const [codingDirty, setCodingDirty] = useState(false);
@@ -94,13 +101,14 @@ export default function App() {
   const [filePreviewOpen, setFilePreviewOpen] = useState(false);
   const [queueAttention, setQueueAttention] = useState<AttentionKind | null>(null);
   const [attentionNonce, setAttentionNonce] = useState(0);
+  const [queueTag, setQueueTag] = useState<string | null>(null);
   const [msgTarget, setMsgTarget] = useState<MessageContextTarget | null>(null);
   const [singleKeyShortcuts] = useSingleKeyShortcuts();
   const desktopPlatform = window.zenoDesktop?.platform ?? null;
   const [desktopInfo, setDesktopInfo] = useState<ZenoDesktopInfo | null>(null);
   const [updateState, setUpdateState] = useState<ZenoUpdateState | null>(null);
   const [desktopFullScreen, setDesktopFullScreen] = useState(false);
-  // First-run / demo flags from GET /api/config (older backends omit them → false).
+  // First-run / demo flags from GET /api/config.
   const [setupFlags, setSetupFlags] = useState<{ firstRun: boolean; demo: boolean }>({ firstRun: false, demo: false });
   const [welcomeDismissed, setWelcomeDismissed] = useState(readWelcomeDismissed);
   const [welcomeHidden, setWelcomeHidden] = useState(false);
@@ -143,11 +151,11 @@ export default function App() {
   const loadSetupFlags = useCallback(async () => {
     try {
       const cfg = await fetchConfig();
-      const flags = { firstRun: cfg.first_run === true, demo: cfg.demo === true };
+      const flags = { firstRun: cfg.first_run, demo: cfg.demo };
       setSetupFlags(flags);
-      // Once domains.json exists, forget the dismissal so a fresh install greets again.
+      // Once onboarding is done (domains.json or brain.json exists), forget the dismissal so a fresh install greets again.
       if (!flags.firstRun && readWelcomeDismissed()) { writeWelcomeDismissed(false); setWelcomeDismissed(false); }
-    } catch { /* older backend / offline: keep defaults */ }
+    } catch { /* offline: keep defaults */ }
   }, []);
   const onDomainsSaved = useCallback(() => {
     domainsConfigChanged.emit("settings");
@@ -188,7 +196,7 @@ export default function App() {
           || (singleKeyShortcuts && view === "today" && isPlainSingleKey(e) && e.code === "KeyN" && !hasTextSelection()))
       ) {
         e.preventDefault();
-        if (domains.list.length === 0) { setSettingsSection("domains"); setSettingsMounted(true); setSettingsOpen(true); }
+        if (domains.list.length === 0) { setSettingsSection("workspaces"); setSettingsMounted(true); setSettingsOpen(true); }
         else setQuickAddOpen(true);
       } else if (
         singleKeyShortcuts && !shortcutsBlocked && !isEditableTarget(e.target) && !hasOpenOverlay()
@@ -246,6 +254,8 @@ export default function App() {
 
   const toggleAttention = useCallback((kind: AttentionKind) => { setView("today"); setTodaySegment("queue"); setQueueAttention((p) => (p === kind ? null : kind)); setAttentionNonce((n) => n + 1); }, []);
   const clearAttention = useCallback(() => setQueueAttention(null), []);
+  const toggleTag = useCallback((tag: string) => setQueueTag((p) => (p && p.toLowerCase() === tag.toLowerCase() ? null : tag)), []);
+  const clearTag = useCallback(() => setQueueTag(null), []);
   const feishuDaemon = data?.daemons.find((d) => d.key === "feishu_events");
   const openGlobalSearch = useCallback(() => {
     setSearchOpen(true);
@@ -255,6 +265,7 @@ export default function App() {
     setTodaySegment(segment);
     setDomainScope((prev) => (prev !== "all" && prev !== todo.domain ? "all" : prev));
     setQueueAttention(null);
+    setQueueTag(null);
     setFocusTodoRequest({ key: todoEntityKey(todo), nonce: Date.now() });
   }, []);
   const handleSelectDomainFromSearch = useCallback((scope: DomainScope) => {
@@ -271,8 +282,8 @@ export default function App() {
   const closeMessage = useCallback(() => setMsgTarget(null), []);
   const launchAsk = askController.launch;
   const openAskZeno = useCallback((launch?: AskZenoLaunch) => { if (launch) launchAsk({ ...launch, nonce: Date.now() }); if (view !== "ask") setAskOpen(true); }, [launchAsk, view]);
-  const openSettings = useCallback((section?: SettingsSectionRequest) => {
-    if (section) setSettingsSection(normalizeSettingsSection(section));
+  const openSettings = useCallback((section?: SettingsSection) => {
+    if (section) setSettingsSection(section);
     setSettingsMounted(true); setSettingsOpen(true);
   }, []);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
@@ -313,7 +324,8 @@ export default function App() {
   const hasHealthAlerts = (data?.health?.alerts?.length ?? 0) > 0;
   const needDesktopTopBar = hasHealthAlerts || desktopPlatform === "win32" || desktopPlatform === "linux";
   const showTopBarOnDesktop = needDesktopTopBar ? "" : "lg:hidden";
-  const showScopeBar = view !== "ask" || needDesktopTopBar;
+  // Without alerts / window controls the bar only holds the scope pills, which single-space mode hides.
+  const showScopeBar = (view !== "ask" && !single) || needDesktopTopBar;
   const mobileReminderBell = data ? (
     <ReminderBell variant="dot" todos={data.todos} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} />
   ) : undefined;
@@ -348,7 +360,7 @@ export default function App() {
           {showScopeBar && (
             <DomainScopeBar
               domainScope={domainScope} onScopeChange={setDomainScope} scopeOptions={scopeOptions}
-              showScopes={view !== "ask"} hideScopesOnDesktop
+              showScopes={view !== "ask" && !single} hideScopesOnDesktop
               desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen}
               health={data?.health} onOpenSettings={openSettings}
               className={showTopBarOnDesktop}
@@ -365,9 +377,10 @@ export default function App() {
                 focusRequest={focusTodoRequest}
                 attention={queueAttention} attentionNonce={attentionNonce}
                 onToggleAttention={toggleAttention} onClearAttention={clearAttention}
+                tag={queueTag} onToggleTag={toggleTag} onClearTag={clearTag}
                 keyboardEnabled={!shortcutsBlocked} onChanged={reloadData} onToast={showToast}
                 onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo}
-                onOpenMessage={openMessage} onOpenQuickAdd={() => { if (domains.list.length === 0) openSettings("domains"); else setQuickAddOpen(true); }}
+                onOpenMessage={openMessage} onOpenQuickAdd={() => { if (domains.list.length === 0) openSettings("workspaces"); else setQuickAddOpen(true); }}
               />
             )}
             {data && view === "ask" && <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} />}
@@ -386,7 +399,7 @@ export default function App() {
           onSelectSession={handleSelectSessionFromSearch}
           onSelectDomain={handleSelectDomainFromSearch}
           onSelectView={setView}
-          onQuickAdd={() => { if (domains.list.length === 0) openSettings("domains"); else setQuickAddOpen(true); }}
+          onQuickAdd={() => { if (domains.list.length === 0) openSettings("workspaces"); else setQuickAddOpen(true); }}
           onSync={() => void handleSync("all")}
           onOpenSettings={openSettings}
           onAskPrompt={(prompt) => openAskZeno({ domain: domainScope, initialPrompt: prompt })}
@@ -404,24 +417,26 @@ export default function App() {
             setWelcomeHidden(true);
             setWelcomeManualOpen(false);
             reloadData();
+            void loadSetupFlags();
             void askController.refreshEngines();
+            // The built-in default domain is usable right away: land on Today instead of a domain-setup chat.
             if (setupFlags.firstRun) {
               setAskOpen(false);
-              setView("ask");
+              setView("today");
             }
           }}
-          onOpenManualSettings={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("domains"); }}
+          onOpenManualSettings={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("sources"); }}
           onHide={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); }}
           onDismiss={() => { writeWelcomeDismissed(true); setWelcomeDismissed(true); setWelcomeManualOpen(false); }}
           onToast={showToast}
         />
         {settingsMounted && (
+          <ConfigDraftProvider onToast={showToast} onChanged={onDomainsSaved} onDirtyChange={setConfigDirty}>
           <SettingsModal
             open={settingsOpen} section={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}
-            generalDirty={generalDirty} domainsDirty={domainsDirty} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
+            generalDirty={generalDirty} sourcesDirty={configDirty.sources} workspacesDirty={configDirty.workspaces} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
             attention={{
               general: updateState?.status === "available" || updateState?.status === "downloading" || updateState?.status === "downloaded",
-              domains: Boolean(data?.first_run),
               status: Boolean(data?.health?.alerts?.length),
             }}
             general={(
@@ -436,7 +451,8 @@ export default function App() {
                 onToast={showToast} onDirtyChange={setGeneralDirty}
               />
             )}
-            domains={<DomainsConfigPanel onToast={showToast} onChanged={onDomainsSaved} onDirtyChange={setDomainsDirty} />}
+            sources={<SourcesConfigPanel onToast={showToast} />}
+            workspaces={<WorkspacesConfigPanel onToast={showToast} />}
             brain={<BrainConfigPanel onToast={showToast} onChanged={() => { reloadData(); void askController.refreshEngines(); }} onDirtyChange={setBrainDirty} />}
             bot={<BotConfigPanel onToast={showToast} onChanged={reloadData} onDirtyChange={setBotDirty} />}
             coding={<CodingLoopPanel onToast={showToast} onDirtyChange={setCodingDirty} />}
@@ -449,6 +465,7 @@ export default function App() {
               />
             )}
           />
+          </ConfigDraftProvider>
         )}
         <FilePreviewDialog onOpenChange={setFilePreviewOpen} />
       </div>

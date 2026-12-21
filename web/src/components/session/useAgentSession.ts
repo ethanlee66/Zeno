@@ -3,6 +3,7 @@ import {
   fetchProposals, fetchTodoSessionQueue, inspectLocalDirectory, removeTodoSessionQueueItem,
   resumeTodoSessionQueue, sendTodoAdeMessage, stopTaskSession,
 } from "../../api";
+import { useDomains } from "../../domains";
 import { useT } from "../../i18n";
 import { pickLocalDirectory } from "../../notesApi";
 import type {
@@ -53,6 +54,7 @@ export function useAgentSession({
   onToast,
 }: UseAgentSessionOptions) {
   const tw = useT().todos.workbench;
+  const domains = useDomains();
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const entityKeyRef = useRef(entityKey);
   entityKeyRef.current = entityKey;
@@ -475,6 +477,14 @@ export function useAgentSession({
       } else if (res.proposal) {
         applyDispatchedProposal(res.proposal, res.mode, res.todo_moved);
       }
+      const ww = res.workspace_warning;
+      if (ww) {
+        const [todoLabel, repoLabel] = [domains.labelOf(ww.todo_domain), domains.labelOf(ww.repo_workspace)];
+        onToast?.(ww.code === "cross_strict" ? tw.crossWorkspaceRepo(todoLabel, repoLabel)
+          : ww.code === "pool_to_strict" ? tw.poolRepoInWorkspace(todoLabel, repoLabel)
+          : ww.code === "owner_unknown" ? tw.unknownRepoWorkspace
+          : tw.ambiguousRepoWorkspace);
+      }
     } catch (err) {
       if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.sendFailed));
     } finally {
@@ -485,6 +495,7 @@ export function useAgentSession({
     applyDispatchedProposal,
     att,
     domain,
+    domains,
     effectiveRunning,
     effectiveWs,
     modelSel,
@@ -493,8 +504,7 @@ export function useAgentSession({
     stopping,
     text,
     todoId,
-    tw.queuedToast,
-    tw.sendFailed,
+    tw,
     useWorktree,
     workspaceSwitchedFromBound,
   ]);

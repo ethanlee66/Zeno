@@ -1,9 +1,8 @@
 import { useEffect, type ReactNode } from "react";
-import { ArrowUpRight, ChevronDown, ChevronUp, FlaskConical, Info, ShieldCheck, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, ChevronUp, FlaskConical, Info, ShieldCheck, SlidersHorizontal, Split } from "lucide-react";
 import type { WechatConfig, WechatSchema } from "../../configTypes";
-import { DOM_CLS, domStyle } from "../../domains";
 import { useT } from "../../i18n";
-import type { DomainId, RecentChat, RulesPolicy } from "../../types";
+import type { RecentChat, RulesPolicy } from "../../types";
 import { FieldError } from "../FormBits";
 import { SourceIcon } from "../SourceIcon";
 import { Badge, Input, Select, Switch, Tooltip } from "../ui";
@@ -11,26 +10,20 @@ import { PrivacyEditor, type PrivacyFocusRequest } from "./PrivacyEditor";
 import { boolField, editableWechatFields, getPath, setPath } from "./routing";
 import type { ConfirmFn, WechatFieldError } from "./shared";
 
-export type WechatTab = "privacy" | "routing" | "advanced";
-
-export interface DomainBucketShortcut {
-  id: DomainId;
-  label: string;
-  color: string;
-  bucketCount: number;
-}
+export type WechatTab = "privacy" | "routing" | "recent" | "advanced";
 
 export function WechatSourceCard({
-  schema, vaultAvailable = true, draft, onChange, policy, onPolicyChange, recentChats, domainShortcuts, onOpenDomainWechat,
-  expanded, onExpandedChange, tab, onTabChange, focusPattern, policyDirty, wechatDirty, error, usingExample, confirm, testTool,
+  schema, vaultAvailable = true, draft, onChange, policy, onPolicyChange, recentChats, routingEditor, routingDirty = false, routingError = false,
+  expanded, onExpandedChange, tab, onTabChange, focusPattern, policyDirty, wechatDirty, error, confirm, testTool,
 }: {
   schema: WechatSchema | null; vaultAvailable?: boolean; draft: WechatConfig; onChange: (next: WechatConfig) => void;
   policy: RulesPolicy; onPolicyChange: (p: RulesPolicy) => void; recentChats: RecentChat[];
-  domainShortcuts: DomainBucketShortcut[]; onOpenDomainWechat: (domainId: DomainId) => void;
+  /** Workspace routing rules (multi-workspace installs only); the tab is hidden when absent. */
+  routingEditor?: ReactNode; routingDirty?: boolean; routingError?: boolean;
   expanded: boolean; onExpandedChange: (expanded: boolean) => void;
   tab: WechatTab; onTabChange: (tab: WechatTab) => void; focusPattern: PrivacyFocusRequest | null;
   policyDirty: boolean; wechatDirty: boolean; error: WechatFieldError | null;
-  usingExample: boolean; confirm: ConfirmFn; testTool: ReactNode;
+  confirm: ConfirmFn; testTool: ReactNode;
 }) {
   const t = useT();
   const m = t.wechat.card;
@@ -40,15 +33,14 @@ export function WechatSourceCard({
   const errKey = error?.field?.startsWith("wechat.") ? error.field.slice(7) : null;
   const policyErr = Boolean(error?.field?.startsWith("policy."));
   const advancedErr = Boolean(errKey && errKey !== "enabled");
-  const dirty = policyDirty || wechatDirty;
-  const usedBy = domainShortcuts.filter((d) => d.bucketCount > 0).length;
+  const dirty = policyDirty || wechatDirty || routingDirty;
 
   useEffect(() => {
     if (policyErr) { onTabChange("privacy"); onExpandedChange(true); }
     else if (advancedErr && hasAdvanced) { onTabChange("advanced"); onExpandedChange(true); }
   }, [policyErr, advancedErr, hasAdvanced, error, onTabChange, onExpandedChange]);
 
-  const activeTab: WechatTab = tab === "advanced" && !hasAdvanced ? "privacy" : tab;
+  const activeTab: WechatTab = (tab === "advanced" && !hasAdvanced) || (tab === "routing" && !routingEditor) ? "privacy" : tab;
   const channelOn = schema ? boolField(fields, draft, "enabled") : true;
   const vaultOn = boolField(fields, draft, "wxvault3.enabled");
   const set = (key: string, value: unknown) => onChange(setPath(draft, key, value));
@@ -58,7 +50,8 @@ export function WechatSourceCard({
 
   const tabs: Array<{ id: WechatTab; label: string; icon: ReactNode; count?: number; dirty?: boolean; hasErr?: boolean }> = [
     { id: "privacy", label: m.tabPrivacy, icon: <ShieldCheck className="h-3.5 w-3.5" />, count: policy.deny_chats.length, dirty: policyDirty, hasErr: policyErr },
-    { id: "routing", label: m.tabRouting, icon: <FlaskConical className="h-3.5 w-3.5" />, count: recentChats.length > 0 ? recentChats.length : undefined },
+    ...(routingEditor ? [{ id: "routing" as const, label: m.tabRouting, icon: <Split className="h-3.5 w-3.5" />, dirty: routingDirty, hasErr: routingError }] : []),
+    { id: "recent", label: routingEditor ? m.tabRecentRouting : m.tabRecent, icon: <FlaskConical className="h-3.5 w-3.5" />, count: recentChats.length > 0 ? recentChats.length : undefined },
     ...(hasAdvanced ? [{ id: "advanced" as const, label: m.tabAdvanced, icon: <SlidersHorizontal className="h-3.5 w-3.5" />, dirty: wechatDirty, hasErr: advancedErr }] : []),
   ];
 
@@ -71,30 +64,7 @@ export function WechatSourceCard({
             <div className="flex flex-wrap items-center gap-1.5">
               <SourceIcon source="wechat" size={16} />
               <span className="text-sm font-semibold text-stone-900">{m.title}</span>
-              <Badge tone="neutral" ring>{m.usedBy(usedBy)}</Badge>
               {dirty && <Badge tone="warn">{m.unsaved}</Badge>}
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
-              <span>{m.jumpTo}</span>
-              {domainShortcuts.map((d) => (
-                <Tooltip key={d.id} content={m.editBucketsTip(d.label, d.bucketCount)}>
-                  <button
-                    type="button"
-                    onClick={() => onOpenDomainWechat(d.id)}
-                    style={d.bucketCount > 0 ? domStyle(d.color) : undefined}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium leading-4 ring-1 ring-inset transition hover:brightness-95 ${
-                      d.bucketCount > 0
-                        ? `${DOM_CLS.chip} ${DOM_CLS.ring}`
-                        : "bg-white text-stone-500 ring-stone-200 hover:bg-stone-50 hover:text-stone-800"
-                    }`}
-                  >
-                    <span className={`h-1.5 w-1.5 rounded-full ${d.bucketCount > 0 ? DOM_CLS.dot : "bg-stone-300"}`} />
-                    <span>{d.label}</span>
-                    {d.bucketCount > 0 && <span className="opacity-70">{d.bucketCount}</span>}
-                    <ArrowUpRight className="h-2.5 w-2.5 opacity-60" />
-                  </button>
-                </Tooltip>
-              ))}
             </div>
           </div>
           {schema ? (
@@ -170,7 +140,8 @@ export function WechatSourceCard({
           />
         )}
 
-        {activeTab === "routing" && testTool}
+        {activeTab === "routing" && routingEditor}
+        {activeTab === "recent" && testTool}
 
         {activeTab === "advanced" && schema && advancedFields.length > 0 && (
           <div className="space-y-4">
@@ -218,7 +189,7 @@ export function WechatSourceCard({
                 </div>
               );
             })}
-            <div className="text-xs text-stone-400">{m.advancedFooter(usingExample)}</div>
+            <div className="text-xs text-stone-400">{m.advancedFooter}</div>
           </div>
         )}
         </div>

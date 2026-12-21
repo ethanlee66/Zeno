@@ -81,6 +81,55 @@ The decision log `state/decisions.json` no longer grows (only brief decisions wr
 
 ---
 
+## Default space memory joins the global layer
+
+The default `normal` space (usually `personal`) no longer keeps its own `memory/domains/<id>.md`: its facts, people and projects belong to the global layer (`memory/MEMORY.md`, `memory/people/`, `memory/projects/`), and its nightly dream proposes there. Strict workspaces keep `memory/domains/<id>.md`.
+
+The old files of the default space (`memory/domains/<default>.md`, its `memory/domains/<default>/people|projects/` pages and `memory/archive/<default>.md`) are no longer read. `zeno-server` merges them automatically when it starts (look for `settings migration: memory:` lines in its log; they carry counts only) and then deletes them; every touched or removed file is backed up first to `state/backups/memory-merge-pool-<time>/` (same relative paths). Running it again changes nothing. Where each line goes:
+
+- a line that names no isolated (`strict`) workspace joins the global layer: `MEMORY.md` under the same section (lines already there, or nearly the same, are skipped), pages move to `memory/people|projects/` (merged into a page with the same name), archived lines go to the global archive `memory/archive/global.md`;
+- a line that names exactly **one** isolated workspace W (its label, alias or another marker the domain guard knows) moves into W's memory where it was: a main-file line under the same section of `memory/domains/<W>.md` (created when missing), a page line onto W's page with the same name, an archived line into `memory/archive/<W>.md`. Its `mem:` id and metadata stay (a new id only when W already uses that one), and lines W already has are skipped;
+- a line that names **several** isolated workspaces is archived in `memory/archive/global.md` (section `memory`, after a `>` note listing the workspaces). Archives are never injected into any session. Restoring such a line from the memory console puts it back into the global memory that every session reads (restores are not checked by the domain guard), so rather add the part you need to the right workspace by hand.
+
+If the merge cannot run (e.g. `config/domains.json` is not valid JSON, or the domain guard fails), nothing is written: the server logs a warning at every start, the memory checkup (once the registry loads) shows "Legacy pool memory not read", and the old lines stay where they are until you fix the cause and merge. Pending memory proposals made for the old default-space file (scope = the default space, target `domain_memory`) are rewritten into global `memory` proposals at the same time (original backed up to `state/backups/evolution-<id>-<time>.json`).
+
+To preview or run it by hand (the preview lists the moved and archived lines by `mem:` id, then the diffs):
+
+```bash
+zeno-runtime memory-merge-pool            # preview
+zeno-runtime memory-merge-pool --apply
+```
+
+Rollback: copy the files from `state/backups/memory-merge-pool-<time>/` back **and** go back to the old binaries (the new version would merge them again at the next start).
+
+## `config/sources.json` uses connections only
+
+`config/sources.json` now has a single shape: `{"version": 2, "connections": [...], "wechat": {...}}`. The old `domains.<domain>.<kind>` layout is no longer read; until the file is converted, sync, real-time events and the console report an error instead of running without sources, and the console refuses to save.
+
+`zeno-server` converts the file automatically when it starts (look for `settings migration:` lines in its log). Each section becomes the primary connection `<domain>-<kind>` of that domain, so source keys, snapshot directories, sync cursors in `state/sync_status.json` and Keychain / env credential names stay exactly the same; nothing is renamed. Every collector setting, `wechat`, `schedule_hint` and any other top-level key is copied verbatim. The original goes to `state/backups/sources-v2-<time>/sources.json`. Running it again changes nothing. A sync or real-time job that runs before the server has converted the file reports the error once; the desktop app restarts the real-time services and re-checks the WeCom stream every 30 seconds, so they pick up the converted file on their own.
+
+To preview or run it by hand (the dry run lists connection ids, kinds, workspaces and enabled flags, never config values):
+
+```bash
+zeno-runtime migrate-sources            # preview
+zeno-runtime migrate-sources --apply
+```
+
+It stops without writing when a section names a domain missing from `config/domains.json`, two sections name the same domain, or a collector kind is unknown: fix that by hand, then run it again.
+
+Rollback: older versions cannot read a converted file. Restore `state/backups/sources-v2-<time>/sources.json` to `config/sources.json` **and** go back to the old binaries (restoring only the file makes the new version refuse it again; it would migrate it again at the next start).
+
+## Todo ids after `#tag` labels
+
+A todo without an explicit `id:` or a source id gets its id from a hash of its title. Since `#tag` labels arrived, tags are left out of that hash; before, tag-like text in a title (`#fff`, `讨论 #周会`) was part of it, so such a todo got a new id on upgrade and its task session, cards, task groups or drafts still named the old one.
+
+`zeno-server` repairs this when it starts (look for `settings migration: todo ids:` lines in its log; they carry counts only): for each such todo whose old id is still referenced under `state/` and whose new id is not, it appends `` `id:<old id>` `` to the task line, so the todo keeps its old id from then on. Todos tagged after the upgrade (their state already uses the new id) are left alone. Changed todo files are backed up first to `state/backups/todo-ids-pin-<time>/<domain>.md`. Running it again changes nothing. When the old id now belongs to another line of the same file (a todo whose title differs only by tags, above it), the log says at every start how many todos could not be repaired; fix those by hand (give one of them an explicit `id:`). The dry run also counts the changed ids it left alone (old id unreferenced, new id already in use, old id held explicitly by another line).
+
+```bash
+zeno-runtime todo-ids-pin            # preview (line numbers and ids, never todo text)
+zeno-runtime todo-ids-pin --apply
+```
+
 # 从 Jarvis 迁移到 Zeno
 
 项目原名 Jarvis，现统一更名为 Zeno。新名字是唯一对外发布的名字；旧名字只作为兼容输入继续被接受，已有部署无需立即改配置。兼容代码集中在 `backend/src/legacy.rs`、`desktop/src/main/legacy.ts`、`web/src/legacy.ts` 与 `desktop/scripts/build-backend.mjs`。
@@ -144,3 +193,52 @@ Zeno 现在把你的数据（配置、待办、收件快照、记忆、`state/`�
 - 桌面端任务 `rhythms`（`state/launchd-rhythms.log`）→ 桌面端任务 `housekeeping`。
 
 拍板记录 `state/decisions.json` 不再增长（此前只有简报拍板写入）；`zeno_get_decisions` 仍可读取旧记录。`config/domains.json` 的 `brief_tag` 字段名与含义不变（域标签）。数据目录中已有的 `briefs/` 不再被读取或创建，不需要时可自行删除（`state/launchd-rhythms.log` 同理）。
+
+## 默认空间记忆并入全局层
+
+默认 `normal` 空间（通常为 `personal`）不再单独维护 `memory/domains/<id>.md`：其事实、人物、项目统一归入全局层（`memory/MEMORY.md`、`memory/people/`、`memory/projects/`），夜间整理也向全局出提案；严格工作区仍保留 `memory/domains/<id>.md`。
+
+默认空间的旧文件（`memory/domains/<默认域>.md`、其 `memory/domains/<默认域>/people|projects/` 实体页以及 `memory/archive/<默认域>.md`）不再被读取。`zeno-server` 启动时自动合并并删除它们（日志中以 `settings migration: memory:` 开头的行，只含计数）；所有被改动或删除的文件先备份到 `state/backups/memory-merge-pool-<时间>/`（相对路径不变）。重复执行不会再改动任何内容。各行去向：
+
+- 不含任何隔离（`strict`）工作区标识的行并入全局层：`MEMORY.md` 的同名小节（已有或近似重复的行跳过），实体页移到 `memory/people|projects/`（同名页合并），归档行进入全局归档 `memory/archive/global.md`；
+- 只含**一个**隔离工作区 W 的标识（标签、别名或域隔离检查认识的其他标识）的行，按原位置移入 W 的记忆：主文件中的行进入 `memory/domains/<W>.md` 的同名小节（文件不存在时新建），实体页中的行进入 W 的同名实体页，归档行进入 `memory/archive/<W>.md`。`mem:` ID 与元数据保持不变（仅当 W 已有相同 ID 时换新 ID），W 已有的行跳过；
+- 同时含**多个**隔离工作区标识的行归档到 `memory/archive/global.md`（`memory` 小节，前面附一行 `>` 说明涉及哪些工作区）。归档内容不会注入任何会话。在记忆面板中恢复这类行会把它放回所有会话都会读取的通用记忆（恢复不经过域隔离检查），因此更建议把需要的部分手动写入对应工作区。
+
+如果合并无法运行（例如 `config/domains.json` 不是合法 JSON，或域隔离检查失败），不会写入任何文件：服务器每次启动都会在日志中给出警告，记忆体检（域配置可读取时）显示"主池旧记忆未读取（待合并）"，旧内容保持原样，直到修复原因并完成合并。同时，针对旧默认空间文件的待审批记忆提议（scope 为默认空间、target 为 `domain_memory`）会改写为全局 `memory` 提议（原文件备份到 `state/backups/evolution-<id>-<时间>.json`）。
+
+手动预演或执行（预演按 `mem:` ID 列出转入与归档的行，再给出差异）：
+
+```bash
+zeno-runtime memory-merge-pool            # 预演
+zeno-runtime memory-merge-pool --apply
+```
+
+回滚：把 `state/backups/memory-merge-pool-<时间>/` 中的文件复制回原位，**并**换回旧版程序（新版本会在下次启动时再次合并）。
+
+## `config/sources.json` 只用 connections 格式
+
+`config/sources.json` 现在只有一种格式：`{"version": 2, "connections": [...], "wechat": {...}}`。旧的 `domains.<域>.<类型>` 格式不再被读取；文件转换之前，同步、实时事件与控制台都会报错（而不是当作没有数据源继续运行），控制台也拒绝保存。
+
+`zeno-server` 启动时会自动转换（日志里的 `settings migration:` 行）。每个分区变成该域的主连接 `<域>-<类型>`，因此 source key、快照目录、`state/sync_status.json` 里的同步游标以及 Keychain / 环境变量凭据名都完全不变，不改任何名字。每个采集器的设置、`wechat`、`schedule_hint` 及其他顶层键原样保留。原文件备份到 `state/backups/sources-v2-<时间>/sources.json`。重复执行不会再改动。在服务端完成转换之前运行的同步或实时任务会报一次错；桌面应用会自动重启实时服务，并每 30 秒重新检查企业微信长连接，转换后它们会自行恢复。
+
+手动预演或执行（预演只列出连接 id、类型、工作区与是否启用，从不打印配置值）：
+
+```bash
+zeno-runtime migrate-sources            # 预演
+zeno-runtime migrate-sources --apply
+```
+
+若某个分区引用了 `config/domains.json` 里没有的域、两个分区指向同一个域，或采集器类型未知，转换会中止且不写入：手动修好后再执行。
+
+回滚：旧版本读不了转换后的文件。请把 `state/backups/sources-v2-<时间>/sources.json` 恢复为 `config/sources.json`，**并且**换回旧版程序（只恢复文件的话，新版会再次拒绝它，并在下次启动时重新转换）。
+
+## `#标签` 之后的待办 id
+
+没有显式 `id:`、也没有来源 id 的待办，id 由标题哈希而来。引入 `#标签` 后，哈希不再包含标签；而以前标题里形似标签的文字（`#fff`、`讨论 #周会`）也算在内，因此这类待办升级后 id 变了，它的任务会话、卡片、任务组或草稿仍指向旧 id。
+
+`zeno-server` 启动时自动修复（日志中以 `settings migration: todo ids:` 开头的行，只含计数）：对旧 id 仍被 `state/` 引用、而新 id 没有被引用的这类待办，在任务行末尾追加 `` `id:<旧 id>` ``，此后它一直使用旧 id。升级后才打上标签的待办（状态已使用新 id）保持不变。改动的待办文件先备份到 `state/backups/todo-ids-pin-<时间>/<域>.md`。重复执行不会再改动任何内容。若旧 id 现在属于同一文件的另一行（它上方只差标签的同名待办），每次启动时日志都会给出无法修复的条数，需要手动处理（给其中一条加显式 `id:`）。预演还会统计未改动的变更 id（旧 id 无引用、新 id 已在用、旧 id 已被另一行显式占用）。
+
+```bash
+zeno-runtime todo-ids-pin            # 预演（只列行号和 id，不含待办内容）
+zeno-runtime todo-ids-pin --apply
+```

@@ -136,10 +136,10 @@ mod tests {
     #[test]
     fn specs_selects_only_enabled_wecom_collectors_with_stream_and_bot_id() {
         let root = crate::testkit::root_with_domains(json!([{"id": "work", "is_default": true}, {"id": "side"}]));
-        util::write_json(&root.path().join("config/sources.json"), &json!({"domains": {
-            "work": {"wecom": {"enabled": true, "stream_enabled": true, "bot_id": "bot_work"}},
-            "side": {"wecom": {"enabled": true, "stream_enabled": false, "bot_id": "bot_side"}}
-        }})).unwrap();
+        util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [
+            {"id": "work-wecom", "kind": "wecom", "workspace": "work", "enabled": true, "config": {"stream_enabled": true, "bot_id": "bot_work"}},
+            {"id": "side-wecom", "kind": "wecom", "workspace": "side", "enabled": true, "config": {"stream_enabled": false, "bot_id": "bot_side"}}
+        ]})).unwrap();
         let list = specs(root.path()).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!((list[0].domain.as_str(), list[0].bot_id.as_str()), ("work", "bot_work"));

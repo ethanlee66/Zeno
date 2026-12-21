@@ -15,11 +15,12 @@ type RecentFilter = "all" | "unsorted" | "denied" | "changed";
 type AlsoItem = { bucket: string; domain: string | null; matched: string };
 
 const RECENT_PAGE = 100;
-const ACTION_BTN = "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset transition disabled:cursor-not-allowed disabled:opacity-35";
-const sameRouted = (a: Routed, b: Routed) => a.denied === b.denied && a.mentionOnly === b.mentionOnly && a.bucket === b.bucket && a.domain === b.domain;
+const ACTION_BTN = "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35";
+// Rule names (`bucket`) are hidden; only the outcome (blacklist / @-only / workspace) counts as a change.
+const sameRouted = (a: Routed, b: Routed) => a.denied === b.denied && a.mentionOnly === b.mentionOnly && a.domain === b.domain;
 
-function RoutedBadges({ registry, s, dashed, onLocateDeny, onOpenBucket }: {
-  registry: DomainRegistry; s: Routed; dashed?: boolean;
+function RoutedBadges({ registry, s, dashed, singleSpace, onLocateDeny, onOpenBucket }: {
+  registry: DomainRegistry; s: Routed; dashed?: boolean; singleSpace?: boolean;
   onLocateDeny?: (pattern: string) => void;
   onOpenBucket?: (domainId: DomainId, bucket?: string | null) => void;
 }) {
@@ -59,28 +60,27 @@ function RoutedBadges({ registry, s, dashed, onLocateDeny, onOpenBucket }: {
           <span className={`inline-flex items-center rounded-md bg-violet-50 px-2 py-0.5 text-xs font-medium leading-4 text-violet-700 ${outline}`}>{m.mentionOnly}</span>
         )
       )}
-      {canOpenDomain ? (
-        <Tooltip content={m.openBucketsTip(registry.labelOf(s.domain!), s.bucket)}>
+      {singleSpace ? (
+        !s.mentionOnly && <span className={`inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium leading-4 text-emerald-700 ${outline}`}>{m.collected}</span>
+      ) : canOpenDomain && s.bucket ? (
+        <Tooltip content={m.openRuleTip(registry.labelOf(s.domain!))}>
           <button
             type="button" onClick={() => onOpenBucket!(s.domain!, s.bucket)}
             className="group inline-flex cursor-pointer items-center gap-1 rounded-md transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stone-900/15"
           >
             <DomainChip registry={registry} domain={s.domain} dashed={dashed} />
-            {s.bucket && <span className="inline-flex items-center gap-0.5 text-xs text-stone-500 group-hover:text-stone-900 group-hover:underline">{s.bucket}<ArrowUpRight className="h-3 w-3 opacity-50 group-hover:opacity-100" /></span>}
+            <ArrowUpRight className="h-3 w-3 text-stone-400 opacity-60 group-hover:opacity-100" />
           </button>
         </Tooltip>
       ) : (
-        <>
-          <DomainChip registry={registry} domain={s.domain} dashed={dashed} />
-          {s.bucket && <span className="text-xs text-stone-400">{s.bucket}</span>}
-        </>
+        <DomainChip registry={registry} domain={s.domain} dashed={dashed} />
       )}
     </span>
   );
 }
 
-function PreviewBlock({ registry, label, labelCls, routed, matched, also, dashed, onLocateDeny, onOpenBucket }: {
-  registry: DomainRegistry; label: string; labelCls: string; routed: Routed; matched: string | null; also: AlsoItem[]; dashed?: boolean;
+function PreviewBlock({ registry, label, labelCls, routed, matched, also, dashed, singleSpace, onLocateDeny, onOpenBucket }: {
+  registry: DomainRegistry; label: string; labelCls: string; routed: Routed; matched: string | null; also: AlsoItem[]; dashed?: boolean; singleSpace?: boolean;
   onLocateDeny?: (pattern: string) => void;
   onOpenBucket?: (domainId: DomainId, bucket?: string | null) => void;
 }) {
@@ -89,7 +89,7 @@ function PreviewBlock({ registry, label, labelCls, routed, matched, also, dashed
     <>
       <div className="flex flex-wrap items-center gap-2 text-stone-600">
         <span className={labelCls}>{label}</span><ArrowRight className="h-3 w-3 text-stone-400" />
-        <RoutedBadges registry={registry} s={routed} dashed={dashed} onLocateDeny={onLocateDeny} onOpenBucket={onOpenBucket} />
+        <RoutedBadges registry={registry} s={routed} dashed={dashed} singleSpace={singleSpace} onLocateDeny={onLocateDeny} onOpenBucket={onOpenBucket} />
         {routed.denied && routed.denyMatched && (
           <span className="inline-flex items-center gap-1 text-stone-500">
             {m.denyRule}
@@ -100,18 +100,18 @@ function PreviewBlock({ registry, label, labelCls, routed, matched, also, dashed
             />
           </span>
         )}
-        {matched ? (
+        {singleSpace ? null : matched ? (
           <span className="inline-flex items-center gap-1 text-stone-500">
-            {m.bucketKeyword}
+            {m.ruleKeyword}
             <PatternChip
               value={matched} small
               onClick={routed.domain && onOpenBucket ? () => onOpenBucket(routed.domain!, routed.bucket) : undefined}
-              tooltip={routed.domain && onOpenBucket ? m.openBucketTip(registry.labelOf(routed.domain), routed.bucket ?? "") : undefined}
+              tooltip={routed.domain && onOpenBucket ? m.openRuleTip(registry.labelOf(routed.domain)) : undefined}
             />
           </span>
         ) : !routed.denied && <span className="text-stone-400">{m.noKeyword}</span>}
       </div>
-      {also.length > 0 && (
+      {!singleSpace && also.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-amber-700">
           <TriangleAlert className="h-3.5 w-3.5 shrink-0" /><span>{m.alsoMatched}</span>
           {also.map((a) => {
@@ -120,18 +120,12 @@ function PreviewBlock({ registry, label, labelCls, routed, matched, also, dashed
             return (
               <span key={a.bucket} className="inline-flex items-center gap-1">
                 {clickable ? (
-                  <Tooltip content={m.openBucketTip(registry.labelOf(domId!), a.bucket)}>
+                  <Tooltip content={m.openRuleTip(registry.labelOf(domId!))}>
                     <button type="button" onClick={() => onOpenBucket!(domId!, a.bucket)} className="inline-flex cursor-pointer items-center gap-1 hover:underline">
                       <DomainChip registry={registry} domain={domId} />
-                      <span>{a.bucket}</span>
                     </button>
                   </Tooltip>
-                ) : (
-                  <>
-                    <DomainChip registry={registry} domain={domId} />
-                    <span>{a.bucket}</span>
-                  </>
-                )}
+                ) : <DomainChip registry={registry} domain={domId} />}
                 <PatternChip value={a.matched} small />
               </span>
             );
@@ -142,8 +136,9 @@ function PreviewBlock({ registry, label, labelCls, routed, matched, also, dashed
   );
 }
 
-export function WechatTestTool({ registry, buckets, policy, draftDirty, recent, onLoadRecent, onAssign, onToggleDeny, onLocateDeny, onOpenBucket, confirm }: {
-  registry: DomainRegistry; buckets: BucketsConfig; policy: RulesPolicy; draftDirty: boolean;
+export function WechatTestTool({ registry, buckets, policy, draftDirty, singleSpace = false, recent, onLoadRecent, onAssign, onToggleDeny, onLocateDeny, onOpenBucket, confirm }: {
+  /** `singleSpace`: one workspace, so only collect / blacklist outcomes are shown (no workspace chips or assign actions). */
+  registry: DomainRegistry; buckets: BucketsConfig; policy: RulesPolicy; draftDirty: boolean; singleSpace?: boolean;
   recent: RecentChatsState; onLoadRecent: () => void; onAssign: (chat: string, domain: DomainId) => void;
   onToggleDeny: (chat: string) => void; onLocateDeny?: (pattern: string) => void;
   onOpenBucket?: (domainId: DomainId, bucket?: string | null) => void; confirm: ConfirmFn;
@@ -229,7 +224,7 @@ export function WechatTestTool({ registry, buckets, policy, draftDirty, recent, 
                 }}
                 matched={result.matched_keyword}
                 also={(result.also_matched ?? []).map((a) => ({ bucket: a.bucket, domain: a.domain, matched: a.matched_keyword }))}
-                onLocateDeny={onLocateDeny} onOpenBucket={onOpenBucket}
+                singleSpace={singleSpace} onLocateDeny={onLocateDeny} onOpenBucket={onOpenBucket}
               />
             )}
             {local && (draftDirty || !!testErr) && (
@@ -237,7 +232,7 @@ export function WechatTestTool({ registry, buckets, policy, draftDirty, recent, 
                 registry={registry} label={draftDirty ? m.draftPreview : m.localPreview} labelCls={draftDirty ? "text-amber-700" : "text-stone-400"}
                 routed={{ denied: local.denied, mentionOnly: local.mentionOnly, bucket: local.bucket, domain: local.domain, denyMatched: local.denyMatched }}
                 matched={local.matched} also={local.also} dashed={draftDirty}
-                onLocateDeny={onLocateDeny} onOpenBucket={onOpenBucket}
+                singleSpace={singleSpace} onLocateDeny={onLocateDeny} onOpenBucket={onOpenBucket}
               />
             )}
           </div>
@@ -271,7 +266,7 @@ export function WechatTestTool({ registry, buckets, policy, draftDirty, recent, 
                 onChange={(f) => { setFilter(f); setLimit(RECENT_PAGE); }}
                 options={[
                   { value: "all", label: m.filterAll, count: counts.all },
-                  { value: "unsorted", label: m.filterUnsorted, count: counts.unsorted },
+                  ...(singleSpace ? [] : [{ value: "unsorted" as const, label: m.filterUnsorted, count: counts.unsorted }]),
                   { value: "denied", label: m.filterDenied, count: counts.denied },
                   ...(counts.changed > 0 ? [{ value: "changed" as const, label: m.filterChanged, count: counts.changed }] : []),
                 ]}
@@ -290,7 +285,7 @@ export function WechatTestTool({ registry, buckets, policy, draftDirty, recent, 
                     <th className="px-3 py-1.5 font-medium">{m.colChat}</th>
                     <th className="px-2 py-1.5 font-medium">{m.colType}</th>
                     <th className="px-2 py-1.5 font-medium">{m.colLast}</th>
-                    <th className="px-2 py-1.5 font-medium">{m.colRoute}</th>
+                    <th className="px-2 py-1.5 font-medium">{singleSpace ? m.colStatus : m.colRoute}</th>
                     <th className="px-3 py-1.5 text-right font-medium">{m.colActions}</th>
                   </tr>
                 </thead>
@@ -311,21 +306,21 @@ export function WechatTestTool({ registry, buckets, policy, draftDirty, recent, 
                           <span className="inline-flex items-center gap-1.5">
                             <RoutedBadges
                               registry={registry}
-                              s={changed ? saved : draft}
+                              s={changed ? saved : draft} singleSpace={singleSpace}
                               onLocateDeny={changed ? undefined : onLocateDeny}
                               onOpenBucket={changed ? undefined : onOpenBucket}
                             />
                             {changed && (
                               <>
                                 <ArrowRight className="h-3 w-3 text-amber-500" />
-                                <RoutedBadges registry={registry} s={draft} dashed onLocateDeny={onLocateDeny} onOpenBucket={onOpenBucket} />
+                                <RoutedBadges registry={registry} s={draft} dashed singleSpace={singleSpace} onLocateDeny={onLocateDeny} onOpenBucket={onOpenBucket} />
                               </>
                             )}
                           </span>
                         </td>
                         <td className="px-3 py-1.5">
                           <div className="flex flex-wrap items-center justify-end gap-1">
-                            {registry.list.map((d) => (
+                            {!singleSpace && registry.list.map((d) => (
                               <Tooltip key={d.id} content={m.assignTip(d.label)}>
                                 <button
                                   type="button"
@@ -338,13 +333,13 @@ export function WechatTestTool({ registry, buckets, policy, draftDirty, recent, 
                                 </button>
                               </Tooltip>
                             ))}
-                            <span className="mx-0.5 h-3 w-px bg-stone-200" />
+                            {!singleSpace && <span className="mx-0.5 h-3 w-px bg-stone-200" />}
                             {locked && draft.denyMatched && onLocateDeny ? (
                               <Tooltip content={m.lockedTip(draft.denyMatched)}>
                                 <button
                                   type="button"
                                   onClick={() => onLocateDeny(draft.denyMatched!)}
-                                  className={`${ACTION_BTN} bg-amber-50 text-amber-800 ring-amber-200 hover:bg-amber-100`}
+                                  className={`${ACTION_BTN} bg-amber-50 text-amber-800 shadow-[inset_0_0_0_1px_var(--color-amber-200)] hover:bg-amber-100`}
                                 >
                                   <Crosshair className="h-3 w-3" />{m.locateRule}
                                 </button>
@@ -358,7 +353,7 @@ export function WechatTestTool({ registry, buckets, policy, draftDirty, recent, 
                                     if (!exactDeny) { onToggleDeny(chat.chat_name); return; }
                                     void confirm({ title: m.removeTitle, description: m.removeDesc(chat.chat_name), confirmText: m.removeConfirm, tone: "danger" }).then((ok) => ok && onToggleDeny(chat.chat_name));
                                   }}
-                                  className={`${ACTION_BTN} ${exactDeny ? "bg-stone-800 text-white ring-stone-800" : "bg-white text-stone-600 ring-stone-200 hover:bg-stone-50"}`}
+                                  className={`${ACTION_BTN} ${exactDeny ? "bg-stone-800 text-white shadow-[inset_0_0_0_1px_var(--color-stone-800)]" : "bg-white text-stone-600 shadow-[inset_0_0_0_1px_var(--color-stone-200)] hover:bg-stone-50"}`}
                                 >
                                   {exactDeny ? m.inDeny : m.addToDeny}
                                 </button>

@@ -8,6 +8,7 @@ const memory = {
       expired: "已过期", duplicate: "重复", missing_source: "缺来源", over_budget: "超预算", unknown_domain: "未知域",
       stale_conflict: "冲突久未裁决", stale: "久未佐证", missing_id: "缺 ID",
       broken_link: "断链", orphan_page: "孤立实体页", page_over_budget: "实体页超预算", duplicate_slug: "实体页重名",
+      legacy_pool: "主池旧记忆未读取（待合并）",
     },
     entity: { person: "人物", project: "项目" },
     dreamMode: { off: "关闭", shadow: "影子（只记审计）", propose: "出提案" },
@@ -22,11 +23,13 @@ const memory = {
       deferred_cap: "待审提案已满，新条目延后（游标未前移）",
     } as Record<string, string>,
     evalVariant: { none: "无记忆", current: "当前记忆", dreamed: "整理后记忆" } as Record<string, string>,
-    proposalCreator: { chat: "对话", dream: "夜间整理", checkup: "体检", mcp_agent: "MCP", feedback_loop: "纠偏反馈" } as Record<string, string>,
+    proposalCreator: { chat: "对话", dream: "夜间整理", checkup: "体检", mcp_agent: "MCP", feedback_loop: "纠偏反馈", todo_ade: "待办工作台" } as Record<string, string>,
   },
   allDomains: "全部域",
   filterDomain: "筛选域",
   global: "全局",
+  /** Global scope label when the default pool's memory lives there (the pool has no separate memory). */
+  globalWithPool: (pool: string) => `全局 · ${pool}`,
   viewProposal: "查看提案",
   panel: {
     channels: { all: "全部渠道", wechat: "微信", feishu: "飞书", main_chat: "主会话", todoArchive: "待办与归档", todo: "待办", memory: "记忆", notes: "Obsidian 笔记" },

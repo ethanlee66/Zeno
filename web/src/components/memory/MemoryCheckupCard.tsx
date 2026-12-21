@@ -12,7 +12,7 @@ import { Badge, Button, Skeleton, type BadgeTone } from "../ui";
 
 const TONE: Partial<Record<CheckupIssueType, BadgeTone>> = {
   expired: "warn", duplicate: "warn", over_budget: "danger", unknown_domain: "danger", stale_conflict: "warn", missing_source: "neutral",
-  broken_link: "danger", orphan_page: "warn", page_over_budget: "warn", duplicate_slug: "warn",
+  broken_link: "danger", orphan_page: "warn", page_over_budget: "warn", duplicate_slug: "warn", legacy_pool: "warn",
 };
 
 /** Latest deterministic memory checkup: issue counts per scope, run-now, and links to the archive / split proposals it drafted. */

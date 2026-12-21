@@ -464,7 +464,8 @@ pub fn tail(path: &Path, max_lines: usize) -> Vec<String> {
     let rows = lines(&String::from_utf8_lossy(&buf));
     rows[rows.len().saturating_sub(max_lines)..].to_vec()
 }
-/// A temporary data root with a single default `personal` domain (domains.json is mandatory).
+/// A temporary data root with an explicit config/domains.json holding a single default `personal` domain (a root
+/// without the file runs on the built-in `personal` pool, see `config::builtin_domains`).
 #[cfg(test)]
 pub fn test_root() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();

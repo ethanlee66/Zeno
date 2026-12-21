@@ -107,6 +107,7 @@ jobs:
           cache-dependency-path: |
             web/pnpm-lock.yaml
             desktop/pnpm-lock.yaml
+            pi-worker/pnpm-lock.yaml
 
       - name: Build Rust backend (release, public features)
         run: cargo build --locked --release --manifest-path backend/Cargo.toml
@@ -122,6 +123,7 @@ jobs:
         working-directory: desktop
         run: |
           pnpm install --frozen-lockfile
+          pnpm build:pi
           pnpm build:ts
           if [[ "${{ matrix.platform }}" == "darwin" ]]; then
             pnpm build:calendar

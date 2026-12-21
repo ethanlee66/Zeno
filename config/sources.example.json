@@ -1,10 +1,16 @@
 {
-  "_comment": "Copy to config/sources.json. Every collector below is a disabled template (enabled=false): fill in your real profile / URL / repos / credential names, then flip enabled to true (or configure them in the console: 设置 → 域与数据源). Disabled collectors are skipped by zeno-sync and make no network calls.",
+  "version": 2,
+  "_comment": "Copy to config/sources.json. Every connection below is a disabled template (enabled=false): fill in your real profile / URL / repos / credential names, then flip enabled to true (or configure them in the console: Settings → Sources). Disabled connections are skipped by zeno-sync and make no network calls.",
   "schedule_hint": "hourly 08-22 & 23:30 evening review",
-  "domains": {
-    "work": {
-      "feishu": {
-        "enabled": false,
+  "connections": [
+    {
+      "id": "work-feishu",
+      "kind": "feishu",
+      "label": "Feishu",
+      "enabled": false,
+      "workspace": "work",
+      "primary": true,
+      "config": {
         "profile": "work",
         "lookback_hours_initial": 48,
         "max_messages_per_sync": 80,
@@ -15,9 +21,16 @@
         "collect_mail": false,
         "collect_approvals": false,
         "watch_chat_ids": []
-      },
-      "wecom": {
-        "enabled": false,
+      }
+    },
+    {
+      "id": "work-wecom",
+      "kind": "wecom",
+      "label": "WeCom",
+      "enabled": false,
+      "workspace": "work",
+      "primary": true,
+      "config": {
         "profile": "default",
         "bot_id": "",
         "keychain_service": "zeno-work-wecom-secret",
@@ -31,18 +44,34 @@
         "schedule_lookback_days": 1,
         "schedule_lookahead_days": 14,
         "max_items_per_sync": 50
-      },
-      "gitlab": {
-        "enabled": false,
+      }
+    },
+    {
+      "id": "work-gitlab",
+      "kind": "gitlab",
+      "label": "GitLab",
+      "enabled": false,
+      "workspace": "work",
+      "primary": true,
+      "config": {
         "base_url": "https://gitlab.example.com",
         "no_proxy": false,
         "keychain_service": "zeno-work-gitlab-token",
         "env_var": "ZENO_WORK_GITLAB_TOKEN",
-        "local_repo_roots": ["/path/to/work/repos"],
+        "local_repo_roots": [
+          "/path/to/work/repos"
+        ],
         "recent_commit_hours": 72
-      },
-      "mail": {
-        "enabled": false,
+      }
+    },
+    {
+      "id": "work-mail",
+      "kind": "mail",
+      "label": "Mail",
+      "enabled": false,
+      "workspace": "work",
+      "primary": true,
+      "config": {
         "accounts": [
           {
             "id": "main",
@@ -60,7 +89,9 @@
             "include_sent": true,
             "lookback_days_initial": 14,
             "max_messages_per_sync": 100,
-            "self_aliases": ["alias@example.com"]
+            "self_aliases": [
+              "alias@example.com"
+            ]
           },
           {
             "id": "exchange",
@@ -82,19 +113,35 @@
         ]
       }
     },
-    "side": {
-      "cnb": {
-        "enabled": false,
+    {
+      "id": "side-cnb",
+      "kind": "cnb",
+      "label": "CNB",
+      "enabled": false,
+      "workspace": "side",
+      "primary": true,
+      "config": {
         "host": "https://cnb.cool",
         "keychain_service": "zeno-side-cnb-token",
         "env_var": "ZENO_SIDE_CNB_TOKEN",
         "credential_workdir": "/path/to/side/some-repo",
-        "repos": ["owner/repo"],
-        "local_repo_roots": ["/path/to/side/repos"],
+        "repos": [
+          "owner/repo"
+        ],
+        "local_repo_roots": [
+          "/path/to/side/repos"
+        ],
         "recent_commit_hours": 72
-      },
-      "feishu": {
-        "enabled": false,
+      }
+    },
+    {
+      "id": "side-feishu",
+      "kind": "feishu",
+      "label": "Feishu",
+      "enabled": false,
+      "workspace": "side",
+      "primary": true,
+      "config": {
         "profile": "side",
         "lookback_hours_initial": 48,
         "max_messages_per_sync": 50,
@@ -104,7 +151,7 @@
         "watch_chat_ids": []
       }
     }
-  },
+  ],
   "wechat": {
     "enabled": true,
     "queue_dir": "inbox/wechat/queue",
