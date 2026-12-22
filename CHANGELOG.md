@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
+### Changed
+
+- **Sidebar: "All" is a row in the workspace list**: it sits above the workspaces with the same look and the total open count, and replaces the small link that appeared next to the section title only while a workspace was selected.
+- **Website: real brand icons**: Claude Code, Antigravity, Codex, OpenCode, Obsidian and MCP show their own marks instead of generic symbols, and the tagline in the footer is gone.
+
 ## [0.3.0] - 2026-12-22
 
 **Upgrade notes.** `zeno-server` migrates two configurations on its first start, backed up under `state/backups/`. BREAKING: `config/projects.yaml` becomes `config/repos.json`, and `feishu_streams` in `config/events.json` moves into the matching Feishu connection in `config/sources.json`; the `chat_providers` key of `config/brain.json` is removed. Older versions do not read the new files: to roll back, restore the backups **and** reinstall the previous release. See `docs/MIGRATING.md`.

@@ -1,12 +1,6 @@
 import { useId } from "react";
-import {
-  BookOpen,
-  Cpu,
-  FolderGit2,
-  Sparkles,
-  Terminal,
-  Workflow,
-} from "lucide-react";
+import { FolderGit2 } from "lucide-react";
+import { AgentIcon, type AgentKind } from "./AgentIcons";
 
 export type ChannelKind =
   | "feishu"
@@ -17,11 +11,7 @@ export type ChannelKind =
   | "gitlab"
   | "cnb"
   | "local"
-  | "claude"
-  | "codex"
-  | "antigravity"
-  | "opencode"
-  | "fast"
+  | AgentKind
   | "obsidian"
   | "mcp";
 
@@ -236,33 +226,26 @@ export function ChannelIcon({
         </svg>
       );
     case "claude":
-      return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
-          <path
-            d="M12 2.5v19M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M7.5 4.2l9 15.6M16.5 4.2l-9 15.6"
-            stroke="var(--icon-claude)"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-          />
-        </svg>
-      );
     case "codex":
+    case "antigravity":
+    case "opencode":
+    case "fast":
+      return <AgentIcon kind={kind} size={size} className={className} />;
+    case "obsidian":
       return (
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
-          <rect x="3" y="3" width="18" height="18" rx="5" stroke="var(--icon-codex)" strokeWidth="2" />
-          <path d="m8.5 9.5 2.5 2.5-2.5 2.5M12.8 14.5h2.8" stroke="var(--icon-codex)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={`shrink-0 text-obsidian ${className}`}>
+          <path d="M9.643 14.012c.615-.183 1.605-.465 2.745-.534-.684-1.725-.849-3.235-.716-4.579.153-1.552.7-2.847 1.234-3.95.114-.235.223-.454.328-.664.149-.297.289-.577.42-.86.217-.47.378-.885.46-1.27.08-.38.08-.719-.014-1.044-.095-.325-.297-.675-.681-1.06a1.6 1.6 0 00-1.475.36l-4.95 4.453a1.602 1.602 0 00-.512.952l-.427 2.83c.67.592 2.327 2.317 3.335 4.71.09.213.174.432.253.656zM5.855 9.937c-.024.1-.057.197-.099.29L3.14 16.058a1.602 1.602 0 00.313 1.772l4.117 4.24c2.102-3.102 1.795-6.02.835-8.3-.728-1.73-1.832-3.083-2.55-3.833z" />
+          <path d="M8.52 22.57c.073.01.146.018.22.02.781.023 2.095.091 3.16.288.87.16 2.593.642 4.011 1.056 1.082.316 2.197-.548 2.354-1.664.115-.814.33-1.735.725-2.58l-.009.004c-.67-1.87-1.523-3.077-2.417-3.847a5.294 5.294 0 00-2.777-1.258c-1.541-.216-2.952.189-3.841.45.532 2.218.368 4.828-1.425 7.53z" />
+          <path d="M19.676 18.538a69.072 69.072 0 001.858-2.952.811.811 0 00-.061-.901c-.516-.684-1.504-2.075-2.042-3.362-.554-1.323-.636-3.378-.64-4.378a1.708 1.708 0 00-.359-1.051L15.235 1.83a3.757 3.757 0 01-.076.545c-.107.503-.307 1.004-.536 1.498-.135.29-.29.601-.446.915-.105.21-.21.42-.31.626-.517 1.068-.998 2.227-1.132 3.59-.125 1.262.046 2.73.814 4.484.128.01.257.025.386.043a6.364 6.364 0 013.327 1.506c.916.79 1.743 1.921 2.414 3.5z" />
         </svg>
       );
-    case "antigravity":
-      return <Sparkles size={size} aria-hidden="true" className={`shrink-0 text-brand ${className}`} />;
-    case "opencode":
-      return <Terminal size={size} aria-hidden="true" className={`shrink-0 text-ink-secondary ${className}`} />;
-    case "fast":
-      return <Cpu size={size} aria-hidden="true" className={`shrink-0 text-dom-work ${className}`} />;
-    case "obsidian":
-      return <BookOpen size={size} aria-hidden="true" className={`shrink-0 text-obsidian ${className}`} />;
     case "mcp":
-      return <Workflow size={size} aria-hidden="true" className={`shrink-0 text-dom-side ${className}`} />;
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={`shrink-0 text-ink ${className}`}>
+          <path d="M15.688 2.343a2.588 2.588 0 00-3.61 0l-9.626 9.44a.863.863 0 01-1.203 0 .823.823 0 010-1.18l9.626-9.44a4.313 4.313 0 016.016 0 4.116 4.116 0 011.204 3.54 4.3 4.3 0 013.609 1.18l.05.05a4.115 4.115 0 010 5.9l-8.706 8.537a.274.274 0 000 .393l1.788 1.754a.823.823 0 010 1.18.863.863 0 01-1.203 0l-1.788-1.753a1.92 1.92 0 010-2.754l8.706-8.538a2.47 2.47 0 000-3.54l-.05-.049a2.588 2.588 0 00-3.607-.003l-7.172 7.034-.002.002-.098.097a.863.863 0 01-1.204 0 .823.823 0 010-1.18l7.273-7.133a2.47 2.47 0 00-.003-3.537z" />
+          <path d="M14.485 4.703a.823.823 0 000-1.18.863.863 0 00-1.204 0l-7.119 6.982a4.115 4.115 0 000 5.9 4.314 4.314 0 006.016 0l7.12-6.982a.823.823 0 000-1.18.863.863 0 00-1.204 0l-7.119 6.982a2.588 2.588 0 01-3.61 0 2.47 2.47 0 010-3.54l7.12-6.982z" />
+        </svg>
+      );
     case "local":
     default:
       return <FolderGit2 size={size} aria-hidden="true" className={`shrink-0 text-ink-muted ${className}`} />;

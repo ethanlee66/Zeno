@@ -114,7 +114,7 @@ export function SiteFooter({
       <div className="border-b border-line-subtle">
         <div
           aria-label="Zeno"
-          className="mx-auto flex max-w-6xl items-center justify-between px-4 py-8 text-ink sm:px-8"
+          className="mx-auto flex max-w-6xl items-center px-4 py-8 text-ink sm:px-8"
         >
           <div className="flex items-center gap-3">
             <ZenoGlyph className="h-7 w-7 text-brand" />
@@ -122,9 +122,6 @@ export function SiteFooter({
               Zeno
             </span>
           </div>
-          <span className="font-mono text-xs text-ink-muted">
-            LOCAL-FIRST · HUMAN-IN-THE-LOOP
-          </span>
         </div>
       </div>
 

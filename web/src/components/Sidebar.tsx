@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import {
-  Activity, AlarmClock, CheckCircle2, ChevronsUpDown, Home, Keyboard, Layers,
+  Activity, AlarmClock, CheckCircle2, ChevronsUpDown, Home, Keyboard, Layers, LayoutGrid,
   PanelLeftClose, PieChart, Plus, RefreshCw, Search, Settings, SlidersHorizontal, WandSparkles, X,
 } from "lucide-react";
 import type { DomainId, DomainScope, ZenoHealth } from "../types";
@@ -88,6 +88,8 @@ function SidebarBody({
   const dragCls = !onCloseMobile && desktopPlatform ? "zeno-drag" : "";
   const noDragCls = !onCloseMobile && desktopPlatform ? "zeno-no-drag" : "";
 
+  const allActive = activeView === "today" && domainScope === "all";
+
   const selectTodaySegment = (seg: Segment) => {
     onViewChange("today");
     onDomainScopeChange("all");
@@ -119,7 +121,7 @@ function SidebarBody({
       key: "queue",
       label: ts.nav.queue,
       Icon: Layers,
-      active: activeView === "today" && activeSegment === "queue" && domainScope === "all",
+      active: allActive && activeSegment === "queue",
       count: openCount > 0 ? openCount : null,
       onClick: () => selectTodaySegment("queue"),
     },
@@ -127,7 +129,7 @@ function SidebarBody({
       key: "snoozed",
       label: ts.nav.snoozed,
       Icon: AlarmClock,
-      active: activeView === "today" && activeSegment === "snoozed" && domainScope === "all",
+      active: allActive && activeSegment === "snoozed",
       count: snoozedCount > 0 ? snoozedCount : null,
       onClick: () => selectTodaySegment("snoozed"),
     },
@@ -135,7 +137,7 @@ function SidebarBody({
       key: "done",
       label: ts.nav.done,
       Icon: CheckCircle2,
-      active: activeView === "today" && activeSegment === "done" && domainScope === "all",
+      active: allActive && activeSegment === "done",
       count: doneCount > 0 ? doneCount : null,
       onClick: () => selectTodaySegment("done"),
     },
@@ -315,29 +317,40 @@ function SidebarBody({
           <div className="mt-5">
             <div className="group/sp mb-1.5 flex items-center justify-between px-2.5">
               <span className="text-xs font-medium text-stone-400">{ts.spaces}</span>
-              <div className="flex items-center gap-1">
-                {domainScope !== "all" && (
-                  <button
-                    type="button"
-                    onClick={() => onDomainScopeChange("all")}
-                    className="rounded px-1.5 py-0.5 text-xs font-medium text-brand-ink transition hover:bg-brand-tint"
-                  >
-                    {ts.allSpaces}
-                  </button>
-                )}
-                <Tooltip content={ts.manageSpaces} side="right">
-                  <button
-                    type="button"
-                    onClick={() => { onOpenSettings("sources"); onCloseMobile?.(); }}
-                    aria-label={ts.manageSpaces}
-                    className="flex size-5 items-center justify-center rounded-md text-stone-400 opacity-0 transition group-hover/sp:opacity-100 hover:bg-pill hover:text-stone-700 focus-visible:opacity-100"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </Tooltip>
-              </div>
+              <Tooltip content={ts.manageSpaces} side="right">
+                <button
+                  type="button"
+                  onClick={() => { onOpenSettings("sources"); onCloseMobile?.(); }}
+                  aria-label={ts.manageSpaces}
+                  className="flex size-5 items-center justify-center rounded-md text-stone-400 opacity-0 transition group-hover/sp:opacity-100 hover:bg-pill hover:text-stone-700 focus-visible:opacity-100"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
             </div>
             <div className="space-y-0.5" role="group" aria-label={t.shell.scopeSwitch}>
+              <button
+                type="button"
+                aria-pressed={allActive}
+                onClick={() => selectTodaySegment("queue")}
+                className={`flex w-full items-center gap-2 rounded-xl py-1 pr-2.5 pl-2 text-left text-sm transition-colors duration-150 ${
+                  allActive
+                    ? "bg-pill font-medium text-stone-900"
+                    : "text-stone-700 hover:bg-pill/75 hover:text-stone-900"
+                }`}
+              >
+                <span aria-hidden="true" className="shrink-0 p-0.5">
+                  <span className="zeno-space-badge-mono flex size-[22px] items-center justify-center rounded-[6px]">
+                    <LayoutGrid className="h-[13.5px] w-[13.5px] stroke-[1.9]" />
+                  </span>
+                </span>
+                <span className="min-w-0 flex-1 truncate">{ts.allSpaces}</span>
+                {openCount > 0 && (
+                  <span className={`shrink-0 text-xs tabular-nums ${allActive ? "font-medium text-stone-600" : "text-stone-400"}`}>
+                    {openCount}
+                  </span>
+                )}
+              </button>
               {domains.list.map((d, idx) => {
                 const active = activeView === "today" && domainScope === d.id;
                 const count = domainCounts[d.id] ?? 0;
