@@ -15,7 +15,7 @@ const settings = {
   sections: {
     general: "通用",
     sources: "数据源",
-    workspaces: "隔离工作区",
+    sourcesMulti: "数据源与工作区",
     brain: "AI 引擎",
     bot: "私人 Bot",
     coding: "任务会话",

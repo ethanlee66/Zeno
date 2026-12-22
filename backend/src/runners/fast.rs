@@ -65,12 +65,9 @@ fn load_fast_config(root: &Path) -> Result<(BrainConfig, FastBrainConfig)> {
 }
 
 fn check_fast_ready(root: &Path) -> Result<FastBrainConfig> {
-    let (cfg, fb) = load_fast_config(root)?;
+    let (_, fb) = load_fast_config(root)?;
     if !fb.enabled {
         return Err("Fast Brain 未启用（可在「设置 → AI 引擎 → Fast Brain」开启）".into());
-    }
-    if !cfg.chat_engine_allowed("fast_brain", &fb.provider) {
-        return Err("Fast Brain 未在允许的会话引擎列表中".into());
     }
     if !fast::has_api_key(root, &fb) {
         return Err(format!(
@@ -399,6 +396,7 @@ impl TaskRunner for FastRunner {
                     label: model,
                     option: None,
                 }],
+                default_option: None,
                 runner_id: Some("fast".into()),
             }],
         }

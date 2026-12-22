@@ -6,7 +6,7 @@
 
 **本地优先的个人 Agent —— 不只是收拢待办，在每一条 Todo 里直接把活干完。**
 
-把飞书、企微、微信、邮件与 Git 信号采集到本机——默认一个零配置空间，只在需要防火墙时才建隔离工作区——经 0-Token 预筛沉淀为待办；点开任意 Todo 就能直接让本机 AI 查上下文、按需拉分支改代码、跑测试、审文档并拟好回复草稿，所有对外写操作都由你明确拍板。
+把飞书、企微、微信、邮件与 Git 信号采集到本机——默认一个零配置空间，只在需要防火墙时才建隔离工作区——经本地规则预筛沉淀为待办；点开任意 Todo 就能直接让本机 AI 查上下文、按需拉分支改代码、跑测试、审文档并拟好回复草稿，所有对外写操作都由你明确拍板。
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0 许可证" /></a>
@@ -14,6 +14,10 @@
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5_22.19-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.19" />
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS_%7C_Windows_%7C_Linux-lightgrey.svg?style=flat-square" alt="macOS | Windows | Linux" />
   <img src="https://img.shields.io/badge/MCP-stdio_%26_HTTP-6E56CF.svg?style=flat-square" alt="支持 MCP" />
+</p>
+
+<p>
+  🌐 <strong>官网：<a href="https://ethanlee66.github.io/Zeno/">ethanlee66.github.io/Zeno</a></strong>
 </p>
 
 <p>
@@ -79,7 +83,7 @@
       <p>统一支持 <strong>Claude Code（<code>claude</code>）、Antigravity（<code>agy</code>）、Codex CLI（<code>codex</code>）、OpenCode（<code>opencode</code>）、Fast Brain（<code>fast</code>）</strong> 与 <a href="docs/zh-CN/coding-runners.md"><code>zeno-runner-v1</code> 外部插件</a>负责分拣、对话与任务执行；支持会话中途切换引擎/模型、按执行器保存默认模型及配置沙箱/完全访问模式。</p>
     </td>
     <td width="50%" valign="top">
-      <h3>⚡ 数据源与 0-Token 预筛</h3>
+      <h3>⚡ 数据源与本地预筛</h3>
       <p>每个数据源都是<strong>设置 → 数据源</strong>中的一条连接：同一工作区可接多个 GitHub / GitLab / CNB / 钉钉连接，微信按群名关键词走分流规则。本地规则、文件 Watch 与事件流（飞书、企微长连接、钉钉、微信、Git、邮件）只在出现新信号时唤醒 AI，把多渠道噪音沉淀成 Markdown 待办，并完整保留无截断消息上下文与附件。</p>
     </td>
   </tr>
@@ -121,7 +125,7 @@
   .\bin\zeno-server.exe --demo
   ```
 
-首次启动后确认[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`），在欢迎向导中一步选好已检测到的本机 AI CLI（如 Claude Code / `agy`）或直接内联配置 **Fast Brain**（内置 DeepSeek、OpenRouter、OpenAI、Anthropic、Gemini 与本地 Ollama 预设，API Key 直存系统凭据库；详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)）。无需先配置工作区，所有内容默认进入同一个默认空间。完成后将直接进入**问 Zeno**，通过自然对话即可接入数据源、设置微信分流规则，并按需创建隔离工作区（需填密钥或扫码/OAuth 授权时自动弹出内联配置卡片，原始凭据绝不进入对话上下文）；你也可以随时在**设置 → 数据源**、**设置 → 隔离工作区**与**设置 → AI 引擎**中手动配置。仅在接入飞书或企业微信时才分别需要安装 `lark-cli` 或 `wecom-cli`。
+首次启动后确认[独立数据目录](docs/zh-CN/configuration.md)（默认 `~/ZenoData`），在欢迎向导中一步选好已检测到的本机 AI CLI（如 Claude Code / `agy`）或直接内联配置 **Fast Brain**（内置 DeepSeek、OpenRouter、OpenAI、Anthropic、Gemini 与本地 Ollama 预设，API Key 直存系统凭据库；详见 [docs/zh-CN/ai-engines.md](docs/zh-CN/ai-engines.md)）。无需先配置工作区，所有内容默认进入同一个默认空间。完成后将直接进入**问 Zeno**，通过自然对话即可接入数据源、设置微信分流规则，并按需创建隔离工作区（需填密钥或扫码/OAuth 授权时自动弹出内联配置卡片，原始凭据绝不进入对话上下文）；你也可以随时在**设置 → 数据源**（数据源与隔离工作区）与**设置 → AI 引擎**中手动配置。仅在接入飞书或企业微信时才分别需要安装 `lark-cli` 或 `wecom-cli`。
 
 ### 2. 从源码构建
 
@@ -184,7 +188,7 @@ flowchart LR
     end
 
     subgraph Local["你的本机（本地优先）"]
-        C["zeno-sync & 事件路由<br/>（0-Token 预筛）"]
+        C["zeno-sync & 事件路由<br/>（本地预筛）"]
         D[("隔离数据目录<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
         V[("本地 Obsidian 库<br/>（可共用或按工作区独立 · 可选）")]
         M["本地 MCP 服务<br/>（zeno-mcp · 工作区校验）"]

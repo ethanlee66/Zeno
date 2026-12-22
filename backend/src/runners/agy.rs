@@ -6,6 +6,7 @@ use super::{
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
+    model_cache::{CliModel, ModelList, saved_default_models},
     trim_opt, valid_model_token, worktree_mgr,
 };
 use crate::{
@@ -19,15 +20,15 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
+    sync::Arc,
 };
 
 pub struct AgyRunner;
 
-const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
-type ModelCacheEntry = (PathBuf, Instant, Vec<String>);
-static MODEL_CACHE: LazyLock<Mutex<Option<ModelCacheEntry>>> = LazyLock::new(Default::default);
+/// `agy models` takes about 11 seconds.
+const MODEL_PROBE_TIMEOUT_SECS: f64 = 30.0;
+
+pub(super) static MODELS: ModelList = ModelList::new("state/runner_models/agy.json", probe_cli_models);
 
 fn runner_cfg(root: &Path) -> Value {
     runtime::config(root)["task_runner"]["runners"]["agy"].clone()
@@ -60,30 +61,46 @@ fn push_model(list: &mut Vec<ModelEntry>, id: &str, label: Option<&str>) {
     list.push(ModelEntry { id: clean.into(), label: trim_opt(label).unwrap_or(clean).into(), option: opt });
 }
 
-fn discover_cli_models(root: &Path, bin: &Path) -> Vec<String> {
-    if !cfg!(test) {
-        if let Ok(guard) = MODEL_CACHE.lock()
-            && let Some((cached_bin, at, items)) = guard.as_ref()
-            && cached_bin == bin && at.elapsed() < MODEL_CACHE_TTL
-        {
-            return items.clone();
-        }
+/// Splits an effort-suffixed id (`gemini-4-neon-high`) into family and effort.
+fn split_effort(model: &str) -> Option<(&str, &str)> {
+    model.rsplit_once('-').filter(|(base, suf)| !base.is_empty() && matches!(*suf, "low" | "medium" | "high" | "xhigh" | "max" | "none"))
+}
+
+/// `(family, effort)` of a stored or requested selection: an effort suffix moves out of the model id, an explicit
+/// effort wins over it. `--effort` has no `none`, so that suffix is dropped.
+pub fn normalize_selection(model: &str, effort: &str) -> (String, String) {
+    let (model, effort) = (model.trim(), effort.trim());
+    let Some((family, suffix)) = split_effort(model) else { return (model.into(), effort.into()) };
+    let suffix = if suffix == "none" { "" } else { suffix };
+    (family.into(), if effort.is_empty() { suffix } else { effort }.into())
+}
+
+/// `agy models` output (`<id>\t<label>` per line, or bare ids) as deduplicated model families.
+fn parse_cli_models(stdout: &str) -> Vec<CliModel> {
+    let mut out: Vec<CliModel> = vec![];
+    for line in stdout.lines() {
+        let line = line.trim().trim_start_matches(['*', '-', '•', ' ']);
+        let (head, label) = line.split_once('\t').map_or((line, ""), |(id, l)| (id, l.trim()));
+        let token = head.split_whitespace().next().unwrap_or("");
+        if !valid_model_token(token) || !(token.contains('-') || token.contains('/')) || token.eq_ignore_ascii_case("fetching") { continue; }
+        let (id, label) = match split_effort(token) {
+            Some((family, effort)) => (family, label.strip_suffix(')').and_then(|l| l.rsplit_once(" ("))
+                .filter(|(_, paren)| paren.eq_ignore_ascii_case(effort)).map_or(label, |(base, _)| base)),
+            None => (token, label),
+        };
+        if !out.iter().any(|m| m.id == id) { out.push(CliModel { id: id.into(), label: label.into(), ..Default::default() }); }
     }
+    out
+}
+
+fn probe_cli_models(root: &Path, bin: &Path) -> Vec<CliModel> {
     let args = vec![bin.to_string_lossy().into_owned(), "models".into()];
-    let out = runtime::run_with_env(root, &args, 8.0, None, None, &BTreeMap::new(), RUNNER_STRIP_ENV);
-    let mut items = vec![];
-    if out.code == 0 {
-        for line in out.stdout.lines() {
-            let token = line.trim().trim_start_matches(['*', '-', '•', ' ']).split_whitespace().next().unwrap_or("");
-            if valid_model_token(token) && (token.contains('-') || token.contains('/')) && !token.eq_ignore_ascii_case("fetching") {
-                if !items.iter().any(|x| x == token) { items.push(token.to_string()); }
-            }
-        }
-    }
-    if !cfg!(test) && let Ok(mut guard) = MODEL_CACHE.lock() {
-        *guard = Some((bin.to_path_buf(), Instant::now(), items.clone()));
-    }
-    items
+    let out = runtime::run_with_env(root, &args, MODEL_PROBE_TIMEOUT_SECS, None, None, &BTreeMap::new(), RUNNER_STRIP_ENV);
+    if out.code == 0 { parse_cli_models(&out.stdout) } else { vec![] }
+}
+
+fn discover_cli_models(root: &Path, bin: &Path) -> Vec<CliModel> {
+    if cfg!(test) { probe_cli_models(root, bin) } else { MODELS.discover(root, bin) }
 }
 
 pub(crate) use super::worktree_mgr::worktree_git_dirs;
@@ -494,14 +511,15 @@ impl TaskRunner for AgyRunner {
     fn list_models(&self, root: &Path) -> ModelCatalog {
         let bin = find_binary(root).ok();
         let available = bin.is_some();
+        let mut unknown = true;
         let mut models = vec![];
         for item in runner_cfg(root)["models"].as_array().into_iter().flatten() {
-            push_model(&mut models, &s(item), None);
+            push_model(&mut models, &normalize_selection(&s(item), "").0, None);
         }
         if let Some(b) = bin {
-            for item in discover_cli_models(root, &b) {
-                push_model(&mut models, &item, None);
-            }
+            let listed = discover_cli_models(root, &b);
+            unknown = listed.is_empty();
+            for m in listed { push_model(&mut models, &m.id, Some(&m.label)); }
         }
         if models.is_empty() {
             for (slug, lbl) in [
@@ -515,6 +533,7 @@ impl TaskRunner for AgyRunner {
                 push_model(&mut models, slug, Some(lbl));
             }
         }
+        if unknown { for id in saved_default_models(root, "agy") { push_model(&mut models, &id, None); } }
         ModelCatalog {
             available,
             default: None,
@@ -523,6 +542,7 @@ impl TaskRunner for AgyRunner {
                 driver: "agy".into(),
                 label: "Antigravity".into(),
                 models,
+                default_option: None,
                 runner_id: None,
             }],
         }
@@ -542,5 +562,51 @@ impl TaskRunner for AgyRunner {
 
     fn stop_session(&self, root: &Path, session_id: &str) -> Result<Value> {
         managed_cli::stop_session(root, session_id)
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    fn m(id: &str, label: &str) -> CliModel { CliModel { id: id.into(), label: label.into(), ..Default::default() } }
+
+    #[test]
+    fn saved_defaults_stay_listed_only_while_the_cli_list_is_unknown() {
+        let root = util::test_root();
+        let r = root.path();
+        let ids = |script: &str| {
+            let bin = crate::testkit::write_exec_script(r, "agy", script);
+            util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "agy", "runners": {"agy": {"binary": bin}}}})).unwrap();
+            AgyRunner.list_models(r).providers.remove(0).models.into_iter().map(|m| m.id).collect::<Vec<_>>()
+        };
+        crate::testkit::set_runner_models(r, "agy", json!({"general": {"provider": "agy", "model": "gemini-helium"}}));
+        let unknown = ids("#!/bin/sh\nexit 1\n");
+        assert!(unknown.contains(&"gemini-4-neon".to_string()) && unknown.contains(&"gemini-helium".to_string()), "{unknown:?}");
+        assert_eq!(ids("#!/bin/sh\nprintf 'gemini-4-neon-low\\tGemini Neon (Low)\\n'\n"), ["gemini-4-neon"]);
+    }
+
+    #[test]
+    fn effort_suffixed_ids_collapse_to_labelled_families() {
+        let out = "Fetching available models...\n\
+            gemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\n\
+            gemini-pro-orchestrator-neon\tOrchestrator (Neon)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n\
+            claude-opus-5-5-low\tClaude Opus 5.5 (Low)\nclaude-opus-5-5-xhigh\tClaude Opus 5.5 (XHigh)\n* bare-model\n";
+        assert_eq!(parse_cli_models(out), vec![
+            m("gemini-4-neon", "Gemini Neon"), m("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            m("gemini-pro-orchestrator", "Orchestrator (Carbon)"), m("claude-opus-5-5", "Claude Opus 5.5"), m("bare-model", ""),
+        ]);
+        assert!(parse_cli_models("Fetching available models...\n").is_empty());
+    }
+
+    #[test]
+    fn selection_moves_the_effort_suffix_out_of_the_model() {
+        for (model, effort, want) in [
+            ("gemini-4-neon-medium", "", ("gemini-4-neon", "medium")), ("gemini-4-neon-medium", "high", ("gemini-4-neon", "high")),
+            ("gemini-4-neon", "low", ("gemini-4-neon", "low")), ("gemini-pro-orchestrator-neon", "", ("gemini-pro-orchestrator-neon", "")),
+            ("gemini-4-neon-none", "", ("gemini-4-neon", "")), ("", "", ("", "")),
+        ] {
+            assert_eq!(normalize_selection(model, effort), (want.0.to_string(), want.1.to_string()), "{model}/{effort}");
+        }
     }
 }

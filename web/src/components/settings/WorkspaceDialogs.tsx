@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Lock, Merge, Pencil, Plus, Trash2, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Lock, Merge, Pencil, Plus, Trash2, TriangleAlert, X } from "lucide-react";
 import { DOM_CLS, domStyle } from "../../domains";
 import { tr, useT } from "../../i18n";
 import type { DomainConfig, DomainUsage } from "../../types";
@@ -11,11 +11,10 @@ import {
 import { ErrorAlert, LabelRow, TextField } from "./formBits";
 import type { SaveError } from "./ConfigDraftProvider";
 
-// Workspaces settings: workspace card, basic edit dialog, alias chips and the "new isolated workspace" dialog.
+// Workspaces on the Sources page: workspace card, basic edit dialog, alias chips and the "new isolated workspace" dialog.
 
-export const EMPTY_USAGE: DomainUsage = { todo_items: 0, todo_open: 0, buckets: [], feishu_streams: 0, recent_messages: 0, spellings_in_use: [] };
+export const EMPTY_USAGE: DomainUsage = { todo_items: 0, todo_open: 0, buckets: [], recent_messages: 0, spellings_in_use: [] };
 const norm = (s: string) => s.trim().toLowerCase();
-const streamCount = (u: DomainUsage) => (Array.isArray(u.feishu_streams) ? u.feishu_streams.length : Number(u.feishu_streams) || 0);
 const spellingsOf = (d: DomainConfig) => [d.id, d.label, d.short_label, d.brief_tag, ...(d.aliases ?? [])].filter((s): s is string => typeof s === "string" && s.trim() !== "");
 const slugify = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+/, "").replace(/-+$/g, "");
 
@@ -31,20 +30,19 @@ function deriveUniqueDomainId(label: string, domains: DomainConfig[], reserved: 
   return `d-${Date.now().toString(36).slice(-6)}`;
 }
 
-/** One workspace in the list. `connections` / `routes`: how many sources and WeChat rules point here (delete blockers).
+/** Header of a workspace tab. `connections` / `repos` / `routes`: how many sources, repositories and WeChat rules point here (delete blockers).
  *  `onMerge`: only for a saved, non-default workspace (opens the merge wizard). */
-export function WorkspaceCard({ domain: d, index, total, isNew, isDirty, usage, connections, routes, hasError, onPatch, onEdit, onMove, onDelete, onMerge }: {
+export function WorkspaceCard({ domain: d, index, total, isNew, isDirty, usage, connections, repos, routes, hasError, onPatch, onEdit, onMove, onDelete, onMerge }: {
   domain: DomainConfig; index: number; total: number; isNew: boolean; isDirty: boolean; usage: DomainUsage;
-  connections: number; routes: number; hasError: boolean; onPatch: (patch: Partial<DomainConfig>) => void;
+  connections: number; repos: number; routes: number; hasError: boolean; onPatch: (patch: Partial<DomainConfig>) => void;
   onEdit: () => void; onMove: (dir: -1 | 1) => void; onDelete: () => void; onMerge?: () => void;
 }) {
   const tc = useT().settings.domains.card, tm = useT().settings.workspaces.merge;
-  const streams = streamCount(usage);
   const blockers = [
     !isNew && usage.todo_items > 0 && tc.todoItems(usage.todo_items),
-    !isNew && streams > 0 && tc.streams(streams),
     !isNew && usage.recent_messages > 0 && tc.recentMessages(usage.recent_messages),
     connections > 0 && tc.hasSources(connections),
+    repos > 0 && tc.hasRepos(repos),
     d.is_default && tc.isDefault,
     total <= 1 && tc.lastOne,
   ].filter(Boolean) as string[];
@@ -71,12 +69,11 @@ export function WorkspaceCard({ domain: d, index, total, isNew, isDirty, usage, 
             {d.work && <Badge tone="neutral">{tc.work}</Badge>}
           </div>
           {d.description && <p className="truncate text-xs leading-relaxed text-stone-500">{d.description}</p>}
-          <div className="text-xs text-stone-400">{tc.summary(connections, routes)}</div>
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
-        <Tooltip content={tc.moveUp}><Button variant="ghost" size="icon-xs" disabled={index === 0} onClick={() => onMove(-1)} aria-label={tc.moveUpAria(d.label)}><ArrowUp className="h-3.5 w-3.5" /></Button></Tooltip>
-        <Tooltip content={tc.moveDown}><Button variant="ghost" size="icon-xs" disabled={index === total - 1} onClick={() => onMove(1)} aria-label={tc.moveDownAria(d.label)}><ArrowDown className="h-3.5 w-3.5" /></Button></Tooltip>
+        <Tooltip content={tc.moveLeft}><Button variant="ghost" size="icon-xs" disabled={index === 0} onClick={() => onMove(-1)} aria-label={tc.moveLeftAria(d.label)}><ArrowLeft className="h-3.5 w-3.5" /></Button></Tooltip>
+        <Tooltip content={tc.moveRight}><Button variant="ghost" size="icon-xs" disabled={index === total - 1} onClick={() => onMove(1)} aria-label={tc.moveRightAria(d.label)}><ArrowRight className="h-3.5 w-3.5" /></Button></Tooltip>
         {onMerge && <Tooltip content={`${tm.action}\n${tm.actionTip}`}><Button variant="ghost" size="icon-xs" onClick={onMerge} aria-label={tm.actionAria(d.label || d.id)}><Merge className="h-3.5 w-3.5" /></Button></Tooltip>}
         <Tooltip content={deleteTip}><span tabIndex={blockers.length ? 0 : -1} className="inline-flex"><Button variant="danger-ghost" size="icon-xs" disabled={blockers.length > 0} onClick={onDelete} aria-label={tc.deleteAria(d.label)}><Trash2 className="h-3.5 w-3.5" /></Button></span></Tooltip>
         <span className="mx-1 h-4 w-px bg-stone-200/90" aria-hidden="true" />

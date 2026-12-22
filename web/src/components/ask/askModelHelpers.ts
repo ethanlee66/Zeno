@@ -1,6 +1,6 @@
 import { tr } from "../../i18n";
 import type {
-  ActionProposal, ChatActiveRun, ChatAttachmentMeta, ChatEngineOption, ChatEnginePref, ChatEngines,
+  ActionProposal, ChatActiveRun, ChatAttachmentMeta,
   ChatPermissionMode, ChatPermissionRequestEvent, ChatPermissionStatus, ChatQueue, ChatRecord, ChatRunOrigin,
   ChatSession, ChatSessionSummary, ChatSteerStatus, ChatThoughtRecord, ChatToolRecord, ChatTriageRef, DomainScope, Draft,
   SpawnItem, TaskGroupView, TokenUsage,
@@ -31,7 +31,7 @@ export interface AskMessage {
 export interface UseAskZenoOptions { onToast: ToastFn; }
 export interface SendOptions {
   sessionIdOverride?: string;
-  domainOverride?: DomainScope; todoIdOverride?: string; enginePrefOverride?: ChatEnginePref | null;
+  domainOverride?: DomainScope; todoIdOverride?: string;
   attachments?: ReadyAttachment[];
   restoreText?: boolean;
 }
@@ -47,7 +47,6 @@ export interface RunState {
 }
 
 export const MAIN_SESSION_ID = "main";
-export const ENGINE_PREF_KEY = "zeno.ask.enginePref";
 export const STEER_MODE_KEY = "zeno.ask.steerMode";
 export const RECONNECT_DELAYS = [400, 1000, 2000, 4000];
 export const SESSION_POLL_MS = 2500;
@@ -212,27 +211,3 @@ export const queuedToComposer = (sid: string, meta: ChatAttachmentMeta, key: str
 
 export const normalizeQueue = (q: ChatQueue | null | undefined): ChatQueue | null =>
   q && typeof q === "object" ? { items: Array.isArray(q.items) ? q.items : [], paused: Boolean(q.paused), pause_reason: q.pause_reason ?? null } : null;
-
-export const effortAllowed = (opt: ChatEngineOption, model: string): boolean =>
-  opt.efforts.length > 0 && !(opt.effort_needs_model && !model) && !(opt.no_effort_models ?? []).includes(model);
-
-export const findEngineOption = (engines: ChatEngines | null, pref: ChatEnginePref | null) =>
-  engines && pref ? engines.options.find((o) => o.engine === pref.engine && o.provider === pref.provider) : undefined;
-
-export function normalizeEnginePref(raw: unknown, engines: ChatEngines | null): ChatEnginePref | null {
-  if (!engines || !raw || typeof raw !== "object") return null;
-  const p = raw as Partial<ChatEnginePref>;
-  const opt = engines.options.find((o) => o.engine === p.engine && (o.provider === p.provider || (o.engine === "fast_brain" && !p.provider)));
-  if (!opt) return null;
-  const model = typeof p.model === "string" && opt.models.includes(p.model) ? p.model : "";
-  const effort = typeof p.effort === "string" && opt.efforts.includes(p.effort) && effortAllowed(opt, model) ? p.effort : "";
-  return { engine: opt.engine, provider: opt.provider, model, effort };
-}
-
-export function initialEnginePref(engines: ChatEngines | null): ChatEnginePref | null {
-  if (!engines) return null;
-  const first = engines.options[0];
-  return normalizeEnginePref(readJsonStorage<unknown>(ENGINE_PREF_KEY, null), engines)
-    ?? normalizeEnginePref(engines.default, engines)
-    ?? (first ? { engine: first.engine, provider: first.provider, model: "", effort: "" } : null);
-}

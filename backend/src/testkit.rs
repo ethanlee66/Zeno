@@ -17,6 +17,11 @@ pub fn root_work_personal() -> TempDir {
     ]))
 }
 
+/// Writes `config/repos.json` with these `repos[]` entries (`{workspace, name, path, …}`).
+pub fn write_repos(root: &Path, repos: Value) {
+    util::write_json(&root.join(crate::projects::REPOS_FILE), &json!({"version": 1, "repos": repos})).unwrap();
+}
+
 pub fn write_exec_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
     if let Some(p) = path.parent() {
@@ -55,6 +60,16 @@ pub fn set_missing_runner(root: &Path) {
         "active": "external:missing",
         "external": { "missing": { "command": missing.to_string_lossy() } }
     }));
+}
+
+/// Points every built-in CLI runner at a missing binary, so a test never finds (or probes) the CLIs installed here.
+pub fn hide_builtin_clis(root: &Path) {
+    let missing = json!({"binary": root.join("missing/cli").to_string_lossy()});
+    let mut tr = util::read_json(&root.join("config/runtime.json"))["task_runner"].clone();
+    if !tr.is_object() { tr = json!({}); }
+    if !tr["runners"].is_object() { tr["runners"] = json!({}); }
+    for id in ["claude", "codex", "agy", "opencode"] { tr["runners"][id] = missing.clone(); }
+    merge_json(&root.join("config/runtime.json"), "task_runner", tr);
 }
 
 /// Installs a full-featured `zeno-runner-v1` mock runner (`external:mock`) that logs `start` requests

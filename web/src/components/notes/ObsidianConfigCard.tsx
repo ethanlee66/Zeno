@@ -6,14 +6,16 @@ import {
   DEFAULT_DOMAIN_NOTES, exportNotesMemoryView, fetchNotesConfig, pickLocalDirectory, saveNotesConfig,
   type DiscoveredVault, type DomainNotesConfig, type DomainNotesStatus, type NotesConfig,
 } from "../../notesApi";
+import type { DomainId } from "../../types";
 import { cloneJson, errMsg, stableStringify } from "../../utils/common";
 import { isWindowsPlatform } from "../../utils/shortcuts";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { FieldError } from "../FormBits";
 import { Badge, Button, Input, Skeleton, Switch, Tooltip } from "../ui";
 
-/** Settings → Sources: per-workspace Obsidian vault configuration card. */
-export function ObsidianConfigCard({ onToast }: { onToast: ToastFn }) {
+/** Settings → Sources: per-workspace Obsidian vault configuration card. It owns its draft and save, so keep one mounted
+ *  instance and narrow it with `only` (rows shown; saving still covers every workspace). */
+export function ObsidianConfigCard({ onToast, only }: { onToast: ToastFn; only?: DomainId }) {
   const domains = useDomains();
   const tn = useT().notes;
   const [saved, setSaved] = useState<NotesConfig | null>(null);
@@ -59,8 +61,8 @@ export function ObsidianConfigCard({ onToast }: { onToast: ToastFn }) {
   );
 
   const enabledCount = useMemo(
-    () => domains.list.filter((d) => draft?.domains[d.id]?.enabled).length,
-    [domains.list, draft],
+    () => domains.list.filter((d) => (!only || d.id === only) && draft?.domains[d.id]?.enabled).length,
+    [domains.list, draft, only],
   );
 
   function cfgOf(domainId: string): DomainNotesConfig {
@@ -154,7 +156,7 @@ export function ObsidianConfigCard({ onToast }: { onToast: ToastFn }) {
           </div>
         )}
 
-        {!loading && domains.list.map((dom) => {
+        {!loading && domains.list.filter((d) => !only || d.id === only).map((dom) => {
           const cfg = cfgOf(dom.id);
           const st = status[dom.id];
           const open = Boolean(expanded[dom.id]);

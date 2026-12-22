@@ -62,7 +62,7 @@ const RATCHET_RULES = [
     id: "raw-timers",
     title: "Raw timer/rAF calls (setTimeout / requestAnimationFrame / setInterval)",
     pattern: /\b(?:setTimeout|requestAnimationFrame|setInterval)\s*\(/g,
-    max: 64,
+    max: 59,
     fix: "Prefer CSS transitions, motion, or state-driven updates over ad-hoc timers; do not net-increase raw timers.",
   },
 ];

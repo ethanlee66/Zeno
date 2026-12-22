@@ -20,9 +20,10 @@ import {
 } from "./askModelHelpers";
 import { toAskAttachments, type AskAttachment, type ReadyAttachment } from "./chatAttachments";
 import { extractChoice } from "./choice";
+import { enginePrefBody, resolveEnginePref } from "./enginePref";
 
 export function useAskStreamRunner({
-  sessionIdRef, activeDomain, todoId, enginePref, enginesRef, setEngines, setSessionId,
+  sessionIdRef, activeDomain, todoId, sessionPrefRef, enginesRef, setEngines, setSessionId,
   setIsNewDraft, isNewDraftRef, setSessionDomain, setMessages, messagesRef, setStreaming,
   mountedRef, abortRef, activeRunRef, runSessionRef, runSteersRef, liveIdsRef,
   reloadAfterRunRef, pendingCancelRef, cancelledRunIdsRef, activeSupportedRef,
@@ -32,7 +33,7 @@ export function useAskStreamRunner({
   sessionIdRef: React.MutableRefObject<string | undefined>;
   activeDomain: DomainScope;
   todoId: string | undefined;
-  enginePref: ChatEnginePref | null;
+  sessionPrefRef: React.MutableRefObject<ChatEnginePref | null | undefined>;
   enginesRef: React.MutableRefObject<ChatEngines | null>;
   setEngines: React.Dispatch<React.SetStateAction<ChatEngines | null>>;
   setSessionId: React.Dispatch<React.SetStateAction<string | undefined>>;
@@ -52,7 +53,7 @@ export function useAskStreamRunner({
   pendingCancelRef: React.MutableRefObject<Promise<boolean> | null>;
   cancelledRunIdsRef: React.MutableRefObject<Set<string>>;
   activeSupportedRef: React.MutableRefObject<boolean>;
-  loadSessionRef: React.MutableRefObject<(id: string, opts?: { attach?: boolean }) => Promise<ChatEnginePref | null>>;
+  loadSessionRef: React.MutableRefObject<(id: string, opts?: { attach?: boolean }) => Promise<void>>;
   checkActiveRef: React.MutableRefObject<(sid?: string) => Promise<void>>;
   refreshSessions: () => Promise<unknown>;
   refreshQueue: (sid?: string) => Promise<unknown>;
@@ -271,6 +272,7 @@ export function useAskStreamRunner({
   const sendMessage = useCallback(async (rawText: string, opts?: SendOptions): Promise<SendOutcome> => {
     const text = rawText.trim(), items = opts?.attachments ?? [];
     if (!text && !items.length) return "skipped";
+    const prefBody = enginePrefBody(resolveEnginePref(sessionPrefRef.current, enginesRef.current));
     if (pendingCancelRef.current) await pendingCancelRef.current;
     const targetSid = opts?.sessionIdOverride ?? sessionIdRef.current ?? MAIN_SESSION_ID;
     const targetDomain = opts?.domainOverride ?? activeDomain;
@@ -319,7 +321,7 @@ export function useAskStreamRunner({
           todo_id: targetTodoId,
           session_id: targetSid,
           ...(items.length ? { attachment_ids: items.map((a) => a.meta.id) } : {}),
-          ...((opts && "enginePrefOverride" in opts ? opts.enginePrefOverride : enginePref) ?? {}),
+          ...prefBody,
         },
         onEvent,
         ctrl.signal,
@@ -352,7 +354,7 @@ export function useAskStreamRunner({
       finishRun(run);
     }
     return run.outcome;
-  }, [abortRef, activeDomain, activeRunRef, cancelledRunIdsRef, enginePref, finishRun, isNewDraftRef, liveIdsRef, onToast, pendingCancelRef, pumpRun, restoreAttachments, returnToComposer, runSessionRef, runSteersRef, sessionIdRef, setIsNewDraft, setMessages, setSessionId, setStreaming, todoId]);
+  }, [abortRef, activeDomain, activeRunRef, cancelledRunIdsRef, enginesRef, finishRun, isNewDraftRef, liveIdsRef, onToast, pendingCancelRef, pumpRun, restoreAttachments, returnToComposer, runSessionRef, runSteersRef, sessionIdRef, sessionPrefRef, setIsNewDraft, setMessages, setSessionId, setStreaming, todoId]);
   const sendMessageRef = useRef(sendMessage);
   sendMessageRef.current = sendMessage;
 

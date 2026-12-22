@@ -1,12 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
-import { ApiError, apiErrorText, fetchConfig, fetchRules, restartDaemon, saveConfig } from "../../api";
+import { ApiError, apiErrorText, fetchConfig, fetchRules, saveConfig } from "../../api";
 import { settingsSectionRequest } from "../../configBus";
 import type { ConfigResponseWithWechat } from "../../configTypes";
-import { useReloadDomains, type DomainRegistry } from "../../domains";
+import { isSingleSpace, useReloadDomains, type DomainRegistry } from "../../domains";
 import { tr, useT } from "../../i18n";
 import type { CollectorSchemaEntry, DomainId, WechatField } from "../../types";
-import { cloneJson as clone, errMsg, stableStringify } from "../../utils/common";
+import { clearDomainReposCache, cloneJson as clone, errMsg, stableStringify } from "../../utils/common";
 import { normalizePolicy, patternError } from "../../utils/rules";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { StatusDot } from "../FormBits";
@@ -20,27 +20,28 @@ import type { WechatTab } from "../wechat/WechatSourceCard";
 import type { RecentChatsState } from "../wechat/WechatTestTool";
 import { ErrorAlert } from "./formBits";
 import {
-  bucketsFromRouting, connectionFromInfo, connectionPayload, isConnectionDirty,
-  routingFromEntries, routingKey, routingPayload, sortRouting, type ConfigDraft, type ConnectionDraft,
+  bucketsFromRouting, connectionFromInfo, connectionPayload, dirtyScopes as dirtyScopesOf, isConnectionDirty, isRepoDirty, pathName, repoPathError, repoPayload, reposFromConfig,
+  routingFromEntries, routingKey, routingPayload, sortRouting, type ConfigDraft, type ConfigScope, type ConnectionDraft, type RepoDraft,
 } from "./model";
 
-// One draft + one save for the Sources and Workspaces settings sections (both are mounted at once; two independent
-// saves would race on `expected_versions`).
+// One draft + one save for the Sources settings page: connections, WeChat, repositories and workspaces (independent saves would race
+// on `expected_versions`).
 
 type LoadState = "loading" | "ok" | "missing" | "error";
-export type ConfigSection = "sources" | "workspaces";
 export interface SaveError {
   code: string; message: string; field?: string;
-  domainId?: DomainId; connectionId?: string; routingKey?: string; target?: "wechat" | "routing";
+  domainId?: DomainId; connectionId?: string; routingKey?: string; repoKey?: string; target?: "wechat" | "routing";
 }
-/** Ask a panel to bring something into view (save error, "unsaved" shortcut). */
+/** Ask the page to bring something into view (save error, "unsaved" shortcut). */
 export type RevealRequest =
   | { kind: "domain"; id: DomainId; seq: number }
   | { kind: "connection"; id: string; seq: number }
+  /** A workspace's repository list; with `repoKey`, that repository's dialog. */
+  | { kind: "repos"; workspace: DomainId; repoKey?: string; seq: number }
   | { kind: "wechat"; tab?: WechatTab; routingKey?: string; seq: number };
 type RevealTarget = RevealRequest extends infer R ? R extends RevealRequest ? Omit<R, "seq"> : never : never;
 
-interface Dirty { domains: boolean; connections: boolean; wechat: boolean; routing: boolean; policy: boolean; any: boolean; }
+interface Dirty { domains: boolean; connections: boolean; wechat: boolean; routing: boolean; policy: boolean; repos: boolean; any: boolean; }
 
 interface ConfigDraftValue {
   cfg: ConfigResponseWithWechat | null; draft: ConfigDraft | null; loadState: LoadState; loadError: string;
@@ -50,12 +51,14 @@ interface ConfigDraftValue {
   reloadFromServer: () => Promise<void>;
   /** After a server-side change outside the draft (workspace merge): show its notices, reload config + registries. */
   refreshAfterExternalChange: (notices: string[]) => Promise<void>;
-  notices: string[]; setNotices: (n: string[]) => void; restarting: boolean; restartFeishu: () => Promise<void>;
+  notices: string[]; setNotices: (n: string[]) => void;
   confirm: ConfirmFn; savedRegistry: DomainRegistry; draftRegistry: DomainRegistry;
-  multiKinds: Set<string>; savedConnections: Map<string, ConnectionDraft>;
+  multiKinds: Set<string>; savedConnections: Map<string, ConnectionDraft>; savedRepos: Map<string, RepoDraft>;
   wechatFields: WechatField[]; vaultAvailable: boolean; recent: RecentChatsState; loadRecent: () => Promise<void>;
   defaultConfirmed: boolean; setDefaultConfirmed: (v: boolean) => void;
-  reveal: RevealRequest | null; requestReveal: (target: RevealTarget, section?: ConfigSection) => void;
+  reveal: RevealRequest | null; requestReveal: (target: RevealTarget) => void;
+  /** Active tab; "all" whenever the picked workspace is gone or there is only one space. */
+  scope: ConfigScope; setScope: (s: ConfigScope) => void; dirtyScopes: Set<ConfigScope>;
   wechatExpanded: boolean; setWechatExpanded: (v: boolean) => void; wechatTab: WechatTab; setWechatTab: (t: WechatTab) => void;
   focusPattern: PrivacyFocusRequest | null; setFocusPattern: (f: PrivacyFocusRequest | null) => void;
 }
@@ -72,13 +75,13 @@ function draftFromConfig(c: ConfigResponseWithWechat): ConfigDraft {
   return {
     domains: clone(c.domains), connections: c.connections.map(connectionFromInfo), wechat: clone(c.wechat),
     routing: routingFromEntries(c.wechat_routing),
-    policy: normalizePolicy(c.policy),
+    policy: normalizePolicy(c.policy), repos: reposFromConfig(c.repos),
   };
 }
 
-/** Map a server `field` path onto the draft (`connections[i]…` / `wechat_routing[i]…` / `domains[i]…`; a
+/** Map a server `field` path onto the draft (`connections[i]…` / `wechat_routing[i]…` / `domains[i]…` / `repos[i]…`; a
  *  `buckets.<name>` path names a stored rule that a domain save or the final routing check rejected). */
-function locateField(field: string | undefined, sent: { domains: ConfigDraft["domains"]; connections: ConnectionDraft[]; routing: ConfigDraft["routing"] }): Omit<SaveError, "code" | "message"> {
+function locateField(field: string | undefined, sent: { domains: ConfigDraft["domains"]; connections: ConnectionDraft[]; routing: ConfigDraft["routing"]; repos: RepoDraft[] }): Omit<SaveError, "code" | "message"> {
   if (!field) return {};
   if (/^(wechat|policy)(\.|$)/.test(field)) return { target: "wechat", field: field.replace(/\[\d+\]$/, "") };
   const cm = field.match(/^connections\[(\d+)\](?:\.(.+))?$/);
@@ -94,26 +97,29 @@ function locateField(field: string | undefined, sent: { domains: ConfigDraft["do
     const rest = hit?.bucket && name.length > hit.bucket.length ? name.slice(hit.bucket.length + 1).replace(/\[\d+\].*$/, "") : "";
     return { target: "routing", routingKey: hit?.key, field: rest };
   }
+  const pm = field.match(/^repos\[(\d+)\](?:\.(.+))?$/);
+  if (pm) return { repoKey: sent.repos[Number(pm[1])]?.key, field: pm[2]?.replace(/\[\d+\]$/, "") };
   const dm = field.match(/^domains\[(\d+)\](?:\.(.+))?$/);
   if (dm) return { domainId: sent.domains[Number(dm[1])]?.id, field: dm[2]?.replace(/\[\d+\]$/, "") };
   return {};
 }
 
 export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, children }: {
-  onToast: ToastFn; onChanged?: () => void; onDirtyChange?: (dirty: Record<ConfigSection, boolean>) => void; children: ReactNode;
+  onToast: ToastFn; onChanged?: () => void; onDirtyChange?: (dirty: boolean) => void; children: ReactNode;
 }) {
   const reloadDomains = useReloadDomains();
   const [cfg, setCfg] = useState<ConfigResponseWithWechat | null>(null), [draft, setDraft] = useState<ConfigDraft | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading"), [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false), [saveError, setSaveError] = useState<SaveError | null>(null);
-  const [notices, setNotices] = useState<string[]>([]), [restarting, setRestarting] = useState(false);
+  const [notices, setNotices] = useState<string[]>([]);
   const [defaultConfirmed, setDefaultConfirmed] = useState(false);
   const [recent, setRecent] = useState<RecentChatsState>({ state: "idle", chats: [] });
   const [reveal, setReveal] = useState<RevealRequest | null>(null);
+  const [pickedScope, setScope] = useState<ConfigScope>("all");
   const [wechatExpanded, setWechatExpanded] = useState(false), [wechatTab, setWechatTab] = useState<WechatTab>("privacy");
   const [focusPattern, setFocusPattern] = useState<PrivacyFocusRequest | null>(null);
   const { confirm, dialog: confirmDialog } = useConfirm();
-  const td = useT().settings.domains;
+  const td = useT().settings.domains, trepo = useT().settings.workspaces.repo;
   const revealSeq = useRef(0);
 
   const applyConfig = (next: ConfigResponseWithWechat) => { setCfg(next); setDraft(draftFromConfig(next)); setDefaultConfirmed(false); };
@@ -145,6 +151,7 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
   const wechatFields = useMemo(() => editableWechatFields(cfg?.wechat_schema.fields, vaultAvailable), [cfg?.wechat_schema, vaultAvailable]);
   const savedDraft = useMemo(() => (cfg ? draftFromConfig(cfg) : null), [cfg]);
   const savedConnections = useMemo(() => new Map((savedDraft?.connections ?? []).map((c) => [c.id, c])), [savedDraft]);
+  const savedRepos = useMemo(() => new Map((savedDraft?.repos ?? []).map((r) => [r.key, r])), [savedDraft]);
 
   const dirty: Dirty = useMemo(() => {
     const d = {
@@ -154,12 +161,16 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
       wechat: !!(cfg && draft && isWechatDirty(wechatFields, cfg.wechat, draft.wechat)),
       routing: !!(savedDraft && draft && routingKey(savedDraft.routing) !== routingKey(draft.routing)),
       policy: !!(cfg && draft && stableStringify(normalizePolicy(cfg.policy)) !== stableStringify(draft.policy)),
+      repos: !!(savedDraft && draft && (savedDraft.repos.length !== draft.repos.length || draft.repos.some((r) => isRepoDirty(r, savedRepos.get(r.key))))),
     };
-    return { ...d, any: d.domains || d.connections || d.wechat || d.routing || d.policy };
-  }, [cfg, draft, savedDraft, savedConnections, wechatFields]);
+    return { ...d, any: d.domains || d.connections || d.wechat || d.routing || d.policy || d.repos };
+  }, [cfg, draft, savedDraft, savedConnections, savedRepos, wechatFields]);
 
-  const sourcesDirty = dirty.connections || dirty.wechat || dirty.routing || dirty.policy;
-  useEffect(() => { onDirtyChange?.({ sources: sourcesDirty, workspaces: dirty.domains }); }, [sourcesDirty, dirty.domains, onDirtyChange]);
+  const sharedDirty = dirty.wechat || dirty.policy;
+  const dirtyScopes = useMemo(() => (savedDraft && draft ? dirtyScopesOf(savedDraft, draft, sharedDirty) : new Set<ConfigScope>()), [savedDraft, draft, sharedDirty]);
+  const scope: ConfigScope = draft && !isSingleSpace(draft.domains) && draft.domains.some((d) => d.id === pickedScope) ? pickedScope : "all";
+
+  useEffect(() => { onDirtyChange?.(dirty.any); }, [dirty.any, onDirtyChange]);
   useEffect(() => {
     if (!dirty.any) return;
     const h = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -167,16 +178,30 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
     return () => window.removeEventListener("beforeunload", h);
   }, [dirty.any]);
 
-  const requestReveal = useCallback((target: RevealTarget, section?: ConfigSection) => {
-    const sec = section ?? (target.kind === "domain" ? "workspaces" : "sources");
-    settingsSectionRequest.emit(sec);
-    if (target.kind === "wechat") { setWechatExpanded(true); if (target.tab) setWechatTab(target.tab); }
-    // Let the section become visible before the panel scrolls / opens a dialog.
+  // Current draft / tab for `requestReveal`, which is stable and may run long after the render that captured it.
+  const latest = useRef({ draft, scope });
+  latest.current = { draft, scope };
+  const requestReveal = useCallback((target: RevealTarget) => {
+    settingsSectionRequest.emit("sources");
+    // Switch to the tab that renders the target first: other tabs' content isn't mounted.
+    const { draft: cur, scope: tab } = latest.current;
+    if (target.kind === "domain") setScope(target.id);
+    else if (target.kind === "repos") setScope(target.workspace); // "all" shows no repositories
+    else if (target.kind === "connection") {
+      const ws = cur?.connections.find((c) => c.id === target.id)?.workspace;
+      if (tab !== "all" && ws) setScope(ws);
+    } else {
+      const ws = tab !== "all" && target.routingKey ? cur?.routing.find((r) => r.key === target.routingKey)?.workspace : undefined;
+      const inTab = ws !== undefined && Boolean(cur?.domains.some((d) => d.id === ws));
+      setScope(inTab ? ws : "all");
+      if (!inTab) { setWechatExpanded(true); if (target.tab) setWechatTab(target.tab); }
+    }
+    // Let the section and tab become visible before the page scrolls / opens a dialog.
     window.requestAnimationFrame(() => setReveal({ ...target, seq: ++revealSeq.current } as RevealRequest));
   }, []);
 
   // Edits are ignored from the moment a save request goes out until the reply has been applied: a successful save
-  // replaces the draft with the server copy, which would silently drop anything typed in between. The panels and edit
+  // replaces the draft with the server copy, which would silently drop anything typed in between. The page and edit
   // dialogs disable their fields while `saving`; this ref also covers the gap before that re-render.
   const saveInFlight = useRef(false);
   const edit = useCallback((fn: (next: ConfigDraft) => void) => {
@@ -185,12 +210,13 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
       if (!prev) return prev;
       // `fn` may reassign or mutate the (copied) arrays but never the objects in them; an untouched list keeps its
       // reference so memos keyed on it (`draftRegistry`, discovery services) don't recompute on every keystroke.
-      const domains = [...prev.domains], connections = [...prev.connections];
-      const next: ConfigDraft = { domains, connections, wechat: prev.wechat, routing: prev.routing, policy: prev.policy };
+      const domains = [...prev.domains], connections = [...prev.connections], repos = [...prev.repos];
+      const next: ConfigDraft = { domains, connections, wechat: prev.wechat, routing: prev.routing, policy: prev.policy, repos };
       fn(next);
       const same = <T,>(a: T[], b: T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
       if (next.domains === domains && same(domains, prev.domains)) next.domains = prev.domains;
       if (next.connections === connections && same(connections, prev.connections)) next.connections = prev.connections;
+      if (next.repos === repos && same(repos, prev.repos)) next.repos = prev.repos;
       return next;
     });
     setSaveError((e) => (e?.code === "conflict" ? e : null));
@@ -206,7 +232,8 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
     for (const c of d.connections) {
       const val = c.config;
       for (const f of schema[c.kind]?.fields ?? []) {
-        if (f.type !== "object_list" || !Array.isArray(val[f.key])) continue;
+        // Feishu `streams` has its own editor, which only adds valid entries.
+        if (f.type !== "object_list" || f.key === "streams" || !Array.isArray(val[f.key])) continue;
         const items = val[f.key] as Item[];
         const e = objectListError(f, items, val.enabled === true, c.kind === "mail" ? mailAdjustField : undefined);
         if (e) return { code: "invalid", message: td.collectorError(c.label || schema[c.kind]?.label || c.kind, e.message), connectionId: c.id, field: `config.${f.key}[${e.index}].${e.key}` };
@@ -220,6 +247,11 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
           }
         }
       }
+    }
+    // Only when changed: an entry that was already off in the file must not block unrelated saves.
+    for (const r of dirty.repos ? d.repos : []) {
+      const e = repoPathError(r, d.repos);
+      if (e) return { code: "invalid", message: trepo.pathErrors[e], repoKey: r.key, field: "path" };
     }
     for (const r of d.routing) {
       for (const key of ["chat_keywords", "content_keywords"] as const) {
@@ -247,6 +279,7 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
     setSaveError(err);
     if (err.domainId) requestReveal({ kind: "domain", id: err.domainId });
     else if (err.connectionId) requestReveal({ kind: "connection", id: err.connectionId });
+    else if (err.repoKey) requestReveal({ kind: "repos", workspace: draft?.repos.find((r) => r.key === err.repoKey)?.workspace ?? "", repoKey: err.repoKey });
     else if (err.target === "routing") requestReveal({ kind: "wechat", tab: "routing", routingKey: err.routingKey });
     else if (err.target === "wechat") requestReveal({ kind: "wechat", tab: err.field?.startsWith("policy") ? "privacy" : "advanced" });
   }
@@ -270,7 +303,7 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
     }
     // `wechat_routing` goes out sorted by workspace; error paths (`wechat_routing[i]`) index into what was sent.
     const sentRouting = sortRouting(draft.routing, draftRegistry);
-    const sent = { domains: draft.domains, connections: draft.connections, routing: sentRouting };
+    const sent = { domains: draft.domains, connections: draft.connections, routing: sentRouting, repos: draft.repos };
     const baselineDefault = cfg.domains.find((d) => d.is_default)?.id, draftDefault = draft.domains.find((d) => d.is_default)?.id;
     const payload: Parameters<typeof saveConfig>[0] = { expected_versions: { ...cfg.versions } };
     // A `builtin` registry (zero-config root) stays file-less until it actually changes.
@@ -279,9 +312,11 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
     if (dirty.wechat) payload.wechat = wechatPatch(wechatFields, cfg.wechat, draft.wechat);
     if (dirty.routing) payload.wechat_routing = routingPayload(sentRouting);
     if (dirty.policy) payload.policy = draft.policy;
+    if (dirty.repos) payload.repos = draft.repos.map(repoPayload);
     if (baselineDefault !== draftDefault && (confirmDefault || defaultConfirmed)) payload.confirm_default_change = true;
     const broken = (payload.wechat_routing && cfg.buckets_error ? td.brokenBuckets(cfg.buckets_error) : "") || (payload.policy && cfg.policy_error ? td.brokenPolicy(cfg.policy_error) : "");
     if (broken) { fail({ code: "invalid", target: "wechat", message: td.brokenHint(broken) }); return false; }
+    if (payload.repos && cfg.repos_error) { fail({ code: "invalid", message: td.brokenHint(td.brokenRepos(cfg.repos_error)) }); return false; }
 
     setSaving(true); setSaveError(null);
     saveInFlight.current = true;
@@ -289,11 +324,12 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
       const res = await saveConfig(payload);
       if (res.ok) {
         setNotices(res.notices);
+        clearDomainReposCache();
         if (!(await load())) {
           applyConfig({
             ...cfg, versions: { ...cfg.versions, ...res.versions }, domains: res.domains,
             connections: res.connections, wechat_routing: res.wechat_routing,
-            policy: normalizePolicy(res.policy), wechat: draft.wechat,
+            policy: normalizePolicy(res.policy), wechat: draft.wechat, repos: res.repos,
           });
         }
         if (recent.state === "ok") void loadRecent();
@@ -318,16 +354,6 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
     } finally { setSaving(false); saveInFlight.current = false; }
   }
 
-  async function restartFeishu() {
-    setRestarting(true);
-    try {
-      const res = await restartDaemon("feishu-events");
-      onToast(res.ok ? td.restarted(res.label || "feishu-events") : res.error || td.restartFailed);
-      if (res.ok) { setNotices(notices.filter((n) => !n.includes("feishu-events"))); onChanged?.(); }
-    } catch (err) { onToast(errMsg(err, td.restartError)); }
-    finally { setRestarting(false); }
-  }
-
   const reloadFromServer = async () => { setSaveError(null); onToast((await load()) ? td.reloaded : td.reloadFailed); };
   const handleReload = async () => {
     if (dirty.any && !(await confirm({ title: td.reloadTitle, description: td.reloadDesc, confirmText: td.reloadConfirm, tone: "danger" }))) return;
@@ -343,8 +369,9 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
 
   const value: ConfigDraftValue = {
     cfg, draft, loadState, loadError, load, edit, dirty, saving, saveError, setSaveError, save, discard, handleReload, reloadFromServer, refreshAfterExternalChange,
-    notices, setNotices, restarting, restartFeishu, confirm, savedRegistry, draftRegistry, multiKinds, savedConnections,
+    notices, setNotices, confirm, savedRegistry, draftRegistry, multiKinds, savedConnections, savedRepos,
     wechatFields, vaultAvailable, recent, loadRecent, defaultConfirmed, setDefaultConfirmed, reveal, requestReveal,
+    scope, setScope, dirtyScopes,
     wechatExpanded, setWechatExpanded, wechatTab, setWechatTab, focusPattern, setFocusPattern,
   };
   return <Ctx.Provider value={value}>{confirmDialog}{children}</Ctx.Provider>;
@@ -363,25 +390,35 @@ function fieldName(err: SaveError, schema: Record<string, CollectorSchemaEntry>,
     const key = field.slice(7).replace(/\[\d+\].*$/, "");
     return (kind && schema[kind]?.fields.find((f) => f.key === key)?.label) || key;
   }
+  if (err.repoKey) return tr().settings.workspaces.repo.fieldLabels[field] ?? field;
   return m.fieldLabels[field] ?? field;
 }
 
-/** Sticky "unsaved" bar both panels render (the draft is shared, so it lists every pending change). */
+/** Sticky "unsaved" bar of the page; lists every pending change, whichever tab is open. */
 export function ConfigSaveBar() {
-  const { cfg, draft, dirty, saving, saveError, save, discard, reloadFromServer, requestReveal, savedConnections } = useConfigDraft();
-  const td = useT().settings.domains;
+  const { cfg, draft, dirty, saving, saveError, save, discard, reloadFromServer, requestReveal, setScope, savedConnections, savedRepos } = useConfigDraft();
+  const td = useT().settings.domains, tw = useT().settings.workspaces;
   if (!cfg || !draft || (!dirty.any && !saveError)) return null;
   const conn = saveError?.connectionId ? draft.connections.find((c) => c.id === saveError.connectionId) : undefined;
+  const repo = saveError?.repoKey ? draft.repos.find((r) => r.key === saveError.repoKey) : undefined;
   const where = saveError?.domainId
     ? td.errorWhere(draft.domains.find((x) => x.id === saveError.domainId)?.label ?? saveError.domainId, fieldName(saveError, cfg.collector_schema))
     : conn ? td.errorWhere(conn.label || cfg.collector_schema[conn.kind]?.label || conn.kind, fieldName(saveError!, cfg.collector_schema, conn.kind))
+      : repo ? td.errorWhere(repo.name || pathName(repo.path) || tw.repo.addTitle, fieldName(saveError!, cfg.collector_schema))
       : saveError?.target ? td.sharedWechat(fieldName(saveError, cfg.collector_schema)) : "";
   const firstDirtyDomain = () => draft.domains.find((x) => { const b = cfg.domains.find((y) => y.id === x.id); return !b || stableStringify(b) !== stableStringify(x); })?.id
     ?? cfg.domains.find((b) => !draft.domains.some((x) => x.id === b.id))?.id;
   const firstDirtyConn = () => draft.connections.find((c) => isConnectionDirty(c, savedConnections.get(c.id)))?.id;
+  const revealDirtyRepo = () => {
+    const changed = draft.repos.find((r) => isRepoDirty(r, savedRepos.get(r.key)));
+    const removed = changed ? undefined : [...savedRepos.values()].find((r) => !draft.repos.some((x) => x.key === r.key));
+    const workspace = (changed ?? removed)?.workspace;
+    if (workspace) requestReveal({ kind: "repos", workspace, repoKey: changed?.key });
+  };
   const targets: Array<{ label: string; onClick: () => void }> = [
-    ...(dirty.domains ? [{ label: td.dirty.domains, onClick: () => { const id = firstDirtyDomain(); if (id && draft.domains.some((d) => d.id === id)) requestReveal({ kind: "domain", id }); else settingsSectionRequest.emit("workspaces"); } }] : []),
-    ...(dirty.connections ? [{ label: td.dirty.sources, onClick: () => { const id = firstDirtyConn(); if (id) requestReveal({ kind: "connection", id }); else settingsSectionRequest.emit("sources"); } }] : []),
+    ...(dirty.domains ? [{ label: td.dirty.domains, onClick: () => { const id = firstDirtyDomain(); if (id && draft.domains.some((d) => d.id === id)) requestReveal({ kind: "domain", id }); else setScope("all"); } }] : []),
+    ...(dirty.connections ? [{ label: td.dirty.sources, onClick: () => { const id = firstDirtyConn(); if (id) requestReveal({ kind: "connection", id }); else setScope("all"); } }] : []),
+    ...(dirty.repos ? [{ label: tw.tab.repos, onClick: revealDirtyRepo }] : []),
     ...(dirty.wechat ? [{ label: td.dirty.wechat, onClick: () => requestReveal({ kind: "wechat", tab: "advanced" }) }] : []),
     ...(dirty.routing ? [{ label: td.dirty.routing, onClick: () => requestReveal({ kind: "wechat", tab: "routing" }) }] : []),
     ...(dirty.policy ? [{ label: td.dirty.policy, onClick: () => requestReveal({ kind: "wechat", tab: "privacy" }) }] : []),

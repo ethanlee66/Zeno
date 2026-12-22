@@ -14,13 +14,13 @@ Set it up once — the desktop app does this on first launch (asking for the fol
 backend/target/release/zeno-runtime init-root --root ~/ZenoData [--locale en|zh-CN]
 ```
 
-`init-root` is idempotent: it creates `config/ state/ inbox/wechat/queue/ todos/ memory/`, seeds starter files only when absent (`CLAUDE.local.md`, `todos/README.md`, memory starters) and writes the managed agent manuals. It does **not** create `config/domains.json`, and none is needed: without it Zeno runs as one built-in default space `personal` (isolation `normal`). The file is written only when you change that space or add a second (isolated) workspace in **Settings → Isolated workspaces** or by asking Zeno. Optional files can be started from the templates in the checkout:
+`init-root` is idempotent: it creates `config/ state/ inbox/wechat/queue/ todos/ memory/`, seeds starter files only when absent (`CLAUDE.local.md`, `todos/README.md`, memory starters) and writes the managed agent manuals. It does **not** create `config/domains.json`, and none is needed: without it Zeno runs as one built-in default space `personal` (isolation `normal`). The file is written only when you change that space or add a second (isolated) workspace in **Settings → Sources** or by asking Zeno. Optional files can be started from the templates in the checkout:
 
 ```bash
 cp config/sources.example.json  ~/ZenoData/config/sources.json    # all collectors ship enabled=false
 cp config/events.example.json   ~/ZenoData/config/events.json     # optional; built-in defaults when missing
 cp config/brain.example.json    ~/ZenoData/config/brain.json      # optional; AI engine (also Settings → AI engine)
-cp config/projects.example.yaml ~/ZenoData/config/projects.yaml   # optional
+cp config/repos.example.json    ~/ZenoData/config/repos.json      # optional; local repositories (also in the console)
 cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # optional; else every chat goes to the default workspace
 ```
 
@@ -45,8 +45,8 @@ Check the result with `backend/target/release/zeno-domains` (add `--json` for ma
 
 ### Merging a workspace into the default space
 
-Deleting a workspace (Settings → Isolated workspaces, `zeno_configure_domains`) is only for one nothing refers to any
-more: while todos, routing rules, connections, recent messages, or any store the merge below would move (`projects.yaml`,
+Deleting a workspace (its tab in Settings → Sources & workspaces, `zeno_configure_domains`) is only for one nothing refers to any
+more: while todos, routing rules, connections, recent messages, or any store the merge below would move (`repos.json`,
 notes, memory, `events.json`, cards and other per-workspace state, …) still name it, the delete is refused with the list
 and a pointer to merging instead.
 
@@ -61,14 +61,14 @@ zeno-domains merge --from family --apply        # back up, then merge
 Its todos join the same sections of the target's todo file with **unchanged ids** (open ones get `#<label>`; use
 `--tag <label>` or `--no-tag`), its memory joins the general personal memory (a line naming one other isolated workspace
 moves into that workspace's memory, one naming several goes to the memory archive), connections, snapshots and sync cursors, WeChat routing rules,
-`events.json` / `projects.yaml` / notes / personas / skills references and per-domain state (cards, drafts,
+`events.json` / `repos.json` / notes / personas / skills references and per-domain state (cards, drafts,
 attachments, deliveries, chat sessions) move with it, and every old spelling (id, label, aliases, inbox folder name)
 becomes an alias of the target so history keeps resolving. A `strict` workspace also needs `--allow-strict`: the dry run
 lists what becomes visible to the default space. Work still running for the workspace (sync, chats, task sessions,
 queued items) makes it refuse; so do clashes it cannot resolve (a second Feishu / WeCom connection, two Obsidian vaults,
 the same mail account or todo id on both sides). Every touched file is first copied to
-`state/backups/domain-merge-<id>-<time>/`; if the merge is interrupted (or stops because something changed meanwhile), run the same command again to finish it, or give it up with `zeno-domains merge --from <id> --abandon` (nothing is rolled back; restore the backup's `files/` first if needed). Restart
-`feishu-events` afterwards when a Feishu connection or stream moved. Quit Zeno (or stop its background services) before
+`state/backups/domain-merge-<id>-<time>/`; if the merge is interrupted (or stops because something changed meanwhile), run the same command again to finish it, or give it up with `zeno-domains merge --from <id> --abandon` (nothing is rolled back; restore the backup's `files/` first if needed). A Feishu
+connection takes its real-time events along. Quit Zeno (or stop its background services) before
 merging from the command line; after a merge from the console, restart the background services. Details: `docs/design/phase4-merge-api.md`.
 
 ## Collectors (`config/sources.json`)
@@ -94,13 +94,21 @@ Every collector is a **connection** in the `connections` list, bound to a domain
 
 | Type | Key settings |
 | --- | --- |
-| `feishu` | `lark-cli` profile, lookback, which item kinds to collect, `watch_chat_ids` |
+| `feishu` | `lark-cli` profile, lookback, which item kinds to collect, `watch_chat_ids`, optional real-time events (`streams`, see below) |
 | `wecom` | official `@wecom/cli` (`wecom-cli` profile / isolated `WECOM_CLI_CONFIG_DIR`) for todos, schedules, meetings, bot sessions and optional approvals; optional `stream_enabled` + `bot_id` + Bot Secret (`keychain_service` / `env_var`) for real-time AI Bot WebSocket messages (`wss://openws.work.weixin.qq.com`) |
 | `gitlab` | `base_url`, token via `keychain_service` / `env_var`, `local_repo_roots` |
 | `github` | `repos`, token via `keychain_service` / `env_var` (the primary connection falls back to `gh auth token`), optional `api_base` |
 | `cnb` | `repos` (`owner/repo` or a pasted URL), token via `keychain_service` / `env_var`, the primary connection falling back to the git credentials of `credential_workdir`; reading PRs / issues needs `repo-pr:r`, `repo-issue:r`, `repo-basic-info:r` |
 | `dingtalk` | enterprise internal app: `client_id`, app secret via `keychain_service` / `env_var`, `union_id` for your todos |
 | `mail` | IMAP or Exchange EWS accounts; password via Keychain / env (see [design/mail-collector.md](design/mail-collector.md)) |
+
+**Feishu real-time events.** A Feishu connection's `config.streams` lists the events `feishu-events` receives through `lark-cli event consume`, using the connection's `profile` and writing to its workspace's inbox:
+
+```json
+"streams": [{"event_key": "im.message.receive_v1", "as": "bot", "enabled": true, "note": "messages to the bot"}]
+```
+
+`event_key` is unique within the connection, `as` is `bot`, `user` or `auto` (default), and an entry runs only while both it and the connection are enabled. `feishu-events` checks the configuration every few seconds and starts or stops streams by itself, so no restart is needed after a change; moving the connection to another workspace moves its events with it. (Before, they were `feishu_streams` in `config/events.json`; see [MIGRATING.md](MIGRATING.md).)
 
 Tokens only ever go into the system credential store (macOS Keychain / Windows Credential Manager) or an environment variable; the config holds the name. For example on macOS:
 
@@ -111,6 +119,24 @@ read -s "PAT?GitLab PAT: " && security add-generic-password -U -a "$USER" -s "ze
 On Windows, tokens are stored in **Windows Credential Manager** (Control Panel → Credential Manager → Windows Credentials → Generic Credentials) as the entry `zeno.<service>` (user `zeno`), e.g. `zeno.zeno-work-gitlab-token`. Save them from the console (the token fields in **Settings → Sources** write there directly); you can inspect or remove an entry in Credential Manager.
 
 On Linux (no Keychain) use the `env_var` you configured.
+
+## Local repositories (`config/repos.json`)
+
+The code repositories and folders each workspace works in. Task cards and sessions match them by name or keyword, and a repository registered to a `strict` workspace (or anything inside it) belongs to that workspace alone.
+
+```json
+{
+  "version": 1,
+  "repos": [
+    {"workspace": "work", "name": "svc", "path": "~/code/svc", "keywords": ["billing"], "cnb_repo": "org/svc", "edit_mode": "worktree"}
+  ]
+}
+```
+
+- `path` is absolute or starts with `~/`; the folder may be missing for now. `workspace` is a domain id or alias (omitted = the default domain; an unknown one is an error). `name` defaults to the folder name; `keywords`, `cnb_repo` and `edit_mode` (`worktree`, the default, or `direct`) are optional.
+- `verify` is the repository's coding-loop policy ([coding-loop.md](coding-loop.md)). It holds commands that run on this machine, so it can only be edited in the file: the console shows that it is set, keeps it on every save and refuses to change it.
+- A file that cannot be read is an error everywhere, never "no repositories": strict ownership would be lost. The console then shows the error and refuses to save the list.
+- Its predecessor `config/projects.yaml` is no longer read; `zeno-server` converts it once at start. See [MIGRATING.md](MIGRATING.md).
 
 ## WeChat queue and routing (`inbox/wechat/buckets.json`)
 
@@ -124,9 +150,9 @@ The WeChat privacy policy (blacklist — stop collecting and hide history; @me-o
 
 Saves carry a version for conflict detection, back up to `state/backups/` first, and write atomically.
 
-- **Sources / Isolated workspaces** (two settings sections sharing one draft) — one draft for everything, saved in a single atomic request (`config/domains.json`, `config/sources.json`, `inbox/wechat/buckets.json` and the WeChat privacy policy).
+- **Sources** (**Sources & workspaces** once there is more than one workspace) — an **All** tab plus a tab per workspace with its sources, WeChat rules, Obsidian vault and local repositories; one draft for everything, saved in a single atomic request (`config/domains.json`, `config/sources.json`, `config/repos.json`, `inbox/wechat/buckets.json` and the WeChat privacy policy).
   - The shared **WeChat** card: on/off switch, privacy policy, a tester (type a chat name / text to see which domain it lands in and any overlaps; recent chats can be assigned to a domain or blacklisted in one click), and collapsed advanced settings.
-  - Per domain: name, color, aliases, tag, isolation, default flag, Feishu / GitLab / GitHub / CNB / mail collectors, and the domain's WeChat routing rules.
+  - Per workspace: name, color, aliases, tag, isolation, default flag, Feishu / GitLab / GitHub / CNB / mail collectors, and the domain's WeChat routing rules.
   - Before saving you see which chats would move between domains. Domain `id` and inbox dir are read-only once created; domains that still have todos, collectors or recent messages cannot be deleted; aliases in use cannot be removed; switching the default domain asks twice.
 - **AI engine** — mode (local CLI / webhook / paused), auto-detected CLIs (Claude Code, Codex, Antigravity, OpenCode …), model, effort, permission mode, coalescing window and timeout, a read-only connectivity test, and recent dispatch logs.
 - **Status** — background jobs, prescreen fallback, logs; in the desktop app also launch-at-login and tray options.

@@ -304,6 +304,33 @@ pub fn validate_mail(cfg: &Value) -> std::result::Result<(), (String, String)> {
     Ok(())
 }
 
+/// Identities a Feishu realtime stream can be consumed as (`auto` when unset).
+pub const STREAM_AS: [&str; 3] = ["bot", "user", "auto"];
+
+/// Lark event keys (`im.message.receive_v1`); the pattern shown in the collector schema.
+pub fn valid_event_key(key: &str) -> bool { util::is_match(r"^[a-z][a-z0-9_.]{2,99}\z", key) }
+
+/// Realtime streams of a Feishu connection's `config` (`streams[]`), as written.
+pub fn feishu_streams(cfg: &Value) -> &[Value] { cfg["streams"].as_array().map(Vec::as_slice).unwrap_or(&[]) }
+
+/// Validates the `streams` list of a `feishu` connection; `Err` is a human-readable message with the field path.
+pub fn validate_streams(cfg: &Value) -> std::result::Result<(), (String, String)> {
+    let Some(streams) = cfg.get("streams").filter(|v| !v.is_null()) else { return Ok(()) };
+    let list = streams.as_array().ok_or_else(|| ("`streams` 必须是数组".to_string(), "streams".to_string()))?;
+    let mut keys = HashSet::new();
+    for (i, st) in list.iter().enumerate() {
+        let at = |k: &str| format!("streams[{i}].{k}");
+        if !st.is_object() { return Err(("实时事件必须是对象".into(), format!("streams[{i}]"))); }
+        let key = st["event_key"].as_str().unwrap_or("");
+        if !valid_event_key(key) { return Err((format!("事件类型「{key}」无效：以小写字母开头，仅限小写字母、数字、_ 和 .，3–100 位"), at("event_key"))); }
+        if !keys.insert(key) { return Err((format!("事件类型「{key}」重复"), at("event_key"))); }
+        if !st["as"].is_null() && !st["as"].as_str().is_some_and(|v| STREAM_AS.contains(&v)) { return Err((format!("事件「{key}」的 `as` 只能是 {}", STREAM_AS.join(" / ")), at("as"))); }
+        if !st["enabled"].is_null() && !st["enabled"].is_boolean() { return Err((format!("事件「{key}」的 `enabled` 必须是 true 或 false"), at("enabled"))); }
+        if !st["note"].is_null() && !st["note"].is_string() { return Err((format!("事件「{key}」的 `note` 必须是字符串"), at("note"))); }
+    }
+    Ok(())
+}
+
 /// Expands a validated mail section into per-account collector configs: `(account_id, config)`; a disabled section
 /// or account yields `enabled: false`.
 fn mail_accounts(cfg: &Value) -> Vec<(String, Value)> {
@@ -387,6 +414,7 @@ fn validate_collector(pfx: &str, kind: &str, cfg: &Value) -> Result<()> {
         }
     }
     if kind == "mail" { validate_mail(cfg).map_err(|(msg, field)| format!("{pfx}.{field}: {msg}"))?; }
+    if kind == "feishu" { validate_streams(cfg).map_err(|(msg, field)| format!("{pfx}.{field}: {msg}"))?; }
     Ok(())
 }
 

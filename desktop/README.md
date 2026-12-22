@@ -8,7 +8,7 @@ Wraps the Zeno console in a tray app and **replaces launchd** as the supervisor 
 |---|---|---|
 | Web console | native Rust HTTP server `zeno-server`, default `127.0.0.1:3721` | always on, restarted with exponential backoff |
 | Feishu event stream | `zeno-event-router` subscribed to Feishu WebSocket events (and the optional Feishu bot) | always on when configured |
-| Prescreen | zero-token WeChat / Feishu prescreen; wakes the AI engine from `config/brain.json` (local CLI by default) only on a hit | every N minutes (`triage_prescreen.interval_minutes` in `config/events.json`, default 30, minimum 5) |
+| Prescreen | local-rule WeChat / Feishu prescreen; wakes the AI engine from `config/brain.json` (local CLI by default) only on a hit | every N minutes (`triage_prescreen.interval_minutes` in `config/events.json`, default 30, minimum 5) |
 | Watch | runs `--mode watch` when new files appear in `inbox/wechat/queue/` | file change |
 | Catch-up | summarizes the day's deltas, wakes the AI engine if needed | weekdays 12:30 and 18:30 |
 | Reminders | `due:` reminders | every N minutes (`schedules.reminders` in `config/events.json`, default 2, at most 10) |

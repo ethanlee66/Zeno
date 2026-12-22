@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronDown, PencilLine, RotateCcw } from "lucide-react";
 import { fetchRunnerModels } from "../api";
 import { useT } from "../i18n";
-import type { RunnerModelEntry, RunnerModelOptionDesc, RunnerModelsResponse, RunnerProviderOption } from "../types";
+import type { RunnerModelEntry, RunnerModelOptionDesc, RunnerModelsResponse, RunnerProviderOption, TaskType } from "../types";
 import { formatModelDisplay, getEffortDisplay, ProviderIcon } from "./ask/engineDisplay";
 import { EffortDot, ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "./ModelPickerPopover";
 import { Input, PopoverTrigger, Tooltip } from "./ui";
 
-const RUNNER_FAVORITES_KEY = "zeno.runner.favoriteModels";
+export const RUNNER_FAVORITES_KEY = "zeno.runner.favoriteModels";
 let RUNNER_MODELS_CACHE: RunnerModelsResponse | null = null;
 let RUNNER_MODELS_INFLIGHT: Promise<RunnerModelsResponse> | null = null;
 const INVALIDATE_LISTENERS = new Set<() => void>();
@@ -45,6 +45,28 @@ export const toRunnerSelection = (provider: string, model: string, options?: Rec
   const [optionId = "", optionValue = ""] = Object.entries(options ?? {})[0] ?? [];
   return { provider, model, optionId, optionValue };
 };
+/** Effort option while no listed model is picked (CLI default, typed id): the provider's own, else its first model's. */
+export const modellessOption = (p: RunnerProviderOption | null | undefined): RunnerModelOptionDesc | null =>
+  p?.default_option ?? p?.models.find((m) => m.option)?.option ?? null;
+/** "Follow default": nothing picked. */
+export const isEmptySelection = (s: RunnerModelSelection) => !s.runnerId && !s.provider && !s.model;
+/** Selection of a configured default: the option its model entry names, else the first one. */
+function configuredSelection(rm: RunnerModelsResponse, def: { provider: string; model: string; options?: Record<string, string> | null }): RunnerModelSelection {
+  const sel = toRunnerSelection(def.provider, def.model, def.options);
+  const id = rm.providers.find((p) => p.id === def.provider)?.models.find((m) => m.id === def.model)?.option?.id;
+  const named = id ? def.options?.[id] : undefined;
+  return { runnerId: rm.runner_id || undefined, ...sel, ...(id && named ? { optionId: id, optionValue: named } : {}) };
+}
+/** What a new session of a task type gets when the owner picks nothing (`task_defaults` of the active runner). */
+export function taskDefaultSelection(rm: RunnerModelsResponse | null, type: TaskType): RunnerModelSelection | null {
+  const row = rm?.task_defaults?.[type];
+  return rm && row ? configuredSelection(rm, row) : null;
+}
+/** What "follow default" resolves to: the named default, or the runner's own one where that leaves the model open. */
+export function effectiveDefault(rm: RunnerModelsResponse | null, named: RunnerModelSelection | null | undefined): RunnerModelSelection | null {
+  if (named && (named.model || (named.runnerId && named.runnerId !== rm?.runner_id))) return named;
+  return rm?.default ? configuredSelection(rm, rm.default) : named ?? null;
+}
 /** Display label of a saved selection (`provider / model` ids when the active runner no longer lists it). */
 export function runnerModelLabel(runnerModels: RunnerModelsResponse | null, provider: string, model: string): string {
   const prov = runnerModels?.providers.find((p) => p.id === provider);
@@ -55,17 +77,20 @@ export interface RunnerPickerInherit { label: string; summary?: string | null; a
 export interface RunnerModelPickerProps {
   runnerModels: RunnerModelsResponse | null; value: RunnerModelSelection; onChange: (next: RunnerModelSelection) => void; disabled?: boolean;
   inherit?: RunnerPickerInherit; variant?: "field" | "inline";
+  /** What "follow default" really gives (task type default, Ask Zeno's default); the runner's own default when absent. */
+  defaultSelection?: RunnerModelSelection | null;
+  /** Only choices the chat backend accepts: no custom model ids, no effort on agy without a model. */
+  listedOnly?: boolean;
+  onOpen?: () => void;
+  /** Inline trigger extras: a trailing icon and a last tooltip part. */
+  triggerExtra?: ReactNode; tooltipExtra?: string | null;
+  footerExtra?: (close: () => void) => ReactNode;
 }
 
-function resolveDefaultOptionValue(def: RunnerModelsResponse["default"], optDesc: RunnerModelOptionDesc | null): string {
-  if (!optDesc) return "";
-  const explicit = def?.options?.[optDesc.id];
-  if (explicit && optDesc.values.includes(explicit)) return explicit;
-  const anyVal = def?.options ? Object.values(def.options).find((v) => optDesc.values.includes(v)) : undefined;
-  return anyVal ?? (optDesc.default && optDesc.values.includes(optDesc.default) ? optDesc.default : "");
-}
-
-export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inherit, variant = "field" }: RunnerModelPickerProps) {
+export function RunnerModelPicker({
+  runnerModels, value, onChange, disabled, inherit, variant = "field", defaultSelection, listedOnly = false,
+  onOpen, triggerExtra, tooltipExtra, footerExtra,
+}: RunnerModelPickerProps) {
   const t = useT();
   const tp = t.verify.picker;
   const te = t.ask.engine;
@@ -91,19 +116,21 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
     [multiRunner],
   );
 
-  const runnerDefault = runnerModels?.default ?? null;
-  const noModel = !value.provider && !value.model && !value.runnerId && !customMode;
+  const def = useMemo(() => effectiveDefault(runnerModels, defaultSelection), [runnerModels, defaultSelection]);
+  const noModel = isEmptySelection(value) && !customMode;
   const inheriting = Boolean(inherit?.active) && noModel;
   const isFollowingDefault = !inheriting && noModel;
 
   const providerByTab = useMemo(() => new Map(providers.map((p) => [tabKeyOf(p), p])), [providers, tabKeyOf]);
   const defaultProv = useMemo(() => {
-    if (!runnerDefault?.provider) return null;
-    return providers.find((p) => p.id === runnerDefault.provider && (!p.runner_id || p.runner_id === runnerModels?.runner_id))
-      ?? providers.find((p) => p.id === runnerDefault.provider)
+    if (!def) return null;
+    const runnerId = def.runnerId ?? runnerModels?.runner_id;
+    if (!def.provider) return providers.find((p) => p.runner_id && p.runner_id === runnerId) ?? null;
+    return providers.find((p) => p.id === def.provider && (!p.runner_id || p.runner_id === runnerId))
+      ?? providers.find((p) => p.id === def.provider)
       ?? null;
-  }, [providers, runnerDefault, runnerModels?.runner_id]);
-  const defaultMod = defaultProv?.models.find((m) => m.id === runnerDefault?.model) ?? null;
+  }, [providers, def, runnerModels?.runner_id]);
+  const defaultMod = defaultProv?.models.find((m) => m.id === def?.model) ?? null;
 
   const activeProv = useMemo(() => {
     if (!value.provider && !value.runnerId) return null;
@@ -119,13 +146,17 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
   const effectiveProv = isFollowingDefault ? defaultProv : activeProv;
   const effectiveMod = isFollowingDefault ? defaultMod : activeMod;
   const effectiveOpt = effectiveMod?.option ?? (
-    (customMode || (value.provider && !value.model))
-      ? activeProv?.models.find((m) => m.option)?.option ?? null
+    (customMode || (value.provider && !value.model)) && !(listedOnly && activeProv?.runner_id === "agy")
+      ? modellessOption(activeProv)
       : null
   );
 
-  const defaultOptVal = useMemo(() => resolveDefaultOptionValue(runnerDefault, defaultMod?.option ?? null), [runnerDefault, defaultMod]);
-  const fallbackOptVal = isFollowingDefault ? defaultOptVal : effectiveOpt?.default && effectiveOpt.values.includes(effectiveOpt.default) ? effectiveOpt.default : "";
+  const modelOptVal = effectiveOpt?.default && effectiveOpt.values.includes(effectiveOpt.default) ? effectiveOpt.default : "";
+  const defaultOpt = defaultMod?.option;
+  const defaultOptVal = def && defaultOpt
+    ? [def.optionValue, defaultOpt.default ?? ""].find((v) => v && defaultOpt.values.includes(v)) ?? ""
+    : "";
+  const fallbackOptVal = isFollowingDefault ? defaultOptVal : modelOptVal;
   const hasExplicitEffort = !isFollowingDefault && Boolean(value.optionValue && effectiveOpt?.values.includes(value.optionValue));
   const displayEffortVal = hasExplicitEffort ? value.optionValue : fallbackOptVal;
 
@@ -157,14 +188,12 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
         label: model.label,
         title: model.id,
         providerTag: provider.label,
-        isDefaultBadge: (!provider.runner_id || provider.runner_id === runnerModels?.runner_id)
-          && runnerDefault?.provider === provider.id
-          && runnerDefault?.model === model.id,
+        isDefaultBadge: provider === defaultProv && def?.model === model.id,
         searchText: [model.label, model.id, provider.label, provider.id, provider.driver].join(" ").toLowerCase(),
         data: { provider, model },
       }));
       if (multiRunner && isBuiltinCli) {
-        const cliDefOpt = provider.models.find((m) => m.option)?.option ?? null;
+        const cliDefOpt = listedOnly && provider.runner_id === "agy" ? null : modellessOption(provider);
         const cliDefModel: RunnerModelEntry = { id: "", label: te.cliDefaultModel, option: cliDefOpt };
         baseRows.push({
           key: `${tk}:`,
@@ -174,13 +203,13 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
           label: te.cliDefaultModel,
           title: te.cliDefaultModel,
           providerTag: provider.label,
-          isDefaultBadge: false,
+          isDefaultBadge: provider === defaultProv && def?.model === "",
           searchText: [te.cliDefaultModel, provider.label, provider.driver, te.searchDefault].join(" ").toLowerCase(),
           data: { provider, model: cliDefModel },
         });
       }
       return baseRows;
-    }), [providers, tabKeyOf, runnerModels?.runner_id, runnerDefault, multiRunner, te]);
+    }), [providers, tabKeyOf, defaultProv, def, multiRunner, listedOnly, te]);
 
   const pickRow = useCallback((row: ModelPickerRow<{ provider: RunnerProviderOption; model: RunnerModelEntry }>, closeAfter: boolean) => {
     const { provider, model } = row.data;
@@ -205,9 +234,9 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
 
   const handleEffortChange = useCallback((nextEffort: string) => {
     if (!effectiveOpt) return;
-    const prov = isFollowingDefault ? (defaultProv?.id ?? providers[0]?.id) : value.provider;
-    const rId = isFollowingDefault ? (defaultProv?.runner_id ?? providers[0]?.runner_id) : value.runnerId;
-    const mod = isFollowingDefault ? (runnerDefault?.model ?? "") : value.model;
+    const prov = isFollowingDefault ? defaultProv?.id : value.provider;
+    const rId = isFollowingDefault ? (defaultProv?.runner_id ?? def?.runnerId) : value.runnerId;
+    const mod = isFollowingDefault ? (def?.model ?? "") : value.model;
     if (prov) {
       onChange({
         ...(multiRunner && rId ? { runnerId: rId } : {}),
@@ -217,13 +246,14 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
         optionValue: nextEffort,
       });
     }
-  }, [effectiveOpt, isFollowingDefault, defaultProv, providers, runnerDefault, value.provider, value.runnerId, value.model, multiRunner, onChange]);
+  }, [effectiveOpt, isFollowingDefault, defaultProv, def, value.provider, value.runnerId, value.model, multiRunner, onChange]);
 
+  const followLabel = defaultSelection ? tp.followNamedDefault : tp.followDefault;
   const fallbackProv = providers[0] ?? null;
-  const triggerDriver = effectiveProv?.driver ?? (isFollowingDefault ? (runnerDefault?.provider || fallbackProv?.driver || runnerModels?.runner_id) : value.provider) ?? "";
-  const triggerProvLabel = effectiveProv?.label ?? (isFollowingDefault ? (runnerDefault?.provider || fallbackProv?.label) : value.provider) ?? "";
+  const triggerDriver = effectiveProv?.driver ?? (isFollowingDefault ? (def?.provider || def?.runnerId || fallbackProv?.driver || runnerModels?.runner_id) : value.provider || value.runnerId) ?? "";
+  const triggerProvLabel = effectiveProv?.label ?? (isFollowingDefault ? (def?.provider || def?.runnerId || fallbackProv?.label) : value.provider || value.runnerId) ?? "";
   const triggerModelLabel = inheriting ? inherit?.summary || inherit?.label || tp.inherit
-    : isFollowingDefault ? defaultMod?.label ?? runnerDefault?.model ?? tp.followDefault
+    : isFollowingDefault ? defaultMod?.label ?? (def?.model || followLabel)
     : customMode ? value.model.trim() || tp.customModelId : activeMod?.label ?? (value.model || tp.pickModel);
   const inlineProvShort = triggerDriver === "agy" || triggerDriver === "antigravity"
     ? "Antigravity"
@@ -239,8 +269,8 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
   const inlineLabel = inheriting
     ? inherit?.summary || inherit?.label || tp.inherit
     : isFollowingDefault
-      ? (defaultMod?.id || runnerDefault?.model
-        ? formatModelDisplay(defaultMod?.id || runnerDefault?.model || "", triggerProvLabel).short
+      ? (def?.model
+        ? formatModelDisplay(def.model, triggerProvLabel).short
         : inlineProvShort ? te.providerDefault(inlineProvShort) : te.default)
       : customMode
         ? value.model.trim() || tp.customModelId
@@ -251,13 +281,14 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
   const inlineTooltip = [
     triggerProvLabel || inlineProvShort,
     isFollowingDefault
-      ? (defaultMod?.label ?? runnerDefault?.model ?? te.cliDefaultModel)
+      ? (defaultMod?.label ?? (def?.model || te.cliDefaultModel))
       : (!value.model ? te.cliDefaultModel : (activeMod?.label ?? (value.model || tp.pickModel))),
     activeEffort ? te.effortLabel(activeEffort.label, activeEffort.zh) : null,
+    tooltipExtra,
   ].filter(Boolean).join(" · ");
-  const defaultSummary = runnerDefault?.provider && runnerDefault?.model
-    ? [defaultProv?.label ?? runnerDefault.provider, defaultMod?.label ?? runnerDefault.model, defaultOptVal ? getEffortDisplay(defaultOptVal).label : null].filter(Boolean).join(" · ")
-    : null;
+  const defaultSummary = def?.model
+    ? [defaultProv?.label ?? def.provider, defaultMod?.label ?? def.model, defaultOptVal ? getEffortDisplay(defaultOptVal).label : null].filter(Boolean).join(" · ")
+    : defaultSelection && defaultProv ? te.providerDefault(defaultProv.label) : null;
   const showSlider = Boolean(effectiveOpt && effectiveOpt.values.length > 0);
 
   const selectedKey = !isFollowingDefault && activeProv
@@ -276,7 +307,7 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
   return (
     <div className={variant === "inline" ? "inline-flex items-center gap-1.5" : "space-y-1.5"}>
       <ModelPickerPopover
-        open={open} onOpenChange={setOpen} favoritesKey={RUNNER_FAVORITES_KEY} tabs={tabs} rows={rows}
+        open={open} onOpenChange={(next) => { setOpen(next); if (next) onOpen?.(); }} favoritesKey={RUNNER_FAVORITES_KEY} tabs={tabs} rows={rows}
         preferredTabId={preferredTab}
         selectedRowKey={selectedKey}
         onPickRow={pickRow} align="start" side={variant === "inline" ? "top" : "bottom"} sideOffset={variant === "inline" ? 10 : 6}
@@ -299,6 +330,7 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
                       <span className="font-normal tracking-[-0.01em]">{activeEffort.label}</span>
                     </span>
                   )}
+                  {triggerExtra}
                 </button>
               </PopoverTrigger>
             </Tooltip>
@@ -352,7 +384,7 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
             >
               <span className="flex min-w-0 items-center gap-2">
                 <RotateCcw className="h-3.5 w-3.5 shrink-0 text-stone-500" />
-                <span className="shrink-0 text-xs font-medium">{tp.followDefault}</span>
+                <span className="shrink-0 text-xs font-medium">{followLabel}</span>
                 {defaultSummary && <span className="truncate text-xs text-stone-500" title={defaultSummary}>{defaultSummary}</span>}
               </span>
               {isFollowingDefault && <Check className="h-3.5 w-3.5 shrink-0 text-stone-600" strokeWidth={2} />}
@@ -362,12 +394,12 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
         renderTabHeader={(id) => { const p = providerByTab.get(id); return p ? <div className="flex items-center justify-between px-3 pt-1.5 pb-0.5 text-2xs font-medium text-stone-400"><span>{p.label}</span><span>{tp.modelCount(p.models.length)}</span></div> : null; }}
         renderListFooter={(id) => {
           const p = providerByTab.get(id);
-          if (!p) return null;
+          if (!p || listedOnly) return null;
           return (
             <button
               type="button"
               onClick={() => {
-                const fb = p.models.find((m) => m.option)?.option ?? null;
+                const fb = modellessOption(p);
                 setCustomMode(true);
                 onChange({
                   ...(multiRunner && p.runner_id ? { runnerId: p.runner_id } : {}),
@@ -389,11 +421,16 @@ export function RunnerModelPicker({ runnerModels, value, onChange, disabled, inh
           showSlider && effectiveOpt ? (
             <span>
               {effectiveOpt.label}{activeEffort ? tp.effortSuffix(activeEffort.label, activeEffort.zh) : ""}
-              {!hasExplicitEffort && fallbackOptVal ? (isFollowingDefault ? tp.runnerDefaultSuffix : tp.modelDefaultSuffix) : ""}
+              {!hasExplicitEffort && fallbackOptVal ? (!isFollowingDefault ? tp.modelDefaultSuffix : defaultSelection ? tp.namedDefaultSuffix : tp.runnerDefaultSuffix) : ""}
             </span>
           ) : <span className="text-stone-400">{tp.noEffort}</span>
         }
-        footerRight={hasExplicitEffort ? <button type="button" onClick={() => onChange({ ...(value.runnerId ? { runnerId: value.runnerId } : {}), provider: value.provider, model: value.model, optionId: effectiveOpt?.id ?? "", optionValue: "" })} className="shrink-0 text-xs text-stone-500 transition hover:text-stone-900">{tp.resetDefault}</button> : undefined}
+        footerRight={
+          <div className="flex shrink-0 items-center gap-2">
+            {hasExplicitEffort && <button type="button" onClick={() => onChange({ ...(value.runnerId ? { runnerId: value.runnerId } : {}), provider: value.provider, model: value.model, optionId: effectiveOpt?.id ?? "", optionValue: "" })} className="shrink-0 text-xs text-stone-500 transition hover:text-stone-900">{tp.resetDefault}</button>}
+            {footerExtra?.(() => setOpen(false))}
+          </div>
+        }
       />
 
       {customMode && value.provider && (

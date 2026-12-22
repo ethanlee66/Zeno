@@ -10,8 +10,6 @@
   "chat_permission_mode": "full_access",
   "timeout_seconds": 300,
   "coalesce_window_seconds": 180,
-  "_chat_providers_comment": "Optional chat engine allowlist (claude / agy / fast_brain); empty or omitted = all chat-capable engines.",
-  "chat_providers": [],
   "binary": "",
   "extra_args": [],
   "custom": {

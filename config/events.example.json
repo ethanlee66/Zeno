@@ -1,9 +1,9 @@
 {
-  "_comment": "Copy to config/events.json (gitignored). Missing file => built-in defaults (prescreen on, no Feishu streams, no self aliases). AI runner selection (local_cli / webhook / disabled) lives in config/brain.json.",
+  "_comment": "Copy to config/events.json (gitignored). Missing file => built-in defaults (prescreen on, no self aliases). AI runner selection (local_cli / webhook / disabled) lives in config/brain.json.",
   "local_debounce_seconds": 15,
   "coalesce_window_seconds": 180,
   "catchup": {
-    "schedule": "Mon-Fri 12:30 & 18:30 (0-Token Guard)",
+    "schedule": "Mon-Fri 12:30 & 18:30",
     "include_repo_fallback": true
   },
   "triage_prescreen": {
@@ -22,7 +22,7 @@
     "expire_days": 7
   },
   "coding_loop": {
-    "_comment": "验证优先编码闭环（docs/design/coding-loop.md）。enabled=true 时任务会话结束后先静默进入验收（真实 worktree 快照 → 确定性门禁 → 证据化交付包，附会话自己的总结；不再有 AI 独立验收，会话停止前按验收清单自检），出结论后再推一条结构化卡片；false 时完全保持原有完工通知，仍可在控制台「质检与交付」手动运行验收。budget_minutes 为验证+自动返工的累计时间预算墙。失败或已取消的会话不做验收。自动返工（M3，四道熔断）只在 config/projects.yaml 对应仓库 verify.mode: \"active\" 时生效，其余仓库一律 advisory（只出报告 + 控制台一键发回会话返工）；先出方案（verify.require_design_first 或卡片勾选）见 M4。所有对外动作止步于草稿/本地分支。可选 repos：试点仓库绝对路径数组（缺省=全部仓库，[]=都不自动跑）。以上开关可在控制台「设置 → 编码闭环」编辑。",
+    "_comment": "验证优先编码闭环（docs/design/coding-loop.md）。enabled=true 时任务会话结束后先静默进入验收（真实 worktree 快照 → 确定性门禁 → 证据化交付包，附会话自己的总结；不再有 AI 独立验收，会话停止前按验收清单自检），出结论后再推一条结构化卡片；false 时完全保持原有完工通知，仍可在控制台「质检与交付」手动运行验收。budget_minutes 为验证+自动返工的累计时间预算墙。失败或已取消的会话不做验收。自动返工（M3，四道熔断）只在 config/repos.json 对应仓库 verify.mode: \"active\" 时生效，其余仓库一律 advisory（只出报告 + 控制台一键发回会话返工）；先出方案（verify.require_design_first 或卡片勾选）见 M4。所有对外动作止步于草稿/本地分支。可选 repos：试点仓库绝对路径数组（缺省=全部仓库，[]=都不自动跑）。以上开关可在控制台「设置 → 编码闭环」编辑。",
     "enabled": false,
     "mode": "advisory",
     "domains": ["*"],
@@ -47,23 +47,5 @@
   },
   "schedules": {
     "reminders": { "enabled": true, "interval_minutes": 2 }
-  },
-  "feishu_streams": [
-    {
-      "enabled": false,
-      "domain": "work",
-      "profile": "work",
-      "event_key": "im.message.receive_v1",
-      "as": "bot",
-      "note": "转发给工作飞书机器人或机器人所在群的消息即时触发"
-    },
-    {
-      "enabled": false,
-      "domain": "work",
-      "profile": "work",
-      "event_key": "im.message.reaction.created_v1",
-      "as": "bot",
-      "note": "给机器人可见消息贴表情即时触发"
-    }
-  ]
+  }
 }

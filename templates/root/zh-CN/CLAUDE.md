@@ -27,7 +27,7 @@
    ```
 2. 读取必要上下文：
    - `memory/SOUL.md`、`memory/MEMORY.md`
-   - `config/projects.yaml`（可选，存在时读取）
+   - `config/repos.json`（可选，存在时读取）
    - 本次最新增量快照：每个域的 `<inbox_dir>/`（见域地图）、`inbox/wechat/`
    - 现有待办：每个域的 `todos/<id>.md`
 3. 分拣与更新：

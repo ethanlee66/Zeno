@@ -312,6 +312,7 @@ impl TaskRunner for OpenCodeRunner {
                 driver: "opencode".into(),
                 label: "OpenCode".into(),
                 models,
+                default_option: None,
                 runner_id: None,
             }],
         }

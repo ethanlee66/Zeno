@@ -92,7 +92,7 @@ fn resolve_domain(root: &Path, turn: &TurnBinding, repo: &str) -> Option<String>
     let store = Todos::new(root);
     let mut found = BTreeSet::new();
     if !repo.is_empty() {
-        let ds = projects::registered_repo_domains(root, repo);
+        let ds = projects::registered_repo_domains(root, repo).ok()?;
         if ds.len() > 1 { return None; }
         found.extend(ds);
     }

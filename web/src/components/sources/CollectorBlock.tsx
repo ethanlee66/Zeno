@@ -12,6 +12,7 @@ import { CollapsibleSection, FieldError, QuickPickChips } from "../FormBits";
 import { LabelRow } from "../settings/formBits";
 import { Badge, Button, Input, Select, Skeleton, Switch, Textarea, Tooltip, useConfirm } from "../ui";
 import { CollectorAuthBanner, FeishuAuthBanner } from "./CollectorAuthBanners";
+import { FeishuStreamsEditor } from "./FeishuStreamsEditor";
 import { configuredMailKeychainItems, MailAccountsEditor } from "./MailAccountsEditor";
 import { ObjectListEditor, visibleOptions, type Item } from "./ObjectListEditor";
 import type { StatusMsg } from "./AuthBannerBits";
@@ -35,7 +36,7 @@ export function defaultKeychainService(workspace: DomainId, kind: string, connec
 /** A freshly added collector: enabled unless its CLI is not installed yet, with its object lists (e.g. mail accounts) present but empty. */
 export function newCollectorValue(entry: CollectorSchemaEntry | undefined, enabled = true): Record<string, unknown> {
   const out: Record<string, unknown> = { enabled };
-  for (const f of entry?.fields ?? []) if (f.type === "object_list") out[f.key] = [];
+  for (const f of entry?.fields ?? []) if (f.type === "object_list" && f.key !== "streams") out[f.key] = [];
   return out;
 }
 
@@ -98,9 +99,10 @@ export function CollectorBlock({ type, domainId, connectionId, primary, testConn
   const label = schema.label || type;
   const { confirm, dialog } = useConfirm();
   const tc = useT().settings.domains.collector;
-  // Nested lists (mail accounts) get their own list editor below the flat fields.
+  // Nested lists (mail accounts) get their own list editor below the flat fields; Feishu `streams` has a dedicated one.
   const fields = schema.fields.filter((f) => f.key !== "enabled" && f.type !== "object_list");
-  const listFields = schema.fields.filter((f) => f.type === "object_list");
+  const listFields = schema.fields.filter((f) => f.type === "object_list" && f.key !== "streams");
+  const hasStreams = schema.fields.some((f) => f.key === "streams" && f.type === "object_list");
   const connectFields = fields.filter((f) => !f.advanced && f.section !== "scope");
   const scopeFields = fields.filter((f) => !f.advanced && f.section === "scope");
   const advancedFields = fields.filter((f) => f.advanced);
@@ -161,6 +163,7 @@ export function CollectorBlock({ type, domainId, connectionId, primary, testConn
       );
   };
 
+  const savedStreams = Array.isArray(savedValue?.streams) ? (savedValue.streams as Item[]) : [];
   const mailAccounts = type === "mail" && Array.isArray(value.accounts) ? (value.accounts as Item[]) : null;
   const mailActiveCount = mailAccounts ? mailAccounts.filter((a) => a.enabled !== false).length : 0;
 
@@ -241,6 +244,11 @@ export function CollectorBlock({ type, domainId, connectionId, primary, testConn
           />
         )}
       </div>
+
+      {hasStreams && (
+        <FeishuStreamsEditor streams={Array.isArray(value.streams) ? (value.streams as Item[]) : []} saved={savedStreams} connectionOn={enabled} errorKey={errorKey} errorMessage={errorMessage}
+          onChange={(next) => setField("streams", next.length > 0 || savedValue?.streams !== undefined ? next : undefined)} />
+      )}
 
       {[
         { fields: scopeFields, title: tc.scope, summary: `· ${scopeSummary(type, value, scopeFields)}`, open: scopeOpen, toggle: () => setScopeOpen((v) => !v) },
@@ -381,7 +389,7 @@ function FeishuChatPicker({ profile, selected, onChange }: { profile: string; se
   );
 }
 
-function StringListInput({ id, value, placeholder, error, onChange }: { id: string; value: string[]; placeholder?: string; error?: boolean; onChange: (v: string[]) => void }) {
+export function StringListInput({ id, value, placeholder, error, onChange }: { id: string; value: string[]; placeholder?: string; error?: boolean; onChange: (v: string[]) => void }) {
   const tc = useT().settings.domains.collector;
   const [text, setText] = useState(() => value.join("\n"));
   const parse = (t: string) => t.split("\n").map((s) => s.trim()).filter(Boolean);

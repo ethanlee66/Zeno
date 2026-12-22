@@ -68,7 +68,7 @@ fn exposed(c: &CodingLoopConfig) -> Value {
     })
 }
 
-/// Registered repositories (`projects.yaml` + collector git roots), deduplicated by canonical path, for `domain`
+/// Registered repositories (`repos.json` + collector git roots), deduplicated by canonical path, for `domain`
 /// (empty / `all` ⇒ every domain). Pilot repos that are no longer registered are still listed so they can be removed.
 fn repos(root: &Path, domain: &str, cfg: &CodingLoopConfig) -> Result<Vec<Value>> {
     let reg = Todos::new(root).registry()?;
@@ -94,7 +94,7 @@ fn repos(root: &Path, domain: &str, cfg: &CodingLoopConfig) -> Result<Vec<Value>
         }
     }
     Ok(rows.into_iter().map(|(path, name, domains)| {
-        let auto_rework = projects::verify_config_for(root, &path).is_some_and(|v| v.mode.as_deref() == Some("active"));
+        let auto_rework = projects::verify_config_for(root, &path).ok().flatten().is_some_and(|v| v.mode.as_deref() == Some("active"));
         json!({"path": path, "name": name, "domains": domains, "auto_rework": auto_rework})
     }).collect())
 }
@@ -393,7 +393,7 @@ mod tests {
         let (_tmp, r) = env();
         let repo = r.join("svc");
         fs::create_dir_all(repo.join(".git")).unwrap();
-        fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n        verify:\n          mode: \"active\"\n", repo.display())).unwrap();
+        crate::testkit::write_repos(&r, serde_json::json!([{"workspace": "work", "name": "svc", "path": repo.to_string_lossy(), "verify": {"mode": "active"}}]));
         util::write_json(&r.join("config/events.json"), &json!({
             "schedules": {"x": 1}, "coding_loop": {"_comment": "keep me", "enabled": false, "mode": "advisory", "custom": [1],
                 "gate_timeout_secs": 99},

@@ -1,135 +1,239 @@
-import { ChannelIcon, ZenoMark } from "../BrandIcons";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePinnable, useTrackProgress } from "../../hooks/useScrollStage";
+import { useStageFits } from "../../hooks/useStageFits";
 import type { SiteCopy } from "../../i18n/copy";
 import { cn } from "../../utils/cn";
+import { ChannelIcon } from "../BrandIcons";
+import { chipPose, countSignals, rowOpacity, type FieldGeometry } from "./funnelMotion";
 
-export function SignalFunnelSection({ copy }: { copy: SiteCopy["funnel"] }) {
+type FunnelCopy = SiteCopy["funnel"];
+
+const DOMAIN_TONE: Record<FunnelCopy["decisions"][number]["domainTone"], string> = {
+  work: "bg-dom-work-bg text-dom-work",
+  side: "bg-dom-side-bg text-dom-side",
+  personal: "bg-dom-personal-bg text-dom-personal",
+};
+
+const stepAt = (progress: number) => (progress < 0.33 ? 0 : progress < 0.66 ? 1 : 2);
+
+function DecisionRow({ item }: { item: FunnelCopy["decisions"][number] }) {
+  return (
+    <div className="flex w-full min-w-0 items-start gap-3 sm:gap-4">
+      <span data-row-icon className="mt-0.5 shrink-0">
+        <ChannelIcon kind={item.source} size={18} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="truncate text-sm font-semibold text-ink">{item.sender}</span>
+          <span className="flex shrink-0 items-center gap-1.5">
+            <span className={cn("rounded px-1.5 py-0.5 font-medium", DOMAIN_TONE[item.domainTone])}>
+              {item.domain}
+            </span>
+            <span className="rounded bg-warn-bg px-1.5 py-0.5 font-medium text-warn tabular-nums">
+              {item.priority}
+            </span>
+            <span className="text-ink-muted tabular-nums">{item.age}</span>
+          </span>
+        </div>
+        <p className="mt-1 text-sm text-ink-secondary lg:text-base">{item.summary}</p>
+      </div>
+    </div>
+  );
+}
+
+export function SignalFunnelSection({ copy }: { copy: FunnelCopy }) {
+  const fits = useStageFits(660, 600);
+  const pinned = usePinnable() && fits;
+  const trackRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLDivElement>(null);
+  const chipRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const rowRefs = useRef<Array<HTMLLIElement | null>>([]);
+  const geometryRef = useRef<FieldGeometry | null>(null);
+  const progressRef = useRef(0);
+
+  const signals = useMemo(() => {
+    // The lowest chips let go first, so none falls across one that is still hanging.
+    let muted = copy.signals.filter((signal) => signal.muted).length;
+    let kept = 0;
+    return copy.signals.map((signal) => ({
+      ...signal,
+      mutedOrder: signal.muted ? --muted : -1,
+      row: signal.muted ? -1 : kept++,
+    }));
+  }, [copy.signals]);
+  const mutedTotal = signals.filter((signal) => signal.muted).length;
+  const keptTotal = signals.length - mutedTotal;
+
+  const [count, setCount] = useState(0);
+  const [step, setStep] = useState(0);
+  const settled = !pinned || step === 2;
+
+  const paint = useCallback(() => {
+    const geometry = geometryRef.current;
+    if (!geometry) return;
+    const progress = progressRef.current;
+    signals.forEach((signal, i) => {
+      const chip = chipRefs.current[i];
+      if (!chip) return;
+      const pose = chipPose(progress, i, signal.mutedOrder, mutedTotal, geometry);
+      chip.style.transform = `translate3d(${pose.x}px, ${pose.y}px, 0) rotate(${pose.rotate}deg)`;
+      chip.style.opacity = String(pose.opacity);
+    });
+    rowRefs.current.forEach((row, i) => {
+      if (row) row.style.opacity = String(rowOpacity(progress, i));
+    });
+  }, [signals, mutedTotal]);
+
+  const measure = useCallback(() => {
+    const field = fieldRef.current;
+    if (!field) return;
+    const origin = field.getBoundingClientRect();
+    geometryRef.current = {
+      width: field.clientWidth,
+      height: field.clientHeight,
+      chips: signals.map((signal, i) => {
+        const chip = chipRefs.current[i];
+        const width = chip?.offsetWidth ?? 0;
+        const height = chip?.offsetHeight ?? 0;
+        const chipIcon = chip?.querySelector<HTMLElement>("[data-chip-icon]");
+        const rowIcon = rowRefs.current[signal.row]?.querySelector("[data-row-icon]");
+        if (!chipIcon || !rowIcon) return { width, height, row: null };
+        const target = rowIcon.getBoundingClientRect();
+        return {
+          width,
+          height,
+          row: {
+            x: target.left - origin.left - chipIcon.offsetLeft,
+            y: target.top + target.height / 2 - origin.top - height / 2,
+          },
+        };
+      }),
+    };
+    paint();
+  }, [signals, paint]);
+
+  // Covers locale switches, where chip widths change but the field size may not.
+  useLayoutEffect(() => {
+    if (pinned) measure();
+  }, [pinned, measure]);
+
+  useEffect(() => {
+    const field = fieldRef.current;
+    if (!pinned || !field) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(field);
+    return () => observer.disconnect();
+  }, [pinned, measure]);
+
+  useTrackProgress(trackRef, stageRef, pinned, (progress) => {
+    progressRef.current = progress;
+    setCount(countSignals(progress, signals.length, mutedTotal));
+    setStep(stepAt(progress));
+    paint();
+  });
+
   return (
     <section id="funnel" className="border-b border-line-subtle">
-      <div className="mx-auto max-w-6xl px-4 py-16 sm:px-8 sm:py-24">
-        <div className="max-w-2xl">
-          <h2 className="section-heading text-2xl font-bold text-ink sm:text-3xl">
-            {copy.heading}
-          </h2>
-          <p className="mt-3 text-base text-ink-secondary">{copy.subheading}</p>
-        </div>
+      <div ref={trackRef} className={pinned ? "h-[300svh]" : undefined}>
+        <div
+          ref={stageRef}
+          className={pinned ? "sticky top-14 h-[calc(100svh-3.5rem)] overflow-clip" : undefined}
+        >
+          <div
+            className={cn(
+              "mx-auto flex max-w-6xl flex-col gap-6 px-4 sm:px-8 lg:grid lg:grid-cols-[minmax(0,38fr)_minmax(0,62fr)] lg:items-center lg:gap-16",
+              pinned ? "h-full py-6 lg:py-10" : "py-16 sm:py-24"
+            )}
+          >
+            <div>
+              <h2 className="section-heading text-2xl font-bold text-ink sm:text-3xl">
+                {copy.heading}
+              </h2>
 
-        {/* Balanced 3-Column Funnel Diagram */}
-        <div className="mt-10 grid grid-cols-1 items-stretch rounded-2xl border border-line bg-panel p-5 sm:p-8 lg:grid-cols-[minmax(0,1fr)_232px_minmax(0,1fr)] lg:gap-0">
-          {/* Left: 2x5 Compact Multi-Channel Stream Grid (matched height with right column) */}
-          <div className="flex flex-col justify-between">
-            <div className="mb-3 flex items-center justify-between text-xs text-ink-muted">
-              <span className="font-medium">{copy.rawLabel}</span>
-              <span className="font-mono tabular-nums text-ink-subtle">10 -&gt; 3</span>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-hidden="true">
-              {copy.signals.map((sig) => (
-                <div
-                  key={sig.text}
+              <p className="sr-only">
+                {signals.length} {copy.countBefore}, {keptTotal} {copy.countAfter}
+              </p>
+              <div className="mt-4 flex items-baseline gap-3 lg:mt-10" aria-hidden="true">
+                <span
                   className={cn(
-                    "flex h-10 items-center gap-2 rounded-xl border px-3 text-xs transition-colors",
-                    sig.muted
-                      ? "border-dashed border-line bg-page/70 text-ink-subtle"
-                      : "border-line bg-elevated font-medium text-ink"
+                    "text-[clamp(4.5rem,9vw,8rem)] leading-none font-semibold tracking-tighter tabular-nums transition-colors duration-300",
+                    settled ? "text-brand" : "text-ink"
                   )}
                 >
-                  <ChannelIcon
-                    kind={sig.source}
-                    size={14}
-                    className={sig.muted ? "opacity-45 grayscale" : ""}
-                  />
-                  <span className="truncate">{sig.text}</span>
-                </div>
-              ))}
-            </div>
-          </div>
+                  {pinned ? count : keptTotal}
+                </span>
+                <span className="text-lg text-ink-secondary lg:text-xl">
+                  {settled ? copy.countAfter : copy.countBefore}
+                </span>
+              </div>
 
-          {/* Middle: Wide Bezier Convergence Connector (232px) + Compact Centered Zeno Hub */}
-          <div
-            className="relative my-6 flex items-center justify-center lg:my-0 lg:pt-6"
-            aria-hidden="true"
-          >
-            {/* Desktop horizontal funnel curves spanning left-edge (x=0) -> center (x=116) -> right-edge (x=232) */}
-            <svg
-              viewBox="0 0 232 240"
-              preserveAspectRatio="none"
-              className="pointer-events-none absolute inset-x-0 top-6 bottom-0 hidden h-[calc(100%-1.5rem)] w-full lg:block"
-              fill="none"
+              {/* Pinned: all sentences share one cell, so the tallest one reserves the height. */}
+              <div className={cn("mt-3 grid lg:mt-6", !pinned && "gap-2")}>
+                {copy.steps.map((sentence, i) => (
+                  <p
+                    key={sentence}
+                    className={cn(
+                      "max-w-md text-base text-balance text-ink-secondary lg:text-lg",
+                      pinned && "col-start-1 row-start-1",
+                      pinned && (i === step ? "animate-step-enter" : "opacity-0")
+                    )}
+                  >
+                    {sentence}
+                  </p>
+                ))}
+              </div>
+            </div>
+
+            <div
+              ref={fieldRef}
+              className={cn("relative", pinned && "min-h-0 flex-1 lg:h-full lg:max-h-[31rem]")}
             >
-              {/* 5 incoming channel streams converging smoothly to center hub (116, 120) */}
-              <path
-                d="M 4 24 C 66 24, 56 120, 116 120
-                   M 4 72 C 62 72, 60 120, 116 120
-                   M 4 120 L 116 120
-                   M 4 168 C 62 168, 60 120, 116 120
-                   M 4 216 C 66 216, 56 120, 116 120"
-                stroke="var(--line-strong)"
-                strokeWidth="1.3"
-                strokeDasharray="3 3"
-              />
-              {/* 3 filtered actionable streams fanning into the 3 Today Focus decisions */}
-              <path
-                d="M 116 120 C 174 120, 168 56, 228 56
-                   M 116 120 L 228 120
-                   M 116 120 C 174 120, 168 188, 228 188"
-                stroke="var(--brand)"
-                strokeOpacity="0.55"
-                strokeWidth="1.6"
-              />
-            </svg>
-
-            {/* Mobile/Tablet vertical connector line */}
-            <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-line lg:hidden" />
-
-            {/* Compact Centered Zeno 0-Token Filter Hub */}
-            <div className="relative z-10 flex w-36 flex-col items-center gap-1 rounded-2xl border border-line-strong bg-elevated px-3 py-2.5 text-center shadow-xs">
-              <ZenoMark size={26} />
-              <span className="text-xs font-semibold whitespace-nowrap text-ink">
-                {copy.filterBadge}
-              </span>
-              <span className="font-mono text-xs text-ink-muted">~/ZenoData</span>
-            </div>
-          </div>
-
-          {/* Right: Clean Prioritized Today Focus Decisions */}
-          <div className="flex flex-col justify-between rounded-xl border border-line bg-elevated p-4 sm:p-5">
-            <div className="flex items-center justify-between border-b border-line-subtle pb-2.5">
-              <h3 className="text-sub font-semibold text-ink">{copy.inboxTitle}</h3>
-              <span className="rounded-full bg-pill px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-ink-secondary">
-                3
-              </span>
-            </div>
-
-            <ol className="divide-y divide-line-subtle">
-              {copy.decisions.map((item) => {
-                const domCls =
-                  item.domainTone === "work"
-                    ? "bg-dom-work-bg text-dom-work"
-                    : item.domainTone === "side"
-                      ? "bg-dom-side-bg text-dom-side"
-                      : "bg-dom-personal-bg text-dom-personal";
-                return (
-                  <li key={item.summary} className="py-3 first:pt-3 last:pb-0">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
-                        <ChannelIcon kind={item.source} size={13} />
-                        {item.sender}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <span className={cn("rounded px-1.5 py-0.5 font-medium", domCls)}>
-                          {item.domain}
-                        </span>
-                        <span className="rounded bg-warn-bg px-1.5 py-0.5 font-mono font-medium text-warn">
-                          {item.priority}
-                        </span>
-                        <span className="tabular-nums text-ink-subtle">{item.age}</span>
-                      </div>
-                    </div>
-                    <p className="mt-1 text-sub text-ink-secondary">{item.summary}</p>
+              {/* Remounted on mode change to drop the inline opacity left by scrubbing. */}
+              <ol
+                key={pinned ? "pinned" : "static"}
+                className={cn(
+                  "divide-y divide-line",
+                  pinned && "grid h-full auto-rows-fr"
+                )}
+              >
+                {copy.decisions.map((item, i) => (
+                  <li
+                    key={item.summary}
+                    ref={(el) => {
+                      rowRefs.current[i] = el;
+                    }}
+                    className={cn("flex items-center", pinned ? "opacity-0" : "py-5")}
+                  >
+                    <DecisionRow item={item} />
                   </li>
-                );
-              })}
-            </ol>
+                ))}
+              </ol>
+
+              {pinned && (
+                <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+                  {signals.map((signal, i) => (
+                    <div
+                      key={signal.text}
+                      ref={(el) => {
+                        chipRefs.current[i] = el;
+                      }}
+                      className={cn(
+                        "absolute top-0 left-0 flex h-8 items-center gap-2 rounded-full border bg-elevated px-3 text-xs whitespace-nowrap opacity-0 will-change-transform sm:h-11 sm:px-4 sm:text-sm",
+                        signal.muted
+                          ? "border-line text-ink-muted"
+                          : "z-10 border-line-strong font-medium text-ink"
+                      )}
+                    >
+                      <span data-chip-icon className={cn(signal.muted && "opacity-50 grayscale")}>
+                        <ChannelIcon kind={signal.source} size={18} />
+                      </span>
+                      {signal.text}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>

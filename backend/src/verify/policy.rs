@@ -1,5 +1,5 @@
 //! Risk tiering (T0–T3), sensitive-path matching, gate planning and gate-poisoning defence (design §3.2).
-//! Host config (`config/projects.yaml`) outranks the repo; auto-detect only maps to fixed safe presets and never
+//! Host config (`config/repos.json`) outranks the repo; auto-detect only maps to fixed safe presets and never
 //! runs a script the current diff touched without the owner's explicit trust (bound to that exact diff).
 use super::{config::CodingLoopConfig, git_snap::Snapshot};
 use crate::projects::RepoVerifyConfig;
@@ -147,11 +147,11 @@ fn auto_detect_gates_for(wt: &Path, timeout: u64, windows: bool) -> Vec<GatePlan
 }
 
 /// Check commands a code task session runs in its closing self-check (dispatch prompt, computed at approval): the
-/// gates registered for the repository (`config/projects.yaml` → `verify.gates`), else the safe auto-detect presets
+/// gates registered for the repository (`config/repos.json` → `verify.gates`), else the safe auto-detect presets
 /// found in the checkout when auto-detect is allowed. Same plan the post-session gates use, so the session runs what
-/// Zeno will run.
+/// Zeno will run. None when the registry is unreadable (its policy may forbid auto-detect).
 pub fn check_commands(root: &Path, repo_path: &str) -> Vec<String> {
-    let repo = crate::projects::verify_config_for(root, repo_path);
+    let Ok(repo) = crate::projects::verify_config_for(root, repo_path) else { return vec![] };
     let cfg = super::config::load(root);
     let configured: Vec<String> = repo.as_ref().map(|r| r.gates.iter().filter(|g| g.cmd.first().is_some_and(|c| !c.trim().is_empty()))
         .map(|g| g.cmd.join(" ")).collect()).unwrap_or_default();
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(check_commands(r, &path), ["cargo test --no-fail-fast"], "auto-detect when nothing is registered");
         crate::util::write_json(&r.join("config/events.json"), &serde_json::json!({"coding_loop": {"allow_auto_detect_gates": false}})).unwrap();
         assert!(check_commands(r, &path).is_empty(), "auto-detect disabled ⇒ no list");
-        fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n        verify:\n          gates:\n            - name: unit\n              cmd: [\"make\", \"test\"]\n", repo.display())).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([{"workspace": "work", "name": "svc", "path": repo.to_string_lossy(), "verify": {"gates": [{"name": "unit", "cmd": ["make", "test"]}]}}]));
         assert_eq!(check_commands(r, &path), ["make test"]);
     }
 

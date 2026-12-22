@@ -105,7 +105,7 @@ const brain = {
   askZenoChat: "Ask Zeno chat",
   fastOk: "Fast Brain is reachable",
   fastFail: "Fast Brain is unreachable",
-  fastDesc: "For quick chats and summaries; falls back to the main engine when unavailable",
+  fastDesc: "For summaries, and selectable in Ask Zeno; falls back to the main engine when unavailable",
   fastPresets: "Quick presets:",
   fastAutoEnabled: "Fast Brain probe succeeded and was enabled—click Save to apply.",
   enabled: "Enabled",

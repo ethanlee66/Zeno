@@ -73,7 +73,7 @@ const coding = {
   modelsSuggestApply: "Apply",
   modelsSuggestDismiss: "Dismiss",
   modelsRows: { default: "Global default", code: "Code tasks", general: "Non-code tasks" } as Record<string, string>,
-  modelsRowHelp: { default: "Fallback when a type has no model", code: "Git repository tasks", general: "Session-folder tasks" } as Record<string, string>,
+  modelsRowHelp: { default: "Fallback when a type has no model", code: "Git repository tasks", general: "Session-folder tasks; also Ask Zeno's default" } as Record<string, string>,
   followGlobal: "Use global default",
   modelStale: "The active runner no longer lists this model; pick another one.",
   autoTitle: "Full-auto per domain",

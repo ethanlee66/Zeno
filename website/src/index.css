@@ -84,6 +84,7 @@
   --color-diff-del-ink: var(--diff-del-ink);
   --color-diff-add-bg: var(--diff-add-bg);
   --color-diff-add-ink: var(--diff-add-ink);
+  --color-hero-ink: var(--hero-ink);
   --color-obsidian: var(--icon-obsidian);
   --color-scrim: var(--overlay-scrim);
 
@@ -136,10 +137,10 @@
 
 /* Display headline (only place using clamp per frontend-standards) */
 .hero-display-title {
-  font-size: clamp(2.15rem, 4.3vw, 3.35rem);
+  font-size: clamp(2.25rem, 5.4vw, 4.75rem);
   line-height: 1.12;
   letter-spacing: -0.035em;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .section-heading {
@@ -182,6 +183,62 @@
 
 .zeno-logo-drop {
   filter: drop-shadow(0 10px 24px rgb(239 64 35 / 0.32));
+}
+
+/* Hero stage */
+.zeno-hero-stage {
+  background-image: var(--hero-stage-bg);
+}
+
+.zeno-hero-chip {
+  background-color: var(--hero-chip-bg);
+  color: var(--hero-chip-ink);
+}
+
+.zeno-hero-chip[data-noise="true"] {
+  background-color: var(--hero-chip-noise-bg);
+  color: var(--hero-chip-noise-ink);
+  box-shadow: inset 0 0 0 1px var(--hero-chip-noise-line);
+}
+
+.zeno-hero-cta {
+  background-color: var(--hero-chip-bg);
+  color: var(--hero-chip-ink);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.zeno-hero-cta:active {
+  transform: scale(0.985);
+}
+
+.zeno-hero-ghost {
+  color: var(--hero-ink);
+  box-shadow: inset 0 0 0 1px var(--hero-chip-noise-line);
+  transition: background-color 140ms ease;
+}
+
+.zeno-hero-ghost:hover {
+  background-color: var(--hero-chip-noise-bg);
+}
+
+/* Over the hero the topbar reuses its own markup with hero-coloured tokens. */
+.topbar-immersed {
+  --ink-primary: var(--hero-ink);
+  --ink-secondary: var(--hero-ink);
+  --ink-muted: var(--hero-ink);
+  --bg-pill: var(--hero-chip-noise-bg);
+  --focus-ring: var(--hero-ink);
+}
+
+.topbar-immersed .zeno-logo-btn {
+  background-image: none;
+  background-color: var(--hero-chip-bg);
+  color: var(--hero-chip-ink);
+  box-shadow: none;
+}
+
+.zeno-hero-stage :focus-visible {
+  outline-color: var(--hero-ink);
 }
 
 /* Topbar glass budget (1 of 2 allowed backdrop-filters, with reduced-transparency fallback) */

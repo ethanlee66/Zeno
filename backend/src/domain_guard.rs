@@ -10,7 +10,7 @@ pub const CONFIG_FILE: &str = "config/domain_guard.json";
 const LOG_FILE: &str = "state/domain_guard.jsonl";
 const SOURCES: [&str; 6] = [
     "config/domains.json", "inbox/wechat/buckets.json", "config/sources.json",
-    "config/projects.yaml", "config/events.json", CONFIG_FILE,
+    projects::REPOS_FILE, "config/events.json", CONFIG_FILE,
 ];
 const STOPLIST: &str = "\
 公司 报价 售前 商务沟通 客户 项目 需求 群 团队 测试 反馈 todo 代理咨询 内部 合作 对接 \
@@ -57,7 +57,8 @@ fn push_remote(list: &mut Vec<(String, &'static str)>, remote: &str) {
     if let Some((org, _)) = r.split_once('/') { list.push((org.into(), "repo")); }
 }
 
-fn raw_terms(root: &Path, reg: &Domains) -> HashMap<String, Vec<(String, &'static str)>> {
+/// `Err` when the repository list is unreadable: every guard caller then fails closed instead of losing its terms.
+fn raw_terms(root: &Path, reg: &Domains) -> Result<HashMap<String, Vec<(String, &'static str)>>> {
     let mut out: HashMap<String, Vec<(String, &'static str)>> = HashMap::new();
     for d in &reg.domains {
         let list = out.entry(d.id.clone()).or_default();
@@ -72,7 +73,7 @@ fn raw_terms(root: &Path, reg: &Domains) -> HashMap<String, Vec<(String, &'stati
             }
         }
     }
-    for (dom, repos) in projects::list_by_domain(root).into_iter().flatten() {
+    for (dom, repos) in projects::list_by_domain(root)? {
         let list = out.entry(dom).or_default();
         for r in repos {
             list.push((r.name, "repo"));
@@ -89,7 +90,7 @@ fn raw_terms(root: &Path, reg: &Domains) -> HashMap<String, Vec<(String, &'stati
         }
         for g in col.config["groups"].as_array().into_iter().flatten() { push_remote(list, &s(g)); }
     }
-    out
+    Ok(out)
 }
 
 /// `config/domain_guard.json`: missing = no tuning; present but unreadable, not JSON or not the documented shape
@@ -118,7 +119,7 @@ fn build(root: &Path) -> Result<Markers> {
     let cfg = read_config(root)?;
     let allow: HashSet<_> = cfg["allow_terms"].as_array().into_iter().flatten().map(|v| key(&s(v))).filter(|v| !v.is_empty()).collect();
     let stop: HashSet<&str> = STOPLIST.split_ascii_whitespace().collect();
-    let mut terms = raw_terms(root, &reg);
+    let mut terms = raw_terms(root, &reg)?;
     for (raw_dom, list) in cfg["extra_terms"].as_object().into_iter().flatten() {
         if let Some(dom) = reg.resolve(raw_dom) {
             terms.entry(dom).or_default().extend(list.as_array().into_iter().flatten().map(|t| (s(t), "extra")));
@@ -266,7 +267,10 @@ pub(crate) mod tests {
         }})).unwrap();
         util::write_json(&r.join("config/events.json"), &json!({"triage_prescreen":{"self_aliases":["Owner"]}})).unwrap();
         util::write_json(&r.join("config/sources.json"), &json!({"version":2,"connections":[{"id":"side-cnb","kind":"cnb","workspace":"side","config":{"repos":["orgx/side/side-engine"]}}]})).unwrap();
-        std::fs::write(r.join("config/projects.yaml"), r#"{"domains":{"side":{"active_projects":[{"name":"side-api","path":"/nonexistent/zeno-test/side-api","cnb_repo":"orgx/side/sideapi"}]},"work":{"active_projects":[{"name":"acme-portal","path":"/nonexistent/zeno-test/acme-portal"}]}}}"#).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([
+            {"workspace": "side", "name": "side-api", "path": "/nonexistent/zeno-test/side-api", "cnb_repo": "orgx/side/sideapi"},
+            {"workspace": "work", "name": "acme-portal", "path": "/nonexistent/zeno-test/acme-portal"},
+        ]));
         root
     }
 

@@ -1,10 +1,10 @@
 import type { DomainRegistry } from "../../domains";
 import type {
-  BucketsConfig, ConnectionInfo, ConnectionPayload, DomainConfig, DomainId, RulesPolicy, WechatConfig, WechatRoutingEntry,
+  BucketsConfig, ConnectionInfo, ConnectionPayload, DomainConfig, DomainId, RepoConfig, RepoEditMode, RepoPayload, RulesPolicy, WechatConfig, WechatRoutingEntry,
 } from "../../types";
 import { cloneJson as clone, stableStringify } from "../../utils/common";
 
-// Draft model behind the Sources / Workspaces settings panels (GET/POST /api/config, Phase 3 contract).
+// Draft model behind the Sources settings page (GET/POST /api/config, Phase 3 contract).
 
 /** One connection being edited: `config` carries `enabled` because the collector editors read the on/off state from it. */
 export interface ConnectionDraft {
@@ -12,11 +12,18 @@ export interface ConnectionDraft {
 }
 /** One WeChat routing rule; `key` is the hidden bucket name (or a local placeholder for a rule not saved yet). */
 export interface RoutingDraft extends WechatRoutingEntry { key: string; }
+/** One registered repository; `key` is local. `stored_path` is set for saved entries only. `facts` hold for `facts.path`,
+ *  so they stop applying once the path is edited. */
+export interface RepoDraft {
+  key: string; workspace: DomainId; name: string; path: string; stored_path?: string; keywords: string[]; cnb_repo: string | null; edit_mode: RepoEditMode;
+  has_verify: boolean; facts?: RepoFacts;
+}
+export interface RepoFacts { path: string; exists: boolean; is_git: boolean; resolved?: string; }
 export interface ConfigDraft {
-  domains: DomainConfig[]; connections: ConnectionDraft[]; wechat: WechatConfig; routing: RoutingDraft[]; policy: RulesPolicy;
+  domains: DomainConfig[]; connections: ConnectionDraft[]; wechat: WechatConfig; routing: RoutingDraft[]; policy: RulesPolicy; repos: RepoDraft[];
 }
 
-/** Prefix for local keys of unsaved routing rules (never numeric, so object key order stays insertion order). */
+/** Prefix for local keys of unsaved routing rules and repositories (never numeric, so object key order stays insertion order). */
 const NEW_KEY = "\u0000new:";
 let seq = 0;
 
@@ -85,3 +92,56 @@ export function workspaceAllowed(conn: ConnectionDraft, workspace: DomainId, all
 
 export const isConnectionDirty = (c: ConnectionDraft, saved: ConnectionDraft | undefined) =>
   !saved || stableStringify(c) !== stableStringify(saved);
+
+/** Keyed by position, so the saved copy and the draft made from the same config match; the path being edited is the one
+ *  written in the file, not the resolved one. */
+export const reposFromConfig = (repos: RepoConfig[]): RepoDraft[] => repos.map((r, i) => ({
+  key: `repo:${i}`, workspace: r.workspace, name: r.name, path: r.stored_path, stored_path: r.stored_path, keywords: [...r.keywords],
+  cnb_repo: r.cnb_repo, edit_mode: r.edit_mode, has_verify: r.has_verify, facts: { path: r.stored_path, exists: r.exists, is_git: r.is_git, resolved: r.path },
+}));
+
+export const newRepo = (workspace: DomainId, prefill?: Partial<RepoDraft>): RepoDraft => ({
+  name: "", path: "", keywords: [], cnb_repo: null, edit_mode: null, has_verify: false, ...prefill, key: `${NEW_KEY}${++seq}`, workspace,
+});
+
+export const repoPayload = (r: RepoDraft): RepoPayload => ({
+  workspace: r.workspace, name: r.name.trim() || pathName(r.path), path: r.path.trim(), ...(r.stored_path === undefined ? {} : { stored_path: r.stored_path }),
+  keywords: r.keywords, cnb_repo: r.cnb_repo?.trim() || null, edit_mode: r.edit_mode,
+});
+
+export const isRepoDirty = (r: RepoDraft, saved: RepoDraft | undefined) => !saved || stableStringify(repoPayload(r)) !== stableStringify(repoPayload(saved));
+
+/** Last folder name of a path. */
+export const pathName = (path: string) => path.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+const normPath = (path: string) => path.trim().replace(/(.)[\\/]+$/, "$1");
+/** Spellings of a repository's folder: as entered and, while known, resolved. */
+export const repoPaths = (r: RepoDraft): string[] => [r.path, ...(r.facts?.path === r.path && r.facts.resolved ? [r.facts.resolved] : [])].map(normPath);
+
+export function repoPathError(r: RepoDraft, all: RepoDraft[]): "required" | "relative" | "duplicate" | null {
+  if (!r.path.trim()) return "required";
+  if (!/^(\/|~\/|[A-Za-z]:[\\/]|\\\\)/.test(r.path.trim())) return "relative";
+  const mine = repoPaths(r);
+  return all.some((o) => o.key !== r.key && o.workspace === r.workspace && o.path.trim() && repoPaths(o).some((p) => mine.includes(p))) ? "duplicate" : null;
+}
+
+/** Tab of the Sources page: everything, or one workspace of the draft. */
+export type ConfigScope = "all" | DomainId;
+
+/** Tabs with unsaved changes. A workspace: its own entry, its connections or repositories (incl. removed or moved away) or its
+ *  routing rules differ from the saved config. "all": the shared WeChat parameters / privacy policy differ (`sharedDirty`). */
+export function dirtyScopes(saved: ConfigDraft, draft: ConfigDraft, sharedDirty: boolean): Set<ConfigScope> {
+  const out = new Set<ConfigScope>(sharedDirty ? ["all"] : []);
+  const savedConns = new Map(saved.connections.map((c) => [c.id, c])), draftConns = new Map(draft.connections.map((c) => [c.id, c]));
+  const savedRepos = new Map(saved.repos.map((r) => [r.key, r])), draftRepos = new Map(draft.repos.map((r) => [r.key, r]));
+  const rulesOf = (d: ConfigDraft, id: DomainId) => routingKey(d.routing.filter((r) => r.workspace === id));
+  for (const dom of draft.domains) {
+    const base = saved.domains.find((d) => d.id === dom.id);
+    if (!base || stableStringify(base) !== stableStringify(dom)
+      || draft.connections.some((c) => c.workspace === dom.id && isConnectionDirty(c, savedConns.get(c.id)))
+      || saved.connections.some((c) => c.workspace === dom.id && draftConns.get(c.id)?.workspace !== dom.id)
+      || draft.repos.some((r) => r.workspace === dom.id && isRepoDirty(r, savedRepos.get(r.key)))
+      || saved.repos.some((r) => r.workspace === dom.id && draftRepos.get(r.key)?.workspace !== dom.id)
+      || rulesOf(saved, dom.id) !== rulesOf(draft, dom.id)) out.add(dom.id);
+  }
+  return out;
+}

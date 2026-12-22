@@ -165,9 +165,10 @@ mod tests {
             ("memory/domains/company/people/a.md", "A"), ("memory/domains/studio/projects/b.md", "B"),
             ("repos/studio-api/README", "B"), ("repos/acme-app/README", "A"),
         ] { util::atomic_write(&r.join(rel), body.as_bytes()).unwrap(); }
-        util::atomic_write(&r.join("config/projects.yaml"), format!(
-            "domains:\n  company:\n    active_projects:\n      - name: \"acme-app\"\n        path: \"{}\"\n  side:\n    active_projects:\n      - name: \"studio-api\"\n        path: \"{}\"\n",
-            r.join("repos/acme-app").display(), r.join("repos/studio-api").display()).as_bytes()).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([
+            {"workspace": "company", "name": "acme-app", "path": r.join("repos/acme-app").to_string_lossy()},
+            {"workspace": "side", "name": "studio-api", "path": r.join("repos/studio-api").to_string_lossy()},
+        ]));
         root
     }
 
@@ -210,10 +211,9 @@ mod tests {
             ("memory/domains/company.md", "A"), ("memory/domains/family.md", "F"), ("memory/domains/company/people/a.md", "A"),
             ("repos/acme-app/README", "A"), ("repos/home-wiki/README", "F"), ("repos/shared-lib/README", "S"), ("repos/dual-own/README", "D"),
         ] { util::atomic_write(&r.join(rel), body.as_bytes()).unwrap(); }
-        let line = |n: &str| format!("      - name: \"{n}\"\n        path: \"{}\"\n", r.join("repos").join(n).display());
-        util::atomic_write(&r.join("config/projects.yaml"), format!(
-            "domains:\n  company:\n    active_projects:\n{}{}{}  family:\n    active_projects:\n{}{}  personal:\n    active_projects:\n{}",
-            line("acme-app"), line("shared-lib"), line("dual-own"), line("home-wiki"), line("shared-lib"), line("dual-own")).as_bytes()).unwrap();
+        let row = |ws: &str, n: &str| json!({"workspace": ws, "name": n, "path": r.join("repos").join(n).to_string_lossy()});
+        crate::testkit::write_repos(r, json!([row("company", "acme-app"), row("company", "shared-lib"), row("company", "dual-own"),
+            row("family", "home-wiki"), row("family", "shared-lib"), row("personal", "dual-own")]));
         root
     }
 
@@ -274,8 +274,7 @@ mod tests {
         // `lab-scan/` is the scan root of a disabled strict connection: a non-git notes folder and a repo under it, and a
         // repo registered to the normal `garden` that happens to sit inside it.
         for d in ["lab-scan/notes", "lab-scan/lab-app/.git", "lab-scan/garden-site/.git"] { fs::create_dir_all(r.join(d)).unwrap(); }
-        util::atomic_write(&r.join("config/projects.yaml"), format!(
-            "domains:\n  garden:\n    active_projects:\n      - name: garden-site\n        path: \"{}\"\n", r.join("lab-scan/garden-site").display()).as_bytes()).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([{"workspace": "garden", "name": "garden-site", "path": r.join("lab-scan/garden-site").to_string_lossy()}]));
         util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [
             {"id": "lab-github", "kind": "github", "workspace": "lab", "enabled": false, "config": {"local_repo_roots": [r.join("lab-scan").to_string_lossy()]}}
         ]})).unwrap();

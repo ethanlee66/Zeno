@@ -13,21 +13,21 @@ export const ZH_CN_COPY: SiteCopy = {
     langLabel: "Switch to English",
   },
   hero: {
-    eyebrow: "本地优先个人 Agent  ·  Apache 2.0 开源",
     titleLine1: "消息归拢成待办，",
     titleLine2: "点开直接把活干完。",
-    subtitle: "飞书、企微、钉钉、邮件与 Git 按域落盘本机，在同一视图内读代码、拉分支跑单测并拟好回复。",
+    subtitle: "飞书、企微、钉钉、邮件和 Git 的消息都留在本机。Zeno 查上下文、改代码、拟好回复，等你拍板。",
     ctaMac: "下载 macOS 版",
     ctaWin: "Windows / CLI",
   },
   funnel: {
     heading: "把几百条多渠道消息，筛成几件值得拍板的事。",
-    subheading:
-      "本地规则、文件监听与长连接只在出现新信号时唤醒 AI，闲时 0 Token 消耗，同时完整保留上下文与源附件。",
-    rawLabel: "多渠道只读信号流",
-    filterBadge: "0-Token 预筛 & 域路由",
-    filterSub: "~/ZenoData 纯本地落盘",
-    inboxTitle: "今日聚焦 · 待你处理",
+    countBefore: "条新消息",
+    countAfter: "件待办",
+    steps: [
+      "只读采集器把各渠道的消息和附件存进 ~/ZenoData。",
+      "例行通知由本地规则在本机过滤，不会进入你的待办。",
+      "留下的每件事都标好来源、所属域和优先级，点开就能处理。",
+    ],
     signals: [
       { source: "github", text: "nightly 构建已通过", muted: true },
       { source: "feishu", text: "周远 @你：登录单测超时" },
@@ -68,18 +68,27 @@ export const ZH_CN_COPY: SiteCopy = {
         age: "42 分钟前",
         summary: "审阅 Q3 路线图 PDF 附件并确认里程碑排期",
       },
+      {
+        source: "mail",
+        sender: "河畔口腔",
+        domain: "个人",
+        domainTone: "personal",
+        priority: "P2",
+        age: "1 小时前",
+        summary: "确认明天上午的复诊时间并回复诊所",
+      },
     ],
   },
   deliverables: {
     heading: "每条待办都是就绪的工作台，交付结果而非空谈。",
     subheading:
-      "无需切回聊天软件翻记录、手动开终端切分支、再切回来手敲回复——全链路上下文与工具都在同一视图闭环。",
+      "翻聊天记录、开终端切分支、写回复，都在同一个视图里完成。",
     cards: [
       {
         tag: "无模式编码 · Git Worktree",
         title: "按需拉出隔离分支改码跑单测",
         description:
-          "默认零开销只读直通代码仓；一旦需要改动，同回合自动拉出隔离 Git Worktree 分支修改并跑通测试，绝不污染你正在开发的主工作区。",
+          "默认只读直通代码仓；一旦需要改动，同回合自动拉出隔离 Git Worktree 分支修改并跑通测试，绝不污染你正在开发的主工作区。",
         source: "feishu",
         sender: "周远",
         channel: "飞书 · 澄光平台组",
@@ -187,6 +196,7 @@ export const ZH_CN_COPY: SiteCopy = {
       "把 Agent 放进真实工作流的前提是确定性的边界：纯本地文本存储、硬隔离域校验、对外写操作 100% 人工确认。",
     gateTitle: "回复草稿 · 飞书 · 澄光平台组",
     gateChannel: "待你拍板",
+    gateDone: "已复制并完成",
     gateWaiting: "所有采集器均为只读 · Agent 无对外发送凭据",
     gateDraft:
       "@周远 auth_session_refresh 偶发超时已定位修复（分支 fix/auth-clock-skew），本地 4 项单测全绿，确认后我就推 PR，下午合入预发。",
@@ -218,7 +228,7 @@ export const ZH_CN_COPY: SiteCopy = {
       "完整桌面端（macOS arm64 托盘应用 / Windows x64 安装包 / Linux AppImage）",
       "支持全部渠道预筛、待办内联工作台、隔离 Git Worktree 与问 Zeno 并发对话",
       "中途无缝切换 Claude Code、Antigravity、Codex、OpenCode 与 Fast Brain",
-      "内置零配置 --demo 演示沙盒：不连真实账号、不消耗任何 Token 即可体验",
+      "内置零配置 --demo 演示沙盒：不连真实账号即可体验",
     ],
     tabs: [
       {
@@ -257,11 +267,11 @@ export const ZH_CN_COPY: SiteCopy = {
       },
       {
         q: "我的聊天记录和代码会被上传到第三方服务器吗？",
-        a: "所有采集、0-Token 规则预筛、待办存储（~/ZenoData）与 MCP 服务均运行在你的本机。只有在你打开某条待办或唤醒 AI 分拣时，相关上下文才会直接发往你自己配置的 AI 引擎（连接本地 Ollama 时数据 100% 不出本机）。",
+        a: "所有采集、本地规则预筛、待办存储（~/ZenoData）与 MCP 服务均运行在你的本机。只有在你打开某条待办或唤醒 AI 分拣时，相关上下文才会直接发往你自己配置的 AI 引擎（连接本地 Ollama 时数据 100% 不出本机）。",
       },
       {
         q: "Agent 在待办里改代码时，会弄乱我正在开发的 Git 分支吗？",
-        a: "不会。Agent 默认以零开销只读方式查阅代码仓；一旦需要修改文件跑测试，会调用 zeno_prepare_worktree 在同回合拉出独立的 Git Worktree 分支操作，你当前主目录的未提交改动与分支状态完全不受影响。",
+        a: "不会。Agent 默认以只读方式查阅代码仓；一旦需要修改文件跑测试，会调用 zeno_prepare_worktree 在同回合拉出独立的 Git Worktree 分支操作，你当前主目录的未提交改动与分支状态完全不受影响。",
       },
       {
         q: "工作、副业和个人的消息混在一台电脑上如何防止串域？",
@@ -269,7 +279,7 @@ export const ZH_CN_COPY: SiteCopy = {
       },
       {
         q: "不配置任何账号能先体验界面和工作流吗？",
-        a: "可以。直接运行 zeno-server --demo 即可在临时沙盒目录启动完整控制台，内置虚拟的今日聚焦待办与上下文；期间所有采集器与自动分拣均处于关闭状态，零风险、零费用。",
+        a: "可以。直接运行 zeno-server --demo 即可在临时沙盒目录启动完整控制台，内置虚拟的今日聚焦待办与上下文；期间所有采集器与自动分拣均处于关闭状态。",
       },
     ],
   },
@@ -279,8 +289,8 @@ export const ZH_CN_COPY: SiteCopy = {
     colProduct: "产品导览",
     colArchitecture: "工程与文档",
     linksProduct: [
-      { label: "待办工作台演示", href: "#top" },
-      { label: "0-Token 信号漏斗", href: "#funnel" },
+      { label: "待办工作台演示", href: "#demo" },
+      { label: "信号筛选", href: "#funnel" },
       { label: "真实交付能力", href: "#deliverables" },
       { label: "消息源与 AI 引擎", href: "#ecosystem" },
       { label: "快速开始", href: "#quickstart" },

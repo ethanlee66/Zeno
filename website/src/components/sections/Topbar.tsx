@@ -4,11 +4,14 @@ import { ChannelIcon } from "../BrandIcons";
 import { InteractiveZenoLogo } from "../InteractiveZenoLogo";
 import type { Locale, ThemeMode } from "../../hooks/usePreferences";
 import type { SiteCopy } from "../../i18n/copy";
+import { cn } from "../../utils/cn";
 
 interface TopbarProps {
   copy: SiteCopy["nav"];
   locale: Locale;
   theme: ThemeMode;
+  /** True while the bar floats over the vermilion hero stage. */
+  immersed: boolean;
   repoUrl: string | null;
   onToggleLocale: () => void;
   onToggleTheme: () => void;
@@ -18,6 +21,7 @@ export function Topbar({
   copy,
   locale,
   theme,
+  immersed,
   repoUrl,
   onToggleLocale,
   onToggleTheme,
@@ -26,7 +30,12 @@ export function Topbar({
   const [poke, setPoke] = useState(0);
 
   return (
-    <header className="topbar-glass sticky top-0 z-40 border-b border-line-subtle/80">
+    <header
+      className={cn(
+        "sticky top-0 z-40 border-b transition-colors duration-200",
+        immersed ? "topbar-immersed border-transparent" : "topbar-glass border-line-subtle/80"
+      )}
+    >
       <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-5 sm:px-8">
         <a
           href="#top"

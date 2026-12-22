@@ -296,6 +296,8 @@ pub struct CreateSessionProposalInput {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub model_options: BTreeMap<String, String>,
+    /// Set when the caller already resolved the model: provider / model / options are stored as given, with this source.
+    pub model_source: Option<&'static str>,
     pub open_app: Option<bool>,
     pub move_todo_to_active: Option<bool>,
     pub reason: String,
@@ -360,6 +362,8 @@ pub struct DraftInput {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub model_options: BTreeMap<String, String>,
+    /// Set when the caller already resolved the model: provider / model / options are stored as given, with this source.
+    pub model_source: Option<&'static str>,
     pub open_app: Option<bool>,
     pub move_todo_to_active: Option<bool>,
     pub design_first: Option<bool>,
@@ -716,8 +720,8 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
     let design_first = input.design_first.unwrap_or(false) || (repo.is_git && repo_requires_design(root, &repo.path));
     // Design §16: a model named by the owner / brain wins; else the task type's default, then the global one.
     let (provider, model) = (non_empty_str(input.provider.as_deref()).map(str::to_string), non_empty_str(input.model.as_deref()).map(str::to_string));
-    let (provider, model, model_options, model_source) = if provider.is_some() || model.is_some() {
-        (provider, model, sanitize_model_options(&input.model_options), task_models::EXPLICIT)
+    let (provider, model, model_options, model_source) = if provider.is_some() || model.is_some() || input.model_source.is_some() {
+        (provider, model, sanitize_model_options(&input.model_options), input.model_source.unwrap_or(task_models::EXPLICIT))
     } else {
         let (sel, source) = task_models::resolve(root, kind, None);
         let (p, m, o) = task_models::parts(sel);
@@ -1188,7 +1192,7 @@ pub fn draft_proposal(root: &Path, input: DraftInput) -> Result<std::result::Res
     let proposal = create_session_proposal(root, CreateSessionProposalInput {
         domain, todo_id, session_id: None, created_by: input.created_by, repo_hint: input.repo_hint,
         title, prompt: task, use_worktree: input.use_worktree, base_ref: input.base_ref, branch: input.branch,
-        provider: input.provider, model: input.model, model_options: input.model_options,
+        provider: input.provider, model: input.model, model_options: input.model_options, model_source: input.model_source,
         open_app: input.open_app, move_todo_to_active: input.move_todo_to_active, reason: input.reason, source_ids,
         design_first: input.design_first, background, acceptance, inputs: input.inputs, workspace_kind: input.workspace_kind, group_id: None, domain_reason: None, spawn: None,
     })?;
@@ -1292,7 +1296,8 @@ pub fn read_design_plan(root: &Path, domain: &str, id: &str) -> Option<String> {
     valid_proposal_id(id).then(|| util::read_text(&design_plan_path(root, domain, id)).ok()).flatten().filter(|t| !t.trim().is_empty())
 }
 fn repo_requires_design(root: &Path, repo_path: &str) -> bool {
-    crate::projects::verify_config_for(root, repo_path).is_some_and(|c| c.require_design_first)
+    // An unreadable policy counts as the stricter one.
+    crate::projects::verify_config_for(root, repo_path).map_or(true, |c| c.is_some_and(|c| c.require_design_first))
 }
 /// Prompt actually sent to the runner (`build_session_prompt`, design §2.1): design-first header + the stored `[任务]` /
 /// `[背景材料]` body, then (task-session cards) the `[参考资料]` block built at dispatch
@@ -2359,14 +2364,20 @@ pub fn followup_session(root: &Path, body: &Value) -> Result<Http> {
             runner_msg.push_str(&prompts::tr(loc, "session.followup_inputs", &[("inputs", &listed)]));
         }
     }
-    let next_model = body.get("model").and_then(|v| {
+    // Only Zeno's own CLI sessions can change model between turns; a card never claims a model its session does not run.
+    let managed = runners::managed_cli::read_meta(root, &session_id)?.is_some();
+    let changed = model_changed(&doc, body);
+    let next_provider = body.get("provider").filter(|_| managed).map(|v| non_empty_value(v).filter(|p| runners::valid_model_token(p)));
+    let next_model = body.get("model").filter(|_| managed).and_then(|v| {
         if v.is_null() { return Some(None); }
         v.as_str().map(|raw| {
             let clean = raw.trim();
             (!clean.is_empty() && runners::valid_model_token(clean)).then(|| clean.to_string())
         })
     });
-    let next_opts = body.get("model_options").filter(|v| v.is_object()).map(parse_model_options_value);
+    let next_opts = body.get("model_options").filter(|v| managed && v.is_object()).map(parse_model_options_value);
+    let next_source = body_model_source(body).filter(|_| managed || !changed)
+        .or_else(|| (managed && changed).then(|| picked_source(next_model.as_ref().map_or(doc.payload.model.is_some(), Option::is_some))));
     if next_model.is_some() || next_opts.is_some() {
         let _ = runners::managed_cli::update_session_model(root, &session_id, next_model.clone(), next_opts.clone());
     }
@@ -2384,13 +2395,22 @@ pub fn followup_session(root: &Path, body: &Value) -> Result<Http> {
     };
     let now = iso_now();
     doc.updated_at = now;
+    if let Some(ref np) = next_provider {
+        doc.payload.provider = np.clone();
+    }
     if let Some(ref nm) = next_model {
         doc.payload.model = nm.clone();
+    }
+    if let Some(source) = next_source {
+        doc.payload.model_source = source.into();
     }
     if let Some(ref no) = next_opts {
         doc.payload.model_options = no.clone();
     }
     if let Some(r) = doc.receipt.as_mut() {
+        if let Some(np) = next_provider {
+            r.provider = np;
+        }
         if let Some(nm) = next_model {
             r.model = nm;
         }
@@ -2614,7 +2634,7 @@ pub fn clone_failed_session(root: &Path, body: &Value) -> Result<Http> {
         created_by: "ask_zeno_retry".into(), repo_hint: payload.repo_path.clone(),
         title: payload.title.clone(), prompt: payload.prompt.clone(),
         use_worktree: Some(payload.use_worktree), base_ref: payload.base_ref.clone(), branch,
-        provider: payload.provider.clone(), model: payload.model.clone(), model_options: payload.model_options.clone(),
+        provider: payload.provider.clone(), model: payload.model.clone(), model_options: payload.model_options.clone(), model_source: None,
         open_app: Some(payload.open_app), move_todo_to_active: Some(payload.move_todo_to_active),
         reason: "从失败或取消的任务会话重新创建；需再次批准后才会启动。".into(),
         source_ids: original.source_ids.clone(), design_first: Some(payload.design_first), background: vec![],
@@ -2828,6 +2848,64 @@ pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
     crate::sessions::send_todo_api(root, body)
 }
 
+/// The latest (or named) started session of a todo whose workspace still exists: what a workbench message continues.
+fn reusable_session(root: &Path, domain: &str, todo_id: &str, proposal_id: Option<&str>) -> Result<Option<ActionProposal>> {
+    let usable = |p: &ActionProposal| p.kind == KIND_TASK_SESSION
+        && p.todo_id.as_deref() == Some(todo_id)
+        && p.status == "executed"
+        && p.receipt.as_ref().is_some_and(|r| r.workspace_reclaimed_at.is_none());
+    if let Some(pid) = proposal_id { return Ok(read_proposal(root, domain, pid)?.filter(usable)); }
+    let mut candidates: Vec<_> = read_domain_proposals(root, domain).into_iter().filter(usable).collect();
+    candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    Ok(candidates.into_iter().next())
+}
+
+/// `(provider, model)` a session runs: the receipt, else the card.
+fn session_model(doc: &ActionProposal) -> (Option<String>, Option<String>) {
+    let r = doc.receipt.as_ref();
+    let pick = |receipt: Option<&String>, card: Option<&String>| non_empty_str(receipt.map(String::as_str)).or_else(|| non_empty_str(card.map(String::as_str))).map(str::to_string);
+    (pick(r.and_then(|r| r.provider.as_ref()), doc.payload.provider.as_ref()), pick(r.and_then(|r| r.model.as_ref()), doc.payload.model.as_ref()))
+}
+
+/// Whether a message names another provider / model / options than its session runs. Absent keys are unchanged; the
+/// console sends back what the receipt (else the card) shows, and only the first model option.
+fn model_changed(doc: &ActionProposal, body: &Value) -> bool {
+    let (provider, model) = session_model(doc);
+    let differs = |key: &str, current: &Option<String>, card: &Option<String>| body.get(key).map(non_empty_value).is_some_and(|v| v != *current && v != *card);
+    differs("provider", &provider, &doc.payload.provider) || differs("model", &model, &doc.payload.model)
+        || body.get("model_options").filter(|v| v.is_object()).map(parse_model_options_value)
+            .is_some_and(|o| o != doc.payload.model_options && !o.iter().eq(doc.payload.model_options.iter().take(1)))
+}
+
+fn picked_source(has_model: bool) -> &'static str { if has_model { task_models::EXPLICIT } else { task_models::RUNNER_DEFAULT } }
+/// The source [`with_default_model`] resolved for this message, if it did.
+fn body_model_source(body: &Value) -> Option<&'static str> {
+    let raw = s(&body["model_source"]);
+    [task_models::TYPE_DEFAULT, task_models::GLOBAL_DEFAULT, task_models::RUNNER_DEFAULT].into_iter().find(|k| *k == raw)
+}
+
+/// Replaces `follow_default: true` with the default of the message's target workspace on the active runner
+/// (`runner_id` / `provider` / `model` / `model_options` + internal `model_source`), so a queued message keeps it.
+pub(crate) fn with_default_model(root: &Path, domain: &str, todo_id: &str, body: &Value) -> Result<Value> {
+    let mut out = body.clone();
+    let Some(obj) = out.as_object_mut() else { return Ok(out) };
+    obj.shift_remove("model_source");
+    if obj.shift_remove("follow_default") != Some(json!(true)) { return Ok(out); }
+    let asked = non_empty_value(&body["workspace_kind"]).and_then(|k| task_session::normalize_kind(&k));
+    let kind = if asked == Some(SESSION_DIR) { SESSION_DIR }
+        else if let Some(repo) = non_empty_value(&body["repo"]) {
+            projects::resolve_any_repo(root, domain, &repo).map_or(task_session::REPO, |r| kind_of(&r, body["use_worktree"] != false))
+        } else {
+            reusable_session(root, domain, todo_id, non_empty_value(&body["proposal_id"]).as_deref())?.map(|p| p.payload.kind()).or(asked).unwrap_or(SESSION_DIR)
+        };
+    let (sel, source) = task_models::resolve(root, kind, None);
+    let (provider, model, options) = task_models::parts(sel);
+    for (k, v) in [("runner_id", json!(runners::active_runner_id(root))), ("provider", json!(provider)), ("model", json!(model)), ("model_options", json!(options)), ("model_source", json!(source))] {
+        obj.insert(k.into(), v);
+    }
+    Ok(out)
+}
+
 /// Direct start/follow-up dispatcher invoked when `(domain, todo_id)` has no active turn (or after an explicit
 /// `interrupt: true` stop or queue pop). Continues the todo's active/executed
 /// runner session via [`followup_session`] when one exists (and neither runner nor workspace mode changed),
@@ -2836,11 +2914,11 @@ pub fn todo_ade_send(root: &Path, body: &Value) -> Result<Http> {
 /// Todo workbench repo choice across workspaces (design lightweight-workspaces §3.1): never refused (the owner picked
 /// the repo; approval is the gate), only flagged when a strict todo targets another strict workspace's repo, or a
 /// default-pool / normal todo targets a strict workspace's repo. `code`: `cross_strict` / `pool_to_strict` /
-/// `ambiguous_owner` / `owner_unknown` (sources.json unreadable); the console renders its own localized notice, `message` is the server-locale fallback.
+/// `ambiguous_owner` / `owner_unknown` (repos.json / sources.json unreadable); the console renders its own localized notice, `message` is the server-locale fallback.
 fn workspace_warning(root: &Path, loc: Locale, todo_domain: &str, repo_path: &str) -> Option<Value> {
     let reg = Todos::new(root).registry().ok()?;
     let todo_strict = reg.domains.iter().any(|d| d.id == todo_domain && d.isolation == crate::config::Isolation::Strict);
-    // Ownership that cannot be determined (sources.json unreadable) is flagged on its own, never read as "no owner".
+    // Ownership that cannot be determined (repos.json / sources.json unreadable) is flagged on its own, never read as "no owner".
     let unknown = projects::strict_owned_paths(root, &reg).is_err();
     let (code, owner) = match projects::strict_owner_of(root, repo_path) {
         _ if unknown => ("owner_unknown", String::new()),
@@ -2852,11 +2930,11 @@ fn workspace_warning(root: &Path, loc: Locale, todo_domain: &str, repo_path: &st
     let message = match (loc, code) {
         (Locale::En, "cross_strict") => format!("This todo belongs to isolated workspace `{todo_domain}`, but the repository belongs to isolated workspace `{owner}`. Started anyway; mind cross-workspace leaks."),
         (Locale::En, "pool_to_strict") => format!("The repository belongs to isolated workspace `{owner}` while this todo is in `{todo_domain}`. Started anyway; consider moving the todo to `{owner}`."),
-        (Locale::En, "owner_unknown") => "Could not tell whether the repository belongs to an isolated workspace (the source configuration is unreadable). Started anyway; mind cross-workspace leaks.".into(),
+        (Locale::En, "owner_unknown") => "Could not tell whether the repository belongs to an isolated workspace (the repository list or the source configuration is unreadable). Started anyway; mind cross-workspace leaks.".into(),
         (Locale::En, _) => "The repository is registered to several isolated workspaces. Started anyway; mind cross-workspace leaks.".into(),
         (_, "cross_strict") => format!("该待办属于隔离工作区「{todo_domain}」，所选仓库却属于隔离工作区「{owner}」。已照常启动，请留意跨工作区串域。"),
         (_, "pool_to_strict") => format!("所选仓库属于隔离工作区「{owner}」，该待办位于「{todo_domain}」。已照常启动，建议把待办归入「{owner}」。"),
-        (_, "owner_unknown") => "数据源配置无法读取，无法判定所选仓库是否属于隔离工作区。已照常启动，请留意跨工作区串域。".into(),
+        (_, "owner_unknown") => "本地仓库登记或数据源配置无法读取，无法判定所选仓库是否属于隔离工作区。已照常启动，请留意跨工作区串域。".into(),
         _ => "所选仓库同时登记在多个隔离工作区名下。已照常启动，请留意跨工作区串域。".into(),
     };
     Some(json!({"code": code, "todo_domain": todo_domain, "repo_workspace": owner, "repo_path": repo_path, "message": message}))
@@ -2903,28 +2981,14 @@ pub fn todo_ade_send_direct(root: &Path, body: &Value) -> Result<Http> {
     let mut prev_exact_inputs: Option<Vec<InputRef>> = None;
 
     let explicit_pid = non_empty_value(&body["proposal_id"]);
-    let reusable = if let Some(pid) = explicit_pid {
-        read_proposal(root, &domain, &pid)?.filter(|p| {
-            p.kind == KIND_TASK_SESSION
-                && p.todo_id.as_deref() == Some(todo_id.as_str())
-                && p.status == "executed"
-                && p.receipt.as_ref().is_some_and(|r| r.workspace_reclaimed_at.is_none())
-        })
-    } else {
-        let mut candidates: Vec<_> = read_domain_proposals(root, &domain).into_iter()
-            .filter(|p| {
-                p.kind == KIND_TASK_SESSION
-                    && p.todo_id.as_deref() == Some(todo_id.as_str())
-                    && p.status == "executed"
-                    && p.receipt.as_ref().is_some_and(|r| r.workspace_reclaimed_at.is_none())
-            })
-            .collect();
-        candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        candidates.into_iter().next()
-    };
+    let reusable = reusable_session(root, &domain, &todo_id, explicit_pid.as_deref())?;
     let explicit_ws_kind = non_empty_value(&body["workspace_kind"]);
     let explicit_repo = non_empty_value(&body["repo"]);
     let mut workspace_switched = false;
+    let mut runner_id = non_empty_value(&body["runner_id"]);
+    let (mut provider, mut model) = (non_empty_value(&body["provider"]), non_empty_value(&body["model"]));
+    let mut model_options = parse_model_options_value(&body["model_options"]);
+    let mut model_source = body_model_source(body);
 
     if let Some(existing) = reusable {
         let req_runner = non_empty_value(&body["runner_id"]);
@@ -2939,14 +3003,27 @@ pub fn todo_ade_send_direct(root: &Path, body: &Value) -> Result<Http> {
         } else {
             false
         };
-        if !runner_changed && !ws_changed {
+        // An external session keeps the model it started with, so another one needs a new session (with carried context).
+        let model_switched = !runner_changed && cur_runner.starts_with("external:") && model_changed(&existing, body);
+        if !runner_changed && !ws_changed && !model_switched {
             let mut follow_body = json!({"domain": domain, "id": existing.id, "message": s(&body["message"])});
-            if let Some(m) = body.get("model") { follow_body["model"] = m.clone(); }
-            if let Some(mo) = body.get("model_options") { follow_body["model_options"] = mo.clone(); }
+            for k in ["provider", "model", "model_options", "model_source"] {
+                if let Some(v) = body.get(k) { follow_body[k] = v.clone(); }
+            }
             if let Some(inp) = body.get("inputs").or_else(|| body.get("extra_inputs")) {
                 follow_body["inputs"] = inp.clone();
             }
             return followup_session(root, &follow_body);
+        }
+        if model_switched {
+            // Keys the message leaves out keep the session's values (options belong to a model, so not across models).
+            let (cur_provider, cur_model) = session_model(&existing);
+            runner_id = Some(cur_runner.to_string());
+            if body.get("model").is_none() { model = cur_model.clone(); }
+            if body.get("provider").is_none() { provider = cur_provider; }
+            if model.is_none() { provider = None; }
+            if body.get("model_options").is_none() && model == cur_model { model_options = existing.payload.model_options.clone(); }
+            model_source = model_source.or(Some(picked_source(model.is_some())));
         }
         workspace_switched = ws_changed;
         // Switching runners or escalating/changing workspace mid-thread: preserve the previous session's exact input
@@ -3021,9 +3098,7 @@ pub fn todo_ade_send_direct(root: &Path, body: &Value) -> Result<Http> {
         use_worktree: body["use_worktree"].as_bool(),
         base_ref: non_empty_value(&body["base_ref"]),
         branch: non_empty_value(&body["branch"]),
-        provider: non_empty_value(&body["provider"]),
-        model: non_empty_value(&body["model"]),
-        model_options: parse_model_options_value(&body["model_options"]),
+        provider, model, model_options, model_source,
         open_app: Some(false),
         move_todo_to_active: Some(true),
         design_first: Some(body["design_first"] == true),
@@ -3087,7 +3162,7 @@ pub fn todo_ade_send_direct(root: &Path, body: &Value) -> Result<Http> {
             "domain": domain,
             "id": proposal.id,
             "expected_hash": proposal.content_hash,
-            "runner_id": body["runner_id"],
+            "runner_id": runner_id,
             "display_prompt": display_prompt,
             "reuse_worktree_path": reuse_wt_val,
             "reuse_branch": reuse_br_val,
@@ -3125,7 +3200,7 @@ mod tests {
         let repo = tmp.path().join("code/service-a");
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        fs::write(tmp.path().join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"service-a\"\n        path: \"{}\"\n        keywords: [\"service-a\", \"auth\"]\n", repo.display())).unwrap();
+        crate::testkit::write_repos(tmp.path(), serde_json::json!([{"workspace": "work", "name": "service-a", "path": repo.to_string_lossy(), "keywords": ["service-a", "auth"]}]));
         tmp
     }
     fn set_runner(r: &Path, name: &str, body: &str) {
@@ -3295,7 +3370,10 @@ mod tests {
         let r = tmp.path();
         let (repo, lab) = (r.join("code/service-a"), r.join("code/lab-engine"));
         for d in [&repo, &lab] { fs::create_dir_all(d.join(".git")).unwrap(); }
-        fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"service-a\"\n        path: \"{}\"\n  lab:\n    active_projects:\n      - name: \"lab-engine\"\n        path: \"{}\"\n", repo.display(), lab.display())).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([
+            {"workspace": "work", "name": "service-a", "path": repo.to_string_lossy()},
+            {"workspace": "lab", "name": "lab-engine", "path": lab.to_string_lossy()},
+        ]));
         let inp = |by: &str| CreateSessionProposalInput { repo_hint: "lab-engine".into(), ..mk_in(by, "Fix auth timeout", "Port the retry logic from lab-engine into service-a.") };
         for by in ["ask_zeno", CREATED_BY_AUTO_TRIAGE, CREATED_BY_DETAIL_PANE] {
             let p = create_session_proposal(r, inp(by)).unwrap();
@@ -3309,7 +3387,11 @@ mod tests {
         let r = tmp.path();
         let (repo, lab, blog) = (r.join("code/service-a"), r.join("code/lab-engine"), r.join("code/blog"));
         for d in [&repo, &lab, &blog] { fs::create_dir_all(d.join(".git")).unwrap(); fs::write(d.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap(); }
-        fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"service-a\"\n        path: \"{}\"\n  lab:\n    active_projects:\n      - name: \"lab-engine\"\n        path: \"{}\"\n  personal:\n    active_projects:\n      - name: \"blog\"\n        path: \"{}\"\n", repo.display(), lab.display(), blog.display())).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([
+            {"workspace": "work", "name": "service-a", "path": repo.to_string_lossy()},
+            {"workspace": "lab", "name": "lab-engine", "path": lab.to_string_lossy()},
+            {"workspace": "personal", "name": "blog", "path": blog.to_string_lossy()},
+        ]));
         set_capture_runner(r, "fake-warn-runner.sh", &r.join("warn-start.json"), r#"{"session_id":"sess-warn-1","title":"t"}"#);
         let send = |dom: &str, repo_hint: &Path| {
             let tid = s(&Todos::new(r).add(dom, "triage", "P1", &format!("修复 {}", repo_hint.display()), &json!({})).unwrap()["todo"]["id"]);
@@ -3550,8 +3632,9 @@ mod tests {
         let tmp = setup_repo(); let r = tmp.path();
         let side_repo = r.join("code/side-web");
         fs::create_dir_all(side_repo.join(".git")).unwrap();
-        let yaml = util::read_text(&r.join("config/projects.yaml")).unwrap();
-        fs::write(r.join("config/projects.yaml"), format!("{yaml}  side:\n    active_projects:\n      - name: \"side-web\"\n        path: \"{}\"\n", side_repo.display())).unwrap();
+        let mut repos = util::read_json(&r.join(projects::REPOS_FILE))["repos"].clone();
+        repos.as_array_mut().unwrap().push(json!({"workspace": "side", "name": "side-web", "path": side_repo.to_string_lossy()}));
+        crate::testkit::write_repos(r, repos);
         let cross = create_session_proposal(r, CreateSessionProposalInput { repo_hint: "side-web".into(), ..mk_in("ask_zeno", "Fix layout", "Fix the header layout.") }).unwrap();
         assert!(cross.domain == "work" && cross.payload.repo_name == "side-web" && cross.payload.use_worktree);
         let plain = r.join("notes/plain-dir");
@@ -3562,7 +3645,7 @@ mod tests {
         assert!(missing.unwrap_err().contains("未找到"));
         let auto_cross = create_session_proposal(r, CreateSessionProposalInput { repo_hint: String::new(), domain: "side".into(), ..mk_in(CREATED_BY_DETAIL_PANE, "Tune auth", "service-a auth retry") }).unwrap();
         assert_eq!(auto_cross.payload.repo_name, "service-a");
-        fs::write(r.join("config/projects.yaml"), "domains: {}\n").unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([]));
         let scratch = create_session_proposal(r, CreateSessionProposalInput { repo_hint: String::new(), ..mk_in("ask_zeno", "Research", "Compare vendors.") }).unwrap();
         let card_dir = projects::session_workspace_dir(r, "work", &scratch.id);
         assert!(scratch.payload.kind() == SESSION_DIR && !scratch.payload.use_worktree && Path::new(&scratch.payload.repo_path) == card_dir);

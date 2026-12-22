@@ -84,7 +84,8 @@ pub fn chat_binary(root: &Path, cfg: &BrainConfig, provider: &str) -> Option<Pat
     match provider {
         "codex" => crate::runners::codex::find_binary(root).ok(),
         "opencode" => crate::runners::opencode::find_binary(root).ok(),
-        _ => resolve_binary(root, spec(provider)?.default_binary),
+        "agy" => crate::runners::agy::find_binary(root).ok(),
+        _ => crate::runners::claude::find_binary(root).ok(),
     }
 }
 
@@ -2481,10 +2482,7 @@ mod tests {
         let unregistered = tempfile::tempdir().unwrap();
         let in_root = r.join("state/secret_dir");
         std::fs::create_dir_all(&in_root).unwrap();
-        std::fs::write(
-            r.join("config/projects.yaml"),
-            format!("domains:\n  work:\n    active_projects:\n      - name: \"secret-work\"\n        path: \"{}\"\n", other_repo.path().display()),
-        ).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([{"workspace": "work", "name": "secret-work", "path": other_repo.path().to_string_lossy()}]));
 
         let access = chat_turn_access_with_extra(
             r, "personal", &ChatImages::default(),

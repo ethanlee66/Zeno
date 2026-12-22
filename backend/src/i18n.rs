@@ -249,8 +249,8 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("card.hook.sub", "入站 Webhook · {domain}", "Inbound webhook · {domain}"),
     ("card.hook.footer", "已同步写入 Zeno 主会话，可直接在此回复追问或排查。", "Also posted to the Zeno main session — reply here to follow up or investigate."),
     ("card.test.title", "Zeno 飞书私人助理已连通", "Zeno Feishu assistant connected"),
-    ("card.test.body", "这条测试卡片来自本机 Zeno Rust 后端。\n\n- 直接在单聊里发送消息即可接入 **Zeno 长期主会话**（支持全域名问答与待办读写）\n- 输入 `/today`、`/status`、`/tasks` 可零 Token 速查今日队列\n- 15 分钟提醒与任务会话卡片会推送至此，支持卡片按钮一键审批",
-        "This test card comes from the Zeno Rust backend on this machine.\n\n- Send a direct message to talk to the **Zeno main session** (questions and todos across all domains)\n- Use `/today`, `/status`, `/tasks` for zero-token quick views of today's queue\n- 15-minute reminders and task session cards are pushed here, with one-tap approval buttons"),
+    ("card.test.body", "这条测试卡片来自本机 Zeno Rust 后端。\n\n- 直接在单聊里发送消息即可接入 **Zeno 长期主会话**（支持全域名问答与待办读写）\n- 输入 `/today`、`/status`、`/tasks` 可速查今日队列\n- 15 分钟提醒与任务会话卡片会推送至此，支持卡片按钮一键审批",
+        "This test card comes from the Zeno Rust backend on this machine.\n\n- Send a direct message to talk to the **Zeno main session** (questions and todos across all domains)\n- Use `/today`, `/status`, `/tasks` for quick views of today's queue\n- 15-minute reminders and task session cards are pushed here, with one-tap approval buttons"),
 
     // Feishu bot replies.
     ("bot.all_domains", "全域视角", "All domains"),
@@ -265,8 +265,8 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("bot.today.triage_empty", "**待你拍板**：当前清空 ✨", "**Needs your decision**: all clear ✨"),
     ("bot.today.active", "进行中 / 高优", "In progress / high priority"),
     ("bot.today.pending_sessions", "**待审批任务会话**：{n} 张（发送 `/tasks` 查看并审批）", "**Task sessions awaiting approval**: {n} (send `/tasks` to review)"),
-    ("bot.help", "直接发任意问题即可接入 **Zeno 长期主会话**（桌面端与手机飞书共享上下文）。\n\n**零 Token 快捷指令**：\n- `/today`：今日待拍板与高优待办速览\n- `/status`：各域待办与任务会话数量\n- `/tasks`：把所有待审批任务会话推送到这里审批\n- `/evo`：把所有待审批记忆/Skill 进化提案推送到这里审批\n- `/domain <域|all> [问题]`：切换聚焦域或带域直接提问（可用域：{domains}）\n- `/zeno` `/eng` `/concierge` + 问题：按需切换 Zeno / 研发顾问 / 个人管家角色\n- `/help`：显示本说明",
-        "Send any question to reach the **Zeno main session** (context is shared between desktop and Feishu).\n\n**Zero-token commands**:\n- `/today`: today's decisions and high-priority todos\n- `/status`: todo and task session counts per domain\n- `/tasks`: push every task session awaiting approval here\n- `/evo`: push every pending memory / skill proposal here\n- `/domain <domain|all> [question]`: switch focus or ask within a domain (domains: {domains})\n- `/zeno` `/eng` `/concierge` + question: switch between Zeno / engineering advisor / concierge personas\n- `/help`: show this help"),
+    ("bot.help", "直接发任意问题即可接入 **Zeno 长期主会话**（桌面端与手机飞书共享上下文）。\n\n**快捷指令**：\n- `/today`：今日待拍板与高优待办速览\n- `/status`：各域待办与任务会话数量\n- `/tasks`：把所有待审批任务会话推送到这里审批\n- `/evo`：把所有待审批记忆/Skill 进化提案推送到这里审批\n- `/domain <域|all> [问题]`：切换聚焦域或带域直接提问（可用域：{domains}）\n- `/zeno` `/eng` `/concierge` + 问题：按需切换 Zeno / 研发顾问 / 个人管家角色\n- `/help`：显示本说明",
+        "Send any question to reach the **Zeno main session** (context is shared between desktop and Feishu).\n\n**Quick commands**:\n- `/today`: today's decisions and high-priority todos\n- `/status`: todo and task session counts per domain\n- `/tasks`: push every task session awaiting approval here\n- `/evo`: push every pending memory / skill proposal here\n- `/domain <domain|all> [question]`: switch focus or ask within a domain (domains: {domains})\n- `/zeno` `/eng` `/concierge` + question: switch between Zeno / engineering advisor / concierge personas\n- `/help`: show this help"),
     ("bot.title", "Zeno 私人助理", "Zeno assistant"),
     ("bot.text_only", "目前仅支持文字消息，请直接发送文字问题或指令（发送 `/help` 查看说明）。", "Only text messages are supported — send a question or command (`/help` for help)."),
     ("bot.help.title", "Zeno 私人助理指令", "Zeno assistant commands"),

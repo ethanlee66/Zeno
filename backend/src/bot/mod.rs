@@ -66,7 +66,7 @@ fn push_feishu_profiles(val: &Value, loc: &str, out: &mut Vec<(String, String)>)
     else if let Some(arr) = val.as_array() { arr.iter().for_each(|v| push_feishu_profiles(v, loc, out)); }
 }
 
-/// Every lark-cli profile used by a domain collector (`sources.json`) or realtime stream (`events.json`).
+/// Every lark-cli profile used by a domain collector (`sources.json`); its realtime streams run on the same profile.
 fn collector_feishu_profiles(root: &Path) -> Vec<(String, String)> {
     let mut out = vec![];
     let sources = util::read_json_opt(&root.join("config/sources.json")).ok().flatten().unwrap_or(Value::Null);
@@ -76,15 +76,10 @@ fn collector_feishu_profiles(root: &Path) -> Vec<(String, String)> {
             push_feishu_profiles(col, &format!("sources.json 域「{dom}」的 {key} 采集器"), &mut out);
         }
     }
-    let events = util::read_json_opt(&root.join("config/events.json")).ok().flatten().unwrap_or(Value::Null);
-    for (i, spec) in events["feishu_streams"].as_array().into_iter().flatten().enumerate() {
-        let dom = spec["domain"].as_str().unwrap_or("?");
-        push_feishu_profiles(spec, &format!("events.json feishu_streams[{i}]（域「{dom}」）"), &mut out);
-    }
     out
 }
 
-/// Returns a reason when `profile` is shared with any domain collector / realtime stream.
+/// Returns a reason when `profile` is shared with any domain collector (and so its realtime streams).
 pub fn profile_conflict(root: &Path, profile: &str) -> Option<String> {
     let profile = profile.trim();
     if profile.is_empty() { return None; }
@@ -329,13 +324,13 @@ mod tests {
     }
 
     #[test]
-    fn profile_conflict_blocks_collector_and_stream_profiles() {
+    fn profile_conflict_blocks_collector_profiles() {
         let root = util::test_root();
-        util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "work-feishu", "kind": "feishu", "workspace": "work", "config": {"profile": "work_app"}}]})).unwrap();
-        util::write_json(&root.path().join("config/events.json"), &json!({"feishu_streams": [{"domain": "work", "profile": "stream_app", "event_key": "im.message.receive_v1"}]})).unwrap();
+        util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [{"id": "work-feishu", "kind": "feishu", "workspace": "work", "config": {"profile": "work_app"}},
+            {"id": "lab-feishu", "kind": "feishu", "workspace": "lab", "config": {"profile": "stream_app", "streams": [{"event_key": "im.message.receive_v1", "enabled": true}]}}]})).unwrap();
         assert!(profile_conflict(root.path(), "personal_bot").is_none() && profile_conflict(root.path(), "").is_none());
         assert!(profile_conflict(root.path(), "work_app").unwrap().contains("sources.json"));
-        assert!(profile_conflict(root.path(), " stream_app ").unwrap().contains("feishu_streams[0]"));
+        assert!(profile_conflict(root.path(), " stream_app ").unwrap().contains("sources.json"));
         assert_eq!(save_config_api(root.path(), &json!({"enabled": true, "feishu": {"profile": "stream_app", "owner_open_id": "ou_test_owner"}})).unwrap().0, 400);
         assert_eq!(save_config_api(root.path(), &json!({"enabled": false, "feishu": {"profile": "stream_app", "owner_open_id": "ou_test_owner"}})).unwrap().0, 200);
         assert_eq!(test_push_api(root.path()).unwrap().0, 400);

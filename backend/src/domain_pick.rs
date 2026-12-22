@@ -28,7 +28,7 @@ pub fn infer(root: &Path, todo_id: Option<&str>, repo: &str, texts: &[&[&str]]) 
     if let Some(tid) = todo_id.map(str::trim).filter(|t| !t.is_empty()) && let Some(d) = todo_domain(root, tid)? {
         return Ok(Picked { reason: i18n::t(root, "domain_pick.todo", &[("todo", tid), ("label", &label(&d))]), domain: d });
     }
-    if let Some(d) = projects::registered_repo_domain(root, repo) {
+    if let Some(d) = projects::registered_repo_domain(root, repo)? {
         return Ok(Picked { reason: i18n::t(root, "domain_pick.repo", &[("repo", repo.trim()), ("label", &label(&d))]), domain: d });
     }
     for group in texts {

@@ -15,7 +15,7 @@ const settings = {
   sections: {
     general: "General",
     sources: "Sources",
-    workspaces: "Isolated workspaces",
+    sourcesMulti: "Sources & workspaces",
     brain: "AI engine",
     bot: "Private bot",
     coding: "Task sessions",

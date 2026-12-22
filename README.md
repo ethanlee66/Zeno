@@ -6,7 +6,7 @@
 
 **A local-first personal agent — don't just track todos, get the work done right inside them.**
 
-Pull chat, mail, and Git signals onto your machine — one zero-config space by default, isolated workspaces only where you need a firewall — distill noise into todos with zero-token prescreening, and work right inside any todo to inspect context, edit code in on-demand Git worktrees, run tests, preview files, and draft replies — keeping every external action behind your explicit approval.
+Pull chat, mail, and Git signals onto your machine — one zero-config space by default, isolated workspaces only where you need a firewall — distill noise into todos with local rules, and work right inside any todo to inspect context, edit code in on-demand Git worktrees, run tests, preview files, and draft replies — keeping every external action behind your explicit approval.
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0 License" /></a>
@@ -14,6 +14,10 @@ Pull chat, mail, and Git signals onto your machine — one zero-config space by 
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5_22.19-339933.svg?style=flat-square&logo=node.js&logoColor=white" alt="Node.js >= 22.19" />
   <img src="https://img.shields.io/badge/Platform-macOS_%7C_Windows_%7C_Linux-lightgrey.svg?style=flat-square" alt="Platform: macOS, Windows, Linux" />
   <img src="https://img.shields.io/badge/MCP-stdio_%26_HTTP-6E56CF.svg?style=flat-square" alt="MCP Ready" />
+</p>
+
+<p>
+  🌐 <strong>Website: <a href="https://ethanlee66.github.io/Zeno/">ethanlee66.github.io/Zeno</a></strong>
 </p>
 
 <p>
@@ -79,7 +83,7 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
       <p>Triage, chat, and run tasks via <strong>Claude Code (<code>claude</code>), Antigravity (<code>agy</code>), Codex CLI (<code>codex</code>), OpenCode (<code>opencode</code>), Fast Brain (<code>fast</code>)</strong>, or <a href="docs/coding-runners.md"><code>zeno-runner-v1</code> external plugins</a> — with mid-thread engine/model switching, per-runner default models, and sandbox vs. full-access controls.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>⚡ Sources &amp; Zero-Token Prescreen</h3>
+      <h3>⚡ Sources &amp; Local Prescreen</h3>
       <p>Every source is a connection in <strong>Settings → Sources</strong> — several GitHub / GitLab / CNB / DingTalk connections per workspace, plus WeChat routing rules by chat name. Local rules, file watch, and event streams (Feishu, WeCom WebSocket, DingTalk, WeChat, Git, Mail) wake your AI only when new signals arrive, distilling noise into Markdown todos with untruncated thread history and attachments.</p>
     </td>
   </tr>
@@ -121,7 +125,7 @@ Grab the latest build from **[GitHub Releases](../../releases)** — no source c
   .\bin\zeno-server.exe --demo
   ```
 
-On first launch, confirm your [separate data folder](docs/configuration.md) (default `~/ZenoData`), then pick a detected local AI CLI (such as Claude Code or `agy`) or configure **Fast Brain** inline (presets for DeepSeek, OpenRouter, OpenAI, Anthropic, Gemini, and local Ollama — API keys go straight to the system credential store; see [docs/ai-engines.md](docs/ai-engines.md)). No workspace setup is needed: everything starts in one default space. Zeno then opens **Ask Zeno** so you can connect sources, add WeChat routing rules, and create isolated workspaces through conversation (rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), or configure everything manually anytime in **Settings → Sources**, **Settings → Isolated workspaces**, and **Settings → AI engine**. `lark-cli` / `wecom-cli` are only needed if you enable Feishu or WeCom.
+On first launch, confirm your [separate data folder](docs/configuration.md) (default `~/ZenoData`), then pick a detected local AI CLI (such as Claude Code or `agy`) or configure **Fast Brain** inline (presets for DeepSeek, OpenRouter, OpenAI, Anthropic, Gemini, and local Ollama — API keys go straight to the system credential store; see [docs/ai-engines.md](docs/ai-engines.md)). No workspace setup is needed: everything starts in one default space. Zeno then opens **Ask Zeno** so you can connect sources, add WeChat routing rules, and create isolated workspaces through conversation (rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), or configure everything manually anytime in **Settings → Sources** (sources and isolated workspaces) and **Settings → AI engine**. `lark-cli` / `wecom-cli` are only needed if you enable Feishu or WeCom.
 
 ### 2. Build from Source
 
@@ -184,7 +188,7 @@ flowchart LR
     end
 
     subgraph Local["Your Machine (Local-First)"]
-        C["zeno-sync & Event Router<br/>(0-Token Prescreen)"]
+        C["zeno-sync & Event Router<br/>(Local Prescreen)"]
         D[("Isolated Data Root<br/>~/ZenoData<br/>inbox/ · todos/ · memory/")]
         V[("Local Obsidian Vaults<br/>(shared or per-workspace · optional)")]
         M["Local MCP Server<br/>(zeno-mcp · workspace guard)"]

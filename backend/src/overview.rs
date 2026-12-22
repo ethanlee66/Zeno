@@ -152,7 +152,7 @@ pub fn build(api: &Api) -> Result<Value> {
         let alerts: Vec<_> = array(&m.get("alerts").cloned().unwrap_or(Value::Null)).iter().filter(|a| a.is_object()).cloned().collect();
         m.insert("alerts".into(), json!(alerts));
     }
-    let (pub_ev, schedules) = events_config(root);
+    let (pub_ev, schedules) = events_config(root, &reg);
     let merge_hints = crate::merge_watch::public_hints(root, &todos);
     let todo_workbenches = workbench_summaries(root, &reg, &todos);
     Ok(json!({
@@ -169,12 +169,14 @@ pub fn build(api: &Api) -> Result<Value> {
     }))
 }
 
-/// Public view of `config/events.json` (defaults for missing keys) and its schedules.
-fn events_config(root: &Path) -> (Value, Value) {
+/// Public view of `config/events.json` (defaults for missing keys) and its schedules; `feishu_streams` lists the
+/// realtime streams of every Feishu connection.
+fn events_config(root: &Path, reg: &crate::config::Domains) -> (Value, Value) {
     let events = util::read_json(&root.join("config/events.json"));
     let schedules = crate::events::schedules::schedules(&events);
-    let mut pub_ev = json!({"scheduled_task_id":"","local_debounce_seconds":15,"coalesce_window_seconds":180,"catchup":{},"triage_prescreen":{},"feishu_streams":[]});
+    let mut pub_ev = json!({"scheduled_task_id":"","local_debounce_seconds":15,"coalesce_window_seconds":180,"catchup":{},"triage_prescreen":{}});
     for (k, v) in pub_ev.as_object_mut().unwrap() { if let Some(ev) = events.get(k) { *v = ev.clone(); } }
+    pub_ev["feishu_streams"] = json!(crate::events::stream::public_rows(root, reg));
     pub_ev["schedules"] = schedules.clone();
     (pub_ev, schedules)
 }
@@ -237,6 +239,24 @@ fn workbench_summaries(root: &Path, reg: &crate::config::Domains, todos: &Value)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feishu_streams_are_listed_from_the_connections() {
+        let root = crate::testkit::root_with_domains(json!([{"id": "work", "is_default": true}, {"id": "side"}]));
+        let r = root.path();
+        // A leftover list in events.json is not read.
+        util::write_json(&r.join("config/events.json"), &json!({"feishu_streams": [{"enabled": true, "domain": "work", "profile": "old", "event_key": "old.event_v1"}]})).unwrap();
+        util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [
+            {"id": "work-fs", "kind": "feishu", "enabled": true, "config": {"profile": "corp", "streams": [
+                {"event_key": "im.message.receive_v1", "as": "bot", "enabled": true, "note": "n"}, {"event_key": "vc.note.generated_v1", "enabled": false}]}},
+            {"id": "side-fs", "kind": "feishu", "workspace": "side", "enabled": false, "config": {"profile": "alt", "streams": [{"event_key": "im.message.receive_v1", "enabled": true}]}},
+        ]})).unwrap();
+        assert_eq!(build(&Api::new(r)).unwrap()["events_config"]["feishu_streams"], json!([
+            {"enabled": true, "domain": "work", "profile": "corp", "event_key": "im.message.receive_v1", "as": "bot", "note": "n"},
+            {"enabled": false, "domain": "work", "profile": "corp", "event_key": "vc.note.generated_v1", "as": "auto", "note": ""},
+            {"enabled": false, "domain": "side", "profile": "alt", "event_key": "im.message.receive_v1", "as": "auto", "note": ""},
+        ]));
+    }
 
     #[test]
     fn extra_connections_sit_beside_the_primary_channel_keys() {

@@ -72,7 +72,6 @@ pub fn save(root: &Path, body: &Value) -> Result<Http> {
     if path.is_file() {
         let (_, prev) = load_current(root)?;
         if raw.get("chat_permission_mode").is_none() { cfg.chat_permission_mode = prev.chat_permission_mode; }
-        if raw.get("chat_providers").is_none() { cfg.chat_providers = prev.chat_providers; }
         if raw.get("single_shot_triage").is_none() { cfg.single_shot_triage = prev.single_shot_triage; }
         if raw.get("triage_effort").is_none() { cfg.triage_effort = prev.triage_effort; }
         if raw.get("triage_reuse_session").is_none() { cfg.triage_reuse_session = prev.triage_reuse_session; }
@@ -129,6 +128,7 @@ mod tests {
     #[test]
     fn chat_permissions_round_trip_and_legacy_saves_preserve_them() {
         let root = util::test_root();
+        crate::testkit::hide_builtin_clis(root.path());
         let (_, init) = get(root.path()).unwrap();
         assert_eq!((&init["config"]["chat_permission_mode"], &init["schema"]["chat_permission_modes"][0]["id"], &init["schema"]["chat_permission_modes"][2]["id"]), (&json!("full_access"), &json!("sandbox"), &json!("full_access")));
         for bad in [json!("auto"), json!(true), Value::Null] {
@@ -148,19 +148,6 @@ mod tests {
         assert_eq!(save(root.path(), &json!({"expected_version": saved["version"], "config": {"chat_permission_mode": "review"}})).unwrap().0, 409);
         let (code, rev) = save(root.path(), &json!({"expected_version": legacy["version"], "config": {"chat_permission_mode": "review"}})).unwrap();
         assert_eq!((code, &rev["config"]["chat_permission_mode"]), (200, &json!("review")));
-    }
-
-    #[test]
-    fn chat_provider_allowlist_validates_and_survives_legacy_saves() {
-        let root = util::test_root();
-        assert_eq!(save(root.path(), &json!({"config": {"chat_providers": ["custom"]}})).unwrap().0, 400);
-        assert_eq!(save(root.path(), &json!({"config": {"chat_providers": ["external:bad/name"]}})).unwrap().0, 400);
-        let (code, saved) = save(root.path(), &json!({"config": {"chat_providers": [" AGY ", "agy", "Codex", "external:t3", ""]}})).unwrap();
-        assert_eq!((code, &saved["config"]["chat_providers"]), (200, &json!(["agy", "codex", "external:t3"])));
-        let (code, legacy) = save(root.path(), &json!({"expected_version": saved["version"], "config": {"effort": "high"}})).unwrap();
-        assert_eq!((code, &legacy["config"]["chat_providers"]), (200, &json!(["agy", "codex", "external:t3"])));
-        let (code, cleared) = save(root.path(), &json!({"expected_version": legacy["version"], "config": {"chat_providers": []}})).unwrap();
-        assert_eq!((code, &cleared["config"]["chat_providers"]), (200, &json!([])));
     }
 
     #[test]

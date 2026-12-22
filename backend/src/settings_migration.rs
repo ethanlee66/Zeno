@@ -1,7 +1,7 @@
 //! Idempotent startup migration of WeChat settings into one place:
 //! legacy `ignore_chats` → policy `deny_chats`, redaction override → policy `redaction_mode`,
 //! and buckets.json sorted by domain order when that changes no chat's domain. `run` first migrates sources.json to
-//! the connections layout (`sources_migration`).
+//! the connections layout (`sources_migration`), then projects.yaml and `feishu_streams` (`bindings_migration`).
 use crate::{
     config::{Domains, Rules}, rules, todos::Todos,
     util::{self, Lock, Result, s},
@@ -139,17 +139,35 @@ pub fn plan(root: &Path) -> Result<Plan> {
     Ok(plan)
 }
 
+/// Drops the removed Ask Zeno engine allowlist (`chat_providers`) from `config/brain.json`; `false` ⇒ nothing to do.
+fn drop_chat_providers(root: &Path) -> Result<bool> {
+    let _lock = Lock::acquire(root, "brain-config.lock")?;
+    let path = root.join("config/brain.json");
+    let prev = util::read(&path)?;
+    let mut doc = object(&prev, "config/brain.json")?;
+    let Some(obj) = doc.as_object_mut() else { return Ok(false) };
+    let found = ["chat_providers", "_chat_providers_comment"].map(|k| obj.shift_remove(k).is_some());
+    if !found.contains(&true) { return Ok(false); }
+    util::backup(root, "brain", &prev)?;
+    util::atomic_write(&path, &dump(&doc))?;
+    Ok(true)
+}
+
 /// Runs at `zeno-server` start: first migrates sources.json to the connections layout (`sources_migration`; a
 /// failure is a warning and leaves the file untouched), then merges the default pool's legacy memory files into the
 /// global layer (`memory::merge_pool_at_start`, plus pending proposals naming the pool's old domain memory; a
 /// failure is a warning and writes nothing — no reader uses the legacy files), pins the pre-`#tag` ids of referenced
-/// todos (`todo_ids_migration`; a failure is a warning), then plans and writes the WeChat settings steps.
+/// todos (`todo_ids_migration`; a failure is a warning), drops the Ask Zeno engine allowlist from brain.json (a failure
+/// is a warning), then plans and writes the WeChat settings steps.
 pub fn run(root: &Path) -> Result<Plan> {
     let (_c, _b) = (Lock::acquire(root, "config.lock")?, Lock::acquire(root, "buckets.lock")?);
     let (mut lines, mut warnings) = match crate::sources_migration::migrate_locked(root) {
         Ok(lines) => (lines, vec![]),
         Err(e) => (vec![], vec![format!("sources.json 未迁移：{e}")]),
     };
+    let bindings = crate::bindings_migration::migrate_locked(root);
+    lines.extend(bindings.lines);
+    warnings.extend(bindings.warnings);
     match crate::memory::merge_pool_at_start(root) {
         Ok(l) => lines.extend(l.into_iter().map(|x| format!("memory: {x}"))),
         Err(e) => warnings.push(format!("主池旧记忆未合并（这些文件不会被读取；运行 zeno-runtime memory-merge-pool 查看）：{e}")),
@@ -162,6 +180,11 @@ pub fn run(root: &Path) -> Result<Plan> {
     match crate::todo_ids_migration::migrate(root) {
         Ok(l) => lines.extend(l.into_iter().map(|x| format!("todo ids: {x}"))),
         Err(e) => warnings.push(format!("待办旧 id 未固定（运行 zeno-runtime todo-ids-pin 查看）：{e}")),
+    }
+    match drop_chat_providers(root) {
+        Ok(true) => lines.push("brain.json 已移除 chat_providers（对话可用全部执行器）".into()),
+        Ok(false) => {}
+        Err(e) => warnings.push(format!("brain.json 的 chat_providers 未移除（该设置已不生效）：{e}")),
     }
     // The steps above are already on disk: a failing WeChat step must not hide their log lines.
     let mut plan = plan(root).unwrap_or_else(|e| Plan { warnings: vec![format!("微信设置迁移已跳过：{e}")], ..Plan::default() });
@@ -290,6 +313,22 @@ mod tests {
         assert!(run(r).unwrap().log.is_empty());
         assert_ne!(Todos::new(r).list("home", true).unwrap()[0].id, old2);
         assert!(crate::todo_ids_migration::run(r, false).unwrap().contains("1"), "manual command still plans");
+    }
+
+    #[test]
+    fn run_drops_the_chat_engine_allowlist_once() {
+        let dir = setup();
+        let r = dir.path();
+        let path = r.join("config/brain.json");
+        util::write_json(&path, &json!({"provider": "agy", "chat_providers": ["agy"], "model": "m", "effort": "low"})).unwrap();
+        let p = run(r).unwrap();
+        assert!(p.log.len() == 1 && p.log[0].contains("chat_providers") && p.warnings.is_empty() && backups(r) == 1, "{:?} {:?}", p.log, p.warnings);
+        assert_eq!(util::read_text(&path).unwrap(), "{\n  \"provider\": \"agy\",\n  \"model\": \"m\",\n  \"effort\": \"low\"\n}\n");
+        let p = run(r).unwrap();
+        assert!(p.log.is_empty() && backups(r) == 1);
+        util::atomic_write(&path, b"{not json").unwrap();
+        let p = run(r).unwrap();
+        assert!(p.log.is_empty() && p.warnings.iter().any(|w| w.contains("chat_providers")) && util::read(&path).unwrap() == b"{not json");
     }
 
     #[test]

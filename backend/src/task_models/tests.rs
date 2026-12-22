@@ -20,7 +20,7 @@ fn env() -> (tempfile::TempDir, std::path::PathBuf) {
     let r = fs::canonicalize(tmp.path()).unwrap();
     fs::create_dir_all(r.join("code/svc/.git")).unwrap();
     fs::write(r.join("code/svc/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n        keywords: [\"svc\"]\n", r.join("code/svc").display())).unwrap();
+    crate::testkit::write_repos(&r, serde_json::json!([{"workspace": "work", "name": "svc", "path": r.join("code/svc").to_string_lossy(), "keywords": ["svc"]}]));
     fake_runner_models(&r);
     (tmp, r)
 }

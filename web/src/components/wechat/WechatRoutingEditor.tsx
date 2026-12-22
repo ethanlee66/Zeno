@@ -11,10 +11,12 @@ import { PatternAdder, PatternChip, type ConfirmFn } from "./shared";
 type KwKey = "chat_keywords" | "content_keywords";
 
 /** WeChat routing rules (chat name / keyword → workspace), in match order: by workspace, then rule order within it.
- *  `routing` must already be sorted that way (`sortRouting`); rule names stay hidden. */
-export function WechatRoutingEditor({ registry, routing, onChange, error, highlightKey, confirm }: {
+ *  `routing` must already be sorted that way (`sortRouting`); rule names stay hidden.
+ *  `only`: show just that workspace's rules. `routing` and `onChange` still carry the whole list, since the caller
+ *  replaces the draft's list with what is emitted. */
+export function WechatRoutingEditor({ registry, routing, onChange, error, highlightKey, confirm, only }: {
   registry: DomainRegistry; routing: RoutingDraft[]; onChange: (next: RoutingDraft[]) => void;
-  error: { routingKey?: string; field?: string; message: string } | null; highlightKey?: string | null; confirm: ConfirmFn;
+  error: { routingKey?: string; field?: string; message: string } | null; highlightKey?: string | null; confirm: ConfirmFn; only?: DomainId;
 }) {
   const m = useT().wechat.routingRules;
   const listRef = useRef<HTMLDivElement>(null);
@@ -46,6 +48,9 @@ export function WechatRoutingEditor({ registry, routing, onChange, error, highli
     onChange(routing.filter((x) => x.key !== r.key));
   }
   const firstIsolated = registry.list.find((d) => d.id !== registry.defaultId)?.id ?? registry.defaultId;
+  const shown = only ? routing.filter((r) => r.workspace === only).length : routing.length;
+  const firstShown = routing.findIndex((r) => r.workspace === only); // one workspace's rules are contiguous
+  const emptyText = !only ? m.empty(defaultLabel) : only === registry.defaultId ? m.emptyDefault(defaultLabel) : m.emptyIn(registry.labelOf(only));
 
   return (
     <div className="space-y-3">
@@ -53,18 +58,19 @@ export function WechatRoutingEditor({ registry, routing, onChange, error, highli
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-stone-400" />
         <span>{m.hint(defaultLabel, <code className="font-mono text-violet-600">re:</code>)}</span>
       </div>
-      {routing.length === 0 && <div className="rounded-lg border border-dashed border-stone-300 px-3 py-4 text-center text-xs text-stone-400">{m.empty(defaultLabel)}</div>}
+      {shown === 0 && <div className="rounded-lg border border-dashed border-stone-300 px-3 py-4 text-center text-xs text-stone-400">{emptyText}</div>}
       <div ref={listRef} className="space-y-2">
-        {routing.map((r, i) => (
+        {/* Mapped over the full list so `i` stays a real index for moves. */}
+        {routing.map((r, i) => only && r.workspace !== only ? null : (
           <RuleRow
-            key={r.key} rule={r} registry={registry} highlighted={focused === r.key}
+            key={r.key} rule={r} registry={registry} ordinal={only ? i - firstShown + 1 : undefined} highlighted={focused === r.key}
             canUp={i > 0 && routing[i - 1].workspace === r.workspace} canDown={i < routing.length - 1 && routing[i + 1].workspace === r.workspace}
             error={error && error.routingKey === r.key ? error : null}
             onPatch={(fn) => patch(r.key, fn)} onMove={(dir) => move(i, dir)} onDelete={() => void remove(r)}
           />
         ))}
       </div>
-      <button type="button" onClick={() => onChange([...routing, newRoutingRule(firstIsolated)])}
+      <button type="button" onClick={() => onChange([...routing, newRoutingRule(only ?? firstIsolated)])}
         className="flex w-full items-center justify-center gap-1 rounded-lg border border-dashed border-stone-300 py-2 text-xs font-medium text-stone-500 transition hover:border-stone-400 hover:bg-white hover:text-stone-900">
         <Plus className="h-3.5 w-3.5" />{m.add}
       </button>
@@ -87,7 +93,9 @@ function KeywordRow({ label, list, placeholder, ariaLabel, chip, small, error, o
   );
 }
 
-function RuleRow({ rule, registry, canUp, canDown, highlighted, error, onPatch, onMove, onDelete }: {
+function RuleRow({ rule, registry, ordinal, canUp, canDown, highlighted, error, onPatch, onMove, onDelete }: {
+  /** Set when the list shows one workspace: number the rule instead of repeating (or changing) its workspace. */
+  ordinal?: number;
   rule: RoutingDraft; registry: DomainRegistry; canUp: boolean; canDown: boolean; highlighted: boolean;
   error: { field?: string; message: string } | null; onPatch: (fn: (r: RoutingDraft) => RoutingDraft) => void;
   onMove: (dir: -1 | 1) => void; onDelete: () => void;
@@ -108,8 +116,8 @@ function RuleRow({ rule, registry, canUp, canDown, highlighted, error, onPatch, 
       className={`rounded-lg p-2.5 ring-1 transition-colors ${error ? "bg-white ring-rose-300" : highlighted ? "bg-amber-50/80 ring-amber-300" : "bg-white ring-stone-200"}`}>
       <div className="flex items-center gap-1">
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="text-xs text-stone-500">{m.to}</span>
-          {rule.is_default ? (
+          <span className="text-xs text-stone-500">{ordinal ? m.nth(ordinal) : m.to}</span>
+          {ordinal ? null : rule.is_default ? (
             <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium leading-4 ${chip}`}>
               <span className={`h-1.5 w-1.5 rounded-full ${DOM_CLS.dot}`} />{registry.labelOf(rule.workspace)}
             </span>

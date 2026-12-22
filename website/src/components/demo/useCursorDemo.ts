@@ -33,7 +33,8 @@ function quadraticBezierPoint(p0: Point, p1: Point, arcOffset: number, u: number
   };
 }
 
-export function useCursorDemo() {
+/** `active` holds playback while the stage is in view but not revealed yet. */
+export function useCursorDemo(active: boolean) {
   const prefersReducedMotion =
     typeof window !== "undefined" &&
     window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -173,7 +174,7 @@ export function useCursorDemo() {
 
   // Main playback RAF loop
   useEffect(() => {
-    if (!isPlaying || isDragging) return;
+    if (!active || !isPlaying || isDragging) return;
 
     let rafId = 0;
     let prevTs = 0;
@@ -199,7 +200,7 @@ export function useCursorDemo() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, isDragging, syncCursorDom]);
+  }, [active, isPlaying, isDragging, syncCursorDom]);
 
   const seekTo = useCallback(
     (nextMs: number) => {

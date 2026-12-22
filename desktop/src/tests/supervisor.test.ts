@@ -314,7 +314,8 @@ describe("desktop supervisor rhythm scheduling", () => {
       const botFile = path.join(dir, "config", "bot.json");
       const botCfg = (profile: string) => ({ enabled: true, feishu: { profile, owner_open_id: "ou_owner1" } });
       writeJson(botFile, botCfg("acme"));
-      writeJson(path.join(dir, "config", "events.json"), { feishu_streams: [{ domain: "company", profile: "acme" }] });
+      const feishu = (profile: string) => ({ version: 2, connections: [{ id: "company-feishu", kind: "feishu", workspace: "company", enabled: true, config: { profile, streams: [{ event_key: "im.message.receive_v1", enabled: true }] } }] });
+      writeJson(path.join(dir, "config", "sources.json"), feishu("acme"));
       const blocked = botConfigSignature(dir);
       assert.equal(botConfigSignature(dir), blocked);
       writeJson(botFile, botCfg("personal_bot")); assert.notEqual(botConfigSignature(dir), blocked);

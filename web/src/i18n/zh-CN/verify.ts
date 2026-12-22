@@ -207,6 +207,7 @@ const verify = {
   picker: {
     tabTip: (label: string, n: number) => `${label}（${n} 个模型）`,
     followDefault: "跟随执行器默认",
+    followNamedDefault: "跟随默认",
     customModelId: "自定义模型 ID",
     pickModel: "选择模型",
     railAria: "模型提供商",
@@ -223,6 +224,7 @@ const verify = {
     customFor: (label: string) => `自定义 ${label} 模型 ID…`,
     effortSuffix: (label: string, desc: string) => ` · ${label}（${desc}）`,
     runnerDefaultSuffix: " · 执行器默认",
+    namedDefaultSuffix: " · 默认",
     modelDefaultSuffix: " · 模型默认",
     noEffort: "当前模型无独立思考强度选项",
     resetDefault: "恢复默认",

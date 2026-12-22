@@ -382,7 +382,7 @@ export function AskZenoWorkspace({
     attachments, onAddFiles: addFiles, onRemoveAttachment: removeAttachment,
     enginePicker: (
       <EnginePicker
-        engines={engines} value={enginePref} onChange={chooseEnginePref} onOpen={() => void refreshEngines()} disabled={streaming} align="start"
+        engines={engines} value={enginePref} onChange={chooseEnginePref} onOpen={() => void refreshEngines()} disabled={streaming}
         chatPermissionMode={chatPermissionMode} savingPermissionMode={savingPermissionMode}
         onSelectPermissionMode={(next) => void handleSelectChatPermissionMode(next)} onOpenBrainSettings={openBrainSettings}
       />

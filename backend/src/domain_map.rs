@@ -4,7 +4,7 @@ use crate::{
     sources, todos::Todos, util::{self, Result, s},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path};
+use std::path::Path;
 
 const DAY: &str = "<YYYY-MM-DD>";
 
@@ -16,9 +16,6 @@ pub fn build(root: &Path) -> Result<Value> {
     let (wc, wx_on) = (&cfg["wechat"], cfg["wechat"]["enabled"] == true);
     let buckets_rel = wc["buckets_file"].as_str().unwrap_or("inbox/wechat/buckets.json");
     let buckets = util::read_json_opt(&root.join(buckets_rel))?.unwrap_or_else(|| json!({}));
-    let events = util::read_json_opt(&root.join("config/events.json"))?.unwrap_or_default();
-    let streams: BTreeSet<_> = array(&events["feishu_streams"]).iter().filter(|x| x["enabled"] == true)
-        .filter_map(|x| reg.resolve(x["domain"].as_str()?)).collect();
     let mut buckets_by_dom = json!({});
     for d in &reg.domains { buckets_by_dom[&d.id] = json!([]); }
     for (name, c) in buckets["buckets"].as_object().into_iter().flatten() {
@@ -38,7 +35,7 @@ pub fn build(root: &Path) -> Result<Value> {
                 "mail" => vec![("latest.json".into(), p("map.note.mail"))],
                 _ => vec![],
             };
-            if col.kind == "feishu" && streams.contains(&d.id) { files.push((format!("events-{DAY}.jsonl"), p("map.note.feishu_events"))); }
+            if col.kind == "feishu" && sources::feishu_streams(&col.config).iter().any(|x| x["enabled"] == true) { files.push((format!("events-{DAY}.jsonl"), p("map.note.feishu_events"))); }
             if col.kind == "wecom" && col.config["stream_enabled"] == true { files.push((format!("events-{DAY}.jsonl"), p("map.note.wecom_events"))); }
             let files: Vec<_> = files.into_iter().map(|(f, note)| json!({"path": format!("{}/{f}", col.out_rel().to_string_lossy().trim_end_matches('/')), "note": note})).collect();
             let mut label = col.display();
@@ -119,7 +116,7 @@ mod tests {
         let tmp = crate::prompts::snapshot_root();
         let r = tmp.path();
         util::write_json(&r.join("config/sources.json"), &json!({"wechat": {"enabled": true}, "version": 2, "connections": [
-            {"id": "work-feishu", "kind": "feishu", "workspace": "work", "enabled": true, "config": {"profile": "corp"}},
+            {"id": "work-feishu", "kind": "feishu", "workspace": "work", "enabled": true, "config": {"profile": "corp", "streams": [{"event_key": "im.message.receive_v1", "as": "bot", "enabled": true}]}},
             {"id": "work-cnb", "kind": "cnb", "workspace": "work", "enabled": true, "config": {"repos": ["a/b"]}},
             {"id": "work-gitlab", "kind": "gitlab", "workspace": "work", "enabled": true, "config": {"base_url": "https://g.example"}},
             {"id": "work-github", "kind": "github", "workspace": "work", "enabled": true, "config": {"repos": ["c/d"]}},
@@ -127,7 +124,6 @@ mod tests {
             {"id": "personal-mail", "kind": "mail", "workspace": "personal", "enabled": true, "config": {"accounts": [
                 {"id": "main", "provider": "imap", "host": "imap.example", "username": "me@example.com", "keychain_service": "zeno-mail-personal-main"}]}}]})).unwrap();
         util::write_json(&r.join("inbox/wechat/buckets.json"), &json!({"default_bucket": "私聊", "buckets": {"研发": {"domain": "work"}, "坏桶": {"domain": "nope"}}})).unwrap();
-        util::write_json(&r.join("config/events.json"), &json!({"feishu_streams": [{"enabled": true, "domain": "work"}]})).unwrap();
         crate::prompts::assert_zh_snapshot("domain_map", &render(r).unwrap(), Some(r));
     }
 

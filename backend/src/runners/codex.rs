@@ -5,7 +5,8 @@ use super::{
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
-    trim_opt, valid_model_token, worktree_mgr,
+    model_cache::{CliModel, ModelList, locked, saved_default_models},
+    RUNNER_STRIP_ENV, trim_opt, valid_model_token, valid_option_token, worktree_mgr,
 };
 use crate::{
     brain::providers,
@@ -14,7 +15,7 @@ use crate::{
     util::{self, Result, expand, first_str, s},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
@@ -25,10 +26,87 @@ use std::{
 
 pub struct CodexRunner;
 
+const MODEL_PROBE_TIMEOUT_SECS: f64 = 15.0;
+
+/// What `codex app-server` lists: unlike `models_cache.json` it follows a custom `model_provider` / `model_catalog_json`.
+pub(super) static MODELS: ModelList = ModelList::new("state/runner_models/codex.json", |root, bin| probe_app_server(root, bin, MODEL_PROBE_TIMEOUT_SECS));
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AppServerModel {
+    model: String,
+    display_name: String,
+    hidden: bool,
+    supported_reasoning_efforts: Vec<AppServerEffort>,
+    default_reasoning_effort: Option<String>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AppServerEffort { reasoning_effort: String }
+
+/// One `initialize` → `config/read` → `model/list` (page by page) exchange; `request` is the id being waited for.
+#[derive(Default)]
+struct AppServerProbe { request: u64, config_effort: Option<String>, models: Vec<CliModel>, ok: Option<bool> }
+
+impl AppServerProbe {
+    const INITIALIZE: &str = "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"zeno\",\"title\":\"Zeno\",\"version\":\"0\"}}}\n";
+
+    /// Takes one stdout line; returns what to send next. Notifications and server requests are skipped.
+    fn on_line(&mut self, line: &str) -> Option<String> {
+        let doc: Value = serde_json::from_str(line).ok()?;
+        if self.ok.is_some() || doc["id"] != self.request || doc.get("method").is_some() { return None; }
+        let result = &doc["result"];
+        let request = |id: u64, method: &str, params: Value| format!("{}\n", json!({"id": id, "method": method, "params": params}));
+        self.request += 1;
+        if self.request == 3 {
+            // Optional: a codex without `config/read` answers with an error.
+            self.config_effort = result["config"]["model_reasoning_effort"].as_str().map(str::to_string);
+            return Some(request(3, "model/list", json!({})));
+        }
+        if !result.is_object() { self.ok = Some(false); return None; }
+        if self.request == 2 { return Some(format!("{}\n{}", json!({"method": "initialized"}), request(2, "config/read", json!({})))); }
+        for row in result["data"].as_array().into_iter().flatten() {
+            let Ok(m) = serde_json::from_value::<AppServerModel>(row.clone()) else { continue };
+            if m.hidden || !valid_model_token(&m.model) { continue; }
+            let efforts: Vec<String> = m.supported_reasoning_efforts.into_iter().map(|e| e.reasoning_effort).filter(|e| valid_option_token(e)).collect();
+            // `model_reasoning_effort` in config.toml wins over the model's own default when no effort is passed.
+            let default_effort = [self.config_effort.clone(), m.default_reasoning_effort].into_iter().flatten().find(|d| efforts.contains(d));
+            self.models.push(CliModel { default_effort, id: m.model, label: m.display_name, efforts });
+        }
+        match result["nextCursor"].as_str() {
+            Some(cursor) => Some(request(self.request, "model/list", json!({"cursor": cursor}))),
+            None => { self.ok = Some(true); None }
+        }
+    }
+}
+
+/// Every visible model of `codex app-server`; empty when it fails or does not answer in time. Stdin stays open until
+/// the last page (app-server exits on EOF without answering); then the child is ended.
+fn probe_app_server(root: &Path, bin: &Path, timeout: f64) -> Vec<CliModel> {
+    let probe = Arc::new(Mutex::new(AppServerProbe { request: 1, ..Default::default() }));
+    let (stdin, on_line) = (runtime::LiveStdin::default(), probe.clone());
+    let answers = stdin.clone();
+    let done = || locked(&probe).ok.is_some();
+    let ctl = runtime::RunControl {
+        cancel: Some(&done),
+        live_stdin: Some(stdin),
+        on_stdout_line: Some(Arc::new(move |line: &str| {
+            if let Some(next) = locked(&on_line).on_line(line) { answers.lock().write(&next); }
+            false
+        })),
+        ..Default::default()
+    };
+    let args = vec![bin.to_string_lossy().into_owned(), "app-server".into()];
+    runtime::run_controlled(root, &args, timeout, None, Some(AppServerProbe::INITIALIZE), &BTreeMap::new(), RUNNER_STRIP_ENV, &ctl);
+    let mut probe = locked(&probe);
+    if probe.ok == Some(true) { std::mem::take(&mut probe.models) } else { vec![] }
+}
+
 type CodexCacheEntry = (PathBuf, Option<SystemTime>, Vec<(String, Option<String>)>);
 static CODEX_MODEL_CACHE: LazyLock<Mutex<Option<CodexCacheEntry>>> = LazyLock::new(Default::default);
 
 fn cached_codex_models() -> Vec<(String, Option<String>)> {
+    if cfg!(test) { return vec![]; }
     let cache_path = expand("~/.codex/models_cache.json");
     let mtime = fs::metadata(&cache_path).ok().and_then(|m| m.modified().ok());
     if let Ok(guard) = CODEX_MODEL_CACHE.lock()
@@ -76,6 +154,7 @@ pub fn find_binary(root: &Path) -> Result<PathBuf> {
         .ok_or_else(|| "未找到 codex CLI（已检查 PATH 与常用目录），请先安装 Codex CLI，或在「设置 → 常规 → 网络与快捷键」补充额外 PATH，或在 config/runtime.json 配置 task_runner.runners.codex.binary".into())
 }
 
+/// Efforts offered while a model's own list is unknown.
 fn effort_option() -> ModelOptionDesc {
     ModelOptionDesc {
         id: "reasoningEffort".into(),
@@ -83,6 +162,11 @@ fn effort_option() -> ModelOptionDesc {
         values: runtime::strings(&["low", "medium", "high", "xhigh"]),
         default: Some("medium".into()),
     }
+}
+
+/// The model's own efforts as app-server reports them; none reported ⇒ no option.
+fn listed_option(m: &CliModel) -> Option<ModelOptionDesc> {
+    (!m.efforts.is_empty()).then(|| ModelOptionDesc { values: m.efforts.clone(), default: m.default_effort.clone(), ..effort_option() })
 }
 
 #[derive(Default, Deserialize)]
@@ -93,23 +177,25 @@ struct CacheModelRow {
     visibility: Option<String>,
 }
 
-fn push_model(list: &mut Vec<ModelEntry>, id: &str, label: Option<&str>) {
+fn push_model(list: &mut Vec<ModelEntry>, id: &str, label: Option<&str>, option: Option<ModelOptionDesc>) {
     let clean = id.trim();
     if clean.is_empty() || !valid_model_token(clean) { return; }
     if list.iter().any(|m| m.id == clean) { return; }
     list.push(ModelEntry {
         id: clean.into(),
         label: trim_opt(label).unwrap_or(clean).into(),
-        option: Some(effort_option()),
+        option,
     });
 }
 
-fn normalize_effort(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" => Some("high"),
-        "xhigh" | "max" => Some("xhigh"),
+/// The effort to launch with: what the model lists goes through unchanged. Otherwise (e.g. list unknown)
+/// `max`, which not every model takes, becomes `xhigh`, and values codex does not know are dropped.
+fn launch_effort(raw: &str, supported: &[String]) -> Option<String> {
+    let raw = raw.trim();
+    if supported.iter().any(|e| e == raw) { return Some(raw.into()); }
+    match raw.to_ascii_lowercase().as_str() {
+        "max" => Some("xhigh".into()),
+        e @ ("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "ultra") => Some(e.into()),
         _ => None,
     }
 }
@@ -126,7 +212,11 @@ fn append_bound_mcp_args(root: &Path, meta: &ManagedSessionMeta, args: &mut Vec<
 pub(crate) fn build_turn_args(root: &Path, meta: &ManagedSessionMeta, bin: &Path) -> Vec<String> {
     let effort = meta.model_options.get("reasoningEffort")
         .or_else(|| meta.model_options.get("effort"))
-        .and_then(|v| normalize_effort(v));
+        .and_then(|v| {
+            let model = trim_opt(meta.model.as_deref()).unwrap_or("");
+            let supported = MODELS.known(root, bin).into_iter().find(|m| m.id == model).map(|m| m.efforts).unwrap_or_default();
+            launch_effort(v, &supported)
+        });
 
     let mut args = vec![bin.to_string_lossy().into_owned(), "exec".into()];
     if let Some(tid) = trim_opt(meta.native_session_id.as_deref()) {
@@ -308,18 +398,28 @@ impl TaskRunner for CodexRunner {
     }
 
     fn list_models(&self, root: &Path) -> ModelCatalog {
-        let available = find_binary(root).is_ok();
+        let bin = find_binary(root).ok();
+        let available = bin.is_some();
+        let listed = bin.map(|b| MODELS.discover(root, &b)).unwrap_or_default();
         let mut models = vec![];
         for item in runner_cfg(root)["models"].as_array().into_iter().flatten() {
-            push_model(&mut models, &s(item), None);
-        }
-        for (slug, display_name) in cached_codex_models() {
-            push_model(&mut models, &slug, display_name.as_deref());
-        }
-        if models.is_empty() {
-            for slug in ["gpt-5.4", "gpt-5.3-codex", "o3"] {
-                push_model(&mut models, slug, None);
+            let id = s(item);
+            match listed.iter().find(|m| m.id == id.trim()) {
+                Some(m) => push_model(&mut models, &m.id, Some(&m.label), listed_option(m)),
+                None => push_model(&mut models, &id, None, Some(effort_option())),
             }
+        }
+        for m in &listed { push_model(&mut models, &m.id, Some(&m.label), listed_option(m)); }
+        if listed.is_empty() {
+            for (slug, display_name) in cached_codex_models() {
+                push_model(&mut models, &slug, display_name.as_deref(), Some(effort_option()));
+            }
+            if models.is_empty() {
+                for slug in ["gpt-5.4", "gpt-5.3-codex", "o3"] {
+                    push_model(&mut models, slug, None, Some(effort_option()));
+                }
+            }
+            for id in saved_default_models(root, self.id()) { push_model(&mut models, &id, None, Some(effort_option())); }
         }
         ModelCatalog {
             available,
@@ -329,6 +429,7 @@ impl TaskRunner for CodexRunner {
                 driver: "codex".into(),
                 label: "Codex".into(),
                 models,
+                default_option: Some(effort_option()),
                 runner_id: None,
             }],
         }
@@ -348,5 +449,91 @@ impl TaskRunner for CodexRunner {
 
     fn stop_session(&self, root: &Path, session_id: &str) -> Result<Value> {
         managed_cli::stop_session(root, session_id)
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+    use crate::testkit::{set_runner_models, write_exec_script};
+    use std::time::{Duration, Instant};
+
+    /// Two pages, a hidden row and interleaved notifications. Exits when stdin closes before a page is answered, and
+    /// never on its own afterwards, like the real app-server.
+    const STUB: &str = r#"#!/bin/sh
+[ "$1" = app-server ] || exit 9
+exec 3<&0
+next() { read -r line || exit 0; case "$line" in *"$1"*) ;; *) exit 8 ;; esac; }
+still_open() { cat <&3 >/dev/null & sleep 0.2; kill $! 2>/dev/null || exit 0; }
+next '"initialize"'
+echo '{"method":"configWarning","params":{"id":2}}'
+echo '{"id":1,"result":{"userAgent":"stub"}}'
+next '"initialized"'
+next '"config/read"'
+echo '{"id":2,CONFIG}'
+next '"model/list"'
+still_open
+echo '{"method":"account/updated","params":{}}'
+echo 'not json'
+echo '{"id":3,"result":{"data":[{"model":"gpt-a","displayName":"GPT A","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"max"},{"reasoningEffort":"ultra"}],"defaultReasoningEffort":"low"},{"model":"gpt-hidden","displayName":"H","hidden":true,"supportedReasoningEfforts":[]}],"nextCursor":"p2"}}'
+next '"cursor":"p2"'
+still_open
+echo '{"method":"account/updated","params":{}}'
+echo '{"id":4,"result":{"data":[{"model":"claude-b","displayName":"B","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"none"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"},{"model":"plain-c","displayName":"C","hidden":false,"supportedReasoningEfforts":[],"defaultReasoningEffort":"medium"}],"nextCursor":null}}'
+while :; do sleep 0.1; done
+"#;
+
+    fn model(id: &str, label: &str, efforts: &[&str], default: Option<&str>) -> CliModel {
+        CliModel { id: id.into(), label: label.into(), efforts: runtime::strings(efforts), default_effort: default.map(str::to_string) }
+    }
+    fn listed() -> Vec<CliModel> {
+        vec![model("gpt-a", "GPT A", &["low", "max", "ultra"], Some("low")), model("claude-b", "B", &["none", "high"], Some("high")), model("plain-c", "C", &[], None)]
+    }
+
+    #[test]
+    fn app_server_probe_reads_every_page_and_always_ends_the_child() {
+        let root = util::test_root();
+        let r = root.path();
+        let started = Instant::now();
+        let stub = |name: &str, config: &str| probe_app_server(r, &write_exec_script(r, name, &STUB.replace("CONFIG", config)), 15.0);
+        assert_eq!(stub("codex", r#""error":{"code":-32601}"#), listed());
+        assert!(started.elapsed() < Duration::from_secs(10), "ended once the last page arrived");
+        let defaults = stub("configured", r#""result":{"config":{"model_reasoning_effort":"max"}}"#).into_iter().map(|m| m.default_effort).collect::<Vec<_>>();
+        assert_eq!(defaults, [Some("max".into()), Some("high".into()), None], "config.toml's effort where the model has it");
+        for (name, body) in [
+            ("silent", "cat >/dev/null"), ("exits", "exit 1"),
+            ("error", "read -r l; echo '{\"id\":1,\"error\":{\"message\":\"no\"}}'; cat >/dev/null"),
+            ("half", "read -r l; echo '{\"id\":1,\"result\":{}}'; read -r l; read -r l; echo '{\"id\":2,\"result\":{}}'; read -r l; echo '{\"id\":3,\"result\":{\"data\":[{\"model\":\"gpt-a\"}],\"nextCursor\":\"x\"}}'; cat >/dev/null"),
+        ] {
+            let started = Instant::now();
+            assert!(probe_app_server(r, &write_exec_script(r, name, &format!("#!/bin/sh\n{body}\n")), 1.0).is_empty(), "{name}");
+            assert!(started.elapsed() < Duration::from_secs(8), "{name}");
+        }
+    }
+
+    #[test]
+    fn catalog_and_launch_use_each_models_own_efforts() {
+        let root = util::test_root();
+        let r = root.path();
+        let bin = write_exec_script(r, "codex", "#!/bin/sh\nexit 1\n");
+        util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"runners": {"codex": {"binary": bin, "models": ["claude-b", "my-own"]}}}})).unwrap();
+        set_runner_models(r, "codex", json!({"general": {"provider": "codex", "model": "gpt-a", "options": {"reasoningEffort": "ultra"}}}));
+        let rows = || CodexRunner.list_models(r).providers.remove(0).models.into_iter()
+            .map(|m| (m.id, m.option.map(|o| (o.values.join(","), o.default.unwrap_or_default())))).collect::<Vec<_>>();
+        let row = |id: &str, values: &str, default: &str| (id.to_string(), (!values.is_empty()).then(|| (values.to_string(), default.to_string())));
+        let effort = |model: Option<&str>, value: &str| {
+            let meta = ManagedSessionMeta { model: model.map(str::to_string), model_options: BTreeMap::from([("reasoningEffort".into(), value.into())]), ..Default::default() };
+            build_turn_args(r, &meta, &find_binary(r).unwrap()).into_iter().find_map(|a| a.strip_prefix("model_reasoning_effort=").map(str::to_string))
+        };
+        let is = |v: &str| Some(format!("\"{v}\""));
+        let generic = "low,medium,high,xhigh";
+
+        assert_eq!(rows(), [row("claude-b", generic, "medium"), row("my-own", generic, "medium"), row("gpt-a", generic, "medium")], "list unknown: a saved default stays");
+        assert_eq!((effort(Some("gpt-a"), "max"), effort(Some("gpt-a"), "ultra"), effort(Some("gpt-a"), "bogus")), (is("xhigh"), is("ultra"), None));
+
+        util::write_json(&r.join("state/runner_models/codex.json"), &json!({"binary": find_binary(r).unwrap(), "at": 1, "models": listed()})).unwrap();
+        assert_eq!(rows(), [row("claude-b", "none,high", "high"), row("my-own", generic, "medium"), row("gpt-a", "low,max,ultra", "low"), row("plain-c", "", "")]);
+        for (m, e) in [("gpt-a", "max"), ("gpt-a", "ultra"), ("claude-b", "none"), ("claude-b", "high")] { assert_eq!(effort(Some(m), e), is(e), "{m}"); }
+        for m in [Some("claude-b"), Some("my-own"), None] { assert_eq!(effort(m, "max"), is("xhigh"), "{m:?}"); }
     }
 }

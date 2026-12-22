@@ -13,17 +13,17 @@ history (usage ledgers, `events.log`, guard log, old WeChat message records, run
 
 | Step (`STEPS` order) | Store | Action |
 |---|---|---|
-| `sources` | `config/sources.json` | `workspace` → into. Multi-instance kinds become extras (`primary: false`) when into already has a primary. Mail: accounts join into's mail connection (ids must not collide; credential names pinned). Second feishu / wecom → refused. Default credential names pinned whenever they would change. |
+| `sources` | `config/sources.json` | `workspace` → into. Multi-instance kinds become extras (`primary: false`) when into already has a primary. Mail: accounts join into's mail connection (ids must not collide; credential names pinned). Second feishu / wecom → refused. A Feishu connection keeps its realtime `streams`. Default credential names pinned whenever they would change. |
 | `snapshots` | `<inbox>/<kind>[/<id>|/<account>]`, `state/sync_status.json`, `state/seen_ids.json` | Snapshot dirs **moved** to the new `out_rel` (history stays searchable); `cursors` / `sources` / `daily_increments` and mail seen sets re-keyed. |
 | `inbox` | `<from inbox_dir>/` | Remaining files move into into's inbox; `wechat_today.json` dropped; a name clash goes to `state/archived-snapshots/<stamp>/<from>/…` (notice). `domain` fields in moved JSON / JSONL rewritten. |
 | `buckets` | `inbox/wechat/buckets.json` | `domain` → into; re-sorted by domain order (bucket names kept). |
-| `events` | `config/events.json` | `feishu_streams[].domain` → into (restart notice); `coding_loop.auto_mode.domains.<from>` dropped (notice when from was auto and into is not); `coding_loop` / `coding_loop.general` / `auto_session_proposals` `domains` & `exclude_domains`: from removed (an include list that would become empty — i.e. "every space" — lists into instead). |
+| `events` | `config/events.json` | `coding_loop.auto_mode.domains.<from>` dropped (notice when from was auto and into is not); `coding_loop` / `coding_loop.general` / `auto_session_proposals` `domains` & `exclude_domains`: from removed (an include list that would become empty — i.e. "every space" — lists into instead). |
 | `memory_config` | `config/memory.json` | `dreaming.domains`: same include rule. |
 | `notes` | `config/notes.json` | from's vault becomes into's; both configured → refused. |
 | `personas`, `hooks_bot` | `config/personas.json`, `config/hooks.json`, `config/bot.json` | domain references rewritten. |
 | `skills` | `skills/local/*/SKILL.md` | front-matter `domains:` rewritten. |
 | `guard_terms` | `config/domain_guard.json` | from's `extra_terms` dropped (normal spaces are not guarded). |
-| `projects` | `config/projects.yaml` | from's key renamed (comments kept) or its `active_projects` appended to into's. |
+| `repos` | `config/repos.json` | from's entries get `workspace` = into, every other key kept. A path into already registers is folded into that entry: keywords united, into's other fields win (notice). |
 | `todos` | `todos/<from>.md` | Every task appended to the same section of `todos/<into>.md` (🔴🟡🟢✅); each task line gets an explicit `` `id:<old id>` `` so ids never change; open top-level tasks get `#<tag>`. Any id already in into → refused. File removed. |
 | `todo_archives` | `todos/archive/<from>-YYYY-MM.md` | Renamed, or appended to into's month. |
 | `memory` | `memory/domains/<from>.md`, `…/<from>/{people,projects}/`, `memory/archive/<from>.md` | Into the pool: lines join the global layer (`MEMORY.md`, global pages, global archive) judged by the post-merge guard (fails closed: if the guard cannot run, e.g. the registry does not load, the step stops and nothing joins the global layer); lines naming another strict workspace never join it: a line naming exactly one strict workspace W moves into W's memory (same section / page of the same key / archive, id kept), one naming several goes to the global memory archive (`memory::plan_domain_into_global`, shared with `memory-merge-pool`); anything still left under the source's memory paths is preserved under `state/archived-snapshots/<stamp>/<from>/memory/…`. Into another normal space: appended to its domain memory. No `memory/domains/<from>*` left. |
@@ -54,8 +54,7 @@ mail attachment cache (`state/attachments/_cache`, 24 h); paths mentioned inside
 `--tag`, an unloadable registry (`inbox_dir` must be `inbox/<name>[/…]`, never `inbox/wechat`). `not_found`: unknown from / into. `refused` (with `reasons[]`): from's `inbox_dir` overlapping (equal, nested or enclosing, case-insensitive) into's or any other workspace's, a second feishu /
 wecom, colliding mail account ids, both spaces have an Obsidian vault, a todo id of from already in into, a state record
 or todo-session queue / task-session directory of the same name in into, a snapshot target that already exists, a
-spelling that would not resolve to into, a `projects.yaml` layout the text rewrite cannot merge (verified with the
-loader), an invalid merged sources.json / registry. `busy` (with `reasons[]`): sync running (`sync.lock`), a chat
+spelling that would not resolve to into, a `repos.json` the loader refuses (or a `projects.yaml` not migrated yet), an invalid merged sources.json / registry. `busy` (with `reasons[]`): sync running (`sync.lock`), a chat
 session of from running or with queued messages, a running task session or an executing card, a task group of from (or one with a card or its todo in from) being approved or summarized (its `task-group-*` lock held), a full-auto queue entry
 or queued todo-session turns of from. `confirm_required`: from is strict and `allow_strict` is not set (`visibility[]` lists what becomes visible).
 
@@ -89,7 +88,7 @@ the files from the backup's `files/` first (task-session directories are renamed
 
 The merge holds Zeno's locks, but background processes that already resolved the old registry can still write the old
 workspace afterwards: an event-router run in progress (e.g. triage adding a todo it routed to `<from>` before the
-merge), or `feishu-events`, which reads its connections once at start. Quit Zeno (or stop its background services)
+merge), or `feishu-events` in the few seconds until it re-reads its configuration. Quit Zeno (or stop its background services)
 before a CLI merge; after a console merge, restart the background services. The plan carries this notice.
 
 ## CLI

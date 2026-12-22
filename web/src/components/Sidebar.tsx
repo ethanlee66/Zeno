@@ -328,7 +328,7 @@ function SidebarBody({
                 <Tooltip content={ts.manageSpaces} side="right">
                   <button
                     type="button"
-                    onClick={() => { onOpenSettings("workspaces"); onCloseMobile?.(); }}
+                    onClick={() => { onOpenSettings("sources"); onCloseMobile?.(); }}
                     aria-label={ts.manageSpaces}
                     className="flex size-5 items-center justify-center rounded-md text-stone-400 opacity-0 transition group-hover/sp:opacity-100 hover:bg-pill hover:text-stone-700 focus-visible:opacity-100"
                   >

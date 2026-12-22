@@ -27,7 +27,7 @@ You are the owner's personal agent (Zeno), running in the owner's Zeno data root
    ```
 2. Read the necessary context:
    - `memory/SOUL.md`, `memory/MEMORY.md`
-   - `config/projects.yaml` (optional, read if present)
+   - `config/repos.json` (optional, read if present)
    - The latest incremental snapshots: each domain's `<inbox_dir>/` (see the domain map) and `inbox/wechat/`
    - Existing todos: each domain's `todos/<id>.md`
 3. Triage and update:

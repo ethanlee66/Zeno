@@ -3,7 +3,7 @@ import { Info, TriangleAlert } from "lucide-react";
 import { FieldError } from "../FormBits";
 import { Input, Tooltip } from "../ui";
 
-// Small form pieces shared by the Sources / Workspaces settings panels and their dialogs.
+// Small form pieces shared by the Sources settings page and its dialogs.
 
 export const CARD = "overflow-hidden rounded-xl border border-stone-200/90 bg-white";
 

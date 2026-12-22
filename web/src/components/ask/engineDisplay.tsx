@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from "react";
 import { Cpu, Zap } from "lucide-react";
 import { tr } from "../../i18n";
-import type { ChatEngineOption, ChatEnginePref, ChatEngines, ChatPermissionMode } from "../../types";
+import type { ChatEnginePref, ChatEngines, ChatPermissionMode } from "../../types";
 
 export const normalizeChatPermissionMode = (mode?: string | null): ChatPermissionMode =>
   mode === "full_access" ? "full_access" : mode === "review" ? "review" : "sandbox";
@@ -22,11 +22,16 @@ export interface AccessBoundaryInfo { shortLabel: string; detail: string; tone: 
 interface ModelLabelEntry { display: string; short: string; }
 
 const EFFORT_ROWS: Array<[string, string, string, string, string]> = [
+  ["none", "None", "None", "#78716c", "rgba(120, 113, 108, 0.4)"],
+  ["off", "Off", "Off", "#78716c", "rgba(120, 113, 108, 0.4)"],
+  ["minimal", "Minimal", "Min", "#a8a29e", "rgba(168, 162, 158, 0.45)"],
   ["low", "Low", "Low", "#94a3b8", "rgba(148, 163, 184, 0.45)"],
   ["medium", "Medium", "Med", "#38bdf8", "rgba(56, 189, 248, 0.55)"],
   ["high", "High", "High", "#6366f1", "rgba(99, 102, 241, 0.6)"],
   ["xhigh", "Extra", "Extra", "#a78bfa", "rgba(167, 139, 250, 0.65)"],
+  ["extra-high", "Extra", "Extra", "#a78bfa", "rgba(167, 139, 250, 0.65)"],
   ["max", "Max", "Max", "#f59e0b", "rgba(245, 158, 11, 0.72)"],
+  ["ultra", "Ultra", "Ultra", "#fb923c", "rgba(251, 146, 60, 0.72)"],
   ["ultracode", "Ultracode", "UCode", "#f97316", "rgba(249, 115, 22, 0.72)"],
   ["ultrathink", "Ultrathink", "UThink", "#ec4899", "rgba(236, 72, 153, 0.72)"],
 ];
@@ -67,22 +72,14 @@ function formatDynamicSlug(raw: string): ModelLabelEntry {
   if (claude) { const f = cap(claude[1].toLowerCase()), v = `${claude[2]}.${claude[3]}`; return { display: `Claude ${f} ${v}`, short: `${f} ${v}` }; }
   const gem = cleaned.match(/^gemini-(\d+(?:\.\d+)?)-(.+)$/i);
   if (gem) { const rest = gem[2].split("-").map(cap).join(" "); return { display: `Gemini ${gem[1]} ${rest}`, short: `${gem[1]} ${rest}` }; }
+  const named = cleaned.match(/^gemini-([a-z].*)$/i);
+  if (named) { const rest = named[1].split("-").map(cap).join(" "); return { display: `Gemini ${rest}`, short: rest }; }
   return { display: raw, short: raw };
 }
 
 export function formatModelDisplay(model: string, providerLabel?: string): ModelLabelEntry {
   const t = model.trim(), te = tr().ask.engine;
   return !t ? { display: te.cliDefaultModel, short: providerLabel ? te.providerDefault(providerLabel) : te.default } : KNOWN_MODELS[t.toLowerCase()] ?? formatDynamicSlug(t);
-}
-
-export function formatTriggerLabel(opt: ChatEngineOption | undefined, model: string): string {
-  const t = model.trim(), te = tr().ask.engine;
-  if (!t) {
-    if (!opt) return te.default;
-    const p = opt.provider === "claude" ? "Claude" : opt.provider === "agy" ? "Antigravity" : opt.provider === "codex" ? "Codex" : opt.provider === "opencode" ? "OpenCode" : opt.label;
-    return te.providerDefault(p);
-  }
-  return formatModelDisplay(t, opt?.label).short;
 }
 
 export const formatChatPermissionMode = (mode?: ChatPermissionMode): string => {
@@ -92,7 +89,7 @@ export const formatChatPermissionMode = (mode?: ChatPermissionMode): string => {
   return t.permSandbox;
 };
 
-export function getAccessBoundary(opt: ChatEngineOption | undefined, mode: ChatPermissionMode = "sandbox"): AccessBoundaryInfo {
+export function getAccessBoundary(opt: { engine: string; provider: string; label: string } | null, mode: ChatPermissionMode = "sandbox"): AccessBoundaryInfo {
   const t = tr().ask.engine;
   if (!opt) return { shortLabel: t.restricted, detail: t.restrictedDetail, tone: "readonly" };
   if (opt.engine === "fast_brain") return { shortLabel: t.fastShort, detail: t.fastDetail, tone: "fast" };

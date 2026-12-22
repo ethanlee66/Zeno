@@ -142,7 +142,7 @@ fi
 # Hard denylist: personal data belongs in the data root (~/ZenoData), never in either edition.
 DENIED="$(cd "$TARGET" && {
   find config -maxdepth 1 -type f -name '*.json' ! -name '*.example.json' 2>/dev/null
-  for p in config/projects.yaml config/leak_patterns.txt CLAUDE.local.md AGENTS.md GEMINI.md \
+  for p in config/repos.json config/projects.yaml config/leak_patterns.txt CLAUDE.local.md AGENTS.md GEMINI.md \
     .agents state briefs skills/local todos/archive memory/domains memory/archive; do
     [ -e "$p" ] && echo "$p"
   done
@@ -195,8 +195,12 @@ else
   PATTERN="($PATTERN)|$GENERIC"
 fi
 
+# The website address is public and linked from the READMEs; it names the repository owner. Only this exact address in
+# only these files is masked, so anything else on the same line still counts.
+PUBLIC_SITE='ethanlee66.github.io/Zeno'
+PUBLIC_SITE_FILES='README\.md|README\.zh-CN\.md|scripts/export_public\.sh'
 HITS="$(cd "$TARGET" && grep -rnIE --exclude-dir=.git --exclude-dir=node_modules "$PATTERN" . \
-  | sed -E "s#$PLACEHOLDER#/<placeholder>/#g" | grep -E "$PATTERN" || true)"
+  | sed -E -e "s#$PLACEHOLDER#/<placeholder>/#g" -e "\\%^\./($PUBLIC_SITE_FILES):%s#$PUBLIC_SITE#<website>#g" | grep -E "$PATTERN" || true)"
 ZIP_HITS=""
 if command -v unzip >/dev/null 2>&1; then
   while IFS= read -r -d '' z; do

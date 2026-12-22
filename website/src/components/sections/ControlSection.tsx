@@ -1,8 +1,38 @@
-import { useState } from "react";
-import { Check, FileText, KeyRound, Pencil, Shield } from "lucide-react";
+import { useRef, useState } from "react";
+import { Check, FileText, KeyRound, Pencil, Shield, type LucideIcon } from "lucide-react";
 import { ChannelIcon } from "../BrandIcons";
+import { useInViewOnce } from "../../hooks/useInViewOnce";
 import type { SiteCopy } from "../../i18n/copy";
 import { cn } from "../../utils/cn";
+
+const PILLAR_ICONS = [FileText, Shield, KeyRound];
+
+function PillarRow({
+  pillar,
+  icon: Icon,
+}: {
+  pillar: SiteCopy["control"]["pillars"][number];
+  icon: LucideIcon;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const lit = useInViewOnce(ref, "0px 0px -30% 0px");
+
+  return (
+    <div
+      ref={ref}
+      className={cn(
+        "grid gap-3 py-8 transition-opacity duration-500 motion-reduce:transition-none lg:grid-cols-2 lg:gap-12 lg:py-10",
+        !lit && "motion-safe:opacity-[.28]"
+      )}
+    >
+      <div className="flex items-start gap-3">
+        <Icon className="mt-1 h-6 w-6 shrink-0 text-brand" aria-hidden="true" />
+        <h3 className="section-heading text-2xl font-semibold text-ink">{pillar.title}</h3>
+      </div>
+      <p className="text-base text-ink-secondary">{pillar.body}</p>
+    </div>
+  );
+}
 
 export function ControlSection({ copy }: { copy: SiteCopy["control"] }) {
   const [approved, setApproved] = useState(false);
@@ -11,8 +41,6 @@ export function ControlSection({ copy }: { copy: SiteCopy["control"] }) {
 
   // Reset local preview draft if locale switches
   const activeText = editing ? draft : copy.gateDraft;
-
-  const pillarIcons = [FileText, Shield, KeyRound];
 
   return (
     <section id="security" className="border-b border-line-subtle">
@@ -46,7 +74,7 @@ export function ControlSection({ copy }: { copy: SiteCopy["control"] }) {
                 )}
                 aria-hidden="true"
               />
-              {approved ? "Copied & Completed ✓" : copy.gateChannel}
+              {approved ? copy.gateDone : copy.gateChannel}
             </span>
           </div>
 
@@ -110,28 +138,10 @@ export function ControlSection({ copy }: { copy: SiteCopy["control"] }) {
           </div>
         </div>
 
-        {/* 3 Hairline-Divided Security Invariants (De-carded directly on canvas) */}
-        <div className="mt-10 grid grid-cols-1 divide-y divide-line border-t border-line md:grid-cols-3 md:divide-x md:divide-y-0">
-          {copy.pillars.map((pillar, idx) => {
-            const Icon = pillarIcons[idx] ?? Shield;
-            return (
-              <div
-                key={pillar.title}
-                className={cn(
-                  "py-6 md:py-6",
-                  idx === 0 ? "md:pr-6" : idx === 1 ? "md:px-6" : "md:pl-6"
-                )}
-              >
-                <div className="flex items-center gap-2 text-base font-semibold text-ink">
-                  <Icon className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
-                  <h3>{pillar.title}</h3>
-                </div>
-                <p className="mt-2 text-sm leading-relaxed text-ink-secondary">
-                  {pillar.body}
-                </p>
-              </div>
-            );
-          })}
+        <div className="mt-12 divide-y divide-line border-y border-line">
+          {copy.pillars.map((pillar, idx) => (
+            <PillarRow key={pillar.title} pillar={pillar} icon={PILLAR_ICONS[idx] ?? Shield} />
+          ))}
         </div>
       </div>
     </section>

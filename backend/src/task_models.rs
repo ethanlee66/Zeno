@@ -60,6 +60,20 @@ pub fn resolve(root: &Path, workspace_kind: &str, explicit: Option<ModelSel>) ->
         &mut |key, sel| events::log(root, &format!("Task model default skipped: {path}.{key} = {}/{} is no longer listed by the active runner", sel.provider, sel.model)))
 }
 
+/// [`resolve`] without an explicit model against an already fetched model list (`runners::list_models_for`): the
+/// defaults are those of the runner it describes (`runner_id`; empty ⇒ the legacy block).
+pub fn resolve_listed(root: &Path, workspace_kind: &str, models: &Value) -> (Option<ModelSel>, &'static str) {
+    let cfg = config::models_for(&config::load(root), crate::util::s(&models["runner_id"]).trim());
+    let list = available(models);
+    resolve_with(&cfg, workspace_kind, None, &mut |s| is_available(&list, s), &mut |_, _| {})
+}
+
+/// Whether the active runner has a default for this task type: its own row or the global one, stale or not.
+pub fn configured(root: &Path, workspace_kind: &str) -> bool {
+    let (cfg, _) = effective(root, &config::load(root));
+    cfg.default.is_some() || *(if task_type(workspace_kind) == CODE { &cfg.code } else { &cfg.general }) != TypeModel::Inherit
+}
+
 /// The active runner's default models and their config path: its `models_by_runner` entry, else the legacy block.
 /// The active runner is only looked up when some runner has an entry.
 pub fn effective(root: &Path, cfg: &CodingLoopConfig) -> (ModelsConfig, String) {
@@ -73,13 +87,10 @@ pub fn parts(sel: Option<ModelSel>) -> (Option<String>, Option<String>, BTreeMap
 }
 
 /// What a card of each task type would get right now (`{code, general}` → `{provider, model, options, source}`),
-/// for the console card's preview when the owner switches the workspace. `models` is `runners::list_models_for`; the
-/// defaults are those of the runner it describes (`runner_id`; empty ⇒ the legacy block).
+/// for the console card's preview when the owner switches the workspace ([`resolve_listed`]).
 pub fn preview(root: &Path, models: &Value) -> Value {
-    let cfg = config::models_for(&config::load(root), crate::util::s(&models["runner_id"]).trim());
-    let list = available(models);
     let row = |kind: &str| {
-        let (sel, source) = resolve_with(&cfg, kind, None, &mut |s| is_available(&list, s), &mut |_, _| {});
+        let (sel, source) = resolve_listed(root, kind, models);
         let sel = sel.unwrap_or_default();
         json!({"provider": sel.provider, "model": sel.model, "options": sel.options, "source": source})
     };

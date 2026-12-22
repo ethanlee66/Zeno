@@ -2,7 +2,7 @@ import type {
   ActionProposal, AttachmentNote, BotConfig, DesignResponse, BotConfigResponse, BrainConfig, BrainSettingsResponse, BrainTestResponse,
   CalendarStatusResponse, CodingLoopConfigResponse, CodingLoopPatch, ChatEnginePref, ChatEngines,
   ChatActiveRun, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
-  ConfigSaveResult, ConfigVersions, ConnectionPayload, MergeRequest, MergeResponse, DomainConfig, DomainId, DomainRepo, DomainScope, DomainsResponse,
+  ConfigSaveResult, ConfigVersions, ConnectionPayload, MergeRequest, MergeResponse, DomainConfig, DomainId, DomainRepo, RepoPayload, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, SpawnChild,
   ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
@@ -107,7 +107,7 @@ export const classifyChat = (payload: { chat_name: string; content?: string }, s
 export const fetchConfig = () => get<ConfigResponse>("/api/config", undefined, "config");
 
 export async function saveConfig(payload: {
-  domains?: DomainConfig[]; connections?: ConnectionPayload[]; wechat_routing?: WechatRoutingEntry[]; wechat?: WechatPatch;
+  domains?: DomainConfig[]; connections?: ConnectionPayload[]; wechat_routing?: WechatRoutingEntry[]; wechat?: WechatPatch; repos?: RepoPayload[];
   policy?: Partial<RulesPolicy>; expected_versions: Partial<ConfigVersions>; confirm_default_change?: boolean;
 }): Promise<ConfigSaveResult> {
   const { res, data } = await rawPost("/api/config", payload);
@@ -122,7 +122,6 @@ export async function mergeWorkspace(payload: MergeRequest): Promise<MergeRespon
   throw new ApiError(apiErrorText(data, tr().errors.http(res.status)), res.status, data);
 }
 
-export const restartDaemon = (name: string) => post<OkErr & { label?: string }>("/api/daemons/restart", { name });
 export const openLocalFileApi = (path: string, reveal = false) =>
   post<OkErr & { path?: string; reveal?: boolean }>("/api/files/open", { path, reveal }, "openLocalFile");
 
@@ -315,7 +314,7 @@ export async function streamAskZeno(
     domain: DomainScope; message: string; todo_id?: string; session_id?: string;
     /** Ids returned by `uploadChatAttachment` for the same session (the backend still accepts legacy inline `attachments`). */
     attachment_ids?: string[];
-  } & Partial<ChatEnginePref>,
+  } & (Partial<ChatEnginePref> | { engine: "default" }),
   onEvent: (ev: ChatStreamFrame) => void,
   signal?: AbortSignal
 ): Promise<void> {
@@ -456,6 +455,8 @@ export const sendTodoAdeMessage = (payload: {
   provider?: string;
   model?: string;
   model_options?: Record<string, string>;
+  /** Bound session back to the default model; sent instead of the runner / model fields. */
+  follow_default?: boolean;
   inputs?: TaskInputParam[];
   extra_inputs?: TaskInputParam[];
   attachment_picks?: AttachmentPick[];

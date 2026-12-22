@@ -14,13 +14,13 @@
 backend/target/release/zeno-runtime init-root --root ~/ZenoData [--locale en|zh-CN]
 ```
 
-`init-root` 可重复执行：创建 `config/ state/ inbox/wechat/queue/ todos/ memory/`，仅在缺失时写入起步文件（`CLAUDE.local.md`、`todos/README.md`、记忆模板），并写入托管的 agent 手册。它**不会**生成 `config/domains.json`，也不需要：缺少该文件时 Zeno 以内置的单一默认空间 `personal`（isolation `normal`）运行。只有在「设置 → 隔离工作区」或对话中修改该空间、或新增第二个（隔离）工作区时才会写入该文件。可选文件可从检出目录里的模板起步：
+`init-root` 可重复执行：创建 `config/ state/ inbox/wechat/queue/ todos/ memory/`，仅在缺失时写入起步文件（`CLAUDE.local.md`、`todos/README.md`、记忆模板），并写入托管的 agent 手册。它**不会**生成 `config/domains.json`，也不需要：缺少该文件时 Zeno 以内置的单一默认空间 `personal`（isolation `normal`）运行。只有在「设置 → 数据源」或对话中修改该空间、或新增第二个（隔离）工作区时才会写入该文件。可选文件可从检出目录里的模板起步：
 
 ```bash
 cp config/sources.example.json  ~/ZenoData/config/sources.json    # 模板里的采集器全部 enabled=false
 cp config/events.example.json   ~/ZenoData/config/events.json     # 可选，缺失时使用内置默认
 cp config/brain.example.json    ~/ZenoData/config/brain.json      # 可选，AI 引擎（也可在「设置 → AI 引擎」编辑）
-cp config/projects.example.yaml ~/ZenoData/config/projects.yaml   # 可选
+cp config/repos.example.json    ~/ZenoData/config/repos.json      # 可选，本地仓库（也可在控制台编辑）
 cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # 可选，缺失时所有会话归默认工作区
 ```
 
@@ -45,8 +45,8 @@ cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # �
 
 ### 把工作区合并回默认空间
 
-删除工作区（设置 → 隔离工作区、`zeno_configure_domains`）只适用于已无任何引用的工作区：只要待办、分流规则、数据源连接、近期消息，
-或下文合并会迁移的任一存储（`projects.yaml`、笔记、记忆、`events.json`、任务卡等按工作区存放的状态……）仍指向它，删除就会被拒绝，
+删除工作区（设置 → 数据源与工作区中该工作区的标签、`zeno_configure_domains`）只适用于已无任何引用的工作区：只要待办、分流规则、数据源连接、近期消息，
+或下文合并会迁移的任一存储（`repos.json`、笔记、记忆、`events.json`、任务卡等按工作区存放的状态……）仍指向它，删除就会被拒绝，
 并列出这些引用、提示改用合并。
 
 不再需要单独隔离的工作区（例如早年的 `family` 域）可以并入默认空间，或用 `--into` 并入另一个 `normal` 空间：
@@ -58,12 +58,12 @@ zeno-domains merge --from family --apply        # 先备份，再合并
 
 它的待办按分区追加到目标待办文件，**ID 保持不变**（未完成的自动加 `#<名称>` 标签；可用 `--tag <标签>` 或
 `--no-tag`）；记忆并入通用个人记忆（只提到一个其他隔离工作区的行转入该工作区的记忆，提到多个的行移到记忆归档）；数据源连接、快照与同步游标、
-微信分流规则、`events.json` / `projects.yaml` / 笔记 / 角色 / 技能中的引用，以及按域存放的状态（任务卡、草稿、附件、交付物、对话）
+微信分流规则、`events.json` / `repos.json` / 笔记 / 角色 / 技能中的引用，以及按域存放的状态（任务卡、草稿、附件、交付物、对话）
 随之迁移；它的所有旧写法（ID、名称、别名、收件目录名）都变成目标空间的别名，历史记录照常解析。合并 `strict` 工作区还需加
 `--allow-strict`：预演会列出合并后对默认空间可见的内容。该工作区仍有进行中的工作（同步、对话、任务会话、排队项）时会拒绝；
 无法自动解决的冲突（第二个飞书 / 企业微信连接、两边都配了 Obsidian Vault、两边有同名邮箱账号或同 ID 待办）同样拒绝。
-所有改动前的文件先复制到 `state/backups/domain-merge-<id>-<时间>/`；中途中断（或因数据在合并期间发生变化而停止）时重新运行同一命令即可续完，也可以用 `zeno-domains merge --from <id> --abandon` 放弃这次合并（不会撤销已完成的部分；需要时先从备份的 `files/` 还原）。若移动了飞书连接或事件流，
-完成后重启 `feishu-events`。命令行合并前请先退出 Zeno（或停止其后台服务）；在控制台合并后请重启后台服务。细节见 `docs/design/phase4-merge-api.md`。
+所有改动前的文件先复制到 `state/backups/domain-merge-<id>-<时间>/`；中途中断（或因数据在合并期间发生变化而停止）时重新运行同一命令即可续完，也可以用 `zeno-domains merge --from <id> --abandon` 放弃这次合并（不会撤销已完成的部分；需要时先从备份的 `files/` 还原）。飞书连接的
+实时事件随连接一起迁移。命令行合并前请先退出 Zeno（或停止其后台服务）；在控制台合并后请重启后台服务。细节见 `docs/design/phase4-merge-api.md`。
 
 ## 采集器（`config/sources.json`）
 
@@ -88,13 +88,21 @@ zeno-domains merge --from family --apply        # 先备份，再合并
 
 | 类型 | 主要配置 |
 | --- | --- |
-| `feishu` | `lark-cli` profile、回溯时长、采集哪些类型、`watch_chat_ids` |
+| `feishu` | `lark-cli` profile、回溯时长、采集哪些类型、`watch_chat_ids`、可选的实时事件（`streams`，见下文） |
 | `wecom` | 官方 `@wecom/cli`（`wecom-cli` profile / 独立隔离 `WECOM_CLI_CONFIG_DIR`），采集待办、日程、会议、机器人会话与可选审批；可选开启 `stream_enabled` + `bot_id` + Bot Secret（`keychain_service` / `env_var`）通过智能机器人长连接（`wss://openws.work.weixin.qq.com`）实时监听单聊与群 `@` 消息 |
 | `gitlab` | `base_url`、Token（`keychain_service` / `env_var`）、`local_repo_roots` |
 | `github` | `repos`、Token（`keychain_service` / `env_var`，都没有时主连接回退 `gh auth token`）、可选 `api_base` |
 | `cnb` | `repos`（`owner/repo`，直接粘贴仓库网址也行）、Token（`keychain_service` / `env_var`，都没配时主连接回退到 `credential_workdir` 的 git 凭据）；读取 PR / issue 需要令牌带 `repo-pr:r`、`repo-issue:r`、`repo-basic-info:r` |
 | `dingtalk` | 企业内部应用：`client_id`、应用密钥（`keychain_service` / `env_var`）、用于读取个人待办的 `union_id` |
 | `mail` | IMAP 或 Exchange EWS 账户；密码走钥匙串 / 环境变量（见 [design/mail-collector.md](../design/mail-collector.md)） |
+
+**飞书实时事件。** 飞书连接的 `config.streams` 列出 `feishu-events` 通过 `lark-cli event consume` 接收的事件，使用该连接的 `profile`，写入该连接所属工作区的收件目录：
+
+```json
+"streams": [{"event_key": "im.message.receive_v1", "as": "bot", "enabled": true, "note": "发给机器人的消息"}]
+```
+
+`event_key` 在同一连接内不能重复；`as` 为 `bot`、`user` 或 `auto`（默认）；条目与连接都启用时才会接收。`feishu-events` 每隔几秒检查一次配置并自行启停，改动后无需重启；把连接移到其他工作区，事件也随之写入新工作区。（以前写在 `config/events.json` 的 `feishu_streams`，见 [MIGRATING.md](../MIGRATING.md)。）
 
 Token 只放系统凭据库（macOS 钥匙串 / Windows 凭据管理器）或环境变量，配置里只写名字，例如 macOS：
 
@@ -105,6 +113,24 @@ read -s "PAT?GitLab PAT: " && security add-generic-password -U -a "$USER" -s "ze
 Windows 上 Token 保存在 **Windows 凭据管理器**（控制面板 → 凭据管理器 → Windows 凭据 → 普通凭据），条目名为 `zeno.<service>`（用户名 `zeno`），例如 `zeno.zeno-work-gitlab-token`。建议直接在控制台保存（**设置 → 数据源**中的 Token 输入框会直接写入）；需要查看或删除时在凭据管理器中操作即可。
 
 Linux（无钥匙串）使用配置的 `env_var`。
+
+## 本地仓库（`config/repos.json`）
+
+每个工作区使用的代码仓库与文件夹。任务卡和会话按名称或关键词匹配它们；登记在 `strict` 工作区的仓库（及其内部任何路径）只属于该工作区。
+
+```json
+{
+  "version": 1,
+  "repos": [
+    {"workspace": "work", "name": "svc", "path": "~/code/svc", "keywords": ["计费"], "cnb_repo": "org/svc", "edit_mode": "worktree"}
+  ]
+}
+```
+
+- `path` 为绝对路径或以 `~/` 开头，目录可以暂时不存在。`workspace` 为域 id 或别名（省略 = 默认域；不存在的会报错）。`name` 默认取目录名；`keywords`、`cnb_repo`、`edit_mode`（默认 `worktree`，或 `direct`）可省略。
+- `verify` 是该仓库的编码闭环策略（见 [coding-loop.md](../coding-loop.md)）。其中含有会在本机执行的命令，因此只能直接编辑文件：控制台只显示是否已配置，每次保存都原样保留，并拒绝修改。
+- 文件无法读取时一律报错，不会当作「没有仓库」（否则隔离工作区的仓库归属会丢失）；此时控制台显示错误，并拒绝保存仓库列表。
+- 旧的 `config/projects.yaml` 不再被读取，`zeno-server` 启动时会一次性转换。见 [MIGRATING.md](../MIGRATING.md)。
 
 ## 微信队列与分流规则（`inbox/wechat/buckets.json`）
 
@@ -118,9 +144,9 @@ Linux（无钥匙串）使用配置的 `env_var`。
 
 保存时带版本号检测冲突、写前自动备份到 `state/backups/`、原子写入。
 
-- **数据源 / 隔离工作区**（两个设置分区共用一份草稿）：所有改动进同一份草稿，一次保存（一个请求原子写入 `config/domains.json`、`config/sources.json`、`inbox/wechat/buckets.json` 与微信隐私策略）。
+- **数据源**（有多个工作区时名为**数据源与工作区**）：「全部」标签加每个工作区一个标签，集中显示该工作区的数据源、微信分流、Obsidian 库与本地仓库；所有改动进同一份草稿，一次保存（一个请求原子写入 `config/domains.json`、`config/sources.json`、`config/repos.json`、`inbox/wechat/buckets.json` 与微信隐私策略）。
   - 顶部「共享数据源 · 微信」卡片：微信开关；隐私策略；测试工具（输入会话名 / 正文看归属与跨域重叠，最近会话列表可一键「归到某域」「加入黑名单」）；默认折叠的高级参数。
-  - 每个域：名称 / 颜色 / 别名 / 标签 / 隔离级别 / 默认域、飞书 / GitLab / GitHub / CNB / 邮件采集器，以及属于该域的微信分流规则。
+  - 每个工作区：名称 / 颜色 / 别名 / 标签 / 隔离级别 / 默认域、飞书 / GitLab / GitHub / CNB / 邮件采集器，以及属于该域的微信分流规则。
   - 保存前会列出归属将改变的会话。域 `id` 与收件目录建好后只读；仍有待办、采集器或近期消息的域不能删；被引用的别名不能删；切换默认域需二次确认。
 - **AI 引擎**：运行模式（本地 CLI / 通用 Webhook / 暂停）、自动探测本机 CLI（Claude Code / Codex / Antigravity / OpenCode 等）、模型、推理深度、权限模式、合并窗口与超时，一键只读连通测试与近期调度日志。
 - **运行状态**：后台任务、预筛兜底、日志；桌面端里还有开机自启、托盘等设置。

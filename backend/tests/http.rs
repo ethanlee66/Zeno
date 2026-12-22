@@ -57,6 +57,9 @@ impl Drop for Server {
 fn root() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     util::write_json(&root.path().join("config/domains.json"), &json!({"domains": [{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "personal", "label": "Personal", "is_default": true}]})).unwrap();
+    // The server lists models at start: never through a real CLI.
+    let missing = json!({"binary": root.path().join("missing/cli")});
+    util::write_json(&root.path().join("config/runtime.json"), &json!({"task_runner": {"runners": {"codex": missing, "agy": missing}}})).unwrap();
     util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [], "wechat": {"enabled": false}})).unwrap();
     util::atomic_write(&root.path().join("web/dist/index.html"), b"<!doctype html><title>Native console</title>").unwrap();
     util::atomic_write(&root.path().join("web/dist/assets/app.js"), b"console.log('native')").unwrap();
@@ -226,7 +229,8 @@ fn phase1_chat_ask_sync_sse_and_domain_lock() {
     let s = Server::start(root.path());
     let engines = s.get_json("/api/chat/engines");
     assert_eq!(engines["default"]["provider"], "claude");
-    assert!(engines["options"].as_array().unwrap().iter().all(|o| ["claude", "agy"].contains(&o["provider"].as_str().unwrap_or_default())));
+    assert!(engines.get("options").is_none());
+    assert_eq!(engines["catalog"], s.get_json("/api/runners/models"));
     assert_eq!(s.post("/api/chat/ask", &json!({"domain": "work", "message": "hi", "provider": "codex", "stream": false})).status(), 400);
     let first = s.post("/api/chat/ask", &json!({"domain": "work", "message": "hello", "stream": false}));
     assert_eq!(first.status(), 200);
@@ -382,7 +386,7 @@ fn chat_spawn_round_trip_through_zeno_mcp() {
     let runner = r.join("stub-runner.sh");
     std::fs::write(&runner, "#!/bin/sh\ncase \"$1\" in\n  manifest) echo '{\"protocol_version\":1,\"manages_worktree\":true}' ;;\n  start) /bin/cat >/dev/null; echo '{\"session_id\":\"sess-e2e-1\"}' ;;\n  status) echo '{\"state\":\"running\"}' ;;\n  *) exit 1 ;;\nesac\n").unwrap();
     zeno::platform::set_executable(&runner);
-    util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "external:stub", "external": {"stub": {"command": runner.to_string_lossy(), "allow_spawn": true}}}})).unwrap();
+    util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "external:stub", "runners": {"codex": {"binary": "/missing/cli"}, "agy": {"binary": "/missing/cli"}}, "external": {"stub": {"command": runner.to_string_lossy(), "allow_spawn": true}}}})).unwrap();
     seed_claude_stub(r, &format!(
         r#"#!/bin/sh
 /usr/bin/head -n 1 >/dev/null

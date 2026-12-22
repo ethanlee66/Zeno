@@ -7,6 +7,7 @@ config/sources.json export-ignore
 config/events.json export-ignore
 config/brain.json export-ignore
 .agents/mcp_config.json export-ignore
+config/repos.json export-ignore
 config/projects.yaml export-ignore
 config/wxvault3.json export-ignore
 config/runtime.json export-ignore

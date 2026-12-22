@@ -19,7 +19,6 @@ export interface SiteCopy {
     langLabel: string;
   };
   hero: {
-    eyebrow: string;
     titleLine1: string;
     titleLine2: string;
     subtitle: string;
@@ -28,11 +27,11 @@ export interface SiteCopy {
   };
   funnel: {
     heading: string;
-    subheading: string;
-    rawLabel: string;
-    filterBadge: string;
-    filterSub: string;
-    inboxTitle: string;
+    /** Unit shown after the live count before and after filtering. */
+    countBefore: string;
+    countAfter: string;
+    /** One sentence per scroll step: collect, filter, decide. */
+    steps: [string, string, string];
     signals: Array<{ source: ChannelKind; text: string; muted?: boolean }>;
     decisions: Array<{
       source: ChannelKind;
@@ -80,6 +79,7 @@ export interface SiteCopy {
     subheading: string;
     gateTitle: string;
     gateChannel: string;
+    gateDone: string;
     gateWaiting: string;
     gateDraft: string;
     gatePrimary: string;

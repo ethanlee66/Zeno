@@ -244,7 +244,7 @@ pub fn resources() -> Value {
         {"uri":"zeno://rules/soul","name":"Zeno persona and style rules","mimeType":"text/markdown","description":"Persona memory: style, judgement principles and expression conventions"},
         {"uri":"zeno://rules/memory","name":"Owner profile and people notes","mimeType":"text/markdown","description":"Global memory: the owner's profile and cross-domain preferences (no domain-specific content)"},
         {"uri":"zeno://rules/decisions","name":"Long-term decision ledger","mimeType":"text/markdown","description":"Global decisions: settled system-level long-term decisions (domain decisions live in each domain's memory)"},
-        {"uri":"zeno://rules/projects","name":"Projects and repositories per domain","mimeType":"text/yaml","description":"Repository mapping and project context from config/projects.yaml"}
+        {"uri":"zeno://rules/projects","name":"Projects and repositories per domain","mimeType":"application/json","description":"Registered local repositories per workspace (config/repos.json)"}
     ])
 }
 

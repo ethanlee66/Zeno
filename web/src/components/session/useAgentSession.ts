@@ -8,13 +8,13 @@ import { useT } from "../../i18n";
 import { pickLocalDirectory } from "../../notesApi";
 import type {
   ActionProposal, DomainId, DomainRepo, RunnerModelsResponse,
-  SessionQueuedTurnView, SessionQueueView,
+  SessionQueuedTurnView, SessionQueueView, TaskType,
 } from "../../types";
 import { errMsg, readJsonStorage, writeJsonStorage } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import {
-  EMPTY_RUNNER_SELECTION, loadRunnerModelsCached,
-  subscribeRunnerModelsInvalidated, type RunnerModelSelection,
+  EMPTY_RUNNER_SELECTION, isEmptySelection, loadRunnerModelsCached,
+  subscribeRunnerModelsInvalidated, taskDefaultSelection, type RunnerModelSelection,
 } from "../RunnerModelPicker";
 import { useTodoAttachments } from "../todo-workbench/useTodoAttachments";
 import type { SessionWorkspaceChoice } from "./sessionTypes";
@@ -28,6 +28,34 @@ function loadRecentCustomDirs(domain: DomainId): DomainRepo[] {
   return raw.filter((item): item is DomainRepo => (
     Boolean(item && typeof item === "object" && typeof (item as DomainRepo).path === "string" && typeof (item as DomainRepo).name === "string")
   )).slice(0, MAX_RECENT_CUSTOM_DIRS);
+}
+
+/** The model a card's session runs on (what was dispatched, else what the card asks for). */
+export function proposalSelection(p: ActionProposal): RunnerModelSelection {
+  const [optionId = "", optionValue = ""] = Object.entries(p.payload.model_options ?? {})[0] ?? [];
+  return {
+    runnerId: p.receipt?.runner_id || undefined,
+    provider: p.receipt?.provider || p.payload.provider || "",
+    model: p.receipt?.model || p.payload.model || "",
+    optionId, optionValue,
+  };
+}
+
+/** Task type of a send into `ws`, as the approval card computes it: session folder or non-git directory ⇒ general. */
+export const workspaceTaskType = (ws: SessionWorkspaceChoice): TaskType =>
+  (ws.kind === "session_dir" || ws.repo.is_git === false ? "general" : "code");
+
+/** Runner / model fields of a send. `picked` (the owner used the picker) with nothing selected = back to the default. */
+export function modelSendFields(sel: RunnerModelSelection, picked: boolean, canReuse: boolean) {
+  const override = canReuse && picked;
+  if (isEmptySelection(sel)) return override ? { follow_default: true } : {};
+  const options = sel.optionId && sel.optionValue ? { [sel.optionId]: sel.optionValue } : undefined;
+  return {
+    ...(sel.runnerId ? { runner_id: sel.runnerId } : {}),
+    ...(sel.provider ? { provider: sel.provider } : {}),
+    ...(sel.model || override ? { model: sel.model } : {}),
+    ...(options || override ? { model_options: options ?? {} } : {}),
+  };
 }
 
 export interface UseAgentSessionOptions {
@@ -179,16 +207,13 @@ export function useAgentSession({
 
   useEffect(() => {
     if (userPickedModelRef.current || !activeProposal) return;
-    const runnerId = activeProposal.receipt?.runner_id || undefined;
-    const provider = activeProposal.receipt?.provider || activeProposal.payload.provider || "";
-    const model = activeProposal.receipt?.model || activeProposal.payload.model || "";
-    const optEntries = Object.entries(activeProposal.payload.model_options ?? {});
-    const [optionId = "", optionValue = ""] = optEntries[0] ?? [];
-    if (runnerId || provider || model) {
-      setModelSel({ runnerId, provider, model, optionId, optionValue });
-    }
+    // A failed or reclaimed session can't be continued: the next send starts a new one, from the default.
+    const over = activeProposal.status === "failed" || Boolean(activeProposal.receipt?.workspace_reclaimed_at);
+    setModelSel(over ? EMPTY_RUNNER_SELECTION : proposalSelection(activeProposal));
   }, [
     activeProposal?.id,
+    activeProposal?.status,
+    activeProposal?.receipt?.workspace_reclaimed_at,
     activeProposal?.receipt?.runner_id,
     activeProposal?.receipt?.provider,
     activeProposal?.receipt?.model,
@@ -270,6 +295,11 @@ export function useAgentSession({
     if (activeBoundRepo) return { kind: "repo", repo: activeBoundRepo };
     return { kind: "session_dir" };
   }, [manualWs, activeBoundRepo]);
+
+  const defaultSelection = useMemo(
+    () => taskDefaultSelection(runnerModels, workspaceTaskType(effectiveWs)),
+    [runnerModels, effectiveWs],
+  );
 
   const persistCustomDirs = useCallback((next: DomainRepo[]) => {
     const capped = next.slice(0, MAX_RECENT_CUSTOM_DIRS);
@@ -442,11 +472,6 @@ export function useAgentSession({
         && activeProposal.status === "executed"
         && !activeProposal.receipt?.workspace_reclaimed_at,
       );
-      const modelOptions = modelSel.optionId && modelSel.optionValue
-        ? { [modelSel.optionId]: modelSel.optionValue }
-        : undefined;
-      const includeModel = Boolean(modelSel.model) || (canReuse && userPickedModelRef.current);
-      const includeOptions = Boolean(modelOptions) || (canReuse && userPickedModelRef.current);
       const passWorkspace = !canReuse || workspaceSwitchedFromBound;
 
       const res = await sendTodoAdeMessage({
@@ -460,10 +485,7 @@ export function useAgentSession({
           : passWorkspace
             ? { workspace_kind: "session_dir" as const }
             : {}),
-        ...(modelSel.runnerId ? { runner_id: modelSel.runnerId } : {}),
-        ...(modelSel.provider ? { provider: modelSel.provider } : {}),
-        ...(includeModel ? { model: modelSel.model } : {}),
-        ...(includeOptions ? { model_options: modelOptions ?? {} } : {}),
+        ...modelSendFields(modelSel, userPickedModelRef.current, canReuse),
         ...att.buildPayloadFields(),
       });
       if (entityKeyRef.current !== key) return;
@@ -475,6 +497,8 @@ export function useAgentSession({
       if (res.mode === "queued") {
         onToast?.(tw.queuedToast);
       } else if (res.proposal) {
+        // Show what the send resolved to, also when it equals the previous model.
+        setModelSel(proposalSelection(res.proposal));
         applyDispatchedProposal(res.proposal, res.mode, res.todo_moved);
       }
       const ww = res.workspace_warning;
@@ -543,6 +567,7 @@ export function useAgentSession({
     removeCustomDir,
     activeStreamBranch,
     runnerModels,
+    defaultSelection,
     modelSel,
     pickModel,
     queue,

@@ -208,6 +208,7 @@ const verify = {
   picker: {
     tabTip: (label: string, n: number) => `${label} (${n} ${n === 1 ? "model" : "models"})`,
     followDefault: "Use runner default",
+    followNamedDefault: "Follow default",
     customModelId: "Custom model ID",
     pickModel: "Choose model",
     railAria: "Model providers",
@@ -224,6 +225,7 @@ const verify = {
     customFor: (label: string) => `Custom ${label} model ID…`,
     effortSuffix: (label: string, desc: string) => ` · ${label} (${desc})`,
     runnerDefaultSuffix: " · runner default",
+    namedDefaultSuffix: " · default",
     modelDefaultSuffix: " · model default",
     noEffort: "This model has no separate reasoning effort option",
     resetDefault: "Reset to default",

@@ -32,7 +32,7 @@ fn seed(step: &str, r: &Path) {
             {"id": "personal-mail", "kind": "mail", "enabled": true, "workspace": "personal", "config": {"accounts": [mail_acct("main")]}},
             {"id": "family-github", "kind": "github", "enabled": true, "workspace": "family", "config": {"repos": ["kid/homework"]}},
             {"id": "family-dt2", "kind": "dingtalk", "enabled": false, "primary": false, "workspace": "fam", "config": {}},
-            {"id": "family-feishu", "kind": "feishu", "enabled": false, "workspace": "family", "config": {"profile": "fam"}},
+            {"id": "family-feishu", "kind": "feishu", "enabled": false, "workspace": "family", "config": {"profile": "fam", "streams": [{"event_key": "im.message.receive_v1", "as": "bot", "enabled": true}]}},
             {"id": "family-mail", "kind": "mail", "enabled": true, "workspace": "family", "config": {"accounts": [mail_acct("mbox2")]}},
         ], "wechat": {"enabled": false}})),
         "snapshots" => {
@@ -54,7 +54,6 @@ fn seed(step: &str, r: &Path) {
         "buckets" => w(r, "inbox/wechat/buckets.json", json!({"default_bucket": "私聊", "buckets": {
             "家庭群": {"domain": "fam", "chat_keywords": ["家人群"]}, "工作群": {"domain": "work", "chat_keywords": ["acme"]}, "私聊": {"domain": "personal"}}})),
         "events" => w(r, "config/events.json", json!({
-            "feishu_streams": [{"enabled": false, "domain": "family", "profile": "fam"}],
             "coding_loop": {"domains": ["family", "work"], "exclude_domains": ["family"], "auto_mode": {"domains": {"family": "auto", "work": "manual"}},
                 "general": {"domains": ["family"], "exclude_domains": []}},
             "auto_session_proposals": {"domains": ["*"], "exclude_domains": ["家庭"]}})),
@@ -67,7 +66,8 @@ fn seed(step: &str, r: &Path) {
             w(r, "config/bot.json", json!({"feishu": {"default_domain": "family"}}));
         }
         "guard_terms" => w(r, "config/domain_guard.json", json!({"extra_terms": {"family": ["小宝"], "work": ["Acme内网"]}})),
-        "projects" => t(r, "config/projects.yaml", "# map\ndomains:\n  personal:\n    active_projects:\n      - name: \"blog\"\n        path: \"/tmp/blog\"\n\n  family:\n    # kids\n    active_projects:\n      - name: \"photos\"\n        path: \"/tmp/photos\"\n        keywords: [\"相册\"]\n"),
+        "repos" => w(r, "config/repos.json", json!({"version": 1, "repos": [
+            {"workspace": "personal", "name": "blog", "path": "/tmp/blog"}, {"workspace": "fam", "name": "photos", "path": "/tmp/photos", "keywords": ["相册"]}]})),
         "todos" => {
             t(r, "todos/personal.md", "# 个人 待办\n\n> 最后更新：2026-12-20 10:00\n\n## 🔴 待分拣\n- （无）\n\n## 🟡 进行中\n- [ ] 写周报\n\n## 🟢 稍后\n\n## ✅ 已完成\n- [x] 交水费 2026-12-01\n");
             t(r, "todos/family.md", "# 家庭 待办\n\n> 最后更新：2026-12-20 10:00\n\n## 🔴 待分拣\n- [ ] `[NEW][P1]` 订周末餐厅 `due:2026-12-27`\n  - 来源：wx3:123\n\n## 🟡 进行中\n- [ ] 孩子报名钢琴课 #已有标签\n  - [ ] 比较三家机构\n- [ ] 修水龙头 `id:fixed-tap`\n\n## 🟢 稍后\n- [ ] 整理相册\n\n## ✅ 已完成\n- [x] 买牛奶 2026-12-10\n");
@@ -270,6 +270,9 @@ fn completeness_every_store_is_moved_or_rewritten() {
     for (k, v) in &creds_before { assert_eq!(creds_after.get(k), Some(v), "{k}"); }
     let sdoc = util::read_json(&r.join("config/sources.json"));
     assert_eq!(sdoc["connections"].as_array().unwrap().len(), 5, "family-mail merged into personal-mail");
+    // The Feishu connection keeps its realtime streams.
+    let streams = crate::events::stream::public_rows(r, &reg);
+    assert_eq!((streams.len(), &streams[0]["domain"], &streams[0]["profile"]), (1, &json!("personal"), &json!("fam")));
     let gh = sdoc["connections"].as_array().unwrap().iter().find(|c| c["id"] == "family-github").unwrap();
     assert_eq!((gh["workspace"].as_str(), gh["primary"].as_bool()), (Some("personal"), Some(false)));
     // Memory: lines join the global layer (the source's own label no longer holds them back); a line naming
@@ -294,8 +297,7 @@ fn completeness_every_store_is_moved_or_rewritten() {
     assert_eq!(util::read_json(&r.join("config/personas.json"))["personas"][0]["domains"], json!(["personal"]));
     assert!(fs::read_to_string(r.join("skills/local/kid-skill/SKILL.md")).unwrap().contains("domains: [personal, work]"));
     assert!(util::read_json(&r.join("config/domain_guard.json"))["extra_terms"].get("family").is_none());
-    let yaml = fs::read_to_string(r.join("config/projects.yaml")).unwrap();
-    assert!(!yaml.contains("family:") && yaml.contains("photos") && yaml.contains("blog"), "{yaml}");
+    assert_eq!(util::read_json(&r.join("config/repos.json"))["repos"], json!([{"workspace": "personal", "name": "blog", "path": "/tmp/blog"}, {"workspace": "personal", "name": "photos", "path": "/tmp/photos", "keywords": ["相册"]}]));
     let repos = crate::projects::list_by_domain(r).unwrap();
     assert_eq!(repos.iter().find(|(d, _)| d == "personal").map(|(_, v)| v.len()), Some(2));
     let buckets = util::read_json(&r.join("inbox/wechat/buckets.json"));
@@ -351,13 +353,12 @@ fn strict_needs_confirmation_and_plan_lists_visibility_dry_run_writes_nothing() 
     let err = plan(r, &MergeArgs { from: "fam".into(), ..Default::default() }).unwrap_err();
     assert_eq!(err.code, "confirm_required");
     let vis = err.visibility.join("\n");
-    for want in ["待办", "记忆", "收件快照", "projects.yaml", "隔离标识", "转入那个工作区的记忆"] { assert!(vis.contains(want), "{want}: {vis}"); }
+    for want in ["待办", "记忆", "收件快照", "repos.json", "隔离标识", "转入那个工作区的记忆"] { assert!(vis.contains(want), "{want}: {vis}"); }
     assert_eq!(apply(r, &MergeArgs { from: "fam".into(), ..Default::default() }).unwrap_err().code, "confirm_required");
     let p = plan(r, &args("家庭")).unwrap();
     assert!(p.strict && !p.visibility.is_empty() && p.actions.iter().any(|a| a.step == "todos"));
     assert_eq!(p.tag.as_deref(), Some("家庭"));
     assert_eq!(p.aliases, ["family", "fam", "家", "家庭", "house"]);
-    assert!(p.notices.iter().any(|n| n.contains("feishu-events")), "{:?}", p.notices);
     assert_eq!(tree(r), before, "a dry run writes nothing");
     // --no-tag / an explicit tag.
     assert_eq!(plan(r, &MergeArgs { tag: TagChoice::None, ..args(FROM) }).unwrap().tag, None);
@@ -558,33 +559,43 @@ fn executing_cards_are_busy_and_resume_keeps_its_options() {
 }
 
 #[test]
-fn projects_yaml_variants_merge_or_refuse() {
-    let mk = |yaml: &str| {
-        let root = root_with_domains(json!([{"id": "personal", "is_default": true}, {"id": "side"}]));
-        t(root.path(), "config/projects.yaml", yaml);
+fn registered_repositories_move_fold_or_refuse() {
+    let mk = |repos: Value| {
+        let root = root_with_domains(json!([{"id": "personal", "is_default": true}, {"id": "side", "aliases": ["gig"]}, {"id": "lab"}]));
+        crate::testkit::write_repos(root.path(), repos);
         root
     };
-    // Trailing comment on the key, target without `active_projects`.
-    let root = mk("domains:\n  personal:\n    # nothing yet\n  side:  # old\n    active_projects:\n      - name: \"x\"\n        path: \"/tmp/x\"\n");
+    let repos = |r: &Path| util::read_json(&r.join("config/repos.json"))["repos"].clone();
+    // A path the target already registers (here by omitting `workspace`) keeps the target's settings and unites the
+    // keywords; the others only change workspace, in place, with every key kept.
+    let verify = json!({"gates": [{"name": "unit", "cmd": ["make", "test"]}]});
+    let root = mk(json!([
+        {"workspace": "side", "name": "solo", "path": "/tmp/solo", "verify": verify, "mine": 1},
+        {"path": "/tmp/shared", "name": "shared", "keywords": ["a"], "edit_mode": "worktree"},
+        {"workspace": "gig", "path": "/tmp/shared", "name": "other", "keywords": ["A", "b"], "edit_mode": "direct", "cnb_repo": "o/r"},
+        {"workspace": "lab", "path": "/tmp/shared"},
+    ]));
+    let p = plan(root.path(), &args("side")).unwrap();
+    assert!(p.actions.iter().any(|a| a.step == "repos") && p.notices.iter().any(|n| n.contains("shared") && n.contains("关键词")), "{:?}", p.notices);
     apply(root.path(), &args("side")).unwrap();
-    let y = fs::read_to_string(root.path().join("config/projects.yaml")).unwrap();
-    assert_eq!(crate::projects::entry_counts(&y).get("personal"), Some(&1), "{y}");
-    assert!(!y.contains("side:"), "{y}");
-    // Source block without entries: dropped.
-    let root = mk("domains:\n  side:\n    # todo\n  personal:\n    active_projects:\n      - name: \"p\"\n        path: \"/tmp/p\"\n");
+    assert_eq!(repos(root.path()), json!([
+        {"workspace": "personal", "name": "solo", "path": "/tmp/solo", "verify": verify, "mine": 1},
+        {"path": "/tmp/shared", "name": "shared", "keywords": ["a", "b"], "edit_mode": "worktree"},
+        {"workspace": "lab", "path": "/tmp/shared"},
+    ]));
+    // Nothing of the source registered: untouched.
+    let root = mk(json!([{"workspace": "personal", "path": "/tmp/p"}]));
+    let before = fs::read(root.path().join("config/repos.json")).unwrap();
     apply(root.path(), &args("side")).unwrap();
-    let y = fs::read_to_string(root.path().join("config/projects.yaml")).unwrap();
-    assert!(!y.contains("side:") && crate::projects::entry_counts(&y).get("personal") == Some(&1), "{y}");
-    // Source key only (no target): renamed in place, comments kept.
-    let root = mk("# keep me\ndomains:\n  side:\n    active_projects:\n      - name: \"x\"   # inline\n        path: \"/tmp/x\"\n");
-    apply(root.path(), &args("side")).unwrap();
-    let y = fs::read_to_string(root.path().join("config/projects.yaml")).unwrap();
-    assert!(y.starts_with("# keep me\n") && y.contains("  personal:\n") && y.contains("# inline"), "{y}");
-    // Flow style the text editor does not understand: refused, nothing written.
-    let root = mk("domains: {side: {active_projects: [{name: x, path: /tmp/x}]}}\n");
-    if !crate::projects::entry_counts(&fs::read_to_string(root.path().join("config/projects.yaml")).unwrap()).is_empty() {
-        refused(root.path(), &args("side"), "refused");
-    }
+    assert_eq!(fs::read(root.path().join("config/repos.json")).unwrap(), before);
+    // An unreadable list, or one never migrated: refused, nothing written.
+    let root = mk(json!([{"workspace": "nope", "path": "/tmp/p"}]));
+    refused(root.path(), &args("side"), "refused");
+    let root = mk(json!([]));
+    fs::remove_file(root.path().join("config/repos.json")).unwrap();
+    t(root.path(), "config/projects.yaml", "side:\n");
+    refused(root.path(), &args("side"), "refused");
+    assert!(plan(root.path(), &args("side")).unwrap_err().reasons.iter().any(|x| x.contains("migrate-bindings")));
 }
 
 #[test]

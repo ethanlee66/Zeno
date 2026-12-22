@@ -146,7 +146,7 @@ const DICT = {
   "daemon.wecom_events": ["企业微信机器人长连接", "WeCom AI Bot WebSocket stream"],
   "daemon.feishu_bot": ["飞书私人助理 Bot", "Feishu assistant bot"],
   "daemon.reminders": ["2分钟 到期提醒检查", "Due-reminder check (every 2 min)"],
-  "daemon.prescreen": ["30分钟 0-Token 微信/飞书预筛", "Zero-token WeChat/Feishu prescreen (every 30 min)"],
+  "daemon.prescreen": ["30分钟微信/飞书预筛", "WeChat/Feishu prescreen (every 30 min)"],
   "daemon.watch": ["微信/手动目录 WatchPaths", "WeChat / manual folder watcher"],
   "daemon.catchup": ["工作日 12:30/18:30 兜底预检", "Weekday 12:30/18:30 catch-up check"],
   "daemon.housekeeping": ["每日整理（归档 / 周期规则 / 记忆体检 / 搜索索引）", "Daily housekeeping (archive / recurring rules / memory checkup / search index)"],

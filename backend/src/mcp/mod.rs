@@ -2,7 +2,7 @@
 pub mod binding;
 pub mod schema;
 pub mod tools;
-use crate::{api::Api, domain_map, events::object, i18n::Locale, memory, prompts, util::{self, s}};
+use crate::{api::Api, domain_map, events::object, i18n::Locale, memory, prompts, util::s};
 use serde_json::{Value, json};
 
 /// `chat_env`: the server inherited `ENV_MCP_ACTOR=chat` (agy chat, which shares the workspace MCP config and so cannot
@@ -46,7 +46,7 @@ fn resource(api: &Api, uri: &str) -> std::result::Result<String, RpcError> {
         // Global-only views: lines/rows that belong to a domain never leave through these resources.
         "zeno://rules/memory" => memory::global_memory_text(&api.root)?,
         "zeno://rules/decisions" => memory::global_decisions_text(&api.root)?,
-        "zeno://rules/projects" => util::read_text(&api.root.join("config/projects.yaml"))?,
+        "zeno://rules/projects" => serde_json::to_string_pretty(&crate::projects::read_repos(&api.root)?.unwrap_or_else(|| json!({"version": 1, "repos": []}))).map_err(|e| e.to_string())?,
         _ => return Err(RpcError { code: -32002, message: match crate::legacy::removed(uri) {
             Some(why) => format!("Resource removed: {uri} ({why})"),
             None => format!("Unknown resource URI: {uri}"),
@@ -120,7 +120,7 @@ pub fn handle(api: &mut Api, msg: &Value) -> Option<Value> {
             "resources/list" => Ok(json!({"resources": schema::resources()})),
             "resources/read" => {
                 let uri = s(&params["uri"]);
-                Ok(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": resource(api, &uri)?}]}))
+                Ok(json!({"contents": [{"uri": uri, "mimeType": if uri == "zeno://rules/projects" { "application/json" } else { "text/markdown" }, "text": resource(api, &uri)?}]}))
             }
             "prompts/list" => Ok(json!({"prompts": schema::prompts()})),
             "prompts/get" => {
@@ -142,7 +142,7 @@ pub fn handle(api: &mut Api, msg: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit;
+    use crate::{testkit, util};
     use std::path::Path;
 
     fn call(api: &mut Api, name: &str, args: Value) -> Value {
@@ -551,7 +551,7 @@ mod tests {
         let repo = r.join("code/svc");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::write(r.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n", repo.display())).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([{"workspace": "work", "name": "svc", "path": repo.to_string_lossy()}]));
         let flag = r.join("session_status.txt");
         std::fs::write(&flag, "running").unwrap();
         testkit::set_external_runner(r, "fake", "bin/fake-runner", &format!(
@@ -1175,16 +1175,11 @@ mod tests {
         std::fs::create_dir_all(&direct_dir).unwrap();
         std::fs::write(direct_dir.join("run.sh"), "echo ok\n").unwrap();
 
-        std::fs::write(
-            r.join("config/projects.yaml"),
-            format!(
-                "domains:\n  work:\n    active_projects:\n      - name: gateway\n        path: \"{}\"\n      - name: scripts\n        path: \"{}\"\n        edit_mode: direct\n  personal:\n    active_projects:\n      - name: blog\n        path: \"{}\"\n",
-                work_repo.display(),
-                direct_dir.display(),
-                personal_repo.display(),
-            ),
-        )
-        .unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([
+            {"workspace": "work", "name": "gateway", "path": work_repo.to_string_lossy()},
+            {"workspace": "work", "name": "scripts", "path": direct_dir.to_string_lossy(), "edit_mode": "direct"},
+            {"workspace": "personal", "name": "blog", "path": personal_repo.to_string_lossy()},
+        ]));
 
         // Configure a fake claude binary so Todo ADE starts a managed CLI session in `session_dir` with 0 git overhead.
         let bin_dir = r.join("fake-bin");
@@ -1290,17 +1285,12 @@ mod tests {
         // checking out a second git repo (`billing`) tracks BOTH worktrees in `/api/worktrees`, and re-calling `gateway` reuses `wt_path`!
         let billing_repo = r.join("repos/billing");
         init_git_repo(&billing_repo);
-        std::fs::write(
-            r.join("config/projects.yaml"),
-            format!(
-                "domains:\n  work:\n    active_projects:\n      - name: gateway\n        path: '{}'\n      - name: scripts\n        path: '{}'\n        edit_mode: direct\n      - name: billing\n        path: '{}'\n  personal:\n    active_projects:\n      - name: blog\n        path: '{}'\n",
-                work_repo.display(),
-                direct_dir.display(),
-                billing_repo.display(),
-                personal_repo.display()
-            ),
-        )
-        .unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([
+            {"workspace": "work", "name": "gateway", "path": work_repo.to_string_lossy()},
+            {"workspace": "work", "name": "scripts", "path": direct_dir.to_string_lossy(), "edit_mode": "direct"},
+            {"workspace": "work", "name": "billing", "path": billing_repo.to_string_lossy()},
+            {"workspace": "personal", "name": "blog", "path": personal_repo.to_string_lossy()},
+        ]));
 
         let direct_again = call(&mut api, "zeno_prepare_worktree", json!({"domain": "work", "repo": "scripts"}));
         assert_eq!((&direct_again["ok"], &direct_again["mode"]), (&json!(true), &json!("direct")));

@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
-use zeno::{brain::memory_eval, evolution, memory, root_init, runtime, sources, sources_migration, todo_ids_migration, todos::Todos, util::{self, Result}};
+use zeno::{bindings_migration, brain::memory_eval, evolution, memory, root_init, runtime, sources, sources_migration, todo_ids_migration, todos::Todos, util::{self, Result}};
 
 #[derive(Parser)]
 #[command(about = "Runtime settings and launchd definition generator")]
@@ -40,6 +40,13 @@ enum Action {
     /// credential names unchanged). Prints the plan (default `--dry-run`, never a config value); `--apply` backs up
     /// to state/backups/sources-v2-<time>/ then writes. zeno-server also does this automatically at start.
     MigrateSources {
+        #[arg(long, conflicts_with = "apply")] dry_run: bool,
+        #[arg(long)] apply: bool,
+    },
+    /// Migrate config/projects.yaml to config/repos.json, and `feishu_streams` of config/events.json to the Feishu
+    /// connections in config/sources.json. Prints the plan (default `--dry-run`, never a path or profile); `--apply`
+    /// backs up to state/backups/ then writes. zeno-server also does this automatically at start.
+    MigrateBindings {
         #[arg(long, conflicts_with = "apply")] dry_run: bool,
         #[arg(long)] apply: bool,
     },
@@ -131,6 +138,7 @@ fn main() {
         Action::MemoryMigrate { apply, .. } => memory::migrate(&args.root, apply).map(|out| print!("{out}")),
         Action::MemoryMergePool { apply, .. } => memory_merge_pool(&args.root, apply),
         Action::MigrateSources { apply, .. } => sources_migration::run(&args.root, apply).map(|out| print!("{out}")),
+        Action::MigrateBindings { apply, .. } => bindings_migration::run(&args.root, apply).map(|out| print!("{out}")),
         Action::TodoIdsPin { apply, .. } => todo_ids_migration::run(&args.root, apply).map(|out| print!("{out}")),
         Action::MemoryEval { samples, domain, variants, refresh, dry_run } => memory_eval::parse_variants(&variants)
             .and_then(|variants| memory_eval::run(&args.root, &memory_eval::Options { samples, domain, variants, refresh, dry_run }))
@@ -169,6 +177,17 @@ mod tests {
         assert!(!apply && out.contains("personal-github") && !out.contains("fake"), "{out}");
         assert!(util::read_json(&root.path().join("config/sources.json")).get("domains").is_some());
         assert!(Args::try_parse_from(["zeno-runtime", "migrate-sources", "--dry-run", "--apply"]).is_err());
+    }
+    #[test]
+    fn migrate_bindings_cli_dry_runs_by_default() {
+        let root = tempfile::tempdir().unwrap();
+        util::write_json(&root.path().join("config/projects.yaml"), &json!({"domains": {"personal": {"active_projects": [{"path": "/srv/fake"}]}}})).unwrap();
+        let args = Args::try_parse_from(["zeno-runtime", "--root", root.path().to_str().unwrap(), "migrate-bindings"]).unwrap();
+        let Action::MigrateBindings { apply, .. } = args.command else { panic!("migrate-bindings") };
+        let out = bindings_migration::run(&args.root, apply).unwrap();
+        assert!(!apply && out.contains("personal 1") && !out.contains("/srv/fake"), "{out}");
+        assert!(root.path().join("config/projects.yaml").is_file() && !root.path().join("config/repos.json").exists());
+        assert!(Args::try_parse_from(["zeno-runtime", "migrate-bindings", "--dry-run", "--apply"]).is_err());
     }
     #[test]
     fn todo_ids_pin_cli_dry_runs_by_default() {

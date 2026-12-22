@@ -214,7 +214,7 @@ pub fn ineligible(root: &Path, p: &ActionProposal) -> Option<&'static str> {
         task_session::SESSION_DIR if own_dir => None,
         task_session::REPO => Some("main_checkout"),
         _ if projects::registered_in_domain(root, &p.domain, path) => None,
-        _ if projects::registered_repo_domain(root, path).is_some_and(|d| d != p.domain) => Some("cross_domain"),
+        _ if projects::registered_repo_domain(root, path).ok().flatten().is_some_and(|d| d != p.domain) => Some("cross_domain"),
         _ => Some("unregistered_target"),
     }
 }

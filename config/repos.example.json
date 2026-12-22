@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "_comment": "Local repositories per workspace. Copy to config/repos.json, or edit them in the console: Settings → Sources → a workspace → Repositories. `workspace` is an id or alias from config/domains.json (omitted = the default workspace), `path` is absolute or starts with ~/, `name` defaults to the directory name, `edit_mode` is worktree (default) or direct. `verify` (docs/coding-loop.md) holds gate commands that run on this machine, so it can only be edited here, never through the console.",
+  "repos": [
+    {
+      "workspace": "work",
+      "name": "example-service",
+      "path": "/path/to/work/example-service",
+      "keywords": ["example-service", "服务名", "模块关键词"],
+      "verify": {
+        "mode": "advisory",
+        "min_tier": "T2",
+        "require_design_first": false,
+        "sensitive_paths": ["src/auth/**", "db/migrations/**"],
+        "gates": [
+          { "name": "check", "cmd": ["./scripts/check.sh"], "timeout_secs": 240 }
+        ],
+        "e2e_hint": "如需界面验证，可在本地起 dev 服务并附截图"
+      }
+    },
+    {
+      "workspace": "work",
+      "name": "example-dashboard",
+      "path": "/path/to/work/example-dashboard",
+      "keywords": ["dashboard", "报表"]
+    },
+    {
+      "workspace": "side",
+      "name": "side-api",
+      "path": "~/code/side-api",
+      "keywords": ["side-api", "计费", "部署"],
+      "cnb_repo": "your-org/your-group/side-api",
+      "edit_mode": "direct"
+    }
+  ]
+}

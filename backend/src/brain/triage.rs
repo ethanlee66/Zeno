@@ -545,9 +545,9 @@ pub fn run_domain_triage(
     if batch.is_empty() && closed_refs.is_empty() && !collector_delta {
         let _ = triage_ledger::commit_direct(root, event_id, &dom_id, &auto_filtered);
         let note = if auto_filtered.is_empty() {
-            format!("`{dom_id}` 域无新增未复核消息，0-Token 跳过。")
+            format!("`{dom_id}` 域无新增未复核消息，已跳过。")
         } else {
-            format!("`{dom_id}` 域本轮 0-Token 自动过滤 {} 条低信号消息，无待办变更。", auto_filtered.len())
+            format!("`{dom_id}` 域本轮自动过滤 {} 条低信号消息，无待办变更。", auto_filtered.len())
         };
         return Ok(SingleShotOutcome::short_circuit(&cfg.model, effective_effort(cfg), round_dur(started), note));
     }

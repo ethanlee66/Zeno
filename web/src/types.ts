@@ -181,8 +181,8 @@ export interface CollectorField {
   item_key?: string; item_label?: string; item_noun?: string; item_fields?: CollectorField[];
 }
 export interface CollectorSchemaEntry { label: string; fields: CollectorField[]; }
-export interface DomainUsage { todo_items: number; todo_open: number; buckets: string[]; feishu_streams: number | string[]; recent_messages: number; spellings_in_use: string[]; }
-export interface ConfigVersions { domains: string; sources: string; buckets: string; policy: string; }
+export interface DomainUsage { todo_items: number; todo_open: number; buckets: string[]; recent_messages: number; spellings_in_use: string[]; }
+export interface ConfigVersions { domains: string; sources: string; buckets: string; policy: string; repos: string; }
 /** One source connection (sources.json v2 `connections[]`); `config` carries no `enabled` and secrets come back masked. */
 export interface ConnectionInfo {
   id: string; kind: string; label: string; enabled: boolean; workspace: DomainId; primary: boolean;
@@ -191,6 +191,17 @@ export interface ConnectionInfo {
 /** POST `/api/config` `connections[]` entry: omitted `id` / `workspace` / `primary` are derived by the server. */
 export interface ConnectionPayload {
   id?: string; kind: string; label?: string; enabled: boolean; workspace?: DomainId; primary?: boolean; config: Record<string, unknown>;
+}
+/** How agents edit a registered repository; null = the default (a separate worktree). */
+export type RepoEditMode = "direct" | "worktree" | null;
+/** One registered repository (config/repos.json); `stored_path` is the path as written there, `path` the resolved one. */
+export interface RepoConfig {
+  workspace: DomainId; name: string; path: string; stored_path: string; keywords: string[]; cnb_repo: string | null; edit_mode: RepoEditMode;
+  has_verify: boolean; exists: boolean; is_git: boolean;
+}
+/** POST `/api/config` `repos[]` entry (the full list is sent); `stored_path` is omitted for a new entry. */
+export interface RepoPayload {
+  workspace: DomainId; name: string; path: string; stored_path?: string; keywords: string[]; cnb_repo: string | null; edit_mode: RepoEditMode;
 }
 /** One WeChat routing rule (derived view of inbox/wechat/buckets.json, in match order); `bucket` is a hidden stable name. */
 export interface WechatRoutingEntry {
@@ -220,10 +231,12 @@ export interface ConfigResponse {
   first_run: boolean;
   /** Source connections (sources.json `connections[]`, empty when the file is invalid: see `sources_error`). */
   connections: ConnectionInfo[]; multi_instance_kinds: string[]; wechat_routing: WechatRoutingEntry[]; sources_error?: string;
+  /** Registered repositories of every workspace. */
+  repos: RepoConfig[]; repos_error?: string;
 }
 export type ConfigResponseWithWechat = ConfigResponse & { wechat: WechatConfig; wechat_schema: WechatSchema };
 export type ConfigSaveResult =
-  | { ok: true; versions: ConfigVersions; domains: DomainConfig[]; policy: RulesPolicy; notices: string[]; connections: ConnectionInfo[]; wechat_routing: WechatRoutingEntry[] }
+  | { ok: true; versions: ConfigVersions; domains: DomainConfig[]; policy: RulesPolicy; notices: string[]; connections: ConnectionInfo[]; wechat_routing: WechatRoutingEntry[]; repos: RepoConfig[] }
   | { ok: false; code: "invalid" | "conflict" | "in_use" | "confirm_required" | string; error: string; field?: string; versions?: ConfigVersions };
 /** POST `/api/config/merge`: one planned (or performed) action of a merge step (counts and relative paths; text in the root locale). */
 export interface MergeAction { step: string; summary: string; paths?: string[]; }
@@ -315,7 +328,7 @@ export interface RunnersConfigResponse {
 
 export interface RunnerModelOptionDesc { id: string; label: string; values: string[]; default?: string | null; }
 export interface RunnerModelEntry { id: string; label: string; option?: RunnerModelOptionDesc | null; }
-export interface RunnerProviderOption { id: string; driver: string; label: string; models: RunnerModelEntry[]; runner_id?: string; }
+export interface RunnerProviderOption { id: string; driver: string; label: string; models: RunnerModelEntry[]; default_option?: RunnerModelOptionDesc; runner_id?: string; }
 /** Where a card's model came from (design task-sessions.md §16); absent on older cards. */
 export type ModelSource = "explicit" | "type_default" | "global_default" | "runner_default";
 /** What a card of a task type gets when it names no model (empty provider / model ⇒ runner default). */
@@ -562,9 +575,10 @@ export interface PersonasConfigResponse { ok: boolean; custom: boolean; config: 
 export interface ChatPermissionRequestEvent { request_id: string; tool: string; title: string; full_input: string; allow_session_available: boolean; allow_session_label: string; expires_in_seconds: number; }
 export type ChatPermissionDecision = "allow_once" | "allow_session" | "deny";
 export type ChatPermissionStatus = ChatPermissionDecision | "expired";
-export interface ChatEnginePref { engine: "local_cli" | "fast_brain"; provider: string; model: string; effort: string; }
-export interface ChatEngineOption { engine: "local_cli" | "fast_brain"; provider: string; label: string; installed: boolean; models: string[]; efforts: string[]; configured: boolean; effort_needs_model?: boolean; no_effort_models?: string[]; }
-export interface ChatEngines { default: ChatEnginePref | null; options: ChatEngineOption[]; chat_permission_mode?: ChatPermissionMode; }
+/** `provider` is the runner id (`fast_brain`: its API provider); `instance` the provider id inside an external runner's catalog. */
+export interface ChatEnginePref { engine: "local_cli" | "fast_brain"; provider: string; model: string; effort: string; instance?: string; }
+/** `catalog` is the document of `GET /api/runners/models`; `default` is the one shared with non-code task sessions. */
+export interface ChatEngines { default: ChatEnginePref | null; catalog: RunnerModelsResponse | null; chat_permission_mode?: ChatPermissionMode; }
 
 /** `delivered`: the engine took it into the running reply; `deferred`: too late, queue it; `dropped`: never reached it. */
 export type ChatSteerStatus = "delivered" | "deferred" | "dropped";

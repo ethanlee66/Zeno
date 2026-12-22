@@ -1,10 +1,10 @@
-import { RefreshCw, RotateCw, X } from "lucide-react";
+import { RefreshCw, X } from "lucide-react";
 import { useT } from "../../i18n";
 import { Button, Skeleton, Tooltip } from "../ui";
 import { useConfigDraft } from "./ConfigDraftProvider";
 import { CARD } from "./formBits";
 
-/** Loading skeleton / load error for a config panel before the shared draft exists. */
+/** Loading skeleton / load error for the Sources page before the draft exists. */
 export function ConfigLoadFallback() {
   const { loadState, loadError, load } = useConfigDraft();
   const td = useT().settings.domains;
@@ -18,9 +18,9 @@ export function ConfigLoadFallback() {
   );
 }
 
-/** Post-save notices (shared by both config panels; only one is visible at a time). */
+/** Post-save notices. */
 export function ConfigNotices() {
-  const { cfg, notices, setNotices, restarting, restartFeishu } = useConfigDraft();
+  const { cfg, notices, setNotices } = useConfigDraft();
   const td = useT().settings.domains;
   if (!cfg || notices.length === 0) return null;
   return (
@@ -29,7 +29,6 @@ export function ConfigNotices() {
         <ul className="min-w-0 flex-1 list-disc space-y-0.5 pl-4">{notices.map((n, i) => <li key={i}>{n}</li>)}</ul>
         <Tooltip content={td.closeNotice}><Button variant="ghost" size="icon-xs" onClick={() => setNotices([])} aria-label={td.closeNoticeAria}><X className="h-3.5 w-3.5" /></Button></Tooltip>
       </div>
-      {notices.some((n) => n.includes("feishu-events")) && <Button variant="secondary" size="sm" className="mt-2" loading={restarting} onClick={() => void restartFeishu()}>{!restarting && <RotateCw className="h-3.5 w-3.5" />}{td.restartFeishu}</Button>}
     </div>
   );
 }

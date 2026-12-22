@@ -5,6 +5,7 @@ pub mod api;
 pub mod artifacts;
 pub mod attachments;
 pub mod auto_mode;
+pub mod bindings_migration;
 pub mod bot;
 pub mod brain;
 pub mod calendar;

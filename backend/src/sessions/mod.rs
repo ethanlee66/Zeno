@@ -66,6 +66,7 @@ pub fn send_todo_api(root: &Path, body: &Value) -> Result<Http> {
     }
 
     let _dispatch_guard = queue::dispatch_lock(root, &domain, &todo_id)?;
+    let body = &proposals::with_default_model(root, &domain, &todo_id, body)?;
     let interrupt = body["interrupt"] == true;
     let active = proposals::active_session_for_todo(root, &domain, &todo_id);
 
@@ -126,7 +127,7 @@ pub fn send_todo_api(root: &Path, body: &Value) -> Result<Http> {
 mod tests {
     use super::*;
     use crate::brain::fast::test_support::{canned_server, sse};
-    use crate::testkit::{root_with_domains, write_exec_script};
+    use crate::testkit::{fake_runner_models, root_with_domains, set_runner_models, write_exec_script, write_repos};
     use crate::util;
     use std::fs;
 
@@ -311,5 +312,99 @@ mod tests {
         let meta_turn4 = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap();
         assert_eq!(meta_turn4.turn_count, 4);
         assert_eq!(proposals::active_session_for_todo(r, "work", &tid).map(|x| x.0), Some(pid));
+    }
+
+    #[test]
+    fn follow_default_and_model_changes_on_an_external_session() {
+        let tmp = setup_domains();
+        let r = &util::canonicalize(tmp.path()).unwrap();
+        fs::create_dir_all(r.join("code/svc/.git")).unwrap();
+        fs::write(r.join("code/svc/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        write_repos(r, json!([{"workspace": "work", "name": "svc", "path": r.join("code/svc").to_string_lossy()}]));
+        fake_runner_models(r);
+        let (opus, sonnet, neon) = ("claude-opus-5-5", "claude-sonnet-5-5", "gemini-4-neon");
+        set_runner_models(r, "external:mock", json!({
+            "code": {"provider": "claudeAgent", "model": opus},
+            "general": {"provider": "claudeAgent", "model": sonnet, "options": {"effort": "high"}},
+        }));
+        let tid = s(&Todos::new(r).add("work", "triage", "P1", "整理供应商资料", &json!({})).unwrap()["todo"]["id"]);
+        let send = |extra: Value| {
+            let mut body = json!({"domain": "work", "todo_id": tid, "message": "继续"});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let (code, out) = send_todo_api(r, &body).unwrap();
+            assert_eq!(code, 200, "{out}");
+            let p: ActionProposal = serde_json::from_value(out["proposal"].clone()).unwrap();
+            proposals::refresh_session_status(r, "work", &p.id).unwrap();
+            (s(&out["mode"]), p)
+        };
+        let of = |p: &ActionProposal| (p.payload.model.clone().unwrap_or_default(), p.payload.model_options.get("effort").cloned().unwrap_or_default(), p.payload.model_source.clone());
+        let row = |m: &str, e: &str, src: &str| (m.to_string(), e.to_string(), src.to_string());
+        let last_start = || util::jsonl(&r.join("runner-start.jsonl")).pop().unwrap();
+
+        let (mode, p1) = send(json!({"follow_default": true}));
+        assert_eq!((mode.as_str(), of(&p1), p1.receipt.as_ref().unwrap().runner_id.as_str()), ("started", row(sonnet, "high", "type_default"), "external:mock"));
+        // What the console sends back for an untouched picker, and following the same default again: plain follow-ups.
+        for same in [json!({"proposal_id": p1.id, "runner_id": "external:mock", "provider": "claudeAgent", "model": sonnet, "model_options": {"effort": "high"}}), json!({}), json!({"follow_default": true})] {
+            let (mode, p) = send(same);
+            assert_eq!((mode.as_str(), &p.id, of(&p)), ("followup", &p1.id, row(sonnet, "high", "type_default")));
+        }
+        // Another effort or model: a new session on the same runner instead of a card that lies about the old one.
+        let (mode, p2) = send(json!({"proposal_id": p1.id, "model_options": {"effort": "low"}}));
+        assert_eq!((mode.as_str(), of(&p2), last_start()["provider"].as_str(), last_start()["model"].as_str()), ("started", row(sonnet, "low", "explicit"), Some("claudeAgent"), Some(sonnet)));
+        assert_ne!(p2.id, p1.id);
+        let (mode, p3) = send(json!({"proposal_id": p2.id, "provider": "antigravity", "model": neon}));
+        assert_eq!((mode.as_str(), of(&p3), last_start()["provider"].as_str()), ("started", row(neon, "", "explicit"), Some("antigravity")));
+        // The direct follow-up endpoint cannot switch an external session, so the card keeps the real model.
+        let (code, out) = proposals::followup_session(r, &json!({"domain": "work", "id": p3.id, "message": "继续", "provider": "claudeAgent", "model": opus})).unwrap();
+        assert_eq!((code, &out["proposal"]["payload"]["model"], &out["proposal"]["receipt"]["model"]), (200, &json!(neon), &json!(neon)));
+        proposals::refresh_session_status(r, "work", &p3.id).unwrap();
+
+        // The target workspace picks the row; a git repo is a code task.
+        let (mode, p4) = send(json!({"proposal_id": p3.id, "follow_default": true, "repo": "svc", "use_worktree": true}));
+        assert_eq!((mode.as_str(), of(&p4), p4.payload.kind()), ("started", row(opus, "", "type_default"), crate::task_session::WORKTREE));
+        let (mode, p) = send(json!({"proposal_id": p4.id, "follow_default": true}));
+        assert_eq!((mode.as_str(), &p.id, of(&p)), ("followup", &p4.id, row(opus, "", "type_default")), "an existing code session keeps its kind");
+        set_runner_models(r, "external:mock", json!({"default": {"provider": "antigravity", "model": neon}, "general": "runner_default"}));
+        assert_eq!(of(&send(json!({"proposal_id": p4.id, "follow_default": true})).1), row(neon, "", "global_default"));
+        let (mode, p5) = send(json!({"proposal_id": p4.id, "follow_default": true, "workspace_kind": "session_dir"}));
+        assert_eq!((mode.as_str(), of(&p5), last_start().get("model")), ("started", row("", "", "runner_default"), None));
+        let (mode, p) = send(json!({"proposal_id": p5.id, "follow_default": true}));
+        assert_eq!((mode.as_str(), p.id), ("followup", p5.id));
+    }
+
+    #[test]
+    fn queued_follow_default_keeps_the_values_resolved_when_it_was_sent() {
+        let tmp = setup_domains();
+        let r = tmp.path();
+        let claude_bin = write_exec_script(r, "claude", "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"c-1\",\"result\":\"ok\"}'\n");
+        util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "claude", "runners": {"claude": {"binary": claude_bin}}}})).unwrap();
+        let general = |model: &str| set_runner_models(r, "claude", json!({"general": {"provider": "claude", "model": model, "options": {"effort": "low"}}}));
+        general("opus");
+        let tid = s(&Todos::new(r).add("work", "triage", "P1", "梳理链路", &json!({})).unwrap()["todo"]["id"]);
+        let send = |extra: Value| {
+            let mut body = json!({"domain": "work", "todo_id": tid, "message": "继续"});
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let (code, out) = send_todo_api(r, &body).unwrap();
+            assert_eq!(code, 200, "{out}");
+            out
+        };
+        let started = send(json!({"runner_id": "claude", "provider": "claude", "model": "haiku"}));
+        let (sid, pid) = (s(&started["proposal"]["receipt"]["session_id"]), s(&started["proposal"]["id"]));
+        assert_eq!(started["proposal"]["payload"]["model_source"], "explicit");
+        let queued = send(json!({"follow_default": true}));
+        assert_eq!((&queued["mode"], &queued["queue"]["items"][0]["runner_id"], &queued["queue"]["items"][0]["model"]), (&json!("queued"), &json!("claude"), &json!("opus")));
+        let stored = util::read_json(&r.join(format!("state/sessions/queues/todo__work__{tid}.json")))["items"][0]["payload"].clone();
+        assert_eq!((&stored["provider"], &stored["model_options"], stored.get("follow_default")), (&json!("claude"), &json!({"effort": "low"}), None));
+        general("sonnet");
+        crate::runners::run_worker(r, &sid).unwrap();
+        let state = || (crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap(), proposals::read_proposal(r, "work", &pid).unwrap().unwrap());
+        let (meta, card) = state();
+        assert_eq!((meta.turn_count, meta.model.as_deref(), card.payload.model.as_deref(), card.payload.model_source.as_str()), (2, Some("opus"), Some("opus"), "type_default"));
+        // An owner pick on a follow-up is explicit; repeating the current values keeps the source.
+        crate::runners::run_worker(r, &sid).unwrap();
+        assert_eq!(send(json!({"provider": "claude", "model": "opus", "model_options": {"effort": "low"}}))["proposal"]["payload"]["model_source"], "type_default");
+        crate::runners::run_worker(r, &sid).unwrap();
+        assert_eq!(send(json!({"provider": "claude", "model": "haiku", "model_options": {}, "model_source": "type_default"}))["proposal"]["payload"]["model_source"], "explicit", "a client cannot claim a source");
+        assert_eq!(state().0.model.as_deref(), Some("haiku"));
     }
 }

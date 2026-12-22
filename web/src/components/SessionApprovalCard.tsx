@@ -5,12 +5,12 @@ import { zenoReaction } from "../configBus";
 import { useT } from "../i18n";
 import type { ActionProposal, DomainRepo, ModelSource, RunnerModelsResponse, TaskInputRef, TaskType } from "../types";
 import { useDomains } from "../domains";
-import { errMsg, readJsonStorage, useAllDomainRepos, useDomainRepos, writeJsonStorage } from "../utils/common";
+import { errMsg, useAllDomainRepos, useDomainRepos } from "../utils/common";
 import { stripMarkdownToPlain } from "../utils/richText";
 import { isWindowsPlatform } from "../utils/shortcuts";
 import type { ToastFn } from "../utils/useTodoActions";
 import { CardChip, DecisionCard, StatusPill, type DecisionCardState } from "./ask/DecisionCard";
-import { cachedRunnerModels, EMPTY_RUNNER_SELECTION, loadRunnerModelsCached, RunnerModelPicker, subscribeRunnerModelsInvalidated, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
+import { cachedRunnerModels, loadRunnerModelsCached, RunnerModelPicker, subscribeRunnerModelsInvalidated, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
 import { DesignReviewSection, isDesignGate } from "./CodingLoopSections";
 import { SessionDetailDrawer } from "./SessionDetailDrawer";
 import {
@@ -19,8 +19,6 @@ import {
   SessionMetaStrip, SessionSummaryBox, TaskDeliveryPanel,
 } from "./TaskSessionSections";
 import { Button, Collapsible, Input, Select, Textarea, Tooltip, type SelectOption } from "./ui";
-
-const RUNNER_MODEL_PREF_KEY = "zeno.runner.modelPref";
 
 export interface SessionApprovalCardProps {
   proposal: ActionProposal; repos?: DomainRepo[]; onUpdated?: (next: ActionProposal) => void;
@@ -131,20 +129,14 @@ export function SessionApprovalCard({
   const [showInputs, setShowInputs] = useState(false);
   const [groupExpanded, setGroupExpanded] = useState(false);
 
-  // `touched`: the owner's own pick (or the remembered one pre-filled on a card without a model) — sent on approval and
-  // stored as `explicit`. An untouched card sends no model, so the server keeps or re-resolves the card's default.
-  const initialModel = useMemo<{ sel: RunnerModelSelection; touched: boolean }>(() => {
-    const [pProv, pMod] = [initialProposal.payload.provider?.trim() ?? "", initialProposal.payload.model?.trim() ?? ""];
-    if (pProv || pMod) return { sel: toRunnerSelection(pProv, pMod, initialProposal.payload.model_options), touched: false };
-    const s = readJsonStorage<Partial<RunnerModelSelection> | null>(RUNNER_MODEL_PREF_KEY, null);
-    if (s && typeof s.provider === "string" && typeof s.model === "string" && (s.provider || s.model)) {
-      return { sel: { provider: s.provider, model: s.model, optionId: typeof s.optionId === "string" ? s.optionId : "", optionValue: typeof s.optionValue === "string" ? s.optionValue : "" }, touched: true };
-    }
-    return { sel: EMPTY_RUNNER_SELECTION, touched: false };
-  }, [initialProposal.id, initialProposal.payload.provider, initialProposal.payload.model, initialProposal.payload.model_options]);
-
-  const [modelSelection, setModelSelection] = useState<RunnerModelSelection>(initialModel.sel);
-  const [modelTouched, setModelTouched] = useState(initialModel.touched);
+  // `modelTouched`: the owner's own pick on this card — sent on approval and stored as `explicit`. An untouched card
+  // sends no model, so the server keeps or re-resolves the card's default.
+  const cardSelection = useMemo(
+    () => toRunnerSelection(initialProposal.payload.provider?.trim() ?? "", initialProposal.payload.model?.trim() ?? "", initialProposal.payload.model_options),
+    [initialProposal.id, initialProposal.payload.provider, initialProposal.payload.model, initialProposal.payload.model_options],
+  );
+  const [modelSelection, setModelSelection] = useState<RunnerModelSelection>(cardSelection);
+  const [modelTouched, setModelTouched] = useState(false);
   const [busy, setBusy] = useState<"approve" | "reject" | "open" | "status" | "reopen" | "stop" | "clone" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(initialProposal.last_error ?? null);
   const [liveStatus, setLiveStatus] = useState<LiveSessionSummary | null>(null);
@@ -159,8 +151,8 @@ export function SessionApprovalCard({
   useEffect(() => {
     if (initialProposal === selfPushed.current) { setProposal(initialProposal); return; }
     setProposal(initialProposal); setForm(formFromProposal(initialProposal));
-    setErrorMsg(initialProposal.last_error ?? null); setModelSelection(initialModel.sel); setModelTouched(initialModel.touched); setCustomPath(null);
-  }, [initialProposal, initialModel]);
+    setErrorMsg(initialProposal.last_error ?? null); setModelSelection(cardSelection); setModelTouched(false); setCustomPath(null);
+  }, [initialProposal, cardSelection]);
   useEffect(() => { setLiveStatus(null); setSavedSummary(null); setDetailsOpen(false); setRunDetailOpen(false); setShowAcceptance(false); setShowInputs(false); }, [initialProposal.id]);
   useEffect(() => {
     let cancelled = false;
@@ -232,7 +224,7 @@ export function SessionApprovalCard({
   }
 
   /** The approve payload of the current form (shared by the card's own approve and its task group's). */
-  function buildApprove(): { payload: SessionApprovePayload; pref: Partial<RunnerModelSelection> | null } | { error: string; openDetails?: boolean } {
+  function buildApprove(): { payload: SessionApprovePayload } | { error: string; openDetails?: boolean } {
     const [cleanTitle, cleanPrompt] = [form.title.trim(), form.prompt.trim()];
     if (!cleanTitle || !cleanPrompt) return { error: tc.needTitlePrompt, openDetails: true };
     if (!form.session && !form.repoPath.trim()) return { error: tc.needPath };
@@ -241,7 +233,6 @@ export function SessionApprovalCard({
     const optId = modelSelection.optionId.trim() || activeOptDesc?.id || "";
     const optVal = modelSelection.optionValue.trim();
     return {
-      pref: modelTouched ? { provider: cleanProvider, model: cleanModel, optionId: optId || undefined, optionValue: optVal || undefined } : null,
       payload: {
           ...(form.session
             ? { workspace_kind: "session_dir" as const, use_worktree: false, design_first: false }
@@ -286,7 +277,6 @@ export function SessionApprovalCard({
     setBusy("approve"); setErrorMsg(null);
     try {
       const res = await approveSessionProposal({ domain: proposal.domain, id: proposal.id, expected_hash: proposal.content_hash, payload: built.payload });
-      if (built.pref) writeJsonStorage(RUNNER_MODEL_PREF_KEY, built.pref);
       if (res.proposal) { setProposal(res.proposal); onUpdated?.(res.proposal); }
       if (res.todo_moved) onTodoChanged?.();
       zenoReaction.emit("wink");

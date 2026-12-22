@@ -14,6 +14,8 @@ config/bot.json
 config/hooks.json
 config/personas.json
 .agents/mcp_config.json
+config/repos.json
+# Former repository list (now repos.json); old copies still hold personal paths.
 config/projects.yaml
 config/wxvault3.json
 config/runtime.json

@@ -38,9 +38,8 @@ fn env() -> Env {
     let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
     let r = fs::canonicalize(tmp.path()).unwrap();
     for d in ["starts", "repos/svc/.git", "repos/sidesvc/.git", "repos/dup/.git", "repos/loose/.git"] { fs::create_dir_all(r.join(d)).unwrap(); }
-    fs::write(r.join("config/projects.yaml"), format!(
-        "domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{svc}\"\n      - name: \"dup\"\n        path: \"{dup}\"\n  side:\n    active_projects:\n      - name: \"sidesvc\"\n        path: \"{side}\"\n      - name: \"dup\"\n        path: \"{dup}\"\n",
-        svc = r.join("repos/svc").display(), side = r.join("repos/sidesvc").display(), dup = r.join("repos/dup").display())).unwrap();
+    let repo = |ws: &str, name: &str| json!({"workspace": ws, "name": name, "path": r.join("repos").join(name).to_string_lossy()});
+    crate::testkit::write_repos(&r, json!([repo("work", "svc"), repo("work", "dup"), repo("side", "sidesvc"), repo("side", "dup")]));
     crate::testkit::set_external_runner(&r, "stub", "bin/runner", &format!(
         "#!/bin/sh\ncase \"$1\" in\n  manifest) echo '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}'; exit 0 ;;\n  status) echo '{{\"state\":\"running\"}}'; exit 0 ;;\n  start) n=$(ls '{starts}' | wc -l | tr -d ' '); cat > '{starts}'/start-$(printf %03d $n).txt; echo \"{{\\\"session_id\\\":\\\"sess-$$-$n\\\"}}\"; exit 0 ;;\n  *) exit 1 ;;\nesac\n",
         starts = r.join("starts").display()));

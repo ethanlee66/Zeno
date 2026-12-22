@@ -11,7 +11,6 @@ import { BrainConfigPanel } from "./components/BrainConfigPanel";
 import { type AskZenoLaunch } from "./components/DetailPane";
 import { ConfigDraftProvider } from "./components/settings/ConfigDraftProvider";
 import { SourcesConfigPanel } from "./components/settings/SourcesConfigPanel";
-import { WorkspacesConfigPanel } from "./components/settings/WorkspacesConfigPanel";
 import { EvolutionPanel } from "./components/EvolutionPanel";
 import { FilePreviewDialog } from "./components/file-preview/FilePreviewDialog";
 import { GeneralSettingsPanel } from "./components/GeneralSettingsPanel";
@@ -88,8 +87,7 @@ export default function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
   const [settingsMounted, setSettingsMounted] = useState(false);
   const [generalDirty, setGeneralDirty] = useState(false);
-  const [configDirty, setConfigDirty] = useState<Record<"sources" | "workspaces", boolean>>({ sources: false, workspaces: false });
-  const domainsDirty = configDirty.sources || configDirty.workspaces;
+  const [configDirty, setConfigDirty] = useState(false);
   const [brainDirty, setBrainDirty] = useState(false);
   const [botDirty, setBotDirty] = useState(false);
   const [codingDirty, setCodingDirty] = useState(false);
@@ -196,7 +194,7 @@ export default function App() {
           || (singleKeyShortcuts && view === "today" && isPlainSingleKey(e) && e.code === "KeyN" && !hasTextSelection()))
       ) {
         e.preventDefault();
-        if (domains.list.length === 0) { setSettingsSection("workspaces"); setSettingsMounted(true); setSettingsOpen(true); }
+        if (domains.list.length === 0) { setSettingsSection("sources"); setSettingsMounted(true); setSettingsOpen(true); }
         else setQuickAddOpen(true);
       } else if (
         singleKeyShortcuts && !shortcutsBlocked && !isEditableTarget(e.target) && !hasOpenOverlay()
@@ -347,7 +345,7 @@ export default function App() {
           syncTime={data?.sync_status.last_sync_at}
           syncing={syncing || statusBusy || askController.streaming || askController.sessions.some((s) => s.running)}
           feishuRunning={feishuDaemon?.running} health={data?.health}
-          rulesDirty={generalDirty || domainsDirty || brainDirty || botDirty || codingDirty || statusDirty}
+          rulesDirty={generalDirty || configDirty || brainDirty || botDirty || codingDirty || statusDirty}
           reminders={sidebarReminderBell} onSearch={openGlobalSearch} onSync={() => void handleSync("all")}
           onOpenSettings={openSettings}
           collapsed={sidebarCollapsed} onCollapsedChange={setSidebarCollapsed} layoutResetNonce={layoutResetNonce}
@@ -380,7 +378,7 @@ export default function App() {
                 tag={queueTag} onToggleTag={toggleTag} onClearTag={clearTag}
                 keyboardEnabled={!shortcutsBlocked} onChanged={reloadData} onToast={showToast}
                 onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo}
-                onOpenMessage={openMessage} onOpenQuickAdd={() => { if (domains.list.length === 0) openSettings("workspaces"); else setQuickAddOpen(true); }}
+                onOpenMessage={openMessage} onOpenQuickAdd={() => { if (domains.list.length === 0) openSettings("sources"); else setQuickAddOpen(true); }}
               />
             )}
             {data && view === "ask" && <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} />}
@@ -399,7 +397,7 @@ export default function App() {
           onSelectSession={handleSelectSessionFromSearch}
           onSelectDomain={handleSelectDomainFromSearch}
           onSelectView={setView}
-          onQuickAdd={() => { if (domains.list.length === 0) openSettings("workspaces"); else setQuickAddOpen(true); }}
+          onQuickAdd={() => { if (domains.list.length === 0) openSettings("sources"); else setQuickAddOpen(true); }}
           onSync={() => void handleSync("all")}
           onOpenSettings={openSettings}
           onAskPrompt={(prompt) => openAskZeno({ domain: domainScope, initialPrompt: prompt })}
@@ -434,7 +432,7 @@ export default function App() {
           <ConfigDraftProvider onToast={showToast} onChanged={onDomainsSaved} onDirtyChange={setConfigDirty}>
           <SettingsModal
             open={settingsOpen} section={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}
-            generalDirty={generalDirty} sourcesDirty={configDirty.sources} workspacesDirty={configDirty.workspaces} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
+            generalDirty={generalDirty} sourcesDirty={configDirty} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
             attention={{
               general: updateState?.status === "available" || updateState?.status === "downloading" || updateState?.status === "downloaded",
               status: Boolean(data?.health?.alerts?.length),
@@ -452,7 +450,6 @@ export default function App() {
               />
             )}
             sources={<SourcesConfigPanel onToast={showToast} />}
-            workspaces={<WorkspacesConfigPanel onToast={showToast} />}
             brain={<BrainConfigPanel onToast={showToast} onChanged={() => { reloadData(); void askController.refreshEngines(); }} onDirtyChange={setBrainDirty} />}
             bot={<BotConfigPanel onToast={showToast} onChanged={reloadData} onDirtyChange={setBotDirty} />}
             coding={<CodingLoopPanel onToast={showToast} onDirtyChange={setCodingDirty} />}

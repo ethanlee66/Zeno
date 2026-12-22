@@ -12,9 +12,13 @@ use crate::{
     i18n::Locale,
     overview, projects, prompts,
     proposals::{self, ActionProposal, CreateSessionProposalInput},
+    runners::{ModelCatalog, agy, external::external_entries, registry},
+    task_models,
+    task_session::SESSION_DIR,
     todos::Todos,
     usage::{self, TokenUsage, UsageRow},
     util::{self, Lock, Result, first_str, iso_now, s},
+    verify::config::ModelSel,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -213,6 +217,8 @@ pub struct NativeResumeContext {
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub effort: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instance: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -269,9 +275,16 @@ pub struct EnginePref {
     pub model: String,
     #[serde(default)]
     pub effort: String,
+    /// Provider instance inside an external runner's catalog (`providers[].id`); empty for built-in engines.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instance: String,
 }
 
 impl EnginePref {
+    fn native_context(&self, permission_mode: brain::ChatPermissionMode) -> NativeResumeContext {
+        let t = |v: &str| v.trim().to_string();
+        NativeResumeContext { permission_mode, model: t(&self.model), effort: t(&self.effort), instance: t(&self.instance) }
+    }
     fn label(&self) -> String {
         format!("{} · {}", self.provider, if self.model.is_empty() { "默认" } else { &self.model })
     }
@@ -284,164 +297,113 @@ pub struct TriageCandidate {
     pub title: String,
 }
 
-struct EngineOption {
-    engine: &'static str,
-    provider: String,
-    label: String,
-    models: Vec<String>,
-    efforts: Vec<String>,
-    configured: bool,
-}
-
-impl EngineOption {
-    fn to_pref(&self, cfg: &brain::BrainConfig) -> EnginePref {
-        if self.engine == "local_cli" && self.configured {
-            let (model, mut effort) = (cfg.model.trim().to_string(), cfg.effort.trim().to_string());
-            if !self.efforts.contains(&effort) || effort_blocked(&self.provider, &model) {
-                effort.clear();
-            }
-            return EnginePref { engine: "local_cli".into(), provider: self.provider.clone(), model, effort };
-        }
-        let model = if self.engine == "fast_brain" { self.models.first().cloned().unwrap_or_default() } else { String::new() };
-        EnginePref { engine: self.engine.into(), provider: self.provider.clone(), model, effort: String::new() }
-    }
-}
-
 fn effort_blocked(provider: &str, model: &str) -> bool {
     provider == "agy" && (model.is_empty() || model.to_lowercase().contains("orchestrator"))
 }
 
-fn engine_options(root: &Path, cfg: &brain::BrainConfig) -> Vec<EngineOption> {
-    engine_options_with_probes(root, cfg, true, true)
+/// Id of the runner behind an engine choice when it can answer a chat turn now. Never probes models.
+fn chat_runner_id(root: &Path, cfg: &brain::BrainConfig, engine: &str, provider: &str) -> Option<String> {
+    let ready = match engine {
+        "fast_brain" if provider.is_empty() || provider == cfg.fast_brain.provider =>
+            return (cfg.fast_brain.enabled && fast::has_api_key(root, &cfg.fast_brain)).then(|| "fast".into()),
+        "local_cli" if provider.starts_with("external:") => registry::get_by_id(root, provider)?.is_available(root).is_ok(),
+        "local_cli" => providers::chat_binary(root, cfg, provider).is_some(),
+        _ => false,
+    };
+    ready.then(|| provider.into())
 }
 
-fn engine_options_with_probes(
-    root: &Path,
-    cfg: &brain::BrainConfig,
-    probe_external: bool,
-    probe_codex_catalog: bool,
-) -> Vec<EngineOption> {
-    let mut out = vec![];
-    if cfg.fast_brain.enabled && fast::has_api_key(root, &cfg.fast_brain) {
-        out.push(EngineOption {
-            engine: "fast_brain", provider: cfg.fast_brain.provider.clone(), label: "Fast Brain".into(),
-            models: vec![fast::effective_model(&cfg.fast_brain)], efforts: vec![], configured: true,
-        });
-    }
-    for id in providers::CHAT_PROVIDERS {
-        let Some(spec) = providers::spec(id) else { continue };
-        if providers::chat_binary(root, cfg, id).is_none() { continue; }
-        let mut models: Vec<String> = spec.models.iter().filter(|m| !m.is_empty()).map(|m| (*m).into()).collect();
-        let mut efforts: Vec<String> = spec.efforts.iter().filter(|e| !e.is_empty()).map(|e| (*e).into()).collect();
-        if *id == "codex" && probe_codex_catalog {
-            let cat = crate::runners::TaskRunner::list_models(&crate::runners::codex::CodexRunner, root);
-            for p in cat.providers {
-                for m in p.models {
-                    if !m.id.is_empty() && !models.contains(&m.id) { models.push(m.id); }
-                    if let Some(opt) = m.option {
-                        for v in opt.values { if !v.is_empty() && !efforts.contains(&v) { efforts.push(v); } }
-                    }
-                }
-            }
-        } else if *id == "opencode" {
-            for item in crate::runtime::config(root)["task_runner"]["runners"]["opencode"]["models"].as_array().into_iter().flatten() {
-                let mid = s(item).trim().to_string();
-                if !mid.is_empty() && crate::runners::valid_model_token(&mid) && !models.contains(&mid) {
-                    models.push(mid);
-                }
-            }
+fn fast_pref(cfg: &brain::BrainConfig) -> EnginePref {
+    EnginePref { engine: "fast_brain".into(), provider: cfg.fast_brain.provider.clone(), model: fast::effective_model(&cfg.fast_brain), ..Default::default() }
+}
+
+/// Trimmed `(model, effort)`; an old agy id's effort suffix becomes the effort.
+fn normalized(provider: &str, model: &str, effort: &str) -> (String, String) {
+    if provider == "agy" { agy::normalize_selection(model, effort) } else { (model.trim().into(), effort.trim().into()) }
+}
+
+fn cli_pref(provider: &str, instance: &str, model: &str, effort: &str) -> EnginePref {
+    let (model, mut effort) = normalized(provider, model, effort);
+    if effort_blocked(provider, &model) { effort.clear(); }
+    EnginePref { engine: "local_cli".into(), provider: provider.into(), model, effort, instance: instance.into() }
+}
+
+/// The default engine: what a new non-code todo session gets (`selected` = `task_models` for `SESSION_DIR`). Only when
+/// no such default is configured, or the active runner cannot chat: Fast Brain → brain.json CLI → first available.
+fn default_pref(root: &Path, cfg: &brain::BrainConfig, selected: Option<ModelSel>) -> Option<EnginePref> {
+    if selected.is_some() || task_models::configured(root, SESSION_DIR) {
+        let (rid, sel) = (crate::runners::active_runner_id(root), selected.unwrap_or_default());
+        if rid == "fast" {
+            if chat_runner_id(root, cfg, "fast_brain", "").is_some() { return Some(fast_pref(cfg)); }
+        } else if chat_runner_id(root, cfg, "local_cli", &rid).is_some() {
+            let instance = if rid.starts_with("external:") { sel.provider.as_str() } else { "" };
+            return Some(cli_pref(&rid, instance, &sel.model, sel.options.values().next().map_or("", String::as_str)));
         }
-        let cm = cfg.model.trim();
-        if cfg.provider == *id && !cm.is_empty() && !cm.starts_with('-') && !models.iter().any(|m| m == cm) {
-            models.insert(0, cm.into());
-        }
-        out.push(EngineOption {
-            engine: "local_cli", provider: (*id).into(), label: spec.label.into(), models,
-            efforts,
-            configured: cfg.mode == "local_cli" && cfg.provider == *id,
-        });
     }
-    for (name, ecfg) in crate::runners::external::external_entries(root) {
-        let fallback_label = ecfg.label.clone().unwrap_or_else(|| format!("External ({name})"));
-        let runner = crate::runners::external::ExternalRunner::new(&name, ecfg);
-        if crate::runners::TaskRunner::is_available(&runner, root).is_err() { continue; }
-        let (label, models, efforts) = if probe_external {
-            let caps = crate::runners::TaskRunner::capabilities(&runner, root);
-            let cat = crate::runners::TaskRunner::list_models(&runner, root);
-            let (mut models, mut efforts) = (Vec::<String>::new(), Vec::<String>::new());
-            for p in cat.providers {
-                for m in p.models {
-                    if !m.id.is_empty() && !models.contains(&m.id) { models.push(m.id); }
-                    if let Some(opt) = m.option {
-                        for v in opt.values { if !v.is_empty() && !efforts.contains(&v) { efforts.push(v); } }
-                    }
-                }
-            }
-            (caps.label, models, efforts)
-        } else {
-            (fallback_label, vec![], vec![])
-        };
-        out.push(EngineOption {
-            engine: "local_cli",
-            provider: format!("external:{name}"),
-            label,
-            models,
-            efforts,
-            configured: false,
-        });
+    if chat_runner_id(root, cfg, "fast_brain", "").is_some() { return Some(fast_pref(cfg)); }
+    if cfg.mode == "local_cli" && chat_runner_id(root, cfg, "local_cli", &cfg.provider).is_some() {
+        let effort = providers::spec(&cfg.provider).filter(|sp| sp.efforts.contains(&cfg.effort.trim())).map_or("", |_| cfg.effort.as_str());
+        return Some(cli_pref(&cfg.provider, "", &cfg.model, effort));
     }
-    out.retain(|o| cfg.chat_engine_allowed(o.engine, &o.provider));
-    out
+    let externals = external_entries(root).into_keys().map(|name| format!("external:{name}"));
+    providers::CHAT_PROVIDERS.iter().map(|id| id.to_string()).chain(externals)
+        .find(|id| chat_runner_id(root, cfg, "local_cli", id).is_some())
+        .map(|id| cli_pref(&id, "", "", ""))
 }
 
-fn local_default_pref(cfg: &brain::BrainConfig, options: &[EngineOption]) -> Option<EnginePref> {
-    options.iter().find(|o| o.engine == "local_cli" && o.configured).map(|o| o.to_pref(cfg))
-}
-
-fn allowlist_first_pref(cfg: &brain::BrainConfig, options: &[EngineOption]) -> Option<EnginePref> {
-    cfg.chat_providers.iter().find_map(|id| {
-        options.iter()
-            .find(|o| if id == "fast_brain" { o.engine == "fast_brain" } else { o.engine == "local_cli" && o.provider == *id })
-            .map(|o| o.to_pref(cfg))
-    })
-}
-
-fn default_pref(cfg: &brain::BrainConfig, options: &[EngineOption]) -> Option<EnginePref> {
-    options.iter().find(|o| o.engine == "fast_brain").map(|o| o.to_pref(cfg))
-        .or_else(|| local_default_pref(cfg, options))
-        .or_else(|| allowlist_first_pref(cfg, options))
-}
-
-fn allowlist_fallback(cfg: &brain::BrainConfig, options: &[EngineOption], req: &EnginePref) -> Option<EnginePref> {
-    (!cfg.chat_engine_allowed(req.engine.trim(), req.provider.trim())).then(|| allowlist_first_pref(cfg, options)).flatten()
-}
-
-fn validate_pref(options: &[EngineOption], pref: &EnginePref) -> std::result::Result<EnginePref, String> {
-    let (engine, provider, model, effort) = (pref.engine.trim(), pref.provider.trim(), pref.model.trim(), pref.effort.trim());
-    let opt = options.iter()
-        .find(|o| o.engine == engine && (o.provider == provider || (engine == "fast_brain" && provider.is_empty())))
+/// Checks a requested or stored choice against its own runner's catalog; no other runner is probed.
+fn validate_pref(root: &Path, cfg: &brain::BrainConfig, pref: &EnginePref) -> std::result::Result<EnginePref, String> {
+    let (engine, provider) = (pref.engine.trim(), pref.provider.trim());
+    let rid = chat_runner_id(root, cfg, engine, provider)
         .ok_or_else(|| format!("{ENGINE_INVALID}：{} 当前不可用于对话", if provider.is_empty() { engine } else { provider }))?;
-    if !model.is_empty() && !opt.models.iter().any(|m| m == model) {
-        return Err(format!("{ENGINE_INVALID}：{} 不支持模型 {model}", opt.label));
+    let needs_catalog = !pref.model.trim().is_empty() || (rid.starts_with("external:") && !pref.instance.trim().is_empty());
+    let cat = registry::get_by_id(root, &rid).filter(|_| needs_catalog).map(|r| r.list_models(root)).unwrap_or_default();
+    let mut out = check_selection(&cat, &rid, pref)?;
+    out.engine = engine.into();
+    if rid == "fast" { out.provider = cfg.fast_brain.provider.clone(); }
+    Ok(out)
+}
+
+fn check_selection(cat: &ModelCatalog, rid: &str, pref: &EnginePref) -> std::result::Result<EnginePref, String> {
+    let external = rid.starts_with("external:");
+    let label = match rid { "fast" => "Fast Brain", id => providers::spec(id).map_or(id, |sp| sp.label) };
+    let (model, effort) = normalized(rid, &pref.model, &pref.effort);
+    let mut instance = if external { pref.instance.trim().to_string() } else { String::new() };
+    let mut efforts: Vec<String> = providers::spec(rid).map(|sp| crate::runtime::strings(sp.efforts)).unwrap_or_default();
+    if !model.is_empty() || !instance.is_empty() {
+        let (p, entry) = cat.providers.iter().filter(|p| instance.is_empty() || p.id == instance)
+            .find_map(|p| if model.is_empty() { Some((p, None)) } else { p.models.iter().find(|m| m.id == model).map(|m| (p, Some(m))) })
+            .ok_or_else(|| format!("{ENGINE_INVALID}：{label} 不支持模型 {}", if model.is_empty() { &instance } else { &model }))?;
+        efforts = entry.and_then(|m| m.option.as_ref()).map(|o| o.values.clone()).unwrap_or_default();
+        if external { instance = p.id.clone(); }
     }
     if !effort.is_empty() {
-        if !opt.efforts.iter().any(|e| e == effort) {
-            return Err(format!("{ENGINE_INVALID}：{} 不支持推理强度 {effort}", opt.label));
-        }
-        if effort_blocked(&opt.provider, model) {
+        if effort_blocked(rid, &model) || (!model.is_empty() && efforts.is_empty()) {
             return Err(format!("{ENGINE_INVALID}：该模型不支持单独设置推理强度"));
         }
+        if !efforts.contains(&effort) { return Err(format!("{ENGINE_INVALID}：{label} 不支持推理强度 {effort}")); }
     }
-    Ok(EnginePref { engine: opt.engine.into(), provider: opt.provider.clone(), model: model.into(), effort: effort.into() })
+    Ok(EnginePref { engine: String::new(), provider: rid.into(), model, effort, instance })
 }
 
+/// The effort under the option id the external runner's catalog names for the model; both common ids when it names none.
+fn external_effort_options(cat: &ModelCatalog, pref: &EnginePref) -> BTreeMap<String, String> {
+    if pref.effort.trim().is_empty() { return BTreeMap::new(); }
+    let id = cat.providers.iter().filter(|p| pref.instance.is_empty() || p.id == pref.instance)
+        .find_map(|p| p.models.iter().find(|m| m.id == pref.model)).and_then(|m| m.option.as_ref()).map(|o| o.id.as_str()).filter(|id| !id.is_empty());
+    id.map_or_else(|| vec!["effort", "reasoningEffort"], |id| vec![id]).into_iter().map(|k| (k.into(), pref.effort.clone())).collect()
+}
+
+/// `{"engine": "default"}`: drop the session's own choice and follow the shared default.
+fn follows_default(body: &Value) -> bool { s(&body["engine"]).trim() == "default" }
+
 fn requested_pref(body: &Value) -> Option<EnginePref> {
-    if ["engine", "provider", "model", "effort"].iter().all(|k| body[*k].is_null()) {
+    if ["engine", "provider", "model", "effort", "instance"].iter().all(|k| body[*k].is_null()) {
         return None;
     }
     let get = |k: &str| s(&body[k]).trim().to_string();
     let engine = match get("engine") { e if e.is_empty() => "local_cli".into(), e => e };
-    Some(EnginePref { engine, provider: get("provider"), model: get("model"), effort: get("effort") })
+    Some(EnginePref { engine, provider: get("provider"), model: get("model"), effort: get("effort"), instance: get("instance") })
 }
 
 fn chat_cli_config(cfg: &brain::BrainConfig, pref: &EnginePref) -> brain::BrainConfig {
@@ -464,14 +426,9 @@ pub fn engines(root: &Path) -> Result<Http> {
         Ok(loaded) => loaded,
         Err(e) => return Ok(crate::api::error(500, redact(&e, 200))),
     };
-    let options = engine_options(root, &cfg);
-    let list: Vec<Value> = options.iter().map(|o| json!({
-        "engine": o.engine, "provider": o.provider, "label": o.label, "installed": true,
-        "models": o.models, "efforts": o.efforts, "configured": o.configured,
-        "effort_needs_model": o.provider == "agy",
-        "no_effort_models": o.models.iter().filter(|m| effort_blocked(&o.provider, m)).collect::<Vec<_>>(),
-    })).collect();
-    Ok((200, json!({"ok": true, "default": default_pref(&cfg, &options), "options": list, "chat_permission_mode": cfg.chat_permission_mode})))
+    let (_, catalog) = crate::runners::models_api(root, None)?;
+    let default = default_pref(root, &cfg, task_models::resolve_listed(root, SESSION_DIR, &catalog).0);
+    Ok((200, json!({"ok": true, "default": default, "chat_permission_mode": cfg.chat_permission_mode, "catalog": catalog})))
 }
 
 pub fn valid_session_id(id: &str) -> bool {
@@ -655,7 +612,7 @@ fn persist_main_turn(
         Err(e) => return Err(format!("主会话文件读取失败，本轮已写入归档：{}", redact(&e, 160))),
     };
     latest.updated_at = ts.into();
-    if let Some(pref) = engine_pref { latest.engine_pref = Some(pref.clone()); }
+    latest.engine_pref = engine_pref.cloned();
     if let Some(nh) = native_handle {
         if nh.session_id.trim().is_empty() {
             latest.native_session_id = None;
@@ -1597,7 +1554,7 @@ fn create_proposal_from_args(root: &Path, focus: &str, todo_id: Option<&str>, se
         title: s(&args["title"]), prompt: s(&args["prompt"]), use_worktree: args["use_worktree"].as_bool(),
         base_ref: args["base_ref"].as_str().map(str::to_string), branch: args["branch"].as_str().map(str::to_string),
         provider: args["provider"].as_str().map(str::to_string), model: args["model"].as_str().map(str::to_string),
-        model_options: Default::default(), open_app: args["open_app"].as_bool(),
+        model_options: Default::default(), model_source: None, open_app: args["open_app"].as_bool(),
         move_todo_to_active: args["move_todo_to_active"].as_bool(), reason: s(&args["reason"]), source_ids: vec![],
         design_first: args["design_first"].as_bool(), background, inputs,
         acceptance: crate::task_session::clean_acceptance(&args["acceptance"]),
@@ -2443,28 +2400,17 @@ fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_claim: Optio
     let convo_messages = session.messages.iter().filter(|m| m.role != "system_event" && main_record_in_scope(m, history_scope.as_deref())).cloned().collect();
 
     let (_, cfg) = brain::load(root, &util::read_json(&root.join("config/events.json"))).map_err(|e| TurnError::msg(redact(&e, 200)))?;
-    let req_pref = requested_pref(body);
-    let needs_ext_probe = req_pref.as_ref().is_some_and(|p| p.provider.trim().starts_with("external:"))
-        || session.engine_pref.as_ref().is_some_and(|p| p.provider.trim().starts_with("external:"))
-        || cfg.chat_providers.iter().any(|p| p.starts_with("external:"));
-    let needs_codex_probe = req_pref.as_ref().is_some_and(|p| p.provider.trim() == "codex")
-        || session.engine_pref.as_ref().is_some_and(|p| p.provider.trim() == "codex")
-        || cfg.provider.trim() == "codex";
-    let (options, mut engine_notice) = (
-        engine_options_with_probes(root, &cfg, needs_ext_probe, needs_codex_probe),
-        String::new(),
-    );
-    let pref = match req_pref {
-        Some(req) => match allowlist_fallback(&cfg, &options, &req) {
-            Some(fb) => { engine_notice = format!("{} 不在允许的对话引擎列表内，已改用 {}", req.label(), fb.label()); session.engine_pref = Some(fb.clone()); Some(fb) }
-            None => { let p = validate_pref(&options, &req).map_err(TurnError::msg)?; session.engine_pref = Some(p.clone()); Some(p) }
-        },
+    let mut engine_notice = String::new();
+    let default = || default_pref(root, &cfg, task_models::resolve(root, SESSION_DIR, None).0);
+    if follows_default(body) { session.engine_pref = None; }
+    let pref = match requested_pref(body).filter(|_| !follows_default(body)) {
+        Some(req) => { let p = validate_pref(root, &cfg, &req).map_err(TurnError::msg)?; session.engine_pref = Some(p.clone()); Some(p) }
         None => match session.engine_pref.clone() {
-            Some(stored) => match validate_pref(&options, &stored) {
+            Some(stored) => match validate_pref(root, &cfg, &stored) {
                 Ok(p) => Some(p),
-                Err(_) => { session.engine_pref = None; engine_notice = format!("此前选择的 {} 已不可用，已改用默认引擎", stored.label()); default_pref(&cfg, &options) }
+                Err(_) => { session.engine_pref = None; engine_notice = format!("此前选择的 {} 已不可用，已改用默认引擎", stored.label()); default() }
             },
-            None => default_pref(&cfg, &options),
+            None => default(),
         },
     };
     let pref = pref.ok_or_else(|| TurnError::msg(format!("没有可用于对话的 AI 引擎：请在「设置 → AI 引擎」配置 Fast Brain，或安装并选择支持隔离对话的本地 CLI（{}）", providers::CHAT_PROVIDERS.join(" / "))))?;
@@ -2688,11 +2634,7 @@ fn run_task_runner_chat(
         ctx.session.title.clone()
     };
 
-    let native_ctx = NativeResumeContext {
-        permission_mode: run_cfg.chat_permission_mode,
-        model: local_pref.model.trim().to_string(),
-        effort: local_pref.effort.trim().to_string(),
-    };
+    let native_ctx = local_pref.native_context(run_cfg.chat_permission_mode);
 
     if provider.starts_with("external:") {
         let runner = crate::runners::registry::get_by_id(root, provider)
@@ -2716,11 +2658,7 @@ fn run_task_runner_chat(
             }
         }
         if active_sid.is_none() {
-            let mut opts = std::collections::BTreeMap::new();
-            if !local_pref.effort.trim().is_empty() {
-                opts.insert("effort".into(), local_pref.effort.clone());
-                opts.insert("reasoningEffort".into(), local_pref.effort.clone());
-            }
+            let cat = if local_pref.effort.is_empty() { ModelCatalog::default() } else { runner.list_models(root) };
             let ext_ws = crate::runners::managed_cli::chat_workspace_dir(root, &ctx.session_id);
             let _ = fs::create_dir_all(&ext_ws);
             let req = crate::runners::StartSessionRequest {
@@ -2732,8 +2670,9 @@ fn run_task_runner_chat(
                 use_worktree: false,
                 domain: Some(ctx.domain.clone()),
                 todo_id: ctx.effective_todo_id.clone(),
+                provider: (!local_pref.instance.is_empty()).then(|| local_pref.instance.clone()),
                 model: (!local_pref.model.trim().is_empty()).then(|| local_pref.model.clone()),
-                model_options: opts,
+                model_options: external_effort_options(&cat, local_pref),
                 ..Default::default()
             };
             let started = runner.start_session(root, &req).map_err(TurnError::msg)?;
@@ -2966,7 +2905,10 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
     st.announced = true;
     emit("meta", json!({"session_id": ctx.session_id, "domain": ctx.domain, "engine": "local_cli", "model": st.model_used, "engine_pref": local_pref, "engine_notice": ctx.engine_notice, "chat_permission_mode": run_cfg.chat_permission_mode, "persona": ctx.persona_json}));
 
+    // An external runner's follow-up keeps the session's model, so any other choice needs a fresh native session.
+    let external = local_pref.provider.starts_with("external:");
     let resume_ctx_compatible = ctx.session.native_resume_ctx.as_ref().is_none_or(|nc| {
+        if external { return *nc == local_pref.native_context(run_cfg.chat_permission_mode); }
         nc.permission_mode == run_cfg.chat_permission_mode
             && (nc.model.trim().is_empty() || !local_pref.model.trim().is_empty())
             && (nc.effort.trim().is_empty() || !local_pref.effort.trim().is_empty())
@@ -3117,11 +3059,7 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
             st.native_handle = Some(NativeHandle {
                 provider: run_cfg.provider.clone(),
                 session_id: res.conversation_id.trim().to_string(),
-                context: Some(NativeResumeContext {
-                    permission_mode: run_cfg.chat_permission_mode,
-                    model: local_pref.model.trim().to_string(),
-                    effort: local_pref.effort.trim().to_string(),
-                }),
+                context: Some(local_pref.native_context(run_cfg.chat_permission_mode)),
             });
         }
     }
@@ -3666,11 +3604,8 @@ mod tests {
     fn main_rec(role: &str, content: &str, domain: Option<&str>, at: &str) -> ChatRecord {
         ChatRecord { role: role.into(), content: content.into(), at: at.into(), event_domain: domain.map(str::to_string), event_kind: (role == "system_event").then(|| "session_finished".into()), ..Default::default() }
     }
-    fn opt(engine: &'static str, provider: &str, models: &[&str], efforts: &[&str]) -> EngineOption {
-        EngineOption { engine, provider: provider.into(), label: provider.into(), models: models.iter().map(|m| (*m).into()).collect(), efforts: efforts.iter().map(|e| (*e).into()).collect(), configured: false }
-    }
     fn pref(engine: &str, provider: &str, model: &str, effort: &str) -> EnginePref {
-        EnginePref { engine: engine.into(), provider: provider.into(), model: model.into(), effort: effort.into() }
+        EnginePref { engine: engine.into(), provider: provider.into(), model: model.into(), effort: effort.into(), ..Default::default() }
     }
     fn wait_until(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
         let start = Instant::now();
@@ -3682,7 +3617,7 @@ mod tests {
         let repo = root.path().join("code/personal-app");
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        fs::write(root.path().join("config/projects.yaml"), format!("domains:\n  personal:\n    active_projects:\n      - name: \"personal-app\"\n        path: \"{}\"\n        keywords: [\"personal-app\"]\n", repo.display())).unwrap();
+        crate::testkit::write_repos(root.path(), serde_json::json!([{"workspace": "personal", "name": "personal-app", "path": repo.to_string_lossy(), "keywords": ["personal-app"]}]));
         let run_log = root.path().join("runner-calls.log");
         crate::testkit::set_external_runner(root.path(), "fake", "fake-runner.sh", &format!(
             "#!/bin/sh\ncat >/dev/null\necho call >> '{}'\necho '{{\"session_id\":\"ses-chat-1\",\"project_id\":\"p1\",\"title\":\"t\",\"link\":\"https://runner.example/sessions/ses-chat-1\"}}'\n",
@@ -3775,44 +3710,152 @@ mod tests {
     }
 
     #[test]
-    fn engines_listing_validation_allowlist_and_cli_config() {
+    fn engines_catalog_default_chain_and_cli_config() {
         let root = util::test_root();
-        let (fake, _) = write_logging_stub(root.path(), "ok");
-        write_brain(root.path(), json!({"mode": "local_cli", "provider": "custom", "binary": fake, "custom": {"binary": fake}}));
-        let (code, doc) = engines(root.path()).unwrap();
-        assert!(code == 200 && doc["default"].is_null() && doc["options"].as_array().unwrap().iter().all(|o| providers::CHAT_PROVIDERS.contains(&o["provider"].as_str().unwrap()) && o["configured"] == false));
+        let r = root.path();
+        crate::testkit::hide_builtin_clis(r);
+        let (fake, _) = write_logging_stub(r, "ok");
+        let default = || { let (code, doc) = engines(r).unwrap(); assert_eq!(code, 200); doc["default"].clone() };
+        write_brain(r, json!({"mode": "local_cli", "provider": "custom", "binary": fake, "custom": {"binary": fake}}));
+        let doc = engines(r).unwrap().1;
+        assert!(doc["default"].is_null() && doc.get("options").is_none());
+        assert_eq!(doc["catalog"], crate::runners::models_api(r, None).unwrap().1);
+        assert!(doc["catalog"]["all_providers"].is_array() && doc["catalog"]["task_defaults"].is_object() && doc["catalog"]["runners"].is_array());
         for provider in ["codex", "opencode"] {
-            write_brain(root.path(), json!({"mode": "local_cli", "provider": provider, "binary": fake}));
-            let (code, doc) = engines(root.path()).unwrap();
-            assert_eq!((code, doc["default"]["provider"].as_str()), (200, Some(provider)));
+            write_brain(r, json!({"mode": "local_cli", "provider": provider, "binary": fake}));
+            assert_eq!(default()["provider"], provider);
         }
-        write_brain(root.path(), json!({"mode": "local_cli", "provider": "claude", "model": "my-pinned-model", "effort": "high", "binary": fake}));
-        let (_, doc) = engines(root.path()).unwrap();
-        let claude = doc["options"].as_array().unwrap().iter().find(|o| o["provider"] == "claude").unwrap();
-        assert_eq!((&claude["configured"], &claude["models"][0], &doc["default"]), (&json!(true), &json!("my-pinned-model"), &json!({"engine": "local_cli", "provider": "claude", "model": "my-pinned-model", "effort": "high"})));
+        write_brain(r, json!({"mode": "local_cli", "provider": "claude", "model": "my-pinned-model", "effort": "high", "binary": fake}));
+        assert_eq!(default(), json!({"engine": "local_cli", "provider": "claude", "model": "my-pinned-model", "effort": "high"}));
+        write_brain(r, json!({"mode": "local_cli", "provider": "agy", "model": "gemini-4-neon-medium", "effort": "", "binary": fake}));
+        assert_eq!(default(), json!({"engine": "local_cli", "provider": "agy", "model": "gemini-4-neon", "effort": "medium"}));
+        write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": r.join("missing")}));
+        assert!(default().is_null());
+        // Neither Fast Brain nor a brain.json CLI: the first engine that can chat, external runners last.
+        crate::testkit::fake_runner_models(r);
+        assert_eq!(default(), json!({"engine": "local_cli", "provider": "external:mock", "model": "", "effort": ""}));
+        write_brain(r, json!({"mode": "disabled", "provider": "codex", "binary": fake}));
+        assert_eq!(default()["provider"], "codex");
 
-        write_brain(root.path(), json!({"mode": "local_cli", "provider": "claude", "binary": root.path().join("missing")}));
-        assert!(engines(root.path()).unwrap().1["options"].as_array().unwrap().iter().all(|o| o["provider"] != "claude"));
-
-        write_brain(root.path(), json!({"mode": "local_cli", "provider": "agy", "binary": fake, "chat_providers": ["agy"]}));
-        let (_, doc) = engines(root.path()).unwrap();
-        assert!(doc["options"].as_array().unwrap().iter().all(|o| o["provider"] == "agy") && doc["default"]["provider"] == "agy");
-
-        let options = vec![opt("local_cli", "claude", &["sonnet", "opus"], &["low", "high"]), opt("local_cli", "agy", &["gemini-x", "gemini-pro-orchestrator-neon"], &["low", "high"]), opt("fast_brain", "openai_compatible", &["fast-1"], &[])];
-        for ok_p in [pref("local_cli", "claude", "", ""), pref("local_cli", "claude", " opus ", "high"), pref("fast_brain", "", "", ""), pref("local_cli", "agy", "gemini-x", "high")] {
-            assert!(validate_pref(&options, &ok_p).is_ok(), "{ok_p:?}");
-        }
-        for bad in [pref("local_cli", "codex", "", ""), pref("local_cli", "custom", "", ""), pref("local_cli", "opencode", "", ""), pref("local_cli", "claude", "gpt-9", ""), pref("local_cli", "claude", "opus", "turbo"), pref("local_cli", "agy", "gemini-pro-orchestrator-neon", "high"), pref("local_cli", "agy", "", "high"), pref("fast_brain", "openai_compatible", "", "high"), pref("warp", "claude", "", "")] {
-            assert!(validate_pref(&options, &bad).unwrap_err().starts_with(ENGINE_INVALID), "{bad:?}");
-        }
         let cfg = brain::BrainConfig { provider: "agy".into(), effort: "medium".into(), permission_mode: "workspace_auto".into(), extra_args: vec!["--dangerously-skip-permissions".into()], binary: "/opt/custom/agy".into(), timeout_seconds: 300, ..Default::default() };
         let run = chat_cli_config(&cfg, &pref("local_cli", "claude", "opus", "high"));
         assert_eq!((run.permission_mode.as_str(), run.extra_args.is_empty(), run.binary.is_empty(), run.provider.as_str(), run.model.as_str(), run.effort.as_str(), run.timeout_seconds), ("triage_safe", true, true, "claude", "opus", "high", 0));
         assert_eq!(chat_cli_config(&cfg, &pref("local_cli", "agy", "", "")).binary, "/opt/custom/agy");
+    }
 
-        let only_agy = brain::BrainConfig { provider: "claude".into(), chat_providers: vec!["agy".into()], ..Default::default() };
-        let allowed: Vec<_> = options.into_iter().filter(|o| only_agy.chat_engine_allowed(o.engine, &o.provider)).collect();
-        assert_eq!((default_pref(&only_agy, &allowed), allowlist_fallback(&only_agy, &allowed, &pref("local_cli", "claude", "opus", "high")), allowlist_fallback(&only_agy, &allowed, &pref("local_cli", "agy", "", ""))), (Some(pref("local_cli", "agy", "", "")), Some(pref("local_cli", "agy", "", "")), None));
+    /// `(model, option id, values)`
+    type Model<'a> = (&'a str, &'a str, &'a [&'a str]);
+    fn catalog(providers: &[(&str, &[Model])]) -> ModelCatalog {
+        serde_json::from_value(json!({"available": true, "providers": providers.iter().map(|(id, models)| json!({"id": id, "driver": id, "label": id, "models": models.iter().map(|(m, opt, values)| {
+            let option = (!opt.is_empty()).then(|| json!({"id": opt, "label": opt, "values": values}));
+            let mut e = json!({"id": m, "label": m});
+            if let Some(o) = option { e["option"] = o; }
+            e
+        }).collect::<Vec<_>>()})).collect::<Vec<_>>()})).unwrap()
+    }
+
+    #[test]
+    fn choices_are_checked_against_their_own_runner() {
+        let on = |instance: &str, p: EnginePref| EnginePref { instance: instance.into(), ..p };
+        let ok = |cat: &ModelCatalog, rid: &str, p: EnginePref| { let r = check_selection(cat, rid, &p).unwrap(); (r.instance, r.model, r.effort) };
+        let got = |i: &str, m: &str, e: &str| (i.to_string(), m.to_string(), e.to_string());
+        let bad = |cat: &ModelCatalog, rid: &str, p: EnginePref| { let e = check_selection(cat, rid, &p).unwrap_err(); assert!(e.starts_with(ENGINE_INVALID), "{e}"); e };
+        let claude = catalog(&[("claude", &[("sonnet", "effort", &["low"]), ("opus", "effort", &["low", "high"])])]);
+        assert_eq!(ok(&claude, "claude", on("ignored", pref("local_cli", "claude", " opus ", "high"))), got("", "opus", "high"));
+        assert_eq!(ok(&claude, "claude", pref("local_cli", "claude", "", "max")), got("", "", "max"), "no model ⇒ the CLI's own efforts");
+        assert!(bad(&claude, "claude", pref("local_cli", "claude", "gpt-9", "")).contains("不支持模型 gpt-9"));
+        assert!(bad(&claude, "claude", pref("local_cli", "claude", "sonnet", "high")).contains("不支持推理强度 high"), "efforts are the model's own");
+        let agy = catalog(&[("agy", &[("gemini-4-neon", "effort", &["medium", "high"]), ("gemini-pro-orchestrator-neon", "", &[])])]);
+        assert_eq!(ok(&agy, "agy", pref("local_cli", "agy", "gemini-4-neon-medium", "")), got("", "gemini-4-neon", "medium"));
+        assert_eq!(ok(&agy, "agy", pref("local_cli", "agy", "gemini-4-neon-medium", "high")), got("", "gemini-4-neon", "high"));
+        for (m, e) in [("", "high"), ("gemini-pro-orchestrator-neon", "high")] { assert!(bad(&agy, "agy", pref("local_cli", "agy", m, e)).contains("不支持单独设置")); }
+        let ext = catalog(&[("cursor", &[("m1", "reasoning", &["high"])]), ("pi", &[("m1", "", &[]), ("m2", "", &[])])]);
+        let e = |instance: &str, m: &str, effort: &str| on(instance, pref("local_cli", "external:t3", m, effort));
+        assert_eq!(ok(&ext, "external:t3", e("pi", "m1", "")), got("pi", "m1", ""));
+        assert_eq!(ok(&ext, "external:t3", e("", "m2", "")), got("pi", "m2", ""), "a choice stored without its instance is completed");
+        assert_eq!(ok(&ext, "external:t3", e("cursor", "m1", "high")), got("cursor", "m1", "high"));
+        for p in [e("cursor", "m2", ""), e("gone", "", ""), e("pi", "m1", "high"), e("", "", "high")] { bad(&ext, "external:t3", p); }
+        assert_eq!(external_effort_options(&ext, &e("cursor", "m1", "high")), BTreeMap::from([("reasoning".to_string(), "high".to_string())]));
+        assert_eq!(external_effort_options(&ext, &e("pi", "m1", "high")).into_keys().collect::<Vec<_>>(), ["effort", "reasoningEffort"]);
+        assert!(external_effort_options(&ext, &e("cursor", "m1", "")).is_empty());
+
+        // A turn on one runner never runs another one.
+        let root = util::test_root();
+        let r = root.path();
+        crate::testkit::hide_builtin_clis(r);
+        let (fake, _) = write_logging_stub(r, "ok");
+        let probed = r.join("probed");
+        crate::testkit::set_external_runner(r, "other", "other.sh", &format!("#!/bin/sh\ntouch '{}'\necho '{{}}'\n", probed.display()));
+        write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": fake}));
+        let (_, cfg) = brain::load(r, &json!({})).unwrap();
+        assert!(validate_pref(r, &cfg, &pref("local_cli", "claude", "opus", "high")).is_ok());
+        for p in [pref("local_cli", "codex", "", ""), pref("local_cli", "custom", "", ""), pref("local_cli", "external:nope", "", ""), pref("fast_brain", "", "", ""), pref("warp", "claude", "", "")] {
+            assert!(validate_pref(r, &cfg, &p).unwrap_err().contains("当前不可用于对话"), "{p:?}");
+        }
+        assert_eq!(default_pref(r, &cfg, task_models::resolve(r, SESSION_DIR, None).0), Some(pref("local_cli", "claude", "", "medium")));
+        assert!(!probed.exists());
+    }
+
+    /// Whatever the codex catalog offers can be picked, saved as a default and used by a turn.
+    #[test]
+    fn codex_efforts_the_catalog_offers_are_accepted() {
+        let root = two_domain_root();
+        let r = root.path();
+        crate::testkit::hide_builtin_clis(r);
+        let bin = crate::testkit::write_exec_script(r, "codex", "#!/bin/sh\nexit 1\n");
+        let mut rt = util::read_json(&r.join("config/runtime.json"));
+        rt["task_runner"]["active"] = json!("codex");
+        rt["task_runner"]["runners"]["codex"]["binary"] = json!(bin);
+        util::write_json(&r.join("config/runtime.json"), &rt).unwrap();
+        util::write_json(&r.join("state/runner_models/codex.json"), &json!({"binary": crate::runners::codex::find_binary(r).unwrap(), "at": 1, "models": [
+            {"id": "gpt-a", "label": "A", "efforts": ["minimal", "low", "max", "ultra"], "default_effort": "low"}, {"id": "claude-b", "label": "B", "efforts": ["none", "high"]}, {"id": "plain-c", "label": "C"}]})).unwrap();
+        write_brain(r, json!({"mode": "disabled"}));
+        let (_, cfg) = brain::load(r, &json!({})).unwrap();
+        let cat = registry::get_by_id(r, "codex").unwrap().list_models(r);
+        let p = &cat.providers[0];
+        let rows = p.models.iter().map(|m| (m.id.as_str(), m.option.as_ref())).chain([("", p.default_option.as_ref())]);
+        let picks: Vec<EnginePref> = rows.flat_map(|(id, o)| o.into_iter().flat_map(|o| &o.values).map(move |e| pref("local_cli", "codex", id, e))).collect();
+        assert_eq!(picks.len(), 10);
+        for pick in picks { assert_eq!(validate_pref(r, &cfg, &pick).unwrap(), pick); }
+        for (m, e) in [("claude-b", "max"), ("plain-c", "low"), ("", "ultra")] { assert!(validate_pref(r, &cfg, &pref("local_cli", "codex", m, e)).is_err(), "{m}/{e}"); }
+
+        let version = crate::verify::settings::get_api(r, "").unwrap().1["version"].clone();
+        let patch = json!({"models_by_runner": {"codex": {"general": {"provider": "codex", "model": "gpt-a", "options": {"reasoningEffort": "ultra"}}}}});
+        let (code, saved) = crate::verify::settings::save_api(r, &json!({"patch": patch, "version": version})).unwrap();
+        assert_eq!(code, 200, "{saved}");
+        assert_eq!(engines(r).unwrap().1["default"], json!(pref("local_cli", "codex", "gpt-a", "ultra")));
+    }
+
+    #[test]
+    fn default_is_what_a_new_general_todo_session_gets() {
+        use crate::testkit::{fake_runner_models, hide_builtin_clis, set_runner_models};
+        let root = two_domain_root();
+        let r = root.path();
+        hide_builtin_clis(r);
+        fake_runner_models(r);
+        let (fake, _) = write_logging_stub(r, "ok");
+        write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": fake, "fast_brain": {"enabled": true, "provider": "ollama", "model": "fast-1"}}));
+        let card = || create_proposal_from_args(r, "personal", None, None, &json!({"title": "调研供应商", "prompt": "比较两家", "workspace_kind": "session_dir"})).unwrap().payload;
+        let default = || {
+            let shown: EnginePref = serde_json::from_value(engines(r).unwrap().1["default"].clone()).unwrap();
+            let (_, cfg) = brain::load(r, &json!({})).unwrap();
+            assert_eq!(default_pref(r, &cfg, task_models::resolve(r, SESSION_DIR, None).0).as_ref(), Some(&shown), "the picker shows what a turn uses");
+            shown
+        };
+        assert_eq!(default().engine, "fast_brain", "nothing configured");
+        set_runner_models(r, "external:mock", json!({"code": {"provider": "claudeAgent", "model": "claude-opus-5-5"}, "general": {"provider": "claudeAgent", "model": "claude-sonnet-5-5", "options": {"effort": "high"}}}));
+        let (d, c) = (default(), card());
+        assert_eq!((d.engine.as_str(), d.provider.as_str()), ("local_cli", "external:mock"));
+        assert_eq!((Some(d.instance), Some(d.model), Some(&d.effort)), (c.provider, c.model, c.model_options.get("effort")));
+        set_runner_models(r, "external:mock", json!({"default": {"provider": "antigravity", "model": "gemini-4-neon"}}));
+        let (d, c) = (default(), card());
+        assert_eq!((Some(d.instance), Some(d.model)), (c.provider, c.model), "the global row applies to both");
+        set_runner_models(r, "external:mock", json!({"default": {"provider": "antigravity", "model": "gemini-4-neon"}, "general": "runner_default"}));
+        assert_eq!((default(), card().model), (pref("local_cli", "external:mock", "", ""), None));
+        // The active runner cannot chat: the previous chain.
+        crate::testkit::set_missing_runner(r);
+        set_runner_models(r, "external:missing", json!({"general": "runner_default"}));
+        assert_eq!(default().engine, "fast_brain");
     }
 
     #[test]
@@ -3989,7 +4032,7 @@ mod tests {
         // An overview topic auto-bound to `lab` (runner meta written by `zeno_prepare_worktree`) is fenced from then on.
         let lab_dir = r.join("repos/lab-engine");
         fs::create_dir_all(&lab_dir).unwrap();
-        fs::write(r.join("config/projects.yaml"), format!("domains:\n  lab:\n    active_projects:\n      - name: lab-engine\n        path: \"{}\"\n", lab_dir.display())).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([{"workspace": "lab", "name": "lab-engine", "path": lab_dir.to_string_lossy()}]));
         let mut api = crate::api::Api::new(r);
         api.mcp_actor = crate::mcp::McpActor { actor: "chat".into(), session: "s_fence02".into(), ..Default::default() };
         api.mcp_binding = crate::mcp::binding::McpBinding::default().with_session(Some("chat-s_fence02"), None);
@@ -4415,16 +4458,16 @@ mod tests {
     fn system_context_history_window_and_prompt_drafts() {
         let root = two_domain_root();
         let r = root.path();
-        let mut yaml = String::from("domains:\n  work:\n    active_projects:\n");
+        let mut repos = vec![];
         for i in 0..48 {
             let dir = r.join(format!("code/work/svc-{i:02}"));
             fs::create_dir_all(dir.join(".git")).unwrap();
-            yaml.push_str(&format!("      - name: \"svc-{i:02}\"\n        path: \"{}\"\n", dir.display()));
+            repos.push(json!({"workspace": "work", "name": format!("svc-{i:02}"), "path": dir.to_string_lossy()}));
         }
         let pdir = r.join("code/personal/home-app");
         fs::create_dir_all(&pdir).unwrap();
-        yaml.push_str(&format!("  personal:\n    active_projects:\n      - name: \"home-app\"\n        path: \"{}\"\n        cnb_repo: \"me/home-app\"\n        keywords: [\"家庭\"]\n", pdir.display()));
-        fs::write(r.join("config/projects.yaml"), yaml).unwrap();
+        repos.push(json!({"workspace": "personal", "name": "home-app", "path": pdir.to_string_lossy(), "cnb_repo": "me/home-app", "keywords": ["家庭"]}));
+        crate::testkit::write_repos(r, json!(repos));
         fs::create_dir_all(r.join("memory")).unwrap();
         fs::write(r.join("memory/SOUL.md"), "# Persona\n\n先结论后建议。\n").unwrap();
         fs::write(r.join("memory/MEMORY.md"), "# Memory\n\n## 基本档案\n- 使用者：测试主人\n\n## 偏好\n- [work] 发布窗口在周三晚上\n- [personal] 不喝咖啡，只喝茶\n- 周五不安排发布\n").unwrap();
@@ -5530,15 +5573,10 @@ mod tests {
         let personal_repo = r.join("repos/personal-site");
         init_git_repo(&work_repo);
         init_git_repo(&personal_repo);
-        fs::write(
-            r.join("config/projects.yaml"),
-            format!(
-                "domains:\n  work:\n    active_projects:\n      - name: work-svc\n        path: \"{}\"\n  personal:\n    active_projects:\n      - name: personal-site\n        path: \"{}\"\n",
-                work_repo.display(),
-                personal_repo.display()
-            ),
-        )
-        .unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([
+            {"workspace": "work", "name": "work-svc", "path": work_repo.to_string_lossy()},
+            {"workspace": "personal", "name": "personal-site", "path": personal_repo.to_string_lossy()},
+        ]));
 
         let codex_log = r.join("codex-chat.log");
         let fake_codex = crate::testkit::write_exec_script(
@@ -5574,7 +5612,7 @@ mod tests {
             &r.join("config/runtime.json"),
             &json!({
                 "task_runner": {
-                    "runners": { "codex": { "binary": fake_codex } },
+                    "runners": { "codex": { "binary": fake_codex }, "agy": { "binary": fake_agy }, "opencode": { "binary": r.join("missing") } },
                     "external": { "acme": { "command": fake_ext, "label": "Acme Agent" } }
                 }
             }),
@@ -5585,8 +5623,8 @@ mod tests {
         // 1. `/api/chat/engines` surfaces codex, external:acme, and agy with `chat_permission_mode == "sandbox"`.
         let (ecode, edoc) = engines(r).unwrap();
         assert_eq!((ecode, &edoc["chat_permission_mode"]), (200, &json!("sandbox")));
-        let listed_providers: Vec<&str> = edoc["options"].as_array().unwrap().iter().filter_map(|o| o["provider"].as_str()).collect();
-        assert!(listed_providers.contains(&"codex") && listed_providers.contains(&"agy") && listed_providers.contains(&"external:acme"), "{listed_providers:?}");
+        let listed: Vec<&str> = edoc["catalog"]["all_providers"].as_array().unwrap().iter().filter_map(|p| p["runner_id"].as_str()).collect();
+        assert!(["codex", "agy", "external:acme"].iter().all(|id| listed.contains(id)), "{listed:?}");
 
         // 2. Ask Zeno executes Turn 1 & Turn 2 on `codex`, streaming tool + delta frames and resuming natively on Turn 2.
         let evs1 = collect_stream(r, json!({"domain": "work", "session_id": "s_codex01", "engine": "local_cli", "provider": "codex", "message": "检查 work-svc 测试"}));
@@ -5647,6 +5685,47 @@ mod tests {
     }
 
     #[test]
+    fn external_engine_restarts_on_a_model_change_and_default_clears_the_choice() {
+        let root = two_domain_root();
+        let r = root.path();
+        crate::testkit::hide_builtin_clis(r);
+        let (starts, sends) = (r.join("starts.jsonl"), r.join("sends.log"));
+        crate::testkit::set_external_runner(r, "t3", "t3.sh", &format!(
+            "#!/bin/sh\ncase \"$1\" in\n  models) echo '{{\"providers\":[{{\"id\":\"cursor\",\"models\":[{{\"id\":\"m1\",\"option\":{{\"id\":\"reasoning\",\"label\":\"r\",\"values\":[\"low\",\"high\"]}}}}]}},{{\"id\":\"pi\",\"models\":[{{\"id\":\"m1\"}}]}}]}}' ;;\n  start) cat >> '{0}'; echo >> '{0}'; echo '{{\"session_id\":\"ext-1\"}}' ;;\n  send) cat >/dev/null; echo send >> '{1}'; echo '{{\"ok\":true}}' ;;\n  status) n=$(cat '{0}' '{1}' 2>/dev/null | wc -l | tr -d ' '); echo \"{{\\\"state\\\":\\\"completed\\\",\\\"messages\\\":[{{\\\"role\\\":\\\"assistant\\\",\\\"text\\\":\\\"r$n\\\"}}]}}\" ;;\n  *) echo '{{}}' ;;\nesac\n",
+            starts.display(), sends.display()));
+        write_brain(r, json!({"mode": "disabled"}));
+        crate::testkit::set_runner_models(r, "external:t3", json!({"general": {"provider": "pi", "model": "m1"}}));
+        let count = |p: &Path| fs::read_to_string(p).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).count();
+        let turn = |body: Value| {
+            let mut b = json!({"domain": "personal", "session_id": "s_ext_sw1", "message": "继续", "stream": false});
+            b.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+            let (code, res) = ask_sync(r, &b).unwrap();
+            assert_eq!(code, 200, "{res}");
+            (count(&starts), count(&sends))
+        };
+        let last = || util::jsonl(&starts).pop().unwrap();
+        let pick = |instance: &str, effort: &str| json!({"engine": "local_cli", "provider": "external:t3", "instance": instance, "model": "m1", "effort": effort});
+        let stored = |sid: &str| read_session(r, sid).unwrap().unwrap().engine_pref;
+
+        assert_eq!(turn(pick("cursor", "high")), (1, 0));
+        assert_eq!((&last()["provider"], &last()["model"], &last()["model_options"]), (&json!("cursor"), &json!("m1"), &json!({"reasoning": "high"})));
+        assert_eq!(turn(json!({})), (1, 1), "same choice (stored) ⇒ native follow-up");
+        assert_eq!(turn(pick("cursor", "low")), (2, 1), "effort changed");
+        assert_eq!(turn(pick("pi", "")), (3, 1), "instance changed");
+        assert_eq!((&last()["provider"], &last()["model_options"]), (&json!("pi"), &json!({})));
+        assert_eq!(stored("s_ext_sw1").unwrap().instance, "pi");
+        // `default` drops the stored choice; the shared default happens to be the same selection, so the session goes on.
+        assert_eq!(turn(json!({"engine": "default"})), (3, 2));
+        assert_eq!(stored("s_ext_sw1"), None);
+        assert_eq!(turn(pick("cursor", "")), (4, 2));
+        // The main session keeps and drops the choice the same way (its id is shared by parallel tests, so no live turn).
+        for want in [Some(pref("local_cli", "claude", "opus", "")), None] {
+            persist_main_turn(r, &[record("user", "hi")], want.as_ref(), None, &iso_now(), || false).unwrap();
+            assert_eq!(stored("main"), want);
+        }
+    }
+
+    #[test]
     fn overview_topic_auto_binds_to_first_strict_workspace_repo_and_refuses_a_second() {
         let root = root_with_domains(json!([
             {"id": "work", "label": "Work", "isolation": "strict"}, {"id": "lab", "label": "Lab", "isolation": "strict"},
@@ -5656,9 +5735,11 @@ mod tests {
         // Non-git folders: `zeno_prepare_worktree` attaches them in direct mode (no git needed for the binding logic).
         let (work_dir, lab_dir, blog_dir, loose_dir) = (r.join("repos/work-svc"), r.join("repos/lab-engine"), r.join("repos/blog"), r.join("repos/loose"));
         for d in [&work_dir, &lab_dir, &blog_dir, &loose_dir] { fs::create_dir_all(d).unwrap(); }
-        fs::write(r.join("config/projects.yaml"), format!(
-            "domains:\n  work:\n    active_projects:\n      - name: work-svc\n        path: \"{}\"\n  lab:\n    active_projects:\n      - name: lab-engine\n        path: \"{}\"\n  personal:\n    active_projects:\n      - name: blog\n        path: \"{}\"\n",
-            work_dir.display(), lab_dir.display(), blog_dir.display())).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([
+            {"workspace": "work", "name": "work-svc", "path": work_dir.to_string_lossy()},
+            {"workspace": "lab", "name": "lab-engine", "path": lab_dir.to_string_lossy()},
+            {"workspace": "personal", "name": "blog", "path": blog_dir.to_string_lossy()},
+        ]));
         write_stream_stub(r, "claude", &[stream_delta("开始。"), "SLEEP".into(), json!({"type": "result", "is_error": false, "result": "开始。完成。", "num_turns": 1}).to_string()], "");
         let prepare = |sid: &str, args: Value| {
             let mut api = crate::api::Api::new(r);
@@ -5722,9 +5803,15 @@ mod tests {
         // first strict domain's: `api` (work + lab), `svc` (personal + work).
         let dup = |d: &str| { let p = r.join("dup").join(d); fs::create_dir_all(&p).unwrap(); p };
         let (work_api, lab_api, pers_svc, work_svc2) = (dup("work-api"), dup("lab-api"), dup("personal-svc"), dup("work-svc2"));
-        fs::write(r.join("config/projects.yaml"), format!(
-            "domains:\n  work:\n    active_projects:\n      - name: work-svc\n        path: \"{}\"\n      - name: api\n        path: \"{}\"\n      - name: svc\n        path: \"{}\"\n  lab:\n    active_projects:\n      - name: lab-engine\n        path: \"{}\"\n      - name: api\n        path: \"{}\"\n  personal:\n    active_projects:\n      - name: blog\n        path: \"{}\"\n      - name: svc\n        path: \"{}\"\n",
-            work_dir.display(), work_api.display(), work_svc2.display(), lab_dir.display(), lab_api.display(), blog_dir.display(), pers_svc.display())).unwrap();
+        crate::testkit::write_repos(r, serde_json::json!([
+            {"workspace": "work", "name": "work-svc", "path": work_dir.to_string_lossy()},
+            {"workspace": "work", "name": "api", "path": work_api.to_string_lossy()},
+            {"workspace": "work", "name": "svc", "path": work_svc2.to_string_lossy()},
+            {"workspace": "lab", "name": "lab-engine", "path": lab_dir.to_string_lossy()},
+            {"workspace": "lab", "name": "api", "path": lab_api.to_string_lossy()},
+            {"workspace": "personal", "name": "blog", "path": blog_dir.to_string_lossy()},
+            {"workspace": "personal", "name": "svc", "path": pers_svc.to_string_lossy()},
+        ]));
         let lab_dup = prepare("s_bind02", json!({"domain": "lab", "repo": "api"}));
         assert_eq!((&lab_dup["ok"], &lab_dup["domain"]), (&json!(true), &json!("lab")), "{lab_dup}");
         assert_eq!(prepare("s_bind02", json!({"repo": "api"}))["domain"], "lab", "omitted domain: the topic's workspace first");

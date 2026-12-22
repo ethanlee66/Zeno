@@ -20,6 +20,10 @@
 - 交给任务会话的事：改代码；会改动本机或外部系统的批量或不可逆操作（批量删文件、升级软件、改系统配置、批量改记录）；需要无人值守长时间运行的任务；逐条处理一大批对象；浏览器自动化；需要等待外部事件（CI、部署、文件生成）的任务。问答、排查、给结论、写一篇文档或方案留在对话里完成，步数再多也不转；排查后要执行清理时，先在对话里给结论，再把清理提议为卡片。任何运行中的回复仍可用回复顶栏的按钮手动转交任务会话。
 - **子任务**：上述工作默认由问 Zeno 直接派出任务会话（`zeno_spawn_agent`）——不出审批卡片，能拆分的并行派出，每条消息最多 5 个，与全自动队列共用 `max_running` 名额。回复里实时显示各子任务状态，点开可查看对应卡片；还在排队的子任务可以在这里停止（已经开始运行的暂时不能从对话里停止）；一条消息派出的子任务全部结束后，问 Zeno 会在同一对话里自动跟进一轮，逐个对照验收清单核对交付并向你汇报（跟进这一轮不能再派子任务，需要重做时起草卡片）。以下情况改为起草卡片：你要求先看方案；改动大或方向不清；子任务派不出去（执行器不允许，见 [coding-runners.md](coding-runners.md) 的 `allow_spawn`；全自动已暂停；「全部」视角下判断不出唯一的域；达到上限）。子任务依旧不会自行推送、合并、发消息或改线上配置，这些只起草，由你批准。飞书与 Webhook 发起的回合不会派子任务。
 
+## 模型
+
+问 Zeno 与待办会话共用同一个模型选择器和同一个默认：**设置 → 任务会话 → 默认模型 → 非代码任务**（代码任务单独一行）。新话题和新待办会话都从默认开始；手选只影响当前会话，选「跟随默认」即可切回。后台分拣用的是「设置 → AI 引擎」里的模型。Codex 的模型来自 `codex app-server`，推理强度按各模型实际支持的档位显示。
+
 ## 对话权限水位与各引擎边界（`config/brain.json` → `chat_permission_mode`）
 
 问 Zeno 与待办内联工作台在所有本地 CLI 引擎（`claude`、`agy`、`codex`、`opencode`）与外部插件间共享三档权限模式：
@@ -29,7 +33,7 @@
 在隔离会话目录中启动（0 Git 分支开销），自动挂载作用域内登记仓库的只读直通权限，并预授权会话专属 Worktree 槽位（`<state dir>/worktrees/<session-id>/`）：
 
 - Agent 可免弹窗读取授权代码仓、调用 `zeno_*` MCP 工具并在工作区沙箱内运行命令。
-- 需修改 Git 仓库代码时，Agent 在同回合内调用 `zeno_prepare_worktree` 按需拉出隔离分支修改（不破坏原生 `--resume`，不污染主检出工作树）；在 `config/projects.yaml` 中标记为 `edit_mode: direct` 的目录则直接开放读写。
+- 需修改 Git 仓库代码时，Agent 在同回合内调用 `zeno_prepare_worktree` 按需拉出隔离分支修改（不破坏原生 `--resume`，不污染主检出工作树）；在 `config/repos.json` 中标记为 `edit_mode: direct` 的目录则直接开放读写。
 - 密钥类路径（`~/.ssh`、`~/.config`、`~/.aws`、`~/.gnupg`、系统凭据库、`.env`、`.netrc`、`.git-credentials`，可在 `config/runtime.json` 的 `chat_secret_paths` 追加）与 Zeno 自身控制文件（`.claude/`、`.agents/`、`config/`、`state/decisions.json`、`state/chat_actions.log`、`CLAUDE.md`、`CLAUDE.local.md`、`AGENTS.md`、`GEMINI.md` 及本次 MCP 配置）始终硬性拒绝访问或篡改。
 
 ### 2. 逐项审查（`"review"`）

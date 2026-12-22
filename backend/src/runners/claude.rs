@@ -399,6 +399,7 @@ impl TaskRunner for ClaudeRunner {
                 driver: "claude".into(),
                 label: "Claude Code".into(),
                 models,
+                default_option: None,
                 runner_id: Some("claude".into()),
             }],
         }

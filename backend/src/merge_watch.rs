@@ -454,8 +454,10 @@ mod tests {
         let code = root.join("code");
         let repo = init_repo(&code, "work-api");
         let side = init_repo(&code, "side-web");
-        fs::write(root.join("config/projects.yaml"), format!("domains:\n  work:\n    active_projects:\n      - name: \"work-api\"\n        path: \"{}\"\n  side:\n    active_projects:\n      - name: \"side-web\"\n        path: \"{}\"\n",
-            repo.display(), side.display())).unwrap();
+        crate::testkit::write_repos(root, serde_json::json!([
+            {"workspace": "work", "name": "work-api", "path": repo.to_string_lossy()},
+            {"workspace": "side", "name": "side-web", "path": side.to_string_lossy()},
+        ]));
         let d = "2026-01-05T00:00:00+00:00";
         // A: unmerged feature commit.
         g(&repo, &["checkout", "-q", "-b", "feat-a", "main"], d);

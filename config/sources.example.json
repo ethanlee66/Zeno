@@ -20,7 +20,11 @@
         "collect_recent_messages": true,
         "collect_mail": false,
         "collect_approvals": false,
-        "watch_chat_ids": []
+        "watch_chat_ids": [],
+        "streams": [
+          { "event_key": "im.message.receive_v1", "as": "bot", "enabled": false, "note": "转发给工作飞书机器人或机器人所在群的消息即时触发" },
+          { "event_key": "im.message.reaction.created_v1", "as": "bot", "enabled": false, "note": "给机器人可见消息贴表情即时触发" }
+        ]
       }
     },
     {

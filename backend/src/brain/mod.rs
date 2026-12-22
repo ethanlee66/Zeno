@@ -64,7 +64,7 @@ pub struct BrainConfig {
     pub permission_mode: String, pub chat_permission_mode: ChatPermissionMode,
     pub timeout_seconds: u64, pub coalesce_window_seconds: u64, pub binary: String,
     pub extra_args: Vec<String>, pub custom: CustomCliConfig, pub webhook: WebhookConfig,
-    pub fast_brain: FastBrainConfig, pub chat_providers: Vec<String>,
+    pub fast_brain: FastBrainConfig,
     pub single_shot_triage: bool, pub triage_effort: String, pub triage_reuse_session: bool,
 }
 impl Default for BrainConfig {
@@ -74,14 +74,8 @@ impl Default for BrainConfig {
             permission_mode: "triage_safe".into(), chat_permission_mode: ChatPermissionMode::default(),
             timeout_seconds: 300, coalesce_window_seconds: 180, binary: String::new(), extra_args: vec![],
             custom: CustomCliConfig::default(), webhook: WebhookConfig::default(), fast_brain: FastBrainConfig::default(),
-            chat_providers: vec![], single_shot_triage: true, triage_effort: "low".into(), triage_reuse_session: true,
+            single_shot_triage: true, triage_effort: "low".into(), triage_reuse_session: true,
         }
-    }
-}
-impl BrainConfig {
-    pub fn chat_engine_allowed(&self, engine: &str, provider: &str) -> bool {
-        self.chat_providers.is_empty()
-            || self.chat_providers.iter().any(|p| p == if engine == "fast_brain" { "fast_brain" } else { provider })
     }
 }
 
@@ -139,17 +133,6 @@ pub fn validate(raw: &Value) -> Result<BrainConfig> {
     }
     cfg.fast_brain.env_var = cfg.fast_brain.env_var.trim().into();
     check_range("fast_brain.timeout_seconds", cfg.fast_brain.timeout_seconds, 10, 300)?;
-    let mut chat_providers: Vec<String> = vec![];
-    for raw_id in &cfg.chat_providers {
-        let id = raw_id.trim().to_lowercase();
-        if id.is_empty() || chat_providers.contains(&id) { continue; }
-        let valid_ext = id.strip_prefix("external:").is_some_and(crate::runners::valid_runner_name);
-        if id != "fast_brain" && !providers::CHAT_PROVIDERS.contains(&id.as_str()) && !valid_ext {
-            return Err(format!("chat_providers 无效：{id}（可选 {} / external:<name> / fast_brain）", providers::CHAT_PROVIDERS.join(" / ")));
-        }
-        chat_providers.push(id);
-    }
-    cfg.chat_providers = chat_providers;
     Ok(cfg)
 }
 
@@ -842,10 +825,10 @@ mod tests {
         let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "isolation": "strict", "is_default": true}]));
         let root = tmp.path();
         for name in ["work-api", "side-app"] { std::fs::create_dir_all(root.join("code").join(name).join(".git")).unwrap(); }
-        std::fs::write(root.join("config/projects.yaml"), format!(
-            "domains:\n  work:\n    active_projects:\n      - name: \"work-api\"\n        path: \"{}\"\n  side:\n    active_projects:\n      - name: \"side-app\"\n        path: \"{}\"\n",
-            root.join("code/work-api").display(), root.join("code/side-app").display()
-        )).unwrap();
+        crate::testkit::write_repos(root, serde_json::json!([
+            {"workspace": "work", "name": "work-api", "path": root.join("code/work-api").to_string_lossy()},
+            {"workspace": "side", "name": "side-app", "path": root.join("code/side-app").to_string_lossy()},
+        ]));
         util::write_json(&root.join("config/events.json"), &json!({"auto_session_proposals": {"enabled": true, "domains": ["work"]}})).unwrap();
         crate::testkit::set_external_runner(root, "fake", "fake-runner.sh", "#!/bin/sh\nexit 0\n");
         // Manual domains never auto-draft pending session plans during triage.

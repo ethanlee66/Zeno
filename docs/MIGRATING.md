@@ -119,6 +119,26 @@ It stops without writing when a section names a domain missing from `config/doma
 
 Rollback: older versions cannot read a converted file. Restore `state/backups/sources-v2-<time>/sources.json` to `config/sources.json` **and** go back to the old binaries (restoring only the file makes the new version refuse it again; it would migrate it again at the next start).
 
+## Local repositories and Feishu real-time events belong to their workspace
+
+Two settings that used to name a workspace from outside moved into it. Neither old format is read any more.
+
+- **`config/projects.yaml` → `config/repos.json`**: `{"version": 1, "repos": [{"workspace", "name", "path", "keywords", "cnb_repo", "edit_mode", "verify"}]}`. Every entry keeps its fields; comments are not carried over (they stay in the backup). Until the file is converted, everything that needs the repository list reports an error instead of running without it, so a strict workspace never silently loses a repository.
+- **`feishu_streams` in `config/events.json` → `streams` of the Feishu connection** in `config/sources.json`. Workspace and `lark-cli` profile now come from the connection. Each entry goes to the Feishu connection of its workspace with the same profile, else to the only Feishu connection with that profile. A disabled entry without one is dropped; an enabled one stays in `events.json`, is **no longer received**, and is named in a warning at every start until you add it to a connection and delete it there.
+
+`zeno-server` does both when it starts (look for `settings migration:` lines in its log; they carry counts, workspace and connection ids and event keys only). Every changed file is backed up first in `state/backups/`: `projects.yaml-<time>.json` (the original text), `sources-<time>.json`, `events-<time>.json`. Running it again changes nothing. To preview or run it by hand:
+
+```bash
+zeno-runtime migrate-bindings            # preview
+zeno-runtime migrate-bindings --apply
+```
+
+The repository part stops without writing when both files exist (only `repos.json` is read; delete `projects.yaml` once you have checked it) or a path is not absolute. Keys that name no workspace and entries without a `path` never had an effect; they are left out with a warning.
+
+`feishu-events` now picks up configuration changes by itself, so it no longer needs a restart after a change.
+
+Rollback: restore the backups as `config/projects.yaml`, `config/sources.json` and `config/events.json`, delete `config/repos.json`, **and** go back to the old binaries.
+
 ## Todo ids after `#tag` labels
 
 A todo without an explicit `id:` or a source id gets its id from a hash of its title. Since `#tag` labels arrived, tags are left out of that hash; before, tag-like text in a title (`#fff`, `讨论 #周会`) was part of it, so such a todo got a new id on upgrade and its task session, cards, task groups or drafts still named the old one.
@@ -231,6 +251,26 @@ zeno-runtime migrate-sources --apply
 若某个分区引用了 `config/domains.json` 里没有的域、两个分区指向同一个域，或采集器类型未知，转换会中止且不写入：手动修好后再执行。
 
 回滚：旧版本读不了转换后的文件。请把 `state/backups/sources-v2-<时间>/sources.json` 恢复为 `config/sources.json`，**并且**换回旧版程序（只恢复文件的话，新版会再次拒绝它，并在下次启动时重新转换）。
+
+## 本地仓库与飞书实时事件归入各自的工作区
+
+两项原先在别处引用工作区的设置移到了工作区自己名下，旧格式都不再被读取。
+
+- **`config/projects.yaml` → `config/repos.json`**：`{"version": 1, "repos": [{"workspace", "name", "path", "keywords", "cnb_repo", "edit_mode", "verify"}]}`。每个条目的字段都保留；注释不会带过来（留在备份里）。转换之前，凡是需要仓库列表的功能都会报错，而不是当作没有仓库继续运行，因此隔离工作区不会悄悄失去仓库归属。
+- **`config/events.json` 的 `feishu_streams` → `config/sources.json` 飞书连接的 `streams`**。工作区与 `lark-cli` profile 由连接决定。每个条目归入同一工作区、同一 profile 的飞书连接，否则归入唯一使用该 profile 的飞书连接。没有对应连接时：停用的条目丢弃；启用的条目留在 `events.json`，但**不再接收**，每次启动都会告警，直到你把它加到某个连接并从该文件删除。
+
+`zeno-server` 启动时自动完成（日志里的 `settings migration:` 行，只含计数、工作区与连接 id、事件类型）。每个被改动的文件都先备份到 `state/backups/`：`projects.yaml-<时间>.json`（原文）、`sources-<时间>.json`、`events-<时间>.json`。重复执行不会再改动。手动预演或执行：
+
+```bash
+zeno-runtime migrate-bindings            # 预演
+zeno-runtime migrate-bindings --apply
+```
+
+两个仓库文件同时存在（只有 `repos.json` 会被读取，核对后删除 `projects.yaml`），或某个路径不是绝对路径时，仓库部分会中止且不写入。不对应任何工作区的键、没有 `path` 的条目原本就不生效，会略过并告警。
+
+`feishu-events` 现在会自行识别配置变更，改动后无需再重启。
+
+回滚：把备份恢复为 `config/projects.yaml`、`config/sources.json`、`config/events.json`，删除 `config/repos.json`，**并且**换回旧版程序。
 
 ## `#标签` 之后的待办 id
 

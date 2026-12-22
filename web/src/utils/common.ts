@@ -85,6 +85,9 @@ export function useDomainRepos(domain: string | undefined, provided?: DomainRepo
 let ALL_REPOS_CACHE: Record<string, DomainRepo[]> | null = null;
 let ALL_REPOS_INFLIGHT: Promise<Record<string, DomainRepo[]>> | null = null;
 
+/** Forget the cached lists after the repositories or source folders changed in settings. */
+export function clearDomainReposCache(): void { DOMAIN_REPOS_CACHE.clear(); ALL_REPOS_CACHE = null; }
+
 /** Repos of every domain (`/api/domains/repos?domain=all`), fetched once per page load when `enabled`. */
 export function useAllDomainRepos(enabled = true) {
   const [byDomain, setByDomain] = useState<Record<string, DomainRepo[]>>(() => ALL_REPOS_CACHE ?? {});

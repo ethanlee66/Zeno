@@ -9,7 +9,7 @@ import { Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogTitle
 import { useConfigDraft } from "./ConfigDraftProvider";
 import { ErrorAlert, LabelRow } from "./formBits";
 
-// Settings → 隔离工作区 → "合并到默认空间…": dry run (plan / visibility / refusals) → apply → reload the shared draft.
+// Settings → 数据源 → workspace tab → "合并到默认空间…": dry run (plan / visibility / refusals) → apply → reload the shared draft.
 // Plan, visibility, reasons and notices are server text in the data root's locale and shown as-is.
 
 type TagMode = "default" | "custom" | "none";

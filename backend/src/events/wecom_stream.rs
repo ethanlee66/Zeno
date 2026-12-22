@@ -124,7 +124,7 @@ pub fn run(root: &Path, cfg: &Value, dry: bool) -> Result<Value> {
             let tx = tx.clone();
             scope.spawn(move || worker(root, spec, &tx));
         }
-        stream::run_batched_loop(root, cfg, "wecom_realtime", "WeCom", "cmd", dry, &rx);
+        stream::run_batched_loop(root, cfg, "wecom_realtime", "WeCom", "cmd", dry, &runtime::cancelled, &rx);
     });
     Ok(json!({"ok": true}))
 }

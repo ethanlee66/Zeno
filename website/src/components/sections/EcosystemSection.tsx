@@ -1,7 +1,68 @@
+import { useRef } from "react";
 import { Dialog } from "radix-ui";
 import { ArrowRight, X } from "lucide-react";
 import { ChannelIcon } from "../BrandIcons";
+import { useInViewOnce } from "../../hooks/useInViewOnce";
 import type { SiteCopy } from "../../i18n/copy";
+import { cn } from "../../utils/cn";
+
+type EcosystemGroup = SiteCopy["ecosystem"]["groups"][number];
+
+/** 15 chips x 28ms plus the 280ms transition keeps the whole entrance under 700ms. */
+const CHIP_STAGGER_MS = 28;
+
+function EcosystemColumn({
+  group,
+  index,
+  firstChip,
+}: {
+  group: EcosystemGroup;
+  index: number;
+  /** Chips shown before this column, so all three columns form one sequence. */
+  firstChip: number;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const shown = useInViewOnce(ref, "0px 0px -15% 0px");
+  const reveal = cn(
+    "transition duration-[280ms] ease-out motion-reduce:transition-none",
+    !shown && "motion-safe:translate-y-2 motion-safe:opacity-0"
+  );
+  const delay = (chip: number) => ({
+    transitionDelay: `${(firstChip + chip) * CHIP_STAGGER_MS}ms`,
+  });
+
+  return (
+    <div
+      ref={ref}
+      className={cn("py-6", index === 0 ? "lg:pr-7" : index === 1 ? "lg:px-7" : "lg:pl-7")}
+    >
+      <div
+        className={cn("flex items-center gap-2 font-mono text-xs font-semibold text-brand", reveal)}
+        style={delay(0)}
+      >
+        <span>0{index + 1}</span>
+        <span className="text-ink-muted">·</span>
+        <h3 className="font-sans text-sm font-semibold text-ink">{group.title}</h3>
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        {group.items.map((item, i) => (
+          <span
+            key={item.name}
+            className={cn(
+              "inline-flex items-center gap-2 rounded-lg border border-line bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink",
+              reveal
+            )}
+            style={delay(i)}
+          >
+            <ChannelIcon kind={item.id} size={15} />
+            <span>{item.name}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /**
  * Zeno 3-Stage Local Architecture Ecosystem Matrix
@@ -95,36 +156,14 @@ export function EcosystemSection({ copy }: { copy: SiteCopy["ecosystem"] }) {
         {/* 3-Column Hairline Pipeline Matrix (De-carded directly on canvas) */}
         <div className="mt-10 grid grid-cols-1 divide-y divide-line border-y border-line lg:grid-cols-3 lg:divide-x lg:divide-y-0">
           {copy.groups.map((group, idx) => (
-            <div
+            <EcosystemColumn
               key={group.title}
-              className={
-                idx === 0
-                  ? "py-6 lg:pr-7"
-                  : idx === 1
-                    ? "py-6 lg:px-7"
-                    : "py-6 lg:pl-7"
-              }
-            >
-              <div className="flex items-center gap-2 font-mono text-xs font-semibold text-brand">
-                <span>0{idx + 1}</span>
-                <span className="text-ink-muted">·</span>
-                <h3 className="font-sans text-sm font-semibold text-ink">
-                  {group.title}
-                </h3>
-              </div>
-
-              <div className="mt-4 flex flex-wrap gap-2">
-                {group.items.map((item) => (
-                  <span
-                    key={item.name}
-                    className="inline-flex items-center gap-2 rounded-lg border border-line bg-elevated px-2.5 py-1.5 text-xs font-medium text-ink"
-                  >
-                    <ChannelIcon kind={item.id} size={15} />
-                    <span>{item.name}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
+              group={group}
+              index={idx}
+              firstChip={copy.groups
+                .slice(0, idx)
+                .reduce((sum, previous) => sum + previous.items.length, 0)}
+            />
           ))}
         </div>
       </div>

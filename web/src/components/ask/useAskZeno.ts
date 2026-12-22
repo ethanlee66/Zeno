@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelAskZeno, decideChatPermission, deleteChatSession, fetchChatEngines,
   fetchChatSession, fetchChatSessions, fetchMainChatSession, handoffChatToSession,
@@ -11,25 +11,29 @@ import type {
   ChatPermissionMode, ChatSessionSummary, DomainId, DomainScope, Draft, TaskGroupView,
 } from "../../types";
 import { errMsg, writeJsonStorage } from "../../utils/common";
+import { subscribeRunnerModelsInvalidated } from "../RunnerModelPicker";
 import {
-  ENGINE_PREF_KEY, MAIN_SESSION_ID, SESSION_POLL_MS, STEER_MODE_KEY,
-  askCtlText, effortAllowed, findEngineOption, generateSessionId, groupKey, initialEnginePref,
-  normalizeChatPermissionMode, normalizeEnginePref, readSteerMode, recordsToMessages,
+  MAIN_SESSION_ID, SESSION_POLL_MS, STEER_MODE_KEY,
+  askCtlText, generateSessionId, groupKey,
+  normalizeChatPermissionMode, readSteerMode, recordsToMessages,
   replaceMessageItem, sessionLabel, upsertById,
   type AskMessage, type AskPermission, type AskSteer, type AskZenoTarget,
   type HandoffResult, type RunState, type RunSteers, type SendOptions, type SendOutcome,
   type SteerMode, type UseAskZenoOptions,
 } from "./askModelHelpers";
 import { isReadyAttachment, type ReadyAttachment } from "./chatAttachments";
+import { migrateModelStorage, resolveEnginePref } from "./enginePref";
 import { useAskAttachments } from "./useAskAttachments";
 import { useAskQueue } from "./useAskQueue";
 import { useAskStreamRunner } from "./useAskStreamRunner";
 
 export {
-  MAIN_SESSION_ID, effortAllowed, findEngineOption,
+  MAIN_SESSION_ID,
   type AskMessage, type AskPermission, type AskSteer, type AskZenoTarget,
   type HandoffResult, type SendOptions, type SendOutcome, type SteerMode, type UseAskZenoOptions,
 };
+
+migrateModelStorage();
 
 export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
@@ -46,7 +50,8 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [engines, setEngines] = useState<ChatEngines | null>(null);
-  const [enginePref, setEnginePref] = useState<ChatEnginePref | null>(null);
+  // This session's own engine choice as stored or picked: null = follow the default, undefined = session not loaded yet.
+  const [sessionPref, setSessionPrefState] = useState<ChatEnginePref | null | undefined>(undefined);
   const [savingPermissionMode, setSavingPermissionMode] = useState(false);
   const [steerMode, setSteerModeState] = useState<SteerMode>(readSteerMode);
 
@@ -66,6 +71,8 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   sessionDomainRef.current = sessionDomain;
   const mountedRef = useRef(true);
   const enginesRef = useRef<ChatEngines | null>(null);
+  const sessionPrefRef = useRef<ChatEnginePref | null | undefined>(undefined);
+  const prefPickedRef = useRef(false);
   const selectReqRef = useRef(0);
   const activeRunRef = useRef<RunState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -81,7 +88,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const sessionsReqRef = useRef(0);
 
   const attachActiveRef = useRef<(run: ChatActiveRun) => Promise<void>>(async () => {});
-  const loadSessionRef = useRef<(id: string, opts?: { attach?: boolean }) => Promise<ChatEnginePref | null>>(async () => null);
+  const loadSessionRef = useRef<(id: string, opts?: { attach?: boolean }) => Promise<void>>(async () => {});
   const checkActiveRef = useRef<(sid?: string) => Promise<void>>(async () => {});
 
   const currentSessionId = sessionId ?? MAIN_SESSION_ID;
@@ -94,17 +101,23 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     transferAttachmentsToNewSession, nextAttachmentKey,
   } = useAskAttachments({ sessionIdRef, setInput, onToast });
 
+  const setSessionPref = useCallback((pref: ChatEnginePref | null | undefined, picked = false) => {
+    sessionPrefRef.current = pref; prefPickedRef.current = picked;
+    setSessionPrefState(pref);
+  }, []);
+  // Judged against the catalog on every render, so a pref survives engines that load after the session.
+  const enginePref = useMemo(() => resolveEnginePref(sessionPref, engines) ?? null, [sessionPref, engines]);
+
   const refreshEngines = useCallback(async () => {
     try {
       const res = await fetchChatEngines();
       const next: ChatEngines = {
         default: res.default ?? null,
-        options: res.options ?? [],
+        catalog: res.catalog ?? null,
         chat_permission_mode: normalizeChatPermissionMode(res.chat_permission_mode),
       };
       enginesRef.current = next;
       setEngines(next);
-      setEnginePref((prev) => normalizeEnginePref(prev, next) ?? initialEnginePref(next));
     } catch { /* non-fatal */ }
   }, []);
 
@@ -159,7 +172,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   });
 
   const { sendMessage, sendMessageRef, steerMessage, attachActive, checkActiveRun } = useAskStreamRunner({
-    sessionIdRef, activeDomain, todoId, enginePref, enginesRef, setEngines, setSessionId,
+    sessionIdRef, activeDomain, todoId, sessionPrefRef, enginesRef, setEngines, setSessionId,
     setIsNewDraft, isNewDraftRef, setSessionDomain, setMessages, messagesRef, setStreaming,
     mountedRef, abortRef, activeRunRef, runSessionRef, runSteersRef, liveIdsRef,
     reloadAfterRunRef, pendingCancelRef, cancelledRunIdsRef, activeSupportedRef,
@@ -170,7 +183,10 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   checkActiveRef.current = checkActiveRun;
 
   useEffect(() => { void refreshEngines(); }, [refreshEngines]);
-  useEffect(() => brainConfigChanged.on(() => { void refreshEngines(); }), [refreshEngines]);
+  useEffect(() => {
+    const offs = [brainConfigChanged.on(() => { void refreshEngines(); }), subscribeRunnerModelsInvalidated(() => { void refreshEngines(); })];
+    return () => offs.forEach((off) => off());
+  }, [refreshEngines]);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -198,7 +214,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       if (res.ok && res.mode) {
         const mode = normalizeChatPermissionMode(res.mode);
         setEngines((prev) => {
-          const next: ChatEngines = prev ? { ...prev, chat_permission_mode: mode } : { default: null, options: [], chat_permission_mode: mode };
+          const next: ChatEngines = prev ? { ...prev, chat_permission_mode: mode } : { default: null, catalog: null, chat_permission_mode: mode };
           enginesRef.current = next;
           return next;
         });
@@ -217,7 +233,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   }, [onToast]);
 
   const setSteerMode = useCallback((mode: SteerMode) => { setSteerModeState(mode); writeJsonStorage(STEER_MODE_KEY, mode); }, []);
-  const chooseEnginePref = useCallback((pref: ChatEnginePref) => { setEnginePref(pref); writeJsonStorage(ENGINE_PREF_KEY, pref); }, []);
+  const chooseEnginePref = useCallback((pref: ChatEnginePref | null) => setSessionPref(pref, true), [setSessionPref]);
 
   const detachCurrentStream = useCallback(() => {
     const run = activeRunRef.current;
@@ -273,13 +289,14 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     void refreshSessions();
   }, [refreshSessions]);
 
-  const loadSession = useCallback(async (id: string, opts?: { attach?: boolean }): Promise<ChatEnginePref | null> => {
+  const loadSession = useCallback(async (id: string, opts?: { attach?: boolean }): Promise<void> => {
     const reqId = ++selectReqRef.current;
+    if (id !== (sessionIdRef.current ?? MAIN_SESSION_ID)) setSessionPref(undefined);
     setSessionId(id); sessionIdRef.current = id;
     setIsNewDraft(false); isNewDraftRef.current = false;
     try {
       const { session: s } = id === MAIN_SESSION_ID ? await fetchMainChatSession() : await fetchChatSession(id);
-      if (reqId !== selectReqRef.current || !mountedRef.current) return null;
+      if (reqId !== selectReqRef.current || !mountedRef.current) return;
       setSessionId(s.id); sessionIdRef.current = s.id;
       setSessionDomain(s.domain || "all"); sessionDomainRef.current = s.domain || "all";
       if (s.todo_id) {
@@ -289,19 +306,17 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
         setTodoId(undefined); setTodoTitle(undefined); setTodoDomain(undefined);
       }
       setRollingSummary(s.rolling_summary ?? undefined); setArchivedCount(s.archived_count ?? 0);
-      let pref: ChatEnginePref | null = null;
-      if (enginesRef.current) { pref = normalizeEnginePref(s.engine_pref, enginesRef.current) ?? initialEnginePref(enginesRef.current); setEnginePref(pref); }
+      // A reload keeps a pick the owner hasn't sent yet.
+      if (!prefPickedRef.current) setSessionPref(s.engine_pref ?? null);
       const live = liveIdsRef.current;
       setMessages((prev) => [...recordsToMessages(s), ...prev.filter((m) => live.has(m.id))]);
       void refreshQueue(s.id);
       void refreshSessions();
       if (opts?.attach !== false) void checkActiveRun(s.id);
-      return pref;
     } catch (err) {
       if (reqId === selectReqRef.current) onToast(errMsg(err, askCtlText().loadSessionFailed));
-      return null;
     }
-  }, [checkActiveRun, onToast, refreshQueue, refreshSessions]);
+  }, [checkActiveRun, onToast, refreshQueue, refreshSessions, setSessionPref]);
   loadSessionRef.current = loadSession;
 
   const saveDraftFor = useCallback((sid: string | undefined) => {
@@ -351,6 +366,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     const dom = opts?.domain ?? "all";
     setSessionId(nextId); sessionIdRef.current = nextId;
     setIsNewDraft(true); isNewDraftRef.current = true;
+    setSessionPref(null);
     setSessionDomain(dom); sessionDomainRef.current = dom;
     setTodoId(opts?.todoId); setTodoTitle(opts?.todoId ? opts.todoTitle : undefined); setTodoDomain(opts?.todoId ? dom : undefined);
     setMessages([]);
@@ -359,7 +375,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     setInput("");
     updateAttachments(() => []);
     return nextId;
-  }, [attachmentsRef, clearQueueState, detachCurrentStream, saveDraftFor, updateAttachments]);
+  }, [attachmentsRef, clearQueueState, detachCurrentStream, saveDraftFor, setSessionPref, updateAttachments]);
 
   const sendInNewSession = useCallback(async (rawText: string, items: ReadyAttachment[] = []): Promise<SendOutcome> => {
     const text = rawText.trim();
@@ -465,11 +481,10 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     setTodoId(target.todoId); setTodoTitle(target.todoId ? target.title : undefined); setTodoDomain(target.todoId ? target.domain : undefined);
     void (async () => {
       const useSid = curSid ?? MAIN_SESSION_ID;
-      const restored = curSid ? null : await loadSession(MAIN_SESSION_ID, { attach: !target.initialPrompt });
+      if (!curSid) await loadSession(MAIN_SESSION_ID, { attach: !target.initialPrompt });
       if (target.initialPrompt) {
         void sendMessageRef.current(target.initialPrompt, {
           sessionIdOverride: useSid, domainOverride: target.domain, todoIdOverride: target.todoId,
-          ...(restored ? { enginePrefOverride: restored } : {}),
         });
       }
     })();

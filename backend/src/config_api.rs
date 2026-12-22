@@ -2,6 +2,7 @@
 use crate::{
     config::{Domains, RESERVED},
     i18n::Locale,
+    projects::{self, RepoEntry},
     rules, sources::{self, Connection},
     store::{Operation, Request, Store, StoreError},
     todos,
@@ -60,6 +61,15 @@ pub fn routing_view(raw: &Value, reg: &Domains) -> Value {
     })).collect::<Vec<_>>())
 }
 
+/// The console's repository rows: `path` as written (also `stored_path`, which names the entry in a save).
+fn repos_view(list: &[RepoEntry]) -> Value {
+    json!(list.iter().map(|e| {
+        let dir = projects::canonical_path(&e.path);
+        json!({"workspace": e.workspace, "name": projects::repo_name(&e.name, &e.path), "path": e.path, "stored_path": e.path, "keywords": e.keywords,
+               "cnb_repo": e.cnb_repo, "edit_mode": e.edit_mode, "has_verify": e.verify.is_some(), "exists": dir.is_dir(), "is_git": dir.join(".git").exists()})
+    }).collect::<Vec<_>>())
+}
+
 /// First free connection id for `(workspace, kind)`: `<workspace>-<kind>`, then `-2`, `-3`… (skipping names that
 /// resolve to a workspace, see [`sources::connection_id_clash`]).
 pub fn next_connection_id(taken: &HashSet<String>, reg: &Domains, workspace: &str, kind: &str) -> String {
@@ -92,6 +102,7 @@ pub fn versions(root: &Path) -> Result<Value> {
     Ok(json!({
         "domains": ver(&effective(root, "domains")?.1), "sources": ver(&effective(root, "sources")?.1),
         "buckets": ver(&util::read(&rules::path(root))?), "policy": ver(&util::read(&policy_path(root))?),
+        "repos": ver(&util::read(&root.join(projects::REPOS_FILE))?),
     }))
 }
 
@@ -125,10 +136,10 @@ fn query(store: &mut Store, operation: Operation) -> Result<Vec<Value>> {
 #[derive(Default, Serialize)]
 pub struct Usage {
     pub todo_items: u64, pub todo_open: u64, pub buckets: Vec<String>,
-    pub feishu_streams: u64, pub recent_messages: u64, pub spellings_in_use: Vec<String>,
+    pub recent_messages: u64, pub spellings_in_use: Vec<String>,
 }
 impl Usage {
-    fn in_use(&self) -> bool { self.todo_items > 0 || !self.buckets.is_empty() || self.feishu_streams > 0 || self.recent_messages > 0 }
+    fn in_use(&self) -> bool { self.todo_items > 0 || !self.buckets.is_empty() || self.recent_messages > 0 }
 }
 
 pub fn usage(root: &Path, reg: &Domains) -> Result<(IndexMap<String, Usage>, Places)> { usage_with(root, reg, None) }
@@ -153,10 +164,9 @@ fn usage_with(root: &Path, reg: &Domains, buckets: Option<&Value>) -> Result<(In
     }
     let sdoc = util::read_json_opt(&root.join("config/sources.json"))?.unwrap_or_default();
     for key in sources::workspace_keys(&sdoc) { note(reg, &mut places, key, "sources.json"); }
-    let events = util::read_json_opt(&root.join("config/events.json"))?.unwrap_or_default();
-    for spec in events["feishu_streams"].as_array().into_iter().flatten() {
-        if let Some(id) = note(reg, &mut places, spec["domain"].as_str().unwrap_or(""), "events.json（feishu_streams）") { usage[&id].feishu_streams += 1; }
-    }
+    // An unreadable repos.json is reported on its own (`repos_error`) and refuses deleting a workspace.
+    let repos = projects::read_repos(root).ok().flatten().unwrap_or_default();
+    for e in repos["repos"].as_array().into_iter().flatten() { note(reg, &mut places, e["workspace"].as_str().unwrap_or(""), "repos.json"); }
     {
         let mut store = Store::new(root);
         for row in query(&mut store, Operation::Wechat)? {
@@ -183,7 +193,7 @@ pub fn get(root: &Path) -> Result<Value> {
     let mut out = json!({
         "ok": true, "versions": versions(root)?, "domains_source": dk, "sources_source": sk,
         "domains": reg.domains, "wechat": {}, "connections": [],
-        "multi_instance_kinds": sources::MULTI_INSTANCE, "wechat_routing": [],
+        "multi_instance_kinds": sources::MULTI_INSTANCE, "wechat_routing": [], "repos": [],
         "collector_schema": *sources::SCHEMA, "wechat_schema": *sources::WECHAT_SCHEMA,
         "reserved_ids": RESERVED, "id_pattern": "^[a-z][a-z0-9-]{0,31}$",
         "policy": {},
@@ -204,6 +214,10 @@ pub fn get(root: &Path) -> Result<Value> {
             if let Err((e, _)) = rules::normalize_fields(&raw, &reg, true, false) { out["buckets_error"] = json!(e); }
         }
         Err(e) => out["buckets_error"] = json!(e),
+    }
+    match projects::load_repos(root, &reg) {
+        Ok(list) => out["repos"] = repos_view(&list),
+        Err(e) => out["repos_error"] = json!(e),
     }
     match Policy::load(&policy_path(root)) {
         Ok(p) => out["policy"] = p.public(),
@@ -309,6 +323,9 @@ fn check_collector(kind: &str, cfg: &mut Value, cf: &str) -> EditResult<()> {
     if kind == "mail" { sources::strip_mail_secrets(cfg); }
     if kind == "mail" && let Err((msg, field)) = sources::validate_mail(cfg) {
         return Err(invalid(format!("邮件：{msg}"), format!("{cf}.{field}")));
+    }
+    if kind == "feishu" && let Err((msg, field)) = sources::validate_streams(cfg) {
+        return Err(invalid(format!("飞书：{msg}"), format!("{cf}.{field}")));
     }
     Ok(())
 }
@@ -423,6 +440,79 @@ fn build_connections(client: &Value, known: &[Connection], reg: &Domains, locale
     let conns = sources::connections(&doc, reg, "connections").map_err(|e| invalid(e.clone(), conn_field(&e)))?;
     sources::collectors(&conns, reg, "connections").map_err(|e| invalid(e, "connections"))?;
     Ok(conns)
+}
+
+/// Index of the first entry whose directory another strict workspace registers too: such a path would have two owners.
+fn strict_clash(list: &[RepoEntry], reg: &Domains) -> Option<(usize, String)> {
+    let label = |id: &str| reg.domains.iter().find(|d| d.id == id && d.isolation == crate::config::Isolation::Strict).map(|d| d.label.clone());
+    let paths: Vec<_> = list.iter().map(|e| projects::canonical_path(&e.path)).collect();
+    list.iter().enumerate().find_map(|(i, e)| {
+        label(&e.workspace)?;
+        (0..i).filter(|&j| list[j].workspace != e.workspace && paths[j] == paths[i]).find_map(|j| label(&list[j].workspace)).map(|l| (i, l))
+    })
+}
+
+/// The console's full `repos` list → validated entries. `verify` holds commands that run on this machine, so it is
+/// server-owned: a payload naming it is refused, and the stored one (with any unknown keys) of the entry `stored_path`
+/// names is kept. An entry without `stored_path` is new.
+fn build_repos(client: &Value, stored: &[RepoEntry], old: &Domains, reg: &Domains) -> EditResult<Vec<RepoEntry>> {
+    let list = client.as_array().ok_or_else(|| invalid("repos 必须是数组", "repos"))?;
+    let mut out: Vec<RepoEntry> = vec![];
+    for (i, item) in list.iter().enumerate() {
+        let f = format!("repos[{i}]");
+        let o = item.as_object().ok_or_else(|| invalid("每个仓库必须是对象", &f))?;
+        if o.contains_key("verify") { return Err(invalid("verify 含有会在本机执行的验证命令，不能通过控制台修改；请直接编辑 config/repos.json", format!("{f}.verify"))); }
+        let text = |k: &str| match &item[k] {
+            Value::Null => Ok(String::new()),
+            Value::String(v) => Ok(v.trim().to_string()),
+            _ => Err(invalid(format!("{k} 必须是字符串"), format!("{f}.{k}"))),
+        };
+        let workspace = match text("workspace")? {
+            w if w.is_empty() => reg.default_domain().id.clone(),
+            w => match (reg.resolve(&w), old.resolve(&w)) {
+                (Some(id), _) => id,
+                (None, Some(id)) => return Err(EditError::new("in_use", format!("工作区「{id}」仍登记着本地仓库，不能删除；请先把仓库移到其他工作区或移除"), Some(format!("{f}.workspace")))),
+                _ => return Err(invalid(format!("工作区「{w}」不存在"), format!("{f}.workspace"))),
+            },
+        };
+        let path = text("path")?;
+        if path.is_empty() { return Err(invalid("仓库路径不能为空", format!("{f}.path"))); }
+        if !util::expand(&path).has_root() { return Err(invalid(format!("仓库路径「{path}」必须是绝对路径或以 ~/ 开头"), format!("{f}.path"))); }
+        let edit_mode = Some(text("edit_mode")?).filter(|m| !m.is_empty());
+        if let Some(m) = edit_mode.as_deref().filter(|m| !projects::EDIT_MODES.contains(m)) {
+            return Err(invalid(format!("edit_mode「{m}」无效：只能是 {}", projects::EDIT_MODES.join(" / ")), format!("{f}.edit_mode")));
+        }
+        if !item["keywords"].is_null() && !field_type(&item["keywords"], "string_list") { return Err(invalid("keywords 必须是字符串数组", format!("{f}.keywords"))); }
+        let keywords = item["keywords"].as_array().into_iter().flatten().map(|k| s(k).trim().to_string()).filter(|k| !k.is_empty()).collect();
+        out.push(RepoEntry { workspace, name: text("name")?, path, keywords, cnb_repo: Some(text("cnb_repo")?).filter(|c| !c.is_empty()), edit_mode, ..Default::default() });
+    }
+    // `stored_path` claims its stored entry: the one of the same workspace first, then (moved entries) any left over.
+    let mut claim: Vec<Option<usize>> = vec![None; out.len()];
+    for same_ws in [true, false] {
+        for (i, e) in out.iter().enumerate() {
+            let Some(sp) = list[i]["stored_path"].as_str().filter(|_| claim[i].is_none()) else { continue };
+            claim[i] = stored.iter().enumerate().position(|(j, p)| p.path == sp.trim() && !claim.contains(&Some(j)) && (!same_ws || p.workspace == e.workspace));
+        }
+    }
+    for (i, e) in out.iter_mut().enumerate() {
+        if list[i]["stored_path"].is_null() { continue; }
+        let Some(p) = claim[i].map(|j| &stored[j]) else {
+            return Err(invalid("stored_path 不是已登记仓库的路径（或被多个条目重复引用），请刷新后重试", format!("repos[{i}].stored_path")));
+        };
+        (e.verify, e.extra) = (p.verify.clone(), p.extra.clone());
+        // The console shows the directory name of an unnamed entry; echoing it back does not name the entry.
+        if p.name.is_empty() && e.name == projects::repo_name("", &e.path) { e.name.clear(); }
+    }
+    let mut seen = HashSet::new();
+    for (i, e) in out.iter().enumerate() {
+        if !seen.insert((&e.workspace, projects::canonical_path(&e.path))) {
+            return Err(invalid(format!("仓库路径「{}」在同一工作区里重复登记", e.path), format!("repos[{i}].path")));
+        }
+    }
+    if let Some((i, other)) = strict_clash(&out, reg) {
+        return Err(invalid(format!("仓库路径「{}」已登记在严格隔离工作区「{other}」，不能再登记到另一个严格隔离工作区", out[i].path), format!("repos[{i}].path")));
+    }
+    Ok(out)
 }
 
 /// The console's full `wechat_routing` list → a buckets.json document built on the stored raw `old` one: entries keep
@@ -676,18 +766,18 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
     let has = |k: &str| !payload[k].is_null();
     if has("sources") { return Err(invalid("sources 字段已移除：请用 connections 提交完整的连接列表", "sources")); }
     if has("buckets") { return Err(invalid("buckets 字段已移除：请用 wechat_routing 提交完整的微信分流规则列表", "buckets")); }
-    let (hd, hw, hp, hc, hr) = (has("domains"), has("wechat"), has("policy"), has("connections"), has("wechat_routing"));
-    if !(hd || hw || hp || hc || hr) { return Err("请至少提供 domains、connections、wechat、wechat_routing 或 policy 之一".to_string().into()); }
+    let (hd, hw, hp, hc, hr, hg) = (has("domains"), has("wechat"), has("policy"), has("connections"), has("wechat_routing"), has("repos"));
+    if !(hd || hw || hp || hc || hr || hg) { return Err("请至少提供 domains、connections、wechat、wechat_routing、policy 或 repos 之一".to_string().into()); }
     if !payload["expected_versions"].is_object() { return Err(invalid("expected_versions 必填（取自 GET /api/config 的 versions）", "expected_versions")); }
     let ((dk, db), (sk, sb)) = (effective(root, "domains")?, effective(root, "sources")?);
     let sdoc = document(&sb, "config/sources.json")?;
     // A file still in the old `domains` layout is never edited (it would read as "no connections" and be wiped).
     sources::reject_legacy(&sdoc, "config/sources.json", crate::runtime::locale(root)).map_err(|e| invalid(e, "sources"))?;
-    let (policy_file_path, bucket_path) = (policy_file(root, &sdoc["wechat"]["wxvault3"]), rules::path(root));
-    let (bucket_bytes, policy_bytes) = (util::read(&bucket_path)?, util::read(&policy_file_path)?);
-    let cur = json!({"domains": ver(&db), "sources": ver(&sb), "buckets": ver(&bucket_bytes), "policy": ver(&policy_bytes)});
+    let (policy_file_path, bucket_path, repos_path) = (policy_file(root, &sdoc["wechat"]["wxvault3"]), rules::path(root), root.join(projects::REPOS_FILE));
+    let (bucket_bytes, policy_bytes, repos_bytes) = (util::read(&bucket_path)?, util::read(&policy_file_path)?, util::read(&repos_path)?);
+    let cur = json!({"domains": ver(&db), "sources": ver(&sb), "buckets": ver(&bucket_bytes), "policy": ver(&policy_bytes), "repos": ver(&repos_bytes)});
     let policy_name = policy_file_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    for (sec, present, file) in [("domains", hd, "domains.json"), ("sources", hw || hc, "sources.json"), ("buckets", hr, "buckets.json"), ("policy", hp, policy_name.as_str())] {
+    for (sec, present, file) in [("domains", hd, "domains.json"), ("sources", hw || hc, "sources.json"), ("buckets", hr, "buckets.json"), ("policy", hp, policy_name.as_str()), ("repos", hg, "repos.json")] {
         if present {
             let exp = payload["expected_versions"][sec].as_str().ok_or_else(|| invalid(format!("expected_versions.{sec} 必填（取自 GET /api/config 的 versions）"), format!("expected_versions.{sec}")))?;
             if cur[sec] != exp { return Err(EditError::new("conflict", format!("{file} 已被其他人或进程修改，请刷新后重新编辑"), None)); }
@@ -729,6 +819,19 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
     // `stored` is readable whenever `hc` (refused above otherwise).
     let new_conns = if hc { Some(build_connections(&payload["connections"], stored.as_deref().unwrap_or_default(), &new, locale)?) } else { None };
     let conns_changed = new_conns.as_ref().is_some_and(|n| stored.as_ref().map_or(true, |s| conn_norm(s) != conn_norm(n)));
+    let stored_repos = projects::load_repos(root, &old);
+    let new_repos = match &stored_repos {
+        _ if !hg => None,
+        Err(e) => return Err(invalid(crate::prompts::tr(locale, "repos.err.unreadable_save", &[("error", e)]), "repos")),
+        Ok(list) => Some(build_repos(&payload["repos"], list, &old, &new)?),
+    };
+    let repo_json = |list: &[RepoEntry]| Value::Array(list.iter().map(projects::entry_json).collect());
+    let repos_changed = new_repos.as_ref().is_some_and(|n| stored_repos.as_ref().map_or(true, |o| !same_json(&repo_json(o), &repo_json(n))));
+    // Making a space strict must not give a repository two strict owners either.
+    if new_repos.is_none() && changed && let Ok(list) = &stored_repos && let (None, Some((i, other))) = (strict_clash(list, &old), strict_clash(list, &new)) {
+        let at = new.domains.iter().position(|d| d.id == list[i].workspace).unwrap_or(0);
+        return Err(invalid(format!("本地仓库「{}」同时登记在严格隔离工作区「{other}」，两个严格隔离工作区不能共用同一个仓库；请先移除其中一处登记", projects::repo_name(&list[i].name, &list[i].path)), format!("domains[{at}]")));
+    }
     let wechat = if hw { Some(build_wechat(&payload["wechat"], &sdoc["wechat"])?) } else { None };
     let old_buckets = if bucket_bytes.is_empty() { json!({}) } else { document(&bucket_bytes, "inbox/wechat/buckets.json")? };
     let old_default = s(&old_buckets["default_bucket"]).trim().to_string();
@@ -755,8 +858,12 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
                 |_| sources::workspace_keys(&sdoc).iter().any(|k| old.resolve(k).as_deref() == Some(d.id.as_str())),
                 |c| c.iter().any(|c| c.workspace == d.id)),
         };
+        // Judged on what the save leaves behind ([`build_repos`] refuses a submitted entry that still names `d`).
+        if new_repos.is_none() && stored_repos.as_ref().map_err(|e| invalid(format!("无法检查工作区「{}」是否仍登记着本地仓库（{e}），未删除", d.id), "domains"))?.iter().any(|r| r.workspace == d.id) {
+            return Err(EditError::new("in_use", format!("工作区「{}」仍登记着本地仓库（repos.json），不能删除。请先把这些仓库移到其他工作区或移除，或改用「合并到默认空间」把它整体并入另一个空间。", d.id), Some("domains".into())));
+        }
         if usage[&d.id].in_use() || src_use {
-            return Err(EditError::new("in_use", format!("域「{}」仍在使用中（待办、微信分流规则、数据源连接、事件流或近期消息），不能删除。请先清空/迁移这些引用后再删除，或改用「合并到默认空间」把它整体并入另一个空间；文件不会被自动删除。", d.id), Some("domains".into())));
+            return Err(EditError::new("in_use", format!("域「{}」仍在使用中（待办、微信分流规则、数据源连接或近期消息），不能删除。请先清空/迁移这些引用后再删除，或改用「合并到默认空间」把它整体并入另一个空间；文件不会被自动删除。", d.id), Some("domains".into())));
         }
     }
     for (i, d) in new.domains.iter().enumerate() {
@@ -767,6 +874,7 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
             let mut locs: BTreeSet<String> = places.get(&d.id).into_iter().flat_map(|m| m.iter())
                 .filter(|(k, _)| k.to_lowercase() == sp.to_lowercase()).flat_map(|(_, v)| v.iter().cloned()).collect();
             if hc && conns_changed { locs.remove("sources.json"); }
+            if repos_changed { locs.remove("repos.json"); }
             if !locs.is_empty() {
                 return Err(EditError::new("in_use", format!("域「{}」的写法「{sp}」仍被 {} 使用，不能移除或改名。如需改名，请把「{sp}」加入 aliases 保留。", d.id, locs.into_iter().collect::<Vec<_>>().join("、")), Some(format!("domains[{i}]"))));
             }
@@ -838,10 +946,13 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
     let routing_sorted = new_buckets.as_ref().is_some_and(|doc| reordered(&intended, doc) || (stored_unsorted && reordered(&bucket_order(&old_buckets), doc)));
     if let Some(doc) = &new_buckets { push_diff("buckets", bucket_path, doc, &bucket_bytes); }
     if let Some(doc) = &policy { push_diff("wxvault3", policy_file_path, doc, &policy_bytes); }
+    if let Some(list) = new_repos.as_ref().filter(|_| repos_changed) {
+        let doc = projects::repos_doc(list, &document(&repos_bytes, "config/repos.json")?);
+        plan.push(("repos", repos_path, json_bytes(&doc)));
+    }
     let routing_sorted = routing_sorted && plan.iter().any(|(n, _, _)| *n == "buckets");
     plan.sort_by_key(|(name, _, _)| usize::from(if removed.is_empty() { *name != "domains" } else { *name == "domains" }));
     let old_conns = stored.unwrap_or_default();
-    let final_conns = load_conns(&new_sdoc, &new).unwrap_or_default();
     let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
     let stale = match &new_conns {
         Some(conns) if hc && conns_changed && plan.iter().any(|(n, _, _)| *n == "sources") => stale_collectors((&old_conns, &old), (conns, &new)),
@@ -864,15 +975,15 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
         Some(conns) if !stale.is_empty() => archive_snapshots(root, &stale, (&old_conns, conns), &stamp)?,
         _ => vec![],
     };
-    // Every other store that names a removed workspace (projects.yaml, notes, memory, coding-loop config, cards and
-    // other state, …; the merge's list of stores). Checked after the snapshots of its deleted connections moved aside.
+    // Every other store that names a removed workspace (notes, memory, coding-loop config, cards and
+    // other state, …; the merge's list of stores, minus repos.json judged above). Checked after the snapshots of its deleted connections moved aside.
     if let Err(e) = check_unreferenced(root, &removed, &old) {
         undo_moves(&moved);
         return Err(e);
     }
     // What the files hold once the plan is written (the response falls back to these when a re-read fails).
     let planned = |name: &str, cur: &[u8]| plan.iter().find(|(n, _, _)| *n == name).map_or_else(|| ver(cur), |(_, _, b)| ver(b));
-    let planned_versions = json!({"domains": planned("domains", &db), "sources": planned("sources", &sb), "buckets": planned("buckets", &bucket_bytes), "policy": planned("wxvault3", &policy_bytes)});
+    let planned_versions = json!({"domains": planned("domains", &db), "sources": planned("sources", &sb), "buckets": planned("buckets", &bucket_bytes), "policy": planned("wxvault3", &policy_bytes), "repos": planned("repos", &repos_bytes)});
     if let Err(e) = write_plan_with_rollback(root, plan) {
         undo_moves(&moved);
         return Err(e);
@@ -889,13 +1000,6 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
         if !p.exists() && let Err(e) = todos::Todos::new(root).template(&d.id).and_then(|t| util::atomic_write(&p, t.as_bytes())) {
             notices.push(format!("已保存，但无法创建待办文件 todos/{}.md（{e}）：首次添加待办时会自动创建", d.id));
         }
-    }
-    let feishu = |conns: &[Connection], ws: &str| conns.iter().filter(|c| c.kind == "feishu" && c.workspace == ws).map(sources::connection_json).collect::<Vec<_>>();
-    let workspaces: HashSet<&str> = old_conns.iter().chain(&final_conns).map(|c| c.workspace.as_str()).collect();
-    // feishu-events only cares when Feishu is connected at all: a workspace change matters only if some Feishu exists.
-    let has_feishu = old_conns.iter().chain(&final_conns).any(|c| c.kind == "feishu");
-    if has_feishu && (changed || (hc && workspaces.iter().any(|ws| feishu(&old_conns, ws) != feishu(&final_conns, ws)))) {
-        notices.push("飞书实时事件进程（feishu-events）需重启才能识别工作区或飞书连接的变更".into());
     }
     if changed { notices.push("已打开的 MCP / AI 会话需新开会话才能看到新的域列表".into()); }
     if let Some(note) = default_bucket_note { notices.push(format!("{note}（接收未命中会话的规则须属于默认工作区）")); }
@@ -915,6 +1019,7 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
         "ok": true, "versions": versions(root).unwrap_or(planned_versions), "domains": new.domains, "wechat": sources::mask(&obj(&after["wechat"])),
         "policy": after_policy, "notices": notices,
         "wechat_routing": routing_view(&after_buckets, &new),
+        "repos": repos_view(&projects::load_repos(root, &new).unwrap_or_else(|_| new_repos.or(stored_repos.ok()).unwrap_or_default())),
     });
     source_views(&mut out, &after, &new);
     Ok(out)
@@ -1082,13 +1187,13 @@ mod tests {
         util::atomic_write(&r.join(&mem), b"# Garden\n\n## People\n").unwrap();
         util::atomic_write(&r.join("inbox/garden/wechat_today.json"), br#"{"domain":"garden","items":[]}"#).unwrap();
         std::fs::create_dir_all(r.join("state/views/garden/run-1")).unwrap();
-        // Only projects.yaml still names it: refused, pointing at the merge.
-        util::atomic_write(&r.join("config/projects.yaml"), b"domains:\n  garden:\n    active_projects:\n      - name: site\n        path: /tmp/garden-site\n").unwrap();
+        // Only events.json still names it: refused, pointing at the merge.
+        write_j(r, "config/events.json", json!({"coding_loop": {"exclude_domains": ["garden"]}}));
         let without = || { let mut d = out["domains"].clone(); d.as_array_mut().unwrap().pop(); d };
         let scans = crate::domain_merge::reference_scans();
         let (c, res) = sv(r, json!({"expected_versions": out["versions"], "domains": without()}));
         assert_eq!((c, &res["code"]), (409, &json!("in_use")), "{res}");
-        assert!(s(&res["error"]).contains("projects.yaml") && s(&res["error"]).contains("合并到默认空间"), "{res}");
+        assert!(s(&res["error"]).contains("events.json") && s(&res["error"]).contains("合并到默认空间"), "{res}");
         assert_eq!(crate::domain_merge::reference_scans(), scans + 1);
         assert!(crate::todos::Todos::new(r).registry().unwrap().resolve("garden").is_some());
         // A save that removes nothing never runs the reference scan.
@@ -1098,7 +1203,7 @@ mod tests {
         assert_eq!(c, 200, "{res}");
         assert_eq!(crate::domain_merge::reference_scans(), scans + 1);
         // Unreferenced: deleted (its files stay on disk).
-        util::atomic_write(&r.join("config/projects.yaml"), b"domains: {}\n").unwrap();
+        write_j(r, "config/events.json", json!({"coding_loop": {"exclude_domains": []}}));
         let mut d = res["domains"].clone();
         d.as_array_mut().unwrap().pop();
         let (c, res) = sv(r, json!({"expected_versions": res["versions"], "domains": d}));
@@ -1132,6 +1237,159 @@ mod tests {
         let (c, res) = sv(r, json!({"expected_versions": res["versions"], "domains": d, "confirm_default_change": true}));
         assert_eq!(c, 200, "{res}");
         assert_eq!(crate::todos::Todos::new(r).registry().unwrap().default_domain().id, "company");
+    }
+
+    fn repo_paths(v: &Value) -> Vec<(String, String)> { v["repos"].as_array().unwrap().iter().map(|e| (s(&e["workspace"]), s(&e["path"]))).collect() }
+
+    #[test]
+    fn repos_round_trip_keeping_server_owned_keys() {
+        let dir = setup();
+        let r = dir.path();
+        let real = r.join("code/svc");
+        std::fs::create_dir_all(real.join(".git")).unwrap();
+        let real = real.to_string_lossy().into_owned();
+        // A zero-config root: an empty list creates no file.
+        let cfg = get(r).unwrap();
+        assert_eq!((&cfg["repos"], &cfg["versions"]["repos"]), (&json!([]), &json!("")));
+        assert_eq!(sv(r, json!({"expected_versions": cfg["versions"], "repos": []})).0, 200);
+        assert!(!r.join("config/repos.json").exists());
+        let verify = json!({"min_tier": "t1", "gates": [{"name": "unit", "cmd": ["make", "test"]}]});
+        write_j(r, "config/repos.json", json!({"version": 1, "note": "mine", "repos": [
+            {"workspace": "side", "path": real, "keywords": ["api"], "verify": verify, "owner_note": "keep"},
+            {"path": "~/no/such/dir", "name": "gone", "cnb_repo": "org/x", "edit_mode": "direct"},
+        ]}));
+        let before = std::fs::read(r.join("config/repos.json")).unwrap();
+        let cfg = get(r).unwrap();
+        assert_eq!(cfg["repos"][0], json!({"workspace": "nova", "name": "svc", "path": real, "stored_path": real, "keywords": ["api"], "cnb_repo": null, "edit_mode": null, "has_verify": true, "exists": true, "is_git": true}));
+        assert_eq!(cfg["repos"][1], json!({"workspace": cfg["repos"][1]["workspace"], "name": "gone", "path": "~/no/such/dir", "stored_path": "~/no/such/dir", "keywords": [], "cnb_repo": "org/x", "edit_mode": "direct", "has_verify": false, "exists": false, "is_git": false}));
+        // The unchanged list writes nothing (read-only facts in it are ignored).
+        let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "repos": cfg["repos"]}));
+        assert_eq!((c, &out["repos"], &out["versions"]), (200, &cfg["repos"], &cfg["versions"]), "{out}");
+        assert_eq!(std::fs::read(r.join("config/repos.json")).unwrap(), before);
+        // Moving the entry to another workspace and path keeps `verify` and unknown keys; a new entry has none.
+        let mut list = cfg["repos"].clone();
+        list[0]["workspace"] = json!("company");
+        list[0]["path"] = json!("/opt/moved");
+        list.as_array_mut().unwrap().push(json!({"workspace": "side", "name": "", "path": "/opt/new", "keywords": [" a ", ""], "cnb_repo": "", "edit_mode": null}));
+        let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "repos": list}));
+        assert_eq!(c, 200, "{out}");
+        let disk = util::read_json(&r.join("config/repos.json"));
+        assert_eq!(disk["note"], "mine");
+        assert_eq!(disk["repos"][0], json!({"workspace": "company", "name": "svc", "path": "/opt/moved", "keywords": ["api"], "verify": verify, "owner_note": "keep"}));
+        assert_eq!(disk["repos"][2], json!({"workspace": "nova", "path": "/opt/new", "keywords": ["a"]}));
+        assert!(std::fs::read_dir(r.join("state/backups")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("repos-")));
+        // The old version conflicts.
+        let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "repos": []}));
+        assert_eq!((c, &out["code"]), (409, &json!("conflict")), "{out}");
+        let (c, out) = sv(r, json!({"expected_versions": {}, "repos": []}));
+        assert_eq!((c, &out["field"]), (400, &json!("expected_versions.repos")));
+    }
+
+    #[test]
+    fn repos_saves_are_validated_by_field() {
+        let dir = setup();
+        let r = dir.path();
+        let cfg = get(r).unwrap();
+        let mut d = cfg["domains"].clone();
+        for x in d.as_array_mut().unwrap() { if x["id"] == "company" || x["id"] == "nova" { x["isolation"] = json!("strict"); } }
+        let (c, cfg) = sv(r, json!({"expected_versions": cfg["versions"], "domains": d}));
+        assert_eq!(c, 200, "{cfg}");
+        let bad = |list: Value| { let (c, v) = sv(r, json!({"expected_versions": cfg["versions"], "repos": list})); assert_eq!(c, 400, "{v}"); s(&v["field"]) };
+        assert_eq!(bad(json!({})), "repos");
+        assert_eq!(bad(json!([{"workspace": "company", "path": " "}])), "repos[0].path");
+        assert_eq!(bad(json!([{"workspace": "company", "path": "rel/dir"}])), "repos[0].path");
+        assert_eq!(bad(json!([{"workspace": "company", "path": "/a"}, {"workspace": "nope", "path": "/b"}])), "repos[1].workspace");
+        assert_eq!(bad(json!([{"workspace": "company", "path": "/a", "edit_mode": "yolo"}])), "repos[0].edit_mode");
+        assert_eq!(bad(json!([{"workspace": "company", "path": "/a", "keywords": [1]}])), "repos[0].keywords");
+        assert_eq!(bad(json!([{"workspace": "company", "path": "/a", "stored_path": "/zzz"}])), "repos[0].stored_path");
+        assert_eq!(bad(json!([{"workspace": "company", "path": "/a", "verify": null}])), "repos[0].verify");
+        assert_eq!(bad(json!([{"workspace": "company", "path": "/a"}, {"workspace": "company", "path": "/a"}])), "repos[1].path");
+        assert_eq!(bad(json!([{"workspace": "company", "path": "/a"}, {"workspace": "nova", "path": "/a"}])), "repos[1].path");
+        assert!(!r.join("config/repos.json").exists());
+        // One strict and one normal workspace may share a path; making the second strict is then refused.
+        let mut d = cfg["domains"].clone();
+        for x in d.as_array_mut().unwrap() { if x["id"] == "nova" { x["isolation"] = json!("normal"); } }
+        let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "domains": d, "repos": [{"workspace": "company", "path": "/a"}, {"workspace": "nova", "path": "/a"}]}));
+        assert_eq!(c, 200, "{out}");
+        let (c, out) = sv(r, json!({"expected_versions": out["versions"], "domains": cfg["domains"]}));
+        assert!(c == 400 && s(&out["field"]).starts_with("domains["), "{out}");
+    }
+
+    #[test]
+    fn an_unreadable_repo_list_is_never_overwritten() {
+        let dir = setup();
+        let r = dir.path();
+        for (rel, raw) in [("config/repos.json", "{oops"), ("config/repos.json", r#"{"repos":[{"workspace":"nope","path":"/a"}]}"#), ("config/projects.yaml", "work:\n  - path: /a\n")] {
+            let _ = std::fs::remove_file(r.join("config/repos.json"));
+            util::atomic_write(&r.join(rel), raw.as_bytes()).unwrap();
+            let cfg = get(r).unwrap();
+            assert!(cfg["repos_error"].is_string() && cfg["repos"] == json!([]), "{cfg}");
+            let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "repos": []}));
+            assert_eq!((c, &out["field"]), (400, &json!("repos")), "{out}");
+            // Whether a workspace still has repositories cannot be told: it is not deleted.
+            let mut d = cfg["domains"].clone();
+            d.as_array_mut().unwrap().retain(|x| x["id"] != "nova");
+            let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "domains": d}));
+            assert_eq!(c, 400, "{out}");
+            assert_eq!(std::fs::read_to_string(r.join(rel)).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn a_workspace_can_be_deleted_with_its_repositories_in_one_save() {
+        let dir = setup();
+        let r = dir.path();
+        let cfg = get(r).unwrap();
+        let full = { let mut d = cfg["domains"].clone(); d.as_array_mut().unwrap().push(json!({"id": "garden", "label": "Garden", "aliases": ["yard"], "isolation": "normal"})); d };
+        let repo = |ws: &str| json!([{"workspace": ws, "name": "site", "path": "/opt/site"}]);
+        let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "domains": full, "repos": repo("yard")}));
+        assert_eq!((c, repo_paths(&out)), (200, vec![("garden".into(), "/opt/site".into())]), "{out}");
+        // The registry entry counts whether the list is submitted unchanged or not at all.
+        let (c, res) = sv(r, json!({"expected_versions": out["versions"], "domains": cfg["domains"]}));
+        assert!((c, &res["code"]) == (409, &json!("in_use")) && s(&res["error"]).contains("repos.json"), "{res}");
+        let (c, res) = sv(r, json!({"expected_versions": out["versions"], "domains": cfg["domains"], "repos": out["repos"]}));
+        assert_eq!((c, &res["code"], &res["field"]), (409, &json!("in_use"), &json!("repos[0].workspace")), "{res}");
+        // Moved in the same save: deleted.
+        let mut list = out["repos"].clone();
+        list[0]["workspace"] = json!("company");
+        let (c, res) = sv(r, json!({"expected_versions": out["versions"], "domains": cfg["domains"], "repos": list}));
+        assert_eq!((c, repo_paths(&res)), (200, vec![("company".into(), "/opt/site".into())]), "{res}");
+        assert!(crate::todos::Todos::new(r).registry().unwrap().resolve("garden").is_none());
+        // Removed in the same save: deleted too. An alias repos.json is written with cannot be dropped meanwhile.
+        crate::testkit::write_repos(r, json!([{"workspace": "yard", "path": "/opt/site"}]));
+        write_j(r, "config/domains.json", json!({"domains": full}));
+        let v = versions(r).unwrap();
+        let mut d = full.clone();
+        d.as_array_mut().unwrap().last_mut().unwrap()["aliases"] = json!([]);
+        let (c, res) = sv(r, json!({"expected_versions": v, "domains": d}));
+        assert!(c == 409 && s(&res["error"]).contains("repos.json"), "{res}");
+        let (c, res) = sv(r, json!({"expected_versions": v, "domains": cfg["domains"], "repos": []}));
+        assert_eq!((c, &res["repos"]), (200, &json!([])), "{res}");
+    }
+
+    #[test]
+    fn feishu_streams_are_validated_and_move_with_their_connection() {
+        let dir = setup();
+        let r = dir.path();
+        let cfg = get(r).unwrap();
+        let conn = |ws: &str, streams: Value| json!([{"id": "chat-feed", "kind": "feishu", "workspace": ws, "enabled": true, "config": {"profile": "p", "streams": streams}}]);
+        let bad = |st: Value| { let (c, v) = sv(r, json!({"expected_versions": cfg["versions"], "connections": conn("side", st)})); assert_eq!(c, 400, "{v}"); s(&v["field"]) };
+        assert_eq!(bad(json!(["x"])), "connections[0].config.streams");
+        assert_eq!(bad(json!([{"event_key": "Bad Key"}])), "connections[0].config.streams[0].event_key");
+        assert_eq!(bad(json!([{"event_key": "im.a"}, {"event_key": "im.a"}])), "connections[0].config.streams[1].event_key");
+        assert_eq!(bad(json!([{"event_key": "im.a", "as": "root"}])), "connections[0].config.streams[0].as");
+        let streams = json!([{"event_key": "im.message.receive_v1", "as": "bot", "enabled": true, "note": "n"}]);
+        let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "connections": conn("side", streams.clone())}));
+        assert_eq!(c, 200, "{out}");
+        let mut list = out["connections"].clone();
+        list[0]["workspace"] = json!("company");
+        let (c, out) = sv(r, json!({"expected_versions": out["versions"], "connections": list}));
+        assert_eq!(c, 200, "{out}");
+        // feishu-events reloads by itself: no restart notice.
+        assert!(!out["notices"].to_string().contains("feishu-events"), "{out}");
+        assert_eq!(util::read_json(&r.join("config/sources.json"))["connections"][0]["config"]["streams"], streams);
+        let reg = crate::todos::Todos::new(r).registry().unwrap();
+        assert_eq!(crate::events::stream::public_rows(r, &reg)[0]["domain"], "company");
     }
 
     #[test]
@@ -1246,7 +1504,7 @@ mod tests {
         write_j(r, "inbox/wechat/buckets.json", json!({"default_bucket":"私聊","ignore_chats":["legacy"],"buckets":{"Nova":{"domain":"side","chat_keywords":["nova"]},"私聊":{"domain":"personal"}}}));
         write_j(r, "config/wxvault3.json", json!({"deny_chats":["noise"],"key_file":"/private/key.json","redaction_mode":"standard"}));
         let cfg = get(r).unwrap();
-        assert_eq!(keys(&cfg["versions"]), ["domains", "sources", "buckets", "policy"]);
+        assert_eq!(keys(&cfg["versions"]), ["domains", "sources", "buckets", "policy", "repos"]);
         assert!(cfg.get("buckets").is_none() && routing_names(&cfg) == ["Nova", "私聊"]);
         assert!(cfg["policy"]["deny_chats"] == json!(["noise"]) && keys(&cfg["policy"]).len() == 7 && !cfg["policy"].to_string().contains("/private/key.json"));
         let b = json!([{"bucket":"Nova","workspace":"nova","chat_keywords":["nova"]},{"workspace":"公司","chat_keywords":["globex"]},{"bucket":"私聊","workspace":"personal","is_default":true}]);

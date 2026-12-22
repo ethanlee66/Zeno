@@ -51,9 +51,10 @@ fn env() -> Env {
     let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
     let r = fs::canonicalize(tmp.path()).unwrap();
     for d in ["starts", "sends", "repos/svc/.git", "repos/sidesvc/.git", "repos/loose/.git"] { fs::create_dir_all(r.join(d)).unwrap(); }
-    fs::write(r.join("config/projects.yaml"), format!(
-        "domains:\n  work:\n    active_projects:\n      - name: \"svc\"\n        path: \"{}\"\n  side:\n    active_projects:\n      - name: \"sidesvc\"\n        path: \"{}\"\n",
-        r.join("repos/svc").display(), r.join("repos/sidesvc").display())).unwrap();
+    crate::testkit::write_repos(&r, serde_json::json!([
+        {"workspace": "work", "name": "svc", "path": r.join("repos/svc").to_string_lossy()},
+        {"workspace": "side", "name": "sidesvc", "path": r.join("repos/sidesvc").to_string_lossy()},
+    ]));
     crate::testkit::set_external_runner(&r, "stub", "bin/runner", &format!(
         "#!/bin/sh\ncase \"$1\" in\n  manifest) echo '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}'; exit 0 ;;\n  status) cat '{show}'; exit 0 ;;\n  start) n=$(ls '{starts}' | wc -l | tr -d ' '); cat > '{starts}'/start-$(printf %03d $n).txt; echo \"{{\\\"session_id\\\":\\\"sess-$$-$n\\\"}}\"; exit 0 ;;\n  send) cat > '{sends}'/send-$$.txt; echo '{{\"ok\":true}}'; exit 0 ;;\n  *) exit 1 ;;\nesac\n",
         show = r.join("runner_show.json").display(), starts = r.join("starts").display(), sends = r.join("sends").display()));

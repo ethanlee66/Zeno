@@ -1,8 +1,64 @@
-// Settings → 隔离工作区 (WorkspacesConfigPanel).
+import type { ReactNode } from "react";
+
+// Settings → 数据源: workspace tabs (SourcesConfigPanel / WorkspaceTab), local repositories and the merge wizard.
 const workspaces = {
   singleIntro: "当前所有待办与记忆默认互通。若你同时兼顾主业与副业，可创建隔离工作区开启防串域防火墙。",
   create: "新建隔离工作区",
-  total: (n: number) => `共 ${n} 个工作区`,
+  tabs: {
+    aria: "按工作区查看",
+    all: "全部",
+    open: (label: string) => `查看「${label}」`,
+  },
+  tab: {
+    sources: "数据源",
+    sourcesEmpty: "这个工作区还没有数据源。",
+    routing: "微信分流",
+    wechatOff: "微信采集已关闭，规则会保留；可在「全部」的微信卡片中开启。",
+    repos: "本地仓库",
+    reposHint: "智能体可以读取和修改这些仓库；在数据源设置的本地仓库目录里找到的也会列出。",
+    reposEmpty: "还没有本地仓库。",
+    reposFailed: "本地仓库加载失败",
+    reposAll: (n: number) => `显示全部 ${n} 个`,
+    afterSave: "保存后可配置这个工作区的 Obsidian 笔记库。",
+  },
+  // Local repositories (RepoParts).
+  repo: {
+    add: "添加仓库",
+    addTitle: "添加本地仓库",
+    register: "登记",
+    registerAria: (name: string) => `登记仓库 ${name}`,
+    found: "扫描发现",
+    foundTip: "在数据源设置的本地仓库目录里找到；登记后可设置关键词和修改方式",
+    aria: (name: string) => `配置本地仓库 ${name}`,
+    description: "编辑本地仓库",
+    closeAria: "关闭本地仓库配置弹窗",
+    path: "文件夹",
+    pathPlaceholder: "~/code/my-app",
+    pick: "选择…",
+    pickPrompt: "选择仓库文件夹",
+    pathErrors: {
+      required: "请填写仓库文件夹",
+      relative: "请填写完整路径，或以 ~/ 开头",
+      duplicate: "这个文件夹已经登记过了",
+    },
+    notGit: "不是 Git 仓库，智能体会直接在这个文件夹里修改。",
+    name: "名称",
+    keywords: "关键词",
+    keywordsTip: "待办或消息里出现这些词时，优先匹配到这个仓库。",
+    remote: "远程仓库",
+    editMode: "智能体如何修改",
+    worktree: "独立 worktree",
+    direct: "直接改文件夹",
+    worktreeHint: "默认：在单独的 Git worktree 分支里修改，不影响你正在用的文件。",
+    directHint: "直接修改这个文件夹里的文件。",
+    verifyKept: (file: ReactNode): ReactNode => <>已有的验证设置会保留，如需修改请编辑 {file}。</>,
+    thisDirty: "当前仓库有未保存草稿",
+    remove: "移除",
+    removeTitle: (name: string) => `移除本地仓库「${name}」？`,
+    removeDesc: (verify: boolean) => `只取消登记，不会删除文件夹。保存后生效。${verify ? "\n它的验证设置也会一并删除。" : ""}`,
+    moveDesc: (from: string, to: string) => `保存后，「${from}」不再能使用这个仓库，改由「${to}」使用。这涉及严格隔离的工作区，请确认仓库内容可以对「${to}」可见。`,
+    fieldLabels: { path: "文件夹", stored_path: "文件夹", name: "名称", keywords: "关键词", cnb_repo: "远程仓库", edit_mode: "修改方式", workspace: "工作区" } as Record<string, string>,
+  },
   // Merge wizard (WorkspaceMergeDialog): fold a workspace into a normal space. Plan / notice text comes from the server.
   merge: {
     action: "合并到默认空间…",

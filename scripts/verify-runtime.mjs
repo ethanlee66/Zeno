@@ -542,10 +542,10 @@ async function main() {
     const sessRes = await fetchJson(baseUrl, "/api/chat/sessions");
     assert(sessRes.status === 200 && sessRes.json.ok === true, "GET /api/chat/sessions failed");
     const engRes = await fetchJson(baseUrl, "/api/chat/engines");
-    assert(engRes.status === 200 && engRes.json.ok === true && Array.isArray(engRes.json.options), "GET /api/chat/engines failed");
+    assert(engRes.status === 200 && engRes.json.ok === true && Array.isArray(engRes.json.catalog?.all_providers), "GET /api/chat/engines failed");
     const schedRes = await fetchJson(baseUrl, "/api/schedules");
     assert(schedRes.status === 200 && schedRes.json.ok === true && typeof schedRes.json.schedules === "object", "GET /api/schedules failed");
-    record("GET /api/proposals, /api/chat/*, /api/schedules", `proposals=${propRes.json.proposals.length}, engines=${engRes.json.options.length}`);
+    record("GET /api/proposals, /api/chat/*, /api/schedules", `proposals=${propRes.json.proposals.length}, engines=${engRes.json.catalog.all_providers.length}`);
 
     // 8. Optional headless browser verification
     if (opts.browserMode !== "off") {

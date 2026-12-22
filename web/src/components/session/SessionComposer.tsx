@@ -5,7 +5,7 @@ import {
 import { useT } from "../../i18n";
 import type { DomainId } from "../../types";
 import { ZenoComposerBox } from "../ask/ZenoComposerBox";
-import { RunnerModelPicker } from "../RunnerModelPicker";
+import { invalidateRunnerModelsCache, RunnerModelPicker } from "../RunnerModelPicker";
 import { TodoAttachmentStrip } from "../todo-workbench/TodoAttachmentStrip";
 import { MAX_TODO_ATTACHMENTS } from "../todo-workbench/useTodoAttachments";
 import { Popover, PopoverContent, PopoverTrigger, Switch, Tooltip } from "../ui";
@@ -50,6 +50,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
     removeCustomDir,
     activeStreamBranch,
     runnerModels,
+    defaultSelection,
     modelSel,
     pickModel,
     queue,
@@ -379,6 +380,8 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
               <RunnerModelPicker
                 variant="inline"
                 runnerModels={runnerModels}
+                defaultSelection={defaultSelection}
+                onOpen={invalidateRunnerModelsCache}
                 value={modelSel}
                 onChange={pickModel}
                 disabled={sending || effectiveRunning}

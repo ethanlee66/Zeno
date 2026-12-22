@@ -95,32 +95,35 @@
 
 ---
 
-## 4. Sources 与隔离工作区设置
+## 4. 数据源与工作区设置
 
 ### 入口
 - **快捷键与侧栏**：按 `Cmd/Ctrl+,` 或点击左侧栏底部「设置」打开 `SettingsModal`（`web/src/components/SettingsModal.tsx`）。
 - **分区导航**：
-  - **数据源（`sources`）**：管理所有一级化数据源连接、微信隐私/路由规则与 Obsidian 笔记库（兼容旧深链 `domains` / `rules`，均归一化到 `sources`）。
-  - **隔离工作区（`workspaces`）**：按需创建、编辑、调整顺序、设为默认、合并或删除隔离工作区。
+  - **数据源（`sources`）**：数据源连接、微信隐私/分流规则、Obsidian 笔记库与隔离工作区都在这一页；存在多个工作区时，分区名显示为「数据源与工作区」。
 
 ### 预期行为
-- **单空间零配置隐身**：当仅存在 1 个工作区时，控制台全局隐藏域筛选器、域徽标与按域分组；「隔离工作区」面板展示引导说明与「新建隔离工作区」按钮；「数据源」面板隐藏归属工作区选择器与微信路由编辑。
+- **单空间零配置隐身**：当仅存在 1 个工作区时，控制台全局隐藏域筛选器、域徽标与按域分组；「数据源」页不显示工作区标签栏、归属工作区选择器与微信路由编辑，仅在页面最底部展示引导说明与「新建隔离工作区」按钮。
+- **工作区标签栏（多工作区）**：`全部 | 各工作区 | +`，标签是同一份草稿上的范围筛选（`scope`），有未保存改动的标签显示琥珀色圆点。
+  - **全部**：连接卡片按工作区分组（点组标题跳到该工作区标签），随后是完整的微信卡片（跨工作区匹配顺序与测试工具只在这里）与所有工作区的 Obsidian 配置。
+  - **工作区标签（`WorkspaceTab.tsx`）**：依次为工作区卡片、该工作区的数据源、微信分流规则、Obsidian 与本地仓库；尚未保存的工作区不显示 Obsidian。
+  - **本地仓库（`RepoParts.tsx`）**：已登记仓库（`config/repos.json`）随整页草稿增删改，可设置文件夹、名称、关键词、远程仓库、修改方式与归属工作区；移入或移出严格隔离工作区需二次确认，验证设置原样保留。只在数据源目录里扫描到的仓库（`GET /api/domains/repos`）只读列出，可一键登记。单空间时直接显示在页面上。
 - **数据源一级化（`SourcesConfigPanel`）**：
   - 支持新增 `feishu`、`wecom`、`github`、`cnb`、`gitlab`、`dingtalk`、`mail` 等连接器，自动探测本机 CLI 与 Keychain 凭据状态（`GET /api/sources/discover`）。
-  - 多工作区模式下支持将连接器分配或迁移至指定工作区（已保存连接迁移需二次确认），并管理微信路由规则与敏感会话黑名单（`deny_chats` / `mention_only_chats`）。
-- **工作区管理与合并（`WorkspacesConfigPanel`）**：
+  - 多工作区模式下支持将连接器分配或迁移至指定工作区（在连接的配置弹窗中操作，已保存连接迁移需二次确认），并管理微信路由规则与敏感会话黑名单（`deny_chats` / `mention_only_chats`）。
+- **工作区管理与合并（工作区标签顶部的卡片）**：
   - 新增/编辑工作区时校验 ID 规则与保留字，支持切换 `strict` / `normal` 隔离级别；修改默认工作区或删除工作区均通过 `ConfirmDialog` 二次确认，删除支持 Toast 撤销。
   - 非默认且已保存的工作区支持通过 `WorkspaceMergeDialog` 合并到其他工作区。
-- **统一草稿与保存栏（`ConfigDraftProvider`）**：`sources` 与 `workspaces` 共享草稿上下文，仅在存在未保存修改或保存报错时显示底部 `ConfigSaveBar`（无脏改时隐藏）；侧栏与设置分区显示未保存圆点提示。
+- **统一草稿与保存栏（`ConfigDraftProvider`）**：整页（所有标签）共用一份草稿与一个保存栏，Obsidian 卡片单独保存；仅在存在未保存修改或保存报错时显示底部 `ConfigSaveBar`（无脏改时隐藏）；侧栏与设置分区显示未保存圆点提示。
 
 ### 验证锚点
-- **源码锚点**：`web/src/components/SettingsModal.tsx`、`web/src/components/settings/ConfigDraftProvider.tsx`、`web/src/components/settings/SourcesConfigPanel.tsx`、`web/src/components/settings/WorkspacesConfigPanel.tsx`。
+- **源码锚点**：`web/src/components/SettingsModal.tsx`、`web/src/components/settings/ConfigDraftProvider.tsx`、`web/src/components/settings/SourcesConfigPanel.tsx`、`web/src/components/settings/WorkspaceTab.tsx`。
 - **API 锚点**：
   - `GET /api/config`：返回 `200`，包含 `domains`、`connections`、`collector_schema`、`reserved_ids`、`usage`。
   - `GET /api/rules`：返回 `200`，返回微信路由与隐私规则。
   - `GET /api/sources/discover`：返回 `200`，返回本机 CLI/环境探测结果。
 - **DOM / 行为锚点**：
-  - 打开设置弹窗并依次切换到「数据源（`sources`）」与「隔离工作区（`workspaces`）」后，可见连接器卡片（`[data-connection-card]`）、微信源区块（`[data-wechat-source]`）与工作区卡片（`[data-domain-card]`），且 `Esc` 关闭弹窗正常、无控制台报错。
+  - 打开设置弹窗切换到「数据源（`sources`）」后，「全部」标签（`[data-workspace-tab="all"]`）可见连接器卡片（`[data-connection-card]`）与微信源区块（`[data-wechat-source]`），切到某个工作区标签（`[data-workspace-tab="<id>"]`）可见工作区卡片（`[data-domain-card]`），且 `Esc` 关闭弹窗正常、无控制台报错。
 
 ---
 

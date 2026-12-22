@@ -16,7 +16,17 @@
       {"key": "collect_shortcuts", "type": "bool", "label": "采集置顶会话", "default": false, "section": "scope"},
       {"key": "collect_mail", "type": "bool", "label": "采集邮箱概要", "default": false, "section": "scope"},
       {"key": "watch_chat_ids", "type": "string_list", "label": "重点关注群 chat_id", "placeholder": "oc_xxx", "section": "scope"},
-      {"key": "follow_open_todo_chats", "type": "bool", "label": "自动追踪未完成待办所在群", "default": true, "help": "为未完成的飞书群待办自动拉取后续群回复，便于 AI 识别已闭环并自动勾选完成", "section": "scope"}
+      {"key": "follow_open_todo_chats", "type": "bool", "label": "自动追踪未完成待办所在群", "default": true, "help": "为未完成的飞书群待办自动拉取后续群回复，便于 AI 识别已闭环并自动勾选完成", "section": "scope"},
+      {"key": "streams", "type": "object_list", "label": "实时事件", "help": "通过 lark-cli 长连接实时接收的飞书事件，写入本连接所在工作区；连接停用时不接收", "item_key": "event_key", "item_label": "note", "item_noun": "事件", "item_fields": [
+        {"key": "event_key", "type": "string", "label": "事件类型", "required": true, "placeholder": "im.message.receive_v1", "help": "飞书事件的 event_key，同一连接内唯一", "pattern": "^[a-z][a-z0-9_.]{2,99}$"},
+        {"key": "as", "type": "string", "label": "订阅身份", "default": "auto", "options": [
+          {"value": "bot", "label": "机器人"},
+          {"value": "user", "label": "用户"},
+          {"value": "auto", "label": "自动"}
+        ]},
+        {"key": "enabled", "type": "bool", "label": "启用"},
+        {"key": "note", "type": "string", "label": "备注"}
+      ]}
     ]
   },
   "wecom": {

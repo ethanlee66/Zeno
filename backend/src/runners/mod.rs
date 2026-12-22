@@ -9,6 +9,7 @@ pub mod events;
 pub mod external;
 pub mod fast;
 pub mod managed_cli;
+pub mod model_cache;
 pub mod opencode;
 pub mod registry;
 pub mod worktree_mgr;
@@ -513,6 +514,9 @@ pub struct ModelProviderEntry {
     pub driver: String,
     pub label: String,
     pub models: Vec<ModelEntry>,
+    /// Effort option while no listed model is picked (CLI default, typed id), when it differs from the models' own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_option: Option<ModelOptionDesc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner_id: Option<String>,
 }
@@ -778,54 +782,52 @@ pub fn models_api(root: &Path, runner_id: Option<&str>) -> Result<Http> {
     let mut out = list_models_for(root, runner_id);
     out["task_defaults"] = crate::task_models::preview(root, &out);
     out["runners"] = registry::summary_list(root);
-    if trim_opt(runner_id).is_none() {
-        let active_id = s(&out["runner_id"]);
-        let mut all_providers: Vec<ModelProviderEntry> = serde_json::from_value(out["providers"].clone())
-            .unwrap_or_default();
-        for p in &mut all_providers {
-            if p.runner_id.is_none() && !active_id.is_empty() {
-                p.runner_id = Some(active_id.clone());
-            }
-        }
-        let norm_drv = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
-            "antigravity" => "agy".to_string(),
-            "claudeagent" => "claude".to_string(),
-            other => other.to_string(),
-        };
-        let others: Vec<Box<dyn TaskRunner>> = registry::all(root)
-            .into_iter()
-            .filter(|r| r.id() != active_id)
-            .collect();
-        let probed: Vec<(String, ModelCatalog)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = others
-                .iter()
-                .map(|runner| {
-                    scope.spawn(move || {
-                        if runner.is_available(root).is_err() {
-                            return None;
-                        }
-                        let cat = runner.list_models(root);
-                        cat.available.then(|| (runner.id().to_string(), cat))
-                    })
-                })
-                .collect();
-            handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
-        });
-        let mut seen_drivers: Vec<String> = all_providers.iter().map(|p| norm_drv(&p.driver)).collect();
-        for (rid, cat) in probed {
-            for mut p in cat.providers {
-                let nd = norm_drv(&p.driver);
-                if seen_drivers.contains(&nd) {
-                    continue;
-                }
-                seen_drivers.push(nd);
-                p.runner_id = Some(rid.clone());
-                all_providers.push(p);
-            }
-        }
-        out["all_providers"] = serde_json::to_value(&all_providers).unwrap_or_else(|_| json!([]));
-    }
+    if trim_opt(runner_id).is_none() { out["all_providers"] = json!(all_providers(root, &out)); }
     Ok((200, out))
+}
+
+/// Every provider a model picker offers: the active runner's catalog (`active`, from [`list_models_for`]) first, then
+/// other available runners' providers whose driver is not listed yet.
+fn all_providers(root: &Path, active: &Value) -> Vec<ModelProviderEntry> {
+    let active_id = s(&active["runner_id"]);
+    let mut out: Vec<ModelProviderEntry> = serde_json::from_value(active["providers"].clone()).unwrap_or_default();
+    for p in &mut out {
+        if p.runner_id.is_none() && !active_id.is_empty() { p.runner_id = Some(active_id.clone()); }
+    }
+    let norm_drv = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
+        "antigravity" => "agy".to_string(),
+        "claudeagent" => "claude".to_string(),
+        other => other.to_string(),
+    };
+    let others: Vec<Box<dyn TaskRunner>> = registry::all(root).into_iter().filter(|r| r.id() != active_id).collect();
+    let probed: Vec<(String, ModelCatalog)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = others
+            .iter()
+            .map(|runner| {
+                scope.spawn(move || {
+                    if runner.is_available(root).is_err() {
+                        return None;
+                    }
+                    let cat = runner.list_models(root);
+                    cat.available.then(|| (runner.id().to_string(), cat))
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    });
+    let mut seen_drivers: Vec<String> = out.iter().map(|p| norm_drv(&p.driver)).collect();
+    for (rid, cat) in probed {
+        for mut p in cat.providers {
+            let nd = norm_drv(&p.driver);
+            if seen_drivers.contains(&nd) {
+                continue;
+            }
+            seen_drivers.push(nd);
+            p.runner_id = Some(rid.clone());
+            out.push(p);
+        }
+    }
+    out
 }
 
 pub fn start_session(root: &Path, runner_id: Option<&str>, req: &StartSessionRequest) -> Result<StartSessionResult> {

@@ -13,21 +13,21 @@ export const EN_COPY: SiteCopy = {
     langLabel: "切换至简体中文",
   },
   hero: {
-    eyebrow: "Local-First Personal Agent  ·  Apache 2.0",
     titleLine1: "Messages land as local Todos.",
     titleLine2: "Open any one to finish the work.",
-    subtitle: "Feishu, WeCom, DingTalk, Email, and Git isolated on disk—inspect code, run tests in a worktree, and approve replies.",
+    subtitle: "Feishu, WeCom, DingTalk, email and Git stay on your machine. Zeno reads the context, edits the code and drafts the reply. You approve.",
     ctaMac: "Download for Mac",
     ctaWin: "Windows / CLI",
   },
   funnel: {
     heading: "Turn hundreds of noisy updates into a short list of real tasks.",
-    subheading:
-      "Local rules, file watchers, and event streams wake your AI only when actionable signals arrive—burning zero tokens while idle and keeping full thread context intact.",
-    rawLabel: "Read-only multi-channel stream",
-    filterBadge: "0-Token Filter & Domain Router",
-    filterSub: "Plain Markdown in ~/ZenoData",
-    inboxTitle: "Today Focus · Needs You",
+    countBefore: "new messages",
+    countAfter: "todos",
+    steps: [
+      "Read-only collectors save messages and attachments from every channel to ~/ZenoData.",
+      "Local rules drop routine notices on your machine, so they never reach your todos.",
+      "What remains is labelled with its source, domain and priority, ready to open.",
+    ],
     signals: [
       { source: "github", text: "Nightly CI build green", muted: true },
       { source: "feishu", text: "Zhou Yuan: flaky login test" },
@@ -67,6 +67,15 @@ export const EN_COPY: SiteCopy = {
         priority: "P1",
         age: "42m ago",
         summary: "Review Q3 roadmap PDF attachment and confirm milestone dates",
+      },
+      {
+        source: "mail",
+        sender: "Riverside Dental",
+        domain: "Personal",
+        domainTone: "personal",
+        priority: "P2",
+        age: "1h ago",
+        summary: "Confirm tomorrow morning's checkup and reply to the clinic",
       },
     ],
   },
@@ -187,6 +196,7 @@ export const EN_COPY: SiteCopy = {
       "Deterministic guardrails make autonomous execution safe: plain local files, process-level domain isolation, and human sign-off on every external write.",
     gateTitle: "Reply Draft · Feishu · Platform Team",
     gateChannel: "Waiting for you",
+    gateDone: "Copied and completed",
     gateWaiting: "Collectors are strictly read-only · Agent holds zero outbound send tokens",
     gateDraft:
       "@ZhouYuan Fixed auth_session_refresh timeout on branch fix/auth-clock-skew. All 4 local unit tests are green—opening the PR now and merging to staging this afternoon.",
@@ -218,7 +228,7 @@ export const EN_COPY: SiteCopy = {
       "Native desktop supervisor for macOS (arm64), Windows (x64), and Linux",
       "Full Todo inline workbench, isolated Git Worktree loop, and Ask Zeno threads",
       "Switch engines mid-session across Claude Code, Antigravity, Codex, OpenCode & Fast Brain",
-      "Instant --demo sandbox with fictional todos: zero account setup and zero token cost",
+      "Instant --demo sandbox with fictional todos: no account setup",
     ],
     tabs: [
       {
@@ -279,8 +289,8 @@ export const EN_COPY: SiteCopy = {
     colProduct: "Product",
     colArchitecture: "Docs & Security",
     linksProduct: [
-      { label: "Interactive Demo", href: "#top" },
-      { label: "0-Token Signal Funnel", href: "#funnel" },
+      { label: "Interactive Demo", href: "#demo" },
+      { label: "Signal Filter", href: "#funnel" },
       { label: "Workbench Deliverables", href: "#deliverables" },
       { label: "Apps & AI Engines", href: "#ecosystem" },
       { label: "Quickstart", href: "#quickstart" },

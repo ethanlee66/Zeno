@@ -72,7 +72,7 @@ const coding = {
   modelsSuggestApply: "采用建议",
   modelsSuggestDismiss: "忽略",
   modelsRows: { default: "全局默认", code: "代码任务", general: "非代码任务" } as Record<string, string>,
-  modelsRowHelp: { default: "未单独指定时使用", code: "Git 仓库任务", general: "独立会话目录任务" } as Record<string, string>,
+  modelsRowHelp: { default: "未单独指定时使用", code: "Git 仓库任务", general: "独立会话目录任务；也是问 Zeno 的默认" } as Record<string, string>,
   followGlobal: "跟随全局默认",
   modelStale: "当前执行器已不提供该模型，请重新选择。",
   autoTitle: "按域全自动执行",

@@ -4,6 +4,10 @@ afterPack: scripts/after-pack.mjs
 directories:
   output: release
   buildResources: build
+# The console ships zh-CN and en only; every macOS locale file is also signed one by one.
+electronLanguages:
+  - en
+  - zh_CN
 files:
   - dist/main/**/*
   - dist/preload/**/*

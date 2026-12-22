@@ -733,6 +733,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(e) => eprintln!("settings migration skipped: {e}"),
     }
+    zeno::runners::model_cache::warm(&root);
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     let port = listener.local_addr()?.port();
     zeno::chat::set_permission_url(format!("http://127.0.0.1:{port}/api/chat/permission/request"));

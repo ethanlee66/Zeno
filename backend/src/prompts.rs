@@ -64,6 +64,9 @@ const SHORT: &[(&str, &str, &str)] = &[
     // sources.json loader (sources::reject_legacy).
     ("sources.err.legacy", "{source}：仍是旧的 `domains` 格式；重启 Zeno 即可自动迁移，或运行 `zeno-runtime migrate-sources --apply`（若重启后仍如此，运行 `zeno-runtime migrate-sources` 查看原因）", "{source}: still in the old `domains` layout; restart Zeno to migrate it automatically, or run `zeno-runtime migrate-sources --apply` (if it stays, `zeno-runtime migrate-sources` shows what blocks it)"),
     ("sources.err.unreadable_save", "config/sources.json 现有内容无效（{error}），控制台看不到其中的连接，保存连接列表会把它们全部覆盖，因此已拒绝保存；请先手动修复 config/sources.json，再刷新后重试", "config/sources.json is invalid ({error}), so its connections are not shown and saving the connection list would overwrite all of them; the save was refused. Fix config/sources.json by hand, then reload and try again"),
+    // repos.json loader (projects::read_repos).
+    ("repos.err.legacy", "config/projects.yaml 已不再读取，本地仓库登记改用 config/repos.json；重启 Zeno 即可自动迁移，或运行 `zeno-runtime migrate-bindings --apply`（若重启后仍如此，运行 `zeno-runtime migrate-bindings` 查看原因）", "config/projects.yaml is no longer read; local repositories are registered in config/repos.json. Restart Zeno to migrate it automatically, or run `zeno-runtime migrate-bindings --apply` (if it stays, `zeno-runtime migrate-bindings` shows what blocks it)"),
+    ("repos.err.unreadable_save", "本地仓库登记无效（{error}），控制台看不到其中的仓库，保存仓库列表会把它们全部覆盖，因此已拒绝保存；请先修复 config/repos.json，再刷新后重试", "The local repository list is invalid ({error}), so its repositories are not shown and saving the list would overwrite all of them; the save was refused. Fix config/repos.json, then reload and try again"),
     // Domain map (domain_map.rs; also printed by `zeno-domains`).
     ("map.err.sources", "config/sources.json 无效：{error}", "config/sources.json is invalid: {error}"),
     ("map.err.bucket", "{file}: 分流规则 {name} 的 domain {domain} 不属于任何域（命中该规则的消息不会进入任何域）", "{file}: routing rule {name} has domain {domain}, which is not a known domain (messages it matches go to no domain)"),
@@ -461,8 +464,7 @@ pub(crate) fn en_root() -> tempfile::TempDir {
     let r = tmp.path();
     crate::util::write_json(&r.join("config/runtime.json"), &json!({"locale": "en"})).unwrap();
     std::fs::create_dir_all(r.join("code/work-api/.git")).unwrap();
-    std::fs::write(r.join("config/projects.yaml"), format!(
-        "domains:\n  work:\n    active_projects:\n      - name: \"work-api\"\n        path: \"{}\"\n        keywords: [\"login\"]\n", r.join("code/work-api").display())).unwrap();
+    crate::testkit::write_repos(r, serde_json::json!([{"workspace": "work", "name": "work-api", "path": r.join("code/work-api").to_string_lossy(), "keywords": ["login"]}]));
     std::fs::create_dir_all(r.join("memory/domains")).unwrap();
     std::fs::write(r.join("memory/SOUL.md"), "# Persona\n\nConclusion first.\n").unwrap();
     std::fs::write(r.join("memory/MEMORY.md"), "# Memory\n\n## Preferences\n- [work] Releases on Wednesday evenings\n").unwrap();
@@ -520,8 +522,7 @@ pub(crate) fn snapshot_root() -> tempfile::TempDir {
     ]));
     let r = tmp.path();
     std::fs::create_dir_all(r.join("code/work-api/.git")).unwrap();
-    std::fs::write(r.join("config/projects.yaml"), format!(
-        "domains:\n  work:\n    active_projects:\n      - name: \"work-api\"\n        path: \"{}\"\n        keywords: [\"登录\"]\n", r.join("code/work-api").display())).unwrap();
+    crate::testkit::write_repos(r, serde_json::json!([{"workspace": "work", "name": "work-api", "path": r.join("code/work-api").to_string_lossy(), "keywords": ["登录"]}]));
     std::fs::create_dir_all(r.join("memory/domains")).unwrap();
     std::fs::write(r.join("memory/SOUL.md"), "# Persona\n\n先结论后建议。\n").unwrap();
     std::fs::write(r.join("memory/MEMORY.md"), "# Memory\n\n## 基本档案\n- 使用者：测试主人\n\n## 偏好\n- [work] 发布窗口在周三晚上\n- 周五不安排发布\n").unwrap();

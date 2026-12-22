@@ -165,7 +165,7 @@ struct Run<'a> {
 
 /// `reference`: whether something this step would migrate means the workspace is still in use, so deleting it (instead
 /// of merging) is refused ([`references`]). Not for the registry itself, temporary views and the search index; not for
-/// sources, snapshots, WeChat routing and todos either, which the console save judges from the submitted lists and its
+/// sources, snapshots, WeChat routing, local repositories and todos either, which the console save judges from the submitted lists and its
 /// own counts.
 pub struct Step { pub id: &'static str, run: fn(&mut Run) -> util::Result<()>, pub reference: bool }
 
@@ -183,7 +183,7 @@ pub const STEPS: &[Step] = &[
     Step { id: "skills", run: step_skills, reference: true },
     Step { id: "hooks_bot", run: step_hooks_bot, reference: true },
     Step { id: "guard_terms", run: step_guard_terms, reference: true },
-    Step { id: "projects", run: step_projects, reference: true },
+    Step { id: "repos", run: step_repos, reference: false },
     Step { id: "todos", run: step_todos, reference: false },
     Step { id: "todo_archives", run: step_todo_archives, reference: true },
     Step { id: "memory", run: step_memory, reference: true },
@@ -923,7 +923,8 @@ fn apply_until(root: &Path, args: &MergeArgs, stop_after: Option<usize>, check: 
         write_journal(&jpath, &journal)?;
         steps_done.push(step.id);
     }
-    if journal.done.len() == STEPS.len() {
+    // By id: a merge begun by an older version may list a step under a former name.
+    if STEPS.iter().all(|st| journal.done.iter().any(|d| d == st.id)) {
         journal.status = "done".into();
         write_journal(&jpath, &journal)?;
         // `todos-<from>.lock` names a space that no longer exists: release it, then remove it unless someone else
@@ -979,10 +980,6 @@ fn step_sources(run: &mut Run) -> util::Result<()> {
     let n = cur["connections"].as_array().into_iter().flatten().filter(|c| run.is_from(&s(&c["workspace"]))).count();
     let summary = run.t(format!("{n} 个数据源连接改到「{}」", run.ctx.into), format!("{n} source connection(s) move to '{}'", run.ctx.into));
     run.act("sources", summary, vec!["config/sources.json".into()]);
-    if cur["connections"].as_array().into_iter().flatten().any(|c| c["kind"] == "feishu" && run.is_from(&s(&c["workspace"]))) {
-        let n = run.t("飞书实时事件进程（feishu-events）需重启才能识别连接的变更".into(), "restart feishu-events to pick up the moved Feishu connection".into());
-        run.notices.push(n);
-    }
     if run.ctx.strict {
         let v = run.t(format!("{n} 个数据源连接以后同步到「{}」", run.ctx.into), format!("{n} source connection(s) sync into '{}' from now on", run.ctx.into));
         run.visibility.push(v);
@@ -1158,14 +1155,6 @@ fn step_events(run: &mut Run) -> util::Result<()> {
     let Some(mut doc) = run.read_json("config/events.json")? else { return Ok(()) };
     let mut notes = vec![];
     let mut changed = false;
-    let mut streams = 0;
-    for st in doc["feishu_streams"].as_array_mut().into_iter().flatten() {
-        if run.is_from(&s(&st["domain"])) { st["domain"] = json!(run.ctx.into); streams += 1; }
-    }
-    if streams > 0 {
-        changed = true;
-        notes.push(run.t(format!("{streams} 个飞书事件流改到「{}」，需重启 feishu-events", run.ctx.into), format!("{streams} Feishu stream(s) move to '{}'; restart feishu-events", run.ctx.into)));
-    }
     if let Some(map) = doc.pointer_mut("/coding_loop/auto_mode/domains").and_then(Value::as_object_mut) {
         let keys: Vec<String> = map.keys().filter(|k| run.is_from(k)).cloned().collect();
         for k in keys {
@@ -1323,93 +1312,48 @@ fn step_guard_terms(run: &mut Run) -> util::Result<()> {
     Ok(())
 }
 
-/// Text-level rename / merge of the source's key under `domains:` in projects.yaml (keeps comments). JSON-form files
-/// are rewritten as JSON.
-fn step_projects(run: &mut Run) -> util::Result<()> {
-    let rel = "config/projects.yaml";
-    let text = util::read_text(&run.path(rel))?;
-    if text.trim().is_empty() { return Ok(()); }
+/// Moves the source's entries of `config/repos.json` to the target; a repository the target already registers keeps the
+/// target's settings and gains the source's keywords.
+fn step_repos(run: &mut Run) -> util::Result<()> {
+    let rel = crate::projects::REPOS_FILE;
+    let parsed = crate::projects::read_repos(run.root).and_then(|doc| doc.map(|d| crate::projects::parse_repos(&d, &run.new).map(|_| d)).transpose());
+    let mut doc = match parsed {
+        Ok(Some(d)) => d,
+        Ok(None) => return Ok(()),
+        // One atomic write: never a partial output of its own, so a resumed run refuses too.
+        Err(e) => { run.refusals.push(e); return Ok(()); }
+    };
     let into = run.ctx.into.clone();
-    let next = if let Ok(mut doc) = serde_json::from_str::<Value>(&text) {
-        let Some(map) = doc.get_mut("domains").and_then(Value::as_object_mut) else { return Ok(()) };
-        let keys: Vec<String> = map.keys().filter(|k| run.is_from(k)).cloned().collect();
-        if keys.is_empty() { return Ok(()); }
-        for k in keys {
-            let v = map.shift_remove(&k).unwrap();
-            match map.get_mut(&into) {
-                Some(t) => { let add = v["active_projects"].as_array().cloned().unwrap_or_default(); match t["active_projects"].as_array_mut() { Some(a) => a.extend(add), None => t["active_projects"] = json!(add) } }
-                None => { map.insert(into.clone(), v); }
-            }
-        }
-        format!("{}\n", serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?)
-    } else {
-        let before = crate::projects::entry_counts(&text);
-        let count = |m: &std::collections::HashMap<String, usize>, f: &dyn Fn(&str) -> bool| m.iter().filter(|(k, _)| f(k)).map(|(_, v)| *v).sum::<usize>();
-        let is_from = |k: &str| run.is_from(k);
-        let is_into = |k: &str| k == into;
-        if count(&before, &is_from) == 0 && !text.lines().any(|l| l.trim().split('#').next().unwrap_or("").trim().strip_suffix(':').is_some_and(|k| run.is_from(k.trim().trim_matches(['"', '\'']))) && l.starts_with(' ')) { return Ok(()); }
-        // Checked with the production parser: nothing of the source left, every entry kept under the target.
-        let merged = merge_projects_yaml(run, &text).filter(|t| {
-            let after = crate::projects::entry_counts(t);
-            count(&after, &is_from) == 0 && count(&after, &is_into) == count(&before, &is_into) + count(&before, &is_from)
-                && !t.lines().any(|l| l.starts_with(' ') && l.trim().split('#').next().unwrap_or("").trim().strip_suffix(':').is_some_and(|k| run.is_from(k.trim().trim_matches(['"', '\'']))))
-        });
-        match merged {
-            Some(t) => t,
-            None => {
-                // One atomic write: never a partial output of its own, so a resumed run refuses too.
-                let r = run.t("config/projects.yaml 无法自动合并（格式不常见），请先手动把该工作区的仓库移到目标空间下".into(), "config/projects.yaml cannot be merged automatically (unusual layout); move the workspace's repositories under the target by hand first".into());
-                run.refusals.push(r);
-                return Ok(());
-            }
-        }
-    };
-    run.touch(rel);
-    let s = run.t(format!("projects.yaml 中「{}」的仓库并入「{into}」", run.ctx.from), format!("repositories of '{}' in projects.yaml join '{into}'", run.ctx.from));
-    run.act("projects", s, vec![rel.into()]);
-    if run.ctx.strict { let v = run.t("projects.yaml 中登记的仓库（路径、关键词）".into(), "repositories listed in projects.yaml (paths, keywords)".into()); run.visibility.push(v); }
-    if run.live { util::atomic_write(&run.path(rel), next.as_bytes())?; }
-    Ok(())
-}
-
-fn merge_projects_yaml(run: &Run, text: &str) -> Option<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let indent = |l: &str| l.len() - l.trim_start().len();
-    let doms = lines.iter().position(|l| l.trim_end() == "domains:" && indent(l) == 0)?;
-    // Domain keys: the first indentation level under `domains:`.
-    let key_indent = lines[doms + 1..].iter().find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).map(|l| indent(l))?;
-    // `family:` or `family:  # comment`.
-    let key_of = |l: &str| -> Option<String> {
-        let body = l.split(" #").next().unwrap_or(l);
-        (indent(l) == key_indent && !l.trim_start().starts_with('#')).then(|| body.trim().strip_suffix(':').map(|k| k.trim().trim_matches(['"', '\'']).to_string())).flatten()
-    };
-    let end_of = |start: usize| (start + 1..lines.len()).find(|&j| !lines[j].trim().is_empty() && !lines[j].trim_start().starts_with('#') && indent(lines[j]) <= key_indent).unwrap_or(lines.len());
-    let from_at = (doms + 1..lines.len()).find(|&i| key_of(lines[i]).is_some_and(|k| run.is_from(&k)))?;
-    let into_at = (doms + 1..lines.len()).find(|&i| key_of(lines[i]).as_deref() == Some(run.ctx.into.as_str()));
-    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    match into_at {
-        None => { out[from_at] = format!("{}{}:", " ".repeat(key_indent), run.ctx.into); }
-        Some(into_at) => {
-            let (fe, ie) = (end_of(from_at), end_of(into_at));
-            // Entries of the source's `active_projects:` (lines below it), appended to the target's block.
-            // A block without `active_projects:` contributes nothing (only comments / unknown keys, kept in the backup).
-            let ap = (from_at + 1..fe).find(|&j| lines[j].split(" #").next().unwrap_or("").trim() == "active_projects:");
-            let mut entries: Vec<String> = ap.map(|ap| lines[ap + 1..fe].iter().map(|l| l.to_string()).collect()).unwrap_or_default();
-            while entries.last().is_some_and(|l| l.trim().is_empty()) { entries.pop(); }
-            let has_ap = (into_at + 1..ie).any(|j| lines[j].split(" #").next().unwrap_or("").trim() == "active_projects:");
-            let mut insert_at = ie;
-            while insert_at > into_at + 1 && lines[insert_at - 1].trim().is_empty() { insert_at -= 1; }
-            let mut block = vec![];
-            if !has_ap && !entries.is_empty() { block.push(format!("{}active_projects:", " ".repeat(key_indent + 2))); }
-            block.extend(entries);
-            // Remove the source block first (it may come before the target), then insert.
-            let (a, b) = (from_at, fe);
-            let insert_at = if insert_at > a { insert_at - (b - a) } else { insert_at };
-            out.drain(a..b);
-            out.splice(insert_at..insert_at, block);
-        }
+    let canon = |r: &Value| crate::projects::canonical_path(&s(&r["path"]));
+    let in_target = |ws: &Value| match s(ws).trim() { "" => run.new.default_domain().id == into, w => !run.is_from(w) && run.new.resolve(w).as_deref() == Some(into.as_str()) };
+    let mut out: Vec<Value> = doc["repos"].as_array().cloned().unwrap_or_default();
+    let (moving, mut folded) = (out.iter().filter(|r| run.is_from(&s(&r["workspace"]))).count(), vec![]);
+    if moving == 0 { return Ok(()); }
+    while let Some(i) = out.iter().position(|r| run.is_from(&s(&r["workspace"]))) {
+        let at = canon(&out[i]);
+        let Some(k) = out.iter().position(|r| in_target(&r["workspace"]) && canon(r) == at) else { out[i]["workspace"] = json!(into); continue };
+        let src = out[i].clone();
+        let words = |r: &Value| r["keywords"].as_array().into_iter().flatten().map(|k| s(k).trim().to_string()).filter(|k| !k.is_empty()).collect::<Vec<_>>();
+        let mut kws = words(&out[k]);
+        crate::projects::union_keywords(&mut kws, words(&src));
+        if !kws.is_empty() { out[k]["keywords"] = json!(kws); }
+        folded.push(crate::projects::repo_name(&s(&out[k]["name"]), &s(&out[k]["path"])));
+        out.remove(i);
     }
-    Some(format!("{}\n", out.join("\n").trim_end()))
+    doc["repos"] = Value::Array(out);
+    run.touch(rel);
+    let sum = run.t(format!("{moving} 个登记的本地仓库（repos.json）改到「{into}」"), format!("{moving} registered local repository(ies) in repos.json move to '{into}'"));
+    run.act("repos", sum, vec![rel.into()]);
+    if !folded.is_empty() {
+        let note = run.t(format!("「{into}」已登记的仓库（{}）保留「{into}」的设置，只并入关键词", folded.join("、")), format!("repositories '{into}' already registers ({}) keep its settings; only keywords are merged", folded.join(", ")));
+        run.notices.push(note);
+    }
+    if run.ctx.strict {
+        let v = run.t(format!("登记的本地仓库 {moving} 个（repos.json：路径、关键词）"), format!("{moving} registered local repository(ies) (repos.json: paths, keywords)"));
+        run.visibility.push(v);
+    }
+    if run.live { run.write_json(rel, &doc)?; }
+    Ok(())
 }
 
 fn step_todos(run: &mut Run) -> util::Result<()> {
@@ -1803,8 +1747,8 @@ fn step_domains(run: &mut Run) -> util::Result<()> {
     }
     let n = run.t("已打开的 MCP / AI 会话需新开会话才能看到新的空间列表".into(), "open MCP / AI sessions see the new space list only in a new session".into());
     run.notices.push(n);
-    // Background processes resolve the registry per run (event router) or once at start (feishu-events): a run already
-    // in progress, or a stream process not yet restarted, can still write the old workspace's files.
+    // Background processes resolve the registry per run (event router) or poll it (feishu-events): a run already in
+    // progress can still write the old workspace's files.
     let n = run.t("命令行合并前请先退出 Zeno（或停止其后台服务）；控制台合并后请重启后台服务，避免仍按旧空间列表运行的进程再写回旧工作区".into(),
         "quit Zeno (or stop its background services) before a CLI merge; after a console merge restart the background services, so no process still running on the old space list writes the old workspace again".into());
     run.notices.push(n);

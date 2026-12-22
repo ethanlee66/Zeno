@@ -117,7 +117,8 @@ if (adhoc) {
   run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), ["--mac", "dir", "-c.mac.identity=null", ...extraBuilderArgs], { cwd: DESKTOP_DIR, env });
   run("codesign", ["--force", "--deep", "-s", "-", findBuiltApp()]);
 } else {
-  run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), ["--mac", "dir", ...extraBuilderArgs], {
+  // A secure timestamp only matters for distribution, and costs a request to Apple per signed file.
+  run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), ["--mac", "dir", "-c.mac.timestamp=none", ...extraBuilderArgs], {
     cwd: DESKTOP_DIR,
     env: { ...process.env, CSC_NAME: identity, CSC_IDENTITY_AUTO_DISCOVERY: "true" },
   });

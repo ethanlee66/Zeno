@@ -11,7 +11,13 @@ import {
 } from "./demoScenario";
 import { useCursorDemo } from "./useCursorDemo";
 
-export function HeroWorkbenchDemo({ locale }: { locale: Locale }) {
+export function HeroWorkbenchDemo({
+  locale,
+  active,
+}: {
+  locale: Locale;
+  active: boolean;
+}) {
   const isEn = locale === "en";
   const trackRef = useRef<HTMLDivElement | null>(null);
 
@@ -26,7 +32,7 @@ export function HeroWorkbenchDemo({ locale }: { locale: Locale }) {
     seekTo,
     togglePlay,
     restart,
-  } = useCursorDemo();
+  } = useCursorDemo(active);
 
   const snap = deriveDemoSnapshot(timeMs, locale);
   const chapters = getDemoChapters(locale);

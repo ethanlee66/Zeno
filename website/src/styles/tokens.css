@@ -109,12 +109,16 @@
   --diff-add-bg: rgb(34 197 94 / 0.18);
   --diff-add-ink: #86efac;
 
-  /* Living Hero Canvas Palette (RGB triplets read by LivingOrbitCanvas) */
-  --orbit-primary-rgb: 239, 64, 35;
-  --orbit-secondary-rgb: 255, 136, 92;
-  --orbit-warm-rgb: 255, 190, 152;
-  --orbit-ring-alpha: 0.24;
-  --orbit-glow-alpha: 0.2;
+  /* Hero stage: the logo's vermilion square blown up to full screen. The upper stops keep
+     white body text at >= 4.5:1. */
+  --hero-stage-bg: linear-gradient(180deg, #c4260d 0%, #d63016 50%, #ff7448 100%);
+  --hero-ink: #ffffff;
+  --hero-light-rgb: 255, 232, 220;
+  --hero-chip-bg: #fffaf7;
+  --hero-chip-ink: #1a1617;
+  --hero-chip-noise-bg: rgb(126 24 8 / 0.42);
+  --hero-chip-noise-ink: #ffe3d9;
+  --hero-chip-noise-line: rgb(255 227 217 / 0.4);
 
   /* Elevation Budget */
   --shadow-window: 0 24px 60px -20px rgb(120 35 16 / 0.14), 0 0 0 1px rgb(239 64 35 / 0.1);
@@ -249,11 +253,7 @@
   --diff-add-bg: rgb(34 197 94 / 0.18);
   --diff-add-ink: #86efac;
 
-  --orbit-primary-rgb: 245, 84, 52;
-  --orbit-secondary-rgb: 255, 132, 84;
-  --orbit-warm-rgb: 255, 180, 136;
-  --orbit-ring-alpha: 0.3;
-  --orbit-glow-alpha: 0.24;
+  --hero-stage-bg: linear-gradient(180deg, #4a0f06 0%, #8c1f0e 50%, #d8482a 100%);
 
   --shadow-window: 0 28px 70px -18px rgb(0 0 0 / 0.65), 0 0 0 1px rgb(255 255 255 / 0.08);
   --shadow-dialog: 0 32px 80px -18px rgb(0 0 0 / 0.75), 0 0 0 1px rgb(255 255 255 / 0.12);
