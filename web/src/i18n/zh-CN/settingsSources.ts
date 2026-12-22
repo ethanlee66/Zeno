@@ -5,6 +5,7 @@ const sources = {
   add: "添加数据源",
   addPick: "选择要接入的数据源",
   added: "已添加",
+  addedCount: (n: number) => `已添加 (${n})`,
   wechat: "微信",
   obsidian: "Obsidian 笔记库",
   empty: "还没有接入数据源。点击「添加数据源」连接飞书、GitHub、邮箱等。",
@@ -52,6 +53,7 @@ const sources = {
     label: "名称",
     thisDirty: "当前数据源有未保存草稿",
     otherDirty: "其它设置有未保存草稿",
+    untouchedNew: "未填写配置，关闭将取消添加",
   },
 };
 

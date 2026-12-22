@@ -99,7 +99,7 @@ pub fn wechat(root: &Path) -> Value {
 pub fn converted_for_domain(root: &Path, domain: &str) -> Result<BTreeSet<String>> {
     let path = root.join("todos").join(format!("{domain}.md"));
     if !path.is_file() { return Ok(BTreeSet::new()); }
-    Ok(util::matches(r"`((?:om_|wx3:|mail:|wecom:)[A-Za-z0-9_:\-]+)`", &util::read_text(&path)?).into_iter().map(|m| m.groups[1].clone()).collect())
+    Ok(util::matches(r"`((?:om_|wx[34]:|mail:|wecom:)[A-Za-z0-9_:\-]+)`", &util::read_text(&path)?).into_iter().map(|m| m.groups[1].clone()).collect())
 }
 
 pub fn converted(api: &Api) -> Result<BTreeSet<String>> {
@@ -161,11 +161,10 @@ pub fn build(api: &Api) -> Result<Value> {
         "health": health, "sync_status": util::read_json(&root.join("state/sync_status.json")),
         "event_state": util::read_json(&root.join("state/event_state.json")), "events_config": pub_ev, "schedules": schedules,
         "daemons": daemons, "daemons_error": daemons_error, "sources_error": sources_error,
-        "event_log": util::tail(&root.join("state/events.log"), 40), "feishu_stream_log": util::tail(&root.join("state/launchd-feishu.out.log"), 20), "wecom_stream_log": util::tail(&root.join("state/launchd-wecom.out.log"), 20),
         "converted_message_ids": converted(api)?, "todos": todos, "todo_versions": versions,
         "artifacts": crate::artifacts::summary_map(root)?, "merge_hints": merge_hints, "todo_workbenches": todo_workbenches,
         "channels": {"domains": domains, "wechat": wechat(root), "wechat_buckets": rules::load(root).unwrap_or_else(|_| json!({})),
-            "wechat_vault": crate::wechat_api::vault_default_status(root)},
+            "wechat_vault": crate::wechat_api::vault_default_status(root), "wechat_plugin": crate::wechat_api::plugin_status(root)},
     }))
 }
 

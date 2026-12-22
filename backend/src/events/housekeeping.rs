@@ -35,13 +35,13 @@ fn run_with_wait(root: &Path, options: &Options, router_wait: f64) -> Result<Val
         for d in &store.registry()?.domains {
             match store.archive_old_completed(&d.id, 3, now_disp) {
                 Ok(n) => archived += n,
-                Err(e) => log(root, &format!("Archiving completed todos failed ({}): {}", d.id, redact(&e, 160))),
+                Err(e) => log_error(root, &format!("Archiving completed todos failed ({}): {}", d.id, redact(&e, 160))),
             }
         }
         out["archived_completed_todos"] = json!(archived);
         match crate::feedback::propose_recurring_rule_hints(root) {
             Ok(c) => out["rule_hint_proposals_created"] = json!(c.len()),
-            Err(e) => log(root, &format!("Rule hint proposals failed: {}", redact(&e, 160))),
+            Err(e) => log_error(root, &format!("Rule hint proposals failed: {}", redact(&e, 160))),
         }
     }
 
@@ -52,20 +52,20 @@ fn run_with_wait(root: &Path, options: &Options, router_wait: f64) -> Result<Val
                 out["memory_checkup"] = report.summary();
                 if !dry { let _ = update_state(root, |st| st[CHECKUP_STATE_KEY] = json!(iso(now))); }
             }
-            Err(e) => log(root, &format!("Memory checkup failed: {}", redact(&e, 160))),
+            Err(e) => log_error(root, &format!("Memory checkup failed: {}", redact(&e, 160))),
         }
     }
 
     if !dry {
         match crate::search::sync_index_force_notes(root) {
             Ok(n) => out["search_index_updated"] = json!(n),
-            Err(e) => log(root, &format!("Search index sync failed: {}", redact(&e, 160))),
+            Err(e) => log_error(root, &format!("Search index sync failed: {}", redact(&e, 160))),
         }
         let mut exported = 0usize;
         for res in crate::notes::sync_all_memory_views(root) {
             match res {
                 Ok(s) => exported += s.files_written,
-                Err(e) => log(root, &format!("Notes memory view export failed: {}", redact(&e, 160))),
+                Err(e) => log_error(root, &format!("Notes memory view export failed: {}", redact(&e, 160))),
             }
         }
         if exported > 0 { out["notes_memory_view_written"] = json!(exported); }

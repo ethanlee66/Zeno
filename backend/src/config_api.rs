@@ -5,7 +5,7 @@ use crate::{
     projects::{self, RepoEntry},
     rules, sources::{self, Connection},
     store::{Operation, Request, Store, StoreError},
-    todos,
+    sync::plugin, todos,
     util::{self, Lock, Result, s},
     wechat_policy::{Policy, merge_policy, policy_file, policy_path},
 };
@@ -301,10 +301,11 @@ fn field_type(v: &Value, kind: &str) -> bool {
     match kind {
         "bool" => v.is_boolean(), "int" => v.is_i64() || v.is_u64(), "string" => v.is_string(),
         "string_list" => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+        "string_map" => v.as_object().is_some_and(|o| o.values().all(Value::is_string)),
         "object_list" => v.as_array().is_some_and(|a| a.iter().all(Value::is_object)), _ => true,
     }
 }
-fn type_label(k: &str) -> &str { match k { "bool" => "true/false", "int" => "整数", "string" => "字符串", "string_list" => "字符串数组", "object_list" => "对象数组", _ => k } }
+fn type_label(k: &str) -> &str { match k { "bool" => "true/false", "int" => "整数", "string" => "字符串", "string_list" => "字符串数组", "string_map" => "字符串键值", "object_list" => "对象数组", _ => k } }
 
 /// Schema field types, required-when-enabled fields and mail account rules for one collector config (`cfg` carries
 /// `enabled`); mail account passwords are stripped. `cf` prefixes the field path in errors.
@@ -691,13 +692,13 @@ fn check_unreferenced(root: &Path, removed: &[&crate::config::Domain], old: &Dom
     Ok(())
 }
 
-fn build_wechat(client: &Value, base: &Value) -> EditResult<Value> {
+fn build_wechat(root: &Path, client: &Value, base: &Value) -> EditResult<Value> {
     let client = client.as_object().ok_or_else(|| invalid("wechat 必须是对象", "wechat"))?;
     let mut out = obj(base);
     for (k, v) in client {
         if v.is_null() { out.as_object_mut().unwrap().remove(k); }
-        else if k == "wxvault3" {
-            let patch = v.as_object().ok_or_else(|| invalid("wxvault3 必须是对象", "wechat.wxvault3"))?;
+        else if k == "wxvault3" || k == "plugin" {
+            let patch = v.as_object().ok_or_else(|| invalid(format!("{k} 必须是对象"), format!("wechat.{k}")))?;
             let mut child = obj(&out[k]);
             for (key, value) in patch {
                 if value.is_null() || key == "redaction_mode" { child.as_object_mut().unwrap().remove(key); }
@@ -710,14 +711,22 @@ fn build_wechat(client: &Value, base: &Value) -> EditResult<Value> {
         let (key, typ) = (s(&fd["key"]), s(&fd["type"]));
         let value = match key.split_once('.') { Some((a, b)) => out.get(a).and_then(|v| v.get(b)), None => out.get(&key) };
         if let Some(value) = value {
+            if key == "plugin.options" && !plugin::valid_options(value) { return Err(invalid(crate::i18n::t(root, "plugin.bad_options", &[]), "wechat.plugin.options")); }
             let ok = match typ.as_str() {
                 "int" => value.as_i64().is_some_and(|n| n > 0),
                 "enum" => fd["options"].as_array().unwrap().iter().any(|o| o["value"] != "" && o["value"] == *value),
                 _ => field_type(value, &typ),
             };
             if !ok { return Err(invalid(format!("微信「{}」格式无效", s(&fd["label"])), format!("wechat.{key}"))); }
+            let range = match key.as_str() { "plugin.lookback_hours_initial" => Some(plugin::LOOKBACK_HOURS), "plugin.max_messages_per_sync" => Some(plugin::MAX_MESSAGES), _ => None };
+            if let Some((min, max)) = range && !value.as_i64().is_some_and(|n| (min..=max).contains(&n)) {
+                return Err(invalid(crate::i18n::t(root, "plugin.range", &[("label", &s(&fd["label"])), ("min", &min.to_string()), ("max", &max.to_string())]), format!("wechat.{key}")));
+            }
         }
     }
+    if plugin::enabled(&out) && out["wxvault3"]["enabled"] == true { return Err(invalid(crate::i18n::t(root, "plugin.both_enabled", &[]), "wechat.plugin.enabled")); }
+    // Only when this save switches it on: other settings stay editable if the program went missing.
+    if client.get("plugin").is_some_and(|p| p["enabled"] == true) && !plugin::is_installed(root) { return Err(invalid(crate::i18n::t(root, "plugin.not_installed", &[]), "wechat.plugin.enabled")); }
     Ok(out)
 }
 
@@ -832,7 +841,7 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
         let at = new.domains.iter().position(|d| d.id == list[i].workspace).unwrap_or(0);
         return Err(invalid(format!("本地仓库「{}」同时登记在严格隔离工作区「{other}」，两个严格隔离工作区不能共用同一个仓库；请先移除其中一处登记", projects::repo_name(&list[i].name, &list[i].path)), format!("domains[{at}]")));
     }
-    let wechat = if hw { Some(build_wechat(&payload["wechat"], &sdoc["wechat"])?) } else { None };
+    let wechat = if hw { Some(build_wechat(root, &payload["wechat"], &sdoc["wechat"])?) } else { None };
     let old_buckets = if bucket_bytes.is_empty() { json!({}) } else { document(&bucket_bytes, "inbox/wechat/buckets.json")? };
     let old_default = s(&old_buckets["default_bucket"]).trim().to_string();
     // The order the caller meant (submitted list, else the stored file); saves sort by domain order.
@@ -1170,6 +1179,38 @@ mod tests {
         let (c, out) = sv(r, json!({"expected_versions":out["versions"],"wechat":{"wxvault3":{"redaction_mode":"strict","max_messages_per_sync":321}}}));
         assert_eq!((c, out["wechat"]["wxvault3"]["config_file"].as_str(), out["wechat"]["wxvault3"].get("redaction_mode").is_none()), (200, Some("private-path"), true));
         assert_eq!(sv(r, json!({"expected_versions":out["versions"],"wechat":{"wxvault3":{"max_messages_per_sync":0}}})).0, 400);
+    }
+
+    #[test]
+    fn collector_plugin_settings_are_checked_and_merged() {
+        let dir = setup();
+        let r = dir.path();
+        let save = |plugin: Value, vault: bool| sv(r, json!({"expected_versions": get(r).unwrap()["versions"], "wechat": {"plugin": plugin, "wxvault3": {"enabled": vault}}}));
+        let refused = |plugin: Value, vault: bool, field: &str| { let (c, out) = save(plugin, vault); assert_eq!((c, out["field"].as_str()), (400, Some(field)), "{out}"); };
+        refused(json!({"enabled": true}), false, "wechat.plugin.enabled");
+        // Stands in for an installed package.
+        util::write_json(&r.join("state/plugins/wechat-app/current.json"), &json!({"dir": "abc-1", "command": "run"})).unwrap();
+        util::atomic_write(&r.join("state/plugins/wechat-app/abc-1/run"), b"x").unwrap();
+        refused(json!({"enabled": true}), true, "wechat.plugin.enabled");
+        let nine: Value = (0..9).map(|n| (format!("k{n}"), json!("v"))).collect::<serde_json::Map<_, _>>().into();
+        for bad in [json!("--a"), json!(["a"]), nine, json!({"Account": "me"}), json!({"a_b": "me"}), json!({"account": 1}), json!({"account": null}), json!({"account": "a\nb"}), json!({"account": "x".repeat(1001)})] {
+            refused(json!({"options": bad}), false, "wechat.plugin.options");
+        }
+        for (key, bad) in [("lookback_hours_initial", 721), ("lookback_hours_initial", 0), ("max_messages_per_sync", 2001)] { refused(json!({key: bad}), false, &format!("wechat.plugin.{key}")); }
+        refused(json!("x"), false, "wechat.plugin");
+        let (c, out) = save(json!({"enabled": true, "options": {"account": "me", "data-dir": "/a b"}, "max_messages_per_sync": 2000}), false);
+        assert_eq!(c, 200, "{out}");
+        // A later save patches single keys, `options` as a whole; the vault cannot be switched on beside it.
+        let (c, out) = save(json!({"max_messages_per_sync": 50, "options": {"data-dir": "/b"}}), false);
+        assert_eq!((c, &out["wechat"]["plugin"]), (200, &json!({"enabled": true, "options": {"data-dir": "/b"}, "max_messages_per_sync": 50})), "{out}");
+        let (c, out) = save(json!({"options": null}), false);
+        assert_eq!((c, &out["wechat"]["plugin"]), (200, &json!({"enabled": true, "max_messages_per_sync": 50})), "{out}");
+        refused(json!({}), true, "wechat.plugin.enabled");
+        // The program went missing: other settings can still be saved, switching on cannot.
+        std::fs::remove_dir_all(r.join("state/plugins")).unwrap();
+        assert_eq!(save(json!({"max_messages_per_sync": 60}), false).0, 200);
+        refused(json!({"enabled": true}), false, "wechat.plugin.enabled");
+        assert_eq!(save(json!({"enabled": false}), true).0, 200);
     }
 
     #[test]

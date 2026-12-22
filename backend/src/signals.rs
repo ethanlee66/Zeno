@@ -1,5 +1,5 @@
 //! Objective structural signals only; semantic triage remains the AI's responsibility.
-use crate::util::{read_json, s};
+use crate::{util::{read_json, s}, wechat_policy};
 use serde_json::Value;
 use std::path::Path;
 
@@ -68,6 +68,8 @@ impl Signals {
         if channel == "feishu" { return s(&msg["source_tag"]) == "at_me"; }
         if channel == "wecom" { return s(&msg["source_tag"]) == "at_me" || msg["at_me"] == true; }
         if msg["at_me"] == true { return true; }
+        // Judged at intake without the quoted message, which the stored text includes.
+        if wechat_policy::is_plugin_id(&s(&msg["id"])) { return false; }
         let content = s(&msg["content"]).trim().to_lowercase();
         self.aliases.iter().any(|a| {
             let a = a.trim().to_lowercase();

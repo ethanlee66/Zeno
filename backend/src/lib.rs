@@ -35,6 +35,7 @@ pub mod files;
 pub mod hooks;
 pub mod i18n;
 pub mod legacy;
+pub mod logs;
 pub mod mcp;
 pub mod memory;
 pub mod merge_watch;

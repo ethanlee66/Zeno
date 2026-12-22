@@ -3,6 +3,7 @@ pub mod dingtalk;
 pub mod feishu;
 pub mod git;
 pub mod mail;
+pub mod plugin;
 pub mod wechat;
 pub mod wecom;
 pub mod wecom_ws;
@@ -95,6 +96,15 @@ pub fn resolve_only(root: &Path, raw: &str) -> Result<Option<String>> {
     Ok(Some(if cols.iter().any(|c| c.domain == domain && c.enabled()) { domain } else { "wechat".into() }))
 }
 
+/// Seconds callers give a `zeno-sync --only <only>` process: a WeChat collector plugin gets its own budget on top.
+pub fn process_timeout(root: &Path, only: &str) -> f64 {
+    let wechat = matches!(only, "all" | "wechat") && {
+        let cfg = &util::read_json(&root.join("config/sources.json"))["wechat"];
+        cfg["enabled"] == true && plugin::enabled(cfg)
+    };
+    120.0 + if wechat { plugin::SYNC_BUDGET_SECS } else { 0.0 }
+}
+
 fn state_object(root: &Path, rel: &str) -> Result<Value> {
     match util::read_json_opt(&root.join(rel))? {
         None => Ok(json!({})),
@@ -157,7 +167,7 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         }
     }
     if matches!(only.as_str(), "all" | "wechat") {
-        results["wechat"] = wechat::sync(root, &cfg["wechat"], &mut seen, &cursors["wechat_vault"], cursors["wechat_vault_backlog"] == true, bf)
+        results["wechat"] = wechat::sync(root, &cfg["wechat"], &mut seen, &cursors["wechat_vault"], cursors["wechat_vault_backlog"] == true, &cursors["wechat_plugin"], bf)
             .unwrap_or_else(|e| json!({"status": "error", "errors": [e]}));
     }
     let mut daily = if previous["day"] == day { obj(&previous["daily_increments"]) } else { json!({}) };
@@ -178,9 +188,18 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         cursors["wechat_vault"] = if s(vc).is_empty() { json!(stamp) } else { vc.clone() };
         cursors["wechat_vault_backlog"] = json!(results["wechat"]["vault_backlog"] == true);
     }
+    // Present only when the page's messages are on disk; kept out of `sources` like the mail cursor.
+    if let Some(c) = results.get_mut("wechat").and_then(Value::as_object_mut).and_then(|o| o.remove("plugin_cursor")).filter(Value::is_object) {
+        cursors["wechat_plugin"] = c;
+    }
     if results.get("wechat").is_some() { daily["wechat_buckets"] = obj(&results["wechat"]["today_buckets"]); }
-    let mut merged = obj(&previous["sources"]);
-    merge_obj(&mut merged, results);
+    let merged = if only == "all" {
+        results
+    } else {
+        let mut m = obj(&previous["sources"]);
+        merge_obj(&mut m, results);
+        m
+    };
     let doc = json!({
         "day": day, "last_sync_at": stamp, "duration_seconds": (started.elapsed().as_secs_f64() * 100.0).round() / 100.0,
         "schedule_hint": cfg.get("schedule_hint").cloned().unwrap_or(json!("")),
@@ -208,6 +227,9 @@ mod tests {
         drop(lock);
         let res = run(root.path(), &wechat_opts()).unwrap();
         assert_eq!((&res["sources"]["other"]["status"], &res["cursors"]["other"], &res["sources"]["wechat"]["status"]), (&json!("ok"), &json!("old"), &json!("disabled")));
+        // Full sync (`only = "all"`) drops stale entries that are no longer in config/sources.json.
+        let full = run(root.path(), &Options { only: "all".into(), lock_wait: Some(0.0), ..Default::default() }).unwrap();
+        assert!(full["sources"].get("other").is_none() && full["sources"]["wechat"]["status"] == "disabled");
     }
 
     #[test]

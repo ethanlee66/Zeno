@@ -27,7 +27,7 @@ impl<'a> Guard<'a> {
     pub(super) fn run_sync(&mut self, only: &str) -> Value {
         let result = (|| -> Result<Value> {
             let binary = runtime::binary("zeno-sync")?;
-            let out = runtime::run(self.root, &runtime::strings(&[&binary.to_string_lossy(), "--only", only]), 120.0, None, None);
+            let out = runtime::run(self.root, &runtime::strings(&[&binary.to_string_lossy(), "--only", only]), crate::sync::process_timeout(self.root, only), None, None);
             if out.code == crate::sync::EXIT_BUSY { return Ok(json!({"ok": false, "busy": true, "error": "busy"})); }
             if out.code != 0 {
                 return Err(if out.code == 124 { "timeout".into() } else { format!("rc={}: {}", out.code, redact(&out.stderr, 160)) });
@@ -37,7 +37,7 @@ impl<'a> Guard<'a> {
             doc["ok"] = json!(true);
             Ok(doc)
         })().unwrap_or_else(|e| json!({"ok": false, "error": e}));
-        if result["ok"] == false { log(self.root, &format!("sync --only {only}: {}", s(&result["error"]))); }
+        if result["ok"] == false { log_error(self.root, &format!("sync --only {only}: {}", s(&result["error"]))); }
         self.sync_results.push(json!({"only": only, "ok": result["ok"], "busy": result["busy"] == true, "error": result["error"]}));
         result
     }

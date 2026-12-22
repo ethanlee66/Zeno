@@ -51,7 +51,7 @@ description: >-
    - 对每条确认需要主人行动的新事项，调用 `zeno_add_todo`：
      - `domain`：消息所属域的 `id`（来自 `zeno_list_domains`，与读取时的域一致）
      - `priority`：`P0`（24h 内截止/线上故障/阻塞他人）、`P1`（今日需跟进）、`P2`（本周收口）
-     - **务必传入原始 `message_id`**（如 `wx3:...` 或 `om_...`），确保防重并与 Web 控制台 `✓ 已转待办` 联动。
+     - **务必传入原始 `message_id`**（如 `wx3:...`、`wx4:...` 或 `om_...`），确保防重并与 Web 控制台 `✓ 已转待办` 联动。
      - 可填 `ai_suggestion` 说明主人点头后 AI 能立刻预执行什么。
    - 对照最新 CNB / GitLab Open PR/MR 列表与聊天闭环情况，若旧待办已完成或 PR 已合入，调用 `zeno_complete_todo` 勾选完成（必须传 `domain` 与 `match_text`：取该待办标题中的唯一片段，如消息 ID 或 PR 号；`zeno_search_wechat` / `zeno_get_todos` 也必须传单一 `domain`）。
 

@@ -314,8 +314,10 @@ fn run_preexec_worker(
         match run_fast_preexec(root, &cfg, domain, todo, &msgs, instruction) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                events::log(root, &format!("Fast Brain preexec error (falling back if possible): {}", redact(&e, 140)));
-                if cfg.mode == "disabled" { return Err(e); }
+                let disabled = cfg.mode == "disabled";
+                let log = if disabled { events::log_error } else { events::log_warn };
+                log(root, &format!("Fast Brain preexec error (falling back if possible): {}", redact(&e, 140)));
+                if disabled { return Err(e); }
             }
         }
     }

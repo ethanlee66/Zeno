@@ -575,7 +575,7 @@ fn compact_main_outside_lock(root: &Path) -> bool {
 
 fn apply_main_compaction(root: &Path, snapshot: &ChatSession, split: usize, last_key: &MainRecordKey, summary: String) -> bool {
     let Ok(Some(_io_lock)) = main_io_lock(root, 5.0) else {
-        events::log(root, "main session compaction skipped: io lock busy");
+        events::log_warn(root, "main session compaction skipped: io lock busy");
         return false;
     };
     let Ok(Some(mut latest)) = read_session(root, MAIN_SESSION_ID) else { return false };
@@ -587,7 +587,7 @@ fn apply_main_compaction(root: &Path, snapshot: &ChatSession, split: usize, last
     }
     apply_compaction_to(&mut latest, split, summary);
     write_session_file(root, &latest).map(|_| true).unwrap_or_else(|e| {
-        events::log(root, &format!("main session compaction write failed: {}", redact(&e, 160)));
+        events::log_error(root, &format!("main session compaction write failed: {}", redact(&e, 160)));
         false
     })
 }
@@ -703,7 +703,7 @@ pub fn get_main_session(root: &Path) -> Result<Http> {
 pub fn append_main_event(root: &Path, input: MainEventInput) -> Result<bool> {
     let kind = input.kind.trim().to_string();
     let Some(_io_lock) = main_io_lock(root, 5.0)? else {
-        events::log(root, &format!("main session event dropped (io lock timeout): kind={kind}"));
+        events::log_warn(root, &format!("main session event dropped (io lock timeout): kind={kind}"));
         return Ok(false);
     };
     let now_iso = iso_now();
@@ -804,7 +804,7 @@ fn select_new_triage<'a>(cands: &'a [TriageCandidate], posted: &HashSet<String>)
 pub fn append_triage_events(root: &Path, date: &str, cands: &[TriageCandidate]) -> Result<usize> {
     if cands.is_empty() { return Ok(0); }
     let Some(_io_lock) = main_io_lock(root, 5.0)? else {
-        events::log(root, "main session triage events dropped (io lock timeout)");
+        events::log_warn(root, "main session triage events dropped (io lock timeout)");
         return Ok(0);
     };
     let now_iso = iso_now();
@@ -1594,7 +1594,7 @@ fn maybe_auto_start(root: &Path, session_id: &str, prop: ActionProposal, wants_s
     let body = json!({"confirm": true, "domain": prop.domain, "id": prop.id, "expected_hash": prop.content_hash});
     let updated = match proposals::approve_session(root, &body) {
         Ok((_, out)) => serde_json::from_value::<ActionProposal>(out["proposal"].clone()).ok(),
-        Err(e) => { events::log(root, &format!("Ask Zeno session auto-start failed: {}", redact(&e, 160))); None }
+        Err(e) => { events::log_error(root, &format!("Ask Zeno session auto-start failed: {}", redact(&e, 160))); None }
     };
     let prop = updated.unwrap_or(prop);
     record_chat_action(root, session_id, &prop.domain, prop.todo_id.as_deref().unwrap_or(""), &prop.payload.title, &format!("session_start:{}", prop.status), "ask_zeno");
@@ -2864,12 +2864,12 @@ fn run_task_runner_chat(
             let (clean_text, cli_specs, cli_groups) = extract_cli_blocks(&providers::redact_secrets(raw_text));
             for spec in cli_specs {
                 if let Err(e) = create_and_emit_proposal(root, ctx, st, &spec, emit) && ctx.webhook_turn {
-                    events::log(root, &format!("Ask Zeno webhook task card rejected: {}", redact(&e, 160)));
+                    events::log_error(root, &format!("Ask Zeno webhook task card rejected: {}", redact(&e, 160)));
                 }
             }
             for spec in cli_groups {
                 if let Err(e) = create_and_emit_group(root, ctx, st, &spec, emit) {
-                    events::log(root, &format!("Ask Zeno task group rejected: {}", redact(&e, 160)));
+                    events::log_error(root, &format!("Ask Zeno task group rejected: {}", redact(&e, 160)));
                 }
             }
             st.final_text = clean_text;
@@ -3075,12 +3075,12 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
             let (cli_specs, cli_groups) = if stop() { st.cancelled = true; (vec![], vec![]) } else { (cli_specs, cli_groups) };
             for spec in cli_specs {
                 if let Err(e) = create_and_emit_proposal(root, ctx, st, &spec, emit) && ctx.webhook_turn {
-                    events::log(root, &format!("Ask Zeno webhook task card rejected: {}", redact(&e, 160)));
+                    events::log_error(root, &format!("Ask Zeno webhook task card rejected: {}", redact(&e, 160)));
                 }
             }
             for spec in cli_groups {
                 if let Err(e) = create_and_emit_group(root, ctx, st, &spec, emit) {
-                    events::log(root, &format!("Ask Zeno task group rejected: {}", redact(&e, 160)));
+                    events::log_error(root, &format!("Ask Zeno task group rejected: {}", redact(&e, 160)));
                 }
             }
             // With steers the reply is what the owner watched stream (steer offsets point into it); the `result` text
@@ -3175,7 +3175,7 @@ fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, emit: &mut dy
     let (compaction_due, persisted) = if ctx.is_main {
         let records: Vec<ChatRecord> = std::iter::once(user_rec).chain(steer_recs).chain([assistant_rec]).collect();
         let result = persist_main_turn(root, &records, ctx.session.engine_pref.as_ref(), effective_native.as_ref(), &ts, || ctx.run_cancel.is_deleted()).map_err(|e| {
-            events::log(root, &format!("Ask Zeno main session save failed: {e}"));
+            events::log_error(root, &format!("Ask Zeno main session save failed: {e}"));
             TurnError(json!({"ok": false, "code": "main_save_failed", "error": e, "session_id": ctx.session_id, "full_text": reply_text}))
         }).map(|due| (due, true))?;
         sweep_main_attachments(root);
@@ -3300,7 +3300,7 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
     // The owner's message is citable evidence (`chat:<session>:<turn>`) while the turn runs, before it is persisted.
     // A follow-up turn's text is a server template, not the owner's words.
     let _turn = ctx.followup.is_none().then(|| crate::evidence::begin_chat_turn(root, &ctx.session_id, &ctx.domain, &ctx.origin_channel, &providers::redact_secrets(&ctx.user_msg))
-        .map_err(|e| events::log(root, &format!("Ask Zeno: in-flight turn marker failed: {e}"))).ok()).flatten();
+        .map_err(|e| events::log_warn(root, &format!("Ask Zeno: in-flight turn marker failed: {e}"))).ok()).flatten();
     // Interactive owner turns may start chat sub-agents; the guard unregisters the turn however it ends.
     let spawn = (launch.interactive && !launch.no_spawn).then(|| chat_spawns::register(chat_spawns::TurnBinding {
         session_id: ctx.session_id.clone(), run_id: log.run_id.clone(), domain: ctx.domain.clone(),
@@ -3425,7 +3425,7 @@ pub(crate) fn dispatch_next_queued(root: &Path, sid: &str) -> Dispatch {
     let started = drive(root, &body, &ticket, launch, &mut |ev, pl| if ev == "error" { early_error = Some(pl); });
     drop(permit);
     if started.is_none() {
-        events::log(root, &format!("Ask Zeno queue: queued message could not start ({}); queue paused", redact(&s(&early_error.unwrap_or_default()["error"]), 160)));
+        events::log_error(root, &format!("Ask Zeno queue: queued message could not start ({}); queue paused", redact(&s(&early_error.unwrap_or_default()["error"]), 160)));
         chat_queue::requeue_failed(root, sid, item);
     }
     Dispatch::Ran

@@ -93,6 +93,22 @@ export function workspaceAllowed(conn: ConnectionDraft, workspace: DomainId, all
 export const isConnectionDirty = (c: ConnectionDraft, saved: ConnectionDraft | undefined) =>
   !saved || stableStringify(c) !== stableStringify(saved);
 
+const isBlankConfigValue = (v: unknown) =>
+  v === undefined || v === null || (typeof v === "string" && !v.trim()) || (Array.isArray(v) && v.length === 0);
+
+/** Whether a freshly added connection still matches its initial baseline (treating blank inputs as empty). */
+export function isUntouchedConnection(c: ConnectionDraft, baseline: ConnectionDraft): boolean {
+  if (c.id !== baseline.id || c.kind !== baseline.kind || c.workspace !== baseline.workspace) return false;
+  if (c.label.trim() !== baseline.label.trim()) return false;
+  const keys = new Set([...Object.keys(baseline.config), ...Object.keys(c.config)]);
+  for (const k of keys) {
+    const a = baseline.config[k], b = c.config[k];
+    if (isBlankConfigValue(a) && isBlankConfigValue(b)) continue;
+    if (stableStringify(a) !== stableStringify(b)) return false;
+  }
+  return true;
+}
+
 /** Keyed by position, so the saved copy and the draft made from the same config match; the path being edited is the one
  *  written in the file, not the resolved one. */
 export const reposFromConfig = (repos: RepoConfig[]): RepoDraft[] => repos.map((r, i) => ({

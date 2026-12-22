@@ -8,9 +8,12 @@ const LOGO_SVG =
 const escapeHtml = (text: string) =>
   text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
-export function buildLoadingDataUrl(locale: Locale, title: string, subtitle: string): string {
+export function buildLoadingDataUrl(locale: Locale, title: string, subtitle: string, isDark = false): string {
+  const bg = isDark ? "#0f1014" : "#f2f2f5";
+  const fg = isDark ? "#f2f3f7" : "#17171a";
+  const muted = isDark ? "#989db0" : "#71717a";
   return `data:text/html;charset=utf-8,${encodeURIComponent(
-    `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#f2f2f5;color:#17171a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-app-region:drag;user-select:none;}.box{text-align:center;max-width:380px;padding:24px;}.badge{width:44px;height:44px;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;}h1{font-size:16px;margin:0 0 6px;font-weight:600;}p{font-size:13px;color:#71717a;margin:0;line-height:1.5;}</style></head><body><div class="box"><div class="badge">${LOGO_SVG}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(subtitle)}</p></div></body></html>`,
+    `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:${bg};color:${fg};font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-app-region:drag;user-select:none;}.box{text-align:center;max-width:380px;padding:24px;}.badge{width:44px;height:44px;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;}h1{font-size:16px;margin:0 0 6px;font-weight:600;}p{font-size:13px;color:${muted};margin:0;line-height:1.5;}</style></head><body><div class="box"><div class="badge">${LOGO_SVG}</div><h1>${escapeHtml(title)}</h1><p>${escapeHtml(subtitle)}</p></div></body></html>`,
   )}`;
 }
 

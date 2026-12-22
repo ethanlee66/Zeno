@@ -4,6 +4,7 @@ use crate::{
     overview, rules, sources,
     todos::{normalize_external_ref, parse_tags, valid_tag},
     util::{self, Result, s},
+    wechat_policy::{Policy, policy_path},
 };
 use chrono::{Duration, Local};
 use serde_json::{Value, json};
@@ -255,6 +256,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
                 "now": util::iso_now(), "last_sync_at": sync.get("last_sync_at").cloned().unwrap_or(json!("")),
                 "sources": object(&sync["sources"]), "daily_increments": object(&sync["daily_increments"]),
                 "wechat_vault": {"ready": vault["ready"], "state": vault["state"], "message": vault["message"], "snapshot_synced_at": vault["snapshot_synced_at"], "snapshot_wal_frames": vault["snapshot_wal_frames"]},
+                "wechat_plugin": crate::wechat_api::plugin_status(&api.root),
                 "open_todos": counts, "last_prescreen_at": events.get("last_prescreen_at").cloned().unwrap_or(json!("")),
                 "last_prescreen_result": events.get("last_prescreen_result").cloned().unwrap_or(json!("")), "web_console_url": "http://127.0.0.1:3721",
             }))
@@ -329,7 +331,7 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
 fn message_context(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     let id = s(&args["id"]).trim().to_string();
     if id.is_empty() {
-        return Ok(error("id 必填（如 wx3:... / om_... / mail:... / wecom:... / dingtalk:...）"));
+        return Ok(error("id 必填（如 wx3:... / wx4:... / om_... / mail:... / wecom:... / dingtalk:...）"));
     }
     match crate::context::Context::new(&api.root).query(date(), domain, &id) {
         Ok((200, mut doc)) => {
@@ -1233,7 +1235,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
             let served: Vec<(String, String)> = wechat_messages.iter().chain(array(&collectors["feishu"]["messages"]).iter()).chain(array(&collectors["wecom"]["events"]).iter()).chain(mail_served.iter())
                 .map(|r| s(&r["id"])).filter(|id| !id.is_empty()).map(|id| (id, domain.to_string())).collect();
             if let Err(e) = crate::triage_ledger::record_served(&api.root, &event, &served) {
-                crate::events::log(&api.root, &format!("Triage ledger: recording served ids failed: {e}"));
+                crate::events::log_error(&api.root, &format!("Triage ledger: recording served ids failed: {e}"));
             }
         }
     }
@@ -1282,6 +1284,7 @@ fn triage_event(api: &Api, domain: &str, args: &Value) -> Option<String> {
 fn search(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     let (keyword, chat) = (s(&args["keyword"]).trim().to_string(), s(&args["chat"]).trim().to_string());
     if keyword.is_empty() && chat.is_empty() { return Ok(error("keyword 和 chat 至少需要提供一个")); }
+    if crate::wechat_api::plugin_enabled(&api.root) { return search_collected(api, domain, args, &keyword, &chat); }
     let buckets = rules::load(&api.root)?;
     if buckets["buckets"].as_object().is_none_or(|b| b.is_empty()) {
         return Ok(error("inbox/wechat/buckets.json 缺失或无效，无法按域隔离搜索结果"));
@@ -1323,6 +1326,33 @@ fn search(api: &Api, domain: &str, args: &Value) -> Result<Value> {
         "ok": true, "domain": domain, "keyword": keyword,
         "isolation_note": crate::prompts::text(crate::runtime::locale(&api.root), "mcp.wechat_isolation"),
         "count": kept.len(), "messages": kept,
+    });
+    if !chat.is_empty() { out["chat"] = json!(chat); }
+    Ok(out)
+}
+
+/// `zeno_search_wechat` with a collector plugin: there is no snapshot to query, so it searches the messages Zeno has
+/// already collected for this domain (indexed rows carry their domain).
+fn search_collected(api: &Api, domain: &str, args: &Value, keyword: &str, chat: &str) -> Result<Value> {
+    let (limit, since) = (number(args, "limit", 30, 1, 80)?, s_or(args, "since", "30d"));
+    // The rules collection applies (chat name and id, allow list included), so that tightening them also hides what was
+    // collected before.
+    let rules = rules::compile_for(&api.root, &rules::load(&api.root)?)?;
+    let chats = Policy::load(&policy_path(&api.root))?.compile();
+    let visible = |m: &crate::search::IndexedMessage| {
+        let (denied, mention_only) = chats.access(&[&m.chat, &m.chat_id]);
+        (!denied || mention_only) && rules.ignored(&m.chat).is_ok_and(|p| p.is_none())
+    };
+    let mut kept = crate::search::collected_wechat(&api.root, domain, keyword, chat, &since, limit, visible)?;
+    if keyword.is_empty() { kept.reverse(); }
+    let messages: Vec<Value> = kept.iter().map(|m| json!({
+        "id": m.doc_id.strip_prefix("wechat:").unwrap_or(&m.doc_id), "timestamp": m.ts, "chat_name": m.chat, "sender": m.sender,
+        "direction": m.direction, "content": m.body,
+    })).collect();
+    let mut out = json!({
+        "ok": true, "domain": domain, "keyword": keyword, "count": messages.len(), "messages": messages,
+        "isolation_note": crate::prompts::text(crate::runtime::locale(&api.root), "mcp.wechat_isolation"),
+        "note": crate::prompts::text(crate::runtime::locale(&api.root), "mcp.wechat_collected_only"),
     });
     if !chat.is_empty() { out["chat"] = json!(chat); }
     Ok(out)

@@ -32,26 +32,30 @@ pub fn message_domain(reg: &Domains, raw: &Value) -> Option<String> {
     if !util::present(raw) { Some(default_domain(reg).into()) } else { reg.message_domain(&s(raw)) }
 }
 pub fn redact(raw: &str, limit: usize) -> String {
-    let mut out = raw.to_string();
-    for (pat, rep) in [
-        (r#"(https?://[^/\s\"'<>]+)/(?!<redacted>)[^\s\"'<>]*"#, "$1/<redacted>"),
-        (r#"hooks/[^\s\"'<>?#]+"#, "hooks/<redacted>"),
-        (r"(?i)\b(bearer|token|basic)\s+[A-Za-z0-9._~+/=-]{8,}", "$1 <redacted>"),
-        (r#"(?i)((?:access_|api_|refresh_)?(?:token|key|secret|sig|signature|password|passwd|auth)[\"']?\s*[=:]\s*[\"']?)[^\s&\"',}]+"#, "$1<redacted>"),
-        (r"[A-Za-z0-9_\-]{32,}", "<redacted>"),
-    ] {
-        out = util::replace(pat, &out, rep);
-    }
-    out = util::clean(&out);
+    // URL paths first: the shared table's userinfo mask changes the host part.
+    let out = util::replace(r#"(https?://(?:<redacted>@)?[^/\s\"'<>]+)/(?!<redacted>)[^\s\"'<>]*"#, raw, "$1/<redacted>");
+    let out = util::replace(r"[A-Za-z0-9_\-]{32,}", &util::redact_secret_patterns(&out), "<redacted>");
+    let out = util::clean(&out);
     if out.chars().count() > limit { format!("{}...", out.chars().take(limit.saturating_sub(3)).collect::<String>()) } else { out }
 }
-pub fn log(root: &Path, message: &str) {
-    let line = format!("[{}] {message}", util::iso_now());
+/// `[<iso ts>] [info|warn|error] message`: the line format of `state/events.log` and every service's stderr log
+/// (`logs.rs` reads the level back from it).
+fn level_line(level: &str, message: &str) -> String { format!("[{}] [{level}] {message}", util::iso_now()) }
+/// A levelled line on stderr only, for binaries with no usable data root yet (or no longer).
+pub fn eprint(level: &str, message: &str) { eprintln!("{}", level_line(level, message)); }
+fn write_log(root: &Path, level: &str, message: &str) {
+    let line = level_line(level, message);
     eprintln!("{line}");
     let path = root.join("state/events.log");
     let _ = std::fs::create_dir_all(path.parent().unwrap());
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) { let _ = writeln!(f, "{line}"); }
 }
+/// Normal progress, owner actions, busy / deferred / coalesced work.
+pub fn log(root: &Path, message: &str) { write_log(root, "info", message) }
+/// Degraded: will retry, a fallback was used, something was dropped or skipped.
+pub fn log_warn(root: &Path, message: &str) { write_log(root, "warn", message) }
+/// Something the owner relies on did not complete.
+pub fn log_error(root: &Path, message: &str) { write_log(root, "error", message) }
 pub fn event_id(kind: &str, domain: &str, ids: impl IntoIterator<Item = String>) -> String {
     let ids: BTreeSet<_> = ids.into_iter().collect();
     util::sha256(format!("{kind}|{domain}|{}", ids.into_iter().collect::<Vec<_>>().join("\n")), 20)
@@ -93,8 +97,8 @@ pub(crate) fn update_state(root: &Path, f: impl FnOnce(&mut Value)) -> Result<()
 pub fn notify(root: &Path, message: &str, title: &str, subtitle: &str) {
     match runtime::supervisor("POST", "/notify", Some(&json!({"title": title, "subtitle": subtitle, "body": message})), 3) {
         Some(Ok((st, _))) if (200..300).contains(&st) => return,
-        Some(Ok((st, _))) => log(root, &format!("Supervisor notify failed: HTTP {st}")),
-        Some(Err(e)) => log(root, &format!("Supervisor notify failed: {}", redact(&e, 120))),
+        Some(Ok((st, _))) => log_warn(root, &format!("Supervisor notify failed: HTTP {st}")),
+        Some(Err(e)) => log_warn(root, &format!("Supervisor notify failed: {}", redact(&e, 120))),
         None => {}
     }
     if cfg!(target_os = "macos") {
@@ -103,7 +107,7 @@ pub fn notify(root: &Path, message: &str, title: &str, subtitle: &str) {
             "-e", "display notification (item 1 of argv) with title (item 2 of argv) subtitle (item 3 of argv)",
             "-e", "end run", "--", message, title, subtitle,
         ]), 5.0, None, None);
-        if out.code != 0 { log(root, &format!("Local notification failed: {}", redact(&out.stderr, 120))); }
+        if out.code != 0 { log_error(root, &format!("Local notification failed: {}", redact(&out.stderr, 120))); }
     }
 }
 pub fn dispatch(root: &Path, cfg: &Value, domain: &str, source: &str, summary: &Value, id: Option<&str>, dry: bool) -> bool {
@@ -125,7 +129,7 @@ pub(crate) fn harvest_and_enqueue(root: &Path, dry: bool) -> Option<Value> {
 fn harvest_and_enqueue_inner(root: &Path, dry: bool) -> Option<Value> {
     let h = match crate::proposals::harvest_finished_sessions(root, dry) {
         Ok(h) => h,
-        Err(e) => { log(root, &format!("Session harvest failed: {}", redact(&e, 160))); return None; }
+        Err(e) => { log_error(root, &format!("Session harvest failed: {}", redact(&e, 160))); return None; }
     };
     if !dry { after_harvest(root, array(&h["harvested"])); }
     Some(h)
@@ -193,7 +197,7 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
             res["attachments"] = crate::attachments::tick(root, options.dry_run);
             health::update(root, &cfg, None, None, None, false)?;
             if !options.dry_run && let Err(e) = crate::merge_watch::scan(root, false) {
-                log(root, &format!("Merge watch failed: {}", redact(&e, 160)));
+                log_error(root, &format!("Merge watch failed: {}", redact(&e, 160)));
             }
             return Ok(res);
         }
@@ -211,10 +215,10 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         match options.mode.as_str() { "watch" => guard.watch(), "catchup" => guard.catchup(), _ => guard.prescreen() }
     };
     if options.mode == "prescreen" {
-        if let Err(e) = reminders::check(root, Local::now().fixed_offset(), options.dry_run) { log(root, &format!("Due reminders failed: {}", redact(&e, 160))); }
+        if let Err(e) = reminders::check(root, Local::now().fixed_offset(), options.dry_run) { log_error(root, &format!("Due reminders failed: {}", redact(&e, 160))); }
     }
     if let Err(e) = health::update(root, &cfg, None, None, guard.sync_summary().as_ref(), !options.dry_run) {
-        log(root, &format!("Health update failed: {}", redact(&e, 160)));
+        log_error(root, &format!("Health update failed: {}", redact(&e, 160)));
     }
     result
 }

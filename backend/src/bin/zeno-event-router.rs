@@ -26,6 +26,6 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&doc).unwrap());
             if doc["ok"] == false { std::process::exit(1); }
         }
-        Err(e) => { eprintln!("zeno-event-router: {}", events::redact(&e, 300)); std::process::exit(2); }
+        Err(e) => { events::eprint("error", &format!("zeno-event-router: {}", events::redact(&e, 300))); std::process::exit(2); }
     }
 }

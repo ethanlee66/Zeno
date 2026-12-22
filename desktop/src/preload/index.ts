@@ -1,8 +1,11 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { DesktopTheme } from "../main/theme";
 import type { UpdateState } from "../main/updater";
 
 export type DesktopAction = "open-settings" | "open-updates";
 export type WindowControlAction = "minimize" | "maximize" | "close";
+export type { DesktopTheme };
+export interface DesktopThemeResult { ok: boolean; theme: DesktopTheme; isDark: boolean }
 export interface DesktopInfo {
   version: string; edition: "public" | "private"; platform: NodeJS.Platform; isPackaged: boolean; isFullScreen: boolean;
   shortcut: string; launchAtLogin: boolean; closeToTray: boolean; releaseWindowOnHide: boolean;
@@ -37,6 +40,7 @@ contextBridge.exposeInMainWorld("zenoDesktop", {
     ipcRenderer.invoke("zeno:pick-directory", opts),
   requestCalendarAccess: (): Promise<CalendarAccessResult> => ipcRenderer.invoke("zeno:calendar-request-access"),
   windowControl: (action: WindowControlAction): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:window-control", action),
+  setTheme: (theme: DesktopTheme): Promise<DesktopThemeResult> => ipcRenderer.invoke("zeno:set-theme", theme),
   getUpdateState: (): Promise<UpdateState> => ipcRenderer.invoke("zeno:update-get-state"),
   checkForUpdates: (): Promise<UpdateState> => ipcRenderer.invoke("zeno:update-check"),
   downloadUpdate: (): Promise<UpdateState> => ipcRenderer.invoke("zeno:update-download"),

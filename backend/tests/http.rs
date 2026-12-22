@@ -429,3 +429,43 @@ printf '{{"is_error":false,"result":"%s","num_turns":1}}\n' "$r"
     let foreign = s.raw(&format!("GET /api/chat/spawns?session_id={sid}&run_id={run_id} HTTP/1.1\r\nHost: evil.example:{}\r\nConnection: close\r\n\r\n", s.port));
     assert!(foreign.starts_with("HTTP/1.1 403"), "{foreign}");
 }
+
+#[test]
+fn logs_diagnostics_endpoints_whitelist_and_redact() {
+    let root = root();
+    let r = root.path();
+    std::fs::create_dir_all(r.join("state")).unwrap();
+    let now = util::iso_now();
+    std::fs::write(
+        r.join("state/events.log"),
+        format!("[{now}] [info] sync ok\n[{now}] [error] Bearer secret_token_xyz987654 failed\n[{now}] plain line failed\n"),
+    ).unwrap();
+    let s = Server::start(r);
+
+    let sources = s.get_json("/api/logs/sources");
+    assert_eq!(sources["ok"], true);
+    assert_eq!(sources["summary"], json!({"total_errors": 1, "total_warnings": 0, "window_days": 7}));
+    let events = &sources["sources"][0];
+    assert_eq!((&events["id"], &events["stream"], &events["daemon_key"], &events["error_count"]), (&json!("events"), &json!("out"), &Value::Null, &json!(1)));
+
+    let read = s.get_json("/api/logs/read?source=events&level=error");
+    assert_eq!(read["ok"], true);
+    assert_eq!((read["entries"].as_array().unwrap().len(), &read["counts"]), (1, &json!({"error": 1, "warn": 0})));
+    assert_eq!((&read["entries"][0]["line_no"], &read["entries"][0]["level"], &read["entries"][0]["hint"]), (&json!(2), &json!("error"), &json!(false)));
+    let plain = s.get_json("/api/logs/read?source=events&q=plain");
+    assert_eq!((&plain["entries"][0]["level"], &plain["entries"][0]["hint"]), (&Value::Null, &json!(true)));
+    let line = read["entries"][0]["text"].as_str().unwrap();
+    assert!(!line.contains("secret_token_xyz987654"), "secret leaked: {line}");
+
+    let all_err = s.get_json("/api/logs/read?source=all_errors");
+    assert_eq!(all_err["ok"], true);
+    assert_eq!(all_err["entries"].as_array().unwrap().len(), 1);
+
+    assert_eq!(s.get("/api/logs/read?source=../config/domains.json").status(), 400);
+    assert_eq!(s.get("/api/logs/read?source=events&level=fatal").status(), 400);
+
+    let bundle = s.get_json("/api/logs/bundle");
+    assert_eq!(bundle["ok"], true);
+    let md = bundle["markdown"].as_str().unwrap();
+    assert!(md.contains("# Zeno Diagnostics Bundle") && !md.contains("secret_token_xyz987654"));
+}

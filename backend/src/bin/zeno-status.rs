@@ -92,10 +92,15 @@ fn main() {
         "ok" => "●已就绪", "key_missing" => "○待配BYOK密钥", "key_invalid" => "✕密钥校验失败",
         "fda_required" => "○待开FDA", "ready_to_sync" => "◐待首次同步", "feature_disabled" => "仅队列投递", _ => state,
     };
+    let plugin = match wc["plugin_state"].as_str().unwrap_or("disabled") {
+        "disabled" => String::new(),
+        "ready" => format!(" | 采集插件 ●已就绪 (新增 +{})", num(wc, "plugin_new_count")),
+        st => format!(" | 采集插件 {}: {}", match st { "setup_required" => "○待你完成设置", "tool_missing" => "○缺少所需程序", _ => "✕异常" }, s(&wc["plugin_message"])),
+    };
     println!(
-        "[微信通道] {} | 本地快照 {vault} | 今日分流: {buckets}{}{}",
+        "[微信通道] {} | 本地快照 {vault}{plugin} | 今日分流: {buckets}{}{}",
         badge(wc["status"].as_str().unwrap_or("unknown")),
-        if wc["vault_backlog"] == true { " | ◐ 积压追赶中" } else { "" },
+        if wc["vault_backlog"] == true || wc["plugin_backlog"] == true { " | ◐ 积压追赶中" } else { "" },
         problems(wc)
     );
     let event = util::read_json(&a.root.join("state/event_state.json"));

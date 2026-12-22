@@ -6,7 +6,7 @@ import type {
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, SpawnChild,
   ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
-  TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatPatch, WechatRoutingEntry,
+  TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatPatch, WechatPluginCheck, WechatPluginInspection, WechatPluginInstalled, WechatRoutingEntry,
 } from "./types";
 import type { SessionEventsResponse } from "./sessionDetailTypes";
 import { getLocale, tr, type Messages } from "./i18n";
@@ -104,6 +104,31 @@ export const fetchMessageContext = (domain: DomainId, id: string) => get<Message
 export const fetchRules = () => get<RulesResponse>("/api/rules", undefined, "recentChats");
 export const classifyChat = (payload: { chat_name: string; content?: string }, signal?: AbortSignal) =>
   post<ClassifyResult>("/api/rules/classify", payload, "rulesTest", signal);
+export const fetchWechatPlugin = () => get<{ ok: boolean; installed: WechatPluginInstalled | null }>("/api/wechat/plugin", undefined, "wechatPlugin");
+/** Runs the installed collector plugin's self-check with unsaved options. */
+export const checkWechatPlugin = (options: Record<string, string>) =>
+  post<{ ok: boolean; check: WechatPluginCheck | null; error: string | null }>("/api/wechat/plugin/test", { options }, "wechatPlugin");
+export const uninstallWechatPlugin = () => post<{ ok: boolean; installed: null }>("/api/wechat/plugin/uninstall", {}, "wechatPlugin");
+/** Checks a plugin package without storing or running anything. */
+export const inspectWechatPlugin = (file: File) => uploadWechatPlugin<WechatPluginInspection>("/api/wechat/plugin/inspect", file);
+/** Installs the package the owner confirmed; `sha256` is the value the confirmation showed. */
+export const installWechatPlugin = (file: File, sha256: string) =>
+  uploadWechatPlugin<{ installed: WechatPluginInstalled; check: WechatPluginCheck }>(`/api/wechat/plugin/install?sha256=${encodeURIComponent(sha256)}`, file);
+
+async function uploadWechatPlugin<T>(url: string, file: File): Promise<T> {
+  const t = tr().wechat.plugin.drop;
+  let res: Response;
+  try {
+    res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+  } catch {
+    // The browser reads the file while sending. Moved or changed on disk since it was dropped, it can't be read any more.
+    const readable = await file.slice(0, 1).arrayBuffer().then(() => true, () => false);
+    throw new ApiError(readable ? t.unreachable : t.fileChanged, 0, null);
+  }
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) throw new ApiError(apiErrorText(data, res.status === 413 ? t.tooBig : tr().errors.http(res.status)), res.status, data);
+  return data as T;
+}
 export const fetchConfig = () => get<ConfigResponse>("/api/config", undefined, "config");
 
 export async function saveConfig(payload: {

@@ -81,7 +81,7 @@ fn worker(root: &Path, spec: &Spec, stop: &Stop, tx: &mpsc::SyncSender<(String, 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                log(root, &format!("Failed to start stream {}: {}", spec.key, redact(&e.to_string(), 160)));
+                log_warn(root, &format!("Failed to start stream {}: {}", spec.key, redact(&e.to_string(), 160)));
                 wait(backoff); backoff = (backoff * 2).min(600); continue;
             }
         };
@@ -102,17 +102,17 @@ fn worker(root: &Path, spec: &Spec, stop: &Stop, tx: &mpsc::SyncSender<(String, 
             match reader.by_ref().take(2 * 1024 * 1024 + 1).read_line(&mut line) { Ok(0) | Err(_) => break, _ => {} }
             // A line that raced the stop belongs to a workspace this stream has just left.
             if stop.stopped() { break; }
-            if line.len() > 2 * 1024 * 1024 { log(root, "Feishu event line exceeds 2 MiB; reconnecting"); break; }
+            if line.len() > 2 * 1024 * 1024 { log_warn(root, "Feishu event line exceeds 2 MiB; reconnecting"); break; }
             let Ok(raw) = serde_json::from_str::<Value>(line.trim()) else { continue };
             if !raw.is_object() { continue; }
             let record = json!({"received_at": util::iso_now(), "profile": spec.profile, "event_key": spec.key, "event": raw});
             if let Err(e) = util::append_jsonl(&spec.out.join(format!("events-{}.jsonl", date())), std::slice::from_ref(&record)) {
-                log(root, &format!("Event persistence failed: {}", redact(&e, 160)));
+                log_error(root, &format!("Event persistence failed: {}", redact(&e, 160)));
                 continue;
             }
             let event = json!({"event_key": spec.key, "received_at": record["received_at"], "id": id(&raw)});
             if tx.try_send((spec.domain.clone(), event)).is_err() {
-                log(root, "Feishu pending queue full; event retained in events JSONL");
+                log_warn(root, "Feishu pending queue full; event retained in events JSONL");
             }
         }
         drop(child.stdin.take());
@@ -121,7 +121,7 @@ fn worker(root: &Path, spec: &Spec, stop: &Stop, tx: &mpsc::SyncSender<(String, 
         let (status, stderr) = (child.wait().ok(), err.join().unwrap_or_default());
         if stop.stopped() { break; }
         if started.elapsed().as_secs() >= 300 { backoff = 3; }
-        log(root, &format!("Stream {} exited ({status:?}); retry in {backoff}s. {}", spec.key, redact(&stderr, 240)));
+        log_warn(root, &format!("Stream {} exited ({status:?}); retry in {backoff}s. {}", spec.key, redact(&stderr, 240)));
         wait(backoff);
         backoff = (backoff * 2).min(600);
     }
@@ -150,7 +150,7 @@ pub(crate) fn run_batched_loop(
                 let now = Instant::now();
                 let entry = pending.entry(domain).or_insert((vec![], now, now));
                 entry.0.push(event); entry.2 = now;
-            } else { log(root, &format!("{label} pending cap reached; event retained in events JSONL")); }
+            } else { log_warn(root, &format!("{label} pending cap reached; event retained in events JSONL")); }
         }
         let now = Instant::now();
         let ready: Vec<_> = pending.iter().filter(|(_, (_, f, l))| due(now, *f, *l, debounce, max_wait)).map(|(d, _)| d.clone()).collect();
@@ -166,7 +166,7 @@ pub(crate) fn run_batched_loop(
             batch.attempts += 1;
             if webhook(root, cfg, &batch.domain, event_kind, &json!({"event_types": keys, "count": batch.items.len()}), Some(&batch.id), dry) { continue; }
             if batch.attempts >= 3 {
-                log(root, &format!("{label} notification failed after 3 attempts (domain={}); events retained in JSONL", batch.domain));
+                log_error(root, &format!("{label} notification failed after 3 attempts (domain={}); events retained in JSONL", batch.domain));
                 continue;
             }
             batch.next = Instant::now() + debounce.max(Duration::from_secs(30)) * batch.attempts;
@@ -201,7 +201,7 @@ fn supervise(root: &Path, tx: &mpsc::SyncSender<(String, Value)>, poll: Duration
                     if stopped + started > 0 { log(root, &format!("Feishu streams: {} running ({started} started, {stopped} stopped)", running.len())); }
                 }
                 Err(e) => {
-                    if !unreadable { log(root, &format!("Feishu stream configuration is unreadable; keeping {} running stream(s): {}", running.len(), redact(&e, 200))); }
+                    if !unreadable { log_warn(root, &format!("Feishu stream configuration is unreadable; keeping {} running stream(s): {}", running.len(), redact(&e, 200))); }
                     unreadable = true;
                 }
             }
@@ -301,7 +301,9 @@ mod tests {
             until("first events", &|| inbox("work") > 0);
             assert!(util::read_text(&r.join("args")).unwrap().starts_with("--profile corp event consume im.message.receive_v1 --as bot"));
             // An unreadable configuration keeps the stream running and is logged once.
-            std::fs::write(r.join("config/sources.json"), "{ nope").unwrap();
+            // Swapped in whole: a poll that hits a half-written, still empty file would read it as "no streams".
+            std::fs::write(r.join("config/sources.broken"), "{ nope").unwrap();
+            std::fs::rename(r.join("config/sources.broken"), r.join("config/sources.json")).unwrap();
             until("unreadable config logged", &|| log_text().contains("unreadable"));
             let n = inbox("work");
             until("still streaming", &|| inbox("work") > n + 3);

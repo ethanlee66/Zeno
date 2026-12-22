@@ -42,14 +42,36 @@ function resolveTheme(mode: ThemeMode): "light" | "dark" {
   return "light";
 }
 
-export function applyAppearancePrefs(prefs: AppearancePrefs): void {
+function applyResolvedTheme(resolved: "light" | "dark", prefs: AppearancePrefs): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  const resolved = resolveTheme(prefs.theme);
   root.dataset.theme = resolved;
   root.dataset.accent = prefs.accent;
   root.dataset.density = prefs.density;
   root.style.colorScheme = resolved;
+}
+
+let lastSyncedDesktopTheme: ThemeMode | null = null;
+
+function syncDesktopTheme(mode: ThemeMode): void {
+  if (typeof window === "undefined") return;
+  const setDesktopTheme = window.zenoDesktop?.setTheme;
+  if (!setDesktopTheme || lastSyncedDesktopTheme === mode) return;
+  lastSyncedDesktopTheme = mode;
+  void setDesktopTheme(mode)
+    .then((res) => {
+      if (res?.ok && currentPrefs.theme === "system") {
+        applyResolvedTheme(res.isDark ? "dark" : "light", currentPrefs);
+      }
+    })
+    .catch(() => {
+      if (lastSyncedDesktopTheme === mode) lastSyncedDesktopTheme = null;
+    });
+}
+
+export function applyAppearancePrefs(prefs: AppearancePrefs): void {
+  applyResolvedTheme(resolveTheme(prefs.theme), prefs);
+  syncDesktopTheme(prefs.theme);
 }
 
 type Listener = (next: AppearancePrefs) => void;

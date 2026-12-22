@@ -668,7 +668,7 @@ fn summarize(root: &Path, g: &TaskGroup, cards: &[ActionProposal], states: &[Chi
                 let text = clip(providers::redact_secrets(&resp.text).trim(), SUMMARY_MAX_CHARS);
                 if !text.is_empty() { return (text, "fast_brain"); }
             }
-            Err(e) => events::log(root, &format!("Task group summary: Fast Brain failed, using the fallback (group_id={}): {}", g.id, events::redact(&e, 160))),
+            Err(e) => events::log_warn(root, &format!("Task group summary: Fast Brain failed, using the fallback (group_id={}): {}", g.id, events::redact(&e, 160))),
         }
     }
     (fallback_summary(root, g, cards, states), "fallback")
@@ -766,7 +766,8 @@ fn start_review(root: &Path, g: &mut TaskGroup, cards: &[ActionProposal]) {
         Ok((_, out)) => { g.review_state = Some("start_failed".into()); g.review_error = Some(events::redact(&s(&out["error"]), 300)); }
         Err(e) => { g.review_state = Some("start_failed".into()); g.review_error = Some(events::redact(&e, 300)); }
     }
-    events::log(root, &format!("Task group review card {} (domain={}, group_id={}, inputs={})", g.review_state.as_deref().unwrap_or("-"), g.domain, g.id, inputs.len()));
+    let log = if g.review_error.is_some() { events::log_error } else { events::log };
+    log(root, &format!("Task group review card {} (domain={}, group_id={}, inputs={})", g.review_state.as_deref().unwrap_or("-"), g.domain, g.id, inputs.len()));
 }
 
 /// The finished review card's status and delivery are appended to the group summary (and the todo artifact).

@@ -439,6 +439,45 @@
   color: var(--terminal-text);
 }
 
+.zeno-terminal-row-error {
+  background-color: rgb(244 63 94 / 0.14);
+  border-left: 2px solid #fb7185;
+  color: #fecdd3;
+}
+
+.zeno-terminal-row-warn {
+  background-color: rgb(245 158 11 / 0.12);
+  border-left: 2px solid #fbbf24;
+  color: #fde68a;
+}
+
+.zeno-terminal-row-hint {
+  border-left: 2px solid rgb(251 191 36 / 0.35);
+  color: var(--terminal-text);
+}
+
+.zeno-terminal-row-info {
+  border-left: 2px solid transparent;
+  color: var(--terminal-text);
+}
+
+.zeno-terminal-row-error:hover,
+.zeno-terminal-row-warn:hover,
+.zeno-terminal-row-hint:hover,
+.zeno-terminal-row-info:hover {
+  background-color: rgb(255 255 255 / 0.06);
+}
+
+.zeno-terminal-tag {
+  background-color: rgb(255 255 255 / 0.12);
+  color: #e4e7f2;
+}
+
+.zeno-terminal-btn-active {
+  background-color: rgb(255 255 255 / 0.14);
+  color: #f8f9fc;
+}
+
 .zeno-queue-row-wrap {
   margin-bottom: var(--queue-row-mb);
 }

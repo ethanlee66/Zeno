@@ -97,7 +97,7 @@ pub fn run_daemon(root: &Path, dry: bool) -> Result<Value> {
     let cfg = load_config(root);
     if cfg.enabled {
         if let Some(reason) = profile_conflict(root, &cfg.feishu.profile) {
-            events::log(root, &format!("Feishu private bot refused to start: {reason}"));
+            events::log_error(root, &format!("Feishu private bot refused to start: {reason}"));
             return Ok(json!({"ok": false, "enabled": false, "config_invalid": true, "reason": reason}));
         }
     }
@@ -130,7 +130,7 @@ fn log_once(root: &Path, key: &str, message: &str) {
         *prev = message.to_string();
     } else { seen.push((key.to_string(), message.to_string())); }
     drop(seen);
-    events::log(root, message);
+    events::log_warn(root, message);
 }
 
 #[cfg(test)]
@@ -173,7 +173,7 @@ fn push_event(root: &Path, event: &str, domain: Option<&str>, idem: Option<&str>
         return;
     }
     if let Err(e) = feishu::FeishuTransport::new(root, &cfg.feishu.profile).send_card(&cfg.feishu.owner_open_id, &card, idem) {
-        events::log(root, &format!("Feishu bot {label} failed: {}", redact(&e, 180)));
+        events::log_error(root, &format!("Feishu bot {label} failed: {}", redact(&e, 180)));
     }
 }
 

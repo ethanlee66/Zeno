@@ -224,7 +224,7 @@ pub(crate) mod tests {
         use crate::prompts::{assert_zh_snapshot as snap, snapshot_root};
         let tmp = snapshot_root();
         let r = tmp.path();
-        let msg = |body: &str| search::IndexedMessage { ts: "2026-12-05 10:00".into(), chat: "研发群".into(), sender: "王大锤".into(), body: body.into(), doc_id: String::new(), domain: "work".into(), channel: "wechat".into(), direction: "in".into() };
+        let msg = |body: &str| search::IndexedMessage { ts: "2026-12-05 10:00".into(), chat: "研发群".into(), sender: "王大锤".into(), body: body.into(), doc_id: String::new(), domain: "work".into(), channel: "wechat".into(), direction: "in".into(), chat_id: String::new() };
         let ctx = DomainContext { sources: vec![msg("接口文档今天能给吗")], recent: vec![msg("上周的联调排期定了")], todo: Some("整理接口文档".into()), persona: Some("先结论后建议".into()), facts: vec!["接口文档周五前交付".into()] };
         snap("draft_compose", &build_prompt(Locale::ZhCn, "工作", &input("work", "今天下班前给", &["wx3:w1"]), &ctx), Some(r));
         let mut feishu = input("work", "收到", &[]);
@@ -237,7 +237,7 @@ pub(crate) mod tests {
         use crate::prompts::{assert_en as en, en_root};
         let tmp = en_root();
         let r = tmp.path();
-        let msg = |body: &str| search::IndexedMessage { ts: "2026-12-05 10:00".into(), chat: "dev".into(), sender: "Bob".into(), body: body.into(), doc_id: String::new(), domain: "work".into(), channel: "wechat".into(), direction: "in".into() };
+        let msg = |body: &str| search::IndexedMessage { ts: "2026-12-05 10:00".into(), chat: "dev".into(), sender: "Bob".into(), body: body.into(), doc_id: String::new(), domain: "work".into(), channel: "wechat".into(), direction: "in".into(), chat_id: String::new() };
         let ctx = DomainContext { sources: vec![msg("docs today?")], recent: vec![msg("schedule set")], todo: Some("write docs".into()), persona: Some("brief".into()), facts: vec!["docs due Friday".into()] };
         let mut draft = input("work", "today before 6pm", &["wx3:w1"]);
         draft.to = "Bob".into();

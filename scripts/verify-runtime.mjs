@@ -545,7 +545,13 @@ async function main() {
     assert(engRes.status === 200 && engRes.json.ok === true && Array.isArray(engRes.json.catalog?.all_providers), "GET /api/chat/engines failed");
     const schedRes = await fetchJson(baseUrl, "/api/schedules");
     assert(schedRes.status === 200 && schedRes.json.ok === true && typeof schedRes.json.schedules === "object", "GET /api/schedules failed");
-    record("GET /api/proposals, /api/chat/*, /api/schedules", `proposals=${propRes.json.proposals.length}, engines=${engRes.json.catalog.all_providers.length}`);
+    const logSrcRes = await fetchJson(baseUrl, "/api/logs/sources");
+    assert(logSrcRes.status === 200 && logSrcRes.json.ok === true && Array.isArray(logSrcRes.json.sources), "GET /api/logs/sources failed");
+    const logReadRes = await fetchJson(baseUrl, "/api/logs/read?source=events");
+    assert(logReadRes.status === 200 && logReadRes.json.ok === true && Array.isArray(logReadRes.json.entries), "GET /api/logs/read failed");
+    const logBundleRes = await fetchJson(baseUrl, "/api/logs/bundle");
+    assert(logBundleRes.status === 200 && logBundleRes.json.ok === true && typeof logBundleRes.json.markdown === "string", "GET /api/logs/bundle failed");
+    record("GET /api/proposals, /api/chat/*, /api/schedules, /api/logs/*", `proposals=${propRes.json.proposals.length}, engines=${engRes.json.catalog.all_providers.length}, log_sources=${logSrcRes.json.sources.length}`);
 
     // 8. Optional headless browser verification
     if (opts.browserMode !== "off") {

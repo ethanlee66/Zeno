@@ -42,16 +42,38 @@ export function setPath(obj: WechatConfig, key: string, value: unknown): WechatC
   next[h] = sub;
   return next;
 }
-/** Console-editable WeChat fields; local-snapshot fields are hidden when the backend build lacks that feature. */
+/** Upper limits of the collector plugin numbers (docs/design/collector-plugins.md §2). */
+export const PLUGIN_MAX: Record<string, number> = { "plugin.lookback_hours_initial": 720, "plugin.max_messages_per_sync": 2000 };
+/** Plugin fields have console labels in both languages; schema labels are Chinese only. */
+export function pluginFieldLabel(f: WechatField): string {
+  const labels: Record<string, string> = tr().wechat.plugin.fields;
+  return labels[f.key.slice("plugin.".length)] ?? f.label;
+}
+/** Local snapshot and collector plugin both on: the server refuses to save that. */
+export const pluginConflict = (draft: WechatConfig): boolean => getPath(draft, "plugin.enabled") === true && getPath(draft, "wxvault3.enabled") === true;
+/** Console-editable WeChat fields. Without the local-snapshot feature only its switch stays (not rendered), so that a
+ *  leftover `true` can still be turned off when it blocks the collector plugin. */
 export const editableWechatFields = (fields: WechatField[] | undefined, vaultAvailable = true): WechatField[] =>
-  (fields ?? []).filter((f) => f.key !== "wxvault3.redaction_mode" && (vaultAvailable || !f.key.startsWith("wxvault3.")));
+  (fields ?? []).filter((f) => f.key !== "wxvault3.redaction_mode" && (vaultAvailable || !f.key.startsWith("wxvault3.") || f.key === "wxvault3.enabled"));
+/** Collector plugin options as compared, checked and saved: trimmed, without empty values, in a stable key order. */
+export function pluginOptions(cfg: WechatConfig): Record<string, string> {
+  const raw = getPath(cfg, "plugin.options");
+  const entries = Object.entries(isObj(raw) ? raw : {}).flatMap(([k, v]) => (typeof v === "string" && v.trim() ? [[k, v.trim()] as const] : []));
+  return Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+/** Field value for comparing and saving: text is trimmed; empty text, an empty list or an empty map counts as not set. */
+function fieldValue(f: WechatField, cfg: WechatConfig): unknown {
+  if (f.type === "string_map") { const map = pluginOptions(cfg); return Object.keys(map).length > 0 ? map : undefined; }
+  const raw = getPath(cfg, f.key), v = f.type === "string" && typeof raw === "string" ? raw.trim() : raw;
+  return (f.type === "string" && v === "") || (f.type === "string_list" && Array.isArray(v) && v.length === 0) ? undefined : v;
+}
 export const wechatDirty = (fields: WechatField[], base: WechatConfig, draft: WechatConfig): boolean =>
-  fields.some((f) => JSON.stringify(getPath(base, f.key)) !== JSON.stringify(getPath(draft, f.key)));
+  fields.some((f) => JSON.stringify(fieldValue(f, base)) !== JSON.stringify(fieldValue(f, draft)));
 export function wechatPatch(fields: WechatField[], base: WechatConfig, draft: WechatConfig): WechatPatch {
   const patch: WechatPatch = {};
   for (const f of fields) {
-    const after = getPath(draft, f.key);
-    if (JSON.stringify(getPath(base, f.key)) === JSON.stringify(after)) continue;
+    const after = fieldValue(f, draft);
+    if (JSON.stringify(fieldValue(f, base)) === JSON.stringify(after)) continue;
     const val = after === undefined ? (f.type === "enum" ? "" : null) : after, [h, t] = f.key.split(".", 2);
     patch[h] = t === undefined ? val : { ...((patch[h] as Record<string, unknown>) ?? {}), [t]: val };
   }
@@ -60,8 +82,12 @@ export function wechatPatch(fields: WechatField[], base: WechatConfig, draft: We
 export function wechatClientError(fields: WechatField[], draft: WechatConfig): { key: string; message: string } | null {
   for (const f of fields) {
     const v = getPath(draft, f.key);
-    if (v !== undefined && f.type === "int" && !(typeof v === "number" && Number.isInteger(v) && v > 0)) return { key: f.key, message: tr().wechat.routing.positiveInt(f.label) };
+    if (v === undefined || f.type !== "int") continue;
+    const label = f.key.startsWith("plugin.") ? pluginFieldLabel(f) : f.label, max = PLUGIN_MAX[f.key];
+    if (!(typeof v === "number" && Number.isInteger(v) && v > 0)) return { key: f.key, message: tr().wechat.routing.positiveInt(label) };
+    if (max !== undefined && v > max) return { key: f.key, message: tr().wechat.plugin.tooLarge(label, max) };
   }
+  if (pluginConflict(draft)) return { key: "plugin.enabled", message: tr().wechat.plugin.conflict };
   return null;
 }
 export const boolField = (fields: WechatField[], draft: WechatConfig, key: string): boolean => {

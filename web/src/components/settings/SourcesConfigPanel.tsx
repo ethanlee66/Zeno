@@ -20,7 +20,7 @@ import { ConfigLoadFallback, ConfigNotices } from "./ConfigNotices";
 import { AddSourceMenu, AddSourceMenuItem, ConnectionCard, ConnectionEditDialog, WorkspaceSelect } from "./ConnectionParts";
 import { revealInScroller } from "./formBits";
 import {
-  bucketsFromRouting, isConnectionDirty, isRepoDirty, newConnectionId, newRepo, newRoutingRule, pathName, sortRouting, workspaceAllowed,
+  bucketsFromRouting, isConnectionDirty, isRepoDirty, isUntouchedConnection, newConnectionId, newRepo, newRoutingRule, pathName, sortRouting, workspaceAllowed,
   type ConfigScope, type ConnectionDraft, type RepoDraft,
 } from "./model";
 import { RepoEditDialog, WorkspaceRepos } from "./RepoParts";
@@ -38,7 +38,7 @@ const domainCard = (id: DomainId) => `[data-domain-card="${CSS.escape(id)}"]`;
 const revealSoon = (selector: string) => window.setTimeout(() => revealInScroller(document.querySelector<HTMLElement>(selector)), 50);
 
 /** The one dialog that is open; a single value so two can never stack. */
-type OpenDialog = { kind: "connection"; id: string } | { kind: "workspace"; id: DomainId } | { kind: "repo"; key: string } | { kind: "merge"; id: DomainId } | { kind: "add" };
+type OpenDialog = { kind: "connection"; id: string; freshBaseline?: ConnectionDraft } | { kind: "workspace"; id: DomainId } | { kind: "repo"; key: string } | { kind: "merge"; id: DomainId } | { kind: "add" };
 
 /** Settings → 数据源: every connection, WeChat and Obsidian, plus (with isolated workspaces) one tab per workspace that
  *  shows only what belongs to it, including its local repositories. A single space sees the same page (with its
@@ -109,7 +109,15 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
       primary: !draft.connections.some((c) => c.kind === kind && c.workspace === ws && c.primary), config: newCollectorValue(schema[kind], !cliMissing),
     };
     edit((n) => { n.connections = [...n.connections, conn]; });
-    setDialog({ kind: "connection", id: conn.id });
+    setDialog({ kind: "connection", id: conn.id, freshBaseline: clone(conn) });
+  }
+
+  /** A freshly added connection closed before anything was entered leaves nothing behind. */
+  function closeConnection(c: ConnectionDraft) {
+    if (untouchedFreshId === c.id) {
+      edit((n) => { n.connections = n.connections.filter((x) => x.id !== c.id); });
+    }
+    setDialog(null);
   }
 
   /** Switch tabs by hand; "located" marks from an earlier jump would otherwise scroll again when their editor remounts. */
@@ -265,18 +273,26 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
   }
 
   const editingConn = editingId ? draft.connections.find((c) => c.id === editingId) ?? null : null;
+  const untouchedFreshId = editingConn && !isSaved(editingConn) && dialog?.kind === "connection" && dialog.id === editingConn.id && dialog.freshBaseline && isUntouchedConnection(editingConn, dialog.freshBaseline) ? editingConn.id : null;
+  const listedConnections = untouchedFreshId ? draft.connections.filter((c) => c.id !== untouchedFreshId) : draft.connections;
   const editingDomain = dialog?.kind === "workspace" ? draft.domains.find((d) => d.id === dialog.id) ?? null : null;
   const tabDomain = scope === "all" ? null : draft.domains.find((d) => d.id === scope) ?? null;
   const tabSaved = tabDomain !== null && baselineIds.has(tabDomain.id);
-  const tabConnections = tabDomain ? draft.connections.filter((c) => c.workspace === tabDomain.id) : [];
+  const tabConnections = tabDomain ? listedConnections.filter((c) => c.workspace === tabDomain.id) : [];
   const editingRepo = dialog?.kind === "repo" ? draft.repos.find((r) => r.key === dialog.key) ?? null : null;
   const repoWorkspace = tabDomain ?? (multi ? null : draft.domains[0]);
   /** A save error that names no part of the draft; the open dialog shows it. */
   const generalError = saveError && !(saveError.connectionId || saveError.target || saveError.domainId || saveError.routingKey || saveError.repoKey) ? saveError : null;
   const routingError = saveError?.target === "routing" ? saveError : null;
 
+  const visibleConnections = tabDomain ? tabConnections : listedConnections;
   const addMenu = (
-    <AddSourceMenu open={addOpen} onOpenChange={setAddOpen} kinds={kinds} schema={schema} canAdd={(k) => targetWorkspace(k) !== null} onAdd={addConnection} disabled={saving}>
+    <AddSourceMenu
+      open={addOpen} onOpenChange={setAddOpen} kinds={kinds} schema={schema}
+      canAdd={(k) => targetWorkspace(k) !== null}
+      addedCount={(k) => visibleConnections.filter((c) => c.kind === k).length}
+      onAdd={addConnection} disabled={saving}
+    >
       {!tabDomain && (
         <>
           <AddSourceMenuItem onClick={() => { setAddOpen(false); setWechatExpanded(true); revealSoon("[data-wechat-source]"); }}><SourceIcon source="wechat" size={14} />{t.wechat}</AddSourceMenuItem>
@@ -297,8 +313,8 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
   // An unreadable sources file already shows its error above; "nothing connected" would be wrong then.
   const emptyConnections = (text: string) => (cfg.sources_error ? null : <div className="rounded-xl border border-dashed border-stone-300/90 px-4 py-5 text-center text-xs text-stone-500">{text}</div>);
   // Display order only: the draft keeps the saved order. Connections of an unknown workspace come last, still visible.
-  const groups = [...new Set([...draft.domains.map((d) => d.id), ...draft.connections.map((c) => c.workspace)])]
-    .map((id) => ({ id, domain: draft.domains.find((d) => d.id === id), list: draft.connections.filter((c) => c.workspace === id) })).filter((g) => g.list.length > 0);
+  const groups = [...new Set([...draft.domains.map((d) => d.id), ...listedConnections.map((c) => c.workspace)])]
+    .map((id) => ({ id, domain: draft.domains.find((d) => d.id === id), list: listedConnections.filter((c) => c.workspace === id) })).filter((g) => g.list.length > 0);
   const groupedConnections = groups.map(({ id, domain, list }) => (
     <section key={id} className="space-y-2">
       {domain ? (
@@ -325,7 +341,7 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
         <div className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{cfg.sources_error}</span></div>
       )}
       {!tabDomain && <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-stone-500">{t.total(draft.connections.length)}</span>
+        <span className="text-xs text-stone-500">{t.total(listedConnections.length)}</span>
         <div className="flex items-center gap-1.5">
           <Button variant="secondary" size="sm" onClick={() => void handleReload()}><RefreshCw className="h-3.5 w-3.5" />{td.reload}</Button>
           {addMenu}
@@ -349,7 +365,7 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
         />
       ) : (
       <>
-      {draft.connections.length === 0 ? emptyConnections(t.empty) : multi ? groupedConnections : connectionList(draft.connections)}
+      {listedConnections.length === 0 ? emptyConnections(t.empty) : multi ? groupedConnections : connectionList(listedConnections)}
 
       <WechatSourceCard
         schema={cfg.wechat_schema} vaultAvailable={vaultAvailable} draft={draft.wechat} onChange={(wechat) => edit((n) => { n.wechat = wechat; })}
@@ -358,7 +374,7 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
         routingDirty={dirty.routing} routingError={Boolean(routingError)}
         expanded={wechatExpanded} onExpandedChange={(open) => { setWechatExpanded(open); if (!open) setFocusPattern(null); }}
         tab={wechatTab} onTabChange={(tb) => { setWechatTab(tb); if (tb !== "privacy") setFocusPattern(null); if (tb !== "routing") setHighlightRule(null); }}
-        focusPattern={focusPattern} policyDirty={dirty.policy} wechatDirty={dirty.wechat}
+        focusPattern={focusPattern} policyDirty={dirty.policy} saved={cfg.wechat}
         error={saveError?.target === "wechat" ? saveError : null} confirm={confirm}
         testTool={(
           <WechatTestTool
@@ -392,12 +408,13 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
       {editingConn && (
         <ConnectionEditDialog
           conn={editingConn} saved={savedConnections.get(editingConn.id)} entry={schema[editingConn.kind]} isNew={!isSaved(editingConn)}
+          isUntouchedNew={untouchedFreshId === editingConn.id}
           isDirty={isConnectionDirty(editingConn, savedConnections.get(editingConn.id))} anyDirty={dirty.any} saving={saving}
           discovery={discovery} onRefreshDiscovery={() => void refreshDiscovery()}
           error={saveError?.connectionId === editingConn.id ? saveError : generalError}
           workspaceSelect={workspaceSelectFor(editingConn)}
           onChange={(next) => patchConn(editingConn.id, () => next)} onRemove={() => void removeConnection(editingConn)}
-          onSave={() => save()} onClose={() => setDialog(null)}
+          onSave={async () => { if (await save()) setDialog(null); }} onClose={() => closeConnection(editingConn)}
         />
       )}
       {editingDomain && (

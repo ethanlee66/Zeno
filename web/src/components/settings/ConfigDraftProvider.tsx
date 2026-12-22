@@ -104,6 +104,14 @@ function locateField(field: string | undefined, sent: { domains: ConfigDraft["do
   return {};
 }
 
+/** Tab of the WeChat card that shows a save error's field; undefined = no tab of its own (the card header or its error line). */
+function wechatErrorTab(field = ""): WechatTab | undefined {
+  if (field.startsWith("policy.")) return "privacy";
+  if (/^wechat\.plugin(\.|$)/.test(field)) return "plugin";
+  if (field.startsWith("wechat.") && field !== "wechat.enabled") return "advanced";
+  return undefined;
+}
+
 export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, children }: {
   onToast: ToastFn; onChanged?: () => void; onDirtyChange?: (dirty: boolean) => void; children: ReactNode;
 }) {
@@ -271,7 +279,8 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
       const e = patternError(kw);
       if (e) return { code: "invalid", message: td.err.denyEntry(kw, e), target: "wechat", field: "policy.deny_chats" };
     }
-    const wx = wechatClientError(wechatFields, d.wechat);
+    // Only when changed: it is not sent otherwise, and a hand-edited file must not block unrelated saves.
+    const wx = dirty.wechat ? wechatClientError(wechatFields, d.wechat) : null;
     return wx ? { code: "invalid", message: wx.message, target: "wechat", field: `wechat.${wx.key}` } : null;
   }
 
@@ -281,7 +290,7 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
     else if (err.connectionId) requestReveal({ kind: "connection", id: err.connectionId });
     else if (err.repoKey) requestReveal({ kind: "repos", workspace: draft?.repos.find((r) => r.key === err.repoKey)?.workspace ?? "", repoKey: err.repoKey });
     else if (err.target === "routing") requestReveal({ kind: "wechat", tab: "routing", routingKey: err.routingKey });
-    else if (err.target === "wechat") requestReveal({ kind: "wechat", tab: err.field?.startsWith("policy") ? "privacy" : "advanced" });
+    else if (err.target === "wechat") requestReveal({ kind: "wechat", tab: wechatErrorTab(err.field) });
   }
 
   async function save(confirmDefault = false, routingConfirmed = false): Promise<boolean> {
@@ -396,7 +405,7 @@ function fieldName(err: SaveError, schema: Record<string, CollectorSchemaEntry>,
 
 /** Sticky "unsaved" bar of the page; lists every pending change, whichever tab is open. */
 export function ConfigSaveBar() {
-  const { cfg, draft, dirty, saving, saveError, save, discard, reloadFromServer, requestReveal, setScope, savedConnections, savedRepos } = useConfigDraft();
+  const { cfg, draft, dirty, saving, saveError, save, discard, reloadFromServer, requestReveal, setScope, savedConnections, savedRepos, wechatFields } = useConfigDraft();
   const td = useT().settings.domains, tw = useT().settings.workspaces;
   if (!cfg || !draft || (!dirty.any && !saveError)) return null;
   const conn = saveError?.connectionId ? draft.connections.find((c) => c.id === saveError.connectionId) : undefined;
@@ -415,11 +424,16 @@ export function ConfigSaveBar() {
     const workspace = (changed ?? removed)?.workspace;
     if (workspace) requestReveal({ kind: "repos", workspace, repoKey: changed?.key });
   };
+  const dirtyWechatTab = (): WechatTab | undefined => {
+    const changed = wechatFields.filter((f) => f.key !== "enabled" && isWechatDirty([f], cfg.wechat, draft.wechat));
+    if (changed.length === 0) return undefined;
+    return changed.some((f) => f.key.startsWith("plugin.")) ? "plugin" : "advanced";
+  };
   const targets: Array<{ label: string; onClick: () => void }> = [
     ...(dirty.domains ? [{ label: td.dirty.domains, onClick: () => { const id = firstDirtyDomain(); if (id && draft.domains.some((d) => d.id === id)) requestReveal({ kind: "domain", id }); else setScope("all"); } }] : []),
     ...(dirty.connections ? [{ label: td.dirty.sources, onClick: () => { const id = firstDirtyConn(); if (id) requestReveal({ kind: "connection", id }); else setScope("all"); } }] : []),
     ...(dirty.repos ? [{ label: tw.tab.repos, onClick: revealDirtyRepo }] : []),
-    ...(dirty.wechat ? [{ label: td.dirty.wechat, onClick: () => requestReveal({ kind: "wechat", tab: "advanced" }) }] : []),
+    ...(dirty.wechat ? [{ label: td.dirty.wechat, onClick: () => requestReveal({ kind: "wechat", tab: dirtyWechatTab() }) }] : []),
     ...(dirty.routing ? [{ label: td.dirty.routing, onClick: () => requestReveal({ kind: "wechat", tab: "routing" }) }] : []),
     ...(dirty.policy ? [{ label: td.dirty.policy, onClick: () => requestReveal({ kind: "wechat", tab: "privacy" }) }] : []),
   ];

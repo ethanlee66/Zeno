@@ -503,7 +503,7 @@ pub fn fallback_triage(root: &Path, cfg: &BrainConfig, domain: &str, source: &st
     }
     let (sys, user_msg) = fallback_messages(root, source, domain, summary, &context_blocks)?;
     let res = complete_chat(root, fb, &sys, &[ChatTurnMessage::user(user_msg)], &[])?;
-    events::log(root, &format!("Fast Brain fallback succeeded (domain={domain}, source={source}, model={})", res.model));
+    events::log_warn(root, &format!("Fast Brain fallback succeeded (domain={domain}, source={source}, model={})", res.model));
     Ok((res.model, redact(&res.text, 240), res.usage))
 }
 

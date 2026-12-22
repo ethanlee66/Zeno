@@ -43,14 +43,14 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
     let mut backoff = 3u64;
     while !runtime::cancelled() {
         let Some(secret) = git::token(root, &spec.config) else {
-            log(root, &format!("WeCom stream ({}): missing Bot Secret in Keychain/env; retrying in 60s", spec.domain));
+            log_warn(root, &format!("WeCom stream ({}): missing Bot Secret in Keychain/env; retrying in 60s", spec.domain));
             stream::wait_cancelable(60);
             continue;
         };
         let mut ws = match WsClient::connect(&spec.ws_url, READ_POLL_TIMEOUT) {
             Ok(w) => w,
             Err(e) => {
-                log(root, &format!("WeCom stream ({}) connect failed: {}; retry in {backoff}s", spec.domain, redact(&e, 180)));
+                log_warn(root, &format!("WeCom stream ({}) connect failed: {}; retry in {backoff}s", spec.domain, redact(&e, 180)));
                 stream::wait_cancelable(backoff);
                 backoff = (backoff * 2).min(600);
                 continue;
@@ -59,7 +59,7 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
         if let Err((e, kind)) = ws.subscribe(&spec.bot_id, &secret) {
             ws.send_close();
             let sleep_for = if kind == "auth" { backoff.max(60) } else { backoff };
-            log(root, &format!("WeCom stream ({}) subscribe failed ({kind}): {}; retry in {sleep_for}s", spec.domain, redact(&e, 180)));
+            log_warn(root, &format!("WeCom stream ({}) subscribe failed ({kind}): {}; retry in {sleep_for}s", spec.domain, redact(&e, 180)));
             stream::wait_cancelable(sleep_for);
             backoff = (backoff * 2).min(600);
             continue;
@@ -70,7 +70,7 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
         while !runtime::cancelled() {
             if last_ping.elapsed() >= HEARTBEAT_INTERVAL {
                 if let Err(e) = ws.send_heartbeat() {
-                    log(root, &format!("WeCom stream ({}) heartbeat failed: {}", spec.domain, redact(&e, 160)));
+                    log_warn(root, &format!("WeCom stream ({}) heartbeat failed: {}", spec.domain, redact(&e, 160)));
                     break;
                 }
                 last_ping = Instant::now();
@@ -80,14 +80,14 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
                 Ok(Frame::Ping(p)) => { let _ = ws.send_pong(&p); }
                 Ok(Frame::Pong(_)) => {}
                 Ok(Frame::Close) => {
-                    log(root, &format!("WeCom stream ({}) closed by server", spec.domain));
+                    log_warn(root, &format!("WeCom stream ({}) closed by server", spec.domain));
                     break;
                 }
                 Ok(Frame::Text(text)) => {
                     let Ok(raw) = serde_json::from_str::<Value>(text.trim()) else { continue };
                     let Some(record) = wecom_ws::normalize_callback(&raw) else { continue };
                     if let Err(e) = util::append_jsonl(&spec.out.join(format!("events-{}.jsonl", date())), std::slice::from_ref(&record)) {
-                        log(root, &format!("WeCom event persistence failed: {}", redact(&e, 160)));
+                        log_error(root, &format!("WeCom event persistence failed: {}", redact(&e, 160)));
                         continue;
                     }
                     let summary = json!({
@@ -97,11 +97,11 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
                         "id": record["id"],
                     });
                     if tx.try_send((spec.domain.clone(), summary)).is_err() {
-                        log(root, "WeCom pending queue full; event retained in events JSONL");
+                        log_warn(root, "WeCom pending queue full; event retained in events JSONL");
                     }
                 }
                 Err(e) => {
-                    log(root, &format!("WeCom stream ({}) read error: {}", spec.domain, redact(&e, 160)));
+                    log_warn(root, &format!("WeCom stream ({}) read error: {}", spec.domain, redact(&e, 160)));
                     break;
                 }
             }
@@ -109,7 +109,7 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
         ws.send_close();
         if runtime::cancelled() { break; }
         if started.elapsed().as_secs() >= 300 { backoff = 3; }
-        log(root, &format!("WeCom stream ({}) disconnected; retry in {backoff}s", spec.domain));
+        log_warn(root, &format!("WeCom stream ({}) disconnected; retry in {backoff}s", spec.domain));
         stream::wait_cancelable(backoff);
         backoff = (backoff * 2).min(600);
     }

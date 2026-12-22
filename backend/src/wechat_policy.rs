@@ -5,6 +5,22 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 pub const REDACTION_MODES: [&str; 3] = ["none", "standard", "strict"];
+const REDACT_STANDARD: &[(&str, &str)] = &[
+    (r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{16,}", "${1}[REDACTED_TOKEN]"),
+    (r"\b(sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9\-_]{16,}|xox[baprs]-[A-Za-z0-9\-]{16,})\b", "[REDACTED_SECRET]"),
+    (r"\b[0-9a-fA-F]{64}\b", "[REDACTED_HEX64]"),
+    (r"(?i)([?&](?:token|key|secret|password|auth|sig|signature)=)[^&\s]+", "${1}[REDACTED]"),
+    (r#"(?i)((?:登录密码|初始密码|密码|password|passwd)\*?\*?\s*[：:]\s*`?)([^\s`"']{6,})(`?)"#, "${1}[REDACTED_PASSWORD]${3}"),
+    (r"(?<!\d)([1-9]\d{5})(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)", "${1}**********XXXX"),
+    (r"(?<!\d)(\d{4})\d{8,11}(\d{4})(?!\d)", "${1}********${2}"),
+    (r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)", "${1}****${2}"),
+    (r"\b([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b", "${1}***@${2}"),
+];
+const REDACT_STRICT: &[(&str, &str)] = &[
+    (r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "[REDACTED_IP]"),
+    (r"(?<!\d)\d{6,}(?!\d)", "[REDACTED_NUM]"),
+];
+
 const LIST_KEYS: [&str; 3] = ["deny_chats", "allow_chats", "mention_only_chats"];
 const BOOL_KEYS: [&str; 3] = ["ignore_official_accounts", "ignore_filehelper", "ignore_system_messages"];
 /// Policy keys the console may read and edit; everything else in the policy file stays private.
@@ -12,6 +28,37 @@ pub const POLICY_KEYS: [&str; 7] = [
     "deny_chats", "mention_only_chats", "allow_chats", "redaction_mode",
     "ignore_official_accounts", "ignore_filehelper", "ignore_system_messages",
 ];
+
+/// Message id prefixes of WeChat sources: `wx3:` (local snapshot) and `wx4:` (collector plugin).
+const ID_PREFIXES: [&str; 2] = ["wx3:", "wx4:"];
+/// Whether a source id names a WeChat message.
+pub fn is_wechat_id(id: &str) -> bool { ID_PREFIXES.iter().any(|p| id.starts_with(p)) }
+/// Whether a source id came from the collector plugin (there is no local file or snapshot row behind it).
+pub fn is_plugin_id(id: &str) -> bool { id.starts_with("wx4:") }
+pub fn is_filehelper(id: &str, name: &str) -> bool { id.eq_ignore_ascii_case("filehelper") || name.contains("文件传输助手") }
+
+/// Masks credentials, id numbers, phone numbers and mail addresses (`standard`), plus IPs and long numbers (`strict`).
+pub fn redact(text: &str, mode: &str) -> String {
+    if mode == "none" || text.is_empty() { return text.into(); }
+    let mut out = REDACT_STANDARD.iter().fold(text.to_string(), |acc, (p, r)| util::replace(p, &acc, r));
+    if mode == "strict" { out = REDACT_STRICT.iter().fold(out, |acc, (p, r)| util::replace(p, &acc, r)); }
+    out
+}
+/// `(at_me, at_all)` judged from the message text alone; `names` are the owner's names and aliases.
+pub fn text_mentions(text: &str, names: &[String]) -> (bool, bool) {
+    let lowered = text.to_lowercase();
+    let me = names.iter().filter(|n| !n.trim().is_empty()).any(|name| {
+        ["@", "＠"].iter().any(|at| {
+            let needle = format!("{at}{}", name.trim().to_lowercase());
+            lowered.match_indices(&needle).any(|(i, _)| {
+                lowered[i + needle.len()..].chars().next().is_none_or(|c| {
+                    c.is_whitespace() || "\u{2005}\u{2006}\u{a0},，.。:：;；!！?？、)）]】".contains(c)
+                })
+            })
+        })
+    });
+    (me, text.contains("@所有人") || text.contains("＠所有人"))
+}
 
 /// Built-in policy values used when the policy file omits a key.
 pub fn policy_defaults() -> Value {
@@ -64,18 +111,33 @@ impl Policy {
     }
     pub fn public(&self) -> Value { public_policy(&self.raw) }
     pub fn patterns(&self, key: &str) -> Vec<String> { self.raw[key].as_array().into_iter().flatten().map(s).collect() }
+    /// The chat lists compiled once, for judging many chats.
+    pub fn compile(&self) -> ChatRules {
+        let list = |key: &str| self.patterns(key).iter().map(|p| Pattern::compile(p).ok()).collect::<Option<Vec<_>>>()
+            .map(|l| l.into_iter().flatten().collect());
+        ChatRules { deny: list("deny_chats"), allow: list("allow_chats"), mention_only: list("mention_only_chats") }
+    }
     /// `(denied, mention_only)` for a chat known only by name; an invalid rule fails closed (denied).
-    pub fn name_access(&self, name: &str) -> (bool, bool) {
-        let any = |key: &str| -> Option<bool> {
-            for raw in self.patterns(key) {
-                if let Some(p) = Pattern::compile(&raw).ok()? { if p.matches(name).ok()? { return Some(true); } }
+    pub fn name_access(&self, name: &str) -> (bool, bool) { self.compile().access(&[name]) }
+}
+
+/// Compiled deny / allow / mention-only lists; `None` marks a list holding an invalid pattern.
+pub struct ChatRules { deny: Option<Vec<Pattern>>, allow: Option<Vec<Pattern>>, mention_only: Option<Vec<Pattern>> }
+impl ChatRules {
+    /// `(denied, mention_only)` for a chat known under several names (display name, chat id); an invalid rule fails
+    /// closed (denied).
+    pub fn access(&self, names: &[&str]) -> (bool, bool) {
+        let any = |list: &Option<Vec<Pattern>>| -> Option<bool> {
+            for p in list.as_ref()? {
+                for n in names.iter().filter(|n| !n.is_empty()) { if p.matches(n).ok()? { return Some(true); } }
             }
             Some(false)
         };
-        let (Some(denied), Some(allowed)) = (any("deny_chats"), any("allow_chats")) else { return (true, false) };
-        if !(denied || (!self.patterns("allow_chats").is_empty() && !allowed)) { return (false, false); }
-        (true, any("mention_only_chats") == Some(true))
+        let (Some(denied), Some(allowed)) = (any(&self.deny), any(&self.allow)) else { return (true, false) };
+        if !(denied || (self.allow.as_ref().is_some_and(|l| !l.is_empty()) && !allowed)) { return (false, false); }
+        (true, any(&self.mention_only) == Some(true))
     }
+    pub fn invalid(&self) -> bool { self.deny.is_none() || self.allow.is_none() || self.mention_only.is_none() }
 }
 
 /// Strictly validates a partial policy patch (whitelisted keys only) and merges it into the raw

@@ -359,7 +359,7 @@ pub fn dispatch(
         Ok(loaded) => loaded,
         Err(err) => {
             let clean = redact(&err, 160);
-            events::log(root, &format!("Brain config error: {clean}"));
+            events::log_error(root, &format!("Brain config error: {clean}"));
             let _ = health::update(root, events_cfg, Some(false), Some(&clean), None, !dry);
             return false;
         }
@@ -409,7 +409,7 @@ pub fn dispatch(
                 let _ = health::update(root, events_cfg, Some(true), None, None, true);
                 return true;
             }
-            Err(err) => events::log(root, &format!("Fast Brain fallback failed: {}", redact(&err, 160))),
+            Err(err) => events::log_error(root, &format!("Fast Brain fallback failed: {}", redact(&err, 160))),
         }
     }
     primary_ok
@@ -449,9 +449,9 @@ fn finalize_cli_run(
             if o.ok {
                 record_domain_run(root, domain, event_id);
                 let tok = if o.single_shot { format!(", in={}, out={}, cr={}", o.usage.input_tokens, o.usage.output_tokens, o.usage.cache_read_tokens) } else { String::new() };
-                events::log(root, &format!("Brain finished {tag}{} in {}s (domain={domain}, event_id={event_id}{tok}): {}", runner_label(cfg), o.duration_seconds, redact(&o.summary, 140)));
+                events::log(root, &format!("Brain finished {tag}{} in {}s (domain={domain}, event_id={event_id}{tok})", runner_label(cfg), o.duration_seconds));
             } else {
-                events::log(root, &format!("Brain failed {tag}{} in {}s (domain={domain}, event_id={event_id}): {}", runner_label(cfg), o.duration_seconds, o.error.as_deref().unwrap_or("unknown error")));
+                events::log_error(root, &format!("Brain failed {tag}{} in {}s (domain={domain}, event_id={event_id}): {}", runner_label(cfg), o.duration_seconds, o.error.as_deref().unwrap_or("unknown error")));
             }
             let _ = health::update(root, events_cfg, Some(o.ok), o.error.as_deref(), None, true);
             if o.ok { LocalCliOutcome::Ok } else { LocalCliOutcome::Failed }
@@ -463,7 +463,7 @@ fn finalize_cli_run(
                 "model": cfg.model, "effort": err_effort, "domain": domain, "source": source,
                 "ok": false, "duration_seconds": 0.0, "summary": "", "error": clean,
             }));
-            events::log(root, &format!("Brain {err_tag} ({}, domain={domain}): {clean}", runner_label(cfg)));
+            events::log_error(root, &format!("Brain {err_tag} ({}, domain={domain}): {clean}", runner_label(cfg)));
             let _ = health::update(root, events_cfg, Some(false), Some(&clean), None, true);
             LocalCliOutcome::Failed
         }
@@ -515,7 +515,7 @@ fn dispatch_local_cli(
     let triage_event = (crate::triage_ledger::is_triage_source(source) && crate::triage_ledger::enabled() && providers::tags_triage_run(cfg)).then_some(event_id);
     // Fail closed: an unbound agy patrol would reach every domain (single-domain) or chat-only tools through MCP.
     let Ok(binding) = RunBinding::acquire(root, cfg, bind_domain, triage_event) else {
-        events::log(root, &format!("Brain refused: could not write MCP run binding (domain={domain}, source={source}, event_id={event_id})"));
+        events::log_error(root, &format!("Brain refused: could not write MCP run binding (domain={domain}, source={source}, event_id={event_id})"));
         return LocalCliOutcome::Failed;
     };
 
@@ -523,7 +523,7 @@ fn dispatch_local_cli(
         Ok(p) => p,
         Err(err) => {
             let clean = redact(&err, 160);
-            events::log(root, &format!("Brain prompt build failed: {clean}"));
+            events::log_error(root, &format!("Brain prompt build failed: {clean}"));
             let _ = health::update(root, events_cfg, Some(false), Some(&clean), None, true);
             return LocalCliOutcome::Failed;
         }
@@ -536,7 +536,7 @@ fn dispatch_local_cli(
     if let Some(evt) = triage_event {
         if matches!(&outcome, Ok(res) if res.ok) {
             if let Err(e) = crate::triage_ledger::commit_served(root, evt) {
-                events::log(root, &format!("Triage ledger commit failed: {}", redact(&e, 160)));
+                events::log_error(root, &format!("Triage ledger commit failed: {}", redact(&e, 160)));
             }
         } else { let _ = crate::triage_ledger::discard_served(root, evt); }
     }

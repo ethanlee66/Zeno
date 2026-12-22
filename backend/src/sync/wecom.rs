@@ -369,8 +369,18 @@ pub fn recent_live_events(out: &Path, limit: usize) -> Vec<Value> {
 struct PartSpec {
     key: &'static str,
     args: Vec<String>,
+    fallbacks: Vec<Vec<String>>,
     allow_unsupported: bool,
     parse: fn(&Value, usize) -> Vec<Value>,
+}
+
+fn run_part(spec: &PartSpec, timeout: u64, runner: &(impl Fn(&[String], u64) -> CliResult + Sync)) -> CliResult {
+    let first = runner(&spec.args, timeout);
+    // Only a plain failure may come from arguments this CLI version does not know; the first error is the one reported.
+    match &first {
+        Err((kind, err)) if *kind == "other" && !is_unsupported_subcommand(err) => spec.fallbacks.iter().find_map(|alt| runner(alt, timeout).ok()).map_or(first, Ok),
+        _ => first,
+    }
 }
 
 pub fn sync(root: &Path, cfg: &Value, out: &Path) -> Result<Value> {
@@ -398,24 +408,35 @@ pub fn sync_with(
 
     let mut specs = Vec::<PartSpec>::new();
     if cfg_bool(cfg, "collect_todos", true) {
-        specs.push(PartSpec { key: "todos", args: runtime::strings(&["todo", "list", "--json", r#"{"status":0}"#]), allow_unsupported: false, parse: normalize_todos });
+        // Omit `status_filter` by default: `@wecom/cli` defaults to open (`proceed`) todos and avoids
+        // type mismatches across CLI versions (`status: 0` vs `status_filter: ["proceed"]`).
+        specs.push(PartSpec {
+            key: "todos",
+            args: runtime::strings(&["todo", "list"]),
+            fallbacks: vec![
+                runtime::strings(&["todo", "list", "--json", r#"{"status_filter":["proceed"]}"#]),
+                runtime::strings(&["todo", "list", "--json", r#"{"status":0}"#]),
+            ],
+            allow_unsupported: false,
+            parse: normalize_todos,
+        });
     }
     if cfg_bool(cfg, "collect_schedules", true) {
-        specs.push(PartSpec { key: "schedules", args: vec!["calendar".into(), "schedules".into(), "list".into(), "--json".into(), range_json.clone()], allow_unsupported: false, parse: normalize_schedules });
+        specs.push(PartSpec { key: "schedules", args: vec!["calendar".into(), "schedules".into(), "list".into(), "--json".into(), range_json.clone()], fallbacks: vec![], allow_unsupported: false, parse: normalize_schedules });
     }
     if cfg_bool(cfg, "collect_meetings", true) {
-        specs.push(PartSpec { key: "meetings", args: vec!["meeting".into(), "list".into(), "--json".into(), range_json.clone()], allow_unsupported: false, parse: normalize_meetings });
+        specs.push(PartSpec { key: "meetings", args: vec!["meeting".into(), "list".into(), "--json".into(), range_json.clone()], fallbacks: vec![], allow_unsupported: false, parse: normalize_meetings });
     }
     if cfg_bool(cfg, "collect_sessions", true) {
-        specs.push(PartSpec { key: "sessions", args: runtime::strings(&["message", "aibot", "sessions", "list"]), allow_unsupported: true, parse: normalize_sessions });
+        specs.push(PartSpec { key: "sessions", args: runtime::strings(&["message", "aibot", "sessions", "list"]), fallbacks: vec![], allow_unsupported: true, parse: normalize_sessions });
     }
     if cfg_bool(cfg, "collect_approvals", false) {
-        specs.push(PartSpec { key: "approvals", args: vec!["approval".into(), "list".into(), "--json".into(), range_json], allow_unsupported: true, parse: normalize_approvals });
+        specs.push(PartSpec { key: "approvals", args: vec!["approval".into(), "list".into(), "--json".into(), range_json], fallbacks: vec![], allow_unsupported: true, parse: normalize_approvals });
     }
 
     // Run independent CLI subcommands concurrently so Node.js startup & network latency overlap instead of stacking.
     let outcomes: Vec<(&PartSpec, CliResult)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = specs.iter().map(|sp| scope.spawn(move || (sp, runner(&sp.args, timeout)))).collect();
+        let handles: Vec<_> = specs.iter().map(|sp| scope.spawn(move || (sp, run_part(sp, timeout, runner)))).collect();
         handles.into_iter().map(|h| h.join().expect("wecom part worker panicked")).collect()
     });
 
@@ -571,5 +592,28 @@ mod tests {
         let res = sync_with(tmp.path(), &cfg, &out, &|_, _| Err(("auth", "not authorized, run wecom-cli auth init".into()))).unwrap();
         assert_eq!((&res["status"], &res["api_status"], &res["error_kind"]), (&json!("error"), &json!("auth_failed"), &json!("auth")));
         assert_eq!(res["errors"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sync_todos_omits_status_filter_first_and_falls_back_on_param_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("wecom");
+        let cfg = json!({"enabled": true, "collect_todos": true, "collect_schedules": false, "collect_meetings": false, "collect_sessions": false});
+        let seen = std::sync::Mutex::new(Vec::<Vec<String>>::new());
+        let res = sync_with(tmp.path(), &cfg, &out, &|args, _| {
+            seen.lock().unwrap().push(args.to_vec());
+            if args.len() == 2 {
+                Err(("other", "missing required --json".into()))
+            } else if args.last().is_some_and(|a| a.contains("status_filter")) {
+                Ok(json!({"todos": [{"todo_id": "td_new", "title": "跟进发布", "status": "proceed"}]}))
+            } else {
+                Err(("other", "unexpected fallback".into()))
+            }
+        }).unwrap();
+        assert_eq!((&res["status"], &res["todos_count"]), (&json!("ok"), &json!(1)));
+        let calls = seen.into_inner().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], vec!["todo", "list"]);
+        assert!(calls[1].last().unwrap().contains(r#""status_filter":["proceed"]"#));
     }
 }

@@ -255,20 +255,20 @@ fn run_hook_skill(root: &Path, hook_id: &str, hook_label: &str, domain: &str, sk
     let loc = crate::runtime::locale(root);
     let skill_hint = skill.as_ref().map(|sk| skill_hint(loc, &sk.title, &sk.body)).unwrap_or_default();
     if skill_hint.is_empty() && !skill_id.trim().is_empty() {
-        events::log(root, &format!("inbound hook {hook_id}: skill `{}` unavailable for domain {domain} / hook mode; running without it", skill_id.trim()));
+        events::log_warn(root, &format!("inbound hook {hook_id}: skill `{}` unavailable for domain {domain} / hook mode; running without it", skill_id.trim()));
     }
     let prompt = hook_prompt(loc, hook_label, title, body_md, &skill_hint);
     let session_id = hook_session_id(domain, delivery_key);
     let req = json!({"session_id": session_id, "domain": domain, "channel": "inbound_hook", "message": prompt, "stream": false});
     let reply = match chat::ask_sync_ticketed(root, &req, &ChatTicket::new(&req)) {
         Ok((200, resp)) => chat::strip_choice_block(&s(&resp["full_text"])),
-        Ok((st, resp)) => { events::log(root, &format!("inbound hook {hook_id} run_skill failed ({st} {}): {}", s(&resp["code"]), redact(&s(&resp["error"]), 200))); return; }
-        Err(e) => { events::log(root, &format!("inbound hook {hook_id} run_skill error: {}", redact(&e, 200))); return; }
+        Ok((st, resp)) => { events::log_error(root, &format!("inbound hook {hook_id} run_skill failed ({st} {}): {}", s(&resp["code"]), redact(&s(&resp["error"]), 200))); return; }
+        Err(e) => { events::log_error(root, &format!("inbound hook {hook_id} run_skill error: {}", redact(&e, 200))); return; }
     };
-    if reply.trim().is_empty() { events::log(root, &format!("inbound hook {hook_id} run_skill returned an empty reply")); return; }
+    if reply.trim().is_empty() { events::log_warn(root, &format!("inbound hook {hook_id} run_skill returned an empty reply")); return; }
     let (summary, result_title) = (redact(&reply, MAX_HOOK_RESULT_CHARS), format!("{title} · 自动排查结论"));
     if let Err(e) = post_main_event(root, "hook_result", domain, delivery_key, result_title.clone(), format!("{summary}\n\n完整结论见会话 `{session_id}`。")) {
-        events::log(root, &format!("inbound hook {hook_id} result post to main failed: {}", redact(&e, 200)));
+        events::log_error(root, &format!("inbound hook {hook_id} result post to main failed: {}", redact(&e, 200)));
     }
     bot::push_hook_event(root, domain, &result_title, &summary, &format!("hook-res-{}", util::sha256(delivery_key, 18)));
 }

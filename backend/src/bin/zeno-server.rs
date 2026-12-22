@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::{Semaphore, mpsc}, time::timeout};
-use zeno::{api::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks};
+use zeno::{api::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks, sync::plugin};
 
 struct SseStream(mpsc::UnboundedReceiver<Result<String, Infallible>>);
 impl futures_core::Stream for SseStream {
@@ -303,6 +303,8 @@ fn invalid_attachment(status: u16, message: &str) -> Response {
 }
 /// `POST /api/chat/attachments/<session_id>` → the session id (the GET route has a second `/<id>` segment).
 fn upload_session(path: &str) -> Option<&str> { path.strip_prefix("/api/chat/attachments/").filter(|rest| !rest.is_empty() && !rest.contains('/')) }
+/// Collector plugin packages: the zip is the body.
+fn is_plugin_upload(path: &str) -> bool { matches!(path, "/api/wechat/plugin/inspect" | "/api/wechat/plugin/install") }
 /// RFC 5987 / 6266 `<mode>; filename*=UTF-8''…` (attr-chars kept, everything else percent-encoded).
 fn content_disposition_mode(mode: &str, name: &str) -> String {
     const ATTR: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
@@ -425,7 +427,7 @@ async fn dispatch_inbound_hook(root: PathBuf, hook_id: String, request: Request,
 fn post_content_type_error(path: &str, ct: &str) -> Option<Response> {
     // Raw uploads use application/octet-stream: like application/json it is not a CORS-simple type, so a
     // cross-site page cannot send it without a preflight (and `guard` already rejected foreign origins).
-    let is_raw_upload = upload_session(path).is_some() || path == "/api/todos/attachments/upload";
+    let is_raw_upload = upload_session(path).is_some() || path == "/api/todos/attachments/upload" || is_plugin_upload(path);
     let want = if is_raw_upload { "application/octet-stream" } else { "application/json" };
     (!ct.eq_ignore_ascii_case(want)).then(|| error(415, &format!("Content-Type must be {want}")))
 }
@@ -588,6 +590,17 @@ async fn route(app: &App, request: Request) -> Response {
             Err(_) => error(500, "attachment upload failed"),
         };
     }
+    if native_post && is_plugin_upload(path) {
+        let confirmed = (path == "/api/wechat/plugin/install").then(|| form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "sha256").map(|(_, v)| v.into_owned()).unwrap_or_default());
+        let bytes = match timeout(Duration::from_secs(CHAT_UPLOAD_BODY_TIMEOUT_SECS), to_bytes(request.into_body(), plugin::MAX_ZIP_BYTES)).await {
+            Ok(Ok(b)) => b,
+            Ok(Err(_)) => return error(413, &zeno::i18n::t(&app.api.root, "plugin.zip_too_large", &[])),
+            Err(_) => return error(408, "request body timeout"),
+        };
+        let root = app.api.root.clone();
+        return run_blocking(move || match confirmed { Some(sha) => plugin::install_api(&root, &bytes, &sha), None => plugin::inspect_api(&root, &bytes) },
+            "plugin installation failed; check its state before retrying", true).await;
+    }
     if native_post && let Some(sid) = upload_session(path) {
         let sid = percent_encoding::percent_decode_str(sid).decode_utf8_lossy().into_owned();
         let name = form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "name").map(|(_, v)| v.into_owned()).unwrap_or_default();
@@ -679,11 +692,11 @@ fn spawn_hooks_listener(root: PathBuf, port: u16) {
     tokio::spawn(async move {
         let listener = match TcpListener::bind(("127.0.0.1", port)).await {
             Ok(l) => l,
-            Err(e) => { zeno::events::log(&root, &format!("hooks listener bind 127.0.0.1:{port} failed: {e}")); return; }
+            Err(e) => { zeno::events::log_error(&root, &format!("hooks listener bind 127.0.0.1:{port} failed: {e}")); return; }
         };
         println!("Zeno hooks listener on http://127.0.0.1:{port}/api/hooks/<id>");
         if let Err(e) = axum::serve(listener, hooks_router(root.clone())).with_graceful_shutdown(shutdown_signal()).await {
-            zeno::events::log(&root, &format!("hooks listener stopped: {e}"));
+            zeno::events::log_error(&root, &format!("hooks listener stopped: {e}"));
         }
     });
 }
@@ -729,9 +742,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match zeno::settings_migration::run(&root) {
         Ok(plan) => {
             for line in &plan.log { println!("settings migration: {line}"); }
-            for line in &plan.warnings { eprintln!("settings migration warning: {line}"); }
+            for line in &plan.warnings { zeno::events::eprint("warn", &format!("settings migration warning: {line}")); }
         }
-        Err(e) => eprintln!("settings migration skipped: {e}"),
+        Err(e) => zeno::events::eprint("error", &format!("settings migration skipped: {e}")),
     }
     zeno::runners::model_cache::warm(&root);
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
@@ -750,7 +763,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Zeno Console (Rust) listening on http://{}:{port}", args.host);
     match hooks::listener_port(&root) {
         Some(p) if p != port => spawn_hooks_listener(root.clone(), p),
-        Some(p) => zeno::events::log(&root, &format!("hooks listener disabled: port {p} is the console port")),
+        Some(p) => zeno::events::log_warn(&root, &format!("hooks listener disabled: port {p} is the console port")),
         None => {}
     }
     axum::serve(listener, Router::new().fallback(handle).with_state(app)).with_graceful_shutdown(shutdown_signal()).await?;
@@ -895,6 +908,60 @@ mod tests {
         assert_eq!(std::fs::read_dir(root.path().join("state/chat_attachments/s_abc123")).unwrap().count(), 5, "md + 2 sidecars, png + meta");
     }
 
+    /// A collector plugin package for this computer around one shell script.
+    fn plugin_zip(script: &str) -> Vec<u8> {
+        use std::io::Write;
+        let doc = json!({"protocol": "zeno-collector-v1", "channel": "wechat", "id": "demo", "label": "Demo", "version": "1.0", "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
+            "command": "run.sh", "files": [{"path": "run.sh", "sha256": zeno::util::sha256(script, 64), "executable": true}]});
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        for (name, text) in [("plugin.json", doc.to_string()), ("run.sh", script.to_string())] {
+            w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            w.write_all(text.as_bytes()).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    #[tokio::test]
+    async fn collector_plugin_packages_are_raw_uploads() {
+        let root = tempfile::tempdir().unwrap();
+        let app = test_app(root.path());
+        let octet = [("content-type", "application/octet-stream"), ("origin", "http://127.0.0.1:3721")];
+        let zip = plugin_zip("#!/bin/sh\ncase \"$1\" in\nmanifest) echo '{\"protocol\":\"zeno-collector-v1\",\"channel\":\"wechat\",\"id\":\"demo\",\"version\":\"1.0\"}' ;;\n*) echo '{\"state\":\"ready\"}' ;;\nesac\n");
+        let (inspect, install) = ("/api/wechat/plugin/inspect", format!("/api/wechat/plugin/install?sha256={}", zeno::util::sha256(&zip, 64)));
+        for path in [inspect, &install] {
+            for ct in ["application/json", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "text/plain", "application/zip"] {
+                assert_eq!(route(&app, upload_req(path, &[("content-type", ct)], zip.clone())).await.status(), 415, "{path} {ct}");
+            }
+            assert_eq!(route(&app, upload_req(path, &[octet[0], ("origin", "http://evil.example")], zip.clone())).await.status(), 403);
+            let mut foreign = upload_req(path, &octet[..1], zip.clone());
+            foreign.headers_mut().insert(header::HOST, HeaderValue::from_static("evil.example"));
+            assert_eq!(route(&app, foreign).await.status(), 403);
+            let res = route(&app, upload_req(path, &octet, vec![0; plugin::MAX_ZIP_BYTES + 1])).await;
+            assert_eq!(res.status(), 413);
+            let doc = body_json(res).await;
+            assert!(doc["ok"] == false && s(&doc["error"]).contains("64 MB"), "{doc}");
+            let res = route(&app, upload_req(path, &octet, b"no zip".to_vec())).await;
+            assert_eq!(res.status(), 400);
+            assert!(body_json(res).await["error"].is_string());
+        }
+        assert!(!root.path().join("state/plugins/wechat-app").exists());
+        let res = route(&app, upload_req(inspect, &octet, zip.clone())).await;
+        assert_eq!(res.status(), 200);
+        let doc = body_json(res).await;
+        assert_eq!((&doc["ok"], &doc["package"]["label"], &doc["package"]["size"], &doc["installed"]), (&json!(true), &json!("Demo"), &json!(zip.len()), &Value::Null));
+        // Without the confirmed checksum nothing is installed.
+        assert_eq!(route(&app, upload_req("/api/wechat/plugin/install", &octet, zip.clone())).await.status(), 400);
+        #[cfg(unix)]
+        {
+            let res = route(&app, upload_req(&install, &octet, zip)).await;
+            assert_eq!(res.status(), 200);
+            let doc = body_json(res).await;
+            assert_eq!((&doc["installed"]["id"], &doc["check"]["state"]), (&json!("demo"), &json!("ready")), "{doc}");
+            let got = body_json(route(&app, req(Method::GET, "/api/wechat/plugin", "127.0.0.1:3721", &[], "")).await).await;
+            assert_eq!(got["installed"], doc["installed"]);
+        }
+    }
+
     #[tokio::test]
     async fn locale_route_supports_put_json_only_and_cors_allows_put() {
         let root = tempfile::tempdir().unwrap();
@@ -911,6 +978,13 @@ mod tests {
         assert_eq!(body_json(bad).await["code"], "invalid_locale");
         assert_eq!(route(&app, req(Method::PUT, "/api/settings/locale", "127.0.0.1:3721", &[("content-type", "text/plain")], r#"{"locale":"en"}"#)).await.status(), 415);
         assert_eq!(route(&app, req(Method::PUT, "/api/settings/locale", "127.0.0.1:3721", &[("content-type", "application/json"), ("origin", "http://evil.example")], "{}")).await.status(), 403);
+        // Runs a local command: foreign origins and hosts and CORS-simple bodies never reach it.
+        let probe = "/api/wechat/plugin/test";
+        for (host, headers, status) in [
+            ("127.0.0.1:3721", vec![("content-type", "application/json"), ("origin", "http://evil.example")], 403),
+            ("evil.example", vec![("content-type", "application/json")], 403), ("127.0.0.1:3721", vec![("content-type", "text/plain")], 415),
+            ("127.0.0.1:3721", vec![("content-type", "application/json"), ("origin", "http://127.0.0.1:3721")], 200),
+        ] { assert_eq!(route(&app, req(Method::POST, probe, host, &headers, "{}")).await.status(), status); }
         let missing = body_json(route(&app, req(Method::DELETE, "/api/settings/locale", "127.0.0.1:3721", &[], "")).await).await;
         assert_eq!((&missing["code"], &missing["error"]), (&json!("not_implemented"), &json!("unsupported method")));
         let mut res = json_response(200, json!({}));

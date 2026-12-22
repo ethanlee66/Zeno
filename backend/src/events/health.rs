@@ -32,21 +32,24 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
     let fresh = util::present(&sync["last_sync_at"]) && sync["last_sync_at"] != health["sources_synced_at"];
     let mut sources = object(&health["sources"]);
     crate::legacy::migrate_key(&mut sources, "zeno_sync");
-    for (name, info) in sync["sources"].as_object().into_iter().flatten().filter(|(_, v)| v.is_object()) {
-        let (status, stale) = (info["status"].as_str().unwrap_or("unknown"), info["stale"] == true);
-        let (mut bad, mut err) = (integer(&sources[name]["bad_runs"], 0), sources[name]["last_error"].clone());
-        if fresh {
-            if status == "ok" && !stale { bad = 0; err = Value::Null; }
-            else {
+    if let Some(sync_sources) = sync["sources"].as_object() {
+        if let Some(map) = sources.as_object_mut() {
+            map.retain(|k, _| k == "zeno_sync" || sync_sources.get(k).is_some_and(Value::is_object));
+        }
+        for (name, info) in sync_sources.iter().filter(|(_, v)| v.is_object()) {
+            let (status, stale) = (info["status"].as_str().unwrap_or("unknown"), info["stale"] == true);
+            let (mut bad, mut err) = (integer(&sources[name]["bad_runs"], 0), sources[name]["last_error"].clone());
+            let ok = status == "disabled" || (status == "ok" && !stale);
+            if status == "disabled" || (fresh && ok) { bad = 0; err = Value::Null; }
+            else if fresh {
                 bad += 1;
                 err = json!(array(&info["errors"]).first().or_else(|| array(&info["warnings"]).first())
                     .map(|e| redact(&s(e), 160)).unwrap_or_else(|| if stale { "stale".into() } else { format!("status={status}") }));
             }
+            let kind = source_kind(info);
+            sources[name] = json!({"status": if stale && status == "ok" { "stale" } else { status }, "bad_runs": bad, "last_error": err,
+                "kind": if ok { Value::Null } else { json!(kind) }});
         }
-        let ok = status == "ok" && !stale;
-        let kind = source_kind(info);
-        sources[name] = json!({"status": if stale && status == "ok" { "stale" } else { status }, "bad_runs": bad, "last_error": err,
-            "kind": if ok { Value::Null } else { json!(kind) }});
     }
     if fresh { health["sources_synced_at"] = sync["last_sync_at"].clone(); }
     if let Some(res) = sync_result {
@@ -70,11 +73,12 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
     for name in names {
         let src = &sources[name];
         let bad = integer(&src["bad_runs"], 0);
-        let kind = src["kind"].as_str().filter(|k| matches!(*k, "auth" | "network")).unwrap_or("other");
+        let kind = src["kind"].as_str().filter(|k| matches!(*k, "auth" | "setup" | "network")).unwrap_or("other");
         let (n, error, status) = (bad.to_string(), redact(&s(&src["last_error"]), 80), s(&src["status"]));
         let args: [(&str, &str); 4] = [("name", name), ("n", &n), ("error", &error), ("status", &status)];
         let (level, threshold, key) = match kind {
             "auth" => ("error", 1, "health.source_auth"),
+            "setup" => ("error", 1, "health.source_setup"),
             "network" => ("warn", 3, "health.source_offline"),
             _ => ("warn", 3, "health.source_failing"),
         };
@@ -102,13 +106,15 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
     Ok(health)
 }
 
-/// Classifies a failing `sync_status` source as `auth` (needs the owner), `network` (expected outage, e.g. off the
-/// intranet) or `other`, from structured collector fields only: `error_kind` (`auth` | `network`), else the mail-style
+/// Classifies a failing `sync_status` source as `auth` (needs the owner), `setup` (a one-time step on this computer
+/// needs the owner, no password or token), `network` (expected outage, e.g. off the
+/// intranet) or `other`, from structured collector fields only: `error_kind` (`auth` | `setup` | `network`), else the mail-style
 /// `api_status` codes. Error text is never parsed (it is not standardized). `credential_missing` stays `other` (often
 /// never configured).
 fn source_kind(info: &Value) -> &'static str {
     match (s(&info["error_kind"]).as_str(), s(&info["api_status"]).as_str()) {
         ("auth", _) | (_, "auth_failed" | "access_disabled") => "auth",
+        ("setup", _) => "setup",
         ("network", _) | (_, "dns_error") => "network",
         _ => "other",
     }
@@ -157,6 +163,7 @@ mod tests {
         assert_eq!(source_kind(&json!({"status": "partial", "error_kind": "auth", "errors": ["user: HTTP 401"]})), "auth");
         assert_eq!(source_kind(&json!({"status": "error", "api_status": "auth_failed", "errors": ["EWS authentication failed (HTTP 401 after NTLM)"]})), "auth");
         assert_eq!(source_kind(&json!({"api_status": "access_disabled"})), "auth");
+        assert_eq!(source_kind(&json!({"status": "partial", "error_kind": "setup"})), "setup");
         assert_eq!(source_kind(&json!({"api_status": "dns_error"})), "network");
         // error_kind wins over api_status.
         assert_eq!(source_kind(&json!({"api_status": "error", "error_kind": "network"})), "network");
@@ -178,12 +185,16 @@ mod tests {
             util::write_json(&path, &json!({"last_sync_at": format!("run{i}"), "sources": {
                 "mail": {"status": "error", "api_status": "auth_failed", "errors": ["EWS authentication failed (HTTP 401 after NTLM)"]},
                 "gitlab": {"status": "partial", "api_status": "error: error sending request", "error_kind": "network", "errors": ["error sending request for url (http://10.0.0.1/api)"]},
+                "wechat": {"status": "partial", "error_kind": "setup", "errors": ["plugin: keys missing"]},
                 "text_auth": {"status": "error", "errors": ["HTTP 401 Unauthorized"]},
             }})).unwrap();
             let h = update(root.path(), &json!({}), None, None, None, false).unwrap();
             let mail = alert(&h, "mail").expect("auth alerts on the first run");
             assert_eq!((&mail["level"], &mail["kind"], &h["sources"]["mail"]["kind"]), (&json!("error"), &json!("auth"), &json!("auth")));
             assert!(s(&mail["message"]).contains("mail"));
+            let setup = alert(&h, "wechat").expect("setup alerts on the first run");
+            assert_eq!((&setup["level"], &setup["kind"]), (&json!("error"), &json!("setup")));
+            assert!(!s(&setup["message"]).contains("Keychain"), "no password advice: {setup}");
             match alert(&h, "text_auth") {
                 // Text-only 401 is not classified: a plain failing-source warning after three runs.
                 Some(a) => { assert_eq!(i, 3); assert_eq!((&a["level"], &a["kind"]), (&json!("warn"), &json!("other"))); }
@@ -237,5 +248,56 @@ mod tests {
         assert!(!should_notify(&legacy, "brain:error", since, "error", "brain", now));
         let upgraded = entry("2026-12-12T12:00:00+00:00", "auth:error", since);
         assert!(!should_notify(&upgraded, "auth:error", since, "error", "auth", now));
+    }
+
+    #[test]
+    fn disabled_sources_never_alert_and_clear_stale_failures() {
+        let root = tempfile::tempdir().unwrap();
+        let sync_path = root.path().join("state/sync_status.json");
+        let health_path = root.path().join("state/health.json");
+        // Simulate pre-existing buggy health.json from an older version before a new sync runs.
+        util::write_json(&health_path, &json!({
+            "sources_synced_at": "run5",
+            "sources": {
+                "work_dingtalk": {"status": "disabled", "bad_runs": 5, "last_error": "status=disabled", "kind": "other"},
+                "work_gitlab": {"status": "disabled", "bad_runs": 5, "last_error": "status=disabled", "kind": "other"}
+            }
+        })).unwrap();
+        util::write_json(&sync_path, &json!({
+            "last_sync_at": "run5",
+            "sources": {"work_dingtalk": {"status": "disabled"}, "work_gitlab": {"status": "disabled"}}
+        })).unwrap();
+        let h = update(root.path(), &json!({}), None, None, None, false).unwrap();
+        assert!(array(&h["alerts"]).is_empty());
+        assert_eq!((&h["sources"]["work_dingtalk"]["bad_runs"], &h["sources"]["work_dingtalk"]["last_error"], &h["sources"]["work_dingtalk"]["kind"]),
+            (&json!(0), &Value::Null, &Value::Null));
+        // Repeated fresh syncs with disabled sources never accumulate bad_runs or raise alerts.
+        for i in 6..10 {
+            util::write_json(&sync_path, &json!({
+                "last_sync_at": format!("run{i}"),
+                "sources": {"work_dingtalk": {"status": "disabled"}, "work_gitlab": {"status": "disabled"}}
+            })).unwrap();
+            let h = update(root.path(), &json!({}), None, None, None, false).unwrap();
+            assert!(array(&h["alerts"]).is_empty());
+            assert_eq!(h["sources"]["work_dingtalk"]["bad_runs"], 0);
+        }
+    }
+
+    #[test]
+    fn removed_sources_are_pruned_from_health_and_alerts() {
+        let root = tempfile::tempdir().unwrap();
+        let sync_path = root.path().join("state/sync_status.json");
+        for i in 1..=3 {
+            util::write_json(&sync_path, &json!({
+                "last_sync_at": format!("run{i}"),
+                "sources": {"gone_source": {"status": "error", "errors": ["boom"]}, "kept": {"status": "ok"}}
+            })).unwrap();
+            update(root.path(), &json!({}), None, None, None, false).unwrap();
+        }
+        util::write_json(&sync_path, &json!({"last_sync_at": "run4", "sources": {"kept": {"status": "ok"}}})).unwrap();
+        let h = update(root.path(), &json!({}), Some(true), None, Some(&json!({"ok": true})), false).unwrap();
+        assert!(h["sources"].get("gone_source").is_none());
+        assert!(h["sources"].get("zeno_sync").is_some());
+        assert!(array(&h["alerts"]).is_empty());
     }
 }

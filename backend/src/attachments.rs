@@ -845,7 +845,8 @@ pub(crate) fn mark_attempted(root: &Path, domain: &str, source_id: &str, kind: &
 /// → closest time; none → owner picks among candidates) and stores them with [`store_file`] using a [`Match`]
 /// (`exact` / `size_time`, or `ambiguous` + `candidates` + `group`, one stored file per candidate), recording misses
 /// with [`record_unavailable`]; denied chats are never collected. The public build cannot read the WeChat
-/// container, so every mention is listed as `unsupported`.
+/// container, so every mention is listed as `unsupported`; so are those of collector plugin messages (`wx4:`) in any
+/// build.
 pub fn collect_wechat(root: &Path, domain: &str, source_id: &str, row: &Value) -> Result<()> {
     let dir = domain_source_dir(root, domain, source_id);
     if let Some(m) = read_manifest(&dir) {
@@ -857,15 +858,12 @@ pub fn collect_wechat(root: &Path, domain: &str, source_id: &str, row: &Value) -
         let _ = fs::remove_file(dir.join(MANIFEST));
     }
     #[cfg(feature = "wechat-vault")]
-    { crate::vault::attach::collect(root, domain, source_id.trim(), row) }
-    #[cfg(not(feature = "wechat-vault"))]
-    {
-        let mentions = wechat_mentions(&s(&row["content"]));
-        if mentions.is_empty() { return Ok(()); }
-        let _lock = Lock::acquire(root, LOCK)?;
-        upsert_manifest(&dir, source_id, KIND_WECHAT, domain, mentions.into_iter().map(|name| Unavailable { name, size: 0, reason: REASON_UNSUPPORTED.into() }).collect())?;
-        Ok(())
-    }
+    if !crate::wechat_policy::is_plugin_id(source_id.trim()) { return crate::vault::attach::collect(root, domain, source_id.trim(), row); }
+    let mentions = wechat_mentions(&s(&row["content"]));
+    if mentions.is_empty() { return Ok(()); }
+    let _lock = Lock::acquire(root, LOCK)?;
+    upsert_manifest(&dir, source_id, KIND_WECHAT, domain, mentions.into_iter().map(|name| Unavailable { name, size: 0, reason: REASON_UNSUPPORTED.into() }).collect())?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

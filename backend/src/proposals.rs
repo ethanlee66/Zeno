@@ -189,7 +189,7 @@ pub struct ActionProposal {
     pub payload: SessionProposalPayload,
     pub receipt: Option<SessionExecutionReceipt>,
     pub last_error: Option<String>,
-    /// Original message ids (`wx3:` / `om_` / `mail:`) the proposal was drafted from; used for dedup.
+    /// Original message ids (`wx3:` / `wx4:` / `om_` / `mail:`) the proposal was drafted from; used for dedup.
     pub source_ids: Vec<String>,
     /// Owner's optional reason when rejecting the card (feedback for lesson drafting, design §3.4).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1747,7 +1747,8 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, parsed: &ParsedSessionRe
         }
     }
     let receipt = doc.receipt.as_ref().unwrap();
-    events::log(root, &format!("Task session harvested (domain={domain}, proposal_id={id}, session_id={}, status={})", receipt.session_id, parsed.normalized_status));
+    let log = if parsed.normalized_status == "completed" { events::log } else { events::log_warn };
+    log(root, &format!("Task session harvested (domain={domain}, proposal_id={id}, session_id={}, status={})", receipt.session_id, parsed.normalized_status));
 
     // Design plans always notify ("方案待审"); otherwise the coding loop keeps the harvest silent (§8 decision 4).
     // Session-directory deliveries stay silent only while an automatic non-code review follows (the verdict notifies).
@@ -2680,8 +2681,8 @@ fn attach_retry_clone(root: &Path, original: &ActionProposal, clone_id: &str) {
     for sid in sessions {
         match crate::chat::attach_proposal_after(root, &sid, &original.id, clone_id) {
             Ok(Some(_)) => {}
-            Ok(None) => events::log(root, &format!("retry card {clone_id} not recorded in chat {sid}: session busy")),
-            Err(e) => events::log(root, &format!("retry card {clone_id} not recorded in chat {sid}: {}", redact(&e, 160))),
+            Ok(None) => events::log_warn(root, &format!("retry card {clone_id} not recorded in chat {sid}: session busy")),
+            Err(e) => events::log_error(root, &format!("retry card {clone_id} not recorded in chat {sid}: {}", redact(&e, 160))),
         }
     }
 }

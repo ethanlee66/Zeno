@@ -661,7 +661,7 @@ pub fn run_domain_triage(
     let filtered_run = auto_filtered.len() + batch.len().saturating_sub(added_titles.len() + closed_titles.len() + updated_count);
     auto_filtered.extend(batch.iter().map(|m| m.id.clone()));
     if let Err(e) = triage_ledger::commit_direct(root, event_id, &dom_id, &auto_filtered) {
-        events::log(root, &format!("Single-shot triage ledger commit failed: {}", events::redact(&e, 160)));
+        events::log_error(root, &format!("Single-shot triage ledger commit failed: {}", events::redact(&e, 160)));
     }
     let final_summary = if actions.summary.trim().is_empty() {
         format!("`{dom_id}` 单轮分拣完成：新增 {} 条、归档 {} 条、更新 {} 条，过滤噪音 {} 条。", added_titles.len(), closed_titles.len(), updated_count, filtered_run)

@@ -8,7 +8,7 @@ use std::{collections::{BTreeMap, HashMap, HashSet}, path::PathBuf};
 pub const TASK: &str = r"^(\s*)- \[( |x|X)\]\s";
 const HEADING: &str = r"^##\s+(.+)$";
 const ID: &str = r"`?(?<![A-Za-z0-9_])id\s*[:：]\s*([A-Za-z0-9][A-Za-z0-9_.\-]*)`?";
-pub const SOURCE: &str = r"(?<![A-Za-z0-9_])(wx3:[0-9]+|om_[0-9a-z]+|mail:[0-9a-f]{12}(?![0-9A-Za-z_])|wecom:(?!todo:|approval:)[A-Za-z0-9_\-.]+|(?:dingtalk|dt):(?!todo:)[A-Za-z0-9_\-.]+)";
+pub const SOURCE: &str = r"(?<![A-Za-z0-9_])(wx[34]:[0-9]+|om_[0-9a-z]+|mail:[0-9a-f]{12}(?![0-9A-Za-z_])|wecom:(?!todo:|approval:)[A-Za-z0-9_\-.]+|(?:dingtalk|dt):(?!todo:)[A-Za-z0-9_\-.]+)";
 const EXTERNAL_REF_TOKEN: &str = r"(?i)(?<![A-Za-z0-9_/:])(cnb:(?:pr|issue):[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*#[0-9]+|gitlab:mr:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)?![0-9]+|gitlab:issue:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)?#[0-9]+|gitlab:todo:[0-9]+|github:(?:pr|issue):[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+#[0-9]+|feishu:task:[A-Za-z0-9_\-]{4,128}|wecom:(?:todo|approval):[A-Za-z0-9_\-]{2,128}|dingtalk:todo:[A-Za-z0-9_\-]{2,128}|commit:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*@)?[0-9a-fA-F]{7,40}|deploy:[A-Za-z0-9][A-Za-z0-9_.\-:/]{0,119})(?![A-Za-z0-9_])";
 const EXTERNAL_REF_URL: &str = r"https?://[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+";
 /// (key, emoji, i18n key of the heading). Sections are matched by emoji only, so headings in any language (or

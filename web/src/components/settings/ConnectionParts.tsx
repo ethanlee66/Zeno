@@ -38,10 +38,10 @@ export const AddSourceMenuItem = ({ onClick, children }: { onClick: () => void; 
   <button type="button" onClick={onClick} className={MENU_ITEM}>{children}</button>
 );
 
-/** "Add source" button + menu; kinds that can't be placed are disabled as already added. */
-export function AddSourceMenu({ open, onOpenChange, kinds, schema, canAdd, onAdd, disabled, children }: {
+/** "Add source" button + menu; single-instance kinds disable once full, multi-instance kinds show their existing count. */
+export function AddSourceMenu({ open, onOpenChange, kinds, schema, canAdd, addedCount, onAdd, disabled, children }: {
   open: boolean; onOpenChange: (open: boolean) => void; kinds: string[]; schema: Record<string, CollectorSchemaEntry>;
-  canAdd: (kind: string) => boolean; onAdd: (kind: string) => void; disabled: boolean; children?: ReactNode;
+  canAdd: (kind: string) => boolean; addedCount: (kind: string) => number; onAdd: (kind: string) => void; disabled: boolean; children?: ReactNode;
 }) {
   const t = useT().settings.sources;
   return (
@@ -54,16 +54,18 @@ export function AddSourceMenu({ open, onOpenChange, kinds, schema, canAdd, onAdd
         <div className="space-y-0.5">
           {kinds.map((kind) => {
             const ok = canAdd(kind);
+            const count = addedCount(kind);
             return (
               <button key={kind} type="button" disabled={!ok} onClick={() => onAdd(kind)}
                 className={`${MENU_ITEM} justify-between disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent`}>
                 <span className="flex items-center gap-1.5">
                   {isKnownSourceIcon(kind) ? <SourceIcon source={kind} size={14} /> : <Plus className="h-3.5 w-3.5 text-stone-400" />}
-                  {schema[kind]?.label || kind}
+                  <span>{schema[kind]?.label || kind}</span>
+                  {kind === "dingtalk" && <Badge tone="warn">Beta</Badge>}
                 </span>
                 {!ok ? <span className="text-xs font-normal text-stone-400">{t.added}</span>
-                  : kind === "mail" ? <span className="text-2xs font-normal text-stone-400">IMAP / EWS</span>
-                    : kind === "dingtalk" ? <Badge tone="warn">Beta</Badge> : null}
+                  : count > 0 ? <span className="text-xs font-normal text-stone-400">{t.addedCount(count)}</span>
+                    : kind === "mail" ? <span className="text-2xs font-normal text-stone-400">IMAP / EWS</span> : null}
               </button>
             );
           })}
@@ -133,12 +135,13 @@ export function ConnectionCard({ conn, entry, isNew, isDirty, hasError, onToggle
   );
 }
 
-export function ConnectionEditDialog({ conn, saved, entry, isNew, isDirty, anyDirty, saving, discovery, onRefreshDiscovery, error, workspaceSelect, onChange, onRemove, onSave, onClose }: {
-  conn: ConnectionDraft; saved?: ConnectionDraft; entry: CollectorSchemaEntry | undefined; isNew: boolean; isDirty: boolean; anyDirty: boolean; saving: boolean;
+export function ConnectionEditDialog({ conn, saved, entry, isNew, isUntouchedNew = false, isDirty, anyDirty, saving, discovery, onRefreshDiscovery, error, workspaceSelect, onChange, onRemove, onSave, onClose }: {
+  conn: ConnectionDraft; saved?: ConnectionDraft; entry: CollectorSchemaEntry | undefined; isNew: boolean; isUntouchedNew?: boolean; isDirty: boolean; anyDirty: boolean; saving: boolean;
   discovery: SourceDiscovery | null; onRefreshDiscovery: () => void; error: SaveError | null; workspaceSelect?: ReactNode;
-  onChange: (next: ConnectionDraft) => void; onRemove: () => void; onSave: () => Promise<boolean>; onClose: () => void;
+  onChange: (next: ConnectionDraft) => void; onRemove: () => void; onSave: () => Promise<void>; onClose: () => void;
 }) {
-  const t = useT().settings.sources, tg = useT().settings.domains.dialog;
+  const allT = useT();
+  const t = allT.settings.sources, tg = allT.settings.domains.dialog;
   const labelId = useId();
   const preSaveRef = useRef<(() => Promise<boolean>) | null>(null);
   const registerPreSave = useCallback((fn: (() => Promise<boolean>) | null) => { preSaveRef.current = fn; }, []);
@@ -148,7 +151,7 @@ export function ConnectionEditDialog({ conn, saved, entry, isNew, isDirty, anyDi
   const errorKey = !error?.connectionId ? null : field.startsWith("config.") ? field.slice(7) : field === "label" || field === "workspace" ? null : "*";
   const handleSave = async () => {
     if (preSaveRef.current && !(await preSaveRef.current())) return;
-    if (await onSave()) onClose();
+    await onSave();
   };
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
@@ -189,11 +192,12 @@ export function ConnectionEditDialog({ conn, saved, entry, isNew, isDirty, anyDi
             {error && <ErrorAlert className="mb-2.5">{error.message}</ErrorAlert>}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-stone-500">
-                {isDirty ? <span className="inline-flex items-center gap-1.5 font-medium text-amber-700"><StatusDot warn />{t.dialog.thisDirty}</span>
-                  : anyDirty ? <span className="inline-flex items-center gap-1.5 text-amber-700"><span className="h-1.5 w-1.5 rounded-full bg-amber-400" />{t.dialog.otherDirty}</span> : null}
+                {isUntouchedNew ? <span className="text-stone-400">{t.dialog.untouchedNew}</span>
+                  : isDirty ? <span className="inline-flex items-center gap-1.5 font-medium text-amber-700"><StatusDot warn />{t.dialog.thisDirty}</span>
+                    : anyDirty ? <span className="inline-flex items-center gap-1.5 text-amber-700"><span className="h-1.5 w-1.5 rounded-full bg-amber-400" />{t.dialog.otherDirty}</span> : null}
               </span>
               <div className="flex items-center gap-1.5">
-                <Button variant={anyDirty ? "secondary" : "primary"} size="sm" onClick={onClose}>{anyDirty ? tg.closeDraft : tg.done}</Button>
+                <Button variant={anyDirty ? "secondary" : "primary"} size="sm" onClick={onClose}>{isUntouchedNew ? allT.common.cancel : anyDirty ? tg.closeDraft : tg.done}</Button>
                 {anyDirty && <Button variant="primary" size="sm" loading={saving} onClick={() => void handleSave()}>{saving ? tg.saving : tg.saveChanges}</Button>}
               </div>
             </div>

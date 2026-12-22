@@ -193,7 +193,7 @@ fn recover_lost_report(root: &Path, sid: &str, run_id: &str, cards: Vec<ActionPr
     if missing.is_empty() { return; }
     let mut missing = ready(missing);
     sort_children(&listed_order(root, sid, run_id), &mut missing.children);
-    events::log(root, &format!("Ask Zeno sub-agents: follow-up interrupted by a restart (session={sid}, run={run_id}, children={}); main-session notice", missing.children.len()));
+    events::log_warn(root, &format!("Ask Zeno sub-agents: follow-up interrupted by a restart (session={sid}, run={run_id}, children={}); main-session notice", missing.children.len()));
     fallback(root, &missing, &format!("{run_id}:restart"), &i18n::t(root, "subagents.done.why.interrupted", &[]));
     settle(root, &missing);
 }
@@ -356,7 +356,7 @@ fn holds_queue_at(root: &Path, sid: &str, now: DateTime<Utc>) -> bool {
         if r.ready_since.is_none_or(|t| now - t < chrono::Duration::minutes(HOLD_MAX_MINUTES)) { hold = true; continue; }
         let first = with_index(root, |i| i.batches.get_mut(&(r.session.clone(), r.run_id.clone())).is_some_and(|b| !std::mem::replace(&mut b.hold_expired, true)));
         if first {
-            events::log(root, &format!("Ask Zeno sub-agents: follow-up ready for {HOLD_MAX_MINUTES}+ minutes but not dispatched (session={sid}, run={}); the owner's queue no longer waits for it", r.run_id));
+            events::log_warn(root, &format!("Ask Zeno sub-agents: follow-up ready for {HOLD_MAX_MINUTES}+ minutes but not dispatched (session={sid}, run={}); the owner's queue no longer waits for it", r.run_id));
         }
     }
     hold
@@ -374,7 +374,7 @@ pub fn start_watcher(root: PathBuf) {
         if crate::runtime::cancelled() { break; }
         let r = root.clone();
         if std::panic::catch_unwind(move || tick_at(&r, Utc::now())).is_err() {
-            events::log(&root, "Ask Zeno sub-agents: watcher tick panicked; retrying next tick");
+            events::log_error(&root, "Ask Zeno sub-agents: watcher tick panicked; retrying next tick");
         }
     });
 }
@@ -445,7 +445,7 @@ fn kick(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
     let run = move || {
         let _inflight = Inflight { root: r.clone(), sid: s.clone() };
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_followups(&r, &s, now))).is_err() {
-            events::log(&r, &format!("Ask Zeno sub-agents: follow-up run panicked (session={s}); retried on the next tick"));
+            events::log_error(&r, &format!("Ask Zeno sub-agents: follow-up run panicked (session={s}); retried on the next tick"));
         }
     };
     if cfg!(test) { run(); } else { std::thread::spawn(run); }
@@ -473,12 +473,12 @@ fn run_followups(root: &Path, sid: &str, now: Option<DateTime<Utc>>) {
             FollowupDispatch::NoPermit | FollowupDispatch::Busy => return,
             FollowupDispatch::NotStarted(e) => {
                 mark_reported(root, &ready);
-                events::log(root, &format!("Ask Zeno sub-agents: follow-up could not start (session={sid}, run={}): {e}", ready.run_id));
+                events::log_error(root, &format!("Ask Zeno sub-agents: follow-up could not start (session={sid}, run={}): {e}", ready.run_id));
                 fallback(root, &ready, &fallback_ref(&ready), &i18n::t(root, "subagents.done.why.followup_failed", &[("error", &e)]));
                 settle(root, &ready);
             }
             FollowupDispatch::Ran { error: Some(e) } => {
-                events::log(root, &format!("Ask Zeno sub-agents: follow-up turn failed (session={sid}, run={}): {e}", ready.run_id));
+                events::log_error(root, &format!("Ask Zeno sub-agents: follow-up turn failed (session={sid}, run={}): {e}", ready.run_id));
                 fallback(root, &ready, &fallback_ref(&ready), &i18n::t(root, "subagents.done.why.followup_failed", &[("error", &e)]));
                 settle(root, &ready);
             }
@@ -662,7 +662,7 @@ fn fallback(root: &Path, ready: &Ready, ref_id: &str, why: &str) {
         kind: FALLBACK_KIND.into(), domain: (domains.len() == 1).then(|| domains.iter().next().map(|d| d.to_string())).flatten(),
         ref_id: Some(ref_id), title: title.clone(), body: body.clone(), proposal_ids: ready.children.iter().map(|c| c.card.id.clone()).collect(),
     });
-    if let Err(e) = ok { events::log(root, &format!("Ask Zeno sub-agents: fallback notice failed (run={}): {}", ready.run_id, events::redact(&e, 160))); }
+    if let Err(e) = ok { events::log_error(root, &format!("Ask Zeno sub-agents: fallback notice failed (run={}): {}", ready.run_id, events::redact(&e, 160))); }
     if !cfg!(test) { events::notify(root, &clip(&util::clean(&body), 120), &title, domains.iter().next().copied().unwrap_or("")); }
 }
 

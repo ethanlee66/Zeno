@@ -17,7 +17,7 @@ pub fn sync(root: &Path, raw: &str) -> Result<Value> {
     };
     let exe = runtime::binary("zeno-sync")?;
     let start = Instant::now();
-    let out = runtime::run(root, &runtime::strings(&[&exe.to_string_lossy(), "--only", &only, "--lock-wait", "0"]), 120.0, None, None);
+    let out = runtime::run(root, &runtime::strings(&[&exe.to_string_lossy(), "--only", &only, "--lock-wait", "0"]), crate::sync::process_timeout(root, &only), None, None);
     if out.code == crate::sync::EXIT_BUSY {
         return Ok(json!({"ok": false, "busy": true, "only": only, "error": "同步正在进行中，请稍候", "message": "另一个同步正在进行"}));
     }

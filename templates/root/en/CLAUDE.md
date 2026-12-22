@@ -16,7 +16,7 @@ You are the owner's personal agent (Zeno), running in the owner's Zeno data root
 3. **Never leak credentials**
    - Never print any token, cookie, password or the content of local secret files in logs, todos, memory or terminal output.
 4. **Keep noise down — less is more**
-   - Ignore small talk, closed discussions, group threads someone else has picked up, ads and stale notices. Only extract into todos: mentions of the owner (aliases in `config/events.json` → `triage_prescreen.self_aliases`; a WeChat message with `at_me == true` counts as a mention regardless of group nickname), the owner's own open commitments (`direction=="out"`), explicit meetings / deadlines, and unresolved private requests. Keep the message IDs (`` `wx3:...` `` / `` `om_...` `` / `` `mail:...` ``) for de-duplication.
+   - Ignore small talk, closed discussions, group threads someone else has picked up, ads and stale notices. Only extract into todos: mentions of the owner (aliases in `config/events.json` → `triage_prescreen.self_aliases`; a WeChat message with `at_me == true` counts as a mention regardless of group nickname), the owner's own open commitments (`direction=="out"`), explicit meetings / deadlines, and unresolved private requests. Keep the message IDs (`` `wx3:...` `` / `` `wx4:...` `` / `` `om_...` `` / `` `mail:...` ``) for de-duplication.
 
 ## 2. Standard triage workflow (every scheduled or manual run)
 
@@ -39,7 +39,7 @@ You are the owner's personal agent (Zeno), running in the owner's Zeno data root
 ## 3. Todo format conventions (the console, MCP and reminders depend on these)
 
 1. **Keep task lines stable**: make minimal edits and re-read the file before editing; never rewrite the whole file and never reword existing task lines (the console derives stable IDs from line content and source IDs).
-2. **Source IDs are mandatory and precise**: each todo's task line or a child line must keep the original message ID **specific to that item** (`` `wx3:...` `` / `` `om_...` `` / `` `mail:...` ``); the child-line prefix is `Source:` (or `来源：` — both are recognized). If a single confirmation reply (e.g. one "OK") covers several independent events / todos, each todo carries only its own message ID; never copy the shared reply ID into several todos, or the links get crossed.
+2. **Source IDs are mandatory and precise**: each todo's task line or a child line must keep the original message ID **specific to that item** (`` `wx3:...` `` / `` `wx4:...` `` / `` `om_...` `` / `` `mail:...` ``); the child-line prefix is `Source:` (or `来源：` — both are recognized). If a single confirmation reply (e.g. one "OK") covers several independent events / todos, each todo carries only its own message ID; never copy the shared reply ID into several todos, or the links get crossed.
 3. **Inline metadata tokens** (at the end of the task line, in backticks):
    - `` `due:YYYY-MM-DDTHH:MM` `` or `` `due:YYYY-MM-DD` ``: mandatory for meetings, visitor registrations, deadlines and anything with an agreed time; local reminders fire from it (no AI needed).
    - `` `snooze:YYYY-MM-DDTHH:MM` ``: postponed — don't raise it again before it expires, and don't remove the token.

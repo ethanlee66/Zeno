@@ -70,7 +70,7 @@ pub struct InputRef {
     /// Display name (also the base of the file name under `inputs/`).
     pub name: String,
     pub size: u64,
-    /// `source_attachment`: the message id (`mail:` / `om_` / `wx3:`) and the file's sha256.
+    /// `source_attachment`: the message id (`mail:` / `om_` / `wx3:` / `wx4:`) and the file's sha256.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub source_id: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -963,7 +963,7 @@ pub fn without_reply_section(md: &str) -> String {
 }
 
 fn reply_target(root: &Path, domain: &str, source_ids: &[String]) -> Option<(String, String, Vec<String>)> {
-    for sid in source_ids.iter().filter(|s| s.starts_with("wx3:") || s.starts_with("om_")) {
+    for sid in source_ids.iter().filter(|s| crate::wechat_policy::is_wechat_id(s) || s.starts_with("om_")) {
         let rows = crate::search::lookup_source_id(root, sid).ok()?;
         if let Some(m) = rows.into_iter().find(|m| m.domain == domain) {
             let channel = if m.channel == "feishu" { "feishu" } else { "wechat" };

@@ -134,7 +134,31 @@ Linux（无钥匙串）使用配置的 `env_var`。
 
 ## 微信队列与分流规则（`inbox/wechat/buckets.json`）
 
-微信消息只通过你投递到 `inbox/wechat/queue/` 的文件进入（JSON / JSONL / Markdown / TXT，格式见 [`inbox/wechat/README.md`](../../inbox/wechat/README.md)），下次 `zeno-sync`（或桌面端 Watch）时入库。
+微信消息通过你投递到 `inbox/wechat/queue/` 的文件进入（JSON / JSONL / Markdown / TXT，格式见 [`inbox/wechat/README.md`](../../inbox/wechat/README.md)），下次 `zeno-sync`（或桌面端 Watch）时入库；也可以由采集插件（见下）提供。
+
+### 采集插件（`wechat.plugin`）
+
+采集插件是**你自己安装**的程序，负责把新的微信消息交给 Zeno。它只提供消息和同步断点；去重、隐私策略、脱敏与分流都由 Zeno 在写入之前完成。Zeno 本身不附带任何插件。
+
+打开「设置 → 数据源 → 微信 → 采集插件」，把插件包（`.zip`，不用解压）拖进页面。Zeno 会先检查插件包是否完整、是否适用于这台电脑，并显示名称、版本和 SHA-256；在你点「安装」之前不会运行其中的任何内容。按页面提示完成准备步骤，再打开开关并保存。拖入新版本的包就是升级；新版本不能用时会保留旧版本。插件以你的用户权限运行，只安装你信任的人发来的包。保存后的设置在 `config/sources.json`：
+
+```json
+"wechat": {
+  "enabled": true,
+  "plugin": {"enabled": true, "options": {"account": "me"}, "lookback_hours_initial": 24, "max_messages_per_sync": 200}
+}
+```
+
+| 键 | 含义 |
+| --- | --- |
+| `enabled` | 默认 `false`；需要先安装插件；不能与 `wxvault3.enabled` 同时开启（保存会被拒绝；手改成两者都开时，微信同步会报错） |
+| `options` | 插件提供的选项的值（在页面中设置）；不要放密钥 |
+| `lookback_hours_initial` | 1–720，默认 24；只在还没有同步断点时使用 |
+| `max_messages_per_sync` | 1–2000，默认 200，只计实际入库的消息（被屏蔽的会话不占名额）；超出的部分下次同步继续 |
+
+只有设置页面能安装插件，Zeno 的对话工具不能安装或设置它。插件消息的 ID 形如 `wx4:<数字>`。程序放在 `state/plugins/wechat-app/`，插件自己的数据放在 `state/plugins/wechat/`，「卸载」会删除这两处。插件出错时微信数据源显示为部分失败（`partial`），断点保持不变，队列文件不受影响；如果需要你做一次性设置，会收到提醒，页面上会显示具体步骤。`zeno-sync --backfill-*` 对插件无效，附件也不会采集。如果插件不提供「@ 了谁」，「仅 @ 我」会话要靠 `config/events.json` 的 `triage_prescreen.self_aliases`（你在群里的称呼）判断；没有填写时这些消息会被跳过，并给出警告。启用插件后，`zeno_search_wechat` 搜索的是已经采集入库的消息，并按当前隐私策略过滤。编写和打包插件请看 [`docs/design/collector-plugins.md`](../design/collector-plugins.md)。
+
+### 分流规则与隐私策略
 
 分流规则按会话名（关键词，支持 `re:` 正则）或内容把会话归到某个工作区。在控制台和对话里它们就是一串有序规则 `{workspace, chat_keywords, content_keywords, scoped_rules}`；一条都没命中的会话留在默认工作区。磁盘上仍存于 `inbox/wechat/buckets.json`（每条规则是一个有名字的「桶」；名字保持不变，因为队列文件可以显式写 `bucket`、计数也按它统计；`ignore_chats` 也在这里）。匹配顺序：各规则 `chat_keywords` → 各规则可选的 `scoped_rules`（`[{"chat_keywords": [...], "content_keywords": [...]}]`，会话名**且**内容同时命中才归入，适合只把某个私聊里与特定项目相关的消息分到该域）→ 各规则 `content_keywords` → `default_bucket`（默认域的一条规则）。规则按文件顺序尝试，且每次保存都让文件保持工作区顺序：规则按 `domains.json` 中的域顺序稳定排序，同一工作区内保留你的顺序（一个会话同时命中两个工作区的规则时，`domains.json` 中靠前的工作区优先）。保存时若重排了规则，会在提示里说明；未改动的保存从不重排。旧版本写出的、未按工作区顺序排列的文件，只有在不改变任何已知会话归属时才会在服务启动时自动排序；否则服务只记录告警、保持原样，等你检查并保存分流规则。
 

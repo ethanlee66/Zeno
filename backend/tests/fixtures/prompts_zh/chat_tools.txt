@@ -50,7 +50,7 @@
   },
   {
     "name": "get_message_context",
-    "description": "按消息 ID（wx3:... / om_... / mail:...）读取前后对话窗口（邮件为同一会话线程）",
+    "description": "按消息 ID（wx3:... / wx4:... / om_... / mail:...）读取前后对话窗口（邮件为同一会话线程）",
     "parameters": {
       "type": "object",
       "properties": {

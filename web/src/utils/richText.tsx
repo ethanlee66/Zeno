@@ -10,14 +10,18 @@ import {
   normalizeLocalFilePath,
   openLocalFile,
 } from "./localFile";
+import { WECHAT_ID_PREFIX } from "./messageIds";
 
 export const cleanUrl = (raw: string): string => raw.replace(/[。，；、)）\]"'`]+$/, ""); // i18n-ignore: strips full-width punctuation from AI-written text
 
+const INTERNAL_ID = String.raw`(?:om_[a-zA-Z0-9_]+|${WECHAT_ID_PREFIX}[0-9a-zA-Z_-]+|mail:[0-9a-f]{12})`;
+const PAREN_IDS_RE = new RegExp(String.raw`[（(]\s*\x60?${INTERNAL_ID}\x60?(?:\s*[·•/,–-]\s*\x60?${INTERNAL_ID}\x60?)*\s*[）)]`, "g"); // i18n-ignore: strips full-width punctuation from AI-written text
+const SEPARATED_ID_RE = new RegExp(String.raw`\s*[·•/–-]\s*\x60?${INTERNAL_ID}\x60?`, "g");
+const BARE_ID_RE = new RegExp(String.raw`\s*\x60?${INTERNAL_ID}\x60?`, "g");
+
 export const stripInternalIds = (text: string): string =>
   text
-    .replace(/[（(]\s*`?(?:om_[a-zA-Z0-9_]+|wx3:[0-9a-zA-Z_-]+|mail:[0-9a-f]{12})`?(?:\s*[·•/,–-]\s*`?(?:om_[a-zA-Z0-9_]+|wx3:[0-9a-zA-Z_-]+|mail:[0-9a-f]{12})`?)*\s*[）)]/g, "") // i18n-ignore: strips full-width punctuation from AI-written text
-    .replace(/\s*[·•/–-]\s*`?(?:om_[a-zA-Z0-9_]+|wx3:[0-9a-zA-Z_-]+|mail:[0-9a-f]{12})`?/g, "")
-    .replace(/\s*`?(?:om_[a-zA-Z0-9_]+|wx3:[0-9a-zA-Z_-]+|mail:[0-9a-f]{12})`?/g, "")
+    .replace(PAREN_IDS_RE, "").replace(SEPARATED_ID_RE, "").replace(BARE_ID_RE, "")
     .replace(/\s*[·•/]\s*(?=[）)]|$)/g, "").replace(/[（(]\s*[）)]/g, "").replace(/\s{2,}/g, " ").trim(); // i18n-ignore: strips full-width punctuation from AI-written text
 
 export const stripMetaTokens = (text: string): string =>
@@ -35,7 +39,7 @@ export const stripMarkdownToPlain = (text: string): string =>
     .replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, "$1").replace(/`([^`]+)`/g, "$1")
     .replace(/(?:https?|file):\/\/[^\s)）]+/g, "").replace(/[：:]\s*$/, "").trim(); // i18n-ignore: strips full-width punctuation from AI-written text
 
-export const MESSAGE_ID_RE = /^(wx3:\d+|om_[0-9a-z]+|mail:[0-9a-f]{12})$/;
+export const MESSAGE_ID_RE = new RegExp(String.raw`^(${WECHAT_ID_PREFIX}\d+|om_[0-9a-z]+|mail:[0-9a-f]{12})$`);
 
 const INLINE_TOKEN_RE =
   /(`https?:\/\/[^`]+`|`[^`]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\[[^\]\n]+\]\(<(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])[^>\n]+>\)|\[[^\]\n]+\]\((?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])(?:[^()\n]|\([^()\n]*\))+\)|\*\*\*(?!\s)(?:(?!\*\*\*).)+?(?<!\s)\*\*\*|\*\*(?!\s)(?:(?!\*\*).)+?(?<!\s)\*\*|~~(?!\s)(?:(?!~~).)+?(?<!\s)~~|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*)|https?:\/\/[^\s)）\]。，；]+|file:\/\/[^\s)）\]。，；]+|(?<![A-Za-z0-9_./:-])(?:\/(?:Users|Volumes|tmp|private|home)\/[^\s)）\]」』】，。；："'`<>]+|~\/[^\s)）\]」』】，。；："'`<>]+|[A-Za-z]:[\\/][^\s)）\]」』】，。；："'`<>]+))/g; // i18n-ignore: strips full-width punctuation from AI-written text

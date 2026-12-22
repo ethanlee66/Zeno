@@ -1,5 +1,6 @@
 import type { DomainId, DomainScope, MergeHint, OverviewResponse, TodoItem } from "../types";
 import { tr } from "../i18n";
+import { isWechatMessageId, WECHAT_ID_PREFIX } from "./messageIds";
 import { cleanUrl, stripMarkdownToPlain, stripMetaTokens } from "./richText";
 import { hasTag } from "./tags";
 import { isDueTodayOpen, isOverdueOpen, isSnoozedNow, localDateStr, matchesAttention, type AttentionKind } from "./todoMeta";
@@ -249,7 +250,7 @@ export interface CardSourceInfo {
 
 export function sourceChannelFromId(id: string | null | undefined): CardSourceChannel {
   if (!id) return null;
-  if (id.startsWith("wx3:")) return "wechat";
+  if (isWechatMessageId(id)) return "wechat";
   if (id.startsWith("om_")) return "feishu";
   if (id.startsWith("wecom:")) return "wecom";
   if (id.startsWith("mail:")) return "mail";
@@ -257,7 +258,8 @@ export function sourceChannelFromId(id: string | null | undefined): CardSourceCh
   return null;
 }
 
-const RAW_SOURCE_ID_RE = /^(?:wx3:|om_|mail:|wecom:|dingtalk:|dt:|oc_[0-9a-f]{10,}$|ou_[0-9a-f]{10,}$)/i;
+const RAW_SOURCE_ID_RE = new RegExp(`^(?:${WECHAT_ID_PREFIX}|om_|mail:|wecom:|dingtalk:|dt:|oc_[0-9a-f]{10,}$|ou_[0-9a-f]{10,}$)`, "i");
+const PAREN_META_RE = new RegExp(String.raw`[（(][^）)]*(?:\d{2,4}[-/:]\d{2}|桶|${WECHAT_ID_PREFIX}|om_|mail:|wecom:|dingtalk:|dt:)[^）)]*[）)]`, "g"); // i18n-ignore: parses AI-written todo markdown
 
 function peerFromSourceBody(body: string, prefixRe: RegExp): string {
   const after = body.replace(prefixRe, "").trim();
@@ -271,7 +273,7 @@ function peerFromSourceBody(body: string, prefixRe: RegExp): string {
     .split(/\s*[·•]\s*/)
     .map((seg) => seg
       .replace(/\*\*|`/g, "")
-      .replace(/[（(][^）)]*(?:\d{2,4}[-/:]\d{2}|桶|wx3:|om_|mail:|wecom:|dingtalk:|dt:)[^）)]*[）)]/g, "") // i18n-ignore: parses AI-written todo markdown
+      .replace(PAREN_META_RE, "")
       .replace(/\s*(?:\/|[&＆])\s*.*$/, "") // i18n-ignore: parses AI-written todo markdown
       .trim())
     .filter((seg) => Boolean(seg) && !RAW_SOURCE_ID_RE.test(seg) && !/^(?:\d{4}-)?\d{1,2}-\d{1,2}(?:\s+\d{1,2}:\d{2})?$/.test(seg));

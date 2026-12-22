@@ -1,5 +1,5 @@
 //! Raw-layer evidence reader (L1). Resolves a stable source id to its domain, code-decided direction, time and
-//! redacted text, straight from the raw files: WeChat `processed-*.jsonl` (`wx3:`), per-domain Feishu JSONL (`om_`),
+//! redacted text, straight from the raw files: WeChat `processed-*.jsonl` (`wx3:` / `wx4:`), per-domain Feishu JSONL (`om_`),
 //! per-account mail snapshots `<inbox>/mail/<account>/latest.json` (`mail:`; subject + snippet only, always untrusted),
 //! Ask Zeno user turns (`chat:<session>:<turn>`), owner decisions (`dec:<date>:<key>`) and task-session cards
 //! (`task:<domain>:<proposal_id>`: the card + its verification record, domain-scoped). Direction is never taken
@@ -40,7 +40,8 @@ pub enum Source { Wechat, Feishu, Mail, Chat, Decision, Task }
 impl Source {
     pub fn of(id: &str) -> Option<Self> {
         let t = id.trim();
-        [("wx3:", Self::Wechat), ("om_", Self::Feishu), ("mail:", Self::Mail), ("chat:", Self::Chat), ("dec:", Self::Decision), ("task:", Self::Task)]
+        if crate::wechat_policy::is_wechat_id(t) { return Some(Self::Wechat); }
+        [("om_", Self::Feishu), ("mail:", Self::Mail), ("chat:", Self::Chat), ("dec:", Self::Decision), ("task:", Self::Task)]
             .into_iter().find(|(p, _)| t.starts_with(p)).map(|(_, s)| s)
     }
 }
@@ -333,7 +334,7 @@ fn wechat_rows(root: &Path, since: Option<NaiveDate>) -> Vec<(PathBuf, Value)> {
         .flat_map(|p| util::jsonl(&p).into_iter().map(move |r| (p.clone(), r))).collect()
 }
 
-/// In-process index of one `processed-*.jsonl` file: hashed `wx3:` id → byte range of its first row. Valid while the
+/// In-process index of one `processed-*.jsonl` file: hashed message id → byte range of its first row. Valid while the
 /// file's mtime and size are unchanged; a changed file is re-indexed lazily on its next lookup.
 struct FileIndex { mtime: Option<SystemTime>, size: u64, rows: HashMap<u64, (u64, usize)> }
 
@@ -386,7 +387,7 @@ fn wechat_row(path: &Path, id: &str) -> Option<Value> {
 
 fn wechat_evidence(reg: &Domains, row: &Value) -> Option<Evidence> {
     let id = util::s(&row["id"]);
-    if !id.starts_with("wx3:") { return None; }
+    if !crate::wechat_policy::is_wechat_id(&id) { return None; }
     Some(Evidence {
         domain: reg.message_domain(util::s(&row["domain"]).trim())?, source: Source::Wechat, direction: row_direction(row),
         ts: util::s(&row["timestamp"]), text: redacted(&util::s(&row["content"])), id,

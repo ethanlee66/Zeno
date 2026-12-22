@@ -57,7 +57,7 @@ pub fn resolve(root: &Path, workspace_kind: &str, explicit: Option<ModelSel>) ->
     let mut list: Option<Vec<(String, String)>> = None;
     resolve_with(&cfg, workspace_kind, None,
         &mut |sel| is_available(list.get_or_insert_with(|| available(&crate::runners::list_models(root))), sel),
-        &mut |key, sel| events::log(root, &format!("Task model default skipped: {path}.{key} = {}/{} is no longer listed by the active runner", sel.provider, sel.model)))
+        &mut |key, sel| events::log_warn(root, &format!("Task model default skipped: {path}.{key} = {}/{} is no longer listed by the active runner", sel.provider, sel.model)))
 }
 
 /// [`resolve`] without an explicit model against an already fetched model list (`runners::list_models_for`): the

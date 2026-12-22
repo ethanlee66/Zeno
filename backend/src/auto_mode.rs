@@ -246,7 +246,7 @@ pub fn on_card_created(root: &Path, p: ActionProposal) -> ActionProposal {
             sync_hold(root, &p.domain, &p.id);
             pump(root);
         }
-        Err(e) => events::log(root, &format!("Auto mode: queueing failed (domain={}, proposal_id={}): {}", p.domain, p.id, events::redact(&e, 160))),
+        Err(e) => events::log_error(root, &format!("Auto mode: queueing failed (domain={}, proposal_id={}): {}", p.domain, p.id, events::redact(&e, 160))),
     }
     proposals::read_proposal(root, &p.domain, &p.id).ok().flatten().unwrap_or(p)
 }
@@ -276,7 +276,7 @@ pub fn on_group_created(root: &Path, g: &TaskGroup) {
     // Marked before the group turns `running`, so a concurrent join never sees a "never started" child.
     let marked = with_queue(root, |_| { for c in &children { mark_queued(root, &c.domain, &c.id, &now); } });
     if let Err(e) = marked {
-        return events::log(root, &format!("Auto mode: group queueing failed (group_id={}): {}", g.id, events::redact(&e, 160)));
+        return events::log_error(root, &format!("Auto mode: group queueing failed (group_id={}): {}", g.id, events::redact(&e, 160)));
     }
     if !task_groups::auto_approve(root, &g.domain, &g.id) {
         // The owner (or another process) decided the group meanwhile: undo the queued marks.
@@ -403,7 +403,7 @@ fn start(root: &Path, e: &Entry) -> bool {
         if let Some(c) = card.as_ref().filter(|_| !e.spawn) { notify_started(root, c); }
     } else {
         audit(root, "start_failed", &e.domain, &e.id, json!({"group_id": gid, "error": why, "spawn": e.spawn}));
-        events::log(root, &format!("Auto mode: start refused (domain={}, proposal_id={}): {why}", e.domain, e.id));
+        events::log_error(root, &format!("Auto mode: start refused (domain={}, proposal_id={}): {why}", e.domain, e.id));
         // A refused start (hash mismatch, invalid target …) leaves the card to the owner; a failed start keeps its error.
         if let Some(c) = card.as_ref() {
             if c.status == "pending_approval" { mark_manual(root, c, &note(root, "start_refused", &[("error", &why)])); }

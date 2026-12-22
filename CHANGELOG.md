@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
+### Added
+
+- **Log troubleshooting**: **Settings → Status → Logs & Diagnostics** reads the whitelisted `state/*.log` files with level filter, search and a cross-file view of the last 7 days' errors and warnings. Levels come from the log writer; lines without one are never counted. Secrets are masked. The Markdown diagnostics bundle also hides emails and home paths, and leaves out chat content, to-do titles and job output. New endpoints: `GET /api/logs/sources`, `/api/logs/read`, `/api/logs/bundle`.
+- **WeChat collector plugins**: a plugin you install can supply WeChat messages. Drop its package (a zip) into **Settings → Sources → WeChat → Collector plugin**: Zeno checks that it is complete and made for this computer, shows name, version and SHA-256, and runs nothing until you confirm. The page then shows the steps still needed; dropping a newer package upgrades, and the old version stays if the new one does not work. The plugin only hands over messages and a cursor: the deny / mention-only lists, redaction, de-duplication and workspace routing run in Zeno before anything is stored. Messages get `wx4:` ids, which work wherever `wx3:` ids do. A failing plugin never affects queue files, and only the settings page can install one: the chat setup tool refuses it. Zeno ships no plugin; off by default, and not combinable with the local snapshot. Protocol and package format: `docs/design/collector-plugins.md`
+
+### Changed
+
+- **Settings → Status UI redesign**: replaced the uneven 4-column daemon grid and nested boxes with a compact health summary strip, grouped live-service and background-job rows with direct "View log" / restart actions, and full-width mail and Feishu stream lists. Live services that are off now show "Not enabled" instead of "Loaded, idle".
+- `GET /api/overview` no longer returns `event_log`, `feishu_stream_log` and `wecom_stream_log`; use `/api/logs/read`.
+- **Desktop: the window follows the console theme**: the loading page, the window background and the Windows caption buttons match light or dark mode.
+- **Settings: closing a new source without entering anything no longer leaves an empty draft**, and the "Add source" menu shows how many of a kind are already connected.
+
+### Fixed
+
+- **Switched-off or removed data sources no longer raise health alerts**: they counted as failing on every sync, and a removed source stayed in the status list.
+- **WeCom to-dos work with current and older `@wecom/cli` versions**: the filter argument changed its name; Zeno now tries the default list first, then both forms.
+- **Chat setup tool no longer names denied WeChat chats**: `zeno_get_setup` listed chats on the deny list. It now leaves them out, and lists recent chats only while WeChat and one of its chat sources are switched on.
+- **`zeno_search_wechat` applies the current privacy rules to messages collected earlier**: a deny rule on the chat id, or an allow list added later, now hides them too. The search index is rebuilt once after the update.
+
 ## [0.3.1] - 2026-12-22
 
 ### Changed

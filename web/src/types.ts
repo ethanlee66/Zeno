@@ -127,7 +127,7 @@ export interface OverviewResponse {
     triage_prescreen?: { enabled?: boolean; interval_minutes?: number; active_hours?: number[]; filehelper_todo_trigger?: boolean; self_aliases?: string[] };
     schedules?: SchedulesConfig; feishu_streams: FeishuStreamSpec[];
   };
-  daemons: DaemonInfo[]; event_log: string[]; feishu_stream_log: string[];
+  daemons: DaemonInfo[];
   todo_versions?: Record<DomainId, string>; todos: Record<DomainId, TodoItem[]>;
   merge_hints?: Record<DomainId, Record<string, MergeHint>>;
   todo_workbenches?: Record<DomainId, Record<string, TodoWorkbenchSummary>>;
@@ -209,12 +209,22 @@ export interface WechatRoutingEntry {
   scoped_rules: { chat_keywords: string[]; content_keywords: string[] }[]; is_default: boolean;
 }
 
-export type WechatFieldType = "bool" | "int" | "enum";
+export type WechatFieldType = "bool" | "int" | "enum" | "string" | "string_list" | "string_map";
 export interface WechatFieldOption { value: string; label: string; }
-export interface WechatField { key: string; type: WechatFieldType; label: string; default?: boolean | number | string; placeholder?: string; help?: string; options?: WechatFieldOption[]; }
+export interface WechatField { key: string; type: WechatFieldType; label: string; default?: boolean | number | string | string[]; placeholder?: string; help?: string; options?: WechatFieldOption[]; }
 export interface WechatSchema { label: string; fields: WechatField[]; }
 export type WechatConfig = Record<string, unknown>;
 export type WechatPatch = Record<string, unknown>;
+export type WechatPluginState = "ready" | "setup_required" | "tool_missing" | "error";
+/** WeChat collector plugin: shapes of `/api/wechat/plugin…` (docs/design/collector-plugins.md §6). */
+export interface WechatPluginOption { key: string; label: string; type: "choice" | "text"; help?: string; }
+export interface WechatPluginInstalled { id: string; label: string; version: string; sha256: string; installed_at: string; options: WechatPluginOption[]; }
+export interface WechatPluginCheck {
+  state: WechatPluginState; message: string; hint: string; commands: string[]; warnings: string[]; choices: Record<string, string[]>;
+}
+export interface WechatPluginInspection {
+  package: { id: string; label: string; version: string; size: number; sha256: string }; installed: WechatPluginInstalled | null;
+}
 
 export interface ConfigResponse {
   /** `builtin`: no config/domains.json yet, running on the built-in default pool. `missing`: no sources.json yet. */
@@ -280,6 +290,7 @@ export interface ZenoDesktopBridge {
   openLocalFile?: (filePath: string, opts?: { reveal?: boolean }) => Promise<{ ok: boolean; path?: string; error?: string }>;
   pickDirectory?: (opts?: { title?: string; defaultPath?: string }) => Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>;
   windowControl?: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
+  setTheme?: (theme: "light" | "dark" | "system") => Promise<{ ok: boolean; theme: "light" | "dark" | "system"; isDark: boolean }>;
   requestCalendarAccess?: () => Promise<CalendarAccessResult>;
   getUpdateState?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
   checkForUpdates?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;

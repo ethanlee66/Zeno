@@ -140,7 +140,31 @@ The code repositories and folders each workspace works in. Task cards and sessio
 
 ## WeChat queue and routing (`inbox/wechat/buckets.json`)
 
-WeChat messages arrive only as files you drop into `inbox/wechat/queue/` (JSON / JSONL / Markdown / TXT; format in [`inbox/wechat/README.md`](../inbox/wechat/README.md)). The next `zeno-sync` (or the desktop app's Watch) ingests them.
+WeChat messages arrive as files you drop into `inbox/wechat/queue/` (JSON / JSONL / Markdown / TXT; format in [`inbox/wechat/README.md`](../inbox/wechat/README.md)). The next `zeno-sync` (or the desktop app's Watch) ingests them. A collector plugin (below) can supply them as well.
+
+### Collector plugin (`wechat.plugin`)
+
+A collector plugin is a program **you** install that hands Zeno new WeChat messages. It only supplies messages and a cursor; de-duplication, the privacy policy, redaction and routing stay in Zeno, before anything is stored. Zeno ships none.
+
+In **Settings → Sources → WeChat → Collector plugin**, drop the plugin package (a `.zip`, no need to unpack it) into the page. Zeno checks that the package is complete and made for this computer, shows its name, version and SHA-256, and runs nothing until you click **Install**. Follow the steps the page shows, then switch the plugin on and save. Dropping a newer package upgrades it; if the new version does not work, the old one stays. A plugin runs with your user rights, so install packages only from people you trust. The saved settings are in `config/sources.json`:
+
+```json
+"wechat": {
+  "enabled": true,
+  "plugin": {"enabled": true, "options": {"account": "me"}, "lookback_hours_initial": 24, "max_messages_per_sync": 200}
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `enabled` | default `false`; needs an installed plugin; cannot be combined with `wxvault3.enabled` (a save is refused, a hand-edited file makes the WeChat sync fail with an error) |
+| `options` | values for the options the plugin offers (shown in the page); no secrets |
+| `lookback_hours_initial` | 1–720, default 24; used only while there is no cursor |
+| `max_messages_per_sync` | 1–2000, default 200, counting stored messages only (denied chats do not use it up); the rest follows in the next sync |
+
+Only the settings page can install a plugin; Zeno's chat tools can neither install nor configure one. Messages get ids `wx4:<digits>`. The program is in `state/plugins/wechat-app/`, its own data in `state/plugins/wechat/`; **Uninstall** removes both. A failing plugin marks the WeChat source `partial`, keeps the cursor and never affects queue files; if it needs you to do something once, you get an alert, and the page shows the instructions. `zeno-sync --backfill-*` does not apply to plugins, and attachments are not collected. If the plugin does not report who was mentioned, mention-only chats need your group names in `triage_prescreen.self_aliases` (`config/events.json`); without them those messages are skipped and you get a warning. While the plugin is on, `zeno_search_wechat` searches the messages already collected, under the current privacy policy. To write and package a plugin, see [`docs/design/collector-plugins.md`](design/collector-plugins.md).
+
+### Routing rules and privacy
 
 Routing rules send a chat to a workspace by chat name (keywords, `re:` regex) or content. In the console and in chat these are just ordered rules `{workspace, chat_keywords, content_keywords, scoped_rules}`; chats that match nothing stay in the default workspace. On disk they are still stored in `inbox/wechat/buckets.json` (each rule is a named "bucket"; the names are kept stable because queue files may name a `bucket` explicitly and counters use them, and `ignore_chats` lives there too). Match order: each rule's `chat_keywords` → each rule's optional `scoped_rules` (`[{"chat_keywords": [...], "content_keywords": [...]}]` — chat name **and** content must both match; handy for routing only project-related messages from one private chat) → each rule's `content_keywords` → `default_bucket` (a rule of the default domain). Rules are tried in file order, and every save keeps that file in workspace order: rules are stably sorted by the domain order in `domains.json`, keeping your order within each workspace (so when a chat matches rules of two workspaces, the one listed first in `domains.json` wins). A save that reorders rules says so in its notice; an untouched save never reorders. A file written by an older version that is not in workspace order is sorted at server start only when that changes no known chat's workspace; otherwise the server logs a warning and leaves it until you review and save the routing rules.
 

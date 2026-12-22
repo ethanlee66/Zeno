@@ -6,9 +6,11 @@ import { DomainsProvider } from "./domains";
 import { I18nProvider } from "./i18n";
 import { migrateLegacyStorage } from "./legacy";
 import { initAppearance } from "./utils/appearance";
+import { guardStrayDrops } from "./utils/strayDrops";
 
 migrateLegacyStorage();
 initAppearance();
+guardStrayDrops();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -1,5 +1,5 @@
-use super::{arr, retained_set};
-use crate::{config::{Domains, Rules}, rules, todos::Todos, util::{self, Result, s}, wechat_policy};
+use super::{arr, plugin::{self, PluginPull}, retained_set};
+use crate::{config::{Domains, Rules}, i18n, rules, todos::Todos, util::{self, Result, s}, wechat_policy};
 use chrono::{DateTime, Local, SecondsFormat};
 use indexmap::IndexSet;
 use serde_json::{Value, json};
@@ -71,8 +71,10 @@ pub fn slices(root: &Path, items: &[Value]) -> Result<Value> {
     Ok(counts)
 }
 
-pub fn sync(root: &Path, cfg: &Value, seen: &mut Value, last_cursor: &Value, last_backlog: bool, backfill: &Backfill) -> Result<Value> {
+pub fn sync(root: &Path, cfg: &Value, seen: &mut Value, last_cursor: &Value, last_backlog: bool, plugin_cursor: &Value, backfill: &Backfill) -> Result<Value> {
     if cfg["enabled"] != true { return Ok(json!({"status": "disabled", "new_count": 0, "buckets": {}})); }
+    // Before anything is read: the queue must not be consumed by a sync that fails.
+    if plugin::enabled(cfg) && cfg["wxvault3"]["enabled"] == true { return Err(i18n::t(root, "plugin.both_enabled", &[])); }
     let queue = root.join(cfg["queue_dir"].as_str().unwrap_or("inbox/wechat/queue"));
     fs::create_dir_all(&queue).map_err(|e| e.to_string())?;
     let rule_path = root.join(cfg["buckets_file"].as_str().unwrap_or("inbox/wechat/buckets.json"));
@@ -114,6 +116,12 @@ pub fn sync(root: &Path, cfg: &Value, seen: &mut Value, last_cursor: &Value, las
 
     let out = root.join("inbox/wechat");
     let today = out.join(format!("processed-{}.jsonl", Local::now().format("%Y-%m-%d")));
+    // The plugin writes page by page, before the rows collected above: a sync killed while it runs then neither loses
+    // nor repeats them.
+    let mut plug = if plugin::enabled(cfg) {
+        plugin::pull(root, &cfg["plugin"], &policy, &reg, &raw_rules, seen, plugin_cursor, &mut |rows| util::append_jsonl(&today, rows))
+    } else { PluginPull::default() };
+    if plugin::enabled(cfg) && backfill.hours > 0 { plug.warnings.push(i18n::t(root, "plugin.backfill_ignored", &[])); }
     util::append_jsonl(&today, &new)?;
     let items = util::jsonl(&today);
     let mut buckets = json!({});
@@ -122,18 +130,29 @@ pub fn sync(root: &Path, cfg: &Value, seen: &mut Value, last_cursor: &Value, las
         buckets[b] = json!(buckets[b].as_u64().unwrap_or(0) + 1);
     }
     slices(root, &items)?;
-    util::write_json(&out.join("latest.json"), &json!({
-        "synced_at": util::iso_now(), "new_count": new.len(), "queue_new_count": queue_count,
-        "vault_new_count": vault_count, "today_total": items.len(), "today_buckets": buckets,
+    let new_count = new.len() + plug.new_count;
+    let doc = json!({
+        "synced_at": util::iso_now(), "new_count": new_count, "queue_new_count": queue_count,
+        "vault_new_count": vault_count, "plugin_new_count": plug.new_count, "today_total": items.len(), "today_buckets": buckets,
         "recent_items": &items[items.len().saturating_sub(80)..], "recent_conversations": recent, "vault": vault_status,
-    }))?;
+    });
+    util::write_json(&out.join("latest.json"), &doc)?;
+    // Kept from the previous sync when this one reported none (nothing new, or the plugin failed).
+    if let Some(chats) = plug.chats.take() { util::write_json(&root.join(plugin::CHATS_FILE), &json!({"chats": chats}))?; }
     let failed = vault_cfg["enabled"] == true && (vault_status["state"] == "error" || errors.iter().any(|e| !e.starts_with("cursor older") && !e.starts_with("backfill stopped")));
-    Ok(json!({
-        "status": if failed { "partial" } else { "ok" }, "new_count": new.len(), "queue_new_count": queue_count,
+    let mut res = json!({
+        "status": if failed || !plug.errors.is_empty() { "partial" } else { "ok" }, "new_count": new_count, "queue_new_count": queue_count,
         "vault_new_count": vault_count, "today_total": items.len(), "today_buckets": buckets,
         "vault_ready": vault_status["ready"] == true, "vault_state": vault_status["state"],
-        "vault_cursor_ok": cursor_ok, "vault_cursor": cursor, "vault_backlog": backlog, "backfill_hours": backfill.hours, "errors": errors,
-    }))
+        "vault_cursor_ok": cursor_ok, "vault_cursor": cursor, "vault_backlog": backlog, "backfill_hours": backfill.hours,
+        "plugin_new_count": plug.new_count, "plugin_state": plug.state, "plugin_message": plug.message, "plugin_backlog": plug.backlog,
+        "errors": errors.into_iter().chain(plug.errors).collect::<Vec<_>>(),
+    });
+    // Structured cause for health alerts: the owner has to do something once.
+    if plug.state == "setup_required" { res["error_kind"] = json!("setup"); }
+    if !plug.warnings.is_empty() { res["warnings"] = json!(plug.warnings); }
+    if let Some(c) = plug.cursor { res["plugin_cursor"] = c; }
+    Ok(res)
 }
 
 #[cfg(test)]
@@ -148,9 +167,9 @@ mod tests {
         util::write_json(&r.join("inbox/wechat/buckets.json"), &json!({"default_bucket": "inbox", "buckets": {"inbox": {"domain": "personal"}}})).unwrap();
         util::write_json(&r.join("config/wxvault3.json"), &json!({"deny_chats": ["hidden"]})).unwrap();
         let (mut seen, cfg) = (json!({}), json!({"enabled": true}));
-        assert_eq!(sync(r, &cfg, &mut seen, &Value::Null, false, &Backfill::default()).unwrap()["new_count"], 1);
+        assert_eq!(sync(r, &cfg, &mut seen, &Value::Null, false, &Value::Null, &Backfill::default()).unwrap()["new_count"], 1);
         assert_eq!(seen["wechat:queue"].as_array().unwrap().len(), 2);
-        assert_eq!(sync(r, &cfg, &mut seen, &Value::Null, false, &Backfill::default()).unwrap()["new_count"], 0);
+        assert_eq!(sync(r, &cfg, &mut seen, &Value::Null, false, &Value::Null, &Backfill::default()).unwrap()["new_count"], 0);
         let slice = util::read_json(&r.join("inbox/personal/wechat_today.json"));
         assert!(slice["count"] == 1 && !slice.to_string().contains("private"));
     }

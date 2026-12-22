@@ -10,7 +10,7 @@ import { BACKEND_BINARIES, buildChildPath, readRuntimeJson, resolveBackendDir, r
 import {
   botConfigSignature, buildChildEnv, FEISHU_BOT_CONFIG_INVALID_EXIT, getCatchupSlotKey, isPrescreenDue, isRemindersDue,
   matchRhythmSlot, readBotEnabled, readPrescreenSettings, readSchedulesConfig, readWecomStreamEnabled, runDueRhythms,
-  shouldRestartFeishuBot, wecomStreamSignature, type DaemonStatusItem, type RhythmKind, type RhythmMode,
+  errorLine, shouldRestartFeishuBot, wecomStreamSignature, ZenoSupervisor, type DaemonStatusItem, type RhythmKind, type RhythmMode,
 } from "../main/supervisor";
 
 const dec = (day: number, h: number, m: number, s = 0) => new Date(2026, 11, day, h, m, s);
@@ -109,7 +109,8 @@ describe("desktop supervisor bridge", () => {
       const auth = { Authorization: `Bearer ${bridge.token}` };
       assert.equal((await reqJson(`${bridge.url}/daemons`, "GET", {})).status, 401);
       assert.deepEqual(await reqJson(`${bridge.url}/daemons`, "GET", auth), { status: 200, json: mockDaemons });
-      assert.equal((await reqJson(`${bridge.url}/daemons/restart`, "POST", auth, { name: "prescreen" })).status, 400);
+      const refused = await reqJson(`${bridge.url}/daemons/restart`, "POST", auth, { name: "prescreen" });
+      assert.deepEqual([refused.status, refused.json.error], [400, "只能重启：feishu-events / wecom-events"]);
       assert.equal((await reqJson(`${bridge.url}/daemons/restart`, "POST", auth, { name: "feishu-events" })).status, 200);
       assert.deepEqual(restarted, ["feishu-events"]);
       const note = { title: "Zeno", subtitle: "测试", body: "一切正常" };
@@ -343,6 +344,25 @@ describe("desktop supervisor rhythm scheduling", () => {
       writeJson(srcFile, doc(true, { stream_enabled: true, bot_id: "bot_2" }));
       assert.notEqual(wecomStreamSignature(dir), sig1);
     });
+  });
+
+  it("reports opt-in daemons as loaded only when enabled and refuses to restart a disabled wecom stream", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeno-loaded-"));
+    try {
+      const sup = new ZenoSupervisor({ codeDir: dir, zenoRoot: dir, backendDir: dir, childPath: "", port: 1, bridgeUrl: "", bridgeToken: "", getLocale: () => "en" });
+      const unloaded = () => sup.getDaemonStatuses().filter((d) => !d.loaded).map((d) => d.key);
+      assert.deepEqual(unloaded(), ["wecom_events", "feishu_bot"]);
+      assert.deepEqual(await sup.restartDaemon("wecom-events"), { ok: false, error: "The WeCom AI Bot stream is not enabled" });
+      assert.equal(fs.existsSync(path.join(dir, "state")), false, "nothing was spawned");
+      writeJson(path.join(dir, "config", "sources.json"), { version: 2, connections: [{ id: "w", kind: "wecom", workspace: "work", enabled: true, config: { stream_enabled: true, bot_id: "b" } }] });
+      assert.deepEqual(unloaded(), ["feishu_bot"]);
+      writeJson(path.join(dir, "config", "bot.json"), { enabled: true, feishu: { profile: "p", owner_open_id: "ou_1" } });
+      assert.deepEqual(unloaded(), []);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("writes its own log lines in the backend's levelled format", () => {
+    assert.match(errorLine("spawn error: x"), /^\[\d{4}-\d\d-\d\dT[\d:.]+Z\] \[error\] \[desktop-supervisor\] spawn error: x\n$/);
   });
 
   it("reads only sources.json connections for the wecom stream (the old domains layout has none)", () => {

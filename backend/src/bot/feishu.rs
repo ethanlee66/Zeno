@@ -260,7 +260,7 @@ fn help_markdown(root: &Path) -> String {
 }
 
 fn log_delivery_failure(root: &Path, what: &str, err: &str) {
-    events::log(root, &format!("Feishu bot {what} failed: {}", redact(err, 180)));
+    events::log_error(root, &format!("Feishu bot {what} failed: {}", redact(err, 180)));
 }
 fn reply_logged(root: &Path, transport: &dyn BotTransport, msg_id: &str, card: &Value, what: &str) -> Option<String> {
     transport.reply_card(msg_id, card, None).map_err(|e| log_delivery_failure(root, what, &e)).ok().flatten()
@@ -286,7 +286,7 @@ pub fn handle_owner_message(root: &Path, cfg: &BotConfig, transport: &dyn BotTra
     });
     let only = restricted_domain(root, cfg);
     if only.as_deref() == Some("") {
-        return events::log(root, "Feishu bot ignored a message: allow_all_domains=false but default_domain cannot be resolved");
+        return events::log_error(root, "Feishu bot ignored a message: allow_all_domains=false but default_domain cannot be resolved");
     }
 
     let send_batch = |batch: Vec<Value>, title: &str, empty: &str, tag: &str| {
@@ -463,11 +463,11 @@ pub fn handle_card_action(root: &Path, cfg: &BotConfig, transport: &dyn BotTrans
     let ctx = CardCtx { root, transport, act };
     let pinned = restricted_domain(root, cfg);
     if pinned.as_deref() == Some("") {
-        return events::log(root, &format!("Feishu bot ignored card action {kind}: default_domain cannot be resolved"));
+        return events::log_error(root, &format!("Feishu bot ignored card action {kind}: default_domain cannot be resolved"));
     }
     if let Some(only) = pinned {
         if !card_action_domains(root, &kind, &act.action_value).iter().all(|d| domain_allowed(root, cfg, d.as_deref())) {
-            events::log(root, &format!("Feishu bot refused cross-domain card action {kind} (restricted to {only})"));
+            events::log_warn(root, &format!("Feishu bot refused cross-domain card action {kind} (restricted to {only})"));
             let loc = locale(root);
             return ctx.update(&cards::error_card(loc, &tr(loc, "bot.card_restricted", &[("domain", &domain_label(root, &only))])));
         }
@@ -635,7 +635,7 @@ fn spawn_event_consumer(root: &Path, profile: &str, event_key: &'static str, tx:
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                events::log(root, &format!("Feishu bot consumer {event_key} spawn failed: {}", redact(&e.to_string(), 160)));
+                events::log_warn(root, &format!("Feishu bot consumer {event_key} spawn failed: {}", redact(&e.to_string(), 160)));
                 wait_backoff(backoff, stop);
                 backoff = (backoff * 2).min(300);
                 continue;
@@ -664,7 +664,7 @@ fn spawn_event_consumer(root: &Path, profile: &str, event_key: &'static str, tx:
             }
             if let Ok(raw) = serde_json::from_str::<Value>(line.trim()) {
                 if raw.is_object() && tx.try_send(raw).is_err() {
-                    events::log(root, &format!("Feishu bot queue full; dropped {event_key}"));
+                    events::log_warn(root, &format!("Feishu bot queue full; dropped {event_key}"));
                 }
             }
         }
@@ -674,7 +674,7 @@ fn spawn_event_consumer(root: &Path, profile: &str, event_key: &'static str, tx:
         let (status, stderr_tail) = (child.wait().ok(), err_thread.join().unwrap_or_default());
         if stopping(stop) { break; }
         if started.elapsed().as_secs() >= 300 { backoff = 3; }
-        events::log(root, &format!("Feishu bot consumer {event_key} exited ({status:?}); retry in {backoff}s. {}", redact(&stderr_tail, 200)));
+        events::log_warn(root, &format!("Feishu bot consumer {event_key} exited ({status:?}); retry in {backoff}s. {}", redact(&stderr_tail, 200)));
         wait_backoff(backoff, stop);
         backoff = (backoff * 2).min(300);
     }
@@ -704,7 +704,7 @@ pub fn run_daemon(root: &Path, cfg: &BotConfig, dry: bool) -> Result<Value> {
         return Ok(json!({"ok": true, "dry_run": true, "provider": "feishu", "profile": cfg.feishu.profile, "owner_open_id": cfg.feishu.owner_open_id, "allow_all_domains": cfg.feishu.allow_all_domains}));
     }
     let Some(_singleton) = Lock::try_acquire(root, "feishu-bot.lock") else {
-        events::log(root, "Feishu private bot: another instance already holds feishu-bot.lock; not consuming");
+        events::log_warn(root, "Feishu private bot: another instance already holds feishu-bot.lock; not consuming");
         return Ok(json!({"ok": true, "skipped": true, "reason": "another feishu-bot instance is running"}));
     };
     reap_stale_consumers(root);
@@ -743,7 +743,8 @@ pub fn run_daemon(root: &Path, cfg: &BotConfig, dry: bool) -> Result<Value> {
         registry.stop_all();
     });
     registry.clear_file();
-    events::log(root, &format!("Feishu private bot stopped: {exit_reason}"));
+    let log = if exit_reason.contains("conflicts") { events::log_error } else { events::log };
+    log(root, &format!("Feishu private bot stopped: {exit_reason}"));
     Ok(json!({"ok": true, "stopped": true, "reason": exit_reason}))
 }
 

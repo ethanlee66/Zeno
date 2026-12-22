@@ -222,6 +222,9 @@ export function runDueRhythms(
   return null;
 }
 
+/** Same line format as the backend's `events::log_error` (parsed by `backend/src/logs.rs`). */
+export const errorLine = (message: string): string => `[${new Date().toISOString()}] [error] [desktop-supervisor] ${message}\n`;
+
 function appendBoundedLog(filePath: string, chunk: Buffer | string): void {
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -340,7 +343,7 @@ export class ZenoSupervisor {
     this.emitChange();
     child.stdout?.on("data", (buf: Buffer) => appendBoundedLog(outLog, buf));
     child.stderr?.on("data", (buf: Buffer) => appendBoundedLog(errLog, buf));
-    child.on("error", (err) => appendBoundedLog(errLog, `[desktop-supervisor] spawn error: ${err.message}\n`));
+    child.on("error", (err) => appendBoundedLog(errLog, errorLine(`spawn error: ${err.message}`)));
     child.on("exit", (code, sig) => {
       if (this.procs.get(key) === child) this.procs.delete(key);
       this.lastExit.set(key, code ?? (sig ? 1 : 0));
@@ -364,7 +367,7 @@ export class ZenoSupervisor {
         if (!readBotEnabled(this.opts.zenoRoot)) return;
         if (!shouldRestartFeishuBot(code, true)) {
           this.botInvalidConfigSig = botConfigSignature(this.opts.zenoRoot);
-          appendBoundedLog(path.join(this.stateDir, `${JOB_SPECS.feishu_bot[1]}.err.log`), "[desktop-supervisor] feishu-bot config invalid (exit 1); not restarting until config changes\n");
+          appendBoundedLog(path.join(this.stateDir, `${JOB_SPECS.feishu_bot[1]}.err.log`), errorLine("feishu-bot config invalid (exit 1); not restarting until config changes"));
           return;
         }
       }
@@ -501,7 +504,8 @@ export class ZenoSupervisor {
 
   async restartDaemon(name: string): Promise<{ ok: boolean; label?: string; error?: string }> {
     if (name !== "feishu-events" && name !== "wecom-events") return { ok: false, error: t(this.locale(), "daemon.restart_only") };
-    const key: KeepAliveKey = name === "wecom-events" ? "wecom_events" : "feishu_events";
+    const key = name === "wecom-events" ? "wecom_events" : "feishu_events";
+    if (!this.daemonEnabled(key)) return { ok: false, error: t(this.locale(), "daemon.wecom_disabled") };
     this.clearRestartTimer(key);
     const existing = this.procs.get(key);
     if (existing) {
@@ -514,6 +518,12 @@ export class ZenoSupervisor {
 
   private locale(): Locale { return this.opts.getLocale?.() ?? "zh-CN"; }
 
+  /** Whether the config runs this daemon at all; only the WeCom stream and the Feishu bot are opt-in. */
+  private daemonEnabled(key: DaemonKey): boolean {
+    if (key === "wecom_events") return readWecomStreamEnabled(this.opts.zenoRoot);
+    return key !== "feishu_bot" || readBotEnabled(this.opts.zenoRoot);
+  }
+
   getDaemonStatuses(): DaemonStatusItem[] {
     const locale = this.locale();
     return DAEMON_ORDER.map((key) => {
@@ -522,7 +532,7 @@ export class ZenoSupervisor {
       const proc = this.procs.get(key);
       const pid = isAlive(proc) ? String(proc!.pid) : null;
       const exitCode = this.lastExit.get(key);
-      return { key, label: `desktop.${suffix}`, title, loaded: true, running: pid !== null, pid, last_exit: exitCode !== undefined ? String(exitCode) : null, managed_by: "desktop" };
+      return { key, label: `desktop.${suffix}`, title, loaded: this.daemonEnabled(key), running: pid !== null, pid, last_exit: exitCode !== undefined ? String(exitCode) : null, managed_by: "desktop" };
     });
   }
 

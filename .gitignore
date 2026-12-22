@@ -73,3 +73,6 @@ backend/target/
 
 # Gemini skill zip is built on demand (integrations/gemini-skill/README.md)
 integrations/gemini-skill/*.zip
+
+# Locally built installers for hand delivery, never committed
+/pilot-packages/

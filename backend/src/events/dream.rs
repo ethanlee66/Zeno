@@ -77,7 +77,7 @@ fn apply(root: &Path, domain: &str, cfg: &memory::MemoryConfig, out: &mut DreamO
         let ops: Vec<(String, ReviewOp)> = touch.drain(..).enumerate().map(|(i, o)| (format!("touch{i}"), o)).collect();
         match review::apply(root, &scope, target, "", &ops) {
             Ok(rep) => rec.touch_applied = rep.results.iter().filter(|r| r.outcome == Outcome::Approved).count(),
-            Err(e) => { log(root, &format!("Memory dream touch failed ({domain}): {}", redact(&e, 160))); (rec.status, rec.reason) = (dream::STATUS_FAILED.into(), "touch_failed".into()); return false; }
+            Err(e) => { log_error(root, &format!("Memory dream touch failed ({domain}): {}", redact(&e, 160))); (rec.status, rec.reason) = (dream::STATUS_FAILED.into(), "touch_failed".into()); return false; }
         }
     }
     // Ops the owner already rejected in an earlier dream / checkup proposal are not proposed again (`record.content`
@@ -106,7 +106,7 @@ fn apply(root: &Path, domain: &str, cfg: &memory::MemoryConfig, out: &mut DreamO
             if held { rec.reason = DEFERRED_CAP.into(); }
             !held
         }
-        Err(e) => { log(root, &format!("Memory dream proposal failed ({domain}): {}", redact(&e, 160))); (rec.status, rec.reason) = (dream::STATUS_FAILED.into(), "submit_failed".into()); false }
+        Err(e) => { log_error(root, &format!("Memory dream proposal failed ({domain}): {}", redact(&e, 160))); (rec.status, rec.reason) = (dream::STATUS_FAILED.into(), "submit_failed".into()); false }
     }
 }
 
@@ -122,7 +122,7 @@ pub fn run_locked(root: &Path, req: &Request, llm: &mut Llm, _lock: util::Lock) 
     for d in &domains {
         let mut out = dream::run_domain(root, d, &cfg, req.trigger, &mut |p| llm(d, p));
         let advance = mode == Mode::Propose && apply(root, d, &cfg, &mut out, &rejected);
-        if let Err(e) = dream::commit(root, d, &mut out, advance) { log(root, &format!("Memory dream audit failed ({d}): {}", redact(&e, 160))); }
+        if let Err(e) = dream::commit(root, d, &mut out, advance) { log_error(root, &format!("Memory dream audit failed ({d}): {}", redact(&e, 160))); }
         let r = &out.record;
         rows.push(json!({
             "domain": d, "status": r.status, "reason": r.reason, "evidence": r.evidence, "new_evidence": r.new_evidence,
@@ -167,7 +167,7 @@ pub fn run_api(root: &Path, body: &Value) -> Result<Http> {
     let root_buf = root.to_path_buf();
     std::thread::spawn(move || {
         let mut llm = brain_llm(root_buf.clone(), &events_cfg);
-        if let Err(e) = run_locked(&root_buf, &req, &mut llm, lock) { log(&root_buf, &format!("Memory dream failed: {}", redact(&e, 160))); }
+        if let Err(e) = run_locked(&root_buf, &req, &mut llm, lock) { log_error(&root_buf, &format!("Memory dream failed: {}", redact(&e, 160))); }
     });
     Ok((202, json!({"ok": true, "started": true, "async": true, "domains": domains, "mode": mode})))
 }

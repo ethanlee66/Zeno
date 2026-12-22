@@ -816,7 +816,9 @@ fn launchd_daemons(root: &Path) -> Vec<Value> {
 
 pub fn restart(root: &Path, body: &Value) -> (u16, Value) {
     let name = s(&body["name"]).trim().to_string();
-    if name != "feishu-events" { return crate::api::error(400, "只能重启：feishu-events"); }
+    if !matches!(name.as_str(), "feishu-events" | "wecom-events") {
+        return crate::api::error(400, "只能重启：feishu-events / wecom-events");
+    }
     match supervisor("POST", "/daemons/restart", Some(&json!({"name": name})), 15) {
         Some(Ok((st, v))) => return (st, if v.is_object() { v } else { json!({"ok": false, "error": "invalid supervisor response"}) }),
         Some(Err(e)) => return crate::api::error(503, e),

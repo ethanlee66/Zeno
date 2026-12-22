@@ -10,6 +10,8 @@ use std::{
 
 const ENV_PREFIX: &str = "ZENO_";
 pub const LEGACY_ENV_PREFIX: &str = "JARVIS_";
+/// Both names of the data root variable, for child processes that must not learn it.
+pub const ROOT_ENV_NAMES: [&str; 2] = ["ZENO_ROOT", "JARVIS_ROOT"];
 const KEYCHAIN_PREFIX: &str = "zeno-";
 const LEGACY_KEYCHAIN_PREFIX: &str = "jarvis-";
 const TOOL_PREFIX: &str = "zeno_";

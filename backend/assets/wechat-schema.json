@@ -7,6 +7,10 @@
     {"key": "wxvault3.expand_forward", "type": "bool", "label": "展开合并转发的聊天记录", "default": true},
     {"key": "wxvault3.lookback_hours_initial", "type": "int", "label": "首次回溯（小时）", "default": 24, "placeholder": "24"},
     {"key": "wxvault3.max_lookback_hours", "type": "int", "label": "最长回溯（小时）", "default": 72, "placeholder": "72", "help": "距上次同步过久时，最多回补这么多小时"},
-    {"key": "wxvault3.max_messages_per_sync", "type": "int", "label": "每次最多消息数", "default": 200, "placeholder": "200", "help": "超出时下次同步从断点继续"}
+    {"key": "wxvault3.max_messages_per_sync", "type": "int", "label": "每次最多消息数", "default": 200, "placeholder": "200", "help": "超出时下次同步从断点继续"},
+    {"key": "plugin.enabled", "type": "bool", "label": "使用采集插件", "default": false, "help": "由你自己安装的外部程序提供微信消息；黑名单、脱敏与分流仍由 Zeno 处理。不能与本地微信快照同时启用"},
+    {"key": "plugin.options", "type": "string_map", "label": "插件选项", "help": "已安装的插件自己声明的选项；不要填写密码或密钥"},
+    {"key": "plugin.lookback_hours_initial", "type": "int", "label": "插件首次回溯（小时）", "default": 24, "placeholder": "24", "help": "1–720；只在还没有同步断点时使用"},
+    {"key": "plugin.max_messages_per_sync", "type": "int", "label": "插件每次最多消息数", "default": 200, "placeholder": "200", "help": "1–2000；超出时下次同步从断点继续"}
   ]
 }

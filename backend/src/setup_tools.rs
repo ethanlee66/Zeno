@@ -150,6 +150,18 @@ fn collector_guide() -> Value {
     })
 }
 
+/// The tool-facing `wechat` section: a collector plugin shows only as on / off (its options are the owner's).
+fn tool_wechat(cfg: &Value) -> Value {
+    let mut out = cfg.clone();
+    if out["plugin"].is_object() { out["plugin"] = json!({"enabled": crate::sync::plugin::enabled(cfg)}); }
+    out
+}
+
+/// Whether the owner switched on a WeChat source that lists chats. The local snapshot can be read without it.
+fn wechat_chats_enabled(cfg: &Value) -> bool {
+    cfg["enabled"] == true && (cfg["wxvault3"]["enabled"] == true || crate::sync::plugin::enabled(cfg))
+}
+
 /// The tool-facing WeChat routing list: rules in priority order, without the stored bucket names.
 fn tool_routing(view: &Value) -> Value {
     json!(view.as_array().into_iter().flatten().map(|e| json!({
@@ -195,10 +207,12 @@ pub fn get_setup(root: &Path, focus: Option<&str>) -> Value {
         "collector_guide": collector_guide(),
     });
     if scoped.is_none() {
-        out["wechat"] = cfg["wechat"].clone();
+        out["wechat"] = tool_wechat(&cfg["wechat"]);
         out["wechat_routing"] = tool_routing(&cfg["wechat_routing"]);
-        if let Ok((200, rules_doc)) = wechat_api::get_rules(root) {
-            let chats: Vec<Value> = rules_doc["recent_chats"].as_array().into_iter().flatten().take(25).map(|c| json!({
+        if wechat_chats_enabled(&cfg["wechat"]) && let Ok((200, rules_doc)) = wechat_api::get_rules(root) {
+            // The routing page shows denied chats to the owner; an agent must not learn their names.
+            let chats: Vec<Value> = rules_doc["recent_chats"].as_array().into_iter().flatten()
+                .filter(|c| c["denied"] != true || c["mention_only"] == true).take(25).map(|c| json!({
                 "chat_name": c["chat_name"], "chat_type": c["chat_type"], "domain": c["domain"], "ignored": c["ignored"],
             })).collect();
             if !chats.is_empty() {
@@ -645,15 +659,19 @@ pub fn configure_source(root: &Path, focus: Option<&str>, args: &Value) -> Value
         if focus_scope(focus).is_some() {
             return err("全局微信采集参数需在「全部」视角会话中修改");
         }
+        // `plugin` switches on a program run as the owner: never from model-supplied JSON (docs/design/collector-plugins.md §2).
+        if cfg_obj.keys().any(|k| { let k = k.trim().to_ascii_lowercase(); k == "plugin" || k.starts_with("plugin.") }) { return err(crate::i18n::t(root, "plugin.owner_only", &[])); }
         let existing_wc = &cfg_doc["wechat"];
         let enabled = args.get("enabled").and_then(Value::as_bool)
             .or_else(|| existing_wc["enabled"].as_bool())
             .unwrap_or(true);
         let mut patch = merge_json_patch(existing_wc, cfg_obj);
         patch.insert("enabled".into(), json!(enabled));
+        // A save merges into the stored section, so leaving it out keeps the owner's plugin as it is.
+        patch.shift_remove("plugin");
         let payload = json!({"expected_versions": cfg_doc["versions"], "wechat": Value::Object(patch)});
         return match config_api::save(root, &payload) {
-            Ok((200, saved)) => json!({"ok": true, "kind": "wechat", "wechat": saved["wechat"], "notices": saved["notices"]}),
+            Ok((200, saved)) => json!({"ok": true, "kind": "wechat", "wechat": tool_wechat(&saved["wechat"]), "notices": saved["notices"]}),
             Ok((_, bad)) => bad,
             Err(e) => err(e),
         };
@@ -879,6 +897,8 @@ mod tests {
         // 1. Fresh root: the effective registry is the built-in `personal` pool (no fictional example leakage).
         let init = get_setup(r, None);
         assert_eq!((&init["ok"], &init["first_run"], &init["domains_source"]), (&json!(true), &json!(true), &json!("builtin")));
+        // WeChat is not set up. (No output on failure: a vault build could list this machine's real chats.)
+        assert!(init.get("recent_wechat_chats").is_none());
         assert_eq!((init["domains"].as_array().map(Vec::len), &init["domains"][0]["id"], &init["domains"][0]["isolation"]), (Some(1), &json!("personal"), &json!("normal")));
         assert!(init["starter_presets"].as_array().unwrap().iter().all(|p| p["domains"].as_array().unwrap().iter()
             .all(|d| d["isolation"] == if d["is_default"] == true { "normal" } else { "strict" })), "{init}");
@@ -994,6 +1014,26 @@ mod tests {
         // 9. Unified dispatcher refuses webhook sessions across both `hook-*` and non-prefixed webhook sessions.
         let refused = dispatch_chat_setup_tool(r, None, "hook-work-1", "get_setup", &json!({})).unwrap();
         assert_eq!(refused["ok"], false);
+    }
+
+    #[test]
+    fn chat_tools_cannot_set_a_collector_plugin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        let plugin = json!({"enabled": true, "options": {"account": "owner-only-value"}});
+        for key in ["plugin", " Plugin ", "plugin.options"] {
+            let out = configure_source(r, None, &json!({"kind": "wechat", "enabled": true, "config": {key: plugin}}));
+            assert!(out["ok"] == false && s(&out["error"]).contains("config.plugin"), "{out}");
+        }
+        let out = configure_source(r, None, &json!({"kind": "wechat", "config": {"plugin": null}}));
+        assert!(out["ok"] == false && !r.join("config/sources.json").exists(), "{out}");
+        // With a plugin the owner configured, other WeChat settings stay editable; the plugin is kept and not revealed.
+        crate::util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [], "wechat": {"enabled": true, "plugin": plugin}})).unwrap();
+        let out = configure_source(r, None, &json!({"kind": "wechat", "enabled": false, "config": {"queue_dir": "inbox/wechat/queue"}}));
+        assert_eq!((&out["ok"], &out["wechat"]["plugin"]), (&json!(true), &json!({"enabled": true})), "{out}");
+        let disk = crate::util::read_json(&r.join("config/sources.json"));
+        assert_eq!((&disk["wechat"]["plugin"], &disk["wechat"]["enabled"]), (&plugin, &json!(false)));
+        assert!(!get_setup(r, None).to_string().contains("owner-only-value"));
     }
 
     #[test]

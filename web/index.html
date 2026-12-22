@@ -9,13 +9,15 @@
       (function () {
         try {
           var t = localStorage.getItem("zeno.pref.theme") || "light";
-          var r = t === "system" ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : (t === "dark" ? "dark" : "light");
+          var mode = t === "dark" || t === "system" ? t : "light";
+          var r = mode === "system" ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : mode;
           var a = localStorage.getItem("zeno.pref.accent") || "vermilion";
           var d = localStorage.getItem("zeno.pref.density") || "comfortable";
           document.documentElement.dataset.theme = r;
           document.documentElement.dataset.accent = a;
           document.documentElement.dataset.density = d;
           document.documentElement.style.colorScheme = r;
+          if (window.zenoDesktop && window.zenoDesktop.setTheme) window.zenoDesktop.setTheme(mode);
         } catch (e) {}
       })();
     </script>

@@ -63,9 +63,12 @@ pub fn draft_detached(root: &Path, domain: &str, pid: &str, trigger: &'static st
 /// [`draft`] with every error logged (never propagated).
 pub fn run_logged(root: &Path, domain: &str, pid: &str, trigger: &str) {
     match draft(root, domain, pid, trigger) {
-        Ok(Some(run)) => events::log(root, &format!("Task lessons {} (domain={domain}, proposal_id={pid}, trigger={trigger}, proposals={})", run.status, run.proposal_ids.len())),
+        Ok(Some(run)) => {
+            let log = if run.status == "error" { events::log_error } else { events::log };
+            log(root, &format!("Task lessons {} (domain={domain}, proposal_id={pid}, trigger={trigger}, proposals={})", run.status, run.proposal_ids.len()));
+        }
         Ok(None) => {}
-        Err(e) => events::log(root, &format!("Task lessons failed (domain={domain}, proposal_id={pid}, trigger={trigger}): {}", events::redact(&e, 200))),
+        Err(e) => events::log_error(root, &format!("Task lessons failed (domain={domain}, proposal_id={pid}, trigger={trigger}): {}", events::redact(&e, 200))),
     }
 }
 

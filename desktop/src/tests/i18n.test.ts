@@ -85,7 +85,7 @@ describe("desktop i18n", () => {
       port: 1, bridgeUrl: "", bridgeToken: "", getLocale: () => locale,
     });
     assert.equal(sup.getDaemonStatuses().find((d) => d.key === "feishu_events")?.title, "Feishu WebSocket event stream");
-    assert.equal((await sup.restartDaemon("watch")).error, "Only feishu-events can be restarted");
+    assert.equal((await sup.restartDaemon("watch")).error, "Only feishu-events and wecom-events can be restarted");
     locale = "zh-CN";
     assert.equal(sup.getDaemonStatuses().find((d) => d.key === "feishu_events")?.title, "飞书 WebSocket 事件流");
   });

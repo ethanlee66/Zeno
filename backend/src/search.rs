@@ -56,6 +56,8 @@ pub struct IndexedMessage {
     pub body: String,
     /// `out` (owner) / `in` (others) / empty.
     pub direction: String,
+    /// WeChat chat id (`chat_username`); empty for other channels and rows without one.
+    pub chat_id: String,
 }
 
 struct DocRow {
@@ -67,19 +69,20 @@ struct DocRow {
     ts: String,
     body: String,
     direction: String,
+    chat_id: String,
 }
 
 const SCHEMA: &str = "\
 PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
 CREATE TABLE IF NOT EXISTS indexed_files (path TEXT PRIMARY KEY, mtime_sec INTEGER NOT NULL, size INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL UNIQUE, source_file TEXT NOT NULL, domain TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, sender TEXT NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, direction TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL UNIQUE, source_file TEXT NOT NULL, domain TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, sender TEXT NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, direction TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_docs_domain_ts ON docs(domain, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_docs_source ON docs(source_file);
 CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(title, sender, body, content='docs', content_rowid='id', tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS docs_ai AFTER INSERT ON docs BEGIN INSERT INTO docs_fts(rowid, title, sender, body) VALUES (new.id, new.title, new.sender, new.body); END;
 CREATE TRIGGER IF NOT EXISTS docs_ad AFTER DELETE ON docs BEGIN INSERT INTO docs_fts(docs_fts, rowid, title, sender, body) VALUES ('delete', old.id, old.title, old.sender, old.body); END;";
 
-const MESSAGE_COLUMNS: &str = "doc_id, domain, channel, title, sender, ts, body, direction";
+const MESSAGE_COLUMNS: &str = "doc_id, domain, channel, title, sender, ts, body, direction, chat_id";
 
 fn open_db(root: &Path) -> Result<Connection> {
     let path = root.join("state/search.db");
@@ -87,23 +90,29 @@ fn open_db(root: &Path) -> Result<Connection> {
     let conn = Connection::open(&path).map_err(|e| format!("打开 search.db 失败: {e}"))?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| format!("初始化 search.db schema 失败: {e}"))?;
-    migrate_direction(&conn)?;
+    migrate_columns(&conn)?;
     Ok(conn)
 }
 
-fn has_direction(conn: &Connection) -> bool {
-    conn.prepare("SELECT 1 FROM pragma_table_info('docs') WHERE name = 'direction'").and_then(|mut st| st.exists([])).unwrap_or(false)
+/// Columns added to `docs` after its first release.
+const ADDED_COLUMNS: [&str; 2] = ["direction", "chat_id"];
+
+fn has_column(conn: &Connection, name: &str) -> bool {
+    conn.prepare("SELECT 1 FROM pragma_table_info('docs') WHERE name = ?1").and_then(|mut st| st.exists([name])).unwrap_or(false)
 }
 
-/// Databases built before the `direction` column gain it in place, and every file is marked for re-indexing so the
+/// Databases built before one of [`ADDED_COLUMNS`] gain it in place, and every file is marked for re-indexing so the
 /// next sync fills it (the index is derived, so this only costs one rebuild). A concurrent opener racing the ALTER is
 /// fine: losing it just means the column already exists.
-fn migrate_direction(conn: &Connection) -> Result<()> {
-    if has_direction(conn) { return Ok(()); }
-    match conn.execute_batch("ALTER TABLE docs ADD COLUMN direction TEXT NOT NULL DEFAULT ''; DELETE FROM indexed_files;") {
-        Err(e) if !has_direction(conn) => Err(format!("升级 search.db（direction 列）失败: {e}")),
-        _ => Ok(()),
+fn migrate_columns(conn: &Connection) -> Result<()> {
+    for name in ADDED_COLUMNS {
+        if has_column(conn, name) { continue; }
+        match conn.execute_batch(&format!("ALTER TABLE docs ADD COLUMN {name} TEXT NOT NULL DEFAULT ''; DELETE FROM indexed_files;")) {
+            Err(e) if !has_column(conn, name) => return Err(format!("升级 search.db（{name} 列）失败: {e}")),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// `out` only for the owner's own messages (`direction == "out"` decided at collection time); other messages `in`.
@@ -136,7 +145,7 @@ fn parse_structured_rows(
             let content = s(&item["content"]).trim().to_string();
             (matches!(role.as_str(), "user" | "assistant") && !content.is_empty()).then(|| DocRow {
                 doc_id: format!("chat:{id}:{idx}"), domain: dom.clone(), channel: "chat".into(),
-                direction: if role == "user" { "out".into() } else { String::new() },
+                direction: if role == "user" { "out".into() } else { String::new() }, chat_id: String::new(),
                 title: title.clone(), sender: role, ts: s(&item["at"]), body: redact(&content, 1600),
             })
         }).collect();
@@ -151,13 +160,13 @@ fn parse_structured_rows(
                 doc_id: if mid.is_empty() { format!("wechat:{rel}:{idx}") } else { format!("wechat:{mid}") },
                 domain: message_domain(reg, &item["domain"])?,
                 channel: "wechat".into(), title: s(&item["chat_name"]), sender: s(&item["sender"]),
-                ts: s(&item["timestamp"]), body: redact(&content, 1200), direction: msg_direction(&item),
+                ts: s(&item["timestamp"]), body: redact(&content, 1200), direction: msg_direction(&item), chat_id: s(&item["chat_username"]),
             }),
             "feishu" => Some(DocRow {
                 doc_id: if mid.is_empty() { format!("feishu:{domain}:{rel}:{idx}") } else { format!("feishu:{domain}:{mid}") },
                 domain: domain.into(), channel: "feishu".into(), title: s(&item["chat_name"]), sender: s(&item["sender"]),
                 ts: util::first_str(&item, &["create_time", "received_at"]).unwrap_or("").into(),
-                body: redact(&content, 1200), direction: msg_direction(&item),
+                body: redact(&content, 1200), direction: msg_direction(&item), chat_id: String::new(),
             }),
             "main_chat" => {
                 let role = s(&item["role"]);
@@ -168,7 +177,7 @@ fn parse_structured_rows(
                     _ => "主会话".into(),
                 };
                 Some(DocRow {
-                    direction: if role == "user" { "out".into() } else { String::new() },
+                    direction: if role == "user" { "out".into() } else { String::new() }, chat_id: String::new(),
                     doc_id: format!("main:{rel}:{idx}"),
                     domain: non_empty(s(&item["event_domain"]).trim().into()).unwrap_or_else(|| "all".into()),
                     channel: "main_chat".into(), title, sender: role, ts: s(&item["at"]), body: redact(&content, 1600),
@@ -190,7 +199,7 @@ fn parse_markdown_chunks(root: &Path, path: &Path, domain: &str, channel: &str, 
         if !body.is_empty() {
             rows.push(DocRow {
                 doc_id: format!("{channel}:{rel}:{idx}"), domain: domain.into(), channel: channel.into(),
-                title: heading.into(), sender: stem.clone(), ts: ts_hint.into(), body: redact(&body, 2000), direction: String::new(),
+                title: heading.into(), sender: stem.clone(), ts: ts_hint.into(), body: redact(&body, 2000), direction: String::new(), chat_id: String::new(),
             });
             idx += 1;
         }
@@ -236,7 +245,7 @@ fn parse_note_chunks(path: &Path, domain: &str, rel_path: &str, mtime_sec: i64) 
                 sender: rel_path.into(),
                 ts: ts_hint.clone(),
                 body: redact(&body, 2000),
-                direction: String::new(),
+                direction: String::new(), chat_id: String::new(),
             });
             idx += 1;
         }
@@ -262,7 +271,7 @@ fn parse_note_chunks(path: &Path, domain: &str, rel_path: &str, mtime_sec: i64) 
             sender: rel_path.into(),
             ts: ts_hint,
             body: redact(&base_title, 2000),
-            direction: String::new(),
+            direction: String::new(), chat_id: String::new(),
         });
     }
     rows
@@ -350,10 +359,10 @@ fn sync_index_inner(root: &Path, force_notes: bool) -> Result<usize> {
         tx.execute("DELETE FROM docs WHERE source_file = ?1", params![rel]).map_err(|e| e.to_string())?;
         {
             let mut stmt = tx.prepare(
-                "INSERT OR REPLACE INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body, direction) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"
+                "INSERT OR REPLACE INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body, direction, chat_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
             ).map_err(|e| e.to_string())?;
             for r in rows {
-                stmt.execute(params![r.doc_id, rel, r.domain, r.channel, r.title, r.sender, r.ts, r.body, r.direction]).map_err(|e| e.to_string())?;
+                stmt.execute(params![r.doc_id, rel, r.domain, r.channel, r.title, r.sender, r.ts, r.body, r.direction, r.chat_id]).map_err(|e| e.to_string())?;
             }
         }
         tx.execute("INSERT OR REPLACE INTO indexed_files(path, mtime_sec, size) VALUES (?1, ?2, ?3)", params![rel, mtime, size]).map_err(|e| e.to_string())?;
@@ -377,10 +386,10 @@ fn sync_index_inner(root: &Path, force_notes: bool) -> Result<usize> {
             tx.execute("DELETE FROM docs WHERE source_file = ?1", params![key]).map_err(|e| e.to_string())?;
             {
                 let mut stmt = tx.prepare(
-                    "INSERT OR REPLACE INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body, direction) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"
+                    "INSERT OR REPLACE INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body, direction, chat_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
                 ).map_err(|e| e.to_string())?;
                 for r in rows {
-                    stmt.execute(params![r.doc_id, key, r.domain, r.channel, r.title, r.sender, r.ts, r.body, r.direction]).map_err(|e| e.to_string())?;
+                    stmt.execute(params![r.doc_id, key, r.domain, r.channel, r.title, r.sender, r.ts, r.body, r.direction, r.chat_id]).map_err(|e| e.to_string())?;
                 }
             }
             tx.execute("INSERT OR REPLACE INTO indexed_files(path, mtime_sec, size) VALUES (?1, ?2, ?3)", params![key, mtime, size]).map_err(|e| e.to_string())?;
@@ -480,12 +489,14 @@ pub fn query_history(root: &Path, q: &HistoryQuery) -> Result<Vec<HistoryHit>> {
     Ok(hits)
 }
 
-fn message_rows(stmt: &mut rusqlite::Statement, params: impl rusqlite::Params) -> Result<Vec<IndexedMessage>> {
-    let rows = stmt.query_map(params, |r| Ok(IndexedMessage {
+fn message_row(r: &rusqlite::Row) -> rusqlite::Result<IndexedMessage> {
+    Ok(IndexedMessage {
         doc_id: r.get(0)?, domain: r.get(1)?, channel: r.get(2)?,
-        chat: r.get(3)?, sender: r.get(4)?, ts: r.get(5)?, body: r.get(6)?, direction: r.get(7)?,
-    })).map_err(|e| e.to_string())?;
-    Ok(rows.flatten().collect())
+        chat: r.get(3)?, sender: r.get(4)?, ts: r.get(5)?, body: r.get(6)?, direction: r.get(7)?, chat_id: r.get(8)?,
+    })
+}
+fn message_rows(stmt: &mut rusqlite::Statement, params: impl rusqlite::Params) -> Result<Vec<IndexedMessage>> {
+    Ok(stmt.query_map(params, message_row).map_err(|e| e.to_string())?.flatten().collect())
 }
 
 pub fn lookup_source_id(root: &Path, source_id: &str) -> Result<Vec<IndexedMessage>> {
@@ -496,6 +507,30 @@ pub fn lookup_source_id(root: &Path, source_id: &str) -> Result<Vec<IndexedMessa
     let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE doc_id = ?1 OR (channel = 'feishu' AND doc_id LIKE 'feishu:%' AND substr(doc_id, -?2) = ?3)");
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     message_rows(&mut stmt, params![format!("wechat:{sid}"), suffix.chars().count() as i64, suffix])
+}
+
+/// Collected WeChat messages of one domain, newest first: body containing `keyword` and chat name containing `chat`
+/// (each optional). `since` takes the `zeno_search_wechat` spellings (`30m`, `24h`, `7d`, `today`, `yesterday`, a date
+/// or time, `all`), at day precision. Only rows passing `visible` are returned and count towards `limit`.
+pub fn collected_wechat(root: &Path, domain: &str, keyword: &str, chat: &str, since: &str, limit: usize, visible: impl Fn(&IndexedMessage) -> bool) -> Result<Vec<IndexedMessage>> {
+    let since = since.trim().to_lowercase();
+    let cutoff = match since.as_str() {
+        "" | "all" => None,
+        "today" => Some(Local::now().format("%Y-%m-%d").to_string()),
+        "yesterday" => parse_since_cutoff(Some("1d")),
+        t if t.strip_suffix(['h', 'm']).is_some_and(|n| n.trim().parse::<i64>().is_ok()) => {
+            let n = t[..t.len() - 1].trim().parse::<i64>().unwrap_or(0) * if t.ends_with('h') { 1 } else { 0 };
+            parse_since_cutoff(Some(&format!("{}d", n / 24 + 1)))
+        }
+        t => Some(parse_since_cutoff(Some(t)).ok_or_else(|| format!("无法解析 since 参数: {t}（支持 all/today/yesterday/24h/7d/日期）"))?),
+    };
+    sync_index(root)?;
+    let conn = open_db(root)?;
+    let like = |t: &str| format!("%{}%", t.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE domain = ?1 AND channel = 'wechat' AND body LIKE ?2 ESCAPE '\\' AND title LIKE ?3 ESCAPE '\\' AND ts >= ?4 ORDER BY ts DESC");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![domain, like(keyword), like(chat), cutoff.unwrap_or_default()], message_row).map_err(|e| e.to_string())?;
+    Ok(rows.flatten().filter(visible).take(limit).collect())
 }
 
 pub fn recent_in_chat(root: &Path, domain: &str, chat: &str, limit: usize) -> Result<Vec<IndexedMessage>> {
@@ -575,21 +610,21 @@ mod tests {
     }
 
     #[test]
-    fn direction_column_is_added_to_an_existing_old_schema_db_and_filled() {
+    fn added_columns_reach_an_existing_old_schema_db_and_are_filled() {
         let root = work_root();
         let r = root.path();
         util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-08.jsonl"), &[
-            json!({"id": "wx3:o1", "domain": "work", "direction": "out", "timestamp": "2026-12-08T09:00:00+08:00", "chat_name": "群", "sender": "我", "content": "我来跟进网关扩容"}),
+            json!({"id": "wx3:o1", "domain": "work", "direction": "out", "timestamp": "2026-12-08T09:00:00+08:00", "chat_name": "群", "chat_username": "9@chatroom", "sender": "我", "content": "我来跟进网关扩容"}),
             json!({"id": "wx3:i1", "domain": "work", "timestamp": "2026-12-08T09:01:00+08:00", "chat_name": "群", "sender": "Bob", "content": "网关扩容谁跟进"}),
         ]).unwrap();
         util::append_jsonl(&r.join("inbox/work/feishu/2026-12-08.jsonl"), &[json!({"id": "om_o1", "direction": "out", "create_time": "2026-12-08 10:00", "content": "网关扩容已排期"})]).unwrap();
         // A database created by the previous schema (no direction column), already marked as fully indexed.
-        let old = SCHEMA.replace(", direction TEXT NOT NULL DEFAULT ''", "");
+        let old = SCHEMA.replace(", direction TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT ''", "");
         {
             fs::create_dir_all(r.join("state")).unwrap();
             let conn = Connection::open(r.join("state/search.db")).unwrap();
             conn.execute_batch(&old).unwrap();
-            assert!(!has_direction(&conn));
+            assert!(ADDED_COLUMNS.iter().all(|c| !has_column(&conn, c)));
             let wx = r.join("inbox/wechat/processed-2026-12-08.jsonl");
             let (m, sz) = file_sig(&wx).unwrap();
             conn.execute("INSERT INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body) VALUES ('wechat:wx3:o1', ?1, 'work', 'wechat', '群', '我', '2026-12-08', 'old row')", params![rel_str(r, &wx)]).unwrap();
@@ -599,8 +634,10 @@ mod tests {
         let dir = |id: &str| lookup_source_id(r, id).unwrap().into_iter().map(|m| m.direction).collect::<Vec<_>>();
         assert_eq!((dir("wx3:o1"), dir("wx3:i1"), dir("om_o1")), (vec!["out".to_string()], vec!["in".to_string()], vec!["out".to_string()]));
         assert_eq!(lookup_source_id(r, "wx3:o1").unwrap()[0].body, "我来跟进网关扩容", "stale rows were re-indexed");
+        assert_eq!(lookup_source_id(r, "wx3:o1").unwrap()[0].chat_id, "9@chatroom");
         // Re-opening an upgraded database is a no-op.
-        assert!(has_direction(&open_db(r).unwrap()) && sync_index(r).unwrap() == 0);
+        let conn = open_db(r).unwrap();
+        assert!(ADDED_COLUMNS.iter().all(|c| has_column(&conn, c)) && sync_index(r).unwrap() == 0);
     }
 
     #[test]

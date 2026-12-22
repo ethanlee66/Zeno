@@ -7,6 +7,7 @@ const sources = {
   add: "Add source",
   addPick: "Choose a source to connect",
   added: "Added",
+  addedCount: (n: number) => `Added (${n})`,
   wechat: "WeChat",
   obsidian: "Obsidian vault",
   empty: "No sources connected yet. Click \"Add source\" to connect Feishu, GitHub, mail and more.",
@@ -53,6 +54,7 @@ const sources = {
     label: "Name",
     thisDirty: "This source has unsaved changes",
     otherDirty: "Other settings have unsaved changes",
+    untouchedNew: "Nothing entered yet — closing cancels adding",
   },
 } satisfies Messages["settings"]["sources"];
 

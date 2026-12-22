@@ -108,7 +108,7 @@ pub fn send(
         }
         Err(err) => {
             let clean = redact(&err, 160);
-            events::log(root, &format!("Webhook failed (domain={domain}, source={source}, event_id={id}): {clean}"));
+            events::log_error(root, &format!("Webhook failed (domain={domain}, source={source}, event_id={id}): {clean}"));
             WebhookResult { ok: false, summary: String::new(), error: Some(clean) }
         }
     }

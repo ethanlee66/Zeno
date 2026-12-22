@@ -266,14 +266,28 @@ pub fn is_match(pattern: &'static str, text: &str) -> bool {
 pub fn first(pattern: &'static str, text: &str) -> Option<Hit> {
     matches(pattern, text).into_iter().next()
 }
-/// Masks token/key/secret-like patterns in place; surrounding text and whitespace are kept as-is.
+/// Masks token/key/secret-like patterns in place; surrounding text and whitespace are kept as-is. The only secret
+/// pattern table (`events::redact` and `logs.rs` build on it). It also runs over chat, notes and memory text, so a
+/// pattern must not match ordinary prose. Every pattern stays free of look-around: those run in linear time.
 pub fn redact_secret_patterns(raw: &str) -> String {
     let mut out = raw.to_string();
     for (pattern, replacement) in [
         (r#"hooks/[^\s\"'<>?#]+"#, "hooks/<redacted>"),
+        // URL userinfo: scheme://user:pass@host
+        (r#"(://)[^\s/@:\"'<>]*:[^\s/\"'<>]+@"#, "$1<redacted>@"),
+        // Cookie / Set-Cookie header: every name=value pair and attribute
+        (r#"(?i)(cookie\\*[\"']?\s*[=:]\s*\\*[\"']?)[A-Za-z0-9_.$-]+=(?:\"[^\s\",:]+\"|[^\s;\"'\\]*)(?:;\s*(?:expires=[^;\"'\\\r\n]*|[A-Za-z0-9_.$-]+(?:=(?:\"[^\s\",:]+\"|[^\s;\"'\\]*))?))*"#, "$1<redacted>"),
         (r"(?i)\b(bearer|token|basic)\s+[A-Za-z0-9._~+/=-]{8,}", "$1 <redacted>"),
+        // Authorization header: parameter-list schemes, the other named schemes, then any scheme with a token-like credential
+        (r#"(?i)(authorization\\*[\"']?\s*[=:]\s*\\*[\"']?)(?:(?:digest|oauth|hawk|aws4-hmac-sha256)\s+[a-z_]+=[^\r\n]+|(?:ntlm|negotiate|apikey|digest)\s+[A-Za-z0-9._~+/=:-]{8,}|(?:[A-Za-z][A-Za-z0-9_-]*\s+)?(?:[A-Za-z._~/-]*[0-9=+][A-Za-z0-9._~+/=:-]{5,}|[A-Za-z0-9._~+/=:-]{20,}))"#, "$1<redacted>"),
+        // Quoted values up to the closing quote (kept), which may hold spaces and escaped quotes: "…", '…', and \"…\" (JSON in a string)
+        (r#"(?i)((?:token|key|secret|sig|signature|password|passwd|auth|authorization)[\"']?\s*[=:]\s*\")(?:[^\"\\\r\n]|\\.)+"#, "$1<redacted>"),
+        (r#"(?i)((?:token|key|secret|sig|signature|password|passwd|auth|authorization)[\"']?\s*[=:]\s*')(?:[^'\\\r\n]|\\.)+"#, "$1<redacted>"),
+        (r#"(?i)((?:token|key|secret|sig|signature|password|passwd|auth|authorization)\\+[\"']\s*[=:]\s*\\+\")(?:[^\"\\\r\n]|\\\\\\\"|\\[^\"\\])+"#, "$1<redacted>"),
         (r#"(?i)((?:access_|api_|refresh_)?(?:token|key|secret|sig|signature|password|passwd|auth)[\"']?\s*[=:]\s*[\"']?)[^\s&\"',}]+"#, "$1<redacted>"),
-        (r"\b(?:sk-[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,})\b", "<redacted>"),
+        (r"\b(?:sk-[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,})\b", "<redacted>"),
+        // JWT
+        (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", "<redacted>"),
     ] {
         out = rx(pattern).replace_all(&out, replacement).into_owned();
     }
@@ -322,6 +336,11 @@ pub fn lines(text: &str) -> Vec<String> {
 }
 pub fn iso_now() -> String {
     chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+}
+/// Local RFC 3339 time of Unix seconds; empty for zero, negative or unrepresentable values.
+pub fn unix_iso(ts: i64) -> String {
+    if !(1..=253_402_214_400).contains(&ts) { return String::new(); }
+    chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&chrono::Local).to_rfc3339_opts(chrono::SecondsFormat::Secs, false)).unwrap_or_default()
 }
 pub fn clip(text: &str, max_chars: usize) -> String {
     let mut it = text.chars();
@@ -511,6 +530,46 @@ mod tests {
         let log = dir.path().join("events.jsonl");
         append_jsonl(&log, &[json!({"n": 1}), json!({"n": 2})]).unwrap();
         assert_eq!(jsonl(&log).len(), 2);
+    }
+    #[test]
+    fn redact_secret_patterns_masks_each_credential_form() {
+        for (raw, want) in [
+            ("Authorization: NTLM TlRMTVNTUAABAAAA/w==", "Authorization: <redacted>"),
+            ("authorization: Negotiate YIIabcdefgh rest", "authorization: <redacted> rest"),
+            ("Authorization: Custom k9x81a2b3", "Authorization: <redacted>"),
+            ("Authorization: Digest username=\"bob\", response=\"6629fae4\"", "Authorization: <redacted>"),
+            ("Authorization: Bearer secret_tok_1 done", "Authorization: Bearer <redacted> done"),
+            (r#"{"Authorization": "Custom my cred"}"#, r#"{"Authorization": "<redacted>"}"#),
+            ("Cookie: sid=abc; theme=dark; _t=x.y failed", "Cookie: <redacted> failed"),
+            ("Set-Cookie: sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/; HttpOnly", "Set-Cookie: <redacted>"),
+            (r#"{"cookie":"a=1; b=2","n":1}"#, r#"{"cookie":"<redacted>","n":1}"#),
+            ("git clone https://bob:p@ss@git.example/x.git", "git clone https://<redacted>@git.example/x.git"),
+            ("redis://:hunter2@cache:6379", "redis://<redacted>@cache:6379"),
+            ("github_pat_11ABCDEFG0123456789_abcdef", "<redacted>"),
+            ("gho_abcdefghij0123456789", "<redacted>"),
+            ("ghs_abcdefghij0123456789", "<redacted>"),
+            ("ghu_abcdefghij0123456789", "<redacted>"),
+            ("ghr_abcdefghij0123456789", "<redacted>"),
+            ("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-DEF_1 end", "jwt <redacted> end"),
+            (r#"{"password": "my secret pass", "n": 1}"#, r#"{"password": "<redacted>", "n": 1}"#),
+            (r#"{"password": "a \"b\" c", "n": 1}"#, r#"{"password": "<redacted>", "n": 1}"#),
+            (r#"{"body":"{\"password\": \"my secret pass\", \"n\": 1}"}"#, r#"{"body":"{\"password\": \"<redacted>\", \"n\": 1}"}"#),
+            ("password='my secret pass' ok", "password='<redacted>' ok"),
+            ("app_secret=abc client_token=def bot_key=ghi webhook_secret=jkl", "app_secret=<redacted> client_token=<redacted> bot_key=<redacted> webhook_secret=<redacted>"),
+        ] {
+            let out = redact_secret_patterns(raw);
+            assert_eq!(out, want);
+            assert_eq!(redact_secret_patterns(&out), want, "stable when run again");
+        }
+        for prose in [
+            "cookie: 说明", "Cookie: we store none", "Authorization: ask the owner first", "Authorization: 需要主人批准",
+            "authorization is required before 2026-12-22", "see https://example.com/a:b and mail bob@example.com",
+            "https://example.com:8080/x@y", "the password was changed", "eyJ is a JWT prefix", "password: \"\"",
+        ] {
+            assert_eq!(redact_secret_patterns(prose), prose);
+        }
+        // A huge quoted value must neither hang nor panic.
+        assert_eq!(redact_secret_patterns(&format!("\"key\": \"{}\"", "a b".repeat(700_000))), "\"key\": \"<redacted>\"");
     }
     #[test]
     fn text_helpers_are_plain_json() {

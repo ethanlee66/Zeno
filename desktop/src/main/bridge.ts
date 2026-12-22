@@ -46,7 +46,7 @@ export async function startBridge(deps: SupervisorBridgeDeps): Promise<Superviso
     if (req.method === "POST" && urlPath === "/daemons/restart") {
       const body = await readJsonBody(req);
       const name = typeof body.name === "string" ? body.name.trim() : "";
-      if (name !== "feishu-events" && name !== "wecom-events") return sendJson(res, 400, { ok: false, error: "只能重启：feishu-events" });
+      if (name !== "feishu-events" && name !== "wecom-events") return sendJson(res, 400, { ok: false, error: "只能重启：feishu-events / wecom-events" });
       const result = await deps.restartDaemon(name);
       return sendJson(res, result.ok ? 200 : 500, result);
     }

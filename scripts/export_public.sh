@@ -228,6 +228,19 @@ if [ "$EDITION" = "public" ]; then
     echo "Mark them export-ignore (.gitattributes private-only block) or remove the references." >&2
     exit 1
   fi
+  # Names of private tools: listed only in the private-only block of .gitattributes (never exported), so that the public
+  # copy of this script does not name them either.
+  PRIVATE_WORDS="$(sed -n 's/^# private-words:[[:space:]]*//p' "$CODE_DIR/.gitattributes")"
+  if [ -n "$PRIVATE_WORDS" ]; then
+    WORD_HITS="$(cd "$TARGET" && { find . -path ./.git -prune -o -path '*/node_modules' -prune -o -print | grep -iE "$PRIVATE_WORDS"; \
+      grep -rniIE --exclude-dir=.git --exclude-dir=node_modules "$PRIVATE_WORDS" .; } | head -20 || true)"
+    if [ -n "$WORD_HITS" ]; then
+      echo "EXPORT FAILED — a private tool is named in the public export:" >&2
+      echo "$WORD_HITS" >&2
+      echo "Mark the files export-ignore (.gitattributes private-only block) or remove the references." >&2
+      exit 1
+    fi
+  fi
   # Public edition must carry zero T3 Code sources, docs, config keys, or branding.
   T3_PATHS="$(cd "$TARGET" && for p in backend/src/t3_runner backend/src/bin/zeno-runner-t3.rs backend/tests/t3_runner.rs \
     backend/src/t3.rs docs/t3-cards.md docs/zh-CN/t3-cards.md; do [ -e "$p" ] && echo "$p"; done || true)"

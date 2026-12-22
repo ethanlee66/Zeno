@@ -811,6 +811,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn search_wechat_uses_collected_messages_with_a_collector_plugin() {
+        let root = root_work_personal();
+        let r = root.path();
+        wjson(r, "config/sources.json", json!({"version": 2, "connections": [], "wechat": {"enabled": true, "plugin": {"enabled": true}}}));
+        wjson(r, "config/wxvault3.json", json!({"deny_chats": ["Hidden"]}));
+        let now = util::iso_now();
+        let row = |id: &str, domain: &str, chat: &str, text: &str| json!({"id": id, "domain": domain, "chat_name": chat, "chat_username": format!("{chat}@chatroom"), "sender": "A", "direction": "in", "timestamp": now, "content": text, "source": "plugin"});
+        util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-22.jsonl"), &[row("wx4:1", "work", "Team", "rollout plan"), row("wx4:2", "personal", "Mum", "rollout at home"), row("wx4:3", "work", "Hidden", "rollout secret")]).unwrap();
+        let mut api = Api::new(r);
+        for args in [json!({"domain": "work", "keyword": "rollout"}), json!({"domain": "work", "chat": "Team"})] {
+            let out = call(&mut api, "zeno_search_wechat", args);
+            assert!(out["ok"] == true && out["count"] == 1 && out["messages"][0]["id"] == "wx4:1" && s(&out["note"]).contains("zeno_search_history"), "{out}");
+        }
+        // Rules tightened later also hide what was collected before: by chat id, and by an allow list.
+        let mut count = |policy: Value, limit: i64| {
+            wjson(r, "config/wxvault3.json", policy);
+            let out = call(&mut api, "zeno_search_wechat", json!({"domain": "work", "keyword": "rollout", "limit": limit}));
+            (out["count"].as_i64().unwrap(), s(&out["messages"][0]["id"]))
+        };
+        assert_eq!(count(json!({"deny_chats": ["Team@chatroom"]}), 30), (1, "wx4:3".into()));
+        assert_eq!(count(json!({"deny_chats": [], "allow_chats": ["Hidden@chatroom"]}), 30), (1, "wx4:3".into()));
+        assert_eq!(count(json!({"deny_chats": ["Team"], "mention_only_chats": ["Team"]}), 30).0, 2);
+        // Hidden rows, however many and however new, do not push visible ones out of the limit.
+        util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-22.jsonl"), &(100..120).map(|i| row(&format!("wx4:{i}"), "work", "Hidden", "rollout noise")).collect::<Vec<_>>()).unwrap();
+        assert_eq!(count(json!({"deny_chats": ["Hidden"]}), 1), (1, "wx4:1".into()));
+        wjson(r, "state/sync_status.json", json!({"sources": {"wechat": {"plugin_state": "setup_required", "plugin_message": "m"}}}));
+        assert_eq!(call(&mut api, "zeno_status", json!({}))["wechat_plugin"]["state"], "setup_required");
+    }
+
     #[cfg(feature = "wechat-vault")]
     #[test]
     fn search_wechat_supports_chat_only_history_with_domain_isolation() {

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   BrowserWindow, Notification, app, dialog, globalShortcut, ipcMain,
-  nativeImage, net, powerMonitor, screen, shell,
+  nativeImage, nativeTheme, net, powerMonitor, screen, shell,
 } from "electron";
 import { startBridge, type SupervisorBridge } from "./bridge";
 import { requestCalendarAccess } from "./calendar";
@@ -17,6 +17,7 @@ import { updateGlobalShortcut } from "./shortcut";
 import { createZenoTray, type TrayController } from "./tray";
 import { ZenoUpdater } from "./updater";
 import { currentLocale, t, type Locale } from "./i18n";
+import { parseDesktopTheme, resolveWindowThemeVisuals, type DesktopTheme } from "./theme";
 import type { DesktopAction, DesktopSettingsPatch, WindowControlAction } from "../preload/index";
 import { envCompat } from "./legacy";
 
@@ -205,14 +206,36 @@ function hideMainWindow(): void {
   }, desktopConfig.hideReleaseDelayMs);
 }
 
+function applyWindowTheme(win: BrowserWindow | null): void {
+  if (!win || win.isDestroyed()) return;
+  const visuals = resolveWindowThemeVisuals(nativeTheme.shouldUseDarkColors);
+  win.setBackgroundColor(visuals.backgroundColor);
+  if (process.platform === "win32") {
+    try { win.setTitleBarOverlay(visuals.titleBarOverlay); } catch { /* ignore */ }
+  }
+}
+
+function setDesktopTheme(raw: unknown): { ok: boolean; theme: DesktopTheme; isDark: boolean } {
+  const mode = parseDesktopTheme(raw);
+  if (!mode) return { ok: false, theme: desktopConfig.theme ?? "light", isDark: nativeTheme.shouldUseDarkColors };
+  if (desktopConfig.theme !== mode) {
+    desktopConfig.theme = mode;
+    persistConfig();
+  }
+  if (nativeTheme.themeSource !== mode) nativeTheme.themeSource = mode;
+  applyWindowTheme(mainWindow);
+  return { ok: true, theme: mode, isDark: nativeTheme.shouldUseDarkColors };
+}
+
 function createMainWindow(startHidden = false): BrowserWindow {
   const bounds = sanitizeBounds(desktopConfig.windowBounds);
   const iconPath = resolveAssetPath("icon.png", app.isPackaged, process.resourcesPath, __dirname);
+  const visuals = resolveWindowThemeVisuals(nativeTheme.shouldUseDarkColors);
   const titlebarOpts: Electron.BrowserWindowConstructorOptions =
     process.platform === "darwin"
       ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 15, y: 15 } }
       : process.platform === "win32"
-        ? { titleBarStyle: "hidden", titleBarOverlay: { color: "#ffffff", symbolColor: "#52525b", height: 44 } }
+        ? { titleBarStyle: "hidden", titleBarOverlay: visuals.titleBarOverlay }
         : { frame: false };
 
   const win = new BrowserWindow({
@@ -223,7 +246,7 @@ function createMainWindow(startHidden = false): BrowserWindow {
     minWidth: 920,
     minHeight: 620,
     ...titlebarOpts,
-    backgroundColor: "#f2f2f5",
+    backgroundColor: visuals.backgroundColor,
     autoHideMenuBar: process.platform !== "darwin",
     show: false,
     ...(process.platform !== "darwin" && fs.existsSync(iconPath) ? { icon: iconPath } : {}),
@@ -269,13 +292,13 @@ function loadConsole(win: BrowserWindow): void {
     return;
   }
   const loc = uiLocale();
-  void win.loadURL(buildLoadingDataUrl(loc, tr("loading.title"), tr("loading.subtitle", { port: desktopConfig.port })));
+  void win.loadURL(buildLoadingDataUrl(loc, tr("loading.title"), tr("loading.subtitle", { port: desktopConfig.port }), nativeTheme.shouldUseDarkColors));
   void supervisor?.waitForWebReady(15_000).then((ready) => {
     if (win.isDestroyed()) return;
     void win.loadURL(
       ready
         ? `http://127.0.0.1:${desktopConfig.port}`
-        : buildLoadingDataUrl(uiLocale(), tr("loading.timeout_title"), tr("loading.timeout_body")),
+        : buildLoadingDataUrl(uiLocale(), tr("loading.timeout_title"), tr("loading.timeout_body"), nativeTheme.shouldUseDarkColors),
     );
   });
 }
@@ -386,6 +409,7 @@ function registerIpc(): void {
     else if (action === "close") mainWindow.close();
     return { ok: true };
   });
+  ipcMain.handle("zeno:set-theme", (_e, theme: DesktopTheme) => setDesktopTheme(theme));
   ipcMain.handle("zeno:update-get-state", () => updater?.getState() ?? null);
   ipcMain.handle("zeno:update-check", () => updater ? updater.checkForUpdates({ silent: false }) : null);
   ipcMain.handle("zeno:update-download", () => updater ? updater.downloadUpdate() : null);
@@ -530,6 +554,8 @@ function watchLocale(zenoRoot: string): () => void {
 async function bootstrap(): Promise<void> {
   configFilePath = path.join(app.getPath("userData"), "desktop-config.json");
   desktopConfig = loadDesktopConfig(configFilePath);
+  nativeTheme.themeSource = desktopConfig.theme ?? "light";
+  nativeTheme.on("updated", () => applyWindowTheme(mainWindow));
   workspace = await resolveOrPickWorkspace();
   if (!workspace) return app.quit();
 

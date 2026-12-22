@@ -99,7 +99,7 @@ fn sync_todo_draft_note(root: &Path, d: &Draft, copied: bool) {
     let _ = Todos::new(root).upsert_workbench_note(&d.domain, tid, &note);
 }
 
-fn infer_todo_draft_defaults(root: &Path, domain: &str, todo_id: &str) -> (String, String, Vec<String>) {
+pub(crate) fn infer_todo_draft_defaults(root: &Path, domain: &str, todo_id: &str) -> (String, String, Vec<String>) {
     let mut existing = load_domain(root, domain);
     existing.sort_by(|a, b| time_key(b).cmp(&time_key(a)));
     if let Some(prev) = existing.into_iter().find(|d| d.todo_id.as_deref() == Some(todo_id) && d.status != "discarded") {
@@ -115,7 +115,7 @@ fn infer_todo_draft_defaults(root: &Path, domain: &str, todo_id: &str) -> (Strin
     let sids = todo.source_ids.clone();
     let mut channel = sids.first().map(|sid| {
         if sid.starts_with("om_") { "feishu" }
-        else if sid.starts_with("wx3:") { "wechat" }
+        else if crate::wechat_policy::is_wechat_id(sid) { "wechat" }
         else { "other" }
     }).unwrap_or("other").to_string();
     let blob = format!("{}\n{}", todo.text, todo.details.join("\n"));

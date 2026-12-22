@@ -280,7 +280,7 @@ fn maybe_fetch(root: &Path, repo: &ProjectRepo, target: &str, st: &mut RepoState
         st.next_fetch_after = Some(at(delay));
         // stderr may echo remote URLs (possibly with credentials): log only the exit code.
         let why = if out.code == 124 { "timeout".to_string() } else { format!("exit {}", out.code) };
-        events::log(root, &format!("Merge watch: git fetch failed (repo={}, {why}, retry in {}m); using local refs", redact(&repo.name, 60), delay / 60));
+        events::log_warn(root, &format!("Merge watch: git fetch failed (repo={}, {why}, retry in {}m); using local refs", redact(&repo.name, 60), delay / 60));
     }
 }
 

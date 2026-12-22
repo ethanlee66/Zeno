@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { parseDesktopTheme, type DesktopTheme } from "./theme";
 
 export interface WindowBounds { x?: number; y?: number; width: number; height: number; isMaximized?: boolean }
 export interface DesktopConfig {
@@ -9,7 +10,7 @@ export interface DesktopConfig {
   stateDir?: string;
   port: number; shortcut: string; launchAtLogin: boolean; closeToTray: boolean;
   releaseWindowOnHide: boolean; hideReleaseDelayMs: number; autoCheckUpdates: boolean;
-  notifiedUpdateVersion?: string; windowBounds?: WindowBounds;
+  notifiedUpdateVersion?: string; windowBounds?: WindowBounds; theme?: DesktopTheme;
 }
 
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
@@ -44,6 +45,8 @@ export function loadDesktopConfig(configPath: string): DesktopConfig {
         ...(typeof wb.isMaximized === "boolean" ? { isMaximized: wb.isMaximized } : {}),
       };
     }
+    const theme = parseDesktopTheme(raw.theme);
+    if (theme) cfg.theme = theme;
     return cfg;
   } catch {
     return { ...DEFAULT_DESKTOP_CONFIG };

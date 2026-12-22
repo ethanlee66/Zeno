@@ -111,6 +111,7 @@
 - **数据源一级化（`SourcesConfigPanel`）**：
   - 支持新增 `feishu`、`wecom`、`github`、`cnb`、`gitlab`、`dingtalk`、`mail` 等连接器，自动探测本机 CLI 与 Keychain 凭据状态（`GET /api/sources/discover`）。
   - 多工作区模式下支持将连接器分配或迁移至指定工作区（在连接的配置弹窗中操作，已保存连接迁移需二次确认），并管理微信路由规则与敏感会话黑名单（`deny_chats` / `mention_only_chats`）。
+  - **微信采集插件（`wechat.plugin`）**：微信卡片的「采集插件」标签中拖入插件包（zip）安装：先校验（系统与架构、文件清单与 SHA-256），弹窗显示名称、版本与校验值，点「安装」后才解包并运行 `manifest` + `check`，再显示状态、提示、可复制的命令与插件选项；拖入新包即升级，新版本不可用时保留旧版本；可「重新检测」「卸载」。未安装时不能开启，与本地微信快照互斥，对话工具不能安装或设置它。插件消息经过同一套黑名单、脱敏与分流后写入，ID 为 `wx4:<数字>`；启用后最近会话列表来自插件（`recent_chats_source: "plugin"`）。
 - **工作区管理与合并（工作区标签顶部的卡片）**：
   - 新增/编辑工作区时校验 ID 规则与保留字，支持切换 `strict` / `normal` 隔离级别；修改默认工作区或删除工作区均通过 `ConfirmDialog` 二次确认，删除支持 Toast 撤销。
   - 非默认且已保存的工作区支持通过 `WorkspaceMergeDialog` 合并到其他工作区。
@@ -121,6 +122,9 @@
 - **API 锚点**：
   - `GET /api/config`：返回 `200`，包含 `domains`、`connections`、`collector_schema`、`reserved_ids`、`usage`。
   - `GET /api/rules`：返回 `200`，返回微信路由与隐私规则。
+  - `GET /api/wechat/plugin`：返回 `200` 与 `{ok, installed}`（未安装时为 `null`）。
+  - `POST /api/wechat/plugin/inspect`（插件包原始字节，`application/octet-stream`）：只校验，不写入、不运行；`POST /api/wechat/plugin/install?sha256=` 安装主人确认过的同一个包；不合格的包返回 `400` 与原因。
+  - `POST /api/wechat/plugin/test`（`{options}`）：返回 `200` 与 `{ok, check, error}`，不改变同步状态与断点；`POST /api/wechat/plugin/uninstall`：插件开启时拒绝。
   - `GET /api/sources/discover`：返回 `200`，返回本机 CLI/环境探测结果。
 - **DOM / 行为锚点**：
   - 打开设置弹窗切换到「数据源（`sources`）」后，「全部」标签（`[data-workspace-tab="all"]`）可见连接器卡片（`[data-connection-card]`）与微信源区块（`[data-wechat-source]`），切到某个工作区标签（`[data-workspace-tab="<id>"]`）可见工作区卡片（`[data-domain-card]`），且 `Esc` 关闭弹窗正常、无控制台报错。
@@ -155,25 +159,26 @@
 
 ---
 
-## 6. 运行状态与健康横幅
+## 6. 运行状态、健康横幅与日志排障
 
 ### 入口
 - **顶栏告警角标（`DomainScopeBar`）**：当 `data.health.alerts` 非空时，桌面与移动端顶栏自动显示告警计数按钮（错误为红色、警告为琥珀色），点击弹出告警摘要并支持一键跳入状态面板。
-- **设置 → 运行状态（`status`）**：点击侧栏同步/状态区域或「设置 → 运行状态」进入 `StatusPanel`（`web/src/components/StatusPanel.tsx`），包含三个子 Tab：`overview`（总览）、`schedules`（定时与提醒节奏）、`system`（守护进程与日志）。
+- **设置 → 运行状态（`status`）**：点击侧栏同步/状态区域或「设置 → 运行状态」进入 `StatusPanel`（`web/src/components/StatusPanel.tsx`），包含三个子 Tab：`overview`（运行概览）、`schedules`（定时节奏）、`system`（日志排障）。
 
 ### 预期行为
 - **健康横幅（`HealthBanner`）**：无告警时返回 `null` 不占位；存在告警时按严重级别排序（`error` 优先于 `warn`），展示时间戳及大脑最近一次成功运行时间（`brain.last_ok_at`）。
-- **状态总览与手动操作（`StatusPanel`）**：
-  - `overview`：展示各工作区信源（飞书、企业微信、GitHub/GitLab/CNB、邮箱、微信）采集状态与最近同步时间；支持手动触发同步（`POST /api/sync`）、AI 分拣/预筛 dry-run、补抓与提醒/清理任务，并展示命令输出预览。
+- **状态总览与手动操作（`StatusOverviewTab` / `StatusSchedulesTab`）**：
+  - `overview`：顶部摘要条展示健康状态、后台服务数、AI 引擎快捷入口与最近同步时间；按「实时连接服务」与「后台任务与触发器」分组列出守护进程（支持一键跳转对应日志、重启已启用的飞书/企微流服务；未启用的实时服务显示「未启用」），并展示邮箱采集、飞书实时订阅与手动触发同步/预筛 dry-run/兜底补抓的命令输出预览。
   - `schedules`：配置提醒轮询开关、间隔分钟数、最低提醒级别与免打扰静音时段；存在未保存改动时通过 `statusDirty` 在侧栏和设置导航标红点。
-  - `system`：展示后台守护进程（`daemons`）运行态、事件日志（`event_log`）与飞书/企微流日志，支持按通道筛选、关键词搜索与一键复制。
+  - `system`（`StatusLogsTab`）：白名单多日志源排障面板，支持「近 7 天错误与警告」跨文件聚合视图、按日志源/级别/关键词（服务端搜索）/行数筛选，加载后停在最新一行。级别由写日志的一方标注；无级别的行不计数，含失败字样时仅弱高亮。Tab 角标为近 7 天错误数。日志中的密钥会掩码；诊断包（`.md`，可复制或导出）另隐藏邮箱与本地路径，且不含聊天内容、待办标题与任务输出。
 
 ### 验证锚点
-- **源码锚点**：`web/src/components/HealthBanner.tsx`、`web/src/components/SidebarParts.tsx`（`DomainScopeBar` 告警角标）、`web/src/components/StatusPanel.tsx`。
+- **源码锚点**：`web/src/components/HealthBanner.tsx`、`web/src/components/SidebarParts.tsx`（`DomainScopeBar` 告警角标）、`web/src/components/StatusPanel.tsx`、`web/src/components/status/StatusOverviewTab.tsx`、`web/src/components/status/StatusSchedulesTab.tsx`、`web/src/components/status/StatusLogsTab.tsx`、`web/src/components/status/useLogInventory.ts`、`backend/src/logs.rs`。
 - **API 锚点**：
   - `GET /api/health`：返回 `200`，`{"ok": true, "time": "<RFC3339>"}`。
-  - `GET /api/overview`：返回 `200`，包含 `health`、`sync_status`、`daemons`、`schedules`、`event_log`。
+  - `GET /api/overview`：返回 `200`，包含 `health`、`sync_status`、`daemons`、`schedules`；不含日志内容。
   - `GET /api/schedules`：返回 `200`，返回当前调度配置与 `event_state`。
+  - `GET /api/logs/sources`、`GET /api/logs/read`、`GET /api/logs/bundle`：日志源清单与近 7 天计数、日志读取、诊断包（未知日志源返回 `400`）。
   - `GET /api/settings/runtime` & `GET /api/settings/info`：返回 `200`，返回运行态基础信息。
 - **DOM / 行为锚点**：
-  - Demo 模式下访问 `/` 与打开「设置 → 运行状态」三个子 Tab 均正常渲染；不存在真实外部采集器错误时顶部不误报阻塞型错误横幅，日志区可正常过滤且无控制台报错。
+  - Demo 模式下访问 `/` 与打开「设置 → 运行状态」三个子 Tab 均正常渲染；不存在真实外部采集器错误时顶部不误报阻塞型错误横幅，日志排障区可切换日志源、按级别/关键词过滤、导出诊断包且无控制台报错。

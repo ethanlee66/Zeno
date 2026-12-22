@@ -240,6 +240,7 @@ impl Api {
         match path {
             "/api/overview" => crate::overview::build(self).map(|v| (200, v)),
             "/api/rules" => crate::wechat_api::get_rules(&self.root),
+            "/api/wechat/plugin" => crate::sync::plugin::status_api(&self.root),
             "/api/wechat/vault/status" => Ok((200, crate::wechat_api::vault_status(&self.root, q.flag("doctor")))),
             #[cfg(not(feature = "wechat-vault"))]
             "/api/wechat/vault/recent" | "/api/wechat/vault/search" => Ok((501, crate::wechat_api::vault_unavailable())),
@@ -297,6 +298,12 @@ impl Api {
             "/api/settings/runtime" => Ok((200, crate::runtime::runtime_settings_json(&self.root))),
             "/api/settings/info" => Ok((200, crate::runtime::settings_info_json(&self.root))),
             "/api/settings/export" => Ok((200, crate::runtime::settings_export_json(&self.root)?)),
+            "/api/logs/sources" => Ok((200, crate::logs::sources_api(&self.root))),
+            "/api/logs/read" => {
+                let limit = q.get("limit").trim().parse().unwrap_or(crate::logs::DEFAULT_LIMIT);
+                Ok(crate::logs::read_api(&self.root, q.get("source"), limit, q.get("level"), q.get("q")))
+            }
+            "/api/logs/bundle" => Ok((200, crate::logs::bundle_api(&self.root))),
             "/api/sources/discover" => crate::sources_api::discover(&self.root, q.get("services")),
             "/api/sources/keychain" => crate::sources_api::keychain_status(&self.root, q.get("service")),
             "/api/sources/mail/status" => crate::sources_api::mail_status(&self.root, q.get("domain")),
@@ -352,6 +359,8 @@ impl Api {
         match path {
             "/api/sync" | "/api/triage/run" | "/api/catchup" | "/api/rhythm/run" | "/api/daemons/restart" | "/api/files/open" | "/api/files/pick-dir" | "/api/wechat/vault/sync" => crate::actions::post(self, path, body),
             "/api/rules/classify" => crate::wechat_api::classify(&self.root, body),
+            "/api/wechat/plugin/test" => crate::sync::plugin::test_api(&self.root, body),
+            "/api/wechat/plugin/uninstall" => crate::sync::plugin::uninstall_api(&self.root),
             "/api/config" => config_api::save(&self.root, body),
             "/api/config/merge" => config_api::merge(&self.root, body),
             "/api/settings/locale" | "/api/settings/runtime" => self.put(path, body),

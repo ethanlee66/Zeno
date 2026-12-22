@@ -302,7 +302,7 @@ pub(crate) fn spawn_dispatch(root: PathBuf, sid: String) {
                     delay = (delay * 2).min(Duration::from_secs(30));
                 }
                 chat::Dispatch::NoPermit => {
-                    events::log(&root, "Ask Zeno queue: no free chat slot for 15 minutes; queued messages stay until the next run ends or the owner resumes");
+                    events::log_warn(&root, "Ask Zeno queue: no free chat slot for 15 minutes; queued messages stay until the next run ends or the owner resumes");
                     break;
                 }
                 _ => break,
