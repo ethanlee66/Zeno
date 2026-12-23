@@ -1,6 +1,7 @@
 use crate::{
     actions, api::{Api, choice}, domain_map,
     events::{array, date, message_domain, object},
+    external_refs::ExternalTracker,
     overview, rules, sources,
     todos::{normalize_external_ref, parse_tags, valid_tag},
     util::{self, Result, s},
@@ -351,10 +352,10 @@ fn draft_reply(api: &Api, args: &Value) -> Result<Value> {
     let input = crate::outbox::NewDraft {
         domain, channel: s(&args["channel"]), to: s(&args["to"]), text: String::new(),
         intent: opt_str(args, "intent").or_else(|| opt_str(args, "text")).unwrap_or_default(),
-        todo_id: opt_str(args, "todo_id"), source_ids: str_vec(args, "source_ids"),
+        todo_id: opt_str(args, "todo_id"), source_ids: str_vec(args, "source_ids"), ..Default::default()
     };
-    Ok(match crate::draft_compose::compose_isolated(&api.root, input) {
-        Ok(d) => json!({"ok": true, "id": d.id, "domain": d.domain, "status": d.status, "text": d.text, "note": "已在该域的隔离上下文中拟稿并存入草稿箱，未发送。须由主人在控制台复制后亲自发送。"}),
+    Ok(match crate::draft_compose::compose_isolated(&api.root, input, &s(&args["style"])) {
+        Ok(d) => json!({"ok": true, "id": d.id, "domain": d.domain, "status": d.status, "text": d.text, "note": "已在该域的隔离上下文中按主人的语气拟稿并存入草稿箱，未发送。`text` 是最终正文；须由主人在控制台复制后亲自发送。"}),
         Err(e) => error(e),
     })
 }
@@ -366,15 +367,21 @@ fn save_todo_draft(api: &Api, args: &Value) -> Result<Value> {
     let domain = match target_domain(api, args)? { Ok(d) => d, Err(e) => return Ok(e) };
     let input = crate::outbox::NewDraft {
         domain,
-        channel: s_or(args, "channel", "other"),
+        channel: s(&args["channel"]),
         to: s(&args["to"]),
         text: s(&args["text"]),
         intent: s(&args["intent"]),
         todo_id: opt_str(args, "todo_id"),
         source_ids: str_vec(args, "source_ids"),
+        ..Default::default()
     };
-    Ok(match crate::outbox::upsert_for_todo(&api.root, input) {
-        Ok(d) => json!({"ok": true, "id": d.id, "domain": d.domain, "todo_id": d.todo_id, "status": d.status, "text": d.text, "note": "已更新该待办的就地回复草稿（未对外发送），主人可在待办详情直接复制。"}),
+    let exact = args["exact"] == true;
+    Ok(match crate::draft_compose::compose_for_todo(&api.root, input, &s(&args["style"]), exact) {
+        Ok(d) => {
+            let how = if exact { "已按给定原文保存" } else if d.unvoiced { "没能按主人的语气改写，已原样保存你传入的正文" } else { "已按主人的语气改写并保存" };
+            json!({"ok": true, "id": d.id, "domain": d.domain, "todo_id": d.todo_id, "status": d.status, "text": d.text, "unvoiced": d.unvoiced,
+                "note": format!("{how}到该待办的回复草稿（未对外发送），主人可在待办详情直接复制。`text` 是最终保存的正文：给主人看草稿时用它，不要用你自己写的版本。")})
+        }
         Err(e) => error(e),
     })
 }
@@ -874,210 +881,6 @@ fn audit_chat_write(api: &Api, name: &str, domain: &str, args: &Value, out: &Val
     crate::chat::record_chat_action(&api.root, &api.mcp_actor.session, domain, &tid, &title, action, "mcp");
 }
 
-#[derive(Default)]
-struct SourceState { enabled: bool, healthy: bool, truncated: bool, open: BTreeMap<String, String> }
-impl SourceState {
-    /// Folds another instance of the same kind in (extra connections): open sets union; an enabled instance's health
-    /// and truncation only ever make the combined state less certain. Merging into the default is assignment.
-    fn merge(&mut self, o: SourceState) {
-        self.open.extend(o.open);
-        if !self.enabled { (self.enabled, self.healthy, self.truncated) = (o.enabled, o.healthy, o.truncated); }
-        else if o.enabled { self.healthy &= o.healthy; self.truncated |= o.truncated; }
-    }
-    fn check(&self, ext_ref: &str, src: &str, lower: &str) -> Value {
-        eval_state(ext_ref, src, self.open.get(lower).map(String::as_str), self.enabled, self.healthy, self.truncated)
-    }
-}
-
-#[derive(Default)]
-struct GitLabKind { truncated: bool, open: BTreeMap<String, String>, iids: BTreeMap<String, String>, no_repo_iids: BTreeMap<String, String> }
-impl GitLabKind {
-    fn index(&mut self, item: &mut Value, ref_id: String, sep: char, no_repo_prefix: &str) {
-        item["ref_id"] = json!(ref_id);
-        let (title, lower, iid) = (s(&item["title"]), ref_id.to_ascii_lowercase(), s(&item["iid"]).trim().to_string());
-        let iid_key = if iid.is_empty() { lower.rsplit_once(sep).map(|(_, n)| format!("{sep}{n}")).unwrap_or_default() } else { format!("{sep}{iid}") };
-        if !iid_key.is_empty() {
-            self.iids.insert(iid_key.clone(), title.clone());
-            if lower.starts_with(no_repo_prefix) { self.no_repo_iids.insert(iid_key, title.clone()); }
-        }
-        self.open.insert(lower, title);
-    }
-    fn check(&self, ext_ref: &str, lower: &str, rest: &str, sep: char, enabled: bool, healthy: bool) -> Value {
-        let open = rest.rsplit_once(sep).and_then(|(repo, num)| {
-            let k = format!("{sep}{num}");
-            if repo.is_empty() { self.iids.get(&k) } else { self.open.get(lower).or_else(|| self.no_repo_iids.get(&k)) }
-        });
-        eval_state(ext_ref, "gitlab", open.map(String::as_str), enabled, healthy, self.truncated)
-    }
-}
-
-#[derive(Default)]
-struct RepoForge {
-    enabled: bool, healthy: bool, monitored: BTreeSet<String>, assigned_truncated: Option<bool>,
-    truncated_pulls: BTreeSet<String>, truncated_issues: BTreeSet<String>, open: BTreeMap<String, String>,
-}
-impl RepoForge {
-    /// Same folding rule as [`SourceState::merge`]; an enabled instance without a repo list monitors every repo.
-    fn merge(&mut self, o: RepoForge) {
-        self.open.extend(o.open);
-        self.truncated_pulls.extend(o.truncated_pulls);
-        self.truncated_issues.extend(o.truncated_issues);
-        if !self.enabled {
-            (self.enabled, self.healthy, self.monitored, self.assigned_truncated) = (o.enabled, o.healthy, o.monitored, o.assigned_truncated);
-        } else if o.enabled {
-            self.healthy &= o.healthy;
-            if self.monitored.is_empty() || o.monitored.is_empty() { self.monitored.clear(); } else { self.monitored.extend(o.monitored); }
-            // `Some` (no repo list) overrides per-repo truncation in `check`; when only one side has it, any
-            // truncation seen anywhere counts so a per-repo cut is never read as "not in the open list".
-            let any_repo_cut = !self.truncated_pulls.is_empty() || !self.truncated_issues.is_empty();
-            self.assigned_truncated = match (self.assigned_truncated, o.assigned_truncated) {
-                (None, None) => None,
-                (Some(a), Some(b)) => Some(a || b),
-                (Some(t), None) | (None, Some(t)) => Some(t || any_repo_cut),
-            };
-        }
-    }
-    fn check(&self, ext_ref: &str, src: &str, lower: &str, rest: &str, is_pr: bool) -> Value {
-        let repo = rest.rsplit_once('#').map_or("", |(r, _)| r);
-        let in_scope = self.enabled && (self.monitored.is_empty() || self.monitored.contains(repo));
-        let trunc = self.assigned_truncated.unwrap_or_else(|| (if is_pr { &self.truncated_pulls } else { &self.truncated_issues }).contains(repo));
-        eval_state(ext_ref, src, self.open.get(lower).map(String::as_str), in_scope, self.healthy, trunc)
-    }
-}
-
-#[derive(Default)]
-struct ExternalTracker {
-    feishu: SourceState, wecom_todos: SourceState, wecom_approvals: SourceState, dingtalk: SourceState, gitlab_todos: SourceState,
-    gitlab_mrs: GitLabKind, gitlab_issues: GitLabKind, cnb: RepoForge, github: RepoForge,
-    local_commits: Vec<(String, String)>,
-}
-
-fn ref_status(ext_ref: &str, state: &str, source: &str, title: Option<&str>) -> Value {
-    let mut v = json!({"ref": ext_ref, "state": state, "source": source});
-    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) { v["title"] = json!(t); }
-    v
-}
-fn eval_state(ext_ref: &str, src: &str, open: Option<&str>, enabled: bool, healthy: bool, truncated: bool) -> Value {
-    if let Some(t) = open { return ref_status(ext_ref, "open", src, Some(t)); }
-    let st = if !enabled { "untracked_source" } else if !healthy { "unknown_stale" } else if truncated { "truncated_open_list" } else { "not_in_open_list" };
-    ref_status(ext_ref, st, src, None)
-}
-fn doc_healthy(doc: &Value) -> bool {
-    doc.is_object() && s(&doc["api_status"]) == "ok" && doc["stale"] != true && array(&doc["errors"]).is_empty()
-}
-fn first_non_empty(obj: &Value, keys: &[&str]) -> String {
-    keys.iter().map(|k| s(&obj[*k]).trim().to_string()).find(|v| !v.is_empty()).unwrap_or_default()
-}
-fn stamp_refs(items: Vec<Value>, open: &mut BTreeMap<String, String>, f: impl Fn(&Value) -> Option<(String, String, bool)>) -> Vec<Value> {
-    items.into_iter().map(|mut item| {
-        if let Some((ref_id, title, is_open)) = f(&item) {
-            item["ref_id"] = json!(ref_id);
-            if is_open { open.insert(ref_id.to_ascii_lowercase(), title); }
-        }
-        item
-    }).collect()
-}
-fn gitlab_ref_id(item: &Value, kind: &str, sep: char) -> Option<String> {
-    let try_ref = || (kind == "mr").then(|| s(&item["ref"]).trim().to_string()).filter(|r| !r.is_empty()).and_then(|r| normalize_external_ref(&format!("gitlab:mr:{r}")));
-    let try_url = || opt_str(item, "url").and_then(|u| normalize_external_ref(u.trim()));
-    let try_iid = || { let iid = s(&item["iid"]).trim().to_string(); (!iid.is_empty() && iid.bytes().all(|b| b.is_ascii_digit())).then(|| format!("gitlab:{kind}:{sep}{iid}")) };
-    try_ref().or_else(try_url).or_else(try_iid)
-}
-
-fn stamp_local_repos(repos_doc: &Value, tracker: &mut ExternalTracker) -> Vec<Value> {
-    let mut all = array(&repos_doc["repos"]).to_vec();
-    for repo in &mut all {
-        let (name, lower) = (s(&repo["name"]).trim().to_string(), s(&repo["name"]).trim().to_ascii_lowercase());
-        if let Some(commits) = repo.get_mut("recent_commits").and_then(Value::as_array_mut) {
-            for c in commits {
-                let hash = s(&c["hash"]).trim().to_ascii_lowercase();
-                if hash.len() >= 7 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    c["ref_id"] = json!(if name.is_empty() { format!("commit:{hash}") } else { format!("commit:{name}@{hash}") });
-                    tracker.local_commits.push((lower.clone(), hash));
-                }
-            }
-        }
-    }
-    all.into_iter().take(12).collect()
-}
-
-fn stamp_gitlab(doc: &Value, out: &mut Value, tracker: &mut ExternalTracker) {
-    let enabled = s(&doc["api_status"]) != "token_not_configured" && doc.is_object();
-    let raw_todos = array(&doc["todos"]).to_vec();
-    let mut todos = SourceState { enabled, healthy: enabled && doc_healthy(doc), truncated: raw_todos.len() >= 30, open: BTreeMap::new() };
-    out["todos"] = json!(stamp_refs(raw_todos, &mut todos.open, |t| {
-        let tid = s(&t["id"]).trim().to_string();
-        (!tid.is_empty() && tid.bytes().all(|b| b.is_ascii_digit())).then(|| (format!("gitlab:todo:{tid}"), s(&t["title"]), true))
-    }));
-    tracker.gitlab_todos.merge(todos);
-    let mut mr_lens = [0usize; 3];
-    for (idx, field) in ["assigned_mrs", "created_mrs", "recent_open_mrs"].iter().enumerate() {
-        let mut list = array(&doc[*field]).to_vec();
-        mr_lens[idx] = list.len();
-        for m in &mut list { if let Some(rid) = gitlab_ref_id(m, "mr", '!') { tracker.gitlab_mrs.index(m, rid, '!', "gitlab:mr:!"); } }
-        if idx < 2 { out[*field] = json!(list); }
-    }
-    tracker.gitlab_mrs.truncated |= mr_lens[0] >= 30 || mr_lens[1] >= 30 || mr_lens[2] >= 15;
-    let mut issues = array(&doc["assigned_issues"]).to_vec();
-    tracker.gitlab_issues.truncated |= issues.len() >= 30;
-    for i in &mut issues { if let Some(rid) = gitlab_ref_id(i, "issue", '#') { tracker.gitlab_issues.index(i, rid, '#', "gitlab:issue:#"); } }
-    out["assigned_issues"] = json!(issues);
-}
-
-fn stamp_cnb_or_github(kind: &str, cfg: &Value, doc: &Value, out: &mut Value, tracker: &mut ExternalTracker) {
-    let monitored: BTreeSet<String> = array(&cfg["repos"]).iter().map(|v| crate::sync::git::cnb_repo(&s(v)).to_ascii_lowercase()).filter(|v| !v.is_empty()).collect();
-    let mut open = BTreeMap::new();
-    let mut stamp_items = |raw: Vec<Value>, sub: &str| -> (Vec<Value>, BTreeSet<String>) {
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        let stamped = raw.into_iter().map(|mut item| {
-            let (repo, num) = (crate::sync::git::cnb_repo(&s(&item["repo"])), s(&item["number"]).trim().to_string());
-            if !repo.is_empty() { *counts.entry(repo.to_ascii_lowercase()).or_insert(0) += 1; }
-            if let Some(rid) = (!repo.is_empty() && !num.is_empty()).then(|| normalize_external_ref(&format!("{kind}:{sub}:{repo}#{num}"))).flatten() {
-                item["ref_id"] = json!(rid);
-                open.insert(rid.to_ascii_lowercase(), s(&item["title"]));
-            }
-            item
-        }).collect();
-        (stamped, counts.into_iter().filter(|(_, c)| *c >= 20).map(|(r, _)| r).collect())
-    };
-    let (pulls, truncated_pulls) = stamp_items(array(&doc["pulls"]).to_vec(), "pr");
-    let (issues, truncated_issues) = stamp_items(array(&doc["issues"]).to_vec(), "issue");
-    let total_assigned = pulls.len() + issues.len();
-    out["open_pulls"] = json!(pulls);
-    out["open_issues"] = json!(issues.into_iter().take(20).collect::<Vec<_>>());
-    let enabled = doc.is_object() && (kind != "cnb" || s(&doc["api_status"]) != "no_repos");
-    let forge = RepoForge {
-        enabled, healthy: enabled && doc_healthy(doc),
-        assigned_truncated: (kind != "cnb" && monitored.is_empty()).then_some(total_assigned >= 25),
-        monitored, truncated_pulls, truncated_issues, open,
-    };
-    if kind == "cnb" { tracker.cnb.merge(forge); } else { tracker.github.merge(forge); }
-}
-
-fn check_external_ref_status(tr: &ExternalTracker, ext_ref: &str) -> Value {
-    let lower = ext_ref.to_ascii_lowercase();
-    if let Some(r) = lower.strip_prefix("cnb:pr:").or_else(|| lower.strip_prefix("cnb:issue:")) {
-        return tr.cnb.check(ext_ref, "cnb", &lower, r, lower.starts_with("cnb:pr:"));
-    }
-    if let Some(r) = lower.strip_prefix("github:pr:").or_else(|| lower.strip_prefix("github:issue:")) {
-        return tr.github.check(ext_ref, "github", &lower, r, lower.starts_with("github:pr:"));
-    }
-    let (gl_en, gl_ok) = (tr.gitlab_todos.enabled, tr.gitlab_todos.healthy);
-    if let Some(r) = lower.strip_prefix("gitlab:mr:") { return tr.gitlab_mrs.check(ext_ref, &lower, r, '!', gl_en, gl_ok); }
-    if let Some(r) = lower.strip_prefix("gitlab:issue:") { return tr.gitlab_issues.check(ext_ref, &lower, r, '#', gl_en, gl_ok); }
-    if lower.starts_with("gitlab:todo:") { return tr.gitlab_todos.check(ext_ref, "gitlab", &lower); }
-    if lower.starts_with("feishu:task:") { return tr.feishu.check(ext_ref, "feishu", &lower); }
-    if lower.starts_with("wecom:todo:") { return tr.wecom_todos.check(ext_ref, "wecom", &lower); }
-    if lower.starts_with("wecom:approval:") { return tr.wecom_approvals.check(ext_ref, "wecom", &lower); }
-    if lower.starts_with("dingtalk:todo:") { return tr.dingtalk.check(ext_ref, "dingtalk", &lower); }
-    if let Some(r) = lower.strip_prefix("commit:") {
-        let (want_repo, want_sha) = r.rsplit_once('@').map_or((None, r), |(rp, sha)| (Some(rp), sha));
-        let seen = tr.local_commits.iter().any(|(rp, sha)| want_repo.is_none_or(|w| w == rp || rp.ends_with(&format!("/{w}"))) && (sha.starts_with(want_sha) || want_sha.starts_with(sha)));
-        return ref_status(ext_ref, if seen { "local_commit_seen" } else { "recorded" }, "git", None);
-    }
-    ref_status(ext_ref, "recorded", "deploy", None)
-}
-
 fn select_recent_completed(list: &[crate::todos::Todo], summaries: &BTreeMap<String, Value>, recent_days: usize, compact: bool) -> Vec<Value> {
     if recent_days == 0 { return vec![]; }
     let cutoff = Local::now().date_naive() - Duration::days(recent_days as i64);
@@ -1143,37 +946,13 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
                 rows.reverse();
                 let (msgs, rem) = filter(rows);
                 feishu_remaining = rem;
-                let (errs, warns, en) = (array(&latest["errors"]), array(&latest["warnings"]), col.config["collect_tasks"] == true);
-                tracker.feishu = SourceState {
-                    enabled: en,
-                    truncated: warns.iter().any(|w| s(w).starts_with("tasks:") && s(w).contains("has_more")),
-                    healthy: en && !s(&latest["synced_at"]).trim().is_empty() && !errs.iter().any(|e| s(e).starts_with("tasks:")),
-                    open: BTreeMap::new(),
-                };
-                let tasks = stamp_refs(array(&latest["tasks"]).to_vec(), &mut tracker.feishu.open, |t| {
-                    let tid = first_non_empty(t, &["guid", "id", "task_id"]);
-                    (!tid.is_empty()).then(|| normalize_external_ref(&format!("feishu:task:{tid}"))).flatten()
-                        .map(|rid| (rid, first_non_empty(t, &["summary", "title"]), true))
-                });
+                let (errs, warns) = (array(&latest["errors"]), array(&latest["warnings"]));
+                let tasks = tracker.ingest_feishu(&col.config, &latest);
                 collectors["feishu"] = json!({"messages": msgs, "remaining": rem, "truncated": rem > 0, "flags": array(&latest["flags"]), "tasks": tasks, "incomplete": latest["incomplete"] == true, "errors": errs, "warnings": warns});
             }
             "wecom" => {
                 let doc = util::read_json(&base.join("wecom_api.json"));
-                let healthy = doc_healthy(&doc);
-                let todo_en = col.config.get("collect_todos").and_then(Value::as_bool).unwrap_or(true);
-                tracker.wecom_todos = SourceState { enabled: todo_en, healthy: todo_en && healthy, truncated: false, open: BTreeMap::new() };
-                let wc_todos = stamp_refs(array(&doc["todos"]).to_vec(), &mut tracker.wecom_todos.open, |it| {
-                    let wid = s(&it["id"]).trim().to_string();
-                    (!wid.is_empty()).then(|| normalize_external_ref(&format!("wecom:todo:{wid}"))).flatten()
-                        .map(|rid| (rid, s(&it["title"]), it["is_done"] != true))
-                });
-                let app_en = col.config["collect_approvals"] == true;
-                tracker.wecom_approvals = SourceState { enabled: app_en, healthy: app_en && healthy, truncated: false, open: BTreeMap::new() };
-                let wc_approvals = stamp_refs(array(&doc["approvals"]).to_vec(), &mut tracker.wecom_approvals.open, |it| {
-                    let aid = s(&it["id"]).trim().to_string();
-                    (!aid.is_empty()).then(|| normalize_external_ref(&format!("wecom:approval:{aid}"))).flatten()
-                        .map(|rid| (rid, s(&it["title"]), it["is_done"] != true))
-                });
+                let (wc_todos, wc_approvals) = tracker.ingest_wecom(&col.config, &doc);
                 let (wc_events, wc_rem) = filter(array(&doc["events"]).to_vec());
                 collectors["wecom"] = json!({
                     "api_status": s(&doc["api_status"]), "stale": doc["stale"] == true, "errors": array(&doc["errors"]),
@@ -1185,14 +964,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
             }
             "dingtalk" => {
                 let doc = util::read_json(&base.join("dingtalk_api.json"));
-                let en = !s(&col.config["union_id"]).trim().is_empty() && col.config.get("collect_todos").and_then(Value::as_bool).unwrap_or(true);
-                let mut state = SourceState { enabled: en, healthy: en && doc_healthy(&doc), truncated: false, open: BTreeMap::new() };
-                let dt_todos = stamp_refs(array(&doc["todos"]).to_vec(), &mut state.open, |it| {
-                    let did = s(&it["id"]).trim().to_string();
-                    (!did.is_empty()).then(|| normalize_external_ref(&format!("dingtalk:todo:{did}"))).flatten()
-                        .map(|rid| (rid, s(&it["title"]), it["is_done"] != true))
-                });
-                tracker.dingtalk.merge(state);
+                let dt_todos = tracker.ingest_dingtalk(&col.config, &doc);
                 put_collector(&mut collectors, col, json!({"api_status": s(&doc["api_status"]), "stale": doc["stale"] == true, "errors": array(&doc["errors"]), "stream_ready": doc["stream_ready"] == true, "todos": dt_todos, "events": doc["events"]}));
             }
             "mail" => {
@@ -1213,13 +985,13 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
             }
             "gitlab" | "cnb" | "github" => {
                 let doc = util::read_json(&base.join(format!("{}_api.json", col.kind)));
-                let active_repos = stamp_local_repos(&util::read_json(&base.join("local_repos.json")), &mut tracker);
+                let active_repos = tracker.ingest_local_repos(&util::read_json(&base.join("local_repos.json")));
                 let mut out = json!({"api_status": s(&doc["api_status"]), "stale": doc["stale"] == true, "stale_parts": array(&doc["stale_parts"]), "errors": array(&doc["errors"]), "synced_at": s(&doc["synced_at"]), "last_ok_at": s(&doc["last_ok_at"]), "active_local_repos": active_repos});
                 if col.kind == "gitlab" {
-                    stamp_gitlab(&doc, &mut out, &mut tracker);
+                    tracker.ingest_gitlab(&doc, Some(&mut out));
                     out["recent_events"] = json!(array(&doc["recent_events"]).iter().take(10).collect::<Vec<_>>());
                 } else {
-                    stamp_cnb_or_github(&col.kind, &col.config, &doc, &mut out, &mut tracker);
+                    tracker.ingest_forge(&col.kind, &col.config, &doc, Some(&mut out));
                 }
                 put_collector(&mut collectors, col, out);
             }
@@ -1242,9 +1014,11 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     let all_todos = api.todos.list(domain, true)?;
     let summaries = crate::proposals::todo_session_summaries(&api.root, domain);
     let mut open_todos = todos_from_list(&all_todos, &summaries, false);
+    let domain_cols: Vec<_> = cols.iter().filter(|c| c.domain == domain && c.enabled()).collect();
+    let statuses = tracker.statuses(&api.root, &domain_cols, &all_todos);
     for (todo, raw) in open_todos.iter_mut().zip(all_todos.iter().filter(|t| !t.done)) {
         if !raw.external_refs.is_empty() {
-            todo["external_ref_status"] = json!(raw.external_refs.iter().map(|er| check_external_ref_status(&tracker, er)).collect::<Vec<_>>());
+            todo["external_ref_status"] = json!(raw.external_refs.iter().filter_map(|er| statuses.get(er)).collect::<Vec<_>>());
         }
     }
     let recent_completed = select_recent_completed(&all_todos, &summaries, recent_days, only_unreviewed);
@@ -1388,23 +1162,4 @@ fn add(api: &Api, domain: &str, args: &Value) -> Result<Value> {
         "id": res["todo"]["id"], "line": res["todo"]["line"], "due": res["todo"]["due"],
         "message_id": mid, "external_refs": arr_or_empty(&res["todo"]["external_refs"]), "tags": arr_or_empty(&res["todo"]["tags"]), "version": res["version"],
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn forge_merge_never_turns_a_per_repo_cut_into_not_in_open_list() {
-        let listed = RepoForge { enabled: true, healthy: true, monitored: ["a/b".to_string()].into(), truncated_pulls: ["a/b".to_string()].into(), ..Default::default() };
-        let unlisted = RepoForge { enabled: true, healthy: true, assigned_truncated: Some(false), ..Default::default() };
-        let mut merged = RepoForge::default();
-        merged.merge(listed);
-        merged.merge(unlisted);
-        assert_eq!(merged.check("github:pr:a/b#9", "github", "github:pr:a/b#9", "a/b#9", true)["state"], "truncated_open_list");
-        // Merging into the default is plain assignment (single-instance behaviour unchanged).
-        let mut one = RepoForge::default();
-        one.merge(RepoForge { enabled: true, healthy: true, assigned_truncated: Some(false), truncated_pulls: ["x/y".to_string()].into(), ..Default::default() });
-        assert_eq!(one.check("github:pr:x/y#1", "github", "github:pr:x/y#1", "x/y#1", true)["state"], "not_in_open_list");
-    }
 }

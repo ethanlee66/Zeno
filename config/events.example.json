@@ -1,12 +1,12 @@
 {
-  "_comment": "Copy to config/events.json (gitignored). Missing file => built-in defaults (prescreen on, no self aliases). AI runner selection (local_cli / webhook / disabled) lives in config/brain.json.",
-  "local_debounce_seconds": 15,
+  "_comment": "Copy to config/events.json (gitignored). Missing file => built-in defaults (new message triage on, no self aliases). AI runner selection (local_cli / webhook / disabled) lives in config/brain.json.",
   "coalesce_window_seconds": 180,
   "catchup": {
     "schedule": "Mon-Fri 12:30 & 18:30",
     "include_repo_fallback": true
   },
   "triage_prescreen": {
+    "_comment": "New message triage. Private chats and mentions reach the AI after 2 quiet minutes, 5 minutes at most. interval_minutes: the longest wait for ordinary group chats and your own messages. active_hours: no automatic run outside these hours; messages wait. The top-level coalesce_window_seconds is the least time between two runs of one workspace. self_aliases: names that count as a mention of you in group chats.",
     "enabled": true,
     "interval_minutes": 30,
     "active_hours": [8, 23],

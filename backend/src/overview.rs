@@ -79,6 +79,18 @@ pub fn wechat_rows(root: &Path, hours: i64, limit_per_file: usize) -> Vec<Value>
     rows
 }
 
+/// WeCom bot messages of the last `hours` from a connection's daily event files (`dir` = `Collector::out_rel`).
+pub fn wecom_rows(root: &Path, dir: &Path, hours: i64) -> Vec<Value> {
+    let now = Local::now().fixed_offset();
+    let mut by_id = IndexMap::new();
+    for d in (0..(hours / 24 + 1).max(2)).rev() {
+        let day = (now - Duration::days(d)).format("%Y-%m-%d").to_string();
+        insert_rows(&mut by_id, util::jsonl(&root.join(dir).join(format!("events-{day}.jsonl"))).into_iter()
+            .filter(|r| crate::events::parse_time(&r["received_at"]).is_none_or(|t| t >= now - Duration::hours(hours))));
+    }
+    by_id.into_values().collect()
+}
+
 pub fn wechat(root: &Path) -> Value {
     let mut latest = object(&util::read_json(&root.join("inbox/wechat/latest.json")));
     let rows = wechat_rows(root, 24, 400);
@@ -173,7 +185,7 @@ pub fn build(api: &Api) -> Result<Value> {
 fn events_config(root: &Path, reg: &crate::config::Domains) -> (Value, Value) {
     let events = util::read_json(&root.join("config/events.json"));
     let schedules = crate::events::schedules::schedules(&events);
-    let mut pub_ev = json!({"scheduled_task_id":"","local_debounce_seconds":15,"coalesce_window_seconds":180,"catchup":{},"triage_prescreen":{}});
+    let mut pub_ev = json!({"scheduled_task_id":"","coalesce_window_seconds":180,"catchup":{},"triage_prescreen":{}});
     for (k, v) in pub_ev.as_object_mut().unwrap() { if let Some(ev) = events.get(k) { *v = ev.clone(); } }
     pub_ev["feishu_streams"] = json!(crate::events::stream::public_rows(root, reg));
     pub_ev["schedules"] = schedules.clone();

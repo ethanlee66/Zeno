@@ -696,6 +696,13 @@ pub fn reference_section(loc: Locale, memory: &str, skills: &str, local: &[&crat
     format!("{}{body}\n{END}\n", prompts::tr(loc, "session.reference", &[("notice", prompts::text(loc, "session.reference_notice")), ("begin", BEGIN)]))
 }
 
+/// The owner's standing instructions for sessions of this workspace (`memory::session_agreements`), to be followed,
+/// unlike the reference block before it. The section itself says what they can never permit. Empty without lines.
+pub fn agreements_section(loc: Locale, lines: &str) -> String {
+    if lines.trim().is_empty() { return String::new(); }
+    prompts::tr(loc, "session.agreements", &[("lines", lines.trim())])
+}
+
 /// Sections appended at send time after the stored body: acceptance checklist, workspace contract (session
 /// directory only), the hard rules for the workspace kind and the closing self-check (Zeno no longer runs an
 /// independent AI review, so the session checks its own work). `checks`: the repository's check commands named in
@@ -735,6 +742,7 @@ pub fn ade_chat_closing_sections_with_repos(
         out.push_str(&prompts::tr(loc, "session.ade_chat.repos", &[("repos", &repo_lines.join("\n"))]));
     }
     out.push_str(prompts::text(loc, "session.ade_chat.rules"));
+    out.push_str(prompts::text(loc, "session.handoff"));
     out
 }
 
@@ -772,6 +780,7 @@ pub fn closing_sections_with_inputs(
         };
         out.push_str(&prompts::tr(loc, "session.self_check.code", &[("commands", commands.trim_end())]));
     }
+    out.push_str(prompts::text(loc, "session.handoff"));
     out
 }
 
@@ -975,20 +984,27 @@ fn reply_target(root: &Path, domain: &str, source_ids: &[String]) -> Option<(Str
 
 /// Feeds a delivery's reply-draft section into the outbox as a *draft* (never sent), with the same gates as the
 /// coding loop's reply draft: `auto_draft_reply`, a linked todo, a locatable same-domain source message and the
-/// domain guard. Returns (draft id, error).
+/// domain guard. The session's own text is saved at once (marked `unvoiced`) so the harvest never waits for a model;
+/// rewriting it in the owner's voice follows in the background. Returns (draft id, error).
 pub fn draft_reply(root: &Path, domain: &str, todo_id: Option<&str>, source_ids: &[String], md: &str) -> (Option<String>, Option<String>) {
     let Some(text) = reply_section(md) else { return (None, None) };
     if !crate::verify::config::load(root).auto_draft_reply { return (None, None); }
     let Some(tid) = todo_id.filter(|t| !t.trim().is_empty()) else { return (None, Some("未关联待办，不生成对外回复草稿".into())) };
+    // A message newer than the last search is not indexed yet.
+    let _ = crate::search::sync_index(root);
     let Some((to, channel, sids)) = reply_target(root, domain, source_ids) else {
         return (None, Some("未关联可定位的本域来源消息，不生成对外回复草稿".into()));
     };
     let draft = crate::outbox::NewDraft {
         domain: domain.into(), channel, to, text: clip(&text, crate::outbox::MAX_TEXT_CHARS - 1), intent: "任务会话交付中的回复草稿".into(),
-        todo_id: Some(tid.into()), source_ids: sids,
+        todo_id: Some(tid.into()), source_ids: sids, unvoiced: true, ..Default::default()
     };
     match crate::outbox::create(root, draft) {
-        Ok(d) => (Some(d.id), None),
+        Ok(d) => {
+            let id = d.id.clone();
+            crate::draft_compose::rewrite_in_background(root, d);
+            (Some(id), None)
+        }
         Err(e) => (None, Some(crate::events::redact(&e, 240))),
     }
 }

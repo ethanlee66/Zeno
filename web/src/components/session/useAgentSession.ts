@@ -6,6 +6,7 @@ import {
 import { useDomains } from "../../domains";
 import { useT } from "../../i18n";
 import { pickLocalDirectory } from "../../notesApi";
+import type { SessionNextInput } from "../../sessionDetailTypes";
 import type {
   ActionProposal, DomainId, DomainRepo, RunnerModelsResponse,
   SessionQueuedTurnView, SessionQueueView, TaskType,
@@ -110,6 +111,12 @@ export function useAgentSession({
   const [queueBusyId, setQueueBusyId] = useState<string | null>(null);
   const [resumingQueue, setResumingQueue] = useState(false);
 
+  const [reportedNext, setReportedNext] = useState<{ proposalId: string; next: SessionNextInput } | null>(null);
+  /** Set while a send is under way, before React has rendered `sending`. */
+  const sendingRef = useRef(false);
+  /** The prediction already sent: a click that arrives late must not send it again. */
+  const sentNextRef = useRef<SessionNextInput | null>(null);
+
   const proposalsLoaded = loadedEntityKey === entityKey;
 
   useEffect(() => {
@@ -131,6 +138,8 @@ export function useAgentSession({
     setReloadSignal(0);
     setText("");
     setSending(false);
+    sendingRef.current = false;
+    setReportedNext(null);
     setStopping(false);
     setPickingDir(false);
     setManualWs(null);
@@ -195,6 +204,12 @@ export function useAgentSession({
     && activeProposal.status === "executed"
     && !activeProposal.receipt?.workspace_reclaimed_at,
   );
+
+  const reportNextInput = useCallback((proposalId: string, next: SessionNextInput | null) => {
+    setReportedNext(next ? { proposalId, next } : null);
+  }, []);
+  // Only for the session the next message goes to.
+  const nextInput = hasBoundSession && reportedNext?.proposalId === activeProposal?.id ? reportedNext?.next ?? null : null;
 
   const att = useTodoAttachments({
     domain,
@@ -460,11 +475,12 @@ export function useAgentSession({
     }
   }, [applyDispatchedProposal, domain, onToast, resumingQueue, todoId, tw.sendFailed]);
 
-  const submit = useCallback(async (interrupt = false) => {
-    const body = text.trim();
-    if ((!body && !att.hasUserUploads) || att.uploading || sending || stopping) return;
+  const submit = useCallback(async (interrupt = false, suggestion?: SessionNextInput) => {
+    const body = (suggestion ? suggestion.text ?? "" : text).trim();
+    if ((!body && !att.hasUserUploads) || att.uploading || sending || sendingRef.current || stopping) return;
     if (effectiveRunning && !activeProposal) return;
     const key = entityKeyRef.current;
+    sendingRef.current = true;
     setSending(true);
     try {
       const canReuse = Boolean(
@@ -478,6 +494,7 @@ export function useAgentSession({
         domain,
         todo_id: todoId,
         message: body,
+        ...(suggestion ? { suggestion: true } : {}),
         ...(interrupt ? { interrupt: true } : {}),
         ...(canReuse && activeProposal ? { proposal_id: activeProposal.id } : {}),
         ...(passWorkspace && effectiveWs.kind === "repo"
@@ -492,6 +509,8 @@ export function useAgentSession({
       userPickedModelRef.current = false;
       setManualWs(null);
       setText("");
+      sentNextRef.current = nextInput;
+      setReportedNext(null);
       att.clearAfterSend();
       if (res.queue) setQueue(res.queue);
       if (res.mode === "queued") {
@@ -512,7 +531,10 @@ export function useAgentSession({
     } catch (err) {
       if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.sendFailed));
     } finally {
-      if (entityKeyRef.current === key) setSending(false);
+      if (entityKeyRef.current === key) {
+        sendingRef.current = false;
+        setSending(false);
+      }
     }
   }, [
     activeProposal,
@@ -523,6 +545,7 @@ export function useAgentSession({
     effectiveRunning,
     effectiveWs,
     modelSel,
+    nextInput,
     onToast,
     sending,
     stopping,
@@ -532,6 +555,11 @@ export function useAgentSession({
     useWorktree,
     workspaceSwitchedFromBound,
   ]);
+
+  /** Sends the predicted next input unchanged, the same way as a typed message. */
+  const sendSuggestion = useCallback(() => {
+    if (nextInput?.text && nextInput !== sentNextRef.current) void submit(false, nextInput);
+  }, [nextInput, submit]);
 
   const pickModel = useCallback((next: RunnerModelSelection) => {
     userPickedModelRef.current = true;
@@ -573,7 +601,10 @@ export function useAgentSession({
     queue,
     queueBusyId,
     resumingQueue,
+    nextInput,
+    reportNextInput,
     submit,
+    sendSuggestion,
     handleStop,
     handleQueueRemove,
     handleQueueResume,

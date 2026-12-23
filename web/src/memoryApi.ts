@@ -1,6 +1,6 @@
 import { get, post } from "./api";
 import type {
-  CheckupResponse, DreamRunsResponse, MemoryConfigPatch, MemoryConfigResponse, MemoryEditRequest, MemoryEditResponse, MemoryEvalResponse, MemoryFactsResponse, MemoryProposal,
+  CheckupResponse, DreamRunsResponse, LearnedHabitsResponse, MemoryConfigPatch, MemoryConfigResponse, MemoryEditRequest, MemoryEditResponse, MemoryEvalResponse, MemoryFactsResponse, MemoryProposal,
 } from "./memoryTypes";
 
 type OkErr = { ok: boolean; error?: string };
@@ -27,6 +27,11 @@ export const fetchDreamRuns = (limit = 30) => get<DreamRunsResponse>("/api/memor
 /** Starts a consolidation run in the background (`202`); results appear in the run log. */
 export const runMemoryDream = (domain?: string, shadow?: boolean) =>
   post<{ ok: boolean; started: boolean; domains: string[]; mode: string }>("/api/memory/dream/run", { domain: domain || undefined, mode_override: shadow ? "shadow" : undefined }, "runDream");
+
+export const fetchLearnedHabits = () => get<LearnedHabitsResponse>("/api/memory/habits", undefined, "learnedHabits");
+/** Takes a habit back (it is never learned again) or puts an undone one in force again. */
+export const editLearnedHabit = (domain: string, id: string, action: "undo" | "restore") =>
+  post<OkErr>("/api/memory/habits", { domain, id, action }, "editLearnedHabit");
 
 export const fetchMemoryConfig = () => get<MemoryConfigResponse>("/api/memory/config", undefined, "memoryConfig");
 export const saveMemoryConfig = (config: MemoryConfigPatch) => post<MemoryConfigResponse>("/api/memory/config", { config }, "saveMemoryConfig");

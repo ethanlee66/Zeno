@@ -2046,6 +2046,36 @@ mod tests {
         assert_eq!(std::fs::read(r.join("config/sources.json")).unwrap(), raw);
     }
 
+    #[test]
+    fn reply_style_round_trips_and_is_not_written_when_unset() {
+        let dir = setup();
+        let r = dir.path();
+        let file = || std::fs::read(r.join("config/domains.json")).unwrap();
+        let save = |f: &dyn Fn(&mut Value)| {
+            let cfg = get(r).unwrap();
+            let mut d = cfg["domains"].clone();
+            f(&mut d);
+            sv(r, json!({"expected_versions": cfg["versions"], "domains": d}))
+        };
+        // Normalize the hand-written fixture once; setting and clearing the field then restores the same bytes.
+        assert_eq!(save(&|d| d[0]["label"] = json!("Globex Inc")).0, 200);
+        let plain = file();
+        assert!(!String::from_utf8_lossy(&plain).contains("reply_style") && get(r).unwrap()["domains"][0].get("reply_style").is_none());
+        let (c, out) = save(&|d| d[0]["reply_style"] = json!("  对客户客气一点\r\n不用感叹号 \n"));
+        assert_eq!((c, &out["domains"][0]["reply_style"]), (200, &json!("对客户客气一点\n不用感叹号")), "{out}");
+        // Kept by a save about something else.
+        let description = get(r).unwrap()["domains"][1]["description"].clone();
+        assert_eq!(save(&|d| d[1]["description"] = json!("x")).0, 200);
+        assert_eq!(get(r).unwrap()["domains"][0]["reply_style"], "对客户客气一点\n不用感叹号");
+        assert_eq!(save(&|d| d[1]["description"] = description.clone()).0, 200);
+        for bad in [json!("长".repeat(crate::config::MAX_REPLY_STYLE_CHARS + 1)), json!(["x"])] {
+            let (c, out) = save(&|d| d[0]["reply_style"] = bad.clone());
+            assert_eq!((c, &out["field"]), (400, &json!("domains[0].reply_style")), "{out}");
+        }
+        assert_eq!(save(&|d| d[0]["reply_style"] = json!(" ")).0, 200);
+        assert_eq!(file(), plain);
+    }
+
     const PARITY_CHATS: &[(&str, &str)] = &[("Nova 群", ""), ("tester", "sd2 is slow"), ("tester", "canvas"), ("Globex 研发", "deploy"), ("someone", "nova launch"),
         ("someone", ""), ("", "urgent"), ("家人", "晚饭"), ("legacy noise", "x")];
     fn parity(r: &Path, chats: &[(String, String)]) -> usize {

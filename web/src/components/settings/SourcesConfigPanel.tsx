@@ -11,7 +11,7 @@ import { ObsidianConfigCard } from "../notes/ObsidianConfigCard";
 import { newCollectorValue } from "../sources/CollectorBlock";
 import { SourceIcon } from "../SourceIcon";
 import { Button } from "../ui";
-import { boolField } from "../wechat/routing";
+import { boolField, pluginCollects } from "../wechat/routing";
 import { WechatRoutingEditor } from "../wechat/WechatRoutingEditor";
 import { WechatSourceCard } from "../wechat/WechatSourceCard";
 import { WechatTestTool } from "../wechat/WechatTestTool";
@@ -25,6 +25,7 @@ import {
 } from "./model";
 import { RepoEditDialog, WorkspaceRepos } from "./RepoParts";
 import { AddWorkspaceDialog, EMPTY_USAGE, WorkspaceCard, WorkspaceEditDialog } from "./WorkspaceDialogs";
+import { SettingsTabBar } from "./SettingsTabBar";
 import { WorkspaceMergeDialog } from "./WorkspaceMergeDialog";
 import { WorkspaceTabBar, WorkspaceTabBody } from "./WorkspaceTab";
 
@@ -319,7 +320,7 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
     <section key={id} className="space-y-2">
       {domain ? (
         <button type="button" style={domStyle(domain.color)} aria-label={tw.tabs.open(domain.label || id)}
-          onClick={() => { selectScope(id); revealInScroller(document.querySelector<HTMLElement>("[data-workspace-tabs]")); }}
+          onClick={() => selectScope(id)}
           className="inline-flex max-w-full items-center gap-1.5 text-xs font-medium text-stone-500 transition hover:text-stone-900">
           <span className={`h-2 w-2 shrink-0 rounded-full ${DOM_CLS.dot}`} aria-hidden="true" /><span className="truncate">{domain.label || id}</span>
         </button>
@@ -335,8 +336,12 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
 
   return (
     <div className="space-y-4">
+      {multi && (
+        <SettingsTabBar tab={scope}>
+          <WorkspaceTabBar domains={draft.domains} scope={scope} dirty={dirtyScopes} onSelect={selectScope} onAdd={() => setDialog({ kind: "add" })} addDisabled={saving} />
+        </SettingsTabBar>
+      )}
       <ConfigNotices />
-      {multi && <WorkspaceTabBar domains={draft.domains} scope={scope} dirty={dirtyScopes} onSelect={selectScope} onAdd={() => setDialog({ kind: "add" })} addDisabled={saving} />}
       {cfg.sources_error && (
         <div className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200"><TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{cfg.sources_error}</span></div>
       )}
@@ -379,7 +384,7 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
         testTool={(
           <WechatTestTool
             registry={draftRegistry} buckets={routingBuckets} policy={draft.policy} draftDirty={dirty.any} singleSpace={!multi}
-            recent={recent} onLoadRecent={() => void loadRecent()} onAssign={assignChat} onToggleDeny={toggleDeny}
+            recent={recent} onLoadRecent={() => void loadRecent(recent.state !== "idle" && pluginCollects(wechatFields, cfg.wechat))} onAssign={assignChat} onToggleDeny={toggleDeny}
             onLocateDeny={locateDenyPattern} onOpenBucket={openRule} confirm={confirm}
           />
         )}
@@ -401,7 +406,11 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
         <div className="rounded-xl border border-stone-200/90 bg-white px-5 py-6 text-center">
           <ShieldCheck className="mx-auto h-6 w-6 text-stone-400" />
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-stone-600">{tw.singleIntro}</p>
-          <Button variant="primary" size="sm" className="mt-4" disabled={saving} onClick={() => setDialog({ kind: "add" })}><Plus className="h-3.5 w-3.5" />{tw.create}</Button>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5">
+            <Button variant="primary" size="sm" disabled={saving} onClick={() => setDialog({ kind: "add" })}><Plus className="h-3.5 w-3.5" />{tw.create}</Button>
+            {/* A single space has no tab with a settings button of its own. */}
+            <Button variant="secondary" size="sm" disabled={saving} onClick={() => setDialog({ kind: "workspace", id: draft.domains[0].id })}>{td.dialog.replyStyle}</Button>
+          </div>
         </div>
       )}
 

@@ -32,6 +32,14 @@ impl Flags {
     fn load(root: &Path) -> Result<Self> { Policy::load(&policy_path(root)).map(Self) }
     fn get(&self, name: &str, username: &str) -> (bool, bool) { self.0.compile().access(&[name, username]) }
 }
+/// Files whose change means new WeChat messages (`wechat` = that section of sources.json); empty without the vault.
+/// Measured on macOS: a directory watch reports nothing while WeChat keeps its database open, only watching the
+/// individual files works.
+pub fn watch_files(root: &Path, wechat: &Value) -> Vec<String> {
+    if wechat["enabled"] != true || wechat["wxvault3"]["enabled"] != true { return vec![]; }
+    #[cfg(feature = "wechat-vault")] { crate::vault::api::watch_files(root) }
+    #[cfg(not(feature = "wechat-vault"))] { let _ = root; vec![] }
+}
 /// Whether a collector plugin supplies this root's WeChat messages.
 pub fn plugin_enabled(root: &Path) -> bool { plugin::enabled(&util::read_json(&root.join("config/sources.json"))["wechat"]) }
 /// Collector plugin state of the last sync (overview / MCP status); `state` is null until the first sync with it on.
@@ -74,7 +82,7 @@ pub fn get_rules(root: &Path) -> Result<Http> {
         }
         "deny_chats"
     };
-    Ok((200, json!({"ok": true, "policy": policy.public(), "buckets": buckets, "buckets_version": rules::version(root)?, "recent_chats": chats, "recent_chats_source": source})))
+    Ok((200, json!({"ok": true, "policy": policy.public(), "buckets": buckets, "buckets_version": rules::version(root)?, "recent_chats": chats, "recent_chats_source": source, "plugin": plugin_status(root)})))
 }
 pub fn classify(root: &Path, body: &Value) -> Result<Http> {
     let Some(name) = body["chat_name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {

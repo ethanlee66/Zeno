@@ -80,6 +80,8 @@ const errors = {
     memoryConfig: "Memory settings",
     saveMemoryConfig: "Save memory settings",
     memoryEval: "Memory evaluation",
+    learnedHabits: "Learned habits",
+    editLearnedHabit: "Change habit",
     notesConfig: "Obsidian settings",
     saveNotesConfig: "Save Obsidian settings",
     notesList: "Obsidian notes list",

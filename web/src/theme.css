@@ -58,6 +58,15 @@
   --danger-tint: rgb(220 38 38 / 0.1);
   --switch-thumb: #ffffff;
 
+  /* Chart series, in fixed order (checked for color-blind separation between neighbours) */
+  --chart-1: #257de0;
+  --chart-2: #f47230;
+  --chart-3: #00b894;
+  --chart-4: #f2a600;
+  --chart-5: #ee7fac;
+  --chart-6: #008a17;
+  --chart-other: #a1a1aa;
+
   /* Permanently dark terminal / log viewer palette */
   --terminal-bg: #111318;
   --terminal-border: #272a35;
@@ -229,6 +238,14 @@
   --danger-ink: #fb7185;
   --danger-tint: rgb(244 63 94 / 0.14);
   --switch-thumb: #e7e9f0;
+
+  --chart-1: #338ced;
+  --chart-2: #e76624;
+  --chart-3: #00a888;
+  --chart-4: #d28e05;
+  --chart-5: #e24d8b;
+  --chart-6: #0aac23;
+  --chart-other: #7f8497;
 
   --shadow-sidebar: 0 1px 2px rgb(0 0 0 / 0.35), inset 0 1px 0 rgb(255 255 255 / 0.04);
   --shadow-float-card: 0 10px 26px -8px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.08);

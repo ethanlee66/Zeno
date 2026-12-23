@@ -4,9 +4,9 @@ import type {
   ChatActiveRun, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
   ConfigSaveResult, ConfigVersions, ConnectionPayload, MergeRequest, MergeResponse, DomainConfig, DomainId, DomainRepo, RepoPayload, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
-  LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, SpawnChild,
+  LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnChild,
   ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
-  TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatPatch, WechatPluginCheck, WechatPluginInspection, WechatPluginInstalled, WechatRoutingEntry,
+  TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
 } from "./types";
 import type { SessionEventsResponse } from "./sessionDetailTypes";
 import { getLocale, tr, type Messages } from "./i18n";
@@ -87,7 +87,7 @@ async function rawPost(url: string, body: unknown) {
 
 export const fetchOverview = () => get<OverviewResponse>("/api/overview");
 export const fetchDomains = () => get<DomainsResponse>("/api/domains");
-export const triggerSync = (only = "all") => post<OkErr & { duration_seconds?: number; busy?: boolean }>("/api/sync", { only });
+export const triggerSync = (only = "all") => post<OkErr & { duration_seconds?: number; busy?: boolean; stderr?: string }>("/api/sync", { only });
 export const toggleTodo = (payload: { domain: DomainId; id: string; version: string }) => post<TodoWriteResult>("/api/todos/toggle", payload);
 export const updateTodo = (payload: {
   domain: DomainId; id: string; version: string; done?: boolean; due?: string | null;
@@ -110,13 +110,13 @@ export const checkWechatPlugin = (options: Record<string, string>) =>
   post<{ ok: boolean; check: WechatPluginCheck | null; error: string | null }>("/api/wechat/plugin/test", { options }, "wechatPlugin");
 export const uninstallWechatPlugin = () => post<{ ok: boolean; installed: null }>("/api/wechat/plugin/uninstall", {}, "wechatPlugin");
 /** Checks a plugin package without storing or running anything. */
-export const inspectWechatPlugin = (file: File) => uploadWechatPlugin<WechatPluginInspection>("/api/wechat/plugin/inspect", file);
+export const inspectWechatPlugin = (file: File) => uploadPlugin<PluginInspection>("/api/wechat/plugin/inspect", file);
 /** Installs the package the owner confirmed; `sha256` is the value the confirmation showed. */
 export const installWechatPlugin = (file: File, sha256: string) =>
-  uploadWechatPlugin<{ installed: WechatPluginInstalled; check: WechatPluginCheck }>(`/api/wechat/plugin/install?sha256=${encodeURIComponent(sha256)}`, file);
+  uploadPlugin<{ installed: WechatPluginInstalled; check: WechatPluginCheck }>(`/api/wechat/plugin/install?sha256=${encodeURIComponent(sha256)}`, file);
 
-async function uploadWechatPlugin<T>(url: string, file: File): Promise<T> {
-  const t = tr().wechat.plugin.drop;
+async function uploadPlugin<T>(url: string, file: File): Promise<T> {
+  const t = tr().plugins.drop;
   let res: Response;
   try {
     res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
@@ -461,6 +461,11 @@ export const sessionProposalStreamUrl = (domain: DomainId, id: string, afterSeq 
 export const fetchRunners = () => get<RunnersConfigResponse>("/api/runners", undefined, "runners");
 export const saveRunners = (body: { active?: string; runners_config?: Record<string, Record<string, unknown>>; external?: Record<string, ExternalRunnerConfig> }) =>
   post<RunnersConfigResponse>("/api/runners", body, "runners");
+/** Checks a runner plugin package without storing or running anything. */
+export const inspectRunnerPlugin = (file: File) => uploadPlugin<PluginInspection>("/api/runners/plugin/inspect", file);
+export const installRunnerPlugin = (file: File, sha256: string) =>
+  uploadPlugin<RunnersConfigResponse & { installed_id: string }>(`/api/runners/plugin/install?sha256=${encodeURIComponent(sha256)}`, file);
+export const uninstallRunnerPlugin = (id: string) => post<RunnersConfigResponse>("/api/runners/plugin/uninstall", { id }, "runners");
 export const fetchRunnerModels = (runner?: string) =>
   get<RunnerModelsResponse>("/api/runners/models", runner ? { runner } : undefined, "runnerModels");
 export const inspectLocalDirectory = (path: string) =>
@@ -471,6 +476,8 @@ export const sendTodoAdeMessage = (payload: {
   domain: DomainId;
   todo_id: string;
   message: string;
+  /** The owner clicked the predicted next input and sends it unchanged. */
+  suggestion?: boolean;
   interrupt?: boolean;
   proposal_id?: string;
   repo?: string;
@@ -493,6 +500,10 @@ export const sendTodoAdeMessage = (payload: {
   /** Repo picked across workspaces: started anyway, flagged for the owner. */
   workspace_warning?: { code: "cross_strict" | "pool_to_strict" | "ambiguous_owner" | "owner_unknown"; todo_domain: DomainId; repo_workspace: string; message: string };
 }>("/api/sessions/send", payload, "todoAdeSend");
+
+/** How often the owner sent exactly the predicted next input, per workspace. */
+export const fetchNextInputStats = () =>
+  get<OkErr & { domains: Record<DomainId, { answered: number; hits: number }> }>("/api/sessions/next_stats", undefined, "memoryEval");
 
 export const fetchTodoSessionQueue = (domain: DomainId, todoId: string) =>
   get<OkErr & { domain: DomainId; todo_id: string; queue: SessionQueueView }>(

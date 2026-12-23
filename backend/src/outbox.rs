@@ -1,6 +1,7 @@
 //! Reply-draft outbox (`state/outbox/<domain>/<id>.json`). Drafts only: never sends anything.
 use crate::{
     brain::providers::redact_secrets,
+    reply_voice::VoiceInfo,
     todos::Todos,
     util::{self, Lock, Result, s},
 };
@@ -31,12 +32,17 @@ pub struct Draft {
     pub status: String,
     pub created_at: String,
     pub updated_at: String,
+    /// The owner's own messages its tone was learnt from (`reply_voice`); none for verbatim and older drafts.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub voice: Option<VoiceInfo>,
+    /// The agent's own text, because rewriting it in the owner's voice failed. Cleared by an owner edit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub unvoiced: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct NewDraft {
     pub domain: String, pub channel: String, pub to: String, pub text: String,
     pub intent: String, pub todo_id: Option<String>, pub source_ids: Vec<String>,
+    pub voice: Option<VoiceInfo>, pub unvoiced: bool,
 }
 
 fn dir(root: &Path) -> PathBuf { root.join("state/outbox") }
@@ -183,7 +189,7 @@ pub fn create(root: &Path, input: NewDraft) -> Result<Draft> {
     let draft = Draft {
         id: format!("od_{}", &crate::mcp::binding::new_run_token()?[..16]),
         domain: domain.clone(), channel, to, text, intent, todo_id, source_ids,
-        status: "draft".into(), created_at: now.clone(), updated_at: now,
+        status: "draft".into(), created_at: now.clone(), updated_at: now, voice: input.voice, unvoiced: input.unvoiced,
     };
     util::write_typed(&draft_path(root, &draft.domain, &draft.id), &draft)?;
     prune(root, &domain);
@@ -192,8 +198,9 @@ pub fn create(root: &Path, input: NewDraft) -> Result<Draft> {
     Ok(draft)
 }
 
-/// Creates or updates in place the active (`status == "draft"`) reply draft bound to `(input.domain, input.todo_id)`.
-pub fn upsert_for_todo(root: &Path, input: NewDraft) -> Result<Draft> {
+/// `input` for the reply draft of `(input.domain, input.todo_id)`, checked and normalized: the todo exists, an omitted
+/// recipient, channel or source list is inferred, limits and the domain guard hold. Writes nothing.
+pub fn resolve_for_todo(root: &Path, input: NewDraft) -> Result<NewDraft> {
     let domain = resolve_domain(root, &input.domain)?;
     let todo_id = input.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty())
         .ok_or_else(|| "todo_id 必填".to_string())?.to_string();
@@ -224,27 +231,49 @@ pub fn upsert_for_todo(root: &Path, input: NewDraft) -> Result<Draft> {
         source_ids.push(sid);
     }
     if source_ids.len() > MAX_SOURCE_IDS { return Err(format!("source_ids 最多 {MAX_SOURCE_IDS} 项")); }
+    Ok(NewDraft { domain, channel, to, text, intent, todo_id: Some(todo_id), source_ids, voice: input.voice, unvoiced: input.unvoiced })
+}
+
+/// Creates or updates in place the active (`status == "draft"`) reply draft bound to `(input.domain, input.todo_id)`.
+pub fn upsert_for_todo(root: &Path, input: NewDraft) -> Result<Draft> {
+    let new = resolve_for_todo(root, input)?;
     let existing_id = {
         let _lock = lock(root)?;
-        let mut open: Vec<Draft> = load_domain(root, &domain).into_iter()
-            .filter(|d| d.status == "draft" && d.todo_id.as_deref() == Some(todo_id.as_str()))
+        let mut open: Vec<Draft> = load_domain(root, &new.domain).into_iter()
+            .filter(|d| d.status == "draft" && d.todo_id == new.todo_id)
             .collect();
         open.sort_by(|a, b| time_key(b).cmp(&time_key(a)));
         open.first().map(|d| d.id.clone())
     };
     if let Some(id) = existing_id {
         let updated = mutate(root, &id, |d| {
-            d.channel = channel;
-            d.to = to;
-            d.text = text;
-            if !intent.is_empty() { d.intent = intent; }
-            if !source_ids.is_empty() { d.source_ids = source_ids; }
+            (d.channel, d.to, d.text, d.voice, d.unvoiced) = (new.channel, new.to, new.text, new.voice, new.unvoiced);
+            if !new.intent.is_empty() { d.intent = new.intent; }
+            if !new.source_ids.is_empty() { d.source_ids = new.source_ids; }
             Ok(())
         })?;
         sync_todo_draft_note(root, &updated, false);
         return Ok(updated);
     }
-    create(root, NewDraft { domain, channel, to, text, intent, todo_id: Some(todo_id), source_ids })
+    create(root, new)
+}
+
+/// Replaces the text of a draft with its rewritten version, unless anything touched the draft since `seen` was read
+/// (edited, copied, discarded or saved again). `None` = left alone.
+pub fn revoice(root: &Path, seen: &Draft, text: &str, voice: Option<VoiceInfo>) -> Result<Option<Draft>> {
+    let text = clean_text(text)?;
+    crate::domain_guard::enforce(root, "draft", &seen.domain, &[&text])?;
+    let mut touched = false;
+    let res = mutate(root, &seen.id, |d| {
+        touched = d != seen;
+        if touched { return Err("草稿已变动".into()); }
+        (d.text, d.voice, d.unvoiced) = (text, voice, false);
+        Ok(())
+    });
+    if touched { return Ok(None); }
+    let updated = res?;
+    sync_todo_draft_note(root, &updated, false);
+    Ok(Some(updated))
 }
 
 pub fn list(root: &Path, domain: Option<&str>, status: Option<&str>) -> Result<Vec<Draft>> {
@@ -297,6 +326,7 @@ pub fn update_text(root: &Path, id: &str, text: &str) -> Result<Draft> {
     let updated = mutate(root, id, |d| {
         if d.status == "discarded" { return Err("草稿已丢弃，不能再编辑".into()); }
         d.text = text;
+        d.unvoiced = false;
         Ok(())
     })?;
     sync_todo_draft_note(root, &updated, false);
@@ -346,6 +376,7 @@ pub fn upsert_todo_api(root: &Path, body: &Value) -> Result<(u16, Value)> {
         intent: s(&body["intent"]),
         todo_id: Some(s(&body["todo_id"])),
         source_ids,
+        ..Default::default()
     };
     Ok(match upsert_for_todo(root, input) {
         Ok(draft) => (200, json!({"ok": true, "draft": draft})),
@@ -364,7 +395,7 @@ mod tests {
     fn input(domain: &str, text: &str) -> NewDraft {
         NewDraft {
             domain: domain.into(), channel: "wechat".into(), to: "  张三\n ".into(), text: text.into(),
-            intent: String::new(), todo_id: Some("t_abc123".into()), source_ids: vec!["wx3:1".into(), "wx3:1".into(), " ".into()],
+            intent: String::new(), todo_id: Some("t_abc123".into()), source_ids: vec!["wx3:1".into(), "wx3:1".into(), " ".into()], ..Default::default()
         }
     }
 
@@ -404,7 +435,7 @@ mod tests {
                 id: format!("od_{i:016x}"), domain: "work".into(), channel: "other".into(),
                 to: "x".into(), text: "y".into(), intent: String::new(), todo_id: None, source_ids: vec![],
                 status: if i < 5 { "draft" } else { "copied" }.into(),
-                created_at: if i < 5 { open_at.clone() } else { old.clone() }, updated_at: old.clone(),
+                created_at: if i < 5 { open_at.clone() } else { old.clone() }, updated_at: old.clone(), voice: None, unvoiced: false,
             };
             util::write_typed(&draft_path(r2, "work", &d.id), &d).unwrap();
         }

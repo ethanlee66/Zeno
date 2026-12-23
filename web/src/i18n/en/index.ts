@@ -7,6 +7,7 @@ import memory from "./memory";
 import misc from "./misc";
 import notes from "./notes";
 import onboarding from "./onboarding";
+import plugins from "./plugins";
 import settings from "./settings";
 import shell from "./shell";
 import sources from "./sources";
@@ -16,6 +17,6 @@ import verify from "./verify";
 import wechat from "./wechat";
 import worktrees from "./worktrees";
 
-const en = { ask, common, errors, evolution, memory, misc, notes, onboarding, todos, verify, settings, shell, sources, wechat, usage, worktrees } satisfies Messages;
+const en = { ask, common, errors, evolution, memory, misc, notes, onboarding, plugins, todos, verify, settings, shell, sources, wechat, usage, worktrees } satisfies Messages;
 
 export default en;

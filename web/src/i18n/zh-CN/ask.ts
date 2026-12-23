@@ -309,6 +309,10 @@ const ask = {
     source: (ids: string) => `来源 ${ids}`,
     discardFailed: "放弃草稿失败",
     discard: "放弃",
+    voicePerson: (chat: string, n: number) => `参考了你在「${chat}」里的 ${n} 段对话`,
+    voiceMixed: (chat: string, n: number) => `参考了你在「${chat}」和其他聊天里的 ${n} 段对话`,
+    voiceWorkspace: (n: number) => `参考了你在这个工作区的 ${n} 段对话`,
+    unvoiced: "没能按你的语气改写，这是 AI 原稿",
   },
   engine: {
     effortDesc: {

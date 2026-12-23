@@ -10,6 +10,7 @@ import type { BotConfig, BotConfigResponse, HookRule, HooksConfigResponse } from
 import { errMsg, formatShortTime, useCopyFeedback } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
 import { LabeledField, StatusDot } from "./FormBits";
+import { SettingsTabBar } from "./settings/SettingsTabBar";
 import { Badge, Button, Checkbox, CopyIcon, Input, SegmentedControl, Select, Skeleton, Switch, Tooltip } from "./ui";
 
 type BotPanelTab = "feishu" | "hooks";
@@ -244,7 +245,7 @@ export function BotConfigPanel({ onToast, onChanged, onDirtyChange }: {
   return (
     <div className="space-y-4">
       {/* Lightweight Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <SettingsTabBar tab={tab}>
         <SegmentedControl
           size="md"
           value={tab}
@@ -289,7 +290,7 @@ export function BotConfigPanel({ onToast, onChanged, onDirtyChange }: {
             </Button>
           )}
         </div>
-      </div>
+      </SettingsTabBar>
 
       {errorText && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{errorText}</div>}
 

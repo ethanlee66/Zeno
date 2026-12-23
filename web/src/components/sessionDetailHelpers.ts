@@ -1,6 +1,7 @@
 import { tr } from "../i18n";
 import { bareToolName } from "../legacy";
 import type { SessionEventRecord } from "../sessionDetailTypes";
+import { stripNextInput } from "./session/nextInput";
 
 export type StepIconKind = "read" | "write" | "run" | "think";
 export type StepStatus = "running" | "done" | "error";
@@ -266,6 +267,12 @@ export function buildTurnGroups(events: SessionEventRecord[], sessionActive: boo
 
   const groups = Array.from(byTurn.values()).sort((a, b) => a.turn - b.turn);
   for (const g of groups) {
+    // After merging, because a block can span several events.
+    g.items = g.items.filter((item) => {
+      if (item.kind !== "text" && item.kind !== "thinking") return true;
+      item.text = stripNextInput(item.text);
+      return Boolean(item.text.trim());
+    });
     let total = 0;
     let done = 0;
     let active = 0;

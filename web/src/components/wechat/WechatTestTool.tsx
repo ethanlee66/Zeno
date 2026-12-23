@@ -3,13 +3,19 @@ import { ArrowRight, ArrowUpRight, Crosshair, FlaskConical, RefreshCw, Search, T
 import { ApiError, classifyChat } from "../../api";
 import { DOM_CLS, domStyle, type DomainRegistry } from "../../domains";
 import { useT } from "../../i18n";
-import type { BucketsConfig, ClassifyResult, DomainId, RecentChat, RulesPolicy } from "../../types";
+import type { BucketsConfig, ClassifyResult, DomainId, RecentChat, RulesPolicy, WechatPluginSync } from "../../types";
 import { errMsg } from "../../utils/common";
 import { classifyLocal, matchPattern } from "../../utils/rules";
 import { Button, Input, SegmentedControl, Tooltip } from "../ui";
 import { chatTypeLabel, DomainChip, formatLast, PatternChip, type ConfirmFn } from "./shared";
 
-export interface RecentChatsState { state: "idle" | "loading" | "ok" | "error"; chats: RecentChat[]; error?: string; }
+export interface RecentChatsState {
+  state: "idle" | "loading" | "ok" | "error"; chats: RecentChat[];
+  /** With `ok`: the list was read, but the sync asked for before it did not run. */
+  error?: string;
+  /** `loading` includes a WeChat sync. */
+  collecting?: boolean; plugin?: WechatPluginSync;
+}
 interface Routed { denied: boolean; mentionOnly: boolean; bucket: string | null; domain: DomainId | null; denyMatched?: string | null; }
 type RecentFilter = "all" | "unsorted" | "denied" | "changed";
 type AlsoItem = { bucket: string; domain: string | null; matched: string };
@@ -170,6 +176,9 @@ export function WechatTestTool({ registry, buckets, policy, draftDirty, singleSp
   const local = useMemo(() => (testName.trim() ? classifyLocal(buckets, testName.trim(), registry, testContent.trim(), policy) : null), [testName, testContent, buckets, registry, policy]);
   const testDenyMatch = useMemo(() => (testName.trim() ? policy.deny_chats.find((p) => matchPattern(p, testName.trim())) ?? null : null), [testName, policy.deny_chats]);
 
+  const plugin = recent.plugin?.enabled ? recent.plugin : undefined;
+  const problem = recent.error || (plugin?.state && plugin.state !== "ready" ? m.pluginFailed(plugin.message || plugin.state) : "");
+
   const allRows = useMemo(() => recent.chats.map((c) => {
     const saved: Routed = { denied: c.denied, mentionOnly: c.mention_only, bucket: c.bucket, domain: registry.resolve(c.domain) ?? c.domain };
     const r = classifyLocal(buckets, c.chat_name, registry, "", policy);
@@ -253,13 +262,14 @@ export function WechatTestTool({ registry, buckets, policy, draftDirty, singleSp
               {recent.state === "error" && <span className="text-xs text-rose-600">{recent.error || m.recentLoadFailed}</span>}
               <Button variant="secondary" size="xs" loading={recent.state === "loading"} onClick={onLoadRecent}>
                 {recent.state !== "loading" && <RefreshCw className="h-3 w-3" />}
-                {recent.state === "error" ? m.retry : recent.state === "loading" ? m.loading : m.loadRecent}
+                {recent.state === "error" ? m.retry : recent.state === "loading" ? (recent.collecting ? m.collecting : m.loading) : m.loadRecent}
               </Button>
             </div>
           )}
         </div>
         {recent.state === "ok" && (
           <>
+            {problem && <p role="alert" className="border-b border-stone-100 px-3 py-2 text-xs leading-relaxed break-words text-rose-600">{problem}</p>}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 px-3 py-2">
               <SegmentedControl
                 value={filter}
@@ -291,7 +301,7 @@ export function WechatTestTool({ registry, buckets, policy, draftDirty, singleSp
                 </thead>
                 <tbody className="divide-y divide-stone-100">
                   {rows.length === 0 ? (
-                    <tr><td colSpan={5} className="px-3 py-6 text-center text-xs text-stone-400">{recent.chats.length === 0 ? m.noRecent : m.noMatch}</td></tr>
+                    <tr><td colSpan={5} className="px-3 py-6 text-center text-xs text-stone-400">{recent.chats.length > 0 ? m.noMatch : problem ? m.noRecent : plugin?.state === "ready" ? m.pluginNoChats : plugin ? m.pluginNotSynced : m.noRecent}</td></tr>
                   ) : rows.slice(0, limit).map(({ chat, saved, draft, changed, unsorted }) => {
                     const exactDeny = policy.deny_chats.includes(chat.chat_name);
                     const locked = draft.denied && !exactDeny;

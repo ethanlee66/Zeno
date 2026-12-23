@@ -15,6 +15,7 @@ import {
   buildTurnGroups, deriveElapsedSeconds, formatArgValue, formatElapsedClock,
   formatStepDuration, type StepIconKind, type TimelineToolStep,
 } from "./sessionDetailHelpers";
+import { stripNextInput } from "./session/nextInput";
 import { isSessionStateActive, useSessionDetailStream } from "./useSessionDetailStream";
 import { Button, Collapsible, CopyIcon, Dialog, DialogDescription, DialogTitle, SheetContent, Skeleton, Tooltip } from "./ui";
 
@@ -474,7 +475,7 @@ export function SessionDetailDrawer({
                 <section className="space-y-2.5">
                   <div className="px-1 text-xs font-medium text-stone-500">{td.messagesSection}</div>
                   {messages.filter((m) => m.role.toLowerCase() !== "user").map((m, idx) => (
-                    <DetailPreviewBox key={idx} title={td.assistantLabel} content={m.text} monospace={false} />
+                    <DetailPreviewBox key={idx} title={td.assistantLabel} content={stripNextInput(m.text)} monospace={false} />
                   ))}
                 </section>
               )}
@@ -498,7 +499,7 @@ export function SessionDetailDrawer({
                     <DetailPreviewBox
                       key={idx}
                       title={m.role.toLowerCase() === "user" ? td.userLabel : td.assistantLabel}
-                      content={m.text}
+                      content={m.role.toLowerCase() === "user" ? m.text : stripNextInput(m.text)}
                       monospace={false}
                     />
                   ))}

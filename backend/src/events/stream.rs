@@ -1,20 +1,18 @@
 use super::*;
 use crate::{runtime::ChildGroup, sources, todos::Todos};
 use std::{
-    collections::{BTreeMap, VecDeque}, io::{BufRead, BufReader, Read}, process::Stdio,
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc}, time::Instant,
+    collections::VecDeque, io::{BufRead, BufReader, Read}, process::Stdio,
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}, time::Instant,
 };
-
-const MAX_WAIT_FACTOR: u32 = 4;
 
 /// How often the process looks for changed streams.
 const RELOAD_POLL: Duration = Duration::from_secs(5);
 /// How long a stopped stream's `lark-cli` may take to exit on SIGTERM before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
-/// One running stream: the workspace, profile and output directory all come from its Feishu connection.
+/// One running stream; everything comes from its Feishu connection.
 #[derive(Clone, PartialEq)]
-struct Spec { domain: String, profile: String, key: String, auth: String, out: std::path::PathBuf }
+struct Spec { connection: String, profile: String, key: String, auth: String, out: std::path::PathBuf }
 
 /// Enabled streams of the enabled Feishu connections in `config/sources.json`.
 fn specs(root: &Path) -> Result<Vec<Spec>> {
@@ -22,7 +20,7 @@ fn specs(root: &Path) -> Result<Vec<Spec>> {
     let (_, cols) = sources::load(root, &reg)?;
     Ok(cols.iter().filter(|c| c.kind == "feishu" && c.enabled()).flat_map(|c| {
         sources::feishu_streams(&c.config).iter().filter(|st| st["enabled"] == true).map(|st| Spec {
-            domain: c.domain.clone(), profile: s(&c.config["profile"]).trim().into(), key: s(&st["event_key"]),
+            connection: c.connection.clone(), profile: s(&c.config["profile"]).trim().into(), key: s(&st["event_key"]),
             auth: st["as"].as_str().unwrap_or("auto").into(), out: root.join(c.out_rel()),
         })
     }).collect())
@@ -35,13 +33,6 @@ pub fn public_rows(root: &Path, reg: &Domains) -> Vec<Value> {
         "enabled": c.enabled() && st["enabled"] == true, "domain": c.domain, "profile": s(&c.config["profile"]).trim(),
         "event_key": s(&st["event_key"]), "as": st["as"].as_str().unwrap_or("auto"), "note": s(&st["note"]),
     }))).collect()
-}
-
-pub fn id(raw: &Value) -> String {
-    for c in [&raw["header"]["event_id"], &raw["event_id"], &raw["event"]["message"]["message_id"], &raw["message_id"]] {
-        if util::present(c) { return s(c); }
-    }
-    format!("h:{}", util::sha256(util::spaced_json(raw, true), 16))
 }
 
 fn wait_unless(wait: Duration, stopped: &dyn Fn() -> bool) {
@@ -69,8 +60,10 @@ impl Stop {
     fn kill(&self) { if let Some(g) = &*self.child() { g.kill_force(); } }
 }
 
-fn worker(root: &Path, spec: &Spec, stop: &Stop, tx: &mpsc::SyncSender<(String, Value)>) {
+/// Only stores events; the marked connection makes the next tick sync it and decide about triage.
+fn worker(root: &Path, spec: &Spec, stop: &Stop) {
     let mut backoff = 3;
+    let mut marked: Option<Instant> = None;
     let wait = |seconds: u64| wait_unless(Duration::from_secs(seconds), &|| stop.stopped());
     while !stop.stopped() {
         let env_map = runtime::environment(root);
@@ -110,9 +103,9 @@ fn worker(root: &Path, spec: &Spec, stop: &Stop, tx: &mpsc::SyncSender<(String, 
                 log_error(root, &format!("Event persistence failed: {}", redact(&e, 160)));
                 continue;
             }
-            let event = json!({"event_key": spec.key, "received_at": record["received_at"], "id": id(&raw)});
-            if tx.try_send((spec.domain.clone(), event)).is_err() {
-                log_warn(root, "Feishu pending queue full; event retained in events JSONL");
+            if marked.is_none_or(|t| t.elapsed().as_secs() >= tick::DIRTY_MARK_SECS as u64) {
+                marked = Some(Instant::now());
+                if let Err(e) = tick::mark_sync_dirty(root, &spec.connection) { log_warn(root, &format!("Feishu event not reported to triage: {}", redact(&e, 160))); }
             }
         }
         drop(child.stdin.take());
@@ -127,59 +120,10 @@ fn worker(root: &Path, spec: &Spec, stop: &Stop, tx: &mpsc::SyncSender<(String, 
     }
 }
 
-fn due(now: Instant, first: Instant, last: Instant, debounce: Duration, max_wait: Duration) -> bool {
-    now.duration_since(last) >= debounce || now.duration_since(first) >= max_wait
-}
-
-struct Batch { domain: String, items: Vec<Value>, id: String, attempts: u32, next: Instant }
-
-/// Shared debounced batching and 3-attempt webhook dispatch loop for realtime event streams (Feishu & WeCom), until
-/// `cancelled`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_batched_loop(
-    root: &Path, cfg: &Value, event_kind: &str, label: &str, key_field: &str, dry: bool, cancelled: &dyn Fn() -> bool, rx: &mpsc::Receiver<(String, Value)>,
-) {
-    let debounce = Duration::from_secs(integer(&cfg["local_debounce_seconds"], 15).max(0) as u64);
-    let max_wait = debounce * MAX_WAIT_FACTOR;
-    let mut pending: BTreeMap<String, (Vec<Value>, Instant, Instant)> = BTreeMap::new();
-    let mut retries: Vec<Batch> = vec![];
-    while !cancelled() {
-        if let Ok((domain, event)) = rx.recv_timeout(Duration::from_millis(200)) {
-            let size: usize = pending.values().map(|(q, _, _)| q.len()).sum::<usize>() + retries.iter().map(|b| b.items.len()).sum::<usize>();
-            if size < 500 {
-                let now = Instant::now();
-                let entry = pending.entry(domain).or_insert((vec![], now, now));
-                entry.0.push(event); entry.2 = now;
-            } else { log_warn(root, &format!("{label} pending cap reached; event retained in events JSONL")); }
-        }
-        let now = Instant::now();
-        let ready: Vec<_> = pending.iter().filter(|(_, (_, f, l))| due(now, *f, *l, debounce, max_wait)).map(|(d, _)| d.clone()).collect();
-        for domain in ready {
-            let (items, _, _) = pending.remove(&domain).unwrap();
-            let id = event_id(event_kind, &domain, items.iter().map(|v| s(&v["id"])));
-            retries.push(Batch { domain, items, id, attempts: 0, next: now });
-        }
-        let mut waiting = vec![];
-        for mut batch in retries {
-            if batch.next > now { waiting.push(batch); continue; }
-            let keys: BTreeSet<_> = batch.items.iter().map(|v| s(&v[key_field])).collect();
-            batch.attempts += 1;
-            if webhook(root, cfg, &batch.domain, event_kind, &json!({"event_types": keys, "count": batch.items.len()}), Some(&batch.id), dry) { continue; }
-            if batch.attempts >= 3 {
-                log_error(root, &format!("{label} notification failed after 3 attempts (domain={}); events retained in JSONL", batch.domain));
-                continue;
-            }
-            batch.next = Instant::now() + debounce.max(Duration::from_secs(30)) * batch.attempts;
-            waiting.push(batch);
-        }
-        retries = waiting;
-    }
-}
-
 /// Keeps one worker per stream of the current configuration until `cancelled`: every `poll` the resolved list is
 /// compared with the running one; workers of dropped or changed streams are stopped (their children gone) before new
 /// ones start, unchanged ones are left alone. An unreadable configuration keeps the running streams.
-fn supervise(root: &Path, tx: &mpsc::SyncSender<(String, Value)>, poll: Duration, cancelled: &dyn Fn() -> bool) {
+fn supervise(root: &Path, poll: Duration, cancelled: &dyn Fn() -> bool) {
     std::thread::scope(|scope| {
         let (mut running, mut unreadable) = (vec![], false);
         while !cancelled() {
@@ -193,9 +137,9 @@ fn supervise(root: &Path, tx: &mpsc::SyncSender<(String, Value)>, poll: Duration
                     stop_all(gone);
                     for spec in next {
                         if running.iter().any(|(r, _, _)| *r == spec) { continue; }
-                        let (stop, tx) = (Arc::new(Stop::default()), tx.clone());
+                        let stop = Arc::new(Stop::default());
                         let (ctl, own) = (Arc::clone(&stop), spec.clone());
-                        running.push((spec, stop, scope.spawn(move || worker(root, &own, &ctl, &tx))));
+                        running.push((spec, stop, scope.spawn(move || worker(root, &own, &ctl))));
                     }
                     let started = running.len() - before;
                     if stopped + started > 0 { log(root, &format!("Feishu streams: {} running ({started} started, {stopped} stopped)", running.len())); }
@@ -219,18 +163,9 @@ fn stop_all(workers: Vec<(Spec, Arc<Stop>, std::thread::ScopedJoinHandle<()>)>) 
     for (_, _, h) in workers { let _ = h.join(); }
 }
 
-/// The batching loop and its channel outlive every reload, so events already received are still dispatched.
-fn run_until(root: &Path, cfg: &Value, dry: bool, poll: Duration, cancelled: &(dyn Fn() -> bool + Sync)) {
-    let (tx, rx) = mpsc::sync_channel(500);
-    std::thread::scope(|scope| {
-        scope.spawn(move || supervise(root, &tx, poll, cancelled));
-        run_batched_loop(root, cfg, "feishu_realtime", "Feishu", "event_key", dry, cancelled, &rx);
-    });
-}
-
 /// `feishu-stream` mode: runs until cancelled, idling while no stream is configured.
-pub fn run(root: &Path, cfg: &Value, dry: bool) -> Result<Value> {
-    run_until(root, cfg, dry, RELOAD_POLL, &runtime::cancelled);
+pub fn run(root: &Path) -> Result<Value> {
+    supervise(root, RELOAD_POLL, &runtime::cancelled);
     Ok(json!({"ok": true}))
 }
 
@@ -243,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn specs_come_from_enabled_connections_and_event_ids_are_stable() {
+    fn specs_come_from_enabled_connections() {
         let root = crate::testkit::root_with_domains(json!([{"id": "work", "is_default": true, "inbox_dir": "inbox/w"}]));
         let r = root.path();
         let write = |v: Value| util::write_json(&r.join("config/sources.json"), &v).unwrap();
@@ -252,14 +187,12 @@ mod tests {
         write(sources_doc("work", true, streams.clone()));
         let list = specs(r).unwrap();
         assert_eq!(list.len(), 1);
-        assert_eq!((list[0].domain.as_str(), list[0].profile.as_str(), list[0].key.as_str(), list[0].auth.as_str()), ("work", "corp", "im.message.receive_v1", "auto"));
+        assert_eq!((list[0].connection.as_str(), list[0].profile.as_str(), list[0].key.as_str(), list[0].auth.as_str()), ("corp-feishu", "corp", "im.message.receive_v1", "auto"));
         assert_eq!(list[0].out, r.join("inbox/w/feishu"));
         write(sources_doc("work", false, streams));
         assert!(specs(r).unwrap().is_empty(), "a disabled connection has no streams");
         write(sources_doc("work", true, json!([{"event_key": "Bad Key", "enabled": true}])));
         assert!(specs(r).is_err());
-        assert_eq!(id(&json!({"header": {"event_id": "one"}, "message_id": "two"})), "one");
-        assert_eq!(id(&json!({"a": 1, "b": 2})), id(&json!({"b": 2, "a": 1})));
     }
 
     /// Stops the run (and so its children) even when an assertion fails.
@@ -277,7 +210,6 @@ mod tests {
         crate::testkit::write_exec_script(&r.join("bin"), "lark-cli", &format!(
             "#!/bin/sh\n[ -f '{0}/pids' ] && [ $(wc -l < '{0}/pids') -eq 1 ] && trap '' TERM\necho $$ >> '{0}/pids'\necho \"$*\" >> '{0}/args'\nn=0\nwhile :; do n=$((n+1)); echo \"{{\\\"event_id\\\":\\\"$$-$n\\\"}}\"; sleep 0.1; done\n", r.display()));
         util::write_json(&r.join("config/runtime.json"), &json!({"extra_path": [r.join("bin").to_string_lossy()]})).unwrap();
-        util::write_json(&r.join("config/brain.json"), &json!({"mode": "disabled"})).unwrap();
         let stream = json!([{"event_key": "im.message.receive_v1", "as": "bot", "enabled": true}]);
         let write = |v: Value| util::write_json(&r.join("config/sources.json"), &v).unwrap();
         let pids = || -> Vec<u32> { util::read_text(&r.join("pids")).unwrap().lines().filter_map(|l| l.parse().ok()).collect() };
@@ -288,11 +220,9 @@ mod tests {
             while !ok() { assert!(Instant::now() < end, "timed out: {what}\n{}", log_text()); std::thread::sleep(Duration::from_millis(20)); }
         };
         let cancel = AtomicBool::new(false);
-        // Steady traffic keeps the batch open: events of the first generation are still pending when the connection moves.
-        let cfg = json!({"local_debounce_seconds": 1});
         std::thread::scope(|scope| {
             let cancelled = || cancel.load(Ordering::SeqCst);
-            let run = scope.spawn(move || run_until(r, &cfg, false, Duration::from_millis(50), &cancelled));
+            let run = scope.spawn(move || supervise(r, Duration::from_millis(50), &cancelled));
             let _guard = Cancel(&cancel);
             // No streams: it idles instead of exiting, then picks the first ones up.
             std::thread::sleep(Duration::from_millis(200));
@@ -318,7 +248,9 @@ mod tests {
             assert!(pids().len() == 2 && !crate::platform::pid_alive(pids()[0]), "the old child is gone");
             until("more new events", &|| inbox("side") > 3);
             assert_eq!(inbox("work"), old, "nothing lands in the old workspace after the move");
-            until("pending events of the old generation dispatched", &|| log_text().contains("domain=work, source=feishu_realtime"));
+            // Events only ask the next tick for a sync of their connection; the stream never starts an AI run.
+            until("connection marked for a sync", &|| integer(&util::read_json(&r.join("state/event_state.json"))["sync_dirty"]["corp-feishu"], 0) > 0);
+            assert!(!log_text().contains("Brain") && !r.join("state/brain_runs.jsonl").exists());
             // Disabled connection: its (TERM-resistant) child dies, the process keeps polling.
             write(sources_doc("side", false, stream.clone()));
             until("second child gone", &|| !crate::platform::pid_alive(pids()[1]));
@@ -330,14 +262,5 @@ mod tests {
             while !run.is_finished() { assert!(Instant::now() < end, "cancel stops the run"); std::thread::sleep(Duration::from_millis(20)); }
             assert!(pids().iter().all(|p| !crate::platform::pid_alive(*p)), "no child outlives the run");
         });
-    }
-
-    #[test]
-    fn steady_traffic_flushes_after_max_wait() {
-        let (debounce, first) = (Duration::from_secs(15), Instant::now());
-        let max_wait = debounce * MAX_WAIT_FACTOR;
-        assert!(due(first + max_wait, first, first + max_wait, debounce, max_wait));
-        assert!(!due(first + debounce, first, first + debounce, debounce, max_wait));
-        assert!(due(first + debounce, first, first, debounce, max_wait));
     }
 }

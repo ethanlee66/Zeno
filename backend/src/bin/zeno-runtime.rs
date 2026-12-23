@@ -85,19 +85,20 @@ fn generate(root: &Path, code: &Path, output: &Path) -> Result<()> {
     );
     let state = root.join("state");
     for (suffix, mode, log) in [
-        ("watch", "watch", "watch"), ("feishu-events", "feishu-stream", "feishu"), ("wecom-events", "wecom-stream", "wecom"),
-        ("catchup", "catchup", "catchup"), ("prescreen", "prescreen", "prescreen"), ("web", "", "web"),
+        ("watch", "tick --wechat-changed", "watch"), ("feishu-events", "feishu-stream", "feishu"), ("wecom-events", "wecom-stream", "wecom"),
+        ("catchup", "catchup", "catchup"), ("prescreen", "tick", "prescreen"), ("web", "", "web"),
     ] {
         let mut args = vec![bin.join(if mode.is_empty() { "zeno-server" } else { "zeno-event-router" }).to_string_lossy().into_owned()];
         if mode.is_empty() {
             args.extend(["--host".into(), "127.0.0.1".into(), "--port".into(), "3721".into(), "--web-dist".into(), code.join("web/dist").to_string_lossy().into_owned()]);
         } else {
-            args.extend(["--mode".into(), mode.into()]);
+            args.push("--mode".into());
+            args.extend(mode.split(' ').map(String::from));
         }
         let schedule = match suffix {
             "watch" => format!("<key>WatchPaths</key><array>{}</array><key>ThrottleInterval</key><integer>5</integer>", string(root.join(cfg["wechat"]["queue_dir"].as_str().unwrap_or("inbox/wechat/queue")).to_string_lossy())),
             "catchup" => format!("<key>StartCalendarInterval</key><array>{}</array>", [12, 18].into_iter().flat_map(|h| (1..=5).map(move |d| format!("<dict><key>Weekday</key><integer>{d}</integer><key>Hour</key><integer>{h}</integer><key>Minute</key><integer>30</integer></dict>"))).collect::<String>()),
-            "prescreen" => "<key>StartInterval</key><integer>1800</integer>".into(),
+            "prescreen" => "<key>StartInterval</key><integer>60</integer>".into(),
             _ => format!("<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>{}</integer>", if suffix == "web" { 5 } else { 10 }),
         };
         let body = format!(
@@ -217,6 +218,8 @@ mod tests {
         for entry in std::fs::read_dir(out.path()).unwrap() {
             let text = util::read_text(&entry.unwrap().path()).unwrap();
             roxmltree::Document::parse_with_options(&text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).unwrap();
+            if text.contains(".watch</string>") { assert!(text.contains("<string>--mode</string><string>tick</string><string>--wechat-changed</string>") && text.contains("WatchPaths")); }
+            if text.contains(".prescreen</string>") { assert!(text.contains("<string>tick</string></array><key>StartInterval</key><integer>60</integer>")); }
             assert!(!text.contains("python") && !text.contains(".py</string>") && text.contains("&amp;"));
         }
     }

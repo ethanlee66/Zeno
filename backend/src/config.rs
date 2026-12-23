@@ -5,6 +5,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{collections::{HashMap, HashSet}, path::{Component, Path, PathBuf}};
 
+/// Longest `reply_style` of a domain, in characters.
+pub const MAX_REPLY_STYLE_CHARS: usize = 300;
 pub const RESERVED: [&str; 7] = ["all", "feishu", "manual", "noise", "other", "todo", "wechat"];
 /// Built-in name of the catch-all WeChat bucket, used when `inbox/wechat/buckets.json` sets no
 /// `default_bucket` (override it there). Existing snapshots tagged with this name keep working.
@@ -61,6 +63,8 @@ pub struct Domain {
     /// Owner's system calendar (`zeno_calendar_events`) is readable from runs bound to this domain.
     /// When no domain sets `calendar: true`, only the default domain gets it.
     #[serde(skip_serializing_if = "std::ops::Not::not")] pub calendar: bool,
+    /// Owner's requirement for messages drafted from this workspace (`draft_compose`); empty = none, and then not written.
+    #[serde(skip_serializing_if = "String::is_empty")] pub reply_style: String,
     #[serde(skip)] pub inbox_key: String,
 }
 
@@ -111,6 +115,14 @@ impl Domains {
             if !raw["description"].is_null() && !raw["description"].is_string() {
                 return Err(invalid(format!("{at}.description"), "description 必须是字符串"));
             }
+            let reply_style = match &raw["reply_style"] {
+                Value::Null => String::new(),
+                Value::String(v) => v.replace("\r\n", "\n").trim().to_string(),
+                _ => return Err(invalid(format!("{at}.reply_style"), "reply_style 必须是字符串")),
+            };
+            if reply_style.chars().count() > MAX_REPLY_STYLE_CHARS {
+                return Err(invalid(format!("{at}.reply_style"), format!("回复要求超过 {MAX_REPLY_STYLE_CHARS} 字")));
+            }
             let inbox = field(raw, "inbox_dir", &at)?.map_or_else(|| format!("inbox/{id}"), str::to_string);
             let path = Path::new(&inbox);
             if path.is_absolute() || path.components().any(|p| p == Component::ParentDir) {
@@ -144,7 +156,7 @@ impl Domains {
                 color: color.into(), aliases: pub_aliases.iter().map(|a| (*a).into()).collect(),
                 inbox, isolation, work: raw["work"] == true, is_default: raw["is_default"] == true,
                 calendar: raw["calendar"] == true,
-                description: raw["description"].as_str().unwrap_or("").trim().into(), inbox_key,
+                description: raw["description"].as_str().unwrap_or("").trim().into(), reply_style, inbox_key,
             });
         }
         if defaults.len() != 1 {

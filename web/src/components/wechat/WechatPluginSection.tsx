@@ -2,14 +2,14 @@ import { useState } from "react";
 import { inspectWechatPlugin, installWechatPlugin, uninstallWechatPlugin } from "../../api";
 import type { WechatConfig, WechatField } from "../../configTypes";
 import { useT } from "../../i18n";
-import type { WechatPluginInspection, WechatPluginOption } from "../../types";
+import type { PluginInspection, WechatPluginOption } from "../../types";
 import { errMsg } from "../../utils/common";
 import { CollapsibleSection, FieldError } from "../FormBits";
+import { PluginDropZone } from "../plugins/PluginDropZone";
+import { PluginInstallDialog } from "../plugins/PluginInstallDialog";
 import { ErrorAlert, LabelRow } from "../settings/formBits";
 import { CollectorFieldInput } from "../sources/CollectorBlock";
 import { Button, Select, Skeleton, Switch } from "../ui";
-import { PluginDropZone } from "./PluginDropZone";
-import { PluginInstallDialog } from "./PluginInstallDialog";
 import { PluginStatusCard } from "./PluginStatusCard";
 import { getPath, PLUGIN_MAX, pluginFieldLabel, pluginOptions } from "./routing";
 import type { ConfirmFn } from "./shared";
@@ -27,10 +27,10 @@ export function WechatPluginSection({ fields, draft, saved, channelOn, conflict,
   errKey: string | null; errMessage: string;
   confirm: ConfirmFn; onSet: (key: string, value: unknown) => void; onTurnOffSnapshot: () => void;
 }) {
-  const t = useT().wechat.plugin;
+  const all = useT(), t = all.wechat.plugin;
   const options = pluginOptions(draft), savedOptions = pluginOptions(saved);
   const { installed, loadError, load, checking, runCheck, apply, result, choices } = useWechatPlugin(options);
-  const [pending, setPending] = useState<{ file: File; inspection: WechatPluginInspection } | null>(null);
+  const [pending, setPending] = useState<{ file: File; inspection: PluginInspection } | null>(null);
   const [busy, setBusy] = useState<"inspect" | "install" | "uninstall" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -49,7 +49,7 @@ export function WechatPluginSection({ fields, draft, saved, channelOn, conflict,
   async function inspect(file: File) {
     setBusy("inspect"); setProblem(null);
     try { setPending({ file, inspection: await inspectWechatPlugin(file) }); }
-    catch (err) { setProblem(errMsg(err, t.drop.failed)); }
+    catch (err) { setProblem(errMsg(err, all.plugins.drop.failed)); }
     finally { setBusy(null); }
   }
   async function install() {
@@ -58,7 +58,7 @@ export function WechatPluginSection({ fields, draft, saved, channelOn, conflict,
     try {
       const res = await installWechatPlugin(pending.file, pending.inspection.package.sha256);
       apply(res.installed, res.check, savedOptions);
-    } catch (err) { setProblem(errMsg(err, t.install.failed)); }
+    } catch (err) { setProblem(errMsg(err, all.plugins.install.failed)); }
     finally { setBusy(null); setPending(null); }
   }
   async function uninstall() {
@@ -154,7 +154,7 @@ export function WechatPluginSection({ fields, draft, saved, channelOn, conflict,
         </CollapsibleSection>
       )}
 
-      {pending && <PluginInstallDialog inspection={pending.inspection} installing={busy === "install"} onCancel={() => setPending(null)} onInstall={() => void install()} />}
+      {pending && <PluginInstallDialog inspection={pending.inspection} titles={t.install} installing={busy === "install"} onCancel={() => setPending(null)} onInstall={() => void install()} />}
     </section>
   );
 }

@@ -11,7 +11,7 @@ const LOCK: &str = "triage-ledger.lock";
 pub const RETENTION_DAYS: i64 = 8;
 pub const MAX_ITEMS: usize = 20_000;
 const JOURNAL_TTL_HOURS: i64 = 24;
-pub const TRIAGE_SOURCES: &[&str] = &["prescreen_guard", "catchup_guard", "local_watch", "feishu_realtime"];
+pub const TRIAGE_SOURCES: &[&str] = &["prescreen_guard", "catchup_guard", "feishu_realtime"];
 
 pub fn is_triage_source(source: &str) -> bool { TRIAGE_SOURCES.contains(&source) }
 

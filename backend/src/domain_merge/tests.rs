@@ -131,6 +131,8 @@ fn seed(step: &str, r: &Path) {
             w(r, "state/triage_reviewed.json", json!({"items": [{"id": "wx3:1", "domain": "fam"}]}));
             w(r, "state/decisions.json", json!({"2026-12-20": {"wx3:9": {"decision": "rejected", "domain": "家庭"}}}));
             w(r, "state/memory/dream_cursor.json", json!({"family": {"last": "2026-12-19"}, "personal": {"last": "2026-12-18"}}));
+            w(r, "state/memory/habits_cursor.json", json!({"family": {"seen": {"rs-agy-1": 3}, "last_run_at": "2026-12-19"}}));
+            w(r, "state/memory/habits.json", json!({"family": [{"id": "h1", "text": "先说结论"}], "personal": [{"id": "h2", "text": "说明影响"}]}));
             w(r, "state/brain_state.json", json!({"last_run_by_domain": {"family": "2026-12-20T10:00:00+08:00"}, "last_event_id_by_domain": {"family": "e1"}}));
             w(r, "state/merge_hints.json", json!({"sessions": {"family/p_aaaaaaaaaaaa": {"repo": "/tmp/x", "commits": []}}}));
             w(r, "state/auto_queue.json", json!({"entries": []}));
@@ -318,6 +320,8 @@ fn completeness_every_store_is_moved_or_rewritten() {
     assert!(r.join("state/verifications/personal/logs/p_aaaaaaaaaaaa-gate.log").is_file() && r.join("state/verifications/personal/logs/p_cccccccccccc-gate.log").is_file());
     assert_eq!(fs::read_to_string(r.join("state/attachments/personal/.DS_Store")).unwrap(), "y");
     assert_eq!(util::read_json(&r.join("state/memory/dream_cursor.json"))["personal"]["last"], "2026-12-18");
+    assert_eq!(util::read_json(&r.join("state/memory/habits_cursor.json")), json!({"personal": {"seen": {"rs-agy-1": 3}, "last_run_at": "2026-12-19"}}));
+    assert_eq!(util::read_json(&r.join("state/memory/habits.json")), json!({"personal": [{"id": "h2", "text": "说明影响"}, {"id": "h1", "text": "先说结论"}]}));
     assert!(util::read_json(&r.join("state/merge_hints.json"))["sessions"]["personal/p_aaaaaaaaaaaa"].is_object());
     assert!(!r.join("state/views/family").exists());
     // Task groups find their cards and todo again (cross-workspace, moved and other-workspace groups).
@@ -488,7 +492,7 @@ fn todo_step_rerun_after_target_write_does_not_duplicate() {
 #[test]
 fn merge_into_a_normal_non_default_space_appends_domain_memory() {
     let root = root_with_domains(json!([
-        {"id": "personal", "is_default": true}, {"id": "side", "label": "Side"}, {"id": "hobby", "label": "Hobby"}
+        {"id": "personal", "is_default": true}, {"id": "side", "label": "Side", "reply_style": "客气一点"}, {"id": "hobby", "label": "Hobby", "reply_style": "随意"}
     ]));
     let r = root.path();
     t(r, &mem_rel("hobby"), "# hobby\n\n## 事实\n- 周末钓鱼\n");
@@ -498,6 +502,7 @@ fn merge_into_a_normal_non_default_space_appends_domain_memory() {
     let side = fs::read_to_string(r.join(mem_rel("side"))).unwrap();
     assert!(side.contains("- 周末钓鱼") && side.contains("- 已有一条"), "{side}");
     assert!(!r.join(mem_rel("hobby")).exists() && !r.join(mem_pages("hobby")).exists());
+    assert_eq!(Todos::new(r).registry().unwrap().domains.iter().map(|d| d.reply_style.as_str()).collect::<Vec<_>>(), ["", "客气一点"], "the target keeps its own reply requirement");
 }
 
 #[test]

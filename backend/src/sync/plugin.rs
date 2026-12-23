@@ -3,16 +3,15 @@
 //! written. The program comes from a package the owner installed and runs like a runner plugin (stripped env, no shell),
 //! without `ZENO_ROOT`.
 //!
-//! `package` verifies the uploaded zip, `install` installs, tests and removes it, `host` runs the program, `intake`
+//! `plugin_package` verifies the uploaded zip, `install` installs, tests and removes it, `host` runs the program, `intake`
 //! decides what of a page is kept, this file is the sync loop.
 mod host;
 mod install;
 mod intake;
-mod package;
 
 pub use host::valid_options;
 pub use install::{inspect_api, install_api, is_installed, status_api, test_api, uninstall_api};
-pub use package::MAX_ZIP_BYTES;
+pub use crate::plugin_package::MAX_ZIP_BYTES;
 pub use intake::{CHATS_FILE, recent_chats};
 
 use super::{arr, cfg_i64, retained_set, wechat::load_seen};

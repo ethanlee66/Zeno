@@ -24,11 +24,21 @@ export interface SessionProgressSummary {
   elapsed_seconds?: number;
 }
 
+/** The predicted next input of the owner; `text` is one line to send. */
+export interface SessionNextInput {
+  kind: "accept" | "continue" | "check" | "explain" | "verify" | "release";
+  text: string;
+}
+
 export interface SessionMessageItem {
   role: string;
   text: string;
   turn?: number;
   inputs?: TaskInputRef[];
+  /** Who wrote a user message: `owner` / `suggested` / `zeno`. */
+  via?: string;
+  at?: string;
+  next?: SessionNextInput;
 }
 
 export interface SessionSnapshotData {

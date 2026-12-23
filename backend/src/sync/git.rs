@@ -71,8 +71,9 @@ pub fn token(root: &Path, cfg: &Value) -> Option<String> {
 
 pub struct Http { client: reqwest::blocking::Client }
 impl Http {
-    pub fn new(cfg: &Value) -> Result<Self> {
-        let mut b = reqwest::blocking::Client::builder().timeout(StdDuration::from_secs(12)).redirect(reqwest::redirect::Policy::none());
+    pub fn new(cfg: &Value) -> Result<Self> { Self::with_timeout(cfg, 12) }
+    pub fn with_timeout(cfg: &Value, secs: u64) -> Result<Self> {
+        let mut b = reqwest::blocking::Client::builder().timeout(StdDuration::from_secs(secs)).redirect(reqwest::redirect::Policy::none());
         if cfg["no_proxy"] == true { b = b.no_proxy(); }
         Ok(Self { client: b.build().map_err(|e| e.to_string())? })
     }
@@ -128,7 +129,7 @@ fn gitlab_api(cfg: &Value, out: &Path, local: usize, token: Option<&str>, fetch:
     let mut cs = CollectorState::load(out.join("gitlab_api.json"));
     let mut summary = json!({
         "synced_at": util::iso_now(), "base_url": base, "api_status": "token_not_configured",
-        "todos": [], "assigned_mrs": [], "created_mrs": [], "recent_open_mrs": [],
+        "todos": [], "assigned_mrs": [], "created_mrs": [], "recent_open_mrs": [], "recent_open_mrs_truncated": false,
         "assigned_issues": [], "recent_projects": [], "recent_events": [], "errors": [], "stale": false, "stale_parts": [],
     });
     let mut hard_user_fail = false;
@@ -173,11 +174,6 @@ fn gitlab_api(cfg: &Value, out: &Path, local: usize, token: Option<&str>, fetch:
                     Some(json!({"iid": m["iid"], "title": m["title"], "ref": m["references"]["full"], "updated_at": m["updated_at"], "url": m["web_url"]}))
                 }));
             }
-            let cutoff = (Local::now() - Duration::days(30)).format("%Y-%m-%d").to_string();
-            summary["recent_open_mrs"] = json!(fetch_part("recent_open_mrs", "merge_requests?scope=all&state=opened&order_by=updated_at&per_page=15", &mut |m| {
-                (s(&m["updated_at"]).chars().take(10).collect::<String>() >= cutoff)
-                    .then(|| json!({"iid": m["iid"], "title": m["title"], "author": m["author"]["username"], "updated_at": m["updated_at"], "url": m["web_url"]}))
-            }));
             summary["assigned_issues"] = json!(fetch_part("assigned_issues", "issues?scope=assigned_to_me&state=opened&per_page=30", &mut |i| {
                 Some(json!({"iid": i["iid"], "title": i["title"], "updated_at": i["updated_at"], "url": i["web_url"]}))
             }));
@@ -186,10 +182,29 @@ fn gitlab_api(cfg: &Value, out: &Path, local: usize, token: Option<&str>, fetch:
                     else { project_names.get(&s(&e["project_id"])).cloned().unwrap_or_else(|| format!("project#{}", e["project_id"])) };
                 Some(json!({"created_at": e["created_at"], "action": e["action_name"], "project": project, "ref": s(&e["push_data"]["ref"]), "title": s(&first_present(&[&e["push_data"]["commit_title"], &e["target_title"]]))}))
             }));
+            let cutoff = (Local::now() - Duration::days(30)).format("%Y-%m-%d").to_string();
+            let (rst, rdata, rerr) = get("merge_requests?scope=all&state=opened&order_by=updated_at&per_page=15");
+            let (recent_mrs, recent_mrs_truncated) = if rst == 200 && rdata.is_array() {
+                let raw = arr(&rdata);
+                let raw_objs: Vec<&Value> = raw.iter().filter(|v| v.is_object()).collect();
+                let kept: Vec<Value> = raw_objs.iter()
+                    .filter(|m| s(&m["updated_at"]).chars().take(10).collect::<String>() >= cutoff)
+                    .map(|m| json!({
+                        "iid": m["iid"], "title": m["title"], "author": m["author"]["username"],
+                        "ref": m["references"]["full"], "updated_at": m["updated_at"], "url": m["web_url"],
+                    })).collect();
+                let truncated = raw_objs.len() >= 15 || kept.len() < raw_objs.len();
+                (kept, truncated)
+            } else {
+                cs.fail("recent_open_mrs", &CollectorState::err_msg(rst, &rerr), true);
+                (arr(&cs.previous["recent_open_mrs"]), cs.previous["recent_open_mrs_truncated"] == true)
+            };
+            summary["recent_open_mrs"] = json!(recent_mrs);
+            summary["recent_open_mrs_truncated"] = json!(recent_mrs_truncated);
         } else {
             hard_user_fail = true;
             let user_err = if err.is_empty() { st.to_string() } else { err };
-            for k in ["username", "gitlab_version"] { if util::present(&cs.previous[k]) { summary[k] = cs.previous[k].clone(); } }
+            for k in ["username", "gitlab_version", "recent_open_mrs_truncated"] { if util::present(&cs.previous[k]) { summary[k] = cs.previous[k].clone(); } }
             for part in GITLAB_PARTS { summary[part] = json!(arr(&cs.previous[part])); }
             merge_obj(&mut summary, json!({"api_status": format!("error: {user_err}"), "last_ok_at": cs.prev_last_ok, "stale": true, "stale_since": cs.prev_stale_since, "stale_parts": ["user"], "errors": [format!("user: {user_err}")]}));
             // Structured cause for health alerts: no HTTP response = network, rejected token = auth.
@@ -240,12 +255,21 @@ fn cnb_password(root: &Path, cfg: &Value, repo: &str, host: &str) -> Option<Stri
     (out.code == 0).then(|| out.stdout.lines().find_map(|l| l.strip_prefix("password=").map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))).flatten()
 }
 
-/// `machine_identity`: a primary connection may fall back to this machine's Git credential helper; an extra
-/// connection uses only its own stored credential.
+/// The stored credential, else (only with `machine_identity`, i.e. for a primary connection) this machine's Git
+/// credential helper, asked for the first configured repo.
+pub fn cnb_token(root: &Path, cfg: &Value, web: &str, machine_identity: bool) -> Option<String> {
+    let repos = repos_from_cfg(cfg);
+    let first = repos.first()?;
+    token(root, cfg).or_else(|| machine_identity.then(|| cnb_password(root, cfg, first, web)).flatten())
+}
+pub fn cnb_headers(token: &str) -> [(&'static str, String); 2] {
+    [("Accept", "application/vnd.cnb.api+json".into()), ("Authorization", format!("Bearer {token}"))]
+}
+
 pub fn cnb(root: &Path, cfg: &Value, out: &Path, machine_identity: bool) -> Result<Value> {
     if cfg["enabled"] != true { return Ok(json!({"status": "disabled"})); }
     let (local, repos, (web, api)) = (local(root, cfg, out)?, repos_from_cfg(cfg), cnb_urls(cfg)?);
-    let tok = (!repos.is_empty()).then(|| token(root, cfg).or_else(|| machine_identity.then(|| cnb_password(root, cfg, &repos[0], &web)).flatten())).flatten();
+    let tok = cnb_token(root, cfg, &web, machine_identity);
     let client = Http::new(cfg)?;
     cnb_api(out, local, &repos, &web, &api, tok.as_deref(), &|url, h| client.get(url, h, 3))
 }
@@ -257,7 +281,7 @@ fn cnb_api(out: &Path, local: usize, repos: &[String], web: &str, api: &str, tok
         return Ok(json!({"status": "ok", "api_status": "no_repos", "active_local_repos": local, "open_pulls": 0, "open_issues": 0, "errors": []}));
     }
     let Some(tok) = token else { return save_missing_repo_api(&cs, local, cs.previous["last_ok_at"].clone()); };
-    let headers = [("Accept", "application/vnd.cnb.api+json".into()), ("Authorization", format!("Bearer {tok}"))];
+    let headers = cnb_headers(tok);
     let prev = &cs.previous;
     let worker = |repo: &str| {
         let (mut pulls, mut issues, mut errs, mut stales) = (vec![], vec![], vec![], vec![]);
@@ -432,6 +456,34 @@ mod tests {
         assert_eq!(kind(403, "HTTP 403"), json!("auth"));
         assert_eq!(kind(500, "HTTP 500"), Value::Null);
         assert_eq!(util::read_json(&tmp.path().join("gitlab_api.json"))["error_kind"], Value::Null, "saved snapshot is rebuilt each run");
+    }
+
+    #[test]
+    fn gitlab_recent_open_mrs_records_ref_and_truncation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = json!({"base_url": "https://gitlab.example.test"});
+        let recent_ts = format!("{}T10:00:00Z", Local::now().format("%Y-%m-%d"));
+        let old_ts = "2020-01-01T10:00:00Z";
+        let mk = |iid: u64, ts: &str| json!({
+            "iid": iid, "title": format!("MR {iid}"), "author": {"username": "dev"},
+            "references": {"full": format!("group/cli!{iid}")}, "updated_at": ts,
+            "web_url": format!("https://gitlab.example.test/group/cli/-/merge_requests/{iid}"),
+        });
+        let run = |items: Value| {
+            gitlab_api(&cfg, tmp.path(), 0, Some("tok"), &|url, _| {
+                if url.ends_with("/user") { (200, json!({"username": "me"}), String::new()) }
+                else if url.ends_with("/version") { (200, json!({"version": "16.0.0"}), String::new()) }
+                else if url.contains("scope=all&state=opened") { (200, items.clone(), String::new()) }
+                else { (200, json!([]), String::new()) }
+            }).unwrap();
+            util::read_json(&tmp.path().join("gitlab_api.json"))
+        };
+        let small = run(json!([mk(3, &recent_ts)]));
+        assert_eq!((&small["recent_open_mrs"][0]["ref"], &small["recent_open_mrs_truncated"]), (&json!("group/cli!3"), &json!(false)));
+        let filtered = run(json!([mk(3, &recent_ts), mk(4, old_ts)]));
+        assert_eq!((filtered["recent_open_mrs"].as_array().unwrap().len(), &filtered["recent_open_mrs_truncated"]), (1, &json!(true)));
+        let full_page = run(json!((1..=15).map(|i| mk(i, &recent_ts)).collect::<Vec<_>>()));
+        assert_eq!((full_page["recent_open_mrs"].as_array().unwrap().len(), &full_page["recent_open_mrs_truncated"]), (15, &json!(true)));
     }
 
     #[test]

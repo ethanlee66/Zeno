@@ -152,13 +152,13 @@ pub fn check_duplicate(root: &Path, scope: &Scope, text: &str) -> Result<()> {
 
 /// Evidence a proposal in `scope` may cite. A domain accepts its own raw records plus the owner's all-view chat
 /// turns (owner words are not another domain's data; the text itself still passes domain_guard). Global accepts the
-/// owner's own words from any view — owner-typed chat turns and decisions (by code-decided direction) — plus the
+/// owner's own words from any view — owner-typed chat and session turns and decisions (by code-decided direction) — plus the
 /// `pool`'s own raw records (WeChat / Feishu / mail / task cards of the default pool, whose memory is the global
 /// layer). Webhook-relayed chat turns (inbound) and any other domain's raw records are never global evidence.
 pub fn evidence_in_scope(scope: &Scope, ev: &Evidence, pool: Option<&str>) -> bool {
     match scope {
         Scope::Global if ev.source == Source::Chat && ev.direction == Direction::Inbound => false,
-        Scope::Global => (matches!(ev.source, Source::Chat | Source::Decision) && matches!(ev.direction, Direction::Owner | Direction::Decision))
+        Scope::Global => (matches!(ev.source, Source::Chat | Source::Decision | Source::Session) && matches!(ev.direction, Direction::Owner | Direction::Decision))
             || pool.is_some_and(|p| ev.domain == p),
         Scope::Domain(d) => ev.domain == *d || (ev.source == Source::Chat && ev.domain == "all"),
     }
@@ -330,6 +330,9 @@ mod tests {
         assert!(!evidence_in_scope(&sw, &ev(Source::Wechat, "all"), None) && !evidence_in_scope(&sw, &ev(Source::Wechat, "personal"), Some("personal")));
         assert!(evidence_in_scope(&Scope::Global, &ev(Source::Chat, "company"), None) && evidence_in_scope(&Scope::Global, &ev(Source::Decision, "studio"), None));
         assert!(!evidence_in_scope(&Scope::Global, &ev(Source::Feishu, "studio"), None) && !evidence_in_scope(&Scope::Global, &ev(Source::Wechat, "personal"), None));
+        assert!(evidence_in_scope(&Scope::Global, &ev(Source::Session, "company"), None) && evidence_in_scope(&Scope::Domain("company".into()), &ev(Source::Session, "company"), None));
+        assert!(!evidence_in_scope(&sw, &ev(Source::Session, "company"), None) && !evidence_in_scope(&sw, &ev(Source::Session, "all"), None), "a session's turns stay in its domain");
+        assert!(!evidence_in_scope(&Scope::Global, &Evidence { direction: Direction::Inbound, ..ev(Source::Session, "company") }, None));
         let hook_turn = Evidence { direction: Direction::Inbound, ..ev(Source::Chat, "studio") };
         assert!(!evidence_in_scope(&Scope::Global, &hook_turn, None), "webhook-relayed chat turns are inbound: never global evidence");
     }

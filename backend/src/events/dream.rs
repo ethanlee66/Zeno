@@ -3,12 +3,15 @@
 //! one capped `dream` proposal per domain (merged into its pending one), then commits the cursor and the audit row.
 //! Holds only `state/locks/memory-dream.lock` — never `router.lock` — so triage keeps running. Domains are processed
 //! one by one and a failing domain does not affect the others. `shadow` writes the audit only; `off` does nothing.
+//! After each domain's fact pass the habits pass (`dream::habits`) learns what the owner keeps telling task-session
+//! agents. Habits of the workspace apply without asking; extending one to every workspace is a proposal. Either pass
+//! may fail without affecting the other.
 use super::*;
 use crate::{
     api::Http,
     brain::{self, oneshot},
     evolution::{self, registry::{self, Submitted}},
-    memory::{self, dream::{self, DreamOutcome, Mode}, review::{self, Outcome, ReviewOp}},
+    memory::{self, FactKind, MemoryOp, dream::{self, DreamOutcome, Mode, habits::{self, HabitsOutcome, Known}}, habits as learned, review::{self, Outcome, ReviewOp}},
     todos::Todos,
     usage::{self, UsageRow},
 };
@@ -20,6 +23,9 @@ const CREATOR: &str = "dream";
 const REJECT_MEMORY_CREATORS: &[&str] = &["dream", "checkup"];
 const TITLE: &str = "夜间记忆整理：待审条目";
 const REASON: &str = "夜间整理依据本域原始记录核验记忆：新增、改正、冲突与归档建议（每条附原文证据，来源由系统判定）。";
+const HABITS_CREATOR: &str = "habits";
+const HABITS_TITLE: &str = "学到的习惯：是否用于所有工作区";
+const HABITS_REASON: &str = "这些习惯已在学到它们的工作区生效。批准后，所有工作区的新会话都会照做；驳回则只留在原工作区。";
 const STATE_KEY: &str = "last_memory_dream_at";
 /// Audit reason when new ops did not fit the pending proposal and the cursor was kept.
 const DEFERRED_CAP: &str = "deferred_cap";
@@ -110,6 +116,54 @@ fn apply(root: &Path, domain: &str, cfg: &memory::MemoryConfig, out: &mut DreamO
     }
 }
 
+fn pref_texts(p: &evolution::EvolutionProposal, status: &str) -> Vec<String> {
+    p.ops.iter().filter(|o| o.status == status).filter_map(|o| match serde_json::from_value(o.payload.clone()) {
+        Ok(ReviewOp { op: MemoryOp::Append { kind: FactKind::Pref | FactKind::Rule, text, .. }, .. }) => Some(text),
+        _ => None,
+    }).collect()
+}
+
+/// Pref / rule texts other creators proposed that wait for the owner or were turned down, in `domain`'s own scope and
+/// the global one: another workspace's proposals never reach this domain's prompt. Turning down a habit for every
+/// workspace does not stop another workspace from learning it.
+fn known_habits(root: &Path, domain: &str) -> Known {
+    let (scope, _) = memory::write_target(root, domain);
+    let mut known = Known::default();
+    for p in evolution::list_all(root, None).iter().filter(|p| p.kind == registry::KIND_MEMORY_UPDATE && p.created_by != HABITS_CREATOR && (p.scope == scope || p.scope == "global")) {
+        known.pending.extend(pref_texts(p, registry::OP_PENDING));
+        if REJECT_MEMORY_CREATORS.contains(&p.created_by.as_str()) { known.rejected.extend(pref_texts(p, registry::OP_REJECTED)); }
+    }
+    known
+}
+
+/// Asks the owner whether habits that hold everywhere should apply in every workspace, once per habit. What does not
+/// fit the waiting proposal is asked on a later night.
+fn promote_habits(root: &Path, domain: &str, rec: &mut habits::HabitsRecord) {
+    let asked: Vec<String> = evolution::list_all(root, None).iter().filter(|p| p.created_by == HABITS_CREATOR)
+        .flat_map(|p| [registry::OP_PENDING, registry::OP_REJECTED].map(|st| pref_texts(p, st)).concat()).collect();
+    let ops: Vec<ReviewOp> = learned::active(root, domain).iter().filter(|h| h.wide && !asked.iter().any(|t| memory::near_duplicate(t, &h.text)))
+        .filter_map(|h| habits::promotion(root, h)).collect();
+    if ops.is_empty() { return; }
+    match evolution::submit_memory_ops(root, "global", "memory", "", HABITS_TITLE, HABITS_REASON, HABITS_CREATOR, &ops, Some(habits::MAX_PER_RUN)) {
+        Ok((doc, ..)) => rec.proposal_id = Some(doc.id),
+        Err(e) => log_error(root, &format!("Memory habits proposal failed ({domain}): {}", redact(&e, 160))),
+    }
+}
+
+/// Applies the night's changes, then moves the cursor; when applying fails the same turns are read again next time.
+fn apply_habits(root: &Path, domain: &str, out: &mut HabitsOutcome) {
+    let failed = |what: &str, e: &str| log_error(root, &format!("Memory habits {what} failed ({domain}): {}", redact(e, 160)));
+    if let Err(e) = learned::apply(root, domain, std::mem::take(&mut out.changes)) {
+        failed("update", &e);
+        (out.record.status, out.record.reason) = (dream::STATUS_FAILED.into(), "apply_failed".into());
+        return;
+    }
+    if let Some(c) = &out.cursor {
+        match habits::save_cursor(root, domain, c) { Ok(()) => out.record.cursor_advanced = true, Err(e) => failed("cursor", &e) }
+    }
+    promote_habits(root, domain, &mut out.record);
+}
+
 /// Runs consolidation while holding the dream lock. Domains run one after another; each gets its own audit row.
 pub fn run_locked(root: &Path, req: &Request, llm: &mut Llm, _lock: util::Lock) -> Result<Value> {
     let mut cfg = memory::load_config(root);
@@ -122,11 +176,18 @@ pub fn run_locked(root: &Path, req: &Request, llm: &mut Llm, _lock: util::Lock) 
     for d in &domains {
         let mut out = dream::run_domain(root, d, &cfg, req.trigger, &mut |p| llm(d, p));
         let advance = mode == Mode::Propose && apply(root, d, &cfg, &mut out, &rejected);
-        if let Err(e) = dream::commit(root, d, &mut out, advance) { log_error(root, &format!("Memory dream audit failed ({d}): {}", redact(&e, 160))); }
+        let logged = |res: Result<()>| if let Err(e) = res { log_error(root, &format!("Memory dream audit failed ({d}): {}", redact(&e, 160))); };
+        // Before the second model call, so an interrupted habits pass cannot undo the fact pass.
+        logged(dream::commit_cursor(root, d, &mut out, advance));
+        let mut learned = habits::run(root, d, &cfg, &known_habits(root, d), &mut |p| llm(d, p));
+        if mode == Mode::Propose { apply_habits(root, d, &mut learned); }
+        out.record.habits = (learned.record.turns > 0).then_some(learned.record);
+        logged(dream::append_run(root, &out.record));
         let r = &out.record;
         rows.push(json!({
             "domain": d, "status": r.status, "reason": r.reason, "evidence": r.evidence, "new_evidence": r.new_evidence,
             "touch_applied": r.touch_applied, "content": r.content.len(), "dropped": r.drops.len(), "proposal_id": r.proposal_id,
+            "habits": r.habits,
         }));
     }
     Ok(json!({"ok": true, "mode": mode.as_str(), "trigger": req.trigger, "domains": rows}))
@@ -375,5 +436,99 @@ mod tests {
         let live = super::super::run(r, &opts(false)).unwrap();
         assert_eq!((live["ok"].as_bool(), live["trigger"].as_str()), (Some(true), Some("schedule")));
         assert!(util::read_json(&r.join("state/event_state.json"))[STATE_KEY].is_string(), "the supervisor reads last_memory_dream_at");
+    }
+
+    fn typed(r: &Path, sid: &str, texts: &[&str]) {
+        let say = |(i, text): (usize, &&str)| json!({"role": "user", "text": text, "turn": i + 1, "via": "owner", "at": format!("2026-12-08T09:{i:02}:00+08:00")});
+        crate::evidence::tests::runner_session(r, sid, "work", json!({}), &texts.iter().enumerate().map(say).collect::<Vec<_>>());
+    }
+    /// Three typed answers of each of two kinds over two `work` sessions.
+    fn typed_sessions(r: &Path) {
+        typed(r, "rs-agy-1", &["说人话，先告诉我结论", "改完告诉我影响哪里"]);
+        typed(r, "rs-agy-2", &["先告诉我结论，再说细节", "这次的改动影响哪里？", "太长了，先告诉我结论", "还影响哪里？一起说"]);
+    }
+    fn habits_reply() -> String {
+        let ev = |turns: [(&str, &str); 3]| turns.iter().map(|(id, x)| json!({"src_id": format!("sess:rs-agy-{id}"), "excerpt": x})).collect::<Vec<_>>();
+        json!({"ops": [
+            {"op": "append", "scope": "global", "text": "先用一两句人话说结论", "confidence": 0.9, "evidence": ev([("1:1", "说人话，先告诉我结论"), ("2:1", "先告诉我结论，再说细节"), ("2:3", "太长了，先告诉我结论")])},
+            {"op": "append", "scope": "domain", "text": "每次改动后主动说明影响范围", "confidence": 0.9, "evidence": ev([("1:2", "改完告诉我影响哪里"), ("2:2", "这次的改动影响哪里？"), ("2:4", "还影响哪里？一起说")])},
+        ]}).to_string()
+    }
+    /// Answers the fact prompt with `fact` and the habits prompt (recognized by its records block) with `habit`.
+    fn passes(p: &str, fact: Result<String>, habit: Result<String>) -> Result<String> { if p.contains("<<<TURNS") { habit } else { fact } }
+
+    #[test]
+    fn a_habit_applies_in_its_workspace_at_once_and_everywhere_only_with_the_owner() {
+        let root = dream_root();
+        let r = root.path();
+        typed_sessions(r);
+        let night = |reply: String| { run_with(r, &manual("work", false), &mut |_, p| passes(p, Ok("{\"ops\": []}".into()), Ok(reply.clone()))).unwrap(); dream::recent_runs(r, 1).remove(0).habits.unwrap() };
+        let row = night(habits_reply());
+        assert_eq!((row.status.as_str(), row.turns, row.learned, row.cursor_advanced), ("ok", 6, 2, true), "{row:?}");
+        let gets = |d: &str, t: &str| memory::session_agreements(r, d).contains(&format!("- {t}"));
+        assert!(gets("work", "先用一两句人话说结论") && gets("work", "每次改动后主动说明影响范围") && memory::session_agreements(r, "personal").is_empty());
+        assert!(!file(r).contains("结论"), "habits are not memory lines");
+
+        // Only the habit that holds everywhere is asked, once.
+        let asked = || list_all(r, None).into_iter().filter(|p| p.created_by == HABITS_CREATOR).collect::<Vec<_>>();
+        let doc = asked().remove(0);
+        assert_eq!((asked().len(), doc.scope.as_str(), doc.target.as_str(), doc.ops.len(), row.proposal_id.as_deref()), (1, "global", "memory", 1, Some(doc.id.as_str())));
+        assert_eq!((known_habits(r, "work").pending.len(), known_habits(r, "personal").pending.len()), (0, 0), "waiting for one workspace's habit does not stop another from learning it");
+        typed(r, "rs-agy-3", &["继续排查登录"]);
+        let row = night(habits_reply());
+        assert_eq!((row.learned, row.drops.iter().map(|d| d.reason.as_str()).collect::<Vec<_>>(), asked().len(), row.proposal_id), (0, vec![habits::NOTHING_NEW; 2], 1, None));
+        assert_eq!(evolution::approve_api(r, &json!({"id": doc.id, "confirm": true, "content_hash": doc.content_hash})).unwrap().0, 200);
+        assert!(gets("personal", "先用一两句人话说结论") && !gets("personal", "每次改动后"));
+        assert_eq!(memory::session_agreements(r, "work").matches("说结论").count(), 1, "not twice where it was learned");
+    }
+
+    #[test]
+    fn a_habit_turned_down_for_every_workspace_stays_in_its_own() {
+        let root = dream_root();
+        let r = root.path();
+        typed_sessions(r);
+        let night = || { run_with(r, &manual("work", false), &mut |_, p| passes(p, Ok("{\"ops\": []}".into()), Ok(habits_reply()))).unwrap(); };
+        night();
+        let id = list_all(r, None).into_iter().find(|p| p.created_by == HABITS_CREATOR).unwrap().id;
+        evolution::reject_api(r, &json!({"id": id})).unwrap();
+        night();
+        assert_eq!(list_all(r, Some("pending_approval")).into_iter().filter(|p| p.created_by == HABITS_CREATOR).count(), 0);
+        assert!(memory::session_agreements(r, "work").contains("说结论") && memory::session_agreements(r, "personal").is_empty() && known_habits(r, "personal").rejected.is_empty());
+    }
+
+    #[test]
+    fn habits_and_facts_do_not_affect_each_other() {
+        // The fact pass proposes and records exactly the same with and without typed sessions.
+        let facts = |typed: bool, habit: Result<String>| {
+            let root = dream_root();
+            let r = root.path();
+            if typed { typed_sessions(r); }
+            let mut prompt = String::new();
+            run_with(r, &manual("work", false), &mut |_, p| { if !p.contains("<<<TURNS") { prompt = p.into(); } passes(p, Ok(model_reply()), habit.clone()) }).unwrap();
+            let row = dream::recent_runs(r, 1).remove(0);
+            let ops: Vec<String> = list_all(r, None).into_iter().filter(|p| p.created_by == CREATOR).flat_map(|p| p.ops).map(|o| o.summary).collect();
+            // Message times and the run's own time differ between the two roots.
+            let prompt = prompt.lines().filter(|l| !l.starts_with("{\"")).collect::<Vec<_>>().join("\n");
+            (row.habits.clone(), (prompt, ops, row.status, row.evidence, row.content, row.touch_applied, row.drops, row.cursor_advanced))
+        };
+        let (none, plain) = facts(false, Err("unused".into()));
+        let (failed, with) = facts(true, Err("timeout".into()));
+        assert!(none.is_none() && plain == with, "{plain:?}\n{with:?}");
+        assert_eq!(failed.map(|h| (h.status, h.reason, h.cursor_advanced)), Some(("failed".into(), "llm_error".into(), false)));
+
+        // A failing fact pass leaves the habits alone; shadow proposes nothing and keeps the cursor.
+        let root = dream_root();
+        let r = root.path();
+        typed_sessions(r);
+        let night = |shadow: bool| { run_with(r, &manual("work", shadow), &mut |_, p| passes(p, Err("boom".into()), Ok(habits_reply()))).unwrap(); dream::recent_runs(r, 1).remove(0) };
+        let row = night(true);
+        let h = row.habits.unwrap();
+        assert_eq!((h.learned, h.proposal_id, h.cursor_advanced), (2, None, false));
+        assert!(list_all(r, None).is_empty() && learned::of(r, "work").is_empty() && habits::load_cursors(r).is_empty());
+        let row = night(false);
+        assert_eq!((row.status.as_str(), row.cursor_advanced, row.habits.unwrap().cursor_advanced), ("failed", false, true));
+        assert!(habits::load_cursors(r).contains_key("work") && !dream::load_cursors(r).contains_key("work"));
+        let log = util::read_text(&r.join("state/memory/dream_runs.jsonl")).unwrap();
+        assert!(!log.contains("结论") && !log.contains("影响"), "no text in the audit: {log}");
     }
 }

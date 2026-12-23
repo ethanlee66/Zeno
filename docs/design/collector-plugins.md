@@ -146,7 +146,9 @@ Settings → Sources → WeChat → **Collector plugin**. Nothing installed: a d
 is checked first, then a dialog shows name, version, size and SHA-256 and asks for confirmation; only **Install** runs
 anything. Installed: name, version and state, the steps still needed with copyable commands, **Check again**, the
 package's options, the switch, first look-back and batch size, **Uninstall**. Dropping another package upgrades. The
-recent-chat list uses the plugin's `chats` while the plugin is enabled.
+recent-chat list uses the plugin's `chats` while the plugin is enabled: they change only with a sync, so saving a change
+to an enabled plugin and **Refresh** in that list both sync WeChat first. The list also shows why the last sync failed
+(`plugin` in `GET /api/rules`), because a `ready` check does not prove that messages can be read.
 
 ## 6. Package and installation
 

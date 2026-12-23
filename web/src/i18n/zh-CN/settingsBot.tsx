@@ -13,7 +13,7 @@ const bot = {
   },
   authHmac: "HMAC-SHA256 签名",
   actionNotifyMain: "回流主会话并推飞书",
-  actionIngest: "进入单域预筛队列",
+  actionIngest: "进入单域分拣队列",
   actionRunSkill: "触发只读排查 Skill",
   loadFailed: "加载私人 Bot 配置失败",
   feishuAssistant: "飞书助理",

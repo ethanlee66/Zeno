@@ -85,10 +85,21 @@ export interface DreamRun {
   touch: DreamOpRef[]; touch_applied: number; content: DreamOpRef[]; checkup_archives: number; drops: DreamDrop[];
   proposal_id?: string; proposal_status?: "created" | "merged" | "unchanged";
   cursor_advanced: boolean; duration_ms: number; llm_ms: number;
+  /** The habits pass of the same night; absent without typed session messages. */
+  habits?: { learned: number; reworded: number; stopped: number };
 }
 export interface DreamRunsResponse {
   ok: boolean; runs: DreamRun[]; cursors: Record<string, { through: string; last_run_at: string }>; mode: DreamMode; time: string;
 }
+
+/** `active`, or why a learned habit stopped (`GET /api/memory/habits`). */
+export type HabitState = "active" | "undone" | "contradicted" | "no_effect" | "displaced";
+export interface LearnedHabit {
+  id: string; text: string; state: HabitState; since: string; changed_at: string; rewrites: number; wide: boolean;
+  /** The owner's own words behind the habit. */
+  evidence: { src_id: string; excerpt: string }[];
+}
+export interface LearnedHabitsResponse { ok: boolean; max_active: number; domains: { domain: string; label: string; habits: LearnedHabit[] }[]; }
 
 /** `config/memory.json` (effective values; defaults filled in). */
 export interface MemoryConfig {

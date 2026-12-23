@@ -10,6 +10,7 @@ import { errMsg } from "../../utils/common";
 import { isMacPlatform, shortcutHint } from "../../utils/shortcuts";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { CardChip, DecisionCard, StatusPill } from "../ask/DecisionCard";
+import { DraftVoiceNote } from "../ask/DraftVoiceNote";
 import { SourceIcon, isKnownSourceIcon } from "../SourceIcon";
 import { ZenoLogo } from "../ZenoLogo";
 import { Button, CopyIcon, Kbd, Textarea, Tooltip } from "../ui";
@@ -256,6 +257,7 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
           aria-label={td.aria}
           className="resize-none bg-white text-sm leading-relaxed"
         />
+        <DraftVoiceNote draft={draft} />
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           {busy === "save" && <Loader2 className="h-3.5 w-3.5 animate-spin text-stone-400" aria-hidden="true" />}
           <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => void handleDiscard()}>

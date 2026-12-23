@@ -1,16 +1,143 @@
 use super::*;
-use crate::{signals::Signals, sources::{self, Collector}, todos::Todos};
-use chrono::Timelike;
+use crate::{external_refs::{collector_doc, snapshot_items}, overview, signals::Signals, sources, todos::Todos, triage_ledger};
 use indexmap::IndexSet;
 use std::collections::{BTreeMap, HashSet};
 
-fn set(v: &Value) -> IndexSet<String> { array(v).iter().map(s).collect() }
+pub(super) fn set(v: &Value) -> IndexSet<String> { array(v).iter().map(s).collect() }
 fn capped(ids: &IndexSet<String>, limit: usize) -> Value { json!(util::retained_tail(ids.iter().cloned().collect(), limit)) }
 fn id_of(raw: &str, from_right: bool) -> &str {
     (if from_right { raw.rsplit_once('|') } else { raw.split_once('|') }).map_or(raw, |(h, _)| h)
 }
 
-type Dispatch<'a> = dyn FnMut(&str, &str, &Value, Option<&str>) -> bool + 'a;
+pub(super) type Dispatch<'a> = dyn FnMut(&str, &str, &Value, Option<&str>) -> bool + 'a;
+
+pub(super) fn read_state(root: &Path) -> Result<Value> {
+    Ok(object(&util::read_json_opt(&root.join("state/event_state.json"))?.unwrap_or_default()))
+}
+
+/// One new message waiting for triage.
+#[derive(Clone, Default)]
+pub(super) struct Held {
+    pub id: String, pub channel: &'static str, pub signal: String, pub chat: String,
+    /// Channel + chat id (or name): messages of one conversation.
+    pub chat_key: String,
+    /// Unix seconds; 0 = missing, unparsable or in the future, i.e. already due.
+    pub at: i64,
+    /// Someone else mentions the owner or writes to them privately.
+    pub fast: bool,
+}
+
+/// Every id in the inbox windows, and per workspace the ones triage still has to see.
+#[derive(Default)]
+pub(super) struct Scan { pub all: Vec<String>, pub noise: usize, pub held: BTreeMap<String, Vec<Held>> }
+
+/// Signals that ask the owner for something directly.
+const FAST_SIGNALS: &[&str] = &["wechat_at_me", "wechat_p2p_in", "feishu_at_me", "feishu_p2p", "wecom_at_me", "wecom_p2p", "mail_direct", "mail_invite"];
+
+fn event_time(raw: &Value, now: i64) -> i64 {
+    parse_time(raw).map(|t| t.timestamp()).filter(|t| (1..=now + 60).contains(t)).unwrap_or(0)
+}
+
+/// Reads the same windows as `brain::triage`, so a held message stays visible until it is triaged.
+pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector], seen: &IndexSet<String>, now: i64) -> Scan {
+    let (store, signals) = (Todos::new(root), Signals::load(root));
+    let open_blobs: BTreeMap<String, String> = reg.domains.iter().filter_map(|d| {
+        let mut blob = String::new();
+        for t in store.list(&d.id, false).ok()?.into_iter().filter(|t| !t.done && !t.rejected) {
+            blob.push_str(&t.text); blob.push('\n');
+            for det in &t.details { blob.push_str(det); blob.push('\n'); }
+        }
+        Some((d.id.clone(), blob))
+    }).collect();
+    let handled: BTreeMap<String, HashSet<String>> = reg.domains.iter().map(|d| {
+        let mut ids = triage_ledger::reviewed_ids(root, &d.id);
+        ids.extend(overview::converted_for_domain(root, &d.id).unwrap_or_default());
+        (d.id.clone(), ids)
+    }).collect();
+    let mut out = Scan::default();
+    let mut add = |row: &Value, ch: &'static str, ts_key: &str, domain: Option<String>| {
+        let id = s(&row["id"]);
+        if id.is_empty() { return; }
+        out.all.push(id.clone());
+        if seen.contains(&id) || !signals.actionable(row, ch) { return; }
+        let Some(domain) = domain.filter(|d| !handled.get(d).is_some_and(|ids| ids.contains(&id))) else { return };
+        let chat = s(&row["chat_name"]);
+        let has_open = !chat.trim().is_empty() && open_blobs.get(&domain).is_some_and(|b| b.contains(chat.trim()));
+        if signals.is_noise_for_chat(row, ch, has_open) { out.noise += 1; return; }
+        let signal = signals.classify(row, ch);
+        let own = if ch == "feishu" { signals.is_self(row) } else { row["direction"] == "out" };
+        out.held.entry(domain).or_default().push(Held {
+            id, channel: ch, signal: signal.map_or_else(|| format!("{ch}_delta"), str::to_string),
+            chat_key: format!("{ch}|{}", first_str(row, &["chat_id", "chat_username", "chat_name"])), chat,
+            at: event_time(&row[ts_key], now), fast: !own && signal.is_some_and(|sig| FAST_SIGNALS.contains(&sig)),
+        });
+    };
+    for col in collectors.iter().filter(|c| c.enabled()) {
+        match col.kind.as_str() {
+            "feishu" => for row in array(&overview::feishu(root, &col.inbox, 2)["window_messages"]).iter().rev() { add(row, "feishu", "create_time", Some(col.domain.clone())); },
+            "wecom" => for row in overview::wecom_rows(root, &col.out_rel(), 24) { add(&row, "wecom", "received_at", Some(col.domain.clone())); },
+            "mail" => {
+                let doc = util::read_json(&root.join(col.out_rel()).join("latest.json"));
+                for row in array(&doc["messages"]).iter().filter(|r| crate::sync::mail::is_recent(r, crate::sync::mail::TRIAGE_HOURS)) {
+                    // Mail rows have no chat / content: map the subject and sender for the candidate summary only.
+                    let mut r = row.clone();
+                    r["chat_name"] = row["subject"].clone();
+                    r["sender"] = row["from"]["addr"].clone();
+                    add(&r, "mail", "date", Some(col.domain.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    for row in overview::wechat_rows(root, 24, 1000) { add(&row, "wechat", "timestamp", message_domain(reg, &row["domain"])); }
+    out
+}
+
+/// Marks every scanned id except the `pending` ones as seen. Scanned ids go last, so the cap only drops ids that have
+/// left the inbox windows.
+pub(super) fn mark_seen(st: &mut Value, all: &[String], pending: &HashSet<String>) {
+    let scanned: HashSet<&String> = all.iter().collect();
+    let mut ids: IndexSet<String> = set(&st["prescreened_msg_ids"]).into_iter().filter(|i| !scanned.contains(i)).collect();
+    ids.extend(all.iter().filter(|i| !pending.contains(*i)).cloned());
+    st["prescreened_msg_ids"] = capped(&ids, all.len().max(5000));
+}
+
+/// Sends one workspace's messages to triage. Returns whether that worked and the ids to offer again: all of them after
+/// a failure, else those a ledger-tracked run did not get to.
+pub(super) fn send_batch(root: &Path, domain: &str, items: &[Held], manual: bool, send: &mut Dispatch<'_>) -> (bool, HashSet<String>) {
+    let uniq = |f: fn(&Held) -> &str| -> BTreeSet<&str> { items.iter().map(f).filter(|v| !v.is_empty()).collect() };
+    let id = event_id(if manual { "manual_triage" } else { "prescreen" }, domain, items.iter().map(|h| h.id.clone()));
+    let sent = send(
+        domain, if manual { "manual_console_triage" } else { "prescreen_guard" },
+        &json!({"candidate_count": items.len(), "channels": uniq(|h| h.channel), "signals": uniq(|h| &h.signal), "chats": uniq(|h| &h.chat).into_iter().take(6).collect::<Vec<_>>(), "message_ids": items.iter().map(|h| &h.id).take(40).collect::<Vec<_>>()}),
+        Some(&id),
+    );
+    let mut left: HashSet<String> = items.iter().map(|h| h.id.clone()).collect();
+    if sent && triage_ledger::enabled() && triage_ledger::was_committed(root, &id) {
+        let reviewed = triage_ledger::reviewed_ids(root, domain);
+        let converted = overview::converted_for_domain(root, domain).unwrap_or_default();
+        left.retain(|m| !reviewed.contains(m) && !converted.contains(m));
+    } else if sent { left.clear(); }
+    (sent, left)
+}
+
+/// `last_prescreen_result` after messages were sent.
+pub(super) fn sent_note(count: usize, failed: usize, unconsumed: usize) -> String {
+    if failed > 0 { format!("partial_failure ({} msgs pending retry)", failed + unconsumed) }
+    else if unconsumed > 0 { format!("triggered_partial ({}/{count} msgs reviewed, {unconsumed} remaining)", count.saturating_sub(unconsumed)) }
+    else { format!("triggered ({count} msgs)") }
+}
+pub(super) fn idle_note(noise: usize) -> String {
+    if noise > 0 { format!("noise_only_skipped ({noise} msgs)") } else { "no_new_messages_skipped".into() }
+}
+
+/// Delivers `domain`'s waiting catch-up and removes it from `pending` on success; `None` = nothing waits.
+pub(super) fn deliver_catchup(pending: &mut Value, domain: &str, send: &mut Dispatch<'_>) -> Option<bool> {
+    let summary = pending.get(domain)?.clone();
+    let ok = send(domain, "catchup_guard", &summary, None);
+    if ok { pending.as_object_mut()?.remove(domain); }
+    Some(ok)
+}
 
 pub struct Guard<'a> {
     root: &'a Path,
@@ -49,39 +176,6 @@ impl<'a> Guard<'a> {
         Some(if errors.is_empty() { json!({"ok": true}) } else { json!({"ok": false, "error": errors.join("; ")}) })
     }
 
-    fn state(&self) -> Result<Value> {
-        Ok(object(&util::read_json_opt(&self.root.join("state/event_state.json"))?.unwrap_or_default()))
-    }
-
-    pub fn watch(&mut self) -> Result<Value> {
-        let state = self.state()?;
-        let sync = self.run_sync("wechat");
-        let mut pending = object(&state["watch_pending_wechat"]);
-        let count = integer(&sync["sources"]["wechat"]["new_count"], 0).max(0) as usize;
-        let reg = Todos::new(self.root).registry()?;
-        if count > 0 {
-            let items = array(&util::read_json(&self.root.join("inbox/wechat/latest.json"))["recent_items"]).to_vec();
-            for item in items.iter().skip(items.len().saturating_sub(count)) {
-                let Some(domain) = message_domain(&reg, &item["domain"]) else { continue };
-                let id = if util::present(&item["id"]) { s(&item["id"]) } else { util::sha256(util::spaced_json(item, true), 16) };
-                pending[id] = json!(domain);
-            }
-        }
-        let map = pending.as_object().unwrap();
-        if map.is_empty() { return Ok(json!({"ok": true, "skipped": true})); }
-        let domains: BTreeSet<_> = map.values().map(s).collect();
-        let domain = if domains.len() == 1 { domains.first().unwrap().as_str() } else { "multi" };
-        let id = event_id("watch", domain, map.keys().map(|i| format!("wx:{i}")));
-        let ok = webhook(self.root, self.cfg, domain, "local_watch", &json!({"wechat_new": map.len(), "buckets": object(&sync["sources"]["wechat"]["today_buckets"])}), Some(&id), self.options.dry_run);
-        if !self.options.dry_run {
-            update_state(self.root, |st| {
-                if ok { st["watch_pending_wechat"] = json!({}); st["last_watch_trigger_at"] = json!(util::iso_now()); }
-                else { st["watch_pending_wechat"] = json!(map.iter().skip(map.len().saturating_sub(500)).map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Map<_, _>>()); }
-            })?;
-        }
-        Ok(json!({"ok": ok}))
-    }
-
     pub fn prescreen(&mut self) -> Result<Value> {
         let (root, cfg, dry) = (self.root, self.cfg, self.options.dry_run);
         self.prescreen_with(&mut |d, s, v, i| webhook(root, cfg, d, s, v, i, dry))
@@ -89,13 +183,11 @@ impl<'a> Guard<'a> {
 
     pub fn prescreen_with(&mut self, send: &mut Dispatch<'_>) -> Result<Value> {
         if self.cfg["triage_prescreen"]["enabled"] == false && !self.options.force { return Ok(json!({"ok": true, "skipped": true})); }
-        let (start, end) = active_hours(self.cfg);
-        if !self.options.force && !self.options.dry_run && !self.options.seed && !(start..=end).contains(&Local::now().hour()) {
+        if !self.options.force && !self.options.dry_run && !self.options.seed && !in_active_hours(self.cfg, Local::now().timestamp()) {
             return Ok(json!({"ok": true, "skipped": true}));
         }
-        let mut seen = set(&self.state()?["prescreened_msg_ids"]);
-        let todos_store = Todos::new(self.root);
-        let reg = todos_store.registry()?;
+        let seen = set(&read_state(self.root)?["prescreened_msg_ids"]);
+        let reg = Todos::new(self.root).registry()?;
         let (_, collectors) = sources::load(self.root, &reg)?;
         if !self.options.skip_sync {
             self.run_sync("wechat");
@@ -103,59 +195,13 @@ impl<'a> Guard<'a> {
             if collectors.iter().any(|c| c.enabled() && c.kind == "wecom") { self.run_sync("wecom"); }
             if collectors.iter().any(|c| c.enabled() && c.kind == "mail") { self.run_sync("mail"); }
         }
-        let signals = Signals::load(self.root);
-        let open_blobs: BTreeMap<String, String> = reg.domains.iter().filter_map(|d| {
-            let mut blob = String::new();
-            for t in todos_store.list(&d.id, false).ok()?.into_iter().filter(|t| !t.done && !t.rejected) {
-                blob.push_str(&t.text); blob.push('\n');
-                for det in &t.details { blob.push_str(det); blob.push('\n'); }
-            }
-            Some((d.id.clone(), blob))
-        }).collect();
-
-        let (mut all, mut noise_skipped, mut candidates) = (vec![], 0usize, BTreeMap::<String, Vec<Value>>::new());
-        let mut scan = |row: &Value, ch: &str, domain: Option<String>| {
-            let id = s(&row["id"]);
-            if id.is_empty() { return; }
-            all.push(id.clone());
-            if seen.contains(&id) || !signals.actionable(row, ch) { return; }
-            let Some(domain) = domain else { return };
-            let chat = s(&row["chat_name"]);
-            let has_open = !chat.trim().is_empty() && open_blobs.get(&domain).is_some_and(|b| b.contains(chat.trim()));
-            if signals.is_noise_for_chat(row, ch, has_open) { noise_skipped += 1; return; }
-            let signal = signals.classify(row, ch).map(str::to_string).unwrap_or_else(|| format!("{ch}_delta"));
-            candidates.entry(domain).or_default().push(json!({"id": id, "channel": ch, "signal": signal, "chat": row["chat_name"], "sender": row["sender"]}));
-        };
-        for col in collectors.iter().filter(|c| c.enabled() && c.kind == "feishu") {
-            let doc = util::read_json(&self.root.join(&col.inbox).join("feishu/latest.json"));
-            for row in array(&doc["window_messages"]) { scan(row, "feishu", Some(col.domain.clone())); }
-        }
-        for col in collectors.iter().filter(|c| c.enabled() && c.kind == "wecom") {
-            for row in util::jsonl(&self.root.join(col.out_rel()).join(format!("events-{}.jsonl", date()))) {
-                scan(&row, "wecom", Some(col.domain.clone()));
-            }
-        }
-        for col in collectors.iter().filter(|c| c.enabled() && c.kind == "mail") {
-            let doc = util::read_json(&self.root.join(col.out_rel()).join("latest.json"));
-            for row in array(&doc["messages"]).iter().filter(|r| crate::sync::mail::is_recent(r, crate::sync::mail::TRIAGE_HOURS)) {
-                // Mail rows have no chat / content: map the subject and sender for the candidate summary only.
-                let mut r = row.clone();
-                r["chat_name"] = row["subject"].clone();
-                r["sender"] = row["from"]["addr"].clone();
-                scan(&r, "mail", Some(col.domain.clone()));
-            }
-        }
-        for row in util::jsonl(&self.root.join(format!("inbox/wechat/processed-{}.jsonl", date()))) {
-            scan(&row, "wechat", message_domain(&reg, &row["domain"]));
-        }
+        let Scan { all, noise: noise_skipped, held: candidates } = scan(self.root, &reg, &collectors, &seen, Local::now().timestamp());
         let count: usize = candidates.values().map(Vec::len).sum();
         if self.options.seed || (count == 0 && !self.options.force) {
-            seen.extend(all.iter().cloned());
-            let msg = if self.options.seed { format!("seeded_baseline ({} msgs)", all.len()) }
-                else if noise_skipped > 0 { format!("noise_only_skipped ({noise_skipped} msgs)") } else { "no_new_messages_skipped".into() };
+            let msg = if self.options.seed { format!("seeded_baseline ({} msgs)", all.len()) } else { idle_note(noise_skipped) };
             if !self.options.dry_run {
                 update_state(self.root, |st| {
-                    st["prescreened_msg_ids"] = capped(&seen, 5000);
+                    mark_seen(st, &all, &HashSet::new());
                     st["last_prescreen_at"] = json!(util::iso_now());
                     st["last_prescreen_result"] = json!(msg);
                 })?;
@@ -163,41 +209,28 @@ impl<'a> Guard<'a> {
             return Ok(json!({"ok": true, "skipped": true, "candidates": count, "noise_skipped": noise_skipped}));
         }
 
-        let (mut ok, mut failed, mut unconsumed) = (true, HashSet::new(), HashSet::new());
+        let (mut ok, mut failed, mut unconsumed, mut done) = (true, HashSet::new(), HashSet::new(), vec![]);
         if count == 0 && self.options.force {
             ok = send("all", "manual_console_triage", &json!({"reason": "user_clicked_ai_triage", "new_candidates": 0}), None);
         }
         for domain in &reg.domains {
             let Some(items) = candidates.get(&domain.id) else { continue };
-            let uniq = |k: &str| -> BTreeSet<String> { items.iter().map(|r| s(&r[k])).filter(|v| !v.is_empty()).collect() };
-            let id = event_id(if self.options.force { "manual_triage" } else { "prescreen" }, &domain.id, items.iter().map(|r| s(&r["id"])));
-            let sent = send(
-                &domain.id,
-                if self.options.force { "manual_console_triage" } else { "prescreen_guard" },
-                &json!({"candidate_count": items.len(), "channels": uniq("channel"), "signals": uniq("signal"), "chats": uniq("chat").into_iter().take(6).collect::<Vec<_>>(), "message_ids": items.iter().map(|r| s(&r["id"])).take(40).collect::<Vec<_>>()}),
-                Some(&id),
-            );
-            if !sent {
-                failed.extend(items.iter().map(|r| s(&r["id"])));
-            } else if crate::triage_ledger::enabled() && crate::triage_ledger::was_committed(self.root, &id) {
-                let reviewed = crate::triage_ledger::reviewed_ids(self.root, &domain.id);
-                let converted = crate::overview::converted_for_domain(self.root, &domain.id).unwrap_or_default();
-                unconsumed.extend(items.iter().map(|r| s(&r["id"])).filter(|m| !m.is_empty() && !reviewed.contains(m) && !converted.contains(m)));
-            }
+            let (sent, left) = send_batch(self.root, &domain.id, items, self.options.force, send);
+            if sent { unconsumed.extend(left); done.push(&domain.id); } else { failed.extend(left); }
             ok &= sent;
         }
+        let (failed_count, unconsumed_count) = (failed.len(), unconsumed.len());
         if !self.options.dry_run && (ok || count > 0) {
-            seen.extend(all.into_iter().filter(|i| !failed.contains(i) && !unconsumed.contains(i)));
-            let msg = if !ok { format!("partial_failure ({} msgs pending retry)", failed.len() + unconsumed.len()) }
-                else if !unconsumed.is_empty() { format!("triggered_partial ({}/{} msgs reviewed, {} remaining)", count.saturating_sub(unconsumed.len()), count, unconsumed.len()) }
-                else if count > 0 { format!("triggered ({count} msgs)") } else { "manual_triggered".into() };
+            let msg = if count > 0 { sent_note(count, failed_count, unconsumed_count) } else { "manual_triggered".into() };
+            failed.extend(unconsumed);
             update_state(self.root, |st| {
-                st["prescreened_msg_ids"] = capped(&seen, 5000);
+                mark_seen(st, &all, &failed);
+                for domain in done { tick::settle(st, domain, true, 0); }
                 st["last_prescreen_at"] = json!(util::iso_now());
                 st["last_prescreen_result"] = json!(msg);
             })?;
         }
-        Ok(json!({"ok": ok, "candidates": count, "pending": failed.len(), "remaining": unconsumed.len()}))
+        Ok(json!({"ok": ok, "candidates": count, "pending": failed_count, "remaining": unconsumed_count}))
     }
 
     pub fn catchup(&mut self) -> Result<Value> {
@@ -207,7 +240,7 @@ impl<'a> Guard<'a> {
     }
 
     fn catchup_with(&mut self, sync: &Value, dispatch: &mut Dispatch<'_>) -> Result<Value> {
-        let state = self.state()?;
+        let state = read_state(self.root)?;
         let reg = Todos::new(self.root).registry()?;
         let (_, collectors) = sources::load(self.root, &reg)?;
         let check = self.cfg["catchup"].get("include_repo_fallback").is_none_or(|v| *v == true);
@@ -223,15 +256,19 @@ impl<'a> Guard<'a> {
                 if let Some(prev) = prev_opt {
                     for (k, v) in changes("feishu", &fp, prev, healthy).as_object().into_iter().flatten() { entry[k] = v.clone(); }
                 }
+                entry["new_refs"] = new_refs(&fp, prev_opt);
                 per_domain[&col.domain]["feishu"] = entry;
-                if healthy { fingerprints[&col.source_key] = fp; }
+                if healthy { fingerprints[&col.source_key] = fp; } else { merge_refs(fingerprints.get_mut(&col.source_key), &fp); }
             } else if matches!(col.kind.as_str(), "gitlab" | "cnb" | "github" | "dingtalk" | "wecom" | "mail") {
                 let fp = fingerprint_doc(&col.kind, &doc);
-                if check && !is_hard_failure(&doc, sync_source) {
+                let reported = check && !is_hard_failure(&doc, sync_source);
+                if reported {
+                    let mut entry = changes(&col.kind, &fp, prev_opt.unwrap_or(&fp), healthy);
+                    if col.kind != "mail" { entry["new_refs"] = new_refs(&fp, prev_opt); }
                     // Keyed per mail account / extra connection so two instances in one domain never overwrite each other.
-                    per_domain[&col.domain][&col.instance_key()] = changes(&col.kind, &fp, prev_opt.unwrap_or(&fp), healthy);
+                    per_domain[&col.domain][&col.instance_key()] = entry;
                 }
-                if healthy { fingerprints[&col.source_key] = fp; }
+                if healthy { fingerprints[&col.source_key] = fp; } else if reported { merge_refs(fingerprints.get_mut(&col.source_key), &fp); }
             }
         }
         let count = integer(&sync["sources"]["wechat"]["new_count"], 0).max(0) as usize;
@@ -252,12 +289,17 @@ impl<'a> Guard<'a> {
             return Ok(json!({"ok": true, "seeded": true}));
         }
         let domains: HashSet<String> = reg.domains.iter().filter(|d| {
-            per_domain[&d.id].as_object().unwrap().values().any(|v| v.as_object().unwrap().values().any(|n| integer(n, 0) > 0))
+            per_domain[&d.id].as_object().unwrap().values().any(|v| v.as_object().unwrap().values().any(|n| integer(n, 0) > 0 || !array(n).is_empty()))
                 || integer(&wc[&d.id], 0) > 0
         }).map(|d| d.id.clone()).collect();
         let mut pending = object(&state["catchup_pending"]);
         for domain in &domains {
             let label = &reg.domains.iter().find(|d| &d.id == domain).unwrap().label;
+            // An undelivered catch-up is replaced, but the new items it still carries are not lost.
+            for (key, old) in pending[domain]["collectors"].as_object().into_iter().flatten() {
+                let refs: BTreeSet<String> = array(&old["new_refs"]).iter().chain(array(&per_domain[domain][key]["new_refs"])).map(s).collect();
+                if !refs.is_empty() { per_domain[domain][key]["new_refs"] = json!(refs); }
+            }
             pending[domain] = json!({"domain_label": label, "collectors": per_domain[domain], "wechat_new": wc[domain]});
         }
         if !self.options.dry_run {
@@ -265,8 +307,7 @@ impl<'a> Guard<'a> {
         }
         let mut ok = true;
         for domain in &reg.domains {
-            let Some(summary) = pending.get(&domain.id).cloned() else { continue };
-            if dispatch(&domain.id, "catchup_guard", &summary, None) { pending.as_object_mut().unwrap().remove(&domain.id); } else { ok = false; }
+            ok &= deliver_catchup(&mut pending, &domain.id, dispatch).unwrap_or(true);
         }
         if !self.options.dry_run {
             let msg = if !ok { "partial_failure" } else if domains.is_empty() { "no_changes_skipped" } else { "triggered_ai" };
@@ -276,9 +317,17 @@ impl<'a> Guard<'a> {
     }
 }
 
-fn collector_doc(root: &Path, col: &Collector) -> Value {
-    let dir = root.join(col.out_rel());
-    util::read_json(&dir.join(if matches!(col.kind.as_str(), "feishu" | "mail") { "latest.json".into() } else { format!("{}_api.json", col.kind) }))
+/// Items not in the previous fingerprint. Without a baseline that lists refs (first run, upgrade) nothing is new.
+fn new_refs(fp: &Value, prev: Option<&Value>) -> Value {
+    let Some(prev) = prev.filter(|p| p["refs"].is_array()).map(|p| set(&p["refs"])) else { return json!([]) };
+    json!(set(&fp["refs"]).into_iter().filter(|r| !prev.contains(r)).collect::<Vec<_>>())
+}
+
+/// An unhealthy snapshot keeps the old baseline; only the refs it just reported are added, so they are not repeated.
+fn merge_refs(baseline: Option<&mut Value>, fp: &Value) {
+    let Some(baseline) = baseline.filter(|b| b["refs"].is_array()) else { return };
+    let known: BTreeSet<String> = set(&baseline["refs"]).into_iter().chain(set(&fp["refs"])).collect();
+    baseline["refs"] = json!(known);
 }
 
 fn snapshot_is_healthy(doc: &Value, sync_source: &Value, kind: &str) -> bool {
@@ -305,13 +354,14 @@ fn first_str(v: &Value, keys: &[&str]) -> String {
 }
 
 fn fingerprint_doc(kind: &str, doc: &Value) -> Value {
+    let refs: BTreeSet<String> = snapshot_items(kind, doc).into_iter().map(|i| i.id).collect();
     if kind == "feishu" {
         let flags: BTreeSet<_> = array(&doc["flags"]).iter().filter(|v| v.is_object()).map(|v| first_str(v, &["item_id", "message_id", "id"])).filter(|id| !id.is_empty()).collect();
         let tasks: BTreeSet<_> = array(&doc["tasks"]).iter().filter(|v| v.is_object()).filter_map(|v| {
             let id = first_str(v, &["guid", "id", "task_id"]);
             (!id.is_empty()).then(|| format!("{id}|{}", first_str(v, &["updated_at", "summary"])))
         }).collect();
-        return json!({"flags": flags, "tasks": tasks});
+        return json!({"flags": flags, "tasks": tasks, "refs": refs});
     }
     let specs: &[(&str, &[&str])] = match kind {
         "gitlab" => &[("todos", &["id", "action"]), ("assigned_mrs", &["iid", "updated_at"]), ("created_mrs", &["iid", "updated_at"]), ("assigned_issues", &["iid", "updated_at"])],
@@ -325,7 +375,7 @@ fn fingerprint_doc(kind: &str, doc: &Value) -> Value {
         }
         _ => &[("pulls", &["repo", "number", "updated_at"]), ("issues", &["repo", "number", "updated_at"])],
     };
-    let mut out = json!({});
+    let mut out = json!({"refs": refs});
     for (key, fields) in specs {
         out[key] = json!(array(&doc[key]).iter().filter(|v| v.is_object()).map(|v| fields.iter().map(|k| s(&v[k])).collect::<Vec<_>>().join("|")).collect::<BTreeSet<_>>());
     }
@@ -373,7 +423,7 @@ mod tests {
         fn write(&self, rel: &str, val: &Value) { util::write_json(&self.path().join(rel), val).unwrap(); }
         fn catchup(&self, sync: &Value, cb: &mut Dispatch<'_>) -> Value { Guard::new(self.path(), &json!({}), &Options::default()).catchup_with(sync, cb).unwrap() }
         fn prescreen(&self, opts: &Options, cb: &mut Dispatch<'_>) -> Value { Guard::new(self.path(), &json!({}), opts).prescreen_with(cb).unwrap() }
-        fn state(&self) -> Value { Guard::new(self.path(), &json!({}), &Options::default()).state().unwrap() }
+        fn state(&self) -> Value { read_state(self.path()).unwrap() }
     }
 
     #[test]
@@ -479,6 +529,41 @@ mod tests {
         fx.write("inbox/work/gitlab/gitlab_api.json", &json!({"api_status": "ok", "stale": false, "errors": [], "todos": [], "assigned_mrs": [], "created_mrs": [], "assigned_issues": []}));
         fx.catchup(&json!({}), &mut |_, _, s, _| { dispatches.push(s.clone()); true });
         assert_eq!((dispatches.len(), &dispatches[0]["collectors"]["gitlab"]["closed_mrs"]), (1, &json!(1)));
+    }
+
+    #[test]
+    fn catchup_names_new_items_once_and_keeps_them_until_delivered() {
+        let fx = GuardFixture::new(json!([{"id": "work", "is_default": true}]), json!({"version": 2, "connections": [{"id": "work-gitlab", "kind": "gitlab", "enabled": true, "config": {"base_url": "https://gl.invalid"}}]}));
+        let snap = |issues: &[u64], ok: bool| {
+            let list: Vec<Value> = issues.iter().map(|i| json!({"iid": i, "updated_at": "t1", "url": format!("https://gitlab.example/g/p/-/issues/{i}")})).collect();
+            fx.write("inbox/work/gitlab/gitlab_api.json", &json!({"api_status": if ok { "ok" } else { "partial" }, "stale": !ok, "errors": [], "todos": [], "assigned_mrs": [], "created_mrs": [{"iid": 90 + issues.len(), "ref": "g/p!90", "updated_at": "t1"}], "assigned_issues": list}));
+        };
+        // `None` = nothing was dispatched.
+        let run = |deliver: bool| {
+            let mut got = None;
+            fx.catchup(&json!({}), &mut |_, _, s, _| { got = Some(array(&s["collectors"]["gitlab"]["new_refs"]).iter().map(s_num).collect::<Vec<_>>()); deliver });
+            got
+        };
+        fn s_num(r: &Value) -> String { s(r).rsplit(['#', '!']).next().unwrap().to_string() }
+        snap(&[1, 2], true);
+        assert_eq!(run(true), None, "the first run only sets the baseline");
+        // A fingerprint from before the upgrade lists no refs: counts work, nothing is called new.
+        update_state(fx.path(), |st| { st["collector_fingerprints"]["work_gitlab"].as_object_mut().unwrap().remove("refs"); }).unwrap();
+        snap(&[1, 2, 3], true);
+        assert_eq!(run(true), Some(vec![]));
+        snap(&[1, 2, 3, 4], true);
+        assert_eq!(run(false), Some(vec!["4".into()]), "own MRs are not listed");
+        // The undelivered catch-up is replaced by a newer one, which carries both items.
+        snap(&[1, 2, 3, 4, 5], true);
+        assert_eq!(run(false), Some(vec!["4".into(), "5".into()]));
+        assert_eq!(run(true), Some(vec!["4".into(), "5".into()]));
+        assert_eq!(run(true), None);
+        // A partly failed sync still reports what it did see, once; an item it dropped is not new again afterwards.
+        snap(&[1, 6], false);
+        assert_eq!(run(true), Some(vec!["6".into()]));
+        assert!(run(true).is_none_or(|refs| refs.is_empty()), "no repeats");
+        snap(&[1, 2, 3, 4, 5, 6, 7], true);
+        assert_eq!(run(true), Some(vec!["7".into()]));
     }
 
     #[test]

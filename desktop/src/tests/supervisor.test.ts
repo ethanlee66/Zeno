@@ -8,10 +8,11 @@ import { startBridge } from "../main/bridge";
 import { loadDesktopConfig, saveDesktopConfig } from "../main/config";
 import { BACKEND_BINARIES, buildChildPath, readRuntimeJson, resolveBackendDir, resolveWorkspace } from "../main/paths";
 import {
-  botConfigSignature, buildChildEnv, FEISHU_BOT_CONFIG_INVALID_EXIT, getCatchupSlotKey, isPrescreenDue, isRemindersDue,
-  matchRhythmSlot, readBotEnabled, readPrescreenSettings, readSchedulesConfig, readWecomStreamEnabled, runDueRhythms,
+  botConfigSignature, buildChildEnv, FEISHU_BOT_CONFIG_INVALID_EXIT, getCatchupSlotKey, isRemindersDue,
+  matchRhythmSlot, readBotEnabled, readPrescreenEnabled, readSchedulesConfig, readWecomStreamEnabled, runDueRhythms,
   errorLine, shouldRestartFeishuBot, wecomStreamSignature, ZenoSupervisor, type DaemonStatusItem, type RhythmKind, type RhythmMode,
 } from "../main/supervisor";
+import { changeTickDueAt, PathWatchers, readWechatWatchFiles, tickArgs, TickScheduler, type TickMode, type Timers } from "../main/tick";
 
 const dec = (day: number, h: number, m: number, s = 0) => new Date(2026, 11, day, h, m, s);
 
@@ -128,17 +129,14 @@ describe("desktop supervisor schedule helpers", () => {
     );
   });
 
-  it("enforces boot settle delay and interval checks for prescreen", () => {
-    assert.deepEqual(
-      [isPrescreenDue(95_000, 0, 30, 100_000), isPrescreenDue(105_000, 0, 30, 100_000), isPrescreenDue(105_000, 100_000, 30, 100_000), isPrescreenDue(100_000 + 30 * 60_000, 100_000, 30, 100_000)],
-      [false, true, false, true],
-    );
-  });
-
-  it("clamps prescreen interval to at least 5 minutes", () => {
+  it("runs new-message triage unless the config turns it off", () => {
     withTempDir("zeno-desktop-ev-", (tmp) => {
-      writeJson(path.join(tmp, "config", "events.json"), { triage_prescreen: { enabled: true, interval_minutes: 1 } });
-      assert.deepEqual(readPrescreenSettings(tmp), { enabled: true, intervalMinutes: 5 });
+      const eventsFile = path.join(tmp, "config", "events.json");
+      assert.equal(readPrescreenEnabled(tmp), true);
+      writeJson(eventsFile, { triage_prescreen: { interval_minutes: 60 } });
+      assert.equal(readPrescreenEnabled(tmp), true);
+      writeJson(eventsFile, { triage_prescreen: { enabled: false } });
+      assert.equal(readPrescreenEnabled(tmp), false);
     });
   });
 
@@ -382,6 +380,351 @@ describe("desktop supervisor rhythm scheduling", () => {
       assert.equal(readWecomStreamEnabled(dir), false);
       writeJson(srcFile, { version: 2, connections: "bad" });
       assert.equal(readWecomStreamEnabled(dir), false);
+    });
+  });
+});
+
+async function waitFor(what: string, ok: () => boolean, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!ok()) {
+    assert.ok(Date.now() < deadline, `timed out: ${what}`);
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+async function withTempDirAsync(prefix: string, fn: (dir: string) => Promise<void>): Promise<void> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  try { await fn(dir); } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+}
+
+describe("desktop WeChat file watchers", () => {
+  /** Records every watcher by path; `emit` plays the part of the OS. */
+  const fakeWatch = () => {
+    const open = new Map<string, { emit: (event: string) => void; fail: () => void }>();
+    const refused = new Set<string>();
+    let opened = 0;
+    const watch = (file: string, listener: (event: string) => void) => {
+      if (refused.has(file)) throw new Error("EMFILE");
+      opened++;
+      let onError = () => {};
+      const entry = { emit: listener, fail: () => onError() };
+      open.set(file, entry);
+      const handle = { close: () => { if (open.get(file) === entry) open.delete(file); }, on: (_: string, cb: () => void) => { onError = cb; return handle; } };
+      return handle as never;
+    };
+    return { open, refused, watch, opened: () => opened };
+  };
+
+  it("adds, drops and reopens watchers, and covers a list only when every path is live", () => {
+    withTempDir("zeno-watch-", (dir) => {
+      const [a, b, missing] = ["a.db", "b.db", "missing.db"].map((n) => path.join(dir, n));
+      fs.writeFileSync(a, "a"); fs.writeFileSync(b, "b");
+      const fake = fakeWatch();
+      let changes = 0;
+      const w = new PathWatchers(() => changes++, fake.watch);
+      w.sync([a, b]);
+      assert.deepEqual([[...fake.open.keys()], w.covers([a, b]), changes], [[a, b], true, 2], "a new watcher counts as a change");
+      w.sync([a, b]);
+      assert.deepEqual([fake.opened(), changes], [2, 2], "unchanged list: nothing reopened");
+      w.sync([a]);
+      assert.deepEqual([[...fake.open.keys()], w.covers([a, b])], [[a], false]);
+
+      w.sync([a, missing]);
+      assert.deepEqual([w.covers([a]), w.covers([a, missing])], [true, false], "missing path is not watched");
+      fake.refused.add(b);
+      w.sync([a, b]);
+      assert.equal(w.covers([a, b]), false, "refused path is not watched");
+
+      changes = 0;
+      fake.open.get(a)!.emit("rename");
+      assert.deepEqual([w.covers([a]), changes], [true, 1], "rename event for a write in place keeps the watcher");
+      fs.writeFileSync(`${a}.new`, "a2"); fs.renameSync(`${a}.new`, a);
+      fake.open.get(a)!.emit("rename");
+      assert.deepEqual([w.covers([a]), changes], [false, 2], "replaced file: closed until the next pass");
+      w.sync([a]);
+      assert.deepEqual([w.covers([a]), changes], [true, 3]);
+      fs.writeFileSync(`${a}.new`, "a3"); fs.renameSync(`${a}.new`, a);
+      const before = fake.opened();
+      w.sync([a]);
+      assert.deepEqual([fake.opened(), w.covers([a])], [before + 1, true], "a replacement without an event is noticed too");
+
+      fake.open.get(a)!.fail();
+      assert.equal(w.covers([a]), false);
+      w.sync([a]);
+      assert.equal(w.covers([a]), true);
+      w.close();
+      assert.equal(fake.open.size, 0);
+    });
+  });
+
+  it("really notices writes to a file another handle keeps open", async () => {
+    await withTempDirAsync("zeno-watch-real-", async (dir) => {
+      const file = path.join(dir, "message.db-wal");
+      fs.writeFileSync(file, Buffer.alloc(8192));
+      const fd = fs.openSync(file, "r+");
+      let changes = 0;
+      const w = new PathWatchers(() => changes++);
+      try {
+        w.sync([file]);
+        assert.equal(w.covers([file]), true);
+        await new Promise((r) => setTimeout(r, 200));
+        for (const [what, offset] of [["in place", 0], ["in place again", 100], ["append", 8192]] as const) {
+          changes = 0;
+          fs.writeSync(fd, "x", offset);
+          await waitFor(`write ${what}`, () => changes > 0);
+          assert.equal(w.covers([file]), true, `${what}: still watched`);
+        }
+      } finally { w.close(); fs.closeSync(fd); }
+    });
+  });
+
+  it("reads the watch list and tells an unreadable state file from an empty list", () => {
+    withTempDir("zeno-watch-list-", (dir) => {
+      const stateFile = path.join(dir, "state", "event_state.json");
+      assert.equal(readWechatWatchFiles(dir), null);
+      writeJson(stateFile, { last_prescreen_at: "x" });
+      assert.deepEqual(readWechatWatchFiles(dir), []);
+      writeJson(stateFile, { wechat_watch_files: ["/a", 1, "", "/b"] });
+      assert.deepEqual(readWechatWatchFiles(dir), ["/a", "/b"]);
+      fs.writeFileSync(stateFile, "{\"wechat_");
+      assert.equal(readWechatWatchFiles(dir), null);
+    });
+  });
+
+  it("builds the tick arguments", () => {
+    assert.deepEqual(
+      [tickArgs(false, false), tickArgs(true, false), tickArgs(true, true), tickArgs(false, true)],
+      [[], ["--wechat-watched"], ["--wechat-watched", "--wechat-changed"], ["--wechat-changed"]],
+    );
+  });
+});
+
+describe("desktop tick scheduler", () => {
+  /** Scheduler on a fake clock; `runs` lists what was started and when (seconds). */
+  const setup = () => {
+    let now = 0;
+    const pending = new Map<number, { at: number; fn: () => void }>();
+    let nextId = 1;
+    const timers: Timers = {
+      now: () => now,
+      set: (fn, ms) => { pending.set(nextId, { at: now + ms, fn }); return nextId++; },
+      clear: (id) => { pending.delete(id as number); },
+    };
+    const state = { allowed: true, spawns: true };
+    const runs: Array<[number, TickMode, boolean]> = [];
+    const ticks = new TickScheduler({
+      run: (mode, changed) => state.spawns && (runs.push([now / 1000, mode, changed]), true),
+      autoAllowed: () => state.allowed,
+    }, timers);
+    const advanceTo = (sec: number) => {
+      for (;;) {
+        const due = [...pending].filter(([, p]) => p.at <= sec * 1000).sort(([, x], [, y]) => x.at - y.at)[0];
+        if (!due) break;
+        pending.delete(due[0]);
+        now = Math.max(now, due[1].at);
+        due[1].fn();
+      }
+      now = sec * 1000;
+    };
+    return { ticks, state, runs, advanceTo, pending };
+  };
+
+  it("debounces from the first change, even under continuous changes", () => {
+    const { ticks, runs, advanceTo } = setup();
+    for (let s = 0; s <= 4; s++) { advanceTo(s); ticks.noteChange(); }
+    advanceTo(6);
+    assert.deepEqual(runs, [[5, "tick", true]]);
+  });
+
+  it("keeps 15 s between change-triggered ticks", () => {
+    assert.deepEqual([changeTickDueAt(100_000, Number.NEGATIVE_INFINITY), changeTickDueAt(100_000, 95_000), changeTickDueAt(100_000, 80_000)], [105_000, 110_000, 105_000]);
+    const { ticks, runs, advanceTo } = setup();
+    ticks.noteChange();
+    advanceTo(5);
+    ticks.onExit();
+    advanceTo(6);
+    ticks.noteChange();
+    advanceTo(19);
+    assert.equal(runs.length, 1);
+    advanceTo(20);
+    assert.deepEqual(runs, [[5, "tick", true], [20, "tick", true]]);
+  });
+
+  it("remembers a change during a running tick and starts one after it exits", () => {
+    const { ticks, runs, advanceTo } = setup();
+    ticks.pass();
+    advanceTo(1);
+    ticks.noteChange();
+    advanceTo(40);
+    assert.deepEqual(runs, [[0, "tick", false]]);
+    ticks.onExit();
+    advanceTo(40);
+    assert.deepEqual(runs[1], [40, "tick", true]);
+    // The same during that change-triggered tick: the spacing still holds.
+    advanceTo(42);
+    ticks.noteChange();
+    advanceTo(48);
+    ticks.onExit();
+    advanceTo(54);
+    assert.equal(runs.length, 2);
+    advanceTo(55);
+    assert.deepEqual(runs[2], [55, "tick", true]);
+  });
+
+  it("lets the scheduled tick consume a remembered change once", () => {
+    const { ticks, runs, advanceTo, pending } = setup();
+    ticks.noteChange();
+    advanceTo(2);
+    ticks.pass();
+    assert.deepEqual([runs, pending.size], [[[2, "tick", true]], 0]);
+    ticks.onExit();
+    advanceTo(30);
+    ticks.pass();
+    assert.deepEqual(runs[1], [30, "tick", false]);
+  });
+
+  it("keeps the change when nothing was spawned or automatic ticks are off", () => {
+    for (const key of ["spawns", "allowed"] as const) {
+      const { ticks, state, runs, advanceTo, pending } = setup();
+      state[key] = false;
+      ticks.noteChange();
+      advanceTo(10);
+      ticks.pass();
+      assert.deepEqual([runs, pending.size], [[], 0], key);
+      state[key] = true;
+      advanceTo(30);
+      ticks.pass();
+      assert.deepEqual(runs, [[30, "tick", true]], key);
+    }
+  });
+
+  it("queues a manual run behind a running tick and keeps the remembered change", () => {
+    const { ticks, state, runs, advanceTo } = setup();
+    state.allowed = false;
+    assert.equal(ticks.runNow(), true, "manual runs ignore the switch");
+    assert.equal(ticks.runNow(), false, "one is already running");
+    ticks.onExit();
+    state.allowed = true;
+    ticks.pass();
+    ticks.noteChange();
+    assert.deepEqual([ticks.runNow(), ticks.runNow()], [true, true]);
+    advanceTo(3);
+    ticks.onExit();
+    assert.deepEqual(runs.map(([, mode]) => mode), ["prescreen", "tick", "prescreen"]);
+    ticks.onExit();
+    advanceTo(5);
+    assert.deepEqual(runs[3], [5, "tick", true]);
+    ticks.onExit();
+    advanceTo(30);
+    assert.equal(runs.length, 4, "the manual run is not repeated");
+  });
+
+  it("starts nothing after stop", () => {
+    const { ticks, runs, advanceTo, pending } = setup();
+    ticks.pass();
+    ticks.noteChange();
+    ticks.runNow();
+    ticks.stop();
+    ticks.onExit();
+    ticks.noteChange();
+    ticks.pass();
+    assert.equal(ticks.runNow(), false);
+    advanceTo(100);
+    assert.deepEqual([runs.length, pending.size], [1, 0]);
+  });
+});
+
+describe("desktop supervisor ticks", { skip: process.platform === "win32" && "needs a shell script as the router" }, () => {
+  /** A supervisor whose router is a script that logs its arguments and runs until `go` exists. */
+  const withRouter = (fn: (ctx: { dir: string; sup: ZenoSupervisor; pass: () => void; calls: () => string[]; release: () => void; hold: () => void; idle: () => Promise<void> }) => Promise<void>) =>
+    withTempDirAsync("zeno-tick-", async (dir) => {
+      const log = path.join(dir, "calls.log"), go = path.join(dir, "go");
+      const router = path.join(dir, "zeno-event-router");
+      fs.writeFileSync(router, `#!/bin/sh\n[ "$2" = tick ] || [ "$2" = prescreen ] || exit 0\necho "$*" >> "${log}"\nwhile [ ! -e "${go}" ]; do sleep 0.02; done\n`);
+      fs.chmodSync(router, 0o755);
+      fs.writeFileSync(go, "");
+      fs.mkdirSync(path.join(dir, "inbox", "wechat", "queue"), { recursive: true });
+      writeJson(path.join(dir, "config", "events.json"), { schedules: { reminders: { enabled: false } } });
+      const sup = new ZenoSupervisor({ codeDir: dir, zenoRoot: dir, backendDir: dir, childPath: "/usr/bin:/bin", port: 1, bridgeUrl: "", bridgeToken: "", externalServer: true });
+      const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf-8").split("\n").filter(Boolean) : []);
+      const running = () => sup.getDaemonStatuses().some((d) => d.key === "prescreen" && d.running);
+      try {
+        await fn({
+          dir, sup, calls,
+          pass: () => (sup as unknown as { tickSchedules(): void }).tickSchedules(),
+          release: () => fs.writeFileSync(go, ""), hold: () => fs.rmSync(go, { force: true }),
+          idle: () => waitFor("router exit", () => !running()),
+        });
+      } finally { await sup.stopAll(); }
+    });
+
+  it("passes --wechat-watched only while every listed file and the queue folder are watched", async () => {
+    await withRouter(async ({ dir, pass, calls, idle }) => {
+      const stateFile = path.join(dir, "state", "event_state.json"), db = path.join(dir, "message.db");
+      fs.writeFileSync(db, "x");
+      const round = async (n: number) => { pass(); await waitFor(`call ${n}`, () => calls().length === n); await idle(); return calls()[n - 1]; };
+      assert.equal(await round(1), "--mode tick --wechat-changed", "no state file yet: the list is unknown");
+      await new Promise((r) => setTimeout(r, 500)); // macOS may still deliver the creation of the queue folder
+      writeJson(stateFile, { wechat_watch_files: [db] });
+      assert.equal(await round(2), "--mode tick --wechat-watched --wechat-changed");
+      assert.equal(await round(3), "--mode tick --wechat-watched");
+      writeJson(stateFile, { wechat_watch_files: [db, path.join(dir, "gone.db")] });
+      assert.equal(await round(4), "--mode tick");
+      writeJson(stateFile, {});
+      assert.equal(await round(5), "--mode tick --wechat-watched");
+    });
+  });
+
+  it("runs a manual prescreen after the running tick", async () => {
+    await withRouter(async ({ sup, pass, calls, release, hold, idle }) => {
+      hold();
+      pass();
+      await waitFor("tick", () => calls().length === 1);
+      assert.equal(sup.triggerPrescreenNow(), true);
+      assert.equal(calls().length, 1);
+      release();
+      await waitFor("manual run", () => calls().length === 2);
+      await idle();
+      assert.equal(calls()[1], "--mode prescreen");
+    });
+  });
+
+  it("starts no tick when triage is off, and recovers when the router could not be started", async () => {
+    await withRouter(async ({ dir, sup, pass, calls }) => {
+      const eventsFile = path.join(dir, "config", "events.json"), router = path.join(dir, "zeno-event-router");
+      const status = () => sup.getDaemonStatuses().find((d) => d.key === "prescreen")!;
+      writeJson(eventsFile, { schedules: { reminders: { enabled: false } }, triage_prescreen: { enabled: false } });
+      pass();
+      assert.equal(status().running, false);
+      writeJson(eventsFile, { schedules: { reminders: { enabled: false } } });
+      fs.renameSync(router, `${router}.away`);
+      assert.equal(sup.triggerPrescreenNow(), false);
+      pass();
+      assert.equal(status().running, false);
+      fs.renameSync(`${router}.away`, router);
+      pass();
+      await waitFor("tick", () => calls().length === 1);
+      assert.equal(calls()[0], "--mode tick --wechat-changed", "the change survived the failed start");
+    });
+  });
+
+  it("starts nothing after stopAll", async () => {
+    await withRouter(async ({ dir, sup, pass, calls, hold }) => {
+      hold();
+      sup.start();
+      (sup as unknown as { bootHoldUntilMs: number }).bootHoldUntilMs = 0;
+      pass();
+      await waitFor("tick", () => calls().length === 1);
+      sup.triggerPrescreenNow();
+      fs.writeFileSync(path.join(dir, "inbox", "wechat", "queue", "a.json"), "{}");
+      await sup.stopAll();
+      pass();
+      sup.onResume();
+      sup.start();
+      assert.equal(sup.triggerPrescreenNow(), false);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(calls().length, 1);
+      assert.ok(sup.getDaemonStatuses().every((d) => !d.running));
     });
   });
 });

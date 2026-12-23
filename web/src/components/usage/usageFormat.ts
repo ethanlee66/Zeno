@@ -20,6 +20,8 @@ export function fmtCompact(v: number): string {
   return String(v);
 }
 
+/** Axis ticks are round numbers: 30M, not 30.0M. */
+export const fmtCompactAxis = (v: number): string => fmtCompact(v).replace(/\.0+(?=[KMBT]$)/, "");
 export const fmtCount = (v: number): string => Math.round(v).toLocaleString("en-US");
 export const fmtUsd = (v: number): string =>
   v > 0 && v < 0.01 ? "<US$0.01" : `US$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -34,8 +36,6 @@ export function bucketLabel(bucket: string, full = false): string {
   return m[4] === undefined ? day : full ? `${day} ${m[4]}:00` : `${m[4]}:00`;
 }
 
-/** Known run kinds, in display order (labels live in the `usage.kinds` dictionary). */
-export const KIND_ORDER = ["chat", "triage", "triage_fallback", "preexec", "probe"];
 export const kindLabel = (kind: string): string => tr().usage.kinds[kind] ?? (kind || tr().usage.unknownKind);
 
 const PROVIDER_NAMES: Record<string, string> = {
@@ -45,7 +45,7 @@ const PROVIDER_NAMES: Record<string, string> = {
 };
 const PROVIDER_COLORS: Record<string, string> = {
   claude: "#d97757", claudeagent: "#d97757", anthropic: "#d97757",
-  agy: "#8b7cf6", antigravity: "#8b7cf6", codex: "#1c1917",
+  agy: "#8b7cf6", antigravity: "#8b7cf6", codex: "var(--ink-secondary)",
   openai: "#0d9488", openai_compatible: "#0d9488", gemini: "#4f8ff7",
 };
 

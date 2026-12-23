@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { AlarmClock, ArrowUpRight, CalendarClock, Check, ChevronDown, GitMerge } from "lucide-react";
 import { upsertTodoOutboxDraft } from "../../api";
@@ -146,6 +146,8 @@ export function TodoWorkbenchPane({
   const resolvedDraftRef = draftRef ?? localDraftRef;
   const contentRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
+  // Set on opening a to-do, until the owner scrolls, clicks or types in it: the session loads in several steps.
+  const openingRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [draftRefreshNonce, setDraftRefreshNonce] = useState(0);
   const [hasActiveDraft, setHasActiveDraft] = useState(false);
@@ -219,17 +221,27 @@ export function TodoWorkbenchPane({
     el.scrollTo({ top: el.scrollHeight, behavior });
   }, [detailRef]);
 
+  // A to-do without a session opens at its title; one with a session opens at the latest message.
+  useLayoutEffect(() => {
+    openingRef.current = true;
+    if (detailRef.current) detailRef.current.scrollTop = 0;
+  }, [detailRef, entity.key]);
+
+  const turnsLoaded = session.proposalsLoaded && hasSessionTurns;
   useEffect(() => {
-    if (!session.effectiveRunning) return;
+    if (!turnsLoaded) return;
     const el = detailRef.current;
     const content = contentRef.current;
     if (!el || !content || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      if (nearBottomRef.current) el.scrollTop = el.scrollHeight;
+      if (openingRef.current || (session.effectiveRunning && nearBottomRef.current)) el.scrollTop = el.scrollHeight;
     });
     ro.observe(content);
+    ro.observe(el);
     return () => ro.disconnect();
-  }, [detailRef, session.effectiveRunning]);
+  }, [detailRef, entity.key, turnsLoaded, session.effectiveRunning]);
+
+  const endOpening = () => { openingRef.current = false; };
 
   const cleanSources = useMemo(() => sections.sources.map(stripMarkdownToPlain).filter(Boolean), [sections.sources]);
   const parsedBg = useMemo(() => parseBackgroundTimeline(sections.background), [sections.background]);
@@ -343,7 +355,16 @@ export function TodoWorkbenchPane({
         onClose={onClose}
       />
 
-      <div ref={detailRef} onScroll={handleDetailScroll} tabIndex={-1} className="beautiful-ui min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7">
+      <div
+        ref={detailRef}
+        onScroll={handleDetailScroll}
+        onWheel={(e) => { if (e.deltaY < 0) endOpening(); }}
+        onTouchMove={endOpening}
+        onPointerDown={endOpening}
+        onKeyDown={endOpening}
+        tabIndex={-1}
+        className="beautiful-ui min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7"
+      >
         <motion.div
           ref={contentRef}
           key={entity.key}
@@ -455,6 +476,7 @@ export function TodoWorkbenchPane({
               onMessageId={onMsg}
               onActiveChange={session.setSessionRunning}
               onLiveBranchChange={session.setLiveBranch}
+              onNextInputChange={session.reportNextInput}
               onTurnSettled={session.handleTurnSettled}
               onDraftSaved={bumpDraftRefresh}
               onApplyDraft={handleApplyDraftFromTurn}

@@ -119,6 +119,7 @@ export function DreamRunsLog({ onToast, onOpenProposal }: { onToast: ToastFn; on
                     <OpList title={r.mode === "shadow" ? td.wouldPropose : td.proposedTitle} ops={r.content.map((o) => ({ ...o, note: o.source === "checkup" ? td.checkupNote : undefined }))} />
                     <OpList title={r.mode === "shadow" ? td.wouldTouch : td.autoTouched(r.touch_applied)} ops={r.touch} />
                     <OpList title={td.droppedTitle} ops={r.drops.map((d) => ({ op: d.op, id: d.id, note: tm.labels.dreamDrop[d.reason] ?? d.reason }))} />
+                    {r.habits && <p className="text-xs text-stone-600">{tm.habits.night(r.habits.learned, r.habits.reworded, r.habits.stopped)}</p>}
                     {r.proposal_id && (
                       <div className="flex items-center gap-2 text-xs text-stone-600">
                         <span>{td.proposalStatus[r.proposal_status ?? ""] ?? td.proposal}</span>

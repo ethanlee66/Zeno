@@ -1,13 +1,14 @@
 //! External pluggable runner adapter speaking the `zeno-runner-v1` JSON CLI protocol.
 //! Executes the configured command directly (no shell) with stripped host-agent env vars.
 use super::{
-    ModelCatalog, RUNNER_STRIP_ENV, RunnerCapabilities, SessionSnapshot, StartSessionRequest,
+    ModelCatalog, package, RUNNER_STRIP_ENV, RunnerCapabilities, SessionSnapshot, StartSessionRequest,
     StartSessionResult, TaskRunner, parse_json_output, snapshot_from_json, trim_opt,
     valid_session_id,
 };
 use crate::{
     brain::providers,
     events::redact,
+    plugin_package,
     runtime,
     util::{Result, expand, first_str},
 };
@@ -21,6 +22,7 @@ use std::{
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExternalRunnerConfig {
+    /// A path, a name on PATH, or `plugin:<id>` for an installed package (`package.rs`).
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -54,15 +56,29 @@ pub struct ExternalRunner {
     id: String,
     name: String,
     cfg: ExternalRunnerConfig,
+    /// Runs instead of the configured command: a package version that is not active yet.
+    candidate: Option<PathBuf>,
 }
 
 impl ExternalRunner {
     pub fn new(name: &str, cfg: ExternalRunnerConfig) -> Self {
-        Self { id: format!("external:{name}"), name: name.into(), cfg }
+        Self { id: format!("external:{name}"), name: name.into(), cfg, candidate: None }
+    }
+
+    pub(super) fn candidate(name: &str, cfg: ExternalRunnerConfig, program: PathBuf) -> Self {
+        Self { candidate: Some(program), ..Self::new(name, cfg) }
+    }
+
+    /// The program's own `manifest` answer, or why there is none.
+    pub(super) fn manifest(&self, root: &Path, timeout_secs: f64) -> Result<Value> {
+        let out = self.run_sub(root, &runtime::strings(&["manifest"]), timeout_secs, None)?;
+        plugin_package::answer(root, "manifest", timeout_secs, &out, parse_json_output)
     }
 
     fn resolve_command(&self, root: &Path) -> Result<PathBuf> {
+        if let Some(program) = &self.candidate { return Ok(program.clone()); }
         let raw = self.cfg.command.trim();
+        if let Some(id) = package::id_of(raw) { return package::program(root, id); }
         if raw.is_empty() { return Err(format!("外部执行器 {} 未配置 command", self.name)); }
         if crate::platform::has_path_sep(raw) || raw.starts_with('~') {
             let expanded = expand(raw);
@@ -81,6 +97,9 @@ impl ExternalRunner {
         let mut env = self.cfg.env.clone();
         env.insert("ZENO_RUNNER_PROTOCOL".into(), "1".into());
         env.insert("ZENO_ROOT".into(), root.to_string_lossy().into_owned());
+        if let Some(id) = package::id_of(&self.cfg.command) {
+            env.insert("ZENO_PLUGIN_STATE_DIR".into(), package::data_dir(root, id)?.to_string_lossy().into_owned());
+        }
         Ok(runtime::run_with_env(root, &args, timeout_secs, None, stdin, &env, RUNNER_STRIP_ENV))
     }
 

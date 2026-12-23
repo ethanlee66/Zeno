@@ -468,7 +468,7 @@
         },
         "domains": {
           "type": "array",
-          "description": "要创建或更新的域数组，每项含 id（小写英文标识，如 work / personal / side）、label（显示名），可选 color、isolation（strict/normal，新建域默认 strict，默认域默认 normal）、work（布尔）、is_default（布尔）、aliases、description",
+          "description": "要创建或更新的域数组，每项含 id（小写英文标识，如 work / personal / side）、label（显示名），可选 color、isolation（strict/normal，新建域默认 strict，默认域默认 normal）、work（布尔）、is_default（布尔）、aliases、description、reply_style（写给别人的草稿要照做的要求，300 字以内）",
           "items": {
             "type": "object"
           }

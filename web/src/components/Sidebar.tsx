@@ -253,7 +253,8 @@ function SidebarBody({
               aria-selected={active}
               onClick={() => {
                 onViewChange(id);
-                if (id === "today") { onDomainScopeChange("all"); onSegmentChange("queue"); }
+                // Coming back from Ask Zeno keeps the workspace and tab; only a click while already here resets them.
+                if (id === "today" && activeView === "today") { onDomainScopeChange("all"); onSegmentChange("queue"); }
                 onCloseMobile?.();
               }}
               className={`relative inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm transition-colors duration-150 ${

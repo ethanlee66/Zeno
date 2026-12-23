@@ -353,15 +353,25 @@ pub fn normalize(text: &str) -> String {
     t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-pub fn near_duplicate(a: &str, b: &str) -> bool {
-    let (na, nb) = (normalize(a), normalize(b));
-    if na.is_empty() || nb.is_empty() { return false; }
-    if na == nb { return true; }
-    let bigrams = |s: &str| s.chars().collect::<Vec<_>>().windows(2).map(|w| (w[0], w[1])).collect::<BTreeSet<_>>();
-    let (ba, bb) = (bigrams(&na), bigrams(&nb));
-    let union = ba.union(&bb).count();
-    union > 0 && ba.intersection(&bb).count() as f64 / union as f64 >= NEAR_DUP_JACCARD
+/// A text prepared for [`near_duplicate`], for callers comparing one text with many.
+pub struct DupKey { norm: String, bigrams: BTreeSet<(char, char)> }
+
+impl DupKey {
+    pub fn new(text: &str) -> Self {
+        let norm = normalize(text);
+        let bigrams = norm.chars().collect::<Vec<_>>().windows(2).map(|w| (w[0], w[1])).collect();
+        Self { norm, bigrams }
+    }
+
+    pub fn near(&self, other: &Self) -> bool {
+        if self.norm.is_empty() || other.norm.is_empty() { return false; }
+        if self.norm == other.norm { return true; }
+        let union = self.bigrams.union(&other.bigrams).count();
+        union > 0 && self.bigrams.intersection(&other.bigrams).count() as f64 / union as f64 >= NEAR_DUP_JACCARD
+    }
 }
+
+pub fn near_duplicate(a: &str, b: &str) -> bool { DupKey::new(a).near(&DupKey::new(b)) }
 
 #[cfg(test)]
 mod tests {

@@ -1,135 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Archive, Calendar, Check, ChevronDown, ChevronRight, FileText,
-  HelpCircle, History, Pencil, Plus, RotateCcw, Scissors, Search, X,
-} from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronRight, FileText, History, Plus, Scissors, Search, X } from "lucide-react";
 import { searchHistoryIndex } from "../../api";
 import { useDomains } from "../../domains";
-import { editMemory, fetchMemoryFacts } from "../../memoryApi";
-import { useT, type Messages } from "../../i18n";
+import { editLearnedHabit, editMemory, fetchMemoryFacts } from "../../memoryApi";
+import { useT } from "../../i18n";
 import {
   ENTITY_KINDS, FACT_KINDS,
-  type EntityKind, type FactKind, type MemoryEditRequest, type MemoryFact, type MemoryFactsResponse, type MemoryPage, type MemoryTarget,
+  type EntityKind, type FactKind, type LearnedHabit, type LearnedHabitsResponse, type MemoryEditRequest, type MemoryFact, type MemoryFactsResponse, type MemoryPage, type MemoryTarget,
 } from "../../memoryTypes";
 import type { HistorySearchHit } from "../../types";
 import { errMsg } from "../../utils/common";
 import { renderInlineRich } from "../../utils/richText";
 import { isMacPlatform } from "../../utils/shortcuts";
 import type { ToastFn } from "../../utils/useTodoActions";
-import { Badge, Button, Calendar as DateCalendar, Checkbox, Input, Popover, PopoverContent, PopoverTrigger, Select, Skeleton, Switch, Textarea, Tooltip, useConfirm } from "../ui";
+import { Badge, Button, Input, SegmentedControl, Select, Skeleton, Textarea, Tooltip, useConfirm } from "../ui";
+import { ExpiryDatePicker } from "./ExpiryDatePicker";
+import { buildGroups, factKey, habitKey, shortKind, splittable, type GroupId, type MemoryRowItem } from "./memoryGroups";
+import { MemoryMoreMenu } from "./MemoryMoreMenu";
+import { FactRow, HabitRow, type Draft } from "./MemoryRow";
 
 const GLOBAL = "global";
-type MemoryMessages = Messages["memory"];
 const CHANNELS = ["all", "wechat", "feishu", "main_chat", "todo", "memory", "notes"] as const;
 
-/** Kinds that must stay in the domain file (always injected); the backend refuses to split them. */
-const STANDING: (FactKind | null)[] = ["pref", "rule", "commit", "conflict"];
-
-interface Draft { text: string; kind: FactKind; until: string; }
 const EMPTY_DRAFT: Draft = { text: "", kind: "fact", until: "" };
 interface SplitDraft { title: string; entity: EntityKind; summary: string; }
 const EMPTY_SPLIT: SplitDraft = { title: "", entity: "person", summary: "" };
 
-const factKey = (f: MemoryFact, i: number) => `${f.target}:${f.archived ? "a" : "l"}:${f.id ?? `#${i}`}`;
-const splittable = (f: MemoryFact) => !!f.id && f.editable && !f.archived && !f.page && !f.link && !STANDING.includes(f.kind);
-
-const THIS_YEAR = String(new Date().getFullYear());
-const shortDate = (d: string) => (d.startsWith(`${THIS_YEAR}-`) ? d.slice(5) : d);
-
-function ExpiryDatePicker({ value, label, clearLabel, onChange }: {
-  value: string; label: string; clearLabel: string; onChange: (v: string) => void;
+/** Owner view of one scope's memory: browse by meaning, filter/search (including cross-month history), edit, add,
+ *  archive/restore, and undo what Zeno learned on its own (`habits`, loaded by the parent). */
+export function MemoryPanel({ habits, onHabitsChanged, onToast }: {
+  habits: LearnedHabitsResponse["domains"]; onHabitsChanged: () => Promise<void>; onToast: ToastFn;
 }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="flex items-center gap-1">
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
-          <Button variant={value ? "secondary" : "ghost"} size="sm" className={value ? "font-mono tabular-nums" : "text-stone-500"} aria-label={label}>
-            <Calendar className="h-3.5 w-3.5" />{value || label}
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent align="start" className="w-[272px]">
-          <DateCalendar value={value} onChange={(d) => { onChange(d); setOpen(false); }} />
-        </PopoverContent>
-      </Popover>
-      {value && (
-        <Button variant="ghost" size="icon-xs" aria-label={clearLabel} onClick={() => onChange("")}>
-          <X className="h-3.5 w-3.5" />
-        </Button>
-      )}
-    </div>
-  );
-}
-
-/** Strip raw filenames / backticks from markdown section headers so group titles stay human-readable. */
-function cleanSectionName(raw: string): string {
-  return raw
-    .replace(/[（(]\s*`?[A-Za-z0-9_.-]+\.md`?\s*[）)]/g, "") // i18n-ignore: strips full-width parens in file headers
-    .replace(/`([^`]+)`/g, "$1")
-    .trim();
-}
-
-function formatGroupTitle(tm: MemoryMessages, target: MemoryTarget, section: string, archived: boolean, isGlobal: boolean): string {
-  if (archived) return tm.panel.archivedGroup;
-  const cleaned = cleanSectionName(section || "");
-  if (!isGlobal) return cleaned || tm.panel.unsectioned;
-  if (target === "decisions") {
-    if (!cleaned || /^(decisions?\s*log|决策记录)$/i.test(cleaned)) return tm.labels.target.decisions; // i18n-ignore: matches section headers in memory files
-    return tm.panel.decisionsWith(cleaned);
-  }
-  if (target === "memory") return cleaned || tm.labels.target.memory;
-  if (target === "soul") {
-    if (!cleaned || /^(人格与红线|soul)$/i.test(cleaned)) return tm.labels.target.soul; // i18n-ignore: matches section headers in memory files
-    return tm.panel.soulWith(cleaned);
-  }
-  return cleaned || tm.labels.target[target];
-}
-
-/** Hide kind pill when the parent group header already expresses the same category. */
-function isRedundantKind(kind: FactKind | null, groupTitle: string, target: MemoryTarget): boolean {
-  if (!kind || kind === "conflict") return true;
-  // Group titles come from (Chinese) section headers in the memory files, plus their English UI labels.
-  if (kind === "pref" && /偏好|习惯|preference/i.test(groupTitle)) return true; // i18n-ignore: matches memory-file section headers
-  if (kind === "rule" && (target === "decisions" || /规则|红线|决策|rule|red line/i.test(groupTitle))) return true; // i18n-ignore: matches memory-file section headers
-  if (kind === "fact" && /基本档案|档案|profile/i.test(groupTitle)) return true; // i18n-ignore: matches memory-file section headers
-  if (kind === "person" && /人物|people|person/i.test(groupTitle)) return true; // i18n-ignore: matches memory-file section headers
-  if (kind === "project" && /项目|project/i.test(groupTitle)) return true; // i18n-ignore: matches memory-file section headers
-  return false;
-}
-
-interface PipeRecord { date: string; actor: string; main: string; detail?: string; }
-
-/** Parse table-like decision log lines such as `2026-12-03 | System | main | detail`. */
-function parsePipeRecord(text: string): PipeRecord | null {
-  if (!/^\d{4}-\d{2}-\d{2}\s*\|/.test(text)) return null;
-  const parts: string[] = [];
-  let cur = "", inCode = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === "`") { inCode = !inCode; cur += ch; }
-    else if (ch === "|" && !inCode) { parts.push(cur.trim()); cur = ""; }
-    else cur += ch;
-  }
-  parts.push(cur.trim());
-  if (parts.length < 3) return null;
-  const [date, actor, main, ...rest] = parts;
-  if (!main) return null;
-  const detail = rest.filter(Boolean).join(" · ");
-  return { date, actor, main, detail: detail || undefined };
-}
-
-function buildMetaTooltip(tm: MemoryMessages, f: MemoryFact): string {
-  const lines: string[] = [];
-  if (f.seen) lines.push(tm.panel.metaSeen(f.seen));
-  if (f.until) lines.push(tm.panel.metaUntil(f.until));
-  if (f.by) lines.push(tm.panel.metaBy(tm.labels.factOrigin[f.by]));
-  if (f.kind) lines.push(tm.panel.metaKind(tm.labels.factKind[f.kind]));
-  if (f.id) lines.push(tm.panel.metaId(f.id));
-  return lines.join("\n");
-}
-
-/** Owner view of one scope's memory: browse, filter/search (including cross-month history), edit, add, archive/restore. */
-export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
   const domains = useDomains();
   const tm = useT().memory;
   const tc = useT().common;
@@ -150,8 +51,13 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [addTarget, setAddTarget] = useState<MemoryTarget>("memory");
   const [openPages, setOpenPages] = useState<string[]>([]);
+  const [openRows, setOpenRows] = useState<string[]>([]);
+  const [filter, setFilter] = useState<GroupId | "all">("all");
+  const [splitMode, setSplitMode] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [split, setSplit] = useState<SplitDraft>(EMPTY_SPLIT);
+  // Habits undone here stay in place until the scope changes, so a wrong click is easy to put right.
+  const [undone, setUndone] = useState<{ domain: string; ids: string[]; order: string[] } | null>(null);
 
   // Unified search: live local filter + optional cross-month FTS5 history mode.
   const [query, setQuery] = useState("");
@@ -181,11 +87,11 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
 
   const matchesQuery = useCallback((f: MemoryFact) => {
     if (!trimmedQuery || historyMode) return true;
-    const hay = [f.text, f.section, f.id ? `mem:${f.id}` : "", f.kind ? tm.labels.factKind[f.kind] : ""].join(" ").toLowerCase();
+    const hay = [f.text, f.section, f.id ? `mem:${f.id}` : "", f.kind ? tm.labels.factKind[f.kind] : "", shortKind(tm.labels.shortKind, f)].join(" ").toLowerCase();
     return hay.includes(trimmedQuery);
   }, [trimmedQuery, historyMode, tm]);
 
-  // Live entity-page lines are shown under their page (index line or the unindexed-pages group), not in the section list.
+  // Live entity-page lines are shown under their page (index line or the unindexed-pages group), not in the groups.
   const pageFacts = useMemo(() => {
     const out = new Map<string, [MemoryFact, number][]>();
     (data?.facts ?? []).forEach((f, i) => {
@@ -203,19 +109,41 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
     });
   }, [data, trimmedQuery, historyMode, pageFacts]);
 
-  const groups = useMemo(() => {
-    const out: { key: string; title: string; archived: boolean; target: MemoryTarget; facts: [MemoryFact, number][] }[] = [];
-    (data?.facts ?? []).forEach((f, i) => {
-      if (f.page && !f.archived) return;
-      const linkedMatches = !!(f.link && (pageFacts.get(f.link)?.length ?? 0) > 0);
-      if (!matchesQuery(f) && !linkedMatches) return;
-      const title = formatGroupTitle(tm, f.target, f.section, f.archived, isGlobal);
-      const key = `${f.archived}:${title}`;
-      const g = out.find((x) => x.key === key) ?? (out.push({ key, title, archived: f.archived, target: f.target, facts: [] }), out[out.length - 1]);
-      g.facts.push([f, i]);
-    });
-    return out.sort((a, b) => Number(a.archived) - Number(b.archived));
-  }, [data, isGlobal, matchesQuery, pageFacts, tm]);
+  // The default normal pool has no memory of its own: its facts live in the global scope, and so do its habits here.
+  const pool = domains.list.find((d) => d.is_default && d.isolation === "normal");
+  const habitDomain = isGlobal ? pool?.id : scope;
+  const kept = undone && undone.domain === habitDomain ? undone : null;
+  const scopeHabits = habits.find((d) => d.domain === habitDomain)?.habits ?? [];
+  const isListed = (h: LearnedHabit) => h.state === "active" || !!kept?.ids.includes(h.id);
+  // The backend sorts by last change; the remembered order keeps an undone habit where it was.
+  const listedHabits = scopeHabits.filter(isListed);
+  if (kept) listedHabits.sort((a, b) => kept.order.indexOf(a.id) - kept.order.indexOf(b.id));
+  const habitMatches = (h: LearnedHabit) => !trimmedQuery || historyMode || `${h.text} ${tm.labels.shortKind.habit}`.toLowerCase().includes(trimmedQuery);
+  const otherHabits = isGlobal
+    ? habits.filter((d) => d.domain !== habitDomain).map((d) => ({ ...d, active: d.habits.filter((h) => h.state === "active").length })).filter((d) => d.active > 0)
+    : [];
+
+  const listedFacts = (data?.facts ?? []).map((f, i): [MemoryFact, number] => [f, i])
+    .filter(([f]) => (!f.page || f.archived) && (matchesQuery(f) || (!!f.link && (pageFacts.get(f.link)?.length ?? 0) > 0)));
+  const groups = buildGroups(listedFacts, listedHabits.filter(habitMatches), showArchived ? scopeHabits.filter((h) => !isListed(h) && habitMatches(h)) : []);
+  const filterGroups = groups.filter((g) => g.id !== "archived");
+  const activeFilter = filterGroups.length > 1 && filterGroups.some((g) => g.id === filter) ? filter : "all";
+  const shownGroups = activeFilter === "all" ? groups : groups.filter((g) => g.id === activeFilter);
+  const shownUnindexed = activeFilter === "all" || activeFilter === "known" ? unindexed : [];
+
+  // Global `memory` lines (the default pool's people / projects) split into global entity pages too.
+  const canSplit = (f: MemoryFact) => (!isGlobal || f.target === "memory") && splittable(f);
+  const splittableIds = (data?.facts ?? []).filter(canSplit).map((f) => f.id);
+  const pickedIds = picked.filter((id) => splittableIds.includes(id));
+
+  function endSplit() { setSplitMode(false); setPicked([]); setSplit(EMPTY_SPLIT); }
+
+  function changeScope(next: string) {
+    setScope(next);
+    setData(null); setLoading(true);
+    setEditing(null); setHistoryHits(null); setOpenRows([]); setFilter("all"); setUndone(null);
+    endSplit();
+  }
 
   async function runHistorySearch(overrideQuery?: string, overrideChannel?: string) {
     const q = (overrideQuery ?? query).trim();
@@ -259,9 +187,22 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
 
   async function splitPicked() {
     const title = split.title.trim();
-    if (!title || picked.length === 0) return;
-    const req: Omit<MemoryEditRequest, "scope"> = { action: "split", ids: picked, title, kind: split.entity, text: split.summary.trim() || undefined };
-    if (await run("split", req, tp.splitDone(picked.length, title))) { setPicked([]); setSplit(EMPTY_SPLIT); }
+    if (!title || pickedIds.length === 0) return;
+    const req: Omit<MemoryEditRequest, "scope"> = { action: "split", ids: pickedIds, title, kind: split.entity, text: split.summary.trim() || undefined };
+    if (await run("split", req, tp.splitDone(pickedIds.length, title))) endSplit();
+  }
+
+  async function editHabit(h: LearnedHabit, action: "undo" | "restore") {
+    if (busy || !habitDomain) return;
+    setBusy(habitKey(h));
+    try {
+      await editLearnedHabit(habitDomain, h.id, action);
+      onToast(action === "undo" ? tm.habits.undone : tm.habits.restored);
+      if (action === "undo") {
+        setUndone({ domain: habitDomain, ids: [...(kept?.ids ?? []), h.id], order: listedHabits.map((x) => x.id) });
+      }
+    } catch (err) { onToast(errMsg(err, tm.habits.failed)); }
+    finally { await onHabitsChanged(); setBusy(null); }
   }
 
   async function add() {
@@ -281,12 +222,11 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
     );
   }
 
+  const toggleRow = (key: string) => setOpenRows((o) => (o.includes(key) ? o.filter((k) => k !== key) : [...o, key]));
   const togglePage = (key: string) => setOpenPages((o) => (o.includes(key) ? o.filter((k) => k !== key) : [...o, key]));
   const pageOf = (key: string): MemoryPage | undefined => data?.pages?.find((p) => p.key === key);
   const pageOver = (p?: MemoryPage) => !!p && !!data?.page_max_chars && p.chars > data.page_max_chars;
 
-  // The default normal pool has no memory of its own: its facts live in the global scope.
-  const pool = domains.list.find((d) => d.is_default && d.isolation === "normal");
   const scopeOptions = [
     { value: GLOBAL, label: pool ? tm.globalWithPool(pool.label) : tm.global },
     ...domains.list.filter((d) => d.id !== pool?.id).map((d) => ({ value: d.id, label: d.label })),
@@ -303,7 +243,7 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
           size="md"
           triggerClassName="min-w-24 max-w-44"
           value={scope}
-          onValueChange={(v) => { setScope(v); setEditing(null); setPicked([]); setHistoryHits(null); }}
+          onValueChange={changeScope}
           options={scopeOptions}
         />
 
@@ -337,39 +277,38 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
             </Button>
           </>
         ) : (
-          <>
-            <Tooltip content={tp.historyTip}>
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => {
-                  setHistoryMode(true);
-                  if (query.trim()) void runHistorySearch(query);
-                }}
-              >
-                <History className="h-3.5 w-3.5" />{tp.history}
-              </Button>
-            </Tooltip>
-
-            <div className="ml-auto flex items-center gap-2.5">
-              <Switch checked={showArchived} onCheckedChange={setShowArchived} label={tp.showArchived} />
-              <Tooltip content={tp.helpTip}>
-                <span className="inline-flex h-8 w-8 cursor-default items-center justify-center rounded-lg text-stone-400 transition hover:bg-stone-100 hover:text-stone-600">
-                  <HelpCircle className="h-3.5 w-3.5" />
-                </span>
-              </Tooltip>
-              <Button
-                variant={composerOpen ? "soft" : "primary"}
-                size="md"
-                onClick={() => setComposerOpen((v) => !v)}
-              >
-                {composerOpen ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-                {composerOpen ? tp.collapse : tp.new}
-              </Button>
-            </div>
-          </>
+          <div className="ml-auto flex items-center gap-2">
+            <MemoryMoreMenu
+              showArchived={showArchived}
+              onShowArchived={(on) => { setShowArchived(on); if (on) setFilter("all"); }}
+              onHistory={() => { setHistoryMode(true); if (query.trim()) void runHistorySearch(query); }}
+              onSplit={splittableIds.length > 0 ? () => setSplitMode(true) : undefined}
+            />
+            <Button
+              variant={composerOpen ? "soft" : "primary"}
+              size="md"
+              onClick={() => setComposerOpen((v) => !v)}
+            >
+              {composerOpen ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+              {composerOpen ? tp.collapse : tp.new}
+            </Button>
+          </div>
         )}
       </div>
+
+      {!historyMode && filterGroups.length > 1 && (
+        <div className="overflow-x-auto">
+          <SegmentedControl
+            className="w-max"
+            value={activeFilter}
+            onChange={setFilter}
+            options={[
+              { value: "all", label: tc.all, count: filterGroups.reduce((n, g) => n + g.rows.length, 0) },
+              ...filterGroups.map((g) => ({ value: g.id, label: tp.groups[g.id], count: g.rows.length })),
+            ]}
+          />
+        </div>
+      )}
 
       {/* Domain character budget indicator */}
       {!historyMode && data && !isGlobal && (
@@ -412,19 +351,33 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
       )}
 
       {/* Batch entity-page split bar */}
-      {!historyMode && picked.length > 0 && (
-        <div className="sticky top-0 z-10 space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/95 p-3 backdrop-blur">
-          <p className="text-xs text-stone-600">{tp.splitPicked(picked.length)}</p>
+      {!historyMode && splitMode && (
+        <div className="sticky top-11 z-10 space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/95 p-3 backdrop-blur">
+          <p className="text-xs text-stone-600">{pickedIds.length > 0 ? tp.splitPicked(pickedIds.length) : tp.splitHint}</p>
           <div className="flex flex-wrap items-center gap-2">
             <Select size="sm" triggerClassName="w-24" value={split.entity} onValueChange={(v) => setSplit({ ...split, entity: v as EntityKind })} options={ENTITY_OPTIONS} />
             <div className="w-36"><Input size="sm" className="h-7 text-xs" value={split.title} onChange={(e) => setSplit({ ...split, title: e.target.value })} placeholder={tp.entityName} aria-label={tp.entityTitleAria} /></div>
             <div className="min-w-40 flex-1"><Input size="sm" className="h-7 text-xs" value={split.summary} onChange={(e) => setSplit({ ...split, summary: e.target.value })} placeholder={tp.summaryPlaceholder} aria-label={tp.summaryAria} /></div>
-            <Button variant="ghost" size="sm" onClick={() => setPicked([])}><X className="h-3.5 w-3.5" />{tc.cancel}</Button>
-            <Button variant="primary" size="sm" loading={busy === "split"} disabled={!split.title.trim() || (busy !== null && busy !== "split")} onClick={() => void splitPicked()}>
+            <Button variant="ghost" size="sm" onClick={endSplit}><X className="h-3.5 w-3.5" />{tc.cancel}</Button>
+            <Button variant="primary" size="sm" loading={busy === "split"} disabled={!split.title.trim() || pickedIds.length === 0 || (busy !== null && busy !== "split")} onClick={() => void splitPicked()}>
               <Scissors className="h-3.5 w-3.5" />{tp.splitToPage}
             </Button>
           </div>
         </div>
+      )}
+
+      {!historyMode && !trimmedQuery && otherHabits.length > 0 && (activeFilter === "all" || activeFilter === "agreements") && (
+        <p className="px-0.5 text-xs text-stone-500">
+          {tp.otherHabits}
+          {otherHabits.map((d, i) => (
+            <Fragment key={d.domain}>
+              {i > 0 && " · "}
+              <button type="button" className="rounded underline decoration-stone-300 underline-offset-2 hover:text-stone-900" onClick={() => changeScope(d.domain)}>
+                {d.label} {d.active}
+              </button>
+            </Fragment>
+          ))}
+        </p>
       )}
 
       {/* Full-text cross-month history search results */}
@@ -469,35 +422,28 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
         </div>
       ) : (
         <div className="space-y-4">
-          {groups.map((g) => {
-            const groupAllReadOnly = g.facts.length > 0 && g.facts.every(([f]) => !f.editable);
-            return (
-              <div key={g.key} className="space-y-1.5">
-                <div className="flex items-center gap-2 px-0.5">
-                  <h4 className={`text-xs font-medium ${g.archived ? "text-stone-400" : "text-stone-500"}`}>
-                    {g.title}
-                    <span className="ml-1.5 tabular-nums text-stone-400">{g.facts.length}</span>
-                  </h4>
-                  {groupAllReadOnly && (
-                    <Tooltip content={tp.groupReadOnlyTip}>
-                      <span className="cursor-default rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-500">{tp.readOnly}</span>
-                    </Tooltip>
-                  )}
-                </div>
-                <div className={`divide-y divide-stone-100 overflow-hidden rounded-xl border ${g.archived ? "border-stone-200/70 bg-stone-50/60" : "border-stone-200/80 bg-white"}`}>
-                  {g.facts.map(([f, i]) => factRow(f, i, g.title, groupAllReadOnly))}
-                </div>
+          {shownGroups.map((g) => (
+            <div key={g.id} className="space-y-1.5">
+              <div className="flex flex-wrap items-baseline gap-x-2 px-0.5 text-xs">
+                <h4 className={`font-medium ${g.id === "archived" ? "text-stone-500" : "text-stone-700"}`}>
+                  {tp.groups[g.id]}
+                  <span className="ml-1.5 font-normal tabular-nums text-stone-400">{g.rows.length}</span>
+                </h4>
+                {g.id in tp.groupHints && <span className="text-stone-400">{tp.groupHints[g.id as keyof typeof tp.groupHints]}</span>}
               </div>
-            );
-          })}
+              <div className={`divide-y divide-stone-100 overflow-hidden rounded-xl border ${g.id === "archived" ? "border-stone-200/70 bg-stone-50/60" : "border-stone-200/80 bg-white"}`}>
+                {g.rows.map(renderRow)}
+              </div>
+            </div>
+          ))}
 
-          {unindexed.length > 0 && (
+          {shownUnindexed.length > 0 && (
             <div className="space-y-1.5">
               <h4 className="px-0.5 text-xs font-medium text-stone-500">
-                {tp.unindexedPages}<span className="ml-1.5 tabular-nums text-stone-400">{unindexed.length}</span>
+                {tp.unindexedPages}<span className="ml-1.5 tabular-nums text-stone-400">{shownUnindexed.length}</span>
               </h4>
               <div className="space-y-2">
-                {unindexed.map((p) => (
+                {shownUnindexed.map((p) => (
                   <div key={p.key} className="space-y-2 rounded-xl border border-amber-200/90 bg-amber-50/40 px-3.5 py-2.5">
                     {pageToggle(p.key, `${tm.labels.entity[p.entity]} · ${p.title}`)}
                     {openPages.includes(p.key) && pageBody(p.key)}
@@ -544,150 +490,42 @@ export function MemoryPanel({ onToast }: { onToast: ToastFn }) {
     const rows = pageFacts.get(key) ?? [];
     const summary = pageOf(key)?.summary;
     return (
-      <div className="mt-2 space-y-2 border-l-2 border-indigo-100 pl-3">
+      <div className="space-y-2 border-l-2 border-indigo-100 pl-3">
         {summary && <p className="text-xs text-stone-500">{renderInlineRich(summary)}</p>}
         {rows.length === 0 ? (
           <p className="text-xs text-stone-400">{tp.pageEmpty}</p>
         ) : (
           <div className="divide-y divide-stone-100 overflow-hidden rounded-lg border border-stone-200/70 bg-white">
-            {rows.map(([f, i]) => factRow(f, i, pageOf(key)?.title ?? "", false))}
+            {rows.map(([fact, index]) => renderRow({ type: "fact", fact, index }))}
           </div>
         )}
       </div>
     );
   }
 
-  function factRow(f: MemoryFact, i: number, groupTitle: string, groupAllReadOnly: boolean) {
-    const key = factKey(f, i);
-    const isEditing = editing?.key === key;
-    // Global `memory` lines (the default pool's people / projects) split into global entity pages too.
-    const canSplit = (!isGlobal || f.target === "memory") && splittable(f);
-    const pipe = !isEditing ? parsePipeRecord(f.text) : null;
-    const showKind = !isRedundantKind(f.kind, groupTitle, f.target);
-    const showInbound = f.by === "inbound";
-    const hasSecondaryMeta = f.conflict || (f.expired && !f.archived) || showKind || showInbound || (!!f.until && !f.expired) || f.src.length > 0 || (!!f.page && f.archived);
-    const showDateOnRight = !!f.seen && (!pipe || pipe.date !== f.seen);
-    const metaTooltip = buildMetaTooltip(tm, f);
+  function renderRow(row: MemoryRowItem) {
+    const key = row.type === "habit" ? habitKey(row.habit) : factKey(row.fact, row.index);
+    const shared = { open: openRows.includes(key), onToggle: () => toggleRow(key), splitMode, saving: busy === key, disabled: busy !== null };
+    if (row.type === "habit") return <HabitRow key={key} habit={row.habit} {...shared} onEdit={(action) => void editHabit(row.habit, action)} />;
 
+    const f = row.fact;
+    const id = f.id;
+    const link = f.archived ? undefined : f.link;
     return (
-      <div key={key} className={`group px-3.5 py-2.5 transition-colors ${f.conflict ? "bg-amber-50/70" : f.archived ? "opacity-75 hover:bg-stone-100/50" : "hover:bg-stone-50/70"}`}>
-        {isEditing && editing ? (
-          <div className="space-y-2">
-            <Textarea
-              rows={2}
-              value={editing.draft.text}
-              onChange={(e) => setEditing({ key, draft: { ...editing.draft, text: e.target.value } })}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && editing.draft.text.trim()) { e.preventDefault(); void saveEdit(f, key); }
-                if (e.key === "Escape") setEditing(null);
-              }}
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              <Select size="sm" triggerClassName="w-22" value={editing.draft.kind} onValueChange={(v) => setEditing({ key, draft: { ...editing.draft, kind: v as FactKind } })} options={KIND_OPTIONS} />
-              <ExpiryDatePicker value={editing.draft.until} label={tp.until} clearLabel={tp.clearUntil} onChange={(until) => setEditing({ key, draft: { ...editing.draft, until } })} />
-              <div className="ml-auto flex items-center gap-1.5">
-                <Button variant="ghost" size="sm" onClick={() => setEditing(null)}><X className="h-3.5 w-3.5" />{tc.cancel}</Button>
-                <Button variant="primary" size="sm" loading={busy === key} disabled={!editing.draft.text.trim()} onClick={() => void saveEdit(f, key)}><Check className="h-3.5 w-3.5" />{tc.save}</Button>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-start gap-2.5">
-            {canSplit && f.id && (
-              <Checkbox className="mt-1" checked={picked.includes(f.id)} disabled={busy !== null} aria-label={tp.pickToSplit}
-                onCheckedChange={(on) => setPicked((p) => (on ? [...p, f.id as string] : p.filter((x) => x !== f.id)))} />
-            )}
-
-            <div className="min-w-0 flex-1 space-y-1">
-              {pipe ? (
-                <div className="space-y-0.5">
-                  <div className={`text-sm leading-relaxed break-words ${f.archived ? "text-stone-500" : "text-stone-800"}`}>
-                    <span className="mr-2 font-mono text-xs tabular-nums text-stone-400">{pipe.date}</span>
-                    {pipe.actor && !/^system$/i.test(pipe.actor) && (
-                      <span className="mr-2 rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-500">{pipe.actor}</span>
-                    )}
-                    {renderInlineRich(pipe.main)}
-                  </div>
-                  {pipe.detail && (
-                    <div className="text-xs leading-relaxed text-stone-500 break-words">{renderInlineRich(pipe.detail)}</div>
-                  )}
-                </div>
-              ) : (
-                <div className={`text-sm leading-relaxed break-words ${f.archived ? "text-stone-500" : "text-stone-800"}`}>
-                  {renderInlineRich(f.text)}
-                </div>
-              )}
-
-              {hasSecondaryMeta && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  {f.conflict && <Badge tone="warn">{tp.needsRuling}</Badge>}
-                  {f.expired && !f.archived && <Badge tone="danger">{tp.expired}</Badge>}
-                  {showKind && f.kind && (
-                    <span className="rounded-md bg-indigo-50/80 px-2 py-0.5 text-xs font-medium leading-4 text-indigo-600">
-                      {tm.labels.factKind[f.kind]}
-                    </span>
-                  )}
-                  {showInbound && <span className="text-2xs text-amber-700">{tp.fromOthers}</span>}
-                  {f.until && !f.expired && <span className="text-2xs tabular-nums text-stone-400">{tp.untilShort(shortDate(f.until))}</span>}
-                  {f.src.length > 0 && (
-                    <Tooltip content={f.src.join("\n")}>
-                      <span className="cursor-default text-2xs text-stone-400 underline decoration-dotted underline-offset-2">
-                        {tp.evidence(f.src.length)}
-                      </span>
-                    </Tooltip>
-                  )}
-                  {f.page && f.archived && <span className="text-2xs text-stone-400">{tp.fromPage(f.page)}</span>}
-                </div>
-              )}
-
-              {f.link && !f.archived && (
-                <div className="pt-1">
-                  {pageToggle(f.link, tp.entityPage)}
-                  {openPages.includes(f.link) && pageBody(f.link)}
-                </div>
-              )}
-            </div>
-
-            {/* Right metadata + subtle hover actions */}
-            <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
-              {showDateOnRight && (
-                <Tooltip content={metaTooltip}>
-                  <button
-                    type="button"
-                    onClick={() => { if (f.id) copyId(f.id); }}
-                    className={`font-mono text-2xs tabular-nums text-stone-400 transition ${f.id ? "hover:text-stone-600" : "cursor-default"}`}
-                  >
-                    {shortDate(f.seen!)}
-                  </button>
-                </Tooltip>
-              )}
-
-              {f.editable ? (
-                <div className={`flex items-center gap-0.5 transition-opacity ${busy === key ? "opacity-100" : "opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"}`}>
-                  {!f.archived && (
-                    <Tooltip content={tc.edit}>
-                      <Button variant="ghost" size="icon-xs" aria-label={tc.edit} disabled={busy !== null}
-                        onClick={() => setEditing({ key, draft: { text: f.text, kind: f.kind ?? "fact", until: f.until ?? "" } })}>
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
-                    </Tooltip>
-                  )}
-                  <Tooltip content={f.archived ? tp.restoreTip : tp.archiveTip}>
-                    <Button variant="ghost" size="icon-xs" aria-label={f.archived ? tp.restore : tp.archive} loading={busy === key} disabled={busy !== null && busy !== key}
-                      onClick={() => void archiveOrRestore(f, key)}>
-                      {f.archived ? <RotateCcw className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
-                    </Button>
-                  </Tooltip>
-                </div>
-              ) : !groupAllReadOnly && (
-                <Tooltip content={tp.rowReadOnlyTip}>
-                  <span className="cursor-default rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-500">{tp.readOnly}</span>
-                </Tooltip>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
+      <FactRow
+        key={key} fact={f} {...shared}
+        pick={id && canSplit(f) ? {
+          checked: picked.includes(id), disabled: busy !== null,
+          onChange: (on) => setPicked((p) => (on ? [...p, id] : p.filter((x) => x !== id))),
+        } : undefined}
+        draft={editing?.key === key ? editing.draft : null}
+        onDraft={(d) => setEditing(d && { key, draft: d })}
+        onSave={() => void saveEdit(f, key)}
+        onArchiveOrRestore={() => void archiveOrRestore(f, key)}
+        onCopyId={copyId}
+        pageToggle={link && pageToggle(link, tp.entityPage)}
+        pageBody={link && openPages.includes(link) && pageBody(link)}
+      />
     );
   }
 }

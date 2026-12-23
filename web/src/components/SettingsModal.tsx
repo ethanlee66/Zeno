@@ -80,7 +80,7 @@ export function SettingsModal({
 
         <div className="flex min-w-0 flex-1 flex-col bg-white">
           <div className="flex shrink-0 items-center gap-2 border-b border-border-subtle bg-white px-4 py-2.5">
-            <div className="sm:hidden">
+            <div className="min-w-0 overflow-x-auto sm:hidden">
               <SegmentedControl value={section} onChange={onSectionChange} options={SECTIONS.map((s) => ({
                 value: s.id,
                 label: <span className="inline-flex items-center gap-1.5">{s.label}{dirty[s.id] && <span className="h-1.5 w-1.5 rounded-full bg-brand" />}</span>,
@@ -90,9 +90,10 @@ export function SettingsModal({
             <div className="flex-1" />
             <Tooltip content={t.common.close} shortcut="Esc"><Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t.settings.close}><X className="h-4 w-4" /></Button></Tooltip>
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
-            {SECTIONS.map((s) => <div key={s.id} className={section === s.id ? "" : "hidden"}>{panels[s.id]}</div>)}
-          </div>
+          {/* One scroller per page, so each keeps its own position. `scroll-pt`: room for the sticky SettingsTabBar. */}
+          {SECTIONS.map((s) => (
+            <div key={s.id} data-settings-scroller={s.id} className={section === s.id ? "min-h-0 flex-1 scroll-pt-18 overflow-y-auto p-4 sm:p-5" : "hidden"}>{panels[s.id]}</div>
+          ))}
         </div>
       </DialogContent>
     </Dialog>

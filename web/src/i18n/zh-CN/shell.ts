@@ -51,6 +51,8 @@ const shell = {
   domainsLoading: "正在加载域配置…",
   health: {
     brainLastOk: (label: string | undefined, time: string) => `AI 引擎${label ? `（${label}）` : ""}上次成功 ${time}`,
+    since: (time: string) => `自 ${time} 起`,
+    fix: { sources: "前往数据源", brain: "前往 AI 引擎" },
   },
   sidebar: {
     collapse: "收起侧边栏",

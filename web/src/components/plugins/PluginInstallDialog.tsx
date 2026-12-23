@@ -1,21 +1,25 @@
 import type { ReactNode } from "react";
 import { ShieldAlert } from "lucide-react";
 import { useT } from "../../i18n";
-import type { WechatPluginInspection } from "../../types";
+import type { PluginInspection } from "../../types";
 import { useCopyFeedback } from "../../utils/common";
 import { formatBytes } from "../ask/chatAttachments";
 import { Button, CopyIcon, Dialog, DialogContent, DialogDescription, DialogTitle, Tooltip } from "../ui";
 
 /** What the owner is about to install. Nothing has been stored or run before the confirm button is clicked. */
-export function PluginInstallDialog({ inspection, installing, onCancel, onInstall }: {
-  inspection: WechatPluginInspection; installing: boolean; onCancel: () => void; onInstall: () => void;
+export function PluginInstallDialog({ inspection, titles, installing, onCancel, onInstall }: {
+  inspection: PluginInspection; titles: { titleNew: string; titleUpgrade: string; titleReplace: string; replaces: (label: string) => string };
+  installing: boolean; onCancel: () => void; onInstall: () => void;
 }) {
-  const t = useT(), m = t.wechat.plugin.install;
+  const t = useT(), m = t.plugins.install;
   const { copied, copy } = useCopyFeedback();
   const { package: pkg, installed } = inspection;
-  const other = installed && installed.id !== pkg.id ? installed : null;
+  const other = installed && (installed.id !== pkg.id || installed.manual) ? installed : null;
   const from = installed && !other && installed.version !== pkg.version ? installed.version : null;
   const upgrade = from !== null && pkg.version.localeCompare(from, "en", { numeric: true }) > 0;
+  let title = titles.titleNew;
+  if (other) title = titles.titleReplace;
+  else if (upgrade) title = titles.titleUpgrade;
   const row = (label: string, value: ReactNode) => (
     <>
       <dt className="text-xs leading-5 text-stone-500">{label}</dt>
@@ -26,8 +30,8 @@ export function PluginInstallDialog({ inspection, installing, onCancel, onInstal
     <Dialog open onOpenChange={(open) => { if (!open && !installing) onCancel(); }}>
       <DialogContent className="max-w-md">
         <div className="space-y-3 p-5">
-          <DialogTitle className="text-base font-semibold text-stone-900">{other ? m.titleReplace : upgrade ? m.titleUpgrade : m.titleNew}</DialogTitle>
-          {other && <p className="text-sm leading-relaxed break-words text-stone-600">{m.replaces(other.label)}</p>}
+          <DialogTitle className="text-base font-semibold text-stone-900">{title}</DialogTitle>
+          {other && <p className="text-sm leading-relaxed break-words text-stone-600">{titles.replaces(other.label)}</p>}
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5">
             {row(m.name, pkg.label)}
             {row(m.version, from ? `${from} → ${pkg.version}` : pkg.version)}
@@ -35,7 +39,7 @@ export function PluginInstallDialog({ inspection, installing, onCancel, onInstal
             {row("SHA-256", (
               <span className="flex items-start gap-1">
                 <code className="min-w-0 flex-1 font-mono text-xs leading-5 break-all">{pkg.sha256}</code>
-                <Tooltip content={copied ? t.wechat.plugin.copied : m.copySha}>
+                <Tooltip content={copied ? m.copied : m.copySha}>
                   <Button variant="ghost" size="icon-xs" onClick={() => copy(pkg.sha256)} aria-label={m.copySha}><CopyIcon copied={copied} /></Button>
                 </Tooltip>
               </span>

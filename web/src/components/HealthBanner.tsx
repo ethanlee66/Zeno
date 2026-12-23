@@ -1,50 +1,44 @@
-import { CircleAlert, TriangleAlert } from "lucide-react";
+import { ArrowRight, CircleAlert, TriangleAlert } from "lucide-react";
 import { useT } from "../i18n";
-import type { ZenoHealth } from "../types";
+import type { HealthAlert, ZenoHealth } from "../types";
+import { formatShortTime } from "../utils/common";
+import type { SettingsSection } from "./SettingsModal";
+import { Button } from "./ui";
 
-function formatShortTime(ts?: string) {
-  if (!ts) return "—";
-  const m = ts.match(/(\d{2}-\d{2})[T ](\d{2}:\d{2})/);
-  return m ? `${m[1]} ${m[2]}` : ts.slice(0, 16).replace("T", " ");
+/** Settings page where the owner can fix an alert, if there is one. */
+function fixSection(a: HealthAlert): "sources" | "brain" | null {
+  if (a.kind === "brain") return "brain";
+  return a.key.startsWith("source:") && a.key !== "source:zeno_sync" ? "sources" : null;
 }
 
-function formatHHMM(ts?: string | null) {
-  if (!ts) return "—";
-  const m = ts.match(/[T ](\d{2}:\d{2})/);
-  return m ? m[1] : ts.slice(0, 16).replace("T", " ");
-}
-
-export function HealthBanner({ health, className }: { health?: ZenoHealth | null; className?: string }) {
-  const t = useT();
+export function HealthBanner({ health, onOpenSection }: { health?: ZenoHealth | null; onOpenSection: (section: SettingsSection) => void }) {
+  const t = useT(), th = t.shell.health;
   const alerts = Array.isArray(health?.alerts) ? health.alerts : [];
   if (alerts.length === 0) return null;
   const sorted = [...alerts].sort((a, b) => (a.level === "error" ? 0 : 1) - (b.level === "error" ? 0 : 1));
-  const hasError = sorted.some((a) => a.level === "error");
+  const lastOk = health?.brain?.last_ok_at ?? health?.webhook?.last_ok_at;
   return (
-    <div
-      className={`${className ?? "mb-4"} rounded-xl border px-3.5 py-2.5 text-xs ${
-        hasError ? "border-rose-200 bg-rose-50" : "border-amber-200 bg-amber-50"
-      }`}
-    >
-      <ul className="space-y-1">
-        {sorted.map((a) => {
-          const isErr = a.level === "error";
-          const Icon = isErr ? CircleAlert : TriangleAlert;
-          return (
-            <li
-              key={a.key}
-              className={`flex items-start gap-1.5 ${isErr ? "text-rose-700" : "text-amber-700"}`}
-            >
-              <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span className="font-medium">{a.message}</span>
-              {a.since && <span className="shrink-0 font-mono text-xs opacity-70">{formatShortTime(a.since)}</span>}
-            </li>
-          );
-        })}
-      </ul>
-      <div className="mt-1.5 text-xs text-stone-500">
-        {t.shell.health.brainLastOk(health?.brain?.label, formatHHMM(health?.brain?.last_ok_at ?? health?.webhook?.last_ok_at))}
-      </div>
-    </div>
+    <ul className="space-y-2">
+      {sorted.map((a) => {
+        const isErr = a.level === "error";
+        const Icon = isErr ? CircleAlert : TriangleAlert;
+        const section = fixSection(a);
+        const meta = [a.since && th.since(formatShortTime(a.since)), a.kind === "brain" && lastOk && th.brainLastOk(health?.brain?.label, formatShortTime(lastOk))].filter(Boolean).join(" · ");
+        return (
+          <li key={a.key} className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs ${isErr ? "border-rose-200 bg-rose-50" : "border-amber-200 bg-amber-50"}`}>
+            <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${isErr ? "text-rose-600" : "text-amber-600"}`} aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <p className="leading-5 font-medium break-words text-stone-800">{a.message}</p>
+              {meta && <p className="mt-0.5 tabular-nums text-stone-500">{meta}</p>}
+            </div>
+            {section && (
+              <Button variant="secondary" size="xs" className="self-center" onClick={() => onOpenSection(section)}>
+                {th.fix[section]}<ArrowRight className="h-3 w-3" aria-hidden="true" />
+              </Button>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

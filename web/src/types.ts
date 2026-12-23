@@ -116,13 +116,13 @@ export interface OverviewResponse {
     sources?: Record<string, Record<string, unknown>>;
   };
   event_state: {
-    last_catchup_at?: string; last_catchup_result?: string; last_watch_trigger_at?: string;
+    last_catchup_at?: string; last_catchup_result?: string;
     last_prescreen_at?: string; last_prescreen_result?: string; last_reminders_at?: string;
     last_housekeeping_at?: string;
   };
   schedules?: SchedulesConfig;
   events_config: {
-    scheduled_task_id?: string; local_debounce_seconds: number; coalesce_window_seconds?: number;
+    scheduled_task_id?: string; coalesce_window_seconds?: number;
     catchup: { schedule?: string; include_cnb_fallback?: boolean };
     triage_prescreen?: { enabled?: boolean; interval_minutes?: number; active_hours?: number[]; filehelper_todo_trigger?: boolean; self_aliases?: string[] };
     schedules?: SchedulesConfig; feishu_streams: FeishuStreamSpec[];
@@ -154,7 +154,9 @@ export interface RulesPolicy {
 export interface BucketRule { domain: string; chat_keywords: string[]; content_keywords?: string[]; scoped_rules?: { chat_keywords: string[]; content_keywords: string[] }[]; }
 export interface BucketsConfig { default_bucket: string; buckets: Record<string, BucketRule>; }
 export interface RecentChat { chat_name: string; chat_type: string; last_at: string | null; denied: boolean; mention_only: boolean; bucket: string | null; domain: string | null; }
-export interface RulesResponse { ok: boolean; policy: RulesPolicy; buckets: BucketsConfig; buckets_version: string; recent_chats: RecentChat[]; error?: string; }
+/** Collector plugin outcome of the last sync; `state` is null until the first sync with the plugin on. */
+export interface WechatPluginSync { enabled: boolean; state: string | null; message?: string | null; }
+export interface RulesResponse { ok: boolean; policy: RulesPolicy; buckets: BucketsConfig; buckets_version: string; recent_chats: RecentChat[]; plugin?: WechatPluginSync; error?: string; }
 export interface ClassifyResult {
   ok: boolean; bucket: string | null; domain: DomainId | null; matched_keyword: string | null;
   ignored: boolean; denied: boolean; mention_only: boolean;
@@ -167,7 +169,9 @@ export interface DomainConfig {
   color: string; inbox_dir: string; isolation: "strict" | "normal"; work: boolean;
   is_default: boolean; description: string;
   /** Runs bound to this domain may read the system calendar; when no domain sets it, only the default domain may. */
-  calendar?: boolean; [extra: string]: unknown;
+  calendar?: boolean;
+  /** Requirement for messages drafted from this workspace; absent when not set. */
+  reply_style?: string; [extra: string]: unknown;
 }
 // `object_list` (e.g. mail accounts) carries nested `item_fields` for structured list editors.
 export type CollectorFieldType = "bool" | "int" | "string" | "string_list" | "object_list";
@@ -222,8 +226,11 @@ export interface WechatPluginInstalled { id: string; label: string; version: str
 export interface WechatPluginCheck {
   state: WechatPluginState; message: string; hint: string; commands: string[]; warnings: string[]; choices: Record<string, string[]>;
 }
-export interface WechatPluginInspection {
-  package: { id: string; label: string; version: string; size: number; sha256: string }; installed: WechatPluginInstalled | null;
+/** A plugin package before it is installed (collector or task runner) and what it would replace. */
+export interface PluginInspection {
+  package: { id: string; label: string; version: string; size: number; sha256: string };
+  /** `manual`: a runner added by hand, without a version. */
+  installed: { id: string; label: string; version: string; manual?: boolean } | null;
 }
 
 export interface ConfigResponse {
@@ -279,7 +286,9 @@ export interface CalendarStatusResponse { ok: boolean; permission?: CalendarPerm
 
 export type DraftChannel = "wechat" | "feishu" | "other";
 export type DraftStatus = "draft" | "copied" | "discarded";
-export interface Draft { id: string; domain: string; channel: DraftChannel; to: string; text: string; intent?: string; todo_id?: string | null; source_ids: string[]; status: DraftStatus; created_at: string; updated_at: string; }
+/** Whose messages the draft's tone was learnt from (`reply_voice.rs`). */
+export interface DraftVoice { level: "person" | "mixed" | "workspace"; chat: string; turns: number; }
+export interface Draft { voice?: DraftVoice; unvoiced?: boolean; id: string; domain: string; channel: DraftChannel; to: string; text: string; intent?: string; todo_id?: string | null; source_ids: string[]; status: DraftStatus; created_at: string; updated_at: string; }
 
 export interface ZenoDesktopBridge {
   platform: string;
@@ -325,6 +334,8 @@ export interface RunnerSummary {
   builtin: boolean; capabilities: RunnerCapabilities;
   /** Effective: Ask Zeno may start chat sub-agents on this runner. */
   allow_spawn?: boolean;
+  /** Set for an external runner installed from a plugin package. */
+  package?: { id: string; version: string; sha256: string; installed_at: string } | null;
 }
 export interface ExternalRunnerConfig {
   command: string; args?: string[]; env?: Record<string, string>; label?: string | null;

@@ -9,7 +9,7 @@ const isFolder = (item: DataTransferItem) => item.kind === "file" && item.webkit
 
 /** Why these files can't be a plugin package, or null. */
 function packageProblem(files: File[], folder: boolean): string | null {
-  const t = tr().wechat.plugin.drop;
+  const t = tr().plugins.drop;
   if (files.length > 1) return t.multiple;
   if (folder) return t.folder;
   if (!/\.zip$/i.test(files[0].name)) return t.notZip;
@@ -21,7 +21,7 @@ export function PluginDropZone({ busy, onFile, onProblem, children }: {
   busy: boolean; onFile: (file: File) => void; onProblem: (message: string) => void;
   children?: (pickButton: ReactNode) => ReactNode;
 }) {
-  const t = useT().wechat.plugin.drop;
+  const t = useT().plugins.drop;
   const [dragging, setDragging] = useState(false);
   const depth = useRef(0);
   const input = useRef<HTMLInputElement>(null);

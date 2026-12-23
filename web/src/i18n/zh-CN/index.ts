@@ -6,6 +6,7 @@ import memory from "./memory";
 import misc from "./misc";
 import notes from "./notes";
 import onboarding from "./onboarding";
+import plugins from "./plugins";
 import settings from "./settings";
 import shell from "./shell";
 import sources from "./sources";
@@ -16,7 +17,7 @@ import wechat from "./wechat";
 import worktrees from "./worktrees";
 
 /** Source-of-truth dictionary. Other locales must satisfy `Messages` (same keys, same function signatures). */
-const zhCN = { ask, common, errors, evolution, memory, misc, notes, onboarding, todos, verify, settings, shell, sources, wechat, usage, worktrees };
+const zhCN = { ask, common, errors, evolution, memory, misc, notes, onboarding, plugins, todos, verify, settings, shell, sources, wechat, usage, worktrees };
 
 export type Messages = typeof zhCN;
 export default zhCN;

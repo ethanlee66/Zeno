@@ -90,6 +90,8 @@ export function wechatClientError(fields: WechatField[], draft: WechatConfig): {
   if (pluginConflict(draft)) return { key: "plugin.enabled", message: tr().wechat.plugin.conflict };
   return null;
 }
+/** WeChat and its collector plugin are both on. */
+export const pluginCollects = (fields: WechatField[], config: WechatConfig): boolean => boolField(fields, config, "enabled") && getPath(config, "plugin.enabled") === true;
 export const boolField = (fields: WechatField[], draft: WechatConfig, key: string): boolean => {
   const v = getPath(draft, key);
   return v === undefined ? fields.find((f) => f.key === key)?.default === true : v === true;

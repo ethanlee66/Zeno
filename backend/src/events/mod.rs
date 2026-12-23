@@ -6,10 +6,11 @@ pub mod housekeeping;
 pub mod reminders;
 pub mod schedules;
 pub mod stream;
+pub mod tick;
 pub mod wecom_stream;
 
 use crate::{config::Domains, runtime, util::{self, Result, s}};
-use chrono::{DateTime, FixedOffset, Local};
+use chrono::{DateTime, FixedOffset, Local, TimeZone, Timelike};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs::OpenOptions, io::Write, path::Path, time::Duration};
 
@@ -27,15 +28,22 @@ pub fn active_hours(cfg: &Value) -> (u32, u32) {
         integer(&cfg["triage_prescreen"]["active_hours"][1], 23).clamp(0, 23) as u32,
     )
 }
+pub(crate) fn in_active_hours(cfg: &Value, now: i64) -> bool {
+    let (start, end) = active_hours(cfg);
+    Local.timestamp_opt(now, 0).single().is_none_or(|t| (start..=end).contains(&t.hour()))
+}
 pub fn default_domain(reg: &Domains) -> &str { &reg.default_domain().id }
 pub fn message_domain(reg: &Domains, raw: &Value) -> Option<String> {
     if !util::present(raw) { Some(default_domain(reg).into()) } else { reg.message_domain(&s(raw)) }
 }
-pub fn redact(raw: &str, limit: usize) -> String {
+/// The masking of [`redact`] alone: line breaks and length are kept.
+pub(crate) fn mask(raw: &str) -> String {
     // URL paths first: the shared table's userinfo mask changes the host part.
     let out = util::replace(r#"(https?://(?:<redacted>@)?[^/\s\"'<>]+)/(?!<redacted>)[^\s\"'<>]*"#, raw, "$1/<redacted>");
-    let out = util::replace(r"[A-Za-z0-9_\-]{32,}", &util::redact_secret_patterns(&out), "<redacted>");
-    let out = util::clean(&out);
+    util::replace(r"[A-Za-z0-9_\-]{32,}", &util::redact_secret_patterns(&out), "<redacted>")
+}
+pub fn redact(raw: &str, limit: usize) -> String {
+    let out = util::clean(&mask(raw));
     if out.chars().count() > limit { format!("{}...", out.chars().take(limit.saturating_sub(3)).collect::<String>()) } else { out }
 }
 /// `[<iso ts>] [info|warn|error] message`: the line format of `state/events.log` and every service's stderr log
@@ -173,14 +181,22 @@ pub(crate) fn after_harvest(root: &Path, rows: &[Value]) {
 }
 
 #[derive(Clone, Default)]
-pub struct Options { pub mode: String, pub session: Option<String>, pub dry_run: bool, pub seed: bool, pub force: bool, pub skip_sync: bool }
+pub struct Options {
+    pub mode: String, pub session: Option<String>, pub dry_run: bool, pub seed: bool, pub force: bool, pub skip_sync: bool,
+    /// `tick`: the supervisor watches every `wechat_watch_files` path and the queue directory / one of them changed.
+    pub wechat_watched: bool, pub wechat_changed: bool,
+}
+
+/// How long `prescreen` and `catchup` wait for `router.lock`: a tick may hold it during several AI runs.
+pub const LOCK_WAIT_SECS: f64 = 300.0;
 
 pub fn run(root: &Path, options: &Options) -> Result<Value> {
     let cfg = util::read_json_opt(&root.join("config/events.json"))?.unwrap_or_default();
     match options.mode.as_str() {
         "health" => return health::update(root, &cfg, None, None, None, false),
-        "feishu-stream" => return stream::run(root, &cfg, options.dry_run),
-        "wecom-stream" => return wecom_stream::run(root, &cfg, options.dry_run),
+        "feishu-stream" => return stream::run(root),
+        "wecom-stream" => return wecom_stream::run(root),
+        "tick" => return tick::run(root, &cfg, options),
         "feishu-bot" => return crate::bot::run_daemon(root, options.dry_run),
         "housekeeping" => return housekeeping::run(root, &cfg, options),
         "memory-dream" => return dream::run(root, &cfg, options),
@@ -203,8 +219,8 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         }
         _ => {}
     }
-    let wait = match options.mode.as_str() { "watch" => 180.0, "catchup" | "prescreen" => 60.0, _ => return Err("unknown router mode".into()) };
-    let lock = util::Lock::wait(&root.join("state/locks/router.lock"), wait)?;
+    if !matches!(options.mode.as_str(), "catchup" | "prescreen") { return Err("unknown router mode".into()); }
+    let lock = util::Lock::wait(&root.join("state/locks/router.lock"), LOCK_WAIT_SECS)?;
     let mut guard = guards::Guard::new(root, &cfg, options);
     let result = if lock.is_none() {
         Ok(json!({"ok": true, "busy": true}))
@@ -212,7 +228,7 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         if options.mode == "prescreen" {
             let _ = harvest_and_enqueue(root, options.dry_run);
         }
-        match options.mode.as_str() { "watch" => guard.watch(), "catchup" => guard.catchup(), _ => guard.prescreen() }
+        if options.mode == "catchup" { guard.catchup() } else { guard.prescreen() }
     };
     if options.mode == "prescreen" {
         if let Err(e) = reminders::check(root, Local::now().fixed_offset(), options.dry_run) { log_error(root, &format!("Due reminders failed: {}", redact(&e, 160))); }

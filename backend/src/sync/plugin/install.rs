@@ -1,13 +1,11 @@
 //! Installing, testing and removing the plugin program (docs/design/collector-plugins.md §6), and the console endpoints
 //! around it. A version becomes active only after its own `manifest` and `check` answered.
-use super::{super::arr, host::{CHECK_STATES, Failure, Host, STATE_DIR, diagnostic, owner_lines, owner_text, plugin_warnings}, intake::{CHATS_FILE, has_alias}, package::{Package, valid_path}};
-use crate::{api::{Http, error}, i18n, platform, signals::Signals, util::{self, Lock, Result}, wechat_policy::{self, Policy}};
-use chrono::Local;
+use super::{super::arr, host::{CHECK_STATES, Failure, Host, STATE_DIR, diagnostic, owner_lines, owner_text, plugin_warnings}, intake::{CHATS_FILE, has_alias}};
+use crate::{api::{Http, error}, i18n, plugin_package::{self, Kind, Package}, signals::Signals, util::{self, Lock, Result}, wechat_policy::{self, Policy}};
 use serde_json::{Value, json};
-use std::{fs, io::{self, Write}, path::{Path, PathBuf}};
+use std::{fs, io, path::{Path, PathBuf}};
 
 pub(super) const APP_DIR: &str = "state/plugins/wechat-app";
-const CURRENT: &str = "current.json";
 const LOCK_FILE: &str = "state/plugins/wechat-app.lock";
 /// Longer than one installation may take (`manifest` + `check`).
 const LOCK_SECS: f64 = 60.0;
@@ -18,20 +16,15 @@ pub(super) struct Installed { pub program: PathBuf, pub options: Vec<Value>, pub
 
 /// `None` when nothing is installed or the program file is gone.
 pub(super) fn installed(root: &Path) -> Option<Installed> {
-    let app = root.join(APP_DIR);
-    let doc = util::read_json(&app.join(CURRENT));
-    let dir = doc["dir"].as_str().filter(|d| util::is_match(r"^[a-z0-9-]+\z", d))?;
-    let program = app.join(dir).join(doc["command"].as_str().filter(|c| valid_path(c))?);
-    if !program.is_file() { return None; }
+    let plugin_package::Current { program, dir, doc } = plugin_package::current(&root.join(APP_DIR))?;
     let view = json!({"id": doc["id"], "label": doc["label"], "version": doc["version"], "sha256": doc["sha256"], "installed_at": doc["installed_at"], "options": arr(&doc["options"])});
-    Some(Installed { program, options: arr(&doc["options"]), dir: dir.into(), view })
+    Some(Installed { program, options: arr(&doc["options"]), dir, view })
 }
 pub fn is_installed(root: &Path) -> bool { installed(root).is_some() }
 fn installed_view(root: &Path) -> Value { installed(root).map_or(Value::Null, |i| i.view) }
 
 fn lock(root: &Path) -> Result<Lock> { Lock::wait(&root.join(LOCK_FILE), LOCK_SECS)?.ok_or_else(|| i18n::t(root, "plugin.busy", &[])) }
 fn saved_plugin(root: &Path) -> Value { util::read_json(&root.join("config/sources.json"))["wechat"]["plugin"].clone() }
-fn private_dir(dir: &Path) -> io::Result<()> { fs::create_dir_all(dir)?; platform::set_private_dir(dir); Ok(()) }
 
 /// Mention-only chats are set up, but Zeno has no alias of the owner to look for. Not an error: a plugin may report
 /// `at_me` itself.
@@ -57,21 +50,6 @@ fn check(root: &Path, host: &Host) -> Report {
         "commands": owner_lines(&c["commands"]), "warnings": warnings, "choices": host.choices(&c["choices"])})), None)
 }
 
-fn unpack(pkg: &Package, target: &Path) -> io::Result<()> {
-    for f in &pkg.files {
-        let path = target.join(&f.path);
-        // Folder by folder, so every level is private.
-        let mut dir = target.to_path_buf();
-        for part in Path::new(&f.path).parent().into_iter().flat_map(Path::components) { dir.push(part); private_dir(&dir)?; }
-        let mut file = platform::create_new_private(&path)?;
-        file.write_all(&f.bytes)?;
-        file.sync_all()?;
-        drop(file);
-        if f.executable { platform::set_executable(&path); }
-    }
-    Ok(())
-}
-
 /// Runs the unpacked version: its `Check`, or why it is not installed.
 fn try_out(root: &Path, pkg: &Package, target: &Path, upgrade: bool) -> Result<Value> {
     let refused = |why: &str| i18n::t(root, if upgrade { "plugin.upgrade_refused" } else { "plugin.install_refused" }, &[("error", why)]);
@@ -92,24 +70,15 @@ fn try_out(root: &Path, pkg: &Package, target: &Path, upgrade: bool) -> Result<V
 /// package leaves nothing behind and the version in use untouched.
 pub(super) fn install(root: &Path, bytes: &[u8], confirmed: &str) -> Result<Value> {
     let _lock = lock(root)?;
-    let pkg = Package::open(root, bytes)?;
-    if !pkg.sha256.eq_ignore_ascii_case(confirmed.trim()) { return Err(i18n::t(root, "plugin.not_confirmed", &[])); }
+    let pkg = Package::open(root, Kind::Collector, bytes)?;
+    pkg.confirmed(root, confirmed)?;
     let (app, old) = (root.join(APP_DIR), installed(root));
     let write_failed = |e: String| i18n::t(root, "plugin.install_failed", &[("error", &e)]);
-    let dir = format!("{}-{}", &pkg.sha256[..12], Local::now().timestamp_millis());
-    let target = app.join(&dir);
-    private_dir(&app).and_then(|()| fs::create_dir(&target)).map_err(|e| write_failed(e.to_string()))?;
-    platform::set_private_dir(&target);
-    let done = unpack(&pkg, &target).map_err(|e| write_failed(e.to_string())).and_then(|()| try_out(root, &pkg, &target, old.is_some())).and_then(|check| {
-        let doc = json!({"dir": dir, "command": pkg.command, "id": pkg.id, "label": pkg.label, "version": pkg.version, "sha256": pkg.sha256, "installed_at": util::iso_now(), "options": pkg.options});
-        util::write_private_json(&app.join(CURRENT), &doc).map_err(write_failed)?;
-        Ok(check)
-    });
-    if done.is_err() { let _ = fs::remove_dir_all(&target); return done; }
-    // The previous version stays until the next install: a running sync may still be using it.
-    for e in fs::read_dir(&app).into_iter().flatten().flatten() {
-        let name = e.file_name();
-        if util::real_dir(&e.path()) && name != dir.as_str() && old.as_ref().is_none_or(|o| name != o.dir.as_str()) { let _ = fs::remove_dir_all(e.path()); }
+    let dir = plugin_package::stage(&app, &pkg).map_err(|e| write_failed(e.to_string()))?;
+    let done = try_out(root, &pkg, &app.join(&dir), old.is_some()).and_then(|check| plugin_package::activate(&app, &pkg, &dir).map(|()| check).map_err(write_failed));
+    match done {
+        Err(_) => plugin_package::discard(&app, &dir),
+        Ok(_) => plugin_package::prune(&app, &dir, old.as_ref().map(|o| o.dir.as_str())),
     }
     done
 }
@@ -129,7 +98,7 @@ pub(super) fn uninstall(root: &Path) -> Result<()> {
 pub fn status_api(root: &Path) -> Result<Http> { Ok((200, json!({"ok": true, "installed": installed_view(root)}))) }
 /// `POST /api/wechat/plugin/inspect` (body = the zip): what the owner is about to install. Stores and runs nothing.
 pub fn inspect_api(root: &Path, bytes: &[u8]) -> Result<Http> {
-    Ok(match Package::open(root, bytes) {
+    Ok(match Package::open(root, Kind::Collector, bytes) {
         Ok(pkg) => (200, json!({"ok": true, "package": pkg.view(), "installed": installed_view(root)})),
         Err(e) => error(400, e),
     })

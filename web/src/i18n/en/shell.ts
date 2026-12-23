@@ -52,6 +52,8 @@ const shell = {
   domainsLoading: "Loading domains…",
   health: {
     brainLastOk: (label: string | undefined, time: string) => `AI engine${label ? ` (${label})` : ""} last succeeded ${time}`,
+    since: (time: string) => `Since ${time}`,
+    fix: { sources: "Open sources", brain: "Open AI engine" },
   },
   sidebar: {
     collapse: "Collapse sidebar",

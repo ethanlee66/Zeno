@@ -36,7 +36,7 @@ export function Select<T extends string = string>({
       <RadixSelect.Trigger
         aria-label={ariaLabel}
         className={cn(
-          "group inline-flex shrink-0 items-center justify-between gap-1.5 rounded-lg border border-border-default bg-white font-medium text-stone-700 transition hover:border-border-strong hover:bg-subtle focus:border-brand/55 focus:outline-none focus:ring-2 focus:ring-brand/15 disabled:cursor-not-allowed disabled:opacity-50",
+          "group inline-flex shrink-0 items-center justify-between gap-1.5 rounded-lg border border-border-default bg-white font-medium text-stone-700 transition hover:border-border-strong hover:bg-subtle focus:outline-none focus-visible:border-brand/55 focus-visible:ring-2 focus-visible:ring-brand/15 disabled:cursor-not-allowed disabled:opacity-50",
           size === "sm" ? "h-7 px-2.5 text-sub" : "h-8 px-3 text-sm",
           triggerClassName,
         )}

@@ -16,6 +16,7 @@ import { StatusLogsTab } from "./status/StatusLogsTab";
 import { StatusOverviewTab } from "./status/StatusOverviewTab";
 import { StatusSchedulesTab, type JobKind } from "./status/StatusSchedulesTab";
 import { pickLogSource, useLogInventory } from "./status/useLogInventory";
+import { SettingsTabBar } from "./settings/SettingsTabBar";
 import { Button, SegmentedControl, Tooltip } from "./ui";
 
 type StatusTab = "overview" | "schedules" | "system";
@@ -231,7 +232,7 @@ export function StatusPanel({
   return (
     <div className="space-y-5">
       {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <SettingsTabBar tab={tab}>
         <SegmentedControl
           size="md"
           value={tab}
@@ -298,10 +299,10 @@ export function StatusPanel({
             </>
           )}
         </div>
-      </div>
+      </SettingsTabBar>
 
       {/* Health alerts stay visible across tabs when present */}
-      <HealthBanner health={data.health} className="mb-0" />
+      <HealthBanner health={data.health} onOpenSection={onOpenSection} />
 
       {tab === "overview" && (
         <StatusOverviewTab

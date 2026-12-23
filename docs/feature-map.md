@@ -50,14 +50,18 @@
   - 来源证据（`SourceEvidence`），点击可拉起 `MessageContextDrawer` 查看同域原消息上下文（`GET /api/message/context`）。
   - 合并提示卡（`MergeHintCard`），仅提示关联提交已合入，不自动关闭待办或外发消息。
   - 附件条（`TodoAttachmentStrip`）与预览弹窗（`FilePreviewDialog`，`GET /api/todos/attachments`、`GET /api/files/preview`）。
-  - 行内外发草稿区（`TodoDraftSection`），遵循「所有外发先拟稿、人工确认后再发」红线。
+  - 行内外发草稿区（`TodoDraftSection`），遵循「所有外发先拟稿、人工确认后再发」红线。草稿按主人平时的语气改写，下方一行小字（`DraftVoiceNote`）说明参考了哪些消息，或标明这是未改写的 AI 原稿（`docs/design/reply-voice.md`）。
   - 行内 Agent 会话线程（`ZenoSessionThread` + `SessionComposer`），按当前 Todo 所属域自动绑定隔离边界。
+  - 下一句建议（`SessionNextInput`）：agent 停下后显示预测的下一句，点击即发送，也可先改再发；需要主人决定时改为列出事项。合并、推送、发布只有主人点名才放行，否则会话内 `git push` 被锁住（`docs/design/owner-habits.md`）。
+  - 记忆列表（`MemoryPanel`，设置 → 记忆与技能 → 记忆）：按含义分组（待你裁决、约定与偏好、承诺、Zeno 知道的事），可按组筛选；点一行展开来源、日期与编辑 / 归档；全库历史、显示已归档、批量拆分到实体页在「⋯」菜单。
+  - 学到的习惯（同一列表「约定与偏好」里标「自动学到」的行）：每晚从主人在待办会话里打的字学习，直接在该工作区的新会话生效；展开可看依据的原话，可一键撤销或恢复；默认工作区的习惯列在「全局」下，停用的习惯在「已归档」组。`GET /api/memory/habits`、`POST /api/memory/habits`（`{domain, id, action: undo|restore}`）。
 - **空态与完成反馈**：勾选完成、延后、改截止时间时通过 `todo_versions` 乐观锁防止并发覆盖，冲突时返回 `409` 并带最新列表回刷。
 
 ### 验证锚点
 - **源码锚点**：`web/src/components/TodayCockpit.tsx`、`web/src/components/TodayQueueParts.tsx`、`web/src/components/todo-workbench/TodoWorkbenchPane.tsx`、`web/src/components/QuickAddDialog.tsx`、`web/src/components/GlobalSearchDialog.tsx`、`web/src/components/MessageContextDrawer.tsx`。
 - **API 锚点**：
   - `GET /api/overview`：返回 `200`，包含 `todos`（按域聚合的数组）、`todo_versions`、`todo_workbenches`、`merge_hints`、`demo`。
+  - `GET /api/sessions/next_stats`：返回 `200`，按域返回预测下一句的回应数与命中数（`domains.<id>.answered` / `hits`）。
   - `GET /api/domains`：返回 `200`，包含当前生效的工作区清单（`--demo` 下为 `work` / `side` / `personal`）。
   - `GET /api/outbox`、`GET /api/todos/attachments`、`GET /api/message/context`：均严格按单域隔离返回，跨域查询不泄漏数据。
 - **DOM / 行为锚点**：
@@ -77,7 +81,7 @@
 - **引擎与权限控制**：顶部 `EnginePicker` 切换聊天引擎、模型与推理强度（`EffortSlider`），并可配置对话权限模式。
 - **富交互卡片（`AskMessageRow`）**：
   - `ChoiceCard`：结构化选项快速回复。
-  - `DraftCard`：受控外发草稿审阅卡（批准/编辑/丢弃）。
+  - `DraftCard`：受控外发草稿审阅卡（批准/编辑/丢弃），同样显示语气来源。
   - `PermissionCard`：工具调用权限审批卡。
   - `SourceSetupCard`：对话式信源配置引导卡。
   - `SessionApprovalCard` & `TaskGroupCard`：单任务或任务组的会话提案审批卡。
@@ -98,27 +102,27 @@
 ## 4. 数据源与工作区设置
 
 ### 入口
-- **快捷键与侧栏**：按 `Cmd/Ctrl+,` 或点击左侧栏底部「设置」打开 `SettingsModal`（`web/src/components/SettingsModal.tsx`）。
+- **快捷键与侧栏**：按 `Cmd/Ctrl+,` 或点击左侧栏底部「设置」打开 `SettingsModal`（`web/src/components/SettingsModal.tsx`）。每个设置页的子 Tab 栏（`SettingsTabBar`，`[data-settings-tabs]`）固定在滚动区顶部，切换子 Tab 后内容回到顶部。
 - **分区导航**：
   - **数据源（`sources`）**：数据源连接、微信隐私/分流规则、Obsidian 笔记库与隔离工作区都在这一页；存在多个工作区时，分区名显示为「数据源与工作区」。
 
 ### 预期行为
-- **单空间零配置隐身**：当仅存在 1 个工作区时，控制台全局隐藏域筛选器、域徽标与按域分组；「数据源」页不显示工作区标签栏、归属工作区选择器与微信路由编辑，仅在页面最底部展示引导说明与「新建隔离工作区」按钮。
+- **单空间零配置隐身**：当仅存在 1 个工作区时，控制台全局隐藏域筛选器、域徽标与按域分组；「数据源」页不显示工作区标签栏、归属工作区选择器与微信路由编辑，仅在页面最底部展示引导说明、「新建隔离工作区」与「回复要求」按钮（后者打开该空间的设置弹窗）。
 - **工作区标签栏（多工作区）**：`全部 | 各工作区 | +`，标签是同一份草稿上的范围筛选（`scope`），有未保存改动的标签显示琥珀色圆点。
   - **全部**：连接卡片按工作区分组（点组标题跳到该工作区标签），随后是完整的微信卡片（跨工作区匹配顺序与测试工具只在这里）与所有工作区的 Obsidian 配置。
-  - **工作区标签（`WorkspaceTab.tsx`）**：依次为工作区卡片、该工作区的数据源、微信分流规则、Obsidian 与本地仓库；尚未保存的工作区不显示 Obsidian。
+  - **工作区标签（`WorkspaceTab.tsx`）**：依次为工作区卡片（编辑弹窗里可填「回复要求」，对该工作区的回复草稿生效）、该工作区的数据源、微信分流规则、Obsidian 与本地仓库；尚未保存的工作区不显示 Obsidian。
   - **本地仓库（`RepoParts.tsx`）**：已登记仓库（`config/repos.json`）随整页草稿增删改，可设置文件夹、名称、关键词、远程仓库、修改方式与归属工作区；移入或移出严格隔离工作区需二次确认，验证设置原样保留。只在数据源目录里扫描到的仓库（`GET /api/domains/repos`）只读列出，可一键登记。单空间时直接显示在页面上。
 - **数据源一级化（`SourcesConfigPanel`）**：
   - 支持新增 `feishu`、`wecom`、`github`、`cnb`、`gitlab`、`dingtalk`、`mail` 等连接器，自动探测本机 CLI 与 Keychain 凭据状态（`GET /api/sources/discover`）。
   - 多工作区模式下支持将连接器分配或迁移至指定工作区（在连接的配置弹窗中操作，已保存连接迁移需二次确认），并管理微信路由规则与敏感会话黑名单（`deny_chats` / `mention_only_chats`）。
-  - **微信采集插件（`wechat.plugin`）**：微信卡片的「采集插件」标签中拖入插件包（zip）安装：先校验（系统与架构、文件清单与 SHA-256），弹窗显示名称、版本与校验值，点「安装」后才解包并运行 `manifest` + `check`，再显示状态、提示、可复制的命令与插件选项；拖入新包即升级，新版本不可用时保留旧版本；可「重新检测」「卸载」。未安装时不能开启，与本地微信快照互斥，对话工具不能安装或设置它。插件消息经过同一套黑名单、脱敏与分流后写入，ID 为 `wx4:<数字>`；启用后最近会话列表来自插件（`recent_chats_source: "plugin"`）。
+  - **微信采集插件（`wechat.plugin`）**：微信卡片的「采集插件」标签中拖入插件包（zip）安装：先校验（系统与架构、文件清单与 SHA-256），弹窗显示名称、版本与校验值，点「安装」后才解包并运行 `manifest` + `check`，再显示状态、提示、可复制的命令与插件选项；拖入新包即升级，新版本不可用时保留旧版本；可「重新检测」「卸载」。未安装时不能开启，与本地微信快照互斥，对话工具不能安装或设置它。插件消息经过同一套黑名单、脱敏与分流后写入，ID 为 `wx4:<数字>`；启用后最近会话列表来自插件（`recent_chats_source: "plugin"`），只随同步更新：保存插件设置或点列表的「刷新」会先同步一次微信，列表上会显示上次同步的失败原因。
 - **工作区管理与合并（工作区标签顶部的卡片）**：
   - 新增/编辑工作区时校验 ID 规则与保留字，支持切换 `strict` / `normal` 隔离级别；修改默认工作区或删除工作区均通过 `ConfirmDialog` 二次确认，删除支持 Toast 撤销。
   - 非默认且已保存的工作区支持通过 `WorkspaceMergeDialog` 合并到其他工作区。
 - **统一草稿与保存栏（`ConfigDraftProvider`）**：整页（所有标签）共用一份草稿与一个保存栏，Obsidian 卡片单独保存；仅在存在未保存修改或保存报错时显示底部 `ConfigSaveBar`（无脏改时隐藏）；侧栏与设置分区显示未保存圆点提示。
 
 ### 验证锚点
-- **源码锚点**：`web/src/components/SettingsModal.tsx`、`web/src/components/settings/ConfigDraftProvider.tsx`、`web/src/components/settings/SourcesConfigPanel.tsx`、`web/src/components/settings/WorkspaceTab.tsx`。
+- **源码锚点**：`web/src/components/SettingsModal.tsx`、`web/src/components/settings/SettingsTabBar.tsx`、`web/src/components/settings/ConfigDraftProvider.tsx`、`web/src/components/settings/SourcesConfigPanel.tsx`、`web/src/components/settings/WorkspaceTab.tsx`。
 - **API 锚点**：
   - `GET /api/config`：返回 `200`，包含 `domains`、`connections`、`collector_schema`、`reserved_ids`、`usage`。
   - `GET /api/rules`：返回 `200`，返回微信路由与隐私规则。
@@ -149,10 +153,12 @@
   - 会话终态后展示总结与产物清单，附件下载走 `/api/deliverables/<domain>/<proposal_id>/<index>`（按域与索引强校验并强制 `Content-Security-Policy: sandbox`）。
 
 ### 验证锚点
-- **源码锚点**：`web/src/components/SessionApprovalCard.tsx`、`web/src/components/SessionDetailDrawer.tsx`、`web/src/components/TaskSessionSections.tsx`、`web/src/components/CodingLoopPanel.tsx`、`web/src/components/WorktreeInventory.tsx`。
+- **源码锚点**：`web/src/components/SessionApprovalCard.tsx`、`web/src/components/SessionDetailDrawer.tsx`、`web/src/components/TaskSessionSections.tsx`、`web/src/components/CodingLoopPanel.tsx`、`web/src/components/CodingLoopRunnerSection.tsx`、`web/src/components/plugins/`（插件包拖放、确认与安装）、`web/src/components/WorktreeInventory.tsx`。
 - **API 锚点**：
   - `GET /api/proposals`：返回 `200`，返回提案列表对象。
-  - `GET /api/runners` & `GET /api/runners/models`：返回 `200`，返回已注册执行器与模型列表。
+  - `GET /api/runners` & `GET /api/runners/models`：返回 `200`，返回已注册执行器与模型列表；通过插件包安装的执行器带 `package`。
+  - `POST /api/runners/plugin/inspect`（插件包原始字节，`application/octet-stream`）：只校验，不写入、不运行；`POST /api/runners/plugin/install?sha256=` 安装主人确认过的同一个包，返回执行器列表与 `installed_id`；不合格的包返回 `400` 与原因。
+  - `POST /api/runners/plugin/uninstall`（`{id}`）：返回执行器列表；当前默认执行器与手写命令返回 `400`。
   - `GET /api/worktrees`：返回 `200`，返回托管 Git worktree 清单。
 - **DOM / 行为锚点**：
   - 打开「设置 → 编程闭环」无报错；有提案数据时审批卡状态徽标、工作区选择与详情抽屉可正常打开关闭，SSE 断连或无活动会话时优雅降级不抛未捕获异常。
@@ -166,9 +172,9 @@
 - **设置 → 运行状态（`status`）**：点击侧栏同步/状态区域或「设置 → 运行状态」进入 `StatusPanel`（`web/src/components/StatusPanel.tsx`），包含三个子 Tab：`overview`（运行概览）、`schedules`（定时节奏）、`system`（日志排障）。
 
 ### 预期行为
-- **健康横幅（`HealthBanner`）**：无告警时返回 `null` 不占位；存在告警时按严重级别排序（`error` 优先于 `warn`），展示时间戳及大脑最近一次成功运行时间（`brain.last_ok_at`）。
+- **健康横幅（`HealthBanner`）**：无告警时返回 `null` 不占位；存在告警时按严重级别排序（`error` 优先于 `warn`），每条告警一张卡片，展示开始时间与前往对应设置页的按钮；仅 AI 引擎告警展示最近一次成功运行时间（`brain.last_ok_at`）。
 - **状态总览与手动操作（`StatusOverviewTab` / `StatusSchedulesTab`）**：
-  - `overview`：顶部摘要条展示健康状态、后台服务数、AI 引擎快捷入口与最近同步时间；按「实时连接服务」与「后台任务与触发器」分组列出守护进程（支持一键跳转对应日志、重启已启用的飞书/企微流服务；未启用的实时服务显示「未启用」），并展示邮箱采集、飞书实时订阅与手动触发同步/预筛 dry-run/兜底补抓的命令输出预览。
+  - `overview`：顶部摘要条展示健康状态、后台服务数、AI 引擎快捷入口与最近同步时间；按「实时连接服务」与「后台任务与触发器」分组列出守护进程（支持一键跳转对应日志、重启已启用的飞书/企微流服务；未启用的实时服务显示「未启用」），并展示邮箱采集、飞书实时订阅与手动触发同步/新消息分拣试跑/兜底补抓的命令输出预览。
   - `schedules`：配置提醒轮询开关、间隔分钟数、最低提醒级别与免打扰静音时段；存在未保存改动时通过 `statusDirty` 在侧栏和设置导航标红点。
   - `system`（`StatusLogsTab`）：白名单多日志源排障面板，支持「近 7 天错误与警告」跨文件聚合视图、按日志源/级别/关键词（服务端搜索）/行数筛选，加载后停在最新一行。级别由写日志的一方标注；无级别的行不计数，含失败字样时仅弱高亮。Tab 角标为近 7 天错误数。日志中的密钥会掩码；诊断包（`.md`，可复制或导出）另隐藏邮箱与本地路径，且不含聊天内容、待办标题与任务输出。
 

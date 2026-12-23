@@ -126,7 +126,11 @@ export function SidebarRail({
             type="button"
             aria-label={t.shell.views.today}
             aria-current={activeView === "today" ? "page" : undefined}
-            onClick={() => { onViewChange("today"); onDomainScopeChange("all"); onSegmentChange("queue"); }}
+            onClick={() => {
+              // Coming back from Ask Zeno keeps the workspace and tab; only a click while already here resets them.
+              if (activeView === "today") { onDomainScopeChange("all"); onSegmentChange("queue"); }
+              onViewChange("today");
+            }}
             className={`${RAIL_BTN} ${activeView === "today" ? "bg-pill text-stone-900" : "text-stone-500 hover:bg-pill/70 hover:text-stone-900"}`}
           >
             <Home className="h-4 w-4" aria-hidden="true" />

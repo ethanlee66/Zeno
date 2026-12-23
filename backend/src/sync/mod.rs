@@ -170,6 +170,8 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         results["wechat"] = wechat::sync(root, &cfg["wechat"], &mut seen, &cursors["wechat_vault"], cursors["wechat_vault_backlog"] == true, &cursors["wechat_plugin"], bf)
             .unwrap_or_else(|e| json!({"status": "error", "errors": [e]}));
     }
+    // Per source: a run of one connection leaves the others' last result (and its time) as it was.
+    for res in results.as_object_mut().unwrap().values_mut().filter(|v| v.is_object()) { res["checked_at"] = json!(stamp); }
     let mut daily = if previous["day"] == day { obj(&previous["daily_increments"]) } else { json!({}) };
     for col in &selected {
         // Collectors with structured cursors (mail: per-folder UIDVALIDITY / last UID) return them as `cursor`; the
@@ -227,6 +229,7 @@ mod tests {
         drop(lock);
         let res = run(root.path(), &wechat_opts()).unwrap();
         assert_eq!((&res["sources"]["other"]["status"], &res["cursors"]["other"], &res["sources"]["wechat"]["status"]), (&json!("ok"), &json!("old"), &json!("disabled")));
+        assert!(res["sources"]["other"]["checked_at"].is_null() && res["sources"]["wechat"]["checked_at"] == res["last_sync_at"], "only synced sources are stamped");
         // Full sync (`only = "all"`) drops stale entries that are no longer in config/sources.json.
         let full = run(root.path(), &Options { only: "all".into(), lock_wait: Some(0.0), ..Default::default() }).unwrap();
         assert!(full["sources"].get("other").is_none() && full["sources"]["wechat"]["status"] == "disabled");

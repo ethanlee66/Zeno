@@ -48,6 +48,17 @@ Zeno 将任务会话编排层（审批卡片、Git Worktree 隔离、先出方�
 
 **按执行器保存默认模型**（[设计](../design/task-sessions.md) §16.4）：不同执行器的 provider id 不同（例如外部插件可能列出 `antigravity`，而内置 `agy` 执行器列出 `agy`），因此每个执行器各自保存任务会话默认模型（全局默认、代码任务、非代码任务），存于 `config/events.json` → `coding_loop.models_by_runner.<执行器 id>`；在「设置 → 任务会话 → 默认模型」中编辑的是当前执行器的这一份，并按该执行器自己的模型列表校验。有条目的执行器只用自己的条目；没有条目的执行器回落到旧的共用块 `coding_loop.models`。切换执行器时，控制台会建议沿用上一个执行器的默认模型——需要你应用并保存后才生效。已起草的卡片保留其存储的 provider / model：切换后，在其他执行器下起草的待审批卡片可能写着新执行器没有的 provider，请在卡片上改选模型后再批准。
 
+## 安装执行器插件包
+
+把插件的 `.zip` 拖入「设置 → 任务会话」。Zeno 会检查插件包是否完整、是否适用于这台电脑，并显示名称、版本与 SHA-256；你确认之前不会写入或运行任何内容。请只安装你信任的人提供的插件包：校验值只能说明文件没有变化，不能说明是谁制作的。
+
+- 安装不会改变默认执行器；新插件默认不能启动问 Zeno 子任务，需要你自行开启。
+- 拖入相同 id 的新版本即可升级：`args`、`env`、超时、子任务开关和插件自己的数据都会保留。新版本没有正常响应时，继续使用旧版本。
+- 如果已有相同 id 的手写配置，插件包会以同样的方式接管它。
+- 卸载前请先改用其他默认执行器；卸载会同时删除插件的数据。
+
+已安装的插件在 `config/runtime.json` 中的写法是 `"command": "plugin:<id>"`，文件位于 `state/plugins/runners/<id>/`。
+
 ## 编写外部执行器插件（`zeno-runner-v1`）
 
 任意语言编写的可执行文件或脚本只需实现以下子命令（`stdin`/`stdout` 传 JSON，`stderr` 输出诊断日志，成功退出码 `0`）：
@@ -71,5 +82,19 @@ Zeno 将任务会话编排层（审批卡片、Git Worktree 隔离、先出方�
 5. `<cmd> stop <session_id>`（可选）→ 中止正在运行的回合并保留已流式输出的内容与续接句柄。
 6. `<cmd> models`（当 `supports_model_catalog: true` 时可选）→ 返回 `{ "default?", "providers": [...] }`。
 7. `<cmd> open`（当 `supports_open_external: true` 时可选）← 从 `stdin` 读取 `{ "session_id", "workspace_path" }`。
+
+### 打包插件
+
+`scripts/pack-runner-plugin.mjs` 把一个文件夹打成插件包（需要 Node 20 或更高版本，以及 `zip` 命令）：
+
+```bash
+node scripts/pack-runner-plugin.mjs ./my-agent --id my-agent --label "My agent" --version 1.0.0 --command run.sh
+```
+
+它在当前文件夹（或 `--out <目录>`）生成 `my-agent-1.0.0-<os>-<arch>.zip` 并输出 SHA-256。`--os` 与 `--arch` 默认取这台电脑；每种系统需要单独打包。以点开头的文件不会打入。
+
+插件包内的 `plugin.json` 列出每个文件及其 SHA-256；[打包规则](../design/collector-plugins.md#6-package-and-installation)与采集插件相同，只是 `"protocol"` 为 `"zeno-runner-v1"`，并且没有 `channel` 与 `options`。安装时 Zeno 会运行 `<cmd> manifest`（限时 10 秒）：返回的 `protocol` 必须是 `"zeno-runner-v1"`；如果提供了 `id`，必须是 `<id>` 或 `external:<id>`。
+
+通过插件包安装的插件会得到环境变量 `ZENO_PLUGIN_STATE_DIR`：一个存放自身数据的私有目录，升级后仍然保留。请不要写入程序目录，每个版本都会使用新的目录。
 
 完整协议字段定义见 [docs/design/coding-runners.md](../design/coding-runners.md)。

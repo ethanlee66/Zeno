@@ -72,6 +72,9 @@ export default function App() {
   const [todaySegment, setTodaySegment] = useState<Segment>("queue");
   const [searchOpen, setSearchOpen] = useState(false);
   const [focusTodoRequest, setFocusTodoRequest] = useState<{ key: string; nonce: number } | null>(null);
+  const clearFocusTodoRequest = useCallback(() => setFocusTodoRequest(null), []);
+  // Lives here because TodayCockpit unmounts while Ask Zeno is open.
+  const [selectedTodoKey, setSelectedTodoKey] = useState<string | null>(null);
   const [domainScope, setDomainScope] = useState<DomainScope>("all");
   const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(() => readJsonStorage<boolean>("zeno.layout.sidebarCollapsed", false));
   const setSidebarCollapsed = useCallback((next: boolean) => { setSidebarCollapsedState(next); writeJsonStorage("zeno.layout.sidebarCollapsed", next); }, []);
@@ -372,7 +375,8 @@ export default function App() {
                 data={data} domainScope={domainScope} segment={todaySegment} onSegmentChange={setTodaySegment}
                 showSegmentTabs={domainScope !== "all"}
                 groupBy={groupBy} onGroupByChange={setGroupBy} layoutResetNonce={layoutResetNonce}
-                focusRequest={focusTodoRequest}
+                selectedKey={selectedTodoKey} onSelectedKeyChange={setSelectedTodoKey}
+                focusRequest={focusTodoRequest} onFocusApplied={clearFocusTodoRequest}
                 attention={queueAttention} attentionNonce={attentionNonce}
                 onToggleAttention={toggleAttention} onClearAttention={clearAttention}
                 tag={queueTag} onToggleTag={toggleTag} onClearTag={clearTag}

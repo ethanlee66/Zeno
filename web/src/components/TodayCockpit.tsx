@@ -44,7 +44,8 @@ interface TodayCockpitProps {
   showSegmentTabs?: boolean;
   groupBy?: GroupBy; onGroupByChange?: (g: GroupBy) => void;
   layoutResetNonce?: number;
-  focusRequest?: { key: string; nonce: number } | null;
+  selectedKey: string | null; onSelectedKeyChange: (key: string | null) => void;
+  focusRequest?: { key: string; nonce: number } | null; onFocusApplied?: () => void;
   attention: AttentionKind | null; attentionNonce: number;
   onToggleAttention: (kind: AttentionKind) => void; onClearAttention: () => void; keyboardEnabled: boolean;
   /** `#tag` filter (App-level, not persisted): applies to every segment; null = all. */
@@ -60,7 +61,8 @@ const waitMs = (ms: number) => new Promise<void>((r) => { window.setTimeout(r, m
 
 export function TodayCockpit({
   data, domainScope, segment: controlledSegment, onSegmentChange, showSegmentTabs = false,
-  groupBy: controlledGroupBy, onGroupByChange, layoutResetNonce = 0, focusRequest = null,
+  groupBy: controlledGroupBy, onGroupByChange, layoutResetNonce = 0,
+  selectedKey, onSelectedKeyChange: setSelectedKey, focusRequest = null, onFocusApplied,
   attention, attentionNonce, onToggleAttention, onClearAttention, tag, onToggleTag, onClearTag,
   keyboardEnabled, onChanged, onToast, onTodosReplaced, onTodoPatched, onOpenMessage, onOpenQuickAdd,
 }: TodayCockpitProps) {
@@ -79,10 +81,9 @@ export function TodayCockpit({
     onSegmentChange?.(seg);
   }, [onSegmentChange]);
 
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const autoSelectRef = useRef(true);
   const lastIndexRef = useRef(0);
-  const appliedFocusNonceRef = useRef(0);
+  const appliedAttentionNonceRef = useRef(attentionNonce);
   const [sessionDone, setSessionDone] = useState<Set<string>>(new Set());
   const [rowFx, setRowFx] = useState<Record<string, RowFx>>({});
   const setFx = useCallback((key: string, fx: RowFx | null) => {
@@ -115,7 +116,11 @@ export function TodayCockpit({
   useEffect(() => { if (layoutResetNonce > 0) resetQueueWidth(); }, [layoutResetNonce, resetQueueWidth]);
   const todoActions = useTodoActions({ onChanged, onToast, onTodosReplaced, onTodoPatched });
 
-  useEffect(() => { if (attentionNonce > 0) { setSegment("queue"); setSelectedKey(null); autoSelectRef.current = true; } }, [attentionNonce, setSegment]);
+  useEffect(() => {
+    if (appliedAttentionNonceRef.current === attentionNonce) return;
+    appliedAttentionNonceRef.current = attentionNonce;
+    setSegment("queue"); setSelectedKey(null); autoSelectRef.current = true;
+  }, [attentionNonce, setSegment, setSelectedKey]);
 
   const now = useMemo(() => new Date(), [data]);
   const workbenches = data.todo_workbenches;
@@ -183,10 +188,10 @@ export function TodayCockpit({
   }, [counts.queue, domainScope]);
 
   useEffect(() => {
-    if (focusRequest && focusRequest.nonce !== appliedFocusNonceRef.current && rows.some((r) => r.key === focusRequest.key)) {
-      appliedFocusNonceRef.current = focusRequest.nonce;
+    if (focusRequest && rows.some((r) => r.key === focusRequest.key)) {
       autoSelectRef.current = true;
       setSelectedKey(focusRequest.key);
+      onFocusApplied?.();
       return;
     }
     if (!rows.length) { if (selectedKey !== null) setSelectedKey(null); return; }
@@ -194,18 +199,17 @@ export function TodayCockpit({
     if (idx >= 0) { lastIndexRef.current = idx; return; }
     if (selectedKey === null && (!autoSelectRef.current || !isWide)) return;
     setSelectedKey(rows[selectedKey ? Math.min(lastIndexRef.current, rows.length - 1) : 0].key);
-  }, [rows, selectedKey, isWide, focusRequest]);
+  }, [rows, selectedKey, setSelectedKey, isWide, focusRequest, onFocusApplied]);
 
   const selected = useMemo(() => rows.find((r) => r.key === selectedKey) ?? null, [rows, selectedKey]);
 
   useEffect(() => {
     if (!selectedKey) return;
     listRef.current?.querySelector(`[data-key="${CSS.escape(selectedKey)}"]`)?.scrollIntoView({ block: "nearest" });
-    detailRef.current?.scrollTo({ top: 0 });
   }, [selectedKey]);
 
-  const select = useCallback((key: string | null) => { autoSelectRef.current = key !== null; setSelectedKey(key); }, []);
-  const switchSegment = useCallback((seg: Segment) => { setSegment(seg); setSelectedKey(null); autoSelectRef.current = true; }, [setSegment]);
+  const select = useCallback((key: string | null) => { autoSelectRef.current = key !== null; setSelectedKey(key); }, [setSelectedKey]);
+  const switchSegment = useCallback((seg: Segment) => { setSegment(seg); setSelectedKey(null); autoSelectRef.current = true; }, [setSegment, setSelectedKey]);
   const selectedIdx = useMemo(() => (selectedKey ? rows.findIndex((r) => r.key === selectedKey) : -1), [rows, selectedKey]);
   const stepSelect = useCallback((dir: -1 | 1) => {
     if (!rows.length) return;

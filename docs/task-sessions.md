@@ -10,6 +10,8 @@ Single-domain triage → `zeno_add_todo` writes the todo → `zeno_propose_task_
 
 Cards can also be created from Ask Zeno or the console.
 
+When `DELIVERY.md` has a "Reply draft" section and the task is linked to a to-do and a source message, it is saved as a reply draft, never sent. Turn this off under **Settings → Task sessions → Draft a reply when a task finishes**.
+
 ## Prerequisites
 
 - At least one configured [task runner](coding-runners.md) (`codex`, `opencode`, `agy`, or an `external:<name>` `zeno-runner-v1` plugin) configured in `config/runtime.json` (`task_runner`) or *Settings → Task sessions*.

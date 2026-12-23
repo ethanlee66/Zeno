@@ -257,16 +257,21 @@ if [ "$EDITION" = "public" ]; then
   # word are allow-listed per file by voice_allowed: "Invoice" test data, "in the owner's (own) voice" (reply-draft
   # schema and prompt), the WeChat "[voice]" placeholder, WeCom "voice" message payloads, and "invoices" in the chat rules.
   VOICE_RE='[Vv]oice|VOICE|gemini-api|NSMicrophone|SpeakMessage|autoSpeak'
-  voice_allowed() {  # <file> <matched text> -> the text with that file's allowed tokens removed
+  # The tone of reply drafts (docs/design/reply-voice.md) is public and also called "voice": its names are allowed
+  # everywhere, and any "voice" in the files that hold only this feature (they cannot use the speech module: the export
+  # would not build).
+  TONE_RE="[Rr]eply[_-]voice|[Dd]raftVoice|VoiceInfo|voice(Person|Mixed|Workspace)|unvoiced|draft\\.(h\\.)?voice|owner's (own )?voice|voice: None|voice\\?: DraftVoice"
+  voice_allowed() {  # <file> <matched text> -> the text with the allowed tokens removed
+    local text; text="$(printf '%s' "$2" | sed -E "s/$TONE_RE//g")"
     case "$1" in
-      backend/src/brain/triage.rs) printf '%s' "${2//Invoice/}" ;;
-      backend/src/mcp/schema.rs) printf '%s' "${2//"owner's voice"/}" ;;
-      backend/src/prompts.rs) printf '%s' "${2//"owner's own voice"/}" ;;
-      backend/src/signals.rs) printf '%s' "${2//'"[voice]"'/}" ;;
-      backend/src/sync/wecom_ws.rs) printf '%s' "${2//'"voice"'/}" ;;
-      scripts/prompts/*/chat_rules.md) printf '%s' "${2//invoices/}" ;;
-      *) printf '%s' "$2" ;;
+      backend/src/brain/triage.rs) text="${text//Invoice/}" ;;
+      backend/src/signals.rs) text="${text//'"[voice]"'/}" ;;
+      backend/src/sync/wecom_ws.rs) text="${text//'"voice"'/}" ;;
+      scripts/prompts/*/chat_rules.md) text="${text//invoices/}" ;;
+      backend/src/reply_voice.rs|backend/src/draft_compose.rs|backend/src/outbox.rs|docs/design/reply-voice.md|web/src/components/ask/DraftVoiceNote.tsx)
+        text="${text//[Vv]oice/}" ;;
     esac
+    printf '%s' "$text"
   }
   VOICE_PATHS="$(cd "$TARGET" && for p in backend/src/voice.rs web/src/private desktop/src/main/permissions.ts \
     desktop/src/tests/permissions.test.ts; do [ -e "$p" ] && echo "$p"; done || true)"

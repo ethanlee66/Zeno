@@ -165,6 +165,7 @@ const todos = {
     queueEditTip: "Move back to input to edit",
     queueRemoveTip: "Remove from queue",
     queueAttachmentsCount: (n: number) => `${n} file${n === 1 ? "" : "s"}`,
+    nextEdit: "Edit before sending",
     fillDraft: "Use as draft",
     fillDraftTip: "Load this reply into the to-do's inline reply draft",
     filledDraftToast: "Updated inline reply draft",

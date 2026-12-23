@@ -63,6 +63,13 @@ impl Signals {
         }
     }
 
+    /// Whether the owner sent this Feishu row. Sync stamps `direction` from the profile's own openId; name aliases cover
+    /// rows synced before that.
+    pub fn is_self(&self, msg: &Value) -> bool {
+        let sender = s(&msg["sender"]).trim().to_lowercase();
+        msg["direction"] == "out" || self.aliases.iter().any(|a| { let a = a.trim().to_lowercase(); !a.is_empty() && a == sender })
+    }
+
     pub fn is_at_me(&self, msg: &Value, channel: &str) -> bool {
         if channel == "mail" { return msg["is_direct"] == true; }
         if channel == "feishu" { return s(&msg["source_tag"]) == "at_me"; }

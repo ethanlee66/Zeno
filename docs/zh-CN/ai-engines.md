@@ -2,7 +2,7 @@
 
 [English](../ai-engines.md)
 
-Zeno 本身不「思考」：采集、预筛、提醒与渲染都是确定性的 Rust 代码。只有出现新信号时才唤醒 AI 引擎，AI 通过本地 `zeno-mcp` 工作。
+Zeno 本身不「思考」：采集、消息检查、提醒与渲染都是确定性的 Rust 代码。只有出现新信号时才唤醒 AI 引擎，AI 通过本地 `zeno-mcp` 工作。
 
 ## 引擎模式（`config/brain.json`）
 
@@ -15,10 +15,11 @@ Zeno 本身不「思考」：采集、预筛、提醒与渲染都是确定性的
 
 ## 事件路由
 
-`backend/target/release/zeno-event-router --mode <mode>` 按 `config/brain.json` 唤醒 AI。模式：`watch`、`feishu-stream`、`feishu-bot`、`catchup`、`prescreen`、`health`、`reminders`、`housekeeping`（纯确定性，不调用 AI）、`memory-dream`、`verify-worker`。
+`backend/target/release/zeno-event-router --mode <mode>` 按 `config/brain.json` 唤醒 AI。模式：`tick`、`feishu-stream`、`feishu-bot`、`catchup`、`prescreen`、`health`、`reminders`、`housekeeping`（纯确定性，不调用 AI）、`memory-dream`、`verify-worker`。
 
 - `--mode prescreen --dry-run` 只做本地采集与判定、不调用 AI，可用于预览。
-- 预筛是 0-Token 的：本地规则判断新消息是否值得一次 AI 运行（如通过 `config/events.json` 的 `triage_prescreen.self_aliases` 识别 @你，或微信消息的 `at_me`），命中才唤醒引擎。
+- `--mode tick` 是桌面端每 30 秒运行一次的新消息分拣；`--mode prescreen` 是手动「立即运行」。时间规则见 [background-services.md](background-services.md#新消息分拣)。
+- 检查本身是 0-Token 的：本地规则判断新消息是否值得一次 AI 运行（如通过 `config/events.json` 的 `triage_prescreen.self_aliases` 识别 @你，或微信消息的 `at_me`），命中才唤醒引擎。
 - 桌面端（或 launchd）按计划运行这些模式，见 [background-services.md](background-services.md)。
 
 ## 沙箱单发

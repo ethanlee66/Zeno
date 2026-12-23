@@ -11,6 +11,7 @@ import { GeneralAppearanceTab } from "./settings/GeneralAppearanceTab";
 import { GeneralDataAboutTab } from "./settings/GeneralDataAboutTab";
 import { GeneralNetworkShortcutsTab } from "./settings/GeneralNetworkShortcutsTab";
 import { GeneralNotificationsTab } from "./settings/GeneralNotificationsTab";
+import { SettingsTabBar } from "./settings/SettingsTabBar";
 import { SegmentedControl } from "./ui";
 
 export interface GeneralSettingsPanelProps {
@@ -50,8 +51,9 @@ export function GeneralSettingsPanel({
 
   return (
     <div className="space-y-5">
-      <div className="overflow-x-auto pb-0.5">
+      <SettingsTabBar tab={tab}>
         <SegmentedControl<GeneralSettingsTab>
+          className="overflow-x-auto"
           size="md"
           value={tab}
           onChange={setTab}
@@ -88,7 +90,7 @@ export function GeneralSettingsPanel({
             },
           ]}
         />
-      </div>
+      </SettingsTabBar>
 
       <div className={tab === "appearance" ? "" : "hidden"}>
         <GeneralAppearanceTab

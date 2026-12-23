@@ -22,7 +22,7 @@ export function WorkspaceTabBar({ domains, scope, dirty, onSelect, onAdd, addDis
   const t = useT(), tw = t.settings.workspaces;
   const tabs: Array<{ id: ConfigScope; label: string; color?: string }> = [{ id: "all", label: tw.tabs.all }, ...domains.map((d) => ({ id: d.id, label: d.label || d.id, color: d.color }))];
   return (
-    <div data-workspace-tabs className="relative flex items-center overflow-x-auto border-b border-stone-200/80">
+    <div data-workspace-tabs className="relative flex w-full min-w-0 items-center overflow-x-auto border-b border-stone-200/80">
       <div role="tablist" aria-label={tw.tabs.aria} className="flex shrink-0 items-center gap-1">
         {tabs.map((tb) => {
           const active = scope === tb.id;

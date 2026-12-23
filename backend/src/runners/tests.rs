@@ -1051,8 +1051,7 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
         Some("claude"),
         &sid,
         "改为只看最近三天\n\n## 本轮新增输入材料（只读附件与截图）\n- `inputs/second-log.txt`",
-        Some("改为只看最近三天"),
-        std::slice::from_ref(&inp2),
+        FollowupMeta { display: Some("改为只看最近三天"), inputs: std::slice::from_ref(&inp2), ..Default::default() },
     ).unwrap();
     let w2 = run_worker(r, &sid).unwrap();
     assert_eq!(w2["ok"], true, "{w2}");

@@ -1,15 +1,15 @@
 //! Enterprise WeChat (WeCom) AI Bot WebSocket long-connection stream (`zeno-event-router --mode wecom-stream`).
 //!
 //! Reads enabled `wecom` collectors from `config/sources.json` that have `stream_enabled: true` and `bot_id` set,
-//! connects via `wecom_ws::WsClient` (`wss://openws.work.weixin.qq.com`), appends normalized callbacks to
-//! `<inbox>/wecom/events-YYYY-MM-DD.jsonl`, and dispatches debounced `wecom_realtime` events via `stream::run_batched_loop`.
+//! connects via `wecom_ws::WsClient` (`wss://openws.work.weixin.qq.com`) and appends normalized callbacks to
+//! `<inbox>/wecom/events-YYYY-MM-DD.jsonl`, which the next tick reads.
 use super::{stream, *};
 use crate::{
     sources,
     sync::{git, wecom_ws::{self, Frame, WsClient}},
     todos::Todos,
 };
-use std::{path::PathBuf, sync::mpsc, time::Instant};
+use std::{path::PathBuf, time::Instant};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const READ_POLL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -39,7 +39,7 @@ pub(crate) fn specs(root: &Path) -> Result<Vec<Spec>> {
     }).collect())
 }
 
-fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
+fn worker(root: &Path, spec: &Spec) {
     let mut backoff = 3u64;
     while !runtime::cancelled() {
         let Some(secret) = git::token(root, &spec.config) else {
@@ -88,16 +88,6 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
                     let Some(record) = wecom_ws::normalize_callback(&raw) else { continue };
                     if let Err(e) = util::append_jsonl(&spec.out.join(format!("events-{}.jsonl", date())), std::slice::from_ref(&record)) {
                         log_error(root, &format!("WeCom event persistence failed: {}", redact(&e, 160)));
-                        continue;
-                    }
-                    let summary = json!({
-                        "cmd": record["cmd"],
-                        "source_tag": record["source_tag"],
-                        "received_at": record["received_at"],
-                        "id": record["id"],
-                    });
-                    if tx.try_send((spec.domain.clone(), summary)).is_err() {
-                        log_warn(root, "WeCom pending queue full; event retained in events JSONL");
                     }
                 }
                 Err(e) => {
@@ -115,17 +105,10 @@ fn worker(root: &Path, spec: &Spec, tx: &mpsc::SyncSender<(String, Value)>) {
     }
 }
 
-pub fn run(root: &Path, cfg: &Value, dry: bool) -> Result<Value> {
+pub fn run(root: &Path) -> Result<Value> {
     let specs = specs(root)?;
     if specs.is_empty() { return Ok(json!({"ok": true, "streams": 0})); }
-    let (tx, rx) = mpsc::sync_channel(500);
-    std::thread::scope(|scope| {
-        for spec in &specs {
-            let tx = tx.clone();
-            scope.spawn(move || worker(root, spec, &tx));
-        }
-        stream::run_batched_loop(root, cfg, "wecom_realtime", "WeCom", "cmd", dry, &runtime::cancelled, &rx);
-    });
+    std::thread::scope(|scope| for spec in &specs { scope.spawn(move || worker(root, spec)); });
     Ok(json!({"ok": true}))
 }
 

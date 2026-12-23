@@ -13,6 +13,7 @@ import { ErrorAlert, incompleteModel, inRange, ModelsSection, TaskRunnerSection 
 import { LabeledField, StatusDot } from "./FormBits";
 import { invalidateRunnerModelsCache, loadRunnerModelsCached } from "./RunnerModelPicker";
 import { deriveCarryOver, effectiveRunnerModels, EMPTY_MODELS, MODEL_KEYS, modelsPatchRows, type ModelKey, sameModel, sameModels } from "./runnerModelDefaults";
+import { SettingsTabBar } from "./settings/SettingsTabBar";
 import { Badge, Button, Collapsible, Input, SegmentedControl, Skeleton, Switch, Tooltip } from "./ui";
 import { WorktreeInventory } from "./WorktreeInventory";
 
@@ -24,6 +25,7 @@ interface AutoDraft { domains: Record<string, AutoDomainMode>; nums: Record<Auto
 
 interface Draft {
   auto: AutoDraft;
+  autoDraftReply: boolean;
   models: TaskModelsConfig;
   modelsRunner: string | null;
 }
@@ -34,6 +36,7 @@ const toAuto = (a: AutoModeConfig): AutoDraft => ({
 });
 const toDraft = (c: CodingLoopConfig): Draft => ({
   auto: toAuto(c.auto_mode),
+  autoDraftReply: c.auto_draft_reply,
   models: { ...EMPTY_MODELS },
   modelsRunner: null,
 });
@@ -56,6 +59,7 @@ function buildPatch(saved: Draft, d: Draft, config: CodingLoopConfig, rm: Runner
   for (const k of AUTO_NUM_KEYS) if (ad.nums[k] !== sa.nums[k]) a[k] = Number(ad.nums[k]);
   if (ad.paused !== sa.paused) a.paused = ad.paused;
   if (Object.keys(a).length) p.auto_mode = a;
+  if (d.autoDraftReply !== saved.autoDraftReply) p.auto_draft_reply = d.autoDraftReply;
   const rows = d.modelsRunner && rm?.runner_id === d.modelsRunner
     ? modelsPatchRows(rm, Boolean(config.models_by_runner?.[d.modelsRunner]), saved.models, d.models) : null;
   if (d.modelsRunner && rows) p.models_by_runner = { [d.modelsRunner]: rows };
@@ -146,7 +150,20 @@ function AutoModeSection({ draft, meta, errors, onChange }: {
   );
 }
 
-/** Settings → 任务会话: runner & models, full-auto, and workspaces tab. */
+function AutoDraftReplySection({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  const t = useT().settings.coding;
+  return (
+    <section className="flex items-center justify-between gap-3 rounded-xl border border-stone-200/90 bg-white p-4">
+      <div className="min-w-0">
+        <h3 className="text-sm font-semibold text-stone-900">{t.autoDraftReply}</h3>
+        <p className="mt-1 text-xs leading-relaxed text-stone-500">{t.autoDraftReplyHelp}</p>
+      </div>
+      <Switch checked={checked} onCheckedChange={onChange} aria-label={t.autoDraftReply} />
+    </section>
+  );
+}
+
+/** Settings → 任务会话: runner & models, full-auto, automatic reply drafts, and workspaces tab. */
 export function CodingLoopPanel({ onToast, onDirtyChange }: {
   onToast: ToastFn; onDirtyChange?: (dirty: boolean) => void;
 }) {
@@ -243,10 +260,10 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
   }
 
   const header = (
-    <SegmentedControl size="md" value={tab} onChange={setTab} options={[
+    <SettingsTabBar tab={tab}><SegmentedControl size="md" value={tab} onChange={setTab} options={[
       { value: "settings", label: <span className="inline-flex items-center gap-1.5">{t.tabs.settings}{(dirty || runnerDirty) && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-label={t.unsaved} />}</span> },
       { value: "worktree", label: t.tabs.worktree },
-    ]} />
+    ]} /></SettingsTabBar>
   );
 
   if (tab === "worktree") {
@@ -290,6 +307,7 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
         onDismissSuggestion={() => { const id = runnerModels?.runner_id; if (id) setDismissedSuggest((l) => [...l, id]); }}
       />
       <AutoModeSection draft={draft.auto} meta={meta} errors={autoErrors} onChange={patchAuto} />
+      <AutoDraftReplySection checked={draft.autoDraftReply} onChange={(autoDraftReply) => patch({ autoDraftReply })} />
 
       {dirty && (
         <div className="sticky -bottom-4 z-10 -mx-4 -mb-4 border-t border-stone-200/90 bg-white/95 px-4 py-2.5 backdrop-blur sm:-bottom-5 sm:-mx-5 sm:-mb-5 sm:px-5">

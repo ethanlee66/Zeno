@@ -5,7 +5,7 @@
 //! (never the verify record lock), and `dispatching` is persisted before sending to stop double sends.
 use super::{err, git_snap, runner_opt};
 use crate::{
-    api::Http, brain::providers::redact_secrets, events, i18n::Locale, prompts, proposals, runners,
+    api::Http, brain::providers::redact_secrets, events, i18n::Locale, next_input, prompts, proposals, runners,
     util::{self, Result, iso_now, s},
 };
 use serde_json::{Value, json};
@@ -82,7 +82,8 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
     }
     doc.updated_at = iso_now();
     proposals::save_proposal(root, &doc)?;
-    let sent = runners::send_followup(root, runner_opt(&runner_id), &session_id, &follow_up(crate::runtime::locale(root), approve, &nonce, &note));
+    let sent = runners::send_followup_with_meta(root, runner_opt(&runner_id), &session_id, &follow_up(crate::runtime::locale(root), approve, &nonce, &note),
+        runners::FollowupMeta { via: Some(next_input::VIA_ZENO), release_ok: approve && next_input::authorizes_release(&note), ..Default::default() });
     let r = doc.receipt.as_mut().unwrap();
     let resp = match sent {
         Ok(_) => {

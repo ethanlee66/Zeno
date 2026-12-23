@@ -151,21 +151,24 @@ pub fn tools(api: &Api) -> Result<Value> {
     add("zeno_calendar_events", "Read-only query of the owner's macOS system calendar (only in unbound, all, or calendar-enabled domain runs: domains with calendar=true, or the default domain when unset). Returns title, start / end, all-day flag, calendar name and location; no notes or attendees.", &[
         ("from", sp("Optional start: YYYY-MM-DD or an ISO date-time (without a zone it uses the display time zone); default today 00:00")), ("to", sp("Optional end: YYYY-MM-DD (inclusive) or an ISO date-time; default from + 7 days; at most 62 days")),
     ], &[]);
-    add("zeno_draft_reply", &owner_text("Draft a reply for a single domain and save it to the console's Drafts. Pass only the points of the reply as intent; Zeno writes the body in an isolated context holding only that domain's data. Drafts only, never sends: any external send must be copied and done by the owner personally."), &[
+    add("zeno_draft_reply", &owner_text("Draft a reply for a single domain and save it to the console's Drafts. Pass only the points of the reply as intent; Zeno writes the body in the owner's own voice, in an isolated context holding only that domain's data. Drafts only, never sends: any external send must be copied and done by the owner personally."), &[
         ("domain", domain.clone()), ("channel", en(crate::outbox::CHANNELS, None, Some("Reply channel"))),
         ("to", smax(crate::outbox::MAX_TO_CHARS, "Recipient or group name")),
         ("intent", smax(crate::outbox::MAX_TEXT_CHARS, "Points of the reply (what to say, in the owner's voice); only the target domain's information, never credentials")),
         ("text", smax(crate::outbox::MAX_TEXT_CHARS, "Deprecated: only used as the points when intent is missing; never saved verbatim as the draft")),
+        ("style", smax(crate::draft_compose::MAX_STYLE_CHARS, "Optional: how the owner wants this one written, in the owner's own words (e.g. shorter, more formal); not facts")),
         ("todo_id", sp("Stable id of the linked todo")), ("source_ids", sarr(Some("Original message IDs this reply answers (wx3:... / wx4:... / om_... / mail:...)"), Some(20))),
     ], &["channel", "to", "intent"]);
     if api.mcp_binding.is_todo_ade() {
-        add("zeno_save_todo_draft", &owner_text("Single-domain Todo ADE only: create or update in place the reply draft shown on this todo's detail workbench. Call ONLY when the owner explicitly asks to draft or update an outbound reply — never call proactively during investigation, analysis, discussion, or code changes. Drafts only, never sends anything externally; the owner reviews and copies it."), &[
+        add("zeno_save_todo_draft", &owner_text("Single-domain Todo ADE only: create or update in place the reply draft shown on this todo's detail workbench. Call ONLY when the owner explicitly asks to draft or update an outbound reply — never call proactively during investigation, analysis, discussion, or code changes. Zeno rewrites `text` in the owner's own voice before saving and returns the final `text`: show the owner that text, not your own. Drafts only, never sends anything externally; the owner reviews and copies it."), &[
             ("domain", domain.clone()),
             ("todo_id", sp("Stable id of the current todo")),
             ("channel", en(crate::outbox::CHANNELS, Some("wechat"), Some("Reply channel"))),
             ("to", smax(crate::outbox::MAX_TO_CHARS, "Recipient or group name")),
-            ("text", smax(crate::outbox::MAX_TEXT_CHARS, "Complete reply draft body ready for the owner to copy")),
-            ("intent", smax(crate::outbox::MAX_TEXT_CHARS, "Optional summary of reply points")),
+            ("text", smax(crate::outbox::MAX_TEXT_CHARS, "Full content of the message with every fact, number and link it needs. Zeno rewrites the wording in the owner's voice and adds no facts")),
+            ("intent", smax(crate::outbox::MAX_TEXT_CHARS, "Optional extra points the message has to cover")),
+            ("style", smax(crate::draft_compose::MAX_STYLE_CHARS, "Optional: how the owner wants it written this time, in the owner's own words (e.g. shorter, more formal); not facts")),
+            ("exact", bp(false, Some("Save `text` word for word. True only when the owner gave or confirmed the exact wording"))),
             ("source_ids", sarr(Some("Original message IDs this reply answers"), Some(20))),
         ], &["todo_id", "channel", "to", "text"]);
     }
@@ -174,7 +177,7 @@ pub fn tools(api: &Api) -> Result<Value> {
         add("zeno_get_setup", "Chat only: inspect current domains, masked data-source connections, WeChat routing rules (which chats go to which workspace), and auto-detected local CLIs / credentials (lark-cli, wecom-cli, gh, Git credentials, remotes, Keychain status). Call this first before configuring domains or data sources.", &[], &[]);
         add("zeno_configure_domains", &owner_text("Chat only (requires 'all' unbound view): create, update, or remove isolated domains in config/domains.json and optionally set WeChat routing rules (which chats go to which workspace; unmatched chats stay in the default workspace)."), &[
             ("mode", en(&["upsert", "replace"], Some("upsert"), Some("upsert = add or update domains by id; replace = replace the entire domain list"))),
-            ("domains", json!({"type": "array", "description": "Domains to create or update ({id, label, short_label?, brief_tag?, color?, isolation?: 'strict'|'normal', work?: bool, is_default?: bool, calendar?: bool, aliases?: string[], description?: string})", "items": {"type": "object"}})),
+            ("domains", json!({"type": "array", "description": "Domains to create or update ({id, label, short_label?, brief_tag?, color?, isolation?: 'strict'|'normal', work?: bool, is_default?: bool, calendar?: bool, aliases?: string[], description?: string, reply_style?: string (how messages drafted from this domain should be written, at most 300 characters)})", "items": {"type": "object"}})),
             ("remove_domains", sarr(Some("Domain ids to remove (refused if still in use by todos, WeChat routing, or connections)"), Some(16))),
             ("confirm_default_change", bp(false, Some("Set true only after the owner explicitly confirms changing an existing default domain"))),
             ("wechat_routing", json!({"type": "array", "description": "Optional WeChat routing rules, in priority order within each workspace (across workspaces the domain order decides; saves keep rules sorted by workspace). Each workspace you list gets exactly the rules you pass for it (pass its complete list; an entry with empty keywords clears it); workspaces you leave out keep theirs. Chats matching no rule land in the default workspace.", "items": {"type": "object", "properties": {

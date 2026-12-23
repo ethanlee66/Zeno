@@ -280,6 +280,7 @@ impl Api {
             "/api/runners" => crate::runners::registry::get_api(&self.root),
             "/api/runners/models" => crate::runners::models_api(&self.root, q.opt("runner")),
             "/api/projects/inspect" => Ok(crate::projects::inspect_dir_api(q.get("path"))),
+            "/api/sessions/next_stats" => crate::next_input::stats_api(&self.root),
             "/api/sessions/queue" => crate::sessions::queue::get_api(&self.root, q.get("domain"), q.get("todo_id")),
             "/api/worktrees" => crate::worktrees::api(&self.root, q.get("domain"), q.flag("refresh")),
             "/api/reclaim/log" => match q.int("limit", 50) {
@@ -338,6 +339,7 @@ impl Api {
             "/api/memory/facts" => crate::memory::facts_api(&self.root, q.get("domain"), q.flag("include_archived")),
             "/api/memory/checkup" => crate::memory::checkup_api(&self.root),
             "/api/memory/dreams" => Ok(crate::memory::dream::dreams_api(&self.root, q.get("limit").parse::<usize>().unwrap_or(30))),
+            "/api/memory/habits" => crate::memory::habits::list_api(&self.root),
             "/api/memory/config" => crate::memory::config_api(&self.root),
             "/api/memory/eval" => crate::brain::memory_eval::eval_api(&self.root),
             "/api/notes/config" => crate::notes::config_get_api(&self.root),
@@ -382,6 +384,7 @@ impl Api {
             "/api/schedules" => crate::events::schedules::save_schedules(&self.root, body),
             "/api/coding-loop/config" => crate::verify::settings::save_api(&self.root, body),
             "/api/runners" => self.put(path, body),
+            "/api/runners/plugin/uninstall" => crate::runners::package::uninstall_api(&self.root, body),
             "/api/bot" => crate::bot::save_config_api(&self.root, body),
             "/api/bot/test" => crate::bot::test_push_api(&self.root),
             "/api/evolution/approve" => crate::evolution::approve_api(&self.root, body),
@@ -396,6 +399,7 @@ impl Api {
                 Ok(res)
             }
             "/api/memory/checkup/run" => crate::evolution::checkup_run_api(&self.root),
+            "/api/memory/habits" => crate::memory::habits::edit_api(&self.root, body),
             "/api/memory/config" => crate::memory::config_save_api(&self.root, body),
             "/api/memory/dream/run" => crate::events::dream::run_api(&self.root, body),
             "/api/notes/config" => crate::notes::config_save_api(&self.root, body),

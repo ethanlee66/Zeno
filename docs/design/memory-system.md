@@ -48,6 +48,7 @@
 | 21 | 对话 `full_access` 模式（2026-12-09） | **不做路径限制**：完全访问即主人授权 Zeno 了解全部上下文；§10A 的路径收紧只作用于巡检与非完全访问模式的对话。域隔离在对话中靠"按域注入记忆 + 产出侧 domain_guard"保证 |
 | 22 | 大脑 provider（2026-12-09） | 默认只用 **agy**；claude / codex / opencode / custom 的适配保持可用但不作为优化重点 |
 | 23 | 默认主池并入全局层（2026-12-20，推翻 #5 / #6 中对主池的限制；见 [lightweight-workspaces.md](lightweight-workspaces.md) §3.3 出口三） | 注册表默认域且 `isolation: normal` 的**默认主池**（如 `personal`）**没有单独的域记忆层**：其事实、人物、项目、偏好统一进入全局（通用个人）层——`MEMORY.md` 与全局实体页 `memory/people/*.md`、`memory/projects/*.md`；永不再为主池创建 `memory/domains/<主池>.md`。提议主池作用域（或其别名）= 全局 `memory` 提议；主池的夜间整理向全局出提案（照常受每晚上限与置信度约束）；主池自身的原始记录（微信 / 飞书 / 邮件 / 任务卡，`ev.domain == 主池`）是合法的全局证据，主人接受这些内容进入严格工作区会话也可见；待办工作台（`todo_ade`）会话可提议全局（或本绑定域，不得他域）。一切仍为提议、须主人批准，每条全局提议必过 `domain_guard`（不得含任何严格域标识）。#7 的类型矩阵不变：他人消息只生成人物 / 项目 / 事实 / 承诺，不生成偏好 / 规则；人格与全局决策仍只认主人本人发言。严格工作区不变（保留 `memory/domains/<W>.md`，其整理只写该文件）；严格的默认域与其他非默认 normal 域仍按域文件处理。旧数据（2026-12-21 起不再兼容读取）：`memory/domains/<主池>.md` 及其实体页、归档不再被任何读取路径使用；`zeno-server` 启动时自动合并后删除（同 `zeno-runtime memory-merge-pool --apply`，备份到 `state/backups/memory-merge-pool-<时间>/`），含严格域标识的行按 §10「主池合并」规则转入单一工作区或归档；合并未完成时体检提示"主池旧记忆未读取（待合并）" |
+| 24 | 从待办会话学习主人的操作习惯（2026-12-23；见 [owner-habits.md](owner-habits.md)） | 每晚在事实整理之后，读取主人在待办会话里打的字；同类回应在至少两个会话里出现三次时，**直接成为该工作区的习惯，不用逐条批准**，并自动改写或停用没用的；主人可在记忆页撤销。推广到所有工作区仍须批准（`created_by=habits`）。放宽合并 / 推送 / 发布、改线上、对外发送、价格的一律丢弃。习惯存于 `state/memory/habits.json`，不写入记忆文件。来源为主人本人或拍板的偏好 / 规则在会话里改作「工作约定」，要求照做；其余仍是参考资料。事实整理不读取这些发言 |
 
 ---
 
@@ -60,7 +61,7 @@
 ② 笔记层   memory/domains/<id>.md（每行一条带元数据的事实）         AI 提议 + 主人批准；主人可直改
            memory/archive/<id>.md（归档事实，可检索不注入）
 ① 原始层   inbox/wechat/processed-*.jsonl、<inbox_dir>/feishu/*.jsonl、
-           state/chat_sessions/*.json、state/decisions.json、todos/*.md、
+           state/chat_sessions/*.json、state/runner_sessions/*/messages.jsonl（仅主人打的字，只供习惯学习）、state/decisions.json、todos/*.md、
            state/filter_feedback.jsonl、state/search.db（长期检索）      只读；整理与来源判定的依据
 ```
 
@@ -102,6 +103,7 @@ L1 基础层   util（含下沉后的 redact）· config · domain_guard · brai
 | `checkup.rs` | 确定性体检：过期、重复、无来源、超预算、未知域、陈旧冲突、断链（M7） | M4 |
 | `dream/mod.rs` | 整理编排 + 提示构造：游标、模式（off/shadow/propose）、逐域运行、审计 | M5 |
 | `dream/corpus.rs` | 原始层采集：按域严格过滤，每条证据带稳定 ID、**代码判定的方向**、原文 | M5 |
+| `dream/habits.rs` | 习惯学习：主人在待办会话里的发言 → 偏好 / 规则提议；独立的提示、游标与校验（[owner-habits.md](owner-habits.md)） | 2026-12-23 |
 | `dream/validate.rs` | 校验 LLM 输出：JSON、证据归属、引文子串、来源矩阵、作用域、置信度、限额 | M5 |
 | `eval.rs` | 离线回放评测 | M6 |
 
@@ -161,7 +163,8 @@ memory/
 └── archive/<id>.md         归档事实（入本域检索，不注入）
 state/memory/
 ├── dream_cursor.json       每域上次整理到的时间点
-├── dream_runs.jsonl        整理审计
+├── habits_cursor.json      每域各待办会话已读到的轮次（习惯学习）
+├── dream_runs.jsonl        整理审计（含习惯学习的 `habits` 字段）
 ├── checkup.json            最近一次体检
 └── eval/*.json             离线评测（含固化 fixture）
 config/memory.json          预算、开关、阈值（§8）
@@ -218,7 +221,7 @@ config/memory.json          预算、开关、阈值（§8）
 | `mem:<8hex>` | 稳定行 ID | 创建时生成；主人手写的行缺 ID 时，由 `files.rs` 在下次写该文件或体检时惰性补齐（只加 token，不改正文） |
 | `kind:` | `person` / `project` / `pref` / `rule` / `commit` / `fact` / `conflict` | 必填 |
 | `by:` | `owner` / `decision` / `inbound` / `legacy` | **由代码根据证据判定**（§4.3）；迁移前已有的行一律 `legacy` |
-| `src:` | 证据 ID，可多个：`wx3:` / `om_` / `dec:` / `chat:<session>:<turn>` | 除主人手写外必填 |
+| `src:` | 证据 ID，可多个：`wx3:` / `om_` / `dec:` / `chat:<session>:<turn>` / `sess:<session>:<turn>` | 除主人手写外必填 |
 | `seen:` | 最近一次被证据支持的日期 | 由 `Touch` op 刷新 |
 | `until:` | 到期日 | 过期后不注入，体检提议归档 |
 | `page:` | 归档行原属实体页（`people/<slug>`） | 仅出现在 `archive/<id>.md`；恢复时回到该页（页已不存在则回域文件） |
@@ -283,6 +286,7 @@ pub enum MemoryOp {
 - **作用域**：域提议只接受本域原始记录 + 主人在「全部」视角对话中的发言；全局提议接受主人亲自输入的对话与拍板（按代码判定的方向），以及**默认主池自身的原始记录**（拍板 #23）；不接受任何其他域的微信 / 飞书 / 邮件原文，也不接受 webhook 转入的对话轮。全局 `memory` 走 §4.2 类型矩阵（主池他人消息可生成人物 / 项目 / 事实 / 承诺）；人格（`soul`）与全局决策（`decisions`）仍须至少一条 owner 证据且只含 owner / decision 证据。
 - **证据下限**：任何路径（对话、MCP、夜间整理）的 Append（及整理产生的 Archive）至少要有一条可解析的本作用域证据，否则拒绝。
 - **会话约束**：聚焦域 X 的对话（及绑定域 X 的待办工作台）只能提议到 X 或全局（别名先解析；X 为默认主池时二者同为全局）；agy 对话经 MCP 提议时，聚焦域取 `ZENO_CHAT_SESSION` 对应会话文件（进行中的一轮优先）。webhook 驱动的会话（`hook-*` 或 `inbound_hook` 渠道）无论经内置工具还是 MCP 都不能提议全局目标（memory / decisions / soul）。
+- **待办 / 任务会话**：`sess:<session>:<turn>`，只有主人亲手打的字（`via=owner`）→ owner；点击建议、Zeno 自己写的消息和 agent 的回复都不是证据。只供习惯学习引用；对话与 MCP 提议不能引用。域提议只接受本域会话，全局提议可接受任何域的（拍板 #24）。
 - **拍板**：`decisions.json` 条目 → decision。
 - M3 起 `search.db` 增加 `direction` 列（`out` / `in` / 空；旧库启动时 `ALTER TABLE` 补列并触发一次重建索引），用于按 ID 反查历史证据方向；查不到方向的证据按 `inbound` 处理。`evidence.rs` 直接读原始文件，不依赖 search。
 - 模型输出里自报的 `by:` 一律忽略。
@@ -334,7 +338,7 @@ chat / triage / patrol 共用三段：
   - `off`：不运行；
   - `shadow`：完整运行，只写审计日志，不产生提案（质量存疑时可切回观察）；
   - `propose`（**默认**，拍板 #1）：产出提案。
-- 整理只基于本域原始记录；严格域与其他域的整理**不产生全局提议**。默认主池的整理以全局 `memory`（不含已归属他域的行）与全局实体页为「本域记忆」，向全局出提案（过全局 `domain_guard`，拍板 #23）；游标与审计仍按主池 ID 记录。
+- 整理只基于本域原始记录；严格域与其他域的**事实整理不产生全局提议**（习惯学习可以，拍板 #24）。默认主池的整理以全局 `memory`（不含已归属他域的行）与全局实体页为「本域记忆」，向全局出提案（过全局 `domain_guard`，拍板 #23）；游标与审计仍按主池 ID 记录。
 - **防堆积**：该域已有待审的整理提案时，新 op 合并进该提案（重算哈希，**待审** op 数受上限约束，已决条目不占名额；超出按优先级丢弃，同优先级保留更早的待审 op）；不新建第二个。本次模型产出的新 op 若放不进去，该域游标不前移（审计 `reason=deferred_cap`），证据留到下次重读；窗口仍受 `lookback_days_max` 与语料字数上限约束，不会无限增长。
 
 ### 7.2 流程

@@ -15,6 +15,7 @@ import { getEffortDisplay } from "./ask/engineDisplay";
 import { MarkdownBody } from "./MarkdownBody";
 import { NotePickerPopover } from "./notes/NotePickerPopover";
 import { SaveToObsidianDialog } from "./notes/SaveToObsidianDialog";
+import { stripNextInput } from "./session/nextInput";
 import { formatElapsedClock, resolveToolMeta } from "./sessionDetailHelpers";
 import { Badge, Button, Checkbox, Collapsible, CopyIcon, Input, Skeleton, Tooltip } from "./ui";
 
@@ -54,7 +55,7 @@ export function parseSessionStatus(raw: Record<string, unknown>): LiveSessionSum
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i] as Record<string, unknown>;
     if (str(m?.role)?.toLowerCase() === "user") continue;
-    const text = str(m?.text) ?? str(m?.content) ?? str(m?.summary) ?? "";
+    const text = stripNextInput(str(m?.text) ?? str(m?.content) ?? str(m?.summary) ?? "");
     if (text.trim()) {
       fullText = text.trim();
       latestText = fullText.slice(0, 260);

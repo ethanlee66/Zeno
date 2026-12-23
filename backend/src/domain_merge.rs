@@ -248,7 +248,12 @@ impl Run<'_> {
         let keys: Vec<String> = o.keys().filter(|k| self.is_from(k)).cloned().collect();
         for k in &keys {
             let v = o.shift_remove(k).unwrap();
-            if !o.contains_key(&self.ctx.into) { o.insert(self.ctx.into.clone(), v); }
+            match o.get_mut(&self.ctx.into) {
+                None => { o.insert(self.ctx.into.clone(), v); }
+                // Lists (learned habits) are joined; of two cursors the target's stays.
+                Some(Value::Array(have)) => have.extend(v.as_array().cloned().unwrap_or_default()),
+                Some(_) => {}
+            }
         }
         keys.len()
     }
@@ -1680,7 +1685,7 @@ fn step_state_records(run: &mut Run) -> util::Result<()> {
     // Task groups of every store domain (`all/` = cross-workspace; another workspace's group may link a todo of `from`).
     for e in fs::read_dir(run.path("state/task_groups")).into_iter().flatten().flatten() { files.extend(json_files(&e.path())); }
     for e in fs::read_dir(run.path("state/runner_sessions")).into_iter().flatten().flatten() { files.push(e.path().join("meta.json")); }
-    let keyed = ["state/memory/dream_cursor.json", "state/notes_export.json"];
+    let keyed = ["state/memory/dream_cursor.json", "state/memory/habits_cursor.json", "state/memory/habits.json", "state/notes_export.json"];
     let keyed_ptr = [("state/brain_state.json", "/last_run_by_domain"), ("state/brain_state.json", "/last_event_id_by_domain")];
     let mut changed = vec![];
     for f in files.iter().filter(|f| f.is_file()) {

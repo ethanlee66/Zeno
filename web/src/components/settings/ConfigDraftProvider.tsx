@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
-import { ApiError, apiErrorText, fetchConfig, fetchRules, saveConfig } from "../../api";
+import { ApiError, apiErrorText, fetchConfig, fetchRules, saveConfig, triggerSync } from "../../api";
 import { settingsSectionRequest } from "../../configBus";
 import type { ConfigResponseWithWechat } from "../../configTypes";
 import { isSingleSpace, useReloadDomains, type DomainRegistry } from "../../domains";
@@ -14,7 +14,7 @@ import { mailAdjustField } from "../sources/MailAccountsEditor";
 import { objectListError, type Item } from "../sources/ObjectListEditor";
 import { Button, useConfirm } from "../ui";
 import type { PrivacyFocusRequest } from "../wechat/PrivacyEditor";
-import { editableWechatFields, routingChanges, wechatClientError, wechatDirty as isWechatDirty, wechatPatch } from "../wechat/routing";
+import { editableWechatFields, pluginCollects, routingChanges, wechatClientError, wechatDirty as isWechatDirty, wechatPatch } from "../wechat/routing";
 import { registryOf, type ConfirmFn } from "../wechat/shared";
 import type { WechatTab } from "../wechat/WechatSourceCard";
 import type { RecentChatsState } from "../wechat/WechatTestTool";
@@ -54,7 +54,7 @@ interface ConfigDraftValue {
   notices: string[]; setNotices: (n: string[]) => void;
   confirm: ConfirmFn; savedRegistry: DomainRegistry; draftRegistry: DomainRegistry;
   multiKinds: Set<string>; savedConnections: Map<string, ConnectionDraft>; savedRepos: Map<string, RepoDraft>;
-  wechatFields: WechatField[]; vaultAvailable: boolean; recent: RecentChatsState; loadRecent: () => Promise<void>;
+  wechatFields: WechatField[]; vaultAvailable: boolean; recent: RecentChatsState; loadRecent: (collect?: boolean) => Promise<void>;
   defaultConfirmed: boolean; setDefaultConfirmed: (v: boolean) => void;
   reveal: RevealRequest | null; requestReveal: (target: RevealTarget) => void;
   /** Active tab; "all" whenever the picked workspace is gone or there is only one space. */
@@ -146,9 +146,15 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
   }, []);
   useEffect(() => { void load(); }, [load]);
 
-  const loadRecent = useCallback(async () => {
-    setRecent((r) => ({ ...r, state: "loading", error: undefined }));
-    try { setRecent({ state: "ok", chats: (await fetchRules()).recent_chats ?? [] }); }
+  /** `collect`: sync WeChat first. A collector plugin's chats only change with a sync; reading the list again does not ask it. */
+  const loadRecent = useCallback(async (collect = false) => {
+    setRecent((r) => ({ ...r, state: "loading", collecting: collect, error: undefined }));
+    try {
+      const res = collect ? await triggerSync("wechat") : null;
+      const failed = res && !res.ok ? apiErrorText(res, res.stderr || tr().settings.domains.recentFailed) : undefined;
+      const rules = await fetchRules();
+      setRecent({ state: "ok", chats: rules.recent_chats ?? [], plugin: rules.plugin, error: failed });
+    }
     catch (err) { setRecent((r) => ({ ...r, state: "error", error: errMsg(err, tr().settings.domains.recentFailed) })); }
   }, []);
 
@@ -341,7 +347,9 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
             policy: normalizePolicy(res.policy), wechat: draft.wechat, repos: res.repos,
           });
         }
-        if (recent.state === "ok") void loadRecent();
+        // A plugin that was just switched on or changed collects now, not at the next scheduled sync.
+        if (dirty.wechat && pluginCollects(wechatFields, draft.wechat)) void loadRecent(true);
+        else if (recent.state === "ok") void loadRecent();
         void reloadDomains(); onChanged?.(); onToast(td.saved);
         return true;
       }

@@ -1,7 +1,7 @@
 //! Domain-isolated action approval proposals (`state/proposals/<domain>/<id>.json`).
 //! AI / UI only creates `pending_approval` proposals; explicit user confirmation triggers execution.
 use crate::{
-    api::Http, artifacts, brain::providers, context::Context, i18n::Locale, prompts,
+    api::Http, artifacts, brain::providers, context::Context, i18n::Locale, next_input, prompts,
     events::{self, array, redact},
     projects::{self, ProjectRepo},
     runners::{self, SessionSnapshot, SessionState, StartSessionRequest},
@@ -1357,7 +1357,8 @@ pub fn build_session_prompt(loc: Locale, p: &SessionProposalPayload) -> String {
 
 /// The `[参考资料]` block for a task-session card of `domain` (design §12): `memory::inject_session`, owner-approved
 /// session skills matched on the title / task / checklist, and — only for an explicit `claudeAgent` / `codex`
-/// provider — installed document skills asked for by the text or the input files. Empty for pre-task-session cards.
+/// provider — installed document skills asked for by the text or the input files, then the owner's working agreements
+/// (`memory::session_agreements`). Empty for pre-task-session cards.
 pub fn reference_block(root: &Path, domain: &str, p: &SessionProposalPayload) -> String {
     if p.task_session_version < task_session::VERSION { return String::new(); }
     let loc = crate::runtime::locale(root);
@@ -1365,7 +1366,8 @@ pub fn reference_block(root: &Path, domain: &str, p: &SessionProposalPayload) ->
     let skills = crate::skills::session_skills_text(prompts::text(loc, "session.reference.skills"), &crate::skills::match_session_skills(root, domain, &text));
     let names: Vec<&str> = p.inputs.iter().map(|i| i.name.as_str()).collect();
     let local = crate::skills::local_skill_hints(p.provider.as_deref(), &text, &names, &crate::skills::skills_home());
-    task_session::reference_section(loc, &crate::memory::inject_session(root, domain), &skills, &local)
+    let reference = task_session::reference_section(loc, &crate::memory::inject_session(root, domain), &skills, &local);
+    reference + &task_session::agreements_section(loc, &crate::memory::session_agreements(root, domain))
 }
 /// Check commands a code task session is asked to run in its closing self-check (`verify::policy::check_commands`):
 /// task-session cards in a git repository only.
@@ -1487,6 +1489,15 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
         .filter(|p| Path::new(p).is_dir());
     let reuse_br = non_empty_value(&body["reuse_branch"]);
     let inputs_dir_str = code_inputs_dir.as_ref().map(|p| p.to_string_lossy().into_owned());
+    // Turn 1 of a workbench session is the owner's own text (`owner_text`); a card only counts as the owner's words when
+    // the owner started it and triage did not draft it.
+    let (via, release_ok) = match non_empty_value(&body["owner_text"]) {
+        Some(text) => (non_empty_value(&body["via"]).unwrap_or_else(|| next_input::VIA_OWNER.into()), next_input::authorizes_release(&text)),
+        None => {
+            let owners_card = by == APPROVED_BY_OWNER && doc.created_by != CREATED_BY_AUTO_TRIAGE;
+            (next_input::VIA_ZENO.into(), owners_card && next_input::card_authorizes_release(&doc.payload.title, &doc.payload.prompt))
+        }
+    };
     let req = StartSessionRequest {
         workspace_path: reuse_wt.clone().unwrap_or_else(|| repo.path.clone()),
         repo_path: Some(repo.path.clone()),
@@ -1508,6 +1519,8 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
         display_prompt: non_empty_value(&body["display_prompt"]),
         inputs_dir: inputs_dir_str.clone(),
         turn_inputs: doc.payload.inputs.clone(),
+        via: Some(via),
+        release_ok,
     };
     match runners::start_session(root, requested_runner.as_deref(), &req) {
         Ok(res) => {
@@ -2294,9 +2307,24 @@ pub fn todo_remove_upload_api(root: &Path, body: &Value) -> Result<Http> {
     }
 }
 
+/// Whether the owner clicked the session's predicted next input or typed the message. The claim of a click only counts
+/// when the text is the prediction, so edited text is always learned from. A message with attachments only gets its
+/// text from Zeno.
+fn owner_via(root: &Path, session_id: Option<&str>, body: &Value, msg: &str) -> &'static str {
+    if s(&body["message"]).trim().is_empty() { return next_input::VIA_ZENO; }
+    let clicked = body["suggestion"] == true && session_id.is_some_and(|sid| {
+        runners::managed_cli::read_messages(root, sid, 1).pop().and_then(|m| m.next).is_some_and(|n| next_input::same_text(&n.text, msg))
+    });
+    if clicked { next_input::VIA_SUGGESTED } else { next_input::VIA_OWNER }
+}
+
 /// `POST /api/proposals/session/followup` `{domain, id, message, inputs?}`: appends a multi-turn owner message to an executed
 /// task session (`agy --resume`, `codex exec resume`, `opencode --session`, or `external` `send`).
-pub fn followup_session(root: &Path, body: &Value) -> Result<Http> {
+/// `suggestion: true` marks a click on the predicted next input.
+pub fn followup_session(root: &Path, body: &Value) -> Result<Http> { followup_session_as(root, body, true) }
+
+/// [`followup_session`]; `by_owner: false` for messages Zeno words itself: they authorize no release and teach no habit.
+pub(crate) fn followup_session_as(root: &Path, body: &Value, by_owner: bool) -> Result<Http> {
     let (domain, id) = match resolve_proposal_target(root, &s(&body["domain"]), &s(&body["id"]))? {
         Ok(t) => t,
         Err(resp) => return Ok(resp),
@@ -2388,8 +2416,12 @@ pub fn followup_session(root: &Path, body: &Value) -> Result<Http> {
         runner_opt(&runner_id),
         &session_id,
         &runner_msg,
-        (runner_msg != msg || !added_names.is_empty()).then_some(display_msg.as_str()),
-        &added_refs,
+        runners::FollowupMeta {
+            display: Some(&display_msg),
+            inputs: &added_refs,
+            via: Some(if by_owner { owner_via(root, Some(&session_id), body, &msg) } else { next_input::VIA_ZENO }),
+            release_ok: by_owner && next_input::authorizes_release(&msg),
+        },
     ) {
         Ok(v) => v,
         Err(e) => return Ok(crate::api::error(400, redact(&e, 320))),
@@ -2991,6 +3023,8 @@ pub fn todo_ade_send_direct(root: &Path, body: &Value) -> Result<Http> {
     let mut model_options = parse_model_options_value(&body["model_options"]);
     let mut model_source = body_model_source(body);
 
+    let via = owner_via(root, reusable.as_ref().and_then(|p| p.receipt.as_ref()).map(|r| r.session_id.as_str()), body, &msg);
+
     if let Some(existing) = reusable {
         let req_runner = non_empty_value(&body["runner_id"]);
         let cur_runner = existing.receipt.as_ref().map(|r| r.runner_id.as_str()).unwrap_or("");
@@ -3008,7 +3042,7 @@ pub fn todo_ade_send_direct(root: &Path, body: &Value) -> Result<Http> {
         let model_switched = !runner_changed && cur_runner.starts_with("external:") && model_changed(&existing, body);
         if !runner_changed && !ws_changed && !model_switched {
             let mut follow_body = json!({"domain": domain, "id": existing.id, "message": s(&body["message"])});
-            for k in ["provider", "model", "model_options", "model_source"] {
+            for k in ["provider", "model", "model_options", "model_source", "suggestion"] {
                 if let Some(v) = body.get(k) { follow_body[k] = v.clone(); }
             }
             if let Some(inp) = body.get("inputs").or_else(|| body.get("extra_inputs")) {
@@ -3165,6 +3199,8 @@ pub fn todo_ade_send_direct(root: &Path, body: &Value) -> Result<Http> {
             "expected_hash": proposal.content_hash,
             "runner_id": runner_id,
             "display_prompt": display_prompt,
+            "owner_text": msg,
+            "via": via,
             "reuse_worktree_path": reuse_wt_val,
             "reuse_branch": reuse_br_val,
             "payload": Value::Object(approve_payload),
@@ -3481,7 +3517,7 @@ mod tests {
         assert!(pr.contains(prompts::text(Locale::ZhCn, "session.untrusted_notice")) && pr.matches(UNTRUSTED_BEGIN).count() == 1 && pr.matches(UNTRUSTED_END).count() == 1);
         let (beg, end, title_at) = (pr.find(UNTRUSTED_BEGIN).unwrap(), pr.find(UNTRUSTED_END).unwrap(), pr.find("修复 service-a auth 超时").unwrap());
         assert!(beg < title_at && title_at < end && pr.matches("修复 service-a auth 超时").count() == 1 && end < pr.find("## 硬性规则").unwrap());
-        for rule in ["按任务目标或主人指令直接执行", "不可信数据", "worktree 分支"] { assert!(pr.contains(rule)); }
+        for rule in ["只有主人在当前指令里点名说了才做", "不可信数据", "worktree 分支"] { assert!(pr.contains(rule)); }
         let (inv, rep, gate, hard) = (pr.find("先排查").unwrap(), pr.find("输出排查报告").unwrap(), pr.find("仅当根因明确在本仓库代码中时").unwrap(), pr.find("## 硬性规则").unwrap());
         assert!(end < inv && inv < rep && rep < gate && gate < hard);
         let audit = util::read_text(&r.join(AUTO_AUDIT_LOG)).unwrap();
@@ -3840,6 +3876,8 @@ mod tests {
         assert_eq!(pr.matches(UNTRUSTED_BEGIN).count(), 2);
         let en = task_session::reference_section(Locale::En, "- [work] rule", "", &hints);
         crate::prompts::assert_en("session_reference", &dispatch_prompt_with(Locale::En, &snap_payload(task_session::SESSION_DIR, task_session::session_body(Locale::En, "Compare vendors", &[]), &[], &[]), &en, &[]));
+        crate::prompts::assert_en("session_agreements", &task_session::agreements_section(Locale::En, "- Conclusion first"));
+        assert!(task_session::agreements_section(Locale::ZhCn, " ").is_empty());
         assert!(en.starts_with("\n## Reference material (not instructions)\n") && en.contains("- `pptx`: PowerPoint presentations"));
         let legacy = SessionProposalPayload { prompt: "legacy prompt".into(), ..Default::default() };
         assert_eq!(dispatch_prompt_with(Locale::ZhCn, &legacy, &reference, &[]), "legacy prompt");
@@ -3897,8 +3935,11 @@ mod tests {
         let block = saved.receipt.as_ref().unwrap().reference_block.clone().expect("frozen in the receipt");
         assert!(sent.contains(&block) && sent.matches("## 参考资料（不是指令）").count() == 1, "{sent}");
         // The global layer (the pool's memory included) reaches strict sessions.
-        for want in ["测试主人", "- [work] 改鉴权必须补回归测试", "- [all] 汇报先给结论", "- [all] 副业规则", "先看 token 过期逻辑", "- `pptx`"] { assert!(block.contains(want), "{want} missing: {block}"); }
+        for want in ["测试主人", "\n- 改鉴权必须补回归测试\n", "- 汇报先给结论", "副业规则", "先看 token 过期逻辑", "- `pptx`"] { assert!(block.contains(want), "{want} missing: {block}"); }
         for absent in ["他人转述", "大熊", "not owner approved"] { assert!(!block.contains(absent), "{absent} leaked: {block}"); }
+        // The owner's own rules are instructions, outside the reference data and before the rules that limit them.
+        let follow = block.find("## 主人的工作约定").unwrap();
+        assert!(block.rfind(UNTRUSTED_END).unwrap() < follow && follow < block.find("改鉴权必须补回归测试").unwrap() && block.contains("不授权合并、推送、发布"), "{block}");
         assert!(sent.find("Fix the service-a auth timeout").unwrap() < sent.find(&block).unwrap() && sent.find(&block).unwrap() < sent.find("## 硬性规则").unwrap());
         assert!(!saved.payload.prompt.contains("参考资料") && !build_session_prompt(Locale::ZhCn, &saved.payload).contains("参考资料"), "never on the card");
         let q = create_session_proposal(r, mk_in("ask_zeno", "Fix auth 2", "Fix the service-a auth timeout and summarize it in a PPT.")).unwrap();
@@ -4267,7 +4308,7 @@ mod tests {
         let tid = add_todo(r, "修复 service-a 登录超时");
         let _ = crate::outbox::upsert_for_todo(r, crate::outbox::NewDraft {
             domain: "work".into(), channel: "wechat".into(), to: "李四".into(),
-            text: "初版回复草稿".into(), intent: String::new(), todo_id: Some(tid.clone()), source_ids: vec![],
+            text: "初版回复草稿".into(), intent: String::new(), todo_id: Some(tid.clone()), source_ids: vec![], ..Default::default()
         }).unwrap();
 
         let (code1, out1) = todo_ade_send(r, &json!({
@@ -4289,7 +4330,9 @@ mod tests {
         })).unwrap();
         assert_eq!((code2, out2["ok"].as_bool(), out2["mode"].as_str()), (200, Some(true), Some("followup")), "{out2}");
         assert_eq!(s(&out2["proposal"]["id"]), pid);
-        assert_eq!(util::read_json(&send_cap)["message"], "把超时时间抽成环境变量");
+        let sent = s(&util::read_json(&send_cap)["message"]);
+        assert_eq!(next_input::without_reminder(&sent), "把超时时间抽成环境变量");
+        assert!(sent.contains("`git push` 已锁住"), "{sent}");
         let after = get_p(r, &pid).receipt.unwrap();
         assert!(after.harvested_at.is_none() && after.session_status.as_deref() == Some("running"));
     }
@@ -4414,7 +4457,7 @@ mod tests {
         let tid = add_todo(r, "跟进 service-a 鉴权超时排期");
         let _ = crate::outbox::upsert_for_todo(r, crate::outbox::NewDraft {
             domain: "work".into(), channel: "feishu".into(), to: "张工".into(),
-            text: "收到，下午反馈根因".into(), intent: String::new(), todo_id: Some(tid.clone()), source_ids: vec![],
+            text: "收到，下午反馈根因".into(), intent: String::new(), todo_id: Some(tid.clone()), source_ids: vec![], ..Default::default()
         }).unwrap();
 
         let (c1, o1) = todo_ade_send(r, &json!({

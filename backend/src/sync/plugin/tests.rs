@@ -1,5 +1,5 @@
-use super::{host::{PROTOCOL, STATE_DIR}, install::{APP_DIR, install, installed, uninstall}, package::Package, *};
-use crate::{api::Api, doc_extract::test_zip, sync::{Options, run, wechat::Backfill}, testkit::root_with_domains, wechat_policy};
+use super::{host::{PROTOCOL, STATE_DIR}, install::{APP_DIR, install, installed, uninstall}, *};
+use crate::{api::Api, doc_extract::test_zip, plugin_package::{Kind, Package}, sync::{Options, run, wechat::Backfill}, testkit::root_with_domains, wechat_policy};
 use std::fs;
 use tempfile::TempDir;
 
@@ -243,6 +243,7 @@ fn policy_filters_apply_before_anything_is_written() {
     let (_, page) = crate::wechat_api::get_rules(f.path()).unwrap();
     let chats: Vec<_> = page["recent_chats"].as_array().unwrap().iter().map(|c| (s(&c["chat_name"]), c["denied"] == true, c["mention_only"] == true, s(&c["domain"]))).collect();
     assert_eq!((page["recent_chats_source"].as_str(), chats[0].0.as_str()), (Some("plugin"), "Casino club"));
+    assert_eq!((&page["plugin"]["enabled"], &page["plugin"]["state"]), (&json!(true), &json!("ready")));
     assert!(chats.contains(&("Team".into(), false, false, "work".into())) && chats.contains(&("Noisy".into(), true, true, "personal".into())) && chats.iter().any(|c| c.0 == "Renamed" && c.1), "{chats:?}");
     assert_eq!(chats.len(), 4);
     // The chat setup tool shows an agent only chats whose messages it may see.
@@ -323,6 +324,17 @@ fn failures_keep_the_cursor_and_the_queue_results() {
     let res = f.sync();
     assert_eq!((&res["status"], &res["plugin_state"], &res["queue_new_count"], f.cursor()["cursor"]["n"].as_u64()), (&json!("partial"), &json!("plugin_error"), &json!(1), Some(6)));
     assert!(s(&res["plugin_message"]).contains(&i18n::t(f.path(), "plugin.not_installed", &[])), "{res}");
+}
+
+/// The routing page tells "not synced yet" and "the last sync failed" from "no chats".
+#[test]
+fn the_routing_page_reports_the_last_sync() {
+    let f = Fake::new();
+    let page = || crate::wechat_api::get_rules(f.path()).unwrap().1;
+    assert!(page()["plugin"]["enabled"] == true && page()["plugin"]["state"].is_null() && page()["recent_chats"] == json!([]), "{}", page());
+    f.script("pull", "echo '{\"error\":{\"state\":\"error\",\"message\":\"cannot read\"}}'\n");
+    f.sync();
+    assert_eq!((&page()["plugin"]["state"], &page()["plugin"]["message"]), (&json!("error"), &json!("cannot read")));
 }
 
 #[test]
@@ -469,6 +481,7 @@ fn every_broken_package_is_refused_with_its_reason() {
         ("no JSON", test_zip::build(&[("plugin.json", b"{")], true), "bad_descriptor"), ("no object", test_zip::build(&[("plugin.json", b"[]")], true), "bad_descriptor"),
         ("long plugin.json", patched(json!({"note": "x".repeat(70_000)})), "bad_descriptor"),
         ("protocol", patched(json!({"protocol": "zeno-collector-v2"})), "incompatible"), ("channel", patched(json!({"channel": "mail"})), "incompatible"),
+        ("runner package", patched(json!({"protocol": "zeno-runner-v1", "channel": null})), "is_runner"),
         ("other system", patched(json!({"os": if cfg!(windows) { "linux" } else { "windows" }})), "wrong_system"),
         ("other cpu", patched(json!({"arch": if cfg!(target_arch = "x86_64") { "aarch64" } else { "x86_64" }})), "wrong_system"),
         ("unknown system", patched(json!({"os": "beos"})), "bad_descriptor"), ("no arch", patched(json!({"arch": null})), "bad_descriptor"),
@@ -493,7 +506,7 @@ fn every_broken_package_is_refused_with_its_reason() {
     ];
     let before = tree(r);
     for (what, zip, key) in cases {
-        let got = Package::open(r, &zip).err().unwrap_or_else(|| panic!("{what}: accepted"));
+        let got = Package::open(r, Kind::Collector, &zip).err().unwrap_or_else(|| panic!("{what}: accepted"));
         // The fixed part of the message in front of its first placeholder.
         let raw = i18n::t(r, &format!("plugin.{key}"), &[]);
         assert!(got.starts_with(raw.split('{').next().unwrap()), "{what}: {got}");
@@ -503,8 +516,8 @@ fn every_broken_package_is_refused_with_its_reason() {
     // The size limit counts unpacked bytes, whatever the zip declares.
     let zeros = vec![0u8; 100_000];
     let bomb = package(&[("run.sh", b"x", true), ("zeros", &zeros, false)], json!({}));
-    assert!(bomb.len() < 5_000 && Package::open(r, &bomb).is_ok());
-    assert_eq!(Package::open_capped(r, &bomb, 50_000).err(), Some(i18n::t(r, "plugin.unpacked_too_large", &[])));
+    assert!(bomb.len() < 5_000 && Package::open(r, Kind::Collector, &bomb).is_ok());
+    assert_eq!(Package::open_capped(r, Kind::Collector, &bomb, 50_000).err(), Some(i18n::t(r, "plugin.unpacked_too_large", &[])));
 }
 
 #[test]
@@ -515,14 +528,14 @@ fn repacked_folders_and_macos_extras_are_accepted() {
     files.extend([(".DS_Store", b"x".as_slice(), false), ("._run.sh", b"x", false), ("__MACOSX/._run.sh", b"x", false)]);
     for prefix in ["", "my plugin 2/"] {
         let zip = zipped(prefix, &files, &doc);
-        let pkg = Package::open(root.path(), &zip).unwrap();
+        let pkg = Package::open(root.path(), Kind::Collector, &zip).unwrap();
         assert_eq!(pkg.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["plugin.json", "run.sh"]);
         assert_eq!(pkg.view(), json!({"id": "fake-one", "label": "A B", "version": "0.1", "size": zip.len(), "sha256": util::sha256(&zip, 64)}));
     }
     // Finder puts `__MACOSX` beside the folder.
     let raw = doc.to_string();
     let zip = test_zip::build(&[("p/plugin.json", raw.as_bytes()), ("p/run.sh", SCRIPT[0].1), ("__MACOSX/p/._run.sh", b"x")], false);
-    assert!(Package::open(root.path(), &zip).is_ok());
+    assert!(Package::open(root.path(), Kind::Collector, &zip).is_ok());
 }
 
 #[test]

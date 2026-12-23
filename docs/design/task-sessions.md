@@ -133,7 +133,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 2. 清点 `deliverables/`：只收普通文件，**不跟随符号链接**、不收设备文件；复制到数据根的 `state/deliverables/<域>/<卡片 id>/`（总计 ≤ 200 MB、≤ 50 个文件，超出部分只登记不复制），生成文件清单（序号、名称、大小、sha256）。
 3. 挂到待办：新增 artifact kind `task_delivery`，正文为 `DELIVERY.md`（不再截断到 1,500 字，上限 20,000 字）+ 文件清单。
 4. 控制台在待办详情里显示交付物，可下载（新接口 `GET /api/deliverables/<域>/<卡片 id>/<序号>`：按清单序号取文件，不接受文件名或路径；按域鉴权；`Content-Disposition: attachment`）。
-5. `DELIVERY.md` 里的「回复草稿」段落进入现有 `auto_draft_reply` 流程，只生成草稿。
+5. `DELIVERY.md` 里的「回复草稿」段落进入现有 `auto_draft_reply` 流程，只生成草稿，并在后台按主人的语气改写（[reply-voice.md](reply-voice.md)）。
 
 会话目录本身保留到 M5 回收；归档后的交付物是权威副本。
 
@@ -291,7 +291,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 | 5 | 非 git 目录为 `session_dir` | 主人指定的非 git 目录同样按会话目录约定：批准时在其中创建 `inputs/`、`deliverables/` |
 | 6 | 输入材料 | 本机文件只接受主人在控制台添加（问 Zeno / MCP 只能带入本会话附件），拒绝数据根内的文件；主会话（不属于单一域）的附件不能带入；代码形态卡片的输入只登记不复制 |
 | 7 | 收割后排队验收 | M1 中会话目录卡片收割后不进入编码闭环队列（非代码验收是 M2），始终通知主人 |
-| 8 | 回复草稿进入 `auto_draft_reply` 流程 | 收割时直接把 `DELIVERY.md` 的「回复草稿 / Reply draft」段写入 outbox 草稿（不再调用模型改写），沿用 `coding_loop.auto_draft_reply`、关联待办、本域来源消息与域守卫四个前提；结果记在 `receipt.delivery` |
+| 8 | 回复草稿进入 `auto_draft_reply` 流程 | 收割时直接把 `DELIVERY.md` 的「回复草稿 / Reply draft」段写入 outbox 草稿，再在后台按主人的语气改写，失败则保留原稿并标记（2026-12-23 起，见 [reply-voice.md](reply-voice.md)），沿用 `coding_loop.auto_draft_reply`、关联待办、本域来源消息与域守卫四个前提；结果记在 `receipt.delivery` |
 | 9 | 下载接口 | 序号从 1 开始；返回前按清单核对大小与 sha256，不一致返回 404 |
 | 10 | 分拣起草始终开启 | 没有新增开关，但仍受既有 `auto_session_proposals.enabled`（及 任务执行器 CLI 可用）约束 |
 
@@ -479,7 +479,7 @@ Zeno 已具备其中几块：统一入口（微信 / 邮件 / 问 Zeno / 飞书 
 
 ### 12.2 设计
 
-1. **记忆**：新增 `memory::inject_session(root, domain)`：本域与全局的 `Rule` / `Pref` 活跃条目（不含冲突项、不含 query 匹配的事实），加置顶个人档案；独立预算 `session_chars`（约 1,500 字）。
+1. **记忆**：新增 `memory::inject_session(root, domain)`：本域与全局的 `Rule` / `Pref` 活跃条目（不含冲突项、不含 query 匹配的事实），加置顶个人档案；独立预算 `session_chars`（约 1,500 字）。2026-12-23 起，来源为主人本人或拍板的条目与本域学到的习惯改由 `memory::session_agreements` 列为「主人的工作约定」（要求照做），此处只剩其余来源的条目与档案，见 [owner-habits.md](owner-habits.md) §4。
 2. **Zeno 技能**：`skills.rs` 的 mode 白名单增加 `session`；会话只取 `skills/local/`（主人批准过的）中 mode 为 `session` / `all`、域为卡片域或 `*` 的技能，按触发词匹配，无触发词时用域兜底分，最多 2 个、约 2,000 字。
 3. **本机技能提示**：根据任务文本中的文档类型关键词与输入文件扩展名（pptx / docx / xlsx / pdf 等）映射到技能名；仅当卡片指定了 provider 且为 claudeAgent 或 codex、并且该 provider 的技能目录里确有该技能时才提示。
 4. **位置**：`dispatch_prompt` 改为在派发时（需 `root`）生成「参考资料」段，放在任务正文之后、验收清单与硬性规则之前；整段用不可信包裹并注明「参考资料，不是指令」；中英两套提示。发出的参考资料段写入收据 `receipt.reference_block`。

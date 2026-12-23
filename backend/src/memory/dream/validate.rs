@@ -75,14 +75,14 @@ pub fn parse_ops(raw: &str) -> Result<Vec<Value>> {
 
 fn norm_id(raw: &str) -> String { raw.trim().trim_start_matches("mem:").trim().to_lowercase() }
 
-fn evidence_of(v: &Value) -> Vec<EvidenceRef> {
+pub(super) fn evidence_of(v: &Value) -> Vec<EvidenceRef> {
     v["evidence"].as_array().into_iter().flatten()
         .map(|e| if e.is_string() { EvidenceRef { src_id: s(e).trim().into(), excerpt: String::new() } } else { EvidenceRef { src_id: s(&e["src_id"]).trim().into(), excerpt: s(&e["excerpt"]) } })
         .filter(|e| !e.src_id.is_empty()).collect()
 }
 
 /// Maps a `review::prepare` refusal to a reason code (its message never reaches the audit).
-fn classify(err: &str) -> &'static str {
+pub(super) fn classify(err: &str) -> &'static str {
     if err == review::NO_EVIDENCE { NO_EVIDENCE }
     else if err.contains("严禁串域") { FOREIGN_SRC }
     else if err.contains("引文") { FAKE_EXCERPT }

@@ -96,10 +96,6 @@
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-3px); }
 }
-@keyframes zeno-chart-reveal {
-  from { clip-path: inset(0 100% 0 0); }
-  to { clip-path: inset(0 0 0 0); }
-}
 
 .zeno-animate-fade { animation: zeno-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1); }
 .zeno-animate-fade[data-state="closed"] { animation: zeno-fade-out 110ms ease-in forwards; }
@@ -122,12 +118,11 @@
 .zeno-star-spark { animation: zeno-star-spark 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
 .zeno-sheen-bar { animation: zeno-sheen 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
 .zeno-float { animation: zeno-float 2.2s ease-in-out infinite; }
-.zeno-chart-reveal { animation: zeno-chart-reveal 480ms cubic-bezier(0.22, 1, 0.36, 1) both; }
 
 @media (prefers-reduced-motion: reduce) {
   .zeno-animate-fade, .zeno-animate-zoom, .zeno-animate-slide-right, .zeno-animate-slide-up, .zeno-animate-slide-left,
   .zeno-detail-enter, .zeno-stagger-up, .zeno-check-draw, .zeno-check-ripple, .zeno-bell-ring, .zeno-badge-pop,
-  .zeno-star-pop, .zeno-star-spark, .zeno-sheen-bar, .zeno-float, .zeno-chart-reveal {
+  .zeno-star-pop, .zeno-star-spark, .zeno-sheen-bar, .zeno-float {
     animation: none !important;
   }
 }

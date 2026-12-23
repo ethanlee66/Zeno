@@ -37,9 +37,10 @@ cp inbox/wechat/buckets.example.json ~/ZenoData/inbox/wechat/buckets.json   # �
 每个域一个对象，恰好一个 `is_default: true`（未匹配任何规则的消息归入它）。
 
 - `id` 是待办文件名（`todos/<id>.md`）且参与每条待办的稳定 ID：**一旦投入使用就不要改名**；旧写法、简称一律加到 `aliases`，所有入口（API、MCP、域标签、微信分流规则）都会解析别名。
-- `isolation: "strict"` 的域之间严禁串用内容；`work: true` 的域参与工作类预筛。
+- `isolation: "strict"` 的域之间严禁串用内容；`work: true` 的域按工作消息分拣。
 - `calendar: true`：绑定该域的 AI 运行可只读查询系统日历（`zeno_calendar_events`，macOS）；没有任何域设置时，只有默认域可读。
 - `inbox_dir` 是该域的快照目录（`inbox/<名称>`，不能是 `inbox/wechat`）；`short_label` 用于控制台；`brief_tag`（沿用历史字段名）是该域在 agent 域地图里的标签（`[<brief_tag> · P0-P3]`）。
+- `reply_style`（可选，最多 300 字，可换行）：对该域回复草稿的要求，例如「对领导正式一点」。不填就按你平时发消息的语气写。控制台入口：工作区设置弹窗里的「回复要求」。
 
 用 `backend/target/release/zeno-domains`（加 `--json` 输出机器可读格式）检查结果。
 
@@ -102,7 +103,7 @@ zeno-domains merge --from family --apply        # 先备份，再合并
 "streams": [{"event_key": "im.message.receive_v1", "as": "bot", "enabled": true, "note": "发给机器人的消息"}]
 ```
 
-`event_key` 在同一连接内不能重复；`as` 为 `bot`、`user` 或 `auto`（默认）；条目与连接都启用时才会接收。`feishu-events` 每隔几秒检查一次配置并自行启停，改动后无需重启；把连接移到其他工作区，事件也随之写入新工作区。（以前写在 `config/events.json` 的 `feishu_streams`，见 [MIGRATING.md](../MIGRATING.md)。）
+`event_key` 在同一连接内不能重复；`as` 为 `bot`、`user` 或 `auto`（默认）；条目与连接都启用时才会接收。`feishu-events` 每隔几秒检查一次配置并自行启停，改动后无需重启；把连接移到其他工作区，事件也随之写入新工作区。事件本身不会启动 AI，由[新消息分拣](background-services.md#新消息分拣)决定。飞书只向机器人推送消息事件，你本人的私聊改为每 2 分钟检查一次。（以前写在 `config/events.json` 的 `feishu_streams`，见 [MIGRATING.md](../MIGRATING.md)。）
 
 Token 只放系统凭据库（macOS 钥匙串 / Windows 凭据管理器）或环境变量，配置里只写名字，例如 macOS：
 
@@ -134,7 +135,7 @@ Linux（无钥匙串）使用配置的 `env_var`。
 
 ## 微信队列与分流规则（`inbox/wechat/buckets.json`）
 
-微信消息通过你投递到 `inbox/wechat/queue/` 的文件进入（JSON / JSONL / Markdown / TXT，格式见 [`inbox/wechat/README.md`](../../inbox/wechat/README.md)），下次 `zeno-sync`（或桌面端 Watch）时入库；也可以由采集插件（见下）提供。
+微信消息通过你投递到 `inbox/wechat/queue/` 的文件进入（JSON / JSONL / Markdown / TXT，格式见 [`inbox/wechat/README.md`](../../inbox/wechat/README.md)），下次 `zeno-sync`（或桌面端运行时，文件出现几秒后的新消息分拣）时入库；也可以由采集插件（见下）提供。
 
 ### 采集插件（`wechat.plugin`）
 
@@ -173,7 +174,7 @@ Linux（无钥匙串）使用配置的 `env_var`。
   - 每个工作区：名称 / 颜色 / 别名 / 标签 / 隔离级别 / 默认域、飞书 / GitLab / GitHub / CNB / 邮件采集器，以及属于该域的微信分流规则。
   - 保存前会列出归属将改变的会话。域 `id` 与收件目录建好后只读；仍有待办、采集器或近期消息的域不能删；被引用的别名不能删；切换默认域需二次确认。
 - **AI 引擎**：运行模式（本地 CLI / 通用 Webhook / 暂停）、自动探测本机 CLI（Claude Code / Codex / Antigravity / OpenCode 等）、模型、推理深度、权限模式、合并窗口与超时，一键只读连通测试与近期调度日志。
-- **运行状态**：后台任务、预筛兜底、日志；桌面端里还有开机自启、托盘等设置。
+- **运行状态**：后台任务、新消息分拣、兜底预检、日志；桌面端里还有开机自启、托盘等设置。
 - **语言**：`zh-CN` 或 `en`，存为 `config/runtime.json` 的 `locale`（留空自动识别：已有中文待办 → `zh-CN`，否则跟随系统，再否则 `en`）。影响控制台、桌面端菜单、通知、飞书卡片，以及新建待办文件的标题。
 
 ## 运行参数（`config/runtime.json`）

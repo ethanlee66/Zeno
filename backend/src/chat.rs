@@ -4493,7 +4493,7 @@ mod tests {
         assert_eq!(history_window(&[record("user", &"问".repeat(5000)), record("assistant", &"答".repeat(5000))], 8, HISTORY_MIN_CHARS, HISTORY_MSG_MAX_CHARS).len(), 2);
 
         for (id, at) in [("od_00000000000000aa", "2000-01-01T00:00:00+00:00"), ("od_00000000000000bb", "2999-01-01T00:00:00+00:00")] {
-            util::write_json(&r.join("state/outbox/personal").join(format!("{id}.json")), &json!(crate::outbox::Draft { id: id.into(), domain: "personal".into(), channel: "wechat".into(), to: "朋友".into(), text: "周六见".into(), intent: String::new(), todo_id: None, source_ids: vec![], status: "draft".into(), created_at: at.into(), updated_at: at.into() })).unwrap();
+            util::write_json(&r.join("state/outbox/personal").join(format!("{id}.json")), &json!(crate::outbox::Draft { id: id.into(), domain: "personal".into(), channel: "wechat".into(), to: "朋友".into(), text: "周六见".into(), intent: String::new(), todo_id: None, source_ids: vec![], status: "draft".into(), created_at: at.into(), updated_at: at.into(), voice: None, unvoiced: false })).unwrap();
         }
         let (fake, log) = write_logging_stub(r, "ok");
         write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": fake}));

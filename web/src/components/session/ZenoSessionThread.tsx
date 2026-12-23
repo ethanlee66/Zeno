@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openSessionExternal } from "../../api";
 import { useT } from "../../i18n";
 import { bareToolName } from "../../legacy";
-import type { SessionMessageItem } from "../../sessionDetailTypes";
+import type { SessionMessageItem, SessionNextInput } from "../../sessionDetailTypes";
 import type { ActionProposal, ChatThoughtRecord, ChatToolRecord, DomainId, RunnerSummary } from "../../types";
 import { errMsg } from "../../utils/common";
 import { previewItemsFromTaskInputs } from "../../utils/filePreviewBus";
@@ -12,6 +12,7 @@ import { buildTurnGroups, type TimelineNoteItem, type TimelineToolStep } from ".
 import { TaskDeliveryPanel } from "../TaskSessionSections";
 import { isSessionStateActive, useSessionDetailStream } from "../useSessionDetailStream";
 import { cleanOwnerPrompt, formatRunnerShort, stripAttachmentDisplayTag } from "./draftExtract";
+import { lastNextInput, stripNextInput } from "./nextInput";
 import { SessionTurnRow } from "./SessionTurnRow";
 import type { SessionTurnItem } from "./sessionTypes";
 
@@ -24,6 +25,7 @@ interface SessionSegmentStreamProps {
   onMessageId?: (id: string) => void;
   onActiveChange?: (active: boolean) => void;
   onLiveBranchChange?: (branch: string) => void;
+  onNextInputChange?: (proposalId: string, next: SessionNextInput | null) => void;
   onTurnSettled?: () => void;
   onDraftSaved?: () => void;
   onApplyDraft?: (text: string) => Promise<void> | void;
@@ -39,6 +41,7 @@ function SessionSegmentStream({
   onMessageId,
   onActiveChange,
   onLiveBranchChange,
+  onNextInputChange,
   onTurnSettled,
   onDraftSaved,
   onApplyDraft,
@@ -223,7 +226,7 @@ function SessionSegmentStream({
       list.push({
         turn: turnNum,
         userText,
-        assistantText: asstMsg?.text || textNotes || fallbackSummary,
+        assistantText: stripNextInput(asstMsg?.text || "") || textNotes || stripNextInput(fallbackSummary),
         toolCalls,
         thoughts: thoughts.length > 0 ? thoughts : undefined,
         previewItems,
@@ -251,10 +254,12 @@ function SessionSegmentStream({
   ]);
 
   const liveBranch = stream.snapshot?.branch || proposal.receipt?.branch || "";
+  const nextInput = lastNextInput(messages);
   useEffect(() => {
     if (!isLatestProposal) return;
     onLiveBranchChange?.(liveBranch);
-  }, [isLatestProposal, liveBranch, onLiveBranchChange]);
+    onNextInputChange?.(proposal.id, nextInput);
+  }, [isLatestProposal, liveBranch, nextInput, onLiveBranchChange, onNextInputChange, proposal.id]);
 
   const branchOrWorkspace = liveBranch
     || (proposal.payload.workspace_kind !== "session_dir" ? proposal.payload.repo_name : "")
@@ -339,6 +344,7 @@ export interface ZenoSessionThreadProps {
   onMessageId?: (id: string) => void;
   onActiveChange?: (active: boolean) => void;
   onLiveBranchChange?: (branch: string) => void;
+  onNextInputChange?: (proposalId: string, next: SessionNextInput | null) => void;
   onTurnSettled?: () => void;
   onDraftSaved?: () => void;
   onApplyDraft?: (text: string) => Promise<void> | void;
@@ -353,6 +359,7 @@ export function ZenoSessionThread({
   onMessageId,
   onActiveChange,
   onLiveBranchChange,
+  onNextInputChange,
   onTurnSettled,
   onDraftSaved,
   onApplyDraft,
@@ -389,6 +396,7 @@ export function ZenoSessionThread({
             onMessageId={onMessageId}
             onActiveChange={isLatest ? handleLatestActive : undefined}
             onLiveBranchChange={isLatest ? onLiveBranchChange : undefined}
+            onNextInputChange={isLatest ? onNextInputChange : undefined}
             onTurnSettled={isLatest ? onTurnSettled : undefined}
             onDraftSaved={onDraftSaved}
             onApplyDraft={onApplyDraft}

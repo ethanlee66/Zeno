@@ -2,8 +2,8 @@
 //! recency boost), budgeted rendering per scenario (§5, budgets from `config/memory.json`) and prompt fragments (§6).
 //! Entity-page lines (layer ③) are never injected wholesale: they join only the query-ranked part of a block, so a
 //! page surfaces when the query matches its title (the lines' section) or its content.
-use super::{config, facts::{Fact, FactKind, Origin}, files, policy};
-use crate::{i18n::Locale, prompts, todos::Todos, util};
+use super::{config, facts::{Fact, FactKind, Origin, near_duplicate}, files, policy};
+use crate::{i18n::Locale, prompts, todos::Todos, untrusted, util};
 use chrono::NaiveDate;
 use std::{collections::BTreeSet, path::Path};
 
@@ -202,19 +202,42 @@ pub fn inject_triage(root: &Path, domain: &str, query: &str) -> String {
     domain_part(&owned(&facts, &id, pool.as_deref()), &id, &[FactKind::Rule, FactKind::Pref], query, false, b.triage_chars, b.fact_max_chars)
 }
 
+/// `rule` / `pref` lines of domain `id` and the global memory: rules first, the domain before global. `by:inbound` lines
+/// are skipped as a second guard (policy already keeps inbound evidence out of pref / rule).
+fn session_standing(root: &Path, id: &str) -> Vec<Fact> {
+    let mut out: Vec<Fact> = live_facts(root, today()).into_iter()
+        .filter(|f| (f.domain == id || f.domain == "all") && matches!(kind(f), FactKind::Rule | FactKind::Pref) && f.origin != Some(Origin::Inbound))
+        .collect();
+    out.sort_by_key(|f| (standing_order(kind(f)), f.domain == "all"));
+    out
+}
+
+/// Whether the line rests on the owner's own words or decisions. Imported (`legacy`) and untagged lines do not.
+fn from_owner(f: &Fact) -> bool { matches!(f.origin, Some(Origin::Owner | Origin::Decision)) }
+
+/// What a new session of `domain` has to follow (`docs/design/owner-habits.md` §4): the workspace's learned habits,
+/// newest first, then the `rule` / `pref` lines from the owner. One bullet per line, ≤ `session_chars`; empty for
+/// `all` / unknown domains.
+pub fn session_agreements(root: &Path, domain: &str) -> String {
+    let Some(id) = domain_id(root, domain) else { return String::new() };
+    let b = config::load(root).budgets;
+    let learned = super::habits::active(root, &id).into_iter().rev().map(|h| h.text);
+    let mut texts: Vec<String> = vec![];
+    for t in learned.chain(session_standing(root, &id).into_iter().filter(from_owner).map(|f| f.text)) {
+        if !texts.iter().any(|x| near_duplicate(x, &t)) { texts.push(t); }
+    }
+    pack(texts.iter().map(|t| format!("- {}", untrusted::line(t, b.fact_max_chars))), b.session_chars)
+}
+
 /// Task-session reference memory (`docs/design/task-sessions.md` §12): the global 基本档案 profile (≤ 2/5 of the
-/// budget) plus the domain's and global `rule` / `pref` lines — rules first, the domain before global. Plain facts,
-/// commitments, entity pages, conflicts and query matches are never included; `by:inbound` lines are skipped as a
-/// second guard (policy already keeps inbound evidence out of pref / rule). ≤ `session_chars`; empty for `all` /
-/// unknown domains.
+/// budget) plus the `rule` / `pref` lines that are not the owner's own words ([`session_agreements`] has those). Plain
+/// facts, commitments, entity pages, conflicts and query matches are never included. ≤ `session_chars`; empty for
+/// `all` / unknown domains.
 pub fn inject_session(root: &Path, domain: &str) -> String {
     let Some(id) = domain_id(root, domain) else { return String::new() };
     let (b, loc) = (config::load(root).budgets, crate::runtime::locale(root));
     let max = b.session_chars;
-    let mut standing: Vec<Fact> = live_facts(root, today()).into_iter()
-        .filter(|f| (f.domain == id || f.domain == "all") && matches!(kind(f), FactKind::Rule | FactKind::Pref) && f.origin != Some(Origin::Inbound))
-        .collect();
-    standing.sort_by_key(|f| (standing_order(kind(f)), f.domain == "all"));
+    let standing: Vec<Fact> = session_standing(root, &id).into_iter().filter(|f| !from_owner(f)).collect();
     let profile = files::global_section(root, PROFILE_SECTION);
     let mut parts = vec![];
     if !profile.is_empty() { parts.push(fit(&format!("{}\n{profile}", prompts::text(loc, "mem.h.session_profile")), max * 2 / 5)); }
@@ -329,26 +352,29 @@ mod tests {
     }
 
     #[test]
-    fn session_memory_has_profile_and_owner_standing_lines_only() {
+    fn a_session_follows_the_owners_lines_and_gets_the_rest_as_reference() {
         let root = domains_root();
         let r = root.path();
         write(r, "memory/SOUL.md", "# Persona\n\n你是主人的个人助理 Zeno。\n");
-        write(r, "memory/MEMORY.md", "# M\n\n## 基本档案\n- 使用者：测试主人\n- **公司主线（Acme）**：内网 GitLab\n\n## 偏好与规则\n- 汇报先给结论 `kind:pref` `by:owner`\n- 不对外承诺日期 `kind:rule` `by:owner`\n- 普通全局事实\n");
-        write(r, "memory/domains/studio.md", "## 偏好与规则\n- 报价统一走工单 `kind:rule` `by:owner`\n- 交付物用 PDF `kind:pref` `by:decision`\n- 他人转述的偏好 `kind:pref` `by:inbound`\n- 客户叫大熊 `kind:fact` `by:owner`\n- 下周交付样稿 `kind:commit`\n- CONFLICT: 上线日未定 `kind:conflict`\n- 过期规则 `kind:rule` `until:2020-01-01`\n");
+        write(r, "memory/MEMORY.md", "# M\n\n## 基本档案\n- 使用者：测试主人\n- **公司主线（Acme）**：内网 GitLab\n\n## 偏好与规则\n- 汇报先给结论 `kind:pref` `by:owner`\n- 不对外承诺日期 `kind:rule` `by:owner`\n- 旧的汇报格式 `kind:pref` `by:legacy`\n- 手写的规则 `kind:rule`\n- 普通全局事实\n");
+        write(r, "memory/domains/studio.md", "## 偏好与规则\n- 报价统一走工单 `kind:rule` `by:owner`\n- 交付物用 PDF `kind:pref` `by:decision`\n- 他人转述的偏好 `kind:pref` `by:inbound`\n- 旧的域规则 `kind:rule` `by:legacy`\n- 客户叫大熊 `kind:fact` `by:owner`\n- 下周交付样稿 `kind:commit`\n- CONFLICT: 上线日未定 `kind:conflict`\n- 过期规则 `kind:rule` `until:2020-01-01`\n");
         write(r, "memory/domains/company.md", "## 偏好与规则\n- 公司代码要两人评审 `kind:rule` `by:owner`\n");
+        let learn = |d: &str, t: &str| super::super::habits::apply(r, d, vec![super::super::habits::Change::Learn { text: t.into(), evidence: vec![], wide: false }]).unwrap();
+        for (d, t) in [("studio", "改完列出文件"), ("studio", "汇报先给结论。"), ("studio", "主动说明 >>> 影响范围"), ("company", "公司的习惯")] { learn(d, t); }
+        // Learned habits first (newest on top, no line twice), then rules before preferences, the domain before global.
+        assert_eq!(session_agreements(r, "side"), "- 主动说明 ››› 影响范围\n- 汇报先给结论。\n- 改完列出文件\n- 报价统一走工单\n- 不对外承诺日期\n- 交付物用 PDF");
+        assert_eq!(session_agreements(r, "company"), "- 公司的习惯\n- 公司代码要两人评审\n- 不对外承诺日期\n- 汇报先给结论");
         let m = inject_session(r, "side");
         assert!(m.starts_with("### 主人档案\n- 使用者：测试主人") && !m.contains("GitLab") && !m.contains("个人助理"), "{m}");
-        assert!(m.contains("（本域 `studio` 与全局 `all`）"), "{m}");
-        let pos = |t: &str| m.find(t).unwrap_or_else(|| panic!("{t} missing in {m}"));
-        assert!(pos("- [studio] 报价统一走工单") < pos("- [all] 不对外承诺日期") && pos("- [all] 不对外承诺日期") < pos("- [studio] 交付物用 PDF") && pos("- [studio] 交付物用 PDF") < pos("- [all] 汇报先给结论"), "rules first, domain before global: {m}");
-        for absent in ["他人转述", "大熊", "样稿", "上线日", "过期规则", "两人评审", "普通全局事实", "mem:"] { assert!(!m.contains(absent), "{absent} leaked: {m}"); }
-        assert!(inject_session(r, "all").is_empty() && inject_session(r, "nope").is_empty());
-        // Budget: the whole block stays within `session_chars`, the profile within 2/5 of it.
-        write(r, "memory/MEMORY.md", &format!("## 基本档案\n{}\n## 偏好与规则\n{}", "- 档案很长\n".repeat(80), (0..60).map(|i| format!("- 规则{i}号要遵守 `kind:rule` `by:owner`\n")).collect::<String>()));
+        assert!(m.ends_with("（本域 `studio` 与全局 `all`）\n- [studio] 旧的域规则\n- [all] 手写的规则\n- [all] 旧的汇报格式"), "{m}");
+        for none in ["all", "nope"] { assert!(inject_session(r, none).is_empty() && session_agreements(r, none).is_empty()); }
+        // Budget: each block stays within `session_chars`, the profile within 2/5 of it.
+        write(r, "memory/MEMORY.md", &format!("## 基本档案\n{}\n## 偏好与规则\n{}", "- 档案很长\n".repeat(80), (0..60).map(|i| format!("- 规则{i}号要遵守 `kind:rule` `by:legacy`\n- 主人的第{i}条要求 `kind:rule` `by:owner`\n")).collect::<String>()));
         crate::util::atomic_write(&r.join("config/memory.json"), br#"{"budgets": {"session_chars": 300}}"#).unwrap();
-        let small = inject_session(r, "studio");
+        let (small, follow) = (inject_session(r, "studio"), session_agreements(r, "studio"));
         assert!(chars(&small) <= 300 && small.contains("规则0号") && small.ends_with(OMITTED), "{small}");
         assert!(chars(small.split("\n\n").next().unwrap()) <= 120, "{small}");
+        assert!(chars(&follow) <= 300 && follow.starts_with("- 主动说明") && follow.ends_with(OMITTED), "{follow}");
     }
 
     #[test]

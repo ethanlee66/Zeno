@@ -37,9 +37,10 @@ Services started by the desktop app or the backend get `ZENO_ROOT` and the backe
 One object per domain; exactly one has `is_default: true` (messages that match no rule land there).
 
 - `id` is the todo file stem (`todos/<id>.md`) and part of every todo's stable ID: **never rename it once in use**. Put old spellings and short names in `aliases`; every entry point (API, MCP, domain tags, WeChat routing rules) resolves aliases.
-- `isolation: "strict"` domains never share content with each other; `work: true` domains take part in work-type prescreening.
+- `isolation: "strict"` domains never share content with each other; `work: true` domains are triaged as work messages.
 - `calendar: true` lets AI runs bound to that domain read the system calendar (`zeno_calendar_events`, macOS). When no domain sets it, only the default domain may.
 - `inbox_dir` is the domain's snapshot directory (`inbox/<name>`, never `inbox/wechat`); `short_label` is used in the console; `brief_tag` (kept under its historical name) is the domain's tag in the agent domain map (`[<brief_tag> · P0-P3]`).
+- `reply_style` (optional, up to 300 characters, line breaks allowed) is your requirement for reply drafts in this domain, e.g. "a bit more formal with managers". Leave it out and drafts follow the tone of messages you sent. In the console: **Reply requirement** in the workspace's settings dialog.
 
 Check the result with `backend/target/release/zeno-domains` (add `--json` for machine output).
 
@@ -108,7 +109,7 @@ Every collector is a **connection** in the `connections` list, bound to a domain
 "streams": [{"event_key": "im.message.receive_v1", "as": "bot", "enabled": true, "note": "messages to the bot"}]
 ```
 
-`event_key` is unique within the connection, `as` is `bot`, `user` or `auto` (default), and an entry runs only while both it and the connection are enabled. `feishu-events` checks the configuration every few seconds and starts or stops streams by itself, so no restart is needed after a change; moving the connection to another workspace moves its events with it. (Before, they were `feishu_streams` in `config/events.json`; see [MIGRATING.md](MIGRATING.md).)
+`event_key` is unique within the connection, `as` is `bot`, `user` or `auto` (default), and an entry runs only while both it and the connection are enabled. `feishu-events` checks the configuration every few seconds and starts or stops streams by itself, so no restart is needed after a change; moving the connection to another workspace moves its events with it. Events never start the AI by themselves: [new message triage](background-services.md#new-message-triage) decides. Feishu sends message events only to bots, so your own private chats are checked every 2 minutes instead. (Before, they were `feishu_streams` in `config/events.json`; see [MIGRATING.md](MIGRATING.md).)
 
 Tokens only ever go into the system credential store (macOS Keychain / Windows Credential Manager) or an environment variable; the config holds the name. For example on macOS:
 
@@ -140,7 +141,7 @@ The code repositories and folders each workspace works in. Task cards and sessio
 
 ## WeChat queue and routing (`inbox/wechat/buckets.json`)
 
-WeChat messages arrive as files you drop into `inbox/wechat/queue/` (JSON / JSONL / Markdown / TXT; format in [`inbox/wechat/README.md`](../inbox/wechat/README.md)). The next `zeno-sync` (or the desktop app's Watch) ingests them. A collector plugin (below) can supply them as well.
+WeChat messages arrive as files you drop into `inbox/wechat/queue/` (JSON / JSONL / Markdown / TXT; format in [`inbox/wechat/README.md`](../inbox/wechat/README.md)). The next `zeno-sync` (or new message triage, seconds after a file appears while the desktop app runs) ingests them. A collector plugin (below) can supply them as well.
 
 ### Collector plugin (`wechat.plugin`)
 
@@ -179,7 +180,7 @@ Saves carry a version for conflict detection, back up to `state/backups/` first,
   - Per workspace: name, color, aliases, tag, isolation, default flag, Feishu / GitLab / GitHub / CNB / mail collectors, and the domain's WeChat routing rules.
   - Before saving you see which chats would move between domains. Domain `id` and inbox dir are read-only once created; domains that still have todos, collectors or recent messages cannot be deleted; aliases in use cannot be removed; switching the default domain asks twice.
 - **AI engine** — mode (local CLI / webhook / paused), auto-detected CLIs (Claude Code, Codex, Antigravity, OpenCode …), model, effort, permission mode, coalescing window and timeout, a read-only connectivity test, and recent dispatch logs.
-- **Status** — background jobs, prescreen fallback, logs; in the desktop app also launch-at-login and tray options.
+- **Status** — background jobs, new message triage, catch-up check, logs; in the desktop app also launch-at-login and tray options.
 - **Language** — `zh-CN` or `en`, stored as `locale` in `config/runtime.json` (empty = auto: existing Chinese todos → `zh-CN`, else system locale, else `en`). It affects the console, desktop menus, notifications, Feishu cards, and the headings of newly created todo files.
 
 ## Runtime (`config/runtime.json`)

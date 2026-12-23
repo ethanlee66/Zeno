@@ -307,6 +307,10 @@ const ask = {
     source: (ids: string) => `Source ${ids}`,
     discardFailed: "Failed to discard draft",
     discard: "Discard",
+    voicePerson: (chat: string, n: number) => `Tone based on ${n} of your exchanges in "${chat}"`,
+    voiceMixed: (chat: string, n: number) => `Tone based on ${n} of your exchanges in "${chat}" and other chats`,
+    voiceWorkspace: (n: number) => `Tone based on ${n} of your exchanges in this workspace`,
+    unvoiced: "Couldn't rewrite this in your tone; this is the AI's own draft",
   },
   engine: {
     effortDesc: {

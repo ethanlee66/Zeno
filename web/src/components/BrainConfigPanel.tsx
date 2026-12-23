@@ -18,6 +18,7 @@ import {
   normalizeChatPermissionMode, type RunsFilter,
 } from "./BrainConfigSections";
 import { CollapsibleSection, LabeledField, StatusDot } from "./FormBits";
+import { SettingsTabBar } from "./settings/SettingsTabBar";
 import { Badge, Button, Input, SegmentedControl, Skeleton, Textarea, Tooltip } from "./ui";
 
 type BrainPanelTab = "engine" | "fast" | "runs";
@@ -254,7 +255,7 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <SettingsTabBar tab={tab}>
         <SegmentedControl
           size="md"
           value={tab}
@@ -312,7 +313,7 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
             </Button>
           )}
         </div>
-      </div>
+      </SettingsTabBar>
 
       {tab === "engine" && (
         <div className="space-y-4">

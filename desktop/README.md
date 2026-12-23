@@ -8,8 +8,7 @@ Wraps the Zeno console in a tray app and **replaces launchd** as the supervisor 
 |---|---|---|
 | Web console | native Rust HTTP server `zeno-server`, default `127.0.0.1:3721` | always on, restarted with exponential backoff |
 | Feishu event stream | `zeno-event-router` subscribed to Feishu WebSocket events (and the optional Feishu bot) | always on when configured |
-| Prescreen | local-rule WeChat / Feishu prescreen; wakes the AI engine from `config/brain.json` (local CLI by default) only on a hit | every N minutes (`triage_prescreen.interval_minutes` in `config/events.json`, default 30, minimum 5) |
-| Watch | runs `--mode watch` when new files appear in `inbox/wechat/queue/` | file change |
+| New message triage | `zeno-event-router --mode tick`: syncs the sources that are due and wakes the AI engine from `config/brain.json` only when messages need it ([timing](../docs/background-services.md#new-message-triage)) | every 30 seconds, and 5 seconds after a WeChat file or `inbox/wechat/queue/` changes (at least 15 seconds apart); off with `triage_prescreen.enabled: false` in `config/events.json` |
 | Catch-up | summarizes the day's deltas, wakes the AI engine if needed | weekdays 12:30 and 18:30 |
 | Reminders | `due:` reminders | every N minutes (`schedules.reminders` in `config/events.json`, default 2, at most 10) |
 | Housekeeping | deterministic, no model call: archives completed todos older than 3 days, proposes recurring-rule hints, weekly memory checkup (when `checkup.weekly` is on), search index sync | daily 23:00 (fixed) |
@@ -20,7 +19,7 @@ Child processes receive `ZENO_SUPERVISOR_URL` / `ZENO_SUPERVISOR_TOKEN` and talk
 ## Window and tray
 
 - Global shortcut: `⌘⇧J` (Windows / Linux: `Ctrl+Shift+J`); `⌘,` opens Settings.
-- Tray menu: status (PID) of each background service, open console, quick note, sync all channels now, run prescreen now, restart the Feishu event stream, launch at login, release window memory when hidden, open the log / workspace folders.
+- Tray menu: status (PID) of each background service, open console, quick note, sync all channels now, triage new messages now, restart the Feishu event stream, launch at login, release window memory when hidden, open the log / workspace folders.
 - The console's **Settings → Status** also offers launch at login, hide to tray on close, test notification, and open log / working directories.
 - After the window has been hidden for a while, the renderer is released to save memory (`releaseWindowOnHide`).
 

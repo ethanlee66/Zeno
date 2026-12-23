@@ -26,7 +26,7 @@ const sources = {
   assignDone: (chat: string, to: string) => `Added to draft: ${chat} → ${to} (remember to save)`,
   events: {
     title: "Realtime events",
-    hint: "These events trigger processing immediately and always follow this connection's space.",
+    hint: "These events are received as they happen; new message triage decides whether the AI needs to look. They always follow this connection's space.",
     paused: "The connection is off, so realtime events are paused.",
     names: {
       "im.message.receive_v1": "Message received",

@@ -609,7 +609,7 @@ pub fn send_back_api(root: &Path, body: &Value) -> Result<Http> {
             } else {
                 format!("主人发回返工：{note}")
             };
-            proposals::followup_session(root, &json!({"domain": domain, "id": card.id, "message": msg}))?
+            proposals::followup_session_as(root, &json!({"domain": domain, "id": card.id, "message": msg}), false)?
         }
         "manual" => {
             let p = stop_card(root, &domain, &card.id)?.or_else(|| proposals::read_proposal(root, &domain, &card.id).ok().flatten());

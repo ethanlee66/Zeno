@@ -1,4 +1,4 @@
-// Settings → 运行状态 (StatusPanel): daemons, prescreen / catch-up, mail & Feishu status, schedules, desktop, logs.
+// Settings → 运行状态 (StatusPanel): daemons, new message triage / catch-up, mail & Feishu status, schedules, desktop, logs.
 const status = {
   rhythm: {
     reminders: { title: "到期提醒", run: "立即检查", done: "到期提醒检查完成" },
@@ -14,9 +14,9 @@ const status = {
     failed: "同步失败",
     failedStale: "失败 · 过期",
   },
-  prescreenDryOutput: "预筛试跑输出",
+  prescreenDryOutput: "分拣试跑输出",
   triageOutput: "AI 分拣输出",
-  prescreenDryDone: "预筛试跑完成",
+  prescreenDryDone: "分拣试跑完成",
   triageBusy: "本地 AI 分拣已在运行中，请稍候",
   triageStarted: (provider: string) => `已启动本地 AI 分拣（${provider}），完成后自动更新`,
   triageTriggered: "已触发 AI 分拣，稍后刷新查看新待办",
@@ -67,10 +67,11 @@ const status = {
   daemonLastExit: (code: string) => `上次退出 ${code}`,
   goBrain: "点击前往 AI 引擎配置",
   brainRunning: (label: string) => `运行中 · ${label}`,
-  prescreenTitle: (mail: boolean) => `30 分钟微信 / 飞书${mail ? " / 邮件" : ""} 预筛`,
+  prescreenTitle: "新消息分拣",
+  prescreenHint: (minutes: number) => `私聊和 @ 你约 2–5 分钟，普通群聊最多 ${minutes} 分钟`,
   last: (time: string, result: string) => `上次：${time} · ${result}`,
   pending: "待运行",
-  dryPrescreen: "试跑预筛",
+  dryPrescreen: "试跑分拣",
   catchupTitle: "工作日 12:30 / 18:30 兜底",
   dryRun: "试跑",
   runNow: "立即执行",
@@ -143,8 +144,8 @@ const status = {
       wecom_out: "企微事件流输出 (launchd-wecom.out.log)",
       feishu_bot_err: "飞书 Bot 错误 (launchd-feishu-bot.err.log)",
       feishu_bot_out: "飞书 Bot 输出 (launchd-feishu-bot.out.log)",
-      prescreen_err: "预筛任务错误 (launchd-prescreen.err.log)",
-      prescreen_out: "预筛任务输出 (launchd-prescreen.out.log)",
+      prescreen_err: "新消息分拣错误 (launchd-prescreen.err.log)",
+      prescreen_out: "新消息分拣输出 (launchd-prescreen.out.log)",
       catchup_err: "兜底任务错误 (launchd-catchup.err.log)",
       catchup_out: "兜底任务输出 (launchd-catchup.out.log)",
       reminders_err: "到期提醒错误 (launchd-reminders.err.log)",

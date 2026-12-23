@@ -7,7 +7,7 @@ const domains = {
   idTooltip: "The id is part of every to-do ID; renaming it orphans existing to-dos. Add an alias if you need another name.",
   fieldLabels: {
     id: "id", label: "Name", short_label: "Short name", brief_tag: "Tag", aliases: "Aliases",
-    color: "Color", inbox_dir: "Inbox folder", isolation: "Isolation", work: "Work", calendar: "System calendar", is_default: "Default workspace", description: "Description",
+    color: "Color", inbox_dir: "Inbox folder", isolation: "Isolation", work: "Work", calendar: "System calendar", is_default: "Default workspace", description: "Description", reply_style: "Reply requirement",
   } as Record<string, string>,
   wechatFieldLabels: {
     chat_keywords: "Chat keywords", content_keywords: "Content keywords", scoped_rules: "Combined rules",
@@ -137,6 +137,9 @@ const domains = {
     descLabel: "Description",
     descTip: "AI triage and routing take this description into account.",
     descPlaceholder: "Which channels and work this workspace covers (used by AI triage)",
+    replyStyle: "Reply requirement",
+    replyStyleHint: "Drafts written to other people follow this, e.g. more formal with managers. Leave empty to use your usual tone",
+    replyStylePlaceholder: "e.g. More formal with managers",
     unknownCollector: (code: ReactNode) => <>{code}: unknown collector type; kept as-is on save.</>,
     thisDirty: "This workspace has unsaved changes",
     otherDirty: "Other settings have unsaved changes",

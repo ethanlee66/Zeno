@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Info, RefreshCw, ShieldAlert } from "lucide-react";
+import { fetchNextInputStats } from "../../api";
 import { useDomains } from "../../domains";
 import { fetchMemoryConfig, fetchMemoryEval, saveMemoryConfig } from "../../memoryApi";
 import { useT } from "../../i18n";
@@ -11,7 +12,7 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import { Badge, Button, Select, Skeleton, Tooltip } from "../ui";
 
 const ALL = "all";
-const CREATORS = ["chat", "dream", "checkup"];
+const CREATORS = ["chat", "dream", "checkup", "habits"];
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const when = (iso: string) => iso.slice(0, 16).replace("T", " ");
 
@@ -56,6 +57,7 @@ export function MemoryEvalCard({ onToast }: { onToast: ToastFn }) {
   const te = tm.eval;
   const refreshLabel = useT().common.refresh;
   const [data, setData] = useState<MemoryEvalResponse | null>(null);
+  const [nextStats, setNextStats] = useState<Awaited<ReturnType<typeof fetchNextInputStats>>["domains"]>({});
   const [mode, setMode] = useState<DreamMode | null>(null);
   const [loading, setLoading] = useState(true);
   const [switching, setSwitching] = useState(false);
@@ -64,8 +66,9 @@ export function MemoryEvalCard({ onToast }: { onToast: ToastFn }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, cfg] = await Promise.all([fetchMemoryEval(), fetchMemoryConfig()]);
-      setData(res); setMode(cfg.config.dreaming.mode);
+      // The hit rate is an extra: its failure must not hide the evaluation.
+      const [res, cfg, next] = await Promise.all([fetchMemoryEval(), fetchMemoryConfig(), fetchNextInputStats().catch(() => null)]);
+      setData(res); setNextStats(next?.domains ?? {}); setMode(cfg.config.dreaming.mode);
     } catch (err) { onToast(errMsg(err, te.loadFailed)); }
     finally { setLoading(false); }
   }, [onToast, te]);
@@ -90,6 +93,7 @@ export function MemoryEvalCard({ onToast }: { onToast: ToastFn }) {
     return !!c && !!d && d.samples > 0 && (d.recall_explicit < c.recall_explicit - 0.05 || d.reproposals > c.reproposals);
   }, [report, pick]);
   const online = data?.online;
+  const answered = Object.entries(nextStats).filter(([, s]) => s.answered > 0);
 
   return (
     <div className="space-y-4">
@@ -172,6 +176,15 @@ export function MemoryEvalCard({ onToast }: { onToast: ToastFn }) {
               <Badge key={i.domain} tone={i.chars > i.budget ? "warn" : "neutral"}>{domains.labelOf(i.domain)} {i.chars}/{i.budget}</Badge>
             ))}
           </div>
+        </div>
+      )}
+
+      {answered.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 text-xs text-stone-500">
+          <span className="mr-1 font-medium text-stone-700">{te.nextInput}</span>
+          {answered.map(([d, s]) => (
+            <Badge key={d} tone="neutral">{domains.labelOf(d)} {te.nextInputHits(s.hits, s.answered, pct(s.hits / s.answered))}</Badge>
+          ))}
         </div>
       )}
     </div>

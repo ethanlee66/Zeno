@@ -4,6 +4,39 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
+### Added
+
+- **Runner plugin packages**: a task runner that speaks `zeno-runner-v1` can now be installed by dropping its package (a zip) into **Settings → Task sessions**. Zeno checks it, shows name, version and SHA-256, and runs nothing until you confirm. Installing never changes the default runner; a newer package upgrades and keeps your settings and the plugin's data, and the old version stays if the new one does not work. `scripts/pack-runner-plugin.mjs` makes a package from a folder. Format: `docs/coding-runners.md`
+- **Suggested next line in to-do sessions**: when an agent stops, a button shows the line you will most likely send next. Click to send it, or edit it first. When only you can decide, or material is missing, there is no button and the reply says what it needs from you. **Settings → Memory & skills** shows per workspace how often the suggestion matched what you sent.
+- **Zeno learns how you steer agents**: the nightly consolidation also reads what you typed in to-do sessions. When you gave the same kind of answer at least three times in at least two sessions, such as asking for the conclusion first, new sessions of that workspace do it from the start, without asking you to approve it. Zeno corrects itself: a habit you still have to ask for is reworded once and then dropped, and one you contradict stops that night. **Settings → Memory & skills** lists what it learned with your own words behind it and one-click undo. Extending a habit to every workspace asks you first, clicked suggestions are not learned from, and a habit can never permit a merge, push or release, a production change, a message to other people or a price. Design: `docs/design/owner-habits.md`
+- **Reply drafts sound like you**: every reply Zeno drafts, in Ask Zeno, to-do sessions and task sessions, is now written in the tone of messages you sent, taken from the same chat first and never from another workspace. A small line under the draft says which messages it followed. Links and numbers that are not in the source material are rejected, and if rewriting fails you get the agent's original text, marked as such. **Reply requirement** in a workspace's settings adds your own instruction, such as "a bit more formal with managers". The usage page counts these runs under **Reply drafts**. **Settings → Task sessions** has a switch for the drafts written when a task finishes.
+
+### Changed
+
+- **New messages are triaged within minutes**: private chats and mentions of you reach the AI after 2 quiet minutes and at most 5; ordinary group chats and your own messages wait at most `triage_prescreen.interval_minutes` (default 30). WeChat is read when its files change, WeCom arrives over its stream, and Feishu messages and mail are checked every 2 minutes. The Feishu and WeCom streams no longer start the AI themselves. A failed run is retried after 3, 10 and 30 minutes and keeps its messages. `zeno-event-router --mode watch` is now `--mode tick`, and `local_debounce_seconds` is no longer read; if you use launchd, run `scripts/install_launchd.sh` again. Details: `docs/background-services.md`
+- **Merging, pushing and publishing need you to name them**: "OK" or "continue" in a to-do or task session now covers code and tests only. Unless your message names the merge, push or release, `git push` is locked for that turn. The lock stops an unasked push; deployments over SSH, merges through `gh` and external runners are bound by the agent's instructions only.
+- **Your own preferences and rules are now instructions in to-do sessions**: lines that come from you or your decisions are listed as working agreements the agent follows from the start. Imported and other lines stay reference material.
+- **Settings: the tab row stays in place while you scroll**, on every settings page; switching tabs starts at the top.
+- **The memory list is easier to scan**: **Settings → Memory & skills → Memory** groups lines by what they mean: what needs your ruling, agreements, promises, and what Zeno knows. Each row shows its kind, the text and only the flags that matter; click it for source, dates and actions. Habits Zeno learned are rows in the same list, and history search, archived lines and splitting moved into the "⋯" menu.
+- **Health alerts are easier to read**: one card per alert with its start time and a button to the page that fixes it. The last successful AI run is shown only for AI engine alerts.
+- **The usage page shows what the tokens were spent on**: one chart and one table, split by purpose, workspace or model (and provider when you use more than one). Click a column to see only that day or hour, or a row to see only that purpose, workspace or model; the total, chart and table follow. Cost appears only when a provider reports it.
+- **Logs & Diagnostics**: the row of log pills appears only when a log has problems, and the filters line up.
+
+### Fixed
+
+- **To-dos with an agent session open at the latest message**: finished sessions used to open at the top. The view stays at the bottom while the session loads, until you scroll up.
+- **Switching between Today and Ask Zeno keeps your place**: the workspace, tab, filters and selected to-do are still there when you come back. Clicking **Today** while already on it still goes back to all workspaces.
+- **Usage of chats across workspaces can be filtered**: Ask Zeno chats not tied to one workspace shared an internal name with "All", so picking them filtered nothing. They are now listed as **Across workspaces**.
+- **Messages held over midnight are triaged**: messages that arrived outside the active hours were lost to background triage once the day changed.
+- **One WeChat batch for several workspaces**: when queue files held messages for more than one workspace, each of them is now triaged.
+- **WeCom messages reach background triage**: messages to your WeCom bot are now part of it.
+- **To-dos are no longer closed because a linked item left a list**: background triage used to treat a merge request, issue or task missing from the last synced list as closed. It now looks each one up directly, and only when all linked items are closed may that be a reason to close the to-do. Items it cannot check (no answer, no access, WeCom, DingTalk) never close one.
+- **New merge requests, issues and tasks become to-dos**: background triage only saw how many there were. It now sees each new item assigned to you and each Feishu message you flagged, and links the to-do to it. Items that already have a to-do are skipped.
+- **Recent chats stayed empty after switching on a WeChat collector plugin**: saving now syncs WeChat at once instead of waiting for the next scheduled sync, **Refresh** asks the plugin again, and the page says when the plugin has not synced yet or why its last sync failed.
+- **Settings on narrow windows**: the page list no longer pushes the close button out of view.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added

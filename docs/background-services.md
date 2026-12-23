@@ -10,8 +10,7 @@ The console can be run by hand (`zeno-server`), but event-driven triage, reminde
 
 - the web console (`zeno-server`, kept alive with backoff),
 - the Feishu event stream and the optional Feishu bot,
-- the zero-token prescreen (every `triage_prescreen.interval_minutes`, default 30),
-- Watch on `inbox/wechat/queue/`,
+- new message triage (a cheap check every 30 seconds and shortly after WeChat files change, see [below](#new-message-triage)),
 - the catch-up check (weekdays 12:30 and 18:30),
 - reminders from `due:` tokens (`schedules.reminders` in `config/events.json`, every 2 minutes by default),
 - daily housekeeping at 23:00 (`zeno-event-router --mode housekeeping`, log `state/launchd-housekeeping.log`): deterministic, no AI call — archives completed todos older than 3 days, proposes recurring-rule hints, runs the weekly memory checkup (when `checkup.weekly` is on in `config/memory.json` and the last one is at least 7 days old) and syncs the search index. The time is fixed and it runs even when memory dreaming is off,
@@ -35,8 +34,32 @@ bash scripts/uninstall_launchd.sh
 
 - The label prefix is `ZENO_LAUNCHD_PREFIX` > `launchd_prefix` in `config/runtime.json` > `com.zeno`.
 - Job PATH = `extra_path` from `config/runtime.json` + Homebrew / system directories. `http_proxy` from `runtime.json` is injected into collector child processes only while it is reachable.
+- `prescreen` runs `--mode tick` every minute and `watch` runs it when files appear in `inbox/wechat/queue/`. After updating from a version whose `watch` job used `--mode watch`, run `install_launchd.sh` again.
 - launchd installs only the five jobs above; reminders, housekeeping and memory consolidation are supervised by the desktop app.
 - Fast Brain chat in Ask Zeno runs a Node worker from the checkout: build it once with `pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker build` (rebuild after updates), and make Node ≥ 22.19 reachable on the job PATH (or set `ZENO_PI_NODE` to a node binary).
+
+## New message triage
+
+`zeno-event-router --mode tick` runs often and is cheap: it decides which sources to sync and whether the AI is needed. Most ticks call no AI.
+
+How messages arrive:
+
+| Source | When Zeno sees a new message |
+| --- | --- |
+| WeChat | when its files change, plus a safety check every 5 minutes |
+| WeCom | over its event stream |
+| Feishu messages, mail | checked every 2 minutes. Feishu sends message events only to bots, not for your own private chats |
+| GitLab / CNB / GitHub, Feishu tasks and flags | catch-up check, Mon–Fri 12:30 and 18:30 |
+
+When the AI runs:
+
+- **Private chats and mentions of you**: after 2 minutes without a new message, at most 5 minutes after the first one.
+- **Ordinary group chats and your own messages**: at most `triage_prescreen.interval_minutes` (default 30).
+- Two runs of the same workspace are at least `coalesce_window_seconds` apart.
+- A failed run is retried after 3, 10 and then 30 minutes; its messages are kept.
+- Only inside `triage_prescreen.active_hours`. There is no daily limit on runs.
+
+The Feishu and WeCom streams only receive events; they never start the AI themselves. These settings are in `config/events.json`; `triage_prescreen.enabled: false` turns new message triage off. To run it at once, use **Triage new messages now** in the tray menu (`--mode prescreen`).
 
 ## Common notes
 

@@ -172,6 +172,8 @@ mod tests {
         util::write_json(&r.join("config/brain.json"), &json!({
             "mode": "local_cli",
             "provider": "claude",
+            // No engine to rewrite the draft: the agent's text is kept, flagged.
+            "binary": r.join("missing/claude").to_string_lossy(),
             "fast_brain": {
                 "enabled": true,
                 "provider": "openai_compatible",
@@ -198,7 +200,7 @@ mod tests {
 
         let drafts = crate::outbox::list_filtered(r, Some("work"), Some("draft"), Some(&tid)).unwrap();
         assert_eq!(drafts.len(), 1);
-        assert_eq!(drafts[0].text, "评审通过，周三上线");
+        assert_eq!((drafts[0].text.as_str(), drafts[0].unvoiced), ("评审通过，周三上线", true));
 
         let events = crate::runners::events::read_events(r, &sid, 0, 100);
         assert!(events.iter().any(|e| e.kind == "tool_done" && e.name.as_deref() == Some("zeno_save_todo_draft")));
@@ -406,5 +408,51 @@ mod tests {
         crate::runners::run_worker(r, &sid).unwrap();
         assert_eq!(send(json!({"provider": "claude", "model": "haiku", "model_options": {}, "model_source": "type_default"}))["proposal"]["payload"]["model_source"], "explicit", "a client cannot claim a source");
         assert_eq!(state().0.model.as_deref(), Some("haiku"));
+    }
+
+    /// Acceptance of the release boundary: agreement never unlocks `git push`, naming it does, and only for that turn.
+    #[test]
+    fn agreement_keeps_the_push_lock_and_naming_the_push_opens_it() {
+        let tmp = setup_domains();
+        let r = tmp.path();
+        let tid = s(&Todos::new(r).add("work", "triage", "P1", "取单接口去重", &json!({})).unwrap()["todo"]["id"]);
+        let log = r.join("turns.log");
+        let script = r##"#!/bin/sh
+if [ "$1" = "models" ]; then echo 'gemini-4-neon'; exit 0; fi
+{ echo "TURN locked=${GIT_CONFIG_COUNT:-0}"; printf '%s\n' "$*"; cat; } >> 'LOG'
+cat <<'JSON'
+{"event":"init","init":{"conversation_id":"conv-1"}}
+{"event":"result","result":{"status":"SUCCESS","response":"建议加上去重，还没合并。\n\n```zeno-next\n{\"kind\":\"accept\",\"text\":\"可以，那你加上\"}\n```"}}
+JSON
+"##;
+        let fake = write_exec_script(r, "fake-agy.sh", &script.replace("LOG", &log.to_string_lossy()));
+        util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "agy", "runners": {"agy": {"binary": fake}}}})).unwrap();
+        let send = |msg: &str, clicked: bool| {
+            let _ = fs::remove_file(&log);
+            let (code, out) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid, "runner_id": "agy", "message": msg, "suggestion": clicked})).unwrap();
+            assert_eq!(code, 200, "{out}");
+            let sid = s(&out["proposal"]["receipt"]["session_id"]);
+            let w = crate::runners::run_worker(r, &sid).unwrap();
+            assert_eq!(w["ok"], true, "{w}");
+            (sid, fs::read_to_string(&log).unwrap())
+        };
+        let locked = |log: &str| !log.contains("TURN locked=0");
+
+        let (sid, first) = send("排查一下重复取单", false);
+        assert!(locked(&first) && first.contains("## 交接约定"), "{first}");
+        let (_, agreed) = send("可以，那你加上", true);
+        assert!(locked(&agreed) && agreed.contains("没有点名合并、推送或发布"), "{agreed}");
+        let (_, named) = send("帮我合到 main 推送", false);
+        assert!(!locked(&named) && named.contains("只做他说的那几项"), "{named}");
+        let (_, next) = send("继续", true);
+        assert!(locked(&next), "one authorization is good for one turn");
+
+        let msgs = crate::runners::managed_cli::read_messages(r, &sid, 50);
+        let owner: Vec<_> = msgs.iter().filter(|m| m.role == "user").map(|m| (m.text.as_str(), m.via.as_deref().unwrap())).collect();
+        // "继续" was not the predicted line, so the claimed click counts as typed text.
+        assert_eq!(owner, [("排查一下重复取单", "owner"), ("可以，那你加上", "suggested"), ("帮我合到 main 推送", "owner"), ("继续", "owner")]);
+        let agent = msgs.iter().rfind(|m| m.role == "assistant").unwrap();
+        assert_eq!((agent.text.as_str(), agent.next.as_ref().unwrap().text.as_str()), ("建议加上去重，还没合并。", "可以，那你加上"));
+        assert_eq!(crate::next_input::stats(r)["work"], crate::next_input::DomainStats { answered: 3, hits: 1 });
     }
 }

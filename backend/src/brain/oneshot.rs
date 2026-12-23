@@ -94,7 +94,7 @@ fn cli_shot(
         _ => {}
     }
     let secrets = if provider == "claude" && matches!(need, Need::ReadOnly(_)) { providers::chat_secret_paths(root) } else { vec![] };
-    let timeout = cfg.timeout_seconds.clamp(30, max_timeout);
+    let timeout = cfg.timeout_seconds.clamp(max_timeout.min(30), max_timeout);
     let eff = if effort.trim().is_empty() { cfg.effort.trim() } else { effort.trim() };
     let conversation_id = conversation_id.filter(|_| provider == "agy");
     let inv = providers::sandbox_args(provider, cfg, &need, &SandboxSpec {
@@ -128,9 +128,19 @@ fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunResult {
 /// Single shot for triage / composing / eval (`Need::Text`, timeout capped at 120 s). agy keeps `cfg.extra_args` and may
 /// resume `conversation_id`; claude / codex never resume and drop `extra_args`.
 pub fn single(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &str, conversation_id: Option<&str>) -> Result<CliRunResult> {
+    single_within(root, cfg, prompt, effort_override, conversation_id, 120)
+}
+
+/// [`single`] with its own time cap (`max_timeout` seconds, at least 10), for callers on a total time budget.
+pub fn single_within(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &str, conversation_id: Option<&str>, max_timeout: u64) -> Result<CliRunResult> {
+    let max_timeout = max_timeout.max(10);
     match plan(root, cfg, Need::Text) {
-        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort_override, conversation_id, true, 120),
-        Engine::FastBrain => Ok(fast_shot(root, cfg, prompt)),
+        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort_override, conversation_id, true, max_timeout),
+        Engine::FastBrain => {
+            let mut cfg = cfg.clone();
+            cfg.fast_brain.timeout_seconds = cfg.fast_brain.timeout_seconds.min(max_timeout);
+            Ok(fast_shot(root, &cfg, prompt))
+        }
         Engine::Unsupported(why) => Err(why),
     }
 }

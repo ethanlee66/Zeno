@@ -6,8 +6,8 @@ import {
 } from "../api";
 import { useDomains } from "../domains";
 import { useT } from "../i18n";
-import { fetchMemoryProposals } from "../memoryApi";
-import type { MemoryProposal } from "../memoryTypes";
+import { fetchLearnedHabits, fetchMemoryProposals } from "../memoryApi";
+import type { LearnedHabitsResponse, MemoryProposal } from "../memoryTypes";
 import type { LocalSkillDoc, PersonasConfig } from "../types";
 import { errMsg } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
@@ -19,6 +19,7 @@ import { MemoryPanel } from "./memory/MemoryPanel";
 import { MemoryProposalCard } from "./memory/MemoryProposalCard";
 import { MemorySettingsCard } from "./memory/MemorySettingsCard";
 import { NoteEditProposalCard } from "./notes/NoteEditProposalCard";
+import { SettingsTabBar } from "./settings/SettingsTabBar";
 import { Badge, Button, Popover, PopoverContent, PopoverTrigger, SegmentedControl, Select, Skeleton, Textarea } from "./ui";
 
 type MainSection = "memory" | "proposals" | "skills";
@@ -61,6 +62,7 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
   const [focusProposal, setFocusProposal] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [proposals, setProposals] = useState<MemoryProposal[]>([]);
+  const [habits, setHabits] = useState<LearnedHabitsResponse["domains"]>([]);
   const [skills, setSkills] = useState<LocalSkillDoc[]>([]);
   const [tab, setTab] = useState<"pending" | "history">("pending");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -69,7 +71,8 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
 
   const load = useCallback(async () => {
     try {
-      const [pRes, sRes, perRes] = await Promise.all([fetchMemoryProposals(), fetchLocalSkills(), fetchPersonasConfig()]);
+      const [pRes, sRes, perRes, hRes] = await Promise.all([fetchMemoryProposals(), fetchLocalSkills(), fetchPersonasConfig(), fetchLearnedHabits()]);
+      setHabits(hRes.domains ?? []);
       setProposals(pRes.proposals ?? []); setSkills(sRes.skills ?? []);
       setPersonasSaved(perRes.config); setPersonasDraft(perRes.config);
     } catch (err) { onToast(errMsg(err, te.loadFailed)); }
@@ -128,7 +131,7 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <SettingsTabBar tab={section}>
         <SegmentedControl value={section} onChange={(v) => { setSection(v); setFocusProposal(null); }} size="md"
           options={mainSections.map((s) => ({ value: s.value, label: s.label, count: s.count }))} />
 
@@ -172,9 +175,9 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
             </div>
           </PopoverContent>
         </Popover>
-      </div>
+      </SettingsTabBar>
 
-      {section === "memory" && <MemoryPanel onToast={onToast} />}
+      {section === "memory" && <MemoryPanel habits={habits} onHabitsChanged={load} onToast={onToast} />}
 
       {section === "proposals" && (
         <PanelSection icon={Inbox} title={te.memoryProposals} badge={pendingMemory > 0 && <Badge tone="indigo">{te.pendingCount(pendingMemory)}</Badge>}>

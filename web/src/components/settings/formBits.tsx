@@ -19,8 +19,9 @@ export function revealInScroller(el: HTMLElement | null) {
   const scroller = el && scrollParent(el);
   if (!el || !scroller) return;
   const er = el.getBoundingClientRect(), sr = scroller.getBoundingClientRect();
-  if (er.top < sr.top + 12) scroller.scrollBy({ top: er.top - sr.top - 12, behavior: "smooth" });
-  else if (er.bottom > sr.bottom - 140) scroller.scrollBy({ top: Math.min(er.top - sr.top - 12, er.bottom - sr.bottom + 140), behavior: "smooth" });
+  const top = sr.top + 12 + (scroller.querySelector<HTMLElement>("[data-settings-tabs]")?.offsetHeight ?? 0);
+  if (er.top < top) scroller.scrollBy({ top: er.top - top, behavior: "smooth" });
+  else if (er.bottom > sr.bottom - 140) scroller.scrollBy({ top: Math.min(er.top - top, er.bottom - sr.bottom + 140), behavior: "smooth" });
 }
 
 export const ErrorAlert = ({ children, right, className = "" }: { children: ReactNode; right?: ReactNode; className?: string }) => (

@@ -92,6 +92,7 @@ backend/src/runners/
 ├── opencode.rs      # OpenCode CLI 适配器
 ├── agy.rs           # Antigravity CLI 适配器（严格官方参数与会话级 --settings 沙箱）
 ├── external.rs      # zeno-runner-v1 外部可执行插件适配器
+├── package.rs       # 插件包安装、升级与卸载（§5.4；校验与解包在 backend/src/plugin_package.rs）
 └── tests.rs         # 协议契约测试、Mock CLI 端到端测试、安全校验测试
 ```
 
@@ -369,6 +370,22 @@ Zeno 以 `Command::new(command)` 直接调用（不经过 shell），并附加�
 2. **环境隔离**：复用 `STRIPPED_ENV` 剥离宿主 Agent 内部变量，仅透传显式允许的 `env`。
 3. **脱敏边界**：Zeno 在写入 `start` / `send` 的 stdin 前强制 `redact_secrets`，并对插件返回的 `messages` 再次脱敏。
 
+### 5.4 插件包安装
+
+主人在「设置 → 任务会话」拖入 zip 即可安装。包格式与校验规则同 [collector-plugins.md](collector-plugins.md) §6（共用 `backend/src/plugin_package.rs`），差别是 `protocol` 为 `zeno-runner-v1`，没有 `channel`，`options` 不支持。
+
+| 位置 | 内容 |
+|---|---|
+| `state/plugins/runners/<id>/<sha12>-<毫秒>/` | 程序；上一版本保留到下次安装，运行中的调用不受影响 |
+| `state/plugins/runners/<id>/current.json` | 当前版本 |
+| `state/plugins/runners/<id>/data/` | 插件自己的数据（`ZENO_PLUGIN_STATE_DIR`），升级保留，卸载删除 |
+| `config/runtime.json` `task_runner.external.<id>` | `command: "plugin:<id>"`，运行时经 `current.json` 解析；配置里不出现路径，升级或控制台保存旧草稿都不会指错程序 |
+
+- 安装：校验 → 解包到新目录 → 以合并后的 `args` / `env` 运行 `manifest`（10s，`protocol` 必须匹配，`id` 非空时须为 `<id>` 或 `external:<id>`）→ 切换 `current.json` → 写入配置。任何一步失败都恢复原状。
+- 已有同 id 条目时只替换 `command` 与 `label`；新条目的 `allow_spawn` 为关。
+- `task_runner.active` 为空时，先写入当前实际生效的执行器：未设置时会选中第一个可用的外部执行器，安装不应改变默认值。
+- 卸载：当前默认执行器不能卸载；先删配置再删目录，目录删不掉时恢复配置，仍可再次卸载。
+
 ---
 
 ## 6. 标准接口与控制台契约
@@ -388,7 +405,10 @@ Zeno 以 `Command::new(command)` 直接调用（不经过 shell），并附加�
 
 | 接口类型 | 路径 / 名称 | 说明 |
 |---|---|---|
-| GET / PUT | `/api/runners` | 读取/更新 `task_runner` 配置与实时可用性/能力探测 |
+| GET / PUT | `/api/runners` | 读取/更新 `task_runner` 配置与实时可用性/能力探测；`runners[].package` 为 `null` 或 `{id, version, sha256, installed_at}`（文件丢失时后三项为空字符串） |
+| POST | `/api/runners/plugin/inspect` | 请求体为 zip（`application/octet-stream`），只校验，不写入、不运行。返回 `package: {id, label, version, size, sha256}` 与 `installed: null \| {id, label, version, manual}`（同 id 的现有条目；手写命令 `manual: true`、`version: ""`） |
+| POST | `/api/runners/plugin/install?sha256=<hex>` | 同一请求体；`sha256` 为主人确认的值。返回 `GET /api/runners` 的内容与 `installed_id` |
+| POST | `/api/runners/plugin/uninstall` | `{"id": "<id>"}`，返回 `GET /api/runners` 的内容。拒绝时均为 `400`（过大为 `413`）与 `{ok: false, error}` |
 | GET | `/api/runners/models` | 返回当前激活执行器（或指定 `runner`）的模型目录、能力位与任务类型默认预览 |
 | GET | `/api/proposals/session/status` | 刷新指定任务会话的运行状态并按需收获交付物 |
 | POST | `/api/proposals/session/draft` / `approve` / `reject` / `open` | 起草、批准启动、驳回或在外部桌面端打开任务会话 |

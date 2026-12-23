@@ -89,7 +89,7 @@ export function WorkspaceEditDialog({ domain: d, isNew, isDirty, anyDirty, savin
   onMakeDefault: () => void; onSave: () => Promise<void>; onClose: () => void;
 }) {
   const td = useT().settings.domains, tg = td.dialog;
-  const descId = useId(), labelId = useId();
+  const descId = useId(), labelId = useId(), replyStyleId = useId();
   const errField = error?.field;
   const errOn = (f: string) => !!error && errField === f;
   const errText = (f: string) => (errOn(f) ? error?.message : null);
@@ -166,6 +166,12 @@ export function WorkspaceEditDialog({ domain: d, isNew, isDirty, anyDirty, savin
                   ? <Textarea id={descId} rows={2} value={d.description} error={errOn("description")} onChange={(e) => onPatch({ description: e.target.value })} placeholder={tg.descPlaceholder} className="resize-none rounded-lg px-2.5 py-1.5 text-sm" />
                   : <Input id={descId} size="sm" value={d.description} error={errOn("description")} onChange={(e) => onPatch({ description: e.target.value })} placeholder={tg.descPlaceholder} title={d.description || undefined} />}
                 <FieldError message={errText("description")} className="mt-1" />
+              </div>
+              <div className="min-w-0">
+                <LabelRow htmlFor={replyStyleId} label={tg.replyStyle} />
+                <Textarea id={replyStyleId} rows={2} maxLength={300} value={d.reply_style ?? ""} error={errOn("reply_style")} aria-describedby={`${replyStyleId}-hint`} onChange={(e) => onPatch({ reply_style: e.target.value || undefined })} placeholder={tg.replyStylePlaceholder} className="resize-none rounded-lg px-2.5 py-1.5 text-sm" />
+                <p id={`${replyStyleId}-hint`} className="mt-1 text-xs leading-relaxed text-stone-500">{tg.replyStyleHint}</p>
+                <FieldError message={errText("reply_style")} className="mt-1" />
               </div>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {toggleCards.map((c) => (

@@ -5,7 +5,7 @@ const domains = {
   idTooltip: "id 是每条待办 ID 的一部分，改名会让已有待办失联；需要新的叫法请添加别名。",
   fieldLabels: {
     id: "id", label: "名称", short_label: "简称", brief_tag: "标签", aliases: "别名",
-    color: "颜色", inbox_dir: "收件目录", isolation: "隔离级别", work: "工作属性", calendar: "系统日历", is_default: "默认工作区", description: "说明",
+    color: "颜色", inbox_dir: "收件目录", isolation: "隔离级别", work: "工作属性", calendar: "系统日历", is_default: "默认工作区", description: "说明", reply_style: "回复要求",
   } as Record<string, string>,
   wechatFieldLabels: {
     chat_keywords: "会话关键词", content_keywords: "正文关键词", scoped_rules: "组合规则",
@@ -135,6 +135,9 @@ const domains = {
     descLabel: "说明",
     descTip: "AI 分拣与归属判断时会参考这段说明。",
     descPlaceholder: "这个工作区包含哪些渠道与工作（AI 分拣时会参考）",
+    replyStyle: "回复要求",
+    replyStyleHint: "写给别人的草稿会照着做，例如：对领导正式一点。不填就按你平时的语气",
+    replyStylePlaceholder: "例如：对领导正式一点",
     unknownCollector: (code: ReactNode) => <>{code}：控制台不认识的采集器类型，保存时原样保留。</>,
     thisDirty: "当前工作区有未保存草稿",
     otherDirty: "其它设置有未保存草稿",

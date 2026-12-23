@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, CheckCircle2, FileWarning, RefreshCw, Search, ShieldCheck, Terminal, WrapText,
+  AlertTriangle, FileWarning, RefreshCw, Search, ShieldCheck, Terminal, WrapText,
 } from "lucide-react";
 import {
   fetchLogBundle, fetchLogEntries,
@@ -10,7 +10,7 @@ import { useT } from "../../i18n";
 import { errMsg, formatShortTime, useCopyFeedback } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { sleep } from "../ask/askModelHelpers";
-import { Badge, Button, CopyIcon, Input, SegmentedControl, Select, Skeleton, Tooltip } from "../ui";
+import { Button, CopyIcon, Input, SegmentedControl, Select, Skeleton, Tooltip } from "../ui";
 
 const LINE_LIMITS = [100, 300, 800] as const;
 const QUERY_DEBOUNCE_MS = 300;
@@ -151,7 +151,6 @@ export function StatusLogsTab({
       if (s.error_count > 0) tags.push(tl.errorsBadge(s.error_count));
       if (s.warn_count > 0) tags.push(tl.warnsBadge(s.warn_count));
       if (!s.exists) tags.push("—");
-      else if (tags.length === 0 && s.size_bytes > 0) tags.push(formatBytes(s.size_bytes));
       return { value: s.id, label: tags.length > 0 ? `${base} (${tags.join(" · ")})` : base };
     });
     return [first, ...rest];
@@ -178,8 +177,8 @@ export function StatusLogsTab({
 
   return (
     <div className="space-y-3.5">
-      {/* Quick-jump issue pills */}
-      <div className="flex flex-wrap items-center gap-1.5">
+      {/* Quick jumps to logs with problems; without any, the source list below is enough */}
+      {issueSources.length > 0 && <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           onClick={() => onSourceChange("all_errors")}
@@ -188,29 +187,12 @@ export function StatusLogsTab({
             pillToneClass(source === "all_errors", totalErrors, totalWarnings)
           }`}
         >
-          {totalErrors > 0 ? (
-            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-          ) : (
-            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-          )}
+          <AlertTriangle className="h-3 w-3" aria-hidden="true" />
           <span>{tl.sourceNames.all_errors}</span>
-          {(totalErrors > 0 || totalWarnings > 0) && (
-            <span className="tabular-nums opacity-85">{totalErrors + totalWarnings}</span>
-          )}
+          <span className="tabular-nums opacity-85">{totalErrors + totalWarnings}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => onSourceChange("events")}
-          aria-pressed={source === "events"}
-          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
-            pillToneClass(source === "events", 0, 0)
-          }`}
-        >
-          <span>events.log</span>
-        </button>
-
-        {issueSources.filter((s) => s.id !== "events").map((s) => {
+        {issueSources.map((s) => {
           const activePill = source === s.id;
           return (
             <button
@@ -228,15 +210,16 @@ export function StatusLogsTab({
             </button>
           );
         })}
-      </div>
+      </div>}
 
       {/* Filter Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-52 flex-1 sm:max-w-xs">
+        <div className="w-full sm:w-64">
           <Select
             value={source}
             onValueChange={onSourceChange}
             options={sourceOptions}
+            triggerClassName="w-full"
             aria-label={tl.sourceAria}
           />
         </div>
@@ -251,9 +234,10 @@ export function StatusLogsTab({
           ]}
         />
 
-        <form onSubmit={(e) => { e.preventDefault(); applyQuery(queryInput); }} className="min-w-36 flex-1 sm:max-w-52">
+        <form onSubmit={(e) => { e.preventDefault(); applyQuery(queryInput); }} className="min-w-40 flex-1">
           <Input
             size="sm"
+            className="h-7"
             leftIcon={<Search className="h-3 w-3" />}
             clearable
             value={queryInput}
@@ -319,7 +303,7 @@ export function StatusLogsTab({
               </span>
             )}
             {logData?.truncated && (
-              <Badge tone="neutral" className="opacity-85">{tl.truncatedNote}</Badge>
+              <span className="zeno-terminal-tag rounded px-1.5 text-2xs">{tl.truncatedNote}</span>
             )}
           </div>
 
@@ -360,7 +344,7 @@ export function StatusLogsTab({
           </div>
         </div>
 
-        <div ref={scrollRef} className="max-h-96 overflow-auto py-2 font-mono text-xs leading-relaxed">
+        <div ref={scrollRef} className="zeno-terminal-body max-h-96 overflow-auto py-2 font-mono text-xs leading-relaxed">
           {!logData && error ? (
             <div className="px-4 py-10 text-center text-xs opacity-70">—</div>
           ) : !logData ? (

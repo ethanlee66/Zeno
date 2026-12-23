@@ -7,7 +7,9 @@
 //! evidence only when typed by the owner (desktop / Feishu bot); webhook-driven turns (`hook-*` sessions, channel
 //! `inbound_hook`) are inbound. Assistant turns are never evidence. A task card is owner evidence only through the
 //! owner's own feedback typed in the console (reject reason, dismiss / send-back notes); otherwise its text is the
-//! QA findings (failed gates, hard fails; legacy reviewer findings) and it is inbound. Depends only on util / config /
+//! QA findings (failed gates, hard fails; legacy reviewer findings) and it is inbound. What the owner typed into a Todo /
+//! task session is `sess:<session>:<turn>` (owner); it only feeds the habits pass ([`session_turns`]) and is never part of
+//! [`for_domain_since`]: such messages steer an agent and are no facts. Depends only on util / config /
 //! the domain registry (proposal and verification files are read as raw JSON); never reads memory files.
 use crate::{config::Domains, todos::Todos, util::{self, Result}};
 use chrono::NaiveDate;
@@ -27,7 +29,12 @@ const TASK_CARD_KIND: &str = "task_session";
 /// `chat::MAIN_SESSION_ID` / `chat::OWNER_TEXT_CHANNELS` (not imported: this module sits below chat).
 const MAIN_SESSION: &str = "main";
 const OWNER_CHANNELS: &[&str] = &["desktop", "feishu_bot"];
+/// `runners::managed_cli::SESSIONS_DIR` / `next_input::VIA_OWNER` (not imported: this module sits below runners).
+const RUNNER_SESSIONS_DIR: &str = "state/runner_sessions";
+const VIA_OWNER: &str = "owner";
 const TEXT_MAX_CHARS: usize = 2000;
+/// End of the agent's reply kept as context of the owner's answer: conclusions and questions sit there.
+const BEFORE_MAX_CHARS: usize = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -35,13 +42,13 @@ pub enum Direction { Owner, Inbound, Decision }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Source { Wechat, Feishu, Mail, Chat, Decision, Task }
+pub enum Source { Wechat, Feishu, Mail, Chat, Decision, Task, Session }
 
 impl Source {
     pub fn of(id: &str) -> Option<Self> {
         let t = id.trim();
         if crate::wechat_policy::is_wechat_id(t) { return Some(Self::Wechat); }
-        [("om_", Self::Feishu), ("mail:", Self::Mail), ("chat:", Self::Chat), ("dec:", Self::Decision), ("task:", Self::Task)]
+        [("om_", Self::Feishu), ("mail:", Self::Mail), ("chat:", Self::Chat), ("dec:", Self::Decision), ("task:", Self::Task), ("sess:", Self::Session)]
             .into_iter().find(|(p, _)| t.starts_with(p)).map(|(_, s)| s)
     }
 }
@@ -88,6 +95,10 @@ pub fn resolve(root: &Path, id: &str) -> Option<Evidence> {
             decision_evidence(&reg, date, key, &util::read_json(&root.join(DECISIONS))[date][key])
         }
         Source::Task => task_evidence(root, &reg, id),
+        Source::Session => {
+            let (session, _) = id.strip_prefix("sess:")?.rsplit_once(':')?;
+            owner_session_turns(root, &reg, session).into_iter().map(|t| t.evidence).find(|e| e.id == id)
+        }
     }
 }
 
@@ -198,6 +209,68 @@ fn task_evidence(root: &Path, reg: &Domains, id: &str) -> Option<Evidence> {
         for b in v["blocking_issues"].as_array().into_iter().flatten() { lines.push(format!("{} — {}", util::s(&b["title"]), util::s(&b["evidence"]))); }
     }
     Some(Evidence { id: id.into(), source: Source::Task, domain: domain.into(), direction: Direction::Inbound, ts, text: redacted(&lines.join("\n")) })
+}
+
+/// One message the owner typed into a Todo / task session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionTurn {
+    pub session: String,
+    pub turn: u64,
+    /// When the session started: habits learned later were not part of it.
+    pub started: String,
+    pub evidence: Evidence,
+    /// End of the agent's reply the owner answered (redacted; empty on the first turn). Context only, never evidence.
+    pub before: String,
+}
+
+/// What the owner typed into one session. Clicked suggestions and Zeno's own messages (`via`) teach nothing. Messages
+/// older than `via` count only in sessions the owner started by typing (`initial_user_text`), and Ask Zeno slots never
+/// do: their turns are `chat:` evidence. Old messages without `turn` are numbered by their position.
+fn owner_session_turns(root: &Path, reg: &Domains, session: &str) -> Vec<SessionTurn> {
+    if !util::valid_store_id(session) { return vec![]; }
+    let dir = root.join(RUNNER_SESSIONS_DIR).join(session);
+    let meta = util::read_json(&dir.join("meta.json"));
+    let is_chat = session.starts_with("chat-") || meta["actor_mode"] == "chat" || meta["chat_session_id"].is_string();
+    if is_chat || meta["session_id"] != session { return vec![]; }
+    let Some(domain) = reg.resolve(&util::s(&meta["domain"])) else { return vec![] };
+    let typed_start = !util::s(&meta["initial_user_text"]).trim().is_empty();
+    let turn_starts = std::cell::LazyCell::new(|| -> HashMap<u64, String> {
+        util::jsonl(&dir.join("events.jsonl")).iter().filter(|e| e["kind"] == "turn_start")
+            .filter_map(|e| Some((e["turn"].as_u64()?, util::s(&e["ts"])))).filter(|(_, ts)| !ts.is_empty()).collect()
+    });
+    let (mut out, mut before, mut position) = (Vec::<SessionTurn>::new(), String::new(), 0);
+    for m in util::jsonl(&dir.join("messages.jsonl")) {
+        if m["role"] == "assistant" { before = util::s(&m["text"]); }
+        if m["role"] != "user" { continue; }
+        position += 1;
+        let (said, text) = (std::mem::take(&mut before), util::s(&m["text"]));
+        let typed = m["via"].as_str().map_or(typed_start, |v| v == VIA_OWNER);
+        let turn = m["turn"].as_u64().unwrap_or(position);
+        if !typed || text.trim().is_empty() || out.iter().any(|t| t.turn == turn) { continue; }
+        let ts = util::first_str(&m, &["at"]).map(str::to_string).or_else(|| turn_starts.get(&turn).cloned()).unwrap_or_else(|| util::s(&meta["started_at"]));
+        // Redacted before the cut, so a secret split by it cannot slip through.
+        let said = util::redact_secret_patterns(said.trim());
+        let skip = said.chars().count().saturating_sub(BEFORE_MAX_CHARS);
+        out.push(SessionTurn {
+            session: session.into(), turn, started: util::s(&meta["started_at"]),
+            evidence: Evidence {
+                id: format!("sess:{session}:{turn}"), source: Source::Session, domain: domain.clone(), direction: Direction::Owner, ts, text: redacted(&text),
+            },
+            before: if skip == 0 { said } else { format!("…{}", said.chars().skip(skip).collect::<String>()) },
+        });
+    }
+    out
+}
+
+/// Everything the owner typed into the Todo / task sessions of one canonical domain, oldest first.
+pub fn session_turns(root: &Path, domain: &str) -> Vec<SessionTurn> {
+    let Some(reg) = registry(root) else { return vec![] };
+    let mut out: Vec<SessionTurn> = fs::read_dir(root.join(RUNNER_SESSIONS_DIR)).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .flat_map(|session| owner_session_turns(root, &reg, &session)).filter(|t| t.evidence.domain == domain).collect();
+    // By time, not text: `at` and event timestamps may differ in offset. Ties keep a session's own order.
+    out.sort_by_cached_key(|t| (crate::timestamps::parse(&json!(t.evidence.ts)).map_or(0, |p| p.micros), t.session.clone(), t.turn));
+    out
 }
 
 /// Every evidence item of one canonical domain dated on/after `since` (WeChat rows mapped to the domain, its Feishu
@@ -624,5 +697,58 @@ pub(crate) mod tests {
         assert!(chat_session_meta(r, "s_relay1").unwrap().webhook);
         util::write_json(&r.join("state/chat_sessions/hook-work-x.json"), &json!({"id": "hook-work-x", "domain": "work", "messages": []})).unwrap();
         assert!(chat_session_meta(r, "hook-work-x").unwrap().webhook);
+    }
+
+    /// Writes a runner session (`meta` is merged over the defaults; `messages` as stored in `messages.jsonl`).
+    pub(crate) fn runner_session(r: &Path, sid: &str, domain: &str, meta: Value, messages: &[Value]) {
+        let mut m = json!({"session_id": sid, "domain": domain, "started_at": "2026-12-01T08:00:00+08:00"});
+        for (k, v) in meta.as_object().into_iter().flatten() { m[k] = v.clone(); }
+        let dir = r.join(RUNNER_SESSIONS_DIR).join(sid);
+        util::write_json(&dir.join("meta.json"), &m).unwrap();
+        util::append_jsonl(&dir.join("messages.jsonl"), messages).unwrap();
+    }
+
+    #[test]
+    fn session_turns_are_what_the_owner_typed_with_the_reply_before_it() {
+        let root = fixture();
+        let r = root.path();
+        assert_eq!(VIA_OWNER, crate::next_input::VIA_OWNER);
+        let long = format!("token=abcdef123456 {}结尾", "长".repeat(500));
+        runner_session(r, "rs-agy-1", "work", json!({}), &[
+            json!({"role": "user", "text": "排查一下 token=abcdef123456", "turn": 1, "via": "owner", "at": "2026-12-08T09:00:00+08:00"}),
+            json!({"role": "assistant", "text": long, "turn": 1}),
+            json!({"role": "user", "text": "可以，那你加上", "turn": 2, "via": "suggested", "at": "2026-12-08T09:10:00+08:00"}),
+            json!({"role": "assistant", "text": "加好了", "turn": 2}),
+            json!({"role": "user", "text": "返工：测试没过", "turn": 3, "via": "zeno", "at": "2026-12-08T09:20:00+08:00"}),
+            json!({"role": "assistant", "text": "测试已通过", "turn": 3}),
+            json!({"role": "user", "text": "影响哪里？", "turn": 4, "via": "owner", "at": "2026-12-08T09:30:00+08:00"}),
+        ]);
+        // Before `via` / `turn` / `at`: only a session the owner typed into counts, numbered by position.
+        let legacy = [json!({"role": "user", "text": "看下登录"}), json!({"role": "assistant", "text": "看完了"}), json!({"role": "user", "text": "说人话"})];
+        runner_session(r, "rs-old-1", "work", json!({"initial_user_text": "看下登录"}), &legacy);
+        util::append_jsonl(&r.join("state/runner_sessions/rs-old-1/events.jsonl"), &[json!({"kind": "turn_start", "turn": 2, "ts": "2026-12-08T01:05:00Z"})]).unwrap();
+        runner_session(r, "rs-old-2", "work", json!({}), &legacy);
+        let typed = [json!({"role": "user", "text": "聊天里的话", "turn": 1, "via": "owner"})];
+        runner_session(r, "chat-s1", "work", json!({}), &typed);
+        runner_session(r, "rs-chat-1", "work", json!({"actor_mode": "chat"}), &typed);
+        runner_session(r, "rs-chat-2", "work", json!({"chat_session_id": "s_work01"}), &typed);
+        runner_session(r, "rs-me-1", "me", json!({}), &typed);
+        runner_session(r, "rs-mars-1", "mars", json!({}), &typed);
+
+        let turns = session_turns(r, "work");
+        let ids: Vec<&str> = turns.iter().map(|t| t.evidence.id.as_str()).collect();
+        assert_eq!(ids, ["sess:rs-old-1:1", "sess:rs-agy-1:1", "sess:rs-old-1:2", "sess:rs-agy-1:4"], "by time across offsets; started_at and turn_start fill a missing `at`");
+        assert!(turns[1].before.is_empty() && !turns[1].evidence.text.contains("abcdef123456"));
+        assert_eq!((turns[2].before.as_str(), turns[2].turn, turns[3].before.as_str()), ("看完了", 2, "测试已通过"));
+        for t in &turns { assert_eq!(resolve(r, &t.evidence.id).as_ref(), Some(&t.evidence)); }
+        assert_eq!(session_turns(r, "personal")[0].evidence.domain, "personal", "alias in the meta maps to the canonical id");
+        for bad in ["sess:rs-agy-1:2", "sess:rs-agy-1:3", "sess:rs-agy-1:9", "sess:rs-old-2:1", "sess:chat-s1:1", "sess:rs-chat-1:1", "sess:rs-chat-2:1", "sess:rs-mars-1:1",
+            "sess:../runner_sessions/rs-agy-1:1", "sess:rs-agy-1/../rs-agy-1:1", "sess:..:1", "sess::1", "sess:rs-agy-1"] { assert!(resolve(r, bad).is_none(), "{bad}"); }
+        // Facts and habits stay separate sources.
+        assert!(!for_domain_since(r, "work", NaiveDate::from_ymd_opt(2026, 11, 1).unwrap()).iter().any(|e| e.source == Source::Session));
+
+        runner_session(r, "rs-agy-2", "work", json!({}), &[json!({"role": "assistant", "text": long}), json!({"role": "user", "text": "继续", "turn": 1, "via": "owner", "at": "2026-12-09T09:00:00+08:00"})]);
+        let cut = session_turns(r, "work").pop().unwrap().before;
+        assert!(cut.chars().count() == BEFORE_MAX_CHARS + 1 && cut.starts_with('…') && cut.ends_with("结尾"), "{cut}");
     }
 }

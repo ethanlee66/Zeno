@@ -10,6 +10,8 @@
 
 卡片也可以在「问 Zeno」或控制台里创建。
 
+交付说明（`DELIVERY.md`）里有「回复草稿」一节，且任务关联了待办和来源消息时，会自动存成一条回复草稿，只存不发。不需要时，在「设置 → 任务会话 → 任务完成后自动写回复草稿」关闭。
+
 ## 前置条件
 
 - 已配置至少一个可用的[任务执行器](coding-runners.md)（内置 `codex`、`opencode`、`agy`，或任意符合 `zeno-runner-v1` 协议的 `external:<name>` 外部插件），可在控制台「设置 → 任务会话」或 `config/runtime.json` 的 `task_runner` 中切换。

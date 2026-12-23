@@ -37,8 +37,8 @@ const USER_BINS: &[&str] = &[
 const DAEMONS: [(&str, &str, &str); 6] = [
     ("feishu_events", "feishu-events", "飞书 WebSocket 事件流"),
     ("reminders", "reminders", "2分钟 到期提醒检查"),
-    ("prescreen", "prescreen", "30分钟 微信/飞书增量触发"),
-    ("watch", "watch", "微信/手动目录 WatchPaths"),
+    ("prescreen", "prescreen", "新消息分拣（每分钟检查）"),
+    ("watch", "watch", "新消息分拣（微信/手动目录变化时）"),
     ("catchup", "catchup", "工作日 12:30/18:30 兜底预检"),
     ("housekeeping", "housekeeping", "每日整理：归档已完成待办 / 规则提示 / 每周记忆体检"),
 ];

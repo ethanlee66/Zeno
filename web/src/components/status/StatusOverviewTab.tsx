@@ -150,7 +150,6 @@ export function StatusOverviewTab({
   function lastRunForJob(key: string): string | undefined {
     if (key === "reminders") return data.event_state.last_reminders_at;
     if (key === "housekeeping") return data.event_state.last_housekeeping_at;
-    if (key === "watch") return data.event_state.last_watch_trigger_at;
     return undefined;
   }
 
@@ -263,20 +262,23 @@ export function StatusOverviewTab({
         </SettingSection>
       )}
 
-      {/* Background Jobs & Triggers (Prescreen, Catch-up + remaining scheduled daemons unified) */}
+      {/* Background Jobs & Triggers (New message triage, Catch-up + remaining scheduled daemons unified) */}
       <SettingSection
         icon={<Clock className="h-4 w-4" />}
         title={ts.scheduledJobsTitle}
         subtitle={ts.scheduledJobsHint}
       >
         <div className="divide-y divide-stone-100 overflow-hidden rounded-xl border border-stone-200/90 bg-white">
-          {/* Prescreen row */}
+          {/* New message triage row */}
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
             <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <StatusDot {...(prescreenDaemon ? daemonDot(prescreenDaemon) : { ok: true })} />
               <div className="min-w-0">
                 <div className="text-sm font-medium text-stone-900">
-                  {ts.prescreenTitle(mailAccounts.length > 0)}
+                  {ts.prescreenTitle}
+                </div>
+                <div className="mt-0.5 text-xs text-stone-500">
+                  {ts.prescreenHint(data.events_config.triage_prescreen?.interval_minutes ?? 30)}
                 </div>
                 <div className="mt-0.5 truncate text-xs tabular-nums text-stone-500">
                   {ts.last(formatShortTime(data.event_state.last_prescreen_at), data.event_state.last_prescreen_result || ts.pending)}
@@ -321,7 +323,7 @@ export function StatusOverviewTab({
             </div>
           </div>
 
-          {/* Other scheduled / watcher daemons */}
+          {/* Other scheduled daemons */}
           {otherJobDaemons.map((d) => {
             const lastAt = lastRunForJob(d.key);
             return (

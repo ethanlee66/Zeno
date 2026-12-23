@@ -2,7 +2,7 @@
 
 [简体中文](zh-CN/ai-engines.md)
 
-Zeno itself never "thinks": collection, prescreening, reminders and rendering are deterministic Rust. An AI engine is woken only when there is new signal, and it works through the local `zeno-mcp` server.
+Zeno itself never "thinks": collection, message checks, reminders and rendering are deterministic Rust. An AI engine is woken only when there is new signal, and it works through the local `zeno-mcp` server.
 
 ## Engine modes (`config/brain.json`)
 
@@ -15,10 +15,11 @@ Also editable in **Settings → AI engine**.
 
 ## Event router
 
-`backend/target/release/zeno-event-router --mode <mode>` wakes the AI according to `config/brain.json`. Modes: `watch`, `feishu-stream`, `feishu-bot`, `catchup`, `prescreen`, `health`, `reminders`, `housekeeping` (deterministic, no AI call), `memory-dream`, `verify-worker`.
+`backend/target/release/zeno-event-router --mode <mode>` wakes the AI according to `config/brain.json`. Modes: `tick`, `feishu-stream`, `feishu-bot`, `catchup`, `prescreen`, `health`, `reminders`, `housekeeping` (deterministic, no AI call), `memory-dream`, `verify-worker`.
 
 - `--mode prescreen --dry-run` collects and decides locally without calling any AI — useful as a preview.
-- Prescreen is zero-token: local rules decide whether new messages are worth an AI run (e.g. mentions of you via `triage_prescreen.self_aliases` in `config/events.json`, or `at_me` on WeChat messages); only then is the engine woken.
+- `--mode tick` is new message triage as the desktop app runs it, every 30 seconds; `--mode prescreen` is the manual "run now". Timing: [background-services.md](background-services.md#new-message-triage).
+- The check itself is zero-token: local rules decide whether new messages are worth an AI run (e.g. mentions of you via `triage_prescreen.self_aliases` in `config/events.json`, or `at_me` on WeChat messages); only then is the engine woken.
 - The desktop app (or launchd) runs these modes on schedules; see [background-services.md](background-services.md).
 
 ## Sandboxed one-shot

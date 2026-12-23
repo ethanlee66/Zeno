@@ -659,7 +659,7 @@ mod tests {
         assert_eq!((&col["github"]["open_pulls"][0]["ref_id"], &col["connections"]["gh-oss"]["open_pulls"][0]["ref_id"]), (&json!("github:pr:a/b#1"), &json!("github:pr:c/d#2")));
         assert_eq!((&col["connections"]["gh-oss"]["kind"], &col["connections"]["gh-oss"]["source_key"]), (&json!("github"), &json!("work_github_gh-oss")));
         assert_eq!(crate::sources::public_domains(r, &api.todos.registry().unwrap())["domains"][0]["collectors"][1]["label"], "GitHub(OSS)");
-        assert_eq!(states(&inbox), ["open", "open", "not_in_open_list"]);
+        assert_eq!(states(&inbox), ["open", "open", "unverified"]);
         // An unhealthy extra makes the combined github state uncertain instead of claiming the ref closed.
         wjson(r, "inbox/work/github/gh-oss/github_api.json", snap("c/d", 2, false));
         assert_eq!(states(&call(&mut api, "zeno_get_inbox", json!({"domain": "work"}))), ["open", "open", "unknown_stale"]);
@@ -738,9 +738,16 @@ mod tests {
             {"ref":"feishu:task:task_open_1","state":"open","source":"feishu","title":"Feishu Task 1"},
         ]));
         assert_eq!(find_open(&inbox, &t_cl["id"])["external_ref_status"], json!([
-            {"ref":"cnb:pr:org/repo#11","state":"not_in_open_list","source":"cnb"},
-            {"ref":"gitlab:mr:group/proj!9","state":"not_in_open_list","source":"gitlab"},
+            {"ref":"cnb:pr:org/repo#11","state":"unverified","source":"cnb"},
+            {"ref":"gitlab:mr:group/proj!9","state":"unverified","source":"gitlab"},
         ]));
+        {
+            use crate::external_live::{LiveState, set_test_live};
+            set_test_live(&[("cnb:pr:org/repo#11", LiveState::Closed), ("gitlab:mr:group/proj!9", LiveState::Open)]);
+            let st = find_open(&call(&mut api, "zeno_get_inbox", json!({"domain": "work"})), &t_cl["id"])["external_ref_status"].clone();
+            set_test_live(&[]);
+            assert_eq!((&st[0]["state"], &st[1]["state"]), (&json!("closed"), &json!("open")));
+        }
         assert!(inbox["recent_completed_todos"].as_array().unwrap().iter().any(|t| t["id"] == "done_recent"));
         assert!(!inbox["recent_completed_todos"].as_array().unwrap().iter().any(|t| t["id"] == "done_old" || t["id"] == "done_rejected"));
         assert!(call(&mut api, "zeno_get_inbox", json!({"domain":"work","recent_completed_days":0}))["recent_completed_todos"].as_array().unwrap().is_empty());
@@ -975,9 +982,13 @@ mod tests {
         // Cross-domain is strictly refused.
         assert!(s(&call(&mut api, "zeno_save_todo_draft", json!({"domain": "personal", "todo_id": tid, "channel": "wechat", "to": "王五", "text": "周五给"}))["error"]).contains("严禁串域"));
 
-        let d1 = call(&mut api, "zeno_save_todo_draft", json!({"domain": "work", "todo_id": tid, "channel": "wechat", "to": "王五", "text": "初版：今晚 18:00 发你"}));
-        assert_eq!(d1["ok"], true, "{d1}");
-        let d2 = call(&mut api, "zeno_save_todo_draft", json!({"domain": "work", "todo_id": tid, "channel": "wechat", "to": "王五", "text": "改版：今晚 20:00 发群里"}));
+        // The saved and returned text is the one written in the owner's voice, unless `exact`.
+        let cfg = crate::draft_compose::tests::fake_agy(r, "今晚 18:00 发你哈", false);
+        wjson(r, "config/brain.json", json!({"provider": "agy", "binary": cfg.binary}));
+        let d1 = call(&mut api, "zeno_save_todo_draft", json!({"domain": "work", "todo_id": tid, "to": "王五", "text": "初版：今晚 18:00 发你", "style": "随意一点"}));
+        assert_eq!((&d1["ok"], &d1["text"], &d1["unvoiced"]), (&json!(true), &json!("今晚 18:00 发你哈"), &json!(false)), "{d1}");
+        assert!(s(&d1["note"]).contains("`text`") && util::read_text(&r.join("prompt.log")).unwrap().contains("随意一点"));
+        let d2 = call(&mut api, "zeno_save_todo_draft", json!({"domain": "work", "todo_id": tid, "channel": "wechat", "to": "王五", "text": "改版：今晚 20:00 发群里", "exact": true}));
         assert_eq!((&d2["ok"], &d2["id"], &d2["text"]), (&json!(true), &d1["id"], &json!("改版：今晚 20:00 发群里")), "updated in place, no duplicate drafts");
         assert_eq!(crate::outbox::list_filtered(r, Some("work"), Some("draft"), Some(&tid)).unwrap().len(), 1);
 

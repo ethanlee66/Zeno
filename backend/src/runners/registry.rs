@@ -3,7 +3,7 @@ use super::{
     TaskRunner, agy::AgyRunner, claude::ClaudeRunner, codex::CodexRunner,
     external::{self, ExternalRunner, ExternalRunnerConfig},
     fast::FastRunner,
-    opencode::OpenCodeRunner, trim_opt, valid_runner_name, worktree_mgr,
+    opencode::OpenCodeRunner, package, trim_opt, valid_runner_name, worktree_mgr,
 };
 use crate::{
     api::Http,
@@ -11,7 +11,7 @@ use crate::{
     util::{self, Result, s},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -137,8 +137,10 @@ pub(crate) fn acceptable_worktree_root(wt: &Path, home: &Path, data_root: &Path)
 
 pub fn summary_list(root: &Path) -> Value {
     let active = active_id(root);
+    let externals = external::external_entries(root);
     let rows: Vec<Value> = all(root).into_iter().map(|r| {
         let avail = r.is_available(root);
+        let entry = r.id().strip_prefix("external:").and_then(|name| externals.get_key_value(name));
         let caps = if avail.is_ok() { r.capabilities(root) } else {
             super::RunnerCapabilities {
                 id: r.id().into(),
@@ -148,7 +150,7 @@ pub fn summary_list(root: &Path) -> Value {
                     "opencode" => "OpenCode CLI".into(),
                     "agy" => "Antigravity CLI".into(),
                     "fast" => "Fast Brain".into(),
-                    other => other.into(),
+                    other => entry.and_then(|(_, cfg)| trim_opt(cfg.label.as_deref())).unwrap_or(other).into(),
                 },
                 ..Default::default()
             }
@@ -161,6 +163,7 @@ pub fn summary_list(root: &Path) -> Value {
             "error": avail.err(),
             "builtin": BUILTIN_IDS.contains(&caps.id.as_str()),
             "allow_spawn": super::allow_spawn(root, &caps.id),
+            "package": entry.map_or(Value::Null, |(name, cfg)| package::view(root, name, &cfg.command)),
             "capabilities": caps,
         })
     }).collect();
@@ -177,6 +180,27 @@ pub fn get_api(root: &Path) -> Result<Http> {
         "external": cfg.external,
         "runners": summary_list(root),
     })))
+}
+
+/// Changes `task_runner` in config/runtime.json, keeping every other key. An `Err` of `change` writes nothing; neither
+/// does a file that is not a JSON object.
+pub(super) fn edit_task_runner<T>(root: &Path, change: impl FnOnce(&mut Map<String, Value>) -> Result<T>) -> Result<T> {
+    let _lock = util::Lock::acquire(root, "config.lock")?;
+    let path = root.join("config/runtime.json");
+    let malformed = |e: &str| crate::i18n::t(root, "err.runtime_config_malformed", &[("error", e)]);
+    let mut doc = util::read_json_opt(&path).map_err(|e| malformed(&e))?.unwrap_or_else(|| json!({}));
+    if !doc.is_object() { return Err(malformed("root is not an object")); }
+    if !doc["task_runner"].is_object() { doc["task_runner"] = json!({}); }
+    let out = change(doc["task_runner"].as_object_mut().unwrap())?;
+    util::write_json(&path, &doc)?;
+    Ok(out)
+}
+
+/// The runner in use when `task_runner.active` names none: registering another one could change it.
+pub(super) fn implied_active(root: &Path) -> Option<String> {
+    let raw = s(&runtime::config(root)["task_runner"]["active"]);
+    let named = trim_opt(Some(&raw)).is_some_and(|id| get_by_id(root, id).is_some());
+    (!named).then(|| active_id(root))
 }
 
 pub fn put_api(root: &Path, body: &Value) -> Result<Http> {
@@ -201,29 +225,20 @@ pub fn put_api(root: &Path, body: &Value) -> Result<Http> {
             return Ok(crate::api::error(400, format!("指定的默认执行器未注册：{active}")));
         }
     }
-    let path = root.join("config/runtime.json");
-    let mut doc = if path.is_file() { util::read_json(&path) } else { json!({}) };
-    if !doc.is_object() { doc = json!({}); }
-    let mut tr = if doc["task_runner"].is_object() { doc["task_runner"].clone() } else { json!({}) };
-    if !active.is_empty() { tr["active"] = json!(active); }
-    if let Some(obj) = tr.as_object_mut() {
-        obj.remove("spawn_daily_max");
-        obj.remove("timeout_secs");
-    }
-    if body["runners_config"].is_object() {
-        let mut rc = body["runners_config"].clone();
-        if let Some(map) = rc.as_object_mut() {
-            for entry in map.values_mut() {
-                if let Some(obj) = entry.as_object_mut() {
-                    obj.remove("permission_mode");
-                    obj.remove("sandbox");
-                }
+    edit_task_runner(root, |tr| {
+        if !active.is_empty() { tr.insert("active".into(), json!(active)); }
+        tr.shift_remove("spawn_daily_max");
+        tr.shift_remove("timeout_secs");
+        if body["runners_config"].is_object() {
+            let mut rc = body["runners_config"].clone();
+            for obj in rc.as_object_mut().into_iter().flat_map(|m| m.values_mut()).filter_map(Value::as_object_mut) {
+                obj.remove("permission_mode");
+                obj.remove("sandbox");
             }
+            tr.insert("runners".into(), rc);
         }
-        tr["runners"] = rc;
-    }
-    if body["external"].is_object() { tr["external"] = serde_json::to_value(&external_map).unwrap_or_else(|_| json!({})); }
-    doc["task_runner"] = tr;
-    util::write_json(&path, &doc)?;
+        if body["external"].is_object() { tr.insert("external".into(), json!(external_map)); }
+        Ok(())
+    })?;
     get_api(root)
 }

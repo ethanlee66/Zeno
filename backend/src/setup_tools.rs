@@ -360,6 +360,9 @@ pub fn configure_domains(root: &Path, focus: Option<&str>, args: &Value) -> Valu
             let description = obj.get("description").and_then(Value::as_str).map(str::trim).map(str::to_string)
                 .or_else(|| prev.map(|p| s(&p["description"])))
                 .unwrap_or_default();
+            let reply_style = obj.get("reply_style").filter(|v| !v.is_null()).cloned()
+                .or_else(|| prev.map(|p| p["reply_style"].clone()))
+                .unwrap_or(Value::Null);
             let aliases = obj.get("aliases").filter(|v| v.is_array()).cloned()
                 .or_else(|| prev.and_then(|p| p.get("aliases")).filter(|v| v.is_array()).cloned())
                 .unwrap_or_else(|| json!([]));
@@ -373,7 +376,7 @@ pub fn configure_domains(root: &Path, focus: Option<&str>, args: &Value) -> Valu
             let built = json!({
                 "id": id, "label": label, "short_label": short_label, "brief_tag": brief_tag,
                 "color": color, "isolation": isolation, "work": work, "calendar": calendar,
-                "description": description, "aliases": aliases, "inbox_dir": inbox_dir, "is_default": is_default,
+                "description": description, "reply_style": reply_style, "aliases": aliases, "inbox_dir": inbox_dir, "is_default": is_default,
             });
             if let Some(slot) = domains.iter_mut().find(|d| s(&d["id"]) == id) { *slot = built; }
             else { domains.push(built); }
@@ -930,7 +933,7 @@ mod tests {
         // 2. Create work + personal domains + WeChat routing buckets in one conversational call.
         let created = configure_domains(r, None, &json!({
             "domains": [
-                {"id": "work", "label": "工作", "aliases": ["company"], "description": "公司研发"},
+                {"id": "work", "label": "工作", "aliases": ["company"], "description": "公司研发", "reply_style": "简短一点"},
                 {"id": "personal", "label": "个人", "is_default": true}
             ],
             "wechat_routing": [{"workspace": "work", "chat_keywords": ["研发", "项目"]}]
@@ -940,6 +943,11 @@ mod tests {
         assert_eq!(created["domains"].as_array().unwrap().iter().map(|d| (s(&d["id"]), s(&d["isolation"]))).collect::<Vec<_>>(),
             [("personal".to_string(), "normal".to_string()), ("work".into(), "strict".into())]);
         assert!(r.join("todos/work.md").is_file() && r.join("todos/personal.md").is_file());
+        // An update that leaves `reply_style` out keeps it; an empty string clears it.
+        for (patch, want) in [(json!({"id": "work", "description": "研发部"}), Some("简短一点")), (json!({"id": "work", "description": "公司研发", "reply_style": ""}), None)] {
+            let out = configure_domains(r, None, &json!({"domains": [patch]}));
+            assert_eq!(out["domains"][1]["reply_style"].as_str(), want, "{out}");
+        }
         // Results come back as routing rules without bucket names.
         assert_eq!(created["wechat_routing"][1], json!({"workspace": "work", "chat_keywords": ["研发", "项目"], "content_keywords": [], "scoped_rules": []}), "{created}");
         // The removed `wechat_buckets` argument is refused (never silently ignored) and changes nothing.

@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useCallback, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUp, Check, ChevronDown, Folder, FolderGit2, FolderOpen, FolderPlus, GitBranch, Loader2, Paperclip, Square, X,
 } from "lucide-react";
@@ -9,6 +9,8 @@ import { invalidateRunnerModelsCache, RunnerModelPicker } from "../RunnerModelPi
 import { TodoAttachmentStrip } from "../todo-workbench/TodoAttachmentStrip";
 import { MAX_TODO_ATTACHMENTS } from "../todo-workbench/useTodoAttachments";
 import { Popover, PopoverContent, PopoverTrigger, Switch, Tooltip } from "../ui";
+import { nextInputView } from "./nextInput";
+import { SessionNextInput } from "./SessionNextInput";
 import { SessionQueueStrip } from "./SessionQueueStrip";
 import type { AgentSessionHandle } from "./sessionTypes";
 import type { AgentSessionController } from "./useAgentSession";
@@ -56,27 +58,31 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
     queue,
     queueBusyId,
     resumingQueue,
+    nextInput,
     submit,
+    sendSuggestion,
     handleStop,
     handleQueueRemove,
     handleQueueResume,
   } = controller;
 
+  const fillInput = useCallback((prompt: string) => {
+    setText(prompt);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(prompt.length, prompt.length);
+      }
+    });
+  }, [inputRef, setText]);
+
   useImperativeHandle(ref, () => ({
     focus: () => {
       requestAnimationFrame(() => inputRef.current?.focus());
     },
-    prefill: (prompt: string) => {
-      setText(prompt);
-      requestAnimationFrame(() => {
-        const el = inputRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(prompt.length, prompt.length);
-        }
-      });
-    },
-  }), [inputRef, setText]);
+    prefill: fillInput,
+  }), [fillInput, inputRef]);
 
   const hasActiveBranch = Boolean(activeStreamBranch);
   const boundWorkspaceLabel = hasActiveBranch
@@ -97,6 +103,11 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
     && !sending
     && !stopping
     && (!effectiveRunning || Boolean(activeProposal));
+
+  const nextView = nextInputView(
+    nextInput,
+    effectiveRunning || sending || stopping || Boolean(queue?.items.length) || hasPayload || att.uploading,
+  );
 
   const wsTrigger = (
     <button
@@ -141,6 +152,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
             {tw.dropHint}
           </div>
         )}
+        <SessionNextInput view={nextView} onSend={sendSuggestion} onEdit={fillInput} />
         <ZenoComposerBox
           variant="thread"
           value={text}

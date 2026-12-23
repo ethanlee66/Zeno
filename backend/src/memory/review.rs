@@ -46,11 +46,13 @@ fn resolve_in_scope(root: &Path, scope: &Scope, id: &str) -> Result<evidence::Ev
 }
 
 /// Caller-cited evidence ids (e.g. from a model), validated strictly: each must resolve, belong to `scope`, and chat
-/// turns must come from the current `session` (no session → no chat evidence).
+/// turns must come from the current `session` (no session → no chat evidence). Task-session turns are cited by the
+/// nightly habits pass only: an agent must not read another session's words back through an excerpt.
 pub fn cited_evidence(root: &Path, scope: &Scope, ids: &[String], session: Option<&str>) -> Result<Vec<EvidenceRef>> {
     let mut out: Vec<EvidenceRef> = vec![];
     for id in ids.iter().map(|i| i.trim()).filter(|i| !i.is_empty()) {
-        if Source::of(id) == Some(Source::Chat) && session.is_none_or(|s| !id.starts_with(&format!("chat:{s}:"))) {
+        let foreign_chat = Source::of(id) == Some(Source::Chat) && session.is_none_or(|s| !id.starts_with(&format!("chat:{s}:")));
+        if foreign_chat || Source::of(id) == Some(Source::Session) {
             return Err(format!("证据 {id} 不是本次对话的主人发言"));
         }
         let ev = resolve_in_scope(root, scope, id)?;

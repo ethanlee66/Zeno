@@ -757,6 +757,7 @@ pub fn build_invocation(
             args.extend([
                 "-c".into(), format!("mcp_servers.zeno.command={}", toml_string(&mcp_bin)),
                 "-c".into(), format!("mcp_servers.zeno.args=[{serialized_args}]"),
+                "-c".into(), format!("mcp_servers.zeno.tool_timeout_sec={}", CHAT_MCP_TOOL_TIMEOUT_MS / 1000),
             ]);
             push_opt_flag(&mut args, "-m", model);
             if !effort.is_empty() { args.extend(["-c".into(), format!("model_reasoning_effort={}", toml_string(effort))]); }

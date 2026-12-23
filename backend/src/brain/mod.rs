@@ -224,7 +224,7 @@ pub fn build_triage_prompt_for_run(
     let memory_section = if injected.is_empty() { format!("{fragments}\n\n") } else {
         pf("patrol.memory", &[("injected", &injected), ("fragments", &fragments)])
     };
-    let already_synced = matches!(source, "prescreen_guard" | "catchup_guard" | "local_watch" | "manual_console_triage");
+    let already_synced = matches!(source, "prescreen_guard" | "catchup_guard" | "manual_console_triage");
     let use_ledger = ledger_tagged && crate::triage_ledger::is_triage_source(source) && crate::triage_ledger::enabled();
     let inbox_filter = if use_ledger {
         run_token.map_or_else(|| "only_unreviewed=true".into(), |tok| format!("only_unreviewed=true, run_token=\"{tok}\""))
@@ -293,14 +293,23 @@ pub fn build_preexec_prompt(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CoalesceDecision { Proceed, Duplicate, Defer }
 
+/// Whether `domain`'s last successful run is less than `window_secs` old.
+fn within_window(state: &Value, domain: &str, window_secs: u64, now: i64) -> bool {
+    parse_time(&state["last_run_by_domain"][domain]).is_some_and(|last| (0..window_secs as i64).contains(&(now - last.timestamp())))
+}
+
+/// Whether a background dispatch for `domain` would only be deferred by [`coalesce_decision`] now.
+pub(crate) fn cooling_down(root: &Path, events_cfg: &Value, domain: &str, now: i64) -> bool {
+    load(root, events_cfg).is_ok_and(|(_, cfg)| cfg.mode == "local_cli"
+        && within_window(&util::read_json(&root.join("state/brain_state.json")), domain, cfg.coalesce_window_seconds, now))
+}
+
 fn coalesce_decision(root: &Path, domain: &str, source: &str, event_id: &str, window_secs: u64) -> CoalesceDecision {
     if window_secs == 0 || matches!(source, "manual_console_triage" | "manual_preexec") {
         return CoalesceDecision::Proceed;
     }
     let state = util::read_json(&root.join("state/brain_state.json"));
-    let Some(last) = parse_time(&state["last_run_by_domain"][domain]) else { return CoalesceDecision::Proceed };
-    let elapsed = (Local::now().fixed_offset() - last).num_seconds();
-    if elapsed < 0 || (elapsed as u64) >= window_secs { return CoalesceDecision::Proceed; }
+    if !within_window(&state, domain, window_secs, Local::now().timestamp()) { return CoalesceDecision::Proceed; }
     if !event_id.is_empty() && util::s(&state["last_event_id_by_domain"][domain]) == event_id {
         CoalesceDecision::Duplicate
     } else { CoalesceDecision::Defer }

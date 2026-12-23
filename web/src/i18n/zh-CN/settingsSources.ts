@@ -25,7 +25,7 @@ const sources = {
   /** Realtime events of a Feishu connection (FeishuStreamsEditor). */
   events: {
     title: "实时事件",
-    hint: "收到这些事件会立即触发处理，结果始终归入这个连接所在的空间。",
+    hint: "实时接收这些事件，是否需要 AI 处理由新消息分拣决定；结果始终归入这个连接所在的空间。",
     paused: "连接已停用，实时事件暂停接收。",
     names: {
       "im.message.receive_v1": "收到消息",

@@ -9,6 +9,7 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import { Button, CopyIcon, Textarea } from "../ui";
 import { SourceIcon, isKnownSourceIcon } from "../SourceIcon";
 import { CardChip, DecisionCard, StatusPill } from "./DecisionCard";
+import { DraftVoiceNote } from "./DraftVoiceNote";
 
 export interface DraftCardProps { draft: Draft; onUpdated: (next: Draft) => void; onToast: ToastFn; }
 
@@ -74,6 +75,7 @@ export function DraftCard({ draft, onUpdated, onToast }: DraftCardProps) {
       <div className="mt-2.5 space-y-2">
         <div className="text-xs text-ink-2"><span className="text-ink-3">{t.recipient}</span><span className="font-medium text-ink">{draft.to || t.unspecified}</span></div>
         <Textarea value={text} onChange={(e) => setText(e.target.value)} onBlur={() => { if (dirty && draft.status === "draft") void runBusy("save", async () => { await saveText(); }, t.saveFailed); }} rows={Math.min(8, Math.max(2, text.split("\n").length))} aria-label={t.aria} className="text-sm" />
+        <DraftVoiceNote draft={draft} />
         {draft.intent?.trim() && <div className="line-clamp-2 text-2xs text-ink-3" title={draft.intent}>{t.intent}{draft.intent}</div>}
         {draft.source_ids.length > 0 && <div className="truncate font-mono text-2xs text-ink-3" title={draft.source_ids.join(" ")}>{t.source(draft.source_ids.join(" · "))}</div>}
         <div className="flex items-center justify-end gap-1.5">

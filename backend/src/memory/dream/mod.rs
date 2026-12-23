@@ -3,8 +3,9 @@
 //! and evidence, and validate every returned op (`validate`). The result is split into metadata-only `touch` ops
 //! (auto-applied by the caller when `auto_touch`) and capped `content` ops (proposed by the caller). The model call
 //! is injected so this module never depends on brain / evolution; the caller applies, submits, then commits the
-//! cursor and the audit row. Audit rows hold counts, op types, ids and reason codes only — never fact or message text.
+//! cursor and the audit row. [`habits`] is the second pass over what the owner typed into task sessions. Audit rows hold counts, op types, ids and reason codes only — never fact or message text.
 pub mod corpus;
+pub mod habits;
 pub mod validate;
 
 use super::{checkup, config::MemoryConfig, facts::{self, Fact, MemoryOp}, files, review::ReviewOp};
@@ -82,9 +83,11 @@ pub struct RunRecord {
     pub cursor_advanced: bool,
     pub duration_ms: u64,
     pub llm_ms: u64,
+    /// The habits pass of the same night (absent when the domain has no owner-typed session turns).
+    #[serde(skip_serializing_if = "Option::is_none")] pub habits: Option<habits::HabitsRecord>,
 }
 
-/// What one domain's run produced. The caller applies `touch`, proposes `content`, then calls `commit`.
+/// What one domain's run produced. The caller applies `touch`, proposes `content`, then calls `commit_cursor` and `append_run`.
 #[derive(Clone, Debug, Default)]
 pub struct DreamOutcome {
     pub touch: Vec<ReviewOp>,
@@ -108,7 +111,8 @@ fn save_cursor(root: &Path, domain: &str, cursor: &DomainCursor) -> Result<()> {
     util::write_typed(&root.join(CURSOR), &all)
 }
 
-fn append_run(root: &Path, record: &RunRecord) -> Result<()> {
+/// Appends one audit row (the log is compacted when it grows past twice `RUNS_KEEP`).
+pub fn append_run(root: &Path, record: &RunRecord) -> Result<()> {
     let path = root.join(RUNS);
     let _lock = util::Lock::acquire(root, "memory-dream-runs.lock")?;
     util::append_jsonl(&path, &[serde_json::to_value(record).map_err(|e| e.to_string())?])?;
@@ -128,13 +132,13 @@ pub fn recent_runs(root: &Path, limit: usize) -> Vec<RunRecord> {
     rows
 }
 
-/// Stores the cursor (when the outcome carries one and `advance`) and appends the audit row.
-pub fn commit(root: &Path, domain: &str, outcome: &mut DreamOutcome, advance: bool) -> Result<()> {
+/// Stores the cursor when the outcome carries one and `advance`.
+pub fn commit_cursor(root: &Path, domain: &str, outcome: &mut DreamOutcome, advance: bool) -> Result<()> {
     if advance && let Some(c) = &outcome.cursor {
         save_cursor(root, domain, c)?;
         outcome.record.cursor_advanced = true;
     }
-    append_run(root, &outcome.record)
+    Ok(())
 }
 
 /// Memory lines shown to the model: the domain file, then its entity pages' lines (page key set); only lines with a
@@ -341,7 +345,8 @@ pub(crate) mod tests {
         assert_eq!((off.record.reason.as_str(), called), ("off", false));
         // No new evidence since the cursor → skipped without calling the model.
         let mut ok = run_domain(r, "work", &cfg("propose"), "schedule", &mut |_| Ok("{\"ops\": []}".into()));
-        commit(r, "work", &mut ok, true).unwrap();
+        commit_cursor(r, "work", &mut ok, true).unwrap();
+        append_run(r, &ok.record).unwrap();
         assert!(ok.record.cursor_advanced);
         let again = run_domain(r, "work", &cfg("propose"), "schedule", &mut |_| { called = true; Ok(String::new()) });
         assert_eq!((again.record.reason.as_str(), called), ("no_new_evidence", false));

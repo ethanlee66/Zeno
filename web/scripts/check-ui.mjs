@@ -55,14 +55,14 @@ const RATCHET_RULES = [
     id: "use-effect",
     title: "useEffect() call count",
     pattern: /\buseEffect\s*\(/g,
-    max: 202,
+    max: 200,
     fix: "Compute derived state during render and place event side effects in event handlers; do not net-increase useEffect(.",
   },
   {
     id: "raw-timers",
     title: "Raw timer/rAF calls (setTimeout / requestAnimationFrame / setInterval)",
     pattern: /\b(?:setTimeout|requestAnimationFrame|setInterval)\s*\(/g,
-    max: 59,
+    max: 57,
     fix: "Prefer CSS transitions, motion, or state-driven updates over ad-hoc timers; do not net-increase raw timers.",
   },
 ];

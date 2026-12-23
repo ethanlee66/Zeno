@@ -162,6 +162,7 @@ const todos = {
     queueEditTip: "取回输入框编辑",
     queueRemoveTip: "移出队列",
     queueAttachmentsCount: (n: number) => `${n} 个附件`,
+    nextEdit: "先改再发",
     fillDraft: "填入草稿",
     fillDraftTip: "将本条回复内容填入待办回复草稿框",
     filledDraftToast: "已填入待办回复草稿，确认后可复制发送",

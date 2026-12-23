@@ -66,7 +66,9 @@ pub fn router(root: &Path, mode: &str, body: &Value) -> Result<Value> {
             "stderr": "",
         }));
     }
-    let out = runtime::run(root, &args, if mode == "prescreen" { 150.0 } else { 120.0 }, None, None);
+    // Both first wait for a running tick to release the router lock.
+    let lock_wait = if matches!(mode, "prescreen" | "catchup") { crate::events::LOCK_WAIT_SECS } else { 0.0 };
+    let out = runtime::run(root, &args, lock_wait + if mode == "prescreen" { 150.0 } else { 120.0 }, None, None);
     let mut val = json!({
         "ok": out.code == 0,
         "stdout": runtime::tail(out.stdout.trim(), if mode == "prescreen" { 1200 } else { 800 }),

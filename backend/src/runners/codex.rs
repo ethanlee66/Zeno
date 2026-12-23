@@ -206,6 +206,8 @@ fn append_bound_mcp_args(root: &Path, meta: &ManagedSessionMeta, args: &mut Vec<
     args.extend([
         "-c".into(), format!("mcp_servers.zeno.command={}", providers::toml_string(&spec.command)),
         "-c".into(), format!("mcp_servers.zeno.args=[{serialized}]"),
+        // Saving a reply draft runs a model of its own, longer than Codex's default tool timeout.
+        "-c".into(), format!("mcp_servers.zeno.tool_timeout_sec={}", providers::CHAT_MCP_TOOL_TIMEOUT_MS / 1000),
     ]);
 }
 

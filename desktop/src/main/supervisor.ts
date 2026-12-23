@@ -4,8 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { calendarHelperPath } from "./calendar";
 import { t, type Locale } from "./i18n";
+import { PathWatchers, readWechatWatchFiles, tickArgs, TickScheduler } from "./tick";
 
-export type DaemonKey = "feishu_events" | "wecom_events" | "feishu_bot" | "reminders" | "prescreen" | "watch" | "catchup" | "housekeeping" | "memory_dream";
+export type DaemonKey = "feishu_events" | "wecom_events" | "feishu_bot" | "reminders" | "prescreen" | "catchup" | "housekeeping" | "memory_dream";
 export type RhythmKind = "housekeeping" | "memory_dream";
 export type RhythmMode = "housekeeping" | "memory-dream";
 type KeepAliveKey = "web" | "feishu_events" | "wecom_events" | "feishu_bot";
@@ -32,7 +33,6 @@ export interface SupervisorOptions {
   /** UI locale for daemon titles / messages (re-read on every status call); defaults to zh-CN. */
   getLocale?: () => Locale;
 }
-export interface PrescreenSettings { enabled: boolean; intervalMinutes: number }
 
 /** Daemon titles are localized in i18n.ts (`daemon.<key>`). */
 const JOB_SPECS: Record<"web" | DaemonKey, readonly [suffix: string, logStem: string]> = {
@@ -42,12 +42,11 @@ const JOB_SPECS: Record<"web" | DaemonKey, readonly [suffix: string, logStem: st
   feishu_bot: ["feishu-bot", "launchd-feishu-bot"],
   reminders: ["reminders", "launchd-reminders"],
   prescreen: ["prescreen", "launchd-prescreen"],
-  watch: ["watch", "launchd-watch"],
   catchup: ["catchup", "launchd-catchup"],
   housekeeping: ["housekeeping", "launchd-housekeeping"],
   memory_dream: ["memory-dream", "launchd-memory-dream"],
 };
-const DAEMON_ORDER: DaemonKey[] = ["feishu_events", "wecom_events", "feishu_bot", "reminders", "prescreen", "watch", "catchup", "housekeeping", "memory_dream"];
+const DAEMON_ORDER: DaemonKey[] = ["feishu_events", "wecom_events", "feishu_bot", "reminders", "prescreen", "catchup", "housekeeping", "memory_dream"];
 const RHYTHM_KINDS: readonly RhythmKind[] = ["housekeeping", "memory_dream"];
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const KEEP_LOG_BYTES = 1024 * 1024;
@@ -137,12 +136,10 @@ export function botConfigSignature(zenoRoot: string): string {
 export const shouldRestartFeishuBot = (code: number | null, botEnabled: boolean): boolean =>
   botEnabled && code !== FEISHU_BOT_CONFIG_INVALID_EXIT;
 
-export function readPrescreenSettings(zenoRoot: string): PrescreenSettings {
+/** New-message triage runs unless `triage_prescreen.enabled` is false; its other settings are read by the backend. */
+export function readPrescreenEnabled(zenoRoot: string): boolean {
   const ps = readJsonObj(path.join(zenoRoot, "config", "events.json"))?.triage_prescreen;
-  if (!ps || typeof ps !== "object") return { enabled: true, intervalMinutes: 30 };
-  const obj = ps as Record<string, unknown>;
-  const rawMin = Number(obj.interval_minutes);
-  return { enabled: obj.enabled !== false, intervalMinutes: Number.isFinite(rawMin) ? Math.max(5, Math.trunc(rawMin)) : 30 };
+  return !ps || typeof ps !== "object" || (ps as Record<string, unknown>).enabled !== false;
 }
 
 export function getCatchupSlotKey(now: Date): string | null {
@@ -150,12 +147,8 @@ export function getCatchupSlotKey(now: Date): string | null {
   return day >= 1 && day <= 5 && (h === 12 || h === 18) && now.getMinutes() === 30 ? `${formatYmd(now)}-${pad2(h)}:30` : null;
 }
 
-const isIntervalDue = (nowMs: number, lastRunMs: number, intervalMin: number, bootHoldUntilMs: number): boolean =>
-  nowMs >= bootHoldUntilMs && (lastRunMs <= 0 || nowMs - lastRunMs >= intervalMin * 60_000);
-
-export const isPrescreenDue = isIntervalDue;
 export const isRemindersDue = (nowMs: number, lastRunMs: number, intervalMin: number, bootHoldUntilMs: number): boolean =>
-  isIntervalDue(nowMs, lastRunMs, Math.max(1, Math.min(REMINDERS_MAX_INTERVAL_MINUTES, intervalMin)), bootHoldUntilMs);
+  nowMs >= bootHoldUntilMs && (lastRunMs <= 0 || nowMs - lastRunMs >= Math.max(1, Math.min(REMINDERS_MAX_INTERVAL_MINUTES, intervalMin)) * 60_000);
 
 /** `memory-dream` runs daily at `dreaming.time` (config/memory.json) unless `dreaming.mode` is "off". */
 export function readMemoryDreamRule(zenoRoot: string): RhythmRule {
@@ -275,11 +268,14 @@ export class ZenoSupervisor {
   private readonly restartTimers = new Map<string, NodeJS.Timeout>();
   private readonly backoffIndex = new Map<string, number>();
   private readonly lastRhythmSlots = new Map<RhythmKind, string>();
-  private watcher: fs.FSWatcher | null = null;
-  private watchDebounceTimer: NodeJS.Timeout | null = null;
-  private watchPendingAfterRun = false;
+  private readonly watchers = new PathWatchers(() => this.ticks.noteChange());
+  private readonly ticks = new TickScheduler({
+    run: (mode, changed) => this.triggerRouterMode("prescreen", mode, () => this.ticks.onExit(), mode === "tick" ? tickArgs(this.wechatWatched(), changed) : []),
+    autoAllowed: () => Date.now() >= this.bootHoldUntilMs && readPrescreenEnabled(this.opts.zenoRoot),
+  });
+  private wechatWatchFiles: string[] = [];
   private scheduleTimer: NodeJS.Timeout | null = null;
-  private lastPrescreenAtMs = 0;
+  private firstPassTimer: NodeJS.Timeout | null = null;
   private lastRemindersAtMs = 0;
   private bootHoldUntilMs = 0;
   private lastCatchupSlot: string | null = null;
@@ -290,6 +286,7 @@ export class ZenoSupervisor {
   constructor(private readonly opts: SupervisorOptions) {}
 
   private get stateDir(): string { return path.join(this.opts.zenoRoot, "state"); }
+  private get queueDir(): string { return path.join(this.opts.zenoRoot, "inbox", "wechat", "queue"); }
   private binary(name: string): string { return path.join(this.opts.backendDir, process.platform === "win32" ? `${name}.exe` : name); }
   private emitChange(): void { this.opts.onStatusChange?.(this.getSnapshot()); }
 
@@ -308,26 +305,21 @@ export class ZenoSupervisor {
     if (t) { clearTimeout(t); this.restartTimers.delete(key); }
   }
 
+  /** A stopped supervisor stays stopped; switching the data folder creates a new one. */
   start(): void {
-    this.stopped = false;
-    const queueDir = path.join(this.opts.zenoRoot, "inbox", "wechat", "queue");
+    if (this.stopped) return;
     fs.mkdirSync(this.opts.zenoRoot, { recursive: true });
     fs.mkdirSync(this.stateDir, { recursive: true });
-    fs.mkdirSync(queueDir, { recursive: true });
+    fs.mkdirSync(this.queueDir, { recursive: true });
     if (!this.opts.externalServer) this.startKeepAlive("web");
     this.startKeepAlive("feishu_events");
     this.syncWecomStreamDaemon();
     this.syncFeishuBotDaemon();
-    try {
-      this.watcher = fs.watch(queueDir, () => this.scheduleWatchRun());
-      this.watcher.on("error", () => {});
-    } catch { /* ignore unwatched dir */ }
-
-    this.lastPrescreenAtMs = readEventStateTimestampMs(this.opts.zenoRoot, "last_prescreen_at");
     this.lastRemindersAtMs = readEventStateTimestampMs(this.opts.zenoRoot, "last_reminders_at");
     this.bootHoldUntilMs = Date.now() + 15_000;
+    this.syncWatchers();
     this.scheduleTimer = setInterval(() => this.tickSchedules(), 30_000);
-    setTimeout(() => { if (!this.stopped) this.tickSchedules(); }, 15_500);
+    this.firstPassTimer = setTimeout(() => this.tickSchedules(), 15_500);
     this.emitChange();
   }
 
@@ -430,27 +422,29 @@ export class ZenoSupervisor {
     if (proc) void this.terminateChild(proc, 3000);
   }
 
-  private scheduleWatchRun(): void {
-    if (this.stopped) return;
-    if (this.procs.has("watch")) { this.watchPendingAfterRun = true; return; }
-    if (this.watchDebounceTimer) clearTimeout(this.watchDebounceTimer);
-    this.watchDebounceTimer = setTimeout(() => {
-      this.watchDebounceTimer = null;
-      this.triggerRouterMode("watch", "watch", () => {
-        if (!this.stopped && this.watchPendingAfterRun) { this.watchPendingAfterRun = false; this.scheduleWatchRun(); }
-      });
-    }, 5000);
+  /** Follow the backend's current list; the last known one stays while the state file cannot be read. */
+  private syncWatchers(): void {
+    this.wechatWatchFiles = readWechatWatchFiles(this.opts.zenoRoot) ?? this.wechatWatchFiles;
+    this.watchers.sync([this.queueDir, ...this.wechatWatchFiles]);
   }
 
-  private triggerRouterMode(key: DaemonKey, mode: string, onExit?: (code: number | null) => void): boolean {
+  /** Checked against the list as it is now: the last tick may have changed it since the watchers were synced. */
+  private wechatWatched(): boolean {
+    const files = readWechatWatchFiles(this.opts.zenoRoot);
+    return files !== null && this.watchers.covers([this.queueDir, ...files]);
+  }
+
+  private triggerRouterMode(key: DaemonKey, mode: string, onExit?: (code: number | null) => void, extraArgs: string[] = []): boolean {
     if (this.stopped || this.procs.has(key)) return false;
-    this.spawnJob(key, [this.binary("zeno-event-router"), "--mode", mode], onExit);
-    return true;
+    const child = this.spawnJob(key, [this.binary("zeno-event-router"), "--mode", mode, ...extraArgs], onExit);
+    if (child.pid !== undefined) return true;
+    // The program could not be started, so no `exit` event will free the job.
+    this.procs.delete(key);
+    this.emitChange();
+    return false;
   }
 
-  triggerPrescreenNow(): boolean {
-    return this.triggerRouterMode("prescreen", "prescreen") && ((this.lastPrescreenAtMs = Date.now()), true);
-  }
+  triggerPrescreenNow(): boolean { return this.ticks.runNow(); }
 
   triggerRemindersNow(): boolean {
     return this.triggerRouterMode("reminders", "reminders") && ((this.lastRemindersAtMs = Date.now()), true);
@@ -463,8 +457,8 @@ export class ZenoSupervisor {
     this.syncFeishuBotDaemon();
     const sched = readSchedulesConfig(this.opts.zenoRoot);
     if (sched.reminders.enabled && isRemindersDue(nowMs, this.lastRemindersAtMs, sched.reminders.intervalMinutes, this.bootHoldUntilMs)) this.triggerRemindersNow();
-    const ps = readPrescreenSettings(this.opts.zenoRoot);
-    if (ps.enabled && isPrescreenDue(nowMs, this.lastPrescreenAtMs, ps.intervalMinutes, this.bootHoldUntilMs)) this.triggerPrescreenNow();
+    this.syncWatchers();
+    this.ticks.pass();
     const slot = getCatchupSlotKey(now);
     if (slot && slot !== this.lastCatchupSlot) { this.lastCatchupSlot = slot; this.triggerRouterMode("catchup", "catchup"); }
     if (nowMs >= this.bootHoldUntilMs) {
@@ -567,11 +561,11 @@ export class ZenoSupervisor {
   async stopAll(): Promise<void> {
     this.stopped = true;
     if (this.scheduleTimer) { clearInterval(this.scheduleTimer); this.scheduleTimer = null; }
-    if (this.watchDebounceTimer) { clearTimeout(this.watchDebounceTimer); this.watchDebounceTimer = null; }
+    if (this.firstPassTimer) { clearTimeout(this.firstPassTimer); this.firstPassTimer = null; }
+    this.ticks.stop();
+    this.watchers.close();
     for (const timer of this.restartTimers.values()) clearTimeout(timer);
     this.restartTimers.clear();
-    try { this.watcher?.close(); } catch { /* ignore */ }
-    this.watcher = null;
     const children = Array.from(this.procs.values());
     this.procs.clear();
     await Promise.all(children.map((c) => this.terminateChild(c, 3000)));

@@ -11,6 +11,7 @@ pub mod fast;
 pub mod managed_cli;
 pub mod model_cache;
 pub mod opencode;
+pub mod package;
 pub mod registry;
 pub mod worktree_mgr;
 
@@ -233,12 +234,19 @@ pub(crate) fn session_env_and_strip_for_meta(
         env.insert(crate::mcp::binding::ENV_BIND_SESSION_ID.into(), meta.session_id.clone());
         return (env, RUNNER_CHAT_STRIP_ENV);
     }
-    session_env_and_strip_for(
+    let (mut env, strip) = session_env_and_strip_for(
         root,
         meta.domain.as_deref(),
         Some(&meta.session_id),
         meta.proposal_id.as_deref(),
-    )
+    );
+    if !meta.is_chat() && !meta.release_ok {
+        let mut repos: Vec<PathBuf> = [Some(&meta.workspace_path), meta.repo_path.as_ref()].into_iter().flatten().map(PathBuf::from).collect();
+        repos.extend(meta.domain.as_deref().and_then(|d| crate::projects::list_for_domain(root, d).ok()).into_iter().flatten()
+            .filter(|r| r.exists && r.is_git).map(|r| PathBuf::from(r.path)));
+        env.extend(crate::next_input::push_lock_env(root, &repos));
+    }
+    (env, strip)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -389,6 +397,12 @@ pub struct StartSessionRequest {
     /// Structured attachments associated with Turn 1 so the UI timeline renders per-turn attachment chips directly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turn_inputs: Vec<crate::task_session::InputRef>,
+    /// Who wrote Turn 1 (`next_input::VIA_*`); bookkeeping of managed sessions, not sent to external runners.
+    #[serde(skip)]
+    pub via: Option<String>,
+    /// The owner named a merge, push or release in Turn 1 (`next_input::authorizes_release`).
+    #[serde(skip)]
+    pub release_ok: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -460,6 +474,24 @@ pub struct SessionMessage {
     pub turn: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<crate::task_session::InputRef>,
+    /// Who wrote a user message (`next_input::VIA_*`); `None` in sessions older than the field and for external runners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// The predicted next input an assistant message ended with (taken out of `text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<crate::next_input::NextInput>,
+}
+
+/// How a follow-up enters the session: what the timeline shows, who wrote it and what it authorizes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FollowupMeta<'a> {
+    /// Text shown in the timeline when it differs from the message the agent gets.
+    pub display: Option<&'a str>,
+    pub inputs: &'a [crate::task_session::InputRef],
+    pub via: Option<&'a str>,
+    pub release_ok: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -841,7 +873,17 @@ pub fn poll_status(root: &Path, runner_id: Option<&str>, session_id: &str, messa
     let sid = session_id.trim();
     if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
     let runner = registry::resolve(root, runner_id)?;
-    runner.poll_status(root, sid, messages.clamp(1, 200), timeout_secs)
+    let mut snap = runner.poll_status(root, sid, messages.clamp(1, 200), timeout_secs)?;
+    // Managed sessions store clean text; an external runner returns what the agent wrote and what it was sent.
+    for m in &mut snap.messages {
+        if m.role == "user" {
+            let clean = crate::next_input::without_reminder(&m.text).len();
+            m.text.truncate(clean);
+        } else if m.next.is_none() {
+            (m.text, m.next) = crate::next_input::extract(&m.text);
+        }
+    }
+    Ok(snap)
 }
 
 pub fn probe_idle(root: &Path, runner_id: Option<&str>, session_id: &str) -> Result<bool> {
@@ -858,7 +900,7 @@ pub fn probe_idle(root: &Path, runner_id: Option<&str>, session_id: &str) -> Res
 }
 
 pub fn send_followup(root: &Path, runner_id: Option<&str>, session_id: &str, message: &str) -> Result<Value> {
-    send_followup_with_meta(root, runner_id, session_id, message, None, &[])
+    send_followup_with_meta(root, runner_id, session_id, message, FollowupMeta { via: Some(crate::next_input::VIA_ZENO), ..Default::default() })
 }
 
 pub fn send_followup_with_meta(
@@ -866,22 +908,22 @@ pub fn send_followup_with_meta(
     runner_id: Option<&str>,
     session_id: &str,
     message: &str,
-    display_text: Option<&str>,
-    turn_inputs: &[crate::task_session::InputRef],
+    meta: FollowupMeta,
 ) -> Result<Value> {
     let sid = session_id.trim();
     if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
     let clean = providers::redact_secrets(message.trim());
     if clean.is_empty() { return Err("消息内容不能为空".into()); }
+    let prompt = crate::next_input::with_reminder(crate::runtime::locale(root), &clean, meta.release_ok);
     if managed_cli::read_meta(root, sid)?.is_some() {
-        return managed_cli::send_followup_with_meta(root, sid, &clean, display_text, turn_inputs);
+        return managed_cli::send_followup_with_meta(root, sid, &prompt, FollowupMeta { display: meta.display.or(Some(&clean)), ..meta });
     }
     let runner = registry::resolve(root, runner_id)?;
     let caps = runner.capabilities(root);
     if !caps.supports_followup {
         return Err(format!("执行器 {} 不支持向已有会话发送跟进消息", caps.label));
     }
-    runner.send_followup(root, sid, &clean)
+    runner.send_followup(root, sid, &prompt)
 }
 
 pub fn stop_session(root: &Path, runner_id: Option<&str>, session_id: &str) -> Result<Value> {

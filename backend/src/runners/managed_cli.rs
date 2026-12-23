@@ -2,7 +2,7 @@
 //! Persists session metadata + normalized messages under `state/runner_sessions/<session_id>/` and runs
 //! each turn in a detached `zeno-event-router --mode runner-worker --session <id>` process.
 use super::{
-    RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
+    FollowupMeta, RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
     StartSessionResult, agy, claude, codex,
     events::{self as session_events, SessionEventRecorder},
     fast, opencode, trim_opt, valid_session_id, worktree_mgr,
@@ -92,6 +92,8 @@ pub struct ManagedSessionMeta {
     pub updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The owner named a merge, push or release in the current turn; otherwise its `git push` is locked.
+    pub release_ok: bool,
 }
 
 impl ManagedSessionMeta {
@@ -255,9 +257,11 @@ fn append_message_with_meta(
     text: &str,
     turn: Option<u32>,
     inputs: &[crate::task_session::InputRef],
+    via: Option<&str>,
 ) -> Result<()> {
     let cleaned = providers::redact_secrets(text.trim());
-    if cleaned.is_empty() && inputs.is_empty() { return Ok(()); }
+    let (cleaned, next) = if role == "assistant" { crate::next_input::extract(&cleaned) } else { (cleaned, None) };
+    if cleaned.is_empty() && inputs.is_empty() && next.is_none() { return Ok(()); }
     let path = messages_path(root, session_id);
     if let Some(p) = path.parent() { fs::create_dir_all(p).map_err(|e| e.to_string())?; }
     let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| e.to_string())?;
@@ -266,9 +270,19 @@ fn append_message_with_meta(
         text: cleaned,
         turn,
         inputs: inputs.to_vec(),
+        via: via.map(str::to_string),
+        at: Some(iso_now()),
+        next,
     })
     .map_err(|e| e.to_string())?;
     writeln!(f, "{line}").map_err(|e| e.to_string())
+}
+
+/// Metadata of every stored session, unordered.
+pub fn list_metas(root: &Path) -> Vec<ManagedSessionMeta> {
+    fs::read_dir(root.join(SESSIONS_DIR)).into_iter().flatten().flatten()
+        .filter_map(|e| read_meta(root, e.file_name().to_str()?).ok().flatten())
+        .collect()
 }
 
 pub fn read_messages(root: &Path, session_id: &str, limit: usize) -> Vec<SessionMessage> {
@@ -415,10 +429,11 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
         started_at: now.clone(),
         updated_at: now,
         error: None,
+        release_ok: req.release_ok,
     };
     let init_res = util::atomic_write(&turn_prompt_path(root, &session_id, 1), clean_prompt.as_bytes())
         .and_then(|_| util::atomic_write(&turn_display_path(root, &session_id, 1), first_user_msg.as_bytes()))
-        .and_then(|_| append_message_with_meta(root, &session_id, "user", &first_user_msg, Some(1), &req.turn_inputs))
+        .and_then(|_| append_message_with_meta(root, &session_id, "user", &first_user_msg, Some(1), &req.turn_inputs, req.via.as_deref()))
         .and_then(|_| write_meta(root, &meta));
     if let Err(e) = init_res {
         rollback_wt();
@@ -551,6 +566,7 @@ pub fn attach_session_worktree(
                 started_at: now.clone(),
                 updated_at: now.clone(),
                 error: None,
+                release_ok: false,
             }
         }
     };
@@ -726,6 +742,7 @@ pub fn execute_chat_runner_turn(
             started_at: now.clone(),
             updated_at: now.clone(),
             error: None,
+            release_ok: false,
         });
         if resume_clean.is_none() && (prev.workspace_path.trim().is_empty() || prev.workspace_path == root_str) {
             prev.workspace_path = isolated_ws_str;
@@ -847,20 +864,19 @@ pub fn execute_chat_runner_turn(
 
 /// Appends a follow-up turn to an idle/completed managed CLI session and launches a detached worker.
 pub fn send_followup(root: &Path, session_id: &str, message: &str) -> Result<Value> {
-    send_followup_with_meta(root, session_id, message, None, &[])
+    send_followup_with_meta(root, session_id, message, FollowupMeta::default())
 }
 
-/// [`send_followup`] with optional display text and structured `turn_inputs` recorded onto this turn's user message.
+/// [`send_followup`] with the display text, attachments, author and release authorization of this turn.
 pub fn send_followup_with_meta(
     root: &Path,
     session_id: &str,
     prompt_for_runner: &str,
-    display_text: Option<&str>,
-    turn_inputs: &[crate::task_session::InputRef],
+    followup: FollowupMeta,
 ) -> Result<Value> {
     let clean = providers::redact_secrets(prompt_for_runner.trim());
     if clean.is_empty() { return Err("消息内容不能为空".into()); }
-    let shown = display_text.map(|d| providers::redact_secrets(d.trim())).filter(|d| !d.is_empty()).unwrap_or_else(|| clean.clone());
+    let shown = followup.display.map(|d| providers::redact_secrets(d.trim())).filter(|d| !d.is_empty()).unwrap_or_else(|| clean.clone());
     let _lock = session_lock(root, session_id)?;
     let mut meta = read_meta(root, session_id)?.ok_or_else(|| format!("未找到任务会话：{session_id}"))?;
     // A Running session may only be re-kicked once its worker is provably gone: pid recorded and dead,
@@ -872,6 +888,7 @@ pub fn send_followup_with_meta(
     let turn = meta.turn_count;
     // Follow-up after a design-only turn switches to execution mode so rework / approval can edit files.
     if meta.design_only { meta.design_only = false; }
+    meta.release_ok = followup.release_ok;
     meta.state = SessionState::Running;
     meta.active_pid = None;
     meta.error = None;
@@ -879,7 +896,7 @@ pub fn send_followup_with_meta(
     let _ = fs::remove_file(turn_cancel_path(root, session_id, turn));
     util::atomic_write(&turn_prompt_path(root, session_id, turn), clean.as_bytes())?;
     util::atomic_write(&turn_display_path(root, session_id, turn), shown.as_bytes())?;
-    append_message_with_meta(root, session_id, "user", &shown, Some(turn), turn_inputs)?;
+    append_message_with_meta(root, session_id, "user", &shown, Some(turn), followup.inputs, followup.via)?;
     write_meta(root, &meta)?;
     drop(_lock);
     if let Err(e) = kick_worker(root, session_id) {
@@ -1131,7 +1148,7 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
                 fresh.native_session_id = Some(nsid.into());
             }
             if let Some(text) = trim_opt(out.assistant_text.as_deref()) {
-                let _ = append_message_with_meta(root, session_id, "assistant", text, Some(turn), &[]);
+                let _ = append_message_with_meta(root, session_id, "assistant", text, Some(turn), &[], None);
             }
             if out.ok {
                 fresh.state = SessionState::Completed;
@@ -1189,12 +1206,14 @@ fn ensure_cancelled_reply(root: &Path, session_id: &str, turn: u32, partial: Opt
         }
     }
     let marker = stopped_marker(root);
-    let text = match trim_opt(partial) {
+    // The prediction of a stopped turn is void, and an unfinished block would swallow the marker.
+    let partial = partial.map(|p| crate::next_input::extract(p).0);
+    let text = match trim_opt(partial.as_deref()) {
         Some(p) if p.ends_with(marker) => p.to_string(),
         Some(p) => format!("{p}\n\n{marker}"),
         None => marker.to_string(),
     };
-    let _ = append_message_with_meta(root, session_id, "assistant", &text, Some(turn), &[]);
+    let _ = append_message_with_meta(root, session_id, "assistant", &text, Some(turn), &[], None);
 }
 
 /// Stops the currently running turn of a managed CLI session, preserving partial output and native session resume state.

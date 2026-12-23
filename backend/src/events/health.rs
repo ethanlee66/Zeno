@@ -1,8 +1,17 @@
 use super::*;
 use crate::i18n;
 
+/// A `network` / `other` source alert (and `zeno_sync`) needs this many failed runs in a row ...
+const FAILING_RUNS: i64 = 3;
+/// ... over at least this long: one source may be synced every minute.
+const FAILING_SECS: i64 = 30 * 60;
+
 pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: Option<&str>, sync_result: Option<&Value>, send_notifications: bool) -> Result<Value> {
-    let (now, path) = (Local::now().fixed_offset(), root.join("state/health.json"));
+    update_at(root, cfg, webhook_ok, webhook_error, sync_result, send_notifications, Local::now().fixed_offset())
+}
+
+fn update_at(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: Option<&str>, sync_result: Option<&Value>, send_notifications: bool, now: DateTime<FixedOffset>) -> Result<Value> {
+    let path = root.join("state/health.json");
     let stamp = iso(now);
     let Some(lock) = util::Lock::wait(&root.join("state/health.lock"), 30.0)? else { return Err("health lock busy".into()) };
     let mut health = object(&util::read_json(&path));
@@ -26,10 +35,10 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
     health["brain"] = wh.clone();
     health["webhook"] = wh.clone();
     // Written by versions that still had the brief feature.
-    if let Some(o) = health.as_object_mut() { o.remove("brief"); }
+    if let Some(o) = health.as_object_mut() { o.remove("brief"); o.remove("sources_synced_at"); }
 
     let sync = util::read_json(&root.join("state/sync_status.json"));
-    let fresh = util::present(&sync["last_sync_at"]) && sync["last_sync_at"] != health["sources_synced_at"];
+    let since = |prev: &Value, bad: i64| if bad == 0 { Value::Null } else if util::present(&prev["bad_since"]) { prev["bad_since"].clone() } else { json!(stamp) };
     let mut sources = object(&health["sources"]);
     crate::legacy::migrate_key(&mut sources, "zeno_sync");
     if let Some(sync_sources) = sync["sources"].as_object() {
@@ -37,6 +46,9 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
             map.retain(|k, _| k == "zeno_sync" || sync_sources.get(k).is_some_and(Value::is_object));
         }
         for (name, info) in sync_sources.iter().filter(|(_, v)| v.is_object()) {
+            // Only a source this run synced counts: the others still show their previous result.
+            let checked = if util::present(&info["checked_at"]) { &info["checked_at"] } else { &sync["last_sync_at"] };
+            let fresh = util::present(checked) && *checked != sources[name]["checked_at"];
             let (status, stale) = (info["status"].as_str().unwrap_or("unknown"), info["stale"] == true);
             let (mut bad, mut err) = (integer(&sources[name]["bad_runs"], 0), sources[name]["last_error"].clone());
             let ok = status == "disabled" || (status == "ok" && !stale);
@@ -47,14 +59,13 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
                     .map(|e| redact(&s(e), 160)).unwrap_or_else(|| if stale { "stale".into() } else { format!("status={status}") }));
             }
             let kind = source_kind(info);
-            sources[name] = json!({"status": if stale && status == "ok" { "stale" } else { status }, "bad_runs": bad, "last_error": err,
+            sources[name] = json!({"status": if stale && status == "ok" { "stale" } else { status }, "bad_runs": bad, "bad_since": since(&sources[name], bad), "checked_at": checked, "last_error": err,
                 "kind": if ok { Value::Null } else { json!(kind) }});
         }
     }
-    if fresh { health["sources_synced_at"] = sync["last_sync_at"].clone(); }
     if let Some(res) = sync_result {
-        sources["zeno_sync"] = if res["ok"] != false { json!({"status": "ok", "bad_runs": 0, "last_error": null, "kind": null}) }
-            else { json!({"status": "error", "bad_runs": integer(&sources["zeno_sync"]["bad_runs"], 0) + 1, "last_error": redact(&s(&res["error"]), 160), "kind": "other"}) };
+        sources["zeno_sync"] = if res["ok"] != false { json!({"status": "ok", "bad_runs": 0, "bad_since": null, "last_error": null, "kind": null}) }
+            else { json!({"status": "error", "bad_runs": integer(&sources["zeno_sync"]["bad_runs"], 0) + 1, "bad_since": since(&sources["zeno_sync"], 1), "last_error": redact(&s(&res["error"]), 160), "kind": "other"}) };
     }
 
     let mut alerts = vec![];
@@ -79,10 +90,11 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
         let (level, threshold, key) = match kind {
             "auth" => ("error", 1, "health.source_auth"),
             "setup" => ("error", 1, "health.source_setup"),
-            "network" => ("warn", 3, "health.source_offline"),
-            _ => ("warn", 3, "health.source_failing"),
+            "network" => ("warn", FAILING_RUNS, "health.source_offline"),
+            _ => ("warn", FAILING_RUNS, "health.source_failing"),
         };
-        if bad >= threshold { add(format!("source:{name}"), kind, level, i18n::t(root, key, &args)); }
+        let lasting = threshold == 1 || parse_time(&src["bad_since"]).is_some_and(|t| (now - t).num_seconds() >= FAILING_SECS);
+        if bad >= threshold && lasting { add(format!("source:{name}"), kind, level, i18n::t(root, key, &args)); }
     }
 
     let (mut throttle, mut to_notify) = (object(&health["notify_throttle"]), vec![]);
@@ -111,7 +123,7 @@ pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error:
 /// intranet) or `other`, from structured collector fields only: `error_kind` (`auth` | `setup` | `network`), else the mail-style
 /// `api_status` codes. Error text is never parsed (it is not standardized). `credential_missing` stays `other` (often
 /// never configured).
-fn source_kind(info: &Value) -> &'static str {
+pub(crate) fn source_kind(info: &Value) -> &'static str {
     match (s(&info["error_kind"]).as_str(), s(&info["api_status"]).as_str()) {
         ("auth", _) | (_, "auth_failed" | "access_disabled") => "auth",
         ("setup", _) => "setup",
@@ -142,17 +154,51 @@ fn should_notify(entry: &Value, sig: &str, since: &str, level: &str, kind: &str,
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn at(minute: i64) -> DateTime<FixedOffset> { parse_time(&json!("2026-12-12T12:00:00+00:00")).unwrap() + chrono::Duration::minutes(minute) }
+    fn update_min(root: &Path, sync: Option<&Value>, minute: i64) -> Value { update_at(root, &json!({}), None, None, sync, false, at(minute)).unwrap() }
+
+    #[test]
+    fn each_source_counts_its_own_syncs_and_must_fail_for_a_while() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        let write = |mail: i64, git: i64| util::write_json(&r.join("state/sync_status.json"), &json!({"last_sync_at": format!("run{}", mail.max(git)), "sources": {
+            "mail": {"status": "error", "errors": ["HTTP 500"], "checked_at": format!("run{mail}")},
+            "gitlab": {"status": "partial", "error_kind": "network", "checked_at": format!("run{git}")},
+        }})).unwrap();
+        let keys = |h: &Value| array(&h["alerts"]).iter().map(|a| s(&a["key"])).collect::<Vec<_>>();
+        // Mail is synced every minute, GitLab failed once: only mail adds up, and three quick failures are no alert yet.
+        for i in 0..=29 {
+            write(i, 0);
+            let h = update_min(r, None, i);
+            assert_eq!((&h["sources"]["mail"]["bad_runs"], &h["sources"]["gitlab"]["bad_runs"]), (&json!(i + 1), &json!(1)));
+            assert!(keys(&h).is_empty(), "minute {i}");
+        }
+        assert_eq!(keys(&update_min(r, None, 30)), ["source:mail"]);
+        // Long enough but only two failed runs: no alert.
+        write(29, 31);
+        assert_eq!(keys(&update_min(r, None, 60)), ["source:mail"]);
+        write(29, 32);
+        assert_eq!(keys(&update_min(r, None, 61)), ["source:gitlab", "source:mail"]);
+        // A success clears the time too.
+        util::write_json(&r.join("state/sync_status.json"), &json!({"sources": {"mail": {"status": "ok", "checked_at": "run40"}}})).unwrap();
+        assert!(update_min(r, None, 62)["sources"]["mail"]["bad_since"].is_null());
+        let bad = json!({"ok": false, "error": "rc=2"});
+        for i in 70..100 { assert!(keys(&update_min(r, Some(&bad), i)).is_empty()); }
+        assert_eq!(keys(&update_min(r, Some(&bad), 100)), ["source:zeno_sync"]);
+        assert!(keys(&update_min(r, Some(&json!({"ok": true})), 101)).is_empty());
+    }
+
     #[test]
     fn failures_count_distinct_sync_runs_and_keep_alert_since() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("state/sync_status.json");
         for i in 0..3 {
             util::write_json(&path, &json!({"last_sync_at": format!("run{i}"), "sources": {"sample": {"status": "partial", "errors": ["secret=https://example.test/private"]}}})).unwrap();
-            update(root.path(), &json!({}), None, None, None, false).unwrap();
+            update_min(root.path(), None, i * 15);
         }
-        let first = update(root.path(), &json!({}), None, None, None, false).unwrap();
-        let again = update(root.path(), &json!({}), None, None, None, false).unwrap();
-        assert_eq!((&again["sources"]["sample"]["bad_runs"], &first["alerts"]), (&json!(3), &again["alerts"]));
+        let first = update_min(root.path(), None, 31);
+        let again = update_min(root.path(), None, 32);
+        assert_eq!((array(&first["alerts"]).len(), &again["sources"]["sample"]["bad_runs"], &first["alerts"]), (1, &json!(3), &again["alerts"]));
         util::write_json(&path, &json!({"last_sync_at": "recovered", "sources": {"sample": {"status": "ok"}}})).unwrap();
         assert_eq!(update(root.path(), &json!({}), Some(true), None, None, false).unwrap()["sources"]["sample"]["bad_runs"], 0);
     }
@@ -188,7 +234,7 @@ mod tests {
                 "wechat": {"status": "partial", "error_kind": "setup", "errors": ["plugin: keys missing"]},
                 "text_auth": {"status": "error", "errors": ["HTTP 401 Unauthorized"]},
             }})).unwrap();
-            let h = update(root.path(), &json!({}), None, None, None, false).unwrap();
+            let h = update_min(root.path(), None, i * 15);
             let mail = alert(&h, "mail").expect("auth alerts on the first run");
             assert_eq!((&mail["level"], &mail["kind"], &h["sources"]["mail"]["kind"]), (&json!("error"), &json!("auth"), &json!("auth")));
             assert!(s(&mail["message"]).contains("mail"));

@@ -8,10 +8,12 @@ import type { ToastFn } from "../utils/useTodoActions";
 import { FieldError, LabeledField, StatusDot } from "./FormBits";
 import { EMPTY_RUNNER_SELECTION, invalidateRunnerModelsCache, RunnerModelPicker, runnerModelLabel, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
 import { type CarryOverSuggestion, MODEL_KEYS, type ModelKey, sameModel, staleModelKeys } from "./runnerModelDefaults";
-import { Badge, Button, Collapsible, CopyIcon, Input, Skeleton, Switch, Tooltip } from "./ui";
+import { PluginDropZone } from "./plugins/PluginDropZone";
+import { PluginInstallDialog } from "./plugins/PluginInstallDialog";
+import { RunnerPluginAdd } from "./plugins/RunnerPluginAdd";
+import { useRunnerPlugin } from "./plugins/useRunnerPlugin";
+import { Badge, Button, Collapsible, CopyIcon, Input, Skeleton, Switch, Tooltip, useConfirm } from "./ui";
 
-// Mirrors backend `runners::valid_runner_name`: 1–48 chars of a–z, 0–9, -, _, not starting with "-".
-const EXT_NAME_RE = /^[a-z0-9_][a-z0-9_-]{0,47}$/;
 /** Built-in runners with an owner `allow_spawn` switch in `task_runner.runners.<id>`, and its default when unset. */
 const SPAWN_DEFAULTS: Record<string, boolean> = { codex: true, claude: true, agy: true, opencode: false };
 const BUILTIN_BINARY_RUNNERS = [
@@ -60,7 +62,7 @@ export const incompleteModel = (v: TypeModelValue) => v !== null && v !== "runne
 export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   onToast: ToastFn; onSaved: () => void; onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const t = useT().settings.coding;
+  const t = useT().settings.coding, tp = t.runnerPlugin;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState("");
@@ -72,11 +74,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [advOpen, setAdvOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
-  const [extName, setExtName] = useState("");
-  const [extLabel, setExtLabel] = useState("");
-  const [extCommand, setExtCommand] = useState("");
-  const [extArgs, setExtArgs] = useState("");
-  const [extError, setExtError] = useState("");
+  const { confirm, dialog: confirmDialog } = useConfirm();
 
   const apply = (res: RunnersConfigResponse) => {
     setData(res);
@@ -125,17 +123,31 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
     return out;
   }, [data, external, active]);
 
-  function addExternal() {
-    const name = extName.trim(), command = extCommand.trim();
-    if (!EXT_NAME_RE.test(name) || !command) { setExtError(t.runnerExternalNeedFields); return; }
-    const args = extArgs.trim() ? extArgs.trim().split(/\s+/) : [];
-    const label = extLabel.trim() || undefined;
+  /** An installed or removed package is saved already: take the server's state, keep the rest of the draft. */
+  function adoptPlugin(res: RunnersConfigResponse, name: string) {
+    setData(res);
+    setActive((cur) => (cur === data?.active ? res.active : cur));
+    setExternal((prev) => {
+      const next = { ...prev };
+      if (res.external[name]) next[name] = res.external[name]; else delete next[name];
+      return Object.fromEntries(Object.entries(next).sort(([a], [b]) => (a < b ? -1 : 1))); // server order, for `dirty`
+    });
+    invalidateRunnerModelsCache();
+    onSaved();
+  }
+  const plugin = useRunnerPlugin(adoptPlugin, onToast);
+
+  function addExternal(name: string, cfg: Pick<ExternalRunnerConfig, "command" | "args" | "label">) {
     // Keep fields the form does not edit (allow_spawn, start_timeout_secs, env…) when re-adding an existing name.
     setExternal((prev) => {
-      const { args: _a, label: _l, ...rest } = prev[name] ?? { command };
-      return { ...prev, [name]: { ...rest, command, ...(args.length ? { args } : {}), ...(label ? { label } : {}) } };
+      const { args: _a, label: _l, ...rest } = prev[name] ?? { command: "" };
+      return { ...prev, [name]: { ...rest, ...cfg } };
     });
-    setExtName(""); setExtLabel(""); setExtCommand(""); setExtArgs(""); setExtError(""); setAddOpen(false);
+    setAddOpen(false);
+  }
+
+  async function uninstallPlugin(id: string, label: string) {
+    if (await confirm({ title: tp.uninstallTitle(label), description: tp.uninstallDesc, confirmText: tp.uninstallConfirm, tone: "danger" })) await plugin.uninstall(id, label);
   }
 
   function removeExternal(name: string) {
@@ -186,6 +198,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   }
 
   return (
+    <PluginDropZone busy={plugin.busy !== null} onFile={(file) => void plugin.inspect(file)} onProblem={plugin.setProblem}>{(pickButton) => (
     <section className="space-y-3 rounded-xl border border-stone-200/90 bg-white p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
@@ -201,6 +214,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
       </div>
 
       {errorText && <ErrorAlert text={errorText} />}
+      {plugin.problem && <ErrorAlert text={plugin.problem} />}
 
       {loading && !data ? (
         <Skeleton className="h-28 w-full rounded-lg" />
@@ -211,6 +225,9 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
               const selected = active === r.id;
               const extKey = r.id.startsWith("external:") ? r.id.slice(9) : null;
               const spawnBuiltin = r.id in SPAWN_DEFAULTS;
+              const inUse = selected || data?.active === r.id;
+              let removeTip = t.runnerExternalRemove;
+              if (r.package) removeTip = inUse ? tp.uninstallBlocked : tp.uninstall;
               const spawnOn = extKey ? Boolean(external[extKey]?.allow_spawn) : spawnBuiltin ? spawnFlags[r.id] : null;
               const setSpawn = (on: boolean) => {
                 if (extKey) {
@@ -235,6 +252,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span className="text-sm font-medium text-stone-900">{r.label}</span>
                         {!r.builtin && <Badge tone="indigo">{t.runnerExternal}</Badge>}
+                        {r.package && <span className="text-xs tabular-nums text-stone-500">{r.package.version}</span>}
                         <StatusDot ok={r.available} warn={!r.available} />
                         {!r.available && <span className="text-xs text-amber-700">{t.runnerUnavailable}</span>}
                       </span>
@@ -271,10 +289,15 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
                     </Tooltip>
                   )}
                   {extKey && (
-                    <Tooltip content={t.runnerExternalRemove}>
-                      <Button variant="danger-ghost" size="icon-xs" aria-label={t.runnerExternalRemove} onClick={() => removeExternal(extKey)}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                    <Tooltip content={removeTip}>
+                      <span className="inline-flex shrink-0">
+                        <Button
+                          variant="danger-ghost" size="icon-xs" aria-label={r.package ? tp.uninstall : t.runnerExternalRemove} disabled={plugin.busy !== null || (Boolean(r.package) && inUse)}
+                          onClick={() => { if (r.package) void uninstallPlugin(extKey, r.label); else removeExternal(extKey); }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </span>
                     </Tooltip>
                   )}
                 </div>
@@ -292,59 +315,39 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
               {advOpen ? <ChevronDown className="h-3.5 w-3.5 text-stone-400" /> : <ChevronRight className="h-3.5 w-3.5 text-stone-400" />}
               <span>{t.runnerAdvanced}</span>
             </button>
-            <Button variant="ghost" size="xs" onClick={() => { setAddOpen((o) => !o); setExtError(""); }} className="text-stone-500 hover:text-stone-800">
+            <Button variant="ghost" size="xs" onClick={() => setAddOpen((o) => !o)} aria-expanded={addOpen} className="text-stone-500 hover:text-stone-800">
               <Plus className="h-3 w-3" />{t.runnerExternalAdd}
             </Button>
           </div>
 
-          <p className="text-2xs text-stone-500">{t.runnerPluginNote}</p>
+          {!addOpen && <p className="text-2xs text-stone-500">{t.runnerPluginNote}</p>}
 
-          <Collapsible open={advOpen}>
-            <div className="space-y-2 border-t border-stone-100 pt-3">
-              <div>
-                <div className="text-xs font-medium text-stone-700">{t.runnerBinaryTitle}</div>
-                <p className="mt-0.5 text-2xs text-stone-500">{t.runnerBinaryHint}</p>
+          {/* One block with its own spacing: closed, the two parts must not leave gaps. */}
+          <div className="-mt-3">
+            <Collapsible open={advOpen}>
+              <div className="mt-3 space-y-2 border-t border-stone-100 pt-3">
+                <div>
+                  <div className="text-xs font-medium text-stone-700">{t.runnerBinaryTitle}</div>
+                  <p className="mt-0.5 text-2xs text-stone-500">{t.runnerBinaryHint}</p>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {BUILTIN_BINARY_RUNNERS.map(({ id, label }) => (
+                    <LabeledField key={id} label={label}>
+                      <Input
+                        size="sm"
+                        value={binaryPaths[id] ?? ""}
+                        onChange={(e) => setBinaryPaths((prev) => ({ ...prev, [id]: e.target.value }))}
+                        placeholder={t.runnerBinaryPlaceholder}
+                        className="font-mono"
+                      />
+                    </LabeledField>
+                  ))}
+                </div>
               </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {BUILTIN_BINARY_RUNNERS.map(({ id, label }) => (
-                  <LabeledField key={id} label={label}>
-                    <Input
-                      size="sm"
-                      value={binaryPaths[id] ?? ""}
-                      onChange={(e) => setBinaryPaths((prev) => ({ ...prev, [id]: e.target.value }))}
-                      placeholder={t.runnerBinaryPlaceholder}
-                      className="font-mono"
-                    />
-                  </LabeledField>
-                ))}
-              </div>
-            </div>
-          </Collapsible>
+            </Collapsible>
 
-          <Collapsible open={addOpen}>
-            <div className="space-y-2.5 rounded-lg border border-stone-200/80 bg-stone-50/60 p-3">
-              <div className="text-xs font-medium text-stone-700">{t.runnerExternalTitle}</div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <LabeledField label={t.runnerExternalName}>
-                  <Input size="sm" value={extName} onChange={(e) => setExtName(e.target.value)} placeholder={t.runnerExternalNamePlaceholder} className="bg-white font-mono" />
-                </LabeledField>
-                <LabeledField label={t.runnerExternalLabel}>
-                  <Input size="sm" value={extLabel} onChange={(e) => setExtLabel(e.target.value)} placeholder={t.runnerExternalLabelPlaceholder} className="bg-white" />
-                </LabeledField>
-                <LabeledField label={t.runnerExternalCommand}>
-                  <Input size="sm" value={extCommand} onChange={(e) => setExtCommand(e.target.value)} placeholder={t.runnerExternalCommandPlaceholder} className="bg-white font-mono" />
-                </LabeledField>
-                <LabeledField label={t.runnerExternalArgs}>
-                  <Input size="sm" value={extArgs} onChange={(e) => setExtArgs(e.target.value)} placeholder={t.runnerExternalArgsPlaceholder} className="bg-white font-mono" />
-                </LabeledField>
-              </div>
-              <FieldError message={extError || null} />
-              <div className="flex justify-end gap-1.5">
-                <Button variant="ghost" size="xs" onClick={() => setAddOpen(false)}>{t.revert}</Button>
-                <Button variant="secondary" size="xs" onClick={addExternal}>{t.runnerExternalAddBtn}</Button>
-              </div>
-            </div>
-          </Collapsible>
+            <Collapsible open={addOpen}><div className="pt-3"><RunnerPluginAdd pickButton={pickButton} onAddCommand={addExternal} /></div></Collapsible>
+          </div>
 
           {dirty && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 pt-2.5">
@@ -361,7 +364,15 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
           )}
         </>
       )}
+      {plugin.pending && (
+        <PluginInstallDialog
+          inspection={plugin.pending.inspection} titles={tp} installing={plugin.busy === "install"} onCancel={plugin.cancel}
+          onInstall={() => void plugin.install().then((ok) => { if (ok) setAddOpen(false); })}
+        />
+      )}
+      {confirmDialog}
     </section>
+    )}</PluginDropZone>
   );
 }
 
