@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { AlarmClock, ArrowUpRight, CalendarClock, Check, ChevronDown, GitMerge } from "lucide-react";
-import { upsertTodoOutboxDraft } from "../../api";
+import { updateOutboxDraft, upsertTodoOutboxDraft } from "../../api";
 import { domainBadgeInfo, useDomains, type OpenMessageFn } from "../../domains";
-import type { DomainId, DomainRepo, MergeHint, OverviewResponse, TodoItem } from "../../types";
+import type { DomainId, DomainRepo, Draft, MergeHint, OverviewResponse, TodoItem } from "../../types";
 import { useT } from "../../i18n";
 import { errMsg, useDomainRepos } from "../../utils/common";
 import {
@@ -11,6 +11,7 @@ import {
   type Segment, type TodoEntity,
 } from "../../utils/cockpit";
 import { FAST_EASE, SPRING_POP } from "../../utils/motion";
+import { markReplySeen, useDocumentVisible } from "../../utils/replySeen";
 import { renderInlineRich, stripMarkdownToPlain } from "../../utils/richText";
 import { isMacPlatform, shortcutHint } from "../../utils/shortcuts";
 import { formatWhen } from "../../utils/todoMeta";
@@ -26,6 +27,7 @@ import { TagChip } from "../TodayQueueParts";
 import { ZenoLogo } from "../ZenoLogo";
 import { Badge, Button, Tooltip } from "../ui";
 import { TodoDraftSection, type TodoDraftSectionHandle } from "./TodoDraftSection";
+import { todoResults, TodoResultsPanel, TodoResultsToggle } from "./TodoResultsPanel";
 
 const SINGLE_TIME_PREFIX_RE = /^((?:(?:20\d{2}-)?\d{1,2}-\d{1,2}\s+)?\d{1,2}:\d{2}(?:\s*[–-]\s*\d{1,2}:\d{2})?)\s+(.+)$/;
 const WORKBENCH_NOTE_RE = /^[-*•]?\s*(?:工作台进展\s*[（(]|Workbench\s*\()/i; // i18n-ignore: matches backend todos.rs WORKBENCH_PREFIXES
@@ -57,13 +59,21 @@ const mergeTime = (iso?: string) => {
 };
 
 /** Local merge watch result: suggests closing, never closes the todo or sends anything by itself. */
-function MergeHintCard({ hint }: { hint: MergeHint }) {
+function MergeHintCard({ hint, busy, onDone }: { hint: MergeHint; busy?: boolean; onDone?: () => void }) {
   const td = useT().todos.detail;
   return (
     <div className="rounded-xl border border-emerald-200/70 bg-gradient-to-br from-emerald-50/60 via-emerald-50/30 to-white px-4 py-3">
-      <div className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-emerald-700">
-        <GitMerge className="h-3.5 w-3.5 shrink-0" />
-        <span>{hint.all_merged ? td.allMerged : td.partlyMerged(hint.merged_count, hint.total_count)}</span>
+      <div className="flex min-h-7 items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-emerald-700">
+          <GitMerge className="h-3.5 w-3.5 shrink-0" />
+          <span>{hint.all_merged ? td.allMerged : td.partlyMerged(hint.merged_count, hint.total_count)}</span>
+        </span>
+        {hint.all_merged && onDone && (
+          <Button variant="secondary" size="xs" disabled={busy} onClick={onDone}>
+            <Check className="h-3 w-3" />
+            {td.markDoneShort}
+          </Button>
+        )}
       </div>
       <ul className="mt-1.5 space-y-1.5">
         {hint.commits.map((c) => {
@@ -91,7 +101,6 @@ function MergeHintCard({ hint }: { hint: MergeHint }) {
         })}
       </ul>
       {(hint.unresolved ?? 0) > 0 && <p className="mt-1.5 text-xs text-amber-700">{td.unresolved(hint.unresolved ?? 0)}</p>}
-      <p className="mt-2 border-t border-emerald-200/50 pt-2 text-xs leading-relaxed text-stone-500">{td.mergeNote}</p>
     </div>
   );
 }
@@ -150,11 +159,15 @@ export function TodoWorkbenchPane({
   const openingRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [draftRefreshNonce, setDraftRefreshNonce] = useState(0);
-  const [hasActiveDraft, setHasActiveDraft] = useState(false);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const hasActiveDraft = draft !== null;
+  const [resultsOpen, setResultsOpen] = useState(false);
+  const revealResults = useCallback(() => setResultsOpen(true), []);
 
   useEffect(() => {
     setDraftRefreshNonce(0);
-    setHasActiveDraft(false);
+    setDraft(null);
+    setResultsOpen(false);
     nearBottomRef.current = true;
     setShowScrollBottom(false);
   }, [entity.key]);
@@ -163,6 +176,10 @@ export function TodoWorkbenchPane({
   const workbenchProposalSig = wbSummary
     ? `${wbSummary.proposal_id ?? ""}|${wbSummary.proposal_status ?? ""}|${wbSummary.session_id ?? ""}|${wbSummary.session_status ?? ""}|${wbSummary.finished_at ?? ""}`
     : "";
+  const docVisible = useDocumentVisible();
+  useEffect(() => {
+    if (docVisible) markReplySeen({ domain, id: todo.id }, wbSummary);
+  }, [docVisible, domain, todo.id, wbSummary]);
 
   const titleRaw = cleanTodoTitle(todo.text_untagged ?? todo.text);
   // Repo matching keeps the tags (a `#repo-name` tag may name the repository).
@@ -188,6 +205,14 @@ export function TodoWorkbenchPane({
     onTurnSettledExtra: bumpDraftRefresh,
     onToast,
   });
+
+  const results = useMemo(() => todoResults(session.sessionProposals, draft), [session.sessionProposals, draft]);
+  /** False when the panel was not on screen, so Esc can go on to close the to-do. */
+  function closeResults(): boolean {
+    if (!resultsOpen || !results.version) return false;
+    setResultsOpen(false);
+    return true;
+  }
 
   const displayDetails = useMemo(() => {
     if (session.sessionProposals.length === 0 && !hasActiveDraft) return todo.details;
@@ -263,19 +288,29 @@ export function TodoWorkbenchPane({
     const clean = draftText.trim();
     if (!clean) return;
     const key = entityKeyRef.current;
-    try {
-      await upsertTodoOutboxDraft({ domain, todo_id: todo.id, text: clean });
-      if (entityKeyRef.current !== key) return;
-      setDraftRefreshNonce((n) => n + 1);
+    const show = (draft: Draft) => {
+      if (entityKeyRef.current === key) resolvedDraftRef.current?.adopt(draft);
       onChanged?.();
-      onToast?.(tt.workbench.filledDraftToast);
+    };
+    try {
+      const replaced = (await resolvedDraftRef.current?.settledOpenText())?.trim() ?? "";
+      const { draft } = await upsertTodoOutboxDraft({ domain, todo_id: todo.id, text: clean });
+      show(draft);
+      onToast?.(tt.workbench.filledDraftToast, replaced && replaced !== clean ? {
+        label: tt.undo,
+        run: () => {
+          void updateOutboxDraft({ id: draft.id, text: replaced })
+            .then((res) => show(res.draft))
+            .catch((err) => onToast?.(errMsg(err, tt.workbench.fillDraftFailed)));
+        },
+      } : undefined);
       window.setTimeout(() => {
         if (entityKeyRef.current === key) resolvedDraftRef.current?.focusDraft();
       }, 60);
     } catch (err) {
       if (entityKeyRef.current === key) onToast?.(errMsg(err, tt.workbench.fillDraftFailed));
     }
-  }, [domain, onChanged, onToast, resolvedDraftRef, todo.id, tt.workbench]);
+  }, [domain, onChanged, onToast, resolvedDraftRef, todo.id, tt.undo, tt.workbench]);
 
   const singleProseMatch = parsedBg.mode === "prose" && parsedBg.paragraphs.length === 1
     ? parsedBg.paragraphs[0].match(SINGLE_TIME_PREFIX_RE)
@@ -351,9 +386,30 @@ export function TodoWorkbenchPane({
         canStepPrev={canStepPrev}
         canStepNext={canStepNext}
         onStepSelect={onStepSelect}
-        actions={topActions}
+        actions={
+          <>
+            <TodoResultsToggle entityKey={entity.key} results={results} open={resultsOpen} onToggle={() => setResultsOpen((v) => !v)} />
+            {topActions}
+          </>
+        }
         onClose={onClose}
       />
+
+      <TodoResultsPanel key={entity.key} results={results} open={resultsOpen} onClose={closeResults} onToast={onToast}>
+        <TodoDraftSection
+          ref={resolvedDraftRef}
+          domain={domain}
+          todoId={todo.id}
+          todoDone={Boolean(todo.done)}
+          refreshNonce={draftRefreshNonce}
+          onDraftChange={setDraft}
+          onReveal={revealResults}
+          onClosePanel={closeResults}
+          onCompleteTodo={onToggleTodo ? () => onToggleTodo(todo) : undefined}
+          onChanged={onChanged}
+          onToast={onToast}
+        />
+      </TodoResultsPanel>
 
       <div
         ref={detailRef}
@@ -378,7 +434,7 @@ export function TodoWorkbenchPane({
             {todo.tags?.map((tag) => <span key={tag} className="ml-1.5 inline-block -translate-y-0.5"><TagChip tag={tag} /></span>)}
           </h2>
 
-          {mergeHint && mergeHint.commits.length > 0 && <MergeHintCard hint={mergeHint} />}
+          {mergeHint && mergeHint.commits.length > 0 && <MergeHintCard hint={mergeHint} busy={busyTodo} onDone={onToggleTodo ? () => onToggleTodo(todo) : undefined} />}
 
           {sections.links.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
@@ -480,22 +536,11 @@ export function TodoWorkbenchPane({
               onTurnSettled={session.handleTurnSettled}
               onDraftSaved={bumpDraftRefresh}
               onApplyDraft={handleApplyDraftFromTurn}
+              onRetry={session.effectiveRunning || session.sending || session.stopping ? undefined : session.resend}
               onToast={onToast}
             />
           )}
 
-          <TodoDraftSection
-            ref={resolvedDraftRef}
-            domain={domain}
-            todoId={todo.id}
-            todoDone={Boolean(todo.done)}
-            refreshNonce={draftRefreshNonce}
-            showAvatar={!hasBriefing && session.sessionProposals.length === 0}
-            onHasDraftChange={setHasActiveDraft}
-            onCompleteTodo={onToggleTodo ? () => onToggleTodo(todo) : undefined}
-            onChanged={onChanged}
-            onToast={onToast}
-          />
         </motion.div>
       </div>
 

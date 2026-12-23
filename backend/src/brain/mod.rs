@@ -269,27 +269,6 @@ fn auto_session_prompt_section(root: &Path, domain: &str, run_token: Option<&str
     Some(crate::prompts::render("triage_auto_session", loc, &[("id", &id), ("lines", &lines), ("token_arg", &token_arg)]))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn build_preexec_prompt(
-    root: &Path, domain: &str, todo: &crate::todos::Todo, messages_ctx: &[Value],
-    local_repos: &[Value], instruction: Option<&str>, preferred_kind: Option<&str>,
-) -> Result<String> {
-    let reg = Todos::new(root).registry()?;
-    let dom = reg.domains.iter().find(|d| d.id == domain).ok_or_else(|| format!("unknown domain: {domain}"))?;
-    let loc = crate::runtime::locale(root);
-    let kind_hint = preferred_kind.unwrap_or("reply_draft / code_analysis / checklist / summary");
-    let extra_inst = instruction.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(crate::prompts::text(loc, "preexec.instruction"));
-    let ctx_json = serde_json::to_string_pretty(messages_ctx).unwrap_or_else(|_| "[]".into());
-    let repos_json = serde_json::to_string_pretty(local_repos).unwrap_or_else(|_| "[]".into());
-    Ok(crate::prompts::render("preexec_agent", loc, &[
-        ("id", &dom.id), ("label", &dom.label), ("isolation", &format!("{:?}", dom.isolation)), ("todo_id", &todo.id),
-        ("priority", todo.priority.as_deref().unwrap_or(crate::prompts::text(loc, "preexec.no_priority"))),
-        ("due", todo.due.as_deref().unwrap_or(crate::prompts::text(loc, "preexec.no_due"))), ("text", &todo.text),
-        ("details", &todo.details.join(" | ")), ("ctx_json", &ctx_json), ("repos_json", &repos_json),
-        ("instruction", extra_inst), ("kind_hint", kind_hint),
-    ]))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CoalesceDecision { Proceed, Duplicate, Defer }
 
@@ -305,7 +284,7 @@ pub(crate) fn cooling_down(root: &Path, events_cfg: &Value, domain: &str, now: i
 }
 
 fn coalesce_decision(root: &Path, domain: &str, source: &str, event_id: &str, window_secs: u64) -> CoalesceDecision {
-    if window_secs == 0 || matches!(source, "manual_console_triage" | "manual_preexec") {
+    if window_secs == 0 || source == "manual_console_triage" {
         return CoalesceDecision::Proceed;
     }
     let state = util::read_json(&root.join("state/brain_state.json"));
@@ -559,7 +538,7 @@ fn dispatch_local_cli(
     finalize_cli_run(root, events_cfg, cfg, domain, source, event_id, "local_cli", &cfg.effort, "spawn error", mapped)
 }
 
-/// MCP binding of one background CLI run (patrol / preexec): agy gets a per-run token + binding file, other CLIs
+/// MCP binding of one background CLI run (patrol): agy gets a per-run token + binding file, other CLIs
 /// explicit `--bind-domain` args. Bound MCP servers refuse other domains (unless bound to `all`) and chat-only tools.
 pub struct RunBinding { domain: String, pub token: Option<String>, _guard: Option<crate::mcp::binding::BindingGuard> }
 
@@ -945,9 +924,6 @@ mod tests {
         snap("triage_work_tagged", &build_triage_prompt_for_run(r, "work", "prescreen_guard", &sum, "evt1", Some(&tok), true).unwrap(), Some(r));
         snap("triage_personal_realtime", &build_triage_prompt_for_run(r, "personal", "feishu_realtime", &sum, "evt2", None, true).unwrap(), Some(r));
         snap("triage_all_manual_console_triage", &build_triage_prompt_for_run(r, "all", "manual_console_triage", &json!({}), "evt4", None, false).unwrap(), Some(r));
-        let todo = Todos::new(r).list("work", false).unwrap().into_iter().find(|t| t.text.contains("登录")).unwrap();
-        snap("preexec", &build_preexec_prompt(r, "work", &todo, &[json!({"id": "wx3:w1", "content": "登录又超时了"})], &[json!({"name": "work-api"})], None, None).unwrap(), Some(r));
-        snap("preexec_instructed", &build_preexec_prompt(r, "work", &todo, &[], &[], Some("写回复草稿"), Some("reply_draft")).unwrap(), Some(r));
     }
 
     #[test]
@@ -971,9 +947,5 @@ mod tests {
         assert!(tagged.contains("`due:YYYY-MM-DDTHH:MM`") && tagged.contains("`snooze:`") && tagged.contains("`🔴 Needs decision`") && !tagged.to_lowercase().contains("brief"));
         en("triage_personal_realtime", &build_triage_prompt_for_run(r, "personal", "feishu_realtime", &json!({}), "evt2", None, true).unwrap());
         en("manual_console_triage", &build_triage_prompt_for_run(r, "all", "manual_console_triage", &json!({}), "evt4", None, false).unwrap());
-        let todo = Todos::new(r).list("work", false).unwrap().into_iter().find(|t| t.text.contains("login")).unwrap();
-        let pre = build_preexec_prompt(r, "work", &todo, &[json!({"id": "wx3:w1"})], &[], None, None).unwrap();
-        en("preexec", &pre);
-        assert!(pre.contains("zeno_attach_artifact(domain=\"work\", todo_id=\"") && pre.contains("isolation=Strict"));
     }
 }

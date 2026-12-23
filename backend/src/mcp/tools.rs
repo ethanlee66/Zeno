@@ -130,7 +130,7 @@ fn call_scope(api: &Api) -> std::result::Result<CallScope, String> {
 pub(super) fn bound_domain(api: &Api) -> std::result::Result<Option<String>, String> {
     Ok(call_scope(api)?.fence.map(|f| f.domain().to_string()))
 }
-/// Background run (patrol / triage / preexec): its MCP server is run-bound (a domain or `all`) or triage-tagged;
+/// Background run (patrol / triage): its MCP server is run-bound (a domain or `all`) or triage-tagged;
 /// chat never is.
 pub(super) fn is_background_run(api: &Api) -> bool { api.mcp_binding.resolve().is_some() || !api.mcp_actor.triage_event.trim().is_empty() }
 /// Owner-driven todo workbench session: a `todo_ade` binding that is not a task-card run (task cards — including

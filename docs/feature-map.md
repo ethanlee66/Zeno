@@ -50,6 +50,7 @@
   - 来源证据（`SourceEvidence`），点击可拉起 `MessageContextDrawer` 查看同域原消息上下文（`GET /api/message/context`）。
   - 合并提示卡（`MergeHintCard`），仅提示关联提交已合入，不自动关闭待办或外发消息。
   - 附件条（`TodoAttachmentStrip`）与预览弹窗（`FilePreviewDialog`，`GET /api/todos/attachments`、`GET /api/files/preview`）。
+  - 交付物与草稿面板（`TodoResultsPanel`）：顶栏右上角按钮展开 / 收起，展开后不挡输入、点别处不会自动关闭；有新文件或草稿更新时按钮亮点；没有交付物和草稿时不显示。
   - 行内外发草稿区（`TodoDraftSection`），遵循「所有外发先拟稿、人工确认后再发」红线。草稿按主人平时的语气改写，下方一行小字（`DraftVoiceNote`）说明参考了哪些消息，或标明这是未改写的 AI 原稿（`docs/design/reply-voice.md`）。
   - 行内 Agent 会话线程（`ZenoSessionThread` + `SessionComposer`），按当前 Todo 所属域自动绑定隔离边界。
   - 下一句建议（`SessionNextInput`）：agent 停下后显示预测的下一句，点击即发送，也可先改再发；需要主人决定时改为列出事项。合并、推送、发布只有主人点名才放行，否则会话内 `git push` 被锁住（`docs/design/owner-habits.md`）。
@@ -94,6 +95,8 @@
   - `GET /api/chat/sessions`：返回 `200`，列出当前会话摘要。
   - `GET /api/chat/engines`：返回 `200`，返回可用聊天引擎与模型目录。
   - `GET /api/chat/main`：返回 `200`，返回主会话信息。
+  - `GET /api/chat/main/history?before=<YYYY-MM:行号>&limit=<n>`：返回 `200`，只读返回主会话窗口之前的归档消息（默认 30、最多 100 条，旧的在前）与 `next_before`（没有更早消息时为 `null`）；游标格式错误返回 `400`。
+  - `POST /api/chat/session/rename`：`{id, title}` 重命名话题（1–60 字，不改变更新时间）；主会话或空标题返回 `400`，回复进行中返回 `409`（`code: busy`）。
 - **DOM / 行为锚点**：
   - 切换到 Ask Zeno 视图或按下 `Cmd/Ctrl+J` 打开抽屉时，建议提示词、会话侧栏与输入框正常渲染；无引擎配置时明确提示而不崩溃。
 

@@ -94,21 +94,6 @@ export function TestResultBanner({ ok, message, detail, className = "" }: {
   );
 }
 
-export function SelectableCard({ selected, disabled, onClick, children, className = "" }: {
-  selected: boolean; disabled?: boolean; onClick: () => void; children: ReactNode; className?: string;
-}) {
-  return (
-    <button
-      type="button" disabled={disabled} onClick={onClick}
-      className={`w-full rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
-        selected ? "border-brand bg-brand-tint/45 ring-1 ring-brand/15" : "border-border-default bg-white hover:border-border-strong hover:bg-subtle"
-      } ${className}`}
-    >
-      {children}
-    </button>
-  );
-}
-
 export function StatusDot({ ok, warn, error, className = "" }: { ok?: boolean; warn?: boolean; error?: boolean; className?: string }) {
   const cls = error ? "bg-rose-500" : ok ? "bg-emerald-500" : warn ? "bg-amber-500" : "bg-stone-300";
   return <span className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${cls} ${className}`} />;

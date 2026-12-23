@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { LucideIcon } from "lucide-react";
+import { ChevronDown, type LucideIcon } from "lucide-react";
 import { cn } from "../../utils/cn";
 
 export type DecisionCardState = "pending" | "done" | "muted" | "danger";
@@ -61,4 +61,25 @@ export const StatusPill = ({ tone, icon: Icon, spin = false, children }: { tone:
   <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium leading-4", PILL_CLS[tone])}>
     {Icon && <Icon className={cn("h-3 w-3", spin && "animate-spin")} />}{children}
   </span>
+);
+
+/** One-row form of a settled card; a click opens the full card. */
+export const FoldedCard = ({ icon: Icon, iconClass = "text-emerald-600", title, meta, onOpen }: {
+  icon: LucideIcon; iconClass?: string; title: ReactNode; meta?: ReactNode; onOpen: () => void;
+}) => (
+  <button
+    type="button" aria-expanded={false} onClick={onOpen}
+    className="flex w-full min-w-0 items-center gap-2 rounded-xl border border-stone-200/90 bg-white px-3 py-2 text-left transition-colors hover:bg-stone-50"
+  >
+    <Icon className={cn("h-4 w-4 shrink-0", iconClass)} aria-hidden="true" />
+    <span className="min-w-0 flex-1 truncate text-sm text-stone-800">{title}</span>
+    {meta && <span className="flex min-w-0 max-w-[50%] shrink-0 items-center gap-2 text-xs text-stone-500">{meta}</span>}
+    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400" aria-hidden="true" />
+  </button>
+);
+
+export const FoldButton = ({ label, onFold }: { label: string; onFold: () => void }) => (
+  <button type="button" aria-expanded aria-label={label} onClick={onFold} className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-stone-400 transition hover:bg-stone-200/50 hover:text-stone-700">
+    <ChevronDown className="h-3.5 w-3.5 rotate-180" aria-hidden="true" />
+  </button>
 );

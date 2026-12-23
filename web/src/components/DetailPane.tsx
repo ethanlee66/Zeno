@@ -12,7 +12,6 @@ import { TodoWorkbenchPane } from "./todo-workbench/TodoWorkbenchPane";
 import { Button, Tooltip } from "./ui";
 
 export interface AskZenoLaunch { domain: DomainScope; todoId?: string; title?: string; initialPrompt?: string; }
-export type QueueEntity = TodoEntity;
 
 export interface DetailPaneProps {
   entity: TodoEntity | null;

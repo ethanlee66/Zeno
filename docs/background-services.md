@@ -46,7 +46,7 @@ How messages arrive:
 
 | Source | When Zeno sees a new message |
 | --- | --- |
-| WeChat | when its files change, plus a safety check every 5 minutes |
+| WeChat | when its files change, plus a safety check every 5 minutes; every 2 minutes through a collector plugin |
 | WeCom | over its event stream |
 | Feishu messages, mail | checked every 2 minutes. Feishu sends message events only to bots, not for your own private chats |
 | GitLab / CNB / GitHub, Feishu tasks and flags | catch-up check, Mon–Fri 12:30 and 18:30 |

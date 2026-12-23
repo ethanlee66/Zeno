@@ -28,7 +28,6 @@ const shell = {
     customize: "Shortcut settings",
   },
   window: { minimize: "Minimize", maximize: "Maximize", close: "Close window" },
-  lastSync: (time: string) => `Last sync ${time} · click for status`,
   closeNav: "Close navigation",
   openNav: "Open navigation",
   mainViews: "Main views",

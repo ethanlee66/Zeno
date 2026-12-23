@@ -1,9 +1,10 @@
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowUp, Check, ChevronDown, Folder, FolderGit2, FolderOpen, FolderPlus, GitBranch, Loader2, Paperclip, Square, X,
+  Check, ChevronDown, Folder, FolderGit2, FolderOpen, FolderPlus, GitBranch, Loader2, Paperclip, Square, X,
 } from "lucide-react";
 import { useT } from "../../i18n";
 import type { DomainId } from "../../types";
+import { StreamingSendControl } from "../ask/AskComposerParts";
 import { ZenoComposerBox } from "../ask/ZenoComposerBox";
 import { invalidateRunnerModelsCache, RunnerModelPicker } from "../RunnerModelPicker";
 import { TodoAttachmentStrip } from "../todo-workbench/TodoAttachmentStrip";
@@ -94,7 +95,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
   const placeholder = effectiveRunning
     ? tw.runningSteerPlaceholder
     : hasBoundSession
-      ? tw.followupPlaceholder(activeStreamBranch || undefined)
+      ? tw.followupPlaceholder
       : tw.placeholder;
 
   const hasPayload = Boolean(text.trim()) || att.hasUserUploads;
@@ -165,7 +166,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
           canSend={canSend}
           busy={sending}
           streaming={effectiveRunning}
-          sendTooltip={att.uploading ? tw.attachUploading : effectiveRunning ? tw.queueSendTip : tw.send}
+          sendTooltip={att.uploading ? tw.attachUploading : tw.send}
           inputRef={inputRef}
           onEscape={() => inputRef.current?.blur()}
           rightActions={
@@ -183,30 +184,16 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
                   </button>
                 </Tooltip>
                 {hasPayload && (
-                  <>
-                    <Tooltip content={tw.interruptAndSendTip}>
-                      <button
-                        type="button"
-                        disabled={!canSend}
-                        onClick={() => void submit(true)}
-                        aria-label={tw.interruptAndSend}
-                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-inset px-3 text-xs font-medium text-ink transition hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/25 active:scale-[0.96] disabled:cursor-default disabled:opacity-50"
-                      >
-                        <span>{tw.interruptAndSend}</span>
-                      </button>
-                    </Tooltip>
-                    <Tooltip content={tw.queueSendTip} shortcut="Enter">
-                      <button
-                        type="button"
-                        disabled={!canSend}
-                        onClick={() => void submit(false)}
-                        aria-label={tw.queueSendTip}
-                        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-[var(--text-on-accent)] transition hover:opacity-90 focus-visible:ring-2 focus-visible:ring-brand/25 active:scale-[0.94] disabled:cursor-default disabled:bg-hover-2 disabled:text-ink-3"
-                      >
-                        {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <ArrowUp className="h-4 w-4" aria-hidden="true" />}
-                      </button>
-                    </Tooltip>
-                  </>
+                  <StreamingSendControl
+                    mode="queue"
+                    effectiveAction="queue"
+                    supportsLiveSteer={false}
+                    canSend={canSend}
+                    uploading={att.uploading}
+                    onSubmit={() => void submit(false)}
+                    onInterruptSend={() => void submit(true)}
+                    onModeChange={() => {}}
+                  />
                 )}
               </>
             ) : undefined

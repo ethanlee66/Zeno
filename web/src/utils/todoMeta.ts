@@ -1,10 +1,10 @@
 import { tr } from "../i18n";
-import type { DomainId, TodoItem, TodoWorkbenchSummary } from "../types";
+import type { TodoItem, TodoWorkbenchSummary } from "../types";
+import { hasUnseenReply } from "./replySeen";
 
 export type DueState = "overdue" | "soon" | "normal";
 export type AttentionKind = "overdue" | "today" | "action";
 export interface AttentionCounts { overdue: number; today: number; }
-export interface AttentionFocus { domain: DomainId; kind: AttentionKind; nonce: number; }
 
 const DAY_MS = 86_400_000;
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -63,6 +63,18 @@ export function attentionCounts(items: TodoItem[], now = new Date()): AttentionC
   return { overdue, today };
 }
 
+const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "executing", "queued", "pending", "waiting", "starting"]);
+
+/** What the queue says about a to-do's last session: running, failed, or finished with a reply not looked at yet.
+ *  Stopped sessions, seen replies and turns that ended without a reply (`idle`) say nothing. */
+export function sessionSignal(item: TodoItem, wb?: TodoWorkbenchSummary | null): "running" | "failed" | "reply" | null {
+  const status = (wb?.session_status ?? "").toLowerCase();
+  if (item.done || !wb) return null;
+  if (RUNNING_STATUSES.has(status) || wb.proposal_status === "executing") return "running";
+  if (status === "failed" || status === "error" || wb.proposal_status === "failed") return "failed";
+  return hasUnseenReply(item, wb) ? "reply" : null;
+}
+
 export const matchesAttention = (
   item: TodoItem,
   kind: AttentionKind,
@@ -71,11 +83,9 @@ export const matchesAttention = (
 ): boolean => {
   if (kind === "overdue") return isOverdueOpen(item, now);
   if (kind === "today") return isDueTodayOpen(item, now);
-  return !item.done && !isSnoozedNow(item, now) && Boolean(
-    item.awaiting_confirmation
-    || (wb?.open_draft_count ?? 0) > 0
-    || (wb?.proposal_status === "executed" && wb?.session_status === "completed"),
-  );
+  if (item.done || isSnoozedNow(item, now)) return false;
+  const signal = sessionSignal(item, wb);
+  return Boolean(item.awaiting_confirmation) || (wb?.open_draft_count ?? 0) > 0 || signal === "failed" || signal === "reply";
 };
 
 export function snoozePreset(kind: "tonight" | "tomorrow" | "inTwoDays" | "nextMonday", now = new Date()): string {

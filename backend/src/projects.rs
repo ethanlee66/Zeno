@@ -323,6 +323,12 @@ pub fn scratch_workspace(root: &Path, domain: &str) -> Result<ProjectRepo> {
 /// Per-card task-session directory `<Zeno state dir>/session-workspaces/<domain>/<proposal_id>/` (created at approval).
 pub fn session_workspace_dir(root: &Path, dom_id: &str, proposal_id: &str) -> PathBuf { workspace_dir(root, dom_id).join(proposal_id) }
 
+/// Whether `dir` is Zeno's own session directory of that card, not a folder of the owner the card runs in.
+pub fn is_session_workspace(root: &Path, dom_id: &str, proposal_id: &str, dir: &Path) -> bool {
+    let own = session_workspace_dir(root, dom_id, proposal_id);
+    dir == own || util::canonicalize(dir).is_ok_and(|d| util::canonicalize(&own).is_ok_and(|o| o == d))
+}
+
 /// Whether `hint` names the legacy per-domain shared scratch workspace (new cards get their own directory instead).
 pub fn is_legacy_scratch(root: &Path, dom_id: &str, hint: &str) -> bool {
     let hint = hint.trim();

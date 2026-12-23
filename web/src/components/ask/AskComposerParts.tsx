@@ -224,7 +224,7 @@ const MOD_KEY = typeof navigator === "undefined" || /mac|iphone|ipad|ipod/i.test
 const STEER_MODES: SteerMode[] = ["steer", "queue"];
 
 /** While a reply runs and the composer has content: unified split send control for 插话 / 排队 / 中断改发 / 新话题发送. */
-function StreamingSendControl({
+export function StreamingSendControl({
   mode, effectiveAction, supportsLiveSteer, canSend, uploading, compact, onSubmit, onInterruptSend, onModeChange, onSendInNew,
 }: {
   mode: SteerMode; effectiveAction: SteerMode; supportsLiveSteer: boolean;

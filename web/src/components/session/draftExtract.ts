@@ -2,7 +2,7 @@ import { formatModelDisplay } from "../ask/engineDisplay";
 
 const PROSE_FENCE_LANGS = new Set(["", "text", "txt", "md", "markdown", "quote"]);
 
-/** Extracts the cleanest reply-draft candidate from an assistant turn (dedicated section -> plain fence -> clean reply; null when pure code block). */
+/** The reply draft in an assistant turn: its dedicated section, else its only plain-text fence; null when it has neither. */
 export function extractDraftCandidate(markdown: string): string | null {
   const cleaned = markdown
     .replace(/\n*(?:（已停止）|\(Stopped\))\s*$/i, "") // i18n-ignore: strips backend stop markers
@@ -45,7 +45,7 @@ export function extractDraftCandidate(markdown: string): string | null {
     }
   }
 
-  return cleaned;
+  return null;
 }
 
 export function cleanOwnerPrompt(raw: string): string {

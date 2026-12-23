@@ -1,10 +1,10 @@
 import {
-  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type DragEvent,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowUpRight, ChevronDown, ChevronRight, ClipboardList, Compass, ExternalLink, History,
+  ArrowUpRight, ChevronDown, ClipboardList, Compass, ExternalLink,
   Layers, ListChecks, Maximize2, Paperclip, ShieldAlert, Sparkles, Wrench, X,
 } from "lucide-react";
 import { settingsSectionRequest } from "../../configBus";
@@ -14,21 +14,22 @@ import type { ChatPermissionMode, ChatSessionSummary, DomainId, DomainScope } fr
 import { cn } from "../../utils/cn";
 import { errMsg, readJsonStorage, writeJsonStorage } from "../../utils/common";
 import { FAST_EASE, SPRING_POP } from "../../utils/motion";
+import { formatWhen } from "../../utils/todoMeta";
 import type { ToastFn } from "../../utils/useTodoActions";
-import { MarkdownBody } from "../MarkdownBody";
 import { SaveToObsidianDialog, type SaveToObsidianSource } from "../notes/SaveToObsidianDialog";
-import { Badge, Button, Collapsible, Dialog, DialogContent, DialogTitle, Tooltip, useConfirm } from "../ui";
+import { Badge, Button, Dialog, DialogContent, DialogTitle, Tooltip, useConfirm } from "../ui";
 import { ComposerBox, LightboxImage, QueueBar, ShareBar } from "./AskComposerParts";
 import { InteractiveZenoButton, MessageItem, type MessageCtx } from "./AskMessageRow";
 import {
-  CHAT_ATTACHMENT_MAX_COUNT, CHAT_IMAGE_MAX_COUNT, attachmentCapError, imageAttachments, isReadyAttachment,
+  CHAT_ATTACHMENT_MAX_COUNT, CHAT_IMAGE_MAX_COUNT, attachmentCapError, imageAttachments, isReadyAttachment, resendAttachments,
 } from "./chatAttachments";
 import { engineSupportsLiveSteer } from "./engineDisplay";
 import { EnginePicker } from "./EnginePicker";
 import { SessionSidebar, SessionSwitcher } from "./SessionRail";
 import { copyImage, downloadImage, isShareable, renderShareImage, ShareTooLongError } from "./ShareImage";
 import { SpawnCardDrawer, type SpawnCardTarget } from "./SpawnCardDrawer";
-import { MAIN_SESSION_ID, type AskZenoController } from "./useAskZeno";
+import { isThreadMessage } from "./askModelHelpers";
+import { MAIN_SESSION_ID, type AskMessage, type AskZenoController } from "./useAskZeno";
 
 export interface AskZenoWorkspaceProps {
   controller: AskZenoController;
@@ -46,6 +47,8 @@ const ALL_ICONS = [Compass, ShieldAlert, ClipboardList, ListChecks];
 const DOMAIN_ICONS = [ClipboardList, Compass, Sparkles, ListChecks];
 const TODO_ICONS = [ListChecks, Sparkles, ShieldAlert, Compass];
 
+const dayOf = (at: string) => new Date(at).toDateString();
+
 function buildSuggestions(t: Messages["ask"]["suggestions"], domain: string, hasDomains: boolean, todoId?: string, todoTitle?: string) {
   const l = todoTitle || todoId || "";
   if (todoId) return t.todo.map((s, i) => ({ Icon: TODO_ICONS[i], title: s.title, description: s.description, prompt: s.prompt(l) }));
@@ -61,8 +64,8 @@ export function AskZenoWorkspace({
   const tt = useT(), t = tt.ask;
   const {
     sessions, unreadIds, isNewDraft, canUnbindTodo,
-    selectSession, createNewSession, sendInNewSession, deleteSession,
-    activeDomain, sessionId, todoId, todoTitle, rollingSummary, archivedCount, messages: sessionMessages,
+    selectSession, createNewSession, sendInNewSession, deleteSession, renameSession, enterView,
+    activeDomain, sessionId, todoId, todoTitle, messages: sessionMessages, hasOlder, loadingOlder, loadOlder,
     updateDraft, ensureDefaultSession, input, setInput, streaming, sendMessage,
     attachments, addFiles, removeAttachment, takeAttachments, queue, queueSupported, queueAction, queueMessage, removeQueued, editQueued, resumeQueue,
     steerMessage, steerMode, setSteerMode, handoffToSession, syncSubagents,
@@ -81,30 +84,37 @@ export function AskZenoWorkspace({
   }, []);
 
   const messages = useMemo(
-    () => sessionMessages.filter((m) => !(m.role === "system_event" && (m.eventKind === "reminder" || m.eventKind === "triage"))),
+    () => sessionMessages.filter(isThreadMessage),
     [sessionMessages],
   );
 
   const choiceMeta = useMemo(() => {
     const replies = new Map<string, string>();
     let lastAsst: string | undefined, pending: string[] = [];
+    let asked: AskMessage | undefined, lastAsked: AskMessage | undefined;
+    const groupGoals = new Map<string, string>();
     for (const m of messages) {
-      if (m.role === "assistant") { lastAsst = m.id; pending.push(m.id); }
-      else if (m.role === "user") { for (const id of pending) replies.set(id, m.content); pending = []; }
-      else if (m.role === "subagent_report") pending = [];
+      if (m.role === "assistant") { lastAsst = m.id; lastAsked = asked; pending.push(m.id); }
+      else if (m.role === "user") { asked = m; for (const id of pending) replies.set(id, m.content); pending = []; }
+      else if (m.role === "subagent_report") { asked = undefined; pending = []; }
+      for (const g of m.taskGroups ?? []) groupGoals.set(g.group.id, g.group.goal);
     }
-    return { lastAsst, replies };
+    /** `lastAsked`: the owner's message the latest reply answers; `groupGoals`: task groups whose card is in this chat. */
+    return { lastAsst, lastAsked, replies, groupGoals };
   }, [messages]);
 
   const { confirm, dialog: confirmDialog } = useConfirm();
   const ensureDefaultRef = useRef(ensureDefaultSession);
   ensureDefaultRef.current = ensureDefaultSession;
   useEffect(() => {
+    const leaveView = enterView();
     ensureDefaultRef.current();
-  }, []);
+    return () => {
+      leaveView();
+    };
+  }, [enterView]);
 
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [summaryOpen, setSummaryOpen] = useState(false);
   const [selection, setSelection] = useState<Set<string> | null>(null);
   const [exporting, setExporting] = useState<"copy" | "download" | null>(null);
   const selecting = selection !== null;
@@ -144,6 +154,19 @@ export function AskZenoWorkspace({
     nearBottomRef.current = true;
     el.scrollTop = el.scrollHeight;
   }, [sessionId, hasMessages]);
+
+  // Older messages are added above: keep the row that was first on screen where it was.
+  const anchorRef = useRef<{ el: Element; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = scrollRef.current, anchor = anchorRef.current;
+    anchorRef.current = null;
+    if (el && anchor?.el.isConnected) el.scrollTop += anchor.el.getBoundingClientRect().top - anchor.top;
+  }, [messages]);
+  const showOlder = () => void loadOlder(() => {
+    const first = contentRef.current?.querySelector("[data-msg]");
+    nearBottomRef.current = false;
+    if (first) anchorRef.current = { el: first, top: first.getBoundingClientRect().top };
+  });
 
   useEffect(() => {
     const el = scrollRef.current, content = contentRef.current;
@@ -209,6 +232,15 @@ export function AskZenoWorkspace({
     void sendMessage(msg, { attachments: items, restoreText: true });
   };
 
+  const retryLast = () => {
+    const asked = choiceMeta.lastAsked;
+    if (!asked || streaming) return;
+    // A message that never reached the server went back to the composer: send it from there, not twice.
+    if (input.trim() === asked.content.trim() && (input.trim() || attachments.length)) { submitCurrentInput(); return; }
+    nearBottomRef.current = true;
+    void sendMessage(asked.content, { attachments: resendAttachments(asked.attachments) });
+  };
+
   const submitInNewChat = () => {
     const msg = input.trim();
     if (attachments.some((a) => !isReadyAttachment(a)) || (!msg && !attachments.length)) return;
@@ -220,13 +252,13 @@ export function AskZenoWorkspace({
     void sendInNewSession(msg, items);
   };
   const handleNewSession = useCallback(() => {
-    if (isNewDraft && messages.length === 0 && !input && !attachments.length) {
+    if (isNewDraft && messages.length === 0) {
       composerRef.current?.focus();
       return;
     }
     createNewSession();
     requestAnimationFrame(() => composerRef.current?.focus());
-  }, [attachments.length, createNewSession, input, isNewDraft, messages.length]);
+  }, [createNewSession, isNewDraft, messages.length]);
   const handleDeleteSession = useCallback(async (s: ChatSessionSummary) => {
     const ok = await confirm({
       title: t.sessions.deleteConfirmTitle,
@@ -326,8 +358,8 @@ export function AskZenoWorkspace({
     });
   };
 
-  const latestRef = useRef({ onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId });
-  latestRef.current = { onOpenMessage, scopeForLinks, runPrompt, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId };
+  const latestRef = useRef({ onOpenMessage, scopeForLinks, runPrompt, retryLast, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId });
+  latestRef.current = { onOpenMessage, scopeForLinks, runPrompt, retryLast, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId };
   const openImage = useCallback((messageId: string, index: number) => setLightboxTarget({ messageId, index }), []);
   const [spawnCard, setSpawnCard] = useState<SpawnCardTarget | null>(null);
   useEffect(() => { setSpawnCard(null); }, [sessionId]);
@@ -339,6 +371,7 @@ export function AskZenoWorkspace({
       domLabel: (id) => (id ? domains.byId[id]?.short_label || domains.byId[id]?.label : undefined),
       domainShort: (id) => domains.byId[id]?.short_label,
       runPrompt: (prompt) => L().runPrompt(prompt),
+      retryLast: () => L().retryLast(),
       decidePermission: (requestId, decision) => L().decidePermission(requestId, decision),
       updateDraft: (next) => L().updateDraft(next),
       updateProposal: (next) => L().updateProposal(next),
@@ -358,7 +391,6 @@ export function AskZenoWorkspace({
       domainOptions: domains.list.map((d) => ({ value: d.id, label: d.label, dotColor: d.color })),
     };
   }, [canOpenMsg, domains, toggleSelect, openImage]);
-  const summaryBody = useMemo(() => rollingSummary ? <MarkdownBody markdown={rollingSummary} onMessageId={ctx.onMsgId} /> : null, [rollingSummary, ctx]);
 
   const runExport = (kind: "copy" | "download") => {
     if (exporting || !selectedMessages.length) return;
@@ -391,7 +423,7 @@ export function AskZenoWorkspace({
 
   const sessionListProps = {
     sessions, activeId: sessionId ?? MAIN_SESSION_ID, isNewDraft, streaming, unreadIds,
-    onSelect: selectSession, onNew: handleNewSession, onDelete: (s: ChatSessionSummary) => void handleDeleteSession(s),
+    onSelect: selectSession, onNew: handleNewSession, onDelete: (s: ChatSessionSummary) => void handleDeleteSession(s), onRename: renameSession,
   };
 
   const queuedBar = (
@@ -528,28 +560,28 @@ export function AskZenoWorkspace({
           <>
             <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-4 pt-6 pb-10 sm:px-6">
               <div ref={contentRef} className={`mx-auto space-y-6 ${threadMaxW}`}>
-                {rollingSummary && (
-                  <div className="rounded-xl border border-stone-200/90 bg-stone-50/70 px-3.5 py-2.5">
-                    <button type="button" onClick={() => setSummaryOpen((v) => !v)} className="flex w-full items-center justify-between gap-2 text-left text-xs font-medium text-stone-700">
-                      <span className="inline-flex items-center gap-1.5"><History className="h-3.5 w-3.5 text-stone-500" />{t.summary.archived(archivedCount)}</span>
-                      <span className="inline-flex items-center gap-1 text-xs text-stone-500">
-                        <span>{summaryOpen ? t.summary.collapse : t.summary.expand}</span>
-                        <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-200 ${summaryOpen ? "rotate-90" : ""}`} />
-                      </span>
-                    </button>
-                    <Collapsible open={summaryOpen} mountOnFirstOpen>
-                      <div className="mt-2 border-t border-stone-200/80 pt-2 text-xs leading-relaxed text-stone-600">{summaryBody}</div>
-                    </Collapsible>
+                {hasOlder && (
+                  <div className="flex justify-center">
+                    <Button variant="ghost" size="xs" loading={loadingOlder} onClick={showOlder}>{t.showOlder}</Button>
                   </div>
                 )}
 
                 {messages.map((m, idx) => (
-                  <MessageItem
-                    key={m.id} m={m} latest={m.id === choiceMeta.lastAsst} replyText={choiceMeta.replies.get(m.id)}
-                    streaming={streaming} isCompact={isCompact} chatPermissionMode={chatPermissionMode} ctx={ctx}
-                    selecting={selecting} selected={selection?.has(m.id) ?? false}
-                    staggerOrder={Math.min(8, Math.max(0, messages.length - 1 - idx))}
-                  />
+                  <Fragment key={m.id}>
+                    {idx > 0 && dayOf(m.at) !== dayOf(messages[idx - 1].at) && (
+                      <div className="flex items-center gap-3 text-xs tabular-nums text-ink-3">
+                        <span aria-hidden="true" className="h-px flex-1 bg-line" />{formatWhen(m.at, false)}<span aria-hidden="true" className="h-px flex-1 bg-line" />
+                      </div>
+                    )}
+                    <MessageItem
+                      m={m} latest={m.id === choiceMeta.lastAsst} replyText={choiceMeta.replies.get(m.id)}
+                      canRetry={!streaming && m.id === choiceMeta.lastAsst && choiceMeta.lastAsked !== undefined}
+                      groupGoal={m.eventKind === "task_group_done" && m.eventRef ? choiceMeta.groupGoals.get(m.eventRef) : undefined}
+                      streaming={streaming} isCompact={isCompact} chatPermissionMode={chatPermissionMode} ctx={ctx}
+                      selecting={selecting} selected={selection?.has(m.id) ?? false}
+                      staggerOrder={Math.min(8, Math.max(0, messages.length - 1 - idx))}
+                    />
+                  </Fragment>
                 ))}
 
               </div>

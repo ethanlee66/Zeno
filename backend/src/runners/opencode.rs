@@ -13,7 +13,7 @@ use crate::{
     runtime,
     util::{Result, expand, first_str, s},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
@@ -140,6 +140,21 @@ pub(crate) fn build_turn_args(
     args
 }
 
+/// Session-scoped OpenCode config: the bound Zeno MCP server, and access to the card's own directory when that is
+/// outside the cwd (`opencode run` otherwise rejects every path out there).
+pub(crate) fn session_config(root: &Path, meta: &ManagedSessionMeta) -> Option<Value> {
+    let mut cfg = json!({});
+    if let Some(spec) = super::bound_mcp_spec_for_meta(root, meta) {
+        let mut cmd = vec![spec.command];
+        cmd.extend(spec.args);
+        cfg["mcp"] = json!({"zeno": {"type": "local", "command": cmd, "enabled": true}});
+    }
+    if let Some(dir) = meta.own_session_dir() {
+        cfg["permission"] = json!({"external_directory": {format!("{}/**", dir.display()): "allow"}});
+    }
+    cfg.as_object().is_some_and(|o| !o.is_empty()).then_some(cfg)
+}
+
 pub(crate) fn parse_opencode_json(stdout: &str) -> (Option<String>, Option<String>, Option<String>) {
     let (mut session_id, mut chunks, mut last_err) = (None, Vec::<String>::new(), None);
     for line in stdout.lines().map(str::trim).filter(|l| l.starts_with('{')) {
@@ -205,21 +220,8 @@ pub fn execute_turn_with_env(
             extra_env.insert(k.clone(), v.clone());
         }
     }
-    if let Some(spec) = super::bound_mcp_spec_for_meta(root, meta)
-        && std::env::var_os("OPENCODE_CONFIG_CONTENT").is_none()
-    {
-        let mut cmd = vec![spec.command];
-        cmd.extend(spec.args);
-        let cfg_json = serde_json::json!({
-            "mcp": {
-                "zeno": {
-                    "type": "local",
-                    "command": cmd,
-                    "enabled": true,
-                }
-            }
-        });
-        extra_env.insert("OPENCODE_CONFIG_CONTENT".into(), cfg_json.to_string());
+    if std::env::var_os("OPENCODE_CONFIG_CONTENT").is_none() && let Some(cfg) = session_config(root, meta) {
+        extra_env.insert("OPENCODE_CONFIG_CONTENT".into(), cfg.to_string());
     }
     let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
         runtime::run_controlled(root, &args, 0.0, Some(&cwd), None, &extra_env, strip_env, ctl)

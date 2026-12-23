@@ -301,6 +301,36 @@ esac
 }
 
 #[test]
+fn a_session_in_an_owner_folder_can_reach_its_own_directory() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let (folder, own) = (r.join("owner"), r.join("session-workspaces/work/p_1"));
+    for d in [folder.join("inputs"), own.join("inputs")] { fs::create_dir_all(d).unwrap(); }
+    let mut meta = managed_cli::ManagedSessionMeta {
+        workspace_path: folder.to_string_lossy().into(),
+        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        inputs_dir: Some(own.join("inputs").to_string_lossy().into()),
+        ..Default::default()
+    };
+    let own_s = own.to_string_lossy().into_owned();
+    let added = |args: Vec<String>| args.windows(2).any(|w| w[0] == "--add-dir" && w[1] == own_s);
+    let rule = format!("{own_s}/**");
+    assert!(added(claude::build_turn_args(r, &meta, Path::new("/bin/claude"), "{}", None)));
+    assert!(added(agy::build_turn_args(r, &meta, Path::new("/bin/agy"), Path::new("/s.json"))));
+    assert_eq!(opencode::session_config(r, &meta).unwrap()["permission"]["external_directory"][&rule], "allow");
+
+    // Its own directory as cwd, a code session's sidecar and a chat's staged files add nothing.
+    meta.workspace_path = own_s.clone();
+    assert!(meta.own_session_dir().is_none());
+    meta.workspace_path = folder.to_string_lossy().into();
+    meta.workspace_kind = crate::task_session::WORKTREE.into();
+    assert!(meta.own_session_dir().is_none());
+    meta.workspace_kind = crate::task_session::SESSION_DIR.into();
+    meta.session_id = "chat-s_1".into();
+    assert!(meta.own_session_dir().is_none());
+}
+
+#[test]
 fn codex_resume_keeps_sandbox_approval_and_git_check_overrides() {
     let tmp = util::test_root();
     let r = tmp.path();

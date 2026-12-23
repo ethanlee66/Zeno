@@ -142,10 +142,6 @@ fn audit(root: &Path, event: &str, domain: &str, id: &str, extra: Value) {
 pub fn forces_review(p: &ActionProposal) -> bool {
     p.approved_by.as_deref() == Some(APPROVED_BY_AUTO) && p.auto_state.as_deref() != Some("stopped")
 }
-/// [`forces_review`] for a stored card.
-pub fn forces_review_for(root: &Path, domain: &str, pid: &str) -> bool {
-    proposals::read_proposal(root, domain, pid).ok().flatten().is_some_and(|p| forces_review(&p))
-}
 /// Queued or started by full-auto mode (and not stopped).
 pub fn is_tracked(p: &ActionProposal) -> bool { matches!(p.auto_state.as_deref(), Some("queued" | "started")) }
 /// Still waiting in the auto queue (a task-group join must not treat it as "never started").

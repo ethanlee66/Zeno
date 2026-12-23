@@ -103,6 +103,14 @@ impl ManagedSessionMeta {
             || self.session_id.starts_with("chat-")
     }
 
+    /// The card's own directory when the session runs in a folder of the owner (`session_dir` with an external
+    /// `inputs/`): it is outside the cwd, and `inputs/`, `deliverables/` and `DELIVERY.md` live there.
+    pub fn own_session_dir(&self) -> Option<&Path> {
+        if self.is_chat() || self.workspace_kind != crate::task_session::SESSION_DIR { return None; }
+        let dir = Path::new(trim_opt(self.inputs_dir.as_deref())?).parent()?;
+        (dir.is_dir() && dir != Path::new(&self.workspace_path)).then_some(dir)
+    }
+
     pub fn resolved_chat_session_id(&self) -> Option<&str> {
         self.chat_session_id
             .as_deref()

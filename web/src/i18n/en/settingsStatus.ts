@@ -99,7 +99,6 @@ const status = {
   lastRun: (time: string) => `Last: ${time}`,
   desktopTitle: "Desktop app",
   desktopManaged: "Services managed",
-  globalHotkey: (keys: string) => `Global shortcut ${keys}`,
   launchAtLogin: "Launch at login",
   releaseOnHide: "Free renderer memory when the window closes",
   dataFolder: "Data folder",

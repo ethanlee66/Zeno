@@ -450,10 +450,10 @@ pub fn collect_todo_attachments(
     (auto, notes)
 }
 
-/// Formats prompt bullet lines for input files (`inputs/<name>` inside a session dir, or `<code_inputs_dir>/<name>`
-/// for an external sidecar `inputs/` directory).
-pub fn format_input_prompt_lines(names: &[String], code_inputs_dir: Option<&Path>, indent: &str) -> String {
-    names.iter().map(|n| match code_inputs_dir {
+/// Formats prompt bullet lines for input files (`inputs/<name>` inside a session dir, or `<ext_inputs_dir>/<name>`
+/// for an `inputs/` directory outside the session's cwd).
+pub fn format_input_prompt_lines(names: &[String], ext_inputs_dir: Option<&Path>, indent: &str) -> String {
+    names.iter().map(|n| match ext_inputs_dir {
         Some(dir) => format!("{indent}- `{}`", dir.join(n).display()),
         None => format!("{indent}- `{INPUTS_DIR}/{n}`"),
     }).collect::<Vec<_>>().join("\n")
@@ -646,11 +646,12 @@ pub fn append_inputs_to_dir(
     Ok((combined, added_paths))
 }
 
-/// Approval-time setup of a session directory: `inputs/` (fresh copies, read-only, exec bits stripped) and
-/// `deliverables/`. Returns the re-validated inputs.
-pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef], private: bool) -> Result<Vec<InputRef>> {
+/// Approval-time setup of a session directory: `inputs/` (fresh copies, read-only, exec bits stripped; if any) and
+/// `deliverables/`. `dir` is always the card's own directory (`projects::session_workspace_dir`), also when the
+/// session runs in a folder of the owner. Returns the re-validated inputs.
+pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef]) -> Result<Vec<InputRef>> {
     fs::create_dir_all(dir.join(DELIVERABLES_DIR)).map_err(|e| format!("无法创建会话目录 {}：{e}", dir.display()))?;
-    if private { crate::platform::set_private_dir(dir); }
+    crate::platform::set_private_dir(dir);
     prepare_inputs_dir(root, domain, &dir.join(INPUTS_DIR), refs, false)
 }
 
@@ -714,21 +715,18 @@ pub fn closing_sections(loc: Locale, kind: &str, acceptance: &[String], inputs: 
 /// Lightweight conversational closing sections for inline Todo ADE turns running without a pre-allocated git repository
 /// (`workspace_kind == "session_dir"` and no formal acceptance checklist): skips `DELIVERY.md` ceremony while
 /// listing domain repositories for direct code reading and on-demand `zeno_prepare_worktree` branch editing.
-pub fn ade_chat_closing_sections(loc: Locale, inputs: &[InputRef]) -> String {
-    ade_chat_closing_sections_with_repos(loc, inputs, "", &[])
-}
-
 pub fn ade_chat_closing_sections_with_repos(
     loc: Locale,
     inputs: &[InputRef],
     domain: &str,
     repos: &[crate::projects::ProjectRepo],
+    ext_inputs_dir: Option<&Path>,
 ) -> String {
     let mut out = String::new();
     let names = input_file_names(inputs);
     if !names.is_empty() {
-        let listed = names.iter().map(|n| format!("  - `{INPUTS_DIR}/{n}`")).collect::<Vec<_>>().join("\n");
-        out.push_str(&prompts::tr(loc, "session.ade_chat.inputs", &[("inputs", &listed)]));
+        let key = if ext_inputs_dir.is_some() { "session.code_inputs" } else { "session.ade_chat.inputs" };
+        out.push_str(&prompts::tr(loc, key, &[("inputs", &format_input_prompt_lines(&names, ext_inputs_dir, "  "))]));
     }
     let repo_lines: Vec<String> = repos
         .iter()
@@ -742,17 +740,23 @@ pub fn ade_chat_closing_sections_with_repos(
         out.push_str(&prompts::tr(loc, "session.ade_chat.repos", &[("repos", &repo_lines.join("\n"))]));
     }
     out.push_str(prompts::text(loc, "session.ade_chat.rules"));
+    if let Some(dir) = ext_inputs_dir.and_then(Path::parent) {
+        out.push_str(&prompts::tr(loc, "session.ade_chat.folder", &[("dir", &dir.to_string_lossy())]));
+    }
     out.push_str(prompts::text(loc, "session.handoff"));
     out
 }
 
+/// [`closing_sections`]; `ext_inputs_dir`: the `inputs/` directory when it is not in the session's cwd — a code
+/// session's sidecar, or that of a session-directory card running in a folder of the owner (its parent is then the
+/// card's own directory, where the deliverables go).
 pub fn closing_sections_with_inputs(
     loc: Locale,
     kind: &str,
     acceptance: &[String],
     inputs: &[InputRef],
     checks: &[String],
-    code_inputs_dir: Option<&Path>,
+    ext_inputs_dir: Option<&Path>,
 ) -> String {
     let mut out = String::new();
     if !acceptance.is_empty() || kind == SESSION_DIR {
@@ -763,14 +767,17 @@ pub fn closing_sections_with_inputs(
     if kind == SESSION_DIR {
         let names = input_file_names(inputs);
         let listed = if names.is_empty() { prompts::text(loc, "session.workspace.no_inputs").to_string() }
-            else { names.iter().map(|n| format!("  - `{INPUTS_DIR}/{n}`")).collect::<Vec<_>>().join("\n") };
-        out.push_str(&prompts::tr(loc, "session.workspace", &[("inputs", &listed)]));
+            else { format_input_prompt_lines(&names, ext_inputs_dir, "  ") };
+        out.push_str(&match ext_inputs_dir.and_then(Path::parent) {
+            Some(dir) => prompts::tr(loc, "session.workspace.folder", &[("dir", &dir.to_string_lossy()), ("inputs", &listed)]),
+            None => prompts::tr(loc, "session.workspace", &[("inputs", &listed)]),
+        });
         out.push_str(prompts::get("session_general_rules", loc));
         out.push_str(prompts::text(loc, "session.self_check.general"));
     } else {
         if !inputs.is_empty() {
             let names = input_file_names(inputs);
-            let listed = format_input_prompt_lines(&names, code_inputs_dir, "  ");
+            let listed = format_input_prompt_lines(&names, ext_inputs_dir, "  ");
             out.push_str(&prompts::tr(loc, "session.code_inputs", &[("inputs", &listed)]));
         }
         out.push_str(prompts::get("session_code_rules", loc));
@@ -897,14 +904,14 @@ pub fn archive_round(root: &Path, domain: &str, proposal_id: &str, session_dir: 
     (out, md)
 }
 
-/// Markdown body of the `task_delivery` artifact: `DELIVERY.md` (or the "not delivered" note + the session's last
-/// message) followed by the file manifest.
-pub fn delivery_markdown(root: &Path, d: &TaskDelivery, md: Option<&str>, last_message: Option<&str>) -> String {
+/// Markdown body of the `task_delivery` artifact: `DELIVERY.md` (or, when the session was `asked` for one, the "not
+/// delivered" note, + its last message) followed by the file manifest.
+pub fn delivery_markdown(root: &Path, d: &TaskDelivery, md: Option<&str>, last_message: Option<&str>, asked: bool) -> String {
     let t = |k: &str, a: &[(&str, &str)]| i18n::t(root, k, a);
     let mut out = match md {
         Some(m) => m.to_string(),
         None => {
-            let mut s = t("delivery.missing", &[]);
+            let mut s = if asked { t("delivery.missing", &[]) } else { String::new() };
             if let Some(last) = last_message.filter(|l| !l.trim().is_empty()) { s.push_str(&t("delivery.last_message", &[("text", last)])); }
             s
         }
@@ -952,23 +959,6 @@ pub fn reply_section(md: &str) -> Option<String> {
     }
     let text = body.join("\n").trim().to_string();
     (!text.is_empty()).then_some(text)
-}
-
-/// `md` with its reply-draft section blanked (the draft may legitimately quote "sent" / "submitted" wording); line
-/// numbers are preserved.
-pub fn without_reply_section(md: &str) -> String {
-    let mut out: Vec<&str> = vec![];
-    let mut skip_level = 0usize;
-    for l in md.lines() {
-        let t = l.trim_start();
-        let hashes = heading_level(t);
-        if hashes > 0 && t[hashes..].starts_with(' ') {
-            if skip_level > 0 && hashes <= skip_level { skip_level = 0; }
-            if skip_level == 0 && is_reply_heading(&t[hashes..]) { skip_level = hashes; out.push(""); continue; }
-        }
-        out.push(if skip_level == 0 { l } else { "" });
-    }
-    out.join("\n")
 }
 
 fn reply_target(root: &Path, domain: &str, source_ids: &[String]) -> Option<(String, String, Vec<String>)> {

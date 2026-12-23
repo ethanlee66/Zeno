@@ -190,10 +190,10 @@ fn join_waits_for_every_child_notes_failures_and_delivers_once() {
         assert!(summary.contains(want), "missing {want}:\n{summary}");
     }
     assert_eq!(done.delivered, Delivered { session: true, main: true, feishu: true, todo: true });
-    // Exactly one event in the originating session and one in the main session, whatever the number of triggers.
+    // Exactly one event, in the originating session only, whatever the number of triggers.
     let (orig, main) = (e.events(SID), e.events(chat::MAIN_SESSION_ID));
-    assert!(orig.len() == 1 && main.len() == 1, "{orig:?} {main:?}");
-    assert!(orig[0].event_ref.as_deref() == Some(g.id.as_str()) && orig[0].content.contains("推荐 A") && main[0].event_domain.as_deref() == Some("work"));
+    assert!(orig.len() == 1 && main.is_empty(), "{orig:?} {main:?}");
+    assert!(orig[0].event_ref.as_deref() == Some(g.id.as_str()) && orig[0].content.contains("推荐 A") && orig[0].event_domain.as_deref() == Some("work"));
     let art = crate::artifacts::get(r, "work", &tid).unwrap().unwrap();
     assert_eq!(art.runs.iter().filter(|x| x.provider == "task-group").count(), 1);
     // The view the console reads.
@@ -219,7 +219,7 @@ fn summary_uses_one_fast_brain_call_with_fenced_material() {
     assert_eq!(body.matches(untrusted::END).count(), 1, "the delivery cannot close the block: {body}");
     let done = e.group(&g.id);
     assert!(done.summary_by.as_deref() == Some("fast_brain") && done.summary.as_deref().unwrap().contains("与 A 约演示"));
-    assert_eq!(e.events(chat::MAIN_SESSION_ID).len(), 1);
+    assert_eq!(e.events(SID).len(), 1);
 }
 
 #[test]
@@ -248,7 +248,7 @@ fn review_card_starts_after_the_summary_with_the_groups_deliverables_only() {
     check_join(r, "work", &rid);
     let g3 = e.group(&g.id);
     assert!(g3.review_state.as_deref() == Some("finished") && g3.summary.unwrap().contains("价格口径不一致"));
-    assert_eq!(e.events(chat::MAIN_SESSION_ID).len(), 1, "the review does not post a second group event");
+    assert_eq!(e.events(SID).len(), 1, "the review does not post a second group event");
 
     // Group deliverables are refused outside their group, their domain and the children list.
     let refs = [InputRef::group_deliverable(&g.id, &g.children[0], 1)];
@@ -268,7 +268,7 @@ fn review_card_starts_after_the_summary_with_the_groups_deliverables_only() {
     // A tampered archive no longer matches its manifest sha256.
     fs::write(task_session::archive_dir(r, "work", &g.children[0]).join("files/1"), "改过的报告").unwrap();
     let tmp = tempfile::tempdir().unwrap();
-    let err = task_session::prepare_workspace(r, "work", tmp.path(), &refs, false).unwrap_err();
+    let err = task_session::prepare_workspace(r, "work", tmp.path(), &refs).unwrap_err();
     assert!(err.contains("不一致") || err.contains("上限"), "{err}");
 }
 
@@ -328,16 +328,53 @@ fn a_running_turn_defers_the_session_event_until_the_tick() {
     let turn = Lock::wait(&r.join("state/locks").join(format!("chat-{SID}.lock")), 1.0).unwrap().unwrap();
     check_join(r, "work", &g.children[0]);
     let held = e.group(&g.id);
-    assert!(held.status == "done" && !held.delivered.session && held.delivered.main, "{:?}", held.delivered);
-    assert!(e.events(SID).is_empty() && e.events(chat::MAIN_SESSION_ID).len() == 1);
+    assert!(held.status == "done" && !held.delivered.session && !held.delivered.main, "{:?}", held.delivered);
+    assert!(e.events(SID).is_empty() && e.events(chat::MAIN_SESSION_ID).is_empty());
     drop(turn);
     tick(r);
     tick(r);
-    assert!(e.group(&g.id).delivered.session && e.events(SID).len() == 1 && e.events(chat::MAIN_SESSION_ID).len() == 1);
+    assert!(e.group(&g.id).delivered.all() && e.events(SID).len() == 1 && e.events(chat::MAIN_SESSION_ID).is_empty());
     // The Feishu card never carries approval buttons and shows the summary once done.
     let card = crate::bot::cards::task_group_card(i18n::Locale::En, &e.group(&g.id), "Work", &[], Some("Recommend A"));
     let text = card.to_string();
     assert!(text.contains("Recommend A") && text.contains("比较三家供应商") && !text.contains("\"button\""), "{text}");
+}
+
+#[test]
+fn a_summary_goes_back_to_where_the_group_was_started() {
+    use chat::{MAIN_SESSION_ID as MAIN, ResultRoute::{Main, Nowhere, Session}, result_route};
+    for (sid, tid, want) in [
+        (Some(MAIN), None, Main), (Some(MAIN), Some("td_1"), Main), (Some(SID), None, Session(SID)), (Some(SID), Some("td_1"), Session(SID)),
+        (None, Some("td_1"), Nowhere), (None, None, Main), (Some(" "), Some(""), Main),
+    ] {
+        assert_eq!(result_route(sid, tid), want, "{sid:?} {tid:?}");
+    }
+
+    let e = env(); let r = e.r();
+    let deliver_from = |sid: Option<&str>, tid: Option<&str>, id: &str| {
+        let mut g = TaskGroup {
+            id: id.into(), domain: "work".into(), goal: "目标".into(), session_id: sid.map(str::to_string), todo_id: tid.map(str::to_string),
+            summary: Some("汇总".into()), delivered: Delivered { feishu: true, ..Default::default() }, ..Default::default()
+        };
+        deliver(r, &mut g);
+        assert!(g.delivered.session && g.delivered.main, "{id}: {:?}", g.delivered);
+        (e.events(SID).len(), e.events(MAIN).len())
+    };
+    assert_eq!(deliver_from(Some(SID), None, "g_topic00001"), (1, 0));
+    assert_eq!(deliver_from(None, Some("td_gone0001"), "g_todo000001"), (1, 0));
+    assert_eq!(deliver_from(Some(MAIN), None, "g_main000001"), (1, 1));
+    assert_eq!(deliver_from(None, None, "g_none000001"), (1, 2));
+
+    // The originating session is deleted while the summary waits for its turn to end.
+    let mut g = TaskGroup { id: "g_gone000001".into(), domain: "work".into(), session_id: Some(SID.into()), summary: Some("汇总".into()), delivered: Delivered { feishu: true, ..Default::default() }, ..Default::default() };
+    let turn = chat::test_claim(SID);
+    deliver(r, &mut g);
+    drop(turn);
+    assert!(!g.delivered.session && !g.delivered.main);
+    chat::delete_session(r, &json!({"id": SID})).unwrap();
+    deliver(r, &mut g);
+    deliver(r, &mut g);
+    assert!(g.delivered.all() && e.events(MAIN).len() == 3);
 }
 
 #[test]
@@ -374,9 +411,9 @@ fn cross_domain_group_is_stored_under_all_and_its_review_takes_other_domain_deli
     check_join(r, "side", &g.children[1]);
     let done = e.group(&g.id);
     assert!(done.status == "done" && done.review_state.as_deref() == Some("started"), "{done:?}");
-    // Main-session event carries no single domain; the summary is attached to the work todo.
-    let main = e.events(chat::MAIN_SESSION_ID);
-    assert!(main.len() == 1 && main[0].event_domain.is_none(), "{main:?}");
+    // The event carries no single domain; the summary is attached to the work todo.
+    let orig = e.events(SID);
+    assert!(orig.len() == 1 && orig[0].event_domain.is_none(), "{orig:?}");
     assert!(crate::artifacts::get(r, "work", &tid).unwrap().unwrap().runs.iter().any(|x| x.provider == "task-group"));
     // The review card (work) takes the side child's deliverable, marked cross-domain.
     let review = e.card(&rid);

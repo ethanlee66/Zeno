@@ -2,7 +2,7 @@
 //! (each of one domain; a group may span domains since §14) plus an optional independent review card, the owner approves or rejects the whole group at once,
 //! the children run in parallel and, once every child reached a terminal state, ONE Fast Brain call joins their
 //! results into a summary (deterministic concatenation when Fast Brain is off or fails). The summary goes to the
-//! originating chat session, the main session, Feishu and the linked todo; then the review card (approved with the
+//! originating chat session (the main session when there is no origin), Feishu and the linked todo; then the review card (approved with the
 //! group) starts with the children's archived deliverables as inputs, and its result is appended to the summary.
 //!
 //! Store: `state/task_groups/<domain>/<gid>.json` (groups whose cards span domains: `<domain>` = [`MULTI`]), guarded
@@ -59,7 +59,7 @@ pub struct TaskGroup {
     pub id: String,
     pub domain: String,
     pub goal: String,
-    /// Chat session the group was drafted in (the summary goes back there first).
+    /// Chat session the group was drafted in (the summary goes back there).
     pub session_id: Option<String>,
     pub todo_id: Option<String>,
     pub children: Vec<String>,
@@ -699,8 +699,8 @@ pub(crate) fn fallback_summary(root: &Path, g: &TaskGroup, cards: &[ActionPropos
 
 fn done_title(root: &Path, g: &TaskGroup) -> String { i18n::t(root, "group.done.title", &[("goal", &clip(&util::clean(&g.goal), 60))]) }
 
-/// Originating chat session first, then the main session (both `task_group_done`, `ref_id` = gid, deduplicated),
-/// Feishu (`session_finished` push switch and the bot's domain gate), desktop notification and the linked todo.
+/// The chat the group was started in (`chat::result_route`: the main session only for a group with no other origin, or
+/// once that chat is deleted; `task_group_done`, `ref_id` = gid, deduplicated), Feishu (`session_finished` push switch and the bot's domain gate), desktop notification and the linked todo.
 fn deliver(root: &Path, g: &mut TaskGroup) {
     let Some(summary) = g.summary.clone() else { return };
     let title = done_title(root, g);
@@ -708,13 +708,18 @@ fn deliver(root: &Path, g: &mut TaskGroup) {
         kind: EVENT_KIND.into(), domain: g.single_domain().map(str::to_string), ref_id: Some(g.id.clone()), title: title.clone(),
         body: clip(&summary, EVENT_BODY_CHARS), proposal_ids: vec![],
     };
-    if !g.delivered.session {
-        g.delivered.session = match g.session_id.as_deref().filter(|s| *s != chat::MAIN_SESSION_ID) {
-            Some(sid) => chat::append_session_event(root, sid, input.clone()).unwrap_or(false),
-            None => true,
-        };
+    match chat::result_route(g.session_id.as_deref(), g.todo_id.as_deref()) {
+        chat::ResultRoute::Nowhere => (g.delivered.session, g.delivered.main) = (true, true),
+        // `main` follows `session`: a busy chat is retried, and one deleted meanwhile still falls back.
+        chat::ResultRoute::Session(sid) if g.delivered.session || chat::session_exists(root, sid) => {
+            if !g.delivered.session { g.delivered.session = chat::append_session_event(root, sid, input).unwrap_or(false); }
+            g.delivered.main = g.delivered.session;
+        }
+        _ => {
+            if !g.delivered.main { g.delivered.main = chat::append_main_event(root, input).is_ok(); }
+            g.delivered.session = g.delivered.main;
+        }
     }
-    if !g.delivered.main { g.delivered.main = chat::append_main_event(root, input).is_ok(); }
     if !g.delivered.feishu {
         g.delivered.feishu = true;
         crate::bot::push_task_group_done(root, g, &summary);

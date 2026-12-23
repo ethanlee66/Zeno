@@ -188,6 +188,9 @@ pub(crate) fn build_turn_args(
     if let Some(idir) = trim_opt(meta.inputs_dir.as_deref()).filter(|p| Path::new(p).is_dir()) {
         args.extend(["--add-dir".into(), idir.into()]);
     }
+    if let Some(dir) = meta.own_session_dir() {
+        args.extend(["--add-dir".into(), dir.to_string_lossy().into_owned()]);
+    }
     if let Some(sid) = trim_opt(meta.native_session_id.as_deref()) {
         args.extend(["--resume".into(), sid.into()]);
     }

@@ -1,4 +1,4 @@
-import type { ChatThoughtRecord, ChatToolRecord, DomainRepo } from "../../types";
+import type { ChatThoughtRecord, ChatToolRecord, DomainRepo, TaskInputRef } from "../../types";
 import type { FilePreviewItem } from "../../utils/filePreviewBus";
 
 export type SessionWorkspaceChoice =
@@ -15,6 +15,13 @@ export interface SessionTurnItem {
   turnError?: string;
   durationSeconds?: number;
   startedAt?: string;
+  /** The turn's own message and files; missing when only a shortened copy of the message is known. */
+  resend?: ResendTurn;
+}
+
+export interface ResendTurn {
+  text: string;
+  inputs: TaskInputRef[];
 }
 
 export interface AgentSessionHandle {

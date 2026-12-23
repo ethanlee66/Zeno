@@ -10,10 +10,13 @@ import { useT } from "../../i18n";
 import type { AttachmentNote, DomainId, TaskInputRef } from "../../types";
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
+import { getComposerDraft, revokePreview, updateComposerDraft, useComposerDraft } from "../session/composerDrafts";
 import { isImageFileName, type TodoComposerAttachment } from "./TodoAttachmentStrip";
 
 const MAX_TODO_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_TODO_ATTACHMENTS = 10;
+/** Running uploads by temporary attachment key; they go on when another to-do is opened. */
+const uploadCtrls = new Map<string, AbortController>();
 
 function inputKey(ref: TaskInputRef): string {
   return `${ref.kind}:${ref.source_id ?? ""}:${ref.attachment_id ?? ref.path ?? ref.id ?? ref.name}`;
@@ -31,13 +34,7 @@ function toComposerAttachment(ref: TaskInputRef): TodoComposerAttachment {
   };
 }
 
-function revokePreview(url?: string) {
-  if (url && url.startsWith("blob:")) {
-    try { URL.revokeObjectURL(url); } catch { /* ignore */ }
-  }
-}
-
-function toParam(r: TaskInputRef): TaskInputParam | null {
+export function toParam(r: TaskInputRef): TaskInputParam | null {
   if (r.kind === "source_attachment" && r.source_id && r.attachment_id) {
     return { kind: "source_attachment", source_id: r.source_id, attachment_id: r.attachment_id };
   }
@@ -49,6 +46,8 @@ function toParam(r: TaskInputRef): TaskInputParam | null {
 export interface UseTodoAttachmentsArgs {
   domain: DomainId;
   todoId: string;
+  /** Key of the to-do's composer draft (`composerDrafts.ts`), which holds the attachments. */
+  draftKey: string;
   proposalsLoaded: boolean;
   hasBoundSession: boolean;
   sending: boolean;
@@ -58,63 +57,38 @@ export interface UseTodoAttachmentsArgs {
 export function useTodoAttachments({
   domain,
   todoId,
+  draftKey,
   proposalsLoaded,
   hasBoundSession,
   sending,
   onToast,
 }: UseTodoAttachmentsArgs) {
   const tw = useT().todos.workbench;
-  const [attachments, setAttachments] = useState<TodoComposerAttachment[]>([]);
-  const attachmentsRef = useRef<TodoComposerAttachment[]>([]);
+  const { attachments, picks, touched: attachmentsTouched } = useComposerDraft(draftKey);
   const [notes, setNotes] = useState<AttachmentNote[]>([]);
-  const [picks, setPicks] = useState<Record<string, string>>({});
-  const [attachmentsTouched, setAttachmentsTouched] = useState(false);
   const [autoLoaded, setAutoLoaded] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
-  const removedKeysRef = useRef<Set<string>>(new Set());
-  const uploadCtrlsRef = useRef<Map<string, AbortController>>(new Map());
   const activeKeyRef = useRef(`${domain}::${todoId}`);
 
   const updateAttachments = useCallback((fn: (prev: TodoComposerAttachment[]) => TodoComposerAttachment[]) => {
-    setAttachments((prev) => {
-      const next = fn(prev);
-      attachmentsRef.current = next;
-      return next;
-    });
-  }, []);
+    updateComposerDraft(draftKey, (d) => ({ attachments: fn(d.attachments) }));
+  }, [draftKey]);
+  const forgetRemoved = useCallback((keys: string[]) => {
+    updateComposerDraft(draftKey, (d) => ({ removed: new Set([...d.removed].filter((k) => !keys.includes(k))) }));
+  }, [draftKey]);
 
-  const clearAfterSend = useCallback(() => {
-    for (const item of attachmentsRef.current) revokePreview(item.previewUrl);
-    attachmentsRef.current = [];
-    setAttachments([]);
-    setNotes([]);
-    setPicks({});
-    setAttachmentsTouched(false);
-  }, []);
+  const clearNotes = useCallback(() => setNotes([]), []);
 
   useEffect(() => {
     activeKeyRef.current = `${domain}::${todoId}`;
-    for (const ctrl of uploadCtrlsRef.current.values()) ctrl.abort();
-    uploadCtrlsRef.current.clear();
-    for (const item of attachmentsRef.current) revokePreview(item.previewUrl);
-    attachmentsRef.current = [];
-    setAttachments([]);
     setNotes([]);
-    setPicks({});
-    setAttachmentsTouched(false);
     setAutoLoaded(false);
     setRechecking(false);
     setDragging(false);
     dragDepthRef.current = 0;
-    removedKeysRef.current.clear();
   }, [domain, todoId]);
-
-  useEffect(() => () => {
-    for (const ctrl of uploadCtrlsRef.current.values()) ctrl.abort();
-    for (const item of attachmentsRef.current) revokePreview(item.previewUrl);
-  }, []);
 
   const syncTodoAttachments = useCallback(async (refresh: boolean) => {
     if (hasBoundSession) return;
@@ -130,7 +104,7 @@ export function useTodoAttachments({
         const merged: TodoComposerAttachment[] = [...localUploads];
         for (const inp of res.inputs ?? []) {
           const k = inputKey(inp);
-          if (removedKeysRef.current.has(k)) continue;
+          if (getComposerDraft(draftKey).removed.has(k)) continue;
           if (!merged.some((m) => m.key === k)) merged.push(toComposerAttachment(inp));
         }
         return [...merged, ...uploading];
@@ -141,13 +115,13 @@ export function useTodoAttachments({
     } finally {
       if (refresh && activeKeyRef.current === scopeKey) setRechecking(false);
     }
-  }, [domain, todoId, hasBoundSession, updateAttachments]);
+  }, [domain, todoId, draftKey, hasBoundSession, updateAttachments]);
 
   useEffect(() => {
     if (!proposalsLoaded) return;
     if (hasBoundSession) {
       setNotes([]);
-      setPicks({});
+      updateComposerDraft(draftKey, () => ({ picks: {} }));
       setAutoLoaded(false);
       updateAttachments((prev) => {
         for (const item of prev) {
@@ -158,12 +132,11 @@ export function useTodoAttachments({
       return;
     }
     void syncTodoAttachments(false);
-  }, [domain, todoId, proposalsLoaded, hasBoundSession, syncTodoAttachments, updateAttachments]);
+  }, [domain, todoId, draftKey, proposalsLoaded, hasBoundSession, syncTodoAttachments, updateAttachments]);
 
   const addFiles = useCallback((rawFiles: File[]) => {
     if (!rawFiles.length || sending) return;
-    const scopeKey = `${domain}::${todoId}`;
-    const availableSlots = Math.max(0, MAX_TODO_ATTACHMENTS - attachmentsRef.current.length);
+    const availableSlots = Math.max(0, MAX_TODO_ATTACHMENTS - getComposerDraft(draftKey).attachments.length);
     if (availableSlots <= 0) return;
 
     const accepted: Array<{ file: File; name: string; isImage: boolean; tempKey: string; previewUrl?: string }> = [];
@@ -184,7 +157,7 @@ export function useTodoAttachments({
     }
     if (!accepted.length) return;
 
-    setAttachmentsTouched(true);
+    updateComposerDraft(draftKey, () => ({ touched: true }));
     updateAttachments((prev) => [
       ...prev,
       ...accepted.map((a) => ({
@@ -201,15 +174,12 @@ export function useTodoAttachments({
 
     for (const item of accepted) {
       const ctrl = new AbortController();
-      uploadCtrlsRef.current.set(item.tempKey, ctrl);
+      uploadCtrls.set(item.tempKey, ctrl);
       void uploadTodoAttachment(domain, todoId, item.name, item.file, ctrl.signal)
         .then((inp) => {
-          if (ctrl.signal.aborted || activeKeyRef.current !== scopeKey) {
-            revokePreview(item.previewUrl);
-            return;
-          }
+          if (ctrl.signal.aborted) return;
           const finalKey = inputKey(inp);
-          removedKeysRef.current.delete(finalKey);
+          forgetRemoved([finalKey]);
           updateAttachments((prev) => {
             if (prev.some((p) => p.key === finalKey)) {
               revokePreview(item.previewUrl);
@@ -233,40 +203,33 @@ export function useTodoAttachments({
         })
         .catch((err) => {
           revokePreview(item.previewUrl);
-          if (ctrl.signal.aborted || activeKeyRef.current !== scopeKey) return;
+          if (ctrl.signal.aborted) return;
           updateAttachments((prev) => prev.filter((p) => p.key !== item.tempKey));
           onToast?.(errMsg(err, tw.uploadFailed(item.name)));
         })
         .finally(() => {
-          if (uploadCtrlsRef.current.get(item.tempKey) === ctrl) {
-            uploadCtrlsRef.current.delete(item.tempKey);
-          }
+          uploadCtrls.delete(item.tempKey);
         });
     }
-  }, [domain, todoId, sending, onToast, tw, updateAttachments]);
+  }, [domain, todoId, draftKey, sending, onToast, tw, forgetRemoved, updateAttachments]);
 
   const removeAttachment = useCallback((key: string) => {
-    const ctrl = uploadCtrlsRef.current.get(key);
-    if (ctrl) {
-      ctrl.abort();
-      uploadCtrlsRef.current.delete(key);
-    }
-    const existing = attachmentsRef.current.find((p) => p.key === key);
+    uploadCtrls.get(key)?.abort();
+    const existing = getComposerDraft(draftKey).attachments.find((p) => p.key === key);
     if (existing?.inputRef?.source_kind === "upload" && existing.inputRef.attachment_id) {
       void removeTodoAttachment(domain, todoId, existing.inputRef.attachment_id).catch(() => {});
     }
-    removedKeysRef.current.add(key);
-    setAttachmentsTouched(true);
+    updateComposerDraft(draftKey, (d) => ({ touched: true, removed: new Set([...d.removed, key]) }));
     updateAttachments((prev) => {
       const target = prev.find((p) => p.key === key);
       revokePreview(target?.previewUrl);
       return prev.filter((p) => p.key !== key);
     });
-  }, [domain, todoId, updateAttachments]);
+  }, [domain, todoId, draftKey, updateAttachments]);
 
   const pickCandidate = useCallback((noteKey: string, aid: string) => {
-    setPicks((prev) => ({ ...prev, [noteKey]: aid }));
-  }, []);
+    updateComposerDraft(draftKey, (d) => ({ picks: { ...d.picks, [noteKey]: aid } }));
+  }, [draftKey]);
 
   const handlePaste = useCallback((e: ClipboardEvent<HTMLTextAreaElement>) => {
     const files: File[] = [];
@@ -381,18 +344,18 @@ export function useTodoAttachments({
       }
     });
     if (!restored.length) return;
-    setAttachmentsTouched(true);
+    updateComposerDraft(draftKey, () => ({ touched: true }));
+    forgetRemoved(restored.map((item) => item.key));
     updateAttachments((prev) => {
       const merged = [...prev];
       for (const item of restored) {
-        removedKeysRef.current.delete(item.key);
         if (!merged.some((m) => m.key === item.key)) {
           merged.push({ ...item, auto: false });
         }
       }
       return merged;
     });
-  }, [updateAttachments]);
+  }, [draftKey, forgetRemoved, updateAttachments]);
 
   return {
     attachments,
@@ -409,7 +372,7 @@ export function useTodoAttachments({
     handlePaste,
     dragHandlers,
     buildPayloadFields,
-    clearAfterSend,
+    clearNotes,
     restoreQueuedInputs,
   };
 }

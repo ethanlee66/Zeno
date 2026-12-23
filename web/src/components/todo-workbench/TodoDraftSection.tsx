@@ -12,12 +12,17 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import { CardChip, DecisionCard, StatusPill } from "../ask/DecisionCard";
 import { DraftVoiceNote } from "../ask/DraftVoiceNote";
 import { SourceIcon, isKnownSourceIcon } from "../SourceIcon";
-import { ZenoLogo } from "../ZenoLogo";
 import { Button, CopyIcon, Kbd, Textarea, Tooltip } from "../ui";
 
 export interface TodoDraftSectionHandle {
   focusDraft: () => boolean;
+  /** Closes the panel the draft sits in; false when it was not open. */
+  closePanel: () => boolean;
   copyAndComplete: () => Promise<boolean>;
+  /** Text of the draft still to be sent, with unsaved typing, once a running save has finished. */
+  settledOpenText: () => Promise<string>;
+  /** Shows a draft that was just written on the owner's request, replacing whatever is in the box. */
+  adopt: (draft: Draft) => void;
 }
 
 export interface TodoDraftSectionProps {
@@ -25,8 +30,11 @@ export interface TodoDraftSectionProps {
   todoId: string;
   todoDone: boolean;
   refreshNonce: number;
-  showAvatar?: boolean;
-  onHasDraftChange?: (hasDraft: boolean) => void;
+  onDraftChange?: (draft: Draft | null) => void;
+  /** Brings the section on screen before it takes the focus. */
+  onReveal?: () => void;
+  /** Closes that panel; false when it was not open. */
+  onClosePanel?: () => boolean;
   onCompleteTodo?: () => void;
   onChanged?: () => void;
   onToast?: ToastFn;
@@ -37,8 +45,9 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
   todoId,
   todoDone,
   refreshNonce,
-  showAvatar = false,
-  onHasDraftChange,
+  onDraftChange,
+  onReveal,
+  onClosePanel,
   onCompleteTodo,
   onChanged,
   onToast,
@@ -50,53 +59,90 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [text, setText] = useState("");
-  const [busy, setBusy] = useState<"copy" | "copyDone" | "discard" | "save" | null>(null);
-  const dirtyRef = useRef(false);
-  const activeIdRef = useRef<string | null>(null);
+  const [busy, setBusy] = useState<"copy" | "copyDone" | "discard" | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const savingRef = useRef<Promise<Draft> | null>(null);
+  /** Counts local writes: a list fetched before one of them is outdated. */
+  const writesRef = useRef(0);
+  /** A refresh was skipped because of unsaved typing; it is made up for after the save. */
+  const skippedRefreshRef = useRef(false);
   const scopeKeyRef = useRef(`${domain}::${todoId}`);
   scopeKeyRef.current = `${domain}::${todoId}`;
+  const dirty = Boolean(draft && draft.status !== "discarded" && text !== draft.text);
+  const latestRef = useRef({ draft, text, dirty });
+  latestRef.current = { draft, text, dirty };
+
+  const saveText = useCallback((id: string, value: string): Promise<Draft> => {
+    const scopeKey = scopeKeyRef.current;
+    setSaving(true);
+    // One save after the other, so an older text never lands last.
+    const run = (savingRef.current ?? Promise.resolve(null)).catch(() => null)
+      .then(() => updateOutboxDraft({ id, text: value }))
+      .then((res) => {
+        if (scopeKeyRef.current === scopeKey) {
+          writesRef.current += 1;
+          setDraft((prev) => (prev?.id === id ? res.draft : prev));
+        }
+        return res.draft;
+      })
+      .finally(() => {
+        if (savingRef.current !== run) return;
+        savingRef.current = null;
+        setSaving(false);
+        if (skippedRefreshRef.current) {
+          skippedRefreshRef.current = false;
+          setReloadNonce((n) => n + 1);
+        }
+      });
+    savingRef.current = run;
+    return run;
+  }, []);
+
+  const saveFailedRef = useRef<(err: unknown) => void>(() => {});
+  saveFailedRef.current = (err) => onToast?.(errMsg(err, td.saveFailed));
 
   useEffect(() => {
     setDraft(null);
     setText("");
     setBusy(null);
-    dirtyRef.current = false;
-    activeIdRef.current = null;
+    skippedRefreshRef.current = false;
+    return () => {
+      // Leaving with the box still focused fires no blur.
+      const left = latestRef.current;
+      if (left.draft && left.dirty && left.text.trim() && !savingRef.current) {
+        updateOutboxDraft({ id: left.draft.id, text: left.text }).catch((err) => saveFailedRef.current(err));
+      }
+    };
   }, [domain, todoId]);
 
   useEffect(() => {
     let cancelled = false;
     const scopeKey = `${domain}::${todoId}`;
+    const writes = writesRef.current;
     void fetchOutbox({ domain, todoId })
       .then((res) => {
-        if (cancelled || scopeKeyRef.current !== scopeKey) return;
+        if (cancelled || scopeKeyRef.current !== scopeKey || writesRef.current !== writes) return;
+        if (latestRef.current.dirty) {
+          skippedRefreshRef.current = true;
+          return;
+        }
         const active = (res.items ?? []).find((d) => d.status === "draft")
           ?? (res.items ?? []).find((d) => d.status === "copied")
           ?? null;
         setDraft(active);
-        if (!active) {
-          activeIdRef.current = null;
-          dirtyRef.current = false;
-          setText("");
-        } else if (!dirtyRef.current || active.id !== activeIdRef.current || refreshNonce > 0) {
-          activeIdRef.current = active.id;
-          dirtyRef.current = false;
-          setText(active.text);
-        }
+        setText(active?.text ?? "");
       })
       .catch(() => {
         // Non-blocking: draft card stays hidden if outbox cannot be fetched.
       });
     return () => { cancelled = true; };
-  }, [domain, todoId, refreshNonce]);
+  }, [domain, todoId, refreshNonce, reloadNonce]);
 
   const visible = Boolean(draft && draft.status !== "discarded");
   useEffect(() => {
-    onHasDraftChange?.(visible);
-  }, [visible, onHasDraftChange]);
-
-  const dirty = Boolean(draft && text !== draft.text);
-  dirtyRef.current = dirty;
+    onDraftChange?.(visible ? draft : null);
+  }, [visible, draft, onDraftChange]);
 
   const persistText = useCallback(async (): Promise<Draft | null> => {
     if (!draft) return null;
@@ -105,11 +151,10 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
       onToast?.(td.emptyText);
       return null;
     }
-    const res = await updateOutboxDraft({ id: draft.id, text });
-    setDraft(res.draft);
+    const saved = await saveText(draft.id, text);
     onChanged?.();
-    return res.draft;
-  }, [dirty, draft, onChanged, onToast, td.emptyText, text]);
+    return saved;
+  }, [dirty, draft, onChanged, onToast, saveText, td.emptyText, text]);
 
   const copyDraft = useCallback(async (andComplete: boolean): Promise<boolean> => {
     if (!draft || draft.status === "discarded" || !text.trim() || busy !== null) return false;
@@ -128,7 +173,8 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
       if (!saved) return false;
       if (saved.status !== "copied") {
         const res = await updateOutboxDraft({ id: draft.id, status: "copied" });
-        setDraft(res.draft);
+        writesRef.current += 1;
+        setDraft((prev) => (prev?.id === draft.id ? res.draft : prev));
       }
       if (andComplete && !todoDone && onCompleteTodo) {
         onCompleteTodo();
@@ -149,6 +195,7 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
   useImperativeHandle(ref, () => ({
     focusDraft: () => {
       if (!visible) return false;
+      onReveal?.();
       requestAnimationFrame(() => {
         const el = textareaRef.current;
         if (el) {
@@ -159,11 +206,22 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
       });
       return true;
     },
+    closePanel: () => onClosePanel?.() ?? false,
     copyAndComplete: async () => {
       if (!visible) return false;
       return copyDraft(!todoDone && Boolean(onCompleteTodo));
     },
-  }), [copyDraft, onCompleteTodo, todoDone, visible]);
+    settledOpenText: async () => {
+      await savingRef.current?.catch(() => null);
+      const cur = latestRef.current;
+      return cur.draft?.status === "draft" ? cur.text : "";
+    },
+    adopt: (next) => {
+      writesRef.current += 1;
+      setDraft(next);
+      setText(next.text);
+    },
+  }), [copyDraft, onClosePanel, onCompleteTodo, onReveal, todoDone, visible]);
 
   if (!draft || draft.status === "discarded") return null;
 
@@ -190,8 +248,14 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
     if (!draft) return;
     setBusy("discard");
     try {
+      await savingRef.current?.catch(() => null);
       const res = await updateOutboxDraft({ id: draft.id, status: "discarded" });
-      setDraft(res.draft);
+      writesRef.current += 1;
+      setDraft((prev) => (prev?.id === draft.id ? res.draft : prev));
+      if (skippedRefreshRef.current) {
+        skippedRefreshRef.current = false;
+        setReloadNonce((n) => n + 1);
+      }
       onChanged?.();
     } catch (err) {
       onToast?.(errMsg(err, td.discardFailed));
@@ -201,19 +265,16 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
   }
 
   async function handleBlurSave() {
-    if (!dirty || draft?.status !== "draft" || busy !== null) return;
-    setBusy("save");
+    if (!dirty || busy !== null) return;
     try {
       await persistText();
     } catch (err) {
-      onToast?.(errMsg(err, td.saveFailed));
-    } finally {
-      setBusy(null);
+      saveFailedRef.current(err);
     }
   }
 
   const rowCount = Math.min(8, Math.max(2, text.split("\n").length));
-  const card = (
+  return (
     <DecisionCard
       state={copied ? "done" : "pending"}
       accent="amber"
@@ -259,7 +320,7 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
         />
         <DraftVoiceNote draft={draft} />
         <div className="flex flex-wrap items-center justify-end gap-1.5">
-          {busy === "save" && <Loader2 className="h-3.5 w-3.5 animate-spin text-stone-400" aria-hidden="true" />}
+          {saving && <Loader2 className="h-3.5 w-3.5 animate-spin text-stone-400" aria-hidden="true" />}
           <Button variant="ghost" size="xs" disabled={busy !== null} onClick={() => void handleDiscard()}>
             {busy === "discard" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
             <span>{tw.discard}</span>
@@ -290,17 +351,4 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
       </div>
     </DecisionCard>
   );
-
-  if (showAvatar) {
-    return (
-      <article className="flex items-start gap-2.5 sm:gap-3">
-        <div className="shrink-0 pt-0.5">
-          <ZenoLogo size={28} trackCursor={false} />
-        </div>
-        <div className="min-w-0 flex-1">{card}</div>
-      </article>
-    );
-  }
-
-  return <div className="sm:pl-10">{card}</div>;
 });

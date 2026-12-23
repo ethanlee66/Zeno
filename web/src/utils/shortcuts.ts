@@ -23,10 +23,6 @@ type Listener = (enabled: boolean) => void;
 const listeners = new Set<Listener>();
 let currentSingleKey = readSingleKeyPref();
 
-export function getSingleKeyShortcuts(): boolean {
-  return currentSingleKey;
-}
-
 export function setSingleKeyShortcuts(enabled: boolean): void {
   currentSingleKey = enabled;
   try {

@@ -76,7 +76,7 @@ function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShor
       </div>
     );
   }
-  if (m.role === "system_event" && m.eventKind === "session_proposal" && (m.proposals ?? []).length > 0) {
+  if (m.role === "system_event" && (m.proposals ?? []).length > 0) {
     return (
       <div className="space-y-2.5">
         {(m.proposals ?? []).map((p) => <ShareProposalCard key={p.id} proposal={p} domainShort={domainShort} />)}
@@ -92,11 +92,6 @@ function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShor
           {dom && <span className="font-medium text-stone-600">{dom}</span>}
         </div>
         {m.content.trim() && <MarkdownBody markdown={m.content} plain className="leading-[1.7] text-stone-700" />}
-        {(m.proposals ?? []).length > 0 && (
-          <div className="space-y-2 pt-0.5">
-            {(m.proposals ?? []).map((p) => <ShareProposalCard key={p.id} proposal={p} domainShort={domainShort} />)}
-          </div>
-        )}
       </div>
     );
   }

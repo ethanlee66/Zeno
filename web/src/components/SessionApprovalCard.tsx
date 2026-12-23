@@ -9,7 +9,7 @@ import { errMsg, useAllDomainRepos, useDomainRepos } from "../utils/common";
 import { stripMarkdownToPlain } from "../utils/richText";
 import { isWindowsPlatform } from "../utils/shortcuts";
 import type { ToastFn } from "../utils/useTodoActions";
-import { CardChip, DecisionCard, StatusPill, type DecisionCardState } from "./ask/DecisionCard";
+import { CardChip, DecisionCard, FoldButton, FoldedCard, StatusPill, type DecisionCardState } from "./ask/DecisionCard";
 import { cachedRunnerModels, loadRunnerModelsCached, RunnerModelPicker, subscribeRunnerModelsInvalidated, toRunnerSelection, type RunnerModelSelection } from "./RunnerModelPicker";
 import { DesignReviewSection, isDesignGate } from "./CodingLoopSections";
 import { SessionDetailDrawer } from "./SessionDetailDrawer";
@@ -34,6 +34,8 @@ export interface SessionApprovalCardProps {
   /** Places a fresh card re-created from this failed / cancelled one (`retry_of`); without it the retry button is
    *  hidden, since only a host that can show a new card next to this one may offer it. */
   onCloned?: (clone: ActionProposal) => void;
+  /** Chat only: a finished card is one row until clicked, and reads no live status while folded. */
+  foldFinished?: boolean;
 }
 /** The approve body this card would send, or why it cannot be approved yet. */
 export type GroupMemberEdit = { ok: true; hash: string; payload: SessionApprovePayload } | { ok: false; error: string };
@@ -57,6 +59,15 @@ interface SessionFormState {
 
 const CUSTOM_REPO = "__custom_repo__";
 const SESSION_DIR_OPTION = "__session_dir__";
+/** Harvested with nothing left for the owner: not failed or cancelled, no plan to review, no reply draft that failed. */
+const isSettledCard = (p: ActionProposal) => {
+  const r = p.receipt;
+  return p.status === "executed" && Boolean(r?.harvested_at) && ["completed", "done"].includes(r?.session_status?.toLowerCase() ?? "")
+    && !p.last_error && !isDesignGate(r?.design_phase) && !r?.delivery?.reply_draft_error;
+};
+/** An approved chat card whose summary turn has not started yet (given up after 15 minutes). */
+const awaitsFollowup = (p: ActionProposal) => Boolean(p.chat_followup && !p.chat_followup.followup_at
+  && (!p.receipt?.harvested_at || Date.now() - Date.parse(p.receipt.harvested_at) < 15 * 60_000));
 const isTaskSession = (p: ActionProposal) => (p.payload.task_session_version ?? 0) >= 1;
 /** The card's own `<state>/session-workspaces/<domain>/<id>` folder (a custom non-git directory is also `session_dir`, but not this). */
 const isOwnSessionDir = (p: ActionProposal) =>
@@ -105,7 +116,7 @@ const STATUS_BADGE_MAP = {
 
 export function SessionApprovalCard({
   proposal: initialProposal, repos: providedRepos, onUpdated, onTodoChanged, onToast,
-  compact = false, showContext = true, domainLabel, todoDone = false, onReopenTodo, sourceText, groupMember, onFollowupSync, onCloned,
+  compact = false, showContext = true, domainLabel, todoDone = false, onReopenTodo, sourceText, groupMember, onFollowupSync, onCloned, foldFinished = false,
 }: SessionApprovalCardProps) {
   const t = useT();
   const tc = t.verify.card;
@@ -128,6 +139,7 @@ export function SessionApprovalCard({
   const [showAcceptance, setShowAcceptance] = useState(false);
   const [showInputs, setShowInputs] = useState(false);
   const [groupExpanded, setGroupExpanded] = useState(false);
+  const [unfolded, setUnfolded] = useState(false);
 
   // `modelTouched`: the owner's own pick on this card — sent on approval and stored as `explicit`. An untouched card
   // sends no model, so the server keeps or re-resolves the card's default.
@@ -321,7 +333,9 @@ export function SessionApprovalCard({
     } finally { if (!silent) setBusy(null); }
   }, [proposal.domain, proposal.id, onToast, onUpdated, onFollowupSync, tc]);
 
-  const executedSessionId = isExecuted ? proposal.receipt?.session_id ?? null : null;
+  const foldable = foldFinished && isSettledCard(proposal) && !awaitsFollowup(proposal) && !liveStatus?.isActive;
+  const folded = foldable && !unfolded && !runDetailOpen;
+  const executedSessionId = isExecuted && !folded ? proposal.receipt?.session_id ?? null : null;
   useEffect(() => {
     if (!executedSessionId) return;
     let cancelled = false;
@@ -329,10 +343,7 @@ export function SessionApprovalCard({
     return () => { cancelled = true; };
   }, [executedSessionId, pollLiveStatus]);
 
-  const awaitingChatFollowup = Boolean(
-    isExecuted && !liveStatus?.isActive && proposal.chat_followup && !proposal.chat_followup.followup_at
-    && (!proposal.receipt?.harvested_at || Date.now() - Date.parse(proposal.receipt.harvested_at) < 15 * 60_000),
-  );
+  const awaitingChatFollowup = isExecuted && !liveStatus?.isActive && awaitsFollowup(proposal);
   useEffect(() => {
     if (!executedSessionId || runDetailOpen || (!liveStatus?.isActive && !awaitingChatFollowup)) return;
     const timer = window.setInterval(() => void pollLiveStatus(true), 8000);
@@ -414,6 +425,20 @@ export function SessionApprovalCard({
   const inputsVisible = showInputs || form.inputs.length > 0 || attachmentNotes.length > 0 || sourceHasFiles;
   const settledHarvested = Boolean(receipt?.harvested_at) && (isLiveDone || (!isLiveRunning && receiptStatus === "completed"));
   const finishedMarkdown = liveStatus?.fullText || savedSummary || receipt?.result_summary || undefined;
+  const statusPill = <StatusPill tone={badgeCfg.tone} icon={"icon" in badgeCfg ? badgeCfg.icon : undefined} spin={"spin" in badgeCfg ? badgeCfg.spin : undefined}>{tc.status[statusKey]}</StatusPill>;
+
+  if (folded) {
+    const files = receipt?.delivery?.files.length ?? 0;
+    return (
+      <FoldedCard
+        icon={CheckCircle2} title={plainTitle(receipt?.title || proposal.payload.title)} onOpen={() => setUnfolded(true)}
+        meta={<>
+          {domainLabel && <span className="truncate">{domainLabel}</span>}
+          {files > 0 && <span className="inline-flex shrink-0 items-center gap-1 tabular-nums" aria-label={t.ask.share.deliveryFiles(files)}><Paperclip className="h-3 w-3" aria-hidden="true" />{files}</span>}
+        </>}
+      />
+    );
+  }
 
   return (
     <DecisionCard
@@ -428,7 +453,7 @@ export function SessionApprovalCard({
         {groupMember?.badge && <CardChip className="border-indigo-200 bg-indigo-50 text-indigo-700">{groupMember.badge}</CardChip>}
         {groupMember?.warnBadge && <CardChip className="border-amber-200 bg-amber-50 text-amber-700">{groupMember.warnBadge}</CardChip>}
       </>) : undefined}
-      status={<StatusPill tone={badgeCfg.tone} icon={"icon" in badgeCfg ? badgeCfg.icon : undefined} spin={"spin" in badgeCfg ? badgeCfg.spin : undefined}>{tc.status[statusKey]}</StatusPill>}
+      status={foldable ? <span className="inline-flex items-center gap-1">{statusPill}<FoldButton label={t.ask.message.fold} onFold={() => setUnfolded(false)} /></span> : statusPill}
     >
       <SessionAutoBanners autoWaiting={autoWaiting} autoQueued={autoQueued} isSpawn={isSpawn} stopButton={stopButton} />
       {!autoQueued && editable && proposal.auto_note && <p className="mt-2 text-xs leading-relaxed text-amber-700">{proposal.auto_note}</p>}

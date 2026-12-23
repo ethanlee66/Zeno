@@ -2,7 +2,7 @@
 //! and Fast Brain chat.
 //!
 //! Security & isolation invariants:
-//! - Chat-only: never exposed to or executable by background patrol/triage/preexec or inbound webhook turns.
+//! - Chat-only: never exposed to or executable by background patrol/triage or inbound webhook turns.
 //! - Zero raw secrets: rejects secret-bearing fields (`password`, `token`, `api_key`, `secret`, …) in tool
 //!   arguments; all returned configuration is masked; credentials go straight to the OS credential store via
 //!   local CLI/Git import or the console's inline credential card.

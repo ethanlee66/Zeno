@@ -225,7 +225,6 @@ export interface AgentProcessPanelProps {
   hasError: boolean;
   durationSeconds?: number;
   startedAt?: string;
-  defaultExpanded?: boolean;
   headerExtra?: ReactNode;
 }
 
@@ -237,15 +236,12 @@ export function AgentProcessPanel({
   hasError,
   durationSeconds,
   startedAt,
-  defaultExpanded = true,
   headerExtra,
 }: AgentProcessPanelProps) {
   const t = useT().ask.process;
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
   const [showAllSteps, setShowAllSteps] = useState(false);
-  const sawRunningRef = useRef(running);
-  if (running) sawRunningRef.current = true;
 
   const steps = useMemo(
     () => buildAgentTraceSteps(toolCalls, thoughts),
@@ -256,7 +252,8 @@ export function AgentProcessPanel({
 
   const summary = buildTraceSummaryText(steps, running, hasText);
   const hasStepError = hasError || steps.some((s) => s.status === "error");
-  const expanded = manualOpen ?? (running || sawRunningRef.current || defaultExpanded);
+  // Closes when the reply ends; a failed reply stays open when one of its steps holds the error.
+  const expanded = manualOpen ?? (running || (hasError && steps.some((s) => s.status === "error")));
 
   const hiddenCount = steps.length > MAX_VISIBLE_STEPS ? steps.length - MAX_VISIBLE_STEPS : 0;
   const visibleSteps = hiddenCount > 0 && !showAllSteps

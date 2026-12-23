@@ -98,7 +98,6 @@ const status = {
   lastRun: (time: string) => `上次：${time}`,
   desktopTitle: "桌面端",
   desktopManaged: "后台服务已托管",
-  globalHotkey: (keys: string) => `全局唤醒 ${keys}`,
   launchAtLogin: "开机自启动",
   releaseOnHide: "关闭窗口后释放渲染内存",
   dataFolder: "数据目录",

@@ -2,10 +2,6 @@ import type { Messages } from "../zh-CN";
 
 const misc = {
   ariaSep: ", ",
-  toolChips: {
-    showEarlier: (n: number) => `Show ${n} earlier ${n === 1 ? "step" : "steps"}`,
-    showRecent: (n: number) => `Show only the last ${n}`,
-  },
   richText: {
     revealMac: "Reveal in Finder",
     revealOther: "Show in folder",

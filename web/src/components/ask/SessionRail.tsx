@@ -1,14 +1,14 @@
-import { useState, type ComponentPropsWithRef } from "react";
+import { useRef, useState, type ComponentPropsWithRef } from "react";
 import {
-  ChevronDown, PanelLeftClose, PanelLeftOpen, Pin, Plus, ShieldAlert, Trash2,
+  ChevronDown, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, ShieldAlert, Trash2,
 } from "lucide-react";
 import { isSingleSpace, useDomains } from "../../domains";
 import { useT } from "../../i18n";
 import type { ChatSessionSummary } from "../../types";
 import { cn } from "../../utils/cn";
-import { formatClock } from "../../utils/common";
+import { formatStamp } from "../../utils/common";
 import { ZenoLogo } from "../ZenoLogo";
-import { Badge, Button, Popover, PopoverContent, PopoverTrigger, Tooltip } from "../ui";
+import { Badge, Button, Input, Popover, PopoverContent, PopoverTrigger, Tooltip } from "../ui";
 import { MAIN_SESSION_ID } from "./useAskZeno";
 
 export interface SessionListProps {
@@ -20,6 +20,8 @@ export interface SessionListProps {
   onSelect: (id: string) => void;
   onNew: () => void;
   onDelete: (session: ChatSessionSummary) => void;
+  /** Resolves to false (with a toast) when the title was not saved. */
+  onRename: (id: string, title: string) => Promise<boolean>;
 }
 
 function RunningSpinner({
@@ -75,19 +77,49 @@ function SessionStatusIndicator({ running, pendingPermission, unread }: { runnin
   }
   if (unread) {
     return (
-      <Tooltip content={t.doneUnread}>
-        <span className="inline-flex size-2 shrink-0 rounded-full bg-emerald-500" aria-label={t.doneUnread} />
+      <Tooltip content={t.unread}>
+        <span role="img" className="inline-flex size-2 shrink-0 rounded-full bg-emerald-500" aria-label={t.unread} />
       </Tooltip>
     );
   }
   return null;
 }
 
+/** Inline title editor: Enter or leaving the field saves, Esc cancels; a failed save keeps the text. */
+function RenameInput({ title, onSave, onClose }: { title: string; onSave: (next: string) => Promise<boolean>; onClose: () => void }) {
+  const label = useT().ask.sessions.renameTip;
+  const [value, setValue] = useState(title);
+  const [saving, setSaving] = useState(false);
+  const closedRef = useRef(false);
+  const close = () => { closedRef.current = true; onClose(); };
+  const save = async () => {
+    if (saving || closedRef.current) return;
+    const next = value.trim();
+    if (!next || next === title) { close(); return; }
+    setSaving(true);
+    const ok = await onSave(next);
+    setSaving(false);
+    if (ok) close();
+  };
+  return (
+    <Input
+      size="sm" autoFocus value={value} readOnly={saving} aria-label={label} data-rename=""
+      onFocus={(e) => e.target.select()} onChange={(e) => setValue(e.target.value)} onBlur={() => void save()}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter") { e.preventDefault(); void save(); }
+        else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+      }}
+    />
+  );
+}
+
 function SessionRows({
-  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onDelete, compact,
+  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onDelete, onRename, compact,
 }: Omit<SessionListProps, "onNew"> & { compact?: boolean }) {
   const domains = useDomains();
   const t = useT().ask.sessions;
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   const main = sessions.find((s) => s.is_main || s.id === MAIN_SESSION_ID) ?? {
     id: MAIN_SESSION_ID, domain: "all" as const, title: t.main, created_at: "", updated_at: "",
     message_count: 0, is_main: true, running: activeId === MAIN_SESSION_ID && streaming,
@@ -162,8 +194,13 @@ function SessionRows({
             const selected = activeId === s.id && !isNewDraft;
             const running = selected ? streaming || s.running : s.running;
             const domLabel = s.domain !== "all" && !isSingleSpace(domains.list) ? (domains.byId[s.domain]?.short_label || domains.byId[s.domain]?.label) : undefined;
-            const time = s.updated_at ? formatClock(s.updated_at) : "";
+            const time = formatStamp(s.updated_at);
             const title = s.title?.trim() || t.untitled;
+            if (renamingId === s.id) return <RenameInput key={s.id} title={title} onSave={(next) => onRename(s.id, next)} onClose={() => setRenamingId(null)} />;
+            const actionCls = cn(
+              "flex size-6 items-center justify-center rounded-md text-stone-400 transition",
+              selected ? "opacity-70 hover:opacity-100" : "opacity-0 group-hover:opacity-100 focus:opacity-100",
+            );
             return (
               <div
                 key={s.id}
@@ -189,15 +226,19 @@ function SessionRows({
                 </button>
                 <div className="flex shrink-0 items-center gap-1">
                   <SessionStatusIndicator running={running} pendingPermission={s.pending_permission} unread={unreadIds.has(s.id)} />
+                  {!running && (
+                    <Tooltip content={t.renameTip}>
+                      <button type="button" onClick={() => setRenamingId(s.id)} aria-label={t.renameTip} className={cn(actionCls, "hover:bg-stone-200/60 hover:text-stone-800")}>
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    </Tooltip>
+                  )}
                   <Tooltip content={t.deleteTip}>
                     <button
                       type="button"
                       onClick={(e) => { e.stopPropagation(); onDelete(s); }}
                       aria-label={t.deleteTip}
-                      className={cn(
-                        "flex size-6 items-center justify-center rounded-md text-stone-400 transition hover:bg-rose-50 hover:text-rose-600",
-                        selected ? "opacity-70 hover:opacity-100" : "opacity-0 group-hover:opacity-100 focus:opacity-100",
-                      )}
+                      className={cn(actionCls, "hover:bg-rose-50 hover:text-rose-600")}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -259,7 +300,7 @@ export function SessionSidebar({
 
 /** Compact popover switcher + one-click "+ New chat" button for the drawer and collapsed/mobile page header. */
 export function SessionSwitcher({
-  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onNew, onDelete, showExpandRail, onExpandRail,
+  sessions, activeId, isNewDraft, streaming, unreadIds, onSelect, onNew, onDelete, onRename, showExpandRail, onExpandRail,
 }: SessionListProps & { showExpandRail?: boolean; onExpandRail?: () => void }) {
   const t = useT().ask.sessions;
   const [open, setOpen] = useState(false);
@@ -309,7 +350,9 @@ export function SessionSwitcher({
             </button>
           </PopoverTrigger>
         </Tooltip>
-        <PopoverContent align="start" side="bottom" sideOffset={6} className="w-[288px] max-w-[calc(100vw-24px)] p-2">
+        <PopoverContent align="start" side="bottom" sideOffset={6} className="w-[288px] max-w-[calc(100vw-24px)] p-2"
+          onEscapeKeyDown={(e) => { if (document.activeElement?.hasAttribute("data-rename")) e.preventDefault(); }}
+        >
           <div className="mb-2 flex items-center justify-between gap-2 px-1">
             <span className="text-xs font-medium text-stone-500">{t.switchChat}</span>
             <Button variant="secondary" size="sm" onClick={() => { setOpen(false); onNew(); }}>
@@ -321,6 +364,7 @@ export function SessionSwitcher({
               sessions={sessions} activeId={activeId} isNewDraft={isNewDraft} streaming={streaming} unreadIds={unreadIds}
               onSelect={(id) => { setOpen(false); onSelect(id); }}
               onDelete={(s) => { setOpen(false); onDelete(s); }}
+              onRename={onRename}
               compact
             />
           </div>

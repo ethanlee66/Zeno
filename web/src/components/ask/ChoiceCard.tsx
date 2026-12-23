@@ -1,21 +1,25 @@
+import { useState } from "react";
 import { motion } from "motion/react";
 import { Check, MessageSquareReply, Split } from "lucide-react";
 import { useT } from "../../i18n";
 import { cn } from "../../utils/cn";
 import { SPRING_POP } from "../../utils/motion";
 import type { ChoiceOption, ChoiceSpec } from "./choice";
-import { DecisionCard, StatusPill, type DecisionCardState } from "./DecisionCard";
+import { DecisionCard, FoldButton, FoldedCard, StatusPill, type DecisionCardState } from "./DecisionCard";
 
 export type ChoiceState = { kind: "open" } | { kind: "chosen"; id: string } | { kind: "replied" };
 
 const CARD_STATE: Record<ChoiceState["kind"], DecisionCardState> = { open: "pending", chosen: "done", replied: "muted" };
 
 export function ChoiceCard({
-  choice, state, clickable, compact = false, onPick,
+  choice, state, clickable, compact = false, foldAnswered = false, onPick,
 }: {
-  choice: ChoiceSpec; state: ChoiceState; clickable: boolean; compact?: boolean; onPick: (option: ChoiceOption) => void;
+  choice: ChoiceSpec; state: ChoiceState; clickable: boolean; compact?: boolean;
+  /** Show an answered question as one row until clicked. */
+  foldAnswered?: boolean; onPick: (option: ChoiceOption) => void;
 }) {
-  const t = useT().ask.choice;
+  const ta = useT().ask, t = ta.choice;
+  const [expanded, setExpanded] = useState(false);
   const open = state.kind === "open";
   const chosenId = state.kind === "chosen" ? state.id : null;
   const status = state.kind === "open"
@@ -24,6 +28,17 @@ export function ChoiceCard({
       ? <StatusPill tone="success" icon={Check}>{t.chosen(state.id)}</StatusPill>
       : <StatusPill tone="muted" icon={MessageSquareReply}>{t.replied}</StatusPill>;
 
+  const foldable = foldAnswered && !open;
+  if (foldable && !expanded) {
+    const picked = choice.options.find((o) => o.id === chosenId);
+    return (
+      <FoldedCard
+        icon={picked ? Check : MessageSquareReply} iconClass={picked ? undefined : "text-stone-400"} title={choice.question || t.fallbackQuestion}
+        meta={<span className="truncate">{picked?.label ?? t.replied}</span>} onOpen={() => setExpanded(true)}
+      />
+    );
+  }
+
   return (
     <DecisionCard
       state={CARD_STATE[state.kind]}
@@ -31,7 +46,7 @@ export function ChoiceCard({
       icon={Split}
       compact={compact}
       title={<span className="min-w-0 break-words">{choice.question || t.fallbackQuestion}</span>}
-      status={status}
+      status={foldable ? <span className="inline-flex items-center gap-1">{status}<FoldButton label={ta.message.fold} onFold={() => setExpanded(false)} /></span> : status}
     >
       <div className="mt-2.5 grid gap-1.5">
         {choice.options.map((o) => {

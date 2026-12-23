@@ -151,10 +151,13 @@ pub struct SessionExecutionReceipt {
     pub pending_nonce: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nonce_sent_at: Option<String>,
-    /// Session directory prepared at approval (task-session cards); harvest archives its `deliverables/`.
+    /// The card's own session directory prepared at approval (task-session cards); harvest archives its
+    /// `deliverables/`. Not the session's cwd when the card runs in a folder of the owner. Older cards may name that
+    /// folder here: it is never archived (`projects::is_session_workspace`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_dir: Option<String>,
-    /// External read-only `inputs/` directory prepared at approval for code (`worktree` / `repo`) sessions.
+    /// Read-only `inputs/` directory outside the session's cwd, prepared at approval: code (`worktree` / `repo`)
+    /// sessions with inputs, and session-directory cards that run in a folder of the owner.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inputs_dir: Option<String>,
     /// Archived deliverables manifest + `DELIVERY.md` status (download: `/api/deliverables/<domain>/<id>/<index>`).
@@ -1260,7 +1263,10 @@ fn attach_session_artifact(root: &Path, doc: &ActionProposal, parsed: Option<&Pa
 fn attach_delivery(root: &Path, doc: &mut ActionProposal, md: Option<&str>, last_message: Option<&str>, reply: bool) {
     let Some(d) = doc.receipt.as_ref().and_then(|r| r.delivery.clone()) else { return };
     if let Some(tid) = non_empty_str(doc.todo_id.as_deref()) {
-        let body = task_session::delivery_markdown(root, &d, md, last_message);
+        // A Todo chat is told not to write `DELIVERY.md` (also after it moved to a worktree), and a stopped turn could not.
+        let asked = !(doc.created_by == CREATED_BY_TODO_ADE && doc.payload.acceptance.is_empty())
+            && doc.receipt.as_ref().is_none_or(|r| r.session_status.as_deref() != Some("cancelled"));
+        let body = task_session::delivery_markdown(root, &d, md, last_message, asked);
         let title = crate::i18n::t(root, "delivery.title", &[("title", &clip(&util::clean(&doc.payload.title), 60))]);
         let _ = artifacts::attach(root, &doc.domain, tid, "task_delivery", &title, &body, "session-harvest");
     }
@@ -1314,10 +1320,10 @@ fn dispatch_prompt_for_doc(
     doc: &ActionProposal,
     reference: &str,
     checks: &[String],
-    code_inputs_dir: Option<&Path>,
+    ext_inputs_dir: Option<&Path>,
 ) -> String {
     if !is_ade_light_chat(&doc.created_by, &doc.payload) {
-        return dispatch_prompt_with_inputs(loc, &doc.payload, reference, checks, code_inputs_dir);
+        return dispatch_prompt_with_inputs(loc, &doc.payload, reference, checks, ext_inputs_dir);
     }
     let p = &doc.payload;
     let mut out = String::new();
@@ -1326,7 +1332,7 @@ fn dispatch_prompt_for_doc(
     if p.task_session_version >= task_session::VERSION {
         out.push_str(reference);
         let dom_repos = projects::list_for_domain(root, &doc.domain).unwrap_or_default();
-        out.push_str(&task_session::ade_chat_closing_sections_with_repos(loc, &p.inputs, &doc.domain, &dom_repos));
+        out.push_str(&task_session::ade_chat_closing_sections_with_repos(loc, &p.inputs, &doc.domain, &dom_repos, ext_inputs_dir));
     }
     out
 }
@@ -1339,14 +1345,14 @@ fn dispatch_prompt_with_inputs(
     p: &SessionProposalPayload,
     reference: &str,
     checks: &[String],
-    code_inputs_dir: Option<&Path>,
+    ext_inputs_dir: Option<&Path>,
 ) -> String {
     let mut out = String::new();
     if p.design_first { out.push_str(prompts::text(loc, "session.design_first")); }
     out.push_str(&p.prompt);
     if p.task_session_version >= task_session::VERSION {
         out.push_str(reference);
-        out.push_str(&task_session::closing_sections_with_inputs(loc, p.kind(), &p.acceptance, &p.inputs, checks, code_inputs_dir));
+        out.push_str(&task_session::closing_sections_with_inputs(loc, p.kind(), &p.acceptance, &p.inputs, checks, ext_inputs_dir));
     }
     out
 }
@@ -1457,14 +1463,22 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
     // Session directory + inputs are created only now, never at draft time (design §2.3).
     // Code / worktree cards with attachments also get a read-only external `inputs/` sidecar directory outside the
     // repository so screenshots, logs and documents reach the runner without polluting `git status`.
-    let (session_dir, code_inputs_dir) = if doc.payload.is_session_dir() {
-        let private = Path::new(&repo.path) == projects::session_workspace_dir(root, &domain, &id);
-        match task_session::prepare_workspace(root, &domain, Path::new(&repo.path), &doc.payload.inputs, private) {
-            Ok(inputs) => { doc.payload.inputs = inputs; (Some(repo.path.clone()), None) }
+    // A card that runs in a plain folder of the owner keeps that cwd, but its inputs and deliverables live in the
+    // card's own directory: nothing is created in the owner's folder.
+    let own_dir = projects::session_workspace_dir(root, &domain, &id);
+    let (session_dir, ext_inputs_dir) = if doc.payload.is_session_dir() {
+        match task_session::prepare_workspace(root, &domain, &own_dir, &doc.payload.inputs) {
+            Ok(inputs) => {
+                doc.payload.inputs = inputs;
+                let ext = (Path::new(&repo.path) != own_dir).then(|| own_dir.join(task_session::INPUTS_DIR));
+                // The runners find the card's directory through this path, so it exists even without inputs.
+                if let Some(dir) = &ext && let Err(e) = fs::create_dir_all(dir) { return Ok(crate::api::error(400, format!("无法创建 inputs 目录：{e}"))); }
+                (Some(own_dir.to_string_lossy().into_owned()), ext)
+            }
             Err(e) => return Ok(crate::api::error(400, e)),
         }
     } else if doc.payload.task_session_version >= task_session::VERSION && !doc.payload.inputs.is_empty() {
-        let sidecar = projects::session_workspace_dir(root, &domain, &id).join(task_session::INPUTS_DIR);
+        let sidecar = own_dir.join(task_session::INPUTS_DIR);
         match task_session::prepare_inputs_dir(root, &domain, &sidecar, &doc.payload.inputs, true) {
             Ok(inputs) => {
                 let dir = (!inputs.is_empty()).then_some(sidecar);
@@ -1488,7 +1502,7 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
     let reuse_wt = non_empty_value(&body["reuse_worktree_path"])
         .filter(|p| Path::new(p).is_dir());
     let reuse_br = non_empty_value(&body["reuse_branch"]);
-    let inputs_dir_str = code_inputs_dir.as_ref().map(|p| p.to_string_lossy().into_owned());
+    let inputs_dir_str = ext_inputs_dir.as_ref().map(|p| p.to_string_lossy().into_owned());
     // Turn 1 of a workbench session is the owner's own text (`owner_text`); a card only counts as the owner's words when
     // the owner started it and triage did not draft it.
     let (via, release_ok) = match non_empty_value(&body["owner_text"]) {
@@ -1503,7 +1517,7 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
         repo_path: Some(repo.path.clone()),
         project_title: Some(if session_dir.is_some() { format!("{} · {}", repo.name, clip(&doc.payload.title, 40)) } else { repo.name.clone() }),
         title: doc.payload.title.clone(),
-        prompt: dispatch_prompt_for_doc(root, crate::runtime::locale(root), &doc, &reference, &checks, code_inputs_dir.as_deref()),
+        prompt: dispatch_prompt_for_doc(root, crate::runtime::locale(root), &doc, &reference, &checks, ext_inputs_dir.as_deref()),
         workspace_kind: doc.payload.workspace_kind.clone(),
         design_only: doc.payload.design_first,
         use_worktree: if reuse_wt.is_some() { false } else { doc.payload.use_worktree },
@@ -1686,6 +1700,26 @@ fn pin_session_shas(root: &Path, r: &mut SessionExecutionReceipt) {
     }
 }
 
+/// The receipt's session directory when it is really Zeno's own one of this card (older cards may record the owner's
+/// folder they ran in, whose files are not deliverables).
+fn archivable_dir(root: &Path, domain: &str, id: &str, r: &SessionExecutionReceipt) -> Option<PathBuf> {
+    r.session_dir.as_deref().map(PathBuf::from).filter(|d| projects::is_session_workspace(root, domain, id, d))
+}
+
+/// Archives a finished turn's deliverables and sets `receipt.delivery`. Returns the `DELIVERY.md` text when a delivery
+/// was stored; without an own session directory, or with `skip_empty` (Todo chats, stopped turns) when the session
+/// wrote neither `DELIVERY.md` nor files, there is none and an earlier manifest is cleared with its archive.
+fn archive_delivery(root: &Path, domain: &str, id: &str, r: &mut SessionExecutionReceipt, skip_empty: bool) -> Option<Option<String>> {
+    r.delivery = None;
+    let (d, md) = task_session::archive(root, domain, id, &archivable_dir(root, domain, id, r)?);
+    if skip_empty && !d.delivery_md && d.files.is_empty() {
+        let _ = fs::remove_dir_all(task_session::archive_dir(root, domain, id));
+        return None;
+    }
+    r.delivery = Some(d);
+    Some(md)
+}
+
 fn persist_harvest(root: &Path, domain: &str, id: &str, parsed: &ParsedSessionResult, notify_owner: bool) -> Result<Option<ActionProposal>> {
     let lock = proposal_lock(root, domain, id)?;
     let Some(mut doc) = read_proposal(root, domain, id)? else { return Ok(None); };
@@ -1708,21 +1742,7 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, parsed: &ParsedSessionRe
     }
     pin_session_shas(root, r);
     // Task-session directory: archive deliverables (+ DELIVERY.md) into the data root before releasing the card.
-    // Lightweight Todo ADE chats running in a session directory omit `DELIVERY.md` by design: when no `DELIVERY.md`
-    // and no files under `deliverables/` were produced, skip storing an empty delivery manifest so the timeline stays clean.
-    let delivery_md = match r.session_dir.clone().filter(|_| !design_ready) {
-        Some(dir) => {
-            let (d, md) = task_session::archive(root, domain, id, Path::new(&dir));
-            if doc.created_by == CREATED_BY_TODO_ADE && !d.delivery_md && d.files.is_empty() {
-                let _ = fs::remove_dir_all(task_session::archive_dir(root, domain, id));
-                None
-            } else {
-                r.delivery = Some(d);
-                Some(md)
-            }
-        }
-        None => None,
-    };
+    let delivery_md = if design_ready { None } else { archive_delivery(root, domain, id, r, doc.created_by == CREATED_BY_TODO_ADE) };
     doc.updated_at = now;
     if !design_ready && doc.spawn.is_none() && doc.group_id.is_none() && doc.chat_followup.is_none()
         && let Some(sid) = non_empty_str(doc.session_id.as_deref())
@@ -1773,7 +1793,24 @@ fn persist_harvest(root: &Path, domain: &str, id: &str, parsed: &ParsedSessionRe
     Ok(Some(doc))
 }
 
-/// Desktop + main-session + Feishu notification for a finished task session (also the coding-loop fallback when a
+/// Where a finished card's chat notice goes. A task group reports its children, and a card from a chat is reported
+/// there by its follow-up turn (`crate::chat_followup`), except a design plan, which has none.
+fn finished_route(doc: &ActionProposal, design_ready: bool) -> crate::chat::ResultRoute<'_> {
+    if doc.group_id.is_some() || (!design_ready && non_empty_str(doc.session_id.as_deref()).is_some()) { return crate::chat::ResultRoute::Nowhere; }
+    crate::chat::result_route(doc.session_id.as_deref(), doc.todo_id.as_deref())
+}
+
+/// Writes the chat notice along [`finished_route`]; a chat that is busy or gone falls back to the main session.
+fn post_finished_event(root: &Path, doc: &ActionProposal, design_ready: bool, input: crate::chat::MainEventInput) {
+    match finished_route(doc, design_ready) {
+        crate::chat::ResultRoute::Nowhere => {}
+        crate::chat::ResultRoute::Session(sid) if crate::chat::session_exists(root, sid)
+            && crate::chat::append_session_event(root, sid, input.clone()).unwrap_or(false) => {}
+        _ => { let _ = crate::chat::append_main_event(root, input); }
+    }
+}
+
+/// Desktop + chat + Feishu notification for a finished task session (also the coding-loop fallback when a
 /// verification could not be queued). Chat sub-agents (`spawn`) never notify: their chat's follow-up turn reports
 /// them (`crate::chat_followup`, which falls back to a main-session notice when that turn cannot run).
 pub fn notify_session_finished(root: &Path, doc: &ActionProposal, full_summary: Option<&str>) {
@@ -1792,14 +1829,10 @@ pub fn notify_session_finished(root: &Path, doc: &ActionProposal, full_summary: 
     events::notify(root, &format!("[{label}] {}（{st_label}）{snip}", clip(&util::clean(&receipt.title), 50)), &crate::i18n::t(root, if design_ready { "notify.session_design_ready.title" } else { "notify.session_finished.title" }, &[]), &format!("{label} · {st_label}"));
     let body = if final_summary.trim().is_empty() { clip(&util::clean(&receipt.title), 140) }
         else { format!("{}\n{}", clip(&util::clean(&receipt.title), 100), clip(final_summary, 420)) };
-    // Avoid duplicating a passive system_event in main when the card's own chat follow-up will summarize in main.
-    let followup_in_main = !design_ready && doc.chat_followup.as_ref().is_some_and(|f| f.chat_session == crate::chat::MAIN_SESSION_ID);
-    if !followup_in_main {
-        let _ = crate::chat::append_main_event(root, crate::chat::MainEventInput {
-            kind: "session_finished".into(), domain: Some(domain.into()), ref_id: Some(doc.id.clone()),
-            title: format!("任务会话已结束 · {}（{st_label}）", doc.payload.repo_name), body, proposal_ids: vec![doc.id.clone()],
-        });
-    }
+    post_finished_event(root, doc, design_ready, crate::chat::MainEventInput {
+        kind: "session_finished".into(), domain: Some(domain.into()), ref_id: Some(doc.id.clone()),
+        title: format!("任务会话已结束 · {}（{st_label}）", doc.payload.repo_name), body, proposal_ids: vec![doc.id.clone()],
+    });
     crate::bot::push_session_finished(root, doc, &label, st_label, final_summary);
 }
 
@@ -1821,10 +1854,11 @@ pub fn persist_rework_harvest(root: &Path, domain: &str, id: &str, snap: &Sessio
     pin_session_shas(root, r);
     // Session directory: re-archive the reworked deliverables as the next manifest version (files replaced, the
     // previous manifest kept as `manifest.r<N>.json`); an existing reply draft is kept, not drafted again.
-    let delivery_md = match r.session_dir.clone() {
+    let prev = r.delivery.take();
+    let delivery_md = match archivable_dir(root, domain, id, r) {
         Some(dir) => {
-            let prev = r.delivery.take().unwrap_or_default();
-            let (mut d, md) = task_session::archive_round(root, domain, id, Path::new(&dir), prev.round + 1);
+            let prev = prev.unwrap_or_default();
+            let (mut d, md) = task_session::archive_round(root, domain, id, &dir, prev.round + 1);
             (d.reply_draft_id, d.reply_draft_error) = (prev.reply_draft_id, prev.reply_draft_error);
             r.delivery = Some(d);
             Some(md)
@@ -2187,17 +2221,15 @@ pub fn open_session(root: &Path, body: &Value) -> Result<Http> {
     }
 }
 
+/// The card's `inputs/` directory and whether it is inside the session's cwd (the card runs in its own directory).
 fn proposal_inputs_dir(root: &Path, domain: &str, id: &str, doc: &ActionProposal) -> (PathBuf, bool) {
-    if doc.payload.is_session_dir() {
-        let dir = doc.receipt.as_ref().and_then(|r| r.session_dir.as_deref()).unwrap_or(&doc.payload.repo_path);
-        (Path::new(dir).join(task_session::INPUTS_DIR), true)
-    } else {
-        let dir = doc.receipt.as_ref()
-            .and_then(|r| r.inputs_dir.as_deref())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| projects::session_workspace_dir(root, domain, id).join(task_session::INPUTS_DIR));
-        (dir, false)
-    }
+    let own = projects::session_workspace_dir(root, domain, id);
+    if doc.payload.is_session_dir() && Path::new(&doc.payload.repo_path) == own { return (own.join(task_session::INPUTS_DIR), true); }
+    let dir = doc.receipt.as_ref()
+        .and_then(|r| r.inputs_dir.as_deref())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| own.join(task_session::INPUTS_DIR));
+    (dir, false)
 }
 
 fn format_display_with_uploads(loc: Locale, base_msg: &str, upload_names: &[String]) -> String {
@@ -2366,9 +2398,9 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, by_owner: bool) -> 
     let mut added_refs: Vec<InputRef> = Vec::new();
     if !extra_inputs.is_empty() {
         let prev_len = doc.payload.inputs.len();
-        let (inputs_dir, is_session_dir) = proposal_inputs_dir(root, &domain, &id, &doc);
+        let (inputs_dir, in_cwd) = proposal_inputs_dir(root, &domain, &id, &doc);
         let (combined, added_paths) = match task_session::append_inputs_to_dir(
-            root, &domain, &inputs_dir, &doc.payload.inputs, &extra_inputs, !is_session_dir,
+            root, &domain, &inputs_dir, &doc.payload.inputs, &extra_inputs, !in_cwd,
         ) {
             Ok(v) => v,
             Err(e) => return Ok(crate::api::error(400, e)),
@@ -2377,7 +2409,7 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, by_owner: bool) -> 
             added_refs = combined.get(prev_len..).unwrap_or(&[]).to_vec();
             doc.payload.inputs = combined;
             doc.content_hash = compute_content_hash(&domain, &doc.payload);
-            if !is_session_dir {
+            if !in_cwd {
                 let dir_str = inputs_dir.to_string_lossy().into_owned();
                 let _ = runners::managed_cli::update_session_inputs_dir(root, &session_id, &dir_str);
                 new_inputs_dir = Some(dir_str);
@@ -2387,7 +2419,7 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, by_owner: bool) -> 
                 .collect();
             let listed = task_session::format_input_prompt_lines(
                 &added_names,
-                (!is_session_dir).then_some(inputs_dir.as_path()),
+                (!in_cwd).then_some(inputs_dir.as_path()),
                 "",
             );
             runner_msg.push_str(&prompts::tr(loc, "session.followup_inputs", &[("inputs", &listed)]));
@@ -2746,7 +2778,15 @@ pub fn stop_session_api(root: &Path, body: &Value) -> Result<Http> {
     let now = iso_now();
     doc.status = "executed".into();
     doc.updated_at = now.clone();
+    let mut delivery_md = None;
     if let Some(r) = doc.receipt.as_mut() {
+        // Files written before the stop are archived like a finished turn's, unless the harvest just did that (or the
+        // session was only planning). An earlier reply draft stays linked; a stopped turn never drafts one.
+        if r.harvested_at.is_none() && !matches!(r.design_phase.as_deref(), Some("design" | "design_ready")) {
+            let (draft_id, draft_err) = r.delivery.as_ref().map(|d| (d.reply_draft_id.clone(), d.reply_draft_error.clone())).unwrap_or_default();
+            delivery_md = archive_delivery(root, &domain, &id, r, true);
+            if let Some(d) = r.delivery.as_mut() { (d.reply_draft_id, d.reply_draft_error) = (draft_id, draft_err); }
+        }
         r.session_status = Some("cancelled".into());
         r.finished_at = Some(now.clone());
         r.harvested_at = Some(now);
@@ -2756,6 +2796,7 @@ pub fn stop_session_api(root: &Path, body: &Value) -> Result<Http> {
     save_proposal(root, &doc)?;
     let stopped_todo_id = doc.todo_id.clone();
     drop(_lock);
+    if let Some(md) = &delivery_md { attach_delivery(root, &mut doc, md.as_deref(), None, false); }
     if let Some(tid) = stopped_todo_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         crate::sessions::queue::pause_if_non_empty(root, &domain, tid, "cancelled");
     }
@@ -3843,6 +3884,7 @@ mod tests {
         let code = snap_payload(task_session::WORKTREE, body(Some("登录超时"), &[], &[], None), &["补回归测试"], &[]);
         let general = snap_payload(SESSION_DIR, task_session::session_body(Locale::ZhCn, "调研两家供应商的接入方式", &["### 引用的原文与上下文\n客户问：哪家更便宜？".into()]), &["至少比较两种方案", "每条结论注明来源"], &["报价.xlsx", "报价.xlsx"]);
         let bare = snap_payload(SESSION_DIR, task_session::session_body(Locale::ZhCn, "整理会议纪要", &[]), &[], &[]);
+        snap("session_task_dispatch_folder", &dispatch_prompt_with_inputs(Locale::ZhCn, &general, "", &[], Some(Path::new("/zeno/session-workspaces/work/p_1/inputs"))), None);
         snap("session_task_dispatch", &[build_session_prompt(Locale::ZhCn, &code), build_session_prompt(Locale::ZhCn, &general), build_session_prompt(Locale::ZhCn, &bare)].join("\n=====\n"), None);
         let (home, hints) = pptx_hint();
         let memory = "### 主人档案\n- 使用者：测试主人\n\n### 主人的偏好与规则（本域 `work` 与全局 `all`）\n- [work] 改鉴权必须补回归测试\n- [all] 汇报先给结论";
@@ -4158,7 +4200,7 @@ mod tests {
         let tid = add_todo(r, title);
         let p = create_session_proposal(r, CreateSessionProposalInput { todo_id: Some(tid.clone()), workspace_kind: Some(SESSION_DIR.into()), ..mk_in("ask_zeno", title, "做调研") }).unwrap();
         let dir = projects::session_workspace_dir(r, "work", &p.id);
-        task_session::prepare_workspace(r, "work", &dir, &[], true).unwrap();
+        task_session::prepare_workspace(r, "work", &dir, &[]).unwrap();
         let path = proposal_path(r, "work", &p.id);
         let mut doc = util::read_json(&path);
         doc["status"] = json!("executed");
@@ -4222,6 +4264,141 @@ mod tests {
         assert!(!d.delivery_md && d.files.len() == 1 && d.files[0].stored && d.reply_draft_error.is_none());
         let md = artifacts::get(r, "work", &tid).unwrap().unwrap().runs.last().unwrap().markdown.clone();
         assert!(md.contains("DELIVERY.md") && md.contains("done, see DELIVERY.md") && md.contains("notes.md"), "{md}");
+    }
+
+    fn finished_snap(text: &str) -> SessionSnapshot {
+        SessionSnapshot {
+            state: SessionState::Completed, updated_at: Some(iso_now()),
+            messages: vec![runners::SessionMessage { role: "assistant".into(), text: text.into(), turn: Some(1), ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_card_in_an_owner_folder_delivers_into_its_own_directory_only() {
+        let tmp = setup_repo(); let r = tmp.path();
+        let cap = r.join("stdin.json");
+        set_capture_runner(r, "fake-runner-folder.sh", &cap, r#"{"session_id":"sess-folder-1"}"#);
+        let folder = other_dir();
+        let owner = fs::canonicalize(folder.path()).unwrap();
+        fs::create_dir_all(owner.join("deliverables")).unwrap();
+        fs::write(owner.join("deliverables/unrelated.txt"), "主人的旧文件").unwrap();
+        fs::write(owner.join("brief.md"), "客户需求").unwrap();
+        let listing = || { let mut v: Vec<_> = walkdir_names(&owner); v.sort(); v };
+        let before = listing();
+        let tid = add_todo(r, "整理资料夹");
+        let p = create_session_proposal(r, CreateSessionProposalInput {
+            todo_id: Some(tid.clone()), repo_hint: owner.to_string_lossy().into_owned(), acceptance: vec!["列出要点".into()], ..mk_in("ask_zeno", "整理资料夹", "整理")
+        }).unwrap();
+        assert!(p.payload.is_session_dir());
+        let own = projects::session_workspace_dir(r, "work", &p.id);
+        let (code, out) = approve_session(r, &json!({"domain": "work", "id": p.id, "confirm": true, "payload": {"open_app": false}})).unwrap();
+        assert_eq!(code, 200, "{out}");
+        let req = util::read_json(&cap);
+        assert_eq!((s(&req["workspace_path"]), s(&req["inputs_dir"])), (owner.to_string_lossy().into_owned(), own.join("inputs").to_string_lossy().into_owned()));
+        let sent = s(&req["prompt"]);
+        assert!(sent.contains(&format!("`{}/DELIVERY.md`", own.display())) && sent.contains(&format!("`{}/deliverables/`", own.display())) && !sent.contains("当前目录就是本任务独立的会话目录"), "{sent}");
+        assert!(own.join("deliverables").is_dir() && own.join("inputs").is_dir());
+        assert_eq!(get_p(r, &p.id).receipt.unwrap().session_dir.as_deref(), Some(own.to_string_lossy().as_ref()));
+
+        fs::write(own.join("deliverables/report.md"), "报告").unwrap();
+        fs::write(own.join(task_session::DELIVERY_MD), "# 结论\n整理完毕\n").unwrap();
+        assert!(harvest_stream_completion(r, "work", &p.id, &finished_snap("done")));
+        let d = get_p(r, &p.id).receipt.unwrap().delivery.unwrap();
+        assert_eq!((d.delivery_md, d.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>()), (true, vec!["report.md"]));
+
+        // Later attachments go to the same private `inputs/`.
+        let (code, out) = followup_session(r, &json!({"domain": "work", "id": p.id, "message": "再看这个", "inputs": [{"path": owner.join("brief.md").to_string_lossy()}]})).unwrap();
+        assert!(code == 200 && own.join("inputs/brief.md").is_file(), "{out}");
+        assert_eq!(listing(), before, "nothing is created in the owner's folder");
+
+        // A card stored before this rule names the owner's folder: its files are never archived.
+        update_proposal(r, "work", &p.id, |d| { d.receipt.as_mut().unwrap().session_dir = Some(owner.to_string_lossy().into_owned()); true }).unwrap();
+        assert!(harvest_stream_completion(r, "work", &p.id, &finished_snap("done")));
+        assert!(get_p(r, &p.id).receipt.unwrap().delivery.is_none());
+        assert!(persist_rework_harvest(r, "work", &p.id, &finished_snap("again")).unwrap().unwrap().receipt.unwrap().delivery.is_none());
+    }
+    fn walkdir_names(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir).unwrap().flatten().flat_map(|e| {
+            let p = e.path();
+            if p.is_dir() { let mut v = walkdir_names(&p); v.push(p); v } else { vec![p] }
+        }).collect()
+    }
+
+    #[test]
+    fn todo_chat_in_an_owner_folder_names_the_private_directory() {
+        let dir = Path::new("/zeno/session-workspaces/work/p_1/inputs");
+        for loc in [Locale::ZhCn, Locale::En] {
+            let own = task_session::ade_chat_closing_sections_with_repos(loc, &[], "work", &[], None);
+            let folder = task_session::ade_chat_closing_sections_with_repos(loc, &[], "work", &[], Some(dir));
+            assert!(!own.contains("p_1") && folder.contains("`/zeno/session-workspaces/work/p_1/deliverables/`"), "{folder}");
+        }
+    }
+
+    #[test]
+    fn stopping_a_todo_chat_archives_its_files_and_an_empty_turn_clears_them() {
+        let tmp = setup_repo(); let r = tmp.path();
+        set_capture_runner(r, "fake-runner-stop.sh", &r.join("stdin.json"), r#"{"session_id":"sess-stop-1"}"#);
+        let tid = add_todo(r, "导出账单");
+        let (code, out) = todo_ade_send(r, &json!({"domain": "work", "todo_id": tid, "message": "导出成表格"})).unwrap();
+        assert_eq!(code, 200, "{out}");
+        let pid = s(&out["proposal"]["id"]);
+        let file = projects::session_workspace_dir(r, "work", &pid).join("deliverables/bill.csv");
+        fs::write(&file, "a,b\n").unwrap();
+        let (code, out) = stop_session_api(r, &json!({"domain": "work", "id": pid})).unwrap();
+        assert!(code == 200 && out["proposal"]["receipt"]["session_status"] == "cancelled" && out["proposal"]["receipt"]["delivery"]["files"][0]["name"] == "bill.csv", "{out}");
+        assert_eq!(task_session::serve(r, "work", &pid, "1").unwrap().bytes, b"a,b\n");
+        let delivered = |r: &Path| artifacts::get(r, "work", &tid).unwrap().unwrap().runs.iter().rev().find(|x| x.kind == "task_delivery").unwrap().markdown.clone();
+        assert!(delivered(r).contains("bill.csv") && !delivered(r).contains("未按约定交付"), "{}", delivered(r));
+
+        // The next turn ends normally: a Todo chat was told not to write `DELIVERY.md`, so there is no note about it.
+        let next = |msg: &str| assert_eq!(followup_session(r, &json!({"domain": "work", "id": pid, "message": msg})).unwrap().0, 200);
+        next("继续");
+        assert!(harvest_stream_completion(r, "work", &pid, &finished_snap("已导出 bill.csv")));
+        assert!(get_p(r, &pid).receipt.unwrap().delivery.is_some());
+        assert!(delivered(r).contains("已导出 bill.csv") && !delivered(r).contains("未按约定交付"), "{}", delivered(r));
+
+        // Nothing left to deliver: no stale manifest pointing at a removed archive.
+        next("删掉它");
+        fs::remove_file(&file).unwrap();
+        assert!(harvest_stream_completion(r, "work", &pid, &finished_snap("已删除")));
+        assert!(get_p(r, &pid).receipt.unwrap().delivery.is_none() && !task_session::archive_dir(r, "work", &pid).exists());
+    }
+
+    #[test]
+    fn finished_notices_go_back_to_where_the_card_was_started() {
+        use crate::chat::{self, MAIN_SESSION_ID as MAIN, ResultRoute::{Main, Nowhere, Session}};
+        let card = |sid: Option<&str>, tid: Option<&str>, gid: Option<&str>| ActionProposal {
+            id: "p_route0001".into(), domain: "work".into(), session_id: sid.map(str::to_string), todo_id: tid.map(str::to_string), group_id: gid.map(str::to_string), ..Default::default()
+        };
+        for (sid, tid, gid, done, design) in [
+            (None, None, None, Main, Main),                        // no origin
+            (None, Some("td_1"), None, Nowhere, Nowhere),          // to-do
+            (Some("s_topic01"), None, None, Nowhere, Session("s_topic01")),
+            (Some("s_topic01"), Some("td_1"), None, Nowhere, Session("s_topic01")),
+            (Some(MAIN), None, None, Nowhere, Main),
+            (Some(MAIN), None, Some("g_1"), Nowhere, Nowhere),     // group children
+            (Some("s_topic01"), None, Some("g_1"), Nowhere, Nowhere),
+            (None, None, Some("g_1"), Nowhere, Nowhere),
+        ] {
+            let c = card(sid, tid, gid);
+            assert_eq!((finished_route(&c, false), finished_route(&c, true)), (done, design), "{sid:?} {tid:?} {gid:?}");
+        }
+
+        let tmp = setup_repo(); let r = tmp.path();
+        chat::write_test_session(r, "s_topic01", "work");
+        let count = |sid: &str| chat::read_session(r, sid).unwrap().map_or(0, |s| s.messages.len());
+        let post = |c: &ActionProposal, reference: &str| post_finished_event(r, c, true, chat::MainEventInput { kind: "session_finished".into(), ref_id: Some(reference.into()), title: "方案待审".into(), ..Default::default() });
+        let topic = card(Some("s_topic01"), None, None);
+        post(&topic, "a");
+        assert_eq!((count("s_topic01"), count(MAIN)), (1, 0));
+        let turn = chat::test_claim("s_topic01");
+        post(&topic, "b");
+        drop(turn);
+        assert_eq!((count("s_topic01"), count(MAIN)), (1, 1), "a busy chat falls back");
+        chat::delete_session(r, &json!({"id": "s_topic01"})).unwrap();
+        post(&topic, "c");
+        assert_eq!((count("s_topic01"), count(MAIN)), (0, 2), "a deleted chat falls back");
     }
 
     #[test]

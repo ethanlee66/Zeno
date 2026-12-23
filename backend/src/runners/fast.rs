@@ -136,7 +136,8 @@ fn image_mime_for_ext(ext: &str) -> Option<&'static str> {
 fn collect_input_materials(root: &Path, meta: &ManagedSessionMeta) -> (String, Vec<ImagePart>) {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let ws_inputs = Path::new(&meta.workspace_path).join(crate::task_session::INPUTS_DIR);
-    if ws_inputs.is_dir() {
+    // In a folder of the owner, an `inputs/` there is the owner's own.
+    if ws_inputs.is_dir() && meta.own_session_dir().is_none() {
         dirs.push(ws_inputs);
     }
     if let Some(ext_dir) = trim_opt(meta.inputs_dir.as_deref()).map(PathBuf::from)

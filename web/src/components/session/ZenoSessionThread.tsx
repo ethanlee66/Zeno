@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openSessionExternal } from "../../api";
 import { useT } from "../../i18n";
 import { bareToolName } from "../../legacy";
@@ -9,12 +9,30 @@ import { previewItemsFromTaskInputs } from "../../utils/filePreviewBus";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { SessionDetailDrawer } from "../SessionDetailDrawer";
 import { buildTurnGroups, type TimelineNoteItem, type TimelineToolStep } from "../sessionDetailHelpers";
-import { TaskDeliveryPanel } from "../TaskSessionSections";
 import { isSessionStateActive, useSessionDetailStream } from "../useSessionDetailStream";
 import { cleanOwnerPrompt, formatRunnerShort, stripAttachmentDisplayTag } from "./draftExtract";
 import { lastNextInput, stripNextInput } from "./nextInput";
 import { SessionTurnRow } from "./SessionTurnRow";
-import type { SessionTurnItem } from "./sessionTypes";
+import type { ResendTurn, SessionTurnItem } from "./sessionTypes";
+
+/** Name of the engine a session was started on ("" when unknown). */
+function sessionEngineName(p: ActionProposal, runners?: RunnerSummary[]): string {
+  const runnerId = p.receipt?.runner_id ?? "";
+  const provider = p.receipt?.provider || p.payload.provider || (runnerId.startsWith("external:") ? "" : runnerId);
+  return provider ? formatRunnerShort(provider, "") : runners?.find((r) => r.id === runnerId)?.label ?? "";
+}
+
+/** Marks where the to-do's next agent session begins (another engine or workspace). */
+function SessionDivider({ engine }: { engine: string }) {
+  const tw = useT().todos.workbench;
+  return (
+    <div role="separator" className="flex items-center gap-3 text-xs text-ink-3">
+      <span aria-hidden="true" className="h-px flex-1 bg-line" />
+      <span>{tw.newSession(engine)}</span>
+      <span aria-hidden="true" className="h-px flex-1 bg-line" />
+    </div>
+  );
+}
 
 interface SessionSegmentStreamProps {
   domain: DomainId;
@@ -29,6 +47,8 @@ interface SessionSegmentStreamProps {
   onTurnSettled?: () => void;
   onDraftSaved?: () => void;
   onApplyDraft?: (text: string) => Promise<void> | void;
+  /** Sends a failed latest turn again; only passed while the session is idle. */
+  onRetry?: (turn: ResendTurn) => void;
   onToast?: ToastFn;
 }
 
@@ -45,6 +65,7 @@ function SessionSegmentStream({
   onTurnSettled,
   onDraftSaved,
   onApplyDraft,
+  onRetry,
   onToast,
 }: SessionSegmentStreamProps) {
   const tw = useT().todos.workbench;
@@ -233,6 +254,7 @@ function SessionSegmentStream({
         turnError: recordedErr && recordedErr.kind === "error" ? recordedErr.text : undefined,
         durationSeconds,
         startedAt,
+        resend: userMsg?.text && userText ? { text: userText, inputs: turnInputs } : undefined,
       });
     }
     return list;
@@ -261,19 +283,6 @@ function SessionSegmentStream({
     onNextInputChange?.(proposal.id, nextInput);
   }, [isLatestProposal, liveBranch, nextInput, onLiveBranchChange, onNextInputChange, proposal.id]);
 
-  const branchOrWorkspace = liveBranch
-    || (proposal.payload.workspace_kind !== "session_dir" ? proposal.payload.repo_name : "")
-    || "";
-
-  const rawProvider = stream.snapshot?.provider
-    || proposal.receipt?.provider
-    || proposal.payload.provider
-    || (runnerId && !runnerId.startsWith("external:") ? runnerId : "");
-  const rawModel = stream.snapshot?.model
-    || proposal.receipt?.model
-    || proposal.payload.model
-    || "";
-  const runnerBadge = rawProvider ? formatRunnerShort(rawProvider, rawModel) : "";
   const errorText = stream.snapshot?.error ?? proposal.last_error ?? undefined;
 
   const handleOpenExternal = useCallback(async () => {
@@ -298,7 +307,8 @@ function SessionSegmentStream({
       {turns.map((turn, idx) => {
         const isLatestTurn = idx === turns.length - 1;
         const turnRunning = isLatestTurn && isActive;
-        const activeError = turn.turnError || (isLatestTurn && isFailed ? errorText : undefined);
+        const activeError = turn.turnError || (isLatestTurn && isFailed ? errorText || tw.turnFailed : undefined);
+        const resend = isLatestProposal && isLatestTurn && isFailed && onRetry ? turn.resend : undefined;
         return (
           <SessionTurnRow
             key={turn.turn}
@@ -306,23 +316,15 @@ function SessionSegmentStream({
             turnRunning={turnRunning}
             isLatestTurn={isLatestTurn}
             activeError={activeError}
-            branchOrWorkspace={branchOrWorkspace}
-            rawProvider={rawProvider}
-            runnerBadge={runnerBadge}
             canOpenExternal={canOpenExternal}
             onMessageId={onMessageId}
             onApplyDraft={onApplyDraft}
             onOpenExternal={triggerOpenExternal}
             onOpenFullLog={triggerOpenFullLog}
+            onRetry={resend ? () => onRetry?.(resend) : undefined}
           />
         );
       })}
-
-      {Boolean(proposal.receipt?.delivery) && (
-        <div className="sm:pl-10">
-          <TaskDeliveryPanel proposal={proposal} onToast={onToast} />
-        </div>
-      )}
 
       <SessionDetailDrawer
         open={drawerOpen}
@@ -348,6 +350,8 @@ export interface ZenoSessionThreadProps {
   onTurnSettled?: () => void;
   onDraftSaved?: () => void;
   onApplyDraft?: (text: string) => Promise<void> | void;
+  /** Sends a failed latest turn again; only passed while the session is idle. */
+  onRetry?: (turn: ResendTurn) => void;
   onToast?: ToastFn;
 }
 
@@ -363,6 +367,7 @@ export function ZenoSessionThread({
   onTurnSettled,
   onDraftSaved,
   onApplyDraft,
+  onRetry,
   onToast,
 }: ZenoSessionThreadProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -386,22 +391,25 @@ export function ZenoSessionThread({
       {proposals.map((p, idx) => {
         const isLatest = idx === proposals.length - 1;
         return (
-          <SessionSegmentStream
-            key={p.id}
-            domain={domain}
-            proposal={p}
-            runners={runners}
-            isLatestProposal={isLatest}
-            reloadSignal={reloadSignal}
-            onMessageId={onMessageId}
-            onActiveChange={isLatest ? handleLatestActive : undefined}
-            onLiveBranchChange={isLatest ? onLiveBranchChange : undefined}
-            onNextInputChange={isLatest ? onNextInputChange : undefined}
-            onTurnSettled={isLatest ? onTurnSettled : undefined}
-            onDraftSaved={onDraftSaved}
-            onApplyDraft={onApplyDraft}
-            onToast={onToast}
-          />
+          <Fragment key={p.id}>
+            {idx > 0 && <SessionDivider engine={sessionEngineName(p, runners)} />}
+            <SessionSegmentStream
+              domain={domain}
+              proposal={p}
+              runners={runners}
+              isLatestProposal={isLatest}
+              reloadSignal={reloadSignal}
+              onMessageId={onMessageId}
+              onActiveChange={isLatest ? handleLatestActive : undefined}
+              onLiveBranchChange={isLatest ? onLiveBranchChange : undefined}
+              onNextInputChange={isLatest ? onNextInputChange : undefined}
+              onTurnSettled={isLatest ? onTurnSettled : undefined}
+              onDraftSaved={onDraftSaved}
+              onApplyDraft={onApplyDraft}
+              onRetry={isLatest ? onRetry : undefined}
+              onToast={onToast}
+            />
+          </Fragment>
         );
       })}
       <div ref={bottomRef} />

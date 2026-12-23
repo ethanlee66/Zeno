@@ -1,7 +1,7 @@
 import type {
   ActionProposal, AttachmentNote, BotConfig, DesignResponse, BotConfigResponse, BrainConfig, BrainSettingsResponse, BrainTestResponse,
   CalendarStatusResponse, CodingLoopConfigResponse, CodingLoopPatch, ChatEnginePref, ChatEngines,
-  ChatActiveRun, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
+  ChatActiveRun, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatRecord, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
   ConfigSaveResult, ConfigVersions, ConnectionPayload, MergeRequest, MergeResponse, DomainConfig, DomainId, DomainRepo, RepoPayload, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnChild,
@@ -263,6 +263,11 @@ export const fetchChatSession = (id: string) =>
   get<{ ok: boolean; session: ChatSession }>("/api/chat/session", { id }, "chatSession");
 export const deleteChatSession = (id: string) =>
   post<{ ok: boolean; id: string }>("/api/chat/session/delete", { id }, "deleteChatSession");
+export const renameChatSession = (id: string, title: string) =>
+  post<{ ok: boolean; title: string }>("/api/chat/session/rename", { id, title }, "renameChatSession");
+/** Main-chat messages older than its live window, oldest first; without `before`, the newest page. */
+export const fetchMainChatHistory = (before?: string) =>
+  get<{ ok: boolean; messages: ChatRecord[]; next_before: string | null }>("/api/chat/main/history", { limit: "30", ...(before ? { before } : {}) }, "chatHistory");
 export const fetchBotConfig = () => get<BotConfigResponse>("/api/bot", undefined, "botConfig");
 export const saveBotConfig = (config: BotConfig) => post<OkErr & { config: BotConfig; ready: boolean }>("/api/bot", { config }, "saveBotConfig");
 export const testBotPush = () => post<OkErr & { message_id?: string; message?: string }>("/api/bot/test", {}, "botTestCard");

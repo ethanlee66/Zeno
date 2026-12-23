@@ -17,8 +17,9 @@ import {
   EMPTY_RUNNER_SELECTION, isEmptySelection, loadRunnerModelsCached,
   subscribeRunnerModelsInvalidated, taskDefaultSelection, type RunnerModelSelection,
 } from "../RunnerModelPicker";
-import { useTodoAttachments } from "../todo-workbench/useTodoAttachments";
-import type { SessionWorkspaceChoice } from "./sessionTypes";
+import { toParam, useTodoAttachments } from "../todo-workbench/useTodoAttachments";
+import { clearComposerDraft, getComposerDraft, updateComposerDraft, useComposerDraft } from "./composerDrafts";
+import type { ResendTurn, SessionWorkspaceChoice } from "./sessionTypes";
 
 const MAX_RECENT_CUSTOM_DIRS = 6;
 const customDirsStorageKey = (domain: DomainId) => `zeno.todo.customDirs.${domain}`;
@@ -59,6 +60,13 @@ export function modelSendFields(sel: RunnerModelSelection, picked: boolean, canR
   };
 }
 
+/** Files the owner had added to a turn that is sent again (the automatic ones are found again by the backend). */
+function resendInputFields(turn: ResendTurn, canReuse: boolean) {
+  const params = turn.inputs.filter((r) => !r.auto).map(toParam).filter((p) => p !== null);
+  if (!params.length) return {};
+  return canReuse ? { inputs: params } : { extra_inputs: params };
+}
+
 export interface UseAgentSessionOptions {
   domain: DomainId;
   todoId: string;
@@ -87,6 +95,7 @@ export function useAgentSession({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const entityKeyRef = useRef(entityKey);
   entityKeyRef.current = entityKey;
+  const mountedRef = useRef(false);
   const drainTimerRef = useRef<number | null>(null);
 
   const [proposals, setProposals] = useState<ActionProposal[]>([]);
@@ -95,8 +104,10 @@ export function useAgentSession({
   const [liveBranch, setLiveBranch] = useState("");
   const [reloadSignal, setReloadSignal] = useState(0);
 
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
+  const { text, sending } = useComposerDraft(entityKey);
+  const setText = useCallback((next: string | ((prev: string) => string)) => {
+    updateComposerDraft(entityKey, (d) => ({ text: typeof next === "function" ? next(d.text) : next }));
+  }, [entityKey]);
   const [stopping, setStopping] = useState(false);
   const [pickingDir, setPickingDir] = useState(false);
   const [useWorktree, setUseWorktree] = useState(true);
@@ -112,8 +123,6 @@ export function useAgentSession({
   const [resumingQueue, setResumingQueue] = useState(false);
 
   const [reportedNext, setReportedNext] = useState<{ proposalId: string; next: SessionNextInput } | null>(null);
-  /** Set while a send is under way, before React has rendered `sending`. */
-  const sendingRef = useRef(false);
   /** The prediction already sent: a click that arrives late must not send it again. */
   const sentNextRef = useRef<SessionNextInput | null>(null);
 
@@ -123,22 +132,12 @@ export function useAgentSession({
     setCustomDirs(loadRecentCustomDirs(domain));
   }, [domain]);
 
-  useEffect(() => () => {
-    if (drainTimerRef.current !== null) window.clearTimeout(drainTimerRef.current);
-  }, []);
-
   useEffect(() => {
-    if (drainTimerRef.current !== null) {
-      window.clearTimeout(drainTimerRef.current);
-      drainTimerRef.current = null;
-    }
+    mountedRef.current = true;
     setProposals([]);
     setSessionRunning(false);
     setLiveBranch("");
     setReloadSignal(0);
-    setText("");
-    setSending(false);
-    sendingRef.current = false;
     setReportedNext(null);
     setStopping(false);
     setPickingDir(false);
@@ -149,6 +148,11 @@ export function useAgentSession({
     setResumingQueue(false);
     userPickedModelRef.current = false;
     setModelSel(EMPTY_RUNNER_SELECTION);
+    return () => {
+      mountedRef.current = false;
+      if (drainTimerRef.current !== null) window.clearTimeout(drainTimerRef.current);
+      drainTimerRef.current = null;
+    };
   }, [entityKey]);
 
   const loadProposals = useCallback(async (sessionLive = false): Promise<ActionProposal[] | null> => {
@@ -214,6 +218,7 @@ export function useAgentSession({
   const att = useTodoAttachments({
     domain,
     todoId,
+    draftKey: entityKey,
     proposalsLoaded,
     hasBoundSession,
     sending,
@@ -436,16 +441,16 @@ export function useAgentSession({
     setQueueBusyId(item.id);
     try {
       const res = await removeTodoSessionQueueItem(domain, todoId, item.id);
-      if (entityKeyRef.current !== key) return;
-      setQueue(res.queue);
       if (recallToInput) {
         const removed = res.removed ?? item;
         if (removed.text) {
           setText((prev) => (prev.trim() ? `${prev.trim()}\n${removed.text}` : removed.text));
         }
         att.restoreQueuedInputs(removed.inputs, removed.attachment_names);
-        requestAnimationFrame(() => inputRef.current?.focus());
       }
+      if (entityKeyRef.current !== key) return;
+      setQueue(res.queue);
+      if (recallToInput) requestAnimationFrame(() => inputRef.current?.focus());
     } catch (err) {
       if (entityKeyRef.current === key) {
         onToast?.(errMsg(err, tw.sendFailed));
@@ -454,7 +459,7 @@ export function useAgentSession({
     } finally {
       if (entityKeyRef.current === key) setQueueBusyId(null);
     }
-  }, [att, domain, onToast, queueBusyId, reloadQueue, todoId, tw.sendFailed]);
+  }, [att, domain, onToast, queueBusyId, reloadQueue, setText, todoId, tw.sendFailed]);
 
   const handleQueueResume = useCallback(async () => {
     if (resumingQueue) return;
@@ -475,13 +480,14 @@ export function useAgentSession({
     }
   }, [applyDispatchedProposal, domain, onToast, resumingQueue, todoId, tw.sendFailed]);
 
-  const submit = useCallback(async (interrupt = false, suggestion?: SessionNextInput) => {
-    const body = (suggestion ? suggestion.text ?? "" : text).trim();
-    if ((!body && !att.hasUserUploads) || att.uploading || sending || sendingRef.current || stopping) return;
+  /** Sends the composer's content, or instead `suggestion` (the prediction) or `again` (a failed turn). */
+  const submit = useCallback(async (interrupt = false, suggestion?: SessionNextInput, again?: ResendTurn) => {
+    const body = (again ? again.text : suggestion ? suggestion.text ?? "" : text).trim();
+    if (stopping || getComposerDraft(entityKey).sending) return;
+    if (again ? !body || effectiveRunning : (!body && !att.hasUserUploads) || att.uploading) return;
     if (effectiveRunning && !activeProposal) return;
-    const key = entityKeyRef.current;
-    sendingRef.current = true;
-    setSending(true);
+    const key = entityKey;
+    updateComposerDraft(key, () => ({ sending: true }));
     try {
       const canReuse = Boolean(
         activeProposal
@@ -503,15 +509,18 @@ export function useAgentSession({
             ? { workspace_kind: "session_dir" as const }
             : {}),
         ...modelSendFields(modelSel, userPickedModelRef.current, canReuse),
-        ...att.buildPayloadFields(),
+        ...(again ? resendInputFields(again, canReuse) : att.buildPayloadFields()),
       });
-      if (entityKeyRef.current !== key) return;
+      if (!again) clearComposerDraft(key);
+      if (!mountedRef.current || entityKeyRef.current !== key) {
+        onChanged?.();
+        return;
+      }
       userPickedModelRef.current = false;
       setManualWs(null);
-      setText("");
       sentNextRef.current = nextInput;
       setReportedNext(null);
-      att.clearAfterSend();
+      if (!again) att.clearNotes();
       if (res.queue) setQueue(res.queue);
       if (res.mode === "queued") {
         onToast?.(tw.queuedToast);
@@ -529,12 +538,10 @@ export function useAgentSession({
           : tw.ambiguousRepoWorkspace);
       }
     } catch (err) {
-      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.sendFailed));
+      // The text and attachments are still in this to-do's draft, also when another one is open by now.
+      onToast?.(errMsg(err, tw.sendFailed));
     } finally {
-      if (entityKeyRef.current === key) {
-        sendingRef.current = false;
-        setSending(false);
-      }
+      updateComposerDraft(key, () => ({ sending: false }));
     }
   }, [
     activeProposal,
@@ -544,10 +551,11 @@ export function useAgentSession({
     domains,
     effectiveRunning,
     effectiveWs,
+    entityKey,
     modelSel,
     nextInput,
+    onChanged,
     onToast,
-    sending,
     stopping,
     text,
     todoId,
@@ -560,6 +568,8 @@ export function useAgentSession({
   const sendSuggestion = useCallback(() => {
     if (nextInput?.text && nextInput !== sentNextRef.current) void submit(false, nextInput);
   }, [nextInput, submit]);
+
+  const resend = useCallback((turn: ResendTurn) => { void submit(false, undefined, turn); }, [submit]);
 
   const pickModel = useCallback((next: RunnerModelSelection) => {
     userPickedModelRef.current = true;
@@ -605,6 +615,7 @@ export function useAgentSession({
     reportNextInput,
     submit,
     sendSuggestion,
+    resend,
     handleStop,
     handleQueueRemove,
     handleQueueResume,

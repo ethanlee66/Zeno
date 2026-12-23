@@ -96,6 +96,13 @@ export const attachmentUrl = (sessionId: string, id: string) =>
 export const toAskAttachments = (sessionId: string, list: ChatAttachmentMeta[] | undefined): AskAttachment[] | undefined =>
   list?.length ? list.map((a) => ({ id: a.id, name: a.name, url: attachmentUrl(sessionId, a.id), kind: a.kind === "file" ? "file" : "image", size: a.size })) : undefined;
 
+/** Attachments of a sent message as ready composer items, to send them again in the same session. */
+export const resendAttachments = (list: readonly AskAttachment[] | undefined): ReadyAttachment[] =>
+  (list ?? []).flatMap((a) => (a.id ? [{
+    key: `resend-${a.id}`, name: a.name, kind: a.kind, size: a.size ?? 0, status: "ready" as const,
+    previewUrl: a.kind === "image" ? a.url : undefined, meta: { id: a.id, name: a.name, mime: "", size: a.size ?? 0, kind: a.kind },
+  }] : []));
+
 export const imageAttachments = <T extends { kind: ChatAttachmentKind }>(list: readonly T[] | undefined): T[] => (list ?? []).filter((a) => a.kind === "image");
 
 /**

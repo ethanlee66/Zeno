@@ -24,20 +24,25 @@ export function SessionQueueStrip({
   const tw = t.todos.workbench;
   const onlyAttLabel = t.ask.queue.onlyAttachments;
   if (!queue || queue.items.length === 0) return null;
+  const pause = t.ask.queue.pause;
+  const knownReason: Record<string, string> = { cancelled: pause.stopped, failed: pause.error, dispatch_failed: tw.queueDispatchFailed };
+  // Anything else is the error that stopped the queue.
+  const pauseReason = queue.pause_reason ? knownReason[queue.pause_reason] ?? queue.pause_reason : t.ask.queue.paused;
+  const status = queue.paused ? tw.queuePaused(pauseReason, queue.items.length) : tw.queueCount(queue.items.length);
 
   return (
     <div className="border-b border-border-subtle px-3.5 py-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium tabular-nums text-ink-2">
+        <span className={`inline-flex min-w-0 items-center gap-1.5 text-xs font-medium tabular-nums ${queue.paused ? "text-amber-700" : "text-ink-2"}`}>
           <Clock className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
-          <span>{tw.queueCount(queue.items.length, queue.paused)}</span>
+          <span className="truncate" title={status}>{status}</span>
         </span>
         {queue.paused && (
           <button
             type="button"
             disabled={resuming}
             onClick={onResume}
-            className="inline-flex h-7 items-center gap-1 rounded-lg bg-inset px-2.5 text-xs font-medium text-ink transition hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none disabled:opacity-50"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-inset px-2.5 text-xs font-medium text-ink transition hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none disabled:opacity-50"
           >
             {resuming ? (
               <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />

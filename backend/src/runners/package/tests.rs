@@ -11,11 +11,9 @@ fn zip(body: &str, patch: Value) -> Vec<u8> {
     merge_obj(&mut doc, patch);
     test_zip::build(&[("plugin.json", doc.to_string().as_bytes()), ("bin/run.sh", script.as_bytes())], true)
 }
-fn put(root: &Path, zip: &[u8]) -> Http { install_api(root, zip, &util::sha256(zip, 64)).unwrap() }
 fn runtime_json(root: &Path) -> Value { runtime::config(root) }
 fn configure(root: &Path, task_runner: Value) { util::write_json(&root.join("config/runtime.json"), &json!({"locale": "en", "task_runner": task_runner})).unwrap(); }
 fn refused(res: Http) -> String { assert!(res.0 == 400 && res.1["ok"] == false, "{res:?}"); s(&res.1["error"]) }
-fn app(root: &Path) -> PathBuf { root.join(RUNNERS_DIR).join("my-agent") }
 
 #[test]
 fn packages_of_the_wrong_kind_are_sent_to_their_own_place() {
@@ -64,6 +62,8 @@ mod installing {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    fn put(root: &Path, zip: &[u8]) -> Http { install_api(root, zip, &util::sha256(zip, 64)).unwrap() }
+    fn app(root: &Path) -> PathBuf { root.join(RUNNERS_DIR).join("my-agent") }
     fn versions(root: &Path) -> Vec<String> {
         let mut v: Vec<_> = fs::read_dir(app(root)).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n != "data" && n != CURRENT).collect();
         v.sort();

@@ -27,7 +27,6 @@ const shell = {
     customize: "前往快捷键设置",
   },
   window: { minimize: "最小化", maximize: "最大化", close: "关闭窗口" },
-  lastSync: (time: string) => `上次同步 ${time} · 点击查看运行状态`,
   closeNav: "关闭导航",
   openNav: "打开导航",
   mainViews: "主视图",

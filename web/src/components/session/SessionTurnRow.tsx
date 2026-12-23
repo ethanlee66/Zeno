@@ -1,18 +1,17 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
 import {
-  AlertCircle, ExternalLink, FileText, GitBranch,
-  Image as ImageIcon, Loader2, Maximize2, PenLine,
+  AlertCircle, ExternalLink, FileText,
+  Image as ImageIcon, Loader2, Maximize2, PenLine, RotateCcw,
 } from "lucide-react";
 import { useT } from "../../i18n";
 import { useCopyFeedback } from "../../utils/common";
 import { filePreviewBus } from "../../utils/filePreviewBus";
 import { AgentProcessPanel } from "../ask/AgentProcessPanel";
 import { formatBytes } from "../ask/chatAttachments";
-import { ProviderIcon } from "../ask/engineDisplay";
 import { MarkdownBody } from "../MarkdownBody";
 import { isImageFileName } from "../todo-workbench/TodoAttachmentStrip";
 import { ZenoLogo } from "../ZenoLogo";
-import { CopyIcon, Tooltip } from "../ui";
+import { Button, CopyIcon, Tooltip } from "../ui";
 import { extractDraftCandidate } from "./draftExtract";
 import type { SessionTurnItem } from "./sessionTypes";
 
@@ -77,15 +76,14 @@ export interface SessionTurnRowProps {
   turnRunning: boolean;
   isLatestTurn: boolean;
   activeError?: string;
-  branchOrWorkspace?: string;
-  rawProvider?: string;
-  runnerBadge?: string;
   canOpenExternal?: boolean;
   extraFooterActions?: ReactNode;
   onMessageId?: (id: string) => void;
   onApplyDraft?: (text: string) => Promise<void> | void;
   onOpenExternal?: () => void;
   onOpenFullLog?: () => void;
+  /** Sends the turn's message again (failed turns only). */
+  onRetry?: () => void;
 }
 
 export const SessionTurnRow = memo(function SessionTurnRow({
@@ -93,15 +91,13 @@ export const SessionTurnRow = memo(function SessionTurnRow({
   turnRunning,
   isLatestTurn,
   activeError,
-  branchOrWorkspace,
-  rawProvider,
-  runnerBadge,
   canOpenExternal,
   extraFooterActions,
   onMessageId,
   onApplyDraft,
   onOpenExternal,
   onOpenFullLog,
+  onRetry,
 }: SessionTurnRowProps) {
   const t = useT();
   const tw = t.todos.workbench;
@@ -180,7 +176,6 @@ export const SessionTurnRow = memo(function SessionTurnRow({
             hasError={Boolean(activeError)}
             durationSeconds={!turnRunning ? turn.durationSeconds : undefined}
             startedAt={turn.startedAt}
-            defaultExpanded={isLatestTurn}
           />
 
           {turn.assistantText && (
@@ -197,7 +192,13 @@ export const SessionTurnRow = memo(function SessionTurnRow({
           {!turnRunning && activeError && (
             <div role="alert" className="flex items-start gap-2 rounded-card border border-rose-200 bg-red-tint px-3.5 py-2.5 text-xs leading-relaxed text-red">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 break-words">{activeError}</span>
+              <span className="min-w-0 flex-1 break-words">{activeError}</span>
+              {onRetry && (
+                <Button variant="ghost" size="xs" onClick={onRetry} className="-my-1 shrink-0">
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  {tw.retry}
+                </Button>
+              )}
             </div>
           )}
 
@@ -207,18 +208,6 @@ export const SessionTurnRow = memo(function SessionTurnRow({
                 <TurnCopyAndDraftBar text={turn.assistantText} onApplyDraft={onApplyDraft} />
               )}
               {extraFooterActions}
-              {isLatestTurn && branchOrWorkspace && (
-                <span className="inline-flex items-center gap-1 rounded-chip border border-line bg-inset px-2 py-0.5 font-mono text-2xs text-ink-2">
-                  <GitBranch className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
-                  <span>{branchOrWorkspace}</span>
-                </span>
-              )}
-              {isLatestTurn && rawProvider && runnerBadge && (
-                <span className="inline-flex items-center gap-1 rounded-chip border border-line bg-inset px-2 py-0.5 text-2xs text-ink-3">
-                  <ProviderIcon engine={rawProvider === "fast" || rawProvider === "fast_brain" ? "fast_brain" : "local_cli"} provider={rawProvider} size={12} />
-                  <span>{runnerBadge}</span>
-                </span>
-              )}
               {isLatestTurn && (canOpenExternal || onOpenFullLog) && (
                 <span className="ml-auto flex items-center gap-1">
                   {canOpenExternal && onOpenExternal && (

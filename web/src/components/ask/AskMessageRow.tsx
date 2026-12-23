@@ -1,7 +1,7 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import {
-  BookMarked, CircleAlert, CornerDownRight, Layers, LoaderCircle, Share, Timer, Wrench,
+  BookMarked, ChevronDown, CircleAlert, CircleCheck, CornerDownRight, Layers, LoaderCircle, Share, Timer, Wrench,
   type LucideIcon,
 } from "lucide-react";
 import { tr, useT } from "../../i18n";
@@ -11,13 +11,13 @@ import type {
   TaskGroupView, TokenUsage,
 } from "../../types";
 import { cn } from "../../utils/cn";
-import { formatClock, useCopyFeedback } from "../../utils/common";
+import { formatStamp, useCopyFeedback } from "../../utils/common";
 import { EASE_OUT } from "../../utils/motion";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { MarkdownBody } from "../MarkdownBody";
 import { SessionApprovalCard } from "../SessionApprovalCard";
 import {
-  Badge, Button, Checkbox, CopyIcon, Popover, PopoverContent, PopoverTrigger, Select, Tooltip,
+  Badge, Button, Checkbox, Collapsible, CopyIcon, Popover, PopoverContent, PopoverTrigger, Select, Tooltip,
   type SelectOption,
 } from "../ui";
 import { ZenoLogo } from "../ZenoLogo";
@@ -236,6 +236,8 @@ export interface MessageCtx {
   domLabel: (id?: string) => string | undefined;
   domainShort: (id: string) => string | undefined;
   runPrompt: (prompt: string) => void;
+  /** Sends the owner's message of the latest (failed) reply again. */
+  retryLast: () => void;
   decidePermission: (requestId: string, decision: ChatPermissionDecision) => Promise<void>;
   updateDraft: (next: Draft) => void;
   updateProposal: (next: ActionProposal) => void;
@@ -260,7 +262,7 @@ const renderProposals = (ctx: MessageCtx, compact: boolean, list: ActionProposal
     <div className={cls}>
       {list.map((p) => (
         <SessionApprovalCard
-          key={p.id} proposal={p} domainLabel={ctx.domLabel(p.domain) || fallbackDom} compact={compact}
+          key={p.id} proposal={p} domainLabel={ctx.domLabel(p.domain) || fallbackDom} compact={compact} foldFinished
           onUpdated={ctx.updateProposal} onCloned={ctx.updateProposal} onToast={ctx.onToast} onTodoChanged={ctx.onTodoChanged}
           onFollowupSync={(started) => { const sid = ctx.sessionId(); if (sid) ctx.syncSubagents(sid, started); }}
         />
@@ -323,8 +325,29 @@ function QuickHandoffControl({ m, ctx }: { m: AskMessage; ctx: MessageCtx }) {
   );
 }
 
+/** The group's card above already shows the result, so its "done" event is one line; the summary opens on click. */
+function GroupDoneLine({ goal, clock, content, compact, onMsgId }: { goal: string; clock: string; content: string; compact: boolean; onMsgId?: (id: string) => void }) {
+  const t = useT().ask.message;
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={compact ? "pl-8" : "pl-10"}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full min-w-0 items-center gap-2 text-left text-xs text-ink-3 transition hover:text-ink-2">
+        <CircleCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+        <span className="min-w-0 truncate">{t.groupDone(goal)}</span>
+        <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 transition-transform", open && "rotate-180")} aria-hidden="true" />
+        <span className="ml-auto shrink-0 tabular-nums">{clock}</span>
+      </button>
+      <Collapsible open={open} mountOnFirstOpen>
+        <MarkdownBody markdown={content} onMessageId={onMsgId} className="pt-2 text-sm leading-relaxed text-ink-2" />
+      </Collapsible>
+    </div>
+  );
+}
+
 export interface MessageItemProps {
-  m: AskMessage; latest: boolean; replyText: string | undefined; streaming: boolean;
+  m: AskMessage; latest: boolean; replyText: string | undefined; streaming: boolean; canRetry: boolean;
+  /** Goal of the task group a `task_group_done` event reports on, when this chat already shows its card. */
+  groupGoal?: string;
   isCompact: boolean; chatPermissionMode: ChatPermissionMode; ctx: MessageCtx;
   selecting: boolean; selected: boolean; staggerOrder: number;
 }
@@ -341,6 +364,7 @@ export const MessageItem = memo(function MessageItem({ selecting, selected, stag
   const selectable = selecting && isShareable(m);
   return (
     <div
+      data-msg=""
       onClick={selectable ? () => ctx.toggleSelect(m.id) : undefined}
       className={selecting ? cn("-mx-2.5 flex items-start gap-3 rounded-2xl px-2.5 py-2 transition-colors", selectRowTone(selectable, selected)) : undefined}
     >
@@ -363,8 +387,8 @@ export const MessageItem = memo(function MessageItem({ selecting, selected, stag
   );
 });
 
-function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissionMode, ctx }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
-  const ta = useT().ask, t = ta.message;
+function MessageBody({ m, latest, replyText, streaming, canRetry, groupGoal, isCompact, chatPermissionMode, ctx }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
+  const tt = useT(), tc = tt.common, ta = tt.ask, t = ta.message;
   const isAsst = m.role === "assistant", running = m.status === "running";
   const parsed = useMemo(() => (isAsst ? extractChoice(m.content, running) : null), [isAsst, m.content, running]);
   const body = parsed?.body ?? m.content;
@@ -377,8 +401,8 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
   }, [choice, replyText]);
   const configuredSources = useMemo(() => (isAsst ? extractConfiguredSources(m.toolCalls, m.runDomain) : []), [isAsst, m.toolCalls, m.runDomain]);
   const eventShort = m.eventDomain ? ctx.domainShort(m.eventDomain) : undefined;
-  const clock = m.at ? formatClock(m.at) : "";
-  if (m.role === "system_event" && m.eventKind === "session_proposal" && (m.proposals ?? []).length > 0) {
+  const clock = formatStamp(m.at);
+  if (m.role === "system_event" && (m.proposals ?? []).length > 0) {
     return (
       <ZenoMessageRow compact={isCompact}>
         <div className="space-y-1">
@@ -387,6 +411,9 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
         </div>
       </ZenoMessageRow>
     );
+  }
+  if (m.role === "system_event" && groupGoal !== undefined) {
+    return <GroupDoneLine goal={groupGoal} clock={clock} content={m.content} compact={isCompact} onMsgId={ctx.onMsgId} />;
   }
   if (m.role === "system_event") {
     return (
@@ -398,7 +425,6 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
             <span className="ml-auto tabular-nums">{clock}</span>
           </div>
           <div className="text-sm leading-relaxed text-stone-700"><MarkdownBody markdown={m.content} onMessageId={ctx.onMsgId} /></div>
-          {renderProposals(ctx, isCompact, m.proposals ?? [])}
         </div>
       </ZenoMessageRow>
     );
@@ -449,7 +475,6 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
           hasError={m.status === "error"}
           durationSeconds={!running ? m.durationSeconds : undefined}
           startedAt={m.at}
-          defaultExpanded={latest}
           headerExtra={running && !m.handedOff ? <QuickHandoffControl m={m} ctx={ctx} /> : undefined}
         />
         {!!m.spawns?.length && (
@@ -465,7 +490,7 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
           </div>
         )}
         {choice && choiceState && (
-          <ChoiceCard choice={choice} state={choiceState} clickable={latest && !streaming} compact={isCompact} onPick={(o) => { if (!streaming) ctx.runPrompt(choiceReply(o)); }} />
+          <ChoiceCard choice={choice} state={choiceState} clickable={latest && !streaming} compact={isCompact} foldAnswered onPick={(o) => { if (!streaming) ctx.runPrompt(choiceReply(o)); }} />
         )}
         {configuredSources.length > 0 && (
           <div className="space-y-2 pt-1">
@@ -491,6 +516,7 @@ function MessageBody({ m, latest, replyText, streaming, isCompact, chatPermissio
             <div className="min-w-0 flex-1">
               <span>{m.errorText}</span>
               {m.busySessionId && <button type="button" onClick={() => void ctx.stopBackgroundRun(m.id, m.busySessionId!)} className="ml-2 font-medium underline transition hover:opacity-80">{t.stop}</button>}
+              {canRetry && !m.busySessionId && <button type="button" onClick={ctx.retryLast} className="ml-2 font-medium underline transition hover:opacity-80">{tc.retry}</button>}
               {!m.busySessionId && /聊天权限|权限拒绝|chat permission|permission denied/i.test(m.errorText) && chatPermissionMode !== "full_access" && ( // i18n-ignore: matches backend error text
                 <button type="button" onClick={ctx.openBrainSettings} className="ml-2 font-medium underline transition hover:opacity-80">{t.goPermission}</button>
               )}

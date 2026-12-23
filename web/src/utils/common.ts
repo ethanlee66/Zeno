@@ -18,6 +18,17 @@ export function formatShortTime(ts?: string | null): string {
   return m ? `${m[1]} ${m[2]}` : ts.slice(0, 16).replace("T", " ");
 }
 
+/** Local "HH:MM" today, "12-22 14:05" on another day, with the year when it is not this one; "" when unparsable. */
+export function formatStamp(ts?: string | null, now = new Date()): string {
+  const d = new Date(ts ?? "");
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === now.toDateString()) return time;
+  const day = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `${d.getFullYear() === now.getFullYear() ? "" : `${d.getFullYear()}-`}${day} ${time}`;
+}
+
 export function useCopyFeedback(ms = 1500): { copied: boolean; copy: (text: string) => void } {
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | null>(null);
@@ -46,7 +57,6 @@ export function writeJsonStorage(key: string, val: unknown): void {
 }
 
 const DOMAIN_REPOS_CACHE = new Map<string, DomainRepo[]>();
-export const cacheDomainRepos = (domain: string, repos: DomainRepo[]): void => { DOMAIN_REPOS_CACHE.set(domain, repos); };
 
 export function useDomainRepos(domain: string | undefined, provided?: DomainRepo[]) {
   const [repos, setReposState] = useState<DomainRepo[]>(() =>

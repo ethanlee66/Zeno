@@ -12,11 +12,6 @@ pub fn vault_unavailable() -> Value {
     json!({"ok": false, "enabled": false, "ready": false, "available": false, "state": "feature_disabled",
         "message": "当前构建未包含微信本地快照（仅支持队列投递）"})
 }
-/// Vault status for the collector's policy file (`doctor` runs the full self-check).
-pub fn vault_status(root: &Path, doctor: bool) -> Value {
-    #[cfg(feature = "wechat-vault")] { crate::vault::api::status(root, doctor) }
-    #[cfg(not(feature = "wechat-vault"))] { let _ = (root, doctor); vault_unavailable() }
-}
 /// Vault status for the default vault config (overview / MCP status).
 pub fn vault_default_status(root: &Path) -> Value {
     #[cfg(feature = "wechat-vault")] { crate::vault::api::default_status(root) }

@@ -1,6 +1,7 @@
 import type { DomainId, DomainScope, MergeHint, OverviewResponse, TodoItem } from "../types";
 import { tr } from "../i18n";
 import { isWechatMessageId, WECHAT_ID_PREFIX } from "./messageIds";
+import { replyFinishedAt } from "./replySeen";
 import { cleanUrl, stripMarkdownToPlain, stripMetaTokens } from "./richText";
 import { hasTag } from "./tags";
 import { isDueTodayOpen, isOverdueOpen, isSnoozedNow, localDateStr, matchesAttention, type AttentionKind } from "./todoMeta";
@@ -73,6 +74,7 @@ export const scopedTodos = (todos: TodosByDomain, scope: DomainScope, domainIds:
 
 export const countQueueOpen = (q: QueueModel): number => q.awaitingRows.length + q.activeRows.length + q.todoRows.length;
 
+/** `openKey`: the to-do open in the workbench stays listed although opening it marked its reply as seen. */
 export function buildQueue(
   todos: TodosByDomain,
   scope: DomainScope,
@@ -81,9 +83,16 @@ export function buildQueue(
   now: Date,
   workbenches?: OverviewResponse["todo_workbenches"],
   tag: string | null = null,
+  openKey: string | null = null,
 ): QueueModel {
+  const matches = (t: TodoItem) => {
+    if (!attention) return true;
+    const wb = workbenches?.[t.domain]?.[t.id];
+    return matchesAttention(t, attention, now, wb)
+      || (attention === "action" && openKey === todoEntityKey(t) && replyFinishedAt(wb) !== null);
+  };
   const toEntity = (todo: TodoItem): TodoEntity => ({ kind: "todo", key: todoEntityKey(todo), todo });
-  const scoped = scopedTodos(todos, scope, domainIds, tag).filter((t) => !t.done && !t.rejected && (!attention || matchesAttention(t, attention, now, workbenches?.[t.domain]?.[t.id])));
+  const scoped = scopedTodos(todos, scope, domainIds, tag).filter((t) => !t.done && !t.rejected && matches(t));
   // A delivery waiting for the owner's confirmation is listed (once) in its own group.
   const awaitingRows = scoped.filter((t) => t.awaiting_confirmation).sort((a, b) => compareOpenTodos(a, b, now)).map(toEntity);
   const open = scoped.filter((t) => !t.awaiting_confirmation && !isSnoozedNow(t, now));

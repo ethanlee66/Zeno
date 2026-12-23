@@ -8,8 +8,6 @@ use chrono::NaiveDate;
 use std::{collections::BTreeSet, path::Path};
 
 const PROFILE_SECTION: &str = "基本档案";
-/// Single-domain preexec prompt (not a §5 scenario).
-const PREEXEC_DOMAIN_CHARS: usize = 800;
 /// Candidate cap for query ranking; the char budget is what actually bounds each block.
 const TOP_K: usize = 12;
 const OMITTED: &str = "- …（更多记忆已省略）";
@@ -301,14 +299,6 @@ pub fn inject_draft(root: &Path, domain: &str, query: &str) -> Vec<String> {
     out
 }
 
-/// Single-domain preexec prompt: the domain's non-conflict facts in file order.
-pub fn inject_preexec(root: &Path, domain: &str) -> String {
-    let Some(id) = domain_id(root, domain) else { return String::new() };
-    let max_text = config::load(root).budgets.fact_max_chars;
-    let pool = policy::pool_id(root);
-    pack(live_facts(root, today()).iter().filter(|f| own(f, &id, pool.as_deref()) && kind(f) != FactKind::Conflict).map(|f| render(f, false, max_text)), PREEXEC_DOMAIN_CHARS)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,7 +426,7 @@ mod tests {
         assert!(inject_chat(r, "all", q).relevant.contains("- [studio] （待主人裁决）CONFLICT"));
         for (name, block) in [
             ("triage", inject_triage(r, "studio", q)), ("patrol", inject_patrol(r, "studio", q)), ("patrol_all", inject_patrol(r, "all", q)),
-            ("draft", inject_draft(r, "studio", q).join("\n")), ("preexec", inject_preexec(r, "studio")),
+            ("draft", inject_draft(r, "studio", q).join("\n")),
         ] {
             assert!(!block.contains("CONFLICT") && !block.contains("旧的报价渠道") && !block.contains("促销"), "{name}: {block}");
         }
@@ -474,7 +464,7 @@ mod tests {
         // Without a match pages stay out (the index line is a normal domain fact); never across domains; never expired.
         for (name, block) in [
             ("chat", format!("{:?}", inject_chat(r, "studio", "完全无关"))), ("mcp", get_for_mcp(r, "studio", "")), ("patrol", inject_patrol(r, "studio", "")),
-            ("patrol_all", inject_patrol(r, "all", "")), ("preexec", inject_preexec(r, "studio")), ("triage", inject_triage(r, "studio", "无关")),
+            ("patrol_all", inject_patrol(r, "all", "")), ("triage", inject_triage(r, "studio", "无关")),
             ("company", format!("{:?}{}", inject_chat(r, "company", "老鹰 榴莲"), get_for_mcp(r, "company", "老鹰 榴莲"))), ("expired", inject_chat(r, "studio", "旧合同").relevant),
         ] {
             assert!(!block.contains("榴莲") && !block.contains("渠道对接") && !block.contains("旧合同"), "{name}: {block}");

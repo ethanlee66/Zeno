@@ -3,7 +3,7 @@ use crate::{i18n::Locale, platform, sources, todos::Todos, util::{self, Result, 
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet}, env, io::{Read, Write}, net::{TcpStream, ToSocketAddrs},
-    path::{Path, PathBuf}, process::{ChildStdin, Stdio},
+    path::{Path, PathBuf}, process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex, MutexGuard}, time::{Duration, Instant},
 };
 
@@ -659,6 +659,18 @@ pub fn run_with_env(
     run_controlled(root, args, seconds, cwd, input, extra_env, remove_env, &RunControl::default())
 }
 
+/// Spawns a program that may just have been written (an unpacked plugin). Linux refuses it as busy while a process another
+/// thread forked meanwhile still holds the file open for writing, which lasts until that process runs its own program.
+fn spawn_written(cmd: &mut Command) -> std::io::Result<Child> {
+    for _ in 0..20 {
+        match cmd.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(Duration::from_millis(50)),
+            result => return result,
+        }
+    }
+    cmd.spawn()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_controlled(
     root: &Path, args: &[String], seconds: f64, cwd: Option<&Path>, input: Option<&str>,
@@ -676,7 +688,7 @@ pub fn run_controlled(
         .stdout(Stdio::piped()).stderr(Stdio::piped());
     platform::configure_child(&mut cmd);
     if let Some(cwd) = cwd { cmd.current_dir(cwd); }
-    let mut child = match cmd.spawn() {
+    let mut child = match spawn_written(&mut cmd) {
         Ok(c) => c,
         Err(e) => return fail(if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 1 }, format!("command {}: {e}", args[0])),
     };

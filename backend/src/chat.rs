@@ -36,8 +36,17 @@ pub const MAIN_SESSION_ID: &str = "main";
 pub const CANCELLED_MARKER: &str = "（已中止生成）";
 pub const CHAT_ACTIONS_LOG: &str = "state/chat_actions.log";
 
+/// Main-session window, in `user` / `assistant` records (notices do not push the conversation out): compacted above
+/// the trigger down to the recent ones.
 const MAIN_WINDOW_TRIGGER: usize = 36;
 const MAIN_KEEP_RECENT: usize = 20;
+/// Hard ceiling of the window over all records, and what is kept once it is passed (a margin, because every compaction
+/// drops the native session).
+const MAIN_MAX_RECORDS: usize = 120;
+const MAIN_KEEP_RECORDS: usize = 90;
+pub const MAIN_HISTORY_DEFAULT: i64 = 30;
+const MAIN_HISTORY_MAX: i64 = 100;
+const TITLE_MAX_CHARS: usize = 60;
 const MAIN_SAVE_LOCK_WAIT_SECS: f64 = if cfg!(test) { 0.3 } else { 30.0 };
 const ROLLING_SUMMARY_MAX_CHARS: usize = 2400;
 const MAX_TOOL_TURNS: usize = 4;
@@ -542,9 +551,21 @@ fn apply_compaction_to(sess: &mut ChatSession, split: usize, summary: String) {
     sess.native_provider = None;
 }
 
+fn is_dialogue(rec: &ChatRecord) -> bool { matches!(rec.role.as_str(), "user" | "assistant") }
+fn dialogue_count(msgs: &[ChatRecord]) -> usize { msgs.iter().filter(|m| is_dialogue(m)).count() }
+
+/// How many leading records the main-session window should drop now (0 = within its limits).
+fn main_split(msgs: &[ChatRecord]) -> usize {
+    let by_dialogue = if dialogue_count(msgs) > MAIN_WINDOW_TRIGGER {
+        msgs.iter().enumerate().rev().filter(|(_, m)| is_dialogue(m)).nth(MAIN_KEEP_RECENT - 1).map_or(0, |(i, _)| i)
+    } else { 0 };
+    let by_total = if msgs.len() > MAIN_MAX_RECORDS { msgs.len() - MAIN_KEEP_RECORDS } else { 0 };
+    by_dialogue.max(by_total)
+}
+
 fn compact_main_session(root: &Path, sess: &mut ChatSession, allow_llm: bool) -> bool {
-    if sess.id != MAIN_SESSION_ID || sess.messages.len() <= MAIN_WINDOW_TRIGGER { return false; }
-    let split = sess.messages.len().saturating_sub(MAIN_KEEP_RECENT);
+    if sess.id != MAIN_SESSION_ID { return false; }
+    let split = main_split(&sess.messages);
     if split == 0 { return false; }
     let summary = summarize_dropped(root, sess.rolling_summary.as_deref(), &sess.messages[..split], allow_llm);
     apply_compaction_to(sess, split, summary);
@@ -561,11 +582,11 @@ fn compact_main_outside_lock(root: &Path) -> bool {
     let snapshot = {
         let Ok(Some(_io_lock)) = main_io_lock(root, 5.0) else { return false };
         match read_session(root, MAIN_SESSION_ID) {
-            Ok(Some(sess)) if sess.messages.len() > MAIN_WINDOW_TRIGGER => sess,
+            Ok(Some(sess)) => sess,
             _ => return false,
         }
     };
-    let split = snapshot.messages.len().saturating_sub(MAIN_KEEP_RECENT);
+    let split = main_split(&snapshot.messages);
     if split == 0 { return false; }
     let dropped = &snapshot.messages[..split];
     let last_key = main_record_key(&dropped[split - 1]);
@@ -625,7 +646,7 @@ fn persist_main_turn(
         }
     }
     latest.messages.extend(records.iter().cloned());
-    if latest.messages.len() > MAIN_WINDOW_TRIGGER * 2 {
+    if dialogue_count(&latest.messages) > MAIN_WINDOW_TRIGGER * 2 || latest.messages.len() > MAIN_MAX_RECORDS {
         compact_main_session(root, &mut latest, false);
     }
     let bytes = session_bytes(&latest)?;
@@ -636,7 +657,7 @@ fn persist_main_turn(
         }
         Ok(())
     })?;
-    Ok(latest.messages.len() > MAIN_WINDOW_TRIGGER)
+    Ok(main_split(&latest.messages) > 0)
 }
 
 /// Strict workspace an Ask Zeno topic was auto-bound to by `zeno_prepare_worktree` (design lightweight-workspaces
@@ -716,7 +737,7 @@ pub fn append_main_event(root: &Path, input: MainEventInput) -> Result<bool> {
 /// A `system_event` for one chat session (deduplicated by kind + `ref_id` like the main session). The main session
 /// goes through [`append_main_event`]; any other session is written under its turn lock, so an event never races a
 /// running turn's save: `Ok(false)` while a turn holds the session (callers retry later). A session that no longer
-/// exists, or a duplicate, counts as delivered (`Ok(true)`).
+/// exists (see [`session_exists`]), or a duplicate, counts as delivered (`Ok(true)`).
 pub fn append_session_event(root: &Path, session_id: &str, input: MainEventInput) -> Result<bool> {
     if session_id == MAIN_SESSION_ID { return append_main_event(root, input).map(|_| true); }
     if !valid_session_id(session_id) { return Ok(true); }
@@ -729,6 +750,27 @@ pub fn append_session_event(root: &Path, session_id: &str, input: MainEventInput
     sess.updated_at = now_iso;
     write_session_file(root, &sess)?;
     Ok(true)
+}
+
+/// Whether the session is still there (stored, or its first turn is running).
+pub(crate) fn session_exists(root: &Path, session_id: &str) -> bool {
+    valid_session_id(session_id) && (session_running(session_id) || !matches!(read_session(root, session_id), Ok(None)))
+}
+
+/// Where the chat notice of finished work goes: back to where the work was started, and to the main session only when
+/// it was started nowhere else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResultRoute<'a> { Nowhere, Main, Session(&'a str) }
+
+/// `session` / `todo`: the originating chat session and the linked todo (which shows its own results).
+pub(crate) fn result_route<'a>(session: Option<&'a str>, todo: Option<&str>) -> ResultRoute<'a> {
+    let set = |v: &&str| !v.trim().is_empty();
+    match session.filter(set).map(str::trim) {
+        Some(MAIN_SESSION_ID) => ResultRoute::Main,
+        Some(sid) => ResultRoute::Session(sid),
+        None if todo.filter(set).is_some() => ResultRoute::Nowhere,
+        None => ResultRoute::Main,
+    }
 }
 
 fn main_event_record(root: &Path, sess: &ChatSession, input: MainEventInput, triage: Option<MainTriageRef>, now_iso: &str) -> Option<ChatRecord> {
@@ -924,23 +966,116 @@ pub fn get_session(root: &Path, id: &str) -> Result<Http> {
         return Ok((404, json!({"ok": false, "code": "not_found", "error": "会话不存在"})));
     };
     let mut doc = serde_json::to_value(&sess).map_err(|e| e.to_string())?;
-    let mut doms = vec![sess.domain.clone()];
-    if let Ok(reg) = Todos::new(root).registry() {
-        doms.extend(reg.domains.into_iter().map(|d| d.id).filter(|d| *d != sess.domain));
-    }
-    if let Some(msgs) = doc["messages"].as_array_mut() {
-        for (msg_val, msg_rec) in msgs.iter_mut().zip(sess.messages.iter()).filter(|(_, r)| !r.proposal_ids.is_empty()) {
-            let hydrated: Vec<ActionProposal> = msg_rec.proposal_ids.iter()
-                .filter_map(|pid| doms.iter().filter(|d| d.as_str() != "all").find_map(|d| proposals::read_proposal(root, d, pid).ok().flatten()))
-                .collect();
-            if !hydrated.is_empty() { msg_val["proposals"] = json!(hydrated); }
-        }
-        for (msg_val, msg_rec) in msgs.iter_mut().zip(sess.messages.iter()).filter(|(_, r)| !r.group_ids.is_empty()) {
-            let groups: Vec<Value> = msg_rec.group_ids.iter().filter_map(|gid| crate::task_groups::view_any(root, gid)).collect();
-            if !groups.is_empty() { msg_val["task_groups"] = json!(groups); }
-        }
-    }
+    if let Some(msgs) = doc["messages"].as_array_mut() { hydrate_messages(root, &sess.domain, msgs, &sess.messages); }
     Ok((200, json!({"ok": true, "session": doc})))
+}
+
+/// Adds the current state of each record's cards (`proposals`) and task groups (`task_groups`) to its JSON.
+fn hydrate_messages(root: &Path, domain: &str, msgs: &mut [Value], recs: &[ChatRecord]) {
+    let mut doms = vec![domain.to_string()];
+    if let Ok(reg) = Todos::new(root).registry() {
+        doms.extend(reg.domains.into_iter().map(|d| d.id).filter(|d| d != domain));
+    }
+    for (msg_val, msg_rec) in msgs.iter_mut().zip(recs).filter(|(_, r)| !r.proposal_ids.is_empty()) {
+        let hydrated: Vec<ActionProposal> = msg_rec.proposal_ids.iter()
+            .filter_map(|pid| doms.iter().filter(|d| d.as_str() != "all").find_map(|d| proposals::read_proposal(root, d, pid).ok().flatten()))
+            .collect();
+        if !hydrated.is_empty() { msg_val["proposals"] = json!(hydrated); }
+    }
+    for (msg_val, msg_rec) in msgs.iter_mut().zip(recs).filter(|(_, r)| !r.group_ids.is_empty()) {
+        let groups: Vec<Value> = msg_rec.group_ids.iter().filter_map(|gid| crate::task_groups::view_any(root, gid)).collect();
+        if !groups.is_empty() { msg_val["task_groups"] = json!(groups); }
+    }
+}
+
+/// History cursor `YYYY-MM:<line>`: the records before that 0-based line of `main-YYYY-MM.jsonl`, then older months.
+fn parse_history_cursor(raw: &str) -> Option<(String, usize)> {
+    if !util::is_match(r"^[0-9]{4}-(0[1-9]|1[0-2]):[0-9]{1,9}$", raw) { return None; }
+    let (month, line) = raw.split_once(':')?;
+    Some((month.into(), line.parse().ok()?))
+}
+
+/// Months with a main-session archive, newest first.
+fn main_archive_months(root: &Path) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(root.join("state/chat")).into_iter().flatten().flatten()
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_prefix("main-")?.strip_suffix(".jsonl")?.to_string()))
+        .filter(|m| util::is_match(r"^[0-9]{4}-(0[1-9]|1[0-2])$", m)).collect();
+    out.sort_by(|a, b| b.cmp(a));
+    out
+}
+
+/// Where the archive before the live window ends: at the archived copy of its first message (the last one, should a
+/// line be there twice), or without such a copy after the lines older than it. `None`: nothing live, the whole archive.
+fn history_start(root: &Path, live: &[ChatRecord]) -> Option<(String, usize)> {
+    let first = live.first()?;
+    let path = main_archive_path(root, &first.at);
+    let month = path.file_stem()?.to_str()?.strip_prefix("main-")?.to_string();
+    let key = main_record_key(first);
+    let raw = util::read_text(&path).unwrap_or_default();
+    let recs: Vec<Option<ChatRecord>> = raw.lines().map(|l| serde_json::from_str(l).ok()).collect();
+    let line = recs.iter().rposition(|r| r.as_ref().is_some_and(|r| main_record_key(r) == key))
+        .or_else(|| recs.iter().rposition(|r| r.as_ref().is_some_and(|r| r.at < first.at)).map(|i| i + 1));
+    Some((month, line.unwrap_or(0)))
+}
+
+/// `GET /api/chat/main/history?before=&limit=` → `{ok, messages, next_before}`: main-session records older than the
+/// live window (no cursor) or than `before`, oldest first and shaped like [`get_session`]'s. Reads the monthly archives
+/// backwards, only as many as the page needs; writes nothing.
+pub fn main_history(root: &Path, before: Option<&str>, limit: i64) -> Result<Http> {
+    let limit = limit.clamp(1, MAIN_HISTORY_MAX) as usize;
+    let live = read_session(root, MAIN_SESSION_ID)?.map(|s| s.messages).unwrap_or_default();
+    let start = match before {
+        Some(raw) => match parse_history_cursor(raw) {
+            Some(c) => Some(c),
+            None => return Ok(crate::api::error_code(400, "invalid_cursor", "before 格式无效")),
+        },
+        None => history_start(root, &live),
+    };
+    // Lines may repeat, and an event saved during a turn can sit on the other side of it than in the window.
+    let mut seen: HashSet<MainRecordKey> = live.iter().map(main_record_key).collect();
+    // Newest first; one more than asked tells whether anything older remains.
+    let mut found: Vec<(String, usize, ChatRecord)> = vec![];
+    'months: for month in main_archive_months(root) {
+        let end = match &start {
+            Some((m, _)) if month > *m => continue,
+            Some((m, line)) if month == *m => *line,
+            _ => usize::MAX,
+        };
+        let raw = util::read_text(&root.join("state/chat").join(format!("main-{month}.jsonl")))?;
+        let lines: Vec<&str> = raw.lines().take(end).collect();
+        for (i, line) in lines.into_iter().enumerate().rev() {
+            let Ok(rec) = serde_json::from_str::<ChatRecord>(line) else { continue };
+            if !seen.insert(main_record_key(&rec)) { continue; }
+            found.push((month.clone(), i, rec));
+            if found.len() > limit { break 'months; }
+        }
+    }
+    let more = found.len() > limit;
+    found.truncate(limit);
+    let next = found.last().filter(|_| more).map(|(month, i, _)| format!("{month}:{i}"));
+    let recs: Vec<ChatRecord> = found.into_iter().rev().map(|(_, _, r)| r).collect();
+    let mut msgs = recs.iter().map(serde_json::to_value).collect::<std::result::Result<Vec<Value>, _>>().map_err(|e| e.to_string())?;
+    hydrate_messages(root, "all", &mut msgs, &recs);
+    Ok((200, json!({"ok": true, "messages": msgs, "next_before": next})))
+}
+
+/// `POST /api/chat/session/rename {id, title}` → `{ok, title}`. `updated_at` stays: a rename is not news. A turn
+/// rewrites its session when it ends, so a running one is refused (409 `busy`).
+pub fn rename_session(root: &Path, body: &Value) -> Result<Http> {
+    let id = s(&body["id"]).trim().to_string();
+    if !valid_session_id(&id) { return Ok(crate::api::error_tr(root, 400, "invalid_session_id", &[])); }
+    if id == MAIN_SESSION_ID { return Ok(crate::api::error(400, "长期主会话不可重命名")); }
+    let title = util::clean(body["title"].as_str().unwrap_or(""));
+    if title.is_empty() { return Ok(crate::api::error(400, "标题不能为空")); }
+    if title.chars().count() > TITLE_MAX_CHARS { return Ok(crate::api::error(400, format!("标题最多 {TITLE_MAX_CHARS} 个字"))); }
+    let busy = || Ok(crate::api::error_code(409, "busy", "该对话正在回复，请等本轮结束后再重命名"));
+    if session_running(&id) { return busy(); }
+    let Some(_turn_lock) = Lock::wait(&root.join("state/locks").join(format!("chat-{id}.lock")), 1.0)? else { return busy() };
+    if session_running(&id) { return busy(); }
+    let Some(mut sess) = read_session(root, &id)? else { return Ok(crate::api::error_code(404, "not_found", "会话不存在")) };
+    sess.title = title;
+    write_session_file(root, &sess)?;
+    Ok((200, json!({"ok": true, "title": sess.title})))
 }
 
 pub fn delete_session(root: &Path, body: &Value) -> Result<Http> {
@@ -4943,12 +5078,12 @@ mod tests {
         let root = two_domain_root();
         let r = root.path();
         assert_eq!(get_main_session(r).unwrap().1["session"]["id"], MAIN_SESSION_ID);
-        for i in 0..(MAIN_WINDOW_TRIGGER + 5) {
+        for i in 0..(MAIN_MAX_RECORDS + 5) {
             assert!(append_main_event(r, MainEventInput { kind: "inbound_hook".into(), domain: Some("personal".into()), ref_id: Some(format!("hook-{i}")), title: format!("通知 #{i}"), body: format!("重点 {i}"), proposal_ids: vec![] }).unwrap());
         }
-        assert!(!append_main_event(r, MainEventInput { kind: "inbound_hook".into(), domain: Some("personal".into()), ref_id: Some(format!("hook-{}", MAIN_WINDOW_TRIGGER + 4)), title: "dup".into(), body: "dup".into(), proposal_ids: vec![] }).unwrap());
+        assert!(!append_main_event(r, MainEventInput { kind: "inbound_hook".into(), domain: Some("personal".into()), ref_id: Some(format!("hook-{}", MAIN_MAX_RECORDS + 4)), title: "dup".into(), body: "dup".into(), proposal_ids: vec![] }).unwrap());
         let main = read_session(r, MAIN_SESSION_ID).unwrap().unwrap();
-        assert!(main.messages.len() <= MAIN_WINDOW_TRIGGER && main.archived_count > 0 && main.rolling_summary.as_deref().is_some_and(|s| s.contains("通知")) && util::jsonl(&main_archive_path(r, &main.updated_at)).len() == MAIN_WINDOW_TRIGGER + 5);
+        assert!(main.messages.len() == MAIN_KEEP_RECORDS + 4 && main.archived_count > 0 && main.rolling_summary.as_deref().is_some_and(|s| s.contains("通知")) && util::jsonl(&main_archive_path(r, &main.updated_at)).len() == MAIN_MAX_RECORDS + 5);
         assert!(delete_session(r, &json!({"id": MAIN_SESSION_ID})).unwrap().0 == 400 && list_sessions(r, Some("personal")).unwrap()["sessions"][0]["id"] == MAIN_SESSION_ID);
 
         let mut main = new_main_session("2026-12-01T08:00:00+08:00");
@@ -5000,6 +5135,85 @@ mod tests {
         write_session_file(r3.path(), &trimmed).unwrap();
         assert_eq!(append_triage_events(r3.path(), "2026-12-08", &second).unwrap(), 0);
         assert_eq!((strip_choice_block("方案\n```zeno-choice\n{}\n```\n"), strip_choice_block("说明\n```zeno-choice\n{\"q\":"), strip_choice_block("前\n```zeno-choice\n{}\n```\n后\n```rust\nfn a(){}\n```")), ("方案".into(), "说明".into(), "前\n\n后\n```rust\nfn a(){}\n```".into()));
+    }
+
+    #[test]
+    fn main_window_counts_dialogue_only_under_a_record_ceiling() {
+        let recs = |turns: usize, notices: usize| -> Vec<ChatRecord> {
+            (0..turns).flat_map(|i| std::iter::once(main_rec(if i % 2 == 0 { "user" } else { "assistant" }, &format!("t{i}"), None, ""))
+                .chain((0..notices).map(move |k| main_rec("system_event", &format!("n{i}.{k}"), None, "")))).collect()
+        };
+        assert_eq!((main_split(&recs(MAIN_WINDOW_TRIGGER, 2)), main_split(&[])), (0, 0), "notices do not count");
+        let msgs = recs(MAIN_WINDOW_TRIGGER + 1, 2);
+        let kept = &msgs[main_split(&msgs)..];
+        assert!(dialogue_count(kept) == MAIN_KEEP_RECENT && kept.len() == MAIN_KEEP_RECENT * 3 && kept[0].content == "t17", "{}", kept[0].content);
+        let msgs = recs(2, MAIN_MAX_RECORDS / 2);
+        assert!(msgs.len() == MAIN_MAX_RECORDS + 2 && main_split(&msgs) == msgs.len() - MAIN_KEEP_RECORDS);
+    }
+
+    #[test]
+    fn main_history_pages_backwards_across_months_without_repeats() {
+        let root = two_domain_root();
+        let r = root.path();
+        let hist = |before: Option<&str>, limit: i64| {
+            let (code, v) = main_history(r, before, limit).unwrap();
+            assert_eq!(code, 200, "{v}");
+            (array(&v["messages"]).iter().map(|m| s(&m["content"])).collect::<Vec<_>>(), v["next_before"].as_str().map(str::to_string))
+        };
+        assert_eq!(hist(None, 30), (vec![], None));
+        assert!(!r.join("state/chat_sessions").exists(), "read-only");
+
+        let card = create_proposal_from_args(r, "personal", None, None, &json!({"title": "调研供应商", "prompt": "比较两家", "workspace_kind": "session_dir"})).unwrap();
+        let mut recs: Vec<ChatRecord> = (0..3).map(|i| main_rec("user", &format!("十月{i}"), None, &format!("2026-10-0{}T08:00:00+08:00", i + 1))).collect();
+        recs.extend((0..6).map(|i| main_rec("assistant", &format!("腊月{i}"), None, &format!("2026-12-01T08:0{i}:00+08:00"))));
+        recs[2].proposal_ids = vec![card.id.clone()];
+        append_main_archive(r, &recs);
+        // The first live record was written twice, an unreadable line sits between, and one live record precedes it.
+        append_main_archive(r, &[recs[7].clone()]);
+        let dec = main_archive_path(r, "2026-12");
+        let raw = fs::read_to_string(&dec).unwrap();
+        fs::write(&dec, raw.replacen('\n', "\nnot json\n", 1)).unwrap();
+        let mut main = new_main_session("2026-12-01T08:00:00+08:00");
+        main.messages = vec![recs[7].clone(), recs[6].clone(), recs[8].clone()];
+        write_session_file(r, &main).unwrap();
+
+        let (page, next) = hist(None, 2);
+        assert_eq!(page, ["腊月1", "腊月2"], "live records are left out");
+        let (page, next2) = hist(next.as_deref(), 2);
+        assert_eq!(page, ["十月2", "腊月0"]);
+        assert_eq!(hist(next2.as_deref(), 2), (vec!["十月0".into(), "十月1".into()], None));
+        assert_eq!(hist(None, 500).0.len(), 6);
+        assert_eq!(hist(Some("2026-11:0"), 30).0, ["十月0", "十月1", "十月2"], "a month without a file");
+        let v = main_history(r, Some("2026-12:0"), 1).unwrap().1;
+        assert!(v["messages"][0]["proposals"][0]["id"] == json!(card.id) && v["messages"][0]["role"] == "user", "{v}");
+        for bad in ["2026-12", "2026-13:1", "2026-12:-1", "2026-12:x", "../x:1", "2026-12:1 ", "2026-12:9999999999"] {
+            assert_eq!(main_history(r, Some(bad), 2).unwrap().0, 400, "{bad}");
+        }
+        // The first live record never reached the archive: everything older than it counts.
+        main.messages = vec![main_rec("user", "未归档", None, "2026-12-01T08:02:30+08:00")];
+        write_session_file(r, &main).unwrap();
+        assert_eq!(hist(None, 2).0, ["腊月1", "腊月2"]);
+    }
+
+    #[test]
+    fn renaming_a_topic_keeps_its_time_and_never_races_a_run() {
+        let root = two_domain_root();
+        let r = root.path();
+        write_test_session(r, "s_rename1", "work");
+        let before = read_session(r, "s_rename1").unwrap().unwrap();
+        let rename = |id: &str, title: &str| rename_session(r, &json!({"id": id, "title": title})).unwrap();
+        assert_eq!(rename("s_rename1", "  供应商\n 对比  "), (200, json!({"ok": true, "title": "供应商 对比"})));
+        let after = read_session(r, "s_rename1").unwrap().unwrap();
+        assert_eq!((after.title.as_str(), &after.updated_at), ("供应商 对比", &before.updated_at));
+        for (id, title, want) in [("s_rename1", " \n ", 400), ("s_rename1", &"长".repeat(61), 400), (MAIN_SESSION_ID, "x", 400), ("../x", "x", 400), ("s_none001", "x", 404)] {
+            assert_eq!(rename(id, title).0, want, "{id} {title}");
+        }
+        assert_eq!(rename("s_rename1", &"长".repeat(60)).0, 200);
+        let run = RunCancel::try_claim("s_rename1").unwrap();
+        let (code, v) = rename("s_rename1", "新名");
+        assert!(code == 409 && v["code"] == "busy", "{v}");
+        drop(run);
+        assert_eq!(rename("s_rename1", "新名").0, 200);
     }
 
     // ---- run log, server-side queue and T3 hand-off ----

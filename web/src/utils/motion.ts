@@ -3,7 +3,6 @@ import type { Transition } from "motion/react";
 /** Shared Zeno motion presets: calm, tactile, interruptible springs harmonized with warm-stone UI. */
 
 export const EASE_OUT = [0.16, 1, 0.3, 1] as const;
-export const EASE_OUT_STRONG = [0.23, 1, 0.32, 1] as const;
 
 /** Crisp zero-wobble spring for sliding tabs, pills, and navigation rails. */
 export const SPRING_SNAPPY: Transition = {

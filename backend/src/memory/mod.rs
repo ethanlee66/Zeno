@@ -21,7 +21,7 @@ pub use files::{global_decisions_text, global_memory_text, index_files, read_dom
 pub use files::{domain_has_memory, pool_legacy_exists, Guard, HeldLine, PoolMergePlan, apply_pool_merge, domain_memory_rels, plan_domain_into_domain, plan_domain_into_global};
 pub use policy::{check_duplicate, check_focus, is_pool, pool_domain, pool_id, proposal_target, resolve_scope, write_target};
 pub use config::{MemoryConfig, load as load_config};
-pub use retrieve::{ChatMemory, Scenario, get_for_mcp, inject_chat, inject_draft, inject_patrol, inject_preexec, inject_session, inject_triage, pinned_profile, prompt_fragments, relevant, session_agreements, tokens};
+pub use retrieve::{ChatMemory, Scenario, get_for_mcp, inject_chat, inject_draft, inject_patrol, inject_session, inject_triage, pinned_profile, prompt_fragments, relevant, session_agreements, tokens};
 
 use crate::{domain_guard, todos::Todos, util::{Result, s}};
 use facts::Meta;

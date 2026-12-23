@@ -123,9 +123,6 @@ fn pure_native_http_mcp_business_and_static_routes() {
     assert_eq!((ov["todos"]["work"].as_array().unwrap().len(), ov["todos"]["personal"].as_array().unwrap().len()), (1, 0));
     // Legacy line-based toggles are gone: an id is required.
     assert_eq!(s.post("/api/todos/toggle", &json!({"domain": "work", "line": 1})).status(), 400);
-    let bad = s.post("/api/todos/from-message", &json!({"domain": "work", "content": "x", "priority": "P9"}));
-    assert_eq!(bad.status(), 400);
-    assert!(bad.json::<Value>().unwrap()["error"].as_str().unwrap().contains("P0 / P1 / P2"));
     let todo = &ov["todos"]["work"][0];
     assert_eq!(s.post("/api/todos/update", &json!({"domain": "work", "id": todo["id"], "version": "outdated", "done": true})).status(), 409);
     assert_eq!(s.post("/api/todos/update", &json!({"domain": "work", "id": todo["id"], "version": todo["version"], "done": true})).status(), 200);
@@ -172,27 +169,14 @@ fn stdio_mcp_needs_no_interpreter() {
 }
 
 #[test]
-fn phase1_preexec_artifacts_and_schedules() {
+fn phase1_artifacts_and_schedules() {
     let root = root();
-    seed_custom_brain(root.path());
     let s = Server::start(root.path());
     let added = s.post_json("/api/todos/add", &json!({"domain": "work", "text": "Prepare release checklist", "priority": "P1"}));
     assert_eq!(added["ok"], true);
     let todo_id = added["todo"]["id"].as_str().unwrap().to_string();
-    let pre = s.post("/api/todos/preexec", &json!({"domain": "work", "todo_id": todo_id, "kind": "summary"}));
-    assert_eq!(pre.status(), 200);
-    assert_eq!(pre.json::<Value>().unwrap()["triggered"], true);
-    let mut artifact = Value::Null;
-    for _ in 0..50 {
-        let res = s.get_json(&format!("/api/todos/artifacts?domain=work&todo_id={todo_id}"));
-        if res["artifact"]["status"] == "ready" { artifact = res["artifact"].clone(); break; }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(artifact["status"], "ready", "timed out waiting for preexec artifact: {artifact}");
-    let initial_runs = artifact["runs"].as_array().unwrap().len();
-    assert!(initial_runs > 0);
     let attached = s.mcp_call(10, "zeno_attach_artifact", json!({"domain": "work", "todo_id": todo_id, "kind": "checklist", "title": "MCP attached checklist", "markdown": "- Step 1\n- Step 2"}));
-    assert_eq!((&attached["ok"], attached["artifact"]["runs"].as_array().unwrap().len()), (&json!(true), initial_runs + 1));
+    assert_eq!((&attached["ok"], attached["artifact"]["runs"].as_array().unwrap().len()), (&json!(true), 1));
     let draft_rm = s.post_json("/mcp", &json!({"id": 11, "method": "tools/call", "params": {"name": "zeno_create_outbox_draft", "arguments": {"domain": "work", "channel": "feishu", "target": {"chat_id": "oc_1"}, "content": "x"}}}));
     assert_eq!(draft_rm["error"]["code"], -32601);
     assert_eq!((s.get("/api/outbox").status().as_u16(), s.post("/api/outbox/send", &json!({"confirm": true})).status().as_u16()), (200, 404));
@@ -214,6 +198,9 @@ fn phase1_preexec_artifacts_and_schedules() {
     assert_eq!(rt_saved.json::<Value>().unwrap()["config"]["display_timezone"], "Asia/Tokyo");
     assert_eq!(s.get_json("/api/settings/info")["ok"], true);
     assert_eq!(s.get_json("/api/settings/export")["ok"], true);
+    // Routes nothing called any more are gone.
+    for path in ["/api/calendar/events", "/api/wechat/vault/status", "/api/wechat/vault/recent", "/api/wechat/vault/search"] { assert_eq!(s.get(path).status(), 404, "{path}"); }
+    for path in ["/api/todos/preexec", "/api/todos/from-message"] { assert_eq!(s.post(path, &json!({})).status(), 404, "{path}"); }
     // The brief feature is gone: its endpoints, MCP tool and overview key.
     assert_eq!((s.get("/api/brief").status().as_u16(), s.post("/api/brief/decision", &json!({})).status().as_u16()), (404, 404));
     let gone = s.post_json("/mcp", &json!({"id": 12, "method": "tools/call", "params": {"name": "zeno_write_brief", "arguments": {"markdown": "x"}}}));
@@ -323,6 +310,10 @@ fn same_session_second_turn_rejected() {
     let sync = s.post("/api/chat/ask", &json!({"domain": "work", "message": "turn two", "session_id": sid, "stream": false}));
     assert_eq!(sync.status(), 409);
     assert_eq!(sync.json::<Value>().unwrap()["code"], "session_busy");
+    let rename = s.post("/api/chat/session/rename", &json!({"id": sid, "title": "renamed"}));
+    assert_eq!((rename.status().as_u16(), &rename.json::<Value>().unwrap()["code"]), (409, &json!("busy")));
+    assert_eq!(s.get_json("/api/chat/main/history?limit=5"), json!({"ok": true, "messages": [], "next_before": null}));
+    assert_eq!(s.get("/api/chat/main/history?before=x").status(), 400);
     let events = read_sse(&mut BufReader::new(s.ask(&json!({"domain": "work", "message": "turn three", "session_id": sid, "stream": true}))), "done");
     assert_eq!((events.len(), events[0].0.as_str(), &events[0].1["code"]), (1, "error", &json!("session_busy")));
     assert_sse(&mut reader, "done");

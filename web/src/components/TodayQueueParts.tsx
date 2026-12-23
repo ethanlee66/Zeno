@@ -8,7 +8,7 @@ import { tr, useT } from "../i18n";
 import { extractCardSource, parseRowDisplay, type CardSourceInfo, type Segment, type TodoEntity } from "../utils/cockpit";
 import { SPRING_LAYOUT, SPRING_SNAPPY } from "../utils/motion";
 import { sameTag } from "../utils/tags";
-import { dueState, formatWhen } from "../utils/todoMeta";
+import { dueState, formatWhen, sessionSignal } from "../utils/todoMeta";
 import { SourceIcon } from "./SourceIcon";
 import { ZenoLogo } from "./ZenoLogo";
 import { Checkbox, Kbd, Tooltip } from "./ui";
@@ -227,20 +227,20 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
   const showMerged = Boolean(codeMerged && !t.done);
   const hasOpenDraft = !t.done && (workbench?.open_draft_count ?? 0) > 0;
   const hasAttachments = Boolean(workbench?.has_attachments || source.mentionsAttachment);
-  const sesStatus = (workbench?.session_status ?? "").toLowerCase();
-  const isSesRunning = !t.done && (sesStatus === "running" || sesStatus === "working" || sesStatus === "executing");
-  const isSesDelivered = !t.done && !isSesRunning && !showMerged && sesStatus === "completed";
+  const signal = sessionSignal(t, workbench);
 
-  const statusBadge: ReactNode = isSesRunning ? (
+  const statusBadge: ReactNode = signal === "running" ? (
     <span className="shrink-0 rounded-full bg-ai-tint px-2 py-0.5 text-2xs font-medium leading-4 text-ai-ink">{tt.cockpit.badgeRunning}</span>
+  ) : signal === "failed" ? (
+    <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 text-2xs font-medium leading-4 text-rose-700">{tt.cockpit.badgeFailed}</span>
   ) : hasOpenDraft ? (
     <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-2xs font-medium leading-4 text-amber-800">{tt.cockpit.badgeDraft}</span>
+  ) : signal === "reply" ? (
+    <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-2xs font-medium leading-4 text-emerald-700">{tt.cockpit.badgeReply}</span>
   ) : showMerged ? (
     <Tooltip content={tt.cockpit.mergedTip}>
       <span className="shrink-0 cursor-default rounded-full bg-emerald-50 px-2 py-0.5 text-2xs font-medium leading-4 text-emerald-700">{tt.cockpit.merged}</span>
     </Tooltip>
-  ) : isSesDelivered ? (
-    <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-2xs font-medium leading-4 text-emerald-700">{tt.cockpit.badgeDelivered}</span>
   ) : null;
 
   const accentColor = domains.colorOf(t.domain);

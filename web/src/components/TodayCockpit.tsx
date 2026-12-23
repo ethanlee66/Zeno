@@ -11,6 +11,7 @@ import {
   type Segment, type TodoEntity,
 } from "../utils/cockpit";
 import { SPRING_SNAPPY } from "../utils/motion";
+import { useReplySeen } from "../utils/replySeen";
 import {
   hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isImeComposing,
   isMacPlatform, isModShift, isPlainSingleKey, isPrimaryMod, shortcutHint, useSingleKeyShortcuts,
@@ -124,7 +125,9 @@ export function TodayCockpit({
 
   const now = useMemo(() => new Date(), [data]);
   const workbenches = data.todo_workbenches;
-  const queue = useMemo(() => buildQueue(data.todos, domainScope, domains.ids, attention, now, workbenches, tag), [data.todos, domainScope, domains.ids, attention, now, workbenches, tag]);
+  const replySeen = useReplySeen();
+  const openKey = attention === "action" ? selectedKey : null;
+  const queue = useMemo(() => buildQueue(data.todos, domainScope, domains.ids, attention, now, workbenches, tag, openKey), [data.todos, domainScope, domains.ids, attention, now, workbenches, tag, openKey, replySeen]);
   // Tab counts and the inbox-zero reaction ignore both filters (attention and #tag).
   const queueUnfiltered = useMemo(() => (attention || tag ? buildQueue(data.todos, domainScope, domains.ids, null, now, workbenches) : queue), [attention, tag, data.todos, domainScope, domains.ids, now, workbenches, queue]);
 
@@ -136,7 +139,7 @@ export function TodayCockpit({
       today: per.reduce((n, d) => n + d.today, 0),
       action: countQueueOpen(actionQueue),
     };
-  }, [data.todos, domainScope, domains, now, workbenches]);
+  }, [data.todos, domainScope, domains, now, workbenches, replySeen]);
 
   const awaitingRows = queue.awaitingRows;
   const filteredActiveRows = useMemo(() => queue.activeRows.slice().sort((a, b) => compareActiveEntities(a, b, groupBy, domains.ids, now)), [queue.activeRows, groupBy, domains.ids, now]);
@@ -313,7 +316,7 @@ export function TodayCockpit({
       stepSelect(k === "ArrowDown" ? 1 : -1);
       return;
     }
-    if (k === "Escape") { if (selectedKey) select(null); return; }
+    if (k === "Escape") { if (selectedKey && !draftRef.current?.closePanel()) select(null); return; }
     if (k === "Enter" && !e.repeat) { const tag = (e.target as HTMLElement | null)?.tagName; if (tag !== "BUTTON" && tag !== "A" && selected) { e.preventDefault(); detailRef.current?.focus(); } return; }
     if (e.code === "KeyR" && !e.repeat && !hasTextSelection() && selected?.kind === "todo") {
       e.preventDefault();

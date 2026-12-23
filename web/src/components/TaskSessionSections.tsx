@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, BookMarked, Check, ChevronRight, Cpu, Download, FileText, FileWarning, FolderGit2, FolderOpen, GitBranch, Inbox, ListChecks, Package, Paperclip, Plus, X } from "lucide-react";
+import { AlertCircle, BookMarked, Check, ChevronRight, Cpu, Download, ExternalLink, FileText, FileWarning, FolderGit2, FolderOpen, GitBranch, Inbox, ListChecks, Package, Paperclip, Plus, X } from "lucide-react";
 import { deliverableUrl, fetchTodoArtifact } from "../api";
 import { useDomains } from "../domains";
 import { useT } from "../i18n";
 import type { ActionProposal, AttachmentNote, TaskInputRef } from "../types";
 import type { SessionProgressSummary } from "../sessionDetailTypes";
 import { errMsg, useCopyFeedback } from "../utils/common";
+import { openLocalFile } from "../utils/localFile";
 import { filePreviewBus, previewItemsFromDeliverables } from "../utils/filePreviewBus";
-import { isWindowsPlatform } from "../utils/shortcuts";
+import { isMacPlatform, isWindowsPlatform } from "../utils/shortcuts";
 import { formatWhen } from "../utils/todoMeta";
 import type { ToastFn } from "../utils/useTodoActions";
 import { formatBytes } from "./ask/chatAttachments";
@@ -516,8 +517,67 @@ function deliveryNotes(md: string): string {
   return (cut >= 0 ? md.slice(0, cut) : md).trim();
 }
 
-/** Harvested deliverables of a session-folder card: DELIVERY.md (via the todo's `task_delivery` artifact) + archived files. */
-export function TaskDeliveryPanel({ proposal, onToast }: { proposal: ActionProposal; onToast?: ToastFn }) {
+/** To-do chats are told not to write DELIVERY.md, so only other sessions can miss it. */
+const isMissingDeliveryNotes = (p: ActionProposal) =>
+  !p.receipt?.delivery?.delivery_md && !(p.created_by === "todo_ade" && !p.payload.acceptance?.length);
+
+/** False when {@link TaskDeliveryPanel} would have nothing to show. */
+export const hasDeliveryContent = (p: ActionProposal): boolean => {
+  const d = p.receipt?.delivery;
+  return Boolean(d && (d.files.length > 0 || d.delivery_md || isMissingDeliveryNotes(p)));
+};
+
+/** Folder of the files the session is still working on, when it is Zeno's own (never a repository) and still there. */
+function liveDeliverablesDir(p: ActionProposal): string | null {
+  const dir = p.receipt?.session_dir?.replace(/[/\\]+$/, "");
+  if (!dir || p.receipt?.workspace_reclaimed_at || !dir.replace(/\\/g, "/").includes("/session-workspaces/")) return null;
+  return `${dir}/deliverables`;
+}
+
+/** Windows folders are recorded with backslashes, file names always with `/`. */
+const livePath = (dir: string, name: string) => (dir.includes("\\") ? `${dir}/${name}`.replace(/\//g, "\\") : `${dir}/${name}`);
+
+/** Desktop app: opens the live file or shows it in its folder; the archived copy is downloaded when that fails. */
+function LiveFileActions({ path, name, archivedUrl, onToast }: { path: string; name: string; archivedUrl: string | null; onToast?: ToastFn }) {
+  const td = useT().verify.card.delivery;
+  const tx = useT().misc.richText;
+  const [busy, setBusy] = useState(false);
+  const revealLabel = isMacPlatform(window.zenoDesktop?.platform) ? tx.revealMac : tx.revealOther;
+
+  async function open(reveal: boolean) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await openLocalFile(path, reveal);
+      if (res.ok) return;
+      if (!archivedUrl) { onToast?.(res.error || tx.openFailed); return; }
+      const link = document.createElement("a");
+      link.href = archivedUrl;
+      link.download = "";
+      link.click();
+      onToast?.(td.openedArchived);
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <span className="flex shrink-0 items-center">
+      <Tooltip content={td.open}>
+        <Button variant="ghost" size="icon-xs" disabled={busy} aria-label={tx.openFile(name)} onClick={() => void open(false)}>
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      </Tooltip>
+      <Tooltip content={revealLabel}>
+        <Button variant="ghost" size="icon-xs" disabled={busy} aria-label={`${revealLabel} ${name}`} onClick={() => void open(true)}>
+          <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      </Tooltip>
+    </span>
+  );
+}
+
+/** Harvested deliverables of a session-folder card: DELIVERY.md (via the todo's `task_delivery` artifact) + archived files.
+ *  `bare`: no frame of its own, for a container that already has one. */
+export function TaskDeliveryPanel({ proposal, bare = false, onToast }: { proposal: ActionProposal; bare?: boolean; onToast?: ToastFn }) {
   const tc = useT().verify.card;
   const tn = useT().notes.saveDialog;
   const tw = useT().todos.workbench;
@@ -551,9 +611,10 @@ export function TaskDeliveryPanel({ proposal, onToast }: { proposal: ActionPropo
     return () => { cancelled = true; };
   }, [proposal.domain, todoId, archivedAt, delivery?.delivery_md, td.loadFailed]);
 
-  if (!delivery) return null;
+  if (!delivery || !hasDeliveryContent(proposal)) return null;
+  const liveDir = window.zenoDesktop?.openLocalFile ? liveDeliverablesDir(proposal) : null;
   return (
-    <div className="space-y-2.5 rounded-lg border border-stone-200/80 bg-white px-3 py-2.5">
+    <div className={bare ? "space-y-2" : "space-y-2.5 rounded-lg border border-stone-200/80 bg-white px-3 py-2.5"}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionLabel icon={Package} label={td.title} extra={delivery.files.length ? String(delivery.files.length) : undefined} />
         <div className="flex items-center gap-2">
@@ -571,7 +632,7 @@ export function TaskDeliveryPanel({ proposal, onToast }: { proposal: ActionPropo
         </div>
       </div>
 
-      {!delivery.delivery_md && (
+      {isMissingDeliveryNotes(proposal) && (
         <div className="flex items-start gap-1.5 rounded-md border border-amber-200/90 bg-amber-50/80 px-2.5 py-1.5 text-xs leading-relaxed text-amber-900">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" /><span>{td.missing}</span>
         </div>
@@ -580,7 +641,7 @@ export function TaskDeliveryPanel({ proposal, onToast }: { proposal: ActionPropo
       {loadErr && <p className="text-xs text-rose-600">{loadErr}</p>}
       {notes && <div className="max-h-96 overflow-y-auto border-l-2 border-stone-100 pl-3"><MarkdownBody markdown={notes} compact /></div>}
 
-      {delivery.files.length > 0 ? (
+      {delivery.files.length > 0 && (
         <ul className="space-y-0.5">
           {delivery.files.map((f) => {
             const pvIdx = f.stored ? deliverablePreviews.findIndex((p) => p.key === `deliverable:${proposal.domain}:${proposal.id}:${f.index}`) : -1;
@@ -603,16 +664,24 @@ export function TaskDeliveryPanel({ proposal, onToast }: { proposal: ActionPropo
                 )}
                 <span className="shrink-0 text-xs tabular-nums text-stone-400">{formatBytes(f.size)}</span>
                 {f.suspected_secret && <Badge tone="danger" className="text-2xs">{td.secret}</Badge>}
-                {f.stored ? (
+                {!f.stored && <Badge tone="warn" className="text-2xs">{td.notStored}</Badge>}
+                {liveDir ? (
+                  <LiveFileActions
+                    path={livePath(liveDir, f.name)}
+                    name={f.name}
+                    archivedUrl={f.stored ? deliverableUrl(proposal.domain, proposal.id, f.index) : null}
+                    onToast={onToast}
+                  />
+                ) : f.stored && (
                   <a href={deliverableUrl(proposal.domain, proposal.id, f.index)} download className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-stone-600 transition hover:bg-stone-100 hover:text-stone-900">
                     <Download className="h-3 w-3" aria-hidden="true" />{td.download}
                   </a>
-                ) : <Badge tone="warn" className="text-2xs">{td.notStored}</Badge>}
+                )}
               </li>
             );
           })}
         </ul>
-      ) : <p className="text-xs text-stone-400">{td.noFiles}</p>}
+      )}
       {delivery.ignored > 0 && <p className="text-xs text-stone-400">{td.ignored(delivery.ignored)}</p>}
 
       {delivery.reply_draft_id && <p className="border-t border-stone-100 pt-2 text-xs leading-relaxed text-emerald-700">{td.replyDraft}</p>}

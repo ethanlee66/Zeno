@@ -241,25 +241,6 @@ impl Api {
             "/api/overview" => crate::overview::build(self).map(|v| (200, v)),
             "/api/rules" => crate::wechat_api::get_rules(&self.root),
             "/api/wechat/plugin" => crate::sync::plugin::status_api(&self.root),
-            "/api/wechat/vault/status" => Ok((200, crate::wechat_api::vault_status(&self.root, q.flag("doctor")))),
-            #[cfg(not(feature = "wechat-vault"))]
-            "/api/wechat/vault/recent" | "/api/wechat/vault/search" => Ok((501, crate::wechat_api::vault_unavailable())),
-            #[cfg(feature = "wechat-vault")]
-            "/api/wechat/vault/recent" | "/api/wechat/vault/search" => {
-                let search = path.ends_with("/search");
-                let limit = match q.int("limit", if search { 50 } else { 20 }) {
-                    Ok(n) => n.clamp(1, if search { 100 } else { 50 }) as usize,
-                    Err(resp) => return Ok(resp),
-                };
-                let since = q.opt("since").unwrap_or(if search { "30d" } else { "7d" });
-                let cfg = crate::vault::api::config(&self.root)?;
-                let res = if search {
-                    crate::vault::query::search(&cfg, q.get("q"), crate::vault::query::Options { chat: q.get("chat"), since, limit, expand: false, redaction: None, oldest: false })
-                } else {
-                    crate::vault::query::recent(&cfg, limit, since, None)
-                }.unwrap_or_else(|e| if search { json!({"ok": false, "error": e, "messages": []}) } else { json!({"ok": false, "error": e, "conversations": []}) });
-                Ok((if search && res["ok"] != true { 400 } else { 200 }, res))
-            }
             "/api/domains" => self.todos.registry().map(|reg| (200, sources::public_domains(&self.root, &reg))),
             "/api/domains/repos" => match q.get("domain").trim() {
                 "" | "all" => ok_or_400(crate::projects::list_all_by_domain(&self.root).map(|m| json!({"ok": true, "by_domain": m}))),
@@ -320,7 +301,6 @@ impl Api {
                 crate::outbox::list_api_filtered(&self.root, q.get("domain"), q.get("status"), q.get("todo_id"))
             }
             "/api/calendar/status" => Ok((200, crate::calendar::status(&self.root))),
-            "/api/calendar/events" => ok_status(crate::calendar::query(&self.root, q.get("from"), q.get("to"))),
             "/api/schedules" => {
                 let ev = util::read_json(&self.root.join("config/events.json"));
                 Ok((200, json!({"ok": true, "schedules": crate::events::schedules::schedules(&ev), "event_state": util::read_json(&self.root.join("state/event_state.json"))})))
@@ -330,6 +310,10 @@ impl Api {
             "/api/chat/sessions" => ok_or_400(crate::chat::list_sessions(&self.root, q.opt("domain"))),
             "/api/chat/session" => crate::chat::get_session(&self.root, q.get("id")),
             "/api/chat/main" => crate::chat::get_main_session(&self.root),
+            "/api/chat/main/history" => match q.int("limit", crate::chat::MAIN_HISTORY_DEFAULT) {
+                Ok(limit) => crate::chat::main_history(&self.root, q.opt("before"), limit),
+                Err(h) => Ok(h),
+            },
             "/api/chat/engines" => crate::chat::engines(&self.root),
             "/api/chat/active" => crate::chat::active_api(q.get("session_id")),
             "/api/chat/queue" => crate::chat_queue::get_api(&self.root, q.get("session_id")),
@@ -410,8 +394,8 @@ impl Api {
             "/api/personas" => crate::personas::save_config_api(&self.root, body),
             "/api/outbox/update" => crate::outbox::update_api(&self.root, body),
             "/api/outbox/upsert-todo" => crate::outbox::upsert_todo_api(&self.root, body),
-            "/api/todos/preexec" => ok_or_400(crate::artifacts::trigger_preexec(&self.root, &s(&body["domain"]), &s(&body["todo_id"]), "manual_preexec", opt_str(body, "instruction"), opt_str(body, "kind"))),
             "/api/todos/attachments/remove" => crate::proposals::todo_remove_upload_api(&self.root, body),
+            "/api/chat/session/rename" => crate::chat::rename_session(&self.root, body),
             "/api/chat/session/delete" => crate::chat::delete_session(&self.root, body),
             "/api/chat/cancel" => crate::chat::cancel_run(body),
             "/api/chat/steer" => crate::chat::steer_run(&self.root, body),
@@ -439,7 +423,6 @@ impl Api {
             "/api/reclaim/preview" => crate::reclaim::preview_api(&self.root, body),
             "/api/reclaim" => crate::reclaim::execute_api(&self.root, body),
             "/api/review/feedback" => self.feedback(body),
-            "/api/todos/from-message" => ok_status(self.from_message(body)?),
             "/api/todos/add" => {
                 let sec = s(&body["section"]);
                 ok_status(self.todos.add(&s(&body["domain"]), if sec.is_empty() { "triage" } else { &sec }, &s(&body["priority"]), &s(&body["text"]), &json!({"due": body["due"]}))?)
