@@ -284,10 +284,10 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
         onToast(askCtlText().permSwitchedMode(mode));
         return true;
       }
-      onToast(res.error || askCtlText().permSwitchFailed);
+      onToast(res.error || askCtlText().permSwitchFailed, { tone: "error" });
       return false;
     } catch (err) {
-      onToast(errMsg(err, askCtlText().permSwitchFailed));
+      onToast(errMsg(err, askCtlText().permSwitchFailed), { tone: "error" });
       return false;
     } finally {
       savingPermissionRef.current = false; setSavingPermissionMode(false);
@@ -399,7 +399,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       void refreshSessions();
       if (opts?.attach !== false) void checkActiveRun(s.id);
     } catch (err) {
-      if (reqId === selectReqRef.current) onToast(errMsg(err, askCtlText().loadSessionFailed));
+      if (reqId === selectReqRef.current) onToast(errMsg(err, askCtlText().loadSessionFailed), { tone: "error" });
     }
   }, [applySession, checkActiveRun, onToast, refreshQueue, refreshSessions, setSessionPref]);
   loadSessionRef.current = loadSession;
@@ -427,7 +427,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
         if (added.some(isThreadMessage)) break;
       }
     } catch (err) {
-      if (req === olderReqRef.current) onToast(errMsg(err, askCtlText().loadSessionFailed));
+      if (req === olderReqRef.current) onToast(errMsg(err, askCtlText().loadSessionFailed), { tone: "error" });
     } finally {
       if (req === olderReqRef.current) setLoadingOlder(false);
     }
@@ -511,7 +511,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
         transferred = await transferAttachmentsToNewSession(fromSid, newSid, items);
       } catch {
         if (text) setInput(text);
-        onToast(askCtlText().newChatUploadFailed);
+        onToast(askCtlText().newChatUploadFailed, { tone: "error" });
         return "failed";
       }
     }
@@ -542,7 +542,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       }
       return true;
     } catch (err) {
-      onToast(errMsg(err, askCtlText().deleteSessionFailed));
+      onToast(errMsg(err, askCtlText().deleteSessionFailed), { tone: "error" });
       return false;
     }
   }, [clearThread, detachCurrentStream, dropDraft, loadSession, onToast, refreshSessions, restoreDraftFor, selectSession, setInput, updateAttachments]);
@@ -554,7 +554,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       void refreshSessions();
       return true;
     } catch (err) {
-      onToast(errMsg(err, askCtlText().renameFailed));
+      onToast(errMsg(err, askCtlText().renameFailed), { tone: "error" });
       return false;
     }
   }, [onToast, refreshSessions]);
@@ -636,7 +636,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       const res = await handoffChatToSession(targetSid, dom);
       if (!res.ok) {
         if (res.code === "need_domain") return "need_domain";
-        onToast(res.error || askCtlText().handoffFailed);
+        onToast(res.error || askCtlText().handoffFailed, { tone: "error" });
         return "failed";
       }
       const proposal = res.proposal;
@@ -647,7 +647,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       if (abortRef.current) reloadAfterRunRef.current = true; else void loadSessionRef.current(targetSid, { attach: false });
       return "ok";
     } catch (err) {
-      onToast(errMsg(err, askCtlText().handoffFailed));
+      onToast(errMsg(err, askCtlText().handoffFailed), { tone: "error" });
       return "failed";
     }
   }, [onToast]);
@@ -662,7 +662,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       await decideChatPermission({ session_id: targetSid, request_id: requestId, decision });
       void refreshSessions();
     } catch (err) {
-      setStatus("expired"); onToast(errMsg(err, askCtlText().approvalFailed));
+      setStatus("expired"); onToast(errMsg(err, askCtlText().approvalFailed), { tone: "error" });
     }
   }, [onToast, refreshSessions]);
 

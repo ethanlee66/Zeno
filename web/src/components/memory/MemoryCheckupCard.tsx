@@ -30,7 +30,7 @@ export function MemoryCheckupCard({ onToast, onOpenProposal, onChanged }: {
   const load = useCallback(async () => {
     setLoading(true);
     try { const res = await fetchMemoryCheckup(); setReport(res.report); setWeekly(res.weekly_enabled !== false); }
-    catch (err) { onToast(errMsg(err, tk.loadFailed)); }
+    catch (err) { onToast(errMsg(err, tk.loadFailed), { tone: "error" }); }
     finally { setLoading(false); }
   }, [onToast, tk]);
 
@@ -44,7 +44,7 @@ export function MemoryCheckupCard({ onToast, onOpenProposal, onChanged }: {
       const n = res.report?.scopes.reduce((a, s) => a + s.issues.length, 0) ?? 0;
       onToast(tk.done(n));
       await onChanged?.();
-    } catch (err) { onToast(errMsg(err, tk.failed)); }
+    } catch (err) { onToast(errMsg(err, tk.failed), { tone: "error" }); }
     finally { setRunning(false); }
   }
 

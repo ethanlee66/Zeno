@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 // Settings → 数据源: workspace tabs (SourcesConfigPanel / WorkspaceTab), local repositories and the merge wizard.
 const workspaces = {
-  singleIntro: "当前所有待办与记忆默认互通。若你同时兼顾主业与副业，可创建隔离工作区开启防串域防火墙。",
+  singleIntro: "当前所有待办与记忆默认互通。若你同时兼顾主业与副业，可创建隔离工作区防止彼此的信息混用。",
   create: "新建隔离工作区",
   tabs: {
     aria: "按工作区查看",

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Select as RadixSelect } from "radix-ui";
 import { Check, ChevronDown } from "lucide-react";
 import { domStyle } from "../../domains";
@@ -20,11 +21,13 @@ export interface SelectProps<T extends string = string> {
   value: T; onValueChange: (value: T) => void; options: SelectOption<T>[];
   placeholder?: string; size?: "sm" | "md"; disabled?: boolean;
   "aria-label"?: string; triggerClassName?: string; contentClassName?: string;
+  /** Shown on the trigger instead of the selected option. */
+  triggerContent?: ReactNode;
 }
 
 export function Select<T extends string = string>({
   value, onValueChange, options, placeholder, size = "sm", disabled,
-  "aria-label": ariaLabel, triggerClassName, contentClassName,
+  "aria-label": ariaLabel, triggerClassName, contentClassName, triggerContent,
 }: SelectProps<T>) {
   const t = useT();
   const encode = (v: string) => (v === "" ? EMPTY_VAL : v);
@@ -42,8 +45,8 @@ export function Select<T extends string = string>({
         )}
       >
         <span className="flex min-w-0 items-center gap-1.5 truncate">
-          {current && <OptionDot opt={current} />}
-          <RadixSelect.Value placeholder={placeholder ?? t.common.pleaseSelect}>{current?.label ?? placeholder ?? t.common.pleaseSelect}</RadixSelect.Value>
+          {current && !triggerContent && <OptionDot opt={current} />}
+          <RadixSelect.Value placeholder={placeholder ?? t.common.pleaseSelect}>{triggerContent ?? current?.label ?? placeholder ?? t.common.pleaseSelect}</RadixSelect.Value>
         </span>
         <RadixSelect.Icon asChild><ChevronDown className="h-3.5 w-3.5 shrink-0 text-stone-400 transition-transform duration-150 group-data-[state=open]:rotate-180" /></RadixSelect.Icon>
       </RadixSelect.Trigger>

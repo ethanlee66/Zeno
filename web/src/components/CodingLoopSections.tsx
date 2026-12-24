@@ -69,7 +69,7 @@ export function DesignReviewSection({ proposal, onProposal, onStale, onToast }: 
       onToast?.(res.message || (dialog === "approve" ? td.approved : td.revised));
       setDialog(null); setNote(""); setDesign(null);
       onProposal(res.proposal);
-    } catch (e) { onToast?.(errMsg(e, dialog === "approve" ? td.approveFailed : td.reviseFailed)); }
+    } catch (e) { onToast?.(errMsg(e, dialog === "approve" ? td.approveFailed : td.reviseFailed), { tone: "error" }); }
     finally { if (alive.current) setBusy(false); }
   }
 

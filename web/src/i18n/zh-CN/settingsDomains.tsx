@@ -8,7 +8,7 @@ const domains = {
     color: "颜色", inbox_dir: "收件目录", isolation: "隔离级别", work: "工作属性", calendar: "系统日历", is_default: "默认工作区", description: "说明", reply_style: "回复要求",
   } as Record<string, string>,
   wechatFieldLabels: {
-    chat_keywords: "会话关键词", content_keywords: "正文关键词", scoped_rules: "组合规则",
+    chat_keywords: "会话关键词", content_keywords: "正文关键词", scoped_rules: "组合条件",
     deny_chats: "黑名单", mention_only_chats: "只放行 @我", allow_chats: "放行名单", redaction_mode: "脱敏级别",
     ignore_official_accounts: "忽略公众号", ignore_filehelper: "忽略文件传输助手", ignore_system_messages: "忽略系统提示",
   } as Record<string, string>,

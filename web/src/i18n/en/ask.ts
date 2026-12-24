@@ -348,7 +348,6 @@ const ask = {
     sandbox: (label: string) => `${label} runs in the chat safety sandbox.`,
     searchDefault: "default cli",
     adjustPermission: "Adjust chat permission",
-    effortAria: "Reasoning effort",
   },
   chatPermission: {
     modes: {

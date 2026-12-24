@@ -144,7 +144,7 @@ export function GeneralNotificationsTab({
       onToast(tn.saved);
       onReload();
     } catch (err) {
-      onToast(errMsg(err, tn.saveFailed));
+      onToast(errMsg(err, tn.saveFailed), { tone: "error" });
     } finally {
       setSaving(false);
     }

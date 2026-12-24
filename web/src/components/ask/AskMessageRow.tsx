@@ -517,7 +517,7 @@ function MessageBody({ m, latest, replyText, streaming, canRetry, groupGoal, isC
               <span>{m.errorText}</span>
               {m.busySessionId && <button type="button" onClick={() => void ctx.stopBackgroundRun(m.id, m.busySessionId!)} className="ml-2 font-medium underline transition hover:opacity-80">{t.stop}</button>}
               {canRetry && !m.busySessionId && <button type="button" onClick={ctx.retryLast} className="ml-2 font-medium underline transition hover:opacity-80">{tc.retry}</button>}
-              {!m.busySessionId && /聊天权限|权限拒绝|chat permission|permission denied/i.test(m.errorText) && chatPermissionMode !== "full_access" && ( // i18n-ignore: matches backend error text
+              {!m.busySessionId && m.errorCode === "permission_denied" && chatPermissionMode !== "full_access" && (
                 <button type="button" onClick={ctx.openBrainSettings} className="ml-2 font-medium underline transition hover:opacity-80">{t.goPermission}</button>
               )}
             </div>

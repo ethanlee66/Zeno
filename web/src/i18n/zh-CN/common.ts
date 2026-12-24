@@ -21,7 +21,7 @@ const common = {
   resizeHint: "左右拖拽调节宽度 · 双击恢复默认",
   color: {
     presets: "预设颜色",
-    takenByOther: (c: string) => `${c}（已被其它域使用）`,
+    takenByOther: (c: string) => `${c}（已被其它工作区使用）`,
     customHex: "自定义颜色 HEX",
   },
   date: {

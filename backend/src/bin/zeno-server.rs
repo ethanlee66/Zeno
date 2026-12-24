@@ -444,7 +444,7 @@ async fn route(app: &App, request: Request) -> Response {
     let is_inbound_hook = request.method() == Method::POST && is_hook_path(request.uri().path());
     if let Err(r) = reject_forwarded(request.headers()).and_then(|()| guard(request.headers(), app.port)) { return r; }
     let path = request.uri().path();
-    let exempt = path == "/api/chat/cancel" || path == "/api/chat/steer" || path == "/api/chat/attach" || path.starts_with("/api/chat/permission/") || path == "/api/chat/spawn" || path == "/api/proposals/session/stream";
+    let exempt = path == "/api/chat/cancel" || path == "/api/wechat/routing/suggest/cancel" || path == "/api/chat/steer" || path == "/api/chat/attach" || path.starts_with("/api/chat/permission/") || path == "/api/chat/spawn" || path == "/api/proposals/session/stream";
     let _permit = if exempt { None } else {
         let Ok(p) = app.permits.clone().try_acquire_owned() else { return error(503, "server busy"); };
         Some(p)
@@ -1058,6 +1058,17 @@ mod tests {
         assert_eq!(route(&app, post(&[("content-type", "text/plain")])).await.status(), 415);
         let bad = req(Method::POST, "/api/chat/steer", "127.0.0.1:3721", &[("content-type", "application/json")], r#"{"session_id":"s_route01","message":"x","attachment_ids":["0123456789abcdef.png"]}"#);
         assert_eq!(body_json(route(&app, bad).await).await["code"], "has_attachments");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_wechat_suggestion_works_while_the_server_is_busy() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App { permits: Arc::new(Semaphore::new(0)), ..test_app(root.path()) };
+        let post = |path: &str| req(Method::POST, path, "127.0.0.1:3721", &[("content-type", "application/json")], r#"{"run_id":"r1"}"#);
+        assert_eq!(route(&app, post("/api/wechat/routing/suggest")).await.status(), 503);
+        let res = route(&app, post("/api/wechat/routing/suggest/cancel")).await;
+        assert_eq!(res.status(), 200);
+        assert_eq!(body_json(res).await, json!({"ok": true, "cancelled": false}));
     }
 
     #[tokio::test]

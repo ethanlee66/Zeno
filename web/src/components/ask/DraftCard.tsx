@@ -26,7 +26,7 @@ export function DraftCard({ draft, onUpdated, onToast }: DraftCardProps) {
 
   async function saveText(): Promise<Draft | null> {
     if (!dirty) return draft;
-    if (!text.trim()) { onToast(t.emptyText); return null; }
+    if (!text.trim()) { onToast(t.emptyText, { tone: "error" }); return null; }
     const res = await updateOutboxDraft({ id: draft.id, text });
     onUpdated(res.draft);
     return res.draft;
@@ -34,19 +34,19 @@ export function DraftCard({ draft, onUpdated, onToast }: DraftCardProps) {
 
   async function runBusy(kind: "copy" | "discard" | "save", fn: () => Promise<void>, fallback: string) {
     setBusy(kind);
-    try { await fn(); } catch (err) { onToast(errMsg(err, fallback)); } finally { setBusy(null); }
+    try { await fn(); } catch (err) { onToast(errMsg(err, fallback), { tone: "error" }); } finally { setBusy(null); }
   }
 
   async function handleCopy() {
     setBusy("copy");
-    try { await navigator.clipboard.writeText(text); } catch { setBusy(null); onToast(t.copyFailed); return; }
+    try { await navigator.clipboard.writeText(text); } catch { setBusy(null); onToast(t.copyFailed, { tone: "error" }); return; }
     try {
       const saved = await saveText();
       if (!saved) return;
       if (saved.status !== "copied") onUpdated((await updateOutboxDraft({ id: draft.id, status: "copied" })).draft);
       onToast(t.copiedSend(channelLabel, draft.to || t.counterpart));
     } catch (err) {
-      onToast(err instanceof Error ? t.statusNotUpdated(err.message) : t.statusNotUpdatedPlain);
+      onToast(err instanceof Error ? t.statusNotUpdated(err.message) : t.statusNotUpdatedPlain, { tone: "error" });
     } finally { setBusy(null); }
   }
 

@@ -49,7 +49,7 @@ export function DreamRunsLog({ onToast, onOpenProposal }: { onToast: ToastFn; on
   const load = useCallback(async () => {
     setLoading(true);
     try { setData(await fetchDreamRuns(50)); }
-    catch (err) { onToast(errMsg(err, td.loadFailed)); }
+    catch (err) { onToast(errMsg(err, td.loadFailed), { tone: "error" }); }
     finally { setLoading(false); }
   }, [onToast, td]);
 
@@ -60,7 +60,7 @@ export function DreamRunsLog({ onToast, onOpenProposal }: { onToast: ToastFn; on
     try {
       const res = await runMemoryDream(domain === ALL ? undefined : domain, shadow);
       onToast(td.started(joinList(res.domains.map((d) => domains.labelOf(d)))));
-    } catch (err) { onToast(errMsg(err, td.startFailed)); }
+    } catch (err) { onToast(errMsg(err, td.startFailed), { tone: "error" }); }
     finally { setRunning(false); }
   }
 

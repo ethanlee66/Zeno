@@ -21,7 +21,7 @@ export interface AskMessage {
   attachments?: AskAttachment[]; engine?: string; model?: string; chatPermissionMode?: ChatPermissionMode;
   toolCalls?: ChatToolRecord[]; thoughts?: ChatThoughtRecord[]; proposals?: ActionProposal[]; drafts?: Draft[]; permissions?: AskPermission[];
   taskGroups?: TaskGroupView[];
-  durationSeconds?: number; usage?: TokenUsage; status: "running" | "done" | "error"; errorText?: string;
+  durationSeconds?: number; usage?: TokenUsage; status: "running" | "done" | "error"; errorText?: string; errorCode?: string;
   busySessionId?: string; channel?: string; eventKind?: string; eventDomain?: string; eventRef?: string; triage?: ChatTriageRef;
   steers?: AskSteer[];
   origin?: ChatRunOrigin; runDomain?: DomainScope;
@@ -180,7 +180,7 @@ const recordToMessage = (s: ChatSession, m: ChatRecord, idx: number): AskMessage
   toolCalls: m.tool_calls, thoughts: m.thoughts?.length ? m.thoughts : undefined, proposals: m.proposals, drafts: m.drafts?.length ? m.drafts : undefined, taskGroups: m.task_groups?.length ? m.task_groups : undefined,
   durationSeconds: m.duration_seconds, usage: m.usage, channel: m.channel, eventKind: m.event_kind, eventDomain: m.event_domain, eventRef: m.event_ref, triage: m.triage,
   runId: m.run_id, spawns: m.spawns?.length ? m.spawns : undefined,
-  status: m.error ? "error" : "done", errorText: m.error || undefined,
+  status: m.error ? "error" : "done", errorText: m.error || undefined, errorCode: m.error_code || undefined,
 });
 
 /** Reminders and triage notes are stored in the main chat but never shown in the thread. */
@@ -227,6 +227,7 @@ function adoptRecord(prev: AskMessage, next: AskMessage): AskMessage {
     ...next, id: prev.id,
     origin: prev.origin, runDomain: prev.runDomain, chatPermissionMode: prev.chatPermissionMode, permissions: prev.permissions, handedOff: prev.handedOff,
     errorText: next.status === "error" ? prev.errorText ?? next.errorText : undefined,
+    errorCode: next.status === "error" ? prev.errorCode ?? next.errorCode : undefined,
     proposals: shareItems(prev.proposals, next.proposals, (x) => x.id),
     drafts: shareItems(prev.drafts, next.drafts, (x) => x.id),
     taskGroups: shareItems(prev.taskGroups, next.taskGroups, groupKey),

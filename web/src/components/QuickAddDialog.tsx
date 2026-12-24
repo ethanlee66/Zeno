@@ -54,7 +54,7 @@ export function QuickAddDialog({ open, domainScope, onClose, onChanged, onToast 
     try {
       await addTodo({ domain, section, priority: prio, text: body, ...(due ? { due } : {}) });
       onClose(); onChanged(); onToast(single ? tq.addedPlain : tq.added(domains.shortOf(domain)));
-    } catch (err) { onToast(errMsg(err, tq.failed)); } finally { setBusy(false); }
+    } catch (err) { onToast(errMsg(err, tq.failed), { tone: "error" }); } finally { setBusy(false); }
   }
 
   return (

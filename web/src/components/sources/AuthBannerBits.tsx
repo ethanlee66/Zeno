@@ -9,11 +9,11 @@ export function useAuthState() {
   const [busy, setBusy] = useState(false);
   const timerRef = useRef<number | null>(null);
   useEffect(() => () => { if (timerRef.current) window.clearTimeout(timerRef.current); }, []);
-  const run = async (fn: () => Promise<void>, fallback: string, onErr?: (msg: string) => void) => {
+  const run = async (fn: () => Promise<void>, fallback: string, onErr?: (msg: string, err: unknown) => void) => {
     setBusy(true);
     setStatusMsg(null);
     try { await fn(); }
-    catch (e) { const msg = errMsg(e, fallback); onErr?.(msg); setStatusMsg({ ok: false, text: msg }); }
+    catch (e) { const msg = errMsg(e, fallback); onErr?.(msg, e); setStatusMsg({ ok: false, text: msg }); }
     finally { setBusy(false); }
   };
   return { statusMsg, setStatusMsg, busy, setBusy, timerRef, run };

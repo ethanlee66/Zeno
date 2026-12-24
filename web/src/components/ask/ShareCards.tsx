@@ -4,6 +4,7 @@ import type { ActionProposal, Draft, SpawnItem, TaskGroupReviewState, TaskGroupS
 import { stripMarkdownToPlain } from "../../utils/richText";
 import { MarkdownBody } from "../MarkdownBody";
 import { CardChip, DecisionCard, StatusPill, type DecisionCardState, type StatusPillTone } from "./DecisionCard";
+import { EffortGlyph } from "./EffortGlyph";
 import { getEffortDisplay } from "./engineDisplay";
 import type { AskSteer } from "./useAskZeno";
 
@@ -109,7 +110,7 @@ export function ShareProposalCard({ proposal: p, domainShort }: { proposal: Acti
               <Cpu className="h-3 w-3 text-stone-400" /><span>{model}</span>
               {effort && (
                 <span className="inline-flex items-center gap-1 font-sans text-stone-500">
-                  <span className="size-1.5 rounded-full" style={{ backgroundColor: effort.dotColor }} />
+                  <EffortGlyph effort={effort.id} />
                   {effort.label}
                 </span>
               )}

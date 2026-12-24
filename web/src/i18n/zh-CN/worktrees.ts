@@ -64,7 +64,7 @@ const worktrees = {
       main: "主工作区",
       not_registered: "仓库未登记此工作树",
       missing: "目录不存在",
-      out_of_scope: "不在当前域范围",
+      out_of_scope: "不在当前工作区范围",
       needs_confirm: "未确认",
       invalid_item: "请求无效",
       git_error: "git 读取失败",

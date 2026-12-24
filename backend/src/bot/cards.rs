@@ -166,7 +166,8 @@ pub fn auto_waiting_card(loc: Locale, proposal: &ActionProposal, domain_label: &
 }
 
 pub fn session_finished_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, status_label: &str, summary: &str) -> Value {
-    let template = if status_label.contains("失败") || status_label.contains("异常") { "orange" } else { "green" };
+    let failed = proposal.receipt.as_ref().is_some_and(crate::proposals::SessionExecutionReceipt::session_failed);
+    let template = if failed { "orange" } else { "green" };
     let mut lines = task_repo_lines(loc, proposal);
     lines.push(t1(loc, "card.status_line", "status", status_label));
     if let Some(ref r) = proposal.receipt { push_receipt(loc, &mut lines, r, true); }
@@ -311,5 +312,20 @@ mod tests {
         assert!(zh.contains("Zeno 逾期提醒") && zh.contains("标记完成"));
         let evo = evolution_proposal_card(Locale::En, &sample_evo("global"), None).to_string();
         assert!(evo.contains("**Content to write**:") && !evo.contains("待写入内容"), "{evo}");
+    }
+
+    #[test]
+    fn session_finished_card_template_follows_structured_status() {
+        let mut p = sample_session("work", "prop_fin1");
+        p.receipt = Some(crate::proposals::SessionExecutionReceipt {
+            session_status: Some("failed".into()),
+            ..Default::default()
+        });
+        let failed_en = session_finished_card(Locale::En, &p, "Work", "Failed", "err");
+        assert_eq!(failed_en["header"]["template"], "orange");
+
+        p.receipt.as_mut().unwrap().session_status = Some("completed".into());
+        let done_with_keyword = session_finished_card(Locale::ZhCn, &p, "工作", "已完成（排查失败问题）", "ok");
+        assert_eq!(done_with_keyword["header"]["template"], "green");
     }
 }

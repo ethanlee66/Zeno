@@ -163,7 +163,7 @@ impl Night<'_> {
         let (scope, target) = policy::write_target(self.root, self.domain);
         let scope = if target == "memory" { Scope::Global } else { Scope::Domain(scope) };
         let op = MemoryOp::Append { kind: FactKind::Pref, text, until: None, evidence: evidence.to_vec() };
-        match review::prepare(self.root, &scope, target, vec![op]).map_err(|e| validate::classify(&e))?.pop() {
+        match review::prepare_typed(self.root, &scope, target, vec![op]).map_err(|e| validate::classify(e.reason))?.pop() {
             Some(ReviewOp { op: MemoryOp::Append { text, .. }, .. }) => Ok(text),
             _ => Err(validate::INVALID),
         }

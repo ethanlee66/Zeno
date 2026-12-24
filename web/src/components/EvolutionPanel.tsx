@@ -75,7 +75,7 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
       setHabits(hRes.domains ?? []);
       setProposals(pRes.proposals ?? []); setSkills(sRes.skills ?? []);
       setPersonasSaved(perRes.config); setPersonasDraft(perRes.config);
-    } catch (err) { onToast(errMsg(err, te.loadFailed)); }
+    } catch (err) { onToast(errMsg(err, te.loadFailed), { tone: "error" }); }
     finally { setLoaded(true); }
   }, [onToast, te]);
 
@@ -102,7 +102,7 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
         const res = await approveEvolutionProposal(p.id, p.content_hash);
         onToast(te.approved(res.applied_path || p.title)); await load(); onChanged?.();
       } else { await rejectEvolutionProposal(p.id); onToast(te.rejected); await load(); }
-    } catch (err) { onToast(errMsg(err, approve ? te.approveFailed : te.rejectFailed)); }
+    } catch (err) { onToast(errMsg(err, approve ? te.approveFailed : te.rejectFailed), { tone: "error" }); }
     finally { setBusyId(null); }
   }
 
@@ -112,7 +112,7 @@ export function EvolutionPanel({ onToast, onChanged }: { onToast: ToastFn; onCha
     try {
       const res = await savePersonasConfig(personasDraft);
       setPersonasSaved(res.config); setPersonasDraft(res.config); onToast(te.personasSaved);
-    } catch (err) { onToast(errMsg(err, te.personasSaveFailed)); }
+    } catch (err) { onToast(errMsg(err, te.personasSaveFailed), { tone: "error" }); }
     finally { setSavingPersonas(false); }
   }
 

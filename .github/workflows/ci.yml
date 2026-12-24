@@ -76,6 +76,11 @@ jobs:
         run: node scripts/check-i18n.mjs --max 0
       - name: UI guardrails (zero violations + ratchet baselines)
         run: pnpm check:ui
+      - name: Unit tests
+        run: pnpm test
+      - name: Repo guardrails (prompts, backend, toast, desktop)
+        working-directory: .
+        run: node scripts/check-guardrails.mjs
 
   desktop:
     name: desktop (${{ matrix.os }})

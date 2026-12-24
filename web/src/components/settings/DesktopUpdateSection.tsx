@@ -78,7 +78,7 @@ export function DesktopUpdateSection({
         } else if (next.status === "available" && next.latestVersion) {
           onToast(td.updateFoundToast(next.latestVersion));
         } else if (next.status === "error" && next.error) {
-          onToast(next.error);
+          onToast(next.error, { tone: "error" });
         }
       }
     } finally {
@@ -94,7 +94,7 @@ export function DesktopUpdateSection({
       if (next) {
         onUpdateStateChange(next);
         if (next.status === "error") {
-          onToast(next.error || td.downloadFailedToast);
+          onToast(next.error || td.downloadFailedToast, { tone: "error" });
         }
       }
     } finally {
@@ -108,11 +108,11 @@ export function DesktopUpdateSection({
     try {
       const res = await bridge.installUpdate();
       if (!res.ok) {
-        onToast(res.error || td.installFailedToast);
+        onToast(res.error || td.installFailedToast, { tone: "error" });
         setBusyAction(null);
       }
     } catch {
-      onToast(td.installFailedToast);
+      onToast(td.installFailedToast, { tone: "error" });
       setBusyAction(null);
     }
   }

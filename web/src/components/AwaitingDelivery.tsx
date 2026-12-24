@@ -31,7 +31,7 @@ export function AwaitingDeliveryActions({ todo, busy, onConfirm, onToast, onChan
       onToast?.(action === "rework" ? td.sentBackRework : td.sentBackManual);
       onChanged?.();
     } catch (err) {
-      onToast?.(errMsg(err, td.sendBackTitle));
+      onToast?.(errMsg(err, td.sendBackTitle), { tone: "error" });
     } finally { setSending(false); }
   }
 

@@ -182,19 +182,37 @@ fn guard_restore(root: &Path, line: &review::LineRef, scoped: bool) -> Result<()
 
 /// Owner direct edit (W2): no proposal and no origin matrix (the owner is the source, `by:owner`); the file and its
 /// archive are locked and backed up before writing, and id-less lines in the file gain ids on the way (§3.3).
-pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnerEditError {
+    NotFound(String),
+    Invalid(String),
+}
+impl OwnerEditError {
+    pub fn into_message(self) -> String { match self { Self::NotFound(s) | Self::Invalid(s) => s } }
+    #[cfg(test)]
+    pub fn message(&self) -> &str { match self { Self::NotFound(s) | Self::Invalid(s) => s } }
+}
+impl From<String> for OwnerEditError {
+    fn from(s: String) -> Self { Self::Invalid(s) }
+}
+impl From<&str> for OwnerEditError {
+    fn from(s: &str) -> Self { Self::Invalid(s.into()) }
+}
+
+pub fn owner_edit(root: &Path, e: &OwnerEdit) -> std::result::Result<EditOutcome, OwnerEditError> {
     let scope = resolve_scope(root, &e.scope)?;
     let target = match &scope {
         Scope::Domain(_) => "domain_memory",
-        Scope::Global => match e.target.trim() { "" | "memory" => "memory", "decisions" => "decisions", "soul" => "soul", t => return Err(format!("target 必须为 memory | decisions | soul（收到 {t}）")) },
+        Scope::Global => match e.target.trim() { "" | "memory" => "memory", "decisions" => "decisions", "soul" => "soul", t => return Err(OwnerEditError::Invalid(format!("target 必须为 memory | decisions | soul（收到 {t}）"))) },
     };
     let t = files::resolve_target(root, target, scope_name(&scope))?;
     let max = load_config(root).budgets.fact_max_chars;
     let section = e.section.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let need_id = || e.id.as_deref().map(str::trim).filter(|i| !i.is_empty()).map(str::to_lowercase).ok_or_else(|| "id 不能为空".to_string());
+    let need_id = || e.id.as_deref().map(str::trim).filter(|i| !i.is_empty()).map(str::to_lowercase).ok_or_else(|| OwnerEditError::Invalid("id 不能为空".into()));
     let (today, mut warnings) = (today(), vec![]);
     let mut out_id = String::new();
     let missing = |id: &str| format!("条目 mem:{id} 不存在");
+    let mut not_found = false;
     match e.action {
         EditAction::Append => {
             let text = review::clean_text(e.text.as_deref().unwrap_or(""), max)?;
@@ -219,7 +237,7 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
             if let Some(x) = &text { warnings = guard_warnings(root, scope_name(&scope), x)?; }
             files::edit_bundle(root, &t, "memory-owner", |b, _| {
                 b.with_ids();
-                let (di, line) = review::find_in(b, &id).ok_or_else(|| missing(&id))?;
+                let Some((di, line)) = review::find_in(b, &id) else { not_found = true; return Err(missing(&id)); };
                 let mut meta = line.meta.clone();
                 (meta.origin, meta.seen) = (Some(Origin::Owner), Some(today.clone()));
                 if let Some(k) = kind { meta.kind = Some(k); }
@@ -227,19 +245,19 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
                 let body = line.tagged(text.as_deref().unwrap_or(&line.text));
                 b.docs[di].text = review::set_line(&b.docs[di].text, line.idx, Some(&review::render(&line.indent, &body, &meta)));
                 Ok(())
-            })?;
+            }).map_err(|err| if not_found { OwnerEditError::NotFound(err) } else { OwnerEditError::Invalid(err) })?;
             out_id = id;
         }
         EditAction::Archive => {
             let id = need_id()?;
             files::edit_bundle(root, &t, "memory-owner", |b, arch| {
                 b.with_ids();
-                let (di, line) = review::find_in(b, &id).ok_or_else(|| missing(&id))?;
+                let Some((di, line)) = review::find_in(b, &id) else { not_found = true; return Err(missing(&id)); };
                 let archived = review::render("", &line.tagged(&line.text), &Meta { page: b.docs[di].page.clone(), ..line.meta.clone() });
                 b.docs[di].text = review::set_line(&b.docs[di].text, line.idx, None);
                 *arch = files::archive_append(&t, arch, target, &archived);
                 Ok(())
-            })?;
+            }).map_err(|err| if not_found { OwnerEditError::NotFound(err) } else { OwnerEditError::Invalid(err) })?;
             out_id = id;
         }
         EditAction::Restore => {
@@ -247,7 +265,7 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
             files::edit_bundle(root, &t, "memory-owner", |b, arch| {
                 b.with_ids();
                 if review::find_in(b, &id).is_some() { return Err(format!("条目 mem:{id} 已在记忆中")); }
-                let mut line = review::find_line(arch, &id).ok_or_else(|| format!("归档中没有条目 mem:{id}"))?;
+                let Some(mut line) = review::find_line(arch, &id) else { not_found = true; return Err(format!("归档中没有条目 mem:{id}")); };
                 // Lines archived from an entity page go back to that page while it exists, else to the domain file.
                 let page = line.meta.page.take().and_then(|k| b.page(&k));
                 if scope == Scope::Global { guard_restore(root, &line, page.is_none() && target != "soul")?; }
@@ -260,7 +278,7 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
                 }
                 *arch = review::set_line(arch, line.idx, None);
                 Ok(())
-            })?;
+            }).map_err(|err| if not_found { OwnerEditError::NotFound(err) } else { OwnerEditError::Invalid(err) })?;
             out_id = id;
         }
         EditAction::Split => {
@@ -272,11 +290,12 @@ pub fn owner_edit(root: &Path, e: &OwnerEdit) -> Result<EditOutcome> {
             warnings = guard_warnings(root, scope_name(&scope), &format!("{title} {summary}"))?;
             files::edit_bundle(root, &t, "memory-owner", |b, _| {
                 b.with_ids();
+                if let Some(id) = ids.iter().find(|id| review::find_in(b, id).is_none()) { not_found = true; return Err(missing(id)); }
                 let held = files::attributed_ids(root, t.domain.as_deref(), b.main());
                 let s = review::Split { entity, title: &title, slug: e.slug.as_deref(), ids: &ids, hashes: &[], summary: &summary, held: &held };
                 out_id = review::split(b, &s, Some(Origin::Owner), &today, max).map_err(|(_, err)| err)?;
                 Ok(())
-            })?;
+            }).map_err(|err| if not_found { OwnerEditError::NotFound(err) } else { OwnerEditError::Invalid(err) })?;
         }
     }
     Ok(EditOutcome { id: out_id, warnings })
@@ -314,7 +333,8 @@ pub fn edit_api(root: &Path, body: &Value) -> Result<Reply> {
     if !matches!(action, EditAction::Append | EditAction::Split) && edit.id.as_deref().is_none_or(|i| i.trim().is_empty()) { return Ok(reply_err(400, "id 不能为空")); }
     Ok(match owner_edit(root, &edit) {
         Ok(out) => (200, json!({"ok": true, "id": out.id, "warnings": out.warnings})),
-        Err(e) => reply_err(if e.contains("不存在") || e.contains("没有条目") { 404 } else { 400 }, e),
+        Err(OwnerEditError::NotFound(e)) => reply_err(404, e),
+        Err(OwnerEditError::Invalid(e)) => reply_err(400, e),
     })
 }
 
@@ -431,12 +451,12 @@ mod tests {
         assert!(file().contains(&format!("- 张三 负责前端 `mem:{}` `kind:person` `by:owner` `seen:{}` `until:2099-01-31`", out.id, today())), "{}", file());
         assert!(file().contains(&format!("- 手写的一行 `mem:{}`", facts::mem_id("手写的一行"))), "id-less lines gain ids on write");
         assert_eq!(backups(r), 1, "the first write backs up the original");
-        assert!(owner_edit(r, &edit("work", "", EditAction::Append, None, Some("张三负责前端"))).unwrap_err().starts_with("已存在相似记忆"));
+        assert!(owner_edit(r, &edit("work", "", EditAction::Append, None, Some("张三负责前端"))).unwrap_err().message().starts_with("已存在相似记忆"));
 
         let replaced = owner_edit(r, &OwnerEdit { until: Some(String::new()), ..edit("work", "", EditAction::Replace, Some(&out.id), Some("张三负责前端与测试")) }).unwrap();
         assert_eq!(replaced.id, out.id);
         assert!(file().contains(&format!("- 张三负责前端与测试 `mem:{}` `kind:person` `by:owner` `seen:", out.id)) && !file().contains("until:"));
-        assert!(owner_edit(r, &edit("work", "", EditAction::Replace, Some("0badbad0"), Some("x"))).unwrap_err().contains("不存在"));
+        assert!(matches!(owner_edit(r, &edit("work", "", EditAction::Replace, Some("0badbad0"), Some("x"))), Err(OwnerEditError::NotFound(_))));
 
         owner_edit(r, &edit("work", "", EditAction::Archive, Some(&out.id), None)).unwrap();
         assert!(!file().contains("张三"));
@@ -447,7 +467,7 @@ mod tests {
         owner_edit(r, &edit("work", "", EditAction::Restore, Some(&out.id), None)).unwrap();
         assert!(file().contains("## 人物\n\n- 手写的一行") && file().contains(&format!("张三负责前端与测试 `mem:{}`", out.id)));
         assert!(!util::read_text(&r.join("memory/archive/work.md")).unwrap().contains("张三"));
-        assert!(owner_edit(r, &edit("work", "", EditAction::Restore, Some(&out.id), None)).unwrap_err().contains("已在记忆中"));
+        assert!(owner_edit(r, &edit("work", "", EditAction::Restore, Some(&out.id), None)).unwrap_err().message().contains("已在记忆中"));
         assert!(backups(r) >= 4);
     }
 
@@ -470,7 +490,7 @@ mod tests {
         assert!(g.iter().any(|f| f.archived && f.target == "soul") && g.iter().any(|f| !f.archived && f.target == "memory"));
         owner_edit(r, &edit("global", "soul", EditAction::Restore, Some(&soul.id), None)).unwrap();
         assert!(soul_text(r).unwrap().contains("绝不外发凭据"));
-        assert!(owner_edit(r, &edit("global", "bogus", EditAction::Append, None, Some("x"))).unwrap_err().contains("target"));
+        assert!(owner_edit(r, &edit("global", "bogus", EditAction::Append, None, Some("x"))).unwrap_err().message().contains("target"));
         assert!(owner_edit(r, &edit("mars", "", EditAction::Append, None, Some("x"))).is_err());
     }
 
@@ -485,13 +505,13 @@ mod tests {
         let (mem, garch) = (|| util::read_text(&r.join(target_rel(r, "memory", "global").unwrap())).unwrap(), || util::read_text(&r.join("memory/archive/global.md")).unwrap_or_default());
         assert!(garch().contains("合办年会 `mem:0f000001`") && !mem().contains("合办年会"), "{}", garch());
         let err = owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000001"), None)).unwrap_err();
-        assert!(err.contains("Acme") && err.contains("Sidekick"), "{err}");
+        assert!(err.message().contains("Acme") && err.message().contains("Sidekick"), "{err:?}");
         assert!(garch().contains("合办年会 `mem:0f000001`") && !mem().contains("合办年会"), "nothing moved");
         assert_eq!(edit_api(r, &json!({"scope": "global", "action": "restore", "id": "0f000001"})).unwrap().0, 400);
         // A clean archived line restores; a guard that cannot run refuses.
         owner_edit(r, &edit("global", "memory", EditAction::Archive, Some("0f000002"), None)).unwrap();
         std::fs::write(r.join(domain_guard::CONFIG_FILE), "{").unwrap();
-        assert!(owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000002"), None)).unwrap_err().contains(domain_guard::CONFIG_FILE));
+        assert!(owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000002"), None)).unwrap_err().message().contains(domain_guard::CONFIG_FILE));
         std::fs::remove_file(r.join(domain_guard::CONFIG_FILE)).unwrap();
         owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000002"), None)).unwrap();
         assert!(mem().contains("周末不安排工作 `mem:0f000002`"));
@@ -500,8 +520,8 @@ mod tests {
         util::atomic_write(&r.join("memory/people/lao-zhang.md"), "# 老张\n\n- 邻居 `mem:0f000009` `kind:person`\n".as_bytes()).unwrap();
         let arch = format!("{}\n## memory\n\n- **Acme** 的老张周五值班 `mem:0f000003` `kind:person` `page:people/lao-zhang`\n\n## soul\n\n- **Acme** 内部口径先报结论 `mem:0f000004` `kind:pref`\n", garch().trim_end());
         util::atomic_write(&r.join("memory/archive/global.md"), arch.as_bytes()).unwrap();
-        assert!(owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000003"), None)).unwrap_err().contains("Acme"));
-        assert!(owner_edit(r, &edit("global", "soul", EditAction::Restore, Some("0f000004"), None)).unwrap_err().contains("Acme"));
+        assert!(owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000003"), None)).unwrap_err().message().contains("Acme"));
+        assert!(owner_edit(r, &edit("global", "soul", EditAction::Restore, Some("0f000004"), None)).unwrap_err().message().contains("Acme"));
         assert!(!util::read_text(&r.join("memory/people/lao-zhang.md")).unwrap().contains("值班"));
         // In the main file the same bold lead scopes the line to `work`, as reads do: checked as work's, so restored.
         owner_edit(r, &edit("global", "memory", EditAction::Restore, Some("0f000004"), None)).unwrap();

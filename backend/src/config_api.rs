@@ -230,8 +230,8 @@ pub fn get(root: &Path) -> Result<Value> {
     Ok(out)
 }
 
-struct EditError { code: &'static str, message: String, field: Option<String> }
-type EditResult<T> = std::result::Result<T, EditError>;
+pub(crate) struct EditError { code: &'static str, pub(crate) message: String, pub(crate) field: Option<String> }
+pub(crate) type EditResult<T> = std::result::Result<T, EditError>;
 impl EditError {
     fn new(code: &'static str, message: impl Into<String>, field: Option<String>) -> Self { Self { code, message: message.into(), field } }
 }
@@ -262,7 +262,7 @@ fn overlaps(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
 }
 
-fn validate_domains(raw: &Value, old: &Domains) -> EditResult<Domains> {
+pub(crate) fn validate_domains(raw: &Value, old: &Domains) -> EditResult<Domains> {
     Domains::parse(&json!({"domains": raw}))?;
     let mut normalized = vec![];
     for (i, item) in raw.as_array().into_iter().flatten().enumerate() {

@@ -147,7 +147,7 @@ export function useTodoAttachments({
         ? rawName
         : `screenshot-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.${fallbackExt}`;
       if (file.size > MAX_TODO_UPLOAD_BYTES) {
-        onToast?.(tw.fileTooLarge(name));
+        onToast?.(tw.fileTooLarge(name), { tone: "error" });
         continue;
       }
       const isImage = isImageFileName(name, file.type);
@@ -205,7 +205,7 @@ export function useTodoAttachments({
           revokePreview(item.previewUrl);
           if (ctrl.signal.aborted) return;
           updateAttachments((prev) => prev.filter((p) => p.key !== item.tempKey));
-          onToast?.(errMsg(err, tw.uploadFailed(item.name)));
+          onToast?.(errMsg(err, tw.uploadFailed(item.name)), { tone: "error" });
         })
         .finally(() => {
           uploadCtrls.delete(item.tempKey);

@@ -255,7 +255,7 @@ if [ "$EDITION" = "public" ]; then
   fi
   # Public edition must carry zero voice (speech) sources, strings, docs or permissions. Unrelated uses of the
   # word are allow-listed per file by voice_allowed: "Invoice" test data, "in the owner's (own) voice" (reply-draft
-  # schema and prompt), the WeChat "[voice]" placeholder, WeCom "voice" message payloads, and "invoices" in the chat rules.
+  # schema and prompt), the WeChat "[voice]" / "[Voice]" placeholders, WeCom "voice" message payloads, and "invoices" in the chat rules.
   VOICE_RE='[Vv]oice|VOICE|gemini-api|NSMicrophone|SpeakMessage|autoSpeak'
   # The tone of reply drafts (docs/design/reply-voice.md) is public and also called "voice": its names are allowed
   # everywhere, and any "voice" in the files that hold only this feature (they cannot use the speech module: the export
@@ -266,6 +266,7 @@ if [ "$EDITION" = "public" ]; then
     case "$1" in
       backend/src/brain/triage.rs) text="${text//Invoice/}" ;;
       backend/src/signals.rs) text="${text//'"[voice]"'/}" ;;
+      backend/src/search.rs) text="${text//'"[Voice]"'/}" ;;
       backend/src/sync/wecom_ws.rs) text="${text//'"voice"'/}" ;;
       scripts/prompts/*/chat_rules.md) text="${text//invoices/}" ;;
       backend/src/reply_voice.rs|backend/src/draft_compose.rs|backend/src/outbox.rs|docs/design/reply-voice.md|web/src/components/ask/DraftVoiceNote.tsx)

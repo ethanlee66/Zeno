@@ -12,15 +12,16 @@ mod intake;
 pub use host::valid_options;
 pub use install::{inspect_api, install_api, is_installed, status_api, test_api, uninstall_api};
 pub use crate::plugin_package::MAX_ZIP_BYTES;
-pub use intake::{CHATS_FILE, recent_chats};
+pub use intake::{CHATS_FILE, chat_ignored, chats};
 
-use super::{arr, cfg_i64, retained_set, wechat::load_seen};
+use super::{cfg_i64, retained_set, wechat::load_seen};
 use crate::{
     config::{Domains, Rules}, i18n, signals::Signals, util::{self, Result, s}, wechat_policy::Policy,
 };
 use chrono::Local;
 use host::{Failure, Host, diagnostic, plugin_warnings};
-use intake::{Intake, MAX_CHATS, Row, recent};
+use intake::{Intake, MAX_CHATS, Row, merge_chats, recent};
+use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{path::Path, time::{Duration, Instant}};
 
@@ -50,11 +51,13 @@ pub struct PluginPull {
     pub cursor: Option<Value>,
     /// Recent chats as reported (official / file-transfer chats already filtered); `None` = none reported.
     pub chats: Option<Vec<Value>>,
+    /// The plugin reported more chats than are kept.
+    pub chats_cut: bool,
     pub errors: Vec<String>, pub warnings: Vec<String>,
 }
 impl Default for PluginPull {
     fn default() -> Self {
-        Self { new_count: 0, state: "disabled".into(), message: String::new(), backlog: false, cursor: None, chats: None, errors: vec![], warnings: vec![] }
+        Self { new_count: 0, state: "disabled".into(), message: String::new(), backlog: false, cursor: None, chats: None, chats_cut: false, errors: vec![], warnings: vec![] }
     }
 }
 
@@ -96,7 +99,7 @@ fn pull_pages(root: &Path, section: &Value, policy_path: &Path, (reg, rules): (&
     let mut cursor = if stored["command_id"] == id.as_str() && stored["cursor"].is_object() { stored["cursor"].clone() } else { Value::Null };
     let mut known = load_seen(seen, SEEN_KEY);
     known.extend(written_ids(root));
-    let (mut bad, mut unjudged, mut chats) = (0usize, 0usize, vec![]);
+    let (mut bad, mut unjudged, mut chats) = (0usize, 0usize, IndexMap::new());
     let mut result = Ok(());
     for _ in 0..MAX_PAGES {
         if out.new_count >= max || Instant::now() >= paging_ends { break; }
@@ -124,7 +127,7 @@ fn pull_pages(root: &Path, section: &Value, policy_path: &Path, (reg, rules): (&
         seen[SEEN_KEY] = retained_set(&known, 15000);
         out.new_count += items.len();
         out.cursor = Some(json!({"command_id": id, "cursor": next}));
-        chats.extend(arr(&page["chats"]).into_iter().take(MAX_CHATS));
+        merge_chats(&mut chats, &page);
         for w in plugin_warnings(&page["warnings"]) { warn(out, w); }
         out.backlog = page["has_more"] == true;
         if !out.backlog { break; }
@@ -133,7 +136,8 @@ fn pull_pages(root: &Path, section: &Value, policy_path: &Path, (reg, rules): (&
     }
     if bad > 0 { warn(out, i18n::t(root, "plugin.skipped_rows", &[("n", &bad.to_string())])); }
     if unjudged > 0 { warn(out, i18n::t(root, "plugin.mentions_unknown", &[("n", &unjudged.to_string())])); }
-    if !chats.is_empty() { chats.reverse(); out.chats = Some(recent(&policy.raw, chats)); }
+    out.chats_cut = chats.len() >= MAX_CHATS;
+    if !chats.is_empty() { out.chats = Some(recent(&policy.raw, chats.values())); }
     result
 }
 

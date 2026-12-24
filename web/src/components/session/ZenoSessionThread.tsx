@@ -290,7 +290,7 @@ function SessionSegmentStream({
       await openSessionExternal(domain, proposal.id);
       onToast?.(tw.openExternalDone);
     } catch (err) {
-      onToast?.(errMsg(err, tw.openExternalFailed));
+      onToast?.(errMsg(err, tw.openExternalFailed), { tone: "error" });
     }
   }, [domain, onToast, proposal.id, tw.openExternalDone, tw.openExternalFailed]);
 

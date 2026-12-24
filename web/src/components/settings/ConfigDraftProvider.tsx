@@ -366,12 +366,12 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
       return false;
     } catch (err) {
       const msg = errMsg(err, td.saveError);
-      setSaveError({ code: "error", message: msg }); onToast(msg);
+      setSaveError({ code: "error", message: msg }); onToast(msg, { tone: "error" });
       return false;
     } finally { setSaving(false); saveInFlight.current = false; }
   }
 
-  const reloadFromServer = async () => { setSaveError(null); onToast((await load()) ? td.reloaded : td.reloadFailed); };
+  const reloadFromServer = async () => { setSaveError(null); const ok = await load(); onToast(ok ? td.reloaded : td.reloadFailed, ok ? undefined : { tone: "error" }); };
   const handleReload = async () => {
     if (dirty.any && !(await confirm({ title: td.reloadTitle, description: td.reloadDesc, confirmText: td.reloadConfirm, tone: "danger" }))) return;
     await reloadFromServer();

@@ -138,7 +138,7 @@ pub fn sync(root: &Path, cfg: &Value, seen: &mut Value, last_cursor: &Value, las
     });
     util::write_json(&out.join("latest.json"), &doc)?;
     // Kept from the previous sync when this one reported none (nothing new, or the plugin failed).
-    if let Some(chats) = plug.chats.take() { util::write_json(&root.join(plugin::CHATS_FILE), &json!({"chats": chats}))?; }
+    if let Some(chats) = plug.chats.take() { util::write_json(&root.join(plugin::CHATS_FILE), &json!({"chats": chats, "complete": !plug.chats_cut}))?; }
     let failed = vault_cfg["enabled"] == true && (vault_status["state"] == "error" || errors.iter().any(|e| !e.starts_with("cursor older") && !e.starts_with("backfill stopped")));
     let mut res = json!({
         "status": if failed || !plug.errors.is_empty() { "partial" } else { "ok" }, "new_count": new_count, "queue_new_count": queue_count,

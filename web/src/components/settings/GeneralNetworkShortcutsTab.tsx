@@ -143,14 +143,14 @@ export function GeneralNetworkShortcutsTab({
       if (modifierOnly) return;
       const combo = eventToAccelerator(e);
       if (!combo) {
-        onToast(tsk.invalidCombo);
+        onToast(tsk.invalidCombo, { tone: "error" });
         return;
       }
       setRecording(false);
       setSavingShortcut(true);
       void onPatchDesktop({ shortcut: combo }).then((ok) => {
         if (ok) onToast(tsk.saved(formatAcceleratorTokens(combo, isMac).join(isMac ? "" : "+")));
-        else onToast(tsk.saveFailed);
+        else onToast(tsk.saveFailed, { tone: "error" });
       }).finally(() => setSavingShortcut(false));
     }
     window.addEventListener("keydown", onKeyDown, true);
@@ -189,7 +189,7 @@ export function GeneralNetworkShortcutsTab({
       setEffective(res.effective);
       onToast(tn.saved);
     } catch (err) {
-      onToast(errMsg(err, tn.saveFailed));
+      onToast(errMsg(err, tn.saveFailed), { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -395,7 +395,7 @@ export function GeneralNetworkShortcutsTab({
                         setSavingShortcut(true);
                         void onPatchDesktop({ shortcut: DEFAULT_SHORTCUT }).then((ok) => {
                           if (ok) onToast(tsk.saved(formatAcceleratorTokens(DEFAULT_SHORTCUT, isMac).join(isMac ? "" : "+")));
-                          else onToast(tsk.saveFailed);
+                          else onToast(tsk.saveFailed, { tone: "error" });
                         }).finally(() => setSavingShortcut(false));
                       }}
                     >

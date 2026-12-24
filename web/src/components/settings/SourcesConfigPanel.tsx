@@ -11,7 +11,9 @@ import { ObsidianConfigCard } from "../notes/ObsidianConfigCard";
 import { newCollectorValue } from "../sources/CollectorBlock";
 import { SourceIcon } from "../SourceIcon";
 import { Button } from "../ui";
+import { applySelection, type AutoClassifySelection } from "../wechat/autoClassify";
 import { boolField, pluginCollects } from "../wechat/routing";
+import { useChatDirectory } from "../wechat/useChatDirectory";
 import { WechatRoutingEditor } from "../wechat/WechatRoutingEditor";
 import { WechatSourceCard } from "../wechat/WechatSourceCard";
 import { WechatTestTool } from "../wechat/WechatTestTool";
@@ -20,7 +22,7 @@ import { ConfigLoadFallback, ConfigNotices } from "./ConfigNotices";
 import { AddSourceMenu, AddSourceMenuItem, ConnectionCard, ConnectionEditDialog, WorkspaceSelect } from "./ConnectionParts";
 import { revealInScroller } from "./formBits";
 import {
-  bucketsFromRouting, isConnectionDirty, isRepoDirty, isUntouchedConnection, newConnectionId, newRepo, newRoutingRule, pathName, sortRouting, workspaceAllowed,
+  assignChat as assignChatTo, bucketsFromRouting, isConnectionDirty, isRepoDirty, isUntouchedConnection, newConnectionId, newRepo, pathName, sortRouting, workspaceAllowed,
   type ConfigScope, type ConnectionDraft, type RepoDraft,
 } from "./model";
 import { RepoEditDialog, WorkspaceRepos } from "./RepoParts";
@@ -31,7 +33,6 @@ import { WorkspaceTabBar, WorkspaceTabBody } from "./WorkspaceTab";
 
 /** Order of the "add source" menu; unknown collector kinds from the schema follow. */
 const KIND_ORDER = ["feishu", "wecom", "github", "cnb", "gitlab", "dingtalk", "mail"];
-const norm = (s: string) => s.trim().toLowerCase();
 const compilePattern = (p: string) => { if (!p) return null; try { return new RegExp(p); } catch { return null; } };
 const connCard = (id: string) => `[data-connection-card="${CSS.escape(id)}"]`;
 const domainCard = (id: DomainId) => `[data-domain-card="${CSS.escape(id)}"]`;
@@ -51,10 +52,12 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
     recent, loadRecent, vaultAvailable, wechatExpanded, setWechatExpanded, wechatTab, setWechatTab, focusPattern, setFocusPattern, handleReload,
     scope, setScope, dirtyScopes, setDefaultConfirmed, wechatFields,
   } = ctx;
-  const t = useT().settings.sources, td = useT().settings.domains, tw = useT().settings.workspaces;
+  const t = useT().settings.sources, td = useT().settings.domains, tw = useT().settings.workspaces, twx = useT().wechat;
+  const directory = useChatDirectory(draft !== null && !isSingleSpace(draft.domains)); // the routing rules show what they catch
   const [dialog, setDialog] = useState<OpenDialog | null>(null), [addOpen, setAddOpen] = useState(false);
   const [discovery, setDiscovery] = useState<SourceDiscovery | null>(null);
   const [highlightRule, setHighlightRule] = useState<string | null>(null);
+  const [reviewedChats, setReviewedChats] = useState<string[]>([]); // by AI auto-classify; kept here because its dialog unmounts with the tab
 
   const idPattern = useMemo(() => compilePattern(cfg?.id_pattern ?? ""), [cfg?.id_pattern]);
   const editingId = dialog?.kind === "connection" ? dialog.id : null;
@@ -74,8 +77,8 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
     setAddOpen(false);
     if (reveal.kind === "wechat") {
       setDialog(null);
-      if (reveal.routingKey) setHighlightRule(reveal.routingKey);
-      revealSoon("[data-wechat-source]"); // absent on a workspace tab, where the routing editor scrolls to the rule itself
+      if (reveal.routingKey) setHighlightRule(reveal.routingKey); // the routing editor scrolls to its workspace itself
+      else revealSoon("[data-wechat-source]");
     } else if (reveal.kind === "domain") { setDialog({ kind: "workspace", id: reveal.id }); revealSoon(domainCard(reveal.id)); }
     else if (reveal.kind === "repos") { setDialog(reveal.repoKey ? { kind: "repo", key: reveal.repoKey } : null); revealSoon("[data-workspace-repos]"); }
     else { setDialog({ kind: "connection", id: reveal.id }); revealSoon(connCard(reveal.id)); }
@@ -188,16 +191,11 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
   const setPolicy = (policy: RulesPolicy) => edit((n) => { n.policy = policy; });
   function assignChat(chat: string, domainId: DomainId) {
     if (!draft) return;
-    const lc = norm(chat);
-    let next = routing.map((r) => (r.workspace !== domainId ? { ...r, chat_keywords: r.chat_keywords.filter((k) => norm(k) !== lc) } : r));
-    let idx = next.findIndex((r) => r.workspace === domainId && !r.is_default);
-    if (idx < 0) idx = next.findIndex((r) => r.workspace === domainId);
-    if (idx < 0) { next = [...next, newRoutingRule(domainId)]; idx = next.length - 1; }
-    if (!next[idx].chat_keywords.some((k) => norm(k) === lc)) next[idx] = { ...next[idx], chat_keywords: [...next[idx].chat_keywords, chat] };
+    const next = assignChatTo(draft.routing, domainId, chat);
     edit((n) => { n.routing = next; });
     const res = classifyLocal(bucketsFromRouting(sortRouting(next, draftRegistry)), chat, draftRegistry, "", draft.policy);
-    if (res.denied && !res.mentionOnly) onToast(t.assignDenied);
-    else if (res.domain !== domainId) onToast(t.assignShadowed(res.matched ?? "", draftRegistry.labelOf(res.domain)));
+    if (res.denied && !res.mentionOnly) onToast(t.assignDenied, { tone: "error" });
+    else if (res.domain !== domainId) onToast(t.assignShadowed(res.matched ?? "", draftRegistry.labelOf(res.domain)), { tone: "warning" });
     else onToast(t.assignDone(chat, draftRegistry.labelOf(domainId)));
   }
   function toggleDeny(chat: string) {
@@ -255,14 +253,16 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
     edit((n) => { n.domains = n.domains.filter((d) => d.id !== id); n.routing = n.routing.filter((r) => r.workspace !== id); });
     selectScope("all");
     onToast(td.removed(removed.label || id, routes.length), {
-      label: td.undo,
-      run: () => edit((n) => {
-        if (n.domains.some((d) => d.id === id)) return;
-        n.domains.splice(Math.min(idx, n.domains.length), 0, removed);
-        const next = [...n.routing];
-        for (const [i, r] of routes) if (!next.some((x) => x.key === r.key)) next.splice(Math.min(i, next.length), 0, clone(r));
-        n.routing = next;
-      }),
+      action: {
+        label: td.undo,
+        run: () => edit((n) => {
+          if (n.domains.some((d) => d.id === id)) return;
+          n.domains.splice(Math.min(idx, n.domains.length), 0, removed);
+          const next = [...n.routing];
+          for (const [i, r] of routes) if (!next.some((x) => x.key === r.key)) next.splice(Math.min(i, next.length), 0, clone(r));
+          n.routing = next;
+        }),
+      },
     });
   }
 
@@ -329,9 +329,15 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
     </section>
   ));
 
+  function applyAutoClassify(selection: AutoClassifySelection) {
+    edit((n) => { Object.assign(n, applySelection(n.routing, n.policy, selection)); });
+    onToast(twx.autoClassify.appliedToast(selection.chats.length + selection.patterns.length + selection.cleanup.length));
+  }
+
   const routingEditor = (only?: DomainId) => (
-    <WechatRoutingEditor registry={draftRegistry} routing={routing} only={only} onChange={(next) => edit((n) => { n.routing = next; })}
-      error={routingError} highlightKey={highlightRule} confirm={confirm} />
+    <WechatRoutingEditor registry={draftRegistry} routing={routing} policy={draft.policy} directory={directory} only={only} onEdit={(fn) => edit((n) => { n.routing = fn(n.routing); })}
+      autoClassify={only ? undefined : { domains: draft.domains, reviewed: reviewedChats, onReviewedChange: setReviewedChats, onApply: applyAutoClassify }}
+      error={routingError} highlightKey={highlightRule} />
   );
 
   return (
@@ -374,7 +380,7 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
 
       <WechatSourceCard
         schema={cfg.wechat_schema} vaultAvailable={vaultAvailable} draft={draft.wechat} onChange={(wechat) => edit((n) => { n.wechat = wechat; })}
-        policy={draft.policy} onPolicyChange={setPolicy} recentChats={recent.chats}
+        policy={draft.policy} onPolicyChange={setPolicy} recentChats={recent.chats} directory={directory}
         routingEditor={multi ? routingEditor() : undefined}
         routingDirty={dirty.routing} routingError={Boolean(routingError)}
         expanded={wechatExpanded} onExpandedChange={(open) => { setWechatExpanded(open); if (!open) setFocusPattern(null); }}

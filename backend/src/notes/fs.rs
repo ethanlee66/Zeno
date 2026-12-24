@@ -700,12 +700,21 @@ fn apply_edit_text(before: &str, mode: &str, content: &str) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteEditError {
+    Stale(String),
+    Other(String),
+}
+impl From<String> for NoteEditError {
+    fn from(s: String) -> Self { Self::Other(s) }
+}
+
 /// Applies an owner-approved `KIND_NOTE_EDIT` proposal payload: checks `base_hash`, backs up original, writes atomically.
-pub fn apply_approved_edit(root: &Path, domain: &str, payload: &Value) -> Result<String> {
+pub fn apply_approved_edit(root: &Path, domain: &str, payload: &Value) -> std::result::Result<String, NoteEditError> {
     let edit: NoteEditPayload = serde_json::from_value(payload.clone())
-        .map_err(|e| format!("笔记修改载荷无效：{e}"))?;
+        .map_err(|e| NoteEditError::Other(format!("笔记修改载荷无效：{e}")))?;
     let Some((dom, cfg)) = config::for_domain(root, domain)? else {
-        return Err(format!("域「{domain}」未启用 Obsidian 笔记"));
+        return Err(NoteEditError::Other(format!("域「{domain}」未启用 Obsidian 笔记")));
     };
     let clean_content = util::redact_secret_patterns(&edit.content);
     domain_guard::enforce(root, "notes_edit_apply", &dom, &[&clean_content])?;
@@ -717,7 +726,7 @@ pub fn apply_approved_edit(root: &Path, domain: &str, payload: &Value) -> Result
     let current = util::read_text(&abs)?;
     let cur_hash = util::sha256(current.as_bytes(), 24);
     if cur_hash != edit.base_hash {
-        return Err(format!("笔记「{rel}」自提案创建后已被修改，为避免覆盖你的改动已取消写入，请重新生成提案"));
+        return Err(NoteEditError::Stale(format!("笔记「{rel}」自提案创建后已被修改，为避免覆盖你的改动已取消写入，请重新生成提案")));
     }
     let backup_label: String = format!("note-edit-{dom}-{rel}")
         .chars()

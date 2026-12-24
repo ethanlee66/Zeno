@@ -1,13 +1,15 @@
 //! Built-in Claude Code CLI (`claude`) task runner adapter.
-//! Strictly uses official documented CLI flags (`-p`, `--output-format stream-json`, `--verbose`,
-//! `--permission-mode`, `--mcp-config`, `--settings`, `--add-dir`, `--resume`, `--model`, `--effort`).
+//! Uses official CLI flags (`-p`, `--input-format stream-json`, `--output-format stream-json`, `--verbose`,
+//! `--no-session-persistence`, `--permission-mode`, `--mcp-config`, `--settings`, `--add-dir`, `--resume`,
+//! `--model`, `--effort`).
 //! Never reads OAuth credentials directly and never mutates global `~/.claude` user settings.
 use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
-    RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
+    RUNNER_STRIP_ENV, RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
-    trim_opt, valid_model_token, worktree_mgr,
+    model_cache::{CliModel, ModelList, locked, saved_default_models},
+    trim_opt, valid_model_token, valid_option_token, worktree_mgr,
 };
 use crate::{
     brain::providers,
@@ -15,14 +17,125 @@ use crate::{
     runtime,
     util::{self, Result, expand, first_str, s},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 pub struct ClaudeRunner;
+
+const MODEL_PROBE_TIMEOUT_SECS: f64 = 15.0;
+
+/// Models reported by `claude`'s `stream-json` `initialize` control handshake (the same source the Claude Agent SDK reads).
+pub(super) static MODELS: ModelList = ModelList::new("state/runner_models/claude.json", |root, bin| {
+    probe_init_models(root, bin, MODEL_PROBE_TIMEOUT_SECS)
+});
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct InitModelRow {
+    value: Option<String>,
+    resolved_model: Option<String>,
+    display_name: Option<String>,
+    supports_effort: Option<bool>,
+    supported_effort_levels: Vec<String>,
+}
+
+fn format_init_label(id: &str, display_name: Option<&str>) -> String {
+    let Some(name) = trim_opt(display_name) else {
+        return id.to_string();
+    };
+    let is_claude_id = id.to_ascii_lowercase().starts_with("claude-");
+    let has_claude_prefix = name.to_ascii_lowercase().starts_with("claude");
+    if is_claude_id && !has_claude_prefix {
+        format!("Claude {name}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Parses one `control_response` for `initialize` from `claude -p --input-format stream-json --output-format stream-json`.
+#[derive(Default)]
+struct ClaudeInitProbe {
+    models: Vec<CliModel>,
+    ok: Option<bool>,
+}
+
+impl ClaudeInitProbe {
+    const REQUEST_ID: &str = "zeno_init";
+    const INITIALIZE: &str = "{\"type\":\"control_request\",\"request_id\":\"zeno_init\",\"request\":{\"subtype\":\"initialize\"}}\n";
+
+    fn on_line(&mut self, line: &str) {
+        if self.ok.is_some() { return; }
+        let Ok(doc) = serde_json::from_str::<Value>(line) else { return };
+        if doc["type"].as_str() != Some("control_response") { return; }
+        let resp = &doc["response"];
+        if let Some(rid) = resp["request_id"].as_str() && rid != Self::REQUEST_ID { return; }
+        if resp["subtype"].as_str() == Some("error") {
+            self.ok = Some(false);
+            return;
+        }
+        let Some(rows) = resp["response"]["models"].as_array() else {
+            self.ok = Some(false);
+            return;
+        };
+        for raw in rows {
+            let Ok(row) = serde_json::from_value::<InitModelRow>(raw.clone()) else { continue };
+            if row.value.as_deref().is_some_and(|v| v.trim().eq_ignore_ascii_case("default")) {
+                continue;
+            }
+            let Some(id) = trim_opt(row.resolved_model.as_deref()).or_else(|| trim_opt(row.value.as_deref())) else {
+                continue;
+            };
+            if !valid_model_token(id) || self.models.iter().any(|m| m.id == id) { continue; }
+            let efforts: Vec<String> = if row.supports_effort == Some(false) {
+                vec![]
+            } else {
+                row.supported_effort_levels
+                    .into_iter()
+                    .map(|e| e.trim().to_string())
+                    .filter(|e| valid_option_token(e))
+                    .collect()
+            };
+            let label = format_init_label(id, row.display_name.as_deref());
+            self.models.push(CliModel { id: id.into(), label, efforts, default_effort: None });
+        }
+        self.ok = Some(!self.models.is_empty());
+    }
+}
+
+/// Models reported by `claude`'s `initialize` control handshake; empty on error or timeout.
+/// Stdin stays open until the response arrives, then the child is terminated immediately.
+fn probe_init_models(root: &Path, bin: &Path, timeout: f64) -> Vec<CliModel> {
+    let probe = Arc::new(Mutex::new(ClaudeInitProbe::default()));
+    let (stdin, on_line) = (runtime::LiveStdin::default(), probe.clone());
+    let done = || locked(&probe).ok.is_some();
+    let ctl = runtime::RunControl {
+        cancel: Some(&done),
+        live_stdin: Some(stdin),
+        on_stdout_line: Some(Arc::new(move |line: &str| {
+            locked(&on_line).on_line(line);
+            false
+        })),
+        ..Default::default()
+    };
+    let args = vec![
+        bin.to_string_lossy().into_owned(),
+        "-p".into(),
+        "--input-format".into(), "stream-json".into(),
+        "--output-format".into(), "stream-json".into(),
+        "--verbose".into(),
+        "--no-session-persistence".into(),
+        "--settings".into(), r#"{"disableAllHooks":true}"#.into(),
+    ];
+    runtime::run_controlled(root, &args, timeout, None, Some(ClaudeInitProbe::INITIALIZE), &BTreeMap::new(), RUNNER_STRIP_ENV, &ctl);
+    let mut probe = locked(&probe);
+    if probe.ok == Some(true) { std::mem::take(&mut probe.models) } else { vec![] }
+}
 
 fn runner_cfg(root: &Path) -> Value {
     runtime::config(root)["task_runner"]["runners"]["claude"].clone()
@@ -39,6 +152,7 @@ pub fn find_binary(root: &Path) -> Result<PathBuf> {
         .ok_or_else(|| "未找到 claude CLI（已检查 PATH 与常用目录），请先安装 Claude Code CLI，或在「设置 → 常规 → 网络与快捷键」补充额外 PATH，或在 config/runtime.json 配置 task_runner.runners.claude.binary".into())
 }
 
+/// Efforts offered while a model's own list is unknown.
 fn effort_option() -> ModelOptionDesc {
     ModelOptionDesc {
         id: "effort".into(),
@@ -48,7 +162,18 @@ fn effort_option() -> ModelOptionDesc {
     }
 }
 
-fn push_model(list: &mut Vec<ModelEntry>, id: &str, label: Option<&str>) {
+/// The model's own efforts as `claude` reports them; none reported ⇒ no option.
+fn listed_option(m: &CliModel) -> Option<ModelOptionDesc> {
+    (!m.efforts.is_empty()).then(|| {
+        let default = m.default_effort.clone()
+            .filter(|d| m.efforts.contains(d))
+            .or_else(|| ["high", "medium"].into_iter().find(|d| m.efforts.iter().any(|e| e == d)).map(str::to_string))
+            .or_else(|| m.efforts.first().cloned());
+        ModelOptionDesc { values: m.efforts.clone(), default, ..effort_option() }
+    })
+}
+
+fn push_model(list: &mut Vec<ModelEntry>, id: &str, label: Option<&str>, option: Option<ModelOptionDesc>) {
     let clean = id.trim();
     if clean.is_empty() || !valid_model_token(clean) || list.iter().any(|m| m.id == clean) {
         return;
@@ -56,8 +181,24 @@ fn push_model(list: &mut Vec<ModelEntry>, id: &str, label: Option<&str>) {
     list.push(ModelEntry {
         id: clean.into(),
         label: trim_opt(label).unwrap_or(clean).into(),
-        option: Some(effort_option()),
+        option,
     });
+}
+
+/// Effort passed to `--effort`: respects a known model's supported effort list (downgrading `xhigh` → `high` if needed,
+/// and omitting `--effort` when the model supports none); falls back to standard levels while the list is unknown.
+fn launch_effort(raw: &str, known: Option<&CliModel>) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() { return None; }
+    if let Some(m) = known {
+        if m.efforts.is_empty() { return None; }
+        if m.efforts.iter().any(|e| e == raw) { return Some(raw.into()); }
+        if raw.eq_ignore_ascii_case("xhigh") && m.efforts.iter().any(|e| e == "high") {
+            return Some("high".into());
+        }
+        return None;
+    }
+    matches!(raw, "low" | "medium" | "high" | "xhigh" | "max").then(|| raw.into())
 }
 
 fn claude_rule(tool: &str, pattern: &str) -> String {
@@ -199,11 +340,13 @@ pub(crate) fn build_turn_args(
     }
     let effort = meta.model_options.get("effort")
         .or_else(|| meta.model_options.get("reasoningEffort"))
-        .map(String::as_str)
-        .unwrap_or("")
-        .trim();
-    if !effort.is_empty() && matches!(effort, "low" | "medium" | "high" | "xhigh" | "max") {
-        args.extend(["--effort".into(), effort.into()]);
+        .and_then(|v| {
+            let model = trim_opt(meta.model.as_deref()).unwrap_or("");
+            let known = MODELS.known(root, bin).into_iter().find(|m| m.id == model);
+            launch_effort(v, known.as_ref())
+        });
+    if let Some(e) = effort {
+        args.extend(["--effort".into(), e]);
     }
     args
 }
@@ -381,18 +524,32 @@ impl TaskRunner for ClaudeRunner {
     }
 
     fn list_models(&self, root: &Path) -> ModelCatalog {
-        let available = find_binary(root).is_ok();
+        let bin = find_binary(root).ok();
+        let available = bin.is_some();
+        let listed = bin.map(|b| MODELS.discover(root, &b)).unwrap_or_default();
         let mut models = vec![];
         for item in runner_cfg(root)["models"].as_array().into_iter().flatten() {
-            push_model(&mut models, &s(item), None);
+            let id = s(item);
+            match listed.iter().find(|m| m.id == id.trim()) {
+                Some(m) => push_model(&mut models, &m.id, Some(&m.label), listed_option(m)),
+                None => push_model(&mut models, &id, None, Some(effort_option())),
+            }
         }
-        for (slug, lbl) in [
-            ("opus", "Claude Opus"),
-            ("sonnet", "Claude Sonnet"),
-            ("fable", "Claude Fable"),
-            ("haiku", "Claude Haiku"),
-        ] {
-            push_model(&mut models, slug, Some(lbl));
+        for m in &listed {
+            push_model(&mut models, &m.id, Some(&m.label), listed_option(m));
+        }
+        if listed.is_empty() {
+            for (slug, lbl) in [
+                ("opus", "Claude Opus"),
+                ("sonnet", "Claude Sonnet"),
+                ("fable", "Claude Fable"),
+                ("haiku", "Claude Haiku"),
+            ] {
+                push_model(&mut models, slug, Some(lbl), Some(effort_option()));
+            }
+            for id in saved_default_models(root, self.id()) {
+                push_model(&mut models, &id, None, Some(effort_option()));
+            }
         }
         ModelCatalog {
             available,
@@ -402,7 +559,7 @@ impl TaskRunner for ClaudeRunner {
                 driver: "claude".into(),
                 label: "Claude Code".into(),
                 models,
-                default_option: None,
+                default_option: Some(effort_option()),
                 runner_id: Some("claude".into()),
             }],
         }
@@ -422,5 +579,124 @@ impl TaskRunner for ClaudeRunner {
 
     fn stop_session(&self, root: &Path, session_id: &str) -> Result<Value> {
         managed_cli::stop_session(root, session_id)
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+    use crate::testkit::{set_runner_models, write_exec_script};
+    use std::time::{Duration, Instant};
+
+    /// Emits noise, an unrelated control response, and then the real `initialize` model list.
+    /// Exits if stdin closes before reading `initialize`, and stays alive forever after replying like the real CLI.
+    const STUB: &str = r#"#!/bin/sh
+case "$*" in
+  *"--input-format stream-json"*"--output-format stream-json"*"--no-session-persistence"*"disableAllHooks"*) ;;
+  *) exit 9 ;;
+esac
+read -r line || exit 8
+case "$line" in *'"subtype":"initialize"'*) ;; *) exit 7 ;; esac
+echo 'not json'
+echo '{"type":"system","subtype":"init"}'
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"other","response":{"models":[]}}}'
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"zeno_init","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-6","displayName":"Default (recommended)","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"opus","resolvedModel":"claude-opus-5-6","displayName":"Opus 5.6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable 5.2","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"claude-opus-4-6","resolvedModel":"claude-opus-4-6","displayName":"Opus 4.6","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},{"value":"claude-haiku-4-5-20251001","resolvedModel":"claude-haiku-4-5-20251001","displayName":"Haiku 4.5"},{"value":"my-gw-model","displayName":"Gateway Pro","supportsEffort":false,"supportedEffortLevels":["high"]}]}}}'
+while :; do sleep 0.1; done
+"#;
+
+    fn model(id: &str, label: &str, efforts: &[&str]) -> CliModel {
+        CliModel { id: id.into(), label: label.into(), efforts: runtime::strings(efforts), default_effort: None }
+    }
+
+    fn listed() -> Vec<CliModel> {
+        vec![
+            model("claude-opus-5-6", "Claude Opus 5.6", &["low", "medium", "high", "xhigh", "max"]),
+            model("claude-fable-5-2", "Claude Fable 5.2", &["low", "medium", "high", "xhigh", "max"]),
+            model("claude-opus-4-6", "Claude Opus 4.6", &["low", "medium", "high", "max"]),
+            model("claude-haiku-4-5-20251001", "Claude Haiku 4.5", &[]),
+            model("my-gw-model", "Gateway Pro", &[]),
+        ]
+    }
+
+    #[test]
+    fn init_probe_parses_models_efforts_and_always_ends_child() {
+        let root = util::test_root();
+        let r = root.path();
+        let started = Instant::now();
+        let bin = write_exec_script(r, "claude-stub", STUB);
+        assert_eq!(probe_init_models(r, &bin, 15.0), listed());
+        assert!(started.elapsed() < Duration::from_secs(10), "ended once control_response arrived");
+
+        for (name, body) in [
+            ("silent", "cat >/dev/null"),
+            ("exits", "exit 1"),
+            ("error", "read -r l; echo '{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"zeno_init\",\"error\":\"no\"}}'; cat >/dev/null"),
+            ("empty", "read -r l; echo '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"zeno_init\",\"response\":{\"models\":[]}}}'; cat >/dev/null"),
+        ] {
+            let started = Instant::now();
+            assert!(probe_init_models(r, &write_exec_script(r, name, &format!("#!/bin/sh\n{body}\n")), 1.0).is_empty(), "{name}");
+            assert!(started.elapsed() < Duration::from_secs(8), "{name}");
+        }
+    }
+
+    #[test]
+    fn catalog_and_launch_use_discovered_models_and_efforts() {
+        let root = util::test_root();
+        let r = root.path();
+        let bin = write_exec_script(r, "claude", "#!/bin/sh\nexit 1\n");
+        util::write_json(&r.join("config/runtime.json"), &json!({
+            "task_runner": {"runners": {"claude": {"binary": bin, "models": ["claude-opus-4-6", "my-own"]}}}
+        })).unwrap();
+        set_runner_models(r, "claude", json!({"general": {"provider": "claude", "model": "claude-opus-5-6", "options": {"effort": "xhigh"}}}));
+
+        let rows = || ClaudeRunner.list_models(r).providers.remove(0).models.into_iter()
+            .map(|m| (m.id, m.label, m.option.map(|o| (o.values.join(","), o.default.unwrap_or_default()))))
+            .collect::<Vec<_>>();
+        let row = |id: &str, label: &str, values: &str, default: &str| {
+            (id.to_string(), label.to_string(), (!values.is_empty()).then(|| (values.to_string(), default.to_string())))
+        };
+        let effort_arg = |model: Option<&str>, value: &str| {
+            let meta = ManagedSessionMeta {
+                model: model.map(str::to_string),
+                model_options: BTreeMap::from([("effort".into(), value.into())]),
+                ..Default::default()
+            };
+            let args = build_turn_args(r, &meta, &find_binary(r).unwrap(), "{}", None);
+            args.windows(2).find_map(|w| (w[0] == "--effort").then(|| w[1].clone()))
+        };
+        let generic = "low,medium,high,xhigh,max";
+
+        // Before cache exists: configured models + 4 fallback aliases + saved default concrete model.
+        assert_eq!(rows(), [
+            row("claude-opus-4-6", "claude-opus-4-6", generic, "high"),
+            row("my-own", "my-own", generic, "high"),
+            row("opus", "Claude Opus", generic, "high"),
+            row("sonnet", "Claude Sonnet", generic, "high"),
+            row("fable", "Claude Fable", generic, "high"),
+            row("haiku", "Claude Haiku", generic, "high"),
+            row("claude-opus-5-6", "claude-opus-5-6", generic, "high"),
+        ]);
+        assert_eq!(effort_arg(Some("claude-opus-4-6"), "xhigh").as_deref(), Some("xhigh"));
+        assert_eq!(effort_arg(Some("claude-opus-4-6"), "bogus"), None);
+
+        // Once cache is populated: concrete models with per-model efforts replace fallback aliases.
+        util::write_json(&r.join("state/runner_models/claude.json"), &json!({
+            "binary": find_binary(r).unwrap(),
+            "at": 1,
+            "models": listed(),
+        })).unwrap();
+        assert_eq!(rows(), [
+            row("claude-opus-4-6", "Claude Opus 4.6", "low,medium,high,max", "high"),
+            row("my-own", "my-own", generic, "high"),
+            row("claude-opus-5-6", "Claude Opus 5.6", generic, "high"),
+            row("claude-fable-5-2", "Claude Fable 5.2", generic, "high"),
+            row("claude-haiku-4-5-20251001", "Claude Haiku 4.5", "", ""),
+            row("my-gw-model", "Gateway Pro", "", ""),
+        ]);
+        assert_eq!(effort_arg(Some("claude-opus-5-6"), "xhigh").as_deref(), Some("xhigh"));
+        assert_eq!(effort_arg(Some("claude-opus-4-6"), "xhigh").as_deref(), Some("high"));
+        assert_eq!(effort_arg(Some("claude-opus-4-6"), "max").as_deref(), Some("max"));
+        assert_eq!(effort_arg(Some("claude-haiku-4-5-20251001"), "high"), None);
+        assert_eq!(effort_arg(Some("my-own"), "xhigh").as_deref(), Some("xhigh"));
     }
 }

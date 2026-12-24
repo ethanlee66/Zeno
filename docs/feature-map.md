@@ -45,7 +45,7 @@
   - 提醒铃铛：侧栏/顶栏 `ReminderBell` 查看临期或逾期提醒。
 
 ### 预期行为
-- **队列分层与筛选**：按待交付（awaiting）、进行中（active）、普通待办（todo）组织列表；支持按紧急度（`urgency`）、优先级（`priority`）和工作区（`domain`，单空间模式下自动隐藏）分组；支持关注过滤（逾期/今日/待动作）与 `#tag` 标签过滤。
+- **队列分层与筛选**：按待你接手（全自动待确认交付 + Zeno 处理完/失败的待办；看过也保留，直到完成、延后、继续追问或通过右侧详情顶栏「移回待办」放回常规列表）、Zeno 处理中（running）、待办（合并原进行中与普通待办）三层组织列表；支持按紧急度（`urgency`）、优先级（`priority`）和工作区（`domain`，单空间模式及单个工作区视图下自动隐藏，按工作区/优先级时直接平铺组头不嵌套）分组；支持关注过滤（逾期/今日）与 `#tag` 标签过滤。
 - **行内 Todo 工作台（`TodoWorkbenchPane`）**：宽屏右侧分栏、窄屏抽屉展示选中 Todo 的完整上下文，包含：
   - 来源证据（`SourceEvidence`），点击可拉起 `MessageContextDrawer` 查看同域原消息上下文（`GET /api/message/context`）。
   - 合并提示卡（`MergeHintCard`），仅提示关联提交已合入，不自动关闭待办或外发消息。
@@ -118,6 +118,7 @@
 - **数据源一级化（`SourcesConfigPanel`）**：
   - 支持新增 `feishu`、`wecom`、`github`、`cnb`、`gitlab`、`dingtalk`、`mail` 等连接器，自动探测本机 CLI 与 Keychain 凭据状态（`GET /api/sources/discover`）。
   - 多工作区模式下支持将连接器分配或迁移至指定工作区（在连接的配置弹窗中操作，已保存连接迁移需二次确认），并管理微信路由规则与敏感会话黑名单（`deny_chats` / `mention_only_chats`）。
+  - **微信 AI 智能分类（`WechatAutoClassifyDialog`，纯逻辑在 `autoClassify.ts`）**：微信卡片「隔离工作区分流规则」顶部的「AI 智能分类」按钮（`[data-wechat-auto-classify]`）打开二级弹窗，先说明会发送什么，点「开始分析」才发请求；「参考最近消息」默认关闭。结果分批返回，可「分析下一批」；只默认勾选把握较大的归类和已拉黑规则的清理，拉黑、仅 @我、通用规则和「没有匹配」的清理都要手动勾选。实际去向与所选不同时在该行提示（`[data-auto-classify-conflict]`），连带影响到没选的会话时在底部提示（`[data-auto-classify-collateral]`）。「停止」、关闭弹窗或离开页面会同时停掉后端的 AI 引擎；没应用就关闭，建议过的会话下次会再出现。点「应用到草稿」写入统一草稿，由主人点「保存」落盘。
   - **微信采集插件（`wechat.plugin`）**：微信卡片的「采集插件」标签中拖入插件包（zip）安装：先校验（系统与架构、文件清单与 SHA-256），弹窗显示名称、版本与校验值，点「安装」后才解包并运行 `manifest` + `check`，再显示状态、提示、可复制的命令与插件选项；拖入新包即升级，新版本不可用时保留旧版本；可「重新检测」「卸载」。未安装时不能开启，与本地微信快照互斥，对话工具不能安装或设置它。插件消息经过同一套黑名单、脱敏与分流后写入，ID 为 `wx4:<数字>`；启用后最近会话列表来自插件（`recent_chats_source: "plugin"`），只随同步更新：保存插件设置或点列表的「刷新」会先同步一次微信，列表上会显示上次同步的失败原因。
 - **工作区管理与合并（工作区标签顶部的卡片）**：
   - 新增/编辑工作区时校验 ID 规则与保留字，支持切换 `strict` / `normal` 隔离级别；修改默认工作区或删除工作区均通过 `ConfirmDialog` 二次确认，删除支持 Toast 撤销。
@@ -129,6 +130,9 @@
 - **API 锚点**：
   - `GET /api/config`：返回 `200`，包含 `domains`、`connections`、`collector_schema`、`reserved_ids`、`usage`。
   - `GET /api/rules`：返回 `200`，返回微信路由与隐私规则。
+  - `GET /api/wechat/chats`：返回 `200` 与 `{ok, chats: [{chat_name, chat_type, last_at}], source, plugin}`，供设置页搜索选择会话；不限于最近 14 天，从新到旧，同名只留最新一条，不含没有名称的会话；包含已屏蔽的会话，只给控制台使用。`source` 为 `plugin`、`wxvault3` 或 `null`（没有可用来源，列表为空）。
+  - `POST /api/wechat/routing/suggest`：接收 `{run_id, include_messages, scope, exclude_chats, draft_domains, draft_routing, draft_policy}`，按草稿（工作区、规则、隐私策略）给未归类会话出建议，不写配置，记录用量（`kind: "wechat_route"`）。已保存策略或草稿策略屏蔽的会话都不发送（本地快照会同时比对备注、昵称和微信号；同名会话有一个被屏蔽就都不发送）。返回 `suggestions`、`pattern_suggestions`（`matched_chats` 为会命中的全部未归类会话）、`cleanup`（只在会话列表完整时给出）、`reviewed_chats`、`remaining`、`unanswered` 等；`analyzed_chats` = 建议数 + `kept_default` + `unanswered`。同一数据目录同时只跑一个，新的会取消旧的。错误：`400`（`single_workspace` / `ai_unavailable` / `invalid_draft`，后者写明哪一项无效）、`409`（`cancelled`）、`502`（模型出错或返回无法解析）。
+  - `POST /api/wechat/routing/suggest/cancel`（`{run_id}`）：停止对应的分析并结束 CLI 子进程，返回 `200` 与 `{ok, cancelled}`；先于分析请求到达也有效。
   - `GET /api/wechat/plugin`：返回 `200` 与 `{ok, installed}`（未安装时为 `null`）。
   - `POST /api/wechat/plugin/inspect`（插件包原始字节，`application/octet-stream`）：只校验，不写入、不运行；`POST /api/wechat/plugin/install?sha256=` 安装主人确认过的同一个包；不合格的包返回 `400` 与原因。
   - `POST /api/wechat/plugin/test`（`{options}`）：返回 `200` 与 `{ok, check, error}`，不改变同步状态与断点；`POST /api/wechat/plugin/uninstall`：插件开启时拒绝。

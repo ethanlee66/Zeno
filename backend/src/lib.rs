@@ -88,6 +88,7 @@ pub mod verify;
 pub mod worktrees;
 pub mod wechat_api;
 pub mod wechat_policy;
+pub mod wechat_suggest;
 
 use std::collections::{HashMap, HashSet};
 

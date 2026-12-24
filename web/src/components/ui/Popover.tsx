@@ -4,6 +4,7 @@ import { cn } from "../../utils/cn";
 
 export const Popover = RadixPopover.Root;
 export const PopoverTrigger = RadixPopover.Trigger;
+export const PopoverAnchor = RadixPopover.Anchor;
 
 export function PopoverContent({ className, align = "end", sideOffset = 6, children, ...rest }: ComponentPropsWithoutRef<typeof RadixPopover.Content>) {
   return (

@@ -11,17 +11,43 @@ interface SeenStore {
 type TodoRef = Pick<TodoItem, "domain" | "id">;
 
 const STORAGE_KEY = "zeno.todo.replySeen";
+const DISMISSED_KEY = "zeno.todo.handoffDismissed";
 const MAX_ENTRIES = 300;
 const keyOf = (t: TodoRef) => `${t.domain}:${t.id}`;
+
+interface DismissedStore {
+  /** Maps `domain:id` to the dismissed finished-turn token + dismiss time for LRU capping. */
+  items: Record<string, { token: string; at: number }>;
+}
+
+interface Snapshot {
+  seen: SeenStore;
+  dismissed: DismissedStore;
+}
 
 function readStored(): SeenStore | null {
   const raw = readJsonStorage<Partial<SeenStore> | null>(STORAGE_KEY, null);
   return raw && typeof raw.base === "number" && raw.seen && typeof raw.seen === "object" ? { base: raw.base, seen: raw.seen } : null;
 }
 
+function readDismissed(): DismissedStore {
+  const raw = readJsonStorage<Partial<DismissedStore> | null>(DISMISSED_KEY, null);
+  const items: Record<string, { token: string; at: number }> = {};
+  if (raw && raw.items && typeof raw.items === "object") {
+    for (const [k, v] of Object.entries(raw.items)) {
+      if (v && typeof v === "object" && typeof v.token === "string" && typeof v.at === "number") {
+        items[k] = { token: v.token, at: v.at };
+      }
+    }
+  }
+  return { items };
+}
+
 let store: SeenStore | null = null;
+let dismissedStore: DismissedStore | null = null;
+let snap: Snapshot | null = null;
 const listeners = new Set<() => void>();
-const notify = () => { for (const l of Array.from(listeners)) l(); };
+const notify = () => { snap = null; for (const l of Array.from(listeners)) l(); };
 
 function current(): SeenStore {
   if (!store) {
@@ -34,10 +60,24 @@ function current(): SeenStore {
   return store;
 }
 
+function currentDismissed(): DismissedStore {
+  if (!dismissedStore) dismissedStore = readDismissed();
+  return dismissedStore;
+}
+
+function snapshot(): Snapshot {
+  if (!snap) snap = { seen: current(), dismissed: currentDismissed() };
+  return snap;
+}
+
 function onStorage(e: StorageEvent) {
-  if (e.key !== STORAGE_KEY) return;
-  store = readStored() ?? store;
-  notify();
+  if (e.key === STORAGE_KEY) {
+    store = readStored() ?? store;
+    notify();
+  } else if (e.key === DISMISSED_KEY) {
+    dismissedStore = readDismissed();
+    notify();
+  }
 }
 
 function subscribe(fn: () => void): () => void {
@@ -74,8 +114,69 @@ export function markReplySeen(t: TodoRef, wb?: TodoWorkbenchSummary | null): voi
   notify();
 }
 
-/** Changes whenever something was marked as seen; use it as a dependency of `hasUnseenReply` results. */
-export const useReplySeen = (): unknown => useSyncExternalStore(subscribe, current);
+const pageStart = Date.now();
+const announced = new Map<string, number>();
+
+/** A reply that finished while this page was open and whose arrival was not shown on its row yet. */
+export function isFreshReply(t: TodoRef, wb?: TodoWorkbenchSummary | null): boolean {
+  const at = replyFinishedAt(wb);
+  if (at === null || at <= Math.max(pageStart, announced.get(keyOf(t)) ?? 0)) return false;
+  return !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+export function markReplyAnnounced(t: TodoRef, wb?: TodoWorkbenchSummary | null): void {
+  const at = replyFinishedAt(wb);
+  if (at === null) return;
+  announced.set(keyOf(t), at);
+  store = { ...current() };
+  notify();
+}
+
+/** Token for a finished or failed agent turn so moving it back to to-dos only hides that turn;
+ *  a newer turn (new finished_at, new proposal_id, or changed status) brings it back into "Your turn". */
+function finishedTurnToken(wb?: TodoWorkbenchSummary | null): string | null {
+  if (!wb) return null;
+  if (wb.finished_at) return `t:${wb.finished_at}`;
+  if (wb.proposal_id) return `p:${wb.proposal_id}:${wb.session_status ?? wb.proposal_status ?? ""}`;
+  return null;
+}
+
+export function isHandoffDismissed(t: TodoRef, wb?: TodoWorkbenchSummary | null): boolean {
+  const token = finishedTurnToken(wb);
+  if (!token) return false;
+  return currentDismissed().items[keyOf(t)]?.token === token;
+}
+
+/** Moves a finished/failed to-do out of "Your turn" back into regular to-dos until a newer turn settles.
+ *  Returns the previously stored token (or null) so the caller can undo cleanly. */
+export function dismissHandoff(t: TodoRef, wb?: TodoWorkbenchSummary | null): string | null {
+  const token = finishedTurnToken(wb);
+  const k = keyOf(t);
+  const latest = readDismissed();
+  const prev = latest.items[k]?.token ?? null;
+  if (!token) return prev;
+  markReplySeen(t, wb);
+  const nextItems = { ...latest.items, [k]: { token, at: Date.now() } };
+  const trimmed = Object.entries(nextItems).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_ENTRIES);
+  dismissedStore = { items: Object.fromEntries(trimmed) };
+  writeJsonStorage(DISMISSED_KEY, dismissedStore);
+  notify();
+  return prev;
+}
+
+export function restoreHandoff(t: TodoRef, prevToken: string | null): void {
+  const k = keyOf(t);
+  const latest = readDismissed();
+  const nextItems = { ...latest.items };
+  if (prevToken) nextItems[k] = { token: prevToken, at: Date.now() };
+  else delete nextItems[k];
+  dismissedStore = { items: nextItems };
+  writeJsonStorage(DISMISSED_KEY, dismissedStore);
+  notify();
+}
+
+/** Changes whenever something was marked as seen, announced, or moved back to to-dos. */
+export const useReplySeen = (): unknown => useSyncExternalStore(subscribe, snapshot);
 
 function subscribeVisibility(fn: () => void): () => void {
   document.addEventListener("visibilitychange", fn);

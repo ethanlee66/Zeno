@@ -3,12 +3,15 @@ import type { BucketsConfig, DomainId, RulesPolicy } from "../types";
 import { tr } from "../i18n";
 import { cloneJson } from "./common";
 
-export function matchPattern(pattern: string, text: string): boolean {
+/** A pattern prepared for checking many texts; `lower` is the text in lower case. */
+export function patternMatcher(pattern: string): (text: string, lower: string) => boolean {
   const pat = pattern.trim();
-  if (!pat) return false;
-  if (pat.startsWith("re:")) { try { return new RegExp(pat.slice(3), "i").test(text); } catch { return false; } }
-  return text.toLowerCase().includes(pat.toLowerCase());
+  if (!pat) return () => false;
+  if (pat.startsWith("re:")) { try { const re = new RegExp(pat.slice(3), "i"); return (text) => re.test(text); } catch { return () => false; } }
+  const needle = pat.toLowerCase();
+  return (_text, lower) => lower.includes(needle);
 }
+export const matchPattern = (pattern: string, text: string): boolean => patternMatcher(pattern)(text, text.toLowerCase());
 
 export const isRegexPattern = (pattern: string): boolean => pattern.trim().startsWith("re:");
 

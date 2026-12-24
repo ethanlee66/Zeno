@@ -16,7 +16,6 @@ const misc = {
     emptyTab: "No models listed for this provider",
     favoritesCount: (n: number) => `Favorites (${n})`,
     favorites: "Favorites",
-    favoriteModels: "Favorite models",
     clearSearch: "Clear search",
     noMatch: "No matching models",
     noFavorites: "No favorite models yet",

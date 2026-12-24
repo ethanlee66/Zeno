@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { KeyRound, RefreshCw } from "lucide-react";
 import {
-  completeFeishuAuth, getFeishuInitStatus, getSourceKeychainStatus, importGitCredential, importGithubFromGh,
+  ApiError, completeFeishuAuth, getFeishuInitStatus, getSourceKeychainStatus, importGitCredential, importGithubFromGh,
   pollGithubDeviceFlow, saveSourceKeychainToken, startFeishuAuth, startFeishuInit, startGithubDeviceFlow,
   type LarkProfileInfo,
 } from "../../api";
@@ -190,7 +190,7 @@ export function CollectorAuthBanner({ collectorType, label, keychainSupported, g
       }, sec * 1000);
     };
     poll(Math.max(res.interval || 5, 5));
-  }, tk.deviceStartFailed, (msg) => { if (msg.includes("Client ID")) setShowDeviceInput(true); });
+  }, tk.deviceStartFailed, (_msg, err) => { if (err instanceof ApiError && (err.data as { code?: string } | null)?.code === "client_id_required") setShowDeviceInput(true); });
 
   if (configured === true && !editing) {
     return (

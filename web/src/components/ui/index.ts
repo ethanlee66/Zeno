@@ -9,10 +9,12 @@ export { Calendar, TimePicker, type CalendarProps, type TimePickerProps } from "
 export { Dialog, DialogContent, DialogDescription, DialogTitle, SheetContent, type DialogContentProps, type SheetContentProps } from "./Dialog";
 export { Input, Textarea, type InputProps, type TextareaProps } from "./Input";
 export { Kbd } from "./Kbd";
-export { Popover, PopoverContent, PopoverTrigger } from "./Popover";
+export { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "./Popover";
 export { ResizeHandle, useResizableWidth, type ResizeHandleProps, type UseResizableWidthOptions } from "./ResizeHandle";
+export { RunningSpinner } from "./RunningSpinner";
 export { SegmentedControl, type SegmentedControlProps, type SegmentedOption } from "./SegmentedControl";
 export { Select, type SelectOption, type SelectProps } from "./Select";
 export { Skeleton } from "./Skeleton";
 export { Switch, type SwitchProps } from "./Switch";
 export { Tooltip, TooltipProvider, type TooltipProps } from "./Tooltip";
+export { UnseenDot } from "./UnseenDot";

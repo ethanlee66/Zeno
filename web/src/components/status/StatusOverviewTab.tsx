@@ -138,10 +138,10 @@ export function StatusOverviewTab({
         onToast(ts.restartDone(daemon.title));
         await onReload();
       } else {
-        onToast(res.error || ts.restartFailed);
+        onToast(res.error || ts.restartFailed, { tone: "error" });
       }
     } catch (err) {
-      onToast(errMsg(err, ts.restartFailed));
+      onToast(errMsg(err, ts.restartFailed), { tone: "error" });
     } finally {
       setRestartingKey(null);
     }

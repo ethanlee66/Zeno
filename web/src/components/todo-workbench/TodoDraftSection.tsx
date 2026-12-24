@@ -100,7 +100,7 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
   }, []);
 
   const saveFailedRef = useRef<(err: unknown) => void>(() => {});
-  saveFailedRef.current = (err) => onToast?.(errMsg(err, td.saveFailed));
+  saveFailedRef.current = (err) => onToast?.(errMsg(err, td.saveFailed), { tone: "error" });
 
   useEffect(() => {
     setDraft(null);
@@ -148,7 +148,7 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
     if (!draft) return null;
     if (!dirty) return draft;
     if (!text.trim()) {
-      onToast?.(td.emptyText);
+      onToast?.(td.emptyText, { tone: "error" });
       return null;
     }
     const saved = await saveText(draft.id, text);
@@ -165,7 +165,7 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
       await navigator.clipboard.writeText(text);
     } catch {
       setBusy(null);
-      onToast?.(td.copyFailed);
+      onToast?.(td.copyFailed, { tone: "error" });
       return false;
     }
     try {
@@ -185,7 +185,7 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
       }
       return true;
     } catch (err) {
-      onToast?.(errMsg(err, td.saveFailed));
+      onToast?.(errMsg(err, td.saveFailed), { tone: "error" });
       return false;
     } finally {
       setBusy(null);
@@ -258,7 +258,7 @@ export const TodoDraftSection = forwardRef<TodoDraftSectionHandle, TodoDraftSect
       }
       onChanged?.();
     } catch (err) {
-      onToast?.(errMsg(err, td.discardFailed));
+      onToast?.(errMsg(err, td.discardFailed), { tone: "error" });
     } finally {
       setBusy(null);
     }

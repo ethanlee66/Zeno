@@ -1,10 +1,12 @@
 import { useMemo } from "react";
 import {
-  AlertCircle, Check, Eye, FileText, Image as ImageIcon, Loader2, RefreshCw, X,
+  AlertCircle, Check, Eye, RefreshCw,
 } from "lucide-react";
+import { buildFileRawUrl } from "../../api";
 import { useT } from "../../i18n";
 import type { AttachmentNote, DomainId, TaskInputRef } from "../../types";
 import { filePreviewBus, targetFromTaskInput, type FilePreviewItem } from "../../utils/filePreviewBus";
+import { AttachmentTile } from "../AttachmentTile";
 import { Tooltip } from "../ui";
 
 export interface TodoComposerAttachment {
@@ -31,6 +33,16 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function attachmentDetail(size: number, badge?: string): string {
+  return [formatBytes(size), badge].filter(Boolean).join(" · ");
+}
+
+/** Thumbnail source of an image attachment: the local copy, else the stored file. */
+export function thumbUrlOf(item: FilePreviewItem): string | undefined {
+  if (!(item.isImage ?? isImageFileName(item.name))) return undefined;
+  return item.localPreviewUrl ?? (item.target && buildFileRawUrl(item.target, true));
 }
 
 function sameWechatFileName(a: string, b: string): boolean {
@@ -106,62 +118,21 @@ export function TodoAttachmentStrip({
   return (
     <div className="space-y-1.5 border-b border-stone-200/60 px-3.5 pt-2.5 pb-2">
       {items.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {items.map((item, idx) => {
-            const sizeText = formatBytes(item.size);
-            return (
-              <div
-                key={item.key}
-                className="group inline-flex max-w-[268px] items-center rounded-lg bg-inset text-xs text-ink transition hover:bg-hover-2"
-              >
-                <Tooltip content={tw.previewAttachment(item.name)}>
-                  <button
-                    type="button"
-                    onClick={() => filePreviewBus.open({ items: previewItems, index: idx })}
-                    aria-label={tw.previewAttachment(item.name)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-l-lg py-1 pr-1.5 pl-2 text-left focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
-                  >
-                    {item.status === "uploading" ? (
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-3" aria-hidden="true" />
-                    ) : item.previewUrl ? (
-                      <img
-                        src={item.previewUrl}
-                        alt={item.name}
-                        className="size-5 shrink-0 rounded object-cover"
-                      />
-                    ) : item.isImage ? (
-                      <ImageIcon className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
-                    ) : (
-                      <FileText className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
-                    )}
-                    <span className="truncate font-normal" title={item.name}>
-                      {item.name}
-                    </span>
-                    {sizeText && (
-                      <span className="shrink-0 font-mono text-2xs tabular-nums text-ink-3">{sizeText}</span>
-                    )}
-                    {item.auto && (
-                      <span className="shrink-0 rounded bg-hover-2 px-1 py-0.5 text-2xs text-ink-3 group-hover:bg-surface/80">
-                        {tw.sourceBadgeAuto}
-                      </span>
-                    )}
-                  </button>
-                </Tooltip>
-                {!disabled && (
-                  <Tooltip content={tw.removeAttachment(item.name)}>
-                    <button
-                      type="button"
-                      onClick={() => onRemove(item.key)}
-                      aria-label={tw.removeAttachment(item.name)}
-                      className="mr-1 flex size-4 shrink-0 items-center justify-center rounded text-ink-3 transition hover:bg-surface hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
-                    >
-                      <X className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  </Tooltip>
-                )}
-              </div>
-            );
-          })}
+        // Three rows; the edge of a fourth shows that the list scrolls.
+        <div className="flex max-h-60 flex-wrap gap-2 overflow-y-auto">
+          {items.map((item, idx) => (
+            <AttachmentTile
+              key={item.key}
+              name={item.name}
+              detail={attachmentDetail(item.size, previewItems[idx].badge)}
+              imageUrl={thumbUrlOf(previewItems[idx])}
+              busy={item.status === "uploading"}
+              openLabel={tw.previewAttachment(item.name)}
+              onOpen={() => filePreviewBus.open({ items: previewItems, index: idx })}
+              removeLabel={tw.removeAttachment(item.name)}
+              onRemove={disabled ? undefined : () => onRemove(item.key)}
+            />
+          ))}
         </div>
       )}
 

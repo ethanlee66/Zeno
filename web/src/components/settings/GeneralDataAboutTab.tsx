@@ -84,7 +84,7 @@ export function GeneralDataAboutTab({
         onToast(td.exportDone(filename));
       }
     } catch (err) {
-      onToast(errMsg(err, td.exportFailed));
+      onToast(errMsg(err, td.exportFailed), { tone: "error" });
     } finally {
       setExporting(null);
     }

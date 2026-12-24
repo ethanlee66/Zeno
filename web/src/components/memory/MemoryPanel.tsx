@@ -70,7 +70,7 @@ export function MemoryPanel({ habits, onHabitsChanged, onToast }: {
   const load = useCallback(async () => {
     setLoading(true);
     try { setData(await fetchMemoryFacts(scope, showArchived)); }
-    catch (err) { onToast(errMsg(err, tp.loadFailed)); setData(null); }
+    catch (err) { onToast(errMsg(err, tp.loadFailed), { tone: "error" }); setData(null); }
     finally { setLoading(false); }
   }, [scope, showArchived, onToast, tp]);
 
@@ -154,7 +154,7 @@ export function MemoryPanel({ habits, onHabitsChanged, onToast }: {
       const domain = isGlobal ? "all" : scope;
       const res = await searchHistoryIndex({ domain, q, channel: overrideChannel ?? historyChannel, limit: 20 });
       setHistoryHits(res.hits ?? []);
-    } catch (err) { onToast(errMsg(err, tp.historyFailed)); }
+    } catch (err) { onToast(errMsg(err, tp.historyFailed), { tone: "error" }); }
     finally { setSearchingHistory(false); }
   }
 
@@ -163,10 +163,10 @@ export function MemoryPanel({ habits, onHabitsChanged, onToast }: {
     setBusy(key);
     try {
       const res = await editMemory({ scope, ...req });
-      onToast(res.warnings?.length ? tp.withWarnings(done, res.warnings) : done);
+      onToast(res.warnings?.length ? tp.withWarnings(done, res.warnings) : done, res.warnings?.length ? { tone: "warning" } : undefined);
       await load();
       return true;
-    } catch (err) { onToast(errMsg(err, tp.writeFailed)); return false; }
+    } catch (err) { onToast(errMsg(err, tp.writeFailed), { tone: "error" }); return false; }
     finally { setBusy(null); }
   }
 
@@ -201,7 +201,7 @@ export function MemoryPanel({ habits, onHabitsChanged, onToast }: {
       if (action === "undo") {
         setUndone({ domain: habitDomain, ids: [...(kept?.ids ?? []), h.id], order: listedHabits.map((x) => x.id) });
       }
-    } catch (err) { onToast(errMsg(err, tm.habits.failed)); }
+    } catch (err) { onToast(errMsg(err, tm.habits.failed), { tone: "error" }); }
     finally { await onHabitsChanged(); setBusy(null); }
   }
 

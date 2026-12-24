@@ -69,7 +69,7 @@ export function MemoryEvalCard({ onToast }: { onToast: ToastFn }) {
       // The hit rate is an extra: its failure must not hide the evaluation.
       const [res, cfg, next] = await Promise.all([fetchMemoryEval(), fetchMemoryConfig(), fetchNextInputStats().catch(() => null)]);
       setData(res); setNextStats(next?.domains ?? {}); setMode(cfg.config.dreaming.mode);
-    } catch (err) { onToast(errMsg(err, te.loadFailed)); }
+    } catch (err) { onToast(errMsg(err, te.loadFailed), { tone: "error" }); }
     finally { setLoading(false); }
   }, [onToast, te]);
 
@@ -78,7 +78,7 @@ export function MemoryEvalCard({ onToast }: { onToast: ToastFn }) {
   async function switchToShadow() {
     setSwitching(true);
     try { const res = await saveMemoryConfig({ dreaming: { mode: "shadow" } }); setMode(res.config.dreaming.mode); onToast(te.toShadowDone); }
-    catch (err) { onToast(errMsg(err, te.toShadowFailed)); }
+    catch (err) { onToast(errMsg(err, te.toShadowFailed), { tone: "error" }); }
     finally { setSwitching(false); }
   }
 

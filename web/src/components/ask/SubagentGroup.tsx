@@ -172,7 +172,7 @@ export function SubagentGroup({ spawns, runId, sessionId, onOpenCard, onToast, o
       onToast(t.stopped);
     } catch (err) {
       // It may have started meanwhile (only queued children can be stopped): the refetch shows where it is now.
-      onToast(errMsg(err, t.stopFailed));
+      onToast(errMsg(err, t.stopFailed), { tone: "error" });
     } finally {
       setStopping(null);
       setKick((k) => k + 1);

@@ -105,7 +105,7 @@ export function SaveToObsidianDialog({ open, source, onClose, onToast }: SaveToO
       setSaved(res);
       const extra = res.extra_saved?.length ?? 0;
       onToast?.(extra > 0 ? ts.savedMultiToast(res.path, extra) : ts.savedToast(res.path));
-      if (res.warnings?.length) onToast?.(res.warnings[0]);
+      if (res.warnings?.length) onToast?.(res.warnings[0], { tone: "warning" });
     } catch (err) {
       setError(errMsg(err, ts.saveFailed));
     } finally {

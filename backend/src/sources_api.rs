@@ -555,7 +555,7 @@ fn github_oauth_post(url: &str, form: &[(&str, &str)]) -> Result<(u16, Value)> {
 }
 
 pub fn github_device_start(body: &Value) -> Result<Http> {
-    let client_id = match resolve_github_client_id(body) { Ok(id) => id, Err(e) => return Ok(error(400, e)) };
+    let client_id = match resolve_github_client_id(body) { Ok(id) => id, Err(e) => return Ok(crate::api::error_code(400, "client_id_required", e)) };
     let (status, data) = github_oauth_post("https://github.com/login/device/code", &[("client_id", client_id.as_str()), ("scope", "repo read:user notifications")])?;
     if !(200..300).contains(&status) || !data.get("device_code").is_some_and(util::present) {
         let msg = s(&data["error_description"]);
@@ -568,7 +568,7 @@ pub fn github_device_start(body: &Value) -> Result<Http> {
 }
 
 pub fn github_device_poll(root: &Path, body: &Value) -> Result<Http> {
-    let client_id = match resolve_github_client_id(body) { Ok(id) => id, Err(e) => return Ok(error(400, e)) };
+    let client_id = match resolve_github_client_id(body) { Ok(id) => id, Err(e) => return Ok(crate::api::error_code(400, "client_id_required", e)) };
     let (device_code, service) = (s(&body["device_code"]).trim().to_string(), s(&body["keychain_service"]).trim().to_string());
     if device_code.is_empty() { return Ok(error(400, "缺少 device_code")); }
     if !fast::is_valid_keychain_service(&service) { return Ok(error(400, "keychain_service 格式无效")); }
@@ -940,5 +940,13 @@ mod tests {
         assert_eq!(lark_cmd("default", &["auth", "status"]), vec!["lark-cli", "auth", "status"]);
         assert_eq!(lark_cmd("work", &["auth", "status"]), vec!["lark-cli", "--profile", "work", "auth", "status"]);
         assert_eq!(extract_first_url("\x1b[36mOpen https://accounts.feishu.cn/app/init?code=abc123\x1b[0m to continue"), Some("https://accounts.feishu.cn/app/init?code=abc123".into()));
+    }
+
+    #[test]
+    fn github_device_start_returns_structured_code_without_client_id() {
+        if default_github_client_id().is_none() {
+            let (status, body) = github_device_start(&json!({})).unwrap();
+            assert_eq!((status, s(&body["code"]).as_str()), (400, "client_id_required"), "{body}");
+        }
     }
 }

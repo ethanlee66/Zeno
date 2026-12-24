@@ -89,11 +89,11 @@ export function ObsidianConfigCard({ onToast, only }: { onToast: ToastFn; only?:
       setStatus(res.status ?? {});
       if (res.discovered_vaults) setDiscovered(res.discovered_vaults);
       onToast(tn.saveSuccess);
-      if (res.export_warnings?.length) onToast(res.export_warnings[0]);
+      if (res.export_warnings?.length) onToast(res.export_warnings[0], { tone: "warning" });
     } catch (err) {
       const msg = errMsg(err, tn.saveFailed);
       setError(msg);
-      onToast(msg);
+      onToast(msg, { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -105,14 +105,14 @@ export function ObsidianConfigCard({ onToast, only }: { onToast: ToastFn; only?:
     try {
       const res = await pickLocalDirectory(tn.fields.pickPrompt(label), currentPath.trim() || undefined);
       if (!res.ok) {
-        onToast(res.error || tn.fields.pickFailed);
+        onToast(res.error || tn.fields.pickFailed, { tone: "error" });
         return;
       }
       if (!res.canceled && res.path) {
         updateDomain(domainId, { root_dir: res.path, enabled: true });
       }
     } catch (err) {
-      onToast(errMsg(err, tn.fields.pickFailed));
+      onToast(errMsg(err, tn.fields.pickFailed), { tone: "error" });
     } finally {
       setPickingDomain(null);
     }
@@ -127,7 +127,7 @@ export function ObsidianConfigCard({ onToast, only }: { onToast: ToastFn; only?:
       onToast(tn.exportDone(count));
       await load();
     } catch (err) {
-      onToast(errMsg(err, tn.exportFailed));
+      onToast(errMsg(err, tn.exportFailed), { tone: "error" });
     } finally {
       setExportingDomain(null);
     }

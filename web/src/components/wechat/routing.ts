@@ -7,10 +7,11 @@ import { classifyLocal, isRegexPattern, normalizeBuckets, type LocalClassify } f
 export interface RoutingRules { buckets: BucketsConfig; policy: RulesPolicy; registry: DomainRegistry; }
 export interface RoutingChange { chat: string; from: string; to: string; }
 
-const outcome = (r: LocalClassify, reg: DomainRegistry) => {
-  if (r.denied && !r.mentionOnly) return { key: "deny", label: tr().wechat.routing.denied };
+/** Where a chat ends up, as a comparable key and a label. A chat that is not collected has no workspace. */
+export const outcomeInfo = (r: Pick<LocalClassify, "domain" | "ignored" | "mentionOnly">, reg: DomainRegistry) => {
+  if (r.ignored) return { key: "deny", label: tr().wechat.routing.denied };
   const label = reg.labelOf(r.domain);
-  return r.denied ? { key: `mention:${r.domain}`, label: tr().wechat.routing.mentionOnly(label) } : { key: `dom:${r.domain}`, label };
+  return r.mentionOnly ? { key: `mention:${r.domain}`, label: tr().wechat.routing.mentionOnly(label) } : { key: `dom:${r.domain}`, label };
 };
 
 export function routingChanges(recentChats: string[], saved: RoutingRules, draft: RoutingRules): RoutingChange[] {
@@ -22,12 +23,17 @@ export function routingChanges(recentChats: string[], saved: RoutingRules, draft
   [...saved.policy.deny_chats, ...draft.policy.deny_chats].forEach(add);
   const out: RoutingChange[] = [];
   for (const chat of names.values()) {
-    const before = outcome(classifyLocal(savedN, chat, saved.registry, "", saved.policy), saved.registry);
-    const after = outcome(classifyLocal(draftN, chat, draft.registry, "", draft.policy), draft.registry);
+    const before = outcomeInfo(classifyLocal(savedN, chat, saved.registry, "", saved.policy), saved.registry);
+    const after = outcomeInfo(classifyLocal(draftN, chat, draft.registry, "", draft.policy), draft.registry);
     if (before.key !== after.key) out.push({ chat, from: before.label, to: after.label });
   }
   return out;
 }
+
+/** Chat names and keywords that differ only in case or outer spaces count as the same entry. */
+export const chatKey = (name: string): string => name.trim().toLowerCase();
+/** The same for any pattern: regexes keep their case (`\d` is not `\D`). */
+export const patternKey = (pattern: string): string => (isRegexPattern(pattern) ? pattern.trim() : chatKey(pattern));
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 export function getPath(obj: WechatConfig, key: string): unknown {

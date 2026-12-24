@@ -112,8 +112,10 @@ pub(super) fn saved_default_models(root: &Path, runner_id: &str) -> Vec<String> 
 
 /// Starts filling the model caches at server start.
 pub fn warm(root: &Path) {
-    let lists: [(Result<PathBuf>, &'static ModelList); 2] = [
-        (super::agy::find_binary(root), &super::agy::MODELS), (super::codex::find_binary(root), &super::codex::MODELS),
+    let lists: [(Result<PathBuf>, &'static ModelList); 3] = [
+        (super::agy::find_binary(root), &super::agy::MODELS),
+        (super::codex::find_binary(root), &super::codex::MODELS),
+        (super::claude::find_binary(root), &super::claude::MODELS),
     ];
     for (bin, list) in lists { if let Ok(bin) = bin { list.discover(root, &bin); } }
 }

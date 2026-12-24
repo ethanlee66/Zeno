@@ -342,7 +342,7 @@ export function useAgentSession({
       const picked = await pickLocalDirectory(tw.pickCustomDirPrompt, defaultPath);
       if (entityKeyRef.current !== key) return;
       if (!picked.ok) {
-        onToast?.(picked.error || tw.pickCustomDirFailed);
+        onToast?.(picked.error || tw.pickCustomDirFailed, { tone: "error" });
         return;
       }
       if (picked.canceled || !picked.path) return;
@@ -360,7 +360,7 @@ export function useAgentSession({
         setUseWorktree(repo.is_git);
       }
     } catch (err) {
-      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.pickCustomDirFailed));
+      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.pickCustomDirFailed), { tone: "error" });
     } finally {
       if (entityKeyRef.current === key) setPickingDir(false);
     }
@@ -429,7 +429,7 @@ export function useAgentSession({
       onChanged?.();
       onToast?.(tw.stoppedToast);
     } catch (err) {
-      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.stopFailed));
+      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.stopFailed), { tone: "error" });
     } finally {
       if (entityKeyRef.current === key) setStopping(false);
     }
@@ -453,7 +453,7 @@ export function useAgentSession({
       if (recallToInput) requestAnimationFrame(() => inputRef.current?.focus());
     } catch (err) {
       if (entityKeyRef.current === key) {
-        onToast?.(errMsg(err, tw.sendFailed));
+        onToast?.(errMsg(err, tw.sendFailed), { tone: "error" });
         void reloadQueue();
       }
     } finally {
@@ -474,7 +474,7 @@ export function useAgentSession({
         applyDispatchedProposal(res.result.proposal, mode, res.result.todo_moved);
       }
     } catch (err) {
-      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.sendFailed));
+      if (entityKeyRef.current === key) onToast?.(errMsg(err, tw.sendFailed), { tone: "error" });
     } finally {
       if (entityKeyRef.current === key) setResumingQueue(false);
     }
@@ -535,11 +535,11 @@ export function useAgentSession({
         onToast?.(ww.code === "cross_strict" ? tw.crossWorkspaceRepo(todoLabel, repoLabel)
           : ww.code === "pool_to_strict" ? tw.poolRepoInWorkspace(todoLabel, repoLabel)
           : ww.code === "owner_unknown" ? tw.unknownRepoWorkspace
-          : tw.ambiguousRepoWorkspace);
+          : tw.ambiguousRepoWorkspace, { tone: "warning" });
       }
     } catch (err) {
       // The text and attachments are still in this to-do's draft, also when another one is open by now.
-      onToast?.(errMsg(err, tw.sendFailed));
+      onToast?.(errMsg(err, tw.sendFailed), { tone: "error" });
     } finally {
       updateComposerDraft(key, () => ({ sending: false }));
     }

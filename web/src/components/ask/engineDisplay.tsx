@@ -16,36 +16,39 @@ export function engineSupportsLiveSteer(
   return effective.engine === "fast_brain" || (effective.engine === "local_cli" && effective.provider === "claude");
 }
 
-/** `zh` is the localized one-word description (field name kept for existing callers). */
-export interface EffortDisplay { id: string; label: string; shortLabel?: string; zh: string; dotColor: string; glowColor: string; }
+/** `zh` is the localized one-word description (field name kept for existing callers); `level` runs from 0 (none) over 1 (low) to 5 (max) and 6 (beyond). */
+export interface EffortDisplay { id: string; label: string; shortLabel?: string; zh: string; level: number; }
 export interface AccessBoundaryInfo { shortLabel: string; detail: string; tone: "sandbox" | "approval" | "readonly" | "fast" | "full_access"; }
 interface ModelLabelEntry { display: string; short: string; }
 
-const EFFORT_ROWS: Array<[string, string, string, string, string]> = [
-  ["none", "None", "None", "#78716c", "rgba(120, 113, 108, 0.4)"],
-  ["off", "Off", "Off", "#78716c", "rgba(120, 113, 108, 0.4)"],
-  ["minimal", "Minimal", "Min", "#a8a29e", "rgba(168, 162, 158, 0.45)"],
-  ["low", "Low", "Low", "#94a3b8", "rgba(148, 163, 184, 0.45)"],
-  ["medium", "Medium", "Med", "#38bdf8", "rgba(56, 189, 248, 0.55)"],
-  ["high", "High", "High", "#6366f1", "rgba(99, 102, 241, 0.6)"],
-  ["xhigh", "Extra", "Extra", "#a78bfa", "rgba(167, 139, 250, 0.65)"],
-  ["extra-high", "Extra", "Extra", "#a78bfa", "rgba(167, 139, 250, 0.65)"],
-  ["max", "Max", "Max", "#f59e0b", "rgba(245, 158, 11, 0.72)"],
-  ["ultra", "Ultra", "Ultra", "#fb923c", "rgba(251, 146, 60, 0.72)"],
-  ["ultracode", "Ultracode", "UCode", "#f97316", "rgba(249, 115, 22, 0.72)"],
-  ["ultrathink", "Ultrathink", "UThink", "#ec4899", "rgba(236, 72, 153, 0.72)"],
+const EFFORT_ROWS: Array<[string, string, string, number]> = [
+  ["none", "None", "None", 0],
+  ["off", "Off", "Off", 0],
+  ["minimal", "Minimal", "Min", 0.5],
+  ["low", "Low", "Low", 1],
+  ["medium", "Medium", "Med", 2],
+  ["high", "High", "High", 3],
+  ["xhigh", "Extra", "Extra", 4],
+  ["extra-high", "Extra", "Extra", 4],
+  ["max", "Max", "Max", 5],
+  ["ultra", "Ultra", "Ultra", 6],
+  ["ultracode", "Ultracode", "UCode", 6],
+  ["ultrathink", "Ultrathink", "UThink", 6],
 ];
 
-export const EFFORT_DISPLAY: Record<string, Omit<EffortDisplay, "zh">> = Object.fromEntries(
-  EFFORT_ROWS.map(([id, label, shortLabel, dotColor, glowColor]) => [id, { id, label, shortLabel, dotColor, glowColor }]),
+const EFFORT_DISPLAY: Record<string, Omit<EffortDisplay, "zh">> = Object.fromEntries(
+  EFFORT_ROWS.map(([id, label, shortLabel, level]) => [id, { id, label, shortLabel, level }]),
 );
 
 export const getEffortDisplay = (effort: string): EffortDisplay => {
   const key = effort.trim().toLowerCase(), t = tr().ask.engine;
   const row = EFFORT_DISPLAY[key];
   if (row) return { ...row, zh: t.effortDesc[key] ?? key };
-  return { id: key, label: key ? key[0].toUpperCase() + key.slice(1) : t.default, zh: effort || t.default, dotColor: "#6366f1", glowColor: "rgba(99, 102, 241, 0.5)" };
+  return { id: key, label: key ? key[0].toUpperCase() + key.slice(1) : t.default, zh: effort || t.default, level: 3 };
 };
+
+/** How far an effort opens the aperture: 0 at low, 1 at max, closed (below 0) without reasoning. */
+export const effortDepth = (effort: string) => (effort ? Math.min(1.12, (getEffortDisplay(effort).level - 1) / 4) : -0.25);
 
 const KNOWN_MODEL_ROWS: Array<[string, string, string]> = [
   ["gemini-4-neon-medium", "Gemini 4 Neon", "4 Neon"], ["gemini-4-neon", "Gemini 4 Neon", "4 Neon"],
@@ -68,8 +71,8 @@ function formatDynamicSlug(raw: string): ModelLabelEntry {
   const cleaned = raw.replace(/-(?:low|medium|high|xhigh|max)$/i, "");
   const orch = cleaned.match(/^gemini-pro-orchestrator-(.+)$/i);
   if (orch) { const l = `Orchestrator (${cap(orch[1])})`; return { display: l, short: l }; }
-  const claude = cleaned.match(/^claude-(opus|sonnet|haiku)-(\d+)-(\d+)(?:-.+)?$/i);
-  if (claude) { const f = cap(claude[1].toLowerCase()), v = `${claude[2]}.${claude[3]}`; return { display: `Claude ${f} ${v}`, short: `${f} ${v}` }; }
+  const claude = cleaned.match(/^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?(?:-.+)?$/i);
+  if (claude) { const f = cap(claude[1].toLowerCase()), v = claude[3] ? `${claude[2]}.${claude[3]}` : claude[2]; return { display: `Claude ${f} ${v}`, short: `${f} ${v}` }; }
   const gem = cleaned.match(/^gemini-(\d+(?:\.\d+)?)-(.+)$/i);
   if (gem) { const rest = gem[2].split("-").map(cap).join(" "); return { display: `Gemini ${gem[1]} ${rest}`, short: `${gem[1]} ${rest}` }; }
   const named = cleaned.match(/^gemini-([a-z].*)$/i);

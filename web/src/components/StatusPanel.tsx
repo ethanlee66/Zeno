@@ -148,10 +148,10 @@ export function StatusPanel({
         );
         await onReload();
       } else {
-        onToast(res.error || res.stderr || ts.triageFailed);
+        onToast(res.error || res.stderr || ts.triageFailed, { tone: "error" });
       }
     } catch (err) {
-      onToast(errMsg(err, ts.triageError));
+      onToast(errMsg(err, ts.triageError), { tone: "error" });
     } finally {
       setTriaging(false);
     }
@@ -164,7 +164,7 @@ export function StatusPanel({
       setCmdOutput({ title: dryRun ? ts.catchupDryOutput : ts.catchupOutput, text: res.stdout || res.stderr || (res.ok ? ts.done : ts.runFailed) });
       await onReload();
     } catch (err) {
-      onToast(errMsg(err, ts.catchupError));
+      onToast(errMsg(err, ts.catchupError), { tone: "error" });
     } finally {
       setCatchupRunning(false);
     }
@@ -182,10 +182,10 @@ export function StatusPanel({
         onToast(res.busy ? ts.backgroundBusy : meta.done);
         await onReload();
       } else {
-        onToast(res.error || res.stderr || ts.rhythmFailed);
+        onToast(res.error || res.stderr || ts.rhythmFailed, { tone: "error" });
       }
     } catch (err) {
-      onToast(errMsg(err, ts.rhythmError));
+      onToast(errMsg(err, ts.rhythmError), { tone: "error" });
     } finally {
       setJobRunning(null);
     }
@@ -202,10 +202,10 @@ export function StatusPanel({
         onToast(ts.schedulesSaved);
         await onReload();
       } else {
-        onToast(res.error || ts.schedulesSaveFailed);
+        onToast(res.error || ts.schedulesSaveFailed, { tone: "error" });
       }
     } catch (err) {
-      onToast(errMsg(err, ts.schedulesSaveFailed));
+      onToast(errMsg(err, ts.schedulesSaveFailed), { tone: "error" });
     } finally {
       setSavingSchedules(false);
     }
@@ -218,7 +218,7 @@ export function StatusPanel({
       downloadMarkdown(res.filename, res.markdown);
       onToast(ts.logs.bundleDownloaded(res.filename));
     } catch (err) {
-      onToast(errMsg(err, ts.logs.bundleFailed));
+      onToast(errMsg(err, ts.logs.bundleFailed), { tone: "error" });
     } finally {
       setExportingBundle(false);
     }

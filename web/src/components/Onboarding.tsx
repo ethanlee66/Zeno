@@ -245,7 +245,7 @@ export function WelcomePanel({
       if (!res.ok) {
         const msg = apiErrorText(res, tr().onboarding.welcome.saveFailed);
         setFieldErr(msg);
-        onToast?.(msg);
+        onToast?.(msg, { tone: "error" });
         return;
       }
       brainConfigChanged.emit("settings");
@@ -253,7 +253,7 @@ export function WelcomePanel({
     } catch (err) {
       const msg = errMsg(err, tr().onboarding.welcome.saveFailed);
       setFieldErr(msg);
-      onToast?.(msg);
+      onToast?.(msg, { tone: "error" });
     } finally {
       setSaving(false);
     }

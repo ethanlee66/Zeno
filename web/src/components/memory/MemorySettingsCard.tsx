@@ -35,7 +35,7 @@ export function MemorySettingsCard({ onToast }: { onToast: ToastFn }) {
 
   const load = useCallback(async () => {
     try { const f = toForm((await fetchMemoryConfig()).config); setSaved(f); setForm(f); }
-    catch (err) { onToast(errMsg(err, ts.loadFailed)); }
+    catch (err) { onToast(errMsg(err, ts.loadFailed), { tone: "error" }); }
   }, [onToast, ts]);
 
   useEffect(() => { void load(); }, [load]);
@@ -57,7 +57,7 @@ export function MemorySettingsCard({ onToast }: { onToast: ToastFn }) {
       };
       const f = toForm((await saveMemoryConfig(patch)).config);
       setSaved(f); setForm(f); onToast(ts.saved);
-    } catch (err) { onToast(errMsg(err, ts.saveFailed)); }
+    } catch (err) { onToast(errMsg(err, ts.saveFailed), { tone: "error" }); }
     finally { setSaving(false); }
   }
 

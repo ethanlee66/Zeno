@@ -125,7 +125,7 @@ export function useAskQueue({
   const queueMessage = useCallback(async (text: string, items: ReadyAttachment[]): Promise<boolean> => {
     const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
     const giveBack = () => returnToComposer(text, items);
-    if (!queueSupportedRef.current) { onToast(askCtlText().queueUnsupported); giveBack(); return false; }
+    if (!queueSupportedRef.current) { onToast(askCtlText().queueUnsupported, { tone: "error" }); giveBack(); return false; }
     try {
       const { queue: q } = await enqueueChatMessage({
         session_id: targetSid, text, domain: activeDomain,
@@ -135,8 +135,8 @@ export function useAskQueue({
       void refreshSessions();
       return true;
     } catch (err) {
-      if (isMissingRoute(err)) { markQueueUnsupported(); onToast(askCtlText().queueUnsupported); }
-      else onToast(errMsg(err, askCtlText().queueFailed));
+      if (isMissingRoute(err)) { markQueueUnsupported(); onToast(askCtlText().queueUnsupported, { tone: "error" }); }
+      else onToast(errMsg(err, askCtlText().queueFailed), { tone: "error" });
       giveBack();
       return false;
     }
@@ -155,7 +155,7 @@ export function useAskQueue({
       }
       void refreshSessions();
     } catch (err) {
-      onToast(errMsg(err, edit ? askCtlText().editQueuedFailed : askCtlText().deleteQueuedFailed));
+      onToast(errMsg(err, edit ? askCtlText().editQueuedFailed : askCtlText().deleteQueuedFailed), { tone: "error" });
       void refreshQueue(targetSid);
     } finally {
       setQueueAction((cur) => (cur === id ? null : cur));
@@ -173,7 +173,7 @@ export function useAskQueue({
       void pollForDispatch(targetSid);
       void refreshSessions();
     } catch (err) {
-      onToast(errMsg(err, askCtlText().resumeFailed));
+      onToast(errMsg(err, askCtlText().resumeFailed), { tone: "error" });
       void refreshQueue(targetSid);
     } finally {
       setQueueAction((cur) => (cur === "resume" ? null : cur));

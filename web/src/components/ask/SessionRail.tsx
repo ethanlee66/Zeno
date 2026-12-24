@@ -1,4 +1,4 @@
-import { useRef, useState, type ComponentPropsWithRef } from "react";
+import { useRef, useState } from "react";
 import {
   ChevronDown, PanelLeftClose, PanelLeftOpen, Pencil, Pin, Plus, ShieldAlert, Trash2,
 } from "lucide-react";
@@ -8,7 +8,7 @@ import type { ChatSessionSummary } from "../../types";
 import { cn } from "../../utils/cn";
 import { formatStamp } from "../../utils/common";
 import { ZenoLogo } from "../ZenoLogo";
-import { Badge, Button, Input, Popover, PopoverContent, PopoverTrigger, Tooltip } from "../ui";
+import { Badge, Button, Input, Popover, PopoverContent, PopoverTrigger, RunningSpinner, Tooltip } from "../ui";
 import { MAIN_SESSION_ID } from "./useAskZeno";
 
 export interface SessionListProps {
@@ -22,38 +22,6 @@ export interface SessionListProps {
   onDelete: (session: ChatSessionSummary) => void;
   /** Resolves to false (with a toast) when the title was not saved. */
   onRename: (id: string, title: string) => Promise<boolean>;
-}
-
-function RunningSpinner({
-  label, size = "md", className, ...rest
-}: Omit<ComponentPropsWithRef<"span">, "children"> & { label: string; size?: "sm" | "md" }) {
-  return (
-    <span
-      role="status"
-      aria-label={label}
-      className={cn(
-        "inline-flex shrink-0 items-center justify-center text-brand",
-        size === "sm" ? "size-3" : "size-4",
-        className,
-      )}
-      {...rest}
-    >
-      <svg
-        viewBox="0 0 16 16"
-        fill="none"
-        aria-hidden="true"
-        className="size-full animate-spin motion-reduce:animate-none"
-      >
-        <circle cx="8" cy="8" r="5.75" stroke="currentColor" strokeWidth="1.75" className="opacity-20" />
-        <path
-          d="M8 2.25A5.75 5.75 0 0 1 13.75 8"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-        />
-      </svg>
-    </span>
-  );
 }
 
 function SessionStatusIndicator({ running, pendingPermission, unread }: { running?: boolean; pendingPermission?: boolean; unread?: boolean }) {

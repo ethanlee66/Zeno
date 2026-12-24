@@ -6,8 +6,8 @@ import { DOM_CLS, domStyle, isSingleSpace, useDomains, type OpenMessageFn } from
 import type { DomainScope, OverviewResponse, TodoItem } from "../types";
 import { tr, useT } from "../i18n";
 import {
-  buildDone, buildQueue, buildSnoozed, compareActiveEntities, compareOpenTodos,
-  compareTodosByPriority, countQueueOpen, mergeHintFor, SEGMENT_ORDER, todoEntityKey,
+  buildDone, buildQueue, buildSnoozed, compareOpenTodos,
+  compareTodosByPriority, countQueueOpen, mergeHintFor, queueRows, SEGMENT_ORDER, todoEntityKey,
   type Segment, type TodoEntity,
 } from "../utils/cockpit";
 import { SPRING_SNAPPY } from "../utils/motion";
@@ -19,6 +19,7 @@ import {
 import { sameTag, tagCounts } from "../utils/tags";
 import { attentionCounts, snoozePreset, type AttentionKind } from "../utils/todoMeta";
 import { todoKey, useTodoActions, type PatchTodoFn, type ReplaceTodosFn, type ToastFn } from "../utils/useTodoActions";
+import { AttentionFilter } from "./AttentionFilter";
 import { DetailPane } from "./DetailPane";
 import type { AgentSessionHandle } from "./session";
 import type { TodoDraftSectionHandle } from "./todo-workbench/TodoDraftSection";
@@ -72,9 +73,10 @@ export function TodayCockpit({
   const tc = t.cockpit;
   const [singleKeyShortcuts] = useSingleKeyShortcuts();
   const isMac = isMacPlatform(window.zenoDesktop?.platform);
-  // Single-space mode: no domain badges and no "by domain" grouping.
+  // Single-space mode or scoped to one workspace: no "by workspace" grouping.
   const single = isSingleSpace(domains.list);
-  const GROUP_BY_OPTIONS: SelectOption<GroupBy>[] = (single ? (["urgency", "priority"] as const) : (["urgency", "domain", "priority"] as const)).map((g) => ({ value: g, label: tc.groupBy[g] }));
+  const hideDomainGroup = single || domainScope !== "all";
+  const GROUP_BY_OPTIONS: SelectOption<GroupBy>[] = (hideDomainGroup ? (["urgency", "priority"] as const) : (["urgency", "domain", "priority"] as const)).map((g) => ({ value: g, label: tc.groupBy[g] }));
   const [localSegment, setLocalSegment] = useState<Segment>("queue");
   const segment = controlledSegment ?? localSegment;
   const setSegment = useCallback((seg: Segment) => {
@@ -99,7 +101,7 @@ export function TodayCockpit({
     catch { return "urgency"; }
   });
   const rawGroupBy = controlledGroupBy ?? localGroupBy;
-  const groupBy: GroupBy = single && rawGroupBy === "domain" ? "urgency" : rawGroupBy;
+  const groupBy: GroupBy = hideDomainGroup && rawGroupBy === "domain" ? "urgency" : rawGroupBy;
   const setGroupBy = (g: GroupBy) => {
     setLocalGroupBy(g);
     onGroupByChange?.(g);
@@ -125,24 +127,20 @@ export function TodayCockpit({
 
   const now = useMemo(() => new Date(), [data]);
   const workbenches = data.todo_workbenches;
-  const replySeen = useReplySeen();
-  const openKey = attention === "action" ? selectedKey : null;
-  const queue = useMemo(() => buildQueue(data.todos, domainScope, domains.ids, attention, now, workbenches, tag, openKey), [data.todos, domainScope, domains.ids, attention, now, workbenches, tag, openKey, replySeen]);
+  const replyState = useReplySeen(); // re-render: rows reflect seen state and "move back to to-dos"
+  const queue = useMemo(() => buildQueue(data, domainScope, domains.ids, attention, now, tag), [data, domainScope, domains.ids, attention, now, tag, replyState]);
   // Tab counts and the inbox-zero reaction ignore both filters (attention and #tag).
-  const queueUnfiltered = useMemo(() => (attention || tag ? buildQueue(data.todos, domainScope, domains.ids, null, now, workbenches) : queue), [attention, tag, data.todos, domainScope, domains.ids, now, workbenches, queue]);
+  const queueUnfiltered = useMemo(() => (attention || tag ? buildQueue(data, domainScope, domains.ids, null, now) : queue), [attention, tag, data, domainScope, domains.ids, now, queue]);
 
   const att = useMemo(() => {
     const per = domains.scopeIds(domainScope).map((d) => attentionCounts(data.todos[d] ?? [], now));
-    const actionQueue = buildQueue(data.todos, domainScope, domains.ids, "action", now, workbenches);
     return {
       overdue: per.reduce((n, d) => n + d.overdue, 0),
       today: per.reduce((n, d) => n + d.today, 0),
-      action: countQueueOpen(actionQueue),
     };
-  }, [data.todos, domainScope, domains, now, workbenches, replySeen]);
+  }, [data.todos, domainScope, domains, now]);
 
-  const awaitingRows = queue.awaitingRows;
-  const filteredActiveRows = useMemo(() => queue.activeRows.slice().sort((a, b) => compareActiveEntities(a, b, groupBy, domains.ids, now)), [queue.activeRows, groupBy, domains.ids, now]);
+  const { handoffRows, runningRows } = queue;
   const filteredTodoRows = useMemo(() => queue.todoRows.slice().sort((a, b) => (groupBy === "priority" ? compareTodosByPriority : compareOpenTodos)(a.todo, b.todo, now)), [queue.todoRows, groupBy, now]);
 
   const todoGroups = useMemo(() => {
@@ -161,20 +159,20 @@ export function TodayCockpit({
   // Tag pills: the tags of the current segment's list before the tag filter (so picking one never hides the others).
   const tagStats = useMemo(() => {
     const base = segment === "snoozed" ? snoozedAll : segment === "done" ? doneAll
-      : (() => { const q = attention ? buildQueue(data.todos, domainScope, domains.ids, attention, now, workbenches) : queueUnfiltered; return [...q.awaitingRows, ...q.activeRows, ...q.todoRows]; })();
+      : queueRows(attention ? buildQueue(data, domainScope, domains.ids, attention, now) : queueUnfiltered);
     const all = tagCounts(base.map((e) => e.todo));
     const stats = all.slice(0, 8);
     if (tag && !stats.some((x) => sameTag(x.tag, tag))) stats.push(all.find((x) => sameTag(x.tag, tag)) ?? { tag, count: 0 });
     return stats;
-  }, [segment, snoozedAll, doneAll, attention, data.todos, domainScope, domains.ids, now, workbenches, queueUnfiltered, tag]);
+  }, [segment, snoozedAll, doneAll, attention, data, domainScope, domains.ids, now, queueUnfiltered, tag]);
   // Drop a filter whose tag no longer exists anywhere in scope (edited away / todo deleted).
   const tagExists = useMemo(() => !tag || domains.scopeIds(domainScope).some((d) => (data.todos[d] ?? []).some((t) => (t.tags ?? []).some((x) => sameTag(x, tag)))), [tag, data.todos, domainScope, domains]);
   useEffect(() => { if (!tagExists) onClearTag(); }, [tagExists, onClearTag]);
 
   const rows = useMemo<TodoEntity[]>(() =>
     segment === "snoozed" ? snoozedRows : segment === "done" ? doneRows
-      : [...awaitingRows, ...filteredActiveRows, ...todoGroups.flatMap((g) => g.rows)],
-    [segment, awaitingRows, filteredActiveRows, todoGroups, snoozedRows, doneRows]
+      : [...handoffRows, ...runningRows, ...todoGroups.flatMap((g) => g.rows)],
+    [segment, handoffRows, runningRows, todoGroups, snoozedRows, doneRows]
   );
 
   const counts: Record<Segment, number> = {
@@ -349,7 +347,12 @@ export function TodayCockpit({
   const showDomainAll = domainScope === "all" && !single;
   const showDomainOnRow = showDomainAll && !(segment === "queue" && groupBy === "domain");
   const showPriorityOnRow = !(segment === "queue" && groupBy === "priority");
-  const hasTodayQueueItems = awaitingRows.length > 0 || filteredActiveRows.length > 0 || filteredTodoRows.length > 0;
+  const hasTodayQueueItems = countQueueOpen(queue) > 0;
+  const leadingGroups = [
+    { id: "handoff", title: tc.yourTurn, accent: "emerald", rows: handoffRows },
+    { id: "running", title: tc.agentRunning, accent: "violet", rows: runningRows },
+  ] as const;
+  const hasLeadingGroups = handoffRows.length > 0 || runningRows.length > 0;
 
   const renderRow = (e: TodoEntity, opts: { showDomain: boolean; showPriority: boolean; seg?: Segment; layoutPrefix?: string }) => {
     const t = e.todo;
@@ -373,7 +376,7 @@ export function TodayCockpit({
 
   const detail = (
     <DetailPane
-      entity={detailEntity} now={now} data={data} detailRef={detailRef} composerRef={composerRef} draftRef={draftRef}
+      entity={detailEntity} data={data} detailRef={detailRef} composerRef={composerRef} draftRef={draftRef}
       segment={segment}
       busyTodo={detailEntity ? todoActions.busyKey === todoKey(detailEntity.todo) : false}
       canStepPrev={selectedIdx > 0}
@@ -412,13 +415,6 @@ export function TodayCockpit({
               )}
               <span className="shrink-0 text-xs tabular-nums text-stone-400 @max-[22rem]:hidden">{formatMonthDay(now)}</span>
             </div>
-            {(att.overdue > 0 || att.today > 0 || att.action > 0) && segment === "queue" && (
-              <div className="flex shrink-0 items-center gap-1.5">
-                {att.overdue > 0 && <button type="button" onClick={() => onToggleAttention("overdue")} className={`inline-flex h-6 items-center rounded-full px-2 text-xs font-medium tabular-nums transition ${attention === "overdue" ? "bg-rose-600 text-white" : "bg-rose-50 text-rose-700 hover:bg-rose-100"}`}>{tc.overdue(att.overdue)}</button>}
-                {att.today > 0 && <button type="button" onClick={() => onToggleAttention("today")} className={`inline-flex h-6 items-center rounded-full px-2 text-xs font-medium tabular-nums transition ${attention === "today" ? "bg-amber-600 text-white" : "bg-amber-50 text-amber-800 hover:bg-amber-100"}`}>{tc.dueToday(att.today)}</button>}
-                {att.action > 0 && <button type="button" onClick={() => onToggleAttention("action")} className={`inline-flex h-6 items-center rounded-full px-2 text-xs font-medium tabular-nums transition ${attention === "action" ? "bg-brand text-white" : "bg-brand-tint text-brand-ink hover:bg-brand-tint-hover"}`}>{tc.needsAction(att.action)}</button>}
-              </div>
-            )}
             {tagStats.length > 0 && (
               <div className="flex min-w-0 flex-wrap items-center gap-1.5" role="group" aria-label={tc.tagFilterAria}>
                 {tagStats.map(({ tag: tg, count }) => {
@@ -432,11 +428,6 @@ export function TodayCockpit({
                 })}
               </div>
             )}
-            {!renderInlineTabs && attention && segment === "queue" && (
-              <button type="button" onClick={onClearAttention} className="zeno-badge-pop inline-flex h-6 items-center gap-0.5 rounded-full bg-pill px-2.5 text-xs font-medium text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
-                {tc.onlyShowKind(attention)}<X className="h-3 w-3" />
-              </button>
-            )}
             {!renderInlineTabs && tag && (
               <button type="button" onClick={onClearTag} className="zeno-badge-pop inline-flex h-6 max-w-[12rem] items-center gap-0.5 rounded-full bg-pill px-2.5 text-xs font-medium text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
                 <span className="truncate">{tc.onlyShowTag(tag)}</span><X className="h-3 w-3 shrink-0" />
@@ -444,6 +435,7 @@ export function TodayCockpit({
             )}
           </div>
           <div className="flex h-7 shrink-0 items-center gap-0.5">
+            {segment === "queue" && <AttentionFilter counts={att} total={counts.queue} value={attention} onPick={onToggleAttention} onClear={onClearAttention} />}
             <Tooltip content={tc.addTodo} shortcut={shortcutHint("quickAdd", isMac)}><Button variant="ghost" size="icon-sm" onClick={onOpenQuickAdd} aria-label={tc.addTodo} className="text-stone-400"><Plus className="h-3.5 w-3.5" /></Button></Tooltip>
             {segment === "queue" && <Select value={groupBy} onValueChange={setGroupBy} options={GROUP_BY_OPTIONS} aria-label={tc.groupByAria} triggerClassName="h-7 border-transparent bg-transparent px-1.5 text-stone-500 shadow-none hover:border-transparent hover:bg-pill hover:text-stone-900" />}
           </div>
@@ -472,19 +464,10 @@ export function TodayCockpit({
                 );
               })}
             </div>
-            {((attention && segment === "queue") || tag) && (
-              <div className="mb-1 flex min-w-0 items-center gap-1.5">
-                {attention && segment === "queue" && (
-                  <button type="button" onClick={onClearAttention} className="zeno-badge-pop inline-flex items-center gap-0.5 rounded-full bg-pill px-2.5 py-0.5 text-xs font-medium leading-4 text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
-                    {tc.onlyShowKind(attention)}<X className="h-3 w-3" />
-                  </button>
-                )}
-                {tag && (
-                  <button type="button" onClick={onClearTag} className="zeno-badge-pop inline-flex max-w-[12rem] items-center gap-0.5 rounded-full bg-pill px-2.5 py-0.5 text-xs font-medium leading-4 text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
-                    <span className="truncate">{tc.onlyShowTag(tag)}</span><X className="h-3 w-3 shrink-0" />
-                  </button>
-                )}
-              </div>
+            {tag && (
+              <button type="button" onClick={onClearTag} className="zeno-badge-pop mb-1 inline-flex max-w-[12rem] items-center gap-0.5 rounded-full bg-pill px-2.5 py-0.5 text-xs font-medium leading-4 text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
+                <span className="truncate">{tc.onlyShowTag(tag)}</span><X className="h-3 w-3 shrink-0" />
+              </button>
             )}
           </div>
         )}
@@ -508,25 +491,35 @@ export function TodayCockpit({
                     )
                   ) : (
                     <>
-                      {awaitingRows.length > 0 && <QueueSection title={tc.awaitingDelivery} count={awaitingRows.length} accent="violet">{awaitingRows.map((e) => renderRow(e, { showDomain: showDomainAll, showPriority: true, layoutPrefix: `q-${domainScope}` }))}</QueueSection>}
-                      {filteredActiveRows.length > 0 && <QueueSection title={tc.inProgress} count={filteredActiveRows.length} accent="emerald">{filteredActiveRows.map((e) => renderRow(e, { showDomain: showDomainAll, showPriority: true, layoutPrefix: `q-${domainScope}` }))}</QueueSection>}
-                      {filteredTodoRows.length > 0 && (
-                        <QueueSection title={tc.upNext} count={filteredTodoRows.length} bodyClassName="space-y-3 pt-1">
-                          {todoGroups.map((g) => (
-                            <div key={g.id}>
-                              {g.label && (
-                                <div className="mb-2 flex items-center justify-between px-1 pt-0.5 text-xs font-medium text-stone-400">
-                                  <span className="inline-flex items-center gap-1.5">
-                                    {groupBy === "domain" && <span className={`h-1.5 w-1.5 rounded-full ${DOM_CLS.dot}`} style={domStyle(domains.colorOf(g.id))} />}
-                                    <span>{g.label}</span>
-                                  </span>
-                                  <span className="tabular-nums">{tc.groupCount(g.rows.length)}</span>
-                                </div>
-                              )}
-                              <div>{g.rows.map((e) => renderRow(e, { showDomain: showDomainOnRow, showPriority: showPriorityOnRow, layoutPrefix: `q-${domainScope}` }))}</div>
-                            </div>
-                          ))}
+                      {leadingGroups.map((g) => g.rows.length > 0 && (
+                        <QueueSection key={g.id} title={g.title} count={g.rows.length} accent={g.accent}>
+                          {g.rows.map((e) => renderRow(e, { showDomain: showDomainAll, showPriority: true, layoutPrefix: `q-${domainScope}` }))}
                         </QueueSection>
+                      ))}
+                      {filteredTodoRows.length > 0 && (
+                        groupBy === "urgency" ? (
+                          hasLeadingGroups ? (
+                            <QueueSection title={tc.todos} count={filteredTodoRows.length}>
+                              {filteredTodoRows.map((e) => renderRow(e, { showDomain: showDomainOnRow, showPriority: showPriorityOnRow, layoutPrefix: `q-${domainScope}` }))}
+                            </QueueSection>
+                          ) : (
+                            <div>
+                              {filteredTodoRows.map((e) => renderRow(e, { showDomain: showDomainOnRow, showPriority: showPriorityOnRow, layoutPrefix: `q-${domainScope}` }))}
+                            </div>
+                          )
+                        ) : (
+                          todoGroups.map((g) => (
+                            <QueueSection
+                              key={g.id}
+                              title={g.label}
+                              count={g.rows.length}
+                              dotClassName={groupBy === "domain" ? DOM_CLS.dot : undefined}
+                              dotStyle={groupBy === "domain" ? domStyle(domains.colorOf(g.id)) : undefined}
+                            >
+                              {g.rows.map((e) => renderRow(e, { showDomain: showDomainOnRow, showPriority: showPriorityOnRow, layoutPrefix: `q-${domainScope}` }))}
+                            </QueueSection>
+                          ))
+                        )
                       )}
                     </>
                   )}

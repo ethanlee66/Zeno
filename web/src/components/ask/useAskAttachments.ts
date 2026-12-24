@@ -66,7 +66,7 @@ export function useAskAttachments({
       if (ctrl.signal.aborted || sessionIdRef.current !== targetSid || !attachmentsRef.current.some((a) => a.key === key)) return;
       revokeUrl(attachmentsRef.current.find((a) => a.key === key)?.previewUrl);
       updateAttachments((list) => list.filter((a) => a.key !== key));
-      onToast(err instanceof ChatImageError ? err.message : errMsg(err, askCtlText().uploadFailed(name)));
+      onToast(err instanceof ChatImageError ? err.message : errMsg(err, askCtlText().uploadFailed(name)), { tone: "error" });
     } finally {
       if (uploadCtrlsRef.current.get(key) === ctrl) uploadCtrlsRef.current.delete(key);
     }
@@ -82,7 +82,7 @@ export function useAskAttachments({
       if (check.ok) valid.push({ file, kind: check.kind }); else errors.push(check.error);
     }
     const { accepted, notice } = admitAttachments(attachmentsRef.current, valid.map((v) => v.kind));
-    if (errors.length) onToast(errors.length > 1 ? askCtlText().moreErrors(errors[0], errors.length - 1) : errors[0]);
+    if (errors.length) onToast(errors.length > 1 ? askCtlText().moreErrors(errors[0], errors.length - 1) : errors[0], { tone: "error" });
     if (notice) onToast(notice);
     const batch = accepted.map((i) => {
       const { file, kind } = valid[i];

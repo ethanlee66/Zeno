@@ -144,7 +144,7 @@ export function MemoryProposalCard({ proposals, onToast, onChanged, focusId }: {
         onToast(kind === "reject_all" ? tp.rejectedAll : tp.rejectedPicked);
       }
       setSelected((s) => Object.fromEntries(Object.entries(s).filter(([k]) => k !== p.id)));
-    } catch (err) { onToast(errMsg(err, kind === "approve" ? tp.approveFailed : tp.rejectFailed)); }
+    } catch (err) { onToast(errMsg(err, kind === "approve" ? tp.approveFailed : tp.rejectFailed), { tone: "error" }); }
     finally { setBusy(null); await onChanged(); }
   }
 

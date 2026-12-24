@@ -84,7 +84,7 @@ export function useAskStreamRunner({
     patchSteer(run.asstId, steer.key, null);
     if (status === "dropped") {
       returnToComposer(steer.text, []);
-      onToast(note ?? askCtlText().steerUndelivered);
+      onToast(note ?? askCtlText().steerUndelivered, { tone: "warning" });
       return;
     }
     void queueMessage(steer.text, []).then((ok) => {
@@ -216,10 +216,10 @@ export function useAskStreamRunner({
         if (busy) run.busy = true;
         const errorText = busy ? askCtlText().sessionBusy : ev.data.error?.trim() || askCtlText().emptyReply;
         patchAsst((cur) => finalizeTurn(cur, {
-          status: "error", errorText, busySessionId: busy ? run.session : undefined, runId: ev.data.run_id ?? cur.runId, spawns: mergeSpawns(cur.spawns, ev.data.spawns),
+          status: "error", errorText, errorCode: ev.data.code, busySessionId: busy ? run.session : undefined, runId: ev.data.run_id ?? cur.runId, spawns: mergeSpawns(cur.spawns, ev.data.spawns),
         }, "interrupted"));
         giveBack();
-        onToast(errorText);
+        onToast(errorText, { tone: "error" });
         break;
       }
     }
@@ -335,7 +335,7 @@ export function useAskStreamRunner({
         setSessionId(run.session);
         patchAsst((cur) => finalizeTurn(cur, { status: "error", errorText: cur.content ? askCtlText().streamCutPartial : askCtlText().streamEnded }, "interrupted"));
         giveBack();
-        onToast(askCtlText().streamCut);
+        onToast(askCtlText().streamCut, { tone: "error" });
       }
     } catch (err) {
       if (run.detached) return "done";
@@ -343,12 +343,13 @@ export function useAskStreamRunner({
         run.outcome = "aborted";
         patchAsst(abortedTurn);
       } else {
-        const busy = (err as { data?: { code?: string } } | null)?.data?.code === "session_busy";
+        const errCode = (err as { data?: { code?: string } } | null)?.data?.code;
+        const busy = errCode === "session_busy";
         if (busy) run.busy = true;
         const msg = busy ? askCtlText().sessionBusy : errMsg(err, askCtlText().askFailed);
-        patchAsst((cur) => finalizeTurn(cur, { status: "error", errorText: msg, busySessionId: busy ? targetSid : undefined }, "error"));
+        patchAsst((cur) => finalizeTurn(cur, { status: "error", errorText: msg, errorCode: errCode, busySessionId: busy ? targetSid : undefined }, "error"));
         giveBack();
-        onToast(msg);
+        onToast(msg, { tone: "error" });
       }
     } finally {
       finishRun(run);
@@ -387,7 +388,7 @@ export function useAskStreamRunner({
     }
     if (res.code === "unsupported" && !run.finished) {
       if (replyNeedsOwner(run.asstId)) { resolveSteer(run, steer, "queue", undefined, askCtlText().steerNeedsOwner); return; }
-      onToast(askCtlText().steerUnsupported);
+      onToast(askCtlText().steerUnsupported, { tone: "warning" });
       sendFresh();
       return;
     }

@@ -34,9 +34,9 @@ export function CalendarAccessCard({ onToast }: { onToast: ToastFn }) {
     try {
       const res = await bridge.requestCalendarAccess();
       if (res.permission === "granted") onToast(tc.grantedToast);
-      else if (res.error) onToast(res.error);
-      else if (res.permission === "denied") onToast(tc.deniedToast);
-    } catch (err) { onToast(errMsg(err, tc.requestFailed)); }
+      else if (res.error) onToast(res.error, { tone: "error" });
+      else if (res.permission === "denied") onToast(tc.deniedToast, { tone: "error" });
+    } catch (err) { onToast(errMsg(err, tc.requestFailed), { tone: "error" }); }
     finally { setRequesting(false); void refresh(); }
   }
 

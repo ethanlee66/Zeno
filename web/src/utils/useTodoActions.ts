@@ -3,10 +3,10 @@ import { ApiError, toggleTodo, updateTodo } from "../api";
 import { tr } from "../i18n";
 import type { DomainId, TodoConflictBody, TodoItem, TodoWriteResult } from "../types";
 import { errMsg } from "./common";
+import type { ToastAction, ToastFn, ToastOptions, ToastTone } from "./toast";
 import { formatWhen, shortText } from "./todoMeta";
 
-export interface ToastAction { label: string; run: () => void; }
-export type ToastFn = (msg: string, action?: ToastAction) => void;
+export type { ToastAction, ToastFn, ToastOptions, ToastTone };
 export type ReplaceTodosFn = (domain: DomainId, todos: TodoItem[], version?: string) => void;
 export type PatchTodoFn = (todo: TodoItem, version?: string) => void;
 
@@ -37,9 +37,9 @@ export function useTodoActions({ onChanged, onToast, onTodosReplaced, onTodoPatc
       if (err instanceof ApiError && err.status === 409) {
         const body = err.data as Partial<TodoConflictBody> | null;
         if (body && Array.isArray(body.todos) && onTodosReplaced) onTodosReplaced(item.domain, body.todos, body.version); else onChanged();
-        onToast(todoConflictMsg());
+        onToast(todoConflictMsg(), { tone: "error" });
       } else {
-        onToast(errMsg(err, tr().todos.updateFailed));
+        onToast(errMsg(err, tr().todos.updateFailed), { tone: "error" });
         if (err instanceof ApiError && err.status === 404) onChanged();
       }
       return null;
@@ -55,11 +55,13 @@ export function useTodoActions({ onChanged, onToast, onTodosReplaced, onTodoPatc
     const after = res.todo;
     const t = tr().todos;
     onToast(t.toggled(after.done, shortText(after.text)), {
-      label: t.undo,
-      run: () => {
-        void run({ domain: after.domain, id: after.id, version: res.version }, (version) =>
-          updateTodo({ domain: after.domain, id: after.id, version, done: item.done, ...(restoringRejected ? { rejected: true } : {}) }),
-        ).then((u) => { if (u?.ok) onToast(tr().todos.undone); });
+      action: {
+        label: t.undo,
+        run: () => {
+          void run({ domain: after.domain, id: after.id, version: res.version }, (version) =>
+            updateTodo({ domain: after.domain, id: after.id, version, done: item.done, ...(restoringRejected ? { rejected: true } : {}) }),
+          ).then((u) => { if (u?.ok) onToast(tr().todos.undone); });
+        },
       },
     });
     return true;
@@ -80,11 +82,13 @@ export function useTodoActions({ onChanged, onToast, onTodosReplaced, onTodoPatc
     const t = tr().todos;
     const msg = snooze && res.todo?.snooze ? t.snoozed(formatWhen(res.todo.snooze, true), shortText(item.text, 20)) : t.snoozeCleared;
     onToast(msg, {
-      label: t.undo,
-      run: () => {
-        void run({ domain: after.domain, id: after.id, version: res.version }, (version) =>
-          updateTodo({ domain: after.domain, id: after.id, version, snooze: prevSnooze }),
-        ).then((u) => { if (u?.ok) onToast(tr().todos.undone); });
+      action: {
+        label: t.undo,
+        run: () => {
+          void run({ domain: after.domain, id: after.id, version: res.version }, (version) =>
+            updateTodo({ domain: after.domain, id: after.id, version, snooze: prevSnooze }),
+          ).then((u) => { if (u?.ok) onToast(tr().todos.undone); });
+        },
       },
     });
     return true;

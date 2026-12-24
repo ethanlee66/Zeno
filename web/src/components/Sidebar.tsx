@@ -18,7 +18,7 @@ import { FocusProgressCard, type NavView } from "./SidebarParts";
 import { SidebarRail } from "./SidebarRail";
 import { UsageDialog } from "./UsageDialog";
 import { ZenoLogo } from "./ZenoLogo";
-import { Button, Dialog, DialogDescription, DialogTitle, Kbd, Popover, PopoverContent, PopoverTrigger, ResizeHandle, SheetContent, Tooltip, useResizableWidth } from "./ui";
+import { Button, Dialog, DialogDescription, DialogTitle, Kbd, Popover, PopoverContent, PopoverTrigger, ResizeHandle, SheetContent, Tooltip, UnseenDot, useResizableWidth } from "./ui";
 
 export { DomainScopeBar, MobileTopBar, type NavView, type ScopeOption } from "./SidebarParts";
 
@@ -37,6 +37,8 @@ export interface SidebarProps {
   askRunning?: number;
   askNeedsApproval?: boolean;
   askUnread?: number;
+  /** An agent finished a to-do and its reply is neither opened nor on the list in view. */
+  todoUnread?: boolean;
   syncTime?: string | null;
   syncing?: boolean;
   feishuRunning?: boolean;
@@ -62,7 +64,7 @@ const UTILITY_ROW = "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-[7px]
 function SidebarBody({
   activeView, onViewChange, activeSegment, onSegmentChange, domainScope, onDomainScopeChange,
   domainCounts, openCount, snoozedCount, doneCount, monthDay,
-  askRunning = 0, askNeedsApproval = false, askUnread = 0,
+  askRunning = 0, askNeedsApproval = false, askUnread = 0, todoUnread = false,
   syncTime, syncing, feishuRunning, health, rulesDirty,
   reminders, onSearch, onSync, onOpenSettings, onCollapse, onCloseMobile, onOpenUsage,
   desktopPlatform, desktopFullScreen, listenLogoReactions = true,
@@ -271,6 +273,7 @@ function SidebarBody({
               )}
               <Icon className={`relative z-10 h-3.5 w-3.5 shrink-0 ${active ? "text-stone-900" : "text-stone-400"}`} aria-hidden="true" />
               <span className="relative z-10 whitespace-nowrap">{label}</span>
+              {id === "today" && todoUnread && <UnseenDot className="z-10" />}
               {id === "ask" && (askNeedsApproval || askRunning > 0 || askUnread > 0) && (
                 <span className="relative z-10 inline-flex items-center gap-1">
                   {askNeedsApproval ? (
@@ -522,6 +525,7 @@ export function Sidebar({
             askRunning={bodyProps.askRunning}
             askNeedsApproval={bodyProps.askNeedsApproval}
             askUnread={bodyProps.askUnread}
+            todoUnread={bodyProps.todoUnread}
             syncing={bodyProps.syncing}
             health={bodyProps.health}
             rulesDirty={bodyProps.rulesDirty}

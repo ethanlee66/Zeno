@@ -116,7 +116,7 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
       setFastKeyInput("");
       return true;
     } catch (err) {
-      onToast(errMsg(err, tb.keyFailed));
+      onToast(errMsg(err, tb.keyFailed), { tone: "error" });
       return false;
     } finally {
       setSavingKey(false);
@@ -146,11 +146,11 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
         if (typeof res.fast_key_configured === "boolean") setFastKeyConfigured(res.fast_key_configured);
         setData((p) => (p ? { ...p, source: "file", version: res.version ?? p.version, config: norm, providers: res.providers ?? p.providers, fast_key_configured: res.fast_key_configured ?? p.fast_key_configured } : p));
         brainConfigChanged.emit("settings");
-        onToast(missingChatPerm ? tb.chatPermMissing : tb.saved);
+        onToast(missingChatPerm ? tb.chatPermMissing : tb.saved, missingChatPerm ? { tone: "warning" } : undefined);
         onChanged();
-      } else if (res.code === "conflict") { onToast(apiErrorText(res, tb.conflict)); await load(false); }
-      else onToast(apiErrorText(res, tb.saveFailed));
-    } catch (err) { onToast(errMsg(err, tb.saveFailed)); }
+      } else if (res.code === "conflict") { onToast(apiErrorText(res, tb.conflict), { tone: "error" }); await load(false); }
+      else onToast(apiErrorText(res, tb.saveFailed), { tone: "error" });
+    } catch (err) { onToast(errMsg(err, tb.saveFailed), { tone: "error" }); }
     finally { setSaving(false); }
   }
 
@@ -171,12 +171,12 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
         updateFast({ enabled: true });
         onToast(tb.fastAutoEnabled);
       } else {
-        onToast(res.ok ? tb.probeOk(isFast, res.duration_seconds) : (res.error || tb.probeFailed(isFast)));
+        onToast(res.ok ? tb.probeOk(isFast, res.duration_seconds) : (res.error || tb.probeFailed(isFast)), res.ok ? undefined : { tone: "error" });
       }
     } catch (err) {
       const msg = errMsg(err, tb.probeError(isFast));
       setRes({ ok: false, mode: isFast ? "fast_brain" : draft.mode, provider: isFast ? fast.provider : draft.provider, error: msg });
-      onToast(msg);
+      onToast(msg, { tone: "error" });
     } finally { setBusy(false); }
   }
 
@@ -194,13 +194,13 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
   async function handleSaveFastKey(clear = false) {
     if (!draft) return;
     const fast = draft.fast_brain ?? DEFAULT_FAST_BRAIN;
-    if (!clear && !fastKeyInput.trim()) { onToast(tb.enterKey); return; }
+    if (!clear && !fastKeyInput.trim()) { onToast(tb.enterKey, { tone: "warning" }); return; }
     setSavingKey(true);
     try {
       const res = await saveFastBrainKey({ keychain_service: fast.keychain_service, api_key: clear ? undefined : fastKeyInput.trim(), clear });
       setFastKeyConfigured(Boolean(res.key_configured)); if (!clear) setFastKeyInput("");
       onToast(clear ? tb.keyCleared : tb.keySaved); onChanged();
-    } catch (err) { onToast(errMsg(err, tb.keyFailed)); }
+    } catch (err) { onToast(errMsg(err, tb.keyFailed), { tone: "error" }); }
     finally { setSavingKey(false); }
   }
 

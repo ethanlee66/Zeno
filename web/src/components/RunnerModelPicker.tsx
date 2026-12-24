@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Check, ChevronDown, PencilLine, RotateCcw } from "lucide-react";
+import { ChevronDown, PencilLine } from "lucide-react";
 import { fetchRunnerModels } from "../api";
 import { useT } from "../i18n";
 import type { RunnerModelEntry, RunnerModelOptionDesc, RunnerModelsResponse, RunnerProviderOption, TaskType } from "../types";
+import { EffortGlyph } from "./ask/EffortGlyph";
 import { formatModelDisplay, getEffortDisplay, ProviderIcon } from "./ask/engineDisplay";
-import { EffortDot, ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "./ModelPickerPopover";
+import { FollowDefaultRow, ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "./ModelPickerPopover";
 import { Input, PopoverTrigger, Tooltip } from "./ui";
 
 export const RUNNER_FAVORITES_KEY = "zeno.runner.favoriteModels";
@@ -286,9 +287,6 @@ export function RunnerModelPicker({
     activeEffort ? te.effortLabel(activeEffort.label, activeEffort.zh) : null,
     tooltipExtra,
   ].filter(Boolean).join(" · ");
-  const defaultSummary = def?.model
-    ? [defaultProv?.label ?? def.provider, defaultMod?.label ?? def.model, defaultOptVal ? getEffortDisplay(defaultOptVal).label : null].filter(Boolean).join(" · ")
-    : defaultSelection && defaultProv ? te.providerDefault(defaultProv.label) : null;
   const showSlider = Boolean(effectiveOpt && effectiveOpt.values.length > 0);
 
   const selectedKey = !isFollowingDefault && activeProv
@@ -311,7 +309,7 @@ export function RunnerModelPicker({
         preferredTabId={preferredTab}
         selectedRowKey={selectedKey}
         onPickRow={pickRow} align="start" side={variant === "inline" ? "top" : "bottom"} sideOffset={variant === "inline" ? 10 : 6}
-        widthClass={variant === "inline" ? undefined : "w-[400px]"} splitMinHeightClass={variant === "inline" ? undefined : "min-h-[210px]"} listPaddingClass="py-1"
+        widthClass={variant === "inline" ? undefined : "w-[400px]"}
         railAriaLabel={tp.railAria} searchPlaceholder={tp.searchPlaceholder} searchAriaLabel={tp.searchAria} listAriaLabel={tp.listAria}
         emptySearchHint={tp.emptyHint}
         trigger={
@@ -320,14 +318,14 @@ export function RunnerModelPicker({
               <PopoverTrigger asChild>
                 <button
                   type="button" disabled={disabled} aria-label={tp.triggerAria}
-                  className={`inline-flex h-7 min-w-0 max-w-[240px] items-center gap-1.5 rounded-lg px-2 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25 disabled:cursor-default disabled:opacity-50 ${open ? "bg-pill-hover text-stone-900" : "text-stone-800 hover:bg-pill"}`}
+                  className={`inline-flex h-7 min-w-0 max-w-[240px] items-center gap-1.5 rounded-lg px-2 text-sub font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25 disabled:cursor-default disabled:opacity-50 ${open ? "bg-pill-hover text-stone-900" : "text-stone-800 hover:bg-pill"}`}
                 >
                   <ProviderIcon engine="local_cli" provider={triggerDriver} size={16} />
-                  <span className="truncate font-normal tracking-[-0.01em]">{inlineLabel}</span>
+                  <span className="truncate">{inlineLabel}</span>
                   {activeEffort && (
                     <span className="inline-flex shrink-0 items-center gap-1.5 text-stone-900">
-                      <EffortDot dotColor={activeEffort.dotColor} glowColor={activeEffort.glowColor} />
-                      <span className="font-normal tracking-[-0.01em]">{activeEffort.label}</span>
+                      <EffortGlyph effort={activeEffort.id} />
+                      <span>{activeEffort.label}</span>
                     </span>
                   )}
                   {triggerExtra}
@@ -353,7 +351,7 @@ export function RunnerModelPicker({
                   {activeEffort && (
                     <Tooltip content={tp.effortTip(effectiveOpt?.label ?? tp.effort, activeEffort.label, activeEffort.zh, !hasExplicitEffort)}>
                       <span className="inline-flex items-center gap-1.5 rounded-md border border-stone-200/80 bg-stone-50/90 px-2 py-0.5 text-xs font-medium text-stone-700">
-                        <EffortDot dotColor={activeEffort.dotColor} glowColor={activeEffort.glowColor} /><span>{activeEffort.label}</span>
+                        <EffortGlyph effort={activeEffort.id} /><span>{activeEffort.label}</span>
                       </span>
                     </Tooltip>
                   )}
@@ -363,35 +361,6 @@ export function RunnerModelPicker({
             </PopoverTrigger>
           )
         }
-        topBar={
-          <div className="border-b border-border-subtle px-2.5 py-1.5">
-            {inherit && (
-              <button
-                type="button" onClick={() => { setCustomMode(false); inherit.onPick(); setOpen(false); }}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${inheriting ? "bg-pill-hover text-stone-900" : "text-stone-600 hover:bg-pill hover:text-stone-900"}`}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <RotateCcw className="h-3.5 w-3.5 shrink-0 text-stone-500" />
-                  <span className="shrink-0 text-xs font-medium">{inherit.label}</span>
-                  {inherit.summary && <span className="truncate text-xs text-stone-500" title={inherit.summary}>{inherit.summary}</span>}
-                </span>
-                {inheriting && <Check className="h-3.5 w-3.5 shrink-0 text-stone-600" strokeWidth={2} />}
-              </button>
-            )}
-            <button
-              type="button" onClick={() => { setCustomMode(false); onChange(EMPTY_RUNNER_SELECTION); setOpen(false); }}
-              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition ${isFollowingDefault ? "bg-pill-hover text-stone-900" : "text-stone-600 hover:bg-pill hover:text-stone-900"}`}
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <RotateCcw className="h-3.5 w-3.5 shrink-0 text-stone-500" />
-                <span className="shrink-0 text-xs font-medium">{followLabel}</span>
-                {defaultSummary && <span className="truncate text-xs text-stone-500" title={defaultSummary}>{defaultSummary}</span>}
-              </span>
-              {isFollowingDefault && <Check className="h-3.5 w-3.5 shrink-0 text-stone-600" strokeWidth={2} />}
-            </button>
-          </div>
-        }
-        renderTabHeader={(id) => { const p = providerByTab.get(id); return p ? <div className="flex items-center justify-between px-3 pt-1.5 pb-0.5 text-2xs font-medium text-stone-400"><span>{p.label}</span><span>{tp.modelCount(p.models.length)}</span></div> : null; }}
         renderListFooter={(id) => {
           const p = providerByTab.get(id);
           if (!p || listedOnly) return null;
@@ -410,24 +379,32 @@ export function RunnerModelPicker({
                 });
                 setOpen(false);
               }}
-              className="mt-1 flex h-[32px] w-full items-center gap-2 rounded-[7px] px-2 text-xs text-stone-500 transition hover:bg-pill hover:text-stone-800"
+              className="mt-0.5 flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-xs text-stone-500 transition hover:bg-pill hover:text-stone-800"
             >
               <PencilLine className="h-3.5 w-3.5 shrink-0 text-stone-400" /><span>{tp.customFor(p.label)}</span>
             </button>
           );
         }}
-        effort={showSlider && effectiveOpt ? { efforts: effectiveOpt.values, value: displayEffortVal, onChange: handleEffortChange, disabled } : null}
-        footerLeft={
-          showSlider && effectiveOpt ? (
-            <span>
-              {effectiveOpt.label}{activeEffort ? tp.effortSuffix(activeEffort.label, activeEffort.zh) : ""}
-              {!hasExplicitEffort && fallbackOptVal ? (!isFollowingDefault ? tp.modelDefaultSuffix : defaultSelection ? tp.namedDefaultSuffix : tp.runnerDefaultSuffix) : ""}
-            </span>
-          ) : <span className="text-stone-400">{tp.noEffort}</span>
-        }
-        footerRight={
-          <div className="flex shrink-0 items-center gap-2">
-            {hasExplicitEffort && <button type="button" onClick={() => onChange({ ...(value.runnerId ? { runnerId: value.runnerId } : {}), provider: value.provider, model: value.model, optionId: effectiveOpt?.id ?? "", optionValue: "" })} className="shrink-0 text-xs text-stone-500 transition hover:text-stone-900">{tp.resetDefault}</button>}
+        effort={showSlider && effectiveOpt ? {
+          label: /effort|reasoning|thinking/i.test(effectiveOpt.id) ? tp.effort : effectiveOpt.label,
+          efforts: effectiveOpt.values, value: displayEffortVal, onChange: handleEffortChange, disabled,
+          allowDefault: !fallbackOptVal,
+        } : null}
+        noEffortHint={effectiveMod?.id ? tp.noEffort : tp.effortNeedsModel}
+        footer={
+          <div className="flex items-center gap-1">
+            <div className="min-w-0 flex-1">
+              {inherit && (
+                <FollowDefaultRow
+                  label={inherit.label} active={inheriting}
+                  onPick={() => { setCustomMode(false); inherit.onPick(); setOpen(false); }}
+                />
+              )}
+              <FollowDefaultRow
+                label={followLabel} active={isFollowingDefault}
+                onPick={() => { setCustomMode(false); onChange(EMPTY_RUNNER_SELECTION); setOpen(false); }}
+              />
+            </div>
             {footerExtra?.(() => setOpen(false))}
           </div>
         }

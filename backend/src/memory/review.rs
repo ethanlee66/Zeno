@@ -38,11 +38,39 @@ fn collapse_ws(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().joi
 fn today() -> String { chrono::Local::now().format("%Y-%m-%d").to_string() }
 fn excerpt_of(text: &str) -> String { util::clip(&collapse_ws(text), EXCERPT_CHARS) }
 
+/// Structured refusal category from `prepare_typed` (used by dream validation without parsing display text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrepareReason {
+    NoEvidence,
+    ForeignSrc,
+    FakeExcerpt,
+    OriginMatrix,
+    Duplicate,
+    StaleId,
+    DomainGuard,
+    Invalid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareError {
+    pub reason: PrepareReason,
+    pub message: String,
+}
+impl PrepareError {
+    fn new(reason: PrepareReason, message: impl Into<String>) -> Self { Self { reason, message: message.into() } }
+}
+
 /// An evidence id that must resolve and belong to `scope`.
-fn resolve_in_scope(root: &Path, scope: &Scope, id: &str) -> Result<evidence::Evidence> {
-    let ev = evidence::resolve(root, id).ok_or_else(|| format!("证据 {id} 无法在原始记录中找到"))?;
-    if !policy::evidence_in_scope(scope, &ev, policy::pool_id(root).as_deref()) { return Err(format!("证据 {id} 不属于该记忆作用域（严禁串域）")); }
+fn resolve_in_scope_typed(root: &Path, scope: &Scope, id: &str) -> std::result::Result<evidence::Evidence, PrepareError> {
+    let ev = evidence::resolve(root, id).ok_or_else(|| PrepareError::new(PrepareReason::Invalid, format!("证据 {id} 无法在原始记录中找到")))?;
+    if !policy::evidence_in_scope(scope, &ev, policy::pool_id(root).as_deref()) {
+        return Err(PrepareError::new(PrepareReason::ForeignSrc, format!("证据 {id} 不属于该记忆作用域（严禁串域）")));
+    }
     Ok(ev)
+}
+
+fn resolve_in_scope(root: &Path, scope: &Scope, id: &str) -> Result<evidence::Evidence> {
+    resolve_in_scope_typed(root, scope, id).map_err(|e| e.message)
 }
 
 /// Caller-cited evidence ids (e.g. from a model), validated strictly: each must resolve, belong to `scope`, and chat
@@ -77,17 +105,19 @@ struct Proof { by: Origin, decisions: usize, resolved: usize }
 /// Resolves each cited evidence (filling / verifying excerpts) and computes the origin. Unresolvable evidence counts
 /// as inbound; resolvable evidence outside `scope` is refused. The global persona / decisions additionally need the
 /// owner's own words (`policy::check_global_evidence`).
-fn resolve_evidence(root: &Path, scope: &Scope, target: &str, refs: &mut [EvidenceRef]) -> Result<Proof> {
+fn resolve_evidence(root: &Path, scope: &Scope, target: &str, refs: &mut [EvidenceRef]) -> std::result::Result<Proof, PrepareError> {
     let (mut dirs, mut decisions, mut resolved) = (vec![], vec![], 0);
     let pool = policy::pool_id(root);
     for r in refs.iter_mut() {
         match evidence::resolve(root, &r.src_id) {
             Some(ev) => {
-                if !policy::evidence_in_scope(scope, &ev, pool.as_deref()) { return Err(format!("证据 {} 不属于该记忆作用域（严禁串域）", r.src_id)); }
+                if !policy::evidence_in_scope(scope, &ev, pool.as_deref()) {
+                    return Err(PrepareError::new(PrepareReason::ForeignSrc, format!("证据 {} 不属于该记忆作用域（严禁串域）", r.src_id)));
+                }
                 // Code-filled excerpts (`excerpt_of`, possibly clipped) are accepted as they are.
                 if r.excerpt.trim().is_empty() { r.excerpt = excerpt_of(&ev.text); }
                 else if r.excerpt != excerpt_of(&ev.text) && !policy::quotes(&ev.text, &r.excerpt) {
-                    return Err(format!("证据 {} 的引文不是原文片段（至少 {} 字，或完整原文）", r.src_id, policy::MIN_EXCERPT_CHARS));
+                    return Err(PrepareError::new(PrepareReason::FakeExcerpt, format!("证据 {} 的引文不是原文片段（至少 {} 字，或完整原文）", r.src_id, policy::MIN_EXCERPT_CHARS)));
                 }
                 if ev.direction == Direction::Decision && !decisions.contains(&ev.id) { decisions.push(ev.id.clone()); }
                 dirs.push(ev.direction);
@@ -96,13 +126,16 @@ fn resolve_evidence(root: &Path, scope: &Scope, target: &str, refs: &mut [Eviden
             None => { r.excerpt.clear(); dirs.push(Direction::Inbound); }
         }
     }
-    if *scope == Scope::Global { policy::check_global_evidence(target, &dirs)?; }
+    if *scope == Scope::Global {
+        policy::check_global_evidence(target, &dirs).map_err(|e| PrepareError::new(PrepareReason::OriginMatrix, e))?;
+    }
     Ok(Proof { by: policy::derive_origin(&dirs), decisions: decisions.len(), resolved })
 }
 
-fn check_text(root: &Path, scope: &Scope, text: &str, max: usize) -> Result<String> {
-    let text = clean_text(text, max)?;
-    domain_guard::enforce(root, "memory", scope_label(scope), &[&text])?;
+fn check_text(root: &Path, scope: &Scope, text: &str, max: usize) -> std::result::Result<String, PrepareError> {
+    let text = clean_text(text, max).map_err(|e| PrepareError::new(PrepareReason::Invalid, e))?;
+    domain_guard::enforce(root, "memory", scope_label(scope), &[&text])
+        .map_err(|e| PrepareError::new(PrepareReason::DomainGuard, e))?;
     Ok(text)
 }
 
@@ -263,62 +296,70 @@ fn add_src(meta: &mut Meta, ids: impl IntoIterator<Item = String>) {
 /// Validates drafted ops for `scope` / `target` and computes each op's origin from its evidence (any `by` a model
 /// claims is not part of the op and is never read). Line-addressed ops must match the target file as it is now.
 pub fn prepare(root: &Path, scope: &Scope, target: &str, ops: Vec<MemoryOp>) -> Result<Vec<ReviewOp>> {
+    prepare_typed(root, scope, target, ops).map_err(|e| e.message)
+}
+
+/// Same as `prepare`, returning a structured `PrepareReason` alongside the human message.
+pub fn prepare_typed(root: &Path, scope: &Scope, target: &str, ops: Vec<MemoryOp>) -> std::result::Result<Vec<ReviewOp>, PrepareError> {
     let cfg = config::load(root);
     let (max, min_dec) = (cfg.budgets.fact_max_chars, cfg.policy.pattern_min_decisions as usize);
-    let t = files::resolve_target(root, target, scope_label(scope))?;
+    let t = files::resolve_target(root, target, scope_label(scope)).map_err(|e| PrepareError::new(PrepareReason::Invalid, e))?;
     let doc = files::read_bundle(root, &t);
     let mut out = vec![];
     for mut op in ops {
         let by = match &mut op {
             MemoryOp::Append { kind, text, until, evidence } => {
-                if *kind == FactKind::Conflict { return Err("冲突条目请使用 Conflict 操作".into()); }
+                if *kind == FactKind::Conflict { return Err(PrepareError::new(PrepareReason::Invalid, "冲突条目请使用 Conflict 操作")); }
                 *text = check_text(root, scope, text, max)?;
-                if let Some(u) = until.as_deref() && facts::parse_day(u).is_none() { return Err("until 必须为 YYYY-MM-DD".into()); }
-                policy::check_duplicate(root, scope, text)?;
+                if let Some(u) = until.as_deref() && facts::parse_day(u).is_none() { return Err(PrepareError::new(PrepareReason::Invalid, "until 必须为 YYYY-MM-DD")); }
+                policy::check_duplicate(root, scope, text).map_err(|e| PrepareError::new(PrepareReason::Duplicate, e))?;
                 let p = resolve_evidence(root, scope, target, evidence)?;
-                if p.resolved == 0 { return Err(NO_EVIDENCE.into()); }
-                policy::check_origin(*kind, p.by, p.decisions, min_dec)?;
+                if p.resolved == 0 { return Err(PrepareError::new(PrepareReason::NoEvidence, NO_EVIDENCE)); }
+                policy::check_origin(*kind, p.by, p.decisions, min_dec).map_err(|e| PrepareError::new(PrepareReason::OriginMatrix, e))?;
                 Some(p.by)
             }
             MemoryOp::Replace { id, base_text_hash, text, evidence, .. } => {
-                let (_, line) = based_line(&doc, id, base_text_hash)?;
+                let (_, line) = based_line(&doc, id, base_text_hash).map_err(|e| PrepareError::new(PrepareReason::StaleId, e))?;
                 *text = check_text(root, scope, text, max)?;
                 let p = resolve_evidence(root, scope, target, evidence)?;
                 let kind = line.meta.kind.unwrap_or(FactKind::Fact);
-                policy::check_origin(kind, p.by, p.decisions, min_dec)?;
-                policy::check_change(kind, p.by, p.decisions, min_dec)?;
+                policy::check_origin(kind, p.by, p.decisions, min_dec).map_err(|e| PrepareError::new(PrepareReason::OriginMatrix, e))?;
+                policy::check_change(kind, p.by, p.decisions, min_dec).map_err(|e| PrepareError::new(PrepareReason::OriginMatrix, e))?;
                 Some(p.by)
             }
             MemoryOp::Archive { id, base_text_hash, evidence, .. } => {
-                if t.pages.is_none() { return Err("全局人格与决策不支持归档，请主人直接编辑".into()); }
-                let (_, line) = based_line(&doc, id, base_text_hash)?;
+                if t.pages.is_none() { return Err(PrepareError::new(PrepareReason::Invalid, "全局人格与决策不支持归档，请主人直接编辑")); }
+                let (_, line) = based_line(&doc, id, base_text_hash).map_err(|e| PrepareError::new(PrepareReason::StaleId, e))?;
                 // Drafted archives are evidence-backed; the checkup's deterministic archives never pass through here.
                 let p = resolve_evidence(root, scope, target, evidence)?;
-                if p.resolved == 0 { return Err(NO_EVIDENCE.into()); }
-                policy::check_change(line.meta.kind.unwrap_or(FactKind::Fact), p.by, p.decisions, min_dec)?;
+                if p.resolved == 0 { return Err(PrepareError::new(PrepareReason::NoEvidence, NO_EVIDENCE)); }
+                policy::check_change(line.meta.kind.unwrap_or(FactKind::Fact), p.by, p.decisions, min_dec).map_err(|e| PrepareError::new(PrepareReason::OriginMatrix, e))?;
                 Some(p.by)
             }
             MemoryOp::Conflict { ids, text, evidence } => {
-                if ids.is_empty() { return Err("Conflict 必须引用至少一条 mem: 条目".into()); }
-                if let Some(missing) = ids.iter().find(|i| find_in(&doc, i).is_none()) { return Err(format!("条目 mem:{missing} 不存在")); }
+                if ids.is_empty() { return Err(PrepareError::new(PrepareReason::Invalid, "Conflict 必须引用至少一条 mem: 条目")); }
+                if let Some(missing) = ids.iter().find(|i| find_in(&doc, i).is_none()) { return Err(PrepareError::new(PrepareReason::StaleId, format!("条目 mem:{missing} 不存在"))); }
                 *text = check_text(root, scope, text, max)?;
                 Some(resolve_evidence(root, scope, target, evidence)?.by)
             }
             MemoryOp::Touch { id, seen, add_src } => {
-                if find_in(&doc, id).is_none() { return Err(format!("条目 mem:{id} 不存在")); }
-                if facts::parse_day(seen).is_none() { return Err("seen 必须为 YYYY-MM-DD".into()); }
+                if find_in(&doc, id).is_none() { return Err(PrepareError::new(PrepareReason::StaleId, format!("条目 mem:{id} 不存在"))); }
+                if facts::parse_day(seen).is_none() { return Err(PrepareError::new(PrepareReason::Invalid, "seen 必须为 YYYY-MM-DD")); }
                 // Same bar as the other ops' evidence: resolvable and in scope (owner chat turns included).
-                for src in add_src.iter() { resolve_in_scope(root, scope, src)?; }
+                for src in add_src.iter() { resolve_in_scope_typed(root, scope, src)?; }
                 None
             }
             MemoryOp::SplitEntity { title, summary, .. } => {
-                if t.pages.is_none() { return Err("全局人格与决策没有实体页".into()); }
+                if t.pages.is_none() { return Err(PrepareError::new(PrepareReason::Invalid, "全局人格与决策没有实体页")); }
                 *title = check_text(root, scope, title, max)?;
                 if !summary.trim().is_empty() { *summary = check_text(root, scope, summary, max)?; }
                 let split_op = op.clone();
                 let held = files::attributed_ids(root, t.domain.as_deref(), doc.main());
-                let s = Split::of(&split_op, &held).ok_or("invalid split")?;
-                split(&mut doc.clone(), &s, None, &today(), max).map_err(|(_, e)| e)?;
+                let s = Split::of(&split_op, &held).ok_or_else(|| PrepareError::new(PrepareReason::Invalid, "invalid split"))?;
+                split(&mut doc.clone(), &s, None, &today(), max).map_err(|(outcome, e)| PrepareError::new(
+                    if outcome == Outcome::Stale { PrepareReason::StaleId } else { PrepareReason::Invalid },
+                    e,
+                ))?;
                 None
             }
         };

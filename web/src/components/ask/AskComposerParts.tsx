@@ -5,17 +5,16 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import {
   Check, ChevronDown, Copy, CornerDownRight, Download,
-  File as FileIcon, FileCode, FileJson, FileSpreadsheet, FileText,
-  ImageOff, ListEnd, LoaderCircle, MessageSquarePlus, Paperclip, Presentation, Square, X,
-  type LucideIcon,
+  ImageOff, ListEnd, LoaderCircle, MessageSquarePlus, Paperclip, Square, X,
 } from "lucide-react";
 import { useT } from "../../i18n";
 import type { ChatQueue, ChatQueuePauseReason } from "../../types";
 import { cn } from "../../utils/cn";
 import { FAST_EASE, SPRING_POP } from "../../utils/motion";
+import { FileTile, removeBtnClass } from "../AttachmentTile";
 import { Badge, Button, Checkbox, Popover, PopoverContent, PopoverTrigger, Tooltip } from "../ui";
 import {
-  CHAT_ATTACH_ACCEPT, CHAT_ATTACHMENT_MAX_COUNT, extOf, formatBytes,
+  CHAT_ATTACH_ACCEPT, CHAT_ATTACHMENT_MAX_COUNT, formatBytes,
   isReadyAttachment, type AskAttachment, type ComposerAttachment,
 } from "./chatAttachments";
 import type { SteerMode } from "./useAskZeno";
@@ -91,38 +90,6 @@ export function LightboxImage({ url, name }: { url: string; name: string }) {
   return <img src={url} alt={name} onError={() => setFailedUrl(url)} className="max-h-[80vh] max-w-full object-contain" />;
 }
 
-const SHEET_EXTS = new Set(["xlsx", "csv", "tsv"]);
-const TEXT_EXTS = new Set(["pdf", "docx", "txt", "md", "markdown", "log"]);
-const DATA_EXTS = new Set(["json", "yaml", "yml", "toml", "xml", "ini"]);
-function fileIconOf(name: string): LucideIcon {
-  const ext = extOf(name);
-  if (SHEET_EXTS.has(ext)) return FileSpreadsheet;
-  if (ext === "pptx") return Presentation;
-  if (TEXT_EXTS.has(ext)) return FileText;
-  if (DATA_EXTS.has(ext)) return FileJson;
-  return ext ? FileCode : FileIcon;
-}
-
-/** Compact file tile shared by the composer strip and sent bubbles: type icon, truncated name, size / hint line. */
-function FileTile({ name, detail, hint, busy = false, className }: { name: string; detail: string; hint?: string; busy?: boolean; className?: string }) {
-  const Icon = fileIconOf(name);
-  return (
-    <span className={cn("flex min-w-0 items-center gap-2.5", className)}>
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-ink-2">
-        {busy ? <LoaderCircle className="h-4 w-4 animate-spin text-ink-3" /> : <Icon className="h-4 w-4" />}
-      </span>
-      <span className="min-w-0 flex-1 text-left leading-tight">
-        <span className="block truncate text-xs font-medium text-ink">{name}</span>
-        <span className="mt-0.5 block truncate text-xs text-ink-3">
-          {detail}{hint && <span className="text-amber-700/80"> · {hint}</span>}
-        </span>
-      </span>
-    </span>
-  );
-}
-
-const REMOVE_BTN = "absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-stone-900/65 text-white opacity-90 transition hover:bg-stone-900/85";
-
 function AttachmentStrip({ items, onRemove }: { items: ComposerAttachment[]; onRemove: (key: string) => void }) {
   const t = useT().ask.image;
   if (!items.length) return null;
@@ -139,7 +106,7 @@ function AttachmentStrip({ items, onRemove }: { items: ComposerAttachment[]; onR
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.72 }}
               transition={SPRING_POP}
-              className={cn("group/att relative h-16 shrink-0 overflow-hidden rounded-xl border border-line bg-inset", isImage ? "w-16" : "w-[208px] max-w-full py-2 pr-7 pl-2.5")}
+              className={cn("relative h-16 shrink-0 overflow-hidden rounded-xl border border-line bg-inset", isImage ? "w-16" : "w-[208px] max-w-full py-2 pr-7 pl-2.5")}
             >
               {isImage ? (
                 <>
@@ -154,7 +121,7 @@ function AttachmentStrip({ items, onRemove }: { items: ComposerAttachment[]; onR
                 <FileTile name={a.name} busy={!ready} detail={ready ? formatBytes(a.size) : t.uploading} hint={ready ? a.meta?.note : undefined} className="h-full" />
               )}
               <Tooltip content={isImage ? t.removeImage : t.removeFile}>
-                <button type="button" onClick={() => onRemove(a.key)} aria-label={t.removeAria(a.name)} className={cn(REMOVE_BTN, "group-hover/att:opacity-100")}>
+                <button type="button" onClick={() => onRemove(a.key)} aria-label={t.removeAria(a.name)} className={removeBtnClass(isImage)}>
                   <X className="h-3 w-3" />
                 </button>
               </Tooltip>

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpDown, Crosshair, Info, Plus, Search, Trash2 } from "lucide-react";
+import { ArrowUpDown, Info, Plus, Search, Trash2 } from "lucide-react";
 import { useT } from "../../i18n";
 import { compareText } from "../../i18n/format";
 import type { RecentChat, RulesPolicy } from "../../types";
 import { isRegexPattern, matchPattern, patternError } from "../../utils/rules";
 import { FieldError } from "../FormBits";
 import { Badge, Button, Input, SegmentedControl, Select, Switch, Tooltip, type SelectOption } from "../ui";
-import { chatTypeLabel, formatLast, PatternChip, type ConfirmFn, type WechatFieldError } from "./shared";
+import { ChatPicker } from "./ChatPicker";
+import { PatternChip, type ConfirmFn, type WechatFieldError } from "./shared";
+import type { ChatDirectory } from "./useChatDirectory";
 
 export interface PrivacyFocusRequest { pattern: string; seq: number; }
 type BlacklistFilter = "all" | "mention" | "regex";
@@ -28,8 +30,8 @@ const SORT_CYCLE: Record<BlacklistSort, BlacklistSort> = {
   alpha: "default",
 };
 
-export function PrivacyEditor({ policy, onChange, recentChats, confirm, error, focusRequest }: {
-  policy: RulesPolicy; onChange: (p: RulesPolicy) => void; recentChats: RecentChat[];
+export function PrivacyEditor({ policy, onChange, recentChats, directory, confirm, error, focusRequest }: {
+  policy: RulesPolicy; onChange: (p: RulesPolicy) => void; recentChats: RecentChat[]; directory: ChatDirectory;
   confirm: ConfirmFn; error: WechatFieldError | null; focusRequest?: PrivacyFocusRequest | null;
 }) {
   const t = useT();
@@ -42,10 +44,6 @@ export function PrivacyEditor({ policy, onChange, recentChats, confirm, error, f
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<BlacklistFilter>("all");
   const [sortMode, setSortMode] = useState<BlacklistSort>("default");
-  const [input, setInput] = useState("");
-  const [focused, setFocused] = useState(false);
-  const [activeIdx, setActiveIdx] = useState(-1);
-  const [err, setErr] = useState("");
   const [highlighted, setHighlighted] = useState<{ pattern: string; kind: "locate" | "added" } | null>(null);
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -64,18 +62,6 @@ export function PrivacyEditor({ policy, onChange, recentChats, confirm, error, f
     return { all: policy.deny_chats.length, mention, regex };
   }, [policy.deny_chats, mentionSet]);
 
-  const existingMatch = useMemo(() => {
-    const q = input.trim().toLowerCase();
-    if (!q) return null;
-    return policy.deny_chats.find((d) => d.trim().toLowerCase() === q) ?? null;
-  }, [input, policy.deny_chats]);
-
-  const suggestions = useMemo(() => {
-    const q = input.trim().toLowerCase(), denied = new Set(policy.deny_chats.map((d) => d.toLowerCase()));
-    return recentChats.filter((c) => !denied.has(c.chat_name.toLowerCase()) && (!q || c.chat_name.toLowerCase().includes(q))).slice(0, 8);
-  }, [input, recentChats, policy.deny_chats]);
-
-  useEffect(() => { setActiveIdx(-1); }, [input, suggestions.length]);
   useEffect(() => () => { if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current); }, []);
 
   const locatePattern = useCallback((pattern: string, kind: "locate" | "added" = "locate") => {
@@ -126,14 +112,11 @@ export function PrivacyEditor({ policy, onChange, recentChats, confirm, error, f
     if (!v) return;
     const dup = policy.deny_chats.find((d) => d.trim().toLowerCase() === v.toLowerCase());
     if (dup) {
-      setInput(""); setActiveIdx(-1); setErr(""); setFocused(false);
       locatePattern(dup, "locate");
       return;
     }
-    const e = patternError(v);
-    if (e) { setErr(e); return; }
+    if (patternError(v)) return;
     onChange({ ...policy, deny_chats: [...policy.deny_chats, v] });
-    setInput(""); setActiveIdx(-1); setErr(""); setFocused(false);
     locatePattern(v, "added");
   }
 
@@ -272,58 +255,7 @@ export function PrivacyEditor({ policy, onChange, recentChats, confirm, error, f
         </div>
         {listErr && <FieldError message={error?.message} />}
 
-        {/* Add / Locate input */}
-        <div className="relative">
-          <div className="flex gap-1.5">
-            <Input
-              size="sm" value={input} error={Boolean(err)} clearable onClear={() => { setInput(""); setErr(""); }}
-              wrapperClassName="flex-1" aria-label={m.addAria}
-              placeholder={recentChats.length ? m.addPlaceholderRecent : m.addPlaceholder}
-              onChange={(e) => { setInput(e.target.value); setErr(""); }}
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-              onKeyDown={(e) => {
-                if (focused && suggestions.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-                  e.preventDefault(); setActiveIdx((i) => e.key === "ArrowDown" ? (i + 1) % suggestions.length : (i <= 0 ? suggestions.length - 1 : i - 1));
-                } else if (e.key === "Enter") {
-                  e.preventDefault();
-                  add(focused && activeIdx >= 0 && suggestions[activeIdx] ? suggestions[activeIdx].chat_name : input);
-                } else if (e.key === "Escape") {
-                  setFocused(false); (e.target as HTMLInputElement).blur();
-                }
-              }}
-            />
-            {existingMatch ? (
-              <Button variant="secondary" size="sm" onClick={() => add(input)} className="h-8 border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100">
-                <Crosshair className="h-3.5 w-3.5" />{m.locateExisting}
-              </Button>
-            ) : (
-              <Button variant="secondary" size="sm" onClick={() => add(input)} className="h-8">
-                <Plus className="h-3.5 w-3.5" />{m.add}
-              </Button>
-            )}
-          </div>
-          {existingMatch && !err && (
-            <div className="mt-1 text-xs text-amber-700">{m.existingHint(existingMatch)}</div>
-          )}
-          <FieldError message={err} className="mt-1" />
-          {focused && suggestions.length > 0 && (
-            <div className="absolute top-full right-20 left-0 z-20 mt-1 max-h-64 overflow-y-auto rounded-xl bg-white py-1 shadow-lg ring-1 ring-stone-200">
-              {suggestions.map((c, idx) => (
-                <button
-                  key={c.chat_name} type="button"
-                  onMouseDown={(e) => { e.preventDefault(); add(c.chat_name); }}
-                  onMouseEnter={() => setActiveIdx(idx)}
-                  className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs transition ${idx === activeIdx ? "bg-stone-100 text-stone-900" : "hover:bg-stone-50"}`}
-                >
-                  <span className="min-w-0 flex-1 truncate text-stone-800">{c.chat_name}</span>
-                  <Badge tone="neutral">{chatTypeLabel(c.chat_type)}</Badge>
-                  <span className="shrink-0 font-mono text-xs text-stone-400">{formatLast(c.last_at)}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <ChatPicker label={m.pick} list={policy.deny_chats} directory={directory} onAdd={add} onRemove={remove} triggerClassName="h-8 w-full justify-center rounded-lg" />
       </div>
 
       {/* Right sidebar: global privacy rules & concise explanation */}

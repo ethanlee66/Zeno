@@ -1,9 +1,9 @@
 import { tr } from "../i18n";
-import type { TodoItem, TodoWorkbenchSummary } from "../types";
-import { hasUnseenReply } from "./replySeen";
+import type { OverviewResponse, TodoItem, TodoWorkbenchSummary } from "../types";
+import { hasUnseenReply, isHandoffDismissed, replyFinishedAt } from "./replySeen";
 
 export type DueState = "overdue" | "soon" | "normal";
-export type AttentionKind = "overdue" | "today" | "action";
+export type AttentionKind = "overdue" | "today";
 export interface AttentionCounts { overdue: number; today: number; }
 
 const DAY_MS = 86_400_000;
@@ -23,11 +23,6 @@ export function formatWhen(iso: string | null | undefined, hasTime: boolean, now
   const day = diff === 0 ? w.today : diff === 1 ? w.tomorrow : diff === -1 ? w.yesterday
     : d.getFullYear() === now.getFullYear() ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : localDateStr(d);
   return hasTime ? `${day} ${hhmm(d)}` : day;
-}
-
-export function formatAbsolute(iso: string | null | undefined, hasTime: boolean): string {
-  const d = parseIso(iso);
-  return !d ? (iso || "") : hasTime ? `${localDateStr(d)} ${hhmm(d)}` : localDateStr(d);
 }
 
 export function dueDeadline(item: Pick<TodoItem, "due" | "due_has_time">): Date | null {
@@ -65,28 +60,39 @@ export function attentionCounts(items: TodoItem[], now = new Date()): AttentionC
 
 const RUNNING_STATUSES = new Set(["running", "working", "in_progress", "executing", "queued", "pending", "waiting", "starting"]);
 
+export const isSessionRunning = (wb: TodoWorkbenchSummary): boolean =>
+  RUNNING_STATUSES.has((wb.session_status ?? "").toLowerCase()) || wb.proposal_status === "executing";
+
+const isSessionFailed = (wb: TodoWorkbenchSummary): boolean =>
+  ["failed", "error"].includes((wb.session_status ?? "").toLowerCase()) || wb.proposal_status === "failed";
+
+/** Whether any to-do has a finished session whose reply was not opened yet. */
+export const hasUnseenTodoReply = (data: Pick<OverviewResponse, "todos" | "todo_workbenches">): boolean =>
+  Object.values(data.todos).flat().some((item) => sessionSignal(item, data.todo_workbenches?.[item.domain]?.[item.id]) === "reply");
+
+/** Whose turn it is on a to-do an agent worked on: the agent is `running`, or it `finished` (with a reply, seen or not,
+ *  or by failing) and the owner has not closed, snoozed, continued or moved it back to to-dos. */
+export function agentPhase(item: TodoItem, wb?: TodoWorkbenchSummary | null): "running" | "finished" | null {
+  if (item.done || !wb) return null;
+  if (isSessionRunning(wb)) return "running";
+  if (isHandoffDismissed(item, wb)) return null;
+  return isSessionFailed(wb) || replyFinishedAt(wb) !== null ? "finished" : null;
+}
+
 /** What the queue says about a to-do's last session: running, failed, or finished with a reply not looked at yet.
  *  Stopped sessions, seen replies and turns that ended without a reply (`idle`) say nothing. */
 export function sessionSignal(item: TodoItem, wb?: TodoWorkbenchSummary | null): "running" | "failed" | "reply" | null {
-  const status = (wb?.session_status ?? "").toLowerCase();
-  if (item.done || !wb) return null;
-  if (RUNNING_STATUSES.has(status) || wb.proposal_status === "executing") return "running";
-  if (status === "failed" || status === "error" || wb.proposal_status === "failed") return "failed";
+  if (!wb) return null;
+  const phase = agentPhase(item, wb);
+  if (phase !== "finished") return phase;
+  if (isSessionFailed(wb)) return "failed";
   return hasUnseenReply(item, wb) ? "reply" : null;
 }
 
-export const matchesAttention = (
-  item: TodoItem,
-  kind: AttentionKind,
-  now = new Date(),
-  wb?: TodoWorkbenchSummary | null,
-): boolean => {
+export function matchesAttention(item: TodoItem, kind: AttentionKind, now = new Date()): boolean {
   if (kind === "overdue") return isOverdueOpen(item, now);
-  if (kind === "today") return isDueTodayOpen(item, now);
-  if (item.done || isSnoozedNow(item, now)) return false;
-  const signal = sessionSignal(item, wb);
-  return Boolean(item.awaiting_confirmation) || (wb?.open_draft_count ?? 0) > 0 || signal === "failed" || signal === "reply";
-};
+  return isDueTodayOpen(item, now);
+}
 
 export function snoozePreset(kind: "tonight" | "tomorrow" | "inTwoDays" | "nextMonday", now = new Date()): string {
   const d = startOfDay(now);

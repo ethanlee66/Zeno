@@ -1,18 +1,20 @@
 import type { DomainId, DomainScope, MergeHint, OverviewResponse, TodoItem } from "../types";
 import { tr } from "../i18n";
 import { isWechatMessageId, WECHAT_ID_PREFIX } from "./messageIds";
-import { replyFinishedAt } from "./replySeen";
 import { cleanUrl, stripMarkdownToPlain, stripMetaTokens } from "./richText";
 import { hasTag } from "./tags";
-import { isDueTodayOpen, isOverdueOpen, isSnoozedNow, localDateStr, matchesAttention, type AttentionKind } from "./todoMeta";
+import { agentPhase, isDueTodayOpen, isOverdueOpen, isSnoozedNow, localDateStr, matchesAttention, type AttentionKind } from "./todoMeta";
 
 export type Segment = "queue" | "snoozed" | "done";
 export const SEGMENT_ORDER: Segment[] = ["queue", "snoozed", "done"];
 export const scopeDomains = (scope: DomainScope, domainIds: DomainId[]): DomainId[] => (scope === "all" ? domainIds : [scope]);
 
 export interface TodoEntity { kind: "todo"; key: string; todo: TodoItem; }
-/** `awaitingRows`: open todos whose full-auto task session delivered and passed review (「待你确认交付」). */
-export interface QueueModel { awaitingRows: TodoEntity[]; activeRows: TodoEntity[]; todoRows: TodoEntity[]; }
+/** The queue's groups in display order; every open to-do is in exactly one.
+ *  `handoffRows`: full-auto deliveries waiting for confirmation + finished or failed agent turns (until closed,
+ *  snoozed, continued or moved back to to-dos). `runningRows`: an agent is working on it right now.
+ *  `todoRows`: every other open to-do (former in-progress and up-next unified). */
+export interface QueueModel { handoffRows: TodoEntity[]; runningRows: TodoEntity[]; todoRows: TodoEntity[]; }
 
 export const todoEntityKey = (t: Pick<TodoItem, "domain" | "id">) => `t:${t.domain}:${t.id}`;
 /** Merge-watch hint for an open 进行中 todo (never for done / rejected / other sections). */
@@ -53,7 +55,6 @@ const urgencyTier = (p: string | undefined, t: TodoItem | null | undefined, now:
   const dr = dueRank(t, now);
   return dr === 0 ? 0 : p === "P0" ? 1 : p === "P1" ? 2 : dr === 1 ? 3 : 4;
 };
-const domainRank = (d: DomainId | null, ids: DomainId[]) => { const i = d ? ids.indexOf(d) : -1; return i < 0 ? ids.length : i; };
 
 export const compareTodosByPriority = (a: TodoItem, b: TodoItem, now: Date): number =>
   (PRIO_RANK[a.priority] ?? 4) - (PRIO_RANK[b.priority] ?? 4) || dueRank(a, now) - dueRank(b, now) ||
@@ -62,43 +63,37 @@ export const compareTodosByPriority = (a: TodoItem, b: TodoItem, now: Date): num
 export const compareOpenTodos = (a: TodoItem, b: TodoItem, now: Date): number =>
   urgencyTier(a.priority, a, now) - urgencyTier(b.priority, b, now) || compareTodosByPriority(a, b, now);
 
-export function compareActiveEntities(a: TodoEntity, b: TodoEntity, mode: "urgency" | "priority" | "domain", domainIds: DomainId[], now: Date): number {
-  const [ta, tb] = [a.todo, b.todo];
-  return (mode === "domain" ? domainRank(ta.domain, domainIds) - domainRank(tb.domain, domainIds) : 0) ||
-    (mode === "priority" ? compareTodosByPriority(ta, tb, now) : compareOpenTodos(ta, tb, now));
-}
-
 /** `tag`: only todos carrying that `#tag` label (case-insensitive); null = no tag filter. */
 export const scopedTodos = (todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], tag: string | null = null): TodoItem[] =>
   scopeDomains(scope, domainIds).flatMap((d) => todos[d] ?? []).filter((t) => !tag || hasTag(t, tag));
 
-export const countQueueOpen = (q: QueueModel): number => q.awaitingRows.length + q.activeRows.length + q.todoRows.length;
+export const queueRows = (q: QueueModel): TodoEntity[] => [...q.handoffRows, ...q.runningRows, ...q.todoRows];
+export const countQueueOpen = (q: QueueModel): number => queueRows(q).length;
 
-/** `openKey`: the to-do open in the workbench stays listed although opening it marked its reply as seen. */
 export function buildQueue(
-  todos: TodosByDomain,
+  { todos, todo_workbenches: workbenches }: Pick<OverviewResponse, "todos" | "todo_workbenches">,
   scope: DomainScope,
   domainIds: DomainId[],
   attention: AttentionKind | null,
   now: Date,
-  workbenches?: OverviewResponse["todo_workbenches"],
   tag: string | null = null,
-  openKey: string | null = null,
 ): QueueModel {
-  const matches = (t: TodoItem) => {
-    if (!attention) return true;
-    const wb = workbenches?.[t.domain]?.[t.id];
-    return matchesAttention(t, attention, now, wb)
-      || (attention === "action" && openKey === todoEntityKey(t) && replyFinishedAt(wb) !== null);
-  };
+  const matches = (t: TodoItem) => !attention || matchesAttention(t, attention, now);
   const toEntity = (todo: TodoItem): TodoEntity => ({ kind: "todo", key: todoEntityKey(todo), todo });
   const scoped = scopedTodos(todos, scope, domainIds, tag).filter((t) => !t.done && !t.rejected && matches(t));
-  // A delivery waiting for the owner's confirmation is listed (once) in its own group.
-  const awaitingRows = scoped.filter((t) => t.awaiting_confirmation).sort((a, b) => compareOpenTodos(a, b, now)).map(toEntity);
-  const open = scoped.filter((t) => !t.awaiting_confirmation && !isSnoozedNow(t, now));
-  const activeRows = open.filter((t) => t.section_key === "active").sort((a, b) => compareOpenTodos(a, b, now)).map(toEntity);
-  const todoRows = open.filter((t) => t.section_key !== "active").sort((a, b) => compareOpenTodos(a, b, now)).map(toEntity);
-  return { awaitingRows, activeRows, todoRows };
+  // Full-auto deliveries waiting for confirmation lead "Your turn", followed by finished/failed agent turns.
+  const awaiting = scoped.filter((t) => t.awaiting_confirmation).sort((a, b) => compareOpenTodos(a, b, now));
+  const open = scoped.filter((t) => !t.awaiting_confirmation && !isSnoozedNow(t, now)).sort((a, b) => compareOpenTodos(a, b, now));
+  const workbenchOf = (t: TodoItem) => workbenches?.[t.domain]?.[t.id];
+  const finishedAt = (t: TodoItem) => Date.parse(workbenchOf(t)?.finished_at ?? "") || 0;
+  const inPhase = (phase: ReturnType<typeof agentPhase>) => open.filter((t) => agentPhase(t, workbenchOf(t)) === phase);
+  // Newest first, and not by seen / unseen: opening a reply must not move its row.
+  const finished = inPhase("finished").sort((a, b) => finishedAt(b) - finishedAt(a));
+  return {
+    handoffRows: [...awaiting, ...finished].map(toEntity),
+    runningRows: inPhase("running").map(toEntity),
+    todoRows: inPhase(null).map(toEntity),
+  };
 }
 
 export const buildSnoozed = (todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], now: Date, tag: string | null = null): TodoEntity[] =>

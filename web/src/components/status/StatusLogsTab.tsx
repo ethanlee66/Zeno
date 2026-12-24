@@ -163,7 +163,7 @@ export function StatusLogsTab({
       copyBundle.copy(res.markdown);
       onToast(tl.bundleCopied);
     } catch (err) {
-      onToast(errMsg(err, tl.bundleFailed));
+      onToast(errMsg(err, tl.bundleFailed), { tone: "error" });
     } finally {
       setCopyingBundle(false);
     }

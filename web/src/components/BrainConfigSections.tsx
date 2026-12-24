@@ -5,9 +5,10 @@ import type {
   BrainProviderId, BrainProviderInfo, BrainRunRecord, BrainTestResponse,
   FastBrainConfig, FastBrainProviderId,
 } from "../types";
+import { EffortGlyph } from "./ask/EffortGlyph";
 import { formatModelDisplay, getEffortDisplay, normalizeChatPermissionMode, ProviderIcon } from "./ask/engineDisplay";
 import { CollapsibleSection, LabeledField, StatusDot, TestResultBanner } from "./FormBits";
-import { EffortDot, ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "./ModelPickerPopover";
+import { ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "./ModelPickerPopover";
 import { Badge, Button, Input, PopoverTrigger, SegmentedControl, Select, Switch, Tooltip } from "./ui";
 
 export { normalizeChatPermissionMode };
@@ -149,8 +150,6 @@ export function BrainModelPicker({ providers, providerId, model, effort, onChang
         side="bottom"
         sideOffset={6}
         widthClass="w-[400px]"
-        splitMinHeightClass="min-h-[210px]"
-        listPaddingClass="py-1"
         railAriaLabel={tp.railAria}
         searchPlaceholder={tp.searchPlaceholder}
         searchAriaLabel={tp.searchAria}
@@ -178,7 +177,7 @@ export function BrainModelPicker({ providers, providerId, model, effort, onChang
                 {activeEffort ? (
                   <Tooltip content={tp.effortTip(activeEffort.label, activeEffort.zh)}>
                     <span className="inline-flex items-center gap-1.5 rounded-md border border-stone-200/80 bg-stone-50/90 px-2 py-0.5 text-xs font-medium text-stone-700">
-                      <EffortDot dotColor={activeEffort.dotColor} glowColor={activeEffort.glowColor} />
+                      <EffortGlyph effort={activeEffort.id} />
                       <span>{activeEffort.label}</span>
                     </span>
                   </Tooltip>
@@ -194,12 +193,9 @@ export function BrainModelPicker({ providers, providerId, model, effort, onChang
           const p = providerById.get(id as BrainProviderId);
           if (!p) return null;
           return (
-            <div className="flex items-center justify-between gap-2 px-3 pt-1.5 pb-0.5 text-2xs font-medium text-stone-400">
-              <span className="truncate">{p.label}</span>
-              <span className="inline-flex shrink-0 items-center gap-1">
-                <StatusDot ok={p.id !== "custom" && p.installed} />
-                <span className="font-mono">{p.id === "custom" ? tp.commandTemplate : p.installed ? (p.version || tp.installed) : tp.notDetected}</span>
-              </span>
+            <div className="flex items-center gap-1.5 px-[18px] pt-0.5 pb-1 text-xs text-stone-500">
+              <StatusDot ok={p.id !== "custom" && p.installed} />
+              <span className="truncate">{p.id === "custom" ? tp.commandTemplate : p.installed ? (p.version || tp.installed) : tp.notDetected}</span>
             </div>
           );
         }}
@@ -216,7 +212,7 @@ export function BrainModelPicker({ providers, providerId, model, effort, onChang
                 onChange({ provider: p.id, model: sameProv ? model : "", effort: nextEffort });
                 setOpen(false);
               }}
-              className="mt-1 flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-xs text-stone-500 transition hover:bg-stone-100 hover:text-stone-800"
+              className="mt-0.5 flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-xs text-stone-500 transition hover:bg-pill hover:text-stone-800"
             >
               <PencilLine className="h-3.5 w-3.5 shrink-0 text-stone-400" />
               <span>{tp.customFor(p.label)}</span>
@@ -224,20 +220,13 @@ export function BrainModelPicker({ providers, providerId, model, effort, onChang
           );
         }}
         effort={validEfforts.length > 0 ? {
+          label: tp.effort,
           efforts: validEfforts,
           value: effort,
           onChange: (nextEffort) => onChange({ provider: providerId, model, effort: nextEffort }),
+          allowDefault: true,
         } : null}
-        footerLeft={
-          validEfforts.length > 0 ? (
-            <span>{tp.effortFooter(activeEffort?.label ?? null, activeEffort?.zh ?? "")}</span>
-          ) : <span className="text-stone-400">{tp.noEffort}</span>
-        }
-        footerRight={effort ? (
-          <button type="button" onClick={() => onChange({ provider: providerId, model, effort: "" })} className="shrink-0 cursor-pointer text-xs text-stone-500 transition hover:text-stone-900">
-            {tp.resetDefault}
-          </button>
-        ) : undefined}
+        noEffortHint={tp.noEffort}
       />
 
       {(customMode || isCustomValue) && (

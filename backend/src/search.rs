@@ -593,6 +593,71 @@ pub fn own_messages(root: &Path, domain: &str, channel: &str, chat: Option<&Chat
     Ok(rows.flatten().collect())
 }
 
+/// Redacted message snippets and frequent senders for a set of already-collected WeChat chats (used by routing
+/// suggestion). Callers must filter out denied chats before passing `chat_names`.
+#[derive(Clone, Debug, Default)]
+pub struct WechatChatSample {
+    pub senders: Vec<String>,
+    pub messages: Vec<(String, String)>,
+}
+
+fn is_trivial_media_placeholder(text: &str) -> bool {
+    matches!(
+        text.trim(),
+        "" | "[图片]" | "[动画表情]" | "[语音]" | "[视频]" | "[表情]" | "[位置]" | "[名片]" | "[转账]" | "[红包]"
+            | "[Image]" | "[Sticker]" | "[Voice]" | "[Video]" | "[Emoji]"
+    )
+}
+
+pub fn wechat_chat_samples(root: &Path, chat_names: &[String], per_chat: usize) -> Result<HashMap<String, WechatChatSample>> {
+    if chat_names.is_empty() || per_chat == 0 { return Ok(HashMap::new()); }
+    sync_index(root)?;
+    let conn = open_db(root)?;
+    let mut stmt = conn.prepare("SELECT sender, body FROM docs WHERE channel = 'wechat' AND title = ?1 ORDER BY ts DESC LIMIT 30")
+        .map_err(|e| e.to_string())?;
+    let mut out = HashMap::new();
+    for name in chat_names {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || out.contains_key(trimmed) { continue; }
+        let rows: Vec<(String, String)> = stmt.query_map(params![trimmed], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?.flatten().collect();
+        if rows.is_empty() { continue; }
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut messages = Vec::new();
+        for (sender, body) in rows {
+            let snd = util::clean(&sender);
+            if !snd.is_empty() { *counts.entry(snd.clone()).or_default() += 1; }
+            if messages.len() < per_chat {
+                let clean = util::clean(&body);
+                if clean.chars().count() >= 2 && !is_trivial_media_placeholder(&clean) {
+                    messages.push((snd, util::clip(&clean, 120)));
+                }
+            }
+        }
+        let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let senders: Vec<String> = ranked.into_iter().take(6).map(|(s, _)| s).collect();
+        if !senders.is_empty() || !messages.is_empty() {
+            out.insert(trimmed.to_string(), WechatChatSample { senders, messages });
+        }
+    }
+    Ok(out)
+}
+
+/// Collected WeChat chats `(title, chat id, last time)` from the local search index, newest first; the fallback when neither
+/// the local snapshot nor a collector plugin lists chats. Chats sharing a title stay separate, so each can be judged by id.
+pub fn indexed_wechat_chats(root: &Path, limit: usize) -> Result<Vec<(String, String, Option<String>)>> {
+    sync_index(root)?;
+    let conn = open_db(root)?;
+    let mut stmt = conn.prepare("SELECT title, chat_id, MAX(ts) AS last_at FROM docs WHERE channel = 'wechat' AND title <> '' GROUP BY title, chat_id ORDER BY last_at DESC, title ASC LIMIT ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![limit.clamp(1, 2000) as i64], |r| {
+        let ts: String = r.get(2).unwrap_or_default();
+        Ok((r.get(0)?, r.get(1)?, (!ts.trim().is_empty()).then_some(ts)))
+    }).map_err(|e| e.to_string())?;
+    Ok(rows.flatten().collect())
+}
+
 pub fn search_api(
     root: &Path, domain: &str, query: &str, channel: Option<&str>, since: Option<&str>, limit: usize,
 ) -> Result<Http> {

@@ -1,17 +1,18 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { motion } from "motion/react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { motion, useInView } from "motion/react";
 import { AlarmClock, ChevronRight, Inbox, MessageSquareText, Paperclip, Plus, Settings2 } from "lucide-react";
-import { conversationalSetupRequest, settingsSectionRequest } from "../configBus";
+import { conversationalSetupRequest, settingsSectionRequest, zenoReaction } from "../configBus";
 import { DOM_CLS, domainBadgeInfo, domStyle, useDomains } from "../domains";
 import type { DomainId, TodoItem, TodoWorkbenchSummary } from "../types";
 import { tr, useT } from "../i18n";
 import { extractCardSource, parseRowDisplay, type CardSourceInfo, type Segment, type TodoEntity } from "../utils/cockpit";
 import { SPRING_LAYOUT, SPRING_SNAPPY } from "../utils/motion";
+import { isFreshReply, markReplyAnnounced, useDocumentVisible } from "../utils/replySeen";
 import { sameTag } from "../utils/tags";
 import { dueState, formatWhen, sessionSignal } from "../utils/todoMeta";
 import { SourceIcon } from "./SourceIcon";
 import { ZenoLogo } from "./ZenoLogo";
-import { Checkbox, Kbd, Tooltip } from "./ui";
+import { Checkbox, Kbd, RunningSpinner, Tooltip, UnseenDot } from "./ui";
 
 export type RowFx = { kind: "done" | "snooze"; stage: "mark" | "leave" };
 
@@ -70,21 +71,24 @@ function CardTimeInline({ meta }: { meta: RightTimeMeta | null }) {
   return meta.tooltip ? <Tooltip content={meta.tooltip}>{node}</Tooltip> : node;
 }
 
-const ACCENT_DOT: Record<"amber" | "emerald" | "violet", string> = { amber: "bg-brand", emerald: "bg-emerald-500", violet: "bg-ai-ink" };
+const ACCENT_DOT: Record<"emerald" | "violet", string> = { emerald: "bg-emerald-500", violet: "bg-ai-ink" };
 
-export function QueueSection({ title, count, accent, bodyClassName = "pt-1", children }: {
-  title: string; count: number; accent?: keyof typeof ACCENT_DOT; bodyClassName?: string; children: ReactNode;
+export function QueueSection({ title, count, accent, dotClassName, dotStyle, children }: {
+  title: string; count: number; accent?: keyof typeof ACCENT_DOT; dotClassName?: string; dotStyle?: CSSProperties; children: ReactNode;
 }) {
   return (
     <div>
       <div className="sticky top-0 z-10 -mx-3.5 flex items-center justify-between bg-subtle/92 px-4 py-1.5 backdrop-blur-md">
         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-stone-500">
-          <span className={`h-1.5 w-1.5 rounded-full ${accent ? ACCENT_DOT[accent] : "bg-stone-400"}`} />
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${dotClassName ?? (accent ? ACCENT_DOT[accent] : "bg-stone-400")}`}
+            style={dotStyle}
+          />
           <span>{title}</span>
         </span>
         <span className="text-xs tabular-nums text-stone-400">{count}</span>
       </div>
-      <div className={bodyClassName}>{children}</div>
+      <div className="pt-1">{children}</div>
     </div>
   );
 }
@@ -194,6 +198,33 @@ function DomainInline({ domain, muted }: { domain: DomainId | null; muted?: bool
   );
 }
 
+/** The agent just finished: a green light crosses the card once, as soon as the card is on screen. */
+function ReplyArrival({ onDone }: { onDone: () => void }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const inView = useInView(ref, { once: true, amount: 0.6 });
+  return (
+    <span
+      ref={ref} aria-hidden="true" data-play={inView || undefined}
+      onAnimationStart={(ev) => { if (ev.animationName === "zeno-reply-glow") zenoReaction.emit("wink"); }}
+      onAnimationEnd={(ev) => { if (ev.animationName === "zeno-reply-glow") onDone(); }}
+      className="zeno-reply-arrival pointer-events-none absolute inset-0 z-20 overflow-hidden rounded-xl"
+    />
+  );
+}
+
+/** Where the spinner was: the ring closes and a check is drawn in it. */
+function ReplyCheck() {
+  return (
+    <span aria-hidden="true" className="relative inline-flex size-4 shrink-0 text-live-ink">
+      <span className="zeno-check-ripple absolute inset-0 rounded-full border-[1.5px] border-current" />
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className="size-full">
+        <circle cx="8" cy="8" r="5.75" pathLength={1} transform="rotate(-90 8 8)" className="zeno-reply-ring" />
+        <path d="M5.4 8.2L7.3 10.1L10.8 6.2" pathLength={1} className="zeno-reply-tick" />
+      </svg>
+    </span>
+  );
+}
+
 export function QueueRow({ e, now, segment, selected, showDomain, showPriority, busy, onToggle, onSelect, codeMerged, workbench, fx, layoutId, selectionRingId, activeTag = null, onTag }: {
   e: TodoEntity; now: Date; segment: Segment; selected: boolean;
   showDomain: boolean; showPriority: boolean; busy: boolean; onToggle?: () => void; onSelect: (key: string) => void; codeMerged?: boolean; workbench?: TodoWorkbenchSummary | null; fx?: RowFx; layoutId?: string; selectionRingId?: string;
@@ -228,15 +259,20 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
   const hasOpenDraft = !t.done && (workbench?.open_draft_count ?? 0) > 0;
   const hasAttachments = Boolean(workbench?.has_attachments || source.mentionsAttachment);
   const signal = sessionSignal(t, workbench);
+  const docVisible = useDocumentVisible();
+  const arriving = docVisible && !t.done && signal !== "running" && isFreshReply(t, workbench);
+  const unseenDot = signal === "reply" && !arriving ? <UnseenDot /> : null;
 
   const statusBadge: ReactNode = signal === "running" ? (
-    <span className="shrink-0 rounded-full bg-ai-tint px-2 py-0.5 text-2xs font-medium leading-4 text-ai-ink">{tt.cockpit.badgeRunning}</span>
+    <Tooltip content={tt.cockpit.badgeRunning}><RunningSpinner label={tt.cockpit.badgeRunning} className="text-ai-ink" /></Tooltip>
+  ) : t.awaiting_confirmation && !t.done ? (
+    <span className="shrink-0 rounded-full bg-ai-tint px-2 py-0.5 text-2xs font-medium leading-4 text-ai-ink">{tt.cockpit.badgeAwaiting}</span>
   ) : signal === "failed" ? (
     <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 text-2xs font-medium leading-4 text-rose-700">{tt.cockpit.badgeFailed}</span>
   ) : hasOpenDraft ? (
-    <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-2xs font-medium leading-4 text-amber-800">{tt.cockpit.badgeDraft}</span>
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-2xs font-medium leading-4 text-amber-800">{unseenDot}{tt.cockpit.badgeDraft}</span>
   ) : signal === "reply" ? (
-    <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-0.5 text-2xs font-medium leading-4 text-emerald-700">{tt.cockpit.badgeReply}</span>
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-2xs font-medium leading-4 text-emerald-700">{unseenDot}{tt.cockpit.badgeReply}</span>
   ) : showMerged ? (
     <Tooltip content={tt.cockpit.mergedTip}>
       <span className="shrink-0 cursor-default rounded-full bg-emerald-50 px-2 py-0.5 text-2xs font-medium leading-4 text-emerald-700">{tt.cockpit.merged}</span>
@@ -273,7 +309,7 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
   const fallbackContext = !source.coversContext ? parsed.context : "";
   const hasLeftSource = Boolean(source.label || fallbackContext);
   const hasLeftMeta = hasLeftSource || hasAttachments || showDomain || tags.length > 0;
-  const hasRightMeta = Boolean(showUrgentPrio || statusBadge || timeMeta);
+  const hasRightMeta = Boolean(showUrgentPrio || arriving || statusBadge || timeMeta);
   const hasMeta = hasLeftMeta || hasRightMeta;
 
   const leaveTransform = !isLeaving ? ""
@@ -310,6 +346,7 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
               className="zeno-selection-ring pointer-events-none absolute inset-0 z-20 rounded-xl"
             />
           )}
+          {arriving && !isLeaving && <ReplyArrival onDone={() => markReplyAnnounced(t, workbench)} />}
           <div className={`relative z-10 min-w-0 overflow-hidden transition-opacity duration-150 ${dim ? "opacity-75 group-hover:opacity-100" : ""}`}>
             <div className="flex items-start justify-between gap-2">
               <div className={`zeno-queue-title min-w-0 flex-1 line-clamp-2 text-sm leading-[1.45] tracking-[-0.01em] transition-colors duration-150 ${done ? "font-normal text-stone-400 line-through" : "font-medium text-stone-900"}`}>{title}</div>
@@ -337,6 +374,7 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
                 {hasRightMeta && (
                   <div className="flex shrink-0 items-center gap-1.5">
                     {showUrgentPrio && <PriorityPill prio={prio} />}
+                    {arriving && <ReplyCheck />}
                     {statusBadge}
                     <CardTimeInline meta={timeMeta} />
                   </div>

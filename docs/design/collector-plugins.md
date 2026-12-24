@@ -104,7 +104,7 @@ continues in the next sync instead of ending in a page that is killed halfway.
 | `msg_type` | free text, `system` marks a system notice |
 | `quoted` | optional; for a reply, the message it quotes (`<author>：<text>`), **not** repeated in `content`. Zeno stores it after the content as `引用：…` but never looks for mentions in it |
 | `at_me`, `at_all` | optional; send `false` when `content` holds other people's words (a merged forward); when `at_me` is absent Zeno looks for the configured self aliases in the text. Without any alias, messages of mention-only groups cannot be judged: they are skipped, counted and reported as a warning, and the plugin test warns beforehand |
-| `chats` | optional, at most 200 recent chats for the routing page |
+| `chats` | optional, at most 1000 chats (quiet groups too) for the routing page and its chat picker |
 | `cursor` | required object, ≤ 64 KiB |
 
 A row breaking a required rule is skipped and counted; the page still commits (one bad row must not stop collection),
@@ -125,7 +125,8 @@ file-transfer (`filehelper`) / `system` rows according to the policy → `deny_c
 at 3000 chars → classify with the workspace routing rules → append to `inbox/wechat/processed-<day>.jsonl` with
 `source: "plugin"`. This is the same outcome as for every other WeChat source.
 
-The names of recent chats, denied ones included, go to `state/wechat_plugin_chats.json` for the routing page only (the
+The names of recent chats, denied ones included, go to `state/wechat_plugin_chats.json` for the routing page only: `GET
+/api/rules` lists the newest 200 with their routing, the chat picker (`GET /api/wechat/chats`) all of them by name (the
 owner has to see a chat to change its rule); agents are never pointed at that file, and the chat setup tool leaves
 denied chats out (mention-only chats stay, their mentions are visible anyway). It lists chats only while WeChat and one
 of its chat sources (plugin or local snapshot) are switched on.

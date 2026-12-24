@@ -264,6 +264,72 @@ fn policy_filters_apply_before_anything_is_written() {
     assert_eq!(crate::wechat_api::get_rules(f.path()).unwrap().1["recent_chats"].as_array().unwrap().len(), 4);
 }
 
+/// The picker offers every named chat once, the routing page stays at its newest 200.
+#[test]
+fn the_chat_picker_lists_quiet_and_denied_chats() {
+    let f = Fake::new();
+    let picker = || { let (st, v) = Api::new(f.path()).get("/api/wechat/chats", &[]).unwrap(); assert_eq!((st, &v["ok"]), (200, &json!(true)), "{v}"); v };
+    assert_eq!((&picker()["chats"], &picker()["source"], &picker()["plugin"]["state"]), (&json!([]), &json!("plugin"), &Value::Null), "not synced yet");
+    f.policy(json!({"deny_chats": ["Casino"], "ignore_official_accounts": true}));
+    let chat = |name: &str, id: &str, at: i64| json!({"chat_name": name, "chat_id": id, "chat_type": if id.ends_with("@chatroom") { "group" } else { "p2p" }, "last_at": at});
+    let mut chats: Vec<Value> = (0..300).map(|i| chat(&format!("Group {i}"), &format!("{i}@chatroom"), 1_766_400_000 - i)).collect();
+    chats.extend([
+        chat("Casino club", "900@chatroom", 1_600_000_000), chat(" group 7 ", "901@chatroom", 1_600_000_001), chat("wxid_nameless", "wxid_nameless", 1_766_500_000),
+        chat("Unknown chat", "unknown_0123456789", 1_766_500_001), chat(" ", "902@chatroom", 1_766_500_002), chat("Mum", "wxid_mum", 1_766_500_003), chat("Shop", "gh_shop", 1_766_500_004)]);
+    f.put("page-0.json", json!({"messages": [], "cursor": {"n": 1}, "has_more": false, "chats": chats}));
+    f.sync();
+    let page = picker();
+    let names: Vec<_> = page["chats"].as_array().unwrap().iter().map(|c| s(&c["chat_name"])).collect();
+    let want: Vec<_> = std::iter::once("Mum".to_string()).chain((0..300).map(|i| format!("Group {i}"))).chain(["Casino club".to_string()]).collect();
+    assert_eq!((names, &page["source"], &page["plugin"]["state"]), (want, &json!("plugin"), &json!("ready")));
+    assert_eq!(page["chats"][0], json!({"chat_name": "Mum", "chat_type": "p2p", "last_at": util::unix_iso(1_766_500_003)}));
+    assert_eq!(page["chats"][301]["chat_type"], "group");
+    let rules = crate::wechat_api::get_rules(f.path()).unwrap().1;
+    assert_eq!((rules["recent_chats"].as_array().unwrap().len(), &rules["recent_chats_source"]), (200, &json!("plugin")));
+    // Denied names stay on the console.
+    assert!(!crate::setup_tools::get_setup(f.path(), None).to_string().contains("Casino"));
+}
+
+/// Every page may repeat the list: a chat is kept once, as last reported, and chats only an earlier page had stay.
+#[test]
+fn chats_of_several_pages_are_merged() {
+    let f = Fake::new();
+    let page = |n: u64, chats: Value| json!({"messages": [msg(n, json!({}))], "cursor": {"n": n}, "has_more": n == 1, "chats": chats});
+    f.put("page-0.json", page(1, json!([{"chat_name": "Old name", "chat_id": "1@chatroom", "last_at": 10}, {"chat_name": "Only here", "chat_id": "2@chatroom", "last_at": 20}])));
+    f.put("page-1.json", page(2, json!([{"chat_name": "New name", "chat_id": "1@chatroom", "last_at": 30}])));
+    f.sync();
+    let (_, v) = Api::new(f.path()).get("/api/wechat/chats", &[]).unwrap();
+    let names: Vec<_> = v["chats"].as_array().unwrap().iter().map(|c| s(&c["chat_name"])).collect();
+    assert_eq!(names, ["New name", "Only here"]);
+}
+
+/// Ignored chats leave the list after it was cut, so its length alone does not show that chats are missing.
+#[test]
+fn a_cut_chat_list_is_marked_incomplete() {
+    for (total, complete) in [(MAX_CHATS - 1, true), (MAX_CHATS + 5, false)] {
+        let f = Fake::new();
+        let chats: Vec<Value> = (0..total).map(|i| json!({"chat_name": format!("Chat {i}"), "chat_id": format!("{}{i}", if i < 10 { "gh_" } else { "wxid_" }), "last_at": 10})).collect();
+        f.put("page-0.json", json!({"messages": [msg(1, json!({}))], "cursor": {"n": 1}, "has_more": false, "chats": chats}));
+        f.sync();
+        let (listed, all) = chats_of(&f);
+        assert!(listed < MAX_CHATS && all == complete, "{total}: {listed} {all}");
+    }
+}
+fn chats_of(f: &Fake) -> (usize, bool) {
+    let policy = Policy::load(&wechat_policy::policy_path(f.path())).unwrap();
+    let (list, complete) = chats(f.path(), &util::read_json(&f.path().join("config/sources.json"))["wechat"], &policy).unwrap();
+    (list.len(), complete)
+}
+
+#[test]
+fn the_chat_picker_is_empty_without_a_source() {
+    let dir = util::test_root();
+    // Never the snapshot of this machine.
+    util::write_json(&dir.path().join("config/wxvault3.json"), &json!({"deny_chats": ["Casino"], "data_dir": dir.path().join("vault")})).unwrap();
+    let (st, v) = Api::new(dir.path()).get("/api/wechat/chats", &[]).unwrap();
+    assert_eq!((st, v), (200, json!({"ok": true, "chats": [], "source": null, "plugin": {"enabled": false, "state": "disabled"}})));
+}
+
 #[test]
 fn an_invalid_pattern_denies_everything() {
     let dir = util::test_root();

@@ -297,7 +297,7 @@ export function SessionApprovalCard({
       const body = (err instanceof ApiError ? err.data : null) as { proposal?: ActionProposal } | null;
       if (body?.proposal) { setProposal(body.proposal); onUpdated?.(body.proposal); }
       const msg = errMsg(err, tc.createFailed);
-      setErrorMsg(msg); onToast?.(msg);
+      setErrorMsg(msg); onToast?.(msg, { tone: "error" });
     } finally { setBusy(null); }
   }
 
@@ -306,7 +306,7 @@ export function SessionApprovalCard({
     setBusy(kind);
     if (setErr) setErrorMsg(null);
     try { await fn(); }
-    catch (err) { const msg = errMsg(err, fallback); if (setErr) setErrorMsg(msg); onToast?.(msg); }
+    catch (err) { const msg = errMsg(err, fallback); if (setErr) setErrorMsg(msg); onToast?.(msg, { tone: "error" }); }
     finally { setBusy(null); }
   }
 
@@ -329,7 +329,7 @@ export function SessionApprovalCard({
         else if ((newlyHarvested || next.receipt?.harvested_at) && next.chat_followup && !next.chat_followup.followup_at) onFollowupSync?.(false);
       }
     } catch (err) {
-      if (!silent && !isCancelled?.()) { const msg = errMsg(err, tc.progressFailed); setErrorMsg(msg); onToast?.(msg); }
+      if (!silent && !isCancelled?.()) { const msg = errMsg(err, tc.progressFailed); setErrorMsg(msg); onToast?.(msg, { tone: "error" }); }
     } finally { if (!silent) setBusy(null); }
   }, [proposal.domain, proposal.id, onToast, onUpdated, onFollowupSync, tc]);
 
@@ -405,7 +405,7 @@ export function SessionApprovalCard({
     try {
       const res = await stopAutoCard(proposal.domain, proposal.id);
       setProposal(res.proposal); onUpdated?.(res.proposal); onToast?.(isSpawn ? tc.spawnStoppedToast : tc.autoStoppedToast);
-    } catch (err) { onToast?.(errMsg(err, tc.autoStopFailed)); }
+    } catch (err) { onToast?.(errMsg(err, tc.autoStopFailed), { tone: "error" }); }
     finally { setBusy(null); }
   }
   const ownSessionDir = isOwnSessionDir(proposal);
@@ -637,7 +637,7 @@ export function SessionApprovalCard({
                   onCloned(res.proposal);
                   onToast?.(tc.retryCardDone);
                 } catch (err) {
-                  const msg = errMsg(err, tc.retryCardFailed); setErrorMsg(msg); onToast?.(msg);
+                  const msg = errMsg(err, tc.retryCardFailed); setErrorMsg(msg); onToast?.(msg, { tone: "error" });
                 } finally { setBusy(null); }
               }}>
                 {busy !== "clone" && <RotateCcw className="h-3 w-3" />}{tc.retryCard}

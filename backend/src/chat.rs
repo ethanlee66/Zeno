@@ -150,6 +150,8 @@ pub struct ChatRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
@@ -2387,6 +2389,7 @@ struct TurnState {
     auto_started: bool,
     usage_total: TokenUsage,
     error: Option<String>,
+    error_code: Option<String>,
     /// Steers the engine consumed, in order (`at`: offset into the left-trimmed reply text).
     steers: Vec<DeliveredSteer>,
     /// `{steer_id, status}` for accepted steers that never reached the engine (deferred / dropped).
@@ -2455,22 +2458,22 @@ fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_claim: Optio
     let attachment_ids = chat_attachments::parse_ids(body).map_err(bad_attachment)?;
     chat_attachments::check_counts(incoming.len(), &attachment_ids).map_err(bad_attachment)?;
     let (slash_persona, user_msg) = crate::personas::parse_message_override(root, &raw_msg);
-    if (raw_msg.is_empty() || user_msg.is_empty()) && incoming.is_empty() && attachment_ids.is_empty() { return Err(TurnError::msg("message 不能为空")); }
+    if (raw_msg.is_empty() || user_msg.is_empty()) && incoming.is_empty() && attachment_ids.is_empty() { return Err(TurnError::coded("empty_message", "message 不能为空")); }
 
     let raw_domain = s(&body["domain"]).trim().to_string();
     let mut domain = if raw_domain.is_empty() || raw_domain == "all" { "all".into() } else {
-        Todos::new(root).lookup(&raw_domain).map_err(TurnError::msg)?.ok_or_else(|| TurnError::msg(format!("unknown domain: {raw_domain}")))?
+        Todos::new(root).lookup(&raw_domain).map_err(TurnError::msg)?.ok_or_else(|| TurnError::coded("invalid_domain", format!("unknown domain: {raw_domain}")))?
     };
     let todo_id = first_str(body, &["todo_id"]).map(str::to_string);
     if let Some(tid) = todo_id.as_deref() {
-        if domain == "all" { return Err(TurnError::msg("传入 todo_id 时必须指定明确的单域")); }
-        Todos::new(root).get(&domain, tid).map_err(TurnError::msg)?.ok_or_else(|| TurnError::msg(format!("todo_id {tid} 不属于域 {domain}")))?;
+        if domain == "all" { return Err(TurnError::coded("invalid_domain", "传入 todo_id 时必须指定明确的单域")); }
+        Todos::new(root).get(&domain, tid).map_err(TurnError::msg)?.ok_or_else(|| TurnError::coded("invalid_todo_id", format!("todo_id {tid} 不属于域 {domain}")))?;
     }
 
     let req_sid = s(&body["session_id"]).trim().to_string();
     let session_id = if req_sid.is_empty() {
         format!("s_{}", util::sha256(format!("{domain}|{}|{}|{user_msg}", iso_now(), SESSION_SEQ.fetch_add(1, Ordering::Relaxed)), 12))
-    } else if valid_session_id(&req_sid) { req_sid } else { return Err(TurnError::msg("session_id 格式无效")); };
+    } else if valid_session_id(&req_sid) { req_sid } else { return Err(TurnError::coded("invalid_session_id", "session_id 格式无效")); };
 
     let busy = || TurnError::coded("session_busy", "该会话仍在生成上一条回复，请先停止或稍后再试");
     let run_cancel = match pre_claim {
@@ -2492,7 +2495,7 @@ fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_claim: Optio
         Some(mut existing) if !is_main => {
             if existing.domain == "all" && let Some(w) = &bound { existing.domain = w.clone(); }
             if existing.domain != domain {
-                if domain != "all" { return Err(TurnError::msg(format!("该会话已锁定域「{}」，不能跨域切换至「{domain}」", existing.domain))); }
+                if domain != "all" { return Err(TurnError::coded("domain_locked", format!("该会话已锁定域「{}」，不能跨域切换至「{domain}」", existing.domain))); }
                 domain = existing.domain.clone();
             }
             existing
@@ -2539,7 +2542,7 @@ fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_claim: Optio
     let default = || default_pref(root, &cfg, task_models::resolve(root, SESSION_DIR, None).0);
     if follows_default(body) { session.engine_pref = None; }
     let pref = match requested_pref(body).filter(|_| !follows_default(body)) {
-        Some(req) => { let p = validate_pref(root, &cfg, &req).map_err(TurnError::msg)?; session.engine_pref = Some(p.clone()); Some(p) }
+        Some(req) => { let p = validate_pref(root, &cfg, &req).map_err(|e| TurnError::coded("invalid_engine", e))?; session.engine_pref = Some(p.clone()); Some(p) }
         None => match session.engine_pref.clone() {
             Some(stored) => match validate_pref(root, &cfg, &stored) {
                 Ok(p) => Some(p),
@@ -3227,12 +3230,12 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
         }
         // Failed / timed-out runs still flow into finalize_turn so the turn (partial text + tool trail) is persisted.
         Some(Ok(res)) => {
-            let err = if res.exit_code == 124 && run_cfg.timeout_seconds > 0 {
-                format!("本轮执行超过 {} 分钟上限，已被中断", (run_cfg.timeout_seconds / 60).max(1))
+            let (err, code) = if res.exit_code == 124 && run_cfg.timeout_seconds > 0 {
+                (format!("本轮执行超过 {} 分钟上限，已被中断", (run_cfg.timeout_seconds / 60).max(1)), Some("timeout".into()))
             } else {
-                res.error.unwrap_or_else(|| format!("CLI exited with {}", res.exit_code))
+                (res.error.unwrap_or_else(|| format!("CLI exited with {}", res.exit_code)), res.error_code)
             };
-            (st.error, st.final_text) = (Some(redact(&err, 220)), gate.streamed.clone());
+            (st.error, st.error_code, st.final_text) = (Some(redact(&err, 220)), code, gate.streamed.clone());
         }
         Some(Err(e)) => (st.error, st.final_text) = (Some(redact(&e, 220)), gate.streamed.clone()),
     }
@@ -3299,7 +3302,7 @@ fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, emit: &mut dy
         engine: Some(st.engine_used.clone()), model: Some(st.model_used.clone()), tool_calls: st.tools_used, thoughts: st.trace.thoughts,
         proposal_ids: st.proposals_created.iter().map(|p| p.id.clone()).collect(), drafts: st.drafts_created.clone(),
         group_ids: st.groups_created.iter().map(|g| s(&g["group"]["id"])).filter(|id| !id.is_empty()).collect(),
-        duration_seconds: Some(duration_seconds), cancelled: st.cancelled, error: st.error.clone(), usage: turn_usage.clone(),
+        duration_seconds: Some(duration_seconds), cancelled: st.cancelled, error: st.error.clone(), error_code: st.error_code.clone(), usage: turn_usage.clone(),
         channel: Some(ctx.origin_channel), event_domain, run_id: spawn_run, spawns: st.spawns.clone(), ..Default::default()
     };
     let effective_native = if st.engine_used == "fast_brain" {
@@ -3345,7 +3348,8 @@ fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, emit: &mut dy
         obj.extend(b.clone());
     };
     if let Some(err) = st.error {
-        let mut frame = json!({"ok": false, "code": "turn_interrupted", "error": err, "session_id": ctx.session_id, "persisted": persisted});
+        let code = st.error_code.as_deref().unwrap_or("turn_interrupted");
+        let mut frame = json!({"ok": false, "code": code, "error": err, "session_id": ctx.session_id, "persisted": persisted});
         add_bound(&mut frame);
         if !st.spawns.is_empty() { (frame["run_id"], frame["spawns"]) = (json!(st.run_id), json!(st.spawns)); }
         emit("error", frame);
@@ -3514,9 +3518,15 @@ pub fn ask_sync_ticketed(root: &Path, body: &Value, ticket: &ChatTicket) -> Resu
     let (mut done_doc, mut err_doc) = (None, None);
     ask_stream_ticketed(root, body, ticket, None, |ev, p| match ev { "done" => done_doc = Some(p), "error" => err_doc = Some(p), _ => {} });
     if let Some(err) = err_doc {
-        let msg = s(&err["error"]);
-        let bad = ["不能为空", "unknown domain", "格式无效", "不属于", "不能跨域", ENGINE_INVALID].iter().any(|k| msg.contains(k));
-        return Ok((if err["code"] == "session_busy" { 409 } else if bad || err["code"] == "invalid_attachment" { 400 } else { 502 }, err));
+        let status = match err["code"].as_str() {
+            Some("session_busy") => 409,
+            Some(
+                "empty_message" | "invalid_domain" | "invalid_todo_id" | "invalid_session_id"
+                | "domain_locked" | "invalid_engine" | "invalid_attachment",
+            ) => 400,
+            _ => 502,
+        };
+        return Ok((status, err));
     }
     Ok((200, done_doc.unwrap_or_else(|| json!({"ok": false, "error": "empty response"}))))
 }
@@ -4980,13 +4990,17 @@ mod tests {
         let mut g2 = CliDeltaGate::default();
         assert_eq!((g2.push("我先看文件。"), g2.block_end(), g2.push("\n``"), g2.block_end(), g2.push("`zeno_session_proposal\n{\"repo\":\"x\"}\n```\n尾"), g2.block_end()), ("".into(), "我先看文件。".into(), "\n".into(), "".into(), "".into(), "尾".into()));
 
-        for (provider, env) in [("claude", json!({"type": "result", "is_error": false, "result": "   "})), ("agy", json!({"event": "result", "result": {"status": "SUCCESS", "response": ""}}))] {
+        for (provider, env, want_code) in [
+            ("claude", json!({"type": "result", "is_error": false, "result": "   "}), "turn_interrupted"),
+            ("agy", json!({"event": "result", "result": {"status": "SUCCESS", "response": ""}}), "permission_denied"),
+        ] {
             let root = two_domain_root();
             write_stream_stub(root.path(), provider, &[env.to_string()], "");
             let evs = collect_stream(root.path(), json!({"domain": "personal", "message": "你好", "session_id": "s_empty"}));
-            assert!(evs.iter().any(|(e, v)| e == "error" && v["code"] == "turn_interrupted" && s(&v["error"]).contains("未生成回复")) && !evs.iter().any(|(e, _)| e == "done"));
+            assert!(evs.iter().any(|(e, v)| e == "error" && v["code"] == want_code && s(&v["error"]).contains("未生成回复")) && !evs.iter().any(|(e, _)| e == "done"));
             let stored = read_session(root.path(), "s_empty").unwrap().unwrap();
             assert!(stored.messages.len() == 2 && stored.messages[1].error.as_deref().is_some_and(|e| e.contains("未生成回复")) && stored.messages[1].content.starts_with("⚠️ 本轮未完成："));
+            if provider == "agy" { assert_eq!(stored.messages[1].error_code.as_deref(), Some("permission_denied")); }
         }
 
         let root = two_domain_root();

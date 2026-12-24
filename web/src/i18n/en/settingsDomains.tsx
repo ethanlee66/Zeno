@@ -10,7 +10,7 @@ const domains = {
     color: "Color", inbox_dir: "Inbox folder", isolation: "Isolation", work: "Work", calendar: "System calendar", is_default: "Default workspace", description: "Description", reply_style: "Reply requirement",
   } as Record<string, string>,
   wechatFieldLabels: {
-    chat_keywords: "Chat keywords", content_keywords: "Content keywords", scoped_rules: "Combined rules",
+    chat_keywords: "Chat keywords", content_keywords: "Content keywords", scoped_rules: "Combined conditions",
     deny_chats: "Blocklist", mention_only_chats: "@me only", allow_chats: "Allowlist", redaction_mode: "Redaction",
     ignore_official_accounts: "Ignore official accounts", ignore_filehelper: "Ignore File Transfer", ignore_system_messages: "Ignore system notices",
   } as Record<string, string>,

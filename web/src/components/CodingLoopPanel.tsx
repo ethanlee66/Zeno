@@ -249,7 +249,7 @@ export function CodingLoopPanel({ onToast, onDirtyChange }: {
       onToast(t.saved);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        onToast(t.conflict);
+        onToast(t.conflict, { tone: "error" });
         await load();
       } else {
         setErrorText(errMsg(err, t.saveFailed));

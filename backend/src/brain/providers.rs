@@ -820,6 +820,7 @@ pub struct CliRunResult {
     pub ok: bool, pub exit_code: i32, pub duration_seconds: f64, pub resolved_model: String,
     pub conversation_id: String, pub num_turns: Option<u64>, pub cost_usd: Option<f64>,
     pub usage: TokenUsage, pub summary: String, pub full_text: String, pub error: Option<String>,
+    pub error_code: Option<String>,
     pub command_preview: String, pub cancelled: bool,
     /// Usage-accounting engine: `local_cli`, or `fast_brain` for a Fast Brain single shot (`brain::oneshot`).
     pub engine: &'static str,
@@ -829,7 +830,7 @@ impl CliRunResult {
         Self {
             ok: p.ok, exit_code, duration_seconds, resolved_model: p.resolved_model,
             conversation_id: p.conversation_id, num_turns: p.num_turns, cost_usd: p.cost_usd,
-            usage: p.usage, summary: p.summary, full_text: p.full_text, error: p.error, command_preview, cancelled,
+            usage: p.usage, summary: p.summary, full_text: p.full_text, error: p.error, error_code: p.error_code, command_preview, cancelled,
             engine: "local_cli",
         }
     }
@@ -837,6 +838,7 @@ impl CliRunResult {
 
 pub struct ParsedOutput {
     pub ok: bool, pub summary: String, pub full_text: String, pub error: Option<String>,
+    pub error_code: Option<String>,
     pub resolved_model: String, pub conversation_id: String, pub num_turns: Option<u64>,
     pub cost_usd: Option<f64>, pub usage: TokenUsage,
 }
@@ -849,7 +851,7 @@ impl ParseMeta {
     fn ok(self, body: &str) -> ParsedOutput { self.ok_with(redact(body, 280), body) }
     fn ok_with(self, summary: String, body: &str) -> ParsedOutput {
         ParsedOutput {
-            ok: true, summary, full_text: redact_secrets(body), error: None,
+            ok: true, summary, full_text: redact_secrets(body), error: None, error_code: None,
             resolved_model: self.resolved_model, conversation_id: self.conversation_id,
             num_turns: self.num_turns, cost_usd: self.cost_usd, usage: self.usage,
         }
@@ -857,10 +859,13 @@ impl ParseMeta {
     fn err(self, msg: &str) -> ParsedOutput { self.err_raw(redact(msg, 240)) }
     fn err_raw(self, error: String) -> ParsedOutput {
         ParsedOutput {
-            ok: false, summary: String::new(), full_text: String::new(), error: Some(error),
+            ok: false, summary: String::new(), full_text: String::new(), error: Some(error), error_code: None,
             resolved_model: self.resolved_model, conversation_id: self.conversation_id,
             num_turns: self.num_turns, cost_usd: self.cost_usd, usage: self.usage,
         }
+    }
+    fn err_coded(self, code: &str, error: String) -> ParsedOutput {
+        ParsedOutput { error_code: Some(code.into()), ..self.err_raw(error) }
     }
 }
 
@@ -1274,10 +1279,13 @@ pub fn parse_output_full(provider: &str, code: i32, stdout: &str, stderr: &str) 
                 if response.trim().is_empty() {
                     let denied = crate::runners::agy::extract_denied_actions(&doc["denied_actions"]);
                     if !denied.is_empty() {
-                        return meta.err_raw(format!(
-                            "Antigravity 未生成回复（权限被拒：{}）。后台工具可能被权限拒绝或执行已中断；请检查聊天权限设置，或切换引擎重试。",
-                            denied.join("、")
-                        ));
+                        return meta.err_coded(
+                            "permission_denied",
+                            format!(
+                                "Antigravity 未生成回复（权限被拒：{}）。后台工具可能被权限拒绝或执行已中断；请检查聊天权限设置，或切换引擎重试。",
+                                denied.join("、")
+                            ),
+                        );
                     }
                 }
                 return meta.ok(&response);
@@ -1620,9 +1628,12 @@ pub fn execute_chat(
     if parsed.ok && !cancelled && parsed.full_text.trim().is_empty() {
         parsed.ok = false;
         parsed.summary.clear();
-        parsed.error = Some(if cfg.provider == "agy" {
-            "Antigravity 未生成回复。后台工具可能被权限拒绝或执行已中断；请检查聊天权限设置，或切换引擎重试。".into()
-        } else { "模型未生成回复，请重试或切换引擎。".into() });
+        if cfg.provider == "agy" {
+            parsed.error_code = Some("permission_denied".into());
+            parsed.error = Some("Antigravity 未生成回复。后台工具可能被权限拒绝或执行已中断；请检查聊天权限设置，或切换引擎重试。".into());
+        } else {
+            parsed.error = Some("模型未生成回复，请重试或切换引擎。".into());
+        }
     }
     Ok(CliRunResult::from_parsed(parsed, out.code, round_dur(started), inv.preview, cancelled))
 }
@@ -2468,6 +2479,7 @@ mod tests {
 {"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"","denied_actions":[{"action":"read_file","display_name":"ReadFile"}]}}"#;
         let parsed = parse_output_full("agy", 0, stdout, "");
         assert!(!parsed.ok);
+        assert_eq!(parsed.error_code.as_deref(), Some("permission_denied"));
         let err = parsed.error.unwrap_or_default();
         assert!(err.contains("Antigravity 未生成回复") && err.contains("ReadFile (read_file)"), "{err}");
     }

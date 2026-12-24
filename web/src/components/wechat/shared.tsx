@@ -6,6 +6,7 @@ import type { DomainConfig, DomainId, DomainInfo } from "../../types";
 import { formatShortTime } from "../../utils/common";
 import { isRegexPattern, patternError } from "../../utils/rules";
 import { Tooltip, type useConfirm } from "../ui";
+import { patternKey } from "./routing";
 
 export type ConfirmFn = ReturnType<typeof useConfirm>["confirm"];
 export interface WechatFieldError { code: string; message: string; field?: string; }
@@ -18,8 +19,8 @@ export const registryOf = (domains: DomainConfig[]): DomainRegistry => buildRegi
 export const formatLast = formatShortTime;
 export const chatTypeLabel = (t: string) => (t === "group" ? tr().wechat.chatType.group : t === "p2p" ? tr().wechat.chatType.p2p : t || "—");
 
-export function PatternChip({ value, onRemove, onClick, tooltip, small, tone = "bg-white text-stone-700 shadow-[inset_0_0_0_1px_var(--color-stone-200)]" }: {
-  value: string; onRemove?: () => void; onClick?: () => void; tooltip?: string; small?: boolean; tone?: string;
+export function PatternChip({ value, onRemove, onClick, tooltip, small }: {
+  value: string; onRemove?: () => void; onClick?: () => void; tooltip?: string; small?: boolean;
 }) {
   const t = useT();
   const re = isRegexPattern(value), invalid = re && patternError(value) !== null;
@@ -27,7 +28,7 @@ export function PatternChip({ value, onRemove, onClick, tooltip, small, tone = "
     ? "bg-rose-50 text-rose-700 shadow-[inset_0_0_0_1px_var(--color-rose-300)]"
     : re
       ? "bg-violet-50 font-mono text-violet-700 shadow-[inset_0_0_0_1px_var(--color-violet-200)]"
-      : tone;
+      : "bg-white text-stone-700 shadow-[inset_0_0_0_1px_var(--color-stone-200)]";
   const body = (
     <>
       {re && <span className="font-semibold text-violet-400">re</span>}
@@ -60,7 +61,7 @@ export function PatternAdder({ existing, placeholder, onAdd, className = "", ari
     if (!v) return;
     const e = patternError(v);
     if (e) { setErr(e); return; }
-    if (existing.some((x) => x.trim().toLowerCase() === v.toLowerCase())) { setErr(t.wechat.exists); return; }
+    if (existing.some((x) => patternKey(x) === patternKey(v))) { setErr(t.wechat.exists); return; }
     onAdd(v); setVal(""); setErr("");
   }
   return (

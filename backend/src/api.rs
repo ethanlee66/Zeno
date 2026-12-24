@@ -240,6 +240,7 @@ impl Api {
         match path {
             "/api/overview" => crate::overview::build(self).map(|v| (200, v)),
             "/api/rules" => crate::wechat_api::get_rules(&self.root),
+            "/api/wechat/chats" => crate::wechat_api::list_chats(&self.root),
             "/api/wechat/plugin" => crate::sync::plugin::status_api(&self.root),
             "/api/domains" => self.todos.registry().map(|reg| (200, sources::public_domains(&self.root, &reg))),
             "/api/domains/repos" => match q.get("domain").trim() {
@@ -347,6 +348,8 @@ impl Api {
             "/api/rules/classify" => crate::wechat_api::classify(&self.root, body),
             "/api/wechat/plugin/test" => crate::sync::plugin::test_api(&self.root, body),
             "/api/wechat/plugin/uninstall" => crate::sync::plugin::uninstall_api(&self.root),
+            "/api/wechat/routing/suggest" => crate::wechat_suggest::suggest_api(&self.root, body),
+            "/api/wechat/routing/suggest/cancel" => crate::wechat_suggest::cancel_api(&self.root, body),
             "/api/config" => config_api::save(&self.root, body),
             "/api/config/merge" => config_api::merge(&self.root, body),
             "/api/settings/locale" | "/api/settings/runtime" => self.put(path, body),

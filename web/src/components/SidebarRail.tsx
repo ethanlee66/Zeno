@@ -10,7 +10,7 @@ import { isMacPlatform, shortcutHint } from "../utils/shortcuts";
 import type { SettingsSection } from "./SettingsModal";
 import { SpaceIconBadge, type NavView } from "./SidebarParts";
 import { ZenoLogo } from "./ZenoLogo";
-import { Tooltip } from "./ui";
+import { Tooltip, UnseenDot } from "./ui";
 
 export interface SidebarRailProps {
   activeView: NavView;
@@ -26,6 +26,8 @@ export interface SidebarRailProps {
   askRunning?: number;
   askNeedsApproval?: boolean;
   askUnread?: number;
+  /** An agent finished a to-do and its reply is neither opened nor on the list in view. */
+  todoUnread?: boolean;
   syncing?: boolean;
   health?: ZenoHealth | null;
   rulesDirty: boolean;
@@ -42,7 +44,7 @@ const RAIL_BTN = "relative flex size-9 shrink-0 items-center justify-center roun
 export function SidebarRail({
   activeView, onViewChange, activeSegment, onSegmentChange, domainScope, onDomainScopeChange,
   domainCounts, openCount, snoozedCount, doneCount,
-  askRunning = 0, askNeedsApproval = false, askUnread = 0,
+  askRunning = 0, askNeedsApproval = false, askUnread = 0, todoUnread = false,
   syncing, health, rulesDirty, reminders, onSearch, onOpenSettings, onExpand,
   desktopPlatform, desktopFullScreen,
 }: SidebarRailProps) {
@@ -134,6 +136,7 @@ export function SidebarRail({
             className={`${RAIL_BTN} ${activeView === "today" ? "bg-pill text-stone-900" : "text-stone-500 hover:bg-pill/70 hover:text-stone-900"}`}
           >
             <Home className="h-4 w-4" aria-hidden="true" />
+            {todoUnread && <UnseenDot className="absolute top-1.5 right-1.5" />}
           </button>
         </Tooltip>
         <Tooltip content={t.shell.views.ask} shortcut={isMac ? "⌘J" : "Ctrl+J"} side="right">

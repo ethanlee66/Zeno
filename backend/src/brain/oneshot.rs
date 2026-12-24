@@ -13,7 +13,7 @@
 //!
 //! Text runs of claude / codex start in a fresh empty 0700 temp dir removed afterwards.
 use super::{BrainConfig, fast, providers::{self, CliRunResult, SandboxHost, SandboxSpec}};
-use crate::{events::redact, runtime, util::Result};
+use crate::{events::redact, runtime::{self, RunControl}, util::Result};
 use std::{path::{Path, PathBuf}, time::Instant};
 
 /// Error prefix for configurations without a sandboxed single shot.
@@ -64,7 +64,7 @@ fn private_empty_dir() -> Result<tempfile::TempDir> {
 #[allow(clippy::too_many_arguments)]
 fn cli_shot(
     root: &Path, cfg: &BrainConfig, provider: &str, need: Need, prompt: &str, effort: &str, conversation_id: Option<&str>,
-    extra_args: bool, max_timeout: u64,
+    extra_args: bool, max_timeout: u64, ctl: &RunControl,
 ) -> Result<CliRunResult> {
     let requested = if !cfg.binary.trim().is_empty() { cfg.binary.trim() } else { providers::spec(provider).map_or(provider, |p| p.default_binary) };
     let binary = providers::resolve_binary(root, requested).ok_or_else(|| format!("未找到 CLI 可执行文件：{requested}"))?;
@@ -101,9 +101,10 @@ fn cli_shot(
         binary: &binary, prompt, effort: eff, timeout, conversation_id, extra_args: extra_args && provider == "agy", cwd: &cwd, secrets: &secrets, host: &host,
     })?;
     let (preview, started) = (providers::invocation_preview(&inv.args, prompt), Instant::now());
-    let out = runtime::run_with_env(root, &inv.args, timeout as f64, Some(&cwd), Some(&inv.stdin), &providers::cli_env(root), providers::STRIPPED_ENV);
+    let out = runtime::run_controlled(root, &inv.args, timeout as f64, Some(&cwd), Some(&inv.stdin), &providers::cli_env(root), providers::STRIPPED_ENV, ctl);
     drop(inv.settings);
-    Ok(CliRunResult::from_parsed(providers::parse_output_full(provider, out.code, &out.stdout, &out.stderr), out.code, providers::round_dur(started), preview, false))
+    let cancelled = out.code == runtime::CANCELLED_EXIT_CODE && ctl.cancel.is_some_and(|c| c());
+    Ok(CliRunResult::from_parsed(providers::parse_output_full(provider, out.code, &out.stdout, &out.stderr), out.code, providers::round_dur(started), preview, cancelled))
 }
 
 fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunResult {
@@ -111,7 +112,7 @@ fn fast_shot(root: &Path, cfg: &BrainConfig, prompt: &str) -> CliRunResult {
     let preview = format!("fast_brain {} {}", fb.provider, fast::effective_model(fb));
     let base = |ok, exit_code| CliRunResult {
         ok, exit_code, duration_seconds: 0.0, resolved_model: String::new(), conversation_id: String::new(), num_turns: None,
-        cost_usd: None, usage: Default::default(), summary: String::new(), full_text: String::new(), error: None,
+        cost_usd: None, usage: Default::default(), summary: String::new(), full_text: String::new(), error: None, error_code: None,
         command_preview: preview.clone(), cancelled: false, engine: "fast_brain",
     };
     let mut res = match fast::complete_chat(root, fb, FAST_SYSTEM, &[fast::ChatTurnMessage::user(prompt)], &[]) {
@@ -135,7 +136,7 @@ pub fn single(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &st
 pub fn single_within(root: &Path, cfg: &BrainConfig, prompt: &str, effort_override: &str, conversation_id: Option<&str>, max_timeout: u64) -> Result<CliRunResult> {
     let max_timeout = max_timeout.max(10);
     match plan(root, cfg, Need::Text) {
-        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort_override, conversation_id, true, max_timeout),
+        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort_override, conversation_id, true, max_timeout, &RunControl::default()),
         Engine::FastBrain => {
             let mut cfg = cfg.clone();
             cfg.fast_brain.timeout_seconds = cfg.fast_brain.timeout_seconds.min(max_timeout);
@@ -147,8 +148,14 @@ pub fn single_within(root: &Path, cfg: &BrainConfig, prompt: &str, effort_overri
 
 /// Fully sandboxed Text run (no `extra_args`, timeout capped at 300 s) with the raw result for usage accounting.
 pub fn run(root: &Path, cfg: &BrainConfig, prompt: &str) -> Result<CliRunResult> {
+    run_with(root, cfg, prompt, "", &RunControl::default())
+}
+
+/// [`run`] with an effort override (empty = configured) and a cancel hook. Cancelling stops a CLI child; a Fast Brain
+/// request cannot be interrupted.
+pub fn run_with(root: &Path, cfg: &BrainConfig, prompt: &str, effort: &str, ctl: &RunControl) -> Result<CliRunResult> {
     match plan(root, cfg, Need::Text) {
-        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, "", None, false, 300),
+        Engine::Cli(p) => cli_shot(root, cfg, p, Need::Text, prompt, effort, None, false, 300, ctl),
         Engine::FastBrain => Ok(fast_shot(root, cfg, prompt)),
         Engine::Unsupported(why) => Err(why),
     }
@@ -162,7 +169,7 @@ pub fn readonly(root: &Path, cfg: &BrainConfig, prompt: &str, effort: &str, read
         Engine::FastBrain | Engine::Unsupported(_) => return Err(format!("{UNSUPPORTED}: {} / {}", cfg.mode, cfg.provider)),
     };
     let read_dir = crate::util::canonicalize(read_dir).map_err(|e| format!("验收目录不可用：{e}"))?;
-    cli_shot(root, cfg, provider, Need::ReadOnly(&read_dir), prompt, effort, None, false, max_timeout.max(30))
+    cli_shot(root, cfg, provider, Need::ReadOnly(&read_dir), prompt, effort, None, false, max_timeout.max(30), &RunControl::default())
 }
 
 /// Fully sandboxed run returning the model text; a failed run or an empty reply is an error.

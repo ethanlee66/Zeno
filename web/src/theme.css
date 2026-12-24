@@ -56,6 +56,15 @@
   --live-tint: #f0fdf4;
   --danger-ink: #dc2626;
   --danger-tint: rgb(220 38 38 / 0.1);
+
+  /* Reasoning effort: light behind the aperture; the lens dial is dark metal with gold engraving in both themes */
+  --effort-core: #38b6f5;
+  --effort-dial-edge: #17181c;
+  --effort-dial-metal: #2c2f37;
+  --effort-dial-shine: #454a56;
+  --effort-dial-gold: #d9b872;
+  --effort-dial-lit: #ffffff;
+  --effort-dial-glow: #6fd3ff;
   --switch-thumb: #ffffff;
 
   /* Chart series, in fixed order (checked for color-blind separation between neighbours) */
@@ -237,6 +246,7 @@
   --live-tint: rgb(74 222 128 / 0.14);
   --danger-ink: #fb7185;
   --danger-tint: rgb(244 63 94 / 0.14);
+  --effort-core: #6fd3ff;
   --switch-thumb: #e7e9f0;
 
   --chart-1: #338ced;

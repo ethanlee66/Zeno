@@ -2,19 +2,19 @@
 //! the recent-chat list.
 use super::{super::arr, enabled};
 use crate::{config::{Domains, Rules}, rules, util::{self, Result, s}, wechat_policy::{self, ChatRules, Policy}};
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// Recent chats for the routing page. Names of denied chats are listed there too, so this stays out of
+/// Chats for the routing page and its chat picker. Names of denied chats are listed there too, so this stays out of
 /// `inbox/wechat/latest.json`, which agents read.
 pub const CHATS_FILE: &str = "state/wechat_plugin_chats.json";
-pub(super) const MAX_CHATS: usize = 200;
+pub(super) const MAX_CHATS: usize = 1000;
 const MAX_CONTENT_CHARS: usize = 3000;
 
 fn group(chat_type: &str) -> &'static str { if chat_type == "group" { "group" } else { "p2p" } }
 /// Whether the policy ignores this kind of chat altogether (official accounts, system chats, the file-transfer chat).
-fn chat_ignored(policy: &Value, chat_type: &str, id: &str, name: &str) -> bool {
+pub fn chat_ignored(policy: &Value, chat_type: &str, id: &str, name: &str) -> bool {
     if wechat_policy::is_filehelper(id, name) { return policy["ignore_filehelper"] == true; }
     let official = policy["ignore_official_accounts"] == true;
     match chat_type {
@@ -69,13 +69,20 @@ impl Intake<'_> {
     }
 }
 
-/// The plugin's recent chats with ignored kinds filtered out, newest first.
-pub(super) fn recent(policy: &Value, chats: Vec<Value>) -> Vec<Value> {
-    let mut seen = IndexSet::new();
-    let mut out: Vec<(i64, Value)> = chats.iter().filter_map(|c| {
+/// Adds one page's chats by id (name without one). Pages usually repeat the same list, so what is held stays bounded by
+/// the number of chats, and the later report of a chat wins.
+pub(super) fn merge_chats(known: &mut IndexMap<String, Value>, page: &Value) {
+    for c in arr(&page["chats"]).into_iter().take(MAX_CHATS) {
+        let key = ["chat_id", "chat_name"].iter().map(|k| c[*k].as_str().unwrap_or("").trim()).find(|v| !v.is_empty());
+        if let Some(key) = key.map(str::to_string) { known.insert(key, c); }
+    }
+}
+/// The plugin's chats with ignored kinds filtered out, newest first.
+pub(super) fn recent<'a>(policy: &Value, chats: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+    let mut out: Vec<(i64, Value)> = chats.filter_map(|c| {
         let get = |k: &str| c[k].as_str().unwrap_or("").trim();
         let (name, id, kind) = (get("chat_name"), get("chat_id"), get("chat_type"));
-        if name.is_empty() || chat_ignored(policy, kind, id, name) || !seen.insert(if id.is_empty() { name.to_string() } else { id.to_string() }) { return None; }
+        if name.is_empty() || chat_ignored(policy, kind, id, name) { return None; }
         let at = c["last_at"].as_i64().unwrap_or(0);
         Some((at, json!({"chat_name": util::clip(name, 200), "chat_id": util::clip(id, 200), "chat_type": util::clip(kind, 20), "last_at": util::unix_iso(at)})))
     }).collect();
@@ -83,14 +90,18 @@ pub(super) fn recent(policy: &Value, chats: Vec<Value>) -> Vec<Value> {
     out.into_iter().take(MAX_CHATS).map(|(_, c)| c).collect()
 }
 
-/// Recent chats of the last sync with the current policy applied, `None` while the plugin is off.
-pub fn recent_chats(root: &Path, wechat: &Value, policy: &Policy) -> Option<Vec<Value>> {
+/// Chats of the last sync with the current policy applied, newest first, and whether that is all of them; `None` while the
+/// plugin is off. `kind` is the plugin's own chat type, for [`chat_ignored`].
+pub fn chats(root: &Path, wechat: &Value, policy: &Policy) -> Option<(Vec<Value>, bool)> {
     if !enabled(wechat) { return None; }
-    let rules = policy.compile();
-    Some(arr(&util::read_json(&root.join(CHATS_FILE))["chats"]).iter().filter_map(|c| {
+    let (rules, doc) = (policy.compile(), util::read_json(&root.join(CHATS_FILE)));
+    let all = arr(&doc["chats"]);
+    let complete = doc["complete"] != false && all.len() < MAX_CHATS;
+    let listed = all.iter().filter_map(|c| {
         let (name, id, kind) = (s(&c["chat_name"]), s(&c["chat_id"]), s(&c["chat_type"]));
         if chat_ignored(&policy.raw, &kind, &id, &name) { return None; }
         let (denied, mention_only) = rules.access(&[&name, &id]);
-        Some(json!({"chat_name": name, "chat_username": id, "chat_type": group(&kind), "last_at": c["last_at"], "denied": denied, "mention_only": mention_only}))
-    }).collect())
+        Some(json!({"chat_name": name, "chat_username": id, "chat_type": group(&kind), "kind": kind, "last_at": c["last_at"], "denied": denied, "mention_only": mention_only}))
+    }).collect();
+    Some((listed, complete))
 }

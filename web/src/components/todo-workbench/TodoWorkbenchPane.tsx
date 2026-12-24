@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { AlarmClock, ArrowUpRight, CalendarClock, Check, ChevronDown, GitMerge } from "lucide-react";
+import { AlarmClock, ArrowDownToLine, ArrowUpRight, CalendarClock, Check, ChevronDown, GitMerge } from "lucide-react";
 import { updateOutboxDraft, upsertTodoOutboxDraft } from "../../api";
-import { domainBadgeInfo, useDomains, type OpenMessageFn } from "../../domains";
+import type { OpenMessageFn } from "../../domains";
 import type { DomainId, DomainRepo, Draft, MergeHint, OverviewResponse, TodoItem } from "../../types";
 import { useT } from "../../i18n";
 import { errMsg, useDomainRepos } from "../../utils/common";
@@ -11,10 +11,10 @@ import {
   type Segment, type TodoEntity,
 } from "../../utils/cockpit";
 import { FAST_EASE, SPRING_POP } from "../../utils/motion";
-import { markReplySeen, useDocumentVisible } from "../../utils/replySeen";
+import { dismissHandoff, markReplySeen, restoreHandoff, useDocumentVisible, useReplySeen } from "../../utils/replySeen";
 import { renderInlineRich, stripMarkdownToPlain } from "../../utils/richText";
 import { isMacPlatform, shortcutHint } from "../../utils/shortcuts";
-import { formatWhen } from "../../utils/todoMeta";
+import { agentPhase } from "../../utils/todoMeta";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { DetailTopBar, SourceEvidence } from "../DetailPane";
 import { AwaitingDeliveryActions } from "../AwaitingDelivery";
@@ -22,10 +22,10 @@ import {
   SessionComposer, useAgentSession, ZenoSessionThread,
   type AgentSessionHandle,
 } from "../session";
-import { DueBadge, TodoActionsMenu } from "../TodoBits";
+import { TodoActionsMenu } from "../TodoBits";
 import { TagChip } from "../TodayQueueParts";
 import { ZenoLogo } from "../ZenoLogo";
-import { Badge, Button, Tooltip } from "../ui";
+import { Button, Tooltip } from "../ui";
 import { TodoDraftSection, type TodoDraftSectionHandle } from "./TodoDraftSection";
 import { todoResults, TodoResultsPanel, TodoResultsToggle } from "./TodoResultsPanel";
 
@@ -107,7 +107,6 @@ function MergeHintCard({ hint, busy, onDone }: { hint: MergeHint; busy?: boolean
 
 export interface TodoWorkbenchPaneProps {
   entity: TodoEntity;
-  now: Date;
   data: OverviewResponse;
   detailRef: RefObject<HTMLDivElement | null>;
   composerRef?: RefObject<AgentSessionHandle | null>;
@@ -128,7 +127,6 @@ export interface TodoWorkbenchPaneProps {
 
 export function TodoWorkbenchPane({
   entity,
-  now,
   data,
   detailRef,
   composerRef,
@@ -176,6 +174,7 @@ export function TodoWorkbenchPane({
   const workbenchProposalSig = wbSummary
     ? `${wbSummary.proposal_id ?? ""}|${wbSummary.proposal_status ?? ""}|${wbSummary.session_id ?? ""}|${wbSummary.session_status ?? ""}|${wbSummary.finished_at ?? ""}`
     : "";
+  useReplySeen();
   const docVisible = useDocumentVisible();
   useEffect(() => {
     if (docVisible) markReplySeen({ domain, id: todo.id }, wbSummary);
@@ -222,10 +221,8 @@ export function TodoWorkbenchPane({
   const mergeHint = useMemo(() => mergeHintFor(data, todo), [data, todo]);
   const sections = useMemo(() => buildDetailSections(displayDetails), [displayDetails]);
   const sourceIds = useMemo(() => Array.from(new Set(todo.source_ids ?? [])), [todo.source_ids]);
-  const domains = useDomains();
   const tAll = useT();
   const tt = tAll.todos;
-  const ts = tt.status;
   const td = tt.detail;
   const scrollBottomLabel = tAll.ask.scrollBottom;
 
@@ -271,16 +268,6 @@ export function TodoWorkbenchPane({
   const cleanSources = useMemo(() => sections.sources.map(stripMarkdownToPlain).filter(Boolean), [sections.sources]);
   const parsedBg = useMemo(() => parseBackgroundTimeline(sections.background), [sections.background]);
 
-  const [statusText, statusBadgeCls] = todo.rejected
-    ? [ts.rejected, "border border-rose-200/80 bg-rose-50 text-rose-700"]
-    : todo.done
-      ? [ts.done, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
-      : session.effectiveRunning
-        ? [ts.sessionRunning, "border border-sky-200/80 bg-sky-50 text-sky-700"]
-        : todo.section_key === "active"
-          ? [ts.active, "border border-emerald-200/80 bg-emerald-50 text-emerald-700"]
-          : [ts.todo, "bg-stone-100 text-stone-600"];
-
   const entityKeyRef = useRef(entity.key);
   entityKeyRef.current = entity.key;
 
@@ -297,18 +284,20 @@ export function TodoWorkbenchPane({
       const { draft } = await upsertTodoOutboxDraft({ domain, todo_id: todo.id, text: clean });
       show(draft);
       onToast?.(tt.workbench.filledDraftToast, replaced && replaced !== clean ? {
-        label: tt.undo,
-        run: () => {
-          void updateOutboxDraft({ id: draft.id, text: replaced })
-            .then((res) => show(res.draft))
-            .catch((err) => onToast?.(errMsg(err, tt.workbench.fillDraftFailed)));
+        action: {
+          label: tt.undo,
+          run: () => {
+            void updateOutboxDraft({ id: draft.id, text: replaced })
+              .then((res) => show(res.draft))
+              .catch((err) => onToast?.(errMsg(err, tt.workbench.fillDraftFailed), { tone: "error" }));
+          },
         },
       } : undefined);
       window.setTimeout(() => {
         if (entityKeyRef.current === key) resolvedDraftRef.current?.focusDraft();
       }, 60);
     } catch (err) {
-      if (entityKeyRef.current === key) onToast?.(errMsg(err, tt.workbench.fillDraftFailed));
+      if (entityKeyRef.current === key) onToast?.(errMsg(err, tt.workbench.fillDraftFailed), { tone: "error" });
     }
   }, [domain, onChanged, onToast, resolvedDraftRef, todo.id, tt.undo, tt.workbench]);
 
@@ -318,6 +307,19 @@ export function TodoWorkbenchPane({
   const hasBriefing = parsedBg.mode === "timeline" ? parsedBg.entries.length > 0 : parsedBg.paragraphs.length > 0;
 
   const isMac = isMacPlatform(window.zenoDesktop?.platform);
+  const inHandoff = segment === "queue" && !todo.done && !todo.awaiting_confirmation && agentPhase(todo, wbSummary) === "finished";
+  const handleMoveToTodos = () => {
+    const prevToken = dismissHandoff({ domain, id: todo.id }, wbSummary);
+    onToast?.(td.movedToTodos, {
+      action: {
+        label: tt.undo,
+        run: () => {
+          restoreHandoff({ domain, id: todo.id }, prevToken);
+          onToast?.(tt.undone);
+        },
+      },
+    });
+  };
 
   const topActions = todo.awaiting_confirmation && !todo.done && onToggleTodo ? (
     <AwaitingDeliveryActions
@@ -329,6 +331,14 @@ export function TodoWorkbenchPane({
     />
   ) : onToggleTodo ? (
     <>
+      {inHandoff && (
+        <Tooltip content={td.moveToTodosTip}>
+          <Button variant="secondary" size="sm" disabled={busyTodo} onClick={handleMoveToTodos}>
+            <ArrowDownToLine className="h-3.5 w-3.5" />
+            {td.moveToTodos}
+          </Button>
+        </Tooltip>
+      )}
       <Tooltip content={todo.done ? td.restoreTodo : td.markDone} shortcut={shortcutHint("toggleDone", isMac)}>
         <Button variant={todo.done ? "secondary" : "primary"} size="sm" disabled={busyTodo} onClick={() => onToggleTodo(todo)}>
           <Check className="h-3.5 w-3.5" />
@@ -368,21 +378,6 @@ export function TodoWorkbenchPane({
   return (
     <>
       <DetailTopBar
-        dInfo={domainBadgeInfo(domains, domain)}
-        priority={todo.priority || ""}
-        statusText={statusText}
-        statusBadgeCls={statusBadgeCls}
-        extraBadges={
-          <>
-            <DueBadge item={todo} />
-            {todo.snooze && (
-              <Badge tone="neutral">
-                <AlarmClock className="h-3 w-3" />
-                {tt.cockpit.wakeAt(formatWhen(todo.snooze, true, now))}
-              </Badge>
-            )}
-          </>
-        }
         canStepPrev={canStepPrev}
         canStepNext={canStepNext}
         onStepSelect={onStepSelect}

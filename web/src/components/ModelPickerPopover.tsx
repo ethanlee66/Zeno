@@ -1,19 +1,31 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { motion } from "motion/react";
-import { Check, Search, Star, X } from "lucide-react";
+import { Check, RotateCcw, Search, Star, X } from "lucide-react";
 import { useT } from "../i18n";
 import { readJsonStorage, writeJsonStorage } from "../utils/common";
 import { SPRING_SNAPPY } from "../utils/motion";
 import { Popover, PopoverContent, Tooltip } from "./ui";
-import { EffortSlider } from "./ask/EffortSlider";
+import { EffortSlider, type EffortSliderProps } from "./ask/EffortSlider";
 import { ProviderIcon } from "./ask/engineDisplay";
 
 const FAVORITES_TAB = "__favorites__";
 const isMacPlatform = () =>
   typeof navigator === "undefined" || /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "");
 
-export function EffortDot({ dotColor, glowColor }: { dotColor: string; glowColor: string }) {
-  return <span className="size-[7px] shrink-0 rounded-full" style={{ backgroundColor: dotColor, boxShadow: `0 0 6px ${glowColor}` }} />;
+/** Keeps the active provider tab visible when the strip is wider than the popover. */
+const revealTab = (el: HTMLButtonElement | null) => el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+
+/** One "use the default" choice at the bottom of the picker. */
+export function FollowDefaultRow({ label, active, onPick }: { label: string; active: boolean; onPick: () => void }) {
+  return (
+    <button
+      type="button" aria-pressed={active} onClick={onPick}
+      className={`flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25 ${active ? "text-stone-900" : "text-stone-600 hover:bg-pill hover:text-stone-900"}`}
+    >
+      {active ? <Check className="h-3.5 w-3.5 shrink-0 text-brand" strokeWidth={2.25} /> : <RotateCcw className="h-3.5 w-3.5 shrink-0 text-stone-400" />}
+      <span className="truncate font-medium">{label}</span>
+    </button>
+  );
 }
 
 export interface ModelPickerTab {
@@ -39,35 +51,31 @@ export interface ModelPickerPopoverProps<T> {
   side?: "top" | "bottom";
   sideOffset?: number;
   widthClass?: string;
-  splitMinHeightClass?: string;
-  listPaddingClass?: string;
   railAriaLabel: string;
   searchPlaceholder: string;
   searchAriaLabel: string;
   listAriaLabel: string;
   emptySearchHint: string;
   emptyTabHint?: string;
-  topBar?: ReactNode;
+  /** Status of the active provider (version, install state); the tab strip already names it. */
   renderTabHeader?: (tabId: string) => ReactNode;
   renderListFooter?: (tabId: string) => ReactNode;
-  effort?: { efforts: string[]; value: string; onChange: (next: string) => void; disabled?: boolean } | null;
-  footerLeft?: ReactNode;
-  footerRight?: ReactNode;
-  footerExtra?: ReactNode;
+  /** null: no effort to set here; `noEffortHint` says why. */
+  effort: EffortSliderProps | null;
+  noEffortHint: string;
+  footer?: ReactNode;
 }
 
 export function ModelPickerPopover<T>(p: ModelPickerPopoverProps<T>) {
   const {
     open, onOpenChange, favoritesKey, tabs, rows, preferredTabId, selectedRowKey, onPickRow, trigger,
-    align = "end", side = "top", sideOffset = 8, widthClass = "w-[380px]", splitMinHeightClass = "min-h-[196px]",
-    listPaddingClass = "py-1.5",
+    align = "end", side = "top", sideOffset = 8, widthClass = "w-[380px]",
   } = p;
   const tm = useT().misc.modelPicker;
   const emptyTabHint = p.emptyTabHint ?? tm.emptyTab;
 
   const [activeTab, setActiveTab] = useState("");
   const [search, setSearch] = useState("");
-  const [searchFocused, setSearchFocused] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(0);
   const [favorites, setFavorites] = useState<string[]>(() => {
     const raw = readJsonStorage<unknown>(favoritesKey, []);
@@ -164,15 +172,23 @@ export function ModelPickerPopover<T>(p: ModelPickerPopoverProps<T>) {
     }
   };
 
-  const railBarId = useId();
-  const activeBar = (
-    <motion.span
-      layoutId={`model-rail-${railBarId}`}
-      transition={SPRING_SNAPPY}
-      aria-hidden="true"
-      className="pointer-events-none absolute right-[3px] top-1/2 z-20 h-[20px] w-[2.5px] -translate-y-1/2 rounded-full bg-brand"
-    />
-  );
+  const tabPillId = useId();
+  const renderTab = (tab: { id: string; label: string; tooltip: string; icon: ReactNode; isCurrent?: boolean }) => {
+    const active = !isSearching && effectiveTab === tab.id;
+    return (
+      <Tooltip key={tab.id} side="top" content={tab.tooltip}>
+        <button
+          ref={active ? revealTab : undefined} type="button" aria-label={tab.label} aria-pressed={active} onClick={() => switchTab(tab.id)}
+          className={`relative flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25 ${active ? "px-2.5 text-stone-900" : "w-8 text-stone-600 hover:bg-pill"}`}
+        >
+          {active && <motion.span layoutId={`model-tab-${tabPillId}`} transition={SPRING_SNAPPY} aria-hidden="true" className="absolute inset-0 rounded-lg bg-pill-hover" />}
+          <span className="relative flex items-center">{tab.icon}</span>
+          {active && <span className="relative text-xs font-medium whitespace-nowrap">{tab.label}</span>}
+          {!active && tab.isCurrent && <span aria-hidden="true" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-brand" />}
+        </button>
+      </Tooltip>
+    );
+  };
   const STAR_SPARK_DEGS = [0, 60, 120, 180, 240, 300];
 
   return (
@@ -181,133 +197,103 @@ export function ModelPickerPopover<T>(p: ModelPickerPopoverProps<T>) {
       <PopoverContent
         align={align} side={side} sideOffset={sideOffset}
         onOpenAutoFocus={(e) => { e.preventDefault(); searchInputRef.current?.focus(); }}
-        className={`${widthClass} max-w-[calc(100vw-24px)] overflow-hidden rounded-[14px] border border-border-default bg-card p-0 text-stone-900 shadow-float-card`}
+        className={`${widthClass} flex max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[14px] border border-border-default bg-card p-0 text-stone-900 shadow-float-card`}
       >
-        {p.topBar}
-        <div className={`flex ${splitMinHeightClass}`}>
-          <nav aria-label={p.railAriaLabel} className="relative flex w-[44px] shrink-0 flex-col items-center border-r border-border-subtle py-2">
-            <Tooltip side="right" content={validFavKeys.length > 0 ? tm.favoritesCount(validFavKeys.length) : tm.favorites}>
-              <button type="button" aria-label={tm.favoriteModels} aria-pressed={!isSearching && effectiveTab === FAVORITES_TAB} onClick={() => switchTab(FAVORITES_TAB)} className="relative flex size-8 items-center justify-center rounded-lg text-stone-900 transition hover:bg-pill">
-                <Star className="h-[17px] w-[17px] fill-current text-stone-900" />
-                {!isSearching && effectiveTab === FAVORITES_TAB && activeBar}
-              </button>
-            </Tooltip>
-            <div className="my-1.5 h-px w-6 bg-border-default" />
-            <div className="flex flex-col items-center gap-1">
-              {tabs.map((tab) => {
-                const active = !isSearching && effectiveTab === tab.id;
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border-subtle px-3 transition-colors focus-within:border-border-strong">
+          <Search className="h-[15px] w-[15px] shrink-0 text-stone-400" />
+          <input
+            ref={searchInputRef} type="text" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={handleSearchKeyDown}
+            placeholder={p.searchPlaceholder} aria-label={p.searchAriaLabel}
+            className="min-w-0 flex-1 bg-transparent text-sm text-stone-900 placeholder:text-stone-400 focus-visible:outline-none"
+          />
+          {search && (
+            <button type="button" aria-label={tm.clearSearch} onClick={() => { setSearch(""); searchInputRef.current?.focus(); }} className="flex size-5 shrink-0 items-center justify-center rounded text-stone-400 transition hover:bg-pill hover:text-stone-700">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        <nav aria-label={p.railAriaLabel} className="shrink-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="flex w-max min-w-full items-center gap-0.5 px-2 pt-2 pb-1">
+            {tabs.map((tab) => renderTab({ ...tab, icon: <ProviderIcon engine={tab.engine} provider={tab.provider} size={16} /> }))}
+            <span className="ml-auto" />
+            {renderTab({
+              id: FAVORITES_TAB, label: tm.favorites,
+              tooltip: validFavKeys.length > 0 ? tm.favoritesCount(validFavKeys.length) : tm.favorites,
+              icon: <Star className="h-[15px] w-[15px]" />,
+            })}
+          </div>
+        </nav>
+
+        {!isSearching && effectiveTab !== FAVORITES_TAB && p.renderTabHeader?.(effectiveTab)}
+
+        <div role="listbox" aria-label={p.listAriaLabel} className="h-[190px] min-h-20 shrink overflow-y-auto px-2 pt-1 pb-2">
+          {visibleRows.length === 0 ? (
+            <div className="flex h-full flex-col items-center justify-center px-4 text-center">
+              {isSearching ? (
+                <><Search className="mb-1.5 h-5 w-5 text-stone-300" /><p className="text-sm font-medium text-stone-500">{tm.noMatch}</p><p className="mt-0.5 text-xs text-stone-400">{p.emptySearchHint}</p></>
+              ) : effectiveTab === FAVORITES_TAB ? (
+                <><Star className="mb-1.5 h-5 w-5 text-stone-300" /><p className="text-sm font-medium text-stone-500">{tm.noFavorites}</p><p className="mt-0.5 text-xs text-stone-400">{tm.favoritesHint}</p></>
+              ) : (
+                <p className="text-xs text-stone-400">{emptyTabHint}</p>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {visibleRows.map((row, idx) => {
+                const selected = row.key === selectedRowKey;
+                const highlighted = idx === highlightIdx;
+                const favorited = favSet.has(row.key);
+                const showTag = isSearching || effectiveTab === FAVORITES_TAB;
                 return (
-                  <Tooltip key={tab.id} side="right" content={tab.tooltip}>
-                    <button type="button" aria-label={tab.label} aria-pressed={active} onClick={() => switchTab(tab.id)} className="relative flex size-8 items-center justify-center rounded-lg transition hover:bg-pill">
-                      <ProviderIcon engine={tab.engine} provider={tab.provider} size={19} />
-                      {active && activeBar}
-                      {!active && tab.isCurrent && <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-brand/75" />}
-                    </button>
-                  </Tooltip>
+                  <div
+                    key={row.key} ref={(el) => { rowRefs.current[idx] = el; }} role="option" aria-selected={selected}
+                    onMouseEnter={() => setHighlightIdx(idx)} onClick={() => onPickRow(row, false)}
+                    className={`group/row flex h-8 cursor-pointer items-center gap-2 rounded-lg pr-1.5 pl-2.5 transition-colors ${highlighted ? "bg-pill-hover" : selected ? "bg-pill" : ""}`}
+                  >
+                    {showTag && <ProviderIcon engine={row.engine} provider={row.provider} size={16} />}
+                    <span className={`truncate text-sm text-stone-900 ${selected ? "font-medium" : ""}`} title={row.title}>{row.label}</span>
+                    {(row.isDefaultBadge || showTag) && (
+                      <span className="shrink-0 text-xs text-stone-500">
+                        {[showTag ? row.providerTag : null, row.isDefaultBadge ? tm.default : null].filter(Boolean).join(" · ")}
+                      </span>
+                    )}
+                    <span className="ml-auto flex shrink-0 items-center gap-1">
+                      <Tooltip content={favorited ? tm.unfavorite : tm.favorite} side="top">
+                        <button
+                          type="button" aria-label={favorited ? tm.unfavorite : tm.favorite}
+                          onClick={(e) => { e.stopPropagation(); toggleFavorite(row.key); }}
+                          className={`relative flex size-6 items-center justify-center rounded-md transition hover:text-stone-900 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/25 ${
+                            favorited || highlighted ? "text-stone-500" : "text-stone-400 opacity-0 group-hover/row:opacity-100"
+                          }`}
+                        >
+                          <Star className={`h-[14px] w-[14px] transition-colors ${favorited ? "fill-amber-400 text-amber-500" : ""} ${burstKey === row.key ? "zeno-star-pop" : ""}`} />
+                          {burstKey === row.key && STAR_SPARK_DEGS.map((deg) => (
+                            <span
+                              key={deg}
+                              aria-hidden="true"
+                              className="zeno-star-spark pointer-events-none absolute top-1/2 left-1/2 size-1 rounded-full bg-amber-400"
+                              style={{ "--spark-deg": `${deg}deg` } as CSSProperties}
+                            />
+                          ))}
+                        </button>
+                      </Tooltip>
+                      <span className="flex w-6 items-center justify-center text-xs text-stone-500 tabular-nums">
+                        {selected ? <Check className="h-4 w-4 text-brand" strokeWidth={2.25} /> : highlighted && idx < 9 ? <kbd className="font-sans">{shortcutPrefix}{idx + 1}</kbd> : null}
+                      </span>
+                    </span>
+                  </div>
                 );
               })}
             </div>
-          </nav>
-
-          <div className="flex min-w-0 flex-1 flex-col">
-            <div className="px-3 pt-1.5">
-              <div className={`relative flex h-8 items-center gap-2 border-b-[1.5px] transition-colors ${searchFocused ? "border-brand" : "border-brand/45"}`}>
-                <Search className="h-[15px] w-[15px] shrink-0 text-stone-400" />
-                <input
-                  ref={searchInputRef} type="text" value={search} onChange={(e) => setSearch(e.target.value)}
-                  onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)} onKeyDown={handleSearchKeyDown}
-                  placeholder={p.searchPlaceholder} aria-label={p.searchAriaLabel}
-                  className="min-w-0 flex-1 bg-transparent text-sm text-stone-900 placeholder:text-stone-400 focus-visible:outline-none"
-                />
-                {search && (
-                  <button type="button" aria-label={tm.clearSearch} onClick={() => { setSearch(""); searchInputRef.current?.focus(); }} className="flex size-5 shrink-0 items-center justify-center rounded text-stone-400 transition hover:bg-pill hover:text-stone-700">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {!isSearching && effectiveTab !== FAVORITES_TAB && p.renderTabHeader?.(effectiveTab)}
-
-            <div role="listbox" aria-label={p.listAriaLabel} className={`max-h-[268px] min-h-[156px] flex-1 overflow-y-auto px-2 ${listPaddingClass}`}>
-              {visibleRows.length === 0 ? (
-                <div className="flex h-[144px] flex-col items-center justify-center px-4 text-center">
-                  {isSearching ? (
-                    <><Search className="mb-1.5 h-5 w-5 text-stone-300" /><p className="text-sm font-medium text-stone-500">{tm.noMatch}</p><p className="mt-0.5 text-xs text-stone-400">{p.emptySearchHint}</p></>
-                  ) : effectiveTab === FAVORITES_TAB ? (
-                    <><Star className="mb-1.5 h-5 w-5 text-stone-300" /><p className="text-sm font-medium text-stone-500">{tm.noFavorites}</p><p className="mt-0.5 text-xs text-stone-400">{tm.favoritesHint}</p></>
-                  ) : (
-                    <p className="text-xs text-stone-400">{emptyTabHint}</p>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-0.5">
-                  {visibleRows.map((row, idx) => {
-                    const selected = row.key === selectedRowKey;
-                    const highlighted = idx === highlightIdx;
-                    const favorited = favSet.has(row.key);
-                    const showTag = isSearching || effectiveTab === FAVORITES_TAB;
-                    return (
-                      <div
-                        key={row.key} ref={(el) => { rowRefs.current[idx] = el; }} role="option" aria-selected={selected}
-                        onMouseEnter={() => setHighlightIdx(idx)} onClick={() => onPickRow(row, false)}
-                        className={`group/row flex h-[34px] cursor-pointer items-center gap-2 rounded-[7px] px-2 transition-colors ${highlighted ? "bg-pill-hover" : "hover:bg-pill"}`}
-                      >
-                        <ProviderIcon engine={row.engine} provider={row.provider} size={17} />
-                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                          <span className="truncate text-sm font-normal tracking-[-0.01em] text-stone-900" title={row.title}>{row.label}</span>
-                          {selected && <Check className="h-3.5 w-3.5 shrink-0 text-stone-600" strokeWidth={2} />}
-                          {row.isDefaultBadge && <span className="shrink-0 rounded-md bg-pill px-1.5 py-0.5 text-xs leading-4 text-stone-500">{tm.default}</span>}
-                          {showTag && <span className="shrink-0 rounded-md bg-pill px-1.5 py-0.5 text-xs leading-4 text-stone-500">{row.providerTag}</span>}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <Tooltip content={favorited ? tm.unfavorite : tm.favorite} side="top">
-                            <button
-                              type="button" aria-label={favorited ? tm.unfavorite : tm.favorite}
-                              onClick={(e) => { e.stopPropagation(); toggleFavorite(row.key); }}
-                              className={`relative flex size-6 items-center justify-center rounded-md transition ${
-                                favorited ? "text-stone-900 opacity-100 hover:bg-pill"
-                                  : highlighted ? "text-stone-500 opacity-100 hover:bg-pill hover:text-stone-800"
-                                  : "text-stone-400 opacity-0 hover:bg-pill hover:text-stone-800 group-hover/row:opacity-100 focus-visible:opacity-100"
-                              }`}
-                            >
-                              <Star className={`h-[14px] w-[14px] transition-colors ${favorited ? "fill-amber-400 text-amber-500" : ""} ${burstKey === row.key ? "zeno-star-pop" : ""}`} />
-                              {burstKey === row.key && STAR_SPARK_DEGS.map((deg) => (
-                                <span
-                                  key={deg}
-                                  aria-hidden="true"
-                                  className="zeno-star-spark pointer-events-none absolute top-1/2 left-1/2 size-1 rounded-full bg-amber-400"
-                                  style={{ "--spark-deg": `${deg}deg` } as CSSProperties}
-                                />
-                              ))}
-                            </button>
-                          </Tooltip>
-                          {idx < 9 && (
-                            <kbd className="inline-flex h-[20px] min-w-[26px] shrink-0 items-center justify-center rounded-[5px] bg-pill px-1.5 font-sans text-2xs font-normal leading-none text-stone-500 tabular-nums">
-                              {shortcutPrefix}{idx + 1}
-                            </kbd>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              {!isSearching && effectiveTab !== FAVORITES_TAB && p.renderListFooter?.(effectiveTab)}
-            </div>
-          </div>
-        </div>
-
-        <div className="group/footer border-t border-border-subtle">
-          {p.effort && p.effort.efforts.length > 0 && (
-            <div className="px-2.5 pt-2 pb-0.5"><EffortSlider {...p.effort} /></div>
           )}
-          <div className="flex items-center justify-between gap-2 px-3 pt-1.5 pb-2 text-xs text-stone-500">
-            <div className="min-w-0 truncate">{p.footerLeft}</div>
-            {p.footerRight}
-          </div>
-          {p.footerExtra}
+          {!isSearching && effectiveTab !== FAVORITES_TAB && p.renderListFooter?.(effectiveTab)}
         </div>
+
+        <div className="shrink-0 border-t border-border-subtle">
+          {p.effort ? <EffortSlider {...p.effort} /> : <p className="px-3 py-2.5 text-xs text-stone-500">{p.noEffortHint}</p>}
+        </div>
+        {p.footer && <div className="shrink-0 border-t border-border-subtle p-1">{p.footer}</div>}
       </PopoverContent>
     </Popover>
   );

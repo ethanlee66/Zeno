@@ -352,16 +352,16 @@ pub fn approve_api(root: &Path, body: &Value) -> Result<Http> {
                     let _ = crate::search::sync_index_force_notes(root);
                     (rel, vec![])
                 }
-                Err(e) => {
-                    let is_stale = e.contains("已被修改");
-                    if is_stale {
-                        doc.ops[0].status = OP_STALE.into();
-                        doc.ops[0].note = e.clone();
-                        doc.status = STATUS_REJECTED.into();
-                        doc.updated_at = util::iso_now();
-                        let _ = registry::save(root, &doc);
-                    }
-                    return Ok(err_doc(if is_stale { 409 } else { 400 }, e, &doc));
+                Err(crate::notes::NoteEditError::Stale(e)) => {
+                    doc.ops[0].status = OP_STALE.into();
+                    doc.ops[0].note = e.clone();
+                    doc.status = STATUS_REJECTED.into();
+                    doc.updated_at = util::iso_now();
+                    let _ = registry::save(root, &doc);
+                    return Ok(err_doc(409, e, &doc));
+                }
+                Err(crate::notes::NoteEditError::Other(e)) => {
+                    return Ok(err_doc(400, e, &doc));
                 }
             }
         }

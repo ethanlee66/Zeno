@@ -81,16 +81,18 @@ pub(super) fn evidence_of(v: &Value) -> Vec<EvidenceRef> {
         .filter(|e| !e.src_id.is_empty()).collect()
 }
 
-/// Maps a `review::prepare` refusal to a reason code (its message never reaches the audit).
-pub(super) fn classify(err: &str) -> &'static str {
-    if err == review::NO_EVIDENCE { NO_EVIDENCE }
-    else if err.contains("严禁串域") { FOREIGN_SRC }
-    else if err.contains("引文") { FAKE_EXCERPT }
-    else if err.contains("他人消息") || err.contains("拍板") || err.contains("旧记忆不能") { ORIGIN_MATRIX }
-    else if err.contains("已存在相似") { DUPLICATE }
-    else if err.contains("不存在") || err.contains("已变化") { STALE_ID }
-    else if err.contains("域隔离") { DOMAIN_GUARD }
-    else { INVALID }
+/// Maps a `review::prepare_typed` refusal to a reason code (its message never reaches the audit).
+pub(super) fn classify(reason: review::PrepareReason) -> &'static str {
+    match reason {
+        review::PrepareReason::NoEvidence => NO_EVIDENCE,
+        review::PrepareReason::ForeignSrc => FOREIGN_SRC,
+        review::PrepareReason::FakeExcerpt => FAKE_EXCERPT,
+        review::PrepareReason::OriginMatrix => ORIGIN_MATRIX,
+        review::PrepareReason::Duplicate => DUPLICATE,
+        review::PrepareReason::StaleId => STALE_ID,
+        review::PrepareReason::DomainGuard => DOMAIN_GUARD,
+        review::PrepareReason::Invalid => INVALID,
+    }
 }
 
 /// Builds the op from the model's JSON, filling base hashes from the memory lines the model was shown.
@@ -148,10 +150,10 @@ pub fn check(root: &Path, domain: &str, ops: &[Value], corpus: &Corpus, lines: &
         let id = op_id(&op);
         let refs = match &op { MemoryOp::Touch { .. } => evidence_of(v), _ => op.evidence().to_vec() };
         if let Err(reason) = check_evidence(&refs, corpus) { out.drops.push(dropped(reason, id)); continue; }
-        let reviewed = match review::prepare(root, &scope, target, vec![op]) {
+        let reviewed = match review::prepare_typed(root, &scope, target, vec![op]) {
             Ok(mut r) if r.len() == 1 => r.remove(0),
             Ok(_) => { out.drops.push(dropped(INVALID, id)); continue; }
-            Err(e) => { out.drops.push(dropped(classify(&e), id)); continue; }
+            Err(e) => { out.drops.push(dropped(classify(e.reason), id)); continue; }
         };
         if v["confidence"].as_f64().is_none_or(|c| c < cfg.dreaming.min_confidence) { out.drops.push(dropped(LOW_CONFIDENCE, id)); continue; }
         match &reviewed.op {

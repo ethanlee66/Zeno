@@ -14,7 +14,7 @@ pub use config::{DomainNotesConfig, NotesConfig, enabled_domains, for_domain, lo
 pub use export::{sync_all_memory_views, sync_domain_memory_view};
 pub use fs::{
     DEFAULT_READ_CHARS, FrontmatterMeta, NoteDocument, NoteEditPayload, NoteEntry, SaveNoteRequest, SaveNoteResult,
-    apply_approved_edit, compute_unified_diff, export_task_delivery, list_notes, obsidian_uri, parse_frontmatter,
+    NoteEditError, apply_approved_edit, compute_unified_diff, export_task_delivery, list_notes, obsidian_uri, parse_frontmatter,
     prepare_edit_payload, read_note, save_new_note, validate_rel_path,
 };
 
@@ -334,7 +334,7 @@ mod tests {
         assert!(std::fs::read_dir(r.join("state/backups")).unwrap().count() >= 1);
 
         // Re-applying with stale base_hash fails without clobbering.
-        assert!(apply_approved_edit(r, "personal", &val).unwrap_err().contains("已被修改"));
+        assert!(matches!(apply_approved_edit(r, "personal", &val), Err(NoteEditError::Stale(_))));
     }
 
     #[test]

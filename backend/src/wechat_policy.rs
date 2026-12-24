@@ -44,6 +44,11 @@ pub fn redact(text: &str, mode: &str) -> String {
     if mode == "strict" { out = REDACT_STRICT.iter().fold(out, |acc, (p, r)| util::replace(p, &acc, r)); }
     out
 }
+/// The mode that masks more; an unknown one counts as the strictest.
+pub fn stricter_mode<'a>(a: &'a str, b: &'a str) -> &'a str {
+    let rank = |m: &str| REDACTION_MODES.iter().position(|x| *x == m).unwrap_or(REDACTION_MODES.len());
+    if rank(a) >= rank(b) { a } else { b }
+}
 /// `(at_me, at_all)` judged from the message text alone; `names` are the owner's names and aliases.
 pub fn text_mentions(text: &str, names: &[String]) -> (bool, bool) {
     let lowered = text.to_lowercase();
@@ -112,10 +117,12 @@ impl Policy {
     pub fn public(&self) -> Value { public_policy(&self.raw) }
     pub fn patterns(&self, key: &str) -> Vec<String> { self.raw[key].as_array().into_iter().flatten().map(s).collect() }
     /// The chat lists compiled once, for judging many chats.
-    pub fn compile(&self) -> ChatRules {
-        let list = |key: &str| self.patterns(key).iter().map(|p| Pattern::compile(p).ok()).collect::<Option<Vec<_>>>()
-            .map(|l| l.into_iter().flatten().collect());
-        ChatRules { deny: list("deny_chats"), allow: list("allow_chats"), mention_only: list("mention_only_chats") }
+    pub fn compile(&self) -> ChatRules { ChatRules::of(&self.raw) }
+    /// This policy with an unsaved patch applied; errors are those of [`merge_policy`].
+    pub fn with_patch(&self, patch: &Value) -> std::result::Result<Self, (String, String)> {
+        let mut raw = merge_policy(&self.raw, patch)?;
+        normalize(&mut raw);
+        Ok(Self { path: self.path.clone(), raw })
     }
     /// `(denied, mention_only)` for a chat known only by name; an invalid rule fails closed (denied).
     pub fn name_access(&self, name: &str) -> (bool, bool) { self.compile().access(&[name]) }
@@ -124,6 +131,12 @@ impl Policy {
 /// Compiled deny / allow / mention-only lists; `None` marks a list holding an invalid pattern.
 pub struct ChatRules { deny: Option<Vec<Pattern>>, allow: Option<Vec<Pattern>>, mention_only: Option<Vec<Pattern>> }
 impl ChatRules {
+    /// Rules of a normalized policy document.
+    pub fn of(policy: &Value) -> Self {
+        let list = |key: &str| policy[key].as_array().into_iter().flatten().map(|p| Pattern::compile(&s(p)).ok()).collect::<Option<Vec<_>>>()
+            .map(|l| l.into_iter().flatten().collect());
+        Self { deny: list("deny_chats"), allow: list("allow_chats"), mention_only: list("mention_only_chats") }
+    }
     /// `(denied, mention_only)` for a chat known under several names (display name, chat id); an invalid rule fails
     /// closed (denied).
     pub fn access(&self, names: &[&str]) -> (bool, bool) {

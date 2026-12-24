@@ -2,22 +2,22 @@
 const ask = {
   suggestions: {
     setup: [
-      { title: "初始化「工作 + 个人」双域", description: "严格隔离双域，自动探测本机可用信源", prompt: "请帮我初始化严格隔离的「工作」和「个人」两个域（个人设为默认域），并检测我本机目前有哪些可以直接接入的渠道或代码仓库。" },
+      { title: "初始化「工作 + 个人」双工作区", description: "两个工作区严格隔离，自动探测本机可用信源", prompt: "请帮我初始化严格隔离的「工作」和「个人」两个工作区（个人设为默认工作区），并检测我本机目前有哪些可以直接接入的渠道或代码仓库。" },
       { title: "配置微信自动分流", description: "按群名关键词自动归入对应工作区", prompt: "我想配置微信群分流规则：帮我梳理常见的工作群关键词、需要忽略的噪声群，并自动落盘。" },
-      { title: "接入飞书 / 企微 / 邮箱", description: "对话配置办公 IM 与只读邮箱", prompt: "请先检测我本机的飞书 / 企微 CLI 环境，然后引导我把常用的办公渠道或工作邮箱接入到工作域。" },
-      { title: "接入 GitHub / GitLab / CNB", description: "复用本机凭据，跟进 PR 与 Issue", prompt: "请检测我本机的 gh 与 Git 凭据，帮我把常用的 GitHub、GitLab 或 CNB 代码源配置到对应域。" },
+      { title: "接入飞书 / 企微 / 邮箱", description: "对话配置办公 IM 与只读邮箱", prompt: "请先检测我本机的飞书 / 企微 CLI 环境，然后引导我把常用的办公渠道或工作邮箱接入到工作区。" },
+      { title: "接入 GitHub / GitLab / CNB", description: "复用本机凭据，跟进 PR 与 Issue", prompt: "请检测我本机的 gh 与 Git 凭据，帮我把常用的 GitHub、GitLab 或 CNB 代码源配置到对应工作区。" },
     ],
     all: [
-      { title: "今日重中之重", description: "跨工作域盘点最需要立刻拍板的前 3 件事", prompt: "今天最需要我立即拍板的 3 件事是什么？请按紧急程度列出依据。" },
+      { title: "今日重中之重", description: "跨工作区盘点最需要立刻拍板的前 3 件事", prompt: "今天最需要我立即拍板的 3 件事是什么？请按紧急程度列出依据。" },
       { title: "逾期与到期风险", description: "排查即将到期及已超期的 P0 / P1 待办", prompt: "盘点即将到期和已逾期的 P0 / P1 待办，给出今日优先处置建议。" },
-      { title: "全局态势汇总", description: "只读汇总各工作域当前活跃事务与阻塞项", prompt: "请按工作域只读概括当前各自最重要的推进事项与待关注风险。" },
+      { title: "全局态势汇总", description: "只读汇总各工作区当前活跃事务与阻塞项", prompt: "请按工作区只读概括当前各自最重要的推进事项与待关注风险。" },
       { title: "今日节奏规划", description: "按轻重缓急编排今日上午 / 下午行动顺序", prompt: "结合全部待办，为我规划一份简洁务实的今日行动顺序。" },
     ],
     domain: [
-      { title: "当前域态势总结", description: "梳理该域活跃待办、优先级与关键阻塞项", prompt: "总结该域当前最新活跃待办、主要阻塞点与最优先处理的事项。" },
-      { title: "盘点近期 @我 消息", description: "检视尚未回应的讨论并给出回应建议", prompt: "检索该域近期未处理的 @我 或直接对话消息，并给出回应建议。" },
-      { title: "提炼推进建议", description: "结合近况给出可直接参考的回应重点与判断", prompt: "根据该域最近需要跟进的重要消息与待办，总结可参考的重点回应方向与处理建议。" },
-      { title: "核对遗漏事项", description: "排查最近消息中尚未转化为待办的事项", prompt: "检查该域最近消息，是否有值得跟踪但尚未入库的事项。" },
+      { title: "当前工作区态势总结", description: "梳理该工作区活跃待办、优先级与关键阻塞项", prompt: "总结该工作区当前最新活跃待办、主要阻塞点与最优先处理的事项。" },
+      { title: "盘点近期 @我 消息", description: "检视尚未回应的讨论并给出回应建议", prompt: "检索该工作区近期未处理的 @我 或直接对话消息，并给出回应建议。" },
+      { title: "提炼推进建议", description: "结合近况给出可直接参考的回应重点与判断", prompt: "根据该工作区最近需要跟进的重要消息与待办，总结可参考的重点回应方向与处理建议。" },
+      { title: "核对遗漏事项", description: "排查最近消息中尚未转化为待办的事项", prompt: "检查该工作区最近消息，是否有值得跟踪但尚未入库的事项。" },
     ],
     todo: [
       { title: "拆解行动清单", description: "结合历史对话与上下文列出可执行步骤", prompt: (l: string) => `结合当前上下文，为「${l}」梳理阻塞点并列出可立即执行的行动步骤清单。` },
@@ -133,9 +133,9 @@ const ask = {
     sendInNewTip: "不打断当前回复，直接新开一个话题执行这条消息",
   },
   heavy: {
-    pickDomain: "转到哪个域：",
-    selectDomain: "选择域",
-    selectDomainAria: "选择转交任务会话的域",
+    pickDomain: "转到哪个工作区：",
+    selectDomain: "选择工作区",
+    selectDomainAria: "选择转交任务会话的工作区",
     handoff: "转给任务会话",
     handoffNow: "转任务会话",
     handoffNowTip: "把当前回复转成后台任务会话继续执行，释放对话框",
@@ -175,9 +175,9 @@ const ask = {
     confirm: "确认开启",
   },
   header: {
-    domainTip: (label: string) => `围绕「${label}」的聚焦事项作答。对外产物（任务会话卡片、消息草稿）按域隔离。`,
+    domainTip: (label: string) => `围绕「${label}」的聚焦事项作答。对外产物（任务会话卡片、消息草稿）按工作区隔离。`,
     focus: "聚焦事项",
-    allTip: "可跨域查阅，仅你可见；对外产物（任务会话卡片、消息草稿）按域隔离。",
+    allTip: "可跨工作区查阅，仅你可见；对外产物（任务会话卡片、消息草稿）按工作区隔离。",
     thinking: "思考中…",
     expandTip: "在主工作区全屏展开",
     expand: "主界面",
@@ -187,11 +187,11 @@ const ask = {
   welcome: {
     greet: "与 Zeno 打招呼",
     todoTitle: "围绕这件事问 Zeno",
-    setupTitle: "先配好工作域与信源",
+    setupTitle: "先配好工作区与信源",
     setupSub: "直接用自然语言描述即可 · 凭据不经过对话",
     setupStart: "快速开始：",
     title: "今天想让 Zeno 帮你处理什么？",
-    allSub: "跨域盘点风险、待办与优先级 · 仅你可见",
+    allSub: "跨工作区盘点风险、待办与优先级 · 仅你可见",
     singleSub: "盘点风险、待办与优先级 · 仅你可见",
     domainSub: (label: string) => `围绕「${label}」的聚焦事项 · 需要动手的事可派给任务会话`,
     start: "从一个常见问题开始：",
@@ -351,8 +351,6 @@ const ask = {
     // EnginePicker
     searchDefault: "默认 default cli",
     adjustPermission: "调整聊天权限",
-    // EffortSlider
-    effortAria: "推理强度",
   },
   chatPermission: {
     modes: {
@@ -404,7 +402,7 @@ const ask = {
       get_todos: "读取待办", add_todo: "新增待办", complete_todo: "完成待办", update_todo: "更新待办",
       search_messages: "检索消息", search_wechat: "检索微信", get_message_context: "查看上下文",
       get_inbox: "读取收件箱",
-      get_artifacts: "读取预执行产出", attach_artifact: "附加产出物", list_domains: "读取域列表",
+      get_artifacts: "读取预执行产出", attach_artifact: "附加产出物", list_domains: "读取工作区列表",
       status: "查看状态", sync: "同步渠道", propose_task_session: "生成任务会话卡片", propose_task_group: "拆分任务组", spawn_agent: "派出子任务", prepare_worktree: "准备代码分支",
       calendar_events: "查看日程", draft_reply: "起草回复", save_todo_draft: "更新待办草稿", propose_memory: "提议记忆",
       propose_skill: "提议技能", search_history: "检索历史", search_notes: "检索笔记", read_note: "读取笔记", save_note: "保存笔记", daily_triage: "每日分拣",
@@ -418,7 +416,7 @@ const ask = {
       grep: "代码搜索", glob: "查找文件", agent: "调用子代理", task: "委派任务", todowrite: "更新任务进度",
     } as Record<string, string>,
     args: {
-      domain: "工作域", todo_id: "待办 ID", keyword: "关键词", id: "记录 ID", limit: "条数上限", include_completed: "含已完成",
+      domain: "工作区", todo_id: "待办 ID", keyword: "关键词", id: "记录 ID", limit: "条数上限", include_completed: "含已完成",
       date: "日期", repo: "代码仓库", title: "会话标题", branch: "Worktree 分支", base_ref: "基线分支", use_worktree: "独立 Worktree",
       CommandLine: "执行命令", command: "执行命令", Path: "文件路径", path: "文件路径", file_path: "文件路径", TargetFile: "目标文件",
       AbsolutePath: "目录路径", DirectoryPath: "目录路径", query: "搜索词", Query: "搜索词", pattern: "匹配模式", Pattern: "匹配模式",

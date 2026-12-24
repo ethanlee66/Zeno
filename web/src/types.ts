@@ -156,6 +156,9 @@ export interface BucketsConfig { default_bucket: string; buckets: Record<string,
 export interface RecentChat { chat_name: string; chat_type: string; last_at: string | null; denied: boolean; mention_only: boolean; bucket: string | null; domain: string | null; }
 /** Collector plugin outcome of the last sync; `state` is null until the first sync with the plugin on. */
 export interface WechatPluginSync { enabled: boolean; state: string | null; message?: string | null; }
+export interface WechatChat { chat_name: string; chat_type: string; last_at: string | null; }
+/** Every known WeChat chat, newest first; `source` is null when nothing supplies a list. */
+export interface WechatChatsResponse { ok: boolean; chats: WechatChat[]; source: "plugin" | "wxvault3" | null; plugin?: WechatPluginSync; error?: string; }
 export interface RulesResponse { ok: boolean; policy: RulesPolicy; buckets: BucketsConfig; buckets_version: string; recent_chats: RecentChat[]; plugin?: WechatPluginSync; error?: string; }
 export interface ClassifyResult {
   ok: boolean; bucket: string | null; domain: DomainId | null; matched_keyword: string | null;
@@ -211,6 +214,27 @@ export interface RepoPayload {
 export interface WechatRoutingEntry {
   bucket?: string; workspace: DomainId; chat_keywords: string[]; content_keywords: string[];
   scoped_rules: { chat_keywords: string[]; content_keywords: string[] }[]; is_default: boolean;
+}
+
+export type WechatSuggestScope = "recent" | "all";
+export type WechatSuggestAction = "workspace" | "deny" | "mention_only";
+/** POST `/api/wechat/routing/suggest`: the unsaved draft goes along, `exclude_chats` are names already reviewed. */
+export interface WechatRoutingSuggestRequest {
+  run_id: string; include_messages: boolean; scope: WechatSuggestScope; exclude_chats: string[];
+  draft_domains: DomainConfig[]; draft_routing: WechatRoutingEntry[]; draft_policy: RulesPolicy;
+}
+export interface WechatRoutingSuggestion {
+  chat_name: string; chat_type: "group" | "p2p" | null; last_at: string | null; action: WechatSuggestAction; workspace: DomainId | null;
+  confidence: "high" | "low"; reason: string; evidence: "messages" | "name";
+}
+/** `matched_chats`: every unrouted chat the pattern catches, not only this batch's. */
+export interface WechatPatternSuggestion { workspace: DomainId; pattern: string; matched_chats: string[]; reason: string; }
+export interface WechatCleanupItem { workspace: DomainId; pattern: string; kind: "blacklisted" | "dead"; reason: string; }
+/** `analyzed_chats` = suggestions + `kept_default` + `unanswered`; `remaining`: chats in scope not reviewed yet. */
+export interface WechatRoutingSuggestResponse {
+  ok: boolean; ai_called: boolean; used_messages: boolean; model: string | null;
+  analyzed_chats: number; reviewed_chats: string[]; kept_default: number; unanswered: number; remaining: number; total_unrouted: number;
+  suggestions: WechatRoutingSuggestion[]; pattern_suggestions: WechatPatternSuggestion[]; cleanup: WechatCleanupItem[]; error?: string; code?: string;
 }
 
 export type WechatFieldType = "bool" | "int" | "enum" | "string" | "string_list" | "string_map";
@@ -545,7 +569,7 @@ export interface ChatRecord {
   attachments?: ChatAttachmentMeta[];
   tool_calls?: ChatToolRecord[]; thoughts?: ChatThoughtRecord[]; proposal_ids?: string[]; proposals?: ActionProposal[]; drafts?: Draft[];
   group_ids?: string[]; task_groups?: TaskGroupView[];
-  duration_seconds?: number; cancelled?: boolean; error?: string; usage?: TokenUsage;
+  duration_seconds?: number; cancelled?: boolean; error?: string; error_code?: string; usage?: TokenUsage;
   channel?: string; event_kind?: string; event_domain?: string; event_ref?: string; triage?: ChatTriageRef;
   /** A message the owner inserted into the following assistant reply while it ran; `steer_at` = char offset in that reply. */
   steer?: boolean; steer_at?: number;

@@ -142,7 +142,7 @@ export function BotConfigPanel({ onToast, onChanged, onDirtyChange }: {
     } catch (err) {
       const msg = errMsg(err, tb.saveFailed);
       setErrorText(msg);
-      onToast(msg);
+      onToast(msg, { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -156,7 +156,7 @@ export function BotConfigPanel({ onToast, onChanged, onDirtyChange }: {
     } catch (err) {
       const msg = errMsg(err, tb.testFailed);
       setErrorText(msg);
-      onToast(msg);
+      onToast(msg, { tone: "error" });
     } finally {
       setTesting(false);
     }
@@ -205,7 +205,7 @@ export function BotConfigPanel({ onToast, onChanged, onDirtyChange }: {
         return { ...cur, hooks: cur.hooks.map((h) => ({ ...h, has_secret: secretMap.get(h.secret_keychain) ?? h.has_secret })) };
       });
     } catch (err) {
-      onToast(errMsg(err, tb.keychainFailed));
+      onToast(errMsg(err, tb.keychainFailed), { tone: "error" });
     }
   }
 

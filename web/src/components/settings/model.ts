@@ -3,6 +3,7 @@ import type {
   BucketsConfig, ConnectionInfo, ConnectionPayload, DomainConfig, DomainId, RepoConfig, RepoEditMode, RepoPayload, RulesPolicy, WechatConfig, WechatRoutingEntry,
 } from "../../types";
 import { cloneJson as clone, stableStringify } from "../../utils/common";
+import { patternKey } from "../wechat/routing";
 
 // Draft model behind the Sources settings page (GET/POST /api/config, Phase 3 contract).
 
@@ -55,6 +56,65 @@ export const newRoutingRule = (workspace: DomainId): RoutingDraft => ({
 export function sortRouting(list: RoutingDraft[], reg: DomainRegistry): RoutingDraft[] {
   const rank = (id: DomainId) => { const i = reg.ids.indexOf(id); return i < 0 ? reg.ids.length : i; };
   return list.map((r, i) => ({ r, i })).sort((a, b) => rank(a.r.workspace) - rank(b.r.workspace) || a.i - b.i).map((x) => x.r);
+}
+
+export type PatternField = "chat_keywords" | "content_keywords";
+export type ScopedRule = RoutingDraft["scoped_rules"][number];
+/** One combined condition and where it is stored. */
+export interface CombinedCondition { ruleKey: string; index: number; rule: ScopedRule; }
+/** All stored rules of a workspace read as one: how they are split or ordered never changes where a chat goes. */
+export interface WorkspaceRules { ruleKeys: string[]; chat_keywords: string[]; content_keywords: string[]; combined: CombinedCondition[]; }
+
+export function workspaceRules(list: RoutingDraft[], workspace: DomainId): WorkspaceRules {
+  const own = list.filter((r) => r.workspace === workspace);
+  const unique = (patterns: string[]) => [...new Map(patterns.map((p) => [patternKey(p), p])).values()];
+  return {
+    ruleKeys: own.map((r) => r.key),
+    chat_keywords: unique(own.flatMap((r) => r.chat_keywords)), content_keywords: unique(own.flatMap((r) => r.content_keywords)),
+    combined: own.flatMap((r) => r.scoped_rules.map((rule, index) => ({ ruleKey: r.key, index, rule }))),
+  };
+}
+
+const isEmptyRule = (r: RoutingDraft) => r.chat_keywords.length + r.content_keywords.length + r.scoped_rules.length === 0;
+/** Drops unsaved rules that hold nothing, so undoing an edit leaves no change behind. Saved ones stay: other data names them. */
+const dropEmptyNew = (list: RoutingDraft[]) => list.filter((r) => r.bucket || !isEmptyRule(r));
+
+/** Applies `fn` to the rule that takes additions for a workspace: its first ordinary one, else its first, else a new one. */
+function editTargetRule(list: RoutingDraft[], workspace: DomainId, fn: (r: RoutingDraft) => RoutingDraft): RoutingDraft[] {
+  const own = list.filter((r) => r.workspace === workspace);
+  const target = own.find((r) => !r.is_default) ?? own[0];
+  return target ? list.map((r) => (r === target ? fn(r) : r)) : [...list, fn(newRoutingRule(workspace))];
+}
+
+/** Adds a chat name, keyword or regex to a workspace, unless one of its rules has it already. */
+export function addPattern(list: RoutingDraft[], workspace: DomainId, field: PatternField, value: string): RoutingDraft[] {
+  const key = patternKey(value);
+  if (list.some((r) => r.workspace === workspace && r[field].some((p) => patternKey(p) === key))) return list;
+  return editTargetRule(list, workspace, (r) => ({ ...r, [field]: [...r[field], value] }));
+}
+
+/** Takes a pattern out of every rule whose workspace `inWorkspace` accepts. */
+function withoutPattern(list: RoutingDraft[], inWorkspace: (id: DomainId) => boolean, field: PatternField, value: string): RoutingDraft[] {
+  const key = patternKey(value), isValue = (p: string) => patternKey(p) === key;
+  return dropEmptyNew(list.map((r) => (inWorkspace(r.workspace) && r[field].some(isValue) ? { ...r, [field]: r[field].filter((p) => !isValue(p)) } : r)));
+}
+export const removePattern = (list: RoutingDraft[], workspace: DomainId, field: PatternField, value: string): RoutingDraft[] =>
+  withoutPattern(list, (id) => id === workspace, field, value);
+
+/** Puts a listed chat into a workspace; its exact name leaves the other workspaces, so it is not claimed twice. */
+export const assignChat = (list: RoutingDraft[], workspace: DomainId, chat: string): RoutingDraft[] =>
+  addPattern(withoutPattern(list, (id) => id !== workspace, "chat_keywords", chat), workspace, "chat_keywords", chat);
+
+export const addCombined = (list: RoutingDraft[], workspace: DomainId): RoutingDraft[] =>
+  editTargetRule(list, workspace, (r) => ({ ...r, scoped_rules: [...r.scoped_rules, { chat_keywords: [], content_keywords: [] }] }));
+
+/** Changes one combined condition; `null` removes it. */
+export function editCombined(list: RoutingDraft[], ruleKey: string, index: number, fn: ((rule: ScopedRule) => ScopedRule) | null): RoutingDraft[] {
+  return dropEmptyNew(list.map((r) => {
+    if (r.key !== ruleKey) return r;
+    const scoped_rules = fn ? r.scoped_rules.map((rule, i) => (i === index ? fn(rule) : rule)) : r.scoped_rules.filter((_, i) => i !== index);
+    return { ...r, scoped_rules };
+  }));
 }
 
 export const routingPayload = (list: RoutingDraft[]): WechatRoutingEntry[] =>

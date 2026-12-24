@@ -95,7 +95,7 @@ export function TaskGroupCard({ view: initialView, domainLabel, compact = false,
       onTodoChanged?.();
     } catch (err) {
       const msg = errMsg(err, tg.approveFailed);
-      setError(msg); onToast?.(msg);
+      setError(msg); onToast?.(msg, { tone: "error" });
     } finally { setBusy(null); }
   }
 
@@ -107,7 +107,7 @@ export function TaskGroupCard({ view: initialView, domainLabel, compact = false,
       adopt(res.task_group); onToast?.(tg.rejected);
     } catch (err) {
       const msg = errMsg(err, tg.rejectFailed);
-      setError(msg); onToast?.(msg);
+      setError(msg); onToast?.(msg, { tone: "error" });
     } finally { setBusy(null); }
   }
 

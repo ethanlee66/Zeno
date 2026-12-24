@@ -9,16 +9,17 @@ import { Badge, Input, Select, Switch, Tooltip } from "../ui";
 import { PrivacyEditor, type PrivacyFocusRequest } from "./PrivacyEditor";
 import { boolField, editableWechatFields, getPath, pluginConflict, setPath, wechatDirty } from "./routing";
 import type { ConfirmFn, WechatFieldError } from "./shared";
+import type { ChatDirectory } from "./useChatDirectory";
 import { WechatPluginSection } from "./WechatPluginSection";
 
 export type WechatTab = "privacy" | "routing" | "recent" | "plugin" | "advanced";
 
 export function WechatSourceCard({
-  schema, vaultAvailable = true, draft, onChange, policy, onPolicyChange, recentChats, routingEditor, routingDirty = false, routingError = false,
+  schema, vaultAvailable = true, draft, onChange, policy, onPolicyChange, recentChats, directory, routingEditor, routingDirty = false, routingError = false,
   expanded, onExpandedChange, tab, onTabChange, focusPattern, policyDirty, saved, error, confirm, testTool,
 }: {
   schema: WechatSchema | null; vaultAvailable?: boolean; draft: WechatConfig; onChange: (next: WechatConfig) => void;
-  policy: RulesPolicy; onPolicyChange: (p: RulesPolicy) => void; recentChats: RecentChat[];
+  policy: RulesPolicy; onPolicyChange: (p: RulesPolicy) => void; recentChats: RecentChat[]; directory: ChatDirectory;
   /** Workspace routing rules (multi-workspace installs only); the tab is hidden when absent. */
   routingEditor?: ReactNode; routingDirty?: boolean; routingError?: boolean;
   expanded: boolean; onExpandedChange: (expanded: boolean) => void;
@@ -136,6 +137,7 @@ export function WechatSourceCard({
             policy={policy}
             onChange={onPolicyChange}
             recentChats={recentChats}
+            directory={directory}
             confirm={confirm}
             error={error}
             focusRequest={focusPattern}

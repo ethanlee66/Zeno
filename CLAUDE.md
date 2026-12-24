@@ -1,55 +1,41 @@
-# Developing Zeno with an AI coding agent
+# Developing Zeno (`CLAUDE.md`)
 
-This file is for working **on the Zeno code**. The operating manual Zeno's own agents follow at runtime is not here:
-it lives in `templates/root/{en,zh-CN}/CLAUDE.md`, is embedded in the backend and written into each data root as a
-managed `CLAUDE.md` (plus `AGENTS.md` / `GEMINI.md` pointers). Edit the templates, not a data root copy.
+For working **on Zeno's codebase** (runtime agent manuals live in `templates/root/{en,zh-CN}/CLAUDE.md` — edit templates, never a data-root copy).
 
 ## Layout
 
-- `backend/` — Rust crate `zeno`: library in `src/`, binaries in `src/bin/` (`zeno-server`, `zeno-mcp`, `zeno-sync`,
-  `zeno-status`, `zeno-domains`, `zeno-event-router`, `zeno-runtime`). Integration tests in `backend/tests/`.
-- `web/` — console (React + Vite), served by `zeno-server` from `web/dist`. UI rules: `web/AGENTS.md`.
-- `desktop/` — Electron app (`Zeno.app`) that supervises the backend services.
-- `pi-worker/` — Node worker (pi-agent-core / pi-ai) that runs Ask Zeno's Fast Brain chat, spawned by `backend/src/chat/pi.rs`.
-  Its bundle `pi-worker/dist` is gitignored: build it before running the backend from a checkout.
-- `scripts/prompts/{zh-CN,en}/` — LLM prompts embedded at build time (`backend/build.rs`).
-- `templates/root/` — managed agent manuals; `config/*.example.*`, `memory/*.example.md`, `CLAUDE.local.example.md`
-  — templates embedded in the binary (examples are code; they are never read from a data root).
-- `docs/` — user docs (English) with `docs/zh-CN/` translations; `docs/design/` design notes.
+- `backend/` — Rust crate `zeno` (`src/`, binaries in `src/bin/`, integration tests in `backend/tests/`).
+- `web/` — React + Vite console served from `web/dist` (UI rules: `web/AGENTS.md`).
+- `desktop/` — Electron app (`Zeno.app`) supervising backend services.
+- `pi-worker/` — Node Fast Brain worker (`pi-worker/dist` is gitignored; build before running backend).
+- `scripts/prompts/{zh-CN,en}/` — build-time embedded LLM prompts (`backend/build.rs`); `templates/root/`, `config/*.example.*`, `memory/*.example.md` — embedded templates.
+- `docs/` — English docs + `docs/zh-CN/` translations; `docs/design/` design notes.
+- Code dir and data root are separate (`--root` / `ZENO_ROOT`, else legacy checkout with `config/domains.json`, else `~/ZenoData`). Try changes with `zeno-server --demo` (`$TMPDIR/zeno-demo`); regenerate prompt snapshots in `backend/tests/fixtures/prompts_zh/` with `ZENO_WRITE_PROMPT_SNAPSHOTS=1` only when intended.
 
-Code dir and data root are separate: data comes from `--root` / `ZENO_ROOT`, else a checkout holding
-`config/domains.json` (legacy single-dir setup), else `~/ZenoData`. `zeno-runtime init-root` sets a data root up.
+## Rules ↔ Automated Guardrails
 
-## Build and test
+| Rule | Automated Gate |
+|---|---|
+| Prompt `zh-CN`/`en` file & `{placeholder}` sync, backend legacy prefix isolation (`backend/src/legacy.rs` only), backend non-test file cap (1200 lines + ratchets), backend test temp-root isolation, web structured `ToastOptions` tone guard, desktop `i18n.ts` parity & sensitive `console.*` log guard | `node scripts/check-guardrails.mjs` |
+| Web UI design tokens, Radix controls, Tailwind v4 `ring-inset`, `slate-*`/`rounded-2xl`/`useEffect`/timer ratchets | `pnpm --dir web check:ui` |
+| No hardcoded CJK strings outside `web/src/i18n` | `node web/scripts/check-i18n.mjs --max 0` |
+| Rust lint & compiler warnings | `cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings` |
+| Personal-data denylist, leak scan & public-edition boundaries | `scripts/verify_export.sh` / `scripts/export_public.sh` |
+
+## Build & Test
 
 ```bash
-cd backend && cargo build --release
-cd backend && cargo test
-cd backend && cargo test --all-features                # private builds only (every private-only feature)
-cd backend && cargo clippy --all-targets -- -D warnings
-cd web && npm run build && node scripts/check-i18n.mjs
-cd desktop && npm test
-pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker test   # also builds pi-worker/dist
+node scripts/check-guardrails.mjs
+cargo test --manifest-path backend/Cargo.toml                    # --all-features for private builds
+cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+pnpm --dir web check:ui && node web/scripts/check-i18n.mjs --max 0 && pnpm --dir web test && pnpm --dir web build
+pnpm --dir desktop test
+pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker test
 ```
 
-Run `zeno-server --demo` (fictional data in `$TMPDIR/zeno-demo`) or point `ZENO_ROOT` at a temp dir to try changes.
-Tests must use temp roots (`tempfile`, `util::test_root()`), never the checkout or a real data root.
-Prompt snapshot tests live in `backend/tests/fixtures/prompts_zh/`; regenerate with `ZENO_WRITE_PROMPT_SNAPSHOTS=1`
-only when a prompt change is intended.
+## Non-Mechanizable Red Lines
 
-## i18n rules
-
-- Every user-visible console string goes through `web/src/i18n` with both `zh-CN` and `en` entries;
-  `check-i18n.mjs` must not report new hits.
-- Prompts change in both `scripts/prompts/zh-CN/` and `scripts/prompts/en/`; short fragments in `backend/src/prompts.rs`.
-- Output contracts are never translated: JSON field names, `due:` / `snooze:` / `status:` tokens, `[NEW]`, P0–P3,
-  source-id formats, and both zh-CN and en todo headings stay parseable.
-
-## Invariants
-
-- Strict domain isolation and human-in-the-loop for every external write (see the agent manual in `templates/root/`).
-- Never print or log tokens, cookies or key material; config holds only Keychain service / env var names.
-- Never commit data files: `inbox/`, `todos/*.md`, `memory/*.md`, `state/`, real `config/*.json`,
-  `CLAUDE.local.md`. Ship template changes as `*.example.*` or under `templates/`.
-- MCP tools are `zeno_*`; pre-rename tool names are accepted only in `backend/src/legacy.rs` (see `docs/MIGRATING.md`).
-- Conventional commit prefixes (`feat:`, `fix:`, `docs:` …); note user-visible changes in `CHANGELOG.md`.
+- **Domain isolation & HITL**: strictly isolate `strict` domains and require human approval for every external write (see `templates/root/`).
+- **Secrets hygiene**: never print, log, or persist raw tokens, cookies, or key material anywhere (backend/desktop/config); configs store only Keychain service or env var names.
+- **Output contracts**: never translate JSON field names, `due:`/`snooze:`/`status:` tokens, `[NEW]`, P0–P3, or source-id formats; keep both `zh-CN` and `en` todo headings parseable.
+- **Repo hygiene**: keep real data files out of git (ship templates as `*.example.*` or under `templates/`); use Conventional Commits (`feat:`, `fix:`, `docs:` …) and note user-visible changes in `CHANGELOG.md`.

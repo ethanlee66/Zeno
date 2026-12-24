@@ -6,7 +6,8 @@ import type {
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnChild,
   ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
-  TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
+  TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatChatsResponse, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
+  WechatRoutingSuggestRequest, WechatRoutingSuggestResponse,
 } from "./types";
 import type { SessionEventsResponse } from "./sessionDetailTypes";
 import { getLocale, tr, type Messages } from "./i18n";
@@ -28,17 +29,22 @@ export class ApiError extends Error {
 
 type ErrorCode = keyof Messages["errors"]["codes"];
 const isKnownCode = (code: unknown): code is ErrorCode => typeof code === "string" && Object.prototype.hasOwnProperty.call(tr().errors.codes, code);
+/** Codes whose `error` names what to fix, so a translation must not hide it. */
+const DETAIL_CODES: ReadonlySet<unknown> = new Set(["invalid_draft"]);
 const HAS_CJK = /[\u3400-\u9fff]/;
 
 /**
  * User-facing text for a backend error body `{ error?, code? }`. A known `code` is translated via the `errors`
  * namespace when the body has no `error`, or when the UI is not zh-CN and `error` is still Chinese (an older or
- * non-localized backend). Otherwise `error` is shown as-is (it is usually more specific), then `fallback`.
+ * non-localized backend); `DETAIL_CODES` keep `error` behind the translation. Otherwise `error` is shown as-is (it is usually more specific), then `fallback`.
  */
 export function apiErrorText(data: unknown, fallback: string): string {
   const body = (data && typeof data === "object" ? data : {}) as { error?: unknown; code?: unknown };
   const error = typeof body.error === "string" && body.error ? body.error : "";
-  if (isKnownCode(body.code) && (!error || (getLocale() !== "zh-CN" && HAS_CJK.test(error)))) return tr().errors.codes[body.code];
+  if (isKnownCode(body.code) && (!error || (getLocale() !== "zh-CN" && HAS_CJK.test(error)))) {
+    const text = tr().errors.codes[body.code];
+    return error && DETAIL_CODES.has(body.code) ? `${text}: ${error}` : text;
+  }
   return error || fallback;
 }
 
@@ -101,9 +107,14 @@ export const runAiTriage = (force = true, dryRun = false) =>
     "/api/triage/run", { force, dry_run: dryRun }
   );
 export const fetchMessageContext = (domain: DomainId, id: string) => get<MessageContextResponse>("/api/message/context", { domain, id }, "messageContext");
+export const fetchWechatChats = () => get<WechatChatsResponse>("/api/wechat/chats", undefined, "recentChats");
 export const fetchRules = () => get<RulesResponse>("/api/rules", undefined, "recentChats");
 export const classifyChat = (payload: { chat_name: string; content?: string }, signal?: AbortSignal) =>
   post<ClassifyResult>("/api/rules/classify", payload, "rulesTest", signal);
+export const suggestWechatRouting = (payload: WechatRoutingSuggestRequest, signal?: AbortSignal) =>
+  post<WechatRoutingSuggestResponse>("/api/wechat/routing/suggest", payload, "wechatSuggest", signal);
+/** Stops a running suggestion on the server; aborting the request alone would leave the AI engine running. */
+export const cancelWechatSuggest = (runId: string) => post<{ ok: boolean; cancelled: boolean }>("/api/wechat/routing/suggest/cancel", { run_id: runId });
 export const fetchWechatPlugin = () => get<{ ok: boolean; installed: WechatPluginInstalled | null }>("/api/wechat/plugin", undefined, "wechatPlugin");
 /** Runs the installed collector plugin's self-check with unsaved options. */
 export const checkWechatPlugin = (options: Record<string, string>) =>

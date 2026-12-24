@@ -1,0 +1,949 @@
+#!/usr/bin/env node
+// Enforce Zeno cross-repo guardrails (prompts, backend, structured toast, desktop)
+// with strict-zero rules and ratchet ceilings. Zero external dependencies; POSIX & Windows safe.
+// Usage: node scripts/check-guardrails.mjs [--verbose]
+// Exits 1 if any strict-zero rule has violations or any ratchet ceiling is exceeded.
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const verbose = process.argv.includes("--verbose");
+
+const BACKEND_MAX_LINES = 1200;
+
+// Ratchet ceilings for legacy large non-test Rust files (> 1200 lines).
+// Counts may only decrease, never increase. Lower the ceiling in the same PR when shrinking a file.
+const BACKEND_FILE_LINE_RATCHET = {
+  "backend/src/chat.rs": 6060,
+  "backend/src/proposals.rs": 4736,
+  "backend/src/brain/providers.rs": 2515,
+  "backend/src/config_api.rs": 2222,
+  "backend/src/domain_merge.rs": 1794,
+  "backend/src/memory/files.rs": 1441,
+  "backend/src/mcp/mod.rs": 1361,
+  "backend/src/runners/managed_cli.rs": 1284,
+  "backend/src/bin/zeno-server.rs": 1295,
+  "backend/src/attachments.rs": 1276,
+};
+
+// Built dynamically so export/legacy scans do not flag this guardrail script itself.
+const LEGACY_PREFIX_RE = new RegExp("\\b(?:" + "JAR" + "VIS|" + "jar" + "vis)_[A-Za-z0-9_]*", "g");
+const TEST_REAL_PATH_RULES = [
+  { label: "~/ZenoData", re: /(?:~|\$HOME|\$\{HOME\})\/ZenoData\b/g },
+  { label: "macOS user path", re: new RegExp("(?<![A-Za-z0-9._/-])/Us" + "ers/[A-Za-z0-9._-]+", "g") },
+  {
+    label: "Linux user path",
+    re: new RegExp("(?<![A-Za-z0-9._/-])/ho" + "me/(?!(?:you|your-?name|username|user|me)(?:/|$|[\"'`\\s]))[A-Za-z0-9._-]+", "g"),
+  },
+  {
+    label: "Windows user path",
+    re: new RegExp("C:\\\\Us" + "ers\\\\(?!(?:you|your-?name|username|user|me)(?:\\\\|$|[\"'`\\s]))[A-Za-z0-9._-]+", "gi"),
+  },
+];
+
+const SENSITIVE_IDENT_RE = /[A-Za-z0-9_$]*(?:token|cookie|password|passwd|secret)[A-Za-z0-9_$]*/i;
+const SENSITIVE_TEMPLATE_LABEL_RE = /\b(?:token|cookie|cookies|password|passwd|secret)\s*[:=]\s*$/i;
+
+function toPosix(p) {
+  return p.replace(/\\/g, "/");
+}
+
+function relPath(absPath) {
+  return toPosix(relative(root, absPath));
+}
+
+function readNormalized(absPath) {
+  return readFileSync(absPath, "utf8").replace(/\r\n/g, "\n");
+}
+
+function countLines(normalizedText) {
+  if (normalizedText.length === 0) return 0;
+  const parts = normalizedText.split("\n");
+  return normalizedText.endsWith("\n") ? parts.length - 1 : parts.length;
+}
+
+function walk(dir, filterFn, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const name of readdirSync(dir).sort()) {
+    const p = join(dir, name);
+    const st = statSync(p);
+    if (st.isDirectory()) {
+      walk(p, filterFn, out);
+    } else if (filterFn(name, p)) {
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+function lineNumberAt(text, index) {
+  let line = 1;
+  for (let i = 0; i < index && i < text.length; i++) {
+    if (text[i] === "\n") line++;
+  }
+  return line;
+}
+
+// Strip // and /* */ comments in JS/TS while preserving string/template literals and exact line numbers.
+function stripJsComments(code) {
+  let out = "";
+  let i = 0;
+  const n = code.length;
+  while (i < n) {
+    const c = code[i];
+    const next = code[i + 1];
+    if (c === "/" && next === "/") {
+      while (i < n && code[i] !== "\n") { out += " "; i++; }
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      out += "  ";
+      i += 2;
+      while (i < n && !(code[i] === "*" && code[i + 1] === "/")) {
+        out += code[i] === "\n" ? "\n" : " ";
+        i++;
+      }
+      if (i < n) { out += "  "; i += 2; }
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      const q = c;
+      out += q;
+      i++;
+      while (i < n && code[i] !== q) {
+        if (code[i] === "\\" && i + 1 < n) {
+          out += code[i] + code[i + 1];
+          i += 2;
+          continue;
+        }
+        if (q !== "`" && code[i] === "\n") break;
+        out += code[i++];
+      }
+      if (i < n && code[i] === q) { out += q; i++; }
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+// Analyze a Rust source file line-by-line:
+// - strips // and nested /* */ comments while preserving string/raw-string/char literals and exact line numbers
+// - tracks #[cfg(test)] / #[cfg(all(test, ...))] / #[cfg(any(test, ...))] item scopes accurately via balanced braces
+function analyzeRustFile(code, wholeFileIsTest) {
+  const n = code.length;
+  let clean = "";
+  const isTestLines = [];
+  let lineIdx = 0;
+
+  let braceDepth = 0;
+  let pendingCfgTest = false;
+  let cfgTestStartDepth = -1;
+  let inCfgTestBlock = false;
+  let currentLineHasTest = wholeFileIsTest;
+
+  const isIdentChar = (ch) => ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+
+  const pushChar = (ch) => {
+    clean += ch;
+    if (ch === "\n") {
+      isTestLines[lineIdx] = wholeFileIsTest || currentLineHasTest;
+      lineIdx++;
+      currentLineHasTest = wholeFileIsTest || inCfgTestBlock || pendingCfgTest;
+    }
+  };
+
+  let i = 0;
+  while (i < n) {
+    const c = code[i];
+    const next = code[i + 1];
+
+    // Line comment
+    if (c === "/" && next === "/") {
+      while (i < n && code[i] !== "\n") { pushChar(" "); i++; }
+      continue;
+    }
+
+    // Nested block comment
+    if (c === "/" && next === "*") {
+      let depth = 1;
+      pushChar(" "); pushChar(" ");
+      i += 2;
+      while (i < n && depth > 0) {
+        if (code[i] === "/" && code[i + 1] === "*") {
+          depth++;
+          pushChar(" "); pushChar(" ");
+          i += 2;
+        } else if (code[i] === "*" && code[i + 1] === "/") {
+          depth--;
+          pushChar(" "); pushChar(" ");
+          i += 2;
+        } else {
+          pushChar(code[i] === "\n" ? "\n" : " ");
+          i++;
+        }
+      }
+      continue;
+    }
+
+    // Raw string literals: r"...", r#"..."#, br#"..."#, cr#"..."#
+    if ((c === "r" || ((c === "b" || c === "c") && next === "r")) && !isIdentChar(code[i - 1])) {
+      let j = c === "r" ? i + 1 : i + 2;
+      let hashes = 0;
+      while (j < n && code[j] === "#") { hashes++; j++; }
+      if (j < n && code[j] === '"') {
+        while (i <= j) pushChar(code[i++]);
+        const endSeq = '"' + "#".repeat(hashes);
+        while (i < n) {
+          if (code.startsWith(endSeq, i)) {
+            for (let k = 0; k < endSeq.length; k++) pushChar(code[i++]);
+            break;
+          }
+          pushChar(code[i++]);
+        }
+        continue;
+      }
+    }
+
+    // Normal or byte/c string literal
+    if (c === '"') {
+      pushChar(code[i++]);
+      while (i < n) {
+        if (code[i] === "\\" && i + 1 < n) {
+          pushChar(code[i++]);
+          pushChar(code[i++]);
+          continue;
+        }
+        const ch = code[i++];
+        pushChar(ch);
+        if (ch === '"') break;
+      }
+      continue;
+    }
+
+    // Char literal (distinguished from lifetimes like 'a / 'static)
+    if (c === "'") {
+      if (next === "\\") {
+        pushChar(code[i++]);
+        pushChar(code[i++]);
+        while (i < n && code[i] !== "'" && code[i] !== "\n") {
+          pushChar(code[i++]);
+        }
+        if (i < n && code[i] === "'") pushChar(code[i++]);
+        continue;
+      }
+      if (next !== undefined && next !== "\n" && code[i + 2] === "'") {
+        pushChar(code[i++]);
+        pushChar(code[i++]);
+        pushChar(code[i++]);
+        continue;
+      }
+    }
+
+    // Detect #[cfg(...test...)] attribute outside an already-active cfg(test) block
+    if (!inCfgTestBlock && c === "#" && next === "[") {
+      let j = i + 2;
+      let bDepth = 1;
+      while (j < n && bDepth > 0) {
+        if (code[j] === "[") bDepth++;
+        else if (code[j] === "]") bDepth--;
+        j++;
+      }
+      const attrText = code.slice(i, j);
+      if (/^#\[\s*cfg\s*\(\s*(?:test|(?:all|any)\s*\([^)]*\btest\b[^)]*\))\s*\)\s*\]$/s.test(attrText)) {
+        pendingCfgTest = true;
+        currentLineHasTest = true;
+      }
+      while (i < j) pushChar(code[i++]);
+      continue;
+    }
+
+    if (c === "{") {
+      if (pendingCfgTest) {
+        inCfgTestBlock = true;
+        cfgTestStartDepth = braceDepth;
+        pendingCfgTest = false;
+        currentLineHasTest = true;
+      }
+      braceDepth++;
+      pushChar(c);
+      i++;
+      continue;
+    }
+
+    if (c === "}") {
+      braceDepth = Math.max(0, braceDepth - 1);
+      if (inCfgTestBlock && braceDepth === cfgTestStartDepth) {
+        currentLineHasTest = true;
+        inCfgTestBlock = false;
+        cfgTestStartDepth = -1;
+      }
+      pushChar(c);
+      i++;
+      continue;
+    }
+
+    if (c === ";" && pendingCfgTest) {
+      currentLineHasTest = true;
+      pendingCfgTest = false;
+      pushChar(c);
+      i++;
+      continue;
+    }
+
+    pushChar(c);
+    i++;
+  }
+
+  isTestLines[lineIdx] = wholeFileIsTest || currentLineHasTest;
+
+  return {
+    rawLines: code.split("\n"),
+    cleanLines: clean.split("\n"),
+    isTestLines,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Prompt zh-CN / en parity & {placeholder} parity
+// ---------------------------------------------------------------------------
+function checkPromptsSync() {
+  const hits = [];
+  const zhDir = join(root, "scripts/prompts/zh-CN");
+  const enDir = join(root, "scripts/prompts/en");
+
+  if (!existsSync(zhDir) || !existsSync(enDir)) {
+    hits.push({
+      file: "scripts/prompts",
+      line: 1,
+      snippet: "Missing scripts/prompts/zh-CN or scripts/prompts/en directory",
+    });
+    return hits;
+  }
+
+  const zhFiles = readdirSync(zhDir).filter((n) => n.endsWith(".md")).sort();
+  const enFiles = readdirSync(enDir).filter((n) => n.endsWith(".md")).sort();
+  const zhSet = new Set(zhFiles);
+  const enSet = new Set(enFiles);
+
+  if (zhFiles.length === 0) {
+    hits.push({ file: "scripts/prompts/zh-CN", line: 1, snippet: "No .md prompt files found" });
+  }
+
+  for (const name of zhFiles) {
+    if (!enSet.has(name)) {
+      hits.push({
+        file: `scripts/prompts/zh-CN/${name}`,
+        line: 1,
+        snippet: `Missing English counterpart scripts/prompts/en/${name}`,
+      });
+    }
+  }
+  for (const name of enFiles) {
+    if (!zhSet.has(name)) {
+      hits.push({
+        file: `scripts/prompts/en/${name}`,
+        line: 1,
+        snippet: `Missing zh-CN counterpart scripts/prompts/zh-CN/${name}`,
+      });
+    }
+  }
+
+  const extractPlaceholders = (text) => {
+    const out = new Set();
+    for (const m of text.matchAll(/\{([a-z0-9_]+)\}/g)) out.add(m[1]);
+    return out;
+  };
+
+  for (const name of zhFiles) {
+    if (!enSet.has(name)) continue;
+    const zhText = readNormalized(join(zhDir, name));
+    const enText = readNormalized(join(enDir, name));
+    if (!zhText.trim()) {
+      hits.push({ file: `scripts/prompts/zh-CN/${name}`, line: 1, snippet: "Empty zh-CN prompt file" });
+    }
+    if (!enText.trim()) {
+      hits.push({ file: `scripts/prompts/en/${name}`, line: 1, snippet: "Empty en prompt file" });
+    }
+    const zhPh = extractPlaceholders(zhText);
+    const enPh = extractPlaceholders(enText);
+    const missingInEn = [...zhPh].filter((p) => !enPh.has(p)).sort();
+    const extraInEn = [...enPh].filter((p) => !zhPh.has(p)).sort();
+    if (missingInEn.length > 0 || extraInEn.length > 0) {
+      const parts = [];
+      if (missingInEn.length > 0) parts.push(`missing in en: ${missingInEn.map((p) => `{${p}}`).join(", ")}`);
+      if (extraInEn.length > 0) parts.push(`extra in en: ${extraInEn.map((p) => `{${p}}`).join(", ")}`);
+      hits.push({
+        file: `scripts/prompts/en/${name}`,
+        line: 1,
+        snippet: `Placeholder mismatch (${parts.join("; ")})`,
+      });
+    }
+  }
+
+  return hits;
+}
+
+// ---------------------------------------------------------------------------
+// 2 & 3 & 4. Backend Rust checks (legacy prefix, line-count ratchet, test data root)
+// ---------------------------------------------------------------------------
+function checkBackend() {
+  const legacyHits = [];
+  const testPathHits = [];
+  const lineHits = [];
+  const lineRatchetStats = [];
+
+  const srcFiles = walk(join(root, "backend/src"), (name) => name.endsWith(".rs"));
+  const integTestFiles = walk(join(root, "backend/tests"), (name) => name.endsWith(".rs"));
+
+  for (const file of srcFiles) {
+    const rel = relPath(file);
+    const raw = readNormalized(file);
+    const isPureTestsRs = rel === "backend/src/tests.rs" || rel.endsWith("/tests.rs");
+    const isWholeTestFile = isPureTestsRs || rel === "backend/src/testkit.rs";
+    const isLegacyFile = rel === "backend/src/legacy.rs";
+
+    // Rule 3: Backend non-test file line count cap + ratchet
+    if (!isPureTestsRs) {
+      const lines = countLines(raw);
+      const isRatcheted = Object.prototype.hasOwnProperty.call(BACKEND_FILE_LINE_RATCHET, rel);
+      const limit = isRatcheted ? BACKEND_FILE_LINE_RATCHET[rel] : BACKEND_MAX_LINES;
+      if (isRatcheted) {
+        lineRatchetStats.push({ file: rel, lines, limit });
+      }
+      if (lines > limit) {
+        const kind = isRatcheted ? `ratchet ceiling ${limit}` : `max ${BACKEND_MAX_LINES}`;
+        lineHits.push({
+          file: rel,
+          line: lines,
+          snippet: `${lines} lines (exceeds ${kind} by ${lines - limit})`,
+        });
+      }
+    }
+
+    const parsed = analyzeRustFile(raw, isWholeTestFile);
+
+    // Rule 2: Legacy prefix isolation (outside legacy.rs & test code)
+    if (!isLegacyFile && !isWholeTestFile) {
+      for (let idx = 0; idx < parsed.rawLines.length; idx++) {
+        if (parsed.isTestLines[idx]) continue;
+        LEGACY_PREFIX_RE.lastIndex = 0;
+        let m;
+        while ((m = LEGACY_PREFIX_RE.exec(parsed.rawLines[idx])) !== null) {
+          legacyHits.push({
+            file: rel,
+            line: idx + 1,
+            snippet: parsed.rawLines[idx].trim(),
+          });
+        }
+      }
+    }
+
+    // Rule 4 (unit tests inside backend/src): Test data root isolation
+    for (let idx = 0; idx < parsed.cleanLines.length; idx++) {
+      if (!parsed.isTestLines[idx]) continue;
+      scanTestPathLine(rel, idx + 1, parsed.cleanLines[idx], parsed.rawLines[idx], testPathHits);
+    }
+  }
+
+  // Rule 4 (integration tests in backend/tests)
+  for (const file of integTestFiles) {
+    const rel = relPath(file);
+    const raw = readNormalized(file);
+    const parsed = analyzeRustFile(raw, true);
+    for (let idx = 0; idx < parsed.cleanLines.length; idx++) {
+      scanTestPathLine(rel, idx + 1, parsed.cleanLines[idx], parsed.rawLines[idx], testPathHits);
+    }
+  }
+
+  return { legacyHits, testPathHits, lineHits, lineRatchetStats, srcCount: srcFiles.length, testCount: integTestFiles.length };
+}
+
+function scanTestPathLine(rel, lineNo, cleanLine, rawLine, hits) {
+  // Narrow exemption: backend/src/logs.rs::bundle_is_safe_to_share verifies that home-dir redaction
+  // converts `{home}/ZenoData/x` into the literal redacted display string `"~/ZenoData/x"`.
+  const effectiveLine =
+    rel === "backend/src/logs.rs"
+      ? cleanLine.replace(/"~\/ZenoData\/x"/g, '"<redacted-assertion>"')
+      : cleanLine;
+
+  for (const rule of TEST_REAL_PATH_RULES) {
+    rule.re.lastIndex = 0;
+    let m;
+    while ((m = rule.re.exec(effectiveLine)) !== null) {
+      hits.push({
+        file: rel,
+        line: lineNo,
+        snippet: `[${rule.label}] ${rawLine.trim()}`,
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Frontend structured toast regression guard
+// ---------------------------------------------------------------------------
+function extractBalancedBlock(text, openIdx, openCh, closeCh) {
+  let depth = 0;
+  let i = openIdx;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    if (c === '"' || c === "'" || c === "`") {
+      const q = c;
+      i++;
+      while (i < n && text[i] !== q) {
+        if (text[i] === "\\" && i + 1 < n) { i += 2; continue; }
+        if (q !== "`" && text[i] === "\n") break;
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (c === openCh) depth++;
+    else if (c === closeCh) {
+      depth--;
+      if (depth === 0) return { start: openIdx, end: i + 1, text: text.slice(openIdx, i + 1) };
+    }
+    i++;
+  }
+  return null;
+}
+
+function checkStructuredToast() {
+  const hits = [];
+  const toastPath = join(root, "web/src/utils/toast.ts");
+
+  if (!existsSync(toastPath)) {
+    hits.push({ file: "web/src/utils/toast.ts", line: 1, snippet: "Missing structured toast contract file" });
+    return hits;
+  }
+
+  const toastRaw = readNormalized(toastPath);
+  const toastClean = stripJsComments(toastRaw);
+  const toastRawLines = toastRaw.split("\n");
+  const toastCleanLines = toastClean.split("\n");
+
+  if (!/\bexport\s+type\s+ToastTone\b/.test(toastClean) || !/\bexport\s+interface\s+ToastOptions\b/.test(toastClean)) {
+    hits.push({
+      file: "web/src/utils/toast.ts",
+      line: 1,
+      snippet: "web/src/utils/toast.ts must export ToastTone and ToastOptions",
+    });
+  }
+
+  // toast.ts must stay free of regex/keyword tone-guessing helpers.
+  const toastHeuristicRe = /\.test\s*\(|\bnew\s+RegExp\b|\.(?:match|includes)\s*\(|\b(?:infer|guess|detect|classify)(?:Toast)?Tone\b/i;
+  for (let idx = 0; idx < toastCleanLines.length; idx++) {
+    if (toastHeuristicRe.test(toastCleanLines[idx])) {
+      hits.push({
+        file: "web/src/utils/toast.ts",
+        line: idx + 1,
+        snippet: toastRawLines[idx].trim(),
+      });
+    }
+  }
+
+  // App.tsx showToast dispatcher must dispatch solely on explicit ToastOptions.tone (no message-text heuristics).
+  const appPath = join(root, "web/src/App.tsx");
+  if (existsSync(appPath)) {
+    const appRaw = readNormalized(appPath);
+    const appClean = stripJsComments(appRaw);
+    const appRawLines = appRaw.split("\n");
+    const m = /\bconst\s+showToast\s*=/.exec(appClean);
+    if (m) {
+      const braceIdx = appClean.indexOf("{", m.index);
+      const block = braceIdx >= 0 ? extractBalancedBlock(appClean, braceIdx, "{", "}") : null;
+      if (block) {
+        const startLine = lineNumberAt(appClean, block.start);
+        const blockLines = block.text.split("\n");
+        const dispatchHeuristicRe = /\.test\s*\(|\bnew\s+RegExp\b|\bmsg\s*\.\s*(?:match|includes|startsWith|endsWith)\s*\(/;
+        for (let idx = 0; idx < blockLines.length; idx++) {
+          if (dispatchHeuristicRe.test(blockLines[idx])) {
+            const ln = startLine + idx;
+            hits.push({
+              file: "web/src/App.tsx",
+              line: ln,
+              snippet: appRawLines[ln - 1].trim(),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Across web/src, block reintroducing toast-tone guessing functions or inline regex->toast.<tone> branches.
+  const webFiles = walk(join(root, "web/src"), (name) => /\.(tsx?|mts)$/.test(name) && !name.endsWith(".d.ts"));
+  const globalToastHelperRe = /\b(?:function|const|let)\s+(?:infer|guess|detect|classify)ToastTone\b/i;
+  const inlineRegexToastRe = /(?:\/(?:\\.|[^/\n\\])+\/[gimsuy]*\s*\.\s*test\s*\([^)]*\)|\bnew\s+RegExp\b[^;\n]*\.\s*test\s*\([^)]*\))[^\n]*(?:toast\.(?:error|warning|success|info)\s*\(|tone\s*:\s*["'](?:error|warning|success)["'])/;
+
+  for (const file of webFiles) {
+    const rel = relPath(file);
+    if (rel === "web/src/utils/toast.ts") continue;
+    const raw = readNormalized(file);
+    const rawLines = raw.split("\n");
+    const cleanLines = stripJsComments(raw).split("\n");
+    for (let idx = 0; idx < cleanLines.length; idx++) {
+      const line = cleanLines[idx];
+      if (globalToastHelperRe.test(line) || inlineRegexToastRe.test(line)) {
+        hits.push({
+          file: rel,
+          line: idx + 1,
+          snippet: rawLines[idx].trim(),
+        });
+      }
+    }
+  }
+
+  // Deduplicate by file:line when both showToast block check and global scan match the same line.
+  const seen = new Set();
+  return hits.filter((h) => {
+    const key = `${h.file}:${h.line}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 6a. Desktop i18n zh-CN / en key & placeholder parity
+// ---------------------------------------------------------------------------
+function checkDesktopI18n() {
+  const hits = [];
+  const file = join(root, "desktop/src/main/i18n.ts");
+  const rel = "desktop/src/main/i18n.ts";
+
+  if (!existsSync(file)) {
+    hits.push({ file: rel, line: 1, snippet: "Missing desktop/src/main/i18n.ts" });
+    return { hits, keyCount: 0 };
+  }
+
+  const raw = readNormalized(file);
+  const clean = stripJsComments(raw);
+  const dictMatch = /\bconst\s+DICT\b[^=]*=\s*\{/.exec(clean);
+  if (!dictMatch) {
+    hits.push({ file: rel, line: 1, snippet: "Could not locate `const DICT = { ... }` in desktop/src/main/i18n.ts" });
+    return { hits, keyCount: 0 };
+  }
+
+  const braceIdx = clean.indexOf("{", dictMatch.index);
+  const block = extractBalancedBlock(clean, braceIdx, "{", "}");
+  if (!block) {
+    hits.push({ file: rel, line: lineNumberAt(clean, braceIdx), snippet: "Unclosed DICT object block" });
+    return { hits, keyCount: 0 };
+  }
+
+  const body = block.text.slice(1, -1);
+  const bodyOffset = block.start + 1;
+
+  // Support either tuple entries (`"key": [zh, en]`) or separate locale objects (`"zh-CN": {...}, "en": {...}`).
+  if (/^\s*["'](?:zh-CN|en)["']\s*:\s*\{/m.test(body)) {
+    const localeMaps = new Map();
+    const locRe = /["'](zh-CN|en)["']\s*:\s*\{/g;
+    let lm;
+    while ((lm = locRe.exec(body)) !== null) {
+      const locBrace = body.indexOf("{", lm.index);
+      const locBlock = extractBalancedBlock(body, locBrace, "{", "}");
+      if (!locBlock) continue;
+      const keys = new Map();
+      const kRe = /["']([^"']+)["']\s*:\s*(["'])((?:\\.|(?!\2)[^\\\n])*)\2/g;
+      let km;
+      while ((km = kRe.exec(locBlock.text)) !== null) {
+        const line = lineNumberAt(clean, bodyOffset + locBlock.start + km.index);
+        if (keys.has(km[1])) {
+          hits.push({ file: rel, line, snippet: `Duplicate key "${km[1]}" in locale ${lm[1]}` });
+        }
+        keys.set(km[1], { val: km[3], line });
+      }
+      localeMaps.set(lm[1], keys);
+    }
+    const zh = localeMaps.get("zh-CN") ?? new Map();
+    const en = localeMaps.get("en") ?? new Map();
+    if (zh.size === 0 || en.size === 0) {
+      hits.push({ file: rel, line: lineNumberAt(clean, braceIdx), snippet: "Missing zh-CN or en locale table in DICT" });
+      return { hits, keyCount: 0 };
+    }
+    for (const [k, info] of zh) {
+      if (!en.has(k)) {
+        hits.push({ file: rel, line: info.line, snippet: `Key "${k}" present in zh-CN but missing in en` });
+      }
+    }
+    for (const [k, info] of en) {
+      if (!zh.has(k)) {
+        hits.push({ file: rel, line: info.line, snippet: `Key "${k}" present in en but missing in zh-CN` });
+      }
+    }
+    return { hits, keyCount: zh.size };
+  }
+
+  // Standard tuple layout: `"key": ["zh", "en"],`
+  const seen = new Set();
+  const entryRe = /(["'])([^"'\n]+)\1\s*:\s*\[/g;
+  let em;
+  while ((em = entryRe.exec(body)) !== null) {
+    const key = em[2];
+    const line = lineNumberAt(clean, bodyOffset + em.index);
+    const arrStart = body.indexOf("[", em.index + em[0].length - 1);
+    const arrBlock = extractBalancedBlock(body, arrStart, "[", "]");
+    if (!arrBlock) {
+      hits.push({ file: rel, line, snippet: `Key "${key}": unclosed tuple array` });
+      continue;
+    }
+    if (seen.has(key)) {
+      hits.push({ file: rel, line, snippet: `Duplicate i18n key "${key}"` });
+    }
+    seen.add(key);
+
+    // Extract top-level string literals inside `[ ... ]`
+    const elems = [];
+    const inner = arrBlock.text.slice(1, -1);
+    const strRe = /(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
+    let sm;
+    while ((sm = strRe.exec(inner)) !== null) {
+      elems.push(sm[2]);
+    }
+    if (elems.length !== 2) {
+      hits.push({
+        file: rel,
+        line,
+        snippet: `Key "${key}": expected [zh-CN, en] 2-tuple, found ${elems.length} string(s)`,
+      });
+      continue;
+    }
+    const [zhText, enText] = elems;
+    if (!zhText.trim()) {
+      hits.push({ file: rel, line, snippet: `Key "${key}": empty zh-CN translation` });
+    }
+    if (!enText.trim()) {
+      hits.push({ file: rel, line, snippet: `Key "${key}": empty en translation` });
+    }
+    const ph = (s) => [...new Set([...s.matchAll(/\{(\w+)\}/g)].map((x) => x[1]))].sort();
+    const zhPh = ph(zhText);
+    const enPh = ph(enText);
+    if (zhPh.join(",") !== enPh.join(",")) {
+      hits.push({
+        file: rel,
+        line,
+        snippet: `Key "${key}": placeholder mismatch (zh-CN: [${zhPh.join(", ")}], en: [${enPh.join(", ")}])`,
+      });
+    }
+  }
+
+  if (seen.size === 0) {
+    hits.push({ file: rel, line: lineNumberAt(clean, braceIdx), snippet: "No i18n entries parsed from DICT" });
+  }
+
+  return { hits, keyCount: seen.size };
+}
+
+// ---------------------------------------------------------------------------
+// 6b. Desktop sensitive console.log/info/debug check
+// ---------------------------------------------------------------------------
+// Extract non-literal code expressions (including `${...}` template interpolations) and flag
+// sensitive variable names or labeled template interpolations (e.g. `token=${v}`).
+function findSensitiveLogTokens(argExpr) {
+  const found = [];
+  let i = 0;
+  const n = argExpr.length;
+
+  function scanCodeSegment(seg) {
+    for (const m of seg.matchAll(/\b[A-Za-z_$][A-Za-z0-9_$]*\b/g)) {
+      if (SENSITIVE_IDENT_RE.test(m[0])) found.push(m[0]);
+    }
+  }
+
+  let buf = "";
+  while (i < n) {
+    const c = argExpr[i];
+    if (c === '"' || c === "'") {
+      scanCodeSegment(buf);
+      buf = "";
+      const q = c;
+      i++;
+      while (i < n && argExpr[i] !== q) {
+        if (argExpr[i] === "\\" && i + 1 < n) { i += 2; continue; }
+        if (argExpr[i] === "\n") break;
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (c === "`") {
+      scanCodeSegment(buf);
+      buf = "";
+      i++;
+      let literalChunk = "";
+      while (i < n && argExpr[i] !== "`") {
+        if (argExpr[i] === "\\" && i + 1 < n) {
+          literalChunk += argExpr[i] + argExpr[i + 1];
+          i += 2;
+          continue;
+        }
+        if (argExpr[i] === "$" && argExpr[i + 1] === "{") {
+          const exprBlock = extractBalancedBlock(argExpr, i + 1, "{", "}");
+          if (!exprBlock) break;
+          const exprInner = exprBlock.text.slice(1, -1);
+          const beforeCount = found.length;
+          for (const tok of findSensitiveLogTokens(exprInner)) found.push(tok);
+          if (found.length === beforeCount && SENSITIVE_TEMPLATE_LABEL_RE.test(literalChunk)) {
+            found.push(`${literalChunk.trim().slice(-20)}\${${exprInner.trim()}}`);
+          }
+          literalChunk = "";
+          i = exprBlock.end;
+          continue;
+        }
+        literalChunk += argExpr[i++];
+      }
+      i++;
+      continue;
+    }
+    buf += c;
+    i++;
+  }
+  scanCodeSegment(buf);
+  return [...new Set(found)];
+}
+
+function checkDesktopSensitiveLogs() {
+  const hits = [];
+  const mainDir = join(root, "desktop/src/main");
+  const files = walk(mainDir, (name) => /\.(tsx?|mts|mjs|js)$/.test(name) && !name.endsWith(".d.ts"));
+
+  for (const file of files) {
+    const rel = relPath(file);
+    const raw = readNormalized(file);
+    const rawLines = raw.split("\n");
+    const clean = stripJsComments(raw);
+
+    const callRe = /\bconsole\.(log|info|debug)\s*\(/g;
+    let m;
+    while ((m = callRe.exec(clean)) !== null) {
+      const openParenIdx = clean.indexOf("(", m.index);
+      const callBlock = extractBalancedBlock(clean, openParenIdx, "(", ")");
+      if (!callBlock) continue;
+      const argText = callBlock.text.slice(1, -1);
+      const tokens = findSensitiveLogTokens(argText);
+      if (tokens.length > 0) {
+        const line = lineNumberAt(clean, m.index);
+        hits.push({
+          file: rel,
+          line,
+          snippet: `[${tokens.join(", ")}] ${rawLines[line - 1].trim()}`,
+        });
+      }
+    }
+  }
+
+  return { hits, fileCount: files.length };
+}
+
+// ---------------------------------------------------------------------------
+// Execute all rules & report
+// ---------------------------------------------------------------------------
+const promptsHits = checkPromptsSync();
+const backend = checkBackend();
+const toastHits = checkStructuredToast();
+const desktopI18n = checkDesktopI18n();
+const desktopLogs = checkDesktopSensitiveLogs();
+
+const STRICT_RULES = [
+  {
+    id: "prompts-sync",
+    title: "Prompt zh-CN / en file & {placeholder} parity",
+    hits: promptsHits,
+    max: 0,
+    fix: "Keep scripts/prompts/zh-CN/ and scripts/prompts/en/ file sets and {placeholder} sets identical; update both locales together.",
+  },
+  {
+    id: "backend-legacy-prefix",
+    title: "Legacy env/tool prefix outside backend/src/legacy.rs and tests",
+    hits: backend.legacyHits,
+    max: 0,
+    fix: "Keep legacy env/tool name compatibility strictly inside backend/src/legacy.rs (and test code); use ZENO_* / zeno_* elsewhere.",
+  },
+  {
+    id: "backend-test-data-root",
+    title: "Hardcoded real user data root / home path in backend tests",
+    hits: backend.testPathHits,
+    max: 0,
+    fix: "Use tempfile::TempDir, crate::util::test_root(), or crate::testkit::root_with_domains() instead of ~/ZenoData or real home paths.",
+  },
+  {
+    id: "web-structured-toast",
+    title: "Structured toast tone contract (no regex tone guessing)",
+    hits: toastHits,
+    max: 0,
+    fix: "Pass explicit ToastOptions ({ tone: 'error' | 'warning' | 'success' }) via web/src/utils/toast.ts instead of matching message text with regexes.",
+  },
+  {
+    id: "desktop-i18n-sync",
+    title: "Desktop i18n zh-CN / en key & {placeholder} parity",
+    hits: desktopI18n.hits,
+    max: 0,
+    fix: "Keep every key in desktop/src/main/i18n.ts paired with non-empty [zh-CN, en] strings and identical {placeholder} sets.",
+  },
+  {
+    id: "desktop-sensitive-logs",
+    title: "Sensitive variables logged via console.log/info/debug in desktop/src/main/",
+    hits: desktopLogs.hits,
+    max: 0,
+    fix: "Do not pass token/cookie/password/secret variables to console.log/info/debug; redact values or log only non-sensitive metadata.",
+  },
+];
+
+const RATCHET_RULES = [
+  {
+    id: "backend-file-lines",
+    title: `Non-test backend/src/**/*.rs line cap (${BACKEND_MAX_LINES} max + per-file ratchets)`,
+    hits: backend.lineHits,
+    max: 0,
+    fix: `Split large modules so non-test backend/src/**/*.rs files stay <= ${BACKEND_MAX_LINES} lines and ratcheted legacy files never grow above BACKEND_FILE_LINE_RATCHET in scripts/check-guardrails.mjs.`,
+  },
+];
+
+const failures = [];
+
+function printGroup(heading, rules) {
+  console.log(heading);
+  for (const rule of rules) {
+    const count = rule.hits.length;
+    const failed = count > rule.max;
+    if (failed) failures.push(rule);
+    const status = failed ? "FAIL" : "PASS";
+    const ratio = `${String(count).padStart(4)} / ${rule.max}`;
+    console.log(`  ${status}  ${rule.id.padEnd(24)} ${ratio}`);
+  }
+}
+
+console.log(
+  `Zeno repo guardrails (backend: ${backend.srcCount} src + ${backend.testCount} tests, desktop: ${desktopLogs.fileCount} main files, ${desktopI18n.keyCount} i18n keys):\n`
+);
+printGroup("Strict (must be 0):", STRICT_RULES);
+console.log();
+printGroup("Ratchet (no net increase):", RATCHET_RULES);
+
+const shrinkable = backend.lineRatchetStats.filter((s) => s.lines < s.limit);
+if (shrinkable.length > 0 || verbose) {
+  console.log("\nBackend large-file ratchet baselines:");
+  for (const s of backend.lineRatchetStats) {
+    const delta = s.limit - s.lines;
+    const note = delta > 0 ? `  (${delta} below ceiling — lower baseline in scripts/check-guardrails.mjs)` : "";
+    console.log(`        ${String(s.lines).padStart(4)} / ${String(s.limit).padEnd(4)}  ${s.file}${note}`);
+  }
+}
+
+if (failures.length > 0) {
+  console.error("");
+  for (const rule of failures) {
+    console.error(`FAIL [${rule.id}] ${rule.title}: ${rule.hits.length} violation(s)`);
+    console.error(`  Fix: ${rule.fix}`);
+    for (const h of rule.hits) {
+      console.error(`  ${h.file}:${h.line}  ${h.snippet.slice(0, 140)}`);
+    }
+    console.error("");
+  }
+  console.error(`check-guardrails: ${failures.length} rule(s) failed`);
+  process.exit(1);
+}

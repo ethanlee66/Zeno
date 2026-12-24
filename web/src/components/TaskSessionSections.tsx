@@ -12,6 +12,7 @@ import { isMacPlatform, isWindowsPlatform } from "../utils/shortcuts";
 import { formatWhen } from "../utils/todoMeta";
 import type { ToastFn } from "../utils/useTodoActions";
 import { formatBytes } from "./ask/chatAttachments";
+import { EffortGlyph } from "./ask/EffortGlyph";
 import { getEffortDisplay } from "./ask/engineDisplay";
 import { MarkdownBody } from "./MarkdownBody";
 import { NotePickerPopover } from "./notes/NotePickerPopover";
@@ -183,7 +184,7 @@ export function SessionMetaStrip({ ownSessionDir, repoName, branch, model, effor
             <Cpu className="h-3 w-3 text-stone-400" /><span>{model}</span>
             {effort && (
               <span className="inline-flex items-center gap-1 font-sans text-stone-500">
-                <span className="size-1.5 rounded-full" style={{ backgroundColor: effort.dotColor, boxShadow: `0 0 5px ${effort.glowColor}` }} />
+                <EffortGlyph effort={effort.id} />
                 {effort.label}
               </span>
             )}
@@ -550,7 +551,7 @@ function LiveFileActions({ path, name, archivedUrl, onToast }: { path: string; n
     try {
       const res = await openLocalFile(path, reveal);
       if (res.ok) return;
-      if (!archivedUrl) { onToast?.(res.error || tx.openFailed); return; }
+      if (!archivedUrl) { onToast?.(res.error || tx.openFailed, { tone: "error" }); return; }
       const link = document.createElement("a");
       link.href = archivedUrl;
       link.download = "";

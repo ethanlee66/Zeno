@@ -190,7 +190,7 @@ export function AskZenoWorkspace({
     const msg = input.trim();
     if (attachments.some((a) => !isReadyAttachment(a)) || (!msg && !attachments.length)) return;
     const cap = attachmentCapError(attachments);
-    if (cap) { onToast(cap); return; }
+    if (cap) { onToast(cap, { tone: "error" }); return; }
 
     if (streaming) {
       if (!supportsLiveSteer) {
@@ -203,7 +203,7 @@ export function AskZenoWorkspace({
           void sendMessage(msg, { attachments: items, restoreText: true });
           return;
         }
-        if (!queueSupported) { onToast(t.ctl.queueUnsupported); return; }
+        if (!queueSupported) { onToast(t.ctl.queueUnsupported, { tone: "error" }); return; }
         const items = takeAttachments();
         setInput("");
         void queueMessage(msg, items);
@@ -217,9 +217,9 @@ export function AskZenoWorkspace({
           void steerMessage(msg);
           return;
         }
-        onToast(t.composer.steerTextOnly);
+        onToast(t.composer.steerTextOnly, { tone: "warning" });
       }
-      if (!queueSupported) { onToast(t.ctl.queueUnsupported); return; }
+      if (!queueSupported) { onToast(t.ctl.queueUnsupported, { tone: "error" }); return; }
       const items = takeAttachments();
       setInput("");
       void queueMessage(msg, items);
@@ -245,7 +245,7 @@ export function AskZenoWorkspace({
     const msg = input.trim();
     if (attachments.some((a) => !isReadyAttachment(a)) || (!msg && !attachments.length)) return;
     const cap = attachmentCapError(attachments);
-    if (cap) { onToast(cap); return; }
+    if (cap) { onToast(cap, { tone: "error" }); return; }
     const items = takeAttachments();
     setInput("");
     nearBottomRef.current = true;
@@ -291,7 +291,7 @@ export function AskZenoWorkspace({
     });
   }, []);
   const startShare = (id: string) => {
-    if (streaming) { onToast(t.shareBar.busy); return; }
+    if (streaming) { onToast(t.shareBar.busy, { tone: "warning" }); return; }
     const idx = messages.findIndex((m) => m.id === id);
     if (idx === -1) return;
     const next = new Set([id]);
@@ -404,7 +404,7 @@ export function AskZenoWorkspace({
         else onToast(t.shareBar.clipboardFallback);
         setSelection(null);
       })
-      .catch((err) => onToast(err instanceof ShareTooLongError ? err.message : errMsg(err, t.shareBar.failed)))
+      .catch((err) => onToast(err instanceof ShareTooLongError ? err.message : errMsg(err, t.shareBar.failed), { tone: "error" }))
       .finally(() => setExporting(null));
   };
 

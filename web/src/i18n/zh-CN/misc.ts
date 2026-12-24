@@ -16,7 +16,6 @@ const misc = {
     emptyTab: "当前 Provider 暂无模型列表",
     favoritesCount: (n: number) => `收藏夹（${n}）`,
     favorites: "收藏夹",
-    favoriteModels: "收藏模型",
     clearSearch: "清除搜索",
     noMatch: "没有匹配的模型",
     noFavorites: "还没有收藏的模型",

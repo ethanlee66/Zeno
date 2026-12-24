@@ -1,32 +1,11 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { AlarmClock, Calendar as CalendarIcon, CalendarClock } from "lucide-react";
+import { AlarmClock, CalendarClock } from "lucide-react";
 import { useT } from "../i18n";
 import type { TodoItem } from "../types";
-import { dueInputParts, dueState, formatAbsolute, formatWhen, localDateStr, snoozeInputValue, snoozePreset } from "../utils/todoMeta";
+import { dueInputParts, formatWhen, localDateStr, snoozeInputValue, snoozePreset } from "../utils/todoMeta";
 import { Button, Calendar, Collapsible, Popover, PopoverContent, PopoverTrigger, TimePicker, Tooltip } from "./ui";
 
-const DUE_CLS = {
-  overdue: "border border-rose-200/80 bg-rose-50 text-rose-700",
-  soon: "border border-amber-200/80 bg-amber-50 text-amber-800",
-  normal: "bg-stone-100 text-stone-500",
-};
-
 const SNOOZE_PRESETS = ["tonight", "tomorrow", "inTwoDays", "nextMonday"] as const;
-
-export function DueBadge({ item }: { item: TodoItem }) {
-  const tb = useT().todos.bits;
-  const state = dueState(item);
-  if (!item.due || !state) return null;
-  const tip = tb.dueTip(formatAbsolute(item.due, item.due_has_time), state === "overdue");
-  return (
-    <Tooltip content={tip}>
-      <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium leading-4 tabular-nums ${DUE_CLS[state]}`}>
-        <CalendarIcon className="h-3 w-3 shrink-0" />
-        {state === "overdue" && !item.done ? tb.overduePrefix : ""}{formatWhen(item.due, item.due_has_time)}
-      </span>
-    </Tooltip>
-  );
-}
 
 interface TodoActionsMenuProps {
   item: TodoItem; busy?: boolean;

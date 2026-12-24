@@ -14,6 +14,10 @@ Core rule: **do not claim a change works until real checks and an isolated runti
    - Confirm critical invariants: strict domain isolation, human-in-the-loop external writes, and single-space UI invisibility when only one workspace exists.
 
 2. **Run layered static & unit checks**
+   - Cross-repo guardrails (prompts, backend, structured toast, desktop):
+     ```bash
+     node scripts/check-guardrails.mjs
+     ```
    - Backend changes:
      ```bash
      cargo test --no-fail-fast --manifest-path backend/Cargo.toml
@@ -21,8 +25,10 @@ Core rule: **do not claim a change works until real checks and an isolated runti
      ```
    - Web console changes:
      ```bash
-     pnpm --dir web build
+     pnpm --dir web check:ui
      node web/scripts/check-i18n.mjs --max 0
+     pnpm --dir web test
+     pnpm --dir web build
      ```
    - Desktop changes:
      ```bash

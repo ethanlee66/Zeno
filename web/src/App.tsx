@@ -35,8 +35,9 @@ import { buildDone, buildQueue, buildSnoozed, countQueueOpen, todoEntityKey, typ
 import { useAppearance } from "./utils/appearance";
 import { hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isPlainSingleKey, isPrimaryMod, useSingleKeyShortcuts } from "./utils/shortcuts";
 import { errMsg, readJsonStorage, writeJsonStorage } from "./utils/common";
-import type { AttentionKind } from "./utils/todoMeta";
-import type { ToastAction } from "./utils/useTodoActions";
+import { useReplySeen } from "./utils/replySeen";
+import { hasUnseenTodoReply, isSessionRunning, type AttentionKind } from "./utils/todoMeta";
+import type { ToastOptions } from "./utils/toast";
 
 export default function App() {
   const domains = useDomains();
@@ -118,11 +119,17 @@ export default function App() {
   const welcomeOpen = welcomeManualOpen || (setupFlags.firstRun && !isDemo && !welcomeDismissed && !welcomeHidden);
   const shortcutsBlocked = Boolean(msgTarget) || filePreviewOpen || settingsOpen || mobileNavOpen || askOpen || quickAddOpen || searchOpen || welcomeOpen;
 
-  const showToast = useCallback((msg: string, action?: ToastAction) => {
-    const opts = { duration: action ? 6000 : 3200, ...(action ? { action: { label: action.label, onClick: () => action.run() } } : {}) };
-    // Error-tone heuristic covers both locales' wording.
-    if (/失败|异常|无效|不能|未生成|未返回|未能|中断|冲突|错误|超时/.test(msg) || /\b(fail(ed|ure)?|error|invalid|can['’]t|cannot|couldn['’]t|unable|conflict|timed? ?out|interrupted)\b/i.test(msg)) toast.error(msg, opts); // i18n-ignore
-    else toast(msg, opts);
+  const showToast = useCallback((msg: string, opts?: ToastOptions) => {
+    const sonnerOpts = {
+      duration: opts?.action ? 6000 : 3200,
+      ...(opts?.action ? { action: { label: opts.action.label, onClick: () => opts.action!.run() } } : {}),
+    };
+    switch (opts?.tone) {
+      case "error": toast.error(msg, sonnerOpts); break;
+      case "warning": toast.warning(msg, sonnerOpts); break;
+      case "success": toast.success(msg, sonnerOpts); break;
+      default: toast(msg, sonnerOpts); break;
+    }
   }, []);
 
   const replaceDomainTodos = useCallback((domain: DomainId, todos: TodoItem[], version?: string) => {
@@ -144,7 +151,7 @@ export default function App() {
 
   const loadData = useCallback(async () => {
     try { setData(await fetchOverview()); }
-    catch (err) { showToast(errMsg(err, tr().shell.loadFailed)); }
+    catch (err) { showToast(errMsg(err, tr().shell.loadFailed), { tone: "error" }); }
     finally { setLoading(false); }
   }, [showToast]);
 
@@ -171,11 +178,13 @@ export default function App() {
 
   useEffect(() => { void loadSetupFlags(); }, [loadSetupFlags]);
 
+  // Poll faster while an agent works on a to-do, so its card shows the end soon after it happens.
+  const agentRunning = useMemo(() => Object.values(data?.todo_workbenches ?? {}).some((byId) => Object.values(byId).some(isSessionRunning)), [data?.todo_workbenches]);
   useEffect(() => {
     void loadData();
-    const timer = window.setInterval(() => void loadData(), 30000);
+    const timer = window.setInterval(() => void loadData(), agentRunning ? 8000 : 30000);
     return () => window.clearInterval(timer);
-  }, [loadData]);
+  }, [loadData, agentRunning]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -233,18 +242,21 @@ export default function App() {
     setSyncing(true);
     try {
       const res = await triggerSync(only);
-      if (res.ok) { showToast(t.shell.syncDone(res.duration_seconds ?? 0)); await loadData(); } else showToast(res.error || t.shell.syncFailed);
-    } catch (err) { showToast(errMsg(err, t.shell.syncError)); }
+      if (res.ok) { showToast(t.shell.syncDone(res.duration_seconds ?? 0)); await loadData(); } else showToast(res.error || t.shell.syncFailed, { tone: "error" });
+    } catch (err) { showToast(errMsg(err, t.shell.syncError), { tone: "error" }); }
     finally { setSyncing(false); }
   }
 
   const now = useMemo(() => new Date(), [data]);
   const domainCounts = useMemo<Record<DomainId, number>>(() => {
     const out: Record<DomainId, number> = {};
-    for (const d of domains.list) out[d.id] = data ? countQueueOpen(buildQueue(data.todos, d.id, domains.ids, null, now)) : 0;
+    for (const d of domains.list) out[d.id] = data ? countQueueOpen(buildQueue(data, d.id, domains.ids, null, now)) : 0;
     return out;
   }, [data, now, domains]);
-  const totalOpenCount = useMemo(() => (data ? countQueueOpen(buildQueue(data.todos, "all", domains.ids, null, now)) : 0), [data, now, domains]);
+  useReplySeen(); // re-render: `todoUnread` depends on what was opened
+  const fullQueueInView = view === "today" && todaySegment === "queue" && domainScope === "all";
+  const todoUnread = data !== null && !fullQueueInView && hasUnseenTodoReply(data);
+  const totalOpenCount = useMemo(() => (data ? countQueueOpen(buildQueue(data, "all", domains.ids, null, now)) : 0), [data, now, domains]);
   const totalSnoozedCount = useMemo(() => (data ? buildSnoozed(data.todos, "all", domains.ids, now).length : 0), [data, now, domains]);
   const totalDoneCount = useMemo(() => (data ? buildDone(data.todos, "all", domains.ids, new Set(), now).length : 0), [data, now, domains]);
   const scopeOptions = useMemo<ScopeOption[]>(() => [
@@ -302,7 +314,7 @@ export default function App() {
       setDesktopInfo(info);
       return true;
     } catch {
-      if (!patch.shortcut) showToast(t.shell.desktopSettingsFailed);
+      if (!patch.shortcut) showToast(t.shell.desktopSettingsFailed, { tone: "error" });
       return false;
     }
   }, [showToast, t.shell.desktopSettingsFailed]);
@@ -344,7 +356,7 @@ export default function App() {
           openCount={totalOpenCount} snoozedCount={totalSnoozedCount} doneCount={totalDoneCount} monthDay={monthDay}
           askRunning={askController.sessions.filter((s) => (s.id === askController.sessionId && !askController.isNewDraft ? askController.streaming || s.running : s.running)).length + (askController.isNewDraft && askController.streaming ? 1 : 0)}
           askNeedsApproval={askController.sessions.some((s) => s.pending_permission)}
-          askUnread={askController.unreadIds.size}
+          askUnread={askController.unreadIds.size} todoUnread={todoUnread}
           syncTime={data?.sync_status.last_sync_at}
           syncing={syncing || statusBusy || askController.streaming || askController.sessions.some((s) => s.running)}
           feishuRunning={feishuDaemon?.running} health={data?.health}
