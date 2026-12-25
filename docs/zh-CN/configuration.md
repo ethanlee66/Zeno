@@ -179,7 +179,7 @@ Linux（无钥匙串）使用配置的 `env_var`。
 
 ## 运行参数（`config/runtime.json`）
 
-全部可选：`http_proxy`（仅在可连通时注入给采集子进程）、`extra_path`（追加到子进程 PATH 前，如 `lark-cli` 所在目录）、`home_timezone` / `display_timezone`、`locale`、`launchd_prefix`（仅 launchd 部署）、`legacy_aliases`（见 [MIGRATING.md](../MIGRATING.md)）、`task_runner`（见 [coding-runners.md](coding-runners.md)）、`chat_secret_paths`。数据目录本身由 `ZENO_ROOT` / 桌面端决定（见[数据目录](#数据目录)）。
+全部可选：`http_proxy`（仅在可连通时注入给采集子进程）、`extra_path`（追加到子进程 PATH 前，如 `lark-cli` 所在目录）、`home_timezone` / `display_timezone`、`locale`、`accent`（控制台的主题色，已配对的手机跟随）、`launchd_prefix`（仅 launchd 部署）、`legacy_aliases`（见 [MIGRATING.md](../MIGRATING.md)）、`task_runner`（见 [coding-runners.md](coding-runners.md)）、`chat_secret_paths`。数据目录本身由 `ZENO_ROOT` / 桌面端决定（见[数据目录](#数据目录)）。
 
 ## 待办文件
 

@@ -477,7 +477,7 @@ pub fn read_proposal(root: &Path, domain: &str, id: &str) -> Result<Option<Actio
     Ok(util::read_typed::<ActionProposal>(&proposal_path(root, domain, id))?.map(|mut p| { p.payload.normalize(); p }))
 }
 pub(crate) fn save_proposal(root: &Path, doc: &ActionProposal) -> Result<()> {
-    util::write_typed(&proposal_path(root, &doc.domain, &doc.id), doc)?;
+    crate::remote::events::write_card(root, &proposal_path(root, &doc.domain, &doc.id), doc)?;
     prune_domain_proposals(root, &doc.domain);
     Ok(())
 }
@@ -1314,21 +1314,19 @@ fn is_ade_light_chat(created_by: &str, p: &SessionProposalPayload) -> bool {
     created_by == CREATED_BY_TODO_ADE && p.is_session_dir() && p.acceptance.is_empty()
 }
 
-fn dispatch_prompt_for_doc(
-    root: &Path,
-    loc: Locale,
-    doc: &ActionProposal,
-    reference: &str,
-    checks: &[String],
-    ext_inputs_dir: Option<&Path>,
-) -> String {
+fn dispatch_prompt_for_doc(root: &Path, loc: Locale, doc: &ActionProposal, reference: &str, checks: &[String], ext_inputs_dir: Option<&Path>, raw_owner: Option<&str>) -> String {
+    let prompt_body = if doc.created_by == CREATED_BY_TODO_ADE {
+        task_session::unredact_ade_lead(loc, &doc.domain, doc.todo_id.as_deref(), &doc.payload.prompt, raw_owner)
+    } else { doc.payload.prompt.clone() };
     if !is_ade_light_chat(&doc.created_by, &doc.payload) {
-        return dispatch_prompt_with_inputs(loc, &doc.payload, reference, checks, ext_inputs_dir);
+        let mut p = doc.payload.clone();
+        p.prompt = prompt_body;
+        return dispatch_prompt_with_inputs(loc, &p, reference, checks, ext_inputs_dir);
     }
     let p = &doc.payload;
     let mut out = String::new();
     if p.design_first { out.push_str(prompts::text(loc, "session.design_first")); }
-    out.push_str(&p.prompt);
+    out.push_str(&prompt_body);
     if p.task_session_version >= task_session::VERSION {
         out.push_str(reference);
         let dom_repos = projects::list_for_domain(root, &doc.domain).unwrap_or_default();
@@ -1505,8 +1503,9 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
     let inputs_dir_str = ext_inputs_dir.as_ref().map(|p| p.to_string_lossy().into_owned());
     // Turn 1 of a workbench session is the owner's own text (`owner_text`); a card only counts as the owner's words when
     // the owner started it and triage did not draft it.
-    let (via, release_ok) = match non_empty_value(&body["owner_text"]) {
-        Some(text) => (non_empty_value(&body["via"]).unwrap_or_else(|| next_input::VIA_OWNER.into()), next_input::authorizes_release(&text)),
+    let owner_text = non_empty_value(&body["owner_text"]);
+    let (via, release_ok) = match owner_text.as_deref() {
+        Some(text) => (non_empty_value(&body["via"]).unwrap_or_else(|| next_input::VIA_OWNER.into()), next_input::authorizes_release(text)),
         None => {
             let owners_card = by == APPROVED_BY_OWNER && doc.created_by != CREATED_BY_AUTO_TRIAGE;
             (next_input::VIA_ZENO.into(), owners_card && next_input::card_authorizes_release(&doc.payload.title, &doc.payload.prompt))
@@ -1517,7 +1516,7 @@ pub(crate) fn approve_session_by(root: &Path, body: &Value, from_group: bool, by
         repo_path: Some(repo.path.clone()),
         project_title: Some(if session_dir.is_some() { format!("{} · {}", repo.name, clip(&doc.payload.title, 40)) } else { repo.name.clone() }),
         title: doc.payload.title.clone(),
-        prompt: dispatch_prompt_for_doc(root, crate::runtime::locale(root), &doc, &reference, &checks, ext_inputs_dir.as_deref()),
+        prompt: dispatch_prompt_for_doc(root, crate::runtime::locale(root), &doc, &reference, &checks, ext_inputs_dir.as_deref(), owner_text.as_deref()),
         workspace_kind: doc.payload.workspace_kind.clone(),
         design_only: doc.payload.design_first,
         use_worktree: if reuse_wt.is_some() { false } else { doc.payload.use_worktree },

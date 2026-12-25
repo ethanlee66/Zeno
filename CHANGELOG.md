@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
+### Added
+
+- **Remote access for a phone (off by default)**: for the Android client in `mobile/`, which you build and install yourself. **Settings → Remote access** lets paired phones read, chat and approve through a private network such as Tailscale: it fills in this computer's Tailscale address, says what is still missing, pairs a phone with a one-time QR code and the permissions you pick, and lists paired phones, which you can revoke at any time. Phones use a separate local port with a fixed list of allowed operations, and can only approve a task exactly as shown. The app covers chat with attachments, following and steering task sessions, approving plans, and to-dos (with workspace filtering, full Markdown rendering, and compact actions); it follows the theme color picked in the console, animates the Zeno mark like the desktop app, and starts on a light/dark screen without a white flash. Design: `docs/design/remote-access.md`
+
+### Fixed
+
+- **App icons match the logo**: the desktop app, its tray icon on Windows and Linux, and the Android app show the red Zeno logo instead of the old black one.
+- A delivered text file is no longer marked as possibly containing secrets just because it ends with a line break.
+- **Secrets typed in to-do sessions reach the agent intact**: pasting an API key or token in a to-do session (first turn, follow-up, or queued turn, across built-in CLI, Fast, and external runners) now sends the exact text you typed to the runner instead of replacing it with `<redacted>` before dispatch, matching Ask Zeno. Stored proposals, turn logs, transcripts, and events remain redacted, and the transient raw handoff file for managed CLI workers is written with `0600` permissions and deleted immediately on pickup.
+
 ## [0.6.0] - 2026-12-24
 
 ### Added

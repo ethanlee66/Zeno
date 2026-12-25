@@ -137,6 +137,13 @@ fn system_locale() -> Option<String> { Some("zh-CN".into()) }
 /// `PUT /api/settings/locale`: validates and writes `locale` into config/runtime.json (backup + atomic, other keys kept).
 pub fn set_locale(root: &Path, raw: &str) -> Result<std::result::Result<(Locale, LocaleSource), String>> {
     let Some(loc) = Locale::parse(raw).filter(|_| matches!(raw.trim(), "zh-CN" | "en")) else { return Ok(Err(raw.trim().into())); };
+    set_key(root, "locale", loc.as_str())?;
+    forget_locale(root);
+    Ok(Ok(locale_info(root)))
+}
+
+/// Writes one string setting into config/runtime.json (backup + atomic, other keys kept).
+fn set_key(root: &Path, key: &str, value: &str) -> Result<()> {
     let _lock = util::Lock::acquire(root, "config.lock")?;
     let path = root.join("config/runtime.json");
     let prev = util::read(&path)?;
@@ -144,15 +151,29 @@ pub fn set_locale(root: &Path, raw: &str) -> Result<std::result::Result<(Locale,
         serde_json::from_slice::<Value>(&prev).map_err(|e| format!("config/runtime.json: {e}"))?
     };
     if !doc.is_object() { return Err("config/runtime.json must be a JSON object".into()); }
-    doc["locale"] = json!(loc.as_str());
+    doc[key] = json!(value);
     let mut bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
     if bytes != prev {
         if !prev.is_empty() { util::backup(root, "runtime", &prev)?; }
         util::atomic_write(&path, &bytes)?;
     }
-    forget_locale(root);
-    Ok(Ok(locale_info(root)))
+    Ok(())
+}
+
+/// The console's accent colours (`web/src/utils/appearance.ts`).
+const ACCENTS: [&str; 4] = ["vermilion", "charcoal", "emerald", "cobalt"];
+
+/// The accent last picked in the console, for paired phones; `null` until one was saved.
+pub fn appearance_json(root: &Path) -> Value {
+    let accent = s(&config(root)["accent"]);
+    json!({"ok": true, "accent": ACCENTS.iter().find(|a| **a == accent)})
+}
+pub fn save_appearance(root: &Path, body: &Value) -> Result<crate::api::Http> {
+    let raw = s(&body["accent"]);
+    let Some(accent) = ACCENTS.iter().find(|a| **a == raw) else { return Ok(crate::api::error_tr(root, 400, "invalid_accent", &[("value", &raw)])); };
+    set_key(root, "accent", accent)?;
+    Ok((200, appearance_json(root)))
 }
 
 pub fn locale_json(root: &Path) -> Value {

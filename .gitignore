@@ -12,6 +12,7 @@ config/events.json
 config/brain.json
 config/bot.json
 config/hooks.json
+config/remote.json
 config/personas.json
 .agents/mcp_config.json
 config/repos.json

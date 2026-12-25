@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Json } from "./model.ts";
+import type { Reply } from "./results.ts";
+import { TodoStore } from "./todoStore.ts";
+import { findTodo, parseTodoData, type Todo } from "./todos.ts";
+
+const tick = async (n = 40) => {
+  for (let i = 0; i < n; i++) await Promise.resolve();
+};
+interface Post {
+  path: string;
+  body: Json;
+  sendId: string | undefined;
+  answer: (reply: Reply) => void;
+}
+
+/** A computer with two to-dos; each write waits until the test answers it. */
+async function rig() {
+  const stored: Record<string, Json> = {
+    a: { id: "a", text: "A", line: 1 },
+    b: { id: "b", text: "B", line: 2 },
+  };
+  const links: Json = {};
+  const net = { version: "v1", down: false };
+  const posts: Post[] = [];
+  let ids = 0;
+  const store = new TodoStore({
+    load: async () =>
+      net.down
+        ? null
+        : parseTodoData({
+            todos: { work: Object.values(stored) },
+            todo_versions: { work: net.version },
+            todo_workbenches: { work: { ...links } },
+          }),
+    post: (path, body, sendId) => new Promise((answer) => posts.push({ path, body, sendId, answer })),
+    newId: () => `send-id-${++ids}`,
+  });
+  await store.reload();
+  const get = (id: string): Todo => {
+    const t = store.state.data && findTodo(store.state.data, { domain: "work", id });
+    assert.ok(t);
+    return t;
+  };
+  const save = (id: string, over: Json, version: string): Reply => {
+    stored[id] = { ...stored[id], ...over };
+    net.version = version;
+    return { status: 200, body: { ok: true, todo: stored[id], version } };
+  };
+  const conflict = (version: string): Reply => {
+    net.version = version;
+    return { status: 409, body: { ok: false, code: "conflict", version, todos: Object.values(stored) } };
+  };
+  const last = () => posts.at(-1) as Post;
+  return { store, posts, stored, links, net, get, save, conflict, last };
+}
+const DONE = { done: true };
+
+test("shows a change at once, sends one at a time and chains the version", async () => {
+  const r = await rig();
+  void r.store.change(r.get("a"), DONE, "home", "done");
+  void r.store.change(r.get("b"), DONE, "home", "done");
+  await tick();
+  assert.deepEqual([r.get("a").done, r.get("b").done, r.posts.length], [true, true, 1]);
+  assert.deepEqual(r.last().body, { domain: "work", id: "a", version: "v1", done: true });
+  r.last().answer(r.save("a", DONE, "v2"));
+  await tick();
+  assert.equal(r.posts.length, 2);
+  assert.equal(r.last().body.version, "v2");
+  assert.equal(r.get("b").done, true);
+  r.last().answer(r.save("b", DONE, "v3"));
+  await tick();
+  assert.deepEqual([r.store.state.notice?.said, r.store.state.notice?.text], ["done", "B"]);
+  r.store.state.notice?.undo?.();
+  await tick();
+  assert.deepEqual([r.last().body, r.get("b").done], [{ domain: "work", id: "b", version: "v3", done: false }, false]);
+});
+
+test("a refused change is taken back with the computer's words", async () => {
+  const r = await rig();
+  const going = r.store.change(r.get("a"), { due: "2026-12-24" }, "todo:a", null);
+  await tick();
+  assert.equal(r.get("a").due, "2026-12-24");
+  r.last().answer({ status: 400, body: { ok: false, error: "no" } });
+  assert.equal(await going, false);
+  assert.equal(r.get("a").due, null);
+  assert.deepEqual(r.store.state.notice?.failure, { problem: "failed", detail: "no" });
+});
+
+test("a conflict is tried once more when the to-do is still the same", async () => {
+  const r = await rig();
+  const going = r.store.change(r.get("a"), DONE, "home", "done");
+  await tick();
+  r.last().answer(r.conflict("v5"));
+  await tick();
+  assert.deepEqual([r.posts.length, r.last().body.version, r.get("a").done], [2, "v5", true]);
+  r.last().answer(r.save("a", DONE, "v6"));
+  assert.equal(await going, true);
+
+  const second = r.store.change(r.get("b"), DONE, "home", "done");
+  await tick();
+  r.last().answer(r.conflict("v7"));
+  await tick();
+  r.last().answer(r.conflict("v8"));
+  assert.equal(await second, false);
+  assert.deepEqual([r.posts.length, r.get("b").done, r.store.state.notice?.failure?.problem], [4, false, "changed"]);
+});
+
+test("a conflict on a to-do that says something else now, or is gone, changes nothing", async () => {
+  const r = await rig();
+  const first = r.store.change(r.get("a"), DONE, "home", "done");
+  await tick();
+  r.stored.a = { ...r.stored.a, text: "A, but different" };
+  r.last().answer(r.conflict("v2"));
+  assert.equal(await first, false);
+  assert.deepEqual([r.posts.length, r.get("a").text, r.get("a").done], [1, "A, but different", false]);
+  assert.equal(r.store.state.notice?.failure?.problem, "changed");
+  const second = r.store.change(r.get("b"), DONE, "home", "done");
+  await tick();
+  delete r.stored.b;
+  r.last().answer(r.conflict("v3"));
+  assert.equal(await second, false);
+  assert.equal(r.store.state.notice?.failure?.problem, "gone");
+});
+
+test("without an answer a fresh look decides", async () => {
+  const r = await rig();
+  const landed = r.store.change(r.get("a"), DONE, "home", "done");
+  await tick();
+  r.save("a", DONE, "v2");
+  r.last().answer(null);
+  assert.equal(await landed, true);
+  assert.deepEqual([r.get("a").done, r.store.state.notice?.said], [true, "done"]);
+
+  const lost = r.store.change(r.get("b"), DONE, "home", "done");
+  await tick();
+  r.last().answer(null);
+  assert.equal(await lost, false);
+  assert.deepEqual([r.get("b").done, r.store.state.notice?.failure?.problem], [false, "unanswered"]);
+  assert.equal(r.posts.length, 2);
+});
+
+test("a failed load keeps the old lists; a reset forgets them and late answers", async () => {
+  const r = await rig();
+  r.net.down = true;
+  await r.store.reload();
+  assert.deepEqual([r.store.state.failed, r.get("a").text], [true, "A"]);
+  void r.store.change(r.get("a"), DONE, "home", "done");
+  await tick();
+  r.store.reset();
+  r.last().answer(r.save("a", DONE, "v2"));
+  await tick();
+  assert.deepEqual([r.store.state.data, r.store.state.notice], [null, null]);
+});
+
+test("adding again after no answer keeps the id, and a repeat counts as added", async () => {
+  const r = await rig();
+  const item = { domain: "work", text: "New", due: null };
+  const first = r.store.add(item, "home");
+  r.last().answer(null);
+  assert.equal((await first)?.problem, "unanswered");
+  const second = r.store.add(item, "home");
+  assert.equal(r.last().sendId, r.posts[0]?.sendId);
+  r.last().answer({ status: 409, body: { code: "already_sent" } });
+  assert.equal(await second, null);
+  assert.equal(r.store.state.notice?.said, "added");
+  void r.store.add(item, "home");
+  assert.notEqual(r.last().sendId, r.posts[0]?.sendId);
+});
+
+test("a message to Zeno opens the card it started", async () => {
+  const r = await rig();
+  r.store.unsent.set("work:a", "do it");
+  const going = r.store.start(r.get("a"), "do it");
+  assert.equal(r.store.state.starts["work:a"], null);
+  assert.equal(await r.store.start(r.get("a"), "do it"), null);
+  assert.equal(r.posts.length, 1);
+  r.last().answer({ status: 200, body: { ok: true, mode: "started", proposal: { id: "p1" } } });
+  assert.deepEqual(await going, { id: "p1", card: { id: "p1" } });
+  assert.deepEqual([r.store.state.starts, r.store.unsent.size], [{}, 0]);
+
+  const queued = r.store.start(r.get("b"), "x");
+  r.links.b = { proposal_id: "p2" };
+  r.last().answer({ status: 200, body: { ok: true, mode: "queued", proposal: null } });
+  assert.deepEqual((await queued)?.id, "p2");
+});
+
+test("a message that did not start anything says why and keeps the text", async () => {
+  const r = await rig();
+  const send = async (reply: Reply) => {
+    r.store.unsent.set("work:a", "do it");
+    const going = r.store.start(r.get("a"), "do it");
+    r.last().answer(reply);
+    const result = await going;
+    return [result, r.store.state.starts["work:a"]?.problem, r.store.unsent.get("work:a")];
+  };
+  assert.deepEqual(await send({ status: 200, body: { ok: false, error: "no runner" } }), [null, "failed", "do it"]);
+  assert.equal(r.store.state.starts["work:a"]?.detail, "no runner");
+  assert.deepEqual(await send({ status: 409, body: { code: "queue_full" } }), [null, "queueFull", "do it"]);
+  assert.deepEqual(await send(null), [null, "unanswered", "do it"]);
+  assert.deepEqual(await send({ status: 409, body: { code: "already_sent" } }), [null, "starting", "do it"]);
+  assert.equal(r.posts[2]?.sendId, r.posts[3]?.sendId);
+  r.links.a = { proposal_id: "p1" };
+  assert.deepEqual(await send(null), [{ id: "p1", card: null }, undefined, undefined]);
+  assert.equal(r.posts[4]?.sendId, r.posts[2]?.sendId);
+});

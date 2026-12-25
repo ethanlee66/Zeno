@@ -455,4 +455,92 @@ JSON
         assert_eq!((agent.text.as_str(), agent.next.as_ref().unwrap().text.as_str()), ("建议加上去重，还没合并。", "可以，那你加上"));
         assert_eq!(crate::next_input::stats(r)["work"], crate::next_input::DomainStats { answered: 3, hits: 1 });
     }
+
+    #[test]
+    fn todo_session_passes_raw_secrets_to_runner_while_redacting_persisted_records() {
+        let tmp = setup_domains();
+        let r = tmp.path();
+        let bin_dir = r.join("fake-secret-bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let log_prompts = r.join("captured-prompts.log");
+        let claude_bin = write_exec_script(&bin_dir, "claude", &format!(
+            "#!/bin/sh\ncat >> \"{}\"\nprintf '\\n---TURN---\\n' >> \"{}\"\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude-sec-1\"}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"claude-sec-1\",\"result\":\"ok\"}}'\n",
+            log_prompts.display(),
+            log_prompts.display(),
+        ));
+        util::write_json(&r.join("config/runtime.json"), &json!({
+            "task_runner": {
+                "active": "claude",
+                "runners": { "claude": { "binary": claude_bin } }
+            }
+        })).unwrap();
+
+        let tid = s(&Todos::new(r).add("work", "triage", "P1", "验证新接口令牌", &json!({})).unwrap()["todo"]["id"]);
+        let key1 = "sk-testturn1aaaaaaaaaaaaaaaaaaaa1111111111111111";
+        let key2 = "sk-testturn2bbbbbbbbbbbbbbbbbbbb2222222222222222";
+        let key3 = "sk-testturn3cccccccccccccccccccc3333333333333333";
+
+        // Turn 1: initial send carries secret directly to runner while persisted proposal/turn files stay redacted.
+        let (c1, o1) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid, "message": format!("先测这个 {key1}")})).unwrap();
+        assert_eq!((c1, o1["mode"].as_str()), (200, Some("started")), "{o1}");
+        let sid = s(&o1["proposal"]["receipt"]["session_id"]);
+        let pid = s(&o1["proposal"]["id"]);
+        assert!(r.join(format!("state/runner_sessions/{sid}/turns/turn-1.prompt.raw")).is_file());
+        assert_eq!(crate::runners::run_worker(r, &sid).unwrap()["ok"], true);
+        assert!(!r.join(format!("state/runner_sessions/{sid}/turns/turn-1.prompt.raw")).exists(), "raw handoff file must be deleted on pickup");
+
+        // Turn 2: follow-up bare key + Turn 3 queued while Turn 2 is running.
+        let (c2, o2) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid, "message": key2})).unwrap();
+        assert_eq!((c2, o2["mode"].as_str()), (200, Some("followup")), "{o2}");
+        let (c3, o3) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid, "message": key3})).unwrap();
+        assert_eq!((c3, o3["mode"].as_str()), (200, Some("queued")), "{o3}");
+        assert_eq!(crate::runners::run_worker(r, &sid).unwrap()["ok"], true);
+        assert_eq!(crate::runners::run_worker(r, &sid).unwrap()["ok"], true);
+
+        let captured = fs::read_to_string(&log_prompts).unwrap();
+        for key in [key1, key2, key3] {
+            assert!(captured.contains(key), "runner stdin must receive raw key {key}: {captured}");
+        }
+        let prop_disk = fs::read_to_string(r.join(format!("state/proposals/work/{pid}.json"))).unwrap();
+        let msgs_disk = fs::read_to_string(r.join(format!("state/runner_sessions/{sid}/messages.jsonl"))).unwrap();
+        let evs_disk = fs::read_to_string(r.join(format!("state/runner_sessions/{sid}/events.jsonl"))).unwrap();
+        for t in 1..=3 {
+            let p_disk = fs::read_to_string(r.join(format!("state/runner_sessions/{sid}/turns/turn-{t}.prompt"))).unwrap();
+            let d_disk = fs::read_to_string(r.join(format!("state/runner_sessions/{sid}/turns/turn-{t}.display"))).unwrap();
+            assert!(!r.join(format!("state/runner_sessions/{sid}/turns/turn-{t}.prompt.raw")).exists());
+            for key in [key1, key2, key3] {
+                assert!(!p_disk.contains(key) && !d_disk.contains(key), "persisted turn-{t} files must stay redacted");
+            }
+        }
+        for key in [key1, key2, key3] {
+            assert!(!prop_disk.contains(key) && !msgs_disk.contains(key) && !evs_disk.contains(key), "persisted logs/proposals/messages must stay redacted");
+        }
+
+        // External runner: both `start` and `send` receive raw secrets directly over stdin.
+        let ext_log = r.join("ext-stdin.log");
+        let ext_script = write_exec_script(&bin_dir, "fake-ext.sh", &format!(
+            "#!/bin/sh\ncmd=\"$1\"; shift\ncase \"$cmd\" in\n\
+             manifest) echo '{{\"protocol_version\":1,\"id\":\"external:extsec\",\"label\":\"Ext\",\"manages_worktree\":false,\"supports_followup\":true,\"supports_design_mode\":false,\"supports_model_catalog\":false,\"supports_open_external\":false}}' ;;\n\
+             start) cat >> '{}'; printf '\\n' >> '{}'; echo '{{\"session_id\":\"ext-s1\",\"title\":\"t\"}}' ;;\n\
+             status) echo '{{\"state\":\"completed\",\"messages\":[{{\"role\":\"assistant\",\"text\":\"ok\"}}]}}' ;;\n\
+             send) cat >> '{}'; printf '\\n' >> '{}'; echo '{{\"ok\":true}}' ;;\n\
+             esac\n",
+            ext_log.display(), ext_log.display(), ext_log.display(), ext_log.display(),
+        ));
+        util::write_json(&r.join("config/runtime.json"), &json!({
+            "task_runner": {
+                "active": "external:extsec",
+                "external": { "extsec": { "command": ext_script, "label": "Ext" } }
+            }
+        })).unwrap();
+        let tid2 = s(&Todos::new(r).add("work", "triage", "P1", "外部执行器测试", &json!({})).unwrap()["todo"]["id"]);
+        let (ec1, eo1) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid2, "message": key1})).unwrap();
+        assert_eq!(ec1, 200, "{eo1}");
+        let epid = s(&eo1["proposal"]["id"]);
+        proposals::refresh_session_status(r, "work", &epid).unwrap();
+        let (ec2, eo2) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid2, "message": key2})).unwrap();
+        assert_eq!(ec2, 200, "{eo2}");
+        let ext_captured = fs::read_to_string(&ext_log).unwrap();
+        assert!(ext_captured.contains(key1) && ext_captured.contains(key2), "external runner must receive raw keys: {ext_captured}");
+    }
 }

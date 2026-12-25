@@ -5,6 +5,7 @@ import type {
   ConfigSaveResult, ConfigVersions, ConnectionPayload, MergeRequest, MergeResponse, DomainConfig, DomainId, DomainRepo, RepoPayload, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnChild,
+  RemoteConfig, RemotePairingResponse, RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse,
   ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
   TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatChatsResponse, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
   WechatRoutingSuggestRequest, WechatRoutingSuggestResponse,
@@ -689,3 +690,11 @@ export const runReclaim = (items: ReclaimItem[], domain: DomainScope = "all") =>
   post<OkErr & { results: ReclaimResult[]; freed_bytes: number }>("/api/reclaim", { items, domain }, "reclaim");
 export const fetchReclaimLog = (domain: DomainScope = "all", limit = 30) =>
   get<OkErr & { entries: ReclaimResult[] }>("/api/reclaim/log", { domain, limit }, "reclaim");
+
+// Remote access for paired phones (design remote-access.md); console port only.
+export const fetchRemoteStatus = (signal?: AbortSignal) => get<RemoteStatusResponse>("/api/remote", undefined, "remoteAccess", signal);
+export const saveRemoteConfig = (config: RemoteConfig) => post<RemoteStatusResponse>("/api/remote/config", config, "remoteAccess");
+export const createRemotePairing = (scopes: RemoteScope[]) => post<RemotePairingResponse>("/api/remote/pairing", { scopes }, "remoteAccess");
+export const cancelRemotePairing = () => post<OkErr>("/api/remote/pairing/cancel", {}, "remoteAccess");
+export const revokeRemoteDevice = (id: string) => post<OkErr>("/api/remote/devices/revoke", { id }, "remoteAccess");
+export const fetchRemoteTailscale = (signal?: AbortSignal) => get<RemoteTailscaleResponse>("/api/remote/tailscale", undefined, "remoteAccess", signal);

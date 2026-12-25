@@ -2,7 +2,7 @@
 pub mod cards;
 pub mod feishu;
 
-use crate::{api::Http, events::{self, redact}, proposals::ActionProposal, todos::Todos, util::{self, Result}};
+use crate::{api::Http, events::{self, redact}, proposals::ActionProposal, remote::events::{self as attention, Event}, todos::Todos, util::{self, Result}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex};
@@ -181,15 +181,18 @@ fn hash_idem(prefix: &str, key: &str) -> String { format!("{prefix}-{}", util::s
 
 pub fn push_reminder(root: &Path, domain: &str, todo_id: &str, kind: &str, message: &str, key: &str) {
     if matches!(kind, "soon_15m" | "overdue") {
+        attention::emit(root, Event::new("reminder_due", domain, todo_id));
         push_event(root, "due_soon_15m", Some(domain), Some(&hash_idem("rem", key)), "reminder push", || {
             cards::reminder_card(crate::runtime::locale(root), domain, &domain_label(root, domain), todo_id, kind, message, None)
         });
     }
 }
 pub fn push_session_proposal(root: &Path, proposal: &ActionProposal, label: &str) {
+    attention::emit(root, Event::new("session_proposal", &proposal.domain, &proposal.id));
     push_event(root, "session_proposal", Some(&proposal.domain), Some(&hash_idem("sesp", &proposal.id)), "task proposal push", || cards::session_proposal_card(crate::runtime::locale(root), proposal, label, None));
 }
 pub fn push_session_finished(root: &Path, proposal: &ActionProposal, label: &str, status_label: &str, summary: &str) {
+    attention::emit(root, Event::new("session_finished", &proposal.domain, &proposal.id));
     push_event(root, "session_finished", Some(&proposal.domain), Some(&hash_idem("sesf", &proposal.id)), "task finish push", || cards::session_finished_card(crate::runtime::locale(root), proposal, label, status_label, summary));
 }
 /// Full-auto start (design task-sessions.md §15.2 step 5): one card per auto start with a 「停止」 button; shares the
@@ -199,12 +202,14 @@ pub fn push_auto_started(root: &Path, proposal: &ActionProposal, label: &str) {
 }
 /// A queued full-auto card held for its attachments (design task-sessions.md §15.4): one push per hold.
 pub fn push_auto_waiting(root: &Path, proposal: &ActionProposal, label: &str, text: &str) {
+    attention::emit(root, Event::new("auto_waiting", &proposal.domain, &proposal.id));
     let since = proposal.waiting_inputs.as_ref().map(|w| w.since.as_str()).unwrap_or("");
     push_event(root, "session_proposal", Some(&proposal.domain), Some(&hash_idem("sesw", &format!("{}|{since}", proposal.id))), "auto waiting push", || cards::auto_waiting_card(crate::runtime::locale(root), proposal, label, text));
 }
 /// Task-group summary card (design §13.2 step 6); shares the `session_finished` push switch and the domain gate. A
 /// cross-domain group (§14) is multi-domain content: skipped while the bot is restricted to one domain.
 pub fn push_task_group_done(root: &Path, group: &crate::task_groups::TaskGroup, summary: &str) {
+    attention::emit(root, Event::new("task_group_done", group.single_domain().unwrap_or(&group.domain), &group.id));
     push_event(root, "session_finished", group.single_domain(), Some(&hash_idem("tgd", &group.id)), "task group push", || {
         cards::task_group_card(crate::runtime::locale(root), group, &group_label(root, group), &[], Some(summary))
     });

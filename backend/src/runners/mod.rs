@@ -717,7 +717,7 @@ pub fn snapshot_from_json(doc: &Value) -> Result<SessionSnapshot> {
 }
 
 pub fn validate_request_tokens(req: &StartSessionRequest) -> Result<()> {
-    if providers::redact_secrets(req.prompt.trim()).is_empty() {
+    if req.prompt.trim().is_empty() {
         return Err("任务 Prompt 不能为空".into());
     }
     if req.use_worktree {
@@ -903,6 +903,30 @@ pub fn send_followup(root: &Path, runner_id: Option<&str>, session_id: &str, mes
     send_followup_with_meta(root, runner_id, session_id, message, FollowupMeta { via: Some(crate::next_input::VIA_ZENO), ..Default::default() })
 }
 
+/// Writes the persisted redacted prompt to `prompt_path`, plus a transient private (`0600`) raw handoff file at
+/// `raw_path` only when `raw` differs from the redacted text (consumed and deleted by the worker on turn start).
+pub(crate) fn write_turn_prompts(prompt_path: &Path, raw_path: &Path, raw: &str) -> Result<String> {
+    let clean = providers::redact_secrets(raw);
+    crate::util::atomic_write(prompt_path, clean.as_bytes())?;
+    let _ = std::fs::remove_file(raw_path);
+    if raw != clean {
+        use std::io::Write as _;
+        if let Some(p) = raw_path.parent() { std::fs::create_dir_all(p).map_err(|e| e.to_string())?; }
+        let mut f = crate::platform::create_new_private(raw_path).map_err(|e| format!("write {}: {e}", raw_path.display()))?;
+        f.write_all(raw.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("write {}: {e}", raw_path.display()))?;
+    }
+    Ok(clean)
+}
+
+/// Reads the transient raw handoff prompt if present (immediately removing it), else the persisted prompt.
+pub(crate) fn take_turn_prompt(prompt_path: &Path, raw_path: &Path) -> Result<String> {
+    if let Ok(raw) = std::fs::read_to_string(raw_path) {
+        let _ = std::fs::remove_file(raw_path);
+        return Ok(raw);
+    }
+    std::fs::read_to_string(prompt_path).map_err(|e| format!("读取任务会话 Prompt 失败：{e}"))
+}
+
 pub fn send_followup_with_meta(
     root: &Path,
     runner_id: Option<&str>,
@@ -912,11 +936,17 @@ pub fn send_followup_with_meta(
 ) -> Result<Value> {
     let sid = session_id.trim();
     if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
-    let clean = providers::redact_secrets(message.trim());
-    if clean.is_empty() { return Err("消息内容不能为空".into()); }
-    let prompt = crate::next_input::with_reminder(crate::runtime::locale(root), &clean, meta.release_ok);
+    let raw = message.trim();
+    if raw.is_empty() { return Err("消息内容不能为空".into()); }
+    let prompt = crate::next_input::with_reminder(crate::runtime::locale(root), raw, meta.release_ok);
     if managed_cli::read_meta(root, sid)?.is_some() {
-        return managed_cli::send_followup_with_meta(root, sid, &prompt, FollowupMeta { display: meta.display.or(Some(&clean)), ..meta });
+        let fallback_display = providers::redact_secrets(raw);
+        return managed_cli::send_followup_with_meta(
+            root,
+            sid,
+            &prompt,
+            FollowupMeta { display: meta.display.or(Some(&fallback_display)), ..meta },
+        );
     }
     let runner = registry::resolve(root, runner_id)?;
     let caps = runner.capabilities(root);

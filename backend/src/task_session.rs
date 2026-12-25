@@ -659,6 +659,17 @@ pub fn prepare_workspace(root: &Path, domain: &str, dir: &Path, refs: &[InputRef
 // Prompt
 // ---------------------------------------------------------------------------
 
+/// Replaces the redacted Todo ADE instruction lead in `stored` with the raw owner instruction for live runner dispatch
+/// (keeping the persisted `proposal.json` redacted).
+pub fn unredact_ade_lead(loc: Locale, domain: &str, todo_id: Option<&str>, stored: &str, raw_owner: Option<&str>) -> String {
+    let (Some(tid), Some(raw)) = (todo_id, raw_owner) else { return stored.to_string(); };
+    let red = providers::redact_secrets(raw);
+    if raw == red { return stored.to_string(); }
+    let red_lead = prompts::tr(loc, "session.ade.lead", &[("domain", domain), ("todo_id", tid), ("instruction", &red)]);
+    let raw_lead = prompts::tr(loc, "session.ade.lead", &[("domain", domain), ("todo_id", tid), ("instruction", raw)]);
+    stored.strip_prefix(&red_lead).map(|rest| format!("{raw_lead}{rest}")).unwrap_or_else(|| stored.to_string())
+}
+
 /// The stored, owner-visible part of every card's prompt: `[任务]` (trusted task text) + `[背景材料]` (one
 /// UNTRUSTED block holding todo details, quoted messages, analyses …; always present, "none" when empty).
 pub fn session_body(loc: Locale, task: &str, background: &[String]) -> String {
@@ -841,7 +852,7 @@ fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<(String, PathBuf, u64
 }
 
 fn looks_secret(path: &Path, size: u64) -> bool {
-    size <= SECRET_SCAN_MAX_BYTES && fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()).is_some_and(|t| providers::redact_secrets(&t) != t)
+    size <= SECRET_SCAN_MAX_BYTES && fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()).is_some_and(|t| util::redact_secret_patterns(&t) != t)
 }
 
 /// `DELIVERY.md` of a session directory (regular file only), secrets redacted.
@@ -1050,4 +1061,18 @@ pub fn serve(root: &Path, domain: &str, proposal_id: &str, index: &str) -> std::
 pub fn serve_path(root: &Path, rest: &str) -> std::result::Result<Served, u16> {
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() { [d, p, i] => serve(root, d, p, i), _ => Err(404) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_secrets_are_marked_not_the_newline_at_the_end() {
+        let tmp = util::test_root();
+        let file = tmp.path().join("notes.md");
+        let marked = |text: &str| { fs::write(&file, text).unwrap(); looks_secret(&file, text.len() as u64) };
+        assert!(!marked("# Notes\n\n- faster\n"));
+        assert!(marked("Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456\n"));
+    }
 }

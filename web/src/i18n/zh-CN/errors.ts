@@ -92,6 +92,7 @@ const errors = {
     runtimeSettings: "网络与环境配置",
     settingsInfo: "环境与版本信息",
     settingsExport: "数据导出",
+    remoteAccess: "远程访问",
   },
   /**
    * Known machine `code`s from backend error bodies. In zh-CN the backend's own `error` text wins (it is the
@@ -125,6 +126,13 @@ const errors = {
     invalid_extra_path: "CLI 工具路径列表无效",
     reminder_min_level: "提醒过滤门槛必须是 all、high 或 overdue",
     reminder_quiet_time: "免打扰时段必须是 HH:MM 格式",
+    remote_hosts_required: "请先填写连接地址",
+    remote_host_invalid: "地址无效，请填写类似 my-computer.example.ts.net 的域名",
+    remote_port_invalid: "端口须在 1024 到 65535 之间",
+    remote_port_conflict: "端口已被 Zeno 占用，请换一个",
+    remote_disabled: "请先开启远程访问",
+    remote_device_not_found: "设备不存在或已撤销",
+    remote_devices_unreadable: "设备记录无法读取或写入",
   },
 };
 

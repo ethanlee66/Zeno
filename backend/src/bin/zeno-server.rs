@@ -22,6 +22,11 @@ use std::{
 use tokio::{net::TcpListener, sync::{Semaphore, mpsc}, time::timeout};
 use zeno::{api::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks, plugin_package::{Kind, MAX_ZIP_BYTES}, runners::package, sync::plugin};
 
+#[path = "zeno-server/hooks_listener.rs"]
+mod hooks_listener;
+#[path = "zeno-server/remote.rs"]
+mod remote_listener;
+
 struct SseStream(mpsc::UnboundedReceiver<Result<String, Infallible>>);
 impl futures_core::Stream for SseStream {
     type Item = Result<String, Infallible>;
@@ -269,11 +274,8 @@ async fn stream_session_events(
 
 #[derive(Clone)]
 struct App { web: PathBuf, port: u16, context: Arc<Mutex<Context>>, api: Api, permits: Arc<Semaphore>, chat_permits: Arc<Semaphore> }
-#[derive(Clone)]
-struct HooksApp { root: PathBuf, permits: Arc<Semaphore> }
 
 const CHAT_PERMIT_WAIT: Duration = Duration::from_secs(5);
-const HOOKS_MAX_CONCURRENT: usize = 8;
 const HOOKS_BODY_TIMEOUT_SECS: u64 = 3;
 const HOOKS_BODY_LIMIT: usize = 1_000_000;
 /// Up to 4 images × 5MB as base64 (~27MB) plus the message text.
@@ -441,7 +443,6 @@ fn post_content_type_error(path: &str, ct: &str) -> Option<Response> {
 }
 
 async fn route(app: &App, request: Request) -> Response {
-    let is_inbound_hook = request.method() == Method::POST && is_hook_path(request.uri().path());
     if let Err(r) = reject_forwarded(request.headers()).and_then(|()| guard(request.headers(), app.port)) { return r; }
     let path = request.uri().path();
     let exempt = path == "/api/chat/cancel" || path == "/api/wechat/routing/suggest/cancel" || path == "/api/chat/steer" || path == "/api/chat/attach" || path.starts_with("/api/chat/permission/") || path == "/api/chat/spawn" || path == "/api/proposals/session/stream";
@@ -449,6 +450,13 @@ async fn route(app: &App, request: Request) -> Response {
         let Ok(p) = app.permits.clone().try_acquire_owned() else { return error(503, "server busy"); };
         Some(p)
     };
+    dispatch(app, request).await
+}
+
+/// The API itself, shared by the console port and the remote listener: each checks the caller before it gets here.
+async fn dispatch(app: &App, request: Request) -> Response {
+    let is_inbound_hook = request.method() == Method::POST && is_hook_path(request.uri().path());
+    let path = request.uri().path();
     let (native_get, native_post, native_put) = (request.method() == Method::GET, request.method() == Method::POST, request.method() == Method::PUT);
     match *request.method() {
         Method::OPTIONS => return Response::builder().status(204).body(Body::empty()).unwrap(),
@@ -635,6 +643,7 @@ async fn route(app: &App, request: Request) -> Response {
         };
     }
     if native_post && path == "/api/chat/ask" {
+        let device = request.extensions().get::<zeno::remote::chat::DeviceAsk>().cloned();
         let body = match read_json_obj(request, CHAT_ASK_BODY_LIMIT, false).await { Ok(v) => v, Err(r) => return r };
         let ticket = zeno::chat::ChatTicket::new(&body);
         let chat_permit = match timeout(CHAT_PERMIT_WAIT, app.chat_permits.clone().acquire_owned()).await {
@@ -647,6 +656,7 @@ async fn route(app: &App, request: Request) -> Response {
         }
         // Start the run and attach this response to its log from seq 0.
         let (sub, rx) = sse_channel();
+        let sub = match device { Some(d) => d.follow(sub), None => sub };
         tokio::task::spawn_blocking(move || {
             let _p = chat_permit;
             zeno::chat::ask_attached(&root, &body, &ticket, sub);
@@ -660,6 +670,8 @@ async fn route(app: &App, request: Request) -> Response {
         let after_seq = body["after_seq"].as_u64().unwrap_or(0);
         let (sub, rx) = sse_channel();
         match zeno::chat::run_log(&sid) {
+            // The client followed an earlier run: this one is new to it from the start.
+            Some(log) if body["run_id"].as_str().is_some_and(|id| id != log.run_id) => log.attach(0, sub),
             Some(log) => log.attach(after_seq, sub),
             None => { sub(&Frame::unlogged("error", json!({"ok": false, "code": "no_active_run", "error": zeno::i18n::t(&app.api.root, "err.no_active_run", &[])}))); }
         }
@@ -681,37 +693,6 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     cors(&mut response, &headers, app.port);
     if head { *response.body_mut() = Body::empty(); }
     response
-}
-
-fn hooks_listener_target(method: &Method, path: &str) -> Option<String> {
-    if method != Method::POST { return None; }
-    let id = path.strip_prefix("/api/hooks/")?;
-    (id != "secret" && hooks::valid_hook_id(id)).then(|| id.to_string())
-}
-
-async fn hooks_handle(State(app): State<HooksApp>, request: Request) -> Response {
-    let Some(hook_id) = hooks_listener_target(request.method(), request.uri().path()) else { return error(404, "not found"); };
-    if request.headers().contains_key(header::ORIGIN) { return error(403, "forbidden origin"); }
-    let Ok(_permit) = app.permits.clone().try_acquire_owned() else { return busy(503, "hooks_busy", "server busy", 5); };
-    let host = request.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    dispatch_inbound_hook(app.root.clone(), hook_id, request, HOOKS_BODY_TIMEOUT_SECS, Some(host), false).await
-}
-
-fn hooks_router(root: PathBuf) -> Router {
-    Router::new().fallback(hooks_handle).with_state(HooksApp { root, permits: Arc::new(Semaphore::new(HOOKS_MAX_CONCURRENT)) })
-}
-
-fn spawn_hooks_listener(root: PathBuf, port: u16) {
-    tokio::spawn(async move {
-        let listener = match TcpListener::bind(("127.0.0.1", port)).await {
-            Ok(l) => l,
-            Err(e) => { zeno::events::log_error(&root, &format!("hooks listener bind 127.0.0.1:{port} failed: {e}")); return; }
-        };
-        println!("Zeno hooks listener on http://127.0.0.1:{port}/api/hooks/<id>");
-        if let Err(e) = axum::serve(listener, hooks_router(root.clone())).with_graceful_shutdown(shutdown_signal()).await {
-            zeno::events::log_error(&root, &format!("hooks listener stopped: {e}"));
-        }
-    });
 }
 
 #[derive(Parser)]
@@ -775,17 +756,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("Zeno Console (Rust) listening on http://{}:{port}", args.host);
     match hooks::listener_port(&root) {
-        Some(p) if p != port => spawn_hooks_listener(root.clone(), p),
+        Some(p) if p != port => hooks_listener::spawn(root.clone(), p),
         Some(p) => zeno::events::log_warn(&root, &format!("hooks listener disabled: port {p} is the console port")),
         None => {}
     }
+    zeno::remote::config::set_console_port(port);
+    tokio::spawn(remote_listener::supervise(app.clone()));
     axum::serve(listener, Router::new().fallback(handle).with_state(app)).with_graceful_shutdown(shutdown_signal()).await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{*, hooks_listener::*};
     use zeno::util::s;
     fn test_app(root: &std::path::Path) -> App {
         App { api: Api::new(root), context: Arc::new(Mutex::new(Context::new(root))), web: root.join("web/dist"), port: 3721, permits: Arc::new(Semaphore::new(4)), chat_permits: Arc::new(Semaphore::new(1)) }

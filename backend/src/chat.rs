@@ -3116,7 +3116,7 @@ fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn chat_permissio
         providers::chat_turn_access_with_extra(root, &ctx.domain, &images, &extra_read_dirs).map_err(TurnError::msg)?,
     );
     let run_guard = (run_cfg.chat_permission_mode == brain::ChatPermissionMode::Review && run_cfg.provider == "claude").then(|| {
-        chat_permissions::broker().register_run_with_cancel(&ctx.session_id, sink.clone(), &access.read_dirs, &access.secrets, Some(ctx.run_cancel.flags.cancel.clone()))
+        chat_permissions::broker().register_run_with_cancel(&ctx.session_id, sink.clone(), &access.read_dirs, &access.secrets, Some(ctx.run_cancel.flags.cancel.clone())).announce_in(root, &ctx.domain)
     });
     let bind_session_id = (!ctx.is_external_channel && valid_session_id(&ctx.session_id))
         .then(|| format!("chat-{}", ctx.session_id));

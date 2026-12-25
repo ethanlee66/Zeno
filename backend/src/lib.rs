@@ -52,6 +52,7 @@ pub mod prompts;
 pub mod projects;
 pub mod proposals;
 pub mod reclaim;
+pub mod remote;
 pub mod reply_voice;
 pub mod root_init;
 pub mod rules;

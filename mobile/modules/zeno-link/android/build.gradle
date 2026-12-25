@@ -1,0 +1,24 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'dev.zeno'
+version = '0.1.0'
+
+android {
+  namespace "dev.zeno.link"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+}
+
+dependencies {
+  // The version React Native ships (react-native/gradle/libs.versions.toml), so the app holds one copy.
+  implementation 'com.squareup.okhttp3:okhttp:4.9.2'
+
+  testImplementation 'junit:junit:4.13.2'
+  // android.jar only has stubs of org.json; the tests need the real thing.
+  testImplementation 'org.json:json:20250517'
+}

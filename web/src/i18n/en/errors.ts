@@ -92,6 +92,7 @@ const errors = {
     runtimeSettings: "Runtime & network settings",
     settingsInfo: "Environment & version info",
     settingsExport: "Data export",
+    remoteAccess: "Remote access",
   },
   codes: {
     reclaim_busy: "Another reclaim is running; try again shortly",
@@ -121,6 +122,13 @@ const errors = {
     invalid_extra_path: "Invalid extra PATH list",
     reminder_min_level: "Reminder threshold must be all, high, or overdue",
     reminder_quiet_time: "Quiet hours must be in HH:MM format",
+    remote_hosts_required: "Enter an address first",
+    remote_host_invalid: "Invalid address; use a host name like my-computer.example.ts.net",
+    remote_port_invalid: "The port must be between 1024 and 65535",
+    remote_port_conflict: "Zeno already uses this port; pick another one",
+    remote_disabled: "Turn remote access on first",
+    remote_device_not_found: "Device not found or already revoked",
+    remote_devices_unreadable: "The device records can't be read or written",
   },
 } satisfies Messages["errors"];
 

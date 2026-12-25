@@ -6,6 +6,7 @@ import domains from "./settingsDomains";
 import sources from "./settingsSources";
 import workspaces from "./settingsWorkspaces";
 import general from "./settingsGeneral";
+import remote from "./settingsRemote";
 import status from "./settingsStatus";
 
 const settings = {
@@ -20,6 +21,7 @@ const settings = {
     bot: "Private bot",
     coding: "Task sessions",
     evolution: "Memory & skills",
+    remote: "Remote access",
     status: "Status",
   },
   general,
@@ -29,6 +31,7 @@ const settings = {
   domains,
   sources,
   workspaces,
+  remote,
   status,
 } satisfies Messages["settings"];
 

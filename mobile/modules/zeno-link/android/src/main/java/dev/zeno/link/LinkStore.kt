@@ -1,0 +1,136 @@
+package dev.zeno.link
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.core.content.edit
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONArray
+import org.json.JSONException
+
+/** The paired computer. Not a data class: `toString` would print the token. */
+internal class Paired(val origin: String, val token: String, val deviceName: String, val scopes: List<String>)
+
+internal data class Delivery(val seq: Long, val type: String, val sentAt: Long, val receivedAt: Long, val live: Boolean) {
+  fun toJs(): Map<String, Any?> =
+    mapOf("seq" to seq.toDouble(), "type" to type, "sentAt" to sentAt.toDouble(), "receivedAt" to receivedAt.toDouble(), "via" to if (live) "live" else "catchup")
+}
+
+/** App-private storage. The token is encrypted with a key that never leaves the Android Keystore; the rest is no secret. */
+internal class LinkStore(context: Context) {
+  private val prefs = context.getSharedPreferences("zeno_link", Context.MODE_PRIVATE)
+
+  /** A pairing is stored, readable or not. */
+  val hasPairing get() = prefs.contains(TOKEN)
+  val cursor get() = prefs.getString(CURSOR, null)
+  var revoked by Flag(REVOKED)
+  /** Epoch ms since when there is no connection, 0 while there is one. Survives a restart of the process. */
+  var downSince by Time(DOWN_SINCE)
+  var lastCheckAt by Time(LAST_CHECK)
+
+  /** Null without a pairing, and when the key is lost. The stored data stays: a Keystore that is only busy works next time. */
+  fun load(): Paired? {
+    val origin = prefs.getString(ORIGIN, null) ?: return null
+    val sealed = prefs.getString(TOKEN, null) ?: return null
+    val token = try { open(sealed, origin) } catch (_: Exception) { return null }
+    return Paired(origin, token, prefs.getString(DEVICE, "").orEmpty(), prefs.getString(SCOPES, "").orEmpty().split(',').filter { it.isNotEmpty() })
+  }
+
+  /** Replaces whatever was paired before, including its cursor and delivery log. */
+  fun replace(paired: Paired) {
+    val sealed = seal(paired.token, paired.origin)
+    prefs.edit(commit = true) {
+      clear()
+      putString(ORIGIN, paired.origin)
+      putString(TOKEN, sealed)
+      putString(DEVICE, paired.deviceName)
+      putString(SCOPES, paired.scopes.joinToString(","))
+    }
+  }
+
+  fun wipe() {
+    prefs.edit(commit = true) { clear() }
+    try { keystore().deleteEntry(KEY) } catch (_: Exception) { /* Without the ciphertext the key opens nothing. */ }
+  }
+
+  /** The cursor and the log lines it covers, in one write: neither can be ahead of the other. */
+  fun handled(cursor: String, new: List<Delivery>) {
+    val log = if (new.isEmpty()) null else encode((deliveries() + new).takeLast(MAX_DELIVERIES))
+    prefs.edit(commit = true) {
+      putString(CURSOR, cursor)
+      if (log != null) putString(DELIVERIES, log)
+    }
+  }
+
+  fun deliveries(): List<Delivery> = try {
+    val rows = JSONArray(prefs.getString(DELIVERIES, null) ?: "[]")
+    List(rows.length()) { rows.getJSONArray(it) }.map { Delivery(it.getLong(0), it.getString(1), it.getLong(2), it.getLong(3), it.getBoolean(4)) }
+  } catch (_: JSONException) { emptyList() }
+
+  fun clearDeliveries() = prefs.edit(commit = true) { remove(DELIVERIES) }
+
+  private fun encode(rows: List<Delivery>) =
+    JSONArray(rows.map { JSONArray(listOf(it.seq, it.type, it.sentAt, it.receivedAt, it.live)) }).toString()
+
+  // The origin is authenticated along with the token, so the token cannot be sent to another host by editing the file.
+  private fun seal(token: String, origin: String): String {
+    val cipher = Cipher.getInstance(CIPHER)
+    cipher.init(Cipher.ENCRYPT_MODE, key() ?: createKey())
+    cipher.updateAAD(origin.toByteArray())
+    return listOf(cipher.iv, cipher.doFinal(token.toByteArray())).joinToString(".") { Base64.encodeToString(it, Base64.NO_WRAP) }
+  }
+
+  private fun open(sealed: String, origin: String): String {
+    val (iv, text) = sealed.split('.').map { Base64.decode(it, Base64.NO_WRAP) }
+    val cipher = Cipher.getInstance(CIPHER)
+    cipher.init(Cipher.DECRYPT_MODE, key() ?: throw GeneralSecurityException("key lost"), GCMParameterSpec(128, iv))
+    cipher.updateAAD(origin.toByteArray())
+    return String(cipher.doFinal(text))
+  }
+
+  private fun keystore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+  private fun key() = keystore().getKey(KEY, null) as SecretKey?
+
+  /** No user authentication: the service reads the token while the phone is locked. */
+  private fun createKey(): SecretKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+    init(
+      KeyGenParameterSpec.Builder(KEY, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setKeySize(256)
+        .build(),
+    )
+    generateKey()
+  }
+
+  private inner class Flag(private val name: String) {
+    operator fun getValue(owner: Any?, property: Any?) = prefs.getBoolean(name, false)
+    operator fun setValue(owner: Any?, property: Any?, value: Boolean) = prefs.edit(commit = true) { putBoolean(name, value) }
+  }
+
+  private inner class Time(private val name: String) {
+    operator fun getValue(owner: Any?, property: Any?) = prefs.getLong(name, 0)
+    operator fun setValue(owner: Any?, property: Any?, value: Long) = prefs.edit(commit = true) { putLong(name, value) }
+  }
+
+  private companion object {
+    const val KEY = "zeno_link_token"
+    const val CIPHER = "AES/GCM/NoPadding"
+    const val MAX_DELIVERIES = 500
+    const val ORIGIN = "origin"
+    const val TOKEN = "token"
+    const val DEVICE = "device"
+    const val SCOPES = "scopes"
+    const val CURSOR = "cursor"
+    const val REVOKED = "revoked"
+    const val DOWN_SINCE = "down_since"
+    const val LAST_CHECK = "last_check"
+    const val DELIVERIES = "deliveries"
+  }
+}

@@ -185,7 +185,7 @@ Saves carry a version for conflict detection, back up to `state/backups/` first,
 
 ## Runtime (`config/runtime.json`)
 
-All keys optional: `http_proxy` (injected into collector child processes only while reachable), `extra_path` (prepended to PATH for child processes, e.g. for `lark-cli`), `home_timezone` / `display_timezone`, `locale`, `launchd_prefix` (launchd deployments only), `legacy_aliases` (see [MIGRATING.md](MIGRATING.md)), `task_runner` (see [coding-runners.md](coding-runners.md)), `chat_secret_paths`. The data folder itself is chosen by `ZENO_ROOT` / the desktop app (see [The data folder](#the-data-folder)).
+All keys optional: `http_proxy` (injected into collector child processes only while reachable), `extra_path` (prepended to PATH for child processes, e.g. for `lark-cli`), `home_timezone` / `display_timezone`, `locale`, `accent` (the console's theme color, which paired phones follow), `launchd_prefix` (launchd deployments only), `legacy_aliases` (see [MIGRATING.md](MIGRATING.md)), `task_runner` (see [coding-runners.md](coding-runners.md)), `chat_secret_paths`. The data folder itself is chosen by `ZENO_ROOT` / the desktop app (see [The data folder](#the-data-folder)).
 
 ## Todo files
 

@@ -278,6 +278,7 @@ impl Api {
                 Ok((200, v))
             }
             "/api/settings/locale" => Ok((200, crate::runtime::locale_json(&self.root))),
+            "/api/settings/appearance" => Ok((200, crate::runtime::appearance_json(&self.root))),
             "/api/settings/runtime" => Ok((200, crate::runtime::runtime_settings_json(&self.root))),
             "/api/settings/info" => Ok((200, crate::runtime::settings_info_json(&self.root))),
             "/api/settings/export" => Ok((200, crate::runtime::settings_export_json(&self.root)?)),
@@ -317,6 +318,7 @@ impl Api {
             },
             "/api/chat/engines" => crate::chat::engines(&self.root),
             "/api/chat/active" => crate::chat::active_api(q.get("session_id")),
+            "/api/chat/permission/pending" => Ok((200, json!({"ok": true, "permissions": crate::chat_permissions::broker().list_pending(&self.root)}))),
             "/api/chat/queue" => crate::chat_queue::get_api(&self.root, q.get("session_id")),
             "/api/chat/spawns" => crate::chat_followup::spawns_api(&self.root, q.get("session_id"), q.get("run_id")),
             "/api/bot" => crate::bot::get_config_api(&self.root),
@@ -333,6 +335,8 @@ impl Api {
             "/api/notes/read" => crate::notes::read_api(&self.root, q.get("domain"), q.get("path"), q.get("max_chars").parse::<usize>().unwrap_or(crate::notes::DEFAULT_READ_CHARS)),
             "/api/skills" => crate::skills::skills_api(&self.root),
             "/api/hooks" => crate::hooks::get_config_api(&self.root),
+            "/api/remote" => crate::remote::status_api(&self.root),
+            "/api/remote/tailscale" => crate::remote::tailscale::status_api(&self.root),
             "/api/personas" => crate::personas::get_config_api(&self.root),
             "/api/search/history" => crate::search::search_api(&self.root, q.get("domain"), q.get("q"), q.opt("channel"), q.opt("since"), q.get("limit").parse::<usize>().unwrap_or(20)),
             "/api/review/suspects" => match q.int("hours", 24) {
@@ -394,6 +398,10 @@ impl Api {
             "/api/notes/export-memory" => crate::notes::export_memory_api(&self.root, body),
             "/api/hooks" => crate::hooks::save_config_api(&self.root, body),
             "/api/hooks/secret" => crate::hooks::save_secret_api(&self.root, body),
+            "/api/remote/config" => crate::remote::save_config_api(&self.root, body),
+            "/api/remote/pairing" => crate::remote::create_pairing_api(&self.root, body),
+            "/api/remote/pairing/cancel" => crate::remote::cancel_pairing_api(&self.root),
+            "/api/remote/devices/revoke" => crate::remote::revoke_device_api(&self.root, body),
             "/api/personas" => crate::personas::save_config_api(&self.root, body),
             "/api/outbox/update" => crate::outbox::update_api(&self.root, body),
             "/api/outbox/upsert-todo" => crate::outbox::upsert_todo_api(&self.root, body),
@@ -471,6 +479,7 @@ impl Api {
                     Err(bad) => error_tr(&self.root, 400, "invalid_locale", &[("value", &bad)]),
                 })
             }
+            "/api/settings/appearance" => crate::runtime::save_appearance(&self.root, body),
             "/api/settings/runtime" => crate::runtime::save_runtime_settings(&self.root, body),
             "/api/runners" => crate::runners::registry::put_api(&self.root, body),
             "/api/notes/config" => crate::notes::config_save_api(&self.root, body),
@@ -482,6 +491,22 @@ impl Api {
 #[cfg(test)]
 mod locale_tests {
     use super::*;
+
+    #[test]
+    fn the_accent_is_saved_next_to_the_other_settings() {
+        let root = util::test_root();
+        let mut api = Api::new(root.path());
+        api.put("/api/settings/locale", &json!({"locale": "en"})).unwrap();
+        assert_eq!(api.get("/api/settings/appearance", &[]).unwrap(), (200, json!({"ok": true, "accent": null})));
+        assert_eq!(api.put("/api/settings/appearance", &json!({"accent": "cobalt"})).unwrap(), (200, json!({"ok": true, "accent": "cobalt"})));
+        assert_eq!(api.get("/api/settings/appearance", &[]).unwrap().1["accent"], "cobalt");
+        for bad in [json!({"accent": "pink"}), json!({"accent": 1}), json!({})] {
+            let (st, v) = api.put("/api/settings/appearance", &bad).unwrap();
+            assert_eq!((st, s(&v["code"]).as_str()), (400, "invalid_accent"), "{bad}");
+        }
+        let doc = util::read_json(&root.path().join("config/runtime.json"));
+        assert_eq!((&doc["accent"], &doc["locale"]), (&json!("cobalt"), &json!("en")));
+    }
 
     #[test]
     fn locale_endpoint_get_put_and_localized_error_codes() {

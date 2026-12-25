@@ -10,6 +10,7 @@ import { CodingLoopPanel } from "./components/CodingLoopPanel";
 import { BrainConfigPanel } from "./components/BrainConfigPanel";
 import { type AskZenoLaunch } from "./components/DetailPane";
 import { ConfigDraftProvider } from "./components/settings/ConfigDraftProvider";
+import { RemoteAccessPanel } from "./components/settings/RemoteAccessPanel";
 import { SourcesConfigPanel } from "./components/settings/SourcesConfigPanel";
 import { EvolutionPanel } from "./components/EvolutionPanel";
 import { FilePreviewDialog } from "./components/file-preview/FilePreviewDialog";
@@ -470,6 +471,7 @@ export default function App() {
             bot={<BotConfigPanel onToast={showToast} onChanged={reloadData} onDirtyChange={setBotDirty} />}
             coding={<CodingLoopPanel onToast={showToast} onDirtyChange={setCodingDirty} />}
             evolution={<EvolutionPanel onToast={showToast} onChanged={reloadData} />}
+            remote={<RemoteAccessPanel active={settingsOpen && settingsSection === "remote"} onToast={showToast} />}
             status={(
               <StatusPanel
                 data={data} desktopInfo={desktopInfo} syncing={syncing} onSync={() => handleSync("all")} onReload={loadData}

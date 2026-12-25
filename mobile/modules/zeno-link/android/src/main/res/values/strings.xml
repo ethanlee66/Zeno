@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="zeno_channel_status">Connection status</string>
+  <string name="zeno_channel_needs_you">Needs you</string>
+  <string name="zeno_channel_updates">Finished tasks and reminders</string>
+
+  <string name="zeno_status_connected">Connected</string>
+  <string name="zeno_status_connecting">Connecting</string>
+  <string name="zeno_status_offline">Not connected, alerts will be delayed</string>
+  <string name="zeno_status_revoked">Not paired any more</string>
+
+  <string name="zeno_alert_session_proposal">A task needs your approval</string>
+  <string name="zeno_alert_auto_waiting">A task is waiting for files</string>
+  <string name="zeno_alert_chat_permission">A chat needs your permission</string>
+  <string name="zeno_alert_session_finished">A task has finished</string>
+  <string name="zeno_alert_task_group_done">A group of tasks has finished</string>
+  <string name="zeno_alert_chat_reply">Zeno replied</string>
+  <string name="zeno_alert_reminder_due">A reminder is due</string>
+  <string name="zeno_alert_reset">Open Zeno to see what is waiting</string>
+  <string name="zeno_alert_revoked">Pair this phone again to get alerts</string>
+</resources>

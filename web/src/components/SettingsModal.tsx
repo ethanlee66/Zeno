@@ -1,12 +1,12 @@
 import { useId, type ReactNode } from "react";
 import { motion } from "motion/react";
-import { Activity, Bot, Cable, Cpu, GitPullRequestArrow, Settings, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { Activity, Bot, Cable, Cpu, GitPullRequestArrow, Settings, SlidersHorizontal, Smartphone, Sparkles, X } from "lucide-react";
 import { isSingleSpace, useDomains } from "../domains";
 import { useT } from "../i18n";
 import { SPRING_SNAPPY } from "../utils/motion";
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, SegmentedControl, Tooltip } from "./ui";
 
-export type SettingsSection = "general" | "sources" | "brain" | "bot" | "coding" | "evolution" | "status";
+export type SettingsSection = "general" | "sources" | "brain" | "bot" | "coding" | "evolution" | "remote" | "status";
 
 const SECTION_ICONS: { id: SettingsSection; icon: typeof Activity }[] = [
   { id: "general", icon: SlidersHorizontal },
@@ -15,6 +15,7 @@ const SECTION_ICONS: { id: SettingsSection; icon: typeof Activity }[] = [
   { id: "bot", icon: Bot },
   { id: "coding", icon: GitPullRequestArrow },
   { id: "evolution", icon: Sparkles },
+  { id: "remote", icon: Smartphone },
   { id: "status", icon: Activity },
 ];
 
@@ -22,17 +23,17 @@ interface SettingsModalProps {
   open: boolean; section: SettingsSection; onSectionChange: (s: SettingsSection) => void; onClose: () => void;
   generalDirty?: boolean; sourcesDirty?: boolean; brainDirty?: boolean; botDirty?: boolean; codingDirty?: boolean; statusDirty?: boolean;
   attention?: Partial<Record<SettingsSection, boolean>>;
-  general: ReactNode; sources: ReactNode; brain: ReactNode; bot: ReactNode; coding: ReactNode; evolution: ReactNode; status: ReactNode;
+  general: ReactNode; sources: ReactNode; brain: ReactNode; bot: ReactNode; coding: ReactNode; evolution: ReactNode; remote: ReactNode; status: ReactNode;
 }
 
 /** Global settings dialog opened from the sidebar settings link. Stays mounted (forceMount) to preserve unsaved drafts. */
 export function SettingsModal({
   open, section, onSectionChange, onClose, generalDirty = false, sourcesDirty = false, brainDirty = false, botDirty = false, codingDirty = false, statusDirty = false,
   attention,
-  general, sources, brain, bot, coding, evolution, status,
+  general, sources, brain, bot, coding, evolution, remote, status,
 }: SettingsModalProps) {
   const dirty: Partial<Record<SettingsSection, boolean>> = { general: generalDirty, sources: sourcesDirty, brain: brainDirty, bot: botDirty, coding: codingDirty, status: statusDirty };
-  const panels: Record<SettingsSection, ReactNode> = { general, sources, brain, bot, coding, evolution, status };
+  const panels: Record<SettingsSection, ReactNode> = { general, sources, brain, bot, coding, evolution, remote, status };
   const navId = useId();
   const t = useT();
   const multi = !isSingleSpace(useDomains().list);

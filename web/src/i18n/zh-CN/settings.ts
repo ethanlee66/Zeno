@@ -5,6 +5,7 @@ import domains from "./settingsDomains";
 import sources from "./settingsSources";
 import workspaces from "./settingsWorkspaces";
 import general from "./settingsGeneral";
+import remote from "./settingsRemote";
 import status from "./settingsStatus";
 
 // Settings dialog chrome (sections, language switcher). Panel copy lives in its own namespaces.
@@ -20,6 +21,7 @@ const settings = {
     bot: "私人 Bot",
     coding: "任务会话",
     evolution: "记忆与技能",
+    remote: "远程访问",
     status: "运行状态",
   },
   general,
@@ -29,6 +31,7 @@ const settings = {
   domains,
   sources,
   workspaces,
+  remote,
   status,
 };
 

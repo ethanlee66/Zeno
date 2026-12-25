@@ -4,7 +4,7 @@
 //! `mcp__zeno__permission_prompt` posts pending tool calls to the console server, which emits
 //! `permission_request` SSE events (into the run's log) and long-polls until decided, timed out, stopped, or the
 //! run ended. A browser disconnect does not abort a request: the owner can reattach and decide before it expires.
-use crate::util::{first_str, s};
+use crate::{remote::events::{self as attention, Event}, util::{first_str, s}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -55,9 +55,12 @@ struct Run {
     secrets: Vec<String>,
     seen_tool_use: HashSet<String>,
     cancel: Option<Arc<AtomicBool>>,
+    /// Data root and domain for the attention events of remote devices (`RunGuard::announce_in`).
+    remote: Option<(PathBuf, String)>,
 }
 
-struct Pending { nonce: String, session: String, allow_session_available: bool, decision: Option<Decision> }
+/// `shown` is the `permission_request` payload, so a device that missed the stream can still list the request.
+struct Pending { nonce: String, session: String, allow_session_available: bool, decision: Option<Decision>, shown: Value, since: Instant }
 
 #[derive(Default)]
 struct State { runs: HashMap<String, Run>, pending: HashMap<String, Pending>, rules: HashMap<String, Vec<SessionRule>> }
@@ -70,6 +73,13 @@ pub fn broker() -> Arc<Broker> {
 }
 
 pub struct RunGuard { broker: Arc<Broker>, pub nonce: String }
+impl RunGuard {
+    /// Tool approvals of this run are also announced to paired devices (`crate::remote::events`).
+    pub fn announce_in(self, root: &Path, domain: &str) -> Self {
+        if let Some(run) = self.broker.state.lock().unwrap().runs.get_mut(&self.nonce) { run.remote = Some((root.into(), domain.into())); }
+        self
+    }
+}
 impl Drop for RunGuard { fn drop(&mut self) { self.broker.end_run(&self.nonce); } }
 
 fn random_hex() -> String {
@@ -169,7 +179,7 @@ impl Broker {
         let work_dirs = work_dirs.iter().map(|d| crate::util::canonicalize(d).unwrap_or_else(|_| d.clone())).collect();
         self.state.lock().unwrap().runs.insert(
             nonce.clone(),
-            Run { session: session.into(), sink, work_dirs, secrets: secrets.to_vec(), seen_tool_use: HashSet::new(), cancel },
+            Run { session: session.into(), sink, work_dirs, secrets: secrets.to_vec(), seen_tool_use: HashSet::new(), cancel, remote: None },
         );
         RunGuard { broker: self.clone(), nonce }
     }
@@ -177,6 +187,20 @@ impl Broker {
     /// A tool call of this chat session is waiting for the owner's decision.
     pub fn has_pending(&self, session: &str) -> bool {
         self.state.lock().unwrap().pending.values().any(|p| p.session == session && p.decision.is_none())
+    }
+
+    /// Every announced tool call of `root` that waits for the owner, oldest first, with the time it has left.
+    pub fn list_pending(&self, root: &Path) -> Value {
+        let st = self.state.lock().unwrap();
+        let mut waiting: Vec<(&Pending, &str)> = st.pending.values().filter(|p| p.decision.is_none() && p.since.elapsed() < self.timeout)
+            .filter_map(|p| st.runs.get(&p.nonce)?.remote.as_ref().filter(|(r, _)| r == root).map(|(_, domain)| (p, domain.as_str()))).collect();
+        waiting.sort_by_key(|(p, _)| p.since);
+        waiting.into_iter().map(|(p, domain)| {
+            let mut row = p.shown.clone();
+            (row["session_id"], row["domain"]) = (json!(p.session), json!(domain));
+            row["expires_in_seconds"] = json!(self.timeout.saturating_sub(p.since.elapsed()).as_secs());
+            row
+        }).collect()
     }
 
     pub fn end_run(&self, nonce: &str) {
@@ -195,19 +219,21 @@ impl Broker {
         if run.session != session { return deny("会话不匹配"); }
         if tool_use_id.is_empty() || !run.seen_tool_use.insert(tool_use_id) { return deny("重复或无效的工具调用 ID"); }
         let c = classify(&tool, &input, &run.work_dirs, &run.secrets);
-        let (sink, cancel) = (run.sink.clone(), run.cancel.clone());
+        let (sink, cancel, remote) = (run.sink.clone(), run.cancel.clone(), run.remote.clone());
         if c.rule.as_ref().is_some_and(|rule| st.rules.get(&session).is_some_and(|r| r.contains(rule))) {
             return allow(&input);
         }
         let Some(sink) = sink else { return deny(NON_INTERACTIVE_MESSAGE) };
         let request_id = random_hex();
-        st.pending.insert(request_id.clone(), Pending { nonce: nonce.clone(), session: session.clone(), allow_session_available: c.rule.is_some(), decision: None });
-        drop(st);
-
-        let sent = sink.send("permission_request", json!({
+        let shown = json!({
             "request_id": request_id, "tool": tool, "title": c.title, "full_input": c.full_input,
             "allow_session_available": c.rule.is_some(), "allow_session_label": c.rule_label, "expires_in_seconds": self.timeout.as_secs(),
-        }));
+        });
+        st.pending.insert(request_id.clone(), Pending { nonce: nonce.clone(), session: session.clone(), allow_session_available: c.rule.is_some(), decision: None, shown: shown.clone(), since: Instant::now() });
+        drop(st);
+
+        let sent = sink.send("permission_request", shown);
+        if let Some((root, domain)) = &remote { attention::emit(root, Event::new("chat_permission", domain, &request_id).in_session(&session)); }
         let (started, mut st) = (Instant::now(), self.state.lock().unwrap());
         let outcome = loop {
             if !sent { break Err("对话连接已断开"); }
@@ -220,7 +246,7 @@ impl Broker {
         };
         st.pending.remove(&request_id);
         if outcome == Ok(Decision::AllowSession) && let Some(rule) = c.rule {
-            let rules = st.rules.entry(session).or_default();
+            let rules = st.rules.entry(session.clone()).or_default();
             if !rules.contains(&rule) { rules.push(rule); }
         }
         drop(st);
@@ -230,6 +256,7 @@ impl Broker {
             Err(reason) => ("expired", deny(reason)),
         };
         sink.send("permission_resolved", json!({"request_id": request_id, "decision": status}));
+        if let Some((root, domain)) = &remote { attention::emit(root, Event::resolved("chat_permission", domain, &request_id).in_session(&session)); }
         answer
     }
 

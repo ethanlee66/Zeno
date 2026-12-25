@@ -118,7 +118,7 @@ fn resolve_hook_secret(root: &Path, rule: &HookRule) -> Option<String> {
     (!kc.is_empty() && fast::is_valid_keychain_service(kc)).then(|| util::keychain_get(root, kc).ok()).flatten()
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | (x ^ y)) == 0
 }
 fn hex_decode(raw: &str) -> Option<Vec<u8>> {

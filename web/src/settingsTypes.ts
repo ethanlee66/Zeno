@@ -95,3 +95,51 @@ export interface SettingsExportResponse {
   };
   markdown: string;
 }
+
+/** What a paired phone may do; `read` is always included. */
+export type RemoteScope = "read" | "operate" | "approve";
+
+export interface RemoteDevice {
+  id: string;
+  name: string;
+  scopes: RemoteScope[];
+  created_at: string;
+  last_used_at: string;
+  expired: boolean;
+}
+
+export interface RemoteConfig {
+  enabled: boolean;
+  port: number;
+  allowed_hosts: string[];
+}
+
+export interface RemoteStatusResponse {
+  ok: boolean;
+  config: RemoteConfig;
+  /** The stored settings are invalid, so remote access is off whatever `config.enabled` says. */
+  config_error?: string;
+  base_url?: string;
+  listener: { listening: boolean; port: number | null; error?: string };
+  devices: RemoteDevice[];
+  devices_error?: string;
+  pairing: { expires_in_seconds: number; scopes: RemoteScope[] } | null;
+}
+
+export interface RemotePairingResponse {
+  ok: boolean;
+  /** Holds the one-time secret: component state only, never logged, stored or shown as text. */
+  pair_uri: string;
+  base_url: string;
+  expires_in_seconds: number;
+  scopes: RemoteScope[];
+}
+
+export interface RemoteTailscaleResponse {
+  ok: boolean;
+  state: "not_installed" | "stopped" | "needs_login" | "running";
+  host?: string;
+  serving: boolean;
+  funnel: boolean;
+  serve_command: string;
+}

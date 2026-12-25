@@ -164,7 +164,7 @@ impl TaskRunner for ExternalRunner {
 
     fn start_session(&self, root: &Path, req: &StartSessionRequest) -> Result<StartSessionResult> {
         let mut sanitized = req.clone();
-        sanitized.prompt = providers::redact_secrets(req.prompt.trim());
+        sanitized.prompt = req.prompt.trim().to_string();
         let payload = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
         let args = runtime::strings(&["start"]);
         let doc = self.run_json(root, &args, self.cfg.start_timeout() as f64, Some(&payload), &format!("外部执行器 {} start 失败", self.name))?;
@@ -199,7 +199,7 @@ impl TaskRunner for ExternalRunner {
     }
 
     fn send_followup(&self, root: &Path, session_id: &str, message: &str) -> Result<Value> {
-        let payload = serde_json::to_string(&json!({"message": providers::redact_secrets(message.trim())}))
+        let payload = serde_json::to_string(&json!({"message": message.trim()}))
             .map_err(|e| e.to_string())?;
         let args = vec!["send".into(), session_id.into()];
         self.run_json(root, &args, 25.0, Some(&payload), &format!("外部执行器 {} send 失败", self.name))

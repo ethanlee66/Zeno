@@ -74,6 +74,20 @@ export function applyAppearancePrefs(prefs: AppearancePrefs): void {
   syncDesktopTheme(prefs.theme);
 }
 
+const ENDPOINT = "/api/settings/appearance";
+/** Paired phones follow the accent; each browser keeps its own copy, so a failure here changes nothing on screen. */
+function shareAccent(accent: AccentColor): void {
+  void fetch(ENDPOINT, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accent }) }).catch(() => {});
+}
+/** Tells the backend about an accent picked before it kept one. */
+export async function shareFirstAccent(): Promise<void> {
+  try {
+    const res = await fetch(ENDPOINT);
+    const saved = res.ok ? ((await res.json()) as { accent?: unknown }) : null;
+    if (saved?.accent === null) shareAccent(currentPrefs.accent);
+  } catch { /* backend not reachable: asked again at the next start */ }
+}
+
 type Listener = (next: AppearancePrefs) => void;
 const listeners = new Set<Listener>();
 let currentPrefs: AppearancePrefs = readAppearancePrefs();
@@ -111,7 +125,7 @@ export function useAppearance() {
   }, []);
 
   const setTheme = useCallback((theme: ThemeMode) => broadcast({ ...currentPrefs, theme }), []);
-  const setAccent = useCallback((accent: AccentColor) => broadcast({ ...currentPrefs, accent }), []);
+  const setAccent = useCallback((accent: AccentColor) => { broadcast({ ...currentPrefs, accent }); shareAccent(accent); }, []);
   const setDensity = useCallback((density: ListDensity) => broadcast({ ...currentPrefs, density }), []);
 
   return { ...prefs, setTheme, setAccent, setDensity };

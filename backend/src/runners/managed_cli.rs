@@ -189,9 +189,8 @@ pub fn messages_path(root: &Path, session_id: &str) -> PathBuf {
     session_dir(root, session_id).join("messages.jsonl")
 }
 
-fn turn_prompt_path(root: &Path, session_id: &str, turn: u32) -> PathBuf {
-    session_dir(root, session_id).join("turns").join(format!("turn-{turn}.prompt"))
-}
+fn turn_prompt_path(root: &Path, session_id: &str, turn: u32) -> PathBuf { session_dir(root, session_id).join("turns").join(format!("turn-{turn}.prompt")) }
+fn turn_raw_prompt_path(root: &Path, session_id: &str, turn: u32) -> PathBuf { session_dir(root, session_id).join("turns").join(format!("turn-{turn}.prompt.raw")) }
 
 pub fn read_turn_prompt(root: &Path, session_id: &str, turn: u32) -> Option<String> {
     fs::read_to_string(turn_prompt_path(root, session_id, turn))
@@ -357,8 +356,9 @@ fn kick_worker(root: &Path, session_id: &str) -> Result<()> {
 
 /// Starts a new managed CLI session (creating a Zeno worktree first when `use_worktree == true`).
 pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) -> Result<StartSessionResult> {
-    let clean_prompt = providers::redact_secrets(req.prompt.trim());
-    if clean_prompt.is_empty() { return Err("任务 Prompt 不能为空".into()); }
+    let raw_prompt = req.prompt.trim();
+    if raw_prompt.is_empty() { return Err("任务 Prompt 不能为空".into()); }
+    let clean_prompt = providers::redact_secrets(raw_prompt);
     let (workspace_path, worktree_path, branch, base_ref, fresh_wt) = if req.use_worktree {
         let repo = PathBuf::from(trim_opt(req.repo_path.as_deref()).unwrap_or(&req.workspace_path));
         let (wt_dir, br) = worktree_mgr::create_worktree(
@@ -439,15 +439,17 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
         error: None,
         release_ok: req.release_ok,
     };
-    let init_res = util::atomic_write(&turn_prompt_path(root, &session_id, 1), clean_prompt.as_bytes())
+    let init_res = super::write_turn_prompts(&turn_prompt_path(root, &session_id, 1), &turn_raw_prompt_path(root, &session_id, 1), raw_prompt)
         .and_then(|_| util::atomic_write(&turn_display_path(root, &session_id, 1), first_user_msg.as_bytes()))
         .and_then(|_| append_message_with_meta(root, &session_id, "user", &first_user_msg, Some(1), &req.turn_inputs, req.via.as_deref()))
         .and_then(|_| write_meta(root, &meta));
     if let Err(e) = init_res {
+        let _ = fs::remove_file(turn_raw_prompt_path(root, &session_id, 1));
         rollback_wt();
         return Err(e);
     }
     if let Err(e) = kick_worker(root, &session_id) {
+        let _ = fs::remove_file(turn_raw_prompt_path(root, &session_id, 1));
         let mut failed = meta;
         failed.state = SessionState::Failed;
         failed.error = Some(e.clone());
@@ -876,22 +878,15 @@ pub fn send_followup(root: &Path, session_id: &str, message: &str) -> Result<Val
 }
 
 /// [`send_followup`] with the display text, attachments, author and release authorization of this turn.
-pub fn send_followup_with_meta(
-    root: &Path,
-    session_id: &str,
-    prompt_for_runner: &str,
-    followup: FollowupMeta,
-) -> Result<Value> {
-    let clean = providers::redact_secrets(prompt_for_runner.trim());
-    if clean.is_empty() { return Err("消息内容不能为空".into()); }
-    let shown = followup.display.map(|d| providers::redact_secrets(d.trim())).filter(|d| !d.is_empty()).unwrap_or_else(|| clean.clone());
+pub fn send_followup_with_meta(root: &Path, session_id: &str, prompt_for_runner: &str, followup: FollowupMeta) -> Result<Value> {
+    let raw = prompt_for_runner.trim();
+    if raw.is_empty() { return Err("消息内容不能为空".into()); }
+    let shown = followup.display.map(|d| providers::redact_secrets(d.trim())).filter(|d| !d.is_empty()).unwrap_or_else(|| providers::redact_secrets(raw));
     let _lock = session_lock(root, session_id)?;
     let mut meta = read_meta(root, session_id)?.ok_or_else(|| format!("未找到任务会话：{session_id}"))?;
     // A Running session may only be re-kicked once its worker is provably gone: pid recorded and dead,
     // or no pid yet and the spawn grace expired. A fresh kick (pid still None) must not get a second worker.
-    if meta.state == SessionState::Running && !worker_gone(&meta) {
-        return Err("会话仍在运行，无法并发发送跟进消息".into());
-    }
+    if meta.state == SessionState::Running && !worker_gone(&meta) { return Err("会话仍在运行，无法并发发送跟进消息".into()); }
     meta.turn_count += 1;
     let turn = meta.turn_count;
     // Follow-up after a design-only turn switches to execution mode so rework / approval can edit files.
@@ -902,12 +897,13 @@ pub fn send_followup_with_meta(
     meta.error = None;
     meta.updated_at = iso_now();
     let _ = fs::remove_file(turn_cancel_path(root, session_id, turn));
-    util::atomic_write(&turn_prompt_path(root, session_id, turn), clean.as_bytes())?;
+    super::write_turn_prompts(&turn_prompt_path(root, session_id, turn), &turn_raw_prompt_path(root, session_id, turn), raw)?;
     util::atomic_write(&turn_display_path(root, session_id, turn), shown.as_bytes())?;
     append_message_with_meta(root, session_id, "user", &shown, Some(turn), followup.inputs, followup.via)?;
     write_meta(root, &meta)?;
     drop(_lock);
     if let Err(e) = kick_worker(root, session_id) {
+        let _ = fs::remove_file(turn_raw_prompt_path(root, session_id, turn));
         if let Ok(_lock) = session_lock(root, session_id) {
             let mut failed = read_meta(root, session_id).ok().flatten().unwrap_or(meta);
             failed.state = SessionState::Failed;
@@ -1056,8 +1052,7 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
     };
     let turn = meta.turn_count.max(1);
     let started = std::time::Instant::now();
-    let prompt = fs::read_to_string(turn_prompt_path(root, session_id, turn))
-        .map_err(|e| format!("读取任务会话 Prompt 失败：{e}"))?;
+    let prompt = super::take_turn_prompt(&turn_prompt_path(root, session_id, turn), &turn_raw_prompt_path(root, session_id, turn))?;
     let (stdout_log, stderr_log) = turn_log_paths(root, session_id, turn);
     let recorder = Arc::new(SessionEventRecorder::new(root, session_id, turn, &meta.runner_id, &stdout_log));
     let display_from_disk = fs::read_to_string(turn_display_path(root, session_id, turn))
@@ -1239,6 +1234,7 @@ pub fn stop_session(root: &Path, session_id: &str) -> Result<Value> {
             }));
         }
         let turn = meta.turn_count.max(1);
+        let _ = fs::remove_file(turn_raw_prompt_path(root, session_id, turn));
         let cancel_file = turn_cancel_path(root, session_id, turn);
         if let Some(p) = cancel_file.parent() { let _ = fs::create_dir_all(p); }
         let _ = util::atomic_write(&cancel_file, b"1");

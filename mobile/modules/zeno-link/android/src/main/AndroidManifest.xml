@@ -1,0 +1,52 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+  <!-- The system apps that may hold ColorOS's auto-launch page, see PhoneSettings. -->
+  <queries>
+    <package android:name="com.oplus.battery" />
+    <package android:name="com.oplus.safecenter" />
+    <package android:name="com.coloros.safecenter" />
+    <package android:name="com.oppo.safe" />
+  </queries>
+
+  <application
+    android:dataExtractionRules="@xml/zeno_data_extraction"
+    android:networkSecurityConfig="@xml/zeno_network_security">
+
+    <service
+      android:name=".AttentionService"
+      android:exported="false"
+      android:foregroundServiceType="specialUse">
+      <property
+        android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="Keeps one connection to the owner's own computer open, so that requests for approval arrive while the phone is locked. There is no push service in between." />
+    </service>
+
+    <provider
+      android:name=".SharedFileProvider"
+      android:authorities="${applicationId}.zeno.files"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/zeno_shared_files" />
+    </provider>
+
+    <receiver
+      android:name=".LinkReceiver"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

@@ -5,6 +5,7 @@ import { approveDesign, fetchDesign, reviseDesign } from "../api";
 import { useT } from "../i18n";
 import type { ActionProposal, DesignPhase, DesignResponse } from "../types";
 import { errMsg } from "../utils/common";
+import { usePolling } from "../utils/usePolling";
 import type { ToastFn } from "../utils/useTodoActions";
 import { MarkdownBody } from "./MarkdownBody";
 import { Badge, Button, Collapsible, Dialog, DialogContent, DialogTitle, Textarea } from "./ui";
@@ -37,22 +38,19 @@ export function DesignReviewSection({ proposal, onProposal, onStale, onToast }: 
   const staleRef = useRef(onStale);
   staleRef.current = onStale;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const res = await fetchDesign(proposal.domain, proposal.id);
-      if (!alive.current) return;
+      if (!alive.current || signal?.aborted) return;
       setDesign(res);
       if (res.design_phase !== receiptPhase) staleRef.current();
     } catch { /* keep the last known state; the card's own refresh surfaces errors */ }
   }, [proposal.domain, proposal.id, receiptPhase]);
 
-  useEffect(() => { void load(); }, [load]);
   const phase = receiptPhase;
-  useEffect(() => {
-    if (phase !== "design" && phase !== "dispatching") return;
-    const t = window.setInterval(() => void load(), 6000);
-    return () => window.clearInterval(t);
-  }, [phase, load]);
+  const polling = phase === "design" || phase === "dispatching";
+  useEffect(() => { if (!polling) void load(); }, [load, polling]);
+  usePolling(load, polling ? 6000 : null, `${proposal.domain}/${proposal.id}/${phase}`);
 
   if (!isDesignGate(phase)) return null;
   const plan = phase === "design_ready" ? design?.plan ?? null : null;

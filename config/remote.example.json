@@ -1,0 +1,5 @@
+{
+  "enabled": false,
+  "port": 3723,
+  "allowed_hosts": ["my-computer.example.ts.net"]
+}

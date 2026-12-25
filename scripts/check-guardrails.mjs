@@ -16,13 +16,13 @@ const BACKEND_MAX_LINES = 1200;
 // Counts may only decrease, never increase. Lower the ceiling in the same PR when shrinking a file.
 const BACKEND_FILE_LINE_RATCHET = {
   "backend/src/chat.rs": 6060,
-  "backend/src/proposals.rs": 4736,
+  "backend/src/proposals.rs": 4735,
   "backend/src/brain/providers.rs": 2515,
   "backend/src/config_api.rs": 2222,
   "backend/src/domain_merge.rs": 1794,
   "backend/src/memory/files.rs": 1441,
   "backend/src/mcp/mod.rs": 1361,
-  "backend/src/runners/managed_cli.rs": 1284,
+  "backend/src/runners/managed_cli.rs": 1280,
   "backend/src/bin/zeno-server.rs": 1295,
   "backend/src/attachments.rs": 1276,
 };
