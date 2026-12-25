@@ -49,6 +49,8 @@ interface SessionSegmentStreamProps {
   onApplyDraft?: (text: string) => Promise<void> | void;
   /** Sends a failed latest turn again; only passed while the session is idle. */
   onRetry?: (turn: ResendTurn) => void;
+  /** Puts an answer picked on a shown page into the message box. */
+  onPickReply?: (text: string) => void;
   onToast?: ToastFn;
 }
 
@@ -66,6 +68,7 @@ function SessionSegmentStream({
   onDraftSaved,
   onApplyDraft,
   onRetry,
+  onPickReply,
   onToast,
 }: SessionSegmentStreamProps) {
   const tw = useT().todos.workbench;
@@ -314,6 +317,8 @@ function SessionSegmentStream({
             key={turn.turn}
             turn={turn}
             turnRunning={turnRunning}
+            sessionId={stream.sessionId || undefined}
+            onPickReply={onPickReply}
             isLatestTurn={isLatestTurn}
             activeError={activeError}
             canOpenExternal={canOpenExternal}
@@ -352,6 +357,8 @@ export interface ZenoSessionThreadProps {
   onApplyDraft?: (text: string) => Promise<void> | void;
   /** Sends a failed latest turn again; only passed while the session is idle. */
   onRetry?: (turn: ResendTurn) => void;
+  /** Puts an answer picked on a shown page into the message box. */
+  onPickReply?: (text: string) => void;
   onToast?: ToastFn;
 }
 
@@ -368,6 +375,7 @@ export function ZenoSessionThread({
   onDraftSaved,
   onApplyDraft,
   onRetry,
+  onPickReply,
   onToast,
 }: ZenoSessionThreadProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -407,6 +415,7 @@ export function ZenoSessionThread({
               onDraftSaved={onDraftSaved}
               onApplyDraft={onApplyDraft}
               onRetry={isLatest ? onRetry : undefined}
+              onPickReply={onPickReply}
               onToast={onToast}
             />
           </Fragment>

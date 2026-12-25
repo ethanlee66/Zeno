@@ -3,7 +3,8 @@ import { Linking, StyleSheet, View } from "react-native";
 import link from "../../modules/zeno-link/src/ZenoLink";
 import { useForeground, useMounted } from "../hooks";
 import { t } from "../i18n";
-import { Button, Card, Screen, Txt, styles } from "../ui";
+import { Screen } from "../Screen";
+import { Button, Card, Txt, styles } from "../ui";
 
 /** `null`: Android does not say. */
 function stateText(state: boolean | null): string {
@@ -33,7 +34,7 @@ export function Checklist(): ReactNode {
           {stateText(state)}
         </Txt>
       </View>
-      {state !== true && <Button label={action} onPress={onPress} />}
+      {state !== true && <Button compact kind="soft" label={action} onPress={onPress} />}
     </View>
   );
   return (
@@ -66,4 +67,4 @@ export function SetupScreen({ onDone }: { onDone: () => void }): ReactNode {
   );
 }
 
-const local = StyleSheet.create({ row: { paddingHorizontal: 16, paddingVertical: 10, minHeight: 64 } });
+const local = StyleSheet.create({ row: { paddingHorizontal: 16, paddingVertical: 8, minHeight: 54 } });

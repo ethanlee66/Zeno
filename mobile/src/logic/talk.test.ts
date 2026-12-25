@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Json } from "./model.ts";
 import type { Reply } from "./results.ts";
-import { Talk, type TalkTask, type Unanswered } from "./talk.ts";
+import { Talk, type SeenTalk, type TalkTask, type Unanswered } from "./talk.ts";
 
 const tick = () => new Promise<void>((done) => setImmediate(done));
 const settle = async () => {
@@ -33,7 +33,7 @@ function setup(todoId: string | null = "t_1") {
   let ids = 0;
   const task: TalkTask = { domain: "work", id: "p_1", todoId, prompt: "Task" };
   const unanswered: Unanswered = { last: null };
-  const make = () =>
+  const make = (seen?: SeenTalk) =>
     new Talk(
       task,
       {
@@ -65,6 +65,7 @@ function setup(todoId: string | null = "t_1") {
         card: (card) => log.cards.push(card.id),
       },
       unanswered,
+      seen,
     );
   return { computer, gets, posts, waits, log, make, talk: make() };
 }
@@ -248,4 +249,22 @@ test("taking back a message in line never loses it", async () => {
   computer.queue = { items: [] };
   await talk.removeQueued("qt_1", true);
   assert.deepEqual(log.given, ["later"], "it was sent already");
+});
+
+test("a task opened again shows what it had and reads only what is new", async () => {
+  const { computer, gets, talk, make } = setup(null);
+  computer.events = [text(1, "One")];
+  talk.watch(true);
+  await settle();
+  const seen = talk.seen();
+  talk.close();
+  assert.ok(seen);
+  const again = make(seen);
+  assert.equal(again.state.lines.at(-1)?.message.text, "One");
+  computer.events.push(text(2, "Two"));
+  again.watch(true);
+  await settle();
+  assert.match(gets.at(-1) ?? "", /after_seq=1&/);
+  assert.equal(again.state.lines.at(-1)?.message.text, "One\nTwo");
+  again.close();
 });

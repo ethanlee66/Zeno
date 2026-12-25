@@ -10,7 +10,6 @@ use std::path::Path;
 /// `inbox/wechat/latest.json`, which agents read.
 pub const CHATS_FILE: &str = "state/wechat_plugin_chats.json";
 pub(super) const MAX_CHATS: usize = 1000;
-const MAX_CONTENT_CHARS: usize = 3000;
 
 fn group(chat_type: &str) -> &'static str { if chat_type == "group" { "group" } else { "p2p" } }
 /// Whether the policy ignores this kind of chat altogether (official accounts, system chats, the file-transfer chat).
@@ -55,7 +54,7 @@ impl Intake<'_> {
             return Ok(if unjudged { Row::Unjudged } else { Row::Dropped });
         }
         let content = if quoted.is_empty() { content.to_string() } else { format!("{content}\n引用：{quoted}").trim().to_string() };
-        let content: String = wechat_policy::redact(&content, raw["redaction_mode"].as_str().unwrap_or("standard")).chars().take(MAX_CONTENT_CHARS).collect();
+        let content = wechat_policy::redact(&content, raw["redaction_mode"].as_str().unwrap_or("standard"));
         let sender = Some(util::clip(trimmed("sender"), 200)).filter(|v| !v.is_empty()).unwrap_or_else(|| if incoming { name.into() } else { "我".into() });
         let mut item = json!({
             "id": id, "timestamp": stamp, "chat_name": name, "chat_username": chat_id, "chat_type": chat_type, "sender": sender,

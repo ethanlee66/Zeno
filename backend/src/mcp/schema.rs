@@ -8,7 +8,7 @@ pub const NAMES: &[&str] = &[
     "zeno_propose_task_session", "zeno_propose_memory", "zeno_propose_skill", "zeno_get_memory",
     "zeno_search_history", "zeno_search_notes", "zeno_read_note", "zeno_save_note",
     "zeno_calendar_events", "zeno_draft_reply", "zeno_save_todo_draft", "zeno_prepare_worktree",
-    "zeno_get_decisions", "permission_prompt", "zeno_spawn_agent",
+    "zeno_get_decisions", "permission_prompt", "zeno_spawn_agent", "zeno_show_html",
     "zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source",
 ];
 
@@ -224,11 +224,24 @@ pub fn tools(api: &Api) -> Result<Value> {
             ("attachments", sarr(Some(en("ctool.zeno_spawn_agent.attachments")), None)),
         ], &["title", "prompt", "acceptance"]);
     }
+    // Only a run whose replies the owner reads in a conversation can show a page there.
+    if super::tools::view_session(api).is_some() {
+        add("zeno_show_html", "Show the owner a finished HTML page inline in this conversation: design options to choose from, a mockup, chart, diagram or comparison. Use it whenever the owner asks for HTML or a visual here, or a choice is easier to see than to read; a file link or a code block shows only source. Put all options of one choice on one page. The page must be self-contained (inline <style> and <script>): it has no network access, so no CDN, remote font or remote image; local images referenced by absolute path or relative to the file are embedded. It sits directly on the conversation background: leave html and body without background, outer card or side padding, and do not use vh or height:100%. Use a fluid width (about 700px on a desktop) and these CSS variables, which follow the owner's light or dark theme: --background, --foreground, --muted, --muted-foreground, --card, --border, --primary, --primary-foreground, --success, --warning, --destructive, --info, --chart-1 to --chart-6, --radius, --font-sans, --font-mono. To let the owner pick, give each option a button with data-reply=\"…\" holding the full answer in the owner's language and words; a click puts it in the message box, and the owner sends it.", &[
+            ("title", smax(200, "Short name of the page, in the owner's language")),
+            ("path", sp("Absolute path of the .html file. Preferred for anything longer than a few lines")),
+            ("html", sp("The page itself, instead of path")),
+            ("height", ip(480, 80, 2000, Some("Expected height in CSS pixels; the frame then fits the content"))),
+        ], &["title"]);
+    }
     if api.mcp_actor.is_chat() && !api.mcp_actor.session.is_empty() {
         add("permission_prompt", "Permission approval tool for Ask Zeno conversations, only for the CLI's --permission-prompt-tool: hands a pending tool call to the owner for approval in the console.", &[
             ("tool_name", sp("Name of the tool awaiting approval")), ("input", json!({"type": "object", "description": "Full arguments of that tool call"})), ("tool_use_id", sp("Unique ID of that tool call")),
         ], &["tool_name", "input"]);
         if let Some(last) = list.last_mut() { last["inputSchema"]["additionalProperties"] = json!(true); }
+    }
+    // Showing a page changes nothing outside the conversation: a read-only codex run refuses tools that do not say so.
+    if let Some(tool) = list.iter_mut().find(|t| t["name"] == "zeno_show_html") {
+        tool["annotations"] = json!({"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false});
     }
     // Note writes and setup mutations are chat-only, memory proposals chat + todo workbench: other background runs
     // never see these tools.

@@ -94,7 +94,7 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
     </td>
     <td width="50%" valign="top">
       <h3>📱 Opt-In Remote Access &amp; Android Companion App</h3>
-      <p>Default-off loopback listener (<code>127.0.0.1:3723</code>) reached over a private network such as Tailscale Serve — no cloud account and no relay. Pair in <strong>Settings → Remote access</strong> via a 10-minute one-time QR code with scoped tokens (<code>read</code> / <code>operate</code> / <code>approve</code>), content-hash-pinned approvals, instant revocation, and audit logs. The self-built native Android client (<code>mobile/</code>) adds biometric lock, background SSE notifications, Ask Zeno with attachments, live task session steering &amp; plan approval, to-dos, foldable dual-pane layout, and synced console accent colors (<a href="docs/design/remote-access.md">Design</a>).</p>
+      <p>Default-off loopback listener (<code>127.0.0.1:3723</code>) reached over a private network such as Tailscale Serve — no cloud account and no relay. Pair in <strong>Settings → Remote access</strong> via a 10-minute one-time QR code with scoped tokens (<code>read</code> / <code>operate</code> / <code>approve</code>), content-hash-pinned approvals, instant revocation, and audit logs. The native Android client (<code>mobile/</code>, prebuilt APK in Releases or self-built) adds biometric lock, background SSE notifications, Ask Zeno with attachments, live task session steering &amp; plan approval, to-dos, foldable dual-pane layout, and synced console accent colors (<a href="docs/design/remote-access.md">Design</a>).</p>
     </td>
   </tr>
   <tr>
@@ -109,7 +109,7 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
   </tr>
 </table>
 
-> **Platform:** **macOS** (`arm64` Electron tray desktop app, Keychain, Apple Calendar, PDFKit), **Windows** (`x64` NSIS installer & standalone `.zip`, Windows Credential Manager, built-in PDF text extraction, no Apple Calendar), **Linux** (`x64` experimental `AppImage` / `.deb` & standalone `.tar.gz`, env-var tokens, `pdftotext` / built-in PDF extraction, no Apple Calendar), and **Android** (optional self-built companion APK in `mobile/` connecting over a private network such as Tailscale Serve).
+> **Platform:** **macOS** (`arm64` Apple Silicon & `x64` Intel Electron tray desktop app, Keychain, Apple Calendar, PDFKit), **Windows** (`x64` NSIS installer & standalone `.zip`, Windows Credential Manager, built-in PDF text extraction, no Apple Calendar), **Linux** (`x64` experimental `AppImage` / `.deb` & standalone `.tar.gz`, env-var tokens, `pdftotext` / built-in PDF extraction, no Apple Calendar), and **Android 13+** (`arm64-v8a` companion APK in GitHub Releases or self-built from `mobile/`, connecting over a private network such as Tailscale Serve).
 
 ---
 
@@ -119,13 +119,14 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
 
 Grab the latest build from **[GitHub Releases](../../releases)** — no source checkout, Rust, or Node.js required:
 
-- **macOS Apple Silicon (`arm64`)**: download `Zeno-*-mac-arm64.dmg` and drag `Zeno.app` to `/Applications`. Because releases are ad-hoc signed (no Apple Developer certificate), clear quarantine once before opening:
+- **macOS (`arm64` Apple Silicon / `x64` Intel)**: download `Zeno-*-mac-arm64.dmg` (Apple Silicon) or `Zeno-*-mac-x64.dmg` (Intel) and drag `Zeno.app` to `/Applications`. Because releases are ad-hoc signed (no Apple Developer certificate), clear quarantine once before opening:
   ```bash
   xattr -cr /Applications/Zeno.app
   ```
 - **Windows (`x64`)**: download `Zeno-*-win-x64.exe` (unsigned NSIS installer — if SmartScreen warns on first run, click **More info → Run anyway**) or `zeno-*-win32-x64.zip` (CLI + Web console).
 - **Linux (`x64`)**: download `Zeno-*-linux-*.AppImage` / `.deb` (experimental desktop app) or `zeno-*-linux-x64.tar.gz` (CLI + Web console).
-- **Standalone CLI + Web archive** (`darwin-arm64` / `linux-x64` / `win32-x64`):
+- **Android 13+ (`arm64-v8a`)**: download `Zeno-*-android-arm64.apk` (companion app signed with Zeno's independent open-source release key; pair with **Settings → Remote access** over Tailscale Serve). Or build & sign with your own local key below.
+- **Standalone CLI + Web archive** (`darwin-arm64` / `darwin-x64` / `linux-x64` / `win32-x64`):
   ```bash
   # macOS / Linux
   tar -xzf zeno-*.tar.gz && cd zeno-*
@@ -186,9 +187,9 @@ Optionally install `launchd` agents ([docs/background-services.md](docs/backgrou
 </details>
 
 <details>
-<summary><strong>Android Companion App (Optional, Self-Built)</strong></summary>
+<summary><strong>Android Companion App (Build &amp; Sign Locally)</strong></summary>
 
-The native Android client in `mobile/` is built and signed with your own local key (no Play Store or cloud account). Requirements: **JDK 17**, **Android SDK** (`ANDROID_HOME`), **Node.js ≥ 22.19**, and **pnpm**.
+Prefer signing with your own local key instead of installing the GitHub Release APK? Requirements: **JDK 17**, **Android SDK** (`ANDROID_HOME`), **Node.js ≥ 22.19**, and **pnpm**.
 
 ```bash
 ./mobile/scripts/build-apk.sh      # produces mobile/dist/zeno.apk signed with your local key

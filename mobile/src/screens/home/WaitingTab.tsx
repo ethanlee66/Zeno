@@ -1,10 +1,9 @@
-import { useState, type ReactNode } from "react";
-import { ActivityIndicator, StyleSheet, View } from "react-native";
-import type { LinkState } from "../../../modules/zeno-link/src/ZenoLink";
+import { useState, type ComponentProps, type ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
+import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
 import { useNow, useSettled, type Inbox } from "../../hooks";
 import { t, toolTitle } from "../../i18n";
-import { Spinner, TimeRing } from "../../Icons";
-import { MAIN } from "../../logic/chat.ts";
+import { Icon, Spinner, TimeRing } from "../../Icons";
 import {
   groupCards,
   isPending,
@@ -16,10 +15,18 @@ import {
 import { clock, secondsLeft } from "../../logic/time.ts";
 import { Mark } from "../../Mark";
 import type { Route } from "../../nav";
+import { Screen } from "../../Screen";
+import { Bones } from "../../Bones";
 import { useTheme } from "../../theme";
-import { ItemCard, Label, Link, Note, Press, Screen, Txt, styles } from "../../ui";
-import { AskBar, CHAT, ConnectionMark } from "./bars";
+import { Card, ItemCard, Label, Link, Note, Press, Txt, styles } from "../../ui";
+import { DOCK } from "./Dock";
 import { WorkspaceTag, colorOf } from "./WorkspaceTag";
+
+const ICONS: Record<Item["kind"], ComponentProps<typeof Icon>["name"]> = {
+  permission: "key",
+  group: "stack",
+  card: "spark",
+};
 
 /** What a line in the list needs, whatever kind of item it stands for. */
 function lineOf(item: Item): { head: string; domain: string } {
@@ -45,18 +52,73 @@ function timeText(item: Item, now: number): string {
   }
 }
 
+/** The kind of a thing, in the colour of its workspace. */
+function Tile({ kind, color }: { kind: Item["kind"]; color: string }) {
+  return (
+    <View style={[local.tile, { backgroundColor: `${color}1c` }]}>
+      <Icon name={ICONS[kind]} size={19} color={color} />
+    </View>
+  );
+}
+
+function Line({ item, data, now, selected, onOpen }: {
+  item: Item;
+  data: Snapshot;
+  now: number;
+  selected: boolean;
+  onOpen: () => void;
+}) {
+  const c = useTheme();
+  const { head, domain } = lineOf(item);
+  const color = colorOf(data, domain);
+  return (
+    <ItemCard selected={selected} color={color} onPress={onOpen}>
+      {item.kind === "permission" ? (
+        <View style={local.tile}>
+          <TimeRing seconds={secondsLeft(item.permission.deadline, now)} size={36} />
+          <View style={[StyleSheet.absoluteFill, local.inRing]}>
+            <Icon name={ICONS.permission} size={16} color={c.brandInk} />
+          </View>
+        </View>
+      ) : (
+        <Tile kind={item.kind} color={color ?? c.brandInk} />
+      )}
+      <View style={styles.itemBody}>
+        <Txt size="heading" medium lines={2}>
+          {head}
+        </Txt>
+        {item.kind === "permission" && (
+          <Txt tone="inkSoft" lines={1} mono>
+            {item.permission.input}
+          </Txt>
+        )}
+        <View style={styles.wrap}>
+          <WorkspaceTag data={data} id={domain} />
+          {item.kind === "group" && (
+            <Txt size="small" tone="inkMuted">
+              {t.group.count(groupCards(item.group).filter(isPending).length)}
+            </Txt>
+          )}
+          <Txt size="small" tone="inkMuted" style={styles.digits}>
+            {timeText(item, now)}
+          </Txt>
+        </View>
+      </View>
+      <Icon name="next" size={16} color={c.strong} />
+    </ItemCard>
+  );
+}
+
 /** What waits for a decision, and what runs. */
 export function WaitingTab({
   inbox,
-  link,
-  tabs,
+  computer,
   covered,
   selected,
   onOpen,
 }: {
   inbox: Inbox;
-  link: LinkState;
-  tabs: ReactNode;
+  computer: ReactNode;
   covered: boolean;
   selected: string | null;
   onOpen: (r: Route) => void;
@@ -72,109 +134,75 @@ export function WaitingTab({
   };
   const waiting = data ? waitingItems(data, now) : [];
   const running = data ? runningCards(data) : [];
-  const line = (item: Item, data: Snapshot) => {
-    const { head, domain } = lineOf(item);
-    const key = `${item.kind}:${item.id}`;
-    return (
-      <ItemCard
-        key={key}
-        selected={selected === key}
-        color={colorOf(data, domain)}
-        onPress={() => onOpen({ kind: item.kind, id: item.id })}
-      >
-        <View style={styles.itemBody}>
-          <Txt size="heading" medium lines={2}>
-            {head}
-          </Txt>
-          {item.kind === "permission" && (
-            <Txt tone="inkSoft" lines={1} mono>
-              {item.permission.input}
-            </Txt>
-          )}
-          <View style={styles.wrap}>
-            <WorkspaceTag data={data} id={domain} />
-            {item.kind === "group" && (
-              <Txt size="small" tone="inkMuted">
-                {t.group.count(groupCards(item.group).filter(isPending).length)}
-              </Txt>
-            )}
-            <Txt size="small" tone="inkMuted" style={styles.digits}>
-              {timeText(item, now)}
-            </Txt>
-          </View>
-        </View>
-        {item.kind === "permission" && <TimeRing seconds={secondsLeft(item.permission.deadline, now)} />}
-      </ItemCard>
-    );
-  };
-  const empty = data !== null && waiting.length === 0 && !failed;
+  const isEmpty = data !== null && waiting.length === 0 && !failed;
   return (
-    <Screen
-      below={tabs}
-      right={<ConnectionMark link={link} onPress={() => onOpen({ kind: "status" })} />}
-      onRefresh={refresh}
-      refreshing={refreshing}
-      footer={selected !== CHAT && <AskBar onPress={() => onOpen({ kind: "chat", id: MAIN })} />}
-    >
+    <Screen left={null} right={computer} onRefresh={refresh} refreshing={refreshing} bottom={DOCK}>
       {failed && (
         <Note tone="amber" action={<Link label={t.common.retry} onPress={() => void reload()} />}>
           {data ? t.common.stale : t.common.loadFailed}
         </Note>
       )}
-      {!data && !failed && <ActivityIndicator color={c.brand} style={styles.loading} />}
+      {!data && !failed && <Bones rows={3} />}
       {data && waiting.length > 0 && (
-        <View style={styles.stack}>{waiting.map((item) => line(item, data))}</View>
-      )}
-      {empty && (
-        <View style={local.empty}>
-          <Mark size={84} happy />
-          <Txt size="heading" bold>
-            {t.home.empty}
-          </Txt>
-        </View>
-      )}
-      {data && running.length > 0 && (
-        <View style={local.running}>
-          <Label dot={c.ai} count={running.length}>
-            {t.home.running}
-          </Label>
-          {running.map((card) => {
-            const isSelected = selected === `card:${card.id}`;
+        <View style={styles.stack}>
+          {waiting.map((item) => {
+            const key = `${item.kind}:${item.id}`;
             return (
-              <Press
-                key={card.id}
-                selected={isSelected}
-                onPress={() => onOpen({ kind: "card", id: card.id })}
-              >
-                {(pressed) => {
-                  const idle = pressed ? c.pill : "transparent";
-                  return (
-                    <View
-                      style={[
-                        styles.line,
-                        local.runningCard,
-                        { backgroundColor: isSelected ? c.card : idle },
-                      ]}
-                    >
-                      <Spinner />
-                      <Txt lines={1} style={styles.shrink}>
-                        {card.title || t.common.untitled}
-                      </Txt>
-                      <WorkspaceTag data={data} id={card.domain} />
-                    </View>
-                  );
-                }}
-              </Press>
+              <Animated.View key={key} entering={FadeIn.duration(220)} exiting={FadeOut.duration(160)} layout={LinearTransition.duration(260)}>
+                <Line
+                  item={item}
+                  data={data}
+                  now={now}
+                  selected={selected === key}
+                  onOpen={() => onOpen({ kind: item.kind, id: item.id })}
+                />
+              </Animated.View>
             );
           })}
         </View>
+      )}
+      {isEmpty && (
+        <Animated.View entering={FadeIn.duration(300)} style={local.empty}>
+          <Mark size={104} happy />
+          <Txt size="heading" tone="inkSoft" medium>
+            {t.home.empty}
+          </Txt>
+        </Animated.View>
+      )}
+      {data && running.length > 0 && (
+        <Animated.View layout={LinearTransition.duration(260)} style={local.running}>
+          <Label count={running.length}>{t.home.running}</Label>
+          <Card>
+            {running.map((card, i) => {
+              const isSelected = selected === `card:${card.id}`;
+              return (
+                <Press key={card.id} selected={isSelected} onPress={() => onOpen({ kind: "card", id: card.id })}>
+                  {(pressed) => (
+                    <View style={[styles.line, local.runningCard, (pressed || isSelected) && { backgroundColor: c.held }]}>
+                      <Spinner size={20} />
+                      <View style={[styles.line, local.runningText, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line }]}>
+                        <Txt lines={1} style={styles.shrink}>
+                          {card.title || t.common.untitled}
+                        </Txt>
+                        <WorkspaceTag data={data} id={card.domain} />
+                      </View>
+                    </View>
+                  )}
+                </Press>
+              );
+            })}
+          </Card>
+        </Animated.View>
       )}
     </Screen>
   );
 }
 
 const local = StyleSheet.create({
-  empty: { alignItems: "center", gap: 20, paddingTop: 72, paddingBottom: 56 },
-  running: { marginTop: 6 },
-  runningCard: { gap: 12, minHeight: 48, paddingHorizontal: 4, borderRadius: 12 },
+  tile: { width: 36, height: 36, borderRadius: 10, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
+  inRing: { alignItems: "center", justifyContent: "center" },
+  empty: { alignItems: "center", gap: 20, paddingTop: 120, paddingBottom: 64 },
+  running: { marginTop: 6, gap: 6 },
+  runningCard: { gap: 12, paddingLeft: 14 },
+  runningText: { flex: 1, minHeight: 46, paddingRight: 14, gap: 12 },
 });

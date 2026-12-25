@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { View, type ScrollViewInstance } from "react-native";
+import { View } from "react-native";
+import type Animated from "react-native-reanimated";
+import type { AnimatedRef } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { approveCard, rejectCard } from "../api";
 import { useSession } from "../hooks";
 import { cardState, t } from "../i18n";
@@ -7,6 +10,7 @@ import {
   canApproveCard,
   cardVersion,
   findCard,
+  hasTalk,
   isLongRich,
   isPending,
   isWaiting,
@@ -17,7 +21,8 @@ import { approveCardVerdict, rejectCardVerdict } from "../logic/results.ts";
 import { animateLayout, isReduced } from "../motion";
 import type { Desk, Route } from "../nav";
 import { Fold, Rich } from "../Rich";
-import { Button, Link, Note, Screen, Section, Txt, styles } from "../ui";
+import { BAR, Screen } from "../Screen";
+import { Button, Link, Note, Section, Txt, styles } from "../ui";
 import { DecideBar, Placeholder, VerdictNote, useDecide, type Decide, type Primary } from "./decision";
 import { SessionScreen } from "./session/SessionScreen";
 import { Acceptance, Effect, Files, More, StateLine, TaskTitle } from "./session/TaskDetails";
@@ -47,13 +52,15 @@ function Summary({ text }: { text: string }) {
 function TaskPage({ route, desk, decide }: { route: CardRoute; desk: Desk; decide: Decide }) {
   const { inbox, nav } = desk;
   const { data } = inbox;
+  const insets = useSafeAreaInsets();
   const card = data && findCard(data, route.id);
   const group = data && card && isPending(card) ? pendingGroupOf(data, card) : null;
   const version = card ? cardVersion(card) : null;
   const session = useSession(card, data?.startedAt ?? 0);
   const groupId = group?.id ?? null;
   const redirect = !route.readOnly && groupId !== null;
-  const scroll = useRef<ScrollViewInstance>(null);
+  const view = useRef<AnimatedRef<Animated.ScrollView> | null>(null);
+  const scrollTo = (y: number) => view.current?.current?.scrollTo({ y, animated: !isReduced() });
   const textAt = useRef(0);
   const settled = useRef(decide.stage);
   useEffect(() => {
@@ -64,7 +71,7 @@ function TaskPage({ route, desk, decide }: { route: CardRoute; desk: Desk; decid
   useEffect(() => {
     // The new state stands at the top.
     if (settled.current === "done" && decide.stage === "idle") {
-      scroll.current?.scrollTo({ y: 0, animated: !isReduced() });
+      scrollTo(0);
     }
     settled.current = decide.stage;
   }, [decide.stage]);
@@ -82,10 +89,7 @@ function TaskPage({ route, desk, decide }: { route: CardRoute; desk: Desk; decid
   const read = () => {
     animateLayout();
     desk.markOpened(version);
-    setTimeout(
-      () => scroll.current?.scrollTo({ y: Math.max(0, textAt.current - 12), animated: !isReduced() }),
-      60,
-    );
+    setTimeout(() => scrollTo(Math.max(0, textAt.current - insets.top - BAR - 12)), 60);
   };
   const markSeen = () => {
     decide.clear();
@@ -126,7 +130,7 @@ function TaskPage({ route, desk, decide }: { route: CardRoute; desk: Desk; decid
   }
 
   return (
-    <Screen onBack={nav.back} footer={footer} scrollRef={scroll} onRefresh={() => void inbox.reload()}>
+    <Screen onBack={nav.back} footer={footer} scroll={(v) => (view.current = v)} onRefresh={() => void inbox.reload()}>
       <TaskTitle card={card} data={data} />
       {!waiting && <StateLine text={stateText} tone={stateTone} />}
       {card.status === "failed" && card.lastError ? <Note tone="danger">{card.lastError}</Note> : null}
@@ -158,7 +162,6 @@ function TaskPage({ route, desk, decide }: { route: CardRoute; desk: Desk; decid
   );
 }
 
-const HAS_SESSION: readonly string[] = ["executing", "executed", "failed"];
 export function CardScreen({
   route,
   desk,
@@ -172,7 +175,7 @@ export function CardScreen({
   const decide = useDecide(desk, route);
   const card = data && findCard(data, route.id);
   // The approval first plays to its end.
-  const talks = card?.started && HAS_SESSION.includes(card.status) && !route.readOnly && decide.stage === "idle";
-  if (data && card && talks) return <SessionScreen route={route} desk={desk} data={data} listed={card} active={active} />;
+  const talks = card && hasTalk(card) && !route.readOnly && decide.stage === "idle";
+  if (data && talks) return <SessionScreen route={route} desk={desk} data={data} listed={card} active={active} />;
   return <TaskPage route={route} desk={desk} decide={decide} />;
 }

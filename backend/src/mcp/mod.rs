@@ -261,7 +261,7 @@ mod tests {
         api.mcp_binding = binding::McpBinding::default();
 
         let mut chat: Vec<String> = full.iter().filter(|n| !schema::CHAT_HIDDEN_TOOLS.contains(&n.as_str())).cloned().collect();
-        chat.extend(["zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source"].map(String::from));
+        chat.extend(["zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source", "zeno_show_html"].map(String::from));
         let refused = |v: &Value| v["ok"] == false && s(&v["error"]).contains("Ask Zeno 对话不可调用");
         let instructions = |api: &mut Api| s(&handle(api, &json!({"id": 1, "method": "initialize", "params": {}})).unwrap()["result"]["instructions"]);
         // agy chat (env marker + env session) and claude chat (--actor chat + --chat-session).

@@ -30,6 +30,11 @@ const READ_MS = 30_000;
 const WRITE_MS = 30_000;
 /** Approving starts the session before the computer answers. */
 const APPROVE_MS = 120_000;
+const GET_RETRY_DELAY_MS = 600;
+const GET_RETRY_BUDGET_MS = 15_000;
+const META_TTL_MS = 5 * 60_000;
+
+let metaLoadedAt = 0;
 
 /** `null` when no answer arrived. Bodies are never logged. */
 async function call(
@@ -39,12 +44,23 @@ async function call(
   timeoutMs: number,
   sendId: string | null = null,
 ): Promise<Reply> {
-  try {
-    const res = await link.request(method, path, body && JSON.stringify(body), timeoutMs, sendId);
-    return { status: res.status, body: obj(parsed(res.body)) };
-  } catch {
-    return null;
+  const startedAt = Date.now();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await link.request(method, path, body && JSON.stringify(body), timeoutMs, sendId);
+      return { status: res.status, body: obj(parsed(res.body)) };
+    } catch (e) {
+      // Retry safe GETs once on fast transport drops (e.g. relay route switches), never on POSTs or full timeouts.
+      const retryable =
+        method === "GET" &&
+        attempt === 0 &&
+        linkErrorCode(e) === "unreachable" &&
+        Date.now() - startedAt < GET_RETRY_BUDGET_MS;
+      if (!retryable) return null;
+      await new Promise((done) => setTimeout(done, GET_RETRY_DELAY_MS));
+    }
   }
+  return null;
 }
 /** `null` for anything but JSON, e.g. a proxy's error page; the status says enough then. */
 function parsed(text: string | null): unknown {
@@ -58,21 +74,29 @@ const get = (path: string) => call("GET", path, null, READ_MS);
 const post = (path: string, body: Json, timeoutMs = WRITE_MS) => call("POST", path, body, timeoutMs);
 
 /** Everything the lists show, or `null` when a part is missing: a partial answer must not read as "nothing waiting". */
-export async function loadSnapshot(before: {
-  workspaces: Workspace[];
-  accent: Accent | null;
-}): Promise<Snapshot | null> {
+export async function loadSnapshot(
+  before: { workspaces: Workspace[]; accent: Accent | null },
+  refreshMeta = false,
+): Promise<Snapshot | null> {
   const startedAt = Date.now();
+  const needMeta =
+    refreshMeta ||
+    before.workspaces.length === 0 ||
+    before.accent === null ||
+    startedAt - metaLoadedAt > META_TTL_MS;
   const [cardsReply, groupsReply, permissionsReply, workspacesReply, looksReply] = await Promise.all([
     // `session_live` marks the cards whose session is running now (`session_active`).
     get("/api/proposals?session_live=1"),
     get("/api/task_groups?domain=all"),
     get("/api/chat/permission/pending"),
-    get("/api/domains"),
-    get("/api/settings/appearance"),
+    needMeta ? get("/api/domains") : Promise.resolve(null),
+    needMeta ? get("/api/settings/appearance") : Promise.resolve(null),
   ]);
   if (cardsReply?.status !== 200 || groupsReply?.status !== 200 || permissionsReply?.status !== 200) {
     return null;
+  }
+  if (needMeta && workspacesReply?.status === 200 && looksReply?.status === 200) {
+    metaLoadedAt = startedAt;
   }
   const cards = parseCards(cardsReply.body.proposals);
   const groups = parseGroups(groupsReply.body.groups);

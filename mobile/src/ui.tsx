@@ -1,27 +1,24 @@
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode, type Ref } from "react";
+import { useRef, type ComponentProps, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Animated,
   Pressable,
-  RefreshControl,
-  ScrollView,
   StyleSheet,
   Text,
   View,
-  type ScrollViewInstance,
   type StyleProp,
   type TextStyle,
   type ViewStyle,
 } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
-import { t } from "./i18n";
 import { Icon } from "./Icons";
-import { EASE, isReduced } from "./motion";
+import { isReduced } from "./motion";
 import { useTheme, type Theme } from "./theme";
 
 type Tone = "ink" | "inkSoft" | "inkMuted" | "brandInk" | "danger" | "amber";
-const SIZES = { large: 26, title: 23, heading: 16, body: 15, small: 13 } as const;
+const SIZES = { title: 22, heading: 17, body: 16, small: 13 } as const;
+/** Labels and rows sit close together; `prose` is text to read. */
+const LINES = { title: 29, heading: 23, body: 22, small: 18 } as const;
+const PROSE = 25;
 
 export function Txt({
   size = "body",
@@ -29,6 +26,7 @@ export function Txt({
   bold,
   medium,
   mono,
+  prose,
   lines,
   selectable,
   style,
@@ -39,21 +37,20 @@ export function Txt({
   bold?: boolean;
   medium?: boolean;
   mono?: boolean;
+  prose?: boolean;
   lines?: number;
   selectable?: boolean;
   style?: StyleProp<TextStyle>;
   children: ReactNode;
 }): ReactNode {
   const c = useTheme();
-  const fontSize = SIZES[size];
-  const display = fontSize > 20;
   return (
     <Text
       numberOfLines={lines}
       selectable={selectable}
       style={[
-        { color: c[tone], fontSize, lineHeight: Math.round(fontSize * (display ? 1.35 : 1.55)) },
-        display && styles.display,
+        { color: c[tone], fontSize: SIZES[size], lineHeight: prose ? PROSE : LINES[size] },
+        size === "title" && styles.display,
         medium && styles.medium,
         bold && styles.bold,
         mono && styles.mono,
@@ -75,6 +72,7 @@ export function Press({
   expanded,
   busy,
   slop,
+  flat,
   children,
 }: {
   onPress?: () => void;
@@ -86,11 +84,13 @@ export function Press({
   busy?: boolean;
   /** Takes touches this far outside what is drawn. */
   slop?: number;
+  /** Stays its size, for rows that touch each other. */
+  flat?: boolean;
   children: ReactNode | ((pressed: boolean) => ReactNode);
 }): ReactNode {
   const scale = useRef(new Animated.Value(1)).current;
   const to = (toValue: number) => {
-    if (!isReduced()) {
+    if (!isReduced() && !flat) {
       Animated.spring(scale, {
         toValue,
         speed: 40,
@@ -99,27 +99,30 @@ export function Press({
       }).start();
     }
   };
-  return (
-    <Animated.View style={[style, { transform: [{ scale }] }]}>
-      <Pressable
-        accessibilityRole={onPress ? "button" : undefined}
-        accessibilityLabel={label}
-        accessibilityState={{
-          disabled: Boolean(disabled || busy),
-          selected: Boolean(selected),
-          expanded,
-          busy: Boolean(busy),
-        }}
-        disabled={disabled || busy || !onPress}
-        hitSlop={slop}
-        onPress={onPress}
-        onPressIn={() => to(0.97)}
-        onPressOut={() => to(1)}
-      >
-        {({ pressed }) => (typeof children === "function" ? children(pressed) : children)}
-      </Pressable>
-    </Animated.View>
+  const area = (
+    <Pressable
+      accessibilityRole={onPress ? "button" : undefined}
+      accessibilityLabel={label}
+      accessibilityState={{
+        disabled: Boolean(disabled || busy),
+        selected: Boolean(selected),
+        expanded,
+        busy: Boolean(busy),
+      }}
+      disabled={disabled || busy || !onPress}
+      hitSlop={slop}
+      // A row that is only scrolled past does not light up.
+      unstable_pressDelay={flat ? 60 : 0}
+      onPress={onPress}
+      onPressIn={() => to(0.97)}
+      onPressOut={() => to(1)}
+    >
+      {({ pressed }) => (typeof children === "function" ? children(pressed) : children)}
+    </Pressable>
   );
+  // Long lists are made of flat ones.
+  if (flat) return style ? <View style={style}>{area}</View> : area;
+  return <Animated.View style={[style, { transform: [{ scale }] }]}>{area}</Animated.View>;
 }
 
 /** `soft`: the next step towards the primary action, not the action itself. */
@@ -133,9 +136,9 @@ function buttonLook(kind: ButtonKind, c: Theme) {
     case "soft":
       return { bg: c.brandTint, down: c.brandBorder, ink: c.brandInk, line: c.brandBorder };
     case "danger":
-      return { bg: c.card, down: c.pill, ink: c.danger, line: c.line };
+      return { bg: c.card, down: c.held, ink: c.danger, line: null };
     case "plain":
-      return { bg: c.card, down: c.pill, ink: c.inkSoft, line: c.line };
+      return { bg: c.card, down: c.held, ink: c.ink, line: null };
   }
 }
 
@@ -171,7 +174,8 @@ export function Button({
             compact && styles.compact,
             { backgroundColor: pressed ? look.down : look.bg, opacity: disabled && !busy ? 0.45 : 1 },
             look.line !== null && { borderWidth: 1, borderColor: look.line },
-            kind === "primary" && { boxShadow: `0px 1px 3px ${c.brandRing}` },
+            kind === "primary" && !disabled && { boxShadow: `0px 6px 18px ${c.brandRing}` },
+            (kind === "plain" || kind === "danger") && { boxShadow: c.cardShadow },
           ]}
         >
           {busy ? (
@@ -307,7 +311,7 @@ export function ItemCard({
           style={[
             styles.card,
             styles.item,
-            { backgroundColor: pressed ? c.pill : c.card, boxShadow: c.cardShadow },
+            { backgroundColor: pressed ? c.held : c.card, boxShadow: c.cardShadow },
           ]}
         >
           {selected && (
@@ -327,61 +331,6 @@ export function ItemCard({
   );
 }
 
-/** Fades what scrolls beneath into `color`; transparent at the top. */
-export function Fade({ height, color }: { height: number; color: string }): ReactNode {
-  return (
-    <Svg width="100%" height={height} preserveAspectRatio="none">
-      <Defs>
-        <LinearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
-          <Stop offset="0" stopColor={color} stopOpacity="0" />
-          <Stop offset="1" stopColor={color} stopOpacity="1" />
-        </LinearGradient>
-      </Defs>
-      <Rect width="100%" height={height} fill="url(#fade)" />
-    </Svg>
-  );
-}
-
-const FADE = 26;
-/** Keeps its last content while it slides away. */
-function Footer({ children, onHeight }: { children: ReactNode; onHeight: (h: number) => void }) {
-  const c = useTheme();
-  const insets = useSafeAreaInsets();
-  const shown = Boolean(children);
-  const offset = useRef(new Animated.Value(shown ? 0 : 1)).current;
-  const [kept, setKept] = useState<ReactNode>(children);
-  if (shown && kept !== children) setKept(children);
-  useEffect(() => {
-    Animated.timing(offset, {
-      toValue: shown ? 0 : 1,
-      duration: isReduced() ? 0 : 320,
-      easing: EASE,
-      useNativeDriver: true,
-    }).start(({ finished }) => {
-      if (finished && !shown) {
-        setKept(null);
-        onHeight(0);
-      }
-    });
-  }, [shown, offset, onHeight]);
-  if (!kept) return null;
-  const slide = offset.interpolate({ inputRange: [0, 1], outputRange: [0, 160] });
-  return (
-    <Animated.View
-      pointerEvents={shown ? "box-none" : "none"}
-      onLayout={(e) => onHeight(e.nativeEvent.layout.height)}
-      style={[styles.footer, { transform: [{ translateY: slide }] }]}
-    >
-      <View pointerEvents="none">
-        <Fade height={FADE} color={c.shell} />
-      </View>
-      <View style={[styles.footerBody, { backgroundColor: c.shell, paddingBottom: insets.bottom + 14 }]}>
-        {shown ? children : kept}
-      </View>
-    </Animated.View>
-  );
-}
-
 export function IconButton({
   name,
   label,
@@ -393,172 +342,76 @@ export function IconButton({
 }): ReactNode {
   const c = useTheme();
   return (
-    <Press onPress={onPress} label={label}>
+    <Press onPress={onPress} label={label} slop={5}>
       {(pressed) => (
-        <View style={[styles.back, { backgroundColor: pressed ? c.pill : "transparent" }]}>
-          <Icon name={name} size={name === "back" ? 26 : 22} color={c.ink} />
+        <View style={[styles.round, { backgroundColor: pressed ? c.held : c.card, boxShadow: c.cardShadow }]}>
+          <Icon name={name} size={name === "back" ? 23 : 20} color={c.ink} />
         </View>
       )}
     </Press>
   );
 }
 
-export function Header({
-  title,
-  large,
-  below,
-  onBack,
-  right,
-}: {
-  title?: string;
-  large?: boolean;
-  /** A small line under the title. */
-  below?: ReactNode;
-  onBack?: () => void;
-  right?: ReactNode;
-}): ReactNode {
-  return (
-    <View style={styles.header}>
-      {onBack && <IconButton name="back" label={t.common.back} onPress={onBack} />}
-      <View style={[styles.fill, !onBack && styles.headerPad]}>
-        {title && (
-          <Txt size={large ? "large" : "heading"} bold lines={1}>
-            {title}
-          </Txt>
-        )}
-        {below}
-      </View>
-      {right}
-    </View>
-  );
-}
-
-/** One screen: a header, scrolling content and optional actions that float over its end. */
-export function Screen({
-  title,
-  large,
-  below,
-  onBack,
-  right,
-  footer,
-  onRefresh,
-  refreshing,
-  scrollRef,
-  children,
-}: {
-  title?: string;
-  large?: boolean;
-  /** Under the title, or in its place. */
-  below?: ReactNode;
-  onBack?: () => void;
-  right?: ReactNode;
-  footer?: ReactNode;
-  onRefresh?: () => void;
-  refreshing?: boolean;
-  scrollRef?: Ref<ScrollViewInstance>;
-  children: ReactNode;
-}): ReactNode {
-  const c = useTheme();
-  const insets = useSafeAreaInsets();
-  const [footerHeight, setFooterHeight] = useState(0);
-  return (
-    <View style={[styles.fill, { backgroundColor: c.shell, paddingTop: insets.top }]}>
-      <Header title={title} large={large} below={below} onBack={onBack} right={right} />
-      <ScrollView
-        ref={scrollRef}
-        style={styles.fill}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.content, { paddingBottom: Math.max(footerHeight, insets.bottom) + 20 }]}
-        refreshControl={
-          onRefresh && (
-            <RefreshControl
-              refreshing={Boolean(refreshing)}
-              onRefresh={onRefresh}
-              colors={[c.brand]}
-              progressBackgroundColor={c.card}
-            />
-          )
-        }
-      >
-        {children}
-      </ScrollView>
-      <Footer onHeight={setFooterHeight}>{footer}</Footer>
-    </View>
-  );
-}
+/** The corners of a card. */
+export const RADIUS = 18;
 
 export const styles = StyleSheet.create({
   fill: { flex: 1 },
   shrink: { flexShrink: 1, flexGrow: 1 },
   medium: { fontWeight: "500" },
   bold: { fontWeight: "600" },
-  display: { letterSpacing: -0.4 },
+  display: { letterSpacing: -0.5 },
   digits: { fontVariant: ["tabular-nums"] },
-  mono: { fontFamily: "monospace", fontSize: 13, lineHeight: 20 },
-  center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 32, gap: 22 },
+  mono: { fontFamily: "monospace", fontSize: 13, lineHeight: 19 },
+  center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 32, gap: 18 },
   centerText: { textAlign: "center" },
   line: { flexDirection: "row", alignItems: "center", gap: 8 },
-  wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8, rowGap: 2 },
-  header: { flexDirection: "row", alignItems: "center", minHeight: 56, paddingRight: 8, paddingLeft: 4 },
-  headerPad: { paddingLeft: 16 },
-  back: { width: 48, height: 48, borderRadius: 24, alignItems: "center", justifyContent: "center" },
-  content: {
-    paddingHorizontal: 16,
-    paddingTop: 4,
-    gap: 14,
-    width: "100%",
-    maxWidth: 720,
-    alignSelf: "center",
-  },
-  footer: { position: "absolute", left: 0, right: 0, bottom: 0 },
-  footerBody: {
-    paddingHorizontal: 16,
-    paddingTop: 4,
-    gap: 10,
-    width: "100%",
-    maxWidth: 720,
-    alignSelf: "center",
-  },
+  wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 7, rowGap: 0 },
+  /** A round button that floats on the page. */
+  round: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
+  /** One readable column, also on a wide screen. */
+  column: { width: "100%", maxWidth: 720, alignSelf: "center" },
   button: {
-    minHeight: 50,
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    minHeight: 48,
+    borderRadius: 24,
+    paddingHorizontal: 20,
+    paddingVertical: 8,
     alignItems: "center",
     justifyContent: "center",
   },
-  compact: { minHeight: 40, paddingHorizontal: 18, paddingVertical: 8 },
+  compact: { minHeight: 36, paddingHorizontal: 16, paddingVertical: 6 },
   compactText: { fontSize: 15 },
-  buttonText: { fontSize: 16, fontWeight: "600", textAlign: "center" },
+  buttonText: { fontSize: 17, fontWeight: "600", textAlign: "center" },
   link: { minHeight: 32, justifyContent: "center" },
-  label: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 4, minHeight: 28 },
+  label: { flexDirection: "row", alignItems: "center", gap: 7, paddingHorizontal: 4, minHeight: 20 },
   note: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    borderRadius: 12,
+    borderRadius: 16,
+    borderCurve: "continuous",
     paddingHorizontal: 14,
     paddingVertical: 10,
   },
-  section: { gap: 6, paddingHorizontal: 4, marginTop: 8 },
-  card: { borderRadius: 12 },
-  clip: { borderRadius: 12, overflow: "hidden" },
+  section: { gap: 5, paddingHorizontal: 4, marginTop: 6 },
+  card: { borderRadius: RADIUS, borderCurve: "continuous" },
+  clip: { borderRadius: RADIUS, borderCurve: "continuous", overflow: "hidden" },
   item: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    minHeight: 64,
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    minHeight: 58,
   },
   /** The text of an `ItemCard`. */
-  itemBody: { flex: 1, gap: 3 },
+  itemBody: { flex: 1, gap: 1 },
   /** A screen's title and the line below it. */
   titleBlock: { gap: 4, paddingHorizontal: 4 },
   stack: { gap: 8 },
   /** Lines loose text up with the text of titles and sections. */
   inset: { paddingHorizontal: 4 },
   loading: { marginTop: 48 },
-  pad: { padding: 16, gap: 14 },
-  row: { paddingHorizontal: 16, paddingVertical: 12, minHeight: 56, justifyContent: "center", gap: 2 },
+  pad: { padding: 14, gap: 10 },
+  row: { paddingHorizontal: 14, paddingVertical: 9, minHeight: 46, justifyContent: "center", gap: 1 },
 });

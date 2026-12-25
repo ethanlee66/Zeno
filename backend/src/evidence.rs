@@ -32,7 +32,6 @@ const OWNER_CHANNELS: &[&str] = &["desktop", "feishu_bot"];
 /// `runners::managed_cli::SESSIONS_DIR` / `next_input::VIA_OWNER` (not imported: this module sits below runners).
 const RUNNER_SESSIONS_DIR: &str = "state/runner_sessions";
 const VIA_OWNER: &str = "owner";
-const TEXT_MAX_CHARS: usize = 2000;
 /// End of the agent's reply kept as context of the owner's answer: conclusions and questions sit there.
 const BEFORE_MAX_CHARS: usize = 400;
 
@@ -61,11 +60,11 @@ pub struct Evidence {
     pub domain: String,
     pub direction: Direction,
     pub ts: String,
-    /// Secret-redacted raw text (clipped).
+    /// Secret-redacted raw text.
     pub text: String,
 }
 
-fn redacted(raw: &str) -> String { util::clip(util::redact_secret_patterns(raw.trim()).trim(), TEXT_MAX_CHARS) }
+fn redacted(raw: &str) -> String { util::redact_secret_patterns(raw.trim()).trim().to_string() }
 fn registry(root: &Path) -> Option<Domains> { Todos::new(root).registry().ok() }
 fn row_direction(row: &Value) -> Direction { if row["direction"] == "out" { Direction::Owner } else { Direction::Inbound } }
 fn day_of(stem: &str) -> Option<NaiveDate> { NaiveDate::parse_from_str(stem, "%Y-%m-%d").ok() }
@@ -750,5 +749,17 @@ pub(crate) mod tests {
         runner_session(r, "rs-agy-2", "work", json!({}), &[json!({"role": "assistant", "text": long}), json!({"role": "user", "text": "继续", "turn": 1, "via": "owner", "at": "2026-12-09T09:00:00+08:00"})]);
         let cut = session_turns(r, "work").pop().unwrap().before;
         assert!(cut.chars().count() == BEFORE_MAX_CHARS + 1 && cut.starts_with('…') && cut.ends_with("结尾"), "{cut}");
+    }
+
+    #[test]
+    fn resolve_preserves_long_messages_without_truncation() {
+        let root = fixture();
+        let r = root.path();
+        let body = format!("开头 {} 结尾", "字".repeat(4500));
+        util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-09.jsonl"), &[
+            json!({"id": "wx3:long1", "domain": "work", "direction": "in", "timestamp": "2026-12-09T13:17:00+08:00", "content": body}),
+        ]).unwrap();
+        let ev = resolve(r, "wx3:long1").unwrap();
+        assert_eq!(ev.text, body);
     }
 }

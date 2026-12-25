@@ -120,7 +120,7 @@ export function DetailPane(p: DetailPaneProps) {
             </Tooltip>
           </div>
         )}
-        <div ref={p.detailRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7">
+        <div ref={p.detailRef} tabIndex={-1} className="relative min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7">
           <div className="mx-auto flex max-w-[680px] flex-col items-center justify-center gap-2 py-24 text-center">
             <ListChecks className="h-5 w-5 text-stone-300" />
             <p className="text-xs text-stone-400">{td.emptySelection}</p>

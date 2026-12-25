@@ -21,6 +21,7 @@ import {
   type SelectOption,
 } from "../ui";
 import { ZenoLogo } from "../ZenoLogo";
+import { HtmlViews } from "../html-view/HtmlViews";
 import { AgentProcessPanel } from "./AgentProcessPanel";
 import { BubbleFile, BubbleThumb } from "./AskComposerParts";
 import { imageAttachments } from "./chatAttachments";
@@ -236,6 +237,8 @@ export interface MessageCtx {
   domLabel: (id?: string) => string | undefined;
   domainShort: (id: string) => string | undefined;
   runPrompt: (prompt: string) => void;
+  /** Puts an answer picked on a shown page into the message box. */
+  draftReply: (text: string) => void;
   /** Sends the owner's message of the latest (failed) reply again. */
   retryLast: () => void;
   decidePermission: (requestId: string, decision: ChatPermissionDecision) => Promise<void>;
@@ -483,6 +486,7 @@ function MessageBody({ m, latest, replyText, streaming, canRetry, groupGoal, isC
         {!!m.permissions?.length && (
           <div className="space-y-2">{m.permissions.map((p) => <PermissionCard key={p.request_id} permission={p} onDecide={(id, d) => void ctx.decidePermission(id, d)} />)}</div>
         )}
+        <HtmlViews toolCalls={m.toolCalls} sessionId={ctx.sessionId()} onReply={ctx.draftReply} />
         {m.steers?.length ? <ReplyBody body={body} steers={m.steers} running={running} onMsgId={ctx.onMsgId} /> : body && (
           <div className="min-w-0">
             <MarkdownBody markdown={body} onMessageId={ctx.onMsgId} className="text-sm leading-[1.7] text-ink" />

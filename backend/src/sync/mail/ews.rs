@@ -29,7 +29,6 @@ const FORBIDDEN_ELEMENTS: &[&str] = &["ItemChanges", "SetItemField", "AppendToIt
 const FULL_FETCH_MAX: u64 = 2 * 1024 * 1024;
 const GET_BATCH: usize = 20;
 const GET_BATCH_BYTES: u64 = 16 * 1024 * 1024;
-const BODY_TEXT_MAX: usize = 64 * 1024;
 const FOLDER_PAGE: usize = 500;
 const MAX_BOUNDARY_IDS: usize = 200;
 pub const THROTTLED: &str = "EWS throttled (ErrorServerBusy)";
@@ -294,8 +293,7 @@ pub fn synth_mime(it: &Item) -> Vec<u8> {
     push("In-Reply-To", header_safe(&it.in_reply_to));
     push("References", header_safe(&it.references));
     h.push_str("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n");
-    let body: String = it.body.chars().take(BODY_TEXT_MAX).collect();
-    let b64 = B64.encode(body.as_bytes());
+    let b64 = B64.encode(it.body.as_bytes());
     let mut out = h.into_bytes();
     for chunk in b64.as_bytes().chunks(76) { out.extend_from_slice(chunk); out.extend_from_slice(b"\r\n"); }
     out
@@ -655,18 +653,19 @@ mod tests {
     }
 
     #[test]
-    fn synthesized_mime_normalizes_with_headers_and_capped_body() {
+    fn synthesized_mime_normalizes_with_headers_and_full_body() {
+        let long_tail = "x".repeat(70_000);
         let it = Item {
             kind: "Message".into(), subject: "季度报告 \"final\"".into(), from: Some(("张三, Ops".into(), "zhang@partner.example.org".into())),
             to: vec![("You".into(), "you@example.com".into())], cc: vec![("Internal Person".into(), String::new())],
             received: utc("2026-12-08T03:00:00Z"), internet_message_id: "<big@partner.example.org>".into(),
-            body: format!("Please see the attached deck.\r\n\r\nOn Mon, Someone wrote:\r\n> old\r\n{}", "x".repeat(200_000)), ..Default::default()
+            body: format!("Please see the attached deck. {long_tail}\r\n\r\nOn Mon, Someone wrote:\r\n> old\r\n"), ..Default::default()
         };
         let raw = synth_mime(&it);
-        assert!(raw.len() < 120_000);
         let me = vec!["you@example.com".to_string()];
         let r = normalize::normalize(&raw, "k", None, true, &normalize::Ctx { account: "a", folder: "Inbox", folder_is_sent: false, self_addrs: &me }).unwrap();
-        assert_eq!((r["subject"].as_str(), r["snippet"].as_str(), r["is_direct"].as_bool(), r["partial"].as_bool()), (Some("季度报告 \"final\""), Some("Please see the attached deck."), Some(true), Some(true)));
+        let expected_snippet = format!("Please see the attached deck. {long_tail}");
+        assert_eq!((r["subject"].as_str(), r["snippet"].as_str(), r["is_direct"].as_bool(), r["partial"].as_bool()), (Some("季度报告 \"final\""), Some(expected_snippet.as_str()), Some(true), Some(true)));
         assert_eq!(r["from"], json!({"name": "张三, Ops", "addr": "zhang@partner.example.org"}));
         assert_eq!(r["message_id_hash"], json!(sha256("big@partner.example.org", 12)));
         assert!(r["date"].as_str().unwrap().starts_with("2026-12-08T"));

@@ -27,18 +27,27 @@ class ZenoLinkModule : Module() {
     }
   }
 
+  private val backSwipe = BackSwipe { phase, progress -> sendEvent("back", mapOf("phase" to phase, "progress" to progress.toDouble())) }
+
   override fun definition() = ModuleDefinition {
     Name("ZenoLink")
-    Events("state", "attention", "reset", "opened", "stream")
+    Events("state", "attention", "reset", "opened", "stream", "back")
 
     OnCreate { link.listeners += listener }
     OnDestroy {
+      backSwipe.detach()
       Link.current?.let {
         it.listeners -= listener
         it.jsStopped()
       }
     }
-    OnActivityEntersForeground { link.appOpened() }
+    OnActivityEntersForeground {
+      link.appOpened()
+      appContext.currentActivity?.let {
+        backSwipe.attach(it)
+        PhoneUi.fastest(it)
+      }
+    }
 
     AsyncFunction("pair") Coroutine { uri: String, deviceName: String -> link.pair(uri, deviceName).toJs() }
     AsyncFunction("unpair") Coroutine { -> link.unpair() }
@@ -78,7 +87,11 @@ class ZenoLinkModule : Module() {
     Function("takeOpenedAttention") { link.takeOpened()?.toJs() }
     Function("getAccent") { PhoneUi.accent(context) }
     Function("rememberAccent") { accent: String -> PhoneUi.rememberAccent(context, accent) }
+    Function("getSpread") { page: String -> PhoneUi.spread(context, page) }
+    Function("rememberSpread") { page: String, spread: Boolean -> PhoneUi.rememberSpread(context, page, spread) }
     Function("haptic") { kind: String -> appContext.currentActivity?.let { PhoneUi.haptic(it, kind) } }
+    Function("followBack") { on: Boolean -> backSwipe.follow(on) }
+    Function("copyText") { text: String -> PhoneUi.copy(context, text) }
   }
 
   private fun Reply.toJs() = mapOf("status" to status, "body" to body)

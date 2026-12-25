@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    # Skip tag pushes (v*): Release workflow handles tags, and duplicate CI runs starve macOS runners.
+    branches: ["**"]
   pull_request:
 
 permissions:

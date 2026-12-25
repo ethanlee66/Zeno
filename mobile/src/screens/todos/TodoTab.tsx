@@ -1,45 +1,44 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { ActivityIndicator, StyleSheet, View } from "react-native";
-import type { LinkState } from "../../../modules/zeno-link/src/ZenoLink";
+import { useMemo, useState, type ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
+import Animated, { FadeInDown, FadeOutDown } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Bones } from "../../Bones";
 import { useNow } from "../../hooks";
 import { t } from "../../i18n";
-import { MAIN } from "../../logic/chat.ts";
-import { groupsOf, inWorkspace, liveCount, todoKey, type Todo } from "../../logic/todos.ts";
-import { animateLayout } from "../../motion";
+import { Mark } from "../../Mark";
+import { groupsOf, inWorkspace, liveCount } from "../../logic/todos.ts";
 import { routeKey, type Desk, type Route } from "../../nav";
+import { Screen } from "../../Screen";
+import { Sheet } from "../../Sheet";
 import { useTheme } from "../../theme";
-import { IconButton, Label, Link, Note, Screen, Txt, styles } from "../../ui";
+import { IconButton, Link, Note, Txt, styles } from "../../ui";
 import { useTodoState } from "../../useTodos";
-import { AskBar, CHAT, ConnectionMark } from "../home/bars";
+import { DOCK } from "../home/Dock";
 import { AddTodo } from "./AddTodo";
-import { useLimit, useNoticeLine } from "./parts";
-import { TodoRow } from "./TodoRow";
+import { useNoticeLine } from "./parts";
+import { TodoList } from "./TodoList";
 import { WorkspaceFilter, useOnly } from "./WorkspaceFilter";
 
 const HERE = "home";
 
 export function TodoTab({
   desk,
-  link,
-  tabs,
-  shown,
+  computer,
   selected,
   onOpen,
 }: {
   desk: Desk;
-  link: LinkState;
-  tabs: ReactNode;
-  shown: boolean;
+  computer: ReactNode;
   selected: string | null;
   onOpen: (r: Route) => void;
 }): ReactNode {
   const c = useTheme();
+  const insets = useSafeAreaInsets();
   const { todos, inbox, canSend } = desk;
   const { data, failed } = useTodoState(todos);
   const now = useNow(30_000);
   const only = useOnly(todos, inbox.data?.workspaces);
   const groups = useMemo(() => data && groupsOf(inWorkspace(data, only), now), [data, only, now]);
-  const { limit, more } = useLimit();
   const [adding, setAdding] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const notice = useNoticeLine(todos, HERE);
@@ -47,110 +46,105 @@ export function TodoTab({
     setRefreshing(true);
     void todos.reload().finally(() => setRefreshing(false));
   };
-  const setForm = useCallback((open: boolean) => {
-    animateLayout();
-    setAdding(open);
-  }, []);
-  const close = useCallback(() => setForm(false), [setForm]);
-
-  let left = limit;
-  const group = (label: string | null, dot: string, items: Todo[]) => {
-    const rows = items.slice(0, left);
-    left -= rows.length;
-    if (!rows.length) return null;
-    return (
-      <View>
-        {label && (
-          <Label dot={dot} count={items.length}>
-            {label}
-          </Label>
-        )}
-        {rows.map((todo) => {
-          const route: Route = { kind: "todo", id: todo.id, domain: todo.domain };
-          return (
-            <TodoRow
-              key={todoKey(todo)}
-              desk={desk}
-              todo={todo}
-              link={data?.links[todoKey(todo)]}
-              now={now}
-              at={HERE}
-              selected={selected === routeKey(route)}
-              onOpen={() => onOpen(route)}
-            />
-          );
-        })}
-      </View>
-    );
-  };
+  const close = () => setAdding(false);
   const total = groups ? liveCount(groups) : 0;
-  const ask = !adding && selected !== CHAT;
-  return (
-    <Screen
-      below={tabs}
-      right={
-        <>
-          {canSend && inbox.data && !adding && (
-            <IconButton name="plus" label={t.todos.addTitle} onPress={() => setForm(true)} />
-          )}
-          <ConnectionMark link={link} onPress={() => onOpen({ kind: "status" })} />
-        </>
-      }
-      onRefresh={refresh}
-      refreshing={refreshing}
-      footer={
-        (notice || ask) && (
-          <>
-            {notice}
-            {ask && <AskBar onPress={() => onOpen({ kind: "chat", id: MAIN })} />}
-          </>
-        )
-      }
-    >
-      {adding && inbox.data && (
-        <AddTodo
-          todos={todos}
-          workspaces={inbox.data.workspaces}
-          now={now}
-          at={HERE}
-          only={only}
-          shown={shown}
-          onClose={close}
-        />
-      )}
-      {data && inbox.data && !adding && (
-        <WorkspaceFilter todos={todos} workspaces={inbox.data.workspaces} now={now} counts />
-      )}
+  const parts = useMemo(
+    () =>
+      groups
+        ? [
+            { id: "handoff", label: t.todos.handoff, dot: c.amberDot, items: groups.handoff },
+            { id: "running", label: t.todos.running, dot: c.ai, items: groups.running },
+            { id: "open", label: total > groups.open.length ? t.todos.open : null, dot: c.inkMuted, items: groups.open },
+          ]
+        : [],
+    [groups, total, c],
+  );
+  const head = (
+    <>
       {failed && (
         <Note tone="amber" action={<Link label={t.common.retry} onPress={() => void todos.reload()} />}>
           {data ? t.common.stale : t.common.loadFailed}
         </Note>
       )}
-      {!groups && !failed && <ActivityIndicator color={c.brand} style={styles.loading} />}
-      {groups && (
-        <>
-          {total === 0 && (
-            <Txt tone="inkMuted" style={[styles.centerText, styles.loading]}>
-              {t.todos.empty}
-            </Txt>
-          )}
-          {group(t.todos.handoff, c.amberDot, groups.handoff)}
-          {group(t.todos.running, c.ai, groups.running)}
-          {group(total > groups.open.length ? t.todos.open : null, c.inkMuted, groups.open)}
-          {total > limit && <Link label={t.todos.more} onPress={more} />}
-          <View style={[styles.line, styles.inset, local.rest]}>
-            {groups.snoozed.length > 0 && (
-              <Link
-                label={`${t.todos.snoozed} ${groups.snoozed.length}`}
-                onPress={() => onOpen({ kind: "todoList", which: "snoozed" })}
-              />
-            )}
-            <Link label={t.todos.done} onPress={() => onOpen({ kind: "todoList", which: "done" })} />
-          </View>
-        </>
+      {!groups && !failed && <Bones rows={6} />}
+      {groups && total === 0 && (
+        <View style={local.empty}>
+          <Mark size={104} happy />
+          <Txt size="heading" medium tone="inkSoft">
+            {t.todos.empty}
+          </Txt>
+        </View>
       )}
-    </Screen>
+    </>
+  );
+  const rest = groups && (
+    <View style={[styles.line, local.rest]}>
+      {groups.snoozed.length > 0 && (
+        <Link
+          label={`${t.todos.snoozed} ${groups.snoozed.length}`}
+          onPress={() => onOpen({ kind: "todoList", which: "snoozed" })}
+        />
+      )}
+      <Link label={t.todos.done} onPress={() => onOpen({ kind: "todoList", which: "done" })} />
+    </View>
+  );
+  return (
+    <>
+      <Screen
+        left={
+          data && inbox.data ? (
+            <WorkspaceFilter todos={todos} workspaces={inbox.data.workspaces} now={now} counts bar />
+          ) : null
+        }
+        right={
+          <>
+            {canSend && inbox.data && (
+              <IconButton name="plus" label={t.todos.addTitle} onPress={() => setAdding(true)} />
+            )}
+            {computer}
+          </>
+        }
+        onRefresh={refresh}
+        refreshing={refreshing}
+        bottom={DOCK}
+        body={(bits) => (
+          <TodoList
+            bits={bits}
+            top={head}
+            end={rest}
+            parts={parts}
+            data={data}
+            todos={todos}
+            inbox={inbox.data}
+            canSend={canSend}
+            now={now}
+            at={HERE}
+            pushes
+            isSelected={(todo) => selected === routeKey({ kind: "todo", id: todo.id, domain: todo.domain })}
+            onOpen={(todo) => onOpen({ kind: "todo", id: todo.id, domain: todo.domain })}
+          />
+        )}
+      />
+      {notice && (
+        <Animated.View
+          entering={FadeInDown.duration(220)}
+          exiting={FadeOutDown.duration(180)}
+          style={[local.notice, { bottom: Math.max(insets.bottom, 10) + DOCK - 4 }]}
+        >
+          {notice}
+        </Animated.View>
+      )}
+      {inbox.data && (
+        <Sheet open={adding} onClose={close} title={t.todos.addTitle}>
+          <AddTodo todos={todos} workspaces={inbox.data.workspaces} now={now} at={HERE} only={only} onDone={close} />
+        </Sheet>
+      )}
+    </>
   );
 }
 
-const local = StyleSheet.create({ rest: { gap: 24, minHeight: 44 } });
+const local = StyleSheet.create({
+  rest: { gap: 20, minHeight: 44, paddingHorizontal: 4 },
+  empty: { alignItems: "center", gap: 20, paddingTop: 120, paddingBottom: 40 },
+  notice: { position: "absolute", left: 16, right: 16, alignSelf: "center" },
+});

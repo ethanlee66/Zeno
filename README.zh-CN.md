@@ -94,7 +94,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>📱 可选远程访问与安卓伴侣 App</h3>
-      <p>默认关闭的独立本地监听端口（<code>127.0.0.1:3723</code>），配合 Tailscale Serve 等私有网络实现 HTTPS 访问——无云端账号、无中转服务器。在<strong>设置 → 远程访问</strong>用 10 分钟一次性二维码配对手机，支持分级权限（<code>read</code> / <code>operate</code> / <code>approve</code>）、基于内容哈希的审批防篡改、随时撤销与审计日志。自编译原生安卓端（<code>mobile/</code>）支持指纹锁、后台 SSE 提醒、带附件的问 Zeno 对话、实时任务跟进与方案确认、待办管理、折叠屏双栏与控制台强调色同步（见<a href="docs/design/remote-access.md">设计文档</a>）。</p>
+      <p>默认关闭的独立本地监听端口（<code>127.0.0.1:3723</code>），配合 Tailscale Serve 等私有网络实现 HTTPS 访问——无云端账号、无中转服务器。在<strong>设置 → 远程访问</strong>用 10 分钟一次性二维码配对手机，支持分级权限（<code>read</code> / <code>operate</code> / <code>approve</code>）、基于内容哈希的审批防篡改、随时撤销与审计日志。原生安卓端（<code>mobile/</code>，可在 Releases 直接下载预编译 APK 或本地自编译）支持指纹锁、后台 SSE 提醒、带附件的问 Zeno 对话、实时任务跟进与方案确认、待办管理、折叠屏双栏与控制台强调色同步（见<a href="docs/design/remote-access.md">设计文档</a>）。</p>
     </td>
   </tr>
   <tr>
@@ -109,7 +109,7 @@
   </tr>
 </table>
 
-> **平台支持：** **macOS**（`arm64` Electron 托盘桌面端、钥匙串、Apple 日历、PDFKit）、**Windows**（`x64` NSIS 安装包与独立 `.zip`、Windows 凭据管理器、内置 PDF 文本提取，无 Apple 日历）、**Linux**（`x64` 实验性 `AppImage` / `.deb` 与独立 `.tar.gz`，Token 走环境变量，PDF 支持 `pdftotext` / 内置提取，无 Apple 日历），以及 **Android**（位于 `mobile/` 的可选自编译伴侣 APK，通过 Tailscale Serve 等私网连接远程端口）。
+> **平台支持：** **macOS**（`arm64` Apple Silicon 与 `x64` Intel 托盘桌面端、钥匙串、Apple 日历、PDFKit）、**Windows**（`x64` NSIS 安装包与独立 `.zip`、Windows 凭据管理器、内置 PDF 文本提取，无 Apple 日历）、**Linux**（`x64` 实验性 `AppImage` / `.deb` 与独立 `.tar.gz`，Token 走环境变量，PDF 支持 `pdftotext` / 内置提取，无 Apple 日历），以及 **Android 13+**（`arm64-v8a` 伴侣 APK，可从 GitHub Releases 直接下载或由 `mobile/` 自编译，通过 Tailscale Serve 等私网连接远程端口）。
 
 ---
 
@@ -119,13 +119,14 @@
 
 从 **[GitHub Releases](../../releases)** 页面下载对应平台的预编译包——不需要拉源码，也无需安装 Rust 或 Node.js：
 
-- **macOS Apple Silicon（`arm64`）**：下载 `Zeno-*-mac-arm64.dmg`，将 `Zeno.app` 拖入「应用程序」。因当前版本使用 ad-hoc 自签名（无 Apple 开发者证书与公证），首次打开前请在终端执行一次：
+- **macOS（`arm64` Apple Silicon / `x64` Intel）**：下载 `Zeno-*-mac-arm64.dmg`（Apple Silicon）或 `Zeno-*-mac-x64.dmg`（Intel），将 `Zeno.app` 拖入「应用程序」。因当前版本使用 ad-hoc 自签名（无 Apple 开发者证书与公证），首次打开前请在终端执行一次：
   ```bash
   xattr -cr /Applications/Zeno.app
   ```
 - **Windows（`x64`）**：下载 `Zeno-*-win-x64.exe`（未签名 NSIS 安装包，首次安装若 SmartScreen 拦截请点「更多信息 → 仍要运行」），或下载 `zeno-*-win32-x64.zip`（CLI + Web 控制台）。
 - **Linux（`x64`）**：下载 `Zeno-*-linux-*.AppImage` / `.deb`（实验性桌面端），或下载 `zeno-*-linux-x64.tar.gz`（CLI + Web 控制台）。
-- **命令行 + Web 压缩包**（`darwin-arm64` / `linux-x64` / `win32-x64`）：
+- **Android 13+（`arm64-v8a`）**：下载 `Zeno-*-android-arm64.apk`（使用独立开源发布密钥签名的伴侣 App，配合**设置 → 远程访问**与 Tailscale Serve 扫码配对）；也可按下方说明用本机密钥自行编译签名。
+- **命令行 + Web 压缩包**（`darwin-arm64` / `darwin-x64` / `linux-x64` / `win32-x64`）：
   ```bash
   # macOS / Linux
   tar -xzf zeno-*.tar.gz && cd zeno-*
@@ -186,9 +187,9 @@ $env:ZENO_ROOT = "$HOME\ZenoData"
 </details>
 
 <details>
-<summary><strong>展开查看：安卓伴侣 App（可选，自行构建安装）</strong></summary>
+<summary><strong>展开查看：安卓伴侣 App（可选，本机自签构建）</strong></summary>
 
-`mobile/` 中的原生安卓客户端由你自己签名编译安装（不上架、无云端账号）。环境要求：**JDK 17**、**Android SDK**（`ANDROID_HOME`）、**Node.js ≥ 22.19** 与 **pnpm**。
+如果希望使用你自己的本地密钥签名（而非直接安装 GitHub Releases 预编译 APK），可按以下方式从 `mobile/` 自行编译。环境要求：**JDK 17**、**Android SDK**（`ANDROID_HOME`）、**Node.js ≥ 22.19** 与 **pnpm**。
 
 ```bash
 ./mobile/scripts/build-apk.sh      # 使用本机自建密钥签名生成 mobile/dist/zeno.apk

@@ -217,7 +217,7 @@ fn format_mail_line(loc: Locale, m: &IndexedMsg) -> String {
 /// One external-item line, defused like mail.
 fn format_item_line(m: &IndexedMsg) -> String {
     use crate::untrusted::{line, line_full};
-    format!("#{}|{}|{}|{}:{}", m.index, line(&m.channel, 20), m.chat_name, m.sender, line_full(&util::clip(&m.content, 1200)))
+    format!("#{}|{}|{}|{}:{}", m.index, line(&m.channel, 20), m.chat_name, m.sender, line_full(&m.content))
 }
 
 fn format_indexed_line(loc: Locale, m: &IndexedMsg) -> String {

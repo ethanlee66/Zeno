@@ -2,6 +2,8 @@ import { requireNativeModule, type EventSubscription } from "expo";
 
 /** The phone's link to one Zeno computer. The device token stays in native code: nothing here ever returns it. */
 
+/** Pages that can take the whole unfolded screen: conversations and to-dos. */
+export type SpreadPage = "talk" | "todo";
 export type Scope = "read" | "operate" | "approve";
 
 /**
@@ -84,6 +86,15 @@ export type StreamEvent =
       body: string | null;
     };
 
+/** `step`: one more position passed. `edge`: letting go now does something. `hold`: a long press took hold. */
+export type Haptic = "tick" | "success" | "failure" | "step" | "edge" | "hold";
+
+/** The phone's back gesture while the finger is down. `commit`: let go, the press follows. `progress`: 0 to 1. */
+export interface BackEvent {
+  phase: "start" | "move" | "cancel" | "commit";
+  progress: number;
+}
+
 /** `code` of a rejected `pair`, `request`, `upload` or one of the file functions. */
 export type LinkErrorCode =
   "bad_code" | "pairing_invalid" | "rate_limited" | "unreachable" | "timeout" | "not_paired" | "failed";
@@ -138,12 +149,19 @@ interface NativeLink {
   /** The computer's accent colour as last seen, null before the first connection. */
   getAccent(): string | null;
   rememberAccent(accent: string): void;
-  haptic(kind: "tick" | "success" | "failure"): void;
+  /** Whether these pages take the whole unfolded screen. */
+  getSpread(page: SpreadPage): boolean;
+  rememberSpread(page: SpreadPage, spread: boolean): void;
+  haptic(kind: Haptic): void;
+  /** Reports the phone's back gesture as `back` events while it is on. The press itself still arrives as usual. */
+  followBack(on: boolean): void;
+  copyText(text: string): void;
   addListener(event: "state", cb: (state: LinkState) => void): EventSubscription;
   addListener(event: "attention", cb: (attention: Attention) => void): EventSubscription;
   addListener(event: "reset", cb: (nothing: object) => void): EventSubscription;
   addListener(event: "opened", cb: (nothing: object) => void): EventSubscription;
   addListener(event: "stream", cb: (event: StreamEvent) => void): EventSubscription;
+  addListener(event: "back", cb: (event: BackEvent) => void): EventSubscription;
 }
 
 const native = requireNativeModule<NativeLink>("ZenoLink");

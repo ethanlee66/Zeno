@@ -381,7 +381,7 @@ pub fn normalize_callback(raw: &Value) -> Option<Value> {
         } else {
             format!("wecom:msg:{}", util::sha256(util::spaced_json(body, true), 16))
         };
-        let content: String = extract_content(body).chars().take(2000).collect();
+        let content = extract_content(body);
         let source_tag = if is_group { "at_me" } else { "p2p" };
         Some(json!({
             "id": id,
@@ -534,5 +534,13 @@ mod tests {
         assert_eq!((&evt["id"], &evt["source_tag"], &evt["event_type"]), (&json!("wecom:evt:req_3"), &json!("event"), &json!("enter_chat")));
 
         assert!(normalize_callback(&json!({"cmd": "pong"})).is_none());
+
+        let long_body = "长文本验证ABC123_".repeat(320); // > 4000 chars
+        let long_msg = normalize_callback(&json!({
+            "cmd": "aibot_msg_callback",
+            "headers": {"req_id": "req_long"},
+            "body": {"msgid": "m_long", "chattype": "single", "from": {"userid": "lisi"}, "msgtype": "text", "text": {"content": long_body}}
+        })).unwrap();
+        assert_eq!(long_msg["content"].as_str(), Some(long_body.as_str()));
     }
 }

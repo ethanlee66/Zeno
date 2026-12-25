@@ -238,6 +238,9 @@ export const parseAccent = (raw: unknown): Accent | null => {
 };
 
 export const isPending = (c: Card): boolean => c.status === "pending_approval";
+const HAS_SESSION: readonly string[] = ["executing", "executed", "failed"];
+/** Started, so there is a conversation to show. */
+export const hasTalk = (c: Card): boolean => c.started && HAS_SESSION.includes(c.status);
 export const isWaiting = (c: Card): boolean => isPending(c) && !c.queued;
 export const groupCards = (g: Group): Card[] => (g.review ? [...g.children, g.review] : g.children);
 

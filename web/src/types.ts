@@ -346,6 +346,9 @@ export interface ChatToolRecord {
   summary?: string; arguments?: Record<string, unknown>;
   order?: number; at?: string; duration_ms?: number;
 }
+/** Finds the page of one `zeno_show_html` call by where and when it was made. */
+export interface HtmlViewQuery { session: string; title: string; at?: string; duration_ms?: number; }
+export interface HtmlViewPage { id: string; title: string; height: number; html: string; }
 export interface ChatThoughtRecord { id: string; text: string; order?: number; at?: string; }
 export interface DomainRepo { name: string; path: string; exists: boolean; is_git: boolean; default_branch?: string | null; keywords: string[]; cnb_repo?: string | null; source: string; }
 

@@ -260,6 +260,7 @@ impl Api {
                 crate::proposals::session_events_api(&self.root, q.get("domain"), q.get("id"), after_seq, limit)
             }
             "/api/runners" => crate::runners::registry::get_api(&self.root),
+            "/api/html_view" => crate::html_views::find_api(&self.root, q.get("session"), q.get("title"), q.get("at"), q.get("duration_ms").trim().parse().ok()),
             "/api/runners/models" => crate::runners::models_api(&self.root, q.opt("runner")),
             "/api/projects/inspect" => Ok(crate::projects::inspect_dir_api(q.get("path"))),
             "/api/sessions/next_stats" => crate::next_input::stats_api(&self.root),

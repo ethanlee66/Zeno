@@ -1,22 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Keyboard, StyleSheet, TextInput, View } from "react-native";
+import { useRef, type ReactNode } from "react";
+import { ActivityIndicator, StyleSheet, TextInput, View } from "react-native";
+import Animated, { FadeIn, ZoomIn } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { t } from "../../i18n";
 import { Icon } from "../../Icons";
 import { useTheme } from "../../theme";
 import { Press, Txt, styles } from "../../ui";
-
-function useKeyboardShown(): boolean {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    const subs = [
-      Keyboard.addListener("keyboardDidShow", () => setShown(true)),
-      Keyboard.addListener("keyboardDidHide", () => setShown(false)),
-    ];
-    return () => subs.forEach((s) => s.remove());
-  }, []);
-  return shown;
-}
 
 const STOP_AFTER_MS = 800;
 
@@ -62,7 +51,6 @@ export function Composer({
 }): ReactNode {
   const c = useTheme();
   const insets = useSafeAreaInsets();
-  const keyboard = useKeyboardShown();
   const filled = Boolean(text.trim()) || ready === true;
   const stops = running && !filled && onStop !== undefined;
   const idle = !stops && (!filled || held === true);
@@ -76,16 +64,19 @@ export function Composer({
   const stop = () => {
     if (Date.now() - sentAt.current > STOP_AFTER_MS) onStop?.();
   };
-  const face = idle ? c.pill : c.brand;
+  const face = idle ? c.well : c.brand;
+  let sign = "send";
+  if (busy) sign = "busy";
+  else if (stops) sign = "stop";
   return (
-    <View style={[local.outer, { paddingBottom: keyboard ? 10 : insets.bottom + 10 }]}>
+    <View style={[local.outer, { paddingBottom: insets.bottom + 6 }]}>
       {children}
       {blocked ? (
         <Txt tone="inkMuted" style={styles.centerText}>
           {blocked}
         </Txt>
       ) : (
-        <View style={[local.box, { backgroundColor: c.card, boxShadow: c.cardShadow }]}>
+        <View style={[local.box, { backgroundColor: c.float, borderColor: c.floatLine, boxShadow: c.floatShadow }]}>
           {inside}
           <View style={[local.line, !left && local.lineAlone]}>
             {left}
@@ -108,9 +99,11 @@ export function Composer({
             >
               {(pressed) => (
                 <View style={[local.button, { backgroundColor: pressed ? c.brandPressed : face }]}>
-                  {busy && <ActivityIndicator size="small" color={c.onBrand} />}
-                  {!busy && stops && <View style={[local.stop, { backgroundColor: c.onBrand }]} />}
-                  {!busy && !stops && <Icon name="send" size={20} color={idle ? c.inkMuted : c.onBrand} />}
+                  <Animated.View key={sign} entering={sign === "send" ? FadeIn.duration(120) : ZoomIn.duration(160)}>
+                    {busy && <ActivityIndicator size="small" color={c.onBrand} />}
+                    {!busy && stops && <View style={[local.stop, { backgroundColor: c.onBrand }]} />}
+                    {!busy && !stops && <Icon name="send" size={21} color={idle ? c.inkMuted : c.onBrand} />}
+                  </Animated.View>
                 </View>
               )}
             </Press>
@@ -122,11 +115,11 @@ export function Composer({
 }
 
 const local = StyleSheet.create({
-  outer: { paddingHorizontal: 12, paddingTop: 6, gap: 8, width: "100%", maxWidth: 720, alignSelf: "center" },
-  box: { borderRadius: 24, padding: 5 },
+  outer: { paddingHorizontal: 12, paddingTop: 10, gap: 8 },
+  box: { borderRadius: 24, borderWidth: StyleSheet.hairlineWidth, padding: 5 },
   line: { flexDirection: "row", alignItems: "flex-end" },
-  lineAlone: { paddingLeft: 11 },
-  input: { flex: 1, minHeight: 38, maxHeight: 140, paddingVertical: 8, fontSize: 16, lineHeight: 22 },
+  lineAlone: { paddingLeft: 12 },
+  input: { flex: 1, minHeight: 38, maxHeight: 150, paddingVertical: 7, fontSize: 16, lineHeight: 23 },
   button: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
-  stop: { width: 12, height: 12, borderRadius: 3 },
+  stop: { width: 13, height: 13, borderRadius: 3.5 },
 });

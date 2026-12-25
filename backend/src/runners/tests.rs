@@ -1121,3 +1121,17 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
     assert_eq!(cx_out["ok"], true, "{cx_out}");
     assert_eq!(fs::read_to_string(&codex_env_out).unwrap(), "work|todo_ade");
 }
+
+#[test]
+fn progress_step_lists_are_recorded_whole() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rec = events::SessionEventRecorder::new(tmp.path(), "rs-plan", 1, "agy", &tmp.path().join("out.log"));
+    let steps: Vec<_> = (0..30).map(|i| json!({"status": "pending", "title": format!("Step {i} of a long plan")})).collect();
+    rec.emit_tool_start("s1", "update_steps", json!({"steps": steps, "other": steps}));
+
+    let evs = events::read_events(tmp.path(), "rs-plan", 0, 10);
+    let args = evs[0].arguments.as_ref().unwrap();
+    let kept: Vec<serde_json::Value> = serde_json::from_str(args["steps"].as_str().unwrap()).unwrap();
+    assert_eq!(kept, steps);
+    assert!(args["other"].as_str().unwrap().chars().count() <= 600);
+}

@@ -235,7 +235,7 @@ fn policy_filters_apply_before_anything_is_written() {
     assert_eq!((res["status"].as_str(), f.ids()), (Some("ok"), ["wx4:4", "wx4:5", "wx4:10", "wx4:11", "wx4:12"].map(String::from).to_vec()), "{res}");
     let rows = f.rows();
     assert!(rows[0]["mention_only"] == true && rows[0]["at_me"] == true && rows[1]["at_me"] == true && rows[2].get("mention_only").is_none());
-    assert!(rows[3]["at_all"] == true && rows[3]["at_me"] == false && s(&rows[4]["content"]).len() == 3000);
+    assert!(rows[3]["at_all"] == true && rows[3]["at_me"] == false && s(&rows[4]["content"]).len() == 4000);
     let traces = f.traces();
     for secret in ["denied-by", "-dropped", &phone, "abcdefghijklmnopqrstu", "knows better", "gh_shop"] { assert!(!traces.contains(secret), "{secret}"); }
 

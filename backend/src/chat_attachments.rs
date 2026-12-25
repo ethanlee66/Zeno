@@ -387,6 +387,7 @@ pub fn serve(root: &Path, rest: &str) -> std::result::Result<Served, u16> {
 pub fn delete_session(root: &Path, session_id: &str) {
     if crate::chat::valid_session_id(session_id) && session_id != crate::chat::MAIN_SESSION_ID {
         let _ = fs::remove_dir_all(session_dir(root, session_id));
+        crate::html_views::delete_session(root, session_id);
     }
 }
 

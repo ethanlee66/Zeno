@@ -1,10 +1,13 @@
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useContext, useMemo, type ReactNode } from "react";
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { GestureDetector, useNativeGesture } from "react-native-gesture-handler";
 import { t } from "./i18n";
 import { inline, siteOf, type Piece } from "./logic/inline.ts";
 import { columnWidths, parseRich, type Block, type Table } from "./logic/rich.ts";
 import { useTheme } from "./theme";
-import { Fade, Txt, styles } from "./ui";
+import { SwipeBack } from "./Panes";
+import { Edge } from "./Screen";
+import { Txt, styles } from "./ui";
 
 export const openLink = (url: string): void => {
   void Linking.openURL(url).catch(() => {});
@@ -42,6 +45,19 @@ interface Look {
   selectable?: boolean;
   /** For text that is approved: links stay as written and no part of a table is out of sight. */
   exact?: boolean;
+}
+
+/** Scrolls sideways; the swipe that closes the screen waits for it. */
+function Sideways({ children }: { children: ReactNode }) {
+  const swipe = useContext(SwipeBack);
+  const scroll = useNativeGesture({ block: swipe ?? undefined });
+  return (
+    <GestureDetector gesture={scroll}>
+      <ScrollView horizontal contentContainerStyle={local.grow}>
+        {children}
+      </ScrollView>
+    </GestureDetector>
+  );
 }
 
 const JUSTIFY = { left: "flex-start", center: "center", right: "flex-end" } as const;
@@ -90,13 +106,7 @@ function TableView({ table, selectable, exact }: { table: Table } & Look) {
   );
   return (
     <View style={[local.table, { borderColor: c.line }]}>
-      {exact ? (
-        body
-      ) : (
-        <ScrollView horizontal persistentScrollbar contentContainerStyle={local.grow}>
-          {body}
-        </ScrollView>
-      )}
+      {exact ? body : <Sideways>{body}</Sideways>}
     </View>
   );
 }
@@ -128,17 +138,17 @@ const BlockView = memo(function BlockView({ block: b, first, quoted, selectable,
       );
     case "text":
       return (
-        <Txt tone={tone} selectable={selectable}>
+        <Txt tone={tone} selectable={selectable} prose>
           {words(b.text)}
         </Txt>
       );
     case "item":
       return (
         <View style={[local.item, { paddingLeft: b.depth * 16 }]}>
-          <Txt tone="inkMuted" style={local.mark}>
+          <Txt tone="inkMuted" style={local.mark} prose>
             {b.mark}
           </Txt>
-          <Txt tone={tone} selectable={selectable} style={styles.shrink}>
+          <Txt tone={tone} selectable={selectable} style={styles.shrink} prose>
             {words(b.text)}
           </Txt>
         </View>
@@ -210,7 +220,7 @@ export function Fold({
       <View pointerEvents="none" style={local.closed}>
         {children}
         <View style={local.fade}>
-          <Fade height={90} color={c.shell} />
+          <Edge height={90} color={c.shell} from="bottom" />
         </View>
       </View>
     </Pressable>
@@ -226,11 +236,11 @@ const local = StyleSheet.create({
   strike: { textDecorationLine: "line-through" },
   site: { fontSize: 13, fontWeight: "400" },
   code: { fontFamily: "monospace", fontSize: 13 },
-  block: { borderRadius: 8, padding: 12, gap: 4 },
-  table: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, overflow: "hidden", marginVertical: 2 },
+  block: { borderRadius: 14, borderCurve: "continuous", padding: 12, gap: 3 },
+  table: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, borderCurve: "continuous", overflow: "hidden", marginVertical: 2 },
   grow: { flexGrow: 1 },
   tableRow: { flexDirection: "row" },
-  cell: { paddingHorizontal: 10, paddingVertical: 8 },
+  cell: { paddingHorizontal: 10, paddingVertical: 6 },
   fitted: { flexBasis: 0, flexShrink: 1 },
   rule: { height: StyleSheet.hairlineWidth, marginVertical: 6 },
   quoted: { borderLeftWidth: 3, paddingLeft: 14, paddingVertical: 2, gap: 6, marginTop: 6 },

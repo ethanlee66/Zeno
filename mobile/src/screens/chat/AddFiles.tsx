@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from "react";
-import { Linking, Pressable, StyleSheet, View } from "react-native";
+import { Keyboard, Linking, Pressable, StyleSheet, View } from "react-native";
 import { useMounted } from "../../hooks";
 import { t } from "../../i18n";
 import { Icon } from "../../Icons";
 import { attachmentPath, sizeText, type Tray, type TrayItem, type TrayState } from "../../logic/files.ts";
-import { animateLayout } from "../../motion";
+import { Sheet } from "../../Sheet";
 import { useTheme } from "../../theme";
 import { Link, Note, Press, Txt, styles } from "../../ui";
 import { Thumb } from "../files/Pictures";
@@ -23,9 +23,9 @@ function Choice({ onPick }: { onPick: (source: Source) => void }) {
       {SOURCES.map(({ source, icon, label }) => (
         <Press key={source} onPress={() => onPick(source)} style={styles.fill}>
           {(pressed) => (
-            <View style={[local.source, { backgroundColor: pressed ? c.line : c.pill }]}>
-              <Icon name={icon} size={20} color={c.inkSoft} />
-              <Txt size="small" tone="inkSoft">
+            <View style={[local.source, { backgroundColor: pressed ? c.strong : c.well }]}>
+              <Icon name={icon} size={27} color={c.brandInk} />
+              <Txt size="small" medium>
                 {label}
               </Txt>
             </View>
@@ -103,49 +103,48 @@ export function useAddFiles(tray: Tray, files: TrayState): AddFiles {
   const mounted = useMounted();
   const [open, setOpen] = useState(false);
   const [trouble, setTrouble] = useState<Trouble>(null);
-  const show = (next: boolean) => {
-    animateLayout(200);
-    setOpen(next);
-  };
   const choose = async (source: Source) => {
     setTrouble(null);
+    setOpen(false);
     const picked = await pick(source);
     // The app may have locked meanwhile and closed this screen; the tray outlives it.
     if (typeof picked !== "string" && picked.length) tray.add(picked);
     if (!mounted.current) return;
     if (typeof picked === "string") setTrouble(picked);
-    show(false);
   };
   const { items, refused } = files;
   const left = (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={open ? t.files.close : t.files.add}
+      accessibilityLabel={t.files.add}
       accessibilityState={{ expanded: open }}
-      onPress={() => show(!open)}
+      onPress={() => {
+        Keyboard.dismiss();
+        setOpen(true);
+      }}
       hitSlop={4}
-      style={({ pressed }) => [local.plus, { backgroundColor: pressed ? c.pill : "transparent" }]}
+      style={({ pressed }) => [local.plus, { backgroundColor: pressed ? c.held : "transparent" }]}
     >
-      <Icon name={open ? "close" : "plus"} size={22} color={c.inkSoft} />
+      <Icon name="plus" size={24} color={c.inkSoft} />
     </Pressable>
   );
-  const inside = (open || items.length > 0) && (
+  const inside = items.length > 0 && (
     <View style={local.inside}>
-      {items.length > 0 && (
-        <View style={local.items}>
-          {items.map((item) => (
-            <Chip key={item.key} item={item} session={tray.session} onRemove={() => tray.remove(item.key)} />
-          ))}
-        </View>
-      )}
+      <View style={local.items}>
+        {items.map((item) => (
+          <Chip key={item.key} item={item} session={tray.session} onRemove={() => tray.remove(item.key)} />
+        ))}
+      </View>
       {items.map((item) => (
         <Problem key={item.key} item={item} onRetry={() => tray.retry(item.key)} />
       ))}
-      {open && <Choice onPick={(source) => void choose(source)} />}
     </View>
   );
   const above = (
     <>
+      <Sheet open={open} onClose={() => setOpen(false)}>
+        <Choice onPick={(source) => void choose(source)} />
+      </Sheet>
       {refused && <Note tone="amber">{t.files.refused[refused.why](refused.name)}</Note>}
       {trouble === "failed" && <Note tone="amber">{t.files.pickFailed}</Note>}
       {trouble === "denied" && (
@@ -159,7 +158,7 @@ export function useAddFiles(tray: Tray, files: TrayState): AddFiles {
 }
 
 const local = StyleSheet.create({
-  plus: { width: 40, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
+  plus: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
   inside: { padding: 6, gap: 8 },
   items: { flexDirection: "row", flexWrap: "wrap", gap: 12, paddingTop: 6, paddingRight: 6 },
   chip: { maxWidth: "100%" },
@@ -185,6 +184,6 @@ const local = StyleSheet.create({
     justifyContent: "center",
   },
   problem: { paddingHorizontal: 6 },
-  choice: { flexDirection: "row", gap: 6 },
-  source: { minHeight: 60, borderRadius: 12, alignItems: "center", justifyContent: "center", gap: 2 },
+  choice: { flexDirection: "row", gap: 10 },
+  source: { minHeight: 84, borderRadius: 18, borderCurve: "continuous", alignItems: "center", justifyContent: "center", gap: 8 },
 });

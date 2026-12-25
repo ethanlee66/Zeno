@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, BackHandler, ScrollView, StyleSheet, View } from "react-native";
+import { View } from "react-native";
 import { cardState, t } from "../../i18n";
-import { Icon } from "../../Icons";
 import { isLongRich, type Card, type Delivered, type Snapshot } from "../../logic/model.ts";
 import { ownerText, withoutPlan } from "../../logic/session.ts";
 import type { Desk, Route } from "../../nav";
 import { Fold, Rich } from "../../Rich";
-import { useTheme } from "../../theme";
-import { Button, Header, Link, Note, Press, Section, Txt, styles } from "../../ui";
+import { TopBar } from "../../Screen";
+import { Sheet } from "../../Sheet";
+import { SpreadButton } from "../../Spread";
+import { Button, IconButton, Link, Note, Section, styles } from "../../ui";
 import { useTaskSession, type TaskSession } from "../../useTaskSession";
 import { Composer } from "../chat/Composer";
 import { Adding, MessageView } from "../chat/MessageView";
+import { ThreadBones } from "../chat/ChatScreen";
 import { Thread, ThreadPage } from "../chat/Thread";
 import { useDecide } from "../decision";
 import { FileRow } from "../files/FileRow";
@@ -19,30 +21,14 @@ import { PlanBar, PlanSection, PlanWarning, usePlan } from "./Plan";
 import { Acceptance, Effect, Files, More, StateLine, TaskTitle } from "./TaskDetails";
 import { SendNote, Waiting } from "./Waiting";
 
-type Sheet = "task" | "plan";
+type Shown = "task" | "plan";
 
 function SessionState({ card, session, planReady }: { card: Card; session: TaskSession; planReady: boolean }) {
   const phase = session.state.reading?.phase;
-  if (session.running) return <StateLine text={t.state.session.running} tone="live" />;
-  if (phase === "failed") return <StateLine text={t.state.session.failed} tone="danger" />;
-  if (planReady) return <StateLine text={t.session.planReady} tone="plain" />;
-  return <StateLine text={phase ? t.state.session[phase] : cardState(card)} tone="plain" />;
-}
-
-function SheetButton({ sheet, onPress }: { sheet: Sheet | null; onPress: () => void }) {
-  const c = useTheme();
-  return (
-    <Press onPress={onPress} expanded={sheet !== null}>
-      <View style={[styles.line, local.sheetButton]}>
-        <Txt size="small" tone="inkMuted" medium>
-          {sheet === "plan" ? t.session.plan : t.session.task}
-        </Txt>
-        <View style={sheet !== null && local.turned}>
-          <Icon name="down" size={16} color={c.inkMuted} />
-        </View>
-      </View>
-    </Press>
-  );
+  if (session.running) return <StateLine text={t.state.session.running} tone="live" small />;
+  if (phase === "failed") return <StateLine text={t.state.session.failed} tone="danger" small />;
+  if (planReady) return <StateLine text={t.session.planReady} tone="plain" small />;
+  return <StateLine text={phase ? t.state.session[phase] : cardState(card)} tone="plain" small />;
 }
 
 function TaskSheet({ card, data }: { card: Card; data: Snapshot }) {
@@ -126,12 +112,11 @@ export function SessionScreen({
   listed: Card;
   active: boolean;
 }): ReactNode {
-  const c = useTheme();
   const { nav, canSend } = desk;
   const session = useTaskSession(route, listed, desk, active);
   const { state, card, running, refresh } = session;
   const decide = useDecide(desk, route);
-  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [sheet, setSheet] = useState<Shown | null>(null);
 
   const planReady = card.designPhase === "design_ready" && !running;
   const plan = usePlan(card, planReady);
@@ -159,115 +144,99 @@ export function SessionScreen({
     refresh();
   }, [jump, refresh]);
 
-  const covered = sheet !== null;
-  useEffect(() => {
-    if (!covered || !active) return;
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      setSheet(null);
-      return true;
-    });
-    return () => sub.remove();
-  }, [covered, active]);
-
   const showsPlan = planReady && Boolean(plan.plan?.text);
   const lines = useMemo(() => (showsPlan ? withoutPlan(state.lines) : state.lines), [showsPlan, state.lines]);
   const canTalk = canSend && !running && state.outgoing === null && !deciding && !blockedBy(card, session, canSend);
   const last = lines.at(-1);
   const loading = !state.reading && state.failures === 0;
   const stale = state.failures > (state.reading ? 1 : 0);
-  return (
-    <ThreadPage active={active}>
-      <Header
-        title={card.title || t.common.untitled}
-        below={<WorkspaceTag data={data} id={card.domain} />}
-        onBack={covered ? () => setSheet(null) : nav.back}
-      />
-      <View style={[styles.line, local.bar, { borderBottomColor: c.line }]}>
-        <View style={styles.fill}>
+  const bar = (
+    <TopBar
+      title={card.title || t.common.untitled}
+      below={
+        <View style={styles.line}>
           <SessionState card={card} session={session} planReady={planReady} />
+          <WorkspaceTag data={data} id={card.domain} />
         </View>
-        <SheetButton sheet={sheet} onPress={() => setSheet(covered ? null : "task")} />
-      </View>
+      }
+      onBack={nav.back}
+      right={
+        <>
+          <SpreadButton />
+          <IconButton name="info" label={t.session.task} onPress={() => setSheet("task")} />
+        </>
+      }
+    />
+  );
+  const input = (
+    <>
       {stale && (
-        <View style={local.note}>
-          <Note tone="amber" action={<Link label={t.common.retry} onPress={refresh} />}>
-            {state.reading ? t.common.stale : t.common.loadFailed}
-          </Note>
-        </View>
+        <Note tone="amber" action={<Link label={t.common.retry} onPress={refresh} />}>
+          {state.reading ? t.common.stale : t.common.loadFailed}
+        </Note>
       )}
-      <View style={styles.fill}>
-        <View style={styles.fill} importantForAccessibility={covered ? "no-hide-descendants" : "auto"}>
-          {loading ? (
-            <View style={styles.center}>
-              <ActivityIndicator color={c.brand} />
-            </View>
-          ) : (
-            <Thread jump={jump}>
-              {lines.map((line) => (
-                <MessageView
-                  key={line.message.key}
-                  message={line.message}
-                  answer={line.answer}
-                  question={line.question}
-                  data={data}
-                  onOpen={nav.push}
-                  onSend={canTalk && line === last ? session.send : null}
-                />
-              ))}
-              {state.outgoing !== null && (
-                <Adding key="outgoing" text={state.outgoing} hint={t.session.sending} />
-              )}
-              {planReady && <PlanSection key="plan" view={plan} onOpen={openPlan} />}
-              {card.status === "failed" && card.lastError ? (
-                <Note key="error" tone="danger">
-                  {card.lastError}
-                </Note>
-              ) : null}
-              {!running && card.delivery.length > 0 && (
-                <Section key="files" label={t.session.files}>
-                  {card.delivery.map((f, i) => (
-                    <FileRow
-                      key={i}
-                      name={f.name}
-                      size={f.size}
-                      path={f.stored ? filePath(card, f) : null}
-                      warning={f.secret ? t.session.secret : undefined}
-                    />
-                  ))}
-                </Section>
-              )}
-            </Thread>
-          )}
-        </View>
-        {covered && (
-          <ScrollView
-            key={sheet}
-            style={[StyleSheet.absoluteFill, { backgroundColor: c.shell }]}
-            contentContainerStyle={[styles.content, local.sheet]}
-          >
-            {sheet === "plan" && plan.plan ? (
-              <View style={styles.inset}>
-                <PlanWarning plan={plan.plan} />
-                <Rich text={plan.plan.text} selectable exact />
-              </View>
-            ) : (
-              <TaskSheet card={card} data={data} />
-            )}
-          </ScrollView>
-        )}
-      </View>
-      {deciding && (
+      {deciding ? (
         <PlanBar view={plan} card={card} session={session} desk={desk} decide={decide} onRead={openPlan} />
+      ) : (
+        <TalkBar card={card} session={session} desk={desk} />
       )}
-      {!deciding && sheet !== "task" && <TalkBar card={card} session={session} desk={desk} />}
-    </ThreadPage>
+    </>
+  );
+  const thread = (end: number) =>
+    loading ? (
+      <ThreadBones />
+    ) : (
+      <Thread jump={jump} end={end}>
+        {lines.map((line) => (
+          <MessageView
+            key={line.message.key}
+            message={line.message}
+            answer={line.answer}
+            question={line.question}
+            data={data}
+            onOpen={nav.push}
+            onSend={canTalk && line === last ? session.send : null}
+          />
+        ))}
+        {state.outgoing !== null && <Adding key="outgoing" text={state.outgoing} hint={t.session.sending} />}
+        {planReady && <PlanSection key="plan" view={plan} onOpen={openPlan} />}
+        {card.status === "failed" && card.lastError ? (
+          <Note key="error" tone="danger">
+            {card.lastError}
+          </Note>
+        ) : null}
+        {!running && card.delivery.length > 0 && (
+          <Section key="files" label={t.session.files}>
+            {card.delivery.map((f, i) => (
+              <FileRow
+                key={i}
+                name={f.name}
+                size={f.size}
+                path={f.stored ? filePath(card, f) : null}
+                warning={f.secret ? t.session.secret : undefined}
+              />
+            ))}
+          </Section>
+        )}
+      </Thread>
+    );
+  const close = () => setSheet(null);
+  return (
+    <>
+      <ThreadPage active={active} bar={bar} input={input}>
+        {thread}
+      </ThreadPage>
+      <Sheet open={sheet === "task" && active} onClose={close} tall>
+        <TaskSheet card={card} data={data} />
+      </Sheet>
+      <Sheet open={sheet === "plan" && active && plan.plan !== null} onClose={close} title={t.session.plan} tall>
+        {plan.plan && (
+          <>
+            <PlanWarning plan={plan.plan} />
+            <Rich text={plan.plan.text} selectable exact />
+          </>
+        )}
+      </Sheet>
+    </>
   );
 }
-
-const local = StyleSheet.create({
-  bar: { minHeight: 44, paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
-  sheetButton: { gap: 4, minHeight: 44, paddingLeft: 12 },
-  turned: { transform: [{ rotate: "180deg" }] },
-  note: { paddingHorizontal: 16, paddingTop: 8 },
-  sheet: { paddingTop: 14, paddingBottom: 24 },
-});

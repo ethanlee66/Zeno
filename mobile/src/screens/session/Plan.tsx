@@ -152,7 +152,7 @@ export function PlanBar({
     ? { label: t.session.planRead, soft: true, onPress: onRead }
     : { label: t.session.planApprove, blocked: plan === null, onPress: approve };
   return (
-    <View style={[styles.footerBody, local.bar, { paddingBottom: insets.bottom + 14 }]}>
+    <View style={[local.bar, { paddingBottom: insets.bottom + 14 }]}>
       <VerdictNote decide={decide} waiting desk={desk} />
       {desk.canApprove ? (
         <DecideBar decide={decide} reject={t.session.planRevise} primary={primary} onReject={() => setRevising(true)} />
@@ -166,6 +166,6 @@ export function PlanBar({
 }
 
 const local = StyleSheet.create({
-  bar: { paddingTop: 10 },
+  bar: { paddingHorizontal: 16, paddingTop: 12, gap: 10 },
   revise: { minHeight: 32 },
 });

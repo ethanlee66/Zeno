@@ -65,6 +65,9 @@ describe("desktop updater", () => {
       { name: "SHA256SUMS.txt", size: 512, browser_download_url: "https://example.com/sums" },
       { name: "Zeno-0.1.9-mac-arm64.dmg", size: 150_000_000, browser_download_url: "https://example.com/mac.dmg" },
       { name: "Zeno-0.1.9-mac-arm64.zip", size: 145_000_000, browser_download_url: "https://example.com/mac.zip" },
+      { name: "Zeno-0.1.9-mac-x64.dmg", size: 152_000_000, browser_download_url: "https://example.com/mac-x64.dmg" },
+      { name: "Zeno-0.1.9-mac-x64.zip", size: 147_000_000, browser_download_url: "https://example.com/mac-x64.zip" },
+      { name: "Zeno-0.1.9-android-arm64.apk", size: 30_000_000, browser_download_url: "https://example.com/app.apk" },
       { name: "Zeno-0.1.9-win-x64.exe", size: 140_000_000, browser_download_url: "https://example.com/win.exe" },
       { name: "Zeno-0.1.9-linux-x86_64.AppImage", size: 155_000_000, browser_download_url: "https://example.com/lin.AppImage" },
       { name: "Zeno-0.1.9-linux-amd64.deb", size: 126_000_000, browser_download_url: "https://example.com/lin.deb" },
@@ -75,6 +78,11 @@ describe("desktop updater", () => {
     assert.equal(
       selectPlatformAsset(assets.filter((a) => !a.name.endsWith(".zip")), "darwin", "arm64", {}).asset?.name,
       "Zeno-0.1.9-mac-arm64.dmg",
+    );
+    assert.equal(selectPlatformAsset(assets, "darwin", "x64", {}).asset?.name, "Zeno-0.1.9-mac-x64.zip");
+    assert.equal(
+      selectPlatformAsset(assets.filter((a) => !a.name.endsWith(".zip")), "darwin", "x64", {}).asset?.name,
+      "Zeno-0.1.9-mac-x64.dmg",
     );
     assert.equal(selectPlatformAsset(assets, "win32", "x64", {}).asset?.name, "Zeno-0.1.9-win-x64.exe");
     assert.equal(

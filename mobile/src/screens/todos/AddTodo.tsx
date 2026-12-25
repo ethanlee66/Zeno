@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { BackHandler, StyleSheet, TextInput, View } from "react-native";
+import { useState, type ReactNode } from "react";
+import { StyleSheet, TextInput, View } from "react-native";
 import native from "../../../modules/zeno-link/src/ZenoLink";
 import { useMounted } from "../../hooks";
 import { t } from "../../i18n";
@@ -7,7 +7,7 @@ import type { Workspace } from "../../logic/model.ts";
 import type { Failure, TodoStore } from "../../logic/todoStore.ts";
 import { dayOf, dueChoices } from "../../logic/todoTime.ts";
 import { useTheme } from "../../theme";
-import { Button, Dot, Note, styles } from "../../ui";
+import { Button, Dot, Note } from "../../ui";
 import { Chip, WhenPicker } from "./WhenPicker";
 
 /** Where the last one went, for as long as the app runs. */
@@ -19,8 +19,7 @@ export function AddTodo({
   now,
   at,
   only,
-  shown,
-  onClose,
+  onDone,
 }: {
   todos: TodoStore;
   workspaces: Workspace[];
@@ -28,9 +27,7 @@ export function AddTodo({
   at: string;
   /** The workspace the list is limited to. */
   only: string | null;
-  /** Not while the other tab is in front; what was typed stays. */
-  shown: boolean;
-  onClose: () => void;
+  onDone: () => void;
 }): ReactNode {
   const c = useTheme();
   const mounted = useMounted();
@@ -40,14 +37,6 @@ export function AddTodo({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<Failure | null>(null);
   const domain = (workspaces.find((w) => w.id === picked) ?? workspaces[0])?.id;
-  useEffect(() => {
-    if (!shown) return;
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      onClose();
-      return true;
-    });
-    return () => sub.remove();
-  }, [shown, onClose]);
 
   const send = async () => {
     const body = text.trim();
@@ -63,10 +52,10 @@ export function AddTodo({
       return;
     }
     lastWorkspace = domain;
-    onClose();
+    onDone();
   };
   return (
-    <View style={[local.form, { backgroundColor: c.card, boxShadow: c.cardShadow }]}>
+    <View style={local.form}>
       <TextInput
         value={text}
         onChangeText={setText}
@@ -110,24 +99,19 @@ export function AddTodo({
           {failed.detail ? `${t.todos.problem[failed.problem]}\n${failed.detail}` : t.todos.problem[failed.problem]}
         </Note>
       )}
-      <View style={[styles.line, local.end]}>
-        <Button compact label={t.common.cancel} onPress={onClose} />
-        <Button
-          compact
-          kind="primary"
-          label={t.todos.add}
-          busy={busy}
-          disabled={!text.trim() || !domain}
-          onPress={() => void send()}
-        />
-      </View>
+      <Button
+        kind="primary"
+        label={t.todos.add}
+        busy={busy}
+        disabled={!text.trim() || !domain}
+        onPress={() => void send()}
+      />
     </View>
   );
 }
 
 const local = StyleSheet.create({
-  form: { borderRadius: 12, padding: 14, gap: 14 },
-  input: { minHeight: 44, maxHeight: 140, fontSize: 16, lineHeight: 23, paddingVertical: 8, paddingHorizontal: 2 },
-  end: { justifyContent: "flex-end" },
+  form: { gap: 14 },
+  input: { minHeight: 48, maxHeight: 160, fontSize: 18, lineHeight: 25, paddingVertical: 6, paddingHorizontal: 0 },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 });

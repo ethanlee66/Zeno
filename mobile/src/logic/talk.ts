@@ -62,6 +62,13 @@ export interface TalkState {
   sent: number;
 }
 
+/** What a task looked like when it was last open; reading goes on from there. */
+export interface SeenTalk {
+  reading: Reading;
+  lines: Line[];
+  events: SessionEvent[];
+}
+
 const LIVE_MS = 2000;
 /** The task may also be continued on the computer. */
 const IDLE_MS = 15_000;
@@ -94,15 +101,24 @@ export class Talk {
   private doubtAt = 0;
   private wake: (() => void) | null = null;
 
-  constructor(task: TalkTask, wire: TalkWire, tell: TalkEvents, unanswered: Unanswered) {
+  constructor(task: TalkTask, wire: TalkWire, tell: TalkEvents, unanswered: Unanswered, seen?: SeenTalk) {
     this.task = task;
     this.wire = wire;
     this.tell = tell;
     this.unanswered = unanswered;
+    if (seen) {
+      this.events = seen.events;
+      this.state = { ...this.state, reading: seen.reading, lines: seen.lines };
+    }
     this.reader = new Reloader(
       () => this.fetch(),
       (reading) => this.take(reading),
     );
+  }
+
+  seen(): SeenTalk | null {
+    const { reading, lines } = this.state;
+    return reading && { reading, lines, events: this.events };
   }
 
   close(): void {

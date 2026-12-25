@@ -1,11 +1,17 @@
 import { useEffect, useMemo, type ReactNode } from "react";
-import { ActivityIndicator, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
+import Animated, { FadeInDown, useAnimatedStyle } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Bones } from "../../Bones";
 import { t } from "../../i18n";
 import { MAIN, type Message } from "../../logic/chat.ts";
 import { Mark } from "../../Mark";
 import type { Desk, Route } from "../../nav";
+import { BAR, TopBar } from "../../Screen";
+import { SpreadButton } from "../../Spread";
 import { useTheme } from "../../theme";
-import { Header, IconButton, Link, Note, Txt, styles } from "../../ui";
+import { IconButton, Link, Note, Press, Txt, styles } from "../../ui";
 import { useChat } from "../../useChat";
 import { WorkspaceTag } from "../Home";
 import { useAddFiles } from "./AddFiles";
@@ -33,6 +39,46 @@ function linesOf(messages: Message[], adding: string[]): Line[] {
   return [...lines, ...adding.map((text, i) => ({ key: `adding${i}`, adding: text }))];
 }
 
+/** Nothing said yet. `onIdea` null: this phone can't send. */
+function Blank({ end, onIdea }: { end: number; onIdea: ((text: string) => void) | null }) {
+  const c = useTheme();
+  const { height } = useReanimatedKeyboardAnimation();
+  const lift = useAnimatedStyle(() => ({ transform: [{ translateY: height.value / 2 }] }));
+  return (
+    <Animated.View style={[StyleSheet.absoluteFill, styles.center, { paddingBottom: end }, lift]}>
+      <Mark size={88} happy />
+      <Txt size="title" bold>
+        {t.chat.empty}
+      </Txt>
+      {onIdea && (
+        <View style={local.ideas}>
+          {t.chat.ideas.map((idea, i) => (
+            <Animated.View key={idea} entering={FadeInDown.delay(80 + i * 50).duration(320)}>
+              <Press onPress={() => onIdea(idea)}>
+                {(pressed) => (
+                  <View style={[local.idea, { backgroundColor: pressed ? c.held : c.card, boxShadow: c.cardShadow }]}>
+                    <Txt medium>{idea}</Txt>
+                  </View>
+                )}
+              </Press>
+            </Animated.View>
+          ))}
+        </View>
+      )}
+    </Animated.View>
+  );
+}
+
+/** Before the first answer of the computer. */
+export function ThreadBones(): ReactNode {
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={[styles.column, local.bones, { paddingTop: insets.top + BAR + 18 }]}>
+      <Bones rows={3} bare />
+    </View>
+  );
+}
+
 export function ChatScreen({
   route,
   desk,
@@ -44,7 +90,6 @@ export function ChatScreen({
   active: boolean;
   online: boolean;
 }): ReactNode {
-  const c = useTheme();
   const { inbox, nav, canSend } = desk;
   const chat = useChat(route.id, route.domain ?? "all", online, active);
   const { state } = chat;
@@ -68,37 +113,51 @@ export function ChatScreen({
   const onSend = canSend && !state.run ? chat.send : null;
   const again = (q: Message | null) => (onSend && q ? () => onSend(q.text, q.files) : undefined);
   const openTopics = () => nav.push({ kind: "topics" });
-  let blank: ReactNode = null;
-  if (!lines.length) {
-    if (state.loaded === null) blank = <ActivityIndicator color={c.brand} />;
-    else if (state.loaded) {
-      blank = (
+  const bar = (
+    <TopBar
+      title={isMain ? t.chat.title : state.title || t.chat.newTopic}
+      below={!isMain && inbox.data && state.domain !== "all" && <WorkspaceTag data={inbox.data} id={state.domain} />}
+      onBack={nav.back}
+      right={
         <>
-          <Mark size={72} happy />
-          <Txt size="heading" bold>
-            {t.chat.empty}
-          </Txt>
+          <SpreadButton />
+          {isMain && <IconButton name="topics" label={t.chat.topics} onPress={openTopics} />}
         </>
-      );
-    }
-  }
-  return (
-    <ThreadPage active={active}>
-      <Header
-        title={isMain ? t.chat.title : state.title || t.chat.newTopic}
-        below={!isMain && inbox.data && state.domain !== "all" && <WorkspaceTag data={inbox.data} id={state.domain} />}
-        onBack={nav.back}
-        right={isMain && <IconButton name="topics" label={t.chat.topics} onPress={openTopics} />}
-      />
+      }
+    />
+  );
+  const input = (
+    <Composer
+      text={chat.text}
+      onText={chat.setText}
+      placeholder={state.run ? t.chat.addPlaceholder : t.chat.placeholder}
+      running={state.run !== null}
+      stopping={state.stopping}
+      ready={chat.files.items.length > 0}
+      held={!chat.tray.canSend}
+      onSend={chat.submit}
+      onStop={chat.stop}
+      blocked={canSend ? null : t.chat.notice.notAllowed}
+      left={adder.left}
+      inside={adder.inside}
+    >
       {state.loaded === false && (
-        <View style={local.note}>
-          <Note tone="amber" action={<Link label={t.common.retry} onPress={chat.reload} />}>
-            {state.messages.length ? t.common.stale : t.common.loadFailed}
-          </Note>
-        </View>
+        <Note tone="amber" action={<Link label={t.common.retry} onPress={chat.reload} />}>
+          {state.messages.length ? t.common.stale : t.common.loadFailed}
+        </Note>
       )}
-      {lines.length > 0 ? (
+      <Notices chat={chat} />
+      {adder.above}
+      <Waiting chat={chat} />
+    </Composer>
+  );
+  const thread = (end: number) => {
+    if (!lines.length && state.loaded === null) return <ThreadBones />;
+    // The page is there from the start, so it knows about a keyboard that is up before the first message.
+    return (
+      <>
         <Thread
+          end={end}
           jump={state.run?.user.key}
           onEarlier={state.earlier === "none" ? undefined : chat.loadEarlier}
           earlier={state.earlier === "loading" || state.earlier === "failed" ? state.earlier : undefined}
@@ -117,35 +176,24 @@ export function ChatScreen({
                 onOpen={nav.push}
                 onSend={line.last ? onSend : null}
                 onAgain={line.last ? again(line.question) : undefined}
+                fresh={line.message.key === state.run?.user.key}
               />
             ),
           )}
         </Thread>
-      ) : (
-        <View style={styles.center}>{blank}</View>
-      )}
-      <Composer
-        text={chat.text}
-        onText={chat.setText}
-        placeholder={state.run ? t.chat.addPlaceholder : t.chat.placeholder}
-        running={state.run !== null}
-        stopping={state.stopping}
-        ready={chat.files.items.length > 0}
-        held={!chat.tray.canSend}
-        onSend={chat.submit}
-        onStop={chat.stop}
-        blocked={canSend ? null : t.chat.notice.notAllowed}
-        left={adder.left}
-        inside={adder.inside}
-      >
-        <Notices chat={chat} />
-        {adder.above}
-        <Waiting chat={chat} />
-      </Composer>
+        {!lines.length && state.loaded && <Blank end={end} onIdea={onSend} />}
+      </>
+    );
+  };
+  return (
+    <ThreadPage active={active} bar={bar} input={input}>
+      {thread}
     </ThreadPage>
   );
 }
 
 const local = StyleSheet.create({
-  note: { paddingHorizontal: 16, paddingBottom: 8 },
+  ideas: { gap: 8, alignItems: "center" },
+  idea: { minHeight: 40, borderRadius: 20, paddingHorizontal: 16, justifyContent: "center" },
+  bones: { paddingHorizontal: 16 },
 });

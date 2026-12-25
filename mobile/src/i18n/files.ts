@@ -2,7 +2,6 @@ import type { Refusal } from "../logic/files.ts";
 
 export const zh = {
   add: "添加附件",
-  close: "收起",
   album: "相册",
   camera: "拍照",
   file: "文件",
@@ -31,7 +30,6 @@ export const zh = {
 };
 export const en: typeof zh = {
   add: "Add files",
-  close: "Close",
   album: "Photos",
   camera: "Camera",
   file: "File",

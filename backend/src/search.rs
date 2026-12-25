@@ -137,8 +137,10 @@ fn msg_direction(item: &Value) -> String { if item["direction"] == "out" { "out"
 
 /// Text of the owner's own chat message with its line breaks (reply tone, `reply_voice`); empty for other people's.
 fn own_text(item: &Value, content: &str) -> String {
-    if item["direction"] == "out" { util::clip(crate::events::mask(content).trim(), 1200) } else { String::new() }
+    if item["direction"] == "out" { crate::events::mask(content).trim().to_string() } else { String::new() }
 }
+
+fn mask_full(raw: &str) -> String { util::clean(&crate::events::mask(raw)) }
 
 fn file_sig(path: &Path) -> Option<(i64, i64)> {
     let meta = fs::metadata(path).ok()?;
@@ -168,7 +170,7 @@ fn parse_structured_rows(
             (matches!(role.as_str(), "user" | "assistant") && !content.is_empty()).then(|| DocRow {
                 doc_id: format!("chat:{id}:{idx}"), domain: dom.clone(), channel: "chat".into(),
                 direction: if role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(),
-                title: title.clone(), sender: role, ts: s(&item["at"]), body: redact(&content, 1600),
+                title: title.clone(), sender: role, ts: s(&item["at"]), body: mask_full(&content),
             })
         }).collect();
     }
@@ -182,13 +184,13 @@ fn parse_structured_rows(
                 doc_id: if mid.is_empty() { format!("wechat:{rel}:{idx}") } else { format!("wechat:{mid}") },
                 domain: message_domain(reg, &item["domain"])?,
                 channel: "wechat".into(), title: s(&item["chat_name"]), sender: s(&item["sender"]),
-                ts: s(&item["timestamp"]), body: redact(&content, 1200), direction: msg_direction(&item), chat_id: s(&item["chat_username"]), own_text: own_text(&item, &content),
+                ts: s(&item["timestamp"]), body: mask_full(&content), direction: msg_direction(&item), chat_id: s(&item["chat_username"]), own_text: own_text(&item, &content),
             }),
             "feishu" => Some(DocRow {
                 doc_id: if mid.is_empty() { format!("feishu:{domain}:{rel}:{idx}") } else { format!("feishu:{domain}:{mid}") },
                 domain: domain.into(), channel: "feishu".into(), title: s(&item["chat_name"]), sender: s(&item["sender"]),
                 ts: util::first_str(&item, &["create_time", "received_at"]).unwrap_or("").into(),
-                body: redact(&content, 1200), direction: msg_direction(&item), chat_id: String::new(), own_text: own_text(&item, &content),
+                body: mask_full(&content), direction: msg_direction(&item), chat_id: String::new(), own_text: own_text(&item, &content),
             }),
             "main_chat" => {
                 let role = s(&item["role"]);
@@ -202,7 +204,7 @@ fn parse_structured_rows(
                     direction: if role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(),
                     doc_id: format!("main:{rel}:{idx}"),
                     domain: non_empty(s(&item["event_domain"]).trim().into()).unwrap_or_else(|| "all".into()),
-                    channel: "main_chat".into(), title, sender: role, ts: s(&item["at"]), body: redact(&content, 1600),
+                    channel: "main_chat".into(), title, sender: role, ts: s(&item["at"]), body: mask_full(&content),
                 })
             }
             _ => None,
@@ -221,7 +223,7 @@ fn parse_markdown_chunks(root: &Path, path: &Path, domain: &str, channel: &str, 
         if !body.is_empty() {
             rows.push(DocRow {
                 doc_id: format!("{channel}:{rel}:{idx}"), domain: domain.into(), channel: channel.into(),
-                title: heading.into(), sender: stem.clone(), ts: ts_hint.into(), body: redact(&body, 2000), direction: String::new(), chat_id: String::new(), own_text: String::new(),
+                title: heading.into(), sender: stem.clone(), ts: ts_hint.into(), body: mask_full(&body), direction: String::new(), chat_id: String::new(), own_text: String::new(),
             });
             idx += 1;
         }
@@ -266,7 +268,7 @@ fn parse_note_chunks(path: &Path, domain: &str, rel_path: &str, mtime_sec: i64) 
                 title: heading.into(),
                 sender: rel_path.into(),
                 ts: ts_hint.clone(),
-                body: redact(&body, 2000),
+                body: mask_full(&body),
                 direction: String::new(), chat_id: String::new(), own_text: String::new(),
             });
             idx += 1;
@@ -292,7 +294,7 @@ fn parse_note_chunks(path: &Path, domain: &str, rel_path: &str, mtime_sec: i64) 
             title: heading,
             sender: rel_path.into(),
             ts: ts_hint,
-            body: redact(&base_title, 2000),
+            body: mask_full(&base_title),
             direction: String::new(), chat_id: String::new(), own_text: String::new(),
         });
     }

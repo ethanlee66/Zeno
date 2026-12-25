@@ -86,15 +86,18 @@ internal class LinkHttp {
   private val calls = OkHttpClient.Builder()
     .followRedirects(false)
     .followSslRedirects(false)
-    .protocols(listOf(Protocol.HTTP_1_1))
-    .connectTimeout(15, TimeUnit.SECONDS)
-    // Idle connections die unnoticed while the phone sleeps or changes networks, or because the other end closes them
-    // (often after 5 s). A POST on a dead one fails without a second try, so only bursts share a connection.
-    .connectionPool(ConnectionPool(3, 3, TimeUnit.SECONDS))
+    .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+    .connectTimeout(25, TimeUnit.SECONDS)
+    .pingInterval(20, TimeUnit.SECONDS)
+    // Keep warm HTTP/2 connections briefly across bursts and polls so high-RTT relays avoid repeated TLS handshakes;
+    // network changes explicitly evict the pool via `forgetConnections()`.
+    .connectionPool(ConnectionPool(5, 15, TimeUnit.SECONDS))
     .build()
 
-  /** Pings come every 25 s, so a minute of silence means a dead connection. */
+  /** Pings come every 25 s, so a minute of silence means a dead connection. Dedicated HTTP/1.1 sockets keep SSE isolated. */
   private val streams = calls.newBuilder()
+    .protocols(listOf(Protocol.HTTP_1_1))
+    .pingInterval(0, TimeUnit.SECONDS)
     .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
     .readTimeout(60, TimeUnit.SECONDS)
     .build()

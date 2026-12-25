@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AppState } from "react-native";
 import link from "../modules/zeno-link/src/ZenoLink";
 import { loadSession, loadSnapshot } from "./api";
@@ -109,7 +109,7 @@ export interface Inbox {
   reload: () => Promise<boolean>;
   apply: (v: Verdict) => void;
 }
-const POLL_MS = 10_000;
+const POLL_MS = 20_000;
 /** What the computer has for the owner. Follows its events; `poll` adds a slow check while the list is on screen. */
 export function useInbox(online: boolean, poll: boolean): Inbox {
   const [data, setData] = useState<Snapshot | null>(null);
@@ -166,7 +166,7 @@ export function useInbox(online: boolean, poll: boolean): Inbox {
     },
     [reload, show],
   );
-  return { data, failed, reload, apply };
+  return useMemo(() => ({ data, failed, reload, apply }), [data, failed, reload, apply]);
 }
 
 /** The list as it should look now. While something covers it nothing moves; the changes play once it is back in view. */

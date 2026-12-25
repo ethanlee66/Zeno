@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-25
+
+### Added
+
+- **Prebuilt Android APK and macOS Intel builds in GitHub Releases**: releases now include a signed Android 13+ (`arm64-v8a`) companion APK and macOS Intel (`x64`) desktop app and CLI packages, so you no longer need to compile the phone app or run on Apple Silicon to install from Releases.
+- **Agents can show you a page in the conversation**: ask for design options, a mockup or a chart, and Codex, agy, Claude Code or the Fast engine shows the finished HTML page in its reply, in Ask Zeno and in to-do sessions, instead of source code or a file link. Click an option on the page to put the answer in the message box, add to it if you like, and send it yourself. A page can be enlarged, its source viewed, and it follows the light or dark theme. Pages run isolated: they cannot read Zeno's data or load anything from the network, and a web link opens only after you confirm it. Not shown on the phone yet.
+
+### Changed
+
+- **Faster remote sync over slow or cellular links**: the remote listener now gzip-compresses JSON responses and strips desktop-only fields from overview and task payloads, while the Android app multiplexes API calls over HTTP/2, retries transient GET drops once, and cuts redundant background polling.
+- **The Android app feels like a phone app**: a floating bar at the bottom switches between what waits for you and your to-dos, with Zeno beside it. Swipe right to go back and the page follows your finger, also with the system's back gesture. Swipe a to-do right to complete it or left to put it off; dates, attachments and task details open in sheets you can pull down. Replies appear smoothly while they are written and can be copied with one tap, and pictures can be pinched, double-tapped and pulled away. A new topic suggests three questions.
+- **Less waiting in the Android app**: it reads your lists while you are still unlocking it, and a chat or task you open again shows what it had at once. This is kept in memory only and is cleared when you unpair. Long to-do lists draw only what is on screen, and phones with a faster display use its full rate.
+- **Conversations and to-dos can fill an unfolded phone**: a button at the top of Ask Zeno, a task or a to-do lets it take the whole screen or puts the list back beside it. The app remembers your choice for conversations and for to-dos, and a conversation stays where you were reading, also when you fold the phone.
+
+### Fixed
+
+- **Scrolling a to-do session no longer pushes the whole window upward**: screen-reader status labels inside progress checklists no longer escape the scrollable pane to expand the outer document, and the console shell locks viewport scrolling so the sidebar and workspace stay pinned in place.
+- **Long messages and tool results are no longer truncated**: synced WeChat, WeCom, mail, and plugin messages, evidence lookup, search snippets, triage lines, and Fast/Pi tool outputs keep their full text instead of cutting off long content.
+- **Progress updates show a checklist instead of raw JSON**: opening an **Update progress** step of an agent run lists its steps with what is done, in progress and still to do, and the row counts them (2/5). Long lists are no longer cut off.
+- **The console no longer keeps the CPU and GPU busy while nothing happens**: the Zeno logo redrew itself on every screen refresh, also at rest and in a hidden sidebar. It now draws only while it moves: it still blinks, looks around, follows the pointer and reacts to clicks, rests completely while another app is in use, and turns at a lower frame rate while work is running.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added

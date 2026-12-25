@@ -67,12 +67,12 @@ function SidebarBody({
   askRunning = 0, askNeedsApproval = false, askUnread = 0, todoUnread = false,
   syncTime, syncing, feishuRunning, health, rulesDirty,
   reminders, onSearch, onSync, onOpenSettings, onCollapse, onCloseMobile, onOpenUsage,
-  desktopPlatform, desktopFullScreen, listenLogoReactions = true,
+  desktopPlatform, desktopFullScreen, shown = true,
 }: Omit<SidebarProps, "mobileOpen" | "onMobileOpenChange" | "collapsed" | "onCollapsedChange"> & {
   onCollapse?: () => void;
   onCloseMobile?: () => void;
   onOpenUsage: () => void;
-  listenLogoReactions?: boolean;
+  shown?: boolean;
 }) {
   const domains = useDomains();
   const t = useT();
@@ -160,7 +160,7 @@ function SidebarBody({
             aria-label="Zeno"
             className="flex shrink-0 items-center justify-center rounded-lg p-0.5 transition active:scale-[0.95]"
           >
-            <ZenoLogo size={28} busy={Boolean(syncing)} hovered={brandHovered} pokeSignal={pokeCount} listenReactions={listenLogoReactions && !onCloseMobile} />
+            <ZenoLogo size={28} busy={Boolean(syncing)} hovered={brandHovered} pokeSignal={pokeCount} listenReactions={shown && !onCloseMobile} paused={!shown} />
           </button>
           <Popover open={brandMenuOpen} onOpenChange={setBrandMenuOpen}>
             <PopoverTrigger asChild>
@@ -291,7 +291,7 @@ function SidebarBody({
       </div>
 
       {/* Scrollable Navigation + Spaces */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
+      <div className="relative min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
         <nav className="space-y-0.5" aria-label={t.shell.mainViews}>
           {navItems.map(({ key, label, Icon, active, count, onClick }) => (
             <button
@@ -497,7 +497,7 @@ export function Sidebar({
           <SidebarBody
             {...bodyProps}
             reminders={collapsed ? undefined : bodyProps.reminders}
-            listenLogoReactions={!collapsed}
+            shown={!collapsed}
             onOpenUsage={openUsage}
             onCollapse={onCollapsedChange ? () => onCollapsedChange(true) : undefined}
           />
@@ -512,6 +512,7 @@ export function Sidebar({
           }`}
         >
           <SidebarRail
+            shown={collapsed}
             activeView={bodyProps.activeView}
             onViewChange={bodyProps.onViewChange}
             activeSegment={bodyProps.activeSegment}

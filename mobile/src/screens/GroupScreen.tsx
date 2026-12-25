@@ -17,7 +17,8 @@ import { approveGroupVerdict, rejectGroupVerdict, type Verdict } from "../logic/
 import type { Desk, Route } from "../nav";
 import { Rich } from "../Rich";
 import { useTheme } from "../theme";
-import { ItemCard, Link, Note, Screen, Section, Txt, styles } from "../ui";
+import { Screen } from "../Screen";
+import { ItemCard, Link, Note, Section, Txt, styles } from "../ui";
 import { StateLine } from "./CardScreen";
 import { DecideBar, Placeholder, VerdictNote, useDecide, type Primary } from "./decision";
 import { WorkspaceTag } from "./Home";

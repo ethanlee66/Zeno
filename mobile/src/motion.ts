@@ -3,6 +3,11 @@ import { AccessibilityInfo, Easing, LayoutAnimation } from "react-native";
 
 export const EASE = Easing.bezier(0.2, 0.9, 0.25, 1);
 
+/** Springs of what runs on the UI thread. Reanimated skips them when the phone asks for less motion.
+ *  `SETTLE`: whatever follows a finger or a screen; comes to rest without a bounce. `POP`: small things that light up. */
+export const SETTLE = { stiffness: 380, damping: 38, mass: 1 } as const;
+export const POP = { stiffness: 420, damping: 20, mass: 0.8 } as const;
+
 /** True for what is covered or not shown: nothing there needs to move by itself. */
 export const Resting = createContext(false);
 

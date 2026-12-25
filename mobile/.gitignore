@@ -6,5 +6,6 @@ dist/
 *.aab
 *.jks
 *.keystore
+*.p12
 !modules/**/android/
 modules/**/android/build/

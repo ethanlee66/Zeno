@@ -354,7 +354,7 @@ internal class Link private constructor(private val app: Context) {
       // `select` and not `withTimeout`: that one can drop an event which arrives just as the time is up.
       val open = select<Signal> {
         mine.signals.onReceive { it }
-        onTimeout(if (once) 5_000L else 20_000L) { Signal.Broken }
+        onTimeout(if (once) 12_000L else 30_000L) { Signal.Broken }
       }
       if (open is Signal.End) return open
       val serverTime = (open as? Signal.Open)?.serverTime
@@ -509,7 +509,7 @@ internal class Link private constructor(private val app: Context) {
     private const val TAG = "ZenoLink"
     private const val SILENCE_MS = 60_000L
     private const val STABLE_MS = 30_000L
-    private const val WAKE_MS = 30_000L
+    private const val WAKE_MS = 35_000L
     private const val EVENT_WAKE_MS = 5_000L
     private const val OFFLINE_AFTER_MS = 5 * 60_000L
     private const val MAX_SHOWN = 20

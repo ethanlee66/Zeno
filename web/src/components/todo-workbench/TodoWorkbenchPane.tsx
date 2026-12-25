@@ -414,7 +414,7 @@ export function TodoWorkbenchPane({
         onPointerDown={endOpening}
         onKeyDown={endOpening}
         tabIndex={-1}
-        className="beautiful-ui min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7"
+        className="beautiful-ui relative min-h-0 flex-1 overflow-y-auto px-6 py-6 focus-visible:outline-none sm:px-8 sm:py-7"
       >
         <motion.div
           ref={contentRef}
@@ -532,6 +532,7 @@ export function TodoWorkbenchPane({
               onDraftSaved={bumpDraftRefresh}
               onApplyDraft={handleApplyDraftFromTurn}
               onRetry={session.effectiveRunning || session.sending || session.stopping ? undefined : session.resend}
+              onPickReply={session.draftReply}
               onToast={onToast}
             />
           )}

@@ -20,7 +20,7 @@ export function Chip({
   count?: number;
 }): ReactNode {
   const c = useTheme();
-  const idle = selected ? c.brandTint : c.pill;
+  const idle = selected ? c.brandBorder : c.well;
   return (
     <Press onPress={onPress} selected={selected} slop={4}>
       {(pressed) => (
@@ -28,7 +28,7 @@ export function Chip({
           style={[
             styles.line,
             local.chip,
-            { backgroundColor: pressed ? c.line : idle, borderColor: selected ? c.brandBorder : c.line },
+            { backgroundColor: pressed ? c.line : idle },
           ]}
         >
           {left}
@@ -79,7 +79,7 @@ function DayGrid({
         style={({ pressed }) => [
           local.day,
           { opacity: off ? 0.4 : 1 },
-          pressed && { backgroundColor: c.pill },
+          pressed && { backgroundColor: c.held },
           d === today && { borderColor: c.strong },
           picked && { backgroundColor: c.brand },
         ]}
@@ -124,6 +124,7 @@ export function WhenPicker({
   clear,
   onPick,
   onDay,
+  grid,
 }: {
   now: number;
   choices: Choice[];
@@ -135,6 +136,8 @@ export function WhenPicker({
   onPick: (value: string | null) => void;
   /** A day from the grid. */
   onDay: (day: string) => void;
+  /** The days are always in view. */
+  grid?: boolean;
 }): ReactNode {
   const chosen = choices.some((x) => x.value === value);
   const [open, setOpen] = useState(false);
@@ -159,10 +162,12 @@ export function WhenPicker({
             />
           );
         })}
-        <Chip label={other ? t.todos.when(other) : t.todos.pickDay} selected={other !== null} onPress={fold} />
+        {!grid && (
+          <Chip label={other ? t.todos.when(other) : t.todos.pickDay} selected={other !== null} onPress={fold} />
+        )}
         {clear && <Chip label={clear} onPress={() => onPick(null)} />}
       </View>
-      {open && (
+      {(open || grid) && (
         <DayGrid
           now={now}
           day={day}
@@ -179,16 +184,17 @@ export function WhenPicker({
 }
 
 const local = StyleSheet.create({
-  picker: { gap: 10 },
+  picker: { gap: 14 },
   chips: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  chip: { minHeight: 36, paddingHorizontal: 13, borderRadius: 18, borderWidth: 1, gap: 6 },
-  grid: { gap: 2, maxWidth: 400 },
+  chip: { minHeight: 32, paddingHorizontal: 13, borderRadius: 16, gap: 6 },
+  grid: { gap: 2 },
   week: { flexDirection: "row" },
   name: { flex: 1, textAlign: "center" },
   day: {
     flex: 1,
-    height: 44,
-    borderRadius: 12,
+    height: 42,
+    marginHorizontal: 3,
+    borderRadius: 21,
     borderWidth: 1,
     borderColor: "transparent",
     alignItems: "center",

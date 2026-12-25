@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  AlertCircle, ChevronRight, CirclePlay, Compass, FilePenLine, FileText,
+  AlertCircle, ChevronRight, Circle, CircleCheck, CircleDot, CirclePlay, CircleSlash, Compass, FilePenLine, FileText,
   FolderOpen, GitFork, Globe, Layers, ListChecks, Loader2, Search, Sparkles,
 } from "lucide-react";
 import { useT } from "../../i18n";
@@ -11,7 +11,7 @@ import { MarkdownBody } from "../MarkdownBody";
 import { Collapsible, CopyIcon, Tooltip } from "../ui";
 import {
   buildAgentTraceSteps, buildTraceSummaryText, formatWorkDuration,
-  type AgentTraceStep, type TraceVisualKind,
+  type AgentTraceStep, type PlanItemStatus, type TracePlan, type TraceVisualKind,
 } from "./agentTraceHelpers";
 
 const MAX_VISIBLE_STEPS = 18;
@@ -68,6 +68,35 @@ const LiveWorkingTimer = memo(function LiveWorkingTimer({
   );
 });
 
+const PLAN_ITEM_STYLE: Record<PlanItemStatus, { icon: typeof Circle; iconCls: string; textCls: string }> = {
+  done: { icon: CircleCheck, iconCls: "text-green", textCls: "text-ink-3" },
+  active: { icon: CircleDot, iconCls: "text-ink", textCls: "font-medium text-ink" },
+  pending: { icon: Circle, iconCls: "text-ink-3", textCls: "text-ink-2" },
+  cancelled: { icon: CircleSlash, iconCls: "text-ink-3", textCls: "text-ink-3 line-through" },
+};
+
+/** The list as it was at that update, so the active step does not spin. */
+function PlanChecklist({ plan }: { plan: TracePlan }) {
+  const t = useT().ask.process;
+  return (
+    <div className="space-y-1 leading-5">
+      <ol className="space-y-1">
+        {plan.items.map((item, idx) => {
+          const { icon: Icon, iconCls, textCls } = PLAN_ITEM_STYLE[item.status];
+          return (
+            <li key={idx} className="relative flex min-w-0 items-start gap-2">
+              <Icon className={cn("mt-[3px] h-3.5 w-3.5 shrink-0", iconCls)} aria-hidden="true" />
+              <span className="sr-only">{t.planStatus[item.status]}</span>
+              <span className={cn("min-w-0 break-words", textCls)}>{item.title}</span>
+            </li>
+          );
+        })}
+      </ol>
+      {plan.truncated && <p className="pl-[22px] text-ink-3">{t.planTruncated}</p>}
+    </div>
+  );
+}
+
 const TraceStepDetail = memo(function TraceStepDetail({ step }: { step: AgentTraceStep }) {
   const ta = useT().ask;
   const t = ta.process;
@@ -86,7 +115,9 @@ const TraceStepDetail = memo(function TraceStepDetail({ step }: { step: AgentTra
   }
 
   const args = step.toolArgs ?? [];
-  const output = step.toolOutput ?? "";
+  // A step list says it all; its bare "OK" is only worth showing when the update did not go through.
+  const hideOutput = Boolean(step.plan) && (step.status === "complete" || step.status === "running");
+  const output = hideOutput ? "" : step.toolOutput ?? "";
   const copySource = [
     ...args.map(([k, v]) => `${k}: ${v}`),
     output ? `${args.length > 0 ? `\n--- ${t.outputLabel} ---\n` : ""}${output}` : "",
@@ -95,6 +126,7 @@ const TraceStepDetail = memo(function TraceStepDetail({ step }: { step: AgentTra
 
   return (
     <div className="ml-2 space-y-1.5 border-l border-line-strong py-1.5 pl-3.5 pr-1 text-xs">
+      {step.plan && <PlanChecklist plan={step.plan} />}
       {args.length > 0 && (
         <dl className="space-y-1">
           {args.map(([label, val], idx) => (

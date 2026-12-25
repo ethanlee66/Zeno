@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     brain::providers,
+    tool_args,
     util::{self, first_str, iso_now, s},
 };
 use serde::{Deserialize, Serialize};
@@ -22,7 +23,7 @@ use std::{
 };
 
 const EVENTS_FILE: &str = "events.jsonl";
-const MAX_ARG_CHARS: usize = 600;
+const SESSION_ARGS: tool_args::Limits = tool_args::Limits { max_args: 12, text_chars: 600, nested_chars: 600, keep_line_breaks: true };
 const MAX_SUMMARY_CHARS: usize = 1600;
 const MAX_TEXT_CHARS: usize = 4000;
 const TEXT_FLUSH_INTERVAL: Duration = Duration::from_millis(350);
@@ -82,75 +83,10 @@ fn redact_multiline(raw: &str, max_chars: usize) -> String {
     }
 }
 
-fn redact_compact(raw: &str, max_chars: usize) -> String {
-    let redacted = util::clean(&providers::redact_secrets(&util::redact_secret_patterns(raw)));
-    if redacted.chars().count() <= max_chars {
-        redacted
-    } else {
-        util::clip(&redacted, max_chars.saturating_sub(1))
-    }
-}
-
-fn is_sensitive_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    ["token", "secret", "password", "passwd", "api_key", "apikey", "auth", "cookie", "credential"]
-        .iter()
-        .any(|k| lower.contains(k))
-}
-
-fn sanitize_args(val: &Value) -> Value {
-    let Some(map) = val.as_object() else { return json!({}) };
-    let mut out = serde_json::Map::new();
-    for (k, v) in map.iter().filter(|(_, v)| !v.is_null()).take(12) {
-        let clean = if is_sensitive_key(k) {
-            json!("<redacted>")
-        } else {
-            match v {
-                Value::String(text) => json!(redact_multiline(text, MAX_ARG_CHARS)),
-                Value::Bool(_) | Value::Number(_) => v.clone(),
-                Value::Array(_) | Value::Object(_) => {
-                    let raw = serde_json::to_string(v).unwrap_or_default();
-                    json!(redact_compact(&raw, MAX_ARG_CHARS))
-                }
-                Value::Null => continue,
-            }
-        };
-        out.insert(k.clone(), clean);
-    }
-    Value::Object(out)
-}
+fn sanitize_args(args: &Value) -> Value { tool_args::sanitize(args, &SESSION_ARGS) }
 
 fn non_empty_args(val: Value) -> Option<Value> {
     val.as_object().is_some_and(|m| !m.is_empty()).then_some(val)
-}
-
-fn agy_tool_args(su: &Value) -> Value {
-    let mut args = sanitize_args(&su["tool_info"]["parameters"]);
-    if let Some(subs) = su["subagent_info"]["subagents"].as_array().filter(|a| !a.is_empty()) {
-        let roles: Vec<String> = subs
-            .iter()
-            .filter_map(|sa| {
-                let v = [s(&sa["role"]), s(&sa["type_name"])].into_iter().find(|x| !x.is_empty())?;
-                Some(redact_compact(&v, 80))
-            })
-            .collect();
-        let types: Vec<String> = subs
-            .iter()
-            .filter_map(|sa| {
-                let ty = s(&sa["type_name"]);
-                (!ty.is_empty()).then(|| redact_compact(&ty, 48))
-            })
-            .collect();
-        if let Some(obj) = args.as_object_mut() {
-            if !roles.is_empty() && !obj.contains_key("role") && !obj.contains_key("Role") {
-                obj.insert("role".into(), json!(roles.join(", ")));
-            }
-            if !types.is_empty() && !obj.contains_key("type") && !obj.contains_key("TypeName") {
-                obj.insert("type".into(), json!(types.join(", ")));
-            }
-        }
-    }
-    args
 }
 
 pub type EventListener = Arc<dyn Fn(&SessionEvent) + Send + Sync>;
@@ -455,7 +391,7 @@ impl RecorderInner {
                         };
                         (resolved, sanitize_args(inner_args))
                     } else {
-                        (raw_name, agy_tool_args(su))
+                        (raw_name, tool_args::sanitize_agy_step(su, &SESSION_ARGS))
                     };
                     if matches!(state.as_str(), "ACTIVE" | "RUNNING" | "PENDING") {
                         self.record_tool_start(id, name, arguments);

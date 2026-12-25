@@ -100,7 +100,7 @@ pub fn sync(root: &Path, cfg: &Value, seen: &mut Value, last_cursor: &Value, las
             new.push(json!({
                 "id": id, "timestamp": or_val(&rec, "timestamp", json!(util::iso_now())),
                 "chat_name": or_val(&rec, "chat_name", json!("")), "chat_type": or_val(&rec, "chat_type", json!("p2p")),
-                "sender": or_val(&rec, "sender", json!("")), "content": s(&rec["content"]).chars().take(3000).collect::<String>(),
+                "sender": or_val(&rec, "sender", json!("")), "content": s(&rec["content"]),
                 "bucket": cls["bucket"], "domain": cls["domain"], "source": "queue", "source_file": fname,
             }));
             queue_count += 1;

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { backendBuildArgs, maybeCreateLegacyAliases } from "./build-backend.mjs";
+import { buildBackend, maybeCreateLegacyAliases } from "./build-backend.mjs";
 import { buildCalendarHelper, signCalendarHelper } from "./build-calendar-helper.mjs";
 import { resolveSigningIdentity } from "./signing.mjs";
 import { stageResources } from "./stage-resources.mjs";
@@ -92,7 +92,8 @@ if (process.platform !== "darwin") throw new Error("install-macos.mjs only runs 
 const switchFromLaunchd = process.argv.includes("--switch-from-launchd");
 
 console.log("1/5 Building native Rust backend, web console & Pi worker...");
-run("cargo", backendBuildArgs(CODE_DIR));
+const backendStatus = buildBackend(CODE_DIR);
+if (backendStatus !== 0) throw new Error(`Backend build failed (${backendStatus})`);
 maybeCreateLegacyAliases(CODE_DIR);
 run("pnpm", ["--dir", path.join(CODE_DIR, "web"), "build"]);
 // Fast Brain chat worker (pi-worker/dist is gitignored; stageResources copies it into the app).

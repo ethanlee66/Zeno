@@ -3,6 +3,9 @@
 //! checks here before it reaches the shared `dispatch`. Messages and new to-dos can carry a send id, so a retry after a lost
 //! connection is not a second message; streams are kept alive for the phone's read timeout. The console port keeps its own, unchanged checks.
 use super::*;
+use axum::http::StatusCode;
+use flate2::{Compression, write::GzEncoder};
+use std::io::Write;
 use tokio::{sync::{OwnedSemaphorePermit, watch}, task::{JoinHandle, spawn_blocking}, time::{Instant, MissedTickBehavior, interval_at}};
 use zeno::remote::{self, Listener, chat::{Claim, DeviceAsk, Sends, valid_send_id}, config::{self, RemoteConfig}, devices::{self, PairError}, events, policy};
 
@@ -11,8 +14,16 @@ const MAX_STREAMS: usize = 16;
 const PAIR_BODY_LIMIT: usize = 8 * 1024;
 /// Same as the shared handlers.
 const JSON_BODY_LIMIT: usize = 2_000_000;
+/// Mobile uplinks over high-RTT relays need more than a few seconds for larger JSON bodies.
+const JSON_BODY_TIMEOUT_SECS: u64 = 30;
 /// An upload over a slow mobile connection takes longer than one from the console.
 const UPLOAD_BODY_TIMEOUT_SECS: u64 = 120;
+const GZIP_MIN_BYTES: usize = 512;
+const GZIP_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Desktop-only `/api/overview` fields the mobile client ignores (hundreds of KB of console telemetry/channel state).
+const OVERVIEW_CONSOLE_KEYS: [&str; 12] = ["event_state", "channels", "converted_message_ids", "brain", "health", "sync_status", "events_config", "schedules", "daemons", "daemons_error", "sources_error", "merge_hints"];
+/// Large proposal receipt fields only shown in the desktop console; mobile reads `session_id`, `design_phase`, `delivery`, and `workspace_reclaimed_at`.
+const RECEIPT_CONSOLE_KEYS: [&str; 2] = ["reference_block", "result_summary"];
 const SEND_ID_HEADER: &str = "x-zeno-send-id";
 /// Messages that are refused as a repeat when the device sends the same `SEND_ID_HEADER` again.
 const SEND_PATHS: [&str; 6] = ["/api/chat/ask", "/api/chat/steer", "/api/chat/queue", "/api/sessions/send", "/api/proposals/session/followup", "/api/todos/add"];
@@ -74,6 +85,7 @@ async fn answer(remote: &RemoteApp, mut request: Request, device_id: &mut String
     if !cfg.enabled { return error(404, "not found"); }
     if let Err(r) = check_headers(request.headers(), &cfg) { return r; }
     let Ok(_permit) = remote.permits.clone().try_acquire_owned() else { return busy(503, "remote_busy", "server busy", 5) };
+    let want_gzip = accepts_gzip(request.headers());
     let (method, path) = (request.method().clone(), request.uri().path().to_string());
     if method == Method::POST && path == "/api/remote/pair" { return pair(root, request, device_id).await; }
 
@@ -117,10 +129,112 @@ async fn answer(remote: &RemoteApp, mut request: Request, device_id: &mut String
         },
         _ => dispatch(&remote.app, request).await,
     };
-    if !response.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream")) { return response; }
+    if !response.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream")) {
+        let response = if method == Method::GET { slim_response(&path, response).await } else { response };
+        return if want_gzip { maybe_gzip(response).await } else { response };
+    }
     // Only STREAM_PATHS stream; anything else would run unsupervised, so it is refused.
     let Some(permit) = stream_permit else { return error(500, "unexpected stream") };
     supervised_stream(root, device.id, permit, remote.stop.clone(), response)
+}
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let (mut explicit, mut wildcard) = (None, None);
+    for raw in headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()) {
+        for item in raw.split(',') {
+            let mut parts = item.split(';');
+            let coding = parts.next().unwrap_or("").trim();
+            if coding.is_empty() { continue; }
+            let q = parts.find_map(|p| {
+                let (k, v) = p.split_once('=')?;
+                k.trim().eq_ignore_ascii_case("q").then(|| v.trim().parse::<f32>().ok())?
+            }).unwrap_or(1.0);
+            if coding.eq_ignore_ascii_case("gzip") { explicit = Some(q > 0.0); }
+            else if coding == "*" { wildcard = Some(q > 0.0); }
+        }
+    }
+    explicit.or(wildcard).unwrap_or(false)
+}
+
+fn is_compressible_type(headers: &HeaderMap) -> bool {
+    let Some(ct) = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) else { return false };
+    let mime = ct.split(';').next().unwrap_or("").trim();
+    mime.eq_ignore_ascii_case("application/json")
+        || mime.eq_ignore_ascii_case("image/svg+xml")
+        || (mime.len() >= 5 && mime[..5].eq_ignore_ascii_case("text/") && !mime.eq_ignore_ascii_case("text/event-stream"))
+}
+
+fn strip_proposal_receipt(item: &mut Value) {
+    if let Some(receipt) = item.get_mut("receipt").and_then(Value::as_object_mut) {
+        for key in RECEIPT_CONSOLE_KEYS { receipt.remove(key); }
+    }
+}
+
+fn strip_group_receipts(group: &mut Value) {
+    if let Some(children) = group.get_mut("children").and_then(Value::as_array_mut) {
+        for item in children { strip_proposal_receipt(item); }
+    }
+    if let Some(review) = group.get_mut("review") { strip_proposal_receipt(review); }
+}
+
+/// Drops desktop-console-only payload bloat on the remote listener while keeping every field mobile uses.
+async fn slim_response(path: &str, response: Response) -> Response {
+    if response.status() != StatusCode::OK
+        || !matches!(path, "/api/overview" | "/api/proposals" | "/api/task_groups")
+        || !response.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|ct| ct.starts_with("application/json"))
+    {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = to_bytes(body, GZIP_MAX_BYTES).await else { return error(500, "remote response failed") };
+    let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else { return Response::from_parts(parts, Body::from(bytes)) };
+    match path {
+        "/api/overview" => if let Some(obj) = doc.as_object_mut() {
+            for key in OVERVIEW_CONSOLE_KEYS { obj.remove(key); }
+        },
+        "/api/proposals" => if let Some(list) = doc.get_mut("proposals").and_then(Value::as_array_mut) {
+            for item in list { strip_proposal_receipt(item); }
+        },
+        "/api/task_groups" => {
+            if let Some(groups) = doc.get_mut("groups").and_then(Value::as_array_mut) {
+                for g in groups { strip_group_receipts(g); }
+            }
+            strip_group_receipts(&mut doc);
+        }
+        _ => {}
+    }
+    let out = serde_json::to_vec(&doc).unwrap_or_else(|_| bytes.to_vec());
+    parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(out.len()));
+    Response::from_parts(parts, Body::from(out))
+}
+
+async fn maybe_gzip(response: Response) -> Response {
+    let status = response.status();
+    if matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
+        || response.headers().contains_key(header::CONTENT_ENCODING)
+        || response.headers().contains_key(header::CONTENT_DISPOSITION)
+        || !is_compressible_type(response.headers())
+    {
+        return response;
+    }
+    if response.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<usize>().ok()).is_some_and(|n| !(GZIP_MIN_BYTES..=GZIP_MAX_BYTES).contains(&n)) {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = to_bytes(body, GZIP_MAX_BYTES).await else { return error(500, "remote response failed") };
+    if bytes.len() < GZIP_MIN_BYTES { return Response::from_parts(parts, Body::from(bytes)); }
+    let mut encoder = GzEncoder::new(Vec::with_capacity(bytes.len() / 3), Compression::fast());
+    if encoder.write_all(&bytes).is_ok()
+        && let Ok(compressed) = encoder.finish()
+        && compressed.len() < bytes.len()
+    {
+        parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(compressed.len()));
+        let has_vary = parts.headers.get_all(header::VARY).iter().filter_map(|v| v.to_str().ok()).any(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case("accept-encoding")));
+        if !has_vary { parts.headers.append(header::VARY, HeaderValue::from_static("Accept-Encoding")); }
+        return Response::from_parts(parts, Body::from(compressed));
+    }
+    Response::from_parts(parts, Body::from(bytes))
 }
 
 /// The request with its body already received.
@@ -133,7 +247,7 @@ async fn buffered(request: Request, limit: usize, secs: u64) -> Result<Request, 
 /// The request with its body received, and that body.
 async fn json_doc(request: Request) -> Result<(Request, Value), Response> {
     let (parts, body) = request.into_parts();
-    let bytes = read_body(Request::new(body), JSON_BODY_LIMIT, 10).await?;
+    let bytes = read_body(Request::new(body), JSON_BODY_LIMIT, JSON_BODY_TIMEOUT_SECS).await?;
     let doc = serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object).ok_or_else(|| error(400, "invalid JSON body"))?;
     Ok((Request::from_parts(parts, Body::from(bytes)), doc))
 }
@@ -151,7 +265,7 @@ async fn send_once(remote: &RemoteApp, device_id: &str, mut request: Request) ->
     };
     let mut claim: Option<Claim> = None;
     if let Some(id) = send_id {
-        request = match buffered(request, if asks { CHAT_ASK_BODY_LIMIT } else { JSON_BODY_LIMIT }, 10).await { Ok(r) => r, Err(r) => return r };
+        request = match buffered(request, if asks { CHAT_ASK_BODY_LIMIT } else { JSON_BODY_LIMIT }, JSON_BODY_TIMEOUT_SECS).await { Ok(r) => r, Err(r) => return r };
         claim = remote.sends.claim(device_id, &id);
         if claim.is_none() { return error_tr(root, 409, "already_sent"); }
     }
@@ -1003,5 +1117,68 @@ mod tests {
         std::fs::write(config::path(r), "{").unwrap();
         wait_connect(taken, false).await;
         supervisor.abort();
+    }
+
+    #[tokio::test]
+    async fn remote_responses_gzip_and_strip_console_only_bloat() {
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+
+        let rig = Rig::new();
+        let (_, token) = rig.pair(json!(["read"])).await;
+        // Seed a proposal with large console-only receipt fields and ensure mobile-required fields survive.
+        let card = zeno::proposals::create_session_proposal(rig.root(), zeno::proposals::CreateSessionProposalInput {
+            domain: "personal".into(), title: "Weak network test".into(), prompt: "x".repeat(1200), ..Default::default()
+        }).unwrap();
+        let p_path = rig.root().join("state/proposals/personal").join(format!("{}.json", card.id));
+        let mut raw_card = util::read_json(&p_path);
+        raw_card["receipt"] = json!({
+            "session_id": "s_keep",
+            "design_phase": "design_ready",
+            "workspace_reclaimed_at": "",
+            "delivery": {"files": [{"index": 1, "name": "report.md", "size": 42, "stored": true}]},
+            "reference_block": "R".repeat(4000),
+            "result_summary": "S".repeat(2000),
+        });
+        util::write_json(&p_path, &raw_card).unwrap();
+
+        // 1. Gzipped `/api/proposals`: compressed, Vary header set, console receipt blobs stripped, mobile fields intact.
+        let gzip_req = raw(Method::GET, "/api/proposals?session_live=1", &[("host", HOST), ("authorization", &format!("Bearer {token}")), ("accept-encoding", "br, gzip")], "");
+        let res = rig.send(gzip_req).await;
+        assert_eq!(res.status(), 200);
+        assert_eq!(res.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()), Some("gzip"));
+        assert!(res.headers().get(header::VARY).and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("Accept-Encoding")));
+        let compressed = to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        let mut decoded = String::new();
+        GzDecoder::new(&compressed[..]).read_to_string(&mut decoded).unwrap();
+        assert!(compressed.len() < decoded.len(), "gzipped {} should be smaller than {}", compressed.len(), decoded.len());
+        let doc: Value = serde_json::from_str(&decoded).unwrap();
+        let item = &doc["proposals"][0];
+        assert_eq!(item["content_hash"], card.content_hash);
+        assert_eq!(item["receipt"]["session_id"], "s_keep");
+        assert_eq!(item["receipt"]["design_phase"], "design_ready");
+        assert!(item["receipt"].get("reference_block").is_none());
+        assert!(item["receipt"].get("result_summary").is_none());
+
+        // 2. `gzip;q=0` or omitted Accept-Encoding stays plain JSON.
+        let no_gzip = raw(Method::GET, "/api/proposals?session_live=1", &[("host", HOST), ("authorization", &format!("Bearer {token}")), ("accept-encoding", "gzip;q=0")], "");
+        let plain = rig.send(no_gzip).await;
+        assert_eq!(plain.status(), 200);
+        assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
+
+        // 3. `/api/overview` drops console-only telemetry on remote port, while console port still gets full overview.
+        let remote_ov = json_of(rig.call(Method::GET, "/api/overview", &token, "").await, 200).await;
+        assert!(remote_ov.get("todos").is_some() && remote_ov.get("todo_versions").is_some() && remote_ov.get("todo_workbenches").is_some());
+        for hidden in ["event_state", "channels", "converted_message_ids", "brain", "daemons"] {
+            assert!(remote_ov.get(hidden).is_none(), "remote overview should omit {hidden}");
+        }
+        let console_ov = json_of(rig.console(Method::GET, "/api/overview", "").await, 200).await;
+        assert!(console_ov.get("channels").is_some() && console_ov.get("event_state").is_some());
+
+        // 4. SSE streams are never gzipped even when the client advertises gzip.
+        let sse_req = raw(Method::GET, "/api/remote/events", &[("host", HOST), ("authorization", &format!("Bearer {token}")), ("accept-encoding", "gzip")], "");
+        let sse = rig.send(sse_req).await;
+        assert_eq!(sse.status(), 200);
+        assert!(sse.headers().get(header::CONTENT_ENCODING).is_none());
     }
 }

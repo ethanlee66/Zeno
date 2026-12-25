@@ -1,6 +1,6 @@
 [package]
 name = "zeno"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.89"
 publish = false
@@ -85,5 +85,7 @@ collapsible_if = "allow"
 manual_is_multiple_of = "allow"
 
 [profile.release]
-lto = "thin"
+# ThinLTO across 7 binaries referencing libzeno costs 7-13 min per OS in CI and slightly bloats binaries;
+# disabling LTO preserves opt-level=3 performance while cutting release link times ~5-10x.
+lto = false
 strip = true

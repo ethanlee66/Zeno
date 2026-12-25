@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Animated, Easing, StyleSheet, View } from "react-native";
+import { Animated, Easing, StyleSheet, View } from "react-native";
 import native from "../../modules/zeno-link/src/ZenoLink";
+import { Bones } from "../Bones";
 import { authenticate } from "../auth";
 import { useMounted } from "../hooks";
 import { t } from "../i18n";
@@ -8,8 +9,8 @@ import type { Outcome, Reply, Verdict } from "../logic/results.ts";
 import { Mark } from "../Mark";
 import { EASE, isReduced } from "../motion";
 import type { Desk, Route } from "../nav";
-import { useTheme } from "../theme";
-import { Button, Link, Note, Screen, Txt, styles } from "../ui";
+import { Screen } from "../Screen";
+import { Button, Link, Note, Txt, styles } from "../ui";
 
 export interface Decide {
   busy: string | null;
@@ -240,7 +241,6 @@ export function DecideBar({
 
 /** Stands in for an item that is still loading, could not be loaded, or no longer exists. */
 export function Placeholder({ desk, gone }: { desk: Desk; gone: string }): ReactNode {
-  const c = useTheme();
   const { data, failed, reload } = desk.inbox;
   let content: ReactNode;
   if (failed) {
@@ -252,7 +252,7 @@ export function Placeholder({ desk, gone }: { desk: Desk; gone: string }): React
   } else if (data) {
     content = <Note>{gone}</Note>;
   } else {
-    content = <ActivityIndicator color={c.brand} style={styles.loading} />;
+    content = <Bones rows={3} bare />;
   }
   return <Screen onBack={desk.nav.back}>{content}</Screen>;
 }

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import native from "../../../modules/zeno-link/src/ZenoLink";
+import { Bones } from "../../Bones";
 import { useNow } from "../../hooks";
 import { t } from "../../i18n";
 import { Icon, Spinner } from "../../Icons";
@@ -14,16 +15,14 @@ import {
   isSnoozed,
   phaseOf,
   todoKey,
-  type Change,
   type Link as TaskLink,
   type Todo,
 } from "../../logic/todos.ts";
-import type { Said } from "../../logic/todoStore.ts";
-import { dayOf, addDays, dueChoices, morningOf, onDay, snoozeChoices, wall } from "../../logic/todoTime.ts";
-import { animateLayout } from "../../motion";
 import { routeKey, type Desk, type Route } from "../../nav";
-import { useTheme, type Theme } from "../../theme";
-import { Dot, Header, Link, Note, Press, Txt, styles } from "../../ui";
+import { BAR, TopBar } from "../../Screen";
+import { SpreadButton } from "../../Spread";
+import { useTheme } from "../../theme";
+import { Dot, Link, Note, Press, Txt, styles } from "../../ui";
 import { useTodoState } from "../../useTodos";
 import { Composer } from "../chat/Composer";
 import { ThreadPage } from "../chat/Thread";
@@ -31,7 +30,7 @@ import { WorkspaceTag } from "../home/WorkspaceTag";
 import { DueText, PriorityMark, Rich, SnoozeText, taskState, useNoticeLine } from "./parts";
 import { Reading } from "./Reading";
 import { toggle } from "./TodoRow";
-import { WhenPicker } from "./WhenPicker";
+import { WhenSheet, type Asked } from "./WhenSheet";
 
 function Title({ desk, todo, now }: { desk: Desk; todo: Todo; now: number }) {
   const { data } = desk.inbox;
@@ -58,38 +57,23 @@ function Title({ desk, todo, now }: { desk: Desk; todo: Todo; now: number }) {
   );
 }
 
-/** `down`: the background while pressed. `open`: its choices are shown below. */
-function actionLook(c: Theme, main?: boolean, open?: boolean) {
-  if (main) return { bg: c.brand, down: c.brandPressed, ink: c.onBrand, line: "transparent" };
-  if (open) return { bg: c.brandTint, down: c.brandBorder, ink: c.brandInk, line: c.brandBorder };
-  return { bg: "transparent", down: c.pill, ink: c.inkSoft, line: c.line };
-}
-
-/** Something to do with the to-do, only as large as its label. */
-function Action({
-  icon,
-  label,
-  onPress,
-  main,
-  open,
-}: {
+/** Something to do with the to-do. `main` stands out, the others stay quiet beside it. */
+function Action({ icon, label, onPress, main }: {
   icon: ComponentProps<typeof Icon>["name"];
   label: string;
   onPress: () => void;
   main?: boolean;
-  /** Its choices are shown below. */
-  open?: boolean;
 }) {
   const c = useTheme();
-  const look = actionLook(c, main, open);
+  const look = main
+    ? { rest: c.brand, down: c.brandPressed, ink: c.onBrand, icon: c.onBrand, shadow: undefined }
+    : { rest: c.card, down: c.held, ink: c.ink, icon: c.inkSoft, shadow: c.cardShadow };
   return (
-    <Press onPress={onPress} expanded={open} slop={5}>
+    <Press onPress={onPress} slop={3} style={main ? local.main : local.other}>
       {(pressed) => (
-        <View
-          style={[styles.line, local.action, { backgroundColor: pressed ? look.down : look.bg, borderColor: look.line }]}
-        >
-          <Icon name={icon} size={16} color={look.ink} />
-          <Txt size="small" medium style={{ color: look.ink }}>
+        <View style={[local.action, { backgroundColor: pressed ? look.down : look.rest, boxShadow: look.shadow }]}>
+          <Icon name={icon} size={18} color={look.icon} />
+          <Txt medium lines={1} style={[local.actionText, { color: look.ink }]}>
             {label}
           </Txt>
         </View>
@@ -99,73 +83,24 @@ function Action({
 }
 
 function Actions({ desk, todo, now, at }: { desk: Desk; todo: Todo; now: number; at: string }) {
-  const [open, setOpen] = useState<"due" | "snooze" | null>(null);
-  const today = dayOf(new Date(now));
-  const show = (next: "due" | "snooze" | null) => {
-    animateLayout();
-    setOpen(next);
-  };
-  const apply = (change: Change, said: Said) => {
-    native.haptic("tick");
-    show(null);
-    void desk.todos.change(todo, change, at, said);
+  const [asked, setAsked] = useState<Asked | null>(null);
+  const flip = () => {
+    native.haptic(isClosed(todo) ? "tick" : "success");
+    void toggle(desk.todos, todo, at);
   };
   if (isClosed(todo)) {
     return (
-      <View style={[styles.line, styles.inset]}>
-        <Action icon="undo" label={t.todos.restore} onPress={() => void toggle(desk.todos, todo, at)} />
+      <View style={local.actions}>
+        <Action icon="undo" label={t.todos.restore} onPress={flip} />
       </View>
     );
   }
-  const setDue = (due: string | null) => apply({ due }, "due");
-  const setSnooze = (snooze: string | null) => apply({ snooze }, snooze ? "snoozed" : "awake");
-  const due = wall(todo.due);
   return (
     <View style={local.actions}>
-      <View style={[styles.wrap, styles.inset, local.actionRow]}>
-        <Action
-          icon="check"
-          main
-          label={todo.awaiting ? t.todos.completeConfirm : t.todos.complete}
-          onPress={() => void toggle(desk.todos, todo, at)}
-        />
-        <Action
-          icon="calendar"
-          label={t.todos.reschedule}
-          open={open === "due"}
-          onPress={() => show(open === "due" ? null : "due")}
-        />
-        <Action
-          icon="clock"
-          label={t.todos.later}
-          open={open === "snooze"}
-          onPress={() => show(open === "snooze" ? null : "snooze")}
-        />
-      </View>
-      {open === "due" && (
-        <WhenPicker
-          key="due"
-          now={now}
-          choices={dueChoices(now)}
-          value={due && (todo.dueHasTime && due.time ? `${due.day}T${due.time}` : due.day)}
-          first={today}
-          clear={todo.due ? t.todos.clearDue : null}
-          onPick={(v) => setDue(v && onDay(v, todo.due, todo.dueHasTime, now))}
-          onDay={(day) => setDue(onDay(day, todo.due, todo.dueHasTime, now))}
-        />
-      )}
-      {open === "snooze" && (
-        <WhenPicker
-          key="snooze"
-          now={now}
-          choices={snoozeChoices(now)}
-          value={isSnoozed(todo, now) ? (todo.snooze?.slice(0, 16) ?? null) : null}
-          first={addDays(today, 1)}
-          clear={isSnoozed(todo, now) ? t.todos.clearSnooze : null}
-          onPick={setSnooze}
-          onDay={(day) => setSnooze(morningOf(day))}
-        />
-      )}
+      <Action icon="check" main label={todo.awaiting ? t.todos.completeConfirm : t.todos.complete} onPress={flip} />
+      <Action icon="calendar" label={t.todos.reschedule} onPress={() => setAsked({ what: "due", todo })} />
+      <Action icon="clock" label={t.todos.later} onPress={() => setAsked({ what: "snooze", todo })} />
+      <WhenSheet asked={asked} todos={desk.todos} now={now} at={at} onClose={() => setAsked(null)} />
     </View>
   );
 }
@@ -182,7 +117,7 @@ function TaskRow({ todo, link, onOpen }: { todo: Todo; link: TaskLink; onOpen: (
             styles.line,
             styles.card,
             local.task,
-            { backgroundColor: pressed ? c.pill : c.card, boxShadow: c.cardShadow },
+            { backgroundColor: pressed ? c.held : c.card, boxShadow: c.cardShadow },
           ]}
         >
           {phaseOf(todo, link) === "running" ? <Spinner size={16} /> : <Dot color={failed ? c.danger : c.ai} />}
@@ -286,49 +221,67 @@ export function TodoScreen({
     setRefreshing(true);
     void todos.reload().finally(() => setRefreshing(false));
   };
+  const input = todo && talks && (
+    <Give desk={desk} todo={todo} onStarted={(id) => watching.current && openTask(id)} />
+  );
   return (
-    <ThreadPage active={active}>
-      <Header title={t.todos.title} onBack={nav.back} />
-      <ScrollView
-        style={styles.fill}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.content, { paddingBottom: talks ? 20 : insets.bottom + 24 }]}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={refresh}
-            colors={[c.brand]}
-            progressBackgroundColor={c.card}
-          />
-        }
-      >
-        {failed && (
-          <Note tone="amber" action={<Link label={t.common.retry} onPress={() => void todos.reload()} />}>
-            {data ? t.common.stale : t.common.loadFailed}
-          </Note>
-        )}
-        {!data && !failed && <ActivityIndicator color={c.brand} style={styles.loading} />}
-        {data && !todo && <Note>{t.todos.missing}</Note>}
-        {todo && (
-          <>
-            <Title desk={desk} todo={todo} now={now} />
-            {canSend && <Actions desk={desk} todo={todo} now={now} at={at} />}
-            {notice}
-            {link && (
-              <TaskRow todo={todo} link={link} onOpen={() => openTask(link.taskId)} />
-            )}
-            <Reading todo={todo} hasTask={link !== undefined} />
-          </>
-        )}
-      </ScrollView>
-      {todo && talks && <Give desk={desk} todo={todo} onStarted={(id) => watching.current && openTask(id)} />}
+    <ThreadPage active={active} bar={<TopBar title={t.todos.title} onBack={nav.back} right={<SpreadButton />} />} input={input}>
+      {(end) => (
+        <ScrollView
+          style={styles.fill}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.column,
+            local.page,
+            { paddingTop: insets.top + BAR + 18, paddingBottom: Math.max(end, insets.bottom) + 20 },
+          ]}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={refresh}
+              progressViewOffset={insets.top + BAR}
+              colors={[c.brand]}
+              progressBackgroundColor={c.card}
+            />
+          }
+        >
+          {failed && (
+            <Note tone="amber" action={<Link label={t.common.retry} onPress={() => void todos.reload()} />}>
+              {data ? t.common.stale : t.common.loadFailed}
+            </Note>
+          )}
+          {!data && !failed && <Bones rows={3} bare />}
+          {data && !todo && <Note>{t.todos.missing}</Note>}
+          {todo && (
+            <>
+              <Title desk={desk} todo={todo} now={now} />
+              {canSend && <Actions desk={desk} todo={todo} now={now} at={at} />}
+              {notice}
+              {link && <TaskRow todo={todo} link={link} onOpen={() => openTask(link.taskId)} />}
+              <Reading todo={todo} hasTask={link !== undefined} />
+            </>
+          )}
+        </ScrollView>
+      )}
     </ThreadPage>
   );
 }
 
 const local = StyleSheet.create({
-  actions: { gap: 12 },
-  actionRow: { rowGap: 8 },
-  action: { minHeight: 36, paddingLeft: 12, paddingRight: 14, borderRadius: 18, borderWidth: 1, gap: 6 },
-  task: { minHeight: 44, paddingHorizontal: 14, gap: 10 },
+  page: { paddingHorizontal: 16, gap: 12 },
+  actions: { flexDirection: "row", gap: 8, width: "100%", maxWidth: 420 },
+  main: { flexGrow: 1.5, flexShrink: 1, flexBasis: 0 },
+  other: { flexGrow: 1, flexShrink: 1, flexBasis: 0 },
+  action: {
+    height: 42,
+    borderRadius: 21,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+  },
+  actionText: { fontSize: 15, lineHeight: 20, flexShrink: 1 },
+  task: { minHeight: 46, paddingHorizontal: 14, gap: 8 },
 });

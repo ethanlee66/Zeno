@@ -58,7 +58,6 @@ const WECHAT_MAX_LINES: usize = 12;
 const RETRIEVAL_MAX_SNIPPETS: usize = 20;
 const RETRIEVAL_MAX_CHARS: usize = 6000;
 const TOOL_TODOS_MAX: usize = 30;
-const TOOL_RESULT_MAX_CHARS: usize = 6000;
 const HISTORY_MAX_CHARS: usize = 8000;
 const HISTORY_MSG_MAX_CHARS: usize = 2000;
 const HISTORY_MIN_CHARS: usize = 2000;
@@ -1884,7 +1883,7 @@ fn scored_domain_messages(root: &Path, reg: &Domains, wechat: &[Value], domain_i
         let hay = format!("{} {} {}", s(&r["chat_name"]), s(&r["sender"]), s(&r["content"])).to_lowercase();
         let sc = lowered.iter().filter(|k| hay.contains(k.as_str())).count();
         if sc >= min_score {
-            let mut hit = json!({"domain": domain_id, "channel": channel, "id": r["id"], "timestamp": r[ts_key], "chat": r["chat_name"], "sender": r["sender"], "content": s(&r["content"]).chars().take(400).collect::<String>()});
+            let mut hit = json!({"domain": domain_id, "channel": channel, "id": r["id"], "timestamp": r[ts_key], "chat": r["chat_name"], "sender": r["sender"], "content": s(&r["content"])});
             if with_chat_id { hit["chat_id"] = r["chat_id"].clone(); }
             scored.push((sc, hit));
         }
@@ -1979,10 +1978,6 @@ fn retrieval_section(loc: Locale, lines: &[String]) -> String {
 #[allow(clippy::too_many_arguments)]
 fn record_chat_usage(root: &Path, domain: &str, session_id: &str, engine: &str, provider: &str, model: &str, ok: bool, duration_seconds: Option<f64>, usage: &TokenUsage) {
     usage::record(root, UsageRow { kind: "chat", domain, session: Some(session_id), event_id: None, engine, provider, model, ok, duration_seconds, usage });
-}
-
-fn cap_tool_result(v: &Value, max: usize) -> String {
-    clip(&serde_json::to_string(v).unwrap_or_else(|_| "{}".into()), max, "…（结果过长已截断，请缩小范围或换更具体的参数）")
 }
 
 /// Focus a chat tool call runs under and the strict workspace it is fenced to (design lightweight-workspaces §3.1–3.2,
@@ -4209,7 +4204,7 @@ mod tests {
         assert!(focus["domain"] == "personal" && focus.to_string().contains("个人事项乙") && !focus.to_string().contains("工作事项"));
         let work = execute_chat_tool(root.path(), "personal", "", "get_todos", &json!({"domain": "work"}));
         assert_eq!((&work["total"], work["items"].as_array().unwrap().len()), (&json!(40), TOOL_TODOS_MAX));
-        assert!(cap_tool_result(&work, TOOL_RESULT_MAX_CHARS).chars().count() <= TOOL_RESULT_MAX_CHARS);
+        assert!(serde_json::to_string(&work).unwrap().chars().count() > 6000);
         assert!(execute_chat_tool(root.path(), "all", "", "get_todos", &json!({}))["todos"]["work"].is_array() && execute_chat_tool(root.path(), "personal", "", "get_todos", &json!({"domain": "nope"}))["ok"] == false);
         // All view without a domain (design §14): the linked todo decides, else markers, else the default domain.
         assert_eq!(proposal_domain(root.path(), "personal", None, &json!({"domain": "work"})).unwrap(), CardDomain { domain: "work".into(), reason: None, todo_id: None });

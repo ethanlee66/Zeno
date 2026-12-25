@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Extract a version section from CHANGELOG.md and render GitHub Release notes.
-// Usage: node scripts/release_notes.mjs --version 0.1.9 [--tag v0.1.9] [--changelog CHANGELOG.md]
+// Usage: node scripts/release_notes.mjs --version 0.1.9 [--tag v0.1.9] [--changelog CHANGELOG.md] [--android-apk Zeno-0.1.9-android-arm64.apk]
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,19 +44,39 @@ export function extractChangelogSection(changelogText, rawVersion) {
   return /^[-*]\s+/m.test(unreleased) ? unreleased : "";
 }
 
-export function buildReleaseNotes({ version, tag, changelogText }) {
+export function buildReleaseNotes({ version, tag, changelogText, androidApk = "" }) {
   const cleanVersion = String(version || tag || "").trim().replace(/^v/i, "");
   const displayTag = tag ? String(tag).trim() : `v${cleanVersion}`;
+  const cleanAndroidApk = String(androidApk ?? "").trim();
   const section = extractChangelogSection(changelogText, cleanVersion);
+
+  const downloadRows = [
+    "| Platform | App / Installer | CLI + Web Console |",
+    "|---|---|---|",
+    "| **macOS Apple Silicon (`arm64`)** | `Zeno-*-mac-arm64.dmg` (`.zip` for auto-update) | `zeno-*-darwin-arm64.tar.gz` |",
+    "| **macOS Intel (`x64`)** | `Zeno-*-mac-x64.dmg` (`.zip` for auto-update) | `zeno-*-darwin-x64.tar.gz` |",
+    "| **Linux (`x64`)** | `Zeno-*-linux-x86_64.AppImage` / `*-amd64.deb` *(experimental)* | `zeno-*-linux-x64.tar.gz` |",
+    "| **Windows (`x64`)** | `Zeno-*-win-x64.exe` *(unsigned NSIS installer)* | `zeno-*-win32-x64.zip` |",
+  ];
+  if (cleanAndroidApk) {
+    downloadRows.push(`| **Android 13+ (\`arm64-v8a\`)** | \`${cleanAndroidApk}\` *(companion app)* | — |`);
+  }
+
+  const androidSection = cleanAndroidApk
+    ? [
+        "",
+        "### Android Companion APK / 安卓伴侣客户端说明",
+        "",
+        `Requires **Android 13+ (\`arm64-v8a\`)**. \`${cleanAndroidApk}\` is signed with Zeno's independent open-source release key so future GitHub Releases can upgrade in-place (if you previously installed a locally self-signed APK from \`mobile/scripts/build-apk.sh\`, uninstall it first or keep building locally). Enable **Settings → Remote access**, expose \`127.0.0.1:3723\` over Tailscale Serve, install the APK, and scan the pairing QR code.`,
+        "",
+        `需要 **Android 13+（\`arm64-v8a\`）**。\`${cleanAndroidApk}\` 使用 Zeno 独立开源发布密钥签名，后续从 GitHub Releases 下载可直接覆盖升级（若此前安装过 \`mobile/scripts/build-apk.sh\` 本地自签包，需先卸载再安装，或继续用本机密钥自编译）。在控制台开启**设置 → 远程访问**并用 Tailscale Serve 转发 \`127.0.0.1:3723\` 后，安装 APK 并扫描配对二维码即可使用。`,
+      ]
+    : [];
 
   const downloadsBlock = [
     "### Downloads / 下载说明",
     "",
-    "| Platform | Desktop App | CLI + Web Console |",
-    "|---|---|---|",
-    "| **macOS Apple Silicon (`arm64`)** | `Zeno-*-mac-arm64.dmg` (`.zip` for auto-update) | `zeno-*-darwin-arm64.tar.gz` |",
-    "| **Linux (`x64`)** | `Zeno-*-linux-x86_64.AppImage` / `*-amd64.deb` *(experimental)* | `zeno-*-linux-x64.tar.gz` |",
-    "| **Windows (`x64`)** | `Zeno-*-win-x64.exe` *(unsigned NSIS installer)* | `zeno-*-win32-x64.zip` |",
+    ...downloadRows,
     "",
     "### macOS First Launch (Unsigned Build) / macOS 首次打开说明",
     "",
@@ -71,6 +91,7 @@ export function buildReleaseNotes({ version, tag, changelogText }) {
     "### Windows First Launch (Unsigned Installer) / Windows 首次安装说明",
     "",
     "The Windows NSIS installer is currently **unsigned**. If Microsoft Defender SmartScreen shows a warning on first run, click **More info → Run anyway** (「更多信息 → 仍要运行」).",
+    ...androidSection,
     "",
     "### CLI + Web Tarball Quick Start / 命令行包快速启动",
     "",
@@ -92,7 +113,7 @@ export function buildReleaseNotes({ version, tag, changelogText }) {
 }
 
 function parseArgs(argv) {
-  const opts = { version: "", tag: "", changelog: path.join(CODE_DIR, "CHANGELOG.md") };
+  const opts = { version: "", tag: "", changelog: path.join(CODE_DIR, "CHANGELOG.md"), androidApk: "" };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--version" && argv[i + 1]) opts.version = argv[++i];
@@ -101,6 +122,8 @@ function parseArgs(argv) {
     else if (a.startsWith("--tag=")) opts.tag = a.slice("--tag=".length);
     else if (a === "--changelog" && argv[i + 1]) opts.changelog = path.resolve(argv[++i]);
     else if (a.startsWith("--changelog=")) opts.changelog = path.resolve(a.slice("--changelog=".length));
+    else if (a === "--android-apk" && argv[i + 1]) opts.androidApk = argv[++i];
+    else if (a.startsWith("--android-apk=")) opts.androidApk = a.slice("--android-apk=".length);
   }
   return opts;
 }
@@ -112,5 +135,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     opts.version = pkg.version;
   }
   const changelogText = fs.existsSync(opts.changelog) ? fs.readFileSync(opts.changelog, "utf-8") : "";
-  process.stdout.write(buildReleaseNotes({ version: opts.version, tag: opts.tag, changelogText }));
+  process.stdout.write(
+    buildReleaseNotes({
+      version: opts.version,
+      tag: opts.tag,
+      changelogText,
+      androidApk: opts.androidApk,
+    }),
+  );
 }

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import native from "../modules/zeno-link/src/ZenoLink";
 import { chatWire, trayWire } from "./api";
 import { useForeground } from "./hooks";
-import { Chatter, type ChatState } from "./logic/chatter.ts";
+import { parseSession } from "./logic/chat.ts";
+import { Chatter, type ChatState, type SeenChat } from "./logic/chatter.ts";
 import { Tray, type Attachment, type TrayState } from "./logic/files.ts";
 
 /** A reply started on the computer shows up here within this time. */
@@ -10,6 +11,16 @@ const CHECK_MS = 5000;
 
 /** What was typed and not sent yet, by chat. Kept while the app runs. */
 const unsent = new Map<string, string>();
+/** Chats as they were when last open. In memory only: nothing from the computer is stored on the phone. */
+const seen = new Map<string, SeenChat>();
+export const forgetChats = (): void => seen.clear();
+/** Reads a chat before it is opened. */
+export async function warmChat(id: string): Promise<void> {
+  if (seen.has(id)) return;
+  const reply = await chatWire.get(`/api/chat/session?id=${encodeURIComponent(id)}`);
+  const session = reply?.status === 200 ? parseSession(reply.body.session ?? reply.body) : null;
+  if (session && !seen.has(id)) seen.set(id, { messages: session.messages, title: session.title, domain: session.domain });
+}
 /** The files of the next message, by chat. A picker can take so long that the app locks, which closes the screen. */
 const trays = new Map<string, Tray>();
 function trayOf(id: string): Tray {
@@ -52,12 +63,14 @@ export function useChat(id: string, domain: string, online: boolean, active: boo
     new Chatter(id, domain, chatWire, setState, (back, backFiles) => {
       setText([back, unsent.get(id)].filter(Boolean).join("\n"));
       tray.giveBack(backFiles);
-    });
+    }, seen.get(id));
   chatter.current ??= make();
   useEffect(() => {
     const chat = (chatter.current ??= make());
     void chat.load();
     return () => {
+      const { loaded, messages, title, domain: place } = chat.state;
+      if (loaded) seen.set(id, { messages, title, domain: place });
       chat.close();
       chatter.current = null;
     };

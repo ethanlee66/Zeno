@@ -141,6 +141,15 @@ pub(super) fn is_workbench_run(api: &Api) -> bool {
 }
 /// Ask Zeno chat run (never a background one): gets the chat tool subset (`schema::CHAT_HIDDEN_TOOLS` hidden + refused).
 pub(super) fn is_chat_run(api: &Api) -> bool { api.mcp_actor.is_chat_run() && !is_background_run(api) }
+/// Conversation this run's replies appear in: the Ask Zeno chat, else the to-do / task session it is bound to.
+pub(super) fn view_session(api: &Api) -> Option<&str> {
+    let session = if is_chat_run(api) {
+        Some(api.mcp_actor.session.as_str())
+    } else {
+        api.mcp_binding.session_id.as_deref().filter(|_| api.mcp_binding.is_todo_ade())
+    };
+    session.map(str::trim).filter(|s| !s.is_empty())
+}
 /// Refusal when a fenced call targets a domain other than its own (`domain` is canonical).
 fn fence_refusal(fence: Option<&Fence>, domain: &str) -> Option<Value> {
     match fence {
@@ -243,6 +252,9 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
         if let Some(out) = crate::setup_tools::dispatch_chat_setup_tool(&api.root, focus.as_deref(), session, name, args) {
             return Ok(out);
         }
+    }
+    if name == "zeno_show_html" {
+        return Ok(crate::html_views::show(&api.root, view_session(api).unwrap_or_default(), args));
     }
     if matches!(name, "zeno_propose_memory" | "zeno_propose_skill") {
         if let Some(e) = scope_refusal(api, &s(&args["scope"])) { return Ok(e); }
@@ -973,7 +985,7 @@ fn inbox(api: &Api, domain: &str, args: &Value) -> Result<Value> {
                 let recent: Vec<Value> = array(&doc["messages"]).iter().rev().filter(|m| crate::sync::mail::is_recent(m, hours as i64)).cloned().collect();
                 let bulk = recent.iter().filter(|m| m["is_bulk"] == true).count();
                 let (msgs, rem) = filter(recent.into_iter().filter(|m| m["is_bulk"] != true).map(|mut m| {
-                    for k in ["subject", "snippet"] { m[k] = json!(crate::untrusted::line(&s(&m[k]), 1200)); }
+                    for k in ["subject", "snippet"] { m[k] = json!(crate::untrusted::line_full(&s(&m[k]))); }
                     m
                 }).collect());
                 mail_remaining += rem;

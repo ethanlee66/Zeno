@@ -1,21 +1,28 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { ActivityIndicator, View } from "react-native";
+import { View } from "react-native";
 import { loadTopics } from "../../api";
 import { useForeground, useMounted, useNow } from "../../hooks";
 import { t } from "../../i18n";
 import { Spinner } from "../../Icons";
 import { MAIN, newSessionId, type Topic } from "../../logic/chat.ts";
 import type { Desk } from "../../nav";
+import { Bones } from "../../Bones";
+import { Screen } from "../../Screen";
 import { useTheme } from "../../theme";
-import { Button, Dot, ItemCard, Link, Note, Screen, Txt, styles } from "../../ui";
+import { Button, Dot, ItemCard, Link, Note, Txt, styles } from "../../ui";
 import { WorkspaceTag } from "../Home";
 
 const REFRESH_MS = 5000;
+/** Shown until the computer has answered again. In memory only. */
+let seen: Topic[] | null = null;
+export const forgetTopics = (): void => {
+  seen = null;
+};
 
 export function TopicsScreen({ desk, active }: { desk: Desk; active: boolean }): ReactNode {
   const c = useTheme();
   const { inbox, nav } = desk;
-  const [topics, setTopics] = useState<Topic[] | null>(null);
+  const [topics, setTopics] = useState<Topic[] | null>(seen);
   const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const mounted = useMounted();
@@ -24,7 +31,7 @@ export function TopicsScreen({ desk, active }: { desk: Desk; active: boolean }):
     const next = await loadTopics();
     if (!mounted.current) return;
     setFailed(!next);
-    if (next) setTopics(next.filter((x) => x.id !== MAIN));
+    if (next) setTopics((seen = next.filter((x) => x.id !== MAIN)));
   }, [mounted]);
   useForeground(load);
   // Also when a topic on top of it was closed.
@@ -52,7 +59,7 @@ export function TopicsScreen({ desk, active }: { desk: Desk; active: boolean }):
           {topics ? t.common.stale : t.common.loadFailed}
         </Note>
       )}
-      {!topics && !failed && <ActivityIndicator color={c.brand} style={styles.loading} />}
+      {!topics && !failed && <Bones rows={4} />}
       {topics?.length === 0 && (
         <Txt tone="inkMuted" style={[styles.centerText, styles.loading]}>
           {t.chat.noTopics}

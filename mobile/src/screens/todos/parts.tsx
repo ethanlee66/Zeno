@@ -1,12 +1,13 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
+import Animated, { ZoomIn, ZoomOut } from "react-native-reanimated";
 import { t } from "../../i18n";
 import { Icon } from "../../Icons";
 import type { TodoStore } from "../../logic/todoStore.ts";
 import { pieces, plain } from "../../logic/todoText.ts";
 import { dueState, type Link as TaskLink, type Todo } from "../../logic/todos.ts";
 import { whenOf } from "../../logic/todoTime.ts";
-import { animateLayout } from "../../motion";
+import { POP } from "../../motion";
 import { Pieces } from "../../Rich";
 import { useTheme } from "../../theme";
 import { Link, Note, Txt, styles } from "../../ui";
@@ -16,7 +17,7 @@ import { useTodoState } from "../../useTodos";
 export function Rich({ text, bold, soft }: { text: string; bold?: boolean; soft?: boolean }): ReactNode {
   const parts = useMemo(() => pieces(text), [text]);
   return (
-    <Txt size={bold ? "title" : "body"} bold={bold} tone={soft ? "inkSoft" : "ink"} selectable style={bold && local.title}>
+    <Txt size={bold ? "title" : "body"} bold={bold} tone={soft ? "inkSoft" : "ink"} selectable prose={!bold}>
       <Pieces pieces={parts} />
     </Txt>
   );
@@ -86,28 +87,36 @@ export function useNoticeLine(todos: TodoStore, at: string): ReactNode {
     );
   }
   if (!said) return null;
-  const take = () => {
-    animateLayout();
-    undo?.();
-  };
   return (
-    <Note action={undo && <Link label={t.todos.undo} onPress={take} />}>
+    <Note action={undo && <Link label={t.todos.undo} onPress={undo} />}>
       <Txt lines={2} tone="inkSoft">{`${t.todos.said[said]} · ${plain(notice.text)}`}</Txt>
     </Note>
   );
 }
+
+const TICK = ZoomIn.springify().stiffness(POP.stiffness).damping(POP.damping);
+const UNTICK = ZoomOut.duration(120);
 
 /** Completes or restores; its touch area is larger than the circle. */
 export function Check({
   checked,
   label,
   onPress,
+  priority,
 }: {
   checked: boolean;
   label: string;
   onPress: () => void;
+  priority: string;
 }): ReactNode {
   const c = useTheme();
+  // Only a change on screen moves; rows that scroll into view are as they are.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+  }, []);
+  const urgent = priority === "P0" ? c.danger : c.amberDot;
+  const ring = priority === "P0" || priority === "P1" ? urgent : c.strong;
   return (
     <Pressable
       accessibilityRole="checkbox"
@@ -116,31 +125,22 @@ export function Check({
       onPress={onPress}
       style={local.check}
     >
-      {({ pressed }) => (
-        <View
-          style={[
-            local.circle,
-            { borderColor: checked ? c.brand : c.strong },
-            checked && { backgroundColor: c.brand },
-            pressed && !checked && { backgroundColor: c.brandTint, borderColor: c.brand },
-          ]}
+      <View style={[local.circle, { borderColor: ring }]} />
+      {checked && (
+        <Animated.View
+          entering={mounted.current ? TICK : undefined}
+          exiting={UNTICK}
+          style={[local.circle, local.full, { backgroundColor: c.done }]}
         >
-          {(checked || pressed) && <Icon name="check" size={14} color={checked ? c.onBrand : c.brand} />}
-        </View>
+          <Icon name="check" size={14} color="#ffffff" />
+        </Animated.View>
       )}
     </Pressable>
   );
 }
 
-const PAGE = 40;
-/** Hundreds of rows at once would make the phone stutter. */
-export function useLimit(): { limit: number; more: () => void } {
-  const [limit, setLimit] = useState(PAGE);
-  return { limit, more: () => setLimit((n) => n + PAGE) };
-}
-
 const local = StyleSheet.create({
-  title: { fontSize: 20, lineHeight: 28 },
-  check: { width: 44, minHeight: 48, alignItems: "center", paddingTop: 13 },
+  check: { width: 46, alignItems: "center", paddingTop: 9 },
   circle: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.6, alignItems: "center", justifyContent: "center" },
+  full: { position: "absolute", top: 9, borderWidth: 0 },
 });

@@ -17,6 +17,10 @@ export type TraceVisualKind =
 
 export type TraceSummaryBucket = "commands" | "reads" | "edits" | "searches" | "actions";
 
+export type PlanItemStatus = "done" | "active" | "pending" | "cancelled";
+export interface PlanItem { title: string; status: PlanItemStatus }
+export interface TracePlan { items: PlanItem[]; truncated: boolean }
+
 export interface AgentTraceStep {
   id: string;
   order: number;
@@ -36,6 +40,8 @@ export interface AgentTraceStep {
   toolTitle?: string;
   toolArgs?: Array<[string, string]>;
   toolOutput?: string;
+  /** Set when a progress update carries a readable step list; replaces the raw argument. */
+  plan?: TracePlan;
 }
 
 const COMMAND_TOOLS = new Set(["run_command", "bash", "command_execution"]);
@@ -146,34 +152,49 @@ function extractLineRangeSuffix(args?: Record<string, unknown>): string {
   return "";
 }
 
-function extractPlanPreview(args?: Record<string, unknown>): string {
-  if (!args) return "";
-  const raw = args.steps ?? args.todos;
-  let arr: unknown[] | null = Array.isArray(raw) ? raw : null;
-  if (!arr && typeof raw === "string" && raw.trim().startsWith("[")) {
+const PLAN_ARG_KEYS = ["steps", "todos"];
+
+function planItemStatus(raw: unknown): PlanItemStatus {
+  switch (typeof raw === "string" ? raw.toLowerCase() : "") {
+    case "done": case "complete": case "completed": return "done";
+    case "in_progress": case "running": case "active": return "active";
+    case "cancelled": case "canceled": case "skipped": return "cancelled";
+    default: return "pending";
+  }
+}
+
+/** Nested arguments arrive as JSON text that the backend may have cut; a cut list keeps its complete items. */
+function parsePlanArray(raw: unknown): { items: unknown[]; truncated: boolean } | null {
+  if (Array.isArray(raw)) return { items: raw, truncated: false };
+  if (typeof raw !== "string" || !raw.trim().startsWith("[")) return null;
+  const parse = (text: string): unknown[] | null => {
     try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (Array.isArray(parsed)) arr = parsed;
+      const doc: unknown = JSON.parse(text);
+      return Array.isArray(doc) ? doc : null;
     } catch {
-      arr = null;
+      return null;
     }
+  };
+  const whole = parse(raw);
+  if (whole) return { items: whole, truncated: false };
+  for (let end = raw.lastIndexOf("}"); end > 0; end = raw.lastIndexOf("}", end - 1)) {
+    const items = parse(`${raw.slice(0, end + 1)}]`);
+    if (items) return { items, truncated: true };
   }
-  if (!arr?.length) return "";
-  for (const item of arr) {
-    if (item && typeof item === "object") {
-      const rec = item as Record<string, unknown>;
-      const st = typeof rec.status === "string" ? rec.status : "";
-      const title = typeof rec.title === "string" ? rec.title : typeof rec.content === "string" ? rec.content : "";
-      if (title.trim() && (st === "in_progress" || !st)) return title.trim();
-    }
-  }
-  const first = arr[0];
-  if (first && typeof first === "object") {
-    const rec = first as Record<string, unknown>;
-    const title = typeof rec.title === "string" ? rec.title : typeof rec.content === "string" ? rec.content : "";
-    if (title.trim()) return title.trim();
-  }
-  return "";
+  return null;
+}
+
+function extractPlan(args: Record<string, unknown>): TracePlan | undefined {
+  const key = PLAN_ARG_KEYS.find((k) => args[k] !== undefined);
+  const parsed = key ? parsePlanArray(args[key]) : null;
+  if (!parsed) return undefined;
+  const items = parsed.items.flatMap((item): PlanItem[] => {
+    if (!item || typeof item !== "object") return [];
+    const rec = item as Record<string, unknown>;
+    const title = strArg(rec, ["title", "content"]);
+    return title ? [{ title, status: planItemStatus(rec.status) }] : [];
+  });
+  return items.length > 0 ? { items, truncated: parsed.truncated } : undefined;
 }
 
 function extractFallbackArgChip(args?: Record<string, unknown>, summary?: string): { text: string; mono: boolean } {
@@ -217,6 +238,7 @@ function buildToolTraceStep(tc: ChatToolRecord, fallbackIndex: number): AgentTra
   let prefix = toolLabel;
   let primary = "";
   let monoPrimary = false;
+  let plan: TracePlan | undefined;
 
   if (COMMAND_TOOLS.has(bare)) {
     visualKind = "command";
@@ -276,7 +298,12 @@ function buildToolTraceStep(tc: ChatToolRecord, fallbackIndex: number): AgentTra
   } else if (PLAN_TOOLS.has(bare)) {
     visualKind = "plan";
     bucket = "actions";
-    primary = extractPlanPreview(args);
+    plan = extractPlan(args);
+    if (plan) {
+      const { items, truncated } = plan;
+      if (!truncated) prefix = `${toolLabel} ${items.filter((i) => i.status === "done").length}/${items.length}`;
+      primary = (items.find((i) => i.status === "active") ?? items.find((i) => i.status === "pending"))?.title ?? "";
+    }
   } else {
     bucket = "actions";
     if (bare === "prepare_worktree") {
@@ -294,7 +321,7 @@ function buildToolTraceStep(tc: ChatToolRecord, fallbackIndex: number): AgentTra
   }
 
   const argEntries: Array<[string, string]> = Object.entries(args)
-    .filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .filter(([k, v]) => v !== undefined && v !== null && v !== "" && !(plan && PLAN_ARG_KEYS.includes(k)))
     .map(([k, v]) => [argLabel(unwrapped.name, k), fmtArgValue(v)]);
   const outputText = tc.summary?.trim() || "";
   const hasMeaningfulOutput = Boolean(outputText && outputText !== t.returned && outputText !== t.completed);
@@ -312,11 +339,12 @@ function buildToolTraceStep(tc: ChatToolRecord, fallbackIndex: number): AgentTra
     clock: validClock(tc.at),
     showClock: false,
     durationLabel: formatStepMs(tc.duration_ms),
-    hasDetail: argEntries.length > 0 || hasMeaningfulOutput || tc.status === "error",
+    hasDetail: Boolean(plan) || argEntries.length > 0 || hasMeaningfulOutput || tc.status === "error",
     detailKind: "tool",
     toolTitle: unwrapped.name,
     toolArgs: argEntries,
     toolOutput: outputText || (t.resultFallback[tc.status] ?? t.completed),
+    plan,
   };
 }
 

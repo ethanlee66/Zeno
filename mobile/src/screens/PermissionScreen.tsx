@@ -11,7 +11,8 @@ import { animateLayout } from "../motion";
 import type { Desk, Route } from "../nav";
 import { Fold } from "../Rich";
 import { useTheme } from "../theme";
-import { Button, Screen, Txt, styles } from "../ui";
+import { Screen } from "../Screen";
+import { Button, Txt, styles } from "../ui";
 import { DecideBar, Placeholder, VerdictNote, useDecide, type Primary } from "./decision";
 import { WorkspaceTag } from "./Home";
 

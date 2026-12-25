@@ -17,6 +17,7 @@ import {
   EMPTY_RUNNER_SELECTION, isEmptySelection, loadRunnerModelsCached,
   subscribeRunnerModelsInvalidated, taskDefaultSelection, type RunnerModelSelection,
 } from "../RunnerModelPicker";
+import { useReplyDraft } from "../html-view/useReplyDraft";
 import { toParam, useTodoAttachments } from "../todo-workbench/useTodoAttachments";
 import { clearComposerDraft, getComposerDraft, updateComposerDraft, useComposerDraft } from "./composerDrafts";
 import type { ResendTurn, SessionWorkspaceChoice } from "./sessionTypes";
@@ -576,6 +577,8 @@ export function useAgentSession({
     setModelSel(next);
   }, []);
 
+  const draftReply = useReplyDraft(setText, inputRef);
+
   return {
     inputRef,
     sessionProposals,
@@ -589,6 +592,7 @@ export function useAgentSession({
     handleTurnSettled,
     text,
     setText,
+    draftReply,
     sending,
     stopping,
     att,

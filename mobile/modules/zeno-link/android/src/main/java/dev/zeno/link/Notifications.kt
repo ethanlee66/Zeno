@@ -95,6 +95,7 @@ internal class Notifications(private val context: Context) {
 
   private fun base(channel: String, text: Int) = NotificationCompat.Builder(context, channel)
     .setSmallIcon(R.drawable.zeno_link_status)
+    .setColor(ICON_RED)
     .setContentTitle(context.getString(text))
     .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
 
@@ -107,6 +108,8 @@ internal class Notifications(private val context: Context) {
 
   companion object {
     const val STATUS_ID = 1
+    /** The ground of the app's own icon. */
+    private const val ICON_RED = 0xFFEF4023.toInt()
     private const val ALERT_ID = 2
     private const val RESET_ID = 3
     private const val REVOKED_ID = 4

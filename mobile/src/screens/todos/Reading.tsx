@@ -120,6 +120,6 @@ export function Reading({ todo, hasTask }: { todo: Todo; hasTask: boolean }): Re
 const local = StyleSheet.create({
   link: { minHeight: 44, gap: 10 },
   label: { flexShrink: 1 },
-  entries: { gap: 12 },
+  entries: { gap: 10 },
   quote: { borderLeftWidth: 3, paddingLeft: 14, gap: 4 },
 });

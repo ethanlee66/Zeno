@@ -6,7 +6,8 @@ import { t } from "../i18n";
 import { deliveryStats } from "../logic/deliveries.ts";
 import { stamp } from "../logic/time.ts";
 import { Mark } from "../Mark";
-import { Button, Card, Label, Link, Note, Row, Screen, Section, Txt, styles } from "../ui";
+import { Screen } from "../Screen";
+import { Button, Card, Label, Link, Note, Row, Section, Txt, styles } from "../ui";
 import { Checklist } from "./Setup";
 
 export function StatusScreen({ link, onBack }: { link: LinkState; onBack: () => void }): ReactNode {
@@ -71,7 +72,7 @@ export function StatusScreen({ link, onBack }: { link: LinkState; onBack: () => 
         </View>
       </Card>
       {!serving && <Note tone="amber">{t.status.service}</Note>}
-      <View>
+      <View style={local.setup}>
         <Label>{t.status.setup}</Label>
         <Checklist />
       </View>
@@ -126,7 +127,8 @@ export function StatusScreen({ link, onBack }: { link: LinkState; onBack: () => 
 }
 
 const local = StyleSheet.create({
-  computer: { gap: 14 },
+  setup: { gap: 6, marginTop: 6 },
+  computer: { gap: 12 },
   computerText: { gap: 2 },
   numbers: { padding: 16 },
 });

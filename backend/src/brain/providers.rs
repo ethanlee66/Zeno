@@ -1,6 +1,6 @@
 //! Local CLI provider catalog, binary discovery, command assembly, and structured output parsing.
 use super::{BrainConfig, ChatPermissionMode, scope_paths::{self, ScopePaths}};
-use crate::{events::redact, runtime, usage::TokenUsage, util::{self, Result, s, expand}};
+use crate::{events::redact, runtime, tool_args, usage::TokenUsage, util::{self, Result, s, expand}};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::{Path, PathBuf}, time::{Duration, Instant}};
 
@@ -892,11 +892,8 @@ pub enum ChatStreamEvent {
     SteerAck(String),
 }
 
-fn sanitize_tool_text(raw: &str, max_chars: usize) -> String {
-    let compact = util::clean(&util::redact_secret_patterns(raw));
-    if compact.chars().count() <= max_chars { compact }
-    else { util::clip(&compact, max_chars.saturating_sub(1)) }
-}
+/// Limits of the tool arguments stored with an Ask Zeno reply.
+const CHAT_ARGS: tool_args::Limits = tool_args::Limits { max_args: 10, text_chars: 240, nested_chars: 200, keep_line_breaks: false };
 
 fn sanitize_tool_output(raw: &str, max_chars: usize) -> String {
     let redacted = redact_secrets(&util::redact_secret_patterns(raw));
@@ -905,59 +902,11 @@ fn sanitize_tool_output(raw: &str, max_chars: usize) -> String {
     else { util::clip(trimmed, max_chars.saturating_sub(1)) }
 }
 
-fn is_sensitive_arg_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    ["token", "secret", "password", "passwd", "api_key", "apikey", "auth", "cookie", "credential"]
-        .iter().any(|k| lower.contains(k))
-}
-
-fn sanitize_tool_args(val: &Value) -> Value {
-    let Some(map) = val.as_object() else { return json!({}) };
-    let mut out = serde_json::Map::new();
-    for (k, v) in map.iter().filter(|(_, v)| !v.is_null()).take(10) {
-        let clean = if is_sensitive_arg_key(k) {
-            json!("<redacted>")
-        } else {
-            match v {
-                Value::String(text) => json!(sanitize_tool_text(text, 240)),
-                Value::Bool(_) | Value::Number(_) => v.clone(),
-                Value::Array(_) | Value::Object(_) => json!(sanitize_tool_text(&serde_json::to_string(v).unwrap_or_default(), 200)),
-                Value::Null => continue,
-            }
-        };
-        out.insert(k.clone(), clean);
-    }
-    Value::Object(out)
-}
-
 fn claude_tool_result_summary(content: &Value) -> String {
     if let Some(text) = content.as_str() { return sanitize_tool_output(text, 800); }
     let Some(arr) = content.as_array() else { return String::new() };
     let joined = arr.iter().filter_map(|i| i.get("text").and_then(Value::as_str).or_else(|| i.as_str())).collect::<Vec<_>>().join("\n");
     sanitize_tool_output(&joined, 800)
-}
-
-fn agy_tool_args(su: &Value) -> Value {
-    let mut args = sanitize_tool_args(&su["tool_info"]["parameters"]);
-    if let Some(subs) = su["subagent_info"]["subagents"].as_array().filter(|a| !a.is_empty()) {
-        let roles: Vec<String> = subs.iter().filter_map(|sa| {
-            let v = [s(&sa["role"]), s(&sa["type_name"])].into_iter().find(|x| !x.is_empty())?;
-            Some(sanitize_tool_text(&v, 60))
-        }).collect();
-        let types: Vec<String> = subs.iter().filter_map(|sa| {
-            let ty = s(&sa["type_name"]);
-            (!ty.is_empty()).then(|| sanitize_tool_text(&ty, 40))
-        }).collect();
-        if let Some(obj) = args.as_object_mut() {
-            if !roles.is_empty() && !obj.contains_key("role") && !obj.contains_key("Role") {
-                obj.insert("role".into(), json!(roles.join(", ")));
-            }
-            if !types.is_empty() && !obj.contains_key("type") && !obj.contains_key("TypeName") {
-                obj.insert("type".into(), json!(types.join(", ")));
-            }
-        }
-    }
-    args
 }
 
 fn unwrap_agy_mcp_call(name: String, su: &Value) -> (String, Value) {
@@ -979,10 +928,10 @@ fn unwrap_agy_mcp_call(name: String, su: &Value) -> (String, Value) {
                 Some(v @ Value::Object(_)) => v.clone(),
                 _ => json!({}),
             };
-            return (resolved, sanitize_tool_args(&parsed_args));
+            return (resolved, tool_args::sanitize(&parsed_args, &CHAT_ARGS));
         }
     }
-    (name, agy_tool_args(su))
+    (name, tool_args::sanitize_agy_step(su, &CHAT_ARGS))
 }
 
 #[derive(Default)]
@@ -1042,7 +991,7 @@ impl StreamLineDecoder {
                             let ok = state == "DONE" && !has_err;
                             let summary = if has_err {
                                 err_val["message"].as_str().or_else(|| err_val.as_str())
-                                    .map(|m| sanitize_tool_text(m, 180)).filter(|m| !m.is_empty())
+                                    .map(|m| tool_args::compact(m, 180)).filter(|m| !m.is_empty())
                                     .unwrap_or_else(|| "执行失败".into())
                             } else if !ok {
                                 format!("状态：{state}")
@@ -1079,7 +1028,7 @@ impl StreamLineDecoder {
                             if !name.is_empty() && name != CHAT_PERMISSION_PROMPT_TOOL {
                                 let raw_id = s(&ev["content_block"]["id"]);
                                 let id = if raw_id.is_empty() { format!("claude-block-{}", ev["index"].as_u64().unwrap_or(0)) } else { raw_id };
-                                events.push(ChatStreamEvent::ToolStart { id, name, arguments: sanitize_tool_args(&ev["content_block"]["input"]) });
+                                events.push(ChatStreamEvent::ToolStart { id, name, arguments: tool_args::sanitize(&ev["content_block"]["input"], &CHAT_ARGS) });
                             }
                         }
                         Some("content_block_delta") if ev["delta"]["type"] == "text_delta" => {
@@ -1105,7 +1054,7 @@ impl StreamLineDecoder {
                         if block["type"] == "tool_use" {
                             let (id, name) = (s(&block["id"]), s(&block["name"]));
                             if !id.is_empty() && !name.is_empty() && name != CHAT_PERMISSION_PROMPT_TOOL {
-                                events.push(ChatStreamEvent::ToolStart { id, name, arguments: sanitize_tool_args(&block["input"]) });
+                                events.push(ChatStreamEvent::ToolStart { id, name, arguments: tool_args::sanitize(&block["input"], &CHAT_ARGS) });
                             }
                         } else if block["type"] == "thinking" && !self.claude_saw_thinking_delta {
                             if let Some(t) = block["thinking"].as_str().filter(|t| !t.trim().is_empty()) {

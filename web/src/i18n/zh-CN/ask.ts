@@ -265,6 +265,11 @@ const ask = {
     cannotProcess: "浏览器无法处理图片",
     stillTooBig: (label: string) => `「${label}」压缩后仍超过 5MB 上限`,
   },
+  // Pages shown inline (zeno_show_html)
+  htmlView: {
+    showSource: "查看源码", showPage: "查看页面", expand: "放大查看", failed: (title: string) => `「${title}」没有加载出来`,
+    openLink: "在浏览器中打开这个链接？", open: "打开",
+  },
   choice: {
     /** Sent as the owner's reply when a choice button is clicked. */
     reply: (id: string, label: string) => `选 ${id}：${label}`,
@@ -410,7 +415,7 @@ const ask = {
       read_file: "读取文件", write_file: "写入文件", edit_file: "编辑文件",
       run_command: "运行命令", search_web: "网络搜索", read_url_content: "读取网页",
       grep_search: "代码搜索", find_by_name: "查找文件", list_dir: "浏览目录",
-      invoke_subagent: "调用子代理", update_steps: "更新任务进度",
+      invoke_subagent: "调用子代理", update_steps: "更新任务进度", show_html: "展示页面",
       read: "读取文件", write: "写入文件", edit: "编辑文件", multiedit: "批量编辑",
       bash: "运行命令", websearch: "网络搜索", webfetch: "读取网页",
       grep: "代码搜索", glob: "查找文件", agent: "调用子代理", task: "委派任务", todowrite: "更新任务进度",
@@ -460,6 +465,8 @@ const ask = {
     collapseEarlierSteps: (limit: number) => `仅显示最近 ${limit} 条步骤`,
     thoughtTitle: "推理思路",
     outputLabel: "执行结果",
+    planStatus: { done: "已完成", active: "进行中", pending: "待开始", cancelled: "已取消" },
+    planTruncated: "步骤较多，后面的没有记录下来",
     toggleTraceAria: "展开或收起执行过程",
   },
   // Task group card (split one goal into parallel task sessions, summarize when all are done)

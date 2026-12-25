@@ -7,6 +7,7 @@ import { useCopyFeedback } from "../../utils/common";
 import { filePreviewBus } from "../../utils/filePreviewBus";
 import { AgentProcessPanel } from "../ask/AgentProcessPanel";
 import { AttachmentTile } from "../AttachmentTile";
+import { HtmlViews } from "../html-view/HtmlViews";
 import { MarkdownBody } from "../MarkdownBody";
 import { attachmentDetail, thumbUrlOf } from "../todo-workbench/TodoAttachmentStrip";
 import { ZenoLogo } from "../ZenoLogo";
@@ -73,6 +74,9 @@ function TurnCopyAndDraftBar({
 export interface SessionTurnRowProps {
   turn: SessionTurnItem;
   turnRunning: boolean;
+  sessionId?: string;
+  /** Puts an answer picked on a shown page into the message box. */
+  onPickReply?: (text: string) => void;
   isLatestTurn: boolean;
   activeError?: string;
   canOpenExternal?: boolean;
@@ -88,6 +92,8 @@ export interface SessionTurnRowProps {
 export const SessionTurnRow = memo(function SessionTurnRow({
   turn,
   turnRunning,
+  sessionId,
+  onPickReply,
   isLatestTurn,
   activeError,
   canOpenExternal,
@@ -150,6 +156,8 @@ export const SessionTurnRow = memo(function SessionTurnRow({
             durationSeconds={!turnRunning ? turn.durationSeconds : undefined}
             startedAt={turn.startedAt}
           />
+
+          <HtmlViews toolCalls={turn.toolCalls} sessionId={sessionId} onReply={onPickReply} />
 
           {turn.assistantText && (
             <div className="min-w-0">

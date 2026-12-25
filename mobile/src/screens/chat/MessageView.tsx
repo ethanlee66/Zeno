@@ -1,5 +1,7 @@
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
+import Animated, { FadeIn, FadeInDown, FadeOut } from "react-native-reanimated";
+import native from "../../../modules/zeno-link/src/ZenoLink";
 import { cardState, groupState, t, toolTitle } from "../../i18n";
 import { Icon, Spinner } from "../../Icons";
 import { partsOf, type Ask, type Message, type Step } from "../../logic/chat.ts";
@@ -10,6 +12,7 @@ import { animateLayout } from "../../motion";
 import type { Route } from "../../nav";
 import { Rich } from "../../Rich";
 import { useTheme } from "../../theme";
+import { useReveal } from "../../useReveal";
 import { Dot, ItemCard, Link, Press, Txt, styles } from "../../ui";
 import { FileRow } from "../files/FileRow";
 import { Pictures } from "../files/Pictures";
@@ -51,8 +54,8 @@ function Bubble({
     <View style={local.right}>
       {images.length > 0 && <Pictures images={images} session={session} />}
       {(text || images.length < files.length) && (
-        <View style={[local.bubble, { backgroundColor: c.card, boxShadow: c.cardShadow }]}>
-          {text ? <Txt selectable>{text}</Txt> : null}
+        <View style={[local.bubble, { backgroundColor: c.brandBorder }]}>
+          {text ? <Txt selectable prose>{text}</Txt> : null}
           <Documents files={files} session={session} />
         </View>
       )}
@@ -165,7 +168,7 @@ function Options({ choice, answer, onPick }: { choice: Choice; answer: string | 
               <View
                 style={[
                   local.option,
-                  { backgroundColor: pressed ? c.pill : c.card, borderColor: isPicked ? c.brand : c.line },
+                  { backgroundColor: pressed ? c.held : c.card, borderColor: isPicked ? c.brand : c.line },
                   !pick && !isPicked && local.faded,
                 ]}
               >
@@ -236,6 +239,9 @@ function Event({ message, onOpen }: { message: Message; onOpen: (r: Route) => vo
   );
 }
 
+const COPIED_MS = 1600;
+const RISE = FadeInDown.springify().stiffness(380).damping(32);
+
 export interface MessageProps {
   message: Message;
   data: Snapshot | null;
@@ -250,13 +256,40 @@ export interface MessageProps {
   session?: string;
   /** Sends the question again with its files; takes the place of `onSend` with `question`. */
   onAgain?: () => void;
+  /** Just sent: it comes up from the input. */
+  fresh?: boolean;
+}
+
+/** Takes the reply along, as it was written. */
+function Copy({ text }: { text: string }) {
+  const c = useTheme();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const copy = () => {
+    native.copyText(text);
+    native.haptic("tick");
+    setCopied(true);
+  };
+  const icon = copied ? "check" : "copy";
+  return (
+    <Press label={copied ? t.chat.copied : t.chat.copy} onPress={copy} slop={8} style={local.copy}>
+      <Animated.View key={icon} entering={FadeIn.duration(140)} exiting={FadeOut.duration(90)} style={local.copyIcon}>
+        <Icon name={icon} size={17} color={copied ? c.done : c.inkMuted} />
+      </Animated.View>
+    </Press>
+  );
 }
 
 function Reply({ message: m, data, answer, onOpen, onSend, question, session = "", onAgain }: MessageProps) {
   const running = m.state === "running";
   const again = onAgain ?? (onSend && question ? () => onSend(question) : undefined);
   const images = m.files.filter(isPicture);
-  const { body, choice } = useMemo(() => splitChoice(m.text, running), [m.text, running]);
+  const shown = useReveal(m.text, running);
+  const { body, choice } = useMemo(() => splitChoice(shown.text, !shown.done), [shown.text, shown.done]);
   const parts = useMemo(() => partsOf(body, m.added), [body, m.added]);
   const busy = m.steps.some((s) => s.state === "running");
   const waits = m.asks.some((a) => a.open);
@@ -310,7 +343,7 @@ function Reply({ message: m, data, answer, onOpen, onSend, question, session = "
           <Txt size="small" tone="inkMuted">
             {`${t.chat.draft(d.to)} · ${t.chat.draftHint}`}
           </Txt>
-          <Txt selectable>{d.text}</Txt>
+          <Txt selectable prose>{d.text}</Txt>
         </View>
       ))}
       {m.helpers.map((h) => (
@@ -333,6 +366,7 @@ function Reply({ message: m, data, answer, onOpen, onSend, question, session = "
           )}
         </View>
       )}
+      {shown.done && body !== "" && <Copy text={body} />}
       {m.state === "stopped" && <Fact>{t.chat.stopped}</Fact>}
       {m.state === "failed" && (
         <View>
@@ -348,7 +382,11 @@ export const MessageView = memo(function MessageView(props: MessageProps): React
   const { message } = props;
   switch (message.role) {
     case "user":
-      return <Bubble text={message.text} files={message.files} session={props.session} />;
+      return (
+        <Animated.View entering={props.fresh ? RISE : undefined}>
+          <Bubble text={message.text} files={message.files} session={props.session} />
+        </Animated.View>
+      );
     case "report":
       return <Report message={message} />;
     case "event":
@@ -360,11 +398,13 @@ export const MessageView = memo(function MessageView(props: MessageProps): React
 
 const local = StyleSheet.create({
   right: { alignItems: "flex-end", gap: 4, paddingLeft: 44 },
-  bubble: { borderRadius: 16, borderBottomRightRadius: 5, paddingHorizontal: 14, paddingVertical: 9, gap: 4 },
+  bubble: { borderRadius: 19, borderBottomRightRadius: 6, borderCurve: "continuous", paddingHorizontal: 14, paddingVertical: 7, gap: 4 },
+  copy: { alignSelf: "flex-start" },
+  copyIcon: { width: 32, height: 28, justifyContent: "center" },
   fact: { gap: 6, minHeight: 28, paddingHorizontal: 4 },
   factText: { flexShrink: 1 },
-  reply: { gap: 10, paddingHorizontal: 4 },
-  steps: { gap: 6, minHeight: 32 },
+  reply: { gap: 8, paddingHorizontal: 4 },
+  steps: { gap: 6, minHeight: 28 },
   turned: { transform: [{ rotate: "180deg" }] },
   stepList: { borderLeftWidth: 1, marginLeft: 6, paddingLeft: 12, paddingBottom: 4 },
   step: { minHeight: 26 },
@@ -373,11 +413,12 @@ const local = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
-    minHeight: 52,
-    borderRadius: 12,
+    minHeight: 46,
+    borderRadius: 16,
+    borderCurve: "continuous",
     borderWidth: 1,
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 8,
   },
   faded: { opacity: 0.55 },
   draft: { gap: 4 },

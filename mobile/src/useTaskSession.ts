@@ -4,11 +4,14 @@ import native from "../modules/zeno-link/src/ZenoLink";
 import { talkWire } from "./api";
 import type { Card } from "./logic/model.ts";
 import { newerCard } from "./logic/session.ts";
-import { Talk, type TalkState, type Unanswered } from "./logic/talk.ts";
+import { Talk, type SeenTalk, type TalkState, type Unanswered } from "./logic/talk.ts";
 import type { Desk, Route } from "./nav";
 
 /** What was typed and not sent yet, by task. Kept while the app runs. */
 const drafts = new Map<string, string>();
+/** Tasks as they were when last open. In memory only. */
+const seen = new Map<string, SeenTalk>();
+export const forgetTasks = (): void => seen.clear();
 const unanswered = new Map<string, Unanswered>();
 function unansweredOf(id: string): Unanswered {
   const known = unanswered.get(id) ?? { last: null };
@@ -92,6 +95,7 @@ export function useTaskSession(
         },
       },
       unansweredOf(id),
+      seen.get(id),
     );
   talk.current ??= make();
   const reachable = useReachable();
@@ -99,6 +103,8 @@ export function useTaskSession(
   useEffect(() => {
     const current = (talk.current ??= make());
     return () => {
+      const last = current.seen();
+      if (last) seen.set(id, last);
       current.close();
       talk.current = null;
     };

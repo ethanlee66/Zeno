@@ -372,3 +372,23 @@ test("a chat that archived nothing has nothing earlier", async () => {
   await r.chat.loadEarlier();
   assert.equal(r.gets.some((p) => p.startsWith(HISTORY)), false);
 });
+
+test("a chat opened again shows what it had until the computer answers", async () => {
+  const r = rig();
+  r.stored.push({ role: "user", content: "一" }, { role: "assistant", content: "二" });
+  await r.chat.load();
+  const { messages, title, domain } = r.chat.state;
+  const wire: Wire = {
+    get: async (path) => (path.startsWith("/api/chat/session") ? ok({ session: { id: "main", messages: [...r.stored] } }) : null),
+    post: async () => null,
+    stream: () => ({ ended: Promise.resolve(null), close: () => {} }),
+    wait: () => tick(3),
+    newId: () => "send-x",
+    now: () => 1,
+  };
+  const again = new Chatter("main", "all", wire, () => {}, () => {}, { messages, title, domain });
+  assert.deepEqual([texts(again), again.state.loaded], [["一", "二"], null]);
+  r.stored.push({ role: "user", content: "三" });
+  await again.load();
+  assert.deepEqual([texts(again), again.state.loaded], [["一", "二", "三"], true]);
+});

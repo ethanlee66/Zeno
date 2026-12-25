@@ -7,7 +7,7 @@ import type {
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnChild,
   RemoteConfig, RemotePairingResponse, RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse,
   ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
-  TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatChatsResponse, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
+  HtmlViewPage, HtmlViewQuery, TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatChatsResponse, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
   WechatRoutingSuggestRequest, WechatRoutingSuggestResponse,
 } from "./types";
 import type { SessionEventsResponse } from "./sessionDetailTypes";
@@ -475,6 +475,7 @@ export const fetchSessionProposalEvents = (domain: DomainId, id: string, afterSe
   get<SessionEventsResponse>("/api/proposals/session/events", { domain, id, after_seq: afterSeq, limit }, "sessionEvents");
 export const sessionProposalStreamUrl = (domain: DomainId, id: string, afterSeq = 0) =>
   `/api/proposals/session/stream?domain=${encodeURIComponent(domain)}&id=${encodeURIComponent(id)}&after_seq=${afterSeq}`;
+export const fetchHtmlView = (query: HtmlViewQuery) => get<{ ok: boolean; page: HtmlViewPage | null }>("/api/html_view", { ...query });
 export const fetchRunners = () => get<RunnersConfigResponse>("/api/runners", undefined, "runners");
 export const saveRunners = (body: { active?: string; runners_config?: Record<string, Record<string, unknown>>; external?: Record<string, ExternalRunnerConfig> }) =>
   post<RunnersConfigResponse>("/api/runners", body, "runners");

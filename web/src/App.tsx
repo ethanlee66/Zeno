@@ -347,7 +347,7 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
     <TooltipProvider>
-      <div className="flex h-dvh flex-col overflow-hidden bg-shell text-stone-900 lg:flex-row lg:p-2">
+      <div className="relative flex h-dvh flex-col overflow-clip bg-shell text-stone-900 lg:flex-row lg:p-2">
         <Toaster theme={theme} position="top-center" richColors closeButton toastOptions={{ className: "text-xs font-medium" }} />
         <Sidebar
           activeView={view} onViewChange={setView}
@@ -370,7 +370,7 @@ export default function App() {
         />
         <MobileTopBar activeView={view} hasAlerts={(data?.health?.alerts?.length ?? 0) > 0} onOpenNav={() => setMobileNavOpen(true)} onSearch={openGlobalSearch} onOpenAskZeno={() => openAskZeno()} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} reminders={mobileReminderBell} />
 
-        <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white lg:rounded-2xl lg:border lg:border-border-subtle lg:shadow-sidebar">
+        <main className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-white lg:rounded-2xl lg:border lg:border-border-subtle lg:shadow-sidebar">
           {showScopeBar && (
             <DomainScopeBar
               domainScope={domainScope} onScopeChange={setDomainScope} scopeOptions={scopeOptions}

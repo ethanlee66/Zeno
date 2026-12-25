@@ -6,7 +6,6 @@ use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use mail_parser::{Address, HeaderValue, MessageParser, MimeHeaders, PartType};
 use serde_json::{Value, json};
 
-pub const SNIPPET_MAX: usize = 1200;
 const MAX_INVITES: usize = 3;
 pub(crate) const MAX_ATTACHMENTS: usize = 20;
 const MAX_RECIPIENTS: usize = 30;
@@ -75,7 +74,7 @@ fn is_quote_header(lines: &[&str], i: usize) -> bool {
 }
 
 /// Plain text → snippet: quoted replies (`>` lines, "On … wrote:", "在…写道：", forwarded/original-message blocks,
-/// `发件人:` headers) and signatures (`-- `) are cut, whitespace collapsed, secrets redacted, capped at 1200 chars.
+/// `发件人:` headers) and signatures (`-- `) are cut, whitespace collapsed, secrets redacted, without truncating length.
 pub fn snippet(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut kept = vec![];
@@ -85,7 +84,7 @@ pub fn snippet(text: &str) -> String {
         kept.push(*line);
     }
     let flat = kept.join("\n").split_whitespace().collect::<Vec<_>>().join(" ");
-    util::clip(&util::redact_secret_patterns(&flat), SNIPPET_MAX)
+    util::redact_secret_patterns(&flat)
 }
 
 fn unescape_ics(v: &str) -> String {
@@ -332,9 +331,10 @@ mod tests {
     }
 
     #[test]
-    fn snippet_is_capped_and_redacts_secrets() {
-        let long = format!("From: a@example.org\r\nTo: you@example.com\r\nSubject: s\r\n\r\n{}\r\n", "word ".repeat(600));
-        assert_eq!(norm(long.as_bytes())["snippet"].as_str().unwrap().chars().count(), SNIPPET_MAX + 1);
+    fn snippet_preserves_full_body_and_redacts_secrets() {
+        let body = "word ".repeat(600);
+        let long = format!("From: a@example.org\r\nTo: you@example.com\r\nSubject: s\r\n\r\n{body}\r\n");
+        assert_eq!(norm(long.as_bytes())["snippet"].as_str(), Some(body.trim()));
         assert!(normalize(b"", "k", None, false, &Ctx { account: "a", folder: "f", folder_is_sent: false, self_addrs: &[] }).is_none_or(|v| v["snippet"] == ""));
     }
 }

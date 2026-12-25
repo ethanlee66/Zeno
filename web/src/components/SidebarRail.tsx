@@ -13,6 +13,8 @@ import { ZenoLogo } from "./ZenoLogo";
 import { Tooltip, UnseenDot } from "./ui";
 
 export interface SidebarRailProps {
+  /** False while the full sidebar covers it. */
+  shown: boolean;
   activeView: NavView;
   onViewChange: (v: NavView) => void;
   activeSegment: Segment;
@@ -42,7 +44,7 @@ export interface SidebarRailProps {
 const RAIL_BTN = "relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors duration-150 active:scale-[0.96]";
 
 export function SidebarRail({
-  activeView, onViewChange, activeSegment, onSegmentChange, domainScope, onDomainScopeChange,
+  shown, activeView, onViewChange, activeSegment, onSegmentChange, domainScope, onDomainScopeChange,
   domainCounts, openCount, snoozedCount, doneCount,
   askRunning = 0, askNeedsApproval = false, askUnread = 0, todoUnread = false,
   syncing, health, rulesDirty, reminders, onSearch, onOpenSettings, onExpand,
@@ -92,7 +94,7 @@ export function SidebarRail({
             aria-label={ts.expand}
             className="flex size-9 items-center justify-center rounded-xl transition hover:bg-pill active:scale-[0.95]"
           >
-            <ZenoLogo size={26} busy={Boolean(syncing)} />
+            <ZenoLogo size={26} busy={Boolean(syncing)} paused={!shown} />
           </button>
         </Tooltip>
         <Tooltip content={ts.expand} side="right">

@@ -16,6 +16,7 @@ import { errMsg, readJsonStorage, writeJsonStorage } from "../../utils/common";
 import { FAST_EASE, SPRING_POP } from "../../utils/motion";
 import { formatWhen } from "../../utils/todoMeta";
 import type { ToastFn } from "../../utils/useTodoActions";
+import { useReplyDraft } from "../html-view/useReplyDraft";
 import { SaveToObsidianDialog, type SaveToObsidianSource } from "../notes/SaveToObsidianDialog";
 import { Badge, Button, Dialog, DialogContent, DialogTitle, Tooltip, useConfirm } from "../ui";
 import { ComposerBox, LightboxImage, QueueBar, ShareBar } from "./AskComposerParts";
@@ -358,8 +359,9 @@ export function AskZenoWorkspace({
     });
   };
 
-  const latestRef = useRef({ onOpenMessage, scopeForLinks, runPrompt, retryLast, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId });
-  latestRef.current = { onOpenMessage, scopeForLinks, runPrompt, retryLast, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId };
+  const draftReply = useReplyDraft(setInput, composerRef);
+  const latestRef = useRef({ draftReply, onOpenMessage, scopeForLinks, runPrompt, retryLast, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId });
+  latestRef.current = { draftReply, onOpenMessage, scopeForLinks, runPrompt, retryLast, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId };
   const openImage = useCallback((messageId: string, index: number) => setLightboxTarget({ messageId, index }), []);
   const [spawnCard, setSpawnCard] = useState<SpawnCardTarget | null>(null);
   useEffect(() => { setSpawnCard(null); }, [sessionId]);
@@ -371,6 +373,7 @@ export function AskZenoWorkspace({
       domLabel: (id) => (id ? domains.byId[id]?.short_label || domains.byId[id]?.label : undefined),
       domainShort: (id) => domains.byId[id]?.short_label,
       runPrompt: (prompt) => L().runPrompt(prompt),
+      draftReply: (text) => L().draftReply(text),
       retryLast: () => L().retryLast(),
       decidePermission: (requestId, decision) => L().decidePermission(requestId, decision),
       updateDraft: (next) => L().updateDraft(next),
@@ -558,7 +561,7 @@ export function AskZenoWorkspace({
           </div>
         ) : (
           <>
-            <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto px-4 pt-6 pb-10 sm:px-6">
+            <div ref={scrollRef} onScroll={handleScroll} className="relative min-h-0 flex-1 overflow-y-auto px-4 pt-6 pb-10 sm:px-6">
               <div ref={contentRef} className={`mx-auto space-y-6 ${threadMaxW}`}>
                 {hasOlder && (
                   <div className="flex justify-center">

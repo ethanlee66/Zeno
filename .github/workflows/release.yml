@@ -34,14 +34,22 @@ jobs:
             os: macos-latest
             platform: darwin
             arch: arm64
+            rust_target: ""
+          - label: macOS Intel x64
+            os: macos-latest
+            platform: darwin
+            arch: x64
+            rust_target: x86_64-apple-darwin
           - label: Linux x64
             os: ubuntu-latest
             platform: linux
             arch: x64
+            rust_target: ""
           - label: Windows x64
             os: windows-latest
             platform: win32
             arch: x64
+            rust_target: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -73,28 +81,39 @@ jobs:
           node -e '
             const fs = require("fs");
             const ver = process.env.RELEASE_VERSION;
+            const writeIfChanged = (file, next) => {
+              if (fs.readFileSync(file, "utf8") !== next) fs.writeFileSync(file, next);
+            };
             for (const file of ["desktop/package.json", "web/package.json"]) {
               const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
               pkg.version = ver;
               if (file === "desktop/package.json" && process.env.GITHUB_REPOSITORY) {
                 pkg.zenoUpdateRepo = process.env.GITHUB_REPOSITORY;
               }
-              fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
+              writeIfChanged(file, JSON.stringify(pkg, null, 2) + "\n");
             }
             const cargoToml = fs.readFileSync("backend/Cargo.toml", "utf8")
               .replace(/^(\[package\][\s\S]*?\nversion\s*=\s*)"[^"]+"/m, `$1"${ver}"`);
-            fs.writeFileSync("backend/Cargo.toml", cargoToml);
+            writeIfChanged("backend/Cargo.toml", cargoToml);
             const cargoLock = fs.readFileSync("backend/Cargo.lock", "utf8")
               .replace(/(\[\[package\]\]\r?\nname\s*=\s*"zeno"\r?\nversion\s*=\s*)"[^"]+"/, `$1"${ver}"`);
-            fs.writeFileSync("backend/Cargo.lock", cargoLock);
+            writeIfChanged("backend/Cargo.lock", cargoLock);
           '
 
       - name: Install Rust toolchain from rust-toolchain.toml
-        run: rustup toolchain install && rustc --version
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          if [[ -n "${{ matrix.rust_target }}" ]]; then
+            rustup target add "${{ matrix.rust_target }}"
+          fi
+          rustc --version
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend
+          shared-key: release-${{ matrix.platform }}-${{ matrix.arch }}
 
       - uses: pnpm/action-setup@v4
         with:
@@ -110,7 +129,24 @@ jobs:
             pi-worker/pnpm-lock.yaml
 
       - name: Build Rust backend (release, public features)
-        run: cargo build --locked --release --manifest-path backend/Cargo.toml
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          set -euo pipefail
+          TARGET_ARGS=()
+          if [[ -n "${{ matrix.rust_target }}" ]]; then
+            TARGET_ARGS=(--target "${{ matrix.rust_target }}")
+          fi
+          cargo build --locked --release --manifest-path backend/Cargo.toml \
+            "${TARGET_ARGS[@]}" \
+            --bin zeno-server \
+            --bin zeno-event-router \
+            --bin zeno-sync \
+            --bin zeno-mcp \
+            --bin zeno-runtime \
+            --bin zeno-status \
+            --bin zeno-domains
 
       - name: Build web console
         working-directory: web
@@ -122,13 +158,30 @@ jobs:
         shell: bash
         working-directory: desktop
         run: |
+          set -euo pipefail
           pnpm install --frozen-lockfile
           pnpm build:pi
           pnpm build:ts
           if [[ "${{ matrix.platform }}" == "darwin" ]]; then
-            pnpm build:calendar
+            node scripts/build-calendar-helper.mjs --arch "${{ matrix.arch }}"
           fi
-          pnpm stage
+          RUST_TARGET="${{ matrix.rust_target }}"
+          BACKEND_RELEASE_DIR="../backend/target/${RUST_TARGET:+${RUST_TARGET}/}release"
+          node scripts/stage-resources.mjs --backend-dir "${BACKEND_RELEASE_DIR}"
+          if [[ "${{ matrix.platform }}" == "darwin" ]]; then
+            EXPECTED_ARCH="arm64"
+            if [[ "${{ matrix.arch }}" == "x64" ]]; then
+              EXPECTED_ARCH="x86_64"
+            fi
+            for bin in .staged-resources/bin/zeno-server .staged-resources/bin/zeno-calendar; do
+              ACTUAL_ARCH="$(lipo -archs "$bin")"
+              echo "${bin}: ${ACTUAL_ARCH}"
+              if [[ "${ACTUAL_ARCH}" != "${EXPECTED_ARCH}" ]]; then
+                echo "Expected Mach-O arch ${EXPECTED_ARCH} for ${bin}, got ${ACTUAL_ARCH}" >&2
+                exit 1
+              fi
+            done
+          fi
 
       - name: Package standalone CLI + Web archive
         shell: bash
@@ -153,7 +206,7 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          pnpm exec electron-builder --mac dmg zip --arm64 -c.mac.identity=null --publish never
+          pnpm exec electron-builder --mac dmg zip --${{ matrix.arch }} -c.mac.identity=null --publish never
           cp release/*.dmg release/*.zip ../dist-artifacts/
 
       - name: Package Linux desktop app (AppImage + deb)
@@ -181,9 +234,147 @@ jobs:
           path: dist-artifacts/*
           if-no-files-found: error
 
+  build-android:
+    name: Build (Android arm64 APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check Android signing secrets
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD secrets are not configured; skipping signed Android APK build."
+          fi
+
+      - uses: pnpm/action-setup@v4
+        if: steps.signing.outputs.configured == 'true'
+        with:
+          package_json_file: mobile/package.json
+
+      - uses: actions/setup-node@v4
+        if: steps.signing.outputs.configured == 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
+
+      - name: Resolve release version
+        if: steps.signing.outputs.configured == 'true'
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VERSION="${TAG#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+            TAG="v${VERSION}"
+          else
+            VERSION="$(node -p "require('./desktop/package.json').version")"
+            TAG="v${VERSION}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Building Zeno Android ${VERSION} (${TAG})"
+
+      - name: Stamp mobile version & versionCode
+        if: steps.signing.outputs.configured == 'true'
+        run: node mobile/scripts/stamp-version.mjs "${{ steps.ver.outputs.version }}"
+
+      - uses: actions/setup-java@v4
+        if: steps.signing.outputs.configured == 'true'
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.signing.outputs.configured == 'true'
+
+      - name: Install mobile dependencies & run checks
+        if: steps.signing.outputs.configured == 'true'
+        working-directory: mobile
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test
+
+      - name: Prebuild & assemble Android release APK
+        if: steps.signing.outputs.configured == 'true'
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+          pnpm exec expo prebuild --platform android --clean --no-install
+          (cd android && ./gradlew --console=plain --no-daemon --build-cache \
+            "-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" \
+            :app:assembleRelease)
+
+      - name: Sign & verify Android APK
+        if: steps.signing.outputs.configured == 'true'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          KEYSTORE_PATH="${RUNNER_TEMP}/zeno-release.p12"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 -d > "${KEYSTORE_PATH}"
+          chmod 600 "${KEYSTORE_PATH}"
+
+          KEY_ALIAS="${ANDROID_KEY_ALIAS:-zeno}"
+          SIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -1)"
+          if [[ -z "${SIGNER}" ]]; then
+            echo "apksigner not found under ${ANDROID_HOME}/build-tools" >&2
+            exit 1
+          fi
+
+          mkdir -p dist-artifacts
+          APK_OUT="dist-artifacts/Zeno-${{ steps.ver.outputs.version }}-android-arm64.apk"
+          SIGN_ARGS=(
+            sign
+            --ks "${KEYSTORE_PATH}"
+            --ks-key-alias "${KEY_ALIAS}"
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD
+            --v4-signing-enabled false
+            --out "${APK_OUT}"
+          )
+          if [[ -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            SIGN_ARGS+=(--key-pass env:ANDROID_KEY_PASSWORD)
+          fi
+          "${SIGNER}" "${SIGN_ARGS[@]}" mobile/android/app/build/outputs/apk/release/app-release.apk
+          "${SIGNER}" verify --min-sdk-version 33 --print-certs "${APK_OUT}" | grep -v 'public key'
+          ls -lh dist-artifacts/
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/zeno-release.p12"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.configured == 'true'
+        with:
+          name: zeno-android-arm64
+          path: dist-artifacts/*
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-android]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish == true
     runs-on: ubuntu-latest
     steps:
@@ -220,7 +411,19 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
           fi
 
-          node scripts/release_notes.mjs --version "${TAG#v}" --tag "${TAG}" > /tmp/release-notes.md
+          ANDROID_APK=""
+          for f in release-assets/*.apk; do
+            if [[ -f "$f" ]]; then
+              ANDROID_APK="$(basename "$f")"
+              break
+            fi
+          done
+          NOTES_ARGS=(--version "${TAG#v}" --tag "${TAG}")
+          if [[ -n "${ANDROID_APK}" ]]; then
+            NOTES_ARGS+=(--android-apk "${ANDROID_APK}")
+          fi
+
+          node scripts/release_notes.mjs "${NOTES_ARGS[@]}" > /tmp/release-notes.md
           cat /tmp/release-notes.md
 
           if gh release view "${TAG}" >/dev/null 2>&1; then

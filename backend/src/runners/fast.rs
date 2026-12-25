@@ -31,7 +31,6 @@ use std::{
 pub struct FastRunner;
 
 const MAX_TOOL_ROUNDS: usize = 6;
-const MAX_TOOL_RESULT_CHARS: usize = 8_000;
 const MAX_DOC_EXTRACT_CHARS: usize = 24_000;
 const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -340,8 +339,7 @@ pub fn execute_turn(
             let summary = summarize_tool_output(&out_val);
             recorder.emit_tool_done(&step_id, &tc.name, ok, &summary, tc.arguments.clone());
             let serialized = serde_json::to_string(&out_val).unwrap_or_else(|_| "{}".into());
-            let clipped = util::clip(&serialized, MAX_TOOL_RESULT_CHARS);
-            history.push(ChatTurnMessage::tool_result(tc.id, tc.name, clipped));
+            history.push(ChatTurnMessage::tool_result(tc.id, tc.name, serialized));
         }
     }
 

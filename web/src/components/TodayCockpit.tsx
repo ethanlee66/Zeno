@@ -472,7 +472,7 @@ export function TodayCockpit({
           </div>
         )}
 
-        <motion.div ref={listRef} layoutScroll className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+        <motion.div ref={listRef} layoutScroll className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
           <LayoutGroup id={`cockpit-${segment}-${domainScope}`}>
             <div className="px-3.5 pt-2.5 pb-6">
               {segment === "queue" ? (

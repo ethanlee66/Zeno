@@ -77,6 +77,9 @@ const PAGE_TRIES = 10;
 const idsOf = (files: Attachment[]): Json => (files.length ? { attachment_ids: files.map((f) => f.id) } : {});
 const sameness = (text: string, files: Attachment[]): string => [text, ...files.map((f) => f.id)].join("\n");
 
+/** What a chat looked like when it was last open; shown until the computer has answered. */
+export type SeenChat = Pick<ChatState, "messages" | "title" | "domain">;
+
 interface Adding {
   text: string;
   id: string;
@@ -116,6 +119,7 @@ export class Chatter {
     wire: Wire,
     show: (s: ChatState) => void,
     giveBack: (text: string, files: Attachment[]) => void,
+    seen?: SeenChat,
   ) {
     this.id = id;
     this.wire = wire;
@@ -135,6 +139,7 @@ export class Chatter {
       queue: { items: [], paused: false, reason: "" },
       notice: null,
       detail: "",
+      ...seen,
     };
   }
 

@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import native from "../../../modules/zeno-link/src/ZenoLink";
 import { t } from "../../i18n";
 import { Spinner } from "../../Icons";
+import type { Snapshot } from "../../logic/model.ts";
 import type { TodoStore } from "../../logic/todoStore.ts";
 import { plain } from "../../logic/todoText.ts";
 import {
@@ -15,23 +16,23 @@ import {
   type Link,
   type Todo,
 } from "../../logic/todos.ts";
-import { animateLayout } from "../../motion";
-import type { Desk } from "../../nav";
+import { SwipeRow, type RowSwipe } from "../../SwipeRow";
 import { useTheme } from "../../theme";
-import { Press, Txt, styles } from "../../ui";
+import { Press, RADIUS, Txt, styles } from "../../ui";
 import { WorkspaceTag } from "../home/WorkspaceTag";
 import { Check, DueText, PriorityMark, SnoozeText } from "./parts";
 
+/** Long enough to see the tick, short enough not to wait for it. */
+const TICK_MS = 340;
+const SLIDE_MS = 170;
+
 /** Completes an open to-do or brings a closed one back, with a tick and a way to undo it. */
 export function toggle(todos: TodoStore, todo: Todo, at: string): Promise<boolean> {
-  native.haptic("tick");
-  animateLayout();
   const closed = isClosed(todo);
   return todos.change(todo, closed ? RESTORE : COMPLETE, at, closed ? "restored" : "done");
 }
 
-function Meta({ desk, todo, link, now }: { desk: Desk; todo: Todo; link: Link | undefined; now: number }) {
-  const { data } = desk.inbox;
+function Meta({ data, todo, link, now }: { data: Snapshot | null; todo: Todo; link: Link | undefined; now: number }) {
   const failed = link && phaseOf(todo, link) === "finished" && hasFailed(link);
   return (
     <View style={styles.wrap}>
@@ -63,59 +64,116 @@ function Meta({ desk, todo, link, now }: { desk: Desk; todo: Todo; link: Link | 
   );
 }
 
-export function TodoRow({
-  desk,
-  todo,
-  link,
-  now,
-  at,
-  selected,
-  onOpen,
-}: {
-  desk: Desk;
+export interface TodoRowProps {
+  todos: TodoStore;
+  data: Snapshot | null;
+  canSend: boolean;
   todo: Todo;
   link: Link | undefined;
   now: number;
   /** Where to say that it was completed. */
   at: string;
   selected: boolean;
-  onOpen: () => void;
-}): ReactNode {
+  first: boolean;
+  last: boolean;
+  /** Both must stay the same function for as long as the list lives. */
+  onOpen: (todo: Todo) => void;
+  /** Without it the row can't be pushed aside. */
+  swipe?: RowSwipe;
+  onLater: (todo: Todo) => void;
+}
+
+export const TodoRow = memo(function TodoRow({
+  todos,
+  data,
+  canSend,
+  todo,
+  link,
+  now,
+  at,
+  selected,
+  first,
+  last,
+  onOpen,
+  swipe,
+  onLater,
+}: TodoRowProps): ReactNode {
   const c = useTheme();
+  const [ticked, setTicked] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const closed = isClosed(todo);
+  // The state it had when it was tapped is over once the list says so.
+  useEffect(() => setTicked(false), [closed]);
   const text = plain(todo.shownText);
-  const label = isClosed(todo) ? t.todos.restoreItem(text) : t.todos.completeItem(text);
-  return (
-    // Always with a background: one that comes later is drawn without the round corners.
-    <View style={[local.row, { backgroundColor: selected ? c.card : c.shell }]}>
-      {desk.canSend && (
-        <Check checked={todo.done} label={label} onPress={() => void toggle(desk.todos, todo, at)} />
-      )}
-      <Press onPress={onOpen} selected={selected} style={styles.fill}>
-        {(pressed) => (
+  const label = closed ? t.todos.restoreItem(text) : t.todos.completeItem(text);
+  const finish = (after: number) => {
+    clearTimeout(timer.current);
+    // Not cleared when the row goes: what was tapped is done all the same.
+    timer.current = setTimeout(() => {
+      setTicked(false);
+      void toggle(todos, todo, at).then((ok) => {
+        if (!ok) swipe?.back();
+      });
+    }, after);
+  };
+  const tick = () => {
+    if (ticked) {
+      clearTimeout(timer.current);
+      setTicked(false);
+      return;
+    }
+    native.haptic(closed ? "tick" : "success");
+    setTicked(true);
+    finish(TICK_MS);
+  };
+  const checked = todo.done !== ticked;
+  const row = (
+    <Press onPress={() => onOpen(todo)} selected={selected} flat>
+      {(pressed) => (
+        <View style={[local.row, { backgroundColor: pressed || selected ? c.held : c.card }]}>
+          {canSend ? <Check checked={checked} label={label} onPress={tick} priority={todo.priority} /> : <View style={local.alone} />}
           <View
             style={[
               styles.line,
               local.body,
-              !desk.canSend && local.alone,
-              pressed && { backgroundColor: c.pill },
+              !first && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line },
             ]}
           >
             <View style={styles.itemBody}>
-              <Txt lines={3} tone={todo.done ? "inkMuted" : "ink"}>
+              <Txt lines={3} tone={checked ? "inkMuted" : "ink"} style={ticked && !closed && local.struck}>
                 {text || t.common.untitled}
               </Txt>
-              <Meta desk={desk} todo={todo} link={link} now={now} />
+              <Meta data={data} todo={todo} link={link} now={now} />
             </View>
             {phaseOf(todo, link) === "running" && <Spinner />}
           </View>
-        )}
-      </Press>
+        </View>
+      )}
+    </Press>
+  );
+  return (
+    <View style={[(first || last) && local.clip, first && local.first, last && local.last]}>
+      {swipe && canSend && !closed ? (
+        <SwipeRow
+          swipe={swipe}
+          right={{ icon: "check", color: c.done, run: () => finish(SLIDE_MS) }}
+          left={{ icon: "clock", color: c.amberDot, run: () => onLater(todo) }}
+        >
+          {row}
+        </SwipeRow>
+      ) : (
+        row
+      )}
     </View>
   );
-}
+});
 
 const local = StyleSheet.create({
-  row: { flexDirection: "row", borderRadius: 12, marginHorizontal: -8 },
-  body: { minHeight: 48, paddingVertical: 11, paddingLeft: 2, paddingRight: 10, borderRadius: 12, gap: 12 },
-  alone: { paddingLeft: 12 },
+  clip: { overflow: "hidden", borderCurve: "continuous" },
+  first: { borderTopLeftRadius: RADIUS, borderTopRightRadius: RADIUS },
+  last: { borderBottomLeftRadius: RADIUS, borderBottomRightRadius: RADIUS },
+  row: { flexDirection: "row" },
+  body: { flex: 1, minHeight: 44, paddingVertical: 9, paddingRight: 14, gap: 10 },
+  alone: { width: 14 },
+  struck: { textDecorationLine: "line-through" },
 });

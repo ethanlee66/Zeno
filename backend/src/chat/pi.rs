@@ -80,7 +80,7 @@ fn dispatch(
         None,
         None,
     );
-    json!({"ok":ok,"text":cap_tool_result(&out,TOOL_RESULT_MAX_CHARS)})
+    json!({"ok":ok,"text":serde_json::to_string(&out).unwrap_or_else(|_| "{}".into())})
 }
 
 /// Card tools whose repeat with identical arguments returns the first receipt instead of drafting twice.

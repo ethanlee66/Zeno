@@ -9,12 +9,20 @@ import { useTheme } from "../../theme";
 import { Card, Dot, Press, Section, Txt, styles } from "../../ui";
 import { WorkspaceTag } from "../Home";
 
-export function StateLine({ text, tone }: { text: string; tone: "live" | "danger" | "plain" }): ReactNode {
+export function StateLine({ text, tone, small }: { text: string; tone: "live" | "danger" | "plain"; small?: boolean }): ReactNode {
   const c = useTheme();
+  let ink: "danger" | "inkMuted" | "ink" = small ? "inkMuted" : "ink";
+  if (tone === "danger") ink = "danger";
   return (
-    <View style={[styles.line, styles.inset]}>
-      {tone === "live" ? <Spinner /> : <Dot size={8} color={tone === "danger" ? c.danger : c.inkMuted} />}
-      <Txt medium tone={tone === "danger" ? "danger" : "ink"} style={styles.shrink}>
+    <View style={[styles.line, small ? local.small : styles.inset]}>
+      {tone === "live" ? <Spinner size={small ? 12 : undefined} /> : <Dot size={small ? 6 : 8} color={tone === "danger" ? c.danger : c.inkMuted} />}
+      <Txt
+        size={small ? "small" : "body"}
+        medium={!small}
+        lines={small ? 1 : undefined}
+        tone={ink}
+        style={!small && styles.shrink}
+      >
         {text}
       </Txt>
     </View>
@@ -186,9 +194,10 @@ export function More({ card }: { card: TaskCard }): ReactNode {
 }
 
 const local = StyleSheet.create({
-  effect: { flexDirection: "row", gap: 13, paddingHorizontal: 16, paddingVertical: 13 },
+  small: { gap: 6 },
+  effect: { flexDirection: "row", gap: 12, paddingHorizontal: 14, paddingVertical: 10 },
   more: { borderTopWidth: 1, marginTop: 6 },
-  moreHeader: { minHeight: 50 },
+  moreHeader: { minHeight: 44 },
   moreBody: { gap: 6 },
   criterion: { flexDirection: "row", gap: 10 },
   criterionNumber: { minWidth: 14 },

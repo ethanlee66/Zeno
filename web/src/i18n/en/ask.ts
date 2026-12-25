@@ -264,6 +264,11 @@ const ask = {
     cannotProcess: "The browser can't process this image",
     stillTooBig: (label: string) => `"${label}" is still over 5MB after compression`,
   },
+  // Pages shown inline (zeno_show_html)
+  htmlView: {
+    showSource: "View source", showPage: "View page", expand: "Enlarge", failed: (title: string) => `Could not load “${title}”`,
+    openLink: "Open this link in the browser?", open: "Open",
+  },
   choice: {
     reply: (id: string, label: string) => `Choose ${id}: ${label}`,
     pending: "Your pick",
@@ -406,7 +411,7 @@ const ask = {
       read_file: "Read file", write_file: "Write file", edit_file: "Edit file",
       run_command: "Run command", search_web: "Web search", read_url_content: "Read web page",
       grep_search: "Code search", find_by_name: "Find files", list_dir: "Browse folder",
-      invoke_subagent: "Call subagent", update_steps: "Update progress",
+      invoke_subagent: "Call subagent", update_steps: "Update progress", show_html: "Show page",
       read: "Read file", write: "Write file", edit: "Edit file", multiedit: "Batch edit",
       bash: "Run command", websearch: "Web search", webfetch: "Read web page",
       grep: "Code search", glob: "Find files", agent: "Call subagent", task: "Delegate task", todowrite: "Update progress",
@@ -456,6 +461,8 @@ const ask = {
     collapseEarlierSteps: (limit: number) => `Show latest ${limit} steps`,
     thoughtTitle: "Reasoning",
     outputLabel: "Output",
+    planStatus: { done: "Done", active: "In progress", pending: "Not started", cancelled: "Cancelled" },
+    planTruncated: "Long list; the later steps were not recorded",
     toggleTraceAria: "Toggle execution trace",
   },
   // Task group card (split one goal into parallel task sessions, summarize when all are done)

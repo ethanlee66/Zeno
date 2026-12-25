@@ -217,7 +217,7 @@ export function Mark({
           width: size,
           height: size,
           borderRadius: size * 0.3,
-          boxShadow: off ? undefined : `0px 2px 8px ${c.brandRing}`,
+          boxShadow: off ? undefined : `0px ${size / 12}px ${size / 3}px ${c.brandRing}`,
         },
         off && local.off,
       ]}

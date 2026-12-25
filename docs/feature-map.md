@@ -82,6 +82,7 @@
 - **引擎与权限控制**：顶部 `EnginePicker` 切换聊天引擎、模型与推理强度（`EffortSlider`），并可配置对话权限模式。
 - **富交互卡片（`AskMessageRow`）**：
   - `ChoiceCard`：结构化选项快速回复。
+  - `HtmlViews`（`web/src/components/html-view/`）：agent 用 `zeno_show_html` 展示的 HTML 页面，直接显示在回复里，自动适应高度，可放大、看源码；点带 `data-reply` 的选项只填入输入框，不发送。页面在沙箱 iframe 中运行，不能联网，也读不到控制台。待办会话共用。
   - `DraftCard`：受控外发草稿审阅卡（批准/编辑/丢弃），同样显示语气来源。
   - `PermissionCard`：工具调用权限审批卡。
   - `SourceSetupCard`：对话式信源配置引导卡。
@@ -95,6 +96,7 @@
   - `GET /api/chat/sessions`：返回 `200`，列出当前会话摘要。
   - `GET /api/chat/engines`：返回 `200`，返回可用聊天引擎与模型目录。
   - `GET /api/chat/main`：返回 `200`，返回主会话信息。
+  - `GET /api/html_view?session=<id>&title=<标题>&at=<时间>`：返回 `200` 与 `page`；没有对应页面时 `page` 为 `null`。
   - `GET /api/chat/main/history?before=<YYYY-MM:行号>&limit=<n>`：返回 `200`，只读返回主会话窗口之前的归档消息（默认 30、最多 100 条，旧的在前）与 `next_before`（没有更早消息时为 `null`）；游标格式错误返回 `400`。
   - `POST /api/chat/session/rename`：`{id, title}` 重命名话题（1–60 字，不改变更新时间）；主会话或空标题返回 `400`，回复进行中返回 `409`（`code: busy`）。
 - **DOM / 行为锚点**：
@@ -202,7 +204,7 @@
 
 ### 入口
 - **设置 → 远程访问（`remote`）**：`RemoteAccessPanel`（`web/src/components/settings/RemoteAccessPanel.tsx`）。默认关闭。
-- **安卓客户端（`mobile/`）**：自行构建安装（`mobile/scripts/build-apk.sh` → `mobile/dist/zeno.apk`），不上架。
+- **安卓客户端（`mobile/`）**：GitHub Releases 发布独立开源密钥签名的 `Zeno-*-android-arm64.apk`（Android 13+ / `arm64-v8a`），也支持本地自签构建（`mobile/scripts/build-apk.sh` → `mobile/dist/zeno.apk`），不上架。
 
 ### 预期行为
 - **开关与地址**：没有连接地址时不能开启；地址优先用已保存的，否则自动填入检测到的 Tailscale 名称。开关即时生效，无需重启。端口只在非默认或出错时显示。

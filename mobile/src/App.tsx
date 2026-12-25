@@ -1,17 +1,23 @@
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BackHandler, StyleSheet, View, useWindowDimensions } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { KeyboardProvider } from "react-native-keyboard-controller";
+import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import native, { type Attention, type LinkState } from "../modules/zeno-link/src/ZenoLink";
-import { useForeground, useInbox, useLock } from "./hooks";
+import { useForeground, useInbox, useLock, type Inbox, type Lock } from "./hooks";
+import { MAIN } from "./logic/chat.ts";
 import type { TodoStore } from "./logic/todoStore.ts";
 import { t } from "./i18n";
+import { SETTLE } from "./motion";
+import { Spread, spreadPage } from "./Spread";
 import { isAccent, type Accent } from "./logic/tokens.ts";
 import { routeKey, type Desk, type Nav, type Route } from "./nav";
 import { Pane, Under, usePanes } from "./Panes";
 import { CardScreen } from "./screens/CardScreen";
 import { ChatScreen } from "./screens/chat/ChatScreen";
-import { TopicsScreen } from "./screens/chat/TopicsScreen";
+import { TopicsScreen, forgetTopics } from "./screens/chat/TopicsScreen";
 import { GroupScreen } from "./screens/GroupScreen";
 import { Home, type HomeTab } from "./screens/Home";
 import { LockScreen } from "./screens/LockScreen";
@@ -21,7 +27,10 @@ import { SetupScreen } from "./screens/Setup";
 import { TodoListScreen } from "./screens/todos/TodoListScreen";
 import { TodoScreen } from "./screens/todos/TodoScreen";
 import { StatusScreen } from "./screens/Status";
+import { SheetHost } from "./Sheet";
 import { AccentContext, useTheme } from "./theme";
+import { forgetChats, warmChat } from "./useChat";
+import { forgetTasks } from "./useTaskSession";
 import { useTodoLoads, useTodoStore } from "./useTodos";
 import { Txt, styles } from "./ui";
 
@@ -71,18 +80,7 @@ function Shown({ route, desk, link, active }: { route: Route; desk: Desk; link: 
   }
 }
 
-/** The list and what is open. Both keep their place in the tree in either layout, so folding the phone loses nothing. */
-function Main({
-  link,
-  todos,
-  tab,
-  onTab,
-  stack,
-  setStack,
-  opened,
-  markOpened,
-  onAccent,
-}: {
+interface MainProps {
   link: LinkState;
   todos: TodoStore;
   tab: HomeTab;
@@ -91,21 +89,60 @@ function Main({
   setStack: (next: (s: Route[]) => Route[]) => void;
   opened: ReadonlySet<string>;
   markOpened: (version: string) => void;
-  onAccent: (accent: Accent) => void;
-}) {
-  const c = useTheme();
+}
+
+/** What a paired phone shows. The data is read while the owner is still unlocking and stays through the next lock. */
+function Paired({ lock, onAccent, ...main }: MainProps & { lock: Lock; onAccent: (accent: Accent) => void }) {
+  const { link, todos, tab, stack } = main;
   const { width } = useWindowDimensions();
-  const wide = width >= WIDE;
   const top = stack.at(-1);
-  const listShown = wide || !top;
-  const { panes, gone } = usePanes(stack);
-  const inbox = useInbox(link.connection === "online", listShown);
+  const online = link.connection === "online";
+  const listShown = width >= WIDE || !top;
+  const inbox = useInbox(online, lock.open && listShown);
   const showsTodos = (listShown && tab === "todos") || top?.kind === "todo" || top?.kind === "todoList";
-  useTodoLoads(todos, link.connection === "online", showsTodos);
+  useTodoLoads(todos, online, !lock.open || showsTodos);
   const accent = inbox.data?.accent ?? null;
   useEffect(() => {
     if (accent) onAccent(accent);
   }, [accent, onAccent]);
+  useEffect(() => {
+    if (online) void warmChat(MAIN);
+  }, [online]);
+  if (!lock.open) return <LockScreen lock={lock} />;
+  return (
+    <Animated.View entering={FadeIn.duration(200)} style={styles.fill}>
+      <SheetHost>
+        <Main {...main} inbox={inbox} />
+      </SheetHost>
+    </Animated.View>
+  );
+}
+
+/** The list and what is open. Both keep their place in the tree in either layout, so folding the phone loses nothing. */
+function Main({ link, todos, tab, onTab, stack, setStack, opened, markOpened, inbox }: MainProps & { inbox: Inbox }) {
+  const c = useTheme();
+  const { width } = useWindowDimensions();
+  const wide = width >= WIDE;
+  const top = stack.at(-1);
+  const [spreads, setSpreads] = useState(() => ({ talk: native.getSpread("talk"), todo: native.getSpread("todo") }));
+  const page = spreadPage(stack, inbox.data);
+  const full = page !== null && spreads[page];
+  const listShown = !top || (wide && !full);
+  const room = useMemo(() => {
+    if (!wide || !page) return null;
+    const set = (on: boolean) => {
+      native.rememberSpread(page, on);
+      setSpreads((s) => ({ ...s, [page]: on }));
+    };
+    return { on: full, set };
+  }, [wide, page, full]);
+  // The pane has its new width at once and slides to its new place, so its text is laid out only once.
+  const edge = useSharedValue(full ? 0 : LIST_WIDTH);
+  useEffect(() => {
+    edge.value = withSpring(full ? 0 : LIST_WIDTH, SETTLE);
+  }, [full, edge]);
+  const beside = useAnimatedStyle(() => ({ transform: [{ translateX: edge.value }] }));
+  const { panes, gone } = usePanes(stack);
   const nav = useMemo<Nav>(() => {
     const has = (s: Route[], r: Route) => s.some((x) => routeKey(x) === routeKey(r));
     // An unchanged stack stays the same array.
@@ -130,21 +167,23 @@ function Main({
     });
     return () => sub.remove();
   }, [hasOpen, nav]);
-  const desk: Desk = {
-    inbox,
-    todos,
-    nav,
-    canApprove: link.scopes.includes("approve"),
-    canSend: link.scopes.includes("operate"),
-    opened,
-    markOpened,
-  };
-  const left = wide ? LIST_WIDTH : 0;
+  const canApprove = link.scopes.includes("approve");
+  const canSend = link.scopes.includes("operate");
+  const desk = useMemo<Desk>(
+    () => ({ inbox, todos, nav, canApprove, canSend, opened, markOpened }),
+    [inbox, todos, nav, canApprove, canSend, opened, markOpened],
+  );
+  const paneWidth = wide && !full ? width - LIST_WIDTH : width;
   const openFromList = (r: Route) =>
     setStack((s) => (s[0] && routeKey(s[0]) === routeKey(r) ? s.slice(0, 1) : [r]));
   return (
     <View style={[styles.fill, local.clip, { backgroundColor: c.shell }]}>
-      <Under covered={!listShown} active={listShown} width={wide ? LIST_WIDTH : width}>
+      <Under
+        active={listShown}
+        width={wide ? LIST_WIDTH : width}
+        over={wide ? null : (panes[0]?.at ?? null)}
+        dim={c.dim}
+      >
         <Home
           desk={desk}
           link={link}
@@ -156,25 +195,31 @@ function Main({
         />
       </Under>
       {wide && !top && (
-        <View style={[local.empty, { left }]}>
+        <View style={[local.empty, { left: LIST_WIDTH }]}>
           <Txt tone="inkMuted">{t.home.pick}</Txt>
         </View>
       )}
-      {panes.map(({ route, open }) => (
+      {panes.map(({ route, open, at, over }) => (
         <Pane
           key={routeKey(route)}
           open={open}
           active={route === top}
           wide={wide}
-          left={left}
-          width={width - left}
+          edge={edge}
+          width={paneWidth}
+          at={at}
+          over={over}
+          dim={c.dim}
+          onBack={() => nav.close(route)}
           onGone={() => gone(routeKey(route))}
         >
-          <Shown route={route} desk={desk} link={link} active={route === top} />
+          <Spread value={room}>
+            <Shown route={route} desk={desk} link={link} active={route === top} />
+          </Spread>
         </Pane>
       ))}
       {wide && (
-        <View pointerEvents="none" style={[local.divider, { left: LIST_WIDTH, backgroundColor: c.line }]} />
+        <Animated.View pointerEvents="none" style={[local.divider, { backgroundColor: c.line }, beside]} />
       )}
     </View>
   );
@@ -199,6 +244,9 @@ function Root({ onAccent }: { onAccent: (accent: Accent) => void }) {
       setOpened(new Set());
       setTab("waiting");
       todos.reset();
+      forgetChats();
+      forgetTasks();
+      forgetTopics();
     }
     setLink(next);
   }, [todos]);
@@ -230,13 +278,11 @@ function Root({ onAccent }: { onAccent: (accent: Accent) => void }) {
   useForeground(openTapped);
 
   let screen: ReactNode;
-  if (!lock.open) {
-    screen = <LockScreen lock={lock} />;
-  } else if (!paired) {
-    screen = <Pairing revoked={link.connection === "revoked"} onPaired={follow} />;
-  } else {
+  if (paired) {
     screen = (
-      <Main
+      <Paired
+        lock={lock}
+        onAccent={onAccent}
         link={link}
         todos={todos}
         tab={tab}
@@ -245,16 +291,21 @@ function Root({ onAccent }: { onAccent: (accent: Accent) => void }) {
         setStack={setStack}
         opened={opened}
         markOpened={markOpened}
-        onAccent={onAccent}
       />
     );
+  } else if (lock.open) {
+    screen = <Pairing revoked={link.connection === "revoked"} onPaired={follow} />;
+  } else {
+    screen = <LockScreen lock={lock} />;
   }
 
   return (
     <View style={[styles.fill, { backgroundColor: c.shell }]}>
       <StatusBar style="auto" />
       {screen}
-      {lock.covered && <View style={[StyleSheet.absoluteFill, { backgroundColor: c.shell }]} />}
+      {lock.covered && (
+        <Animated.View exiting={FadeOut.duration(140)} style={[StyleSheet.absoluteFill, { backgroundColor: c.shell }]} />
+      )}
     </View>
   );
 }
@@ -269,11 +320,15 @@ export function App(): ReactNode {
     setAccent(next);
   }, []);
   return (
-    <SafeAreaProvider>
-      <AccentContext value={accent}>
-        <Root onAccent={follow} />
-      </AccentContext>
-    </SafeAreaProvider>
+    <GestureHandlerRootView style={styles.fill}>
+      <SafeAreaProvider>
+        <KeyboardProvider>
+          <AccentContext value={accent}>
+            <Root onAccent={follow} />
+          </AccentContext>
+        </KeyboardProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
 
@@ -287,5 +342,5 @@ const local = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  divider: { position: "absolute", top: 0, bottom: 0, width: StyleSheet.hairlineWidth },
+  divider: { position: "absolute", left: 0, top: 0, bottom: 0, width: StyleSheet.hairlineWidth },
 });
