@@ -30,26 +30,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: macOS arm64
+          # Build both macOS arm64 and Intel x64 on one macos-latest runner to avoid competing for scarce public macOS arm64 capacity.
+          - label: macOS arm64 + x64
             os: macos-latest
             platform: darwin
-            arch: arm64
-            rust_target: ""
-          - label: macOS Intel x64
-            os: macos-latest
-            platform: darwin
-            arch: x64
-            rust_target: x86_64-apple-darwin
+            arch: arm64-x64
           - label: Linux x64
             os: ubuntu-latest
             platform: linux
             arch: x64
-            rust_target: ""
           - label: Windows x64
             os: windows-latest
             platform: win32
             arch: x64
-            rust_target: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -105,8 +98,8 @@ jobs:
         run: |
           set -euo pipefail
           rustup toolchain install
-          if [[ -n "${{ matrix.rust_target }}" ]]; then
-            rustup target add "${{ matrix.rust_target }}"
+          if [[ "${{ matrix.platform }}" == "darwin" ]]; then
+            rustup target add x86_64-apple-darwin
           fi
           rustc --version
 
@@ -134,19 +127,19 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
           set -euo pipefail
-          TARGET_ARGS=()
-          if [[ -n "${{ matrix.rust_target }}" ]]; then
-            TARGET_ARGS=(--target "${{ matrix.rust_target }}")
-          fi
-          cargo build --locked --release --manifest-path backend/Cargo.toml \
-            "${TARGET_ARGS[@]}" \
-            --bin zeno-server \
-            --bin zeno-event-router \
-            --bin zeno-sync \
-            --bin zeno-mcp \
-            --bin zeno-runtime \
-            --bin zeno-status \
+          BINS=(
+            --bin zeno-server
+            --bin zeno-event-router
+            --bin zeno-sync
+            --bin zeno-mcp
+            --bin zeno-runtime
+            --bin zeno-status
             --bin zeno-domains
+          )
+          cargo build --locked --release --manifest-path backend/Cargo.toml "${BINS[@]}"
+          if [[ "${{ matrix.platform }}" == "darwin" ]]; then
+            cargo build --locked --release --manifest-path backend/Cargo.toml --target x86_64-apple-darwin "${BINS[@]}"
+          fi
 
       - name: Build web console
         working-directory: web
@@ -154,7 +147,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
-      - name: Build desktop TypeScript & calendar helper
+      - name: Build desktop TypeScript & Pi worker
         shell: bash
         working-directory: desktop
         run: |
@@ -162,31 +155,61 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build:pi
           pnpm build:ts
-          if [[ "${{ matrix.platform }}" == "darwin" ]]; then
-            node scripts/build-calendar-helper.mjs --arch "${{ matrix.arch }}"
-          fi
-          RUST_TARGET="${{ matrix.rust_target }}"
-          BACKEND_RELEASE_DIR="../backend/target/${RUST_TARGET:+${RUST_TARGET}/}release"
-          node scripts/stage-resources.mjs --backend-dir "${BACKEND_RELEASE_DIR}"
-          if [[ "${{ matrix.platform }}" == "darwin" ]]; then
-            EXPECTED_ARCH="arm64"
-            if [[ "${{ matrix.arch }}" == "x64" ]]; then
-              EXPECTED_ARCH="x86_64"
-            fi
-            for bin in .staged-resources/bin/zeno-server .staged-resources/bin/zeno-calendar; do
-              ACTUAL_ARCH="$(lipo -archs "$bin")"
-              echo "${bin}: ${ACTUAL_ARCH}"
-              if [[ "${ACTUAL_ARCH}" != "${EXPECTED_ARCH}" ]]; then
-                echo "Expected Mach-O arch ${EXPECTED_ARCH} for ${bin}, got ${ACTUAL_ARCH}" >&2
-                exit 1
-              fi
-            done
-          fi
 
-      - name: Package standalone CLI + Web archive
+      - name: Stage & package macOS artifacts (arm64 + x64)
+        if: matrix.platform == 'darwin'
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          set -euo pipefail
+          mkdir -p dist-artifacts
+          for ARCH in arm64 x64; do
+            if [[ "${ARCH}" == "x64" ]]; then
+              BACKEND_RELEASE_DIR="../backend/target/x86_64-apple-darwin/release"
+              EXPECTED_ARCH="x86_64"
+            else
+              BACKEND_RELEASE_DIR="../backend/target/release"
+              EXPECTED_ARCH="arm64"
+            fi
+
+            (
+              cd desktop
+              node scripts/build-calendar-helper.mjs --arch "${ARCH}"
+              node scripts/stage-resources.mjs --backend-dir "${BACKEND_RELEASE_DIR}"
+              for bin in .staged-resources/bin/zeno-server .staged-resources/bin/zeno-calendar; do
+                ACTUAL_ARCH="$(lipo -archs "$bin")"
+                echo "${ARCH} ${bin}: ${ACTUAL_ARCH}"
+                if [[ "${ACTUAL_ARCH}" != "${EXPECTED_ARCH}" ]]; then
+                  echo "Expected Mach-O arch ${EXPECTED_ARCH} for ${bin}, got ${ACTUAL_ARCH}" >&2
+                  exit 1
+                fi
+              done
+            )
+
+            NAME="zeno-${{ steps.ver.outputs.version }}-darwin-${ARCH}"
+            mkdir -p "dist-artifacts/${NAME}"
+            cp -R desktop/.staged-resources/bin "dist-artifacts/${NAME}/bin"
+            mkdir -p "dist-artifacts/${NAME}/web"
+            cp -R desktop/.staged-resources/web/dist "dist-artifacts/${NAME}/web/dist"
+            cp README.md README.zh-CN.md LICENSE NOTICE "dist-artifacts/${NAME}/"
+            tar -C dist-artifacts -czf "dist-artifacts/${NAME}.tar.gz" "${NAME}"
+            rm -rf "dist-artifacts/${NAME}"
+
+            (
+              cd desktop
+              rm -rf release
+              pnpm exec electron-builder --mac dmg zip --"${ARCH}" -c.mac.identity=null --publish never
+              cp release/*.dmg release/*.zip ../dist-artifacts/
+            )
+          done
+
+      - name: Stage resources & package standalone CLI + Web archive
+        if: matrix.platform != 'darwin'
         shell: bash
         run: |
           set -euo pipefail
+          (cd desktop && node scripts/stage-resources.mjs --backend-dir "../backend/target/release")
           NAME="zeno-${{ steps.ver.outputs.version }}-${{ matrix.platform }}-${{ matrix.arch }}"
           mkdir -p "dist-artifacts/${NAME}"
           cp -R desktop/.staged-resources/bin "dist-artifacts/${NAME}/bin"
@@ -199,15 +222,6 @@ jobs:
             tar -C dist-artifacts -czf "dist-artifacts/${NAME}.tar.gz" "${NAME}"
           fi
           rm -rf "dist-artifacts/${NAME}"
-
-      - name: Package macOS desktop app (unsigned / ad-hoc signed DMG + ZIP)
-        if: matrix.platform == 'darwin'
-        working-directory: desktop
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: |
-          pnpm exec electron-builder --mac dmg zip --${{ matrix.arch }} -c.mac.identity=null --publish never
-          cp release/*.dmg release/*.zip ../dist-artifacts/
 
       - name: Package Linux desktop app (AppImage + deb)
         if: matrix.platform == 'linux'
