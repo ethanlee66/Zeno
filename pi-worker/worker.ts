@@ -8,7 +8,8 @@ console.log = console.info = console.debug = (...args: unknown[]) => console.err
 // NODE_USE_ENV_PROXY needs a newer Node than the 22.19 floor: route through the proxy explicitly. Loaded only when
 // needed, so a proxy-less run never depends on it.
 if (['HTTPS_PROXY', 'HTTP_PROXY'].some(k => process.env[k] || process.env[k.toLowerCase()])) {
-  const undici = await import('undici');
+  // undici is CommonJS: in the bundle only its default export is there.
+  const { default: undici } = await import('undici');
   undici.setGlobalDispatcher(new undici.EnvHttpProxyAgent());
   globalThis.fetch = undici.fetch as unknown as typeof fetch;
 }
