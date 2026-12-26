@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { load } from "./load.mjs";
 
-const { buildAgentTraceSteps } = await load("src/components/ask/agentTraceHelpers.ts");
+const { buildAgentTraceSteps, buildTraceSummaryText, latestPlan, liveActivity, withoutPlanUpdates } = await load("src/components/ask/agentTraceHelpers.ts");
 const { tr } = await load("src/i18n/index.tsx");
 
 const LABEL = tr().ask.process.tools.update_steps;
@@ -45,4 +45,43 @@ test("an unreadable list falls back to the raw argument", () => {
   const s = step({ steps: "[{\"sta…" });
   assert.equal(s.plan, undefined);
   assert.equal(s.toolArgs.length, 1);
+});
+
+const call = (id, name, args, status = "complete") => ({ id, name, status, order: Number(id), summary: "OK", arguments: args });
+const RUN = [
+  call("1", "update_steps", { steps: STEPS }),
+  call("2", "run_command", { CommandLine: "git status" }),
+  call("3", "update_steps", { steps: STEPS.map((s, i) => (i < 2 ? { ...s, status: i ? "in_progress" : "done" } : { ...s, title: "Verify all" })) }),
+  call("4", "read_file", { Path: "/tmp/a.rs" }),
+];
+
+test("several progress updates become one list, the newest, and leave the steps", () => {
+  const all = buildAgentTraceSteps(RUN);
+  assert.deepEqual(latestPlan(all, true).items.map((i) => [i.title, i.status]), [["Scaffold", "done"], ["Build {db} layer", "active"], ["Verify all", "pending"]]);
+  assert.deepEqual(withoutPlanUpdates(all).map((s) => s.id), ["2", "4"]);
+});
+
+test("a step still open when the run ended shows as not started", () => {
+  assert.deepEqual(latestPlan(buildAgentTraceSteps(RUN), false).items.map((i) => i.status), ["done", "pending", "pending"]);
+});
+
+test("a failed or unreadable update stays a step and never replaces the list", () => {
+  const all = buildAgentTraceSteps([...RUN, call("5", "update_steps", { steps: [{ title: "Lost", status: "done" }] }, "error"), call("6", "update_steps", { steps: "[{" })]);
+  assert.equal(latestPlan(all, true).items.length, 3);
+  assert.deepEqual(withoutPlanUpdates(all).map((s) => s.id), ["2", "4", "5", "6"]);
+});
+
+test("the live line names the running step, then the answer being written", () => {
+  const t = tr().ask.process;
+  const line = (calls, hasText) => { const l = liveActivity(withoutPlanUpdates(buildAgentTraceSteps(calls)), hasText); return [l.prefix, l.primary]; };
+  const cmd = (status) => call("7", "run_command", { CommandLine: "cargo test" }, status);
+  assert.deepEqual(line([...RUN, cmd("running")], true), [t.verbCommandRun, "cargo test"]);
+  assert.deepEqual(line([...RUN, cmd("complete")], false), [t.verbCommandDone, "cargo test"]);
+  assert.deepEqual(line(RUN, true), [t.composing, ""]);
+  assert.deepEqual(line([], false), [t.preparing, ""]);
+});
+
+test("progress updates are not counted as actions in the summary", () => {
+  const t = tr().ask.process;
+  assert.equal(buildTraceSummaryText(withoutPlanUpdates(buildAgentTraceSteps(RUN))).includes(t.summaryActions(2)), false);
 });

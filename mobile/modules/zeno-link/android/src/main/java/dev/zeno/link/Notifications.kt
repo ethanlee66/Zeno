@@ -56,11 +56,8 @@ internal class Notifications(private val context: Context) {
 
   fun alert(event: Incoming.Alert) {
     val (channel, text) = when (event.attention.type) {
-      AttentionType.SESSION_PROPOSAL -> NEEDS_YOU to R.string.zeno_alert_session_proposal
-      AttentionType.AUTO_WAITING -> NEEDS_YOU to R.string.zeno_alert_auto_waiting
       AttentionType.CHAT_PERMISSION -> NEEDS_YOU to R.string.zeno_alert_chat_permission
       AttentionType.SESSION_FINISHED -> UPDATES to R.string.zeno_alert_session_finished
-      AttentionType.TASK_GROUP_DONE -> UPDATES to R.string.zeno_alert_task_group_done
       AttentionType.CHAT_REPLY -> UPDATES to R.string.zeno_alert_chat_reply
       AttentionType.REMINDER_DUE -> UPDATES to R.string.zeno_alert_reminder_due
       AttentionType.RESOLVED -> return

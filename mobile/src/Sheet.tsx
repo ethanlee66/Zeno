@@ -78,6 +78,7 @@ export function Lift({ children }: { children: ReactNode }): ReactNode {
 
 const FAST = 700;
 const TOP_GAP = 14;
+const WIDEST = 640;
 
 interface SheetProps {
   open: boolean;
@@ -92,7 +93,8 @@ interface SheetProps {
 function Panel({ open, onClose, onGone, title, right, tall, children }: SheetProps & { onGone: () => void }): ReactNode {
   const c = useTheme();
   const insets = useSafeAreaInsets();
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const side = Math.max(0, (windowWidth - WIDEST) / 2);
   const most = windowHeight - insets.top - TOP_GAP;
   /** 0 up, 1 out of sight. */
   const at = useSharedValue(1);
@@ -162,7 +164,10 @@ function Panel({ open, onClose, onGone, title, right, tall, children }: SheetPro
   });
 
   const { height: keyboard } = useReanimatedKeyboardAnimation();
+  // Above a keyboard it gives up height, or its head would leave the screen.
   const place = useAnimatedStyle(() => ({
+    maxHeight: most + keyboard.value,
+    height: tall ? most + keyboard.value : undefined,
     transform: [{ translateY: at.value * height.value + keyboard.value }],
   }));
   // Its own room above the phone's bar gives way to the keyboard.
@@ -179,7 +184,7 @@ function Panel({ open, onClose, onGone, title, right, tall, children }: SheetPro
           height.value = e.nativeEvent.layout.height;
           setMeasured(true);
         }}
-        style={[local.panel, { maxHeight: most, height: tall ? most : undefined }, place]}
+        style={[local.panel, { left: side, right: side }, place]}
       >
         <GestureDetector gesture={drag}>
           <View collapsable={false} style={[local.body, tall && local.fill, { backgroundColor: c.sheet, boxShadow: c.floatShadow }]}>
@@ -234,7 +239,7 @@ export function Sheet(props: SheetProps): ReactNode {
 }
 
 const local = StyleSheet.create({
-  panel: { position: "absolute", left: 0, right: 0, bottom: 0, width: "100%", maxWidth: 640, marginHorizontal: "auto" },
+  panel: { position: "absolute", bottom: 0 },
   body: { borderTopLeftRadius: 28, borderTopRightRadius: 28, borderCurve: "continuous", overflow: "hidden", flexShrink: 1 },
   fill: { flex: 1 },
   shrink: { flexGrow: 0, flexShrink: 1 },

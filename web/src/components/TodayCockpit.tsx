@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { LayoutGroup, motion } from "motion/react";
 import { CheckCircle2, Plus, X } from "lucide-react";
 import { zenoReaction } from "../configBus";
@@ -40,7 +40,7 @@ function useMediaQuery(query: string): boolean {
 const formatMonthDay = (now: Date) => tr().todos.monthDay(now.getMonth() + 1, now.getDate());
 
 interface TodayCockpitProps {
-  data: OverviewResponse; domainScope: DomainScope;
+  data: OverviewResponse; now: Date; domainScope: DomainScope;
   segment?: Segment; onSegmentChange?: (seg: Segment) => void;
   /** Show the inline segment tab bar on desktop (always shown on narrow/mobile screens). */
   showSegmentTabs?: boolean;
@@ -61,8 +61,9 @@ const GROUP_BY_KEY = "zeno.cockpit.groupBy";
 const prefersReducedMotion = () => typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 const waitMs = (ms: number) => new Promise<void>((r) => { window.setTimeout(r, ms); });
 
-export function TodayCockpit({
-  data, domainScope, segment: controlledSegment, onSegmentChange, showSegmentTabs = false,
+/** Memoised: the shell around it renders on every status poll, the queue only when its own data changes. */
+export const TodayCockpit = memo(function TodayCockpit({
+  data, now, domainScope, segment: controlledSegment, onSegmentChange, showSegmentTabs = false,
   groupBy: controlledGroupBy, onGroupByChange, layoutResetNonce = 0,
   selectedKey, onSelectedKeyChange: setSelectedKey, focusRequest = null, onFocusApplied,
   attention, attentionNonce, onToggleAttention, onClearAttention, tag, onToggleTag, onClearTag,
@@ -125,7 +126,6 @@ export function TodayCockpit({
     setSegment("queue"); setSelectedKey(null); autoSelectRef.current = true;
   }, [attentionNonce, setSegment, setSelectedKey]);
 
-  const now = useMemo(() => new Date(), [data]);
   const workbenches = data.todo_workbenches;
   const replyState = useReplySeen(); // re-render: rows reflect seen state and "move back to to-dos"
   const queue = useMemo(() => buildQueue(data, domainScope, domains.ids, attention, now, tag), [data, domainScope, domains.ids, attention, now, tag, replyState]);
@@ -354,6 +354,14 @@ export function TodayCockpit({
   ] as const;
   const hasLeadingGroups = handoffRows.length > 0 || runningRows.length > 0;
 
+  const toggleTodoRef = useRef(toggleTodo);
+  toggleTodoRef.current = toggleTodo;
+  const handleToggleRow = useCallback((todo: TodoItem, fromKey: string) => {
+    void toggleTodoRef.current(todo, fromKey);
+  }, []);
+  const animateRowLayout = segment === "queue" && rows.length <= 40;
+  const selectionRingId = `sel-${segment}-${domainScope}`;
+
   const renderRow = (e: TodoEntity, opts: { showDomain: boolean; showPriority: boolean; seg?: Segment; layoutPrefix?: string }) => {
     const t = e.todo;
     const fx = rowFx[e.key];
@@ -361,10 +369,11 @@ export function TodayCockpit({
       <QueueRow
         key={e.key} e={e} now={now} segment={opts.seg ?? "queue"}
         selected={e.key === selectedKey} showDomain={opts.showDomain} showPriority={opts.showPriority}
-        busy={Boolean(todoActions.busyKey === todoKey(t) || fx)} onToggle={() => void toggleTodo(t, e.key)} onSelect={select}
+        busy={Boolean(todoActions.busyKey === todoKey(t) || fx)} onToggleTodo={handleToggleRow} onSelect={select}
         codeMerged={Boolean(mergeHintFor(data, t)?.all_merged)} workbench={workbenches?.[t.domain]?.[t.id] ?? null} fx={fx}
-        layoutId={opts.layoutPrefix ? `${opts.layoutPrefix}:${e.key}` : undefined}
-        selectionRingId={`sel-${segment}-${domainScope}`}
+        layoutId={animateRowLayout && opts.layoutPrefix ? `${opts.layoutPrefix}:${e.key}` : undefined}
+        animateLayout={animateRowLayout}
+        selectionRingId={selectionRingId}
         activeTag={tag} onTag={onToggleTag}
       />
     );
@@ -550,4 +559,4 @@ export function TodayCockpit({
       )}
     </div>
   );
-}
+});

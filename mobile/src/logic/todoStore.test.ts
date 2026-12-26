@@ -36,6 +36,8 @@ async function rig() {
           }),
     post: (path, body, sendId) => new Promise((answer) => posts.push({ path, body, sendId, answer })),
     newId: () => `send-id-${++ids}`,
+    loadDismissed: () => ({}),
+    saveDismissed: () => {},
   });
   await store.reload();
   const get = (id: string): Todo => {
@@ -172,13 +174,15 @@ test("adding again after no answer keeps the id, and a repeat counts as added", 
 test("a message to Zeno opens the card it started", async () => {
   const r = await rig();
   r.store.unsent.set("work:a", "do it");
+  r.store.picked.set("work:a", { runnerId: "agy", provider: "agy", model: "neon", effortId: "", effort: "" });
   const going = r.store.start(r.get("a"), "do it");
   assert.equal(r.store.state.starts["work:a"], null);
   assert.equal(await r.store.start(r.get("a"), "do it"), null);
   assert.equal(r.posts.length, 1);
   r.last().answer({ status: 200, body: { ok: true, mode: "started", proposal: { id: "p1" } } });
   assert.deepEqual(await going, { id: "p1", card: { id: "p1" } });
-  assert.deepEqual([r.store.state.starts, r.store.unsent.size], [{}, 0]);
+  assert.deepEqual([r.last().body.runner_id, r.last().body.model], ["agy", "neon"]);
+  assert.deepEqual([r.store.state.starts, r.store.unsent.size, r.store.picked.size], [{}, 0, 0]);
 
   const queued = r.store.start(r.get("b"), "x");
   r.links.b = { proposal_id: "p2" };
@@ -204,4 +208,56 @@ test("a message that did not start anything says why and keeps the text", async 
   r.links.a = { proposal_id: "p1" };
   assert.deepEqual(await send(null), [{ id: "p1", card: null }, undefined, undefined]);
   assert.equal(r.posts[4]?.sendId, r.posts[2]?.sendId);
+});
+
+test("moveToTodos dismisses a finished turn with undo", async () => {
+  const r = await rig();
+  const link = { taskId: "p1", status: "executed", session: "completed", finishedAt: 100 };
+  r.store.moveToTodos(r.get("a"), link, "detail");
+  assert.equal(r.store.state.dismissed["work:a"], "p1:100");
+  assert.equal(r.store.state.notice?.said, "moved");
+  r.store.state.notice?.undo?.();
+  assert.equal(r.store.state.dismissed["work:a"], undefined);
+});
+
+test("dismissed handoffs persist through TodoWire hooks and clear on reset", () => {
+  let saved: Record<string, string> = { "work:a": "p0:50" };
+  const store = new TodoStore({
+    load: async () => null,
+    post: async () => null,
+    newId: () => "id1",
+    loadDismissed: () => saved,
+    saveDismissed: (next) => {
+      saved = next;
+    },
+  });
+  assert.deepEqual(store.state.dismissed, { "work:a": "p0:50" });
+  store.moveToTodos(
+    {
+      id: "b",
+      domain: "work",
+      version: "v1",
+      line: 1,
+      section: "triage",
+      done: false,
+      rejected: false,
+      priority: "P1",
+      isNew: false,
+      text: "Check",
+      shownText: "Check",
+      tags: [],
+      due: null,
+      dueHasTime: false,
+      overdue: false,
+      snooze: null,
+      snoozed: false,
+      sourceIds: [],
+      details: [],
+    },
+    { taskId: "p2", status: "executed", session: "completed", finishedAt: 200 },
+    "detail",
+  );
+  assert.deepEqual(saved, { "work:a": "p0:50", "work:b": "p2:200" });
+  store.reset();
+  assert.deepEqual(saved, {});
 });

@@ -4,11 +4,12 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, RwLock},
 };
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -57,11 +58,63 @@ pub fn jsonl(path: &Path) -> Vec<Value> {
     read_text(path).map(|text| parse_jsonl(&text)).unwrap_or_default()
 }
 pub fn parse_jsonl(text: &str) -> Vec<Value> {
-    lines(text)
-        .into_iter()
-        .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(Value::is_object)
         .collect()
+}
+/// Reads only the trailing `limit` valid JSON object lines from a JSONL file using reverse chunked seeking.
+pub fn jsonl_tail(path: &Path, limit: usize) -> Vec<Value> {
+    use std::io::{Seek, SeekFrom};
+    if limit == 0 { return vec![]; }
+    let Ok(mut file) = File::open(path) else { return vec![]; };
+    let Ok(len) = file.seek(SeekFrom::End(0)) else { return vec![]; };
+    if len == 0 { return vec![]; }
+    if len <= 128 * 1024 {
+        let mut buf = Vec::with_capacity(len as usize);
+        if file.seek(SeekFrom::Start(0)).is_err() || file.read_to_end(&mut buf).is_err() { return vec![]; }
+        let text = String::from_utf8_lossy(&buf);
+        let mut out = Vec::with_capacity(limit.min(256));
+        for line in text.lines().rev() {
+            if line.trim().is_empty() { continue; }
+            if let Ok(v) = serde_json::from_str::<Value>(line) && v.is_object() {
+                out.push(v);
+                if out.len() >= limit { break; }
+            }
+        }
+        out.reverse();
+        return out;
+    }
+    let mut window: u64 = (limit as u64).saturating_mul(512).clamp(64 * 1024, 512 * 1024);
+    loop {
+        let start = len.saturating_sub(window);
+        if file.seek(SeekFrom::Start(start)).is_err() { return vec![]; }
+        let mut buf = Vec::with_capacity((len - start) as usize);
+        if file.read_to_end(&mut buf).is_err() { return vec![]; }
+        let slice = if start > 0 {
+            match buf.iter().position(|&b| b == b'\n') {
+                Some(nl) => &buf[nl + 1..],
+                None => &[][..],
+            }
+        } else {
+            &buf[..]
+        };
+        let text = String::from_utf8_lossy(slice);
+        let mut out = Vec::with_capacity(limit.min(512));
+        for line in text.lines().rev() {
+            if line.trim().is_empty() { continue; }
+            if let Ok(v) = serde_json::from_str::<Value>(line) && v.is_object() {
+                out.push(v);
+                if out.len() >= limit { break; }
+            }
+        }
+        if out.len() >= limit || start == 0 {
+            out.reverse();
+            return out;
+        }
+        window = window.saturating_mul(2);
+    }
 }
 pub fn append_jsonl(path: &Path, rows: &[Value]) -> Result<()> {
     if rows.is_empty() {
@@ -225,11 +278,14 @@ impl Drop for Lock {
     }
 }
 
-static PATTERNS: LazyLock<Mutex<HashMap<&'static str, Arc<Regex>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PATTERNS: LazyLock<RwLock<HashMap<&'static str, Arc<Regex>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
 pub fn rx(pattern: &'static str) -> Arc<Regex> {
+    if let Some(re) = PATTERNS.read().unwrap().get(pattern) {
+        return Arc::clone(re);
+    }
     PATTERNS
-        .lock()
+        .write()
         .unwrap()
         .entry(pattern)
         .or_insert_with(|| Arc::new(Regex::new(pattern).expect("internal regular expression")))
@@ -264,34 +320,81 @@ pub fn is_match(pattern: &'static str, text: &str) -> bool {
     rx(pattern).is_match(text).unwrap_or(false)
 }
 pub fn first(pattern: &'static str, text: &str) -> Option<Hit> {
-    matches(pattern, text).into_iter().next()
+    let c = rx(pattern).captures(text).ok()??;
+    let m = c.get(0)?;
+    Some(Hit {
+        start: m.start(),
+        end: m.end(),
+        groups: (0..c.len())
+            .map(|i| c.get(i).map_or("", |m| m.as_str()).into())
+            .collect(),
+    })
 }
-/// Masks token/key/secret-like patterns in place; surrounding text and whitespace are kept as-is. The only secret
-/// pattern table (`events::redact` and `logs.rs` build on it). It also runs over chat, notes and memory text, so a
-/// pattern must not match ordinary prose. Every pattern stays free of look-around: those run in linear time.
-pub fn redact_secret_patterns(raw: &str) -> String {
-    let mut out = raw.to_string();
-    for (pattern, replacement) in [
+fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.len();
+    if n == 0 || h.len() < n { return false; }
+    h.windows(n).any(|w| w.iter().zip(needle_lower).all(|(&a, &b)| a.to_ascii_lowercase() == b))
+}
+static SECRET_PATTERNS: LazyLock<[(Regex, &'static str); 11]> = LazyLock::new(|| {
+    let raw: [(&str, &str); 11] = [
         (r#"hooks/[^\s\"'<>?#]+"#, "hooks/<redacted>"),
-        // URL userinfo: scheme://user:pass@host
         (r#"(://)[^\s/@:\"'<>]*:[^\s/\"'<>]+@"#, "$1<redacted>@"),
-        // Cookie / Set-Cookie header: every name=value pair and attribute
         (r#"(?i)(cookie\\*[\"']?\s*[=:]\s*\\*[\"']?)[A-Za-z0-9_.$-]+=(?:\"[^\s\",:]+\"|[^\s;\"'\\]*)(?:;\s*(?:expires=[^;\"'\\\r\n]*|[A-Za-z0-9_.$-]+(?:=(?:\"[^\s\",:]+\"|[^\s;\"'\\]*))?))*"#, "$1<redacted>"),
         (r"(?i)\b(bearer|token|basic)\s+[A-Za-z0-9._~+/=-]{8,}", "$1 <redacted>"),
-        // Authorization header: parameter-list schemes, the other named schemes, then any scheme with a token-like credential
         (r#"(?i)(authorization\\*[\"']?\s*[=:]\s*\\*[\"']?)(?:(?:digest|oauth|hawk|aws4-hmac-sha256)\s+[a-z_]+=[^\r\n]+|(?:ntlm|negotiate|apikey|digest)\s+[A-Za-z0-9._~+/=:-]{8,}|(?:[A-Za-z][A-Za-z0-9_-]*\s+)?(?:[A-Za-z._~/-]*[0-9=+][A-Za-z0-9._~+/=:-]{5,}|[A-Za-z0-9._~+/=:-]{20,}))"#, "$1<redacted>"),
-        // Quoted values up to the closing quote (kept), which may hold spaces and escaped quotes: "…", '…', and \"…\" (JSON in a string)
         (r#"(?i)((?:token|key|secret|sig|signature|password|passwd|auth|authorization)[\"']?\s*[=:]\s*\")(?:[^\"\\\r\n]|\\.)+"#, "$1<redacted>"),
         (r#"(?i)((?:token|key|secret|sig|signature|password|passwd|auth|authorization)[\"']?\s*[=:]\s*')(?:[^'\\\r\n]|\\.)+"#, "$1<redacted>"),
         (r#"(?i)((?:token|key|secret|sig|signature|password|passwd|auth|authorization)\\+[\"']\s*[=:]\s*\\+\")(?:[^\"\\\r\n]|\\\\\\\"|\\[^\"\\])+"#, "$1<redacted>"),
         (r#"(?i)((?:access_|api_|refresh_)?(?:token|key|secret|sig|signature|password|passwd|auth)[\"']?\s*[=:]\s*[\"']?)[^\s&\"',}]+"#, "$1<redacted>"),
         (r"\b(?:sk-[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,})\b", "<redacted>"),
-        // JWT
         (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", "<redacted>"),
-    ] {
-        out = rx(pattern).replace_all(&out, replacement).into_owned();
+    ];
+    raw.map(|(p, r)| (Regex::new(p).expect("internal secret regex"), r))
+});
+/// Masks token/key/secret-like patterns in place; surrounding text and whitespace are kept as-is. The only secret
+/// pattern table (`events::redact` and `logs.rs` build on it). It also runs over chat, notes and memory text, so a
+/// pattern must not match ordinary prose. Every pattern stays free of look-around: those run in linear time.
+pub fn redact_secret_patterns(raw: &str) -> String {
+    let pats = &*SECRET_PATTERNS;
+    let mut out = Cow::Borrowed(raw);
+    let apply = |out: &mut Cow<'_, str>, idx: usize| {
+        if let Cow::Owned(next) = pats[idx].0.replace_all(out.as_ref(), pats[idx].1) {
+            *out = Cow::Owned(next);
+        }
+    };
+    if out.contains("hooks/") { apply(&mut out, 0); }
+    if out.contains("://") && out.contains('@') { apply(&mut out, 1); }
+    if contains_ascii_ci(&out, b"cookie") { apply(&mut out, 2); }
+    if contains_ascii_ci(&out, b"bearer") || contains_ascii_ci(&out, b"token") || contains_ascii_ci(&out, b"basic") {
+        apply(&mut out, 3);
     }
-    out
+    if contains_ascii_ci(&out, b"authorization") { apply(&mut out, 4); }
+    if (out.contains('=') || out.contains(':'))
+        && (contains_ascii_ci(&out, b"token")
+            || contains_ascii_ci(&out, b"key")
+            || contains_ascii_ci(&out, b"secret")
+            || contains_ascii_ci(&out, b"sig")
+            || contains_ascii_ci(&out, b"password")
+            || contains_ascii_ci(&out, b"passwd")
+            || contains_ascii_ci(&out, b"auth"))
+    {
+        if out.contains('"') { apply(&mut out, 5); }
+        if out.contains('\'') { apply(&mut out, 6); }
+        if out.contains('\\') { apply(&mut out, 7); }
+        apply(&mut out, 8);
+    }
+    if out.contains("sk-")
+        || out.contains("glpat-")
+        || out.contains("gh")
+        || out.contains("github_pat_")
+        || out.contains("xox")
+        || out.contains("AIza")
+    {
+        apply(&mut out, 9);
+    }
+    if out.contains("eyJ") { apply(&mut out, 10); }
+    out.into_owned()
 }
 /// The first JSON object in model output: the raw text, a fenced ```json block, or the outermost `{…}` span.
 pub fn extract_json_object(raw: &str) -> Option<Value> {
@@ -310,7 +413,12 @@ pub fn extract_json_object(raw: &str) -> Option<Value> {
     (end > start).then(|| parse_obj(&trimmed[start..=end])).flatten()
 }
 pub fn clean(text: &str) -> String {
-    replace(r"\s+", text, " ").trim().into()
+    let mut out = String::with_capacity(text.len());
+    for (i, word) in text.split_whitespace().enumerate() {
+        if i > 0 { out.push(' '); }
+        out.push_str(word);
+    }
+    out
 }
 /// Display text of a JSON value: strings as-is, `null` as empty, anything else as JSON text.
 pub fn s(value: &Value) -> String {
@@ -359,6 +467,10 @@ pub fn clip_middle(text: &str, max_chars: usize) -> String {
 }
 pub fn first_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+}
+/// Like [`first_str`] with the text as it is: a streamed piece may begin or end with a space or a line break, or be one.
+pub fn first_text<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
 }
 pub fn default_true() -> bool { true }
 pub fn home_dir() -> PathBuf { crate::platform::home_dir() }

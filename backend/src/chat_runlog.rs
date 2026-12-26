@@ -15,11 +15,11 @@ pub const LOG_CAP_BYTES: usize = 4 * 1024 * 1024;
 
 /// One SSE frame. `seq == 0` marks a frame that never entered a log (errors before the run started).
 #[derive(Clone, Debug)]
-pub struct Frame { pub seq: u64, pub event: String, pub data: Value, text: String }
+pub struct Frame { pub seq: u64, pub event: String, pub data: Value, text: Arc<str> }
 
 impl Frame {
     fn build(seq: u64, event: &str, data: Value) -> Self {
-        let text = if seq > 0 { format!("id: {seq}\nevent: {event}\ndata: {data}\n\n") } else { format!("event: {event}\ndata: {data}\n\n") };
+        let text: Arc<str> = if seq > 0 { format!("id: {seq}\nevent: {event}\ndata: {data}\n\n") } else { format!("event: {event}\ndata: {data}\n\n") }.into();
         Self { seq, event: event.into(), data, text }
     }
     pub fn unlogged(event: &str, data: Value) -> Self { Self::build(0, event, data) }
@@ -39,7 +39,6 @@ pub struct Outcome {
     /// `done` / `error`, once the run ended.
     pub terminal: Option<String>,
     pub cancelled: bool,
-    pub proposal: bool,
     pub draft: bool,
     pub permission: bool,
     pub choice: bool,
@@ -48,7 +47,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    pub fn needs_owner(&self) -> bool { self.proposal || self.draft || self.permission || self.choice }
+    pub fn needs_owner(&self) -> bool { self.draft || self.permission || self.choice }
 }
 
 #[derive(Default)]
@@ -115,14 +114,12 @@ impl RunLog {
     fn note(&self, g: &mut Inner, event: &str, p: &Value) {
         let o = &mut g.outcome;
         match event {
-            "proposal" => o.proposal = true,
             "draft" => o.draft = true,
             "permission_request" => o.permission = true,
             "steer" if p["status"] == "delivered" => o.delivered_steers.push(crate::util::s(&p["steer_id"])),
             "done" => {
                 o.cancelled = p["cancelled"] == true;
-                o.choice = crate::util::s(&p["full_text"]).contains("```zeno-choice");
-                if p["proposals"].as_array().is_some_and(|a| !a.is_empty()) { o.proposal = true; }
+                o.choice = p["full_text"].as_str().is_some_and(|s| s.contains("```zeno-choice"));
                 if p["drafts"].as_array().is_some_and(|a| !a.is_empty()) { o.draft = true; }
             }
             "tool" => {
@@ -174,7 +171,8 @@ impl RunLog {
     /// Replays frames with `seq > after_seq`, then follows live (unless the run already ended).
     pub fn attach(&self, after_seq: u64, sub: Subscriber) {
         let mut g = self.lock();
-        for f in g.frames.iter().filter(|f| f.seq > after_seq) {
+        let start = g.frames.partition_point(|f| f.seq <= after_seq);
+        for f in g.frames.iter().skip(start) {
             if !sub(f) { return; }
         }
         if !g.closed { g.subs.push(sub); }

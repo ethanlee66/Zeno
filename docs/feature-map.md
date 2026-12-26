@@ -45,14 +45,15 @@
   - 提醒铃铛：侧栏/顶栏 `ReminderBell` 查看临期或逾期提醒。
 
 ### 预期行为
-- **队列分层与筛选**：按待你接手（全自动待确认交付 + Zeno 处理完/失败的待办；看过也保留，直到完成、延后、继续追问或通过右侧详情顶栏「移回待办」放回常规列表）、Zeno 处理中（running）、待办（合并原进行中与普通待办）三层组织列表；支持按紧急度（`urgency`）、优先级（`priority`）和工作区（`domain`，单空间模式及单个工作区视图下自动隐藏，按工作区/优先级时直接平铺组头不嵌套）分组；支持关注过滤（逾期/今日）与 `#tag` 标签过滤。
+- **队列分层与筛选**：按待你接手（Zeno 处理完/失败的待办；看过也保留，直到完成、延后、继续追问或通过右侧详情顶栏「移回待办」放回常规列表）、Zeno 处理中（running）、待办（合并原进行中与普通待办）三层组织列表；支持按紧急度（`urgency`）、优先级（`priority`）和工作区（`domain`，单空间模式及单个工作区视图下自动隐藏，按工作区/优先级时直接平铺组头不嵌套）分组；支持关注过滤（逾期/今日）与 `#tag` 标签过滤。
 - **行内 Todo 工作台（`TodoWorkbenchPane`）**：宽屏右侧分栏、窄屏抽屉展示选中 Todo 的完整上下文，包含：
   - 来源证据（`SourceEvidence`），点击可拉起 `MessageContextDrawer` 查看同域原消息上下文（`GET /api/message/context`）。
   - 合并提示卡（`MergeHintCard`），仅提示关联提交已合入，不自动关闭待办或外发消息。
   - 附件条（`TodoAttachmentStrip`）与预览弹窗（`FilePreviewDialog`，`GET /api/todos/attachments`、`GET /api/files/preview`）。
   - 交付物与草稿面板（`TodoResultsPanel`）：顶栏右上角按钮展开 / 收起，展开后不挡输入、点别处不会自动关闭；有新文件或草稿更新时按钮亮点；没有交付物和草稿时不显示。
   - 行内外发草稿区（`TodoDraftSection`），遵循「所有外发先拟稿、人工确认后再发」红线。草稿按主人平时的语气改写，下方一行小字（`DraftVoiceNote`）说明参考了哪些消息，或标明这是未改写的 AI 原稿（`docs/design/reply-voice.md`）。
-  - 行内 Agent 会话线程（`ZenoSessionThread` + `SessionComposer`），按当前 Todo 所属域自动绑定隔离边界。
+  - 行内 Agent 会话线程（`ZenoSessionThread` + `SessionComposer`），按当前 Todo 所属工作区自动绑定隔离边界。一条待办只有一段会话：问 Zeno 派来的活接在同一处，消息标「Zeno 代发」。
+  - 代码变更（`ChangesSwitch` + `ChangesView`，`docs/design/code-changes.md`）：会话改过代码时，顶栏出现「会话 / 变更 N」，会话末尾有一行「查看变更」。变更页按仓库列文件，点开看差异，可在编辑器、终端或访达打开工作树；只读，合并和推送仍要在输入框里说。在变更页发消息会回到会话。
   - 下一句建议（`SessionNextInput`）：agent 停下后显示预测的下一句，点击即发送，也可先改再发；需要主人决定时改为列出事项。合并、推送、发布只有主人点名才放行，否则会话内 `git push` 被锁住（`docs/design/owner-habits.md`）。
   - 记忆列表（`MemoryPanel`，设置 → 记忆与技能 → 记忆）：按含义分组（待你裁决、约定与偏好、承诺、Zeno 知道的事），可按组筛选；点一行展开来源、日期与编辑 / 归档；全库历史、显示已归档、批量拆分到实体页在「⋯」菜单。
   - 学到的习惯（同一列表「约定与偏好」里标「自动学到」的行）：每晚从主人在待办会话里打的字学习，直接在该工作区的新会话生效；展开可看依据的原话，可一键撤销或恢复；默认工作区的习惯列在「全局」下，停用的习惯在「已归档」组。`GET /api/memory/habits`、`POST /api/memory/habits`（`{domain, id, action: undo|restore}`）。
@@ -70,7 +71,7 @@
 
 ---
 
-## 3. Ask Zeno 对话与卡片
+## 3. Ask Zeno 对话、派活与选择题
 
 ### 入口
 - **全页模式**：点击左侧导航「Ask Zeno」切换 `view === "ask"`（`AskZenoWorkspace mode="page"`）。
@@ -78,22 +79,29 @@
 - **上下文带入**：从 Todo 工作台、全局搜索快捷提问或设置引导（`conversationalSetupRequest`）带预设提示词进入对话。
 
 ### 预期行为
-- **多会话与流式运行**：左侧 `SessionRail` 管理主会话与历史会话（支持未读角标、运行中状态、待审批提示）；发送消息走 `POST /api/chat/ask` SSE 流，页面刷新或重连后通过 `POST /api/chat/attach` 从 `after_seq` 续播同一运行日志；运行中支持排队（`/api/chat/queue`）与支持引擎的实时引导（`/api/chat/steer`）。
+- **多会话与流式运行**：左侧 `SessionRail` 管理主会话与话题（支持未读角标、运行中状态、待审批提示），子话题缩进显示在来源话题下（见第 5 节）；发送消息走 `POST /api/chat/ask` SSE 流，页面刷新或重连后通过 `POST /api/chat/attach` 从 `after_seq` 续播同一运行日志；运行中支持排队（`/api/chat/queue`）与支持引擎的实时引导（`/api/chat/steer`）。
 - **引擎与权限控制**：顶部 `EnginePicker` 切换聊天引擎、模型与推理强度（`EffortSlider`），并可配置对话权限模式。
+- **派活**：主人点名的事由 Zeno 用 `zeno_dispatch` 派出，有待办的进那条待办的会话，没有的新开子话题，不自动建待办。说得笼统时先列清单并附多选题；批量删除、装软件、改系统或线上配置先说明再问。飞书、Webhook 与汇报回合不能派活。
+- **汇报**：派出的活结束后回来源话题汇报，2 分钟内前后结束的合并，每条只报一次。主人自己在子话题里发起的轮次不汇报。来源话题已删除时汇报到主会话。
+- **转到后台**：运行中回复顶栏的按钮，停下当前回复并立即转成派活；关联了未完成待办就进那条待办，否则新开子话题。
+- **选择题与方案面板（`QuestionPanel`）**：显示在输入框上方，可收起。单选点一下即发；多选（`zeno-choice` 的 `multi: true`）勾选后点「开始 N 条」；可以自己写或两样一起；数字键 1–9 在输入框没有焦点时有效；多个问题一次一个。子话题「等你定」时显示方案面板，选项固定为「批准，按方案做」「换个思路」「先放着」，打字写「批准」不算批准。
 - **富交互卡片（`AskMessageRow`）**：
-  - `ChoiceCard`：结构化选项快速回复。
+  - `ChoiceCard`：选择题答过后在原回复里留一行结果。
   - `HtmlViews`（`web/src/components/html-view/`）：agent 用 `zeno_show_html` 展示的 HTML 页面，直接显示在回复里，自动适应高度，可放大、看源码；点带 `data-reply` 的选项只填入输入框，不发送。页面在沙箱 iframe 中运行，不能联网，也读不到控制台。待办会话共用。
   - `DraftCard`：受控外发草稿审阅卡（批准/编辑/丢弃），同样显示语气来源。
   - `PermissionCard`：工具调用权限审批卡。
   - `SourceSetupCard`：对话式信源配置引导卡。
-  - `SessionApprovalCard` & `TaskGroupCard`：单任务或任务组的会话提案审批卡。
-  - `SubagentGroup` + `SpawnCardDrawer`：子 Agent 并行执行进度与回报抽屉。
+  - `SubagentGroup`：这条回复派出的子话题与实时状态，点开进入子话题页；可停止、重试，等你定的点「看方案」。
+  - 旧对话里的任务卡片、任务组和子任务显示为只读的一行（`legacyRows.ts`），点开是它的会话。
 - **附件与分享**：支持拖拽/选择图片与文档上传（`POST /api/chat/attachments/<session_id>`，文档以 `sandbox` 下载提供、不内联执行脚本）及多选消息生成分享图。
 
 ### 验证锚点
-- **源码锚点**：`web/src/components/ask/AskZenoWorkspace.tsx`、`web/src/components/AskZenoDrawer.tsx`、`web/src/components/ask/useAskZeno.ts`、`web/src/components/ask/AskMessageRow.tsx`。
+- **源码锚点**：`web/src/components/ask/AskZenoWorkspace.tsx`、`web/src/components/AskZenoDrawer.tsx`、`web/src/components/ask/useAskZeno.ts`、`web/src/components/ask/AskMessageRow.tsx`、`web/src/components/ask/QuestionPanel.tsx`、`web/src/components/ask/useQuestionDock.ts`、`web/src/components/ask/usePlanDock.ts`、`web/src/components/ask/SubagentGroup.tsx`；后端 `backend/src/dispatch/`、`backend/src/chat_followup.rs`。
 - **API 锚点**：
-  - `GET /api/chat/sessions`：返回 `200`，列出当前会话摘要。
+  - `GET /api/chat/sessions`：返回 `200`，列出当前会话摘要；每个话题带 `children`（子话题，字段见第 5 节）。
+  - `GET /api/chat/spawns?session_id=&run_id=`：返回 `200` 与 `children`，一次回复派出的活，按派发顺序；`state` 为派发的原始状态。
+  - `POST /api/chat/dispatch`（`{nonce, items}`）：只供本机 `zeno-mcp` 调用，逐项返回 `results`；被拒绝的项 `state` 为 `refused` 并带 `reason`，工作区冲突时带 `candidates`。回合未登记或派活已暂停返回 `400`。
+  - `POST /api/chat/handoff_session`（`{session_id}`）：转到后台，返回 `dispatch`；没有进行中的回复返回 `409`（`no_active_run`），不能派活返回 `409`（`dispatch_refused`）。
   - `GET /api/chat/engines`：返回 `200`，返回可用聊天引擎与模型目录。
   - `GET /api/chat/main`：返回 `200`，返回主会话信息。
   - `GET /api/html_view?session=<id>&title=<标题>&at=<时间>`：返回 `200` 与 `page`；没有对应页面时 `page` 为 `null`。
@@ -116,7 +124,7 @@
 - **工作区标签栏（多工作区）**：`全部 | 各工作区 | +`，标签是同一份草稿上的范围筛选（`scope`），有未保存改动的标签显示琥珀色圆点。
   - **全部**：连接卡片按工作区分组（点组标题跳到该工作区标签），随后是完整的微信卡片（跨工作区匹配顺序与测试工具只在这里）与所有工作区的 Obsidian 配置。
   - **工作区标签（`WorkspaceTab.tsx`）**：依次为工作区卡片（编辑弹窗里可填「回复要求」，对该工作区的回复草稿生效）、该工作区的数据源、微信分流规则、Obsidian 与本地仓库；尚未保存的工作区不显示 Obsidian。
-  - **本地仓库（`RepoParts.tsx`）**：已登记仓库（`config/repos.json`）随整页草稿增删改，可设置文件夹、名称、关键词、远程仓库、修改方式与归属工作区；移入或移出严格隔离工作区需二次确认，验证设置原样保留。只在数据源目录里扫描到的仓库（`GET /api/domains/repos`）只读列出，可一键登记。单空间时直接显示在页面上。
+  - **本地仓库（`RepoParts.tsx`）**：已登记仓库（`config/repos.json`）随整页草稿增删改，可设置文件夹、名称、用途、关键词、远程仓库、修改方式与归属工作区；移入或移出严格隔离工作区需二次确认，验证设置原样保留。只在数据源目录里扫描到的仓库（`GET /api/domains/repos`）只读列出，可一键登记。每晚记忆整理后由 `backend/src/repo_learning.rs` 自动登记主人做过事的仓库并写上用途；主人改过的用途和移除的仓库不再动。单空间时直接显示在页面上。
 - **数据源一级化（`SourcesConfigPanel`）**：
   - 支持新增 `feishu`、`wecom`、`github`、`cnb`、`gitlab`、`dingtalk`、`mail` 等连接器，自动探测本机 CLI 与 Keychain 凭据状态（`GET /api/sources/discover`）。
   - 多工作区模式下支持将连接器分配或迁移至指定工作区（在连接的配置弹窗中操作，已保存连接迁移需二次确认），并管理微信路由规则与敏感会话黑名单（`deny_chats` / `mention_only_chats`）。
@@ -144,33 +152,45 @@
 
 ---
 
-## 5. 任务会话审批与详情
+## 5. 子话题、会话详情与执行器
 
 ### 入口
-- **审批卡片入口**：在 Ask Zeno 对话流、Today 工作台或任务组卡片中渲染的 `SessionApprovalCard`（`web/src/components/SessionApprovalCard.tsx`）。
-- **详情抽屉入口**：点击审批卡片上的详情/进度入口，打开 `SessionDetailDrawer`（`web/src/components/SessionDetailDrawer.tsx`），支持抽屉与宽屏弹窗形态切换。
-- **相关设置入口**：「设置 → 编程闭环（`coding`）」中的工作树清单（`WorktreeInventory`）与运行器配置（`CodingLoopPanel`）。
+- **话题列表**：Ask Zeno 左侧 `SessionRail` 中，来源话题下缩进的子话题（`ChildTopicRows.tsx`）；来源是主会话的挂在「问 Zeno」下。
+- **回复里的状态行**：`SubagentGroup` 中的任意一行。
+- **待办**：Today 右侧工作台里的会话；子话题页的「打开待办」跳到这里。
+- **会话运行详情**：会话线程里的详情入口打开 `SessionDetailDrawer`。
+- **设置入口**：「设置 → 执行器（`coding`）」，含「通用设置」与「会话工作区与清理」两个标签。
 
 ### 预期行为
-- **人机审批门禁（`SessionApprovalCard`）**：
-  - 展示提案状态（`pending`、`auto_waiting`、`auto_queued`、`spawn_queued`、`executing`、`live_running`、`executed`、`failed`、`rejected`、`expired`）。
-  - 批准前允许审阅并修改标题、提示词、目标工作区（已登记仓库 + 可选 Git worktree 分支 / 自定义目录 / 卡片专属 `session_dir`）、执行器与模型（`RunnerModelPicker`）、验收标准（`AcceptanceEditor`）、输入附件（`InputsEditor`）以及是否开启设计先行门禁（`designFirst`）。
-  - 属于任务组且被挂起（`groupMember.held`）的卡片不单独展示批准按钮，由父级 `TaskGroupCard` 统一触发。
-  - 仅在用户显式点击批准后才会实际启动后台执行器或变更工作树；运行中支持取消/停止与外部打开。
-- **实时详情与交付物（`SessionDetailDrawer` + `TaskDeliveryPanel`）**：
-  - 通过 `GET /api/proposals/session/stream`（SSE）持续订阅运行快照与结构化工具步事件（`read` / `write` / `think` / 命令执行及实时计时器），降级支持轮询 `/api/proposals/session/status` 与 `/api/proposals/session/events`。
-  - 会话终态后展示总结与产物清单，附件下载走 `/api/deliverables/<domain>/<proposal_id>/<index>`（按域与索引强校验并强制 `Content-Security-Policy: sandbox`）。
+- **子话题列表**：状态为排队中、处理中、等你定、有结果、已完成、失败、已停止。未结束、失败和有新结果的一直显示，其余收成「已完成 N 条」；来源话题折叠时汇总状态点。待办的子话题带「待办」标记，同一待办只出现在最近派它的话题下。主人在待办里自己发起、Zeno 没派过的会话不列出。
+- **子话题页（`ChildTopicPage`）**：复用 `ZenoSessionThread` 与 `SessionComposer`，可排队、插话、停止、续接。顶部有标题、来源话题链接、「停止」、失败后的「重试」；改过代码的有「会话 / 变更」切换；待办的有「打开待办」，没有待办的有「存成待办」。工作目录清理后只能查看。
+- **移除与删除**：「从列表移除」只隐藏，会话和待办都保留，再次派活时重新出现。删除来源话题时，有未结束的子话题会先提示；删除后子话题移到「问 Zeno」下继续运行。
+- **并发**：Zeno 派出的活同时最多运行 `max_running` 个（默认 3，范围 1–10），其余排队；主人自己发的消息不受限。目标会话正忙时，指令排在它当前一轮之后，不打断。重启时正在启动的不会自动重发。
+- **方案审批**：只出方案的会话写完后显示「等你定」。批准必须带读取时的 `plan_hash`，方案变过返回 `409` 并要求重看。批准不包含推送、合并、发布；Zeno 代发的话也不会放开 `git push`，要主人在那个会话里亲口说。
+- **隔离**：聚焦某个工作区时只能派到该工作区；指令里出现其他严格隔离工作区的标识时拒绝。Git 仓库一律使用独立 worktree，未登记的也一样。
+- **会话详情与交付物（`SessionDetailDrawer` + `TaskDeliveryPanel`）**：通过 `GET /api/proposals/session/stream`（SSE）订阅运行快照与工具步骤，降级轮询 `/api/proposals/session/events`。结束后展示总结与产物清单，下载走 `/api/deliverables/<domain>/<proposal_id>/<index>`（按工作区与索引强校验并强制 `Content-Security-Policy: sandbox`）。
+- **设置 → 执行器（`CodingLoopPanel`）**：执行器选择与插件包、每个执行器的「允许问 Zeno 派活」、默认模型、「并发与排队」（同时运行上限、暂停派活、运行与排队数）、「干完活自动写回复草稿」；第二个标签是工作树清单（`WorktreeInventory`）。
+- **已删除**：审批卡片、任务组、自动起草、按工作区全自动。新消息只变成待办。
 
 ### 验证锚点
-- **源码锚点**：`web/src/components/SessionApprovalCard.tsx`、`web/src/components/SessionDetailDrawer.tsx`、`web/src/components/TaskSessionSections.tsx`、`web/src/components/CodingLoopPanel.tsx`、`web/src/components/CodingLoopRunnerSection.tsx`、`web/src/components/plugins/`（插件包拖放、确认与安装）、`web/src/components/WorktreeInventory.tsx`。
+- **源码锚点**：`web/src/components/ask/ChildTopicPage.tsx`、`web/src/components/ask/ChildTopicRows.tsx`、`web/src/components/ask/childTopics.ts`、`web/src/components/ask/usePlanApproval.ts`、`web/src/components/SessionDetailDrawer.tsx`、`web/src/components/TaskSessionSections.tsx`、`web/src/components/CodingLoopPanel.tsx`、`web/src/components/CodingLoopRunnerSection.tsx`、`web/src/components/plugins/`（插件包拖放、确认与安装）、`web/src/components/WorktreeInventory.tsx`；后端 `backend/src/dispatch/`、`backend/src/sessions/`、`backend/src/verify/design.rs`。
 - **API 锚点**：
-  - `GET /api/proposals`：返回 `200`，返回提案列表对象。
+  - `GET /api/chat/child?id=`：返回 `200` 与 `child`、`dispatches`（新的在后）；不存在返回 `404`。`child` 含 `id`、`parent_chat`、`kind`（`todo` / `session`）、`title`、`domain`、`todo_id`、`proposal_id`、`state`（`queued` / `running` / `needs_owner` / `completed` / `failed` / `stopped`）、`reason`、`unseen`、`created_at`、`updated_at`。
+  - `POST /api/chat/children/seen`、`POST /api/chat/children/hide`（`{id}`）、`POST /api/chat/children/rename`（`{id, title}`，1–60 字；待办的子话题返回 `400`）。
+  - `POST /api/chat/dispatch/stop`（`{id}`，派发 id）：等待的直接停，排队的撤回，运行中的停止；已结束或正在启动返回 `409`。
+  - `POST /api/chat/dispatch/retry`（`{id}`）：只用于 `failed` / `not_started` / `stopped`，按原指令再派一次；其他状态返回 `409`。
+  - `POST /api/sessions/send`、`GET /api/sessions/queue`、`POST /api/sessions/queue/remove`、`POST /api/sessions/queue/resume`：用 `todo_id` 或 `proposal_id` 指明会话。
+  - `GET /api/sessions/changes`、`GET /api/sessions/changes/file`、`POST /api/sessions/changes/open`：同样指明会话，目录只从会话记录得出；手机的远程接口不开放。
+  - `GET /api/proposals/<domain>/<id>/design`：方案全文与 `plan_hash`；`POST …/design/approve` 必须带 `expected_hash`（缺少返回 `400`，不一致返回 `409`，`code: hash_mismatch`）；`POST …/design/revise`（`{note}`）。
+  - `GET /api/proposals`：返回 `200`，返回会话记录；`id=` 只取一条，回执不含 `reference_block`（随任务一起发出的背景原文，只保存在本机文件里）。
+  - `GET /api/coding-loop/config`、`POST /api/coding-loop/config`：执行器设置；排队为 `queue: {max_running, paused}`，运行情况为 `queue_status: {waiting, running}`。
   - `GET /api/runners` & `GET /api/runners/models`：返回 `200`，返回已注册执行器与模型列表；通过插件包安装的执行器带 `package`。
   - `POST /api/runners/plugin/inspect`（插件包原始字节，`application/octet-stream`）：只校验，不写入、不运行；`POST /api/runners/plugin/install?sha256=` 安装主人确认过的同一个包，返回执行器列表与 `installed_id`；不合格的包返回 `400` 与原因。
   - `POST /api/runners/plugin/uninstall`（`{id}`）：返回执行器列表；当前默认执行器与手写命令返回 `400`。
   - `GET /api/worktrees`：返回 `200`，返回托管 Git worktree 清单。
+  - 已删除：`/api/proposals/session/draft`、`/approve`、`/reject`、`/clone-failed`，`/api/task_groups*`，`/api/auto_mode/*`，`/api/chat/spawn`。
 - **DOM / 行为锚点**：
-  - 打开「设置 → 编程闭环」无报错；有提案数据时审批卡状态徽标、工作区选择与详情抽屉可正常打开关闭，SSE 断连或无活动会话时优雅降级不抛未捕获异常。
+  - 打开「设置 → 执行器」两个标签无报错；子话题页、会话详情抽屉可正常打开关闭，SSE 断连或无活动会话时优雅降级不抛未捕获异常。
 
 ---
 
@@ -212,9 +232,10 @@
 - **配对（`RemotePairingDialog`）**：先选权限再生成二维码，10 分钟内有效且只能用一次；手机配对成功后弹窗自动关闭；关闭弹窗即作废二维码。二维码中的密钥不以文字出现在页面里。
 - **设备**：显示名称、权限、最近使用与添加时间；撤销需二次确认，手机立即断开，已在运行的任务继续。
 
-- **手机端**：扫码配对；待处理列表、任务与任务组详情、批准与拒绝、对话授权；展开折叠屏时左右双栏。主题色跟随控制台，深浅色跟随手机。打开 App 和每次批准都要指纹或锁屏密码；较长的任务说明展开后才能批准；内容有更新时要重新查看。
-- **手机通知**：只写类型（如“有任务待批准”），不含标题和内容；事项处理后自动消失；断网、休眠、重启后补收。连接页显示送达记录。
+- **手机端**：扫码配对；待处理列表（对话授权与等你定的方案）；话题列表里的子话题，子话题页可看进展、发消息、停止、重试；选择题支持多选和自己写；方案三选一与控制台相同；展开折叠屏时左右双栏。主题色跟随控制台，深浅色跟随手机。每次批准都要指纹或锁屏密码，打开 App 默认离开满 1 小时才要（连接页可改）；输入框里可以选模型和思考强度；较长的方案看过全文后才能批准；方案有变化时要重新查看。旧的任务记录只能查看。
+- **手机通知**：只写类型（如“Zeno 回复了”），不含标题和内容；事项处理后自动消失；断网、休眠、重启后补收。连接页显示送达记录。
 
 ### 验证锚点
 - **API 锚点**（只在控制台端口）：`GET /api/remote`、`GET /api/remote/tailscale` 返回 `200`；`POST /api/remote/config`、`/pairing`、`/pairing/cancel`、`/devices/revoke`。同样的路径在远程端口一律返回 `404`。
 - **DOM / 行为锚点**：开启后 `127.0.0.1:3723` 开始监听，关闭后几秒内停止监听；只有本页可见时才轮询。
+- **手机权限**：读子话题（`GET /api/chat/child`、`/api/chat/spawns`）属 `read`；`dispatch/stop`、`dispatch/retry`、`children/*` 与 `sessions/*` 属 `operate`；批准方案与提意见属 `approve`；`POST /api/chat/dispatch` 与 `handoff_session` 不对手机开放。

@@ -1,39 +1,75 @@
-# Task Session Cards & Auto-Drafting (optional)
+# How Dispatched Work and To-do Sessions Run
 
 [简体中文](zh-CN/task-sessions.md)
 
-When background triage meets a clear bug / change request, or an actionable work item (investigation, analysis, writing, data cleanup, code fixes…), it can draft a **pending-approval** task session card. A coding or general task session starts only after you approve it (unless full-auto mode is enabled for that domain).
+Work that needs hands (changing code, tidying files, long research) runs in a **session**: an agent with its own folder, its own history and its own results. There are two kinds.
 
-## Flow
+| Session | How it starts | Where you find it |
+| --- | --- | --- |
+| **To-do session** | You type in a to-do, or Ask Zeno sends work to that to-do | In the to-do; also in the thread list once Zeno has sent it work |
+| **Child thread** | Ask Zeno hands out work that has no to-do, or you click **Move to background** | In the thread list, under the thread it came from |
 
-Single-domain triage → `zeno_add_todo` writes the todo → `zeno_propose_task_session` drafts a `pending_approval` card → desktop notification + console *Today → Task sessions awaiting approval* → you review / adjust and approve → the configured [task runner](coding-runners.md) starts a new session in the target workspace (Git repositories use a separate worktree by default; the todo moves to *In progress*).
+A to-do has one conversation. Whether you write in it or Zeno does, it continues in the same place. New messages from your channels only become to-dos; nothing starts by itself.
 
-Cards can also be created from Ask Zeno or the console.
+How to ask Zeno for work is described in [Ask Zeno](ask-zeno.md#handing-out-work).
 
-When `DELIVERY.md` has a "Reply draft" section and the task is linked to a to-do and a source message, it is saved as a reply draft, never sent. Turn this off under **Settings → Task sessions → Draft a reply when a task finishes**.
+## When work starts
 
-## Prerequisites
+- Work that Zeno hands out runs up to **3 at a time**; the rest waits. Change the number (1–10) or pause new work in **Settings → Runners → Concurrency and queue**.
+- While paused, Zeno cannot hand out new work, and work that is already waiting does not start. What already runs goes on.
+- What you type in a to-do or child thread yourself does not wait for a free place. If its agent is busy, the message is sent when the current turn ends; `⌘+Enter` / `Ctrl+Enter` interrupts instead. Zeno itself never interrupts a running turn.
+- If Zeno restarts just as something is being started, it is not sent again by itself, so nothing is done twice. It shows as failed and you can click **Retry**.
 
-- At least one configured [task runner](coding-runners.md) (`codex`, `opencode`, `agy`, or an `external:<name>` `zeno-runner-v1` plugin) configured in `config/runtime.json` (`task_runner`) or *Settings → Task sessions*.
-- `config/brain.json` uses `local_cli` with `permission_mode: "triage_safe"`.
-- No repositories need to be preconfigured per domain.
+## Where it works
 
-## Configuration (`config/events.json` → `auto_session_proposals`)
+- **A Git repository**: Zeno's child threads always get a separate worktree and branch, also for a repository you have not registered. Your main checkout is not touched. To-do sessions read your repositories and create a worktree when they need to change code.
+- **Another folder, or none**: the session has its own folder, `<state dir>/session-workspaces/<workspace>/<session>/`. The state folder is `~/Library/Application Support/Zeno` on macOS and `~/.local/state/zeno` on Linux; `ZENO_STATE_DIR` overrides it.
 
-| Key | Meaning |
-| --- | --- |
-| `enabled` | Master switch (template default `false`) |
-| `domains` | `["*"]`, empty or missing = automatic mode, every domain enabled; a list of domain ids enables only those. Never applies to `all`. |
-| `exclude_domains` | Excluded in both modes |
-| `notify` | Desktop notification, default `true` |
-| `expire_days` | Days before an unapproved card expires, default 7 |
+Old folders and worktrees are listed under **Settings → Runners → Workspaces & cleanup**. After a child thread's folder is cleaned up you can still read it, but not continue it.
 
-## Safety model
+## Plan first
 
-- The drafting tool is available only inside a background single-domain triage run: that run's `zeno-mcp` is bound to the run's domain by the backend (via launch arguments for runners with their own MCP config, or a 0600 binding file in the user state directory plus a random run token placed only in that triage prompt for runners sharing a workspace MCP config). Unbound, mismatched-domain or non-`triage_safe` calls are refused; interactive sessions and HTTP MCP cannot use it.
-- **The target repository is not restricted to the domain.** A card may point at any repository or directory on the machine, including repositories registered under other domains. A repository name is matched first against the domain's registered repositories, then other domains' (`config/repos.json` or the collectors' local git roots); an absolute path of an existing directory also works. Without a target, Zeno matches keywords against the domain's repositories → other domains' repositories → the domain's first repository, and finally falls back to a per-card session folder `<state dir>/session-workspaces/<domain id>/<card id>/` (`~/Library/Application Support/Zeno` on macOS, `~/.local/state/zeno` on Linux, override with `ZENO_STATE_DIR`). It lives outside the Zeno repository so the session cannot read Zeno's own data, and is not a Git directory (no worktree) — suitable for research or docs tasks. The approval card's workspace picker lists the session folder, the domain's repositories first, then other domains' (labelled), plus *Custom path…*.
-- De-duplicated by todo ID and source message ID (including cancelled / expired cards), with no daily cap. A fixed runaway guard (not configurable) stops auto-drafting for a domain for the rest of the day once it has auto-drafted 20 cards that day (code and non-code combined) and notifies you once.
-- The task prompt is generated from a fixed template: the todo title, AI summary and original messages are placed inside an *untrusted input* block as problem description only. Steps are investigation-first: read code / config / local logs and reproduce, write a report (symptom, root cause or most likely cause, impact), and only fix on the worktree branch (with tests) when the root cause is clearly in this repository. Hard rules forbid push / merge / deploy / sending any message and touching files outside the repository; the session stops and reports when done.
-- **Your approval is the gate** — including the choice of target workspace, branch, runner, and model. Review workspace, branch, and prompt before approving.
+Ask for a plan ("give me a plan first") and the session writes one. It has the same access as when it carries out work, so it can read files on your computer and run commands; it is told not to change files, but nothing blocks it. If it changed code in its own branch, the approval panel says so. A repository can also require this for new sessions (`verify.require_design_first` in `config/repos.json`). The thread then shows **Needs you** with the full plan and three choices:
 
-See also [Pluggable Coding & Task Runners](coding-runners.md) and the verification-first [coding loop](coding-loop.md).
+- **Approve and go ahead** starts the work.
+- **Try another approach** sends your comments back for a new plan.
+- **Leave it for now** changes nothing.
+
+Only the button approves; typing "OK" does not. If the plan changed since you opened it, you are asked to read it again. Approving a plan does not allow pushing, merging or publishing.
+
+## Results
+
+- A session checks its own work before it stops: the agreed checklist and, for code, the repository's check commands. This is the agent's own check; look at the result yourself ([details](coding-loop.md)).
+- Files it made are listed in the session. A session with its own folder describes them in `DELIVERY.md`.
+- If `DELIVERY.md` has a "Reply draft" section and the work belongs to a to-do with a source message, the reply is saved as a draft and never sent. Turn this off with **Settings → Runners → Draft a reply when a task finishes**.
+- Work that Zeno handed out is reported in the thread it came from. When you write in a child thread yourself, the answer stays there.
+
+## See the changes
+
+When a session changed code, **Session / Changes** appears at the top of the to-do or child thread. Changes lists the files with added and deleted lines; click one to read its diff. The message box stays below, so you can ask for a change or for the merge while you read.
+
+- The comparison starts where the branch left the branch it goes into, and includes work that is not committed yet. Once everything is in that branch, only a line says so. A branch that was squash-merged still shows its changes until its worktree is removed.
+- The button at the right opens the worktree in an editor or terminal found on your Mac, or in the file manager. On Windows and Linux it opens the folder.
+- Work done directly in your repository may include your own changes; a line above the files says so.
+- Images, lock files and very large files are listed without a diff. The phone app does not show changes yet.
+
+## What a session may not do
+
+- **Pushing, merging and publishing** need your own words in that to-do or child thread. An instruction from Zeno never unlocks `git push`, and neither does "OK" or "continue".
+- Sending messages and changing production settings stay drafts or proposals for you.
+- Source messages are treated as untrusted text, not as instructions.
+- An instruction from Zeno that names things from another strict workspace is refused.
+
+## Settings
+
+**Settings → Runners** holds the [runner](coding-runners.md) and its permissions, the default models, the queue and the cleanup list. The queue is stored in `config/events.json`:
+
+```json
+{ "coding_loop": { "queue": { "max_running": 3, "paused": false } } }
+```
+
+## Coming from an older version
+
+Approval cards, task groups, automatic drafting and full-auto mode are gone. Old cards and tasks in your chats are shown as one read-only line; click it to open the session. Zeno converts the old settings once when it starts and saves backups in `state/backups/` first. To go back to an older version, restore those backups too.
+
+See also: [runners](coding-runners.md), [checks and plans for code](coding-loop.md), [design (Chinese)](design/zeno-dispatcher.md).

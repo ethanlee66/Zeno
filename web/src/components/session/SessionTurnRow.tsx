@@ -86,7 +86,7 @@ export interface SessionTurnRowProps {
   onOpenExternal?: () => void;
   onOpenFullLog?: () => void;
   /** Sends the turn's message again (failed turns only). */
-  onRetry?: () => void;
+  onRetry?: (resend: NonNullable<SessionTurnItem["resend"]>) => void;
 }
 
 export const SessionTurnRow = memo(function SessionTurnRow({
@@ -132,7 +132,10 @@ export const SessionTurnRow = memo(function SessionTurnRow({
               })}
             </div>
           )}
-          {turn.userText && <div className="bui-user-bubble">{turn.userText}</div>}
+          {turn.userText && (turn.saidBy === "event"
+            ? <p className="max-w-[90%] whitespace-pre-line pr-1 text-right text-xs text-ink-3">{turn.userText}</p>
+            : <div className="bui-user-bubble">{turn.userText}</div>)}
+          {turn.saidBy === "chat" && <span className="pr-1 text-xs text-ink-3">{t.ask.topics.viaZeno}</span>}
         </div>
       )}
 
@@ -174,8 +177,8 @@ export const SessionTurnRow = memo(function SessionTurnRow({
             <div role="alert" className="flex items-start gap-2 rounded-card border border-rose-200 bg-red-tint px-3.5 py-2.5 text-xs leading-relaxed text-red">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="min-w-0 flex-1 break-words">{activeError}</span>
-              {onRetry && (
-                <Button variant="ghost" size="xs" onClick={onRetry} className="-my-1 shrink-0">
+              {onRetry && turn.resend && (
+                <Button variant="ghost" size="xs" onClick={() => onRetry(turn.resend!)} className="-my-1 shrink-0">
                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
                   {tw.retry}
                 </Button>

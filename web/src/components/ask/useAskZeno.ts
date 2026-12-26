@@ -7,18 +7,18 @@ import {
 import { brainConfigChanged } from "../../configBus";
 import { tr } from "../../i18n";
 import type {
-  ActionProposal, ChatActiveRun, ChatEnginePref, ChatEngines, ChatPermissionDecision,
-  ChatPermissionMode, ChatSession, ChatSessionSummary, DomainId, DomainScope, Draft, TaskGroupView,
+  ChatActiveRun, ChatEnginePref, ChatEngines, ChatPermissionDecision,
+  ChatPermissionMode, ChatSession, ChatSessionSummary, DomainScope, Draft,
 } from "../../types";
 import { errMsg, writeJsonStorage } from "../../utils/common";
 import { subscribeRunnerModelsInvalidated } from "../RunnerModelPicker";
 import {
   MAIN_SESSION_ID, SESSION_IDLE_POLL_MS, SESSION_POLL_MS, STEER_MODE_KEY,
-  askCtlText, generateSessionId, groupKey, historyToMessages, isThreadMessage, mergeReloaded,
+  askCtlText, generateSessionId, historyToMessages, isThreadMessage, mergeReloaded,
   normalizeChatPermissionMode, prependHistory, readSteerMode, recordsToMessages,
-  replaceMessageItem, sessionLabel, upsertById,
+  replaceMessageItem, sessionLabel,
   type AskMessage, type AskPermission, type AskSteer, type AskZenoTarget,
-  type HandoffResult, type RunState, type RunSteers, type SendOptions, type SendOutcome,
+  type RunState, type RunSteers, type SendOptions, type SendOutcome,
   type SteerMode, type UseAskZenoOptions,
 } from "./askModelHelpers";
 import {
@@ -29,11 +29,12 @@ import { migrateModelStorage, resolveEnginePref } from "./enginePref";
 import { useAskAttachments } from "./useAskAttachments";
 import { useAskQueue } from "./useAskQueue";
 import { useAskStreamRunner } from "./useAskStreamRunner";
+import { useChildTopics } from "./useChildTopics";
 
 export {
   MAIN_SESSION_ID,
   type AskMessage, type AskPermission, type AskSteer, type AskZenoTarget,
-  type HandoffResult, type SendOptions, type SendOutcome, type SteerMode, type UseAskZenoOptions,
+  type SendOptions, type SendOutcome, type SteerMode, type UseAskZenoOptions,
 };
 
 migrateModelStorage();
@@ -99,6 +100,8 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const prevRunsRef = useRef(new Map<string, { running: boolean; pendingPermission: boolean; title: string }>());
   const sessionsReqRef = useRef(0);
   const viewersRef = useRef(0);
+  /** A child topic covers the chat, which then does not count as being looked at. */
+  const topicOpenRef = useRef(false);
   /** The session whose stored messages are shown, and its `updated_at` when they were read. */
   const loadedRef = useRef<{ id: string; updatedAt: string } | null>(null);
   const syncingRef = useRef(false);
@@ -189,7 +192,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       const curSid = sessionIdRef.current ?? MAIN_SESSION_ID;
       const prev = prevRunsRef.current;
       const cur = list.find((s) => s.id === curSid);
-      const viewing = viewersRef.current > 0 && document.visibilityState === "visible" && !isNewDraftRef.current;
+      const viewing = viewersRef.current > 0 && document.visibilityState === "visible" && !isNewDraftRef.current && !topicOpenRef.current;
       if (sessionIdRef.current && cur?.running && !prev.get(curSid)?.running && !abortRef.current && !isNewDraftRef.current && !pendingCancelRef.current) {
         void checkActiveRef.current(curSid);
       } else if (cur && !cur.running && viewing && loadedRef.current?.id === curSid && isNewer(cur.updated_at, loadedRef.current.updatedAt)) {
@@ -223,6 +226,10 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       return null;
     }
   }, [checkMainNews, onToast, updateUnread]);
+
+  const topics = useChildTopics({ sessions, refreshSessions, onToast });
+  topicOpenRef.current = topics.open !== null;
+  const closeTopic = topics.close;
 
   const {
     queue, queueSupported, queueAction, activeSupportedRef,
@@ -260,7 +267,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   }, []);
 
   const currentPollId = sessionId ?? MAIN_SESSION_ID;
-  const anyBgSessionRunning = sessions.some((s) => s.running && !(streaming && s.id === currentPollId));
+  const anyBgSessionRunning = topics.working || sessions.some((s) => s.running && !(streaming && s.id === currentPollId));
   useEffect(() => {
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible" && mountedRef.current) void refreshSessions();
@@ -469,6 +476,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   }, [updateUnread]);
 
   const selectSession = useCallback((id: string) => {
+    closeTopic();
     markSessionSeen(id);
     if (id === sessionIdRef.current && !isNewDraftRef.current) return;
     saveDraftFor(sessionIdRef.current);
@@ -478,10 +486,11 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     setSessionDomain("all"); sessionDomainRef.current = "all";
     restoreDraftFor(id);
     void loadSession(id);
-  }, [clearThread, detachCurrentStream, loadSession, markSessionSeen, restoreDraftFor, saveDraftFor]);
+  }, [clearThread, closeTopic, detachCurrentStream, loadSession, markSessionSeen, restoreDraftFor, saveDraftFor]);
 
   /** Opens a new topic with the one unsent new-topic draft; `blank` (a message is about to be sent) leaves that draft alone. */
   const createNewSession = useCallback((opts?: { domain?: DomainScope; todoId?: string; todoTitle?: string; blank?: boolean }): string => {
+    closeTopic();
     saveDraftFor(sessionIdRef.current);
     detachCurrentStream();
     selectReqRef.current++;
@@ -498,7 +507,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     showInput(draft?.text ?? "");
     updateAttachments(() => draft?.attachments ?? []);
     return nextId;
-  }, [clearThread, detachCurrentStream, saveDraftFor, setSessionPref, showInput, updateAttachments]);
+  }, [clearThread, closeTopic, detachCurrentStream, saveDraftFor, setSessionPref, showInput, updateAttachments]);
 
   const sendInNewSession = useCallback(async (rawText: string, items: ReadyAttachment[] = []): Promise<SendOutcome> => {
     const text = rawText.trim();
@@ -604,6 +613,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     const key = `${target.domain}|${target.todoId ?? ""}|${target.nonce ?? 0}`;
     if (target.nonce && key === lastLaunchKeyRef.current) return;
     lastLaunchKeyRef.current = key;
+    closeTopic();
     const curSid = sessionIdRef.current;
     const busyNow = Boolean(abortRef.current);
     const domainLocked = Boolean(curSid && curSid !== MAIN_SESSION_ID && !isNewDraftRef.current && sessionDomainRef.current !== target.domain && messagesRef.current.length > 0);
@@ -625,32 +635,24 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
         });
       }
     })();
-  }, [createNewSession, loadSession, onToast, sendMessageRef]);
+  }, [closeTopic, createNewSession, loadSession, onToast, sendMessageRef]);
 
-  const handoffToSession = useCallback(async (messageId: string, domain?: DomainId): Promise<HandoffResult> => {
-    const m = messagesRef.current.find((x) => x.id === messageId);
-    const dom = domain ?? (m?.runDomain && m.runDomain !== "all" ? m.runDomain : undefined);
-    if (!dom) return "need_domain";
+  /** Sends the work of this chat to a child topic, which starts at once. */
+  const handoffToSession = useCallback(async (messageId: string): Promise<boolean> => {
     const targetSid = runSessionRef.current ?? sessionIdRef.current ?? MAIN_SESSION_ID;
     try {
-      const res = await handoffChatToSession(targetSid, dom);
-      if (!res.ok) {
-        if (res.code === "need_domain") return "need_domain";
-        onToast(res.error || askCtlText().handoffFailed, { tone: "error" });
-        return "failed";
-      }
-      const proposal = res.proposal;
-      setMessages((prev) => prev.map((x) => (x.id !== messageId ? x : {
-        ...x, proposals: proposal ? upsertById(x.proposals, [proposal]) : x.proposals, handedOff: true,
-      })));
+      const res = await handoffChatToSession(targetSid);
+      if (!res.ok) { onToast(res.error || askCtlText().handoffFailed, { tone: "error" }); return false; }
+      setMessages((prev) => prev.map((x) => (x.id === messageId ? { ...x, handedOff: true } : x)));
       onToast(askCtlText().handoffDone);
+      void refreshSessions();
       if (abortRef.current) reloadAfterRunRef.current = true; else void loadSessionRef.current(targetSid, { attach: false });
-      return "ok";
+      return true;
     } catch (err) {
       onToast(errMsg(err, askCtlText().handoffFailed), { tone: "error" });
-      return "failed";
+      return false;
     }
-  }, [onToast]);
+  }, [onToast, refreshSessions]);
 
   const decidePermission = useCallback(async (requestId: string, decision: ChatPermissionDecision) => {
     const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
@@ -666,23 +668,6 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     }
   }, [onToast, refreshSessions]);
 
-  // A card not shown yet is a retry clone: it goes right after its original in the latest message holding it (the
-  // server records it there too, so a reload keeps the same place); anything else unknown is ignored.
-  const updateProposal = useCallback((next: ActionProposal) => setMessages((p) => {
-    if (p.some((m) => m.proposals?.some((x) => x.id === next.id))) return replaceMessageItem(p, "proposals", next);
-    let at = -1;
-    p.forEach((m, i) => { if (next.retry_of && m.proposals?.some((x) => x.id === next.retry_of)) at = i; });
-    if (at < 0) return p;
-    return p.map((m, i) => {
-      if (i !== at || !m.proposals) return m;
-      const list = [...m.proposals];
-      list.splice(list.findIndex((x) => x.id === next.retry_of) + 1, 0, next);
-      return { ...m, proposals: list };
-    });
-  }), []);
-  const updateTaskGroup = useCallback((next: TaskGroupView) => setMessages((p) => p.map((m) => (
-    m.taskGroups?.some((g) => groupKey(g) === groupKey(next)) ? { ...m, taskGroups: m.taskGroups.map((g) => (groupKey(g) === groupKey(next) ? next : g)) } : m
-  ))), []);
   const updateDraft = useCallback((next: Draft) => {
     setMessages((p) => replaceMessageItem(p, "drafts", next));
   }, []);
@@ -693,8 +678,8 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     activeDomain, sessionId, todoId, todoTitle, messages, hasOlder: currentSessionId === MAIN_SESSION_ID && archivedCount > 0 && historyCursor !== null, loadingOlder, loadOlder, updateDraft,
     ensureDefaultSession, input, setInput, attachments, addFiles, removeAttachment, takeAttachments, streaming, sendMessage, stopStreaming, stopBackgroundRun,
     queue, queueSupported, queueAction, queueMessage, removeQueued, editQueued, resumeQueue, steerMessage, steerMode, setSteerMode,
-    handoffToSession, syncSubagents,
-    clearBoundTodo, updateProposal, updateTaskGroup, decidePermission, launch, engines, enginePref, chooseEnginePref,
+    handoffToSession, syncSubagents, topics,
+    clearBoundTodo, decidePermission, launch, engines, enginePref, chooseEnginePref,
     refreshEngines, chatPermissionMode: engines?.chat_permission_mode ?? "full_access", savingPermissionMode, setChatPermissionMode,
   };
 }

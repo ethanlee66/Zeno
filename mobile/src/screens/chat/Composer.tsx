@@ -23,7 +23,9 @@ export function Composer({
   onStop,
   blocked,
   left,
+  model,
   inside,
+  action,
   children,
 }: {
   text: string;
@@ -44,8 +46,12 @@ export function Composer({
   blocked?: string | null;
   /** In front of the text, e.g. a button that adds files. */
   left?: ReactNode;
+  /** Who answers. With it the buttons stand below the text, which then has the whole width. */
+  model?: ReactNode;
   /** Above the text, inside the same frame. */
   inside?: ReactNode;
+  /** On the button in place of its arrow, when sending does more than sending the text. */
+  action?: string;
   /** Above the input: notices and what waits. */
   children?: ReactNode;
 }): ReactNode {
@@ -68,6 +74,19 @@ export function Composer({
   let sign = "send";
   if (busy) sign = "busy";
   else if (stops) sign = "stop";
+  const input = (
+    <TextInput
+      value={text}
+      onChangeText={onText}
+      editable={!sending}
+      placeholder={placeholder}
+      placeholderTextColor={c.inkMuted}
+      selectionColor={c.brand}
+      cursorColor={c.brand}
+      multiline
+      style={[local.input, { color: c.ink }]}
+    />
+  );
   return (
     <View style={[local.outer, { paddingBottom: insets.bottom + 6 }]}>
       {children}
@@ -78,31 +97,27 @@ export function Composer({
       ) : (
         <View style={[local.box, { backgroundColor: c.float, borderColor: c.floatLine, boxShadow: c.floatShadow }]}>
           {inside}
-          <View style={[local.line, !left && local.lineAlone]}>
+          {model !== undefined && <View style={local.above}>{input}</View>}
+          <View style={[local.line, !left && model === undefined && local.lineAlone]}>
             {left}
-            <TextInput
-              value={text}
-              onChangeText={onText}
-              editable={!sending}
-              placeholder={placeholder}
-              placeholderTextColor={c.inkMuted}
-              selectionColor={c.brand}
-              cursorColor={c.brand}
-              multiline
-              style={[local.input, { color: c.ink }]}
-            />
+            {model === undefined ? input : <View style={[local.model, !left && local.modelAlone]}>{model}</View>}
             <Press
-              label={stops ? t.chat.stop : t.chat.send}
+              label={stops ? t.chat.stop : (action ?? t.chat.send)}
               onPress={stops ? stop : send}
               disabled={idle}
               busy={busy}
             >
               {(pressed) => (
-                <View style={[local.button, { backgroundColor: pressed ? c.brandPressed : face }]}>
+                <View style={[local.button, action && !stops && local.wide, { backgroundColor: pressed ? c.brandPressed : face }]}>
                   <Animated.View key={sign} entering={sign === "send" ? FadeIn.duration(120) : ZoomIn.duration(160)}>
                     {busy && <ActivityIndicator size="small" color={c.onBrand} />}
                     {!busy && stops && <View style={[local.stop, { backgroundColor: c.onBrand }]} />}
-                    {!busy && !stops && <Icon name="send" size={21} color={idle ? c.inkMuted : c.onBrand} />}
+                    {!busy && !stops && action && (
+                      <Txt size="small" bold style={{ color: idle ? c.inkMuted : c.onBrand }}>
+                        {action}
+                      </Txt>
+                    )}
+                    {!busy && !stops && !action && <Icon name="send" size={21} color={idle ? c.inkMuted : c.onBrand} />}
                   </Animated.View>
                 </View>
               )}
@@ -119,7 +134,12 @@ const local = StyleSheet.create({
   box: { borderRadius: 24, borderWidth: StyleSheet.hairlineWidth, padding: 5 },
   line: { flexDirection: "row", alignItems: "flex-end" },
   lineAlone: { paddingLeft: 12 },
+  above: { flexDirection: "row", paddingHorizontal: 11 },
+  model: { flex: 1, flexDirection: "row", minHeight: 38, alignItems: "center" },
+  /** Under the first letter of the text. */
+  modelAlone: { paddingLeft: 5 },
   input: { flex: 1, minHeight: 38, maxHeight: 150, paddingVertical: 7, fontSize: 16, lineHeight: 23 },
   button: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
+  wide: { width: "auto", minWidth: 38, paddingHorizontal: 14 },
   stop: { width: 13, height: 13, borderRadius: 3.5 },
 });

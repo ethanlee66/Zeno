@@ -41,12 +41,13 @@ export function WorkspaceRepos({ workspace, saved, version, repos, savedRepos, r
   const scanned = saved ? (found ?? []).filter((r) => !registered.has(r.path)) : [];
   const loading = saved && !found && !error, total = repos.length + scanned.length;
   const limit = showAll ? total : REPO_ROWS;
-  const row = (key: string, name: string, path: string, badges: ReactNode, action: ReactNode, hasError = false) => (
+  const row = (key: string, name: string, about: string, path: string, badges: ReactNode, action: ReactNode, hasError = false) => (
     <li key={key} className={`flex items-center gap-2 px-4 py-2 ${hasError ? "bg-rose-50" : ""}`}>
       <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-stone-400" aria-hidden="true" />
       <div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">
         <span className="truncate text-sm font-medium text-stone-900 sm:max-w-[45%] sm:shrink-0" title={name}>{name}</span>
-        <span className="min-w-0 truncate font-mono text-xs text-stone-500" title={path}>{path}</span>
+        {about ? <span className="min-w-0 truncate text-xs text-stone-500" title={`${about}\n${path}`}>{about}</span>
+          : <span className="min-w-0 truncate font-mono text-xs text-stone-500" title={path}>{path}</span>}
       </div>
       <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">{badges}{action}</div>
     </li>
@@ -61,7 +62,7 @@ export function WorkspaceRepos({ workspace, saved, version, repos, savedRepos, r
         {total > 0 ? (
           <ul className={`${CARD} divide-y divide-stone-100`}>
             {repos.slice(0, limit).map((r) => row(
-              r.key, r.name || pathName(r.path) || tp.addTitle, r.path,
+              r.key, r.name || pathName(r.path) || tp.addTitle, r.about, r.path,
               <>
                 {r.stored_path === undefined ? <Badge tone="indigo">{ts.isNew}</Badge> : isRepoDirty(r, savedRepos.get(r.key)) && <Badge tone="warn">{ts.unsaved}</Badge>}
                 {factsOf(r)?.exists === false && <Badge tone="warn">{t.notes.dirMissing}</Badge>}
@@ -70,7 +71,7 @@ export function WorkspaceRepos({ workspace, saved, version, repos, savedRepos, r
               errorKey === r.key,
             ))}
             {scanned.slice(0, Math.max(0, limit - repos.length)).map((r) => row(
-              r.path, r.name, r.path, <Tooltip content={tp.foundTip}><span className="inline-flex"><Badge>{tp.found}</Badge></span></Tooltip>,
+              r.path, r.name, "", r.path, <Tooltip content={tp.foundTip}><span className="inline-flex"><Badge>{tp.found}</Badge></span></Tooltip>,
               <Button variant="secondary" size="xs" aria-label={tp.registerAria(r.name)}
                 onClick={() => onAdd({ name: r.name, path: r.path, cnb_repo: r.cnb_repo ?? null, facts: { path: r.path, exists: r.exists, is_git: r.is_git } })}><Plus className="h-3 w-3" />{tp.register}</Button>,
             ))}
@@ -96,7 +97,7 @@ export function RepoEditDialog({ repo, all, isDirty, anyDirty, saving, error, wo
   onEdit: (fn: (r: RepoDraft) => RepoDraft) => void; onRemove: () => void; onSave: () => void; onClose: () => void;
 }) {
   const t = useT(), tp = t.settings.workspaces.repo, tg = t.settings.domains.dialog, ts = t.settings.sources;
-  const pathId = useId(), keywordsId = useId();
+  const pathId = useId(), keywordsId = useId(), aboutId = useId();
   const [picking, setPicking] = useState(false), [pickError, setPickError] = useState(""), [inspected, setInspected] = useState<RepoFacts | null>(null);
   const isNew = repo.stored_path === undefined, title = repo.name || pathName(repo.path) || tp.addTitle;
   const facts = inspected?.path === repo.path ? inspected : factsOf(repo);
@@ -159,6 +160,11 @@ export function RepoEditDialog({ repo, all, isDirty, anyDirty, saving, error, wo
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <TextField label={tp.name} value={repo.name} onChange={(name) => onEdit((r) => ({ ...r, name }))} placeholder={pathName(repo.path)} error={!!errText("name")} errorText={errText("name")} />
                 <TextField label={tp.remote} value={repo.cnb_repo ?? ""} onChange={(v) => onEdit((r) => ({ ...r, cnb_repo: v || null }))} placeholder="org/group/repo" mono error={!!errText("cnb_repo")} errorText={errText("cnb_repo")} />
+              </div>
+              <div className="min-w-0">
+                <LabelRow htmlFor={aboutId} label={tp.about} tooltip={tp.aboutTip} />
+                <Input id={aboutId} size="sm" value={repo.about} placeholder={tp.aboutPlaceholder} error={!!errText("about")} onChange={(e) => { const about = e.target.value; onEdit((r) => ({ ...r, about })); }} />
+                <FieldError message={errText("about")} className="mt-1" />
               </div>
               <div className="min-w-0">
                 <LabelRow htmlFor={keywordsId} label={tp.keywords} tooltip={tp.keywordsTip} />

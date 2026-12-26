@@ -14,11 +14,13 @@ import { SPRING_SNAPPY } from "../utils/motion";
 import { getShortcutItems, isMacPlatform, shortcutHint, useSingleKeyShortcuts } from "../utils/shortcuts";
 import type { SettingsSection } from "./SettingsModal";
 import { DomainIconPicker } from "./DomainIconPicker";
+import { LazyPart, lazyPart } from "./LazyPart";
 import { FocusProgressCard, type NavView } from "./SidebarParts";
 import { SidebarRail } from "./SidebarRail";
-import { UsageDialog } from "./UsageDialog";
 import { ZenoLogo } from "./ZenoLogo";
 import { Button, Dialog, DialogDescription, DialogTitle, Kbd, Popover, PopoverContent, PopoverTrigger, ResizeHandle, SheetContent, Tooltip, UnseenDot, useResizableWidth } from "./ui";
+
+const UsageDialog = lazyPart(() => import("./UsageDialog"), "UsageDialog");
 
 export { DomainScopeBar, MobileTopBar, type NavView, type ScopeOption } from "./SidebarParts";
 
@@ -561,7 +563,11 @@ export function Sidebar({
           </SheetContent>
         </Dialog>
       )}
-      <UsageDialog open={usageOpen} onOpenChange={setUsageOpen} />
+      {usageOpen && (
+        <LazyPart>
+          <UsageDialog open={usageOpen} onOpenChange={setUsageOpen} />
+        </LazyPart>
+      )}
     </>
   );
 }

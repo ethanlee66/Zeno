@@ -97,7 +97,7 @@ fn cli_shot(
     let timeout = cfg.timeout_seconds.clamp(max_timeout.min(30), max_timeout);
     let eff = if effort.trim().is_empty() { cfg.effort.trim() } else { effort.trim() };
     let conversation_id = conversation_id.filter(|_| provider == "agy");
-    let inv = providers::sandbox_args(provider, cfg, &need, &SandboxSpec {
+    let inv = providers::sandbox_args(root, provider, cfg, &need, &SandboxSpec {
         binary: &binary, prompt, effort: eff, timeout, conversation_id, extra_args: extra_args && provider == "agy", cwd: &cwd, secrets: &secrets, host: &host,
     })?;
     let (preview, started) = (providers::invocation_preview(&inv.args, prompt), Instant::now());
@@ -172,11 +172,6 @@ pub fn readonly(root: &Path, cfg: &BrainConfig, prompt: &str, effort: &str, read
     cli_shot(root, cfg, provider, Need::ReadOnly(&read_dir), prompt, effort, None, false, max_timeout.max(30), &RunControl::default())
 }
 
-/// Fully sandboxed run returning the model text; a failed run or an empty reply is an error.
-pub fn run_sandboxed(root: &Path, cfg: &BrainConfig, prompt: &str) -> Result<String> {
-    text_of(run(root, cfg, prompt)?)
-}
-
 pub fn text_of(res: CliRunResult) -> Result<String> {
     if !res.ok { return Err(res.error.unwrap_or_else(|| format!("single shot exited with {}", res.exit_code))); }
     let text = if res.full_text.trim().is_empty() { res.summary } else { res.full_text };
@@ -216,7 +211,7 @@ mod tests {
             for need in [Need::Text, ro] {
                 assert!(matches!(plan(r, &cfg, need), Engine::Unsupported(ref why) if why.starts_with(UNSUPPORTED)), "{provider}");
             }
-            assert!(run_sandboxed(r, &cfg, "x").unwrap_err().starts_with(UNSUPPORTED));
+            assert!(run(r, &cfg, "x").err().unwrap().starts_with(UNSUPPORTED));
             assert!(single(r, &cfg, "x", "", None).err().unwrap().starts_with(UNSUPPORTED));
             assert!(readonly(r, &cfg, "x", "", wt.path(), 60).err().unwrap().starts_with(UNSUPPORTED));
             // Fast Brain stands in for Text only, and only when the owner opted in.
@@ -371,10 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn model_fit_and_effort_mapping() {
-        assert!(providers::model_fits_provider("agy", "anything") && providers::model_fits_provider("claude", "") && providers::model_fits_provider("claude", "opus"));
-        assert!(!providers::model_fits_provider("claude", "gemini-4-hydrogen-medium") && !providers::model_fits_provider("claude", "gpt-5.4") && !providers::model_fits_provider("claude", "o3"));
-        assert!(providers::model_fits_provider("codex", "gpt-5.4") && !providers::model_fits_provider("codex", "sonnet") && !providers::model_fits_provider("codex", "claude-sonnet-5-5-medium"));
+    fn effort_mapping() {
         assert_eq!((providers::sandbox_effort("codex", "max"), providers::sandbox_effort("claude", "max"), providers::sandbox_effort("agy", "max")), ("xhigh".into(), "max".into(), "max".into()));
     }
 
@@ -427,7 +419,7 @@ mod tests {
             &format!("SETTINGS {deny_all}"), "CWD <CWD>", r#"STDIN {"event":"user","message":{"content":"hi"}}"#,
         ].join("\n"));
 
-        assert_eq!(run_sandboxed(r, &cfg, "hi").unwrap(), "ok");
+        assert_eq!(text_of(run(r, &cfg, "hi").unwrap()).unwrap(), "ok");
         assert_eq!(normalized_log(&log, &bin, &empty), [
             "ARG --input-format", "ARG stream-json", "ARG --output-format", "ARG stream-json",
             "ARG --disable-slash-commands", "ARG --print-timeout", "ARG 300s", "ARG --settings", "ARG <SETTINGS>",

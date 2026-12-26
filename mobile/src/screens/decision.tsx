@@ -10,7 +10,7 @@ import { Mark } from "../Mark";
 import { EASE, isReduced } from "../motion";
 import type { Desk, Route } from "../nav";
 import { Screen } from "../Screen";
-import { Button, Link, Note, Txt, styles } from "../ui";
+import { Button, Link, Note, styles } from "../ui";
 
 export interface Decide {
   busy: string | null;
@@ -29,9 +29,9 @@ export interface Decide {
   clear: () => void;
 }
 const WORKED: readonly Outcome[] = ["started", "allowed"];
-const DECLINED: readonly Outcome[] = ["rejected", "denied"];
+const DECLINED: readonly Outcome[] = ["denied"];
 /** Needs no attention, even while the item still waits. */
-const CALM: readonly Outcome[] = ["started", "rejected", "starting"];
+const CALM: readonly Outcome[] = ["started"];
 /** A quick answer still leaves time to see what is happening; the task has started by then either way. */
 const SENDING_MS = 700;
 const DONE_MS = 1100;
@@ -136,33 +136,37 @@ export function VerdictNote({
   );
 }
 
-/** What the big button does now. Without one only declining is possible. */
+/** What the big button does now. */
 export interface Primary {
   label: string;
   onPress: () => void;
   soft?: boolean;
-  blocked?: boolean;
 }
 
 /** What a screen reader says while Zeno's mark stands in for the actions. */
 function stageLabel({ stage, verdict }: Decide): string | undefined {
-  if (stage === "sending") return t.outcome.starting;
+  if (stage === "sending") return t.common.starting;
   if (stage === "done" && verdict) return t.outcome[verdict.outcome];
   return undefined;
 }
 
+/** Zeno's mark in place of the actions: it works, and then smiles. */
+export const DecideMark = ({ decide }: { decide: Decide }): ReactNode => (
+  <View style={local.mark} accessible accessibilityLiveRegion="polite" accessibilityLabel={stageLabel(decide)}>
+    <Mark size={56} busy={decide.stage === "sending"} happy={decide.stage === "done"} />
+  </View>
+);
+
 /** The two actions; once confirmed they draw together into Zeno's mark, which works and then smiles. */
 export function DecideBar({
   decide,
-  hint,
   reject,
   primary,
   onReject,
 }: {
   decide: Decide;
-  hint?: string | null;
   reject: string;
-  primary?: Primary;
+  primary: Primary;
   onReject: () => void;
 }): ReactNode {
   const held = decide.busy !== null;
@@ -181,11 +185,6 @@ export function DecideBar({
   const fade = shift.interpolate({ inputRange: [0, 0.6, 1], outputRange: [1, 0, 0] });
   return (
     <>
-      {hint && !away && (
-        <Txt size="small" tone="inkMuted" style={styles.centerText}>
-          {hint}
-        </Txt>
-      )}
       <View accessibilityLiveRegion="polite" accessibilityLabel={stageLabel(decide)} accessible={away}>
         <View style={[styles.line, local.actions]} pointerEvents={away ? "none" : "auto"}>
           <Animated.View
@@ -197,29 +196,27 @@ export function DecideBar({
           >
             <Button
               label={reject}
-              busy={decide.busy === "reject" || decide.busy === "deny"}
+              busy={decide.busy === "deny"}
               held={held}
               disabled={decide.checking}
               onPress={onReject}
             />
           </Animated.View>
-          {primary && (
-            <Animated.View
-              style={{
-                flex: 2,
-                opacity: fade,
-                transform: [{ translateX: between(0, -60) }, { scaleX: between(1, 0.26) }],
-              }}
-            >
-              <Button
-                kind={primary.soft ? "soft" : "primary"}
-                label={primary.label}
-                held={held}
-                disabled={decide.checking || primary.blocked}
-                onPress={primary.onPress}
-              />
-            </Animated.View>
-          )}
+          <Animated.View
+            style={{
+              flex: 2,
+              opacity: fade,
+              transform: [{ translateX: between(0, -60) }, { scaleX: between(1, 0.26) }],
+            }}
+          >
+            <Button
+              kind={primary.soft ? "soft" : "primary"}
+              label={primary.label}
+              held={held}
+              disabled={decide.checking}
+              onPress={primary.onPress}
+            />
+          </Animated.View>
         </View>
         <Animated.View
           pointerEvents="none"

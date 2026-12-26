@@ -61,8 +61,8 @@
 ② 笔记层   memory/domains/<id>.md（每行一条带元数据的事实）         AI 提议 + 主人批准；主人可直改
            memory/archive/<id>.md（归档事实，可检索不注入）
 ① 原始层   inbox/wechat/processed-*.jsonl、<inbox_dir>/feishu/*.jsonl、
-           state/chat_sessions/*.json、state/runner_sessions/*/messages.jsonl（仅主人打的字，只供习惯学习）、state/decisions.json、todos/*.md、
-           state/filter_feedback.jsonl、state/search.db（长期检索）      只读；整理与来源判定的依据
+           state/zeno.db（问 Zeno 对话；任务会话里仅主人打的字，只供习惯学习）、state/decisions.json、todos/*.md、
+           state/search.db（长期检索）      只读；整理与来源判定的依据
 ```
 
 ---

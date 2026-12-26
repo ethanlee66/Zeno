@@ -1,4 +1,4 @@
-import { readJsonStorage, writeJsonStorage } from "../../utils/common";
+import { writeJsonStorage } from "../../utils/common";
 
 // Per-browser Ask Zeno state: unsent composer text and what the owner has already seen, one entry per session.
 
@@ -8,18 +8,40 @@ const DRAFTS_KEY = "zeno.ask.drafts";
 const SEEN_KEY = "zeno.ask.seen";
 
 type StringMap = Record<string, string>;
+const parsedCache = new Map<string, { raw: string | null; map: StringMap | null }>();
 
 function readMap(key: string): StringMap | null {
-  const raw = readJsonStorage<unknown>(key, null);
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === "string"));
+  let raw: string | null = null;
+  try { raw = window.localStorage.getItem(key); } catch { return null; }
+  const hit = parsedCache.get(key);
+  if (hit && hit.raw === raw) return hit.map;
+  if (!raw) { parsedCache.set(key, { raw, map: null }); return null; }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      parsedCache.set(key, { raw, map: null });
+      return null;
+    }
+    const map = Object.fromEntries(Object.entries(parsed).filter((e): e is [string, string] => typeof e[1] === "string"));
+    parsedCache.set(key, { raw, map });
+    return map;
+  } catch {
+    parsedCache.set(key, { raw, map: null });
+    return null;
+  }
+}
+
+function writeMap(key: string, map: StringMap): void {
+  const serialized = JSON.stringify(map);
+  try { window.localStorage.setItem(key, serialized); parsedCache.set(key, { raw: serialized, map }); }
+  catch { writeJsonStorage(key, map); }
 }
 
 function pruneMap(key: string, keep: (id: string) => boolean): void {
   const all = readMap(key);
   if (!all) return;
   const kept = Object.entries(all).filter(([id]) => keep(id));
-  if (kept.length !== Object.keys(all).length) writeJsonStorage(key, Object.fromEntries(kept));
+  if (kept.length !== Object.keys(all).length) writeMap(key, Object.fromEntries(kept));
 }
 
 export const readDraftTexts = (): StringMap => readMap(DRAFTS_KEY) ?? {};
@@ -27,15 +49,16 @@ export const readDraftTexts = (): StringMap => readMap(DRAFTS_KEY) ?? {};
 export function writeDraftText(id: string, text: string): void {
   const all = readDraftTexts();
   if ((all[id] ?? "") === text) return;
-  if (text.trim()) all[id] = text; else delete all[id];
-  writeJsonStorage(DRAFTS_KEY, all);
+  const next = { ...all };
+  if (text.trim()) next[id] = text; else delete next[id];
+  writeMap(DRAFTS_KEY, next);
 }
 
 export const pruneDraftTexts = (keep: (id: string) => boolean): void => pruneMap(DRAFTS_KEY, keep);
 
 /** Session id → `updated_at` last shown to the owner; null before the first list was ever recorded. */
 export const readSeen = (): StringMap | null => readMap(SEEN_KEY);
-export const writeSeen = (seen: StringMap): void => writeJsonStorage(SEEN_KEY, seen);
+export const writeSeen = (seen: StringMap): void => writeMap(SEEN_KEY, seen);
 export const pruneSeen = (keep: (id: string) => boolean): void => pruneMap(SEEN_KEY, keep);
 
 export function markSeen(id: string, updatedAt: string | undefined): void {

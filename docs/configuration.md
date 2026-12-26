@@ -65,7 +65,7 @@ moves into that workspace's memory, one naming several goes to the memory archiv
 `events.json` / `repos.json` / notes / personas / skills references and per-domain state (cards, drafts,
 attachments, deliveries, chat sessions) move with it, and every old spelling (id, label, aliases, inbox folder name)
 becomes an alias of the target so history keeps resolving. A `strict` workspace also needs `--allow-strict`: the dry run
-lists what becomes visible to the default space. Work still running for the workspace (sync, chats, task sessions,
+lists what becomes visible to the default space. Work still running for the workspace (sync, chats, sessions,
 queued items) makes it refuse; so do clashes it cannot resolve (a second Feishu / WeCom connection, two Obsidian vaults,
 the same mail account or todo id on both sides). Every touched file is first copied to
 `state/backups/domain-merge-<id>-<time>/`; if the merge is interrupted (or stops because something changed meanwhile), run the same command again to finish it, or give it up with `zeno-domains merge --from <id> --abandon` (nothing is rolled back; restore the backup's `files/` first if needed). A Feishu
@@ -123,7 +123,7 @@ On Linux (no Keychain) use the `env_var` you configured.
 
 ## Local repositories (`config/repos.json`)
 
-The code repositories and folders each workspace works in. Task cards and sessions match them by name or keyword, and a repository registered to a `strict` workspace (or anything inside it) belongs to that workspace alone.
+The code repositories and folders each workspace works in. Work gets a repository only when you or Zeno name one; words in a task never pick one by themselves. A repository registered to a `strict` workspace (or anything inside it) belongs to that workspace alone.
 
 ```json
 {
@@ -134,7 +134,8 @@ The code repositories and folders each workspace works in. Task cards and sessio
 }
 ```
 
-- `path` is absolute or starts with `~/`; the folder may be missing for now. `workspace` is a domain id or alias (omitted = the default domain; an unknown one is an error). `name` defaults to the folder name; `keywords`, `cnb_repo` and `edit_mode` (`worktree`, the default, or `direct`) are optional.
+- `path` is absolute or starts with `~/`; the folder may be missing for now. `workspace` is a domain id or alias (omitted = the default domain; an unknown one is an error). `name` defaults to the folder name; `keywords`, `cnb_repo` and `edit_mode` (`worktree`, the default, or `direct`) are optional. `keywords` help Zeno tell repositories apart: use project names and aliases, not everyday words.
+- `about` says in one line what the repository is for; Zeno picks a repository by it. The nightly memory run writes it, and also registers repositories you worked in (through Zeno, or with your own commits in the last 30 days next to registered repositories of the same remote owner). A line you change or clear and a repository you remove stay that way; `state/repo_learning.json` remembers them. `dreaming.mode` other than `propose` in `config/memory.json` turns this off.
 - `verify` is the repository's coding-loop policy ([coding-loop.md](coding-loop.md)). It holds commands that run on this machine, so it can only be edited in the file: the console shows that it is set, keeps it on every save and refuses to change it.
 - A file that cannot be read is an error everywhere, never "no repositories": strict ownership would be lost. The console then shows the error and refuses to save the list.
 - Its predecessor `config/projects.yaml` is no longer read; `zeno-server` converts it once at start. See [MIGRATING.md](MIGRATING.md).

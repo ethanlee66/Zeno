@@ -14,6 +14,7 @@ import {
   isSnoozed,
   phaseOf,
   type Link,
+  type MergeHint,
   type Todo,
 } from "../../logic/todos.ts";
 import { SwipeRow, type RowSwipe } from "../../SwipeRow";
@@ -32,12 +33,30 @@ export function toggle(todos: TodoStore, todo: Todo, at: string): Promise<boolea
   return todos.change(todo, closed ? RESTORE : COMPLETE, at, closed ? "restored" : "done");
 }
 
-function Meta({ data, todo, link, now }: { data: Snapshot | null; todo: Todo; link: Link | undefined; now: number }) {
-  const failed = link && phaseOf(todo, link) === "finished" && hasFailed(link);
+function Meta({
+  data,
+  todo,
+  link,
+  mergeHint,
+  now,
+  hideWorkspace,
+}: {
+  data: Snapshot | null;
+  todo: Todo;
+  link: Link | undefined;
+  mergeHint?: MergeHint;
+  now: number;
+  hideWorkspace?: boolean;
+}) {
+  const closed = isClosed(todo);
+  const taskLink = link?.taskId ? link : undefined;
+  const failed = taskLink && phaseOf(todo, taskLink) === "finished" && hasFailed(taskLink);
+  const hasDraft = !closed && (link?.openDraftCount ?? 0) > 0;
+  const merged = !closed && mergeHint?.allMerged === true;
   return (
     <View style={styles.wrap}>
-      <PriorityMark todo={todo} />
-      {todo.isNew && !todo.done && (
+      {!closed && <PriorityMark todo={todo} />}
+      {todo.isNew && !closed && (
         <Txt size="small" medium tone="brandInk">
           {t.todos.isNew}
         </Txt>
@@ -47,9 +66,14 @@ function Meta({ data, todo, link, now }: { data: Snapshot | null; todo: Todo; li
           {t.todos.rejected}
         </Txt>
       )}
-      {todo.awaiting && (
-        <Txt size="small" medium tone="brandInk">
-          {t.todos.confirm}
+      {hasDraft && (
+        <Txt size="small" medium tone="amber">
+          {t.todos.draftReady}
+        </Txt>
+      )}
+      {merged && (
+        <Txt size="small" medium tone="live">
+          {t.todos.merged}
         </Txt>
       )}
       {failed && (
@@ -59,7 +83,7 @@ function Meta({ data, todo, link, now }: { data: Snapshot | null; todo: Todo; li
       )}
       {isSnoozed(todo, now) && <SnoozeText todo={todo} now={now} />}
       <DueText todo={todo} now={now} />
-      {data && <WorkspaceTag data={data} id={todo.domain} />}
+      {data && !hideWorkspace && <WorkspaceTag data={data} id={todo.domain} />}
     </View>
   );
 }
@@ -70,9 +94,11 @@ export interface TodoRowProps {
   canSend: boolean;
   todo: Todo;
   link: Link | undefined;
+  mergeHint?: MergeHint;
   now: number;
   /** Where to say that it was completed. */
   at: string;
+  hideWorkspace?: boolean;
   selected: boolean;
   first: boolean;
   last: boolean;
@@ -89,8 +115,10 @@ export const TodoRow = memo(function TodoRow({
   canSend,
   todo,
   link,
+  mergeHint,
   now,
   at,
+  hideWorkspace,
   selected,
   first,
   last,
@@ -140,12 +168,12 @@ export const TodoRow = memo(function TodoRow({
             ]}
           >
             <View style={styles.itemBody}>
-              <Txt lines={3} tone={checked ? "inkMuted" : "ink"} style={ticked && !closed && local.struck}>
+              <Txt lines={3} tone={checked ? "inkMuted" : "ink"} style={(closed || (ticked && !closed)) && local.struck}>
                 {text || t.common.untitled}
               </Txt>
-              <Meta data={data} todo={todo} link={link} now={now} />
+              <Meta data={data} todo={todo} link={link} mergeHint={mergeHint} now={now} hideWorkspace={hideWorkspace} />
             </View>
-            {phaseOf(todo, link) === "running" && <Spinner />}
+            {link?.taskId && phaseOf(todo, link) === "running" && <Spinner />}
           </View>
         </View>
       )}

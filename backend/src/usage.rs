@@ -1,11 +1,11 @@
 //! Token usage accounting for every LLM call (Fast Brain HTTP + local CLI engines).
 //! Normalizes provider payloads to uncached input/output/cache counts; `state/usage/YYYY-MM-DD.jsonl`
 //! stores only ids, labels and counts — never prompt or response text.
-use crate::util;
+use crate::{perf_cache::{self, FileStamp}, util};
 use chrono::{DateTime, Duration, Local, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet, HashSet}, fs, path::{Path, PathBuf}, sync::{LazyLock, Mutex}};
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, fs, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex}};
 
 pub const KEEP_DAYS: u32 = 90;
 
@@ -39,7 +39,6 @@ impl TokenUsage {
     }
 
     pub fn is_known(&self) -> bool { self.metered || self.cost_usd.is_some() }
-    pub fn prompt_total(&self) -> u64 { self.input_tokens + self.cache_read_tokens + self.cache_write_tokens }
 
     pub fn delta_from(&self, prev: &TokenUsage) -> TokenUsage {
         if !prev.metered || self.input_tokens < prev.input_tokens || self.output_tokens < prev.output_tokens {
@@ -174,40 +173,129 @@ pub fn record(root: &Path, row: UsageRow) {
     prune(root, today);
 }
 
-fn visit_ledger(
-    root: &Path, files: &[(Option<String>, String)], in_range: Option<&HashSet<&str>>,
-    mut f: impl FnMut(String, Value, TokenUsage),
-) {
-    for (fixed, day) in files {
-        for r in util::jsonl(&ledger_dir(root).join(format!("{day}.jsonl"))) {
-            let bucket = match fixed {
-                Some(b) => b.clone(),
-                None => {
-                    let Some(at) = r["at"].as_str().and_then(|a| DateTime::parse_from_rfc3339(a).ok()) else { continue; };
-                    at.with_timezone(&Local).format("%Y-%m-%dT%H").to_string()
-                }
-            };
-            if in_range.is_some_and(|set| !set.contains(bucket.as_str())) { continue; }
-            let mut u: TokenUsage = serde_json::from_value(r.clone()).unwrap_or_default();
-            u.calls = u.calls.max(1);
-            f(bucket, r, u);
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct LedgerLine {
+    at: Option<String>,
+    kind: Option<Value>,
+    domain: Option<Value>,
+    session: Option<String>,
+    event_id: Option<String>,
+    engine: Option<Value>,
+    provider: Option<Value>,
+    model: Option<Value>,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+    cost_usd: Option<f64>,
+    metered: bool,
+    calls: u32,
+}
+
+fn opt_val_str(v: &Option<Value>) -> String {
+    v.as_ref().map_or_else(String::new, util::s)
+}
+
+#[derive(Clone)]
+struct DaySummaryRow {
+    kind: String, domain: String, engine: String, provider: String, model: String,
+    hour_bucket: Option<String>,
+    usage: TokenUsage,
+    unmetered_calls: u64,
+    sessions: Vec<String>,
+}
+
+struct CachedDayLedger {
+    daily: Vec<DaySummaryRow>,
+    hourly: Vec<DaySummaryRow>,
+}
+
+type UsageDayMap = HashMap<PathBuf, (FileStamp, Arc<CachedDayLedger>)>;
+static USAGE_DAY_CACHE: LazyLock<Mutex<UsageDayMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn load_day_cached(path: &Path) -> Option<Arc<CachedDayLedger>> {
+    let before = perf_cache::file_stamp(path)?;
+    if let Ok(cache) = USAGE_DAY_CACHE.lock()
+        && let Some((st, val)) = cache.get(path)
+        && *st == before
+    {
+        return Some(Arc::clone(val));
+    }
+    let text = util::read_text(path).ok()?;
+    let mut daily_map: BTreeMap<[String; 5], BreakdownAcc> = BTreeMap::new();
+    let mut hourly_map: BTreeMap<[String; 6], BreakdownAcc> = BTreeMap::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.starts_with('{') { continue; }
+        let Ok(row) = serde_json::from_str::<LedgerLine>(trimmed) else { continue; };
+        let u = TokenUsage {
+            input_tokens: row.input_tokens,
+            output_tokens: row.output_tokens,
+            cache_read_tokens: row.cache_read_tokens,
+            cache_write_tokens: row.cache_write_tokens,
+            cost_usd: row.cost_usd,
+            metered: row.metered,
+            calls: row.calls.max(1),
+        };
+        let (kind, domain, engine, provider, model) = (
+            opt_val_str(&row.kind), opt_val_str(&row.domain),
+            opt_val_str(&row.engine), opt_val_str(&row.provider), opt_val_str(&row.model),
+        );
+        let sid = row.session.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            .or_else(|| row.event_id.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+        {
+            let acc = daily_map.entry([kind.clone(), domain.clone(), engine.clone(), provider.clone(), model.clone()]).or_default();
+            if !u.metered { acc.unmetered_calls += u.calls as u64; }
+            acc.usage.add(&u);
+            if let Some(id) = sid { acc.sessions.insert(id.into()); }
+        }
+        if let Some(at) = row.at.as_deref().and_then(|a| DateTime::parse_from_rfc3339(a).ok()) {
+            let hb = at.with_timezone(&Local).format("%Y-%m-%dT%H").to_string();
+            let acc = hourly_map.entry([hb, kind, domain, engine, provider, model]).or_default();
+            if !u.metered { acc.unmetered_calls += u.calls as u64; }
+            acc.usage.add(&u);
+            if let Some(id) = sid { acc.sessions.insert(id.into()); }
         }
     }
+    let ledger = Arc::new(CachedDayLedger {
+        daily: daily_map.into_iter().map(|([kind, domain, engine, provider, model], acc)| DaySummaryRow {
+            kind, domain, engine, provider, model, hour_bucket: None,
+            usage: acc.usage, unmetered_calls: acc.unmetered_calls,
+            sessions: acc.sessions.into_iter().collect(),
+        }).collect(),
+        hourly: hourly_map.into_iter().map(|([hb, kind, domain, engine, provider, model], acc)| DaySummaryRow {
+            kind, domain, engine, provider, model, hour_bucket: Some(hb),
+            usage: acc.usage, unmetered_calls: acc.unmetered_calls,
+            sessions: acc.sessions.into_iter().collect(),
+        }).collect(),
+    });
+    if perf_cache::file_stamp(path) == Some(before)
+        && let Ok(mut cache) = USAGE_DAY_CACHE.lock()
+    {
+        if cache.len() > 256 { cache.clear(); }
+        cache.insert(path.to_path_buf(), (before, Arc::clone(&ledger)));
+    }
+    Some(ledger)
 }
 
 pub fn summary(root: &Path, days: u32) -> Value { summary_at(root, days, Local::now().date_naive()) }
 
 fn summary_at(root: &Path, days: u32, today: NaiveDate) -> Value {
     let days = days.clamp(1, KEEP_DAYS);
-    let files: Vec<_> = (0..days).rev().map(|b| { let d = day_str(today - Duration::days(b as i64)); (Some(d.clone()), d) }).collect();
     let (mut totals, mut unmetered) = (TokenUsage::default(), 0u64);
     let mut groups: BTreeMap<[String; 5], (TokenUsage, u64)> = BTreeMap::new();
-    visit_ledger(root, &files, None, |day, r, u| {
-        let e = groups.entry([day, util::s(&r["kind"]), util::s(&r["engine"]), util::s(&r["provider"]), util::s(&r["model"])]).or_default();
-        if !u.metered { unmetered += u.calls as u64; e.1 += u.calls as u64; }
-        totals.add(&u);
-        e.0.add(&u);
-    });
+    for back in (0..days).rev() {
+        let day = day_str(today - Duration::days(back as i64));
+        let Some(ledger) = load_day_cached(&ledger_dir(root).join(format!("{day}.jsonl"))) else { continue; };
+        for r in &ledger.daily {
+            let e = groups.entry([day.clone(), r.kind.clone(), r.engine.clone(), r.provider.clone(), r.model.clone()]).or_default();
+            unmetered += r.unmetered_calls;
+            e.1 += r.unmetered_calls;
+            totals.add(&r.usage);
+            e.0.add(&r.usage);
+        }
+    }
     let rows: Vec<Value> = groups.into_iter().map(|([date, kind, engine, provider, model], (u, unmetered_calls))| json!({
         "date": date, "kind": kind, "engine": engine, "provider": provider, "model": model, "usage": u, "unmetered_calls": unmetered_calls,
     })).collect();
@@ -239,12 +327,21 @@ fn breakdown_at(root: &Path, range: &str, now: DateTime<Local>) -> Value {
     }
     let in_range: HashSet<&str> = buckets.iter().map(String::as_str).collect();
     let mut groups: BTreeMap<[String; 6], BreakdownAcc> = BTreeMap::new();
-    visit_ledger(root, &files, Some(&in_range), |bucket, r, u| {
-        let acc = groups.entry([bucket, util::s(&r["kind"]), util::s(&r["domain"]), util::s(&r["engine"]), util::s(&r["provider"]), util::s(&r["model"])]).or_default();
-        if !u.metered { acc.unmetered_calls += u.calls as u64; }
-        acc.usage.add(&u);
-        if let Some(sid) = util::first_str(&r, &["session", "event_id"]) { acc.sessions.insert(sid.into()); }
-    });
+    for (fixed, day) in &files {
+        let Some(ledger) = load_day_cached(&ledger_dir(root).join(format!("{day}.jsonl"))) else { continue; };
+        let src = if fixed.is_some() { &ledger.daily } else { &ledger.hourly };
+        for r in src {
+            let bucket = match fixed {
+                Some(b) => b.as_str(),
+                None => match r.hour_bucket.as_deref() { Some(hb) => hb, None => continue },
+            };
+            if !in_range.contains(bucket) { continue; }
+            let acc = groups.entry([bucket.to_string(), r.kind.clone(), r.domain.clone(), r.engine.clone(), r.provider.clone(), r.model.clone()]).or_default();
+            acc.unmetered_calls += r.unmetered_calls;
+            acc.usage.add(&r.usage);
+            acc.sessions.extend(r.sessions.iter().cloned());
+        }
+    }
     let rows: Vec<Value> = groups.into_iter().map(|([bucket, kind, domain, engine, provider, model], acc)| {
         let u = acc.usage;
         json!({
@@ -276,7 +373,7 @@ mod tests {
         let ds = TokenUsage::from_openai(&json!({"prompt_tokens":10,"completion_tokens":1,"prompt_cache_hit_tokens":30}));
         assert_eq!((ds.input_tokens, ds.cache_read_tokens, TokenUsage::from_openai(&Value::Null).metered), (0, 30, false));
         let a = TokenUsage::from_anthropic(&json!({"input_tokens":5,"output_tokens":7,"cache_read_input_tokens":11,"cache_creation_input_tokens":13}));
-        assert_eq!((a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens, a.prompt_total()), (5, 7, 11, 13, 29));
+        assert_eq!((a.input_tokens, a.output_tokens, a.cache_read_tokens, a.cache_write_tokens), (5, 7, 11, 13));
         let g = TokenUsage::from_gemini(&json!({"promptTokenCount":50,"cachedContentTokenCount":20,"toolUsePromptTokenCount":3,"candidatesTokenCount":8,"thoughtsTokenCount":4}));
         assert_eq!((g.input_tokens, g.cache_read_tokens, g.output_tokens), (33, 20, 12));
         let c = TokenUsage::from_codex_stdout("{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"cached_input_tokens\":4,\"output_tokens\":2}}\n{\"type\":\"item.completed\",\"item\":{\"text\":\"x\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":100,\"cached_input_tokens\":40,\"output_tokens\":9}}\n");

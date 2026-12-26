@@ -2,7 +2,7 @@
 use super::{BrainConfig, providers};
 use crate::{
     events::{self, array, date, message_domain, object}, external_refs::{ExternalTracker, SnapshotItem, collector_doc, snapshot_items}, i18n::{self, Locale},
-    mcp::binding::BoundRun, overview, projects, prompts, proposals, signals::Signals, sources::{self, Collector},
+    overview, prompts, proposals, signals::Signals, sources::{self, Collector},
     todos::{self, Todo, Todos}, triage_ledger, usage::TokenUsage, util::{self, Lock, Result, s},
 };
 use chrono::{Duration, Local};
@@ -154,7 +154,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for FlexVec<T> {
 #[derive(Deserialize, Default)] #[serde(default)]
 struct AddAction {
     title: Str, sec: Str, prio: Str, due: Str, msg: Value, detail: Str,
-    ext: Value, session_repo: Str, session_summary: Str, session_reason: Str, session_acceptance: Value,
+    ext: Value,
 }
 #[derive(Deserialize, Default)] #[serde(default)]
 struct UpdateAction { id: Str, note: Str, msg: Value, due: Str, sec: Str, reopen: FlexBool, ext: Value }
@@ -306,7 +306,7 @@ fn compact_recent_completed_for_messages(all_todos: &[Todo], msgs: &[IndexedMsg]
 }
 
 /// Prompt knobs beyond the batch. Live triage: `memory` = the injected block, `live_hints`, real today. Offline replay:
-/// an explicit block (`None` / empty = none), no live hints (today's feedback / decisions / task-session repos would leak later
+/// an explicit block (`None` / empty = none), no live hints (today's feedback / decisions would leak later
 /// outcomes), and the batch's own day as "today".
 struct PromptOpts<'a> { memory: Option<&'a str>, live_hints: bool, today: Option<&'a str> }
 
@@ -329,11 +329,6 @@ fn build_domain_prompt(
         if fb["has_hints"] == true { out.push_str(&tr("triage.feedback", &[("hints", &trunc_chars(&fb.to_string(), 320))])); }
         let decs = if live_hints { compact_decisions_for_domain(root, domain) } else { vec![] };
         if !decs.is_empty() { out.push_str(&tr("triage.decisions", &[("items", &decs.join(" ; "))])); }
-        if live_hints && crate::auto_mode::load(root).is_auto(domain) && proposals::auto_session_enabled_domain(root, domain).is_some() {
-            let names: Vec<String> = projects::list_for_domain(root, domain).unwrap_or_default().into_iter().filter(|r| r.exists).take(10).map(|r| projects::compact_repo_line(loc, &r)).collect();
-            let listed = if names.is_empty() { p("triage.no_repos").to_string() } else { names.join(" ; ") };
-            out.push_str(&tr("triage.session", &[("repos", &listed)]));
-        }
     } else {
         out.push_str(&tr("triage.resumed", &[("domain", domain), ("today", &today)]));
     }
@@ -377,7 +372,7 @@ fn build_domain_prompt(
 
 /// Single-domain triage prompt for an offline replay of a past batch (`memory-eval`): the live rules and output schema,
 /// `memory` as the `[域记忆]` block (`None` = no memory), `day` (the batch's own date) as today, messages indexed `#1..`
-/// in the given order, no open todos and none of today's feedback / decision / task-session hints (they would leak later outcomes).
+/// in the given order, no open todos and none of today's feedback / decision hints (they would leak later outcomes).
 pub fn replay_prompt(root: &Path, domain: &str, domain_label: &str, day: &str, msgs: &[crate::memory::eval::FixtureMsg], memory: Option<&str>) -> String {
     let batch: Vec<IndexedMsg> = msgs.iter().enumerate().map(|(i, m)| IndexedMsg {
         index: i + 1, id: m.eid.clone(), channel: if m.eid.starts_with("om_") { "飞书" } else if m.eid.starts_with("mail:") { MAIL_CHANNEL } else { "微信" }.into(),
@@ -555,7 +550,6 @@ pub fn run_domain_triage(
     let actions: TriageActions = serde_json::from_value(actions_val).unwrap_or_default();
 
     let (mut added_titles, mut closed_titles, mut updated_count) = (vec![], vec![], 0usize);
-    let bound_run = BoundRun { domain: dom_id.clone(), permission_mode: cfg.permission_mode.clone(), run_token: None, triage_event: Some(event_id.into()) };
 
     let loc = crate::runtime::locale(root);
     for item in &*actions.adds {
@@ -604,15 +598,6 @@ pub fn run_domain_triage(
         })) {
             if added["ok"] == true && added["already_exists"] != true {
                 added_titles.push(title);
-                let (new_id, ses_sum) = (s(&added["todo"]["id"]), item.session_summary.trim());
-                if !new_id.is_empty() && !ses_sum.is_empty() && crate::auto_mode::load(root).is_auto(&dom_id) && proposals::auto_session_enabled_domain(root, &dom_id).is_some() {
-                    let _ = proposals::propose_auto_session(root, Some(&bound_run), proposals::AutoProposeInput {
-                        domain: dom_id.clone(), todo_id: new_id, repo: item.session_repo.trim().into(),
-                        summary: ses_sum.into(), reason: item.session_reason.trim().into(),
-                        acceptance: crate::task_session::clean_acceptance(&item.session_acceptance),
-                        source_ids: if mid.is_empty() { vec![] } else { vec![mid] }, run_token: String::new(),
-                    });
-                }
             }
         }
     }
@@ -645,7 +630,6 @@ pub fn run_domain_triage(
             if done_res["ok"] == true {
                 let title = s(&done_res["todo"]["text"]);
                 closed_titles.push(if title.is_empty() { id.into() } else { title });
-                let _ = proposals::expire_pending_auto_proposals_for_todo(root, &dom_id, id, "关联待办已闭环，自动起草卡片已自动关闭");
             }
         }
     }
@@ -1015,16 +999,6 @@ mod tests {
     }
 
     #[test]
-    fn triage_adds_carry_the_acceptance_checklist() {
-        let acts: TriageActions = serde_json::from_value(json!({"adds": [
-            {"title": "调研", "session_summary": "比较两家", "session_acceptance": ["- 至少比较两家", "", "给出推荐"]},
-            {"title": "旧格式", "session_summary": "x", "session_acceptance": "一条\n两条"},
-        ]})).unwrap();
-        assert_eq!(crate::task_session::clean_acceptance(&acts.adds[0].session_acceptance), ["至少比较两家", "给出推荐"]);
-        assert_eq!(crate::task_session::clean_acceptance(&acts.adds[1].session_acceptance), ["一条", "两条"]);
-    }
-
-    #[test]
     fn zh_prompt_snapshots() {
         use crate::prompts::{assert_zh_snapshot as snap, snapshot_root};
         let tmp = snapshot_root();
@@ -1053,11 +1027,6 @@ mod tests {
         snap("triage_domain_full", &build_domain_prompt(r, "work", "工作", &open, &open, &sessions, &closed, &batch, false, &opts), Some(r));
         snap("triage_domain_resumed", &build_domain_prompt(r, "work", "工作", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], true, &opts), Some(r));
         snap("triage_domain_mail_only", &build_domain_prompt(r, "work", "工作", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch[2..3], false, &opts), Some(r));
-        util::write_json(&r.join("config/events.json"), &json!({
-            "auto_session_proposals": {"enabled": true, "domains": ["work"]},
-            "coding_loop": {"auto_mode": {"domains": {"work": "auto"}}},
-        })).unwrap();
-        crate::testkit::set_external_runner(r, "fake", "fake-runner.sh", "#!/bin/sh\nexit 0\n");
         util::write_json(&r.join("state/decisions.json"), &json!({date(): {"wx3:9": {"decision": "rejected", "title": "周报自动发群", "domain": "work"}}})).unwrap();
         let live = PromptOpts { memory: None, live_hints: true, today: Some("2026-12-05") };
         snap("triage_domain_live_hints", &build_domain_prompt(r, "work", "工作", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &batch[..1], false, &live), Some(r));

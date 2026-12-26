@@ -85,31 +85,15 @@ pub fn list(root: &Path, domain: Option<&str>, todo_id: Option<&str>) -> Result<
             return Ok(json!({"ok": true, "domain": domains[0], "todo_id": tid, "artifact": read_doc(root, &domains[0], tid)?}));
         }
     }
-    let mut items: Vec<ArtifactDoc> = domains.into_iter()
-        .flat_map(|dom| util::load_json_dir::<ArtifactDoc>(&root.join("state/artifacts").join(dom)))
-        .filter(|d| todo_filter.is_none_or(|t| t == d.todo_id))
-        .collect();
+    let mut items: Vec<ArtifactDoc> = if let Some(tid) = todo_filter {
+        domains.into_iter().filter_map(|dom| read_doc(root, &dom, tid).ok().flatten()).collect()
+    } else {
+        domains.into_iter()
+            .flat_map(|dom| util::load_json_dir::<ArtifactDoc>(&root.join("state/artifacts").join(dom)))
+            .collect()
+    };
     items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(json!({"ok": true, "artifacts": items}))
-}
-
-pub fn summary_map(root: &Path) -> Result<Value> {
-    let reg = Todos::new(root).registry()?;
-    let mut map = json!({});
-    for d in &reg.domains {
-        let mut dom_map = json!({});
-        for doc in util::load_json_dir::<ArtifactDoc>(&root.join("state/artifacts").join(&d.id)) {
-            let latest = doc.runs.last();
-            dom_map[&doc.todo_id] = json!({
-                "status": doc.status, "updated_at": doc.updated_at, "runs_count": doc.runs.len(),
-                "latest_title": latest.map_or("", |r| r.title.as_str()),
-                "latest_kind": latest.map_or("", |r| r.kind.as_str()),
-                "last_error": doc.last_error,
-            });
-        }
-        map[&d.id] = dom_map;
-    }
-    Ok(map)
 }
 
 pub fn attach(
@@ -158,7 +142,7 @@ mod tests {
         let tid = s(&Todos::new(root.path()).add("personal", "active", "P1", "**Draft reply**", &json!({})).unwrap()["todo"]["id"]);
         let attached = attach(root.path(), "personal", &tid, "checklist", "排查清单", "- 第一步确认时间。\n- 第二步核对依赖。", "test-agent").unwrap();
         assert_eq!(attached["ok"], true);
-        assert_eq!(summary_map(root.path()).unwrap()["personal"][&tid]["runs_count"], 1);
+        assert_eq!(get(root.path(), "personal", &tid).unwrap().unwrap().runs.len(), 1);
         assert!(get(root.path(), "work", &tid).ok().flatten().is_none());
     }
 }

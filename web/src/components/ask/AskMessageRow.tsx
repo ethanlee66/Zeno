@@ -1,42 +1,36 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import {
-  BookMarked, ChevronDown, CircleAlert, CircleCheck, CornerDownRight, Layers, LoaderCircle, Share, Timer, Wrench,
+  BookMarked, CircleAlert, CornerDownRight, Layers, LoaderCircle, Share, Timer, Wrench,
   type LucideIcon,
 } from "lucide-react";
 import { tr, useT } from "../../i18n";
 import { formatCompact, formatDuration, formatNumber } from "../../i18n/format";
 import type {
-  ActionProposal, ChatPermissionDecision, ChatPermissionMode, DomainId, Draft,
-  TaskGroupView, TokenUsage,
+  ChatPermissionDecision, ChatPermissionMode, Draft, TokenUsage,
 } from "../../types";
 import { cn } from "../../utils/cn";
 import { formatStamp, useCopyFeedback } from "../../utils/common";
 import { EASE_OUT } from "../../utils/motion";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { MarkdownBody } from "../MarkdownBody";
-import { SessionApprovalCard } from "../SessionApprovalCard";
-import {
-  Badge, Button, Checkbox, Collapsible, CopyIcon, Popover, PopoverContent, PopoverTrigger, Select, Tooltip,
-  type SelectOption,
-} from "../ui";
+import { Badge, Checkbox, CopyIcon, Tooltip } from "../ui";
 import { ZenoLogo } from "../ZenoLogo";
 import { HtmlViews } from "../html-view/HtmlViews";
 import { AgentProcessPanel } from "./AgentProcessPanel";
 import { BubbleFile, BubbleThumb } from "./AskComposerParts";
 import { imageAttachments } from "./chatAttachments";
-import { choiceReply, chosenOptionId, extractChoice } from "./choice";
-import { ChoiceCard, type ChoiceState } from "./ChoiceCard";
+import { extractChoice } from "./choice";
+import { ChoiceCard, choiceStateOf } from "./ChoiceCard";
 import { DraftCard } from "./DraftCard";
 import { formatChatPermissionMode } from "./engineDisplay";
 import { PermissionCard } from "./PermissionCard";
 import { steerCut } from "./ShareCards";
 import { eventKindLabel, isShareable } from "./ShareImage";
 import { extractConfiguredSources, SourceSetupCard } from "./SourceSetupCard";
-import type { SpawnCardTarget } from "./SpawnCardDrawer";
-import { SubagentGroup, SubagentReport } from "./SubagentGroup";
-import { TaskGroupCard } from "./TaskGroupCard";
-import type { AskMessage, AskSteer, HandoffResult } from "./useAskZeno";
+import { isDispatchItem, legacyRows } from "./legacyRows";
+import { OldTaskRows, SubagentGroup, SubagentReport } from "./SubagentGroup";
+import type { AskMessage, AskSteer } from "./useAskZeno";
 
 const formatRunMeta = (m: AskMessage) => [
   m.engine, m.model, m.chatPermissionMode && formatChatPermissionMode(m.chatPermissionMode),
@@ -98,26 +92,25 @@ function RunCost({ m }: { m: AskMessage }) {
   const totalIn = u ? u.input_tokens + u.cache_read_tokens + u.cache_write_tokens : 0;
   const steps = m.toolCalls?.length ?? 0;
   const duration = typeof m.durationSeconds === "number" && m.durationSeconds > 0 ? m.durationSeconds : undefined;
-  if (!totalIn && !steps && !duration) return null;
   const cachePct = totalIn && u ? Math.round((u.cache_read_tokens / totalIn) * 100) : 0;
   const heavy = totalIn >= HEAVY_TURN_TOKENS;
   const segs: { key: string; Icon: LucideIcon; text: string; sub?: string }[] = [
     ...(totalIn ? [{ key: "tok", Icon: Layers, text: fmtTok(totalIn), sub: cachePct >= 5 ? t.cache(cachePct) : undefined }] : []),
-    ...(steps ? [{ key: "steps", Icon: Wrench, text: t.steps(steps) }] : []),
-    ...(duration ? [{ key: "dur", Icon: Timer, text: fmtDur(duration) }] : []),
+    // With steps, the line above the answer already gives the time.
+    ...(duration && !steps ? [{ key: "dur", Icon: Timer, text: fmtDur(duration) }] : []),
   ];
+  if (!segs.length) return null;
   return (
     <Tooltip content={<RunCostDetail u={u} steps={steps} duration={duration} />} side="top">
       <span
         className={cn(
-          "inline-flex cursor-default items-center rounded-full border px-2 py-0.5 text-2xs leading-4 tabular-nums transition-colors",
-          heavy ? "border-amber-200/80 bg-amber-50 text-amber-700" : "border-line bg-inset text-ink-3 hover:text-ink-2",
+          "inline-flex cursor-default items-center gap-2 text-xs tabular-nums transition-colors",
+          heavy ? "text-amber-700" : "text-ink-3 hover:text-ink-2",
         )}
         aria-label={t.aria(segs.map((s) => [s.text, s.sub].filter(Boolean).join(" ")))}
       >
-        {segs.map(({ key, Icon, text, sub }, i) => (
+        {segs.map(({ key, Icon, text, sub }) => (
           <span key={key} className="inline-flex items-center gap-1">
-            {i > 0 && <span className={cn("mx-1.5 h-2.5 w-px", heavy ? "bg-amber-300/70" : "bg-line")} aria-hidden="true" />}
             <Icon className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
             <span>{text}</span>
             {sub && <span className="opacity-60">{sub}</span>}
@@ -234,17 +227,13 @@ function ReplyBody({ body, steers, running, onMsgId }: { body: string; steers?: 
 
 export interface MessageCtx {
   onMsgId?: (id: string) => void;
-  domLabel: (id?: string) => string | undefined;
   domainShort: (id: string) => string | undefined;
-  runPrompt: (prompt: string) => void;
   /** Puts an answer picked on a shown page into the message box. */
   draftReply: (text: string) => void;
   /** Sends the owner's message of the latest (failed) reply again. */
   retryLast: () => void;
   decidePermission: (requestId: string, decision: ChatPermissionDecision) => Promise<void>;
   updateDraft: (next: Draft) => void;
-  updateProposal: (next: ActionProposal) => void;
-  updateTaskGroup: (next: TaskGroupView) => void;
   stopBackgroundRun: (messageId: string, runSessionId: string) => Promise<void>;
   openBrainSettings: () => void;
   onToast: ToastFn;
@@ -253,104 +242,30 @@ export interface MessageCtx {
   startShare: (id: string) => void;
   saveToObsidian: (id: string, body: string) => void;
   openImage: (messageId: string, index: number) => void;
-  handoffToSession: (messageId: string, domain?: DomainId) => Promise<HandoffResult>;
+  handoffToSession: (messageId: string) => Promise<boolean>;
   sessionId: () => string | undefined;
-  openSpawnCard: (target: SpawnCardTarget) => void;
   syncSubagents: (sessionId: string, followupStarted: boolean) => void;
-  domainOptions: SelectOption<DomainId>[];
 }
 
-const renderProposals = (ctx: MessageCtx, compact: boolean, list: ActionProposal[], fallbackDom?: string, cls = "space-y-2 pt-1") =>
-  list.length > 0 && (
-    <div className={cls}>
-      {list.map((p) => (
-        <SessionApprovalCard
-          key={p.id} proposal={p} domainLabel={ctx.domLabel(p.domain) || fallbackDom} compact={compact} foldFinished
-          onUpdated={ctx.updateProposal} onCloned={ctx.updateProposal} onToast={ctx.onToast} onTodoChanged={ctx.onTodoChanged}
-          onFollowupSync={(started) => { const sid = ctx.sessionId(); if (sid) ctx.syncSubagents(sid, started); }}
-        />
-      ))}
-    </div>
-  );
-
-function QuickHandoffControl({ m, ctx }: { m: AskMessage; ctx: MessageCtx }) {
-  const tt = useT(), t = tt.ask.heavy;
-  const [open, setOpen] = useState(false);
-  const [domain, setDomain] = useState<DomainId>("");
+function HandoffButton({ m, ctx }: { m: AskMessage; ctx: MessageCtx }) {
+  const t = useT().ask.heavy;
   const [busy, setBusy] = useState(false);
-  // Single-space mode: the sole domain is the handoff target, so there is never a domain picker.
-  const soleDomain = ctx.domainOptions.length === 1 ? ctx.domainOptions[0].value : undefined;
-  const needsPick = !soleDomain && (!m.runDomain || m.runDomain === "all");
-
-  const submit = async (dom?: DomainId) => {
-    setBusy(true);
-    const res = await ctx.handoffToSession(m.id, dom);
-    setBusy(false);
-    if (res === "need_domain") setOpen(true);
-    else if (res === "ok") setOpen(false);
-  };
-
-  if (!needsPick) {
-    return (
-      <Tooltip content={t.handoffNowTip}>
-        <button
-          type="button" disabled={busy} onClick={() => void submit(m.runDomain && m.runDomain !== "all" ? undefined : soleDomain)}
-          className="inline-flex items-center gap-1 rounded-chip px-1.5 py-0.5 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink disabled:opacity-50"
-        >
-          {busy ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Wrench className="h-3 w-3" />}
-          <span>{t.handoffNow}</span>
-        </button>
-      </Tooltip>
-    );
-  }
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <Tooltip content={t.handoffNowTip} disabled={open}>
-        <PopoverTrigger asChild>
-          <button
-            type="button" disabled={busy}
-            className={cn("inline-flex items-center gap-1 rounded-chip px-1.5 py-0.5 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink disabled:opacity-50", open && "bg-hover-2 text-ink")}
-          >
-            <Wrench className="h-3 w-3" />
-            <span>{t.handoffNow}</span>
-          </button>
-        </PopoverTrigger>
-      </Tooltip>
-      <PopoverContent align="end" side="bottom" sideOffset={6} className="w-64 space-y-2.5 p-3">
-        <div className="text-xs font-medium text-stone-700">{t.pickDomain}</div>
-        <Select value={domain} onValueChange={setDomain} options={ctx.domainOptions} placeholder={t.selectDomain} aria-label={t.selectDomainAria} />
-        <div className="flex items-center justify-end gap-1.5">
-          <Button variant="ghost" size="xs" disabled={busy} onClick={() => setOpen(false)}>{tt.common.cancel}</Button>
-          <Button variant="primary" size="xs" disabled={!domain} loading={busy} onClick={() => void submit(domain)}>{t.handoff}</Button>
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-/** The group's card above already shows the result, so its "done" event is one line; the summary opens on click. */
-function GroupDoneLine({ goal, clock, content, compact, onMsgId }: { goal: string; clock: string; content: string; compact: boolean; onMsgId?: (id: string) => void }) {
-  const t = useT().ask.message;
-  const [open, setOpen] = useState(false);
-  return (
-    <div className={compact ? "pl-8" : "pl-10"}>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full min-w-0 items-center gap-2 text-left text-xs text-ink-3 transition hover:text-ink-2">
-        <CircleCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
-        <span className="min-w-0 truncate">{t.groupDone(goal)}</span>
-        <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 transition-transform", open && "rotate-180")} aria-hidden="true" />
-        <span className="ml-auto shrink-0 tabular-nums">{clock}</span>
+    <Tooltip content={t.handoffNowTip}>
+      <button
+        type="button" disabled={busy}
+        onClick={() => { setBusy(true); void ctx.handoffToSession(m.id).finally(() => setBusy(false)); }}
+        className="inline-flex items-center gap-1 rounded-chip px-1.5 py-0.5 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink disabled:opacity-50"
+      >
+        {busy ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Wrench className="h-3 w-3" />}
+        <span>{t.handoffNow}</span>
       </button>
-      <Collapsible open={open} mountOnFirstOpen>
-        <MarkdownBody markdown={content} onMessageId={onMsgId} className="pt-2 text-sm leading-relaxed text-ink-2" />
-      </Collapsible>
-    </div>
+    </Tooltip>
   );
 }
 
 export interface MessageItemProps {
-  m: AskMessage; latest: boolean; replyText: string | undefined; streaming: boolean; canRetry: boolean;
-  /** Goal of the task group a `task_group_done` event reports on, when this chat already shows its card. */
-  groupGoal?: string;
+  m: AskMessage; replyText: string | undefined; canRetry: boolean;
   isCompact: boolean; chatPermissionMode: ChatPermissionMode; ctx: MessageCtx;
   selecting: boolean; selected: boolean; staggerOrder: number;
 }
@@ -390,33 +305,25 @@ export const MessageItem = memo(function MessageItem({ selecting, selected, stag
   );
 });
 
-function MessageBody({ m, latest, replyText, streaming, canRetry, groupGoal, isCompact, chatPermissionMode, ctx }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
+function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ctx }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
   const tt = useT(), tc = tt.common, ta = tt.ask, t = ta.message;
   const isAsst = m.role === "assistant", running = m.status === "running";
   const parsed = useMemo(() => (isAsst ? extractChoice(m.content, running) : null), [isAsst, m.content, running]);
   const body = parsed?.body ?? m.content;
-  const choice = parsed?.choice ?? null;
-  const choiceState = useMemo<ChoiceState | null>(() => {
-    if (!choice) return null;
-    if (replyText === undefined) return { kind: "open" };
-    const id = chosenOptionId(replyText, choice);
-    return id ? { kind: "chosen", id } : { kind: "replied" };
-  }, [choice, replyText]);
+  const choices = parsed?.choices ?? [];
+  const oldRows = useMemo(() => legacyRows(m), [m]);
   const configuredSources = useMemo(() => (isAsst ? extractConfiguredSources(m.toolCalls, m.runDomain) : []), [isAsst, m.toolCalls, m.runDomain]);
   const eventShort = m.eventDomain ? ctx.domainShort(m.eventDomain) : undefined;
   const clock = formatStamp(m.at);
-  if (m.role === "system_event" && (m.proposals ?? []).length > 0) {
+  if (m.role === "system_event" && oldRows.length > 0) {
     return (
       <ZenoMessageRow compact={isCompact}>
         <div className="space-y-1">
-          {renderProposals(ctx, isCompact, m.proposals ?? [], ctx.domLabel(m.eventDomain), "space-y-2")}
+          <OldTaskRows rows={oldRows} />
           <div className="pr-1 text-right text-2xs tabular-nums text-stone-400">{clock}</div>
         </div>
       </ZenoMessageRow>
     );
-  }
-  if (m.role === "system_event" && groupGoal !== undefined) {
-    return <GroupDoneLine goal={groupGoal} clock={clock} content={m.content} compact={isCompact} onMsgId={ctx.onMsgId} />;
   }
   if (m.role === "system_event") {
     return (
@@ -435,7 +342,7 @@ function MessageBody({ m, latest, replyText, streaming, canRetry, groupGoal, isC
   if (m.role === "subagent_report") {
     return (
       <ZenoMessageRow compact={isCompact}>
-        <SubagentReport spawns={m.spawns ?? []} digest={m.content} clock={clock} hint={m.origin === "subagents" ? t.fromSubagents : null} runId={m.runId} onOpenCard={ctx.openSpawnCard} />
+        <SubagentReport spawns={m.spawns ?? []} digest={m.content} clock={clock} hint={m.origin === "subagents" ? t.fromSubagents : null} />
       </ZenoMessageRow>
     );
   }
@@ -478,10 +385,10 @@ function MessageBody({ m, latest, replyText, streaming, canRetry, groupGoal, isC
           hasError={m.status === "error"}
           durationSeconds={!running ? m.durationSeconds : undefined}
           startedAt={m.at}
-          headerExtra={running && !m.handedOff ? <QuickHandoffControl m={m} ctx={ctx} /> : undefined}
+          headerExtra={running && !m.handedOff ? <HandoffButton m={m} ctx={ctx} /> : undefined}
         />
-        {!!m.spawns?.length && (
-          <SubagentGroup spawns={m.spawns} runId={m.runId} sessionId={ctx.sessionId()} onOpenCard={ctx.openSpawnCard} onToast={ctx.onToast} onSync={ctx.syncSubagents} />
+        {m.spawns?.some(isDispatchItem) && (
+          <SubagentGroup spawns={m.spawns} runId={m.runId} sessionId={ctx.sessionId()} onSync={ctx.syncSubagents} />
         )}
         {!!m.permissions?.length && (
           <div className="space-y-2">{m.permissions.map((p) => <PermissionCard key={p.request_id} permission={p} onDecide={(id, d) => void ctx.decidePermission(id, d)} />)}</div>
@@ -493,9 +400,7 @@ function MessageBody({ m, latest, replyText, streaming, canRetry, groupGoal, isC
             {running && <span aria-hidden="true" className="bui-caret" />}
           </div>
         )}
-        {choice && choiceState && (
-          <ChoiceCard choice={choice} state={choiceState} clickable={latest && !streaming} compact={isCompact} foldAnswered onPick={(o) => { if (!streaming) ctx.runPrompt(choiceReply(o)); }} />
-        )}
+        {choices.map((c, i) => <ChoiceCard key={i} choice={c} state={choiceStateOf(choices, i, replyText)} compact={isCompact} fold />)}
         {configuredSources.length > 0 && (
           <div className="space-y-2 pt-1">
             {configuredSources.map((target) => (
@@ -503,14 +408,7 @@ function MessageBody({ m, latest, replyText, streaming, canRetry, groupGoal, isC
             ))}
           </div>
         )}
-        {renderProposals(ctx, isCompact, m.proposals ?? [], undefined, "space-y-2.5 pt-1")}
-        {!!m.taskGroups?.length && (
-          <div className="space-y-2.5 pt-1">
-            {m.taskGroups.map((v) => (
-              <TaskGroupCard key={v.group.id} view={v} domainLabel={ctx.domLabel(v.group.domain)} compact={isCompact} onUpdated={ctx.updateTaskGroup} onToast={ctx.onToast} onTodoChanged={ctx.onTodoChanged} />
-            ))}
-          </div>
-        )}
+        {oldRows.length > 0 && <OldTaskRows rows={oldRows} />}
         {!!m.drafts?.length && (
           <div className="space-y-2 pt-1">{m.drafts.map((d) => <DraftCard key={d.id} draft={d} onUpdated={ctx.updateDraft} onToast={ctx.onToast} />)}</div>
         )}

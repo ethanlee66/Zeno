@@ -46,8 +46,16 @@ export interface Entry {
   text: string;
   strong: boolean;
 }
+/** What happened later. `day` is `2026-12-24` or `12-24`, `time` the clock time if it is known. */
+export interface Update {
+  day: string;
+  time: string;
+  text: string;
+}
 export interface Details {
   entries: Entry[];
+  /** The newest first; they are written in the order they happen. */
+  updates: Update[];
   sources: string[];
   links: { label: string; url: string }[];
 }
@@ -99,6 +107,27 @@ function addUnique(list: string[], text: string): void {
   else if (key.length > bare(list[at] ?? "").length) list[at] = text;
 }
 
+const DATED =
+  /^(?:\*\*)?(更新|闭环|重开|工作台进展|Update|Workbench)\s*[（(]((?:20\d{2}-)?\d{1,2}-\d{1,2})(?:\s+(\d{1,2}:\d{2}))?[）)](?:\*\*)?\s*[：:]\s*(.+)$/is;
+const CLOCK = /^(\d{1,2}:\d{2})(?![\d:])\s*[，,：:·-]?\s*(?=\S)/;
+/** A line that starts with what it is and its day, e.g. `更新（2026-12-24）：10:41 已回复`. */
+function updateOf(line: string): Update | null {
+  const m = DATED.exec(line);
+  if (!m?.[1] || !m[2] || !m[4]) return null;
+  const clock = m[3] ? null : CLOCK.exec(m[4]);
+  const said = clock ? m[4].slice(clock[0].length) : m[4];
+  // Closing or opening again is news in itself; that something is an update shows from its place.
+  const text = /^(?:更新|Update)$/i.test(m[1]) ? said : `${m[1]}：${said}`;
+  return { day: m[2], time: m[3] ?? clock?.[1] ?? "", text };
+}
+
+/** Updates of one day under one date, in the order given. */
+export function byDay(updates: Update[]): { day: string; updates: Update[] }[] {
+  const days = new Map<string, Update[]>();
+  for (const u of updates) days.set(u.day, [...(days.get(u.day) ?? []), u]);
+  return [...days].map(([day, list]) => ({ day, updates: list }));
+}
+
 const HEAD = (names: string) => new RegExp(String.raw`^(?:\*\*)?(?:${names})(?:\*\*)?[：:](?:\*\*)?\s*`, "i");
 const SOURCE = HEAD("来源|Source");
 const BACKGROUND = HEAD("背景|Context|Background");
@@ -112,7 +141,7 @@ const LABELED = /^([^：:]{1,16})[：:]\s*`?(https:\/\/[^\s`'"<>）)]+)`?[；;�
 /** `hasTask`: leaves out Zeno's one-line note about the task, which has its own place on the screen. */
 export function details(lines: string[], hasTask: boolean): Details {
   const background: string[] = [];
-  const out: Details = { entries: [], sources: [], links: [] };
+  const out: Details = { entries: [], updates: [], sources: [], links: [] };
   for (const raw of lines) {
     const line = raw.replace(/^\s*(?:-\s*|[*•]\s+)/, "").trim();
     const link = LABELED.exec(line);
@@ -128,6 +157,10 @@ export function details(lines: string[], hasTask: boolean): Details {
     const body = text.replace(SOURCE, "").replace(BACKGROUND, "").trim();
     if (body) addUnique(SOURCE.test(text) ? out.sources : background, body);
   }
-  out.entries = background.flatMap(parts).map(entryOf);
+  for (const line of background) {
+    const update = updateOf(line);
+    if (update) out.updates.unshift(update);
+    else out.entries.push(...parts(line).map(entryOf));
+  }
   return out;
 }

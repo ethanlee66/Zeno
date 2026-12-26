@@ -1,5 +1,5 @@
 import type { DomainId, DomainScope, MergeHint, OverviewResponse, TodoItem } from "../types";
-import { tr } from "../i18n";
+import { getLocale, tr } from "../i18n";
 import { isWechatMessageId, WECHAT_ID_PREFIX } from "./messageIds";
 import { cleanUrl, stripMarkdownToPlain, stripMetaTokens } from "./richText";
 import { hasTag } from "./tags";
@@ -11,7 +11,7 @@ export const scopeDomains = (scope: DomainScope, domainIds: DomainId[]): DomainI
 
 export interface TodoEntity { kind: "todo"; key: string; todo: TodoItem; }
 /** The queue's groups in display order; every open to-do is in exactly one.
- *  `handoffRows`: full-auto deliveries waiting for confirmation + finished or failed agent turns (until closed,
+ *  `handoffRows`: finished or failed agent turns (until closed,
  *  snoozed, continued or moved back to to-dos). `runningRows`: an agent is working on it right now.
  *  `todoRows`: every other open to-do (former in-progress and up-next unified). */
 export interface QueueModel { handoffRows: TodoEntity[]; runningRows: TodoEntity[]; todoRows: TodoEntity[]; }
@@ -67,6 +67,14 @@ export const compareOpenTodos = (a: TodoItem, b: TodoItem, now: Date): number =>
 export const scopedTodos = (todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], tag: string | null = null): TodoItem[] =>
   scopeDomains(scope, domainIds).flatMap((d) => todos[d] ?? []).filter((t) => !tag || hasTag(t, tag));
 
+const ENTITIES = new WeakMap<TodoItem, TodoEntity>();
+/** The same object for the same to-do, so its row does not render again when the queue is rebuilt. */
+function toEntity(todo: TodoItem): TodoEntity {
+  let entity = ENTITIES.get(todo);
+  if (!entity) { entity = { kind: "todo", key: todoEntityKey(todo), todo }; ENTITIES.set(todo, entity); }
+  return entity;
+}
+
 export const queueRows = (q: QueueModel): TodoEntity[] => [...q.handoffRows, ...q.runningRows, ...q.todoRows];
 export const countQueueOpen = (q: QueueModel): number => queueRows(q).length;
 
@@ -79,18 +87,15 @@ export function buildQueue(
   tag: string | null = null,
 ): QueueModel {
   const matches = (t: TodoItem) => !attention || matchesAttention(t, attention, now);
-  const toEntity = (todo: TodoItem): TodoEntity => ({ kind: "todo", key: todoEntityKey(todo), todo });
   const scoped = scopedTodos(todos, scope, domainIds, tag).filter((t) => !t.done && !t.rejected && matches(t));
-  // Full-auto deliveries waiting for confirmation lead "Your turn", followed by finished/failed agent turns.
-  const awaiting = scoped.filter((t) => t.awaiting_confirmation).sort((a, b) => compareOpenTodos(a, b, now));
-  const open = scoped.filter((t) => !t.awaiting_confirmation && !isSnoozedNow(t, now)).sort((a, b) => compareOpenTodos(a, b, now));
+  const open = scoped.filter((t) => !isSnoozedNow(t, now)).sort((a, b) => compareOpenTodos(a, b, now));
   const workbenchOf = (t: TodoItem) => workbenches?.[t.domain]?.[t.id];
   const finishedAt = (t: TodoItem) => Date.parse(workbenchOf(t)?.finished_at ?? "") || 0;
   const inPhase = (phase: ReturnType<typeof agentPhase>) => open.filter((t) => agentPhase(t, workbenchOf(t)) === phase);
   // Newest first, and not by seen / unseen: opening a reply must not move its row.
   const finished = inPhase("finished").sort((a, b) => finishedAt(b) - finishedAt(a));
   return {
-    handoffRows: [...awaiting, ...finished].map(toEntity),
+    handoffRows: finished.map(toEntity),
     runningRows: inPhase("running").map(toEntity),
     todoRows: inPhase(null).map(toEntity),
   };
@@ -99,7 +104,7 @@ export function buildQueue(
 export const buildSnoozed = (todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], now: Date, tag: string | null = null): TodoEntity[] =>
   scopedTodos(todos, scope, domainIds, tag).filter((t) => isSnoozedNow(t, now))
     .sort((a, b) => (a.snooze || "").localeCompare(b.snooze || ""))
-    .map((todo) => ({ kind: "todo", key: todoEntityKey(todo), todo }));
+    .map(toEntity);
 
 export function buildDone(todos: TodosByDomain, scope: DomainScope, domainIds: DomainId[], sessionDone: Set<string>, now: Date, tag: string | null = null): TodoEntity[] {
   const iso = localDateStr(now);
@@ -111,7 +116,7 @@ export function buildDone(todos: TodosByDomain, scope: DomainScope, domainIds: D
   };
   return scopedTodos(todos, scope, domainIds, tag).filter((t) => t.done)
     .sort((a, b) => rank(a) - rank(b) || a.line - b.line)
-    .map((todo) => ({ kind: "todo", key: todoEntityKey(todo), todo }));
+    .map(toEntity);
 }
 
 export const cleanTodoTitle = (raw: string) => raw.trim().replace(/\*\*([^*]+?)[：:]\*\*[：:]?$/, "**$1**").replace(/[：:]\s*$/, ""); // i18n-ignore: parses AI-written todo markdown
@@ -135,7 +140,19 @@ function findTopLevelColonSplit(text: string): { prefix: string; body: string } 
   return null;
 }
 
+const ROW_DISPLAY_CACHE = new Map<string, { title: string; context: string }>();
+const ROW_DISPLAY_CACHE_MAX = 1000;
+
 export function parseRowDisplay(raw: string): { title: string; context: string } {
+  const cached = ROW_DISPLAY_CACHE.get(raw);
+  if (cached) return cached;
+  const result = computeRowDisplay(raw);
+  if (ROW_DISPLAY_CACHE.size >= ROW_DISPLAY_CACHE_MAX) ROW_DISPLAY_CACHE.clear();
+  ROW_DISPLAY_CACHE.set(raw, result);
+  return result;
+}
+
+function computeRowDisplay(raw: string): { title: string; context: string } {
   let plain = rowTitle(raw);
   let statusNote = "";
   const statusDetail = plain.match(/[（(]已批准进行中\s*[·•]\s*([^）)]+)[）)]\s*$/); // i18n-ignore: parses AI-written todo markdown
@@ -322,7 +339,19 @@ function extractSourceDate(rawSource: string, lines: string[]): string | undefin
   return undefined;
 }
 
+const CARD_SOURCE_CACHE = new WeakMap<string[], { locale: string; context: string; idsKey: string; result: CardSourceInfo }>();
+
 export function extractCardSource(lines: string[], sourceIds: string[], context = ""): CardSourceInfo {
+  const locale = getLocale();
+  const idsKey = sourceIds.length === 0 ? "" : sourceIds.length === 1 ? sourceIds[0] : sourceIds.join("\0");
+  const hit = CARD_SOURCE_CACHE.get(lines);
+  if (hit && hit.locale === locale && hit.context === context && hit.idsKey === idsKey) return hit.result;
+  const result = computeCardSource(lines, sourceIds, context);
+  CARD_SOURCE_CACHE.set(lines, { locale, context, idsKey, result });
+  return result;
+}
+
+function computeCardSource(lines: string[], sourceIds: string[], context = ""): CardSourceInfo {
   const ctxNorm = context.trim().toLowerCase();
   const covers = (label: string, peer = "") => Boolean(ctxNorm) && (label.toLowerCase().includes(ctxNorm) || (Boolean(peer) && ctxNorm.includes(peer.toLowerCase())));
   const rawSource = lines.map((l) => l.replace(/^\s*(?:-\s*|\*\s+)/, "").trim()).find((l) => SOURCE_RE.test(l))?.replace(SOURCE_RE, "").trim() ?? "";

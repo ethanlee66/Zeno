@@ -13,34 +13,17 @@
     "filehelper_todo_trigger": false,
     "self_aliases": ["alice", "Alice Zhang"]
   },
-  "auto_session_proposals": {
-    "_comment": "后台分拣对需要实际产出、在电脑上就能完成的事项（调研、分析、文档、整理数据、代码与排查）自动起草待审批的任务会话卡片（批准后才启动会话；代码类目标可为本机任意仓库/目录，含其他域仓库；非代码事项使用每张卡独立的会话目录，且必须附验收清单；预定、预约、出行与生活事务不起草；需已配置可用的任务执行器、local_cli + triage_safe，且仅单域分拣生效）。domains 为 [\"*\"]、空或缺省=自动模式：所有域自动启用；写具体域 id 列表=只对这些域启用。exclude_domains 两种模式都生效。不设每日上限，仅有固定的防失控保护（每域每天自动起草满 20 张即暂停当天并通知）；notify=桌面通知；expire_days=未审批卡片过期天数。详见 docs/design/task-sessions.md。",
-    "enabled": false,
-    "domains": ["*"],
-    "exclude_domains": [],
-    "notify": true,
-    "expire_days": 7
-  },
   "coding_loop": {
-    "_comment": "验证优先编码闭环（docs/design/coding-loop.md）。enabled=true 时任务会话结束后先静默进入验收（真实 worktree 快照 → 确定性门禁 → 证据化交付包，附会话自己的总结；不再有 AI 独立验收，会话停止前按验收清单自检），出结论后再推一条结构化卡片；false 时完全保持原有完工通知，仍可在控制台「质检与交付」手动运行验收。budget_minutes 为验证+自动返工的累计时间预算墙。失败或已取消的会话不做验收。自动返工（M3，四道熔断）只在 config/repos.json 对应仓库 verify.mode: \"active\" 时生效，其余仓库一律 advisory（只出报告 + 控制台一键发回会话返工）；先出方案（verify.require_design_first 或卡片勾选）见 M4。所有对外动作止步于草稿/本地分支。可选 repos：试点仓库绝对路径数组（缺省=全部仓库，[]=都不自动跑）。以上开关可在控制台「设置 → 编码闭环」编辑。",
-    "enabled": false,
-    "mode": "advisory",
-    "domains": ["*"],
-    "exclude_domains": [],
-    "max_concurrent": 1,
-    "max_fix_rounds": 2,
-    "budget_minutes": 25,
-    "gate_timeout_secs": 180,
-    "total_gate_timeout_secs": 420,
+    "_comment": "任务会话的设置（docs/design/task-sessions.md）。会话结束前按验收清单自检：代码任务运行 config/repos.json 里该仓库登记的 verify.gates；没有登记且 allow_auto_detect_gates=true 时，改用仓库里探测到的检查命令（scripts/check.sh、cargo test、package.json 的 typecheck / test）。auto_draft_reply=true：收割后自动写一份回复草稿。所有对外动作止步于草稿 / 本地分支。",
+    "queue": {
+      "_comment": "Ask Zeno 派活的上限。max_running：同时运行的任务会话数（1–10）；主人自己发起的也计入，但不排队。paused=true：不接新的派活，排队的先不启动，正在运行的不受影响。",
+      "max_running": 3,
+      "paused": false
+    },
     "allow_auto_detect_gates": true,
-    "notify_on_harvest": false,
     "auto_draft_reply": true,
     "general": {
-      "_comment": "任务会话（docs/design/task-sessions.md §3）：没有 Git 仓库的会话目录卡片的非代码验收。enabled=true 时收割后自动做确定性检查（缺少 DELIVERY.md、声称已执行对外动作即阻塞；否则就绪，以 DELIVERY.md 作为总结），关闭时仍可在卡片上手动运行；auto_rework=true 时不通过会自动发回原会话返工（默认只给出「发回返工」按钮）。domains / exclude_domains 与代码任务的域范围相互独立；max_input_mb / max_delivery_mb 为输入材料与交付归档的总大小上限（1–1024）。",
-      "enabled": false,
-      "domains": ["*"],
-      "exclude_domains": [],
-      "auto_rework": false,
+      "_comment": "max_input_mb / max_delivery_mb：任务会话的输入材料与交付归档的总大小上限（1–1024）。",
       "max_input_mb": 100,
       "max_delivery_mb": 200
     }

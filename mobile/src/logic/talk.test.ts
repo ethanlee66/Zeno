@@ -1,9 +1,9 @@
 /// <reference types="node" />
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Json } from "./model.ts";
+import { parseCard, type Json } from "./model.ts";
 import type { Reply } from "./results.ts";
-import { Talk, type SeenTalk, type TalkTask, type Unanswered } from "./talk.ts";
+import { Talk, scopeOf, type SeenTalk, type TalkTask, type Unanswered } from "./talk.ts";
 
 const tick = () => new Promise<void>((done) => setImmediate(done));
 const settle = async () => {
@@ -143,45 +143,92 @@ test("a to-do's message goes through the to-do and may wait in line", async () =
   const { computer, posts, log, talk } = setup();
   const queue = { items: [{ id: "qt_1", text: "and this" }], paused: false };
   computer.answers = [{ status: 200, body: { ok: true, mode: "queued", queue, proposal: null } }];
-  await talk.send(" and this ");
+  await talk.send(" and this ", null);
   assert.deepEqual(posts, [
     {
       path: "/api/sessions/send",
-      body: { domain: "work", todo_id: "t_1", proposal_id: "p_1", message: "and this" },
+      body: { domain: "work", todo_id: "t_1", message: "and this" },
       sendId: "id-1",
     },
   ]);
   assert.deepEqual([log.taken, talk.state.queue.items.length, talk.state.sent], [["and this"], 1, 1]);
   computer.answers = [{ status: 200, body: { ok: true, mode: "started", proposal: { id: "p_2" } } }];
-  await talk.send("go");
+  await talk.send("go", null);
   assert.deepEqual(log.cards, ["p_2"]);
 });
 
+test("a session is named by its to-do or, without one, by itself, never by both", () => {
+  assert.deepEqual(scopeOf({ domain: "work", id: "p_1", todoId: "t_1" }), { domain: "work", todo_id: "t_1" });
+  assert.deepEqual(scopeOf({ domain: "work", id: "p_1", todoId: null }), { domain: "work", proposal_id: "p_1" });
+});
+
 test("without a to-do, or when it is gone, the session gets the message itself", async () => {
+  const own = { domain: "work", proposal_id: "p_1", message: "more" };
   const alone = setup(null);
-  await alone.talk.send("more");
-  assert.deepEqual(alone.posts.map((p) => p.path), ["/api/proposals/session/followup"]);
+  const queue = { items: [{ id: "qt_1", text: "more" }] };
+  alone.computer.answers = [{ status: 200, body: { ok: true, mode: "queued", queue } }];
+  await alone.talk.send("more", null);
+  assert.deepEqual(alone.posts.map((p) => [p.path, p.body]), [["/api/sessions/send", own]]);
+  assert.equal(alone.talk.state.queue.items.length, 1);
+  await alone.talk.removeQueued("qt_1", false);
+  await alone.talk.resumeQueue();
+  assert.deepEqual(alone.posts.slice(1).map((p) => p.body), [
+    { domain: "work", proposal_id: "p_1", id: "qt_1" },
+    { domain: "work", proposal_id: "p_1" },
+  ]);
   const gone = setup();
   gone.computer.answers = [{ status: 404, body: {} }];
-  await gone.talk.send("more");
-  assert.deepEqual(gone.posts.map((p) => [p.path, p.sendId]), [
-    ["/api/sessions/send", "id-1"],
-    ["/api/proposals/session/followup", "id-1"],
+  await gone.talk.send("more", null);
+  assert.deepEqual(gone.posts.map((p) => [p.path, p.body, p.sendId]), [
+    ["/api/sessions/send", { domain: "work", todo_id: "t_1", message: "more" }, "id-1"],
+    ["/api/sessions/send", own, "id-1"],
   ]);
+  assert.match(gone.gets.at(-1) ?? "", /^\/api\/sessions\/queue\?domain=work&proposal_id=p_1$/);
   assert.deepEqual(gone.log.taken, ["more"]);
+});
+
+test("a chosen model goes out once; the session itself takes it only from its own program", async () => {
+  const card = parseCard({ id: "p_1", receipt: { runner_id: "claude", provider: "claude", model: "opus" } });
+  assert.ok(card?.engine);
+  const low = { ...card.engine, effortId: "effort", effort: "low" };
+  const { posts, computer, talk } = setup();
+  computer.answers = [{ status: 500, body: {} }];
+  talk.pickModel(low);
+  await talk.send("a", card);
+  assert.equal(talk.state.picked, low);
+  await talk.send("a", card);
+  assert.equal(talk.state.picked, undefined);
+  await talk.send("b", card);
+  assert.deepEqual(posts.map((p) => [p.body.runner_id, p.body.model_options]), [
+    ["claude", { effort: "low" }],
+    ["claude", { effort: "low" }],
+    [undefined, undefined],
+  ]);
+  talk.pickModel(null);
+  await talk.send("c", card);
+  talk.pickModel(null);
+  await talk.send("d", null);
+  assert.deepEqual(posts.slice(-2).map((p) => p.body.follow_default), [true, undefined]);
+
+  const alone = setup(null);
+  for (const pick of [low, { ...low, runnerId: "agy", provider: "agy" }]) {
+    alone.talk.pickModel(pick);
+    await alone.talk.send("a", card);
+  }
+  assert.deepEqual(alone.posts.map((p) => [p.body.provider, "runner_id" in p.body]), [["claude", false], [undefined, false]]);
 });
 
 test("no answer: the text stays and goes out again with the same id, also from a new screen", async () => {
   const { computer, posts, log, talk, make } = setup();
   computer.answers = [null, { status: 409, body: { ok: false, code: "already_sent" } }];
-  await talk.send("hello");
+  await talk.send("hello", null);
   assert.deepEqual([talk.state.notice, log.taken, log.given], ["unsure", [], ["hello"]]);
   talk.close();
   const again = make();
-  await again.send("hello");
+  await again.send("hello", null);
   assert.deepEqual(posts.map((p) => p.sendId), ["id-1", "id-1"]);
   assert.deepEqual([again.state.notice, log.taken], [null, ["hello"]]);
-  await again.send("hello");
+  await again.send("hello", null);
   assert.equal(posts.at(-1)?.sendId, "id-2");
 });
 
@@ -191,7 +238,7 @@ test("a message without an answer that did arrive leaves the input", async () =>
   computer.messages = [{ role: "user", turn: 1, text: "hello" }];
   talk.refresh();
   await settle();
-  await talk.send("hello");
+  await talk.send("hello", null);
   await settle();
   assert.equal(talk.state.notice, "unsure");
   computer.messages.push({ role: "user", turn: 2, text: "hello" });
@@ -210,9 +257,9 @@ test("a refusal keeps the text, says why, and is a new message next time", async
   for (const [answer, notice, detail] of cases) {
     const { computer, posts, log, talk } = setup();
     computer.answers = [answer];
-    await talk.send("x");
+    await talk.send("x", null);
     assert.deepEqual([talk.state.notice, talk.state.detail, log.taken, log.given], [notice, detail, [], ["x"]]);
-    await talk.send("x");
+    await talk.send("x", null);
     assert.deepEqual(posts.map((p) => p.sendId), ["id-1", "id-2"]);
   }
 });

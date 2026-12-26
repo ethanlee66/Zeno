@@ -1,6 +1,6 @@
 //! Local CLI provider catalog, binary discovery, command assembly, and structured output parsing.
 use super::{BrainConfig, ChatPermissionMode, scope_paths::{self, ScopePaths}};
-use crate::{events::redact, runtime, tool_args, usage::TokenUsage, util::{self, Result, s, expand}};
+use crate::{events::redact, runners::agy, runtime, tool_args, usage::TokenUsage, util::{self, Result, s, expand}};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::{Path, PathBuf}, time::{Duration, Instant}};
 
@@ -33,7 +33,7 @@ pub const CATALOG: &[ProviderSpec] = &[
         id: "agy", label: "Antigravity CLI", default_binary: "agy", supports_mcp_auto: true,
         description: "使用官方 agy stream-json 无头接口 + 会话级 --settings 权限隔离与工作区 MCP",
         models: &["", "gemini-4-hydrogen-medium", "gemini-4-neon-medium", "gemini-4-carbon-medium", "gemini-pro-orchestrator-neon", "claude-sonnet-5-5-medium"],
-        efforts: &["", "low", "medium", "high", "xhigh", "max"],
+        efforts: &["", "low", "medium", "high", "xhigh"],
         note: "需先交互式运行 agy 登录；Zeno 会自动写入工作区 .agents/mcp_config.json 并通过 --settings 限制权限",
     },
     ProviderSpec {
@@ -329,13 +329,15 @@ pub(super) fn cli_env(root: &Path) -> BTreeMap<String, String> {
 }
 
 fn probe_version(root: &Path, binary: &Path) -> String {
-    let extra = cli_env(root);
-    let out = runtime::run_with_env(
-        root, &[binary.to_string_lossy().into_owned(), "--version".into()],
-        2.5, Some(root), None, &extra, STRIPPED_ENV,
-    );
-    let raw = if !out.stdout.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
-    raw.lines().next().map(|l| l.trim().chars().take(80).collect()).unwrap_or_default()
+    crate::perf_cache::cli_version_cached(binary, || {
+        let extra = cli_env(root);
+        let out = runtime::run_with_env(
+            root, &[binary.to_string_lossy().into_owned(), "--version".into()],
+            2.5, Some(root), None, &extra, STRIPPED_ENV,
+        );
+        let raw = if !out.stdout.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+        raw.lines().next().map(|l| l.trim().chars().take(80).collect()).unwrap_or_default()
+    })
 }
 
 pub fn discover(root: &Path, cfg: &BrainConfig) -> Vec<Value> {
@@ -501,17 +503,13 @@ fn mcp_server_args(root: &Path, mcp_config: &Path) -> Vec<String> {
     if args.is_empty() { vec!["--root".into(), root.to_string_lossy().into_owned()] } else { args }
 }
 
-/// AGY accepts either a concrete model (with an effort suffix) or a model family plus `--effort`.
-pub(super) fn append_agy_model_args(args: &mut Vec<String>, model: &str, effort: &str) {
+/// AGY accepts either a concrete model (with an effort suffix) or a model family plus an `--effort` that model has.
+pub(crate) fn append_agy_model_args(args: &mut Vec<String>, root: &Path, binary: &Path, model: &str, effort: &str) {
     if model.is_empty() { return; }
-    let use_effort = !effort.is_empty() && !model.to_ascii_lowercase().contains("orchestrator");
-    let model = if use_effort {
-        model.rsplit_once('-')
-            .filter(|(base, suf)| !base.is_empty() && !suf.is_empty() && EFFORTS.contains(suf))
-            .map_or(model, |(base, _)| base)
-    } else { model };
-    args.extend(["--model".into(), model.into()]);
-    if use_effort { args.extend(["--effort".into(), effort.into()]); }
+    let (family, _) = agy::normalize_selection(model, "");
+    let effort = agy::launch_effort(root, binary, &family, effort);
+    if effort.is_empty() { args.extend(["--model".into(), model.into()]); }
+    else { args.extend(["--model".into(), family, "--effort".into(), effort]); }
 }
 
 // ---- sandboxed single shots (`brain::oneshot`) ----
@@ -556,25 +554,12 @@ pub fn sandbox_effort(provider: &str, effort: &str) -> String {
     match (provider, effort.trim()) { ("codex", "max") => "xhigh".into(), (_, e) => e.into() }
 }
 
-/// Whether `model` can be passed to `provider` (rejects another vendor's model names; agy accepts anything).
-pub fn model_fits_provider(provider: &str, model: &str) -> bool {
-    let m = model.trim().to_ascii_lowercase();
-    if m.is_empty() || provider == "agy" || spec(provider).is_some_and(|p| p.models.contains(&m.as_str())) { return true; }
-    let claude_like = ["claude", "sonnet", "opus", "haiku"].iter().any(|k| m.contains(k));
-    let openai_like = m.contains("gpt") || m.contains("codex") || (m.starts_with('o') && m[1..].starts_with(|c: char| c.is_ascii_digit()));
-    match provider {
-        "claude" => claude_like || !(openai_like || m.contains("gemini")),
-        "codex" => !claude_like && !m.contains("gemini"),
-        _ => true,
-    }
-}
-
 fn toml_key(name: &str) -> String {
     if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) { name.into() } else { toml_string(name) }
 }
 
 /// Argv / stdin for one sandboxed single shot (see `brain::oneshot` for the guarantees per provider × need).
-pub fn sandbox_args(provider: &str, cfg: &BrainConfig, need: &super::oneshot::Need, sp: &SandboxSpec) -> Result<SandboxInvocation> {
+pub fn sandbox_args(root: &Path, provider: &str, cfg: &BrainConfig, need: &super::oneshot::Need, sp: &SandboxSpec) -> Result<SandboxInvocation> {
     use super::oneshot::Need;
     let model = cfg.model.trim();
     let effort = sandbox_effort(provider, sp.effort);
@@ -595,7 +580,7 @@ pub fn sandbox_args(provider: &str, cfg: &BrainConfig, need: &super::oneshot::Ne
                 args.extend(["--conversation".into(), cid.into()]);
             }
             agy_stream_base_args(&mut args, sp.timeout, Some(settings_file.path()));
-            append_agy_model_args(&mut args, model, &effort);
+            append_agy_model_args(&mut args, root, sp.binary, model, &effort);
             args.push("--sandbox".into());
             if sp.extra_args { args.extend(cfg.extra_args.iter().cloned()); }
             Ok(SandboxInvocation { args, stdin: agy_user_stdin(sp.prompt), settings: Some(settings_file) })
@@ -773,7 +758,7 @@ pub fn build_invocation(
         }
         "agy" => {
             agy_stream_base_args(&mut args, timeout, agy_settings);
-            append_agy_model_args(&mut args, model, effort);
+            append_agy_model_args(&mut args, root, binary, model, effort);
             if !is_probe && cfg.permission_mode == "workspace_auto" {
                 args.extend(runtime::strings(&["--mode", "auto", "--sandbox"]));
             } else {
@@ -893,7 +878,7 @@ pub enum ChatStreamEvent {
 }
 
 /// Limits of the tool arguments stored with an Ask Zeno reply.
-const CHAT_ARGS: tool_args::Limits = tool_args::Limits { max_args: 10, text_chars: 240, nested_chars: 200, keep_line_breaks: false };
+pub(crate) const CHAT_ARGS: tool_args::Limits = tool_args::Limits { max_args: 10, text_chars: 240, nested_chars: 200, keep_line_breaks: false };
 
 fn sanitize_tool_output(raw: &str, max_chars: usize) -> String {
     let redacted = redact_secrets(&util::redact_secret_patterns(raw));
@@ -1318,8 +1303,8 @@ pub fn execute_with_binding(
     // Background runs never inherit a chat actor marker (it would give their MCP server the chat tool subset).
     let stripped: Vec<&str> = STRIPPED_ENV.iter().copied().chain([
         crate::mcp::ENV_MCP_ACTOR,
-        crate::chat_spawns::ENV_SPAWN_NONCE,
-        crate::chat_spawns::ENV_SPAWN_URL,
+        crate::dispatch::turns::ENV_NONCE,
+        crate::dispatch::turns::ENV_URL,
         crate::mcp::binding::ENV_BIND_SESSION_ID,
         crate::mcp::binding::ENV_BIND_PROPOSAL_ID,
     ]).collect();
@@ -1335,12 +1320,12 @@ fn chat_timeout(cfg: &BrainConfig) -> u64 { cfg.timeout_seconds }
 pub fn build_chat_invocation(
     cfg: &BrainConfig, binary: &Path, access: &ChatAccess, mcp_config: Option<&Path>, agy_settings: Option<&Path>, prompt: &str, images: &[ChatImageFile],
 ) -> Result<Invocation> {
-    build_chat_invocation_with_session(cfg, binary, access, mcp_config, agy_settings, prompt, images, None)
+    build_chat_invocation_with_session(Path::new(""), cfg, binary, access, mcp_config, agy_settings, prompt, images, None)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn build_chat_invocation_with_session(
-    cfg: &BrainConfig, binary: &Path, access: &ChatAccess, mcp_config: Option<&Path>, agy_settings: Option<&Path>,
+    root: &Path, cfg: &BrainConfig, binary: &Path, access: &ChatAccess, mcp_config: Option<&Path>, agy_settings: Option<&Path>,
     prompt: &str, images: &[ChatImageFile], session_resume: Option<Option<&str>>,
 ) -> Result<Invocation> {
     let (model, effort, full_access, sandbox) = (
@@ -1419,7 +1404,7 @@ pub fn build_chat_invocation_with_session(
             };
             agy_stream_base_args(&mut args, print_timeout, Some(agy_settings.ok_or("agy 对话缺少会话级权限配置")?));
             push_add_dirs(&mut args, access);
-            append_agy_model_args(&mut args, model, effort);
+            append_agy_model_args(&mut args, root, binary, model, effort);
             if let Some(Some(rid)) = session_resume.map(|r| r.map(str::trim).filter(|s| !s.is_empty())) {
                 args.extend(["--resume".into(), rid.into()]);
             }
@@ -1434,14 +1419,14 @@ pub fn build_chat_invocation_with_session(
 
 pub struct ChatPermissionChannel { pub nonce: String, pub url: String }
 
-/// The chat run's sub-agent channel (`crate::chat_spawns`): its registry nonce and the server's spawn endpoint.
-pub struct ChatSpawnChannel { pub nonce: String, pub url: String }
+/// The chat run's dispatch channel (`crate::dispatch::turns`): its registry nonce and the server's endpoint.
+pub struct ChatDispatchChannel { pub nonce: String, pub url: String }
 
 /// Per-run channels a chat CLI's MCP server talks back on (all optional), plus per-turn extra read-only dirs.
 #[derive(Default)]
 pub struct ChatChannels {
     pub permission: Option<ChatPermissionChannel>,
-    pub spawn: Option<ChatSpawnChannel>,
+    pub dispatch: Option<ChatDispatchChannel>,
     pub extra_read_dirs: Vec<PathBuf>,
     pub bind_session_id: Option<String>,
     pub session_resume: Option<Option<String>>,
@@ -1543,15 +1528,15 @@ pub fn execute_chat(
             env.insert(crate::chat_permissions::ENV_RUN_NONCE.into(), json!(p.nonce));
             env.insert(crate::chat_permissions::ENV_PERMISSION_URL.into(), json!(p.url));
         }
-        if let Some(sp) = channels.spawn.as_ref() {
-            env.insert(crate::chat_spawns::ENV_SPAWN_NONCE.into(), json!(sp.nonce));
-            env.insert(crate::chat_spawns::ENV_SPAWN_URL.into(), json!(sp.url));
+        if let Some(sp) = channels.dispatch.as_ref() {
+            env.insert(crate::dispatch::turns::ENV_NONCE.into(), json!(sp.nonce));
+            env.insert(crate::dispatch::turns::ENV_URL.into(), json!(sp.url));
         }
         if !env.is_empty() { server["env"] = Value::Object(env); }
         (Some(util::write_temp_json("zeno-chat-mcp-", &json!({"mcpServers": {"zeno": server}}))?), None)
     };
     let resume_ref = channels.session_resume.as_ref().map(|opt| opt.as_deref());
-    let inv = build_chat_invocation_with_session(cfg, &binary, &access, mcp_file.as_ref().map(|f| f.path()), agy_settings_file.as_ref().map(|f| f.path()), prompt, &images.files, resume_ref)?;
+    let inv = build_chat_invocation_with_session(root, cfg, &binary, &access, mcp_file.as_ref().map(|f| f.path()), agy_settings_file.as_ref().map(|f| f.path()), prompt, &images.files, resume_ref)?;
     let mut extra = cli_env(root);
     if cfg.provider == "claude" { extra.insert("MCP_TOOL_TIMEOUT".into(), CHAT_MCP_TOOL_TIMEOUT_MS.to_string()); }
     // agy shares the workspace MCP config, so the chat identity and session reach its MCP server only through the
@@ -1562,9 +1547,9 @@ pub fn execute_chat(
         if let Some(bsid) = channels.bind_session_id.as_deref().filter(|s| crate::runners::valid_session_id(s)) {
             extra.insert(crate::mcp::binding::ENV_BIND_SESSION_ID.into(), bsid.into());
         }
-        if let Some(sp) = channels.spawn.as_ref() {
-            extra.insert(crate::chat_spawns::ENV_SPAWN_NONCE.into(), sp.nonce.clone());
-            extra.insert(crate::chat_spawns::ENV_SPAWN_URL.into(), sp.url.clone());
+        if let Some(sp) = channels.dispatch.as_ref() {
+            extra.insert(crate::dispatch::turns::ENV_NONCE.into(), sp.nonce.clone());
+            extra.insert(crate::dispatch::turns::ENV_URL.into(), sp.url.clone());
         }
     }
     let started = Instant::now();
@@ -1595,6 +1580,13 @@ pub fn execute_chat_streaming(
     channels: &ChatChannels, cancel: Option<&(dyn Fn() -> bool + Sync)>, steer: Option<std::sync::Arc<ClaudeSteerPipe>>,
     on_event: &mut dyn FnMut(ChatStreamEvent),
 ) -> Result<CliRunResult> {
+    if cfg.provider == "agy"
+        && let Some(res) = crate::runners::agy_acp::try_execute_chat_acp(
+            root, cfg, prompt, images, session_id, domain, channels, cancel, on_event,
+        )
+    {
+        return res;
+    }
     use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
     let (tx, rx) = std::sync::mpsc::channel::<ChatStreamEvent>();
     let provider = cfg.provider.clone();
@@ -1762,17 +1754,17 @@ mod tests {
     #[test]
     fn agy_full_access_settings_are_passed_to_the_process() {
         let root = util::test_root();
-        let stub = write_exec_script(root.path(), "fake-agy.sh", "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--settings\" ]; then shift; cat \"$1\" > captured-settings.json; fi; shift; done\ncat > captured-prompt.txt\nprintf '%s' \"$ZENO_CHAT_SESSION\" > captured-session.txt\nprintf '%s' \"$ZENO_MCP_ACTOR\" > captured-actor.txt\nprintf '%s|%s' \"$ZENO_CHAT_SPAWN_NONCE\" \"$ZENO_CHAT_SPAWN_URL\" > captured-spawn.txt\nprintf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"ok\"}}'\n");
+        let stub = write_exec_script(root.path(), "fake-agy.sh", "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--settings\" ]; then shift; cat \"$1\" > captured-settings.json; fi; shift; done\ncat > captured-prompt.txt\nprintf '%s' \"$ZENO_CHAT_SESSION\" > captured-session.txt\nprintf '%s' \"$ZENO_MCP_ACTOR\" > captured-actor.txt\nprintf '%s|%s' \"$ZENO_CHAT_DISPATCH_NONCE\" \"$ZENO_CHAT_DISPATCH_URL\" > captured-spawn.txt\nprintf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"ok\"}}'\n");
         let cfg = BrainConfig { provider: "agy".into(), binary: stub.to_string_lossy().into(), chat_permission_mode: ChatPermissionMode::FullAccess, ..Default::default() };
-        let spawn = ChatSpawnChannel { nonce: "sp4wn-agy".into(), url: "http://127.0.0.1:9/api/chat/spawn".into() };
-        let res = execute_chat(root.path(), &cfg, "hello", &Default::default(), "s_fullagy", "all", &ChatChannels { spawn: Some(spawn), ..Default::default() }, &Default::default()).unwrap();
+        let spawn = ChatDispatchChannel { nonce: "sp4wn-agy".into(), url: "http://127.0.0.1:9/api/chat/dispatch".into() };
+        let res = execute_chat(root.path(), &cfg, "hello", &Default::default(), "s_fullagy", "all", &ChatChannels { dispatch: Some(spawn), ..Default::default() }, &Default::default()).unwrap();
         assert!(res.ok && res.full_text == "ok", "{:?}", res.error);
         let st = util::read_json(&root.path().join("captured-settings.json"));
         assert_eq!((&st["allowNonWorkspaceAccess"], &st["enableTerminalSandbox"], &st["permissions"]["deny"]), (&json!(true), &json!(false), &json!([])));
         assert_eq!(util::read_json(&root.path().join("captured-prompt.txt"))["message"]["content"], "hello");
         assert_eq!(util::read_text(&root.path().join("captured-session.txt")).unwrap(), "s_fullagy", "agy's MCP server learns the chat session from the env");
         assert_eq!(util::read_text(&root.path().join("captured-actor.txt")).unwrap(), "chat", "agy's MCP server learns it serves a chat run from the env");
-        assert_eq!(util::read_text(&root.path().join("captured-spawn.txt")).unwrap(), "sp4wn-agy|http://127.0.0.1:9/api/chat/spawn", "agy's MCP server gets the spawn channel from the env");
+        assert_eq!(util::read_text(&root.path().join("captured-spawn.txt")).unwrap(), "sp4wn-agy|http://127.0.0.1:9/api/chat/dispatch", "agy's MCP server gets the spawn channel from the env");
     }
 
     #[test]
@@ -1860,19 +1852,20 @@ mod tests {
     fn agy_model_effort_selection_is_consistent_across_invocations() {
         let root = util::test_root();
         let (bin, mcp, settings, access) = (Path::new("/usr/bin/true"), root.path().join("mcp.json"), root.path().join("agy-settings.json"), test_access());
+        util::write_json(&root.path().join("state/runner_models/agy.json"), &json!({"binary": bin, "models": [{"id": "gemini-4-carbon", "label": "", "efforts": ["low", "medium", "high"]}]})).unwrap();
         for (model, effort, exp_m, exp_e) in [
             ("gemini-4-hydrogen-medium", "high", "gemini-4-hydrogen", "high"),
             ("claude-sonnet-5-5-medium", "high", "claude-sonnet-5-5", "high"),
             ("gemini-4-neon-high", "low", "gemini-4-neon", "low"),
             ("gemini-4-carbon-medium", "medium", "gemini-4-carbon", "medium"),
             ("gemini-4-hydrogen-xhigh", "high", "gemini-4-hydrogen", "high"),
-            ("gemini-4-hydrogen", "high", "gemini-4-hydrogen", "high"),
+            ("gemini-4-hydrogen", "max", "gemini-4-hydrogen", "xhigh"), ("gemini-4-carbon", "max", "gemini-4-carbon", "high"),
             ("gemini-4-hydrogen-medium", "", "gemini-4-hydrogen-medium", ""),
             ("gemini-pro-orchestrator-neon", "high", "gemini-pro-orchestrator-neon", ""),
             ("", "high", "", ""),
         ] {
             let cfg = BrainConfig { provider: "agy".into(), model: model.into(), effort: effort.into(), ..Default::default() };
-            let mut invs = vec![build_chat_invocation(&cfg, bin, &access, None, Some(&settings), "hello", &[]).unwrap()];
+            let mut invs = vec![build_chat_invocation_with_session(root.path(), &cfg, bin, &access, None, Some(&settings), "hello", &[], None).unwrap()];
             for probe in [false, true] {
                 invs.push(build_invocation(root.path(), &cfg, bin, &mcp, Some(&settings), "hello", "personal", probe, &Default::default()).unwrap());
             }
@@ -1943,10 +1936,10 @@ mod tests {
         assert!(!std::fs::read_to_string(&log).unwrap().contains("ZENO_CHAT_RUN_NONCE"));
         // The spawn channel rides along in every permission mode (only the permission channel is review-only).
         cfg.chat_permission_mode = ChatPermissionMode::FullAccess;
-        let channels = ChatChannels { spawn: Some(ChatSpawnChannel { nonce: "sp4wn-xyz".into(), url: "http://127.0.0.1:9/api/chat/spawn".into() }), ..Default::default() };
+        let channels = ChatChannels { dispatch: Some(ChatDispatchChannel { nonce: "sp4wn-xyz".into(), url: "http://127.0.0.1:9/api/chat/dispatch".into() }), ..Default::default() };
         assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", &channels, &Default::default()).unwrap().ok);
         let logged = std::fs::read_to_string(&log).unwrap();
-        assert!(logged.contains("\"ZENO_CHAT_SPAWN_NONCE\": \"sp4wn-xyz\"") && logged.contains("\"ZENO_CHAT_SPAWN_URL\": \"http://127.0.0.1:9/api/chat/spawn\"") && !logged.contains("ZENO_CHAT_RUN_NONCE"), "{logged}");
+        assert!(logged.contains("\"ZENO_CHAT_DISPATCH_NONCE\": \"sp4wn-xyz\"") && logged.contains("\"ZENO_CHAT_DISPATCH_URL\": \"http://127.0.0.1:9/api/chat/dispatch\"") && !logged.contains("ZENO_CHAT_RUN_NONCE"), "{logged}");
         cfg.chat_permission_mode = ChatPermissionMode::default();
         cfg.provider = "codex".into();
         assert!(execute_chat(root.path(), &cfg, "hi", &Default::default(), "s_abc123", "all", &Default::default(), &Default::default()).is_err());

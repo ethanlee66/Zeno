@@ -3,9 +3,11 @@
 use super::{
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
     RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
+    codex_app::{CodexAppError, CodexEventSink, CodexMcpConfig, CodexToolEvent, CodexTurnRequest},
     events::SessionEventRecorder,
     managed_cli::{self, ManagedSessionMeta, TurnOutput},
     model_cache::{CliModel, ModelList, locked, saved_default_models},
+    resident::{self, Profile},
     RUNNER_STRIP_ENV, trim_opt, valid_model_token, valid_option_token, worktree_mgr,
 };
 use crate::{
@@ -311,24 +313,111 @@ pub fn execute_turn(
     execute_turn_with_env(root, meta, prompt, stdout_log, stderr_log, recorder, None)
 }
 
+struct ManagedCodexSink<'a> {
+    recorder: &'a Arc<SessionEventRecorder>,
+}
+
+impl CodexEventSink for ManagedCodexSink<'_> {
+    fn on_thinking(&mut self, delta: &str) { self.recorder.emit_thinking_delta(delta); }
+    fn on_text(&mut self, delta: &str) { self.recorder.emit_text_delta(delta); }
+    fn on_tool_start(&mut self, t: &CodexToolEvent) {
+        self.recorder.emit_tool_start(&t.id, &t.name, t.args.clone());
+    }
+    fn on_tool_done(&mut self, t: &CodexToolEvent) {
+        self.recorder.emit_tool_done(&t.id, &t.name, t.ok, &t.summary, t.args.clone());
+    }
+}
+
+/// `None`: no resident process for this turn, run `codex exec`. `env` holds the variables of this session and turn.
+#[allow(clippy::too_many_arguments)]
+fn try_execute_turn_app_server(
+    root: &Path,
+    bin: &Path,
+    meta: &ManagedSessionMeta,
+    prompt: &str,
+    stdout_log: &Path,
+    stderr_log: &Path,
+    recorder: &Arc<SessionEventRecorder>,
+    env: &BTreeMap<String, String>,
+) -> Option<TurnOutput> {
+    if !resident::enabled() { return None; }
+    let profile = Profile::for_turn(root, meta, env)?;
+    let mcp = super::bound_mcp_spec_for_meta(root, meta).map(|spec| CodexMcpConfig {
+        command: spec.command,
+        args: spec.args,
+        tool_timeout_sec: providers::CHAT_MCP_TOOL_TIMEOUT_MS / 1000,
+        env: resident::mcp_env(env),
+    });
+    let effort = meta.model_options.get("reasoningEffort")
+        .or_else(|| meta.model_options.get("effort"))
+        .and_then(|v| {
+            let model = trim_opt(meta.model.as_deref()).unwrap_or("");
+            let supported = MODELS.known(root, bin).into_iter().find(|m| m.id == model).map(|m| m.efforts).unwrap_or_default();
+            launch_effort(v, &supported)
+        });
+    let turn = meta.turn_count.max(1);
+    let cancel = || managed_cli::is_turn_cancelled(root, &meta.session_id, turn);
+    let req = CodexTurnRequest {
+        profile,
+        cwd: PathBuf::from(&meta.workspace_path),
+        design_only: meta.design_only,
+        resume_thread_id: meta.native_session_id.clone(),
+        model: meta.model.clone(),
+        effort,
+        mcp,
+        prompt: prompt.to_string(),
+        cancel: Some(&cancel),
+        timeout: None,
+        raw_log_path: Some(stdout_log.to_path_buf()),
+    };
+    match super::codex_app::execute_turn(root, bin, &req, &mut ManagedCodexSink { recorder }) {
+        Ok(res) => {
+            let _ = fs::write(stderr_log, "");
+            let cancelled = res.cancelled || cancel();
+            Some(TurnOutput {
+                ok: !cancelled,
+                cancelled,
+                native_session_id: Some(res.thread_id),
+                assistant_text: trim_opt(Some(&res.full_text)).map(str::to_string),
+                error: None,
+                usage: res.usage,
+                resolved_model: meta.model.clone(),
+            })
+        }
+        Err(CodexAppError::Unavailable(reason)) => {
+            crate::events::eprint("warn", &format!("codex app-server unavailable, falling back to codex exec: {}", redact(&reason, 200)));
+            None
+        }
+        Err(CodexAppError::Turn(err)) => {
+            let _ = fs::write(stderr_log, &err);
+            Some(TurnOutput {
+                cancelled: cancel(),
+                native_session_id: meta.native_session_id.clone(),
+                error: Some(format!("codex app-server 执行失败：{}", redact(&err, 320))),
+                resolved_model: meta.model.clone(),
+                ..Default::default()
+            })
+        }
+    }
+}
+
 pub fn execute_turn_with_env(
     root: &Path,
     meta: &ManagedSessionMeta,
     prompt: &str,
-    _stdout_log: &Path,
+    stdout_log: &Path,
     stderr_log: &Path,
     recorder: &Arc<SessionEventRecorder>,
     transient_env: Option<&BTreeMap<String, String>>,
 ) -> Result<TurnOutput> {
     let bin = find_binary(root)?;
+    let (mut env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
+    env.extend(transient_env.cloned().unwrap_or_default());
+    if let Some(res) = try_execute_turn_app_server(root, &bin, meta, prompt, stdout_log, stderr_log, recorder, &env) {
+        return Ok(res);
+    }
     let args = build_turn_args(root, meta, &bin);
     let cwd = PathBuf::from(&meta.workspace_path);
-    let (mut env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
-    if let Some(extra) = transient_env {
-        for (k, v) in extra {
-            env.insert(k.clone(), v.clone());
-        }
-    }
     let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
         runtime::run_controlled(root, &args, 0.0, Some(&cwd), Some(prompt), &env, strip_env, ctl)
     });
@@ -388,7 +477,6 @@ impl TaskRunner for CodexRunner {
             label: "Codex CLI".into(),
             manages_worktree: false,
             supports_followup: true,
-            supports_design_mode: true,
             supports_model_catalog: true,
             supports_open_external: false,
             worktree_root: Some(worktree_mgr::default_worktree_root(root)),

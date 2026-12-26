@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  fetchProposals, fetchTodoSessionQueue, inspectLocalDirectory, removeTodoSessionQueueItem,
-  resumeTodoSessionQueue, sendTodoAdeMessage, stopTaskSession,
+  fetchProposals, fetchSessionQueue, inspectLocalDirectory, removeSessionQueueItem,
+  resumeSessionQueue, sendSessionMessage, stopTaskSession,
 } from "../../api";
 import { useDomains } from "../../domains";
 import { useT } from "../../i18n";
@@ -12,6 +12,7 @@ import type {
   SessionQueuedTurnView, SessionQueueView, TaskType,
 } from "../../types";
 import { errMsg, readJsonStorage, writeJsonStorage } from "../../utils/common";
+import type { SessionScope } from "../../utils/sessionScope";
 import type { ToastFn } from "../../utils/useTodoActions";
 import {
   EMPTY_RUNNER_SELECTION, isEmptySelection, loadRunnerModelsCached,
@@ -70,8 +71,11 @@ function resendInputFields(turn: ResendTurn, canReuse: boolean) {
 
 export interface UseAgentSessionOptions {
   domain: DomainId;
-  todoId: string;
+  /** The to-do, or for a child topic without one the session itself: it keeps its own workspace and never starts another. */
+  todoId?: string;
+  proposalId?: string;
   entityKey: string;
+  /** Changes when the session changed outside this view. */
   workbenchProposalSig: string;
   repos: DomainRepo[];
   matchedRepo: DomainRepo | null;
@@ -83,6 +87,7 @@ export interface UseAgentSessionOptions {
 export function useAgentSession({
   domain,
   todoId,
+  proposalId,
   entityKey,
   workbenchProposalSig,
   repos,
@@ -93,6 +98,10 @@ export function useAgentSession({
 }: UseAgentSessionOptions) {
   const tw = useT().todos.workbench;
   const domains = useDomains();
+  const scope = useMemo<SessionScope>(
+    () => (todoId ? { domain, todoId } : { domain, proposalId: proposalId ?? "" }),
+    [domain, proposalId, todoId],
+  );
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const entityKeyRef = useRef(entityKey);
   entityKeyRef.current = entityKey;
@@ -102,6 +111,8 @@ export function useAgentSession({
   const [proposals, setProposals] = useState<ActionProposal[]>([]);
   const [loadedEntityKey, setLoadedEntityKey] = useState("");
   const [sessionRunning, setSessionRunning] = useState(false);
+  const sessionRunningRef = useRef(sessionRunning);
+  sessionRunningRef.current = sessionRunning;
   const [liveBranch, setLiveBranch] = useState("");
   const [reloadSignal, setReloadSignal] = useState(0);
 
@@ -157,10 +168,10 @@ export function useAgentSession({
   }, [entityKey]);
 
   const loadProposals = useCallback(async (sessionLive = false): Promise<ActionProposal[] | null> => {
-    if (!domain || !todoId) return null;
+    if (!domain || !(todoId || proposalId)) return null;
     const key = entityKeyRef.current;
     try {
-      const res = await fetchProposals({ domain, todoId, ...(sessionLive ? { sessionLive: true } : {}) });
+      const res = await fetchProposals({ domain, todoId, id: proposalId, ...(sessionLive ? { sessionLive: true } : {}) });
       if (entityKeyRef.current !== key) return null;
       const filtered = (res.proposals ?? []).filter((p) => p.status !== "rejected" && p.status !== "expired");
       setProposals(filtered);
@@ -168,15 +179,20 @@ export function useAgentSession({
     } catch {
       return null;
     }
-  }, [domain, todoId]);
+  }, [domain, proposalId, todoId]);
 
+  const shownKeyRef = useRef("");
   useEffect(() => {
     let cancelled = false;
     const key = entityKey;
-    void fetchProposals({ domain, todoId })
+    // Not the first load of this session: another surface sent to it, so its messages are read again too.
+    const again = shownKeyRef.current === key;
+    shownKeyRef.current = key;
+    void fetchProposals({ domain, todoId, id: proposalId })
       .then((res) => {
         if (!cancelled) {
           setProposals((res.proposals ?? []).filter((p) => p.status !== "rejected" && p.status !== "expired"));
+          if (again && !sessionRunningRef.current) setReloadSignal((n) => n + 1);
         }
       })
       .catch(() => {})
@@ -184,7 +200,7 @@ export function useAgentSession({
         if (!cancelled) setLoadedEntityKey(key);
       });
     return () => { cancelled = true; };
-  }, [domain, todoId, entityKey, workbenchProposalSig]);
+  }, [domain, proposalId, todoId, entityKey, workbenchProposalSig]);
 
   const sessionProposals = useMemo(() => {
     return proposals
@@ -217,8 +233,7 @@ export function useAgentSession({
   const nextInput = hasBoundSession && reportedNext?.proposalId === activeProposal?.id ? reportedNext?.next ?? null : null;
 
   const att = useTodoAttachments({
-    domain,
-    todoId,
+    scope,
     draftKey: entityKey,
     proposalsLoaded,
     hasBoundSession,
@@ -256,10 +271,9 @@ export function useAgentSession({
   }, []);
 
   const reloadQueue = useCallback(async (): Promise<SessionQueueView | null> => {
-    if (!domain || !todoId) return null;
     const key = entityKeyRef.current;
     try {
-      const res = await fetchTodoSessionQueue(domain, todoId);
+      const res = await fetchSessionQueue(scope);
       if (entityKeyRef.current !== key) return null;
       const next = res.queue ?? null;
       setQueue(next);
@@ -267,12 +281,12 @@ export function useAgentSession({
     } catch {
       return null;
     }
-  }, [domain, todoId]);
+  }, [scope]);
 
   useEffect(() => {
     let cancelled = false;
     const key = entityKey;
-    void fetchTodoSessionQueue(domain, todoId)
+    void fetchSessionQueue(scope)
       .then((res) => {
         if (!cancelled && entityKeyRef.current === key) {
           setQueue(res.queue ?? null);
@@ -280,7 +294,7 @@ export function useAgentSession({
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [domain, todoId, entityKey]);
+  }, [scope, entityKey]);
 
   const existingRepos = useMemo(() => {
     const valid = repos.filter((r) => r.exists);
@@ -441,7 +455,7 @@ export function useAgentSession({
     const key = entityKeyRef.current;
     setQueueBusyId(item.id);
     try {
-      const res = await removeTodoSessionQueueItem(domain, todoId, item.id);
+      const res = await removeSessionQueueItem(scope, item.id);
       if (recallToInput) {
         const removed = res.removed ?? item;
         if (removed.text) {
@@ -460,14 +474,14 @@ export function useAgentSession({
     } finally {
       if (entityKeyRef.current === key) setQueueBusyId(null);
     }
-  }, [att, domain, onToast, queueBusyId, reloadQueue, setText, todoId, tw.sendFailed]);
+  }, [att, onToast, queueBusyId, reloadQueue, scope, setText, tw.sendFailed]);
 
   const handleQueueResume = useCallback(async () => {
     if (resumingQueue) return;
     const key = entityKeyRef.current;
     setResumingQueue(true);
     try {
-      const res = await resumeTodoSessionQueue(domain, todoId);
+      const res = await resumeSessionQueue(scope);
       if (entityKeyRef.current !== key) return;
       setQueue(res.queue);
       if (res.dispatched && res.result?.proposal) {
@@ -479,7 +493,7 @@ export function useAgentSession({
     } finally {
       if (entityKeyRef.current === key) setResumingQueue(false);
     }
-  }, [applyDispatchedProposal, domain, onToast, resumingQueue, todoId, tw.sendFailed]);
+  }, [applyDispatchedProposal, onToast, resumingQueue, scope, tw.sendFailed]);
 
   /** Sends the composer's content, or instead `suggestion` (the prediction) or `again` (a failed turn). */
   const submit = useCallback(async (interrupt = false, suggestion?: SessionNextInput, again?: ResendTurn) => {
@@ -495,15 +509,13 @@ export function useAgentSession({
         && activeProposal.status === "executed"
         && !activeProposal.receipt?.workspace_reclaimed_at,
       );
-      const passWorkspace = !canReuse || workspaceSwitchedFromBound;
+      const passWorkspace = Boolean(scope.todoId) && (!canReuse || workspaceSwitchedFromBound);
 
-      const res = await sendTodoAdeMessage({
-        domain,
-        todo_id: todoId,
+      const res = await sendSessionMessage({
+        scope,
         message: body,
         ...(suggestion ? { suggestion: true } : {}),
         ...(interrupt ? { interrupt: true } : {}),
-        ...(canReuse && activeProposal ? { proposal_id: activeProposal.id } : {}),
         ...(passWorkspace && effectiveWs.kind === "repo"
           ? { repo: effectiveWs.repo.path, use_worktree: effectiveWs.repo.is_git && useWorktree }
           : passWorkspace
@@ -512,7 +524,7 @@ export function useAgentSession({
         ...modelSendFields(modelSel, userPickedModelRef.current, canReuse),
         ...(again ? resendInputFields(again, canReuse) : att.buildPayloadFields()),
       });
-      if (!again) clearComposerDraft(key);
+      if (!again) clearComposerDraft(key, text);
       if (!mountedRef.current || entityKeyRef.current !== key) {
         onChanged?.();
         return;
@@ -548,7 +560,6 @@ export function useAgentSession({
     activeProposal,
     applyDispatchedProposal,
     att,
-    domain,
     domains,
     effectiveRunning,
     effectiveWs,
@@ -557,9 +568,9 @@ export function useAgentSession({
     nextInput,
     onChanged,
     onToast,
+    scope,
     stopping,
     text,
-    todoId,
     tw,
     useWorktree,
     workspaceSwitchedFromBound,
@@ -580,6 +591,9 @@ export function useAgentSession({
   const draftReply = useReplyDraft(setText, inputRef);
 
   return {
+    entityKey,
+    /** The working directory belongs to the session and cannot be picked. */
+    workspaceFixed: !scope.todoId,
     inputRef,
     sessionProposals,
     activeProposal,

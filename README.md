@@ -73,8 +73,8 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
       <p>Work through any todo inline with agent-state grouping (<strong>Your turn</strong> / <strong>Zeno is working</strong> / <strong>To-dos</strong>), live run animations, image thumbnails &amp; typed file cards, a collapsible top-right <strong>Results</strong> panel, reply drafts matched to your own tone (plus per-workspace reply requirements), and suggested next replies. Agents read workspace repos or any picked local folder directly and check out an isolated Git worktree on demand (<code>zeno_prepare_worktree</code>) without breaking <code>--resume</code>.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>💬 Parallel Ask Zeno, Compact Trace &amp; Sub-Agents</h3>
-      <p>Run uncapped <a href="docs/ask-zeno.md">Ask Zeno</a> threads in parallel with a unified compact execution trace (interleaved reasoning &amp; tool rows with live duration), persistent FIFO turn queuing (<code>Enter</code> to queue, <code>⌘/Ctrl+Enter</code> to interrupt &amp; steer), conversational setup, and sandboxed sub-agents. Fast Brain chat runs on the bundled Pi worker.</p>
+      <h3>💬 Ask Zeno Hands Out Work &amp; Reports Back</h3>
+      <p>Run uncapped <a href="docs/ask-zeno.md">Ask Zeno</a> threads in parallel with a unified compact execution trace (interleaved reasoning &amp; tool rows with live duration), persistent FIFO turn queuing (<code>Enter</code> to queue, <code>⌘/Ctrl+Enter</code> to interrupt &amp; steer), and conversational setup. Name the work and Zeno starts it in the to-do's own session or a <strong>child thread</strong>, several at a time, then reports back; plans run only after you click approve. Fast Brain chat runs on the bundled Pi worker.</p>
     </td>
   </tr>
   <tr>
@@ -94,7 +94,7 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
     </td>
     <td width="50%" valign="top">
       <h3>📱 Opt-In Remote Access &amp; Android Companion App</h3>
-      <p>Default-off loopback listener (<code>127.0.0.1:3723</code>) reached over a private network such as Tailscale Serve — no cloud account and no relay. Pair in <strong>Settings → Remote access</strong> via a 10-minute one-time QR code with scoped tokens (<code>read</code> / <code>operate</code> / <code>approve</code>), content-hash-pinned approvals, instant revocation, and audit logs. The native Android client (<code>mobile/</code>, prebuilt APK in Releases or self-built) adds biometric lock, background SSE notifications, Ask Zeno with attachments, live task session steering &amp; plan approval, to-dos, foldable dual-pane layout, and synced console accent colors (<a href="docs/design/remote-access.md">Design</a>).</p>
+      <p>Default-off loopback listener (<code>127.0.0.1:3723</code>) reached over a private network such as Tailscale Serve — no cloud account and no relay. Pair in <strong>Settings → Remote access</strong> via a 10-minute one-time QR code with scoped tokens (<code>read</code> / <code>operate</code> / <code>approve</code>), content-hash-pinned approvals, instant revocation, and audit logs. The native Android client (<code>mobile/</code>, prebuilt APK in Releases or self-built) adds biometric lock, background SSE notifications, Ask Zeno with attachments, child threads, live session steering &amp; plan approval, to-dos, foldable dual-pane layout, and synced console accent colors (<a href="docs/design/remote-access.md">Design</a>).</p>
     </td>
   </tr>
   <tr>
@@ -222,7 +222,7 @@ flowchart LR
 
     subgraph AI["Your Chosen AI & Runners"]
         E["Claude Code · Antigravity<br/>Codex · OpenCode · Fast Brain"]
-        R["Mode-less Session Runners & Sub-Agents<br/>(built-in CLI · fast · zeno-runner-v1)"]
+        R["Mode-less Session Runners & Child Threads<br/>(built-in CLI · fast · zeno-runner-v1)"]
     end
 
     P["Android Companion (mobile/)<br/>Tailscale Serve HTTPS · Biometric Lock"]
@@ -250,7 +250,7 @@ flowchart LR
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/console-ask-en.png" alt="Ask Zeno Workspace" width="100%" />
-      <p align="center"><strong>Ask Zeno</strong> — Parallel cross-workspace threads, compact interleaved execution trace, FIFO turn queue &amp; live steering, inline file preview, sandboxed sub-agents, and one-click Obsidian export.</p>
+      <p align="center"><strong>Ask Zeno</strong> — Parallel cross-workspace threads, compact interleaved execution trace, FIFO turn queue &amp; live steering, inline file preview, child threads for dispatched work, and one-click Obsidian export.</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/console-settings-en.png" alt="Settings" width="100%" />

@@ -1,13 +1,47 @@
 //! System credential store: macOS Keychain (`security` CLI, preserving legacy entries) and
 //! Windows Credential Manager (`keyring`).
 use crate::util::Result;
-use std::path::Path;
+use std::{collections::HashMap, path::Path, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
+
+const CRED_CACHE_TTL: Duration = Duration::from_secs(30);
+type CredCacheMap = HashMap<String, (Instant, String)>;
+static CRED_CACHE: LazyLock<Mutex<CredCacheMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn invalidate_cred(service: &str) {
+    if let Ok(mut map) = CRED_CACHE.lock() {
+        map.remove(service);
+        if let Some(legacy) = crate::legacy::legacy_keychain_service(service) {
+            map.remove(&legacy);
+        }
+    }
+}
 
 pub const fn credential_store_supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
 pub fn credential_get_exact(root: &Path, service: &str) -> Result<String> {
+    cached(service, || credential_get_uncached(root, service))
+}
+
+/// Keeps a value that was read for [`CRED_CACHE_TTL`]. A failure is not kept: an item added or unlocked outside Zeno
+/// works on the next read.
+fn cached(service: &str, read: impl FnOnce() -> Result<String>) -> Result<String> {
+    if let Ok(map) = CRED_CACHE.lock()
+        && let Some((at, secret)) = map.get(service)
+        && at.elapsed() < CRED_CACHE_TTL
+    {
+        return Ok(secret.clone());
+    }
+    let secret = read()?;
+    if let Ok(mut map) = CRED_CACHE.lock() {
+        if map.len() > 256 { map.clear(); }
+        map.insert(service.to_string(), (Instant::now(), secret.clone()));
+    }
+    Ok(secret)
+}
+
+fn credential_get_uncached(root: &Path, service: &str) -> Result<String> {
     #[cfg(target_os = "macos")]
     {
         let out = crate::runtime::run(
@@ -46,6 +80,12 @@ pub fn credential_get_exact(root: &Path, service: &str) -> Result<String> {
 }
 
 pub fn credential_set(root: &Path, service: &str, key: &str) -> Result<()> {
+    let done = set_uncached(root, service, key);
+    invalidate_cred(service);
+    done
+}
+
+fn set_uncached(root: &Path, service: &str, key: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let hex_key: String = key.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
@@ -54,6 +94,7 @@ pub fn credential_set(root: &Path, service: &str, key: &str) -> Result<()> {
         if out.code != 0 {
             return Err(format!("写入钥匙串失败：{}", crate::events::redact(&out.stderr, 160)));
         }
+        invalidate_cred(service);
         if crate::util::keychain_get(root, service).ok().as_deref() != Some(key) {
             return Err("写入钥匙串后校验失败，请检查系统钥匙串锁定状态".into());
         }
@@ -77,6 +118,12 @@ pub fn credential_set(root: &Path, service: &str, key: &str) -> Result<()> {
 }
 
 pub fn credential_delete(root: &Path, service: &str) -> Result<()> {
+    let done = delete_uncached(root, service);
+    invalidate_cred(service);
+    done
+}
+
+fn delete_uncached(root: &Path, service: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
         let _ = crate::runtime::run(
@@ -100,5 +147,20 @@ pub fn credential_delete(root: &Path, service: &str) -> Result<()> {
     {
         let _ = (root, service);
         Err("当前平台不支持系统凭据库；请通过环境变量配置密钥".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_secret_is_kept_and_a_failure_is_not() {
+        let service = "zeno-test-cred-cache";
+        assert!(cached(service, || Err("locked".into())).is_err());
+        assert_eq!(cached(service, || Ok("one".into())).unwrap(), "one", "unlocked: the next read works");
+        assert_eq!(cached(service, || panic!("read again")).unwrap(), "one");
+        invalidate_cred(service);
+        assert_eq!(cached(service, || Ok("two".into())).unwrap(), "two");
     }
 }

@@ -9,8 +9,9 @@
     "default_domain": "all",
     "push_events": [
       "due_soon_15m",
-      "session_proposal",
-      "session_finished"
+      "session_finished",
+      "evolution_proposal",
+      "inbound_hook"
     ],
     "engine_override": ""
   }

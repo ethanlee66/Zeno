@@ -3,7 +3,7 @@ import { Bell, Clock, FolderOpen, Monitor, MoonStar, RotateCcw, Save } from "luc
 import { fetchSchedules, saveSchedules } from "../../api";
 import { useT } from "../../i18n";
 import type {
-  OverviewResponse, QuietHoursConfig, ReminderMinLevel, SchedulesConfig,
+  OverviewStatus, QuietHoursConfig, ReminderMinLevel, SchedulesConfig,
   ZenoDesktopInfo, ZenoDesktopSettingsPatch,
 } from "../../types";
 import { errMsg } from "../../utils/common";
@@ -78,7 +78,7 @@ function QuietTimeButton({
 }
 
 export interface GeneralNotificationsTabProps {
-  data: OverviewResponse | null;
+  data: OverviewStatus | null;
   desktopInfo: ZenoDesktopInfo | null;
   onPatchDesktop: (patch: ZenoDesktopSettingsPatch) => Promise<boolean>;
   onReload: () => void;

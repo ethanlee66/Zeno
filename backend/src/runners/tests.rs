@@ -1,5 +1,5 @@
 use super::*;
-use crate::{testkit::write_exec_script, util};
+use crate::{session_store::{runner as store, seed_runner}, testkit::write_exec_script, util};
 use serde_json::json;
 use std::fs;
 
@@ -117,7 +117,7 @@ fn codex_runner_exec_and_resume_end_to_end() {
 }
 
 #[test]
-fn agy_runner_uses_official_flags_and_session_sandbox_settings() {
+fn agy_runner_uses_official_flags_and_session_settings() {
     let tmp = util::test_root();
     let r = tmp.path();
     let ws = r.join("work-dir");
@@ -135,13 +135,11 @@ fn agy_runner_uses_official_flags_and_session_sandbox_settings() {
         }
     })).unwrap();
 
-    // Design-only turn should pass `--mode plan`, `--sandbox`, `--settings`, and never `--dangerously-skip-permissions`.
     let req = StartSessionRequest {
         workspace_path: ws.to_string_lossy().into(),
         title: "Design caching".into(),
         prompt: "Draft a caching plan".into(),
         workspace_kind: "session_dir".into(),
-        design_only: true,
         model: Some("gemini-4-neon".into()),
         model_options: BTreeMap::from([("effort".into(), "high".into())]),
         ..Default::default()
@@ -151,13 +149,8 @@ fn agy_runner_uses_official_flags_and_session_sandbox_settings() {
     let args_text = fs::read_to_string(&cap_args).unwrap();
     assert!(args_text.contains("--input-format stream-json"));
     assert!(args_text.contains("--output-format stream-json"));
-    assert!(args_text.contains("--sandbox"));
-    assert!(args_text.contains("--mode plan"));
-    assert!(!args_text.contains("--dangerously-skip-permissions"));
-    let settings_doc = util::read_json(&cap_settings);
-    assert_eq!(settings_doc["toolPermission"], "request-review");
+    assert!(args_text.contains("--dangerously-skip-permissions") && !args_text.contains("--sandbox"));
 
-    // Follow-up switches out of design_only into default full_access (`--dangerously-skip-permissions`) + `--resume conv-agy-77`
     send_followup(r, Some("agy"), &started.session_id, "Approved, go ahead [ref:d1]").unwrap();
     assert_eq!(run_worker(r, &started.session_id).unwrap()["ok"], true);
     let args_text = fs::read_to_string(&cap_args).unwrap();
@@ -433,16 +426,16 @@ fn managed_followup_rejected_while_worker_spawn_pending() {
         ..Default::default()
     }).unwrap();
     let sid = &started.session_id;
-    let meta_file = managed_cli::session_dir(r, sid).join("meta.json");
     let rewrite = |f: &dyn Fn(&mut managed_cli::ManagedSessionMeta)| {
-        let mut m = managed_cli::read_meta(r, sid).unwrap().unwrap();
-        f(&mut m);
-        util::write_json(&meta_file, &serde_json::to_value(&m).unwrap()).unwrap();
+        store::update_meta(r, sid, |m| { f(m); Ok(()) }).unwrap().unwrap();
     };
+    let prompts = || fs::read_dir(managed_cli::session_dir(r, sid).join("turns")).unwrap().flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".prompt")).count();
 
     // Worker kicked but pid not yet recorded: a follow-up must not launch a second worker.
     let err = send_followup(r, Some("codex"), sid, "second").unwrap_err();
     assert!(err.contains("仍在运行"));
+    assert_eq!((store::messages(r, sid, None).unwrap().len(), prompts()), (1, 1), "a refused follow-up leaves nothing");
     // Live worker pid: still rejected.
     rewrite(&|m| m.active_pid = Some(std::process::id()));
     assert!(send_followup(r, Some("codex"), sid, "second").is_err());
@@ -457,6 +450,72 @@ fn managed_followup_rejected_while_worker_spawn_pending() {
     // Spawn grace expired with no pid: allowed.
     rewrite(&|m| m.updated_at = "2020-01-01T00:00:00+00:00".into());
     assert_eq!(send_followup(r, Some("codex"), sid, "retry").unwrap()["turn"], 3);
+    assert_eq!((store::messages(r, sid, None).unwrap().len(), prompts()), (3, 3));
+}
+
+#[test]
+fn of_parallel_followups_one_wins_and_a_turn_without_its_prompt_never_runs() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let sid = "rs-codex-1-001";
+    seed_runner(r, sid, json!({"runner_id": "codex", "state": "completed", "turn_count": 1}), vec![], vec![]);
+    let sent: Vec<Result<Value>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4).map(|i| s.spawn(move || managed_cli::send_followup(r, sid, &format!("message {i}")))).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(sent.iter().filter(|x| x.is_ok()).count(), 1, "{sent:?}");
+    let msgs = store::messages(r, sid, None).unwrap();
+    assert_eq!((msgs.len(), msgs[0].turn), (1, Some(2)));
+    assert_eq!(managed_cli::read_turn_prompt(r, sid, 2).as_deref(), Some(msgs[0].text.as_str()), "the prompt of the one that was accepted");
+
+    // A worker of an earlier kick arrives between the claim of the next turn and its files.
+    store::update_meta(r, sid, |m| { m.turn_count = 3; Ok(()) }).unwrap();
+    assert_eq!(run_worker(r, sid).unwrap()["skipped"], true);
+    let meta = managed_cli::read_meta(r, sid).unwrap().unwrap();
+    assert_eq!((meta.state, meta.active_pid), (SessionState::Running, None));
+
+    // A follow-up whose files cannot be written frees the session again.
+    store::update_meta(r, sid, |m| { m.state = SessionState::Completed; Ok(()) }).unwrap();
+    let turns = managed_cli::session_dir(r, sid).join("turns");
+    fs::remove_dir_all(&turns).unwrap();
+    fs::write(&turns, "in the way").unwrap();
+    assert!(managed_cli::send_followup(r, sid, "lost").is_err());
+    let meta = managed_cli::read_meta(r, sid).unwrap().unwrap();
+    assert!(meta.state == SessionState::Failed && meta.error.is_some() && meta.turn_count == 4);
+}
+
+#[test]
+fn a_completed_turn_is_never_seen_without_its_reply() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let ws = r.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let fake = write_exec_script(r, "fake-codex-done.sh", "#!/bin/sh\ncat >/dev/null\necho '{\"type\":\"item.completed\",\"item\":{\"id\":\"m\",\"type\":\"agent_message\",\"text\":\"All done\"}}'\n");
+    util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "codex", "runners": {"codex": {"binary": fake}}}})).unwrap();
+    let sid = start_session(r, Some("codex"), &StartSessionRequest {
+        workspace_path: ws.to_string_lossy().into(), title: "Done".into(), prompt: "Go".into(), workspace_kind: "session_dir".into(), ..Default::default()
+    }).unwrap().session_id;
+    std::thread::scope(|s| {
+        let worker = s.spawn(|| run_worker(r, &sid).unwrap());
+        let mut tail = events::SessionTail::default();
+        let mut kinds = vec![];
+        let start = std::time::Instant::now();
+        loop {
+            assert!(start.elapsed().as_secs() < 30, "the turn did not end");
+            if tail.changed(r, &sid) {
+                let read = tail.read(r, &sid).unwrap();
+                kinds.extend(read.events.into_iter().map(|e| e.kind));
+                if !is_active(&read.snapshot) {
+                    assert_eq!(latest_assistant_text(&read.snapshot).as_deref(), Some("All done"));
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!((kinds[0].as_str(), kinds.last().map(String::as_str)), ("turn_start", Some("turn_end")));
+        assert_eq!(worker.join().unwrap()["ok"], true);
+        assert!(tail.read(r, &sid).unwrap().events.is_empty() && !tail.changed(r, &sid));
+    });
 }
 
 #[test]
@@ -524,7 +583,7 @@ exit 0
 }
 
 #[test]
-fn agy_runner_grants_worktree_git_common_dir_in_sandbox() {
+fn runners_get_the_worktree_git_common_dir() {
     let tmp = util::test_root();
     let r = tmp.path();
     let repo_dir = tempfile::tempdir().unwrap();
@@ -539,19 +598,6 @@ fn agy_runner_grants_worktree_git_common_dir_in_sandbox() {
 
     let git_common = fs::canonicalize(repo.join(".git")).unwrap();
     let git_common_s = git_common.to_string_lossy().into_owned();
-    let repo_canon_s = fs::canonicalize(repo).unwrap().to_string_lossy().into_owned();
-
-    let design_settings = agy::build_session_settings(r, &wt, true);
-    let design_allow: Vec<String> = design_settings["permissions"]["allow"].as_array().unwrap()
-        .iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
-    assert!(design_allow.contains(&format!("read_file({git_common_s})")), "{design_allow:?}");
-    assert!(!design_allow.contains(&format!("write_file({git_common_s})")), "{design_allow:?}");
-    assert!(!design_allow.contains(&format!("read_file({repo_canon_s})")), "must not expose main working tree: {design_allow:?}");
-
-    let full_settings = agy::build_session_settings(r, &wt, false);
-    assert_eq!(full_settings["enableTerminalSandbox"], json!(false));
-    assert_eq!(full_settings["allowNonWorkspaceAccess"], json!(true));
-    assert_eq!(full_settings["permissions"]["deny"], json!([]));
 
     let mut meta = managed_cli::ManagedSessionMeta {
         workspace_path: wt.to_string_lossy().into(),
@@ -572,8 +618,6 @@ fn agy_runner_grants_worktree_git_common_dir_in_sandbox() {
 
     meta.design_only = true;
     meta.native_session_id = None;
-    let agy_design_args = agy::build_turn_args(r, &meta, Path::new("/bin/agy"), Path::new("/tmp/s.json"));
-    assert!(agy_design_args.iter().any(|a| a == "--sandbox") && !agy_design_args.iter().any(|a| a == "--dangerously-skip-permissions"), "{agy_design_args:?}");
     let codex_design_args = codex::build_turn_args(r, &meta, Path::new("/bin/codex"));
     assert!(codex_design_args.windows(2).any(|w| w == ["-s", "read-only"]) && !codex_design_args.iter().any(|a| a == "--dangerously-bypass-approvals-and-sandbox"), "{codex_design_args:?}");
 }
@@ -666,36 +710,47 @@ echo '{"type":"item.completed","item":{"id":"m-1","type":"agent_message","text":
 }
 
 #[test]
-fn read_events_from_offset_tails_incrementally_and_skips_partial_lines() {
+fn two_recorders_of_one_session_number_their_events_uniquely() {
     let tmp = util::test_root();
     let r = tmp.path();
-    let sid = "rs-agy-offset-001";
-    let path = events::events_path(r, sid);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let e1 = json!({"seq": 1, "turn": 1, "ts": "2026-12-16T00:00:01Z", "kind": "tool_start", "step_id": "s1", "name": "read_file"}).to_string();
-    let e2 = json!({"seq": 2, "turn": 1, "ts": "2026-12-16T00:00:02Z", "kind": "tool_done", "step_id": "s1", "name": "read_file", "ok": true}).to_string();
-    // Write line 1 complete + first half of line 2 (no trailing newline yet).
-    let (e2_head, e2_tail) = e2.split_at(e2.len() / 2);
-    fs::write(&path, format!("{e1}\n{e2_head}")).unwrap();
+    let sid = "rs-agy-two";
+    seed_runner(r, sid, json!({"state": "running", "turn_count": 1}), vec![], vec![json!({"seq": 7, "turn": 1, "kind": "text", "text": "old"})]);
+    let seen = std::sync::Mutex::new(vec![]);
+    std::thread::scope(|s| {
+        for w in 0..2 {
+            let seen = &seen;
+            s.spawn(move || {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let tx = std::sync::Mutex::new(tx);
+                let listener: events::EventListener = std::sync::Arc::new(move |e: &events::SessionEvent| { let _ = tx.lock().unwrap().send(e.seq); });
+                let rec = events::SessionEventRecorder::with_listener(r, sid, 1, "agy", &r.join(format!("out-{w}.log")), Some(listener));
+                for i in 0..20 { rec.emit_tool_start(&format!("{w}-{i}"), "read_file", json!({})); }
+                let mine: Vec<u64> = rx.try_iter().collect();
+                assert!(mine.len() == 20 && mine.is_sorted(), "the listener gets the stored numbers in order: {mine:?}");
+                seen.lock().unwrap().extend(mine);
+            });
+        }
+    });
+    let mut seen = seen.into_inner().unwrap();
+    seen.sort_unstable();
+    assert_eq!(seen, (8..48).collect::<Vec<u64>>());
+    assert_eq!(events::read_events(r, sid, 7, 0).iter().map(|e| e.seq).collect::<Vec<_>>(), seen);
+}
 
-    let (batch1, off1) = events::read_events_from_offset(r, sid, 0, 0, 100);
-    assert_eq!(batch1.len(), 1);
-    assert_eq!(batch1[0].seq, 1);
-    assert_eq!(off1 as usize, e1.len() + 1);
-
-    // Finish line 2 with newline; tailing from off1 reads only seq 2.
-    use std::io::Write;
-    let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    writeln!(f, "{e2_tail}").unwrap();
-    let (batch2, off2) = events::read_events_from_offset(r, sid, off1, 1, 100);
-    assert_eq!(batch2.len(), 1);
-    assert_eq!(batch2[0].seq, 2);
-    assert!(off2 > off1);
-
-    // No new bytes -> zero events, same offset.
-    let (batch3, off3) = events::read_events_from_offset(r, sid, off2, 2, 100);
-    assert!(batch3.is_empty());
-    assert_eq!(off3, off2);
+#[test]
+fn an_event_that_cannot_be_stored_still_reaches_the_listener() {
+    let tmp = util::test_root();
+    let r = tmp.path();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let listener: events::EventListener = std::sync::Arc::new(move |e: &events::SessionEvent| { let _ = tx.lock().unwrap().send((e.seq, e.kind.clone())); });
+    let rec = events::SessionEventRecorder::with_listener(r, "chat-s_gone", 1, "agy", &r.join("out.log"), Some(listener));
+    rec.emit_turn_start("hi");
+    rec.finish_turn(true, None);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(1, "turn_start".to_string()), (2, "turn_end".to_string())]);
+    assert!(managed_cli::read_meta(r, "chat-s_gone").unwrap().is_none(), "an event never creates a session");
+    let log = fs::read_to_string(r.join("state/events.log")).unwrap();
+    assert_eq!(log.matches("are not stored").count(), 1);
 }
 
 #[test]
@@ -913,9 +968,9 @@ fn claude_runner_exec_resume_and_all_providers_aggregation() {
     );
     assert!(logged.contains(&format!("--add-dir {}", sidecar_inputs.display())), "{logged}");
 
-    // Verify `session_env_and_strip` preserves explicit `ZENO_BIND_DOMAIN` / `ZENO_BIND_PERMISSION_MODE` across
+    // Verify `session_env_and_strip_for` preserves explicit `ZENO_BIND_DOMAIN` / `ZENO_BIND_PERMISSION_MODE` across
     // `runtime::run_with_env` while stripping host `ZENO_BIND_RUN_TOKEN` and `ZENO_MCP_ACTOR` (regression for agy).
-    let (mut bound_env, bound_strip) = session_env_and_strip(r, Some("work"));
+    let (mut bound_env, bound_strip) = session_env_and_strip_for(r, Some("work"), None, None);
     bound_env.insert("ZENO_BIND_RUN_TOKEN".into(), "leak_tok".into());
     bound_env.insert("ZENO_MCP_ACTOR".into(), "chat".into());
     let env_probe = crate::runtime::run_with_env(
@@ -1091,7 +1146,7 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
     assert!(captured_prompt.contains("UNIQUE_TODO_BG_MARKER"), "{captured_prompt}");
     assert!(captured_prompt.contains("改为只看最近三天"), "{captured_prompt}");
 
-    // `events.jsonl` turn_start for Turn 2 used clean `turn-2.display` without leaking `## 本轮新增输入材料`.
+    // The turn_start event for Turn 2 used clean `turn-2.display` without leaking `## 本轮新增输入材料`.
     let evs = events::read_events(r, &sid, 0, 50);
     let t2_start = evs.iter().find(|e| e.turn == 2 && e.kind == "turn_start").unwrap();
     assert_eq!(t2_start.text.as_deref(), Some("改为只看最近三天"));
@@ -1125,6 +1180,7 @@ fn managed_cli_unresumed_followup_recovers_turn1_context_stamps_turns_and_codex_
 #[test]
 fn progress_step_lists_are_recorded_whole() {
     let tmp = tempfile::tempdir().unwrap();
+    seed_runner(tmp.path(), "rs-plan", json!({"state": "running"}), vec![], vec![]);
     let rec = events::SessionEventRecorder::new(tmp.path(), "rs-plan", 1, "agy", &tmp.path().join("out.log"));
     let steps: Vec<_> = (0..30).map(|i| json!({"status": "pending", "title": format!("Step {i} of a long plan")})).collect();
     rec.emit_tool_start("s1", "update_steps", json!({"steps": steps, "other": steps}));

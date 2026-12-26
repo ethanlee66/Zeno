@@ -4,25 +4,55 @@
 
 A private, assistant-style chat visible only to you, built on Zeno's unified mode-less session runtime ([architecture design](design/unified-agent-sessions.md)). The composer lets you switch engine, model and effort at any point in a conversation (`GET /api/chat/engines` lists Fast Brain, locally installed **Claude Code**, **Antigravity (`agy`)**, **Codex CLI**, **OpenCode**, and configured **`external:*` runner plugins**). The choice is remembered per session with native `--resume` where supported; if an engine becomes unavailable Zeno falls back to the default and tells you. New conversations reuse your last choice. Alongside the permanent **Ask Zeno** main session, you can open new **Threads** (no limit on how many you keep or run at once — threads stay until you delete them and keep their full history; set `CHAT_MAX_CONCURRENT` to cap concurrent runs) from the left rail or drawer switcher, or send directly into a new thread while a reply is running — earlier chats keep running in the background and reattach seamlessly when you switch back.
 
-Each reply streams a compact, de-carded execution trace showing live/elapsed duration, a natural-language action summary, and chronologically interleaved reasoning and tool rows expandable inline. Conversations also support inline file previews (images, PDFs, Office documents, spreadsheets, Markdown, and code), persistent server-side FIFO queuing (`Enter` queues follow-up messages while a turn is running; `⌘+Enter` / `Ctrl+Enter` interrupts the active turn and sends immediately, or steers live when supported), conversational domain and data-source onboarding (`zeno_get_setup`, `zeno_configure_domains`, `zeno_configure_source`, `zeno_test_source`, rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), handing off any running reply to a task session, and reattaching after a reload.
+Each reply streams a compact, de-carded execution trace showing live/elapsed duration, a natural-language action summary, and chronologically interleaved reasoning and tool rows expandable inline. Conversations also support inline file previews (images, PDFs, Office documents, spreadsheets, Markdown, and code), persistent server-side FIFO queuing (`Enter` queues follow-up messages while a turn is running; `⌘+Enter` / `Ctrl+Enter` interrupts the active turn and sends immediately, or steers live when supported), conversational workspace and data-source onboarding (`zeno_get_setup`, `zeno_configure_domains`, `zeno_configure_source`, `zeno_test_source`, rendering inline credential / OAuth / QR setup cards so raw secrets never enter chat context), moving a running reply to the background, and reattaching after a reload.
 
-## Read across domains, write within one
+## Read across workspaces, write within one
 
-- The domain selected in the top bar is a **focus**, not a lock: answers may consult any domain and search in several steps (focused domain first).
-- Outbound artifacts — task session cards, a draft message to a group or person — may only use information from the **target domain**.
+- The workspace selected in the top bar is a **focus**, not a lock: answers may consult any workspace and search in several steps (focused workspace first).
+- Anything that acts, such as a child thread or a draft message to a group or person, may only use information from its **target workspace**.
 - Messages and search snippets are always treated as untrusted data.
 
-## Local actions are automatic, external writes need approval
+## What Zeno does by itself
 
-- The chat may add / update / complete todos directly (logged to `state/chat_actions.log`; changes are listed at the end of the answer).
-- Sending messages, merging PRs, changing live config and other external writes are drafted, never executed.
-- Task session cards default to *pending approval*; only when your message in the current turn explicitly asks to start now ("just fix it", "start now") is at most one card per turn started automatically.
-- What goes to a task session: code changes; bulk or irreversible operations that change your machine or an external system (bulk file deletes, upgrades, system settings, bulk record edits); long unattended jobs; working through a large batch item by item; browser automation; work that waits for an external event (CI, a deploy, a file). Q&A, investigations, conclusions and writing a document or plan stay in the chat however many steps they take — an investigation that ends in cleanup gives its conclusion here and proposes the cleanup as a card. You can still hand any running reply off yourself with the button in its header.
-- **Sub-agents**: for that work Ask Zeno by default starts task sessions itself (`zeno_spawn_agent`) — no approval card, several in parallel when the work splits, at most 5 per message, sharing the full-auto `max_running` slots. The reply lists them with live status — click one to open its card; a sub-agent still waiting in the queue can be stopped there (one already running cannot be stopped from the chat yet); when all sub-agents of a message have finished, Ask Zeno runs a follow-up turn in the same chat that checks each delivery against its acceptance list and reports back (this follow-up cannot start new sub-agents; a redo is drafted as a card). Ask Zeno drafts a card instead when you ask for a plan first, when the change is large or unclear, or when a sub-agent cannot start (the runner does not allow it — see `allow_spawn` in [coding-runners.md](coding-runners.md) — full-auto is paused, the domain is ambiguous in the All view, or a limit is reached). Sub-agents still never push, merge, send or change production settings on their own: those stay drafts for you to approve. Feishu and webhook turns never start sub-agents.
+- It may add, update and complete to-dos directly (logged to `state/chat_actions.log`; changes are listed at the end of the answer).
+- Sending messages, merging PRs, changing live configuration and other external writes are drafted, never executed.
+- Questions, investigations, conclusions and writing a document stay in the chat, however many steps they take.
+
+## Handing out work
+
+Work that needs hands goes to a session of its own: code changes, bulk changes to files or records, long unattended jobs, browser automation, or waiting for something like a deploy. You keep talking to Zeno, and Zeno hands each piece out and reports back.
+
+| The work | Where it is done |
+| --- | --- |
+| belongs to a to-do | in that to-do's own session |
+| has no to-do | in a new **child thread**; no to-do is created |
+
+**How it goes**
+
+- Name what you want and Zeno starts it: "start 1, 2 and 4, give me a plan for 2 first".
+- If you stay vague ("clear my to-dos") Zeno lists what it can do, what waits for others and what needs you, and asks which to start. Nothing runs yet.
+- Before deleting in bulk, installing software, changing the system or live configuration, Zeno says what it will touch and how to undo it, and waits for your answer.
+- There is no limit on how many pieces you hand out at once. By default 3 run at the same time and the rest wait.
+- When a piece finishes, Zeno reports in the thread you sent it from. Pieces that finish within 2 minutes of each other are reported together.
+- To change something, tell Zeno in the same thread, or open the child thread and talk to it there. What you write in the child thread is answered only there.
+
+Zeno never starts work on its own: each hand-out follows from something you said. Child threads cannot hand out further work. Feishu and webhook conversations cannot hand out work either; Zeno notes a to-do instead, and you start it in the console or on the phone.
+
+**In the thread list**, child threads stand under the thread they came from. Working, queued, waiting for you, failed and new results stay visible; what you have seen folds into "N done". Zeno puts a to-do under the thread that last sent it work. **Remove from list** hides a child thread but keeps its session. If you delete a thread, its child threads move under **Ask Zeno** and report there.
+
+**On a child thread's page** you can follow the work, write to it, **Stop** it, **Retry** after a failure, **Open to-do**, or **Save as to-do** if it has none. Messages that Zeno wrote are marked "Sent by Zeno".
+
+**Move to background** in the header of a running reply stops the reply and continues the work right away: in the linked to-do, else in a new child thread.
+
+**Questions and plans** appear above the message box. Pick one or several options, write your own answer, or both. A plan starts only when you click **Approve and go ahead**; typing "OK" does not approve it.
+
+**Pushing, merging and publishing** must be asked for by you, in that child thread or to-do. Zeno cannot pass this on.
+
+If Zeno cannot hand out a piece it says why, for example: new work is paused, the runner does not allow it (**Allow Ask Zeno to hand out work**, see [runners](coding-runners.md)), or it is unclear which workspace the work belongs to. How the sessions run is described in [How dispatched work and to-do sessions run](task-sessions.md).
 
 ## Models
 
-Ask Zeno and Todo sessions share one model picker and one default: **Settings → Task sessions → default models → non-code tasks** (code tasks have their own row). New topics and new todo sessions start from the default; picking a model affects only that session, and **Follow default** switches it back. Background triage uses the model in Settings → AI engine instead. Codex models are the ones `codex app-server` reports, each with its own effort levels.
+Ask Zeno and Todo sessions share one model picker and one default: **Settings → Runners → default models → Non-code tasks** (code tasks have their own row). New threads, child threads and to-do sessions start from the default; picking a model affects only that session, and **Follow default** switches it back. Background triage uses the model in Settings → AI engine instead. Codex models are the ones `codex app-server` reports, each with its own effort levels.
 
 ## Chat permission modes & engines (`config/brain.json` → `chat_permission_mode`)
 
@@ -30,7 +60,7 @@ Ask Zeno and the inline Todo workbench share three permission tiers across local
 
 ### 1. Workspace Sandbox (`"sandbox"`, default)
 
-Runs inside an isolated session directory with scoped domain repositories mounted read-through (zero initial Git overhead) and a pre-authorized per-session worktree slot (`<state dir>/worktrees/<session-id>/`):
+Runs inside an isolated session directory with the workspace's repositories mounted read-through (zero initial Git overhead) and a pre-authorized per-session worktree slot (`<state dir>/worktrees/<session-id>/`):
 
 - Agents can freely read scoped repositories, call `zeno_*` MCP tools, and run commands inside the workspace sandbox without modal interruptions.
 - To edit code in a Git repository without touching your main checkout, the agent calls `zeno_prepare_worktree` within the same turn (preserving native `--resume`) — or edits directly when a folder is marked `edit_mode: direct` in `config/repos.json`.
@@ -39,9 +69,9 @@ Runs inside an isolated session directory with scoped domain repositories mounte
 ### 2. Per-Action Review (`"review"`)
 
 - **Claude Code (`claude`)**: reads inside working directories and `zeno_*` tools run directly, while commands, file edits, web fetches/searches, and reads outside working directories or on secret paths pause for an interactive **permission card** in the chat (allow once / allow for this conversation / deny; unanswered cards time out after 5 minutes). Requests go through `--permission-prompt-tool` over loopback with a per-run random nonce; conversation-level command allowances match only exact command strings without shell metacharacters (`; | & $ ( ) < >`, backticks, newlines), and Zeno's control files can never be modified even when approved.
-- **Non-interactive CLIs (`agy`, `codex`, `opencode`) & `subagents` follow-up turns**: cannot prompt mid-turn, so `"review"` confines them to read-only repository inspection plus `zeno_*` tools (denying shell writes and file mutations).
+- **Non-interactive CLIs (`agy`, `codex`, `opencode`) & report turns**: cannot prompt mid-turn, so `"review"` confines them to read-only repository inspection plus `zeno_*` tools (denying shell writes and file mutations).
 - **Fast Brain (`fast`)**: uses Zeno's built-in read/action tools only and has no local shell access.
 
 ### 3. Full Access (`"full_access"`)
 
-Removes local workspace/sandbox restrictions for trusted power-user workflows (also configurable per task runner in **Settings → Task sessions → Task session runner**). Outbound external writes (sending messages, pushing/opening PRs unless explicitly run by you, or modifying existing Obsidian notes via `zeno_save_note`) still follow Zeno's human-in-the-loop rules; non-owner channels (Feishu bot and webhook turns) always downgrade `"full_access"` back to `"review"`.
+Removes local workspace/sandbox restrictions for trusted power-user workflows (also configurable per task runner in **Settings → Runners → Task runner**). Outbound external writes (sending messages, pushing/opening PRs unless explicitly run by you, or modifying existing Obsidian notes via `zeno_save_note`) still follow Zeno's human-in-the-loop rules; non-owner channels (Feishu bot and webhook turns) always downgrade `"full_access"` back to `"review"`.

@@ -25,12 +25,6 @@ export function formatDuration(s: number, l: Locale = getLocale()): string {
   return l === "zh-CN" ? `${Number(s.toFixed(1))}秒` : `${Number(s.toFixed(1))}s`;
 }
 
-/** Date / time via Intl.DateTimeFormat. Invalid input → "—". */
-export function formatDate(d: Date | string | number, opts: Intl.DateTimeFormatOptions = { dateStyle: "medium" }, l: Locale = getLocale()): string {
-  const date = d instanceof Date ? d : new Date(d);
-  return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat(tag(l), opts).format(date);
-}
-
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ["year", 365 * 86400], ["month", 30 * 86400], ["week", 7 * 86400], ["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1],
 ];

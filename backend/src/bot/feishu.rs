@@ -3,8 +3,8 @@
 use crate::{i18n::{Locale, tr}, runtime::locale};
 use super::{BotConfig, BotTransport, cards, domain_allowed, restricted_domain};
 use crate::{
-    chat::{self, ChatTicket, MAIN_SESSION_ID, MainEventInput},
-    events::{self, redact}, proposals::{self, ActionProposal},
+    chat::{self, ChatTicket, MAIN_SESSION_ID},
+    events::{self, redact},
     runtime::{self, ChildGroup}, todos::Todos, tz, util::{self, Lock, Result, s},
 };
 use chrono::{Duration as ChronoDuration, Local};
@@ -205,13 +205,6 @@ fn domain_label(root: &Path, domain: &str) -> String {
     if domain == "all" { tr(locale(root), "bot.all_domains", &[]) } else { super::domain_label(root, domain) }
 }
 
-fn pending_session_proposals(root: &Path) -> Vec<ActionProposal> {
-    // `list`'s second filter is todo_id, not status: filter status here.
-    let Ok(val) = proposals::list(root, None, None, None) else { return vec![] };
-    serde_json::from_value::<Vec<ActionProposal>>(val["proposals"].clone())
-        .unwrap_or_default().into_iter().filter(|p| p.status == "pending_approval" && p.group_id.is_none()).collect()
-}
-
 fn format_status_summary(root: &Path, focus: &str, only: Option<&str>) -> String {
     let store = Todos::new(root);
     let loc = locale(root);
@@ -223,8 +216,6 @@ fn format_status_summary(root: &Path, focus: &str, only: Option<&str>) -> String
         let p0 = open.iter().filter(|t| t.priority.as_deref() == Some("P0")).count();
         lines.push(tr(loc, "bot.status.domain_line", &[("label", &d.label), ("id", &d.id), ("open", &open.len().to_string()), ("p0", &p0.to_string()), ("overdue", &overdue.to_string())]));
     }
-    let pending = pending_session_proposals(root).iter().filter(|p| only.is_none_or(|o| o == p.domain)).count();
-    lines.push(tr(loc, "bot.status.pending_sessions", &[("n", &pending.to_string())]));
     lines.join("\n")
 }
 
@@ -247,8 +238,6 @@ fn format_today_summary(root: &Path, only: Option<&str>) -> String {
     ]);
     let mut sections = vec![if triage.is_empty() { tr(loc, "bot.today.triage_empty", &[]) } else { fmt_list("bot.today.triage", triage) }];
     if !active.is_empty() { sections.push(fmt_list("bot.today.active", active)); }
-    let pending = pending_session_proposals(root).iter().filter(|p| only.is_none_or(|o| o == p.domain)).count();
-    if pending > 0 { sections.push(tr(loc, "bot.today.pending_sessions", &[("n", &pending.to_string())])); }
     sections.join("\n\n")
 }
 
@@ -278,7 +267,7 @@ pub fn handle_owner_message(root: &Path, cfg: &BotConfig, transport: &dyn BotTra
     if msg.non_text {
         return reply_md(&t("bot.title"), &t("bot.text_only"), "non-text hint reply");
     }
-    let text = crate::legacy::bot_command(msg.text.trim());
+    let text = msg.text.trim();
     if text.is_empty() { return; }
     write_bot_state(root, |st| {
         st["last_message_at"] = json!(util::iso_now());
@@ -297,12 +286,6 @@ pub fn handle_owner_message(root: &Path, cfg: &BotConfig, transport: &dyn BotTra
         "/help" | "帮助" => return reply_md(&t("bot.help.title"), &help_markdown(root), "/help reply"),
         "/status" => return reply_md(&t("bot.status.title"), &format_status_summary(root, &current_focus_domain(root, cfg), only.as_deref()), "/status reply"),
         "/today" => return reply_md(&t("bot.today.title"), &format_today_summary(root, only.as_deref()), "/today reply"),
-        "/tasks" => {
-            let list = pending_session_proposals(root).into_iter()
-                .filter(|p| domain_allowed(root, cfg, Some(&p.domain)))
-                .map(|p| cards::session_proposal_card(loc, &p, &domain_label(root, &p.domain), None)).collect();
-            return send_batch(list, &t("bot.sessions.batch_title"), &t("bot.sessions.batch_empty"), "/tasks");
-        }
         "/evo" => {
             let list = crate::evolution::list_all(root, Some("pending_approval")).into_iter()
                 .filter(|p| domain_allowed(root, cfg, Some(&p.scope)))
@@ -361,20 +344,6 @@ pub fn handle_owner_message(root: &Path, cfg: &BotConfig, transport: &dyn BotTra
         transport.patch_card(mid, &final_card).map_err(|e| log_delivery_failure(root, "final answer patch", &e)).is_ok()
     });
     if !patched { reply(&final_card, "final answer reply"); }
-    for raw_p in resp["proposals"].as_array().into_iter().flatten() {
-        if let Ok(p) = serde_json::from_value::<ActionProposal>(raw_p.clone()) {
-            if p.status == "pending_approval" && domain_allowed(root, cfg, Some(&p.domain)) {
-                send_logged(root, transport, &cfg.feishu.owner_open_id, &cards::session_proposal_card(loc, &p, &domain_label(root, &p.domain), None), "task proposal push");
-            }
-        }
-    }
-    // Task groups are approved as a whole in the console: Feishu only gets an informational card.
-    for v in resp["task_groups"].as_array().into_iter().flatten() {
-        let (Ok(g), Ok(children)) = (serde_json::from_value::<crate::task_groups::TaskGroup>(v["group"].clone()), serde_json::from_value::<Vec<ActionProposal>>(v["children"].clone())) else { continue };
-        if domain_allowed(root, cfg, g.single_domain()) {
-            send_logged(root, transport, &cfg.feishu.owner_open_id, &cards::task_group_card(loc, &g, &super::group_label(root, &g), &children, None), "task group push");
-        }
-    }
 }
 
 struct CardCtx<'a> { root: &'a Path, transport: &'a dyn BotTransport, act: &'a AuthorizedCardAction }
@@ -394,7 +363,7 @@ impl CardCtx<'_> {
         }
     }
 
-    fn finish_proposal<T>(&self, op: (bool, &str), res: Result<(u16, Value)>, updated: Option<T>, render: impl FnOnce(&T) -> (String, Value), on_ok: impl FnOnce(&T)) {
+    fn finish_proposal<T>(&self, op: (bool, &str), res: Result<(u16, Value)>, updated: Option<T>, render: impl FnOnce(&T) -> (String, Value)) {
         let (is_reject, label) = op;
         let loc = locale(self.root);
         let (code, resp) = res.unwrap_or_else(|e| (500, json!({"ok": false, "error": e})));
@@ -411,7 +380,6 @@ impl CardCtx<'_> {
             card = cards::with_notice(card, &tr(loc, "bot.approve_failed", &[("error", &action_error(&resp, label))]));
         }
         self.update(&card);
-        if !is_reject && ok { on_ok(&item); }
     }
 }
 
@@ -424,10 +392,6 @@ fn action_error(resp: &Value, fallback: &str) -> String {
 fn card_action_domains(root: &Path, kind: &str, value: &Value) -> Vec<Option<String>> {
     let id = s(&value["id"]);
     match kind {
-        "session_approve" | "session_reject" | "auto_stop" => {
-            let domain = s(&value["domain"]);
-            vec![Some(domain.clone()), proposals::read_proposal(root, &domain, &id).ok().flatten().map(|p| p.domain)]
-        }
         "evo_approve" | "evo_reject" => vec![crate::evolution::read(root, &id).ok().flatten().map(|p| p.scope)],
         "todo_done" | "todo_snooze_1h" => vec![Some(s(&value["domain"]))],
         _ => vec![None],
@@ -458,7 +422,7 @@ fn handle_todo_card_action(ctx: &CardCtx<'_>, snooze: bool) {
 
 /// Handles an authorized interactive card callback button click.
 pub fn handle_card_action(root: &Path, cfg: &BotConfig, transport: &dyn BotTransport, act: &AuthorizedCardAction) {
-    let kind = crate::legacy::bot_card_action(&s(&act.action_value["act"])).to_string();
+    let kind = s(&act.action_value["act"]);
     if kind.is_empty() { return; }
     let ctx = CardCtx { root, transport, act };
     let pinned = restricted_domain(root, cfg);
@@ -479,22 +443,6 @@ pub fn handle_card_action(root: &Path, cfg: &BotConfig, transport: &dyn BotTrans
 
     let v = &act.action_value;
     match kind.as_str() {
-        "session_approve" | "session_reject" => {
-            let (domain, id, is_reject) = (s(&v["domain"]), s(&v["id"]), kind == "session_reject");
-            let res = if is_reject { proposals::reject(root, &json!({"domain": domain, "id": id})) }
-                else { proposals::approve_session(root, &json!({"domain": domain, "id": id, "confirm": true, "expected_hash": s(&v["hash"])})) };
-            let (label, updated) = (domain_label(root, &domain), proposals::read_proposal(root, &domain, &id).ok().flatten());
-            ctx.finish_proposal(
-                (is_reject, &tr(locale(root), if is_reject { "bot.session_reject_failed" } else { "bot.session_approve_failed" }, &[])), res, updated,
-                |p| (p.status.clone(), cards::session_proposal_card(locale(root), p, &label, None)),
-                |p| {
-                    let _ = chat::append_main_event(root, MainEventInput {
-                        kind: "bot_action".into(), domain: Some(domain.clone()), ref_id: Some(format!("session-approve:{id}")),
-                        title: format!("已在飞书批准启动任务会话 · {}", p.payload.repo_name), body: format!("任务：{}", p.payload.title), proposal_ids: vec![id.clone()],
-                    });
-                },
-            );
-        }
         "evo_approve" | "evo_reject" => {
             let (id, is_reject) = (s(&v["id"]), kind == "evo_reject");
             let res = if is_reject { crate::evolution::reject_api(root, &json!({"id": id})) }
@@ -508,20 +456,8 @@ pub fn handle_card_action(root: &Path, cfg: &BotConfig, transport: &dyn BotTrans
             let updated = crate::evolution::read(root, &id).ok().flatten();
             ctx.finish_proposal(
                 (is_reject, &tr(locale(root), if is_reject { "bot.evo_reject_failed" } else { "bot.evo_approve_failed" }, &[])), res, updated,
-                |p| (p.status.clone(), cards::evolution_proposal_card(locale(root), p, None)), |_| {},
+                |p| (p.status.clone(), cards::evolution_proposal_card(locale(root), p, None)),
             );
-        }
-        "auto_stop" => {
-            let (domain, id, loc) = (s(&v["domain"]), s(&v["id"]), locale(root));
-            let res = crate::auto_mode::stop_api(root, &json!({"domain": domain, "id": id}));
-            let note = match &res {
-                Ok((200, _)) => tr(loc, "bot.auto_stopped", &[]),
-                Ok((_, out)) => format!("{}{}", tr(loc, "bot.auto_stop_failed", &[]), action_error(out, "")),
-                Err(e) => format!("{}{}", tr(loc, "bot.auto_stop_failed", &[]), redact(e, 120)),
-            };
-            if let Some(p) = proposals::read_proposal(root, &domain, &id).ok().flatten() {
-                ctx.update(&cards::auto_started_card(loc, &p, &domain_label(root, &domain), Some(&note)));
-            }
         }
         "todo_done" => handle_todo_card_action(&ctx, false),
         "todo_snooze_1h" => handle_todo_card_action(&ctx, true),
@@ -770,7 +706,7 @@ mod tests {
     fn test_cfg() -> BotConfig {
         BotConfig { enabled: true, provider: "feishu".into(), feishu: FeishuBotConfig {
             profile: "personal_bot".into(), owner_open_id: "ou_owner123".into(),
-            push_events: vec!["due_soon_15m".into(), "session_proposal".into()], ..Default::default()
+            push_events: vec!["due_soon_15m".into(), "session_finished".into()], ..Default::default()
         }}
     }
     fn restricted_cfg() -> BotConfig {
@@ -794,7 +730,6 @@ mod tests {
             {"id": "work", "label": "Work", "color": "#2563eb"}
         ]))
     }
-    fn write_session(r: &Path, p: &ActionProposal) { util::write_typed(&r.join(format!("state/proposals/{}/{}.json", p.domain, p.id)), p).unwrap(); }
     fn write_evo(r: &Path, doc: &crate::evolution::EvolutionProposal) { util::write_typed(&r.join(format!("state/evolution/{}.json", doc.id)), doc).unwrap(); }
     fn propose_mem(r: &Path, scope: &str, target: &str, content: &str) -> crate::evolution::EvolutionProposal {
         crate::evidence::tests::owner_turn(r, "s_owner01", "这是主人在对话里亲口交代的话");
@@ -818,9 +753,9 @@ mod tests {
     #[test]
     fn authorize_card_action_parses_json_string_and_enforces_owner() {
         let cfg = test_cfg();
-        let ok = authorize_card_action(&cfg, &json!({"event_id": "ev_1", "message_id": "om_card_1", "chat_id": "oc_1", "operator_id": "ou_owner123", "token": "tok_abc", "action_tag": "button", "action_value": "{\"act\":\"session_reject\",\"domain\":\"work\",\"id\":\"prop_1\"}"})).unwrap();
-        assert_eq!((ok.action_value["act"].as_str(), ok.action_value["id"].as_str()), (Some("session_reject"), Some("prop_1")));
-        assert!(authorize_card_action(&cfg, &json!({"event_id": "ev_2", "operator_id": "ou_other", "action_value": "{\"act\":\"session_approve\"}"})).is_none());
+        let ok = authorize_card_action(&cfg, &json!({"event_id": "ev_1", "message_id": "om_card_1", "chat_id": "oc_1", "operator_id": "ou_owner123", "token": "tok_abc", "action_tag": "button", "action_value": "{\"act\":\"evo_reject\",\"id\":\"evo_1\"}"})).unwrap();
+        assert_eq!((ok.action_value["act"].as_str(), ok.action_value["id"].as_str()), (Some("evo_reject"), Some("evo_1")));
+        assert!(authorize_card_action(&cfg, &json!({"event_id": "ev_2", "operator_id": "ou_other", "action_value": "{\"act\":\"evo_approve\"}"})).is_none());
     }
 
     #[test]
@@ -899,27 +834,22 @@ mod tests {
     }
 
     #[test]
-    fn restricted_tasks_and_evo_commands_list_only_pinned_domain() {
+    fn restricted_evo_command_lists_only_the_pinned_domain() {
         let root = two_domain_root();
         let (r, cfg, tr) = (root.path(), restricted_cfg(), MockTransport::default());
-        write_session(r, &crate::bot::tests::sample_session("personal", "prop_p1"));
         for scope in ["personal", "global"] { write_evo(r, &crate::bot::tests::sample_evo(scope)); }
-        handle_owner_message(r, &cfg, &tr, &owner_msg("om_ses", "/tasks"));
         handle_owner_message(r, &cfg, &tr, &owner_msg("om_evo", "/evo"));
         assert!(tr.sent.lock().unwrap().is_empty());
-        assert!(tr.replied.lock().unwrap()[0].1.to_string().contains("当前没有待审批的任务会话"));
-        assert!(tr.replied.lock().unwrap()[1].1.to_string().contains("当前没有待审批的进化提案"));
-        write_session(r, &crate::bot::tests::sample_session("work", "prop_w1"));
+        assert!(tr.replied.lock().unwrap()[0].1.to_string().contains("当前没有待审批的进化提案"));
         write_evo(r, &crate::bot::tests::sample_evo("work"));
-        handle_owner_message(r, &cfg, &tr, &owner_msg("om_sesb", "/tasks"));
         handle_owner_message(r, &cfg, &tr, &owner_msg("om_evob", "/evo"));
         let sent = tr.sent.lock().unwrap();
         let all = serde_json::to_string(&*sent).unwrap();
-        assert_eq!(sent.len(), 2, "{all}");
-        assert!(all.contains("work task") && all.contains("work memo") && !all.contains("personal") && !all.contains("global memo"));
+        assert_eq!(sent.len(), 1, "{all}");
+        assert!(all.contains("work memo") && !all.contains("personal") && !all.contains("global memo"));
         let open = MockTransport::default();
-        handle_owner_message(r, &test_cfg(), &open, &owner_msg("om_sesc", "/tasks"));
-        assert_eq!(open.sent.lock().unwrap().len(), 2);
+        handle_owner_message(r, &test_cfg(), &open, &owner_msg("om_evoc", "/evo"));
+        assert_eq!(open.sent.lock().unwrap().len(), 3);
     }
 
     #[test]
@@ -927,24 +857,20 @@ mod tests {
         let root = two_domain_root();
         let (r, cfg, tr) = (root.path(), restricted_cfg(), MockTransport::default());
         let personal_todo = s(&Todos::new(r).add("personal", "triage", "P1", "私人事项", &json!({})).unwrap()["todo"]["id"]);
-        write_session(r, &crate::bot::tests::sample_session("personal", "prop_p1"));
         let evo_p = propose_mem(r, "personal", "domain_memory", "- 私人记忆");
         let evo_g = propose_mem(r, "global", "memory", "- 全局记忆");
         for (i, v) in [
             json!({"act": "todo_done", "domain": "personal", "todo_id": personal_todo}),
             json!({"act": "todo_snooze_1h", "domain": "personal", "todo_id": personal_todo}),
-            json!({"act": "session_reject", "domain": "personal", "id": "prop_p1"}),
-            json!({"act": "session_approve", "domain": "work", "id": "prop_p1", "hash": "h"}),
             json!({"act": "evo_approve", "id": evo_p.id, "hash": evo_p.content_hash}),
             json!({"act": "evo_reject", "id": evo_g.id}),
         ].into_iter().enumerate() {
             handle_card_action(r, &cfg, &tr, &card_act(&format!("ev_x{i}"), &format!("tok_x{i}"), v));
         }
         let ups = tr.token_updated.lock().unwrap();
-        assert_eq!(ups.len(), 6);
+        assert_eq!(ups.len(), 4);
         assert!(ups.iter().all(|(_, card)| card.to_string().contains("已关闭跨域访问")));
         assert!(!Todos::new(r).get("personal", &personal_todo).unwrap().unwrap().done);
-        assert_eq!(proposals::read_proposal(r, "personal", "prop_p1").unwrap().unwrap().status, "pending_approval");
         assert_eq!(crate::evolution::read(r, &evo_p.id).unwrap().unwrap().status, "pending_approval");
         assert_eq!(crate::evolution::read(r, &evo_g.id).unwrap().unwrap().status, "pending_approval");
     }
@@ -954,46 +880,13 @@ mod tests {
         let root = two_domain_root();
         let (r, mut cfg, tr) = (root.path(), restricted_cfg(), MockTransport::default());
         cfg.feishu.default_domain = "ghost".into();
-        write_session(r, &crate::bot::tests::sample_session("work", "prop_w1"));
-        for text in ["/tasks", "/evo", "/today", "/status", "/help", "你好"] {
+        write_evo(r, &crate::bot::tests::sample_evo("work"));
+        for text in ["/evo", "/today", "/status", "/help", "你好"] {
             handle_owner_message(r, &cfg, &tr, &owner_msg(&format!("om_{text}"), text));
         }
-        handle_card_action(r, &cfg, &tr, &card_act("ev_g", "tok_g", json!({"act": "session_reject", "domain": "work", "id": "prop_w1"})));
+        handle_card_action(r, &cfg, &tr, &card_act("ev_g", "tok_g", json!({"act": "evo_reject", "id": "evo_workx"})));
         assert!(tr.sent.lock().unwrap().is_empty() && tr.replied.lock().unwrap().is_empty() && tr.patched.lock().unwrap().is_empty() && tr.token_updated.lock().unwrap().is_empty());
-        assert_eq!(proposals::read_proposal(r, "work", "prop_w1").unwrap().unwrap().status, "pending_approval");
-    }
-
-    #[test]
-    fn session_card_approve_checks_the_content_hash() {
-        // The card carries the hash it was rendered with; a card edited afterwards must not be approved from Feishu.
-        let root = two_domain_root();
-        let (r, cfg, tr) = (root.path(), test_cfg(), MockTransport::default());
-        write_session(r, &crate::bot::tests::sample_session("work", "prop_h1"));
-        handle_card_action(r, &cfg, &tr, &card_act("ev_h1", "tok_h1", json!({"act": "session_approve", "domain": "work", "id": "prop_h1", "hash": "stale"})));
-        assert_eq!(proposals::read_proposal(r, "work", "prop_h1").unwrap().unwrap().status, "pending_approval");
-        // Refused for the hash, not for some later step (e.g. a missing runner binary).
-        let card = tr.token_updated.lock().unwrap().last().unwrap().1.to_string();
-        assert!(card.contains("提案内容已变化"), "{card}");
-    }
-
-    #[test]
-    fn legacy_t3_card_actions_and_command_still_work() {
-        // Cards pushed before the T3 runner extraction carry `t3_approve` / `t3_reject`; `/t3` is now `/tasks`.
-        let root = two_domain_root();
-        let (r, cfg, tr) = (root.path(), test_cfg(), MockTransport::default());
-        write_session(r, &crate::bot::tests::sample_session("work", "prop_l1"));
-        handle_owner_message(r, &cfg, &tr, &owner_msg("om_legacy_t3", "/t3"));
-        assert_eq!(tr.sent.lock().unwrap().len(), 1, "{:?}", tr.replied.lock().unwrap());
-        handle_card_action(r, &cfg, &tr, &card_act("ev_l1", "tok_l1", json!({"act": "t3_approve", "domain": "work", "id": "prop_l1", "hash": "stale"})));
-        let card = tr.token_updated.lock().unwrap().last().unwrap().1.to_string();
-        assert!(card.contains("提案内容已变化"), "{card}");
-        handle_card_action(r, &cfg, &tr, &card_act("ev_l2", "tok_l2", json!({"act": "t3_reject", "domain": "work", "id": "prop_l1"})));
-        assert_eq!(proposals::read_proposal(r, "work", "prop_l1").unwrap().unwrap().status, "rejected");
-        // Restricted bots still refuse a cross-domain legacy action.
-        let restricted = MockTransport::default();
-        write_session(r, &crate::bot::tests::sample_session("personal", "prop_l2"));
-        handle_card_action(r, &restricted_cfg(), &restricted, &card_act("ev_l3", "tok_l3", json!({"act": "t3_reject", "domain": "personal", "id": "prop_l2"})));
-        assert_eq!(proposals::read_proposal(r, "personal", "prop_l2").unwrap().unwrap().status, "pending_approval");
+        assert_eq!(crate::evolution::read(r, "evo_workx").unwrap().unwrap().status, "pending_approval");
     }
 
     #[test]

@@ -1,17 +1,19 @@
 import type {
   ActionProposal, AttachmentNote, BotConfig, DesignResponse, BotConfigResponse, BrainConfig, BrainSettingsResponse, BrainTestResponse,
   CalendarStatusResponse, CodingLoopConfigResponse, CodingLoopPatch, ChatEnginePref, ChatEngines,
-  ChatActiveRun, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatRecord, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
+  ChatActiveRun, CodeChangesResponse, DiffHunk, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatRecord, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
   ConfigSaveResult, ConfigVersions, ConnectionPayload, MergeRequest, MergeResponse, DomainConfig, DomainId, DomainRepo, RepoPayload, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
-  LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnChild,
+  LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, OverviewStatus, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnRow, ChildView, DispatchView,
   RemoteConfig, RemotePairingResponse, RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse,
-  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionProposalPayload, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskGroupChildResult, TaskGroupView, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
+  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
   HtmlViewPage, HtmlViewQuery, TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatChatsResponse, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
   WechatRoutingSuggestRequest, WechatRoutingSuggestResponse,
 } from "./types";
 import type { SessionEventsResponse } from "./sessionDetailTypes";
 import { getLocale, tr, type Messages } from "./i18n";
+import { polledLoader } from "./utils/polled";
+import { scopeFields, type SessionScope } from "./utils/sessionScope";
 
 export class ApiError extends Error {
   status: number;
@@ -92,7 +94,10 @@ async function rawPost(url: string, body: unknown) {
 
 // ---------------- Overview, Todos & Config ----------------
 
-export const fetchOverview = () => get<OverviewResponse>("/api/overview");
+const pollError = (body: unknown, status: number) => new ApiError(apiErrorText(body, tr().errors.http(status)), status, body);
+/** Pass `true` after a change, see {@link polledLoader}. */
+export const fetchOverview = polledLoader<OverviewResponse>("/api/overview", pollError);
+export const fetchOverviewStatus = polledLoader<OverviewStatus>("/api/overview/status", pollError);
 export const fetchDomains = () => get<DomainsResponse>("/api/domains");
 export const triggerSync = (only = "all") => post<OkErr & { duration_seconds?: number; busy?: boolean; stderr?: string }>("/api/sync", { only });
 export const toggleTodo = (payload: { domain: DomainId; id: string; version: string }) => post<TodoWriteResult>("/api/todos/toggle", payload);
@@ -260,8 +265,8 @@ export const fetchRuntimeSettings = () => get<RuntimeSettingsResponse>("/api/set
 export const saveRuntimeSettings = (config: Partial<RuntimeSettingsConfig>) => post<RuntimeSettingsResponse>("/api/settings/runtime", { config }, "runtimeSettings");
 export const fetchSettingsInfo = () => get<SettingsInfoResponse>("/api/settings/info", undefined, "settingsInfo");
 export const fetchSettingsExport = () => get<SettingsExportResponse>("/api/settings/export", undefined, "settingsExport");
-export const fetchCodingLoopConfig = (domain?: string) =>
-  get<CodingLoopConfigResponse>("/api/coding-loop/config", { domain }, "codingLoopConfig");
+export const fetchCodingLoopConfig = () =>
+  get<CodingLoopConfigResponse>("/api/coding-loop/config", undefined, "codingLoopConfig");
 /** Throws `ApiError` with status 409 when `version` is stale (reload, then edit again). */
 export const saveCodingLoopConfig = (patch: CodingLoopPatch, version: string) =>
   post<CodingLoopConfigResponse>("/api/coding-loop/config", { patch, version }, "saveCodingLoopConfig");
@@ -325,9 +330,9 @@ async function postOkBody<T>(url: string, body: unknown, notFound?: string): Pro
   if (data && typeof data === "object" && typeof (data as { ok?: unknown }).ok === "boolean") return data as T;
   throw new ApiError(res.status === 404 && notFound ? notFound : tr().errors.http(res.status), res.status, data);
 }
-/** Cancels the running reply and turns it into a task session card; `{ok:false, code:"need_domain"}` comes back (not thrown) when a domain is required. */
-export const handoffChatToSession = (sessionId: string, domain: DomainId) =>
-  postOkBody<OkErr & { proposal?: ActionProposal; code?: string }>("/api/chat/handoff_session", { session_id: sessionId, domain }, tr().errors.handoffNeedsBackend);
+/** Stops the running reply and goes on with it as background work: in the topic's to-do, else in a new child topic. */
+export const handoffChatToSession = (sessionId: string) =>
+  postOkBody<OkErr & { dispatch?: DispatchView; code?: string }>("/api/chat/handoff_session", { session_id: sessionId }, tr().errors.handoffNeedsBackend);
 /** Inserts a text-only message into the session's running reply; refusals come back as `{ok:false, code}` (not thrown). */
 export const steerAskZeno = (sessionId: string, message: string) =>
   postOkBody<ChatSteerResult>("/api/chat/steer", { session_id: sessionId, message });
@@ -347,9 +352,18 @@ export async function uploadChatAttachment(sessionId: string, name: string, body
   return data.attachment as ChatUploadedAttachment;
 }
 
-/** Sub-agents a reply started (`run_id` of that reply) with live state; polled while any is queued / running. */
-export const fetchChatSpawns = (sessionId: string, runId: string) =>
-  get<OkErr & { session_id: string; run_id: string; children: SpawnChild[] }>("/api/chat/spawns", { session_id: sessionId, run_id: runId }, "chatSpawns");
+/** What a reply handed out (`run_id` of that reply) with live state; polled while any is unfinished. */
+export const fetchChatSpawns = (sessionId: string, runId: string, signal?: AbortSignal) =>
+  get<OkErr & { children: SpawnRow[] }>("/api/chat/spawns", { session_id: sessionId, run_id: runId }, "chatSpawns", signal);
+export const stopDispatch = (id: string) => post<OkErr & { dispatch: DispatchView }>("/api/chat/dispatch/stop", { id }, "childTopic");
+export const retryDispatch = (id: string) => post<OkErr & { dispatch: DispatchView }>("/api/chat/dispatch/retry", { id }, "childTopic");
+/** A child topic and everything Zeno sent there, newest last. */
+export const fetchChildTopic = (id: string, signal?: AbortSignal) =>
+  get<OkErr & { child: ChildView; dispatches: DispatchView[] }>("/api/chat/child", { id }, "childTopic", signal);
+export const markChildSeen = (id: string) => post<OkErr>("/api/chat/children/seen", { id });
+/** Takes a child topic off the list only; its session and to-do stay. */
+export const hideChildTopic = (id: string) => post<OkErr>("/api/chat/children/hide", { id });
+export const renameChildTopic = (id: string, title: string) => post<OkErr>("/api/chat/children/rename", { id, title });
 
 export async function streamAskZeno(
   payload: {
@@ -428,49 +442,15 @@ export const upsertTodoOutboxDraft = (payload: { domain: DomainId; todo_id: stri
   post<OkErr & { draft: Draft }>("/api/outbox/upsert-todo", payload, "outboxUpdate");
 export const fetchDomainRepos = (domain: DomainId) =>
   get<OkErr & { domain: DomainId; repos: DomainRepo[] }>("/api/domains/repos", { domain }, "domainRepos");
-export const fetchAllDomainRepos = () =>
-  get<OkErr & { by_domain: Record<DomainId, DomainRepo[]> }>("/api/domains/repos", { domain: "all" }, "domainRepos");
-export const fetchProposals = (opts?: { domain?: DomainId; todoId?: string; sessionId?: string; sessionLive?: boolean }) =>
+export const fetchProposals = (opts?: { domain?: DomainId; id?: string; todoId?: string; sessionId?: string; sessionLive?: boolean }) =>
   get<OkErr & { proposals: ActionProposal[] }>("/api/proposals", {
-    domain: opts?.domain, todo_id: opts?.todoId, session_id: opts?.sessionId, session_live: opts?.sessionLive ? "1" : undefined,
+    domain: opts?.domain, id: opts?.id, todo_id: opts?.todoId, session_id: opts?.sessionId, session_live: opts?.sessionLive ? "1" : undefined,
   }, "proposals");
-/** Input materials as the draft / approve endpoints accept them: a chat upload, an owner-chosen absolute path, or a
- *  collected source-message attachment (checked against the card's domain on approval). */
-export type TaskInputParam = { session: string; id: string } | { path: string } | { kind: "source_attachment"; source_id: string; attachment_id: string }
-  | { kind: "group_deliverable"; group: string; proposal: string; index: number };
+/** Input materials of a send: a chat upload, an owner-chosen absolute path, or a collected source-message attachment. */
+export type TaskInputParam = { session: string; id: string } | { path: string } | { kind: "source_attachment"; source_id: string; attachment_id: string };
 /** Owner's choice for an ambiguous source attachment (`payload.source_attachments[].key`). */
 export interface AttachmentPick { key: string; attachment_id: string; }
 
-export type SessionApprovePayload = Omit<Partial<SessionProposalPayload>, "inputs" | "source_attachments"> & { inputs?: TaskInputParam[]; attachment_picks?: AttachmentPick[] };
-export async function approveSessionProposal(body: { domain: DomainId; id: string; expected_hash?: string; payload: SessionApprovePayload }) {
-  const { res, data } = await rawPost("/api/proposals/session/approve", { ...body, confirm: true });
-  const typed = data as (OkErr & { proposal?: ActionProposal; todo_moved?: boolean; code?: string }) | null;
-  if (!res.ok || !typed?.ok) throw new ApiError(apiErrorText(typed, tr().errors.http(res.status)), res.status, data);
-  return typed;
-}
-
-/** Task groups (Ask Zeno split-and-summarize): one view, approve / reject the whole group. */
-export const fetchTaskGroup = (domain: DomainId, gid: string) => get<OkErr & TaskGroupView>("/api/task_groups", { domain, gid }, "taskGroups");
-export async function approveTaskGroup(body: { domain: DomainId; gid: string; expected_hashes: Record<string, string>; payloads: Record<string, SessionApprovePayload> }) {
-  const { res, data } = await rawPost("/api/task_groups/approve", { ...body, confirm: true });
-  const typed = data as (OkErr & { results?: TaskGroupChildResult[]; task_group?: TaskGroupView; code?: string }) | null;
-  if (!res.ok || !typed?.ok) throw new ApiError(apiErrorText(typed, tr().errors.http(res.status)), res.status, data);
-  return typed;
-}
-export const rejectTaskGroup = (domain: DomainId, gid: string, reason?: string) =>
-  post<OkErr & { task_group: TaskGroupView }>("/api/task_groups/reject", reason ? { domain, gid, reason } : { domain, gid }, "taskGroups");
-export const rejectSessionProposal = (domain: DomainId, id: string, reason?: string) =>
-  post<OkErr & { proposal: ActionProposal }>("/api/proposals/session/reject", reason ? { domain, id, reason } : { domain, id }, "rejectSession");
-/** Full-auto mode: stop one card (no further automatic actions; it is manual from then on). */
-export const stopAutoCard = (domain: DomainId, id: string) =>
-  post<OkErr & { proposal: ActionProposal }>("/api/auto_mode/stop", { domain, id }, "autoStop");
-/** 打回 a delivery waiting for confirmation: `rework` sends the note back to the session, `manual` stops full-auto. */
-export const sendBackAutoDelivery = (payload: { domain: DomainId; todo_id: string; note?: string; action: "rework" | "manual" }) =>
-  post<OkErr>("/api/auto_mode/send_back", payload, "autoSendBack");
-export const cloneFailedSessionProposal = (domain: DomainId, id: string) =>
-  post<OkErr & { proposal: ActionProposal; message: string }>("/api/proposals/session/clone-failed", { domain, id }, "sessionStatus");
-export const fetchSessionProposalStatus = (domain: DomainId, id: string) =>
-  get<OkErr & { proposal: ActionProposal; snapshot: Record<string, unknown>; summary?: string | null }>("/api/proposals/session/status", { domain, id }, "sessionStatus");
 export const fetchSessionProposalEvents = (domain: DomainId, id: string, afterSeq = 0, limit = 600) =>
   get<SessionEventsResponse>("/api/proposals/session/events", { domain, id, after_seq: afterSeq, limit }, "sessionEvents");
 export const sessionProposalStreamUrl = (domain: DomainId, id: string, afterSeq = 0) =>
@@ -490,14 +470,12 @@ export const inspectLocalDirectory = (path: string) =>
   get<OkErr & { repo: DomainRepo }>("/api/projects/inspect", { path });
 export const openSessionExternal = (domain: DomainId, id: string) => post<OkErr & { repo_path?: string }>("/api/proposals/session/open", { domain, id }, "openSession");
 export const stopTaskSession = (domain: DomainId, id: string) => post<OkErr & { proposal: ActionProposal }>("/api/proposals/session/stop", { domain, id }, "sessionFollowup");
-export const sendTodoAdeMessage = (payload: {
-  domain: DomainId;
-  todo_id: string;
+export const sendSessionMessage = ({ scope, ...fields }: {
+  scope: SessionScope;
   message: string;
   /** The owner clicked the predicted next input and sends it unchanged. */
   suggestion?: boolean;
   interrupt?: boolean;
-  proposal_id?: string;
   repo?: string;
   workspace_kind?: WorkspaceKind;
   use_worktree?: boolean;
@@ -517,32 +495,40 @@ export const sendTodoAdeMessage = (payload: {
   todo_moved?: boolean;
   /** Repo picked across workspaces: started anyway, flagged for the owner. */
   workspace_warning?: { code: "cross_strict" | "pool_to_strict" | "ambiguous_owner" | "owner_unknown"; todo_domain: DomainId; repo_workspace: string; message: string };
-}>("/api/sessions/send", payload, "todoAdeSend");
+}>("/api/sessions/send", { ...scopeFields(scope), ...fields }, "todoAdeSend");
 
 /** How often the owner sent exactly the predicted next input, per workspace. */
 export const fetchNextInputStats = () =>
   get<OkErr & { domains: Record<DomainId, { answered: number; hits: number }> }>("/api/sessions/next_stats", undefined, "memoryEval");
 
-export const fetchTodoSessionQueue = (domain: DomainId, todoId: string) =>
-  get<OkErr & { domain: DomainId; todo_id: string; queue: SessionQueueView }>(
-    "/api/sessions/queue",
-    { domain, todo_id: todoId },
-    "chatQueue",
-  );
+export const fetchSessionQueue = (scope: SessionScope) =>
+  get<OkErr & { queue: SessionQueueView }>("/api/sessions/queue", scopeFields(scope), "chatQueue");
 
-export const removeTodoSessionQueueItem = (domain: DomainId, todoId: string, id: string) =>
-  post<OkErr & { removed: SessionQueuedTurnView; queue: SessionQueueView }>(
-    "/api/sessions/queue/remove",
-    { domain, todo_id: todoId, id },
-    "chatQueue",
-  );
+export const removeSessionQueueItem = (scope: SessionScope, id: string) =>
+  post<OkErr & { removed: SessionQueuedTurnView; queue: SessionQueueView }>("/api/sessions/queue/remove", { ...scopeFields(scope), id }, "chatQueue");
 
-export const resumeTodoSessionQueue = (domain: DomainId, todoId: string) =>
+export const resumeSessionQueue = (scope: SessionScope) =>
   post<OkErr & {
     dispatched: boolean;
     result?: { mode?: "started" | "followup"; proposal?: ActionProposal; todo_moved?: boolean } | null;
     queue: SessionQueueView;
-  }>("/api/sessions/queue/resume", { domain, todo_id: todoId }, "chatQueue");
+  }>("/api/sessions/queue/resume", scopeFields(scope), "chatQueue");
+
+/** What a session changed in code, by repository; `repos` is empty when there is nothing to show. */
+export const fetchCodeChanges = (scope: SessionScope, signal?: AbortSignal) =>
+  get<CodeChangesResponse>("/api/sessions/changes", scopeFields(scope), "codeChanges", signal);
+
+/** One file of {@link fetchCodeChanges} and the commits it is compared between, all as the list gave them. */
+export interface FileDiffRef { repo: string; base: string; end: string | null; path: string; oldPath: string | null }
+
+/** The diff of one file; only for `view: "text"`. */
+export const fetchFileDiff = (scope: SessionScope, { repo, base, end, path, oldPath }: FileDiffRef, signal?: AbortSignal) =>
+  get<{ ok: boolean; hunks: DiffHunk[] }>("/api/sessions/changes/file", {
+    ...scopeFields(scope), repo, base, path, ...(end ? { end } : {}), ...(oldPath ? { old_path: oldPath } : {}),
+  }, "codeChanges", signal);
+
+export const openChangedRepo = (scope: SessionScope, repo: string, app: string) =>
+  post<OkErr>("/api/sessions/changes/open", { ...scopeFields(scope), repo, app }, "codeChanges");
 
 export const fetchTodoAttachments = (domain: DomainId, todoId: string, refresh = false) =>
   get<OkErr & { domain: DomainId; todo_id: string; inputs: TaskInputRef[]; source_attachments: AttachmentNote[] }>(
@@ -550,21 +536,17 @@ export const fetchTodoAttachments = (domain: DomainId, todoId: string, refresh =
     { domain, todo_id: todoId, refresh: refresh ? 1 : undefined },
   );
 
-export const removeTodoAttachment = (domain: DomainId, todoId: string, attachmentId: string) =>
-  post<OkErr & { removed?: boolean }>("/api/todos/attachments/remove", {
-    domain,
-    todo_id: todoId,
-    attachment_id: attachmentId,
-  });
+export const removeSessionAttachment = (scope: SessionScope, attachmentId: string) =>
+  post<OkErr & { removed?: boolean }>("/api/todos/attachments/remove", { ...scopeFields(scope), attachment_id: attachmentId });
 
-export async function uploadTodoAttachment(
-  domain: DomainId,
-  todoId: string,
+/** Stores a file with the to-do, or with the session of a child topic without one. */
+export async function uploadSessionAttachment(
+  scope: SessionScope,
   name: string,
   body: Blob,
   signal?: AbortSignal,
 ): Promise<TaskInputRef> {
-  const qs = new URLSearchParams({ domain, todo_id: todoId, name });
+  const qs = new URLSearchParams({ ...scopeFields(scope), name });
   const res = await fetch(`/api/todos/attachments/upload?${qs.toString()}`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
@@ -628,11 +610,11 @@ export const fetchTodoArtifact = (domain: DomainId, todoId: string) =>
 // Shared request helpers for feature API modules (memoryApi.ts).
 export { get, post };
 
-// Design-first (先出方案)
+// Plan first (先出方案): `expected_hash` is the `plan_hash` the owner saw; a changed plan answers 409.
 const proposalPath = (domain: string, id: string) => `/api/proposals/${encodeURIComponent(domain)}/${encodeURIComponent(id)}`;
 export const fetchDesign = (domain: string, id: string) =>
   get<DesignResponse>(`${proposalPath(domain, id)}/design`, undefined, "design");
-export const approveDesign = (domain: string, id: string, body: { note?: string } = {}) =>
+export const approveDesign = (domain: string, id: string, body: { expected_hash: string; note?: string }) =>
   post<OkErr & { proposal: ActionProposal; message: string }>(`${proposalPath(domain, id)}/design/approve`, body, "approveDesign");
 export const reviseDesign = (domain: string, id: string, note: string) =>
   post<OkErr & { proposal: ActionProposal; message: string }>(`${proposalPath(domain, id)}/design/revise`, { note }, "reviseDesign");

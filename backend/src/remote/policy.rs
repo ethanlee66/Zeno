@@ -11,19 +11,20 @@ impl Scope {
 }
 
 const GET_READ: &[&str] = &[
-    "/api/overview", "/api/domains", "/api/settings/locale", "/api/settings/appearance", "/api/proposals", "/api/proposals/session/status", "/api/proposals/session/events",
-    "/api/proposals/session/stream", "/api/task_groups", "/api/todos/artifacts", "/api/todos/attachments", "/api/message/context",
-    "/api/chat/sessions", "/api/chat/session", "/api/chat/main", "/api/chat/main/history", "/api/chat/active", "/api/chat/engines", "/api/chat/queue",
+    "/api/overview", "/api/domains", "/api/settings/locale", "/api/settings/appearance", "/api/proposals", "/api/proposals/session/events",
+    "/api/proposals/session/stream", "/api/todos/artifacts", "/api/todos/attachments", "/api/message/context", "/api/outbox", "/api/html_view",
+    "/api/chat/sessions", "/api/chat/session", "/api/chat/main", "/api/chat/main/history", "/api/chat/active", "/api/chat/engines", "/api/chat/queue", "/api/chat/spawns", "/api/chat/child",
     "/api/chat/permission/pending", "/api/sessions/queue", "/api/remote/events", "/api/remote/me",
 ];
 /// Not a low-risk scope: a chat message can start a task (design remote-access.md §5).
 const POST_OPERATE: &[&str] = &[
-    "/api/todos/add", "/api/todos/update", "/api/todos/toggle", "/api/chat/ask", "/api/chat/steer", "/api/chat/cancel",
-    "/api/chat/queue", "/api/chat/queue/remove", "/api/chat/queue/resume", "/api/proposals/session/followup", "/api/proposals/session/stop",
+    "/api/todos/add", "/api/todos/update", "/api/todos/toggle", "/api/outbox/update", "/api/chat/ask", "/api/chat/steer", "/api/chat/cancel",
+    "/api/chat/queue", "/api/chat/queue/remove", "/api/chat/queue/resume", "/api/proposals/session/stop",
     "/api/sessions/send", "/api/sessions/queue/remove", "/api/sessions/queue/resume",
+    "/api/chat/dispatch/stop", "/api/chat/dispatch/retry", "/api/chat/children/seen", "/api/chat/children/hide", "/api/chat/children/rename",
 ];
 const POST_APPROVE: &[&str] = &[
-    "/api/proposals/session/approve", "/api/proposals/session/reject", "/api/task_groups/approve", "/api/task_groups/reject", "/api/chat/permission/decide",
+    "/api/chat/permission/decide",
 ];
 
 /// `/api/deliverables/<domain>/<proposal>/<index>` without dot segments or encoded separators.
@@ -84,22 +85,22 @@ mod tests {
         use Scope::*;
         let server = [include_str!("../bin/zeno-server.rs"), include_str!("../bin/zeno-server/remote.rs")];
         let known: BTreeSet<String> = server.into_iter().chain([include_str!("../api.rs"), include_str!("../verify/mod.rs")]).flat_map(literals).collect();
-        assert!(known.len() > 100 && known.contains("/mcp") && known.contains("/api/config") && known.contains("/api/chat/spawn"), "{}", known.len());
+        assert!(known.len() > 100 && known.contains("/mcp") && known.contains("/api/config") && known.contains("/api/chat/dispatch"), "{}", known.len());
         // Spelled out here on purpose: widening remote access must show up as a change of this table.
         let expected: BTreeSet<(&str, &str, Scope)> = [
             ("GET", "/api/overview", Read), ("GET", "/api/domains", Read), ("GET", "/api/settings/locale", Read), ("GET", "/api/settings/appearance", Read), ("GET", "/api/proposals", Read),
-            ("GET", "/api/proposals/session/status", Read), ("GET", "/api/proposals/session/events", Read), ("GET", "/api/proposals/session/stream", Read),
-            ("GET", "/api/task_groups", Read), ("GET", "/api/todos/artifacts", Read), ("GET", "/api/todos/attachments", Read), ("GET", "/api/message/context", Read),
+            ("GET", "/api/proposals/session/events", Read), ("GET", "/api/proposals/session/stream", Read),
+            ("GET", "/api/todos/artifacts", Read), ("GET", "/api/todos/attachments", Read), ("GET", "/api/message/context", Read), ("GET", "/api/outbox", Read), ("GET", "/api/html_view", Read),
             ("GET", "/api/chat/sessions", Read), ("GET", "/api/chat/session", Read), ("GET", "/api/chat/main", Read), ("GET", "/api/chat/main/history", Read), ("GET", "/api/chat/active", Read), ("GET", "/api/chat/permission/pending", Read),
-            ("GET", "/api/chat/engines", Read), ("GET", "/api/chat/queue", Read), ("GET", "/api/sessions/queue", Read), ("GET", "/api/remote/events", Read), ("GET", "/api/remote/me", Read),
+            ("GET", "/api/chat/engines", Read), ("GET", "/api/chat/queue", Read), ("GET", "/api/chat/spawns", Read), ("GET", "/api/chat/child", Read), ("GET", "/api/sessions/queue", Read), ("GET", "/api/remote/events", Read), ("GET", "/api/remote/me", Read),
             ("POST", "/api/chat/attach", Read),
-            ("POST", "/api/todos/add", Operate), ("POST", "/api/todos/update", Operate), ("POST", "/api/todos/toggle", Operate),
+            ("POST", "/api/todos/add", Operate), ("POST", "/api/todos/update", Operate), ("POST", "/api/todos/toggle", Operate), ("POST", "/api/outbox/update", Operate),
             ("POST", "/api/chat/ask", Operate), ("POST", "/api/chat/steer", Operate), ("POST", "/api/chat/cancel", Operate), ("POST", "/api/chat/queue", Operate),
-            ("POST", "/api/chat/queue/remove", Operate), ("POST", "/api/chat/queue/resume", Operate), ("POST", "/api/proposals/session/followup", Operate),
+            ("POST", "/api/chat/queue/remove", Operate), ("POST", "/api/chat/queue/resume", Operate),
             ("POST", "/api/proposals/session/stop", Operate), ("POST", "/api/sessions/send", Operate),
             ("POST", "/api/sessions/queue/remove", Operate), ("POST", "/api/sessions/queue/resume", Operate),
-            ("POST", "/api/proposals/session/approve", Approve), ("POST", "/api/proposals/session/reject", Approve), ("POST", "/api/task_groups/approve", Approve),
-            ("POST", "/api/task_groups/reject", Approve), ("POST", "/api/chat/permission/decide", Approve),
+            ("POST", "/api/chat/dispatch/stop", Operate), ("POST", "/api/chat/dispatch/retry", Operate), ("POST", "/api/chat/children/seen", Operate), ("POST", "/api/chat/children/hide", Operate), ("POST", "/api/chat/children/rename", Operate),
+            ("POST", "/api/chat/permission/decide", Approve),
         ].into();
         for (_, path, _) in &expected { assert!(known.contains(*path), "{path} is not a route"); }
         let mut open = BTreeSet::new();

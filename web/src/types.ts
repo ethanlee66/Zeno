@@ -21,8 +21,6 @@ export interface TodoItem {
   tags?: string[];
   /** `text` without its tags (backend `display_untagged`, same grammar as `tags`); omitted when equal to `text`. */
   text_untagged?: string;
-  /** `status:awaiting_confirmation`: an auto-started task session delivered and passed review; the owner confirms. */
-  awaiting_confirmation?: boolean;
 }
 export interface TodoWriteResult { ok: boolean; todo: TodoItem | null; version: string; done?: boolean; line?: number; error?: string; code?: string; }
 export interface TodoConflictBody { ok: false; code: "conflict"; error: string; version: string; todos?: TodoItem[]; }
@@ -39,7 +37,6 @@ export type FastBrainProviderId = "openai_compatible" | "anthropic" | "gemini" |
 
 interface FastBrainBase { enabled: boolean; provider: FastBrainProviderId; base_url: string; model: string; fallback_on_deep_failure: boolean; allow_oneshot_fallback?: boolean; }
 export interface FastBrainConfig extends FastBrainBase { keychain_service: string; env_var: string; timeout_seconds: number; }
-export interface FastBrainSummary extends FastBrainBase { key_configured: boolean; }
 export interface BrainCustomConfig { binary: string; args: string[]; prompt_via: "stdin" | "arg"; }
 export interface BrainWebhookConfig { keychain_service: string; env_var: string; }
 
@@ -64,10 +61,6 @@ export interface BrainRunningStatus {
   running: boolean; pid?: number; mode?: string; provider?: string; model?: string;
   effort?: string; domain?: string; source?: string; event_id?: string; started_at?: string;
 }
-export interface BrainSummary extends BrainCore {
-  source: string; label: string; ready: boolean; binary_path: string;
-  running: BrainRunningStatus; recent_runs: BrainRunRecord[]; fast_brain?: FastBrainSummary;
-}
 export interface BrainSettingsResponse {
   ok: boolean; source: string; version: string; config: BrainConfig; providers: BrainProviderInfo[];
   running: BrainRunningStatus; recent_runs: BrainRunRecord[]; fast_key_configured?: boolean;
@@ -86,8 +79,7 @@ export interface BrainTestResponse {
 
 interface HealthEngineState { mode?: string; provider?: string; label?: string; last_ok_at?: string | null; last_error?: string | null; last_error_at?: string | null; consecutive_failures?: number; }
 export interface ZenoHealth {
-  updated_at?: string; brain?: HealthEngineState; webhook?: HealthEngineState;
-  sources?: Record<string, { status?: string; bad_runs?: number; last_error?: string | null }>;
+  brain?: HealthEngineState | null; webhook?: HealthEngineState | null;
   alerts: HealthAlert[];
 }
 
@@ -107,14 +99,18 @@ export interface TodoWorkbenchSummary {
   has_attachments?: boolean;
 }
 
+/** `GET /api/overview`: the to-dos and what is shown on them. */
 export interface OverviewResponse {
+  todo_versions?: Record<DomainId, string>; todos: Record<DomainId, TodoItem[]>;
+  merge_hints?: Record<DomainId, Record<string, MergeHint>>;
+  todo_workbenches?: Record<DomainId, Record<string, TodoWorkbenchSummary>>;
+}
+/** `GET /api/overview/status`: services, health, sync and schedules. */
+export interface OverviewStatus {
   // `demo`: served from the demo root (`zeno-server --demo`).
-  generated_at: string; syncing: boolean; demo: boolean; brain?: BrainSummary; health?: ZenoHealth | null;
-  sync_status: {
-    day?: string; last_sync_at?: string; duration_seconds?: number; schedule_hint?: string;
-    daily_increments?: { wechat_buckets?: Record<string, number>; [sourceKey: string]: number | Record<string, number> | undefined };
-    sources?: Record<string, Record<string, unknown>>;
-  };
+  demo: boolean; health?: ZenoHealth | null;
+  brain?: { label: string; ready: boolean; running: BrainRunningStatus };
+  sync_status: { last_sync_at?: string | null };
   event_state: {
     last_catchup_at?: string; last_catchup_result?: string;
     last_prescreen_at?: string; last_prescreen_result?: string; last_reminders_at?: string;
@@ -128,16 +124,11 @@ export interface OverviewResponse {
     schedules?: SchedulesConfig; feishu_streams: FeishuStreamSpec[];
   };
   daemons: DaemonInfo[];
-  todo_versions?: Record<DomainId, string>; todos: Record<DomainId, TodoItem[]>;
-  merge_hints?: Record<DomainId, Record<string, MergeHint>>;
-  todo_workbenches?: Record<DomainId, Record<string, TodoWorkbenchSummary>>;
-  channels?: {
-    domains?: Record<DomainId, { mail?: Record<string, MailAccountStatus>; [extra: string]: unknown }>;
-    [extra: string]: unknown;
-  };
+  /** Per workspace, then per account. */
+  mail_accounts?: Record<DomainId, Record<string, MailAccountStatus>>;
 }
 
-/** Per-account mail sync status (`GET /api/sources/mail/status`, overview `channels.domains[d].mail[account]`). */
+/** Per-account mail sync status (`GET /api/sources/mail/status`, overview status `mail_accounts`). */
 export interface MailAccountStatus {
   label: string; source_key: string; enabled?: boolean; synced_at?: string | null; api_status?: string | null; last_ok_at?: string | null;
   stale?: boolean | null; messages_count?: number | null; bulk_count?: number | null; new_count?: number | null;
@@ -203,12 +194,12 @@ export interface ConnectionPayload {
 export type RepoEditMode = "direct" | "worktree" | null;
 /** One registered repository (config/repos.json); `stored_path` is the path as written there, `path` the resolved one. */
 export interface RepoConfig {
-  workspace: DomainId; name: string; path: string; stored_path: string; keywords: string[]; cnb_repo: string | null; edit_mode: RepoEditMode;
+  workspace: DomainId; name: string; path: string; stored_path: string; keywords: string[]; about: string; cnb_repo: string | null; edit_mode: RepoEditMode;
   has_verify: boolean; exists: boolean; is_git: boolean;
 }
 /** POST `/api/config` `repos[]` entry (the full list is sent); `stored_path` is omitted for a new entry. */
 export interface RepoPayload {
-  workspace: DomainId; name: string; path: string; stored_path?: string; keywords: string[]; cnb_repo: string | null; edit_mode: RepoEditMode;
+  workspace: DomainId; name: string; path: string; stored_path?: string; keywords: string[]; about: string; cnb_repo: string | null; edit_mode: RepoEditMode;
 }
 /** One WeChat routing rule (derived view of inbox/wechat/buckets.json, in match order); `bucket` is a hidden stable name. */
 export interface WechatRoutingEntry {
@@ -314,6 +305,12 @@ export type DraftStatus = "draft" | "copied" | "discarded";
 export interface DraftVoice { level: "person" | "mixed" | "workspace"; chat: string; turns: number; }
 export interface Draft { voice?: DraftVoice; unvoiced?: boolean; id: string; domain: string; channel: DraftChannel; to: string; text: string; intent?: string; todo_id?: string | null; source_ids: string[]; status: DraftStatus; created_at: string; updated_at: string; }
 
+/** What the tray and the app menu can open (`desktop/src/main/attention.ts`). */
+export type DesktopAction =
+  | "open-settings" | "open-updates" | "open-queue" | "quick-add"
+  | { open: "todo"; domain: DomainId; id: string } | { open: "topic"; id: string } | { open: "chat"; id: string }
+  | { open: "settings"; section: "sources" | "brain" };
+
 export interface ZenoDesktopBridge {
   platform: string;
   getInfo: () => Promise<ZenoDesktopInfo>;
@@ -329,7 +326,8 @@ export interface ZenoDesktopBridge {
   checkForUpdates?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
   downloadUpdate?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
   installUpdate?: () => Promise<{ ok: boolean; error?: string }>;
-  onAction: (cb: (action: "open-settings" | "open-updates") => void) => () => void;
+  onAction: (cb: (action: DesktopAction) => void) => () => void;
+  setDismissedTurns?: (turns: Record<string, string>) => Promise<void>;
   onFullscreenChange?: (cb: (isFullScreen: boolean) => void) => () => void;
   onUpdateState?: (cb: (state: import("./settingsTypes").ZenoUpdateState) => void) => () => void;
 }
@@ -354,7 +352,7 @@ export interface DomainRepo { name: string; path: string; exists: boolean; is_gi
 
 export interface RunnerCapabilities {
   id: string; label: string; manages_worktree: boolean; supports_followup: boolean;
-  supports_design_mode: boolean; supports_model_catalog: boolean; supports_open_external: boolean;
+  supports_model_catalog: boolean; supports_open_external: boolean;
   worktree_root?: string | null;
 }
 export interface RunnerSummary {
@@ -466,45 +464,16 @@ export interface ActionProposal {
   group_id?: string | null;
   /** Drafted in the all view without a domain: Zeno picked `domain`; `domain_reason` says why. */
   inferred_domain?: boolean; domain_reason?: string | null;
-  /** Full-auto mode: who started it, its auto state and queue times, and why it was left manual. */
-  approved_by?: "owner" | "auto" | null; auto_state?: AutoState | null;
-  queued_at?: string | null; dequeued_at?: string | null; auto_stopped_at?: string | null; auto_note?: string | null;
-  /** Queued full-auto card held until its attachments arrive (WeChat files not downloaded yet / picks to make). */
-  waiting_inputs?: WaitingInputs | null;
-  /** Ask Zeno chat sub-agent (`created_by: "ask_zeno_spawn"`): the chat and run that spawned it. */
-  spawn?: { chat_session: string; run_id: string; followup_at?: string | null; reported?: boolean } | null;
-  /** Owner-approved Ask Zeno task-session card follow-up state. */
-  chat_followup?: { chat_session: string; followup_at?: string | null; reported?: boolean } | null;
-  /** Re-created from this failed / cancelled card ("Create a new card"); the clone is shown right after it. */
-  retry_of?: string | null;
 }
-export interface WaitingInputs { files: string[]; picks?: string[]; since: string; }
-export type AutoState = "queued" | "started" | "stopped" | "manual";
-export type TaskGroupStatus = "pending" | "running" | "partial" | "summarizing" | "done" | "cancelled";
-export type TaskGroupReviewState = "approved_pending" | "not_approved" | "started" | "start_failed" | "finished" | "skipped";
-export interface TaskGroupChildResult { id: string; ok: boolean; status: string; code?: string | null; error?: string | null; }
-export interface TaskGroup {
-  id: string; domain: DomainId; goal: string; session_id?: string | null; todo_id?: string | null;
-  children: string[]; review_id?: string | null; status: TaskGroupStatus;
-  summary?: string | null; summary_by?: "fast_brain" | "fallback" | null;
-  review_state?: TaskGroupReviewState | null; review_error?: string | null; results?: TaskGroupChildResult[];
-  created_at: string; updated_at: string; approved_at?: string | null; finished_at?: string | null;
-  rejected_at?: string | null; reject_reason?: string | null;
-  /** Domain of every card by id (`domain` is `"all"` when they span several). */
-  card_domains?: Record<string, DomainId>; todo_domain?: DomainId | null; inferred_domain?: boolean;
-}
-/** `GET /api/task_groups` shape: the group with its cards (children in order, optional review card). */
-export interface TaskGroupView { group: TaskGroup; children: ActionProposal[]; review?: ActionProposal | null; }
-export interface DesignResponse { ok: boolean; design_phase: DesignPhase | null; plan: string | null; design_warning: string | null; }
-/** `config/events.json` → `coding_loop`, the keys the console edits (`repos: null` ⇒ every repository). */
+/** A task group of an old chat; only its cards are still shown (`ask/legacyRows.ts`). */
+export interface TaskGroupView { group: { id: string; goal: string }; children?: ActionProposal[]; review?: ActionProposal | null; }
+/** `plan_hash` names the plan as shown; an approval sends it back as `expected_hash`. */
+export interface DesignResponse { ok: boolean; design_phase: DesignPhase | null; plan: string | null; plan_hash?: string | null; design_warning: string | null; }
+/** `config/events.json` → `coding_loop`, the keys the console edits. */
 export interface CodingLoopConfig {
-  enabled: boolean; domains: string[]; exclude_domains: string[]; repos: string[] | null;
-  max_fix_rounds: number; budget_minutes: number;
-  notify_on_harvest: boolean; auto_draft_reply: boolean;
-  /** Non-code (session-folder) review; independent of the code loop's domain scope. */
-  general: CodingLoopGeneralConfig;
-  /** Full-auto mode per domain (absent domain ⇒ manual). */
-  auto_mode: AutoModeConfig;
+  auto_draft_reply: boolean;
+  /** Agent turns Zeno starts: how many run at once, and whether new ones wait. */
+  queue: DispatchQueueConfig;
   /** Legacy runner-independent default models (design task-sessions.md §16); used for a runner without its own entry. */
   models: TaskModelsConfig;
   /** Default models per task runner id; an entry is authoritative for its runner (absent on older backends). */
@@ -517,31 +486,21 @@ export type TypeModelValue = TaskModelSel | "runner_default" | null;
 export interface TaskModelsConfig { default: TaskModelSel | null; code: TypeModelValue; general: TypeModelValue; }
 /** One runner's saved defaults (`coding_loop.models_by_runner.<runner id>`). */
 export interface RunnerTaskModels extends TaskModelsConfig { updated_at?: string; }
-export type AutoDomainMode = "manual" | "auto";
-export interface AutoModeConfig { domains: Record<string, AutoDomainMode>; max_running: number; paused: boolean; }
-export interface AutoQueueItem { domain: DomainId; id: string; title: string; group_id?: string | null; queued_at: string; waiting_inputs?: WaitingInputs | null; spawn?: boolean; }
-export interface AutoModeStatus {
-  paused: boolean; max_running: number; running: number; queued: number; waiting?: number; queue: AutoQueueItem[];
-}
-export interface CodingLoopGeneralConfig {
-  enabled: boolean; domains: string[]; exclude_domains: string[]; auto_rework: boolean; max_input_mb: number; max_delivery_mb: number;
-}
-export type CodingLoopPatch = Partial<Omit<CodingLoopConfig, "general" | "auto_mode" | "models" | "models_by_runner">> & {
-  general?: Partial<CodingLoopGeneralConfig>; auto_mode?: Partial<AutoModeConfig>;
+export interface DispatchQueueConfig { max_running: number; paused: boolean; }
+export interface DispatchQueueStatus { waiting: number; running: number; }
+export type CodingLoopPatch = Partial<Pick<CodingLoopConfig, "auto_draft_reply">> & {
+  queue?: Partial<DispatchQueueConfig>;
   /** Replaces the named runners' entries (all three keys each); the legacy `models` block is no longer written. */
   models_by_runner?: Record<string, Partial<TaskModelsConfig>>;
 };
-export interface CodingLoopRepo { path: string; name: string; domains: string[]; auto_rework: boolean; }
 export interface CodingLoopConfigResponse {
   ok: true; config: CodingLoopConfig; version: string;
   limits: Record<string, { min: number; max: number } | undefined>;
-  repos: CodingLoopRepo[];
-  auto_status?: AutoModeStatus;
+  queue_status?: DispatchQueueStatus;
   /** Keys of the active runner's effective defaults it no longer lists (the console recomputes this client-side). */
   stale_models?: ("default" | TaskType)[];
 }
 
-export interface ChatTriageRef { date: string; keys: string[]; }
 export interface TokenUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost_usd?: number; metered: boolean; calls: number; }
 export type UsageRange = "24h" | "7d" | "30d" | "90d";
 export interface UsageBreakdownRow {
@@ -556,28 +515,45 @@ export type ChatAttachmentKind = "image" | "file";
 export interface ChatAttachmentMeta { id: string; name: string; mime: string; size: number; kind?: ChatAttachmentKind; }
 /** Upload response (`POST /api/chat/attachments/<session_id>`); `text_chars` / `note` are only set for files. */
 export interface ChatUploadedAttachment extends ChatAttachmentMeta { kind: ChatAttachmentKind; text_chars?: number; note?: string; }
-/** State of a chat sub-agent (a task session `zeno_spawn_agent` started without approval); `GET /api/chat/spawns`. */
-export type SpawnState = "queued" | "running" | "completed" | "failed" | "cancelled" | "not_started" | "stopped" | "expired";
-/** A sub-agent on a spawning reply (`state` unset) or on a `subagent_report` record (terminal `state`). */
-export interface SpawnItem { proposal_id: string; domain: DomainId; title: string; state?: SpawnState; }
-/** One child of `GET /api/chat/spawns?session_id=&run_id=`; `reason` is set for `not_started` / `stopped`. */
-export interface SpawnChild {
-  proposal_id: string; domain: DomainId; title: string; state: SpawnState; reason?: string | null;
-  started_at?: string | null; finished_at?: string | null; latest_text?: string | null;
-  /** When a follow-up turn reported this child (null until then). */
-  followup_at?: string | null;
+/** Raw state of one dispatch (docs/design/zeno-dispatcher.md §7.4). */
+export type DispatchState = "waiting" | "queued" | "sending" | "running" | "needs_owner" | "completed" | "failed" | "not_started" | "stopped" | "superseded";
+/** `cancelled` / `expired` only occur on records written before dispatches existed. */
+export type SpawnState = DispatchState | "cancelled" | "expired";
+/** Work a reply handed out, or one a `subagent_report` reports on. No `dispatch_id` = an old record (read-only). */
+export interface SpawnItem {
+  dispatch_id?: string; child_id?: string; proposal_id: string | null; todo_id?: string | null;
+  domain: DomainId; title: string; state?: SpawnState;
+}
+/** Live row of a reply: `GET /api/chat/spawns?session_id=&run_id=`. */
+export interface SpawnRow {
+  dispatch_id: string; child_id: string; proposal_id: string | null; todo_id: string | null; domain: DomainId; title: string;
+  message: string; plan_only: boolean; state: DispatchState; reason: string | null;
+  started_at: string | null; finished_at: string | null; latest_text: string | null;
+  /** When a report turn covered this one (null until then). */
+  followup_at: string | null;
+}
+export type ChildState = "queued" | "running" | "needs_owner" | "completed" | "failed" | "stopped";
+/** A child topic: the agent session of a to-do, or one Zeno opened without a to-do, listed under its source topic. */
+export interface ChildView {
+  id: string; parent_chat: string; kind: "todo" | "session"; title: string; domain: DomainId;
+  todo_id: string | null; proposal_id: string | null; state: ChildState; reason: string | null;
+  unseen: boolean; created_at: string; updated_at: string;
+}
+export interface DispatchView {
+  id: string; child_id: string; message: string; plan_only: boolean; state: DispatchState; reason: string | null;
+  created_at: string; sent_at: string | null; finished_at: string | null;
 }
 export interface ChatRecord {
-  /** `subagent_report`: the stored "user side" of a sub-agent follow-up turn (content = digest of the batch). */
+  /** `subagent_report`: the stored "user side" of a report turn (content = digest of the batch). */
   role: "user" | "assistant" | "system_event" | "subagent_report"; content: string; at: string; engine?: string; model?: string;
   attachments?: ChatAttachmentMeta[];
   tool_calls?: ChatToolRecord[]; thoughts?: ChatThoughtRecord[]; proposal_ids?: string[]; proposals?: ActionProposal[]; drafts?: Draft[];
   group_ids?: string[]; task_groups?: TaskGroupView[];
   duration_seconds?: number; cancelled?: boolean; error?: string; error_code?: string; usage?: TokenUsage;
-  channel?: string; event_kind?: string; event_domain?: string; event_ref?: string; triage?: ChatTriageRef;
+  channel?: string; event_kind?: string; event_domain?: string; event_ref?: string;
   /** A message the owner inserted into the following assistant reply while it ran; `steer_at` = char offset in that reply. */
   steer?: boolean; steer_at?: number;
-  /** Run of a reply that started sub-agents, or the batch a `subagent_report` record reports on. */
+  /** Run of a reply that handed out work, or the batch a `subagent_report` record reports on. */
   run_id?: string; spawns?: SpawnItem[];
 }
 export interface ChatSession {
@@ -589,6 +565,8 @@ export interface ChatSessionSummary {
   id: string; domain: DomainScope; todo_id?: string | null; title: string; created_at: string; updated_at: string;
   message_count: number; is_main: boolean; archived_count?: number; has_summary?: boolean; last_compacted_at?: string | null;
   running?: boolean; pending_permission?: boolean; queue_count?: number;
+  /** Child topics in dispatch order. */
+  children?: ChildView[];
 }
 
 export interface FeishuBotConfig { profile: string; owner_open_id: string; allow_all_domains: boolean; default_domain: string; push_events: string[]; engine_override?: string | null; }
@@ -634,9 +612,9 @@ export interface ChatEngines { default: ChatEnginePref | null; catalog: RunnerMo
 export type ChatSteerStatus = "delivered" | "deferred" | "dropped";
 export type ChatSteerRefusal = "unsupported" | "pending_permission" | "has_pending_approval" | "has_attachments" | "no_active_run" | "deferred" | "steer_limit" | "too_long";
 export type ChatSteerResult = { ok: true; steer_id: string; mode: "steer" } | { ok: false; code?: ChatSteerRefusal; error?: string };
-/** Who started a chat run: the console, the private Feishu bot, the server-side queue dispatcher, or a sub-agent follow-up. */
+/** Who started a chat run: the console, the private Feishu bot, the server-side queue dispatcher, or a report on child topics. */
 export type ChatRunOrigin = "console" | "feishu_bot" | "queue" | "subagents";
-/** A follow-up run's user side is the batch report (`role: "subagent_report"`, `text` = digest). */
+/** A report run's user side is the batch report (`role: "subagent_report"`, `text` = digest). */
 export interface ChatRunUser { text: string; attachments?: ChatAttachmentMeta[]; role?: "user" | "subagent_report"; run_id?: string; spawns?: SpawnItem[]; }
 /** First frame of every run (`run_started`). */
 export interface ChatRunStarted { seq?: number; run_id: string; session_id: string; domain: DomainScope; origin: ChatRunOrigin; started_at: string; user: ChatRunUser; }
@@ -653,15 +631,13 @@ export type ChatStreamEvent =
   | { event: "meta"; data: { session_id: string; domain: DomainScope; engine: string; model: string; engine_pref?: ChatEnginePref; engine_notice?: string; chat_permission_mode?: ChatPermissionMode } }
   | { event: "tool"; data: { id?: string; name: string; status: "running" | "done"; ok?: boolean; summary?: string; arguments?: Record<string, unknown>; order?: number; at?: string; duration_ms?: number } }
   | { event: "thinking"; data: { id: string; text: string; order?: number; at?: string } }
-  | { event: "proposal"; data: ActionProposal }
-  | { event: "task_group"; data: TaskGroupView }
   | { event: "draft"; data: Draft }
   | { event: "permission_request"; data: ChatPermissionRequestEvent }
   | { event: "permission_resolved"; data: { request_id: string; decision: ChatPermissionStatus } }
   | { event: "delta"; data: { text: string } }
   | { event: "steer"; data: { steer_id: string; status: ChatSteerStatus; steer_at?: number } }
-  /** The reply started a sub-agent (no `proposal` frame follows for it). */
-  | { event: "spawn"; data: { proposal_id: string; domain: DomainId; title: string; state: "queued"; status: ProposalStatus; run_id: string } }
+  /** The reply handed out a piece of work. */
+  | { event: "spawn"; data: SpawnItem & { run_id: string } }
   | { event: "done"; data: {
       ok: true; session_id?: string; domain: DomainScope; engine: string; model: string; full_text: string; proposals?: ActionProposal[]; drafts?: Draft[];
       task_groups?: TaskGroupView[];
@@ -711,7 +687,8 @@ export interface FilePreviewResponse {
 export interface SessionQueuedTurnView {
   id: string;
   domain: DomainId;
-  todo_id: string;
+  todo_id?: string | null;
+  proposal_id?: string | null;
   text: string;
   attachment_names?: string[];
   inputs?: unknown[];
@@ -724,6 +701,65 @@ export interface SessionQueueView {
   paused: boolean;
   pause_reason?: string;
   items: SessionQueuedTurnView[];
+}
+
+export interface ChangedFile {
+  path: string;
+  /** Before a rename. */
+  old_path: string | null;
+  status: "added" | "modified" | "deleted" | "renamed";
+  /** `null` for binary files. */
+  additions: number | null;
+  deletions: number | null;
+  uncommitted: boolean;
+  /** Only the diff of `text` can be read; the others say why not. */
+  view: "text" | "binary" | "generated" | "large" | "link";
+  /** Changes whenever the content does, also when the numbers stay the same. */
+  stamp: string;
+}
+
+/** What a session changed in one working directory. */
+export interface ChangedRepo {
+  id: string;
+  name: string;
+  path: string;
+  branch: string | null;
+  /** The branch it is compared with; `null` when the session worked in the repository itself. */
+  target: string | null;
+  /** `false`: no worktree of its own, so the owner's own changes may be included. */
+  isolated: boolean;
+  merged: boolean;
+  /** The worktree no longer exists. */
+  removed: boolean;
+  /** The compared commits; no `end`: up to the files on disk. */
+  base: string | null;
+  end: string | null;
+  uncommitted: number;
+  additions: number;
+  deletions: number;
+  /** All changed files; `files` holds at most 500 of them. */
+  total_files: number;
+  files: ChangedFile[];
+  error: "no_base" | "git_failed" | null;
+}
+
+export interface ChangesApp {
+  id: string;
+  name: string;
+  kind: "editor" | "terminal" | "folder";
+}
+
+export interface CodeChangesResponse {
+  ok: boolean;
+  repos: ChangedRepo[];
+  apps: ChangesApp[];
+}
+
+export interface DiffHunk {
+  old_start: number;
+  new_start: number;
+  heading: string;
+  lines: [sign: " " | "-" | "+", text: string][];
 }
 
 declare global {

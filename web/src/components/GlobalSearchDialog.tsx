@@ -116,7 +116,7 @@ export function GlobalSearchDialog({
   }, [tokens]);
 
   const todoRows = useMemo<SearchRow[]>(() => {
-    if (!data) return [];
+    if (!open || !data) return [];
     const all: Array<{
       todo: TodoItem; seg: Segment; title: string; subtitle: string;
       domShort: string; sourceChannel: CardSourceChannel; sourceText: string; timePart: string; titleHit: boolean;
@@ -205,9 +205,10 @@ export function GlobalSearchDialog({
         },
       };
     });
-  }, [data, domains, now, isQuerying, matchesAll, tokens, tt, onClose, onSelectTodo]);
+  }, [open, data, domains, now, isQuerying, matchesAll, tokens, tt, onClose, onSelectTodo]);
 
   const sessionRows = useMemo<SearchRow[]>(() => {
+    if (!open) return [];
     const matched = sessions.filter((s) => {
       const label = s.is_main || s.id === MAIN_SESSION_ID ? t.ask.sessions.main : (s.title?.trim() || t.ask.sessions.untitled);
       const domLabel = s.domain && s.domain !== "all" ? domains.labelOf(s.domain) : "";
@@ -234,9 +235,10 @@ export function GlobalSearchDialog({
         },
       };
     });
-  }, [sessions, domains, matchesAll, isQuerying, t.ask.sessions, onClose, onSelectSession]);
+  }, [open, sessions, domains, matchesAll, isQuerying, t.ask.sessions, onClose, onSelectSession]);
 
   const quickRows = useMemo<SearchRow[]>(() => {
+    if (!open) return [];
     const items: Array<SearchRow & { keywords: string }> = [];
 
     // Domain shortcuts
@@ -335,7 +337,7 @@ export function GlobalSearchDialog({
     }
     return out;
   }, [
-    domains.list, domainCounts, activeView, isMac, isQuerying, trimmed, matchesAll, tg, ts,
+    open, domains.list, domainCounts, activeView, isMac, isQuerying, trimmed, matchesAll, tg, ts,
     onClose, onSelectDomain, onSelectView, onQuickAdd, onSync, onOpenSettings, onAskPrompt,
   ]);
 

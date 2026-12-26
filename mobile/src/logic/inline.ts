@@ -29,7 +29,8 @@ const BOLD = String.raw`\*\*(?!\s)[^\n]+?\*\*`;
 const STRIKE = String.raw`~~(?!\s)[^~\n]+~~`;
 /** Not `*.ts,*.md` and not `2 * 3 * 4`. */
 const ITALIC = String.raw`(?<![\w*])\*(?![\s*.,/])[^*\n]+(?<!\s)\*(?![\w*.])`;
-const ADDRESS = String.raw`https?:\/\/[^\s)）\]。，；\x60*|]+`;
+/** Chinese punctuation after an address is never part of it. */
+const ADDRESS = String.raw`https?:\/\/[^\s)\]\x60*|（）【】《》「」“”。，；、！？]+`;
 const INLINE = new RegExp(`(${MD_LINK}|${CODE}|${BOLD}|${STRIKE}|${ITALIC}|${ADDRESS})`);
 /** For text that is approved: only what cannot hide anything. */
 const EXACT = new RegExp(`(${CODE}|${BOLD})`);

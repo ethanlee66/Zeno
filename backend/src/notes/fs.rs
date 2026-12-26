@@ -30,20 +30,6 @@ pub struct FrontmatterMeta {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct NoteEntry {
-    pub domain: String,
-    pub rel_path: String,
-    pub abs_path: String,
-    pub title: String,
-    pub tags: Vec<String>,
-    pub size: u64,
-    pub modified_at: String,
-    pub modified_sec: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub obsidian_uri: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize)]
 pub struct NoteDocument {
     pub domain: String,
     pub path: String,
@@ -369,50 +355,6 @@ pub fn walk_vault_md(canon_root: &Path, exclude_dirs: &[String]) -> Vec<(PathBuf
     }
     walk(canon_root, "", 0, exclude_dirs, &mut out);
     out
-}
-
-/// Lists markdown notes in one domain's vault, newest first, optionally filtered by substring query.
-pub fn list_notes(root: &Path, domain: &str, query: Option<&str>, limit: usize) -> Result<Vec<NoteEntry>> {
-    let Some((dom, cfg)) = config::for_domain(root, domain)? else { return Ok(vec![]); };
-    let Ok(canon_root) = require_existing_vault_root(&cfg, &dom) else { return Ok(vec![]); };
-    let mut raw = walk_vault_md(&canon_root, &cfg.exclude_dirs);
-    raw.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
-    let needle = query.map(|q| q.trim().to_lowercase()).filter(|q| !q.is_empty());
-    let cap = limit.clamp(1, 200);
-    let mut out = vec![];
-    for (abs, rel, mtime, size) in raw {
-        let stem = abs.file_stem().and_then(|s| s.to_str()).unwrap_or(&rel).to_string();
-        // Fast path: peek first 2KB for frontmatter title/tags without reading huge files.
-        let head = read_head(&abs, 2048);
-        let (fm, _) = parse_frontmatter(&head);
-        let title = fm.title.unwrap_or(stem);
-        if let Some(ref q) = needle {
-            let hay = format!("{} {} {}", rel, title, fm.tags.join(" ")).to_lowercase();
-            if !hay.contains(q) { continue; }
-        }
-        out.push(NoteEntry {
-            domain: dom.clone(),
-            obsidian_uri: obsidian_uri(&cfg, &rel),
-            rel_path: rel,
-            abs_path: abs.to_string_lossy().into_owned(),
-            title,
-            tags: fm.tags,
-            size,
-            modified_at: format_mtime(mtime),
-            modified_sec: mtime,
-        });
-        if out.len() >= cap { break; }
-    }
-    Ok(out)
-}
-
-fn read_head(path: &Path, max_bytes: usize) -> String {
-    use std::io::Read;
-    let Ok(mut f) = fs::File::open(path) else { return String::new(); };
-    let mut buf = vec![0u8; max_bytes];
-    let n = f.read(&mut buf).unwrap_or(0);
-    buf.truncate(n);
-    String::from_utf8_lossy(&buf).into_owned()
 }
 
 /// Reads a single note safely within a domain's vault, redacting secrets and clipping to `max_chars`.

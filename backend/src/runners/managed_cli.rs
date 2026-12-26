@@ -1,6 +1,7 @@
 //! Background CLI session host (`ManagedCliHost`) for standalone CLI runners (`codex`, `opencode`, `agy`).
-//! Persists session metadata + normalized messages under `state/runner_sessions/<session_id>/` and runs
-//! each turn in a detached `zeno-event-router --mode runner-worker --session <id>` process.
+//! Session metadata, normalized messages and events live in the database (`session_store::runner`); the files of each turn
+//! (prompts, logs, temporary CLI configs, the stop marker) in `state/runner_sessions/<session_id>/turns/`. Each turn runs
+//! in a detached `zeno-event-router --mode runner-worker --session <id>` process.
 use super::{
     FollowupMeta, RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
     StartSessionResult, agy, claude, codex,
@@ -11,14 +12,14 @@ use crate::{
     brain::providers,
     events::{self, redact},
     runtime,
-    util::{self, Lock, Result, iso_now},
+    session_store::runner::{self as store, SessionTx},
+    util::{self, Result, iso_now},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, OpenOptions},
-    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicU64, Ordering}},
 };
@@ -128,7 +129,12 @@ impl ManagedSessionMeta {
     }
 
     /// Returns all worktrees attached to this session (deduplicated, including legacy scalar fields).
-    pub fn all_attached_worktrees(&self) -> Vec<AttachedWorktree> {
+    pub fn all_attached_worktrees(&self) -> Vec<AttachedWorktree> { self.attached_by(&canonical) }
+
+    /// Whether a worktree is attached at all; does not touch the disk.
+    fn has_attached_worktree(&self) -> bool { !self.attached_by(&|p| PathBuf::from(p)).is_empty() }
+
+    fn attached_by(&self, canon: &dyn Fn(&str) -> PathBuf) -> Vec<AttachedWorktree> {
         let mut out = self.attached_worktrees.clone();
         if let (Some(rp), Some(wt)) = (
             self.repo_path.as_deref().and_then(|s| trim_opt(Some(s))),
@@ -137,13 +143,8 @@ impl ManagedSessionMeta {
                 .or_else(|| self.use_worktree.then(|| self.workspace_path.clone()))
                 .and_then(|s| trim_opt(Some(&s)).map(str::to_string)),
         ) {
-            let wt_canon = util::canonicalize(Path::new(&wt)).unwrap_or_else(|_| PathBuf::from(&wt));
-            let already = out.iter().any(|item| {
-                let c = util::canonicalize(Path::new(&item.worktree_path))
-                    .unwrap_or_else(|_| PathBuf::from(&item.worktree_path));
-                c == wt_canon
-            });
-            if !already {
+            let wt_canon = canon(&wt);
+            if !out.iter().any(|item| canon(&item.worktree_path) == wt_canon) {
                 out.push(AttachedWorktree {
                     repo_path: rp.to_string(),
                     worktree_path: wt,
@@ -165,6 +166,26 @@ impl ManagedSessionMeta {
     }
 }
 
+fn canonical(path: &str) -> PathBuf { util::canonicalize(Path::new(path)).unwrap_or_else(|_| PathBuf::from(path)) }
+
+/// Canonical paths of a session, looked up before the transaction that compares them (it must not touch the disk). A path
+/// stored by another process in between stands for itself.
+struct Canon(HashMap<String, PathBuf>);
+
+impl Canon {
+    fn of(meta: Option<&ManagedSessionMeta>, more: &str) -> Self {
+        let mut paths = vec![more.to_string()];
+        if let Some(m) = meta {
+            paths.push(m.workspace_path.clone());
+            paths.extend(m.worktree_path.clone());
+            paths.extend(m.attached_worktrees.iter().flat_map(|w| [w.repo_path.clone(), w.worktree_path.clone()]));
+        }
+        Self(paths.into_iter().map(|p| { let c = canonical(&p); (p, c) }).collect())
+    }
+
+    fn get(&self, path: &str) -> PathBuf { self.0.get(path).cloned().unwrap_or_else(|| PathBuf::from(path)) }
+}
+
 /// Output parsed from one CLI turn execution.
 #[derive(Clone, Debug, Default)]
 pub struct TurnOutput {
@@ -181,15 +202,7 @@ pub fn session_dir(root: &Path, session_id: &str) -> PathBuf {
     root.join(SESSIONS_DIR).join(session_id)
 }
 
-fn meta_path(root: &Path, session_id: &str) -> PathBuf {
-    session_dir(root, session_id).join("meta.json")
-}
-
-pub fn messages_path(root: &Path, session_id: &str) -> PathBuf {
-    session_dir(root, session_id).join("messages.jsonl")
-}
-
-fn turn_prompt_path(root: &Path, session_id: &str, turn: u32) -> PathBuf { session_dir(root, session_id).join("turns").join(format!("turn-{turn}.prompt")) }
+pub(crate) fn turn_prompt_path(root: &Path, session_id: &str, turn: u32) -> PathBuf { session_dir(root, session_id).join("turns").join(format!("turn-{turn}.prompt")) }
 fn turn_raw_prompt_path(root: &Path, session_id: &str, turn: u32) -> PathBuf { session_dir(root, session_id).join("turns").join(format!("turn-{turn}.prompt.raw")) }
 
 pub fn read_turn_prompt(root: &Path, session_id: &str, turn: u32) -> Option<String> {
@@ -242,65 +255,23 @@ pub fn turn_log_paths(root: &Path, session_id: &str, turn: u32) -> (PathBuf, Pat
     (dir.join(format!("turn-{turn}.stdout.log")), dir.join(format!("turn-{turn}.stderr.log")))
 }
 
-fn session_lock(root: &Path, session_id: &str) -> Result<Lock> {
-    Lock::wait(&session_dir(root, session_id).join("meta.lock"), 10.0)?
-        .ok_or_else(|| format!("任务会话 {session_id} 正在更新中，请稍后重试"))
-}
-
 pub fn read_meta(root: &Path, session_id: &str) -> Result<Option<ManagedSessionMeta>> {
     if !valid_session_id(session_id) { return Err("session_id 格式无效".into()); }
-    util::read_typed(&meta_path(root, session_id))
+    store::meta(root, session_id)
 }
 
-fn write_meta(root: &Path, meta: &ManagedSessionMeta) -> Result<()> {
-    let val = serde_json::to_value(meta).map_err(|e| e.to_string())?;
-    util::write_json(&meta_path(root, &meta.session_id), &val)
-}
-
-fn append_message_with_meta(
-    root: &Path,
-    session_id: &str,
-    role: &str,
-    text: &str,
-    turn: Option<u32>,
-    inputs: &[crate::task_session::InputRef],
-    via: Option<&str>,
-) -> Result<()> {
-    let cleaned = providers::redact_secrets(text.trim());
-    let (cleaned, next) = if role == "assistant" { crate::next_input::extract(&cleaned) } else { (cleaned, None) };
-    if cleaned.is_empty() && inputs.is_empty() && next.is_none() { return Ok(()); }
-    let path = messages_path(root, session_id);
-    if let Some(p) = path.parent() { fs::create_dir_all(p).map_err(|e| e.to_string())?; }
-    let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| e.to_string())?;
-    let line = serde_json::to_string(&SessionMessage {
-        role: role.into(),
-        text: cleaned,
-        turn,
-        inputs: inputs.to_vec(),
-        via: via.map(str::to_string),
-        at: Some(iso_now()),
-        next,
-    })
-    .map_err(|e| e.to_string())?;
-    writeln!(f, "{line}").map_err(|e| e.to_string())
-}
-
-/// Metadata of every stored session, unordered.
-pub fn list_metas(root: &Path) -> Vec<ManagedSessionMeta> {
-    fs::read_dir(root.join(SESSIONS_DIR)).into_iter().flatten().flatten()
-        .filter_map(|e| read_meta(root, e.file_name().to_str()?).ok().flatten())
-        .collect()
-}
-
+/// The newest `limit` messages, oldest first. A store error reads as no messages; ask [`store::messages`] where that would
+/// be a wrong answer.
 pub fn read_messages(root: &Path, session_id: &str, limit: usize) -> Vec<SessionMessage> {
-    let Ok(raw) = fs::read_to_string(messages_path(root, session_id)) else { return vec![]; };
-    let mut msgs: Vec<SessionMessage> = raw.lines()
-        .filter_map(|l| serde_json::from_str::<SessionMessage>(l).ok())
-        .collect();
-    if msgs.len() > limit {
-        msgs = msgs.split_off(msgs.len() - limit);
-    }
-    msgs
+    store::messages(root, session_id, Some(limit)).unwrap_or_default()
+}
+
+/// A message as it is stored: secrets redacted, the `zeno-next` block of a reply taken out. `None` when nothing is left.
+fn new_message(role: &str, text: &str, turn: u32, inputs: &[crate::task_session::InputRef], via: Option<&str>) -> Option<SessionMessage> {
+    let cleaned = providers::redact_secrets(text.trim());
+    let (text, next) = if role == "assistant" { crate::next_input::extract(&cleaned) } else { (cleaned, None) };
+    if text.is_empty() && inputs.is_empty() && next.is_none() { return None; }
+    Some(SessionMessage { role: role.into(), text, turn: Some(turn), inputs: inputs.to_vec(), via: via.map(str::to_string), at: Some(iso_now()), next })
 }
 
 fn new_session_id(runner_id: &str) -> String {
@@ -332,6 +303,7 @@ fn worker_gone(meta: &ManagedSessionMeta) -> bool {
 /// Never spawns in `cfg!(test)`; unit tests invoke `run_worker(root, &session_id)` directly.
 fn kick_worker(root: &Path, session_id: &str) -> Result<()> {
     if cfg!(test) { return Ok(()); }
+    if let Some(res) = super::resident::kick(root, session_id) { return res; }
     let exe = runtime::binary("zeno-event-router")?;
     let log_dir = session_dir(root, session_id);
     fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
@@ -340,18 +312,34 @@ fn kick_worker(root: &Path, session_id: &str) -> Result<()> {
     runtime::strip_env(&mut env, RUNNER_STRIP_ENV);
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["--root", &root.to_string_lossy(), "--mode", "runner-worker", "--session", session_id])
-        .current_dir(root)
-        .env_clear()
-        .envs(env)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::from(open("worker.out.log")?))
-        .stderr(std::process::Stdio::from(open("worker.err.log")?));
-    let mut child = crate::platform::spawn_detached(&mut cmd)
-        .map_err(|e| format!("启动任务执行 worker 失败：{e}"))?;
+        .current_dir(root).env_clear().envs(env).stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(open("worker.out.log")?)).stderr(std::process::Stdio::from(open("worker.err.log")?));
+    let mut child = crate::platform::spawn_detached(&mut cmd).map_err(|e| format!("启动任务执行 worker 失败：{e}"))?;
     let pid = child.id();
     std::thread::spawn(move || { let _ = child.wait(); });
     events::log(root, &format!("Runner worker started for {session_id} (pid {pid})"));
     Ok(())
+}
+
+/// Writes the files a turn starts from. The prompt comes last: [`run_worker`] takes its presence as "this turn is ready".
+fn write_turn_files(root: &Path, session_id: &str, turn: u32, raw_prompt: &str, shown: &str) -> Result<()> {
+    util::atomic_write(&turn_display_path(root, session_id, turn), shown.as_bytes())?;
+    super::write_turn_prompts(&turn_prompt_path(root, session_id, turn), &turn_raw_prompt_path(root, session_id, turn), raw_prompt).map(|_| ())
+}
+
+/// Closes a claimed turn whose worker never started, so that the session takes the next message.
+fn fail_unstarted_turn(root: &Path, session_id: &str, turn: u32, error: &str) {
+    let _ = fs::remove_file(turn_raw_prompt_path(root, session_id, turn));
+    let res = store::update_meta(root, session_id, |m| {
+        if m.state == SessionState::Running && m.turn_count == turn {
+            m.state = SessionState::Failed;
+            m.active_pid = None;
+            m.error = Some(error.to_string());
+            m.updated_at = iso_now();
+        }
+        Ok(())
+    });
+    if let Err(e) = res { events::log_error(root, &format!("turn {turn} of {session_id} could not be closed: {}", redact(&e, 240))); }
 }
 
 /// Starts a new managed CLI session (creating a Zeno worktree first when `use_worktree == true`).
@@ -439,22 +427,16 @@ pub fn start_session(root: &Path, runner_id: &str, req: &StartSessionRequest) ->
         error: None,
         release_ok: req.release_ok,
     };
-    let init_res = super::write_turn_prompts(&turn_prompt_path(root, &session_id, 1), &turn_raw_prompt_path(root, &session_id, 1), raw_prompt)
-        .and_then(|_| util::atomic_write(&turn_display_path(root, &session_id, 1), first_user_msg.as_bytes()))
-        .and_then(|_| append_message_with_meta(root, &session_id, "user", &first_user_msg, Some(1), &req.turn_inputs, req.via.as_deref()))
-        .and_then(|_| write_meta(root, &meta));
+    // Nobody knows the id yet: files first, then the session with its first message.
+    let first = new_message("user", &first_user_msg, 1, &req.turn_inputs, req.via.as_deref());
+    let init_res = write_turn_files(root, &session_id, 1, raw_prompt, &first_user_msg).and_then(|_| store::create(root, &meta, first.as_slice()));
     if let Err(e) = init_res {
-        let _ = fs::remove_file(turn_raw_prompt_path(root, &session_id, 1));
+        let _ = fs::remove_dir_all(&dir);
         rollback_wt();
         return Err(e);
     }
     if let Err(e) = kick_worker(root, &session_id) {
-        let _ = fs::remove_file(turn_raw_prompt_path(root, &session_id, 1));
-        let mut failed = meta;
-        failed.state = SessionState::Failed;
-        failed.error = Some(e.clone());
-        failed.updated_at = iso_now();
-        let _ = write_meta(root, &failed);
+        fail_unstarted_turn(root, &session_id, 1, &e);
         rollback_wt();
         return Err(e);
     }
@@ -480,21 +462,11 @@ pub fn update_session_model(
     model: Option<Option<String>>,
     model_options: Option<BTreeMap<String, String>>,
 ) -> Result<()> {
-    let Ok(_lock) = session_lock(root, session_id) else { return Ok(()) };
-    let Ok(Some(mut meta)) = read_meta(root, session_id) else { return Ok(()) };
-    let mut changed = false;
-    if let Some(next_model) = model && meta.model != next_model {
-        meta.model = next_model;
-        changed = true;
-    }
-    if let Some(next_opts) = model_options && meta.model_options != next_opts {
-        meta.model_options = next_opts;
-        changed = true;
-    }
-    if changed {
-        write_meta(root, &meta)?;
-    }
-    Ok(())
+    store::update_meta(root, session_id, |meta| {
+        if let Some(next) = model { meta.model = next; }
+        if let Some(next) = model_options { meta.model_options = next; }
+        Ok(())
+    }).map(|_| ())
 }
 
 /// Records or updates the external read-only `inputs/` directory on an existing managed CLI session (e.g. when the
@@ -502,16 +474,10 @@ pub fn update_session_model(
 pub fn update_session_inputs_dir(root: &Path, session_id: &str, inputs_dir: &str) -> Result<()> {
     let clean = inputs_dir.trim();
     if clean.is_empty() { return Ok(()); }
-    let _lock = session_lock(root, session_id)?;
-    let Some(mut meta) = read_meta(root, session_id)? else { return Ok(()) };
-    if meta.inputs_dir.as_deref() != Some(clean) {
-        meta.inputs_dir = Some(clean.into());
-        write_meta(root, &meta)?;
-    }
-    Ok(())
+    store::update_meta(root, session_id, |meta| { meta.inputs_dir = Some(clean.into()); Ok(()) }).map(|_| ())
 }
 
-/// Initial context supplied by `zeno-mcp` when lazily materializing `meta.json` for an Ask Zeno session (`claude` / `agy`).
+/// Initial context supplied by `zeno-mcp` when lazily creating the runner session of an Ask Zeno chat (`claude` / `agy`).
 pub struct ChatWorktreeInit<'a> {
     pub chat_session_id: &'a str,
     pub domain: Option<&'a str>,
@@ -534,15 +500,15 @@ pub fn attach_session_worktree(
 ) -> Result<()> {
     let dir = session_dir(root, session_id);
     fs::create_dir_all(dir.join("turns")).map_err(|e| e.to_string())?;
-    let _lock = session_lock(root, session_id)?;
+    let Some(clean_repo) = trim_opt(Some(repo_path)).map(str::to_string) else { return Ok(()) };
     let now = iso_now();
-    let mut meta = match read_meta(root, session_id)? {
-        Some(existing) => existing,
-        None => {
-            let Some(init) = chat_init else { return Ok(()) };
+    let seen = read_meta(root, session_id)?;
+    let canon = Canon::of(seen.as_ref(), &clean_repo);
+    let new = match (&seen, chat_init) {
+        (None, Some(init)) => {
             let ws_dir = chat_workspace_dir(root, init.chat_session_id);
             let _ = fs::create_dir_all(&ws_dir);
-            ManagedSessionMeta {
+            Some(ManagedSessionMeta {
                 session_id: session_id.to_string(),
                 runner_id: "chat".into(),
                 workspace_path: ws_dir.to_string_lossy().into_owned(),
@@ -577,46 +543,44 @@ pub fn attach_session_worktree(
                 updated_at: now.clone(),
                 error: None,
                 release_ok: false,
+            })
+        }
+        _ => None,
+    };
+    store::update(root, session_id, new, |s| {
+        let meta = &mut s.meta;
+        if let Some(wt) = trim_opt(worktree_path) {
+            // Seed `attached_worktrees` with any pre-existing legacy scalar worktree before mutating scalar fields.
+            meta.attached_worktrees = meta.attached_by(&|p| canon.get(p));
+            let clean_br = trim_opt(branch).map(str::to_string);
+            let clean_base = trim_opt(base_ref).map(str::to_string);
+            let repo_canon = canon.get(&clean_repo);
+            if let Some(slot) = meta.attached_worktrees.iter_mut().find(|item| canon.get(&item.repo_path) == repo_canon) {
+                slot.repo_path = clean_repo.clone();
+                slot.worktree_path = wt.to_string();
+                if clean_br.is_some() { slot.branch = clean_br.clone(); }
+                if clean_base.is_some() { slot.base_ref = clean_base.clone(); }
+            } else {
+                meta.attached_worktrees.push(AttachedWorktree {
+                    repo_path: clean_repo.clone(),
+                    worktree_path: wt.to_string(),
+                    branch: clean_br.clone(),
+                    base_ref: clean_base.clone(),
+                });
             }
+            meta.repo_path = Some(clean_repo);
+            meta.worktree_path = Some(wt.to_string());
+            meta.use_worktree = true;
+            if let Some(br) = clean_br { meta.branch = Some(br); }
+            if let Some(base) = clean_base { meta.base_ref = Some(base); }
+        } else if meta.effective_worktree_path().is_none() {
+            // `edit_mode: direct` — record `repo_path` only when no git worktree is currently attached,
+            // so inspecting/editing a direct directory never corrupts `(repo_path, worktree_path, branch)` of an active worktree.
+            meta.repo_path = Some(clean_repo);
         }
-    };
-    let Some(clean_repo) = trim_opt(Some(repo_path)).map(str::to_string) else {
-        return Ok(());
-    };
-    if let Some(wt) = trim_opt(worktree_path) {
-        // Seed `attached_worktrees` with any pre-existing legacy scalar worktree before mutating scalar fields.
-        meta.attached_worktrees = meta.all_attached_worktrees();
-        let clean_br = trim_opt(branch).map(str::to_string);
-        let clean_base = trim_opt(base_ref).map(str::to_string);
-        let repo_canon = util::canonicalize(Path::new(&clean_repo)).unwrap_or_else(|_| PathBuf::from(&clean_repo));
-        if let Some(slot) = meta.attached_worktrees.iter_mut().find(|item| {
-            let c = util::canonicalize(Path::new(&item.repo_path)).unwrap_or_else(|_| PathBuf::from(&item.repo_path));
-            c == repo_canon
-        }) {
-            slot.repo_path = clean_repo.clone();
-            slot.worktree_path = wt.to_string();
-            if clean_br.is_some() { slot.branch = clean_br.clone(); }
-            if clean_base.is_some() { slot.base_ref = clean_base.clone(); }
-        } else {
-            meta.attached_worktrees.push(AttachedWorktree {
-                repo_path: clean_repo.clone(),
-                worktree_path: wt.to_string(),
-                branch: clean_br.clone(),
-                base_ref: clean_base.clone(),
-            });
-        }
-        meta.repo_path = Some(clean_repo);
-        meta.worktree_path = Some(wt.to_string());
-        meta.use_worktree = true;
-        if let Some(br) = clean_br { meta.branch = Some(br); }
-        if let Some(base) = clean_base { meta.base_ref = Some(base); }
-    } else if meta.effective_worktree_path().is_none() {
-        // `edit_mode: direct` — record `repo_path` only when no git worktree is currently attached,
-        // so inspecting/editing a direct directory never corrupts `(repo_path, worktree_path, branch)` of an active worktree.
-        meta.repo_path = Some(clean_repo);
-    }
-    meta.updated_at = now;
-    write_meta(root, &meta)
+        meta.updated_at = now;
+        Ok(())
+    }).map(|_| ())
 }
 
 /// Binds a `chat-*` session's meta to `domain` when it is still unbound (`None` / empty / `all`): the in-turn carrier of
@@ -624,62 +588,62 @@ pub fn attach_session_worktree(
 /// at the end of the turn. `Ok(true)` when the meta now carries `domain`; `Err` when it is bound to another domain.
 pub fn bind_chat_session_domain(root: &Path, session_id: &str, domain: &str) -> Result<bool> {
     if !valid_session_id(session_id) { return Err("session_id 格式无效".into()); }
-    let _lock = session_lock(root, session_id)?;
-    let Some(mut meta) = read_meta(root, session_id)? else { return Ok(false) };
-    match meta.domain.as_deref().map(str::trim).filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("all")) {
-        Some(d) if d == domain => return Ok(true),
-        Some(d) => return Err(format!("当前会话已绑定域 `{d}`，不能改绑到 `{domain}`（严禁串域）")),
-        None => {}
-    }
-    meta.domain = Some(domain.to_string());
-    meta.updated_at = iso_now();
-    write_meta(root, &meta)?;
-    Ok(true)
+    let bound = store::update_meta(root, session_id, |meta| {
+        match meta.domain.as_deref().map(str::trim).filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("all")) {
+            Some(d) if d == domain => return Ok(true),
+            Some(d) => return Err(format!("当前会话已绑定域 `{d}`，不能改绑到 `{domain}`（严禁串域）")),
+            None => {}
+        }
+        meta.domain = Some(domain.to_string());
+        meta.updated_at = iso_now();
+        Ok(true)
+    })?;
+    Ok(bound.unwrap_or(false))
 }
 
 /// Clears one reclaimed worktree (or all worktree tracking when `reclaimed_worktree` is `None`) on a `chat-*` session.
 pub fn clear_chat_session_worktree(root: &Path, session_id: &str, reclaimed_worktree: Option<&Path>) {
     if !valid_session_id(session_id) { return; }
-    let Ok(_lock) = session_lock(root, session_id) else { return };
-    let Ok(Some(mut meta)) = read_meta(root, session_id) else { return };
-    if !meta.is_chat() { return; }
-    meta.attached_worktrees = meta.all_attached_worktrees();
-    if let Some(target_wt) = reclaimed_worktree {
-        let target_canon = util::canonicalize(target_wt).unwrap_or_else(|_| target_wt.to_path_buf());
-        meta.attached_worktrees.retain(|item| {
-            let c = util::canonicalize(Path::new(&item.worktree_path))
-                .unwrap_or_else(|_| PathBuf::from(&item.worktree_path));
-            c != target_canon
-        });
-    } else {
-        meta.attached_worktrees.clear();
-    }
-    if let Some(last) = meta.attached_worktrees.last().cloned() {
-        meta.repo_path = Some(last.repo_path);
-        meta.worktree_path = Some(last.worktree_path);
-        meta.branch = last.branch;
-        meta.base_ref = last.base_ref;
-        meta.use_worktree = true;
-    } else {
-        meta.worktree_path = None;
-        meta.branch = None;
-        meta.use_worktree = false;
-    }
-    meta.updated_at = iso_now();
-    let _ = write_meta(root, &meta);
+    let res = store::meta(root, session_id).and_then(|seen| {
+        let target = reclaimed_worktree.map(|wt| wt.to_string_lossy().into_owned());
+        let canon = Canon::of(seen.as_ref(), target.as_deref().unwrap_or(""));
+        store::update_meta(root, session_id, |meta| {
+            if !meta.is_chat() { return Ok(()); }
+            meta.attached_worktrees = match &target {
+                Some(target) => {
+                    let gone = canon.get(target);
+                    meta.attached_by(&|p| canon.get(p)).into_iter().filter(|item| canon.get(&item.worktree_path) != gone).collect()
+                }
+                None => vec![],
+            };
+            if let Some(last) = meta.attached_worktrees.last().cloned() {
+                meta.repo_path = Some(last.repo_path);
+                meta.worktree_path = Some(last.worktree_path);
+                meta.branch = last.branch;
+                meta.base_ref = last.base_ref;
+                meta.use_worktree = true;
+            } else {
+                meta.worktree_path = None;
+                meta.branch = None;
+                meta.use_worktree = false;
+            }
+            meta.updated_at = iso_now();
+            Ok(())
+        })
+    });
+    if let Err(e) = res { events::log_warn(root, &format!("reclaimed worktree still recorded on {session_id}: {}", redact(&e, 240))); }
 }
 
-/// Deletes `state/runner_sessions/chat-<chat_sid>` and its isolated scratch workspace on `chat::delete_session`
-/// when no unreclaimed git worktrees remain attached to it.
+/// Deletes the session `chat-<chat_sid>`, its files and its isolated scratch workspace on `chat::delete_session` when no
+/// unreclaimed git worktrees remain attached to it. A store error keeps the session and its files: they may be all that
+/// still names a worktree. Opens its own write transaction, so never call it inside one.
 pub fn delete_chat_runner_session_if_clean(root: &Path, chat_session_id: &str) {
     let slot_sid = format!("chat-{chat_session_id}");
     if !valid_session_id(&slot_sid) { return; }
-    let has_live_wt = read_meta(root, &slot_sid)
-        .ok()
-        .flatten()
-        .is_some_and(|m| !m.all_attached_worktrees().is_empty());
-    if !has_live_wt {
-        let _ = fs::remove_dir_all(session_dir(root, &slot_sid));
+    match store::delete_if(root, &slot_sid, |m| !m.has_attached_worktree()) {
+        Ok(true) => { let _ = fs::remove_dir_all(session_dir(root, &slot_sid)); }
+        Ok(false) => {}
+        Err(e) => events::log_error(root, &format!("runner session of a deleted chat kept ({slot_sid}): {}", redact(&e, 240))),
     }
     let ws = chat_workspace_dir(root, chat_session_id);
     if ws.is_dir() {
@@ -703,7 +667,7 @@ pub fn execute_chat_runner_turn(
     permission_mode: crate::brain::ChatPermissionMode,
     resume_session_id: Option<&str>,
     staged_dir: Option<&Path>,
-    spawn_env: Option<(&str, &str)>,
+    dispatch_env: Option<(&str, &str)>,
     prompt: &str,
     cancel: &(dyn Fn() -> bool + Sync),
     on_event: &mut dyn FnMut(&session_events::SessionEvent),
@@ -720,52 +684,52 @@ pub fn execute_chat_runner_turn(
     let root_str = root.to_string_lossy().into_owned();
     let now = iso_now();
     let resume_clean = resume_session_id.and_then(|s| trim_opt(Some(s))).map(str::to_string);
-    let meta = {
-        let _lock = session_lock(root, &slot_session_id)?;
-        let mut prev = read_meta(root, &slot_session_id)?.unwrap_or_else(|| ManagedSessionMeta {
-            session_id: slot_session_id.clone(),
-            runner_id: runner_id.into(),
-            workspace_path: isolated_ws_str.clone(),
-            repo_path: None,
-            worktree_path: None,
-            attached_worktrees: Vec::new(),
-            workspace_kind: crate::task_session::SESSION_DIR.into(),
-            design_only: false,
-            use_worktree: false,
-            actor_mode: Some("chat".into()),
-            chat_session_id: Some(chat_session_id.to_string()),
-            domain: Some(domain.into()),
-            todo_id: todo_id.map(str::to_string),
-            proposal_id: None,
-            initial_user_text: None,
-            inputs_dir: None,
-            base_ref: None,
-            branch: None,
-            title: title.into(),
-            provider: Some(runner_id.into()),
-            model: None,
-            model_options: BTreeMap::new(),
-            native_session_id: None,
-            state: SessionState::Running,
-            active_pid: Some(std::process::id()),
-            turn_count: 0,
-            started_at: now.clone(),
-            updated_at: now.clone(),
-            error: None,
-            release_ok: false,
-        });
+    // The row exists before the recorder's first event, which would not be stored without it.
+    let new = ManagedSessionMeta {
+        session_id: slot_session_id.clone(),
+        runner_id: runner_id.into(),
+        workspace_path: isolated_ws_str.clone(),
+        repo_path: None,
+        worktree_path: None,
+        attached_worktrees: Vec::new(),
+        workspace_kind: crate::task_session::SESSION_DIR.into(),
+        design_only: false,
+        use_worktree: false,
+        actor_mode: Some("chat".into()),
+        chat_session_id: Some(chat_session_id.to_string()),
+        domain: Some(domain.into()),
+        todo_id: todo_id.map(str::to_string),
+        proposal_id: None,
+        initial_user_text: None,
+        inputs_dir: None,
+        base_ref: None,
+        branch: None,
+        title: title.into(),
+        provider: Some(runner_id.into()),
+        model: None,
+        model_options: BTreeMap::new(),
+        native_session_id: None,
+        state: SessionState::Running,
+        active_pid: Some(std::process::id()),
+        turn_count: 0,
+        started_at: now.clone(),
+        updated_at: now.clone(),
+        error: None,
+        release_ok: false,
+    };
+    let mut opts = BTreeMap::new();
+    if !effort.trim().is_empty() {
+        let e = effort.trim().to_string();
+        opts.insert("effort".into(), e.clone());
+        opts.insert("reasoningEffort".into(), e.clone());
+        opts.insert("variant".into(), e);
+    }
+    let meta = store::update(root, &slot_session_id, Some(new), |s| {
+        let mut prev = std::mem::take(&mut s.meta);
         if resume_clean.is_none() && (prev.workspace_path.trim().is_empty() || prev.workspace_path == root_str) {
             prev.workspace_path = isolated_ws_str;
         }
-        let mut opts = BTreeMap::new();
-        if !effort.trim().is_empty() {
-            let e = effort.trim().to_string();
-            opts.insert("effort".into(), e.clone());
-            opts.insert("reasoningEffort".into(), e.clone());
-            opts.insert("variant".into(), e);
-        }
-        let next_turn = prev.turn_count.saturating_add(1);
-        let updated = ManagedSessionMeta {
+        s.meta = ManagedSessionMeta {
             runner_id: runner_id.into(),
             provider: Some(runner_id.into()),
             actor_mode: Some("chat".into()),
@@ -780,19 +744,18 @@ pub fn execute_chat_runner_turn(
             native_session_id: resume_clean,
             state: SessionState::Running,
             active_pid: Some(std::process::id()),
-            turn_count: next_turn,
+            turn_count: prev.turn_count.saturating_add(1),
             updated_at: now,
             error: None,
             ..prev
         };
-        let _ = fs::remove_file(turn_cancel_path(root, &slot_session_id, next_turn));
-        write_meta(root, &updated)?;
-        updated
-    };
+        Ok(s.meta.clone())
+    })?.ok_or_else(|| format!("未找到任务会话：{slot_session_id}"))?;
+    let _ = fs::remove_file(turn_cancel_path(root, &slot_session_id, meta.turn_count));
     let mut transient_env = BTreeMap::new();
-    if let Some((nonce, url)) = spawn_env {
-        transient_env.insert(crate::chat_spawns::ENV_SPAWN_NONCE.into(), nonce.to_string());
-        transient_env.insert(crate::chat_spawns::ENV_SPAWN_URL.into(), url.to_string());
+    if let Some((nonce, url)) = dispatch_env {
+        transient_env.insert(crate::dispatch::turns::ENV_NONCE.into(), nonce.to_string());
+        transient_env.insert(crate::dispatch::turns::ENV_URL.into(), url.to_string());
     }
     let turn = meta.turn_count.max(1);
     let (stdout_log, stderr_log) = turn_log_paths(root, &slot_session_id, turn);
@@ -848,9 +811,7 @@ pub fn execute_chat_runner_turn(
     if let Some(s) = &wt_slot {
         let _ = fs::remove_dir(s);
     }
-    if let Ok(_lock) = session_lock(root, &slot_session_id)
-        && let Ok(Some(mut fresh)) = read_meta(root, &slot_session_id)
-    {
+    let saved = store::update_meta(root, &slot_session_id, |fresh| {
         fresh.active_pid = None;
         fresh.inputs_dir = None;
         fresh.updated_at = iso_now();
@@ -867,8 +828,9 @@ pub fn execute_chat_runner_turn(
                 fresh.error = Some(e.clone());
             }
         }
-        let _ = write_meta(root, &fresh);
-    }
+        Ok(())
+    });
+    if let Err(e) = saved { events::log_error(root, &format!("end of the turn of {slot_session_id} not stored: {}", redact(&e, 240))); }
     res
 }
 
@@ -878,111 +840,111 @@ pub fn send_followup(root: &Path, session_id: &str, message: &str) -> Result<Val
 }
 
 /// [`send_followup`] with the display text, attachments, author and release authorization of this turn.
+///
+/// Order:
+/// 1. Claim: one transaction checks that no turn runs, takes the next turn number, sets `Running` and stores the owner's
+///    message. A second follow-up at the same time finds the turn running and is refused, before it wrote any file.
+/// 2. Files of the claimed turn, the prompt last. A worker that is still around from an earlier kick runs nothing until the
+///    prompt is there ([`run_worker`]).
+/// 3. Kick the worker.
+///
+/// A failure in 2 or 3 closes the claimed turn as `Failed`. After a crash there no worker ever registers, and
+/// [`poll_meta_only`] closes the turn once `SPAWN_GRACE_SECS` are over.
 pub fn send_followup_with_meta(root: &Path, session_id: &str, prompt_for_runner: &str, followup: FollowupMeta) -> Result<Value> {
+    if !valid_session_id(session_id) { return Err("session_id 格式无效".into()); }
     let raw = prompt_for_runner.trim();
     if raw.is_empty() { return Err("消息内容不能为空".into()); }
     let shown = followup.display.map(|d| providers::redact_secrets(d.trim())).filter(|d| !d.is_empty()).unwrap_or_else(|| providers::redact_secrets(raw));
-    let _lock = session_lock(root, session_id)?;
-    let mut meta = read_meta(root, session_id)?.ok_or_else(|| format!("未找到任务会话：{session_id}"))?;
-    // A Running session may only be re-kicked once its worker is provably gone: pid recorded and dead,
-    // or no pid yet and the spawn grace expired. A fresh kick (pid still None) must not get a second worker.
-    if meta.state == SessionState::Running && !worker_gone(&meta) { return Err("会话仍在运行，无法并发发送跟进消息".into()); }
-    meta.turn_count += 1;
-    let turn = meta.turn_count;
-    // Follow-up after a design-only turn switches to execution mode so rework / approval can edit files.
-    if meta.design_only { meta.design_only = false; }
-    meta.release_ok = followup.release_ok;
-    meta.state = SessionState::Running;
-    meta.active_pid = None;
-    meta.error = None;
-    meta.updated_at = iso_now();
+    let turn = store::update(root, session_id, None, |s| {
+        let meta = &mut s.meta;
+        // A Running session may only be re-kicked once its worker is provably gone: pid recorded and dead,
+        // or no pid yet and the spawn grace expired. A fresh kick (pid still None) must not get a second worker.
+        if meta.state == SessionState::Running && !worker_gone(meta) { return Err("会话仍在运行，无法并发发送跟进消息".into()); }
+        meta.turn_count += 1;
+        let turn = meta.turn_count;
+        // Sessions stored before 2026-12-26 may still have their plan turn's read-only switch on.
+        meta.design_only = false;
+        meta.release_ok = followup.release_ok;
+        meta.state = SessionState::Running;
+        meta.active_pid = None;
+        meta.error = None;
+        meta.updated_at = iso_now();
+        if let Some(m) = new_message("user", &shown, turn, followup.inputs, followup.via) { s.push_message(&m)?; }
+        Ok(turn)
+    })?.ok_or_else(|| format!("未找到任务会话：{session_id}"))?;
+    // A stop from now on finds no worker and sets `Cancelled` itself, so this only removes a marker nobody needs.
     let _ = fs::remove_file(turn_cancel_path(root, session_id, turn));
-    super::write_turn_prompts(&turn_prompt_path(root, session_id, turn), &turn_raw_prompt_path(root, session_id, turn), raw)?;
-    util::atomic_write(&turn_display_path(root, session_id, turn), shown.as_bytes())?;
-    append_message_with_meta(root, session_id, "user", &shown, Some(turn), followup.inputs, followup.via)?;
-    write_meta(root, &meta)?;
-    drop(_lock);
-    if let Err(e) = kick_worker(root, session_id) {
-        let _ = fs::remove_file(turn_raw_prompt_path(root, session_id, turn));
-        if let Ok(_lock) = session_lock(root, session_id) {
-            let mut failed = read_meta(root, session_id).ok().flatten().unwrap_or(meta);
-            failed.state = SessionState::Failed;
-            failed.active_pid = None;
-            failed.error = Some(e.clone());
-            failed.updated_at = iso_now();
-            let _ = write_meta(root, &failed);
-        }
+    if let Err(e) = write_turn_files(root, session_id, turn, raw, &shown).and_then(|_| kick_worker(root, session_id)) {
+        fail_unstarted_turn(root, session_id, turn, &e);
         return Err(e);
     }
     Ok(json!({"ok": true, "session_id": session_id, "turn": turn}))
 }
 
-/// Polls `meta.json` of a managed CLI session (performing dead-PID / spawn-grace fail-closed recovery) without
-/// reading or parsing `events.jsonl` or `messages.jsonl`.
+/// Polls the metadata of a managed CLI session (performing dead-PID / spawn-grace fail-closed recovery) without
+/// reading its events or messages.
 pub fn poll_meta_only(root: &Path, session_id: &str) -> Result<ManagedSessionMeta> {
     let mut meta = read_meta(root, session_id)?.ok_or_else(|| format!("未找到任务会话：{session_id}"))?;
     if meta.state == SessionState::Running {
         let dead_pid = meta.active_pid.is_some_and(|pid| !pid_alive(pid));
         let stale_spawn = !cfg!(test) && spawn_grace_expired(&meta);
         if (dead_pid || stale_spawn)
-            && let Ok(_lock) = session_lock(root, session_id)
-            && let Ok(Some(mut fresh)) = read_meta(root, session_id)
+            && let Ok(Some(fresh)) = store::update_meta(root, session_id, |m| {
+                // Check again with the grace: a follow-up may have just re-kicked (pid None, fresh updated_at).
+                if m.state == SessionState::Running && worker_gone(m) {
+                    m.state = SessionState::Failed;
+                    m.active_pid = None;
+                    m.error = Some(if dead_pid { "后台执行进程已异常退出" } else { "后台执行 worker 未能在预期时间内启动" }.into());
+                    m.updated_at = iso_now();
+                }
+                Ok(m.clone())
+            })
         {
-            if fresh.state == SessionState::Running
-                // Re-check under the lock with the grace: a follow-up may have just re-kicked (pid None, fresh updated_at).
-                && worker_gone(&fresh)
-            {
-                fresh.state = SessionState::Failed;
-                fresh.active_pid = None;
-                fresh.error = Some(if dead_pid {
-                    "后台执行进程已异常退出".into()
-                } else {
-                    "后台执行 worker 未能在预期时间内启动".into()
-                });
-                fresh.updated_at = iso_now();
-                let _ = write_meta(root, &fresh);
-                meta = fresh;
-            } else {
-                meta = fresh;
-            }
+            meta = fresh;
         }
     }
     Ok(meta)
 }
 
-/// Polls the status of a managed CLI session, fail-closed on crashed worker PIDs.
-pub fn poll_status(root: &Path, session_id: &str, messages: usize) -> Result<SessionSnapshot> {
-    let meta = poll_meta_only(root, session_id)?;
-    let progress = session_events::summarize_progress(root, &meta);
-    let resolved_wt = meta.effective_worktree_path();
-    Ok(SessionSnapshot {
+/// What the console shows of a session.
+pub(super) fn snapshot(meta: ManagedSessionMeta, messages: Vec<SessionMessage>, progress: session_events::SessionProgress) -> SessionSnapshot {
+    let worktree_path = meta.effective_worktree_path();
+    SessionSnapshot {
         state: meta.state,
         started_at: Some(meta.started_at),
         updated_at: Some(meta.updated_at),
-        messages: read_messages(root, session_id, messages),
+        messages,
         link: None,
         provider: meta.provider,
         model: meta.model,
         branch: meta.branch,
-        worktree_path: resolved_wt,
+        worktree_path,
         error: meta.error,
         progress: Some(progress),
-    })
+    }
+}
+
+/// Polls the status of a managed CLI session, fail-closed on crashed worker PIDs.
+pub fn poll_status(root: &Path, session_id: &str, messages: usize) -> Result<SessionSnapshot> {
+    let meta = poll_meta_only(root, session_id)?;
+    let progress = session_events::summarize_progress(root, &meta)?;
+    let messages = store::messages(root, session_id, Some(messages))?;
+    Ok(snapshot(meta, messages, progress))
 }
 
 /// When a follow-up turn (`turn > 1`) executes without an established `native_session_id` (e.g. Turn 1 was stopped or
 /// failed before emitting a thread/session handle, or the CLI adapter is stateless), prepends Turn 1's full prompt
 /// (task, untrusted background, `inputs/`, `zeno-mcp` lead, and rules) plus any prior turn transcript so the runner
 /// retains full Todo context.
-fn build_unresumed_turn_prompt(root: &Path, session_id: &str, turn: u32, current_prompt: &str) -> String {
+fn build_unresumed_turn_prompt(root: &Path, session_id: &str, turn: u32, current_prompt: &str) -> Result<String> {
     let Ok(base_prompt) = fs::read_to_string(turn_prompt_path(root, session_id, 1)) else {
-        return current_prompt.to_string();
+        return Ok(current_prompt.to_string());
     };
     let base_trimmed = base_prompt.trim();
     if base_trimmed.is_empty() {
-        return current_prompt.to_string();
+        return Ok(current_prompt.to_string());
     }
-    let existing = read_messages(root, session_id, 200);
+    let existing = store::messages(root, session_id, Some(200))?;
     let en = runtime::locale(root) == crate::i18n::Locale::En;
     let mut history_lines: Vec<String> = Vec::new();
     for t in 1..turn {
@@ -1026,30 +988,35 @@ fn build_unresumed_turn_prompt(root: &Path, session_id: &str, turn: u32, current
             current_prompt.trim()
         ));
     }
-    out
+    Ok(out)
 }
 
-/// `zeno-event-router --mode runner-worker --session <id>`: executes the latest turn and records results.
+/// `zeno-event-router --mode runner-worker --session <id>`: executes the latest turn and records results. Does nothing
+/// when that turn is over, not ready (its prompt is written after the claim, see [`send_followup_with_meta`]; the worker
+/// for it is kicked afterwards) or already run by another live worker.
 pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
-    if !valid_session_id(session_id) { return Err("session_id 格式无效".into()); }
-    let meta = {
-        let _lock = session_lock(root, session_id)?;
-        let Some(mut m) = read_meta(root, session_id)? else {
-            return Err(format!("未找到任务会话：{session_id}"));
-        };
-        if m.state != SessionState::Running {
-            return Ok(json!({
-                "ok": m.state == SessionState::Completed,
-                "session_id": session_id,
-                "state": m.state.as_str(),
-                "skipped": true,
-            }));
+    let Some(seen) = read_meta(root, session_id)? else { return Err(format!("未找到任务会话：{session_id}")) };
+    let ready = turn_prompt_path(root, session_id, seen.turn_count.max(1)).is_file();
+    let claimed = store::update_meta(root, session_id, |m| {
+        let taken = m.active_pid.is_some_and(|p| p != std::process::id() && pid_alive(p));
+        let run = ready && !taken && m.state == SessionState::Running && m.turn_count == seen.turn_count;
+        if run {
+            m.active_pid = Some(std::process::id());
+            m.updated_at = iso_now();
         }
-        m.active_pid = Some(std::process::id());
-        m.updated_at = iso_now();
-        write_meta(root, &m)?;
-        m
-    };
+        Ok((run, m.clone()))
+    })?;
+    let Some((run, meta)) = claimed else { return Err(format!("未找到任务会话：{session_id}")) };
+    if !run {
+        // Stopped before it started: its raw prompt has no reader any more.
+        if meta.state != SessionState::Running { let _ = fs::remove_file(turn_raw_prompt_path(root, session_id, meta.turn_count.max(1))); }
+        return Ok(json!({
+            "ok": meta.state == SessionState::Completed,
+            "session_id": session_id,
+            "state": meta.state.as_str(),
+            "skipped": true,
+        }));
+    }
     let turn = meta.turn_count.max(1);
     let started = std::time::Instant::now();
     let prompt = super::take_turn_prompt(&turn_prompt_path(root, session_id, turn), &turn_raw_prompt_path(root, session_id, turn))?;
@@ -1068,13 +1035,11 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
     };
     recorder.emit_turn_start(shown_prompt);
     let effective_prompt = if turn > 1 && trim_opt(meta.native_session_id.as_deref()).is_none() {
-        build_unresumed_turn_prompt(root, session_id, turn, &prompt)
+        build_unresumed_turn_prompt(root, session_id, turn, &prompt)?
     } else {
         prompt.clone()
     };
-    let slot_dir = (!meta.design_only
-        && meta.domain.as_deref().is_some_and(|d| !d.trim().is_empty() && !d.eq_ignore_ascii_case("all")))
-    .then(|| {
+    let slot_dir = meta.domain.as_deref().is_some_and(|d| !d.trim().is_empty() && !d.eq_ignore_ascii_case("all")).then(|| {
         let dir = worktree_mgr::session_worktree_slot(root, session_id);
         let _ = fs::create_dir_all(&dir);
         dir
@@ -1121,12 +1086,42 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
         );
     }
 
-    let _lock = session_lock(root, session_id)?;
-    let mut fresh = read_meta(root, session_id)?.unwrap_or(meta);
-    if fresh.turn_count != turn {
-        // An `interrupt: true` follow-up already stopped `turn` and advanced this session to `turn + 1`:
-        // finish `turn`'s event recorder without clobbering the newer turn's Running state!
-        recorder.finish_turn(true, None);
+    // Everything that touches files happens before the transaction: the last events, the stop marker, the reply's text.
+    let end = recorder.close_turn();
+    let was_cancelled = is_turn_cancelled(root, session_id, turn);
+    let cancelled = was_cancelled || res.as_ref().is_ok_and(|out| out.cancelled);
+    let (native_id, text, error) = match res {
+        Ok(out) => {
+            let error = (!out.ok).then(|| out.error.unwrap_or_else(|| "执行器返回失败".into()));
+            (out.native_session_id, out.assistant_text, error)
+        }
+        Err(e) => (None, None, Some(redact(&e, 320))),
+    };
+    let reply = if cancelled { stopped_reply(root, turn, text.as_deref()) } else { text.and_then(|t| new_message("assistant", &t, turn, &[], None)) };
+    // Reply, `turn_end` and the final state in one transaction: nobody sees a completed turn without its last message.
+    let done = store::update(root, session_id, None, |s| {
+        if s.meta.turn_count.max(1) != turn {
+            // An `interrupt: true` follow-up already stopped `turn` and advanced this session to `turn + 1`:
+            // finish `turn`'s events without clobbering the newer turn's Running state!
+            s.push_event(end.with_outcome(true, None))?;
+            return Ok((true, s.meta.clone()));
+        }
+        if let Some(m) = &reply && (!cancelled || lacks_reply(s, turn)?) { s.push_message(m)?; }
+        let fresh = &mut s.meta;
+        fresh.active_pid = None;
+        fresh.updated_at = iso_now();
+        if let Some(nsid) = trim_opt(native_id.as_deref()) { fresh.native_session_id = Some(nsid.into()); }
+        (fresh.state, fresh.error) = match error {
+            _ if cancelled => (SessionState::Cancelled, None),
+            None => (SessionState::Completed, None),
+            Some(e) => (SessionState::Failed, Some(e)),
+        };
+        let fresh = fresh.clone();
+        s.push_event(end.with_outcome(fresh.state != SessionState::Failed, fresh.error.as_deref()))?;
+        Ok((false, fresh))
+    })?;
+    let Some((superseded, fresh)) = done else { return Err(format!("未找到任务会话：{session_id}")) };
+    if superseded {
         return Ok(json!({
             "ok": false,
             "session_id": session_id,
@@ -1134,57 +1129,12 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
             "superseded": true,
         }));
     }
-    let was_cancelled = is_turn_cancelled(root, session_id, turn);
-    fresh.active_pid = None;
-    fresh.updated_at = iso_now();
-    match res {
-        Ok(out) if out.cancelled || was_cancelled => {
-            if let Some(nsid) = trim_opt(out.native_session_id.as_deref()) {
-                fresh.native_session_id = Some(nsid.into());
-            }
-            ensure_cancelled_reply(root, session_id, turn, out.assistant_text.as_deref());
-            fresh.state = SessionState::Cancelled;
-            fresh.error = None;
-        }
-        Ok(out) => {
-            if let Some(nsid) = trim_opt(out.native_session_id.as_deref()) {
-                fresh.native_session_id = Some(nsid.into());
-            }
-            if let Some(text) = trim_opt(out.assistant_text.as_deref()) {
-                let _ = append_message_with_meta(root, session_id, "assistant", text, Some(turn), &[], None);
-            }
-            if out.ok {
-                fresh.state = SessionState::Completed;
-                fresh.error = None;
-            } else {
-                fresh.state = SessionState::Failed;
-                fresh.error = out.error.or_else(|| Some("执行器返回失败".into()));
-            }
-        }
-        Err(_) if was_cancelled => {
-            ensure_cancelled_reply(root, session_id, turn, None);
-            fresh.state = SessionState::Cancelled;
-            fresh.error = None;
-        }
-        Err(e) => {
-            fresh.state = SessionState::Failed;
-            fresh.error = Some(redact(&e, 320));
-        }
-    }
-    recorder.finish_turn(
-        fresh.state == SessionState::Completed || fresh.state == SessionState::Cancelled,
-        fresh.error.as_deref(),
-    );
-    write_meta(root, &fresh)?;
-    let out_state = fresh.state;
-    let out_error = fresh.error.clone();
-    drop(_lock);
     crate::sessions::on_managed_turn_finished(root, &fresh);
     Ok(json!({
-        "ok": out_state == SessionState::Completed,
+        "ok": fresh.state == SessionState::Completed,
         "session_id": session_id,
-        "state": out_state.as_str(),
-        "error": out_error,
+        "state": fresh.state.as_str(),
+        "error": fresh.error,
     }))
 }
 
@@ -1195,19 +1145,17 @@ fn stopped_marker(root: &Path) -> &'static str {
     }
 }
 
-/// Ensures 1:1 user/assistant message pairing when a turn is stopped mid-run, preserving any partial reply.
-fn ensure_cancelled_reply(root: &Path, session_id: &str, turn: u32, partial: Option<&str>) {
-    let existing = read_messages(root, session_id, 200);
-    if existing.iter().any(|m| m.role == "assistant" && m.turn == Some(turn)) {
-        return;
-    }
-    if existing.iter().all(|m| m.turn.is_none()) {
-        let user_n = existing.iter().filter(|m| m.role == "user").count();
-        let asst_n = existing.iter().filter(|m| m.role == "assistant").count();
-        if asst_n >= user_n && user_n > 0 {
-            return;
-        }
-    }
+/// A stopped turn keeps user and assistant messages paired 1:1: true while `turn` still has no reply.
+fn lacks_reply(s: &SessionTx<'_>, turn: u32) -> Result<bool> {
+    let existing = s.messages(Some(200))?;
+    if existing.iter().any(|m| m.role == "assistant" && m.turn == Some(turn)) { return Ok(false); }
+    let count = |role: &str| existing.iter().filter(|m| m.role == role).count();
+    let paired = existing.iter().all(|m| m.turn.is_none()) && count("user") > 0 && count("assistant") >= count("user");
+    Ok(!paired)
+}
+
+/// The reply of a stopped turn: what was already written, marked as stopped. Stored only when [`lacks_reply`].
+fn stopped_reply(root: &Path, turn: u32, partial: Option<&str>) -> Option<SessionMessage> {
     let marker = stopped_marker(root);
     // The prediction of a stopped turn is void, and an unfinished block would swallow the marker.
     let partial = partial.map(|p| crate::next_input::extract(p).0);
@@ -1216,30 +1164,26 @@ fn ensure_cancelled_reply(root: &Path, session_id: &str, turn: u32, partial: Opt
         Some(p) => format!("{p}\n\n{marker}"),
         None => marker.to_string(),
     };
-    let _ = append_message_with_meta(root, session_id, "assistant", &text, Some(turn), &[], None);
+    new_message("assistant", &text, turn, &[], None)
 }
 
 /// Stops the currently running turn of a managed CLI session, preserving partial output and native session resume state.
 pub fn stop_session(root: &Path, session_id: &str) -> Result<Value> {
-    if !valid_session_id(session_id) { return Err("session_id 格式无效".into()); }
-    let (turn, pid) = {
-        let _lock = session_lock(root, session_id)?;
-        let meta = read_meta(root, session_id)?.ok_or_else(|| format!("未找到任务会话：{session_id}"))?;
-        if meta.state != SessionState::Running {
-            return Ok(json!({
-                "ok": true,
-                "stopped": false,
-                "session_id": session_id,
-                "state": meta.state.as_str(),
-            }));
-        }
-        let turn = meta.turn_count.max(1);
-        let _ = fs::remove_file(turn_raw_prompt_path(root, session_id, turn));
-        let cancel_file = turn_cancel_path(root, session_id, turn);
-        if let Some(p) = cancel_file.parent() { let _ = fs::create_dir_all(p); }
-        let _ = util::atomic_write(&cancel_file, b"1");
-        (turn, meta.active_pid)
-    };
+    let meta = read_meta(root, session_id)?.ok_or_else(|| format!("未找到任务会话：{session_id}"))?;
+    if meta.state != SessionState::Running {
+        return Ok(json!({
+            "ok": true,
+            "stopped": false,
+            "session_id": session_id,
+            "state": meta.state.as_str(),
+        }));
+    }
+    // Both files belong to this one turn, so it does no harm when the turn ends (or the next one starts) meanwhile.
+    let (turn, pid) = (meta.turn_count.max(1), meta.active_pid);
+    let _ = fs::remove_file(turn_raw_prompt_path(root, session_id, turn));
+    let cancel_file = turn_cancel_path(root, session_id, turn);
+    if let Some(p) = cancel_file.parent() { let _ = fs::create_dir_all(p); }
+    let _ = util::atomic_write(&cancel_file, b"1");
 
     if pid.is_some_and(pid_alive) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
@@ -1257,19 +1201,21 @@ pub fn stop_session(root: &Path, session_id: &str) -> Result<Value> {
         }
     }
 
-    if let Some(p) = pid && pid_alive(p) {
+    // A worker thread shares our pid; it sees the cancel file and stops its runner (`resident::TurnStop`).
+    if let Some(p) = pid && p != std::process::id() && pid_alive(p) {
         crate::platform::terminate_pid_tree(p);
     }
 
-    let _lock = session_lock(root, session_id)?;
-    if let Some(mut fresh) = read_meta(root, session_id)? && fresh.state == SessionState::Running {
-        ensure_cancelled_reply(root, session_id, turn, None);
-        fresh.state = SessionState::Cancelled;
-        fresh.active_pid = None;
-        fresh.error = None;
-        fresh.updated_at = iso_now();
-        write_meta(root, &fresh)?;
-    }
+    let reply = stopped_reply(root, turn, None);
+    store::update(root, session_id, None, |s| {
+        if s.meta.state != SessionState::Running || s.meta.turn_count.max(1) != turn { return Ok(()); }
+        if let Some(m) = &reply && lacks_reply(s, turn)? { s.push_message(m)?; }
+        s.meta.state = SessionState::Cancelled;
+        s.meta.active_pid = None;
+        s.meta.error = None;
+        s.meta.updated_at = iso_now();
+        Ok(())
+    })?;
     Ok(json!({
         "ok": true,
         "stopped": true,

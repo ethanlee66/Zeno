@@ -7,12 +7,17 @@ import android.content.Context
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.core.content.edit
+import org.json.JSONObject
 
 /** Small things of the screen that JS cannot do itself. Kept apart from [LinkStore]: they outlive a pairing. */
 internal object PhoneUi {
   private const val ACCENT = "accent"
   private const val SPREAD = "spread"
   private const val SPREAD_TODO = "spread_todo"
+  private const val LOCK_AFTER = "lock_after"
+  private const val HIDDEN_AT = "hidden_at"
+  private const val DISMISSED = "dismissed_handoffs"
+  private const val MAX_DISMISSED = 200
   private fun prefs(context: Context) = context.getSharedPreferences("zeno_ui", Context.MODE_PRIVATE)
 
   /** The accent last seen on the computer, so the app opens in it before there is a connection. */
@@ -24,6 +29,42 @@ internal object PhoneUi {
   fun rememberSpread(context: Context, page: String, spread: Boolean) =
     prefs(context).edit { putBoolean(spreadKey(page), spread) }
   private fun spreadKey(page: String) = if (page == "todo") SPREAD_TODO else SPREAD
+
+  /** After how long away the app asks for the fingerprint again; null until the owner chose. JS knows the values. */
+  fun lockAfter(context: Context): String? = prefs(context).getString(LOCK_AFTER, null)
+  fun rememberLockAfter(context: Context, after: String) = prefs(context).edit { putString(LOCK_AFTER, after) }
+
+  /** When the unlocked app was last left; null while it is locked. */
+  fun hiddenAt(context: Context): Long? = prefs(context).getLong(HIDDEN_AT, -1).takeIf { it >= 0 }
+  fun rememberHiddenAt(context: Context, at: Long?) =
+    prefs(context).edit { if (at == null) remove(HIDDEN_AT) else putLong(HIDDEN_AT, at) }
+
+  /** To-do handoffs dismissed back to the regular list: stores only `domain:id -> taskId:finishedAt`, never titles or text. */
+  fun dismissedHandoffs(context: Context): Map<String, String> {
+    val raw = prefs(context).getString(DISMISSED, null) ?: return emptyMap()
+    return try {
+      val json = JSONObject(raw)
+      buildMap {
+        val keys = json.keys()
+        while (keys.hasNext()) {
+          val k = keys.next()
+          val v = json.optString(k, "")
+          if (k.isNotEmpty() && v.isNotEmpty()) put(k, v)
+        }
+      }
+    } catch (_: Exception) {
+      emptyMap()
+    }
+  }
+
+  fun rememberDismissedHandoffs(context: Context, entries: Map<String, String>) {
+    val trimmed = entries.entries.toList().takeLast(MAX_DISMISSED)
+    val json = JSONObject()
+    for ((k, v) in trimmed) {
+      if (k.isNotEmpty() && v.isNotEmpty()) json.put(k, v)
+    }
+    prefs(context).edit { putString(DISMISSED, json.toString()) }
+  }
 
   /** Follows the phone's own setting for touch feedback and needs no permission. */
   fun haptic(activity: Activity, kind: String) {

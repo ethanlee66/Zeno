@@ -4,14 +4,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { approvePlan, loadPlan, revisePlan } from "../../api";
 import { useMounted } from "../../hooks";
 import { t } from "../../i18n";
-import { isLongRich, type Card } from "../../logic/model.ts";
-import { NOTE_MAX, parsePlan, planVerdict, type Plan } from "../../logic/session.ts";
+import { Spinner } from "../../Icons";
+import { isLongRich } from "../../logic/model.ts";
+import { NOTE_MAX, isApproval, parsePlan, planVerdict, type Plan, type PlanAt } from "../../logic/session.ts";
+import type { Reply, Verdict } from "../../logic/results.ts";
 import type { Desk } from "../../nav";
 import { Fold, Rich } from "../../Rich";
+import { Sheet } from "../../Sheet";
 import { Link, Note, Section, Txt, styles } from "../../ui";
-import type { TaskSession } from "../../useTaskSession";
+import { AskPanel } from "../chat/AskPanel";
 import { Composer } from "../chat/Composer";
-import { DecideBar, VerdictNote, type Decide, type Primary } from "../decision";
+import { DecideMark, VerdictNote, type Decide } from "../decision";
 
 /** The plan that waits for the owner. */
 export interface PlanView {
@@ -20,25 +23,30 @@ export interface PlanView {
   /** Long, and not opened in this version. */
   unread: boolean;
   reload: () => void;
-  markRead: () => void;
+  /** Shown in full. */
+  isOpen: boolean;
+  open: () => void;
+  close: () => void;
 }
-export function usePlan(card: Card, waits: boolean): PlanView {
+/** `stamp`: changes when there may be another plan. */
+export function usePlan(at: PlanAt, stamp: string, waits: boolean): PlanView {
   const [loaded, setLoaded] = useState<{ version: string; plan: Plan | null } | null>(null);
   const [readText, setReadText] = useState<string | null>(null);
+  const [isOpen, setOpen] = useState(false);
   const [tries, setTries] = useState(0);
   const mounted = useMounted();
-  const version = `${card.updatedAt}|${tries}`;
+  const { domain, id } = at;
+  const version = `${stamp}|${tries}`;
   useEffect(() => {
     if (!waits) return;
     let current = true;
-    void loadPlan(card).then((reply) => {
+    void loadPlan({ domain, id }).then((reply) => {
       if (current && mounted.current) setLoaded({ version, plan: parsePlan(reply) });
     });
     return () => {
       current = false;
     };
-    // `card` is a new object on every load; its version is what matters.
-  }, [waits, card.id, version]);
+  }, [waits, domain, id, version, mounted]);
   // A plan of an earlier version must not be approved by its look.
   const fresh = waits && loaded?.version === version ? loaded : null;
   const plan = fresh?.plan ?? null;
@@ -47,125 +55,171 @@ export function usePlan(card: Card, waits: boolean): PlanView {
     failed: fresh !== null && plan === null,
     unread: plan !== null && isLongRich(plan.text) && readText !== plan.text,
     reload: useCallback(() => setTries((n) => n + 1), []),
-    markRead: () => setReadText(plan?.text ?? null),
+    isOpen: isOpen && plan !== null,
+    open: () => {
+      setReadText(plan?.text ?? null);
+      setOpen(true);
+    },
+    close: useCallback(() => setOpen(false), []),
   };
 }
 
-export function PlanSection({ view, onOpen }: { view: PlanView; onOpen: () => void }): ReactNode {
+const PlanFailed = ({ view }: { view: PlanView }) => (
+  <Note tone="amber" action={<Link label={t.common.retry} onPress={view.reload} />}>
+    {t.session.planFailed}
+  </Note>
+);
+const PlanWarning = ({ plan }: { plan: Plan }) => (plan.warning ? <Note tone="amber">{plan.warning}</Note> : null);
+
+/** The plan among the messages. */
+export function PlanSection({ view }: { view: PlanView }): ReactNode {
   const { plan } = view;
-  if (view.failed) {
-    return (
-      <Note tone="amber" action={<Link label={t.common.retry} onPress={view.reload} />}>
-        {t.session.planFailed}
-      </Note>
-    );
-  }
+  if (view.failed) return <PlanFailed view={view} />;
   if (!plan?.text) return null;
   return (
     <Section label={t.session.plan}>
       <PlanWarning plan={plan} />
-      <Fold closed={isLongRich(plan.text)} onOpen={onOpen}>
+      <Fold closed={isLongRich(plan.text)} onOpen={view.open}>
         <Rich text={plan.text} exact />
       </Fold>
     </Section>
   );
 }
-
-export function PlanWarning({ plan }: { plan: Plan }): ReactNode {
-  return plan.warning ? <Note tone="amber">{plan.warning}</Note> : null;
+/** The whole plan above the page. */
+export function PlanSheet({ view, active }: { view: PlanView; active: boolean }): ReactNode {
+  const { plan } = view;
+  return (
+    <Sheet open={view.isOpen && active} onClose={view.close} title={t.session.plan} tall>
+      {plan && (
+        <>
+          <PlanWarning plan={plan} />
+          <Rich text={plan.text} selectable exact />
+        </>
+      )}
+    </Sheet>
+  );
 }
 
-/** Agree, or say what has to change. */
+/** Agree, ask for another one, or leave it. What is typed is a change to the plan, never a "yes". */
 export function PlanBar({
   view,
-  card,
-  session,
+  at,
+  title,
+  step,
+  text,
+  setText,
   desk,
   decide,
-  onRead,
+  brief,
+  onLater,
+  onFold,
 }: {
   view: PlanView;
-  card: Card;
-  session: TaskSession;
+  at: PlanAt;
+  title: string;
+  /** Which one of several. */
+  step?: string;
+  text: string;
+  setText: (text: string) => void;
   desk: Desk;
   decide: Decide;
-  onRead: () => void;
+  /** Shows the beginning of the plan here, for a page that does not show it itself. */
+  brief?: boolean;
+  onLater: () => void;
+  onFold?: () => void;
 }): ReactNode {
   const insets = useSafeAreaInsets();
-  const [revising, setRevising] = useState(false);
-  const { text, setText } = session;
+  const [saidYes, setSaidYes] = useState(false);
+  const { plan } = view;
   const note = text.trim();
   const tooLong = [...note].length > NOTE_MAX;
+  const held = decide.busy !== null || decide.checking;
 
-  const { plan } = view;
+  const read = (reply: Reply): Verdict => {
+    const verdict = planVerdict(reply);
+    if (verdict.outcome === "changed") view.reload();
+    if (verdict.outcome === "started") setText("");
+    return verdict;
+  };
   const approve = () => {
     if (!plan) return;
-    decide.run(
-      "approve",
-      t.lock.approvePrompt,
-      () => approvePlan(card, plan),
-      (reply) => {
-        const verdict = planVerdict(reply);
-        if (verdict.outcome === "changed") view.reload();
-        return verdict;
-      },
-    );
+    // A long plan is opened before it can be agreed to.
+    if (view.unread) view.open();
+    else decide.run("approve", t.lock.approvePrompt, () => approvePlan(at, plan), read);
   };
-  const revise = () => {
-    if (tooLong) return;
-    decide.run(
-      "revise",
-      null,
-      () => revisePlan(card, note),
-      (reply) => {
-        const verdict = planVerdict(reply);
-        if (verdict.outcome === "started") {
-          setText("");
-          setRevising(false);
-        }
-        return verdict;
-      },
-    );
+  const revise = (change: string) => {
+    if ([...change].length <= NOTE_MAX) decide.run("revise", null, () => revisePlan(at, change), read);
+  };
+  const type = (next: string) => {
+    setSaidYes(false);
+    setText(next);
+  };
+  const send = () => {
+    if (isApproval(note)) setSaidYes(true);
+    else revise(note);
   };
 
-  if (revising) {
+  if (decide.stage !== "idle") {
     return (
-      <Composer
-        text={text}
-        onText={setText}
-        placeholder={t.session.planChange}
-        running={false}
-        sending={decide.busy !== null || decide.checking}
-        onSend={revise}
-      >
-        <VerdictNote decide={decide} waiting desk={desk} />
-        <View style={[styles.line, styles.inset, local.revise]}>
-          <Txt size="small" tone={tooLong ? "amber" : "inkMuted"} style={styles.shrink}>
-            {tooLong ? t.session.noteLong(NOTE_MAX) : t.session.planRevise}
-          </Txt>
-          <Link label={t.common.cancel} onPress={() => setRevising(false)} />
-        </View>
-      </Composer>
+      <View style={[local.bar, { paddingBottom: insets.bottom + 14 }]}>
+        <DecideMark decide={decide} />
+      </View>
     );
   }
-  const primary: Primary = view.unread
-    ? { label: t.session.planRead, soft: true, onPress: onRead }
-    : { label: t.session.planApprove, blocked: plan === null, onPress: approve };
-  return (
-    <View style={[local.bar, { paddingBottom: insets.bottom + 14 }]}>
-      <VerdictNote decide={decide} waiting desk={desk} />
-      {desk.canApprove ? (
-        <DecideBar decide={decide} reject={t.session.planRevise} primary={primary} onReject={() => setRevising(true)} />
-      ) : (
-        <Txt tone="inkMuted" style={styles.centerText}>
-          {t.task.viewOnly}
+  let about: ReactNode = null;
+  if (brief && view.failed) about = <PlanFailed view={view} />;
+  else if (brief && !plan) about = <Spinner size={16} />;
+  else if (brief && plan) {
+    about = (
+      <>
+        <PlanWarning plan={plan} />
+        <Txt size="small" tone="inkSoft" lines={4}>
+          {plan.text}
         </Txt>
-      )}
-    </View>
+        <Link label={t.session.planShow} onPress={view.open} />
+      </>
+    );
+  }
+  const agree = { key: "approve", mark: "1", label: t.session.planApprove, onPress: approve };
+  const rows = [
+    { ...agree, description: view.unread ? t.session.planUnread : t.session.planApproveHint },
+    {
+      key: "other",
+      mark: "2",
+      label: t.session.planOther,
+      description: t.session.planOtherHint,
+      onPress: () => revise([t.session.planOtherNote, note].filter(Boolean).join("\n")),
+    },
+    { key: "later", mark: "3", label: t.session.planLater, description: t.session.planLaterHint, onPress: onLater },
+  ];
+  return (
+    <Composer
+      text={text}
+      onText={type}
+      placeholder={t.session.planChange}
+      running={false}
+      sending={held}
+      held={tooLong}
+      onSend={send}
+      blocked={desk.canApprove ? null : t.task.viewOnly}
+    >
+      <VerdictNote decide={decide} waiting desk={desk} />
+      {saidYes && <Note tone="amber">{t.session.planTyped}</Note>}
+      {tooLong && <Note tone="amber">{t.session.noteLong(NOTE_MAX)}</Note>}
+      <AskPanel
+        question={t.session.planAsk(title)}
+        hint={step ?? ""}
+        rows={desk.canApprove ? rows : rows.slice(2)}
+        held={held}
+        onFold={onFold}
+      >
+        {about && <View style={local.about}>{about}</View>}
+      </AskPanel>
+    </Composer>
   );
 }
 
 const local = StyleSheet.create({
-  bar: { paddingHorizontal: 16, paddingTop: 12, gap: 10 },
-  revise: { minHeight: 32 },
+  bar: { paddingHorizontal: 16, paddingTop: 12 },
+  about: { paddingHorizontal: 14, paddingBottom: 6, gap: 4 },
 });

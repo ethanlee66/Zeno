@@ -38,25 +38,6 @@ export interface NotesConfigResponse {
   error?: string;
 }
 
-export interface NoteListItem {
-  domain: string;
-  rel_path: string;
-  abs_path: string;
-  title: string;
-  tags: string[];
-  size: number;
-  modified_at: string;
-  modified_sec: number;
-  obsidian_uri?: string;
-}
-
-export interface NoteListResponse {
-  ok: boolean;
-  domain: string;
-  count: number;
-  notes: NoteListItem[];
-}
-
 export interface SaveNoteRequest {
   domain: string;
   title?: string;
@@ -101,8 +82,6 @@ export const DEFAULT_DOMAIN_NOTES: DomainNotesConfig = {
 
 export const fetchNotesConfig = () => get<NotesConfigResponse>("/api/notes/config", undefined, "notesConfig");
 export const saveNotesConfig = (config: NotesConfig) => post<NotesConfigResponse>("/api/notes/config", { config }, "saveNotesConfig");
-export const listDomainNotes = (domain: string, q?: string, limit = 50) =>
-  get<NoteListResponse>("/api/notes/list", { domain, q: q || undefined, limit }, "notesList");
 export const saveNoteToObsidian = (req: SaveNoteRequest) => post<SaveNoteResponse>("/api/notes/save", req, "saveNote");
 export const exportNotesMemoryView = (domain?: string) =>
   post<ExportMemoryResponse>("/api/notes/export-memory", { domain: domain || undefined }, "exportNotesMemory");

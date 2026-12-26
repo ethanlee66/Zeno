@@ -1,5 +1,5 @@
 use super::*;
-use crate::{testkit::root_with_domains, todos::Todos};
+use crate::{session_store::{self as store, seed_chat, seed_row, seed_runner}, testkit::root_with_domains, todos::Todos};
 use std::collections::{BTreeMap, HashMap};
 
 const FROM: &str = "family";
@@ -54,9 +54,8 @@ fn seed(step: &str, r: &Path) {
         "buckets" => w(r, "inbox/wechat/buckets.json", json!({"default_bucket": "私聊", "buckets": {
             "家庭群": {"domain": "fam", "chat_keywords": ["家人群"]}, "工作群": {"domain": "work", "chat_keywords": ["acme"]}, "私聊": {"domain": "personal"}}})),
         "events" => w(r, "config/events.json", json!({
-            "coding_loop": {"domains": ["family", "work"], "exclude_domains": ["family"], "auto_mode": {"domains": {"family": "auto", "work": "manual"}},
-                "general": {"domains": ["family"], "exclude_domains": []}},
-            "auto_session_proposals": {"domains": ["*"], "exclude_domains": ["家庭"]}})),
+            "coding_loop": {"domains": ["family", "work"], "exclude_domains": ["family"],
+                "general": {"domains": ["family"], "exclude_domains": []}}})),
         "memory_config" => w(r, "config/memory.json", json!({"dreaming": {"domains": ["family"]}})),
         "notes" => w(r, "config/notes.json", json!({"version": 1, "domains": {"family": {"enabled": false, "root_dir": "", "vault_name": "Home"}}})),
         "personas" => w(r, "config/personas.json", json!({"default_persona": "zeno", "personas": [{"id": "homey", "label": "Homey", "domains": ["family", "personal"]}]})),
@@ -97,15 +96,8 @@ fn seed(step: &str, r: &Path) {
             w(r, "state/task_lessons/family/p_aaaaaaaaaaaa.json", json!({"domain": "family"}));
             t(r, "state/deliverables/family/p_aaaaaaaaaaaa/DELIVERY.md", "done\n");
             // Fixed-name entries both sides have: merged by rule, never a conflict.
-            w(r, "state/proposals/family/auto_seen.idx", json!({"todo_ids": ["t1", "t2"], "source_ids": ["wx3:1"]}));
-            w(r, "state/proposals/personal/auto_seen.idx", json!({"todo_ids": ["t0", "t1"], "source_ids": []}));
-            w(r, "state/proposals/family/auto_guard.idx", json!({"date": "2026-12-20"}));
-            w(r, "state/proposals/personal/auto_guard.idx", json!({"date": "2026-12-18"}));
             t(r, "state/verifications/family/logs/p_aaaaaaaaaaaa-gate.log", "ok\n");
             t(r, "state/verifications/personal/logs/p_cccccccccccc-gate.log", "ok\n");
-            w(r, "state/sessions/todos/family/abc123.json", json!({"id": "ts_1", "scope_kind": "todo", "domain": "family", "todo_id": "abc123",
-                "repo_path": crate::projects::session_workspace_dir(r, "family", "p_aaaaaaaaaaaa").to_string_lossy(), "state": "idle"}));
-            w(r, "state/sessions/todos/personal/zzz999.json", json!({"id": "ts_2", "domain": "personal", "todo_id": "zzz999"}));
             t(r, "state/attachments/family/.DS_Store", "x");
             t(r, "state/attachments/personal/.DS_Store", "y");
             t(r, "state/attachments/family/same0000/a.png", "PNG");
@@ -114,20 +106,23 @@ fn seed(step: &str, r: &Path) {
         "session_workspaces" => {
             let dir = crate::projects::session_workspace_dir(r, "family", "p_aaaaaaaaaaaa");
             t(r, &rel_of(r, &dir.join("DELIVERY.md")), "draft\n");
-            w(r, "state/runner_sessions/sess1/meta.json", json!({"session_id": "sess1", "state": "completed", "domain": "family", "todo_id": "abc123",
-                "workspace_path": dir.to_string_lossy(), "inputs_dir": dir.join("inputs").to_string_lossy()}));
+            seed_runner(r, "sess1", json!({"state": "completed", "domain": "family", "todo_id": "abc123",
+                "workspace_path": dir.to_string_lossy(), "inputs_dir": dir.join("inputs").to_string_lossy()}), vec![json!({"role": "user", "text": "hi"})], vec![json!({"kind": "turn_start"})]);
         }
         "session_queues" => {
             w(r, "state/sessions/queues/todo__family__abc123.json", json!({"paused": false, "items": []}));
             t(r, "state/sessions/queues/todo__family__abc123.lock", "");
+            w(r, "state/sessions/queues/session__family__p_fam01.json", json!({"paused": false, "items": []}));
         }
         "state_records" => {
-            w(r, "state/chat_sessions/s_fam00001.json", json!({"id": "s_fam00001", "domain": "family", "messages": [{"role": "user", "content": "hi",
+            seed_chat(r, json!({"id": "s_fam00001", "domain": "family", "messages": [{"role": "user", "content": "hi",
                 "attachments": [{"path": "state/attachments/family/abcd/manifest.json"}, {"path": r.join("inbox/house/notes.md").to_string_lossy()}]}]}));
             w(r, "state/chat_pending/s_fam00001.json", json!({"domain": "family", "items": []}));
             w(r, "state/evolution/e_1.json", json!({"id": "e_1", "kind": "memory_update", "scope": "family", "target": "domain_memory"}));
             w(r, "state/notes_export.json", json!({"family": "2026-12-20T10:00:00+08:00"}));
             w(r, "state/chat_queue/s_fam00001.json", json!({"items": [], "paused": false}));
+            seed_row(r, "chat_children", json!({"id": "c_fam01", "target": {"domain": "family", "proposal_id": "p_fam01"}, "parent_chat": "s_fam00001", "title": "Trip"}));
+            seed_row(r, "dispatches", json!({"id": "d_fam01", "child_id": "c_fam01", "message": "Plan it", "chat_session": "s_fam00001", "state": "completed"}));
             w(r, "state/triage_reviewed.json", json!({"items": [{"id": "wx3:1", "domain": "fam"}]}));
             w(r, "state/decisions.json", json!({"2026-12-20": {"wx3:9": {"decision": "rejected", "domain": "家庭"}}}));
             w(r, "state/memory/dream_cursor.json", json!({"family": {"last": "2026-12-19"}, "personal": {"last": "2026-12-18"}}));
@@ -135,7 +130,6 @@ fn seed(step: &str, r: &Path) {
             w(r, "state/memory/habits.json", json!({"family": [{"id": "h1", "text": "先说结论"}], "personal": [{"id": "h2", "text": "说明影响"}]}));
             w(r, "state/brain_state.json", json!({"last_run_by_domain": {"family": "2026-12-20T10:00:00+08:00"}, "last_event_id_by_domain": {"family": "e1"}}));
             w(r, "state/merge_hints.json", json!({"sessions": {"family/p_aaaaaaaaaaaa": {"repo": "/tmp/x", "commits": []}}}));
-            w(r, "state/auto_queue.json", json!({"entries": []}));
             // Task groups spanning workspaces (`state/task_groups/all/`) and a group of another workspace linked to a
             // todo of the source: the card / todo domains are stored under keys of their own.
             w(r, "state/task_groups/all/g_2.json", json!({"id": "g_2", "domain": "all", "status": "running", "todo_id": "abc123", "todo_domain": "fam",
@@ -165,14 +159,31 @@ fn excluded(rel: &str) -> bool {
         || (rel.starts_with("inbox/wechat/") && rel != "inbox/wechat/buckets.json")
 }
 
+/// Every file below the root. The conversation database is compared by content (its files change on every read): one
+/// entry per session.
 fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut files = vec![];
     files_under(root, &mut files);
-    files.into_iter().map(|f| (rel_of(root, &f), f)).filter(|(r, _)| !r.starts_with("state/locks/")).map(|(r, f)| (r, fs::read(f).unwrap())).collect()
+    let mut out: BTreeMap<String, Vec<u8>> = files.into_iter().map(|f| (rel_of(root, &f), f)).filter(|(r, _)| !r.starts_with("state/locks/") && !r.starts_with(store::DB_FILE))
+        .filter_map(|(r, f)| match fs::read(&f) {
+            Ok(bytes) => Some((r, bytes)),
+            // Gone since the listing, like the `-wal` file of the search index when its last connection closes.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("{r}: {e}"),
+        }).collect();
+    store::read(root, |c| {
+        for id in store::chat_ids(c)? { let x = store::get_chat(c, &id)?.unwrap(); out.insert(format!("{}/chat/{id}.json", store::DB_FILE), json!([x.header, x.messages]).to_string().into_bytes()); }
+        for id in store::runner_ids(c)? { let x = store::get_runner(c, &id)?.unwrap(); out.insert(format!("{}/task/{id}.json", store::DB_FILE), json!([x.meta, x.messages, x.events]).to_string().into_bytes()); }
+        Ok(())
+    }).unwrap();
+    out
 }
 
+fn chat(r: &Path, id: &str) -> store::RawChat { store::read(r, |c| store::get_chat(c, id)).unwrap().unwrap() }
+fn runner(r: &Path, id: &str) -> store::RawRunner { store::read(r, |c| store::get_runner(c, id)).unwrap().unwrap() }
+
 /// Directory prefixes the merge moves away: no stored string may still point into them.
-const OLD_PREFIXES: [&str; 12] = ["inbox/house/", "session-workspaces/family/", "state/sessions/todos/family/", "state/proposals/family/", "state/verifications/family/", "state/artifacts/family/",
+const OLD_PREFIXES: [&str; 11] = ["inbox/house/", "session-workspaces/family/", "state/proposals/family/", "state/verifications/family/", "state/artifacts/family/",
     "state/outbox/family/", "state/attachments/family/", "state/task_groups/family/", "state/task_lessons/family/", "state/deliverables/family/", "inbox/house\""];
 
 /// `(file, key)` pairs under `state/` whose value may still equal a spelling of the source (none so far).
@@ -292,8 +303,7 @@ fn completeness_every_store_is_moved_or_rewritten() {
     let ev = util::read_json(&r.join("config/events.json"));
     assert_eq!(ev["coding_loop"]["domains"], json!(["work"]));
     assert_eq!(ev["coding_loop"]["general"]["domains"], json!(["personal"]));
-    assert_eq!((ev["coding_loop"]["exclude_domains"].clone(), ev["auto_session_proposals"]["exclude_domains"].clone()), (json!([]), json!([])));
-    assert!(ev["coding_loop"]["auto_mode"]["domains"].get("family").is_none());
+    assert_eq!(ev["coding_loop"]["exclude_domains"], json!([]));
     assert_eq!(util::read_json(&r.join("config/memory.json"))["dreaming"]["domains"], json!(["personal"]));
     assert!(util::read_json(&r.join("config/notes.json"))["domains"]["personal"].is_object());
     assert_eq!(util::read_json(&r.join("config/personas.json"))["personas"][0]["domains"], json!(["personal"]));
@@ -311,12 +321,11 @@ fn completeness_every_store_is_moved_or_rewritten() {
     let card = util::read_json(&r.join("state/proposals/personal/p_aaaaaaaaaaaa.json"));
     let payload: crate::proposals::SessionProposalPayload = serde_json::from_value(card["payload"].clone()).unwrap();
     assert_eq!(s(&card["content_hash"]), crate::proposals::compute_content_hash("personal", &payload));
-    assert!(r.join("state/sessions/queues/todo__personal__abc123.json").is_file());
-    let ts = util::read_json(&r.join("state/sessions/todos/personal/abc123.json"));
-    assert_eq!((s(&ts["domain"]), s(&ts["repo_path"])), ("personal".into(), crate::projects::session_workspace_dir(r, "personal", "p_aaaaaaaaaaaa").to_string_lossy().into_owned()));
-    let seen = util::read_json(&r.join("state/proposals/personal/auto_seen.idx"));
-    assert_eq!((seen["todo_ids"].clone(), seen["source_ids"].clone()), (json!(["t0", "t1", "t2"]), json!(["wx3:1"])));
-    assert_eq!(util::read_json(&r.join("state/proposals/personal/auto_guard.idx"))["date"], "2026-12-20");
+    assert!(r.join("state/sessions/queues/todo__personal__abc123.json").is_file() && r.join("state/sessions/queues/session__personal__p_fam01.json").is_file());
+    assert_eq!(crate::dispatch::store::child(r, "c_fam01").unwrap().target.scope(), Some(Scope::session("personal", "p_fam01")));
+    let mut saved = vec![];
+    files_under(&r.join("state/backups"), &mut saved);
+    assert!(saved.iter().any(|p| p.ends_with("sessions/chat_children/c_fam01.json")), "saved before it is rewritten");
     assert!(r.join("state/verifications/personal/logs/p_aaaaaaaaaaaa-gate.log").is_file() && r.join("state/verifications/personal/logs/p_cccccccccccc-gate.log").is_file());
     assert_eq!(fs::read_to_string(r.join("state/attachments/personal/.DS_Store")).unwrap(), "y");
     assert_eq!(util::read_json(&r.join("state/memory/dream_cursor.json"))["personal"]["last"], "2026-12-18");
@@ -325,18 +334,21 @@ fn completeness_every_store_is_moved_or_rewritten() {
     assert!(util::read_json(&r.join("state/merge_hints.json"))["sessions"]["personal/p_aaaaaaaaaaaa"].is_object());
     assert!(!r.join("state/views/family").exists());
     // Task groups find their cards and todo again (cross-workspace, moved and other-workspace groups).
-    let g2 = crate::task_groups::find(r, "personal", "g_2").expect("cross-workspace group holds a personal card");
-    assert_eq!((g2.card_domain("p_aaaaaaaaaaaa"), g2.card_domain("p_dddddddddddd"), g2.todo_domain()), ("personal", "work", "personal"));
-    assert!(crate::proposals::read_proposal(r, g2.card_domain("p_aaaaaaaaaaaa"), "p_aaaaaaaaaaaa").unwrap().is_some());
-    let g1 = crate::task_groups::find(r, "personal", "g_1").unwrap();
-    assert_eq!(g1.card_domain("p_aaaaaaaaaaaa"), "personal");
-    assert_eq!(crate::task_groups::find(r, "work", "g_3").unwrap().todo_domain(), "personal");
+    let group = |rel: &str| util::read_json(&r.join("state/task_groups").join(rel));
+    let g2 = group("all/g_2.json");
+    assert_eq!((s(&g2["card_domains"]["p_aaaaaaaaaaaa"]), s(&g2["card_domains"]["p_dddddddddddd"]), s(&g2["todo_domain"])), ("personal".into(), "work".into(), "personal".into()));
+    assert!(crate::proposals::read_proposal(r, "personal", "p_aaaaaaaaaaaa").unwrap().is_some());
+    assert_eq!(group("personal/g_1.json")["card_domains"]["p_aaaaaaaaaaaa"], "personal");
+    assert_eq!(group("work/g_3.json")["todo_domain"], "personal");
     let card_dir = crate::projects::session_workspace_dir(r, "personal", "p_aaaaaaaaaaaa");
     assert!(card_dir.join("DELIVERY.md").is_file() && s(&card["payload"]["repo_path"]) == card_dir.to_string_lossy());
-    assert_eq!(util::read_json(&r.join("state/runner_sessions/sess1/meta.json"))["workspace_path"], json!(card_dir.to_string_lossy()));
-    let chat = util::read_json(&r.join("state/chat_sessions/s_fam00001.json"));
-    assert_eq!(chat["messages"][0]["attachments"][0]["path"], "state/attachments/personal/abcd/manifest.json");
-    assert_eq!(chat["messages"][0]["attachments"][1]["path"], json!(r.join("inbox/personal/notes.md").to_string_lossy()));
+    let run = runner(r, "sess1");
+    assert_eq!((&run.meta["workspace_path"], &run.meta["domain"]), (&json!(card_dir.to_string_lossy()), &json!("personal")));
+    assert_eq!((run.messages.len(), run.events.len()), (1, 1));
+    let talk = chat(r, "s_fam00001");
+    assert_eq!(talk.header["domain"], "personal");
+    assert_eq!(talk.messages[0]["attachments"][0]["path"], "state/attachments/personal/abcd/manifest.json");
+    assert_eq!(talk.messages[0]["attachments"][1]["path"], json!(r.join("inbox/personal/notes.md").to_string_lossy()));
     assert_eq!(util::read_json(&r.join("state/evolution/e_1.json"))["scope"], "personal");
     assert!(util::read_json(&r.join("state/notes_export.json"))["personal"].is_string());
     // Backup holds every touched original; a second run finds nothing to merge.
@@ -344,6 +356,8 @@ fn completeness_every_store_is_moved_or_rewritten() {
     for rel in ["files/todos/family.md", "files/config/sources.json", "files/config/domains.json", "files/inbox/house/notes.md", &format!("files/{}", mem_rel("family")), JOURNAL] {
         assert!(backup.join(rel).exists(), "{rel}");
     }
+    assert_eq!(util::read_json(&backup.join("sessions/chat_sessions/s_fam00001.json"))["header"]["domain"], "family");
+    assert_eq!(util::read_json(&backup.join("sessions/runner_sessions/sess1.json"))["meta"]["domain"], "family");
     assert_eq!(util::read_json(&backup.join(JOURNAL))["status"], "done");
     assert!(!r.join(format!("state/locks/todos-{FROM}.lock")).exists() && r.join("state/locks/todos-personal.lock").exists());
     assert_eq!(plan(r, &args(FROM)).unwrap_err().code, "invalid", "`family` is a spelling of the pool now");
@@ -411,7 +425,6 @@ fn every_refusal_leaves_the_root_untouched() {
         ("Obsidian", with(&|r| w(r, "config/notes.json", json!({"version": 1, "domains": {"family": {"vault_name": "a"}, "personal": {"vault_name": "b"}}})))),
         ("待办 id 冲突", with(&|r| t(r, "todos/personal.md", "# p\n\n## 🔴 待分拣\n- [ ] 别的事 `id:fixed-tap`\n"))),
         ("state/outbox", with(&|r| w(r, "state/outbox/personal/d1.json", json!({"id": "d1", "domain": "personal"})))),
-        ("state/sessions/todos", with(&|r| w(r, "state/sessions/todos/personal/abc123.json", json!({"domain": "personal"})))),
         ("state/verifications", with(&|r| t(r, "state/verifications/personal/logs/p_aaaaaaaaaaaa-gate.log", "theirs\n"))),
         ("快照目录冲突", with(&|r| t(r, "inbox/personal/github/family-github/repos.json", "{}"))),
         ("队列文件冲突", with(&|r| w(r, "state/sessions/queues/todo__personal__abc123.json", json!({"items": []})))),
@@ -446,12 +459,10 @@ fn work_in_flight_is_refused() {
     busy(&|r| Lock::wait(&r.join("state/locks/sync.lock"), 0.0).unwrap());
     busy(&|r| Lock::wait(&r.join("state/locks/chat-s_fam00001.lock"), 0.0).unwrap());
     busy(&|r| { w(r, "state/chat_queue/s_x.json", json!({"items": [{"id": "q_0000000000000001", "text": "t", "domain": "fam", "created_at": "x"}]})); None });
-    busy(&|r| { w(r, "state/runner_sessions/sess2/meta.json", json!({"state": "running", "domain": "family"})); None });
-    busy(&|r| { w(r, "state/auto_queue.json", json!({"entries": [{"domain": "family", "id": "p_x"}]})); None });
+    busy(&|r| { seed_runner(r, "sess2", json!({"state": "running", "domain": "family"}), vec![], vec![]); None });
     busy(&|r| { w(r, "state/sessions/queues/todo__family__abc123.json", json!({"items": [{"id": "qt_1"}]})); None });
-    // A task group of the source, or one spanning it, being approved / settled (its lock held).
-    busy(&|r| Lock::wait(&r.join("state/locks/task-group-family-g_1.lock"), 0.0).unwrap());
-    busy(&|r| Lock::wait(&r.join("state/locks/task-group-all-g_2.lock"), 0.0).unwrap());
+    busy(&|r| { w(r, "state/sessions/queues/session__family__p_fam01.json", json!({"items": [{"id": "qt_1"}]})); None });
+    busy(&|r| { seed_row(r, "dispatches", json!({"id": "d_fam02", "child_id": "c_fam01", "state": "waiting"})); None });
 }
 
 #[test]
@@ -613,9 +624,9 @@ fn shared_session_workspace_parent_keeps_other_roots_entries() {
     t(r, &rel_of(r, &base.join("family/scratch.txt")), "shared\n");
     // A directory only this root's runner session points into is moved too; a legacy-scratch card keeps its path.
     t(r, &rel_of(r, &base.join("family/run-dir/out.md")), "mine\n");
-    let mut meta = util::read_json(&r.join("state/runner_sessions/sess1/meta.json"));
+    let mut meta = runner(r, "sess1").meta;
     meta["inputs_dir"] = json!(base.join("family/run-dir/inputs").to_string_lossy());
-    w(r, "state/runner_sessions/sess1/meta.json", meta);
+    seed_runner(r, "sess1", meta, vec![], vec![]);
     let payload = crate::proposals::SessionProposalPayload { repo_path: base.join("family").to_string_lossy().into_owned(), ..Default::default() };
     w(r, "state/proposals/family/p_bbbbbbbbbbbb.json", json!({"id": "p_bbbbbbbbbbbb", "kind": "task_session", "domain": "family", "status": "executed",
         "content_hash": crate::proposals::compute_content_hash("family", &payload), "payload": payload}));
@@ -627,7 +638,7 @@ fn shared_session_workspace_parent_keeps_other_roots_entries() {
     assert_eq!(fs::read_to_string(base.join("family/scratch.txt")).unwrap(), "shared\n");
     assert!(base.join("personal/p_aaaaaaaaaaaa/DELIVERY.md").is_file() && base.join("personal/run-dir/out.md").is_file());
     assert!(!base.join("family/p_aaaaaaaaaaaa").exists() && !base.join("family/run-dir").exists());
-    let meta = util::read_json(&r.join("state/runner_sessions/sess1/meta.json"));
+    let meta = runner(r, "sess1").meta;
     assert_eq!(meta["inputs_dir"], json!(base.join("personal/run-dir/inputs").to_string_lossy()));
     assert_eq!(meta["workspace_path"], json!(base.join("personal/p_aaaaaaaaaaaa").to_string_lossy()));
     let legacy = util::read_json(&r.join("state/proposals/personal/p_bbbbbbbbbbbb.json"));
@@ -793,8 +804,6 @@ fn references_find_each_reference_store_and_ignore_runtime_leftovers() {
     w(r, "state/brain_state.json", json!({"last_run_by_domain": {FROM: "2026-12-20T00:00:00"}}));
     t(r, "state/views/family/run-1/marker", "x");
     // Bookkeeping every workspace may get: auto-triage indexes, OS junk, an empty per-domain state directory.
-    w(r, "state/proposals/family/auto_seen.idx", json!({"todo_ids": ["abc"], "source_ids": []}));
-    w(r, "state/proposals/family/auto_guard.idx", json!({"date": "2026-12-20"}));
     t(r, "inbox/house/.DS_Store", "x");
     fs::create_dir_all(r.join("state/outbox/family")).unwrap();
     assert_eq!(references(r, FROM, "personal").unwrap(), Vec::<String>::new());
@@ -808,6 +817,34 @@ fn references_find_each_reference_store_and_ignore_runtime_leftovers() {
         seed(st.id, root.path());
         assert!(!references(root.path(), FROM, "personal").unwrap().is_empty(), "store of step `{}` not reported", st.id);
     }
+}
+
+/// An unreadable conversation database is neither "no reference" nor "nothing to merge".
+#[test]
+fn unreadable_conversations_stop_a_deletion_and_a_merge() {
+    let root = seeded();
+    let r = root.path();
+    let db = store::db_path(r);
+    for f in ["-wal", "-shm", ""] { let _ = fs::remove_file(format!("{}{f}", db.display())); }
+    fs::write(&db, "not a database".repeat(400)).unwrap();
+    assert!(references(r, FROM, "personal").is_err());
+    assert!(plan(r, &args(FROM)).is_err() && apply(r, &args(FROM)).is_err());
+    assert!(r.join(format!("todos/{FROM}.md")).is_file() && Todos::new(r).registry().unwrap().domains.iter().any(|d| d.id == FROM));
+}
+
+/// Main-session messages before the live window are history: like the archive files before, they stay as written.
+#[test]
+fn the_main_session_is_rewritten_from_its_live_window_on() {
+    let root = seeded();
+    let r = root.path();
+    let msg = |at: &str| json!({"role": "assistant", "content": "x", "at": at, "spawns": [{"proposal_id": "p_1", "domain": "family", "title": "t"}]});
+    let main = store::RawChat { id: "main".into(), header: json!({"id": "main", "domain": "all", "title": "", "created_at": "", "updated_at": "", "later": 1}), window_start: 2, messages: vec![msg("1"), msg("2")] };
+    store::write(r, |c| store::put_chat(c, &main)).unwrap();
+    assert!(references(r, FROM, "personal").unwrap().iter().any(|x| x.contains("状态记录")));
+    apply(r, &args(FROM)).unwrap();
+    let now = chat(r, "main");
+    assert_eq!((&now.header, now.window_start), (&main.header, 2));
+    assert_eq!((&now.messages[0], &now.messages[1]["spawns"][0]["domain"]), (&main.messages[0], &json!("personal")));
 }
 
 #[test]

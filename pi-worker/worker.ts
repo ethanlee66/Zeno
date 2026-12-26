@@ -2,9 +2,6 @@
 import { createInterface } from 'node:readline';
 import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
 import type { Message, Model, ImageContent, Tool } from '@earendil-works/pi-ai';
-import { streamSimple as openai } from '@earendil-works/pi-ai/api/openai-completions';
-import { streamSimple as anthropic } from '@earendil-works/pi-ai/api/anthropic-messages';
-import { streamSimple as google } from '@earendil-works/pi-ai/api/google-generative-ai';
 
 // stdout carries protocol frames only: library logging goes to stderr, which the host discards.
 console.log = console.info = console.debug = (...args: unknown[]) => console.error(...args);
@@ -45,8 +42,29 @@ function replay(r: Request, model: Model<Api>): Message[] {
     ? {role:'assistant',api:model.api,provider:model.provider,model:model.id,usage,stopReason:'stop',content:[{type:'text',text}],timestamp:Date.now()}
     : {role:'user',content:text,timestamp:Date.now()});
 }
+async function loadStreamFn(api: Api) {
+  switch (api) {
+    case 'anthropic-messages': {
+      const { streamSimple } = await import('@earendil-works/pi-ai/api/anthropic-messages');
+      return (m: Model<Api>, ctx: Parameters<typeof streamSimple>[1], opts: Parameters<typeof streamSimple>[2]) =>
+        streamSimple(m as Model<'anthropic-messages'>, ctx, opts);
+    }
+    case 'google-generative-ai': {
+      const { streamSimple } = await import('@earendil-works/pi-ai/api/google-generative-ai');
+      return (m: Model<Api>, ctx: Parameters<typeof streamSimple>[1], opts: Parameters<typeof streamSimple>[2]) =>
+        streamSimple(m as Model<'google-generative-ai'>, ctx, opts);
+    }
+    default: {
+      const { streamSimple } = await import('@earendil-works/pi-ai/api/openai-completions');
+      return (m: Model<Api>, ctx: Parameters<typeof streamSimple>[1], opts: Parameters<typeof streamSimple>[2]) =>
+        streamSimple(m as Model<'openai-completions'>, ctx, opts);
+    }
+  }
+}
+
 async function run(r: Request) {
   const model = modelFor(r);
+  const providerStream = await loadStreamFn(model.api);
   const tools: AgentTool[] = r.tools.map(tool => ({...tool,label:tool.name,
     async execute(id,args) {
       send({type:'tool',id,name:tool.name,args});
@@ -61,14 +79,8 @@ async function run(r: Request) {
   const agent = new Agent({
     initialState:{model,tools,systemPrompt:r.system,messages:replay(r,model)},
     toolExecution:'sequential',
-    streamFn: (_,context,options) => {
-      const opts = {...options, apiKey:r.key, maxRetries:0, timeoutMs:r.timeout};
-      switch (model.api) {
-        case 'anthropic-messages': return anthropic(model as Model<'anthropic-messages'>,context,opts);
-        case 'google-generative-ai': return google(model as Model<'google-generative-ai'>,context,opts);
-        default: return openai(model as Model<'openai-completions'>,context,opts);
-      }
-    },
+    streamFn: (_,context,options) =>
+      providerStream(model, context, {...options, apiKey:r.key, maxRetries:0, timeoutMs:r.timeout}),
     prepareNextTurnWithContext: () => ({messages:next}),
     async finishTurn({message,toolResults}) {
       const text = message.content.map(c => c.type === 'text' ? c.text : '').join('');

@@ -21,11 +21,11 @@ export function TodoListScreen({
   active: boolean;
 }): ReactNode {
   const { todos, nav, inbox, canSend } = desk;
-  const { data, failed } = useTodoState(todos);
+  const { data, failed, dismissed } = useTodoState(todos);
   const now = useNow(30_000);
   const only = useOnly(todos, inbox.data?.workspaces);
   const { which } = route;
-  const items = useMemo(() => data && groupsOf(inWorkspace(data, only), now)[which], [data, only, now, which]);
+  const items = useMemo(() => data && groupsOf(inWorkspace(data, only), now, dismissed)[which], [data, only, now, dismissed, which]);
   const [refreshing, setRefreshing] = useState(false);
   const at = `list:${which}`;
   const notice = useNoticeLine(todos, at);
@@ -68,6 +68,7 @@ export function TodoListScreen({
           canSend={canSend}
           now={now}
           at={at}
+          hideWorkspace={only !== null}
           onOpen={(todo) => nav.push({ kind: "todo", id: todo.id, domain: todo.domain })}
         />
       )}

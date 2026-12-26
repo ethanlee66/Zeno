@@ -1,6 +1,6 @@
 //! File-backed message service. Only read operations are exposed on this boundary.
 use crate::{
-    Index, Message, Query,
+    Index, Message,
     config::{self, Domain, Domains, Rules},
     files::{Files, Signature, signature},
     timestamps,
@@ -27,7 +27,7 @@ impl std::fmt::Display for StoreError {
     }
 }
 
-pub enum Operation { All, Domain { domain: String }, Lookup { domain: String, id: String }, Wechat, Feishu { inbox_key: String } }
+pub enum Operation { All, Lookup { domain: String, id: String } }
 pub struct Request { pub day: String, pub days: usize, pub operation: Operation }
 
 struct Record { value: Value, time_us: i64 }
@@ -45,11 +45,8 @@ impl Snapshot {
         let pick = |ids: Vec<usize>| Value::Array(ids.into_iter().map(|i| self.rows[i].clone()).collect());
         match query {
             Operation::All => res["rows"] = json!(self.rows),
-            Operation::Wechat => res["rows"] = json!(self.wechat),
-            Operation::Feishu { inbox_key } => res["rows"] = json!(self.feishu.get(&inbox_key).cloned().unwrap_or_default()),
-            Operation::Domain { domain } => res["rows"] = pick(self.index.query(Query::Domain { domain }).indices),
             Operation::Lookup { domain, id } => {
-                let r = self.index.query(Query::Lookup { domain, id });
+                let r = self.index.lookup(&domain, &id);
                 res["status"] = json!(r.status);
                 res["message"] = r.index.map_or(Value::Null, |i| self.rows[i].clone());
                 res["rows"] = pick(r.indices);
@@ -202,8 +199,8 @@ impl Store {
 
     pub fn handle(&mut self, request: Request) -> Value { self.query(request).unwrap_or_else(|e| json!({"status": e.code()})) }
 
-    fn query(&mut self, request: Request) -> Result<Value, StoreError> {
-        let key = (request.day, request.days.clamp(1, 366));
+    fn ensure_snapshot(&mut self, day: String, days: usize) -> Result<Key, StoreError> {
+        let key = (day, days.clamp(1, 366));
         let hit = match self.snapshots.get(&key) {
             Some(s) if !s.stamps.is_empty() => s.stamps == stamps(s.stamps.iter().map(|(p, _)| p.clone()))?,
             _ => false,
@@ -212,6 +209,22 @@ impl Store {
         self.recent.retain(|old| old != &key);
         self.recent.push_back(key.clone());
         if self.recent.len() > 8 { if let Some(old) = self.recent.pop_front() { self.snapshots.remove(&old); } }
+        Ok(key)
+    }
+
+    pub fn with_snapshot<R>(
+        &mut self,
+        day: &str,
+        days: usize,
+        f: impl FnOnce(&[Value], &HashMap<String, Vec<Value>>) -> R,
+    ) -> Result<R, StoreError> {
+        let key = self.ensure_snapshot(day.to_string(), days)?;
+        let snap = &self.snapshots[&key];
+        Ok(f(&snap.wechat, &snap.feishu))
+    }
+
+    fn query(&mut self, request: Request) -> Result<Value, StoreError> {
+        let key = self.ensure_snapshot(request.day, request.days)?;
         Ok(self.snapshots[&key].query(request.operation))
     }
 }
@@ -226,42 +239,47 @@ mod tests {
         atomic_write(&root.join(format!("inbox/wechat/processed-{day}.jsonl")),
             format!("{{\"id\":\"{id}\",\"domain\":\"personal\",\"chat_name\":\"Team\",\"timestamp\":\"{day}T12:00:00+09:00\"}}\n").as_bytes()).unwrap();
     }
-    fn req(day: &str, domain: &str) -> Request { Request { day: day.into(), days: 1, operation: Operation::Domain { domain: domain.into() } } }
+    /// The day's rows of `domain`; a refused request as it is.
+    fn read(s: &mut Store, day: &str, domain: &str) -> Value {
+        let mut res = s.handle(Request { day: day.into(), days: 1, operation: Operation::All });
+        if let Some(rows) = res.get_mut("rows").and_then(Value::as_array_mut) { rows.retain(|r| r["_resolved_domain"] == domain); }
+        res
+    }
 
     #[test]
     fn cache_bounds_errors_rules_and_policy_invalidation() {
         let root = fixture();
         write_wx(root.path(), "2026-12-04", "one");
         let mut s = Store::new(root.path());
-        assert_eq!(s.handle(req("2026-12-04", "personal"))["rows"][0]["id"], "one");
+        assert_eq!(read(&mut s, "2026-12-04", "personal")["rows"][0]["id"], "one");
         let reads = s.files.reads;
-        s.handle(req("2026-12-04", "personal"));
+        read(&mut s, "2026-12-04", "personal");
         assert_eq!((s.files.reads, s.builds), (reads, 1));
         write_wx(root.path(), "2026-12-04", "longer-two");
-        assert_eq!(s.handle(req("2026-12-04", "personal"))["rows"][0]["id"], "longer-two");
+        assert_eq!(read(&mut s, "2026-12-04", "personal")["rows"][0]["id"], "longer-two");
         assert_eq!((s.files.reads, s.builds), (reads + 1, 2));
         std::fs::remove_file(root.path().join("inbox/wechat/processed-2026-12-04.jsonl")).unwrap();
-        assert_eq!(s.handle(req("2026-12-04", "personal"))["rows"], json!([]));
+        assert_eq!(read(&mut s, "2026-12-04", "personal")["rows"], json!([]));
         for n in 1..=10 {
             let day = format!("2026-12-{n:02}");
             write_wx(root.path(), &day, &n.to_string());
-            assert_eq!(s.handle(req(&day, "personal"))["rows"][0]["id"], n.to_string());
+            assert_eq!(read(&mut s, &day, "personal")["rows"][0]["id"], n.to_string());
         }
-        assert!(s.snapshots.len() == 8 && s.handle(req("2026-12-01", "personal"))["rows"][0]["id"] == "1" && s.snapshots.len() == 8);
+        assert!(s.snapshots.len() == 8 && read(&mut s, "2026-12-01", "personal")["rows"][0]["id"] == "1" && s.snapshots.len() == 8);
 
-        let bad = s.handle(req("not-a-day", "personal"));
+        let bad = read(&mut s, "not-a-day", "personal");
         assert!(bad["status"] == "invalid_request" && bad.get("rows").is_none());
         atomic_write(&root.path().join("inbox/wechat/buckets.json"), br#"{"buckets":{"Work":{"domain":"work","chat_keywords":["re:^team$"]}}}"#).unwrap();
-        assert_eq!(s.handle(req("2026-12-04", "work"))["rows"][0]["id"], "4");
+        assert_eq!(read(&mut s, "2026-12-04", "work")["rows"][0]["id"], "4");
         atomic_write(&root.path().join("config/wxvault3.json"), br#"{"deny_chats":["team"]}"#).unwrap();
-        assert_eq!(s.handle(req("2026-12-04", "work"))["rows"], json!([]));
+        assert_eq!(read(&mut s, "2026-12-04", "work")["rows"], json!([]));
         atomic_write(&root.path().join("inbox/wechat/buckets.json"), b"{").unwrap();
-        assert_eq!(s.handle(req("2026-12-04", "personal"))["status"], "invalid_json");
+        assert_eq!(read(&mut s, "2026-12-04", "personal")["status"], "invalid_json");
         atomic_write(&root.path().join("inbox/wechat/buckets.json"), b"{}").unwrap();
         atomic_write(&root.path().join("config/domains.json"), b"{").unwrap();
-        assert_eq!(s.handle(req("2026-12-04", "personal"))["status"], "invalid_config");
+        assert_eq!(read(&mut s, "2026-12-04", "personal")["status"], "invalid_config");
         // Without domains.json the root runs on the built-in `personal` pool.
         std::fs::remove_file(root.path().join("config/domains.json")).unwrap();
-        assert_eq!(s.handle(req("2026-12-04", "personal"))["status"], "ok");
+        assert_eq!(read(&mut s, "2026-12-04", "personal")["status"], "ok");
     }
 }

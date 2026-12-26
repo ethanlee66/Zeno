@@ -21,7 +21,7 @@ pub struct ProposeMemoryInput {
     pub evidence_ids: Vec<String>,
     /// Ask Zeno session driving this proposal (set by code, never by the model): its recent user turns are attached.
     pub chat_session: Option<String>,
-    /// Focused domain of the driving chat (canonical id or `all`; set by code). Absent → taken from the session file.
+    /// Focused domain of the driving chat (canonical id or `all`; set by code). Absent → taken from the stored session.
     pub focus: Option<String>,
 }
 
@@ -216,9 +216,7 @@ pub fn propose_skill(root: &Path, input: ProposeSkillInput) -> Result<(Evolution
     if content.is_empty() { return Err("content 不能为空".into()); }
     validate_skill_content(&scope, &skill_id, &content)?;
     let title = match sanitize_title(&input.title) { t if t.is_empty() => format!("Skill: {skill_id}"), t => t };
-    if input.created_by != "feedback_loop" {
-        crate::domain_guard::enforce(root, "skill", &scope, &[&title, &content])?;
-    }
+    crate::domain_guard::enforce(root, "skill", &scope, &[&title, &content])?;
     let (doc, how, _) = submit(root, Draft {
         kind: KIND_SKILL_EVOLUTION.into(), scope, target: action, section_or_skill: skill_id, title, content,
         reason: input.reason, evidence_ids: input.evidence_ids, created_by: input.created_by, ops: vec![],
@@ -516,10 +514,10 @@ mod tests {
     fn chat_proposals_attach_session_turns_and_origin_gates_kinds() {
         let root = owned(util::test_root());
         let r = root.path();
-        util::write_json(&r.join("state/chat_sessions/s_chat01.json"), &json!({"id": "s_chat01", "domain": "personal", "messages": [
+        crate::session_store::seed_chat(r, json!({"id": "s_chat01", "domain": "personal", "messages": [
             {"role": "user", "content": "我不喝咖啡，只喝茶", "at": "2026-12-08T10:00:00+08:00"},
             {"role": "assistant", "content": "好的", "at": "2026-12-08T10:00:01+08:00"},
-        ]})).unwrap();
+        ]}));
         let pref = |session: Option<&str>| propose_memory(r, ProposeMemoryInput { kind: Some("pref".into()), chat_session: session.map(str::to_string), ..mem_in("personal", "domain_memory", "主人不喝咖啡只喝茶") });
         assert_eq!(pref(None).unwrap_err(), review::NO_EVIDENCE, "no session → no evidence → nothing to propose");
         let _turn = crate::evidence::begin_chat_turn(r, "s_chat01", "personal", "desktop", "记一下我的偏好").unwrap();
@@ -564,7 +562,7 @@ mod tests {
         titled.title = "徒步小分队约定".into();
         assert!(propose_memory(r, titled).unwrap_err().contains("徒步小分队"));
         let sk = |by: &str| ProposeSkillInput { created_by: by.into(), ..skill_in("work", "tuning", "", "---\nid: tuning\ndomains: [work]\n---\n参考 Sidekick 群的规则") };
-        assert!(propose_skill(r, sk("chat")).unwrap_err().contains("Sidekick") && propose_skill(r, sk("feedback_loop")).is_ok());
+        assert!(propose_skill(r, sk("chat")).unwrap_err().contains("Sidekick"));
         assert_eq!(util::jsonl(&r.join("state/domain_guard.jsonl")).len(), 4);
     }
 
@@ -741,7 +739,7 @@ mod tests {
         let (p, _) = propose_memory(r, mem_in("studio", "memory", "售前统一走工单")).unwrap();
         assert!(approve_ok(r, &p).0 == 200 && memory::read_domain_raw(r, "studio").contains("售前统一走工单") && !r.join("memory/MEMORY.md").exists());
         let non_chat = |by: &str, t: &str| propose_memory(r, ProposeMemoryInput { created_by: by.into(), ..mem_in("global", t, "全局偏好：先结论") });
-        for by in ["mcp", "mcp_agent", "triage", "feedback_loop"] { assert!(non_chat(by, "memory").unwrap_err().contains("只能由对话"), "{by}"); }
+        for by in ["mcp", "mcp_agent", "triage"] { assert!(non_chat(by, "memory").unwrap_err().contains("只能由对话"), "{by}"); }
         for by in ["dream", "todo_ade"] { assert!(non_chat(by, "decisions").is_ok(), "{by} may propose global"); }
         let (soul, _) = non_chat("chat", "soul").unwrap();
         assert!(soul.target == "soul" && approve_ok(r, &soul).0 == 200 && util::read_text(&r.join("memory/SOUL.md")).unwrap().contains("全局偏好：先结论"));

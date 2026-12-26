@@ -9,11 +9,8 @@
   <string name="zeno_status_offline">未连接，提醒会延迟</string>
   <string name="zeno_status_revoked">配对已失效</string>
 
-  <string name="zeno_alert_session_proposal">有任务待批准</string>
-  <string name="zeno_alert_auto_waiting">有任务在等附件</string>
   <string name="zeno_alert_chat_permission">有对话在等你授权</string>
   <string name="zeno_alert_session_finished">有任务已结束</string>
-  <string name="zeno_alert_task_group_done">有一组任务已结束</string>
   <string name="zeno_alert_chat_reply">Zeno 回复了</string>
   <string name="zeno_alert_reminder_due">有提醒到期</string>
   <string name="zeno_alert_reset">打开 Zeno 查看待处理事项</string>

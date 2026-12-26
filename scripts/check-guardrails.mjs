@@ -15,16 +15,13 @@ const BACKEND_MAX_LINES = 1200;
 // Ratchet ceilings for legacy large non-test Rust files (> 1200 lines).
 // Counts may only decrease, never increase. Lower the ceiling in the same PR when shrinking a file.
 const BACKEND_FILE_LINE_RATCHET = {
-  "backend/src/chat.rs": 6060,
-  "backend/src/proposals.rs": 4735,
-  "backend/src/brain/providers.rs": 2515,
-  "backend/src/config_api.rs": 2222,
-  "backend/src/domain_merge.rs": 1794,
+  "backend/src/chat.rs": 5527,
+  "backend/src/proposals.rs": 3053,
+  "backend/src/brain/providers.rs": 2457,
+  "backend/src/config_api.rs": 2219,
+  "backend/src/domain_merge.rs": 1710,
   "backend/src/memory/files.rs": 1441,
-  "backend/src/mcp/mod.rs": 1361,
-  "backend/src/runners/managed_cli.rs": 1280,
-  "backend/src/bin/zeno-server.rs": 1295,
-  "backend/src/attachments.rs": 1276,
+  "backend/src/runners/managed_cli.rs": 1228,
 };
 
 // Built dynamically so export/legacy scans do not flag this guardrail script itself.
@@ -41,6 +38,12 @@ const TEST_REAL_PATH_RULES = [
     re: new RegExp("C:\\\\Us" + "ers\\\\(?!(?:you|your-?name|username|user|me)(?:\\\\|$|[\"'`\\s]))[A-Za-z0-9._-]+", "gi"),
   },
 ];
+
+// Conversations live in state/zeno.db: code that still looks for their old files finds none and reports "no data"
+// instead of failing. `state/runner_sessions/<id>/turns/` stays a directory.
+const OLD_SESSION_FILE_RE = /state\/chat_sessions|state\/chat(?:\/main|")|\brunner_sessions\/[^"]*\.jsonl?\b|"messages\.jsonl"|"events\.jsonl"|"meta\.json"/;
+// The DingTalk collector's own event log.
+const OLD_SESSION_FILE_ALLOW = new Set(["backend/src/sync/dingtalk.rs"]);
 
 const SENSITIVE_IDENT_RE = /[A-Za-z0-9_$]*(?:token|cookie|password|passwd|secret)[A-Za-z0-9_$]*/i;
 const SENSITIVE_TEMPLATE_LABEL_RE = /\b(?:token|cookie|cookies|password|passwd|secret)\s*[:=]\s*$/i;
@@ -392,6 +395,7 @@ function checkPromptsSync() {
 function checkBackend() {
   const legacyHits = [];
   const testPathHits = [];
+  const sessionFileHits = [];
   const lineHits = [];
   const lineRatchetStats = [];
 
@@ -441,6 +445,15 @@ function checkBackend() {
       }
     }
 
+    // Rule 5: old conversation files outside session_store/ (comments and test code excluded)
+    if (!isWholeTestFile && !rel.startsWith("backend/src/session_store/") && !OLD_SESSION_FILE_ALLOW.has(rel)) {
+      for (let idx = 0; idx < parsed.cleanLines.length; idx++) {
+        if (!parsed.isTestLines[idx] && OLD_SESSION_FILE_RE.test(parsed.cleanLines[idx])) {
+          sessionFileHits.push({ file: rel, line: idx + 1, snippet: parsed.rawLines[idx].trim() });
+        }
+      }
+    }
+
     // Rule 4 (unit tests inside backend/src): Test data root isolation
     for (let idx = 0; idx < parsed.cleanLines.length; idx++) {
       if (!parsed.isTestLines[idx]) continue;
@@ -458,7 +471,7 @@ function checkBackend() {
     }
   }
 
-  return { legacyHits, testPathHits, lineHits, lineRatchetStats, srcCount: srcFiles.length, testCount: integTestFiles.length };
+  return { legacyHits, testPathHits, sessionFileHits, lineHits, lineRatchetStats, srcCount: srcFiles.length, testCount: integTestFiles.length };
 }
 
 function scanTestPathLine(rel, lineNo, cleanLine, rawLine, hits) {
@@ -869,6 +882,13 @@ const STRICT_RULES = [
     hits: backend.testPathHits,
     max: 0,
     fix: "Use tempfile::TempDir, crate::util::test_root(), or crate::testkit::root_with_domains() instead of ~/ZenoData or real home paths.",
+  },
+  {
+    id: "backend-session-files",
+    title: "Old conversation files read or written outside backend/src/session_store/",
+    hits: backend.sessionFileHits,
+    max: 0,
+    fix: "Read and write chats and task sessions through crate::session_store (state/zeno.db); only runner_sessions/<id>/turns/ is still a directory.",
   },
   {
     id: "web-structured-toast",

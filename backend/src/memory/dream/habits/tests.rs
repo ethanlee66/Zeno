@@ -1,5 +1,5 @@
 use super::*;
-use crate::evidence::tests::{fixture, runner_session};
+use crate::{evidence::tests::{fixture, runner_session}, session_store::runner};
 
 /// `work` (strict): the owner asks for a plain conclusion three times in two sessions, and once what a change affects.
 fn habits_root() -> tempfile::TempDir {
@@ -176,17 +176,20 @@ fn the_model_is_asked_only_about_new_turns_and_old_ones_ride_along() {
     assert_eq!((again.record.status.as_str(), again.record.reason.as_str(), again.record.turns, again.cursor.is_none()), (STATUS_SKIPPED, NO_NEW_TURNS, 6, true));
     // A click or a message of Zeno's is not a new turn; a typed one is, even on the same day.
     let msg = |turn: u64, via: &str| json!({"role": "user", "text": format!("第 {turn} 次追问影响范围"), "turn": turn, "via": via, "at": "2026-12-08T10:20:00+08:00"});
-    let file = r.join("state/runner_sessions/rs-agy-2/messages.jsonl");
-    util::append_jsonl(&file, &[msg(4, "suggested"), msg(5, "zeno")]).unwrap();
+    let append = |msgs: &[Value]| {
+        let msgs: Vec<crate::runners::SessionMessage> = msgs.iter().map(|m| serde_json::from_value(m.clone()).unwrap()).collect();
+        runner::update(r, "rs-agy-2", None, |s| msgs.iter().try_for_each(|m| s.push_message(m))).unwrap().unwrap();
+    };
+    append(&[msg(4, "suggested"), msg(5, "zeno")]);
     assert_eq!(silent("work").record.reason, NO_NEW_TURNS);
-    util::append_jsonl(&file, &[msg(6, "owner")]).unwrap();
+    append(&[msg(6, "owner")]);
     let mut prompt = String::new();
     let out = run(r, "work", &cfg, &Known::default(), &mut |p| { prompt = p.into(); Ok("{\"ops\": []}".into()) });
     assert_eq!((out.record.new_turns, out.cursor.unwrap().seen["rs-agy-2"]), (1, 6));
     assert!(prompt.contains("sess:rs-agy-1:1") && prompt.contains("sess:rs-agy-2:6") && prompt.contains("\"new\":false"), "{prompt}");
     // One message is no pattern yet.
     runner_session(r, "rs-solo-1", "personal", json!({}), &[]);
-    std::fs::remove_dir_all(r.join("state/runner_sessions/rs-me-1")).unwrap();
+    assert!(runner::delete_if(r, "rs-me-1", |_| true).unwrap());
     runner_session(r, "rs-me-2", "personal", json!({}), &[msg(1, "owner")]);
     assert_eq!(silent("personal").record.reason, TOO_FEW_TURNS);
     // Failures leave the cursor alone.

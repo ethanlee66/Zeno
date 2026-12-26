@@ -4,7 +4,7 @@ import native from "../../../modules/zeno-link/src/ZenoLink";
 import { t } from "../../i18n";
 import type { Workspace } from "../../logic/model.ts";
 import type { TodoStore } from "../../logic/todoStore.ts";
-import { groupsOf, inWorkspace, liveCount } from "../../logic/todos.ts";
+import { countWorkspaceLive } from "../../logic/todos.ts";
 import { isReduced } from "../../motion";
 import { useTheme } from "../../theme";
 import { Dot } from "../../ui";
@@ -37,7 +37,7 @@ export function WorkspaceFilter({
   const only = useOnly(todos, workspaces);
   const count = useMemo(
     () =>
-      new Map(counts && data ? workspaces.map((w) => [w.id, liveCount(groupsOf(inWorkspace(data, w.id), now))]) : []),
+      new Map(counts && data ? workspaces.map((w) => [w.id, countWorkspaceLive(data, w.id, now)]) : []),
     [counts, data, workspaces, now],
   );
   const view = useRef<ScrollViewInstance>(null);

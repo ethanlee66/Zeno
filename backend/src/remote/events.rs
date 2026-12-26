@@ -2,7 +2,6 @@
 //! Titles, summaries and message text never enter this file; a device reads them through the API with its own scope.
 //! Written by several processes under one lock and replaced whole, so readers never see a torn file.
 use super::config;
-use crate::proposals::ActionProposal;
 use crate::util::{self, Lock, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -11,8 +10,8 @@ use std::path::{Path, PathBuf};
 const MAX_EVENTS: usize = 1000;
 const LOCK: &str = "remote-events.lock";
 
-/// `kind`: `session_proposal` | `session_finished` | `task_group_done` | `auto_waiting` | `reminder_due` |
-/// `chat_permission` | `chat_reply` (a turn started by a device has ended) | `resolved` (then `resolves` is the type that is settled).
+/// `kind`: `session_finished` | `reminder_due` | `chat_permission` |
+/// `chat_reply` (a turn started by a device has ended) | `resolved` (then `resolves` is the type that is settled).
 pub struct Event<'a> { kind: &'a str, domain: &'a str, ref_id: &'a str, session_id: Option<&'a str>, resolves: Option<&'a str> }
 impl<'a> Event<'a> {
     pub fn new(kind: &'a str, domain: &'a str, ref_id: &'a str) -> Self { Self { kind, domain, ref_id, session_id: None, resolves: None } }
@@ -63,13 +62,6 @@ fn save(root: &Path, log: &Log) -> Result<()> { util::write_private_json(&path(r
 pub fn emit(root: &Path, event: Event) {
     if !config::enabled(root) { return; }
     if let Err(e) = append(root, event) { crate::events::log_error(root, &format!("remote attention event not recorded: {e}")); }
-}
-/// Saves a task card; once it no longer waits for the owner, phones withdraw its notification.
-pub(crate) fn write_card(root: &Path, path: &Path, card: &ActionProposal) -> Result<()> {
-    let settled = card.status != "pending_approval" && config::enabled(root) && util::read_json(path)["status"] == "pending_approval";
-    util::write_typed(path, card)?;
-    if settled { emit(root, Event::resolved("session_proposal", &card.domain, &card.id)); }
-    Ok(())
 }
 fn append(root: &Path, e: Event) -> Result<()> {
     let _lock = Lock::acquire(root, LOCK)?;
@@ -170,25 +162,17 @@ mod tests {
 
     #[test]
     fn rows_name_things_by_id_only() {
-        use crate::{bot, proposals::{ActionProposal, SessionProposalPayload}, task_groups::TaskGroup};
+        use crate::{bot, proposals::{ActionProposal, SessionProposalPayload}};
         let root = enabled_root();
         let r = root.path();
         let marker = "MARKER-secret-text";
-        let mut card = ActionProposal {
-            id: "p_card0001".into(), kind: crate::proposals::KIND_TASK_SESSION.into(), domain: "personal".into(), status: "pending_approval".into(),
+        let card = ActionProposal {
+            id: "p_card0001".into(), kind: crate::proposals::KIND_TASK_SESSION.into(), domain: "personal".into(), status: "executed".into(),
             payload: SessionProposalPayload { title: marker.into(), prompt: marker.into(), ..Default::default() }, ..Default::default()
         };
         crate::proposals::save_proposal(r, &card).unwrap();
-        bot::push_session_proposal(r, &card, marker);
-        bot::push_auto_started(r, &card, marker);
-        card.status = "executing".into();
-        crate::proposals::save_proposal(r, &card).unwrap();
-        card.status = "executed".into();
-        crate::proposals::save_proposal(r, &card).unwrap();
         bot::push_session_finished(r, &card, marker, marker, marker);
-        bot::push_auto_waiting(r, &card, marker, marker);
         for kind in ["soon_60m", "soon_15m", "overdue"] { bot::push_reminder(r, "personal", "t_1", kind, marker, marker); }
-        for domain in ["personal", "multi"] { bot::push_task_group_done(r, &TaskGroup { id: "g_1".into(), domain: domain.into(), goal: marker.into(), ..Default::default() }, marker); }
         bot::push_hook_event(r, "personal", marker, marker, marker);
         let text = util::read_text(&path(r)).unwrap();
         assert!(!text.contains(marker), "{text}");
@@ -197,7 +181,6 @@ mod tests {
             assert!(e.as_object().unwrap().keys().all(|k| ["seq", "type", "domain", "ref_id", "ts", "session_id", "resolves"].contains(&k.as_str())), "{e}");
             format!("{}:{}:{}:{}", util::s(&e["type"]), util::s(&e["domain"]), util::s(&e["ref_id"]), util::s(&e["resolves"]))
         }).collect();
-        assert_eq!(rows, ["session_proposal:personal:p_card0001:", "resolved:personal:p_card0001:session_proposal", "session_finished:personal:p_card0001:", "auto_waiting:personal:p_card0001:",
-            "reminder_due:personal:t_1:", "reminder_due:personal:t_1:", "task_group_done:personal:g_1:", "task_group_done:multi:g_1:"]);
+        assert_eq!(rows, ["session_finished:personal:p_card0001:", "reminder_due:personal:t_1:", "reminder_due:personal:t_1:"]);
     }
 }

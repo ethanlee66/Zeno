@@ -4,8 +4,6 @@
 //! connection is not a second message; streams are kept alive for the phone's read timeout. The console port keeps its own, unchanged checks.
 use super::*;
 use axum::http::StatusCode;
-use flate2::{Compression, write::GzEncoder};
-use std::io::Write;
 use tokio::{sync::{OwnedSemaphorePermit, watch}, task::{JoinHandle, spawn_blocking}, time::{Instant, MissedTickBehavior, interval_at}};
 use zeno::remote::{self, Listener, chat::{Claim, DeviceAsk, Sends, valid_send_id}, config::{self, RemoteConfig}, devices::{self, PairError}, events, policy};
 
@@ -18,15 +16,11 @@ const JSON_BODY_LIMIT: usize = 2_000_000;
 const JSON_BODY_TIMEOUT_SECS: u64 = 30;
 /// An upload over a slow mobile connection takes longer than one from the console.
 const UPLOAD_BODY_TIMEOUT_SECS: u64 = 120;
-const GZIP_MIN_BYTES: usize = 512;
-const GZIP_MAX_BYTES: usize = 8 * 1024 * 1024;
-/// Desktop-only `/api/overview` fields the mobile client ignores (hundreds of KB of console telemetry/channel state).
-const OVERVIEW_CONSOLE_KEYS: [&str; 12] = ["event_state", "channels", "converted_message_ids", "brain", "health", "sync_status", "events_config", "schedules", "daemons", "daemons_error", "sources_error", "merge_hints"];
 /// Large proposal receipt fields only shown in the desktop console; mobile reads `session_id`, `design_phase`, `delivery`, and `workspace_reclaimed_at`.
 const RECEIPT_CONSOLE_KEYS: [&str; 2] = ["reference_block", "result_summary"];
 const SEND_ID_HEADER: &str = "x-zeno-send-id";
 /// Messages that are refused as a repeat when the device sends the same `SEND_ID_HEADER` again.
-const SEND_PATHS: [&str; 6] = ["/api/chat/ask", "/api/chat/steer", "/api/chat/queue", "/api/sessions/send", "/api/proposals/session/followup", "/api/todos/add"];
+const SEND_PATHS: [&str; 5] = ["/api/chat/ask", "/api/chat/steer", "/api/chat/queue", "/api/sessions/send", "/api/todos/add"];
 /// Chunks buffered for a slow device before its stream stops reading from the source.
 const STREAM_BUFFER: usize = 32;
 /// A device that takes nothing for this long is dropped (it can reattach), so the source cannot queue without limit.
@@ -85,12 +79,13 @@ async fn answer(remote: &RemoteApp, mut request: Request, device_id: &mut String
     if !cfg.enabled { return error(404, "not found"); }
     if let Err(r) = check_headers(request.headers(), &cfg) { return r; }
     let Ok(_permit) = remote.permits.clone().try_acquire_owned() else { return busy(503, "remote_busy", "server busy", 5) };
-    let want_gzip = accepts_gzip(request.headers());
+    let want_gzip = http_opt::accepts_gzip(request.headers());
     let (method, path) = (request.method().clone(), request.uri().path().to_string());
     if method == Method::POST && path == "/api/remote/pair" { return pair(root, request, device_id).await; }
 
     let Some(token) = bearer(request.headers()) else { return error_tr(&root, 401, "unauthorized") };
     request.headers_mut().remove(header::AUTHORIZATION);
+    let asked = request.headers().clone();
     let r = root.clone();
     let Ok(Some(device)) = spawn_blocking(move || devices::authenticate(&r, &token)).await else { return error_tr(&root, 401, "unauthorized") };
     *device_id = device.id.clone();
@@ -110,11 +105,7 @@ async fn answer(remote: &RemoteApp, mut request: Request, device_id: &mut String
             tokio::spawn(stream_events(root.clone(), after, tx));
             sse_response(rx)
         }
-        "/api/proposals/session/approve" | "/api/task_groups/approve" => match exact_approval(&root, &path, request).await {
-            Ok(request) => dispatch(&remote.app, request).await,
-            Err(r) => return r,
-        },
-        p if policy::is_plan_approval(p) => match exact_approval(&root, p, request).await {
+        p if policy::is_plan_approval(p) => match exact_approval(&root, request).await {
             Ok(request) => dispatch(&remote.app, request).await,
             Err(r) => return r,
         },
@@ -130,38 +121,12 @@ async fn answer(remote: &RemoteApp, mut request: Request, device_id: &mut String
         _ => dispatch(&remote.app, request).await,
     };
     if !response.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream")) {
-        let response = if method == Method::GET { slim_response(&path, response).await } else { response };
-        return if want_gzip { maybe_gzip(response).await } else { response };
+        let response = if method == Method::GET { http_opt::unchanged_or_whole(slim_response(&path, response).await, &asked).await } else { response };
+        return http_opt::maybe_gzip(response, want_gzip).await;
     }
     // Only STREAM_PATHS stream; anything else would run unsupervised, so it is refused.
     let Some(permit) = stream_permit else { return error(500, "unexpected stream") };
     supervised_stream(root, device.id, permit, remote.stop.clone(), response)
-}
-
-fn accepts_gzip(headers: &HeaderMap) -> bool {
-    let (mut explicit, mut wildcard) = (None, None);
-    for raw in headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()) {
-        for item in raw.split(',') {
-            let mut parts = item.split(';');
-            let coding = parts.next().unwrap_or("").trim();
-            if coding.is_empty() { continue; }
-            let q = parts.find_map(|p| {
-                let (k, v) = p.split_once('=')?;
-                k.trim().eq_ignore_ascii_case("q").then(|| v.trim().parse::<f32>().ok())?
-            }).unwrap_or(1.0);
-            if coding.eq_ignore_ascii_case("gzip") { explicit = Some(q > 0.0); }
-            else if coding == "*" { wildcard = Some(q > 0.0); }
-        }
-    }
-    explicit.or(wildcard).unwrap_or(false)
-}
-
-fn is_compressible_type(headers: &HeaderMap) -> bool {
-    let Some(ct) = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) else { return false };
-    let mime = ct.split(';').next().unwrap_or("").trim();
-    mime.eq_ignore_ascii_case("application/json")
-        || mime.eq_ignore_ascii_case("image/svg+xml")
-        || (mime.len() >= 5 && mime[..5].eq_ignore_ascii_case("text/") && !mime.eq_ignore_ascii_case("text/event-stream"))
 }
 
 fn strip_proposal_receipt(item: &mut Value) {
@@ -170,71 +135,22 @@ fn strip_proposal_receipt(item: &mut Value) {
     }
 }
 
-fn strip_group_receipts(group: &mut Value) {
-    if let Some(children) = group.get_mut("children").and_then(Value::as_array_mut) {
-        for item in children { strip_proposal_receipt(item); }
-    }
-    if let Some(review) = group.get_mut("review") { strip_proposal_receipt(review); }
-}
-
 /// Drops desktop-console-only payload bloat on the remote listener while keeping every field mobile uses.
 async fn slim_response(path: &str, response: Response) -> Response {
     if response.status() != StatusCode::OK
-        || !matches!(path, "/api/overview" | "/api/proposals" | "/api/task_groups")
+        || path != "/api/proposals"
         || !response.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|ct| ct.starts_with("application/json"))
     {
         return response;
     }
     let (mut parts, body) = response.into_parts();
-    let Ok(bytes) = to_bytes(body, GZIP_MAX_BYTES).await else { return error(500, "remote response failed") };
+    // The document was built in memory, so reading it back needs no limit.
+    let Ok(bytes) = to_bytes(body, usize::MAX).await else { return error(500, "remote response failed") };
     let Ok(mut doc) = serde_json::from_slice::<Value>(&bytes) else { return Response::from_parts(parts, Body::from(bytes)) };
-    match path {
-        "/api/overview" => if let Some(obj) = doc.as_object_mut() {
-            for key in OVERVIEW_CONSOLE_KEYS { obj.remove(key); }
-        },
-        "/api/proposals" => if let Some(list) = doc.get_mut("proposals").and_then(Value::as_array_mut) {
-            for item in list { strip_proposal_receipt(item); }
-        },
-        "/api/task_groups" => {
-            if let Some(groups) = doc.get_mut("groups").and_then(Value::as_array_mut) {
-                for g in groups { strip_group_receipts(g); }
-            }
-            strip_group_receipts(&mut doc);
-        }
-        _ => {}
-    }
+    for item in doc.get_mut("proposals").and_then(Value::as_array_mut).into_iter().flatten() { strip_proposal_receipt(item); }
     let out = serde_json::to_vec(&doc).unwrap_or_else(|_| bytes.to_vec());
     parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(out.len()));
     Response::from_parts(parts, Body::from(out))
-}
-
-async fn maybe_gzip(response: Response) -> Response {
-    let status = response.status();
-    if matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
-        || response.headers().contains_key(header::CONTENT_ENCODING)
-        || response.headers().contains_key(header::CONTENT_DISPOSITION)
-        || !is_compressible_type(response.headers())
-    {
-        return response;
-    }
-    if response.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<usize>().ok()).is_some_and(|n| !(GZIP_MIN_BYTES..=GZIP_MAX_BYTES).contains(&n)) {
-        return response;
-    }
-    let (mut parts, body) = response.into_parts();
-    let Ok(bytes) = to_bytes(body, GZIP_MAX_BYTES).await else { return error(500, "remote response failed") };
-    if bytes.len() < GZIP_MIN_BYTES { return Response::from_parts(parts, Body::from(bytes)); }
-    let mut encoder = GzEncoder::new(Vec::with_capacity(bytes.len() / 3), Compression::fast());
-    if encoder.write_all(&bytes).is_ok()
-        && let Ok(compressed) = encoder.finish()
-        && compressed.len() < bytes.len()
-    {
-        parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-        parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(compressed.len()));
-        let has_vary = parts.headers.get_all(header::VARY).iter().filter_map(|v| v.to_str().ok()).any(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case("accept-encoding")));
-        if !has_vary { parts.headers.append(header::VARY, HeaderValue::from_static("Accept-Encoding")); }
-        return Response::from_parts(parts, Body::from(compressed));
-    }
-    Response::from_parts(parts, Body::from(bytes))
 }
 
 /// The request with its body already received.
@@ -290,18 +206,13 @@ async fn refusal(response: Response) -> (bool, Response) {
 /// What a message to a task session may say from a device. The shared handlers also take files by path and a folder or
 /// repository to work in, which the console offers; a device sends text, picks a model and refers to its own uploads.
 const SEND_FIELDS: [&str; 14] = ["domain", "todo_id", "proposal_id", "message", "interrupt", "suggestion", "design_first", "follow_default", "runner_id", "provider", "model", "model_options", "inputs", "extra_inputs"];
-const FOLLOWUP_FIELDS: [&str; 9] = ["domain", "id", "message", "suggestion", "provider", "model", "model_options", "inputs", "extra_inputs"];
 fn is_upload(input: &Value) -> bool { only_keys(input, &["session", "id"]) && input["session"].is_string() && input["id"].is_string() }
 
 async fn plain_message(root: &std::path::Path, request: Request) -> Result<Request, Response> {
-    let allowed: &[&str] = match request.uri().path() {
-        "/api/sessions/send" => &SEND_FIELDS,
-        "/api/proposals/session/followup" => &FOLLOWUP_FIELDS,
-        _ => return Ok(request),
-    };
+    if request.uri().path() != "/api/sessions/send" { return Ok(request); }
     let (request, doc) = json_doc(request).await?;
     let uploads_only = ["inputs", "extra_inputs"].iter().all(|k| doc[*k].is_null() || doc[*k].as_array().is_some_and(|list| list.iter().all(is_upload)));
-    if only_keys(&doc, allowed) && uploads_only { Ok(request) } else { Err(error_tr(root, 400, "remote_send_fields")) }
+    if only_keys(&doc, &SEND_FIELDS) && uploads_only { Ok(request) } else { Err(error_tr(root, 400, "remote_send_fields")) }
 }
 
 async fn pair(root: PathBuf, request: Request, device_id: &mut String) -> Response {
@@ -329,22 +240,17 @@ async fn pair(root: PathBuf, request: Request, device_id: &mut String) -> Respon
     }
 }
 
-/// What an approval may say besides naming the card. Everything else changes the task (prompt, folder, runner) or speaks
-/// for the owner (`owner_text` can unlock `git push`), so it would void the hash check.
-const APPROVE_FIELDS: [&str; 7] = ["domain", "id", "gid", "confirm", "expected_hash", "expected_hashes", "payload"];
-const APPROVE_OPTIONS: [&str; 2] = ["open_app", "move_todo_to_active"];
-fn changes_task(doc: &Value) -> bool {
-    !only_keys(doc, &APPROVE_FIELDS) || !(doc["payload"].is_null() || only_keys(&doc["payload"], &APPROVE_OPTIONS))
-}
+/// What an approval may say: the version it was given for, nothing else. Everything more would speak for the owner
+/// (`owner_text` can unlock `git push`) and void the hash check.
+const APPROVE_FIELDS: [&str; 4] = ["domain", "id", "confirm", "expected_hash"];
 
-/// A device approves exactly the version it displayed: the content hash the console may omit is required here, and the
-/// edits the console may send along are refused.
-async fn exact_approval(root: &std::path::Path, path: &str, request: Request) -> Result<Request, Response> {
+/// A device approves exactly the version it displayed: the content hash the console may omit is required here, and
+/// anything else sent along is refused.
+async fn exact_approval(root: &std::path::Path, request: Request) -> Result<Request, Response> {
     let (request, doc) = json_doc(request).await?;
-    let given = if path == "/api/task_groups/approve" { doc["expected_hashes"].as_object().is_some_and(|m| !m.is_empty()) }
-        else { doc["expected_hash"].as_str().is_some_and(|h| !h.trim().is_empty()) };
+    let given = doc["expected_hash"].as_str().is_some_and(|h| !h.trim().is_empty());
     if !given { return Err(error_tr(root, 400, "expected_hash_required")); }
-    if changes_task(&doc) { return Err(error_tr(root, 400, "remote_approval_edits")); }
+    if !only_keys(&doc, &APPROVE_FIELDS) { return Err(error_tr(root, 400, "remote_approval_edits")); }
     Ok(request)
 }
 
@@ -390,6 +296,11 @@ fn supervised_stream(root: PathBuf, device_id: String, permit: OwnedSemaphorePer
         }
     });
     Response::from_parts(parts, Body::from_stream(Chunks(rx)))
+}
+
+fn file_stamp(path: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 /// `GET /api/remote/events?after=<cursor>`: missed events first, then new ones as they are recorded.
@@ -506,7 +417,7 @@ mod tests {
         async fn console(&self, m: Method, path: &str, body: &str) -> Response { route(&self.remote.app, raw(m, path, &[("host", "127.0.0.1:3721"), JSON], body)).await }
     }
     fn test_app(root: &std::path::Path) -> App {
-        App { api: Api::new(root), context: Arc::new(Mutex::new(Context::new(root))), web: root.join("web/dist"), port: 3721, permits: Arc::new(Semaphore::new(8)), chat_permits: Arc::new(Semaphore::new(2)) }
+        App { api: Api::new(root), context: Arc::new(Mutex::new(Context::new(root))), web: root.join("web/dist"), port: 3721, permits: Arc::new(Semaphore::new(8)), chat_permits: Arc::new(Semaphore::new(2)), http_opt: http_opt::HttpOpt::default() }
     }
     fn set_config(root: &std::path::Path, enabled: bool, port: u16) {
         util::write_json(&config::path(root), &json!({"enabled": enabled, "port": port, "allowed_hosts": [HOST]})).unwrap();
@@ -627,7 +538,7 @@ mod tests {
         let rig = Rig::new();
         let (_, token) = rig.pair(Value::Null).await;
         for (m, p) in [(Method::POST, "/mcp"), (Method::GET, "/mcp"), (Method::GET, "/"), (Method::GET, "/index.html"), (Method::GET, "/api/config"), (Method::POST, "/api/config"), (Method::POST, "/api/chat/permission/request"),
-            (Method::POST, "/api/chat/spawn"), (Method::GET, "/api/remote"), (Method::GET, "/api/remote/tailscale"), (Method::POST, "/api/remote/config"), (Method::POST, "/api/remote/pairing"), (Method::POST, "/api/remote/pairing/cancel"), (Method::POST, "/api/remote/devices/revoke"),
+            (Method::POST, "/api/proposals/session/approve"), (Method::POST, "/api/chat/dispatch"), (Method::POST, "/api/chat/handoff_session"), (Method::GET, "/api/remote"), (Method::GET, "/api/remote/tailscale"), (Method::POST, "/api/remote/config"), (Method::POST, "/api/remote/pairing"), (Method::POST, "/api/remote/pairing/cancel"), (Method::POST, "/api/remote/devices/revoke"),
             (Method::GET, "/api/remote/pair"), (Method::GET, "/api/files/raw"), (Method::GET, "/api/health"), (Method::POST, "/api/hooks/ci-alerts"), (Method::GET, "//api/overview"), (Method::GET, "/api/overview/"), (Method::GET, "/api/%6fverview"),
             (Method::HEAD, "/api/overview"), (Method::OPTIONS, "/api/overview"), (Method::PUT, "/api/settings/locale"), (Method::POST, "/api/settings/locale"), (Method::PUT, "/api/settings/appearance"), (Method::POST, "/api/settings/appearance"), (Method::DELETE, "/api/overview"), (Method::GET, "/api/deliverables/personal/p_1/..%2f1")] {
             assert_eq!(rig.call(m.clone(), p, &token, "{}").await.status(), 404, "{m} {p}");
@@ -642,9 +553,10 @@ mod tests {
         let (_, reader) = rig.pair(json!(["read"])).await;
         let (_, operator) = rig.pair(json!(["operate"])).await;
         assert_eq!(rig.call(Method::GET, "/api/overview", &reader, "").await.status(), 200);
-        let operate = ["/api/todos/add", "/api/todos/update", "/api/todos/toggle", "/api/chat/ask", "/api/chat/steer", "/api/chat/cancel", "/api/chat/queue", "/api/chat/queue/remove", "/api/chat/queue/resume",
-            "/api/proposals/session/followup", "/api/proposals/session/stop", "/api/sessions/send", "/api/sessions/queue/remove", "/api/sessions/queue/resume"];
-        let approve = ["/api/proposals/personal/p_none0001/design/approve", "/api/proposals/personal/p_none0001/design/revise", "/api/proposals/session/approve", "/api/proposals/session/reject", "/api/task_groups/approve", "/api/task_groups/reject", "/api/chat/permission/decide"];
+        let operate = ["/api/todos/add", "/api/todos/update", "/api/todos/toggle", "/api/outbox/update", "/api/chat/ask", "/api/chat/steer", "/api/chat/cancel", "/api/chat/queue", "/api/chat/queue/remove", "/api/chat/queue/resume",
+            "/api/proposals/session/stop", "/api/sessions/send", "/api/sessions/queue/remove", "/api/sessions/queue/resume",
+            "/api/chat/dispatch/stop", "/api/chat/dispatch/retry", "/api/chat/children/seen", "/api/chat/children/hide", "/api/chat/children/rename"];
+        let approve = ["/api/proposals/personal/p_none0001/design/approve", "/api/proposals/personal/p_none0001/design/revise", "/api/chat/permission/decide"];
         for p in operate.iter().chain(&approve) { assert_eq!(json_of(rig.call(Method::POST, p, &reader, "{}").await, 403).await["code"], "scope_required", "{p}"); }
         for p in approve { assert_eq!(rig.call(Method::POST, p, &operator, "{}").await.status(), 403, "{p}"); }
         let added = json_of(rig.call(Method::POST, "/api/todos/add", &operator, r#"{"domain":"personal","text":"From the phone","priority":"P1"}"#).await, 200).await;
@@ -659,46 +571,18 @@ mod tests {
     async fn approvals_need_the_hash_of_what_was_displayed() {
         let rig = Rig::new();
         let (_, token) = rig.pair(json!(["approve"])).await;
-        for (p, body, want) in [
-            ("/api/proposals/session/approve", r#"{"domain":"personal","id":"p_none0001","confirm":true}"#, "expected_hash_required"), ("/api/proposals/session/approve", r#"{"expected_hash":"  "}"#, "expected_hash_required"),
-            ("/api/proposals/session/approve", r#"{"expected_hash":null}"#, "expected_hash_required"), ("/api/proposals/session/approve", "[]", "bad_request"),
-            ("/api/proposals/personal/p_none0001/design/approve", "{}", "expected_hash_required"), ("/api/proposals/personal/p_none0001/design/approve", r#"{"expected_hash":"x","note":"push it"}"#, "remote_approval_edits"),
-            ("/api/task_groups/approve", r#"{"expected_hash":"x"}"#, "expected_hash_required"), ("/api/task_groups/approve", r#"{"expected_hashes":{}}"#, "expected_hash_required"), ("/api/task_groups/approve", r#"{"expected_hashes":["x"]}"#, "expected_hash_required"),
-        ] { assert_eq!(json_of(rig.call(Method::POST, p, &token, body).await, 400).await["code"], want, "{p} {body}"); }
+        let p = "/api/proposals/personal/p_none0001/design/approve";
+        for (body, want) in [(r#"{"confirm":true}"#, "expected_hash_required"), (r#"{"expected_hash":"  "}"#, "expected_hash_required"), (r#"{"expected_hash":null}"#, "expected_hash_required"), ("[]", "bad_request")] {
+            assert_eq!(json_of(rig.call(Method::POST, p, &token, body).await, 400).await["code"], want, "{body}");
+        }
         // Nothing that changes the task, or speaks for the owner, comes along with an approval.
-        for extra in [json!({"payload": {"prompt": "other"}}), json!({"payload": {"repo_path": "/tmp"}}), json!({"payload": {"open_app": false, "model": null}}), json!({"payload": "x"}), json!({"prompt": "other"}),
-            json!({"runner_id": "external:x"}), json!({"owner_text": "push it"}), json!({"reuse_worktree_path": "/tmp"}), json!({"payloads": {"p_1": {"prompt": "other"}}})] {
-            for (p, mut body) in [("/api/proposals/session/approve", json!({"domain": "personal", "id": "p_none0001", "confirm": true, "expected_hash": "x"})), ("/api/task_groups/approve", json!({"domain": "personal", "gid": "g_none0001", "confirm": true, "expected_hashes": {"p_1": "x"}}))] {
-                for (k, v) in extra.as_object().unwrap() { body[k] = v.clone(); }
-                assert_eq!(json_of(rig.call(Method::POST, p, &token, &body.to_string()).await, 400).await["code"], "remote_approval_edits", "{p} {extra}");
-            }
+        for extra in [json!({"note": "push it"}), json!({"payload": {"prompt": "other"}}), json!({"prompt": "other"}), json!({"runner_id": "external:x"}), json!({"owner_text": "push it"})] {
+            let mut body = json!({"confirm": true, "expected_hash": "x"});
+            for (k, v) in extra.as_object().unwrap() { body[k] = v.clone(); }
+            assert_eq!(json_of(rig.call(Method::POST, p, &token, &body.to_string()).await, 400).await["code"], "remote_approval_edits", "{extra}");
         }
         // With a hash the request goes on to the shared handler.
-        for body in [r#"{"domain":"personal","id":"p_none0001","confirm":true,"expected_hash":"x"}"#, r#"{"domain":"personal","id":"p_none0001","confirm":true,"expected_hash":"x","payload":{"open_app":false,"move_todo_to_active":true}}"#] {
-            assert_eq!(rig.call(Method::POST, "/api/proposals/session/approve", &token, body).await.status(), 404);
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn phone_and_console_approving_one_card_start_one_session() {
-        let rig = Rig::new();
-        let r = rig.root();
-        let starts = r.join("starts.log");
-        let script = r.join("runner.sh");
-        std::fs::write(&script, format!("#!/bin/sh\ncmd=\"$1\"; shift\ncase \"$cmd\" in\n  manifest) echo '{{\"protocol_version\":1,\"manages_worktree\":true,\"supports_followup\":true}}' ;;\n  start) cat > /dev/null; echo start >> '{}'; sleep 0.3; echo '{{\"session_id\":\"sess-12345678\",\"title\":\"t\"}}' ;;\n  status) echo '{{\"state\":\"running\"}}' ;;\n  *) echo '{{\"ok\":true}}' ;;\nesac\n", starts.display())).unwrap();
-        zeno::platform::set_executable(&script);
-        util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "external:stub", "external": {"stub": {"command": script, "label": "Stub"}}}})).unwrap();
-        let card = zeno::proposals::create_session_proposal(r, zeno::proposals::CreateSessionProposalInput { domain: "personal".into(), title: "Compare two offers".into(), prompt: "Compare them".into(), ..Default::default() }).unwrap();
-        let (_, token) = rig.pair(json!(["approve"])).await;
-        let body = json!({"domain": "personal", "id": card.id, "confirm": true, "expected_hash": card.content_hash}).to_string();
-        let (a, b) = tokio::join!(rig.console(Method::POST, "/api/proposals/session/approve", &body), rig.call(Method::POST, "/api/proposals/session/approve", &token, &body));
-        let mut codes = [a.status().as_u16(), b.status().as_u16()];
-        codes.sort();
-        assert_eq!(codes, [200, 409]);
-        assert_eq!(std::fs::read_to_string(&starts).unwrap(), "start\n");
-        let rows = events::read_after(r, "").unwrap();
-        assert!(rows.cursor.ends_with("-1"), "settled once: {}", rows.cursor);
+        assert_eq!(rig.call(Method::POST, p, &token, r#"{"confirm":true,"expected_hash":"x"}"#).await.status(), 404);
     }
 
     #[tokio::test]
@@ -891,14 +775,17 @@ mod tests {
         json_of(rig.call(Method::POST, "/api/sessions/queue/remove", &token, &gone.to_string()).await, 200).await;
         assert_eq!(json_of(send("/api/sessions/send", "send-queue-full", &start).await, 200).await["mode"], "queued");
 
-        // The follow-up endpoint of a card: an empty message is refused, the corrected one goes out once.
+        // A session that is not running continues: an empty message is refused, the corrected one goes out once.
         std::fs::remove_file(r.join("busy")).unwrap();
-        let mut follow = json!({"domain": "personal", "id": started["proposal"]["id"], "message": " "});
-        assert_eq!(send("/api/proposals/session/followup", "send-follow", &follow).await.status(), 400);
+        let second = json_of(send("/api/todos/add", "send-todo-2", &json!({"domain": "personal", "text": "Check the price", "priority": "P1"})).await, 200).await;
+        let mut follow = json!({"domain": "personal", "todo_id": second["todo"]["id"], "message": "Check it"});
+        assert_eq!(json_of(send("/api/sessions/send", "send-second", &follow).await, 200).await["mode"], "started");
+        follow["message"] = json!(" ");
+        assert_eq!(send("/api/sessions/send", "send-follow", &follow).await.status(), 400);
         follow["message"] = json!("And the price?");
         let before = lines("sent");
-        json_of(send("/api/proposals/session/followup", "send-follow", &follow).await, 200).await;
-        assert_eq!(json_of(send("/api/proposals/session/followup", "send-follow", &follow).await, 409).await["code"], "already_sent");
+        assert_eq!(json_of(send("/api/sessions/send", "send-follow", &follow).await, 200).await["mode"], "followup");
+        assert_eq!(json_of(send("/api/sessions/send", "send-follow", &follow).await, 409).await["code"], "already_sent");
         assert_eq!(lines("sent"), before + 1);
     }
 
@@ -919,9 +806,11 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let file = outside.path().join("private.txt");
         std::fs::write(&file, "MARKER").unwrap();
-        let (send, followup) = ("/api/sessions/send", "/api/proposals/session/followup");
-        let body = |path: &str, extra: &Value| {
-            let mut b = if path == send { json!({"domain": "personal", "todo_id": id, "message": "hi"}) } else { json!({"domain": "personal", "id": "p_none0001", "message": "hi"}) };
+        let path = "/api/sessions/send";
+        let (todo, session) = (json!({"todo_id": id}), json!({"proposal_id": "p_none0001"}));
+        let body = |scope: &Value, extra: &Value| {
+            let mut b = json!({"domain": "personal", "message": "hi"});
+            b.as_object_mut().unwrap().extend(scope.as_object().unwrap().clone());
             for (k, v) in extra.as_object().unwrap() { b[k] = v.clone(); }
             b.to_string()
         };
@@ -931,21 +820,21 @@ mod tests {
             json!({"inputs": [{"source_id": "mail:1", "attachment_id": "x"}]}), json!({"inputs": [{"group": "g_1", "proposal": "p_none0001", "index": 1}]}), json!({"inputs": {"path": file}}), json!({"inputs": "x"}), json!({"inputs": ["x"]}),
             json!({"repo": outside.path()}), json!({"repo": "svc"}), json!({"repo_path": outside.path()}), json!({"workspace_kind": "repo"}), json!({"use_worktree": true}), json!({"base_ref": "main"}), json!({"branch": "x"}), json!({"attachment_picks": []}),
             json!({"reuse_worktree_path": outside.path()}), json!({"payload": {"repo_path": outside.path()}}), json!({"display_prompt": "x"}), json!({"model_source": "type_default"})] {
-            for p in [send, followup] {
+            for scope in [&todo, &session] {
                 for _ in 0..2 {
-                    let r = rig.send(with_send_id(req(Method::POST, p, &token, &body(p, &extra)), "send-0001")).await;
-                    assert_eq!(json_of(r, 400).await["code"], "remote_send_fields", "{p} {extra}");
+                    let r = rig.send(with_send_id(req(Method::POST, path, &token, &body(scope, &extra)), "send-0001")).await;
+                    assert_eq!(json_of(r, 400).await["code"], "remote_send_fields", "{scope} {extra}");
                 }
             }
         }
         assert!(!r.join("state/proposals").exists() && !r.join("state/sessions/queues").exists(), "nothing was started or queued");
         // What stays goes on to the shared handler, which knows neither this upload nor this card.
-        for (p, extra, want) in [(followup, json!({"inputs": [upload], "model": null}), 404), (followup, json!({"suggestion": true, "inputs": null, "extra_inputs": [upload]}), 404), (send, json!({"todo_id": "none", "interrupt": true, "inputs": [upload], "runner_id": "claude", "follow_default": true}), 404)] {
-            assert_eq!(rig.call(Method::POST, p, &token, &body(p, &extra)).await.status().as_u16(), want, "{p} {extra}");
+        for (scope, extra, want) in [(&session, json!({"inputs": [upload], "model": null}), 404), (&session, json!({"suggestion": true, "inputs": null, "extra_inputs": [upload]}), 404), (&todo, json!({"todo_id": "none", "interrupt": true, "inputs": [upload], "runner_id": "claude", "follow_default": true}), 404)] {
+            assert_eq!(rig.call(Method::POST, path, &token, &body(scope, &extra)).await.status().as_u16(), want, "{scope} {extra}");
         }
-        for p in [send, followup] { assert_eq!(rig.call(Method::POST, p, &token, "[]").await.status(), 400); }
+        assert_eq!(rig.call(Method::POST, path, &token, "[]").await.status(), 400);
         // The console may still name a file: here only the card is missing.
-        assert_eq!(rig.console(Method::POST, followup, &body(followup, &json!({"inputs": [{"path": file}]}))).await.status(), 404);
+        assert_eq!(rig.console(Method::POST, path, &body(&session, &json!({"inputs": [{"path": file}]}))).await.status(), 404);
     }
 
     #[cfg(unix)]
@@ -1029,6 +918,7 @@ mod tests {
         assert_eq!(rig.call(Method::GET, "/api/chat/main/history", &reader, "").await.status(), 200);
     }
 
+
     #[tokio::test]
     async fn secrets_appear_only_in_the_two_responses_that_hand_them_out() {
         let rig = Rig::new();
@@ -1043,7 +933,7 @@ mod tests {
         seen.push(rig.console(Method::GET, "/api/remote", "").await);
         seen.push(rig.call(Method::GET, "/api/remote/me", &token, "").await);
         seen.push(rig.call(Method::POST, &format!("/{token}?t={token}"), &token, &json!({"secret": secret}).to_string()).await);
-        seen.push(rig.call(Method::POST, "/api/proposals/session/approve", &token, &json!({"note": marker, "token": token}).to_string()).await);
+        seen.push(rig.call(Method::POST, "/api/sessions/send", &token, &json!({"note": marker, "token": token}).to_string()).await);
         let added = rig.call(Method::POST, &format!("/api/todos/add?t={token}"), &token, &json!({"domain": "personal", "priority": "P1", "text": marker}).to_string()).await;
         assert_eq!(added.status(), 200);
         for r in seen {
@@ -1120,6 +1010,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unchanged_answer_is_sent_only_once() {
+        let rig = Rig::new();
+        let (_, token) = rig.pair(json!(["read"])).await;
+        let add = |title: &str| zeno::proposals::create_session_proposal(rig.root(), zeno::proposals::CreateSessionProposalInput {
+            domain: "personal".into(), title: title.into(), prompt: "x".repeat(1200), ..Default::default()
+        }).unwrap();
+        let get = |path: &'static str, token: String, etag: String| rig.send(raw(Method::GET, path,
+            &[("host", HOST), ("authorization", &format!("Bearer {token}")), ("accept-encoding", "gzip"), ("if-none-match", &etag)], ""));
+        let etag_of = |r: &Response| r.headers()[header::ETAG].to_str().unwrap().to_string();
+        add("First");
+        for path in ["/api/proposals?session_live=1", "/api/domains"] {
+            let first = get(path, token.clone(), "\"none\"".into()).await;
+            assert_eq!(first.status(), 200, "{path}");
+            let again = get(path, token.clone(), etag_of(&first)).await;
+            assert_eq!(again.status(), 304, "{path}");
+            assert!(to_bytes(again.into_body(), 1 << 20).await.unwrap().is_empty());
+        }
+        let before = etag_of(&get("/api/proposals?session_live=1", token.clone(), "\"none\"".into()).await);
+        add("Second");
+        assert_eq!(get("/api/proposals?session_live=1", token, before.clone()).await.status(), 200);
+        // Knowing what an answer looked like does not replace the pairing.
+        assert_eq!(get("/api/proposals?session_live=1", "zrt_wrong".into(), before).await.status(), 401);
+    }
+
+    #[tokio::test]
     async fn remote_responses_gzip_and_strip_console_only_bloat() {
         use flate2::read::GzDecoder;
         use std::io::Read;
@@ -1166,14 +1081,16 @@ mod tests {
         assert_eq!(plain.status(), 200);
         assert!(plain.headers().get(header::CONTENT_ENCODING).is_none());
 
-        // 3. `/api/overview` drops console-only telemetry on remote port, while console port still gets full overview.
+        // 3. `/api/overview` is the to-dos on both ports, and an unchanged one is not sent again. The status part stays on the console port.
         let remote_ov = json_of(rig.call(Method::GET, "/api/overview", &token, "").await, 200).await;
         assert!(remote_ov.get("todos").is_some() && remote_ov.get("todo_versions").is_some() && remote_ov.get("todo_workbenches").is_some());
-        for hidden in ["event_state", "channels", "converted_message_ids", "brain", "daemons"] {
-            assert!(remote_ov.get(hidden).is_none(), "remote overview should omit {hidden}");
-        }
-        let console_ov = json_of(rig.console(Method::GET, "/api/overview", "").await, 200).await;
-        assert!(console_ov.get("channels").is_some() && console_ov.get("event_state").is_some());
+        assert_eq!(remote_ov, json_of(rig.console(Method::GET, "/api/overview", "").await, 200).await);
+        let etag = rig.call(Method::GET, "/api/overview", &token, "").await.headers()[header::ETAG].to_str().unwrap().to_string();
+        let again = raw(Method::GET, "/api/overview", &[("host", HOST), ("authorization", &format!("Bearer {token}")), ("if-none-match", &etag)], "");
+        assert_eq!(rig.send(again).await.status(), 304);
+        assert!(!rig.call(Method::GET, "/api/overview/status", &token, "").await.status().is_success());
+        let status = json_of(rig.console(Method::GET, "/api/overview/status", "").await, 200).await;
+        assert!(status["daemons"].is_array() && status.get("event_state").is_some());
 
         // 4. SSE streams are never gzipped even when the client advertises gzip.
         let sse_req = raw(Method::GET, "/api/remote/events", &[("host", HOST), ("authorization", &format!("Bearer {token}")), ("accept-encoding", "gzip")], "");

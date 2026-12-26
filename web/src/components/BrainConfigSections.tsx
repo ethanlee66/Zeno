@@ -6,7 +6,7 @@ import type {
   FastBrainConfig, FastBrainProviderId,
 } from "../types";
 import { EffortGlyph } from "./ask/EffortGlyph";
-import { formatModelDisplay, getEffortDisplay, normalizeChatPermissionMode, ProviderIcon } from "./ask/engineDisplay";
+import { formatModelDisplay, getEffortDisplay, lowerAgyEffort, normalizeChatPermissionMode, ProviderIcon } from "./ask/engineDisplay";
 import { CollapsibleSection, LabeledField, StatusDot, TestResultBanner } from "./FormBits";
 import { ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "./ModelPickerPopover";
 import { Badge, Button, Input, PopoverTrigger, SegmentedControl, Select, Switch, Tooltip } from "./ui";
@@ -67,7 +67,7 @@ export function ClampedNumberInput({ value, min, max, fallback, onCommit, classN
   );
 }
 
-export function BrainModelPicker({ providers, providerId, model, effort, onChange }: {
+export function BrainModelPicker({ providers, providerId, model, effort: savedEffort, onChange }: {
   providers: BrainProviderInfo[];
   providerId: BrainProviderId;
   model: string;
@@ -80,6 +80,7 @@ export function BrainModelPicker({ providers, providerId, model, effort, onChang
 
   const providerById = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers]);
   const activeProv = providerById.get(providerId) ?? providers[0];
+  const effort = lowerAgyEffort(activeProv?.id, savedEffort, activeProv?.efforts ?? []);
   const isPresetModel = Boolean(activeProv && activeProv.models.includes(model));
   const isCustomValue = Boolean(model.trim() && !isPresetModel);
 

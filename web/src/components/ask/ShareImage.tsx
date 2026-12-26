@@ -4,9 +4,11 @@ import { createRoot } from "react-dom/client";
 import { tr } from "../../i18n";
 import { MarkdownBody } from "../MarkdownBody";
 import { imageAttachments } from "./chatAttachments";
-import { chosenOptionId, extractChoice, type ChoiceSpec } from "./choice";
-import { ChoiceCard, type ChoiceState } from "./ChoiceCard";
-import { ShareDraftCard, ShareProposalCard, ShareReplyBody, ShareSubagentGroup, ShareTaskGroupCard } from "./ShareCards";
+import { dispatchStatus } from "./childTopics";
+import { extractChoice } from "./choice";
+import { ChoiceCard, choiceStateOf } from "./ChoiceCard";
+import { isDispatchItem, legacyRows } from "./legacyRows";
+import { ShareDraftCard, ShareReplyBody, ShareTopicRows } from "./ShareCards";
 import type { AskMessage } from "./useAskZeno";
 
 // Everything here stays local: the image is rendered in-page and only ever goes to the clipboard or a download.
@@ -55,18 +57,16 @@ function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShor
     );
   }
   if (m.role === "subagent_report") {
-    const t = tr().ask.subagents;
-    const isCard = m.runId?.startsWith("card:");
-    const heading = isCard ? t.reportCardDone : eventKindLabel("subagents_done");
+    const t = tr().ask.topics;
     return (
       <div className="space-y-2 rounded-xl border border-border-default bg-subtle px-4 py-3">
         <div className="flex items-center gap-2 text-xs text-stone-500">
-          <span className="rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600">{heading}</span>
+          <span className="rounded-md bg-stone-100 px-2 py-0.5 text-xs font-medium leading-4 text-stone-600">{eventKindLabel("subagents_done")}</span>
         </div>
         {(m.spawns ?? []).length > 0 && (
           <div className="space-y-0.5 text-sm leading-relaxed text-stone-700">
             {(m.spawns ?? []).map((sp) => (
-              <div key={sp.proposal_id}>{sp.title}<span className="text-stone-400">{` · ${domainShort(sp.domain) ?? sp.domain} · ${sp.state ? t.state[sp.state] : t.reportPending}`}</span></div>
+              <div key={sp.dispatch_id ?? sp.proposal_id}>{sp.title}<span className="text-stone-400">{` · ${domainShort(sp.domain) ?? sp.domain} · ${sp.state ? t.state[dispatchStatus(sp.state)] : t.reportPending}`}</span></div>
             ))}
           </div>
         )}
@@ -76,13 +76,9 @@ function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShor
       </div>
     );
   }
-  if (m.role === "system_event" && (m.proposals ?? []).length > 0) {
-    return (
-      <div className="space-y-2.5">
-        {(m.proposals ?? []).map((p) => <ShareProposalCard key={p.id} proposal={p} domainShort={domainShort} />)}
-      </div>
-    );
-  }
+  const oldRows = legacyRows(m);
+  const oldTasks = <ShareTopicRows rows={oldRows} mark={tr().ask.topics.oldTask} domainShort={domainShort} />;
+  if (m.role === "system_event" && oldRows.length > 0) return oldTasks;
   if (m.role === "system_event") {
     const dom = m.eventDomain ? domainShort(m.eventDomain) : undefined;
     return (
@@ -95,23 +91,15 @@ function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShor
       </div>
     );
   }
-  const { body, choice } = extractChoice(m.content, false);
+  const { body, choices } = extractChoice(m.content, false);
+  const topics = (m.spawns ?? []).filter(isDispatchItem).map((sp) => ({ id: sp.dispatch_id, domain: sp.domain, title: sp.title, status: sp.state ? dispatchStatus(sp.state) : null }));
   const showError = Boolean(m.errorText && (m.status === "error" || !body.trim()));
   return (
     <div className="min-w-0 space-y-2.5">
-      {!!m.spawns?.length && <ShareSubagentGroup spawns={m.spawns} domainShort={domainShort} />}
+      {topics.length > 0 && <ShareTopicRows rows={topics} heading={tr().ask.topics.count(topics.length)} domainShort={domainShort} />}
       {(body.trim() || m.steers?.some((s) => s.status === "delivered")) && <ShareReplyBody body={body} steers={m.steers} />}
-      {choice && <ChoiceCard choice={choice} state={choiceStateOf(choice, replyText)} clickable={false} onPick={() => {}} />}
-      {!!m.proposals?.length && (
-        <div className="space-y-2.5">
-          {m.proposals.map((p) => <ShareProposalCard key={p.id} proposal={p} domainShort={domainShort} />)}
-        </div>
-      )}
-      {!!m.taskGroups?.length && (
-        <div className="space-y-2.5">
-          {m.taskGroups.map((v) => <ShareTaskGroupCard key={v.group.id} view={v} domainShort={domainShort} />)}
-        </div>
-      )}
+      {choices.map((c, i) => <ChoiceCard key={i} choice={c} state={choiceStateOf(choices, i, replyText)} />)}
+      {oldTasks}
       {!!m.drafts?.length && (
         <div className="space-y-2">
           {m.drafts.map((d) => <ShareDraftCard key={d.id} draft={d} domainShort={domainShort} />)}
@@ -125,13 +113,6 @@ function ShareMessage({ m, domainShort, replyText }: { m: AskMessage; domainShor
       )}
     </div>
   );
-}
-
-/** Same rule as the live thread: the first user message after a choice decides what was picked. */
-function choiceStateOf(choice: ChoiceSpec, replyText?: string): ChoiceState {
-  if (replyText === undefined) return { kind: "open" };
-  const id = chosenOptionId(replyText, choice);
-  return id ? { kind: "chosen", id } : { kind: "replied" };
 }
 
 /** `messages` must already be in thread (chronological) order. */

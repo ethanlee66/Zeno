@@ -3,7 +3,7 @@ import { Compass, Download, FileCode2, FileText, Info } from "lucide-react";
 import { fetchSettingsExport, fetchSettingsInfo } from "../../api";
 import { useT } from "../../i18n";
 import type {
-  OverviewResponse, SettingsInfoResponse, ZenoDesktopInfo,
+  OverviewStatus, SettingsInfoResponse, ZenoDesktopInfo,
   ZenoDesktopSettingsPatch, ZenoUpdateState,
 } from "../../types";
 import { errMsg, useCopyFeedback } from "../../utils/common";
@@ -33,7 +33,7 @@ function todayStamp(): string {
 }
 
 export interface GeneralDataAboutTabProps {
-  data: OverviewResponse | null;
+  data: OverviewStatus | null;
   desktopInfo: ZenoDesktopInfo | null;
   updateState: ZenoUpdateState | null;
   onPatchDesktop: (patch: ZenoDesktopSettingsPatch) => Promise<boolean>;

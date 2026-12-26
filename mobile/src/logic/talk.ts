@@ -1,6 +1,7 @@
 /** Keeps a started task in step with the computer: reads it again and again, sends to it, stops it. */
 
 import { parseQueue, type Queue } from "./chat.ts";
+import { sessionFields, taskFields, type Picked } from "./engine.ts";
 import { parseCard, str, type Card, type Json } from "./model.ts";
 import { Reloader } from "./reloader.ts";
 import type { Reply } from "./results.ts";
@@ -39,6 +40,10 @@ export interface TalkTask {
   todoId: string | null;
   prompt: string;
 }
+/** Names a session for `/api/sessions/*`: by its to-do or, without one, by itself. Never by both. */
+export const scopeOf = ({ domain, id, todoId }: Pick<TalkTask, "domain" | "id" | "todoId">): Record<string, string> =>
+  todoId ? { domain, todo_id: todoId } : { domain, proposal_id: id };
+
 /** The last message without an answer, kept while the app runs: the same text goes out with the same id. */
 export interface Unanswered {
   last: { text: string; id: string } | null;
@@ -60,6 +65,8 @@ export interface TalkState {
   detail: string;
   /** Messages the computer took from here. */
   sent: number;
+  /** Chosen for the next message, not said to the computer yet. */
+  picked: Picked;
 }
 
 /** What a task looked like when it was last open; reading goes on from there. */
@@ -67,6 +74,7 @@ export interface SeenTalk {
   reading: Reading;
   lines: Line[];
   events: SessionEvent[];
+  picked?: Picked;
 }
 
 const LIVE_MS = 2000;
@@ -85,6 +93,7 @@ export class Talk {
     notice: null,
     detail: "",
     sent: 0,
+    picked: undefined,
   };
   private readonly task: TalkTask;
   private readonly wire: TalkWire;
@@ -97,6 +106,7 @@ export class Talk {
   private closed = false;
   /** One more look after the end: the result is stored a moment later. */
   private onceMore = false;
+  private todoGone = false;
   /** The turn count when a message got no answer. */
   private doubtAt = 0;
   private wake: (() => void) | null = null;
@@ -108,7 +118,7 @@ export class Talk {
     this.unanswered = unanswered;
     if (seen) {
       this.events = seen.events;
-      this.state = { ...this.state, reading: seen.reading, lines: seen.lines };
+      this.state = { ...this.state, reading: seen.reading, lines: seen.lines, picked: seen.picked };
     }
     this.reader = new Reloader(
       () => this.fetch(),
@@ -117,8 +127,8 @@ export class Talk {
   }
 
   seen(): SeenTalk | null {
-    const { reading, lines } = this.state;
-    return reading && { reading, lines, events: this.events };
+    const { reading, lines, picked } = this.state;
+    return reading && { reading, lines, events: this.events, picked };
   }
 
   close(): void {
@@ -141,8 +151,13 @@ export class Talk {
     else void this.reader.reload();
   }
 
-  /** Sends to the task. The text comes back when the computer does not take it. */
-  async send(raw: string): Promise<void> {
+  pickModel(picked: Picked): void {
+    this.set({ picked });
+  }
+
+  /** Sends to the task. The text comes back when the computer does not take it. `now`: the card whose session
+   *  goes on; `null` when the to-do starts anew. */
+  async send(raw: string, now: Card | null, suggestion = false): Promise<void> {
     const text = raw.trim();
     if (!text || this.state.outgoing !== null || this.closed) return;
     const { last } = this.unanswered;
@@ -150,11 +165,14 @@ export class Talk {
     this.unanswered.last = { text, id };
     this.doubtAt = this.askedTurns();
     this.set({ outgoing: text, notice: null, detail: "" });
-    const reply = await this.post(text, id);
+    const { picked } = this.state;
+    const reply = await this.post(text, id, now, suggestion);
     this.set({ outgoing: null });
     const taken = reply?.body.code === "already_sent" || (reply?.status === 200 && reply.body.ok !== false);
-    if (taken) this.arrived(text);
-    else this.refused(text, reply);
+    if (taken) {
+      if (this.state.picked === picked) this.set({ picked: undefined });
+      this.arrived(text);
+    } else this.refused(text, reply);
     if (reply?.body.queue) this.set({ queue: parseQueue(reply.body.queue) });
     const card = taken ? parseCard(reply?.body.proposal) : null;
     if (card) this.tell.card(card);
@@ -176,7 +194,7 @@ export class Talk {
   /** `edit`: the text goes back into the input. */
   async removeQueued(itemId: string, edit: boolean): Promise<void> {
     const item = this.state.queue.items.find((i) => i.id === itemId);
-    const reply = await this.wire.post("/api/sessions/queue/remove", { ...this.todo(), id: itemId });
+    const reply = await this.wire.post("/api/sessions/queue/remove", { ...this.scope(), id: itemId });
     if (reply?.status === 200) this.set({ queue: parseQueue(reply.body.queue) });
     // Without an answer only the line itself tells whether the message left it.
     const known = reply?.status === 200 || (await this.loadQueue());
@@ -186,7 +204,7 @@ export class Talk {
   }
 
   async resumeQueue(): Promise<void> {
-    const reply = await this.wire.post("/api/sessions/queue/resume", this.todo(), true);
+    const reply = await this.wire.post("/api/sessions/queue/resume", this.scope(), true);
     if (reply?.status === 200) this.set({ queue: parseQueue(reply.body.queue) });
     else await this.loadQueue();
     this.refresh();
@@ -197,19 +215,27 @@ export class Talk {
     this.state = { ...this.state, ...patch };
     this.tell.show(this.state);
   }
-  private todo(): Json {
-    return { domain: this.task.domain, todo_id: this.task.todoId };
+  private scope(): Record<string, string> {
+    return scopeOf(this.todoGone ? { ...this.task, todoId: null } : this.task);
   }
 
-  private async post(message: string, sendId: string): Promise<Reply> {
-    const { domain, id, todoId } = this.task;
-    if (todoId) {
-      const body = { domain, todo_id: todoId, proposal_id: id, message };
-      const reply = await this.wire.post("/api/sessions/send", body, true, sendId);
-      // The to-do is gone, its session is not.
-      if (reply?.status !== 404) return reply;
-    }
-    return this.wire.post("/api/proposals/session/followup", { domain, id, message }, true, sendId);
+  private modelFields(now: Card | null): Json {
+    const { picked } = this.state;
+    if (this.task.todoId && !this.todoGone) return taskFields(picked, now !== null);
+    // By itself a session stays with its program.
+    return picked && picked.runnerId === now?.engine?.runnerId ? sessionFields(picked) : {};
+  }
+  private async post(message: string, sendId: string, now: Card | null, suggestion: boolean): Promise<Reply> {
+    const extra = suggestion ? { suggestion: true } : {};
+    const send = () => {
+      const body = { ...this.scope(), message, ...extra, ...this.modelFields(now) };
+      return this.wire.post("/api/sessions/send", body, true, sendId);
+    };
+    const reply = await send();
+    if (reply?.status !== 404 || !this.task.todoId || this.todoGone) return reply;
+    // The to-do is gone, its session is not.
+    this.todoGone = true;
+    return send();
   }
 
   private arrived(text: string): void {
@@ -298,10 +324,9 @@ export class Talk {
 
   /** Whether the line is known now. */
   private async loadQueue(): Promise<boolean> {
-    const { domain, todoId } = this.task;
-    if (!todoId || this.closed) return false;
-    const query = `domain=${encodeURIComponent(domain)}&todo_id=${encodeURIComponent(todoId)}`;
-    const reply = await this.wire.get(`/api/sessions/queue?${query}`);
+    if (this.closed) return false;
+    const query = Object.entries(this.scope()).map(([k, v]) => `${k}=${encodeURIComponent(v)}`);
+    const reply = await this.wire.get(`/api/sessions/queue?${query.join("&")}`);
     if (reply?.status !== 200) return false;
     this.set({ queue: parseQueue(reply.body.queue) });
     this.settleDoubt();

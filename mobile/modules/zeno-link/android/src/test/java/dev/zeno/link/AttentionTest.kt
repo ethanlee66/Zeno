@@ -28,7 +28,7 @@ class AttentionTest {
   }
 
   @Test fun `passes over what it does not understand but keeps the cursor`() {
-    for (data in listOf("", "[]", "{}", """{"seq":1,"type":"new_type","ref_id":"x"}""", """{"seq":1,"type":"resolved","ref_id":""}"""))
+    for (data in listOf("", "[]", "{}", """{"seq":1,"type":"new_type","ref_id":"x"}""", """{"seq":1,"type":"session_proposal","ref_id":"x"}""", """{"seq":1,"type":"resolved","ref_id":""}"""))
       assertEquals(data, Incoming.Unknown("e-1"), Incoming.of(SseFrame("e-1", "attention", data)))
     assertEquals(Incoming.Unknown("e-1"), Incoming.of(SseFrame("e-1", "later", "{}")))
     assertEquals(Incoming.Reset("e-9"), Incoming.of(SseFrame("e-9", "reset", """{"cursor":"e-9"}""")))
@@ -36,7 +36,7 @@ class AttentionTest {
   }
 
   @Test fun `an item settled in the same batch is not shown`() {
-    val a = alert(1, AttentionType.SESSION_PROPOSAL, "a")
+    val a = alert(1, AttentionType.CHAT_PERMISSION, "a")
     val b = alert(2, AttentionType.CHAT_PERMISSION, "b")
     val settled = Settled.of(listOf(a, b, alert(3, AttentionType.RESOLVED, "a"), alert(4, AttentionType.RESOLVED, "old")))
     assertEquals(Settled(setOf("a", "old"), listOf(b)), settled)
@@ -44,11 +44,11 @@ class AttentionTest {
 
   @Test fun `what happens to an item after it was settled is shown`() {
     val finished = alert(3, AttentionType.SESSION_FINISHED, "a")
-    assertEquals(Settled(setOf("a"), listOf(finished)), Settled.of(listOf(alert(1, AttentionType.SESSION_PROPOSAL, "a"), alert(2, AttentionType.RESOLVED, "a"), finished)))
+    assertEquals(Settled(setOf("a"), listOf(finished)), Settled.of(listOf(alert(1, AttentionType.CHAT_PERMISSION, "a"), alert(2, AttentionType.RESOLVED, "a"), finished)))
   }
 
   @Test fun `an item alerts once per batch, with its last event`() {
-    val (old, other, new) = listOf(alert(1, AttentionType.AUTO_WAITING, "a"), alert(2, AttentionType.REMINDER_DUE, "b"), alert(3, AttentionType.SESSION_FINISHED, "a"))
+    val (old, other, new) = listOf(alert(1, AttentionType.CHAT_REPLY, "a"), alert(2, AttentionType.REMINDER_DUE, "b"), alert(3, AttentionType.SESSION_FINISHED, "a"))
     assertEquals(Settled(emptySet(), listOf(other, new)), Settled.of(listOf(old, other, new, Incoming.Reset("e-4"), Incoming.Unknown("e-5"))))
   }
 }

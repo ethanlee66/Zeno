@@ -6,7 +6,6 @@ import { describe, it } from "node:test";
 import { currentLocale, parseLocale, resolveDesktopLocale, t } from "../main/i18n";
 import { readRuntimeJson } from "../main/paths";
 import { ZenoSupervisor } from "../main/supervisor";
-import { buildTrayTemplate, type TrayMenuHandlers } from "../main/tray";
 
 function withTempDir(fn: (dir: string) => void): void {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeno-i18n-"));
@@ -61,21 +60,6 @@ describe("desktop i18n", () => {
     assert.equal(t("zh-CN", "file.not_found", { path: "/a" }), "文件不存在：/a");
     assert.equal(t("en", "no.such.key"), "no.such.key");
     assert.equal(t("en", "loading.subtitle"), "Waiting for the local service (127.0.0.1:{port})");
-  });
-
-  it("builds tray menu labels in the selected locale", () => {
-    const noop = () => {};
-    const h: TrayMenuHandlers = {
-      onShowWindow: noop, onSyncAll: noop, onTriggerPrescreen: noop, onRestartFeishu: noop,
-      onToggleLaunchAtLogin: noop, onToggleReleaseOnHide: noop, onOpenLogs: noop, onOpenWorkspace: noop, onChangeDataRoot: noop, onQuit: noop,
-    };
-    const snap = { webRunning: true, webPid: 42, webLastExit: null, daemons: [] };
-    const cfg = { launchAtLogin: false, releaseWindowOnHide: true } as Parameters<typeof buildTrayTemplate>[2];
-    const labels = (loc: "en" | "zh-CN") => buildTrayTemplate(loc, snap, cfg, h, true).map((i) => i.label).filter(Boolean);
-    assert.ok(labels("en").includes("Open Zeno console") && labels("en").includes("Web console: Running (PID 42)") && labels("en").includes("Quit Zeno"));
-    assert.ok(labels("zh-CN").includes("打开 Zeno 控制台") && labels("zh-CN").includes("Web 控制台：运行中 (PID 42)"));
-    assert.ok(!labels("en").some((l) => /[一-鿿]/.test(String(l))));
-    assert.ok(labels("en").includes("Data folder…") && labels("en").includes("Reveal data folder") && labels("zh-CN").includes("数据目录…"));
   });
 
   it("supervisor daemon titles follow the locale", async () => {

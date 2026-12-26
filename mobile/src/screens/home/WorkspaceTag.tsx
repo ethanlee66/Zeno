@@ -15,7 +15,7 @@ export function WorkspaceTag({ data, id }: { data: Snapshot; id: string }): Reac
     <View style={styles.line}>
       <Dot color={w?.color ?? c.inkMuted} />
       <Txt size="small" tone="inkMuted">
-        {id === "all" ? t.group.several : (w?.label ?? id)}
+        {id === "all" ? t.home.several : (w?.label ?? id)}
       </Txt>
     </View>
   );

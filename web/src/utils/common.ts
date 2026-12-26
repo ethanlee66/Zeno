@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchAllDomainRepos, fetchDomainRepos } from "../api";
+import { fetchDomainRepos } from "../api";
 import { tr } from "../i18n";
 import type { DomainRepo } from "../types";
 
@@ -92,31 +92,8 @@ export function useDomainRepos(domain: string | undefined, provided?: DomainRepo
   return { repos, loading, error, setRepos };
 }
 
-let ALL_REPOS_CACHE: Record<string, DomainRepo[]> | null = null;
-let ALL_REPOS_INFLIGHT: Promise<Record<string, DomainRepo[]>> | null = null;
-
 /** Forget the cached lists after the repositories or source folders changed in settings. */
-export function clearDomainReposCache(): void { DOMAIN_REPOS_CACHE.clear(); ALL_REPOS_CACHE = null; }
-
-/** Repos of every domain (`/api/domains/repos?domain=all`), fetched once per page load when `enabled`. */
-export function useAllDomainRepos(enabled = true) {
-  const [byDomain, setByDomain] = useState<Record<string, DomainRepo[]>>(() => ALL_REPOS_CACHE ?? {});
-  useEffect(() => {
-    if (!enabled) return;
-    if (ALL_REPOS_CACHE) { setByDomain(ALL_REPOS_CACHE); return; }
-    let cancelled = false;
-    ALL_REPOS_INFLIGHT ??= fetchAllDomainRepos()
-      .then((res) => {
-        const map = res.by_domain ?? {};
-        for (const [d, list] of Object.entries(map)) DOMAIN_REPOS_CACHE.set(d, list);
-        return (ALL_REPOS_CACHE = map);
-      })
-      .finally(() => { ALL_REPOS_INFLIGHT = null; });
-    void ALL_REPOS_INFLIGHT.then((map) => { if (!cancelled) setByDomain(map); }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [enabled]);
-  return byDomain;
-}
+export function clearDomainReposCache(): void { DOMAIN_REPOS_CACHE.clear(); }
 
 export function stableStringify(v: unknown): string {
   if (v === null || typeof v !== "object") return JSON.stringify(v);

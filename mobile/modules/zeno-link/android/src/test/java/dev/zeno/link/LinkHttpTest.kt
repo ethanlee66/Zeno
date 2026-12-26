@@ -27,6 +27,12 @@ class LinkHttpTest {
     for (bad in everywhere + "/api/chat/attachments/s_1") assertNull(bad, LinkHttp.attachmentUrl(origin, bad, 2))
   }
 
+  @Test fun `files are uploaded as attachments`() {
+    assertEquals("$origin/api/chat/attachments/s_1?name=a.png", LinkHttp.uploadUrl(origin, "/api/chat/attachments/s_1?name=a.png").toString())
+    for (bad in listOf("", "/api/chat/attachments", "/api/chat/attachments/s_1/a", "/api/chat/ask", "https://evil.example/api/chat/attachments/s_1")) assertNull(bad, LinkHttp.uploadUrl(origin, bad))
+  }
+
+
   @Test fun `deliverables are fetched by workspace, card and number`() {
     for (good in listOf("/api/deliverables/work/p_1/0", "/api/deliverables/%E5%B7%A5%E4%BD%9C/p_1/12"))
       assertEquals("$origin$good", LinkHttp.deliverableUrl(origin, good).toString())

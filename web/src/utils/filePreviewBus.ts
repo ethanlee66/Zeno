@@ -21,13 +21,20 @@ export interface FilePreviewOpenPayload {
 
 type Listener = (payload: FilePreviewOpenPayload) => void;
 const listeners = new Set<Listener>();
+let pendingOpen: FilePreviewOpenPayload | null = null;
 
 export const filePreviewBus = {
   open(payload: FilePreviewOpenPayload) {
     if (!payload.items.length) return;
     const clamped = Math.max(0, Math.min(payload.index, payload.items.length - 1));
     const safe = { items: payload.items, index: clamped };
+    pendingOpen = safe;
     for (const fn of Array.from(listeners)) fn(safe);
+  },
+  consumePending(): FilePreviewOpenPayload | null {
+    const next = pendingOpen;
+    pendingOpen = null;
+    return next;
   },
   subscribe(fn: Listener): () => void {
     listeners.add(fn);

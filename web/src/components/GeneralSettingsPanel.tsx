@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { generalSettingsTabRequest, type GeneralSettingsTab } from "../configBus";
 import { useT } from "../i18n";
 import type {
-  OverviewResponse, ZenoDesktopInfo, ZenoDesktopSettingsPatch, ZenoUpdateState,
+  OverviewStatus, ZenoDesktopInfo, ZenoDesktopSettingsPatch, ZenoUpdateState,
 } from "../types";
 import type { ToastFn } from "../utils/useTodoActions";
 import type { NavView } from "./SidebarParts";
@@ -15,7 +15,7 @@ import { SettingsTabBar } from "./settings/SettingsTabBar";
 import { SegmentedControl } from "./ui";
 
 export interface GeneralSettingsPanelProps {
-  data: OverviewResponse | null;
+  data: OverviewStatus | null;
   defaultView: NavView;
   onDefaultViewChange: (v: NavView) => void;
   groupBy: GroupBy;
@@ -37,6 +37,12 @@ export function GeneralSettingsPanel({
 }: GeneralSettingsPanelProps) {
   const tg = useT().settings.general;
   const [tab, setTab] = useState<GeneralSettingsTab>(() => generalSettingsTabRequest.consumePending() ?? "appearance");
+  const [visited, setVisited] = useState<ReadonlySet<GeneralSettingsTab>>(() => new Set([tab]));
+  if (!visited.has(tab)) {
+    const next = new Set(visited);
+    next.add(tab);
+    setVisited(next);
+  }
   const [notificationsDirty, setNotificationsDirty] = useState(false);
   const [networkDirty, setNetworkDirty] = useState(false);
 
@@ -93,46 +99,54 @@ export function GeneralSettingsPanel({
       </SettingsTabBar>
 
       <div className={tab === "appearance" ? "" : "hidden"}>
-        <GeneralAppearanceTab
-          defaultView={defaultView}
-          onDefaultViewChange={onDefaultViewChange}
-          groupBy={groupBy}
-          onGroupByChange={onGroupByChange}
-          onResetLayout={onResetLayout}
-          onToast={onToast}
-        />
+        {visited.has("appearance") && (
+          <GeneralAppearanceTab
+            defaultView={defaultView}
+            onDefaultViewChange={onDefaultViewChange}
+            groupBy={groupBy}
+            onGroupByChange={onGroupByChange}
+            onResetLayout={onResetLayout}
+            onToast={onToast}
+          />
+        )}
       </div>
 
       <div className={tab === "notifications" ? "" : "hidden"}>
-        <GeneralNotificationsTab
-          data={data}
-          desktopInfo={desktopInfo}
-          onPatchDesktop={onPatchDesktop}
-          onReload={onReload}
-          onToast={onToast}
-          onDirtyChange={setNotificationsDirty}
-        />
+        {visited.has("notifications") && (
+          <GeneralNotificationsTab
+            data={data}
+            desktopInfo={desktopInfo}
+            onPatchDesktop={onPatchDesktop}
+            onReload={onReload}
+            onToast={onToast}
+            onDirtyChange={setNotificationsDirty}
+          />
+        )}
       </div>
 
       <div className={tab === "network" ? "" : "hidden"}>
-        <GeneralNetworkShortcutsTab
-          desktopInfo={desktopInfo}
-          onPatchDesktop={onPatchDesktop}
-          onToast={onToast}
-          onDirtyChange={setNetworkDirty}
-        />
+        {visited.has("network") && (
+          <GeneralNetworkShortcutsTab
+            desktopInfo={desktopInfo}
+            onPatchDesktop={onPatchDesktop}
+            onToast={onToast}
+            onDirtyChange={setNetworkDirty}
+          />
+        )}
       </div>
 
       <div className={tab === "data" ? "" : "hidden"}>
-        <GeneralDataAboutTab
-          data={data}
-          desktopInfo={desktopInfo}
-          updateState={updateState}
-          onPatchDesktop={onPatchDesktop}
-          onUpdateStateChange={onUpdateStateChange}
-          onReopenWelcome={onReopenWelcome}
-          onToast={onToast}
-        />
+        {visited.has("data") && (
+          <GeneralDataAboutTab
+            data={data}
+            desktopInfo={desktopInfo}
+            updateState={updateState}
+            onPatchDesktop={onPatchDesktop}
+            onUpdateStateChange={onUpdateStateChange}
+            onReopenWelcome={onReopenWelcome}
+            onToast={onToast}
+          />
+        )}
       </div>
     </div>
   );

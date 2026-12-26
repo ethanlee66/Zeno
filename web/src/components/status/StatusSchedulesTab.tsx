@@ -1,6 +1,6 @@
 import { CalendarClock } from "lucide-react";
 import { useT } from "../../i18n";
-import type { OverviewResponse, SchedulesConfig } from "../../types";
+import type { OverviewStatus, SchedulesConfig } from "../../types";
 import { formatShortTime } from "../../utils/common";
 import { SettingSection } from "../settings/SettingRow";
 import { Button, Input, Switch } from "../ui";
@@ -9,7 +9,7 @@ import { CommandOutput, type CmdOutput } from "./CommandOutput";
 export type JobKind = "reminders" | "housekeeping";
 
 export interface StatusSchedulesTabProps {
-  data: OverviewResponse;
+  data: OverviewStatus;
   schedulesDraft: SchedulesConfig;
   jobRunning: JobKind | null;
   cmdOutput: CmdOutput | null;

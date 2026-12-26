@@ -2,6 +2,8 @@
 
 > **English summary:** Unifies Zeno's two parallel conversational stacks — *Todo ADE Workbench* (`proposals.rs` + `runners/`) and *Ask Zeno* (`chat.rs` + `brain/providers.rs`) — into a single mode-less `AgentSession` runtime backed by pluggable `TaskRunner` adapters (`agy`, `codex`, `claude`, `opencode`, `external:*`, plus an embedded `fast` adapter). Eliminates the manual "Lightweight Chat vs. Repository Worktree" mode switch by mounting scoped repositories read-through by default, pre-granting a per-session worktree slot, and providing `zeno_prepare_worktree` so agents read code with zero git overhead and seamlessly check out an isolated branch to edit code and run tests within the same turn without breaking native `--resume`. The document below is in Chinese.
 
+> **部分内容已被 [zeno-dispatcher.md](zeno-dispatcher.md) 取代（2026-12-26）**：任务卡片、转任务会话与派发子任务改为子话题和「转到后台」；排队、插话与续接也适用于没有待办的会话。统一会话内核仍然有效。
+>
 > 状态：**Phase 1–4 已实现（2026-12-20）**。
 > 依据：主人 2026-12-19 四项拍板决策（§0.2）；现有实现 `backend/src/runners/`、`backend/src/proposals.rs`、`backend/src/chat.rs`、`backend/src/mcp/`、`backend/src/worktrees.rs`、`backend/src/reclaim.rs`；关联设计 [coding-runners.md](coding-runners.md)、[chat-subagents.md](chat-subagents.md)、[coding-loop.md](coding-loop.md)。
 > 本文件不含凭据或个人数据；示例均为占位。

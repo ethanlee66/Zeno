@@ -14,6 +14,8 @@ pub struct ProjectRepo {
     pub is_git: bool,
     #[serde(default)] pub default_branch: Option<String>,
     #[serde(default)] pub keywords: Vec<String>,
+    /// What it is, in one line ([`RepoEntry::about`]).
+    #[serde(default)] pub about: String,
     #[serde(default)] pub cnb_repo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub edit_mode: Option<String>,
     pub source: String,
@@ -48,7 +50,7 @@ pub struct RepoVerifyConfig {
     pub mode: Option<String>,
 }
 
-/// Owner-edited registry of local repositories: `{"version": 1, "repos": [{workspace, name, path, …}]}`.
+/// Registry of local repositories, edited by the owner and [`crate::repo_learning`]: `{"version": 1, "repos": [{workspace, name, path, …}]}`.
 pub const REPOS_FILE: &str = "config/repos.json";
 /// Its predecessor. No reader interprets it; one that was never migrated is an error ([`read_repos`]), so strict
 /// repository ownership is never silently lost.
@@ -62,6 +64,8 @@ pub struct RepoEntry {
     pub name: String,
     pub path: String,
     pub keywords: Vec<String>,
+    /// What it is, in one line: what a model picks a repository by. Written by [`crate::repo_learning`] until the owner changes it.
+    pub about: String,
     pub cnb_repo: Option<String>,
     pub edit_mode: Option<String>,
     /// Coding-loop policy as written (deserializes to [`RepoVerifyConfig`]).
@@ -88,6 +92,7 @@ pub fn entry_json(e: &RepoEntry) -> Value {
     if !e.name.is_empty() { o.insert("name".into(), json!(e.name)); }
     o.insert("path".into(), json!(e.path));
     if !e.keywords.is_empty() { o.insert("keywords".into(), json!(e.keywords)); }
+    if !e.about.is_empty() { o.insert("about".into(), json!(e.about)); }
     for (k, v) in [("cnb_repo", &e.cnb_repo), ("edit_mode", &e.edit_mode)] { if let Some(v) = v { o.insert(k.into(), json!(v)); } }
     if let Some(v) = &e.verify { o.insert("verify".into(), v.clone()); }
     for (k, v) in &e.extra { o.insert(k.clone(), v.clone()); }
@@ -116,6 +121,7 @@ pub(crate) fn fold(list: Vec<RepoEntry>) -> Vec<RepoEntry> {
         let Some(&i) = at.get(&key) else { at.insert(key, out.len()); out.push(e); continue };
         let first = &mut out[i];
         union_keywords(&mut first.keywords, e.keywords);
+        if first.about.is_empty() { first.about = e.about; }
         first.cnb_repo = first.cnb_repo.take().or(e.cnb_repo);
         first.edit_mode = first.edit_mode.take().or(e.edit_mode);
         first.verify = first.verify.take().or(e.verify);
@@ -153,9 +159,9 @@ pub fn parse_repos(doc: &Value, reg: &Domains) -> Result<Vec<RepoEntry>> {
             if !v.is_object() { return Err(format!("{at}.verify must be an object")); }
             serde_json::from_value::<RepoVerifyConfig>(v.clone()).map_err(|e| format!("{at}.verify: {e}"))?;
         }
-        let known = ["workspace", "name", "path", "keywords", "cnb_repo", "edit_mode", "verify"];
+        let known = ["workspace", "name", "path", "keywords", "about", "cnb_repo", "edit_mode", "verify"];
         out.push(RepoEntry {
-            workspace, name: text("name")?, path, keywords, cnb_repo: Some(text("cnb_repo")?).filter(|c| !c.is_empty()), edit_mode, verify,
+            workspace, name: text("name")?, path, keywords, about: text("about")?, cnb_repo: Some(text("cnb_repo")?).filter(|c| !c.is_empty()), edit_mode, verify,
             extra: o.iter().filter(|(k, _)| !known.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect(),
         });
     }
@@ -218,7 +224,7 @@ fn build_repo_entry(name: String, raw_path: &str, keywords: Vec<String>, cnb_rep
         ProjectRepo {
             name: display_name, path: canonical.to_string_lossy().into_owned(), exists, is_git,
             default_branch: is_git.then(|| detect_default_branch(&canonical)).flatten(),
-            keywords, cnb_repo, edit_mode: None, source: source.into(),
+            keywords, about: String::new(), cnb_repo, edit_mode: None, source: source.into(),
         }
 }
 
@@ -238,7 +244,7 @@ fn list_in(entries: &[RepoEntry], cols: Option<&[sources::Collector]>, dom_id: &
     let (mut repos, mut by_path): (Vec<ProjectRepo>, HashMap<String, usize>) = (vec![], HashMap::new());
     for e in entries.iter().filter(|e| e.workspace == dom_id) {
         let mut repo = build_repo_entry(e.name.clone(), &e.path, e.keywords.clone(), e.cnb_repo.clone(), "registered");
-        repo.edit_mode = e.edit_mode.clone();
+        (repo.edit_mode, repo.about) = (e.edit_mode.clone(), e.about.clone());
         by_path.insert(repo.path.clone(), repos.len());
         repos.push(repo);
     }
@@ -271,9 +277,17 @@ pub fn list_all_by_domain(root: &Path) -> Result<HashMap<String, Vec<ProjectRepo
 pub fn compact_repo_line(loc: crate::i18n::Locale, r: &ProjectRepo) -> String {
     use crate::prompts::{text, tr};
     let mut desc = vec![];
+    if !r.about.is_empty() { desc.push(r.about.clone()); }
     if let Some(c) = r.cnb_repo.as_deref().filter(|c| !c.is_empty()) { desc.push(c.to_string()); }
     if !r.keywords.is_empty() { desc.push(tr(loc, "repo.keywords", &[("keywords", &r.keywords.iter().take(6).cloned().collect::<Vec<_>>().join(" / "))])); }
     if desc.is_empty() { format!("`{}`", r.name) } else { tr(loc, "repo.line", &[("name", &r.name), ("desc", &desc.join(text(loc, "repo.sep")))]) }
+}
+
+/// `name（what it is）` for lists of names; its keywords while nobody has written that yet.
+pub fn name_with_about(loc: crate::i18n::Locale, r: &ProjectRepo) -> String {
+    let words: Vec<&str> = r.keywords.iter().map(String::as_str).filter(|k| !k.eq_ignore_ascii_case(&r.name)).take(4).collect();
+    let about = if r.about.is_empty() { words.join(" / ") } else { r.about.clone() };
+    if about.is_empty() { r.name.clone() } else { crate::prompts::tr(loc, "chat.repos.named", &[("name", &r.name), ("about", &about)]) }
 }
 
 fn find_repo<'a>(repos: &'a [ProjectRepo], hint: &str) -> Option<&'a ProjectRepo> {
@@ -337,16 +351,16 @@ pub fn is_legacy_scratch(root: &Path, dom_id: &str, hint: &str) -> bool {
     expanded == ws || (expanded.is_dir() && util::canonicalize(&expanded).ok() == util::canonicalize(&ws).ok())
 }
 
-/// Target entry of a task-session card's own directory (non-git; it may not exist before approval).
+/// Target entry of a task-session card's own directory (non-git; it may not exist before the start).
 pub fn session_repo(root: &Path, dom_id: &str, proposal_id: &str, label: &str) -> ProjectRepo {
     let dir = session_workspace_dir(root, dom_id, proposal_id);
     ProjectRepo {
         name: label.into(), path: dir.to_string_lossy().into_owned(), exists: dir.is_dir(), is_git: false,
-        default_branch: None, keywords: vec![], cnb_repo: None, edit_mode: None, source: "session".into(),
+        default_branch: None, keywords: vec![], about: String::new(), cnb_repo: None, edit_mode: None, source: "session".into(),
     }
 }
 
-/// Task-session cards: any local directory is allowed (owner approval is the gate). Registered repos are
+/// Task-session cards: any local directory is allowed (work Zeno sends off touches code only in a worktree). Registered repos are
 /// preferred for metadata (own domain first, then other domains); otherwise `hint` must be an
 /// absolute (or `~/`) path to an existing directory.
 pub fn resolve_any_repo(root: &Path, domain: &str, hint: &str) -> Result<ProjectRepo> {
@@ -397,14 +411,6 @@ pub fn registered_repo_domains(root: &Path, hint: &str) -> Result<Vec<String>> {
     let hint = hint.trim();
     if hint.is_empty() { return Ok(vec![]); }
     Ok(list_by_domain(root)?.into_iter().filter(|(_, repos)| find_repo(repos, hint).is_some()).map(|(d, _)| d).collect())
-}
-
-/// Whether `path` (compared canonically, never by name) is a repository registered to domain `domain` itself
-/// (full-auto target rule, design §15.1 #5).
-pub fn registered_in_domain(root: &Path, domain: &str, path: &str) -> bool {
-    let want = canonical_path(path);
-    !path.trim().is_empty() && list_by_domain(root).ok().into_iter().flatten()
-        .any(|(d, repos)| d == domain && repos.iter().any(|r| canonical_path(&r.path) == want))
 }
 
 /// Strict workspace that owns `path` (design lightweight-workspaces §3.1 / §3.3 出口二): canonical, component-wise
@@ -458,36 +464,6 @@ pub fn verify_config_for(root: &Path, repo_path: &str) -> Result<Option<RepoVeri
         .map(|v| serde_json::from_value(v).map_err(|e| e.to_string())).transpose()
 }
 
-pub fn match_best_repo(repos: &[ProjectRepo], text: &str) -> Option<(ProjectRepo, Vec<String>)> {
-    let hay = text.to_lowercase();
-    let mut best: Option<(usize, ProjectRepo, Vec<String>)> = None;
-    for repo in repos.iter().filter(|r| r.exists) {
-        let (mut score, mut hits): (usize, Vec<String>) = (0, vec![]);
-        let mut add = |term: &str, pts: usize, unique_only: bool| {
-            let dup = hits.iter().any(|h| h.eq_ignore_ascii_case(term));
-            if unique_only && dup { return; }
-            score += pts;
-            if !dup { hits.push(term.into()); }
-        };
-        let name_l = repo.name.to_lowercase();
-        if name_l.len() >= 2 && hay.contains(&name_l) { add(&repo.name, 10 + name_l.len().min(12), false); }
-        if let Some(cnb) = repo.cnb_repo.as_deref() {
-            let cnb_l = cnb.to_lowercase();
-            if !cnb_l.is_empty() && hay.contains(&cnb_l) { add(cnb, 15, false); }
-            else if let Some(tail) = cnb_l.rsplit('/').next().filter(|t| t.len() >= 3 && hay.contains(*t)) { add(tail, 8, true); }
-        }
-        if let Some(base) = Path::new(&repo.path).file_name().map(|n| n.to_string_lossy().into_owned()) {
-            if base.len() >= 3 && hay.contains(&base.to_lowercase()) { add(&base, 8, true); }
-        }
-        for kw in &repo.keywords {
-            let kw_l = kw.trim().to_lowercase();
-            if kw_l.len() >= 2 && hay.contains(&kw_l) { add(kw, 4 + kw_l.chars().count().min(6), false); }
-        }
-        if score > 0 && best.as_ref().is_none_or(|(b, _, _)| score > *b) { best = Some((score, repo.clone(), hits)); }
-    }
-    best.map(|(_, r, h)| (r, h))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,8 +487,6 @@ mod tests {
         assert_eq!(work_repos[0].default_branch.as_deref(), Some("origin/main"));
         assert_eq!(resolve_allowed_repo(root, "work", "work-api").unwrap().name, "work-api");
         assert!(resolve_allowed_repo(root, "work", &repo_b.to_string_lossy()).is_err() && resolve_allowed_repo(root, "work", "side-web").is_err());
-        let (matched, hits) = match_best_repo(&work_repos, "排查 gateway 计费接口超时问题").unwrap();
-        assert!(matched.name == "work-api" && hits.iter().any(|h| h == "gateway"));
     }
 
     #[test]

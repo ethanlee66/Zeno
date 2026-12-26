@@ -3,19 +3,31 @@ import { StyleSheet, View } from "react-native";
 import { useNow } from "../../hooks";
 import { t } from "../../i18n";
 import { Icon, Spinner } from "../../Icons";
-import { isPending, mentionsRelease, type Card as TaskCard, type Snapshot } from "../../logic/model.ts";
+import type { Card as TaskCard, Snapshot } from "../../logic/model.ts";
 import { animateLayout } from "../../motion";
 import { useTheme } from "../../theme";
 import { Card, Dot, Press, Section, Txt, styles } from "../../ui";
 import { WorkspaceTag } from "../Home";
 
-export function StateLine({ text, tone, small }: { text: string; tone: "live" | "danger" | "plain"; small?: boolean }): ReactNode {
+export type StateTone = "live" | "done" | "amber" | "danger" | "plain";
+
+export function StateLine({ text, tone, small }: { text: string; tone: StateTone; small?: boolean }): ReactNode {
   const c = useTheme();
-  let ink: "danger" | "inkMuted" | "ink" = small ? "inkMuted" : "ink";
-  if (tone === "danger") ink = "danger";
+  let ink: "danger" | "amber" | "live" | "inkMuted" | "ink" = small ? "inkMuted" : "ink";
+  let dot: string = c.inkMuted;
+  if (tone === "danger") {
+    ink = "danger";
+    dot = c.danger;
+  } else if (tone === "amber") {
+    ink = "amber";
+    dot = c.amberDot;
+  } else if (tone === "done") {
+    ink = small ? "live" : "ink";
+    dot = c.live;
+  }
   return (
     <View style={[styles.line, small ? local.small : styles.inset]}>
-      {tone === "live" ? <Spinner size={small ? 12 : undefined} /> : <Dot size={small ? 6 : 8} color={tone === "danger" ? c.danger : c.inkMuted} />}
+      {tone === "live" ? <Spinner size={small ? 12 : undefined} /> : <Dot size={small ? 6 : 8} color={dot} />}
       <Txt
         size={small ? "small" : "body"}
         medium={!small}
@@ -38,9 +50,8 @@ export function TaskTitle({ card, data }: { card: TaskCard; data: Snapshot }): R
       </Txt>
       <View style={styles.wrap}>
         <WorkspaceTag data={data} id={card.domain} />
-        {card.inferred && (
+        {card.inferred && data.workspaces.length >= 2 && (
           <Txt size="small" tone="amber">
-            {data.workspaces.length < 2 ? `${card.domain} · ` : ""}
             {t.task.inferred}
           </Txt>
         )}
@@ -52,14 +63,14 @@ export function TaskTitle({ card, data }: { card: TaskCard; data: Snapshot }): R
   );
 }
 
-/** What approving does: where the task works and what it may touch. */
+/** Where the task works and what it may touch. */
 export function Effect({ card }: { card: TaskCard }): ReactNode {
   const c = useTheme();
   const direct = card.target === "folder";
   const branch = card.target === "copy" && card.branch ? `\n${t.task.branch} ${card.branch}` : "";
   const place = card.target === "own" ? null : `${card.repoPath || card.repoName}${branch}`;
   const line = (
-    icon: "copy" | "folder" | "plan" | "warn",
+    icon: "copy" | "folder" | "plan",
     text: ReactNode,
     sub: string | null,
     amber: boolean,
@@ -92,7 +103,6 @@ export function Effect({ card }: { card: TaskCard }): ReactNode {
     <Card>
       {line(card.target === "copy" ? "copy" : "folder", t.task.target[card.target], place, direct, false)}
       {card.planFirst && line("plan", t.task.planFirst, null, false, true)}
-      {isPending(card) && mentionsRelease(card) && line("warn", t.task.release, null, true, true)}
     </Card>
   );
 }
@@ -152,7 +162,7 @@ export function Files({ card, data }: { card: TaskCard; data: Snapshot }): React
 export function More({ card }: { card: TaskCard }): ReactNode {
   const c = useTheme();
   const [open, setOpen] = useState(false);
-  const reasons = [card.reason, card.autoNote, card.inferred ? card.domainReason : ""].filter(Boolean);
+  const reasons = [card.reason, card.inferred ? card.domainReason : ""].filter(Boolean);
   return (
     <View style={[local.more, { borderTopColor: c.line }]}>
       <Press

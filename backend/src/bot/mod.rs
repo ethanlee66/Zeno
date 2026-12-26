@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex};
 
 pub const DEFAULT_PUSH_EVENTS: &[&str] = &[
-    "due_soon_15m", "session_proposal", "session_finished", "evolution_proposal", "inbound_hook",
+    "due_soon_15m", "session_finished", "evolution_proposal", "inbound_hook",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -144,15 +144,6 @@ pub(crate) fn domain_label(root: &Path, domain: &str) -> String {
         .unwrap_or_else(|| domain.to_string())
 }
 
-/// Label of a task group: its domain's, or the labels of every domain a cross-domain group spans.
-pub(crate) fn group_label(root: &Path, group: &crate::task_groups::TaskGroup) -> String {
-    if let Some(d) = group.single_domain() { return domain_label(root, d); }
-    let mut doms: Vec<&str> = group.card_domains.values().map(String::as_str).collect();
-    doms.sort_unstable();
-    doms.dedup();
-    doms.into_iter().map(|d| domain_label(root, d)).collect::<Vec<_>>().join(" / ")
-}
-
 /// Shared outbound push gate: event enabled, no profile conflict, domain allowed, send card.
 fn push_event(root: &Path, event: &str, domain: Option<&str>, idem: Option<&str>, label: &str, build_card: impl FnOnce() -> Value) {
     let cfg = load_config(root);
@@ -187,32 +178,9 @@ pub fn push_reminder(root: &Path, domain: &str, todo_id: &str, kind: &str, messa
         });
     }
 }
-pub fn push_session_proposal(root: &Path, proposal: &ActionProposal, label: &str) {
-    attention::emit(root, Event::new("session_proposal", &proposal.domain, &proposal.id));
-    push_event(root, "session_proposal", Some(&proposal.domain), Some(&hash_idem("sesp", &proposal.id)), "task proposal push", || cards::session_proposal_card(crate::runtime::locale(root), proposal, label, None));
-}
 pub fn push_session_finished(root: &Path, proposal: &ActionProposal, label: &str, status_label: &str, summary: &str) {
     attention::emit(root, Event::new("session_finished", &proposal.domain, &proposal.id));
     push_event(root, "session_finished", Some(&proposal.domain), Some(&hash_idem("sesf", &proposal.id)), "task finish push", || cards::session_finished_card(crate::runtime::locale(root), proposal, label, status_label, summary));
-}
-/// Full-auto start (design task-sessions.md §15.2 step 5): one card per auto start with a 「停止」 button; shares the
-/// `session_proposal` push switch and the domain gate.
-pub fn push_auto_started(root: &Path, proposal: &ActionProposal, label: &str) {
-    push_event(root, "session_proposal", Some(&proposal.domain), Some(&hash_idem("sesa", &proposal.id)), "auto start push", || cards::auto_started_card(crate::runtime::locale(root), proposal, label, None));
-}
-/// A queued full-auto card held for its attachments (design task-sessions.md §15.4): one push per hold.
-pub fn push_auto_waiting(root: &Path, proposal: &ActionProposal, label: &str, text: &str) {
-    attention::emit(root, Event::new("auto_waiting", &proposal.domain, &proposal.id));
-    let since = proposal.waiting_inputs.as_ref().map(|w| w.since.as_str()).unwrap_or("");
-    push_event(root, "session_proposal", Some(&proposal.domain), Some(&hash_idem("sesw", &format!("{}|{since}", proposal.id))), "auto waiting push", || cards::auto_waiting_card(crate::runtime::locale(root), proposal, label, text));
-}
-/// Task-group summary card (design §13.2 step 6); shares the `session_finished` push switch and the domain gate. A
-/// cross-domain group (§14) is multi-domain content: skipped while the bot is restricted to one domain.
-pub fn push_task_group_done(root: &Path, group: &crate::task_groups::TaskGroup, summary: &str) {
-    attention::emit(root, Event::new("task_group_done", group.single_domain().unwrap_or(&group.domain), &group.id));
-    push_event(root, "session_finished", group.single_domain(), Some(&hash_idem("tgd", &group.id)), "task group push", || {
-        cards::task_group_card(crate::runtime::locale(root), group, &group_label(root, group), &[], Some(summary))
-    });
 }
 pub fn push_evolution_proposal(root: &Path, proposal: &crate::evolution::EvolutionProposal) {
     push_event(root, "evolution_proposal", Some(&proposal.scope), Some(&hash_idem("evo", &proposal.id)), "evolution proposal push", || cards::evolution_proposal_card(crate::runtime::locale(root), proposal, None));
@@ -291,7 +259,7 @@ mod tests {
 
     pub(crate) fn sample_session(domain: &str, id: &str) -> ActionProposal {
         ActionProposal {
-            id: id.into(), kind: crate::proposals::KIND_TASK_SESSION.into(), domain: domain.into(), status: "pending_approval".into(), content_hash: "h".into(), created_by: "test".into(),
+            id: id.into(), kind: crate::proposals::KIND_TASK_SESSION.into(), domain: domain.into(), status: "executed".into(), content_hash: "h".into(), created_by: "test".into(),
             payload: crate::proposals::SessionProposalPayload { repo_name: "demo".into(), repo_path: "/tmp/demo".into(), title: format!("{domain} task"), prompt: "p".into(), ..Default::default() },
             ..Default::default()
         }
@@ -319,12 +287,12 @@ mod tests {
         let (ok, saved) = save_config_api(root.path(), &json!({"enabled": true, "provider": "feishu", "feishu": {"profile": "personal_bot", "owner_open_id": "ou_test_owner", "allow_all_domains": true}})).unwrap();
         assert_eq!((ok, saved["ready"].as_bool()), (200, Some(true)));
         let reloaded = load_config(root.path());
-        assert!(reloaded.pushes("session_proposal") && reloaded.pushes("due_soon_15m") && !reloaded.pushes("morning_brief"));
+        assert!(reloaded.pushes("session_finished") && reloaded.pushes("due_soon_15m") && !reloaded.pushes("morning_brief"));
         // Push events of removed features in an older bot.json are ignored, not an error.
         util::write_json(&root.path().join("config/bot.json"), &json!({"enabled": true, "feishu": {"profile": "personal_bot", "owner_open_id": "ou_test_owner",
-            "push_events": ["morning_brief", "weekly_review", "session_proposal"]}})).unwrap();
+            "push_events": ["morning_brief", "session_proposal", "session_finished"]}})).unwrap();
         let legacy = load_config(root.path());
-        assert!(legacy.is_ready() && legacy.pushes("session_proposal") && !legacy.pushes("due_soon_15m"));
+        assert!(legacy.is_ready() && legacy.pushes("session_finished") && !legacy.pushes("due_soon_15m"));
         assert_eq!(get_config_api(root.path()).unwrap().1["available_push_events"], json!(DEFAULT_PUSH_EVENTS));
     }
 
@@ -369,7 +337,6 @@ mod tests {
             for (d, id, msg, k) in [("personal", "t1", "personal reminder", "k1"), ("work", "t2", "work reminder", "k2")] {
                 push_reminder(p, d, id, "soon_15m", msg, k);
                 let card = sample_session(d, &format!("prop_{id}"));
-                push_session_proposal(p, &card, d);
                 push_session_finished(p, &card, d, "完成", "s");
                 push_hook_event(p, d, &format!("hook {d}"), "b", k);
             }
@@ -379,7 +346,7 @@ mod tests {
         let r = root.path();
         let sent = with_outbox(|| fire_all(r));
         let all = serde_json::to_string(&sent).unwrap();
-        assert_eq!(sent.len(), 5, "{all}");
+        assert_eq!(sent.len(), 4, "{all}");
         for denied in ["personal reminder", "personal task", "global memo", "personal memo", "hook personal"] { assert!(!all.contains(denied)); }
         for allowed in ["work reminder", "work task", "work memo", "hook work"] { assert!(all.contains(allowed)); }
         let ghost = restricted_root("ghost");

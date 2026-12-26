@@ -4,7 +4,7 @@ import { fetchRunnerModels } from "../api";
 import { useT } from "../i18n";
 import type { RunnerModelEntry, RunnerModelOptionDesc, RunnerModelsResponse, RunnerProviderOption, TaskType } from "../types";
 import { EffortGlyph } from "./ask/EffortGlyph";
-import { formatModelDisplay, getEffortDisplay, ProviderIcon } from "./ask/engineDisplay";
+import { formatModelDisplay, getEffortDisplay, lowerAgyEffort, ProviderIcon } from "./ask/engineDisplay";
 import { FollowDefaultRow, ModelPickerPopover, type ModelPickerRow, type ModelPickerTab } from "./ModelPickerPopover";
 import { Input, PopoverTrigger, Tooltip } from "./ui";
 
@@ -21,7 +21,6 @@ export function loadRunnerModelsCached(): Promise<RunnerModelsResponse> {
   }
   return RUNNER_MODELS_INFLIGHT;
 }
-export const cachedRunnerModels = () => RUNNER_MODELS_CACHE;
 /** Subscribe to cache invalidation so mounted cards refresh runner defaults (models, permission mode) immediately. */
 export function subscribeRunnerModelsInvalidated(fn: () => void): () => void {
   INVALIDATE_LISTENERS.add(fn);
@@ -49,6 +48,9 @@ export const toRunnerSelection = (provider: string, model: string, options?: Rec
 /** Effort option while no listed model is picked (CLI default, typed id): the provider's own, else its first model's. */
 export const modellessOption = (p: RunnerProviderOption | null | undefined): RunnerModelOptionDesc | null =>
   p?.default_option ?? p?.models.find((m) => m.option)?.option ?? null;
+/** Effort a saved one runs at; agy's provider id is its runner id, which the active runner's own list leaves out. */
+const runsAt = (p: RunnerProviderOption | null, effort: string, option: RunnerModelOptionDesc | null | undefined) =>
+  lowerAgyEffort(p?.runner_id ?? p?.id, effort, option?.values ?? []);
 /** "Follow default": nothing picked. */
 export const isEmptySelection = (s: RunnerModelSelection) => !s.runnerId && !s.provider && !s.model;
 /** Selection of a configured default: the option its model entry names, else the first one. */
@@ -155,11 +157,12 @@ export function RunnerModelPicker({
   const modelOptVal = effectiveOpt?.default && effectiveOpt.values.includes(effectiveOpt.default) ? effectiveOpt.default : "";
   const defaultOpt = defaultMod?.option;
   const defaultOptVal = def && defaultOpt
-    ? [def.optionValue, defaultOpt.default ?? ""].find((v) => v && defaultOpt.values.includes(v)) ?? ""
+    ? [runsAt(defaultProv, def.optionValue, defaultOpt), defaultOpt.default ?? ""].find((v) => v && defaultOpt.values.includes(v)) ?? ""
     : "";
   const fallbackOptVal = isFollowingDefault ? defaultOptVal : modelOptVal;
-  const hasExplicitEffort = !isFollowingDefault && Boolean(value.optionValue && effectiveOpt?.values.includes(value.optionValue));
-  const displayEffortVal = hasExplicitEffort ? value.optionValue : fallbackOptVal;
+  const explicitEffort = runsAt(effectiveProv, value.optionValue, effectiveOpt);
+  const hasExplicitEffort = !isFollowingDefault && Boolean(explicitEffort && effectiveOpt?.values.includes(explicitEffort));
+  const displayEffortVal = hasExplicitEffort ? explicitEffort : fallbackOptVal;
 
   const tabs = useMemo<ModelPickerTab[]>(() =>
     providers.map((p) => {
@@ -219,16 +222,17 @@ export function RunnerModelPicker({
       && (!provider.runner_id || provider.runner_id === value.runnerId)
       && model.id === value.model;
     const nextOpt = model.option ?? null;
+    const kept = runsAt(provider, value.optionValue, nextOpt);
     const keep = !isFollowingDefault
       && provider.id === value.provider
-      && Boolean(value.optionValue && nextOpt?.values.includes(value.optionValue));
+      && Boolean(kept && nextOpt?.values.includes(kept));
     setCustomMode(false);
     onChange({
       ...(multiRunner && provider.runner_id ? { runnerId: provider.runner_id } : {}),
       provider: provider.id,
       model: model.id,
       optionId: nextOpt?.id ?? "",
-      optionValue: keep ? value.optionValue : "",
+      optionValue: keep ? kept : "",
     });
     if (closeAfter || same || !(nextOpt && nextOpt.values.length > 0)) setOpen(false);
   }, [isFollowingDefault, value.provider, value.runnerId, value.model, value.optionValue, multiRunner, onChange]);

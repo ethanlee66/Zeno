@@ -55,6 +55,10 @@ export function stageResources(opts = {}) {
   const outWeb = path.join(stageDir, "web", "dist");
   fs.mkdirSync(outBin, { recursive: true });
   fs.copyFileSync(workerPath, path.join(outBin, "zeno-pi-worker.mjs"));
+  const workerChunks = path.join(path.dirname(workerPath), "chunks");
+  if (fs.existsSync(workerChunks)) {
+    fs.cpSync(workerChunks, path.join(outBin, "chunks"), { recursive: true });
+  }
   fs.mkdirSync(path.dirname(outWeb), { recursive: true });
 
   const stagedBins = [];

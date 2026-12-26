@@ -68,12 +68,11 @@ export function isEditableTarget(el: EventTarget | null): boolean {
   return Boolean(role && EDITABLE_ROLES.has(role));
 }
 
+export const OVERLAY_SELECTOR =
+  '[data-zeno-popover], [data-radix-popper-content-wrapper], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="listbox"], [role="menu"]';
+
 export function hasOpenOverlay(): boolean {
-  return Boolean(
-    document.querySelector(
-      '[data-zeno-popover], [data-radix-popper-content-wrapper], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="listbox"], [role="menu"]',
-    ),
-  );
+  return Boolean(document.querySelector(OVERLAY_SELECTOR));
 }
 
 export function hasTextSelection(): boolean {

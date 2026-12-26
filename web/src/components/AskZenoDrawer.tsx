@@ -11,6 +11,7 @@ export type { AskZenoTarget } from "./ask/useAskZeno";
 export interface AskZenoDrawerProps {
   open: boolean; onClose: () => void; onExpandToPage?: () => void; domainScope?: DomainScope;
   controller: AskZenoController; onToast: ToastFn; onOpenMessage: (domain: DomainId, id: string) => void; onTodoChanged?: () => void;
+  onOpenTodo?: (domain: DomainId, todoId: string) => void;
 }
 
 export function AskZenoDrawer({ open, onClose, controller, ...rest }: AskZenoDrawerProps) {

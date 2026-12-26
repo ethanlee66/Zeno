@@ -524,7 +524,7 @@ async function main() {
 
     // 6. Overview & todos across demo domains
     const ovRes = await fetchJson(baseUrl, "/api/overview");
-    assert(ovRes.status === 200 && ovRes.json.demo === true, `GET /api/overview failed: HTTP ${ovRes.status}`);
+    assert(ovRes.status === 200, `GET /api/overview failed: HTTP ${ovRes.status}`);
     assert(ovRes.json.todos && typeof ovRes.json.todos === "object", "GET /api/overview missing todos map");
     let totalTodos = 0;
     for (const expected of ["work", "side", "personal"]) {
@@ -533,8 +533,10 @@ async function main() {
       totalTodos += list.length;
     }
     assert(ovRes.json.todo_versions && typeof ovRes.json.todo_versions === "object", "GET /api/overview missing todo_versions");
-    assert(Array.isArray(ovRes.json.daemons), "GET /api/overview missing daemons array");
-    record("GET /api/overview", `total_todos=${totalTodos}, daemons=${ovRes.json.daemons.length}`);
+    const ovStatus = await fetchJson(baseUrl, "/api/overview/status");
+    assert(ovStatus.status === 200 && ovStatus.json.demo === true, `GET /api/overview/status failed: HTTP ${ovStatus.status}`);
+    assert(Array.isArray(ovStatus.json.daemons), "GET /api/overview/status missing daemons array");
+    record("GET /api/overview", `total_todos=${totalTodos}, daemons=${ovStatus.json.daemons.length}`);
 
     // 7. Additional core read-only endpoints (proposals, chat, schedules)
     const propRes = await fetchJson(baseUrl, "/api/proposals");

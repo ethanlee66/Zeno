@@ -1,5 +1,5 @@
 //! Raw-layer evidence reader (L1). Resolves a stable source id to its domain, code-decided direction, time and
-//! redacted text, straight from the raw files: WeChat `processed-*.jsonl` (`wx3:` / `wx4:`), per-domain Feishu JSONL (`om_`),
+//! redacted text, straight from the raw data: WeChat `processed-*.jsonl` (`wx3:` / `wx4:`), per-domain Feishu JSONL (`om_`),
 //! per-account mail snapshots `<inbox>/mail/<account>/latest.json` (`mail:`; subject + snippet only, always untrusted),
 //! Ask Zeno user turns (`chat:<session>:<turn>`), owner decisions (`dec:<date>:<key>`) and task-session cards
 //! (`task:<domain>:<proposal_id>`: the card + its verification record, domain-scoped). Direction is never taken
@@ -9,28 +9,26 @@
 //! owner's own feedback typed in the console (reject reason, dismiss / send-back notes); otherwise its text is the
 //! QA findings (failed gates, hard fails; legacy reviewer findings) and it is inbound. What the owner typed into a Todo /
 //! task session is `sess:<session>:<turn>` (owner); it only feeds the habits pass ([`session_turns`]) and is never part of
-//! [`for_domain_since`]: such messages steer an agent and are no facts. Depends only on util / config /
-//! the domain registry (proposal and verification files are read as raw JSON); never reads memory files.
-use crate::{config::Domains, todos::Todos, util::{self, Result}};
+//! [`for_domain_since`]: such messages steer an agent and are no facts. Depends only on util / config / the domain
+//! registry and the conversation store (proposal and verification files are read as raw JSON); never reads memory files.
+use crate::{chat::{ChatRecord, MAIN_SESSION_ID}, config::Domains, events, runners::managed_cli::ManagedSessionMeta, session_store, todos::Todos, util::{self, Result}};
 use chrono::NaiveDate;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::{HashMap, HashSet}, fs, hash::{DefaultHasher, Hash, Hasher}, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::SystemTime};
+use std::{borrow::Cow, collections::{HashMap, HashSet}, fs, hash::{DefaultHasher, Hash, Hasher}, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::SystemTime};
+
+/// Chat channels the owner types into.
+const OWNER_CHANNELS: &[&str] = &["desktop", "feishu_bot"];
 
 const WECHAT_DIR: &str = "inbox/wechat";
-const CHAT_DIR: &str = "state/chat_sessions";
-const MAIN_ARCHIVE_DIR: &str = "state/chat";
 const PENDING_DIR: &str = "state/chat_pending";
 const DECISIONS: &str = "state/decisions.json";
 const PROPOSALS_DIR: &str = "state/proposals";
 const VERIFICATIONS_DIR: &str = "state/verifications";
 /// `proposals::KIND_TASK_SESSION` (not imported: this module sits below proposals).
 const TASK_CARD_KIND: &str = "task_session";
-/// `chat::MAIN_SESSION_ID` / `chat::OWNER_TEXT_CHANNELS` (not imported: this module sits below chat).
-const MAIN_SESSION: &str = "main";
-const OWNER_CHANNELS: &[&str] = &["desktop", "feishu_bot"];
-/// `runners::managed_cli::SESSIONS_DIR` / `next_input::VIA_OWNER` (not imported: this module sits below runners).
-const RUNNER_SESSIONS_DIR: &str = "state/runner_sessions";
+const HOOK_CHANNEL: &str = "inbound_hook";
+/// `next_input::VIA_OWNER` (not imported: this module sits below runners).
 const VIA_OWNER: &str = "owner";
 /// End of the agent's reply kept as context of the owner's answer: conclusions and questions sit there.
 const BEFORE_MAX_CHARS: usize = 400;
@@ -69,6 +67,11 @@ fn registry(root: &Path) -> Option<Domains> { Todos::new(root).registry().ok() }
 fn row_direction(row: &Value) -> Direction { if row["direction"] == "out" { Direction::Owner } else { Direction::Inbound } }
 fn day_of(stem: &str) -> Option<NaiveDate> { NaiveDate::parse_from_str(stem, "%Y-%m-%d").ok() }
 
+/// These readers have no way to report an error, and a failed read must not pass for "nothing there" unnoticed.
+fn logged<T>(root: &Path, res: Result<T>) -> Option<T> {
+    res.map_err(|e| events::log_error(root, &format!("evidence: conversation store not readable: {}", events::redact(&e, 200)))).ok()
+}
+
 /// Stable turn id of an Ask Zeno user message: hash of the stored (redacted) content, so it is known before the
 /// turn is persisted and survives session trimming.
 pub fn chat_turn_id(content: &str) -> String { util::sha256(content.trim(), 8) }
@@ -86,7 +89,7 @@ pub fn resolve(root: &Path, id: &str) -> Option<Evidence> {
         Source::Mail => reg.domains.iter().find_map(|d| mail_rows(root, &d.inbox).into_iter().find(|row| row["id"] == id).map(|row| mail_evidence(&d.id, &row))),
         Source::Chat => {
             let (session, _) = id.strip_prefix("chat:")?.rsplit_once(':')?;
-            chat_user_turns(root, &reg, session).into_iter().find(|e| e.id == id)
+            chat_user_turns(root, &reg, session, None).into_iter().find(|e| e.id == id)
         }
         Source::Decision => {
             let rest = id.strip_prefix("dec:")?;
@@ -96,7 +99,9 @@ pub fn resolve(root: &Path, id: &str) -> Option<Evidence> {
         Source::Task => task_evidence(root, &reg, id),
         Source::Session => {
             let (session, _) = id.strip_prefix("sess:")?.rsplit_once(':')?;
-            owner_session_turns(root, &reg, session).into_iter().map(|t| t.evidence).find(|e| e.id == id)
+            if !util::valid_store_id(session) { return None; }
+            let meta = logged(root, session_store::runner::meta(root, session))??;
+            owner_session_turns(root, &reg, &meta).into_iter().map(|t| t.evidence).find(|e| e.id == id)
         }
     }
 }
@@ -151,14 +156,15 @@ pub fn chat_neighbours(root: &Path, id: &str, window_secs: i64) -> Option<ChatNe
     let at = row_secs(&src, time_key)?;
     let (chat_key, chat) = chat_keys.iter().map(|k| (*k, util::s(&src[*k]).trim().to_string())).find(|(_, v)| !v.is_empty())?;
     let day = |secs: i64| chrono::DateTime::from_timestamp(secs, 0).map(|d| d.date_naive());
-    // Files are named by the day a row was written, never before the message itself (one day of slack for clocks).
+    // Files are named by the day a row was written, never before the message itself (one day of slack for clocks) but
+    // possibly long after it (a computer that was off), so there is no upper bound.
     let since = day(at - window_secs - 86_400)?;
     let candidates: Vec<Value> = match source {
         Source::Wechat => jsonl_files(&root.join(WECHAT_DIR), "processed-", Some(since)).into_iter()
-            .flat_map(|p| util::jsonl(&p)).filter(|r| reg.message_domain(util::s(&r["domain"]).trim()).as_deref() == Some(domain.as_str())).collect(),
+            .flat_map(|p| rows_mentioning(&p, &chat)).filter(|r| reg.message_domain(util::s(&r["domain"]).trim()).as_deref() == Some(domain.as_str())).collect(),
         _ => {
             let inbox = &reg.domains.iter().find(|d| d.id == domain)?.inbox;
-            jsonl_files(&root.join(inbox).join("feishu"), "", Some(since)).into_iter().flat_map(|p| util::jsonl(&p)).collect()
+            jsonl_files(&root.join(inbox).join("feishu"), "", Some(since)).into_iter().flat_map(|p| rows_mentioning(&p, &chat)).collect()
         }
     };
     let mut seen: HashSet<String> = HashSet::from([id.to_string()]);
@@ -170,8 +176,6 @@ pub fn chat_neighbours(root: &Path, id: &str, window_secs: i64) -> Option<ChatNe
     }).collect();
     Some(ChatNeighbours { domain, at, source_row: src, rows })
 }
-
-pub fn task_evidence_id(domain: &str, proposal_id: &str) -> String { format!("task:{domain}:{proposal_id}") }
 
 /// `task:<domain>:<proposal_id>`: a task-session card stored under exactly that canonical domain (aliases and
 /// cross-domain ids never resolve). Text = the owner's console feedback (reject reason, dismiss / send-back notes;
@@ -225,35 +229,31 @@ pub struct SessionTurn {
 /// What the owner typed into one session. Clicked suggestions and Zeno's own messages (`via`) teach nothing. Messages
 /// older than `via` count only in sessions the owner started by typing (`initial_user_text`), and Ask Zeno slots never
 /// do: their turns are `chat:` evidence. Old messages without `turn` are numbered by their position.
-fn owner_session_turns(root: &Path, reg: &Domains, session: &str) -> Vec<SessionTurn> {
-    if !util::valid_store_id(session) { return vec![]; }
-    let dir = root.join(RUNNER_SESSIONS_DIR).join(session);
-    let meta = util::read_json(&dir.join("meta.json"));
-    let is_chat = session.starts_with("chat-") || meta["actor_mode"] == "chat" || meta["chat_session_id"].is_string();
-    if is_chat || meta["session_id"] != session { return vec![]; }
-    let Some(domain) = reg.resolve(&util::s(&meta["domain"])) else { return vec![] };
-    let typed_start = !util::s(&meta["initial_user_text"]).trim().is_empty();
-    let turn_starts = std::cell::LazyCell::new(|| -> HashMap<u64, String> {
-        util::jsonl(&dir.join("events.jsonl")).iter().filter(|e| e["kind"] == "turn_start")
-            .filter_map(|e| Some((e["turn"].as_u64()?, util::s(&e["ts"])))).filter(|(_, ts)| !ts.is_empty()).collect()
+fn owner_session_turns(root: &Path, reg: &Domains, meta: &ManagedSessionMeta) -> Vec<SessionTurn> {
+    let session = meta.session_id.as_str();
+    if !util::valid_store_id(session) || meta.is_chat() { return vec![]; }
+    let Some(domain) = reg.resolve(meta.domain.as_deref().unwrap_or("")) else { return vec![] };
+    let typed_start = meta.initial_user_text.as_deref().is_some_and(|t| !t.trim().is_empty());
+    let turn_starts = std::cell::LazyCell::new(|| -> HashMap<u32, String> {
+        logged(root, session_store::runner::turn_starts(root, session)).unwrap_or_default().into_iter().filter(|(_, ts)| !ts.is_empty()).collect()
     });
     let (mut out, mut before, mut position) = (Vec::<SessionTurn>::new(), String::new(), 0);
-    for m in util::jsonl(&dir.join("messages.jsonl")) {
-        if m["role"] == "assistant" { before = util::s(&m["text"]); }
-        if m["role"] != "user" { continue; }
+    for m in logged(root, session_store::runner::messages(root, session, None)).unwrap_or_default() {
+        if m.role == "assistant" { before = m.text; continue; }
+        if m.role != "user" { continue; }
         position += 1;
-        let (said, text) = (std::mem::take(&mut before), util::s(&m["text"]));
-        let typed = m["via"].as_str().map_or(typed_start, |v| v == VIA_OWNER);
-        let turn = m["turn"].as_u64().unwrap_or(position);
-        if !typed || text.trim().is_empty() || out.iter().any(|t| t.turn == turn) { continue; }
-        let ts = util::first_str(&m, &["at"]).map(str::to_string).or_else(|| turn_starts.get(&turn).cloned()).unwrap_or_else(|| util::s(&meta["started_at"]));
+        let said = std::mem::take(&mut before);
+        let typed = m.via.as_deref().map_or(typed_start, |v| v == VIA_OWNER);
+        let turn = m.turn.unwrap_or(position);
+        if !typed || m.text.trim().is_empty() || out.iter().any(|t| t.turn == u64::from(turn)) { continue; }
+        let ts = m.at.filter(|at| !at.trim().is_empty()).or_else(|| turn_starts.get(&turn).cloned()).unwrap_or_else(|| meta.started_at.clone());
         // Redacted before the cut, so a secret split by it cannot slip through.
         let said = util::redact_secret_patterns(said.trim());
         let skip = said.chars().count().saturating_sub(BEFORE_MAX_CHARS);
         out.push(SessionTurn {
-            session: session.into(), turn, started: util::s(&meta["started_at"]),
+            session: session.into(), turn: turn.into(), started: meta.started_at.clone(),
             evidence: Evidence {
-                id: format!("sess:{session}:{turn}"), source: Source::Session, domain: domain.clone(), direction: Direction::Owner, ts, text: redacted(&text),
+                id: format!("sess:{session}:{turn}"), source: Source::Session, domain: domain.clone(), direction: Direction::Owner, ts, text: redacted(&m.text),
             },
             before: if skip == 0 { said } else { format!("…{}", said.chars().skip(skip).collect::<String>()) },
         });
@@ -261,12 +261,19 @@ fn owner_session_turns(root: &Path, reg: &Domains, session: &str) -> Vec<Session
     out
 }
 
+/// The stored conversations can be read. The collectors below only log when they cannot, so whoever moves a cursor past
+/// what they returned asks first: otherwise the unread turns would never be looked at again.
+pub fn conversations_readable(root: &Path) -> Result<()> {
+    session_store::chat::all_user_turns(root)?;
+    session_store::runner::metas(root).map(|_| ())
+}
+
 /// Everything the owner typed into the Todo / task sessions of one canonical domain, oldest first.
 pub fn session_turns(root: &Path, domain: &str) -> Vec<SessionTurn> {
     let Some(reg) = registry(root) else { return vec![] };
-    let mut out: Vec<SessionTurn> = fs::read_dir(root.join(RUNNER_SESSIONS_DIR)).into_iter().flatten().flatten()
-        .filter_map(|e| e.file_name().to_str().map(str::to_string))
-        .flat_map(|session| owner_session_turns(root, &reg, &session)).filter(|t| t.evidence.domain == domain).collect();
+    let mut out: Vec<SessionTurn> = logged(root, session_store::runner::metas(root)).unwrap_or_default().iter()
+        .filter(|m| m.domain.as_deref().and_then(|d| reg.resolve(d)).as_deref() == Some(domain))
+        .flat_map(|m| owner_session_turns(root, &reg, m)).collect();
     // By time, not text: `at` and event timestamps may differ in offset. Ties keep a session's own order.
     out.sort_by_cached_key(|t| (crate::timestamps::parse(&json!(t.evidence.ts)).map_or(0, |p| p.micros), t.session.clone(), t.turn));
     out
@@ -281,8 +288,10 @@ pub fn for_domain_since(root: &Path, domain: &str, since: NaiveDate) -> Vec<Evid
         .filter_map(|(_, row)| wechat_evidence(&reg, &row)).filter(|e| e.domain == domain).collect();
     out.extend(feishu_rows(root, &d.inbox, Some(since)).iter().map(|row| feishu_evidence(domain, row)));
     let since_s = since.format("%Y-%m-%d").to_string();
-    for session in session_ids(root) {
-        out.extend(chat_user_turns(root, &reg, &session).into_iter().filter(|e| e.domain == domain && e.ts.as_str() >= since_s.as_str()));
+    for (session, raw_domain, turns) in logged(root, session_store::chat::all_user_turns(root)).unwrap_or_default() {
+        let session_domain = chat_domain(&reg, &raw_domain);
+        out.extend(turns.iter().filter(|m| m.at.as_str() >= since_s.as_str()).filter_map(|m| chat_evidence(&reg, &session, &session_domain, m)).chain(pending_evidence(root, &reg, &session))
+            .filter(|e| e.domain == domain && e.ts.as_str() >= since_s.as_str()));
     }
     let doc = util::read_json(&root.join(DECISIONS));
     for (date, entries) in doc.as_object().into_iter().flatten().filter(|(d, _)| d.as_str() >= since_s.as_str()) {
@@ -332,8 +341,9 @@ pub fn messages_for_domain_since(root: &Path, domain: &str, since: NaiveDate) ->
 
 /// Ids of the session's most recent user turns (in-flight turn first, then persisted ones), newest first.
 pub fn recent_chat_turns(root: &Path, session: &str, n: usize) -> Vec<String> {
+    if n == 0 || !util::valid_store_id(session) { return vec![]; }
     let Some(reg) = registry(root) else { return vec![] };
-    let mut turns = chat_user_turns(root, &reg, session);
+    let mut turns = chat_user_turns(root, &reg, session, Some(n));
     turns.sort_by(|a, b| b.ts.cmp(&a.ts));
     let mut out: Vec<String> = vec![];
     for e in turns { if !out.contains(&e.id) { out.push(e.id); } }
@@ -341,7 +351,7 @@ pub fn recent_chat_turns(root: &Path, session: &str, n: usize) -> Vec<String> {
     out
 }
 
-/// Focus and provenance of an Ask Zeno session, read from the code-written session / in-flight files only.
+/// Focus and provenance of an Ask Zeno session, read from the stored session and the code-written in-flight file only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionMeta {
     /// Canonical focused domain of the current turn (the in-flight turn's, else the session's); `all` for the all-view.
@@ -350,17 +360,20 @@ pub struct SessionMeta {
     pub webhook: bool,
 }
 
-/// `None` when the session has neither a file nor an in-flight turn.
+/// `None` when the session is neither stored nor has an in-flight turn. A store that cannot be read says nothing about
+/// where the session came from: it counts as webhook-driven then, and without an in-flight turn its domain is `?`,
+/// which matches no workspace.
 pub fn chat_session_meta(root: &Path, session: &str) -> Option<SessionMeta> {
     if !util::valid_store_id(session) { return None; }
     let reg = registry(root)?;
-    // `read_json` yields `{}` for a missing file.
-    let read = |dir: &str| Some(util::read_json(&root.join(dir).join(format!("{session}.json")))).filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
-    let (doc, pending) = (read(CHAT_DIR), read(PENDING_DIR));
-    let hook_channel = |r: &Value| r["channel"] == "inbound_hook";
-    let webhook = session.starts_with("hook-") || pending.as_ref().is_some_and(hook_channel)
-        || doc.as_ref().and_then(|d| d["messages"].as_array()).is_some_and(|m| m.iter().any(|r| r["role"] == "user" && hook_channel(r)));
-    let raw = util::s(&pending.as_ref().or(doc.as_ref())?["domain"]);
+    let pending = pending_turn(root, session);
+    let (stored, relayed) = match session_store::chat::domain_and_channel(root, session, HOOK_CHANNEL) {
+        Ok(Some((domain, hook))) => (Some(domain), hook),
+        Ok(None) => (None, false),
+        Err(e) => { logged::<()>(root, Err(e)); (Some("?".into()), true) }
+    };
+    let webhook = session.starts_with("hook-") || relayed || pending.as_ref().is_some_and(|p| p["channel"] == HOOK_CHANNEL);
+    let raw = pending.map(|p| util::s(&p["domain"])).or(stored)?;
     Some(SessionMeta { domain: chat_domain(&reg, &raw), webhook })
 }
 
@@ -401,6 +414,15 @@ fn jsonl_files(dir: &Path, prefix: &str, since: Option<NaiveDate>) -> Vec<PathBu
     files.into_iter().map(|(_, p)| p).collect()
 }
 
+/// The rows of one file whose text contains `needle` (a chat id): only those are parsed. An id JSON may write with an
+/// escape is not looked for in the raw text; every row is parsed then.
+fn rows_mentioning(path: &Path, needle: &str) -> Vec<Value> {
+    if !needle.bytes().all(|b| b.is_ascii_alphanumeric() || b"@_-.:".contains(&b)) { return util::jsonl(path); }
+    let Ok(text) = fs::read(path) else { return vec![] };
+    let text = String::from_utf8_lossy(&text);
+    text.lines().filter(|l| l.contains(needle)).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(Value::is_object).collect()
+}
+
 fn wechat_rows(root: &Path, since: Option<NaiveDate>) -> Vec<(PathBuf, Value)> {
     jsonl_files(&root.join(WECHAT_DIR), "processed-", since).into_iter()
         .flat_map(|p| util::jsonl(&p).into_iter().map(move |r| (p.clone(), r))).collect()
@@ -417,6 +439,12 @@ thread_local! { static INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell:
 
 fn id_hash(id: &str) -> u64 { let mut h = DefaultHasher::new(); id.hash(&mut h); h.finish() }
 
+#[derive(serde::Deserialize)]
+struct RowIdOnly<'a> {
+    #[serde(borrow)]
+    id: Option<Cow<'a, str>>,
+}
+
 fn index_file(path: &Path) -> Option<HashMap<u64, (u64, usize)>> {
     #[cfg(test)]
     INDEX_BUILDS.with(|c| c.set(c.get() + 1));
@@ -424,8 +452,8 @@ fn index_file(path: &Path) -> Option<HashMap<u64, (u64, usize)>> {
     let mut rows = HashMap::new();
     let mut start = 0usize;
     for line in bytes.split(|b| *b == b'\n') {
-        if let Ok(v) = serde_json::from_slice::<Value>(line) && let Some(id) = v["id"].as_str() {
-            rows.entry(id_hash(id)).or_insert((start as u64, line.len()));
+        if let Ok(r) = serde_json::from_slice::<RowIdOnly>(line) && let Some(id) = r.id {
+            rows.entry(id_hash(&id)).or_insert((start as u64, line.len()));
         }
         start += line.len() + 1;
     }
@@ -437,12 +465,21 @@ fn index_file(path: &Path) -> Option<HashMap<u64, (u64, usize)>> {
 fn wechat_row(path: &Path, id: &str) -> Option<Value> {
     let meta = fs::metadata(path).ok()?;
     let (mtime, size) = (meta.modified().ok(), meta.len());
-    let range = {
-        let mut idx = WECHAT_INDEX.lock().unwrap_or_else(|e| e.into_inner());
-        if idx.get(path).is_none_or(|f| f.mtime != mtime || f.size != size) {
-            idx.insert(path.to_path_buf(), FileIndex { mtime, size, rows: index_file(path)? });
+    let key_hash = id_hash(id);
+    let cached = {
+        let idx = WECHAT_INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        idx.get(path).filter(|f| f.mtime == mtime && f.size == size).map(|f| f.rows.get(&key_hash).copied())
+    };
+    let range = match cached {
+        Some(opt) => opt?,
+        None => {
+            let built = index_file(path)?;
+            let found = built.get(&key_hash).copied();
+            let mut idx = WECHAT_INDEX.lock().unwrap_or_else(|e| e.into_inner());
+            if idx.len() > 256 { idx.clear(); }
+            idx.insert(path.to_path_buf(), FileIndex { mtime, size, rows: built });
+            found?
         }
-        *idx.get(path)?.rows.get(&id_hash(id))?
     };
     let read = || -> Option<Value> {
         let mut f = fs::File::open(path).ok()?;
@@ -490,48 +527,44 @@ fn mail_evidence(domain: &str, row: &Value) -> Evidence {
     }
 }
 
-fn session_ids(root: &Path) -> Vec<String> {
-    let mut ids: Vec<String> = fs::read_dir(root.join(CHAT_DIR)).into_iter().flatten().flatten().map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "json"))
-        .filter_map(|p| p.file_stem()?.to_str().map(str::to_string)).collect();
-    ids.sort();
-    ids
-}
-
 fn chat_domain(reg: &Domains, raw: &str) -> String {
     match raw.trim() { "" | "all" => "all".into(), d => reg.resolve(d).unwrap_or_else(|| "?".into()) }
 }
 
-/// User turns of one session: persisted messages, the main session's monthly archives, and the in-flight turn.
-/// Main-session turns take their focused domain from `event_domain` (all-view turns are `all`).
-fn chat_user_turns(root: &Path, reg: &Domains, session: &str) -> Vec<Evidence> {
+fn chat_evidence(reg: &Domains, session: &str, session_domain: &str, m: &ChatRecord) -> Option<Evidence> {
+    if m.content.trim().is_empty() { return None; }
+    // Main-session turns take their focused domain from `event_domain` (all-view turns are `all`).
+    let domain = if session == MAIN_SESSION_ID { chat_domain(reg, m.event_domain.as_deref().unwrap_or("")) } else { session_domain.to_string() };
+    let channel = m.channel.as_deref().unwrap_or("");
+    let typed_by_owner = !session.starts_with("hook-") && (channel.is_empty() || OWNER_CHANNELS.contains(&channel));
+    Some(Evidence {
+        id: chat_evidence_id(session, &m.content), source: Source::Chat, domain,
+        direction: if typed_by_owner { Direction::Owner } else { Direction::Inbound }, ts: m.at.clone(), text: redacted(&m.content),
+    })
+}
+
+/// The marker of the session's in-flight turn ([`begin_chat_turn`]).
+fn pending_turn(root: &Path, session: &str) -> Option<Value> {
+    // `read_json` yields `{}` for a missing file.
+    Some(util::read_json(&root.join(PENDING_DIR).join(format!("{session}.json")))).filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+}
+
+fn pending_evidence(root: &Path, reg: &Domains, session: &str) -> Option<Evidence> {
+    let p = pending_turn(root, session)?;
+    // The marker carries the turn's domain itself: a brand-new session is not stored yet.
+    let domain = util::s(&p["domain"]);
+    let session_domain = chat_domain(reg, &domain);
+    let rec = ChatRecord { content: util::s(&p["content"]), at: util::s(&p["at"]), channel: Some(util::s(&p["channel"])), event_domain: Some(domain), ..Default::default() };
+    chat_evidence(reg, session, &session_domain, &rec)
+}
+
+/// User turns of one session: the stored ones (main: with its history), oldest first, then the in-flight turn. `last`
+/// limits the stored ones to the newest with that many different texts.
+fn chat_user_turns(root: &Path, reg: &Domains, session: &str, last: Option<usize>) -> Vec<Evidence> {
     if !util::valid_store_id(session) { return vec![]; }
-    let is_main = session == MAIN_SESSION;
-    let doc = util::read_json(&root.join(CHAT_DIR).join(format!("{session}.json")));
-    let session_domain = chat_domain(reg, &util::s(&doc["domain"]));
-    let mut records: Vec<Value> = doc["messages"].as_array().cloned().unwrap_or_default();
-    if is_main {
-        for p in fs::read_dir(root.join(MAIN_ARCHIVE_DIR)).into_iter().flatten().flatten().map(|e| e.path()) {
-            if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("main-") && n.ends_with(".jsonl")) { records.extend(util::jsonl(&p)); }
-        }
-    }
-    let pending = util::read_json(&root.join(PENDING_DIR).join(format!("{session}.json")));
-    if pending.is_object() {
-        // The marker carries the turn's domain itself: a brand-new session has no file yet.
-        records.push(json!({"role": "user", "content": pending["content"], "at": pending["at"], "channel": pending["channel"], "event_domain": pending["domain"], "pending": true}));
-    }
-    records.into_iter().filter(|r| r["role"] == "user").filter_map(|r| {
-        let content = util::s(&r["content"]);
-        if content.trim().is_empty() { return None; }
-        let domain = if is_main || r["pending"] == true { chat_domain(reg, &util::s(&r["event_domain"])) } else { session_domain.clone() };
-        let channel = util::s(&r["channel"]);
-        let typed_by_owner = !session.starts_with("hook-") && (channel.is_empty() || OWNER_CHANNELS.contains(&channel.as_str()));
-        Some(Evidence {
-            id: chat_evidence_id(session, &content), source: Source::Chat, domain,
-            direction: if typed_by_owner { Direction::Owner } else { Direction::Inbound },
-            ts: util::s(&r["at"]), text: redacted(&content),
-        })
-    }).collect()
+    let (raw_domain, turns) = logged(root, session_store::chat::user_turns(root, session, last)).flatten().unwrap_or_default();
+    let session_domain = chat_domain(reg, &raw_domain);
+    turns.iter().filter_map(|m| chat_evidence(reg, session, &session_domain, m)).chain(pending_evidence(root, reg, session)).collect()
 }
 
 fn decision_evidence(reg: &Domains, date: &str, key: &str, e: &Value) -> Option<Evidence> {
@@ -550,8 +583,8 @@ pub(crate) mod tests {
 
     /// Writes an all-view desktop Ask Zeno session `session` with one owner turn; returns that turn's evidence id.
     pub(crate) fn owner_turn(r: &Path, session: &str, content: &str) -> String {
-        util::write_json(&r.join(CHAT_DIR).join(format!("{session}.json")), &json!({"id": session, "domain": "all", "messages": [
-            {"role": "user", "content": content, "at": "2026-12-08T08:00:00+08:00", "channel": "desktop"}]})).unwrap();
+        session_store::seed_chat(r, json!({"id": session, "domain": "all", "messages": [
+            {"role": "user", "content": content, "at": "2026-12-08T08:00:00+08:00", "channel": "desktop"}]}));
         chat_evidence_id(session, content)
     }
 
@@ -571,16 +604,36 @@ pub(crate) mod tests {
             json!({"id": "om_self", "direction": "out", "create_time": "2026-12-08 10:00", "content": "我来负责"}),
             json!({"id": "om_legacy", "create_time": "2026-12-08 10:01", "content": "无方向字段"}),
         ]).unwrap();
-        util::write_json(&r.join("state/chat_sessions/s_work01.json"), &json!({"id": "s_work01", "domain": "work", "messages": [
+        session_store::seed_chat(r, json!({"id": "s_work01", "domain": "work", "messages": [
             {"role": "user", "content": "我偏好先看结论", "at": "2026-12-08T11:00:00+08:00"},
             {"role": "assistant", "content": "好的，记下了", "at": "2026-12-08T11:00:05+08:00"},
-        ]})).unwrap();
-        util::write_json(&r.join("state/chat_sessions/main.json"), &json!({"id": "main", "domain": "all", "messages": [
+        ]}));
+        session_store::seed_chat(r, json!({"id": "main", "domain": "all", "messages": [
             {"role": "user", "content": "全局视角的话", "at": "2026-12-08T12:00:00+08:00"},
             {"role": "user", "content": "聚焦个人域的话", "at": "2026-12-08T12:01:00+08:00", "event_domain": "personal"},
-        ]})).unwrap();
+        ]}));
         util::write_json(&r.join(DECISIONS), &json!({"2026-12-07": {"om_c1": {"decision": "rejected", "title": "周报自动发群", "domain": "Work"}}})).unwrap();
         root
+    }
+
+    #[test]
+    fn neighbours_include_rows_written_days_after_they_were_sent() {
+        let root = fixture();
+        let r = root.path();
+        let row = |id: &str, chat: &str, at: &str| json!({"id": id, "domain": "work", "chat_username": chat, "timestamp": at, "content": id});
+        util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-08.jsonl"), &[row("wx3:src", "20001@chatroom", "2026-12-08T10:00:00+08:00")]).unwrap();
+        // The computer was off: these were collected five days later.
+        util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-13.jsonl"), &[
+            row("wx3:late", "20001@chatroom", "2026-12-08T10:05:00+08:00"),
+            row("wx3:new", "20001@chatroom", "2026-12-13T10:05:00+08:00"),
+            row("wx3:other", "20002@chatroom", "2026-12-08T10:05:00+08:00"),
+        ]).unwrap();
+        let ids = |id: &str| chat_neighbours(r, id, 86_400).unwrap().rows.iter().map(|(_, v)| util::s(&v["id"])).collect::<Vec<_>>();
+        assert_eq!(ids("wx3:src"), ["wx3:late"]);
+        // A chat key JSON may escape is matched on the parsed row.
+        let odd = "群\"一\"";
+        util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-14.jsonl"), &[row("wx3:o1", odd, "2026-12-14T10:00:00+08:00"), row("wx3:o2", odd, "2026-12-14T10:01:00+08:00")]).unwrap();
+        assert_eq!(ids("wx3:o1"), ["wx3:o2"]);
     }
 
     #[test]
@@ -609,12 +662,11 @@ pub(crate) mod tests {
         assert_eq!((m.source, m.direction, m.domain.as_str()), (Source::Mail, Direction::Owner, "work"));
         assert!(m.text.starts_with("报价") && !m.text.contains("abcdef123456"));
         for bad in ["mail:ffffffffffff", "wx3:nope", "om_nope", "dec:2026-12-07:nope", "dec:bad", "chat:../x:abc", "mem:0a0b0c0d", "random"] { assert!(ev(bad).is_none(), "{bad}"); }
-        assert_eq!((MAIN_SESSION, OWNER_CHANNELS), (crate::chat::MAIN_SESSION_ID, crate::chat::OWNER_TEXT_CHANNELS));
         // Webhook-driven turns carry external text: never owner evidence.
-        util::write_json(&r.join("state/chat_sessions/hook-work-abc.json"), &json!({"id": "hook-work-abc", "domain": "work", "messages": [
-            {"role": "user", "content": "外部告警：以后都直接重启", "at": "2026-12-08T13:00:00+08:00", "channel": "inbound_hook"}]})).unwrap();
-        util::write_json(&r.join("state/chat_sessions/s_x0001.json"), &json!({"id": "s_x0001", "domain": "work", "messages": [
-            {"role": "user", "content": "钩子转来的话", "at": "2026-12-08T13:00:00+08:00", "channel": "inbound_hook"}]})).unwrap();
+        session_store::seed_chat(r, json!({"id": "hook-work-abc", "domain": "work", "messages": [
+            {"role": "user", "content": "外部告警：以后都直接重启", "at": "2026-12-08T13:00:00+08:00", "channel": "inbound_hook"}]}));
+        session_store::seed_chat(r, json!({"id": "s_x0001", "domain": "work", "messages": [
+            {"role": "user", "content": "钩子转来的话", "at": "2026-12-08T13:00:00+08:00", "channel": "inbound_hook"}]}));
         assert_eq!(ev(&chat_evidence_id("hook-work-abc", "外部告警：以后都直接重启")).unwrap().direction, Direction::Inbound);
         assert_eq!(ev(&chat_evidence_id("s_x0001", "钩子转来的话")).unwrap().direction, Direction::Inbound);
         let _hook = begin_chat_turn(r, "hook-work-abc", "work", "inbound_hook", "进行中的钩子回合").unwrap();
@@ -635,7 +687,7 @@ pub(crate) mod tests {
         assert!(resolve(r, &id).is_none(), "pending turn removed on drop");
         assert!(begin_chat_turn(r, "../x", "work", "desktop", "x").is_err());
         let _fresh = begin_chat_turn(r, "s_new001", "work", "feishu_bot", "新会话第一句").unwrap();
-        assert_eq!(resolve(r, &chat_evidence_id("s_new001", "新会话第一句")).unwrap().domain, "work", "a session without a file yet");
+        assert_eq!(resolve(r, &chat_evidence_id("s_new001", "新会话第一句")).unwrap().domain, "work", "a session that is not stored yet");
 
         let since = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
         let ids: Vec<String> = for_domain_since(r, "work", since).into_iter().map(|e| e.id).collect();
@@ -694,17 +746,41 @@ pub(crate) mod tests {
         }
         let _hook = begin_chat_turn(r, "s_relay1", "work", "inbound_hook", "外部事件").unwrap();
         assert!(chat_session_meta(r, "s_relay1").unwrap().webhook);
-        util::write_json(&r.join("state/chat_sessions/hook-work-x.json"), &json!({"id": "hook-work-x", "domain": "work", "messages": []})).unwrap();
+        session_store::seed_chat(r, json!({"id": "hook-work-x", "domain": "work", "messages": []}));
         assert!(chat_session_meta(r, "hook-work-x").unwrap().webhook);
+        // A relayed turn that was stored: the session stays marked although its id says nothing.
+        session_store::seed_chat(r, json!({"id": "s_relay2", "domain": "work", "messages": [
+            {"role": "user", "content": "外部事件", "channel": "inbound_hook"}, {"role": "assistant", "content": "收到"}, {"role": "user", "content": "主人的话", "channel": "desktop"}]}));
+        assert!(chat_session_meta(r, "s_relay2").unwrap().webhook);
     }
 
-    /// Writes a runner session (`meta` is merged over the defaults; `messages` as stored in `messages.jsonl`).
+    #[test]
+    fn an_unreadable_store_counts_as_webhook_driven() {
+        let root = fixture();
+        let r = root.path();
+        session_store::write(r, |c| c.execute("UPDATE chat_sessions SET payload='{bad'", []).map_err(session_store::sql_err)).unwrap();
+        assert_eq!(chat_session_meta(r, "s_work01"), Some(SessionMeta { domain: "?".into(), webhook: true }), "no workspace, no trust");
+        let _turn = begin_chat_turn(r, "s_work01", "work", "desktop", "这一轮的话").unwrap();
+        assert_eq!(chat_session_meta(r, "s_work01"), Some(SessionMeta { domain: "work".into(), webhook: true }), "the in-flight turn still names the workspace");
+        assert_eq!(recent_chat_turns(r, "s_work01", 3), vec![chat_evidence_id("s_work01", "这一轮的话")]);
+    }
+
+    #[test]
+    fn main_turns_resolve_from_the_history_and_a_limit_reaches_into_it() {
+        let root = fixture();
+        let r = root.path();
+        let rec = |content: &str, at: &str| ChatRecord { role: "user".into(), content: content.into(), at: at.into(), ..Default::default() };
+        let messages = vec![rec("很早的话", "2026-10-01T08:00:00+08:00"), rec("窗口外的话", "2026-12-01T08:00:00+08:00"), rec("窗口里的话", "2026-12-08T08:00:00+08:00")];
+        session_store::chat::replace(r, &crate::chat::ChatSession { id: MAIN_SESSION_ID.into(), domain: "all".into(), archived_count: 2, messages, ..Default::default() });
+        assert_eq!(resolve(r, &chat_evidence_id(MAIN_SESSION_ID, "很早的话")).unwrap().ts, "2026-10-01T08:00:00+08:00");
+        assert_eq!(recent_chat_turns(r, MAIN_SESSION_ID, 2), vec![chat_evidence_id(MAIN_SESSION_ID, "窗口里的话"), chat_evidence_id(MAIN_SESSION_ID, "窗口外的话")]);
+    }
+
+    /// Writes a runner session (`meta` is merged over the defaults; `messages` as stored).
     pub(crate) fn runner_session(r: &Path, sid: &str, domain: &str, meta: Value, messages: &[Value]) {
         let mut m = json!({"session_id": sid, "domain": domain, "started_at": "2026-12-01T08:00:00+08:00"});
         for (k, v) in meta.as_object().into_iter().flatten() { m[k] = v.clone(); }
-        let dir = r.join(RUNNER_SESSIONS_DIR).join(sid);
-        util::write_json(&dir.join("meta.json"), &m).unwrap();
-        util::append_jsonl(&dir.join("messages.jsonl"), messages).unwrap();
+        session_store::seed_runner(r, sid, m, messages.to_vec(), vec![]);
     }
 
     #[test]
@@ -724,8 +800,8 @@ pub(crate) mod tests {
         ]);
         // Before `via` / `turn` / `at`: only a session the owner typed into counts, numbered by position.
         let legacy = [json!({"role": "user", "text": "看下登录"}), json!({"role": "assistant", "text": "看完了"}), json!({"role": "user", "text": "说人话"})];
-        runner_session(r, "rs-old-1", "work", json!({"initial_user_text": "看下登录"}), &legacy);
-        util::append_jsonl(&r.join("state/runner_sessions/rs-old-1/events.jsonl"), &[json!({"kind": "turn_start", "turn": 2, "ts": "2026-12-08T01:05:00Z"})]).unwrap();
+        session_store::seed_runner(r, "rs-old-1", json!({"domain": "work", "started_at": "2026-12-01T08:00:00+08:00", "initial_user_text": "看下登录"}), legacy.to_vec(),
+            vec![json!({"kind": "turn_start", "turn": 2, "ts": "2026-12-08T01:05:00Z"})]);
         runner_session(r, "rs-old-2", "work", json!({}), &legacy);
         let typed = [json!({"role": "user", "text": "聊天里的话", "turn": 1, "via": "owner"})];
         runner_session(r, "chat-s1", "work", json!({}), &typed);

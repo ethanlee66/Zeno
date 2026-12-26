@@ -16,7 +16,7 @@ export interface RoutingDraft extends WechatRoutingEntry { key: string; }
 /** One registered repository; `key` is local. `stored_path` is set for saved entries only. `facts` hold for `facts.path`,
  *  so they stop applying once the path is edited. */
 export interface RepoDraft {
-  key: string; workspace: DomainId; name: string; path: string; stored_path?: string; keywords: string[]; cnb_repo: string | null; edit_mode: RepoEditMode;
+  key: string; workspace: DomainId; name: string; path: string; stored_path?: string; keywords: string[]; about: string; cnb_repo: string | null; edit_mode: RepoEditMode;
   has_verify: boolean; facts?: RepoFacts;
 }
 export interface RepoFacts { path: string; exists: boolean; is_git: boolean; resolved?: string; }
@@ -172,17 +172,17 @@ export function isUntouchedConnection(c: ConnectionDraft, baseline: ConnectionDr
 /** Keyed by position, so the saved copy and the draft made from the same config match; the path being edited is the one
  *  written in the file, not the resolved one. */
 export const reposFromConfig = (repos: RepoConfig[]): RepoDraft[] => repos.map((r, i) => ({
-  key: `repo:${i}`, workspace: r.workspace, name: r.name, path: r.stored_path, stored_path: r.stored_path, keywords: [...r.keywords],
+  key: `repo:${i}`, workspace: r.workspace, name: r.name, path: r.stored_path, stored_path: r.stored_path, keywords: [...r.keywords], about: r.about,
   cnb_repo: r.cnb_repo, edit_mode: r.edit_mode, has_verify: r.has_verify, facts: { path: r.stored_path, exists: r.exists, is_git: r.is_git, resolved: r.path },
 }));
 
 export const newRepo = (workspace: DomainId, prefill?: Partial<RepoDraft>): RepoDraft => ({
-  name: "", path: "", keywords: [], cnb_repo: null, edit_mode: null, has_verify: false, ...prefill, key: `${NEW_KEY}${++seq}`, workspace,
+  name: "", path: "", keywords: [], about: "", cnb_repo: null, edit_mode: null, has_verify: false, ...prefill, key: `${NEW_KEY}${++seq}`, workspace,
 });
 
 export const repoPayload = (r: RepoDraft): RepoPayload => ({
   workspace: r.workspace, name: r.name.trim() || pathName(r.path), path: r.path.trim(), ...(r.stored_path === undefined ? {} : { stored_path: r.stored_path }),
-  keywords: r.keywords, cnb_repo: r.cnb_repo?.trim() || null, edit_mode: r.edit_mode,
+  keywords: r.keywords, about: r.about.trim(), cnb_repo: r.cnb_repo?.trim() || null, edit_mode: r.edit_mode,
 });
 
 export const isRepoDirty = (r: RepoDraft, saved: RepoDraft | undefined) => !saved || stableStringify(repoPayload(r)) !== stableStringify(repoPayload(saved));

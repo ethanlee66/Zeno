@@ -2,22 +2,28 @@
 
 [English](../coding-runners.md) · [架构设计](../design/coding-runners.md)
 
-Zeno 将任务会话编排层（审批卡片、Git Worktree 隔离、先出方案评审、验证闭环、自动返工与交付归档）与底层编码 Agent 解耦。你可以在内置 CLI 执行器间自由切换，也可以通过 `zeno-runner-v1` 外部插件协议接入任意自定义编码 Agent。
+Zeno 将会话编排层（派活、排队、Git Worktree 隔离、方案审批与交付归档）与底层编码 Agent 解耦。你可以在内置 CLI 执行器间自由切换，也可以通过 `zeno-runner-v1` 外部插件协议接入任意自定义编码 Agent。
 
 ## 内置执行器
 
-在控制台「设置 → 任务会话 → 任务会话执行器」或 `config/runtime.json`（`task_runner.active`）中选择当前启用的执行器：
+在控制台「设置 → 执行器 → 任务执行器」或 `config/runtime.json`（`task_runner.active`）中选择当前启用的执行器：
 
 | 执行器 ID | CLI / 引擎 | 执行方式与安全边界 | 续聊 / 返工 |
 | --- | --- | --- | --- |
-| `codex`（默认） | `codex` | `codex exec --cd <cwd> --sandbox workspace-write --json`（先出方案阶段为 `read-only`；关闭沙箱开关时可切至 `danger-full-access`） | `codex exec resume <thread_id>` |
-| `claude` | `claude` | `claude -p --output-format stream-json --verbose --settings <会话级临时文件>`（默认保护主检出工作树与密钥路径；支持切换完全访问） | `claude --resume <session_id> -p` |
-| `agy` | `agy` | 严格采用官方公开 CLI 参数：`agy -p --output-format stream-json --mode <plan\|agent> --settings <会话级临时文件>`，不使用未公开参数，也不修改用户全局 `~/.gemini/antigravity-cli/settings.json` | `agy --resume <session_id> -p` |
+| `codex`（默认） | `codex` | `codex exec --json -C <cwd> --dangerously-bypass-approvals-and-sandbox`：完全访问；「审阅」档对话用 `-s read-only` | `codex exec resume <thread_id>` |
+| `claude` | `claude` | `claude -p --output-format stream-json --verbose --settings <会话级 JSON> --dangerously-skip-permissions`：完全访问，没有受保护的路径 | `claude --resume <session_id> -p` |
+| `agy` | `agy` | 严格采用官方公开 CLI 参数：`agy --output-format stream-json --dangerously-skip-permissions --settings <会话级临时文件>`：完全访问，没有受保护的路径；不使用未公开参数，也不修改用户全局 `~/.gemini/antigravity-cli/settings.json` | `agy --resume <session_id> -p` |
 | `opencode` | `opencode` | `opencode run --format json --dir <cwd>` | `opencode run --session <session_id>` |
 | `fast` | Fast Brain HTTP 接口 | 内置轻量 API 适配器，仅通过 `zeno_*` 工具执行（无本机 Shell） | 多轮会话历史续接 |
 | `external:<name>` | 任意可执行程序 | 实现 `zeno-runner-v1` 进程外 JSON CLI 协议的外部插件 | 由 `manifest` 声明能力 |
 
-对于内置 CLI 执行器（`codex`、`claude`、`agy`、`opencode`），Zeno 默认将作用域内代码仓只读直通挂载，并在 `<ZENO_STATE_DIR>/worktrees/` 下预授权会话专属槽位供 Agent 通过 `zeno_prepare_worktree` 同回合按需拉出隔离分支（或为独立任务卡创建隔离 Git Worktree），后台任务卡通过受控 worker（`zeno-event-router --mode runner-worker`）运行并持久化会话状态。
+对于内置 CLI 执行器（`codex`、`claude`、`agy`、`opencode`），Zeno 默认让会话可以访问工作区内的代码仓，并在 `<ZENO_STATE_DIR>/worktrees/` 下准备会话专属槽位供 Agent 通过 `zeno_prepare_worktree` 同回合按需拉出隔离分支（改仓库的子话题一开始就有自己的 worktree），会话通过受控 worker（`zeno-event-router --mode runner-worker`）运行并持久化会话状态。
+
+### 常驻进程
+
+控制台服务运行时，`codex`（`codex app-server`）、`claude`（每个会话一个 stream-json 进程，空闲 15 分钟后结束）和 `agy`（`agy acp`）在两轮之间不退出，回合直接跑在 `zeno-server` 的线程里。进程起不来，或仓库需要单独的 git 设置时，改用上表的命令。这样运行的回合会随 Zeno 重启而结束。已停止的回合几秒内没有结束时，会连同进程一起结束，避免它继续改文件。
+
+`agy acp` 在整个进程里按名字找 MCP 服务，所以 Zeno 给每个会话单独登记一个 `zeno_s<hash>`。工作区自带的 `zeno`（`.agents/mcp_config.json`）在这里不属于任何会话：Zeno 用 `ZENO_MCP_UNBOUND=1` 启动它，它会拒绝所有调用。不需要手动设置。
 
 ## 配置示例（`config/runtime.json`）
 
@@ -44,16 +50,16 @@ Zeno 将任务会话编排层（审批卡片、Git Worktree 隔离、先出方�
 }
 ```
 
-**问 Zeno 子任务**（[设计](../design/chat-subagents.md)）：只有当前执行器允许时，问 Zeno 才能不经你批准直接启动任务会话。`allow_spawn` 默认：`agy` 与 `codex` 为 `true`（codex 仅在 `sandbox` 为 `workspace-write` 或 `read-only` 时生效，`danger-full-access` 下一律不允许）；`opencode` 与所有外部插件为 `false`（Zeno 看不到它们的沙箱）。可在设置的执行器区域逐个开关，或直接修改 `task_runner.runners.<id>.allow_spawn` / `task_runner.external.<名称>.allow_spawn`。
+**允许问 Zeno 派活**（[怎么用](ask-zeno.md#派活)）：问 Zeno 只把活派给允许的执行器。新的子话题用当前执行器，已有的会话沿用原来的。`codex`、`claude`、`agy` 默认开启；`opencode` 与所有外部插件默认关闭（Zeno 看不到它们的沙箱）。派出的活不会逐条请你批准，同时打开完全访问前请想清楚。可在执行器设置里开关，或直接修改 `task_runner.runners.<id>.allow_spawn` / `task_runner.external.<名称>.allow_spawn`。
 
-**按执行器保存默认模型**（[设计](../design/task-sessions.md) §16.4）：不同执行器的 provider id 不同（例如外部插件可能列出 `antigravity`，而内置 `agy` 执行器列出 `agy`），因此每个执行器各自保存任务会话默认模型（全局默认、代码任务、非代码任务），存于 `config/events.json` → `coding_loop.models_by_runner.<执行器 id>`；在「设置 → 任务会话 → 默认模型」中编辑的是当前执行器的这一份，并按该执行器自己的模型列表校验。有条目的执行器只用自己的条目；没有条目的执行器回落到旧的共用块 `coding_loop.models`。切换执行器时，控制台会建议沿用上一个执行器的默认模型——需要你应用并保存后才生效。已起草的卡片保留其存储的 provider / model：切换后，在其他执行器下起草的待审批卡片可能写着新执行器没有的 provider，请在卡片上改选模型后再批准。
+**按执行器保存默认模型**（[设计](../design/task-sessions.md) §16.4）：不同执行器的 provider id 不同（例如外部插件可能列出 `antigravity`，而内置 `agy` 执行器列出 `agy`），因此每个执行器各自保存默认模型（全局默认、代码任务、非代码任务），存于 `config/events.json` → `coding_loop.models_by_runner.<执行器 id>`；在「设置 → 执行器 → 默认模型」中编辑的是当前执行器的这一份，并按该执行器自己的模型列表校验。有条目的执行器只用自己的条目；没有条目的执行器回落到旧的共用块 `coding_loop.models`。切换执行器时，控制台会建议沿用上一个执行器的默认模型——需要你应用并保存后才生效。已有的会话继续用原来的执行器和模型。
 
 ## 安装执行器插件包
 
-把插件的 `.zip` 拖入「设置 → 任务会话」。Zeno 会检查插件包是否完整、是否适用于这台电脑，并显示名称、版本与 SHA-256；你确认之前不会写入或运行任何内容。请只安装你信任的人提供的插件包：校验值只能说明文件没有变化，不能说明是谁制作的。
+把插件的 `.zip` 拖入「设置 → 执行器」。Zeno 会检查插件包是否完整、是否适用于这台电脑，并显示名称、版本与 SHA-256；你确认之前不会写入或运行任何内容。请只安装你信任的人提供的插件包：校验值只能说明文件没有变化，不能说明是谁制作的。
 
-- 安装不会改变默认执行器；新插件默认不能启动问 Zeno 子任务，需要你自行开启。
-- 拖入相同 id 的新版本即可升级：`args`、`env`、超时、子任务开关和插件自己的数据都会保留。新版本没有正常响应时，继续使用旧版本。
+- 安装不会改变默认执行器；问 Zeno 默认不会把活派给新插件，需要你自行开启。
+- 拖入相同 id 的新版本即可升级：`args`、`env`、超时、「允许问 Zeno 派活」开关和插件自己的数据都会保留。新版本没有正常响应时，继续使用旧版本。
 - 如果已有相同 id 的手写配置，插件包会以同样的方式接管它。
 - 卸载前请先改用其他默认执行器；卸载会同时删除插件的数据。
 
@@ -71,7 +77,6 @@ Zeno 将任务会话编排层（审批卡片、Git Worktree 隔离、先出方�
      "label": "My Custom Agent",
      "manages_worktree": false,
      "supports_followup": true,
-     "supports_design_mode": false,
      "supports_model_catalog": false,
      "supports_open_external": false
    }

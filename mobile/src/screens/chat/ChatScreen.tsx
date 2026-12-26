@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import Animated, { FadeInDown, useAnimatedStyle } from "react-native-reanimated";
@@ -6,16 +6,22 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Bones } from "../../Bones";
 import { t } from "../../i18n";
 import { MAIN, type Message } from "../../logic/chat.ts";
+import { isUnderway, type Child } from "../../logic/children.ts";
+import { answersOf, latestQuestion } from "../../logic/choice.ts";
 import { Mark } from "../../Mark";
 import type { Desk, Route } from "../../nav";
 import { BAR, TopBar } from "../../Screen";
 import { SpreadButton } from "../../Spread";
 import { useTheme } from "../../theme";
 import { IconButton, Link, Note, Press, Txt, styles } from "../../ui";
+import { useTopics } from "../../topics";
 import { useChat } from "../../useChat";
 import { WorkspaceTag } from "../Home";
 import { useAddFiles } from "./AddFiles";
+import { QuestionPanel, questionInput, useQuestions } from "./AskPanel";
+import { ChatPlan, PlansFolded, useChatPlans } from "./ChatPlan";
 import { Composer } from "./Composer";
+import { ModelPicker } from "./ModelPicker";
 import { Notices, Waiting } from "./Notices";
 import { Thread, ThreadPage } from "./Thread";
 import { Adding, MessageView } from "./MessageView";
@@ -25,19 +31,23 @@ type Line =
   | { key: string; message: Message; answer: string | null; question: Message | null; last: boolean };
 
 function linesOf(messages: Message[], adding: string[]): Line[] {
+  const answers = answersOf(messages);
   const lines = messages.map((message, i): Line => {
-    const next = messages[i + 1];
     const before = messages[i - 1];
     return {
       key: message.key,
       message,
-      answer: next?.role === "user" ? next.text : null,
+      answer: answers[i] ?? null,
       question: before?.role === "user" ? before : null,
       last: i === messages.length - 1,
     };
   });
   return [...lines, ...adding.map((text, i) => ({ key: `adding${i}`, adding: text }))];
 }
+
+const NO_CHILDREN: Child[] = [];
+const LIVE_MS = 5000;
+const IDLE_MS = 30_000;
 
 /** Nothing said yet. `onIdea` null: this phone can't send. */
 function Blank({ end, onIdea }: { end: number; onIdea: ((text: string) => void) | null }) {
@@ -100,16 +110,36 @@ export function ChatScreen({
   );
   const lines = useMemo(() => linesOf(shown, state.adding), [shown, state.adding]);
 
+  const [hasLive, setHasLive] = useState(false);
   // What Zeno makes or asks for has its own screen, which reads the list.
   const { reload } = inbox;
   const made = state.run
-    ? [...state.run.reply.cards, ...state.run.reply.groups, ...state.run.reply.helpers, ...state.run.reply.asks].length
+    ? state.run.reply.helpers.length + state.run.reply.asks.length
     : 0;
+  const { topics, reload: readTopics } = useTopics(active, hasLive ? LIVE_MS : IDLE_MS);
+  const children = topics?.find((x) => x.id === route.id)?.children ?? NO_CHILDREN;
+  const isLive = children.some((x) => isUnderway(x.state));
+  useEffect(() => setHasLive(isLive), [isLive]);
   useEffect(() => {
-    if (made > 0) void reload();
-  }, [made, reload]);
+    if (made === 0) return;
+    void reload();
+    void readTopics();
+  }, [made, reload, readTopics]);
 
   const isMain = route.id === MAIN;
+  const canAnswer = canSend && !state.run;
+  const openQuestion = useMemo(() => (canAnswer ? latestQuestion(shown) : null), [canAnswer, shown]);
+  const questions = useQuestions(
+    openQuestion,
+    !chat.tray.canSend,
+    chat.text,
+    chat.setText,
+    chat.submit,
+  );
+  const asked = questionInput(questions);
+  let writing = chat.text.trim() !== "" || chat.files.items.length > 0;
+  const plans = useChatPlans(children, writing, !state.run && !asked && state.loaded === true);
+  const onDecided = useCallback(() => void readTopics(), [readTopics]);
   const onSend = canSend && !state.run ? chat.send : null;
   const again = (q: Message | null) => (onSend && q ? () => onSend(q.text, q.files) : undefined);
   const openTopics = () => nav.push({ kind: "topics" });
@@ -126,19 +156,38 @@ export function ChatScreen({
       }
     />
   );
-  const input = (
+  let input = plans.open ? (
+    <ChatPlan
+      key={plans.open.id}
+      child={plans.open}
+      plans={plans}
+      desk={desk}
+      route={route}
+      active={active}
+      onDecided={onDecided}
+    />
+  ) : (
     <Composer
       text={chat.text}
       onText={chat.setText}
-      placeholder={state.run ? t.chat.addPlaceholder : t.chat.placeholder}
+      placeholder={asked?.placeholder ?? (state.run ? t.chat.addPlaceholder : t.chat.placeholder)}
       running={state.run !== null}
       stopping={state.stopping}
-      ready={chat.files.items.length > 0}
+      ready={chat.files.items.length > 0 || asked?.ready}
       held={!chat.tray.canSend}
-      onSend={chat.submit}
+      onSend={asked ? asked.onSend : () => chat.submit()}
+      action={asked?.action}
       onStop={chat.stop}
       blocked={canSend ? null : t.chat.notice.notAllowed}
       left={adder.left}
+      model={
+        <ModelPicker
+          current={state.loaded === null && !state.messages.length ? undefined : state.engine}
+          picked={state.picked}
+          onPick={chat.pickModel}
+          disabled={state.run !== null}
+        />
+      }
       inside={adder.inside}
     >
       {state.loaded === false && (
@@ -149,6 +198,8 @@ export function ChatScreen({
       <Notices chat={chat} />
       {adder.above}
       <Waiting chat={chat} />
+      <PlansFolded plans={plans} />
+      {questions && <QuestionPanel questions={questions} />}
     </Composer>
   );
   const thread = (end: number) => {
@@ -172,7 +223,11 @@ export function ChatScreen({
                 answer={line.answer}
                 question={line.question?.text ?? null}
                 session={route.id}
+                canEdit={canSend}
+                onPickReply={canSend ? chat.pickReply : undefined}
                 data={inbox.data}
+                topics={line.message.helpers.length ? children : undefined}
+                asking={questions !== null && line.key === openQuestion?.key}
                 onOpen={nav.push}
                 onSend={line.last ? onSend : null}
                 onAgain={line.last ? again(line.question) : undefined}

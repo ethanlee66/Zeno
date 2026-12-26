@@ -7,9 +7,9 @@ const usage = {
   metrics: { cost: "Cost", tokens: "Tokens" },
   dims: { kind: "Purpose", domain: "Workspace", model: "Model", provider: "Provider" },
   kinds: {
-    chat: "Ask Zeno", workbench: "To-do sessions", task_session: "Task sessions", triage: "Background triage", triage_fallback: "Triage fallback",
+    chat: "Ask Zeno", workbench: "To-do sessions", task_session: "Child threads", triage: "Background triage", triage_fallback: "Triage fallback",
     memory_dream: "Memory consolidation", memory_eval: "Memory evaluation", reply_draft: "Reply drafts", preexec: "Pre-run",
-    session_acceptance: "Task acceptance", task_group_summary: "Task group summary", task_lessons: "Task lessons", wechat_route: "WeChat routing", probe: "Connection test",
+    session_acceptance: "Task acceptance", task_group_summary: "Old task summary", task_lessons: "Task lessons", wechat_route: "WeChat routing", probe: "Connection test",
   } as Record<string, string>,
   unknownKind: "Unknown purpose",
   providers: { custom: "Custom CLI", openai_compatible: "OpenAI-compatible" } as Record<string, string>,

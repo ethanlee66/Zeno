@@ -3,8 +3,7 @@ use crate::{
     proposals::{self, ActionProposal, CreateSessionProposalInput},
     task_session::WORKTREE,
     testkit::{fake_runner_models, root_with_domains, set_runner_models, set_task_models},
-    todos::Todos,
-    util::{self, s},
+    util,
 };
 use std::fs;
 
@@ -40,8 +39,8 @@ fn ask(kind: Option<&str>, title: &str) -> CreateSessionProposalInput {
 }
 fn model_of(p: &ActionProposal) -> (Option<&str>, Option<&str>, &str) { (p.payload.provider.as_deref(), p.payload.model.as_deref(), p.payload.model_source.as_str()) }
 fn hash_ok(p: &ActionProposal) { assert_eq!(p.content_hash, proposals::compute_content_hash(&p.domain, &p.payload), "the stored hash covers the model"); }
-fn approve(r: &Path, p: &ActionProposal, payload: Value) -> Value {
-    let (code, body) = proposals::approve_session(r, &json!({"confirm": true, "domain": p.domain, "id": p.id, "expected_hash": p.content_hash, "payload": payload})).unwrap();
+fn start(r: &Path, p: &ActionProposal, payload: Value) -> Value {
+    let (code, body) = proposals::start_as_owner(r, &json!({"domain": p.domain, "id": p.id, "expected_hash": p.content_hash, "payload": payload})).unwrap();
     assert_eq!(code, 200, "{body}");
     body
 }
@@ -112,56 +111,11 @@ fn ask_zeno_cards_get_the_type_default_before_hashing_and_explicit_models_win() 
 }
 
 #[test]
-fn console_draft_and_background_triage_write_the_default() {
-    let (_tmp, r) = env();
-    standard_models(&r);
-    let tid = s(&Todos::new(&r).add("work", "triage", "P1", "整理供应商资料", &json!({})).unwrap()["todo"]["id"]);
-    let (code, out) = proposals::draft_for_todo(&r, &json!({"domain": "work", "todo_id": tid, "workspace_kind": "session_dir", "acceptance": ["列出要点"]})).unwrap();
-    assert_eq!(code, 200, "{out}");
-    let p: ActionProposal = serde_json::from_value(out["proposal"].clone()).unwrap();
-    assert_eq!(model_of(&p), (Some("claudeAgent"), Some(SONNET), TYPE_DEFAULT));
-    hash_ok(&p);
-    let (_, out) = proposals::draft_for_todo(&r, &json!({"domain": "work", "title": "修 svc", "repo": "svc", "provider": "antigravity", "model": NEON})).unwrap();
-    assert_eq!(out["proposal"]["payload"]["model_source"], EXPLICIT, "the owner's pick in the draft form");
-
-    // Background triage (the `zeno_propose_task_session` MCP tool).
-    util::write_json(&r.join("config/events.json"), &{
-        let mut doc = util::read_json(&r.join("config/events.json"));
-        doc["auto_session_proposals"] = json!({"enabled": true, "domains": ["work"], "notify": false});
-        doc
-    }).unwrap();
-    let bound = crate::mcp::binding::BoundRun { domain: "work".into(), permission_mode: "triage_safe".into(), run_token: None, triage_event: None };
-    let tid2 = s(&Todos::new(&r).add("work", "triage", "P1", "svc 登录超时", &json!({})).unwrap()["todo"]["id"]);
-    let out = proposals::propose_auto_session(&r, Some(&bound), proposals::AutoProposeInput { domain: "work".into(), todo_id: tid2, repo: "svc".into(), summary: "svc 登录超时".into(), ..Default::default() }).unwrap();
-    assert_eq!(out["created"], true, "{out}");
-    let p = proposals::read_proposal(&r, "work", &s(&out["proposal_id"])).unwrap().unwrap();
-    assert_eq!(model_of(&p), (Some("claudeAgent"), Some(OPUS), TYPE_DEFAULT));
-    hash_ok(&p);
-}
-
-#[test]
-fn group_children_and_review_card_resolve_by_their_type() {
-    let (_tmp, r) = env();
-    standard_models(&r);
-    let (_, cards) = crate::task_groups::create(&r, crate::task_groups::CreateGroupInput {
-        domain: "work".into(), goal: "上线前准备".into(), created_by: "ask_zeno".into(),
-        tasks: vec![json!({"title": "修 svc", "prompt": "修复 svc 的超时", "repo": "svc", "acceptance": ["测试通过"]}), json!({"title": "调研", "prompt": "比较两家", "acceptance": ["给推荐"]})],
-        review: Some(json!({"title": "审查", "acceptance": ["逐条核对"]})), ..Default::default()
-    }).unwrap();
-    let rows: Vec<_> = cards.iter().map(|c| { hash_ok(c); (c.payload.kind(), model_of(c)) }).collect();
-    assert_eq!(rows, vec![
-        (WORKTREE, (Some("claudeAgent"), Some(OPUS), TYPE_DEFAULT)),
-        (SESSION_DIR, (Some("claudeAgent"), Some(SONNET), TYPE_DEFAULT)),
-        (SESSION_DIR, (Some("claudeAgent"), Some(SONNET), TYPE_DEFAULT)),
-    ]);
-}
-
-#[test]
 fn workspace_switch_re_resolves_unless_the_owner_picked_a_model() {
     let (_tmp, r) = env();
     standard_models(&r);
     let p = proposals::create_session_proposal(&r, ask(None, "修 svc A")).unwrap();
-    let out = approve(&r, &p, json!({"workspace_kind": "session_dir", "open_app": false}));
+    let out = start(&r, &p, json!({"workspace_kind": "session_dir", "open_app": false}));
     let saved: ActionProposal = serde_json::from_value(out["proposal"].clone()).unwrap();
     assert_eq!((model_of(&saved), saved.payload.model_options.is_empty()), ((Some("claudeAgent"), Some(SONNET), TYPE_DEFAULT), true));
     hash_ok(&saved);
@@ -169,17 +123,17 @@ fn workspace_switch_re_resolves_unless_the_owner_picked_a_model() {
     assert_eq!((&started["provider"], &started["model"], started["model_options"].as_object().unwrap().is_empty()), (&json!("claudeAgent"), &json!(SONNET), true));
 
     let q = proposals::create_session_proposal(&r, ask(None, "修 svc B")).unwrap();
-    let out = approve(&r, &q, json!({"workspace_kind": "session_dir", "provider": "antigravity", "model": NEON, "open_app": false}));
+    let out = start(&r, &q, json!({"workspace_kind": "session_dir", "provider": "antigravity", "model": NEON, "open_app": false}));
     assert_eq!((&out["proposal"]["payload"]["model"], &out["proposal"]["payload"]["model_source"]), (&json!(NEON), &json!(EXPLICIT)));
     let started = last_start(&r);
     assert_eq!((&started["provider"], &started["model"]), (&json!("antigravity"), &json!(NEON)));
 
     let e = proposals::create_session_proposal(&r, ask(None, "修 svc E")).unwrap();
-    let out = approve(&r, &e, json!({"workspace_kind": "session_dir", "provider": "claudeAgent", "model": OPUS, "model_options": {"effort": "high"}, "open_app": false}));
+    let out = start(&r, &e, json!({"workspace_kind": "session_dir", "provider": "claudeAgent", "model": OPUS, "model_options": {"effort": "high"}, "open_app": false}));
     assert_eq!(out["proposal"]["payload"]["model"], SONNET);
 
     let x = proposals::create_session_proposal(&r, CreateSessionProposalInput { provider: Some("antigravity".into()), model: Some(NEON.into()), ..ask(None, "修 svc C") }).unwrap();
-    assert_eq!(approve(&r, &x, json!({"workspace_kind": "session_dir", "open_app": false}))["proposal"]["payload"]["model"], NEON);
+    assert_eq!(start(&r, &x, json!({"workspace_kind": "session_dir", "open_app": false}))["proposal"]["payload"]["model"], NEON);
 
     let old = proposals::create_session_proposal(&r, ask(None, "修 svc D")).unwrap();
     let path = r.join(format!("state/proposals/work/{}.json", old.id));
@@ -192,32 +146,8 @@ fn workspace_switch_re_resolves_unless_the_owner_picked_a_model() {
     util::write_json(&path, &doc).unwrap();
     let old = proposals::read_proposal(&r, "work", &old.id).unwrap().unwrap();
     assert_eq!((old.payload.model_source(), old.payload.model_source.as_str()), (RUNNER_DEFAULT, ""));
-    let out = approve(&r, &old, json!({"workspace_kind": "session_dir", "open_app": false}));
+    let out = start(&r, &old, json!({"workspace_kind": "session_dir", "open_app": false}));
     assert!(out["proposal"]["payload"]["model"].is_null(), "old cards are not back-filled: {}", out["proposal"]["payload"]);
-}
-
-#[test]
-fn group_review_card_edits_re_resolve_too() {
-    let (_tmp, r) = env();
-    standard_models(&r);
-    let p = proposals::create_session_proposal(&r, ask(Some(SESSION_DIR), "调研")).unwrap();
-    let staged = proposals::stage_group_edits(&r, "work", &p.id, &p.content_hash, &json!({"repo_path": "svc", "workspace_kind": "worktree"})).unwrap().unwrap();
-    assert_eq!(model_of(&staged), (Some("claudeAgent"), Some(OPUS), TYPE_DEFAULT));
-    hash_ok(&staged);
-}
-
-#[test]
-fn full_auto_start_uses_the_stored_model() {
-    let (_tmp, r) = env();
-    standard_models(&r);
-    let mut doc = util::read_json(&r.join("config/events.json"));
-    doc["coding_loop"]["auto_mode"] = json!({"domains": {"work": "auto"}});
-    util::write_json(&r.join("config/events.json"), &doc).unwrap();
-    let p = crate::auto_mode::on_card_created(&r, proposals::create_session_proposal(&r, ask(None, "修 svc 自动")).unwrap());
-    let p = proposals::read_proposal(&r, "work", &p.id).unwrap().unwrap();
-    assert_eq!((p.status.as_str(), p.approved_by.as_deref()), ("executed", Some("auto")), "{:?}", p.auto_note);
-    let started = last_start(&r);
-    assert_eq!((&started["provider"], &started["model"], &started["model_options"]["effort"]), (&json!("claudeAgent"), &json!(OPUS), &json!("high")));
 }
 
 #[test]

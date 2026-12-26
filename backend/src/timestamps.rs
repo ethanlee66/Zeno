@@ -64,7 +64,7 @@ fn clock(raw: &str) -> Option<NaiveTime> {
     (ns < 1_000_000_000).then(|| t.with_nanosecond(ns / 1000 * 1000))?
 }
 
-fn parse_str(s: &str) -> Option<Timestamp> {
+pub fn parse_str(s: &str) -> Option<Timestamp> {
     if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) { return epoch(s.parse().ok()?); }
     let day = NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()?;
     let rest = &s[10..];

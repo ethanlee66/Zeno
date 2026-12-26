@@ -1,15 +1,18 @@
 import type { Attention, Connection, LinkErrorCode } from "../modules/zeno-link/src/ZenoLink.ts";
+import * as engine from "./i18n/engine.ts";
 import * as files from "./i18n/files.ts";
 import * as session from "./i18n/session.ts";
 import * as todos from "./i18n/todos.ts";
 import type { Notice } from "./logic/chatter.ts";
 import type { Card, Target } from "./logic/model.ts";
 import type { Outcome, SessionPhase } from "./logic/results.ts";
+import { canonicalTool } from "./logic/trace.ts";
 import { largestUnit } from "./logic/time.ts";
 
 type AlertType = Exclude<Attention["type"], "resolved">;
 
 const zh = {
+  engine: engine.zh,
   files: files.zh,
   session: session.zh,
   todos: todos.zh,
@@ -22,10 +25,15 @@ const zh = {
     loadFailed: "没能读取，请检查连接。",
     stale: "没能刷新，内容可能不是最新的。",
     loading: "正在读取",
+    starting: "正在启动",
   },
   lock: {
     unlock: "解锁",
     prompt: "解锁 Zeno",
+    ask: "打开时验证指纹",
+    after: { minute: "离开 1 分钟后", hour: "离开 1 小时后", never: "从不" },
+    changePrompt: "确认更改",
+    always: "批准任务和授权时，每次都会验证。",
     approvePrompt: "确认批准",
     allowPrompt: "确认允许",
     needed: "请先在系统设置里设置锁屏密码，再使用 Zeno。",
@@ -69,7 +77,8 @@ const zh = {
     empty: "没有需要处理的事",
     running: "进行中",
     pick: "选择一项查看",
-    kind: { permission: "对话请求授权", group: "任务组", card: "任务" },
+    permission: "对话请求授权",
+    several: "多个工作区",
     left: (clock: string) => `剩 ${clock}`,
   },
   connection: {
@@ -112,23 +121,17 @@ const zh = {
     fromOther: "来自其他工作区",
     pick: "需要在电脑上选择",
     unavailable: "没能取到",
-    release: "内容提到合并、推送或发布，批准后可能会一并执行。",
-    waitingInputs: "需要先在电脑上补文件",
-    approve: "批准",
-    reject: "拒绝",
-    read: "看完说明",
     viewOnly: "这部手机只能查看，请在电脑上处理。",
-    changed: "内容有更新，请重新查看。",
-    seen: "我看过了",
-    summary: "结果",
   },
   state: {
-    pending: "等待批准",
-    queued: "会自动开始，不用批准",
+    notStarted: "没有启动",
+    planReady: "方案等你定",
+    planWriting: "方案撰写中",
+    planDispatching: "正在发送",
     executing: "正在启动",
     executed: "已启动",
     failed: "没能启动",
-    rejected: "已拒绝",
+    rejected: "已驳回",
     expired: "已过期",
     unknown: "请在电脑上查看状态",
     session: {
@@ -139,22 +142,6 @@ const zh = {
       cancelled: "已停止",
       unreadable: "已启动，暂时读不到进展",
     } satisfies Record<SessionPhase, string>,
-  },
-  group: {
-    count: (n: number) => `${n} 个任务`,
-    several: "多个工作区",
-    review: "最后检查",
-    unread: "说明未看完",
-    state: {
-      pending: "等待批准",
-      running: "进行中",
-      partial: "部分任务没有启动",
-      summarizing: "正在汇总",
-      done: "已完成",
-      cancelled: "已取消",
-      unknown: "请在电脑上查看状态",
-    },
-    partial: (started: number, failed: number) => `${started} 个已启动，${failed} 个没有启动`,
   },
   permission: {
     tools: {
@@ -202,6 +189,20 @@ const zh = {
     sendingBroken: "还没送达，正在重试…",
     steps: (n: number) => `${n} 个步骤`,
     failedSteps: (n: number) => `${n} 个失败`,
+    progress: (done: number, total: number) => `进度 ${done}/${total}`,
+    planTruncated: "（后续步骤已省略）",
+    thought: "思考过程",
+    output: "输出",
+    buckets: {
+      commands: (n: number) => `运行 ${n} 条命令`,
+      reads: (n: number) => `读取 ${n} 次`,
+      edits: (n: number) => `修改 ${n} 次`,
+      searches: (n: number) => `搜索 ${n} 次`,
+      actions: (n: number) => `${n} 项操作`,
+      thoughts: (n: number) => `思考 ${n} 次`,
+    },
+    clockSec: (s: number) => `${s} 秒`,
+    clockMinSec: (m: number, s: number) => (s > 0 ? `${m} 分 ${s} 秒` : `${m} 分钟`),
     stopped: "已停止",
     failed: "这次回复没有完成",
     retry: "再发一次",
@@ -209,13 +210,57 @@ const zh = {
     asked: "授权请求已处理",
     draft: (to: string) => (to ? `给 ${to} 的回复草稿` : "回复草稿"),
     draftHint: "发送请在电脑上操作",
-    helper: "已派出子任务",
-    report: "子任务有结果了",
+    draftStatus: { draft: "待发送", copied: "已复制", discarded: "已丢弃" } as Record<string, string>,
+    draftChannel: { wechat: "微信", feishu: "飞书", other: "草稿" } as Record<string, string>,
+    draftSave: "保存",
+    draftFailed: "没有保存，请重试。",
+    draftDiscard: "丢弃",
+    draftDiscarded: "已丢弃此草稿",
+    voicePerson: (chat: string, turns: number) => `参考了你在「${chat}」里的 ${turns} 段对话`,
+    voiceMixed: (chat: string, turns: number) => `参考了「${chat}」及同工作区的 ${turns} 段对话`,
+    voiceWorkspace: (turns: number) => `参考了同工作区的 ${turns} 段对话`,
+    unvoiced: "未按你的语气改写，这是 AI 原稿",
+    subagentCount: (n: number) => `${n} 条子话题`,
+    child: {
+      queued: "排队中",
+      running: "处理中",
+      needs_owner: "等你定",
+      news: "有结果",
+      completed: "已完成",
+      failed: "失败",
+      stopped: "已停止",
+      moved: "已转交给你",
+    },
+    childrenDone: (n: number) => `已完成 ${n} 条`,
+    from: (topic: string) => `来自 ${topic}`,
+    relayed: "Zeno 代发",
+    viewPlan: "看方案",
+    retried: "已重新派出",
+    retryFailed: "没能重试，请再试一次。",
+    htmlSource: "源码",
+    htmlPage: "页面",
+    htmlShow: "显示",
+    htmlExpand: "放大",
+    htmlLoading: "正在加载页面…",
+    htmlFailed: "没能加载这个页面",
+    htmlOpenTitle: "打开外部链接？",
+    htmlOpen: "打开",
+    report: "子话题有结果了",
     adding: "正在插入…",
     added: "中途补充",
     choice: "请选一个",
-    chosen: "已选",
+    choiceMany: "可以多选",
+    choiceStep: (i: number, n: number) => `${i}/${n}`,
+    choiceOwn: "也可以自己写…",
+    choiceStart: (n: number) => `开始 ${n} 条`,
+    choiceAnswered: "已回复",
     choiceReply: (id: string, label: string) => `选 ${id}：${label}`,
+    choicesReply: (n: number) => `选 ${n} 条：`,
+    choiceNote: (note: string) => `补充：${note}`,
+    choiceQuestion: (i: number, question: string) => `${i}）${question}`,
+    comma: "、",
+    fold: "收起",
+    unfold: "展开",
     queue: "回复结束后自动发送",
     edit: "取回修改",
     remove: "删除",
@@ -237,15 +282,9 @@ const zh = {
   },
   outcome: {
     started: "已启动",
-    starting: "正在启动",
-    startFailed: "没能启动",
-    changed: "内容有更新，请重新查看。",
-    grouped: "它属于一个任务组，请整组批准。",
-    rejected: "已拒绝",
+    changed: "方案有变化，已换成最新的一版，请再看一遍。",
     allowed: "已允许",
     denied: "已拒绝",
-    partial: "部分任务没有启动",
-    noneStarted: "没有任务启动",
     handled: "之前已经处理过了。",
     chatEnded: "对话已经结束，不用处理了。",
     gone: "找不到这一项，它可能已经删除。",
@@ -270,11 +309,10 @@ const zh = {
     live: "实时",
     catchup: "补收",
     clear: "清空记录",
+    /** Kinds of alerts that no longer exist, still in the record. */
+    earlier: "以前的提醒",
     types: {
-      session_proposal: "任务待批准",
       session_finished: "任务结束",
-      task_group_done: "任务组完成",
-      auto_waiting: "任务等文件",
       reminder_due: "待办到期",
       chat_permission: "对话请求授权",
       chat_reply: "对话有回复",
@@ -289,6 +327,7 @@ export type Strings = typeof zh;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const en: Strings = {
+  engine: engine.en,
   files: files.en,
   session: session.en,
   todos: todos.en,
@@ -301,10 +340,15 @@ const en: Strings = {
     loadFailed: "Couldn't load. Check the connection.",
     stale: "Couldn't refresh. This may be out of date.",
     loading: "Loading",
+    starting: "Starting",
   },
   lock: {
     unlock: "Unlock",
     prompt: "Unlock Zeno",
+    ask: "Ask for the fingerprint",
+    after: { minute: "After 1 min away", hour: "After 1 h away", never: "Never" },
+    changePrompt: "Confirm the change",
+    always: "Approving a task or giving access always asks.",
     approvePrompt: "Confirm approval",
     allowPrompt: "Confirm access",
     needed: "Set up a screen lock in system settings before using Zeno.",
@@ -348,7 +392,8 @@ const en: Strings = {
     empty: "Nothing needs you",
     running: "In progress",
     pick: "Select an item",
-    kind: { permission: "Chat asks for access", group: "Task group", card: "Task" },
+    permission: "Chat asks for access",
+    several: "Several workspaces",
     left: (clock) => `${clock} left`,
   },
   connection: {
@@ -391,19 +436,13 @@ const en: Strings = {
     fromOther: "from another workspace",
     pick: "choose on the computer",
     unavailable: "couldn't be fetched",
-    release: "This mentions merging, pushing or releasing. Approving may also allow it.",
-    waitingInputs: "Add the missing files on your computer first",
-    approve: "Approve",
-    reject: "Reject",
-    read: "Read instructions",
     viewOnly: "This phone can only view. Decide on your computer.",
-    changed: "This has changed. Please review it again.",
-    seen: "Reviewed",
-    summary: "Result",
   },
   state: {
-    pending: "Waiting for approval",
-    queued: "Starts by itself; no approval needed",
+    notStarted: "Not started",
+    planReady: "Plan needs you",
+    planWriting: "Writing plan",
+    planDispatching: "Sending",
     executing: "Starting",
     executed: "Started",
     failed: "Couldn't start",
@@ -418,22 +457,6 @@ const en: Strings = {
       cancelled: "Cancelled",
       unreadable: "Started; progress can't be read right now",
     },
-  },
-  group: {
-    count: (n) => plural(n, "task"),
-    several: "Several workspaces",
-    review: "Final check",
-    unread: "Not fully read",
-    state: {
-      pending: "Waiting for approval",
-      running: "In progress",
-      partial: "Some tasks didn't start",
-      summarizing: "Summing up",
-      done: "Finished",
-      cancelled: "Cancelled",
-      unknown: "Check its state on your computer",
-    },
-    partial: (started, failed) => `${started} started, ${failed} didn't`,
   },
   permission: {
     tools: {
@@ -469,11 +492,11 @@ const en: Strings = {
     copied: "Copied",
     earlier: "Earlier messages",
     toEnd: "Back to the newest",
-    topics: "Topics",
+    topics: "Threads",
     spread: "Fill the screen",
     beside: "Show the list",
-    newTopic: "New topic",
-    noTopics: "No other topics yet",
+    newTopic: "New thread",
+    noTopics: "No other threads yet",
     running: "In progress",
     needsOwner: "Needs access",
     thinking: "Thinking",
@@ -481,6 +504,20 @@ const en: Strings = {
     sendingBroken: "Not delivered yet, trying again…",
     steps: (n) => plural(n, "step"),
     failedSteps: (n) => `${n} failed`,
+    progress: (done, total) => `Progress ${done}/${total}`,
+    planTruncated: "(remaining steps truncated)",
+    thought: "Thought",
+    output: "Output",
+    buckets: {
+      commands: (n) => plural(n, "command"),
+      reads: (n) => plural(n, "read"),
+      edits: (n) => plural(n, "edit"),
+      searches: (n) => plural(n, "search"),
+      actions: (n) => plural(n, "action"),
+      thoughts: (n) => plural(n, "thought"),
+    },
+    clockSec: (s) => `${s}s`,
+    clockMinSec: (m, s) => (s > 0 ? `${m}m ${s}s` : `${m}m`),
     stopped: "Stopped",
     failed: "This reply wasn't finished",
     retry: "Send again",
@@ -488,13 +525,57 @@ const en: Strings = {
     asked: "Access request handled",
     draft: (to) => (to ? `Draft reply to ${to}` : "Draft reply"),
     draftHint: "Send it from your computer",
-    helper: "Helper task started",
-    report: "Helper tasks reported back",
+    draftStatus: { draft: "Draft", copied: "Copied", discarded: "Discarded" },
+    draftChannel: { wechat: "WeChat", feishu: "Feishu", other: "Draft" },
+    draftSave: "Save",
+    draftFailed: "Not saved. Try again.",
+    draftDiscard: "Discard",
+    draftDiscarded: "Draft discarded",
+    voicePerson: (chat, turns) => `Matched to ${turns} turns in ${chat}`,
+    voiceMixed: (chat, turns) => `Matched to ${turns} turns in ${chat} and workspace`,
+    voiceWorkspace: (turns) => `Matched to ${turns} workspace turns`,
+    unvoiced: "Not rewritten in your voice — raw AI draft",
+    subagentCount: (n) => plural(n, "child thread"),
+    child: {
+      queued: "Queued",
+      running: "Working",
+      needs_owner: "Needs you",
+      news: "Has news",
+      completed: "Done",
+      failed: "Failed",
+      stopped: "Stopped",
+      moved: "You took over",
+    },
+    childrenDone: (n) => `${n} done`,
+    from: (topic) => `From ${topic}`,
+    relayed: "Sent by Zeno",
+    viewPlan: "View plan",
+    retried: "Sent again",
+    retryFailed: "Couldn't try again.",
+    htmlSource: "Source",
+    htmlPage: "Page",
+    htmlShow: "Show",
+    htmlExpand: "Expand",
+    htmlLoading: "Loading page…",
+    htmlFailed: "Couldn't load this page",
+    htmlOpenTitle: "Open external link?",
+    htmlOpen: "Open",
+    report: "Child threads reported back",
     adding: "Adding…",
     added: "Added meanwhile",
     choice: "Pick one",
-    chosen: "Picked",
+    choiceMany: "Pick any number",
+    choiceStep: (i, n) => `${i}/${n}`,
+    choiceOwn: "Or write your own…",
+    choiceStart: (n) => `Start ${n}`,
+    choiceAnswered: "Answered",
     choiceReply: (id, label) => `Choose ${id}: ${label}`,
+    choicesReply: (n) => `Choose ${n}:`,
+    choiceNote: (note) => `Also: ${note}`,
+    choiceQuestion: (i, question) => `${i}) ${question}`,
+    comma: ", ",
+    fold: "Fold",
+    unfold: "Show",
     queue: "Sends when this reply ends",
     edit: "Edit",
     remove: "Delete",
@@ -516,15 +597,9 @@ const en: Strings = {
   },
   outcome: {
     started: "Started",
-    starting: "Starting",
-    startFailed: "Couldn't start",
-    changed: "This has changed. Please review it again.",
-    grouped: "This belongs to a task group. Approve the whole group.",
-    rejected: "Rejected",
+    changed: "The plan has changed. This is the newest one; please read it again.",
     allowed: "Allowed",
     denied: "Denied",
-    partial: "Some tasks didn't start",
-    noneStarted: "No task started",
     handled: "This was already handled.",
     chatEnded: "The chat has ended. Nothing to decide.",
     gone: "Not found. It may have been deleted.",
@@ -549,11 +624,9 @@ const en: Strings = {
     live: "live",
     catchup: "caught up",
     clear: "Clear record",
+    earlier: "Earlier alert",
     types: {
-      session_proposal: "Task to approve",
       session_finished: "Task ended",
-      task_group_done: "Task group finished",
-      auto_waiting: "Task needs files",
       reminder_due: "To-do due",
       chat_permission: "Chat asks for access",
       chat_reply: "Chat reply",
@@ -566,37 +639,82 @@ const en: Strings = {
 };
 
 export const stringsFor = (locale: string): Strings => (/^zh\b/i.test(locale) ? zh : en);
-export const t: Strings = stringsFor(Intl.DateTimeFormat().resolvedOptions().locale);
+const systemLocale = (): string => Intl.DateTimeFormat().resolvedOptions().locale;
+let activeLocale = systemLocale();
+let activeStrings: Strings = stringsFor(activeLocale);
+
+/** Switches the active UI language (follows the console's `/api/settings/locale`, or falls back to the phone's locale). */
+export function setLocale(locale: string | null): void {
+  activeLocale = locale?.trim() || systemLocale();
+  activeStrings = stringsFor(activeLocale);
+}
+export const getLocale = (): string => activeLocale;
+
+/** Live proxy to the active language table so screens re-rendering under `LocaleContext` pick up language changes at once. */
+export const t: Strings = new Proxy(zh, {
+  get: (_target, prop) => Reflect.get(activeStrings, prop),
+});
 
 type ToolKind = keyof Strings["permission"]["tools"];
 const TOOLS: Record<string, ToolKind> = {
   Bash: "command",
   Edit: "edit",
   Write: "edit",
-  MultiEdit: "edit",
-  NotebookEdit: "edit",
   Read: "read",
   Glob: "read",
   Grep: "read",
   WebFetch: "web",
   WebSearch: "search",
 };
-/** The computer's own titles are Chinese only, so both languages go by the tool. */
-export const toolTitle = (tool: string, s: Strings = t): string => s.permission.tools[TOOLS[tool] ?? "other"];
+/** The computer's own titles are Chinese only, so both languages go by the normalized tool name. */
+export const toolTitle = (tool: string, s: Strings = t): string =>
+  s.permission.tools[TOOLS[canonicalTool(tool)] ?? "other"];
 export function chatLabel(tool: string, s: Strings = t): string {
-  const kind = TOOLS[tool];
+  const kind = TOOLS[canonicalTool(tool)];
   const labels: Partial<Record<ToolKind, string>> = s.permission.chat;
   return (kind && labels[kind]) || s.permission.fallbackChat;
 }
 export function cardState(card: Card, s: Strings = t): string {
-  if (card.status === "pending_approval") {
-    if (!card.queued) return s.state.pending;
-    return card.waitingInputs ? s.task.waitingInputs : s.state.queued;
+  if (card.status === "pending_approval") return s.state.notStarted;
+  if (card.status === "executed") {
+    if (card.running) return s.state.session.running;
+    if (card.designPhase === "design_ready") return s.state.planReady;
+    if (card.designPhase === "design") return s.state.planWriting;
+    if (card.designPhase === "dispatching") return s.state.planDispatching;
   }
-  if (card.status === "executed" && card.running) return s.state.session.running;
   const { executing, executed, failed, rejected, expired } = s.state;
   const known: Record<string, string> = { executing, executed, failed, rejected, expired };
   return known[card.status] ?? s.state.unknown;
 }
-export const groupState = (status: string, s: Strings = t): string =>
-  (s.group.state as Record<string, string>)[status] ?? s.group.state.unknown;
+/** Of a child thread, or of one instruction to it, which the computer tells apart more finely. */
+export function childState(state: string, unseen = false, s: Strings = t): string {
+  const words = s.chat.child;
+  switch (state) {
+    case "waiting":
+    case "queued":
+      return words.queued;
+    case "sending":
+    case "running":
+      return words.running;
+    case "needs_owner":
+      return words.needs_owner;
+    case "completed":
+      return unseen ? words.news : words.completed;
+    case "failed":
+    case "not_started":
+      return words.failed;
+    case "stopped":
+      return words.stopped;
+    case "superseded":
+      return words.moved;
+    default:
+      return s.state.unknown;
+  }
+}
+export const formatTraceDuration = (ms: number, s: Strings = t): string => {
+  if (!Number.isFinite(ms) || ms < 2000) return "";
+  const total = Math.round(ms / 1000);
+  const m = Math.floor(total / 60);
+  const sec = total % 60;
+  return m > 0 ? s.chat.clockMinSec(m, sec) : s.chat.clockSec(sec);
+};

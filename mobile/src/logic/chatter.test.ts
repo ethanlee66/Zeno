@@ -373,6 +373,29 @@ test("a chat that archived nothing has nothing earlier", async () => {
   assert.equal(r.gets.some((p) => p.startsWith(HISTORY)), false);
 });
 
+test("a chosen model goes out with the next message, and the chat stays with it once the computer has it", async () => {
+  const r = rig({ get: { "/api/chat/session": () => ok({ session: { id: "main", engine_pref: { engine: "local_cli", provider: "agy", model: "neon" } } }) } });
+  await r.chat.load();
+  assert.equal(r.chat.state.engine?.model, "neon");
+  const opus = { runnerId: "claude", provider: "claude", model: "opus", effortId: "effort", effort: "high" };
+  r.chat.pickModel(opus);
+  r.chat.send("hi");
+  assert.deepEqual([r.last().body.engine, r.last().body.provider, r.last().body.effort], ["local_cli", "claude", "high"]);
+  assert.equal(r.chat.state.picked, opus);
+  r.last().frame("run_started", { run_id: "r1" });
+  assert.deepEqual([r.chat.state.engine, r.chat.state.picked], [opus, undefined]);
+});
+
+test("a chosen model stays chosen when the computer did not take the message", async () => {
+  const r = rig();
+  r.chat.pickModel(null);
+  r.chat.send("hi");
+  assert.equal(r.last().body.engine, "default");
+  r.last().end({ status: 400, body: { error: "no" } });
+  await tick();
+  assert.deepEqual([r.chat.state.picked, r.back], [null, ["hi"]]);
+});
+
 test("a chat opened again shows what it had until the computer answers", async () => {
   const r = rig();
   r.stored.push({ role: "user", content: "一" }, { role: "assistant", content: "二" });
@@ -386,7 +409,7 @@ test("a chat opened again shows what it had until the computer answers", async (
     newId: () => "send-x",
     now: () => 1,
   };
-  const again = new Chatter("main", "all", wire, () => {}, () => {}, { messages, title, domain });
+  const again = new Chatter("main", "all", wire, () => {}, () => {}, { messages, title, domain, engine: null });
   assert.deepEqual([texts(again), again.state.loaded], [["一", "二"], null]);
   r.stored.push({ role: "user", content: "三" });
   await again.load();

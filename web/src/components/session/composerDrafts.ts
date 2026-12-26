@@ -61,11 +61,13 @@ export function revokePreview(url?: string): void {
   if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
 }
 
-/** After a successful send: the to-do starts again with an empty composer. */
-export function clearComposerDraft(key: string): void {
-  for (const item of getComposerDraft(key).attachments) revokePreview(item.previewUrl);
-  updateComposerDraft(key, () => EMPTY);
-  drafts.delete(key);
+/** After a successful send: the to-do starts again with an empty composer, except for what came behind `sent` meanwhile. */
+export function clearComposerDraft(key: string, sent = ""): void {
+  const { attachments, text } = getComposerDraft(key);
+  for (const item of attachments) revokePreview(item.previewUrl);
+  const added = sent && text.startsWith(sent) ? text.slice(sent.length).trim() : "";
+  updateComposerDraft(key, () => ({ ...EMPTY, text: added }));
+  if (!added) drafts.delete(key);
 }
 
 export const useComposerDraft = (key: string): ComposerDraft => useSyncExternalStore(subscribe, () => getComposerDraft(key));

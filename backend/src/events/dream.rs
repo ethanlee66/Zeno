@@ -5,7 +5,7 @@
 //! one by one and a failing domain does not affect the others. `shadow` writes the audit only; `off` does nothing.
 //! After each domain's fact pass the habits pass (`dream::habits`) learns what the owner keeps telling task-session
 //! agents. Habits of the workspace apply without asking; extending one to every workspace is a proposal. Either pass
-//! may fail without affecting the other.
+//! may fail without affecting the other. Last, `repo_learning` keeps the list of local repositories current.
 use super::*;
 use crate::{
     api::Http,
@@ -171,6 +171,10 @@ pub fn run_locked(root: &Path, req: &Request, llm: &mut Llm, _lock: util::Lock) 
     let mode = Mode::parse(&cfg.dreaming.mode).unwrap_or(Mode::Propose);
     if mode == Mode::Off { return Ok(json!({"ok": true, "mode": "off", "skipped": "off", "domains": []})); }
     let domains = target_domains(root, req, &cfg.dreaming.domains)?;
+    crate::evidence::conversations_readable(root)?;
+    // Repositories first: what is added tonight gets its line in the same run.
+    let registered = if mode == Mode::Propose && req.domain.is_none() { crate::repo_learning::register(root) } else { Ok(0) };
+    if let Err(e) = &registered { log_error(root, &format!("Registering repositories failed: {}", redact(e, 160))); }
     let rejected = if mode == Mode::Propose { rejected_before(root) } else { vec![] };
     let mut rows = vec![];
     for d in &domains {
@@ -183,14 +187,16 @@ pub fn run_locked(root: &Path, req: &Request, llm: &mut Llm, _lock: util::Lock) 
         if mode == Mode::Propose { apply_habits(root, d, &mut learned); }
         out.record.habits = (learned.record.turns > 0).then_some(learned.record);
         logged(dream::append_run(root, &out.record));
+        let described = if mode == Mode::Propose { crate::repo_learning::describe(root, d, &mut |p| llm(d, p)) } else { Ok(0) };
+        if let Err(e) = &described { log_error(root, &format!("Describing repositories failed ({d}): {}", redact(e, 160))); }
         let r = &out.record;
         rows.push(json!({
             "domain": d, "status": r.status, "reason": r.reason, "evidence": r.evidence, "new_evidence": r.new_evidence,
             "touch_applied": r.touch_applied, "content": r.content.len(), "dropped": r.drops.len(), "proposal_id": r.proposal_id,
-            "habits": r.habits,
+            "habits": r.habits, "repos_described": described.unwrap_or(0),
         }));
     }
-    Ok(json!({"ok": true, "mode": mode.as_str(), "trigger": req.trigger, "domains": rows}))
+    Ok(json!({"ok": true, "mode": mode.as_str(), "trigger": req.trigger, "repos_added": registered.unwrap_or(0), "domains": rows}))
 }
 
 pub fn run_with(root: &Path, req: &Request, llm: &mut Llm) -> Result<Value> {

@@ -48,7 +48,9 @@ pub struct NewDraft {
 fn dir(root: &Path) -> PathBuf { root.join("state/outbox") }
 fn draft_path(root: &Path, domain: &str, id: &str) -> PathBuf { dir(root).join(domain).join(format!("{id}.json")) }
 fn lock(root: &Path) -> Result<Lock> { Lock::wait(&dir(root).join(".lock"), 5.0)?.ok_or_else(|| "outbox 正忙，请稍后重试".into()) }
-pub fn valid_id(id: &str) -> bool { util::is_match(r"^od_[0-9a-f]{16}$", id) }
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 19 && id.starts_with("od_") && id.as_bytes()[3..].iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 fn parse_time(raw: &str) -> Option<DateTime<FixedOffset>> { DateTime::parse_from_rfc3339(raw.trim()).ok() }
 fn time_key(d: &Draft) -> (Option<i64>, &str) { (parse_time(&d.created_at).map(|t| t.timestamp_micros()), &d.id) }
 
@@ -66,17 +68,21 @@ fn clean_text(raw: &str) -> Result<String> {
 }
 
 fn load_domain(root: &Path, domain: &str) -> Vec<Draft> {
-    util::load_json_dir::<Draft>(&dir(root).join(domain))
-        .into_iter().filter(|d| valid_id(&d.id) && d.domain == domain).collect()
+    crate::perf_cache::load_domain_outbox_cached(&dir(root).join(domain), domain)
 }
 fn domain_ids(root: &Path) -> Result<Vec<String>> {
-    Ok(Todos::new(root).registry()?.domains.into_iter().map(|d| d.id).collect())
+    Ok(crate::perf_cache::domains(root)?.domains.iter().map(|d| d.id.clone()).collect())
 }
 fn load_all(root: &Path) -> Result<Vec<Draft>> {
     Ok(domain_ids(root)?.iter().flat_map(|d| load_domain(root, d)).collect())
 }
 
 fn prune(root: &Path, domain: &str) {
+    let json_count = std::fs::read_dir(dir(root).join(domain))
+        .into_iter().flatten().flatten()
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+        .count();
+    if json_count <= KEEP_PER_DOMAIN { return; }
     let mut rows = load_domain(root, domain);
     if rows.len() <= KEEP_PER_DOMAIN { return; }
     let cutoff = Local::now().fixed_offset() - Duration::days(KEEP_OPEN_DAYS);

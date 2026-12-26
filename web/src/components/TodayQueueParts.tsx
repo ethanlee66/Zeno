@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { motion, useInView } from "motion/react";
 import { AlarmClock, ChevronRight, Inbox, MessageSquareText, Paperclip, Plus, Settings2 } from "lucide-react";
 import { conversationalSetupRequest, settingsSectionRequest, zenoReaction } from "../configBus";
@@ -225,9 +225,9 @@ function ReplyCheck() {
   );
 }
 
-export function QueueRow({ e, now, segment, selected, showDomain, showPriority, busy, onToggle, onSelect, codeMerged, workbench, fx, layoutId, selectionRingId, activeTag = null, onTag }: {
+export const QueueRow = memo(function QueueRow({ e, now, segment, selected, showDomain, showPriority, busy, onToggle, onToggleTodo, onSelect, codeMerged, workbench, fx, layoutId, animateLayout = true, selectionRingId, activeTag = null, onTag }: {
   e: TodoEntity; now: Date; segment: Segment; selected: boolean;
-  showDomain: boolean; showPriority: boolean; busy: boolean; onToggle?: () => void; onSelect: (key: string) => void; codeMerged?: boolean; workbench?: TodoWorkbenchSummary | null; fx?: RowFx; layoutId?: string; selectionRingId?: string;
+  showDomain: boolean; showPriority: boolean; busy: boolean; onToggle?: () => void; onToggleTodo?: (todo: TodoItem, key: string) => void; onSelect: (key: string) => void; codeMerged?: boolean; workbench?: TodoWorkbenchSummary | null; fx?: RowFx; layoutId?: string; animateLayout?: boolean; selectionRingId?: string;
   /** `#tag` chips: the active filter tag is highlighted; clicking a chip toggles the filter. */
   activeTag?: string | null; onTag?: (tag: string) => void;
 }) {
@@ -265,8 +265,6 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
 
   const statusBadge: ReactNode = signal === "running" ? (
     <Tooltip content={tt.cockpit.badgeRunning}><RunningSpinner label={tt.cockpit.badgeRunning} className="text-ai-ink" /></Tooltip>
-  ) : t.awaiting_confirmation && !t.done ? (
-    <span className="shrink-0 rounded-full bg-ai-tint px-2 py-0.5 text-2xs font-medium leading-4 text-ai-ink">{tt.cockpit.badgeAwaiting}</span>
   ) : signal === "failed" ? (
     <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 text-2xs font-medium leading-4 text-rose-700">{tt.cockpit.badgeFailed}</span>
   ) : hasOpenDraft ? (
@@ -284,7 +282,8 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
   const dim = done;
   const mutedBar = t.done || t.rejected || isDoneFx;
   const checkVisible = done || selected || busy;
-  const rightSlot: ReactNode = onToggle ? (
+  const handleCheckToggle = onToggle ?? (onToggleTodo ? () => onToggleTodo(t, e.key) : undefined);
+  const rightSlot: ReactNode = handleCheckToggle ? (
     <div
       className={`mt-0.5 shrink-0 transition-opacity duration-150 ${
         checkVisible
@@ -296,7 +295,7 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
         shape="circle"
         size="sm"
         checked={t.done || isDoneFx}
-        onCheckedChange={onToggle}
+        onCheckedChange={handleCheckToggle}
         color={accentColor}
         disabled={busy && !isDoneFx}
         className={isDoneFx ? "pointer-events-none" : undefined}
@@ -323,10 +322,11 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
       ? "zeno-queue-card-selected"
       : "bg-white";
 
+  const useLayoutAnim = animateLayout && !isLeaving;
   return (
     <motion.div
-      layout={isLeaving ? false : "position"}
-      layoutId={isLeaving ? undefined : layoutId}
+      layout={useLayoutAnim ? "position" : false}
+      layoutId={useLayoutAnim ? layoutId : undefined}
       transition={SPRING_LAYOUT}
       className={`relative grid min-w-0 grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity,margin] duration-[190ms] ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none ${rowZ} ${isLeaving ? "pointer-events-none mb-0 grid-rows-[0fr] opacity-0" : "zeno-queue-row-wrap grid-rows-[1fr] opacity-100"}`}
     >
@@ -386,4 +386,4 @@ export function QueueRow({ e, now, segment, selected, showDomain, showPriority, 
       </div>
     </motion.div>
   );
-}
+});

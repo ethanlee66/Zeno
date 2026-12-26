@@ -59,11 +59,11 @@ When the AI runs:
 - A failed run is retried after 3, 10 and then 30 minutes; its messages are kept.
 - Only inside `triage_prescreen.active_hours`. There is no daily limit on runs.
 
-The Feishu and WeCom streams only receive events; they never start the AI themselves. These settings are in `config/events.json`; `triage_prescreen.enabled: false` turns new message triage off. To run it at once, use **Triage new messages now** in the tray menu (`--mode prescreen`).
+The Feishu and WeCom streams only receive events; they never start the AI themselves. These settings are in `config/events.json`; `triage_prescreen.enabled: false` turns new message triage off. To run it at once, use **More → Sync and triage now** in the tray menu.
 
 ## Common notes
 
 - The data directory is the repository by default; point `ZENO_ROOT` elsewhere to separate code and data.
 - Logs go to `state/launchd-*.log` in both setups (historical file names).
-- To restart services, use the tray menu or the console's **Settings → Status**.
+- To restart services, use the console's **Settings → Status**.
 - Preview the router without calling any AI: `backend/target/release/zeno-event-router --mode prescreen --dry-run`.

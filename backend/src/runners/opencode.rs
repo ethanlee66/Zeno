@@ -283,7 +283,6 @@ impl TaskRunner for OpenCodeRunner {
             label: "OpenCode CLI".into(),
             manages_worktree: false,
             supports_followup: true,
-            supports_design_mode: false,
             supports_model_catalog: true,
             supports_open_external: false,
             worktree_root: Some(worktree_mgr::default_worktree_root(root)),

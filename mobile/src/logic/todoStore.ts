@@ -1,12 +1,14 @@
 /** Holds the to-dos of the computer: loads them, shows a change at once, sends one per workspace at a time and takes it
  *  back when the computer refuses. Also starts tasks for a to-do. */
 
+import { taskFields, type Picked } from "./engine.ts";
 import { obj, str, type Json } from "./model.ts";
 import { Reloader } from "./reloader.ts";
 import type { Reply } from "./results.ts";
 import {
   changed,
   findTodo,
+  handoffStamp,
   holds,
   parseTodo,
   parseTodos,
@@ -15,6 +17,7 @@ import {
   todoKey,
   undoOf,
   type Change,
+  type Link,
   type Todo,
   type TodoData,
 } from "./todos.ts";
@@ -24,6 +27,8 @@ export interface TodoWire {
   /** `sendId`: the computer takes a request with the same id only once. */
   post: (path: string, body: Json, sendId?: string) => Promise<Reply>;
   newId: () => string;
+  loadDismissed: () => Record<string, string>;
+  saveDismissed: (entries: Record<string, string>) => void;
 }
 
 /** `starting`: the computer has the message, but the task is not there yet. `unanswered`: it may have happened. */
@@ -34,7 +39,14 @@ export interface Failure {
   /** The computer's own words. */
   detail: string;
 }
-export type Said = "done" | "restored" | "snoozed" | "awake" | "due" | "added";
+export type Said =
+  | "done"
+  | "restored"
+  | "snoozed"
+  | "awake"
+  | "due"
+  | "added"
+  | "moved";
 /** One line about the last action, shown where it was done (`at`). */
 export interface Notice {
   at: string;
@@ -57,8 +69,10 @@ export interface TodoState {
   starts: Record<string, Failure | null>;
   /** The workspace the lists are limited to; `null` for all. */
   only: string | null;
+  /** Finished turns moved back out of "Your turn" into normal to-dos, keyed by `todoKey` -> `handoffStamp`. */
+  dismissed: Record<string, string>;
 }
-const EMPTY: TodoState = { data: null, failed: false, notice: null, starts: {}, only: null };
+const EMPTY: TodoState = { data: null, failed: false, notice: null, starts: {}, only: null, dismissed: {} };
 
 const failure = (problem: Problem, detail = ""): Failure => ({ problem, detail });
 function refusal(reply: Reply): Failure {
@@ -94,9 +108,13 @@ export class TodoStore {
   private readonly ids = new Map<string, string>();
   /** What was typed for Zeno and not sent yet, by `todoKey`. */
   readonly unsent = new Map<string, string>();
+  /** The model chosen for it, by `todoKey`. */
+  readonly picked = new Map<string, Picked>();
 
   constructor(wire: TodoWire) {
     this.wire = wire;
+    const saved = wire.loadDismissed();
+    if (Object.keys(saved).length > 0) this.state = { ...EMPTY, dismissed: saved };
     this.loader = new Reloader(wire.load, (data) => {
       if (data) this.base = data;
       this.set({ failed: !data });
@@ -121,6 +139,8 @@ export class TodoStore {
     this.lines.clear();
     this.ids.clear();
     this.unsent.clear();
+    this.picked.clear();
+    this.wire.saveDismissed({});
     this.state = EMPTY;
     this.tell();
   }
@@ -131,6 +151,26 @@ export class TodoStore {
 
   dismiss(notice: Notice): void {
     if (this.state.notice === notice) this.set({ notice: null });
+  }
+
+  /** Moves a finished/failed agent turn out of "Your turn" back to the regular list, with undo. */
+  moveToTodos(todo: Todo, link: Link, at: string): void {
+    const key = todoKey(todo);
+    const stamp = handoffStamp(link);
+    const prev = this.state.dismissed[key];
+    const undo = () => {
+      const next = { ...this.state.dismissed };
+      if (prev === undefined) delete next[key];
+      else next[key] = prev;
+      this.wire.saveDismissed(next);
+      this.set({ dismissed: next, notice: null });
+    };
+    const next = { ...this.state.dismissed, [key]: stamp };
+    this.wire.saveDismissed(next);
+    this.set({
+      dismissed: next,
+      notice: { at, text: todo.shownText, said: "moved", failure: null, undo },
+    });
   }
 
   /** `at`: where to say how it went. `said`: nothing to say when it is null and it worked. */
@@ -183,7 +223,7 @@ export class TodoStore {
     const life = this.life;
     const before = this.taskOf(key);
     this.setStart(key, null);
-    const body = { domain: todo.domain, todo_id: todo.id, message };
+    const body = { domain: todo.domain, todo_id: todo.id, message, ...taskFields(this.picked.get(key), false) };
     const path = "/api/sessions/send";
     const reply = await this.once(path, body);
     if (life !== this.life) return null;
@@ -198,7 +238,10 @@ export class TodoStore {
       const now = this.taskOf(key);
       if (now !== before || accepted(reply)) id = now;
     }
-    if (id || accepted(reply)) this.unsent.delete(key);
+    if (id || accepted(reply)) {
+      this.unsent.delete(key);
+      this.picked.delete(key);
+    }
     if (id) {
       this.ids.delete(idKey(path, body));
       this.clearStart(key);

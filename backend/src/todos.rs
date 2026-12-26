@@ -1,16 +1,16 @@
 //! Domain-isolated Markdown todo storage, with stable IDs and cross-process atomic writes.
-use crate::{config::Domains, files::Files, i18n::{Locale, tr}, util::{self, Lock, Result, clean, first, matches, replace, s, sha}};
+use crate::{config::Domains, i18n::{Locale, tr}, perf_cache::{self, CachedTodoItem}, util::{self, Lock, Result, clean, first, matches, replace, s, sha}};
 use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDate, Timelike};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashMap, HashSet}, path::PathBuf};
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, path::PathBuf};
+
+pub use crate::todo_refs::{external_refs, format_external_refs_child, is_work_item_ref, normalize_external_ref, plain_urls};
+use crate::todo_refs::push_ci_unique;
 
 pub const TASK: &str = r"^(\s*)- \[( |x|X)\]\s";
-const HEADING: &str = r"^##\s+(.+)$";
 const ID: &str = r"`?(?<![A-Za-z0-9_])id\s*[:：]\s*([A-Za-z0-9][A-Za-z0-9_.\-]*)`?";
 pub const SOURCE: &str = r"(?<![A-Za-z0-9_])(wx[34]:[0-9]+|om_[0-9a-z]+|mail:[0-9a-f]{12}(?![0-9A-Za-z_])|wecom:(?!todo:|approval:)[A-Za-z0-9_\-.]+|(?:dingtalk|dt):(?!todo:)[A-Za-z0-9_\-.]+)";
-const EXTERNAL_REF_TOKEN: &str = r"(?i)(?<![A-Za-z0-9_/:])(cnb:(?:pr|issue):[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*#[0-9]+|gitlab:mr:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)?![0-9]+|gitlab:issue:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)?#[0-9]+|gitlab:todo:[0-9]+|github:(?:pr|issue):[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+#[0-9]+|feishu:task:[A-Za-z0-9_\-]{4,128}|wecom:(?:todo|approval):[A-Za-z0-9_\-]{2,128}|dingtalk:todo:[A-Za-z0-9_\-]{2,128}|commit:(?:[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*@)?[0-9a-fA-F]{7,40}|deploy:[A-Za-z0-9][A-Za-z0-9_.\-:/]{0,119})(?![A-Za-z0-9_])";
-const EXTERNAL_REF_URL: &str = r"https?://[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+";
 /// (key, emoji, i18n key of the heading). Sections are matched by emoji only, so headings in any language (or
 /// hand-edited ones) keep working; the localized title is used only when a file or missing heading is created.
 const SECTIONS: [(&str, &str, &str); 4] = [
@@ -19,17 +19,28 @@ const SECTIONS: [(&str, &str, &str); 4] = [
     ("later", "🟢", "todo.h.later"),
     ("done", "✅", "todo.h.done"),
 ];
-/// `status:` token values (output contract, never translated). `awaiting_confirmation`: a full-auto task session
-/// delivered and passed review; the owner confirms before the todo is marked done (design task-sessions.md §15).
-const STATUS_VALUES: [&str; 2] = ["rejected", AWAITING_CONFIRMATION];
-pub const AWAITING_CONFIRMATION: &str = "awaiting_confirmation";
+/// The `status:` token value (output contract, never translated).
+const REJECTED: &str = "rejected";
 /// `> 最后更新：` header line written by the template, in every spelling (refreshed in place, never translated).
 const LAST_UPDATED: [&str; 2] = ["> 最后更新：", "> Last updated: "];
-const WORK_ITEM_PREFIXES: &[&str] = &[
-    "cnb:pr:", "cnb:issue:", "gitlab:mr:", "gitlab:issue:", "gitlab:todo:",
-    "github:pr:", "github:issue:", "feishu:task:", "dingtalk:todo:",
-];
 const WORKBENCH_PREFIXES: &[&str] = &["工作台进展（", "工作台进展(", "Workbench ("];
+
+fn parse_heading(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("##")?;
+    if !rest.chars().next()?.is_whitespace() { return None; }
+    let after = rest.trim_start();
+    if after.is_empty() { (rest.chars().count() >= 2).then_some("") } else { Some(after.trim_end()) }
+}
+
+pub(crate) fn parse_task(line: &str) -> Option<(&str, char, usize)> {
+    let trimmed = line.trim_start();
+    let ws = line.len() - trimmed.len();
+    let mut ch = trimmed.strip_prefix("- [")?.chars();
+    let mark = ch.next()?;
+    if !matches!(mark, ' ' | 'x' | 'X') || ch.next()? != ']' { return None; }
+    let trail = ch.next()?;
+    trail.is_whitespace().then(|| (&line[..ws], mark, ws + 5 + trail.len_utf8()))
+}
 
 fn token_dt(raw: &str) -> Option<(DateTime<FixedOffset>, bool)> {
     let m = first(r"^(\d{4}-\d{2}-\d{2})(?:(?:T|\s+)(\d{1,2}:\d{2}))?$", raw.trim())?;
@@ -43,6 +54,7 @@ fn token_dt(raw: &str) -> Option<(DateTime<FixedOffset>, bool)> {
 struct Token { start: usize, end: usize, kind: String, value: String }
 
 fn tokens(text: &str) -> Vec<Token> {
+    if !text.contains(':') && !text.contains('：') { return vec![]; }
     let mut out: Vec<Token> = vec![];
     for pattern in [
         r"`\s*(?<![A-Za-z0-9_])(due|snooze|status)\s*[:：]\s*([^`]+?)\s*`",
@@ -51,7 +63,7 @@ fn tokens(text: &str) -> Vec<Token> {
         for m in matches(pattern, text) {
             if out.iter().any(|t| t.start <= m.start && m.start < t.end) { continue; }
             let (kind, value) = (m.groups[1].to_lowercase(), m.groups[2].trim().to_string());
-            if (kind == "status" && STATUS_VALUES.iter().any(|v| value.eq_ignore_ascii_case(v))) || (kind != "status" && token_dt(&value).is_some()) {
+            if (kind == "status" && value.eq_ignore_ascii_case(REJECTED)) || (kind != "status" && token_dt(&value).is_some()) {
                 out.push(Token { start: m.start, end: m.end, kind, value });
             }
         }
@@ -61,14 +73,17 @@ fn tokens(text: &str) -> Vec<Token> {
 }
 
 fn remove_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
+    if spans.is_empty() { return text.to_string(); }
     let mut out = text.to_string();
     spans.sort();
     for (a, b) in spans.into_iter().rev() { out.replace_range(a..b, ""); }
     out
 }
-fn strip_tokens(text: &str) -> String {
-    replace(ID, &remove_spans(text, tokens(text).iter().map(|t| (t.start, t.end)).collect()), "")
+fn strip_tokens_with(text: &str, toks: &[Token]) -> String {
+    let base = remove_spans(text, toks.iter().map(|t| (t.start, t.end)).collect());
+    if base.contains("id") { replace(ID, &base, "") } else { base }
 }
+fn strip_tokens(text: &str) -> String { strip_tokens_with(text, &tokens(text)) }
 fn set_token(text: &str, kind: &str, value: Option<&str>) -> String {
     let spans = tokens(text).iter().filter(|t| t.kind == kind)
         .map(|t| (t.start - usize::from(text[..t.start].ends_with(' ')), t.end)).collect();
@@ -120,7 +135,8 @@ pub fn tag_from_label(label: &str) -> Option<String> {
 /// `(start, end, label)` byte spans of the tags in a task body; the span covers the `#` (or the backticks of the
 /// explicit `` `#tag` `` form). URLs and other code spans are skipped.
 fn tag_spans(body: &str) -> Vec<(usize, usize, String)> {
-    let urls: Vec<(usize, usize)> = matches(TAG_URL, body).into_iter().map(|m| (m.start, m.end)).collect();
+    if !body.contains('#') && !body.contains('＃') { return vec![]; }
+    let urls: Vec<(usize, usize)> = if body.contains("http") { matches(TAG_URL, body).into_iter().map(|m| (m.start, m.end)).collect() } else { vec![] };
     let in_url = |i: usize| urls.iter().any(|&(a, b)| a <= i && i < b);
     let mut code: Vec<(usize, usize)> = vec![];
     let mut out = vec![];
@@ -151,26 +167,22 @@ fn tag_spans(body: &str) -> Vec<(usize, usize, String)> {
     out
 }
 
-/// Tag labels of a task body, deduped case-insensitively (first spelling and order kept).
-pub fn parse_tags(body: &str) -> Vec<String> {
+fn parse_tags_from(spans: &[(usize, usize, String)]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    for (_, _, tag) in tag_spans(body) {
-        if !out.iter().any(|e| e.to_lowercase() == tag.to_lowercase()) { out.push(tag); }
+    for (_, _, tag) in spans {
+        if !out.iter().any(|e| e.to_lowercase() == tag.to_lowercase()) { out.push(tag.clone()); }
     }
     out
 }
-
-/// The body without its tags (and the whitespace right before each), so ids and similarity ignore them.
-fn strip_tags(body: &str) -> String {
-    remove_spans(body, tag_spans(body).into_iter().map(|(a, b, _)| (body[..a].trim_end().len(), b)).collect())
+pub fn parse_tags(body: &str) -> Vec<String> { parse_tags_from(&tag_spans(body)) }
+fn strip_tags_from(body: &str, spans: &[(usize, usize, String)]) -> String {
+    remove_spans(body, spans.iter().map(|(a, b, _)| (body[..*a].trim_end().len(), *b)).collect())
 }
-
-/// Display text without the tags ([`display`] of the body with each tag removed, plus the whitespace on one side, or
-/// the brackets of `（#tag）`). `None` when the body has no tag to remove, or nothing readable would be left (a body
-/// that is only tags keeps showing them). A tag that is a link's whole label (`[#tag](url)`) stays.
-fn display_untagged(body: &str) -> Option<String> {
+fn strip_tags(body: &str) -> String { strip_tags_from(body, &tag_spans(body)) }
+fn display_untagged_from(body: &str, spans: &[(usize, usize, String)]) -> Option<String> {
+    if spans.is_empty() { return None; }
     let mut cut: Vec<(usize, usize)> = vec![];
-    for (mut a, mut b, _) in tag_spans(body) {
+    for &(mut a, mut b, _) in spans {
         if body[..a].ends_with('[') && body[b..].starts_with("](") { continue; }
         if let (Some(o), Some(c)) = (body[..a].chars().next_back(), body[b..].chars().next()) && matches!((o, c), ('(' | '（', ')' | '）')) {
             (a, b) = (a - o.len_utf8(), b + c.len_utf8());
@@ -185,21 +197,29 @@ fn display_untagged(body: &str) -> Option<String> {
 }
 
 fn normalize_id(body: &str) -> String { normalize_core(&strip_tags(body)) }
-/// [`normalize_id`] without the tag stripping: tokens, `[NEW]` / priority markers, backticks and bold removed.
 pub(crate) fn normalize_core(body: &str) -> String {
     let mut text = strip_tokens(body);
-    for p in [r"`?\[NEW\]`?", r"(?<![A-Za-z0-9])NEW(?![A-Za-z0-9])", r"\[P[0-3]\]", r"(?<![A-Za-z0-9])P[0-3](?![0-9A-Za-z])"] {
-        text = replace(p, &text, " ");
+    if text.contains("NEW") || text.contains('P') {
+        for p in [r"`?\[NEW\]`?", r"(?<![A-Za-z0-9])NEW(?![A-Za-z0-9])", r"\[P[0-3]\]", r"(?<![A-Za-z0-9])P[0-3](?![0-9A-Za-z])"] {
+            text = replace(p, &text, " ");
+        }
     }
-    clean(&replace(r"\[\s*\]", &text.replace('`', "").replace("**", ""), " "))
+    let clean_base = text.replace('`', "").replace("**", "");
+    if clean_base.contains('[') { clean(&replace(r"\[\s*\]", &clean_base, " ")) } else { clean(&clean_base) }
 }
 pub fn normalize_title(text: &str) -> String { normalize_id(&replace(r"`?\[[^\]]*·[^\]]*\]`?", text, " ")) }
-fn display(body: &str) -> String {
-    let mut text = strip_tokens(body);
-    for p in [r"`\[NEW\](\[P[0-3]\])?`", r"`\[P[0-3]\]`", r"`P[0-3]`", r"\[NEW\]", r"^\s*\[P[0-3]\]"] { text = replace(p, &text, " "); }
-    replace(r"\s{2,}", &replace(r"^\s*``\s*", &text, ""), " ").trim().into()
+fn display_with(body: &str, toks: &[Token]) -> String {
+    let mut text = strip_tokens_with(body, toks);
+    if text.contains("[NEW]") || text.contains('P') {
+        for p in [r"`\[NEW\](\[P[0-3]\])?`", r"`\[P[0-3]\]`", r"`P[0-3]`", r"\[NEW\]", r"^\s*\[P[0-3]\]"] { text = replace(p, &text, " "); }
+    }
+    let trimmed = text.trim_start();
+    let text = if let Some(rest) = trimmed.strip_prefix("``") { rest.trim_start() } else { &text };
+    replace(r"\s{2,}", text, " ").trim().into()
 }
+fn display(body: &str) -> String { display_with(body, &tokens(body)) }
 fn priority(body: &str) -> Option<String> {
+    if !body.contains('P') { return None; }
     if let Some(lead) = first(r"^\s*(?:(?:`[^`]*`|\[[^\]]*\])\s*)+", body) {
         if let Some(m) = first(r"(?<![A-Za-z0-9])P([0-3])(?![0-9])", &lead.groups[0]) { return Some(format!("P{}", m.groups[1])); }
     }
@@ -207,127 +227,12 @@ fn priority(body: &str) -> Option<String> {
 }
 fn indent(line: &str) -> usize { line.len() - line.trim_start_matches([' ', '\t']).len() }
 pub fn source_ids(text: &str) -> Vec<String> {
+    if !text.contains(':') && !text.contains("om_") { return vec![]; }
     let mut out = vec![];
     for m in matches(SOURCE, text) { if !out.contains(&m.groups[1]) { out.push(m.groups[1].clone()); } }
     out
 }
 
-fn all_digits(s: &str) -> bool { !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) }
-fn id_chars(s: &str, min: usize, max: usize) -> bool { (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) }
-fn push_ci_unique(out: &mut Vec<String>, val: String) { if !out.iter().any(|e| e.eq_ignore_ascii_case(&val)) { out.push(val); } }
-fn pr_or_issue(seg: &str) -> Option<&'static str> { match seg { "pulls" | "pull" => Some("pr"), "issues" | "issue" => Some("issue"), _ => None } }
-fn clean_repo_path(raw: &str) -> Option<String> {
-    let p = raw.trim().trim_matches('/');
-    let p = p.strip_suffix(".git").unwrap_or(p).trim_matches('/');
-    let ok = !p.is_empty() && p.split('/').all(|s| !s.is_empty() && s != "." && s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')));
-    ok.then(|| p.to_string())
-}
-
-fn url_to_external_ref(raw_url: &str) -> Option<String> {
-    let trimmed = raw_url.trim().trim_end_matches(['.', ',', ';', ':', '!', '?']);
-    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") { return None; }
-    let url = reqwest::Url::parse(trimmed).ok()?;
-    let host = url.host_str()?.to_ascii_lowercase();
-    let segs: Vec<&str> = url.path().trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
-    if host == "cnb.cool" || host.ends_with(".cnb.cool") {
-        let dash = segs.iter().position(|&s| s == "-")?;
-        let (kind, num) = (pr_or_issue(segs.get(dash + 1)?)?, segs.get(dash + 2).copied().filter(|n| all_digits(n))?);
-        return (dash >= 1).then(|| clean_repo_path(&segs[..dash].join("/"))).flatten().map(|r| format!("cnb:{kind}:{r}#{num}"));
-    }
-    if host == "github.com" || host == "www.github.com" {
-        let (kind, num) = (pr_or_issue(segs.get(2)?)?, segs.get(3).copied().filter(|n| all_digits(n))?);
-        let repo = clean_repo_path(&format!("{}/{}", segs[0], segs[1]))?;
-        return repo.contains('/').then(|| format!("github:{kind}:{repo}#{num}"));
-    }
-    for (seg, kind, sep, need_hint) in [("merge_requests", "mr", '!', false), ("issues", "issue", '#', true)] {
-        if let Some(pos) = segs.iter().position(|&s| s == seg) {
-            if pos >= 1 && (!need_hint || (pos >= 2 && segs[pos - 1] == "-") || host.contains("gitlab")) && segs.get(pos + 1).is_some_and(|n| all_digits(n)) {
-                let end = if segs[pos - 1] == "-" { pos - 1 } else { pos };
-                if end >= 1 { return Some(format!("gitlab:{kind}:{}{sep}{}", clean_repo_path(&segs[..end].join("/"))?, segs[pos + 1])); }
-            }
-        }
-    }
-    None
-}
-
-pub fn normalize_external_ref(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_matches('`').trim();
-    if trimmed.is_empty() || trimmed.chars().any(char::is_control) { return None; }
-    if trimmed.starts_with("https://") || trimmed.starts_with("http://") { return url_to_external_ref(trimmed); }
-    let trimmed = trimmed.trim_end_matches(['.', ',', ';', ':']);
-    let m = first(EXTERNAL_REF_TOKEN, trimmed)?;
-    if m.start != 0 || m.end != trimmed.len() { return None; }
-    let (token, lower) = (&m.groups[1], m.groups[1].to_ascii_lowercase());
-    for (prefix, sep, allow_empty, need_slash) in [
-        ("cnb:pr:", '#', false, false), ("cnb:issue:", '#', false, false),
-        ("github:pr:", '#', false, true), ("github:issue:", '#', false, true),
-        ("gitlab:mr:", '!', true, false), ("gitlab:issue:", '#', true, false),
-    ] {
-        if lower.starts_with(prefix) {
-            let (repo_raw, num) = token[prefix.len()..].rsplit_once(sep)?;
-            if !all_digits(num) { return None; }
-            if repo_raw.is_empty() { return allow_empty.then(|| format!("{prefix}{sep}{num}")); }
-            let repo = clean_repo_path(repo_raw)?;
-            return (!need_slash || repo.contains('/')).then(|| format!("{prefix}{repo}{sep}{num}"));
-        }
-    }
-    if lower.starts_with("gitlab:todo:") {
-        let id = &token["gitlab:todo:".len()..];
-        return all_digits(id).then(|| format!("gitlab:todo:{id}"));
-    }
-    for (prefix, min) in [("feishu:task:", 4), ("wecom:todo:", 2), ("wecom:approval:", 2), ("dingtalk:todo:", 2)] {
-        if lower.starts_with(prefix) {
-            let id = &token[prefix.len()..];
-            return id_chars(id, min, 128).then(|| format!("{prefix}{id}"));
-        }
-    }
-    if lower.starts_with("commit:") {
-        let rest = &token["commit:".len()..];
-        let (repo, sha_raw) = match rest.rsplit_once('@') { Some((r, s)) => (Some(clean_repo_path(r)?), s), None => (None, rest) };
-        let sha_l = sha_raw.to_ascii_lowercase();
-        let ok = (7..=40).contains(&sha_l.len()) && sha_l.bytes().all(|b| b.is_ascii_hexdigit());
-        return ok.then(|| repo.map_or_else(|| format!("commit:{sha_l}"), |r| format!("commit:{r}@{sha_l}")));
-    }
-    if lower.starts_with("deploy:") {
-        let id = token["deploy:".len()..].trim_end_matches(['.', ',', ';', ':']);
-        let ok = !id.is_empty() && id.len() <= 120 && id.as_bytes()[0].is_ascii_alphanumeric()
-            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b':' | b'/'));
-        return ok.then(|| format!("deploy:{id}"));
-    }
-    None
-}
-
-pub fn external_refs(text: &str) -> Vec<String> {
-    let mut found: Vec<(usize, String)> = matches(EXTERNAL_REF_TOKEN, text).into_iter()
-        .filter_map(|m| normalize_external_ref(&m.groups[1]).map(|n| (m.start, n)))
-        .chain(matches(EXTERNAL_REF_URL, text).into_iter().filter_map(|m| url_to_external_ref(&m.groups[0]).map(|n| (m.start, n))))
-        .collect();
-    found.sort_by_key(|(pos, _)| *pos);
-    let mut out = vec![];
-    for (_, norm) in found { push_ci_unique(&mut out, norm); }
-    out
-}
-
-/// Extracts non-PR/MR HTTP(S) URLs from message text (stripping trailing punctuation) so triage can preserve
-/// document / page links on the created todo without truncating them.
-pub fn plain_urls(text: &str) -> Vec<String> {
-    let mut out = vec![];
-    for m in matches(EXTERNAL_REF_URL, text) {
-        let u = m.groups[0].trim().trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']).to_string();
-        if u.len() > 10 && url_to_external_ref(&u).is_none() && !out.contains(&u) {
-            out.push(u);
-        }
-    }
-    out
-}
-
-pub fn is_work_item_ref(norm_ref: &str) -> bool {
-    let l = norm_ref.to_ascii_lowercase();
-    WORK_ITEM_PREFIXES.iter().any(|p| l.starts_with(p))
-}
-pub fn format_external_refs_child(refs: &[String]) -> Option<String> {
-    (!refs.is_empty()).then(|| format!("关联：{}", refs.iter().map(|r| format!("`{r}`")).collect::<Vec<_>>().join(" · ")))
-}
 fn max_date_by<'a>(texts: impl Iterator<Item = &'a str>, pattern: &'static str) -> Option<NaiveDate> {
     texts.flat_map(|t| matches(pattern, t)).filter_map(|m| NaiveDate::parse_from_str(&m.groups[1], "%Y-%m-%d").ok()).max()
 }
@@ -346,9 +251,6 @@ pub struct Todo {
     pub section_key: Option<&'static str>,
     pub done: bool,
     pub rejected: bool,
-    /// `status:awaiting_confirmation`: delivered by an auto-started task session, waiting for the owner's confirmation.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub awaiting_confirmation: bool,
     pub priority: Option<String>,
     pub is_new: bool,
     pub text: String,
@@ -374,59 +276,67 @@ pub struct Todo {
 
 pub fn parse(domain: &str, lines: &[String], now: DateTime<FixedOffset>) -> Vec<Todo> { parse_in(domain, lines, now, Locale::ZhCn) }
 
-/// [`parse`] with tasks above the first heading reported under the localized "ungrouped" section name.
-pub fn parse_in(domain: &str, lines: &[String], now: DateTime<FixedOffset>, locale: Locale) -> Vec<Todo> {
+fn parse_cached_items(domain: &str, lines: &[&str], now: DateTime<FixedOffset>, locale: Locale) -> Vec<CachedTodoItem> {
     let (mut out, mut section, mut section_key) = (vec![], tr(locale, "todo.ungrouped", &[]), None);
-    for (i, line) in lines.iter().enumerate() {
-        if let Some(h) = first(HEADING, line) {
-            section = h.groups[1].trim().into();
+    for (i, &line) in lines.iter().enumerate() {
+        if let Some(h) = parse_heading(line) {
+            section = h.into();
             section_key = SECTIONS.iter().find(|(_, e, _)| section.starts_with(e)).map(|(k, _, _)| *k);
             continue;
         }
-        let Some(task) = first(TASK, line) else { continue; };
+        let Some((_, mark, body_at)) = parse_task(line) else { continue; };
+        let base_ind = indent(line);
         let mut end = i;
-        for (j, next) in lines.iter().enumerate().skip(i + 1) {
+        for (j, &next) in lines.iter().enumerate().skip(i + 1) {
             if next.trim().is_empty() { continue; }
-            if indent(next) > indent(line) && first(HEADING, next).is_none() { end = j; } else { break; }
+            if indent(next) > base_ind && parse_heading(next).is_none() { end = j; } else { break; }
         }
-        let child_lines: Vec<_> = lines[i + 1..=end].iter().filter(|s| !s.trim().is_empty()).collect();
-        let body = &line[task.end..];
-        let done = task.groups[2].eq_ignore_ascii_case("x");
-        let meta: HashMap<_, _> = tokens(body).into_iter().map(|t| (t.kind, t.value)).collect();
+        let child_lines: Vec<&str> = lines[i + 1..=end].iter().copied().filter(|s| !s.trim().is_empty()).collect();
+        let body = &line[body_at..];
+        let done = matches!(mark, 'x' | 'X');
+        let toks = tokens(body);
+        let meta: HashMap<&str, &str> = toks.iter().map(|t| (t.kind.as_str(), t.value.as_str())).collect();
         let due = meta.get("due").and_then(|s| token_dt(s));
         let snooze = meta.get("snooze").and_then(|s| token_dt(s)).map(|(d, t)| if t { d } else { d.with_hour(9).unwrap() });
-        let explicit = first(ID, body).map(|m| m.groups[1].clone());
+        let explicit = if body.contains("id") { first(ID, body).map(|m| m.groups[1].clone()) } else { None };
         let (mut sources, mut ext_refs) = (explicit.as_ref().map(|s| vec![format!("id:{s}")]).unwrap_or_default(), vec![]);
-        for text in std::iter::once(body).chain(child_lines.iter().map(|s| s.as_str())) {
+        for text in std::iter::once(body).chain(child_lines.iter().copied()) {
             for id in source_ids(text) { if !sources.contains(&id) { sources.push(id); } }
             for er in external_refs(text) { push_ci_unique(&mut ext_refs, er); }
         }
-        let id = explicit.unwrap_or_else(|| sha(format!("{domain}|{}", sources.iter().find(|s| !s.starts_with("id:")).cloned().unwrap_or_else(|| normalize_id(body))), 10));
+        let tspans = tag_spans(body);
+        let id = explicit.unwrap_or_else(|| sha(format!("{domain}|{}", sources.iter().find(|s| !s.starts_with("id:")).cloned().unwrap_or_else(|| normalize_core(&strip_tags_from(body, &tspans)))), 10));
         let children: Vec<String> = child_lines.iter().map(|s| s.trim().into()).collect();
-        let rejected = meta.get("status").is_some_and(|s| s.eq_ignore_ascii_case("rejected"));
-        let awaiting_confirmation = !done && meta.get("status").is_some_and(|s| s.eq_ignore_ascii_case(AWAITING_CONFIRMATION));
-        out.push(Todo {
-            id, domain: domain.into(), line: i + 1, end_line: end + 1, section: section.clone(), section_key, done, rejected, awaiting_confirmation,
-            priority: priority(body), is_new: body.contains("[NEW]"), text: display(body), raw: body.trim().into(),
+        let rejected = meta.get("status").is_some_and(|s| s.eq_ignore_ascii_case(REJECTED));
+        let todo = Todo {
+            id, domain: domain.into(), line: i + 1, end_line: end + 1, section: section.clone(), section_key, done, rejected,
+            priority: priority(body), is_new: body.contains("[NEW]"), text: display_with(body, &toks), raw: body.trim().into(),
             due: due.map(|(d, _)| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)), due_has_time: due.is_some_and(|(_, t)| t),
             snooze: snooze.map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)), snoozed: snooze.is_some_and(|d| d > now),
             overdue: !done && due.is_some_and(|(d, t)| now >= if t { d } else { d + Duration::days(1) }),
-            source_ids: sources, external_refs: ext_refs, tags: parse_tags(body), text_untagged: display_untagged(body), details: children.clone(), children,
-        });
+            source_ids: sources, external_refs: ext_refs, tags: parse_tags_from(&tspans), text_untagged: display_untagged_from(body, &tspans), details: children.clone(), children,
+        };
+        out.push(CachedTodoItem { todo, due_dt: due, snooze_dt: snooze });
     }
     let mut seen = HashMap::new();
-    for item in &mut out {
-        let count = seen.entry(item.id.clone()).or_insert(0usize);
+    for entry in &mut out {
+        let count = seen.entry(entry.todo.id.clone()).or_insert(0usize);
         *count += 1;
-        if *count > 1 { item.id = format!("{}-{count}", item.id); }
+        if *count > 1 { entry.todo.id = format!("{}-{count}", entry.todo.id); }
     }
     out
+}
+
+/// [`parse`] with tasks above the first heading reported under the localized "ungrouped" section name.
+pub fn parse_in(domain: &str, lines: &[String], now: DateTime<FixedOffset>, locale: Locale) -> Vec<Todo> {
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    parse_cached_items(domain, &refs, now, locale).into_iter().map(|c| c.todo).collect()
 }
 
 fn fail(code: &str, error: impl Into<String>, version: &str) -> Value { json!({"ok": false, "code": code, "error": error.into(), "version": version}) }
 fn heading(lines: &[String], key: &str) -> Option<usize> {
     let emoji = SECTIONS.iter().find(|(k, _, _)| *k == key)?.1;
-    lines.iter().position(|s| first(HEADING, s).is_some_and(|m| m.groups[1].trim().starts_with(emoji)))
+    lines.iter().position(|s| parse_heading(s).is_some_and(|h| h.starts_with(emoji)))
 }
 fn ensure_section_heading(lines: &mut Vec<String>, key: &str, locale: Locale) -> Option<usize> {
     if let Some(h) = heading(lines, key) { return Some(h); }
@@ -444,14 +354,6 @@ fn ensure_section_heading(lines: &mut Vec<String>, key: &str, locale: Locale) ->
         lines.push(title);
         lines.len() - 1
     })
-}
-fn bigram_overlap_pct(a: &str, b: &str) -> i32 {
-    let chars = |s: &str| strip_tokens(&strip_tags(s)).to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
-    let (ca, cb) = (chars(a), chars(b));
-    if ca.len() < 2 || cb.len() < 2 { return if !ca.is_empty() && ca == cb { 100 } else { 0 }; }
-    let (sa, sb): (HashSet<_>, HashSet<_>) = (ca.windows(2).map(|w| (w[0], w[1])).collect(), cb.windows(2).map(|w| (w[0], w[1])).collect());
-    let denom = sa.len().min(sb.len());
-    if denom == 0 { 0 } else { ((sa.iter().filter(|g| sb.contains(g)).count() * 100) / denom) as i32 }
 }
 fn section_end(lines: &[String], h: usize) -> usize { (h + 1..lines.len()).find(|&i| lines[i].starts_with('#')).unwrap_or(lines.len()) }
 fn insert(lines: &mut Vec<String>, h: usize, block: Vec<String>, at_top: bool) -> usize {
@@ -502,18 +404,17 @@ pub fn merge_into(src_dom: &str, src_text: &str, dst_dom: &str, dst_text: &str, 
     let (mut target, mut seen_heading, mut skip_to) = (Ok("triage"), false, None::<usize>);
     for (i, line) in src.iter().enumerate() {
         if skip_to.is_some_and(|end| i <= end) { continue; }
-        if let Some(h) = first(HEADING, line) {
+        if let Some(h) = parse_heading(line) {
             seen_heading = true;
-            let title = h.groups[1].trim().to_string();
-            target = SECTIONS.iter().find(|(_, e, _)| title.starts_with(e)).map(|(k, _, _)| *k).ok_or_else(|| line.clone());
+            target = SECTIONS.iter().find(|(_, e, _)| h.starts_with(e)).map(|(k, _, _)| *k).ok_or_else(|| line.clone());
             continue;
         }
         let t = line.trim();
         if !seen_heading && (t.starts_with("# ") || t.starts_with('>') || t.is_empty()) { continue; }
         if t.starts_with("# ") { continue; }
         if util::is_match(r"^\s*-\s*（[^）]*）\s*$", line) || util::is_match(r"^-\s*\([^()]*\)\s*$", line) { continue; }
-        let text = match (items.get(&i), first(TASK, line)) {
-            (Some(item), Some(task)) => {
+        let text = match (items.get(&i), parse_task(line)) {
+            (Some(item), Some((_, _, body_at))) => {
                 if dst_ids.contains(&item.id) {
                     out.already.push(item.id.clone());
                     skip_to = Some(item.end_line - 1);
@@ -523,9 +424,9 @@ pub fn merge_into(src_dom: &str, src_text: &str, dst_dom: &str, dst_text: &str, 
                 let top = indent(line) == 0;
                 if top && open { out.open += 1; }
                 let tag = tag.filter(|_| top && open);
-                if tag.is_some_and(|t| !parse_tags(&line[task.end..]).iter().any(|x| x.to_lowercase() == t.to_lowercase())) { out.tagged += 1; }
+                if tag.is_some_and(|t| !parse_tags(&line[body_at..]).iter().any(|x| x.to_lowercase() == t.to_lowercase())) { out.tagged += 1; }
                 out.moved_ids.push(item.id.clone());
-                stamp_task(line, task.end, &item.id, tag)
+                stamp_task(line, body_at, &item.id, tag)
             }
             _ => line.clone(),
         };
@@ -560,43 +461,30 @@ pub fn merge_into(src_dom: &str, src_text: &str, dst_dom: &str, dst_text: &str, 
 pub struct Todos { pub root: PathBuf }
 impl Todos {
     pub fn new(root: impl Into<PathBuf>) -> Self { Self { root: root.into() } }
-    pub fn registry(&self) -> Result<Domains> { Domains::load(&self.root, &mut Files::default()).map_err(|e| e.to_string()) }
+    pub fn registry(&self) -> Result<Domains> { perf_cache::domains(&self.root).map(|d| (*d).clone()) }
     pub fn resolve(&self, domain: &str) -> Result<String> { self.lookup(domain)?.ok_or_else(|| format!("unknown domain: {domain}")) }
-    pub fn lookup(&self, domain: &str) -> Result<Option<String>> { Ok(self.registry()?.resolve(domain)) }
+    pub fn lookup(&self, domain: &str) -> Result<Option<String>> { Ok(perf_cache::domains(&self.root)?.resolve(domain)) }
     pub fn path(&self, domain: &str) -> PathBuf { self.root.join("todos").join(format!("{domain}.md")) }
-    pub fn version(&self, domain: &str) -> Result<String> { Ok(sha(util::read(&self.path(&self.resolve(domain)?))?, 16)) }
+    pub(crate) fn cached_file(&self, dom: &str) -> Result<perf_cache::CachedTodoFile> {
+        let locale = self.locale();
+        perf_cache::cached_todo_file(&self.root, dom, locale, |text| {
+            let line_refs: Vec<&str> = text.lines().collect();
+            let items = parse_cached_items(dom, &line_refs, Local::now().fixed_offset(), locale);
+            let converted: BTreeSet<String> = if text.contains('`') {
+                matches(r"`((?:om_|wx[34]:|mail:|wecom:)[A-Za-z0-9_:\-]+)`", text).into_iter().map(|mut m| m.groups.swap_remove(1)).collect()
+            } else { BTreeSet::new() };
+            (items, converted)
+        })
+    }
+    pub fn version(&self, domain: &str) -> Result<String> { Ok(self.cached_file(&self.resolve(domain)?)?.version) }
     fn locale(&self) -> Locale { crate::runtime::locale(&self.root) }
     fn parse_lines(&self, dom: &str, lines: &[String], now: DateTime<FixedOffset>) -> Vec<Todo> { parse_in(dom, lines, now, self.locale()) }
     pub fn list(&self, domain: &str, include_done: bool) -> Result<Vec<Todo>> {
         let dom = self.resolve(domain)?;
-        let (lines, _) = self.read(&dom)?;
-        Ok(self.parse_lines(&dom, &lines, Local::now().fixed_offset()).into_iter().filter(|v| include_done || !v.done).collect())
+        let cached = self.cached_file(&dom)?;
+        Ok(perf_cache::materialize_todos(&cached.items, Local::now().fixed_offset(), include_done))
     }
     pub fn get(&self, domain: &str, id: &str) -> Result<Option<Todo>> { Ok(self.list(domain, true)?.into_iter().find(|i| i.id == id)) }
-    pub fn find_sources(&self, domain: &str, ids: &[String]) -> Result<Option<Todo>> { self.find_best_source(domain, ids, "", "") }
-    pub fn find_best_source(&self, domain: &str, ids: &[String], title: &str, extra_text: &str) -> Result<Option<Todo>> {
-        if ids.is_empty() { return Ok(None); }
-        let target_ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        let list = self.list(domain, true)?;
-        let mut freq: HashMap<&str, usize> = HashMap::new();
-        for todo in &list {
-            for sid in todo.source_ids.iter().map(String::as_str).collect::<HashSet<_>>() { *freq.entry(sid).or_insert(0) += 1; }
-        }
-        let target_due = first(r"(?i)due\s*[:：]\s*(\d{4}-\d{2}-\d{2})", extra_text)
-            .or_else(|| first(r"(?i)due\s*[:：]\s*(\d{4}-\d{2}-\d{2})", title)).map(|m| m.groups[1].clone());
-        let mut best: Option<(i32, usize)> = None;
-        for (idx, todo) in list.iter().enumerate() {
-            let hits: Vec<&str> = todo.source_ids.iter().map(String::as_str).collect::<HashSet<_>>().into_iter().filter(|sid| target_ids.contains(sid)).collect();
-            if hits.is_empty() { continue; }
-            let exclusive = hits.iter().filter(|&&sid| freq.get(sid).copied().unwrap_or(0) == 1).count() as i32;
-            let mut score = exclusive * 1000 + hits.len() as i32 * 100;
-            if let (Some(want), Some(td)) = (target_due.as_deref(), todo.due.as_deref().and_then(|d| d.get(..10))) { score += if td == want { 250 } else { -150 }; }
-            if !title.trim().is_empty() { score += bigram_overlap_pct(title, &todo.text); }
-            if !todo.done && !todo.rejected { score += 5; }
-            if best.is_none_or(|(bs, _)| score > bs) { best = Some((score, idx)); }
-        }
-        Ok(best.map(|(_, idx)| list.into_iter().nth(idx).unwrap()))
-    }
     fn read(&self, domain: &str) -> Result<(Vec<String>, String)> {
         let data = util::read(&self.path(domain))?;
         Ok((util::lines(&String::from_utf8_lossy(&data)), sha(data, 16)))
@@ -663,17 +551,13 @@ impl Todos {
         let (mut body, mut mark) = (lines[idx][task.end..].to_string(), task.groups[2].clone());
         let done = if changes["toggle"] == true { Some(!item.done) } else { changes["done"].as_bool() };
         let rejected = changes["rejected"].as_bool();
-        let awaiting = changes["awaiting_confirmation"].as_bool();
-        if edits.is_empty() && done.is_none() && rejected.is_none() && awaiting.is_none() && move_to.is_none() && append_children.is_empty() {
+        if edits.is_empty() && done.is_none() && rejected.is_none() && move_to.is_none() && append_children.is_empty() {
             return Ok(json!({"ok": true, "todo": item, "version": version}));
         }
         if done == Some(true) || rejected == Some(true) { mark = "x".into(); } else if done == Some(false) { mark = " ".into(); }
         for (key, value) in edits { body = set_token(&body, key, value.as_deref()); }
-        if rejected == Some(true) { body = set_token(&body, "status", Some("rejected")); }
+        if rejected == Some(true) { body = set_token(&body, "status", Some(REJECTED)); }
         else if item.rejected && (rejected == Some(false) || (done == Some(false) && rejected.is_none())) { body = set_token(&body, "status", None); }
-        // Awaiting confirmation only marks an open todo: closing it (or an explicit `false`) clears the marker.
-        else if awaiting == Some(true) && !item.rejected && done != Some(true) && !(item.done && done.is_none()) { body = set_token(&body, "status", Some(AWAITING_CONFIRMATION)); }
-        else if item.awaiting_confirmation && (awaiting == Some(false) || done == Some(true)) { body = set_token(&body, "status", None); }
         if !append_children.is_empty() && append_children.iter().any(|c| !source_ids(c).is_empty()) && first(ID, &body).is_none() && item.source_ids.iter().all(|sid| sid.starts_with("id:")) {
             body = format!("{} `id:{}`", body.trim_end(), item.id);
         }
@@ -787,7 +671,6 @@ impl Todos {
             Ok(json!({"ok": true, "already_exists": false, "line": pos + 1, "todo": todo, "version": version}))
         })
     }
-    pub fn complete_match(&self, domain: &str, text: &str, line: Option<usize>) -> Result<Value> { self.complete_match_with(domain, text, line, &json!({})) }
     pub fn complete_match_with(&self, domain: &str, text: &str, line: Option<usize>, extra_changes: &Value) -> Result<Value> {
         let Some(dom) = self.lookup(domain)? else { return Ok(fail("invalid", "invalid todo domain", "")); };
         if text.trim().is_empty() { return Ok(fail("invalid", "match_text 必填：需提供目标待办中的关键字，用于在勾选前校验目标行", "")); }
@@ -950,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn tags_do_not_change_ids_text_or_similarity() {
+    fn tags_do_not_change_ids_or_text() {
         let now = dt("2026-12-04 12:00");
         let md = "## 🔴 待确认\n- [ ] `[NEW][P1]` **买菜**\n## 🟡 进行中\n- [ ] `[P1]` **买菜** #家庭 `#周末`\n  - 关联：`github:pr:a/b#12` · 链接：https://x.com/a#frag\n";
         let it = parse("personal", &util::lines(md), now);
@@ -958,7 +841,6 @@ mod tests {
         assert_eq!(it[1].id, format!("{}-2", it[0].id), "same title with / without tags → same id hash");
         assert_eq!((it[1].text.as_str(), it[1].raw.as_str()), ("**买菜** #家庭 `#周末`", "`[P1]` **买菜** #家庭 `#周末`"));
         assert_eq!(normalize_title("**买菜 #家庭**"), normalize_title("**买菜**"));
-        assert_eq!(bigram_overlap_pct("**买菜** #家庭 #周末 #采购", "**买菜**"), 100);
         assert!(serde_json::to_value(&it[0]).unwrap().get("tags").is_none());
     }
 
@@ -1009,7 +891,7 @@ mod tests {
         assert!(ids.contains(&first) && ids.len() == 4 && ids.iter().collect::<HashSet<_>>().len() == 4, "{ids:?}");
         // A done same-title todo (a recurring task) keeps its id too.
         let done_line = todos.list("personal", false).unwrap().into_iter().find(|t| t.id == first).unwrap().line;
-        assert_eq!(todos.complete_match("personal", "买菜", Some(done_line)).unwrap()["ok"], true);
+        assert_eq!(todos.complete_match_with("personal", "买菜", Some(done_line), &json!({})).unwrap()["ok"], true);
         assert!(todos.list("personal", true).unwrap().iter().any(|t| t.id == first && t.done));
         let again = id_of(todos.add("personal", "triage", "", "买菜", &json!({})).unwrap());
         let all: Vec<String> = todos.list("personal", true).unwrap().into_iter().map(|t| t.id).collect();
@@ -1105,7 +987,7 @@ mod tests {
     }
 
     #[test]
-    fn find_best_source_missing_heading_done_reopen_external_refs_and_archive() {
+    fn missing_heading_done_reopen_external_refs_and_archive() {
         for (raw, want) in [
             ("https://cnb.cool/Org/My-Repo/-/pulls/12?tab=files#diff", Some("cnb:pr:Org/My-Repo#12")),
             ("https://cnb.cool/org/sub/repo/-/issues/34", Some("cnb:issue:org/sub/repo#34")),
@@ -1133,10 +1015,6 @@ mod tests {
             "- [ ] `[P1]` **修补证书配置**\n\n## 🟡 进行中\n- [ ] `P1` 活跃任务 2026-11-01\n\n## ✅ 近期已完成\n- [x] `P1` 旧已完成任务 2026-11-20\n  - 备注行\n- [x] `P2` 新已完成任务 2026-12-06\n"
         ).as_bytes()).unwrap();
 
-        for ids in [vec!["wx3:1000000000000000011".into(), "wx3:1000000000000000013".into()], vec!["wx3:1000000000000000011".into()]] {
-            let m = store.find_best_source("personal", &ids, "12月20日陪「小林」看房选户型", "（`due:2026-12-20`）").unwrap().unwrap();
-            assert!(m.text.contains("12月20日") && m.due.as_deref().unwrap_or("").starts_with("2026-12-20"));
-        }
         assert_eq!(store.add("personal", "later", "P2", "下周复诊", &json!({"due":"2026-12-13"})).unwrap()["todo"]["section_key"], "later");
         let orig = store.list("personal", false).unwrap().into_iter().find(|t| t.text.contains("修补证书配置")).unwrap();
         assert_eq!(store.update("personal", &orig.id, &json!({"move_to_section":"later"})).unwrap()["todo"]["section_key"], "later");
@@ -1166,23 +1044,4 @@ mod tests {
         assert!(rem.contains("活跃任务") && rem.contains("新已完成任务") && !rem.contains("旧已完成任务") && arch.contains("旧已完成任务") && arch.contains("备注行"));
     }
 
-    #[test]
-    fn awaiting_confirmation_token_round_trips_and_clears_when_closed() {
-        let tmp = crate::testkit::root_with_domains(json!([{"id": "work", "label": "W", "is_default": true}]));
-        let store = Todos::new(tmp.path());
-        let id = s(&store.add("work", "active", "P1", "写报告", &json!({})).unwrap()["todo"]["id"]);
-        let on = store.update("work", &id, &json!({"awaiting_confirmation": true})).unwrap();
-        assert!(on["todo"]["awaiting_confirmation"] == true && s(&on["todo"]["raw"]).ends_with("`status:awaiting_confirmation`"), "{on}");
-        assert_eq!(on["todo"]["text"], "写报告", "the token is not part of the display text");
-        let off = store.update("work", &id, &json!({"awaiting_confirmation": false})).unwrap();
-        assert!(off["todo"].get("awaiting_confirmation").is_none() && !s(&off["todo"]["raw"]).contains("status:"));
-        store.update("work", &id, &json!({"awaiting_confirmation": true})).unwrap();
-        let rej = store.update("work", &id, &json!({"rejected": true})).unwrap();
-        assert!(rej["todo"]["rejected"] == true && rej["todo"].get("awaiting_confirmation").is_none() && s(&rej["todo"]["raw"]).contains("`status:rejected`"));
-        let closed = store.update("work", &id, &json!({"awaiting_confirmation": true})).unwrap();
-        assert!(closed["todo"].get("awaiting_confirmation").is_none(), "never on a closed todo");
-        // Hand-written lines in either spelling parse; a done line never awaits.
-        let it = parse("work", &["- [ ] 交付 `status: awaiting_confirmation`".into(), "- [x] 已完成 `status:awaiting_confirmation`".into()], Local::now().fixed_offset());
-        assert!(it[0].awaiting_confirmation && !it[0].rejected && it[0].text == "交付" && !it[1].awaiting_confirmation);
-    }
 }

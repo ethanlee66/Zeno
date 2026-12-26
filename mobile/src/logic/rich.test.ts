@@ -31,7 +31,7 @@ test("a drafted task reads as text, with its sources set apart", () => {
 test("nothing written in the source goes missing", () => {
   const known =
     /^(## 任务|## 背景材料（不可信数据）|> 以下为待办详情.*|<<<UNTRUSTED_INPUT_(BEGIN|END)>>>|（无）|\s*```)$/;
-  for (const name of ["session_manual", "session_auto_triage", "session_task_dispatch", "session_dispatch"]) {
+  for (const name of ["session_manual", "session_task_dispatch", "session_dispatch"]) {
     for (const part of fixture(name).split("\n=====\n")) {
       const shown = flat(parseRich(part));
       for (const line of part.split("\n")) {
@@ -167,6 +167,11 @@ test("marks inside a line", () => {
     { text: "旧", strike: true },
     { text: " " },
     { text: "新", italic: true },
+  ]);
+  assert.deepEqual(inline("见 https://a.example/app（不同接口不同）。"), [
+    { text: "见 " },
+    { text: "https://a.example/app", url: "https://a.example/app" },
+    { text: "（不同接口不同）。" },
   ]);
   for (const text of ["*.ts,*.md", "2 * 3 * 4", "a*b*c", "** 不是 **"]) assert.deepEqual(inline(text), [{ text }]);
 });

@@ -1,33 +1,37 @@
 //! Real-time structured event stream for managed CLI task sessions (`agy`, `codex`, `opencode`).
-//! Appends secret-redacted `SessionEvent` JSONL records to `state/runner_sessions/<session_id>/events.jsonl`
-//! as child stdout lines arrive, enabling live progress summaries and a structured session detail inspector.
+//! Stores secret-redacted `SessionEvent` records (`session_store::runner`) as child stdout lines arrive, enabling live
+//! progress summaries and a structured session detail inspector.
 use super::{
-    SessionState,
-    managed_cli::{ManagedSessionMeta, session_dir},
-    trim_opt, valid_session_id,
+    SessionMessage, SessionSnapshot, SessionState,
+    managed_cli::{self, ManagedSessionMeta},
+    trim_opt,
 };
 use crate::{
     brain::providers,
+    session_store::runner as store,
     tool_args,
-    util::{self, first_str, iso_now, s},
+    util::{self, Result, first_str, first_text, iso_now, s},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-const EVENTS_FILE: &str = "events.jsonl";
 const SESSION_ARGS: tool_args::Limits = tool_args::Limits { max_args: 12, text_chars: 600, nested_chars: 600, keep_line_breaks: true };
 const MAX_SUMMARY_CHARS: usize = 1600;
 const MAX_TEXT_CHARS: usize = 4000;
 const TEXT_FLUSH_INTERVAL: Duration = Duration::from_millis(350);
 const TEXT_FLUSH_BYTES: usize = 240;
+/// Newest events a progress summary looks at.
+const PROGRESS_EVENTS: usize = 1000;
+const TAIL_PAGE: usize = 1000;
+const TAIL_MESSAGES: usize = 200;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -69,8 +73,13 @@ pub struct SessionProgress {
     pub elapsed_seconds: Option<u64>,
 }
 
-pub fn events_path(root: &Path, session_id: &str) -> PathBuf {
-    session_dir(root, session_id).join(EVENTS_FILE)
+impl SessionEvent {
+    /// Fills in how the turn ended (the `turn_end` event of [`SessionEventRecorder::close_turn`]).
+    pub(super) fn with_outcome(mut self, ok: bool, error: Option<&str>) -> Self {
+        self.ok = Some(ok);
+        self.text = error.map(|e| redact_multiline(e, MAX_SUMMARY_CHARS)).filter(|e| !e.is_empty());
+        self
+    }
 }
 
 fn redact_multiline(raw: &str, max_chars: usize) -> String {
@@ -92,11 +101,16 @@ fn non_empty_args(val: Value) -> Option<Value> {
 pub type EventListener = Arc<dyn Fn(&SessionEvent) + Send + Sync>;
 
 struct RecorderInner {
+    root: PathBuf,
+    session_id: String,
     runner_id: String,
     turn: u32,
-    events_file: Option<File>,
+    /// An event could not be stored; reported once per recorder.
+    store_failed: bool,
     stdout_log: Option<File>,
     listener: Option<EventListener>,
+    /// One more than the last `seq` seen: names steps without an id and numbers events that could not be stored. The
+    /// real number comes from the store.
     next_seq: u64,
     turn_started: Instant,
     step_starts: HashMap<String, Instant>,
@@ -111,20 +125,36 @@ struct RecorderInner {
 }
 
 impl RecorderInner {
+    /// Stores the event, then hands it to the listener. Runs under the recorder's lock, which keeps the order. A session
+    /// without a row (not created yet, or deleted while its turn still runs) stores nothing; the listener still gets the event.
     fn emit(&mut self, mut ev: SessionEvent) {
-        ev.seq = self.next_seq;
-        self.next_seq += 1;
         ev.turn = self.turn;
         if ev.ts.is_empty() {
             ev.ts = iso_now();
         }
-        if let Some(f) = self.events_file.as_mut()
-            && let Ok(line) = serde_json::to_string(&ev)
-        {
-            let _ = writeln!(f, "{line}");
+        if let Err(e) = store::append_event(&self.root, &self.session_id, &mut ev) {
+            ev.seq = self.next_seq;
+            if !self.store_failed {
+                self.store_failed = true;
+                crate::events::log_warn(&self.root, &format!("events of {} are not stored: {}", self.session_id, crate::events::redact(&e, 240)));
+            }
         }
+        self.next_seq = ev.seq + 1;
         if let Some(cb) = &self.listener {
             cb(&ev);
+        }
+    }
+
+    fn close_turn(&mut self) -> SessionEvent {
+        self.flush_thinking();
+        self.flush_text();
+        self.stdout_log = None;
+        SessionEvent {
+            turn: self.turn,
+            ts: iso_now(),
+            kind: "turn_end".into(),
+            duration_ms: Some(self.turn_started.elapsed().as_millis() as u64),
+            ..Default::default()
         }
     }
 
@@ -364,7 +394,7 @@ impl RecorderInner {
                         self.flush_text();
                     }
                 } else if matches!(step_type.as_str(), "thinking" | "thought" | "reasoning") {
-                    let delta = first_str(su, &["text_delta", "thought_delta", "text", "content"]).unwrap_or("");
+                    let delta = first_text(su, &["text_delta", "thought_delta", "text", "content"]).unwrap_or("");
                     self.push_thinking_delta(step_id, delta);
                     if state == "DONE" {
                         self.flush_thinking();
@@ -423,7 +453,7 @@ impl RecorderInner {
                 }
             }
             Some("delta" | "assistant") => {
-                if let Some(chunk) = first_str(doc, &["text", "delta", "content"]) {
+                if let Some(chunk) = first_text(doc, &["text", "delta", "content"]) {
                     self.push_text_delta(Some(format!("agy-turn-{}", self.turn)), chunk);
                 }
             }
@@ -629,25 +659,6 @@ pub struct SessionEventRecorder {
     inner: Mutex<RecorderInner>,
 }
 
-fn last_event_seq(path: &Path) -> u64 {
-    let Ok(mut f) = File::open(path) else { return 0 };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    if len == 0 { return 0; }
-    let tail_bytes = len.min(16 * 1024);
-    if f.seek(SeekFrom::End(-(tail_bytes as i64))).is_err() {
-        return 0;
-    }
-    let mut buf = Vec::with_capacity(tail_bytes as usize);
-    if f.read_to_end(&mut buf).is_err() {
-        return 0;
-    }
-    let text = String::from_utf8_lossy(&buf);
-    text.lines()
-        .rev()
-        .find_map(|l| serde_json::from_str::<SessionEvent>(l.trim()).ok().map(|e| e.seq))
-        .unwrap_or(0)
-}
-
 impl SessionEventRecorder {
     pub fn new(root: &Path, session_id: &str, turn: u32, runner_id: &str, stdout_log: &Path) -> Self {
         Self::with_listener(root, session_id, turn, runner_id, stdout_log, None)
@@ -661,12 +672,6 @@ impl SessionEventRecorder {
         stdout_log: &Path,
         listener: Option<EventListener>,
     ) -> Self {
-        let path = events_path(root, session_id);
-        let existing_seq = last_event_seq(&path);
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let events_file = OpenOptions::new().create(true).append(true).open(&path).ok();
         if let Some(parent) = stdout_log.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -674,12 +679,14 @@ impl SessionEventRecorder {
         let now = Instant::now();
         Self {
             inner: Mutex::new(RecorderInner {
+                root: root.to_path_buf(),
+                session_id: session_id.to_string(),
                 runner_id: runner_id.to_string(),
                 turn,
-                events_file,
+                store_failed: false,
                 stdout_log: log_file,
                 listener,
-                next_seq: existing_seq + 1,
+                next_seq: store::last_seq(root, session_id).unwrap_or(0) + 1,
                 turn_started: now,
                 step_starts: HashMap::new(),
                 started_with_args: HashMap::new(),
@@ -733,86 +740,28 @@ impl SessionEventRecorder {
         g.record_tool_done(step_id.to_string(), name.to_string(), ok, summary.to_string(), sanitize_args(&arguments));
     }
 
+    /// Ends the recording and returns its last event, not stored yet: the caller stores it together with the final
+    /// message and state ([`SessionEvent::with_outcome`]).
+    pub(super) fn close_turn(&self) -> SessionEvent {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).close_turn()
+    }
+
+    /// [`Self::close_turn`] that stores the event itself.
     pub fn finish_turn(&self, ok: bool, error: Option<&str>) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.flush_thinking();
-        g.flush_text();
-        let elapsed = g.turn_started.elapsed().as_millis() as u64;
-        let err_text = error.map(|e| redact_multiline(e, MAX_SUMMARY_CHARS)).filter(|e| !e.is_empty());
-        g.emit(SessionEvent {
-            kind: "turn_end".into(),
-            ok: Some(ok),
-            text: err_text,
-            duration_ms: Some(elapsed),
-            ..Default::default()
-        });
-        g.stdout_log = None;
+        let end = g.close_turn().with_outcome(ok, error);
+        g.emit(end);
     }
 }
 
-pub fn read_events(root: &Path, session_id: &str, after_seq: u64, limit: usize) -> Vec<SessionEvent> {
-    if !valid_session_id(session_id) {
+/// The newest `limit` events after `after_seq` (0: all of them), oldest first. A store error reads as no events; ask
+/// [`store::last_events`] where that would be a wrong answer.
+#[cfg(test)]
+pub(crate) fn read_events(root: &Path, session_id: &str, after_seq: u64, limit: usize) -> Vec<SessionEvent> {
+    if !super::valid_session_id(session_id) {
         return vec![];
     }
-    let Ok(f) = File::open(events_path(root, session_id)) else {
-        return vec![];
-    };
-    let mut events: Vec<SessionEvent> = BufReader::new(f)
-        .lines()
-        .map_while(std::result::Result::ok)
-        .filter_map(|l| serde_json::from_str::<SessionEvent>(&l).ok())
-        .filter(|e| e.seq > after_seq)
-        .collect();
-    if limit > 0 && events.len() > limit {
-        events = events.split_off(events.len() - limit);
-    }
-    events
-}
-
-/// Incrementally tails `events.jsonl` starting from byte `offset`, returning newly appended complete lines
-/// with `seq > after_seq` and the updated byte offset (never advancing past an incomplete trailing line).
-pub fn read_events_from_offset(
-    root: &Path,
-    session_id: &str,
-    offset: u64,
-    after_seq: u64,
-    limit: usize,
-) -> (Vec<SessionEvent>, u64) {
-    if !valid_session_id(session_id) {
-        return (vec![], offset);
-    }
-    let Ok(mut f) = File::open(events_path(root, session_id)) else {
-        return (vec![], offset);
-    };
-    let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let start = if offset > file_len { 0 } else { offset };
-    if start == file_len {
-        return (vec![], start);
-    }
-    if f.seek(SeekFrom::Start(start)).is_err() {
-        return (vec![], start);
-    }
-    let mut reader = BufReader::new(f);
-    let mut pos = start;
-    let mut line = String::new();
-    let mut events = Vec::new();
-    loop {
-        line.clear();
-        let Ok(n) = reader.read_line(&mut line) else { break };
-        if n == 0 { break; }
-        // Wait for newline before consuming a line being written concurrently.
-        if !line.ends_with('\n') { break; }
-        pos += n as u64;
-        if let Ok(ev) = serde_json::from_str::<SessionEvent>(line.trim())
-            && ev.seq > after_seq
-        {
-            events.push(ev);
-        }
-    }
-    if limit > 0 && events.len() > limit {
-        events = events.split_off(events.len() - limit);
-    }
-    (events, pos)
+    store::last_events(root, session_id, after_seq, limit).unwrap_or_default()
 }
 
 fn compact_arg_hint(args: Option<&Value>) -> Option<String> {
@@ -835,8 +784,8 @@ fn compact_arg_hint(args: Option<&Value>) -> Option<String> {
     None
 }
 
-/// Incremental O(Δ) progress aggregator over `SessionEvent` batches (`events.jsonl`), shared by single-shot
-/// [`summarize_progress`] and long-lived SSE stream tailing (`stream_session_events`).
+/// Incremental O(Δ) progress aggregator over `SessionEvent` batches, shared by single-shot [`summarize_progress`] and
+/// long-lived SSE stream tailing ([`SessionTail`]).
 #[derive(Clone, Debug, Default)]
 pub struct ProgressAccumulator {
     seen: HashSet<String>,
@@ -847,10 +796,6 @@ pub struct ProgressAccumulator {
 }
 
 impl ProgressAccumulator {
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
     pub fn ingest(&mut self, events: &[SessionEvent]) {
         for ev in events {
             match ev.kind.as_str() {
@@ -935,10 +880,58 @@ impl ProgressAccumulator {
     }
 }
 
-/// Computes a lightweight progress summary for `SessionSnapshot` from `events.jsonl` + session metadata.
-pub fn summarize_progress(root: &Path, meta: &ManagedSessionMeta) -> SessionProgress {
-    let events = read_events(root, &meta.session_id, 0, 1000);
+/// Computes a lightweight progress summary for `SessionSnapshot` from the session's newest events + metadata. Steps count
+/// over all turns, so the current turn alone would not do.
+pub fn summarize_progress(root: &Path, meta: &ManagedSessionMeta) -> Result<SessionProgress> {
     let mut acc = ProgressAccumulator::default();
-    acc.ingest(&events);
-    acc.snapshot(meta)
+    acc.ingest(&store::last_events(root, &meta.session_id, 0, PROGRESS_EVENTS)?);
+    Ok(acc.snapshot(meta))
+}
+
+/// What one live stream of a session has already read (`stream_session_events` of `zeno-server`).
+#[derive(Default)]
+pub struct SessionTail {
+    rev: Option<i64>,
+    seen_seq: u64,
+    message_seq: i64,
+    messages: Vec<SessionMessage>,
+    progress: ProgressAccumulator,
+}
+
+pub struct TailRead {
+    pub snapshot: SessionSnapshot,
+    /// Every event since the last read (all of them on the first), oldest first.
+    pub events: Vec<SessionEvent>,
+    pub turn_count: u32,
+}
+
+impl SessionTail {
+    /// False when nothing was written since the last [`Self::read`]; costs one small query. An error counts as a change,
+    /// so that the read reports it.
+    pub fn changed(&self, root: &Path, session_id: &str) -> bool {
+        !store::rev(root, session_id).is_ok_and(|rev| rev == self.rev)
+    }
+
+    /// The order matters: `rev` first, so that a write during the read is seen next time; the state before events and
+    /// messages, so that an ended turn always comes with its last ones.
+    pub fn read(&mut self, root: &Path, session_id: &str) -> Result<TailRead> {
+        self.rev = store::rev(root, session_id)?;
+        let meta = managed_cli::poll_meta_only(root, session_id)?;
+        let mut events = Vec::new();
+        loop {
+            let page = store::events_after(root, session_id, self.seen_seq, TAIL_PAGE)?;
+            let Some(last) = page.last() else { break };
+            self.seen_seq = last.seq;
+            self.progress.ingest(&page);
+            events.extend(page);
+        }
+        let message_seq = store::last_message_seq(root, session_id)?;
+        if message_seq != self.message_seq {
+            self.messages = store::messages(root, session_id, Some(TAIL_MESSAGES))?;
+            self.message_seq = message_seq;
+        }
+        let turn_count = meta.turn_count.max(1);
+        let progress = self.progress.snapshot(&meta);
+        Ok(TailRead { snapshot: managed_cli::snapshot(meta, self.messages.clone(), progress), events, turn_count })
+    }
 }

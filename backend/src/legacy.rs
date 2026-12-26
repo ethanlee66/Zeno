@@ -103,24 +103,6 @@ pub const LEGACY_T3_WEBHOOK_ENV: &str = "ZENO_T3_WEBHOOK_URL";
 /// Webhook URL keychain service from before the T3 runner extraction; read after `zeno-webhook-url`.
 pub const LEGACY_T3_WEBHOOK_KEYCHAIN: &str = "zeno-t3-webhook-url";
 
-/// Canonical Feishu card action: buttons on cards pushed before the T3 runner extraction carry `t3_approve` /
-/// `t3_reject`, which map to `session_approve` / `session_reject`.
-pub fn bot_card_action(act: &str) -> &str {
-    match act {
-        "t3_approve" => "session_approve",
-        "t3_reject" => "session_reject",
-        other => other,
-    }
-}
-
-/// Canonical Feishu bot command: the former `/t3` (list pending T3 proposals) is now `/tasks`.
-pub fn bot_command(text: &str) -> &str {
-    match text {
-        "/t3" => "/tasks",
-        other => other,
-    }
-}
-
 /// Legacy keychain service for a built-in `zeno-*` default (`zeno-webhook-url` → `jarvis-webhook-url`).
 pub fn legacy_keychain_service(service: &str) -> Option<String> {
     service.strip_prefix(KEYCHAIN_PREFIX).map(|rest| format!("{LEGACY_KEYCHAIN_PREFIX}{rest}"))
@@ -182,8 +164,6 @@ mod tests {
         assert_eq!(legacy_keychain_service("zeno-webhook-url").as_deref(), Some("jarvis-webhook-url"));
         assert_eq!(legacy_keychain_service("custom-name"), None);
         assert!(is_hook_keychain_service("zeno-hook-ci") && is_hook_keychain_service("jarvis-hook-ci") && !is_hook_keychain_service("x-hook-ci"));
-        assert_eq!([bot_card_action("t3_approve"), bot_card_action("t3_reject"), bot_card_action("evo_approve")], ["session_approve", "session_reject", "evo_approve"]);
-        assert_eq!([bot_command("/t3"), bot_command("/tasks"), bot_command("/evo")], ["/tasks", "/tasks", "/evo"]);
     }
 
     #[test]

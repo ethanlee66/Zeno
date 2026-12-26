@@ -10,7 +10,8 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import { SessionDetailDrawer } from "../SessionDetailDrawer";
 import { buildTurnGroups, type TimelineNoteItem, type TimelineToolStep } from "../sessionDetailHelpers";
 import { isSessionStateActive, useSessionDetailStream } from "../useSessionDetailStream";
-import { cleanOwnerPrompt, formatRunnerShort, stripAttachmentDisplayTag } from "./draftExtract";
+import { formatRunnerShort, stripAttachmentDisplayTag } from "./draftExtract";
+import { readOwnerMessage } from "./ownerText";
 import { lastNextInput, stripNextInput } from "./nextInput";
 import { SessionTurnRow } from "./SessionTurnRow";
 import type { ResendTurn, SessionTurnItem } from "./sessionTypes";
@@ -169,6 +170,7 @@ function SessionSegmentStream({
     return { durations, starts };
   }, [stream.events]);
 
+  const prevTurnsRef = useRef<Map<number, SessionTurnItem>>(new Map());
   const turns = useMemo<SessionTurnItem[]>(() => {
     const groupByTurn = new Map(groups.map((g) => [g.turn, g]));
     const hasStampedTurns = messages.some((m) => typeof m.turn === "number" && m.turn > 0);
@@ -245,11 +247,12 @@ function SessionSegmentStream({
         ? (stream.snapshot?.progress?.started_at || proposal.updated_at || proposal.receipt?.executed_at || undefined)
         : undefined;
       const startedAt = turnMeta.starts.get(turnNum) ?? fallbackStart;
-      const rawUser = cleanOwnerPrompt(userMsg?.text ?? g?.promptPreview ?? "");
-      const userText = previewItems.length > 0 ? stripAttachmentDisplayTag(rawUser) : rawUser;
-      list.push({
+      const said = readOwnerMessage(userMsg?.text ?? g?.promptPreview ?? "", userMsg?.via);
+      const userText = previewItems.length > 0 ? stripAttachmentDisplayTag(said.text) : said.text;
+      const item: SessionTurnItem = {
         turn: turnNum,
         userText,
+        saidBy: said.by,
         assistantText: stripNextInput(asstMsg?.text || "") || textNotes || stripNextInput(fallbackSummary),
         toolCalls,
         thoughts: thoughts.length > 0 ? thoughts : undefined,
@@ -257,9 +260,38 @@ function SessionSegmentStream({
         turnError: recordedErr && recordedErr.kind === "error" ? recordedErr.text : undefined,
         durationSeconds,
         startedAt,
-        resend: userMsg?.text && userText ? { text: userText, inputs: turnInputs } : undefined,
-      });
+        resend: userMsg?.text && userText ? { text: said.by === "event" ? userMsg.text : userText, inputs: turnInputs } : undefined,
+      };
+      const prev = prevTurnsRef.current.get(turnNum);
+      if (
+        prev &&
+        turnNum < maxTurn &&
+        prev.userText === item.userText &&
+        prev.saidBy === item.saidBy &&
+        prev.assistantText === item.assistantText &&
+        prev.turnError === item.turnError &&
+        prev.durationSeconds === item.durationSeconds &&
+        prev.startedAt === item.startedAt &&
+        prev.toolCalls.length === item.toolCalls.length &&
+        (prev.thoughts?.length ?? 0) === (item.thoughts?.length ?? 0) &&
+        prev.previewItems.length === item.previewItems.length &&
+        prev.toolCalls.every((tc, i) => {
+          const nt = item.toolCalls[i];
+          return tc.id === nt.id && tc.status === nt.status && tc.summary === nt.summary && tc.duration_ms === nt.duration_ms;
+        }) &&
+        (prev.thoughts ?? []).every((th, i) => {
+          const nt = item.thoughts?.[i];
+          return Boolean(nt && th.id === nt.id && th.text === nt.text);
+        })
+      ) {
+        list.push(prev);
+      } else {
+        list.push(item);
+      }
     }
+    const nextCache = new Map<number, SessionTurnItem>();
+    for (const it of list) nextCache.set(it.turn, it);
+    prevTurnsRef.current = nextCache;
     return list;
   }, [
     domain,
@@ -326,7 +358,7 @@ function SessionSegmentStream({
             onApplyDraft={onApplyDraft}
             onOpenExternal={triggerOpenExternal}
             onOpenFullLog={triggerOpenFullLog}
-            onRetry={resend ? () => onRetry?.(resend) : undefined}
+            onRetry={resend ? onRetry : undefined}
           />
         );
       })}

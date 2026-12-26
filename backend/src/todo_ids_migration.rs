@@ -10,14 +10,16 @@
 //! already holds it) are dropped and reported. Runs at `zeno-server` start (`settings_migration::run`) and by hand as
 //! `zeno-runtime todo-ids-pin [--apply]`; idempotent (a pinned line keeps its id under both hashes).
 use crate::{
+    session_store,
     todos::{self, Todo, Todos, TASK},
     util::{self, Result, first, sha},
 };
 use chrono::Local;
 use std::{collections::{BTreeMap, HashMap, HashSet}, fs, path::{Path, PathBuf}};
 
-/// Top-level `state/` entries never scanned for references: copies, lock files and the derived search index.
-const SKIP_DIRS: [&str; 3] = ["backups", "locks", "search.db"];
+/// Top-level `state/` entries never scanned for references: copies, lock files, the derived search index, and the
+/// conversation database, whose rows are read instead ([`referenced`]).
+const SKIP_DIRS: [&str; 6] = ["backups", "locks", "search.db", "zeno.db", "zeno.db-wal", "zeno.db-shm"];
 /// `state/` directories of user files (attachments): only their paths are scanned, not their bytes.
 const NAMES_ONLY: [&str; 2] = ["attachments", "chat_attachments"];
 
@@ -93,11 +95,14 @@ fn walk(dir: &Path, rel: &str, names_only: bool, ids: &HashSet<String>, found: &
     }
 }
 
-/// The ids of `ids` that something under `state/` names (file names or contents).
-fn referenced(root: &Path, ids: &HashSet<String>) -> HashSet<String> {
+/// The ids of `ids` that something under `state/` names (file names or contents) or a stored conversation does.
+/// Conversations that cannot be read are an error: ids must not be judged unused without them.
+fn referenced(root: &Path, ids: &HashSet<String>) -> Result<HashSet<String>> {
     let mut found = HashSet::new();
-    if !ids.is_empty() { walk(&root.join("state"), "", false, ids, &mut found); }
-    found
+    if ids.is_empty() { return Ok(found); }
+    session_store::read(root, |c| session_store::raw::each_text(c, |text| scan(text.as_bytes(), ids, &mut found)))?;
+    walk(&root.join("state"), "", false, ids, &mut found);
+    Ok(found)
 }
 
 fn explicit(t: &Todo) -> bool { t.source_ids.first().is_some_and(|s| s.starts_with("id:")) }
@@ -167,7 +172,7 @@ pub fn plan(root: &Path) -> Result<Plan> {
     let ids: HashSet<String> = files.iter().flat_map(|f| {
         f.cands.iter().map(|&i| f.old[i].clone()).chain(f.items.iter().filter(|t| !explicit(t)).map(|t| t.id.clone()))
     }).collect();
-    let refs = referenced(root, &ids);
+    let refs = referenced(root, &ids)?;
     let plans: Vec<FilePlan> = files.into_iter().filter_map(|f| plan_for(f, &refs)).collect();
     let unresolved = plans.iter().filter(|p| p.unresolved > 0).map(|p| (p.domain.clone(), p.unresolved)).collect();
     let stats = plans.iter().fold(Stats::default(), |a, p| Stats {
@@ -316,6 +321,22 @@ mod tests {
         assert!(migrate(r).unwrap().is_empty());
         reference(r, &format!("attachments/home/{o}/file.txt"), "x");
         assert_eq!(plan(r).unwrap().pinned(), 1, "an attachment folder named after the id is a reference");
+    }
+
+    #[test]
+    fn a_todo_named_only_in_a_conversation_is_pinned() {
+        let dir = setup(&format!("{HEAD}- [ ] 买菜 #家庭\n- [ ] 讨论 #周会 安排\n- [ ] 没有引用 #tag\n"));
+        let r = dir.path();
+        let (a, b) = (old("买菜 #家庭"), old("讨论 #周会 安排"));
+        session_store::seed_chat(r, json!({"id": "s_0001", "messages": [{"role": "assistant", "content": format!("见待办 {a}。")}]}));
+        session_store::seed_runner(r, "rs-agy-1", json!({"state": "completed"}), vec![], vec![json!({"kind": "tool_start", "arguments": {"todo_id": b}})]);
+        assert_eq!(plan(r).unwrap().pinned(), 2);
+        // Unreadable conversations are not "no reference".
+        let db = session_store::db_path(r);
+        for f in ["", "-wal", "-shm"] { let _ = fs::remove_file(format!("{}{f}", db.display())); }
+        fs::write(&db, "not a database".repeat(400)).unwrap();
+        assert!(migrate(r).is_err());
+        assert!(!r.join(DONE_MARKER).exists());
     }
 
     #[test]

@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 pub use config::{DomainNotesConfig, NotesConfig, enabled_domains, for_domain, load as load_config, scoped_root_for_domain};
 pub use export::{sync_all_memory_views, sync_domain_memory_view};
 pub use fs::{
-    DEFAULT_READ_CHARS, FrontmatterMeta, NoteDocument, NoteEditPayload, NoteEntry, SaveNoteRequest, SaveNoteResult,
-    NoteEditError, apply_approved_edit, compute_unified_diff, export_task_delivery, list_notes, obsidian_uri, parse_frontmatter,
+    DEFAULT_READ_CHARS, FrontmatterMeta, NoteDocument, NoteEditPayload, SaveNoteRequest, SaveNoteResult,
+    NoteEditError, apply_approved_edit, compute_unified_diff, export_task_delivery, obsidian_uri, parse_frontmatter,
     prepare_edit_payload, read_note, save_new_note, validate_rel_path,
 };
 
@@ -122,31 +122,6 @@ pub fn config_save_api(root: &Path, body: &Value) -> Result<Http> {
     payload["config"] = json!(saved);
     if !export_errors.is_empty() { payload["export_warnings"] = json!(export_errors); }
     Ok((200, payload))
-}
-
-/// `GET /api/notes/list?domain=<d>&q=<q>&limit=50`
-pub fn list_api(root: &Path, domain: &str, q: Option<&str>, limit: usize) -> Result<Http> {
-    match list_notes(root, domain, q, limit) {
-        Ok(notes) => Ok((200, json!({"ok": true, "domain": domain, "count": notes.len(), "notes": notes}))),
-        Err(e) => Ok(crate::api::error(400, e)),
-    }
-}
-
-/// `GET /api/notes/search?domain=<d>&q=<q>&tag=<t>&limit=20`
-pub fn search_api(root: &Path, domain: &str, q: &str, tag: Option<&str>, limit: usize) -> Result<Http> {
-    let dom = if domain.trim().is_empty() { "all" } else { domain.trim() };
-    match search_notes(root, dom, q, tag, limit) {
-        Ok(hits) => Ok((200, json!({"ok": true, "domain": dom, "query": q.trim(), "count": hits.len(), "hits": hits}))),
-        Err(e) => Ok(crate::api::error(400, e)),
-    }
-}
-
-/// `GET /api/notes/read?domain=<d>&path=<rel>&max_chars=...`
-pub fn read_api(root: &Path, domain: &str, path: &str, max_chars: usize) -> Result<Http> {
-    match read_note(root, domain, path, max_chars) {
-        Ok(doc) => Ok((200, json!({"ok": true, "note": doc}))),
-        Err(e) => Ok(crate::api::error(400, e)),
-    }
 }
 
 /// `POST /api/notes/save`: owner-triggered save from Ask Zeno reply, Todo artifact, or Task Session delivery.

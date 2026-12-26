@@ -1,0 +1,27 @@
+import { useMemo } from "react";
+import type { ToastFn } from "../../utils/useTodoActions";
+import { useT } from "../../i18n";
+import type { AgentSessionController } from "../session/useAgentSession";
+import type { PlanTopic } from "./usePlanApproval";
+import { useQuestionDock } from "./useQuestionDock";
+
+/** Puts the plan a session waits with above that session's own message box; what is typed there goes to the plan first. */
+export function usePlanDock({ session, plan, onAnswered, onToast }: {
+  session: AgentSessionController; plan: PlanTopic | null; onAnswered: () => void; onToast?: ToastFn;
+}) {
+  const t = useT().ask.plan;
+  const plans = useMemo(() => (plan ? [plan] : []), [plan]);
+  const { text, setText, submit, att } = session;
+  const dock = useQuestionDock({
+    question: null, plans, text, clearText: () => setText(""), hasAttachments: att.hasUserUploads,
+    onPlanAnswered: onAnswered, onToast,
+  });
+  const controller: AgentSessionController = {
+    ...session,
+    submit: async (interrupt, suggestion, again) => {
+      if (!interrupt && !suggestion && !again && dock.submitText()) return;
+      await submit(interrupt, suggestion, again);
+    },
+  };
+  return { dock, controller, placeholder: dock.step && !dock.collapsed ? t.placeholder : undefined };
+}

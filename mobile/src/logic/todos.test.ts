@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { siteOf } from "./inline.ts";
-import { details, pieces, plain } from "./todoText.ts";
+import { byDay, details, pieces, plain } from "./todoText.ts";
 import { dayGrid, dueChoices, moment, onDay, snoozeChoices, whenOf } from "./todoTime.ts";
 import {
   changed,
   dueState,
   groupsOf,
+  handoffStamp,
   inWorkspace,
   liveCount,
   holds,
@@ -53,7 +54,6 @@ test("groups: handed back first, then what Zeno works on, then the rest", () => 
         todo("busy", { priority: "P0" }),
         todo("starting"),
         todo("stopped"),
-        todo("deliver", { awaiting_confirmation: true, snooze: "2027-01-01T09:00" }),
         todo("later", { snooze: "2026-12-26T09:00" }),
         todo("sooner", { snooze: "2026-12-25T09:00" }),
         todo("awake", { snooze: "2026-12-24T09:00" }),
@@ -75,7 +75,7 @@ test("groups: handed back first, then what Zeno works on, then the rest", () => 
   );
   assert.deepEqual(
     [g.handoff, g.running, g.open, g.snoozed, g.done].map(ids),
-    ["deliver new old failed", "busy starting", "plain stopped awake", "sooner later", "done today done refused"],
+    ["new old failed", "busy starting", "plain stopped awake", "sooner later", "done today done refused"],
   );
 });
 
@@ -185,10 +185,21 @@ test("odd answers: nothing crashes and no list is not an empty list", () => {
   for (const body of [{}, { todos: null }, { todos: [] }, { todos: "x" }]) assert.equal(parseTodoData(body), null);
   const d = parseTodoData({
     todos: { work: [null, 3, { text: "no id" }, { id: "a", done: "yes", details: "x", tags: [1, "t"], line: "4" }], home: "x" },
-    todo_workbenches: { work: { a: null, b: { proposal_id: 4 } }, home: [] },
+    todo_workbenches: { work: { a: null, b: { proposal_id: 4 }, c: { open_draft_count: 2 } }, home: [] },
+    merge_hints: {
+      work: {
+        a: {
+          target: "main",
+          all_merged: true,
+          merged_count: 1,
+          total_count: 1,
+          commits: [{ repo: "zeno", sha: "abc1234", subject: "fix", merged: true, target: "main" }],
+        },
+      },
+    },
     todo_versions: { work: 5 },
   });
-  assert.deepEqual([d?.todos.work?.length, d?.todos.home, d?.links, d?.versions], [1, [], {}, { work: "" }]);
+  assert.deepEqual([d?.todos.work?.length, d?.todos.home, d?.links["work:c"]?.openDraftCount, d?.mergeHints?.["work:a"]?.allMerged, d?.versions], [1, [], 2, true, { work: "" }]);
   const t = d?.todos.work?.[0];
   assert.deepEqual([t?.done, t?.details, t?.tags, t?.line, t?.priority], [false, [], ["t"], 0, ""]);
   assert.deepEqual(one({ details: [], children: ["x"] }).details, ["x"]);
@@ -196,9 +207,9 @@ test("odd answers: nothing crashes and no list is not an empty list", () => {
 });
 
 test("a change, its undo and whether it is there", () => {
-  const t = one({ due: "2026-12-23T18:00:00+08:00", due_has_time: true, overdue: true, awaiting_confirmation: true });
+  const t = one({ due: "2026-12-23T18:00:00+08:00", due_has_time: true, overdue: true });
   const done = changed(t, { done: true });
-  assert.deepEqual([done.done, done.awaiting, undoOf(t, { done: true })], [true, false, { done: false }]);
+  assert.deepEqual([done.done, undoOf(t, { done: true })], [true, { done: false }]);
   const moved = changed(t, { due: "2026-12-26" });
   assert.deepEqual([moved.dueHasTime, dueState(moved, NOW)], [false, "later"]);
   assert.deepEqual(undoOf(t, { due: "2026-12-26" }), { due: "2026-12-23T18:00" });
@@ -268,6 +279,41 @@ test("details as readable parts", () => {
   ]);
   assert.deepEqual(d.sources, ["飞书 · 张三"]);
   assert.deepEqual(d.links, [{ label: "PR", url: "https://a.example/pr/1" }]);
-  assert.equal(details(["工作台进展（12-24 10:00）：完成"], false).entries.length, 1);
+  assert.deepEqual(details(["工作台进展（12-24 10:00）：完成"], false).updates, [
+    { day: "12-24", time: "10:00", text: "工作台进展：完成" },
+  ]);
   assert.equal(details(["对方已确认", "对方已确认，周五交"], false).entries[0]?.text, "对方已确认，周五交");
+});
+
+test("dated updates are told apart from the background, the newest first and each day once", () => {
+  const d = details(
+    [
+      "- 背景：客户来问",
+      "- 更新（2026-12-24）：已回复；等确认",
+      "- 更新（2026-12-25）：10:41在群内确认",
+      "- 更新 (2026-12-25): 4s 的接口要缓存",
+      "- 闭环（2026-12-26）：已解决（`om_abc`）",
+      "- 更新：没有日期",
+    ],
+    true,
+  );
+  assert.deepEqual(d.entries.map((e) => e.text), ["客户来问", "更新：没有日期"]);
+  assert.deepEqual(byDay(d.updates), [
+    { day: "2026-12-26", updates: [{ day: "2026-12-26", time: "", text: "闭环：已解决" }] },
+    {
+      day: "2026-12-25",
+      updates: [
+        { day: "2026-12-25", time: "", text: "4s 的接口要缓存" },
+        { day: "2026-12-25", time: "10:41", text: "在群内确认" },
+      ],
+    },
+    { day: "2026-12-24", updates: [{ day: "2026-12-24", time: "", text: "已回复；等确认" }] },
+  ]);
+});
+
+test("a failure without an end time is told apart from the state before it", () => {
+  const link = { taskId: "p1", status: "executed", session: "completed", finishedAt: 100 };
+  assert.equal(handoffStamp(link), "p1:100");
+  assert.equal(handoffStamp({ ...link, session: "failed", finishedAt: 0 }), "p1:failed");
+  assert.equal(handoffStamp({ ...link, status: "failed", session: "", finishedAt: 0 }), "p1:failed");
 });

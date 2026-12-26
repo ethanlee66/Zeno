@@ -89,9 +89,9 @@ internal class LinkHttp {
     .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
     .connectTimeout(25, TimeUnit.SECONDS)
     .pingInterval(20, TimeUnit.SECONDS)
-    // Keep warm HTTP/2 connections briefly across bursts and polls so high-RTT relays avoid repeated TLS handshakes;
+    // Keep warm HTTP/2 connections across polls (20–30 s) so high-RTT relays avoid repeated TLS handshakes;
     // network changes explicitly evict the pool via `forgetConnections()`.
-    .connectionPool(ConnectionPool(5, 15, TimeUnit.SECONDS))
+    .connectionPool(ConnectionPool(5, 90, TimeUnit.SECONDS))
     .build()
 
   /** Pings come every 25 s, so a minute of silence means a dead connection. Dedicated HTTP/1.1 sockets keep SSE isolated. */
@@ -105,24 +105,38 @@ internal class LinkHttp {
   /** A queue of their own: OkHttp runs five requests per host at a time, and slow files must not hold up an approval. */
   private val files = calls.newBuilder().dispatcher(Dispatcher()).build()
 
+  private val seen = SeenReplies()
+
   suspend fun pair(origin: String, secret: String, name: String): Reply {
     val body = JSONObject().put("secret", secret).put("name", name).toString()
     return send(Request.Builder().url("$origin/api/remote/pair").post(JsonBody(body)).build(), 20_000)
   }
 
   suspend fun request(paired: Paired, method: String, path: String, body: String?, timeoutMs: Long, sendId: String?): Reply {
-    val request = Request.Builder().url(apiUrl(paired.origin, path) ?: throw LinkException(LinkError.FAILED)).bearer(paired)
+    val url = apiUrl(paired.origin, path) ?: throw LinkException(LinkError.FAILED)
+    val request = Request.Builder().url(url).bearer(paired)
     if (sendId != null) request.sendId(sendId)
     when {
-      method == "GET" && body == null -> request.get()
+      method == "GET" && body == null -> return fetch(paired, request.build(), timeoutMs)
       method == "POST" -> request.post(JsonBody(body ?: "{}"))
       else -> throw LinkException(LinkError.FAILED)
     }
     return send(request.build(), timeoutMs)
   }
 
+  /** A GET. An answer the phone already has is not sent again; it reads like any other. */
+  private suspend fun fetch(paired: Paired, request: Request, timeoutMs: Long): Reply {
+    val url = request.url.toString()
+    val known = seen.find(paired, url) ?: return send(request, timeoutMs) { it.keep(paired, url) }
+    return send(request.newBuilder().header("If-None-Match", known.etag).build(), timeoutMs) {
+      if (it.code == 304) Reply(200, known.body) else it.keep(paired, url)
+    }
+  }
+  private fun Response.keep(paired: Paired, url: String): Reply? =
+    reply()?.also { if (it.status == 200) seen.keep(paired, url, header("ETag"), it.body) }
+
   suspend fun upload(paired: Paired, path: String, length: Long, input: InputStream, timeoutMs: Long): Reply {
-    val url = attachmentUrl(paired.origin, path, segments = 1) ?: throw LinkException(LinkError.FAILED)
+    val url = uploadUrl(paired.origin, path) ?: throw LinkException(LinkError.FAILED)
     return send(Request.Builder().url(url).bearer(paired).post(FileBody(length, input)).build(), timeoutMs, files)
   }
 
@@ -226,6 +240,8 @@ internal class LinkHttp {
     calls.dispatcher.cancelAll()
     files.dispatcher.cancelAll()
   }
+  /** When a pairing ends. */
+  fun forgetReplies() = seen.forget()
   /** After a network change: pooled connections belong to the old one. */
   fun forgetConnections() = calls.connectionPool.evictAll()
 
@@ -274,6 +290,11 @@ internal class LinkHttp {
       val names = url.pathSegments
       names.size == ATTACHMENTS.size + segments && names.take(ATTACHMENTS.size) == ATTACHMENTS &&
         names.drop(ATTACHMENTS.size).none { it.isEmpty() || '/' in it || '\\' in it }
+    }
+
+    /** Where a file of the phone may go. */
+    fun uploadUrl(origin: String, path: String): HttpUrl? {
+      return attachmentUrl(origin, path, segments = 1)
     }
 
     fun isAttachment(path: String) = path.startsWith("/api/chat/attachments/")

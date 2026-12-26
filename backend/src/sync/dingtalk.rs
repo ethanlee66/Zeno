@@ -111,7 +111,8 @@ pub fn sync(root: &Path, cfg: &Value, out: &Path) -> Result<Value> {
     } else {
         vec![]
     };
-    let events: Vec<Value> = util::jsonl(&out.join("events.jsonl")).into_iter().rev().take(50).collect();
+    let mut events: Vec<Value> = util::jsonl_tail(&out.join("events.jsonl"), 50);
+    events.reverse();
     let (tc, ec) = (todos.len(), events.len());
     cs.finalize(
         json!({"stream_ready": stream_ready, "todos_count": tc, "events_count": ec, "todos": todos, "events": events}),

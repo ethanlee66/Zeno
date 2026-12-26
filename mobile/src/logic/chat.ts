@@ -1,36 +1,27 @@
 /** The chat with Zeno: stored messages, the reply being written, and the topics. Read defensively, like `model.ts`. */
 
-import {
-  list,
-  obj,
-  parseCard,
-  parseCards,
-  parseGroup,
-  parseGroups,
-  str,
-  type Card,
-  type Group,
-  type Json,
-} from "./model.ts";
+import { parseChildren, type Child } from "./children.ts";
+import { list, obj, parseCards, str, type Card, type Json } from "./model.ts";
+import { parsePref, type Choice } from "./engine.ts";
+import { parseOutboxDrafts, type OutboxDraft } from "./drafts.ts";
 import { parseAttachments, type Attachment } from "./files.ts";
+import { parseHelpers, type Helper } from "./spawns.ts";
+import {
+  canonicalTool,
+  extractPlan,
+  hasArgs,
+  inOrder,
+  stepDetail,
+  summarizeThought,
+  type Step,
+  type StepState,
+} from "./trace.ts";
 
 export const MAIN = "main";
 /** Longer texts can't be added to a running reply; they wait in line instead. */
 export const STEER_MAX = 2000;
 
-export type StepState = "running" | "ok" | "failed" | "stopped";
-export interface Step {
-  id: string;
-  tool: string;
-  /** What it works on: a command, a file, a search. */
-  detail: string;
-  state: StepState;
-}
-export interface Draft {
-  id: string;
-  to: string;
-  text: string;
-}
+export type { Step, StepState };
 /** A tool approval asked for during the reply. */
 export interface Ask {
   id: string;
@@ -51,10 +42,13 @@ export interface Message {
   at: number;
   files: Attachment[];
   steps: Step[];
+  /** Of chats from before topics took the place of cards; they are only read. */
   cards: Card[];
-  groups: Group[];
-  drafts: Draft[];
-  helpers: { id: string; title: string }[];
+  drafts: OutboxDraft[];
+  helpers: Helper[];
+  runId?: string;
+  /** The owner's side, but written by Zeno in the chat. */
+  relayed?: boolean;
   /** The task an `event` is about. */
   about: string | null;
   asks: Ask[];
@@ -76,6 +70,8 @@ export interface Session {
   archived: number;
   /** How many the stored chat has, the hidden ones included. */
   records: number;
+  /** The model this chat stays with; `null` follows the default. */
+  engine: Choice | null;
 }
 export interface Topic {
   id: string;
@@ -84,6 +80,8 @@ export interface Topic {
   updatedAt: number;
   running: boolean;
   needsOwner: boolean;
+  /** The topics Zeno opened from this one, in that order. */
+  children: Child[];
 }
 
 const time = (v: unknown): number => {
@@ -104,7 +102,6 @@ export function message(role: Message["role"], text: string, patch: Partial<Mess
     files: [],
     steps: [],
     cards: [],
-    groups: [],
     drafts: [],
     helpers: [],
     about: null,
@@ -116,31 +113,50 @@ export function message(role: Message["role"], text: string, patch: Partial<Mess
   };
 }
 
-const DETAIL_KEYS = ["command", "file_path", "path", "url", "query", "pattern", "title", "name"];
-function detailOf(args: Json): string {
-  for (const key of DETAIL_KEYS) {
-    const value = str(args[key]).trim();
-    if (value) return value.split("\n")[0] ?? "";
-  }
-  return "";
-}
 const STEP_STATES: Record<string, StepState> = { running: "running", error: "failed", interrupted: "stopped", pending: "stopped" };
-const parseStep = (raw: Json, index: number): Step => ({
-  id: str(raw.id) || `${str(raw.name)}-${index}`,
-  tool: str(raw.name),
-  detail: detailOf(obj(raw.arguments)),
-  state: STEP_STATES[str(raw.status)] ?? "ok",
-});
-const parseDrafts = (raw: unknown): Draft[] =>
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const parseStep = (raw: Json, index: number): Step => {
+  const rawName = str(raw.name);
+  const args = obj(raw.arguments);
+  const output = str(raw.summary).trim();
+  const durationMs = num(raw.duration_ms);
+  const at = str(raw.at).trim();
+  const order = num(raw.order);
+  const plan = extractPlan(rawName, args);
+  const step: Step = {
+    id: str(raw.id) || `${rawName}-${index}`,
+    tool: canonicalTool(rawName),
+    detail: stepDetail(rawName, args),
+    state: STEP_STATES[str(raw.status)] ?? "ok",
+  };
+  if (hasArgs(args)) step.args = args;
+  if (output) step.output = output;
+  if (durationMs !== undefined) step.durationMs = durationMs;
+  if (at) step.at = at;
+  if (order !== undefined) step.order = order;
+  if (plan) step.plan = plan;
+  return step;
+};
+const parseThought = (raw: Json, index: number): Step | null => {
+  const text = str(raw.text).trim();
+  if (!text) return null;
+  const order = num(raw.order);
+  const step: Step = {
+    id: str(raw.id) ? `thought:${str(raw.id)}` : `thought:${index}`,
+    kind: "thinking",
+    tool: "thinking",
+    detail: summarizeThought(text, ""),
+    state: "ok",
+    output: text,
+  };
+  if (order !== undefined) step.order = order;
+  return step;
+};
+/** A group is shown as its tasks. */
+const parseGroupCards = (raw: unknown): Card[] =>
   list(raw)
     .map(obj)
-    .filter((d) => str(d.id))
-    .map((d) => ({ id: str(d.id), to: str(d.to), text: str(d.text) }));
-const parseHelpers = (raw: unknown) =>
-  list(raw)
-    .map(obj)
-    .filter((s) => str(s.proposal_id))
-    .map((s) => ({ id: str(s.proposal_id), title: str(s.title) }));
+    .flatMap((g) => parseCards([...list(g.children), g.review]));
 
 const STOPPED = "（已中止生成）";
 const FAILED = "⚠️ 本轮未完成：";
@@ -163,15 +179,18 @@ function parseMessage(raw: Json, key: string): Message | null {
   let state: MessageState = "done";
   if (str(raw.error)) state = "failed";
   else if (raw.cancelled === true) state = "stopped";
+  const tools = list(raw.tool_calls).map(obj).map(parseStep);
+  const thoughts = list(raw.thoughts).map(obj).map(parseThought).filter((x): x is Step => x !== null);
+  const runId = str(raw.run_id);
   return message(role, withoutEnding(str(raw.content), state), {
     key,
     at: time(raw.at),
     files: parseAttachments(raw.attachments),
-    steps: list(raw.tool_calls).map(obj).map(parseStep),
-    cards: parseCards(raw.proposals),
-    groups: parseGroups(raw.task_groups),
-    drafts: parseDrafts(raw.drafts),
+    steps: inOrder([...thoughts, ...tools]),
+    cards: [...parseCards(raw.proposals), ...parseGroupCards(raw.task_groups)],
+    drafts: parseOutboxDrafts(raw.drafts),
     helpers: parseHelpers(raw.spawns),
+    ...(runId ? { runId } : {}),
     about: str(raw.event_kind) === "session_finished" ? str(raw.event_ref) || null : null,
     state,
     error: str(raw.error),
@@ -217,7 +236,15 @@ export function parseSession(raw: unknown): Session | null {
   if (!id) return null;
   const archived = count(s.archived_count);
   const messages = parseMessages(s.messages, (i) => `m${archived + i}`);
-  return { id, domain: str(s.domain) || "all", title: str(s.title), messages, archived, records: list(s.messages).length };
+  return {
+    id,
+    domain: str(s.domain) || "all",
+    title: str(s.title),
+    messages,
+    archived,
+    records: list(s.messages).length,
+    engine: parsePref(s.engine_pref),
+  };
 }
 
 const placeOf = (m: Message): number => (/^m\d+$/.test(m.key) ? Number(m.key.slice(1)) : -1);
@@ -253,6 +280,7 @@ export function parseTopics(raw: unknown): Topic[] {
       updatedAt: time(s.updated_at),
       running: s.running === true,
       needsOwner: s.pending_permission === true,
+      children: parseChildren(s.children),
     }))
     .sort((a, b) => Number(b.id === MAIN) - Number(a.id === MAIN) || b.updatedAt - a.updatedAt);
 }
@@ -321,11 +349,37 @@ function withStep(steps: Step[], data: Json): Step[] {
   const next = parseStep(data, steps.length);
   if (str(data.status) !== "running") next.state = data.ok === false ? "failed" : "ok";
   const at = steps.findIndex((s) =>
-    str(data.id) ? s.id === next.id : s.tool === next.tool && s.state === "running",
+    s.kind !== "thinking" && (str(data.id) ? s.id === next.id : s.tool === next.tool && s.state === "running"),
   );
   const known = steps[at];
   if (!known) return [...steps, next];
-  const merged = { ...known, state: next.state, tool: next.tool || known.tool, detail: next.detail || known.detail };
+  const merged: Step = {
+    ...known,
+    state: next.state,
+    tool: next.tool || known.tool,
+    detail: next.detail || known.detail,
+  };
+  if (next.args) merged.args = next.args;
+  if (next.output) merged.output = next.output;
+  if (next.durationMs !== undefined) merged.durationMs = next.durationMs;
+  if (next.at) merged.at = next.at;
+  if (next.order !== undefined) merged.order = next.order;
+  if (next.plan) merged.plan = next.plan;
+  return steps.map((s, i) => (i === at ? merged : s));
+}
+
+function withThought(steps: Step[], data: Json): Step[] {
+  const next = parseThought(data, steps.length);
+  if (!next) return steps;
+  const at = steps.findIndex((s) => s.id === next.id);
+  if (at < 0) return [...steps, next];
+  const prev = steps[at]!;
+  const merged: Step = {
+    ...prev,
+    detail: next.detail || prev.detail,
+    output: next.output || prev.output,
+    ...(next.order !== undefined ? { order: next.order } : {}),
+  };
   return steps.map((s, i) => (i === at ? merged : s));
 }
 
@@ -346,24 +400,23 @@ export function applyFrame(run: Run, event: string, raw: unknown, seq: number): 
   const reply = (patch: Partial<Message>): Run => ({ ...at, reply: { ...at.reply, ...patch } });
   const r = at.reply;
   switch (event) {
-    case "run_started":
-      return { ...withUser(at, data.user), id: str(data.run_id) || at.id };
+    case "run_started": {
+      const id = str(data.run_id) || at.id;
+      const next = withUser(at, data.user);
+      return { ...next, id, reply: id ? { ...next.reply, runId: id } : next.reply };
+    }
     case "delta":
       return reply({ text: r.text + str(data.text) });
     case "tool":
       return reply({ steps: withStep(r.steps, data) });
-    case "proposal": {
-      const card = parseCard(data);
-      return card ? reply({ cards: put(r.cards, [card]) }) : at;
-    }
-    case "task_group": {
-      const group = parseGroup(data);
-      return group ? reply({ groups: put(r.groups, [group]) }) : at;
-    }
+    case "thinking":
+      return reply({ steps: withThought(r.steps, data) });
     case "draft":
-      return reply({ drafts: put(r.drafts, parseDrafts([data])) });
-    case "spawn":
-      return reply({ helpers: put(r.helpers, parseHelpers([data])) });
+      return reply({ drafts: put(r.drafts, parseOutboxDrafts([data])) });
+    case "spawn": {
+      const runId = str(data.run_id) || r.runId;
+      return reply({ helpers: put(r.helpers, parseHelpers([data])), ...(runId ? { runId } : {}) });
+    }
     case "permission_request": {
       const id = str(data.request_id);
       return id ? reply({ asks: put(r.asks, [{ id, tool: str(data.tool), open: true }]) }) : at;
@@ -372,12 +425,15 @@ export function applyFrame(run: Run, event: string, raw: unknown, seq: number): 
       return reply({ asks: r.asks.map((a) => (a.id === str(data.request_id) ? { ...a, open: false } : a)) });
     case "done": {
       const text = typeof data.full_text === "string" ? data.full_text : r.text;
+      let steps = r.steps;
+      for (const th of list(data.thoughts).map(obj)) steps = withThought(steps, th);
+      const runId = str(data.run_id) || r.runId || at.id;
       const ended: Message = {
         ...r,
         text,
-        cards: put(r.cards, parseCards(data.proposals)),
-        groups: put(r.groups, parseGroups(data.task_groups)),
-        drafts: put(r.drafts, parseDrafts(data.drafts)),
+        steps: inOrder(steps),
+        ...(runId ? { runId } : {}),
+        drafts: put(r.drafts, parseOutboxDrafts(data.drafts)),
         helpers: put(r.helpers, parseHelpers(data.spawns)),
         added: list(data.steers)
           .map(obj)
@@ -403,7 +459,11 @@ export function applyFrame(run: Run, event: string, raw: unknown, seq: number): 
 
 /** Where the text may be cut near `at` characters: after a line, never inside a code block. */
 function cutAt(text: string, at: number): number {
-  let i = [...text].slice(0, at).join("").length;
+  let i = 0;
+  for (let cp = 0; cp < at && i < text.length; cp++) {
+    const code = text.charCodeAt(i);
+    i += code >= 0xd800 && code <= 0xdbff && i + 1 < text.length && text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff ? 2 : 1;
+  }
   if (i > 0 && i < text.length && text[i - 1] !== "\n") {
     const end = text.indexOf("\n", i);
     i = end < 0 ? text.length : end + 1;

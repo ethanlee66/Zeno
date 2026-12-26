@@ -61,8 +61,13 @@ function current(): SeenStore {
 }
 
 function currentDismissed(): DismissedStore {
-  if (!dismissedStore) dismissedStore = readDismissed();
+  if (!dismissedStore) { dismissedStore = readDismissed(); tellDesktop(dismissedStore); }
   return dismissedStore;
+}
+
+/** The tray counts finished turns while no console is open, so the desktop app keeps a copy. */
+function tellDesktop({ items }: DismissedStore) {
+  void window.zenoDesktop?.setDismissedTurns?.(Object.fromEntries(Object.entries(items).map(([k, v]) => [k, v.token])));
 }
 
 function snapshot(): Snapshot {
@@ -160,6 +165,7 @@ export function dismissHandoff(t: TodoRef, wb?: TodoWorkbenchSummary | null): st
   const trimmed = Object.entries(nextItems).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_ENTRIES);
   dismissedStore = { items: Object.fromEntries(trimmed) };
   writeJsonStorage(DISMISSED_KEY, dismissedStore);
+  tellDesktop(dismissedStore);
   notify();
   return prev;
 }
@@ -172,6 +178,7 @@ export function restoreHandoff(t: TodoRef, prevToken: string | null): void {
   else delete nextItems[k];
   dismissedStore = { items: nextItems };
   writeJsonStorage(DISMISSED_KEY, dismissedStore);
+  tellDesktop(dismissedStore);
   notify();
 }
 

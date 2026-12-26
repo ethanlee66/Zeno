@@ -116,7 +116,7 @@ fn pure_native_http_mcp_business_and_static_routes() {
     assert_eq!(s.get_json("/api/domains")["domains"].as_array().unwrap().len(), 2);
     assert_eq!(s.post_json("/api/todos/add", &json!({"domain": "work", "text": "Native todo", "priority": "P1"}))["ok"], true);
     let ov = s.get_json("/api/overview");
-    assert!(ov["sources_error"].is_null() && ov["daemons"].is_array());
+    assert!(s.get_json("/api/overview/status")["daemons"].is_array());
     // Usage ledger endpoint: empty ledger, window clamped to 1..=90 days.
     let usage = s.get_json("/api/usage?days=500");
     assert_eq!((&usage["days"], &usage["totals"]["calls"], &s.get_json("/api/usage")["days"]), (&json!(90), &json!(0), &json!(7)));
@@ -367,11 +367,11 @@ fn phase1_event_router_reminders_and_housekeeping_dry_run() {
     }
 }
 
-/// End-to-end chat sub-agent spawn without an LLM: the claude stub calls the real `zeno-mcp` `zeno_spawn_agent` with
-/// the spawn channel from its per-run MCP config; the server queues and starts the card on a fake runner.
+/// End-to-end dispatch without an LLM: the claude stub calls the real `zeno-mcp` `zeno_dispatch` with the dispatch
+/// channel from its per-run MCP config; the server starts the session on a fake runner.
 #[cfg(unix)]
 #[test]
-fn chat_spawn_round_trip_through_zeno_mcp() {
+fn chat_dispatch_round_trip_through_zeno_mcp() {
     let root = root();
     let r = root.path();
     let runner = r.join("stub-runner.sh");
@@ -382,37 +382,39 @@ fn chat_spawn_round_trip_through_zeno_mcp() {
         r#"#!/bin/sh
 /usr/bin/head -n 1 >/dev/null
 cfg=$(printf '%s\n' "$@" | /usr/bin/sed -n '/^--mcp-config$/{{n;p;}}')
-nonce=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_SPAWN_NONCE": *"\([^"]*\)".*/\1/p' "$cfg")
-url=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_SPAWN_URL": *"\([^"]*\)".*/\1/p' "$cfg")
+nonce=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_DISPATCH_NONCE": *"\([^"]*\)".*/\1/p' "$cfg")
+url=$(/usr/bin/sed -n 's/.*"ZENO_CHAT_DISPATCH_URL": *"\([^"]*\)".*/\1/p' "$cfg")
 sid=$(/usr/bin/sed -n '/"--chat-session"/{{n;s/.*"\([^"]*\)".*/\1/p;}}' "$cfg")
-res=$(printf '%s\n' '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zeno_spawn_agent","arguments":{{"title":"E2E 子任务","prompt":"整理资料","acceptance":["列出三点","注明来源","给出结论"],"domain":"personal"}}}}}}' | ZENO_CHAT_SPAWN_NONCE="$nonce" ZENO_CHAT_SPAWN_URL="$url" '{mcp}' --root '{root}' --actor chat --chat-session "$sid")
-case "$res" in *queued*) r=QUEUED;; *) r=REFUSED;; esac
+res=$(printf '%s\n' '{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"zeno_dispatch","arguments":{{"items":[{{"new":{{"title":"E2E 子任务","acceptance":["列出三点","注明来源","给出结论"]}},"message":"整理资料"}}]}}}}}}' | ZENO_CHAT_DISPATCH_NONCE="$nonce" ZENO_CHAT_DISPATCH_URL="$url" '{mcp}' --root '{root}' --actor chat --chat-session "$sid")
+case "$res" in *waiting*) r=QUEUED;; *) r=REFUSED;; esac
 printf '{{"is_error":false,"result":"%s","num_turns":1}}\n' "$r"
 "#, mcp = env!("CARGO_BIN_EXE_zeno-mcp"), root = r.display()), 60);
     let s = Server::start(r);
-    let evs = assert_sse(&mut BufReader::new(s.ask(&json!({"domain": "work", "message": "派个子任务", "stream": true}))), "done");
+    let evs = assert_sse(&mut BufReader::new(s.ask(&json!({"domain": "work", "message": "整理一份资料", "stream": true}))), "done");
     let done = &evs.iter().find(|(e, _)| e == "done").unwrap().1;
-    assert_eq!((&done["full_text"], &done["proposals"]), (&json!("QUEUED"), &json!([])), "{evs:?}");
+    assert_eq!(done["full_text"], "QUEUED", "{evs:?}");
     let spawn = evs.iter().find(|(e, _)| e == "spawn").map(|(_, v)| v.clone()).expect("spawn frame");
     assert_eq!(spawn["domain"], "work", "the turn's domain, not the model's");
     assert!(!evs.iter().any(|(e, _)| e == "proposal"));
     // Started off the tool call by the pump thread.
-    let path = r.join(format!("state/proposals/work/{}.json", spawn["proposal_id"].as_str().unwrap()));
+    let (sid, run_id) = (done["session_id"].as_str().unwrap(), spawn["run_id"].as_str().unwrap());
+    let url = format!("/api/chat/spawns?session_id={sid}&run_id={run_id}");
     let start = Instant::now();
-    while util::read_json(&path)["status"] != "executed" && start.elapsed() < Duration::from_secs(15) { std::thread::sleep(Duration::from_millis(100)); }
-    let card = util::read_json(&path);
-    assert_eq!((&card["created_by"], &card["spawn"]["run_id"], &card["status"], &card["approved_by"]), (&json!("ask_zeno_spawn"), &spawn["run_id"], &json!("executed"), &json!("chat_agent")));
+    let mut sent = s.get_json(&url)["children"][0].clone();
+    while sent["state"] != "running" && start.elapsed() < Duration::from_secs(15) { std::thread::sleep(Duration::from_millis(100)); sent = s.get_json(&url)["children"][0].clone(); }
+    assert_eq!((&sent["state"], &sent["dispatch_id"]), (&json!("running"), &spawn["dispatch_id"]), "{sent}");
+    let card = util::read_json(&r.join(format!("state/proposals/work/{}.json", sent["proposal_id"].as_str().unwrap())));
+    assert_eq!((&card["status"], &card["approved_by"]), (&json!("executed"), &json!("chat_agent")));
     // The turn is over: its nonce no longer works, and forged ones never did.
     for nonce in ["f".repeat(32), String::new()] {
-        assert_eq!(s.post_json("/api/chat/spawn", &json!({"nonce": nonce, "title": "x", "prompt": "y", "acceptance": ["a", "b", "c"]}))["state"], "refused");
+        assert_eq!(s.post_json("/api/chat/dispatch", &json!({"nonce": nonce, "items": [{"new": {"title": "x", "acceptance": ["a", "b", "c"]}, "message": "y"}]}))["code"], "unknown_run");
     }
-    let foreign = s.raw(&format!("POST /api/chat/spawn HTTP/1.1\r\nHost: evil.example:{}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}", s.port));
+    let foreign = s.raw(&format!("POST /api/chat/dispatch HTTP/1.1\r\nHost: evil.example:{}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}", s.port));
     assert!(foreign.starts_with("HTTP/1.1 403"), "{foreign}");
     // The batch as the console polls it; the reply stored its run and sub-agents.
-    let (sid, run_id) = (done["session_id"].as_str().unwrap(), spawn["run_id"].as_str().unwrap());
-    let batch = s.get_json(&format!("/api/chat/spawns?session_id={sid}&run_id={run_id}"));
+    let batch = s.get_json(&url);
     let kid = &batch["children"][0];
-    assert!(batch["ok"] == true && kid["proposal_id"] == spawn["proposal_id"] && kid["state"] == "running" && kid["followup_at"].is_null(), "{batch}");
+    assert!(batch["ok"] == true && kid["proposal_id"] == sent["proposal_id"] && kid["state"] == "running" && kid["followup_at"].is_null(), "{batch}");
     assert_eq!(s.get_json(&format!("/api/chat/spawns?session_id=../x&run_id={run_id}"))["code"], "invalid_session_id");
     let sess = s.get_json(&format!("/api/chat/session?id={sid}"));
     let reply = sess["session"]["messages"].as_array().unwrap().iter().rfind(|m| m["role"] == "assistant").unwrap().clone();

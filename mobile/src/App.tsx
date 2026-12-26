@@ -8,17 +8,19 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import native, { type Attention, type LinkState } from "../modules/zeno-link/src/ZenoLink";
 import { useForeground, useInbox, useLock, type Inbox, type Lock } from "./hooks";
 import { MAIN } from "./logic/chat.ts";
+import { forgetDrafts } from "./logic/drafts.ts";
 import type { TodoStore } from "./logic/todoStore.ts";
-import { t } from "./i18n";
+import { getLocale, setLocale, t } from "./i18n";
 import { SETTLE } from "./motion";
 import { Spread, spreadPage } from "./Spread";
 import { isAccent, type Accent } from "./logic/tokens.ts";
 import { routeKey, type Desk, type Nav, type Route } from "./nav";
 import { Pane, Under, usePanes } from "./Panes";
 import { CardScreen } from "./screens/CardScreen";
+import { ChildScreen } from "./screens/session/ChildScreen";
 import { ChatScreen } from "./screens/chat/ChatScreen";
-import { TopicsScreen, forgetTopics } from "./screens/chat/TopicsScreen";
-import { GroupScreen } from "./screens/GroupScreen";
+import { forgetHtmlPages } from "./screens/chat/HtmlViewCard";
+import { TopicsScreen } from "./screens/chat/TopicsScreen";
 import { Home, type HomeTab } from "./screens/Home";
 import { LockScreen } from "./screens/LockScreen";
 import { Pairing } from "./screens/Pairing";
@@ -28,9 +30,12 @@ import { TodoListScreen } from "./screens/todos/TodoListScreen";
 import { TodoScreen } from "./screens/todos/TodoScreen";
 import { StatusScreen } from "./screens/Status";
 import { SheetHost } from "./Sheet";
-import { AccentContext, useTheme } from "./theme";
+import { AccentContext, LocaleContext, useTheme } from "./theme";
+import { forgetTopics } from "./topics";
 import { forgetChats, warmChat } from "./useChat";
+import { forgetChildren } from "./useChild";
 import { forgetTasks } from "./useTaskSession";
+import { forgetEngines } from "./useEngines";
 import { useTodoLoads, useTodoStore } from "./useTodos";
 import { Txt, styles } from "./ui";
 
@@ -42,14 +47,10 @@ function routeOf(a: Attention): Route | null {
   switch (a.type) {
     case "chat_permission":
       return { kind: "permission", id: a.refId };
-    case "task_group_done":
-      return { kind: "group", id: a.refId };
     case "chat_reply":
       return a.sessionId ? { kind: "chat", id: a.sessionId } : null;
     case "reminder_due":
       return { kind: "todo", id: a.refId, domain: a.domain };
-    case "session_proposal":
-    case "auto_waiting":
     case "session_finished":
       return { kind: "card", id: a.refId };
     default:
@@ -61,8 +62,8 @@ function Shown({ route, desk, link, active }: { route: Route; desk: Desk; link: 
   switch (route.kind) {
     case "card":
       return <CardScreen route={route} desk={desk} active={active} />;
-    case "group":
-      return <GroupScreen route={route} desk={desk} />;
+    case "child":
+      return <ChildScreen id={route.id} route={route} desk={desk} active={active} />;
     case "permission":
       return <PermissionScreen route={route} desk={desk} />;
     case "chat":
@@ -88,11 +89,16 @@ interface MainProps {
   stack: Route[];
   setStack: (next: (s: Route[]) => Route[]) => void;
   opened: ReadonlySet<string>;
-  markOpened: (version: string) => void;
+  markOpened: (key: string) => void;
 }
 
 /** What a paired phone shows. The data is read while the owner is still unlocking and stays through the next lock. */
-function Paired({ lock, onAccent, ...main }: MainProps & { lock: Lock; onAccent: (accent: Accent) => void }) {
+function Paired({
+  lock,
+  onAccent,
+  onLocale,
+  ...main
+}: MainProps & { lock: Lock; onAccent: (accent: Accent) => void; onLocale: (locale: string | null) => void }) {
   const { link, todos, tab, stack } = main;
   const { width } = useWindowDimensions();
   const top = stack.at(-1);
@@ -102,9 +108,13 @@ function Paired({ lock, onAccent, ...main }: MainProps & { lock: Lock; onAccent:
   const showsTodos = (listShown && tab === "todos") || top?.kind === "todo" || top?.kind === "todoList";
   useTodoLoads(todos, online, !lock.open || showsTodos);
   const accent = inbox.data?.accent ?? null;
+  const locale = inbox.data?.locale ?? null;
   useEffect(() => {
     if (accent) onAccent(accent);
   }, [accent, onAccent]);
+  useEffect(() => {
+    if (locale) onLocale(locale);
+  }, [locale, onLocale]);
   useEffect(() => {
     if (online) void warmChat(MAIN);
   }, [online]);
@@ -225,7 +235,7 @@ function Main({ link, todos, tab, onTab, stack, setStack, opened, markOpened, in
   );
 }
 
-function Root({ onAccent }: { onAccent: (accent: Accent) => void }) {
+function Root({ onAccent, onLocale }: { onAccent: (accent: Accent) => void; onLocale: (locale: string | null) => void }) {
   const c = useTheme();
   const lock = useLock();
   const [link, setLink] = useState<LinkState>(() => native.getState());
@@ -247,9 +257,14 @@ function Root({ onAccent }: { onAccent: (accent: Accent) => void }) {
       forgetChats();
       forgetTasks();
       forgetTopics();
+      forgetChildren();
+      forgetHtmlPages();
+      forgetEngines();
+      forgetDrafts();
+      if (!now) onLocale(null);
     }
     setLink(next);
-  }, [todos]);
+  }, [todos, onLocale]);
   useEffect(() => {
     const sub = native.addListener("state", follow);
     // It may have changed between the first render and the subscription.
@@ -257,7 +272,7 @@ function Root({ onAccent }: { onAccent: (accent: Accent) => void }) {
     return () => sub.remove();
   }, [follow]);
   const markOpened = useCallback(
-    (version: string) => setOpened((s) => (s.has(version) ? s : new Set(s).add(version))),
+    (key: string) => setOpened((s) => (s.has(key) ? s : new Set(s).add(key))),
     [],
   );
 
@@ -283,6 +298,7 @@ function Root({ onAccent }: { onAccent: (accent: Accent) => void }) {
       <Paired
         lock={lock}
         onAccent={onAccent}
+        onLocale={onLocale}
         link={link}
         todos={todos}
         tab={tab}
@@ -315,17 +331,24 @@ export function App(): ReactNode {
     const last = native.getAccent();
     return isAccent(last) ? last : "vermilion";
   });
+  const [locale, setLocaleState] = useState<string>(() => getLocale());
   const follow = useCallback((next: Accent) => {
     native.rememberAccent(next);
     setAccent(next);
+  }, []);
+  const followLocale = useCallback((next: string | null) => {
+    setLocale(next);
+    setLocaleState(getLocale());
   }, []);
   return (
     <GestureHandlerRootView style={styles.fill}>
       <SafeAreaProvider>
         <KeyboardProvider>
-          <AccentContext value={accent}>
-            <Root onAccent={follow} />
-          </AccentContext>
+          <LocaleContext value={locale}>
+            <AccentContext value={accent}>
+              <Root onAccent={follow} onLocale={followLocale} />
+            </AccentContext>
+          </LocaleContext>
         </KeyboardProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

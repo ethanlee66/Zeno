@@ -214,7 +214,7 @@ if [ "$EDITION" = "public" ]; then
       exit 1
     fi
   done < <(scan_files_nul "$TARGET" 'zeno:private-(begin|end)' \
-    '*.rs' '*.ts' '*.tsx' '*.mts' '*.js' '*.mjs' '*.cjs' '*.toml' '*.yml' '*.yaml')
+    '*.rs' '*.ts' '*.tsx' '*.mts' '*.js' '*.mjs' '*.cjs' '*.toml' '*.yml' '*.yaml' '*.kt')
 fi
 
 GENERIC='/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|BEGIN [A-Z ]*PRIVATE KEY'
@@ -334,7 +334,9 @@ if [ "$EDITION" = "public" ]; then
 
   (
     cd "$TARGET"
-    for p in backend/src/voice.rs web/src/private desktop/src/main/permissions.ts \
+    for p in backend/src/voice desktop/native/zeno-speech \
+      desktop/scripts/build-speech-helper.mjs web/src/private web/tests/dictation.test.mjs web/tests/dictationKeys.test.mjs mobile/src/private \
+      desktop/src/main/permissions.ts \
       desktop/src/tests/permissions.test.ts; do [ -e "$p" ] && echo "$p"; done || true
   ) > "$SCAN_TMP/voice_paths" &
 
@@ -344,13 +346,14 @@ if [ "$EDITION" = "public" ]; then
     # prompt), the WeChat "[voice]" / "[Voice]" placeholders, WeCom "voice" message payloads, and "invoices" in chat rules.
     # The tone of reply drafts (docs/design/reply-voice.md) is public and also called "voice": its names are allowed
     # everywhere, and any "voice" in the files that hold only this feature.
-    VOICE_RE='[Vv]oice|VOICE|gemini-api|NSMicrophone|SpeakMessage|autoSpeak'
+    VOICE_RE='[Vv]oice|VOICE|gemini-api|NSMicrophone'
     scan_text "$TARGET" "" "$VOICE_RE" export_public.sh | perl -ne '
       s#^\./##;
       my ($file, $line_no, $text) = split(/:/, $_, 3);
       next unless defined $text;
       $text =~ s/[Rr]eply[_-]voice|[Dd]raftVoice|VoiceInfo|voice(?:Person|Mixed|Workspace)|unvoiced|draft\.(?:h\.)?voice|owner'\''s (?:own )?voice|voice: None|voice\?: DraftVoice//g;
       if ($file eq "backend/src/brain/triage.rs") { $text =~ s/Invoice//g; }
+      elsif ($file eq "mobile/src/i18n.ts") { $text =~ s/rewritten in your voice//g; }
       elsif ($file eq "backend/src/signals.rs") { $text =~ s/"\[voice\]"//g; }
       elsif ($file eq "backend/src/search.rs") { $text =~ s/"\[Voice\]"//g; }
       elsif ($file eq "backend/src/sync/wecom_ws.rs") { $text =~ s/"voice"//g; }
@@ -359,8 +362,11 @@ if [ "$EDITION" = "public" ]; then
           || $file eq "backend/src/draft_compose.rs"
           || $file eq "backend/src/outbox.rs"
           || $file eq "docs/design/reply-voice.md"
-          || $file eq "web/src/components/ask/DraftVoiceNote.tsx") { $text =~ s/[Vv]oice//g; }
-      if ($text =~ /[Vv]oice|VOICE|gemini-api|NSMicrophone|SpeakMessage|autoSpeak/) {
+          || $file eq "web/src/components/ask/DraftVoiceNote.tsx"
+          || $file eq "mobile/src/screens/chat/DraftBox.tsx"
+          || $file eq "mobile/src/logic/drafts.ts"
+          || $file eq "mobile/src/logic/drafts.test.ts") { $text =~ s/[Vv]oice//g; }
+      if ($text =~ /[Vv]oice|VOICE|gemini-api|NSMicrophone/) {
         print "$file:$line_no:" . (split(/:/, $_, 3))[2];
         last if ++$n >= 20;
       }

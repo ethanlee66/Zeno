@@ -4,14 +4,7 @@ import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanim
 import { useNow, useSettled, type Inbox } from "../../hooks";
 import { t, toolTitle } from "../../i18n";
 import { Icon, Spinner, TimeRing } from "../../Icons";
-import {
-  groupCards,
-  isPending,
-  runningCards,
-  waitingItems,
-  type Item,
-  type Snapshot,
-} from "../../logic/model.ts";
+import { runningCards, waitingItems, type Item, type Snapshot } from "../../logic/model.ts";
 import { clock, secondsLeft } from "../../logic/time.ts";
 import { Mark } from "../../Mark";
 import type { Route } from "../../nav";
@@ -22,19 +15,11 @@ import { Card, ItemCard, Label, Link, Note, Press, Txt, styles } from "../../ui"
 import { DOCK } from "./Dock";
 import { WorkspaceTag, colorOf } from "./WorkspaceTag";
 
-const ICONS: Record<Item["kind"], ComponentProps<typeof Icon>["name"]> = {
-  permission: "key",
-  group: "stack",
-  card: "spark",
-};
-
 /** What a line in the list needs, whatever kind of item it stands for. */
 function lineOf(item: Item): { head: string; domain: string } {
   switch (item.kind) {
     case "permission":
       return { head: toolTitle(item.permission.tool), domain: item.permission.domain };
-    case "group":
-      return { head: item.group.title || t.common.untitled, domain: item.group.domain };
     case "card":
       return { head: item.card.title || t.common.untitled, domain: item.card.domain };
   }
@@ -45,18 +30,16 @@ function timeText(item: Item, now: number): string {
   switch (item.kind) {
     case "permission":
       return t.home.left(clock(secondsLeft(item.permission.deadline, now)));
-    case "group":
-      return t.age(now - item.group.createdAt);
     case "card":
       return t.age(now - item.card.createdAt);
   }
 }
 
-/** The kind of a thing, in the colour of its workspace. */
-function Tile({ kind, color }: { kind: Item["kind"]; color: string }) {
+/** The kind of a thing, in its colour. */
+function Tile({ icon, color }: { icon: ComponentProps<typeof Icon>["name"]; color: string }) {
   return (
     <View style={[local.tile, { backgroundColor: `${color}1c` }]}>
-      <Icon name={ICONS[kind]} size={19} color={color} />
+      <Icon name={icon} size={19} color={color} />
     </View>
   );
 }
@@ -77,11 +60,11 @@ function Line({ item, data, now, selected, onOpen }: {
         <View style={local.tile}>
           <TimeRing seconds={secondsLeft(item.permission.deadline, now)} size={36} />
           <View style={[StyleSheet.absoluteFill, local.inRing]}>
-            <Icon name={ICONS.permission} size={16} color={c.brandInk} />
+            <Icon name="key" size={16} color={c.brandInk} />
           </View>
         </View>
       ) : (
-        <Tile kind={item.kind} color={color ?? c.brandInk} />
+        <Tile icon="plan" color={c.amberDot} />
       )}
       <View style={styles.itemBody}>
         <Txt size="heading" medium lines={2}>
@@ -94,9 +77,9 @@ function Line({ item, data, now, selected, onOpen }: {
         )}
         <View style={styles.wrap}>
           <WorkspaceTag data={data} id={domain} />
-          {item.kind === "group" && (
-            <Txt size="small" tone="inkMuted">
-              {t.group.count(groupCards(item.group).filter(isPending).length)}
+          {item.kind === "card" && (
+            <Txt size="small" medium tone="amber">
+              {t.state.planReady}
             </Txt>
           )}
           <Txt size="small" tone="inkMuted" style={styles.digits}>

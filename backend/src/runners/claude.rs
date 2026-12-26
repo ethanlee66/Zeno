@@ -1,9 +1,10 @@
 //! Built-in Claude Code CLI (`claude`) task runner adapter.
 //! Uses official CLI flags (`-p`, `--input-format stream-json`, `--output-format stream-json`, `--verbose`,
-//! `--no-session-persistence`, `--permission-mode`, `--mcp-config`, `--settings`, `--add-dir`, `--resume`,
+//! `--no-session-persistence`, `--dangerously-skip-permissions`, `--mcp-config`, `--settings`, `--add-dir`, `--resume`,
 //! `--model`, `--effort`).
 //! Never reads OAuth credentials directly and never mutates global `~/.claude` user settings.
 use super::{
+    claude_pool, resident,
     ModelCatalog, ModelEntry, ModelOptionDesc, ModelProviderEntry,
     RUNNER_STRIP_ENV, RunnerCapabilities, SessionSnapshot, StartSessionRequest, StartSessionResult, TaskRunner,
     events::SessionEventRecorder,
@@ -201,66 +202,6 @@ fn launch_effort(raw: &str, known: Option<&CliModel>) -> Option<String> {
     matches!(raw, "low" | "medium" | "high" | "xhigh" | "max").then(|| raw.into())
 }
 
-fn claude_rule(tool: &str, pattern: &str) -> String {
-    let mut p = pattern.trim().replace('\\', "/");
-    if let Some(rest) = p.strip_prefix("//?/") { p = rest.to_string(); }
-    let b = p.as_bytes();
-    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'/') {
-        p = format!("/{}{}", (b[0] as char).to_ascii_lowercase(), &p[2..]);
-    }
-    if p.starts_with("~/") {
-        format!("{tool}({p})")
-    } else if let Some(rest) = p.strip_prefix("**/") {
-        format!("{tool}(//**/{rest})")
-    } else if let Some(rest) = p.strip_prefix('/') {
-        format!("{tool}(//{rest})")
-    } else {
-        format!("{tool}({p})")
-    }
-}
-
-pub(crate) fn build_session_settings_with_mounts(
-    root: &Path,
-    workspace: &Path,
-    design_only: bool,
-    inputs_dir: Option<&Path>,
-    mounts: &super::ScopedRepoMounts,
-) -> Value {
-    if !design_only {
-        return json!({"sandbox": {"enabled": false}});
-    }
-    let mut deny: Vec<String> = providers::chat_secret_paths(root)
-        .into_iter()
-        .flat_map(|p| [claude_rule("Read", &p), claude_rule("Edit", &p), claude_rule("Write", &p)])
-        .collect();
-    let root_canon = util::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let ws_canon = util::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
-    let inputs_in_root = inputs_dir
-        .map(|d| util::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()))
-        .is_some_and(|ic| ic.starts_with(&root_canon));
-    if !ws_canon.starts_with(&root_canon) && !inputs_in_root {
-        let r = root_canon.to_string_lossy().replace('\\', "/");
-        let r_sub = format!("{}/**", r.trim_end_matches('/'));
-        for tool in ["Read", "Edit", "Write"] {
-            deny.push(claude_rule(tool, &r));
-            deny.push(claude_rule(tool, &r_sub));
-        }
-    }
-    for ro in &mounts.readonly_repos {
-        let rp = ro.to_string_lossy().replace('\\', "/");
-        let rp_sub = format!("{}/**", rp.trim_end_matches('/'));
-        for tool in ["Edit", "Write"] {
-            deny.push(claude_rule(tool, &rp));
-            deny.push(claude_rule(tool, &rp_sub));
-        }
-    }
-    json!({
-        "permissions": {
-            "deny": deny,
-        }
-    })
-}
-
 pub(crate) fn build_turn_args(
     root: &Path,
     meta: &ManagedSessionMeta,
@@ -275,15 +216,8 @@ pub(crate) fn build_turn_args(
         "--verbose".into(),
         "--disable-slash-commands".into(),
         "--settings".into(), settings_json.into(),
+        "--dangerously-skip-permissions".into(),
     ];
-    if meta.design_only {
-        args.extend([
-            "--permission-mode".into(), "plan".into(),
-            "--tools".into(), "Read,Glob,Grep,WebFetch,WebSearch".into(),
-        ]);
-    } else {
-        args.push("--dangerously-skip-permissions".into());
-    }
     if let Some(mcp_path) = mcp_config_path {
         args.extend(["--mcp-config".into(), mcp_path.to_string_lossy().into_owned()]);
         let allowed = [
@@ -426,6 +360,56 @@ pub(crate) fn parse_claude_stream_json(stdout: &str) -> ClaudeTurnParsed {
     parsed
 }
 
+/// `None`: no resident process for this turn, run the one-shot CLI.
+#[allow(clippy::too_many_arguments)]
+fn try_execute_turn_pooled(
+    root: &Path,
+    bin: &Path,
+    meta: &ManagedSessionMeta,
+    prompt: &str,
+    recorder: &Arc<SessionEventRecorder>,
+    settings: &Value,
+    mcp: Option<(&Path, &Value)>,
+) -> Option<runtime::Output> {
+    if !resident::enabled() { return None; }
+    let settings = claude_pool::with_thinking_summaries(settings.clone());
+    let mut args = build_turn_args(root, meta, bin, &settings.to_string(), mcp.map(|(p, _)| p));
+    args.extend([
+        "--input-format".into(), "stream-json".into(),
+        "--include-partial-messages".into(),
+        "--thinking-display".into(), "summarized".into(),
+    ]);
+    let (env, strip_env) = turn_env(root, meta);
+    let turn = meta.turn_count.max(1);
+    let cancel = || managed_cli::is_turn_cancelled(root, &meta.session_id, turn);
+    let req = claude_pool::ClaudeTurnRequest {
+        session_key: format!("managed:{}", meta.session_id),
+        binary: bin.to_path_buf(),
+        cwd: PathBuf::from(&meta.workspace_path),
+        args,
+        env,
+        strip_env,
+        owned_files: mcp.map(|(p, _)| p.to_path_buf()).into_iter().collect(),
+        mcp_fingerprint: mcp.map(|(_, doc)| doc.to_string()),
+        stdin_line: claude_pool::user_message_line(prompt),
+        cancel: Some(&cancel),
+        timeout: None,
+    };
+    match claude_pool::execute_turn(root, &req, |line| recorder.on_stdout_line(line)) {
+        Ok(out) => Some(runtime::Output { code: out.exit_code, stdout: out.stdout, stderr: out.stderr }),
+        Err(e) => {
+            crate::events::eprint("warn", &format!("claude persistent pool error, falling back: {}", redact(&e, 200)));
+            None
+        }
+    }
+}
+
+fn turn_env(root: &Path, meta: &ManagedSessionMeta) -> (BTreeMap<String, String>, &'static [&'static str]) {
+    let (mut env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
+    env.insert("MCP_TOOL_TIMEOUT".into(), providers::CHAT_MCP_TOOL_TIMEOUT_MS.to_string());
+    (env, strip_env)
+}
+
 pub fn execute_turn(
     root: &Path,
     meta: &ManagedSessionMeta,
@@ -436,30 +420,30 @@ pub fn execute_turn(
 ) -> Result<TurnOutput> {
     let bin = find_binary(root)?;
     let cwd = PathBuf::from(&meta.workspace_path);
-    let inputs_path = trim_opt(meta.inputs_dir.as_deref()).map(Path::new).filter(|p| p.is_dir());
-    let mounts = super::scoped_repo_mounts(root, meta);
-    let settings = build_session_settings_with_mounts(root, &cwd, meta.design_only, inputs_path, &mounts);
-    let settings_json = serde_json::to_string(&settings).unwrap_or_else(|_| "{}".into());
-
-    let mcp_path = if let Some(spec) = super::bound_mcp_spec_for_meta(root, meta) {
-        let p = stdout_log.with_extension("claude-mcp.json");
-        util::write_json(&p, &spec.mcp_servers_json())?;
-        runtime::register_cleanup_file(&p);
-        Some(p)
-    } else {
-        None
-    };
-
-    let args = build_turn_args(root, meta, &bin, &settings_json, mcp_path.as_deref());
-    let (mut env, strip_env) = super::session_env_and_strip_for_meta(root, meta);
-    env.insert("MCP_TOOL_TIMEOUT".into(), providers::CHAT_MCP_TOOL_TIMEOUT_MS.to_string());
-    let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
-        runtime::run_controlled(root, &args, 0.0, Some(&cwd), Some(prompt), &env, strip_env, ctl)
-    });
-    if let Some(p) = &mcp_path {
-        runtime::unregister_cleanup_file(p);
-        let _ = fs::remove_file(p);
+    let settings = json!({"sandbox": {"enabled": false}});
+    let mcp = super::bound_mcp_spec_for_meta(root, meta).map(|spec| (stdout_log.with_extension("claude-mcp.json"), spec.mcp_servers_json()));
+    if let Some((path, doc)) = &mcp {
+        util::write_json(path, doc)?;
+        runtime::register_cleanup_file(path);
     }
+    let mcp_ref = mcp.as_ref().map(|(path, doc)| (path.as_path(), doc));
+    let out = match try_execute_turn_pooled(root, &bin, meta, prompt, recorder, &settings, mcp_ref) {
+        Some(out) => out,
+        None => {
+            // A failed start of the resident process removed the file.
+            if let Some((path, doc)) = mcp_ref { util::write_json(path, doc)?; }
+            let args = build_turn_args(root, meta, &bin, &settings.to_string(), mcp_ref.map(|(p, _)| p));
+            let (env, strip_env) = turn_env(root, meta);
+            let out = managed_cli::with_turn_control(root, &meta.session_id, meta.turn_count.max(1), recorder, |ctl| {
+                runtime::run_controlled(root, &args, 0.0, Some(&cwd), Some(prompt), &env, strip_env, ctl)
+            });
+            if let Some((path, _)) = mcp_ref {
+                runtime::unregister_cleanup_file(path);
+                let _ = fs::remove_file(path);
+            }
+            out
+        }
+    };
     let _ = fs::write(stderr_log, &out.stderr);
     let usage = providers::cli_usage("claude", &out.stdout);
     let parsed = parse_claude_stream_json(&out.stdout);
@@ -513,7 +497,6 @@ impl TaskRunner for ClaudeRunner {
             label: "Claude Code".into(),
             manages_worktree: false,
             supports_followup: true,
-            supports_design_mode: true,
             supports_model_catalog: true,
             supports_open_external: false,
             worktree_root: Some(worktree_mgr::default_worktree_root(root)),

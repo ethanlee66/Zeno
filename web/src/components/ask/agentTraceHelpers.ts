@@ -302,7 +302,7 @@ function buildToolTraceStep(tc: ChatToolRecord, fallbackIndex: number): AgentTra
     if (plan) {
       const { items, truncated } = plan;
       if (!truncated) prefix = `${toolLabel} ${items.filter((i) => i.status === "done").length}/${items.length}`;
-      primary = (items.find((i) => i.status === "active") ?? items.find((i) => i.status === "pending"))?.title ?? "";
+      primary = currentPlanItem(plan)?.title ?? "";
     }
   } else {
     bucket = "actions";
@@ -348,6 +348,37 @@ function buildToolTraceStep(tc: ChatToolRecord, fallbackIndex: number): AgentTra
   };
 }
 
+/** The newest readable step list of a run; a step still open when the run ended counts as not started. */
+export function latestPlan(steps: AgentTraceStep[], running: boolean): TracePlan | undefined {
+  const plan = steps.filter((s) => s.plan && s.status !== "error").at(-1)?.plan;
+  if (!plan || running) return plan;
+  return { ...plan, items: plan.items.map((i) => (i.status === "active" ? { ...i, status: "pending" } : i)) };
+}
+
+/** The step in hand, or the first one waiting. */
+export function currentPlanItem(plan: TracePlan): PlanItem | undefined {
+  return plan.items.find((i) => i.status === "active") ?? plan.items.find((i) => i.status === "pending");
+}
+
+/** Every readable progress update is already in the one task list, so only the unreadable or failed ones stay rows. */
+export function withoutPlanUpdates(steps: AgentTraceStep[]): AgentTraceStep[] {
+  return steps.filter((s) => !s.plan || s.status === "error");
+}
+
+/** The one line shown while a run works: the step in hand, else what Zeno is doing between steps. */
+export function liveActivity(steps: AgentTraceStep[], hasText: boolean): { prefix: string; primary: string; mono: boolean; kind: TraceVisualKind } {
+  const t = tr().ask.process;
+  const step = steps.filter((s) => s.status === "running").at(-1) ?? (hasText ? undefined : steps.at(-1));
+  if (!step) return { prefix: hasText ? t.composing : t.preparing, primary: "", mono: false, kind: "thinking" };
+  const isBareCommand = step.visualKind === "command" && !step.prefix;
+  return {
+    prefix: isBareCommand ? (step.status === "running" ? t.verbCommandRun : t.verbCommandDone) : step.prefix,
+    primary: step.primary,
+    mono: step.monoPrimary,
+    kind: step.visualKind,
+  };
+}
+
 function joinNaturalParts(parts: string[]): string {
   const t = tr().ask.process;
   if (parts.length === 0) return "";
@@ -364,10 +395,9 @@ function joinNaturalParts(parts: string[]): string {
   return joined;
 }
 
+/** What a finished run did, in one line. */
 export function buildTraceSummaryText(
   steps: AgentTraceStep[],
-  running: boolean,
-  hasText: boolean,
 ): string {
   const t = tr().ask.process;
   let commands = 0;
@@ -403,9 +433,6 @@ export function buildTraceSummaryText(
   if (parts.length > 0) {
     const base = joinNaturalParts(parts);
     return errors > 0 ? `${base} · ${t.summaryErrors(errors)}` : base;
-  }
-  if (running) {
-    return thoughts > 0 ? t.thinking : hasText ? t.composing : t.preparing;
   }
   if (thoughts > 0) {
     return t.summaryThoughtsOnly(thoughts);

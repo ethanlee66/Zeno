@@ -124,8 +124,6 @@ impl Policy {
         normalize(&mut raw);
         Ok(Self { path: self.path.clone(), raw })
     }
-    /// `(denied, mention_only)` for a chat known only by name; an invalid rule fails closed (denied).
-    pub fn name_access(&self, name: &str) -> (bool, bool) { self.compile().access(&[name]) }
 }
 
 /// Compiled deny / allow / mention-only lists; `None` marks a list holding an invalid pattern.
@@ -204,10 +202,12 @@ mod tests {
         util::write_json(&path, &json!({"deny_chats": ["noise", "boss"], "mention_only_chats": ["boss"], "redaction_mode": "LOUD"})).unwrap();
         let p = Policy::load(&path).unwrap();
         assert_eq!((p.raw["redaction_mode"].as_str(), p.raw["ignore_filehelper"].as_bool()), (Some("standard"), Some(false)));
-        assert_eq!((p.name_access("noise group"), p.name_access("boss"), p.name_access("team")), ((true, false), (true, true), (false, false)));
+        let access = |name: &str| p.compile().access(&[name]);
+        assert_eq!((access("noise group"), access("boss"), access("team")), ((true, false), (true, true), (false, false)));
         util::write_json(&path, &json!({"deny_chats": [], "allow_chats": ["team"]})).unwrap();
         let p = Policy::load(&path).unwrap();
-        assert_eq!((p.name_access("team a"), p.name_access("other")), ((false, false), (true, false)));
+        let access = |name: &str| p.compile().access(&[name]);
+        assert_eq!((access("team a"), access("other")), ((false, false), (true, false)));
         util::write_json(&path, &json!([])).unwrap();
         assert!(Policy::load(&path).is_err());
     }

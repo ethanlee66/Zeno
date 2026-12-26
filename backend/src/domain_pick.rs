@@ -1,7 +1,7 @@
-//! Domain of a task-session card or a task-group child drafted in the all view without an explicit domain
+//! Domain of a new task session that names none, sent off from the all view
 //! (`docs/design/task-sessions.md` §14): the linked todo's domain, else the domain of a registered repository the
 //! card targets, else the domain whose marker terms (the domain guard's term list) occur most often in the card's
-//! text, else the registry's default domain. Inference only picks where a card is filed; approval stays the gate.
+//! text, else the registry's default domain. Inference only picks where the session is filed.
 use crate::{domain_guard, i18n, projects, todos::Todos, util::Result};
 use std::path::Path;
 

@@ -39,10 +39,6 @@ fn run_with_wait(root: &Path, options: &Options, router_wait: f64) -> Result<Val
             }
         }
         out["archived_completed_todos"] = json!(archived);
-        match crate::feedback::propose_recurring_rule_hints(root) {
-            Ok(c) => out["rule_hint_proposals_created"] = json!(c.len()),
-            Err(e) => log_error(root, &format!("Rule hint proposals failed: {}", redact(&e, 160))),
-        }
     }
 
     let state = util::read_json(&root.join("state/event_state.json"));
@@ -69,6 +65,8 @@ fn run_with_wait(root: &Path, options: &Options, router_wait: f64) -> Result<Val
             }
         }
         if exported > 0 { out["notes_memory_view_written"] = json!(exported); }
+        let dropped = crate::dispatch::store::cleanup(root);
+        if dropped > 0 { out["dispatch_records_removed"] = json!(dropped); }
         update_state(root, |st| st["last_housekeeping_at"] = json!(iso(now)))?;
     }
     Ok(out)

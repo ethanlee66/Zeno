@@ -3,7 +3,8 @@
 import { message, type Message, type MessageState, type Step } from "./chat.ts";
 import type { Attachment } from "./files.ts";
 import { list, obj, parseCard, str, type Card, type Json } from "./model.ts";
-import { approveCardVerdict, sessionView, type Reply, type SessionPhase, type Verdict } from "./results.ts";
+import { common, sessionView, type Reply, type SessionPhase, type Verdict } from "./results.ts";
+import { canonicalTool, extractPlan, hasArgs, stepDetail, summarizeThought, type TracePlan } from "./trace.ts";
 
 /** How many events one read asks for. The computer answers with the newest ones. */
 export const EVENTS = 600;
@@ -13,11 +14,22 @@ export interface SessionEvent {
   turn: number;
   kind: string;
   step: string;
-  name: string;
-  args: Json;
+  /** Worked out once when the event arrives: every read goes through all events again. */
+  tool: string;
+  detail: string;
+  args: Json | null;
+  plan: TracePlan | undefined;
   ok: boolean;
   text: string;
+  summary: string;
+  durationMs: number | null;
+  ts: string;
   at: number;
+}
+/** The predicted next input from the last assistant turn. */
+export interface NextInput {
+  text: string;
+  release: boolean;
 }
 /** A stored message; complete, while the event of a turn's start is cut after 400 characters. */
 interface Said {
@@ -26,7 +38,10 @@ interface Said {
   turn: number;
   /** Written by the computer itself, e.g. that the plan was approved. */
   byZeno: boolean;
+  /** Written by Zeno in the chat and passed on for the owner. */
+  relayed: boolean;
   files: Attachment[];
+  next: NextInput | null;
   at: number;
 }
 export interface Reading {
@@ -37,6 +52,7 @@ export interface Reading {
   turns: number;
   events: SessionEvent[];
   said: Said[];
+  next: NextInput | null;
   card: Card | null;
 }
 /** One row of the conversation. `question`: what to send again if this reply failed. `answer`: what the owner said next. */
@@ -50,15 +66,23 @@ const whole = (v: unknown): number => (typeof v === "number" && v > 0 ? Math.flo
 const time = (v: unknown): number => Date.parse(str(v)) || 0;
 
 function parseEvent(raw: Json): SessionEvent {
+  const dur = typeof raw.duration_ms === "number" && Number.isFinite(raw.duration_ms) ? raw.duration_ms : null;
+  const name = str(raw.name);
+  const args = obj(raw.arguments);
   return {
     seq: whole(raw.seq),
     turn: whole(raw.turn) || 1,
     kind: str(raw.kind),
     step: str(raw.step_id),
-    name: str(raw.name),
-    args: obj(raw.arguments),
+    tool: canonicalTool(name),
+    detail: stepDetail(name, args),
+    args: hasArgs(args) ? args : null,
+    plan: extractPlan(name, args),
     ok: raw.ok !== false,
     text: str(raw.text).trim(),
+    summary: str(raw.summary).trim(),
+    durationMs: dur,
+    ts: str(raw.ts).trim(),
     at: time(raw.ts),
   };
 }
@@ -70,6 +94,13 @@ const parseFiles = (raw: unknown): Attachment[] =>
     .filter(Boolean)
     .map((name) => ({ id: "", name, size: null, kind: "file" }));
 
+const parseNextInput = (raw: unknown): NextInput | null => {
+  const n = obj(raw);
+  const text = str(n.text).trim();
+  return text ? { text, release: str(n.kind) === "release" } : null;
+};
+
+const VIA_CHAT = "zeno_chat";
 const FROM_ZENO = /^## .+ \[ref:\w+\]/;
 /** Other runners do not number their messages; the n-th one of a side then belongs to turn n. */
 function parseSaid(raw: unknown): Said[] {
@@ -84,8 +115,10 @@ function parseSaid(raw: unknown): Said[] {
       role,
       text,
       turn: (numbered && whole(m.turn)) || nth,
-      byZeno: m.via === "zeno" || FROM_ZENO.test(text),
+      byZeno: m.via === "zeno" || (m.via !== VIA_CHAT && FROM_ZENO.test(text)),
+      relayed: m.via === VIA_CHAT,
       files: parseFiles(m.inputs),
+      next: role === "assistant" ? parseNextInput(m.next) : null,
       at: time(m.at),
     };
   });
@@ -95,6 +128,8 @@ function parseSaid(raw: unknown): Said[] {
 export function parseReading(reply: Reply): Reading | null {
   if (reply?.status !== 200) return null;
   const { body } = reply;
+  const said = parseSaid(obj(body.snapshot).messages);
+  const last = said.at(-1);
   return {
     ...sessionView(reply),
     sessionId: str(body.session_id),
@@ -103,7 +138,8 @@ export function parseReading(reply: Reply): Reading | null {
       .map(obj)
       .map(parseEvent)
       .filter((e) => e.seq > 0),
-    said: parseSaid(obj(body.snapshot).messages),
+    said,
+    next: last?.role === "assistant" ? last.next : null,
     card: parseCard(body.proposal),
   };
 }
@@ -124,6 +160,9 @@ export function mergeEvents(known: SessionEvent[], next: SessionEvent[]): Sessio
 const WRAPPED = [
   /^主人针对本条待办[^\n]*的当前指令：\n([\s\S]*?)\n\n（(?:提示|注意)：当前会话已挂载/,
   /^Owner instruction for this todo[^\n]*:\n([\s\S]*?)\n\n\(Note: `zeno-mcp` is bound/,
+  // Passed on by Zeno.
+  /^针对本条待办[^\n]*由 Zeno 转达[^\n]*：\n([\s\S]*?)\n\n（注意：当前会话已挂载/,
+  /^Current instruction for this todo[^\n]*Zeno passed it on[^\n]*:\n([\s\S]*?)\n\n\(Note: `zeno-mcp` is bound/,
 ];
 const FILES_TAG = /(?:^|\n+)\[(?:附件：|Attachments:\s*)[^\]]+\]\s*$/;
 /** The owner's own words, without what the computer puts around them. */
@@ -180,51 +219,6 @@ export function withoutNext(text: string): string {
   return kept.length === lines.length ? text : kept.join("\n").trimEnd();
 }
 
-/** The runners' names for the same few tools, as `toolTitle` knows them. */
-const TOOLS: Record<string, string> = {
-  bash: "Bash",
-  run_command: "Bash",
-  command_execution: "Bash",
-  read: "Read",
-  read_file: "Read",
-  view_file: "Read",
-  grep: "Grep",
-  grep_search: "Grep",
-  glob: "Glob",
-  find_by_name: "Glob",
-  list_dir: "Glob",
-  write: "Write",
-  write_file: "Write",
-  write_to_file: "Write",
-  edit: "Edit",
-  edit_file: "Edit",
-  multiedit: "Edit",
-  notebookedit: "Edit",
-  replace_file_content: "Edit",
-  file_change: "Edit",
-  webfetch: "WebFetch",
-  read_url_content: "WebFetch",
-  websearch: "WebSearch",
-  search_web: "WebSearch",
-};
-const PATHS = ["Path", "path", "file_path", "TargetFile", "AbsolutePath", "DirectoryPath"];
-const DETAILS = [
-  ...["CommandLine", "command"],
-  ...PATHS,
-  ...["pattern", "Pattern", "query", "Query", "url", "Url", "Role", "role", "description"],
-];
-
-function shortPath(path: string): string {
-  const parts = path.split(/[\\/]/).filter(Boolean);
-  return parts.length > 2 && path.length > 36 ? `…/${parts.slice(-2).join("/")}` : path;
-}
-function detailOf(args: Json): string {
-  const key = DETAILS.find((k) => str(args[k]).trim());
-  if (!key) return "";
-  const value = str(args[key]).trim();
-  return PATHS.includes(key) ? shortPath(value) : (value.split("\n")[0] ?? "");
-}
-
 /** What the events tell about one turn. */
 interface Turn {
   steps: Step[];
@@ -251,15 +245,35 @@ const newTurn = (at: number): Turn => ({
 function putStep(turn: Turn, e: SessionEvent): void {
   const id = e.step || `seq-${e.seq}`;
   const known = turn.steps.find((s) => s.id === id);
-  const bare = e.name.trim().toLowerCase().replace(/^mcp__.+?__/, "").replace(/^zeno_/, "");
-  const tool = TOOLS[bare] ?? bare;
-  // A tool without a title of its own is named in the details.
-  const detail = [TOOLS[bare] ? "" : bare, detailOf(e.args)].filter(Boolean).join(" ");
+  const { tool, detail, args, plan } = e;
   const step: Step = known ?? { id, tool, detail, state: "running" };
   if (!known) turn.steps.push(step);
   if (tool) step.tool = tool;
   if (detail.length > step.detail.length || !step.detail) step.detail = detail;
+  if (args) step.args = args;
+  if (plan) step.plan = plan;
+  if (e.summary) step.output = e.summary;
+  if (e.durationMs !== null) step.durationMs = e.durationMs;
+  if (e.ts && !step.at) step.at = e.ts;
   if (e.kind === "tool_done") step.state = e.ok ? "ok" : "failed";
+}
+
+function putThought(turn: Turn, e: SessionEvent): void {
+  if (!e.text) return;
+  const prev = turn.steps.at(-1);
+  if (prev?.kind === "thinking" && turn.last === "thinking") {
+    prev.output = prev.output ? `${prev.output}\n${e.text}` : e.text;
+    prev.detail ||= summarizeThought(e.text, "");
+    return;
+  }
+  turn.steps.push({
+    id: `thought-${e.seq}`,
+    kind: "thinking",
+    tool: "thinking",
+    detail: summarizeThought(e.text, ""),
+    state: "ok",
+    output: e.text,
+  });
 }
 
 function addEvent(turn: Turn, e: SessionEvent): void {
@@ -275,6 +289,9 @@ function addEvent(turn: Turn, e: SessionEvent): void {
     case "tool_start":
     case "tool_done":
       putStep(turn, e);
+      break;
+    case "thinking":
+      putThought(turn, e);
       break;
     case "text":
       if (!e.text) return;
@@ -345,13 +362,13 @@ function questionOf(n: number, turn: Turn, reading: Reading, prompt: string): { 
   const files = said?.files ?? [];
   const at = said?.at ?? turn.at;
   const key = `t${n}:u`;
-  if (said?.byZeno || FROM_ZENO.test(raw)) {
+  if (said?.byZeno || (!said?.relayed && FROM_ZENO.test(raw))) {
     return { shown: message("event", zenoText(raw), { key, at }), full: false };
   }
   const text = ownerText(raw, files.length > 0);
   if (!text && !files.length) return null;
   if (n === 1 && text === raw.trim() && isTask(raw, prompt)) return null;
-  return { shown: message("user", text, { key, at, files }), full: Boolean(said && text) };
+  return { shown: message("user", text, { key, at, files, ...(said?.relayed ? { relayed: true } : {}) }), full: Boolean(said && text) };
 }
 
 /** `prompt`: the task's own text, which is not repeated as a message. */
@@ -375,12 +392,69 @@ export function linesOf(reading: Reading, events: SessionEvent[], prompt: string
   return lines;
 }
 
+/** The first message of a topic that Zeno opened is the whole task with its rules; Zeno's instruction stands in for it. */
+export function withLead(lines: Line[], lead: string | null): Line[] {
+  if (!lead || lines[0]?.message.role === "user") return lines;
+  return [{ message: message("user", lead, { key: "lead", relayed: true }), question: null, answer: null }, ...lines];
+}
+
+/** The same object as long as its event is known; the text only counts when the events were read anew. */
+const sameJson = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+function sameSteps(a: Step[], b: Step[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!, y = b[i]!;
+    if (
+      x.id !== y.id ||
+      x.kind !== y.kind ||
+      x.tool !== y.tool ||
+      x.detail !== y.detail ||
+      x.state !== y.state ||
+      x.output !== y.output ||
+      x.durationMs !== y.durationMs ||
+      !sameJson(x.plan, y.plan) ||
+      !sameJson(x.args, y.args)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameFiles(a: Attachment[], b: Attachment[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!, y = b[i]!;
+    if (x.id !== y.id || x.name !== y.name || x.size !== y.size || x.kind !== y.kind) return false;
+  }
+  return true;
+}
+
+function sameLine(a: Line, b: Line): boolean {
+  if (a === b) return true;
+  if (a.question !== b.question || a.answer !== b.answer) return false;
+  const x = a.message, y = b.message;
+  if (
+    x.key !== y.key || x.role !== y.role || x.text !== y.text || x.at !== y.at ||
+    x.state !== y.state || x.error !== y.error || x.about !== y.about || x.relayed !== y.relayed ||
+    x.cards.length !== y.cards.length ||
+    x.drafts.length !== y.drafts.length || x.helpers.length !== y.helpers.length ||
+    x.asks.length !== y.asks.length || x.added.length !== y.added.length
+  ) return false;
+  if (!sameSteps(x.steps, y.steps) || !sameFiles(x.files, y.files)) return false;
+  if (x.cards.length || x.drafts.length || x.helpers.length || x.asks.length || x.added.length) {
+    return JSON.stringify(x) === JSON.stringify(y);
+  }
+  return true;
+}
+
 /** Rows that did not change stay the same objects, so they are not drawn again on every read. */
 export function keepSame(before: Line[], after: Line[]): Line[] {
   const known = new Map(before.map((l) => [l.message.key, l]));
   const lines = after.map((l) => {
     const old = known.get(l.message.key);
-    return old && JSON.stringify(old) === JSON.stringify(l) ? old : l;
+    return old && sameLine(old, l) ? old : l;
   });
   return lines.length === before.length && lines.every((l, i) => l === before[i]) ? before : lines;
 }
@@ -414,12 +488,27 @@ export function parsePlan(reply: Reply): Plan | null {
 
 /** Longer notes would be cut by the computer. */
 export const NOTE_MAX = 800;
+/** The session a plan belongs to. */
+export type PlanAt = Pick<Card, "domain" | "id">;
+export const planPath = ({ domain, id }: PlanAt, action: "" | "/approve" | "/revise" = ""): string =>
+  `/api/proposals/${encodeURIComponent(domain)}/${encodeURIComponent(id)}/design${action}`;
+/** Names the plan that was on screen; the computer refuses any other. */
+export const approvalOf = (plan: Plan): Json => ({ expected_hash: plan.hash });
+
+/** The same words as in the console. */
+const YES =
+  /^(?:批准|同意|可以|没问题|好的?|行|通过|ok(?:ay)?|yes|approved?|lgtm|go(?: ahead)?)(?:[，,\s]*(?:按方案做|做吧|开始吧?|执行吧?|了|吧))?[\s。.!！~～]*$/i;
+/** Agreeing in writing starts nothing, and it is no change to the plan either. */
+export const isApproval = (note: string): boolean => YES.test(note.trim());
+
 /** Of approving a plan or sending it back. */
 export function planVerdict(reply: Reply): Verdict {
-  const code = reply?.body.code;
-  const card = parseCard(reply?.body.proposal) ?? undefined;
-  if (code === "not_allowed") return { outcome: "handled", card };
-  if (code === "not_ready") return { outcome: "busy", card };
-  if (code === "send_failed") return { outcome: "refused", reason: str(reply?.body.error) || undefined, card };
-  return approveCardVerdict(reply);
+  if (!reply) return { outcome: "unknown" };
+  const { status, body } = reply;
+  const card = parseCard(body.proposal) ?? undefined;
+  if (status === 200) return { outcome: "started", card };
+  if (body.code === "send_failed") return { outcome: "refused", reason: str(body.error) || undefined, card };
+  if (status !== 409) return { ...common(reply), card };
+  if (body.code === "hash_mismatch") return { outcome: "changed", card };
+  return { outcome: body.code === "not_ready" ? "busy" : "handled", card };
 }

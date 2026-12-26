@@ -10,7 +10,7 @@ export interface CollapsibleProps {
   mountOnFirstOpen?: boolean;
 }
 
-/** Smooth height + opacity accordion matching ThinkingState's grid-template-rows transition. */
+/** Smooth height + opacity accordion (grid-template-rows transition). */
 export function Collapsible({ open, children, className, innerClassName, mountOnFirstOpen = false }: CollapsibleProps) {
   const [everOpened, setEverOpened] = useState(open);
   const [settledOpen, setSettledOpen] = useState(open);
@@ -32,7 +32,7 @@ export function Collapsible({ open, children, className, innerClassName, mountOn
         transitionTimingFunction: "cubic-bezier(0.23, 1, 0.32, 1)",
       }}
     >
-      <div className={cn("min-h-0", settledOpen ? "overflow-visible" : "overflow-hidden", innerClassName)}>
+      <div className={cn("min-h-0 min-w-0", settledOpen ? "overflow-visible" : "overflow-hidden", innerClassName)}>
         {(!mountOnFirstOpen || everOpened) && children}
       </div>
     </div>

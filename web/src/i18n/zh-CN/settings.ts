@@ -19,7 +19,7 @@ const settings = {
     sourcesMulti: "数据源与工作区",
     brain: "AI 引擎",
     bot: "私人 Bot",
-    coding: "任务会话",
+    coding: "执行器",
     evolution: "记忆与技能",
     remote: "远程访问",
     status: "运行状态",

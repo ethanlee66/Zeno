@@ -81,7 +81,7 @@ pub fn fake_runner_models(root: &Path) -> PathBuf {
 cmd="$1"; shift
 case "$cmd" in
   manifest)
-    echo '{{"protocol_version":1,"id":"external:mock","label":"Mock Runner","manages_worktree":true,"supports_followup":true,"supports_design_mode":true,"supports_model_catalog":true,"supports_open_external":true}}'
+    echo '{{"protocol_version":1,"id":"external:mock","label":"Mock Runner","manages_worktree":true,"supports_followup":true,"supports_model_catalog":true,"supports_open_external":true}}'
     ;;
   models)
     echo '{{"default":{{"provider":"antigravity","model":"gemini-4-neon","options":{{}}}},"providers":[{{"id":"antigravity","driver":"antigravity","label":"Antigravity","models":[{{"id":"gemini-4-neon","label":"Gemini 4 Neon"}}]}},{{"id":"claudeAgent","driver":"claudeAgent","label":"Claude","models":[{{"id":"claude-opus-5-5","label":"Claude Opus 5.5"}},{{"id":"claude-sonnet-5-5","label":"Claude Sonnet 5.5"}}]}}]}}'

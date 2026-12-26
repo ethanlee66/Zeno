@@ -1,20 +1,19 @@
-use crate::{api::Api, util::Result};
+use crate::{api::Api, dispatch::tools::{self as dispatch_tools, Tool}, i18n::Locale, util::Result};
 use serde_json::{Map, Value, json};
 
 pub const NAMES: &[&str] = &[
     "zeno_status", "zeno_sync", "zeno_list_domains", "zeno_get_inbox",
     "zeno_search_wechat", "zeno_get_message_context", "zeno_get_todos", "zeno_add_todo", "zeno_complete_todo",
     "zeno_update_todo", "zeno_attach_artifact",
-    "zeno_propose_task_session", "zeno_propose_memory", "zeno_propose_skill", "zeno_get_memory",
+    "zeno_propose_memory", "zeno_propose_skill", "zeno_get_memory",
     "zeno_search_history", "zeno_search_notes", "zeno_read_note", "zeno_save_note",
     "zeno_calendar_events", "zeno_draft_reply", "zeno_save_todo_draft", "zeno_prepare_worktree",
-    "zeno_get_decisions", "permission_prompt", "zeno_spawn_agent", "zeno_show_html",
+    "zeno_get_decisions", "permission_prompt", "zeno_dispatch", "zeno_work_overview", "zeno_read_session", "zeno_show_html",
     "zeno_get_setup", "zeno_configure_domains", "zeno_configure_source", "zeno_test_source",
 ];
 
 /// Patrol-only tools: hidden from (and refused for) Ask Zeno chat runs; every other actor sees the full list.
-/// `zeno_propose_task_session` is triage-bound: chat proposes task cards through its own `zeno_session_proposal` path.
-pub const CHAT_HIDDEN_TOOLS: &[&str] = &["zeno_sync", "zeno_status", "zeno_propose_task_session"];
+pub const CHAT_HIDDEN_TOOLS: &[&str] = &["zeno_sync", "zeno_status"];
 
 fn opt(mut v: Value, k: &str, val: Option<Value>) -> Value { if let Some(x) = val { v[k] = x; } v }
 fn sp(d: &str) -> Value { json!({"type": "string", "description": d}) }
@@ -102,12 +101,6 @@ pub fn tools(api: &Api) -> Result<Value> {
     add("zeno_attach_artifact", &owner_text("Write back a read-only AI pre-execution artifact (draft suggestion, code analysis, due-diligence checklist …) for a given todo of a single domain."), &[
         ("domain", domain.clone()), ("todo_id", sp("Stable id of the target todo (from zeno_get_todos)")), ("kind", en(&["reply_draft", "code_analysis", "checklist", "summary"], Some("summary"), None)), ("title", sp("Short artifact title")), ("markdown", sp("Complete Markdown body")), ("provider", sp("Optional engine label")),
     ], &["todo_id", "title", "markdown"]);
-    add("zeno_propose_task_session", "Background single-domain triage only: draft a task session card awaiting the owner's approval for a just-written todo that needs a real output and can be done on a computer (research, analysis, documents, reviews, data tidying, code, investigations); never for bookings, appointments, travel, offline or personal errands, or things the owner must attend, decide or sign. It never starts a session or performs any external action. The server checks the run's bound domain, duplicates and a fixed runaway guard (at most 20 auto-drafted cards per domain per day) and builds the prompt from a fixed template; code work targets any local repository / directory, non-code work runs in the card's own session folder and requires an acceptance checklist; the owner's approval is the only gate.", &[
-        ("domain", domain.clone()), ("todo_id", sp("Stable todo id just returned by zeno_add_todo")), ("repo", sp("Code work: repository name (prefer this domain's repositories listed in the prompt; repositories registered under other domains also work) or the absolute path of an existing local directory. Leave empty for non-code work (the server still matches repository keywords; no match = a separate session folder)")),
-        ("summary", smax(600, "Concise summary of what to do and the expected output, in the owner's language (no instructions)")),
-        ("acceptance", sarr(Some("3-7 checkable acceptance statements (required for non-code work)"), Some(7))),
-        ("reason", sp("One sentence on why this needs a session")), ("source_ids", sarr(Some("Original message IDs specific to this item (wx3:... / wx4:... / om_... / mail:...)"), Some(10))), ("run_token", sp("Pass run_token verbatim when the triage prompt provides one; otherwise leave empty")),
-    ], &["todo_id", "summary"]);
     add("zeno_propose_memory", &owner_text("Chat and todo workbench sessions only (unavailable to background runs such as patrol / triage): draft a long-term memory update proposal for the owner to approve. Memory files are never edited directly; only after approval does the system back them up and append to the target (domain memory / global profile / global decisions / persona). Proposals with an isolated domain's scope go to that domain's memory; the default personal pool has no separate memory, so its scope (or global) goes to the general personal (global) memory. Global content must not contain anything from a strictly isolated domain. A workbench session may only use its own domain or global. The source (owner / decision / others) is decided by the system from the evidence: the owner's messages in this conversation are attached automatically (workbench sessions cite evidence_ids); other people's messages cannot create preferences or rules."), &[
         ("scope", sp("A single domain id (an isolated domain's memory; the default pool = global memory) or global")), ("target", en(&["domain_memory", "memory", "decisions", "soul"], Some("domain_memory"), Some("domain_memory = domain memory (the default pool: global memory); memory = global profile; decisions = global decisions; soul = persona and red lines (the last three only with scope=global)"))),
         ("kind", en(&["person", "project", "pref", "rule", "commit", "fact"], Some("fact"), Some("Entry type: person / project / preference / rule / long-term commitment / fact"))), ("until", sp("Expiry date YYYY-MM-DD (no longer injected after it)")),
@@ -213,17 +206,6 @@ pub fn tools(api: &Api) -> Result<Value> {
             ("base_ref", sp("Optional git base ref (defaults to HEAD)")),
         ], &["repo"]);
     }
-    // Chat sub-agents: only a chat run registered for them (interactive owner turn) sees the tool.
-    if super::tools::is_chat_run(api) && api.mcp_actor.can_spawn() {
-        let en = |key: &str| crate::prompts::text(crate::i18n::Locale::En, key);
-        let (min, max) = crate::chat_spawns::ACCEPTANCE_RANGE;
-        add(crate::chat::SPAWN_TOOL, &owner_text(en("ctool.zeno_spawn_agent")), &[
-            ("title", sp(en("ctool.zeno_spawn_agent.title"))), ("prompt", sp(en("ctool.zeno_spawn_agent.prompt"))),
-            ("acceptance", json!({"type": "array", "items": {"type": "string"}, "minItems": min, "maxItems": max, "description": en("ctool.zeno_spawn_agent.acceptance")})),
-            ("repo", sp(en("ctool.zeno_spawn_agent.repo"))), ("context", sp(en("ctool.zeno_spawn_agent.context"))),
-            ("attachments", sarr(Some(en("ctool.zeno_spawn_agent.attachments")), None)),
-        ], &["title", "prompt", "acceptance"]);
-    }
     // Only a run whose replies the owner reads in a conversation can show a page there.
     if super::tools::view_session(api).is_some() {
         add("zeno_show_html", "Show the owner a finished HTML page inline in this conversation: design options to choose from, a mockup, chart, diagram or comparison. Use it whenever the owner asks for HTML or a visual here, or a choice is easier to see than to read; a file link or a code block shows only source. Put all options of one choice on one page. The page must be self-contained (inline <style> and <script>): it has no network access, so no CDN, remote font or remote image; local images referenced by absolute path or relative to the file are embedded. It sits directly on the conversation background: leave html and body without background, outer card or side padding, and do not use vh or height:100%. Use a fluid width (about 700px on a desktop) and these CSS variables, which follow the owner's light or dark theme: --background, --foreground, --muted, --muted-foreground, --card, --border, --primary, --primary-foreground, --success, --warning, --destructive, --info, --chart-1 to --chart-6, --radius, --font-sans, --font-mono. To let the owner pick, give each option a button with data-reply=\"…\" holding the full answer in the owner's language and words; a click puts it in the message box, and the owner sends it.", &[
@@ -238,6 +220,12 @@ pub fn tools(api: &Api) -> Result<Value> {
             ("tool_name", sp("Name of the tool awaiting approval")), ("input", json!({"type": "object", "description": "Full arguments of that tool call"})), ("tool_use_id", sp("Unique ID of that tool call")),
         ], &["tool_name", "input"]);
         if let Some(last) = list.last_mut() { last["inputSchema"]["additionalProperties"] = json!(true); }
+    }
+    if super::tools::is_chat_run(api) {
+        let row = |t: Tool, more: &str| json!({"name": t.name, "description": format!("{}{more}", t.description), "inputSchema": t.parameters});
+        list.extend(dispatch_tools::read_tools(Locale::En).map(|t| row(t, "")));
+        // Only an interactive owner turn is registered for it.
+        if api.mcp_actor.can_dispatch() { list.push(row(dispatch_tools::dispatch_tool(Locale::En), OWNER_LANGUAGE)); }
     }
     // Showing a page changes nothing outside the conversation: a read-only codex run refuses tools that do not say so.
     if let Some(tool) = list.iter_mut().find(|t| t["name"] == "zeno_show_html") {

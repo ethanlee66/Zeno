@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 /// Feishu interactive card JSON is limited to ~30KB; long markdown is clipped by UTF-8 bytes
 /// (CJK text is 3 bytes/char, so a char-count budget can overflow the limit).
 pub const MAX_CARD_MARKDOWN_BYTES: usize = 24 * 1024;
-const SESSION_PROMPT_DISPLAY_CHARS: usize = 700;
 const EVOLUTION_CONTENT_DISPLAY_CHARS: usize = 900;
 
 fn clip(text: &str, max_chars: usize) -> String { util::clip(text.trim(), max_chars) }
@@ -112,59 +111,6 @@ pub fn reminder_card(loc: Locale, domain: &str, domain_label: &str, todo_id: &st
     card_shell(&t(loc, title), Some(domain_label), template, elements)
 }
 
-pub fn session_proposal_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, status_override: Option<&str>) -> Value {
-    let status = status_override.unwrap_or(proposal.status.as_str());
-    let (template, badge) = match status {
-        "executed" => ("green", "card.session.executed"),
-        "rejected" => ("grey", "card.rejected"),
-        "failed" => ("red", "card.session.failed"),
-        _ => ("indigo", "card.pending"),
-    };
-    let mut lines = task_repo_lines(loc, proposal);
-    if let Some(branch) = proposal.payload.branch.as_deref().filter(|b| !b.is_empty()) {
-        lines.push(t1(loc, "card.branch", "branch", branch));
-    }
-    if !proposal.payload.reason.trim().is_empty() {
-        lines.push(t1(loc, "card.reason_drafted", "text", &clip(&proposal.payload.reason, 220)));
-    }
-    let clipped = proposal.payload.prompt.trim().chars().count() > SESSION_PROMPT_DISPLAY_CHARS;
-    let note = if clipped { format!("\n<font color='orange'>{}</font>", t(loc, "card.prompt_clipped")) } else { String::new() };
-    lines.push(t1(loc, "card.prompt_excerpt", "text", &format!("{}{note}", clip(&proposal.payload.prompt, SESSION_PROMPT_DISPLAY_CHARS))));
-    if let Some(ref receipt) = proposal.receipt { push_receipt(loc, &mut lines, receipt, false); }
-    if let Some(ref err) = proposal.last_error { lines.push(t1(loc, "card.error_line", "text", &clip(err, 220))); }
-    let actions = if status == "pending_approval" {
-        vec![button_row(vec![
-            button(&t(loc, "card.btn.session_approve"), "primary", json!({"act": "session_approve", "domain": proposal.domain, "id": proposal.id, "hash": proposal.content_hash})),
-            button(&t(loc, "card.btn.reject"), "danger", json!({"act": "session_reject", "domain": proposal.domain, "id": proposal.id})),
-        ])]
-    } else {
-        vec![]
-    };
-    approval_card(loc, &t(loc, "card.session.title"), domain_label, template, &t(loc, badge), lines, actions)
-}
-
-/// Full-auto start notice (design task-sessions.md §15.2 step 5): what started, and a 「停止」 button that stops further
-/// automatic actions for this card (`note` replaces the button once handled).
-pub fn auto_started_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, note: Option<&str>) -> Value {
-    let mut lines = task_repo_lines(loc, proposal);
-    if let Some(ref receipt) = proposal.receipt { push_receipt(loc, &mut lines, receipt, true); }
-    let mut elements = vec![md(&lines.join("\n"))];
-    match note {
-        Some(n) => elements.push(md(&format!("<font color='grey'>{}</font>", clip(n, 300)))),
-        None => elements.push(button_row(vec![button(&t(loc, "card.btn.auto_stop"), "danger", json!({"act": "auto_stop", "domain": proposal.domain, "id": proposal.id}))])),
-    }
-    push_footer(&mut elements, &t(loc, "card.auto.footer"));
-    card_shell(&t(loc, "card.auto.title"), Some(domain_label), "violet", elements)
-}
-
-/// Full-auto card held for its attachments: what to open / pick; no buttons (the owner can start it in the console).
-pub fn auto_waiting_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, text: &str) -> Value {
-    let lines = task_repo_lines(loc, proposal);
-    let mut elements = vec![md(&lines.join("\n")), md(&clip(text, 600))];
-    push_footer(&mut elements, &t(loc, "card.auto_waiting.footer"));
-    card_shell(&t(loc, "card.auto_waiting.title"), Some(domain_label), "orange", elements)
-}
-
 pub fn session_finished_card(loc: Locale, proposal: &ActionProposal, domain_label: &str, status_label: &str, summary: &str) -> Value {
     let failed = proposal.receipt.as_ref().is_some_and(crate::proposals::SessionExecutionReceipt::session_failed);
     let template = if failed { "orange" } else { "green" };
@@ -176,22 +122,6 @@ pub fn session_finished_card(loc: Locale, proposal: &ActionProposal, domain_labe
     let mut elements = vec![md(&lines.join("\n"))];
     push_footer(&mut elements, &t(loc, "card.session.finished_footer"));
     card_shell(&t1(loc, "card.session.finished_title", "status", status_label), Some(domain_label), template, elements)
-}
-
-/// Task group: goal, the children's titles and, once done, the summary. Never carries approval buttons — a group is
-/// approved or rejected as a whole in the console.
-pub fn task_group_card(loc: Locale, group: &crate::task_groups::TaskGroup, domain_label: &str, children: &[ActionProposal], summary: Option<&str>) -> Value {
-    let done = summary.is_some();
-    let mut lines = vec![t1(loc, "card.group.goal", "text", &clip(&util::clean(&group.goal), 300))];
-    if !children.is_empty() {
-        lines.push(tr(loc, "card.group.children", &[("n", &children.len().to_string())]));
-        for c in children { lines.push(format!("- {}", clip(&util::clean(&c.payload.title), 120))); }
-    }
-    if let Some(r) = summary { lines.push(format!("\n{}", clip(r, 3000))); }
-    let mut elements = vec![md(&clip_md(&lines.join("\n"), &t(loc, "card.truncated")))];
-    push_footer(&mut elements, &t(loc, if done { "card.group.done_footer" } else { "card.group.pending_footer" }));
-    let status = t(loc, if done { "card.group.done" } else { "card.group.pending" });
-    card_shell(&t1(loc, "card.group.title", "status", &status), Some(domain_label), if done { "green" } else { "indigo" }, elements)
 }
 
 /// Memory proposals with several ops are reviewed op by op in the console: the card offers only "全部驳回".
@@ -251,22 +181,6 @@ mod tests {
     use crate::bot::tests::{sample_evo, sample_session};
 
     #[test]
-    fn session_card_includes_buttons_only_when_pending() {
-        let mut p = sample_session("work", "prop_1234");
-        p.payload.branch = Some("fix/crash".into());
-        p.payload.reason = "Customer report".into();
-        let pending = session_proposal_card(Locale::ZhCn, &p, "工作", None);
-        assert_eq!(pending["schema"], "2.0");
-        assert!(pending["body"]["elements"].as_array().unwrap().iter().any(|e| e["tag"] == "column_set"));
-        assert!(!pending.to_string().contains("已截断"));
-        let executed = session_proposal_card(Locale::ZhCn, &p, "工作", Some("executed"));
-        assert!(!executed["body"]["elements"].as_array().unwrap().iter().any(|e| e["tag"] == "column_set"));
-        p.payload.prompt = "很长的说明".repeat(400);
-        let card = session_proposal_card(Locale::ZhCn, &p, "工作", None).to_string();
-        assert!(card.contains("（已截断，完整说明见桌面端）") && card.contains("session_approve"));
-    }
-
-    #[test]
     fn evolution_card_hides_approve_when_content_is_clipped() {
         let mut p = sample_evo("global");
         p.content = "- 短内容".into();
@@ -304,8 +218,8 @@ mod tests {
     #[test]
     fn cards_render_in_english() {
         let p = sample_session("work", "prop_en01");
-        let card = session_proposal_card(Locale::En, &p, "Work", None).to_string();
-        assert!(card.contains("Awaiting your approval") && card.contains("Approve & start") && card.contains("**Repo**"), "{card}");
+        let card = session_finished_card(Locale::En, &p, "Work", "Completed", "").to_string();
+        assert!(card.contains("Task session finished") && card.contains("no final summary") && card.contains("**Repo**"), "{card}");
         let rem = reminder_card(Locale::En, "work", "Work", "t1", "overdue", "Ship it", None).to_string();
         assert!(rem.contains("Zeno: overdue") && rem.contains("Mark done") && rem.contains("Snooze 1 hour") && rem.contains("todo_snooze_1h"));
         let zh = reminder_card(Locale::ZhCn, "work", "工作", "t1", "overdue", "发版", None).to_string();

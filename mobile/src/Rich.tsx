@@ -115,9 +115,37 @@ interface BlockProps extends Look {
   block: Block;
   first: boolean;
 }
+function equalBlock(a: Block, b: Block): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "rule": return true;
+    case "text": return a.text === (b as typeof a).text;
+    case "heading": return a.level === (b as typeof a).level && a.text === (b as typeof a).text;
+    case "item": return a.depth === (b as typeof a).depth && a.mark === (b as typeof a).mark && a.text === (b as typeof a).text;
+    case "code": return a.info === (b as typeof a).info && a.text === (b as typeof a).text;
+    case "quote":
+    case "quoted": {
+      const bb = b as Extract<Block, { kind: "quote" | "quoted" }>;
+      return a.blocks.length === bb.blocks.length && a.blocks.every((x, i) => equalBlock(x, bb.blocks[i]!));
+    }
+    case "table": {
+      const bb = b as Table;
+      if (a.head.length !== bb.head.length || a.rows.length !== bb.rows.length || a.align.length !== bb.align.length) return false;
+      for (let i = 0; i < a.head.length; i++) if (a.head[i] !== bb.head[i] || a.align[i] !== bb.align[i]) return false;
+      for (let r = 0; r < a.rows.length; r++) {
+        const ar = a.rows[r]!, br = bb.rows[r]!;
+        if (ar.length !== br.length) return false;
+        for (let c = 0; c < ar.length; c++) if (ar[c] !== br[c]) return false;
+      }
+      return true;
+    }
+  }
+}
+
 /** While a text grows only its last block changes; the others are not drawn again. */
 const sameBlock = (a: BlockProps, b: BlockProps): boolean =>
-  a.first === b.first && a.quoted === b.quoted && a.exact === b.exact && JSON.stringify(a.block) === JSON.stringify(b.block);
+  a.first === b.first && a.quoted === b.quoted && a.exact === b.exact && a.selectable === b.selectable && equalBlock(a.block, b.block);
 const BlockView = memo(function BlockView({ block: b, first, quoted, selectable, exact }: BlockProps): ReactNode {
   const c = useTheme();
   const tone = quoted ? "inkSoft" : "ink";

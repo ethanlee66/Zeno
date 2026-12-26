@@ -52,7 +52,9 @@ static LIVE_CACHE: Mutex<Option<LiveCache>> = Mutex::new(None);
 
 /// Fresh probe through the session's runner (fail-closed parse; `None` when the runner cannot answer).
 pub fn default_live(root: &Path, runner_id: Option<&str>, session_id: &str) -> Option<bool> {
-    if let Ok(Some(meta)) = runners::managed_cli::read_meta(root, session_id)
+    // A session that cannot be read counts as running. `None` would not do: for a harvested card it means "finished".
+    let Ok(managed) = crate::session_store::runner::meta(root, session_id) else { return Some(true) };
+    if let Some(meta) = &managed
         && meta.is_chat()
         && let Some(chat_sid) = meta.resolved_chat_session_id()
         && crate::chat::session_running(chat_sid)
@@ -64,7 +66,10 @@ pub fn default_live(root: &Path, runner_id: Option<&str>, session_id: &str) -> O
     {
         return Some(true);
     }
-    runners::probe_idle(root, runner_id, session_id).ok().map(|idle| !idle)
+    match runners::probe_idle(root, runner_id, session_id) {
+        Ok(idle) => Some(!idle),
+        Err(_) => managed.is_some().then_some(true),
+    }
 }
 
 /// [`default_live`] with a one-minute cache: used only by the inventory; executions always probe fresh.
@@ -384,7 +389,7 @@ fn protected_branch(branch: &str, target: Option<&str>) -> bool {
 /// The canonical repository of an item and every receipt, when a receipt in scope points at it.
 fn scoped_repo(root: &Path, sc: &Scope, repo_path: &str) -> std::result::Result<(PathBuf, Vec<Receipt>), Skip> {
     let repo = canonical(&util::expand_home(repo_path.trim()));
-    let all = worktrees::receipts(root, &sc.all_domains);
+    let all = worktrees::receipts(root, &sc.all_domains).map_err(|e| skip_with("session_unknown", e))?;
     if !all.iter().any(|r| r.repo == repo && sc.domains.contains(&r.linked.domain)) { return Err(skip("out_of_scope")); }
     if !repo.is_dir() { return Err(skip("not_registered")); }
     Ok((repo, all))
@@ -683,16 +688,13 @@ fn exec_worktree(root: &Path, ctx: &Ctx, sc: &Scope, out: &mut Outcome, (repo_pa
     });
     worktrees::forget_sizes(root, &[path_s]);
     if let Some((d, pid, _)) = p.linked.as_ref() {
-        let is_chat_meta = runners::managed_cli::read_meta(root, pid)
-            .ok()
-            .flatten()
-            .is_some_and(|m| m.is_chat())
-            || pid.starts_with("chat-");
-        if is_chat_meta {
+        let meta = crate::session_store::runner::meta(root, pid);
+        if pid.starts_with("chat-") || matches!(&meta, Ok(Some(m)) if m.is_chat()) {
             crate::runners::managed_cli::clear_chat_session_worktree(root, pid, Some(&p.path));
         } else {
             let sidecar = projects::session_workspace_dir(root, d, pid);
-            if fs::symlink_metadata(&sidecar).is_ok_and(|m| m.is_dir()) {
+            // Kept when the store could not say whether `pid` is a chat.
+            if meta.is_ok() && fs::symlink_metadata(&sidecar).is_ok_and(|m| m.is_dir()) {
                 let _ = fs::remove_dir_all(&sidecar);
             }
             mark_reclaimed(root, d, pid);

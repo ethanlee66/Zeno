@@ -42,10 +42,9 @@ export function useResizableWidth({ storageKey, defaultWidth, min, max, containe
   }, [containerRef]);
 
   const effectiveMax = useCallback(() => {
-    const avail = containerRef?.current ? containerRef.current.getBoundingClientRect().width - minSiblingWidth
-      : containerWidth !== null ? containerWidth - minSiblingWidth : max;
+    const avail = containerWidth !== null ? containerWidth - minSiblingWidth : max;
     return Math.max(min, Math.min(max, Math.floor(avail)));
-  }, [containerRef, containerWidth, min, max, minSiblingWidth]);
+  }, [containerWidth, min, max, minSiblingWidth]);
 
   const width = clamp(rawWidth, min, effectiveMax());
   const persist = useCallback((next: number) => { try { localStorage.setItem(storageKey, String(Math.round(next))); } catch { /* ignore */ } }, [storageKey]);

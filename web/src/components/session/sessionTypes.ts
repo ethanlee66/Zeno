@@ -1,5 +1,6 @@
 import type { ChatThoughtRecord, ChatToolRecord, DomainRepo, TaskInputRef } from "../../types";
 import type { FilePreviewItem } from "../../utils/filePreviewBus";
+import type { OwnerMessage } from "./ownerText";
 
 export type SessionWorkspaceChoice =
   | { kind: "repo"; repo: DomainRepo }
@@ -8,6 +9,7 @@ export type SessionWorkspaceChoice =
 export interface SessionTurnItem {
   turn: number;
   userText: string;
+  saidBy: OwnerMessage["by"];
   assistantText: string;
   toolCalls: ChatToolRecord[];
   thoughts?: ChatThoughtRecord[];

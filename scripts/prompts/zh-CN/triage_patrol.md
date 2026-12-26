@@ -7,7 +7,7 @@
 - summary: `{summary}`
 - 同步提示：{sync_hint}
 
-{scope}{auto_session}{ledger}
+{scope}{ledger}
 
 ## 必读本地上下文
 - 长期记忆已由系统注入下方「注入的记忆」，无需另行读取记忆文件，也不要直接读取 `state/` 下的文件；如需项目配置可读 `config/repos.json`（如存在）。

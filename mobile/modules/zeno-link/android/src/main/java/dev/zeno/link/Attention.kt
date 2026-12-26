@@ -7,10 +7,7 @@ import org.json.JSONObject
 
 /** The attention types of design remote-access.md §6, by wire name. */
 internal enum class AttentionType(val wire: String) {
-  SESSION_PROPOSAL("session_proposal"),
   SESSION_FINISHED("session_finished"),
-  TASK_GROUP_DONE("task_group_done"),
-  AUTO_WAITING("auto_waiting"),
   REMINDER_DUE("reminder_due"),
   CHAT_PERMISSION("chat_permission"),
   CHAT_REPLY("chat_reply"),

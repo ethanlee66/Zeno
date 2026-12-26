@@ -18,12 +18,20 @@ internal object Pictures {
         val (width, height) = fit(info.size.width, info.size.height, maxEdge)
         decoder.setTargetSize(width, height)
       }
-      // JPEG has no transparency; without a ground it would turn black.
-      val page = Bitmap.createBitmap(picture.width, picture.height, Bitmap.Config.ARGB_8888)
-      Canvas(page).apply { drawColor(Color.WHITE) }.drawBitmap(picture, 0f, 0f, null)
-      picture.recycle()
-      val written = out.outputStream().use { page.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-      page.recycle()
+      // JPEG has no transparency; only composite over white when the source actually carries an alpha channel.
+      val encoded = if (picture.hasAlpha()) {
+        val page = Bitmap.createBitmap(picture.width, picture.height, Bitmap.Config.ARGB_8888)
+        Canvas(page).apply { drawColor(Color.WHITE) }.drawBitmap(picture, 0f, 0f, null)
+        picture.recycle()
+        page
+      } else {
+        picture
+      }
+      val written = try {
+        out.outputStream().use { encoded.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+      } finally {
+        encoded.recycle()
+      }
       if (!written) throw LinkException(LinkError.FAILED)
     } catch (_: Exception) { throw LinkException(LinkError.FAILED) }
   }

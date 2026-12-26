@@ -85,10 +85,16 @@ export function ZenoLogo({ size = 34, className = "", animated = true, trackCurs
 
     const motion = createLogoMotion(performance.now());
     let rafId = 0, timer = 0, onScreen = false, px = 0, py = 0;
+    let cachedRect: DOMRect | null = null, rectAt = 0;
     const pointer = () => {
-      const r = svg.getBoundingClientRect();
-      if (!propsRef.current.trackCursor || r.width === 0 || r.height === 0) return null;
-      const cx = r.left + r.width * 0.5, cy = r.top + r.height * 0.5;
+      if (!propsRef.current.trackCursor) return null;
+      const nowMs = performance.now();
+      if (!cachedRect || nowMs - rectAt > 250) {
+        cachedRect = svg.getBoundingClientRect();
+        rectAt = nowMs;
+      }
+      if (cachedRect.width === 0 || cachedRect.height === 0) return null;
+      const cx = cachedRect.left + cachedRect.width * 0.5, cy = cachedRect.top + cachedRect.height * 0.5;
       return { nx: mapCursorAxis(px - cx, cx + 24, window.innerWidth * 0.68), ny: mapCursorAxis(py - cy, cy + 24, window.innerHeight * 0.68) };
     };
 
@@ -111,27 +117,37 @@ export function ZenoLogo({ size = 34, className = "", animated = true, trackCurs
       px = e.clientX; py = e.clientY; motion.pointerMoved(performance.now()); wake();
     };
     const onLeave = () => { motion.pointerLeft(); wake(); };
+    const invalidateRect = () => { cachedRect = null; };
+    const moveEv = "PointerEvent" in window ? "pointermove" : "mousemove";
     // Covers a logo that is scrolled away or not displayed.
-    const observer = new IntersectionObserver((entries) => { onScreen = entries[entries.length - 1]!.isIntersecting; wake(); });
+    const observer = new IntersectionObserver((entries) => {
+      onScreen = entries[entries.length - 1]!.isIntersecting;
+      cachedRect = null;
+      wake();
+    });
     observer.observe(svg);
-    window.addEventListener("pointermove", onMove, { passive: true, capture: true });
-    window.addEventListener("mousemove", onMove, { passive: true, capture: true });
+    if (trackCursor) {
+      window.addEventListener(moveEv, onMove, { passive: true, capture: true });
+      window.addEventListener("resize", invalidateRect, { passive: true });
+      document.addEventListener("mouseleave", onLeave);
+    }
     window.addEventListener("focus", wake);
-    document.addEventListener("mouseleave", onLeave);
     document.addEventListener("visibilitychange", wake);
     return () => {
       cancelAnimationFrame(rafId);
       window.clearTimeout(timer);
       observer.disconnect();
-      window.removeEventListener("pointermove", onMove, { capture: true });
-      window.removeEventListener("mousemove", onMove, { capture: true });
+      if (trackCursor) {
+        window.removeEventListener(moveEv, onMove, { capture: true });
+        window.removeEventListener("resize", invalidateRect);
+        document.removeEventListener("mouseleave", onLeave);
+      }
       window.removeEventListener("focus", wake);
-      document.removeEventListener("mouseleave", onLeave);
       document.removeEventListener("visibilitychange", wake);
       triggerPokeRef.current = null;
       wakeRef.current = null;
     };
-  }, []);
+  }, [trackCursor]);
 
   return (
     <svg ref={svgRef} width={size} height={size} viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" className={`zeno-logo-shadow shrink-0 select-none ${animated ? "will-change-transform" : ""} ${className}`}>

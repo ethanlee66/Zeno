@@ -10,7 +10,6 @@ import { Link, Press, Txt, styles } from "../../ui";
 import { FETCH_MS } from "./useFile";
 
 type State = "idle" | "opening" | "failed" | "noApp";
-const PROBLEMS = { failed: t.files.openFailed, noApp: t.files.noApp } as const;
 
 /** A file on the computer; a tap fetches it and opens it in the phone's app for it. `path`: what `fetchFile` takes, null when it cannot be fetched. */
 export function FileRow({
@@ -38,7 +37,7 @@ export function FileRow({
       .catch((): State => "failed");
     if (mounted.current) setState(next);
   };
-  const problem = state === "failed" || state === "noApp" ? PROBLEMS[state] : null;
+  const problem = state === "failed" ? t.files.openFailed : state === "noApp" ? t.files.noApp : null;
   const below = problem ?? (size === null ? null : sizeText(size));
   return (
     <View style={styles.line}>

@@ -7,10 +7,6 @@ use crate::{
 use serde_json::{Value, json};
 use std::{fs::OpenOptions, path::{Path, PathBuf}, process::{Command, Stdio}, time::Instant};
 
-pub fn syncing(root: &Path) -> bool {
-    util::Lock::wait(&root.join("state/locks/sync.lock"), 0.0).ok().is_some_and(|l| l.is_none())
-}
-
 pub fn sync(root: &Path, raw: &str) -> Result<Value> {
     let Some(only) = crate::sync::resolve_only(root, raw)? else {
         return Ok(json!({"ok": false, "code": "invalid_only", "error": format!("unknown --only value: {}", raw.trim())}));
@@ -311,15 +307,6 @@ pub fn post(api: &Api, path: &str, body: &Value) -> Result<Http> {
         "/api/daemons/restart" => return Ok(runtime::restart(&api.root, body)),
         "/api/files/open" => return Ok(open_local_file(body)),
         "/api/files/pick-dir" => return Ok(pick_local_dir(body)),
-        #[cfg(not(feature = "wechat-vault"))]
-        "/api/wechat/vault/sync" => return Ok((501, crate::wechat_api::vault_unavailable())),
-        #[cfg(feature = "wechat-vault")]
-        "/api/wechat/vault/sync" => {
-            use crate::vault::{config::Config, snapshot, status};
-            let cfg = Config::load(&api.root, None)?;
-            let snap = snapshot::sync(&cfg, body["force"] == true)?;
-            json!({"ok": snap["ok"], "snapshot": snap, "zeno_sync": sync(&api.root, "wechat")?, "vault_status": status::get(&cfg, false)})
-        }
         _ => return Ok(crate::api::error(404, "not found")),
     };
     let code = if result["code"] == "invalid_only" { 400 } else if path == "/api/triage/run" && result["ok"] != true { 500 } else { 200 };

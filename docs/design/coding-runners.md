@@ -105,7 +105,6 @@ pub struct RunnerCapabilities {
     pub label: String,                  // 人类可读名称
     pub manages_worktree: bool,         // false => Zeno WorktreeManager 创建；true => 执行器自管
     pub supports_followup: bool,        // 是否支持同会话续接（返工 / 两阶段批复）
-    pub supports_design_mode: bool,     // 是否支持只读/规划阶段约束（如 agy --mode plan）
     pub supports_model_catalog: bool,   // 是否可枚举模型列表
     pub supports_open_external: bool,   // 是否支持在外部桌面端打开
     pub worktree_root: Option<PathBuf>, // 若自管 worktree，声明其根目录供盘点与回收
@@ -119,7 +118,7 @@ pub struct StartSessionRequest {
     pub title: String,
     pub prompt: String,
     pub workspace_kind: String,          // "worktree" | "repo" | "session_dir"
-    pub design_only: bool,               // 两阶段方案期：优先走只读/规划模式
+    pub design_only: bool,               // 只读模式；2026-12-26 起只用于「审阅」档对话，待办与子话题写方案时不再设置（主人决定）
     pub use_worktree: bool,
     pub base_ref: Option<String>,
     pub branch: Option<String>,
@@ -214,15 +213,16 @@ pub trait TaskRunner: Send + Sync {
 
 单进程 CLI 在执行复杂任务时可能运行数分钟，绝不能阻塞 HTTP 审批请求。`ManagedCliHost` 为 `codex` / `opencode` / `agy` 提供一致的异步生命周期管理：
 
-- **持久化目录**：`<ZENO_ROOT>/state/runner_sessions/<session_id>/`
-  - `meta.json`：`runner_id`、`workspace_path`、`native_session_id`（CLI 自身会话 ID，供 resume）、`state`、`active_pid`、`turn_count`、`started_at`、`updated_at`、`error`、`model`、`provider`
-  - `messages.jsonl`：每轮标准化 `{ role, text, ts }` 记录（Prompt 写入时即落盘 `user` 消息，进程结束解析结果后追加 `assistant` 消息）
+- **持久化**：会话信息、消息和过程事件存在 `state/zeno.db`（`backend/src/session_store/`，见 [session-store-sqlite.md](session-store-sqlite.md)）；每轮的文件在 `<ZENO_ROOT>/state/runner_sessions/<session_id>/turns/`
+  - 会话信息（meta）：`runner_id`、`workspace_path`、`native_session_id`（CLI 自身会话 ID，供 resume）、`state`、`active_pid`、`turn_count`、`started_at`、`updated_at`、`error`、`model`、`provider`
+  - 消息：每轮标准化 `{ role, text, ts }` 记录（Prompt 写入时即存入 `user` 消息，进程结束解析结果后追加 `assistant` 消息）
   - `turns/turn-<n>.prompt`、`turns/turn-<n>.stdout.log`、`turns/turn-<n>.stderr.log`
 - **后台执行机制**：
-  - `start_session` / `send_followup` 写好 `meta.json`、落盘本轮 Prompt 与 `user` 消息，然后通过脱离父进程的 `zeno-event-router --mode runner-worker --root <root> --session <session_id>`（与 `verify-worker` 完全一致的模式！）在后台拉起具体 CLI 子进程；
-  - `runner-worker` 监控子进程输出，解析出 `native_session_id` 后立刻回写 `meta.json`；进程退出时解析最终 assistant 回复、脱敏、追加到 `messages.jsonl`，并将 `state` 更新为 `Completed` 或 `Failed`；
-  - `poll_status` 直接读 `meta.json` + 检查 `active_pid` 存活（`kill(pid, 0)`，若 `state == Running` 但进程已异常消失则标记为 `Failed`，fail-closed 永不永久卡死）+ 返回末尾 `N` 条 `messages`。
-- **并发与锁**：每个 `session_id` 独立文件锁（`meta.lock`），`send_followup` 在 `state == Running` 时直接拒绝（409），避免同一工作区并发写入冲突。
+  - 2026-12-25 起，`zeno-server` 里的 `codex` / `claude` / `agy` 回合改由常驻进程执行（`backend/src/runners/resident/`），不再经过 `runner-worker`；下述流程用于其他执行器和其他进程发起的回合；
+  - `start_session` / `send_followup` 存好会话信息与 `user` 消息、落盘本轮 Prompt，然后通过脱离父进程的 `zeno-event-router --mode runner-worker --root <root> --session <session_id>`（与 `verify-worker` 完全一致的模式！）在后台拉起具体 CLI 子进程；
+  - `runner-worker` 监控子进程输出，解析出 `native_session_id` 后立刻回写会话信息；进程退出时解析最终 assistant 回复、脱敏、追加为一条消息，并将 `state` 更新为 `Completed` 或 `Failed`；
+  - `poll_status` 直接读会话信息 + 检查 `active_pid` 存活（`kill(pid, 0)`，若 `state == Running` 但进程已异常消失则标记为 `Failed`，fail-closed 永不永久卡死）+ 返回末尾 `N` 条 `messages`。
+- **并发与锁**：会话信息在一个数据库事务里先读再改，`send_followup` 在 `state == Running` 时直接拒绝（409），避免同一工作区并发写入冲突。
 
 ---
 
@@ -234,7 +234,6 @@ pub trait TaskRunner: Send + Sync {
 |---|---|
 | `manages_worktree` | `false`（由 Zeno `WorktreeManager` 创建并通过 `-C <workspace_path>` 传入） |
 | `supports_followup` | `true`（原生 `codex exec resume <thread_id>`） |
-| `supports_design_mode` | `true`（方案期使用 `-s read-only`） |
 | `supports_model_catalog` | `true`（读取 `~/.codex/models_cache.json` + `config/runtime.json` 覆盖） |
 | `supports_open_external` | `false` |
 
@@ -262,7 +261,6 @@ pub trait TaskRunner: Send + Sync {
 |---|---|
 | `manages_worktree` | `false`（由 Zeno `WorktreeManager` 创建并通过 `--dir <workspace_path>` 传入） |
 | `supports_followup` | `true`（原生 `--session <session_id>`） |
-| `supports_design_mode` | `false`（通过 Prompt 约束只输出方案，不依赖专属 CLI flag） |
 | `supports_model_catalog` | `true`（调用 `opencode models`，按行解析 `provider/model`，内存 TTL 缓存 5 分钟） |
 | `supports_open_external` | `false` |
 
@@ -283,13 +281,12 @@ pub trait TaskRunner: Send + Sync {
 
 ### 4.3 Antigravity CLI（`id = "agy"`）—— 严格遵循官方允许方式
 
-> **核心原则**：全部使用 `agy --help` 与官方文档声明的公开 CLI 参数及会话级 `--settings`；**绝不使用 `--dangerously-skip-permissions`**，**绝不修改用户全局 `~/.gemini/antigravity-cli/settings.json`**，**绝不探测或绕过任何内部/未公开服务**。
+> **核心原则**：全部使用 `agy --help` 与官方文档声明的公开 CLI 参数及会话级 `--settings`；每轮都以完全访问运行（`--dangerously-skip-permissions`，主人决定）；**绝不修改用户全局 `~/.gemini/antigravity-cli/settings.json`**，**绝不探测或绕过任何内部/未公开服务**。
 
 | 能力 | 值 / 方式 |
 |---|---|
 | `manages_worktree` | `false`（由 Zeno `WorktreeManager` 创建并作为子进程 `cwd`） |
 | `supports_followup` | `true`（官方 `--resume <conversation_id>`） |
-| `supports_design_mode` | `true`（官方 `--mode plan` + 会话级只读 `--settings`） |
 | `supports_model_catalog` | `true`（优先调用官方 `agy models` 带缓存；未登录或不可用时平滑回退到静态已知目录 + `runtime.json` 配置） |
 | `supports_open_external` | `false` |
 
@@ -300,21 +297,12 @@ pub trait TaskRunner: Send + Sync {
     --output-format stream-json
     --disable-slash-commands
     --print-timeout 0s
-    --sandbox
-    --mode <plan | accept-edits>           # design_only => plan；正常任务 => accept-edits（可通过配置选 auto）
+    --dangerously-skip-permissions
     --settings <session_settings.json>     # 临时会话级设置文件，退出即清理
     [--model <model>]
     [--effort <effort>]
   ```
-- **会话级 `--settings` 权限边界（官方支持机制）**：
-  - **方案期（`design_only == true`）**：
-    - `toolPermission: "request-review"`；
-    - `permissions.allow`: `["read_file(<workspace_path>)"]`；
-    - `permissions.deny`: `["command(*)", "write_file(*)", "execute_url(*)", "download_url(*)"]` + 敏感路径（`~/.ssh/**`、`~/.aws/**`、`**/.env`、`ZENO_ROOT` 等）。
-  - **执行期（`design_only == false`）**：
-    - `toolPermission: "proceed-in-sandbox"`、`enableTerminalSandbox: true`；
-    - `permissions.allow`: `["read_file(<workspace_path>)", "write_file(<workspace_path>)"]`；
-    - `permissions.deny`: 敏感密钥路径（复用 `providers::chat_secret_paths(root)`）+ Zeno 数据目录根路径（防止任务会话越界读取其他域的收件箱/待办/记忆）。
+- **会话级 `--settings`**：`allowNonWorkspaceAccess: true`、`enableTerminalSandbox: false`，不设 `allow` / `deny`；写方案的轮次与执行轮次相同（2026-12-26 主人决定），只由 Prompt 要求不改文件。
 - **官方会话 ID 提取与跟进**：
   - 从 `stream-json` 首包 `init` / `result` 事件中提取官方 `conversation_id`（存为 `native_session_id`），从 `result` 事件提取 `response` 文本。
   - **跟进 / 返工命令**：在相同参数基础上附加官方 `--resume <conversation_id>`，同样通过 `stream-json` stdin 发送下一轮消息。
@@ -410,7 +398,6 @@ Zeno 以 `Command::new(command)` 直接调用（不经过 shell），并附加�
 | POST | `/api/runners/plugin/install?sha256=<hex>` | 同一请求体；`sha256` 为主人确认的值。返回 `GET /api/runners` 的内容与 `installed_id` |
 | POST | `/api/runners/plugin/uninstall` | `{"id": "<id>"}`，返回 `GET /api/runners` 的内容。拒绝时均为 `400`（过大为 `413`）与 `{ok: false, error}` |
 | GET | `/api/runners/models` | 返回当前激活执行器（或指定 `runner`）的模型目录、能力位与任务类型默认预览 |
-| GET | `/api/proposals/session/status` | 刷新指定任务会话的运行状态并按需收获交付物 |
 | POST | `/api/proposals/session/draft` / `approve` / `reject` / `open` | 起草、批准启动、驳回或在外部桌面端打开任务会话 |
 | GET | `/api/worktrees`、`/api/reclaim/log` | 跨所有已注册执行器的 Worktree 盘点与回收日志 |
 | MCP 工具 | `zeno_propose_task_session` | 后台单域分拣起草待审批任务会话卡片 |

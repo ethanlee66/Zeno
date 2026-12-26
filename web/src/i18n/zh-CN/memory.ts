@@ -93,7 +93,7 @@ const memory = {
     historyHint: "输入关键词并按 Enter，检索历史微信、飞书、待办与记忆。",
     historyEmpty: "未找到匹配的历史记录。",
     noMatch: (q: string) => `当前记忆中没有匹配「${q}」的条目。`,
-    emptyScope: "该作用域暂无记忆条目。",
+    emptyScope: "这个范围暂无记忆条目。",
     searchHistory: (q: string) => `在跨月全库历史中检索「${q}」`,
     notFoundSearchHistory: (q: string) => `没找到？在跨月全库历史中检索「${q}」`,
     unindexedPages: "未索引的实体页",

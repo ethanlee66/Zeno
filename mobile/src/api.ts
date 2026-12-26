@@ -1,17 +1,18 @@
 import link, { type LinkErrorCode } from "../modules/zeno-link/src/ZenoLink";
 import { parseTopics, type Topic } from "./logic/chat.ts";
+import { parseChildPage, type ChildPage } from "./logic/children.ts";
+import { parseEngines, type Engines } from "./logic/engine.ts";
+import { parseOutboxDraft, parseOutboxDrafts, type OutboxDraft } from "./logic/drafts.ts";
+import { parseHtmlPage, type HtmlPage, type HtmlQuery } from "./logic/htmlView.ts";
+import { parseSpawnStatuses, type SpawnStatus } from "./logic/spawns.ts";
 import {
-  expectedHashes,
-  missingGroupIds,
   obj,
   parseAccent,
   parseCards,
-  parseGroup,
-  parseGroups,
+  parseLocale,
   parsePermissions,
   parseWorkspaces,
   type Card,
-  type Group,
   type Json,
   type Permission,
   type Snapshot,
@@ -22,13 +23,13 @@ import type { TrayWire } from "./logic/files.ts";
 import type { Stream, Wire } from "./logic/chatter.ts";
 import type { TodoWire } from "./logic/todoStore.ts";
 import { parseSource, parseTodoData, type Source } from "./logic/todos.ts";
-import type { Plan } from "./logic/session.ts";
+import { approvalOf, planPath, type Plan, type PlanAt } from "./logic/session.ts";
 import type { TalkWire } from "./logic/talk.ts";
 import type { Accent } from "./logic/tokens.ts";
 
 const READ_MS = 30_000;
 const WRITE_MS = 30_000;
-/** Approving starts the session before the computer answers. */
+/** Approving goes on with the session before the computer answers. */
 const APPROVE_MS = 120_000;
 const GET_RETRY_DELAY_MS = 600;
 const GET_RETRY_BUDGET_MS = 15_000;
@@ -75,81 +76,43 @@ const post = (path: string, body: Json, timeoutMs = WRITE_MS) => call("POST", pa
 
 /** Everything the lists show, or `null` when a part is missing: a partial answer must not read as "nothing waiting". */
 export async function loadSnapshot(
-  before: { workspaces: Workspace[]; accent: Accent | null },
+  before: { workspaces: Workspace[]; accent: Accent | null; locale?: string | null },
   refreshMeta = false,
 ): Promise<Snapshot | null> {
   const startedAt = Date.now();
   const needMeta =
     refreshMeta ||
     before.workspaces.length === 0 ||
-    before.accent === null ||
     startedAt - metaLoadedAt > META_TTL_MS;
-  const [cardsReply, groupsReply, permissionsReply, workspacesReply, looksReply] = await Promise.all([
+  const [cardsReply, permissionsReply, workspacesReply, looksReply, localeReply] = await Promise.all([
     // `session_live` marks the cards whose session is running now (`session_active`).
     get("/api/proposals?session_live=1"),
-    get("/api/task_groups?domain=all"),
     get("/api/chat/permission/pending"),
     needMeta ? get("/api/domains") : Promise.resolve(null),
     needMeta ? get("/api/settings/appearance") : Promise.resolve(null),
+    needMeta ? get("/api/settings/locale") : Promise.resolve(null),
   ]);
-  if (cardsReply?.status !== 200 || groupsReply?.status !== 200 || permissionsReply?.status !== 200) {
-    return null;
-  }
-  if (needMeta && workspacesReply?.status === 200 && looksReply?.status === 200) {
-    metaLoadedAt = startedAt;
-  }
-  const cards = parseCards(cardsReply.body.proposals);
-  const groups = parseGroups(groupsReply.body.groups);
-  const more = await Promise.all(
-    missingGroupIds(cards, groups).map((id) =>
-      get(`/api/task_groups?domain=all&gid=${encodeURIComponent(id)}`),
-    ),
-  );
-  // 404: the group is gone and its cards are decided one by one.
-  if (more.some((r) => r?.status !== 200 && r?.status !== 404)) return null;
-  for (const r of more) {
-    const g = r?.status === 200 ? parseGroup(r.body) : null;
-    if (g) groups.push(g);
+  if (cardsReply?.status !== 200 || permissionsReply?.status !== 200) return null;
+  if (needMeta) {
+    const complete = [workspacesReply, looksReply, localeReply].every((r) => r?.status === 200);
+    metaLoadedAt = complete ? startedAt : 0;
   }
   return {
-    cards,
-    groups,
+    cards: parseCards(cardsReply.body.proposals),
     permissions: parsePermissions(permissionsReply.body.permissions, startedAt),
     workspaces:
       workspacesReply?.status === 200 ? parseWorkspaces(workspacesReply.body.domains) : before.workspaces,
     accent: looksReply?.status === 200 ? parseAccent(looksReply.body) : before.accent,
+    locale: localeReply?.status === 200 ? parseLocale(localeReply.body) : (before.locale ?? null),
     startedAt,
   };
 }
 
-export const loadSession = (card: Card): Promise<Reply> =>
-  get(
-    `/api/proposals/session/status?domain=${encodeURIComponent(card.domain)}&id=${encodeURIComponent(card.id)}`,
-  );
-
-/** Sends the hash of the card as shown, so a card changed since is refused. Never opens an app on the computer. */
-export const approveCard = (card: Card): Promise<Reply> =>
-  post(
-    "/api/proposals/session/approve",
-    {
-      domain: card.domain,
-      id: card.id,
-      confirm: true,
-      expected_hash: card.hash,
-      payload: { open_app: false },
-    },
-    APPROVE_MS,
-  );
-export const rejectCard = (card: Card): Promise<Reply> =>
-  post("/api/proposals/session/reject", { domain: card.domain, id: card.id });
-export const approveGroup = (group: Group): Promise<Reply> =>
-  post(
-    "/api/task_groups/approve",
-    { domain: group.domain, gid: group.id, confirm: true, expected_hashes: expectedHashes(group) },
-    APPROVE_MS,
-  );
-export const rejectGroup = (group: Group): Promise<Reply> =>
-  post("/api/task_groups/reject", { domain: group.domain, gid: group.id });
+/** One session that the list does not hold (yet). `null` without an answer, `undefined` when it does not exist. */
+export async function loadCard(id: string): Promise<Card | null | undefined> {
+  const reply = await get(`/api/proposals?session_live=1&id=${encodeURIComponent(id)}`);
+  return reply?.status === 200 ? parseCards(reply.body.proposals).find((c) => c.id === id) : null;
+}
 export const decide = (p: Permission, decision: Decision): Promise<Reply> =>
   post("/api/chat/permission/decide", { session_id: p.sessionId, request_id: p.id, decision });
 
@@ -201,22 +164,26 @@ export const talkWire: TalkWire = {
   wait: chatWire.wait,
   newId,
 };
-const planPath = (card: Card, action = ""): string =>
-  `/api/proposals/${encodeURIComponent(card.domain)}/${encodeURIComponent(card.id)}/design${action}`;
-export const loadPlan = (card: Card): Promise<Reply> => get(planPath(card));
-export const approvePlan = (card: Card, plan: Plan): Promise<Reply> =>
-  post(planPath(card, "/approve"), { expected_hash: plan.hash }, APPROVE_MS);
-export const revisePlan = (card: Card, note: string): Promise<Reply> =>
-  post(planPath(card, "/revise"), { note }, APPROVE_MS);
+export async function loadEngines(): Promise<Engines | null> {
+  const reply = await get("/api/chat/engines");
+  return reply?.status === 200 ? parseEngines(reply.body) : null;
+}
+export const loadPlan = (at: PlanAt): Promise<Reply> => get(planPath(at));
+export const approvePlan = (at: PlanAt, plan: Plan): Promise<Reply> =>
+  post(planPath(at, "/approve"), approvalOf(plan), APPROVE_MS);
+export const revisePlan = (at: PlanAt, note: string): Promise<Reply> =>
+  post(planPath(at, "/revise"), { note }, APPROVE_MS);
+/** Starts a session before the computer answers; asking again too early would start it twice. */
+const START = "/api/sessions/send";
 export const todoWire: TodoWire = {
   load: async () => {
     const reply = await get("/api/overview");
     return reply?.status === 200 ? parseTodoData(reply.body) : null;
   },
-  // Starting a task takes as long as approving one.
-  post: (path, body, sendId) =>
-    call("POST", path, body, path === "/api/sessions/send" ? APPROVE_MS : WRITE_MS, sendId),
+  post: (path, body, sendId) => call("POST", path, body, path === START ? APPROVE_MS : WRITE_MS, sendId),
   newId,
+  loadDismissed: () => link.getDismissedHandoffs(),
+  saveDismissed: (entries) => link.rememberDismissedHandoffs(entries),
 };
 /** `null` when the computer does not have the message any more. */
 export async function loadSource(domain: string, id: string): Promise<Source | null> {
@@ -243,6 +210,54 @@ export const trayWire: TrayWire = {
 export async function loadTopics(): Promise<Topic[] | null> {
   const reply = await get("/api/chat/sessions");
   return reply?.status === 200 ? parseTopics(reply.body.sessions) : null;
+}
+
+export async function loadOutbox(domain: string, todoId?: string): Promise<OutboxDraft[] | null> {
+  const params = [`domain=${encodeURIComponent(domain)}`];
+  if (todoId) params.push(`todo_id=${encodeURIComponent(todoId)}`);
+  const reply = await get(`/api/outbox?${params.join("&")}`);
+  return reply?.status === 200 ? parseOutboxDrafts(reply.body.items) : null;
+}
+
+export async function updateOutboxDraft(
+  id: string,
+  patch: { text?: string; status?: "copied" | "discarded" },
+): Promise<OutboxDraft | null> {
+  const reply = await post("/api/outbox/update", { id, ...patch });
+  return reply?.status === 200 && reply.body.ok === true ? parseOutboxDraft(reply.body.draft) : null;
+}
+
+export async function loadChatSpawns(sessionId: string, runId: string): Promise<SpawnStatus[] | null> {
+  const reply = await get(
+    `/api/chat/spawns?session_id=${encodeURIComponent(sessionId)}&run_id=${encodeURIComponent(runId)}`,
+  );
+  return reply?.status === 200 ? parseSpawnStatuses(reply.body.children) : null;
+}
+
+/** `undefined` when the topic does not exist any more, `null` without an answer. */
+export async function loadChild(id: string): Promise<ChildPage | null | undefined> {
+  const reply = await get(`/api/chat/child?id=${encodeURIComponent(id)}`);
+  if (reply?.status === 404) return undefined;
+  return reply?.status === 200 ? parseChildPage(reply.body) : null;
+}
+const landed = (reply: Reply): boolean => reply?.status === 200 && reply.body.ok !== false;
+export const markChildSeen = async (id: string): Promise<boolean> =>
+  landed(await post("/api/chat/children/seen", { id }));
+/** Both take the id of the instruction, not of the topic. */
+export const stopDispatch = async (id: string): Promise<boolean> =>
+  landed(await post("/api/chat/dispatch/stop", { id }));
+export const retryDispatch = async (id: string): Promise<boolean> =>
+  landed(await post("/api/chat/dispatch/retry", { id }, APPROVE_MS));
+
+export async function loadHtmlView(query: HtmlQuery): Promise<HtmlPage | null> {
+  const params = [
+    `session=${encodeURIComponent(query.session)}`,
+    `title=${encodeURIComponent(query.title)}`,
+  ];
+  if (query.at) params.push(`at=${encodeURIComponent(query.at)}`);
+  if (query.durationMs !== undefined) params.push(`duration_ms=${Math.round(query.durationMs)}`);
+  const reply = await get(`/api/html_view?${params.join("&")}`);
+  return reply?.status === 200 ? parseHtmlPage(reply.body) : null;
 }
 
 const LINK_ERRORS: readonly LinkErrorCode[] = [

@@ -45,6 +45,7 @@ export function TodoList({
   canSend,
   now,
   at,
+  hideWorkspace,
   pushes,
   isSelected,
   onOpen,
@@ -60,6 +61,7 @@ export function TodoList({
   canSend: boolean;
   now: number;
   at: string;
+  hideWorkspace?: boolean;
   /** Rows can be pushed aside. Not where that would close the screen. */
   pushes?: boolean;
   isSelected?: (todo: Todo) => boolean;
@@ -102,8 +104,10 @@ export function TodoList({
               canSend={canSend}
               todo={line.todo}
               link={data?.links[line.key]}
+              mergeHint={data?.mergeHints?.[line.key]}
               now={now}
               at={at}
+              hideWorkspace={hideWorkspace}
               selected={isSelected?.(line.todo) ?? false}
               first={line.first}
               last={line.last}

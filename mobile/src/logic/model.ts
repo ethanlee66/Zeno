@@ -1,5 +1,6 @@
 /** What the computer sends, read defensively: a missing or odd field never crashes a screen and never looks safer than it is. */
 
+import type { Choice } from "./engine.ts";
 import { parseRich, readingText } from "./rich.ts";
 import { isAccent, type Accent } from "./tokens.ts";
 
@@ -30,16 +31,12 @@ export interface Card {
   id: string;
   domain: string;
   status: string;
-  hash: string;
   createdAt: number;
   updatedAt: string;
-  groupId: string | null;
   inferred: boolean;
   domainReason: string;
-  queued: boolean;
-  autoNote: string;
-  waitingInputs: boolean;
   lastError: string;
+  rejectReason: string;
   started: boolean;
   running: boolean;
   title: string;
@@ -60,19 +57,8 @@ export interface Card {
   delivery: Delivered[];
   /** Its folder was cleaned up; the session can't go on. */
   reclaimed: boolean;
-}
-export interface Group {
-  id: string;
-  domain: string;
-  status: string;
-  title: string;
-  createdAt: number;
-  approved: boolean;
-  summary: string;
-  reviewId: string | null;
-  reviewState: string;
-  children: Card[];
-  review: Card | null;
+  /** What its session runs with. */
+  engine: Choice | null;
 }
 export interface Permission {
   id: string;
@@ -90,16 +76,15 @@ export interface Workspace {
 }
 export interface Snapshot {
   cards: Card[];
-  groups: Group[];
   permissions: Permission[];
   workspaces: Workspace[];
   accent: Accent | null;
+  locale?: string | null;
   startedAt: number;
 }
 
 export type Item =
   | { kind: "permission"; id: string; permission: Permission }
-  | { kind: "group"; id: string; group: Group }
   | { kind: "card"; id: string; card: Card };
 
 export const obj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
@@ -133,6 +118,21 @@ const parseDelivery = (raw: unknown): Delivered[] =>
       };
     });
 
+/** The program, model and effort a started task runs with; `null` when the computer did not say. */
+function parseTaskChoice(receipt: Json, payload: Json): Choice | null {
+  const provider = str(receipt.provider) || str(payload.provider);
+  const runnerId = str(receipt.runner_id) || provider;
+  if (!runnerId) return null;
+  const [option] = Object.entries(obj(payload.model_options));
+  return {
+    runnerId,
+    provider: provider || runnerId,
+    model: str(receipt.model) || str(payload.model),
+    effortId: option?.[0] ?? "",
+    effort: str(option?.[1]),
+  };
+}
+
 export function parseCard(raw: unknown): Card | null {
   const c = obj(raw);
   const p = obj(c.payload);
@@ -144,16 +144,12 @@ export function parseCard(raw: unknown): Card | null {
     id,
     domain: str(c.domain),
     status: str(c.status),
-    hash: str(c.content_hash),
     createdAt: time(c.created_at),
     updatedAt: str(c.updated_at),
-    groupId: str(c.group_id) || null,
     inferred: c.inferred_domain === true,
     domainReason: str(c.domain_reason),
-    queued: c.auto_state === "queued",
-    autoNote: str(c.auto_note),
-    waitingInputs: Boolean(c.waiting_inputs),
     lastError: str(c.last_error),
+    rejectReason: str(c.reject_reason),
     started: Boolean(str(receipt.session_id)),
     running: c.session_active === true,
     title: str(p.title),
@@ -181,30 +177,10 @@ export function parseCard(raw: unknown): Card | null {
     designPhase: str(receipt.design_phase),
     delivery: parseDelivery(receipt.delivery),
     reclaimed: Boolean(str(receipt.workspace_reclaimed_at)),
+    engine: parseTaskChoice(receipt, p),
   };
 }
 export const parseCards = (raw: unknown): Card[] => list(raw).map(parseCard).filter(present);
-
-export function parseGroup(raw: unknown): Group | null {
-  const v = obj(raw);
-  const g = obj(v.group);
-  const id = str(g.id);
-  if (!id) return null;
-  return {
-    id,
-    domain: str(g.domain),
-    status: str(g.status),
-    title: str(g.title) || str(g.goal),
-    createdAt: time(g.created_at),
-    approved: Boolean(str(g.approved_at)),
-    summary: str(g.summary),
-    reviewId: str(g.review_id) || null,
-    reviewState: str(g.review_state),
-    children: parseCards(v.children),
-    review: parseCard(v.review),
-  };
-}
-export const parseGroups = (raw: unknown): Group[] => list(raw).map(parseGroup).filter(present);
 
 /** `at`: when the request was sent, so the countdown errs on the short side. */
 export const parsePermissions = (raw: unknown, at: number): Permission[] =>
@@ -237,74 +213,34 @@ export const parseAccent = (raw: unknown): Accent | null => {
   return isAccent(a) ? a : null;
 };
 
-export const isPending = (c: Card): boolean => c.status === "pending_approval";
+/** The console's locale (`zh-CN` or `en`); null when not provided or unrecognised. */
+export const parseLocale = (raw: unknown): string | null => {
+  const loc = str(obj(raw).locale).trim();
+  return loc === "zh-CN" || loc === "en" ? loc : null;
+};
+
 const HAS_SESSION: readonly string[] = ["executing", "executed", "failed"];
 /** Started, so there is a conversation to show. */
 export const hasTalk = (c: Card): boolean => c.started && HAS_SESSION.includes(c.status);
-export const isWaiting = (c: Card): boolean => isPending(c) && !c.queued;
-export const groupCards = (g: Group): Card[] => (g.review ? [...g.children, g.review] : g.children);
-
-/** Groups of waiting cards that the group list does not hold (it is capped), to be fetched one by one. */
-export function missingGroupIds(cards: Card[], groups: Group[]): string[] {
-  const known = new Set(groups.map((g) => g.id));
-  return [
-    ...new Set(
-      cards
-        .filter(isWaiting)
-        .map((c) => c.groupId)
-        .filter((id): id is string => Boolean(id) && !known.has(id ?? "")),
-    ),
-  ];
-}
-
-/** The pending group that decides about this card, if any. */
-export const pendingGroupOf = (s: Snapshot, card: Card): Group | null =>
-  s.groups
-    .filter((g) => g.status === "pending")
-    .find((g) => g.id === card.groupId || groupCards(g).some((c) => c.id === card.id)) ?? null;
-
-/** Everything waiting for the owner: tool approvals by urgency, then groups and cards, newest first. */
+/** A started session whose plan is ready and waits for owner approval or revision. */
+export const isPlanReady = (c: Card): boolean => c.status === "executed" && !c.running && c.designPhase === "design_ready";
+/** Everything waiting for the owner: tool approvals by urgency, then plans, newest first. */
 export function waitingItems(s: Snapshot, now: number): Item[] {
-  const reviews = new Set(s.groups.map((g) => g.reviewId));
   const permissions = s.permissions
     .filter((p) => p.deadline > now)
     .sort((a, b) => a.deadline - b.deadline)
     .map((permission): Item => ({ kind: "permission", id: permission.id, permission }));
-  const groups = s.groups
-    .filter((g) => g.status === "pending")
-    .map((group) => ({ at: group.createdAt, item: { kind: "group", id: group.id, group } as Item }));
-  const cards = s.cards
-    .filter((c) => isWaiting(c) && !reviews.has(c.id) && !pendingGroupOf(s, c))
-    .map((card) => ({ at: card.createdAt, item: { kind: "card", id: card.id, card } as Item }));
-  const newestFirst = [...groups, ...cards].sort((a, b) => b.at - a.at).map((r) => r.item);
-  return [...permissions, ...newestFirst];
+  const plans = s.cards
+    .filter(isPlanReady)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map((card): Item => ({ kind: "card", id: card.id, card }));
+  return [...permissions, ...plans];
 }
 export const runningCards = (s: Snapshot): Card[] =>
   s.cards.filter((c) => c.status === "executing" || (c.status === "executed" && c.running));
 
 export const findCard = (s: Snapshot, id: string): Card | null =>
-  s.cards.find((c) => c.id === id) ?? s.groups.flatMap(groupCards).find((c) => c.id === id) ?? null;
-
-/** Identifies the exact version on screen; a different value means the owner has to look again. */
-export const cardVersion = (c: Card): string => `${c.id}:${c.hash}`;
-export const groupVersion = (g: Group): string =>
-  groupCards(g).filter(isPending).map(cardVersion).sort().join("|");
-
-/** The hash of every card the approval would start; a card without one is left out and the group is not approvable. */
-export const expectedHashes = (g: Group): Record<string, string> =>
-  Object.fromEntries(
-    groupCards(g)
-      .filter((c) => isPending(c) && c.hash)
-      .map((c) => [c.id, c.hash]),
-  );
-
-export const canApproveCard = (c: Card): boolean => isWaiting(c) && !c.waitingInputs && Boolean(c.hash);
-export function canApproveGroup(g: Group): boolean {
-  const pending = groupCards(g).filter(isPending);
-  return (
-    g.status === "pending" && g.children.some(isPending) && pending.every((c) => c.hash && !c.waitingInputs)
-  );
-}
+  s.cards.find((c) => c.id === id) ?? null;
 
 const COLUMNS = 44;
 const MAX_LINES = 12;
@@ -321,34 +257,12 @@ export function isLong(text: string): boolean {
 }
 /** The same rule for text shown by `Rich`: counted as it is read, without the frame lines the app replaces. */
 export const isLongRich = (text: string): boolean => isLong(readingText(parseRich(text)));
-/** Cards whose long task text was not opened in this version yet. */
-export const unread = (cards: Card[], opened: ReadonlySet<string>): Card[] =>
-  cards.filter((c) => isPending(c) && isLongRich(c.prompt) && !opened.has(cardVersion(c)));
-
-const RELEASE = /合并|推送|发布(?!会)|上线|\b(merg|push|releas|deploy)/i;
-/** The text asks for (or mentions) merging, pushing or releasing, which the approval may then also allow. */
-export const mentionsRelease = (c: Card): boolean =>
-  RELEASE.test([c.title, c.prompt, c.reason, ...c.acceptance].join("\n"));
 
 export function putCard(s: Snapshot, card: Card): Snapshot {
   // A decision's answer does not say whether the session runs; keep what the list said.
   const swap = (c: Card) => (c.id === card.id ? { ...card, running: card.running || c.running } : c);
   const cards = s.cards.some((c) => c.id === card.id) ? s.cards.map(swap) : [card, ...s.cards];
-  return {
-    ...s,
-    cards,
-    groups: s.groups.map((g) => ({
-      ...g,
-      children: g.children.map(swap),
-      review: g.review && swap(g.review),
-    })),
-  };
-}
-export function putGroup(s: Snapshot, group: Group): Snapshot {
-  const groups = s.groups.some((g) => g.id === group.id)
-    ? s.groups.map((g) => (g.id === group.id ? group : g))
-    : [group, ...s.groups];
-  return groupCards(group).reduce(putCard, { ...s, groups });
+  return { ...s, cards };
 }
 
 /** What the list shows, to tell a changed list from a refreshed one. */

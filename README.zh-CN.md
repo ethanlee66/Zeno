@@ -73,8 +73,8 @@
       <p>在待办右侧直接打开内联工作台：按 <strong>轮到你 / Zeno 正在处理 / 待办</strong> 分组并带运行动效、图片缩略图与分类文件卡片、右上角可折叠<strong>结果</strong>面板、贴合你平时语气的回复草稿（支持按工作区填写回复要求）与下一步建议。Agent 默认只读直通工作区代码仓或任意自选本地目录，需改代码时同回合按需拉出隔离 Git Worktree（<code>zeno_prepare_worktree</code>），不断原生 <code>--resume</code>。</p>
     </td>
     <td width="50%" valign="top">
-      <h3>💬 问 Zeno 并发对话、紧凑轨迹与子任务</h3>
-      <p>在<a href="docs/zh-CN/ask-zeno.md">问 Zeno</a> 中不限数量并行运行多条独立对话，共享紧凑穿插的执行轨迹（实时耗时、思考与工具单行穿插展开）、服务端 FIFO 排队与中断续发（<code>Enter</code> 入队、<code>⌘/Ctrl+Enter</code> 中断发送）、对话式配置引导与沙箱并行子任务。Fast Brain 对话运行在内置的 Pi worker 上。</p>
+      <h3>💬 问 Zeno 派活并汇报</h3>
+      <p>在<a href="docs/zh-CN/ask-zeno.md">问 Zeno</a> 中不限数量并行运行多条独立对话，共享紧凑穿插的执行轨迹（实时耗时、思考与工具单行穿插展开）、服务端 FIFO 排队与中断续发（<code>Enter</code> 入队、<code>⌘/Ctrl+Enter</code> 中断发送）与对话式配置引导。说一声要做什么，Zeno 就在那条待办自己的会话或新的<strong>子话题</strong>里开工，可同时做几件，做完回来汇报；方案要你点批准才执行。Fast Brain 对话运行在内置的 Pi worker 上。</p>
     </td>
   </tr>
   <tr>
@@ -94,7 +94,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>📱 可选远程访问与安卓伴侣 App</h3>
-      <p>默认关闭的独立本地监听端口（<code>127.0.0.1:3723</code>），配合 Tailscale Serve 等私有网络实现 HTTPS 访问——无云端账号、无中转服务器。在<strong>设置 → 远程访问</strong>用 10 分钟一次性二维码配对手机，支持分级权限（<code>read</code> / <code>operate</code> / <code>approve</code>）、基于内容哈希的审批防篡改、随时撤销与审计日志。原生安卓端（<code>mobile/</code>，可在 Releases 直接下载预编译 APK 或本地自编译）支持指纹锁、后台 SSE 提醒、带附件的问 Zeno 对话、实时任务跟进与方案确认、待办管理、折叠屏双栏与控制台强调色同步（见<a href="docs/design/remote-access.md">设计文档</a>）。</p>
+      <p>默认关闭的独立本地监听端口（<code>127.0.0.1:3723</code>），配合 Tailscale Serve 等私有网络实现 HTTPS 访问——无云端账号、无中转服务器。在<strong>设置 → 远程访问</strong>用 10 分钟一次性二维码配对手机，支持分级权限（<code>read</code> / <code>operate</code> / <code>approve</code>）、基于内容哈希的审批防篡改、随时撤销与审计日志。原生安卓端（<code>mobile/</code>，可在 Releases 直接下载预编译 APK 或本地自编译）支持指纹锁、后台 SSE 提醒、带附件的问 Zeno 对话、子话题、实时会话跟进与方案审批、待办管理、折叠屏双栏与控制台强调色同步（见<a href="docs/design/remote-access.md">设计文档</a>）。</p>
     </td>
   </tr>
   <tr>
@@ -222,7 +222,7 @@ flowchart LR
 
     subgraph AI["你选择的 AI 引擎与执行器"]
         E["Claude Code · Antigravity<br/>Codex · OpenCode · Fast Brain"]
-        R["无模式会话执行器与子任务<br/>（内置 CLI · fast · zeno-runner-v1）"]
+        R["无模式会话执行器与子话题<br/>（内置 CLI · fast · zeno-runner-v1）"]
     end
 
     P["安卓伴侣 App (mobile/)<br/>Tailscale Serve HTTPS · 指纹锁"]
@@ -250,7 +250,7 @@ flowchart LR
   <tr>
     <td width="50%" valign="top">
       <img src="docs/assets/console-ask-zh.png" alt="问 Zeno 对话工作区" width="100%" />
-      <p align="center"><strong>问 Zeno</strong> —— 并发多对话、紧凑穿插执行轨迹、服务端排队与中断续发、附件内联预览、沙箱子任务与一键导出 Obsidian。</p>
+      <p align="center"><strong>问 Zeno</strong> —— 并发多对话、紧凑穿插执行轨迹、服务端排队与中断续发、附件内联预览、派活用的子话题与一键导出 Obsidian。</p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/assets/console-settings-zh.png" alt="设置" width="100%" />

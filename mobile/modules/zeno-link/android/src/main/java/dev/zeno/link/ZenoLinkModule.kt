@@ -89,9 +89,23 @@ class ZenoLinkModule : Module() {
     Function("rememberAccent") { accent: String -> PhoneUi.rememberAccent(context, accent) }
     Function("getSpread") { page: String -> PhoneUi.spread(context, page) }
     Function("rememberSpread") { page: String, spread: Boolean -> PhoneUi.rememberSpread(context, page, spread) }
+    Function("getLockAfter") { PhoneUi.lockAfter(context) }
+    Function("rememberLockAfter") { after: String -> PhoneUi.rememberLockAfter(context, after) }
+    Function("getHiddenAt") { PhoneUi.hiddenAt(context)?.toDouble() }
+    Function("rememberHiddenAt") { at: Double? -> PhoneUi.rememberHiddenAt(context, at?.toLong()) }
+    Function("getDismissedHandoffs") { PhoneUi.dismissedHandoffs(context) }
+    Function("rememberDismissedHandoffs") { entries: Map<String, String> -> PhoneUi.rememberDismissedHandoffs(context, entries) }
     Function("haptic") { kind: String -> appContext.currentActivity?.let { PhoneUi.haptic(it, kind) } }
     Function("followBack") { on: Boolean -> backSwipe.follow(on) }
     Function("copyText") { text: String -> PhoneUi.copy(context, text) }
+
+    View(ZenoHtmlView::class) {
+      Events("onHeight", "onPickReply", "onOpenLink")
+      Prop("document") { view: ZenoHtmlView, document: String ->
+        view.setDocument(document)
+      }
+      OnViewDestroys { view: ZenoHtmlView -> view.destroy() }
+    }
   }
 
   private fun Reply.toJs() = mapOf("status" to status, "body" to body)

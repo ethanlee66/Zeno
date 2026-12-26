@@ -28,10 +28,19 @@ function listFiles(dir: string, ext: string): string[] {
   try { return fs.readdirSync(dir).filter((n) => n.endsWith(ext)).sort().map((n) => path.join(dir, n)); } catch { return []; }
 }
 
+let chineseDataCache: { key: string; result: boolean } | null = null;
+
 /** Same rule as the backend (`runtime::locale`): CJK in todo item lines (not template headings). */
 export function ownerDataIsChinese(zenoRoot: string): boolean {
-  return listFiles(path.join(zenoRoot, "todos"), ".md").some((f) =>
+  const files = listFiles(path.join(zenoRoot, "todos"), ".md");
+  const sig = `${zenoRoot}|${files.map((f) => {
+    try { const st = fs.statSync(f, { bigint: true }); return `${f}:${st.size}:${st.mtimeNs}`; } catch { return `${f}:-`; }
+  }).join("|")}`;
+  if (chineseDataCache && chineseDataCache.key === sig) return chineseDataCache.result;
+  const result = files.some((f) =>
     readHead(f, 256 * 1024).split("\n").some((line) => { const t = line.trimStart(); return (t.startsWith("- ") || t.startsWith("* ")) && CJK.test(t); }));
+  chineseDataCache = { key: sig, result };
+  return result;
 }
 
 /** runtime.json `locale` → Chinese owner data → system locale (e.g. `app.getLocale()`) → en. */
@@ -59,23 +68,31 @@ export function currentLocale(zenoRoot: string | null | undefined, systemLocale:
 }
 
 const DICT = {
-  "tray.tooltip": ["Zeno 控制台", "Zeno console"],
-  "tray.open": ["打开 Zeno 控制台", "Open Zeno console"],
-  "tray.services": ["后台服务状态", "Background services"],
-  "tray.running": ["运行中", "Running"],
-  "tray.web": ["Web 控制台", "Web console"],
-  "tray.web_idle": ["等待启动", "Starting"],
-  "tray.daemon_idle": ["待命", "Idle"],
-  "tray.sync_all": ["立即同步全部渠道", "Sync all channels now"],
+  "tray.tip_waiting": ["{n} 件事等你处理", "{n} waiting for you"],
+  "tray.tip_alerts": ["{n} 处需要修复", "{n} to repair"],
+  "tray.group_alerts": ["需要修复", "Needs repair"],
+  "tray.group_waiting": ["等你处理", "Waiting for you"],
+  "tray.group_running": ["Zeno 处理中", "Zeno is working"],
+  "tray.group_due": ["今天到期", "Due today"],
+  "tray.nothing": ["现在没有需要你处理的事", "Nothing needs you right now"],
+  "tray.not_ready": ["后台服务还没有就绪", "The background service is not ready"],
+  "tray.kind_permission": ["需要授权：", "Allow: "],
+  "tray.kind_plan": ["批准方案：", "Approve plan: "],
+  "tray.kind_question": ["等你回答：", "Answer: "],
+  "tray.kind_failed": ["失败：", "Failed: "],
+  "tray.overdue": ["已逾期", "Overdue"],
+  "tray.just_now": ["刚刚", "just now"],
+  "tray.minutes_ago": ["{n} 分钟前", "{n} min ago"],
+  "tray.hours_ago": ["{n} 小时前", "{n} h ago"],
+  "tray.days_ago": ["{n} 天前", "{n} d ago"],
+  "tray.more_rows": ["还有 {n} 条…", "{n} more…"],
+  "tray.open": ["打开 Zeno", "Open Zeno"],
+  "tray.quick_add": ["快速记一条待办…", "New to-do…"],
+  "tray.more": ["更多", "More"],
+  "tray.sync_triage": ["立即同步并分拣", "Sync and triage now"],
   "tray.sync_title": ["Zeno 同步", "Zeno sync"],
-  "tray.sync_failed": ["触发全量同步失败，请确认 Web 服务已就绪。", "Could not start a full sync; make sure the web service is running."],
-  "tray.prescreen": ["立即分拣新消息", "Triage new messages now"],
-  "tray.reminders": ["立即检查到期提醒", "Check due reminders now"],
-  "tray.restart_feishu": ["重启飞书实时事件流", "Restart Feishu event stream"],
-  "tray.launch_at_login": ["开机自启动", "Launch at login"],
-  "tray.release_on_hide": ["隐藏后自动释放窗口内存", "Free window memory when hidden"],
+  "tray.sync_failed": ["没能开始同步，请确认后台服务已就绪。", "Could not sync; make sure the background service is running."],
   "tray.open_logs": ["打开日志目录", "Open logs folder"],
-  "tray.open_workspace": ["打开数据目录", "Reveal data folder"],
   "tray.data_folder": ["数据目录…", "Data folder…"],
   "tray.check_updates": ["检查更新…", "Check for updates…"],
   "tray.update_available": ["发现新版本 v{version}…", "Update available: v{version}…"],
@@ -108,7 +125,7 @@ const DICT = {
   "loading.title": ["正在启动 Zeno 控制台…", "Starting Zeno console…"],
   "loading.subtitle": ["等待本地服务就绪 (127.0.0.1:{port})", "Waiting for the local service (127.0.0.1:{port})"],
   "loading.timeout_title": ["Zeno 本地服务启动超时", "Zeno local service did not start in time"],
-  "loading.timeout_body": ["请从菜单栏/托盘打开日志目录检查 state/launchd-web.err.log，然后重新加载。", "Open the logs folder from the menu bar / tray, check state/launchd-web.err.log, then reload."],
+  "loading.timeout_body": ["请从菜单栏/托盘的「更多」打开日志目录检查 state/launchd-web.err.log，然后重新加载。", "Open the logs folder from the menu bar / tray (More), check state/launchd-web.err.log, then reload."],
   "notify.test_title": ["Zeno 桌面端", "Zeno desktop"],
   "notify.test_body": ["原生通知连接正常，点击通知可唤起控制台。", "Native notifications work. Click to open the console."],
   "notify.test_subtitle": ["通知测试", "Notification test"],
@@ -125,7 +142,7 @@ const DICT = {
   "workspace.invalid_body": ["所选目录缺少 backend/Cargo.toml：\n{path}", "The selected folder has no backend/Cargo.toml:\n{path}"],
   "dataroot.first_title": ["选择 Zeno 数据目录", "Choose where Zeno keeps your data"],
   "dataroot.first_message": ["Zeno 会把配置、待办、记忆和运行状态保存在一个数据目录中（与程序代码分开）。", "Zeno stores your config, todos, memory and runtime state in a data folder, separate from the app code."],
-  "dataroot.first_detail": ["默认位置：{path}\n之后可在菜单栏/托盘「数据目录…」中更改。", "Default: {path}\nYou can change it later from the menu bar / tray (Data folder…)."],
+  "dataroot.first_detail": ["默认位置：{path}\n之后可在菜单栏/托盘「更多 → 数据目录…」中更改。", "Default: {path}\nYou can change it later from the menu bar / tray (More → Data folder…)."],
   "dataroot.use_default": ["使用 {path}", "Use {path}"],
   "dataroot.choose": ["选择文件夹…", "Choose folder…"],
   "dataroot.cancel": ["取消", "Cancel"],

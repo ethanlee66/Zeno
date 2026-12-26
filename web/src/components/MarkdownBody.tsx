@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, memo, useMemo } from "react";
 import { AlertTriangle, Check, CheckCircle2, XCircle } from "lucide-react";
 import { renderInlineRich, stripMarkdownToPlain } from "../utils/richText";
 
@@ -213,7 +213,7 @@ function columnSizing(headers: string[], rows: string[][]): Array<{ thInner: str
   });
 }
 
-export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0, plain = false, compact = false }: MarkdownBodyProps) {
+function parseMarkdownBlocks(markdown: string): Block[] {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const blocks: Block[] = [];
   for (let i = 0; i < lines.length; ) {
@@ -253,59 +253,127 @@ export function MarkdownBody({ markdown, onMessageId, className = "", depth = 0,
     for (i++; i < lines.length && !isBlockStart(lines, i); i++) para.push(lines[i].trim());
     blocks.push({ type: "p", text: para.join("\n") });
   }
+  return blocks;
+}
+
+function sameListItems(a: ListItem[], b: ListItem[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (x.text !== y.text || x.checked !== y.checked || x.status !== y.status) return false;
+    const xc = x.children, yc = y.children;
+    if (Boolean(xc) !== Boolean(yc)) return false;
+    if (xc && yc) {
+      if (xc.length !== yc.length) return false;
+      for (let j = 0; j < xc.length; j++) if (!sameBlock(xc[j], yc[j])) return false;
+    }
+  }
+  return true;
+}
+
+function sameBlock(a: Block, b: Block): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case "hr": return true;
+    case "p":
+    case "blockquote": return a.text === (b as typeof a).text;
+    case "code": return a.lang === (b as typeof a).lang && a.text === (b as typeof a).text;
+    case "heading": return a.level === (b as typeof a).level && a.text === (b as typeof a).text;
+    case "ul":
+    case "ol": {
+      const bb = b as ListBlock;
+      return a.start === bb.start && sameListItems(a.items, bb.items);
+    }
+    case "table": {
+      const bb = b as Extract<Block, { type: "table" }>;
+      if (a.headers.length !== bb.headers.length || a.rows.length !== bb.rows.length) return false;
+      for (let c = 0; c < a.headers.length; c++) {
+        if (a.headers[c] !== bb.headers[c] || a.aligns[c] !== bb.aligns[c]) return false;
+      }
+      for (let r = 0; r < a.rows.length; r++) {
+        const ar = a.rows[r], br = bb.rows[r];
+        if (ar.length !== br.length) return false;
+        for (let c = 0; c < ar.length; c++) if (ar[c] !== br[c]) return false;
+      }
+      return true;
+    }
+  }
+}
+
+interface MarkdownBlockProps {
+  block: Block;
+  onMessageId?: (id: string) => void;
+  depth: number;
+  plain: boolean;
+  compact: boolean;
+}
+
+const MarkdownBlock = memo(function MarkdownBlock({ block: b, onMessageId, depth, plain, compact }: MarkdownBlockProps) {
+  if (b.type === "code") return (
+    <pre className={`${plain ? "whitespace-pre-wrap break-words" : "overflow-x-auto"} rounded-lg bg-stone-900 px-3 py-2.5 font-mono text-xs leading-relaxed text-stone-100`}>
+      {b.lang && <div className="mb-1 text-2xs uppercase tracking-wider text-stone-400">{b.lang}</div>}
+      <code>{b.text}</code>
+    </pre>
+  );
+  if (b.type === "heading") return (
+    <div className={compact && b.level <= 3 ? "pt-1 text-sm font-semibold text-stone-900" : b.level <= 2 ? "pt-1.5 text-base font-semibold text-stone-900" : b.level === 3 ? "pt-1 text-sm font-semibold text-stone-900" : "pt-0.5 text-sm font-medium text-stone-800"}>
+      {renderInlineRich(b.text, onMessageId, 0, plain)}
+    </div>
+  );
+  if (b.type === "hr") return <hr className="my-3 h-px border-0 bg-stone-200/90" />;
+  if (b.type === "blockquote") return (
+    <blockquote className="rounded-r-md border-l-2 border-stone-300 bg-stone-50/70 py-1.5 pl-3 pr-2.5 text-stone-600">
+      {depth < 3 ? <MarkdownBody markdown={b.text} onMessageId={onMessageId} className="text-stone-600" depth={depth + 1} plain={plain} compact={compact} /> : <p className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>}
+    </blockquote>
+  );
+  if (b.type === "table") {
+    const cols = plain ? null : columnSizing(b.headers, b.rows);
+    return (
+      <div className={`${plain ? "overflow-hidden" : "overflow-x-auto overscroll-x-contain"} rounded-lg border border-stone-200/90 bg-white`}>
+        <table className="w-full border-collapse text-sm leading-[1.6]">
+          <thead className="border-b border-stone-200/90 bg-stone-50/90">
+            <tr>
+              {b.headers.map((hc, c) => (
+                <th key={c} className={`border-r border-stone-200/70 px-3 py-2 align-top font-semibold text-stone-800 last:border-r-0 ${alignCls(b.aligns[c])}`}>
+                  {cols ? <div className={cols[c].thInner}>{renderSplitRich(hc, BR_RE, onMessageId, true, plain)}</div> : renderSplitRich(hc, BR_RE, onMessageId, true, plain)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-200/70 bg-white">
+            {b.rows.map((row, r) => (
+              <tr key={r} className="hover:bg-stone-50/50">
+                {row.map((cell, c) => (
+                  <td key={c} className={`border-r border-stone-200/70 px-3 py-2 align-top text-stone-700 last:border-r-0 ${cols ? cols[c].td : "break-words"} ${alignCls(b.aligns[c])}`}>
+                    {renderSplitRich(cell, BR_RE, onMessageId, true, plain)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  if (b.type === "ul" || b.type === "ol") return renderListBlock(b, onMessageId, undefined, false, plain, compact);
+  return <p className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>;
+}, (prev, next) =>
+  prev.depth === next.depth &&
+  prev.plain === next.plain &&
+  prev.compact === next.compact &&
+  prev.onMessageId === next.onMessageId &&
+  sameBlock(prev.block, next.block)
+);
+
+export const MarkdownBody = memo(function MarkdownBody({ markdown, onMessageId, className = "", depth = 0, plain = false, compact = false }: MarkdownBodyProps) {
+  const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
 
   return (
     <div className={`min-w-0 space-y-2.5 text-sm leading-[1.7] text-stone-700 ${className}`}>
-      {blocks.map((b, idx) => {
-        if (b.type === "code") return (
-          <pre key={idx} className={`${plain ? "whitespace-pre-wrap break-words" : "overflow-x-auto"} rounded-lg bg-stone-900 px-3 py-2.5 font-mono text-xs leading-relaxed text-stone-100`}>
-            {b.lang && <div className="mb-1 text-2xs uppercase tracking-wider text-stone-400">{b.lang}</div>}
-            <code>{b.text}</code>
-          </pre>
-        );
-        if (b.type === "heading") return (
-          <div key={idx} className={compact && b.level <= 3 ? "pt-1 text-sm font-semibold text-stone-900" : b.level <= 2 ? "pt-1.5 text-base font-semibold text-stone-900" : b.level === 3 ? "pt-1 text-sm font-semibold text-stone-900" : "pt-0.5 text-sm font-medium text-stone-800"}>
-            {renderInlineRich(b.text, onMessageId, 0, plain)}
-          </div>
-        );
-        if (b.type === "hr") return <hr key={idx} className="my-3 h-px border-0 bg-stone-200/90" />;
-        if (b.type === "blockquote") return (
-          <blockquote key={idx} className="rounded-r-md border-l-2 border-stone-300 bg-stone-50/70 py-1.5 pl-3 pr-2.5 text-stone-600">
-            {depth < 3 ? <MarkdownBody markdown={b.text} onMessageId={onMessageId} className="text-stone-600" depth={depth + 1} plain={plain} compact={compact} /> : <p className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>}
-          </blockquote>
-        );
-        if (b.type === "table") {
-          const cols = plain ? null : columnSizing(b.headers, b.rows);
-          return (
-            <div key={idx} className={`${plain ? "overflow-hidden" : "overflow-x-auto overscroll-x-contain"} rounded-lg border border-stone-200/90 bg-white`}>
-              <table className="w-full border-collapse text-sm leading-[1.6]">
-                <thead className="border-b border-stone-200/90 bg-stone-50/90">
-                  <tr>
-                    {b.headers.map((hc, c) => (
-                      <th key={c} className={`border-r border-stone-200/70 px-3 py-2 align-top font-semibold text-stone-800 last:border-r-0 ${alignCls(b.aligns[c])}`}>
-                        {cols ? <div className={cols[c].thInner}>{renderSplitRich(hc, BR_RE, onMessageId, true, plain)}</div> : renderSplitRich(hc, BR_RE, onMessageId, true, plain)}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stone-200/70 bg-white">
-                  {b.rows.map((row, r) => (
-                    <tr key={r} className="hover:bg-stone-50/50">
-                      {row.map((cell, c) => (
-                        <td key={c} className={`border-r border-stone-200/70 px-3 py-2 align-top text-stone-700 last:border-r-0 ${cols ? cols[c].td : "break-words"} ${alignCls(b.aligns[c])}`}>
-                          {renderSplitRich(cell, BR_RE, onMessageId, true, plain)}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          );
-        }
-        if (b.type === "ul" || b.type === "ol") return renderListBlock(b, onMessageId, idx, false, plain, compact);
-        return <p key={idx} className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>;
-      })}
+      {blocks.map((b, idx) => (
+        <MarkdownBlock key={idx} block={b} onMessageId={onMessageId} depth={depth} plain={plain} compact={compact} />
+      ))}
     </div>
   );
-}
+});

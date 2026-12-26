@@ -1,11 +1,12 @@
 import type { Inbox } from "./hooks";
 import type { TodoStore } from "./logic/todoStore.ts";
 
-/** What is open above the list; the last entry is on screen.
- *  `seen`: the version the owner is looking at (`cardVersion` / `groupVersion`). */
+/** What is open above the list; the last entry is on screen. */
 export type Route =
-  | { kind: "card"; id: string; readOnly?: boolean; seen?: string }
-  | { kind: "group"; id: string; seen?: string }
+  /** A session. `readOnly`: from an old record in a chat. */
+  | { kind: "card"; id: string; readOnly?: boolean }
+  /** A topic that Zeno opened from a chat, or a to-do it handed work to. */
+  | { kind: "child"; id: string }
   | { kind: "permission"; id: string }
   /** `domain`: only for a topic that is not on the computer yet. */
   | { kind: "chat"; id: string; domain?: string }
@@ -30,7 +31,7 @@ export interface Desk {
   nav: Nav;
   canApprove: boolean;
   canSend: boolean;
-  /** Versions of cards whose long task text was opened (`cardVersion`), and tool approvals whose long input was. */
+  /** Tool approvals whose long input was opened. */
   opened: ReadonlySet<string>;
-  markOpened: (version: string) => void;
+  markOpened: (key: string) => void;
 }

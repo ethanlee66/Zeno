@@ -25,10 +25,7 @@ export interface LinkState {
 /** An attention event (design remote-access.md §6): what needs the owner, by type and id only. */
 export interface Attention {
   type:
-    | "session_proposal"
     | "session_finished"
-    | "task_group_done"
-    | "auto_waiting"
     | "reminder_due"
     | "chat_permission"
     /** Zeno answered in a chat; `refId` and `sessionId` are both the chat's session id. */
@@ -152,6 +149,15 @@ interface NativeLink {
   /** Whether these pages take the whole unfolded screen. */
   getSpread(page: SpreadPage): boolean;
   rememberSpread(page: SpreadPage, spread: boolean): void;
+  /** After how long away the app locks (`LockAfter`), null until the owner chose. */
+  getLockAfter(): string | null;
+  rememberLockAfter(after: string): void;
+  /** When the unlocked app was last left, null while it is locked. Outlives the app being closed. */
+  getHiddenAt(): number | null;
+  rememberHiddenAt(at: number | null): void;
+  /** To-do handoffs dismissed back to the regular list: stores only `domain:id -> taskId:finishedAt`, never content. */
+  getDismissedHandoffs(): Record<string, string>;
+  rememberDismissedHandoffs(entries: Record<string, string>): void;
   haptic(kind: Haptic): void;
   /** Reports the phone's back gesture as `back` events while it is on. The press itself still arrives as usual. */
   followBack(on: boolean): void;

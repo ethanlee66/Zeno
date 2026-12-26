@@ -5,7 +5,7 @@
 //! Cards drafted before task sessions (`task_session_version == 0`) keep their baked prompt and the legacy shared
 //! scratch directory; everything here only applies to version ≥ 1.
 use crate::{
-    brain::{fast, providers},
+    brain::providers,
     chat_attachments,
     i18n::{self, Locale},
     prompts,
@@ -50,8 +50,7 @@ pub const INPUT_CHAT: &str = "chat_attachment";
 pub const INPUT_LOCAL: &str = "local_file";
 /// A collected attachment of a source message (`state/attachments/<card domain>/…`, design §11).
 pub const INPUT_SOURCE: &str = "source_attachment";
-/// An archived deliverable of another card of the same task group (`state/deliverables/<domain>/<proposal>/`,
-/// manifest entry `index`); only a group's review card may carry it (design §13.2 step 5).
+/// A file of another card of the same task group. Only on the review cards of old groups; never resolved any more.
 pub const INPUT_GROUP: &str = "group_deliverable";
 
 /// One input material of a card: an Ask Zeno upload (`session` + `id`), a file on the owner's machine (`path`) or
@@ -105,9 +104,6 @@ impl InputRef {
     pub fn same_source(&self, o: &InputRef) -> bool {
         if self.kind == INPUT_GROUP { return o.kind == INPUT_GROUP && self.group == o.group && self.proposal == o.proposal && self.index == o.index; }
         self.kind == o.kind && self.session == o.session && self.id == o.id && self.path == o.path && self.source_id == o.source_id && self.attachment_id == o.attachment_id
-    }
-    pub fn group_deliverable(group: &str, proposal: &str, index: usize) -> Self {
-        Self { kind: INPUT_GROUP.into(), group: group.trim().into(), proposal: proposal.trim().into(), index, ..Default::default() }
     }
     pub fn source_attachment(source_id: &str, attachment_id: &str) -> Self {
         Self { kind: INPUT_SOURCE.into(), source_id: source_id.trim().into(), attachment_id: attachment_id.trim().into(), ..Default::default() }
@@ -236,7 +232,6 @@ pub fn parse_inputs(v: &Value, allow_local: bool) -> Result<Vec<InputRef>> {
         let field = |k: &str| util::s(&it[k]).trim().to_string();
         let (session, id, path) = (field("session"), field("id"), field("path"));
         let (source_id, attachment_id) = (field("source_id"), field("attachment_id"));
-        let (group, proposal, index) = (field("group"), field("proposal"), it["index"].as_u64().unwrap_or(0) as usize);
         let kind = match field("kind").as_str() {
             "" if !source_id.is_empty() => INPUT_SOURCE.to_string(),
             "" if !path.is_empty() => INPUT_LOCAL.to_string(),
@@ -249,8 +244,6 @@ pub fn parse_inputs(v: &Value, allow_local: bool) -> Result<Vec<InputRef>> {
             INPUT_LOCAL if !path.is_empty() => Ok(InputRef { kind, path, ..Default::default() }),
             INPUT_SOURCE if crate::attachments::kind_of(&source_id).is_some() && crate::attachments::valid_attachment_id(&attachment_id) => Ok(InputRef::source_attachment(&source_id, &attachment_id)),
             INPUT_SOURCE => Err("来源附件缺少有效的 source_id / attachment_id".into()),
-            INPUT_GROUP if util::valid_store_id(&group) && crate::proposals::valid_proposal_id(&proposal) && index > 0 => Ok(InputRef::group_deliverable(&group, &proposal, index)),
-            INPUT_GROUP => Err("组内交付物缺少有效的 group / proposal / index".into()),
             INPUT_CHAT | INPUT_LOCAL => Err("输入材料缺少 session/id 或 path".into()),
             other => Err(format!("输入材料类型无效：{other}")),
         }
@@ -277,10 +270,11 @@ pub fn chat_refs(root: &Path, session: &str, wanted: &[String]) -> Result<Vec<In
 }
 
 fn resolve_chat(root: &Path, domain: &str, session: &str, id: &str) -> Result<(InputRef, PathBuf)> {
-    if !crate::chat::valid_session_id(session) || session == crate::chat::MAIN_SESSION_ID {
-        return Err("附件所属会话无效（主会话不属于单一域，不能带入）".into());
-    }
+    const NO_WORKSPACE: &str = "附件所在的话题不属于单一工作区，不能直接带入；请在子话题或待办的会话里上传";
+    if !crate::chat::valid_session_id(session) { return Err("附件所属会话无效".into()); }
+    if session == crate::chat::MAIN_SESSION_ID { return Err(NO_WORKSPACE.into()); }
     let sess = crate::chat::read_session(root, session)?.ok_or("附件所属会话不存在")?;
+    if sess.domain == "all" { return Err(NO_WORKSPACE.into()); }
     if sess.domain != domain { return Err("附件来自其他域的会话，已拦截串域".into()); }
     let att = chat_attachments::lookup(root, session, id).ok_or("附件不存在或已过期，请重新上传")?;
     if att.meta.size > INPUT_FILE_MAX_BYTES { return Err(format!("附件「{}」超过 20 MB 上限", att.meta.name)); }
@@ -319,41 +313,11 @@ fn resolve_source(root: &Path, domain: &str, r: &InputRef) -> Result<(InputRef, 
     }, path))
 }
 
-/// An archived deliverable of a child card of the same group (design §13.2 step 5; §14: the child may be of another
-/// domain of that group): the group is looked up from the taking card's domain, the card must be one of its children
-/// (its own `group_id` and the group file agree), executed, and the manifest entry stored. The file is read only from
-/// `state/deliverables/<child domain>/<proposal>/files/<index>`; the copy is checked against the manifest sha256.
-/// Inputs from another domain are marked `cross_domain` with their `source_domain`.
-fn resolve_group(root: &Path, domain: &str, r: &InputRef) -> Result<(InputRef, PathBuf)> {
-    let refused = || "组内交付物不存在或不属于本组".to_string();
-    let (order, child_domain) = crate::task_groups::child_of(root, domain, &r.group, &r.proposal).ok_or_else(refused)?;
-    let p = crate::proposals::read_proposal(root, &child_domain, &r.proposal)?.filter(|p| p.domain == child_domain && p.status == "executed").ok_or_else(refused)?;
-    if p.group_id.as_deref() != Some(r.group.as_str()) { return Err(refused()); }
-    let f = p.receipt.as_ref().and_then(|x| x.delivery.as_ref()).and_then(|d| d.files.iter().find(|f| f.index == r.index && f.stored)).cloned().ok_or_else(refused)?;
-    if f.size > INPUT_FILE_MAX_BYTES { return Err(format!("组内交付物「{}」超过 20 MB 上限", f.name)); }
-    let path = archive_dir(root, &child_domain, &r.proposal).join("files").join(r.index.to_string());
-    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) { return Err(refused()); }
-    let mut out = InputRef::group_deliverable(&r.group, &r.proposal, r.index);
-    out.name = format!("task{}-{}", order + 1, f.name.replace('/', "_"));
-    (out.size, out.attachment_id) = (f.size, f.sha256);
-    if child_domain != domain { (out.cross_domain, out.source_domain) = (true, child_domain); }
-    Ok((out, path))
-}
-
-/// Group deliverables may only be inputs of a card of that very group (`card_group`); everything else is refused.
-pub fn check_group_inputs(card_group: Option<&str>, refs: &[InputRef]) -> Result<()> {
-    match refs.iter().find(|r| r.kind == INPUT_GROUP && card_group.is_none_or(|g| g.is_empty() || g != r.group)) {
-        Some(_) => Err("组内交付物只能带入同一任务组的审查卡，已拦截".into()),
-        None => Ok(()),
-    }
-}
-
 fn source_of(root: &Path, domain: &str, r: &InputRef) -> Result<(InputRef, PathBuf)> {
     match r.kind.as_str() {
         INPUT_CHAT => resolve_chat(root, domain, &r.session, &r.id),
         INPUT_LOCAL => resolve_local(root, &r.path),
         INPUT_SOURCE => resolve_source(root, domain, r),
-        INPUT_GROUP => resolve_group(root, domain, r),
         other => Err(format!("输入材料类型无效：{other}")),
     }
 }
@@ -459,61 +423,6 @@ pub fn format_input_prompt_lines(names: &[String], ext_inputs_dir: Option<&Path>
     }).collect::<Vec<_>>().join("\n")
 }
 
-/// A WeChat file the collector could not find yet: WeChat downloads a received file only once the owner opens it,
-/// and such misses are retried (`attachments::collect_wechat`). Feishu / mail misses are final.
-pub fn is_wechat_miss(n: &AttachmentNote) -> bool {
-    n.status == NOTE_UNAVAILABLE && n.reason == crate::attachments::REASON_NOT_FOUND && n.source_kind == crate::attachments::KIND_WECHAT
-}
-
-/// `input` is the file `wanted` names: same name (case-insensitive), or with WeChat's ` (n)` / `(n)` clash suffix.
-fn same_file_name(input: &str, wanted: &str) -> bool {
-    let (a, b) = (input.trim().to_lowercase(), wanted.trim().to_lowercase());
-    if a == b { return true; }
-    let split = |n: &str| n.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map(|(s, e)| (s.to_string(), e.to_string())).unwrap_or((n.to_string(), String::new()));
-    let ((sa, ea), (sb, eb)) = (split(&a), split(&b));
-    if ea != eb { return false; }
-    let Some(rest) = sa.strip_prefix(sb.as_str()) else { return false };
-    rest.trim_start().strip_prefix('(').and_then(|r| r.strip_suffix(')')).is_some_and(|n| (1..=4).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit()))
-}
-
-/// What a card still waits for (design §15.4): WeChat misses not covered by an input of the same file name (any
-/// copy that arrived resolves the name), and unresolved ambiguous picks. File names, de-duplicated, in note order.
-pub fn waiting_files(inputs: &[InputRef], notes: &[AttachmentNote]) -> (Vec<String>, Vec<String>) {
-    let (mut open, mut picks): (Vec<String>, Vec<String>) = (vec![], vec![]);
-    for n in notes {
-        let list = if is_wechat_miss(n) && !inputs.iter().any(|i| same_file_name(&i.name, &n.name)) { &mut open }
-            else if n.status == NOTE_PENDING { &mut picks } else { continue };
-        if !list.contains(&n.name) { list.push(n.name.clone()); }
-    }
-    (open, picks)
-}
-
-/// Merges a re-collection of a card's WeChat misses into its inputs and notes (reminders tick, design §15.4). Only
-/// sources with a [`is_wechat_miss`] note are re-referenced (`fetch`; a failed fetch keeps the old notes); their
-/// misses are replaced by what is offered now: newly stored files become inputs within the card's caps, a pending
-/// pick is never recreated for a source that already has an input or the same note (the owner resolved it), and
-/// misses covered by an input of the same file name are dropped. Returns whether anything changed.
-pub fn merge_refreshed(
-    root: &Path, inputs: &mut Vec<InputRef>, notes: &mut Vec<AttachmentNote>, fetch: impl Fn(&str) -> Result<crate::attachments::SourceAttachments>,
-) -> bool {
-    let mut sources: Vec<String> = vec![];
-    for n in notes.iter().filter(|n| is_wechat_miss(n)) { if !sources.contains(&n.source_id) { sources.push(n.source_id.clone()); } }
-    sources.retain(|s| fetch(s).is_ok());
-    if sources.is_empty() { return false; }
-    let before = (inputs.clone(), notes.clone());
-    notes.retain(|n| !(is_wechat_miss(n) && sources.contains(&n.source_id)));
-    let (more, fresh) = source_attachment_inputs(root, &sources, inputs, &fetch);
-    inputs.extend(more);
-    for n in fresh {
-        let resolved = n.status == NOTE_PENDING && inputs.iter().any(|i| i.kind == INPUT_SOURCE && i.source_id == n.source_id);
-        if resolved || notes.iter().any(|x| x.key == n.key) { continue; }
-        notes.push(n);
-    }
-    let covered: Vec<String> = notes.iter().filter(|n| is_wechat_miss(n) && inputs.iter().any(|i| same_file_name(&i.name, &n.name))).map(|n| n.key.clone()).collect();
-    notes.retain(|n| !covered.contains(&n.key));
-    (inputs.clone(), notes.clone()) != before
-}
-
 fn is_unsafe_name_char(c: char) -> bool {
     c.is_control() || matches!(c, '/' | '\\' | ':' | '`' | '"' | '*' | '?' | '<' | '>' | '|' | '\u{0085}' | '\u{2028}' | '\u{2029}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
@@ -592,7 +501,7 @@ pub fn prepare_inputs_dir(root: &Path, domain: &str, inputs_dir: &Path, refs: &[
         let (_, src) = source_of(root, domain, r)?;
         let dest = inputs_dir.join(&name);
         let (n, sha) = copy_regular(&src, &dest, INPUT_FILE_MAX_BYTES.min(cap - total), true)?;
-        if (r.kind == INPUT_SOURCE || r.kind == INPUT_GROUP) && sha != r.attachment_id {
+        if r.kind == INPUT_SOURCE && sha != r.attachment_id {
             let _ = fs::remove_file(&dest);
             return Err(format!("来源附件「{}」内容与记录不一致，已拒绝", r.name));
         }
@@ -637,7 +546,7 @@ pub fn append_inputs_to_dir(
         let (_, src) = source_of(root, domain, r)?;
         let dest = inputs_dir.join(&all_names[idx]);
         let (_, sha) = copy_regular(&src, &dest, INPUT_FILE_MAX_BYTES, true)?;
-        if (r.kind == INPUT_SOURCE || r.kind == INPUT_GROUP) && sha != r.attachment_id {
+        if r.kind == INPUT_SOURCE && sha != r.attachment_id {
             let _ = fs::remove_file(&dest);
             return Err(format!("来源附件「{}」内容与记录不一致，已拒绝", r.name));
         }
@@ -665,9 +574,10 @@ pub fn unredact_ade_lead(loc: Locale, domain: &str, todo_id: Option<&str>, store
     let (Some(tid), Some(raw)) = (todo_id, raw_owner) else { return stored.to_string(); };
     let red = providers::redact_secrets(raw);
     if raw == red { return stored.to_string(); }
-    let red_lead = prompts::tr(loc, "session.ade.lead", &[("domain", domain), ("todo_id", tid), ("instruction", &red)]);
-    let raw_lead = prompts::tr(loc, "session.ade.lead", &[("domain", domain), ("todo_id", tid), ("instruction", raw)]);
-    stored.strip_prefix(&red_lead).map(|rest| format!("{raw_lead}{rest}")).unwrap_or_else(|| stored.to_string())
+    ["session.ade.lead", "session.ade.lead_dispatch"].into_iter().find_map(|key| {
+        let lead = |text: &str| prompts::tr(loc, key, &[("domain", domain), ("todo_id", tid), ("instruction", text)]);
+        stored.strip_prefix(&lead(&red)).map(|rest| format!("{}{rest}", lead(raw)))
+    }).unwrap_or_else(|| stored.to_string())
 }
 
 /// The stored, owner-visible part of every card's prompt: `[任务]` (trusted task text) + `[背景材料]` (one
@@ -715,14 +625,6 @@ pub fn agreements_section(loc: Locale, lines: &str) -> String {
     prompts::tr(loc, "session.agreements", &[("lines", lines.trim())])
 }
 
-/// Sections appended at send time after the stored body: acceptance checklist, workspace contract (session
-/// directory only), the hard rules for the workspace kind and the closing self-check (Zeno no longer runs an
-/// independent AI review, so the session checks its own work). `checks`: the repository's check commands named in
-/// the code self-check (computed at approval, `verify::policy::check_commands`; empty ⇒ no list).
-pub fn closing_sections(loc: Locale, kind: &str, acceptance: &[String], inputs: &[InputRef], checks: &[String]) -> String {
-    closing_sections_with_inputs(loc, kind, acceptance, inputs, checks, None)
-}
-
 /// Lightweight conversational closing sections for inline Todo ADE turns running without a pre-allocated git repository
 /// (`workspace_kind == "session_dir"` and no formal acceptance checklist): skips `DELIVERY.md` ceremony while
 /// listing domain repositories for direct code reading and on-demand `zeno_prepare_worktree` branch editing.
@@ -744,7 +646,8 @@ pub fn ade_chat_closing_sections_with_repos(
         .filter(|r| r.exists)
         .map(|r| {
             let key = if r.is_direct_edit() { "session.ade_chat.repo_direct" } else { "session.ade_chat.repo_wt" };
-            prompts::tr(loc, key, &[("name", &r.name), ("path", &r.path), ("domain", domain)])
+            let about = if r.about.is_empty() { String::new() } else { format!(" · {}", r.about) };
+            prompts::tr(loc, key, &[("name", &r.name), ("about", &about), ("path", &r.path), ("domain", domain)])
         })
         .collect();
     if !repo_lines.is_empty() {
@@ -758,10 +661,14 @@ pub fn ade_chat_closing_sections_with_repos(
     out
 }
 
-/// [`closing_sections`]; `ext_inputs_dir`: the `inputs/` directory when it is not in the session's cwd — a code
-/// session's sidecar, or that of a session-directory card running in a folder of the owner (its parent is then the
-/// card's own directory, where the deliverables go).
-pub fn closing_sections_with_inputs(
+/// Sections appended at send time after the stored body: acceptance checklist, workspace contract (session
+/// directory only), the hard rules for the workspace kind and the closing self-check (Zeno no longer runs an
+/// independent AI review, so the session checks its own work). `checks`: the repository's check commands named in
+/// the code self-check (computed at approval, `verify::policy::check_commands`; empty ⇒ no list).
+/// `ext_inputs_dir`: the `inputs/` directory when it is not in the session's cwd — a code session's sidecar, or that of
+/// a session-directory card running in a folder of the owner (its parent is then the card's own directory, where the
+/// deliverables go).
+pub fn closing_sections(
     loc: Locale,
     kind: &str,
     acceptance: &[String],
@@ -800,32 +707,6 @@ pub fn closing_sections_with_inputs(
     }
     out.push_str(prompts::text(loc, "session.handoff"));
     out
-}
-
-/// Console draft: one fast-brain call proposing 3–7 checklist items. Any failure (not configured, no key, HTTP,
-/// unparsable) yields an empty list; tests without a configured fast brain never reach the network.
-pub fn suggest_acceptance(root: &Path, domain: &str, title: &str, details: &[String]) -> Vec<String> {
-    let Ok((_, cfg)) = crate::brain::load(root, &util::read_json(&root.join("config/events.json"))) else { return vec![] };
-    if !cfg.fast_brain.enabled || !fast::has_api_key(root, &cfg.fast_brain) { return vec![]; }
-    let loc = crate::runtime::locale(root);
-    let mut lines = vec![untrusted::line(title, 160)];
-    lines.extend(details.iter().take(8).map(|d| untrusted::line(d, 200)));
-    let user = prompts::tr(loc, "session.acceptance.suggest.user", &[("block", &untrusted::block(prompts::text(loc, "session.untrusted_notice"), &lines))]);
-    let Ok(resp) = fast::complete_chat(root, &cfg.fast_brain, prompts::text(loc, "session.acceptance.suggest.system"), &[fast::ChatTurnMessage::user(user)], &[]) else { return vec![] };
-    crate::usage::record(root, crate::usage::UsageRow {
-        kind: "session_acceptance", domain, session: None, event_id: None, engine: "fast_brain",
-        provider: &cfg.fast_brain.provider, model: &resp.model, ok: true, duration_seconds: None, usage: &resp.usage,
-    });
-    parse_suggested(&resp.text)
-}
-
-fn parse_suggested(raw: &str) -> Vec<String> {
-    let t = raw.trim();
-    if let (Some(a), Some(b)) = (t.find('['), t.rfind(']')) && a < b && let Ok(v) = serde_json::from_str::<Value>(&t[a..=b]) && v.is_array() {
-        return clean_acceptance(&v);
-    }
-    let items: Vec<String> = t.lines().filter(|l| { let x = l.trim_start(); x.starts_with('-') || x.starts_with('*') || x.chars().next().is_some_and(|c| c.is_ascii_digit()) }).map(str::to_string).collect();
-    clean_acceptance_list(&items)
 }
 
 // ---------------------------------------------------------------------------
@@ -871,22 +752,9 @@ pub fn read_delivery_md(dir: &Path) -> Option<String> {
 /// followed, ≤ 50 files and `max_delivery_mb` in total; the rest is listed, not copied). Re-running replaces the
 /// previous archive. Returns the manifest and the redacted `DELIVERY.md`.
 pub fn archive(root: &Path, domain: &str, proposal_id: &str, session_dir: &Path) -> (TaskDelivery, Option<String>) {
-    archive_round(root, domain, proposal_id, session_dir, 0)
-}
-
-/// [`archive`] for manifest version `round`. A re-archive (round ≥ 1, after a rework round) replaces the stored
-/// files and keeps the previous manifest as `manifest.r<previous round>.json`; round 0 starts from scratch.
-pub fn archive_round(root: &Path, domain: &str, proposal_id: &str, session_dir: &Path, round: u32) -> (TaskDelivery, Option<String>) {
     let cap = limits(root).delivery_bytes();
     let dest = archive_dir(root, domain, proposal_id);
-    if round == 0 { let _ = fs::remove_dir_all(&dest); } else {
-        let prev = util::read_json(&dest.join("manifest.json"));
-        if prev.as_object().is_some_and(|o| !o.is_empty()) {
-            let n = prev["delivery"]["round"].as_u64().unwrap_or(0);
-            let _ = fs::rename(dest.join("manifest.json"), dest.join(format!("manifest.r{n}.json")));
-        }
-        let _ = fs::remove_dir_all(dest.join("files"));
-    }
+    let _ = fs::remove_dir_all(&dest);
     let md = read_delivery_md(session_dir);
     let (mut found, mut ignored) = (vec![], 0usize);
     let deliverables = session_dir.join(DELIVERABLES_DIR);
@@ -896,7 +764,7 @@ pub fn archive_round(root: &Path, domain: &str, proposal_id: &str, session_dir: 
         Err(_) => {}
     }
     let files_dir = dest.join("files");
-    let mut out = TaskDelivery { delivery_md: md.is_some(), ignored, archived_at: util::iso_now(), round, ..Default::default() };
+    let mut out = TaskDelivery { delivery_md: md.is_some(), ignored, archived_at: util::iso_now(), ..Default::default() };
     for (i, (rel, path, size)) in found.into_iter().enumerate() {
         let mut f = DeliveryFile { index: i + 1, name: rel, size, ..Default::default() };
         if i < MAX_DELIVERY_FILES && out.stored_bytes + size <= cap && fs::create_dir_all(&files_dir).is_ok() {

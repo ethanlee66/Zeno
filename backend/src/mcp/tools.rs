@@ -1,3 +1,4 @@
+use crate::dispatch::tools as dispatch_tools;
 use crate::{
     actions, api::{Api, choice}, domain_map,
     events::{array, date, message_domain, object},
@@ -119,8 +120,10 @@ struct CallScope { fence: Option<Fence>, focus: Option<String> }
 fn call_scope(api: &Api) -> std::result::Result<CallScope, String> {
     if let Some(b) = run_bound_domain(api)? { return Ok(CallScope { fence: Some(Fence::Run(b)), focus: None }); }
     let session = api.mcp_actor.session.trim();
-    let focus = (!session.is_empty()).then(|| crate::evidence::chat_session_meta(&api.root, session)).flatten()
-        .map(|m| m.domain).filter(|d| !d.is_empty() && d != "all").and_then(|d| api.todos.lookup(&d).ok().flatten());
+    let meta = (!session.is_empty()).then(|| crate::evidence::chat_session_meta(&api.root, session)).flatten();
+    // Without its workspace a strict topic would lose its fence.
+    if meta.as_ref().is_some_and(|m| m.domain == "?") { return Err("无法确定本对话所属的工作区，已拒绝（严禁串域）".into()); }
+    let focus = meta.map(|m| m.domain).filter(|d| !d.is_empty() && d != "all").and_then(|d| api.todos.lookup(&d).ok().flatten());
     // Background runs keep their own binding rules (an `all`-bound run is not fenced by a session focus).
     let strict = !is_background_run(api) && focus.as_deref().is_some_and(|f| api.todos.registry().is_ok_and(|reg| reg.is_strict(f)));
     Ok(CallScope { fence: if strict { focus.clone().map(Fence::Topic) } else { None }, focus })
@@ -210,11 +213,6 @@ fn guard_active_session(api: &Api, domain: &str, todo_id: &str) -> Option<Value>
     let detail = if sid.is_empty() { st } else { format!("{sid}，状态 {st}") };
     Some(error(format!("该待办关联的任务会话（{detail}）仍在处理中，禁止自动标记已完成")))
 }
-fn expire_auto_proposals(api: &Api, domain: &str, todo_id: &str) {
-    if !todo_id.is_empty() {
-        let _ = crate::proposals::expire_pending_auto_proposals_for_todo(&api.root, domain, todo_id, "关联待办已闭环，自动起草卡片已自动关闭");
-    }
-}
 fn propose_reply<T: serde::Serialize>(res: Result<(T, bool)>, msg: &str) -> Value {
     match res {
         Ok((prop, dup)) => json!({"ok": true, "already_exists": dup, "proposal": prop, "message": msg}),
@@ -227,9 +225,6 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
     let name: &str = &canonical;
     let actor = if api.mcp_actor.is_chat() { "chat" } else { "mcp_agent" };
     if super::schema::CHAT_HIDDEN_TOOLS.contains(&name) && is_chat_run(api) {
-        if name == "zeno_propose_task_session" {
-            return Ok(error(format!("{name} 仅供巡检 / 后台运行使用，Ask Zeno 对话不可调用：对话中请在回答末尾附 zeno_session_proposal 代码块生成任务卡片")));
-        }
         return Ok(error(format!("{name} 仅供巡检 / 后台运行使用，Ask Zeno 对话不可调用（采集与渠道状态由巡检负责）")));
     }
     if name == "zeno_propose_memory" && is_background_run(api) && !is_workbench_run(api) {
@@ -282,12 +277,16 @@ pub fn call(api: &mut Api, name: &str, args: &Value) -> Result<Value> {
             Ok(json!({"ok": true, "only": r["only"], "last_sync_at": d["last_sync_at"], "duration_seconds": d["duration_seconds"], "daily_increments": d["daily_increments"], "sources": d["sources"]}))
         }
         "permission_prompt" => Ok(permission_prompt(api, args)),
-        "zeno_spawn_agent" => Ok(spawn_agent(api, args)),
-        "zeno_propose_task_session" => crate::proposals::propose_auto_session(&api.root, api.mcp_binding.resolve().as_ref(), crate::proposals::AutoProposeInput {
-            // Omitted = the run's bound domain; the binding checks below are unchanged.
-            domain: match s(&args["domain"]) { d if d.trim().is_empty() => bound_domain(api).ok().flatten().unwrap_or_default(), d => d }, todo_id: s(&args["todo_id"]), repo: s(&args["repo"]),
-            summary: s(&args["summary"]), reason: s(&args["reason"]), source_ids: str_vec(args, "source_ids"), run_token: s(&args["run_token"]),
-            acceptance: crate::task_session::clean_acceptance(&args["acceptance"]),
+        dispatch_tools::DISPATCH => Ok(send_dispatch(api, args)),
+        dispatch_tools::OVERVIEW | dispatch_tools::READ_SESSION if !is_chat_run(api) => Ok(error(format!("{name} 仅限 Ask Zeno 对话调用"))),
+        // What may be read is what may be dispatched to: a strict topic's workspace, or the one a topic is focused on.
+        dispatch_tools::OVERVIEW => Ok(match call_scope(api) {
+            Err(e) => error(e),
+            Ok(sc) => dispatch_tools::overview(&api.root, api.mcp_actor.session.trim(), sc.fence.as_ref().map(Fence::domain).or(sc.focus.as_deref())),
+        }),
+        dispatch_tools::READ_SESSION => Ok(match call_scope(api) {
+            Err(e) => error(e),
+            Ok(sc) => dispatch_tools::read_session(&api.root, args, |d| fence_refusal(sc.fence.as_ref(), d).map(|v| s(&v["error"]))),
         }),
         "zeno_propose_memory" => {
             // An Ask Zeno chat run identifies its session (claude: --chat-session; agy: ZENO_CHAT_SESSION in the env its
@@ -406,6 +405,7 @@ fn chat_topic(api: &Api, session_id: &str) -> Option<(String, Option<crate::chat
     } else {
         session_id.strip_prefix("chat-").map(str::trim).filter(|s| !s.is_empty())?.to_string()
     };
+    // Unreadable: `chat_session_meta` then gives the in-flight turn's workspace, or `?`, which allows none.
     let stored = crate::chat::read_session(&api.root, &sid).ok().flatten();
     let focus = stored.as_ref().map(|s| s.domain.trim().to_string()).filter(|d| !d.is_empty() && d != "all")
         .or_else(|| crate::evidence::chat_session_meta(&api.root, &sid).map(|m| m.domain))
@@ -437,7 +437,7 @@ fn prepare_worktree(api: &Api, args: &Value) -> Result<Value> {
     let repo_hint = s(&args["repo"]);
     // Ask Zeno topic (never a run-bound background session): design lightweight-workspaces §3.3 出口二.
     let topic = if api.mcp_binding.resolve().is_none() { chat_topic(api, session_id) } else { None };
-    let existing_meta_guard = crate::runners::managed_cli::read_meta(&api.root, session_id).ok().flatten();
+    let existing_meta_guard = match crate::runners::managed_cli::read_meta(&api.root, session_id) { Ok(m) => m, Err(e) => return Ok(error(e)) };
     // Workspace the topic is already bound to: its focus, else its meta's domain, else the strict owner of any repo a
     // worktree was attached for. Only an overview topic with none of them may auto-bind.
     let mut topic_bound: Option<String> = None;
@@ -564,7 +564,7 @@ fn prepare_worktree(api: &Api, args: &Value) -> Result<Value> {
         })));
     }
 
-    let existing_meta = crate::runners::managed_cli::read_meta(&api.root, session_id).ok().flatten();
+    let existing_meta = match crate::runners::managed_cli::read_meta(&api.root, session_id) { Ok(m) => m, Err(e) => return Ok(error(e)) };
     if let Some(meta) = existing_meta.as_ref()
         && let Some(existing_wt) = meta.worktree_for_repo(&repo.path)
     {
@@ -804,7 +804,6 @@ fn update_todo(api: &Api, domain: &str, args: &Value) -> Result<Value> {
     if changes["done"] == true { if let Some(e) = guard_active_session(api, domain, id.trim()) { return Ok(e); } }
     let res = api.todos.update(domain, id.trim(), &changes)?;
     if res["ok"] != true { return Ok(res); }
-    if res["todo"]["done"] == true { expire_auto_proposals(api, domain, id.trim()); }
     Ok(json!({"ok": true, "domain": domain, "todo": todo_public(&res["todo"]), "version": res["version"]}))
 }
 
@@ -832,7 +831,6 @@ fn complete_todo(api: &Api, domain: &str, args: &Value) -> Result<Value> {
         api.todos.complete_match_with(domain, s(&args["match_text"]).trim(), (line > 0).then_some(line), &changes)?
     };
     if res["ok"] != true { return Ok(res); }
-    expire_auto_proposals(api, domain, &s(&res["todo"]["id"]));
     Ok(json!({
         "ok": true, "domain": domain, "id": res["todo"]["id"], "line": res["todo"]["line"],
         "section": res["todo"]["section"], "section_key": res["todo"]["section_key"],
@@ -866,22 +864,19 @@ fn permission_prompt(api: &Api, args: &Value) -> Value {
     }
 }
 
-/// `zeno_spawn_agent`: forwards the task to the console server with this turn's registry nonce; the server resolves
-/// session, run, domain and todo from its registry (never from here) and answers `{proposal_id, state, reason?}`.
-fn spawn_agent(api: &Api, args: &Value) -> Value {
-    let refused = |reason: &str| json!({"ok": false, "proposal_id": null, "state": "refused", "reason": reason});
+/// `zeno_dispatch`: hands the items to the console server with this turn's nonce; session, run and workspace come from
+/// the server's registry, never from here.
+fn send_dispatch(api: &Api, args: &Value) -> Value {
     let a = &api.mcp_actor;
-    if !is_chat_run(api) || !a.can_spawn() { return refused(&crate::i18n::t(&api.root, "spawn.refused.unknown_run", &[])); }
-    let mut body = json!({"nonce": a.spawn_nonce});
-    for k in ["title", "prompt", "acceptance", "repo", "context", "attachments"] {
-        if let Some(v) = args.get(k).filter(|v| !v.is_null()) { body[k] = v.clone(); }
-    }
+    if !a.can_dispatch() || !is_chat_run(api) { return dispatch_tools::answer(Err(("unknown_run", crate::i18n::t(&api.root, "dispatch.refused.unknown_run", &[])))); }
+    let body = json!({"nonce": a.dispatch_nonce, "items": args["items"]});
     let ans = reqwest::blocking::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(60)).build()
-        .and_then(|c| c.post(&a.spawn_url).json(&body).send()).and_then(|r| r.json::<Value>());
+        .and_then(|c| c.post(&a.dispatch_url).json(&body).send()).and_then(|r| r.json::<Value>());
     match ans {
-        Ok(v) if v["state"].is_string() => v,
-        Ok(v) => refused(&s(&v["error"])),
-        Err(_) => refused(&crate::i18n::t(&api.root, "spawn.refused.queue", &[("error", "console unreachable")])),
+        Ok(v) if v["results"].is_array() => dispatch_tools::answer(Ok(v["results"].as_array().cloned().unwrap_or_default())),
+        Ok(v) => json!({"ok": false, "code": v["code"], "error": v["error"]}),
+        // The items may have been accepted: sending them again would do the work twice.
+        Err(_) => error(crate::i18n::t(&api.root, "dispatch.unreachable", &[])),
     }
 }
 

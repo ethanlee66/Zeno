@@ -378,6 +378,7 @@
   --color-ai-ink: var(--ai-ink);
   --color-live-ink: var(--live-ink);
   --color-live-tint: var(--live-tint);
+  --color-danger-ink: var(--danger-ink);
 
   --shadow-sidebar: var(--shadow-sidebar);
   --shadow-float-card: var(--shadow-float-card);

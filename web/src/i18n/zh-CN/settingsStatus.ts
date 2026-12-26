@@ -101,7 +101,7 @@ const status = {
   launchAtLogin: "开机自启动",
   releaseOnHide: "关闭窗口后释放渲染内存",
   dataFolder: "数据目录",
-  dataFolderHint: "可在菜单栏/托盘「数据目录…」中更改",
+  dataFolderHint: "可在菜单栏/托盘「更多 → 数据目录…」中更改",
   testNotification: "测试原生通知",
   logFilterPlaceholder: "搜索关键词…",
   logFilterAria: "过滤运行日志",

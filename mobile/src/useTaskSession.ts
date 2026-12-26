@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
 import native from "../modules/zeno-link/src/ZenoLink";
 import { talkWire } from "./api";
+import { useReachable, useReplyPick } from "./hooks";
+import type { Picked } from "./logic/engine.ts";
 import type { Card } from "./logic/model.ts";
 import { newerCard } from "./logic/session.ts";
 import { Talk, type SeenTalk, type TalkState, type Unanswered } from "./logic/talk.ts";
-import type { Desk, Route } from "./nav";
+import type { Desk } from "./nav";
 
 /** What was typed and not sent yet, by task. Kept while the app runs. */
 const drafts = new Map<string, string>();
@@ -19,31 +20,22 @@ function unansweredOf(id: string): Unanswered {
   return known;
 }
 
-/** The app is in front and the computer can be reached. */
-function useReachable(): boolean {
-  const [front, setFront] = useState(AppState.currentState === "active");
-  const [online, setOnline] = useState(() => native.getState().connection === "online");
-  useEffect(() => {
-    const subs = [
-      AppState.addEventListener("change", (s) => setFront(s === "active")),
-      native.addListener("state", (s) => setOnline(s.connection === "online")),
-    ];
-    setOnline(native.getState().connection === "online");
-    return () => subs.forEach((s) => s.remove());
-  }, []);
-  return front && online;
-}
-
 export interface TaskSession {
   state: TalkState;
   /** The newest version of the card. */
   card: Card;
+  /** The next message goes on in this session; otherwise the to-do starts anew. */
+  goesOn: boolean;
   running: boolean;
   text: string;
   setText: (text: string) => void;
+  /** An answer picked on a page goes into the input; the owner sends it. */
+  pickReply: (reply: string) => void;
   /** Sends what is in the input. */
   submit: () => void;
   send: (text: string) => void;
+  sendSuggested: (text: string) => void;
+  pickModel: (picked: Picked) => void;
   stop: () => void;
   refresh: () => void;
   removeQueued: (id: string, edit: boolean) => void;
@@ -51,13 +43,14 @@ export interface TaskSession {
 }
 
 export function useTaskSession(
-  route: Extract<Route, { kind: "card" }>,
   listed: Card,
   desk: Desk,
   active: boolean,
+  /** The to-do goes on in another session. */
+  onMoved: (id: string) => void,
 ): TaskSession {
   const { id } = listed;
-  const { inbox, nav } = desk;
+  const { inbox } = desk;
   const { reload } = inbox;
   const [text, setShownText] = useState(() => drafts.get(id) ?? "");
   const setText = useCallback(
@@ -68,9 +61,9 @@ export function useTaskSession(
     },
     [id],
   );
-  const latest = useRef({ apply: inbox.apply, nav, route });
+  const latest = useRef({ apply: inbox.apply, onMoved });
   useEffect(() => {
-    latest.current = { apply: inbox.apply, nav, route };
+    latest.current = { apply: inbox.apply, onMoved };
   });
 
   const talk = useRef<Talk | null>(null);
@@ -91,7 +84,7 @@ export function useTaskSession(
         card: (card) => {
           const now = latest.current;
           now.apply({ outcome: "started", card });
-          if (card.id !== id) now.nav.replace(now.route, { kind: "card", id: card.id });
+          if (card.id !== id) now.onMoved(card.id);
         },
       },
       unansweredOf(id),
@@ -137,16 +130,28 @@ export function useTaskSession(
     known.current = running;
   }, [running, reload]);
 
+  const card = newerCard(listed, now.reading?.card);
+  const goesOn = card.status === "failed" || card.reclaimed ? null : card;
+  const going = useRef(goesOn);
+  useEffect(() => {
+    going.current = goesOn;
+  });
   const send = useCallback((message: string) => {
     native.haptic("tick");
-    void talk.current?.send(message);
+    void talk.current?.send(message, going.current);
+  }, []);
+  const sendSuggested = useCallback((message: string) => {
+    native.haptic("tick");
+    void talk.current?.send(message, going.current, true);
   }, []);
   return {
     state: now,
-    card: newerCard(listed, now.reading?.card),
+    card,
+    goesOn: goesOn !== null,
     running,
     text,
     setText,
+    pickReply: useReplyPick(useCallback(() => drafts.get(id) ?? "", [id]), setText),
     submit: useCallback(() => {
       const typed = drafts.get(id) ?? "";
       // One message at a time; the text waits in the input.
@@ -155,6 +160,8 @@ export function useTaskSession(
       send(typed);
     }, [id, send, setText]),
     send,
+    sendSuggested,
+    pickModel: useCallback((picked) => talk.current?.pickModel(picked), []),
     stop: useCallback(() => void talk.current?.stop(), []),
     refresh: useCallback(() => talk.current?.refresh(), []),
     removeQueued: useCallback((item, edit) => void talk.current?.removeQueued(item, edit), []),

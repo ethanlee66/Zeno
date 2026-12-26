@@ -37,20 +37,23 @@ const EXTRA = {
 } as const;
 
 export const AccentContext = createContext<Accent>("vermilion");
-const build = (scheme: "light" | "dark", accent: Accent) => ({
+export const LocaleContext = createContext<string>("");
+const build = (scheme: "light" | "dark", accent: Accent, locale: string) => ({
   ...NEUTRAL[scheme],
   ...BRAND[scheme][accent],
   ...EXTRA[scheme],
   logo: LOGO[accent],
+  locale,
 });
 export type Theme = ReturnType<typeof build>;
 const built = new Map<string, Theme>();
-/** Light or dark follows the phone, the accent follows the console. */
+/** Light or dark follows the phone, the accent and language follow the console. */
 export function useTheme(): Theme {
   const scheme = useColorScheme() === "dark" ? "dark" : "light";
   const accent = useContext(AccentContext);
-  const key = `${scheme}/${accent}`;
+  const locale = useContext(LocaleContext);
+  const key = `${scheme}/${accent}/${locale}`;
   let theme = built.get(key);
-  if (!theme) built.set(key, (theme = build(scheme, accent)));
+  if (!theme) built.set(key, (theme = build(scheme, accent, locale)));
   return theme;
 }

@@ -58,14 +58,6 @@ const notes = {
     savedDone: (path: string) => `已写入 ${path}`,
     close: "完成",
   },
-  picker: {
-    button: "从 Obsidian 选取",
-    title: "选取本工作区 Obsidian 笔记作为输入",
-    searchPlaceholder: "按标题、路径或标签筛选…",
-    empty: "未找到匹配的本工作区笔记",
-    loadFailed: "读取本工作区笔记列表失败",
-    added: "已添加",
-  },
   proposal: {
     sectionTitle: "Obsidian 笔记修改提案",
     badge: "笔记修改",

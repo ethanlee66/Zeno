@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertCircle, ChevronRight, Circle, CircleCheck, CircleDot, CirclePlay, CircleSlash, Compass, FilePenLine, FileText,
-  FolderOpen, GitFork, Globe, Layers, ListChecks, Loader2, Search, Sparkles,
+  FolderOpen, GitFork, Globe, ListChecks, Loader2, Search, Sparkles,
 } from "lucide-react";
 import { useT } from "../../i18n";
 import type { ChatThoughtRecord, ChatToolRecord } from "../../types";
@@ -10,11 +10,27 @@ import { useCopyFeedback } from "../../utils/common";
 import { MarkdownBody } from "../MarkdownBody";
 import { Collapsible, CopyIcon, Tooltip } from "../ui";
 import {
-  buildAgentTraceSteps, buildTraceSummaryText, formatWorkDuration,
+  buildAgentTraceSteps, buildTraceSummaryText, currentPlanItem, formatWorkDuration, latestPlan, liveActivity, withoutPlanUpdates,
   type AgentTraceStep, type PlanItemStatus, type TracePlan, type TraceVisualKind,
 } from "./agentTraceHelpers";
 
-const MAX_VISIBLE_STEPS = 18;
+// Plain text rows on the page: no fills, frames or rules, only the text darkens under the pointer.
+const ROW_CLS = "group/row flex min-h-7 max-w-full min-w-0 items-center gap-2 rounded-control text-left text-xs leading-5 text-ink-2 transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none";
+const OPENS_CLS = "cursor-pointer hover:text-ink";
+/** Lines nested content up with its row's label: icon plus gap. */
+const NEST_CLS = "pl-[22px]";
+
+function RowChevron({ open, quiet = false }: { open: boolean; quiet?: boolean }) {
+  return (
+    <ChevronRight
+      aria-hidden="true"
+      className={cn(
+        "h-3.5 w-3.5 shrink-0 text-ink-3/70 transition duration-150 group-hover/row:text-ink-2",
+        open ? "rotate-90 text-ink-2" : quiet && "opacity-0 group-hover/row:opacity-100 group-focus-visible/row:opacity-100",
+      )}
+    />
+  );
+}
 
 function TraceKindIcon({ kind, status }: { kind: TraceVisualKind; status: AgentTraceStep["status"] }) {
   if (status === "running") {
@@ -75,7 +91,6 @@ const PLAN_ITEM_STYLE: Record<PlanItemStatus, { icon: typeof Circle; iconCls: st
   cancelled: { icon: CircleSlash, iconCls: "text-ink-3", textCls: "text-ink-3 line-through" },
 };
 
-/** The list as it was at that update, so the active step does not spin. */
 function PlanChecklist({ plan }: { plan: TracePlan }) {
   const t = useT().ask.process;
   return (
@@ -104,7 +119,7 @@ const TraceStepDetail = memo(function TraceStepDetail({ step }: { step: AgentTra
 
   if (step.detailKind === "thinking" && step.thoughtText) {
     return (
-      <div className="ml-2 border-l border-line-strong py-1.5 pl-3.5 pr-1">
+      <div className={cn(NEST_CLS, "pb-2 pr-1")}>
         <MarkdownBody
           markdown={step.thoughtText}
           compact
@@ -125,7 +140,7 @@ const TraceStepDetail = memo(function TraceStepDetail({ step }: { step: AgentTra
   const showCopy = copySource.length > 80 || copySource.includes("\n");
 
   return (
-    <div className="ml-2 space-y-1.5 border-l border-line-strong py-1.5 pl-3.5 pr-1 text-xs">
+    <div className={cn(NEST_CLS, "space-y-1.5 pb-2 pr-1 text-xs")}>
       {step.plan && <PlanChecklist plan={step.plan} />}
       {args.length > 0 && (
         <dl className="space-y-1">
@@ -157,8 +172,8 @@ const TraceStepDetail = memo(function TraceStepDetail({ step }: { step: AgentTra
           </div>
           <pre
             className={cn(
-              "max-h-52 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-inset/75 px-2.5 py-2 font-mono text-xs leading-relaxed",
-              step.status === "error" ? "text-red" : "text-ink-2",
+              "max-h-52 overflow-y-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed",
+              step.status === "error" ? "text-red" : "text-ink-3",
             )}
           >
             {output}
@@ -192,16 +207,13 @@ const TraceStepRow = memo(function TraceStepRow({
         disabled={!step.hasDetail}
         aria-expanded={step.hasDetail ? open : undefined}
         onClick={() => step.hasDetail && onToggle(step.id)}
-        className={cn(
-          "group/trace flex min-h-7 w-full min-w-0 items-center gap-2.5 rounded-control px-1.5 py-0.5 text-left text-xs leading-5 transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none",
-          step.hasDetail ? "cursor-pointer hover:bg-hover-2" : "cursor-default",
-        )}
+        className={cn(ROW_CLS, "w-full", step.hasDetail ? OPENS_CLS : "cursor-default")}
       >
         <TraceKindIcon kind={step.visualKind} status={step.status} />
 
-        <span className="min-w-0 flex-1 truncate" title={fullLine}>
+        <span className={cn("min-w-0 flex-1 truncate", isErr && "text-red")} title={fullLine}>
           {step.prefix && (
-            <span className={cn(isErr ? "text-red" : step.primary ? "text-ink-2" : "text-ink-2")}>
+            <span>
               {step.prefix}
               {step.primary ? (step.visualKind === "read" || step.visualKind === "write" || step.visualKind === "folder" ? " " : " · ") : ""}
             </span>
@@ -210,7 +222,7 @@ const TraceStepRow = memo(function TraceStepRow({
             <span
               className={cn(
                 step.monoPrimary && "font-mono",
-                isErr ? "text-red" : step.visualKind === "thinking" ? "text-ink-3" : "text-ink-2",
+                !isErr && step.visualKind === "thinking" && "text-ink-3",
               )}
             >
               {step.primary}
@@ -223,19 +235,11 @@ const TraceStepRow = memo(function TraceStepRow({
             {rightMeta ? (
               <span>{rightMeta}</span>
             ) : hoverClock ? (
-              <span className="opacity-0 transition-opacity duration-100 group-hover/trace:opacity-100">
+              <span className="opacity-0 transition-opacity duration-100 group-hover/row:opacity-100">
                 {hoverClock}
               </span>
             ) : null}
-            {step.hasDetail && (
-              <ChevronRight
-                aria-hidden="true"
-                className={cn(
-                  "h-3.5 w-3.5 text-ink-3/70 transition-transform duration-150 group-hover/trace:text-ink-2",
-                  open && "rotate-90 text-ink-2",
-                )}
-              />
-            )}
+            {step.hasDetail && <RowChevron open={open} quiet />}
           </span>
         )}
       </button>
@@ -249,6 +253,58 @@ const TraceStepRow = memo(function TraceStepRow({
   );
 });
 
+/** The run's one task list, updated in place: closed it names only the current step. */
+function TaskList({ plan }: { plan: TracePlan }) {
+  const t = useT().ask.process;
+  const [open, setOpen] = useState(false);
+  const done = plan.items.filter((i) => i.status === "done").length;
+  const current = currentPlanItem(plan);
+  return (
+    <div className="min-w-0">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn(ROW_CLS, OPENS_CLS)}>
+        <ListChecks className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
+        <span className="shrink-0 tabular-nums">
+          {t.planTitle}{plan.truncated ? "" : ` ${done}/${plan.items.length}`}
+        </span>
+        {current && <span className="min-w-0 truncate text-ink" title={current.title}>{current.title}</span>}
+        <RowChevron open={open} />
+      </button>
+      <Collapsible open={open} mountOnFirstOpen className="grid-cols-[minmax(0,1fr)]" innerClassName="min-w-0">
+        <div className={cn(NEST_CLS, "max-h-72 overflow-y-auto pb-1.5 pt-0.5 text-xs")}>
+          <PlanChecklist plan={plan} />
+        </div>
+      </Collapsible>
+    </div>
+  );
+}
+
+/** Every step in a box of limited height; `follow` keeps the newest step in view while the run goes on. */
+function StepList({ steps, nested, follow, openStepId }: { steps: AgentTraceStep[]; nested: boolean; follow: boolean; openStepId?: string }) {
+  const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
+  const isOpen = (id: string) => openRows[id] ?? id === openStepId;
+  return (
+    <div
+      className={cn(
+        nested && NEST_CLS, "flex overflow-y-auto overscroll-contain",
+        // A reversed column rests at its end, so new steps scroll in without a script.
+        follow ? "flex-col-reverse" : "flex-col",
+        steps.some((s) => isOpen(s.id)) ? "max-h-[min(36rem,70dvh)]" : "max-h-[min(18rem,50dvh)]",
+      )}
+    >
+      <div className="flex min-w-0 shrink-0 flex-col">
+        {steps.map((step) => (
+          <TraceStepRow
+            key={step.id}
+            step={step}
+            open={isOpen(step.id)}
+            onToggle={(id) => setOpenRows((cur) => ({ ...cur, [id]: !isOpen(id) }))}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export interface AgentProcessPanelProps {
   toolCalls: ChatToolRecord[];
   thoughts?: ChatThoughtRecord[];
@@ -260,6 +316,10 @@ export interface AgentProcessPanelProps {
   headerExtra?: ReactNode;
 }
 
+/**
+ * A run's work, kept quiet: while it runs, the task list and one line with the step in hand;
+ * afterwards one line that opens to everything it did.
+ */
 export function AgentProcessPanel({
   toolCalls,
   thoughts,
@@ -271,109 +331,84 @@ export function AgentProcessPanel({
   headerExtra,
 }: AgentProcessPanelProps) {
   const t = useT().ask.process;
-  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
-  const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
-  const [showAllSteps, setShowAllSteps] = useState(false);
+  const [manualOpen, setManualOpen] = useState<{ open: boolean; follow: boolean } | null>(null);
 
-  const steps = useMemo(
-    () => buildAgentTraceSteps(toolCalls, thoughts),
-    [toolCalls, thoughts],
-  );
+  const { steps, plan } = useMemo(() => {
+    const all = buildAgentTraceSteps(toolCalls, thoughts);
+    return { steps: withoutPlanUpdates(all), plan: latestPlan(all, running) };
+  }, [toolCalls, thoughts, running]);
   const hasSteps = steps.length > 0;
-  if (!running && !hasSteps) return null;
+  const hasDuration = typeof durationSeconds === "number" && durationSeconds > 0;
+  if (!running && !hasSteps && !plan) return null;
 
-  const summary = buildTraceSummaryText(steps, running, hasText);
-  const hasStepError = hasError || steps.some((s) => s.status === "error");
-  // Closes when the reply ends; a failed reply stays open when one of its steps holds the error.
-  const expanded = manualOpen ?? (running || (hasError && steps.some((s) => s.status === "error")));
+  const lastTool = steps.filter((s) => s.visualKind !== "thinking").at(-1);
+  // A step that failed on the way and was worked around is no alarm; the count in the summary still tells it.
+  const failedStep = hasError ? steps.filter((s) => s.status === "error").at(-1) : undefined;
+  const alarm = !running && (Boolean(failedStep) || lastTool?.status === "error");
+  const expanded = manualOpen?.open ?? (!running && Boolean(failedStep));
+  const toggle = () => setManualOpen({ open: !expanded, follow: running });
+  const stepList = hasSteps && (
+    <StepList steps={steps} nested={running} follow={manualOpen?.follow ?? false} openStepId={failedStep?.id} />
+  );
 
-  const hiddenCount = steps.length > MAX_VISIBLE_STEPS ? steps.length - MAX_VISIBLE_STEPS : 0;
-  const visibleSteps = hiddenCount > 0 && !showAllSteps
-    ? steps.slice(-MAX_VISIBLE_STEPS)
-    : steps;
-
-  const showDurationBar = running || (typeof durationSeconds === "number" && durationSeconds > 0);
-
-  const toggleRow = (id: string) => {
-    setOpenRows((cur) => ({ ...cur, [id]: !(cur[id] ?? false) }));
-  };
-
-  return (
-    <section className="w-full min-w-0 space-y-2 pb-1">
-      {showDurationBar && (
-        <div className="flex min-w-0 items-center justify-between gap-2 border-b border-line pb-2">
-          {running ? (
-            <LiveWorkingTimer startedAt={startedAt} fallbackSeconds={durationSeconds} />
-          ) : (
-            <span className="text-xs tabular-nums text-ink-3">
-              {t.workedFor(formatWorkDuration(durationSeconds ?? 0))}
-            </span>
-          )}
+  if (running) {
+    const live = liveActivity(steps, hasText);
+    return (
+      <section className="w-full min-w-0">
+        <div className="flex min-h-7 min-w-0 items-center justify-between gap-2">
+          <LiveWorkingTimer startedAt={startedAt} fallbackSeconds={durationSeconds} />
           {headerExtra}
         </div>
-      )}
-
-      <div className="min-w-0">
+        {plan && <TaskList plan={plan} />}
         <button
           type="button"
           disabled={!hasSteps}
           aria-expanded={hasSteps ? expanded : undefined}
-          aria-label={`${t.toggleTraceAria} · ${summary}`}
-          onClick={() => hasSteps && setManualOpen(!expanded)}
-          className={cn(
-            "group/summary flex max-w-full min-w-0 items-center gap-2 rounded-control px-1.5 py-1 text-left text-xs transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none",
-            hasSteps ? "cursor-pointer hover:bg-hover-2" : "cursor-default",
-          )}
+          onClick={toggle}
+          className={cn(ROW_CLS, hasSteps ? OPENS_CLS : "cursor-default")}
         >
-          {running ? (
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-brand" aria-hidden="true" />
-          ) : hasStepError ? (
-            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red" aria-hidden="true" />
-          ) : (
-            <Layers className="h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden="true" />
-          )}
-
-          <span className={cn("truncate font-medium tabular-nums", hasStepError && !running ? "text-red" : "text-ink-2")}>
-            {summary}
+          <TraceKindIcon kind={live.kind} status="running" />
+          <span className="min-w-0 truncate">
+            {live.prefix}
+            {live.primary && <span className={cn(live.mono && "font-mono")}>{live.prefix ? " " : ""}{live.primary}</span>}
           </span>
-
-          {hasSteps && (
-            <ChevronRight
-              aria-hidden="true"
-              className={cn(
-                "h-3.5 w-3.5 shrink-0 text-ink-3/75 transition-transform duration-150 group-hover/summary:text-ink-2",
-                expanded && "rotate-90",
-              )}
-            />
-          )}
+          {hasSteps && <RowChevron open={expanded} />}
         </button>
+        <Collapsible open={expanded} mountOnFirstOpen className="grid-cols-[minmax(0,1fr)]" innerClassName="min-w-0">
+          {stepList}
+        </Collapsible>
+      </section>
+    );
+  }
 
-        {hasSteps && (
-          <Collapsible open={expanded} className="grid-cols-[minmax(0,1fr)]" innerClassName="min-w-0">
-            <div className="mt-1 flex min-w-0 flex-col gap-0.5">
-              {hiddenCount > 0 && (
-                <button
-                  type="button"
-                  aria-expanded={showAllSteps}
-                  onClick={() => setShowAllSteps((v) => !v)}
-                  className="flex min-h-6 w-fit items-center rounded-control px-1.5 py-0.5 text-xs tabular-nums text-ink-3 transition-colors duration-100 hover:bg-hover-2 hover:text-ink-2 focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
-                >
-                  {showAllSteps ? t.collapseEarlierSteps(MAX_VISIBLE_STEPS) : t.showEarlierSteps(hiddenCount)}
-                </button>
-              )}
-
-              {visibleSteps.map((step) => (
-                <TraceStepRow
-                  key={step.id}
-                  step={step}
-                  open={openRows[step.id] ?? step.status === "error"}
-                  onToggle={toggleRow}
-                />
-              ))}
-            </div>
-          </Collapsible>
-        )}
+  const canOpen = hasSteps || Boolean(plan);
+  const summary = [
+    hasDuration ? t.workedFor(formatWorkDuration(durationSeconds)) : "",
+    hasSteps ? buildTraceSummaryText(steps) : "",
+  ].filter(Boolean).join(" · ") || t.titleDone;
+  return (
+    <section className="w-full min-w-0">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <button
+          type="button"
+          disabled={!canOpen}
+          aria-expanded={canOpen ? expanded : undefined}
+          aria-label={canOpen ? `${t.toggleTraceAria} · ${summary}` : undefined}
+          onClick={toggle}
+          className={cn(ROW_CLS, "gap-1.5 text-ink-3", canOpen ? OPENS_CLS : "cursor-default")}
+        >
+          {alarm && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red" aria-hidden="true" />}
+          <span className={cn("truncate tabular-nums", alarm && "text-red")} title={summary}>{summary}</span>
+          {canOpen && <RowChevron open={expanded} />}
+        </button>
+        {headerExtra}
       </div>
+      {canOpen && (
+        <Collapsible open={expanded} mountOnFirstOpen className="grid-cols-[minmax(0,1fr)]" innerClassName="min-w-0">
+          {plan && <TaskList plan={plan} />}
+          {stepList}
+        </Collapsible>
+      )}
     </section>
   );
 }

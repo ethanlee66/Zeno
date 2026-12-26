@@ -1,6 +1,6 @@
 //! Console WeChat routing endpoints. The optional local snapshot (`wechat-vault` feature) only adds
 //! recent-chat listing and contact-aware privacy flags; without it chats are judged by name.
-use crate::{api::{Http, error}, config::Rules, rules, sync::plugin, todos::Todos, util::{self, Result, s}, wechat_policy::{ChatRules, Policy, policy_path}};
+use crate::{api::{Http, error}, config::{Domains, Rules}, rules, sync::plugin, util::{self, Result, s}, wechat_policy::{ChatRules, Policy, policy_path}};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -130,27 +130,27 @@ pub fn list_chats(root: &Path) -> Result<Http> {
     Ok((200, json!({"ok": true, "chats": chats, "source": source, "plugin": plugin_status(root)})))
 }
 
-fn bucket(root: &Path, name: &str, content: &str, compiled: &Rules) -> Result<Value> {
-    let out = rules::classify(root, &json!({"chat_name": name, "content": content}), compiled, false)?;
-    let domain = (!out["domain"].is_null()).then(|| Todos::new(root).registry().map(|r| r.resolve(&s(&out["domain"])))).transpose()?.flatten();
+fn bucket(reg: &Domains, name: &str, content: &str, compiled: &Rules) -> Result<Value> {
+    let out = rules::classify_with(reg, &json!({"chat_name": name, "content": content}), compiled, false)?;
+    let domain = (!out["domain"].is_null()).then(|| reg.resolve(&s(&out["domain"]))).flatten();
     Ok(json!({"bucket": out["bucket"], "domain": domain, "matched_keyword": out["matched_keyword"], "ignored": out["ignored"]}))
 }
 pub fn get_rules(root: &Path) -> Result<Http> {
     let (policy, raw) = (Policy::load(&policy_path(root))?, rules::load(root)?);
-    let reg = Todos::new(root).registry()?;
+    let reg = crate::perf_cache::domains(root)?;
     let (compiled, buckets) = (rules::compile_with(&raw, &policy.path)?, rules::normalize(&raw, &reg, false)?);
     let mut chats = vec![];
     let source = if let Some(Listing { source, chats: listed, .. }) = known_chats(root, &policy, "14d", RECENT_CHATS) {
         for ch in listed.into_iter().take(RECENT_CHATS) {
             let name = s(&ch["chat_name"]);
-            let b = bucket(root, &name, "", &compiled)?;
+            let b = bucket(&reg, &name, "", &compiled)?;
             chats.push(json!({"chat_name": name, "chat_type": ch["chat_type"], "last_at": ch["last_at"], "denied": ch["denied"], "mention_only": ch["mention_only"], "bucket": b["bucket"], "domain": b["domain"], "ignored": b["ignored"]}));
         }
         source
     } else {
         let flags = Flags::load(root)?;
         for name in policy.patterns("deny_chats") {
-            let (b, (_, mention)) = (bucket(root, &name, "", &compiled)?, flags.get(&name, ""));
+            let (b, (_, mention)) = (bucket(&reg, &name, "", &compiled)?, flags.get(&name, ""));
             chats.push(json!({"chat_name": name, "chat_type": null, "last_at": null, "denied": true, "mention_only": mention, "bucket": b["bucket"], "domain": b["domain"], "ignored": b["ignored"]}));
         }
         "deny_chats"
@@ -166,10 +166,10 @@ pub fn classify(root: &Path, body: &Value) -> Result<Http> {
     }
     let (policy_file, content) = (policy_path(root), s(&body["content"]));
     let flags = Flags::load(root)?;
+    let reg = crate::perf_cache::domains(root)?;
     let compiled = rules::compile_with(&rules::load(root)?, &policy_file)?;
-    let mut out = bucket(root, name, &content, &compiled)?;
+    let mut out = bucket(&reg, name, &content, &compiled)?;
     // Other domains' buckets that also claim this chat: bucket order decides, so warn about them.
-    let reg = Todos::new(root).registry()?;
     out["also_matched"] = json!(rules::also_matched(&reg, &compiled, name, &content, out["domain"].as_str())?);
     let (denied, mention) = flags.get(name, body["chat_username"].as_str().unwrap_or(""));
     out.as_object_mut().unwrap().extend([("ok".into(), json!(true)), ("denied".into(), json!(denied)), ("mention_only".into(), json!(mention))]);

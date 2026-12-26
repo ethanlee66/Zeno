@@ -42,3 +42,4 @@ test("a lost connection falls back to this Mac, a compile error does not", () =>
   assert.equal(failed.status, 101);
   assert.deepEqual(failed.cmds, ["rcargo"]);
 });
+

@@ -2,7 +2,7 @@ import { tr } from "../../i18n";
 import type {
   ActionProposal, ChatActiveRun, ChatAttachmentMeta,
   ChatPermissionMode, ChatPermissionRequestEvent, ChatPermissionStatus, ChatQueue, ChatRecord, ChatRunOrigin,
-  ChatSession, ChatSessionSummary, ChatSteerStatus, ChatThoughtRecord, ChatToolRecord, ChatTriageRef, DomainScope, Draft,
+  ChatSession, ChatSessionSummary, ChatSteerStatus, ChatThoughtRecord, ChatToolRecord, DomainScope, Draft,
   SpawnItem, TaskGroupView, TokenUsage,
 } from "../../types";
 import { readJsonStorage, stableStringify } from "../../utils/common";
@@ -22,7 +22,7 @@ export interface AskMessage {
   toolCalls?: ChatToolRecord[]; thoughts?: ChatThoughtRecord[]; proposals?: ActionProposal[]; drafts?: Draft[]; permissions?: AskPermission[];
   taskGroups?: TaskGroupView[];
   durationSeconds?: number; usage?: TokenUsage; status: "running" | "done" | "error"; errorText?: string; errorCode?: string;
-  busySessionId?: string; channel?: string; eventKind?: string; eventDomain?: string; eventRef?: string; triage?: ChatTriageRef;
+  busySessionId?: string; channel?: string; eventKind?: string; eventDomain?: string; eventRef?: string;
   steers?: AskSteer[];
   origin?: ChatRunOrigin; runDomain?: DomainScope;
   handedOff?: boolean;
@@ -38,7 +38,6 @@ export interface SendOptions {
   restoreText?: boolean;
 }
 export type SendOutcome = "done" | "cancelled" | "failed" | "aborted" | "skipped";
-export type HandoffResult = "ok" | "need_domain" | "failed";
 
 export interface RunSteer { key: string; text: string; id?: string; state: "sending" | "pending" | "delivered" | "settled"; }
 export interface RunSteers { asstId: string; list: RunSteer[]; early: Map<string, { status: ChatSteerStatus; at?: number }>; finished: boolean; }
@@ -83,10 +82,8 @@ export function upsertBy<T>(existing: T[] | undefined, incoming: T[], key: (x: T
   return list;
 }
 export const upsertById = <T extends { id: string }>(existing: T[] | undefined, incoming: T[]) => upsertBy(existing, incoming, (x) => x.id);
-export const groupKey = (v: TaskGroupView) => v.group.id;
-export const upsertGroups = (existing: TaskGroupView[] | undefined, incoming: TaskGroupView[]) => upsertBy(existing, incoming, groupKey);
 
-export const replaceMessageItem = <K extends "proposals" | "drafts">(list: AskMessage[], key: K, item: NonNullable<AskMessage[K]>[number]) =>
+export const replaceMessageItem = <K extends "drafts">(list: AskMessage[], key: K, item: NonNullable<AskMessage[K]>[number]) =>
   list.map((m) => {
     const arr = m[key] as Array<{ id: string }> | undefined;
     return arr?.some((x) => x.id === item.id) ? { ...m, [key]: arr.map((x) => (x.id === item.id ? item : x)) } : m;
@@ -96,7 +93,7 @@ export const mergeSpawns = (existing: SpawnItem[] | undefined, incoming: SpawnIt
   if (!incoming?.length) return existing;
   const list = [...(existing ?? [])];
   for (const item of incoming) {
-    const idx = list.findIndex((x) => x.proposal_id === item.proposal_id);
+    const idx = list.findIndex((x) => (item.dispatch_id ? x.dispatch_id === item.dispatch_id : !x.dispatch_id && x.proposal_id === item.proposal_id));
     if (idx === -1) list.push(item); else list[idx] = { ...list[idx], ...item, state: item.state ?? list[idx].state };
   }
   return list;
@@ -178,7 +175,7 @@ export const abortedTurn = (cur: AskMessage): AskMessage =>
 const recordToMessage = (s: ChatSession, m: ChatRecord, idx: number): AskMessage => ({
   id: `${s.id}-${(s.archived_count ?? 0) + idx}`, seq: (s.archived_count ?? 0) + idx, role: m.role, content: m.content, at: m.at, attachments: toAskAttachments(s.id, m.attachments), engine: m.engine, model: m.model,
   toolCalls: m.tool_calls, thoughts: m.thoughts?.length ? m.thoughts : undefined, proposals: m.proposals, drafts: m.drafts?.length ? m.drafts : undefined, taskGroups: m.task_groups?.length ? m.task_groups : undefined,
-  durationSeconds: m.duration_seconds, usage: m.usage, channel: m.channel, eventKind: m.event_kind, eventDomain: m.event_domain, eventRef: m.event_ref, triage: m.triage,
+  durationSeconds: m.duration_seconds, usage: m.usage, channel: m.channel, eventKind: m.event_kind, eventDomain: m.event_domain, eventRef: m.event_ref,
   runId: m.run_id, spawns: m.spawns?.length ? m.spawns : undefined,
   status: m.error ? "error" : "done", errorText: m.error || undefined, errorCode: m.error_code || undefined,
 });
@@ -230,7 +227,7 @@ function adoptRecord(prev: AskMessage, next: AskMessage): AskMessage {
     errorCode: next.status === "error" ? prev.errorCode ?? next.errorCode : undefined,
     proposals: shareItems(prev.proposals, next.proposals, (x) => x.id),
     drafts: shareItems(prev.drafts, next.drafts, (x) => x.id),
-    taskGroups: shareItems(prev.taskGroups, next.taskGroups, groupKey),
+    taskGroups: shareItems(prev.taskGroups, next.taskGroups, (x) => x.group.id),
   };
   return shareItem(prev, merged);
 }

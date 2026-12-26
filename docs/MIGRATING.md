@@ -43,7 +43,7 @@ Zeno now keeps your data (config, todos, inbox snapshots, memory, `state/`) in a
 
 What changed:
 
-- **Desktop config**: the data folder is stored as `dataRoot` in `desktop-config.json`; the pre-rename `jarvisRoot` key is still read (and `dataRoot` wins when both are set). The tray / menu bar **Data folder…** item shows and switches it.
+- **Desktop config**: the data folder is stored as `dataRoot` in `desktop-config.json`; the pre-rename `jarvisRoot` key is still read (and `dataRoot` wins when both are set). The tray / menu bar **More → Data folder…** item shows and switches it.
 - **Agent manual**: the runtime operating manual moved from the repository's `CLAUDE.md` (and `docs/zh-CN/CLAUDE.md`) to `templates/root/{en,zh-CN}/CLAUDE.md`. It is now generated into the data folder as a managed `CLAUDE.md` (first line is a `zeno:managed` marker), with `AGENTS.md` / `GEMINI.md` pointers, and refreshed whenever the template changes. The repository `CLAUDE.md` is now a contributor guide. Your `CLAUDE.local.md` stays yours and is never rewritten.
 - **Bare commands**: the manual tells agents to run `zeno-sync`, `zeno-status`, `zeno-domains` instead of `backend/target/release/...`; services started by the desktop app or the backend have the binary directory on `PATH`.
 - **Setup**: no more `cp config/*.example.json` inside the checkout — use the desktop app's first launch or `zeno-runtime init-root`.
@@ -59,7 +59,7 @@ What changed:
    rm -f ~/ZenoData/config/*.example.* ~/ZenoData/memory/*.example.md
    ```
 
-   (`skills/local` and `briefs` may not exist; that is fine.)
+   (`skills/local` and `briefs` may not exist; that is fine. Step 1 matters: conversations are a database in `state/`, and a copy taken while Zeno runs can be unusable.)
 3. Start the desktop app and choose **Data folder…** → `~/ZenoData` (or set `ZENO_ROOT=~/ZenoData` for CLI / launchd use). The folder is initialized with `zeno-runtime init-root`, which only adds what is missing.
 4. If you copied an old `CLAUDE.md` (no `zeno:managed` marker on its first line), it stays unmanaged and keeps its old content. Delete it (and any old `AGENTS.md` / `GEMINI.md`) and run `zeno-runtime init-root --root ~/ZenoData` or restart the app to get the managed manual.
 5. Once everything works from the new folder, remove the personal files from the checkout (or `git rm --cached` them if they were ever tracked). As long as `config/domains.json` remains in the checkout, a setup without `ZENO_ROOT` / `dataRoot` still treats the checkout as the data folder.
@@ -150,6 +150,23 @@ zeno-runtime todo-ids-pin            # preview (line numbers and ids, never todo
 zeno-runtime todo-ids-pin --apply
 ```
 
+## Conversations live in one database
+
+Ask Zeno chats, the work Zeno sent off from them, and task sessions are stored in `state/zeno.db`. The files used before (`state/chat_sessions/*.json`, `state/chat/main-*.jsonl` and `meta.json`, `messages.jsonl`, `events.jsonl` below `state/runner_sessions/<id>/`) are no longer read.
+
+The first Zeno process that starts moves them: it stores all of them in one step, compares every conversation with its file, and only then deletes the files. **The old files are not backed up** and cannot be brought back except with the export below. A task that an older Zeno process still runs is asked to stop first. If a file is damaged, the disk is nearly full (three times the size of the old files must be free) or anything differs, nothing is moved or deleted; the chat and task pages show **数据升级失败** with the file name, and the rest of Zeno works. Repair or remove that file and restart Zeno.
+
+- **Copying or backing up the data folder: quit Zeno first.** While it runs, recent messages may be in `state/zeno.db-wal`, so a copy of `state/zeno.db` alone can miss them or be unusable. Zeno makes no backup of its own.
+- **Reading one conversation:** `zeno-runtime sessions-export --id <id> [--to <new file>]` prints it as JSON.
+
+Rollback: older versions do not see the database. Quit Zeno and export everything in the old layout, messages written since included:
+
+```bash
+zeno-runtime sessions-export --legacy --to ~/zeno-export   # a new or empty folder outside the data folder
+```
+
+Move `state/zeno.db`, `state/zeno.db-wal` and `state/zeno.db-shm` out of the data folder, copy `~/zeno-export/state/` into its `state/`, and install the old version.
+
 # 从 Jarvis 迁移到 Zeno
 
 项目原名 Jarvis，现统一更名为 Zeno。新名字是唯一对外发布的名字；旧名字只作为兼容输入继续被接受，已有部署无需立即改配置。兼容代码集中在 `backend/src/legacy.rs`、`desktop/src/main/legacy.ts`、`web/src/legacy.ts` 与 `desktop/scripts/build-backend.mjs`。
@@ -196,7 +213,7 @@ Zeno 现在把你的数据（配置、待办、收件快照、记忆、`state/`�
    rm -f ~/ZenoData/config/*.example.* ~/ZenoData/memory/*.example.md
    ```
 
-   （`skills/local`、`briefs` 不存在也没关系。）
+   （`skills/local`、`briefs` 不存在也没关系。第 1 步不能省：会话存在 `state/` 下的数据库里，Zeno 运行时复制出来的可能无法使用。）
 3. 启动桌面端，选择「数据目录…」→ `~/ZenoData`（命令行 / launchd 场景设置 `ZENO_ROOT=~/ZenoData`）。该目录会用 `zeno-runtime init-root` 初始化，只补齐缺失内容。
 4. 如果复制过来的是旧 `CLAUDE.md`（首行没有 `zeno:managed` 标记），它会保持非托管、内容不变。删掉它（以及旧的 `AGENTS.md` / `GEMINI.md`），再运行 `zeno-runtime init-root --root ~/ZenoData` 或重启桌面端，即可得到托管版手册。
 5. 新目录确认可用后，从检出目录删除个人文件（若曾被 git 跟踪，用 `git rm --cached`）。只要检出目录里还留着 `config/domains.json`，未设置 `ZENO_ROOT` / `dataRoot` 时它仍会被当作数据目录。
@@ -282,3 +299,20 @@ zeno-runtime migrate-bindings --apply
 zeno-runtime todo-ids-pin            # 预演（只列行号和 id，不含待办内容）
 zeno-runtime todo-ids-pin --apply
 ```
+
+## 会话存进一个数据库
+
+问 Zeno 的对话、Zeno 从对话里派出的活和任务会话，现在都存在 `state/zeno.db`。以前的文件（`state/chat_sessions/*.json`、`state/chat/main-*.jsonl`，以及 `state/runner_sessions/<id>/` 下的 `meta.json`、`messages.jsonl`、`events.jsonl`）不再被读取。
+
+第一个启动的 Zeno 进程会自动迁移：一次存入全部会话，逐个与原文件核对，全部一致后才删除原文件。**原文件不另外备份**，之后只能用下面的导出命令还原。旧版本进程仍在运行的任务会先被要求停止。如果有文件损坏、磁盘空间不足（剩余空间至少要有旧文件的 3 倍）或核对不一致，就什么都不迁移、也不删除；聊天和任务页面会显示「数据升级失败」和文件名，其他功能照常。修复或移走该文件后重启 Zeno 即可。
+
+- **复制或备份数据目录前，先退出 Zeno。** 运行时最近的消息可能还在 `state/zeno.db-wal` 里，只复制 `state/zeno.db` 可能缺消息或无法使用。Zeno 自己不做备份。
+- **查看单个会话：** `zeno-runtime sessions-export --id <id> [--to <新文件>]` 输出 JSON。
+
+回滚：旧版本看不到数据库。先退出 Zeno，按旧格式导出全部会话，升级后的新消息也在内：
+
+```bash
+zeno-runtime sessions-export --legacy --to ~/zeno-export   # 数据目录之外的新目录或空目录
+```
+
+把 `state/zeno.db`、`state/zeno.db-wal`、`state/zeno.db-shm` 移出数据目录，把 `~/zeno-export/state/` 的内容复制到数据目录的 `state/`，再装回旧版本。

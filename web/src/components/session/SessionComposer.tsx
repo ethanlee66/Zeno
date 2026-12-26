@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import { useT } from "../../i18n";
 import type { DomainId } from "../../types";
+import type { ToastFn } from "../../utils/useTodoActions";
 import { StreamingSendControl } from "../ask/AskComposerParts";
 import { ZenoComposerBox } from "../ask/ZenoComposerBox";
 import { invalidateRunnerModelsCache, RunnerModelPicker } from "../RunnerModelPicker";
@@ -20,10 +21,15 @@ export interface SessionComposerProps {
   domain: DomainId;
   controller: AgentSessionController;
   extraLeftActions?: ReactNode;
+  /** Replaces the usual hint while the box answers something else (a plan under review). */
+  placeholder?: string;
+  onToast: ToastFn;
 }
 
 export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerProps>(function SessionComposer(
-  { domain, controller, extraLeftActions },
+  {
+    domain, controller, extraLeftActions, placeholder: ownPlaceholder,
+  },
   ref,
 ) {
   const tw = useT().todos.workbench;
@@ -31,6 +37,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
   const [wsOpen, setWsOpen] = useState(false);
 
   const {
+    workspaceFixed,
     inputRef,
     activeProposal,
     effectiveRunning,
@@ -92,11 +99,11 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
       ? effectiveWs.repo.name
       : tw.workspaceLightChat;
 
-  const placeholder = effectiveRunning
+  const placeholder = ownPlaceholder ?? (effectiveRunning
     ? tw.runningSteerPlaceholder
     : hasBoundSession
       ? tw.followupPlaceholder
-      : tw.placeholder;
+      : tw.placeholder);
 
   const hasPayload = Boolean(text.trim()) || att.hasUserUploads;
   const canSend = hasPayload
@@ -245,7 +252,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
                 </button>
               </Tooltip>
 
-              <Popover open={wsOpen} onOpenChange={setWsOpen}>
+              {!workspaceFixed && <Popover open={wsOpen} onOpenChange={setWsOpen}>
                 {effectiveWs.kind === "repo" ? (
                   <Tooltip content={effectiveWs.repo.path}>
                     <PopoverTrigger asChild>{wsTrigger}</PopoverTrigger>
@@ -374,7 +381,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
                     )}
                   </div>
                 </PopoverContent>
-              </Popover>
+              </Popover>}
 
               <RunnerModelPicker
                 variant="inline"

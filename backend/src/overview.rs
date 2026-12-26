@@ -1,12 +1,12 @@
 //! Console snapshots and shared read models. A request never refreshes external sources implicitly.
 use crate::{
-    api::Api, events::{array, date, object}, rules, runtime, sources,
-    util::{self, Result, s},
+    api::Api, events::{array, object}, perf_cache::{self, FileStamp}, runtime, sources,
+    todos::Todos, util::{self, Result, s},
 };
 use chrono::{Duration, Local};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
-use std::{collections::{BTreeSet, HashSet}, path::Path};
+use std::{collections::{BTreeSet, HashSet}, path::{Path, PathBuf}};
 
 pub fn last(rows: Vec<Value>, limit: usize) -> Vec<Value> { util::retained_tail(rows, limit) }
 
@@ -23,7 +23,7 @@ pub fn feishu(root: &Path, inbox: &str, days: usize) -> Value {
     let mut by_id = IndexMap::new();
     for d in (0..days).rev() {
         let day = (Local::now() - Duration::days(d as i64)).format("%Y-%m-%d").to_string();
-        insert_rows(&mut by_id, last(util::jsonl(&dir.join(format!("{day}.jsonl"))), 400));
+        insert_rows(&mut by_id, util::jsonl_tail(&dir.join(format!("{day}.jsonl")), 400));
     }
     insert_rows(&mut by_id, array(&latest["window_messages"]).iter().cloned());
     let mut rows: Vec<_> = by_id.into_values().collect();
@@ -70,7 +70,7 @@ pub fn wechat_rows(root: &Path, hours: i64, limit_per_file: usize) -> Vec<Value>
     let mut by_id = IndexMap::new();
     for d in (0..(hours / 24 + 1).max(2)).rev() {
         let day = (now - Duration::days(d)).format("%Y-%m-%d").to_string();
-        let rows = last(util::jsonl(&root.join(format!("inbox/wechat/processed-{day}.jsonl"))), limit_per_file)
+        let rows = util::jsonl_tail(&root.join(format!("inbox/wechat/processed-{day}.jsonl")), limit_per_file)
             .into_iter().filter(|r| crate::events::parse_time(&r["timestamp"]).is_none_or(|t| t >= cutoff));
         insert_rows(&mut by_id, rows);
     }
@@ -91,92 +91,109 @@ pub fn wecom_rows(root: &Path, dir: &Path, hours: i64) -> Vec<Value> {
     by_id.into_values().collect()
 }
 
-pub fn wechat(root: &Path) -> Value {
-    let mut latest = object(&util::read_json(&root.join("inbox/wechat/latest.json")));
-    let rows = wechat_rows(root, 24, 400);
-    if rows.is_empty() { return latest; }
-    let fallback = crate::config::default_bucket_name(&crate::rules::load(root).unwrap_or_default());
-    let mut buckets = json!({});
-    for row in &rows {
-        let b = s(&row["bucket"]);
-        let name = if b.is_empty() { &fallback } else { &b };
-        buckets[name] = json!(buckets[name].as_u64().unwrap_or(0) + 1);
-    }
-    latest["today_total"] = json!(rows.len());
-    latest["today_buckets"] = buckets;
-    latest["recent_items"] = json!(last(rows, 200));
-    latest
-}
-
 pub fn converted_for_domain(root: &Path, domain: &str) -> Result<BTreeSet<String>> {
     let path = root.join("todos").join(format!("{domain}.md"));
     if !path.is_file() { return Ok(BTreeSet::new()); }
-    Ok(util::matches(r"`((?:om_|wx[34]:|mail:|wecom:)[A-Za-z0-9_:\-]+)`", &util::read_text(&path)?).into_iter().map(|m| m.groups[1].clone()).collect())
+    Ok((*Todos::new(root).cached_file(domain)?.converted_ids).clone())
 }
 
 pub fn converted(api: &Api) -> Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
-    for d in &api.todos.registry()?.domains { ids.extend(converted_for_domain(&api.root, &d.id)?); }
+    for d in &perf_cache::domains(&api.root)?.domains { ids.extend(converted_for_domain(&api.root, &d.id)?); }
     Ok(ids)
 }
 
-pub fn build(api: &Api) -> Result<Value> {
-    let (root, reg) = (&api.root, api.todos.registry()?);
-    let (cols, sources_error) = match sources::load(root, &reg) { Ok((_, c)) => (c, Value::Null), Err(e) => (vec![], json!(format!("config/sources.json: {e}"))) };
-    let (daemons, daemons_error) = match runtime::daemons(root) { Ok(r) => (r, Value::Null), Err(e) => (vec![], json!(e)) };
-    let (mut domains, mut todos, mut versions) = (json!({}), json!({}), json!({}));
-    for d in &reg.domains {
-        let (mut ch, base) = (json!({}), root.join(&d.inbox));
-        for col in cols.iter().filter(|c| c.domain == d.id && c.enabled()) {
-            if col.kind == "feishu" {
-                ch["feishu"] = feishu(root, &d.inbox, 1);
-                ch["feishu_live_events"] = json!(last(util::jsonl(&base.join(format!("feishu/events-{}.jsonl", date()))), 50));
-            } else if col.kind == "wecom" {
-                ch["wecom_api"] = util::read_json(&base.join("wecom/wecom_api.json"));
-                ch["wecom_live_events"] = json!(last(util::jsonl(&base.join(format!("wecom/events-{}.jsonl", date()))), 50));
-            } else if let Some(acct) = &col.account {
-                // Per-account status only; message records stay in the snapshot.
-                if !ch["mail"].is_object() { ch["mail"] = json!({}); }
-                ch["mail"][acct] = crate::sync::mail::status_summary(root, col);
-            } else if !col.primary {
-                // Extra instances (`<inbox>/<kind>/<connection>`) sit beside the primary keys, keyed by connection id.
-                let dir = root.join(col.out_rel());
-                if !ch["connections"].is_object() { ch["connections"] = json!({}); }
-                ch["connections"][&col.connection] = json!({
-                    "kind": col.kind, "source_key": col.source_key, "label": col.display(),
-                    "api": util::read_json(&dir.join(format!("{}_api.json", col.kind))), "repos": util::read_json(&dir.join("local_repos.json")),
-                });
-            } else {
-                ch[format!("{}_api", col.kind)] = util::read_json(&base.join(&col.kind).join(format!("{}_api.json", col.kind)));
-                ch[format!("{}_repos", col.kind)] = util::read_json(&base.join(&col.kind).join("local_repos.json"));
+/// The console's snapshot in two parts, polled separately: to-dos rarely change between two polls and the status nearly
+/// always does, so each is answered (and skipped when unchanged) on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// `GET /api/overview`: the to-dos and what is shown on them. Also read by the phone.
+    Todos,
+    /// `GET /api/overview/status`: services, health, sync and schedules. Console only.
+    Status,
+}
+
+impl Part {
+    pub fn of_path(path: &str) -> Option<Self> {
+        match path {
+            "/api/overview" => Some(Self::Todos),
+            "/api/overview/status" => Some(Self::Status),
+            _ => None,
+        }
+    }
+}
+
+/// `state/event_state.json` keys the console shows; the rest is the event router's own bookkeeping.
+const EVENT_STATE_KEYS: [&str; 6] = ["last_catchup_at", "last_catchup_result", "last_prescreen_at", "last_prescreen_result", "last_reminders_at", "last_housekeeping_at"];
+
+/// Stamps of the files and directories that affect [`build`], used by the HTTP server's overview cache.
+pub fn watched_stamps(root: &Path, part: Part) -> Vec<(PathBuf, Option<FileStamp>)> {
+    let mut paths = vec![root.join("config/domains.json")];
+    let reg = perf_cache::domains(root);
+    match part {
+        Part::Todos => {
+            paths.push(root.join("state/merge_watch.json"));
+            for d in reg.iter().flat_map(|r| &r.domains) {
+                paths.push(root.join("todos").join(format!("{}.md", d.id)));
+                for dir in ["proposals", "outbox", "attachments"] { paths.push(root.join("state").join(dir).join(&d.id)); }
+                paths.push(root.join(&d.inbox).join("feishu/latest.json"));
             }
         }
-        domains[&d.id] = ch;
+        Part::Status => {
+            paths.extend([
+                "config/sources.json", "config/brain.json", "config/events.json", "config/runtime.json",
+                "state/health.json", "state/sync_status.json", "state/event_state.json", "state/brain_running.json",
+            ].map(|rel| root.join(rel)));
+            if let Ok(reg) = &reg {
+                let cols = sources::load(root, reg).map(|(_, c)| c).unwrap_or_default();
+                paths.extend(cols.iter().filter_map(|c| Some(root.join(&c.inbox).join("mail").join(c.account.as_ref()?).join("latest.json"))));
+            }
+        }
+    }
+    paths.into_iter().map(|p| { let st = perf_cache::file_stamp(&p); (p, st) }).collect()
+}
+
+pub fn build(api: &Api, part: Part) -> Result<Value> {
+    match part { Part::Todos => build_todos(api), Part::Status => build_status(&api.root) }
+}
+
+fn build_todos(api: &Api) -> Result<Value> {
+    let (root, reg) = (&api.root, perf_cache::domains(&api.root)?);
+    let (mut todos, mut versions) = (json!({}), json!({}));
+    for d in &reg.domains {
         let mut dom_todos = api.list_todos(&d.id)?;
         enrich_todo_feishu_peers(root, &d.inbox, &mut dom_todos);
         todos[&d.id] = json!(dom_todos);
         versions[&d.id] = json!(api.todos.version(&d.id)?);
     }
-    let mut health = util::read_json_opt(&root.join("state/health.json")).ok().flatten().filter(Value::is_object).unwrap_or(Value::Null);
-    if let Some(m) = health.as_object_mut() {
-        m.remove("notify_throttle");
-        m.remove("brief");
-        let alerts: Vec<_> = array(&m.get("alerts").cloned().unwrap_or(Value::Null)).iter().filter(|a| a.is_object()).cloned().collect();
-        m.insert("alerts".into(), json!(alerts));
-    }
-    let (pub_ev, schedules) = events_config(root, &reg);
     let merge_hints = crate::merge_watch::public_hints(root, &todos);
     let todo_workbenches = workbench_summaries(root, &reg, &todos);
+    Ok(json!({"todos": todos, "todo_versions": versions, "merge_hints": merge_hints, "todo_workbenches": todo_workbenches}))
+}
+
+fn build_status(root: &Path) -> Result<Value> {
+    let reg = perf_cache::domains(root)?;
+    let mut mail = json!({});
+    // Per-account status only; message records stay in the snapshot.
+    for col in sources::load(root, &reg).map(|(_, c)| c).unwrap_or_default().iter().filter(|c| c.enabled()) {
+        let Some(acct) = &col.account else { continue };
+        if !mail[&col.domain].is_object() { mail[&col.domain] = json!({}); }
+        mail[&col.domain][acct] = crate::sync::mail::status_summary(root, col);
+    }
+    let mut health = util::read_json_opt(&root.join("state/health.json")).ok().flatten().filter(Value::is_object).unwrap_or(Value::Null);
+    if health.is_object() {
+        let alerts: Vec<_> = array(&health["alerts"]).iter().filter(|a| a.is_object()).cloned().collect();
+        health = json!({"alerts": alerts, "brain": health["brain"], "webhook": health["webhook"]});
+    }
+    let state = util::read_json(&root.join("state/event_state.json"));
+    let event_state: serde_json::Map<String, Value> = EVENT_STATE_KEYS.iter().filter_map(|k| Some((k.to_string(), state.get(k)?.clone()))).collect();
+    let (events_config, schedules) = events_config(root, &reg);
     Ok(json!({
-        "generated_at": util::iso_now(), "locale": runtime::locale(root).as_str(), "demo": crate::demo::is_demo(root), "first_run": false,
-        "syncing": crate::actions::syncing(root), "brain": crate::brain::public_summary(root),
-        "health": health, "sync_status": util::read_json(&root.join("state/sync_status.json")),
-        "event_state": util::read_json(&root.join("state/event_state.json")), "events_config": pub_ev, "schedules": schedules,
-        "daemons": daemons, "daemons_error": daemons_error, "sources_error": sources_error,
-        "converted_message_ids": converted(api)?, "todos": todos, "todo_versions": versions,
-        "artifacts": crate::artifacts::summary_map(root)?, "merge_hints": merge_hints, "todo_workbenches": todo_workbenches,
-        "channels": {"domains": domains, "wechat": wechat(root), "wechat_buckets": rules::load(root).unwrap_or_else(|_| json!({})),
-            "wechat_vault": crate::wechat_api::vault_default_status(root), "wechat_plugin": crate::wechat_api::plugin_status(root)},
+        "demo": crate::demo::is_demo(root),
+        "brain": crate::brain::public_summary(root),
+        "health": health, "sync_status": {"last_sync_at": util::read_json(&root.join("state/sync_status.json"))["last_sync_at"]},
+        "event_state": event_state, "events_config": events_config, "schedules": schedules,
+        "daemons": runtime::daemons(root).unwrap_or_default(), "mail_accounts": mail,
     }))
 }
 
@@ -262,7 +279,7 @@ mod tests {
                 {"event_key": "im.message.receive_v1", "as": "bot", "enabled": true, "note": "n"}, {"event_key": "vc.note.generated_v1", "enabled": false}]}},
             {"id": "side-fs", "kind": "feishu", "workspace": "side", "enabled": false, "config": {"profile": "alt", "streams": [{"event_key": "im.message.receive_v1", "enabled": true}]}},
         ]})).unwrap();
-        assert_eq!(build(&Api::new(r)).unwrap()["events_config"]["feishu_streams"], json!([
+        assert_eq!(build(&Api::new(r), Part::Status).unwrap()["events_config"]["feishu_streams"], json!([
             {"enabled": true, "domain": "work", "profile": "corp", "event_key": "im.message.receive_v1", "as": "bot", "note": "n"},
             {"enabled": false, "domain": "work", "profile": "corp", "event_key": "vc.note.generated_v1", "as": "auto", "note": ""},
             {"enabled": false, "domain": "side", "profile": "alt", "event_key": "im.message.receive_v1", "as": "auto", "note": ""},
@@ -270,16 +287,21 @@ mod tests {
     }
 
     #[test]
-    fn extra_connections_sit_beside_the_primary_channel_keys() {
+    fn each_part_carries_only_what_its_readers_show() {
         let root = crate::testkit::root_with_domains(json!([{"id": "work", "is_default": true}]));
         let r = root.path();
-        util::write_json(&r.join("config/sources.json"), &json!({"version": 2, "connections": [
-            {"id": "gh", "kind": "github", "enabled": true, "config": {}},
-            {"id": "gh-oss", "kind": "github", "enabled": true, "primary": false, "config": {}},
-        ]})).unwrap();
-        util::write_json(&r.join("inbox/work/github/github_api.json"), &json!({"n": 1})).unwrap();
-        util::write_json(&r.join("inbox/work/github/gh-oss/github_api.json"), &json!({"n": 2})).unwrap();
-        let ch = &build(&Api::new(r)).unwrap()["channels"]["domains"]["work"];
-        assert_eq!((&ch["github_api"]["n"], &ch["connections"]["gh-oss"]["api"]["n"], &ch["connections"]["gh-oss"]["source_key"]), (&json!(1), &json!(2), &json!("work_github_gh-oss")));
+        util::write_json(&r.join("state/event_state.json"), &json!({"last_reminders_at": "2026-12-08T09:00:00+08:00", "seen": {"wx3:1": 1}})).unwrap();
+        util::write_json(&r.join("state/health.json"), &json!({"updated_at": "x", "sources": {"work_feishu": {}}, "alerts": [{"kind": "brain"}, "junk"], "brain": {"last_ok_at": "y"}})).unwrap();
+        let api = Api::new(r);
+        let keys = |v: &Value| { let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect(); k.sort(); k };
+        assert_eq!(keys(&build(&api, Part::Todos).unwrap()), ["merge_hints", "todo_versions", "todo_workbenches", "todos"]);
+        let status = build(&api, Part::Status).unwrap();
+        assert_eq!(status["event_state"], json!({"last_reminders_at": "2026-12-08T09:00:00+08:00"}));
+        assert_eq!(status["health"], json!({"alerts": [{"kind": "brain"}], "brain": {"last_ok_at": "y"}, "webhook": null}));
+        assert!(status.get("todos").is_none() && status["daemons"].is_array(), "{status}");
+        // Router bookkeeping and collector churn change neither part.
+        util::write_json(&r.join("state/event_state.json"), &json!({"last_reminders_at": "2026-12-08T09:00:00+08:00", "seen": {"wx3:2": 1}})).unwrap();
+        util::write_json(&r.join("state/health.json"), &json!({"updated_at": "z", "sources": {}, "alerts": [{"kind": "brain"}], "brain": {"last_ok_at": "y"}})).unwrap();
+        assert_eq!(build(&api, Part::Status).unwrap(), status);
     }
 }

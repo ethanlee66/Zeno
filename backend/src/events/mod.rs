@@ -36,11 +36,41 @@ pub fn default_domain(reg: &Domains) -> &str { &reg.default_domain().id }
 pub fn message_domain(reg: &Domains, raw: &Value) -> Option<String> {
     if !util::present(raw) { Some(default_domain(reg).into()) } else { reg.message_domain(&s(raw)) }
 }
+fn redact_long_tokens(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let is_tok = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let mut i = 0;
+    let mut out: Option<String> = None;
+    let mut last_copied = 0;
+    while i < bytes.len() {
+        if is_tok(bytes[i]) {
+            let start = i;
+            while i < bytes.len() && is_tok(bytes[i]) { i += 1; }
+            if i - start >= 32 {
+                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+                buf.push_str(&s[last_copied..start]);
+                buf.push_str("<redacted>");
+                last_copied = i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    match out {
+        Some(mut buf) => { buf.push_str(&s[last_copied..]); buf }
+        None => s.to_string(),
+    }
+}
 /// The masking of [`redact`] alone: line breaks and length are kept.
 pub(crate) fn mask(raw: &str) -> String {
     // URL paths first: the shared table's userinfo mask changes the host part.
-    let out = util::replace(r#"(https?://(?:<redacted>@)?[^/\s\"'<>]+)/(?!<redacted>)[^\s\"'<>]*"#, raw, "$1/<redacted>");
-    util::replace(r"[A-Za-z0-9_\-]{32,}", &util::redact_secret_patterns(&out), "<redacted>")
+    let step1 = if raw.contains("://") {
+        util::replace(r#"(https?://(?:<redacted>@)?[^/\s\"'<>]+)/(?!<redacted>)[^\s\"'<>]*"#, raw, "$1/<redacted>")
+    } else {
+        raw.to_string()
+    };
+    let step2 = util::redact_secret_patterns(&step1);
+    redact_long_tokens(&step2)
 }
 pub fn redact(raw: &str, limit: usize) -> String {
     let out = util::clean(&mask(raw));
@@ -125,12 +155,10 @@ pub fn webhook(root: &Path, cfg: &Value, domain: &str, source: &str, summary: &V
     dispatch(root, cfg, domain, source, summary, id, dry)
 }
 
-/// Harvests finished task sessions, then (coding loop on) queues their verification; if queuing fails the owner
-/// still gets the original "session finished" notification instead of silence.
-/// Full-auto mode (design task-sessions.md §15): the auto queue is pumped after every harvest (a slot may be free).
+/// Harvests finished task sessions, then starts what waits for a free slot.
 pub(crate) fn harvest_and_enqueue(root: &Path, dry: bool) -> Option<Value> {
     let out = harvest_and_enqueue_inner(root, dry);
-    if !dry { crate::auto_mode::tick(root); }
+    if !dry { crate::dispatch::pump(root); }
     out
 }
 
@@ -143,9 +171,8 @@ fn harvest_and_enqueue_inner(root: &Path, dry: bool) -> Option<Value> {
     Some(h)
 }
 
-/// One card's harvest with every post-harvest hook (design chat-subagents.md §3.1), the same path as the periodic
-/// harvest: probe its runner, persist the result when the session finished, run [`after_harvest`], pump the auto
-/// queue. Returns the harvest row, or `None` (still running, unreachable, not a harvest target, or another process
+/// One session's harvest with every post-harvest hook, the same path as the periodic harvest: probe its runner,
+/// persist the result when the session finished, run [`after_harvest`]. The caller reports it and starts what waits for a slot. Returns the harvest row, or `None` (still running, unreachable, not a harvest target, or another process
 /// harvested it first: `persist_harvest` is idempotent under the card lock, whoever writes `harvested_at` first runs
 /// the hooks). `snap`: a snapshot the caller already polled.
 pub fn harvest_one_with_hooks(root: &Path, domain: &str, id: &str, snap: Option<crate::runners::SessionSnapshot>) -> Option<Value> {
@@ -153,31 +180,14 @@ pub fn harvest_one_with_hooks(root: &Path, domain: &str, id: &str, snap: Option<
     let snap = match snap { Some(s) => s, None => crate::proposals::probe_session(root, &p)? };
     let row = crate::proposals::harvest_probed(root, &p, &snap, false)?;
     after_harvest(root, std::slice::from_ref(&row));
-    crate::auto_mode::tick(root);
     Some(row)
 }
 
-/// Immediate post-harvest hooks for one harvest row (design-ready git check + auto-mode confirmation marker).
-/// Returns `Some((domain, pid))` when the card is ready for a task-group join check.
-pub(crate) fn after_harvest_immediate(root: &Path, row: &Value) -> Option<(String, String)> {
-    let (domain, pid) = (s(&row["domain"]), s(&row["proposal_id"]));
-    if row["design_ready"] == true {
-        crate::verify::design::on_design_ready(root, &domain, &pid);
-        return None;
-    }
-    if row["session_failed"] != true
-        && let Ok(Some(doc)) = crate::proposals::read_proposal(root, &domain, &pid)
-    {
-        crate::auto_mode::after_review(root, &doc, "ready");
-    }
-    Some((domain, pid))
-}
-
-/// Post-harvest hooks for harvest rows (`proposals::harvest_probed`): design plans ready for review, auto-mode
-/// confirmation marking, and task-group joins.
+/// Post-harvest hooks for harvest rows (`proposals::harvest_probed`): a plan that is ready gets its git check.
 pub(crate) fn after_harvest(root: &Path, rows: &[Value]) {
-    let joinable: Vec<_> = rows.iter().filter_map(|row| after_harvest_immediate(root, row)).collect();
-    for (domain, pid) in joinable { crate::task_groups::check_join(root, &domain, &pid); }
+    for row in rows.iter().filter(|r| r["design_ready"] == true) {
+        crate::verify::design::on_design_ready(root, &s(&row["domain"]), &s(&row["proposal_id"]));
+    }
 }
 
 #[derive(Clone, Default)]
@@ -207,8 +217,6 @@ pub fn run(root: &Path, options: &Options) -> Result<Value> {
         "reminders" => {
             let mut res = reminders::check(root, Local::now().fixed_offset(), options.dry_run)?;
             if let Some(h) = harvest_and_enqueue(root, options.dry_run) { res["sessions_harvested"] = h["harvested"].clone(); }
-            // Task-group backstop: joins missed by a hook, deliveries a running chat turn held back.
-            if !options.dry_run { res["task_groups"] = crate::task_groups::tick(root); }
             // Source-message attachments: copy / download for open todos, then cache + retention cleanup.
             res["attachments"] = crate::attachments::tick(root, options.dry_run);
             health::update(root, &cfg, None, None, None, false)?;

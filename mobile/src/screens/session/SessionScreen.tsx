@@ -1,42 +1,102 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
 import { cardState, t } from "../../i18n";
+import { Icon } from "../../Icons";
+import { latestQuestion } from "../../logic/choice.ts";
 import { isLongRich, type Card, type Delivered, type Snapshot } from "../../logic/model.ts";
-import { ownerText, withoutPlan } from "../../logic/session.ts";
+import { ownerText, withLead, withoutPlan, type NextInput } from "../../logic/session.ts";
 import type { Desk, Route } from "../../nav";
 import { Fold, Rich } from "../../Rich";
 import { TopBar } from "../../Screen";
 import { Sheet } from "../../Sheet";
 import { SpreadButton } from "../../Spread";
-import { Button, IconButton, Link, Note, Section, styles } from "../../ui";
+import { useTheme } from "../../theme";
+import { Button, IconButton, Link, Note, Press, Section, Txt, styles } from "../../ui";
+import type { ChildView } from "../../useChild";
 import { useTaskSession, type TaskSession } from "../../useTaskSession";
+import { QuestionPanel, questionInput, useQuestions, type Questions } from "../chat/AskPanel";
 import { Composer } from "../chat/Composer";
 import { Adding, MessageView } from "../chat/MessageView";
 import { ThreadBones } from "../chat/ChatScreen";
+import { ModelPicker } from "../chat/ModelPicker";
 import { Thread, ThreadPage } from "../chat/Thread";
 import { useDecide } from "../decision";
 import { FileRow } from "../files/FileRow";
 import { WorkspaceTag } from "../Home";
-import { PlanBar, PlanSection, PlanWarning, usePlan } from "./Plan";
+import { ChildNote, SourceLink } from "./ChildParts";
+import { PlanBar, PlanSection, PlanSheet, usePlan } from "./Plan";
 import { Acceptance, Effect, Files, More, StateLine, TaskTitle } from "./TaskDetails";
 import { SendNote, Waiting } from "./Waiting";
 
-type Shown = "task" | "plan";
-
 function SessionState({ card, session, planReady }: { card: Card; session: TaskSession; planReady: boolean }) {
   const phase = session.state.reading?.phase;
-  if (session.running) return <StateLine text={t.state.session.running} tone="live" small />;
+  if (session.running) {
+    if (card.designPhase === "design") return <StateLine text={t.session.planWriting} tone="live" small />;
+    if (card.designPhase === "dispatching") return <StateLine text={t.session.planDispatching} tone="live" small />;
+    return <StateLine text={t.state.session.running} tone="live" small />;
+  }
   if (phase === "failed") return <StateLine text={t.state.session.failed} tone="danger" small />;
-  if (planReady) return <StateLine text={t.session.planReady} tone="plain" small />;
+  if (planReady) return <StateLine text={t.session.planReady} tone="amber" small />;
+  if (phase === "completed") return <StateLine text={t.state.session.completed} tone="done" small />;
   return <StateLine text={phase ? t.state.session[phase] : cardState(card)} tone="plain" small />;
 }
 
-function TaskSheet({ card, data }: { card: Card; data: Snapshot }) {
+/** Predicted next owner message above the composer: tap to send, or tap edit to refine first. */
+function NextSuggestion({
+  next,
+  onSend,
+  onEdit,
+}: {
+  next: NextInput;
+  onSend: () => void;
+  onEdit: () => void;
+}) {
+  const c = useTheme();
+  const bg = next.release ? c.amberTint : c.card;
+  const border = next.release ? c.amberDot : c.line;
+  const ink = next.release ? "amber" : "ink";
+  const iconColor = next.release ? c.amber : c.inkSoft;
+  return (
+    <View style={local.nextRow}>
+      <Press onPress={onSend} style={styles.shrink}>
+        {(pressed) => (
+          <View
+            style={[
+              styles.line,
+              local.nextChip,
+              { backgroundColor: pressed ? c.held : bg, borderColor: border },
+            ]}
+          >
+            <Icon name={next.release ? "warn" : "send"} size={15} color={iconColor} />
+            <Txt size="small" medium tone={ink} lines={2} style={styles.shrink}>
+              {next.text}
+            </Txt>
+          </View>
+        )}
+      </Press>
+      <Press label={t.session.nextEdit} onPress={onEdit}>
+        {(pressed) => (
+          <View
+            style={[
+              local.nextEdit,
+              { backgroundColor: pressed ? c.held : c.card, borderColor: c.line },
+            ]}
+          >
+            <Icon name="edit" size={16} color={c.inkSoft} />
+          </View>
+        )}
+      </Press>
+    </View>
+  );
+}
+
+function TaskSheet({ card, data, onTodo }: { card: Card; data: Snapshot; onTodo: (() => void) | null }) {
   const [open, setOpen] = useState(false);
   const text = ownerText(card.prompt, false);
   return (
     <>
       <TaskTitle card={card} data={data} />
+      {onTodo && <Button label={t.session.openTodo} onPress={onTodo} />}
       <Effect card={card} />
       <Acceptance card={card} />
       <Files card={card} data={data} />
@@ -54,34 +114,67 @@ const filePath = (card: Card, file: Delivered): string =>
   `/api/deliverables/${encodeURIComponent(card.domain)}/${encodeURIComponent(card.id)}/${file.index}`;
 
 /** Why the owner can't write here, if so. */
-function blockedBy(card: Card, session: TaskSession, canSend: boolean): string | null {
+function blockedBy(card: Card, readOnly: boolean, canSend: boolean): string | null {
+  if (readOnly) return t.session.readOnly;
   if (!canSend) return t.session.notice.notAllowed;
   if (card.reclaimed) return t.session.reclaimed;
-  if (card.todoId) return null;
-  if (session.running) return t.session.afterEnd;
-  return card.status === "failed" ? t.session.notStarted : null;
+  return card.status === "failed" && !card.todoId ? t.session.notStarted : null;
 }
 
-function TalkBar({ card, session, desk }: { card: Card; session: TaskSession; desk: Desk }) {
+function TalkBar({
+  card,
+  session,
+  blocked,
+  questions,
+  children,
+}: {
+  card: Card;
+  session: TaskSession;
+  blocked: string | null;
+  questions: Questions | null;
+  children?: ReactNode;
+}) {
   const { running, state } = session;
-  const blocked = blockedBy(card, session, desk.canSend);
-  // Without a to-do nothing can wait in line: only stopping is possible until the task has ended.
-  const onlyStop = desk.canSend && running && blocked !== null;
+  const asked = questionInput(questions);
+  const next =
+    !running && !blocked && !questions && state.outgoing === null && state.queue.items.length === 0 && !session.text.trim()
+      ? (state.reading?.next ?? null)
+      : null;
   return (
     <Composer
       text={session.text}
       onText={session.setText}
-      placeholder={running ? t.session.later : t.session.placeholder}
+      placeholder={asked?.placeholder ?? (running ? t.session.later : t.session.placeholder)}
       running={running}
       stopping={state.stopping}
+      ready={asked?.ready}
       held={state.outgoing !== null}
-      onSend={session.submit}
+      onSend={asked ? asked.onSend : session.submit}
+      action={asked?.action}
       onStop={session.stop}
       blocked={blocked}
+      model={
+        <ModelPicker
+          current={session.goesOn ? (card.engine ?? undefined) : null}
+          picked={state.picked}
+          onPick={session.pickModel}
+          canFollow={card.todoId !== null}
+          only={card.todoId === null ? (card.engine?.runnerId ?? "unknown") : undefined}
+          disabled={running || state.outgoing !== null}
+        />
+      }
     >
+      {children}
       <SendNote session={session} />
-      {desk.canSend && <Waiting session={session} />}
-      {onlyStop && <Button label={t.session.stop} busy={state.stopping} onPress={session.stop} />}
+      {!blocked && <Waiting session={session} />}
+      {next && (
+        <NextSuggestion
+          next={next}
+          onSend={() => session.sendSuggested(next.text)}
+          onEdit={() => session.setText(next.text)}
+        />
+      )}
+      {questions && <QuestionPanel questions={questions} />}
     </Composer>
   );
 }
@@ -105,26 +198,34 @@ export function SessionScreen({
   data,
   listed,
   active,
+  child,
+  readOnly = false,
+  onMoved,
 }: {
-  route: Extract<Route, { kind: "card" }>;
+  route: Route;
   desk: Desk;
   data: Snapshot;
   listed: Card;
   active: boolean;
+  /** The child topic it belongs to. */
+  child?: ChildView;
+  /** An old record: it is only looked at. */
+  readOnly?: boolean;
+  onMoved: (id: string) => void;
 }): ReactNode {
   const { nav, canSend } = desk;
-  const session = useTaskSession(route, listed, desk, active);
-  const { state, card, running, refresh } = session;
+  const session = useTaskSession(listed, desk, active, onMoved);
+  const { state, card, running, refresh, send, setText } = session;
   const decide = useDecide(desk, route);
-  const [sheet, setSheet] = useState<Shown | null>(null);
+  const [sheet, setSheet] = useState(false);
+  const page = child?.page ?? null;
+  const reloadChild = child?.reload;
 
-  const planReady = card.designPhase === "design_ready" && !running;
-  const plan = usePlan(card, planReady);
+  const planReady = !readOnly && card.designPhase === "design_ready" && !running;
+  const plan = usePlan(card, card.updatedAt, planReady);
+  const { close: closePlan } = plan;
   const deciding = planReady || decide.stage !== "idle";
-  const openPlan = () => {
-    plan.markRead();
-    setSheet("plan");
-  };
+  let asksPlan = deciding;
   const { verdict, clear } = decide;
   useEffect(() => {
     // What became of this plan says nothing about the next one.
@@ -133,52 +234,101 @@ export function SessionScreen({
   }, [deciding]);
   useEffect(() => {
     if (!verdict) return;
-    setSheet(null);
+    setSheet(false);
+    closePlan();
     refresh();
-  }, [verdict, refresh]);
+    void reloadChild?.();
+  }, [verdict, refresh, closePlan, reloadChild]);
 
   const jump = useJump(route, state.sent);
   useEffect(() => {
     if (!jump) return;
-    setSheet(null);
+    setSheet(false);
+    closePlan();
     refresh();
-  }, [jump, refresh]);
+  }, [jump, refresh, closePlan]);
 
   const showsPlan = planReady && Boolean(plan.plan?.text);
-  const lines = useMemo(() => (showsPlan ? withoutPlan(state.lines) : state.lines), [showsPlan, state.lines]);
-  const canTalk = canSend && !running && state.outgoing === null && !deciding && !blockedBy(card, session, canSend);
+  // A to-do's session may have begun before Zeno was asked.
+  const lead = page && !page.child.isTodo ? (page.dispatches[0]?.message ?? null) : null;
+  const lines = useMemo(() => {
+    const all = withLead(state.lines, lead);
+    return showsPlan ? withoutPlan(all) : all;
+  }, [showsPlan, state.lines, lead]);
+  const blocked = blockedBy(card, readOnly, canSend);
+  const isOpen = !running && !deciding && !blocked;
   const last = lines.at(-1);
+  const answer = useCallback(
+    (text: string) => {
+      setText("");
+      send(text);
+    },
+    [send, setText],
+  );
+  const lastMessage = isOpen ? last?.message : undefined;
+  const asked = useMemo(() => (lastMessage ? latestQuestion([lastMessage]) : null), [lastMessage]);
+  const questions = useQuestions(
+    asked,
+    state.outgoing !== null,
+    session.text,
+    setText,
+    answer,
+  );
+  const canTalk = isOpen && state.outgoing === null;
   const loading = !state.reading && state.failures === 0;
   const stale = state.failures > (state.reading ? 1 : 0);
   const bar = (
     <TopBar
-      title={card.title || t.common.untitled}
+      title={page?.child.title || card.title || t.common.untitled}
+      taps={page !== null}
       below={
-        <View style={styles.line}>
+        <View style={styles.line} pointerEvents="box-none">
           <SessionState card={card} session={session} planReady={planReady} />
           <WorkspaceTag data={data} id={card.domain} />
+          {page && <SourceLink child={page.child} nav={nav} />}
         </View>
       }
       onBack={nav.back}
       right={
         <>
           <SpreadButton />
-          <IconButton name="info" label={t.session.task} onPress={() => setSheet("task")} />
+          <IconButton name="info" label={t.session.task} onPress={() => setSheet(true)} />
         </>
       }
     />
   );
-  const input = (
+  let input = (
     <>
       {stale && (
         <Note tone="amber" action={<Link label={t.common.retry} onPress={refresh} />}>
           {state.reading ? t.common.stale : t.common.loadFailed}
         </Note>
       )}
-      {deciding ? (
-        <PlanBar view={plan} card={card} session={session} desk={desk} decide={decide} onRead={openPlan} />
+      {asksPlan ? (
+        <PlanBar
+          view={plan}
+          at={card}
+          title={page?.child.title || card.title || t.common.untitled}
+          text={session.text}
+          setText={setText}
+          desk={desk}
+          decide={decide}
+          onLater={nav.back}
+        />
       ) : (
-        <TalkBar card={card} session={session} desk={desk} />
+        <TalkBar card={card} session={session} blocked={blocked} questions={questions}>
+          {page && (
+            <ChildNote
+              page={page}
+              canSend={canSend}
+              running={running}
+              onDone={async () => {
+                refresh();
+                await reloadChild?.();
+              }}
+            />
+          )}
+        </TalkBar>
       )}
     </>
   );
@@ -193,13 +343,17 @@ export function SessionScreen({
             message={line.message}
             answer={line.answer}
             question={line.question}
+            session={state.reading?.sessionId ?? ""}
+            canEdit={canSend && !readOnly}
+            onPickReply={canSend && !readOnly ? session.pickReply : undefined}
             data={data}
             onOpen={nav.push}
-            onSend={canTalk && line === last ? session.send : null}
+            asking={line === last && questions !== null}
+            onSend={canTalk && line === last ? send : null}
           />
         ))}
         {state.outgoing !== null && <Adding key="outgoing" text={state.outgoing} hint={t.session.sending} />}
-        {planReady && <PlanSection key="plan" view={plan} onOpen={openPlan} />}
+        {planReady && <PlanSection key="plan" view={plan} />}
         {card.status === "failed" && card.lastError ? (
           <Note key="error" tone="danger">
             {card.lastError}
@@ -220,23 +374,42 @@ export function SessionScreen({
         )}
       </Thread>
     );
-  const close = () => setSheet(null);
+  const { todoId } = card;
+  const openTodo = () => {
+    setSheet(false);
+    if (todoId) nav.push({ kind: "todo", id: todoId, domain: card.domain });
+  };
   return (
     <>
       <ThreadPage active={active} bar={bar} input={input}>
         {thread}
       </ThreadPage>
-      <Sheet open={sheet === "task" && active} onClose={close} tall>
-        <TaskSheet card={card} data={data} />
+      <Sheet open={sheet && active} onClose={() => setSheet(false)} tall>
+        <TaskSheet card={card} data={data} onTodo={todoId && !readOnly ? openTodo : null} />
       </Sheet>
-      <Sheet open={sheet === "plan" && active && plan.plan !== null} onClose={close} title={t.session.plan} tall>
-        {plan.plan && (
-          <>
-            <PlanWarning plan={plan.plan} />
-            <Rich text={plan.plan.text} selectable exact />
-          </>
-        )}
-      </Sheet>
+      <PlanSheet view={plan} active={active} />
     </>
   );
 }
+
+const local = StyleSheet.create({
+  nextRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  nextChip: {
+    gap: 8,
+    minHeight: 38,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 19,
+    borderCurve: "continuous",
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  nextEdit: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderCurve: "continuous",
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+});

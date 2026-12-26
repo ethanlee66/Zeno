@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { Bell, Check } from "lucide-react";
 import type { DomainId, TodoItem } from "../types";
-import { DOM_CLS, domStyle, useDomains } from "../domains";
+import { DOM_CLS, domStyle, isSingleSpace, useDomains } from "../domains";
 import { useT, type Messages } from "../i18n";
 import { SPRING_LAYOUT, SPRING_POP } from "../utils/motion";
 import { stripMarkdownToPlain } from "../utils/richText";
@@ -28,6 +28,7 @@ export function ReminderBell({ todos, onChanged, onToast, onTodosReplaced, onTod
   variant?: "default" | "dot";
 }) {
   const domains = useDomains();
+  const singleSpace = isSingleSpace(domains.list);
   const t = useT();
   const m = t.shell.reminders;
   const [now, setNow] = useState(() => Date.now());
@@ -78,7 +79,7 @@ export function ReminderBell({ todos, onChanged, onToast, onTodosReplaced, onTod
       <div className="min-w-0 flex-1">
         <div className="line-clamp-2 text-sm leading-5 text-stone-800">{stripMarkdownToPlain(item.text)}</div>
         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-stone-500">
-          <span className={`size-1.5 shrink-0 rounded-full ${DOM_CLS.dot}`} /><span className={DOM_CLS.text}>{domains.shortOf(item.domain)}</span><span>·</span>
+          {!singleSpace && <><span className={`size-1.5 shrink-0 rounded-full ${DOM_CLS.dot}`} /><span className={DOM_CLS.text}>{domains.shortOf(item.domain)}</span><span>·</span></>}
           <span className="tabular-nums">{formatWhen(item.due, item.due_has_time, new Date(now))}</span>
         </div>
       </div>

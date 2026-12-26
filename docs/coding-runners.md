@@ -2,22 +2,28 @@
 
 [简体中文](zh-CN/coding-runners.md) · [Architecture design](design/coding-runners.md)
 
-Zeno decouples task-session orchestration (approval cards, git worktrees, design-first review, verification loop, rework, deliverables) from the underlying coding agent CLI. You can switch between built-in CLI runners or plug in any custom coding agent via the `zeno-runner-v1` external plugin protocol.
+Zeno decouples session orchestration (dispatching, queueing, git worktrees, plan approval, deliverables) from the underlying coding agent CLI. You can switch between built-in CLI runners or plug in any custom coding agent via the `zeno-runner-v1` external plugin protocol.
 
 ## Built-in Runners
 
-Configure the active runner in *Settings → Task sessions → Task session runner* or in `config/runtime.json` (`task_runner.active`):
+Configure the active runner in *Settings → Runners → Task runner* or in `config/runtime.json` (`task_runner.active`):
 
 | Runner ID | CLI / Engine | Execution Mode & Safety | Follow-up / Resume |
 | --- | --- | --- | --- |
-| `codex` (default) | `codex` | `codex exec --cd <cwd> --sandbox workspace-write --json` (`read-only` in design-first mode; optional `danger-full-access` when sandbox is toggled off) | `codex exec resume <thread_id>` |
-| `claude` | `claude` | `claude -p --output-format stream-json --verbose --settings <session-scoped-file>` (protects main checkouts & secret paths; optional full-access toggle) | `claude --resume <session_id> -p` |
-| `agy` | `agy` | Official documented flags only: `agy -p --output-format stream-json --mode <plan\|agent> --settings <session-scoped-file>`. Never uses undocumented flags or mutates `~/.gemini/antigravity-cli/settings.json`. | `agy --resume <session_id> -p` |
+| `codex` (default) | `codex` | `codex exec --json -C <cwd> --dangerously-bypass-approvals-and-sandbox`: full access; `-s read-only` for chats in review mode | `codex exec resume <thread_id>` |
+| `claude` | `claude` | `claude -p --output-format stream-json --verbose --settings <session-scoped JSON> --dangerously-skip-permissions`: full access, no protected paths | `claude --resume <session_id> -p` |
+| `agy` | `agy` | Official documented flags only: `agy --output-format stream-json --dangerously-skip-permissions --settings <session-scoped-file>`: full access, no protected paths. Never uses undocumented flags or mutates `~/.gemini/antigravity-cli/settings.json`. | `agy --resume <session_id> -p` |
 | `opencode` | `opencode` | `opencode run --format json --dir <cwd>` | `opencode run --session <session_id>` |
 | `fast` | Fast Brain HTTP API | Built-in lightweight API adapter using `zeno_*` tools (no local shell) | Multi-turn session transcript |
 | `external:<name>` | Any executable | Out-of-process JSON CLI plugin implementing `zeno-runner-v1` | Declared via `manifest` capabilities |
 
-For built-in CLI runners (`codex`, `claude`, `agy`, `opencode`), Zeno mounts scoped domain repositories read-through by default, pre-authorizes a per-session worktree slot under `<ZENO_STATE_DIR>/worktrees/` so agents can check out an isolated branch on demand via `zeno_prepare_worktree` (or manages dedicated task-card worktrees), and runs background task-card sessions in a supervised worker (`zeno-event-router --mode runner-worker`).
+For built-in CLI runners (`codex`, `claude`, `agy`, `opencode`), Zeno opens the workspace's repositories to the session, sets up a per-session worktree slot under `<ZENO_STATE_DIR>/worktrees/` so agents can check out an isolated branch on demand via `zeno_prepare_worktree` (child threads for a repository get their worktree at the start), and runs sessions in a supervised worker (`zeno-event-router --mode runner-worker`).
+
+### Resident processes
+
+Inside the running console server, `codex` (`codex app-server`), `claude` (one stream-json process per session, ended after 15 idle minutes) and `agy` (`agy acp`) keep their process between turns and run the turn on a thread of `zeno-server`. The commands in the table are used when such a process cannot start, or when a repository needs git settings of its own. A turn running this way ends when Zeno restarts. A stopped turn that does not end within a few seconds takes its process down, so it cannot go on editing files.
+
+`agy acp` finds MCP servers by name across the whole process, so Zeno registers one server per conversation as `zeno_s<hash>`. The workspace's own `zeno` entry (`.agents/mcp_config.json`) belongs to no conversation there: Zeno starts it with `ZENO_MCP_UNBOUND=1`, and it refuses every call. Set nothing by hand.
 
 ## Configuration (`config/runtime.json`)
 
@@ -44,16 +50,16 @@ For built-in CLI runners (`codex`, `claude`, `agy`, `opencode`), Zeno mounts sco
 }
 ```
 
-**Ask Zeno sub-agents** ([design](design/chat-subagents.md)): Ask Zeno may start task sessions on the active runner without your approval only when that runner allows it. `allow_spawn` defaults to `true` for `agy` and for `codex` (codex only while its `sandbox` is `workspace-write` or `read-only`; `danger-full-access` never allows it), and to `false` for `opencode` and every external plugin, whose sandbox Zeno cannot see — switch it per runner in the runner settings, or set `task_runner.runners.<id>.allow_spawn` / `task_runner.external.<name>.allow_spawn`.
+**Allow Ask Zeno to hand out work** ([how it works](ask-zeno.md#handing-out-work)): Ask Zeno sends work only to a runner that allows it. New child threads use the active runner; an existing session keeps its own. The switch is on by default for `codex`, `claude` and `agy`, and off for `opencode` and every external plugin, whose sandbox Zeno cannot see. A dispatched session is not approved one by one, so think twice before you combine this switch with full access. Change it in the runner settings, or set `task_runner.runners.<id>.allow_spawn` / `task_runner.external.<name>.allow_spawn`.
 
-**Default models per runner** ([design](design/task-sessions.md) §16.4): provider ids differ between runners (for example, an external plugin may list `antigravity` while the built-in `agy` runner lists `agy`), so each runner keeps its own task-session default models (global default, code tasks, non-code tasks) in `config/events.json` → `coding_loop.models_by_runner.<runner id>`, edited in *Settings → Task sessions → Default models* for the active runner and validated against that runner's model list. A runner with an entry uses only that entry; a runner without one falls back to the older shared `coding_loop.models` block. When you switch runners, the console suggests carrying the previous runner's defaults over — nothing changes until you apply and save. Cards that were already drafted keep the provider / model they stored: after a switch, a pending card drafted under another runner may name a provider the new runner lacks — change the model on the card before approving.
+**Default models per runner** ([design](design/task-sessions.md) §16.4): provider ids differ between runners (for example, an external plugin may list `antigravity` while the built-in `agy` runner lists `agy`), so each runner keeps its own default models (global default, code tasks, non-code tasks) in `config/events.json` → `coding_loop.models_by_runner.<runner id>`, edited in *Settings → Runners → default models* for the active runner and validated against that runner's model list. A runner with an entry uses only that entry; a runner without one falls back to the older shared `coding_loop.models` block. When you switch runners, the console suggests carrying the previous runner's defaults over — nothing changes until you apply and save. Sessions that already exist keep their runner and model.
 
 ## Installing a Runner Plugin Package
 
-Drop the plugin's `.zip` into *Settings → Task sessions*. Zeno checks that the package is complete and made for this computer, then shows its name, version and SHA-256. Nothing is stored or run until you confirm. Install packages only from people you trust: the checksum shows that a file is unchanged, not who made it.
+Drop the plugin's `.zip` into *Settings → Runners*. Zeno checks that the package is complete and made for this computer, then shows its name, version and SHA-256. Nothing is stored or run until you confirm. Install packages only from people you trust: the checksum shows that a file is unchanged, not who made it.
 
-- Installing never changes the default runner. A new plugin may not start Ask Zeno sub-agents until you allow it.
-- Drop a newer package with the same id to upgrade. Your `args`, `env`, timeout and sub-agent switch stay, and so does the plugin's data. If the new version does not answer, the old one stays in use.
+- Installing never changes the default runner. A new plugin does not get work from Ask Zeno until you allow it.
+- Drop a newer package with the same id to upgrade. Your `args`, `env`, timeout and **Allow Ask Zeno to hand out work** switch stay, and so does the plugin's data. If the new version does not answer, the old one stays in use.
 - A package replaces a hand-written entry with the same id in the same way.
 - To uninstall, first choose another default runner. Uninstalling also deletes the plugin's data.
 
@@ -71,7 +77,6 @@ Any executable or script can act as a runner by implementing these subcommands (
      "label": "My Custom Agent",
      "manages_worktree": false,
      "supports_followup": true,
-     "supports_design_mode": false,
      "supports_model_catalog": false,
      "supports_open_external": false
    }

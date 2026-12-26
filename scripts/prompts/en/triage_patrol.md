@@ -7,7 +7,7 @@ You are the owner's personal agent (Zeno), running in the current workspace. Use
 - summary: `{summary}`
 - Sync hint: {sync_hint}
 
-{scope}{auto_session}{ledger}
+{scope}{ledger}
 
 ## Required local context
 - Long-term memory has been injected below by the system ("Injected memory"); do not read memory files yourself, and never read files under `state/` directly; read `config/repos.json` (if present) when you need project configuration.

@@ -54,7 +54,7 @@ fn field<'a>(raw: &'a Value, key: &str, at: &str) -> Result<Option<&'a str>, Sto
 #[serde(rename_all = "lowercase")]
 pub enum Isolation { Normal, Strict }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Domain {
     pub id: String, pub label: String, pub short_label: String, pub brief_tag: String,
     pub color: String, pub aliases: Vec<String>,
@@ -68,6 +68,7 @@ pub struct Domain {
     #[serde(skip)] pub inbox_key: String,
 }
 
+#[derive(Clone)]
 pub struct Domains { pub domains: Vec<Domain>, aliases: HashMap<String, String> }
 
 impl Domains {
@@ -204,6 +205,13 @@ impl Pattern {
             Matcher::Regex(pat) => pat.is_match(value).map_err(|_| StoreError::UnsupportedRule),
         }
     }
+
+    pub fn matches_with_lower(&self, value: &str, lower: &str) -> Result<bool, StoreError> {
+        match &self.matcher {
+            Matcher::Literal(pat) => Ok(lower.contains(pat)),
+            Matcher::Regex(pat) => pat.is_match(value).map_err(|_| StoreError::UnsupportedRule),
+        }
+    }
 }
 
 pub struct ScopedRule { pub chat: Vec<Pattern>, pub content: Vec<Pattern> }
@@ -224,8 +232,8 @@ fn patterns(v: &Value) -> Result<Vec<Pattern>, StoreError> {
     Ok(out)
 }
 
-fn first_match<'a>(pats: &'a [Pattern], text: &str) -> Result<Option<&'a Pattern>, StoreError> {
-    for p in pats { if p.matches(text)? { return Ok(Some(p)); } }
+fn first_match_lower<'a>(pats: &'a [Pattern], text: &str, lower: &str) -> Result<Option<&'a Pattern>, StoreError> {
+    for p in pats { if p.matches_with_lower(text, lower)? { return Ok(Some(p)); } }
     Ok(None)
 }
 
@@ -272,22 +280,33 @@ impl Rules {
     }
 
     pub fn ignored(&self, chat: &str) -> Result<Option<&Pattern>, StoreError> {
-        if let Some(p) = first_match(&self.ignored, chat)? { return Ok(Some(p)); }
-        if let Some(p) = first_match(&self.denied, chat)? {
-            return Ok(if first_match(&self.mention_only, chat)?.is_some() { None } else { Some(p) });
+        let lower = chat.to_lowercase();
+        self.ignored_lower(chat, &lower)
+    }
+
+    fn ignored_lower(&self, chat: &str, lower: &str) -> Result<Option<&Pattern>, StoreError> {
+        if let Some(p) = first_match_lower(&self.ignored, chat, lower)? { return Ok(Some(p)); }
+        if let Some(p) = first_match_lower(&self.denied, chat, lower)? {
+            return Ok(if first_match_lower(&self.mention_only, chat, lower)?.is_some() { None } else { Some(p) });
         }
         Ok(None)
     }
 
     pub fn chat_bucket(&self, chat: &str) -> Result<Option<(&Bucket, &Pattern)>, StoreError> {
-        for b in &self.buckets { if let Some(p) = first_match(&b.chat, chat)? { return Ok(Some((b, p))); } }
+        let lower = chat.to_lowercase();
+        self.chat_bucket_lower(chat, &lower)
+    }
+
+    fn chat_bucket_lower(&self, chat: &str, lower: &str) -> Result<Option<(&Bucket, &Pattern)>, StoreError> {
+        for b in &self.buckets { if let Some(p) = first_match_lower(&b.chat, chat, lower)? { return Ok(Some((b, p))); } }
         Ok(None)
     }
 
     pub fn domain(&self, chat: &str) -> Result<Option<String>, StoreError> {
         if chat.is_empty() { return Ok(Some(String::new())); }
-        if self.ignored(chat)?.is_some() { return Ok(None); }
-        Ok(Some(self.chat_bucket(chat)?.map_or_else(String::new, |(b, _)| b.domain.clone())))
+        let lower = chat.to_lowercase();
+        if self.ignored_lower(chat, &lower)?.is_some() { return Ok(None); }
+        Ok(Some(self.chat_bucket_lower(chat, &lower)?.map_or_else(String::new, |(b, _)| b.domain.clone())))
     }
 }
 

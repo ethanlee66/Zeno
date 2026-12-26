@@ -5,7 +5,7 @@ import {
 } from "../api";
 import { fetchLogBundle } from "../logsApi";
 import { useT } from "../i18n";
-import type { OverviewResponse, SchedulesConfig, ZenoDesktopInfo } from "../types";
+import type { OverviewStatus, SchedulesConfig, ZenoDesktopInfo } from "../types";
 import { errMsg, formatShortTime } from "../utils/common";
 import type { ToastFn } from "../utils/useTodoActions";
 import { StatusDot } from "./FormBits";
@@ -57,7 +57,7 @@ function downloadMarkdown(filename: string, content: string) {
 }
 
 export interface StatusPanelProps {
-  data: OverviewResponse | null;
+  data: OverviewStatus | null;
   desktopInfo: ZenoDesktopInfo | null;
   syncing: boolean;
   onSync: () => Promise<void>;

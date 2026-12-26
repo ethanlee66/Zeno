@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
-use zeno::{bindings_migration, brain::memory_eval, evolution, memory, root_init, runtime, sources, sources_migration, todo_ids_migration, todos::Todos, util::{self, Result}};
+use zeno::{bindings_migration, brain::memory_eval, dispatch_migration, evolution, memory, root_init, runtime, session_store, sources, sources_migration, todo_ids_migration, todos::Todos, util::{self, Result}};
 
 #[derive(Parser)]
 #[command(about = "Runtime settings and launchd definition generator")]
@@ -57,6 +57,22 @@ enum Action {
     TodoIdsPin {
         #[arg(long, conflicts_with = "apply")] dry_run: bool,
         #[arg(long)] apply: bool,
+    },
+    /// Retire task cards, task groups and full-auto mode: cards never started expire, unfinished groups are cancelled,
+    /// `auto_mode` limits move to `coding_loop.queue`, running sessions keep reporting to their chat. Prints the plan
+    /// (default `--dry-run`, counts only); `--apply` backs up to state/backups/dispatch-<time>/ then writes. zeno-server
+    /// also does this automatically at start.
+    DispatchMigrate {
+        #[arg(long, conflicts_with = "apply")] dry_run: bool,
+        #[arg(long)] apply: bool,
+    },
+    /// Write conversations out of the database (state/zeno.db). `--id` prints one chat or task session as JSON, or writes
+    /// it to the new file `--to`. `--legacy --to <dir>` writes all of them as the files older versions read, into a new
+    /// or empty folder outside the data folder: only needed to go back to such a version (docs/MIGRATING.md).
+    SessionsExport {
+        #[arg(long, required_unless_present = "legacy", conflicts_with = "legacy")] id: Option<String>,
+        #[arg(long, requires = "to")] legacy: bool,
+        #[arg(long)] to: Option<PathBuf>,
     },
     /// Offline memory evaluation (§9.1): replays past single-domain triage batches with no / current / dreamed memory.
     /// `--dry-run` prints fixture stats and prompt sizes without calling the model or writing files.
@@ -124,6 +140,16 @@ fn memory_merge_pool(root: &Path, apply: bool) -> Result<()> {
     Ok(())
 }
 
+fn sessions_export(root: &Path, id: Option<&str>, to: Option<&Path>) -> Result<()> {
+    let out = match (id, to) {
+        (Some(id), _) => session_store::export::show(root, id, to)?,
+        (None, Some(dir)) => session_store::export::legacy(root, dir)?,
+        (None, None) => return Err("--to is required".into()),
+    };
+    println!("{out}");
+    Ok(())
+}
+
 fn init_root(root: &Path, locale: Option<&str>) -> Result<()> {
     let locale = locale.map(|raw| zeno::i18n::Locale::parse(raw).filter(|_| matches!(raw.trim(), "en" | "zh-CN")).ok_or_else(|| format!("--locale must be en or zh-CN, got {raw}"))).transpose()?;
     println!("{}", root_init::init_root(root, locale)?);
@@ -141,6 +167,9 @@ fn main() {
         Action::MigrateSources { apply, .. } => sources_migration::run(&args.root, apply).map(|out| print!("{out}")),
         Action::MigrateBindings { apply, .. } => bindings_migration::run(&args.root, apply).map(|out| print!("{out}")),
         Action::TodoIdsPin { apply, .. } => todo_ids_migration::run(&args.root, apply).map(|out| print!("{out}")),
+        Action::DispatchMigrate { apply, .. } => dispatch_migration::run(&args.root, apply).map(|out| print!("{out}")),
+        // `legacy` is implied by the missing `id`.
+        Action::SessionsExport { id, to, .. } => sessions_export(&args.root, id.as_deref(), to.as_deref()),
         Action::MemoryEval { samples, domain, variants, refresh, dry_run } => memory_eval::parse_variants(&variants)
             .and_then(|variants| memory_eval::run(&args.root, &memory_eval::Options { samples, domain, variants, refresh, dry_run }))
             .map(|out| print!("{out}")),
@@ -198,6 +227,29 @@ mod tests {
         let Action::TodoIdsPin { apply, .. } = args.command else { panic!("todo-ids-pin") };
         assert!(!apply && todo_ids_migration::run(&args.root, apply).unwrap().contains("无需固定"));
         assert!(Args::try_parse_from(["zeno-runtime", "todo-ids-pin", "--dry-run", "--apply"]).is_err());
+    }
+    #[test]
+    fn dispatch_migrate_cli_dry_runs_by_default() {
+        let root = tempfile::tempdir().unwrap();
+        util::write_json(&root.path().join("config/domains.json"), &json!({"domains": [{"id": "personal", "is_default": true}]})).unwrap();
+        util::write_json(&root.path().join("state/auto_queue.json"), &json!({"entries": []})).unwrap();
+        let args = Args::try_parse_from(["zeno-runtime", "--root", root.path().to_str().unwrap(), "dispatch-migrate"]).unwrap();
+        let Action::DispatchMigrate { apply, .. } = args.command else { panic!("dispatch-migrate") };
+        assert!(!apply && dispatch_migration::run(&args.root, apply).unwrap().contains("预演") && root.path().join("state/auto_queue.json").is_file());
+        assert!(Args::try_parse_from(["zeno-runtime", "dispatch-migrate", "--dry-run", "--apply"]).is_err());
+    }
+    #[test]
+    fn sessions_export_cli_takes_one_session_or_all() {
+        let parse = |rest: &[&str]| Args::try_parse_from(["zeno-runtime", "sessions-export"].iter().chain(rest));
+        let bad: [&[&str]; 3] = [&[], &["--legacy"], &["--legacy", "--id", "s_1", "--to", "x"]];
+        for bad in bad { assert!(parse(bad).is_err(), "{bad:?}"); }
+        let Action::SessionsExport { id, legacy, to } = parse(&["--legacy", "--to", "x"]).unwrap().command else { panic!("sessions-export") };
+        assert!(id.is_none() && legacy && to == Some(PathBuf::from("x")));
+        let Action::SessionsExport { id, legacy, to } = parse(&["--id", "s_1"]).unwrap().command else { panic!("sessions-export") };
+        assert!(id.as_deref() == Some("s_1") && !legacy && to.is_none());
+        let root = tempfile::tempdir().unwrap();
+        assert!(sessions_export(root.path(), Some("s_none"), None).unwrap_err().contains("s_none"));
+        assert!(!root.path().join("state").exists(), "looking writes nothing");
     }
     #[test]
     fn init_root_cli_parses_root_and_locale() {

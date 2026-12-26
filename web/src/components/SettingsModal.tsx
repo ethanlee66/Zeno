@@ -1,9 +1,10 @@
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { Activity, Bot, Cable, Cpu, GitPullRequestArrow, Settings, SlidersHorizontal, Smartphone, Sparkles, X } from "lucide-react";
 import { isSingleSpace, useDomains } from "../domains";
 import { useT } from "../i18n";
 import { SPRING_SNAPPY } from "../utils/motion";
+import { LazyPart } from "./LazyPart";
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, SegmentedControl, Tooltip } from "./ui";
 
 export type SettingsSection = "general" | "sources" | "brain" | "bot" | "coding" | "evolution" | "remote" | "status";
@@ -34,6 +35,13 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const dirty: Partial<Record<SettingsSection, boolean>> = { general: generalDirty, sources: sourcesDirty, brain: brainDirty, bot: botDirty, coding: codingDirty, status: statusDirty };
   const panels: Record<SettingsSection, ReactNode> = { general, sources, brain, bot, coding, evolution, remote, status };
+  // Mount each section only on first visit (kept mounted once visited to preserve drafts & scroll position).
+  const [visited, setVisited] = useState<ReadonlySet<SettingsSection>>(() => new Set([section]));
+  if (!visited.has(section)) {
+    const next = new Set(visited);
+    next.add(section);
+    setVisited(next);
+  }
   const navId = useId();
   const t = useT();
   const multi = !isSingleSpace(useDomains().list);
@@ -93,7 +101,9 @@ export function SettingsModal({
           </div>
           {/* One scroller per page, so each keeps its own position. `scroll-pt`: room for the sticky SettingsTabBar. */}
           {SECTIONS.map((s) => (
-            <div key={s.id} data-settings-scroller={s.id} className={section === s.id ? "min-h-0 flex-1 scroll-pt-18 overflow-y-auto p-4 sm:p-5" : "hidden"}>{panels[s.id]}</div>
+            <div key={s.id} data-settings-scroller={s.id} className={section === s.id ? "min-h-0 flex-1 scroll-pt-18 overflow-y-auto p-4 sm:p-5" : "hidden"}>
+              {visited.has(s.id) && <LazyPart>{panels[s.id]}</LazyPart>}
+            </div>
           ))}
         </div>
       </DialogContent>

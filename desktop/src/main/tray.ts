@@ -1,38 +1,40 @@
 import fs from "node:fs";
 import { Menu, Tray, nativeImage, type MenuItemConstructorOptions } from "electron";
-import type { DesktopConfig } from "./config";
+import type { Attention, DesktopAction, WaitingItem } from "./attention";
 import { t, type Locale } from "./i18n";
 import { resolveAssetPath } from "./paths";
-import type { SupervisorStatusSnapshot } from "./supervisor";
+
+/** Rows of a group; the rest is one click away in the console. */
+const MAX_ROWS = 5;
+/** Title width in half-width characters, so that Chinese and English rows end up about as wide. */
+const TITLE_WIDTH = 44;
+
+export interface TrayState {
+  /** null: the service does not answer (starting, restarting or failed). */
+  attention: Attention | null;
+  shortcut: string;
+  updateVersion: string | null;
+}
+
+export interface TrayMenuHandlers {
+  onOpen: (action?: DesktopAction) => void;
+  onSyncAndTriage: () => void;
+  onOpenLogs: () => void;
+  onChangeDataRoot: () => void;
+  onCheckUpdates: () => void;
+  onQuit: () => void;
+}
 
 export interface TrayController {
-  update: (snapshot: SupervisorStatusSnapshot, config: DesktopConfig, updateVersion?: string | null) => void;
+  update: (patch: Partial<TrayState>) => void;
   destroy: () => void;
 }
 
-export interface CreateTrayOptions {
+export interface CreateTrayOptions extends TrayMenuHandlers {
   isPackaged: boolean; resourcesPath: string; mainDir: string;
-  initialConfig: DesktopConfig; initialSnapshot: SupervisorStatusSnapshot;
-  initialUpdateVersion?: string | null;
-  onShowWindow: () => void; onTriggerPrescreen: () => void; onTriggerReminders?: () => void;
-  onRestartFeishu: () => Promise<void>; onToggleLaunchAtLogin: (next: boolean) => void;
-  onToggleReleaseOnHide: (next: boolean) => void; onOpenLogs: () => void;
-  onOpenWorkspace: () => void; onChangeDataRoot?: () => void; onCheckUpdates?: () => void;
-  onQuit: () => void; onNotify: (title: string, body: string) => void;
+  initialState: TrayState;
   /** Re-read on every menu rebuild, so a locale change applies on the next status update / refresh. */
   getLocale?: () => Locale;
-}
-
-async function triggerSyncApi(port: number): Promise<boolean> {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/sync`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ only: "all" }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    return res.ok;
-  } catch { return false; }
 }
 
 function loadTrayIcon(isPackaged: boolean, resourcesPath: string, mainDir: string): Electron.NativeImage {
@@ -48,85 +50,112 @@ function loadTrayIcon(isPackaged: boolean, resourcesPath: string, mainDir: strin
   return fs.existsSync(fallback) ? nativeImage.createFromPath(fallback) : nativeImage.createEmpty();
 }
 
-export interface TrayMenuHandlers {
-  onShowWindow: () => void; onSyncAll: () => void; onTriggerPrescreen: () => void; onTriggerReminders?: () => void;
-  onRestartFeishu: () => void; onToggleLaunchAtLogin: (next: boolean) => void; onToggleReleaseOnHide: (next: boolean) => void;
-  onOpenLogs: () => void; onOpenWorkspace: () => void; onChangeDataRoot?: () => void; onCheckUpdates?: () => void; onQuit: () => void;
+function clip(title: string): string {
+  let width = 0, out = "";
+  for (const ch of title) {
+    width += /[\u1100-\uffff]/.test(ch) ? 2 : 1;
+    if (width > TITLE_WIDTH) return `${out.trimEnd()}…`;
+    out += ch;
+  }
+  return out;
 }
 
-/** Pure tray menu template (no Electron calls) so labels can be tested per locale. */
-export function buildTrayTemplate(
-  locale: Locale, snap: SupervisorStatusSnapshot, cfg: DesktopConfig, h: TrayMenuHandlers,
-  isMac = process.platform === "darwin", updateVersion: string | null = null,
-): MenuItemConstructorOptions[] {
+function ago(locale: Locale, at: number, now: number): string {
+  const min = Math.floor((now - at) / 60_000);
+  if (min < 1) return t(locale, "tray.just_now");
+  if (min < 60) return t(locale, "tray.minutes_ago", { n: min });
+  return min < 1440 ? t(locale, "tray.hours_ago", { n: Math.floor(min / 60) }) : t(locale, "tray.days_ago", { n: Math.floor(min / 1440) });
+}
+
+/** Text next to the menu bar icon: how much waits for the owner, and "!" when something needs repair. */
+export const trayBadge = (attention: Attention | null): string =>
+  [attention?.waiting.length || "", attention?.alerts.length ? "!" : ""].filter(Boolean).join(" ");
+
+export function trayTooltip(locale: Locale, attention: Attention | null): string {
+  const parts = [
+    attention?.waiting.length ? t(locale, "tray.tip_waiting", { n: attention.waiting.length }) : "",
+    attention?.alerts.length ? t(locale, "tray.tip_alerts", { n: attention.alerts.length }) : "",
+  ].filter(Boolean);
+  return parts.length ? `Zeno · ${parts.join(" · ")}` : "Zeno";
+}
+
+/** Pure tray menu template (no Electron calls) so it can be tested per locale. */
+export function buildTrayTemplate(locale: Locale, state: TrayState, h: TrayMenuHandlers, now = Date.now()): MenuItemConstructorOptions[] {
+  const { attention } = state;
   const sep: MenuItemConstructorOptions = { type: "separator" };
-  const colon = locale === "en" ? ": " : "：";
-  const statusRow = (title: string, running: boolean, pid: string | number | null, idle: string): MenuItemConstructorOptions => ({
-    label: `${title}${colon}${running ? `${t(locale, "tray.running")}${pid ? ` (PID ${pid})` : ""}` : idle}`,
-    enabled: false,
+  // A single "&" would be taken for a keyboard mnemonic and dropped.
+  const row = (title: string, note: string, action: DesktopAction | null, prefix = ""): MenuItemConstructorOptions => ({
+    label: `${prefix}${clip(title)}${note ? `  ·  ${note}` : ""}`.replaceAll("&", "&&"), click: () => h.onOpen(action ?? undefined),
   });
-  const updateLabel = updateVersion
-    ? t(locale, "tray.update_available", { version: updateVersion })
-    : t(locale, "tray.check_updates");
+  const group = <T>(key: string, items: T[], toRow: (item: T) => MenuItemConstructorOptions): MenuItemConstructorOptions[] => !items.length ? [] : [
+    { label: t(locale, key), enabled: false },
+    ...items.slice(0, MAX_ROWS).map(toRow),
+    ...(items.length > MAX_ROWS ? [{ label: t(locale, "tray.more_rows", { n: items.length - MAX_ROWS }), click: () => h.onOpen("open-queue") }] : []),
+  ];
+  const waitingRow = (w: WaitingItem) => {
+    const note = w.at === null ? "" : ago(locale, w.at, now);
+    const prefix = w.kind === "finished" ? "" : t(locale, `tray.kind_${w.kind}`);
+    return row(w.title, note, w.action, prefix);
+  };
+  const groups = attention ? [
+    group("tray.group_alerts", attention.alerts, (a) => row(a.title, "", a.action)),
+    group("tray.group_waiting", attention.waiting, waitingRow),
+    group("tray.group_running", attention.running, (r) => row(r.title, "", r.action)),
+    group("tray.group_due", attention.due, (d) => row(d.title, d.overdue ? t(locale, "tray.overdue") : d.time ?? "", d.action)),
+  ].filter((g) => g.length) : [];
+  const idle = attention ? "tray.nothing" : "tray.not_ready";
   return [
-    { label: t(locale, "tray.open"), accelerator: isMac ? "Command+Shift+J" : "Control+Shift+J", click: () => h.onShowWindow() },
+    ...(groups.length ? groups.flatMap((g) => [...g, sep]) : [{ label: t(locale, idle), enabled: false }, sep]),
+    ...(state.updateVersion ? [{ label: t(locale, "tray.update_available", { version: state.updateVersion }), click: h.onCheckUpdates }, sep] : []),
+    { label: t(locale, "tray.open"), accelerator: state.shortcut, click: () => h.onOpen() },
+    { label: t(locale, "tray.quick_add"), click: () => h.onOpen("quick-add") },
     sep,
-    { label: t(locale, "tray.services"), enabled: false },
-    statusRow(t(locale, "tray.web"), snap.webRunning, snap.webPid, t(locale, "tray.web_idle")),
-    ...snap.daemons.map((d) => statusRow(d.title, d.running, d.pid, t(locale, "tray.daemon_idle"))),
-    sep,
-    { label: t(locale, "tray.sync_all"), click: () => h.onSyncAll() },
-    { label: t(locale, "tray.prescreen"), click: () => h.onTriggerPrescreen() },
-    ...(h.onTriggerReminders ? [{ label: t(locale, "tray.reminders"), click: () => h.onTriggerReminders?.() }] : []),
-    { label: t(locale, "tray.restart_feishu"), click: () => h.onRestartFeishu() },
-    sep,
-    { label: t(locale, "tray.launch_at_login"), type: "checkbox", checked: cfg.launchAtLogin, click: (i) => h.onToggleLaunchAtLogin(i.checked) },
-    { label: t(locale, "tray.release_on_hide"), type: "checkbox", checked: cfg.releaseWindowOnHide, click: (i) => h.onToggleReleaseOnHide(i.checked) },
-    sep,
-    { label: t(locale, "tray.open_logs"), click: () => h.onOpenLogs() },
-    { label: t(locale, "tray.open_workspace"), click: () => h.onOpenWorkspace() },
-    ...(h.onChangeDataRoot ? [{ label: t(locale, "tray.data_folder"), click: () => h.onChangeDataRoot?.() }] : []),
-    ...(h.onCheckUpdates ? [{ label: updateLabel, click: () => h.onCheckUpdates?.() }] : []),
-    sep,
-    { label: t(locale, "tray.quit"), click: () => h.onQuit() },
+    {
+      label: t(locale, "tray.more"),
+      submenu: [
+        { label: t(locale, "tray.sync_triage"), click: h.onSyncAndTriage },
+        { label: t(locale, "tray.open_logs"), click: h.onOpenLogs },
+        { label: t(locale, "tray.data_folder"), click: h.onChangeDataRoot },
+        ...(state.updateVersion ? [] : [{ label: t(locale, "tray.check_updates"), click: h.onCheckUpdates }]),
+      ],
+    },
+    { label: t(locale, "tray.quit"), click: h.onQuit },
   ];
 }
+
+/** Everything in a menu that can be seen, to tell whether a new one is needed. */
+const visible = (items: MenuItemConstructorOptions[]): unknown[] =>
+  items.map((i) => [i.type, i.label, i.accelerator, Array.isArray(i.submenu) ? visible(i.submenu) : null]);
 
 export function createZenoTray(opts: CreateTrayOptions): TrayController {
   const isMac = process.platform === "darwin";
   const tray = new Tray(loadTrayIcon(opts.isPackaged, opts.resourcesPath, opts.mainDir));
-  if (isMac) tray.on("double-click", () => opts.onShowWindow());
-  else tray.on("click", () => opts.onShowWindow());
+  if (!isMac) tray.on("click", () => opts.onOpen());
 
-  let snap = opts.initialSnapshot;
-  let cfg = opts.initialConfig;
-  let updateVer = opts.initialUpdateVersion ?? null;
-  const rebuildMenu = () => {
+  let state = opts.initialState;
+  let shown = "";
+  let open = false;
+  const rebuild = () => {
+    // Replacing the menu under the pointer would close it.
+    if (open) return;
     const locale = opts.getLocale?.() ?? "zh-CN";
-    tray.setToolTip(t(locale, "tray.tooltip"));
-    tray.setContextMenu(Menu.buildFromTemplate(buildTrayTemplate(locale, snap, cfg, {
-      onShowWindow: opts.onShowWindow,
-      onSyncAll: () => void triggerSyncApi(cfg.port).then((ok) => {
-        if (!ok) opts.onNotify(t(locale, "tray.sync_title"), t(locale, "tray.sync_failed"));
-      }),
-      onTriggerPrescreen: opts.onTriggerPrescreen,
-      onTriggerReminders: opts.onTriggerReminders,
-      onRestartFeishu: () => void opts.onRestartFeishu(),
-      onToggleLaunchAtLogin: opts.onToggleLaunchAtLogin,
-      onToggleReleaseOnHide: opts.onToggleReleaseOnHide,
-      onOpenLogs: opts.onOpenLogs, onOpenWorkspace: opts.onOpenWorkspace,
-      onChangeDataRoot: opts.onChangeDataRoot, onCheckUpdates: opts.onCheckUpdates, onQuit: opts.onQuit,
-    }, isMac, updateVer)));
+    if (isMac) tray.setTitle(trayBadge(state.attention), { fontType: "monospacedDigit" });
+    tray.setToolTip(trayTooltip(locale, state.attention));
+    const template = buildTrayTemplate(locale, state, opts);
+    // Actions count too: two rows can carry the same words.
+    const key = JSON.stringify([visible(template), state.attention]);
+    if (key === shown) return;
+    shown = key;
+    const menu = Menu.buildFromTemplate(template);
+    menu.on("menu-will-show", () => { open = true; });
+    // A click is reported after the menu closed and still needs the old menu.
+    menu.on("menu-will-close", () => setTimeout(() => { open = false; if (!tray.isDestroyed()) rebuild(); }, 500));
+    tray.setContextMenu(menu);
   };
 
-  rebuildMenu();
+  rebuild();
   return {
-    update: (nextSnap, nextCfg, nextUpdateVer) => {
-      snap = nextSnap;
-      cfg = nextCfg;
-      if (nextUpdateVer !== undefined) updateVer = nextUpdateVer;
-      rebuildMenu();
-    },
+    update: (patch) => { state = { ...state, ...patch }; if (!tray.isDestroyed()) rebuild(); },
     destroy: () => tray.destroy(),
   };
 }

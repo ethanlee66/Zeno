@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { parseCard, type Json } from "./model.ts";
 import {
   EVENTS,
+  approvalOf,
+  isApproval,
   keepSame,
   linesOf,
   mergeEvents,
@@ -11,7 +13,9 @@ import {
   ownerText,
   parsePlan,
   parseReading,
+  planPath,
   planVerdict,
+  withLead,
   withoutNext,
   withoutPlan,
   type Reading,
@@ -60,6 +64,7 @@ test("a running turn shows its text and steps as they come", () => {
   assert.deepEqual(
     lines(r)[1]?.message.steps.map((s) => [s.tool, s.detail, s.state]),
     [
+      ["thinking", "hm", "ok"],
       ["Bash", "cargo test", "ok"],
       ["Read", "…/src/main.rs", "running"],
     ],
@@ -99,11 +104,41 @@ test("events cut off at the start still make a turn", () => {
   assert.equal(lines(r)[1]?.answer, "Two?");
 });
 
+test("reading parses next-input prediction on the last assistant message and step plan/output", () => {
+  const r = read(
+    "completed",
+    [
+      ev(1, "tool_start", { step_id: "p1", name: "update_steps", arguments: { steps: [{ title: "Check", status: "done" }] } }),
+      ev(1, "tool_done", { step_id: "p1", ok: true, summary: "updated", duration_ms: 2100 }),
+    ],
+    [
+      user(1, "Check status"),
+      { role: "assistant", turn: 1, text: "Ready to push.", next: { text: "Push to main", kind: "release" } },
+    ],
+  );
+  assert.deepEqual(r.next, { text: "Push to main", release: true });
+  const step = lines(r).at(-1)?.message.steps[0];
+  assert.deepEqual(step?.plan?.items, [{ title: "Check", status: "done" }]);
+  assert.equal(step?.output, "updated");
+  assert.equal(step?.durationMs, 2100);
+
+  const followed = read("running", [], [
+    { role: "assistant", turn: 1, text: "Done", next: { text: "Next", kind: "normal" } },
+    user(2, "Continue"),
+  ]);
+  assert.equal(followed.next, null);
+});
+
 test("the task itself is no message, but what the owner typed is", () => {
   const compiled = `## Phase 1\n\n${PROMPT}\n\n## Hard rules\n1. …`;
   assert.deepEqual(shape(read("completed", [], [user(1, compiled), zeno(1, "Done")])), [["t1:a", "assistant", "Done", "done"]]);
   const wrapped = "主人针对本条待办（`domain=work`，`todo_id=t`）的当前指令：\n排查超时\n\n（注意：当前会话已挂载绑定到…）\n\n## 任务";
   assert.equal(shape(read("completed", [], [user(1, wrapped), zeno(1, "好")]), wrapped)[0]?.[2], "排查超时");
+  const passedOn = [
+    "针对本条待办（`domain=work`，`todo_id=t`）的当前指令。这段话由 Zeno 转达，不是主人原话；对外、合并、发布一律停下来问：\n排查超时\n\n（注意：当前会话已挂载绑定到…）\n\n",
+    "Current instruction for this todo (`domain=work`, `todo_id=t`). Zeno passed it on; these are not the owner's own words. Stop and ask before anything external, a merge or a release:\n排查超时\n\n(Note: `zeno-mcp` is bound to `work`.)\n\n",
+  ];
+  for (const raw of passedOn) assert.equal(ownerText(raw, false), "排查超时");
   assert.equal(ownerText("看图\n[附件：a.png]", true), "看图");
   assert.equal(ownerText("看图\n[附件：a.png]", false), "看图\n[附件：a.png]");
 });
@@ -209,6 +244,38 @@ test("deciding on a plan", () => {
   assert.equal(parsePlan({ status: 200, body: { plan: "Do it" } }), null);
   const plan = parsePlan({ status: 200, body: { plan: null, plan_hash: "h" } });
   assert.deepEqual(plan, { text: "", warning: "", hash: "h" });
+});
+
+test("an approval names the plan that was on screen", () => {
+  const plan = parsePlan({ status: 200, body: { plan: "Do it", plan_hash: "h1", design_warning: "Files changed" } });
+  assert.ok(plan);
+  assert.equal(plan.warning, "Files changed");
+  assert.deepEqual(approvalOf(plan), { expected_hash: "h1" });
+  assert.deepEqual([planPath({ domain: "a b", id: "p" }), planPath({ domain: "w", id: "p" }, "/approve")], ["/api/proposals/a%20b/p/design", "/api/proposals/w/p/design/approve"]);
+  // It was replaced meanwhile: nothing has started.
+  const changed = planVerdict({ status: 409, body: { code: "hash_mismatch", proposal: { id: "p" } } });
+  assert.deepEqual([changed.outcome, changed.card?.id], ["changed", "p"]);
+});
+
+test("agreeing in writing is told apart from a change to the plan", () => {
+  for (const yes of ["批准", "同意。", "可以！", "OK", "approve", "批准，按方案做"]) assert.equal(isApproval(yes), true, yes);
+  for (const no of ["", "批准前先加测试", "可以，但是分两步", "approve only step 1", "改成两步"]) assert.equal(isApproval(no), false, no);
+});
+
+test("what Zeno passed on is marked, also when it looks like a message of the computer", () => {
+  const r = read("completed", [], [user(1, "## Check [ref:n1]\nLook", { via: "zeno_chat" }), zeno(1, "Done"), user(2, "Thanks"), zeno(2, "Fine")]);
+  assert.deepEqual(
+    lines(r).filter((l) => l.message.role !== "assistant").map((l) => [l.message.role, l.message.relayed === true]),
+    [["user", true], ["user", false]],
+  );
+});
+
+test("Zeno's instruction stands in for the task text of a topic", () => {
+  const task = lines(read("completed", [], [user(1, `${PROMPT}\n\n## Rules`), zeno(1, "Done")]));
+  assert.deepEqual(withLead(task, "Fix it").map((l) => [l.message.text, l.message.relayed === true]), [["Fix it", true], ["Done", false]]);
+  assert.equal(withLead(task, null), task);
+  const said = lines(read("completed", [], [user(1, "Hi"), zeno(1, "Done")]));
+  assert.equal(withLead(said, "Fix it"), said);
 });
 
 test("the newer card wins, the list knows whether it runs", () => {

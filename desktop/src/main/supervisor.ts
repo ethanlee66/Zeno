@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { calendarHelperPath } from "./calendar";
 import { t, type Locale } from "./i18n";
+import { BoundedLogWriter } from "./logWriter";
 import { PathWatchers, readWechatWatchFiles, tickArgs, TickScheduler } from "./tick";
 
 export type DaemonKey = "feishu_events" | "wecom_events" | "feishu_bot" | "reminders" | "prescreen" | "catchup" | "housekeeping" | "memory_dream";
@@ -66,12 +67,21 @@ const pad2 = (n: number) => String(n).padStart(2, "0");
 const formatYmd = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 const isAlive = (p?: ChildProcess) => Boolean(p?.pid && !p.killed && p.exitCode === null);
 
+const jsonObjCache = new Map<string, { stamp: string; value: Record<string, unknown> | null }>();
+
 function readJsonObj(filePath: string): Record<string, unknown> | null {
   try {
-    if (!fs.existsSync(filePath)) return null;
+    const st = fs.statSync(filePath, { bigint: true });
+    const stamp = `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+    const hit = jsonObjCache.get(filePath);
+    if (hit && hit.stamp === stamp) return hit.value;
     const raw = JSON.parse(fs.readFileSync(filePath, "utf-8"));
-    return raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+    const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+    if (jsonObjCache.size > 64) jsonObjCache.clear();
+    jsonObjCache.set(filePath, { stamp, value });
+    return value;
   } catch {
+    jsonObjCache.delete(filePath);
     return null;
   }
 }
@@ -218,23 +228,6 @@ export function runDueRhythms(
 /** Same line format as the backend's `events::log_error` (parsed by `backend/src/logs.rs`). */
 export const errorLine = (message: string): string => `[${new Date().toISOString()}] [error] [desktop-supervisor] ${message}\n`;
 
-function appendBoundedLog(filePath: string, chunk: Buffer | string): void {
-  try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    if (fs.existsSync(filePath)) {
-      const { size } = fs.statSync(filePath);
-      if (size > MAX_LOG_BYTES) {
-        const fd = fs.openSync(filePath, "r");
-        try {
-          const tail = Buffer.alloc(KEEP_LOG_BYTES);
-          fs.writeFileSync(filePath, tail.subarray(0, fs.readSync(fd, tail, 0, KEEP_LOG_BYTES, size - KEEP_LOG_BYTES)));
-        } finally { fs.closeSync(fd); }
-      }
-    }
-    fs.appendFileSync(filePath, chunk);
-  } catch { /* ignore disk errors */ }
-}
-
 /** Service env: data root (ZENO_ROOT) and code dir (ZENO_CODE_DIR: web dist, templates) are passed separately. */
 export function buildChildEnv(
   opts: Pick<SupervisorOptions, "codeDir" | "zenoRoot" | "childPath" | "bridgeUrl" | "bridgeToken" | "stateDir">,
@@ -268,6 +261,7 @@ export class ZenoSupervisor {
   private readonly restartTimers = new Map<string, NodeJS.Timeout>();
   private readonly backoffIndex = new Map<string, number>();
   private readonly lastRhythmSlots = new Map<RhythmKind, string>();
+  private readonly logWriters = new Map<string, BoundedLogWriter>();
   private readonly watchers = new PathWatchers(() => this.ticks.noteChange());
   private readonly ticks = new TickScheduler({
     run: (mode, changed) => this.triggerRouterMode("prescreen", mode, () => this.ticks.onExit(), mode === "tick" ? tickArgs(this.wechatWatched(), changed) : []),
@@ -323,6 +317,15 @@ export class ZenoSupervisor {
     this.emitChange();
   }
 
+  private appendLog(filePath: string, chunk: Buffer | string): void {
+    let w = this.logWriters.get(filePath);
+    if (!w) {
+      w = new BoundedLogWriter(filePath, MAX_LOG_BYTES, KEEP_LOG_BYTES);
+      this.logWriters.set(filePath, w);
+    }
+    w.write(chunk);
+  }
+
   private spawnJob(key: "web" | DaemonKey, scriptArgs: string[], onExit?: (code: number | null) => void): ChildProcess {
     const logStem = JOB_SPECS[key][1];
     const outLog = path.join(this.stateDir, `${logStem}.out.log`);
@@ -333,9 +336,9 @@ export class ZenoSupervisor {
     this.procs.set(key, child);
     const startedAt = Date.now();
     this.emitChange();
-    child.stdout?.on("data", (buf: Buffer) => appendBoundedLog(outLog, buf));
-    child.stderr?.on("data", (buf: Buffer) => appendBoundedLog(errLog, buf));
-    child.on("error", (err) => appendBoundedLog(errLog, errorLine(`spawn error: ${err.message}`)));
+    child.stdout?.on("data", (buf: Buffer) => this.appendLog(outLog, buf));
+    child.stderr?.on("data", (buf: Buffer) => this.appendLog(errLog, buf));
+    child.on("error", (err) => this.appendLog(errLog, errorLine(`spawn error: ${err.message}`)));
     child.on("exit", (code, sig) => {
       if (this.procs.get(key) === child) this.procs.delete(key);
       this.lastExit.set(key, code ?? (sig ? 1 : 0));
@@ -359,7 +362,7 @@ export class ZenoSupervisor {
         if (!readBotEnabled(this.opts.zenoRoot)) return;
         if (!shouldRestartFeishuBot(code, true)) {
           this.botInvalidConfigSig = botConfigSignature(this.opts.zenoRoot);
-          appendBoundedLog(path.join(this.stateDir, `${JOB_SPECS.feishu_bot[1]}.err.log`), errorLine("feishu-bot config invalid (exit 1); not restarting until config changes"));
+          this.appendLog(path.join(this.stateDir, `${JOB_SPECS.feishu_bot[1]}.err.log`), errorLine("feishu-bot config invalid (exit 1); not restarting until config changes"));
           return;
         }
       }
@@ -569,6 +572,9 @@ export class ZenoSupervisor {
     const children = Array.from(this.procs.values());
     this.procs.clear();
     await Promise.all(children.map((c) => this.terminateChild(c, 3000)));
+    const writers = Array.from(this.logWriters.values());
+    this.logWriters.clear();
+    await Promise.all(writers.map((w) => w.close()));
     this.emitChange();
   }
 }

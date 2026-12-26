@@ -2,6 +2,7 @@
 import type { ChatEnginePref, ChatEngines, RunnerModelOptionDesc, RunnerModelsResponse, RunnerProviderOption } from "../../types";
 import { readJsonStorage, writeJsonStorage } from "../../utils/common";
 import { EMPTY_RUNNER_SELECTION, isEmptySelection, modellessOption, RUNNER_FAVORITES_KEY, type RunnerModelSelection } from "../RunnerModelPicker";
+import { lowerAgyEffort } from "./engineDisplay";
 
 const FAST_RUNNER_ID = "fast";
 const AGY_EFFORT_SUFFIX = /-(low|medium|high|xhigh|max|none)$/i;
@@ -50,9 +51,11 @@ export function normalizeEnginePref(raw: unknown, engines: ChatEngines | null): 
   }
   const entry = entryOf(catalog, provider, model, text(p.instance));
   if (!entry || (model && !entry.models.some((m) => m.id === model))) return null;
+  const values = optionOf(entry, model)?.values ?? [];
+  const runs = lowerAgyEffort(provider, effort, values);
   return {
     engine: "local_cli", provider, model,
-    effort: optionOf(entry, model)?.values.includes(effort) ? effort : "",
+    effort: values.includes(runs) ? runs : "",
     ...(isExternal(provider) && (model || text(p.instance)) ? { instance: entry.id } : {}),
   };
 }

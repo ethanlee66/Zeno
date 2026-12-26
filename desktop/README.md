@@ -19,7 +19,8 @@ Child processes receive `ZENO_SUPERVISOR_URL` / `ZENO_SUPERVISOR_TOKEN` and talk
 ## Window and tray
 
 - Global shortcut: `⌘⇧J` (Windows / Linux: `Ctrl+Shift+J`); `⌘,` opens Settings.
-- Tray menu: status (PID) of each background service, open console, quick note, sync all channels now, triage new messages now, restart the Feishu event stream, launch at login, release window memory when hidden, open the log / workspace folders.
+- Tray icon: the number next to it (macOS; a tooltip elsewhere) is how much waits for you: things to approve or answer, and finished work you have not taken over. "!" means something needs repair, such as an expired login.
+- Tray menu: what needs repair, what waits for you, what Zeno works on and what is due today; a click opens it in the console. Below: open the console, new to-do, and **More** with sync and triage now, logs folder, data folder and updates. Empty groups are left out. It is read from the local service every 30 seconds (10 while something runs), also while the window is closed.
 - The console's **Settings → Status** also offers launch at login, hide to tray on close, test notification, and open log / working directories.
 - After the window has been hidden for a while, the renderer is released to save memory (`releaseWindowOnHide`).
 

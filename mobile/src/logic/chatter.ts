@@ -16,6 +16,7 @@ import {
   type Run,
   type Session,
 } from "./chat.ts";
+import { chatFields, type Choice, type Picked } from "./engine.ts";
 import type { Attachment } from "./files.ts";
 import { obj, str, type Json } from "./model.ts";
 import type { Reply } from "./results.ts";
@@ -63,6 +64,10 @@ export interface ChatState {
   notice: Notice | null;
   /** The computer's own words for `notice`. */
   detail: string;
+  /** The model this chat stays with; `null` follows the default. */
+  engine: Choice | null;
+  /** Chosen for the next message, not said to the computer yet. */
+  picked: Picked;
 }
 
 const RETRY_MS = [400, 1000, 2000, 4000];
@@ -78,7 +83,7 @@ const idsOf = (files: Attachment[]): Json => (files.length ? { attachment_ids: f
 const sameness = (text: string, files: Attachment[]): string => [text, ...files.map((f) => f.id)].join("\n");
 
 /** What a chat looked like when it was last open; shown until the computer has answered. */
-export type SeenChat = Pick<ChatState, "messages" | "title" | "domain">;
+export type SeenChat = Pick<ChatState, "messages" | "title" | "domain" | "engine"> & Partial<Pick<ChatState, "picked">>;
 
 interface Adding {
   text: string;
@@ -139,6 +144,8 @@ export class Chatter {
       queue: { items: [], paused: false, reason: "" },
       notice: null,
       detail: "",
+      engine: null,
+      picked: undefined,
       ...seen,
     };
   }
@@ -187,6 +194,10 @@ export class Chatter {
     this.asked = id;
     this.set({ run: newRun(id, text, this.wire.now(), files) });
     void this.follow(id);
+  }
+
+  pickModel(picked: Picked): void {
+    this.set({ picked });
   }
 
   /** Loads messages from before those the stored chat still has. */
@@ -277,7 +288,7 @@ export class Chatter {
     }
     this.keepMoved(session);
     this.keys = adoptKeys(this.state.messages, session.messages, this.keys);
-    this.set({ messages: this.shown(session.messages), title: session.title, domain: session.domain, loaded: true });
+    this.set({ messages: this.shown(session.messages), title: session.title, domain: session.domain, engine: session.engine, loaded: true });
   }
 
   private readonly shown = (messages: Message[]): Message[] =>
@@ -346,8 +357,22 @@ export class Chatter {
   }
 
   private ask(run: Run, sendId: string): Stream {
-    const body = { domain: this.state.domain, message: run.user.text, session_id: this.id, ...idsOf(run.user.files) };
-    return this.wire.stream("/api/chat/ask", body, sendId, this.onFrame);
+    const { domain, picked } = this.state;
+    const body = {
+      domain,
+      message: run.user.text,
+      session_id: this.id,
+      ...idsOf(run.user.files),
+      ...chatFields(picked),
+    };
+    return this.wire.stream("/api/chat/ask", body, sendId, (event, data, seq) => {
+      this.keepModel(picked);
+      this.onFrame(event, data, seq);
+    });
+  }
+  /** The computer took the message; the chat stays with the model that came with it. */
+  private keepModel(said: Picked): void {
+    if (said !== undefined && this.state.picked === said) this.set({ engine: said, picked: undefined });
   }
   private attach(run: Run): Stream {
     const body: Json = { session_id: this.id, after_seq: run.seq };

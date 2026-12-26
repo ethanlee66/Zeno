@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AppState } from "react-native";
 import link from "../modules/zeno-link/src/ZenoLink";
-import { loadSession, loadSnapshot } from "./api";
+import { loadCard, loadSnapshot } from "./api";
 import { authenticate, type AuthResult } from "./auth";
 import { t } from "./i18n";
-import { listKey, putCard, putGroup, type Card, type Snapshot } from "./logic/model.ts";
+import { withReply } from "./logic/htmlView.ts";
+import { findCard, listKey, putCard, type Card, type Snapshot } from "./logic/model.ts";
 import { Reloader } from "./logic/reloader.ts";
-import { sessionView, type SessionView, type Verdict } from "./logic/results.ts";
-import { mustLock } from "./logic/time.ts";
+import type { Verdict } from "./logic/results.ts";
+import { mustLock, parseLockAfter } from "./logic/time.ts";
 import { animateLayout } from "./motion";
 
 /** The current time, refreshed while the component is mounted. */
@@ -46,24 +47,56 @@ export function useForeground(run: () => void): void {
   }, []);
 }
 
+/** The app is in front and the computer can be reached. */
+export function useReachable(): boolean {
+  const [front, setFront] = useState(AppState.currentState === "active");
+  const [online, setOnline] = useState(() => link.getState().connection === "online");
+  useEffect(() => {
+    const subs = [
+      AppState.addEventListener("change", (s) => setFront(s === "active")),
+      link.addListener("state", (s) => setOnline(s.connection === "online")),
+    ];
+    setOnline(link.getState().connection === "online");
+    return () => subs.forEach((s) => s.remove());
+  }, []);
+  return front && online;
+}
+
+/** Puts answers picked on a shown page into the input. `read`: what is in it now. */
+export function useReplyPick(read: () => string, write: (text: string) => void): (reply: string) => void {
+  const before = useRef("");
+  return useCallback(
+    (reply: string) => {
+      write(withReply(read(), reply, before.current));
+      before.current = reply;
+    },
+    [read, write],
+  );
+}
+
 export interface Lock {
   open: boolean;
   covered: boolean;
   problem: AuthResult | null;
   unlock: () => void;
 }
-/** Locks at start and after a minute in the background. `covered`: hide the content while the app is not in front. */
+/** The time away counts on after Android has closed the app, so opening it again soon does not ask. */
+function isDue(hiddenAt: number | null): boolean {
+  return mustLock(parseLockAfter(link.getLockAfter()), hiddenAt, Date.now());
+}
+/** Locks when the app was away longer than the owner chose. `covered`: hide the content while the app is not in front. */
 export function useLock(): Lock {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => !isDue(link.getHiddenAt()));
   const [covered, setCovered] = useState(false);
   const [problem, setProblem] = useState<AuthResult | null>(null);
-  const isOpen = useRef(false);
+  const isOpen = useRef(open);
   const prompting = useRef(false);
   const hiddenByPrompt = useRef(false);
   const hiddenAt = useRef<number | null>(null);
   const mounted = useMounted();
   const set = useCallback((value: boolean) => {
     isOpen.current = value;
+    if (!value) link.rememberHiddenAt(null);
     setOpen(value);
   }, []);
   const unlock = useCallback(async () => {
@@ -85,6 +118,7 @@ export function useLock(): Lock {
     const sub = AppState.addEventListener("change", (state) => {
       if (state !== "active") {
         hiddenAt.current ??= Date.now();
+        if (isOpen.current) link.rememberHiddenAt(hiddenAt.current);
         if (prompting.current) hiddenByPrompt.current = true;
         setCovered(true);
         return;
@@ -93,7 +127,7 @@ export function useLock(): Lock {
       const own = hiddenByPrompt.current;
       hiddenAt.current = null;
       hiddenByPrompt.current = false;
-      if (isOpen.current && since !== null && mustLock(since, Date.now())) set(false);
+      if (isOpen.current && since !== null && isDue(since)) set(false);
       setCovered(false);
       // Closing our own prompt also counts as coming back; asking again then would never let the owner cancel.
       if (!isOpen.current && !own) void unlock();
@@ -157,10 +191,9 @@ export function useInbox(online: boolean, poll: boolean): Inbox {
   const apply = useCallback(
     (v: Verdict) => {
       const s = latest.current;
-      if (s && (v.card || v.group)) {
+      if (s && v.card) {
         reloader.current?.invalidate();
-        const withCard = v.card ? putCard(s, v.card) : s;
-        show(v.group ? putGroup(withCard, v.group) : withCard);
+        show(putCard(s, v.card));
       }
       void reload();
     },
@@ -196,27 +229,24 @@ export function useSettled(data: Snapshot | null, covered: boolean): Snapshot | 
   return shown;
 }
 
-/** The session of a started card, read again whenever the list was loaded again, until it ended. */
-export function useSession(card: Card | null, stamp: number): SessionView | null {
-  const [view, setView] = useState<SessionView | null>(null);
-  const ended = useRef<string | null>(null);
-  const id = card?.id;
-  const domain = card?.domain;
-  const started = card?.status === "executed" && card.started;
-  const updatedAt = card?.updatedAt ?? "";
+/** A session by its id: from the list, or asked for when the list does not hold it (yet). `undefined`: it does not exist,
+ *  `null`: not known. `stamp`: asks again when it changes. */
+export function useCard(id: string | null, { data }: Inbox, stamp = ""): { card: Card | null | undefined; failed: boolean } {
+  const listed = id && data ? findCard(data, id) : null;
+  const [found, setFound] = useState<{ id: string; card: Card | null | undefined } | null>(null);
+  const isListed = listed !== null;
+  const isLoaded = data !== null;
   useEffect(() => {
-    if (!card || !started || ended.current === updatedAt) return;
+    if (!id || isListed || !isLoaded) return;
     let current = true;
-    void loadSession(card).then((reply) => {
-      if (!current) return;
-      const next = sessionView(reply);
-      if (next.phase !== "running" && next.phase !== "unreadable") ended.current = updatedAt;
-      setView((before) => (next.phase === "unreadable" && before ? before : next));
+    void loadCard(id).then((card) => {
+      if (current) setFound((last) => (card === null && last?.id === id && last.card ? last : { id, card }));
     });
     return () => {
       current = false;
     };
-    // `card` is a new object on every load; its identity and version are what matter.
-  }, [id, domain, started, updatedAt, stamp]);
-  return started ? view : null;
+  }, [id, isListed, isLoaded, stamp]);
+  if (listed) return { card: listed, failed: false };
+  const own = found?.id === id ? found : null;
+  return { card: own ? own.card : null, failed: own?.card === null };
 }

@@ -1,47 +1,32 @@
 //! Real-worktree snapshot (design §3.1): resolves the session's git worktree directory via
-//! `git worktree list --porcelain`, pins base/head, and collects diff stats, the dirty tree and a content hash.
+//! `git worktree list --porcelain`, pins base/head, and collects the changed paths, the dirty tree and a content hash.
 //! All git calls go through `merge_watch::git_out` (bounded, non-interactive env).
 use crate::{merge_watch::{git_out, is_hex_oid}, util::{self, Result}};
-use serde::{Deserialize, Serialize};
 use std::{fs, path::{Path, PathBuf}};
 
 const GIT_SECS: f64 = 20.0;
 const UNTRACKED_HASH_MAX: u64 = 1_000_000;
-/// Untracked files larger than this are never read for line counts; only their size is used.
-const UNTRACKED_READ_MAX: u64 = 512 * 1024;
-const UNTRACKED_MAX_FILES: usize = 400;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct FileStat { pub path: String, pub insertions: Option<u64>, pub deletions: Option<u64> }
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DirtyFile { pub path: String, pub code: String }
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct DiffStats { pub files: Vec<FileStat>, pub total_files: usize, pub insertions: u64, pub deletions: u64 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
-    pub worktree_path: PathBuf,
     pub is_git: bool,
-    pub base_sha: Option<String>,
     pub head_sha: Option<String>,
-    pub diff: DiffStats,
+    /// Paths that differ from the base: committed, uncommitted and untracked.
+    pub files: Vec<String>,
     pub dirty: Vec<DirtyFile>,
     pub diff_hash: Option<String>,
 }
 impl Snapshot {
     pub fn changed_paths(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.diff.files.iter().map(|f| f.path.clone()).collect();
+        let mut out = self.files.clone();
         for d in &self.dirty { if !out.contains(&d.path) { out.push(d.path.clone()); } }
         out
     }
-    /// T0: nothing committed since base and nothing dirty.
-    pub fn is_empty(&self) -> bool { self.diff.files.is_empty() && self.dirty.is_empty() }
-    pub fn changed_lines(&self) -> u64 { self.diff.insertions + self.diff.deletions }
+    /// Nothing committed since base and nothing dirty.
+    pub fn is_empty(&self) -> bool { self.files.is_empty() && self.dirty.is_empty() }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -88,19 +73,15 @@ pub fn resolve_worktree_path(root: &Path, repo_path: &Path, branch: &str) -> Res
     Ok(util::canonicalize(&hit.path).unwrap_or(hit.path))
 }
 
-fn parse_numstat_z(raw: &str) -> Vec<FileStat> {
-    raw.split('\0').filter(|r| !r.trim().is_empty()).filter_map(|rec| {
-        let mut parts = rec.trim_start_matches('\n').splitn(3, '\t');
-        let (ins, del, path) = (parts.next()?, parts.next()?, parts.next()?);
-        Some(FileStat { path: path.to_string(), insertions: ins.parse().ok(), deletions: del.parse().ok() })
-    }).collect()
+fn parse_numstat_z(raw: &str) -> Vec<String> {
+    raw.split('\0').filter(|r| !r.trim().is_empty()).filter_map(|rec| rec.trim_start_matches('\n').splitn(3, '\t').nth(2).map(str::to_string)).collect()
 }
 pub(crate) fn parse_status_z(raw: &str) -> Vec<DirtyFile> {
     raw.split('\0').filter(|r| r.len() > 3).map(|rec| DirtyFile { code: rec[..2].to_string(), path: rec[3..].to_string() }).collect()
 }
 
 /// Regular (non-symlink) file inside `dir`: neither the file nor any intermediate directory may be a symlink that
-/// escapes the (canonical) directory, so the hash and gate planner never read outside the worktree.
+/// escapes the (canonical) directory, so the hash and the check-command detection never read outside the worktree.
 pub fn safe_regular_file(dir: &Path, rel: &str) -> Option<PathBuf> {
     if rel.is_empty() || rel.starts_with('/') || rel.split('/').any(|s| s == "..") { return None; }
     let p = dir.join(rel);
@@ -131,19 +112,10 @@ fn content_hash(root: &Path, wt: &Path, head: &str, dirty: &[DirtyFile]) -> Resu
     Ok(util::sha256(material, 24))
 }
 
-/// Current worktree content hash (head + tracked diff + untracked contents); used to detect mid-run changes.
-pub fn current_diff_hash(root: &Path, wt: &Path) -> Option<String> {
-    let head = hex(Some(&git_ok(root, wt, &["rev-parse", "HEAD"]).ok()?))?;
-    let dirty = parse_status_z(&git_ok(root, wt, &["status", "--porcelain=v1", "-z", "-uall", "--no-renames"]).ok()?);
-    content_hash(root, wt, &head, &dirty).ok()
-}
-
 pub fn snapshot(root: &Path, inp: &SnapInput) -> Result<Snapshot> {
     let repo = inp.repo_path;
     if !repo.is_dir() { return Err(format!("仓库目录已不存在：{}", repo.display())); }
-    if !is_git_dir(repo) {
-        return Ok(Snapshot { worktree_path: util::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf()), ..Default::default() });
-    }
+    if !is_git_dir(repo) { return Ok(Snapshot::default()); }
     let branch = inp.branch.map(str::trim).filter(|b| !b.is_empty());
     let wt = match (inp.use_worktree, branch) {
         (true, Some(b)) => resolve_worktree_path(root, repo, b)?,
@@ -164,18 +136,9 @@ pub fn snapshot(root: &Path, inp: &SnapInput) -> Result<Snapshot> {
     // Working tree vs base: committed + uncommitted tracked changes in one pass.
     let mut files = parse_numstat_z(&git_ok(root, &wt, &["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", &base])?);
     let dirty = parse_status_z(&git_ok(root, &wt, &["status", "--porcelain=v1", "-z", "-uall", "--no-renames"])?);
-    for (i, d) in dirty.iter().filter(|d| d.code == "??").enumerate() {
-        if !files.iter().any(|f| f.path == d.path) {
-            let lines = (i < UNTRACKED_MAX_FILES).then(|| read_small(&wt, &d.path, UNTRACKED_READ_MAX)).flatten().map(|b| b.iter().filter(|c| **c == b'\n').count() as u64);
-            files.push(FileStat { path: d.path.clone(), insertions: lines, deletions: Some(0) });
-        }
-    }
-    let (insertions, deletions) = files.iter().fold((0, 0), |(i, d), f| (i + f.insertions.unwrap_or(0), d + f.deletions.unwrap_or(0)));
+    for d in dirty.iter().filter(|d| d.code == "??") { if !files.contains(&d.path) { files.push(d.path.clone()); } }
     let diff_hash = Some(content_hash(root, &wt, &head, &dirty)?);
-    Ok(Snapshot {
-        worktree_path: wt, is_git: true, base_sha: Some(base), head_sha: Some(head),
-        diff: DiffStats { total_files: files.len(), files, insertions, deletions }, dirty, diff_hash,
-    })
+    Ok(Snapshot { is_git: true, head_sha: Some(head), files, dirty, diff_hash })
 }
 
 #[cfg(test)]
@@ -220,27 +183,26 @@ pub(crate) mod tests {
         let (repo, wt, base) = repo_with_worktree(r, "zeno/fix-a");
         let inp = SnapInput { repo_path: &repo, branch: Some("zeno/fix-a"), use_worktree: true, base_ref: Some("main"), base_sha: Some(&base) };
         let s0 = snapshot(r, &inp).unwrap();
-        assert!(s0.is_empty() && s0.worktree_path == wt && s0.base_sha.as_deref() == Some(base.as_str()));
+        assert!(s0.is_empty() && resolve_worktree_path(r, &repo, "zeno/fix-a").unwrap() == wt);
 
         fs::write(wt.join("src/lib.rs"), "pub fn a() { let _x = 1; }\npub fn b() {}\n").unwrap();
         fs::write(wt.join("notes.txt"), "one\ntwo\n").unwrap();
         let s1 = snapshot(r, &inp).unwrap();
         assert!(!s1.is_empty() && s1.dirty.len() == 2 && s1.dirty.iter().any(|d| d.code == "??" && d.path == "notes.txt"));
-        assert_eq!((s1.diff.total_files, s1.diff.insertions), (2, 4));
+        assert_eq!(s1.files, ["src/lib.rs", "notes.txt"]);
         assert_ne!(s1.diff_hash, s0.diff_hash);
 
         g(&wt, &["add", "-A"]);
         g(&wt, &["commit", "-q", "-m", "fix"]);
         let s2 = snapshot(r, &SnapInput { base_sha: None, ..inp }).unwrap();
-        assert!(s2.dirty.is_empty() && s2.diff.total_files == 2 && s2.base_sha.as_deref() == Some(base.as_str()) && s2.head_sha != s0.head_sha);
-        assert_eq!(current_diff_hash(r, &wt), s2.diff_hash);
+        assert!(s2.dirty.is_empty() && s2.files.len() == 2 && s2.head_sha != s0.head_sha);
 
-        // Symlinks are never read (untracked link pointing outside the worktree): counted, no line count.
+        // An untracked link pointing outside the worktree counts as a change.
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(r.join("repo/README.md"), wt.join("leak")).unwrap();
             let s3 = snapshot(r, &inp).unwrap();
-            assert!(s3.diff.files.iter().any(|f| f.path == "leak" && f.insertions.is_none()), "{:?}", s3.diff);
+            assert!(s3.files.iter().any(|f| f == "leak"), "{:?}", s3.files);
         }
 
         g(&repo, &["worktree", "remove", "--force", &wt.to_string_lossy()]);
@@ -260,7 +222,7 @@ pub(crate) mod tests {
         // Committed work on a non-worktree session is seen once the base is pinned (no false T0).
         fs::write(repo.join("README.md"), "changed\n").unwrap();
         g(&repo, &["commit", "-qam", "direct"]);
-        assert_eq!(snapshot(r, &SnapInput { branch: Some("main"), base_sha: Some(&head), ..inp }).unwrap().diff.total_files, 1);
+        assert_eq!(snapshot(r, &SnapInput { branch: Some("main"), base_sha: Some(&head), ..inp }).unwrap().files.len(), 1);
         // Intermediate directory symlink escaping the dir is refused.
         #[cfg(unix)]
         {

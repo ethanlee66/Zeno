@@ -28,8 +28,15 @@ import { engineSupportsLiveSteer } from "./engineDisplay";
 import { EnginePicker } from "./EnginePicker";
 import { SessionSidebar, SessionSwitcher } from "./SessionRail";
 import { copyImage, downloadImage, isShareable, renderShareImage, ShareTooLongError } from "./ShareImage";
-import { SpawnCardDrawer, type SpawnCardTarget } from "./SpawnCardDrawer";
-import { isThreadMessage } from "./askModelHelpers";
+import { isThreadMessage, sessionLabel } from "./askModelHelpers";
+import { ChildTopicPage } from "./ChildTopicPage";
+import { isUnfinished } from "./childTopics";
+import { latestQuestion } from "./choice";
+import { QuestionPanel } from "./QuestionPanel";
+import { TopicAnnouncer } from "./TopicAnnouncer";
+import { TopicActionsProvider, type TopicActions } from "./useChildTopics";
+import type { PlanTopic } from "./usePlanApproval";
+import { useQuestionDock } from "./useQuestionDock";
 import { MAIN_SESSION_ID, type AskMessage, type AskZenoController } from "./useAskZeno";
 
 export interface AskZenoWorkspaceProps {
@@ -41,6 +48,7 @@ export interface AskZenoWorkspaceProps {
   onOpenMessage: (domain: DomainId, id: string) => void;
   onToast: ToastFn;
   onTodoChanged?: () => void;
+  onOpenTodo?: (domain: DomainId, todoId: string) => void;
 }
 
 const SETUP_ICONS = [Layers, Compass, Sparkles, Wrench];
@@ -59,7 +67,7 @@ function buildSuggestions(t: Messages["ask"]["suggestions"], domain: string, has
 }
 
 export function AskZenoWorkspace({
-  controller, mode, onClose, onExpandToPage, domainScope = "all", onOpenMessage, onToast, onTodoChanged,
+  controller, mode, onClose, onExpandToPage, domainScope = "all", onOpenMessage, onToast, onTodoChanged, onOpenTodo,
 }: AskZenoWorkspaceProps) {
   const domains = useDomains();
   const tt = useT(), t = tt.ask;
@@ -70,7 +78,7 @@ export function AskZenoWorkspace({
     updateDraft, ensureDefaultSession, input, setInput, streaming, sendMessage,
     attachments, addFiles, removeAttachment, takeAttachments, queue, queueSupported, queueAction, queueMessage, removeQueued, editQueued, resumeQueue,
     steerMessage, steerMode, setSteerMode, handoffToSession, syncSubagents,
-    stopStreaming, stopBackgroundRun, clearBoundTodo, updateProposal, updateTaskGroup, decidePermission,
+    stopStreaming, stopBackgroundRun, clearBoundTodo, decidePermission, topics, refreshSessions,
     engines, enginePref, chooseEnginePref, refreshEngines,
     chatPermissionMode, savingPermissionMode, setChatPermissionMode,
   } = controller;
@@ -93,15 +101,14 @@ export function AskZenoWorkspace({
     const replies = new Map<string, string>();
     let lastAsst: string | undefined, pending: string[] = [];
     let asked: AskMessage | undefined, lastAsked: AskMessage | undefined;
-    const groupGoals = new Map<string, string>();
     for (const m of messages) {
       if (m.role === "assistant") { lastAsst = m.id; lastAsked = asked; pending.push(m.id); }
       else if (m.role === "user") { asked = m; for (const id of pending) replies.set(id, m.content); pending = []; }
-      else if (m.role === "subagent_report") { asked = undefined; pending = []; }
-      for (const g of m.taskGroups ?? []) groupGoals.set(g.group.id, g.group.goal);
+      // A report turn between a question and its answer leaves the question open.
+      else if (m.role === "subagent_report") asked = undefined;
     }
-    /** `lastAsked`: the owner's message the latest reply answers; `groupGoals`: task groups whose card is in this chat. */
-    return { lastAsst, lastAsked, replies, groupGoals };
+    /** `lastAsked`: the owner's message the latest reply answers. */
+    return { lastAsst, lastAsked, replies };
   }, [messages]);
 
   const { confirm, dialog: confirmDialog } = useConfirm();
@@ -110,9 +117,7 @@ export function AskZenoWorkspace({
   useEffect(() => {
     const leaveView = enterView();
     ensureDefaultRef.current();
-    return () => {
-      leaveView();
-    };
+    return leaveView;
   }, [enterView]);
 
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -186,12 +191,41 @@ export function AskZenoWorkspace({
     setShowScrollBottom(!near && el.scrollHeight > el.clientHeight + 80);
   }
 
+  // The questions and plans that wait for the owner, docked on the message box.
+  const activeSession = isNewDraft ? undefined : sessions.find((s) => s.id === (sessionId ?? MAIN_SESSION_ID));
+  const question = useMemo(() => (streaming ? null : latestQuestion(messages)), [messages, streaming]);
+  const plans = useMemo<PlanTopic[]>(() => (activeSession?.children ?? []).flatMap((c) => (
+    c.state === "needs_owner" && c.proposal_id ? [{ id: c.id, title: c.title, domain: c.domain, proposalId: c.proposal_id }] : []
+  )), [activeSession]);
+  const dock = useQuestionDock({
+    question, plans, text: input, clearText: () => setInput(""),
+    hasAttachments: attachments.length > 0, blocked: attachments.some((a) => !isReadyAttachment(a)) || Boolean(attachmentCapError(attachments)),
+    sendReply: (text) => {
+      const items = takeAttachments();
+      setInput("");
+      nearBottomRef.current = true;
+      void sendMessage(text, { attachments: items, restoreText: true });
+    },
+    onPlanAnswered: () => void refreshSessions(), onToast,
+  });
+  const viewPlan = (childId: string) => { if (plans.some((p) => p.id === childId)) dock.showPlan(childId); else topics.openChild(childId); };
+  const viewPlanRef = useRef(viewPlan);
+  viewPlanRef.current = viewPlan;
+  const { byId, openChild, openOld, stop: stopChild, retry: retryChild } = topics;
+  const topicActions = useMemo<TopicActions>(
+    () => ({ byId, openChild, openOld, stop: stopChild, retry: retryChild, viewPlan: (id) => viewPlanRef.current(id) }),
+    [byId, openChild, openOld, retryChild, stopChild],
+  );
+  const openTopic = topics.open;
+
   const runPrompt = (prompt: string) => { nearBottomRef.current = true; void sendMessage(prompt); };
   const submitCurrentInput = (alt = false) => {
     const msg = input.trim();
     if (attachments.some((a) => !isReadyAttachment(a)) || (!msg && !attachments.length)) return;
     const cap = attachmentCapError(attachments);
     if (cap) { onToast(cap, { tone: "error" }); return; }
+    // What is typed under a plan is about the plan, also while Zeno is still writing.
+    if ((!streaming || dock.step?.kind === "plan") && dock.submitText()) return;
 
     if (streaming) {
       if (!supportsLiveSteer) {
@@ -254,16 +288,18 @@ export function AskZenoWorkspace({
   };
   const handleNewSession = useCallback(() => {
     if (isNewDraft && messages.length === 0) {
+      topics.close();
       composerRef.current?.focus();
       return;
     }
     createNewSession();
     requestAnimationFrame(() => composerRef.current?.focus());
-  }, [createNewSession, isNewDraft, messages.length]);
+  }, [createNewSession, isNewDraft, messages.length, topics.close]);
   const handleDeleteSession = useCallback(async (s: ChatSessionSummary) => {
+    const unfinished = (s.children ?? []).filter((c) => isUnfinished(c.state)).length;
     const ok = await confirm({
       title: t.sessions.deleteConfirmTitle,
-      description: t.sessions.deleteConfirmDesc(Boolean(s.running)),
+      description: `${t.sessions.deleteConfirmDesc(Boolean(s.running))}${unfinished ? ` ${t.sessions.deleteChildrenDesc(unfinished)}` : ""}`,
       confirmText: tt.common.delete, cancelText: tt.common.cancel, tone: "danger",
     });
     if (!ok) return;
@@ -271,7 +307,7 @@ export function AskZenoWorkspace({
   }, [confirm, deleteSession, t.sessions, tt.common.cancel, tt.common.delete]);
   const resumeQueued = () => { nearBottomRef.current = true; void resumeQueue(); };
   const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
-  const dropHandlers = selecting ? {} : {
+  const dropHandlers = selecting || openTopic ? {} : {
     onDragEnter: (e: DragEvent<HTMLDivElement>) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepthRef.current += 1; setDragging(true); },
     onDragOver: (e: DragEvent<HTMLDivElement>) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; },
     onDragLeave: (e: DragEvent<HTMLDivElement>) => { if (!hasFiles(e)) return; dragDepthRef.current = Math.max(0, dragDepthRef.current - 1); if (!dragDepthRef.current) setDragging(false); },
@@ -360,25 +396,19 @@ export function AskZenoWorkspace({
   };
 
   const draftReply = useReplyDraft(setInput, composerRef);
-  const latestRef = useRef({ draftReply, onOpenMessage, scopeForLinks, runPrompt, retryLast, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId });
-  latestRef.current = { draftReply, onOpenMessage, scopeForLinks, runPrompt, retryLast, decidePermission, updateDraft, updateProposal, updateTaskGroup, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId };
+  const latestRef = useRef({ draftReply, onOpenMessage, scopeForLinks, retryLast, decidePermission, updateDraft, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId });
+  latestRef.current = { draftReply, onOpenMessage, scopeForLinks, retryLast, decidePermission, updateDraft, stopBackgroundRun, openBrainSettings, onToast, onTodoChanged, startShare, saveToObsidian, handoffToSession, syncSubagents, sessionId };
   const openImage = useCallback((messageId: string, index: number) => setLightboxTarget({ messageId, index }), []);
-  const [spawnCard, setSpawnCard] = useState<SpawnCardTarget | null>(null);
-  useEffect(() => { setSpawnCard(null); }, [sessionId]);
   const canOpenMsg = scopeForLinks !== "all";
   const ctx = useMemo<MessageCtx>(() => {
     const L = () => latestRef.current;
     return {
       onMsgId: canOpenMsg ? (id) => { const { scopeForLinks: sc, onOpenMessage: open } = L(); if (sc !== "all") open(sc, id); } : undefined,
-      domLabel: (id) => (id ? domains.byId[id]?.short_label || domains.byId[id]?.label : undefined),
       domainShort: (id) => domains.byId[id]?.short_label,
-      runPrompt: (prompt) => L().runPrompt(prompt),
       draftReply: (text) => L().draftReply(text),
       retryLast: () => L().retryLast(),
       decidePermission: (requestId, decision) => L().decidePermission(requestId, decision),
       updateDraft: (next) => L().updateDraft(next),
-      updateProposal: (next) => L().updateProposal(next),
-      updateTaskGroup: (next) => L().updateTaskGroup(next),
       stopBackgroundRun: (messageId, runSessionId) => L().stopBackgroundRun(messageId, runSessionId),
       openBrainSettings: () => L().openBrainSettings(),
       onToast: (...args) => L().onToast(...args),
@@ -387,11 +417,9 @@ export function AskZenoWorkspace({
       startShare: (id) => L().startShare(id),
       saveToObsidian: (id, body) => L().saveToObsidian(id, body),
       openImage,
-      handoffToSession: (messageId, domain) => L().handoffToSession(messageId, domain),
+      handoffToSession: (messageId) => L().handoffToSession(messageId),
       sessionId: () => L().sessionId ?? MAIN_SESSION_ID,
-      openSpawnCard: (target) => setSpawnCard(target),
       syncSubagents: (sid, followupStarted) => L().syncSubagents(sid, followupStarted),
-      domainOptions: domains.list.map((d) => ({ value: d.id, label: d.label, dotColor: d.color })),
     };
   }, [canOpenMsg, domains, toggleSelect, openImage]);
 
@@ -413,7 +441,7 @@ export function AskZenoWorkspace({
 
   const composerShared = {
     value: input, onChange: setInput, onSubmit: submitCurrentInput, onSendInNew: submitInNewChat, onStop: stopStreaming,
-    streaming, supportsLiveSteer, compact: isCompact, placeholder: t.composer.placeholder, inputRef: composerRef, steerMode, onSteerModeChange: setSteerMode,
+    streaming, supportsLiveSteer, compact: isCompact, placeholder: !dock.step || dock.collapsed ? t.composer.placeholder : dock.step.kind === "plan" ? t.plan.placeholder : t.choice.ownWordsPlaceholder, inputRef: composerRef, steerMode, onSteerModeChange: setSteerMode,
     attachments, onAddFiles: addFiles, onRemoveAttachment: removeAttachment,
     enginePicker: (
       <EnginePicker
@@ -427,7 +455,10 @@ export function AskZenoWorkspace({
   const sessionListProps = {
     sessions, activeId: sessionId ?? MAIN_SESSION_ID, isNewDraft, streaming, unreadIds,
     onSelect: selectSession, onNew: handleNewSession, onDelete: (s: ChatSessionSummary) => void handleDeleteSession(s), onRename: renameSession,
+    openTopic: openTopic && (openTopic.kind === "child" ? { id: openTopic.id, title: topics.byId.get(openTopic.id)?.title ?? "" } : { title: openTopic.title }),
+    onOpenChild: topics.openChild, onRemoveChild: (id: string) => void topics.remove(id), onRenameChild: topics.rename,
   };
+  const sourceTitle = (id: string) => { const s = sessions.find((x) => x.id === id); return s ? sessionLabel(s) : t.sessions.main; };
 
   const queuedBar = (
     <AnimatePresence initial={false}>
@@ -440,7 +471,7 @@ export function AskZenoWorkspace({
     </AnimatePresence>
   );
 
-  const domainChip = single ? null : domainMeta ? (
+  const domainChip = single || openTopic ? null : domainMeta ? (
     <Tooltip side="bottom" content={t.header.domainTip(domainMeta.label)}>
       <span className={`inline-flex cursor-default items-center gap-1.5 rounded-chip px-2 py-0.5 text-xs font-medium leading-4 ${DOM_CLS.chip}`} style={domStyle(domainMeta.color)}>
         <span className={`size-1.5 rounded-full ${DOM_CLS.dot}`} />{domainMeta.label} · {t.header.focus}
@@ -456,6 +487,7 @@ export function AskZenoWorkspace({
   const welcomeMaxW = isCompact ? "max-w-full" : "max-w-[clamp(660px,68cqi,920px)]";
 
   return (
+    <TopicActionsProvider value={topicActions}>
     <div className="beautiful-ui flex h-full min-h-0 flex-1 overflow-hidden bg-surface text-ink">
       {!isCompact && <SessionSidebar open={railOpen} onToggle={toggleRail} {...sessionListProps} />}
       <div className="@container relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface" {...dropHandlers}>
@@ -501,6 +533,15 @@ export function AskZenoWorkspace({
           </div>
         )}
 
+        {openTopic && (
+          <ChildTopicPage
+            topic={openTopic} topics={topics} sourceTitle={sourceTitle}
+            onOpenSource={(id) => { if (id) selectSession(id); else topics.close(); }}
+            onOpenTodo={onOpenTodo} onOpenMessage={onOpenMessage} onChanged={() => void refreshSessions()} onTodoChanged={onTodoChanged} onToast={onToast}
+          />
+        )}
+        {/* Only hidden while a child topic is open: the chat keeps its place. */}
+        <div className={cn("min-h-0 flex-1 flex-col", openTopic ? "hidden" : "flex")}>
         {todoId && (
           <div className="shrink-0 space-y-1.5 border-b border-line bg-page px-4 py-2 sm:px-6">
             <div className={`mx-auto flex ${threadMaxW} items-center justify-between gap-2 rounded-control border border-amber-200/80 bg-accent-tint px-2.5 py-1 text-xs text-accent-ink`}>
@@ -577,10 +618,9 @@ export function AskZenoWorkspace({
                       </div>
                     )}
                     <MessageItem
-                      m={m} latest={m.id === choiceMeta.lastAsst} replyText={choiceMeta.replies.get(m.id)}
+                      m={m} replyText={choiceMeta.replies.get(m.id)}
                       canRetry={!streaming && m.id === choiceMeta.lastAsst && choiceMeta.lastAsked !== undefined}
-                      groupGoal={m.eventKind === "task_group_done" && m.eventRef ? choiceMeta.groupGoals.get(m.eventRef) : undefined}
-                      streaming={streaming} isCompact={isCompact} chatPermissionMode={chatPermissionMode} ctx={ctx}
+                      isCompact={isCompact} chatPermissionMode={chatPermissionMode} ctx={ctx}
                       selecting={selecting} selected={selection?.has(m.id) ?? false}
                       staggerOrder={Math.min(8, Math.max(0, messages.length - 1 - idx))}
                     />
@@ -622,6 +662,7 @@ export function AskZenoWorkspace({
                 ) : (
                   <div>
                     {queuedBar}
+                    {!openTopic && <QuestionPanel dock={dock} />}
                     <ComposerBox variant="thread" {...composerShared} />
                   </div>
                 )}
@@ -629,10 +670,11 @@ export function AskZenoWorkspace({
             </div>
           </>
         )}
+        </div>
       </div>
       {confirmDialog}
       <SaveToObsidianDialog open={saveNoteSource !== null} source={saveNoteSource} onClose={() => setSaveNoteSource(null)} onToast={onToast} />
-      <SpawnCardDrawer target={spawnCard} onClose={() => setSpawnCard(null)} onToast={onToast} onTodoChanged={onTodoChanged} />
+      <TopicAnnouncer items={topics.children} />
       <Dialog open={lightbox !== null} onOpenChange={(open) => { if (!open) setLightboxTarget(null); }}>
         {activeLightbox && (
           <DialogContent aria-label={activeLightbox.name} className="flex max-h-[92vh] w-auto max-w-[min(92vw,1200px)] flex-col bg-white p-0">
@@ -652,5 +694,6 @@ export function AskZenoWorkspace({
         )}
       </Dialog>
     </div>
+    </TopicActionsProvider>
   );
 }

@@ -12,7 +12,6 @@ import {
   partsOf,
   type Run,
 } from "./chat.ts";
-import { chosenOption, splitChoice } from "./choice.ts";
 
 type Frame = [event: string, data: unknown];
 const play = (run: Run, frames: Frame[]): Run =>
@@ -30,7 +29,9 @@ test("a reply grows with its frames and ends with the computer's full text", () 
   ]);
   assert.equal(run.id, "r1");
   assert.equal(run.reply.text, "第一句");
-  assert.deepEqual(run.reply.steps, [{ id: "t1", tool: "Bash", detail: "ls", state: "ok" }]);
+  assert.deepEqual(run.reply.steps, [
+    { id: "t1", tool: "Bash", detail: "ls", state: "ok", args: { command: "ls\npwd" }, output: "x" },
+  ]);
   const done = play(run, [["done", { full_text: "第一句。", steers: [{ steer_id: "a", text: "快点", steer_at: 2 }] }]]);
   assert.equal(done.phase, "ended");
   assert.equal(done.reply.text, "第一句。");
@@ -74,10 +75,35 @@ test("a permission is open until it is decided", () => {
   assert.equal(play(run, [["permission_resolved", { request_id: "p" }]]).reply.asks[0]?.open, false);
 });
 
+test("chat frames capture thoughts, normalized tools and progress plans", () => {
+  const run = play(start(), [
+    ["thinking", { id: "th1", text: "## Plan\nCheck files first", order: 1 }],
+    ["tool", { id: "t1", name: "run_command", status: "running", arguments: { CommandLine: "pnpm test" }, order: 2 }],
+    ["tool", { id: "t1", name: "run_command", status: "done", ok: true, summary: "all passed", duration_ms: 3200 }],
+    [
+      "tool",
+      {
+        id: "t2",
+        name: "update_steps",
+        status: "done",
+        ok: true,
+        arguments: { steps: [{ title: "Run tests", status: "done" }] },
+        order: 3,
+      },
+    ],
+  ]);
+  assert.equal(run.reply.steps[0]?.kind, "thinking");
+  assert.equal(run.reply.steps[0]?.detail, "Plan");
+  assert.equal(run.reply.steps[1]?.tool, "Bash");
+  assert.equal(run.reply.steps[1]?.output, "all passed");
+  assert.equal(run.reply.steps[1]?.durationMs, 3200);
+  assert.deepEqual(run.reply.steps[2]?.plan?.items, [{ title: "Run tests", status: "done" }]);
+});
+
 test("odd frames change nothing", () => {
   const run = play(start(), [["delta", null], ["tool", "x"], ["proposal", {}], ["task_group", []], ["later", 1]]);
   assert.equal(run.reply.text, "");
-  assert.deepEqual([run.reply.cards.length, run.reply.groups.length], [0, 0]);
+  assert.deepEqual(run.reply.cards, []);
 });
 
 test("a run found on the computer brings its question", () => {
@@ -138,6 +164,9 @@ test("topics: the main chat first, then the newest", () => {
   ]);
   assert.deepEqual(topics.map((x) => x.id), ["main", "s_2", "s_1"]);
   assert.deepEqual([topics[0]?.running, topics[1]?.needsOwner], [true, true]);
+  assert.deepEqual(topics.map((x) => x.children), [[], [], []]);
+  const [parent] = parseTopics([{ id: "s_3", children: [{ id: "c1", parent_chat: "s_3" }] }]);
+  assert.deepEqual(parent?.children.map((c) => [c.id, c.parent]), [["c1", "s_3"]]);
 });
 
 test("the line of waiting messages", () => {
@@ -158,18 +187,22 @@ test("added messages never split a line or a code block", () => {
   assert.deepEqual(partsOf("", [{ text: "x", at: 5 }]).map((p) => p.text), ["x"]);
 });
 
-const block = '```zeno-choice\n{"question":"选哪个","options":[{"id":"A","label":"快"},{"id":"B","label":"稳","description":"慢些"}]}\n```';
-test("a choice at the end becomes buttons, anything unreadable stays text", () => {
-  const { body, choice } = splitChoice(`先看。\n\n${block}`, false);
-  assert.equal(body, "先看。");
-  assert.deepEqual(choice?.options.map((o) => o.label), ["快", "稳"]);
-  assert.equal(chosenOption("选 B：稳", choice!), "B");
-  assert.equal(chosenOption("Choose a: x", choice!), "A");
-  assert.equal(chosenOption("都不要", choice!), null);
-  assert.equal(splitChoice(`${block}\n后文`, false).choice, null);
-  assert.equal(splitChoice("```zeno-choice\n{\n```", false).body, "```zeno-choice\n{\n```");
-  assert.equal(splitChoice("先看。\n```zeno-ch", true).body, "先看。");
-  assert.equal(splitChoice("先看。\n```zeno-choice\n{", true).body, "先看。");
+test("cards from before topics are kept as records, also those of a group", () => {
+  const s = parseSession({
+    id: "main",
+    messages: [
+      {
+        role: "assistant",
+        content: "好",
+        proposals: [{ id: "p1", payload: { title: "一" } }],
+        task_groups: [{ group: { id: "g" }, children: [{ id: "p2" }], review: { id: "p3" } }, null],
+        spawns: [{ dispatch_id: "d1", child_id: "c1", title: "新" }, { proposal_id: "p4", title: "旧" }],
+      },
+      { role: "assistant", content: "空", proposals: [], task_groups: [] },
+    ],
+  });
+  assert.deepEqual(s?.messages.map((m) => m.cards.map((c) => c.id)), [["p1", "p2", "p3"], []]);
+  assert.deepEqual(s?.messages[0]?.helpers.map((h) => [h.id, h.childId]), [["d1", "c1"], ["p4", null]]);
 });
 
 test("new topics get an id the computer accepts", () => {

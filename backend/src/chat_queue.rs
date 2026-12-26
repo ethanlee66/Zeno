@@ -138,7 +138,7 @@ pub fn enqueue_api(root: &Path, body: &Value) -> Result<Http> {
         if domain == "all" { return Ok(crate::api::error(400, "传入 todo_id 时必须指定明确的单域")); }
         if store.get(&domain, tid)?.is_none() { return Ok(crate::api::error(400, format!("todo_id {tid} 不属于域 {domain}"))); }
     }
-    if sid != chat::MAIN_SESSION_ID && let Ok(Some(sess)) = chat::read_session(root, &sid) && sess.domain != domain {
+    if sid != chat::MAIN_SESSION_ID && let Some(sess) = chat::read_session(root, &sid)? && sess.domain != domain {
         return Ok(crate::api::error(400, format!("该会话已锁定域「{}」，不能跨域切换至「{domain}」", sess.domain)));
     }
     // Attachments are only ever looked up in this session's own dir.
@@ -216,7 +216,7 @@ pub(crate) fn decide(o: &Outcome, cancel_reason: Option<&str>, session_pending: 
 pub(crate) fn after_run(root: &Path, log: &RunLog) {
     if crate::runtime::cancelled() || !path(root, &log.session_id).is_file() { return; }
     let (sid, outcome, reason) = (&log.session_id, log.outcome(), log.cancel_reason());
-    // A sub-agent follow-up turn is not the owner's: however it ended (failed, cancelled, drafted a card), the queue
+    // A sub-agent follow-up turn is not the owner's: however it ended (failed, cancelled), the queue
     // goes on as before it ran.
     if log.origin == chat::FOLLOWUP_CHANNEL { return apply(root, sid, AfterRun::Dispatch); }
     apply(root, sid, decide(&outcome, reason.as_deref(), || session_pending(root, sid)));
@@ -243,9 +243,11 @@ pub(crate) fn kick(root: &Path, sid: &str) {
     apply(root, sid, AfterRun::Dispatch);
 }
 
-/// Same decision for an item queued while nothing runs, from the session's last persisted reply.
+/// Same decision for an item queued while nothing runs, from the session's last stored reply (an unreadable one holds
+/// the queue).
 fn idle_check(root: &Path, sid: &str) {
-    let last = chat::read_session(root, sid).ok().flatten().and_then(|sess| sess.messages.into_iter().rev().find(|m| m.role == "assistant"));
+    let Ok(sess) = chat::read_session(root, sid) else { return apply(root, sid, AfterRun::Pause(PAUSE_ERROR)) };
+    let last = sess.and_then(|sess| sess.messages.into_iter().rev().find(|m| m.role == "assistant"));
     let outcome = last.as_ref().map_or_else(|| Outcome { terminal: Some("done".into()), ..Default::default() }, outcome_of_record);
     apply(root, sid, decide(&outcome, None, || session_pending(root, sid)));
 }
@@ -253,22 +255,16 @@ fn idle_check(root: &Path, sid: &str) {
 fn outcome_of_record(rec: &ChatRecord) -> Outcome {
     Outcome {
         terminal: Some(if rec.error.is_some() { "error" } else { "done" }.into()),
-        cancelled: rec.cancelled, proposal: !rec.proposal_ids.is_empty(), draft: !rec.drafts.is_empty(),
+        cancelled: rec.cancelled, draft: !rec.drafts.is_empty(),
         choice: rec.content.contains("```zeno-choice"), ..Default::default()
     }
 }
 
-/// An unresolved task card or reply draft this session produced in the last 24h. Chat sub-agent cards (`spawn`) never
-/// wait for the owner, even while still queued (`pending_approval`).
+/// A reply draft this session produced in the last 24h that the owner has not handled yet. An unreadable session counts as waiting.
 pub(crate) fn session_pending(root: &Path, sid: &str) -> bool {
     let cutoff = chrono::Utc::now() - chrono::Duration::hours(PENDING_WINDOW_HOURS);
     let recent = |at: &str| chrono::DateTime::parse_from_rfc3339(at).is_ok_and(|t| t > cutoff);
-    if let Ok(reg) = Todos::new(root).registry() {
-        let card = reg.domains.iter().any(|d| crate::proposals::read_domain_proposals(root, &d.id).iter()
-            .any(|p| p.session_id.as_deref() == Some(sid) && p.spawn.is_none() && p.status == "pending_approval" && recent(&p.created_at)));
-        if card { return true; }
-    }
-    let Ok(Some(sess)) = chat::read_session(root, sid) else { return false };
+    let sess = match chat::read_session(root, sid) { Ok(Some(sess)) => sess, Ok(None) => return false, Err(_) => return true };
     let ids: HashSet<String> = sess.messages.iter().filter(|m| m.role == "assistant")
         .flat_map(|m| m.drafts.iter()).filter(|d| recent(&d.created_at)).map(|d| d.id.clone()).collect();
     !ids.is_empty() && crate::outbox::list(root, None, Some("draft")).unwrap_or_default().iter().any(|d| ids.contains(&d.id))
@@ -323,7 +319,7 @@ mod tests {
         assert_eq!(decide(&done(|_| {}), None, no), AfterRun::Dispatch);
         assert_eq!(decide(&done(|o| o.cancelled = true), None, no), AfterRun::Pause(PAUSE_STOPPED));
         assert_eq!(decide(&done(|o| o.cancelled = true), Some("replace"), no), AfterRun::Hold);
-        for f in [|o: &mut Outcome| o.proposal = true, |o: &mut Outcome| o.draft = true, |o: &mut Outcome| o.permission = true, |o: &mut Outcome| o.choice = true] {
+        for f in [|o: &mut Outcome| o.draft = true, |o: &mut Outcome| o.permission = true, |o: &mut Outcome| o.choice = true] {
             assert_eq!(decide(&done(f), None, no), AfterRun::Pause(PAUSE_NEEDS_OWNER));
         }
         assert_eq!(decide(&done(|_| {}), None, || true), AfterRun::Pause(PAUSE_NEEDS_OWNER), "pending card in the session");

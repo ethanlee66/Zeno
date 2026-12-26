@@ -1,16 +1,17 @@
 //! Whitelisted, bounded, secret-redacted log reader and shareable diagnostics bundle.
 use crate::{
     api::Http,
-    events, runtime, timestamps,
+    events, perf_cache::{self, FileStamp}, runtime, timestamps,
     util::{self, s},
 };
 use chrono::{DateTime, Local};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
     time::SystemTime,
 };
 
@@ -67,6 +68,7 @@ pub const SOURCES: &[LogSourceSpec] = &[
     out("init_root", "state/init-root.log", None),
 ];
 
+#[derive(Clone)]
 struct Line {
     no: usize,
     source: &'static str,
@@ -77,26 +79,47 @@ struct Line {
     raw: String,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scan { exists: bool, size: u64, modified: Option<SystemTime>, truncated: bool, lines: Vec<Line> }
+
+type LogScanMap = HashMap<(PathBuf, bool), (FileStamp, Arc<Scan>)>;
+type PrefixWatermarkMap = HashMap<PathBuf, ((u64, u64), u64, usize)>;
+
+static LOG_SCAN_CACHE: LazyLock<Mutex<LogScanMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static PREFIX_NEWLINE_WATERMARK: LazyLock<Mutex<PrefixWatermarkMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn iso(t: SystemTime) -> String { DateTime::<Local>::from(t).to_rfc3339_opts(chrono::SecondsFormat::Secs, false) }
 
 /// The last [`SCAN_BYTES`] of a file and the number of its first whole line (1 when `number` is off).
-fn read_tail(mut file: File, size: u64, number: bool) -> io::Result<(usize, String)> {
+fn read_tail(path: &Path, inode: (u64, u64), mut file: File, size: u64, number: bool) -> io::Result<(usize, String)> {
     let (start, mut first) = (size.saturating_sub(SCAN_BYTES), 1);
     if start > 0 && number {
-        let mut prefix = BufReader::with_capacity(64 * 1024, (&mut file).take(start));
-        loop {
-            let buf = prefix.fill_buf()?;
-            let n = buf.len();
-            if n == 0 { break; }
-            first += buf.iter().filter(|b| **b == b'\n').count();
-            prefix.consume(n);
+        let mut scan_from = 0u64;
+        if let Ok(wm) = PREFIX_NEWLINE_WATERMARK.lock()
+            && let Some(&(in_key, prev_off, prev_first)) = wm.get(path)
+            && in_key == inode && prev_off <= start
+        {
+            scan_from = prev_off;
+            first = prev_first;
+        }
+        if scan_from < start {
+            if scan_from > 0 { file.seek(SeekFrom::Start(scan_from))?; }
+            let mut prefix = BufReader::with_capacity(64 * 1024, (&mut file).take(start - scan_from));
+            loop {
+                let buf = prefix.fill_buf()?;
+                let n = buf.len();
+                if n == 0 { break; }
+                first += buf.iter().filter(|b| **b == b'\n').count();
+                prefix.consume(n);
+            }
+            if let Ok(mut wm) = PREFIX_NEWLINE_WATERMARK.lock() {
+                if wm.len() > 128 { wm.clear(); }
+                wm.insert(path.to_path_buf(), (inode, start, first));
+            }
         }
     }
     file.seek(SeekFrom::Start(start))?;
-    let mut buf = Vec::new();
+    let mut buf = Vec::with_capacity((size - start) as usize);
     file.take(SCAN_BYTES).read_to_end(&mut buf)?;
     let text = String::from_utf8_lossy(&buf);
     if start == 0 { return Ok((first, text.into_owned())); }
@@ -113,7 +136,7 @@ fn split_timestamp(line: &str) -> Option<(&str, i64, &str)> {
     };
     let ts = ts.trim_end_matches([',', ';']);
     if ts.len() < 19 || ts.as_bytes()[4] != b'-' { return None; }
-    Some((ts, timestamps::parse(&json!(ts))?.micros, rest))
+    Some((ts, timestamps::parse_str(ts)?.micros, rest))
 }
 
 /// Structural only: the `[level]` token `events::log*` writes after the timestamp, or a Rust panic header.
@@ -129,12 +152,25 @@ fn level_of(line: &str, after_ts: Option<&str>) -> Option<&'static str> {
 /// Parses a source's scan window. Unstamped lines take the previous stamped line's instant (the first one's when
 /// none precedes); after the last stamped line, or in a file with none, the file's mtime.
 fn scan(root: &Path, spec: &LogSourceSpec, number: bool) -> Scan {
-    let Some((file, meta)) = File::open(root.join(spec.file)).ok().and_then(|f| f.metadata().ok().map(|m| (f, m))).filter(|(_, m)| m.is_file()) else {
-        return Scan::default();
-    };
-    let (size, modified) = (meta.len(), meta.modified().ok());
+    let path = root.join(spec.file);
+    let Ok(meta) = std::fs::metadata(&path) else { return Scan::default(); };
+    if !meta.is_file() { return Scan::default(); }
+    let stamp = FileStamp::of_meta(&meta);
+    let key = (path.clone(), number);
+    if let Ok(cache) = LOG_SCAN_CACHE.lock()
+        && let Some((cached_st, sc)) = cache.get(&key)
+        && *cached_st == stamp
+    {
+        return (**sc).clone();
+    }
+    let Ok(file) = File::open(&path) else { return Scan::default(); };
+    let Ok(fmeta) = file.metadata() else { return Scan::default(); };
+    if !fmeta.is_file() { return Scan::default(); }
+    let actual_stamp = FileStamp::of_meta(&fmeta);
+    let (size, modified) = (fmeta.len(), fmeta.modified().ok());
     let mtime = modified.map_or(0, |t| DateTime::<Local>::from(t).timestamp_micros());
-    let (first, text) = read_tail(file, size, number).unwrap_or_default();
+    let inode = crate::platform::file_inode_key(&fmeta);
+    let (first, text) = read_tail(&path, inode, file, size, number).unwrap_or_default();
     let mut lines: Vec<Line> = vec![];
     let (mut last_at, mut last_stamped) = (None, 0);
     for (i, raw) in text.split('\n').enumerate() {
@@ -151,7 +187,14 @@ fn scan(root: &Path, spec: &LogSourceSpec, number: bool) -> Scan {
         });
     }
     lines[last_stamped..].iter_mut().for_each(|l| l.at = mtime);
-    Scan { exists: true, size, modified, truncated: size > SCAN_BYTES, lines }
+    let sc = Scan { exists: true, size, modified, truncated: size > SCAN_BYTES, lines };
+    if perf_cache::file_stamp(&path) == Some(actual_stamp)
+        && let Ok(mut cache) = LOG_SCAN_CACHE.lock()
+    {
+        if cache.len() > 128 { cache.clear(); }
+        cache.insert(key, (actual_stamp, Arc::new(sc.clone())));
+    }
+    sc
 }
 
 fn count(lines: &[Line], level: &str) -> usize { lines.iter().filter(|l| l.level == Some(level)).count() }
@@ -246,9 +289,20 @@ pub fn read_api(root: &Path, source: &str, limit: usize, level: &str, query: &st
     let (total, errors, warnings) = (lines.len(), count(&lines, "error"), count(&lines, "warn"));
     if !levels.is_empty() { lines.retain(|l| l.level.is_some_and(|v| levels.contains(&v))); }
     let query = query.trim().to_lowercase();
-    if !query.is_empty() { lines.retain(|l| redact_line(&l.raw).to_lowercase().contains(&query)); }
-    let matched = lines.len();
-    let entries: Vec<Value> = util::retained_tail(lines, limit.clamp(1, MAX_LIMIT)).iter().map(|l| entry_json(l, redact_line(&l.raw))).collect();
+    let (matched, entries): (usize, Vec<Value>) = if query.is_empty() {
+        let matched = lines.len();
+        let entries = util::retained_tail(lines, limit.clamp(1, MAX_LIMIT)).iter().map(|l| entry_json(l, redact_line(&l.raw))).collect();
+        (matched, entries)
+    } else {
+        let mut filtered: Vec<(Line, String)> = Vec::new();
+        for l in lines {
+            let red = redact_line(&l.raw);
+            if red.to_lowercase().contains(&query) { filtered.push((l, red)); }
+        }
+        let matched = filtered.len();
+        let entries = util::retained_tail(filtered, limit.clamp(1, MAX_LIMIT)).into_iter().map(|(l, red)| entry_json(&l, red)).collect();
+        (matched, entries)
+    };
     (200, json!({
         "ok": true, "source": source, "file": file, "exists": exists, "size_bytes": size, "updated_at": modified.map(iso),
         "truncated": truncated, "total_lines": total, "matched_lines": matched,

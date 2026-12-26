@@ -92,7 +92,7 @@ pub fn all_worktree_roots(root: &Path) -> Vec<PathBuf> {
     let mut roots = vec![worktree_mgr::default_worktree_root(root)];
     let home = util::home_dir();
     for runner in all(root) {
-        if runner.is_available(root).is_err() { continue; }
+        if runner.id() == "fast" || runner.is_available(root).is_err() { continue; }
         let Some(wt) = runner.capabilities(root).worktree_root else { continue };
         if !acceptable_worktree_root(&wt, &home, root) {
             eprintln!("zeno: ignoring unsafe worktree_root reported by runner {}: {}", runner.id(), wt.display());

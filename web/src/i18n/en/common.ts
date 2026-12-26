@@ -24,7 +24,7 @@ const common = {
   resizeHint: "Drag to resize · double-click to reset",
   color: {
     presets: "Preset colors",
-    takenByOther: (c: string) => `${c} (used by another domain)`,
+    takenByOther: (c: string) => `${c} (used by another workspace)`,
     customHex: "Custom color (hex)",
   },
   date: {

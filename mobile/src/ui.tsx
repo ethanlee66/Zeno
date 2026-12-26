@@ -14,7 +14,7 @@ import { Icon } from "./Icons";
 import { isReduced } from "./motion";
 import { useTheme, type Theme } from "./theme";
 
-type Tone = "ink" | "inkSoft" | "inkMuted" | "brandInk" | "danger" | "amber";
+type Tone = "ink" | "inkSoft" | "inkMuted" | "brandInk" | "danger" | "amber" | "live";
 const SIZES = { title: 22, heading: 17, body: 16, small: 13 } as const;
 /** Labels and rows sit close together; `prose` is text to read. */
 const LINES = { title: 29, heading: 23, body: 22, small: 18 } as const;
@@ -230,13 +230,20 @@ export function Note({
   );
 }
 
-/** A titled part of the page, without a box around it. */
-export function Section({ label, children }: { label: string; children: ReactNode }): ReactNode {
+/** A titled part of the page, without a box around it. `action` stands at the end of the title. */
+export function Section({ label, action, children }: {
+  label: string;
+  action?: ReactNode;
+  children: ReactNode;
+}): ReactNode {
   return (
     <View style={styles.section}>
-      <Txt size="small" tone="inkMuted" medium>
-        {label}
-      </Txt>
+      <View style={styles.line}>
+        <Txt size="small" tone="inkMuted" medium style={styles.shrink}>
+          {label}
+        </Txt>
+        {action}
+      </View>
       {children}
     </View>
   );

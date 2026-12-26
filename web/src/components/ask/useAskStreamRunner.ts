@@ -14,7 +14,7 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import {
   MAIN_SESSION_ID, RECONNECT_DELAYS,
   abortError, abortedTurn, askCtlText, finalizeTurn, isAbort, mergeSpawns, newRun,
-  runUserPatch, sleep, toBubbleAttachment, upsertById, upsertGroups, upsertThought, upsertToolCall,
+  runUserPatch, sleep, toBubbleAttachment, upsertById, upsertThought, upsertToolCall,
   type AskMessage, type AskPermission, type AskSteer, type RunState, type RunSteer,
   type RunSteers, type SendOptions, type SendOutcome,
 } from "./askModelHelpers";
@@ -101,8 +101,8 @@ export function useAskStreamRunner({
   const replyNeedsOwner = useCallback((asstId: string) => {
     const m = messagesRef.current.find((x) => x.id === asstId);
     if (!m) return false;
-    return Boolean(m.proposals?.length || m.taskGroups?.length || m.drafts?.length || m.permissions?.some((p) => p.status === "pending" || p.status === "deciding")
-      || extractChoice(m.content, false).choice);
+    return Boolean(m.drafts?.length || m.permissions?.some((p) => p.status === "pending" || p.status === "deciding")
+      || extractChoice(m.content, false).choices.length);
   }, [messagesRef]);
 
   const applyFrame = useCallback((run: RunState, ev: ChatStreamFrame, giveBack: () => void) => {
@@ -149,8 +149,9 @@ export function useAskStreamRunner({
         break;
       }
       case "spawn": {
-        const { proposal_id, domain, title, run_id } = ev.data;
-        patchAsst((cur) => ({ ...cur, runId: run_id || cur.runId, spawns: mergeSpawns(cur.spawns, [{ proposal_id, domain, title }]) }));
+        const { run_id, ...item } = ev.data;
+        patchAsst((cur) => ({ ...cur, runId: run_id || cur.runId, spawns: mergeSpawns(cur.spawns, [item]) }));
+        void refreshSessions();
         break;
       }
       case "tool": {
@@ -178,8 +179,6 @@ export function useAskStreamRunner({
       case "permission_resolved":
         patchAsst((cur) => ({ ...cur, permissions: (cur.permissions ?? []).map((p) => (p.request_id === ev.data.request_id ? { ...p, status: ev.data.decision } : p)) }));
         break;
-      case "proposal": patchAsst((cur) => ({ ...cur, proposals: upsertById(cur.proposals, [ev.data]) })); break;
-      case "task_group": patchAsst((cur) => ({ ...cur, taskGroups: upsertGroups(cur.taskGroups, [ev.data]) })); break;
       case "draft": patchAsst((cur) => ({ ...cur, drafts: upsertById(cur.drafts, [ev.data]) })); break;
       case "delta": patchAsst((cur) => ({ ...cur, content: cur.content + ev.data.text })); break;
       case "steer": applySteerEvent(steers, ev.data.steer_id, ev.data.status, ev.data.steer_at); break;
@@ -199,8 +198,6 @@ export function useAskStreamRunner({
           status: "done",
           content: typeof ev.data.full_text === "string" ? ev.data.full_text : cur.content,
           engine: ev.data.engine, model: ev.data.model, durationSeconds: ev.data.duration_seconds, usage: ev.data.usage,
-          proposals: ev.data.proposals?.length ? upsertById(cur.proposals, ev.data.proposals) : cur.proposals,
-          taskGroups: ev.data.task_groups?.length ? upsertGroups(cur.taskGroups, ev.data.task_groups) : cur.taskGroups,
           thoughts: ev.data.thoughts?.length ? ev.data.thoughts : cur.thoughts,
           drafts: ev.data.drafts?.length ? upsertById(cur.drafts, ev.data.drafts) : cur.drafts,
           steers: foreign.length ? [...(cur.steers ?? []).filter((s) => !foreign.some((f) => f.key === s.key)), ...foreign] : cur.steers,

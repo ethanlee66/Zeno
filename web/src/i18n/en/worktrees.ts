@@ -2,12 +2,12 @@ import type { Messages } from "../zh-CN";
 
 const worktrees = {
   title: "Session worktrees",
-  subtitle: "Git worktrees and session folders left by task sessions Zeno launched; reclaim is previewed and confirmed per item",
+  subtitle: "Git worktrees and session folders left by agent sessions; reclaim is previewed and confirmed per item",
   count: "Worktrees",
   size: "Disk usage",
   refresh: "Refresh",
   loadFailed: "Failed to load worktrees",
-  empty: "No worktrees from task sessions found.",
+  empty: "No worktrees from agent sessions found.",
   badge: {
     merged: "Merged",
     unmerged: "Not merged",
@@ -55,7 +55,6 @@ const worktrees = {
       unlinked: "No linked card",
       live_session: "Session running",
       session_unknown: "Session state unknown",
-      verification_active: "Review in progress",
       not_harvested: "Not harvested",
       not_archived: "Delivery not archived",
       too_recent: "Harvested < 3 days ago",
@@ -65,7 +64,7 @@ const worktrees = {
       main: "Main worktree",
       not_registered: "Not registered in the repository",
       missing: "Directory missing",
-      out_of_scope: "Outside the current domain",
+      out_of_scope: "Outside the current workspace",
       needs_confirm: "Not confirmed",
       invalid_item: "Invalid request",
       git_error: "git read failed",

@@ -1,44 +1,52 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { Toaster, toast } from "sonner";
-import { fetchConfig, fetchOverview, triggerSync } from "./api";
-import { AskZenoDrawer } from "./components/AskZenoDrawer";
-import { AskZenoWorkspace } from "./components/ask/AskZenoWorkspace";
+import { fetchConfig, fetchOverview, fetchOverviewStatus, triggerSync } from "./api";
+import { isWorking } from "./components/ask/childTopics";
 import { useAskZeno } from "./components/ask/useAskZeno";
-import { BotConfigPanel } from "./components/BotConfigPanel";
-import { CodingLoopPanel } from "./components/CodingLoopPanel";
-import { BrainConfigPanel } from "./components/BrainConfigPanel";
+import { DemoBanner, readWelcomeDismissed, writeWelcomeDismissed } from "./components/DemoBanner";
 import { type AskZenoLaunch } from "./components/DetailPane";
-import { ConfigDraftProvider } from "./components/settings/ConfigDraftProvider";
-import { RemoteAccessPanel } from "./components/settings/RemoteAccessPanel";
-import { SourcesConfigPanel } from "./components/settings/SourcesConfigPanel";
-import { EvolutionPanel } from "./components/EvolutionPanel";
-import { FilePreviewDialog } from "./components/file-preview/FilePreviewDialog";
-import { GeneralSettingsPanel } from "./components/GeneralSettingsPanel";
-import { GlobalSearchDialog } from "./components/GlobalSearchDialog";
-import { DemoBanner, readWelcomeDismissed, WelcomePanel, writeWelcomeDismissed } from "./components/Onboarding";
-import { MessageContextDrawer, type MessageContextTarget } from "./components/MessageContextDrawer";
-import { QuickAddDialog } from "./components/QuickAddDialog";
+import { LazyPart, lazyPart, preloadParts } from "./components/LazyPart";
+import { type MessageContextTarget } from "./components/MessageContextDrawer";
 import { ReminderBell } from "./components/ReminderBell";
-import { SettingsModal, type SettingsSection } from "./components/SettingsModal";
+import { type SettingsSection } from "./components/SettingsModal";
 import { DomainScopeBar, MobileTopBar, Sidebar, type NavView, type ScopeOption } from "./components/Sidebar";
-import { StatusPanel } from "./components/StatusPanel";
 import { TodayCockpit, type GroupBy } from "./components/TodayCockpit";
 import { TooltipProvider } from "./components/ui";
 import { conversationalSetupRequest, domainsConfigChanged, generalSettingsTabRequest, settingsSectionRequest } from "./configBus";
 import { isSingleSpace, useDomains } from "./domains";
 import { tr, useT } from "./i18n";
 import type {
+  DesktopAction,
   DomainId, DomainScope, ZenoDesktopInfo, ZenoDesktopSettingsPatch,
-  ZenoUpdateState, OverviewResponse, TodoItem,
+  ZenoUpdateState, OverviewResponse, OverviewStatus, TodoItem,
 } from "./types";
-import { buildDone, buildQueue, buildSnoozed, countQueueOpen, todoEntityKey, type Segment } from "./utils/cockpit";
+import { todoEntityKey, type Segment } from "./utils/cockpit";
 import { useAppearance } from "./utils/appearance";
+import { filePreviewBus } from "./utils/filePreviewBus";
 import { hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isPlainSingleKey, isPrimaryMod, useSingleKeyShortcuts } from "./utils/shortcuts";
 import { errMsg, readJsonStorage, writeJsonStorage } from "./utils/common";
 import { useReplySeen } from "./utils/replySeen";
-import { hasUnseenTodoReply, isSessionRunning, type AttentionKind } from "./utils/todoMeta";
+import { hasUnseenTodoReply, isSessionRunning, isSnoozedNow, type AttentionKind } from "./utils/todoMeta";
 import type { ToastOptions } from "./utils/toast";
+
+const AskZenoDrawer = lazyPart(() => import("./components/AskZenoDrawer"), "AskZenoDrawer");
+const AskZenoWorkspace = lazyPart(() => import("./components/ask/AskZenoWorkspace"), "AskZenoWorkspace");
+const BotConfigPanel = lazyPart(() => import("./components/BotConfigPanel"), "BotConfigPanel");
+const BrainConfigPanel = lazyPart(() => import("./components/BrainConfigPanel"), "BrainConfigPanel");
+const CodingLoopPanel = lazyPart(() => import("./components/CodingLoopPanel"), "CodingLoopPanel");
+const ConfigDraftProvider = lazyPart(() => import("./components/settings/ConfigDraftProvider"), "ConfigDraftProvider");
+const EvolutionPanel = lazyPart(() => import("./components/EvolutionPanel"), "EvolutionPanel");
+const FilePreviewDialog = lazyPart(() => import("./components/file-preview/FilePreviewDialog"), "FilePreviewDialog");
+const GeneralSettingsPanel = lazyPart(() => import("./components/GeneralSettingsPanel"), "GeneralSettingsPanel");
+const GlobalSearchDialog = lazyPart(() => import("./components/GlobalSearchDialog"), "GlobalSearchDialog");
+const MessageContextDrawer = lazyPart(() => import("./components/MessageContextDrawer"), "MessageContextDrawer");
+const QuickAddDialog = lazyPart(() => import("./components/QuickAddDialog"), "QuickAddDialog");
+const RemoteAccessPanel = lazyPart(() => import("./components/settings/RemoteAccessPanel"), "RemoteAccessPanel");
+const SettingsModal = lazyPart(() => import("./components/SettingsModal"), "SettingsModal");
+const SourcesConfigPanel = lazyPart(() => import("./components/settings/SourcesConfigPanel"), "SourcesConfigPanel");
+const StatusPanel = lazyPart(() => import("./components/StatusPanel"), "StatusPanel");
+const WelcomePanel = lazyPart(() => import("./components/Onboarding"), "WelcomePanel");
 
 export default function App() {
   const domains = useDomains();
@@ -47,6 +55,9 @@ export default function App() {
   const t = useT();
   const { theme } = useAppearance();
   const [data, setData] = useState<OverviewResponse | null>(null);
+  const [status, setStatus] = useState<OverviewStatus | null>(null);
+  // Moves on with the polls, minute by minute: due days and snoozes also change while the data does not.
+  const [now, setNow] = useState(() => new Date());
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [defaultView, setDefaultViewState] = useState<NavView>(() => {
@@ -102,6 +113,7 @@ export default function App() {
   const [askOpen, setAskOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [filePreviewOpen, setFilePreviewOpen] = useState(false);
+  const [filePreviewMounted, setFilePreviewMounted] = useState(false);
   const [queueAttention, setQueueAttention] = useState<AttentionKind | null>(null);
   const [attentionNonce, setAttentionNonce] = useState(0);
   const [queueTag, setQueueTag] = useState<string | null>(null);
@@ -111,12 +123,14 @@ export default function App() {
   const [desktopInfo, setDesktopInfo] = useState<ZenoDesktopInfo | null>(null);
   const [updateState, setUpdateState] = useState<ZenoUpdateState | null>(null);
   const [desktopFullScreen, setDesktopFullScreen] = useState(false);
+  /** Asked for in the tray; done once fresh to-dos are there. */
+  const [desktopJump, setDesktopJump] = useState<Exclude<DesktopAction, "open-settings" | "open-updates"> | null>(null);
   // First-run / demo flags from GET /api/config.
   const [setupFlags, setSetupFlags] = useState<{ firstRun: boolean; demo: boolean }>({ firstRun: false, demo: false });
   const [welcomeDismissed, setWelcomeDismissed] = useState(readWelcomeDismissed);
   const [welcomeHidden, setWelcomeHidden] = useState(false);
   const [welcomeManualOpen, setWelcomeManualOpen] = useState(false);
-  const isDemo = setupFlags.demo || data?.demo === true;
+  const isDemo = setupFlags.demo || status?.demo === true;
   const welcomeOpen = welcomeManualOpen || (setupFlags.firstRun && !isDemo && !welcomeDismissed && !welcomeHidden);
   const shortcutsBlocked = Boolean(msgTarget) || filePreviewOpen || settingsOpen || mobileNavOpen || askOpen || quickAddOpen || searchOpen || welcomeOpen;
 
@@ -150,13 +164,18 @@ export default function App() {
     });
   }, []);
 
-  const loadData = useCallback(async () => {
-    try { setData(await fetchOverview()); }
+  /** `fresh`: something was just changed, so an answer already on its way is too old. */
+  const loadData = useCallback(async (fresh = false) => {
+    try { await Promise.all([fetchOverview(fresh).then(setData), fetchOverviewStatus(fresh).then(setStatus)]); }
     catch (err) { showToast(errMsg(err, tr().shell.loadFailed), { tone: "error" }); }
-    finally { setLoading(false); }
+    finally {
+      setLoading(false);
+      setNow((prev) => (Math.floor(Date.now() / 60_000) === Math.floor(prev.getTime() / 60_000) ? prev : new Date()));
+    }
   }, [showToast]);
 
-  const reloadData = useCallback(() => void loadData(), [loadData]);
+  const reloadData = useCallback(() => void loadData(true), [loadData]);
+  const reloadAndWait = useCallback(() => loadData(true), [loadData]);
   const loadSetupFlags = useCallback(async () => {
     try {
       const cfg = await fetchConfig();
@@ -173,18 +192,22 @@ export default function App() {
   }, [reloadData, loadSetupFlags]);
   const askController = useAskZeno({ onToast: showToast });
 
-  useEffect(() => domainsConfigChanged.on((src) => {
-    if (src !== "settings") { reloadData(); void loadSetupFlags(); }
-  }), [reloadData, loadSetupFlags]);
-
-  useEffect(() => { void loadSetupFlags(); }, [loadSetupFlags]);
+  useEffect(() => {
+    void loadSetupFlags();
+    return domainsConfigChanged.on((src) => {
+      if (src !== "settings") { reloadData(); void loadSetupFlags(); }
+    });
+  }, [reloadData, loadSetupFlags]);
 
   // Poll faster while an agent works on a to-do, so its card shows the end soon after it happens.
   const agentRunning = useMemo(() => Object.values(data?.todo_workbenches ?? {}).some((byId) => Object.values(byId).some(isSessionRunning)), [data?.todo_workbenches]);
   useEffect(() => {
-    void loadData();
-    const timer = window.setInterval(() => void loadData(), agentRunning ? 8000 : 30000);
-    return () => window.clearInterval(timer);
+    void loadData().then(preloadParts);
+    const tick = () => { if (!document.hidden) void loadData(); };
+    const onVisible = () => { if (!document.hidden) void loadData(); };
+    const timer = window.setInterval(tick, agentRunning ? 8000 : 30000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [loadData, agentRunning]);
 
   useEffect(() => {
@@ -232,34 +255,50 @@ export default function App() {
       } else if (action === "open-updates") {
         generalSettingsTabRequest.emit("data");
         setSettingsSection("general"); setSettingsMounted(true); setSettingsOpen(true);
-      }
+      } else void loadData(true).then(() => setDesktopJump(action));
     });
     const offFs = bridge.onFullscreenChange?.(setDesktopFullScreen);
     const offUp = bridge.onUpdateState?.(setUpdateState);
     return () => { offAction(); offFs?.(); offUp?.(); };
-  }, []);
+  }, [loadData]);
 
   async function handleSync(only = "all") {
     setSyncing(true);
     try {
       const res = await triggerSync(only);
-      if (res.ok) { showToast(t.shell.syncDone(res.duration_seconds ?? 0)); await loadData(); } else showToast(res.error || t.shell.syncFailed, { tone: "error" });
+      if (res.ok) { showToast(t.shell.syncDone(res.duration_seconds ?? 0)); await loadData(true); } else showToast(res.error || t.shell.syncFailed, { tone: "error" });
     } catch (err) { showToast(errMsg(err, t.shell.syncError), { tone: "error" }); }
     finally { setSyncing(false); }
   }
 
-  const now = useMemo(() => new Date(), [data]);
-  const domainCounts = useMemo<Record<DomainId, number>>(() => {
-    const out: Record<DomainId, number> = {};
-    for (const d of domains.list) out[d.id] = data ? countQueueOpen(buildQueue(data, d.id, domains.ids, null, now)) : 0;
-    return out;
-  }, [data, now, domains]);
+  const todoCounts = useMemo(() => {
+    const byDomain: Record<DomainId, number> = {};
+    let open = 0, snoozed = 0, done = 0;
+    for (const d of domains.list) {
+      let domOpen = 0;
+      for (const item of data?.todos[d.id] ?? []) {
+        if (item.done) {
+          done++;
+        } else {
+          const isSnz = isSnoozedNow(item, now);
+          if (isSnz) snoozed++;
+          if (!item.rejected && !isSnz) {
+            domOpen++;
+            open++;
+          }
+        }
+      }
+      byDomain[d.id] = domOpen;
+    }
+    return { byDomain, open, snoozed, done };
+  }, [data, now, domains.list]);
+  const domainCounts = todoCounts.byDomain;
   useReplySeen(); // re-render: `todoUnread` depends on what was opened
   const fullQueueInView = view === "today" && todaySegment === "queue" && domainScope === "all";
   const todoUnread = data !== null && !fullQueueInView && hasUnseenTodoReply(data);
-  const totalOpenCount = useMemo(() => (data ? countQueueOpen(buildQueue(data, "all", domains.ids, null, now)) : 0), [data, now, domains]);
-  const totalSnoozedCount = useMemo(() => (data ? buildSnoozed(data.todos, "all", domains.ids, now).length : 0), [data, now, domains]);
-  const totalDoneCount = useMemo(() => (data ? buildDone(data.todos, "all", domains.ids, new Set(), now).length : 0), [data, now, domains]);
+  const totalOpenCount = todoCounts.open;
+  const totalSnoozedCount = todoCounts.snoozed;
+  const totalDoneCount = todoCounts.done;
   const scopeOptions = useMemo<ScopeOption[]>(() => [
     { id: "all", label: t.shell.scopeAll, count: totalOpenCount },
     ...domains.list.map((d) => ({ id: d.id, label: d.short_label, count: domainCounts[d.id] ?? 0 })),
@@ -270,7 +309,7 @@ export default function App() {
   const clearAttention = useCallback(() => setQueueAttention(null), []);
   const toggleTag = useCallback((tag: string) => setQueueTag((p) => (p && p.toLowerCase() === tag.toLowerCase() ? null : tag)), []);
   const clearTag = useCallback(() => setQueueTag(null), []);
-  const feishuDaemon = data?.daemons.find((d) => d.key === "feishu_events");
+  const feishuDaemon = status?.daemons.find((d) => d.key === "feishu_events");
   const openGlobalSearch = useCallback(() => {
     setSearchOpen(true);
   }, []);
@@ -282,6 +321,12 @@ export default function App() {
     setQueueTag(null);
     setFocusTodoRequest({ key: todoEntityKey(todo), nonce: Date.now() });
   }, []);
+  const openTodoFromAsk = useCallback((domain: DomainId, id: string) => {
+    const todo = data?.todos[domain]?.find((t) => t.id === id);
+    if (!todo) { showToast(t.shell.todoNotFound, { tone: "warning" }); return; }
+    setAskOpen(false);
+    handleSelectTodoFromSearch(todo, todo.done ? "done" : isSnoozedNow(todo, now) ? "snoozed" : "queue");
+  }, [data, handleSelectTodoFromSearch, now, showToast, t]);
   const handleSelectDomainFromSearch = useCallback((scope: DomainScope) => {
     setView("today");
     setDomainScope(scope);
@@ -300,7 +345,21 @@ export default function App() {
     if (section) setSettingsSection(section);
     setSettingsMounted(true); setSettingsOpen(true);
   }, []);
+  const noDomains = domains.list.length === 0;
+  const openQuickAdd = useCallback(() => { if (noDomains) openSettings("sources"); else setQuickAddOpen(true); }, [noDomains, openSettings]);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const openChildTopic = askController.topics.openChild;
+  useEffect(() => {
+    if (!desktopJump || !data) return;
+    setDesktopJump(null);
+    setSearchOpen(false); setMsgTarget(null); setMobileNavOpen(false); setAskOpen(false); setSettingsOpen(false);
+    if (desktopJump === "quick-add") openQuickAdd();
+    else if (desktopJump === "open-queue") { setView("today"); setTodaySegment("queue"); setDomainScope("all"); setQueueAttention(null); setQueueTag(null); }
+    else if (desktopJump.open === "todo") openTodoFromAsk(desktopJump.domain, desktopJump.id);
+    else if (desktopJump.open === "chat") handleSelectSessionFromSearch(desktopJump.id);
+    else if (desktopJump.open === "topic") { setView("ask"); openChildTopic(desktopJump.id); }
+    else openSettings(desktopJump.section);
+  }, [desktopJump, data, openQuickAdd, openTodoFromAsk, handleSelectSessionFromSearch, openChildTopic, openSettings]);
   const reopenWelcome = useCallback(() => {
     writeWelcomeDismissed(false);
     setWelcomeDismissed(false);
@@ -319,13 +378,17 @@ export default function App() {
       return false;
     }
   }, [showToast, t.shell.desktopSettingsFailed]);
-  useEffect(() => settingsSectionRequest.on((s) => openSettings(s)), [openSettings]);
-  useEffect(() => conversationalSetupRequest.on((prompt) => {
-    setSettingsOpen(false);
-    setAskOpen(false);
-    setView("ask");
-    if (prompt) launchAsk({ domain: "all", initialPrompt: prompt, nonce: Date.now() });
-  }), [launchAsk]);
+  useEffect(() => {
+    const offSettings = settingsSectionRequest.on((s) => openSettings(s));
+    const offSetup = conversationalSetupRequest.on((prompt) => {
+      setSettingsOpen(false);
+      setAskOpen(false);
+      setView("ask");
+      if (prompt) launchAsk({ domain: "all", initialPrompt: prompt, nonce: Date.now() });
+    });
+    const offPreview = filePreviewBus.subscribe(() => setFilePreviewMounted(true));
+    return () => { offSettings(); offSetup(); offPreview(); };
+  }, [openSettings, launchAsk]);
 
   if (loading && !data) {
     // Same markup as the boot splash in index.html, so the hand-off from HTML to React is seamless.
@@ -335,7 +398,7 @@ export default function App() {
   const sidebarReminderBell = data ? (
     <ReminderBell variant="dot" todos={data.todos} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} />
   ) : undefined;
-  const hasHealthAlerts = (data?.health?.alerts?.length ?? 0) > 0;
+  const hasHealthAlerts = (status?.health?.alerts?.length ?? 0) > 0;
   const needDesktopTopBar = hasHealthAlerts || desktopPlatform === "win32" || desktopPlatform === "linux";
   const showTopBarOnDesktop = needDesktopTopBar ? "" : "lg:hidden";
   // Without alerts / window controls the bar only holds the scope pills, which single-space mode hides.
@@ -355,12 +418,12 @@ export default function App() {
           domainScope={domainScope} onDomainScopeChange={setDomainScope}
           domainCounts={domainCounts}
           openCount={totalOpenCount} snoozedCount={totalSnoozedCount} doneCount={totalDoneCount} monthDay={monthDay}
-          askRunning={askController.sessions.filter((s) => (s.id === askController.sessionId && !askController.isNewDraft ? askController.streaming || s.running : s.running)).length + (askController.isNewDraft && askController.streaming ? 1 : 0)}
-          askNeedsApproval={askController.sessions.some((s) => s.pending_permission)}
-          askUnread={askController.unreadIds.size} todoUnread={todoUnread}
-          syncTime={data?.sync_status.last_sync_at}
+          askRunning={askController.sessions.filter((s) => (s.id === askController.sessionId && !askController.isNewDraft ? askController.streaming || s.running : s.running)).length + (askController.isNewDraft && askController.streaming ? 1 : 0) + askController.topics.children.filter((c) => isWorking(c.state)).length}
+          askNeedsApproval={askController.sessions.some((s) => s.pending_permission) || askController.topics.children.some((c) => c.state === "needs_owner")}
+          askUnread={askController.unreadIds.size + askController.topics.children.filter((c) => c.unseen).length} todoUnread={todoUnread}
+          syncTime={status?.sync_status.last_sync_at ?? undefined}
           syncing={syncing || statusBusy || askController.streaming || askController.sessions.some((s) => s.running)}
-          feishuRunning={feishuDaemon?.running} health={data?.health}
+          feishuRunning={feishuDaemon?.running} health={status?.health}
           rulesDirty={generalDirty || configDirty || brainDirty || botDirty || codingDirty || statusDirty}
           reminders={sidebarReminderBell} onSearch={openGlobalSearch} onSync={() => void handleSync("all")}
           onOpenSettings={openSettings}
@@ -368,7 +431,7 @@ export default function App() {
           mobileOpen={mobileNavOpen} onMobileOpenChange={setMobileNavOpen}
           desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen}
         />
-        <MobileTopBar activeView={view} hasAlerts={(data?.health?.alerts?.length ?? 0) > 0} onOpenNav={() => setMobileNavOpen(true)} onSearch={openGlobalSearch} onOpenAskZeno={() => openAskZeno()} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} reminders={mobileReminderBell} />
+        <MobileTopBar activeView={view} hasAlerts={hasHealthAlerts} onOpenNav={() => setMobileNavOpen(true)} onSearch={openGlobalSearch} onOpenAskZeno={() => openAskZeno()} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} reminders={mobileReminderBell} />
 
         <main className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-white lg:rounded-2xl lg:border lg:border-border-subtle lg:shadow-sidebar">
           {showScopeBar && (
@@ -376,7 +439,7 @@ export default function App() {
               domainScope={domainScope} onScopeChange={setDomainScope} scopeOptions={scopeOptions}
               showScopes={view !== "ask" && !single} hideScopesOnDesktop
               desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen}
-              health={data?.health} onOpenSettings={openSettings}
+              health={status?.health} onOpenSettings={openSettings}
               className={showTopBarOnDesktop}
             />
           )}
@@ -385,7 +448,7 @@ export default function App() {
           <div className="flex min-h-0 flex-1 overflow-hidden">
             {data && view === "today" && (
               <TodayCockpit
-                data={data} domainScope={domainScope} segment={todaySegment} onSegmentChange={setTodaySegment}
+                data={data} now={now} domainScope={domainScope} segment={todaySegment} onSegmentChange={setTodaySegment}
                 showSegmentTabs={domainScope !== "all"}
                 groupBy={groupBy} onGroupByChange={setGroupBy} layoutResetNonce={layoutResetNonce}
                 selectedKey={selectedTodoKey} onSelectedKeyChange={setSelectedTodoKey}
@@ -395,68 +458,93 @@ export default function App() {
                 tag={queueTag} onToggleTag={toggleTag} onClearTag={clearTag}
                 keyboardEnabled={!shortcutsBlocked} onChanged={reloadData} onToast={showToast}
                 onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo}
-                onOpenMessage={openMessage} onOpenQuickAdd={() => { if (domains.list.length === 0) openSettings("sources"); else setQuickAddOpen(true); }}
+                onOpenMessage={openMessage} onOpenQuickAdd={openQuickAdd}
               />
             )}
-            {data && view === "ask" && <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} />}
+            {data && view === "ask" && (
+              <LazyPart>
+                <AskZenoWorkspace controller={askController} mode="page" domainScope={domainScope} onOpenMessage={openMessage} onToast={showToast} onTodoChanged={reloadData} onOpenTodo={openTodoFromAsk} />
+              </LazyPart>
+            )}
           </div>
         </main>
 
-        <MessageContextDrawer target={msgTarget} onClose={closeMessage} />
-        <GlobalSearchDialog
-          open={searchOpen}
-          onClose={() => setSearchOpen(false)}
-          data={data}
-          sessions={askController.sessions}
-          domainCounts={domainCounts}
-          activeView={view}
-          onSelectTodo={handleSelectTodoFromSearch}
-          onSelectSession={handleSelectSessionFromSearch}
-          onSelectDomain={handleSelectDomainFromSearch}
-          onSelectView={setView}
-          onQuickAdd={() => { if (domains.list.length === 0) openSettings("sources"); else setQuickAddOpen(true); }}
-          onSync={() => void handleSync("all")}
-          onOpenSettings={openSettings}
-          onAskPrompt={(prompt) => openAskZeno({ domain: domainScope, initialPrompt: prompt })}
-        />
-        <QuickAddDialog open={quickAddOpen} domainScope={domainScope} onClose={() => setQuickAddOpen(false)} onChanged={reloadData} onToast={showToast} />
-        <AskZenoDrawer open={askOpen} onClose={() => setAskOpen(false)} onExpandToPage={() => { setAskOpen(false); setView("ask"); }} domainScope={domainScope} controller={askController} onToast={showToast} onOpenMessage={openMessage} onTodoChanged={reloadData} />
+        {msgTarget && (
+          <LazyPart>
+            <MessageContextDrawer target={msgTarget} onClose={closeMessage} />
+          </LazyPart>
+        )}
+        {searchOpen && (
+          <LazyPart>
+            <GlobalSearchDialog
+              open={searchOpen}
+              onClose={() => setSearchOpen(false)}
+              data={data}
+              sessions={askController.sessions}
+              domainCounts={domainCounts}
+              activeView={view}
+              onSelectTodo={handleSelectTodoFromSearch}
+              onSelectSession={handleSelectSessionFromSearch}
+              onSelectDomain={handleSelectDomainFromSearch}
+              onSelectView={setView}
+              onQuickAdd={openQuickAdd}
+              onSync={() => void handleSync("all")}
+              onOpenSettings={openSettings}
+              onAskPrompt={(prompt) => openAskZeno({ domain: domainScope, initialPrompt: prompt })}
+            />
+          </LazyPart>
+        )}
+        {quickAddOpen && (
+          <LazyPart>
+            <QuickAddDialog open={quickAddOpen} domainScope={domainScope} onClose={() => setQuickAddOpen(false)} onChanged={reloadData} onToast={showToast} />
+          </LazyPart>
+        )}
+        {askOpen && (
+          <LazyPart>
+            <AskZenoDrawer open={askOpen} onClose={() => setAskOpen(false)} onExpandToPage={() => { setAskOpen(false); setView("ask"); }} domainScope={domainScope} controller={askController} onToast={showToast} onOpenMessage={openMessage} onTodoChanged={reloadData} onOpenTodo={openTodoFromAsk} />
+          </LazyPart>
+        )}
 
-        <WelcomePanel
-          open={welcomeOpen}
-          isDesktop={Boolean(desktopInfo)}
-          firstRun={setupFlags.firstRun}
-          onStartChatSetup={() => {
-            writeWelcomeDismissed(true);
-            setWelcomeDismissed(true);
-            setWelcomeHidden(true);
-            setWelcomeManualOpen(false);
-            reloadData();
-            void loadSetupFlags();
-            void askController.refreshEngines();
-            // The built-in default domain is usable right away: land on Today instead of a domain-setup chat.
-            if (setupFlags.firstRun) {
-              setAskOpen(false);
-              setView("today");
-            }
-          }}
-          onOpenManualSettings={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("sources"); }}
-          onHide={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); }}
-          onDismiss={() => { writeWelcomeDismissed(true); setWelcomeDismissed(true); setWelcomeManualOpen(false); }}
-          onToast={showToast}
-        />
+        {welcomeOpen && (
+          <LazyPart>
+            <WelcomePanel
+              open={welcomeOpen}
+              isDesktop={Boolean(desktopInfo)}
+              firstRun={setupFlags.firstRun}
+              onStartChatSetup={() => {
+                writeWelcomeDismissed(true);
+                setWelcomeDismissed(true);
+                setWelcomeHidden(true);
+                setWelcomeManualOpen(false);
+                reloadData();
+                void loadSetupFlags();
+                void askController.refreshEngines();
+                // The built-in default domain is usable right away: land on Today instead of a domain-setup chat.
+                if (setupFlags.firstRun) {
+                  setAskOpen(false);
+                  setView("today");
+                }
+              }}
+              onOpenManualSettings={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); openSettings("sources"); }}
+              onHide={() => { setWelcomeHidden(true); setWelcomeManualOpen(false); }}
+              onDismiss={() => { writeWelcomeDismissed(true); setWelcomeDismissed(true); setWelcomeManualOpen(false); }}
+              onToast={showToast}
+            />
+          </LazyPart>
+        )}
         {settingsMounted && (
+          <LazyPart>
           <ConfigDraftProvider onToast={showToast} onChanged={onDomainsSaved} onDirtyChange={setConfigDirty}>
           <SettingsModal
             open={settingsOpen} section={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}
             generalDirty={generalDirty} sourcesDirty={configDirty} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
             attention={{
               general: updateState?.status === "available" || updateState?.status === "downloading" || updateState?.status === "downloaded",
-              status: Boolean(data?.health?.alerts?.length),
+              status: hasHealthAlerts,
             }}
             general={(
               <GeneralSettingsPanel
-                data={data}
+                data={status}
                 defaultView={defaultView} onDefaultViewChange={setDefaultView}
                 groupBy={groupBy} onGroupByChange={setGroupBy}
                 onResetLayout={resetLayout}
@@ -474,15 +562,20 @@ export default function App() {
             remote={<RemoteAccessPanel active={settingsOpen && settingsSection === "remote"} onToast={showToast} />}
             status={(
               <StatusPanel
-                data={data} desktopInfo={desktopInfo} syncing={syncing} onSync={() => handleSync("all")} onReload={loadData}
+                data={status} desktopInfo={desktopInfo} syncing={syncing} onSync={() => handleSync("all")} onReload={reloadAndWait}
                 onOpenSection={setSettingsSection} onToast={showToast}
                 onDirtyChange={setStatusDirty} onBusyChange={setStatusBusy}
               />
             )}
           />
           </ConfigDraftProvider>
+          </LazyPart>
         )}
-        <FilePreviewDialog onOpenChange={setFilePreviewOpen} />
+        {filePreviewMounted && (
+          <LazyPart>
+            <FilePreviewDialog onOpenChange={setFilePreviewOpen} />
+          </LazyPart>
+        )}
       </div>
     </TooltipProvider>
     </MotionConfig>

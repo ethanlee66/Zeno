@@ -198,8 +198,6 @@ impl Fact {
     pub fn meta(&self) -> Meta {
         Meta { id: self.id.clone(), kind: self.kind, origin: self.origin, src: self.src.clone(), seen: self.seen.clone(), until: self.until.clone(), page: None }
     }
-    /// Serialized bullet line in the §3.3 format.
-    pub fn to_line(&self) -> String { format!("- {}{}", self.text.trim(), self.meta().suffix()) }
     pub fn expired(&self, today: NaiveDate) -> bool { self.until.as_deref().and_then(parse_day).is_some_and(|d| d < today) }
 }
 
@@ -384,8 +382,9 @@ mod tests {
         let f = &facts[0];
         assert_eq!((f.text.as_str(), f.id.as_deref(), f.kind, f.origin), ("张三负责 X 系统前端", Some("a1b2c3d4"), Some(FactKind::Person), Some(Origin::Inbound)));
         assert_eq!((f.src.clone(), f.seen.as_deref(), f.until.as_deref(), f.domain.as_str()), (vec!["om_1".to_string(), "wx3:abc".into()], Some("2026-12-08"), Some("2027-03-31"), "studio"));
-        assert_eq!(f.to_line(), line);
-        assert_eq!(parse(&format!("## 人物\n{}", f.to_line()), "f.md", "studio")[0], *f);
+        let written = format!("- {}{}", f.text, f.meta().suffix());
+        assert_eq!(written, line);
+        assert_eq!(parse(&format!("## 人物\n{}", written), "f.md", "studio")[0], *f);
         let mut touched = f.clone();
         (touched.seen, touched.src) = (Some("2026-12-09".into()), vec![]);
         assert_eq!(text_hash(&touched.text, touched.kind), f.text_hash);

@@ -3,8 +3,11 @@
 //! single coding agent. Built-in adapters (`codex`, `opencode`, `agy`) share Zeno's managed worktree
 //! and background worker host; `external` adapters speak the `zeno-runner-v1` JSON CLI protocol.
 pub mod agy;
+pub mod agy_acp;
 pub mod claude;
+pub mod claude_pool;
 pub mod codex;
+pub mod codex_app;
 pub mod events;
 pub mod external;
 pub mod fast;
@@ -13,6 +16,7 @@ pub mod model_cache;
 pub mod opencode;
 pub mod package;
 pub mod registry;
+pub mod resident;
 pub mod worktree_mgr;
 
 #[cfg(test)]
@@ -187,14 +191,6 @@ pub(crate) fn bound_mcp_spec_for_meta(
     )
 }
 
-#[allow(dead_code)]
-pub(crate) fn session_env_and_strip(
-    root: &Path,
-    raw_domain: Option<&str>,
-) -> (BTreeMap<String, String>, &'static [&'static str]) {
-    session_env_and_strip_for(root, raw_domain, None, None)
-}
-
 pub(crate) fn session_env_and_strip_for(
     root: &Path,
     raw_domain: Option<&str>,
@@ -278,7 +274,7 @@ pub(crate) fn scoped_repo_mounts(
     let fence_root = !ws_canon.starts_with(&root_canon);
 
     let mut out = ScopedRepoMounts::default();
-    if !meta.design_only && slot_dir.is_dir() {
+    if slot_dir.is_dir() {
         out.worktree_slot = Some(slot_dir);
     }
     let uses_repo_catalog = meta.workspace_kind == crate::task_session::SESSION_DIR
@@ -296,23 +292,21 @@ pub(crate) fn scoped_repo_mounts(
             .flat_map(|(_, rs)| rs)
             .collect()
     };
-    if !meta.design_only {
-        for aw in meta.all_attached_worktrees() {
-            let wt_p = PathBuf::from(&aw.worktree_path);
-            if !wt_p.is_dir() { continue; }
-            let wt_canon = crate::util::canonicalize(&wt_p).unwrap_or(wt_p);
-            if wt_canon == ws_canon || (fence_root && wt_canon.starts_with(&root_canon)) {
-                continue;
-            }
-            let covered_by_slot = out.worktree_slot.as_ref().is_some_and(|s| wt_canon.starts_with(s));
-            if !covered_by_slot && !out.direct_write_repos.contains(&wt_canon) {
-                out.direct_write_repos.push(wt_canon.clone());
-            }
-            for gd in worktree_mgr::worktree_git_dirs(root, &wt_canon) {
-                let fenced = fence_root && gd.starts_with(&root_canon);
-                if !fenced && !out.readonly_repo_git_dirs.contains(&gd) {
-                    out.readonly_repo_git_dirs.push(gd);
-                }
+    for aw in meta.all_attached_worktrees() {
+        let wt_p = PathBuf::from(&aw.worktree_path);
+        if !wt_p.is_dir() { continue; }
+        let wt_canon = crate::util::canonicalize(&wt_p).unwrap_or(wt_p);
+        if wt_canon == ws_canon || (fence_root && wt_canon.starts_with(&root_canon)) {
+            continue;
+        }
+        let covered_by_slot = out.worktree_slot.as_ref().is_some_and(|s| wt_canon.starts_with(s));
+        if !covered_by_slot && !out.direct_write_repos.contains(&wt_canon) {
+            out.direct_write_repos.push(wt_canon.clone());
+        }
+        for gd in worktree_mgr::worktree_git_dirs(root, &wt_canon) {
+            let fenced = fence_root && gd.starts_with(&root_canon);
+            if !fenced && !out.readonly_repo_git_dirs.contains(&gd) {
+                out.readonly_repo_git_dirs.push(gd);
             }
         }
     }
@@ -348,7 +342,6 @@ pub struct RunnerCapabilities {
     pub label: String,
     pub manages_worktree: bool,
     pub supports_followup: bool,
-    pub supports_design_mode: bool,
     pub supports_model_catalog: bool,
     pub supports_open_external: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -366,6 +359,9 @@ pub struct StartSessionRequest {
     pub title: String,
     pub prompt: String,
     pub workspace_kind: String,
+    /// Read-only access, for chats in review mode. Only `codex`, `opencode` and plugins read it. A task session that
+    /// writes a plan first runs with full access: only its prompt asks for no changes, and
+    /// `verify::design::on_design_ready` warns the owner about changed files.
     pub design_only: bool,
     pub use_worktree: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -492,6 +488,8 @@ pub struct FollowupMeta<'a> {
     pub inputs: &'a [crate::task_session::InputRef],
     pub via: Option<&'a str>,
     pub release_ok: bool,
+    /// The agent may only write a plan; its closing note says so.
+    pub plan_only: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -741,7 +739,7 @@ pub fn validate_request_tokens(req: &StartSessionRequest) -> Result<()> {
     Ok(())
 }
 
-// ---- Facade functions used by proposals, verify, auto_mode, task_models, worktrees, reclaim ----
+// ---- Facade functions used by proposals, dispatch, verify, task_models, worktrees, reclaim ----
 
 pub fn is_managed_cli_runner(id: &str) -> bool {
     matches!(id.trim(), "claude" | "codex" | "agy" | "opencode" | "fast")
@@ -756,11 +754,16 @@ pub fn check_available(root: &Path) -> Result<()> {
     r.is_available(root)
 }
 
+/// [`check_available`] for a named runner (the one a session was started with).
+pub fn check_runner_available(root: &Path, runner_id: &str) -> Result<()> {
+    registry::resolve(root, Some(runner_id))?.is_available(root)
+}
+
 pub fn is_available(root: &Path) -> bool {
     check_available(root).is_ok()
 }
 
-/// Whether Ask Zeno may start chat sub-agents on `runner_id` (design chat-subagents.md §2.6): the owner's
+/// Whether Ask Zeno may dispatch work to `runner_id`: the owner's
 /// `task_runner.runners.<id>.allow_spawn` (built-ins) or `task_runner.external.<name>.allow_spawn` (plugins). Defaults:
 /// built-in `codex` / `claude` / `agy` on (`true`); `opencode` and external plugins off unless opted in.
 pub fn allow_spawn(root: &Path, runner_id: &str) -> bool {
@@ -773,16 +776,6 @@ pub fn allow_spawn(root: &Path, runner_id: &str) -> bool {
         "opencode" => flag("opencode", false),
         other => other.strip_prefix("external:").and_then(|n| external::external_entries(root).remove(n)).is_some_and(|c| c.allow_spawn),
     }
-}
-
-/// The active runner can take a chat sub-agent now (available and [`allow_spawn`]); else the owner-facing reason.
-pub fn spawn_allowed(root: &Path) -> std::result::Result<(), String> {
-    let id = active_runner_id(root);
-    if let Err(e) = check_available(root) {
-        return Err(crate::i18n::t(root, "spawn.refused.runner_unavailable", &[("runner", &id), ("error", &crate::events::redact(&e, 160))]));
-    }
-    if !allow_spawn(root, &id) { return Err(crate::i18n::t(root, "spawn.refused.runner", &[("runner", &id)])); }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -904,10 +897,10 @@ pub fn send_followup(root: &Path, runner_id: Option<&str>, session_id: &str, mes
 }
 
 /// Writes the persisted redacted prompt to `prompt_path`, plus a transient private (`0600`) raw handoff file at
-/// `raw_path` only when `raw` differs from the redacted text (consumed and deleted by the worker on turn start).
+/// `raw_path` only when `raw` differs from the redacted text (consumed and deleted by the worker on turn start). The raw
+/// file comes first: a worker starts as soon as it sees `prompt_path`.
 pub(crate) fn write_turn_prompts(prompt_path: &Path, raw_path: &Path, raw: &str) -> Result<String> {
     let clean = providers::redact_secrets(raw);
-    crate::util::atomic_write(prompt_path, clean.as_bytes())?;
     let _ = std::fs::remove_file(raw_path);
     if raw != clean {
         use std::io::Write as _;
@@ -915,6 +908,7 @@ pub(crate) fn write_turn_prompts(prompt_path: &Path, raw_path: &Path, raw: &str)
         let mut f = crate::platform::create_new_private(raw_path).map_err(|e| format!("write {}: {e}", raw_path.display()))?;
         f.write_all(raw.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("write {}: {e}", raw_path.display()))?;
     }
+    crate::util::atomic_write(prompt_path, clean.as_bytes())?;
     Ok(clean)
 }
 
@@ -938,7 +932,7 @@ pub fn send_followup_with_meta(
     if !valid_session_id(sid) { return Err("session_id 格式无效".into()); }
     let raw = message.trim();
     if raw.is_empty() { return Err("消息内容不能为空".into()); }
-    let prompt = crate::next_input::with_reminder(crate::runtime::locale(root), raw, meta.release_ok);
+    let prompt = crate::next_input::with_reminder(crate::runtime::locale(root), raw, meta.release_ok, meta.plan_only);
     if managed_cli::read_meta(root, sid)?.is_some() {
         let fallback_display = providers::redact_secrets(raw);
         return managed_cli::send_followup_with_meta(

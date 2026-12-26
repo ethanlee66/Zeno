@@ -1,11 +1,13 @@
 //! Derived SQLite FTS5 cross-channel history search index (`state/search.db`).
-//! Local files remain the sole source of truth; `search.db` is incrementally synced by file
-//! mtime/size and can be deleted and rebuilt at any time. Every row carries an explicit `domain`
-//! column and single-domain queries strictly filter `WHERE domain = ?`. Message rows also carry the code-decided
-//! `direction` (`out` = the owner's own message, `in` = anyone else, empty = not a message) for evidence lookups.
+//! Local files and the conversation store (`session_store`) remain the source of truth; `search.db` is incrementally
+//! synced by file mtime/size (chats: by their revision) and can be deleted and rebuilt at any time. Every row carries
+//! an explicit `domain` column and single-domain queries strictly filter `WHERE domain = ?`. Message rows also carry the
+//! code-decided `direction` (`out` = the owner's own message, `in` = anyone else, empty = not a message) for evidence lookups.
 use crate::{
     api::Http,
+    chat::{ChatRecord, ChatSession, MAIN_SESSION_ID},
     events::{message_domain, redact},
+    session_store::{self, chat as store_chat},
     todos::Todos,
     util::{self, Lock, Result, s},
 };
@@ -17,7 +19,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Instant, UNIX_EPOCH},
 };
 
@@ -90,16 +92,29 @@ struct DocRow {
 }
 
 const SCHEMA: &str = "\
-PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;
 CREATE TABLE IF NOT EXISTS indexed_files (path TEXT PRIMARY KEY, mtime_sec INTEGER NOT NULL, size INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL UNIQUE, source_file TEXT NOT NULL, domain TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, sender TEXT NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, direction TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '', own_text TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_docs_domain_ts ON docs(domain, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_docs_source ON docs(source_file);
+CREATE INDEX IF NOT EXISTS idx_docs_chan_title_ts ON docs(channel, title, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_docs_dom_chan_title_ts ON docs(domain, channel, title, ts DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(title, sender, body, content='docs', content_rowid='id', tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS docs_ai AFTER INSERT ON docs BEGIN INSERT INTO docs_fts(rowid, title, sender, body) VALUES (new.id, new.title, new.sender, new.body); END;
 CREATE TRIGGER IF NOT EXISTS docs_ad AFTER DELETE ON docs BEGIN INSERT INTO docs_fts(docs_fts, rowid, title, sender, body) VALUES ('delete', old.id, old.title, old.sender, old.body); END;";
 
+const POST_MIGRATE_INDEXES: &str = "\
+CREATE INDEX IF NOT EXISTS idx_docs_out ON docs(domain, channel, chat_id, ts DESC) WHERE direction = 'out' AND own_text <> '';";
+
 const MESSAGE_COLUMNS: &str = "doc_id, domain, channel, title, sender, ts, body, direction, chat_id";
+
+struct CachedDb {
+    inode: Option<(u64, u64)>,
+    conn: Connection,
+}
+
+static DB_POOL: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<CachedDb>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn open_db(root: &Path) -> Result<Connection> {
     let path = root.join("state/search.db");
@@ -108,7 +123,36 @@ fn open_db(root: &Path) -> Result<Connection> {
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
     conn.execute_batch(SCHEMA).map_err(|e| format!("初始化 search.db schema 失败: {e}"))?;
     migrate_columns(&conn)?;
+    conn.execute_batch(POST_MIGRATE_INDEXES).map_err(|e| format!("初始化 search.db 索引失败: {e}"))?;
     Ok(conn)
+}
+
+fn open_fresh_db(root: &Path, path: &Path) -> Result<CachedDb> {
+    let conn = open_db(root)?;
+    let inode = fs::metadata(path).ok().map(|m| crate::platform::file_inode_key(&m));
+    Ok(CachedDb { inode, conn })
+}
+
+fn with_db<T>(root: &Path, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+    let path = root.join("state/search.db");
+    let cur_inode = fs::metadata(&path).ok().map(|m| crate::platform::file_inode_key(&m));
+    let entry = {
+        let mut pool = DB_POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(arc) = pool.get(&path) {
+            Arc::clone(arc)
+        } else {
+            if pool.len() >= 16 { pool.clear(); }
+            let db = open_fresh_db(root, &path)?;
+            let arc = Arc::new(Mutex::new(db));
+            pool.insert(path.clone(), Arc::clone(&arc));
+            arc
+        }
+    };
+    let mut guard = entry.lock().unwrap_or_else(|e| e.into_inner());
+    if cur_inode.is_none() || guard.inode != cur_inode {
+        *guard = open_fresh_db(root, &path)?;
+    }
+    f(&mut guard.conn)
 }
 
 /// Columns added to `docs` after its first release.
@@ -158,23 +202,6 @@ fn parse_structured_rows(
     root: &Path, path: &Path, kind: &str, domain: &str, reg: &crate::config::Domains,
 ) -> Vec<DocRow> {
     let rel = rel_str(root, path);
-    if kind == "chat" {
-        let doc = util::read_json(path);
-        let id = non_empty(s(&doc["id"]).trim().into())
-            .unwrap_or_else(|| path.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| rel.clone()));
-        let dom = non_empty(s(&doc["domain"]).trim().into()).unwrap_or_else(|| "all".into());
-        let title = non_empty(redact(s(&doc["title"]).trim(), 120)).unwrap_or_else(|| "历史对话".into());
-        return doc["messages"].as_array().into_iter().flatten().enumerate().filter_map(|(idx, item)| {
-            let role = s(&item["role"]);
-            let content = s(&item["content"]).trim().to_string();
-            (matches!(role.as_str(), "user" | "assistant") && !content.is_empty()).then(|| DocRow {
-                doc_id: format!("chat:{id}:{idx}"), domain: dom.clone(), channel: "chat".into(),
-                direction: if role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(),
-                title: title.clone(), sender: role, ts: s(&item["at"]), body: mask_full(&content),
-            })
-        }).collect();
-    }
-
     util::jsonl(path).into_iter().enumerate().filter_map(|(idx, item): (usize, Value)| {
         let content = s(&item["content"]).trim().to_string();
         if content.is_empty() { return None; }
@@ -192,21 +219,6 @@ fn parse_structured_rows(
                 ts: util::first_str(&item, &["create_time", "received_at"]).unwrap_or("").into(),
                 body: mask_full(&content), direction: msg_direction(&item), chat_id: String::new(), own_text: own_text(&item, &content),
             }),
-            "main_chat" => {
-                let role = s(&item["role"]);
-                let title = match role.as_str() {
-                    "user" => "主会话提问".into(),
-                    "assistant" => "Zeno 回复".into(),
-                    "system_event" => format!("系统动态 · {}", s(&item["event_kind"])),
-                    _ => "主会话".into(),
-                };
-                Some(DocRow {
-                    direction: if role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(),
-                    doc_id: format!("main:{rel}:{idx}"),
-                    domain: non_empty(s(&item["event_domain"]).trim().into()).unwrap_or_else(|| "all".into()),
-                    channel: "main_chat".into(), title, sender: role, ts: s(&item["at"]), body: mask_full(&content),
-                })
-            }
             _ => None,
         }
     }).collect()
@@ -312,8 +324,63 @@ fn push_dir_files(
     }
 }
 
-fn is_archived_chat_session(stem: &str) -> bool {
-    stem != crate::chat::MAIN_SESSION_ID && !stem.starts_with("hook-") && !stem.starts_with("eval-")
+/// `docs.source_file` / `indexed_files.path` of a chat: `<prefix><session id>`, with `rev` and the last indexed `seq`
+/// where a file has its mtime and size.
+const CHAT_SOURCE: &str = "db:chat:";
+
+fn is_indexed_chat(id: &str) -> bool { !id.starts_with("hook-") && !id.starts_with("eval-") }
+
+fn chat_doc(sess: &ChatSession, title: &str, seq: i64, m: &ChatRecord) -> Option<DocRow> {
+    let content = m.content.trim();
+    if content.is_empty() || !matches!(m.role.as_str(), "user" | "assistant") { return None; }
+    Some(DocRow {
+        doc_id: format!("chat:{}:{seq}", sess.id), domain: non_empty(sess.domain.trim().into()).unwrap_or_else(|| "all".into()), channel: "chat".into(),
+        direction: if m.role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(),
+        title: title.into(), sender: m.role.clone(), ts: m.at.clone(), body: mask_full(content),
+    })
+}
+
+fn main_doc(seq: i64, m: &ChatRecord) -> Option<DocRow> {
+    let content = m.content.trim();
+    if content.is_empty() { return None; }
+    let title = match m.role.as_str() {
+        "user" => "主会话提问".into(),
+        "assistant" => "Zeno 回复".into(),
+        "system_event" => format!("系统动态 · {}", m.event_kind.as_deref().unwrap_or("")),
+        _ => "主会话".into(),
+    };
+    Some(DocRow {
+        direction: if m.role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(),
+        doc_id: format!("main:{seq}"), domain: m.event_domain.as_deref().and_then(|d| non_empty(d.trim().into())).unwrap_or_else(|| "all".into()),
+        channel: "main_chat".into(), title, sender: m.role.clone(), ts: m.at.clone(), body: mask_full(content),
+    })
+}
+
+/// Rows to (re-)index for one source; `append` keeps the ones it already has.
+struct Dirty { path: String, mtime: i64, size: i64, rows: Vec<DocRow>, append: bool }
+
+/// The sources of every stored chat, and the changed ones' rows. A main session that only grew adds its new messages;
+/// anything else (title, domain, a workspace merge) indexes the session again.
+fn chat_sources(root: &Path, indexed: &HashMap<String, (i64, i64)>) -> Result<(Vec<String>, Vec<Dirty>)> {
+    session_store::read(root, |c| {
+        let (mut all, mut dirty) = (vec![], vec![]);
+        for (id, rev, last) in store_chat::revs_on(c)?.into_iter().filter(|(id, ..)| is_indexed_chat(id)) {
+            let path = format!("{CHAT_SOURCE}{id}");
+            all.push(path.clone());
+            let was = indexed.get(&path).copied();
+            if was == Some((rev, last)) { continue; }
+            let is_main = id == MAIN_SESSION_ID;
+            let grown_from = was.filter(|(_, n)| is_main && last > *n).map(|(_, n)| n);
+            let msgs = store_chat::messages_after_on(c, &id, grown_from.unwrap_or(0), last)?;
+            let rows: Vec<DocRow> = if is_main { msgs.iter().filter_map(|(seq, m)| main_doc(*seq, m)).collect() } else {
+                let Some(sess) = store_chat::header_on(c, &id)? else { continue };
+                let title = non_empty(redact(sess.title.trim(), 120)).unwrap_or_else(|| "历史对话".into());
+                msgs.iter().filter_map(|(seq, m)| chat_doc(&sess, &title, *seq, m)).collect()
+            };
+            dirty.push(Dirty { path, mtime: rev, size: last, rows, append: grown_from.is_some() });
+        }
+        Ok((all, dirty))
+    })
 }
 
 fn collect_candidate_files(root: &Path, reg: &crate::config::Domains) -> Vec<(PathBuf, String, String)> {
@@ -328,10 +395,6 @@ fn collect_candidate_files(root: &Path, reg: &crate::config::Domains) -> Vec<(Pa
     }
     let ids: Vec<String> = reg.domains.iter().map(|d| d.id.clone()).collect();
     out.extend(crate::memory::index_files(root, &ids).into_iter().map(|(p, dom)| (p, dom, "memory".into())));
-    push_dir_files(&mut out, root.join("state/chat"), "all", "main_chat", |n, _| n.starts_with("main-") && n.ends_with(".jsonl"));
-    push_dir_files(&mut out, root.join("state/chat_sessions"), "", "chat", |n, p| {
-        n.ends_with(".json") && p.file_stem().and_then(|s| s.to_str()).is_some_and(is_archived_chat_session)
-    });
     out
 }
 
@@ -356,42 +419,41 @@ fn should_scan_notes(root: &Path, force: bool) -> bool {
 }
 
 fn sync_index_inner(root: &Path, force_notes: bool) -> Result<usize> {
+    with_db(root, |conn| sync_index_on(root, conn, force_notes))
+}
+
+fn sync_index_on(root: &Path, conn: &mut Connection, force_notes: bool) -> Result<usize> {
     let _lock = Lock::wait(&root.join("state/locks/search-db.lock"), 10.0)?;
-    let reg = Todos::new(root).registry()?;
-    let mut conn = open_db(root)?;
+    let reg = crate::perf_cache::domains(root)?;
+    let indexed: HashMap<String, (i64, i64)> = {
+        let mut stmt = conn.prepare("SELECT path, mtime_sec, size FROM indexed_files").map_err(|e| e.to_string())?;
+        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))))
+            .map_err(|e| e.to_string())?.flatten().collect()
+    };
     let mut seen_rel = HashSet::new();
-    let mut updated = 0usize;
+    let mut dirty: Vec<Dirty> = Vec::new();
 
     for (path, domain, kind) in collect_candidate_files(root, &reg) {
         let Some((mtime, size)) = file_sig(&path) else { continue; };
         let rel = rel_str(root, &path);
         seen_rel.insert(rel.clone());
-        let unchanged = conn.query_row(
-            "SELECT mtime_sec = ?1 AND size = ?2 FROM indexed_files WHERE path = ?3",
-            params![mtime, size, rel], |r| r.get::<_, bool>(0),
-        ).unwrap_or(false);
-        if unchanged { continue; }
-
+        if indexed.get(&rel) == Some(&(mtime, size)) { continue; }
         let ts_hint = path.file_stem().and_then(|s| s.to_str())
             .and_then(|stem| util::first(r"(\d{4}-\d{2}(?:-\d{2})?)", stem).map(|m| m.groups[1].clone()))
             .unwrap_or_default();
         let rows = match kind.as_str() {
-            "wechat" | "feishu" | "main_chat" | "chat" => parse_structured_rows(root, &path, &kind, &domain, &reg),
+            "wechat" | "feishu" => parse_structured_rows(root, &path, &kind, &domain, &reg),
             other => parse_markdown_chunks(root, &path, &domain, other, &ts_hint),
         };
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM docs WHERE source_file = ?1", params![rel]).map_err(|e| e.to_string())?;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT OR REPLACE INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body, direction, chat_id, own_text) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
-            ).map_err(|e| e.to_string())?;
-            for r in rows {
-                stmt.execute(params![r.doc_id, rel, r.domain, r.channel, r.title, r.sender, r.ts, r.body, r.direction, r.chat_id, r.own_text]).map_err(|e| e.to_string())?;
-            }
-        }
-        tx.execute("INSERT OR REPLACE INTO indexed_files(path, mtime_sec, size) VALUES (?1, ?2, ?3)", params![rel, mtime, size]).map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
-        updated += 1;
+        dirty.push(Dirty { path: rel, mtime, size, rows, append: false });
+    }
+
+    // Without the store the chats stay as indexed; everything else is still searchable.
+    let chats = chat_sources(root, &indexed);
+    let scan_chats = chats.is_ok();
+    if let Ok((all, changed)) = chats {
+        seen_rel.extend(all);
+        dirty.extend(changed);
     }
 
     let scan_notes = should_scan_notes(root, force_notes);
@@ -400,38 +462,40 @@ fn sync_index_inner(root: &Path, force_notes: bool) -> Result<usize> {
             let Some((mtime, size)) = file_sig(&abs_path) else { continue; };
             let key = format!("notes:{domain}:{rel_note}");
             seen_rel.insert(key.clone());
-            let unchanged = conn.query_row(
-                "SELECT mtime_sec = ?1 AND size = ?2 FROM indexed_files WHERE path = ?3",
-                params![mtime, size, key], |r| r.get::<_, bool>(0),
-            ).unwrap_or(false);
-            if unchanged { continue; }
+            if indexed.get(&key) == Some(&(mtime, size)) { continue; }
             let rows = parse_note_chunks(&abs_path, &domain, &rel_note, mtime);
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM docs WHERE source_file = ?1", params![key]).map_err(|e| e.to_string())?;
-            {
-                let mut stmt = tx.prepare(
-                    "INSERT OR REPLACE INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body, direction, chat_id, own_text) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
-                ).map_err(|e| e.to_string())?;
-                for r in rows {
-                    stmt.execute(params![r.doc_id, key, r.domain, r.channel, r.title, r.sender, r.ts, r.body, r.direction, r.chat_id, r.own_text]).map_err(|e| e.to_string())?;
-                }
-            }
-            tx.execute("INSERT OR REPLACE INTO indexed_files(path, mtime_sec, size) VALUES (?1, ?2, ?3)", params![key, mtime, size]).map_err(|e| e.to_string())?;
-            tx.commit().map_err(|e| e.to_string())?;
-            updated += 1;
+            dirty.push(Dirty { path: key, mtime, size, rows, append: false });
         }
     }
 
-    let existing: Vec<String> = {
-        let mut stmt = conn.prepare("SELECT path FROM indexed_files").map_err(|e| e.to_string())?;
-        stmt.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?.flatten().collect()
-    };
-    for old in existing.into_iter().filter(|p| !seen_rel.contains(p) && (scan_notes || !p.starts_with("notes:"))) {
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM docs WHERE source_file = ?1", params![old]).map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM indexed_files WHERE path = ?1", params![old]).map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
+    let stale: Vec<String> = indexed.keys()
+        .filter(|p| !seen_rel.contains(p.as_str()) && (scan_notes || !p.starts_with("notes:")) && (scan_chats || !p.starts_with(CHAT_SOURCE)))
+        .cloned().collect();
+    if dirty.is_empty() && stale.is_empty() { return Ok(0); }
+
+    let updated = dirty.len();
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    {
+        let mut del_docs = tx.prepare("DELETE FROM docs WHERE source_file = ?1").map_err(|e| e.to_string())?;
+        let mut ins_doc = tx.prepare(
+            "INSERT OR REPLACE INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body, direction, chat_id, own_text) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+        ).map_err(|e| e.to_string())?;
+        let mut ins_file = tx.prepare("INSERT OR REPLACE INTO indexed_files(path, mtime_sec, size) VALUES (?1, ?2, ?3)").map_err(|e| e.to_string())?;
+        let mut del_file = tx.prepare("DELETE FROM indexed_files WHERE path = ?1").map_err(|e| e.to_string())?;
+        // Before the new rows: a REPLACE of a stale row with the same `doc_id` would skip the trigger that cleans the FTS table.
+        for old in stale {
+            del_docs.execute(params![old]).map_err(|e| e.to_string())?;
+            del_file.execute(params![old]).map_err(|e| e.to_string())?;
+        }
+        for d in dirty {
+            if !d.append { del_docs.execute(params![d.path]).map_err(|e| e.to_string())?; }
+            for r in d.rows {
+                ins_doc.execute(params![r.doc_id, d.path, r.domain, r.channel, r.title, r.sender, r.ts, r.body, r.direction, r.chat_id, r.own_text]).map_err(|e| e.to_string())?;
+            }
+            ins_file.execute(params![d.path, d.mtime, d.size]).map_err(|e| e.to_string())?;
+        }
     }
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(updated)
 }
 
@@ -461,56 +525,38 @@ pub fn query_history(root: &Path, q: &HistoryQuery) -> Result<Vec<HistoryHit>> {
         "" | "all" => "all".to_string(),
         raw => Todos::new(root).lookup(raw)?.ok_or_else(|| format!("unknown domain: {}", q.domain))?,
     };
-    sync_index(root)?;
-    let conn = open_db(root)?;
-    let limit = q.limit.clamp(1, 60) as i64;
-    let fetch_limit = (limit * 4).min(240);
-    let channel = q.channel.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
-    let since_cutoff = parse_since_cutoff(q.since.as_deref());
-    let use_fts = keyword.chars().count() >= 3 && !keyword.contains('"');
+    with_db(root, |conn| {
+        sync_index_on(root, conn, false)?;
+        let limit = q.limit.clamp(1, 60) as i64;
+        let channel = q.channel.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+        let since_cutoff = parse_since_cutoff(q.since.as_deref());
+        let use_fts = keyword.chars().count() >= 3 && !keyword.contains('"');
+        let needle = if use_fts { format!("\"{}\"", keyword.replace('"', "\"\"")) } else { format!("%{keyword}%") };
+        let mut sql = if use_fts {
+            String::from("SELECT d.doc_id, d.domain, d.channel, d.title, d.sender, d.ts, d.body, d.source_file FROM docs_fts f JOIN docs d ON d.id = f.rowid WHERE docs_fts MATCH ?")
+        } else {
+            String::from("SELECT d.doc_id, d.domain, d.channel, d.title, d.sender, d.ts, d.body, d.source_file FROM docs d WHERE (d.title LIKE ? OR d.body LIKE ? OR d.sender LIKE ?)")
+        };
+        let mut bind: Vec<&dyn ToSql> = if use_fts { vec![&needle] } else { vec![&needle, &needle, &needle] };
+        if domain != "all" { sql.push_str(" AND d.domain = ?"); bind.push(&domain); }
+        if let Some(ref ch) = channel { sql.push_str(" AND d.channel = ?"); bind.push(ch); }
+        if let Some(ref c) = since_cutoff { sql.push_str(" AND (d.ts = '' OR d.ts >= ?)"); bind.push(c); }
+        sql.push_str(if use_fts { " ORDER BY d.ts DESC, rank LIMIT ?" } else { " ORDER BY d.ts DESC LIMIT ?" });
+        bind.push(&limit);
 
-    let needle = if use_fts { format!("\"{}\"", keyword.replace('"', "\"\"")) } else { format!("%{keyword}%") };
-    let (sql, bind): (&str, Vec<&dyn ToSql>) = match (use_fts, domain == "all") {
-        (true, true) => (
-            "SELECT d.doc_id, d.domain, d.channel, d.title, d.sender, d.ts, d.body, d.source_file
-             FROM docs_fts f JOIN docs d ON d.id = f.rowid WHERE docs_fts MATCH ?1 ORDER BY d.ts DESC, rank LIMIT ?2",
-            vec![&needle, &fetch_limit],
-        ),
-        (true, false) => (
-            "SELECT d.doc_id, d.domain, d.channel, d.title, d.sender, d.ts, d.body, d.source_file
-             FROM docs_fts f JOIN docs d ON d.id = f.rowid WHERE docs_fts MATCH ?1 AND d.domain = ?2 ORDER BY d.ts DESC, rank LIMIT ?3",
-            vec![&needle, &domain, &fetch_limit],
-        ),
-        (false, true) => (
-            "SELECT doc_id, domain, channel, title, sender, ts, body, source_file
-             FROM docs WHERE title LIKE ?1 OR body LIKE ?1 OR sender LIKE ?1 ORDER BY ts DESC LIMIT ?2",
-            vec![&needle, &fetch_limit],
-        ),
-        (false, false) => (
-            "SELECT doc_id, domain, channel, title, sender, ts, body, source_file
-             FROM docs WHERE domain = ?1 AND (title LIKE ?2 OR body LIKE ?2 OR sender LIKE ?2) ORDER BY ts DESC LIMIT ?3",
-            vec![&domain, &needle, &fetch_limit],
-        ),
-    };
-
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let mut rows = stmt.query(bind.as_slice()).map_err(|e| e.to_string())?;
-    let mut hits = vec![];
-    while let Some(r) = rows.next().map_err(|e| e.to_string())? {
-        let ch: String = r.get(2).unwrap_or_default();
-        let ts: String = r.get(5).unwrap_or_default();
-        if channel.is_some_and(|w| w != ch) || since_cutoff.as_deref().is_some_and(|c| !ts.is_empty() && ts.as_str() < c) {
-            continue;
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let mut rows = stmt.query(bind.as_slice()).map_err(|e| e.to_string())?;
+        let mut hits = vec![];
+        while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+            let body: String = r.get(6).unwrap_or_default();
+            hits.push(HistoryHit {
+                doc_id: r.get(0).unwrap_or_default(), domain: r.get(1).unwrap_or_default(), channel: r.get(2).unwrap_or_default(),
+                title: r.get(3).unwrap_or_default(), sender: r.get(4).unwrap_or_default(), ts: r.get(5).unwrap_or_default(),
+                snippet: make_snippet(&body, keyword), source_file: r.get(7).unwrap_or_default(),
+            });
         }
-        let body: String = r.get(6).unwrap_or_default();
-        hits.push(HistoryHit {
-            doc_id: r.get(0).unwrap_or_default(), domain: r.get(1).unwrap_or_default(), channel: ch,
-            title: r.get(3).unwrap_or_default(), sender: r.get(4).unwrap_or_default(), ts,
-            snippet: make_snippet(&body, keyword), source_file: r.get(7).unwrap_or_default(),
-        });
-        if hits.len() >= limit as usize { break; }
-    }
-    Ok(hits)
+        Ok(hits)
+    })
 }
 
 fn message_row(r: &rusqlite::Row) -> rusqlite::Result<IndexedMessage> {
@@ -526,11 +572,16 @@ fn message_rows(stmt: &mut rusqlite::Statement, params: impl rusqlite::Params) -
 pub fn lookup_source_id(root: &Path, source_id: &str) -> Result<Vec<IndexedMessage>> {
     let sid = source_id.trim();
     if sid.is_empty() { return Ok(vec![]); }
-    let conn = open_db(root)?;
-    let suffix = format!(":{sid}");
-    let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE doc_id = ?1 OR (channel = 'feishu' AND doc_id LIKE 'feishu:%' AND substr(doc_id, -?2) = ?3)");
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    message_rows(&mut stmt, params![format!("wechat:{sid}"), suffix.chars().count() as i64, suffix])
+    with_db(root, |conn| {
+        let suffix = format!(":{sid}");
+        let sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM docs WHERE doc_id = ?1 \
+             UNION \
+             SELECT {MESSAGE_COLUMNS} FROM docs WHERE channel = 'feishu' AND doc_id LIKE 'feishu:%' AND substr(doc_id, -?2) = ?3"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        message_rows(&mut stmt, params![format!("wechat:{sid}"), suffix.chars().count() as i64, suffix])
+    })
 }
 
 /// Collected WeChat messages of one domain, newest first: body containing `keyword` and chat name containing `chat`
@@ -548,51 +599,55 @@ pub fn collected_wechat(root: &Path, domain: &str, keyword: &str, chat: &str, si
         }
         t => Some(parse_since_cutoff(Some(t)).ok_or_else(|| format!("无法解析 since 参数: {t}（支持 all/today/yesterday/24h/7d/日期）"))?),
     };
-    sync_index(root)?;
-    let conn = open_db(root)?;
-    let like = |t: &str| format!("%{}%", t.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-    let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE domain = ?1 AND channel = 'wechat' AND body LIKE ?2 ESCAPE '\\' AND title LIKE ?3 ESCAPE '\\' AND ts >= ?4 ORDER BY ts DESC");
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map(params![domain, like(keyword), like(chat), cutoff.unwrap_or_default()], message_row).map_err(|e| e.to_string())?;
-    Ok(rows.flatten().filter(visible).take(limit).collect())
+    with_db(root, |conn| {
+        sync_index_on(root, conn, false)?;
+        let like = |t: &str| format!("%{}%", t.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE domain = ?1 AND channel = 'wechat' AND body LIKE ?2 ESCAPE '\\' AND title LIKE ?3 ESCAPE '\\' AND ts >= ?4 ORDER BY ts DESC");
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![domain, like(keyword), like(chat), cutoff.unwrap_or_default()], message_row).map_err(|e| e.to_string())?;
+        Ok(rows.flatten().filter(visible).take(limit).collect())
+    })
 }
 
 pub fn recent_in_chat(root: &Path, domain: &str, chat: &str, limit: usize) -> Result<Vec<IndexedMessage>> {
     let chat = chat.trim();
     if chat.is_empty() || domain.trim().is_empty() || domain == "all" { return Ok(vec![]); }
-    let conn = open_db(root)?;
-    let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE domain = ?1 AND channel IN ('wechat', 'feishu') AND (title = ?2 OR sender = ?2) ORDER BY ts DESC LIMIT ?3");
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let mut rows = message_rows(&mut stmt, params![domain, chat, limit.clamp(1, 50) as i64])?;
-    rows.reverse();
-    Ok(rows)
+    with_db(root, |conn| {
+        let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE domain = ?1 AND channel IN ('wechat', 'feishu') AND (title = ?2 OR sender = ?2) ORDER BY ts DESC LIMIT ?3");
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let mut rows = message_rows(&mut stmt, params![domain, chat, limit.clamp(1, 50) as i64])?;
+        rows.reverse();
+        Ok(rows)
+    })
 }
 
 /// The chat of `domain` + `channel` now or formerly titled `title` (newest row, one with an id first).
 pub fn find_chat(root: &Path, domain: &str, channel: &str, title: &str) -> Result<Option<ChatRef>> {
     let title = title.trim();
     if title.is_empty() { return Ok(None); }
-    let conn = open_db(root)?;
-    let mut stmt = conn.prepare("SELECT chat_id, title FROM docs WHERE domain = ?1 AND channel = ?2 AND title = ?3 ORDER BY chat_id = '', ts DESC LIMIT 1").map_err(|e| e.to_string())?;
-    let mut rows = stmt.query_map(params![domain, channel, title], |r| Ok(ChatRef { id: r.get(0)?, title: r.get(1)? })).map_err(|e| e.to_string())?;
-    Ok(rows.next().and_then(|r| r.ok()))
+    with_db(root, |conn| {
+        let mut stmt = conn.prepare("SELECT chat_id, title FROM docs WHERE domain = ?1 AND channel = ?2 AND title = ?3 ORDER BY chat_id = '', ts DESC LIMIT 1").map_err(|e| e.to_string())?;
+        let mut rows = stmt.query_map(params![domain, channel, title], |r| Ok(ChatRef { id: r.get(0)?, title: r.get(1)? })).map_err(|e| e.to_string())?;
+        Ok(rows.next().and_then(|r| r.ok()))
+    })
 }
 
 /// The owner's own messages (`direction = 'out'`) of one domain and channel, newest first; `chat` limits them to one
 /// chat (rows stored before chat ids existed still match by title).
 pub fn own_messages(root: &Path, domain: &str, channel: &str, chat: Option<&ChatRef>, limit: usize) -> Result<Vec<OwnMessage>> {
     if domain.trim().is_empty() || domain == "all" { return Ok(vec![]); }
-    let conn = open_db(root)?;
-    let filter = match chat {
-        None => "?3 = ?4",
-        Some(c) if c.id.is_empty() => "?3 = '' AND title = ?4",
-        Some(_) => "(chat_id = ?3 OR (chat_id = '' AND title = ?4))",
-    };
-    let (id, title) = chat.map_or(("", ""), |c| (c.id.as_str(), c.title.as_str()));
-    let sql = format!("SELECT title, chat_id, ts, own_text FROM docs WHERE domain = ?1 AND channel = ?2 AND direction = 'out' AND own_text <> '' AND {filter} ORDER BY ts DESC, id DESC LIMIT ?5");
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map(params![domain, channel, id, title, limit as i64], |r| Ok(OwnMessage { chat: r.get(0)?, chat_id: r.get(1)?, ts: r.get(2)?, text: r.get(3)? })).map_err(|e| e.to_string())?;
-    Ok(rows.flatten().collect())
+    with_db(root, |conn| {
+        let filter = match chat {
+            None => "?3 = ?4",
+            Some(c) if c.id.is_empty() => "?3 = '' AND title = ?4",
+            Some(_) => "(chat_id = ?3 OR (chat_id = '' AND title = ?4))",
+        };
+        let (id, title) = chat.map_or(("", ""), |c| (c.id.as_str(), c.title.as_str()));
+        let sql = format!("SELECT title, chat_id, ts, own_text FROM docs WHERE domain = ?1 AND channel = ?2 AND direction = 'out' AND own_text <> '' AND {filter} ORDER BY ts DESC, id DESC LIMIT ?5");
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![domain, channel, id, title, limit as i64], |r| Ok(OwnMessage { chat: r.get(0)?, chat_id: r.get(1)?, ts: r.get(2)?, text: r.get(3)? })).map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
+    })
 }
 
 /// Redacted message snippets and frequent senders for a set of already-collected WeChat chats (used by routing
@@ -613,51 +668,53 @@ fn is_trivial_media_placeholder(text: &str) -> bool {
 
 pub fn wechat_chat_samples(root: &Path, chat_names: &[String], per_chat: usize) -> Result<HashMap<String, WechatChatSample>> {
     if chat_names.is_empty() || per_chat == 0 { return Ok(HashMap::new()); }
-    sync_index(root)?;
-    let conn = open_db(root)?;
-    let mut stmt = conn.prepare("SELECT sender, body FROM docs WHERE channel = 'wechat' AND title = ?1 ORDER BY ts DESC LIMIT 30")
-        .map_err(|e| e.to_string())?;
-    let mut out = HashMap::new();
-    for name in chat_names {
-        let trimmed = name.trim();
-        if trimmed.is_empty() || out.contains_key(trimmed) { continue; }
-        let rows: Vec<(String, String)> = stmt.query_map(params![trimmed], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(|e| e.to_string())?.flatten().collect();
-        if rows.is_empty() { continue; }
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        let mut messages = Vec::new();
-        for (sender, body) in rows {
-            let snd = util::clean(&sender);
-            if !snd.is_empty() { *counts.entry(snd.clone()).or_default() += 1; }
-            if messages.len() < per_chat {
-                let clean = util::clean(&body);
-                if clean.chars().count() >= 2 && !is_trivial_media_placeholder(&clean) {
-                    messages.push((snd, util::clip(&clean, 120)));
+    with_db(root, |conn| {
+        sync_index_on(root, conn, false)?;
+        let mut stmt = conn.prepare("SELECT sender, body FROM docs WHERE channel = 'wechat' AND title = ?1 ORDER BY ts DESC LIMIT 30")
+            .map_err(|e| e.to_string())?;
+        let mut out = HashMap::new();
+        for name in chat_names {
+            let trimmed = name.trim();
+            if trimmed.is_empty() || out.contains_key(trimmed) { continue; }
+            let rows: Vec<(String, String)> = stmt.query_map(params![trimmed], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?.flatten().collect();
+            if rows.is_empty() { continue; }
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            let mut messages = Vec::new();
+            for (sender, body) in rows {
+                let snd = util::clean(&sender);
+                if !snd.is_empty() { *counts.entry(snd.clone()).or_default() += 1; }
+                if messages.len() < per_chat {
+                    let clean = util::clean(&body);
+                    if clean.chars().count() >= 2 && !is_trivial_media_placeholder(&clean) {
+                        messages.push((snd, util::clip(&clean, 120)));
+                    }
                 }
             }
+            let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
+            ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let senders: Vec<String> = ranked.into_iter().take(6).map(|(s, _)| s).collect();
+            if !senders.is_empty() || !messages.is_empty() {
+                out.insert(trimmed.to_string(), WechatChatSample { senders, messages });
+            }
         }
-        let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let senders: Vec<String> = ranked.into_iter().take(6).map(|(s, _)| s).collect();
-        if !senders.is_empty() || !messages.is_empty() {
-            out.insert(trimmed.to_string(), WechatChatSample { senders, messages });
-        }
-    }
-    Ok(out)
+        Ok(out)
+    })
 }
 
 /// Collected WeChat chats `(title, chat id, last time)` from the local search index, newest first; the fallback when neither
 /// the local snapshot nor a collector plugin lists chats. Chats sharing a title stay separate, so each can be judged by id.
 pub fn indexed_wechat_chats(root: &Path, limit: usize) -> Result<Vec<(String, String, Option<String>)>> {
-    sync_index(root)?;
-    let conn = open_db(root)?;
-    let mut stmt = conn.prepare("SELECT title, chat_id, MAX(ts) AS last_at FROM docs WHERE channel = 'wechat' AND title <> '' GROUP BY title, chat_id ORDER BY last_at DESC, title ASC LIMIT ?1")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt.query_map(params![limit.clamp(1, 2000) as i64], |r| {
-        let ts: String = r.get(2).unwrap_or_default();
-        Ok((r.get(0)?, r.get(1)?, (!ts.trim().is_empty()).then_some(ts)))
-    }).map_err(|e| e.to_string())?;
-    Ok(rows.flatten().collect())
+    with_db(root, |conn| {
+        sync_index_on(root, conn, false)?;
+        let mut stmt = conn.prepare("SELECT title, chat_id, MAX(ts) AS last_at FROM docs WHERE channel = 'wechat' AND title <> '' GROUP BY title, chat_id ORDER BY last_at DESC, title ASC LIMIT ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![limit.clamp(1, 2000) as i64], |r| {
+            let ts: String = r.get(2).unwrap_or_default();
+            Ok((r.get(0)?, r.get(1)?, (!ts.trim().is_empty()).then_some(ts)))
+        }).map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
+    })
 }
 
 pub fn search_api(
@@ -768,9 +825,9 @@ mod tests {
     }
 
     #[test]
-    fn old_chat_sessions_are_indexed_per_domain_and_isolated() {
+    fn chats_are_indexed_per_domain_and_isolated() {
         let root = work_root();
-        let dir = root.path().join("state/chat_sessions");
+        let r = root.path();
         let session = |id: &str, domain: &str, text: &str| json!({
             "id": id, "domain": domain, "title": format!("{id} 标题"),
             "created_at": "2026-11-01T09:00:00+08:00", "updated_at": "2026-11-01T09:05:00+08:00",
@@ -781,9 +838,9 @@ mod tests {
             ]
         });
         for (id, dom) in [("s_work01", "work"), ("s_all001", "all"), ("hook-work-abc", "work"), ("main", "all")] {
-            util::write_json(&dir.join(format!("{id}.json")), &session(id, dom, "灰度发布方案")).unwrap();
+            session_store::seed_chat(r, session(id, dom, "灰度发布方案"));
         }
-        let q = |domain: &str| query_history(root.path(), &HistoryQuery {
+        let q = |domain: &str| query_history(r, &HistoryQuery {
             domain: domain.into(), query: "灰度发布".into(), channel: Some("chat".into()), limit: 20, ..Default::default()
         }).unwrap();
         let work = q("work");
@@ -795,8 +852,50 @@ mod tests {
         assert_eq!(all.len(), 4);
         assert!(all.iter().any(|h| h.domain == "all"));
         assert!(!all.iter().any(|h| h.doc_id.contains("hook-") || h.doc_id.starts_with("chat:main:")));
-        fs::remove_file(dir.join("s_work01.json")).unwrap();
-        assert!(q("work").is_empty());
+        // Another workspace: every row of the session moves.
+        session_store::write(r, |c| { let mut s = store_chat::header_on(c, "s_work01")?.unwrap(); s.domain = "personal".into(); store_chat::save_on(c, &s, &[]) }).unwrap();
+        assert_eq!((q("work").len(), q("personal").len()), (0, 2));
+        session_store::write(r, |c| store_chat::delete_on(c, "s_work01")).unwrap();
+        assert!(q("personal").is_empty());
+    }
+
+    #[test]
+    fn main_session_index_follows_appends_and_rewrites_and_replaces_the_rows_of_the_old_files() {
+        let root = work_root();
+        let r = root.path();
+        let rec = |role: &str, content: &str, domain: &str| ChatRecord { role: role.into(), content: content.into(), at: "2026-12-01T09:00:00+08:00".into(), event_domain: Some(domain.into()), ..Default::default() };
+        let mut main = ChatSession { id: MAIN_SESSION_ID.into(), domain: "all".into(), archived_count: 1, messages: vec![rec("user", "网关扩容历史", "work"), rec("assistant", "网关扩容窗口", "work")], ..Default::default() };
+        store_chat::replace(r, &main);
+        sync_index(r).unwrap();
+        {
+            let conn = Connection::open(r.join("state/search.db")).unwrap();
+            conn.execute("INSERT INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body) VALUES ('main:state/chat/main-2026-12.jsonl:0', 'state/chat/main-2026-12.jsonl', 'work', 'main_chat', '主会话', 'user', '2026-12-01', '网关扩容旧行')", []).unwrap();
+            conn.execute("INSERT INTO indexed_files(path, mtime_sec, size) VALUES ('state/chat/main-2026-12.jsonl', 1, 1)", []).unwrap();
+        }
+        let q = |domain: &str| {
+            let mut ids: Vec<String> = query_history(r, &HistoryQuery { domain: domain.into(), query: "网关扩容".into(), channel: Some("main_chat".into()), limit: 20, ..Default::default() }).unwrap().into_iter().map(|h| h.doc_id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(q("work"), ["main:1", "main:2"], "history included, old rows gone");
+        session_store::write(r, |c| { let s = store_chat::header_on(c, MAIN_SESSION_ID)?.unwrap(); store_chat::save_on(c, &s, &[rec("system_event", "网关扩容完成", "personal")]) }).unwrap();
+        assert_eq!((sync_index(r).unwrap(), sync_index(r).unwrap()), (1, 0));
+        assert_eq!((q("work"), q("personal")), (vec!["main:1".to_string(), "main:2".into()], vec!["main:3".to_string()]));
+        // Same length, other content (a workspace merge): indexed again.
+        main.messages = ["work", "personal", "personal"].map(|d| rec("user", "网关扩容合并", d)).to_vec();
+        store_chat::replace(r, &main);
+        assert_eq!((q("work"), q("personal")), (vec!["main:1".to_string()], vec!["main:2".to_string(), "main:3".into()]));
+    }
+
+    #[test]
+    fn chats_stay_indexed_while_the_store_cannot_be_read() {
+        let root = work_root();
+        let r = root.path();
+        session_store::seed_chat(r, json!({"id": "s_work01", "domain": "work", "messages": [{"role": "user", "content": "灰度发布方案"}]}));
+        sync_index(r).unwrap();
+        session_store::write(r, |c| c.execute("UPDATE chat_sessions SET rev=rev+1, payload='{bad'", []).map_err(session_store::sql_err)).unwrap();
+        assert_eq!(sync_index(r).unwrap(), 0);
+        assert_eq!(query_history(r, &HistoryQuery { domain: "work".into(), query: "灰度发布".into(), limit: 5, ..Default::default() }).unwrap().len(), 1);
     }
 
     #[test]

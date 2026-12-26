@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import Animated, { ZoomIn, ZoomOut } from "react-native-reanimated";
 import { t } from "../../i18n";
 import { Icon } from "../../Icons";
@@ -13,11 +13,18 @@ import { useTheme } from "../../theme";
 import { Link, Note, Txt, styles } from "../../ui";
 import { useTodoState } from "../../useTodos";
 
-/** A text of a to-do, without Zeno's own marks. */
-export function Rich({ text, bold, soft }: { text: string; bold?: boolean; soft?: boolean }): ReactNode {
+/** A text of a to-do, without Zeno's own marks. `time`: a clock time in front of it. */
+export function Rich({ text, time, bold, soft }: {
+  text: string;
+  time?: string;
+  bold?: boolean;
+  soft?: boolean;
+}): ReactNode {
+  const c = useTheme();
   const parts = useMemo(() => pieces(text), [text]);
   return (
     <Txt size={bold ? "title" : "body"} bold={bold} tone={soft ? "inkSoft" : "ink"} selectable prose={!bold}>
+      {time ? <Text style={[local.time, { color: c.inkMuted }]}>{`${time}  `}</Text> : null}
       <Pieces pieces={parts} />
     </Txt>
   );
@@ -63,7 +70,7 @@ export function PriorityMark({ todo }: { todo: Todo }): ReactNode {
 export function taskState(link: TaskLink): string {
   const session = (t.state.session as Record<string, string>)[link.session];
   if (session) return session;
-  if (link.status === "pending_approval") return t.state.pending;
+  if (link.status === "pending_approval") return t.state.notStarted;
   const { executing, executed, failed, rejected, expired } = t.state;
   const known: Record<string, string> = { executing, executed, failed, rejected, expired };
   return known[link.status] ?? t.state.unknown;
@@ -140,6 +147,7 @@ export function Check({
 }
 
 const local = StyleSheet.create({
+  time: { fontSize: 13, fontVariant: ["tabular-nums"] },
   check: { width: 46, alignItems: "center", paddingTop: 9 },
   circle: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.6, alignItems: "center", justifyContent: "center" },
   full: { position: "absolute", top: 9, borderWidth: 0 },

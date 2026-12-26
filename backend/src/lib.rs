@@ -4,7 +4,6 @@ pub mod actions;
 pub mod api;
 pub mod artifacts;
 pub mod attachments;
-pub mod auto_mode;
 pub mod bindings_migration;
 pub mod bot;
 pub mod brain;
@@ -15,12 +14,13 @@ pub mod chat_permissions;
 pub mod chat_queue;
 pub mod chat_runlog;
 pub mod chat_followup;
-pub mod chat_spawns;
 pub mod config;
 pub mod config_api;
 pub mod context;
 pub mod demo;
 pub(crate) mod doc_extract;
+pub mod dispatch;
+pub mod dispatch_migration;
 pub mod domain_guard;
 pub mod domain_merge;
 pub mod domain_map;
@@ -44,8 +44,10 @@ pub mod memory;
 pub mod merge_watch;
 pub mod next_input;
 pub mod notes;
+pub mod open_in;
 pub mod outbox;
 pub mod overview;
+pub mod perf_cache;
 pub mod personas;
 pub mod platform;
 pub mod plugin_package;
@@ -54,12 +56,14 @@ pub mod projects;
 pub mod proposals;
 pub mod reclaim;
 pub mod remote;
+pub mod repo_learning;
 pub mod reply_voice;
 pub mod root_init;
 pub mod rules;
 pub mod runners;
 pub mod runtime;
 pub mod search;
+pub mod session_store;
 pub mod sessions;
 pub mod settings_migration;
 pub mod setup_tools;
@@ -70,14 +74,13 @@ pub mod sources_api;
 pub mod sources_migration;
 pub mod store;
 pub mod sync;
-pub mod task_groups;
-pub mod task_lessons;
 pub mod task_models;
 pub mod task_session;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod timestamps;
 pub mod todo_ids_migration;
+pub(crate) mod todo_refs;
 pub mod todos;
 pub(crate) mod tool_args;
 pub mod triage_ledger;
@@ -104,12 +107,6 @@ pub struct Message {
     pub time_us: i64,
 }
 
-#[derive(Debug)]
-pub enum Query {
-    Domain { domain: String },
-    Lookup { domain: String, id: String },
-}
-
 #[derive(Debug, PartialEq)]
 pub struct Response {
     pub status: &'static str,
@@ -131,7 +128,6 @@ impl Response {
 pub struct Index {
     rows: Vec<Message>,
     by_id: HashMap<String, Vec<usize>>,
-    by_domain: HashMap<String, Vec<usize>>,
     by_chat: HashMap<(String, String, String), Vec<usize>>,
 }
 
@@ -143,11 +139,6 @@ impl Index {
         };
         for (i, row) in index.rows.iter().enumerate() {
             index.by_id.entry(row.id.clone()).or_default().push(i);
-            index
-                .by_domain
-                .entry(row.domain.clone())
-                .or_default()
-                .push(i);
             index
                 .by_chat
                 .entry((row.domain.clone(), row.channel.clone(), row.chat.clone()))
@@ -167,45 +158,36 @@ impl Index {
         index
     }
 
-    pub fn query(&self, query: Query) -> Response {
-        match query {
-            Query::Domain { domain } => Response::new(
-                "ok",
-                None,
-                self.by_domain.get(&domain).cloned().unwrap_or_default(),
-            ),
-            Query::Lookup { domain, id } => {
-                let Some(hits) = self.by_id.get(&id) else {
-                    return Response::new("not_found", None, vec![]);
-                };
-                let Some(&i) = hits.iter().find(|&&i| self.rows[i].domain == domain) else {
-                    return Response::new("domain_mismatch", None, vec![]);
-                };
-                let target = &self.rows[i];
-                let group = &self.by_chat[&(
-                    target.domain.clone(),
-                    target.channel.clone(),
-                    target.chat.clone(),
-                )];
-                let key = (target.time_us, &target.id);
-                let split = group.partition_point(|&j| {
+    pub fn lookup(&self, domain: &str, id: &str) -> Response {
+        let Some(hits) = self.by_id.get(id) else {
+            return Response::new("not_found", None, vec![]);
+        };
+        let Some(&i) = hits.iter().find(|&&i| self.rows[i].domain == domain) else {
+            return Response::new("domain_mismatch", None, vec![]);
+        };
+        let target = &self.rows[i];
+        let group = &self.by_chat[&(
+            target.domain.clone(),
+            target.channel.clone(),
+            target.chat.clone(),
+        )];
+        let key = (target.time_us, &target.id);
+        let split = group.partition_point(|&j| {
+            let row = &self.rows[j];
+            (row.time_us, &row.id) < key
+        });
+        let mut context = group[split.saturating_sub(8)..split].to_vec();
+        context.extend(
+            group[split..]
+                .iter()
+                .copied()
+                .filter(|&j| {
                     let row = &self.rows[j];
-                    (row.time_us, &row.id) < key
-                });
-                let mut context = group[split.saturating_sub(8)..split].to_vec();
-                context.extend(
-                    group[split..]
-                        .iter()
-                        .copied()
-                        .filter(|&j| {
-                            let row = &self.rows[j];
-                            row.id != id && (row.time_us, &row.id) > key
-                        })
-                        .take(4),
-                );
-                Response::new("ok", Some(i), context)
-            }
-        }
+                    row.id != id && (row.time_us, &row.id) > key
+                })
+                .take(4),
+        );
+        Response::new("ok", Some(i), context)
     }
 }
 
@@ -234,24 +216,15 @@ mod tests {
             row("after", "b", "wechat", 3),
         ]);
         assert_eq!(
-            index.query(Query::Lookup {
-                domain: "b".into(),
-                id: "target".into()
-            }),
+            index.lookup("b", "target"),
             Response::new("ok", Some(1), vec![2, 5])
         );
         assert_eq!(
-            index.query(Query::Lookup {
-                domain: "c".into(),
-                id: "target".into()
-            }),
+            index.lookup("c", "target"),
             Response::new("domain_mismatch", None, vec![])
         );
         assert_eq!(
-            index.query(Query::Lookup {
-                domain: "a".into(),
-                id: "missing".into()
-            }),
+            index.lookup("a", "missing"),
             Response::new("not_found", None, vec![])
         );
     }
@@ -264,10 +237,7 @@ mod tests {
             .collect();
         rows.push(row("m14", "a", "wechat", 14));
         let index = Index::new(rows);
-        let result = index.query(Query::Lookup {
-            domain: "a".into(),
-            id: "m15".into(),
-        });
+        let result = index.lookup("a", "m15");
         let ids: Vec<_> = result
             .indices
             .iter()

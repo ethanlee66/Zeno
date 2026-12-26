@@ -29,7 +29,7 @@ export interface DetailPaneProps {
   onDueTodo?: (t: TodoItem, due: string | null) => void;
   onOpenMessage: OpenMessageFn;
   onChanged?: () => void;
-  onToast?: ToastFn;
+  onToast: ToastFn;
   onClose?: () => void;
 }
 
@@ -67,7 +67,7 @@ export function DetailTopBar({
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
           {actions}
           {onClose && (
             <Tooltip content={td.close} shortcut="Esc">

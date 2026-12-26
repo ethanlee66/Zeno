@@ -3,12 +3,13 @@ import {
   type ClipboardEvent, type DragEvent,
 } from "react";
 import {
-  fetchTodoAttachments, removeTodoAttachment, uploadTodoAttachment,
+  fetchTodoAttachments, removeSessionAttachment, uploadSessionAttachment,
   type AttachmentPick, type TaskInputParam,
 } from "../../api";
 import { useT } from "../../i18n";
-import type { AttachmentNote, DomainId, TaskInputRef } from "../../types";
+import type { AttachmentNote, TaskInputRef } from "../../types";
 import { errMsg } from "../../utils/common";
+import { scopeKey as keyOfScope, type SessionScope } from "../../utils/sessionScope";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { getComposerDraft, revokePreview, updateComposerDraft, useComposerDraft } from "../session/composerDrafts";
 import { isImageFileName, type TodoComposerAttachment } from "./TodoAttachmentStrip";
@@ -44,8 +45,7 @@ export function toParam(r: TaskInputRef): TaskInputParam | null {
 }
 
 export interface UseTodoAttachmentsArgs {
-  domain: DomainId;
-  todoId: string;
+  scope: SessionScope;
   /** Key of the to-do's composer draft (`composerDrafts.ts`), which holds the attachments. */
   draftKey: string;
   proposalsLoaded: boolean;
@@ -55,8 +55,7 @@ export interface UseTodoAttachmentsArgs {
 }
 
 export function useTodoAttachments({
-  domain,
-  todoId,
+  scope,
   draftKey,
   proposalsLoaded,
   hasBoundSession,
@@ -64,13 +63,15 @@ export function useTodoAttachments({
   onToast,
 }: UseTodoAttachmentsArgs) {
   const tw = useT().todos.workbench;
+  const { domain, todoId } = scope;
+  const activeKey = keyOfScope(scope);
   const { attachments, picks, touched: attachmentsTouched } = useComposerDraft(draftKey);
   const [notes, setNotes] = useState<AttachmentNote[]>([]);
   const [autoLoaded, setAutoLoaded] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [dragging, setDragging] = useState(false);
   const dragDepthRef = useRef(0);
-  const activeKeyRef = useRef(`${domain}::${todoId}`);
+  const activeKeyRef = useRef(activeKey);
 
   const updateAttachments = useCallback((fn: (prev: TodoComposerAttachment[]) => TodoComposerAttachment[]) => {
     updateComposerDraft(draftKey, (d) => ({ attachments: fn(d.attachments) }));
@@ -82,17 +83,17 @@ export function useTodoAttachments({
   const clearNotes = useCallback(() => setNotes([]), []);
 
   useEffect(() => {
-    activeKeyRef.current = `${domain}::${todoId}`;
+    activeKeyRef.current = activeKey;
     setNotes([]);
     setAutoLoaded(false);
     setRechecking(false);
     setDragging(false);
     dragDepthRef.current = 0;
-  }, [domain, todoId]);
+  }, [activeKey]);
 
   const syncTodoAttachments = useCallback(async (refresh: boolean) => {
-    if (hasBoundSession) return;
-    const scopeKey = `${domain}::${todoId}`;
+    if (hasBoundSession || todoId === undefined) return;
+    const scopeKey = keyOfScope({ domain, todoId });
     if (refresh) setRechecking(true);
     try {
       const res = await fetchTodoAttachments(domain, todoId, refresh);
@@ -175,7 +176,7 @@ export function useTodoAttachments({
     for (const item of accepted) {
       const ctrl = new AbortController();
       uploadCtrls.set(item.tempKey, ctrl);
-      void uploadTodoAttachment(domain, todoId, item.name, item.file, ctrl.signal)
+      void uploadSessionAttachment(scope, item.name, item.file, ctrl.signal)
         .then((inp) => {
           if (ctrl.signal.aborted) return;
           const finalKey = inputKey(inp);
@@ -211,13 +212,13 @@ export function useTodoAttachments({
           uploadCtrls.delete(item.tempKey);
         });
     }
-  }, [domain, todoId, draftKey, sending, onToast, tw, forgetRemoved, updateAttachments]);
+  }, [scope, draftKey, sending, onToast, tw, forgetRemoved, updateAttachments]);
 
   const removeAttachment = useCallback((key: string) => {
     uploadCtrls.get(key)?.abort();
     const existing = getComposerDraft(draftKey).attachments.find((p) => p.key === key);
     if (existing?.inputRef?.source_kind === "upload" && existing.inputRef.attachment_id) {
-      void removeTodoAttachment(domain, todoId, existing.inputRef.attachment_id).catch(() => {});
+      void removeSessionAttachment(scope, existing.inputRef.attachment_id).catch(() => {});
     }
     updateComposerDraft(draftKey, (d) => ({ touched: true, removed: new Set([...d.removed, key]) }));
     updateAttachments((prev) => {
@@ -225,7 +226,7 @@ export function useTodoAttachments({
       revokePreview(target?.previewUrl);
       return prev.filter((p) => p.key !== key);
     });
-  }, [domain, todoId, draftKey, updateAttachments]);
+  }, [scope, draftKey, updateAttachments]);
 
   const pickCandidate = useCallback((noteKey: string, aid: string) => {
     updateComposerDraft(draftKey, (d) => ({ picks: { ...d.picks, [noteKey]: aid } }));

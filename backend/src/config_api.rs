@@ -4,7 +4,7 @@ use crate::{
     i18n::Locale,
     projects::{self, RepoEntry},
     rules, sources::{self, Connection},
-    store::{Operation, Request, Store, StoreError},
+    store::StoreError,
     sync::plugin, todos,
     util::{self, Lock, Result, s},
     wechat_policy::{Policy, merge_policy, policy_file, policy_path},
@@ -65,7 +65,7 @@ pub fn routing_view(raw: &Value, reg: &Domains) -> Value {
 fn repos_view(list: &[RepoEntry]) -> Value {
     json!(list.iter().map(|e| {
         let dir = projects::canonical_path(&e.path);
-        json!({"workspace": e.workspace, "name": projects::repo_name(&e.name, &e.path), "path": e.path, "stored_path": e.path, "keywords": e.keywords,
+        json!({"workspace": e.workspace, "name": projects::repo_name(&e.name, &e.path), "path": e.path, "stored_path": e.path, "keywords": e.keywords, "about": e.about,
                "cnb_repo": e.cnb_repo, "edit_mode": e.edit_mode, "has_verify": e.verify.is_some(), "exists": dir.is_dir(), "is_git": dir.join(".git").exists()})
     }).collect::<Vec<_>>())
 }
@@ -126,12 +126,6 @@ fn note(reg: &Domains, places: &mut Places, spelling: &str, location: &str) -> O
     Some(id)
 }
 
-fn query(store: &mut Store, operation: Operation) -> Result<Vec<Value>> {
-    let res = store.handle(Request { day: Local::now().format("%Y-%m-%d").to_string(), days: 7, operation });
-    if res["status"] != "ok" { return Err(format!("消息引用检查失败：{}", s(&res["status"]))); }
-    Ok(res["rows"].as_array().cloned().unwrap_or_default())
-}
-
 /// Everything that still refers to a domain; a domain in use cannot be deleted.
 #[derive(Default, Serialize)]
 pub struct Usage {
@@ -147,13 +141,12 @@ pub fn usage(root: &Path, reg: &Domains) -> Result<(IndexMap<String, Usage>, Pla
 fn usage_with(root: &Path, reg: &Domains, buckets: Option<&Value>) -> Result<(IndexMap<String, Usage>, Places)> {
     let mut usage: IndexMap<String, Usage> = reg.domains.iter().map(|d| (d.id.clone(), Usage::default())).collect();
     let mut places = Places::new();
+    let todo_store = todos::Todos::new(root);
     for d in &reg.domains {
         let u = &mut usage[&d.id];
-        for line in util::lines(&util::read_text(&root.join(format!("todos/{}.md", d.id)))?) {
-            if let Some(m) = util::first(todos::TASK, &line) {
-                u.todo_items += 1;
-                if m.groups[2] == " " { u.todo_open += 1; }
-            }
+        for item in todo_store.cached_file(&d.id)?.items.iter() {
+            u.todo_items += 1;
+            if !item.todo.done { u.todo_open += 1; }
         }
     }
     let buckets = match buckets { Some(b) => b.clone(), None => rules::load(root)? };
@@ -168,17 +161,21 @@ fn usage_with(root: &Path, reg: &Domains, buckets: Option<&Value>) -> Result<(In
     let repos = projects::read_repos(root).ok().flatten().unwrap_or_default();
     for e in repos["repos"].as_array().into_iter().flatten() { note(reg, &mut places, e["workspace"].as_str().unwrap_or(""), "repos.json"); }
     {
-        let mut store = Store::new(root);
-        for row in query(&mut store, Operation::Wechat)? {
-            let stamped = note(reg, &mut places, row["domain"].as_str().unwrap_or(""), "近 7 天微信消息");
-            let Some(rule) = row["_rule_domain"].as_str() else { continue };
-            if let Some(id) = if rule.is_empty() { stamped } else { reg.resolve(rule) } { usage[&id].recent_messages += 1; }
-        }
-        for d in &reg.domains {
-            if root.join(&d.inbox).join("feishu").is_dir() {
-                usage[&d.id].recent_messages += query(&mut store, Operation::Feishu { inbox_key: d.inbox_key.clone() })?.len() as u64;
+        let shared = crate::perf_cache::shared_store(root);
+        let mut store = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let day = Local::now().format("%Y-%m-%d").to_string();
+        store.with_snapshot(&day, 7, |wechat, feishu| {
+            for row in wechat {
+                let stamped = note(reg, &mut places, row["domain"].as_str().unwrap_or(""), "近 7 天微信消息");
+                let Some(rule) = row["_rule_domain"].as_str() else { continue };
+                if let Some(id) = if rule.is_empty() { stamped } else { reg.resolve(rule) } { usage[&id].recent_messages += 1; }
             }
-        }
+            for d in &reg.domains {
+                if root.join(&d.inbox).join("feishu").is_dir() {
+                    usage[&d.id].recent_messages += feishu.get(&d.inbox_key).map_or(0, Vec::len) as u64;
+                }
+            }
+        }).map_err(|e| format!("消息引用检查失败：{}", e.code()))?;
     }
     for d in &reg.domains {
         usage[&d.id].spellings_in_use = sources::spellings(d).into_iter().filter(|sp| places.get(&d.id).is_some_and(|m| m.contains_key(sp))).collect();
@@ -485,7 +482,7 @@ fn build_repos(client: &Value, stored: &[RepoEntry], old: &Domains, reg: &Domain
         }
         if !item["keywords"].is_null() && !field_type(&item["keywords"], "string_list") { return Err(invalid("keywords 必须是字符串数组", format!("{f}.keywords"))); }
         let keywords = item["keywords"].as_array().into_iter().flatten().map(|k| s(k).trim().to_string()).filter(|k| !k.is_empty()).collect();
-        out.push(RepoEntry { workspace, name: text("name")?, path, keywords, cnb_repo: Some(text("cnb_repo")?).filter(|c| !c.is_empty()), edit_mode, ..Default::default() });
+        out.push(RepoEntry { workspace, name: text("name")?, path, keywords, about: text("about")?, cnb_repo: Some(text("cnb_repo")?).filter(|c| !c.is_empty()), edit_mode, ..Default::default() });
     }
     // `stored_path` claims its stored entry: the one of the same workspace first, then (moved entries) any left over.
     let mut claim: Vec<Option<usize>> = vec![None; out.len()];
@@ -500,7 +497,7 @@ fn build_repos(client: &Value, stored: &[RepoEntry], old: &Domains, reg: &Domain
         let Some(p) = claim[i].map(|j| &stored[j]) else {
             return Err(invalid("stored_path 不是已登记仓库的路径（或被多个条目重复引用），请刷新后重试", format!("repos[{i}].stored_path")));
         };
-        (e.verify, e.extra) = (p.verify.clone(), p.extra.clone());
+        (e.verify, e.extra, e.about) = (p.verify.clone(), p.extra.clone(), if list[i]["about"].is_null() { p.about.clone() } else { std::mem::take(&mut e.about) });
         // The console shows the directory name of an unnamed entry; echoing it back does not name the entry.
         if p.name.is_empty() && e.name == projects::repo_name("", &e.path) { e.name.clear(); }
     }
@@ -1301,8 +1298,8 @@ mod tests {
         ]}));
         let before = std::fs::read(r.join("config/repos.json")).unwrap();
         let cfg = get(r).unwrap();
-        assert_eq!(cfg["repos"][0], json!({"workspace": "nova", "name": "svc", "path": real, "stored_path": real, "keywords": ["api"], "cnb_repo": null, "edit_mode": null, "has_verify": true, "exists": true, "is_git": true}));
-        assert_eq!(cfg["repos"][1], json!({"workspace": cfg["repos"][1]["workspace"], "name": "gone", "path": "~/no/such/dir", "stored_path": "~/no/such/dir", "keywords": [], "cnb_repo": "org/x", "edit_mode": "direct", "has_verify": false, "exists": false, "is_git": false}));
+        assert_eq!(cfg["repos"][0], json!({"workspace": "nova", "name": "svc", "path": real, "stored_path": real, "keywords": ["api"], "about": "", "cnb_repo": null, "edit_mode": null, "has_verify": true, "exists": true, "is_git": true}));
+        assert_eq!(cfg["repos"][1], json!({"workspace": cfg["repos"][1]["workspace"], "name": "gone", "path": "~/no/such/dir", "stored_path": "~/no/such/dir", "keywords": [], "about": "", "cnb_repo": "org/x", "edit_mode": "direct", "has_verify": false, "exists": false, "is_git": false}));
         // The unchanged list writes nothing (read-only facts in it are ignored).
         let (c, out) = sv(r, json!({"expected_versions": cfg["versions"], "repos": cfg["repos"]}));
         assert_eq!((c, &out["repos"], &out["versions"]), (200, &cfg["repos"], &cfg["versions"]), "{out}");

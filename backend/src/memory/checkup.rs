@@ -159,9 +159,10 @@ pub fn run(root: &Path, today: NaiveDate, normalize: bool) -> Result<Checkup> {
 
 /// Per-line issues of one file (domain file, page or global file); expired / duplicate lines become archive ops.
 fn line_issues(sr: &mut ScopeReport, archive: &mut Vec<ReviewOp>, list: &[Fact], target: &str, today: NaiveDate, cfg: &MemoryConfig) {
+    let keys: Vec<facts::DupKey> = list.iter().map(|f| facts::DupKey::new(&f.text)).collect();
     let mut dup_of: Vec<Option<usize>> = vec![None; list.len()];
     for j in 0..list.len() {
-        dup_of[j] = (0..j).find(|&i| dup_of[i].is_none() && facts::near_duplicate(&list[i].text, &list[j].text));
+        dup_of[j] = (0..j).find(|&i| dup_of[i].is_none() && keys[i].near(&keys[j]));
     }
     for (j, f) in list.iter().enumerate() {
         let id = f.id.as_ref();

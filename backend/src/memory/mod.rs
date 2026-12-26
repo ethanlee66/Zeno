@@ -62,8 +62,8 @@ pub struct FactView {
     pub link: Option<String>,
 }
 
-fn view(target: &'static str, f: Fact, archived: bool, doc: &str, today: chrono::NaiveDate) -> FactView {
-    let editable = f.id.as_deref().is_some_and(|id| review::find_line(doc, id).is_some());
+fn view_with_editable(target: &'static str, f: Fact, archived: bool, editable_set: &std::collections::HashSet<String>, today: chrono::NaiveDate) -> FactView {
+    let editable = f.id.as_deref().is_some_and(|id| editable_set.contains(id));
     let link = facts::page_link(&f.text).map(|(k, _)| k.to_string());
     FactView {
         expired: f.expired(today), conflict: f.kind == Some(FactKind::Conflict), editable, archived, target, link,
@@ -103,19 +103,25 @@ pub fn list_pages(root: &Path, domain: &str) -> Vec<PageView> {
 /// entity pages.
 pub fn list_facts(root: &Path, scope: &Scope, include_archived: bool) -> Vec<FactView> {
     let today = chrono::Local::now().date_naive();
+    let empty_set = std::collections::HashSet::new();
     if let Scope::Domain(d) = scope && pool_id(root).as_deref() == Some(d.as_str()) {
-        return files::global_memory_lines(root).into_iter().map(|f| view("memory", f, false, "", today)).collect();
+        return files::global_memory_lines(root).into_iter().map(|f| view_with_editable("memory", f, false, &empty_set, today)).collect();
     }
     let domain = match scope { Scope::Global => None, Scope::Domain(d) => Some(d.as_str()) };
     let mut out = vec![];
     for (target, t) in files::scope_targets(domain) {
         for d in files::read_bundle(root, &t).docs {
-            out.extend(facts::parse(&d.text, &t.rel, domain.unwrap_or("all")).into_iter().map(|mut f| { f.page = d.page.clone(); view(target, f, false, &d.text, today) }));
+            let editable_set = review::editable_ids(&d.text);
+            out.extend(facts::parse(&d.text, &t.rel, domain.unwrap_or("all")).into_iter().map(|mut f| {
+                f.page = d.page.clone();
+                view_with_editable(target, f, false, &editable_set, today)
+            }));
         }
     }
     if include_archived {
         let (doc, archived) = files::archived_facts(root, domain);
-        out.extend(archived.into_iter().map(|(target, f)| view(target, f, true, &doc, today)));
+        let editable_set = review::editable_ids(&doc);
+        out.extend(archived.into_iter().map(|(target, f)| view_with_editable(target, f, true, &editable_set, today)));
     }
     out
 }
@@ -188,7 +194,6 @@ pub enum OwnerEditError {
     Invalid(String),
 }
 impl OwnerEditError {
-    pub fn into_message(self) -> String { match self { Self::NotFound(s) | Self::Invalid(s) => s } }
     #[cfg(test)]
     pub fn message(&self) -> &str { match self { Self::NotFound(s) | Self::Invalid(s) => s } }
 }
@@ -612,7 +617,7 @@ mod tests {
         rs_files(&src, &mut files);
         let banned = ["\"SOUL.md\"", "\"MEMORY.md\"", "\"DECISIONS.md\"", "memory/domains", "join(\"memory\")", "SOUL.md", "MEMORY.md", "DECISIONS.md"];
         let mut hits = vec![];
-        for f in files.iter().filter(|f| !f.starts_with(src.join("memory"))) {
+        for f in files.iter().filter(|f| !f.starts_with(src.join("memory")) && !f.ends_with("tests.rs")) {
             let text = std::fs::read_to_string(f).unwrap();
             let prod = text.split("#[cfg(test)]").next().unwrap_or("");
             for b in banned.iter().filter(|b| prod.contains(**b)) { hits.push(format!("{}: {b}", f.strip_prefix(&src).unwrap().display())); }

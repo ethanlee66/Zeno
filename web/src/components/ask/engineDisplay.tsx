@@ -47,6 +47,11 @@ export const getEffortDisplay = (effort: string): EffortDisplay => {
   return { id: key, label: key ? key[0].toUpperCase() + key.slice(1) : t.default, zh: effort || t.default, level: 3 };
 };
 
+const AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+/** agy runs an effort above the model's own (saved for another model, or by an older version) at the highest one it has. */
+export const lowerAgyEffort = (runnerId: string | undefined, effort: string, values: string[]): string =>
+  runnerId === "agy" ? AGY_EFFORTS.slice(0, AGY_EFFORTS.indexOf(effort) + 1).filter((e) => values.includes(e)).at(-1) ?? effort : effort;
+
 /** How far an effort opens the aperture: 0 at low, 1 at max, closed (below 0) without reasoning. */
 export const effortDepth = (effort: string) => (effort ? Math.min(1.12, (getEffortDisplay(effort).level - 1) / 4) : -0.25);
 

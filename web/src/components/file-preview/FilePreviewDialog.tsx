@@ -74,7 +74,14 @@ export function FilePreviewDialog({ onOpenChange }: { onOpenChange?: (open: bool
   }, [onOpenChange]);
 
   useEffect(() => {
+    const initial = filePreviewBus.consumePending();
+    if (initial) {
+      setItems(initial.items);
+      setIndex(initial.index);
+      updateOpen(true);
+    }
     return filePreviewBus.subscribe((payload) => {
+      filePreviewBus.consumePending();
       setItems(payload.items);
       setIndex(payload.index);
       updateOpen(true);

@@ -1,14 +1,39 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Alert, StyleSheet, View } from "react-native";
 import native, { type Delivery, type LinkState } from "../../modules/zeno-link/src/ZenoLink";
+import { authenticate } from "../auth";
 import { useForeground, useMounted } from "../hooks";
 import { t } from "../i18n";
 import { deliveryStats } from "../logic/deliveries.ts";
-import { stamp } from "../logic/time.ts";
+import { LOCK_AFTER, parseLockAfter, stamp, type LockAfter } from "../logic/time.ts";
 import { Mark } from "../Mark";
 import { Screen } from "../Screen";
 import { Button, Card, Label, Link, Note, Row, Section, Txt, styles } from "../ui";
 import { Checklist } from "./Setup";
+import { Chip } from "./todos/WhenPicker";
+
+/** After how long away the app asks who holds it. */
+function AskAgain(): ReactNode {
+  const [after, setAfter] = useState(() => parseLockAfter(native.getLockAfter()));
+  const change = async (next: LockAfter) => {
+    if (next === after || (await authenticate(t.lock.changePrompt)) !== "ok") return;
+    native.rememberLockAfter(next);
+    native.haptic("step");
+    setAfter(next);
+  };
+  return (
+    <Section label={t.lock.ask}>
+      <View style={local.after}>
+        {LOCK_AFTER.map((v) => (
+          <Chip key={v} label={t.lock.after[v]} selected={v === after} onPress={() => void change(v)} />
+        ))}
+      </View>
+      <Txt size="small" tone="inkMuted">
+        {t.lock.always}
+      </Txt>
+    </Section>
+  );
+}
 
 export function StatusScreen({ link, onBack }: { link: LinkState; onBack: () => void }): ReactNode {
   const mounted = useMounted();
@@ -76,6 +101,7 @@ export function StatusScreen({ link, onBack }: { link: LinkState; onBack: () => 
         <Label>{t.status.setup}</Label>
         <Checklist />
       </View>
+      <AskAgain />
       {stats.count === 0 ? (
         <Section label={t.status.deliveries}>
           <Txt tone="inkMuted">{t.status.none}</Txt>
@@ -104,7 +130,7 @@ export function StatusScreen({ link, onBack }: { link: LinkState; onBack: () => 
               <Row key={`${r.key}-${i}`} first={i === 0}>
                 <View style={styles.line}>
                   <View style={styles.fill}>
-                    <Txt size="small">{t.status.types[r.type]}</Txt>
+                    <Txt size="small">{(t.status.types as Record<string, string | undefined>)[r.type] ?? t.status.earlier}</Txt>
                     <Txt size="small" tone="inkMuted">
                       {stamp(r.receivedAt)}
                     </Txt>
@@ -128,6 +154,7 @@ export function StatusScreen({ link, onBack }: { link: LinkState; onBack: () => 
 
 const local = StyleSheet.create({
   setup: { gap: 6, marginTop: 6 },
+  after: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingVertical: 3 },
   computer: { gap: 12 },
   computerText: { gap: 2 },
   numbers: { padding: 16 },

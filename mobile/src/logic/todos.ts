@@ -11,7 +11,6 @@ export interface Todo {
   section: string;
   done: boolean;
   rejected: boolean;
-  awaiting: boolean;
   priority: string;
   isNew: boolean;
   text: string;
@@ -32,12 +31,33 @@ export interface Link {
   status: string;
   session: string;
   finishedAt: number;
+  openDraftCount?: number;
+}
+export interface MergeCommit {
+  repo: string;
+  sha: string;
+  subject: string;
+  target: string;
+  merged: boolean;
+  mergedAt: string;
+  squash: boolean;
+  mergeSubject: string;
+}
+export interface MergeHint {
+  target: string;
+  allMerged: boolean;
+  mergedCount: number;
+  totalCount: number;
+  unresolved: number;
+  commits: MergeCommit[];
 }
 export interface TodoData {
   todos: Record<string, Todo[]>;
   versions: Record<string, string>;
   /** By `todoKey`. */
   links: Record<string, Link>;
+  /** By `todoKey`. */
+  mergeHints?: Record<string, MergeHint>;
 }
 export const todoKey = (t: Pick<Todo, "domain" | "id">): string => `${t.domain}:${t.id}`;
 
@@ -56,7 +76,6 @@ export function parseTodo(raw: unknown, domain: string): Todo | null {
     section: str(t.section_key),
     done: t.done === true,
     rejected: t.rejected === true,
-    awaiting: t.awaiting_confirmation === true,
     priority: str(t.priority),
     isNew: t.is_new === true,
     text,
@@ -74,6 +93,34 @@ export function parseTodo(raw: unknown, domain: string): Todo | null {
 export const parseTodos = (raw: unknown, domain: string): Todo[] =>
   list(raw).flatMap((t) => parseTodo(t, domain) ?? []);
 
+function parseMergeHint(raw: unknown): MergeHint | null {
+  const h = obj(raw);
+  const commits = list(h.commits)
+    .map(obj)
+    .filter((c) => str(c.sha) || str(c.subject))
+    .map((c) => ({
+      repo: str(c.repo),
+      sha: str(c.sha),
+      subject: str(c.subject),
+      target: str(c.target),
+      merged: c.merged === true,
+      mergedAt: str(c.merged_at),
+      squash: c.squash === true,
+      mergeSubject: str(c.merge_subject),
+    }));
+  if (!commits.length && !(typeof h.unresolved === "number" && h.unresolved > 0)) return null;
+  const totalCount = typeof h.total_count === "number" ? h.total_count : commits.length;
+  const mergedCount = typeof h.merged_count === "number" ? h.merged_count : commits.filter((c) => c.merged).length;
+  return {
+    target: str(h.target) || "main",
+    allMerged: h.all_merged === true,
+    mergedCount,
+    totalCount,
+    unresolved: typeof h.unresolved === "number" ? h.unresolved : 0,
+    commits,
+  };
+}
+
 /** `null` when the answer holds no lists at all: that must not read as "nothing to do". */
 export function parseTodoData(body: Json): TodoData | null {
   if (!body.todos || typeof body.todos !== "object" || Array.isArray(body.todos)) return null;
@@ -81,19 +128,29 @@ export function parseTodoData(body: Json): TodoData | null {
   for (const [domain, byId] of Object.entries(obj(body.todo_workbenches))) {
     for (const [id, raw] of Object.entries(obj(byId))) {
       const w = obj(raw);
-      if (!str(w.proposal_id)) continue;
+      const openDraftCount = typeof w.open_draft_count === "number" && w.open_draft_count > 0 ? w.open_draft_count : 0;
+      if (!str(w.proposal_id) && !openDraftCount) continue;
       links[todoKey({ domain, id })] = {
         taskId: str(w.proposal_id),
         status: str(w.proposal_status),
         session: str(w.session_status).toLowerCase(),
         finishedAt: moment(str(w.finished_at)) ?? 0,
+        ...(openDraftCount ? { openDraftCount } : {}),
       };
+    }
+  }
+  const mergeHints: Record<string, MergeHint> = {};
+  for (const [domain, byId] of Object.entries(obj(body.merge_hints))) {
+    for (const [id, raw] of Object.entries(obj(byId))) {
+      const hint = parseMergeHint(raw);
+      if (hint) mergeHints[todoKey({ domain, id })] = hint;
     }
   }
   return {
     todos: Object.fromEntries(Object.entries(body.todos).map(([d, items]) => [d, parseTodos(items, d)])),
     versions: Object.fromEntries(Object.entries(obj(body.todo_versions)).map(([d, v]) => [d, str(v)])),
     links,
+    ...(Object.keys(mergeHints).length ? { mergeHints } : {}),
   };
 }
 /** The same lists with the to-dos of one workspace. */
@@ -121,9 +178,17 @@ export function isSnoozed(t: Todo, now: number): boolean {
 
 const BUSY = new Set(["running", "working", "in_progress", "executing", "queued", "pending", "waiting", "starting"]);
 export type Phase = "running" | "finished" | null;
-export function phaseOf(t: Todo, link: Link | undefined): Phase {
+/** Identifies a finished turn so dismissing it stays local until a newer turn finishes. */
+export const handoffStamp = (link: Link): string =>
+  `${link.taskId}:${link.finishedAt || link.session || link.status}`;
+export function phaseOf(
+  t: Todo,
+  link: Link | undefined,
+  dismissed?: Readonly<Record<string, string>>,
+): Phase {
   if (t.done || !link) return null;
   if (BUSY.has(link.session) || link.status === "executing") return "running";
+  if (dismissed && dismissed[todoKey(t)] === handoffStamp(link)) return null;
   if (hasFailed(link)) return "finished";
   return link.session === "completed" && link.finishedAt > 0 ? "finished" : null;
 }
@@ -165,21 +230,24 @@ export interface Groups {
   done: Todo[];
 }
 /** Every to-do is in exactly one group. */
-export function groupsOf(data: TodoData, now: number): Groups {
+export function groupsOf(
+  data: TodoData,
+  now: number,
+  dismissed?: Readonly<Record<string, string>>,
+): Groups {
   const all = allTodos(data);
   const linkOf = (t: Todo) => data.links[todoKey(t)];
   const live = all.filter((t) => !t.done && !t.rejected).sort((a, b) => compareOpen(a, b, now));
-  const awaiting = live.filter((t) => t.awaiting);
-  const snoozed = live.filter((t) => !t.awaiting && isSnoozed(t, now));
-  const open = live.filter((t) => !t.awaiting && !isSnoozed(t, now));
-  const inPhase = (phase: Phase) => open.filter((t) => phaseOf(t, linkOf(t)) === phase);
+  const snoozed = live.filter((t) => isSnoozed(t, now));
+  const open = live.filter((t) => !isSnoozed(t, now));
+  const inPhase = (phase: Phase) => open.filter((t) => phaseOf(t, linkOf(t), dismissed) === phase);
   const finished = inPhase("finished").sort(
     (a, b) => (linkOf(b)?.finishedAt ?? 0) - (linkOf(a)?.finishedAt ?? 0),
   );
   const today = dayOf(new Date(now)).slice(5);
   const isToday = (t: Todo) => [t.text, ...t.details].some((l) => l.includes(today));
   return {
-    handoff: [...awaiting, ...finished],
+    handoff: finished,
     running: inPhase("running"),
     open: inPhase(null),
     snoozed: snoozed.sort((a, b) => (moment(a.snooze) ?? 0) - (moment(b.snooze) ?? 0)),
@@ -191,6 +259,15 @@ export function groupsOf(data: TodoData, now: number): Groups {
 
 /** What there is to do now, without what was put off. */
 export const liveCount = (g: Groups): number => g.handoff.length + g.running.length + g.open.length;
+
+/** O(N) open count for one workspace (matches `liveCount(groupsOf(inWorkspace(data, domain), now))`). */
+export function countWorkspaceLive(data: TodoData, domain: string, now: number): number {
+  let n = 0;
+  for (const t of data.todos[domain] ?? []) {
+    if (!t.done && !t.rejected && !isSnoozed(t, now)) n++;
+  }
+  return n;
+}
 
 /** What `/api/todos/update` takes. Always the wanted state, never "the other one", so doing it twice does no harm. */
 export interface Change {
@@ -209,7 +286,6 @@ export function changed(t: Todo, change: Change): Todo {
   if (change.done !== undefined) next.done = change.done;
   if (change.rejected !== undefined) next.rejected = change.rejected;
   if (next.rejected) next.done = true;
-  if (next.done) next.awaiting = false;
   if (change.due !== undefined) {
     next.due = change.due;
     next.dueHasTime = Boolean(wall(change.due)?.time);
@@ -256,24 +332,56 @@ export const putTodo = (data: TodoData, todo: Todo): TodoData => {
 export const putVersion = (data: TodoData, domain: string, version: string): TodoData =>
   version ? { ...data, versions: { ...data.versions, [domain]: version } } : data;
 
-/** The original message, for reading next to the to-do. */
-export interface Source {
+/** One message inside an original-message context thread. */
+export interface ContextMessage {
   sender: string;
-  chat: string;
+  senderEmail: string;
+  subject: string;
   at: string;
   text: string;
   mine: boolean;
 }
+/** The original message and its surrounding context, for reading next to the to-do. */
+export interface Source {
+  channel: string;
+  sender: string;
+  senderEmail: string;
+  subject: string;
+  chat: string;
+  at: string;
+  text: string;
+  mine: boolean;
+  before: ContextMessage[];
+  after: ContextMessage[];
+}
+const parseContextMessage = (raw: unknown): ContextMessage | null => {
+  const m = obj(raw);
+  const text = str(m.content).trim();
+  if (!text) return null;
+  return {
+    sender: str(m.sender),
+    senderEmail: str(m.sender_email),
+    subject: str(m.subject),
+    at: str(m.timestamp),
+    text,
+    mine: m.direction === "out",
+  };
+};
 export function parseSource(body: Json): Source | null {
   const m = obj(body.message);
   const text = str(m.content).trim();
   if (!text) return null;
   return {
+    channel: str(body.channel) || str(m.channel),
     sender: str(m.sender),
+    senderEmail: str(m.sender_email),
+    subject: str(m.subject),
     chat: str(m.chat_name),
     at: str(m.timestamp),
     text,
     mine: m.direction === "out",
+    before: list(body.before).flatMap((x) => parseContextMessage(x) ?? []),
+    after: list(body.after).flatMap((x) => parseContextMessage(x) ?? []),
   };
 }
 export const sourceId = (t: Todo): string | null =>

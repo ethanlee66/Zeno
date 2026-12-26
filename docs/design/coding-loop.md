@@ -2,6 +2,8 @@
 
 > **English summary:** Design of the verification-first coding loop (implemented, off by default): after an approved task session finishes, Zeno snapshots the real worktree, assigns a risk tier, runs deterministic gates, shows the session's own summary (the zero-context read-only review was removed on 2026-12-15, see §9), optionally sends bounded rework back to the session (only for `verify.mode: active` repos), and assembles an evidence-based delivery pack — never pushing or sending anything itself. English overview: [../coding-loop.md](../coding-loop.md). The document below is in Chinese.
 
+> **部分内容已被 [zeno-dispatcher.md](zeno-dispatcher.md) 取代（2026-12-26）**：任务卡片、卡片上的操作与全自动已删除；先出方案的审批改在子话题和来源话题里进行，批准必须带 `expected_hash`。当前的检查方式见 [../coding-loop.md](../coding-loop.md)。
+>
 > 状态：已落地（2026-12-10）—— 2026-12-09 拍板（方案 C，默认配置见 §8），M1–M4 均已实现并合入主干；默认关闭（`events.json` 的 `coding_loop.enabled=false`），自动返工仅对 `verify.mode: active` 的仓库生效。
 > **2026-12-15 修订（主人决定）：移除零上下文 AI 独立验收（§3.4），代码与非代码卡片都不再由 Zeno 判断验收项。** 现行流程见 §9；下文 §1–§8 中关于独立验收、Verdict、T3 双步证伪、`max_llm_calls` 的内容保留为历史设计。
 > 参考与依据：本仓既有架构（`proposals.rs`、`runners/`、`merge_watch.rs`、`draft_compose.rs`、`events/mod.rs`、`docs/design/memory-system.md`），以及 2026 年底一线工程实践（前置设计/分诊、确定性工程门禁优先、零上下文独立实测验收、权责分离的 PR Steward 限次返工与声明式风险分级）。

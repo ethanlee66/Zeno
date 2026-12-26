@@ -19,7 +19,7 @@ const settings = {
     sourcesMulti: "Sources & workspaces",
     brain: "AI engine",
     bot: "Private bot",
-    coding: "Task sessions",
+    coding: "Runners",
     evolution: "Memory & skills",
     remote: "Remote access",
     status: "Status",

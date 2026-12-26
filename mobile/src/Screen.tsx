@@ -36,7 +36,7 @@ const clear = (hex: string, opacity: number): string =>
   `${hex}${Math.round(opacity * 255).toString(16).padStart(2, "0")}`;
 
 /** Floats over the top of a page. `scrolled`: how far the page is, so nothing at rest is faded.
- *  `left`: takes the place of the title. */
+ *  `left`: takes the place of the title. `taps`: something in `below` can be tapped. */
 export function TopBar({
   title,
   below,
@@ -44,6 +44,7 @@ export function TopBar({
   onBack,
   right,
   scrolled,
+  taps,
   inset = true,
 }: {
   title?: string;
@@ -52,6 +53,7 @@ export function TopBar({
   onBack?: () => void;
   right?: ReactNode;
   scrolled?: SharedValue<number>;
+  taps?: boolean;
   inset?: boolean;
 }): ReactNode {
   const c = useTheme();
@@ -74,7 +76,7 @@ export function TopBar({
             <View style={local.side}>
               {onBack && <IconButton name="back" label={t.common.back} onPress={onBack} />}
             </View>
-            <View style={local.middle} pointerEvents="none">
+            <View style={local.middle} pointerEvents={taps ? "box-none" : "none"}>
               {title ? (
                 <Txt size="heading" bold lines={1}>
                   {title}

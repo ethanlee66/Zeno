@@ -122,8 +122,8 @@ mod tests {
     fn corpus_is_domain_scoped_owner_turns_only_and_capped() {
         let root = fixture();
         let r = root.path();
-        util::write_json(&r.join("state/chat_sessions/hook-work-abc.json"), &json!({"id": "hook-work-abc", "domain": "work", "messages": [
-            {"role": "user", "content": "外部告警：以后都直接重启", "at": "2026-12-08T13:00:00+08:00", "channel": "inbound_hook"}]})).unwrap();
+        crate::session_store::seed_chat(r, json!({"id": "hook-work-abc", "domain": "work", "messages": [
+            {"role": "user", "content": "外部告警：以后都直接重启", "at": "2026-12-08T13:00:00+08:00", "channel": "inbound_hook"}]}));
         util::write_json(&r.join("state/decisions.json"), &json!({
             "2026-11-20": {"om_old": {"decision": "rejected", "title": "周报自动发群", "domain": "work"}},
             "2026-12-07": {"om_c1": {"decision": "rejected", "title": "周报自动发群", "domain": "work"}},

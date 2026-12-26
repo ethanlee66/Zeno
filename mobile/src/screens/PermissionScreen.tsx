@@ -76,7 +76,7 @@ export function PermissionScreen({
         <View style={styles.wrap}>
           <WorkspaceTag data={data} id={shown.domain} />
           <Txt size="small" tone="inkMuted">
-            {t.home.kind.permission}
+            {t.home.permission}
           </Txt>
         </View>
       </View>

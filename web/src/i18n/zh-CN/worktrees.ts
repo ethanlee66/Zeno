@@ -1,12 +1,12 @@
 // Inventory of git worktrees / session folders left by task sessions Zeno launched, and owner-confirmed reclaim.
 const worktrees = {
   title: "会话工作树",
-  subtitle: "Zeno 发起的任务会话留下的 git worktree 与会话目录；回收前逐项预览确认",
+  subtitle: "会话留下的 git worktree 与会话目录；回收前逐项预览确认",
   count: "数量",
   size: "占用空间",
   refresh: "刷新",
   loadFailed: "读取工作树失败",
-  empty: "没有发现任务会话留下的工作树。",
+  empty: "没有发现会话留下的工作树。",
   badge: {
     merged: "已合入",
     unmerged: "未合入",
@@ -54,7 +54,6 @@ const worktrees = {
       unlinked: "未关联卡片",
       live_session: "会话运行中",
       session_unknown: "会话状态未知",
-      verification_active: "验收进行中",
       not_harvested: "未收割",
       not_archived: "交付未归档",
       too_recent: "收割不足 3 天",

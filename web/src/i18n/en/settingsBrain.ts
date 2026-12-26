@@ -87,7 +87,7 @@ const brain = {
   promptArg: "Command-line argument",
   advancedRun: "Advanced run settings",
   timeoutField: "Timeout per run (s)",
-  coalesceField: "Per-domain coalesce window (s)",
+  coalesceField: "Per-workspace coalesce window (s)",
   cliPath: "CLI path override",
   cliPathHint: "Empty = auto-detect",
   extraArgs: "Extra arguments",

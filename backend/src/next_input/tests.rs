@@ -57,9 +57,11 @@ fn the_block_leaves_the_reply_and_becomes_the_prediction() {
 #[test]
 fn the_reminder_is_added_and_removed_in_both_languages() {
     for loc in [Locale::ZhCn, Locale::En] {
-        let locked = with_reminder(loc, "可以，那你加上", false);
+        let locked = with_reminder(loc, "可以，那你加上", false, false);
         assert!(locked.starts_with("可以，那你加上\n") && locked.contains(FENCE) && locked.contains("git push"));
-        assert_ne!(locked, with_reminder(loc, "可以，那你加上", true));
+        assert_ne!(locked, with_reminder(loc, "可以，那你加上", true, false));
+        let plan = with_reminder(loc, "换个思路", true, true);
+        assert!(plan.contains("git push") && !plan.contains("可以改代码") && !plan.contains("you may change code"), "{plan}");
         assert_eq!(without_reminder(&locked), "可以，那你加上");
     }
     assert_eq!(without_reminder("普通消息"), "普通消息");
@@ -96,13 +98,10 @@ fn the_lock_stops_every_push_and_nothing_else() {
 fn stats_count_exact_answers_of_the_owner_per_domain() {
     let tmp = crate::testkit::root_work_personal();
     let r = tmp.path();
-    let dir = |sid: &str| r.join("state/runner_sessions").join(sid);
     let next = |t: &str| Some(NextInput { kind: "accept".into(), text: t.into() });
     let write = |sid: &str, domain: &str, msgs: Vec<SessionMessage>| {
         let meta = ManagedSessionMeta { session_id: sid.into(), domain: Some(domain.into()), ..Default::default() };
-        util::write_json(&dir(sid).join("meta.json"), &json!(meta)).unwrap();
-        let lines: Vec<String> = msgs.iter().map(|m| serde_json::to_string(m).unwrap()).collect();
-        std::fs::write(dir(sid).join("messages.jsonl"), lines.join("\n")).unwrap();
+        crate::session_store::seed_runner(r, sid, json!(meta), msgs.iter().map(|m| json!(m)).collect(), vec![]);
     };
     let agent = |t: &str| SessionMessage { role: "assistant".into(), text: "done".into(), next: next(t), ..Default::default() };
     let user = |t: &str, via: &str| SessionMessage { role: "user".into(), text: t.into(), via: Some(via.into()), ..Default::default() };
@@ -112,6 +111,6 @@ fn stats_count_exact_answers_of_the_owner_per_domain() {
     ]);
     write("rs-agy-2", "personal", vec![agent("继续"), user("继续", VIA_OWNER)]);
     write("chat-1", "work", vec![agent("继续"), user("继续", VIA_OWNER)]);
-    let st = stats(r);
+    let st = stats(r).unwrap();
     assert_eq!((st["work"].clone(), st["personal"].clone()), (DomainStats { answered: 2, hits: 1 }, DomainStats { answered: 1, hits: 1 }));
 }

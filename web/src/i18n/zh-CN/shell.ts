@@ -2,7 +2,10 @@
 const shell = {
   splashAria: "Zeno 正在加载",
   splashText: "正在连接 Zeno…",
+  todoNotFound: "这条待办已不在列表里，可能已归档",
   loadFailed: "加载状态失败",
+  partFailed: "这部分内容没有加载出来，刷新页面后再试",
+  reloadPage: "刷新页面",
   syncDone: (secs: number) => `同步完成（${secs}s）`,
   syncFailed: "同步失败",
   syncError: "同步异常",

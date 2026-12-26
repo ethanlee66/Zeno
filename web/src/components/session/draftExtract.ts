@@ -48,14 +48,6 @@ export function extractDraftCandidate(markdown: string): string | null {
   return null;
 }
 
-export function cleanOwnerPrompt(raw: string): string {
-  const zhMatch = raw.match(/^主人针对本条待办[^\n]*的当前指令：\n([\s\S]*?)\n\n（提示：当前会话已挂载/); // i18n-ignore: matches backend prompt wrapper
-  if (zhMatch) return zhMatch[1].trim();
-  const enMatch = raw.match(/^Owner instruction for this todo[^\n]*:\n([\s\S]*?)\n\n\(Note: `zeno-mcp` is bound/);
-  if (enMatch) return enMatch[1].trim();
-  return raw;
-}
-
 export function stripAttachmentDisplayTag(raw: string): string {
   return raw
     .replace(/\n+\[(?:附件：|Attachments:\s*)[^\]]+\]\s*$/u, "") // i18n-ignore: strips redundant backend attachment tag when chips render

@@ -45,7 +45,7 @@ const DAEMONS: [(&str, &str, &str); 6] = [
 
 pub use platform::{ChildGroup, cancelled, install_signal_cleanup, register_cleanup_file, unregister_cleanup_file};
 
-pub fn config(root: &Path) -> Value { util::read_json(&root.join("config/runtime.json")) }
+pub fn config(root: &Path) -> Value { crate::perf_cache::runtime_config(root) }
 pub fn prefix(root: &Path) -> String {
     let raw = crate::legacy::env_compat("LAUNCHD_PREFIX").unwrap_or_else(|| s(&config(root)["launchd_prefix"]));
     match raw.trim().trim_end_matches('.') { "" => "com.zeno".into(), v => v.into() }
@@ -300,13 +300,12 @@ pub fn save_runtime_settings(root: &Path, body: &Value) -> Result<crate::api::Ht
 
 /// `GET /api/settings/info`: safe environment & diagnostics summary (never includes secrets or credentials).
 pub fn settings_info_json(root: &Path) -> Value {
-    let now = chrono::Local::now().fixed_offset();
-    let (domains_count, todos_open, todos_done) = match Todos::new(root).registry() {
+    let store = Todos::new(root);
+    let (domains_count, todos_open, todos_done) = match crate::perf_cache::domains(root) {
         Ok(reg) => {
             let (mut open, mut done) = (0usize, 0usize);
             for d in &reg.domains {
-                let text = util::read_text(&root.join("todos").join(format!("{}.md", d.id))).unwrap_or_default();
-                for item in crate::todos::parse(&d.id, &util::lines(&text), now) {
+                for item in store.list(&d.id, true).unwrap_or_default() {
                     if item.done { done += 1; } else if !item.rejected { open += 1; }
                 }
             }
@@ -435,24 +434,28 @@ pub fn cli_search_paths(root: &Path) -> Vec<PathBuf> {
 }
 
 pub fn no_proxy(root: &Path) -> String {
-    let mut hosts: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
-    if let Ok(reg) = Todos::new(root).registry() && let Ok((_, cols)) = sources::load(root, &reg) {
-        for col in cols.iter().filter(|c| c.enabled() && c.config["no_proxy"] == true) {
-            for key in ["base_url", "api_base_url", "host", "api_base"] {
-                if let Some(h) = reqwest::Url::parse(&s(&col.config[key])).ok().and_then(|u| u.host_str().map(str::to_string)) {
-                    if !hosts.contains(&h) { hosts.push(h); }
+    crate::perf_cache::no_proxy_cached(root, || {
+        let mut hosts: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+        if let Ok(reg) = crate::perf_cache::domains(root) && let Ok((_, cols)) = sources::load(root, &reg) {
+            for col in cols.iter().filter(|c| c.enabled() && c.config["no_proxy"] == true) {
+                for key in ["base_url", "api_base_url", "host", "api_base"] {
+                    if let Some(h) = reqwest::Url::parse(&s(&col.config[key])).ok().and_then(|u| u.host_str().map(str::to_string)) {
+                        if !hosts.contains(&h) { hosts.push(h); }
+                    }
                 }
             }
         }
-    }
-    hosts.join(",")
+        hosts.join(",")
+    })
 }
 
 fn reachable(url: &str) -> bool {
-    let Ok(u) = reqwest::Url::parse(url) else { return false; };
-    let Some(host) = u.host_str() else { return false; };
-    (host, u.port_or_known_default().unwrap_or(80)).to_socket_addrs().ok()
-        .is_some_and(|mut a| a.any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()))
+    crate::perf_cache::reachable_cached(url, |u_str| {
+        let Ok(u) = reqwest::Url::parse(u_str) else { return false; };
+        let Some(host) = u.host_str() else { return false; };
+        (host, u.port_or_known_default().unwrap_or(80)).to_socket_addrs().ok()
+            .is_some_and(|mut a| a.any(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()))
+    })
 }
 
 fn env_set_with_case(map: &mut BTreeMap<String, String>, key: impl Into<String>, value: String, case_insensitive: bool) {
@@ -728,7 +731,7 @@ pub fn run_controlled(
         Instant::now(),
         (seconds > 0.0 && seconds.is_finite()).then(|| Duration::from_secs_f64(seconds)),
     );
-    let (mut timed_out, mut user_cancelled) = (false, false);
+    let (mut timed_out, mut user_cancelled, mut poll_ms) = (false, false, if ctl.tick.is_some() { 20u64 } else { 1u64 });
     while !platform::child_has_exited(&child) {
         let cancel_req = ctl.cancel.is_some_and(|c| c());
         let deadline_hit = timeout.is_some_and(|t| start.elapsed() >= t);
@@ -736,13 +739,14 @@ pub fn run_controlled(
             group.terminate_graceful();
             let grace = Instant::now();
             while grace.elapsed() < Duration::from_secs(3) && !platform::child_has_exited(&child) {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(10));
             }
             if cancel_req { user_cancelled = true; } else { timed_out = true; }
             break;
         }
         if let Some(tick) = ctl.tick { tick(); }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(poll_ms));
+        poll_ms = (poll_ms * 2).min(20);
     }
     group.kill_force();
     let status = child.wait();
@@ -806,9 +810,9 @@ pub fn supervisor(method: &str, path: &str, payload: Option<&Value>, seconds: u6
     let base = crate::legacy::env_compat("SUPERVISOR_URL")?;
     let token = crate::legacy::env_compat("SUPERVISOR_TOKEN").unwrap_or_default();
     let req = (|| -> Result<(u16, Value)> {
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(seconds)).build().map_err(|e| e.to_string())?;
-        let mut r = client.request(method.parse().map_err(|_| "invalid method")?, format!("{}{path}", base.trim().trim_end_matches('/'))).bearer_auth(token);
+        let mut r = crate::perf_cache::SUPERVISOR_HTTP
+            .request(method.parse().map_err(|_| "invalid method")?, format!("{}{path}", base.trim().trim_end_matches('/')))
+            .timeout(Duration::from_secs(seconds)).bearer_auth(token);
         if let Some(p) = payload { r = r.json(p); }
         let resp = r.send().map_err(|e| e.to_string())?;
         let (status, text) = (resp.status().as_u16(), resp.text().map_err(|e| e.to_string())?);
@@ -819,12 +823,12 @@ pub fn supervisor(method: &str, path: &str, payload: Option<&Value>, seconds: u6
 }
 
 pub fn daemons(root: &Path) -> Result<Vec<Value>> {
-    match supervisor("GET", "/daemons", None, 2) {
+    crate::perf_cache::daemons_cached(root, || match supervisor("GET", "/daemons", None, 2) {
         None => Ok(launchd_daemons(root)),
         Some(Ok((200, Value::Array(rows)))) => Ok(rows),
         Some(Ok((st, v))) => Err(format!("桌面端托管服务返回 HTTP {st}：{}", if v["error"].is_string() { s(&v["error"]) } else { tail(&v.to_string(), 200) })),
         Some(Err(e)) => Err(e),
-    }
+    })
 }
 
 fn launchd_daemons(root: &Path) -> Vec<Value> {
@@ -848,6 +852,7 @@ fn launchd_daemons(root: &Path) -> Vec<Value> {
 }
 
 pub fn restart(root: &Path, body: &Value) -> (u16, Value) {
+    crate::perf_cache::invalidate_daemons(root);
     let name = s(&body["name"]).trim().to_string();
     if !matches!(name.as_str(), "feishu-events" | "wecom-events") {
         return crate::api::error(400, "只能重启：feishu-events / wecom-events");

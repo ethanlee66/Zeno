@@ -19,9 +19,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
-    sync::{Mutex, atomic::{AtomicBool, Ordering}},
+    sync::{LazyLock, Mutex, atomic::{AtomicBool, Ordering}},
 };
 
 const SIZES_FILE: &str = "state/worktree_sizes.json";
@@ -33,6 +33,11 @@ const DU_SECS: f64 = 120.0;
 
 static SIZE_JOB: AtomicBool = AtomicBool::new(false);
 static SIZE_CACHE_LOCK: Mutex<()> = Mutex::new(());
+
+/// `(repo, commit, target commit)` → whether the commit is merged. Commits never change, so an answer stays right.
+type MergedMap = HashMap<(PathBuf, String, String), bool>;
+static MERGED_CACHE: LazyLock<Mutex<MergedMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+const MAX_MERGED: usize = 4096;
 
 /// Managed worktree roots across Zeno's built-in worktree manager and any registered external runners.
 pub fn default_worktree_roots(root: &Path) -> Vec<PathBuf> { crate::runners::all_worktree_roots(root) }
@@ -150,7 +155,9 @@ fn dir_prefix_matches(dir_name: &str, branch: &str) -> bool {
     prefix == slug || (prefix.chars().count() >= 16 && slug.starts_with(prefix))
 }
 
-pub(crate) fn receipts(root: &Path, domains: &[String]) -> Vec<Receipt> {
+/// Worktrees the cards and Ask Zeno chats of `domains` use. Fails when the sessions cannot be read: a worktree whose user
+/// is unknown would be offered for deletion as nobody's.
+pub(crate) fn receipts(root: &Path, domains: &[String]) -> Result<Vec<Receipt>> {
     let mut out = vec![];
     for d in domains {
         for p in proposals::read_domain_proposals(root, d) {
@@ -195,68 +202,63 @@ pub(crate) fn receipts(root: &Path, domains: &[String]) -> Vec<Receipt> {
             }
         }
     }
-    if let Ok(entries) = std::fs::read_dir(root.join("state/runner_sessions")) {
-        let mut domain_repo_lookup: Option<Vec<(String, Vec<PathBuf>)>> = None;
-        for entry in entries.flatten() {
-            let sid = entry.file_name().to_string_lossy().into_owned();
-            if !crate::runners::valid_session_id(&sid) { continue; }
-            let Some(meta) = crate::runners::managed_cli::read_meta(root, &sid).ok().flatten() else { continue };
-            if !meta.is_chat() || meta.proposal_id.is_some() { continue; }
-            let attached = meta.all_attached_worktrees();
-            if attached.is_empty() { continue; }
-            let chat_sid = meta.resolved_chat_session_id().unwrap_or(&sid);
-            let idle = !crate::chat::session_running(chat_sid) && meta.state.is_terminal();
-            let title = if meta.title.trim().is_empty() {
-                format!("问 Zeno ({chat_sid})")
-            } else {
-                meta.title.clone()
-            };
-            let explicit_dom = meta
-                .domain
-                .as_deref()
-                .map(str::trim)
-                .filter(|d| !d.is_empty() && *d != "all")
-                .map(str::to_string);
-            for aw in attached {
-                let repo_canon = canonical(&util::expand_home(aw.repo_path.trim()));
-                let wt_canon = canonical(&util::expand_home(aw.worktree_path.trim()));
-                let branch = aw.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
-                let dom = explicit_dom
-                    .clone()
-                    .or_else(|| {
-                        let table = domain_repo_lookup.get_or_insert_with(|| {
-                            crate::projects::list_by_domain(root)
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|(d, rs)| (d, rs.into_iter().map(|r| canonical(Path::new(&r.path))).collect()))
-                                .collect()
-                        });
-                        table.iter().find_map(|(d, paths)| paths.contains(&repo_canon).then(|| d.clone()))
-                    })
-                    .unwrap_or_else(|| "all".into());
-                if dom != "all" && !domains.contains(&dom) { continue; }
-                out.push(Receipt {
-                    linked: Linked {
-                        domain: dom,
-                        proposal_id: sid.clone(),
-                        todo_id: meta.todo_id.clone(),
-                        title: title.clone(),
-                        executed_at: meta.updated_at.clone(),
-                    },
-                    repo: repo_canon,
-                    branch,
-                    worktree_path: Some(wt_canon),
-                    runner_id: meta.runner_id.clone(),
-                    session_id: sid.clone(),
-                    harvested: idle,
-                    pending_nonce: false,
-                });
-            }
+    let mut domain_repo_lookup: Option<Vec<(String, Vec<PathBuf>)>> = None;
+    for meta in crate::session_store::runner::metas(root)? {
+        if !crate::runners::valid_session_id(&meta.session_id) || !meta.is_chat() || meta.proposal_id.is_some() { continue; }
+        let attached = meta.all_attached_worktrees();
+        if attached.is_empty() { continue; }
+        let chat_sid = meta.resolved_chat_session_id().unwrap_or(&meta.session_id);
+        let idle = !crate::chat::session_running(chat_sid) && meta.state.is_terminal();
+        let title = if meta.title.trim().is_empty() {
+            format!("问 Zeno ({chat_sid})")
+        } else {
+            meta.title.clone()
+        };
+        let explicit_dom = meta
+            .domain
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty() && *d != "all")
+            .map(str::to_string);
+        for aw in attached {
+            let repo_canon = canonical(&util::expand_home(aw.repo_path.trim()));
+            let wt_canon = canonical(&util::expand_home(aw.worktree_path.trim()));
+            let branch = aw.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()).map(str::to_string);
+            let dom = explicit_dom
+                .clone()
+                .or_else(|| {
+                    let table = domain_repo_lookup.get_or_insert_with(|| {
+                        crate::projects::list_by_domain(root)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(d, rs)| (d, rs.into_iter().map(|r| canonical(Path::new(&r.path))).collect()))
+                            .collect()
+                    });
+                    table.iter().find_map(|(d, paths)| paths.contains(&repo_canon).then(|| d.clone()))
+                })
+                .unwrap_or_else(|| "all".into());
+            if dom != "all" && !domains.contains(&dom) { continue; }
+            out.push(Receipt {
+                linked: Linked {
+                    domain: dom,
+                    proposal_id: meta.session_id.clone(),
+                    todo_id: meta.todo_id.clone(),
+                    title: title.clone(),
+                    executed_at: meta.updated_at.clone(),
+                },
+                repo: repo_canon,
+                branch,
+                worktree_path: Some(wt_canon),
+                runner_id: meta.runner_id.clone(),
+                session_id: meta.session_id.clone(),
+                harvested: idle,
+                pending_nonce: false,
+            });
         }
     }
     // Newest first, so a worktree reused by several sessions links to the latest one.
     out.sort_by(|a, b| b.linked.executed_at.cmp(&a.linked.executed_at));
-    out
+    Ok(out)
 }
 
 /// Merge target for the inventory: `merge_watch`'s remote target, else a local `main` / `master` (no remote).
@@ -293,6 +295,18 @@ pub(crate) fn merged_state(root: &Path, repo: &Path, sha: &str, target: &str) ->
     let target_tree = git_out(root, repo, &["rev-parse", &format!("{target}^{{tree}}")], MERGE_SECS);
     if target_tree.code != 0 { return None; }
     Some(tree == target_tree.stdout.trim())
+}
+
+/// [`merged_state`] against the target's commit, remembered per pair of commits: used only by the inventory; reclaim
+/// always asks git. "Could not tell" is not remembered.
+fn cached_merged_state(root: &Path, repo: &Path, sha: &str, target_commit: &str) -> Option<bool> {
+    let key = (repo.to_path_buf(), sha.to_string(), target_commit.to_string());
+    if let Some(hit) = MERGED_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) { return Some(*hit); }
+    let merged = merged_state(root, repo, sha, target_commit)?;
+    let mut cache = MERGED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_MERGED { cache.clear(); }
+    cache.insert(key, merged);
+    Some(merged)
 }
 
 pub(crate) fn dirty(root: &Path, path: &Path) -> Option<Dirty> {
@@ -411,6 +425,24 @@ pub(crate) fn link_entries(receipts: &[Receipt], repo: &Path, entries: &[Entry],
     link
 }
 
+/// What git says about one repository.
+struct RepoState { listed: std::result::Result<Vec<Entry>, String>, target: Option<String>, target_commit: Option<String> }
+
+/// Reads every repository at the same time; `None` for one whose directory is gone.
+fn read_repos<'a>(root: &Path, repos: &'a BTreeSet<PathBuf>) -> Vec<(&'a PathBuf, Option<RepoState>)> {
+    let read = |repo: &Path| {
+        if !repo.is_dir() { return None; }
+        let listed = list_entries(root, repo);
+        let target = if listed.is_ok() { target(root, repo) } else { None };
+        let target_commit = target.as_deref().and_then(|t| merge_watch::rev_parse(root, repo, t));
+        Some(RepoState { listed, target, target_commit })
+    };
+    std::thread::scope(|s| {
+        let handles: Vec<_> = repos.iter().map(|repo| (repo, s.spawn(|| read(repo)))).collect();
+        handles.into_iter().map(|(repo, h)| (repo, h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))).collect()
+    })
+}
+
 /// Inventory for one domain (`Some(id)`, already resolved) or every domain (`None`).
 pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<Inventory> {
     let reg = Todos::new(root).registry()?;
@@ -421,7 +453,7 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
     let all_scope = domain.is_none();
     let wt_roots: Vec<PathBuf> = opts.worktree_roots.iter().map(|r| canonical(r)).collect();
     let under_managed = |p: &Path| wt_roots.iter().any(|r| p.starts_with(r) && p != r.as_path());
-    let receipts = receipts(root, &domains);
+    let receipts = receipts(root, &domains)?;
     let repos: BTreeSet<PathBuf> = receipts.iter().map(|r| r.repo.clone()).collect();
 
     let mut worktrees = vec![];
@@ -430,9 +462,11 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
     let mut registered: BTreeSet<PathBuf> = BTreeSet::new();
     let mut matched: BTreeSet<usize> = BTreeSet::new();
     let mut missing_repo: BTreeSet<PathBuf> = BTreeSet::new();
-    for repo in &repos {
-        if !repo.is_dir() { missing_repo.insert(repo.clone()); continue; }
-        let listed = match list_entries(root, repo) {
+    let mut target_commits: BTreeMap<String, String> = BTreeMap::new();
+    for (repo, state) in read_repos(root, &repos) {
+        let Some(RepoState { listed, target, target_commit }) = state else { missing_repo.insert(repo.clone()); continue; };
+        if let Some(c) = target_commit { target_commits.insert(repo.to_string_lossy().into_owned(), c); }
+        let listed = match listed {
             Ok(l) => l,
             Err(why) => {
                 errors.push(RepoError { repo_path: repo.to_string_lossy().into_owned(), error: why });
@@ -446,7 +480,6 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
         let paths: Vec<PathBuf> = entries.iter().map(|e| canonical(&e.path)).collect();
         let link = link_entries(&receipts, repo, &entries, &paths, &mut matched);
         if let Some(p) = reclaim::prunable_repo(repo, &entries, &paths, &link, all_scope) { prunable.push(p); }
-        let target = target(root, repo);
         for (k, e) in entries.into_iter().enumerate() {
             let path = &paths[k];
             if link[k].is_none() && !(all_scope && under_managed(path)) { continue; }
@@ -467,11 +500,11 @@ pub fn inventory(root: &Path, domain: Option<&str>, opts: &Options) -> Result<In
     // runs for worktrees that pass every other check.
     std::thread::scope(|s| {
         for w in worktrees.iter_mut() {
-            let (receipts, wt_roots) = (&receipts, &wt_roots);
+            let (receipts, wt_roots, target_commits) = (&receipts, &wt_roots, &target_commits);
             s.spawn(move || {
                 let (repo, path) = (PathBuf::from(&w.repo_path), PathBuf::from(&w.path));
-                w.merged = match (w.head.as_deref(), w.target.as_deref()) {
-                    (Some(h), Some(t)) => merged_state(root, &repo, h, t),
+                w.merged = match (w.head.as_deref(), target_commits.get(&w.repo_path)) {
+                    (Some(h), Some(t)) => cached_merged_state(root, &repo, h, t),
                     _ => None,
                 };
                 w.dirty = dirty(root, &path);
@@ -677,6 +710,43 @@ mod tests {
         assert_eq!(work.worktrees[0].linked.as_ref().unwrap().proposal_id, "wd01");
         assert!(find(&work, "feat-a-0123456789abcdef").is_none());
         assert_eq!(work.missing.len(), 1);
+    }
+
+    #[test]
+    fn a_remembered_merge_answer_follows_both_branches() {
+        let f = Fixture::new();
+        let a = f.add_worktree("feat-a-0123456789abcdef", "feat/a");
+        commit(&a, "b.txt", "b\n", "feat a");
+        f.receipt("personal", "pa01", "feat/a", "2026-12-01T10:00:00+08:00");
+        let merged = || f.run(None).worktrees[0].merged;
+        assert_eq!((merged(), merged()), (Some(false), Some(false)));
+        git(&f.repo, &["merge", "-q", "--ff-only", "feat/a"]);
+        assert_eq!((merged(), merged()), (Some(true), Some(true)), "the target moved");
+        commit(&a, "c.txt", "c\n", "more work");
+        assert_eq!(merged(), Some(false), "the branch moved");
+    }
+
+    #[test]
+    fn a_chat_session_holds_its_worktree_and_unreadable_sessions_fail_the_scan() {
+        let f = Fixture::new();
+        let r = f.root.path();
+        let wt = f.add_worktree("chat-wt-0123456789abcdef", "feat/chat");
+        let attached = json!([{"repo_path": f.repo, "worktree_path": wt, "branch": "feat/chat"}]);
+        for (sid, title) in [("chat-s_1", "聊天"), ("rs-agy-1", "任务")] {
+            crate::session_store::seed_runner(r, sid, json!({"state": "completed", "title": title, "domain": "work", "attached_worktrees": attached}), vec![], vec![]);
+        }
+        let inv = f.run(None);
+        assert_eq!(find(&inv, "chat-wt-0123456789abcdef").unwrap().linked.as_ref().unwrap().proposal_id, "chat-s_1");
+        assert_eq!(reclaim::default_live(r, None, "chat-s_1"), Some(false));
+
+        // `state` is no session state: the row cannot be read, so nobody may conclude that the worktree is free.
+        crate::session_store::seed_runner(r, "chat-s_2", json!({"state": 7}), vec![], vec![]);
+        let opts = Options { worktree_roots: vec![f.base.path().join("managed-wt")], refresh: false, spawn_sizes: false, live: reclaim::default_live };
+        assert!(inventory(r, None, &opts).is_err() && receipts(r, &["work".into()]).is_err());
+        assert_eq!(reclaim::default_live(r, None, "chat-s_2"), Some(true));
+        crate::runners::managed_cli::delete_chat_runner_session_if_clean(r, "s_2");
+        crate::runners::managed_cli::delete_chat_runner_session_if_clean(r, "s_1");
+        assert_eq!(crate::session_store::read(r, crate::session_store::runner_ids).unwrap(), ["chat-s_1", "chat-s_2", "rs-agy-1"]);
     }
 
     #[test]

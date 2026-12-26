@@ -119,7 +119,6 @@ impl ExternalRunner {
             label: self.cfg.label.clone().unwrap_or_else(|| format!("External ({})", self.name)),
             manages_worktree: false,
             supports_followup: true,
-            supports_design_mode: false,
             supports_model_catalog: true,
             supports_open_external: false,
             worktree_root: None,

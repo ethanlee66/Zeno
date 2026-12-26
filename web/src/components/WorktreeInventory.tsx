@@ -13,6 +13,9 @@ import { Badge, Button, Checkbox, Collapsible, CopyIcon, Skeleton, Tooltip } fro
 import { baseName, DomainChip, formatSize, shortPath } from "./worktreeParts";
 
 const POLL_MS = 3000;
+/** The last answer per scope, shown at once when the page opens again while a new one loads. Every reclaim is checked
+ *  again by the server, so an old list cannot remove the wrong thing. */
+const lastAnswer = new Map<DomainScope, WorktreesResponse>();
 /** Blockers already shown by the inventory's own badges (merged / dirty / locked / folder match / unlinked). */
 const SHOWN_AS_BADGE = new Set(["not_merged", "unknown_merge", "dirty", "locked", "prunable", "guessed_match", "unlinked"]);
 
@@ -215,7 +218,7 @@ const sdItem = (d: SessionDirEntry): ReclaimItem => ({ kind: "session_dir", doma
 export function WorktreeInventory({ domainScope = "all" }: { domainScope?: DomainScope }) {
   const t = useT().worktrees;
   const tr = t.reclaim;
-  const [data, setData] = useState<WorktreesResponse | null>(null);
+  const [data, setData] = useState<WorktreesResponse | null>(() => lastAnswer.get(domainScope) ?? null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -232,6 +235,7 @@ export function WorktreeInventory({ domainScope = "all" }: { domainScope?: Domai
     try {
       const res = await fetchWorktrees(domainScope, refresh);
       if (!alive.current) return;
+      lastAnswer.set(domainScope, res);
       setData(res);
       setError(null);
     } catch (err) {
@@ -251,8 +255,7 @@ export function WorktreeInventory({ domainScope = "all" }: { domainScope?: Domai
   // Sizes are computed in the background: re-read once shortly after a pending response.
   useEffect(() => {
     if (!data?.sizes_pending || polled.current) return;
-    polled.current = true;
-    const id = window.setTimeout(() => { void load(false); }, POLL_MS);
+    const id = window.setTimeout(() => { polled.current = true; void load(false); }, POLL_MS);
     return () => window.clearTimeout(id);
   }, [data, load]);
 
@@ -299,7 +302,7 @@ export function WorktreeInventory({ domainScope = "all" }: { domainScope?: Domai
     ...(data?.session_dirs ?? []).filter((d) => d.reclaimable).map(sdKey),
   ]));
   const openSelected = () => setDialogItems([...selected].map((k) => selectable.get(k)).filter((x): x is ReclaimItem => !!x));
-  const afterReclaim = () => { setSelected(new Set()); setLogVersion((v) => v + 1); polled.current = false; void load(false); };
+  const afterReclaim = () => { lastAnswer.clear(); setSelected(new Set()); setLogVersion((v) => v + 1); polled.current = false; void load(false); };
 
   const totals = data?.totals;
   const pending = !!data?.sizes_pending;

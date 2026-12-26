@@ -11,10 +11,16 @@ export function largestUnit(ms: number): { n: number; unit: "second" | "minute" 
   return s < 86_400 ? { n: Math.floor(s / 3600), unit: "hour" } : { n: Math.floor(s / 86_400), unit: "day" };
 }
 
-const LOCK_AFTER_MS = 60_000;
-/** After a minute in the background; a clock that went backwards locks too. */
-export const mustLock = (hiddenAt: number, now: number): boolean =>
-  now < hiddenAt || now - hiddenAt >= LOCK_AFTER_MS;
+/** How long the app can be away before opening it asks for the fingerprint again. */
+export const LOCK_AFTER = ["minute", "hour", "never"] as const;
+export type LockAfter = (typeof LOCK_AFTER)[number];
+export const parseLockAfter = (raw: unknown): LockAfter => LOCK_AFTER.find((v) => v === raw) ?? "hour";
+const AWAY_MS = { minute: 60_000, hour: 3_600_000 };
+/** `hiddenAt`: when the unlocked app was last left, `null` when it was not. A clock that went backwards locks too. */
+export function mustLock(after: LockAfter, hiddenAt: number | null, now: number): boolean {
+  if (after === "never") return false;
+  return hiddenAt === null || now < hiddenAt || now - hiddenAt >= AWAY_MS[after];
+}
 
 const pad = (n: number) => String(n).padStart(2, "0");
 export function stamp(ms: number): string {

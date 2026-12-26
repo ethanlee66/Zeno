@@ -2,6 +2,8 @@
 
 > **English summary:** Generalizes task session cards from "code-only" to free-form *task sessions* (research, review, writing, data tidy, code). M1: one prompt builder for every entry point (untrusted framing + hard rules everywhere), an acceptance checklist on every card, a per-session workspace with an `inputs/` → `deliverables/` + `DELIVERY.md` contract, harvest that archives deliverables, triage that drafts cards for any executable work (never bookings, appointments or errands), and the console rename. M2: checks of non-code deliverables (the zero-context review against the checklist was removed on 2026-12-15 — sessions self-check and Zeno only runs deterministic checks, see §3.6), bounded rework, and owner feedback written back as *pending* memory proposals. Code tasks keep the existing coding loop unchanged. The document below is in Chinese.
 
+> **部分内容已被 [zeno-dispatcher.md](zeno-dispatcher.md) 取代（2026-12-26）**：审批卡片与起草入口、自动起草（§2.7、§17）、任务组（§13–§14）、全自动（§15）已删除；活改由问 Zeno 派给待办会话或子话题。会话目录、交付约定、附件、回收与默认模型仍然有效。下文保留为历史设计。
+>
 > 状态：已拍板（2026-12-11，见 §0.3 与 §7），按 M1 → M2 实施。M1 后端已实现（偏差见 §8）；M2 后端已实现（2026-12-11，偏差见 §9），控制台界面待接入。M5 回收已实现（2026-12-11，后端 + 控制台，偏差见 §10.6）。附件采集（§11）已实现邮件 + 飞书 + 卡片 / 控制台接入（2026-12-11，偏差见 §11.7）；微信部分留给私有构建。 M4 拆分与汇总已实现（2026-12-11，后端 + 控制台，偏差见 §13.3）。全自动模式（§15）已实现（2026-12-11，后端 + 控制台，偏差见 §15.3）。
 > 依据：主人 2026-12-11 的三项拍板（§0.3）；现有实现 `proposals.rs`、`runners/`、`verify/`、`artifacts.rs`、`chat_attachments.rs`、`evolution/`、`evidence.rs`；设计参考 [coding-loop.md](coding-loop.md)、[memory-system.md](memory-system.md)。
 > 本文件不含凭据或个人数据；示例均为占位。

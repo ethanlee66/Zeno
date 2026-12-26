@@ -79,27 +79,27 @@ v1 不做：iOS、网页远程访问、局域网明文直连、SSH、多台电�
 
 | 权限 | 开放的接口 |
 |---|---|
-| `read` | `GET` overview、domains、settings/locale、settings/appearance（控制台的主题色，手机跟随）、proposals、session/status、session/events、session/stream、task_groups、todos/artifacts、todos/attachments、deliverables 下载、message/context、chat/sessions、chat/session、chat/main、chat/main/history、chat/active、chat/engines、chat/queue、chat/permission/pending（等待授权的工具调用与剩余时间）、chat/attachments/<会话>/<编号>（下载附件）、sessions/queue（待办会话的排队消息）、proposals/<域>/<编号>/design（方案全文）；`POST` chat/attach；`GET` remote/events、remote/me |
-| `operate` | todos/add、todos/update、todos/toggle；chat/ask、chat/steer、chat/cancel、chat/queue 系列、chat/attachments/<会话>（上传附件）；session/followup、session/stop、sessions/send、sessions/queue/remove、sessions/queue/resume |
-| `approve` | session/approve、session/reject、task_groups/approve、task_groups/reject、chat/permission/decide、proposals/<域>/<编号>/design/approve、design/revise |
+| `read` | `GET` overview、domains、settings/locale、settings/appearance（控制台的主题色，手机跟随）、proposals、session/events、session/stream、todos/artifacts、todos/attachments、deliverables 下载、message/context、outbox、html_view、chat/sessions、chat/session、chat/main、chat/main/history、chat/active、chat/engines、chat/queue、chat/spawns、chat/child（子话题与派发记录）、chat/permission/pending（等待授权的工具调用与剩余时间）、chat/attachments/<会话>/<编号>（下载附件）、sessions/queue（待办会话或子话题的排队消息）、proposals/<域>/<编号>/design（方案全文）；`POST` chat/attach；`GET` remote/events、remote/me |
+| `operate` | todos/add、todos/update、todos/toggle、outbox/update；chat/ask、chat/steer、chat/cancel、chat/queue 系列、chat/attachments/<会话>（上传附件）；chat/dispatch/stop、chat/dispatch/retry、chat/children/seen、chat/children/hide、chat/children/rename；session/stop、sessions/send、sessions/queue/remove、sessions/queue/resume |
+| `approve` | chat/permission/decide、proposals/<域>/<编号>/design/approve、design/revise |
 
-明确不开放（测试逐条断言）：`/mcp`、所有设置与密钥写入、数据源与插件安装、日志与设置导出、`files/open`、`files/pick-dir`、`files/raw`、`session/open`、`chat/permission/request`、`chat/spawn`、`daemons/restart`、设备与配对管理、`/api/hooks/*`。
+明确不开放（测试逐条断言）：`/mcp`、所有设置与密钥写入、数据源与插件安装、日志与设置导出、`files/open`、`files/pick-dir`、`files/raw`、`session/open`、`chat/permission/request`、`chat/dispatch`、`daemons/restart`、设备与配对管理、`/api/hooks/*`。
 
-**`operate` 不是低风险权限。** 在待办里发消息（`sessions/send`）会直接启动会话，主人也可以在对话里要求立刻启动任务，全自动模式的工作区也可能因对话启动任务，所以能对话就可能触发执行。界面必须如实说明，不能写成“仅聊天，安全”。真正的只读设备只给 `read`。对话里的工具审批档位只读电脑端配置，远程请求改不了。
+**`operate` 不是低风险权限。** 在待办里发消息（`sessions/send`）会直接启动会话，主人在对话里说一句，Zeno 就会派活，所以能对话就可能触发执行。界面必须如实说明，不能写成“仅聊天，安全”。真正的只读设备只给 `read`。对话里的工具审批档位只读电脑端配置，远程请求改不了。
 
 附件路径只接受会话编号和存储时生成的文件编号，任何百分号编码都按不存在处理；方案路径里的域和编号同样如此。上传最大 25 MB，远程端口给 120 秒（控制台仍是 60 秒）。
 
 默认配对给全部三项权限。远程请求沿用现有域隔离与审批流程，不新增绕过路径。
 
-**远程批准必须带内容校验值**：任务要带 `expected_hash`，任务组要带 `expected_hashes`，同意方案要带读取方案时得到的 `plan_hash`（字段名同为 `expected_hash`），缺少返回 `400`，内容已变返回 `409 hash_mismatch`。控制台上这个值可以省略；手机上不行，因为卡片可能在展示之后被改过，必须保证批准的就是看到的那一版。
+**批准方案必须带内容校验值**：`expected_hash` 填读取方案时得到的 `plan_hash`，缺少返回 `400`，内容已变返回 `409 hash_mismatch`。控制台与手机相同，保证批准的就是看到的那一版。
 
-**远程批准不能夹带修改**：请求只接受卡片编号、校验值、确认标记，以及 `open_app`、`move_todo_to_active` 两个选项。提示词、目录、执行器、`owner_text` 等一律返回 `400`，否则校验值就没有意义，`owner_text` 还可能放行 `git push`。要改任务请在电脑上改。
+**远程批准不能夹带修改**：请求里只能有对象编号、校验值和确认标记，提示词、目录、执行器、`owner_text` 等一律返回 `400`。
 
-给客户端的约定：任务组要带齐每张卡片的校验值，缺的卡片不会启动；收到 `resolved` 时按 `ref_id` 撤下通知，不按类型匹配。
+收到 `resolved` 时，客户端按 `ref_id` 撤下通知，不按类型匹配。
 
-**远程消息不能指定本机文件和目录**：控制台发 sessions/send 和 session/followup 时可以附上任意路径的文件、换仓库或目录。手机上只接受文字、模型选择，以及用 `{session, id}` 引用的对话附件（`inputs`、`extra_inputs`）；带 `path`、`repo`、`workspace_kind`、`use_worktree`、`base_ref`、`branch` 或其他字段一律返回 `400 remote_send_fields`。
+**远程消息不能指定本机文件和目录**：控制台发 sessions/send 时可以附上任意路径的文件、换仓库或目录。手机上只接受文字、模型选择，以及用 `{session, id}` 引用的对话附件（`inputs`、`extra_inputs`）；带 `path`、`repo`、`workspace_kind`、`use_worktree`、`base_ref`、`branch` 或其他字段一律返回 `400 remote_send_fields`。
 
-**消息只发一次**：手机在 chat/ask、chat/steer、chat/queue、sessions/send、session/followup、todos/add 上带请求头 `X-Zeno-Send-Id`（8–64 位字母、数字、`_`、`-`，格式不对返回 `400 invalid_send_id`）。断线后用同一编号重试，如果上一次已经交出去，返回 `409 already_sent`，不会再发一遍。
+**消息只发一次**：手机在 chat/ask、chat/steer、chat/queue、sessions/send、todos/add 上带请求头 `X-Zeno-Send-Id`（8–64 位字母、数字、`_`、`-`，格式不对返回 `400 invalid_send_id`）。断线后用同一编号重试，如果上一次已经交出去，返回 `409 already_sent`，不会再发一遍。
 
 - 消息被拒绝时编号会放开，可以用同一编号重试；`chat/ask` 在流里返回的“未开始”错误（没有 `id:` 行，例如 `session_busy`）、`200` 里的 `ok: false` 也算被拒绝。
 - 编号从收到完整请求起就占用。启动会话最长约 2 分钟，期间重试立即返回 `409 already_sent`，不等结果；之后启动仍可能失败，所以客户端收到后要刷新状态，确认会话确实在运行。
@@ -114,10 +114,10 @@ v1 不做：iOS、网页远程访问、局域网明文直连、SSH、多台电�
 - 在飞书开关判断**之前**写入本地事件文件 `state/remote/events.json`。未启用远程访问时不写。
 - 每条记录含递增 `seq`、类型、域、对象编号、时间。**不写标题、摘要或消息原文**，App 收到后再凭权限拉取详情。
 - 多进程写入用现有文件锁分配 `seq`，每次整份原子替换，保留最近 1000 条。提醒很少，不需要追加写。
-- 事件类型：`session_proposal`、`session_finished`、`task_group_done`、`auto_waiting`、`reminder_due`，以及新增的 `chat_permission`（对话等待工具授权，目前飞书推送没有覆盖）。
+- 事件类型：`session_finished`、`reminder_due`，以及新增的 `chat_permission`（对话等待工具授权，目前飞书推送没有覆盖）。
 - `chat_reply`：手机用 chat/ask 发起的回复已结束（完成或出错），`ref_id` 与 `session_id` 都是会话编号。手机中途断开也会写；主人自己停止的、从排队消息开始的不写。它不会被 `resolved` 撤下。
 - 已处理的审批再写一条 `resolved`，手机据此撤下过期通知。
-- 与现有飞书推送的范围一致：主人自己在对话里起草的卡片不推送，只出现在待处理列表里。
+- 任务卡片与任务组的事件随 [zeno-dispatcher.md](zeno-dispatcher.md) 删除；旧记录里的类型由手机忽略。
 
 `GET /api/remote/events?after=<游标>` 用 SSE 返回：
 
@@ -147,9 +147,9 @@ v1 不做：iOS、网页远程访问、局域网明文直连、SSH、多台电�
 - 等待指纹时就开始读取数据，解锁后直接显示；重新打开对话或任务先显示上次的内容再更新。这些内容**只在内存里，不写入磁盘**，解除配对时清空。
 - 折叠屏：窄窗口单栏，宽窗口左列表右详情。按窗口宽度而非机型判断，折叠和展开时保留当前页面与未发送的草稿。
 - 宽窗口里，“问 Zeno”、任务对话和待办详情的右上角有铺满按钮。对话与待办各记各的选择，存在手机上；对话在宽度变化（含折叠）后停在原来读的那一段。
-- 通知正文只显示“有任务待批准”这类固定文案，不带内容；锁屏同样如此。
-- 通知上不放“批准”按钮，必须打开详情看清目标目录和任务说明再批准。
-- 打开 App 与每次批准都要求指纹或锁屏密码。
+- 通知正文只显示固定文案，不带内容；锁屏同样如此。
+- 通知上不放“批准”按钮，必须打开看过方案再批准。
+- 每次批准都要求指纹或锁屏密码。打开 App 默认只在离开满 1 小时后要求；连接页可以改为 1 分钟或从不，更改时要验证。离开的时间存在手机上，应用被系统关闭后重开也按它计算；手机时间往回调则重新要求。
 
 **指纹只防拿到已解锁手机的人，不是服务端安全边界**：v1 后端不校验指纹结果。若以后需要更强保证，改为用 Keystore 中绑定指纹的密钥对每次批准签名。
 

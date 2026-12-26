@@ -13,7 +13,7 @@ use std::{
     collections::BTreeMap,
     convert::Infallible,
     io,
-    path::{Component, PathBuf},
+    path::PathBuf,
     pin::Pin,
     sync::{Arc, Mutex},
     task::{Context as TaskContext, Poll},
@@ -24,6 +24,8 @@ use zeno::{api::Api, chat_runlog::{Frame, Subscriber}, context::Context, hooks, 
 
 #[path = "zeno-server/hooks_listener.rs"]
 mod hooks_listener;
+#[path = "zeno-server/http_opt.rs"]
+mod http_opt;
 #[path = "zeno-server/remote.rs"]
 mod remote_listener;
 
@@ -51,19 +53,10 @@ fn sse_frame(event: &str, id: Option<u64>, data: &Value) -> String {
     }
 }
 
-fn file_stamp(path: &std::path::Path) -> Option<(u64, std::time::SystemTime)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.len(), meta.modified().ok()?))
-}
-
 struct StreamPollTick {
     snap: zeno::runners::SessionSnapshot,
     events: Vec<zeno::runners::events::SessionEvent>,
     turn_count: u32,
-    next_offset: u64,
-    msg_stamp: Option<(u64, std::time::SystemTime)>,
-    messages: Vec<zeno::runners::SessionMessage>,
-    progress_acc: zeno::runners::events::ProgressAccumulator,
 }
 
 async fn stream_session_events(
@@ -73,48 +66,20 @@ async fn stream_session_events(
     tx: mpsc::UnboundedSender<Result<String, Infallible>>,
 ) {
     let mut last_seq = initial_after_seq;
-    let mut events_offset: u64 = 0;
-    let mut last_events_stamp: Option<(u64, std::time::SystemTime)> = None;
-    let mut last_meta_stamp: Option<(u64, std::time::SystemTime)> = None;
-    let mut last_messages_stamp: Option<(u64, std::time::SystemTime)> = None;
-    let mut cached_messages: Vec<zeno::runners::SessionMessage> = Vec::new();
-    let mut progress_acc = zeno::runners::events::ProgressAccumulator::default();
+    let mut tail = zeno::runners::events::SessionTail::default();
     let mut last_snap_sig = String::new();
     let mut idle_ticks: u32 = 0;
     let mut ticks_since_liveness: u32 = 0;
     let poll_interval = if target.managed { Duration::from_millis(250) } else { Duration::from_secs(3) };
     let ping_every: u32 = if target.managed { 60 } else { 5 };
-    let events_file = zeno::runners::events::events_path(&root, &target.session_id);
-    let meta_file = zeno::runners::managed_cli::session_dir(&root, &target.session_id).join("meta.json");
-    let messages_file = zeno::runners::managed_cli::messages_path(&root, &target.session_id);
 
     loop {
         if tx.is_closed() { break; }
 
-        // Fast stat-only gate for managed CLI sessions: when events.jsonl, meta.json, and messages.jsonl
-        // are all unchanged since the previous tick, skip file reads and JSON parsing (re-check PID liveness every ~5s).
-        if target.managed && !last_snap_sig.is_empty() {
-            let ev_st = file_stamp(&events_file);
-            let mt_st = file_stamp(&meta_file);
-            let msg_st = file_stamp(&messages_file);
-            ticks_since_liveness += 1;
-            if ev_st == last_events_stamp
-                && mt_st == last_meta_stamp
-                && msg_st == last_messages_stamp
-                && ticks_since_liveness < 20
-            {
-                idle_ticks += 1;
-                if idle_ticks >= ping_every {
-                    idle_ticks = 0;
-                    if tx.send(Ok(": ping\n\n".into())).is_err() { return; }
-                }
-                tokio::time::sleep(poll_interval).await;
-                continue;
-            }
-            ticks_since_liveness = 0;
-        }
-
-        let (r, dom, pid, sid, rid, managed, after, cur_offset, prev_msg_stamp, prev_msgs, mut acc) = (
+        // A managed session is read only when its `rev` moved since the last read; PID liveness is checked again every ~5s.
+        ticks_since_liveness += 1;
+        let force = !target.managed || last_snap_sig.is_empty() || ticks_since_liveness >= 20;
+        let (r, dom, pid, sid, rid, managed, after) = (
             root.clone(),
             target.domain.clone(),
             target.id.clone(),
@@ -122,83 +87,29 @@ async fn stream_session_events(
             target.runner_id.clone(),
             target.managed,
             last_seq,
-            events_offset,
-            last_messages_stamp,
-            cached_messages,
-            progress_acc,
         );
-        let polled = tokio::task::spawn_blocking(move || -> std::result::Result<StreamPollTick, String> {
-            if managed {
-                let msg_path = zeno::runners::managed_cli::messages_path(&r, &sid);
-                let ev_path = zeno::runners::events::events_path(&r, &sid);
-                let ev_len = std::fs::metadata(&ev_path).map(|m| m.len()).unwrap_or(0);
-                let start_offset = if cur_offset > ev_len {
-                    acc.reset();
-                    0
-                } else {
-                    cur_offset
-                };
-                let (new_events, next_offset) = zeno::runners::events::read_events_from_offset(&r, &sid, start_offset, 0, 0);
-                acc.ingest(&new_events);
-                let mut outbound_events: Vec<_> = new_events.into_iter().filter(|e| e.seq > after).collect();
-                if outbound_events.len() > 500 {
-                    outbound_events = outbound_events.split_off(outbound_events.len() - 500);
+        let polled = tokio::task::spawn_blocking(move || -> std::result::Result<(zeno::runners::events::SessionTail, Option<StreamPollTick>), String> {
+            if !force && !tail.changed(&r, &sid) { return Ok((tail, None)); }
+            let tick = if managed {
+                let read = tail.read(&r, &sid)?;
+                let mut events: Vec<_> = read.events.into_iter().filter(|e| e.seq > after).collect();
+                if events.len() > 500 {
+                    events = events.split_off(events.len() - 500);
                 }
-                let meta = zeno::runners::managed_cli::poll_meta_only(&r, &sid)?;
-                let turn_count = meta.turn_count.max(1);
-                let progress = acc.snapshot(&meta);
-                let cur_msg_stamp = file_stamp(&msg_path);
-                let msgs = if cur_msg_stamp != prev_msg_stamp || (prev_msgs.is_empty() && cur_msg_stamp.is_some()) {
-                    zeno::runners::managed_cli::read_messages(&r, &sid, 200)
-                } else {
-                    prev_msgs
-                };
-                let resolved_wt = meta.effective_worktree_path();
-                let snap = zeno::runners::SessionSnapshot {
-                    state: meta.state,
-                    started_at: Some(meta.started_at),
-                    updated_at: Some(meta.updated_at),
-                    messages: msgs.clone(),
-                    link: None,
-                    provider: meta.provider,
-                    model: meta.model,
-                    branch: meta.branch,
-                    worktree_path: resolved_wt,
-                    error: meta.error,
-                    progress: Some(progress),
-                };
-                if !zeno::runners::is_active(&snap) {
-                    zeno::proposals::harvest_stream_completion(&r, &dom, &pid, &snap);
-                }
-                Ok(StreamPollTick {
-                    snap,
-                    events: outbound_events,
-                    turn_count,
-                    next_offset,
-                    msg_stamp: cur_msg_stamp,
-                    messages: msgs,
-                    progress_acc: acc,
-                })
+                StreamPollTick { snap: read.snapshot, events, turn_count: read.turn_count }
             } else {
                 let r_opt = (!rid.trim().is_empty()).then_some(rid.as_str());
                 let snap = zeno::runners::poll_status(&r, r_opt, &sid, 200, 15.0)?;
-                if !zeno::runners::is_active(&snap) {
-                    zeno::proposals::harvest_stream_completion(&r, &dom, &pid, &snap);
-                }
-                let tc = (snap.messages.iter().filter(|m| m.role == "user").count() as u32).max(1);
-                Ok(StreamPollTick {
-                    snap,
-                    events: vec![],
-                    turn_count: tc,
-                    next_offset: cur_offset,
-                    msg_stamp: None,
-                    messages: vec![],
-                    progress_acc: acc,
-                })
+                let turn_count = (snap.messages.iter().filter(|m| m.role == "user").count() as u32).max(1);
+                StreamPollTick { snap, events: vec![], turn_count }
+            };
+            if !zeno::runners::is_active(&tick.snap) {
+                zeno::proposals::harvest_stream_completion(&r, &dom, &pid, &tick.snap);
             }
+            Ok((tail, Some(tick)))
         }).await;
 
-        let Ok(Ok(tick)) = polled else {
+        let Ok(Ok((next_tail, tick))) = polled else {
             let msg: String = match polled {
                 Ok(Err(e)) => e,
                 _ => "读取会话详情失败".into(),
@@ -207,15 +118,17 @@ async fn stream_session_events(
             break;
         };
 
-        let StreamPollTick { snap, events, turn_count, next_offset, msg_stamp, messages: next_msgs, progress_acc: next_acc } = tick;
-        events_offset = next_offset;
-        last_messages_stamp = msg_stamp;
-        cached_messages = next_msgs;
-        progress_acc = next_acc;
-        if target.managed {
-            last_events_stamp = file_stamp(&events_file);
-            last_meta_stamp = file_stamp(&meta_file);
-        }
+        tail = next_tail;
+        let Some(StreamPollTick { snap, events, turn_count }) = tick else {
+            idle_ticks += 1;
+            if idle_ticks >= ping_every {
+                idle_ticks = 0;
+                if tx.send(Ok(": ping\n\n".into())).is_err() { return; }
+            }
+            tokio::time::sleep(poll_interval).await;
+            continue;
+        };
+        ticks_since_liveness = 0;
 
         let mut sent_any = false;
         for ev in events {
@@ -273,7 +186,7 @@ async fn stream_session_events(
 }
 
 #[derive(Clone)]
-struct App { web: PathBuf, port: u16, context: Arc<Mutex<Context>>, api: Api, permits: Arc<Semaphore>, chat_permits: Arc<Semaphore> }
+struct App { web: PathBuf, port: u16, context: Arc<Mutex<Context>>, api: Api, permits: Arc<Semaphore>, chat_permits: Arc<Semaphore>, http_opt: http_opt::HttpOpt }
 
 const CHAT_PERMIT_WAIT: Duration = Duration::from_secs(5);
 const HOOKS_BODY_TIMEOUT_SECS: u64 = 3;
@@ -386,40 +299,6 @@ fn reject_forwarded(headers: &HeaderMap) -> Result<(), Response> {
     Ok(())
 }
 
-async fn static_file(app: &App, path: &str) -> Response {
-    let Ok(path) = percent_encoding::percent_decode_str(path).decode_utf8() else { return error(400, "invalid path encoding"); };
-    let rel = match path.trim_start_matches('/') { "" => "index.html", r => r };
-    if PathBuf::from(rel).components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
-        return error(403, "forbidden");
-    }
-    let Ok(base) = tokio::fs::canonicalize(&app.web).await else {
-        return error(503, "web/dist not built yet. Run: cd web && pnpm install && pnpm build");
-    };
-    let candidate = base.join(rel);
-    let target = match tokio::fs::canonicalize(&candidate).await {
-        Ok(t) if !t.starts_with(&base) => return error(403, "forbidden"),
-        Ok(t) if t.is_file() => t,
-        _ => {
-            let ext = candidate.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-            if rel.starts_with("assets/") || ["js", "mjs", "css", "map", "json", "png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "woff", "woff2", "ttf"].contains(&ext.as_str()) {
-                return json_response(404, json!({"ok": false, "code": "not_found", "error": format!("asset not found: /{rel}")}));
-            }
-            match tokio::fs::canonicalize(base.join("index.html")).await {
-                Ok(idx) if idx.starts_with(&base) => idx,
-                Ok(_) => return error(403, "forbidden"),
-                Err(_) => return error(503, "web index unavailable"),
-            }
-        }
-    };
-    let Ok(bytes) = tokio::fs::read(&target).await else { return error(503, "asset unavailable"); };
-    let mime = mime_guess::from_path(&target).first_or_octet_stream();
-    let ct = if mime.type_() == "text" { format!("{mime}; charset=utf-8") } else { mime.to_string() };
-    let mut r = Response::builder().header(header::CONTENT_TYPE, ct);
-    if target.file_name().is_some_and(|n| n == "index.html") { r = r.header(header::CACHE_CONTROL, "no-cache"); }
-    else if rel.starts_with("assets/") { r = r.header(header::CACHE_CONTROL, "public, max-age=31536000, immutable"); }
-    r.body(Body::from(bytes)).unwrap()
-}
-
 fn is_hook_path(path: &str) -> bool { path.starts_with("/api/hooks/") && path != "/api/hooks/secret" }
 
 async fn dispatch_inbound_hook(root: PathBuf, hook_id: String, request: Request, timeout_secs: u64, check_host: Option<String>, expose_err: bool) -> Response {
@@ -445,12 +324,14 @@ fn post_content_type_error(path: &str, ct: &str) -> Option<Response> {
 async fn route(app: &App, request: Request) -> Response {
     if let Err(r) = reject_forwarded(request.headers()).and_then(|()| guard(request.headers(), app.port)) { return r; }
     let path = request.uri().path();
-    let exempt = path == "/api/chat/cancel" || path == "/api/wechat/routing/suggest/cancel" || path == "/api/chat/steer" || path == "/api/chat/attach" || path.starts_with("/api/chat/permission/") || path == "/api/chat/spawn" || path == "/api/proposals/session/stream";
+    let want_gzip = http_opt::accepts_gzip(request.headers());
+    let exempt = path == "/api/chat/cancel" || path == "/api/wechat/routing/suggest/cancel" || path == "/api/chat/steer" || path == "/api/chat/attach" || path.starts_with("/api/chat/permission/") || path == "/api/chat/dispatch" || path == "/api/proposals/session/stream";
     let _permit = if exempt { None } else {
         let Ok(p) = app.permits.clone().try_acquire_owned() else { return error(503, "server busy"); };
         Some(p)
     };
-    dispatch(app, request).await
+    let resp = dispatch(app, request).await;
+    http_opt::maybe_gzip(resp, want_gzip).await
 }
 
 /// The API itself, shared by the console port and the remote listener: each checks the caller before it gets here.
@@ -555,7 +436,8 @@ async fn dispatch(app: &App, request: Request) -> Response {
                     _ => error(404, "deliverable not found"),
                 };
             }
-            if !path.starts_with("/api/") { return static_file(app, path).await; }
+            if let Some(part) = zeno::overview::Part::of_path(path) { return http_opt::serve_overview(app, request.headers(), part).await; }
+            if !path.starts_with("/api/") { return http_opt::static_file(app, path, request.headers()).await; }
         }
         _ => return error(501, "unsupported method"),
     }
@@ -580,7 +462,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
     if native_post && path == "/api/todos/attachments/upload" {
         let params: Vec<_> = form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
         let first = |k| params.iter().find(|(p, v)| p == k && !v.is_empty()).map(|(_, v)| v.clone()).unwrap_or_default();
-        let (domain, todo_id, name) = (first("domain"), first("todo_id"), first("name"));
+        let (domain, todo_id, session, name) = (first("domain"), first("todo_id"), first("proposal_id"), first("name"));
         let bytes = match timeout(Duration::from_secs(CHAT_UPLOAD_BODY_TIMEOUT_SECS), to_bytes(request.into_body(), CHAT_UPLOAD_BODY_LIMIT)).await {
             Ok(Ok(b)) => b,
             Ok(Err(_)) => return invalid_attachment(413, &zeno::i18n::t(&app.api.root, "err.attachment_too_large", &[])),
@@ -596,7 +478,7 @@ async fn dispatch(app: &App, request: Request) -> Response {
             let Some(dom) = store.lookup(trimmed_dom)? else {
                 return Err(format!("unknown domain: {trimmed_dom}"));
             };
-            let meta = zeno::attachments::store_upload(&root, &dom, &todo_id, &name, &bytes)?;
+            let meta = zeno::attachments::store_upload(&root, &dom, if todo_id.is_empty() { &session } else { &todo_id }, &name, &bytes)?;
             let r = zeno::task_session::InputRef::source_attachment(&meta.source_id, &meta.sha256);
             let mut resolved = zeno::task_session::resolve_inputs(&root, &dom, &[r])?;
             resolved.pop().ok_or_else(|| "无法解析上传附件".into())
@@ -681,8 +563,10 @@ async fn dispatch(app: &App, request: Request) -> Response {
         let (path, query) = (path.to_string(), form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).into_owned().collect::<Vec<_>>());
         let body = if native_get { json!({}) } else { match read_json_obj(request, 2_000_000, true).await { Ok(v) => v, Err(r) => return r } };
         let mut api = app.api.clone();
-        return run_blocking(move || if native_get { api.get(&path, &query) } else if native_put { api.put(&path, &body) } else { api.post(&path, &body) },
+        let resp = run_blocking(move || if native_get { api.get(&path, &query) } else if native_put { api.put(&path, &body) } else { api.post(&path, &body) },
             "native API operation failed; check state before retrying", true).await;
+        if !native_get { app.http_opt.invalidate_overview(); }
+        return resp;
     }
     error(404, "not found")
 }
@@ -733,6 +617,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("zeno-server: data root {} (source: {}), code dir {}", root.display(), if args.demo { "demo" } else { root_source }, zeno::runtime::code_dir().display());
     zeno::root_init::refresh_managed_files(&root);
     zeno::mcp::binding::clear_stale_run_binding(&root);
+    // First: the settings steps look for todo ids in conversations. Without them the rest of Zeno still works.
+    if let Err(e) = zeno::session_store::open_at_start(&root) { zeno::events::eprint("error", &format!("conversations are not available: {e}")); }
     match zeno::settings_migration::run(&root) {
         Ok(plan) => {
             for line in &plan.log { println!("settings migration: {line}"); }
@@ -740,19 +626,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(e) => zeno::events::eprint("error", &format!("settings migration skipped: {e}")),
     }
+    zeno::runners::resident::enable();
     zeno::runners::model_cache::warm(&root);
+    if !args.demo { zeno::runners::resident::warm(&root); }
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     let port = listener.local_addr()?.port();
     zeno::chat::set_permission_url(format!("http://127.0.0.1:{port}/api/chat/permission/request"));
-    zeno::chat_spawns::set_spawn_url(format!("http://127.0.0.1:{port}/api/chat/spawn"));
+    zeno::dispatch::turns::set_url(format!("http://127.0.0.1:{port}/api/chat/dispatch"));
     let held = zeno::chat_queue::pause_all_on_startup(&root);
     if held > 0 { println!("Ask Zeno queue: {held} session queue(s) paused after restart"); }
-    // Chat sub-agents: harvest finished ones and run their follow-up turns (index rebuilt from the cards on disk).
+    // Dispatched work: repair after a restart, start what waits, harvest what ended and report it.
     zeno::chat_followup::start_watcher(root.clone());
     let app = App {
         api: Api::new(&root), context: Arc::new(Mutex::new(Context::new(&root))),
         web, port,
         permits: Arc::new(Semaphore::new(64)), chat_permits: zeno::chat::chat_permits(),
+        http_opt: http_opt::HttpOpt::default(),
     };
     println!("Zeno Console (Rust) listening on http://{}:{port}", args.host);
     match hooks::listener_port(&root) {
@@ -771,7 +660,7 @@ mod tests {
     use super::{*, hooks_listener::*};
     use zeno::util::s;
     fn test_app(root: &std::path::Path) -> App {
-        App { api: Api::new(root), context: Arc::new(Mutex::new(Context::new(root))), web: root.join("web/dist"), port: 3721, permits: Arc::new(Semaphore::new(4)), chat_permits: Arc::new(Semaphore::new(1)) }
+        App { api: Api::new(root), context: Arc::new(Mutex::new(Context::new(root))), web: root.join("web/dist"), port: 3721, permits: Arc::new(Semaphore::new(4)), chat_permits: Arc::new(Semaphore::new(1)), http_opt: http_opt::HttpOpt::default() }
     }
     fn req(m: Method, path: &str, host: &str, headers: &[(&str, &str)], body: &'static str) -> Request {
         let mut b = Request::builder().method(m).uri(path).header(header::HOST, host);
@@ -1070,8 +959,8 @@ mod tests {
         assert!(active["ok"] == true && active["run"].is_null(), "{active}");
         let queue = body_json(route(&app, req(Method::GET, "/api/chat/queue?session_id=s_none01", "127.0.0.1:3721", &[], "")).await).await;
         assert_eq!(queue, json!({"ok": true, "queue": {"items": [], "paused": false}}));
-        let bad = body_json(route(&app, req(Method::POST, "/api/chat/handoff_session", "127.0.0.1:3721", &json_ct, r#"{"session_id":"s_none01","domain":"all"}"#)).await).await;
-        assert_eq!(bad["code"], "domain_required");
+        let bad = body_json(route(&app, req(Method::POST, "/api/chat/handoff_session", "127.0.0.1:3721", &json_ct, r#"{"session_id":"s_none01"}"#)).await).await;
+        assert_eq!(bad["code"], "no_active_run");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

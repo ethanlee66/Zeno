@@ -9,7 +9,7 @@ use std::{
 fn dispatch(
     root: &Path,
     ctx: &TurnCtx,
-    spawn: Option<&chat_spawns::SpawnGuard>,
+    spawn: Option<&turns::TurnGuard>,
     st: &mut TurnState,
     emit: &mut dyn FnMut(&str, Value),
     tc: fast::ToolCall,
@@ -26,39 +26,20 @@ fn dispatch(
         None,
         None,
     );
-    let out = if tc.name == "propose_task_session" {
-        match create_and_emit_proposal(root, ctx, st, &tc.arguments, emit) {
-            Ok(prop) => {
-                let msg = match prop.status.as_str() {
-                    "executed" => prompts::text(ctx.loc, "chat.session.executed"),
-                    "failed" => prompts::text(ctx.loc, "chat.session.failed"),
-                    _ => prompts::text(ctx.loc, "chat.session.pending"),
-                };
-                json!({"ok": true, "proposal_id": prop.id, "domain": prop.domain, "status": prop.status, "repo_name": prop.payload.repo_name, "repo_path": prop.payload.repo_path, "use_worktree": prop.payload.use_worktree, "branch": prop.payload.branch, "message": msg})
-            }
-            Err(e) => json!({"ok": false, "error": e}),
-        }
-    } else if tc.name == SPAWN_TOOL {
-        // In process, same server-side path as the MCP tool; the frame goes into this run's log.
-        match spawn {
-            Some(g) => {
-                let out = chat_spawns::spawn(root, &g.nonce, &tc.arguments);
-                if let Some(f) = out.frame {
-                    emit("spawn", f);
-                }
-                out.result
-            }
-            None => {
-                json!({"ok": false, "proposal_id": null, "state": "refused", "reason": crate::i18n::t(root, "spawn.refused.unknown_run", &[])})
-            }
-        }
-    } else if tc.name == "propose_task_group" {
-        match create_and_emit_group(root, ctx, st, &tc.arguments, emit) {
-            Ok(v) => {
-                json!({"ok": true, "group_id": v["group"]["id"], "domain": v["group"]["domain"], "status": v["group"]["status"], "children": v["children"].as_array().map_or(0, Vec::len), "review": !v["review"].is_null(), "message": prompts::text(ctx.loc, "chat.group.pending")})
-            }
-            Err(e) => json!({"ok": false, "error": e}),
-        }
+    let out = if tc.name == dispatch_tools::DISPATCH {
+        // In process, same path as the MCP tool; the frames go into this run's log.
+        let items = tc.arguments["items"].as_array().cloned().unwrap_or_default();
+        let nonce = spawn.map_or("", |g| g.nonce.as_str());
+        dispatch_tools::answer(crate::dispatch::dispatch(root, nonce, &items).map(|done| {
+            done.into_iter()
+                .map(|o| {
+                    if let Some(f) = o.frame {
+                        emit("spawn", f);
+                    }
+                    o.result
+                })
+                .collect()
+        }))
     } else {
         execute_chat_tool(root, &ctx.domain, &ctx.session_id, &tc.name, &tc.arguments)
     };
@@ -83,11 +64,8 @@ fn dispatch(
     json!({"ok":ok,"text":serde_json::to_string(&out).unwrap_or_else(|_| "{}".into())})
 }
 
-/// Card tools whose repeat with identical arguments returns the first receipt instead of drafting twice.
-const RECEIPT_TOOLS: &[&str] = &["propose_task_session", "propose_task_group", SPAWN_TOOL];
-
-/// Sentence-level hold gate for streamed text: sentences are released at their boundary, except one claiming a card,
-/// which (with everything after it) waits for the turn's end, when the claim can be checked against the receipts.
+/// Sentence-level hold gate for streamed text: sentences are released at their boundary, except one saying that work
+/// was sent off, which (with everything after it) waits for the turn's end, when it can be checked.
 #[derive(Default)]
 struct ClaimGate {
     open: String,
@@ -108,7 +86,7 @@ impl ClaimGate {
         {
             let rest = self.open.split_off(i + c.len_utf8());
             let sentence = std::mem::replace(&mut self.open, rest);
-            let claim = receipts::claims_card(&sentence);
+            let claim = receipts::claims_dispatch(&sentence);
             if claim || !self.held.is_empty() {
                 self.held.push((sentence, claim));
             } else {
@@ -118,12 +96,12 @@ impl ClaimGate {
         out
     }
     fn claimed(&self) -> bool {
-        self.held.iter().any(|(_, c)| *c) || receipts::claims_card(&self.open)
+        self.held.iter().any(|(_, c)| *c) || receipts::claims_dispatch(&self.open)
     }
     /// Everything still held, minus unverified claims.
     fn finish(&mut self, keep_claims: bool) -> String {
         let tail = std::mem::take(&mut self.open);
-        let claim = receipts::claims_card(&tail);
+        let claim = receipts::claims_dispatch(&tail);
         self.held.push((tail, claim));
         self.held
             .drain(..)
@@ -154,8 +132,9 @@ fn release(
     }
 }
 
-fn verified(st: &TurnState) -> bool {
-    !st.proposals_created.is_empty() || !st.groups_created.is_empty()
+/// The turn really sent work off, so its reply may say so. A report turn talks about what earlier turns sent.
+fn verified(ctx: &TurnCtx, spawn: Option<&turns::TurnGuard>) -> bool {
+    ctx.followup.is_some() || spawn.is_some_and(|g| !turns::frames(&g.nonce).is_empty())
 }
 
 /// A run that stops early keeps what was streamed: with text, the error is stored with it, like a failed CLI run.
@@ -163,9 +142,10 @@ fn fail(
     st: &mut TurnState,
     emit: &mut dyn FnMut(&str, Value),
     gate: &mut ClaimGate,
+    keep_claims: bool,
     msg: String,
 ) -> std::result::Result<(), TurnError> {
-    let out = gate.finish(verified(st));
+    let out = gate.finish(keep_claims);
     release(st, emit, gate, &out);
     if st.final_text.trim().is_empty() {
         Err(TurnError::msg(msg))
@@ -257,7 +237,7 @@ fn pi_endpoint(provider: &str, base: &str) -> (&'static str, String) {
 pub(super) fn run(
     root: &Path,
     ctx: &TurnCtx,
-    spawn: Option<&chat_spawns::SpawnGuard>,
+    spawn: Option<&turns::TurnGuard>,
     st: &mut TurnState,
     emit: &mut dyn FnMut(&str, Value),
 ) -> std::result::Result<(), TurnError> {
@@ -273,7 +253,7 @@ pub(super) fn run(
 
     let mut tools = chat_tools(ctx.loc);
     if spawn.is_some() {
-        tools.push(spawn_tool(ctx.loc));
+        tools.push(tool_def(dispatch_tools::dispatch_tool(ctx.loc)));
     }
     let window = history_window_indexed(
         ctx.loc,
@@ -283,7 +263,7 @@ pub(super) fn run(
         HISTORY_MSG_MAX_CHARS,
     );
     let earlier_docs = window_documents(root, ctx, &window);
-    // Plain text, like the other engines: card facts ride in `history_content`'s receipts line.
+    // Plain text, like the other engines: what was sent off rides in `history_content`'s receipts line.
     let history: Vec<_> = window
         .into_iter()
         .map(|(_, role, text)| json!({"role": role, "text": text}))
@@ -320,7 +300,7 @@ pub(super) fn run(
     let mut gate = ClaimGate::default();
     let generic = || prompts::text(ctx.loc, "chat.pi.error").to_string();
     if worker.send(json!({"api":api,"provider":cfg.provider,"model":st.model_used,"base":base,"key":key,"timeout":timeout.as_millis(),"system":system,"history":history,"prompt":prompt,"images":images,"tools":tools})).is_err() {
-        return fail(st, emit, &mut gate, generic());
+        return fail(st, emit, &mut gate, verified(ctx, spawn), generic());
     }
     let mut turn = 0;
     let mut corrected = false;
@@ -334,22 +314,22 @@ pub(super) fn run(
     let mut streamed = false;
     loop {
         if stop() {
-            let out = gate.finish(verified(st));
+            let out = gate.finish(verified(ctx, spawn));
             release(st, emit, &mut gate, &out);
             st.cancelled = true;
             return Ok(());
         }
         if Instant::now() > deadline {
-            return fail(st, emit, &mut gate, generic());
+            return fail(st, emit, &mut gate, verified(ctx, spawn), generic());
         }
         let frame = match worker.rx.recv_timeout(Duration::from_millis(80)) {
             Ok(frame) => frame,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(_) => return fail(st, emit, &mut gate, generic()),
+            Err(_) => return fail(st, emit, &mut gate, verified(ctx, spawn), generic()),
         };
         deadline = Instant::now() + idle;
         if stop() {
-            let out = gate.finish(verified(st));
+            let out = gate.finish(verified(ctx, spawn));
             release(st, emit, &mut gate, &out);
             st.cancelled = true;
             return Ok(());
@@ -372,7 +352,8 @@ pub(super) fn run(
                 };
                 calls += 1;
                 let signature = json!([tc.name, tc.arguments]).to_string();
-                let receipt = RECEIPT_TOOLS.contains(&tc.name.as_str());
+                // The same call again gets the first answer: the work must not be sent twice.
+                let receipt = tc.name == dispatch_tools::DISPATCH;
                 let reply = if turn >= MAX_TOOL_TURNS {
                     json!({"ok":false,"text":"Tool denied: the tool budget for this turn is used up. Answer from the results above."})
                 } else if calls > 32
@@ -392,7 +373,7 @@ pub(super) fn run(
                     result
                 };
                 if worker.send(reply).is_err() {
-                    return fail(st, emit, &mut gate, generic());
+                    return fail(st, emit, &mut gate, verified(ctx, spawn), generic());
                 }
                 deadline = Instant::now() + idle;
             }
@@ -426,7 +407,7 @@ pub(super) fn run(
                         .as_str()
                         .or(frame["status"].as_str())
                         .unwrap_or("");
-                    return fail(st, emit, &mut gate, failure_text(ctx.loc, raw, &key));
+                    return fail(st, emit, &mut gate, verified(ctx, spawn), failure_text(ctx.loc, raw, &key));
                 }
                 if !streamed {
                     let text = s(&frame["text"]);
@@ -436,12 +417,8 @@ pub(super) fn run(
                 }
                 let more = frame["tools"].as_u64().unwrap_or(0) > 0 && turn < MAX_TOOL_TURNS;
                 let unverified = !more
-                    && !verified(st)
-                    && gate.claimed()
-                    && !spawn.is_some_and(|g| {
-                        !chat_spawns::spawned_frames(&g.nonce).is_empty()
-                            && !receipts::claims_approval(&turn_text)
-                    });
+                    && !verified(ctx, spawn)
+                    && gate.claimed();
                 let out = gate.finish(!unverified);
                 release(st, emit, &mut gate, &out);
                 let final_turn_text = std::mem::take(&mut turn_text);
@@ -487,15 +464,15 @@ pub(super) fn run(
                     .send(json!({"end":false,"messages":messages}))
                     .is_err()
                 {
-                    return fail(st, emit, &mut gate, generic());
+                    return fail(st, emit, &mut gate, verified(ctx, spawn), generic());
                 }
                 deadline = Instant::now() + idle;
             }
             Some("error") => {
                 let msg = failure_text(ctx.loc, frame["message"].as_str().unwrap_or(""), &key);
-                return fail(st, emit, &mut gate, msg);
+                return fail(st, emit, &mut gate, verified(ctx, spawn), msg);
             }
-            _ => return fail(st, emit, &mut gate, generic()),
+            _ => return fail(st, emit, &mut gate, verified(ctx, spawn), generic()),
         }
     }
 }
@@ -588,16 +565,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn claim_gate_holds_card_claims_until_the_turn_ends() {
+    fn claim_gate_holds_dispatch_claims_until_the_turn_ends() {
         let mut gate = ClaimGate::default();
-        assert_eq!(gate.push("先看待办。卡片已创"), "先看待办。");
-        assert_eq!(gate.push("建好了。请批准\n后面"), "");
+        assert_eq!(gate.push("先看待办。两件都已派"), "先看待办。");
+        assert_eq!(gate.push("出了。请稍等\n后面"), "");
         assert!(gate.claimed());
         // Only the claim is dropped; what followed it is released in order.
-        assert_eq!(gate.finish(false), "请批准\n后面");
+        assert_eq!(gate.finish(false), "请稍等\n后面");
         assert_eq!(gate.push("没有问题；"), "没有问题；");
-        gate.push("卡片已生成。尾");
-        assert_eq!(gate.finish(true), "卡片已生成。尾");
+        gate.push("子话题已启动。尾");
+        assert_eq!(gate.finish(true), "子话题已启动。尾");
         assert!(!gate.claimed());
     }
 

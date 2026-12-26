@@ -2,6 +2,8 @@
 
 > **English summary:** Lets the Ask Zeno chat agent start task sessions directly as *sub-agents*: a new tool `zeno_spawn_agent` creates a task-session card and queues it to start at once (no owner approval), several may run in parallel, the reply shows them inline with live status, and when all sub-agents of a turn finish the server runs an automatic follow-up turn in the same chat so the agent checks and summarizes the results. Approval cards stay for work the owner wants to review first. External writes stay draft-only; spawning is limited to runners the owner allows. The document below is in Chinese.
 
+> **已被 [zeno-dispatcher.md](zeno-dispatcher.md) 取代（2026-12-26）**：`zeno_spawn_agent`、每条消息最多 5 个的上限和「保留卡片」已删除，改为 `zeno_dispatch`、子话题与派发记录；自动汇报通道沿用，批次成员改为派发记录。下文保留为历史设计。
+>
 > 状态：**M1–M4 已实现**（2026-12-14，分支 `feat/chat-subagents`）。实现与设计的出入见 §9（M3 见 §9.1）。
 > 依据：主人 2026-12-14 的三项拍板（§0.2）；现有实现 `proposals.rs`、`auto_mode.rs`、`runners/`、`task_groups.rs`、`chat.rs`、`chat_queue.rs`、`chat_runlog.rs`、`chat_permissions.rs`、`mcp/`；参考 [task-sessions.md](task-sessions.md)、[coding-runners.md](coding-runners.md)。
 

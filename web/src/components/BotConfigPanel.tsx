@@ -17,7 +17,7 @@ type BotPanelTab = "feishu" | "hooks";
 
 const PUSH_GROUPS = [
   { title: "groupScheduled", items: ["due_soon_15m"] },
-  { title: "groupEvents", items: ["session_proposal", "session_finished", "evolution_proposal", "inbound_hook"] },
+  { title: "groupEvents", items: ["session_finished", "evolution_proposal", "inbound_hook"] },
 ] as const;
 
 const ALL_PUSH_EVENT_IDS: string[] = PUSH_GROUPS.flatMap((g) => [...g.items]);

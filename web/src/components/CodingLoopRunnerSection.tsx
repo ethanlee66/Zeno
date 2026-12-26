@@ -58,7 +58,7 @@ const valueOf = (key: ModelKey, s: RunnerModelSelection): TypeModelValue => {
 
 export const incompleteModel = (v: TypeModelValue) => v !== null && v !== "runner_default" && (!v.provider.trim() || !v.model.trim());
 
-/** Settings → 任务会话 → 任务执行器 (`config/runtime.json → task_runner`): choose built-in CLI runner or external plugin. */
+/** Settings → 执行器 → 任务执行器 (`config/runtime.json → task_runner`): choose built-in CLI runner or external plugin. */
 export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
   onToast: ToastFn; onSaved: () => void; onDirtyChange?: (dirty: boolean) => void;
 }) {
@@ -116,7 +116,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
       if (!byId.has(id)) {
         out.push({
           id, label: cfg.label || name, active: active === id, available: true, builtin: false,
-          capabilities: { id, label: cfg.label || name, manages_worktree: false, supports_followup: false, supports_design_mode: false, supports_model_catalog: false, supports_open_external: false },
+          capabilities: { id, label: cfg.label || name, manages_worktree: false, supports_followup: false, supports_model_catalog: false, supports_open_external: false },
         });
       }
     }
@@ -380,7 +380,7 @@ export function TaskRunnerSection({ onToast, onSaved, onDirtyChange }: {
 const runnerLabelOf = (rm: RunnerModelsResponse, id: string) =>
   rm.runners?.find((r) => r.id === id)?.label ?? (id === rm.runner_id ? rm.capabilities?.label : undefined) ?? id;
 
-/** Settings → 任务会话 → <runner> 默认模型 (design task-sessions.md §16). */
+/** Settings → 执行器 → <runner> 默认模型 (design task-sessions.md §16). */
 export function ModelsSection({ runnerModels, loadError, draft, saved, suggestion, onChange, onApplySuggestion, onDismissSuggestion }: {
   runnerModels: RunnerModelsResponse | null; loadError: string; draft: TaskModelsConfig; saved: TaskModelsConfig;
   suggestion: CarryOverSuggestion | null; onChange: (p: Partial<TaskModelsConfig>) => void;

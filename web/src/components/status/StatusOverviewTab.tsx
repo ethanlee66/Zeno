@@ -5,7 +5,7 @@ import {
 import { restartDaemon } from "../../logsApi";
 import { useDomains } from "../../domains";
 import { tr, useT } from "../../i18n";
-import type { DaemonInfo, DomainId, MailAccountStatus, OverviewResponse } from "../../types";
+import type { DaemonInfo, DomainId, MailAccountStatus, OverviewStatus } from "../../types";
 import { errMsg, formatShortTime } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { StatusDot } from "../FormBits";
@@ -48,7 +48,7 @@ function mailDisplayName(raw: string, fallbackId: string): string {
 }
 
 export interface StatusOverviewTabProps {
-  data: OverviewResponse;
+  data: OverviewStatus;
   triaging: boolean;
   catchupRunning: boolean;
   cmdOutput: CmdOutput | null;
@@ -84,20 +84,19 @@ export function StatusOverviewTab({
   const disabledStreams = useMemo(() => streams.filter((s) => !s.enabled), [streams]);
 
   const mailAccounts = useMemo(() => {
-    const chDomains = data.channels?.domains ?? {};
+    const accounts = data.mail_accounts ?? {};
     const out: Array<{ domainId: DomainId; accountId: string; status: MailAccountStatus }> = [];
     const orderedIds = [
-      ...domains.list.map((d) => d.id).filter((id) => Boolean(chDomains[id]?.mail)),
-      ...Object.keys(chDomains).filter((id) => Boolean(chDomains[id]?.mail) && !domains.list.some((d) => d.id === id)),
+      ...domains.list.map((d) => d.id).filter((id) => Boolean(accounts[id])),
+      ...Object.keys(accounts).filter((id) => !domains.list.some((d) => d.id === id)),
     ];
     for (const domainId of orderedIds) {
-      const mailMap = chDomains[domainId]?.mail ?? {};
-      for (const [accountId, st] of Object.entries(mailMap)) {
+      for (const [accountId, st] of Object.entries(accounts[domainId])) {
         if (st && typeof st === "object") out.push({ domainId, accountId, status: st });
       }
     }
     return out;
-  }, [data.channels?.domains, domains.list]);
+  }, [data.mail_accounts, domains.list]);
 
   const healthyMailCount = useMemo(
     () => mailAccounts.filter((m) => mailStatusMeta(m.status).healthy).length,

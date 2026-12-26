@@ -59,11 +59,11 @@ bash scripts/uninstall_launchd.sh
 - 运行失败后依次等 3、10、30 分钟再试，消息会保留。
 - 只在 `triage_prescreen.active_hours` 时段内运行；不设每日次数上限。
 
-飞书和企业微信事件流只负责接收，不会自行启动 AI。以上设置都在 `config/events.json`；`triage_prescreen.enabled: false` 可关闭新消息分拣。想马上运行，用托盘菜单的「立即分拣新消息」（`--mode prescreen`）。
+飞书和企业微信事件流只负责接收，不会自行启动 AI。以上设置都在 `config/events.json`；`triage_prescreen.enabled: false` 可关闭新消息分拣。想马上运行，用托盘菜单的「更多 → 立即同步并分拣」。
 
 ## 通用说明
 
 - 数据目录默认就是仓库本身，可用 `ZENO_ROOT` 指向别处，实现代码与数据分离。
 - 两种方式的日志都在 `state/launchd-*.log`（沿用旧文件名）。
-- 重启服务用托盘菜单或控制台「设置 → 运行状态」。
+- 重启服务用控制台「设置 → 运行状态」。
 - 不调用 AI 预览路由：`backend/target/release/zeno-event-router --mode prescreen --dry-run`。

@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { DesktopAction } from "../main/attention";
 import type { DesktopTheme } from "../main/theme";
 import type { UpdateState } from "../main/updater";
 
-export type DesktopAction = "open-settings" | "open-updates";
 export type WindowControlAction = "minimize" | "maximize" | "close";
 export type { DesktopTheme };
 export interface DesktopThemeResult { ok: boolean; theme: DesktopTheme; isDark: boolean }
@@ -45,7 +45,14 @@ contextBridge.exposeInMainWorld("zenoDesktop", {
   checkForUpdates: (): Promise<UpdateState> => ipcRenderer.invoke("zeno:update-check"),
   downloadUpdate: (): Promise<UpdateState> => ipcRenderer.invoke("zeno:update-download"),
   installUpdate: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke("zeno:update-install"),
-  onAction: (cb: (action: DesktopAction) => void): (() => void) => subscribe("zeno:action", cb),
+  /** Also hands over what was asked for before the console was there. */
+  onAction: (cb: (action: DesktopAction) => void): (() => void) => {
+    const off = subscribe("zeno:action", cb);
+    void ipcRenderer.invoke("zeno:take-action").then((action: DesktopAction | null) => { if (action) cb(action); });
+    return off;
+  },
+  /** Finished turns moved back to the to-dos, so the tray does not count them. */
+  setDismissedTurns: (turns: Record<string, string>): Promise<void> => ipcRenderer.invoke("zeno:set-dismissed-turns", turns),
   onFullscreenChange: (cb: (isFullScreen: boolean) => void): (() => void) => subscribe("zeno:fullscreen", cb),
   onUpdateState: (cb: (state: UpdateState) => void): (() => void) => subscribe("zeno:update-state", cb),
 });

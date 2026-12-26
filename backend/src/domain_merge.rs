@@ -11,7 +11,7 @@
 use crate::{
     config::{Domains, Isolation},
     i18n::Locale,
-    memory, rules, sources::{self, Connection},
+    memory, rules, sessions::Scope, sources::{self, Connection},
     todos,
     util::{self, Lock, s},
 };
@@ -19,9 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{collections::{BTreeSet, HashSet}, fs, path::{Path, PathBuf}};
 
-/// Per-domain state directories (`state/<dir>/<domain>/…`) moved to the target. `sessions/todos` holds per-todo
-/// session records written by the task runner (`state/sessions/todos/<domain>/<todo_id>.json`).
-pub const STATE_DIRS: [&str; 9] = ["proposals", "verifications", "artifacts", "outbox", "attachments", "task_groups", "task_lessons", "deliverables", "sessions/todos"];
+mod sessions;
+
+/// Per-domain state directories (`state/<dir>/<domain>/…`) moved to the target.
+pub const STATE_DIRS: [&str; 8] = ["proposals", "verifications", "artifacts", "outbox", "attachments", "task_groups", "task_lessons", "deliverables"];
 /// Values of these keys (at any depth) that name the source are rewritten in state records and moved snapshots
 /// (`scope`: memory proposal drafts; `todo_domain`: task groups).
 const DOMAIN_KEYS: [&str; 5] = ["domain", "workspace", "default_domain", "scope", "todo_domain"];
@@ -458,7 +459,7 @@ fn build_ctx(root: &Path, args: &MergeArgs, locale: Locale, probe: bool) -> MRes
         }).collect(),
     };
     if !probe { plan_sources(root, &mut ctx, &old, &new, locale, &mut refusals)?; }
-    (ctx.card_dirs, ctx.legacy_scratch) = card_dirs(root, &ctx);
+    (ctx.card_dirs, ctx.legacy_scratch) = card_dirs(root, &ctx)?;
     Ok((ctx, refusals))
 }
 
@@ -554,7 +555,7 @@ fn ws_from_dirs(root: &Path, id: &str) -> Vec<PathBuf> {
 /// This root's card directories under the shared `session-workspaces/<from>/`: every `from` card's id, plus any
 /// directory this root's `from` records (cards, verifications, deliveries, runner sessions, chats, merge hints) point
 /// into. Also the cards pointing at the legacy scratch dir itself.
-fn card_dirs(root: &Path, ctx: &Ctx) -> (Vec<String>, Vec<String>) {
+fn card_dirs(root: &Path, ctx: &Ctx) -> util::Result<(Vec<String>, Vec<String>)> {
     let bases = ws_from_dirs(root, &ctx.from);
     let is_from = |raw: &str| !raw.trim().is_empty() && ctx.spellings.contains(&norm(raw));
     let (mut dirs, mut legacy): (BTreeSet<String>, BTreeSet<String>) = (BTreeSet::new(), BTreeSet::new());
@@ -572,14 +573,7 @@ fn card_dirs(root: &Path, ctx: &Ctx) -> (Vec<String>, Vec<String>) {
     let mut deliveries = vec![];
     files_under(&root.join("state/deliverables").join(&ctx.from), &mut deliveries);
     for p in deliveries.iter().filter(|p| ext(p) == "json") { docs.push((util::read_json(p), None)); }
-    for e in fs::read_dir(root.join("state/runner_sessions")).into_iter().flatten().flatten() {
-        let v = util::read_json(&e.path().join("meta.json"));
-        if is_from(&s(&v["domain"])) { docs.push((v, None)); }
-    }
-    for p in json_files(&root.join("state/chat_sessions")) {
-        let v = util::read_json(&p);
-        if is_from(&s(&v["domain"])) { docs.push((v, None)); }
-    }
+    docs.extend(sessions::records(root, &is_from)?.into_iter().map(|v| (v, None)));
     docs.push((util::read_json(&root.join("state/merge_hints.json")), None));
     for (v, card) in &docs {
         let mut list = vec![];
@@ -596,7 +590,7 @@ fn card_dirs(root: &Path, ctx: &Ctx) -> (Vec<String>, Vec<String>) {
             }
         }
     }
-    (dirs.into_iter().collect(), legacy.into_iter().collect())
+    Ok((dirs.into_iter().collect(), legacy.into_iter().collect()))
 }
 
 fn in_flight(root: &Path, ctx: &Ctx, locale: Locale, hold: bool) -> MResult<Vec<Lock>> {
@@ -608,10 +602,8 @@ fn in_flight(root: &Path, ctx: &Ctx, locale: Locale, hold: bool) -> MResult<Vec<
         Some(l) => if hold { held.push(l) },
         None => busy.push(t("数据源同步正在进行（sync.lock）".into(), "a source sync is running (sync.lock)".into())),
     }
-    for p in json_files(&root.join("state/chat_sessions")) {
-        let v = util::read_json(&p);
-        if !is_from(&s(&v["domain"])) { continue; }
-        let sid = p.file_stem().unwrap().to_string_lossy().into_owned();
+    let (chats, running) = sessions::in_use(root, &is_from)?;
+    for sid in chats {
         match Lock::wait(&root.join("state/locks").join(format!("chat-{sid}.lock")), 0.0).map_err(MergeError::from)? {
             Some(l) => if hold { held.push(l) },
             None => busy.push(t(format!("对话 {sid} 正在运行"), format!("chat session {sid} is running"))),
@@ -624,41 +616,18 @@ fn in_flight(root: &Path, ctx: &Ctx, locale: Locale, hold: bool) -> MResult<Vec<
     }
     for p in json_files(&root.join("state/sessions/queues")) {
         let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
-        let dom = stem.strip_prefix("todo__").and_then(|r| r.split_once("__")).map(|(d, _)| d.to_string()).unwrap_or_default();
-        if is_from(&dom) && util::read_json(&p)["items"].as_array().is_some_and(|a| !a.is_empty()) {
+        if Scope::split_stem(&stem).is_some_and(|(_, d, _)| is_from(d)) && util::read_json(&p)["items"].as_array().is_some_and(|a| !a.is_empty()) {
             busy.push(t(format!("待办会话 {stem} 还有排队轮次"), format!("todo session {stem} has queued turns")));
         }
     }
-    for e in fs::read_dir(root.join("state/runner_sessions")).into_iter().flatten().flatten() {
-        let meta = util::read_json(&e.path().join("meta.json"));
-        if meta["state"] == "running" && is_from(&s(&meta["domain"])) {
-            busy.push(t(format!("任务会话 {} 正在运行", e.file_name().to_string_lossy()), format!("task session {} is running", e.file_name().to_string_lossy())));
-        }
-    }
+    for id in running { busy.push(t(format!("任务会话 {id} 正在运行"), format!("task session {id} is running"))); }
     for p in json_files(&root.join("state/proposals").join(&ctx.from)) {
         let v = util::read_json(&p);
         if v["status"] == "executing" || v["receipt"]["session_status"] == "running" {
             busy.push(t(format!("任务卡 {} 的会话正在执行", s(&v["id"])), format!("the session of card {} is executing", s(&v["id"]))));
         }
     }
-    // Task groups being approved or settled (`state/locks/task-group-<store domain>-<gid>.lock`): `from`'s own, and any
-    // other group with a card or the linked todo in `from` (cross-workspace groups live under `all/`).
-    for e in fs::read_dir(root.join("state/task_groups")).into_iter().flatten().flatten() {
-        let store = e.file_name().to_string_lossy().into_owned();
-        for p in json_files(&e.path()) {
-            let g = util::read_json(&p);
-            let mine = store == ctx.from || is_from(&s(&g["todo_domain"])) || g["card_domains"].as_object().is_some_and(|m| m.values().any(|d| is_from(&s(d))));
-            if !mine { continue; }
-            let gid = p.file_stem().unwrap().to_string_lossy().into_owned();
-            match Lock::wait(&root.join("state/locks").join(format!("task-group-{store}-{gid}.lock")), 0.0).map_err(MergeError::from)? {
-                Some(l) => if hold { held.push(l) },
-                None => busy.push(t(format!("任务组 {gid} 正在批准或汇总"), format!("task group {gid} is being approved or summarized"))),
-            }
-        }
-    }
-    if util::read_json(&root.join("state/auto_queue.json"))["entries"].as_array().into_iter().flatten().any(|e| is_from(&s(&e["domain"]))) {
-        busy.push(t("全自动队列里还有该工作区的任务卡".into(), "the full-auto queue still holds cards of this workspace".into()));
-    }
+    if crate::dispatch::store::unsent(root, is_from)? { busy.push(t("还有派往该工作区的任务在排队".into(), "work dispatched to this workspace is still waiting".into())); }
     if !busy.is_empty() {
         let mut e = MergeError::new("busy", t(format!("「{}」还有进行中的工作，请等它们结束（或停止）后再合并", ctx.from), format!("'{}' still has work in flight; wait for it (or stop it) and retry", ctx.from)));
         e.reasons = busy;
@@ -762,6 +731,8 @@ fn unknown_stores(run: &Run) -> Vec<String> {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             let rel = rel_of(run.root, &p);
+            // The conversation database (with its -wal / -shm) is read by `sessions`.
+            if rel.starts_with(crate::session_store::DB_FILE) { continue; }
             if ["state/backups", "state/archived-snapshots", "state/locks", "state/search.db", "state/views"].iter().any(|x| rel == *x || rel.starts_with(&format!("{x}/"))) { continue; }
             let is_dir = util::real_dir(&p);
             if !is_dir && ((rel.starts_with("state/") && (rel.ends_with(".jsonl") || rel.ends_with(".log"))) || (rel.starts_with("inbox/wechat/") && rel != "inbox/wechat/buckets.json")) { continue; }
@@ -1160,18 +1131,7 @@ fn step_events(run: &mut Run) -> util::Result<()> {
     let Some(mut doc) = run.read_json("config/events.json")? else { return Ok(()) };
     let mut notes = vec![];
     let mut changed = false;
-    if let Some(map) = doc.pointer_mut("/coding_loop/auto_mode/domains").and_then(Value::as_object_mut) {
-        let keys: Vec<String> = map.keys().filter(|k| run.is_from(k)).cloned().collect();
-        for k in keys {
-            let was_auto = map.shift_remove(&k).is_some_and(|v| v == "auto");
-            changed = true;
-            let into_auto = map.get(&run.ctx.into).is_some_and(|v| v == "auto");
-            if was_auto && !into_auto {
-                notes.push(run.t(format!("「{}」原为全自动，「{}」是手动：迁入的待办以后按手动处理", run.ctx.from, run.ctx.into), format!("'{}' was full-auto but '{}' is manual: moved todos are manual from now on", run.ctx.from, run.ctx.into)));
-            }
-        }
-    }
-    for (ptr, what) in [("/coding_loop", "coding_loop"), ("/coding_loop/general", "coding_loop.general"), ("/auto_session_proposals", "auto_session_proposals")] {
+    for (ptr, what) in [("/coding_loop", "coding_loop"), ("/coding_loop/general", "coding_loop.general")] {
         let Some(sec) = doc.pointer_mut(ptr) else { continue };
         let mut inc = sec["domains"].take();
         if drop_from_include(run, &mut inc, &mut notes, &format!("{what}.domains")) { changed = true; }
@@ -1504,8 +1464,8 @@ fn step_state_dirs(run: &mut Run) -> util::Result<()> {
         if util::real_dir(&src) {
             let mut conflicts = vec![];
             move_merge(&src, &dst, false, &mut conflicts)?;
-            // Fixed-name entries every domain has (indexes, OS junk, locks) merge by rule; only records collide.
-            let (fixed, records): (Vec<_>, Vec<_>) = conflicts.into_iter().partition(|(a, b)| fixed_rule(dir, a, b).is_some());
+            // OS junk, lock files and identical files are dropped from the source; only records collide.
+            let (fixed, records): (Vec<_>, Vec<_>) = conflicts.into_iter().partition(|(a, b)| same_or_junk(a, b));
             if !records.is_empty() && !run.tolerant {
                 let names: Vec<String> = records.iter().take(3).map(|(a, _)| rel_of(run.root, a)).collect();
                 let r = run.t(format!("state/{dir} 中有同名记录：{}", names.join("、")), format!("state/{dir} holds records with the same names: {}", names.join(", ")));
@@ -1516,17 +1476,14 @@ fn step_state_dirs(run: &mut Run) -> util::Result<()> {
             files_under(&src, &mut files);
             run.touch(format!("state/{dir}/{from}"));
             for (_, b) in &fixed { run.touch(rel_of(run.root, b)); }
-            let s = run.t(format!("state/{dir}/{from} 的 {} 个文件移到 state/{dir}/{into}（{} 个固定名文件按规则合并）", files.len(), fixed.len()),
-                format!("move {} file(s) of state/{dir}/{from} to state/{dir}/{into} ({} fixed-name file(s) merged by rule)", files.len(), fixed.len()));
+            let s = run.t(format!("state/{dir}/{from} 的 {} 个文件移到 state/{dir}/{into}（{} 个重复或系统文件不移动）", files.len(), fixed.len()),
+                format!("move {} file(s) of state/{dir}/{from} to state/{dir}/{into} ({} duplicate or system file(s) not moved)", files.len(), fixed.len()));
             run.act("state_dirs", s, vec![format!("state/{dir}/{from}")]);
             if run.live {
                 let mut conflicts = vec![];
                 move_merge(&src, &dst, true, &mut conflicts)?;
                 for (a, b) in conflicts {
-                    match fixed_rule(dir, &a, &b) {
-                        Some(rule) => merge_fixed(rule, &a, &b)?,
-                        None => { archive_path(run, &a)?; }
-                    }
+                    if same_or_junk(&a, &b) { fs::remove_file(&a).map_err(|e| format!("remove {}: {e}", a.display()))?; } else { archive_path(run, &a)?; }
                 }
                 if util::real_dir(&src) { let _ = fs::remove_dir_all(&src); }
             }
@@ -1538,31 +1495,12 @@ fn step_state_dirs(run: &mut Run) -> util::Result<()> {
     Ok(())
 }
 
-/// How a same-named non-record entry of a per-domain state directory merges (directories always merge recursively in
-/// [`move_merge`]; only file pairs get here).
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Fixed {
-    /// `proposals/<dom>/auto_seen.idx` (`{todo_ids, source_ids}` dedup tombstones): union of both lists, target first,
-    /// capped like the writer (`proposals::AUTO_SEEN_CAP`, newest kept).
-    SeenUnion,
-    /// `proposals/<dom>/auto_guard.idx` (`{date}` = runaway-guard notice sent that day): the later date wins.
-    NewestDate,
-    /// OS junk (`.DS_Store`, `Thumbs.db`, `._*`), lock files, and byte-identical files: the target's stays, the
-    /// source's is dropped (backed up).
-    DropSource,
-}
-
-fn fixed_rule(dir: &str, src: &Path, dst: &Path) -> Option<Fixed> {
-    let name = src.file_name()?.to_string_lossy();
-    if !src.is_file() || !dst.is_file() { return None; }
-    // The same file on both sides (e.g. one message's attachment saved in both domains): nothing to merge.
-    if fs::metadata(src).ok()?.len() == fs::metadata(dst).ok()?.len() && fs::read(src).ok() == fs::read(dst).ok() { return Some(Fixed::DropSource); }
-    match (dir, name.as_ref()) {
-        ("proposals", "auto_seen.idx") => Some(Fixed::SeenUnion),
-        ("proposals", "auto_guard.idx") => Some(Fixed::NewestDate),
-        (_, n) if os_junk_or_lock(n) => Some(Fixed::DropSource),
-        _ => None,
-    }
+/// Same-named files with nothing to merge: OS junk, lock files, or the same bytes on both sides (e.g. one message's
+/// attachment saved in both domains). The target's stays, the source's is dropped (backed up).
+fn same_or_junk(src: &Path, dst: &Path) -> bool {
+    let len = |p: &Path| fs::metadata(p).ok().map(|m| m.len());
+    src.is_file() && dst.is_file()
+        && (os_junk_or_lock(&src.file_name().unwrap_or_default().to_string_lossy()) || (len(src).is_some() && len(src) == len(dst) && fs::read(src).ok() == fs::read(dst).ok()))
 }
 
 /// OS junk (`.DS_Store`, `Thumbs.db`, `._*`) and lock files: never data of their own.
@@ -1570,32 +1508,10 @@ fn os_junk_or_lock(name: &str) -> bool {
     matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || name.starts_with("._") || name.ends_with(".lock")
 }
 
-/// Files a [`references`] probe ignores: OS junk, locks, and the fixed-name bookkeeping every domain gets in a per-domain
-/// state directory (`proposals/<dom>/auto_seen.idx`, `auto_guard.idx`).
+/// Files a [`references`] probe ignores: OS junk and locks.
 fn bookkeeping(f: &Path) -> bool {
     let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    os_junk_or_lock(&name) || matches!(name.as_str(), "auto_seen.idx" | "auto_guard.idx")
-}
-
-fn merge_fixed(rule: Fixed, src: &Path, dst: &Path) -> util::Result<()> {
-    match rule {
-        Fixed::SeenUnion => {
-            let (a, b) = (util::read_json(dst), util::read_json(src));
-            let mut out = a.clone();
-            for k in ["todo_ids", "source_ids"] {
-                let mut list: Vec<Value> = a[k].as_array().cloned().unwrap_or_default();
-                for v in b[k].as_array().into_iter().flatten() { if !list.contains(v) { list.push(v.clone()); } }
-                out[k] = json!(util::retained_tail(list, crate::proposals::AUTO_SEEN_CAP));
-            }
-            util::write_json(dst, &out)?;
-        }
-        Fixed::NewestDate => {
-            let (a, b) = (util::read_json(dst), util::read_json(src));
-            if s(&b["date"]) > s(&a["date"]) { util::write_json(dst, &b)?; }
-        }
-        Fixed::DropSource => {}
-    }
-    fs::remove_file(src).map_err(|e| format!("remove {}: {e}", src.display()))
+    os_junk_or_lock(&name)
 }
 
 /// A card's content hash covers its domain and directory: re-derive it for moved cards whose hash was valid.
@@ -1654,9 +1570,9 @@ fn step_session_queues(run: &mut Run) -> util::Result<()> {
     let mut moves = vec![];
     for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some((dom, rest)) = name.strip_prefix("todo__").and_then(|r| r.split_once("__")) else { continue };
+        let Some((kind, dom, rest)) = Scope::split_stem(&name) else { continue };
         if !run.is_from(dom) { continue; }
-        moves.push((name.clone(), format!("todo__{}__{rest}", run.ctx.into)));
+        moves.push((name.clone(), format!("{kind}__{}__{rest}", run.ctx.into)));
     }
     if moves.is_empty() { return Ok(()); }
     for (a, b) in &moves {
@@ -1677,14 +1593,13 @@ fn step_session_queues(run: &mut Run) -> util::Result<()> {
     Ok(())
 }
 
-/// Top-level `state/*.json` stores plus per-record directories: `domain` values rewritten; maps keyed by domain
-/// (dream cursors, coalescing state) re-keyed.
+/// Top-level `state/*.json` stores, per-record directories and conversations ([`sessions`]): `domain` values rewritten;
+/// maps keyed by domain (dream cursors, coalescing state) re-keyed.
 fn step_state_records(run: &mut Run) -> util::Result<()> {
     let mut files: Vec<PathBuf> = json_files(&run.path("state"));
-    for d in ["state/chat_sessions", "state/chat_queue", "state/chat_pending", "state/memory", "state/evolution"] { files.extend(json_files(&run.path(d))); }
+    for d in ["state/chat_queue", "state/chat_pending", "state/memory", "state/evolution"] { files.extend(json_files(&run.path(d))); }
     // Task groups of every store domain (`all/` = cross-workspace; another workspace's group may link a todo of `from`).
     for e in fs::read_dir(run.path("state/task_groups")).into_iter().flatten().flatten() { files.extend(json_files(&e.path())); }
-    for e in fs::read_dir(run.path("state/runner_sessions")).into_iter().flatten().flatten() { files.push(e.path().join("meta.json")); }
     let keyed = ["state/memory/dream_cursor.json", "state/memory/habits_cursor.json", "state/memory/habits.json", "state/notes_export.json"];
     let keyed_ptr = [("state/brain_state.json", "/last_run_by_domain"), ("state/brain_state.json", "/last_event_id_by_domain")];
     let mut changed = vec![];
@@ -1703,8 +1618,9 @@ fn step_state_records(run: &mut Run) -> util::Result<()> {
         changed.push(rel);
         if run.live { util::write_json(f, &v)?; }
     }
+    changed.extend(sessions::rewrite(run)?);
     if !changed.is_empty() {
-        let s = run.t(format!("改写 {} 个状态文件中的工作区引用（对话、任务会话、队列、游标…）", changed.len()), format!("rewrite workspace references in {} state file(s) (chats, task sessions, queues, cursors…)", changed.len()));
+        let s = run.t(format!("改写 {} 处状态记录中的工作区引用（对话、任务会话、队列、游标…）", changed.len()), format!("rewrite workspace references in {} state record(s) (chats, task sessions, queues, cursors…)", changed.len()));
         run.act("state_records", s, changed);
     }
     Ok(())

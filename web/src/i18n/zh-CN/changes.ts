@@ -1,0 +1,32 @@
+// The code changes of a session, next to its conversation.
+const changes = {
+  session: "会话",
+  changes: "变更",
+  changed: (n: number) => `改了 ${n} 个文件`,
+  view: "查看变更",
+  placeholder: "看着改动直接说，比如「这里换个说法」或「合并」",
+  files: (n: number) => `${n} 个文件`,
+  against: (target: string) => `对比 ${target}`,
+  branchAgainst: (branch: string, target: string) => `${branch}，对比 ${target}`,
+  uncommitted: (n: number) => `${n} 个文件未提交`,
+  notListed: (n: number) => `还有 ${n} 个文件没有列出`,
+  inPlace: "直接在原仓库里改的，可能混有你自己的改动",
+  merged: (target: string | null) => (target ? `改动都已在 ${target} 里` : "改动都已合入"),
+  removed: "，工作树已清理",
+  noBase: "没法对比：找不到这条分支是从哪里分出来的",
+  gitFailed: "没法对比：git 读取失败",
+  status: { added: "新增", deleted: "删除", renamed: "改名" },
+  notShown: { binary: "图片或二进制", generated: "自动生成", large: "太大", link: "链接" },
+  loading: "正在读取改动",
+  unchanged: (n: number) => `未改动的 ${n} 行`,
+  noLines: "没有可显示的行",
+  diffFailed: (why: string) => (why ? `读取改动失败：${why}` : "读取改动失败"),
+  retry: "重试",
+  openWith: (app: string) => `用 ${app} 打开`,
+  showFolder: (app: string): string => (app === "Finder" ? "在访达中显示" : "打开文件夹"),
+  folderApp: (app: string) => (app === "Finder" ? "访达" : app),
+  chooseApp: "选择打开方式",
+  openFailed: "打开失败",
+};
+
+export default changes;

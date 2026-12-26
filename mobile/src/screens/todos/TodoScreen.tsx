@@ -2,10 +2,13 @@ import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from
 import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import native from "../../../modules/zeno-link/src/ZenoLink";
+import { loadOutbox } from "../../api";
 import { Bones } from "../../Bones";
 import { useNow } from "../../hooks";
 import { t } from "../../i18n";
 import { Icon, Spinner } from "../../Icons";
+import type { OutboxDraft } from "../../logic/drafts.ts";
+import type { Picked } from "../../logic/engine.ts";
 import { parseCard } from "../../logic/model.ts";
 import {
   findTodo,
@@ -16,15 +19,20 @@ import {
   phaseOf,
   todoKey,
   type Link as TaskLink,
+  type MergeHint,
   type Todo,
 } from "../../logic/todos.ts";
+import { stamp } from "../../logic/time.ts";
+import { moment } from "../../logic/todoTime.ts";
 import { routeKey, type Desk, type Route } from "../../nav";
 import { BAR, TopBar } from "../../Screen";
 import { SpreadButton } from "../../Spread";
 import { useTheme } from "../../theme";
-import { Dot, Link, Note, Press, Txt, styles } from "../../ui";
+import { Card, Dot, Link, Note, Press, Section, Txt, styles } from "../../ui";
 import { useTodoState } from "../../useTodos";
 import { Composer } from "../chat/Composer";
+import { DraftBox } from "../chat/DraftBox";
+import { ModelPicker } from "../chat/ModelPicker";
 import { ThreadPage } from "../chat/Thread";
 import { WorkspaceTag } from "../home/WorkspaceTag";
 import { DueText, PriorityMark, Rich, SnoozeText, taskState, useNoticeLine } from "./parts";
@@ -82,7 +90,17 @@ function Action({ icon, label, onPress, main }: {
   );
 }
 
-function Actions({ desk, todo, now, at }: { desk: Desk; todo: Todo; now: number; at: string }) {
+function Actions({
+  desk,
+  todo,
+  now,
+  at,
+}: {
+  desk: Desk;
+  todo: Todo;
+  now: number;
+  at: string;
+}) {
   const [asked, setAsked] = useState<Asked | null>(null);
   const flip = () => {
     native.haptic(isClosed(todo) ? "tick" : "success");
@@ -96,41 +114,60 @@ function Actions({ desk, todo, now, at }: { desk: Desk; todo: Todo; now: number;
     );
   }
   return (
-    <View style={local.actions}>
-      <Action icon="check" main label={todo.awaiting ? t.todos.completeConfirm : t.todos.complete} onPress={flip} />
-      <Action icon="calendar" label={t.todos.reschedule} onPress={() => setAsked({ what: "due", todo })} />
-      <Action icon="clock" label={t.todos.later} onPress={() => setAsked({ what: "snooze", todo })} />
+    <View style={local.actionsWrap}>
+      <View style={local.actions}>
+        <Action icon="check" main label={t.todos.complete} onPress={flip} />
+        <Action icon="calendar" label={t.todos.reschedule} onPress={() => setAsked({ what: "due", todo })} />
+        <Action icon="clock" label={t.todos.later} onPress={() => setAsked({ what: "snooze", todo })} />
+      </View>
       <WhenSheet asked={asked} todos={desk.todos} now={now} at={at} onClose={() => setAsked(null)} />
     </View>
   );
 }
 
-/** Zeno's task on this to-do; the conversation is on its own screen. */
-function TaskRow({ todo, link, onOpen }: { todo: Todo; link: TaskLink; onOpen: () => void }) {
+/** Zeno's task on this to-do; the conversation is on its own screen. `onMoveBack`: its result can be put aside. */
+function TaskRow({ todo, link, onOpen, onMoveBack }: {
+  todo: Todo;
+  link: TaskLink;
+  onOpen: () => void;
+  onMoveBack?: () => void;
+}) {
   const c = useTheme();
   const failed = hasFailed(link);
   return (
-    <Press onPress={onOpen}>
-      {(pressed) => (
-        <View
-          style={[
-            styles.line,
-            styles.card,
-            local.task,
-            { backgroundColor: pressed ? c.held : c.card, boxShadow: c.cardShadow },
-          ]}
-        >
-          {phaseOf(todo, link) === "running" ? <Spinner size={16} /> : <Dot color={failed ? c.danger : c.ai} />}
-          <Txt size="small" tone="inkMuted">
-            {t.todos.task}
-          </Txt>
-          <Txt size="small" medium tone={failed ? "danger" : "ink"} style={styles.shrink}>
-            {taskState(link)}
-          </Txt>
-          <Icon name="next" size={16} color={c.inkMuted} />
-        </View>
-      )}
-    </Press>
+    <Card>
+      <View style={local.task}>
+        <Press flat onPress={onOpen} style={styles.fill}>
+          {(pressed) => (
+            <View style={[styles.line, local.taskPart, pressed && { backgroundColor: c.held }]}>
+              {phaseOf(todo, link) === "running" ? <Spinner size={16} /> : <Dot color={failed ? c.danger : c.ai} />}
+              <Txt size="small" tone="inkMuted">
+                {t.todos.task}
+              </Txt>
+              <Txt size="small" medium lines={1} tone={failed ? "danger" : "ink"} style={styles.shrink}>
+                {taskState(link)}
+              </Txt>
+              <Icon name="next" size={16} color={c.inkMuted} />
+            </View>
+          )}
+        </Press>
+        {onMoveBack && (
+          <>
+            <View style={[local.taskSplit, { backgroundColor: c.line }]} />
+            <Press flat onPress={onMoveBack}>
+              {(pressed) => (
+                <View style={[styles.line, local.taskPart, pressed && { backgroundColor: c.held }]}>
+                  <Icon name="undo" size={16} color={c.inkSoft} />
+                  <Txt size="small" medium lines={1} tone="inkSoft">
+                    {t.todos.moveToTodos}
+                  </Txt>
+                </View>
+              )}
+            </Press>
+          </>
+        )}
+      </View>
+    </Card>
   );
 }
 
@@ -142,6 +179,11 @@ function Give({ desk, todo, onStarted }: { desk: Desk; todo: Todo; onStarted: (i
   const [text, setText] = useState(() => todos.unsent.get(key) ?? "");
   // How it ended, also when the screen was closed and opened again meanwhile.
   useEffect(() => setText(todos.unsent.get(key) ?? ""), [todos, key, start]);
+  const [picked, setPicked] = useState(() => todos.picked.get(key));
+  const pickModel = (next: Picked) => {
+    todos.picked.set(key, next);
+    setPicked(next);
+  };
   const type = (next: string) => {
     todos.unsent.set(key, next);
     setText(next);
@@ -171,11 +213,12 @@ function Give({ desk, todo, onStarted }: { desk: Desk; todo: Todo; onStarted: (i
       sending={sending}
       onSend={() => void send()}
       blocked={desk.canSend ? null : t.task.viewOnly}
+      model={<ModelPicker current={null} picked={picked} onPick={pickModel} disabled={sending} />}
     >
       {sending && (
         <View accessibilityLiveRegion="polite" style={[styles.line, styles.inset]}>
           <Spinner />
-          <Txt tone="inkSoft">{t.outcome.starting}</Txt>
+          <Txt tone="inkSoft">{t.common.starting}</Txt>
         </View>
       )}
       {start && (
@@ -186,6 +229,93 @@ function Give({ desk, todo, onStarted }: { desk: Desk; todo: Todo; onStarted: (i
         </Note>
       )}
     </Composer>
+  );
+}
+
+/** Local merge watch card: shows merged commits and offers a one-tap complete button without auto-closing. */
+function MergeHintCard({
+  hint,
+  canDone,
+  onDone,
+}: {
+  hint: MergeHint;
+  canDone: boolean;
+  onDone: () => void;
+}) {
+  const c = useTheme();
+  return (
+    <Card>
+      <View style={local.mergeCard}>
+        <View style={[styles.line, local.mergeHead]}>
+          <Icon name="check" size={16} color={c.live} />
+          <Txt size="small" medium tone="live" style={styles.shrink}>
+            {hint.allMerged ? t.todos.allMerged : t.todos.partlyMerged(hint.mergedCount, hint.totalCount)}
+          </Txt>
+          {hint.allMerged && canDone && <Link label={t.todos.complete} onPress={onDone} />}
+        </View>
+        {hint.commits.map((cm) => {
+          const at = moment(cm.mergedAt);
+          const via = [
+            t.todos.mergedInto(cm.target || hint.target),
+            at === null ? "" : stamp(at),
+            cm.squash ? "squash" : "",
+            cm.mergeSubject,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return (
+            <View key={`${cm.repo}@${cm.sha}`} style={[styles.line, local.commitRow]}>
+              {cm.merged ? <Icon name="check" size={14} color={c.live} /> : <Dot color={c.strong} size={6} />}
+              <View style={styles.fill}>
+                <Txt size="small">
+                  {[cm.repo, cm.sha, cm.subject].filter(Boolean).join(" · ")}
+                </Txt>
+                <Txt size="small" tone={cm.merged ? "live" : "inkMuted"}>
+                  {cm.merged ? via : t.todos.notMerged(cm.target || hint.target)}
+                </Txt>
+              </View>
+            </View>
+          );
+        })}
+        {hint.unresolved > 0 && (
+          <Txt size="small" tone="amber">
+            {t.todos.unresolved(hint.unresolved)}
+          </Txt>
+        )}
+      </View>
+    </Card>
+  );
+}
+
+function TodoDrafts({
+  todo,
+  canEdit,
+  stampKey,
+}: {
+  todo: Todo;
+  canEdit: boolean;
+  /** Loads again when it changes. */
+  stampKey: string;
+}) {
+  const [drafts, setDrafts] = useState<OutboxDraft[]>([]);
+  useEffect(() => {
+    let active = true;
+    void loadOutbox(todo.domain, todo.id).then((list) => {
+      if (active && list) setDrafts(list.filter((d) => d.status !== "discarded"));
+    });
+    return () => {
+      active = false;
+    };
+  }, [todo.domain, todo.id, stampKey]);
+  if (!drafts.length) return null;
+  return (
+    <Section label={t.todos.drafts}>
+      <View style={styles.stack}>
+        {drafts.map((d) => (
+          <DraftBox key={d.id} draft={d} canEdit={canEdit} />
+        ))}
+      </View>
+    </Section>
   );
 }
 
@@ -201,14 +331,21 @@ export function TodoScreen({
   const c = useTheme();
   const insets = useSafeAreaInsets();
   const { todos, nav, canSend } = desk;
-  const { data, failed } = useTodoState(todos);
+  const { data, failed, dismissed } = useTodoState(todos);
   const now = useNow(30_000);
   const [refreshing, setRefreshing] = useState(false);
   const at = routeKey(route);
   const notice = useNoticeLine(todos, at);
   const todo = data && findTodo(data, route);
-  const link = todo ? data?.links[todoKey(todo)] : undefined;
+  const rawLink = todo ? data?.links[todoKey(todo)] : undefined;
+  const link = rawLink?.taskId ? rawLink : undefined;
+  const mergeHint = todo ? data?.mergeHints?.[todoKey(todo)] : undefined;
   const talks = todo !== null && !isClosed(todo) && (!link || isOver(link));
+  const canMoveBack = canSend && todo && phaseOf(todo, link, dismissed) === "finished";
+  const moveBack = (of: Todo, result: TaskLink) => {
+    native.haptic("tick");
+    todos.moveToTodos(of, result, at);
+  };
   const watching = useRef(active);
   useEffect(() => {
     watching.current = active;
@@ -216,9 +353,11 @@ export function TodoScreen({
       watching.current = false;
     };
   }, [active]);
+  const [draftNonce, setDraftNonce] = useState(0);
   const openTask = (id: string) => nav.push({ kind: "card", id });
   const refresh = () => {
     setRefreshing(true);
+    setDraftNonce((n) => n + 1);
     void todos.reload().finally(() => setRefreshing(false));
   };
   const input = todo && talks && (
@@ -256,9 +395,27 @@ export function TodoScreen({
           {todo && (
             <>
               <Title desk={desk} todo={todo} now={now} />
+              {mergeHint && !isClosed(todo) && (
+                <MergeHintCard
+                  hint={mergeHint}
+                  canDone={canSend}
+                  onDone={() => {
+                    native.haptic("success");
+                    void toggle(todos, todo, at);
+                  }}
+                />
+              )}
               {canSend && <Actions desk={desk} todo={todo} now={now} at={at} />}
               {notice}
-              {link && <TaskRow todo={todo} link={link} onOpen={() => openTask(link.taskId)} />}
+              <TodoDrafts todo={todo} canEdit={canSend} stampKey={`${draftNonce}|${rawLink?.openDraftCount ?? 0}`} />
+              {link && (
+                <TaskRow
+                  todo={todo}
+                  link={link}
+                  onOpen={() => openTask(link.taskId)}
+                  onMoveBack={canMoveBack ? () => moveBack(todo, link) : undefined}
+                />
+              )}
               <Reading todo={todo} hasTask={link !== undefined} />
             </>
           )}
@@ -270,7 +427,11 @@ export function TodoScreen({
 
 const local = StyleSheet.create({
   page: { paddingHorizontal: 16, gap: 12 },
+  actionsWrap: { gap: 8, width: "100%", maxWidth: 420 },
   actions: { flexDirection: "row", gap: 8, width: "100%", maxWidth: 420 },
+  mergeCard: { padding: 14, gap: 10 },
+  mergeHead: { gap: 8 },
+  commitRow: { gap: 8, alignItems: "flex-start" },
   main: { flexGrow: 1.5, flexShrink: 1, flexBasis: 0 },
   other: { flexGrow: 1, flexShrink: 1, flexBasis: 0 },
   action: {
@@ -283,5 +444,7 @@ const local = StyleSheet.create({
     paddingHorizontal: 8,
   },
   actionText: { fontSize: 15, lineHeight: 20, flexShrink: 1 },
-  task: { minHeight: 46, paddingHorizontal: 14, gap: 8 },
+  task: { flexDirection: "row", alignItems: "center" },
+  taskPart: { minHeight: 46, paddingHorizontal: 14 },
+  taskSplit: { width: StyleSheet.hairlineWidth, height: 20 },
 });

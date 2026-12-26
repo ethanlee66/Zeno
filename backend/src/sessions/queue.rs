@@ -5,13 +5,17 @@
 //! as the active turn completes, the worker or harvest hook pops the head item in FIFO order and
 //! immediately continues the session (`--resume`). If a turn fails or is manually stopped, the queue
 //! pauses (`paused = true`) so the owner can inspect, edit/remove queued items, or click Resume.
+//!
+//! One queue per [`Scope`]: a to-do, or a session without one. A message Ask Zeno dispatched carries its record id
+//! (`payload.dispatch_id`), so the record follows it: running when popped, stopped when recalled, not started when it
+//! cannot be sent (then it leaves the queue: a dispatch is never retried by itself).
+use super::Scope;
 use crate::{
     api::Http,
-    artifacts,
     brain::providers,
+    dispatch,
     i18n::Locale,
-    proposals,
-    todos::Todos,
+    proposals::Speaker,
     util::{self, Lock, Result, iso_now, s},
 };
 use serde::{Deserialize, Serialize};
@@ -32,6 +36,9 @@ pub struct QueuedTurnItem {
     pub id: String,
     pub domain: String,
     pub todo_id: String,
+    /// The session, in the queue of a session without a to-do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<String>,
     pub text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachment_names: Vec<String>,
@@ -40,9 +47,13 @@ pub struct QueuedTurnItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub created_at: String,
-    /// Sanitized request payload replayed into `proposals::todo_ade_send_direct` when popped.
+    /// Sanitized request payload replayed into [`super::send_now`] when popped.
     #[serde(default)]
     pub payload: Value,
+}
+
+impl QueuedTurnItem {
+    pub fn dispatch_id(&self) -> Option<&str> { self.payload["dispatch_id"].as_str().filter(|s| !s.is_empty()) }
 }
 
 /// Public view of a queued turn (omits internal `payload` blob while exposing recallable `inputs`).
@@ -52,6 +63,9 @@ pub struct QueuedTurnView {
     pub id: String,
     pub domain: String,
     pub todo_id: String,
+    /// The session, in the queue of a session without a to-do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<String>,
     pub text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachment_names: Vec<String>,
@@ -62,6 +76,9 @@ pub struct QueuedTurnView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub created_at: String,
+    /// The dispatch record of a message Ask Zeno queued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dispatch_id: Option<String>,
 }
 
 fn recallable_inputs_from_payload(payload: &Value) -> Vec<Value> {
@@ -84,12 +101,14 @@ impl From<&QueuedTurnItem> for QueuedTurnView {
             id: item.id.clone(),
             domain: item.domain.clone(),
             todo_id: item.todo_id.clone(),
+            proposal_id: item.proposal_id.clone(),
             text: item.text.clone(),
             attachment_names: item.attachment_names.clone(),
             inputs: recallable_inputs_from_payload(&item.payload),
             runner_id: item.runner_id.clone(),
             model: item.model.clone(),
             created_at: item.created_at.clone(),
+            dispatch_id: item.dispatch_id().map(str::to_string),
         }
     }
 }
@@ -133,43 +152,22 @@ pub fn valid_item_id(id: &str) -> bool {
     t.len() >= 4 && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
-fn scope_stem(domain: &str, todo_id: &str) -> Option<String> {
-    if !util::valid_store_id(domain) || !artifacts::valid_todo_id(todo_id) {
-        return None;
-    }
-    Some(format!("todo__{domain}__{todo_id}"))
-}
+fn queue_path(root: &Path, scope: &Scope) -> Option<PathBuf> { Some(root.join(QUEUES_DIR).join(format!("{}.json", scope.stem()?))) }
 
-fn queue_path(root: &Path, domain: &str, todo_id: &str) -> Option<PathBuf> {
-    Some(root.join(QUEUES_DIR).join(format!("{}.json", scope_stem(domain, todo_id)?)))
-}
-
-fn lock_path(root: &Path, domain: &str, todo_id: &str) -> Option<PathBuf> {
-    Some(root.join(QUEUES_DIR).join(format!("{}.lock", scope_stem(domain, todo_id)?)))
-}
-
-fn dispatch_lock_path(root: &Path, domain: &str, todo_id: &str) -> Option<PathBuf> {
-    Some(root.join(QUEUES_DIR).join(format!("{}.dispatch.lock", scope_stem(domain, todo_id)?)))
-}
-
-pub(crate) fn dispatch_lock(root: &Path, domain: &str, todo_id: &str) -> Result<Lock> {
-    let lp = dispatch_lock_path(root, domain, todo_id).ok_or("会话作用域参数无效")?;
+fn wait_lock(root: &Path, scope: &Scope, ext: &str, secs: f64, busy: &str) -> Result<Lock> {
+    let lp = root.join(QUEUES_DIR).join(format!("{}.{ext}", scope.stem().ok_or("会话作用域参数无效")?));
     if let Some(p) = lp.parent() {
         fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
-    Lock::wait(&lp, 10.0)?.ok_or_else(|| "当前待办会话正在派发中，请稍后重试".into())
+    Lock::wait(&lp, secs)?.ok_or_else(|| busy.into())
 }
+pub(crate) fn dispatch_lock(root: &Path, scope: &Scope) -> Result<Lock> { wait_lock(root, scope, "dispatch.lock", 10.0, "当前会话正在派发中，请稍后重试") }
+/// [`dispatch_lock`] when it is free.
+pub(crate) fn try_dispatch_lock(root: &Path, scope: &Scope) -> Result<Lock> { wait_lock(root, scope, "dispatch.lock", 0.0, "当前会话正在派发中，请稍后重试") }
+fn queue_lock(root: &Path, scope: &Scope) -> Result<Lock> { wait_lock(root, scope, "lock", 5.0, "会话队列正忙，请稍后重试") }
 
-fn queue_lock(root: &Path, domain: &str, todo_id: &str) -> Result<Lock> {
-    let lp = lock_path(root, domain, todo_id).ok_or("队列作用域参数无效")?;
-    if let Some(p) = lp.parent() {
-        fs::create_dir_all(p).map_err(|e| e.to_string())?;
-    }
-    Lock::wait(&lp, 5.0)?.ok_or_else(|| "会话队列正忙，请稍后重试".into())
-}
-
-fn read_stored(root: &Path, domain: &str, todo_id: &str) -> StoredQueue {
-    let Some(path) = queue_path(root, domain, todo_id) else {
+fn read_stored(root: &Path, scope: &Scope) -> StoredQueue {
+    let Some(path) = queue_path(root, scope) else {
         return StoredQueue::default();
     };
     if !path.is_file() {
@@ -178,8 +176,8 @@ fn read_stored(root: &Path, domain: &str, todo_id: &str) -> StoredQueue {
     util::read_typed::<StoredQueue>(&path).ok().flatten().unwrap_or_default()
 }
 
-fn write_stored(root: &Path, domain: &str, todo_id: &str, q: &StoredQueue) -> Result<()> {
-    let path = queue_path(root, domain, todo_id).ok_or("队列作用域参数无效")?;
+fn write_stored(root: &Path, scope: &Scope, q: &StoredQueue) -> Result<()> {
+    let path = queue_path(root, scope).ok_or("队列作用域参数无效")?;
     if q.items.is_empty() {
         let _ = fs::remove_file(&path);
         return Ok(());
@@ -188,8 +186,8 @@ fn write_stored(root: &Path, domain: &str, todo_id: &str, q: &StoredQueue) -> Re
     util::write_json(&path, &val)
 }
 
-pub fn load_todo_queue(root: &Path, domain: &str, todo_id: &str) -> SessionQueueView {
-    SessionQueueView::from(&read_stored(root, domain, todo_id))
+pub fn load_queue(root: &Path, scope: &Scope) -> SessionQueueView {
+    SessionQueueView::from(&read_stored(root, scope))
 }
 
 fn extract_attachment_names(root: &Path, domain: &str, body: &Value) -> Vec<String> {
@@ -209,8 +207,8 @@ fn extract_attachment_names(root: &Path, domain: &str, body: &Value) -> Vec<Stri
     names
 }
 
-/// Appends a turn to `(domain, todo_id)`'s persistent queue while a turn is running (or while paused).
-pub fn enqueue_todo(root: &Path, domain: &str, todo_id: &str, body: &Value) -> Result< std::result::Result<SessionQueueView, (u16, Value)> > {
+/// Appends a turn to `scope`'s persistent queue while a turn is running (or while paused).
+pub fn enqueue(root: &Path, scope: &Scope, body: &Value) -> Result< std::result::Result<SessionQueueView, (u16, Value)> > {
     let has_inputs = body.get("inputs").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
         || body.get("extra_inputs").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
     let mut text = providers::redact_secrets(s(&body["message"]).trim());
@@ -223,12 +221,12 @@ pub fn enqueue_todo(root: &Path, domain: &str, todo_id: &str, body: &Value) -> R
             Locale::ZhCn => "请查看附上的截图或文件并继续处理。".into(),
         };
     }
-    let attachment_names = extract_attachment_names(root, domain, body);
+    let attachment_names = extract_attachment_names(root, scope.domain(), body);
     let mut clean_payload = body.clone();
     if let Some(obj) = clean_payload.as_object_mut() {
         obj.remove("interrupt");
         // Clear proposal_id so popped turns resolve the latest active/executed proposal dynamically.
-        obj.remove("proposal_id");
+        if matches!(scope, Scope::Todo { .. }) { obj.remove("proposal_id"); }
     }
     let opt_str = |k: &str| {
         let v = s(&body[k]).trim().to_string();
@@ -236,8 +234,9 @@ pub fn enqueue_todo(root: &Path, domain: &str, todo_id: &str, body: &Value) -> R
     };
     let item = QueuedTurnItem {
         id: new_item_id(),
-        domain: domain.to_string(),
-        todo_id: todo_id.to_string(),
+        domain: scope.domain().to_string(),
+        todo_id: scope.todo_id().unwrap_or_default().to_string(),
+        proposal_id: scope.proposal_id().map(str::to_string),
         text,
         attachment_names,
         runner_id: opt_str("runner_id"),
@@ -246,8 +245,8 @@ pub fn enqueue_todo(root: &Path, domain: &str, todo_id: &str, body: &Value) -> R
         payload: clean_payload,
     };
 
-    let _lock = queue_lock(root, domain, todo_id)?;
-    let mut q = read_stored(root, domain, todo_id);
+    let _lock = queue_lock(root, scope)?;
+    let mut q = read_stored(root, scope);
     if q.items.len() >= MAX_QUEUE_ITEMS {
         let view = SessionQueueView::from(&q);
         return Ok(Err((
@@ -261,182 +260,168 @@ pub fn enqueue_todo(root: &Path, domain: &str, todo_id: &str, body: &Value) -> R
         )));
     }
     q.items.push(item);
-    write_stored(root, domain, todo_id, &q)?;
+    write_stored(root, scope, &q)?;
     Ok(Ok(SessionQueueView::from(&q)))
 }
 
 /// Marks a non-empty queue as paused when the running turn is manually stopped or fails.
-pub fn pause_if_non_empty(root: &Path, domain: &str, todo_id: &str, reason: &str) {
-    let Some(path) = queue_path(root, domain, todo_id) else { return };
+pub fn pause_if_non_empty(root: &Path, scope: &Scope, reason: &str) {
+    let Some(path) = queue_path(root, scope) else { return };
     if !path.is_file() {
         return;
     }
-    let Ok(_lock) = queue_lock(root, domain, todo_id) else { return };
-    let mut q = read_stored(root, domain, todo_id);
+    let Ok(_lock) = queue_lock(root, scope) else { return };
+    let mut q = read_stored(root, scope);
     if q.items.is_empty() {
         let _ = fs::remove_file(&path);
         return;
     }
     q.paused = true;
     q.pause_reason = Some(reason.to_string());
-    let _ = write_stored(root, domain, todo_id, &q);
+    let _ = write_stored(root, scope, &q);
 }
 
 /// Clears `paused` after an explicit owner interrupt-and-send so remaining queued items continue after the new turn.
-pub fn unpause_if_present(root: &Path, domain: &str, todo_id: &str) {
-    let Some(path) = queue_path(root, domain, todo_id) else { return };
+pub fn unpause_if_present(root: &Path, scope: &Scope) {
+    let Some(path) = queue_path(root, scope) else { return };
     if !path.is_file() {
         return;
     }
-    let Ok(_lock) = queue_lock(root, domain, todo_id) else { return };
-    let mut q = read_stored(root, domain, todo_id);
+    let Ok(_lock) = queue_lock(root, scope) else { return };
+    let mut q = read_stored(root, scope);
     if q.paused {
         q.paused = false;
         q.pause_reason = None;
-        let _ = write_stored(root, domain, todo_id, &q);
+        let _ = write_stored(root, scope, &q);
     }
 }
 
-/// Called whenever a turn on `(domain, todo_id)` reaches a terminal state (`completed` / `failed` / `cancelled`).
+/// Called whenever a turn on `scope` reaches a terminal state (`completed` / `failed` / `cancelled`).
 /// Fast O(1) no-op when no queue file exists. When `completed` and not paused, pops the next item and dispatches it.
-pub fn on_todo_turn_settled(root: &Path, domain: &str, todo_id: &str, status: &str) {
-    let Some(path) = queue_path(root, domain, todo_id) else { return };
+pub fn on_turn_settled(root: &Path, scope: &Scope, status: &str) {
+    let Some(path) = queue_path(root, scope) else { return };
     if !path.is_file() {
         return;
     }
     let normalized = status.trim().to_ascii_lowercase();
     if normalized != "completed" && normalized != "idle" && normalized != "done" {
-        pause_if_non_empty(root, domain, todo_id, &normalized);
+        pause_if_non_empty(root, scope, &normalized);
         return;
     }
-    let _ = drain_next_if_idle(root, domain, todo_id);
+    let _ = drain_next_if_idle(root, scope);
 }
 
-/// Pops and dispatches the head item when the queue is unpaused and no turn is currently running on `(domain, todo_id)`.
-pub fn drain_next_if_idle(root: &Path, domain: &str, todo_id: &str) -> Result<Option<Value>> {
-    let Some(path) = queue_path(root, domain, todo_id) else { return Ok(None) };
+/// Pops and dispatches the head item when the queue is unpaused and no turn is currently running on `scope`.
+pub fn drain_next_if_idle(root: &Path, scope: &Scope) -> Result<Option<Value>> {
+    let Some(path) = queue_path(root, scope) else { return Ok(None) };
     if !path.is_file() {
         return Ok(None);
     }
-    let _dispatch_guard = dispatch_lock(root, domain, todo_id)?;
-    drain_next_under_dispatch_lock(root, domain, todo_id)
+    let _dispatch_guard = dispatch_lock(root, scope)?;
+    drain_next_under_dispatch_lock(root, scope)
 }
 
-/// Same as [`drain_next_if_idle`] when the caller already holds [`dispatch_lock`].
-pub(crate) fn drain_next_under_dispatch_lock(root: &Path, domain: &str, todo_id: &str) -> Result<Option<Value>> {
-    let Some(path) = queue_path(root, domain, todo_id) else { return Ok(None) };
-    if !path.is_file() {
-        return Ok(None);
-    }
-    if proposals::active_session_for_todo(root, domain, todo_id).is_some() {
-        return Ok(None);
-    }
-    let popped = {
-        let _lock = queue_lock(root, domain, todo_id)?;
-        let mut q = read_stored(root, domain, todo_id);
-        if q.paused || q.items.is_empty() {
-            if q.items.is_empty() {
-                let _ = fs::remove_file(&path);
+/// Same as [`drain_next_if_idle`] when the caller already holds [`dispatch_lock`]. A dispatched message that cannot be
+/// sent is dropped with its record, and the next one is tried; the owner's own goes back to the front, paused.
+pub(crate) fn drain_next_under_dispatch_lock(root: &Path, scope: &Scope) -> Result<Option<Value>> {
+    let Some(path) = queue_path(root, scope) else { return Ok(None) };
+    loop {
+        if !path.is_file() || scope.active(root).is_some() { return Ok(None); }
+        let popped = {
+            let _lock = queue_lock(root, scope)?;
+            let mut q = read_stored(root, scope);
+            if q.paused || q.items.is_empty() {
+                if q.items.is_empty() {
+                    let _ = fs::remove_file(&path);
+                }
+                return Ok(None);
             }
-            return Ok(None);
-        }
-        let head = q.items.remove(0);
-        write_stored(root, domain, todo_id, &q)?;
-        head
-    };
-
-    match proposals::todo_ade_send_direct(root, &popped.payload) {
-        Ok((200, resp)) if resp["ok"] == true => Ok(Some(resp)),
-        Ok((_, resp)) => {
-            let err_text = s(&resp["error"]);
-            requeue_front_paused(root, domain, todo_id, popped, if err_text.is_empty() { "dispatch_failed" } else { &err_text });
-            Ok(None)
-        }
-        Err(err) => {
-            requeue_front_paused(root, domain, todo_id, popped, &err);
-            Ok(None)
-        }
+            let head = q.items.remove(0);
+            write_stored(root, scope, &q)?;
+            head
+        };
+        let sent = match popped.dispatch_id() {
+            Some(id) => dispatch::send_queued(root, scope, id, &popped.payload),
+            None => super::send_now(root, scope, &popped.payload, Speaker::Owner),
+        };
+        let error = match sent {
+            Ok((200, resp)) if resp["ok"] == true => return Ok(Some(resp)),
+            Ok((_, resp)) => s(&resp["error"]),
+            Err(err) => err,
+        };
+        if popped.dispatch_id().is_some() { continue; }
+        requeue_front_paused(root, scope, popped, if error.is_empty() { "dispatch_failed" } else { &error });
+        return Ok(None);
     }
 }
 
-fn requeue_front_paused(root: &Path, domain: &str, todo_id: &str, item: QueuedTurnItem, reason: &str) {
-    let Ok(_lock) = queue_lock(root, domain, todo_id) else { return };
-    let mut q = read_stored(root, domain, todo_id);
+fn requeue_front_paused(root: &Path, scope: &Scope, item: QueuedTurnItem, reason: &str) {
+    let Ok(_lock) = queue_lock(root, scope) else { return };
+    let mut q = read_stored(root, scope);
     q.items.insert(0, item);
     q.paused = true;
     q.pause_reason = Some(util::clip(reason.trim(), 200));
-    let _ = write_stored(root, domain, todo_id, &q);
+    let _ = write_stored(root, scope, &q);
 }
 
-fn resolve_todo_scope(root: &Path, raw_domain: &str, raw_todo_id: &str) -> Result<std::result::Result<(String, String), Http>> {
-    let store = Todos::new(root);
-    let Some(domain) = store.lookup(raw_domain.trim())? else {
-        return Ok(Err(crate::api::error(400, "domain 必须为单一明确域")));
-    };
-    let todo_id = raw_todo_id.trim().to_string();
-    if !artifacts::valid_todo_id(&todo_id) {
-        return Ok(Err(crate::api::error(400, "todo_id 格式无效")));
-    }
-    if store.get(&domain, &todo_id)?.is_none() {
-        return Ok(Err(crate::api::error(404, format!("todo_id {todo_id} 不属于域 {domain}"))));
-    }
-    Ok(Ok((domain, todo_id)))
-}
-
-/// `GET /api/sessions/queue?domain=<d>&todo_id=<id>`
-pub fn get_api(root: &Path, raw_domain: &str, raw_todo_id: &str) -> Result<Http> {
-    let (domain, todo_id) = match resolve_todo_scope(root, raw_domain, raw_todo_id)? {
-        Ok(pair) => pair,
+/// `GET /api/sessions/queue?domain=<d>&todo_id=<id>` (or `&proposal_id=<id>`)
+pub fn get_api(root: &Path, domain: &str, todo_id: &str, proposal_id: &str) -> Result<Http> {
+    let scope = match Scope::resolve(root, domain, todo_id, proposal_id)? {
+        Ok(scope) => scope,
         Err(http) => return Ok(http),
     };
-    let queue = load_todo_queue(root, &domain, &todo_id);
-    Ok((200, json!({"ok": true, "domain": domain, "todo_id": todo_id, "queue": queue})))
+    let queue = load_queue(root, &scope);
+    Ok((200, json!({"ok": true, "domain": scope.domain(), "todo_id": scope.todo_id(), "proposal_id": scope.proposal_id(), "queue": queue})))
 }
 
-/// `POST /api/sessions/queue/remove {domain, todo_id, id}`: removes one queued turn and returns its text so the UI
-/// can optionally restore it into the composer for editing.
+/// Takes one waiting message out of the queue (`None`: not there, or already sent).
+pub(crate) fn take(root: &Path, scope: &Scope, id: &str) -> Result<(Option<QueuedTurnItem>, SessionQueueView)> {
+    let _lock = queue_lock(root, scope)?;
+    let mut q = read_stored(root, scope);
+    let removed = q.items.iter().position(|it| it.id == id).map(|at| q.items.remove(at));
+    if q.items.is_empty() {
+        q.paused = false;
+        q.pause_reason = None;
+    }
+    write_stored(root, scope, &q)?;
+    Ok((removed, SessionQueueView::from(&q)))
+}
+
+/// `POST /api/sessions/queue/remove {domain, todo_id | proposal_id, id}`: removes one queued turn and returns its text
+/// so the UI can optionally restore it into the composer for editing.
 pub fn remove_api(root: &Path, body: &Value) -> Result<Http> {
-    let (domain, todo_id) = match resolve_todo_scope(root, &s(&body["domain"]), &s(&body["todo_id"]))? {
-        Ok(pair) => pair,
+    let scope = match Scope::from_body(root, body)? {
+        Ok(scope) => scope,
         Err(http) => return Ok(http),
     };
     let id = s(&body["id"]).trim().to_string();
     if !valid_item_id(&id) {
         return Ok(crate::api::error(400, "排队消息 id 格式无效"));
     }
-    let (removed, view) = {
-        let _lock = queue_lock(root, &domain, &todo_id)?;
-        let mut q = read_stored(root, &domain, &todo_id);
-        let pos = q.items.iter().position(|it| it.id == id);
-        let removed = pos.map(|idx| QueuedTurnView::from(&q.items.remove(idx)));
-        if q.items.is_empty() {
-            q.paused = false;
-            q.pause_reason = None;
-        }
-        write_stored(root, &domain, &todo_id, &q)?;
-        (removed, SessionQueueView::from(&q))
-    };
-    let Some(removed_item) = removed else {
+    let (removed, view) = take(root, &scope, &id)?;
+    let Some(item) = removed else {
         return Ok((404, json!({"ok": false, "code": "not_found", "error": "排队消息不存在或已发送", "queue": view})));
     };
-    Ok((200, json!({"ok": true, "removed": removed_item, "queue": view})))
+    if let Some(id) = item.dispatch_id() { dispatch::on_recalled(root, id); }
+    Ok((200, json!({"ok": true, "removed": QueuedTurnView::from(&item), "queue": view})))
 }
 
-/// `POST /api/sessions/queue/resume {domain, todo_id}`: unpauses the queue and dispatches the next turn immediately if idle.
+/// `POST /api/sessions/queue/resume {domain, todo_id | proposal_id}`: unpauses the queue and dispatches the next turn
+/// immediately if idle.
 pub fn resume_api(root: &Path, body: &Value) -> Result<Http> {
-    let (domain, todo_id) = match resolve_todo_scope(root, &s(&body["domain"]), &s(&body["todo_id"]))? {
-        Ok(pair) => pair,
+    let scope = match Scope::from_body(root, body)? {
+        Ok(scope) => scope,
         Err(http) => return Ok(http),
     };
     {
-        let _lock = queue_lock(root, &domain, &todo_id)?;
-        let mut q = read_stored(root, &domain, &todo_id);
+        let _lock = queue_lock(root, &scope)?;
+        let mut q = read_stored(root, &scope);
         q.paused = false;
         q.pause_reason = None;
-        write_stored(root, &domain, &todo_id, &q)?;
+        write_stored(root, &scope, &q)?;
     }
-    let dispatched = drain_next_if_idle(root, &domain, &todo_id)?;
-    let queue = load_todo_queue(root, &domain, &todo_id);
+    let dispatched = drain_next_if_idle(root, &scope)?;
+    let queue = load_queue(root, &scope);
     Ok((200, json!({
         "ok": true,
         "dispatched": dispatched.is_some(),

@@ -167,7 +167,8 @@ fn classify(tool: &str, input: &Value, work_dirs: &[PathBuf], secrets: &[String]
 impl Broker {
     pub fn new(timeout: Duration) -> Self { Self { state: Mutex::new(State::default()), cv: Condvar::new(), timeout } }
 
-    pub fn register_run(self: &Arc<Self>, session: &str, sink: Option<Arc<dyn ChatEventSink>>, work_dirs: &[PathBuf], secrets: &[String]) -> RunGuard {
+    #[cfg(test)]
+    pub(crate) fn register_run(self: &Arc<Self>, session: &str, sink: Option<Arc<dyn ChatEventSink>>, work_dirs: &[PathBuf], secrets: &[String]) -> RunGuard {
         self.register_run_with_cancel(session, sink, work_dirs, secrets, None)
     }
 

@@ -33,5 +33,5 @@ Nightly memory consolidation, memory eval, isolated reply drafts and single-doma
 
 - **Claude Code**: text jobs run with `--tools ""`, no settings sources and no MCP, `dontAsk`, inside an empty private directory created for the run and deleted afterwards. `--allowedTools` and `--dangerously-*` are never used.
 - **Codex**: `-s read-only`, `--ephemeral`; every MCP server from the user config is switched off, as are plugins / apps / hooks / web search. Text jobs also disable `shell_tool` / `unified_exec` (the run is refused if they cannot be disabled). `--ignore-user-config` is not used because it would drop custom model-provider configuration.
-- The coding loop no longer calls a model to review finished work (its zero-context reviewer was removed on 2026-12-15; see [coding-loop.md](coding-loop.md)), so `coding_loop.reviewer` is ignored.
+- No separate model reviews finished work (the zero-context reviewer was removed on 2026-12-15; see [coding-loop.md](coding-loop.md)), so `coding_loop.reviewer` is ignored.
 - **Recommended: Claude Code or agy.** `extra_args` from `brain.json` are kept only for agy triage / draft one-shots and dropped for every other sandboxed one-shot.

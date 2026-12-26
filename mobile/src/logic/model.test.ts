@@ -2,29 +2,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  canApproveCard,
-  canApproveGroup,
-  cardVersion,
-  expectedHashes,
   findCard,
-  groupVersion,
+  hasTalk,
   isLong,
   isLongRich,
+  isPlanReady,
   listKey,
-  mentionsRelease,
-  missingGroupIds,
-  parseCard,
   parseAccent,
-  parseGroup,
+  parseCard,
+  parseLocale,
   parsePermissions,
   parseWorkspaces,
   putCard,
-  putGroup,
   runningCards,
-  unread,
   waitingItems,
   type Card,
-  type Group,
   type Json,
   type Snapshot,
 } from "./model.ts";
@@ -33,21 +25,13 @@ const raw = (id: string, over: Json = {}, payload: Json = {}): Json => ({
   id,
   domain: "work",
   status: "pending_approval",
-  content_hash: `h_${id}`,
   created_at: "2026-12-24T10:00:00+08:00",
   payload: { title: id, prompt: "Do it", workspace_kind: "worktree", ...payload },
   ...over,
 });
 const card = (id: string, over: Json = {}, payload: Json = {}): Card => parseCard(raw(id, over, payload))!;
-const group = (id: string, over: Json, children: Json[], review: Json | null = null): Group =>
-  parseGroup({
-    group: { id, domain: "all", status: "pending", goal: id, created_at: "2026-12-24T09:00:00Z", ...over },
-    children,
-    review,
-  })!;
 const snap = (over: Partial<Snapshot>): Snapshot => ({
   cards: [],
-  groups: [],
   permissions: [],
   workspaces: [],
   accent: null,
@@ -58,12 +42,7 @@ const snap = (over: Partial<Snapshot>): Snapshot => ({
 test("odd data never throws and never looks safer", () => {
   for (const bad of [null, 1, "x", [], {}]) assert.equal(parseCard(bad), null);
   const c = parseCard({ id: "p_1", payload: { acceptance: "no", inputs: [null, 3] } })!;
-  assert.deepEqual(
-    [c.target, c.hash, c.acceptance, c.inputs.length, canApproveCard(c)],
-    ["folder", "", [], 2, false],
-  );
-  assert.equal(canApproveCard(card("p_2", { content_hash: undefined })), false);
-  assert.equal(parseGroup({ children: [] }), null);
+  assert.deepEqual([c.target, c.acceptance, c.inputs.length, isPlanReady(c), hasTalk(c)], ["folder", [], 2, false, false]);
 });
 
 test("a session card in the owner's folder counts as working directly in it", () => {
@@ -107,19 +86,19 @@ test("a started card names its to-do, its plan phase and what can be fetched", (
   assert.deepEqual([bare.todoId, bare.designPhase, bare.delivery, bare.reclaimed], [null, "", [], false]);
 });
 
-test("the list holds approvals first, then groups and cards newest first, each once", () => {
-  const child = raw("p_child", { group_id: "g_1", created_at: "2026-12-24T12:00:00Z" });
-  const review = raw("p_review", { group_id: "g_1" });
+const plan = (id: string, over: Json = {}): Card =>
+  card(id, { status: "executed", receipt: { session_id: "s", design_phase: "design_ready" }, ...over });
+
+test("tool approvals wait by urgency, then plans, newest first; cards of old never do", () => {
   const s = snap({
     cards: [
-      card("p_old", { created_at: "2026-12-24T01:00:00Z" }),
-      card("p_new", { created_at: "2026-12-24T11:00:00Z" }),
-      card("p_queued", { auto_state: "queued" }),
+      plan("p_old", { created_at: "2026-12-24T01:00:00Z" }),
+      plan("p_new", { created_at: "2026-12-24T11:00:00Z" }),
+      plan("p_running", { session_active: true }),
+      card("p_card"),
+      card("p_queued", { auto_state: "queued", waiting_inputs: ["a.pdf"] }),
       card("p_done", { status: "executed" }),
-      parseCard(child)!,
-      parseCard(review)!,
     ],
-    groups: [group("g_1", { review_id: "p_review" }, [child], review)],
     permissions: parsePermissions(
       [
         { request_id: "slow", session_id: "s", expires_in_seconds: 90 },
@@ -129,70 +108,28 @@ test("the list holds approvals first, then groups and cards newest first, each o
       1000,
     ),
   });
-  assert.deepEqual(
-    waitingItems(s, 1000).map((i) => i.id),
-    ["fast", "slow", "p_new", "g_1", "p_old"],
-  );
-  assert.deepEqual(
-    waitingItems(s, 22_000).map((i) => i.id),
-    ["slow", "p_new", "g_1", "p_old"],
-  );
+  const ids = (now: number) => waitingItems(s, now).map((i) => i.id);
+  assert.deepEqual(ids(1000), ["fast", "slow", "p_new", "p_old"]);
+  assert.deepEqual(ids(22_000), ["slow", "p_new", "p_old"]);
+  assert.deepEqual(waitingItems(snap({}), 0), []);
 });
 
-test("a card left over from a decided group waits on its own, the final check never does", () => {
-  const cards = [card("p_child", { group_id: "g_1" }), card("p_review", { group_id: "g_1" })];
-  const s = snap({
-    cards,
-    groups: [group("g_1", { status: "partial", review_id: "p_review" }, [raw("p_child")], raw("p_review"))],
-  });
-  assert.deepEqual(
-    waitingItems(s, 0).map((i) => i.id),
-    ["p_child"],
-  );
+test("a decision's answer replaces the card and keeps that it runs", () => {
+  const s = snap({ cards: [plan("a", { session_active: true })] });
+  const next = putCard(s, card("a", { status: "failed" }));
+  assert.deepEqual([findCard(next, "a")?.status, findCard(next, "a")?.running], ["failed", true]);
+  assert.deepEqual(putCard(s, card("b")).cards.map((c) => c.id), ["b", "a"]);
 });
 
-test("groups outside the capped list are asked for once", () => {
-  const cards = [
-    card("a", { group_id: "g_x" }),
-    card("b", { group_id: "g_x" }),
-    card("c", { group_id: "g_1" }),
-    card("d", { group_id: "g_y", status: "executed" }),
-    card("e"),
-  ];
-  assert.deepEqual(missingGroupIds(cards, [group("g_1", {}, [])]), ["g_x"]);
+test("only a known locale is taken from the computer", () => {
+  assert.deepEqual([parseLocale({ locale: "en" }), parseLocale({ locale: "zh-CN" }), parseLocale({ locale: "fr" })], ["en", "zh-CN", null]);
 });
 
-test("a group approval sends the hash of every pending card, the final check included", () => {
-  const g = group("g_1", { review_id: "r" }, [raw("a"), raw("b", { status: "rejected" })], raw("r"));
-  assert.deepEqual(expectedHashes(g), { a: "h_a", r: "h_r" });
-  assert.equal(canApproveGroup(g), true);
-  assert.equal(canApproveGroup(group("g_1", {}, [raw("a"), raw("b", { content_hash: "" })])), false);
-  assert.equal(canApproveGroup(group("g_1", {}, [raw("a", { waiting_inputs: { files: ["x"] } })])), false);
-  assert.equal(canApproveGroup(group("g_1", { status: "running" }, [raw("a")])), false);
-  assert.equal(canApproveGroup(group("g_1", {}, [raw("a", { status: "rejected" })])), false);
-});
-
-test("a changed card changes the version of its group", () => {
-  const before = group("g", {}, [raw("a"), raw("b")]);
-  assert.equal(groupVersion(before), groupVersion(group("g", {}, [raw("b"), raw("a")])));
-  assert.notEqual(
-    groupVersion(before),
-    groupVersion(group("g", {}, [raw("a", { content_hash: "new" }), raw("b")])),
-  );
-});
-
-test("a long text has to be opened in the version shown", () => {
+test("a text is long by the lines it takes on a phone", () => {
   assert.equal(isLong(Array(12).fill("x").join("\n")), false);
   assert.equal(isLong(Array(13).fill("x").join("\n")), true);
   assert.equal(isLong("字".repeat(22 * 12)), false);
   assert.equal(isLong("字".repeat(22 * 12 + 1)), true);
-  const long = card("a", {}, { prompt: "字".repeat(1000) });
-  assert.deepEqual(
-    unread([long, card("b")], new Set()).map((c) => c.id),
-    ["a"],
-  );
-  assert.deepEqual(unread([long], new Set([cardVersion(long)])), []);
-  assert.equal(unread([{ ...long, hash: "new" }], new Set([cardVersion(long)])).length, 1);
 });
 
 test("a drafted task counts as long by what is shown of it", () => {
@@ -217,25 +154,6 @@ test("a drafted task counts as long by what is shown of it", () => {
   assert.equal(isLongRich("```\n" + Array(13).fill("x").join("\n")), true);
 });
 
-test("merging, pushing and releasing are noticed in both languages", () => {
-  for (const prompt of [
-    "改完合并到主分支",
-    "发布会材料好了就发布",
-    "然后推送",
-    "Merge it",
-    "after pushing",
-    "deployed to prod",
-    "cut a release",
-  ]) {
-    assert.equal(mentionsRelease(card("a", {}, { prompt })), true, prompt);
-  }
-  assert.equal(
-    mentionsRelease(card("a", {}, { prompt: "整理会议纪要和发布会照片 and an emergency" })),
-    false,
-  );
-  assert.equal(mentionsRelease(card("a", {}, { acceptance: ["已上线"] })), true);
-});
-
 test("running tasks come from the live flag only", () => {
   const s = snap({
     cards: [
@@ -247,20 +165,6 @@ test("running tasks come from the live flag only", () => {
   assert.deepEqual(
     runningCards(s).map((c) => c.id),
     ["a", "c"],
-  );
-});
-
-test("a decision's answer replaces the item everywhere", () => {
-  const s = snap({ cards: [card("a")], groups: [group("g", {}, [raw("a")])] });
-  const next = putCard(s, card("a", { status: "executed" }));
-  assert.deepEqual(
-    [next.cards[0]!.status, next.groups[0]!.children[0]!.status, findCard(next, "a")!.status],
-    ["executed", "executed", "executed"],
-  );
-  const approved = putGroup(s, group("g", { status: "running" }, [raw("a", { status: "executed" })]));
-  assert.deepEqual(
-    [approved.groups.length, approved.groups[0]!.status, approved.cards[0]!.status],
-    [1, "running", "executed"],
   );
 });
 
@@ -286,9 +190,10 @@ test("only a known accent is taken from the computer", () => {
 });
 
 test("the list counts as changed when something enters, leaves or starts, not when it is only refreshed", () => {
-  const a = snap({ cards: [card("a"), card("b")] });
+  const a = snap({ cards: [plan("a"), plan("b")] });
   const key = listKey(a, 0);
-  assert.equal(listKey(snap({ cards: [card("a", {}, { title: "neu" }), card("b")], startedAt: 9 }), 0), key);
-  assert.notEqual(listKey(snap({ cards: [card("a")] }), 0), key);
-  assert.notEqual(listKey(snap({ cards: [card("a", { status: "executing" }), card("b")] }), 0), key);
+  assert.equal(listKey(snap({ cards: [{ ...plan("a"), title: "neu" }, plan("b")], startedAt: 9 }), 0), key);
+  assert.notEqual(listKey(snap({ cards: [plan("a")] }), 0), key);
+  assert.notEqual(listKey(snap({ cards: [plan("a", { status: "executing" }), plan("b")] }), 0), key);
 });
+

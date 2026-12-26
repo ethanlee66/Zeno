@@ -1,5 +1,5 @@
 //! Ordered WeChat routing, validation and optimistic atomic updates.
-use crate::{config::{Domains, Pattern, Rules, ScopedRule}, todos::Todos, util::{self, Result, s}};
+use crate::{config::{Domains, Pattern, Rules, ScopedRule}, util::{self, Result, s}};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
@@ -24,14 +24,14 @@ fn ignored_result(msg: &Value, rules: &Rules) -> Result<Option<Value>> {
     }))
 }
 
-fn first_match<'a>(patterns: &'a [Pattern], text: &str) -> Result<Option<&'a Pattern>> {
-    for kw in patterns { if kw.matches(text).map_err(|e| e.to_string())? { return Ok(Some(kw)); } }
+fn first_match<'a>(patterns: &'a [Pattern], text: &str, lower: &str) -> Result<Option<&'a Pattern>> {
+    for kw in patterns { if kw.matches_with_lower(text, lower).map_err(|e| e.to_string())? { return Ok(Some(kw)); } }
     Ok(None)
 }
 
-fn first_scoped<'a>(scoped: &'a [ScopedRule], chat: &str, content: &str) -> Result<Option<&'a Pattern>> {
+fn first_scoped<'a>(scoped: &'a [ScopedRule], chat: &str, chat_lower: &str, content: &str, content_lower: &str) -> Result<Option<&'a Pattern>> {
     for r in scoped {
-        if first_match(&r.chat, chat)?.is_some() && let Some(kw) = first_match(&r.content, content)? { return Ok(Some(kw)); }
+        if first_match(&r.chat, chat, chat_lower)?.is_some() && let Some(kw) = first_match(&r.content, content, content_lower)? { return Ok(Some(kw)); }
     }
     Ok(None)
 }
@@ -43,7 +43,7 @@ pub fn resolve_domain(reg: &Domains, spelling: &str) -> Option<String> {
 
 pub fn classify(root: &Path, msg: &Value, rules: &Rules, explicit: bool) -> Result<Value> {
     if let Some(ignored) = ignored_result(msg, rules)? { return Ok(ignored); }
-    classify_with(&Todos::new(root).registry()?, msg, rules, explicit)
+    classify_with(&*crate::perf_cache::domains(root)?, msg, rules, explicit)
 }
 
 pub fn classify_with(reg: &Domains, msg: &Value, rules: &Rules, explicit: bool) -> Result<Value> {
@@ -57,19 +57,21 @@ pub fn classify_with(reg: &Domains, msg: &Value, rules: &Rules, explicit: bool) 
         let name = s(&msg["bucket"]);
         if rules.buckets.iter().any(|b| b.name == name) { return Ok(result(&name, Value::Null, "explicit")); }
     }
+    let content_lower = if content.is_empty() { String::new() } else { content.to_lowercase() };
     if !chat.is_empty() {
+        let chat_lower = chat.to_lowercase();
         for b in &rules.buckets {
-            if let Some(kw) = first_match(&b.chat, &chat)? { return Ok(result(&b.name, json!(kw.source), "chat")); }
+            if let Some(kw) = first_match(&b.chat, &chat, &chat_lower)? { return Ok(result(&b.name, json!(kw.source), "chat")); }
         }
         if !content.is_empty() {
             for b in &rules.buckets {
-                if let Some(kw) = first_scoped(&b.scoped, &chat, &content)? { return Ok(result(&b.name, json!(kw.source), "scoped")); }
+                if let Some(kw) = first_scoped(&b.scoped, &chat, &chat_lower, &content, &content_lower)? { return Ok(result(&b.name, json!(kw.source), "scoped")); }
             }
         }
     }
     if !content.is_empty() {
         for b in &rules.buckets {
-            if let Some(kw) = first_match(&b.content, &content)? { return Ok(result(&b.name, json!(kw.source), "content")); }
+            if let Some(kw) = first_match(&b.content, &content, &content_lower)? { return Ok(result(&b.name, json!(kw.source), "content")); }
         }
     }
     Ok(result(&rules.default_bucket, Value::Null, "default"))
@@ -192,11 +194,13 @@ pub fn arrange(doc: &Value, reg: &Domains, preferred: &str) -> Value {
 pub fn also_matched(reg: &Domains, rules: &Rules, chat: &str, content: &str, primary: Option<&str>) -> Result<Vec<Value>> {
     let mut out = vec![];
     if chat.is_empty() { return Ok(out); }
+    let chat_lower = chat.to_lowercase();
+    let content_lower = if content.is_empty() { String::new() } else { content.to_lowercase() };
     for b in &rules.buckets {
         let Some(domain) = resolve_domain(reg, &b.domain) else { continue; };
         if primary == Some(domain.as_str()) { continue; }
-        let mut hit = first_match(&b.chat, chat)?.map(|p| p.source.clone());
-        if hit.is_none() && !content.is_empty() { hit = first_scoped(&b.scoped, chat, content)?.map(|p| p.source.clone()); }
+        let mut hit = first_match(&b.chat, chat, &chat_lower)?.map(|p| p.source.clone());
+        if hit.is_none() && !content.is_empty() { hit = first_scoped(&b.scoped, chat, &chat_lower, content, &content_lower)?.map(|p| p.source.clone()); }
         if let Some(kw) = hit { out.push(json!({"bucket": b.name, "domain": domain, "matched_keyword": kw})); }
     }
     Ok(out)
@@ -205,7 +209,7 @@ pub fn also_matched(reg: &Domains, rules: &Rules, chat: &str, content: &str, pri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::root_with_domains;
+    use crate::{testkit::root_with_domains, todos::Todos};
 
     fn store(root: &Path, raw: &Value) -> Value {
         let reg = Todos::new(root).registry().unwrap();

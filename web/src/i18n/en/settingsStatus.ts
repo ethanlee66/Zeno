@@ -102,7 +102,7 @@ const status = {
   launchAtLogin: "Launch at login",
   releaseOnHide: "Free renderer memory when the window closes",
   dataFolder: "Data folder",
-  dataFolderHint: "Change it from the menu bar / tray (Data folder…)",
+  dataFolderHint: "Change it from the menu bar / tray (More → Data folder…)",
   testNotification: "Test native notification",
   logFilterPlaceholder: "Filter keywords…",
   logFilterAria: "Filter logs",

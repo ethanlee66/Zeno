@@ -156,8 +156,9 @@ fn drop_chat_providers(root: &Path) -> Result<bool> {
 /// Runs at `zeno-server` start: first migrates sources.json to the connections layout (`sources_migration`; a
 /// failure is a warning and leaves the file untouched), then merges the default pool's legacy memory files into the
 /// global layer (`memory::merge_pool_at_start`, plus pending proposals naming the pool's old domain memory; a
-/// failure is a warning and writes nothing — no reader uses the legacy files), pins the pre-`#tag` ids of referenced
-/// todos (`todo_ids_migration`; a failure is a warning), drops the Ask Zeno engine allowlist from brain.json (a failure
+/// failure is a warning and writes nothing — no reader uses the legacy files), retires task cards, groups and
+/// full-auto mode (`dispatch_migration`; a failure is a warning and the next start goes on), pins the pre-`#tag` ids of
+/// referenced todos (`todo_ids_migration`; a failure is a warning), drops the Ask Zeno engine allowlist from brain.json (a failure
 /// is a warning), then plans and writes the WeChat settings steps.
 pub fn run(root: &Path) -> Result<Plan> {
     let (_c, _b) = (Lock::acquire(root, "config.lock")?, Lock::acquire(root, "buckets.lock")?);
@@ -176,6 +177,11 @@ pub fn run(root: &Path) -> Result<Plan> {
         Ok(ids) if !ids.is_empty() => lines.push(format!("memory: {} 个待审批的主池旧记忆提案改为全局 memory 提案：{}", ids.len(), ids.join(", "))),
         Ok(_) => {}
         Err(e) => warnings.push(format!("主池旧记忆提案未迁移：{e}")),
+    }
+    // Before the ids are looked at: the retired `status:` token would count as part of a title.
+    match crate::dispatch_migration::migrate(root) {
+        Ok(l) => lines.extend(l.into_iter().map(|x| format!("dispatch: {x}"))),
+        Err(e) => warnings.push(format!("旧任务卡片与全自动设置未迁移完（下次启动继续；运行 zeno-runtime dispatch-migrate 查看）：{e}")),
     }
     match crate::todo_ids_migration::migrate(root) {
         Ok(l) => lines.extend(l.into_iter().map(|x| format!("todo ids: {x}"))),

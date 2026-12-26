@@ -2,10 +2,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Delivery } from "../../modules/zeno-link/src/ZenoLink.ts";
-import { chatLabel, stringsFor, toolTitle } from "../i18n.ts";
+import { chatLabel, childState, stringsFor, toolTitle } from "../i18n.ts";
 import { deliveryStats } from "./deliveries.ts";
 import { Reloader } from "./reloader.ts";
-import { clock, largestUnit, mustLock, secondsLeft } from "./time.ts";
+import { clock, largestUnit, mustLock, parseLockAfter, secondsLeft } from "./time.ts";
 
 test("countdown and lengths of time", () => {
   assert.deepEqual(
@@ -24,14 +24,17 @@ test("countdown and lengths of time", () => {
   );
 });
 
-test("locks after a minute away or when the clock went back", () => {
-  assert.deepEqual([mustLock(0, 59_999), mustLock(0, 60_000), mustLock(10, 5)], [false, true, true]);
+test("locks after the chosen time away, when the clock went back, and when it was never unlocked", () => {
+  assert.deepEqual([mustLock("minute", 0, 59_999), mustLock("minute", 0, 60_000)], [false, true]);
+  assert.deepEqual([mustLock("hour", 0, 3_599_999), mustLock("hour", 0, 3_600_000)], [false, true]);
+  assert.deepEqual([mustLock("hour", 10, 5), mustLock("hour", null, 5), mustLock("never", null, 5)], [true, true, false]);
+  assert.deepEqual([parseLockAfter("never"), parseLockAfter(null), parseLockAfter("x")], ["never", "hour", "hour"]);
 });
 
 test("delivery numbers count alerts only", () => {
   const d = (seq: number, delay: number, over: Partial<Delivery> = {}): Delivery => ({
     seq,
-    type: "session_proposal",
+    type: "session_finished",
     sentAt: 1000 * seq,
     receivedAt: 1000 * seq + delay,
     via: "live",
@@ -84,6 +87,12 @@ test("reloads never overlap, are shared, and an outdated result is dropped", asy
   assert.deepEqual([await late, await r.reload(), applied.length, waiting.length], [false, false, 2, 4]);
 });
 
+/** All texts of a language, those with something filled in included. */
+const words = (v: unknown): string => {
+  if (typeof v === "function") return String(v);
+  return v && typeof v === "object" ? Object.values(v).map(words).join("\n") : String(v);
+};
+
 test("both languages, by the system language", () => {
   const zh = stringsFor("zh-Hans-CN");
   const en = stringsFor("en-GB");
@@ -92,6 +101,16 @@ test("both languages, by the system language", () => {
     [toolTitle("Bash", zh), toolTitle("mcp__x", en), chatLabel("WebFetch", en), chatLabel("Task", zh)],
     ["运行命令", "Use a tool", "Allow this site for this chat", "本次对话都允许"],
   );
-  assert.doesNotMatch(JSON.stringify(zh), /域/);
-  assert.doesNotMatch(JSON.stringify(en), /[\u4e00-\u9fff]/);
+  assert.doesNotMatch(words(zh), /域|任务会话|任务组/);
+  assert.doesNotMatch(words(en), /task session|task group/i);
+  assert.doesNotMatch(words(en), /[\u4e00-\u9fff]/);
+});
+
+test("the states of a child thread in words", () => {
+  const zh = stringsFor("zh-CN");
+  assert.deepEqual(
+    ["waiting", "queued", "sending", "running", "needs_owner", "completed", "failed", "not_started", "stopped", "superseded"].map((s) => childState(s, false, zh)),
+    ["排队中", "排队中", "处理中", "处理中", "等你定", "已完成", "失败", "失败", "已停止", "已转交给你"],
+  );
+  assert.equal(childState("completed", true, zh), "有结果");
 });

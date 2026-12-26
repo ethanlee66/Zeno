@@ -35,10 +35,10 @@ export function TodoTab({
   const c = useTheme();
   const insets = useSafeAreaInsets();
   const { todos, inbox, canSend } = desk;
-  const { data, failed } = useTodoState(todos);
+  const { data, failed, dismissed } = useTodoState(todos);
   const now = useNow(30_000);
   const only = useOnly(todos, inbox.data?.workspaces);
-  const groups = useMemo(() => data && groupsOf(inWorkspace(data, only), now), [data, only, now]);
+  const groups = useMemo(() => data && groupsOf(inWorkspace(data, only), now, dismissed), [data, only, now, dismissed]);
   const [adding, setAdding] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const notice = useNoticeLine(todos, HERE);
@@ -52,7 +52,7 @@ export function TodoTab({
     () =>
       groups
         ? [
-            { id: "handoff", label: t.todos.handoff, dot: c.amberDot, items: groups.handoff },
+            { id: "handoff", label: t.todos.handoff, dot: c.live, items: groups.handoff },
             { id: "running", label: t.todos.running, dot: c.ai, items: groups.running },
             { id: "open", label: total > groups.open.length ? t.todos.open : null, dot: c.inkMuted, items: groups.open },
           ]
@@ -119,6 +119,7 @@ export function TodoTab({
             canSend={canSend}
             now={now}
             at={HERE}
+            hideWorkspace={only !== null}
             pushes
             isSelected={(todo) => selected === routeKey({ kind: "todo", id: todo.id, domain: todo.domain })}
             onOpen={(todo) => onOpen({ kind: "todo", id: todo.id, domain: todo.domain })}

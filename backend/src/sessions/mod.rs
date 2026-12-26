@@ -6,18 +6,109 @@
 //! - persistent server-side FIFO turn queuing (`Enter` queues while running; `interrupt: true` / `⌘+Enter`
 //!   stops the active turn and sends immediately);
 //! - zero-overhead automatic continuation when a managed CLI worker or external runner finishes a turn.
+pub mod changes;
 pub mod queue;
 
 use crate::{
     api::Http,
-    artifacts,
-    proposals::{self, ActionProposal},
+    artifacts, dispatch,
+    proposals::{self, ActionProposal, Speaker},
     runners::managed_cli::ManagedSessionMeta,
     todos::Todos,
-    util::{Result, s},
+    util::{self, Result, s},
 };
 use serde_json::{Value, json};
 use std::path::Path;
+
+/// What messages are serialized and queued by: a to-do (whichever session runs it now), or a session without a to-do.
+/// A session linked to a to-do always resolves to the to-do, so both ways in share one queue.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Scope {
+    Todo { domain: String, todo_id: String },
+    Session { domain: String, proposal_id: String },
+}
+
+/// Who sends a message. The HTTP API only ever sends as the owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin<'a> {
+    Owner,
+    /// The dispatch record (`crate::dispatch`) whose message this is. It never interrupts a running turn.
+    Dispatch(&'a str),
+}
+
+impl Scope {
+    pub fn todo(domain: &str, todo_id: &str) -> Self { Self::Todo { domain: domain.into(), todo_id: todo_id.into() } }
+    pub fn session(domain: &str, proposal_id: &str) -> Self { Self::Session { domain: domain.into(), proposal_id: proposal_id.into() } }
+
+    /// The scope of an existing session.
+    pub fn of(p: &ActionProposal) -> Self {
+        match p.todo_id.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            Some(tid) => Self::todo(&p.domain, tid),
+            None => Self::session(&p.domain, &p.id),
+        }
+    }
+
+    pub fn domain(&self) -> &str { match self { Self::Todo { domain, .. } | Self::Session { domain, .. } => domain } }
+    pub fn todo_id(&self) -> Option<&str> { match self { Self::Todo { todo_id, .. } => Some(todo_id), _ => None } }
+    pub fn proposal_id(&self) -> Option<&str> { match self { Self::Session { proposal_id, .. } => Some(proposal_id), _ => None } }
+
+    /// File name of the scope's queue and locks; `None` for ids that do not belong in a path.
+    pub(crate) fn stem(&self) -> Option<String> {
+        if !util::valid_store_id(self.domain()) { return None; }
+        match self {
+            Self::Todo { domain, todo_id } => artifacts::valid_todo_id(todo_id).then(|| format!("todo__{domain}__{todo_id}")),
+            Self::Session { domain, proposal_id } => proposals::valid_proposal_id(proposal_id).then(|| format!("session__{domain}__{proposal_id}")),
+        }
+    }
+
+    /// `(kind, domain, id)` of a [`Scope::stem`], also when more follows (a file extension).
+    pub(crate) fn split_stem(name: &str) -> Option<(&str, &str, &str)> {
+        let (kind, rest) = name.split_once("__").filter(|(k, _)| matches!(*k, "todo" | "session"))?;
+        rest.split_once("__").map(|(domain, id)| (kind, domain, id))
+    }
+
+    /// The scope a request names. `todo_id` wins: the console also sends the session it shows.
+    pub fn resolve(root: &Path, domain: &str, todo_id: &str, proposal_id: &str) -> Result<std::result::Result<Self, Http>> {
+        let store = Todos::new(root);
+        let Some(domain) = store.lookup(domain.trim())? else {
+            return Ok(Err(crate::api::error(400, "domain 必须为单一明确域")));
+        };
+        let (todo_id, proposal_id) = (todo_id.trim(), proposal_id.trim());
+        if todo_id.is_empty() && !proposal_id.is_empty() {
+            if !proposals::valid_proposal_id(proposal_id) { return Ok(Err(crate::api::error(400, "proposal_id 格式无效"))); }
+            return Ok(match proposals::read_proposal(root, &domain, proposal_id)? {
+                Some(p) if p.kind == proposals::KIND_TASK_SESSION => Ok(Self::of(&p)),
+                _ => Err(crate::api::error(404, format!("proposal_id {proposal_id} 不属于域 {domain}"))),
+            });
+        }
+        if !artifacts::valid_todo_id(todo_id) {
+            return Ok(Err(crate::api::error(400, "todo_id 格式无效")));
+        }
+        if store.get(&domain, todo_id)?.is_none() {
+            return Ok(Err(crate::api::error(404, format!("todo_id {todo_id} 不属于域 {domain}"))));
+        }
+        Ok(Ok(Self::todo(&domain, todo_id)))
+    }
+    pub(crate) fn from_body(root: &Path, body: &Value) -> Result<std::result::Result<Self, Http>> {
+        Self::resolve(root, &s(&body["domain"]), &s(&body["todo_id"]), &s(&body["proposal_id"]))
+    }
+
+    /// `(proposal id, status, session id)` of the running turn.
+    pub(crate) fn active(&self, root: &Path) -> Option<(String, String, String)> {
+        match self {
+            Self::Todo { domain, todo_id } => proposals::active_session_for_todo(root, domain, todo_id),
+            Self::Session { domain, proposal_id } => proposals::active_session(root, domain, proposal_id),
+        }
+    }
+
+    /// The session the next message continues (`None`: a to-do that starts a new one).
+    pub(crate) fn current_session(&self, root: &Path) -> Result<Option<ActionProposal>> {
+        match self {
+            Self::Todo { domain, todo_id } => proposals::reusable_session(root, domain, todo_id, None),
+            Self::Session { domain, proposal_id } => proposals::read_proposal(root, domain, proposal_id),
+        }
+    }
+}
 
 /// Hook invoked at the end of `managed_cli::run_worker` so finished turns settle their proposal summary
 /// immediately and drain any queued follow-up turn without waiting for a browser SSE connection.
@@ -25,102 +116,144 @@ pub fn on_managed_turn_finished(root: &Path, meta: &ManagedSessionMeta) {
     let Some(dom) = meta.domain.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all")) else {
         return;
     };
-    let mut harvested = false;
-    if let Some(pid) = meta.proposal_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(snap) = crate::runners::managed_cli::poll_status(root, &meta.session_id, 200)
-    {
-        harvested = proposals::harvest_stream_completion(root, dom, pid, &snap);
-    }
-    if !harvested
-        && let Some(tid) = meta.todo_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
-    {
-        queue::on_todo_turn_settled(root, dom, tid, meta.state.as_str());
-    }
+    let id = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let (pid, tid) = (id(&meta.proposal_id), id(&meta.todo_id));
+    let harvested = pid.as_deref().is_some_and(|pid| crate::runners::managed_cli::poll_status(root, &meta.session_id, 200)
+        .is_ok_and(|snap| proposals::harvest_stream_completion(root, dom, pid, &snap)));
+    if harvested { return; }
+    let scope = match (tid, pid) {
+        (Some(tid), _) => Scope::todo(dom, &tid),
+        (None, Some(pid)) => Scope::session(dom, &pid),
+        _ => return,
+    };
+    queue::on_turn_settled(root, &scope, meta.state.as_str());
 }
 
 /// Hook invoked by `proposals::persist_harvest` so both managed CLI and external runners (`external:*`)
-/// drain queued turns on completion (or pause non-empty queues on failure/cancellation).
-pub fn on_proposal_harvested(root: &Path, prop: &ActionProposal, normalized_status: &str) {
-    if let Some(tid) = prop.todo_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        queue::on_todo_turn_settled(root, &prop.domain, tid, normalized_status);
+/// drain queued turns on completion (or pause non-empty queues on failure/cancellation). The dispatch record of the
+/// finished turn is settled first: the next queued turn overwrites the session's saved result.
+pub fn on_proposal_harvested(root: &Path, prop: &ActionProposal, normalized_status: &str, text: Option<&str>) {
+    dispatch::on_harvested(root, prop, text);
+    queue::on_turn_settled(root, &Scope::of(prop), normalized_status);
+}
+
+/// Request keys only [`send_as`]'s own callers may set.
+const INTERNAL_KEYS: &[&str] = &["origin", "dispatch_id", "via", "plan_only", "context"];
+
+/// `POST /api/sessions/send` `{domain, todo_id | proposal_id, message, …}`: [`send_as`] the owner.
+pub fn send_api(root: &Path, body: &Value) -> Result<Http> {
+    let scope = match Scope::from_body(root, body)? {
+        Ok(scope) => scope,
+        Err(http) => return Ok(http),
+    };
+    let mut body = body.clone();
+    if let Some(o) = body.as_object_mut() { o.retain(|k, _| !INTERNAL_KEYS.contains(&k.as_str())); }
+    send_as(root, &scope, &body, Origin::Owner)
+}
+
+/// Sends one message into `scope`:
+/// - Serialized per scope via `queue::dispatch_lock` so concurrent sends or settle hooks never double-pop or spawn
+///   duplicate sessions.
+/// - When no turn is running (and queue has no paused backlog): starts or resumes the session immediately (`mode: "started" | "followup"`).
+/// - When a turn is running and `interrupt != true` (default `Enter`): enqueues into the persistent FIFO turn queue (`mode: "queued"`).
+/// - When `interrupt == true` (`⌘/Ctrl + Enter` or Interrupt button): stops the active turn, unpauses any queue, and
+///   sends immediately. The owner only: a dispatch waits for the running turn.
+pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Result<Http> {
+    settle_finished_turn(root, scope);
+    let _dispatch_guard = queue::dispatch_lock(root, scope)?;
+    let mut body = with_default_model(root, scope, body)?;
+    if let Origin::Dispatch(id) = origin { body["dispatch_id"] = json!(id); }
+    let body = &body;
+    let active = scope.active(root);
+    let with_queue = |(code, mut resp): Http| {
+        if let Some(obj) = resp.as_object_mut() { obj.insert("queue".into(), json!(queue::load_queue(root, scope))); }
+        (code, resp)
+    };
+
+    if origin == Origin::Owner && body["interrupt"] == true {
+        if let Some((active_pid, _, _)) = active {
+            // Before the stop, which would otherwise record a dispatched turn as stopped by the owner.
+            dispatch::on_interrupted(root, scope.domain(), &active_pid);
+            let _ = proposals::stop_session_api(root, &json!({"domain": scope.domain(), "id": active_pid}));
+        }
+        queue::unpause_if_present(root, scope);
+        return send_now(root, scope, body, Speaker::Owner).map(with_queue);
+    }
+
+    let cur_queue = queue::load_queue(root, scope);
+    // A dispatch also waits behind messages that are already queued: it must not overtake the owner's.
+    let behind = if origin == Origin::Owner { cur_queue.paused && !cur_queue.items.is_empty() } else { !cur_queue.items.is_empty() };
+    if active.is_some() || behind {
+        let q_view = match queue::enqueue(root, scope, body)? {
+            Ok(q_view) => q_view,
+            Err(http) => return Ok(http),
+        };
+        if let Origin::Dispatch(id) = origin { dispatch::on_queued(root, id, &q_view); }
+        // Re-check under `dispatch_lock`: if the active turn finished right as we enqueued, drain immediately!
+        if !q_view.paused && scope.active(root).is_none()
+            && let Some(dispatched) = queue::drain_next_under_dispatch_lock(root, scope)?
+        {
+            return Ok(with_queue((200, dispatched)));
+        }
+        let active_prop = active
+            .and_then(|(pid, _, _)| proposals::read_proposal(root, scope.domain(), &pid).ok().flatten())
+            .map(|p| {
+                let mut v = json!(p);
+                v["session_active"] = json!(true);
+                v
+            });
+        return Ok((200, json!({"ok": true, "mode": "queued", "queue": q_view, "proposal": active_prop})));
+    }
+    match origin {
+        Origin::Owner => send_now(root, scope, body, Speaker::Owner),
+        Origin::Dispatch(id) => dispatch::send_queued(root, scope, id, body),
+    }.map(with_queue)
+}
+
+/// Starts or continues the scope's session with `body`; the caller holds the scope's dispatch lock.
+pub(crate) fn send_now(root: &Path, scope: &Scope, body: &Value, speaker: Speaker) -> Result<Http> {
+    match scope {
+        Scope::Todo { .. } => proposals::todo_ade_send_as(root, body, speaker),
+        Scope::Session { domain, proposal_id } => {
+            let mut follow = body.clone();
+            if let Some(o) = follow.as_object_mut() {
+                o.insert("domain".into(), json!(domain));
+                o.insert("id".into(), json!(proposal_id));
+            }
+            proposals::followup_session_as(root, &follow, speaker)
+        }
     }
 }
 
-/// `POST /api/sessions/send`:
-/// - Serialized per `(domain, todo_id)` via `queue::dispatch_lock` so concurrent sends or settle hooks
-///   never double-pop or spawn duplicate sessions.
-/// - When no turn is running (and queue has no paused backlog): starts or resumes the session immediately (`mode: "started" | "followup"`).
-/// - When a turn is running and `interrupt != true` (default `Enter`): enqueues into the persistent FIFO turn queue (`mode: "queued"`).
-/// - When `interrupt == true` (`⌘/Ctrl + Enter` or Interrupt button): stops the active turn, unpauses any queue, and sends immediately.
-pub fn send_todo_api(root: &Path, body: &Value) -> Result<Http> {
-    let store = Todos::new(root);
-    let Some(domain) = store.lookup(s(&body["domain"]).trim())? else {
-        return Ok(crate::api::error(400, "domain 必须为单一明确域"));
+/// A turn that ended without having been read yet is settled first: the next message resets the session's result, and
+/// with it what a dispatched turn still has to report. Runs before the dispatch lock, which the settle hook takes.
+fn settle_finished_turn(root: &Path, scope: &Scope) {
+    let Ok(Some(p)) = scope.current_session(root) else { return };
+    if let Some(snap) = proposals::probe_session(root, &p) && !crate::runners::is_active(&snap) {
+        proposals::harvest_stream_completion(root, &p.domain, &p.id, &snap);
+    }
+}
+
+/// `follow_default` resolved for the scope (`proposals::with_default_model`). A session without a to-do cannot change
+/// its runner, so it only follows a default that the active runner shares with it.
+fn with_default_model(root: &Path, scope: &Scope, body: &Value) -> Result<Value> {
+    let (domain, pid) = match scope {
+        Scope::Todo { domain, todo_id } => return proposals::with_default_model(root, domain, todo_id, body),
+        Scope::Session { domain, proposal_id } => (domain, proposal_id),
     };
-    let todo_id = s(&body["todo_id"]).trim().to_string();
-    if !artifacts::valid_todo_id(&todo_id) {
-        return Ok(crate::api::error(400, "todo_id 格式无效"));
+    let mut out = body.clone();
+    let Some(obj) = out.as_object_mut() else { return Ok(out) };
+    obj.remove("model_source");
+    if obj.remove("follow_default") != Some(json!(true)) { return Ok(out); }
+    for k in ["runner_id", "provider", "model", "model_options"] { obj.remove(k); }
+    let doc = proposals::read_proposal(root, domain, pid)?;
+    let runner = doc.as_ref().and_then(|d| d.receipt.as_ref()).map(|r| r.runner_id.clone()).unwrap_or_default();
+    if let Some(d) = doc.filter(|_| runner == crate::runners::active_runner_id(root)) {
+        let (sel, source) = crate::task_models::resolve(root, d.payload.kind(), None);
+        let (provider, model, options) = crate::task_models::parts(sel);
+        for (k, v) in [("provider", json!(provider)), ("model", json!(model)), ("model_options", json!(options)), ("model_source", json!(source))] { obj.insert(k.into(), v); }
     }
-    if store.get(&domain, &todo_id)?.is_none() {
-        return Ok(crate::api::error(404, format!("todo_id {todo_id} 不属于域 {domain}")));
-    }
-
-    let _dispatch_guard = queue::dispatch_lock(root, &domain, &todo_id)?;
-    let body = &proposals::with_default_model(root, &domain, &todo_id, body)?;
-    let interrupt = body["interrupt"] == true;
-    let active = proposals::active_session_for_todo(root, &domain, &todo_id);
-
-    if interrupt {
-        if let Some((active_pid, _, _)) = active {
-            let _ = proposals::stop_session_api(root, &json!({"domain": domain, "id": active_pid}));
-        }
-        queue::unpause_if_present(root, &domain, &todo_id);
-        let (code, mut resp) = proposals::todo_ade_send_direct(root, body)?;
-        if let Some(obj) = resp.as_object_mut() {
-            obj.insert("queue".into(), json!(queue::load_todo_queue(root, &domain, &todo_id)));
-        }
-        return Ok((code, resp));
-    }
-
-    let cur_queue = queue::load_todo_queue(root, &domain, &todo_id);
-    if active.is_some() || (cur_queue.paused && !cur_queue.items.is_empty()) {
-        match queue::enqueue_todo(root, &domain, &todo_id, body)? {
-            Ok(q_view) => {
-                // Re-check under `dispatch_lock`: if the active turn finished right as we enqueued, drain immediately!
-                if !q_view.paused && proposals::active_session_for_todo(root, &domain, &todo_id).is_none() {
-                    if let Some(mut dispatched) = queue::drain_next_under_dispatch_lock(root, &domain, &todo_id)? {
-                        if let Some(obj) = dispatched.as_object_mut() {
-                            obj.insert("queue".into(), json!(queue::load_todo_queue(root, &domain, &todo_id)));
-                        }
-                        return Ok((200, dispatched));
-                    }
-                }
-                let active_prop = active
-                    .and_then(|(pid, _, _)| proposals::read_proposal(root, &domain, &pid).ok().flatten())
-                    .map(|p| {
-                        let mut v = json!(p);
-                        v["session_active"] = json!(true);
-                        v
-                    });
-                return Ok((
-                    200,
-                    json!({
-                        "ok": true,
-                        "mode": "queued",
-                        "queue": q_view,
-                        "proposal": active_prop,
-                    }),
-                ));
-            }
-            Err(http) => return Ok(http),
-        }
-    }
-
-    let (code, mut resp) = proposals::todo_ade_send_direct(root, body)?;
-    if let Some(obj) = resp.as_object_mut() {
-        obj.insert("queue".into(), json!(queue::load_todo_queue(root, &domain, &todo_id)));
-    }
-    Ok((code, resp))
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -186,7 +319,7 @@ mod tests {
         let all_provs = models_doc["all_providers"].as_array().unwrap();
         assert!(all_provs.iter().any(|p| p["runner_id"] == "fast" && p["driver"] == "fast"), "{all_provs:?}");
 
-        let (c1, o1) = send_todo_api(r, &json!({
+        let (c1, o1) = send_api(r, &json!({
             "domain": "work",
             "todo_id": tid,
             "runner_id": "fast",
@@ -207,7 +340,7 @@ mod tests {
         assert!(events.iter().any(|e| e.kind == "text"));
 
         // Turn 2 follow-up on `fast` runner carries Turn 1 messages into the API request.
-        let (c2, o2) = send_todo_api(r, &json!({
+        let (c2, o2) = send_api(r, &json!({
             "domain": "work",
             "todo_id": tid,
             "runner_id": "fast",
@@ -245,7 +378,7 @@ mod tests {
         let tid = s(&Todos::new(r).add("work", "triage", "P1", "梳理支付对账链路", &json!({})).unwrap()["todo"]["id"]);
 
         // 1. Start Turn 1 (remains Running in `cfg!(test)` until `run_worker` is invoked).
-        let (c1, o1) = send_todo_api(r, &json!({
+        let (c1, o1) = send_api(r, &json!({
             "domain": "work",
             "todo_id": tid,
             "message": "第一轮：查对账异常原因",
@@ -254,7 +387,7 @@ mod tests {
         let sid = s(&o1["proposal"]["receipt"]["session_id"]);
 
         // 2. While Turn 1 is Running, default send (`interrupt` omitted/false) enqueues FIFO instead of killing Turn 1!
-        let (cq1, oq1) = send_todo_api(r, &json!({
+        let (cq1, oq1) = send_api(r, &json!({
             "domain": "work",
             "todo_id": tid,
             "message": "第二轮：顺便输出修复排期",
@@ -262,7 +395,7 @@ mod tests {
         assert_eq!((cq1, oq1["mode"].as_str()), (200, Some("queued")), "{oq1}");
         assert_eq!(oq1["queue"]["items"].as_array().unwrap().len(), 1);
 
-        let (cq2, oq2) = send_todo_api(r, &json!({
+        let (cq2, oq2) = send_api(r, &json!({
             "domain": "work",
             "todo_id": tid,
             "message": "误发的一条排队消息",
@@ -279,14 +412,14 @@ mod tests {
         // 3. Finish Turn 1 -> `on_managed_turn_finished` automatically harvests Turn 1 AND pops Turn 2 into Running!
         let w1 = crate::runners::run_worker(r, &sid).unwrap();
         assert_eq!(w1["ok"], true, "{w1}");
-        let q_after_drain = queue::load_todo_queue(r, "work", &tid);
+        let q_after_drain = queue::load_queue(r, &Scope::todo("work", &tid));
         assert!(q_after_drain.items.is_empty(), "queued item auto-popped on Turn 1 completion");
         let meta_turn2 = crate::runners::managed_cli::read_meta(r, &sid).unwrap().unwrap();
         assert_eq!(meta_turn2.turn_count, 2);
         assert_eq!(meta_turn2.state.as_str(), "running");
 
         // 4. Enqueue Turn 3 while Turn 2 is Running, then manually stop Turn 2 -> queue pauses!
-        let (_, oq3) = send_todo_api(r, &json!({
+        let (_, oq3) = send_api(r, &json!({
             "domain": "work",
             "todo_id": tid,
             "message": "第三轮：生成飞书草稿",
@@ -295,16 +428,16 @@ mod tests {
         let pid = s(&o1["proposal"]["id"]);
         let (cs, _) = proposals::stop_session_api(r, &json!({"domain": "work", "id": pid})).unwrap();
         assert_eq!(cs, 200);
-        let q_paused = queue::load_todo_queue(r, "work", &tid);
+        let q_paused = queue::load_queue(r, &Scope::todo("work", &tid));
         assert!(q_paused.paused && q_paused.items.len() == 1, "{q_paused:?}");
 
         // 5. Resume queue -> unpauses and dispatches Turn 3 immediately!
         let (cres, ores) = queue::resume_api(r, &json!({"domain": "work", "todo_id": tid})).unwrap();
         assert_eq!((cres, ores["dispatched"].as_bool()), (200, Some(true)), "{ores}");
-        assert!(queue::load_todo_queue(r, "work", &tid).items.is_empty());
+        assert!(queue::load_queue(r, &Scope::todo("work", &tid)).items.is_empty());
 
         // 6. While Turn 3 is Running, `interrupt: true` (`⌘/Ctrl + Enter`) stops Turn 3 and immediately sends Turn 4!
-        let (cint, oint) = send_todo_api(r, &json!({
+        let (cint, oint) = send_api(r, &json!({
             "domain": "work",
             "todo_id": tid,
             "interrupt": true,
@@ -333,10 +466,10 @@ mod tests {
         let send = |extra: Value| {
             let mut body = json!({"domain": "work", "todo_id": tid, "message": "继续"});
             body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            let (code, out) = send_todo_api(r, &body).unwrap();
+            let (code, out) = send_api(r, &body).unwrap();
             assert_eq!(code, 200, "{out}");
             let p: ActionProposal = serde_json::from_value(out["proposal"].clone()).unwrap();
-            proposals::refresh_session_status(r, "work", &p.id).unwrap();
+            settle_finished_turn(r, &Scope::session("work", &p.id));
             (s(&out["mode"]), p)
         };
         let of = |p: &ActionProposal| (p.payload.model.clone().unwrap_or_default(), p.payload.model_options.get("effort").cloned().unwrap_or_default(), p.payload.model_source.clone());
@@ -356,10 +489,10 @@ mod tests {
         assert_ne!(p2.id, p1.id);
         let (mode, p3) = send(json!({"proposal_id": p2.id, "provider": "antigravity", "model": neon}));
         assert_eq!((mode.as_str(), of(&p3), last_start()["provider"].as_str()), ("started", row(neon, "", "explicit"), Some("antigravity")));
-        // The direct follow-up endpoint cannot switch an external session, so the card keeps the real model.
+        // A direct follow-up cannot switch an external session, so the card keeps the real model.
         let (code, out) = proposals::followup_session(r, &json!({"domain": "work", "id": p3.id, "message": "继续", "provider": "claudeAgent", "model": opus})).unwrap();
         assert_eq!((code, &out["proposal"]["payload"]["model"], &out["proposal"]["receipt"]["model"]), (200, &json!(neon), &json!(neon)));
-        proposals::refresh_session_status(r, "work", &p3.id).unwrap();
+        settle_finished_turn(r, &Scope::session("work", &p3.id));
 
         // The target workspace picks the row; a git repo is a code task.
         let (mode, p4) = send(json!({"proposal_id": p3.id, "follow_default": true, "repo": "svc", "use_worktree": true}));
@@ -386,7 +519,7 @@ mod tests {
         let send = |extra: Value| {
             let mut body = json!({"domain": "work", "todo_id": tid, "message": "继续"});
             body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-            let (code, out) = send_todo_api(r, &body).unwrap();
+            let (code, out) = send_api(r, &body).unwrap();
             assert_eq!(code, 200, "{out}");
             out
         };
@@ -429,7 +562,7 @@ JSON
         util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "agy", "runners": {"agy": {"binary": fake}}}})).unwrap();
         let send = |msg: &str, clicked: bool| {
             let _ = fs::remove_file(&log);
-            let (code, out) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid, "runner_id": "agy", "message": msg, "suggestion": clicked})).unwrap();
+            let (code, out) = send_api(r, &json!({"domain": "work", "todo_id": tid, "runner_id": "agy", "message": msg, "suggestion": clicked})).unwrap();
             assert_eq!(code, 200, "{out}");
             let sid = s(&out["proposal"]["receipt"]["session_id"]);
             let w = crate::runners::run_worker(r, &sid).unwrap();
@@ -453,7 +586,7 @@ JSON
         assert_eq!(owner, [("排查一下重复取单", "owner"), ("可以，那你加上", "suggested"), ("帮我合到 main 推送", "owner"), ("继续", "owner")]);
         let agent = msgs.iter().rfind(|m| m.role == "assistant").unwrap();
         assert_eq!((agent.text.as_str(), agent.next.as_ref().unwrap().text.as_str()), ("建议加上去重，还没合并。", "可以，那你加上"));
-        assert_eq!(crate::next_input::stats(r)["work"], crate::next_input::DomainStats { answered: 3, hits: 1 });
+        assert_eq!(crate::next_input::stats(r).unwrap()["work"], crate::next_input::DomainStats { answered: 3, hits: 1 });
     }
 
     #[test]
@@ -481,7 +614,7 @@ JSON
         let key3 = "sk-testturn3cccccccccccccccccccc3333333333333333";
 
         // Turn 1: initial send carries secret directly to runner while persisted proposal/turn files stay redacted.
-        let (c1, o1) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid, "message": format!("先测这个 {key1}")})).unwrap();
+        let (c1, o1) = send_api(r, &json!({"domain": "work", "todo_id": tid, "message": format!("先测这个 {key1}")})).unwrap();
         assert_eq!((c1, o1["mode"].as_str()), (200, Some("started")), "{o1}");
         let sid = s(&o1["proposal"]["receipt"]["session_id"]);
         let pid = s(&o1["proposal"]["id"]);
@@ -490,9 +623,9 @@ JSON
         assert!(!r.join(format!("state/runner_sessions/{sid}/turns/turn-1.prompt.raw")).exists(), "raw handoff file must be deleted on pickup");
 
         // Turn 2: follow-up bare key + Turn 3 queued while Turn 2 is running.
-        let (c2, o2) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid, "message": key2})).unwrap();
+        let (c2, o2) = send_api(r, &json!({"domain": "work", "todo_id": tid, "message": key2})).unwrap();
         assert_eq!((c2, o2["mode"].as_str()), (200, Some("followup")), "{o2}");
-        let (c3, o3) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid, "message": key3})).unwrap();
+        let (c3, o3) = send_api(r, &json!({"domain": "work", "todo_id": tid, "message": key3})).unwrap();
         assert_eq!((c3, o3["mode"].as_str()), (200, Some("queued")), "{o3}");
         assert_eq!(crate::runners::run_worker(r, &sid).unwrap()["ok"], true);
         assert_eq!(crate::runners::run_worker(r, &sid).unwrap()["ok"], true);
@@ -502,8 +635,9 @@ JSON
             assert!(captured.contains(key), "runner stdin must receive raw key {key}: {captured}");
         }
         let prop_disk = fs::read_to_string(r.join(format!("state/proposals/work/{pid}.json"))).unwrap();
-        let msgs_disk = fs::read_to_string(r.join(format!("state/runner_sessions/{sid}/messages.jsonl"))).unwrap();
-        let evs_disk = fs::read_to_string(r.join(format!("state/runner_sessions/{sid}/events.jsonl"))).unwrap();
+        let stored = crate::session_store::read(r, |c| crate::session_store::get_runner(c, &sid)).unwrap().unwrap();
+        assert!(!stored.messages.is_empty() && !stored.events.is_empty());
+        let (msgs_disk, evs_disk) = (json!(stored.messages).to_string(), json!([stored.events, stored.meta]).to_string());
         for t in 1..=3 {
             let p_disk = fs::read_to_string(r.join(format!("state/runner_sessions/{sid}/turns/turn-{t}.prompt"))).unwrap();
             let d_disk = fs::read_to_string(r.join(format!("state/runner_sessions/{sid}/turns/turn-{t}.display"))).unwrap();
@@ -520,7 +654,7 @@ JSON
         let ext_log = r.join("ext-stdin.log");
         let ext_script = write_exec_script(&bin_dir, "fake-ext.sh", &format!(
             "#!/bin/sh\ncmd=\"$1\"; shift\ncase \"$cmd\" in\n\
-             manifest) echo '{{\"protocol_version\":1,\"id\":\"external:extsec\",\"label\":\"Ext\",\"manages_worktree\":false,\"supports_followup\":true,\"supports_design_mode\":false,\"supports_model_catalog\":false,\"supports_open_external\":false}}' ;;\n\
+             manifest) echo '{{\"protocol_version\":1,\"id\":\"external:extsec\",\"label\":\"Ext\",\"manages_worktree\":false,\"supports_followup\":true,\"supports_model_catalog\":false,\"supports_open_external\":false}}' ;;\n\
              start) cat >> '{}'; printf '\\n' >> '{}'; echo '{{\"session_id\":\"ext-s1\",\"title\":\"t\"}}' ;;\n\
              status) echo '{{\"state\":\"completed\",\"messages\":[{{\"role\":\"assistant\",\"text\":\"ok\"}}]}}' ;;\n\
              send) cat >> '{}'; printf '\\n' >> '{}'; echo '{{\"ok\":true}}' ;;\n\
@@ -534,11 +668,11 @@ JSON
             }
         })).unwrap();
         let tid2 = s(&Todos::new(r).add("work", "triage", "P1", "外部执行器测试", &json!({})).unwrap()["todo"]["id"]);
-        let (ec1, eo1) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid2, "message": key1})).unwrap();
+        let (ec1, eo1) = send_api(r, &json!({"domain": "work", "todo_id": tid2, "message": key1})).unwrap();
         assert_eq!(ec1, 200, "{eo1}");
         let epid = s(&eo1["proposal"]["id"]);
-        proposals::refresh_session_status(r, "work", &epid).unwrap();
-        let (ec2, eo2) = send_todo_api(r, &json!({"domain": "work", "todo_id": tid2, "message": key2})).unwrap();
+        settle_finished_turn(r, &Scope::session("work", &epid));
+        let (ec2, eo2) = send_api(r, &json!({"domain": "work", "todo_id": tid2, "message": key2})).unwrap();
         assert_eq!(ec2, 200, "{eo2}");
         let ext_captured = fs::read_to_string(&ext_log).unwrap();
         assert!(ext_captured.contains(key1) && ext_captured.contains(key2), "external runner must receive raw keys: {ext_captured}");

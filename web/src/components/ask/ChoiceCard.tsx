@@ -1,92 +1,76 @@
 import { useState } from "react";
-import { motion } from "motion/react";
-import { Check, MessageSquareReply, Split } from "lucide-react";
+import { Check, CircleHelp, MessageSquareReply, Split } from "lucide-react";
 import { useT } from "../../i18n";
 import { cn } from "../../utils/cn";
-import { SPRING_POP } from "../../utils/motion";
-import type { ChoiceOption, ChoiceSpec } from "./choice";
+import { chosenOptionIds, type ChoiceSpec } from "./choice";
 import { DecisionCard, FoldButton, FoldedCard, StatusPill, type DecisionCardState } from "./DecisionCard";
 
-export type ChoiceState = { kind: "open" } | { kind: "chosen"; id: string } | { kind: "replied" };
+export type ChoiceState = { kind: "open" } | { kind: "chosen"; ids: string[] } | { kind: "replied" };
+
+/** The first message of the owner after the questions decides what was picked. */
+export function choiceStateOf(specs: ChoiceSpec[], index: number, replyText?: string): ChoiceState {
+  if (replyText === undefined) return { kind: "open" };
+  const ids = chosenOptionIds(replyText, specs, index);
+  return ids.length ? { kind: "chosen", ids } : { kind: "replied" };
+}
 
 const CARD_STATE: Record<ChoiceState["kind"], DecisionCardState> = { open: "pending", chosen: "done", replied: "muted" };
 
-export function ChoiceCard({
-  choice, state, clickable, compact = false, foldAnswered = false, onPick,
-}: {
-  choice: ChoiceSpec; state: ChoiceState; clickable: boolean; compact?: boolean;
-  /** Show an answered question as one row until clicked. */
-  foldAnswered?: boolean; onPick: (option: ChoiceOption) => void;
+/** A question as it stands in the reply. It is answered in the panel above the message box (`QuestionPanel`). */
+export function ChoiceCard({ choice, state, compact = false, fold = false }: {
+  choice: ChoiceSpec; state: ChoiceState; compact?: boolean;
+  /** Show the question as one row until clicked. */
+  fold?: boolean;
 }) {
   const ta = useT().ask, t = ta.choice;
   const [expanded, setExpanded] = useState(false);
-  const open = state.kind === "open";
-  const chosenId = state.kind === "chosen" ? state.id : null;
-  const status = state.kind === "open"
-    ? <StatusPill tone="pending">{t.pending}</StatusPill>
-    : state.kind === "chosen"
-      ? <StatusPill tone="success" icon={Check}>{t.chosen(state.id)}</StatusPill>
-      : <StatusPill tone="muted" icon={MessageSquareReply}>{t.replied}</StatusPill>;
+  const chosen = state.kind === "chosen" ? state.ids : [];
+  const picked = choice.options.filter((o) => chosen.includes(o.id));
+  const title = choice.question || t.fallbackQuestion;
 
-  const foldable = foldAnswered && !open;
-  if (foldable && !expanded) {
-    const picked = choice.options.find((o) => o.id === chosenId);
-    return (
-      <FoldedCard
-        icon={picked ? Check : MessageSquareReply} iconClass={picked ? undefined : "text-stone-400"} title={choice.question || t.fallbackQuestion}
-        meta={<span className="truncate">{picked?.label ?? t.replied}</span>} onOpen={() => setExpanded(true)}
-      />
-    );
+  if (fold && !expanded) {
+    const [Icon, iconClass] = state.kind === "open" ? [CircleHelp, "text-amber-700"] as const : picked.length ? [Check, undefined] as const : [MessageSquareReply, "text-stone-400"] as const;
+    const meta = state.kind === "open" ? t.below : picked.length ? picked.map((o) => o.label).join(" · ") : t.replied;
+    return <FoldedCard icon={Icon} iconClass={iconClass} title={title} meta={<span className="truncate" title={meta}>{meta}</span>} onOpen={() => setExpanded(true)} />;
   }
 
+  const status = state.kind === "open"
+    ? <StatusPill tone="pending">{t.pending}</StatusPill>
+    : picked.length
+      ? <StatusPill tone="success" icon={Check}>{t.chosen(chosen)}</StatusPill>
+      : <StatusPill tone="muted" icon={MessageSquareReply}>{t.replied}</StatusPill>;
   return (
     <DecisionCard
       state={CARD_STATE[state.kind]}
       accent="amber"
       icon={Split}
       compact={compact}
-      title={<span className="min-w-0 break-words">{choice.question || t.fallbackQuestion}</span>}
-      status={foldable ? <span className="inline-flex items-center gap-1">{status}<FoldButton label={ta.message.fold} onFold={() => setExpanded(false)} /></span> : status}
+      title={<span className="min-w-0 break-words">{title}</span>}
+      status={fold ? <span className="inline-flex items-center gap-1">{status}<FoldButton label={ta.message.fold} onFold={() => setExpanded(false)} /></span> : status}
     >
-      <div className="mt-2.5 grid gap-1.5">
+      <ul className="mt-2.5 grid gap-1.5">
         {choice.options.map((o) => {
-          const picked = chosenId === o.id;
-          const enabled = open && clickable;
+          const on = chosen.includes(o.id);
           return (
-            <motion.button
+            <li
               key={o.id}
-              type="button"
-              disabled={!enabled}
-              whileTap={enabled ? { scale: 0.985 } : undefined}
-              onClick={() => onPick(o)}
               className={cn(
-                "flex w-full items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-[background-color,border-color,opacity,box-shadow] duration-200",
-                picked ? "border-emerald-300 bg-emerald-50/85 shadow-[0_1px_4px_rgba(16,185,129,0.1)]" : "border-stone-200 bg-white/80",
-                enabled ? "cursor-pointer hover:border-amber-300 hover:bg-amber-50/60" : "cursor-default",
-                !enabled && !picked && "opacity-55",
+                "flex w-full items-start gap-2.5 rounded-lg border px-3 py-2",
+                on ? "border-emerald-300 bg-emerald-50/85" : "border-stone-200 bg-white/80",
+                !on && state.kind !== "open" && "opacity-55",
               )}
             >
-              <span className={cn("mt-px flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md px-1 text-2xs font-semibold transition-colors duration-200", picked ? "bg-emerald-600 text-white" : "bg-amber-100 text-amber-800")}>
-                {picked ? (
-                  <motion.span
-                    key="check"
-                    initial={{ scale: 0.5, rotate: -18, opacity: 0 }}
-                    animate={{ scale: 1, rotate: 0, opacity: 1 }}
-                    transition={SPRING_POP}
-                    className="inline-flex items-center justify-center"
-                  >
-                    <Check className="h-3 w-3 stroke-[2.8]" />
-                  </motion.span>
-                ) : o.id}
+              <span className={cn("mt-px flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md px-1 text-2xs font-semibold", on ? "bg-emerald-600 text-white" : "bg-amber-100 text-amber-800")}>
+                {on ? <Check className="h-3 w-3 stroke-[2.8]" aria-hidden="true" /> : o.id}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-medium text-stone-900">{o.label}</span>
                 {o.description && <span className="mt-0.5 block text-xs leading-relaxed text-stone-500">{o.description}</span>}
               </span>
-            </motion.button>
+            </li>
           );
         })}
-      </div>
+      </ul>
     </DecisionCard>
   );
 }

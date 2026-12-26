@@ -1,11 +1,9 @@
-import { AlertCircle, Check, CheckCircle2, CornerDownRight, Cpu, FolderGit2, FolderOpen, GitBranch, Layers, ListChecks, Loader2, Package, PenLine, Terminal, Trash2, X, type LucideIcon } from "lucide-react";
+import { Check, CornerDownRight, Layers, PenLine, Trash2 } from "lucide-react";
 import { tr } from "../../i18n";
-import type { ActionProposal, Draft, SpawnItem, TaskGroupReviewState, TaskGroupStatus, TaskGroupView } from "../../types";
-import { stripMarkdownToPlain } from "../../utils/richText";
+import type { Draft } from "../../types";
 import { MarkdownBody } from "../MarkdownBody";
-import { CardChip, DecisionCard, StatusPill, type DecisionCardState, type StatusPillTone } from "./DecisionCard";
-import { EffortGlyph } from "./EffortGlyph";
-import { getEffortDisplay } from "./engineDisplay";
+import { CardChip, DecisionCard, StatusPill } from "./DecisionCard";
+import type { LegacyRow } from "./legacyRows";
 import type { AskSteer } from "./useAskZeno";
 
 /** Code-point offset (what the server counts) → UTF-16 index, snapped forward to a line start outside any code fence. */
@@ -23,205 +21,27 @@ export function steerCut(text: string, at: number): number {
   return i;
 }
 
-const plainTitle = (raw: string) => stripMarkdownToPlain(raw) || raw.trim();
-const isOwnSessionDir = (p: ActionProposal) =>
-  (p.payload.task_session_version ?? 0) >= 1 && p.payload.workspace_kind === "session_dir"
-  && p.payload.repo_path.replace(/\/+$/, "").endsWith(`/${p.domain}/${p.id}`);
-
-type ProposalStatusKey =
-  | "live_running" | "live_failed" | "live_cancelled" | "live_done"
-  | "executed" | "expired" | "rejected" | "failed" | "executing"
-  | "auto_queued" | "spawn_queued" | "auto_waiting" | "pending";
-
-const PROPOSAL_BADGE: Record<ProposalStatusKey, { tone: StatusPillTone; icon?: LucideIcon; state: DecisionCardState }> = {
-  live_running: { tone: "running", icon: Loader2, state: "done" },
-  live_failed: { tone: "danger", icon: AlertCircle, state: "danger" },
-  live_cancelled: { tone: "muted", icon: X, state: "muted" },
-  live_done: { tone: "success", icon: CheckCircle2, state: "done" },
-  executed: { tone: "success", icon: CheckCircle2, state: "done" },
-  expired: { tone: "muted", icon: X, state: "muted" },
-  rejected: { tone: "muted", icon: X, state: "muted" },
-  failed: { tone: "danger", icon: AlertCircle, state: "danger" },
-  executing: { tone: "running", icon: Loader2, state: "pending" },
-  auto_queued: { tone: "running", icon: Loader2, state: "pending" },
-  spawn_queued: { tone: "running", icon: Loader2, state: "pending" },
-  auto_waiting: { tone: "pending", state: "pending" },
-  pending: { tone: "pending", state: "pending" },
-};
-
-function proposalStatusKey(p: ActionProposal): ProposalStatusKey {
-  if (p.status === "executed") {
-    const st = p.receipt?.session_status?.toLowerCase() ?? "";
-    if (st === "completed" || st === "done") return "live_done";
-    if (st === "failed" || st === "error") return "live_failed";
-    if (st === "cancelled" || st === "canceled" || st === "aborted") return "live_cancelled";
-    if (p.session_active) return "live_running";
-    return "executed";
-  }
-  if (p.status === "expired") return "expired";
-  if (p.status === "rejected") return "rejected";
-  if (p.status === "failed") return "failed";
-  if (p.status === "executing") return "executing";
-  const isSpawn = p.created_by === "ask_zeno_spawn" || Boolean(p.spawn);
-  if (p.auto_state === "queued" && p.waiting_inputs) return "auto_waiting";
-  if (p.auto_state === "queued") return isSpawn ? "spawn_queued" : "auto_queued";
-  return "pending";
-}
-
-export function ShareProposalCard({ proposal: p, domainShort }: { proposal: ActionProposal; domainShort: (id: string) => string | undefined }) {
-  const tt = tr(), tc = tt.verify.card, ts = tt.ask.share;
-  const key = proposalStatusKey(p);
-  const badge = PROPOSAL_BADGE[key];
-  const receipt = p.receipt;
-  const dom = domainShort(p.domain) ?? p.domain;
-  const ownDir = isOwnSessionDir(p);
-  const title = plainTitle(receipt?.title || p.payload.title || ts.codingTask);
-  const branch = receipt?.branch || (p.payload.use_worktree ? p.payload.branch : null);
-  const model = receipt?.model || p.payload.model;
-  const effortVal = Object.values(p.payload.model_options ?? {})[0];
-  const effort = effortVal ? getEffortDisplay(effortVal) : null;
-  const isRejected = p.status === "rejected" || p.status === "expired";
-  const summary = receipt?.result_summary?.trim();
-  const reason = p.payload.reason?.trim();
-  const acceptanceCount = p.payload.acceptance?.length ?? 0;
-  const deliveryFiles = receipt?.delivery?.files.length ?? 0;
-
-  return (
-    <DecisionCard
-      state={badge.state} accent="indigo" icon={Terminal} compact title={tc.title}
-      chips={dom ? <CardChip>{dom}</CardChip> : undefined}
-      status={<StatusPill tone={badge.tone} icon={badge.icon}>{tc.status[key]}</StatusPill>}
-    >
-      <div className="mt-2.5 space-y-2">
-        <div className="text-sm font-semibold leading-snug text-stone-900">{title}</div>
-        <div className="flex flex-wrap items-center gap-1.5 text-xs text-stone-600">
-          {(ownDir || p.payload.repo_name) && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-0.5 font-medium text-stone-700">
-              {ownDir ? <><FolderOpen className="h-3 w-3 text-stone-400" />{tc.sessionDir}</> : <><FolderGit2 className="h-3 w-3 text-stone-400" />{p.payload.repo_name}</>}
-            </span>
-          )}
-          {branch && (
-            <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200/80 bg-indigo-50/70 px-2 py-0.5 font-mono text-indigo-700">
-              <GitBranch className="h-3 w-3" />{branch}
-            </span>
-          )}
-          {model && (
-            <span className="inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-white px-2 py-0.5 font-mono text-stone-600">
-              <Cpu className="h-3 w-3 text-stone-400" /><span>{model}</span>
-              {effort && (
-                <span className="inline-flex items-center gap-1 font-sans text-stone-500">
-                  <EffortGlyph effort={effort.id} />
-                  {effort.label}
-                </span>
-              )}
-            </span>
-          )}
-        </div>
-        {summary && (
-          <div className="rounded-lg border border-stone-200/80 bg-white px-3 py-2">
-            <MarkdownBody markdown={summary} plain compact className="text-xs leading-relaxed text-stone-700" />
-          </div>
-        )}
-        {!summary && !isRejected && reason && plainTitle(reason) !== title && (
-          <p className="text-xs leading-relaxed text-stone-600">{reason}</p>
-        )}
-        {isRejected && p.reject_reason && (
-          <p className="text-xs leading-relaxed text-stone-500">{tc.rejectReason(p.reject_reason)}</p>
-        )}
-        {(acceptanceCount > 0 || deliveryFiles > 0) && (
-          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs text-stone-500">
-            {acceptanceCount > 0 && <span className="inline-flex items-center gap-1"><ListChecks className="h-3 w-3 text-stone-400" />{ts.acceptanceCount(acceptanceCount)}</span>}
-            {deliveryFiles > 0 && <span className="inline-flex items-center gap-1"><Package className="h-3 w-3 text-stone-400" />{ts.deliveryFiles(deliveryFiles)}</span>}
-          </div>
-        )}
-      </div>
-    </DecisionCard>
-  );
-}
-
-type GroupChildKey = "pending" | "notStarted" | "running" | "delivered" | "failed" | "rejected" | "startFailed";
-function groupChildKey(p: ActionProposal, approved: boolean): GroupChildKey {
-  if (p.status === "pending_approval") return approved ? "notStarted" : "pending";
-  if (p.status === "rejected" || p.status === "expired") return "rejected";
-  if (p.status === "failed") return "startFailed";
-  if (p.status !== "executed" || !p.receipt?.harvested_at) return "running";
-  const st = p.receipt.session_status;
-  return st === "failed" || st === "cancelled" ? "failed" : "delivered";
-}
-const GROUP_TONE: Record<TaskGroupStatus, StatusPillTone> = {
-  pending: "pending", running: "running", partial: "running", summarizing: "running", done: "success", cancelled: "muted",
-};
-const CHILD_TONE: Record<GroupChildKey, StatusPillTone> = {
-  pending: "pending", notStarted: "muted", running: "running", delivered: "success", failed: "danger", rejected: "muted", startFailed: "danger",
-};
-const REVIEW_TONE: Record<TaskGroupReviewState, StatusPillTone> = {
-  approved_pending: "muted", not_approved: "muted", started: "running", start_failed: "danger", finished: "success", skipped: "muted",
-};
-
-export function ShareTaskGroupCard({ view, domainShort }: { view: TaskGroupView; domainShort: (id: string) => string | undefined }) {
-  const tg = tr().ask.group, ts = tr().ask.share;
-  const g = view.group;
-  const approved = Boolean(g.approved_at);
-  const state: DecisionCardState = g.status === "cancelled" ? "muted" : g.status === "done" ? "done" : "pending";
-  const dom = g.domain && g.domain !== "all" ? (domainShort(g.domain) ?? g.domain) : undefined;
-  const reviewState = g.review_state ?? "skipped";
-
-  return (
-    <DecisionCard
-      state={state} accent="indigo" icon={Layers} compact title={tg.title}
-      chips={<>{dom && <CardChip>{dom}</CardChip>}<CardChip>{tg.childCount(view.children.length)}</CardChip></>}
-      status={<StatusPill tone={GROUP_TONE[g.status]}>{tg.status[g.status]}</StatusPill>}
-    >
-      <div className="mt-2.5 space-y-2">
-        <div className="text-sm font-semibold leading-snug text-stone-900">{plainTitle(g.goal)}</div>
-        <ul className="divide-y divide-stone-200/70 rounded-lg border border-stone-200/80 bg-white">
-          {view.children.map((c) => {
-            const ck = groupChildKey(c, approved);
-            const cDom = domainShort(c.domain) ?? c.domain;
-            return (
-              <li key={c.id} className="flex items-center gap-2 px-3 py-1.5 text-xs">
-                <span className="min-w-0 flex-1 truncate font-medium text-stone-800">{plainTitle(c.payload.title)}</span>
-                {g.domain === "all" && <CardChip>{cDom}</CardChip>}
-                <StatusPill tone={CHILD_TONE[ck]}>{tg.child[ck]}</StatusPill>
-              </li>
-            );
-          })}
-          {view.review && (
-            <li className="flex items-center gap-2 px-3 py-1.5 text-xs">
-              <span className="min-w-0 flex-1 truncate font-medium text-stone-700">{ts.reviewTask} · {plainTitle(view.review.payload.title)}</span>
-              <StatusPill tone={REVIEW_TONE[reviewState]}>{tg.review[reviewState]}</StatusPill>
-            </li>
-          )}
-        </ul>
-        {g.summary?.trim() && (
-          <div className="rounded-lg border border-stone-200/80 bg-white px-3 py-2">
-            <MarkdownBody markdown={g.summary.trim()} plain compact className="text-xs leading-relaxed text-stone-700" />
-          </div>
-        )}
-        {g.status === "cancelled" && g.reject_reason && (
-          <p className="text-xs leading-relaxed text-stone-500">{tg.rejectReason(g.reject_reason)}</p>
-        )}
-      </div>
-    </DecisionCard>
-  );
-}
-
-export function ShareSubagentGroup({ spawns, domainShort }: { spawns: SpawnItem[]; domainShort: (id: string) => string | undefined }) {
-  const t = tr().ask.subagents;
-  if (!spawns.length) return null;
+/** Rows of work handed out by a reply; `heading` names the group, old tasks carry their mark on each row. */
+export function ShareTopicRows({ rows, heading, mark, domainShort }: {
+  rows: Array<Pick<LegacyRow, "id" | "domain" | "title" | "status">>; heading?: string; mark?: string; domainShort: (id: string) => string | undefined;
+}) {
+  const t = tr().ask.topics;
+  if (!rows.length) return null;
   return (
     <div className="rounded-xl border border-stone-200/90 bg-white">
-      <div className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-stone-600">
-        <Layers className="h-3.5 w-3.5 shrink-0 text-stone-400" />
-        <span>{t.count(spawns.length)}</span>
-      </div>
-      <ul className="divide-y divide-stone-100 border-t border-stone-100">
-        {spawns.map((sp) => (
-          <li key={sp.proposal_id} className="flex items-center gap-2 px-3 py-1.5 text-xs">
-            <span className="size-1.5 shrink-0 rounded-full bg-stone-400" />
-            <span className="min-w-0 flex-1 truncate text-stone-800">{sp.title}</span>
-            <CardChip>{domainShort(sp.domain) ?? sp.domain}</CardChip>
-            {sp.state && <span className="shrink-0 text-stone-500">{t.state[sp.state]}</span>}
+      {heading && (
+        <div className="flex items-center gap-2 border-b border-stone-100 px-3 py-2 text-xs font-medium text-stone-600">
+          <Layers className="h-3.5 w-3.5 shrink-0 text-stone-400" />
+          <span>{heading}</span>
+        </div>
+      )}
+      <ul className="divide-y divide-stone-100">
+        {rows.map((r) => (
+          <li key={r.id} className="flex items-center gap-2 px-3 py-1.5 text-xs">
+            {mark ? <span className="shrink-0 text-stone-400">{mark}</span> : <span className="size-1.5 shrink-0 rounded-full bg-stone-400" />}
+            <span className="min-w-0 flex-1 truncate text-stone-800">{r.title}</span>
+            <CardChip>{domainShort(r.domain) ?? r.domain}</CardChip>
+            {r.status && <span className="shrink-0 text-stone-500">{t.state[r.status]}</span>}
           </li>
         ))}
       </ul>

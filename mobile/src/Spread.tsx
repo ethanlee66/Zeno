@@ -15,8 +15,8 @@ export function spreadPage(stack: Route[], data: Snapshot | null): SpreadPage | 
 }
 const holdsTalk = (stack: Route[], data: Snapshot | null): boolean =>
   stack.some((route) => {
-    if (route.kind === "chat") return true;
-    if (route.kind !== "card" || route.readOnly || !data) return false;
+    if (route.kind === "chat" || route.kind === "child") return true;
+    if (route.kind !== "card" || !data) return false;
     const card = findCard(data, route.id);
     return Boolean(card && hasTalk(card));
   });

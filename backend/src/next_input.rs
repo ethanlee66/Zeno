@@ -6,7 +6,6 @@
 //!   `git push` is locked ([`push_lock_env`]).
 //! * [`stats`] compares the predictions with what the owner really sent, per domain.
 use crate::i18n::Locale;
-use crate::runners::managed_cli;
 use crate::{brain::providers, prompts, util::{self, Result}};
 use fancy_regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -27,6 +26,9 @@ pub const VIA_OWNER: &str = "owner";
 pub const VIA_SUGGESTED: &str = "suggested";
 /// Zeno wrote the message (card prompts, rework, design follow-ups).
 pub const VIA_ZENO: &str = "zeno";
+/// Ask Zeno passed on what the owner asked for in a chat (`crate::dispatch`): not the owner's words, so it teaches no
+/// habit and never unlocks a push.
+pub const VIA_DISPATCH: &str = "zeno_chat";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -154,8 +156,12 @@ fn reminder_head(loc: Locale) -> &'static str { prompts::text(loc, "session.hand
 
 /// The follow-up as the agent gets it. A resumed session only has the rules of its first turn, so the boundary and the
 /// `zeno-next` contract are repeated here.
-pub fn with_reminder(loc: Locale, message: &str, release_ok: bool) -> String {
-    let gate = prompts::text(loc, if release_ok { "session.handoff.reminder.open" } else { "session.handoff.reminder.locked" });
+pub fn with_reminder(loc: Locale, message: &str, release_ok: bool, plan_only: bool) -> String {
+    let gate = prompts::text(loc, match (plan_only, release_ok) {
+        (true, _) => "session.handoff.reminder.plan",
+        (false, true) => "session.handoff.reminder.open",
+        (false, false) => "session.handoff.reminder.locked",
+    });
     format!("{}\n\n{}\n{gate}\n{}", message.trim_end(), reminder_head(loc), prompts::text(loc, "session.handoff.reminder.next"))
 }
 
@@ -177,11 +183,10 @@ pub struct DomainStats {
 }
 
 /// `domain → hits / answered`, counted from the session transcripts. Messages Zeno sent are no answer.
-pub fn stats(root: &Path) -> BTreeMap<String, DomainStats> {
+pub fn stats(root: &Path) -> Result<BTreeMap<String, DomainStats>> {
     let mut out: BTreeMap<String, DomainStats> = BTreeMap::new();
-    for meta in managed_cli::list_metas(root).into_iter().filter(|m| !m.is_chat()) {
-        let Some(domain) = meta.domain.clone() else { continue };
-        let msgs = managed_cli::read_messages(root, &meta.session_id, usize::MAX);
+    for (meta, msgs) in crate::session_store::runner::transcripts(root, |m| !m.is_chat() && m.domain.is_some())? {
+        let Some(domain) = meta.domain else { continue };
         for pair in msgs.windows(2) {
             let (Some(next), true) = (pair[0].next.as_ref().filter(|n| !n.text.is_empty()), pair[1].role == "user") else { continue };
             if !matches!(pair[1].via.as_deref(), Some(VIA_OWNER | VIA_SUGGESTED)) { continue; }
@@ -190,12 +195,12 @@ pub fn stats(root: &Path) -> BTreeMap<String, DomainStats> {
             st.hits += usize::from(same_text(&next.text, &pair[1].text));
         }
     }
-    out
+    Ok(out)
 }
 
 /// `GET /api/sessions/next_stats`.
 pub fn stats_api(root: &Path) -> Result<(u16, Value)> {
-    Ok((200, json!({"ok": true, "domains": stats(root)})))
+    Ok((200, json!({"ok": true, "domains": stats(root)?})))
 }
 
 #[cfg(test)]

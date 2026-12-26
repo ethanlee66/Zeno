@@ -121,6 +121,7 @@ internal class Link private constructor(private val app: Context) {
       paired = new
       chats.endAll()
       files.wipe()
+      http.forgetReplies()
       store.downSince = System.currentTimeMillis()
       notifications.clearAlerts()
       become(Connection.CONNECTING)
@@ -136,6 +137,7 @@ internal class Link private constructor(private val app: Context) {
     paired = null
     chats.endAll()
     files.wipe()
+    http.forgetReplies()
     store.wipe()
     opened(null)
     CheckAlarm.cancel(app)
@@ -428,6 +430,7 @@ internal class Link private constructor(private val app: Context) {
     disconnect()
     chats.endAll()
     files.wipe()
+    http.forgetReplies()
     CheckAlarm.cancel(app)
     notifications.revoked()
   }
