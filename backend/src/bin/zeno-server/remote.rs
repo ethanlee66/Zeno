@@ -4,12 +4,15 @@
 //! connection is not a second message; streams are kept alive for the phone's read timeout. The console port keeps its own, unchanged checks.
 use super::*;
 use axum::http::StatusCode;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use tokio::{sync::{OwnedSemaphorePermit, watch}, task::{JoinHandle, spawn_blocking}, time::{Instant, MissedTickBehavior, interval_at}};
-use zeno::remote::{self, Channel, Listener, chat::{Claim, DeviceAsk, Sends, valid_send_id}, config::{self, RemoteConfig}, devices::{self, PairError}, events, policy, tls};
+use zeno::remote::{self, Channel, Listener, chat::{Claim, DeviceAsk, Sends, valid_send_id}, config::{self, RemoteConfig, TunnelProvider}, devices::{self, PairError}, events, policy, tls};
 
+#[path = "remote_entry.rs"]
+mod entry;
 #[path = "remote_lan.rs"]
 mod lan;
+use entry::{Entry, Failures};
 
 const MAX_CONCURRENT: usize = 32;
 const MAX_STREAMS: usize = 16;
@@ -32,16 +35,14 @@ const STREAM_STALL: Duration = Duration::from_secs(60);
 /// A stream without news for this long gets a comment, so the device does not take a silent tool step for a dead connection.
 const KEEP_ALIVE: Duration = Duration::from_secs(25);
 const SUPERVISE_EVERY: Duration = Duration::from_secs(2);
-/// A public entry point (Funnel, Cloudflare) is out of scope: only a private network may forward here.
-const PUBLIC_ENTRY_HEADERS: [&str; 3] = ["tailscale-funnel-request", "cf-ray", "cf-connecting-ip"];
 /// Endpoints that answer with a stream; a stream permit is taken first, so a refusal never leaves a started run behind.
 const STREAM_PATHS: [&str; 4] = ["/api/chat/ask", "/api/chat/attach", "/api/proposals/session/stream", "/api/remote/events"];
 
-/// `lan`: this computer's end of the connection, for one that came in directly over the LAN.
+/// What one listener serves with. Each has its own limits: a flood at one does not touch the others.
 #[derive(Clone)]
-struct RemoteApp { app: App, lan: Option<SocketAddr>, permits: Arc<Semaphore>, streams: Arc<Semaphore>, sends: Arc<Sends>, stop: watch::Receiver<bool> }
+struct RemoteApp { app: App, entry: Entry, failures: Arc<Failures>, permits: Arc<Semaphore>, streams: Arc<Semaphore>, sends: Arc<Sends>, stop: watch::Receiver<bool> }
 impl RemoteApp {
-    fn new(app: App, sends: Arc<Sends>, stop: watch::Receiver<bool>) -> Self { Self { app, lan: None, permits: Arc::new(Semaphore::new(MAX_CONCURRENT)), streams: Arc::new(Semaphore::new(MAX_STREAMS)), sends, stop } }
+    fn new(app: App, entry: Entry, sends: Arc<Sends>, stop: watch::Receiver<bool>) -> Self { Self { app, entry, failures: Arc::default(), permits: Arc::new(Semaphore::new(MAX_CONCURRENT)), streams: Arc::new(Semaphore::new(MAX_STREAMS)), sends, stop } }
 }
 
 async fn handle(State(remote): State<RemoteApp>, request: Request) -> Response {
@@ -51,32 +52,15 @@ async fn handle(State(remote): State<RemoteApp>, request: Request) -> Response {
 
 async fn serve(remote: RemoteApp, request: Request) -> Response {
     let (method, path, root) = (request.method().clone(), request.uri().path().to_string(), remote.app.api.root.clone());
-    let channel = if remote.lan.is_some() { Channel::Lan } else { Channel::Remote };
-    let mut device_id = String::new();
-    let response = answer(&remote, request, &mut device_id).await;
+    let channel = remote.entry.channel();
+    let mut caller = Caller::default();
+    let response = answer(&remote, request, &mut caller).await;
+    if response.status() == StatusCode::UNAUTHORIZED && let Some(ip) = caller.address { remote.failures.add(ip); }
     if method == Method::POST {
         let status = response.status().as_u16();
-        let _ = spawn_blocking(move || remote::audit(&root, channel, &device_id, "POST", &path, status)).await;
+        let _ = spawn_blocking(move || remote::audit(&root, channel, &caller.device_id, "POST", &path, status)).await;
     }
     response
-}
-
-fn check_headers(headers: &HeaderMap, cfg: &RemoteConfig, lan: Option<SocketAddr>) -> Result<(), Response> {
-    if [header::HOST, header::AUTHORIZATION, header::CONTENT_TYPE, header::ORIGIN].iter().any(|n| headers.get_all(n).iter().count() > 1) {
-        return Err(error(400, "duplicate request header"));
-    }
-    // Directly over the LAN a phone asks for the very address it reached, and nothing may stand in between.
-    let host_ok = |h: &str| lan.map_or_else(|| config::host_ok(cfg, h), |own| h == own.to_string());
-    let refused: &[&str] = if lan.is_some() { &FORWARDING_HEADERS } else { &PUBLIC_ENTRY_HEADERS };
-    if !headers.get(header::HOST).and_then(|v| v.to_str().ok()).is_some_and(host_ok) {
-        return Err(json_response(403, json!({"ok": false, "code": "forbidden_host", "error": "forbidden host"})));
-    }
-    // No browser client exists, so there is no origin to trust.
-    if headers.contains_key(header::ORIGIN) { return Err(error(403, "forbidden origin")); }
-    if refused.iter().any(|h| headers.contains_key(*h)) {
-        return Err(json_response(403, json!({"ok": false, "code": "forbidden_public", "error": "public entry points are not accepted"})));
-    }
-    Ok(())
 }
 
 fn bearer(headers: &HeaderMap) -> Option<String> {
@@ -84,24 +68,29 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then(|| token.to_string())
 }
 
-async fn answer(remote: &RemoteApp, mut request: Request, device_id: &mut String) -> Response {
+/// Who asked, as far as `answer` got to know. `address`: where it is known and counts against guessing.
+#[derive(Default)]
+struct Caller { device_id: String, address: Option<IpAddr> }
+
+async fn answer(remote: &RemoteApp, mut request: Request, caller: &mut Caller) -> Response {
     let root = remote.app.api.root.clone();
     // Read per request: a connection kept open from before remote access was switched off gets nothing.
     let r = root.clone();
     let Ok(Ok(cfg)) = spawn_blocking(move || config::load(&r)).await else { return error(404, "not found") };
-    if !(if remote.lan.is_some() { cfg.lan.enabled } else { cfg.enabled }) { return error(404, "not found"); }
-    if let Err(r) = check_headers(request.headers(), &cfg, remote.lan) { return r; }
+    if !cfg.on(remote.entry.channel()) { return error(404, "not found"); }
+    caller.address = match remote.entry.admit(request.headers(), &cfg) { Ok(a) => a, Err(r) => return r };
+    if caller.address.is_some_and(|ip| remote.failures.too_many(ip)) { return rate_limited(&root); }
     let Ok(_permit) = remote.permits.clone().try_acquire_owned() else { return busy(503, "remote_busy", "server busy", 5) };
     let want_gzip = http_opt::accepts_gzip(request.headers());
     let (method, path) = (request.method().clone(), request.uri().path().to_string());
-    if method == Method::POST && path == "/api/remote/pair" { return pair(root, request, device_id).await; }
+    if method == Method::POST && path == "/api/remote/pair" { return pair(root, request, &mut caller.device_id).await; }
 
     let Some(token) = bearer(request.headers()) else { return error_tr(&root, 401, "unauthorized") };
     request.headers_mut().remove(header::AUTHORIZATION);
     let asked = request.headers().clone();
     let r = root.clone();
     let Ok(Some(device)) = spawn_blocking(move || devices::authenticate(&r, &token)).await else { return error_tr(&root, 401, "unauthorized") };
-    *device_id = device.id.clone();
+    caller.device_id = device.id.clone();
     let Some(scope) = policy::required_scope(method.as_str(), &path) else { return error(404, "not found") };
     if !device.scopes.contains(&scope) { return error_tr(&root, 403, "scope_required"); }
     let stream_permit = if STREAM_PATHS.contains(&path.as_str()) {
@@ -238,6 +227,12 @@ async fn plain_message(root: &std::path::Path, request: Request) -> Result<Reque
     if only_keys(&doc, &SEND_FIELDS) && uploads_only { Ok(request) } else { Err(error_tr(root, 400, "remote_send_fields")) }
 }
 
+fn rate_limited(root: &std::path::Path) -> Response {
+    let mut r = error_tr(root, 429, "rate_limited");
+    r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(60));
+    r
+}
+
 async fn pair(root: PathBuf, request: Request, device_id: &mut String) -> Response {
     let ct = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").split(';').next().unwrap_or("").trim();
     if !ct.eq_ignore_ascii_case("application/json") { return error(415, "Content-Type must be application/json"); }
@@ -249,11 +244,7 @@ async fn pair(root: PathBuf, request: Request, device_id: &mut String) -> Respon
             *device_id = device.id.clone();
             json_response(200, json!({"ok": true, "token": token, "device": {"id": device.id, "name": device.name, "scopes": device.scopes}}))
         }
-        Ok(Err(PairError::RateLimited)) => {
-            let mut r = error_tr(&root, 429, "rate_limited");
-            r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(60));
-            r
-        }
+        Ok(Err(PairError::RateLimited)) => rate_limited(&root),
         Ok(Err(PairError::Invalid)) => error_tr(&root, 401, "pairing_invalid"),
         Ok(Err(PairError::Store(e))) => {
             zeno::events::log_error(&root, &format!("remote pairing failed: {e}"));
@@ -360,21 +351,27 @@ struct Running { port: u16, pin: Option<String>, stop: watch::Sender<bool>, task
 #[derive(Default)]
 struct Slot { running: Option<Running>, logged: Option<String> }
 
-/// Keeps both listeners in line with `config/remote.json`, without a restart. Dropping the future stops them.
+const CHANNELS: [Channel; 3] = [Channel::Remote, Channel::Lan, Channel::Tunnel];
+
+/// Keeps the listeners in line with `config/remote.json`, without a restart. Dropping the future stops them.
 pub async fn supervise(app: App) { supervise_every(app, SUPERVISE_EVERY).await }
 
 async fn supervise_every(app: App, every: Duration) {
     let root = app.api.root.clone();
     // Shared, so a message repeated over the other way is still a repeat.
     let sends = Arc::<Sends>::default();
-    let (mut remote_slot, mut lan_slot) = (Slot::default(), Slot::default());
+    let mut slots = CHANNELS.map(|_| Slot::default());
     while !zeno::runtime::cancelled() {
         let r = root.clone();
-        let (remote, lan) = spawn_blocking(move || wanted(&r)).await.unwrap_or_else(|_| (Err("config check failed".into()), Err("config check failed".into())));
-        for (channel, slot, want) in [(Channel::Remote, &mut remote_slot, remote), (Channel::Lan, &mut lan_slot, lan)] {
-            let state = reconcile(&app, &sends, &mut slot.running, want).await;
+        let wants = spawn_blocking(move || {
+            let cfg = config::load(&r);
+            if !cfg.as_ref().is_ok_and(RemoteConfig::any_enabled) { remote::on_disabled(&r); }
+            CHANNELS.map(|c| cfg.as_ref().map_err(Clone::clone).and_then(|cfg| wanted(&r, cfg, c)))
+        }).await.unwrap_or_else(|_| CHANNELS.map(|_| Err("config check failed".into())));
+        for ((channel, slot), want) in CHANNELS.into_iter().zip(&mut slots).zip(wants) {
+            let state = reconcile(&app, &sends, channel, &mut slot.running, want).await;
             if state.error != slot.logged {
-                if let Some(e) = &state.error { zeno::events::log_error(&root, &format!("{} listener off: {e}", if channel == Channel::Lan { "LAN" } else { "remote" })); }
+                if let Some(e) = &state.error { zeno::events::log_error(&root, &format!("{} listener off: {e}", channel.name())); }
                 slot.logged = state.error.clone();
             }
             remote::set_listener(&root, channel, state);
@@ -383,20 +380,16 @@ async fn supervise_every(app: App, every: Duration) {
     }
 }
 
-type Wanted = Result<Option<Want>, String>;
-fn wanted(root: &std::path::Path) -> (Wanted, Wanted) {
-    let cfg = config::load(root);
-    if !cfg.as_ref().is_ok_and(RemoteConfig::any_enabled) { remote::on_disabled(root); }
-    match cfg {
-        Ok(c) => (
-            Ok(c.enabled.then_some(Want { port: c.port, key: None })),
-            c.lan.enabled.then(|| tls::Identity::load_or_create(root).map(|key| Want { port: c.lan.port, key: Some(key) })).transpose(),
-        ),
-        Err(e) => (Err(e.clone()), Err(e)),
-    }
+fn wanted(root: &std::path::Path, cfg: &RemoteConfig, channel: Channel) -> Result<Option<Want>, String> {
+    if !cfg.on(channel) { return Ok(None); }
+    Ok(Some(match channel {
+        Channel::Remote => Want { port: cfg.port, key: None },
+        Channel::Lan => Want { port: cfg.lan.port, key: Some(tls::Identity::load_or_create(root)?) },
+        Channel::Tunnel => Want { port: cfg.tunnel.port, key: None },
+    }))
 }
 
-async fn reconcile(app: &App, sends: &Arc<Sends>, running: &mut Option<Running>, want: Wanted) -> Listener {
+async fn reconcile(app: &App, sends: &Arc<Sends>, channel: Channel, running: &mut Option<Running>, want: Result<Option<Want>, String>) -> Listener {
     let (want, error) = match want { Ok(w) => (w, None), Err(e) => (None, Some(e)) };
     let fits = |l: &Running| !l.task.is_finished() && want.as_ref().is_some_and(|w| w.port == l.port && w.pin() == l.pin);
     if running.as_ref().is_some_and(|l| !fits(l)) && let Some(old) = running.take() {
@@ -406,7 +399,7 @@ async fn reconcile(app: &App, sends: &Arc<Sends>, running: &mut Option<Running>,
     }
     let Some(want) = want else { return Listener { port: None, error } };
     if running.is_none() {
-        match start(app, sends, &want).await {
+        match start(app, sends, channel, &want).await {
             Ok(started) => *running = Some(started),
             Err(e) => return Listener { port: None, error: Some(e) },
         }
@@ -414,23 +407,24 @@ async fn reconcile(app: &App, sends: &Arc<Sends>, running: &mut Option<Running>,
     Listener { port: Some(want.port), error: None }
 }
 
-async fn start(app: &App, sends: &Arc<Sends>, want: &Want) -> Result<Running, String> {
+async fn start(app: &App, sends: &Arc<Sends>, channel: Channel, want: &Want) -> Result<Running, String> {
     let port = want.port;
     let tls = want.key.as_ref().map(tls::Identity::server_config).transpose()?;
     let host = if tls.is_some() { "0.0.0.0" } else { "127.0.0.1" };
     let listener = TcpListener::bind((host, port)).await.map_err(|e| format!("bind {host}:{port} failed: {e}"))?;
     let (stop, mut stopped) = watch::channel(false);
-    let remote = RemoteApp::new(app.clone(), sends.clone(), stopped.clone());
+    println!("Zeno {} listener on {}://{host}:{port}", channel.name(), if tls.is_some() { "https" } else { "http" });
+    // The LAN listener sets its own for each connection.
+    let entry = if channel == Channel::Tunnel { Entry::Tunnel } else { Entry::Remote };
+    let remote = RemoteApp::new(app.clone(), entry, sends.clone(), stopped.clone());
     let task = if let Some(tls) = tls {
-        println!("Zeno LAN listener on https://{host}:{port}");
         tokio::spawn(lan::run(listener, tls, remote, zeno::remote::lan::is_private))
     } else {
-        println!("Zeno remote listener on http://{host}:{port}");
         let root = app.api.root.clone();
         tokio::spawn(async move {
             // `stopped` also resolves when the supervisor is gone.
             let end = async move { tokio::select! { _ = stopped.wait_for(|s| *s) => {}, _ = shutdown_signal() => {} } };
-            if let Err(e) = axum::serve(listener, Router::new().fallback(handle).with_state(remote)).with_graceful_shutdown(end).await { zeno::events::log_error(&root, &format!("remote listener stopped: {e}")); }
+            if let Err(e) = axum::serve(listener, Router::new().fallback(handle).with_state(remote)).with_graceful_shutdown(end).await { zeno::events::log_error(&root, &format!("{} listener stopped: {e}", channel.name())); }
         })
     };
     Ok(Running { port, pin: want.pin(), stop, task })
@@ -452,7 +446,7 @@ mod tests {
             util::write_json(&dir.path().join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "personal", "label": "Personal", "is_default": true}]})).unwrap();
             set_config(dir.path(), true, 3723);
             let (stop, stopped) = watch::channel(false);
-            let remote = RemoteApp::new(test_app(dir.path()), Arc::default(), stopped);
+            let remote = RemoteApp::new(test_app(dir.path()), Entry::Remote, Arc::default(), stopped);
             Self { dir, remote, _stop: stop }
         }
         fn root(&self) -> &std::path::Path { self.dir.path() }
@@ -479,7 +473,7 @@ mod tests {
     fn set_config(root: &std::path::Path, enabled: bool, port: u16) {
         util::write_json(&config::path(root), &json!({"enabled": enabled, "port": port, "allowed_hosts": [HOST]})).unwrap();
     }
-    fn raw(m: Method, path: &str, headers: &[(&str, &str)], body: &str) -> Request {
+    pub(super) fn raw(m: Method, path: &str, headers: &[(&str, &str)], body: &str) -> Request {
         let mut b = Request::builder().method(m).uri(path);
         for (k, v) in headers { b = b.header(*k, *v); }
         b.body(Body::from(body.to_string())).unwrap()
@@ -488,7 +482,7 @@ mod tests {
         // What Tailscale Serve adds is ignored.
         raw(m, path, &[("host", HOST), ("authorization", &format!("Bearer {token}")), JSON, ("x-forwarded-for", "100.64.0.2"), ("x-forwarded-host", "evil.example"), ("x-forwarded-proto", "https")], body)
     }
-    async fn json_of(r: Response, status: u16) -> Value {
+    pub(super) async fn json_of(r: Response, status: u16) -> Value {
         let got = r.status().as_u16();
         let text = String::from_utf8(to_bytes(r.into_body(), 1 << 22).await.unwrap().to_vec()).unwrap();
         assert_eq!(got, status, "{text}");
@@ -592,7 +586,7 @@ mod tests {
         assert_eq!(doc["device"]["scopes"], json!(["read"]));
         let used = json_of(rig.redeem(&secret).await, 401).await;
         assert!(wrong == used && used["code"] == "pairing_invalid", "wrong and used secrets look the same");
-        for _ in 0..7 { assert_eq!(rig.redeem("nope").await.status(), 401); }
+        for _ in 0..8 { assert_eq!(rig.redeem("nope").await.status(), 401); }
         let limited = rig.redeem("nope").await;
         assert!(limited.headers().contains_key(header::RETRY_AFTER));
         assert_eq!(json_of(limited, 429).await["code"], "rate_limited");

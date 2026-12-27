@@ -53,6 +53,7 @@ internal enum class LinkError(val code: String, val text: String) {
   PIN_MISMATCH("pin_mismatch", "The computer has another key than the pairing code"),
   FORBIDDEN_HOST("forbidden_host", "The computer rejected this address"),
   FORBIDDEN_PUBLIC("forbidden_public", "Public entry points are not accepted"),
+  EDGE_BLOCKED("edge_blocked", "Something in front of the computer refused the request"),
   FORBIDDEN("forbidden", "The computer rejected the request"),
   REMOTE_OFF("remote_off", "Remote access is not enabled on the computer"),
   LAN_UNREACHABLE("lan_unreachable", "The computer cannot be reached in this Wi-Fi"),

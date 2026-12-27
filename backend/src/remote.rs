@@ -14,6 +14,7 @@ pub mod tls;
 use crate::{http::{Http, error_code, error_tr}, util::{self, Lock, Result, s}};
 use config::{LanConfig, RemoteConfig};
 use policy::Scope;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
 
@@ -22,9 +23,12 @@ const MAX_AUDIT_BYTES: u64 = 5 * 1024 * 1024;
 /// Audit lines per minute for requests of no known device, so a flood cannot push the real history out.
 const MAX_ANONYMOUS_AUDITS: u32 = 20;
 
-/// The two ways a phone gets in: over a private network that forwards to the loopback port, or directly in the same LAN.
+/// The ways a phone gets in: over a private network that forwards to the loopback port, directly in the same LAN, or over a public address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Channel { Remote, Lan }
+pub enum Channel { Remote, Lan, Tunnel }
+impl Channel {
+    pub fn name(self) -> &'static str { match self { Self::Remote => "remote", Self::Lan => "lan", Self::Tunnel => "tunnel" } }
+}
 
 /// What the listener supervisor of this process last reported.
 #[derive(Clone, Default)]
@@ -68,7 +72,7 @@ pub fn audit(root: &Path, channel: Channel, device_id: &str, method: &str, path:
     let row = json!({
         "ts": util::iso_now(),
         "device_id": device_id,
-        "channel": match channel { Channel::Remote => "remote", Channel::Lan => "lan" },
+        "channel": channel.name(),
         "method": method,
         "path": if known { path } else { "(other)" },
         "status": status
@@ -101,7 +105,7 @@ pub fn status_api(root: &Path) -> Result<Http> {
     let valid = config::load(root);
     let cfg = valid.clone().or_else(|_| config::read_raw(root)).unwrap_or_default();
     let mut out = json!({
-        "ok": true, "listener": listener(root, Channel::Remote).view(), "lan": lan_view(root, &cfg.lan), "config": cfg,
+        "ok": true, "listener": listener(root, Channel::Remote).view(), "lan": lan_view(root, &cfg.lan), "tunnel": listener(root, Channel::Tunnel).view(), "config": cfg,
         "devices": [],
         "pairing": devices::pending_offer(root).map(|(secs, scopes)| json!({"expires_in_seconds": secs, "scopes": scopes})),
     });
@@ -117,20 +121,24 @@ pub fn status_api(root: &Path) -> Result<Http> {
     Ok((200, out))
 }
 
-/// `POST /api/remote/config {enabled, port, allowed_hosts, lan?}`; the listeners follow within seconds, without a restart.
+/// One part of the settings as sent, or as `stored` when it was not.
+fn part<T: DeserializeOwned>(body: &Value, name: &str, stored: T, bad_port: &'static str) -> std::result::Result<T, config::Invalid> {
+    let Some(v) = body.get(name) else { return Ok(stored) };
+    if v["port"].as_u64().is_some_and(|p| p > u16::MAX.into()) { return Err(config::Invalid { code: bad_port, value: s(&v["port"]) }); }
+    serde_json::from_value(v.clone()).ok().filter(|_| v.is_object()).ok_or_else(|| config::Invalid { code: "remote_config_object", value: String::new() })
+}
+
+/// `POST /api/remote/config {enabled, port, allowed_hosts, lan?, tunnel?}`; the listeners follow within seconds, without a restart.
 pub fn save_config_api(root: &Path, body: &Value) -> Result<Http> {
     let hosts = body["allowed_hosts"].as_array().and_then(|a| a.iter().map(|h| h.as_str().map(str::to_string)).collect::<Option<Vec<_>>>());
     let (Some(enabled), Some(allowed_hosts), true) = (body["enabled"].as_bool(), hosts, body["port"].is_number()) else { return Ok(error_tr(root, 400, "remote_config_object", &[])) };
     let Some(port) = body["port"].as_u64().and_then(|p| u16::try_from(p).ok()) else { return Ok(error_tr(root, 400, "remote_port_invalid", &[("value", &s(&body["port"]))])) };
-    // Not sent: the LAN settings stay as they are.
-    let lan = match body.get("lan") {
-        None => config::read_raw(root).unwrap_or_default().lan,
-        Some(v) if v["port"].as_u64().is_some_and(|p| p > u16::MAX.into()) => return Ok(error_tr(root, 400, "remote_lan_port_invalid", &[("value", &s(&v["port"]))])),
-        Some(v) => match serde_json::from_value(v.clone()) { Ok(lan) if v.is_object() => lan, _ => return Ok(error_tr(root, 400, "remote_config_object", &[])) },
-    };
-    let cfg = match config::validate(root, RemoteConfig { enabled, port, allowed_hosts, lan }) {
-        Ok(c) => c, Err(e) => return Ok(error_tr(root, 400, e.code, &[("value", &e.value)])),
-    };
+    let stored = config::read_raw(root).unwrap_or_default();
+    let valid = part(body, "lan", stored.lan, "remote_lan_port_invalid").and_then(|lan| {
+        let tunnel = part(body, "tunnel", stored.tunnel, "remote_tunnel_port_invalid")?;
+        config::validate(root, RemoteConfig { enabled, port, allowed_hosts, lan, tunnel })
+    });
+    let cfg = match valid { Ok(c) => c, Err(e) => return Ok(error_tr(root, 400, e.code, &[("value", &e.value)])) };
     {
         let _lock = Lock::acquire(root, CONFIG_LOCK)?;
         let path = config::path(root);
@@ -157,11 +165,11 @@ pub fn rotate_lan_key_api(root: &Path, body: &Value) -> Result<Http> {
     status_api(root)
 }
 
-/// `u`: address behind the private network. `l`, `p`, `lh`: address, key and `.local` name in the LAN.
-fn pair_uri(remote: Option<&str>, lan: Option<(&str, &str)>, secret: &str) -> String {
+/// `u`: address behind the private network. `t`: public address. `l`, `p`, `lh`: address, key and `.local` name in the LAN.
+fn pair_uri(remote: Option<&str>, tunnel: Option<&str>, lan: Option<(&str, &str)>, secret: &str) -> String {
     const UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
     let name = lan.and_then(|_| lan::hostname());
-    let query: Vec<String> = [("u", remote), ("l", lan.map(|l| l.0)), ("p", lan.map(|l| l.1)), ("lh", name.as_deref())].into_iter()
+    let query: Vec<String> = [("u", remote), ("t", tunnel), ("l", lan.map(|l| l.0)), ("p", lan.map(|l| l.1)), ("lh", name.as_deref())].into_iter()
         .filter_map(|(k, v)| Some(format!("{k}={}", percent_encoding::utf8_percent_encode(v?, UNRESERVED)))).collect();
     format!("zeno://pair?{}#{secret}", query.join("&"))
 }
@@ -186,7 +194,8 @@ pub fn create_pairing_api(root: &Path, body: &Value) -> Result<Http> {
     };
     let remote = cfg.enabled.then(|| config::base_url(&cfg));
     let address = if cfg.lan.enabled { lan::address(&cfg.lan.host, &lan::candidates()).map(|ip| format!("https://{ip}:{}", cfg.lan.port)) } else { None };
-    if remote.is_none() && address.is_none() { return Ok(error_tr(root, 400, "remote_lan_no_address", &[])); }
+    let tunnel = cfg.tunnel.enabled.then(|| format!("https://{}", cfg.tunnel.host));
+    if remote.is_none() && tunnel.is_none() && address.is_none() { return Ok(error_tr(root, 400, "remote_lan_no_address", &[])); }
     let identity = match address.is_some().then(|| tls::Identity::load_or_create(root)).transpose() {
         Ok(id) => id,
         Err(e) => {
@@ -194,10 +203,12 @@ pub fn create_pairing_api(root: &Path, body: &Value) -> Result<Http> {
             return Ok(error_tr(root, 500, "remote_lan_key_failed", &[]));
         }
     };
-    let secret = devices::offer(root, &scopes)?;
+    // Anyone who sees a code with a public address can use it from anywhere.
+    let ttl = if tunnel.is_some() { devices::PUBLIC_OFFER_TTL } else { devices::OFFER_TTL };
+    let secret = devices::offer_for(root, &scopes, ttl)?;
     let pin = identity.map(|i| i.pin());
-    let uri = pair_uri(remote.as_deref(), address.as_deref().zip(pin.as_deref()), &secret);
-    Ok((200, json!({"ok": true, "pair_uri": uri, "expires_in_seconds": devices::OFFER_TTL.as_secs(), "scopes": scopes})))
+    let uri = pair_uri(remote.as_deref(), tunnel.as_deref(), address.as_deref().zip(pin.as_deref()), &secret);
+    Ok((200, json!({"ok": true, "pair_uri": uri, "expires_in_seconds": ttl.as_secs(), "scopes": scopes})))
 }
 
 pub fn cancel_pairing_api(root: &Path) -> Result<Http> {
@@ -284,9 +295,24 @@ mod tests {
         let (u, l) = ("https://pc.example.ts.net", ("https://192.168.1.23:3724", "PIN"));
         let (ue, le) = ("u=https%3A%2F%2Fpc.example.ts.net", "l=https%3A%2F%2F192.168.1.23%3A3724&p=PIN");
         let name = lan::hostname().map(|h| format!("&lh={h}")).unwrap_or_default();
-        assert_eq!(pair_uri(Some(u), None, "s"), format!("zeno://pair?{ue}#s"));
-        assert_eq!(pair_uri(None, Some(l), "s"), format!("zeno://pair?{le}{name}#s"));
-        assert_eq!(pair_uri(Some(u), Some(l), "s"), format!("zeno://pair?{ue}&{le}{name}#s"));
+        assert_eq!(pair_uri(Some(u), None, None, "s"), format!("zeno://pair?{ue}#s"));
+        assert_eq!(pair_uri(None, None, Some(l), "s"), format!("zeno://pair?{le}{name}#s"));
+        assert_eq!(pair_uri(Some(u), Some("https://zeno.example.com"), Some(l), "s"), format!("zeno://pair?{ue}&t=https%3A%2F%2Fzeno.example.com&{le}{name}#s"));
+    }
+
+    #[test]
+    fn a_public_address_can_stand_alone_and_its_code_ends_sooner() {
+        let root = util::test_root();
+        let mut api = Api::new(root.path());
+        let body = |tunnel: Value| json!({"enabled": false, "port": 3723, "allowed_hosts": [], "tunnel": tunnel});
+        for (tunnel, code) in [
+            (json!([]), "remote_config_object"), (json!({"provider": "other"}), "remote_config_object"), (json!({"enabled": true, "port": 70000}), "remote_tunnel_port_invalid"),
+            (json!({"enabled": true}), "remote_tunnel_host_required"), (json!({"enabled": true, "host": "pc.example.ts.net"}), "remote_tunnel_host_invalid"),
+        ] { assert_eq!(api.post("/api/remote/config", &body(tunnel.clone())).unwrap().1["code"], code, "{tunnel}"); }
+        let v = api.post("/api/remote/config", &body(json!({"enabled": true, "host": "Zeno.example.com"}))).unwrap().1;
+        assert_eq!(v["config"]["tunnel"], json!({"enabled": true, "provider": "cloudflare", "port": 3725, "host": "zeno.example.com"}));
+        let v = api.post("/api/remote/pairing", &json!({})).unwrap().1;
+        assert!(v["pair_uri"].as_str().unwrap().starts_with("zeno://pair?t=https%3A%2F%2Fzeno.example.com#") && v["expires_in_seconds"] == 300, "{v}");
     }
 
     #[test]

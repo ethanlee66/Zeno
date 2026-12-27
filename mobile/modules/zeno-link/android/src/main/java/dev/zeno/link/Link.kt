@@ -34,7 +34,7 @@ internal enum class Connection { OFF, CONNECTING, ONLINE, OFFLINE, REVOKED }
 
 internal class LinkState(val connection: Connection, val since: Long, private val paired: Paired?, private val channel: Channel?, private val pinMismatch: Boolean) {
   fun toJs(): Map<String, Any?> {
-    val origin = paired?.let { if (channel == Channel.LAN || it.origin == null) it.lan?.origin else it.origin }
+    val origin = paired?.let { it.way(channel ?: it.outside(null).firstOrNull() ?: Channel.LAN).origin }
     return mapOf(
       "connection" to connection.name.lowercase(),
       "since" to since.toDouble(),
@@ -83,6 +83,8 @@ internal class Link private constructor(private val app: Context) {
   @Volatile private var wifi: Network? = null
   /** The computer has answered in this Wi-Fi. */
   @Volatile private var lanWorks = false
+  /** The way from outside that answered last. */
+  @Volatile private var outside: Channel? = null
   @Volatile var state = LinkState(
     when { paired == null -> Connection.OFF; store.revoked -> Connection.REVOKED; else -> Connection.CONNECTING },
     System.currentTimeMillis(), paired, null, false,
@@ -114,19 +116,15 @@ internal class Link private constructor(private val app: Context) {
   suspend fun pair(uri: String, deviceName: String): LinkState {
     val target = PairUri.parse(uri) ?: throw LinkException(LinkError.BAD_CODE)
     val mine = withContext(lane) { ++pairings }
-    var via = if (target.lan != null) Channel.LAN else Channel.REMOTE
-    val reply = try {
-      http.pair(target.lan?.let { Way(it.origin, it.pin) } ?: Way(target.origin!!, null), target.secret, deviceName)
-    } catch (e: LinkException) {
-      if (!e.unsent || target.lan == null || target.origin == null) throw e
-      via = Channel.REMOTE
-      http.pair(Way(target.origin, null), target.secret, deviceName)
+    val asked = Paired(target.origin, target.tunnel, target.lan, "", deviceName, emptyList())
+    val (via, reply) = firstSent(channels(asked.outside(null), target.lan != null, onWifi = true, lanWorks = true)) {
+      http.pair(asked.way(it), target.secret, deviceName)
     }
     classifyPairReply(reply)?.let { throw LinkException(it) }
     val device = reply.json!!.getJSONObject("device")
     val token = reply.json!!.getString("token")
     val scopes = device.optJSONArray("scopes")
-    val new = Paired(target.origin, target.lan, token, device.optString("name", deviceName), List(scopes?.length() ?: 0) { scopes!!.optString(it) })
+    val new = Paired(target.origin, target.tunnel, target.lan, token, device.optString("name", deviceName), List(scopes?.length() ?: 0) { scopes!!.optString(it) })
     return withContext(lane) {
       // Unpaired, or another code scanned, while this one was under way.
       if (mine != pairings) throw LinkException(LinkError.FAILED)
@@ -135,6 +133,7 @@ internal class Link private constructor(private val app: Context) {
       try { store.replace(new) } catch (_: Exception) { throw LinkException(LinkError.FAILED) }
       paired = new
       lanWorks = via == Channel.LAN
+      outside = via.takeIf { it != Channel.LAN }
       channel = null
       pinMismatch = false
       searchedAt = null
@@ -234,7 +233,7 @@ internal class Link private constructor(private val app: Context) {
     setVisible(null)
   }
 
-  private fun channels(asked: Paired) = channels(asked.origin != null, asked.lan != null, wifi != null, lanWorks)
+  private fun channels(asked: Paired) = channels(asked.outside(outside), asked.lan != null, wifi != null, lanWorks)
 
   /** One request with the token of the current pairing; every way to ask ends the pairing when Zeno refuses the token. */
   private suspend fun ask(send: suspend (Paired, Way) -> Reply): Reply {
@@ -246,17 +245,26 @@ internal class Link private constructor(private val app: Context) {
     return reply
   }
 
+  private suspend fun askOver(channels: List<Channel>, asked: Paired, send: suspend (Paired, Way) -> Reply): Reply =
+    firstSent(channels) { channel ->
+      if (paired !== asked) throw LinkException(LinkError.NOT_PAIRED)
+      try {
+        // A 5xx may come from a relay that has lost the computer.
+        send(asked, asked.way(channel)).also { if (it.status < 500) answered(channel) }
+      } catch (e: LinkException) {
+        if (channel == Channel.LAN && e.error != LinkError.FAILED) lanWorks = false
+        throw e
+      }
+    }.second
+
   /** Over the next way only if nothing went out over the one before: an approval must not arrive twice. */
-  private suspend fun askOver(channels: List<Channel>, asked: Paired, send: suspend (Paired, Way) -> Reply): Reply {
+  private suspend fun firstSent(channels: List<Channel>, send: suspend (Channel) -> Reply): Pair<Channel, Reply> {
     val channel = channels.first()
-    try {
-      return send(asked, asked.way(channel)).also { if (channel == Channel.LAN) lanWorks = true }
-    } catch (e: LinkException) {
-      if (channel == Channel.LAN && e.error != LinkError.FAILED) lanWorks = false
-      if (!e.unsent || channels.size == 1 || paired !== asked) throw e
-    }
-    return askOver(channels.drop(1), asked, send)
+    try { return channel to send(channel) } catch (e: LinkException) { if (!e.unsent || channels.size == 1) throw e }
+    return firstSent(channels.drop(1), send)
   }
+
+  private fun answered(over: Channel) { if (over == Channel.LAN) lanWorks = true else outside = over }
 
   suspend fun deliveries() = withContext(lane) { store.deliveries() }
   suspend fun clearDeliveries() = withContext(lane) { store.clearDeliveries() }
@@ -357,18 +365,25 @@ internal class Link private constructor(private val app: Context) {
 
   private suspend fun keepConnected(paired: Paired) {
     val backoff = Backoff()
+    // The last attempt already was the other way from outside, without a wait before it.
+    var switched = false
     while (true) {
       val channel = channels(paired).first()
-      if (channel == Channel.REMOTE) owner.launch { moveToLan() }
+      if (channel != Channel.LAN) owner.launch { moveToLan() }
       val start = SystemClock.elapsedRealtime()
       val end = follow(paired, channel, once = false)
+      val opened = state.connection == Connection.ONLINE
       wentOffline()
       if (end is Signal.Revoked) return revoke(paired)
       if (channel == Channel.LAN) {
         lanWorks = false
         // The other way right now; without one, the computer may have a new address.
-        if (paired.origin != null || findLan()) continue
+        if (paired.outside(null).isNotEmpty() || findLan()) continue
       }
+      val other = if (opened || channel == Channel.LAN) null else paired.outside(null).firstOrNull { it != channel }
+      if (other != null) outside = other
+      switched = other != null && !switched
+      if (switched) continue
       // A stream that breaks right away keeps the longer waits.
       if (SystemClock.elapsedRealtime() - start > STABLE_MS) backoff.reset()
       refreshStatus()
@@ -385,7 +400,7 @@ internal class Link private constructor(private val app: Context) {
     val asked = paired?.takeIf { active } ?: return false
     val lan = asked.lan ?: return false
     val now = SystemClock.elapsedRealtime()
-    if ((wifi == null && asked.origin != null) || searchedAt.let { it != null && now - it < SEARCH_EVERY_MS }) return false
+    if ((wifi == null && asked.outside(null).isNotEmpty()) || searchedAt.let { it != null && now - it < SEARCH_EVERY_MS }) return false
     searchedAt = now
     val answers = { origin: String -> Way(origin, lan.pin) }
     val found = lan.origin.takeIf { answersAt(asked, answers(it)) }
@@ -408,10 +423,10 @@ internal class Link private constructor(private val app: Context) {
     false
   }
 
-  /** The addresses the computer has now, asked over the other way. */
+  /** The addresses the computer has now, asked from outside. */
   private suspend fun reported(asked: Paired): List<String> {
-    if (asked.origin == null) return emptyList()
-    val lan = try { http.me(asked, asked.way(Channel.REMOTE)).json?.optJSONObject("lan") } catch (_: LinkException) { null } ?: return emptyList()
+    val ways = asked.outside(outside).ifEmpty { return emptyList() }
+    val lan = try { askOver(ways, asked, http::me).json?.optJSONObject("lan") } catch (_: LinkException) { null } ?: return emptyList()
     val ips = lan.optJSONArray("ips") ?: return emptyList()
     return List(ips.length()) { ips.optString(it) }.filter(LanTls::isPrivateIpv4).map { "https://$it:${lan.optInt("port")}" }
   }
@@ -447,7 +462,7 @@ internal class Link private constructor(private val app: Context) {
     val lock = wakeLock("connect").apply { acquire(WAKE_MS) }
     val patience = when {
       over == Channel.LAN -> 5_000L
-      once -> 12_000L
+      once || paired.outside(null).size > 1 -> 12_000L
       else -> 30_000L
     }
     val mine = http.events(paired, paired.way(over), store.cursor) { eventLock.acquire(EVENT_WAKE_MS) }
@@ -462,10 +477,8 @@ internal class Link private constructor(private val app: Context) {
       if (open is Signal.End) return open
       val serverTime = (open as? Signal.Open)?.serverTime
       channel = over
-      if (over == Channel.LAN) {
-        lanWorks = true
-        pinMismatch = false
-      }
+      answered(over)
+      if (over == Channel.LAN) pinMismatch = false
       wentOnline()
 
       // What was missed comes in one burst: collect it first, so an item settled meanwhile neither shows nor sounds.
@@ -596,7 +609,7 @@ internal class Link private constructor(private val app: Context) {
     searchedAt = null
     http.wifiChanged(network)
     if (!active || paired?.lan == null) return
-    if (paired?.origin != null && channel != Channel.LAN) moveToLan() else if (AttentionService.running) connect()
+    if (paired?.outside(null)?.isNotEmpty() == true && channel != Channel.LAN) moveToLan() else if (AttentionService.running) connect()
   }
 
   private fun watchNetwork() {
@@ -662,10 +675,12 @@ internal class Link private constructor(private val app: Context) {
         reply.status == 401 && reply.code == "pairing_invalid" -> LinkError.PAIRING_INVALID
         reply.status == 403 && reply.code == "forbidden_public" -> LinkError.FORBIDDEN_PUBLIC
         reply.status == 403 && reply.code == "forbidden_host" -> LinkError.FORBIDDEN_HOST
+        // Zeno always answers with JSON: this is a sign-in page or a rule in front of it.
+        (reply.status == 403 || reply.status in 300..399) && reply.json == null -> LinkError.EDGE_BLOCKED
         reply.status == 403 -> LinkError.FORBIDDEN
         reply.status == 404 -> LinkError.REMOTE_OFF
         reply.status == 429 -> LinkError.RATE_LIMITED
-        reply.status == 502 || reply.status == 503 || reply.status == 504 -> LinkError.UNREACHABLE
+        reply.status in 502..504 || reply.status in 520..530 -> LinkError.UNREACHABLE
         else -> LinkError.FAILED
       }
     }

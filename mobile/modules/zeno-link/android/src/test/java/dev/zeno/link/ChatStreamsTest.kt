@@ -17,7 +17,7 @@ import org.junit.Test
 /** The whole way from a socket to the events JS gets. */
 class ChatStreamsTest {
   private val server = ServerSocket(0)
-  private val paired = Paired("http://127.0.0.1:${server.localPort}", null, "zrt_" + "0a".repeat(32), "phone", emptyList())
+  private val paired = Paired("http://127.0.0.1:${server.localPort}", null, null, "zrt_" + "0a".repeat(32), "phone", emptyList())
   private val told = LinkedBlockingQueue<Map<String, Any?>>()
   private val revoked = LinkedBlockingQueue<Paired>()
   private val http = LinkHttp()

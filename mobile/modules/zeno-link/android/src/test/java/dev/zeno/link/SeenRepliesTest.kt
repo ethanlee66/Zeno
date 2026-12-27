@@ -16,7 +16,7 @@ class SeenRepliesTest {
 
   @After fun stop() = server.close()
 
-  private fun device(token: String) = Paired("http://127.0.0.1:${server.localPort}", null, "zrt_" + token.repeat(32), "phone", emptyList())
+  private fun device(token: String) = Paired("http://127.0.0.1:${server.localPort}", null, null, "zrt_" + token.repeat(32), "phone", emptyList())
   private fun SeenReplies.body(of: Paired, url: String) = find(of, url)?.body
 
   @Test fun `the last answer is kept for its own pairing only`() {

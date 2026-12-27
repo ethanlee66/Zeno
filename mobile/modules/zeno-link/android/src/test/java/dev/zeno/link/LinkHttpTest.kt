@@ -101,8 +101,9 @@ class LinkHttpTest {
     assertEquals(LinkError.FORBIDDEN_HOST, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden_host","error":"forbidden host"}""")))
     assertEquals(LinkError.FORBIDDEN_PUBLIC, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden_public","error":"public entry points are not accepted"}""")))
     assertEquals(LinkError.FORBIDDEN, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden","error":"other"}""")))
+    for (st in listOf(302, 403)) assertEquals(LinkError.EDGE_BLOCKED, Link.classifyPairReply(Reply(st, "<html>Sign in</html>")))
     assertEquals(LinkError.REMOTE_OFF, Link.classifyPairReply(Reply(404, """{"ok":false,"code":"not_found"}""")))
     assertEquals(LinkError.RATE_LIMITED, Link.classifyPairReply(Reply(429, """{"ok":false,"code":"rate_limited"}""")))
-    for (st in listOf(502, 503, 504)) assertEquals(LinkError.UNREACHABLE, Link.classifyPairReply(Reply(st, "Bad Gateway")))
+    for (st in listOf(502, 503, 504, 522, 530)) assertEquals(LinkError.UNREACHABLE, Link.classifyPairReply(Reply(st, "Bad Gateway")))
   }
 }

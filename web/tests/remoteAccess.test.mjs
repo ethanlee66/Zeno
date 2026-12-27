@@ -5,7 +5,9 @@ import {
   cleanHost,
   deriveRemoteFlow,
   isLanReady,
+  isListening,
   isTailscaleHost,
+  PROXY_EXAMPLES,
 } from "../src/components/settings/remoteAccess.ts";
 
 test("host normalization and Tailscale host detection", () => {
@@ -17,23 +19,21 @@ test("host normalization and Tailscale host detection", () => {
   assert.equal(isTailscaleHost("remote.example.com"), false);
 });
 
-test("the address is set up first, then checked, and only then can a phone be paired", () => {
+test("the address is set up first, then checked", () => {
   const tailscale = { ok: true, state: "running", host: "pc.tailnet.ts.net", serving: false, funnel: false, serve_command: "" };
-  const base = { enabled: true, listening: true, address: "pc.tailnet.ts.net", dirty: false, showTailscale: true, tailscale, renamedTo: null, check: null };
+  const base = { enabled: true, listening: true, address: "pc.tailnet.ts.net", dirty: false, showTailscale: true, tailscale, renamedTo: null };
   const flow = (over) => deriveRemoteFlow({ ...base, ...over });
   const served = { ...tailscale, serving: true };
 
-  assert.deepEqual(flow({ enabled: false, listening: false }), { tailscaleReady: false, oneClickKind: "setup_all", canRunCheck: false, canPair: false });
-  assert.deepEqual(flow({}), { tailscaleReady: false, oneClickKind: "enable_serve", canRunCheck: false, canPair: false });
-  assert.deepEqual(flow({ tailscale: served }), { tailscaleReady: true, oneClickKind: null, canRunCheck: true, canPair: false });
-  assert.equal(flow({ tailscale: served, check: { ok: false, error: "x" } }).canPair, false);
-  assert.equal(flow({ tailscale: served, check: { ok: true } }).canPair, true);
-  // A good answer does not outlive the state it was given for.
+  assert.deepEqual(flow({ enabled: false, listening: false }), { tailscaleReady: false, oneClickKind: "setup_all", canRunCheck: false });
+  assert.deepEqual(flow({}), { tailscaleReady: false, oneClickKind: "enable_serve", canRunCheck: false });
+  assert.deepEqual(flow({ tailscale: served }), { tailscaleReady: true, oneClickKind: null, canRunCheck: true });
+  // An answer does not outlive the state it was given for.
   for (const over of [{ listening: false }, { dirty: true }, { renamedTo: "new.tailnet.ts.net" }, { tailscale }]) {
-    assert.equal(flow({ tailscale: served, check: { ok: true }, ...over }).canPair, false, JSON.stringify(over));
+    assert.equal(flow({ tailscale: served, ...over }).canRunCheck, false, JSON.stringify(over));
   }
   // An address of another private network needs no Tailscale.
-  assert.equal(flow({ address: "remote.example.com", showTailscale: false, tailscale: null, check: { ok: true } }).canPair, true);
+  assert.equal(flow({ address: "remote.example.com", showTailscale: false, tailscale: null }).canRunCheck, true);
 });
 
 test("the LAN is ready once the saved port listens and there is an address", () => {
@@ -42,4 +42,14 @@ test("the LAN is ready once the saved port listens and there is an address", () 
   assert.equal(isLanReady(config, status), true);
   assert.equal(isLanReady({ ...config, enabled: false }, status), false);
   for (const over of [{ listening: false }, { port: 3725 }, { address: null }]) assert.equal(isLanReady(config, { ...status, ...over }), false, JSON.stringify(over));
+});
+
+test("the public listener runs only with the saved port, and the proxy examples lead to it", () => {
+  const tunnel = { enabled: true, provider: "self_hosted_proxy", port: 3725, host: "zeno.example.com" };
+  assert.equal(isListening(tunnel, { listening: true, port: 3725 }), true);
+  for (const [config, port] of [[{ ...tunnel, enabled: false }, 3725], [tunnel, 3726]]) assert.equal(isListening(config, { listening: true, port }), false);
+  for (const example of Object.values(PROXY_EXAMPLES)) {
+    const text = example(tunnel);
+    for (const part of ["zeno.example.com", "127.0.0.1:3725", "X-Real-IP"]) assert.ok(text.includes(part), part);
+  }
 });

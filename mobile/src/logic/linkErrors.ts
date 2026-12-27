@@ -10,6 +10,7 @@ export const LINK_ERROR_CODES: readonly LinkErrorCode[] = [
   "pin_mismatch",
   "forbidden_host",
   "forbidden_public",
+  "edge_blocked",
   "forbidden",
   "remote_off",
   "lan_unreachable",

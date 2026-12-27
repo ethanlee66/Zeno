@@ -109,10 +109,12 @@ export interface RemoteDevice {
 /** Direct connections in the same network. `host`: the address for the pairing code; empty: chosen automatically. */
 export interface RemoteLanConfig { enabled: boolean; port: number; host: string }
 
-export interface RemoteLanStatus {
-  listening: boolean;
-  port: number | null;
-  error?: string;
+/** Access over a public address. `provider`: who ends TLS in front of this computer. */
+export interface RemoteTunnelConfig { enabled: boolean; provider: "cloudflare" | "self_hosted_proxy"; port: number; host: string }
+
+export interface RemoteListenerStatus { listening: boolean; port: number | null; error?: string }
+
+export interface RemoteLanStatus extends RemoteListenerStatus {
   /** What the pairing code will say; null while there is none, or the chosen one is gone. */
   address: string | null;
   candidates: { ip: string; interface: string; is_virtual: boolean }[];
@@ -125,6 +127,7 @@ export interface RemoteConfig {
   port: number;
   allowed_hosts: string[];
   lan: RemoteLanConfig;
+  tunnel: RemoteTunnelConfig;
 }
 
 export interface RemoteStatusResponse {
@@ -134,8 +137,9 @@ export interface RemoteStatusResponse {
   config_error?: string;
   base_url?: string;
   apk_release_url?: string;
-  listener: { listening: boolean; port: number | null; error?: string };
+  listener: RemoteListenerStatus;
   lan: RemoteLanStatus;
+  tunnel: RemoteListenerStatus;
   devices: RemoteDevice[];
   devices_error?: string;
   pairing: { expires_in_seconds: number; scopes: RemoteScope[] } | null;
@@ -165,5 +169,8 @@ export interface RemoteTailscaleServeResponse {
   action_url?: string;
   tailscale: RemoteTailscaleResponse;
 }
+
+/** The way in from outside that is checked. */
+export type RemoteCheckChannel = "remote" | "tunnel";
 
 export interface RemoteCheckResponse { ok: boolean; error?: string }

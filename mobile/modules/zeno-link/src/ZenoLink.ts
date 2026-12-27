@@ -20,8 +20,8 @@ export interface LinkState {
   host: string | null;
   deviceName: string | null;
   scopes: Scope[];
-  /** How the phone reaches the computer: straight in the same Wi-Fi, or over the private network. `null` before the first connection. */
-  channel: "lan" | "remote" | null;
+  /** How the phone reaches the computer: straight in the same Wi-Fi, over the private network, or over a public address. `null` before the first connection. */
+  channel: "lan" | "remote" | "tunnel" | null;
   /** The key of the computer in the LAN, as shown there; `null` when it was paired without one. */
   lanFingerprint: string | null;
   /** Something answered in the LAN with another key, e.g. after the certificate was reset. */
@@ -108,6 +108,7 @@ export type LinkErrorCode =
   | "pin_mismatch"
   | "forbidden_host"
   | "forbidden_public"
+  | "edge_blocked"
   | "forbidden"
   | "remote_off"
   | "lan_unreachable"

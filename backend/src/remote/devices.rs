@@ -12,6 +12,7 @@ use std::{
 };
 
 pub const OFFER_TTL: Duration = Duration::from_secs(600);
+pub const PUBLIC_OFFER_TTL: Duration = Duration::from_secs(300);
 const MAX_IDLE_DAYS: i64 = 30;
 const TOUCH_SECS: i64 = 5 * 60;
 const PAIR_WINDOW: Duration = Duration::from_secs(60);
@@ -129,7 +130,7 @@ static ATTEMPTS: LazyLock<Mutex<HashMap<PathBuf, VecDeque<Instant>>>> = LazyLock
 
 /// Replaces any earlier offer and returns the secret, which exists nowhere else.
 pub fn offer(root: &Path, scopes: &[Scope]) -> Result<String> { offer_for(root, scopes, OFFER_TTL) }
-fn offer_for(root: &Path, scopes: &[Scope], ttl: Duration) -> Result<String> {
+pub fn offer_for(root: &Path, scopes: &[Scope], ttl: Duration) -> Result<String> {
     let secret = random_hex(32)?;
     let offer = Offer { secret_sha256: util::sha256(&secret, 64), scopes: normalize_scopes(scopes), expires: Instant::now() + ttl };
     OFFERS.lock().unwrap_or_else(|e| e.into_inner()).insert(root.into(), offer);
@@ -157,20 +158,16 @@ fn attempt_allowed(root: &Path) -> bool {
 }
 
 /// Redeems the offer for a device token. The offer is taken before the device is written, so it works once at most;
-/// a wrong secret leaves it open (guessing is bounded by the rate limit and 256 bits).
+/// a wrong secret leaves it open. The right one is never held up: otherwise anyone could keep the owner out with wrong
+/// ones, which 256 bits make useless in any number.
 pub fn pair(root: &Path, secret: &str, name: &str) -> std::result::Result<(Device, String), PairError> {
-    if !attempt_allowed(root) { return Err(PairError::RateLimited); }
-    if !config::enabled(root) { return Err(PairError::Invalid); }
     let hash = util::sha256(secret, 64);
     let offer = {
         let mut offers = OFFERS.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(o) = offers.get(root) else { return Err(PairError::Invalid) };
-        let (matches, live) = (constant_time_eq(o.secret_sha256.as_bytes(), hash.as_bytes()), Instant::now() < o.expires);
-        if live && !matches { return Err(PairError::Invalid); }
-        let taken = offers.remove(root);
-        if !live { return Err(PairError::Invalid); }
-        taken.ok_or(PairError::Invalid)?
+        let fits = |o: &Offer| constant_time_eq(o.secret_sha256.as_bytes(), hash.as_bytes()) && Instant::now() < o.expires;
+        if config::enabled(root) && offers.get(root).is_some_and(fits) { offers.remove(root) } else { None }
     };
+    let Some(offer) = offer else { return Err(if attempt_allowed(root) { PairError::Invalid } else { PairError::RateLimited }) };
     create(root, &offer.scopes, name).map_err(PairError::Store)
 }
 
@@ -271,18 +268,19 @@ mod tests {
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
         assert_eq!(results.iter().filter(|x| x.is_ok()).count(), 1, "{results:?}");
-        assert_eq!(results.iter().filter(|x| **x == Err(PairError::RateLimited)).count(), 6);
+        assert_eq!(results.iter().filter(|x| **x == Err(PairError::RateLimited)).count(), 5);
         assert_eq!(list(r).unwrap().len(), 1);
     }
 
     #[test]
-    fn attempts_are_limited_before_the_secret_is_checked() {
+    fn wrong_secrets_are_limited_and_never_keep_the_right_one_out() {
         let root = enabled_root();
         let r = root.path();
         let secret = offer(r, &[]).unwrap();
         for _ in 0..10 { assert_eq!(pair(r, "guess", "x").err(), Some(PairError::Invalid)); }
-        assert_eq!(pair(r, &secret, "x").err(), Some(PairError::RateLimited));
-        for t in ATTEMPTS.lock().unwrap().get_mut(r).unwrap() { *t = t.checked_sub(PAIR_WINDOW).expect("uptime over a minute"); }
+        assert_eq!(pair(r, "guess", "x").err(), Some(PairError::RateLimited));
         assert!(pair(r, &secret, "x").is_ok());
+        for t in ATTEMPTS.lock().unwrap().get_mut(r).unwrap() { *t = t.checked_sub(PAIR_WINDOW).expect("uptime over a minute"); }
+        assert_eq!(pair(r, "guess", "x").err(), Some(PairError::Invalid));
     }
 }

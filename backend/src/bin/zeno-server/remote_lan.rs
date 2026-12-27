@@ -3,7 +3,6 @@
 use super::*;
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use std::{collections::HashMap, net::IpAddr};
 use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
 
 /// Enough for a few phones with their streams and downloads. A stranger who fills it cuts off the LAN, not the other listener.
@@ -11,25 +10,10 @@ const MAX_CONNECTIONS: usize = 64;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Between requests too. Longer than the phone keeps an idle connection (90 s), so it never sends into a closing one.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(120);
-const FAILURE_WINDOW: Duration = Duration::from_secs(60);
-const MAX_FAILURES: u32 = 30;
-
-/// Failed handshakes and refused tokens per address within the current window.
-struct Failures(Mutex<(Instant, HashMap<IpAddr, u32>)>);
-impl Failures {
-    fn with<T>(&self, f: impl FnOnce(&mut HashMap<IpAddr, u32>) -> T) -> T {
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.0.elapsed() >= FAILURE_WINDOW { *state = (Instant::now(), HashMap::new()); }
-        f(&mut state.1)
-    }
-    fn add(&self, ip: IpAddr) { self.with(|m| *m.entry(ip).or_default() += 1); }
-    fn too_many(&self, ip: IpAddr) -> bool { self.with(|m| m.get(&ip).is_some_and(|n| *n >= MAX_FAILURES)) }
-}
 
 pub(super) async fn run(listener: TcpListener, tls: Arc<ServerConfig>, remote: RemoteApp, admit: fn(IpAddr) -> bool) {
     let acceptor = TlsAcceptor::from(tls);
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    let failures = Arc::new(Failures(Mutex::new((Instant::now(), HashMap::new()))));
     let mut stop = remote.stop.clone();
     loop {
         let accepted = tokio::select! {
@@ -44,21 +28,17 @@ pub(super) async fn run(listener: TcpListener, tls: Arc<ServerConfig>, remote: R
             continue;
         };
         let peer = peer.ip();
-        if !admit(peer) || failures.too_many(peer) { continue; }
+        if !admit(peer) || remote.failures.too_many(peer) { continue; }
         let (Ok(permit), Ok(own)) = (connections.clone().try_acquire_owned(), tcp.local_addr()) else { continue };
         let _ = tcp.set_nodelay(true);
-        let (acceptor, failures, mut stop) = (acceptor.clone(), failures.clone(), stop.clone());
-        let remote = RemoteApp { lan: Some(own), ..remote.clone() };
+        let (acceptor, mut stop) = (acceptor.clone(), stop.clone());
+        let remote = RemoteApp { entry: Entry::Lan { own, peer }, ..remote.clone() };
         tokio::spawn(async move {
             let _permit = permit;
-            let Ok(Ok(stream)) = timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else { return failures.add(peer) };
+            let Ok(Ok(stream)) = timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else { return remote.failures.add(peer) };
             let service = service_fn(|request: hyper::Request<hyper::body::Incoming>| {
-                let (remote, failures) = (remote.clone(), failures.clone());
-                async move {
-                    let response = handle(State(remote), request.map(Body::new)).await;
-                    if response.status() == StatusCode::UNAUTHORIZED { failures.add(peer); }
-                    Ok::<_, Infallible>(response)
-                }
+                let answer = handle(State(remote.clone()), request.map(Body::new));
+                async { Ok::<_, Infallible>(answer.await) }
             });
             let conn = http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(HEADER_TIMEOUT).serve_connection(TokioIo::new(stream), service);
             tokio::pin!(conn);
@@ -122,7 +102,7 @@ mod tests {
         on(port, true);
         let key = tls::Identity::load_or_create(r).unwrap();
         let (stop, stopped) = watch::channel(false);
-        let remote = RemoteApp::new(super::super::tests::test_app(r), Arc::default(), stopped);
+        let remote = RemoteApp::new(super::super::tests::test_app(r), Entry::Remote, Arc::default(), stopped);
         let server = tokio::spawn(run(listener, key.server_config().unwrap(), remote, |ip| ip.is_loopback()));
         let (_, token) = devices::pair(r, &devices::offer(r, &Scope::ALL).unwrap(), "Phone").unwrap();
         let pin = key.pin();
@@ -162,15 +142,5 @@ mod tests {
         assert!(send("GET /api/remote/me", &own, "", "").await.unwrap().starts_with("HTTP/1.1 404"));
         stop.send(true).unwrap();
         timeout(Duration::from_secs(2), server).await.expect("stops").unwrap();
-    }
-
-    #[test]
-    fn an_address_with_many_failures_has_to_wait() {
-        let failures = Failures(Mutex::new((Instant::now(), HashMap::new())));
-        let (bad, good) = (IpAddr::from([10, 0, 0, 1]), IpAddr::from([10, 0, 0, 2]));
-        for _ in 0..MAX_FAILURES { assert!(!failures.too_many(bad)); failures.add(bad); }
-        assert!(failures.too_many(bad) && !failures.too_many(good));
-        failures.0.lock().unwrap().0 -= FAILURE_WINDOW;
-        assert!(!failures.too_many(bad));
     }
 }

@@ -30,6 +30,18 @@ class PairUriTest {
     )) assertNull(bad, PairUri.parse("zeno://pair?$bad#$secret"))
   }
 
+  @Test fun `a public address stands alone or between the others`() {
+    val (u, t) = listOf("u=https%3A%2F%2Fpc.example.ts.net", "t=https%3A%2F%2Fzeno.example.com")
+    val lan = "l=https%3A%2F%2F192.168.1.23%3A3724&p=" + "A1_-".repeat(10) + "abc"
+    for (query in listOf(t, "$u&$t", "$t&$lan", "$u&$t&$lan")) {
+      val uri = PairUri.parse("zeno://pair?$query#$secret")!!
+      assertEquals(query, listOf("https://zeno.example.com", u in query, lan in query), listOf(uri.tunnel, uri.origin != null, uri.lan != null))
+    }
+    for (bad in listOf("$t&$u", "$t&$t", "$lan&$t", "&$t", "$t&", "$u$t", "t=", "t=http%3A%2F%2Fzeno.example.com", "t=https%3A%2F%2Fzeno.example.com%2Fx")) {
+      assertNull(bad, PairUri.parse("zeno://pair?$bad#$secret"))
+    }
+  }
+
   @Test fun `refuses everything else`() {
     val good = "https%3A%2F%2Fpc.example.ts.net"
     for (bad in listOf(

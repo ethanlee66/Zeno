@@ -29,12 +29,13 @@ test("both zh-CN and en provide distinct actionable pairing messages for key fai
       errors.pin_mismatch,
       errors.forbidden_host,
       errors.forbidden_public,
+      errors.edge_blocked,
       errors.remote_off,
       errors.lan_unreachable,
       errors.unreachable,
       errors.timeout,
       errors.pairing_invalid,
     ]);
-    assert.equal(distinct.size, 10, `${locale} pairing errors should be distinct`);
+    assert.equal(distinct.size, 11, `${locale} pairing errors should be distinct`);
   }
 });

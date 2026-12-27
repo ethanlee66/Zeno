@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { Plus, RotateCcw, Save, Smartphone } from "lucide-react";
 import {
-  ApiError, checkRemoteConnectivity, enableRemoteTailscaleServe, fetchRemoteStatus, fetchRemoteTailscale,
+  ApiError, enableRemoteTailscaleServe, fetchRemoteStatus, fetchRemoteTailscale,
   revokeRemoteDevice, saveRemoteConfig,
 } from "../../api";
 import { useT } from "../../i18n";
 import { formatRelative, joinList } from "../../i18n/format";
-import type { RemoteCheckResponse, RemoteDevice, RemoteStatusResponse, RemoteTailscaleResponse } from "../../types";
+import type { RemoteDevice, RemoteStatusResponse, RemoteTailscaleResponse } from "../../types";
 import { errMsg } from "../../utils/common";
 import { usePolling } from "../../utils/usePolling";
 import type { ToastFn } from "../../utils/useTodoActions";
@@ -15,11 +15,13 @@ import { Badge, Button, Input, Skeleton, Switch, useConfirm } from "../ui";
 import { AndroidAppGuide } from "./AndroidAppGuide";
 import { ErrorAlert } from "./formBits";
 import { LanAccessCard } from "./LanAccessCard";
-import { bareHost, cleanHost, deriveRemoteFlow, isLanReady, isTailscaleHost } from "./remoteAccess";
+import { bareHost, cleanHost, deriveRemoteFlow, isLanReady, isListening, isTailscaleHost } from "./remoteAccess";
 import { RemoteCheckRow } from "./RemoteCheckRow";
 import { RemotePairingDialog } from "./RemotePairingDialog";
 import { SettingRow, SettingSection } from "./SettingRow";
 import { TailscaleChecklist } from "./TailscaleChecklist";
+import { TunnelAccessCard } from "./TunnelAccessCard";
+import { useRemoteCheck } from "./useRemoteCheck";
 
 const DEFAULT_PORT = 3723;
 const CARD = "divide-y divide-border-subtle rounded-xl border border-border-default bg-white px-4 py-3.5";
@@ -37,15 +39,11 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
   const [portDraft, setPortDraft] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<{ field: "host" | "port"; text: string } | null>(null);
   const [serveError, setServeError] = useState<{ text: string; url?: string } | null>(null);
-  // Counts only for the settings it was made with.
-  const [checked, setChecked] = useState<{ key: string; result: RemoteCheckResponse } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [pairing, setPairing] = useState(false);
   const { confirm, dialog: confirmDialog } = useConfirm();
   // A shortcut can close the settings under the dialog; it must not come back with them.
   if (pairing && !active) setPairing(false);
-  // Checked again on the next visit.
-  if (checked && !active) setChecked(null);
 
   const config = status?.config;
   const savedHost = config?.allowed_hosts[0] ?? "";
@@ -56,6 +54,8 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
   const listening = enabled && Boolean(status?.listener.listening) && status?.listener.port === config?.port;
   const lanOn = Boolean(config?.lan.enabled) && !status?.config_error;
   const lanReady = Boolean(status && config && isLanReady(config.lan, status.lan));
+  const tunnelOn = Boolean(config?.tunnel.enabled) && !status?.config_error;
+  const tunnelListening = Boolean(status && config && isListening(config.tunnel, status.tunnel));
   const listenerError = enabled && !listening && Boolean(status?.listener.error);
   const problem = status?.config_error ?? (listenerError && config ? tr.portUnavailable(config.port) : null);
   const dirty = enabled && (address !== savedHost || portText.trim() !== String(config?.port));
@@ -65,16 +65,22 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
   const tailnetHost = tailscale?.state === "running" ? tailscale.host : undefined;
   const renamedTo = tailnetHost && isTailscaleHost(address) && bareHost(address) !== tailnetHost ? tailnetHost : null;
 
-  const checkKey = `${savedHost}:${config?.port}`;
-  const check = checked?.key === checkKey ? checked.result : null;
-  const flow = deriveRemoteFlow({ enabled, listening, address, dirty, showTailscale, tailscale, renamedTo, check });
-
-  // The code names every way that is on, so each of them has to work.
-  const canPair = (enabled || lanOn) && (!enabled || flow.canPair) && (!lanOn || lanReady);
+  const flow = deriveRemoteFlow({ enabled, listening, address, dirty, showTailscale, tailscale, renamedTo });
 
   // Paused during a change, so an older answer cannot undo it; the pairing dialog polls for itself.
   const polling = active && !pairing && busy === null;
-  const statusEvery = (enabled && !listening) || (lanOn && !lanReady) ? 2000 : 5000;
+  const check = useRemoteCheck({ channel: "remote", key: `${savedHost}:${config?.port}`, active, ready: polling && flow.canRunCheck });
+  const tunnelKey = config ? `${config.tunnel.provider}:${config.tunnel.host}:${config.tunnel.port}` : "";
+  const tunnelCheck = useRemoteCheck({ channel: "tunnel", key: tunnelKey, active, ready: polling && tunnelOn && tunnelListening });
+
+  // The code names every way that is on, so each of them has to work.
+  const anyOn = enabled || lanOn || tunnelOn;
+  const remoteReady = flow.canRunCheck && Boolean(check.result?.ok);
+  const tunnelReady = tunnelListening && Boolean(tunnelCheck.result?.ok);
+  const canPair = anyOn && (!enabled || remoteReady) && (!lanOn || lanReady) && (!tunnelOn || tunnelReady);
+
+  const starting = (enabled && !listening) || (lanOn && !lanReady) || (tunnelOn && !tunnelListening);
+  const statusEvery = starting ? 2000 : 5000;
   // Each check starts a process, hence the slower pace.
   const tailscaleEvery = flow.tailscaleReady ? 60_000 : 10_000;
   usePolling(async (signal) => {
@@ -89,11 +95,6 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
       if (!signal.aborted) setTailscale(next);
     } catch { if (!signal.aborted) setTailscale(null); }
   }, polling && showTailscale ? tailscaleEvery : null, config?.port);
-  usePolling(async (signal) => {
-    let result: RemoteCheckResponse;
-    try { result = await checkRemoteConnectivity(signal); } catch (err) { result = { ok: false, error: errMsg(err, tr.check.failed) }; }
-    if (!signal.aborted) setChecked({ key: checkKey, result });
-  }, polling && flow.canRunCheck && !check ? "once" : null, checkKey);
 
   /** Saves the settings; false when they were refused. */
   async function save(on: boolean): Promise<boolean> {
@@ -104,7 +105,7 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
       setStatus(await saveRemoteConfig(on
         ? { ...config, enabled: true, port: Number(portText) || 0, allowed_hosts: [address, ...config.allowed_hosts.slice(1)] }
         : { ...config, enabled: false }));
-      setChecked(null);
+      check.again();
       if (on) { setHostDraft(null); setPortDraft(null); }
       return true;
     } catch (err) {
@@ -129,7 +130,7 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
       if ((!enabled || dirty) && !(await save(true))) return;
       const res = await enableRemoteTailscaleServe();
       setTailscale(res.tailscale);
-      setChecked(null);
+      check.again();
       if (res.ok) onToast(tr.tailscale.serveDone);
       else setServeError({ text: res.error || tr.tailscale.serveFailed, url: res.action_url });
     } catch (err) { setServeError({ text: errMsg(err, tr.tailscale.serveFailed) }); }
@@ -199,7 +200,7 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
             </Button>
           </div>
         )}
-        {showTailscale && tailscale && !renamedTo && (enabled || !lanOn) && (
+        {showTailscale && tailscale && !renamedTo && (enabled || !anyOn) && (
           <TailscaleChecklist
             tailscale={tailscale}
             oneClickKind={flow.oneClickKind}
@@ -209,8 +210,10 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
             onOneClick={() => void setUp()}
           />
         )}
-        {flow.canRunCheck && <RemoteCheckRow result={check} disabled={busy !== null} onRecheck={() => setChecked(null)} />}
+        {flow.canRunCheck && <RemoteCheckRow result={check.result} disabled={busy !== null} onRecheck={check.again} />}
       </div>
+
+      <TunnelAccessCard config={config} on={tunnelOn} status={status.tunnel} check={tunnelCheck} busy={busy} run={run} onStatus={setStatus} onToast={onToast} />
 
       <SettingSection
         icon={<Smartphone className="h-4 w-4" />} title={td.title}
@@ -224,7 +227,7 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
           <div className={CARD}>
             {status.devices.length === 0 && (
               <div className="space-y-3">
-                <p className="text-xs text-stone-500">{enabled || lanOn ? td.empty : td.emptyOff}</p>
+                <p className="text-xs text-stone-500">{anyOn ? td.empty : td.emptyOff}</p>
                 <AndroidAppGuide releaseUrl={status.apk_release_url} />
               </div>
             )}

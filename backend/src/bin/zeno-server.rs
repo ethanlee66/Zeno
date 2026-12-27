@@ -42,7 +42,7 @@ fn sse_channel() -> (Subscriber, mpsc::UnboundedReceiver<Result<String, Infallib
 fn sse_response(rx: mpsc::UnboundedReceiver<Result<String, Infallible>>) -> Response {
     Response::builder().status(200)
         .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-cache").header("X-Accel-Buffering", "no")
+        .header(header::CACHE_CONTROL, "no-cache, no-transform").header("X-Accel-Buffering", "no")
         .body(Body::from_stream(SseStream(rx))).unwrap()
 }
 

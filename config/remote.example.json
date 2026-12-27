@@ -6,5 +6,11 @@
     "enabled": false,
     "port": 3724,
     "host": ""
+  },
+  "tunnel": {
+    "enabled": false,
+    "provider": "cloudflare",
+    "port": 3725,
+    "host": ""
   }
 }

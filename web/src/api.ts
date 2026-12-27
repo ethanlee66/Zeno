@@ -5,7 +5,7 @@ import type {
   ConfigSaveResult, ConfigVersions, ConnectionPayload, MergeRequest, MergeResponse, DomainConfig, DomainId, DomainRepo, RepoPayload, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, OverviewStatus, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnRow, ChildView, DispatchView,
-  RemoteCheckResponse, RemoteConfig, RemotePairingResponse, RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse,
+  RemoteCheckChannel, RemoteCheckResponse, RemoteConfig, RemotePairingResponse, RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse,
   RemoteTailscaleServeResponse,
   ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
   HtmlViewPage, HtmlViewQuery, TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatChatsResponse, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
@@ -685,4 +685,5 @@ export const fetchRemoteTailscale = (signal?: AbortSignal) => get<RemoteTailscal
 export const enableRemoteTailscaleServe = () => post<RemoteTailscaleServeResponse>("/api/remote/tailscale/serve", {}, "remoteAccess");
 export const resetRemoteLanKey = (revokeDevices: boolean) =>
   post<RemoteStatusResponse>("/api/remote/lan/rotate-key", { revoke_devices: revokeDevices }, "remoteAccess");
-export const checkRemoteConnectivity = (signal?: AbortSignal) => post<RemoteCheckResponse>("/api/remote/check", {}, "remoteAccess", signal);
+export const checkRemoteConnectivity = (channel: RemoteCheckChannel, signal?: AbortSignal) =>
+  post<RemoteCheckResponse>("/api/remote/check", { channel }, "remoteAccess", signal);

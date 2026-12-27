@@ -1,10 +1,12 @@
-//! `config/remote.json`: whether the remote listener runs, on which port, and for which host names.
+//! `config/remote.json`: which of the remote listeners run, on which ports, and for which host names.
+use super::Channel;
 use crate::util::{self, Result};
 use serde::{Deserialize, Serialize};
 use std::{path::{Path, PathBuf}, sync::atomic::{AtomicU16, Ordering}};
 
 pub const DEFAULT_PORT: u16 = 3723;
 pub const DEFAULT_LAN_PORT: u16 = 3724;
+pub const DEFAULT_TUNNEL_PORT: u16 = 3725;
 const DEFAULT_CONSOLE_PORT: u16 = 3721;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -19,6 +21,24 @@ impl Default for LanConfig {
     fn default() -> Self { Self { enabled: false, port: DEFAULT_LAN_PORT, host: String::new() } }
 }
 
+/// Who ends TLS in front of the tunnel port, and so which header names the caller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelProvider { #[default] Cloudflare, SelfHostedProxy }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TunnelConfig {
+    pub enabled: bool,
+    pub provider: TunnelProvider,
+    pub port: u16,
+    /// The public name phones ask for.
+    pub host: String,
+}
+impl Default for TunnelConfig {
+    fn default() -> Self { Self { enabled: false, provider: TunnelProvider::default(), port: DEFAULT_TUNNEL_PORT, host: String::new() } }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RemoteConfig {
@@ -26,12 +46,16 @@ pub struct RemoteConfig {
     pub port: u16,
     pub allowed_hosts: Vec<String>,
     pub lan: LanConfig,
+    pub tunnel: TunnelConfig,
 }
 impl Default for RemoteConfig {
-    fn default() -> Self { Self { enabled: false, port: DEFAULT_PORT, allowed_hosts: vec![], lan: LanConfig::default() } }
+    fn default() -> Self { Self { enabled: false, port: DEFAULT_PORT, allowed_hosts: vec![], lan: LanConfig::default(), tunnel: TunnelConfig::default() } }
 }
 impl RemoteConfig {
-    pub fn any_enabled(&self) -> bool { self.enabled || self.lan.enabled }
+    pub fn on(&self, channel: Channel) -> bool {
+        match channel { Channel::Remote => self.enabled, Channel::Lan => self.lan.enabled, Channel::Tunnel => self.tunnel.enabled }
+    }
+    pub fn any_enabled(&self) -> bool { self.enabled || self.lan.enabled || self.tunnel.enabled }
 }
 
 /// Why a config was refused: `code` is the stable machine code and the catalog key (`err.<code>`).
@@ -59,7 +83,7 @@ pub(super) fn read_raw(root: &Path) -> Result<RemoteConfig> {
 pub fn load(root: &Path) -> Result<RemoteConfig> {
     validate(root, read_raw(root)?).map_err(|e| crate::i18n::t(root, &format!("err.{}", e.code), &[("value", &e.value)]))
 }
-/// Whether phones can get in at all, either way.
+/// Whether phones can get in at all.
 pub fn enabled(root: &Path) -> bool { load(root).is_ok_and(|c| c.any_enabled()) }
 
 /// `host` or `host:port` in its stored form; `None` unless it is a public-style DNS name.
@@ -88,6 +112,11 @@ pub fn validate(root: &Path, mut cfg: RemoteConfig) -> std::result::Result<Remot
     if !cfg.lan.host.is_empty() {
         cfg.lan.host = super::lan::normalize_ip(&cfg.lan.host).ok_or_else(|| Invalid { code: "remote_lan_host_invalid", value: util::clip(cfg.lan.host.trim(), 80) })?;
     }
+    if !cfg.tunnel.host.is_empty() {
+        // These names never lead here over the internet.
+        cfg.tunnel.host = normalize_host(&cfg.tunnel.host).filter(|h| ![".ts.net", ".local"].iter().any(|end| h.split(':').next().is_some_and(|n| n.ends_with(end))))
+            .ok_or_else(|| Invalid { code: "remote_tunnel_host_invalid", value: util::clip(cfg.tunnel.host.trim(), 80) })?;
+    }
     let hooks_port = crate::hooks::listener_port(root);
     if cfg.enabled {
         let invalid = |code| Err(Invalid { code, value: cfg.port.to_string() });
@@ -102,13 +131,19 @@ pub fn validate(root: &Path, mut cfg: RemoteConfig) -> std::result::Result<Remot
             return invalid("remote_lan_port_conflict");
         }
     }
+    if cfg.tunnel.enabled {
+        let invalid = |code| Err(Invalid { code, value: cfg.tunnel.port.to_string() });
+        if cfg.tunnel.port < 1024 { return invalid("remote_tunnel_port_invalid"); }
+        if [console_port(), cfg.port, cfg.lan.port].contains(&cfg.tunnel.port) || hooks_port == Some(cfg.tunnel.port) { return invalid("remote_tunnel_port_conflict"); }
+        if cfg.tunnel.host.is_empty() { return invalid("remote_tunnel_host_required"); }
+    }
     Ok(cfg)
 }
 
-/// Whether a `Host` header names this computer. Loopback names are never accepted.
-pub fn host_ok(cfg: &RemoteConfig, host_header: &str) -> bool {
-    let host = host_header.to_ascii_lowercase();
-    !host.is_empty() && cfg.allowed_hosts.iter().any(|a| host == *a || host.strip_suffix(":443") == Some(a))
+/// Whether a `Host` header names `host`, one of the validated names here. Loopback names are never among those.
+pub fn same_host(host: &str, host_header: &str) -> bool {
+    let asked = host_header.to_ascii_lowercase();
+    !host.is_empty() && (asked == host || asked.strip_suffix(":443") == Some(host))
 }
 /// The HTTPS address phones use (empty without a host).
 pub fn base_url(cfg: &RemoteConfig) -> String { cfg.allowed_hosts.first().map(|h| format!("https://{h}")).unwrap_or_default() }
@@ -119,7 +154,7 @@ mod tests {
     use serde_json::json;
 
     fn cfg(port: u16, hosts: &[&str]) -> RemoteConfig {
-        RemoteConfig { enabled: true, port, allowed_hosts: hosts.iter().map(|h| (*h).into()).collect(), lan: LanConfig::default() }
+        RemoteConfig { enabled: true, port, allowed_hosts: hosts.iter().map(|h| (*h).into()).collect(), ..RemoteConfig::default() }
     }
 
     #[test]
@@ -145,8 +180,9 @@ mod tests {
         assert_eq!(code(cfg(3723, &["a.b"])), "remote_port_conflict");
         let c = validate(root.path(), cfg(3725, &["PC.example", "pc.example", "b.example:8443"])).unwrap();
         assert_eq!((c.allowed_hosts.len(), base_url(&c).as_str()), (2, "https://pc.example"));
-        for ok in ["pc.example", "PC.example:443", "b.example:8443"] { assert!(host_ok(&c, ok), "{ok}"); }
-        for bad in ["", "pc.example:3725", "pc.example.", "b.example", "x.pc.example", "127.0.0.1", "localhost:3725", "[::1]"] { assert!(!host_ok(&c, bad), "{bad}"); }
+        let host_ok = |asked: &str| c.allowed_hosts.iter().any(|h| same_host(h, asked));
+        for ok in ["pc.example", "PC.example:443", "b.example:8443"] { assert!(host_ok(ok), "{ok}"); }
+        for bad in ["", "pc.example:3725", "pc.example.", "b.example", "x.pc.example", "127.0.0.1", "localhost:3725", "[::1]"] { assert!(!host_ok(bad), "{bad}"); }
         // Without the private network no host name is needed.
         let lan = |enabled, port, host: &str| RemoteConfig { lan: LanConfig { enabled, port, host: host.into() }, ..RemoteConfig::default() };
         let validated = validate(root.path(), lan(true, 3724, " 192.168.1.23 ")).unwrap();
@@ -154,6 +190,11 @@ mod tests {
         assert_eq!(code(lan(true, 80, "")), "remote_lan_port_invalid");
         for taken in [3721, 3723] { assert_eq!(code(lan(true, taken, "")), "remote_lan_port_conflict"); }
         for (enabled, host) in [(false, "8.8.8.8"), (true, "100.64.0.1")] { assert_eq!(code(lan(enabled, 3724, host)), "remote_lan_host_invalid"); }
+        let tunnel = |port, host: &str| RemoteConfig { tunnel: TunnelConfig { enabled: true, port, host: host.into(), ..TunnelConfig::default() }, ..RemoteConfig::default() };
+        assert_eq!(validate(root.path(), tunnel(3725, "Zeno.Example.com.")).unwrap().tunnel.host, "zeno.example.com");
+        for taken in [3721, 3723, 3724] { assert_eq!(code(tunnel(taken, "a.b")), "remote_tunnel_port_conflict"); }
+        for bad in ["pc.example.ts.net", "pc.example.ts.net:8443", "mac.local", "1.2.3.4", "*.a.b"] { assert_eq!(code(tunnel(3725, bad)), "remote_tunnel_host_invalid", "{bad}"); }
+        assert_eq!((code(tunnel(3725, "")), code(tunnel(80, "a.b"))), ("remote_tunnel_host_required", "remote_tunnel_port_invalid"));
     }
 
     #[test]
@@ -166,6 +207,6 @@ mod tests {
             assert!(load(r).is_err() && !enabled(r), "{text}");
         }
         let example: RemoteConfig = serde_json::from_str(include_str!("../../../config/remote.example.json")).unwrap();
-        assert!(!example.enabled && !example.lan.enabled && validate(r, RemoteConfig { enabled: true, ..example }).is_ok());
+        assert!(!example.enabled && !example.lan.enabled && !example.tunnel.enabled && validate(r, RemoteConfig { enabled: true, ..example }).is_ok());
     }
 }

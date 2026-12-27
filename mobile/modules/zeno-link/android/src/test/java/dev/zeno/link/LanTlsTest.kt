@@ -37,7 +37,7 @@ class LanTlsTest {
     serverSocketFactory.createServerSocket(0) as SSLServerSocket
   }
   private val origin = "https://127.0.0.1:${server.localPort}"
-  private val paired = Paired(null, Lan(origin, pin, null), "zrt_" + "0a".repeat(32), "phone", emptyList())
+  private val paired = Paired(null, null, Lan(origin, pin, null), "zrt_" + "0a".repeat(32), "phone", emptyList())
   private val http = LinkHttp()
 
   @After fun stop() = server.close()
