@@ -23,7 +23,7 @@
 
 **执行动作**：
 1. 盘点当前仓库已有构建/测试命令与重复踩坑项（如 `clippy -D warnings`、`tsc -b`、ESLint/Stylelint、i18n 扫描、隐私/导出扫描）。
-2. 将「文字规则中可正则或 AST 检测的条目」抽成零依赖或轻量检查脚本（参考 Zeno：`web/scripts/check-i18n.mjs`、`scripts/verify_export.sh`）。
+2. 将「文字规则中可正则或 AST 检测的条目」抽成零依赖或轻量检查脚本（参考 Zeno：`web/scripts/check-i18n.mjs`、`scripts/check-guardrails.mjs`）。
 3. 将检查命令接入 CI 工作流（如 `.github/workflows/ci.yml`），确保 PR 合并前自动拦截。
 4. 删除规则文档中已被静态检查覆盖的重复段落，只保留命令入口。
 
@@ -92,7 +92,7 @@
 
 | 步骤 | Zeno 参考产物 | 移植到新仓时需替换的内容 | 验收动作 |
 |---|---|---|---|
-| 1. 静态门禁 | `web/scripts/check-i18n.mjs`、`scripts/verify_export.sh`、`.github/workflows/ci.yml` | 替换为新仓语言对应的 lint/typecheck/定制扫描脚本 | 本地跑通静态检查并接入 CI |
+| 1. 静态门禁 | `web/scripts/check-i18n.mjs`、`scripts/check-guardrails.mjs`、`.github/workflows/ci.yml` | 替换为新仓语言对应的 lint/typecheck/定制扫描脚本 | 本地跑通静态检查并接入 CI |
 | 2. 功能地图 | `docs/feature-map.md` | 替换为新仓真实用户路径、组件入口与核心 API | 逐条对照源码核验路径与锚点 |
 | 3. 运行时闭环 | `scripts/verify-runtime.mjs` | 替换启动命令、隔离环境变量、核心只读 API 与页面断言 | 实跑脚本并通过隔离与清理检查 |
 | 4. 工程 Skill | `.claude/skills/{verify-zeno,correct,no-prose}/SKILL.md` | 重命名 `verify-<project>` 并更新对应检查命令与文档路径 | 触发演练并检查无隐私/过期引用 |

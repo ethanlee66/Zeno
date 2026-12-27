@@ -702,7 +702,7 @@ mod tests {
         assert_eq!(code_dir_with(None, None, build), build);
         assert!(build_code_dir().join("backend/Cargo.toml").is_file());
         // With the default target dir this test binary lives under backend/target, so the walk finds this checkout
-        // (scripts/verify_export.sh builds with a separate CARGO_TARGET_DIR, where the walk cannot apply).
+        // (with a separate CARGO_TARGET_DIR the walk cannot apply).
         let me = env::current_exe().unwrap();
         if me.starts_with(build_code_dir()) { assert_eq!(code_dir_with(None, Some(me), build), build_code_dir()); }
     }

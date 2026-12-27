@@ -420,4 +420,4 @@ Zeno 以 `Command::new(command)` 直接调用（不经过 shell），并附加�
 | **Phase 1：抽象 `runners/` 边界** | 新增 `backend/src/runners/{mod,registry,worktree_mgr,managed_cli}.rs`；将 `proposals.rs`、`verify/*`、`task_models.rs`、`reclaim.rs`、`worktrees.rs`、`auto_mode.rs` 全部改为调用 `runners::*`，`ExecutionReceipt` 增加 `runner_id` / `worktree_path` | 现有全部 `cargo test`、`cargo clippy -D warnings` 通过 |
 | **Phase 2：公开版内置 Runners + 外部插件协议** | 实现 `codex.rs`、`opencode.rs`、`agy.rs`（严格官方参数与 `--settings` 沙箱）、`external.rs`（`zeno-runner-v1`）；补齐 Mock CLI 集成测试与协议契约测试 | 4 类 Runner 均通过 start / poll / followup / design_only / worktree / reclaim 自动化单测 |
 | **Phase 3：全栈去特定品牌化与控制台接入** | 后端 API / MCP / 配置键 / Prompt 模板及快照测试、前端组件 / i18n / Runner 设置面板、中英文 README 与文档全面切换中立命名 | `cargo test`、`cargo clippy`、`pnpm build`、`pnpm test` 全绿 |
-| **Phase 4：T3 Code 移出为外部插件** | T3 Code 接入改为独立程序 `zeno-runner-t3`，只走 `zeno-runner-v1` | `scripts/verify_export.sh` PASS |
+| **Phase 4：T3 Code 移出为外部插件** | T3 Code 接入改为独立程序 `zeno-runner-t3`，只走 `zeno-runner-v1` | `node scripts/check-guardrails.mjs` PASS |

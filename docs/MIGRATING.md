@@ -4,7 +4,7 @@
 
 The project was formerly called Jarvis and is now Zeno. The new name is the only published name; the old names are still accepted as compatibility inputs, so existing deployments don't need to change their configuration right away. Compatibility code lives in `backend/src/legacy.rs`, `desktop/src/main/legacy.ts`, `web/src/legacy.ts` and `desktop/scripts/build-backend.mjs`.
 
-> This file is the only document that names the former project; `scripts/verify_export.sh` enforces that.
+> This file is the only document that names the former project; `scripts/check-guardrails.mjs` enforces that.
 
 ## What changed
 

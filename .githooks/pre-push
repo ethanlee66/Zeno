@@ -1,0 +1,34 @@
+#!/bin/sh
+# Refuses to push commits that would publish personal data or secrets (scripts/check-leaks.mjs).
+# Enable once per clone: git config core.hooksPath .githooks
+# git config zeno.requireLeakPatterns true: refuse as well when your own patterns file is missing.
+# Whatever goes wrong here ends in a refused push, never in an unchecked one.
+hook_dir=$(cd "$(dirname "$0")" && pwd) || exit 1
+script="$hook_dir/../scripts/check-leaks.mjs"
+
+refuse() {
+  echo "pre-push: $1 Nothing was pushed." >&2
+  exit 1
+}
+
+works() {
+  [ -x "$1" ] && "$1" -e 'process.exit(parseInt(process.versions.node) >= 18 ? 0 : 1)' </dev/null >/dev/null 2>&1
+}
+
+# Apps started from the desktop often have no node on PATH.
+node=
+for candidate in "$(command -v node 2>/dev/null)" "$HOME"/.volta/bin/node "$HOME"/.nvm/versions/node/*/bin/node \
+  "$HOME"/.local/share/mise/shims/node "$HOME"/.asdf/shims/node /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do
+  if works "$candidate"; then node=$candidate; break; fi
+done
+[ -n "$node" ] || refuse "Node.js 18 or newer was not found, so the leak check cannot run."
+[ -f "$script" ] || refuse "scripts/check-leaks.mjs is missing."
+
+required=$(git config --type=bool --get zeno.requireLeakPatterns)
+case "$?:$required" in
+  0:true) set -- "$2" --require-patterns ;;
+  0:false | 1:) set -- "$2" ;;
+  *) refuse "zeno.requireLeakPatterns is not true or false." ;;
+esac
+
+"$node" "$script" --pre-push "$@" || refuse "The leak check did not pass."

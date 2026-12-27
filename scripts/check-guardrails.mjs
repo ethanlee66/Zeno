@@ -3,6 +3,7 @@
 // with strict-zero rules and ratchet ceilings. Zero external dependencies; POSIX & Windows safe.
 // Usage: node scripts/check-guardrails.mjs [--verbose]
 // Exits 1 if any strict-zero rule has violations or any ratchet ceiling is exceeded.
+import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +32,25 @@ const BACKEND_FOUNDATION = new Set([
 // Size of the largest group of top-level backend modules that all depend on each other. May only decrease.
 const BACKEND_CYCLE_RATCHET = 62;
 
-// Built dynamically so export/legacy scans do not flag this guardrail script itself.
+// The project's former name may appear only at explicit compatibility sites (docs/MIGRATING.md): in whole files that
+// exist to accept or migrate it …
+const LEGACY_NAME = "jar" + "vis";
+const LEGACY_NAME_ALLOW_FILES = new Set([
+  "backend/src/legacy.rs", "backend/tests/legacy_compat.rs", "desktop/src/main/legacy.ts",
+  "desktop/src/tests/legacy.test.ts",
+  "desktop/src/tests/dataroot.test.ts", // legacy root env var / desktop-config key fallbacks
+  "web/src/legacy.ts",
+  "desktop/scripts/build-backend.mjs", // opt-in legacy binary symlinks
+  "desktop/scripts/install-macos.mjs", // removes the pre-rename app bundle and migrates its userData config
+  "docs/MIGRATING.md",
+]);
+// … and as single tokens anywhere: the Electron appId / bundle id (changing it orphans macOS TCC grants and userData),
+// the persisted desktop-config key, and shell `${LEGACY_ENV:-...}` fallbacks in the launchd scripts.
+const LEGACY_NAME_ALLOW_TOKENS_RE = new RegExp(
+  `com\\.${LEGACY_NAME}\\.desktop|${LEGACY_NAME}Root|\\$\\{${LEGACY_NAME.toUpperCase()}_[A-Z_]+:-`, "g"
+);
+
+// Built dynamically so the legacy-name rule does not flag this guardrail script itself.
 const LEGACY_PREFIX_RE = new RegExp("\\b(?:" + "JAR" + "VIS|" + "jar" + "vis)_[A-Za-z0-9_]*", "g");
 const TEST_REAL_PATH_RULES = [
   { label: "~/ZenoData", re: /(?:~|\$HOME|\$\{HOME\})\/ZenoData\b/g },
@@ -946,11 +965,33 @@ function checkDesktopSensitiveLogs() {
 // ---------------------------------------------------------------------------
 // Execute all rules & report
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 8. Former project name anywhere in the repository (tracked and new files)
+// ---------------------------------------------------------------------------
+function checkLegacyName() {
+  const hits = [];
+  const files = execFileSync("git", ["ls-files", "-z", "-co", "--exclude-standard"], { cwd: root, encoding: "utf8", maxBuffer: Infinity });
+  for (const file of new Set(files.split("\0").filter(Boolean))) {
+    if (LEGACY_NAME_ALLOW_FILES.has(file)) continue;
+    const abs = join(root, file);
+    if (!existsSync(abs) || !statSync(abs).isFile()) continue;
+    const text = readNormalized(abs);
+    if (text.includes("\0") || !text.toLowerCase().includes(LEGACY_NAME)) continue;
+    text.split("\n").forEach((line, idx) => {
+      if (line.replace(LEGACY_NAME_ALLOW_TOKENS_RE, "").toLowerCase().includes(LEGACY_NAME)) {
+        hits.push({ file, line: idx + 1, snippet: line.trim() });
+      }
+    });
+  }
+  return hits;
+}
+
 const promptsHits = checkPromptsSync();
 const backend = checkBackend();
 const toastHits = checkStructuredToast();
 const desktopI18n = checkDesktopI18n();
 const desktopLogs = checkDesktopSensitiveLogs();
+const legacyNameHits = checkLegacyName();
 
 const STRICT_RULES = [
   {
@@ -1008,6 +1049,13 @@ const STRICT_RULES = [
     hits: desktopLogs.hits,
     max: 0,
     fix: "Do not pass token/cookie/password/secret variables to console.log/info/debug; redact values or log only non-sensitive metadata.",
+  },
+  {
+    id: "legacy-name",
+    title: "Former project name outside its compatibility sites",
+    hits: legacyNameHits,
+    max: 0,
+    fix: "Use the current name; compatibility code belongs in the files of LEGACY_NAME_ALLOW_FILES (scripts/check-guardrails.mjs), see docs/MIGRATING.md.",
   },
 ];
 

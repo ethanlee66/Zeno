@@ -27,7 +27,7 @@ config/memory.json
 # Catch-all for data-root config: only the *.example.* templates are versioned.
 config/*.json
 !config/*.example.json
-# scripts/export_public.sh 的个人泄漏扫描词表（含真实姓名，不能入库）
+# scripts/check-leaks.mjs 的个人泄漏扫描词表（含真实姓名，不能入库）
 config/leak_patterns.txt
 # 个人数据：待办与长期记忆（仅提交说明与模板）
 todos/*.md

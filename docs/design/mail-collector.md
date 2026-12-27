@@ -177,8 +177,8 @@ own domains), `attachments[{name, size}]`, `invites[{method, summary, start, end
 
 ## Privacy and isolation
 
-- Snapshots live under the domain's own `inbox_dir`, are 0600, gitignored (`inbox/*`), `export-ignore`d and
-  rejected by the leak scan in `scripts/export_public.sh`.
+- Snapshots live under the domain's own `inbox_dir`, are 0600, gitignored (`inbox/*`) and
+  rejected by `scripts/check-leaks.mjs` before a push.
 - Triage, prescreen, MCP `inbox`, evidence lookup and message context only read the requesting domain's mail
   directories; a `mail:` id from another domain resolves to `domain_mismatch`.
 

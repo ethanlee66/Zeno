@@ -37,7 +37,7 @@ v1 不做：iOS、网页远程访问、局域网明文直连、SSH、多台电�
 
 ## 3. 配置与存储
 
-`config/remote.json`（随附 `remote.example.json`；真实文件加入 `.gitignore` 与 `export-ignore`）：
+`config/remote.json`（随附 `remote.example.json`；真实文件由 `.gitignore` 忽略，`scripts/check-leaks.mjs` 拒绝推送）：
 
 ```json
 {

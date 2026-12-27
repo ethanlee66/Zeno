@@ -17,7 +17,7 @@ Core principle: **every line of prose in an agent instruction file consumes cont
 
    | Category | Action |
    |---|---|
-   | **Already enforced** (compiler, clippy, TS, `check-i18n.mjs`, `verify_export.sh`, tests) | Delete the prose or reduce to a 1-line command/script pointer. |
+   | **Already enforced** (compiler, clippy, TS, `check-i18n.mjs`, `check-guardrails.mjs`, tests) | Delete the prose or reduce to a 1-line command/script pointer. |
    | **Mechanizable now** (grep/AST script, type constraint, clippy rule, unit or runtime test) | Convert into a deterministic check (or open a focused follow-up), then delete the prose. |
    | **Stale or contradicted by code** | Verify against real source files and delete immediately. |
    | **Duplicated across files** | Keep one canonical source of truth; replace copies with a link. |
@@ -29,5 +29,5 @@ Core principle: **every line of prose in an agent instruction file consumes cont
 
 4. **Verify after trimming**
    - Confirm every referenced file path, command, and script name still exists.
-   - Run affected checks (`cargo test`, `pnpm --dir desktop run test`, `node scripts/verify-runtime.mjs`) and verify zero private leaks (`scripts/export_public.sh --worktree`).
+   - Run affected checks (`cargo test`, `pnpm --dir desktop run test`, `node scripts/verify-runtime.mjs`) and verify zero private leaks (`node scripts/check-leaks.mjs`, after committing).
    - Report before/after line counts, rules converted to checks, rules deleted, and rules intentionally kept.

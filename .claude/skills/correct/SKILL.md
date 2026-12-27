@@ -16,7 +16,7 @@ Always evaluate from Level 1 down to Level 4. Stop at the highest level that cle
    - Remove footgun APIs or duplicate code paths instead of warning people not to call them.
 
 2. **Types / Lint / CI (fail fast before merge)**
-   - Encode invariants in Rust types/enums, `cargo clippy -- -D warnings`, TypeScript strict types, or static checks (`web/scripts/check-i18n.mjs`, `scripts/verify_export.sh`, `.github/workflows/ci.yml`).
+   - Encode invariants in Rust types/enums, `cargo clippy -- -D warnings`, TypeScript strict types, or static checks (`web/scripts/check-i18n.mjs`, `scripts/check-guardrails.mjs`, `.github/workflows/ci.yml`).
    - Prefer narrow, zero-false-positive static checks over vague lint ignores.
 
 3. **Tests (lock in regression behavior)**

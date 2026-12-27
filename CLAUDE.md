@@ -16,16 +16,17 @@ For working **on Zeno's codebase** (runtime agent manuals live in `templates/roo
 
 | Rule | Automated Gate |
 |---|---|
-| Prompt `zh-CN`/`en` file & `{placeholder}` sync, backend legacy prefix isolation (`backend/src/legacy.rs` only), backend non-test file cap (1200 lines + ratchets), backend foundation modules using nothing above them + module-cycle ratchet, backend test temp-root isolation, web structured `ToastOptions` tone guard, desktop `i18n.ts` parity & sensitive `console.*` log guard | `node scripts/check-guardrails.mjs` |
+| Prompt `zh-CN`/`en` file & `{placeholder}` sync, backend legacy prefix isolation (`backend/src/legacy.rs` only), backend non-test file cap (1200 lines + ratchets), backend foundation modules using nothing above them + module-cycle ratchet, backend test temp-root isolation, web structured `ToastOptions` tone guard, desktop `i18n.ts` parity & sensitive `console.*` log guard, former project name only at its compatibility sites | `node scripts/check-guardrails.mjs` |
 | Web UI design tokens, Radix controls, Tailwind v4 `ring-inset`, `slate-*`/`rounded-2xl`/`useEffect`/timer ratchets | `pnpm --dir web check:ui` |
 | No hardcoded CJK strings outside `web/src/i18n` | `node web/scripts/check-i18n.mjs --max 0` |
 | Rust lint & compiler warnings | `cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings` |
-| Personal-data denylist, leak scan & removed-code guards | `scripts/verify_export.sh` / `scripts/export_public.sh` |
+| No personal data, secrets, private addresses or removed private code in any commit (message, author, paths, content), also when a later commit removes it | `node scripts/check-leaks.mjs` (unpushed commits; `--tree`: all files), run by `.githooks/pre-push` |
 
 ## Build & Test
 
 ```bash
 node scripts/check-guardrails.mjs
+node scripts/check-leaks.mjs                                     # after committing; its tests: node --test scripts/check-leaks.test.mjs
 cargo test --manifest-path backend/Cargo.toml
 cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings
 pnpm --dir web check:ui && node web/scripts/check-i18n.mjs --max 0 && pnpm --dir web test && pnpm --dir web build
@@ -39,4 +40,5 @@ pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker test
 - **Domain isolation & HITL**: strictly isolate `strict` domains and require human approval for every external write (see `templates/root/`).
 - **Secrets hygiene**: never print, log, or persist raw tokens, cookies, or key material anywhere (backend/desktop/config); configs store only Keychain service or env var names.
 - **Output contracts**: never translate JSON field names, `due:`/`snooze:`/`status:` tokens, `[NEW]`, P0–P3, or source-id formats; keep both `zh-CN` and `en` todo headings parseable.
+- **Developed in public**: a pushed commit is public at once and for good, including its message, author and everything a later commit removes. Never push with `--no-verify`; write commit messages, code and docs without names, paths, accounts or details of real deployments.
 - **Repo hygiene**: keep real data files out of git (ship templates as `*.example.*` or under `templates/`); use Conventional Commits (`feat:`, `fix:`, `docs:` …) and note user-visible changes in `CHANGELOG.md`.

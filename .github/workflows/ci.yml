@@ -18,6 +18,35 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # The commits are public by now; the hook in .githooks checks them before. This is for clones that do not use it.
+  leaks:
+    name: leaks
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Pushed commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          DEFAULT_BRANCH: origin/${{ github.event.repository.default_branch }}
+        run: |
+          # A new branch has no base: compare it with the default branch. After a force push the old base may need fetching.
+          if [[ "$BASE" =~ ^0+$ ]]; then BASE="$DEFAULT_BRANCH"; fi
+          git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --quiet origin "$BASE"
+          node scripts/check-leaks.mjs "$BASE..$HEAD"
+      - name: All files
+        if: always()
+        run: node scripts/check-leaks.mjs --tree
+      - name: Tests of the check and its hook
+        if: always()
+        run: node --test scripts/check-leaks.test.mjs
+
   backend:
     name: backend (${{ matrix.os }})
     timeout-minutes: 20

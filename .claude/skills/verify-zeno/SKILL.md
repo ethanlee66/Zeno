@@ -47,8 +47,9 @@ Core rule: **do not claim a change works until real checks and an isolated runti
      ```
      Use `--browser` to require zero `console.error` / `pageerror` / 5xx checks, and add `--keep-screenshots` only when you need to inspect the rendered PNGs (delete the printed temp screenshot directory after inspection).
 
-4. **Check open-source export & privacy hygiene** (when adding docs, scripts, templates, or public assets)
-   - Confirm zero personal paths, credentials, or legacy project names appear in modified files.
+4. **Check privacy hygiene** (every commit becomes public when pushed)
+   - `node scripts/check-guardrails.mjs`, and after committing `node scripts/check-leaks.mjs`.
+   - Look at new images, archives and commit messages yourself: names and screenshots of real data are not found reliably.
 
 ## Deliverable Format
 

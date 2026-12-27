@@ -23,6 +23,8 @@ Use synthetic data only. Never commit anything from `inbox/`, `todos/*.md`, `mem
 ## Checks before opening a PR
 
 ```bash
+node scripts/check-guardrails.mjs
+node scripts/check-leaks.mjs      # see "Pushing safely"
 cargo fmt --manifest-path backend/Cargo.toml --check
 cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings
 cargo test --locked --manifest-path backend/Cargo.toml
@@ -43,15 +45,32 @@ cargo test --locked --manifest-path backend/Cargo.toml
 
 ## Never commit data files
 
-Your own config, todos, inbox snapshots, memory, `state/`, `CLAUDE.local.md` and any databases belong in your data folder (default `~/ZenoData`, see [docs/configuration.md](docs/configuration.md)), never in the repository. `.gitignore` covers the usual paths, and the export scripts refuse to publish them; if `git status` ever shows such a file, move it to your data folder instead of committing it. Example and starter files (`*.example.*`, `todos/README.md`) are the only versioned config.
+Your own config, todos, inbox snapshots, memory, `state/`, `CLAUDE.local.md` and any databases belong in your data folder (default `~/ZenoData`, see [docs/configuration.md](docs/configuration.md)), never in the repository. `.gitignore` covers the usual paths, and the [push check](#pushing-safely) refuses them; if `git status` ever shows such a file, move it to your data folder instead of committing it. Example and starter files (`*.example.*`, `todos/README.md`) are the only versioned config.
 
-## For maintainers: export and releases
+## Pushing safely
 
-Releases are published from a clean export of the repository. `export-ignore` in `.gitattributes` lists what stays out of it.
+Zeno is developed in the open. Every commit you push is public at once and for good: its message, your name and address, and everything it adds, even if a later commit removes it again. Let git check your commits before they leave your machine, once per clone:
 
-- `bash scripts/verify_export.sh [--quick] [--release] [--fresh] [--local|--remote]` exports the current working tree (including uncommitted changes) to a temporary directory, runs the path denylist, leak scan and legacy-name guard, then builds, tests, lints and builds the console in a verification cache (`~/.cache/zeno-export-verify/public`, reset with `--fresh`). If an `rcargo` remote wrapper is installed and reachable, Rust builds automatically offload to it (zero local `target/` storage; force local with `--local`). Pass `--quick` to skip `cargo test` execution while keeping all privacy/leak/legacy guards and compile/clippy/web checks; pass `--release` to also run `cargo build --release`.
-- `bash scripts/export_public.sh [--require-patterns] [--no-git] <empty dir>` produces a copy via `git archive HEAD` with fresh history and fails on personal-data paths or leak hits. Your own leak patterns come from `--patterns <file>`, `$ZENO_ROOT/config/leak_patterns.txt` or `config/leak_patterns.txt`.
-- **Releases go through `bash scripts/sync_public.sh <clone dir> [--quick] [--release] [--fresh] [--local|--remote]`**: it exports `HEAD` with `--require-patterns`, verifies the export, mirrors it into a local clone of the target repository (`rsync --delete`, the clone's `.git` untouched) and commits `Sync from private <sha>`. It never pushes — review the commit, then push yourself.
+```bash
+git config core.hooksPath .githooks
+git config user.email "<id>+<login>@users.noreply.github.com"   # your address from github.com/settings/emails
+```
+
+If you also work on branches or worktrees older than the hook, use the absolute path of `.githooks` in a checkout that has it: git silently skips a hook it cannot find.
+
+The hook runs `scripts/check-leaks.mjs` on the commits and tags about to be pushed and refuses the push on a hit. CI repeats the check, but by then the commits are public. To run it yourself after committing:
+
+```bash
+node scripts/check-leaks.mjs                     # commits that are not on origin yet
+node scripts/check-leaks.mjs origin/main..HEAD   # any range
+node scripts/check-leaks.mjs --tree              # all files of HEAD
+```
+
+It looks for home directories, private keys, data files and databases, links to absolute paths, and addresses other than GitHub's noreply ones. It does not know your name, your company or your tokens. Put those in `config/leak_patterns.txt` in your data folder, one POSIX extended regular expression per line; the file stays on your machine. A line `allow-email: <address>` accepts an address you want to be public. `git config zeno.requireLeakPatterns true` makes the hook refuse to push without the file.
+
+- **After a hit**, change the commit that has it (`git commit --amend`, `git rebase -i`); another commit on top does not help. The output names the commit, file and line, and hides the text.
+- **For an intended hit**, use a placeholder (`/Users/you/`, `someone@example.com`). If the text has to stay, add it to `EXCEPTIONS` in `scripts/check-leaks.mjs`, where it is reviewed with your change.
+- **If something did get out**, treat it as known: revoke the token or key first, then tell the maintainers ([SECURITY.md](SECURITY.md)).
 
 ## Reporting bugs and proposing features
 
