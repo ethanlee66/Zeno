@@ -5,7 +5,8 @@ import type {
   ConfigSaveResult, ConfigVersions, ConnectionPayload, MergeRequest, MergeResponse, DomainConfig, DomainId, DomainRepo, RepoPayload, DomainScope, DomainsResponse,
   Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, OverviewStatus, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnRow, ChildView, DispatchView,
-  RemoteConfig, RemotePairingResponse, RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse,
+  RemoteCheckResponse, RemoteConfig, RemotePairingResponse, RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse,
+  RemoteTailscaleServeResponse,
   ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
   HtmlViewPage, HtmlViewQuery, TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatChatsResponse, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
   WechatRoutingSuggestRequest, WechatRoutingSuggestResponse,
@@ -681,3 +682,5 @@ export const createRemotePairing = (scopes: RemoteScope[]) => post<RemotePairing
 export const cancelRemotePairing = () => post<OkErr>("/api/remote/pairing/cancel", {}, "remoteAccess");
 export const revokeRemoteDevice = (id: string) => post<OkErr>("/api/remote/devices/revoke", { id }, "remoteAccess");
 export const fetchRemoteTailscale = (signal?: AbortSignal) => get<RemoteTailscaleResponse>("/api/remote/tailscale", undefined, "remoteAccess", signal);
+export const enableRemoteTailscaleServe = () => post<RemoteTailscaleServeResponse>("/api/remote/tailscale/serve", {}, "remoteAccess");
+export const checkRemoteConnectivity = (signal?: AbortSignal) => post<RemoteCheckResponse>("/api/remote/check", {}, "remoteAccess", signal);

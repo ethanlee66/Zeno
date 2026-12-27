@@ -94,7 +94,19 @@ export interface BackEvent {
 
 /** `code` of a rejected `pair`, `request`, `upload` or one of the file functions. */
 export type LinkErrorCode =
-  "bad_code" | "pairing_invalid" | "rate_limited" | "unreachable" | "timeout" | "not_paired" | "failed";
+  | "bad_code"
+  | "pairing_invalid"
+  | "rate_limited"
+  | "dns_failed"
+  | "tls_error"
+  | "forbidden_host"
+  | "forbidden_public"
+  | "forbidden"
+  | "remote_off"
+  | "unreachable"
+  | "timeout"
+  | "not_paired"
+  | "failed";
 
 interface NativeLink {
   pair(uri: string, deviceName: string): Promise<LinkState>;

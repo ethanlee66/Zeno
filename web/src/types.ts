@@ -288,7 +288,7 @@ export type MergeResponse =
 export interface ZenoDesktopInfo {
   version: string; platform: string; isPackaged: boolean; isFullScreen?: boolean; shortcut: string;
   launchAtLogin: boolean; closeToTray: boolean; releaseWindowOnHide: boolean; autoCheckUpdates?: boolean;
-  codeDir: string; zenoRoot: string; port: number;
+  codeDir: string; zenoRoot: string; port: number; releaseRepo?: string | null;
 }
 export interface ZenoDesktopSettingsPatch {
   launchAtLogin?: boolean; closeToTray?: boolean; releaseWindowOnHide?: boolean;
@@ -335,8 +335,8 @@ export interface ZenoDesktopBridge {
 
 // Ask Zeno Chat, Schedules, Task Session Proposals & Settings Panels
 export type {
-  QuietHoursConfig, ReminderMinLevel, RemoteConfig, RemoteDevice, RemotePairingResponse, RemoteScope, RemoteStatusResponse,
-  RemoteTailscaleResponse, RuntimeSettingsConfig, RuntimeSettingsResponse,
+  QuietHoursConfig, ReminderMinLevel, RemoteCheckCode, RemoteCheckResponse, RemoteConfig, RemoteDevice, RemotePairingResponse,
+  RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse, RemoteTailscaleServeResponse, RuntimeSettingsConfig, RuntimeSettingsResponse,
   SchedulesConfig, SettingsExportResponse, SettingsInfoResponse,
   ZenoUpdateDisabledReason, ZenoUpdateState, ZenoUpdateStatus,
 } from "./settingsTypes";

@@ -1,5 +1,12 @@
 package dev.zeno.link
 
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -64,6 +71,35 @@ class LinkHttpTest {
 
   @Test fun `a token fits a header`() {
     assertTrue(LinkHttp.isToken("zrt_" + "0a".repeat(32)))
-    for (bad in listOf("", "zrt_", "abc", "zrt_" + "0a".repeat(32) + "\n", "zrt_" + "0 ".repeat(32))) assertFalse(LinkHttp.isToken(bad))
+    for (bad in listOf("", "zrt_", "abc", "zrt_" + "0a".repeat(32) + "\n", "zrt_" + "0 ".repeat(32))) assertFalse(bad, LinkHttp.isToken(bad))
+  }
+
+  @Test fun `transport failures distinguish dns, tls, timeout and unreachable without leaking exception text`() {
+    assertEquals(LinkError.DNS_FAILED, LinkHttp.classifyFailure(UnknownHostException("secret-host.ts.net")))
+    assertEquals(LinkError.TLS_ERROR, LinkHttp.classifyFailure(SSLHandshakeException("cert mismatch")))
+    assertEquals(LinkError.TLS_ERROR, LinkHttp.classifyFailure(SSLPeerUnverifiedException("peer unverified")))
+    assertEquals(LinkError.TLS_ERROR, LinkHttp.classifyFailure(IOException("wrap", CertPathValidatorException("expired"))))
+    assertEquals(LinkError.TIMEOUT, LinkHttp.classifyFailure(SocketTimeoutException("read timed out")))
+    assertEquals(LinkError.UNREACHABLE, LinkHttp.classifyFailure(ConnectException("refused")))
+    assertEquals(LinkError.FAILED, LinkHttp.classifyFailure(LocalFileException()))
+    for (err in LinkError.entries) {
+      assertFalse(err.text.contains("secret-host"))
+      assertFalse(err.text.contains("zrt_"))
+    }
+  }
+
+  @Test fun `pairing replies distinguish expired, host, funnel, remote off, rate limit and gateway errors`() {
+    val okBody = """{"ok":true,"token":"zrt_${"0a".repeat(32)}","device":{"id":"dev_1","name":"Phone","scopes":["read"]}}"""
+    assertNull(Link.classifyPairReply(Reply(200, okBody)))
+    assertEquals(LinkError.FAILED, Link.classifyPairReply(Reply(200, """{"ok":true,"token":"bad","device":{}}""")))
+    assertEquals(LinkError.PAIRING_INVALID, Link.classifyPairReply(Reply(401, """{"ok":false,"code":"pairing_invalid"}""")))
+    assertEquals(LinkError.FORBIDDEN_HOST, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden_host","error":"forbidden host"}""")))
+    assertEquals(LinkError.FORBIDDEN_PUBLIC, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden_public","error":"public entry points are not accepted"}""")))
+    assertEquals(LinkError.FORBIDDEN_HOST, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden","error":"forbidden host"}""")))
+    assertEquals(LinkError.FORBIDDEN_PUBLIC, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden","error":"public entry points are not accepted"}""")))
+    assertEquals(LinkError.FORBIDDEN, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden","error":"other"}""")))
+    assertEquals(LinkError.REMOTE_OFF, Link.classifyPairReply(Reply(404, """{"ok":false,"code":"not_found"}""")))
+    assertEquals(LinkError.RATE_LIMITED, Link.classifyPairReply(Reply(429, """{"ok":false,"code":"rate_limited"}""")))
+    for (st in listOf(502, 503, 504)) assertEquals(LinkError.UNREACHABLE, Link.classifyPairReply(Reply(st, "Bad Gateway")))
   }
 }

@@ -233,6 +233,8 @@ impl Api {
             "/api/hooks" => crate::hooks::save_config_api(&self.root, body),
             "/api/hooks/secret" => crate::hooks::save_secret_api(&self.root, body),
             "/api/remote/config" => crate::remote::save_config_api(&self.root, body),
+            "/api/remote/check" => crate::remote::check::check_api(&self.root),
+            "/api/remote/tailscale/serve" => crate::remote::tailscale::enable_serve_api(&self.root),
             "/api/remote/pairing" => crate::remote::create_pairing_api(&self.root, body),
             "/api/remote/pairing/cancel" => crate::remote::cancel_pairing_api(&self.root),
             "/api/remote/devices/revoke" => crate::remote::revoke_device_api(&self.root, body),

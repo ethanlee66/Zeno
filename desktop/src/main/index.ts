@@ -119,6 +119,7 @@ const getDesktopInfo = () => ({
   codeDir: workspace?.codeDir || "",
   zenoRoot: workspace?.zenoRoot || "",
   port: desktopConfig.port,
+  releaseRepo: (process.env.ZENO_UPDATE_REPO?.trim() || readAppPackageMeta().zenoUpdateRepo || "").trim() || null,
 });
 
 function updateDesktopSettings(patch: DesktopSettingsPatch) {

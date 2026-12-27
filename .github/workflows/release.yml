@@ -125,6 +125,7 @@ jobs:
         shell: bash
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
+          ZENO_RELEASE_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           BINS=(

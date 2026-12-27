@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- **Remote access pairing flow (Tailscale)**: **Settings → Remote access** now offers an explicit one-click button to save the address, turn on remote access and configure `tailscale serve --bg` (with a clickable Tailscale admin link if Serve/HTTPS isn't enabled yet, while keeping the manual command), verifies end-to-end HTTPS reachability before allowing a QR code, opens the pairing dialog directly to a default-scope QR code with permissions folded underneath, shows Android APK install guidance when no phone is paired, and gives specific pairing errors on Android (DNS/Tailscale, TLS certificate, Host/Funnel rejection, remote access off, timeout, expired code).
 - **An app you built yourself is never replaced by a release**: `desktop/scripts/install-macos.mjs` marks what it builds, and Settings then tells you to update it by building it again.
 - **Sources that are due sync side by side**: triage waits for the slowest connection instead of for all of them in turn.
 - **The WeChat privacy rules are now in `config/wechat_policy.json`**: Zeno moves them there once at the first start, with a backup in `state/backups/`. If your old file cannot be read, nothing is changed and WeChat is not collected until you repair it, so your blacklist is never replaced by the defaults ([details](docs/MIGRATING.md#wechat-privacy-rules-in-configwechat_policyjson)).

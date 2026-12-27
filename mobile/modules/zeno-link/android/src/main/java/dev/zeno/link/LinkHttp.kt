@@ -6,7 +6,10 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +43,12 @@ internal enum class LinkError(val code: String, val text: String) {
   BAD_CODE("bad_code", "Not a Zeno pairing code"),
   PAIRING_INVALID("pairing_invalid", "The pairing code has expired or was used"),
   RATE_LIMITED("rate_limited", "Too many attempts"),
+  DNS_FAILED("dns_failed", "The computer address could not be resolved"),
+  TLS_ERROR("tls_error", "Secure certificate verification failed"),
+  FORBIDDEN_HOST("forbidden_host", "The computer rejected this address"),
+  FORBIDDEN_PUBLIC("forbidden_public", "Public entry points are not accepted"),
+  FORBIDDEN("forbidden", "The computer rejected the request"),
+  REMOTE_OFF("remote_off", "Remote access is not enabled on the computer"),
   UNREACHABLE("unreachable", "The computer cannot be reached"),
   TIMEOUT("timeout", "The computer did not answer in time"),
   NOT_PAIRED("not_paired", "This phone is not paired"),
@@ -160,11 +169,7 @@ internal class LinkHttp {
       waiting.invokeOnCancellation { call.cancel() }
       call.enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) =
-          waiting.resumeWithException(LinkException(when (e) {
-            is LocalFileException -> LinkError.FAILED
-            is InterruptedIOException -> LinkError.TIMEOUT
-            else -> LinkError.UNREACHABLE
-          }))
+          waiting.resumeWithException(LinkException(classifyFailure(e)))
 
         override fun onResponse(call: Call, response: Response) {
           val reply = try {
@@ -277,6 +282,18 @@ internal class LinkHttp {
     /** Checked before use: OkHttp quotes a header value it cannot send in its exception. */
     fun isToken(text: String) = TOKEN.matches(text)
     fun isSendId(text: String) = SEND_ID.matches(text)
+
+    /** Maps a transport exception to a fixed, secret-free error code. */
+    fun classifyFailure(e: Throwable): LinkError {
+      val chain = generateSequence(e) { it.cause }.toList()
+      return when {
+        chain.any { it is LocalFileException } -> LinkError.FAILED
+        chain.any { it is UnknownHostException } -> LinkError.DNS_FAILED
+        chain.any { it is SSLException || it is CertPathValidatorException } -> LinkError.TLS_ERROR
+        chain.any { it is InterruptedIOException } -> LinkError.TIMEOUT
+        else -> LinkError.UNREACHABLE
+      }
+    }
 
     /** Null unless `path` stays on the computer and below `/api/`. Pairing answers with a token, so JS cannot call it. */
     fun apiUrl(origin: String, path: String): HttpUrl? {

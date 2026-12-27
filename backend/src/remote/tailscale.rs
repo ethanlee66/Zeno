@@ -1,11 +1,13 @@
-//! Whether Tailscale on this computer is ready to carry remote access. Only two read-only commands are ever run, and
-//! their output holds account data (emails, peers, login URLs): nothing but the fields built here leaves this file.
+//! Whether Tailscale on this computer is ready to carry remote access, plus explicit one-click `serve --bg`.
+//! CLI output holds account data (emails, peers, login URLs): nothing but the whitelisted fields built here leaves this file.
 use super::config;
-use crate::{http::Http, platform, runtime, util::{Result, s}};
+use crate::{http::Http, i18n, platform, runtime, util::{Result, s}};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::{Path, PathBuf}};
+use std::{collections::BTreeMap, net::{IpAddr, Ipv4Addr, Ipv6Addr}, path::{Path, PathBuf}};
 
 const TIMEOUT_SECONDS: f64 = 5.0;
+const SERVE_TIMEOUT_SECONDS: f64 = 15.0;
+const SERVE_ACTION_PREFIXES: [&str; 3] = ["/f/serve", "/f/https", "/admin/dns"];
 /// Where the desktop app keeps its CLI when it is not on PATH.
 const APP_CLI: Option<&str> = if cfg!(target_os = "macos") { Some("/Applications/Tailscale.app/Contents/MacOS/Tailscale") }
     else if cfg!(windows) { Some(r"C:\Program Files\Tailscale\tailscale.exe") } else { None };
@@ -19,13 +21,17 @@ fn find_clis(dirs: &[PathBuf], app: Option<&Path>) -> Vec<Cli> {
     on_path.into_iter().chain(in_app).collect()
 }
 
-/// The parsed stdout of a read-only command; `None` when it failed, timed out or printed something else.
-fn query(root: &Path, cli: &Cli, args: &[&str]) -> Option<Value> {
+fn run_cli(root: &Path, cli: &Cli, args: &[&str], timeout_secs: f64) -> runtime::Output {
     let mut argv = vec![cli.program.to_string_lossy().into_owned()];
     argv.extend(runtime::strings(args));
     // Without this the macOS app binary may open its window instead of acting as the CLI.
     let env = BTreeMap::from([("TAILSCALE_BE_CLI".to_string(), "1".to_string())]);
-    let out = runtime::run_with_env(root, &argv, TIMEOUT_SECONDS, None, None, &env, &[]);
+    runtime::run_with_env(root, &argv, timeout_secs, None, None, &env, &[])
+}
+
+/// The parsed stdout of a read-only command; `None` when it failed, timed out or printed something else.
+fn query(root: &Path, cli: &Cli, args: &[&str]) -> Option<Value> {
+    let out = run_cli(root, cli, args, TIMEOUT_SECONDS);
     if out.code != 0 { return None; }
     serde_json::from_str(&out.stdout).ok()
 }
@@ -37,6 +43,38 @@ fn parse_status(v: &Value) -> (&'static str, Option<String>) {
     (state, (!host.is_empty()).then_some(host))
 }
 
+/// Tailscale CGNAT (`100.64.0.0/10`) or Tailscale ULA (`fd7a:115c:a1e0::/48`) only.
+pub(super) fn is_tailscale_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            a == 100 && (64..=127).contains(&b)
+        }
+        IpAddr::V6(v6) => {
+            let [s0, s1, s2, ..] = v6.segments();
+            s0 == 0xfd7a && s1 == 0x115c && s2 == 0xa1e0
+        }
+    }
+}
+
+/// Extracts validated Tailnet IPs of `Self` from `status --json`, IPv4 first. Never exposed outside `remote`.
+fn parse_self_ips(v: &Value) -> Vec<IpAddr> {
+    let mut v4: Vec<IpAddr> = vec![];
+    let mut v6: Vec<IpAddr> = vec![];
+    for item in v["Self"]["TailscaleIPs"].as_array().into_iter().flatten() {
+        let Ok(ip) = s(item).trim().parse::<IpAddr>() else { continue };
+        if !is_tailscale_ip(ip) { continue; }
+        match ip {
+            IpAddr::V4(a) if !v4.contains(&IpAddr::V4(a)) => v4.push(IpAddr::V4(a)),
+            IpAddr::V6(a) if !v6.contains(&IpAddr::V6(a)) => v6.push(IpAddr::V6(a)),
+            _ => {}
+        }
+    }
+    let _ = (Ipv4Addr::UNSPECIFIED, Ipv6Addr::UNSPECIFIED);
+    v4.extend(v6);
+    v4
+}
+
 /// `serve status --json` → (`https://<host>/` reaches the remote port, it is also open to the public internet).
 fn parse_serve(v: &Value, host: &str, port: u16) -> (bool, bool) {
     let site = format!("{host}:443");
@@ -45,6 +83,48 @@ fn parse_serve(v: &Value, host: &str, port: u16) -> (bool, bool) {
     // `serve` / `funnel` without `--bg` keep their settings per session under `Foreground`.
     let configs = || std::iter::once(v).chain(v["Foreground"].as_object().into_iter().flat_map(|m| m.values()));
     (configs().any(serves), configs().any(|c| c["AllowFunnel"][&site] == true))
+}
+
+/// Extracts an activation URL from `tailscale serve` output, restricted strictly to Tailscale Serve/HTTPS admin paths.
+fn extract_serve_action_url(output: &str) -> Option<String> {
+    for raw in output.split_whitespace() {
+        let candidate = raw.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '\'' | '"' | ',' | '.' | ';' | ':'));
+        if candidate.len() > 512 || !candidate.starts_with("https://login.tailscale.com/") || candidate.chars().any(char::is_control) {
+            continue;
+        }
+        let Ok(url) = reqwest::Url::parse(candidate) else { continue };
+        if url.scheme() != "https" || url.host_str() != Some("login.tailscale.com") || !url.username().is_empty() || url.password().is_some() {
+            continue;
+        }
+        if SERVE_ACTION_PREFIXES.iter().any(|p| url.path().starts_with(p)) {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
+/// Classifies `tailscale serve --bg` failure without ever returning raw CLI stdout/stderr.
+fn classify_serve_failure(out: &runtime::Output) -> (&'static str, Option<String>) {
+    let combined = format!("{}\n{}", out.stdout, out.stderr);
+    let lower = combined.to_ascii_lowercase();
+    let action_url = extract_serve_action_url(&combined);
+    if action_url.is_some()
+        || ["serve is not enabled", "https is not enabled", "enable https", "enable serve", "magicdns"]
+            .iter()
+            .any(|k| lower.contains(k))
+    {
+        return ("tailscale_serve_disabled", action_url);
+    }
+    if out.code == 124 {
+        return ("tailscale_timeout", None);
+    }
+    if ["access denied", "permission denied", "--operator", "must be root", "requires root"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return ("tailscale_permission_denied", None);
+    }
+    ("tailscale_serve_failed", None)
 }
 
 /// What the owner pastes into a terminal (PowerShell on Windows, which needs `&` before a quoted program).
@@ -82,9 +162,58 @@ fn probe(root: &Path, clis: &[Cli]) -> Value {
     out
 }
 
+/// Internal helper for precheck: local Tailnet IPs + whether Tailscale Serve already targets the configured port.
+/// Only returns IPs when `host` matches this computer's own `Self.DNSName`.
+pub(super) fn self_network_info(root: &Path, host: &str, port: u16) -> (Vec<IpAddr>, bool) {
+    let target = host.trim().to_ascii_lowercase();
+    let target = target.strip_suffix(":443").unwrap_or(&target).trim_end_matches('.');
+    let clis = find_clis(&runtime::cli_search_paths(root), APP_CLI.map(Path::new));
+    for cli in &clis {
+        let Some(v) = query(root, cli, &["status", "--json"]) else { continue };
+        let (state, dns) = parse_status(&v);
+        if state != "running" { continue; }
+        let serving = dns.as_deref().is_some_and(|h| query(root, cli, &["serve", "status", "--json"]).is_some_and(|sv| parse_serve(&sv, h, port).0));
+        let ips = if dns.as_deref() == Some(target) { parse_self_ips(&v) } else { vec![] };
+        return (ips, serving);
+    }
+    (vec![], false)
+}
+
+fn enable_serve_with_clis(root: &Path, clis: &[Cli]) -> Result<Http> {
+    let port = config::read_raw(root).unwrap_or_default().port;
+    if port < 1024 {
+        return Ok(crate::http::error_tr(root, 400, "remote_port_invalid", &[("value", &port.to_string())]));
+    }
+    let Some((cli, state, _host)) = best(root, clis) else {
+        let ts = probe(root, clis);
+        return Ok((200, json!({"ok": false, "code": "tailscale_not_installed", "error": i18n::t(root, "err.tailscale_not_installed", &[]), "tailscale": ts})));
+    };
+    if state != "running" {
+        let code = if state == "needs_login" { "tailscale_needs_login" } else { "tailscale_stopped" };
+        let ts = probe(root, clis);
+        return Ok((200, json!({"ok": false, "code": code, "error": i18n::t(root, &format!("err.{code}"), &[]), "tailscale": ts})));
+    }
+    let port_arg = port.to_string();
+    // Hardcoded private-network `serve --bg <port>` only: never accepts user args and never enables Funnel.
+    let out = run_cli(root, cli, &["serve", "--bg", &port_arg], SERVE_TIMEOUT_SECONDS);
+    let fresh = probe(root, clis);
+    if out.code == 0 && fresh["serving"] == true {
+        return Ok((200, json!({"ok": true, "tailscale": fresh})));
+    }
+    let (code, action_url) = classify_serve_failure(&out);
+    let mut body = json!({"ok": false, "code": code, "error": i18n::t(root, &format!("err.{code}"), &[]), "tailscale": fresh});
+    if let Some(url) = action_url { body["action_url"] = json!(url); }
+    Ok((200, body))
+}
+
 /// `GET /api/remote/tailscale`, console port only.
 pub fn status_api(root: &Path) -> Result<Http> {
     Ok((200, probe(root, &find_clis(&runtime::cli_search_paths(root), APP_CLI.map(Path::new)))))
+}
+
+/// `POST /api/remote/tailscale/serve`, console port only, triggered only by an explicit user click.
+pub fn enable_serve_api(root: &Path) -> Result<Http> {
+    enable_serve_with_clis(root, &find_clis(&runtime::cli_search_paths(root), APP_CLI.map(Path::new)))
 }
 
 #[cfg(test)]
@@ -195,5 +324,67 @@ mod tests {
             set(&app_cli, in_app.0, in_app.1);
             assert_eq!(ask(), (want.0.into(), want.1.into(), want.2.into()));
         }
+    }
+
+    #[test]
+    fn action_url_extraction_only_allows_tailscale_serve_and_https_paths() {
+        assert_eq!(
+            extract_serve_action_url("Serve is not enabled on your tailnet.\nTo enable, visit:\n  https://login.tailscale.com/f/serve?node=n123456.\n"),
+            Some("https://login.tailscale.com/f/serve?node=n123456".into()),
+        );
+        assert_eq!(
+            extract_serve_action_url("Enable HTTPS at https://login.tailscale.com/admin/dns)"),
+            Some("https://login.tailscale.com/admin/dns".into()),
+        );
+        for rejected in [
+            "AuthURL: https://login.tailscale.com/a/secret-login-token",
+            "https://evil.example/f/serve?node=1",
+            "http://login.tailscale.com/f/serve?node=1",
+            "https://user@login.tailscale.com/f/serve?node=1",
+            "https://login.tailscale.com/admin/machines",
+        ] {
+            assert_eq!(extract_serve_action_url(rejected), None, "{rejected}");
+        }
+    }
+
+    #[test]
+    fn self_ip_filter_only_accepts_tailscale_ranges() {
+        let ips = parse_self_ips(&json!({"Self": {"TailscaleIPs": ["127.0.0.1", "8.8.8.8", "100.63.0.1", "100.64.0.1", "100.127.255.254", "100.128.0.1", "fd7a:115c:a1e0::42", "fe80::1"]}}));
+        let strs: Vec<String> = ips.into_iter().map(|ip| ip.to_string()).collect();
+        assert_eq!(strs, vec!["100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::42"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enable_serve_runs_fixed_bg_command_extracts_auth_url_and_hides_account_data() {
+        let root = util::test_root();
+        let (r, bin, log, marker) = (root.path(), root.path().join("bin"), root.path().join("serve.log"), root.path().join("served"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("tailscale");
+        // 1. Not installed.
+        let (st, v) = enable_serve_with_clis(r, &[]).unwrap();
+        assert_eq!((st, &v["ok"], &v["code"]), (200, &json!(false), &json!("tailscale_not_installed")));
+        // 2. Serve disabled in tailnet: extracts whitelisted URL, drops account MARKER.
+        std::fs::write(&script, format!(
+            "#!/bin/sh\necho \"$TAILSCALE_BE_CLI $*\" >> '{}'\ncase \"$1\" in\n  status) echo '{{\"BackendState\":\"Running\",\"AuthURL\":\"MARKER\",\"Self\":{{\"DNSName\":\"pc.tailnet.ts.net.\"}}}}' ;;\n  serve) if [ \"$2\" = status ]; then [ -f '{}' ] && echo '{{\"Web\":{{\"pc.tailnet.ts.net:443\":{{\"Handlers\":{{\"/\":{{\"Proxy\":\"http://127.0.0.1:3723\"}}}}}}}}}}' || echo '{{}}'; else echo 'Serve is not enabled for MARKER. Visit https://login.tailscale.com/f/serve?node=abc123' >&2; exit 1; fi ;;\nesac\n",
+            log.display(), marker.display()
+        )).unwrap();
+        platform::set_executable(&script);
+        let clis = find_clis(std::slice::from_ref(&bin), None);
+        let (st, v) = enable_serve_with_clis(r, &clis).unwrap();
+        assert_eq!((st, &v["ok"], &v["code"], &v["action_url"]), (200, &json!(false), &json!("tailscale_serve_disabled"), &json!("https://login.tailscale.com/f/serve?node=abc123")));
+        assert!(!v.to_string().contains("MARKER"));
+        assert!(util::read_text(&log).unwrap().contains("1 serve --bg 3723\n"));
+        // 3. Succeeds and never passes funnel.
+        std::fs::write(&script, format!(
+            "#!/bin/sh\necho \"$TAILSCALE_BE_CLI $*\" >> '{}'\ncase \"$1\" in\n  status) echo '{{\"BackendState\":\"Running\",\"Self\":{{\"DNSName\":\"pc.tailnet.ts.net.\"}}}}' ;;\n  serve) if [ \"$2\" = status ]; then [ -f '{}' ] && echo '{{\"Web\":{{\"pc.tailnet.ts.net:443\":{{\"Handlers\":{{\"/\":{{\"Proxy\":\"http://127.0.0.1:3723\"}}}}}}}}}}' || echo '{{}}'; else touch '{}'; exit 0; fi ;;\nesac\n",
+            log.display(), marker.display(), marker.display()
+        )).unwrap();
+        platform::set_executable(&script);
+        let _ = std::fs::remove_file(&log);
+        let (st, v) = enable_serve_with_clis(r, &clis).unwrap();
+        assert_eq!((st, &v["ok"], &v["tailscale"]["serving"], &v["tailscale"]["funnel"]), (200, &json!(true), &json!(true), &json!(false)));
+        let calls = util::read_text(&log).unwrap();
+        assert!(calls.contains("1 serve --bg 3723\n") && !calls.contains("funnel"));
     }
 }

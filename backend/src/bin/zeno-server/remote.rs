@@ -59,10 +59,14 @@ fn check_headers(headers: &HeaderMap, cfg: &RemoteConfig) -> Result<(), Response
     if [header::HOST, header::AUTHORIZATION, header::CONTENT_TYPE, header::ORIGIN].iter().any(|n| headers.get_all(n).iter().count() > 1) {
         return Err(error(400, "duplicate request header"));
     }
-    if !headers.get(header::HOST).and_then(|v| v.to_str().ok()).is_some_and(|h| config::host_ok(cfg, h)) { return Err(error(403, "forbidden host")); }
+    if !headers.get(header::HOST).and_then(|v| v.to_str().ok()).is_some_and(|h| config::host_ok(cfg, h)) {
+        return Err(json_response(403, json!({"ok": false, "code": "forbidden_host", "error": "forbidden host"})));
+    }
     // No browser client exists, so there is no origin to trust.
     if headers.contains_key(header::ORIGIN) { return Err(error(403, "forbidden origin")); }
-    if PUBLIC_ENTRY_HEADERS.iter().any(|h| headers.contains_key(*h)) { return Err(error(403, "public entry points are not accepted")); }
+    if PUBLIC_ENTRY_HEADERS.iter().any(|h| headers.contains_key(*h)) {
+        return Err(json_response(403, json!({"ok": false, "code": "forbidden_public", "error": "public entry points are not accepted"})));
+    }
     Ok(())
 }
 
@@ -475,12 +479,20 @@ mod tests {
         assert_eq!(rig.send(get(&[("host", HOST), ("authorization", &auth)])).await.status(), 200);
         assert_eq!(rig.send(get(&[("host", "PC.example.ts.net:443"), ("authorization", &auth), ("x-forwarded-for", "1.2.3.4"), ("forwarded", "for=1.2.3.4")])).await.status(), 200);
         for host in ["127.0.0.1:3723", "127.0.0.1", "localhost:3723", "[::1]:3723", "evil.example", "pc.example.ts.net:3723", ""] {
-            assert_eq!(rig.send(get(&[("host", host), ("authorization", &auth)])).await.status(), 403, "{host}");
+            assert_eq!(json_of(rig.send(get(&[("host", host), ("authorization", &auth)])).await, 403).await["code"], "forbidden_host", "{host}");
         }
-        assert_eq!(rig.send(get(&[("authorization", &auth)])).await.status(), 403, "no host");
-        for (extra, want) in [(("origin", "https://pc.example.ts.net"), 403), (("origin", "http://127.0.0.1:3721"), 403), (("origin", "null"), 403), (("tailscale-funnel-request", "?1"), 403), (("cf-ray", "x"), 403), (("cf-connecting-ip", "1.2.3.4"), 403),
-            (("host", HOST), 400), (("authorization", &auth), 400)] {
-            assert_eq!(rig.send(get(&[("host", HOST), ("authorization", &auth), extra])).await.status().as_u16(), want, "{}", extra.0);
+        assert_eq!(json_of(rig.send(get(&[("authorization", &auth)])).await, 403).await["code"], "forbidden_host", "no host");
+        for (extra, want, code) in [
+            (("origin", "https://pc.example.ts.net"), 403, "forbidden"),
+            (("origin", "http://127.0.0.1:3721"), 403, "forbidden"),
+            (("origin", "null"), 403, "forbidden"),
+            (("tailscale-funnel-request", "?1"), 403, "forbidden_public"),
+            (("cf-ray", "x"), 403, "forbidden_public"),
+            (("cf-connecting-ip", "1.2.3.4"), 403, "forbidden_public"),
+            (("host", HOST), 400, "bad_request"),
+            (("authorization", &auth), 400, "bad_request"),
+        ] {
+            assert_eq!(json_of(rig.send(get(&[("host", HOST), ("authorization", &auth), extra])).await, want).await["code"], code, "{}", extra.0);
         }
         assert_eq!(rig.send(get(&[("host", HOST), ("authorization", &auth), JSON, ("content-type", "text/plain")])).await.status(), 400);
         assert_eq!(rig.send(get(&[("host", HOST), ("authorization", &auth), ("origin", "a"), ("origin", "b")])).await.status(), 400);
@@ -543,7 +555,7 @@ mod tests {
         let rig = Rig::new();
         let (_, token) = rig.pair(Value::Null).await;
         for (m, p) in [(Method::POST, "/mcp"), (Method::GET, "/mcp"), (Method::GET, "/"), (Method::GET, "/index.html"), (Method::GET, "/api/config"), (Method::POST, "/api/config"), (Method::POST, "/api/chat/permission/request"),
-            (Method::POST, "/api/proposals/session/approve"), (Method::POST, "/api/chat/dispatch"), (Method::POST, "/api/chat/handoff_session"), (Method::GET, "/api/remote"), (Method::GET, "/api/remote/tailscale"), (Method::POST, "/api/remote/config"), (Method::POST, "/api/remote/pairing"), (Method::POST, "/api/remote/pairing/cancel"), (Method::POST, "/api/remote/devices/revoke"),
+            (Method::POST, "/api/proposals/session/approve"), (Method::POST, "/api/chat/dispatch"), (Method::POST, "/api/chat/handoff_session"), (Method::GET, "/api/remote"), (Method::GET, "/api/remote/tailscale"), (Method::POST, "/api/remote/tailscale/serve"), (Method::POST, "/api/remote/check"), (Method::POST, "/api/remote/config"), (Method::POST, "/api/remote/pairing"), (Method::POST, "/api/remote/pairing/cancel"), (Method::POST, "/api/remote/devices/revoke"),
             (Method::GET, "/api/remote/pair"), (Method::GET, "/api/files/raw"), (Method::GET, "/api/health"), (Method::POST, "/api/hooks/ci-alerts"), (Method::GET, "//api/overview"), (Method::GET, "/api/overview/"), (Method::GET, "/api/%6fverview"),
             (Method::HEAD, "/api/overview"), (Method::OPTIONS, "/api/overview"), (Method::PUT, "/api/settings/locale"), (Method::POST, "/api/settings/locale"), (Method::PUT, "/api/settings/appearance"), (Method::POST, "/api/settings/appearance"), (Method::DELETE, "/api/overview"), (Method::GET, "/api/deliverables/personal/p_1/..%2f1")] {
             assert_eq!(rig.call(m.clone(), p, &token, "{}").await.status(), 404, "{m} {p}");

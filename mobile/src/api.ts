@@ -1,4 +1,6 @@
-import link, { type LinkErrorCode } from "../modules/zeno-link/src/ZenoLink";
+import link from "../modules/zeno-link/src/ZenoLink";
+import { linkErrorCode } from "./logic/linkErrors.ts";
+export { linkErrorCode };
 import { parseTopics, type Topic } from "./logic/chat.ts";
 import { parseChildPage, type ChildPage } from "./logic/children.ts";
 import { parseEngines, type Engines } from "./logic/engine.ts";
@@ -259,15 +261,3 @@ export async function loadHtmlView(query: HtmlQuery): Promise<HtmlPage | null> {
   const reply = await get(`/api/html_view?${params.join("&")}`);
   return reply?.status === 200 ? parseHtmlPage(reply.body) : null;
 }
-
-const LINK_ERRORS: readonly LinkErrorCode[] = [
-  "bad_code",
-  "pairing_invalid",
-  "rate_limited",
-  "unreachable",
-  "timeout",
-  "not_paired",
-  "failed",
-];
-export const linkErrorCode = (e: unknown): LinkErrorCode =>
-  LINK_ERRORS.find((c) => c === obj(e).code) ?? "failed";

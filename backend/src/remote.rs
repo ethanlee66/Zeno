@@ -2,6 +2,7 @@
 //! the route policy, plus the management endpoints of the console port. The listener itself is `bin/zeno-server/remote.rs`.
 //! Tokens and pairing secrets are returned once by the call that creates them and never logged or stored.
 pub mod chat;
+pub mod check;
 pub mod config;
 pub mod devices;
 pub mod events;
@@ -24,7 +25,17 @@ const MAX_ANONYMOUS_AUDITS: u32 = 20;
 pub struct Listener { pub port: Option<u16>, pub error: Option<String> }
 static LISTENERS: LazyLock<Mutex<HashMap<PathBuf, Listener>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 pub fn set_listener(root: &Path, state: Listener) { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).insert(root.into(), state); }
-fn listener(root: &Path) -> Listener { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned().unwrap_or_default() }
+pub(super) fn listener(root: &Path) -> Listener { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned().unwrap_or_default() }
+
+/// Public GitHub Releases URL for Android APK when `ZENO_UPDATE_REPO` (runtime) or `ZENO_RELEASE_REPO` (compile-time) is set.
+fn apk_release_url() -> Option<String> {
+    let raw = std::env::var("ZENO_UPDATE_REPO").ok().filter(|v| !v.trim().is_empty())
+        .or_else(|| option_env!("ZENO_RELEASE_REPO").map(str::to_string))?;
+    let trimmed = raw.trim();
+    let (owner, name) = trimmed.split_once('/')?;
+    let part_ok = |p: &str| !p.is_empty() && !p.contains("..") && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    (part_ok(owner) && part_ok(name) && !name.contains('/')).then(|| format!("https://github.com/{owner}/{name}/releases/latest"))
+}
 
 /// Remote access is off (setting, or a config that no longer validates): no pairing, and older cursors must reset.
 pub fn on_disabled(root: &Path) {
@@ -64,6 +75,7 @@ pub fn status_api(root: &Path) -> Result<Http> {
         "pairing": devices::pending_offer(root).map(|(secs, scopes)| json!({"expires_in_seconds": secs, "scopes": scopes})),
     });
     if let Some(e) = live.error { out["listener"]["error"] = json!(e); }
+    if let Some(url) = apk_release_url() { out["apk_release_url"] = json!(url); }
     match valid {
         Ok(cfg) => if !cfg.allowed_hosts.is_empty() { out["base_url"] = json!(config::base_url(&cfg)); },
         Err(e) => out["config_error"] = json!(e),

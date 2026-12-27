@@ -53,11 +53,11 @@ v1 不做：iOS、网页远程访问、局域网明文直连、SSH、多台电�
 - 端口与 3721、hooks 端口相同则校验失败。
 - 设备记录存 `state/remote/devices.json`（仅本人可读写）：编号、名称、权限、创建时间、最近使用时间、令牌的 SHA-256。**不保存令牌原文**。文件损坏时所有设备都无法通过鉴权，也不会被覆盖。
 
-管理接口只存在于 3721：`GET /api/remote`（状态与设备）、`POST /api/remote/config`、`POST /api/remote/pairing`、`POST /api/remote/pairing/cancel`、`POST /api/remote/devices/revoke`、`GET /api/remote/tailscale`（只读检测）。
+管理接口只存在于 3721：`GET /api/remote`（状态与设备）、`POST /api/remote/config`、`POST /api/remote/pairing`、`POST /api/remote/pairing/cancel`、`POST /api/remote/devices/revoke`、`GET /api/remote/tailscale`（只读检测）、`POST /api/remote/tailscale/serve`（用户显式点击一键开启转发）、`POST /api/remote/check`（防 SSRF 的端到端 HTTPS 真连通预检）。
 
 ## 4. 配对与会话
 
-1. 主人在控制台点“添加设备”，选择权限。创建接口只存在于 3721。
+1. 链路预检通过后，主人在控制台点“添加设备”即自动生成默认全权限（`read`/`operate`/`approve`）的二维码；权限开关折叠收纳在二维码下方，修改后立即作废旧码并重生成，关闭弹窗同样作废。创建接口只存在于 3721。
 2. 后端生成 256 位一次性密钥，10 分钟有效，只在内存中保留其哈希，重启即失效。同一时间只有一个有效二维码，重新生成会作废旧的。
 3. 二维码内容为 `zeno://pair?u=<HTTPS 地址>#<密钥>`。密钥不进查询参数、不进日志。
 4. App 调用 `POST /api/remote/pair` 提交密钥与设备名，换取 256 位设备令牌。密钥先作废再返回令牌，并发重复兑换只有一次成功。
@@ -155,9 +155,10 @@ v1 不做：iOS、网页远程访问、局域网明文直连、SSH、多台电�
 
 ## 8. 电脑端
 
-- 设置里新增“远程访问”：开关、连接地址、二维码、设备列表与撤销、最近访问时间。
+- 设置里新增“远程访问”：开关、连接地址、一键配置转发、真连通预检、二维码、设备列表与撤销、最近访问时间；无已配对设备时展示手机端 APK 下载（由发布仓库环境变量/构建期元数据注入，离线时兜底本地自签构建命令）。
 - 桌面端增加“远程访问时防止休眠”，默认仅接通电源时生效。它拦不住合上盖子导致的睡眠，界面要写明。
-- Zeno 不代替用户安装或登录 Tailscale，只检测状态并给出要执行的命令。检测只运行 `status --json` 与 `serve status --json`，其中的账号信息不返回、不记录。地址与这台电脑当前的 Tailscale 名称不一致、或开启了 Funnel 时，设置页会提示。
+- Zeno 不代替用户安装或登录 Tailscale；检测只运行 `status --json` 与 `serve status --json`，且仅在用户显式点击一键配置按钮时才运行固定的 `tailscale serve --bg <port>`（绝不开启 Funnel、不接收外部参数）。其中的账号信息不返回、不记录；若因 Tailnet 未启用 Serve/HTTPS 失败，只提取白名单 `https://login.tailscale.com/` 授权路径给前端跳转。仍保留原始终端命令与一键复制。地址与这台电脑当前的 Tailscale 名称不一致、或开启了 Funnel 时，设置页会提示。
+- 出码前通过 `POST /api/remote/check` 验证 `https://<allowed_hosts[0]>/api/remote/me` 经真 TLS 证书、Tailscale Serve 转发到达本机远程监听端口并返回 `401 unauthorized` 指纹；接口不接收外部 URL、禁重定向、禁系统代理，防 SSRF。若本机关闭了 Tailscale DNS（`accept-dns=false`）导致普通 DNS 解析失败，且目标域名与本机 `Self.DNSName` 一致，则仅对本机已校验的 Tailnet IP（`100.64.0.0/10` / `fd7a:115c:a1e0::/48`，不返回不记日志）复测完整 TLS SNI 与转发。预检未通过时阻止生成必失败的二维码并给出明确原因与下一步操作。
 - 与电脑上的代理软件共存（依据配置与文档判断，未实测）：系统代理模式一般不冲突；TUN 模式需排除 `100.64.0.0/10` 与 `fd7a:115c:a1e0::/48`。电脑端建议关闭 “Use Tailscale DNS settings”，避免影响内网域名解析；不使用出口节点，不接收子网路由。
 - 公司电脑或公司网络上安装组网工具前，需先确认 IT 政策允许。
 - 每次远程写操作在 `state/remote/audit.jsonl` 记录设备编号、接口、结果与时间，不记录请求正文。

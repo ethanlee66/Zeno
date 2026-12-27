@@ -100,16 +100,9 @@ internal class Link private constructor(private val app: Context) {
     val target = PairUri.parse(uri) ?: throw LinkException(LinkError.BAD_CODE)
     val mine = withContext(lane) { ++pairings }
     val reply = http.pair(target.origin, target.secret, deviceName)
-    val device = reply.json?.optJSONObject("device")
-    val token = reply.json?.optString("token").orEmpty()
-    when {
-      reply.status == 200 && device != null && LinkHttp.isToken(token) -> {}
-      reply.status == 401 && reply.code == "pairing_invalid" -> throw LinkException(LinkError.PAIRING_INVALID)
-      reply.status == 429 -> throw LinkException(LinkError.RATE_LIMITED)
-      // The private network is up, but Zeno is not running behind it.
-      reply.status == 502 || reply.status == 504 -> throw LinkException(LinkError.UNREACHABLE)
-      else -> throw LinkException(LinkError.FAILED)
-    }
+    classifyPairReply(reply)?.let { throw LinkException(it) }
+    val device = reply.json!!.getJSONObject("device")
+    val token = reply.json!!.getString("token")
     val scopes = device.optJSONArray("scopes")
     val new = Paired(target.origin, token, device.optString("name", deviceName), List(scopes?.length() ?: 0) { scopes!!.optString(it) })
     return withContext(lane) {
@@ -526,5 +519,25 @@ internal class Link private constructor(private val app: Context) {
       private set
 
     fun get(context: Context): Link = current ?: synchronized(this) { current ?: Link(context.applicationContext).also { current = it } }
+
+    /** Maps a `/api/remote/pair` HTTP reply to `null` (accepted) or a specific, secret-free error code. */
+    fun classifyPairReply(reply: Reply): LinkError? {
+      val device = reply.json?.optJSONObject("device")
+      val token = reply.json?.optString("token").orEmpty()
+      val errText = reply.json?.optString("error").orEmpty()
+      return when {
+        reply.status == 200 && device != null && LinkHttp.isToken(token) -> null
+        reply.status == 401 && reply.code == "pairing_invalid" -> LinkError.PAIRING_INVALID
+        reply.status == 403 && (reply.code == "forbidden_public" || errText.contains("public entry", ignoreCase = true)) ->
+          LinkError.FORBIDDEN_PUBLIC
+        reply.status == 403 && (reply.code == "forbidden_host" || errText.contains("forbidden host", ignoreCase = true)) ->
+          LinkError.FORBIDDEN_HOST
+        reply.status == 403 -> LinkError.FORBIDDEN
+        reply.status == 404 -> LinkError.REMOTE_OFF
+        reply.status == 429 -> LinkError.RATE_LIMITED
+        reply.status == 502 || reply.status == 503 || reply.status == 504 -> LinkError.UNREACHABLE
+        else -> LinkError.FAILED
+      }
+    }
   }
 }
