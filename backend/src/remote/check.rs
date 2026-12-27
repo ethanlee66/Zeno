@@ -153,7 +153,12 @@ mod tests {
         // The words of a certificate error in the name do not count.
         let host = format!("certificate-alert.invalid:{}", server.local_addr().unwrap().port());
         let ask = || probe(&host, Some("127.0.0.1".parse().unwrap()));
-        let cut = std::thread::spawn(move || drop(server.accept().unwrap()));
+        let cut = std::thread::spawn(move || {
+            let conn = crate::testkit::accept_with_timeout(&server, crate::testkit::DEFAULT_ACCEPT_TIMEOUT)
+                .unwrap()
+                .expect("remote::check test server timed out waiting for connection");
+            drop(conn);
+        });
         assert_eq!(ask(), Err("proxy_interference"));
         cut.join().unwrap();
         assert_eq!(ask(), Err("serve_not_ready"));

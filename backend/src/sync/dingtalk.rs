@@ -141,7 +141,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let resp = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().unwrap();
+            let Ok(Some((mut sock, _))) = crate::testkit::accept_with_timeout(&listener, crate::testkit::DEFAULT_ACCEPT_TIMEOUT) else {
+                return;
+            };
+            let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(5)));
             let mut buf = [0u8; 4096];
             let _ = sock.read(&mut buf);
             let _ = sock.write_all(resp.as_bytes());

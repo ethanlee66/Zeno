@@ -137,3 +137,69 @@ pub fn set_runner_models(root: &Path, runner_id: &str, entry: Value) {
     cl["models_by_runner"][runner_id] = entry;
     merge_json(&path, "coding_loop", cl);
 }
+
+/// Default `TcpListener::accept()` budget for synchronous test mock servers so a client early-exit
+/// fails promptly instead of deadlocking the test process forever.
+pub const DEFAULT_ACCEPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Accepts one connection from `listener` within `timeout`, returning `Ok(None)` if the deadline
+/// elapses. Switches `listener` to non-blocking mode and restores blocking mode on the accepted
+/// `TcpStream` (macOS/Windows sockets inherit non-blocking mode from their listener).
+pub fn accept_with_timeout(
+    listener: &std::net::TcpListener,
+    timeout: std::time::Duration,
+) -> std::io::Result<Option<(std::net::TcpStream, std::net::SocketAddr)>> {
+    listener.set_nonblocking(true)?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match listener.accept() {
+            Ok((stream, addr)) => {
+                stream.set_nonblocking(false)?;
+                return Ok(Some((stream, addr)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return Ok(None);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5).min(deadline - now));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn accept_with_timeout_returns_none_promptly_without_client() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let start = Instant::now();
+        let got = accept_with_timeout(&listener, Duration::from_millis(40)).unwrap();
+        assert!(got.is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn accept_with_timeout_accepts_and_restores_blocking_mode() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            s.write_all(b"ping").unwrap();
+        });
+        let (mut conn, _) = accept_with_timeout(&listener, Duration::from_secs(2)).unwrap().expect("connection accepted");
+        conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut buf = [0u8; 4];
+        conn.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ping");
+        client.join().unwrap();
+    }
+}

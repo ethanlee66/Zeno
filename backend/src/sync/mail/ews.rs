@@ -720,7 +720,7 @@ mod tests {
             }
             let get = |k: &str| headers.iter().find_map(|h| h.split_once(':').filter(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.trim().to_string()));
             let mut body = vec![0; get("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(0)];
-            r.read_exact(&mut body).unwrap();
+            if r.read_exact(&mut body).is_err() { return; }
             let body = String::from_utf8(body).unwrap();
             assert!(line.starts_with("POST /EWS/Exchange.asmx HTTP/1.1"), "{line}");
             match get("Authorization").as_deref().and_then(|a| a.strip_prefix("NTLM ")).map(|t| B64.decode(t).unwrap()) {
@@ -769,9 +769,14 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         let log: Log = Arc::default();
         let lg = log.clone();
-        std::thread::spawn(move || for (idx, s) in l.incoming().enumerate() {
-            let (sc, lg) = (script.clone(), lg.clone());
-            std::thread::spawn(move || serve(idx, s.unwrap(), sc, lg, close_after, close_after_t1));
+        std::thread::spawn(move || {
+            let mut idx = 0;
+            while let Ok(Some((s, _))) = crate::testkit::accept_with_timeout(&l, crate::testkit::DEFAULT_ACCEPT_TIMEOUT) {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let (sc, lg) = (script.clone(), lg.clone());
+                std::thread::spawn(move || serve(idx, s, sc, lg, close_after, close_after_t1));
+                idx += 1;
+            }
         });
         (port, log)
     }

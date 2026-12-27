@@ -655,7 +655,10 @@ fn serve(answers: Vec<String>) -> (String, std::sync::mpsc::Receiver<String>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let (addr, (tx, rx)) = (listener.local_addr().unwrap(), std::sync::mpsc::channel());
     std::thread::spawn(move || for a in answers {
-        let (mut sock, _) = listener.accept().unwrap();
+        let Ok(Some((mut sock, _))) = crate::testkit::accept_with_timeout(&listener, crate::testkit::DEFAULT_ACCEPT_TIMEOUT) else {
+            break;
+        };
+        let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(5)));
         let mut buf = [0u8; 4096];
         let n = sock.read(&mut buf).unwrap_or(0);
         let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());

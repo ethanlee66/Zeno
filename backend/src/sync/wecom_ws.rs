@@ -456,11 +456,15 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
-            let (mut sock, _) = listener.accept().unwrap();
+            let Ok(Some((mut sock, _))) = crate::testkit::accept_with_timeout(&listener, crate::testkit::DEFAULT_ACCEPT_TIMEOUT) else {
+                return;
+            };
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
             let mut req = Vec::new();
             let mut tmp = [0u8; 1024];
             loop {
-                let n = sock.read(&mut tmp).unwrap();
+                let Ok(n) = sock.read(&mut tmp) else { return };
+                if n == 0 { return; }
                 req.extend_from_slice(&tmp[..n]);
                 if req.windows(4).any(|w| w == b"\r\n\r\n") { break; }
             }

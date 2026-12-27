@@ -97,11 +97,18 @@ fn session_chat_root() -> (tempfile::TempDir, PathBuf) {
     (root, run_log)
 }
 fn mock_sse_server(delta: &'static str) -> (String, std::thread::JoinHandle<()>) {
+    mock_sse_server_with_timeout(delta, crate::testkit::DEFAULT_ACCEPT_TIMEOUT)
+}
+fn mock_sse_server_with_timeout(delta: &'static str, accept_timeout: Duration) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let handle = std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap();
+        let (mut conn, _) = match crate::testkit::accept_with_timeout(&listener, accept_timeout) {
+            Ok(Some(pair)) => pair,
+            Ok(None) => panic!("mock_sse_server timed out after {accept_timeout:?} waiting for client connection"),
+            Err(e) => panic!("mock_sse_server accept failed: {e}"),
+        };
         let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
         let (mut buf, mut chunk) = (vec![], [0u8; 8192]);
         while let Ok(n) = conn.read(&mut chunk) {
@@ -119,6 +126,16 @@ fn mock_sse_server(delta: &'static str) -> (String, std::thread::JoinHandle<()>)
         while start.elapsed() < Duration::from_secs(10) { std::thread::sleep(Duration::from_millis(50)); if conn.write_all(b": ping\n\n").is_err() { return; } }
     });
     (format!("http://127.0.0.1:{port}/v1"), handle)
+}
+
+#[test]
+fn mock_sse_server_exits_promptly_when_no_client_connects() {
+    let start = Instant::now();
+    let (_base, server) = mock_sse_server_with_timeout("部分回答\n", Duration::from_millis(50));
+    let err = server.join().expect_err("expected accept timeout failure");
+    let msg = err.downcast_ref::<String>().cloned().or_else(|| err.downcast_ref::<&str>().map(|s| (*s).to_string())).unwrap_or_default();
+    assert!(start.elapsed() < Duration::from_secs(2), "elapsed: {:?}", start.elapsed());
+    assert!(msg.contains("timed out"), "{msg}");
 }
 
 #[test]

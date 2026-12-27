@@ -527,15 +527,34 @@ pub fn fallback_triage(root: &Path, cfg: &BrainConfig, domain: &str, source: &st
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::io::{Read, Write};
+    use std::time::Duration;
 
     pub fn canned_server(responses: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        canned_server_with_timeout(responses, crate::testkit::DEFAULT_ACCEPT_TIMEOUT)
+    }
+
+    pub fn canned_server_with_timeout(
+        responses: Vec<(u16, String)>,
+        accept_timeout: Duration,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
             let mut bodies = vec![];
-            for (status, body) in responses {
-                let Ok((mut conn, _)) = listener.accept() else { break };
-                conn.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let expected = responses.len();
+            for (idx, (status, body)) in responses.into_iter().enumerate() {
+                let (mut conn, _) = match crate::testkit::accept_with_timeout(&listener, accept_timeout) {
+                    Ok(Some(pair)) => pair,
+                    Ok(None) => panic!(
+                        "canned_server timed out after {accept_timeout:?} waiting for connection {}/{expected}",
+                        idx + 1,
+                    ),
+                    Err(e) => panic!(
+                        "canned_server accept failed on connection {}/{expected}: {e}",
+                        idx + 1,
+                    ),
+                };
+                conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let (mut buf, mut chunk, mut req_body) = (vec![], [0u8; 8192], String::new());
                 while let Ok(n) = conn.read(&mut chunk) {
                     if n == 0 { break; }
@@ -715,5 +734,51 @@ mod tests {
         let r = tmp.path();
         let (sys, user) = fallback_messages(r, "prescreen_guard", "work", &serde_json::json!({"n": 1}), &[]).unwrap();
         en("fast_fallback", &format!("{sys}\n{user}"));
+    }
+
+    fn panic_message(err: Box<dyn std::any::Any + Send>) -> String {
+        if let Some(s) = err.downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = err.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            String::new()
+        }
+    }
+
+    #[test]
+    fn canned_server_exits_promptly_when_no_client_connects() {
+        use super::test_support::canned_server_with_timeout;
+        let start = std::time::Instant::now();
+        let (_base, srv) = canned_server_with_timeout(
+            vec![(200, "ok".into())],
+            std::time::Duration::from_millis(50),
+        );
+        let msg = panic_message(srv.join().expect_err("expected accept timeout failure"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "elapsed: {:?}", start.elapsed());
+        assert!(msg.contains("timed out") && msg.contains("1/1"), "{msg}");
+    }
+
+    #[test]
+    fn canned_server_exits_promptly_when_client_makes_fewer_requests_than_expected() {
+        use super::test_support::canned_server_with_timeout;
+        use std::io::{Read, Write};
+        let (base, srv) = canned_server_with_timeout(
+            vec![(200, "first".into()), (200, "second".into())],
+            std::time::Duration::from_millis(60),
+        );
+        let addr = base.strip_prefix("http://").unwrap();
+        let mut conn = std::net::TcpStream::connect(addr).unwrap();
+        conn.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        conn.write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\nhi").unwrap();
+        let mut resp = String::new();
+        conn.read_to_string(&mut resp).unwrap();
+        assert!(resp.ends_with("first"), "{resp}");
+        drop(conn);
+
+        let start = std::time::Instant::now();
+        let msg = panic_message(srv.join().expect_err("expected timeout on missing second request"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "elapsed: {:?}", start.elapsed());
+        assert!(msg.contains("timed out") && msg.contains("2/2"), "{msg}");
     }
 }
