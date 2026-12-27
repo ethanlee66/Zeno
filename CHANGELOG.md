@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-28
+
 ### Changed
 
 - **Reports on finished child topics use your chat permission mode**: with full access, Zeno can now read any file it needs to check the results and close small gaps in what you asked for. Before, these turns were always read-only and stopped without an answer at the first file outside the known folders. Feishu and webhook turns stay read-only.
