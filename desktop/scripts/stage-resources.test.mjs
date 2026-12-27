@@ -58,7 +58,8 @@ describe("stage-resources", () => {
       assert.equal(stage("darwin"), false);
       fs.writeFileSync(speechBin, "#!/bin/sh\n");
       assert.equal(stage("darwin"), true);
-      assert.equal(fs.statSync(staged).mode & 0o777, 0o755);
+      // Windows keeps no executable bit.
+      if (process.platform !== "win32") assert.equal(fs.statSync(staged).mode & 0o777, 0o755);
       assert.equal(stage("linux"), false);
       assert.equal(fs.existsSync(staged), false);
     } finally {

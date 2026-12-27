@@ -374,7 +374,8 @@ describe("desktop supervisor rhythm scheduling", () => {
       writeJson(srcFile, { version: 2, connections: [conn({})] });
       assert.equal(readWecomStreamEnabled(dir), true);
       const sig1 = wecomStreamSignature(dir);
-      writeJson(srcFile, { version: 2, connections: [conn({ config: { stream_enabled: true, bot_id: "bot_2" } })] });
+      // Another length: two writes within one tick of the file clock are told apart by the size only.
+      writeJson(srcFile, { version: 2, connections: [conn({ config: { stream_enabled: true, bot_id: "bot_two" } })] });
       assert.notEqual(wecomStreamSignature(dir), sig1);
       writeJson(srcFile, { version: 2, connections: [{ id: "work-github", kind: "github", enabled: true, config: { stream_enabled: true, bot_id: "x" } }] });
       assert.equal(readWecomStreamEnabled(dir), false);
