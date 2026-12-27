@@ -21,9 +21,13 @@ function withTempDir(prefix: string, fn: (dir: string) => void): void {
   try { fn(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
+let writes = 0;
+/** Every write gets its own modification time: two within one tick of the Windows file clock look like the same file. */
 function writeJson(filePath: string, data: unknown): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, JSON.stringify(data));
+  const time = new Date(Date.now() + ++writes);
+  fs.utimesSync(filePath, time, time);
 }
 
 async function reqJson(url: string, method: "GET" | "POST", headers: Record<string, string>, body?: unknown) {
@@ -374,8 +378,7 @@ describe("desktop supervisor rhythm scheduling", () => {
       writeJson(srcFile, { version: 2, connections: [conn({})] });
       assert.equal(readWecomStreamEnabled(dir), true);
       const sig1 = wecomStreamSignature(dir);
-      // Another length: two writes within one tick of the file clock are told apart by the size only.
-      writeJson(srcFile, { version: 2, connections: [conn({ config: { stream_enabled: true, bot_id: "bot_two" } })] });
+      writeJson(srcFile, { version: 2, connections: [conn({ config: { stream_enabled: true, bot_id: "bot_2" } })] });
       assert.notEqual(wecomStreamSignature(dir), sig1);
       writeJson(srcFile, { version: 2, connections: [{ id: "work-github", kind: "github", enabled: true, config: { stream_enabled: true, bot_id: "x" } }] });
       assert.equal(readWecomStreamEnabled(dir), false);
