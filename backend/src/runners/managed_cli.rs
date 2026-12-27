@@ -6,7 +6,9 @@ use super::{
     FollowupMeta, RUNNER_STRIP_ENV, SessionMessage, SessionSnapshot, SessionState, StartSessionRequest,
     StartSessionResult, agy, claude, codex,
     events::{self as session_events, SessionEventRecorder},
-    fast, opencode, trim_opt, valid_session_id, worktree_mgr,
+    fast, opencode,
+    transport_retry::{self, RetryOptions},
+    trim_opt, valid_session_id, worktree_mgr,
 };
 use crate::{
     brain::providers,
@@ -783,11 +785,14 @@ pub fn execute_chat_runner_turn(
         let sl_ref = &stdout_log;
         let el_ref = &stderr_log;
         let env_ref = (!transient_env.is_empty()).then_some(&transient_env);
-        let handle = scope.spawn(move || match runner_id {
-            "codex" => codex::execute_turn_with_env(root, m_ref, prompt, sl_ref, el_ref, &rec, env_ref),
-            "opencode" => opencode::execute_turn_with_env(root, m_ref, prompt, sl_ref, el_ref, &rec, env_ref),
-            other => Err(format!("不支持的对话任务执行器：{other}")),
-        });
+        let handle = scope.spawn(move || transport_retry::execute_turn_with_retry(
+            root, m_ref, turn, prompt, Some(el_ref), &rec, RetryOptions::chat(), || is_turn_cancelled(root, &m_ref.session_id, turn),
+            |m, p, err_log| match runner_id {
+                "codex" => codex::execute_turn_with_env(root, m, p, sl_ref, err_log.unwrap_or(el_ref), &rec, env_ref),
+                "opencode" => opencode::execute_turn_with_env(root, m, p, sl_ref, err_log.unwrap_or(el_ref), &rec, env_ref),
+                other => Err(format!("不支持的对话任务执行器：{other}")),
+            },
+        ).result);
         while !handle.is_finished() {
             if cancel() && !cancel_path.exists() {
                 if let Some(p) = cancel_path.parent() { let _ = fs::create_dir_all(p); }
@@ -795,16 +800,12 @@ pub fn execute_chat_runner_turn(
             }
             if let Ok(first) = rx.recv_timeout(std::time::Duration::from_millis(35)) {
                 if first.turn == turn { on_event(&first); }
-                for ev in rx.try_iter() {
-                    if ev.turn == turn { on_event(&ev); }
-                }
+                for ev in rx.try_iter() { if ev.turn == turn { on_event(&ev); } }
             }
         }
         let out = handle.join().unwrap_or_else(|_| Err("chat task runner panicked".into()));
         recorder.finish_turn(out.as_ref().is_ok_and(|o| o.ok), None);
-        for ev in rx.try_iter() {
-            if ev.turn == turn { on_event(&ev); }
-        }
+        for ev in rx.try_iter() { if ev.turn == turn { on_event(&ev); } }
         out
     });
 
@@ -1044,58 +1045,50 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
         let _ = fs::create_dir_all(&dir);
         dir
     });
-    let res = match meta.runner_id.as_str() {
-        "codex" => codex::execute_turn(root, &meta, &effective_prompt, &stdout_log, &stderr_log, &recorder),
-        "claude" => claude::execute_turn(root, &meta, &effective_prompt, &stdout_log, &stderr_log, &recorder),
-        "opencode" => opencode::execute_turn(root, &meta, &effective_prompt, &stdout_log, &stderr_log, &recorder),
-        "agy" => agy::execute_turn(root, &meta, &effective_prompt, &stdout_log, &stderr_log, &recorder),
-        "fast" => fast::execute_turn(root, &meta, &effective_prompt, &recorder),
-        other => Err(format!("不支持的托管 CLI 执行器：{other}")),
-    };
-    if let Some(dir) = &slot_dir {
-        // Non-recursive remove_dir only deletes the slot when empty (no worktree was checked out during the turn).
-        let _ = fs::remove_dir(dir);
-    }
+    let outcome = transport_retry::execute_turn_with_retry(
+        root, &meta, turn, &effective_prompt, Some(&stderr_log), &recorder,
+        RetryOptions::worker(meta.runner_id != "fast"), || is_turn_cancelled(root, session_id, turn),
+        |m, p, err_log| match m.runner_id.as_str() {
+            "codex" => codex::execute_turn(root, m, p, &stdout_log, err_log.unwrap_or(&stderr_log), &recorder),
+            "claude" => claude::execute_turn(root, m, p, &stdout_log, err_log.unwrap_or(&stderr_log), &recorder),
+            "opencode" => opencode::execute_turn(root, m, p, &stdout_log, err_log.unwrap_or(&stderr_log), &recorder),
+            "agy" => agy::execute_turn(root, m, p, &stdout_log, err_log.unwrap_or(&stderr_log), &recorder),
+            "fast" => fast::execute_turn(root, m, p, &recorder),
+            other => Err(format!("不支持的托管 CLI 执行器：{other}")),
+        },
+    );
+    if let Some(dir) = &slot_dir { let _ = fs::remove_dir(dir); }
     let duration_secs = (started.elapsed().as_secs_f64() * 100.0).round() / 100.0;
-    if let Ok(ref out) = res && (out.usage.calls > 0 || out.usage.is_known()) {
-        let (engine_label, provider_label): (&str, String) = if meta.runner_id == "fast" {
+    let res = outcome.result;
+    if outcome.usage.calls > 0 || outcome.usage.is_known() {
+        let (engine, provider) = if meta.runner_id == "fast" {
             ("fast_brain", fast::configured_provider_id(root))
         } else {
             ("local_cli", meta.runner_id.clone())
         };
-        let model_label = out
-            .resolved_model
-            .as_deref()
-            .or(meta.model.as_deref())
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or(&meta.runner_id);
-        crate::usage::record(
-            root,
-            crate::usage::UsageRow {
-                kind: if meta.todo_id.is_some() { "workbench" } else { "task_session" },
-                domain: meta.domain.as_deref().unwrap_or("all"),
-                session: Some(&meta.session_id),
-                event_id: meta.todo_id.as_deref().or(meta.proposal_id.as_deref()),
-                engine: engine_label,
-                provider: &provider_label,
-                model: model_label,
-                ok: out.ok && !out.cancelled,
-                duration_seconds: Some(duration_secs),
-                usage: &out.usage,
-            },
-        );
+        let model = outcome.resolved_model.as_deref().or(meta.model.as_deref())
+            .filter(|m| !m.trim().is_empty()).unwrap_or(&meta.runner_id);
+        crate::usage::record(root, crate::usage::UsageRow {
+            kind: if meta.todo_id.is_some() { "workbench" } else { "task_session" },
+            domain: meta.domain.as_deref().unwrap_or("all"),
+            session: Some(&meta.session_id),
+            event_id: meta.todo_id.as_deref().or(meta.proposal_id.as_deref()),
+            engine, provider: &provider, model,
+            ok: res.as_ref().is_ok_and(|out| out.ok && !out.cancelled) && !outcome.cancelled,
+            duration_seconds: Some(duration_secs), usage: &outcome.usage,
+        });
     }
 
     // Everything that touches files happens before the transaction: the last events, the stop marker, the reply's text.
     let end = recorder.close_turn();
     let was_cancelled = is_turn_cancelled(root, session_id, turn);
-    let cancelled = was_cancelled || res.as_ref().is_ok_and(|out| out.cancelled);
+    let cancelled = was_cancelled || outcome.cancelled || res.as_ref().is_ok_and(|out| out.cancelled);
     let (native_id, text, error) = match res {
         Ok(out) => {
             let error = (!out.ok).then(|| out.error.unwrap_or_else(|| "执行器返回失败".into()));
-            (out.native_session_id, out.assistant_text, error)
+            (out.native_session_id.or(outcome.native_session_id), out.assistant_text.or(outcome.assistant_text), error)
         }
-        Err(e) => (None, None, Some(redact(&e, 320))),
+        Err(e) => (outcome.native_session_id, outcome.assistant_text, Some(redact(&e, 320))),
     };
     let reply = if cancelled { stopped_reply(root, turn, text.as_deref()) } else { text.and_then(|t| new_message("assistant", &t, turn, &[], None)) };
     // Reply, `turn_end` and the final state in one transaction: nobody sees a completed turn without its last message.

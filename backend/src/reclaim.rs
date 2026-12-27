@@ -7,7 +7,7 @@
 //! Session directories are removed only when their canonical path is exactly
 //! `<workspace root>/<domain>/<proposal_id>`; archived deliverables in the data root are untouched.
 use crate::{
-    api::Http,
+    http::Http,
     merge_watch::{self, git_out, is_hex_oid, parse_ts},
     projects,
     proposals::{self, KIND_TASK_SESSION, SessionExecutionReceipt},
@@ -294,7 +294,7 @@ fn scope(root: &Path, raw: &str) -> Result<std::result::Result<Scope, Http>> {
         "" | "all" => Ok(Scope { domain: None, domains: all_domains.clone(), all_domains }),
         raw => match Todos::new(root).lookup(raw)? {
             Some(d) => Ok(Scope { domain: Some(d.clone()), domains: vec![d], all_domains }),
-            None => Err(crate::api::error(400, format!("unknown domain: {raw}"))),
+            None => Err(crate::http::error(400, format!("unknown domain: {raw}"))),
         },
     })
 }
@@ -552,8 +552,8 @@ struct PreviewRow {
 }
 
 fn parse_items(body: &Value) -> std::result::Result<Vec<std::result::Result<Item, Value>>, Http> {
-    let Some(raw) = body["items"].as_array().filter(|a| !a.is_empty()) else { return Err(crate::api::error(400, "items must be a non-empty array")) };
-    if raw.len() > MAX_ITEMS { return Err(crate::api::error(400, format!("at most {MAX_ITEMS} items per request"))); }
+    let Some(raw) = body["items"].as_array().filter(|a| !a.is_empty()) else { return Err(crate::http::error(400, "items must be a non-empty array")) };
+    if raw.len() > MAX_ITEMS { return Err(crate::http::error(400, format!("at most {MAX_ITEMS} items per request"))); }
     Ok(raw.iter().map(|v| serde_json::from_value::<Item>(v.clone()).map_err(|_| v.clone())).collect())
 }
 fn invalid_row(v: &Value) -> Head {
@@ -729,7 +729,7 @@ pub fn execute(root: &Path, body: &Value, ctx: &Ctx) -> Result<Http> {
     let sc = match scope(root, &util::s(&body["domain"]))? { Ok(s) => s, Err(h) => return Ok(h) };
     let items = match parse_items(body) { Ok(i) => i, Err(h) => return Ok(h) };
     let Some(_lock) = Lock::try_acquire(root, LOCK_NAME) else {
-        return Ok(crate::api::error_code(409, "reclaim_busy", "another reclaim is running"));
+        return Ok(crate::http::error_code(409, "reclaim_busy", "another reclaim is running"));
     };
     let mut results = vec![];
     for it in &items {

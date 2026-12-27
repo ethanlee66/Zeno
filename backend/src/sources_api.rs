@@ -1,10 +1,10 @@
 //! Interactive collector helpers: local CLI discovery, Keychain token storage, connection tests,
 //! and Feishu chat listing. Never returns raw secrets in any response.
 use crate::{
-    api::{Http, error},
+    http::{Http, error},
     brain::fast,
     runtime,
-    sync::{dingtalk, feishu, git, mail, wecom, wecom_ws},
+    sync::{dingtalk, feishu, git, mail, slack, wecom, wecom_ws},
     util::{self, Result, s},
 };
 use serde_json::{Value, json};
@@ -373,8 +373,33 @@ pub fn test_collector(root: &Path, body: &Value) -> Result<Http> {
             } else { "钉钉 Token 校验成功".into() };
             Ok((200, json!({"ok": true, "message": msg})))
         }
+        "slack" => {
+            let Some(tok) = git::token(root, cfg) else { return Ok(error(400, "未检测到 Slack User OAuth Token（请存入系统凭据库或配置环境变量）")); };
+            if slack::wrong_token_kind(&tok) { return Ok(error(400, SLACK_WRONG_TOKEN)); }
+            Ok(slack_result(slack::identify(&slack::api::Client::new(cfg, &tok)?)))
+        }
         _ => Ok(error(400, format!("不支持的数据源类型: {kind}"))),
     }
+}
+
+const SLACK_WRONG_TOKEN: &str = "这不是用户 Token：请在 Slack 应用的「OAuth & Permissions」页复制 User OAuth Token（以 xoxp- 开头），不要用 Bot Token（xoxb-）";
+
+fn slack_result(check: std::result::Result<slack::Identity, slack::CheckError>) -> Http {
+    use slack::CheckError as E;
+    let id = match check {
+        Ok(id) => id,
+        Err(E::Auth(e)) if e == slack::BOT_TOKEN_ERROR => return error(400, SLACK_WRONG_TOKEN),
+        Err(E::Auth(e)) => return error(400, format!("Slack 认证失败：{e}（请检查 Token，或重新安装 Slack 应用后复制新的 User OAuth Token）")),
+        Err(E::Limited(secs)) => return error(400, format!("Slack 请求过于频繁，请 {secs} 秒后重试")),
+        Err(E::Network(e)) => return error(400, format!("无法连接 Slack：{e}")),
+        Err(E::Other(e)) => return error(400, format!("Slack 连接失败：{e}")),
+    };
+    let required = id.missing_required();
+    if !required.is_empty() {
+        return error(400, format!("Slack Token 缺少权限：{}。请在 Slack 应用的「OAuth & Permissions」里补上这些 User Token Scopes，重新安装应用后再测试", required.join("、")));
+    }
+    let note = if id.missing.is_empty() { String::new() } else { format!("；缺少 {}，频道里 @你的消息会晚一些才被发现", slack::SEARCH_SCOPE) };
+    (200, json!({"ok": true, "message": format!("Slack 连接成功（{} · @{}{note}）", id.team, id.user)}))
 }
 
 /// Minimum gap between two connection tests of the same mailbox (server + login), so repeated clicks with a wrong
@@ -555,7 +580,7 @@ fn github_oauth_post(url: &str, form: &[(&str, &str)]) -> Result<(u16, Value)> {
 }
 
 pub fn github_device_start(body: &Value) -> Result<Http> {
-    let client_id = match resolve_github_client_id(body) { Ok(id) => id, Err(e) => return Ok(crate::api::error_code(400, "client_id_required", e)) };
+    let client_id = match resolve_github_client_id(body) { Ok(id) => id, Err(e) => return Ok(crate::http::error_code(400, "client_id_required", e)) };
     let (status, data) = github_oauth_post("https://github.com/login/device/code", &[("client_id", client_id.as_str()), ("scope", "repo read:user notifications")])?;
     if !(200..300).contains(&status) || !data.get("device_code").is_some_and(util::present) {
         let msg = s(&data["error_description"]);
@@ -568,7 +593,7 @@ pub fn github_device_start(body: &Value) -> Result<Http> {
 }
 
 pub fn github_device_poll(root: &Path, body: &Value) -> Result<Http> {
-    let client_id = match resolve_github_client_id(body) { Ok(id) => id, Err(e) => return Ok(crate::api::error_code(400, "client_id_required", e)) };
+    let client_id = match resolve_github_client_id(body) { Ok(id) => id, Err(e) => return Ok(crate::http::error_code(400, "client_id_required", e)) };
     let (device_code, service) = (s(&body["device_code"]).trim().to_string(), s(&body["keychain_service"]).trim().to_string());
     if device_code.is_empty() { return Ok(error(400, "缺少 device_code")); }
     if !fast::is_valid_keychain_service(&service) { return Ok(error(400, "keychain_service 格式无效")); }
@@ -817,6 +842,25 @@ mod tests {
         // The former `config` shape (one account as the collector config) is not a mail test request.
         let (c, b) = test_collector(tmp.path(), &json!({"type": "mail", "config": {"host": "imap.example.com", "username": "u", "env_var": "X"}})).unwrap();
         assert!(c == 400 && s(&b["error"]).contains("account"), "{b}");
+    }
+
+    #[test]
+    fn slack_test_reports_who_and_what_is_missing() {
+        let id = |missing: Vec<&'static str>| slack::Identity { team_id: "T1".into(), team: "Acme".into(), user_id: "U1".into(), user: "alice".into(), url: String::new(), missing };
+        let (c, b) = slack_result(Ok(id(vec![])));
+        assert_eq!((c, s(&b["message"]).as_str()), (200, "Slack 连接成功（Acme · @alice）"));
+        let (c, b) = slack_result(Ok(id(vec!["search:read"])));
+        assert!(c == 200 && s(&b["message"]).contains("缺少 search:read"), "{b}");
+        let (c, b) = slack_result(Ok(id(vec!["im:history", "search:read"])));
+        assert!(c == 400 && s(&b["error"]).contains("im:history") && !s(&b["error"]).contains("search:read"), "{b}");
+        assert!(s(&slack_result(Err(slack::CheckError::Auth("token_revoked".into()))).1["error"]).contains("token_revoked"));
+        // Without a token, or with a bot token, nothing is sent.
+        let tmp = tempfile::tempdir().unwrap();
+        let (c, b) = test_collector(tmp.path(), &json!({"type": "slack", "config": {"env_var": "ZENO_TEST_UNSET_SLACK_TOKEN"}})).unwrap();
+        assert!(c == 400 && s(&b["error"]).contains("User OAuth Token"), "{b}");
+        unsafe { std::env::set_var("ZENO_TEST_SLACK_BOT_TOKEN", "xoxb-example") };
+        let (c, b) = test_collector(tmp.path(), &json!({"type": "slack", "config": {"env_var": "ZENO_TEST_SLACK_BOT_TOKEN", "api_base": "http://127.0.0.1:1"}})).unwrap();
+        assert!(c == 400 && s(&b["error"]).contains("xoxp-") && !b.to_string().contains("xoxb-example"), "{b}");
     }
 
     #[test]

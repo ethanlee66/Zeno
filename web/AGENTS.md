@@ -14,6 +14,7 @@
 | `text-xs` | 12px | 按钮、Tab、下拉选择器、表单字段标签、分组小标题、时间戳、元信息、**辅助说明与校验报错**、Tooltip |
 | `text-2xs` | 12px (行高 16px) | 紧凑行内徽标（`<Badge>`、域标签、P0/P1、状态胶囊）、`<Kbd>` 快捷键、数量角标与微头像字母 |
 
+- 唯一例外：菜单栏面板（`src/tray`）顶部的待处理数量为 32px（`tray.css` 的 `.tray-count`）。
 - 表单 `<Input>` / `<Textarea>` 保持 `text-sm`（极小 Popover 如 `ColorPicker` HEX 框除外）；可读提示与字段报错统一 `text-xs`。
 
 ## 2. 色彩、圆角与视觉克制

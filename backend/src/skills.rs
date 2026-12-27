@@ -214,7 +214,7 @@ pub fn render_matched_skills_block(root: &Path, domain: &str, mode: &str, query:
     out.trim_end().into()
 }
 
-pub fn skills_api(root: &Path) -> Result<crate::api::Http> {
+pub fn skills_api(root: &Path) -> Result<crate::http::Http> {
     Ok((200, serde_json::json!({"ok": true, "skills": list_skills(root)})))
 }
 

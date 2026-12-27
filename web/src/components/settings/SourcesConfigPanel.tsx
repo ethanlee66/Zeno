@@ -32,7 +32,7 @@ import { WorkspaceMergeDialog } from "./WorkspaceMergeDialog";
 import { WorkspaceTabBar, WorkspaceTabBody } from "./WorkspaceTab";
 
 /** Order of the "add source" menu; unknown collector kinds from the schema follow. */
-const KIND_ORDER = ["feishu", "wecom", "github", "cnb", "gitlab", "dingtalk", "mail"];
+const KIND_ORDER = ["feishu", "wecom", "dingtalk", "slack", "github", "cnb", "gitlab", "mail"];
 const compilePattern = (p: string) => { if (!p) return null; try { return new RegExp(p); } catch { return null; } };
 const connCard = (id: string) => `[data-connection-card="${CSS.escape(id)}"]`;
 const domainCard = (id: DomainId) => `[data-domain-card="${CSS.escape(id)}"]`;
@@ -49,7 +49,7 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
   const ctx = useConfigDraft();
   const {
     cfg, draft, edit, dirty, saving, saveError, save, confirm, multiKinds, savedConnections, savedRepos, draftRegistry, reveal, requestReveal,
-    recent, loadRecent, vaultAvailable, wechatExpanded, setWechatExpanded, wechatTab, setWechatTab, focusPattern, setFocusPattern, handleReload,
+    recent, loadRecent, wechatExpanded, setWechatExpanded, wechatTab, setWechatTab, focusPattern, setFocusPattern, handleReload,
     scope, setScope, dirtyScopes, setDefaultConfirmed, wechatFields,
   } = ctx;
   const t = useT().settings.sources, td = useT().settings.domains, tw = useT().settings.workspaces, twx = useT().wechat;
@@ -379,7 +379,7 @@ export function SourcesConfigPanel({ onToast }: { onToast: ToastFn }) {
       {listedConnections.length === 0 ? emptyConnections(t.empty) : multi ? groupedConnections : connectionList(listedConnections)}
 
       <WechatSourceCard
-        schema={cfg.wechat_schema} vaultAvailable={vaultAvailable} draft={draft.wechat} onChange={(wechat) => edit((n) => { n.wechat = wechat; })}
+        schema={cfg.wechat_schema} draft={draft.wechat} onChange={(wechat) => edit((n) => { n.wechat = wechat; })}
         policy={draft.policy} onPolicyChange={setPolicy} recentChats={recent.chats} directory={directory}
         routingEditor={multi ? routingEditor() : undefined}
         routingDirty={dirty.routing} routingError={Boolean(routingError)}

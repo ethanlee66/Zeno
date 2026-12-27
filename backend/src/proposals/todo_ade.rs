@@ -1,105 +1,19 @@
 //! The to-do workbench's send path: a message to a to-do continues its session, or starts one (a light session-directory
 //! chat by default, a git worktree when the owner picked a repository), carrying the earlier dialogue and attachments when
 //! the runner, model or workspace changes. `crate::sessions` serializes the calls and queues messages behind a running turn.
-use super::*;
-
-/// Extracts a concise substantive conclusion from a multi-line Todo ADE reply (skipping polite conversational
-/// preambles, raw headings, and code fences) so `todos/<domain>.md` and Ask Zeno global reviews see real conclusions.
-pub(crate) fn summarize_ade_conclusion(raw: &str) -> String {
-    let mut non_code_lines: Vec<String> = Vec::new();
-    let mut code_lines: Vec<String> = Vec::new();
-    let mut in_fence = false;
-    for line in raw.lines() {
-        let t = line.trim();
-        if t.starts_with("```") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            if !t.is_empty() { code_lines.push(t.to_string()); }
-            continue;
-        }
-        if !t.is_empty() && t != "---" && t != "***" {
-            non_code_lines.push(t.to_string());
-        }
-    }
-    let source = if non_code_lines.is_empty() { &code_lines } else { &non_code_lines };
-    if source.is_empty() {
-        return String::new();
-    }
-
-    let is_conclusion_heading = |l: &str| {
-        let Some(rest) = l.strip_prefix('#').map(|s| s.trim_start_matches('#').trim()) else { return false };
-        let lower = rest.to_ascii_lowercase();
-        ["结论", "总结", "小结", "执行结论", "排查结论", "conclusion", "summary", "tl;dr"]
-            .iter()
-            .any(|k| rest.starts_with(k) || lower.starts_with(k))
-    };
-
-    let clean_bullet = |l: &str| -> String {
-        let mut s = l.trim();
-        for p in ["- [x] ", "- [ ] ", "- ", "* ", "• "] {
-            if let Some(r) = s.strip_prefix(p) { s = r.trim(); break; }
-        }
-        if let Some(dot) = s.find(". ").or_else(|| s.find("、"))
-            && dot <= 3
-            && s[..dot].chars().all(|c| c.is_ascii_digit())
-        {
-            s = s[dot + if s[dot..].starts_with("、") { "、".len() } else { 2 }..].trim();
-        }
-        util::clean(&s.replace("**", ""))
-    };
-
-    let is_preamble = |s: &str| -> bool {
-        let trimmed = s.trim_end_matches(['：', ':']);
-        if !(s.ends_with('：') || s.ends_with(':')) || trimmed.chars().count() > 42 {
-            return false;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        ["好的", "收到", "没问题", "已为你", "我已经", "我看了", "我查看了", "以下是", "梳理如下", "分析如下", "主要有以下"]
-            .iter().any(|p| trimmed.starts_with(p) || trimmed.contains(p))
-            || ["sure", "okay", "got it", "here is", "here's", "here are", "i have", "i've"]
-                .iter().any(|p| lower.starts_with(p))
-    };
-
-    // 1. Explicit inline `结论：...` / `Summary: ...` bullet or paragraph.
-    for line in source {
-        if line.starts_with('#') { continue; }
-        let plain = clean_bullet(line);
-        for prefix in ["结论：", "总结：", "核心结论：", "排查结论：", "Conclusion:", "Summary:", "TL;DR:"] {
-            if let Some(rest) = plain.strip_prefix(prefix).map(str::trim).filter(|r| !r.is_empty()) {
-                return clip(rest, 180);
-            }
-        }
-    }
-
-    // 2. Lines under an explicit `## 结论` / `## Summary` heading, else the body as a whole.
-    let start_idx = source.iter().position(|l| is_conclusion_heading(l)).map_or(0, |i| i + 1);
-    let mut parts: Vec<String> = Vec::new();
-    for line in &source[start_idx..] {
-        if line.starts_with('#') {
-            if !parts.is_empty() { break; }
-            continue;
-        }
-        let plain = clean_bullet(line);
-        if plain.is_empty() || plain == "（已停止）" || plain == "(Stopped)" {
-            continue;
-        }
-        if parts.is_empty() && is_preamble(&plain) {
-            continue;
-        }
-        parts.push(plain);
-        if parts.len() >= 3 || parts.iter().map(|p| p.chars().count()).sum::<usize>() >= 160 {
-            break;
-        }
-    }
-    if parts.is_empty() {
-        let fallback = clean_bullet(source[0].trim_start_matches('#'));
-        if fallback == "（已停止）" || fallback == "(Stopped)" { return String::new(); }
-        return clip(&fallback, 180);
-    }
-    clip(&parts.join("；"), 180)
-}
+use super::{
+    ActionProposal, KIND_TASK_SESSION, Speaker, compute_content_hash, create::kind_of, discard_proposal, draft,
+    followup::format_display_with_uploads, followup_session_as,
+    message_model::{body_model_source, model_changed, picked_source, session_model}, parse_model_options_value,
+    proposal_lock, read_domain_proposals, read_proposal, read_session_summary,
+    records::{non_empty_value, resolve_single_domain, runner_opt}, save_proposal, start_record,
+};
+use crate::{
+    artifacts, brain::providers, http::Http, i18n::Locale, projects, prompts, runners, task_models,
+    task_session::{self, InputRef, SESSION_DIR}, todos::Todos, util::{self, Result, clip, s},
+};
+use serde_json::{Value, json};
+use std::path::Path;
 
 /// What the owner (or Zeno) typed, without the lead text sent along to the runner.
 pub(crate) fn instruction_of(raw: &str) -> String {
@@ -152,17 +66,6 @@ fn same_repo_target(root: &Path, domain: &str, existing_repo_path: &str, request
     norm(Path::new(requested_repo.trim())) == cur
 }
 
-/// Whether the owner clicked the session's predicted next input or typed the message. The claim of a click only counts
-/// when the text is the prediction, so edited text is always learned from. A message with attachments only gets its
-/// text from Zeno.
-pub(super) fn owner_via(root: &Path, session_id: Option<&str>, body: &Value, msg: &str) -> &'static str {
-    if s(&body["message"]).trim().is_empty() { return next_input::VIA_ZENO; }
-    let clicked = body["suggestion"] == true && session_id.is_some_and(|sid| {
-        runners::managed_cli::read_messages(root, sid, 1).pop().and_then(|m| m.next).is_some_and(|n| next_input::same_text(&n.text, msg))
-    });
-    if clicked { next_input::VIA_SUGGESTED } else { next_input::VIA_OWNER }
-}
-
 /// The latest (or named) started session of a todo whose workspace still exists: what a workbench message continues.
 pub(crate) fn reusable_session(root: &Path, domain: &str, todo_id: &str, proposal_id: Option<&str>) -> Result<Option<ActionProposal>> {
     let usable = |p: &ActionProposal| p.kind == KIND_TASK_SESSION
@@ -173,30 +76,6 @@ pub(crate) fn reusable_session(root: &Path, domain: &str, todo_id: &str, proposa
     let mut candidates: Vec<_> = read_domain_proposals(root, domain).into_iter().filter(usable).collect();
     candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(candidates.into_iter().next())
-}
-
-/// `(provider, model)` a session runs: the receipt, else the card.
-fn session_model(doc: &ActionProposal) -> (Option<String>, Option<String>) {
-    let r = doc.receipt.as_ref();
-    let pick = |receipt: Option<&String>, card: Option<&String>| non_empty_str(receipt.map(String::as_str)).or_else(|| non_empty_str(card.map(String::as_str))).map(str::to_string);
-    (pick(r.and_then(|r| r.provider.as_ref()), doc.payload.provider.as_ref()), pick(r.and_then(|r| r.model.as_ref()), doc.payload.model.as_ref()))
-}
-
-/// Whether a message names another provider / model / options than its session runs. Absent keys are unchanged; the
-/// console sends back what the receipt (else the card) shows, and only the first model option.
-pub(super) fn model_changed(doc: &ActionProposal, body: &Value) -> bool {
-    let (provider, model) = session_model(doc);
-    let differs = |key: &str, current: &Option<String>, card: &Option<String>| body.get(key).map(non_empty_value).is_some_and(|v| v != *current && v != *card);
-    differs("provider", &provider, &doc.payload.provider) || differs("model", &model, &doc.payload.model)
-        || body.get("model_options").filter(|v| v.is_object()).map(parse_model_options_value)
-            .is_some_and(|o| o != doc.payload.model_options && !o.iter().eq(doc.payload.model_options.iter().take(1)))
-}
-
-pub(super) fn picked_source(has_model: bool) -> &'static str { if has_model { task_models::EXPLICIT } else { task_models::RUNNER_DEFAULT } }
-/// The source [`with_default_model`] resolved for this message, if it did.
-pub(super) fn body_model_source(body: &Value) -> Option<&'static str> {
-    let raw = s(&body["model_source"]);
-    [task_models::TYPE_DEFAULT, task_models::GLOBAL_DEFAULT, task_models::RUNNER_DEFAULT].into_iter().find(|k| *k == raw)
 }
 
 /// Replaces `follow_default: true` with the default of the message's target workspace on the active runner
@@ -265,16 +144,16 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
     };
     let todo_id = s(&body["todo_id"]).trim().to_string();
     if !artifacts::valid_todo_id(&todo_id) {
-        return Ok(crate::api::error(400, "todo_id 格式无效"));
+        return Ok(crate::http::error(400, "todo_id 格式无效"));
     }
     let store = Todos::new(root);
     if store.get(&domain, &todo_id)?.is_none() {
-        return Ok(crate::api::error(404, format!("todo_id {todo_id} 不属于域 {domain}")));
+        return Ok(crate::http::error(404, format!("todo_id {todo_id} 不属于域 {domain}")));
     }
     let extra_inputs = match body.get("extra_inputs").filter(|v| !v.is_null()) {
         Some(v) => match task_session::parse_inputs(v, true) {
             Ok(list) => list,
-            Err(e) => return Ok(crate::api::error(400, e)),
+            Err(e) => return Ok(crate::http::error(400, e)),
         },
         None => vec![],
     };
@@ -284,7 +163,7 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
     let mut msg = s(&body["message"]).trim().to_string();
     if msg.is_empty() {
         if !has_body_inputs {
-            return Ok(crate::api::error(400, "消息内容不能为空"));
+            return Ok(crate::http::error(400, "消息内容不能为空"));
         }
         msg = match loc {
             Locale::En => "Please inspect the attached files or screenshots and handle this todo.".into(),
@@ -420,7 +299,7 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
     };
     let mut proposal = match draft::draft_proposal(root, input)? {
         Ok(p) => p,
-        Err((code, err)) => return Ok(crate::api::error(code, err)),
+        Err((code, err)) => return Ok(crate::http::error(code, err)),
     };
 
     let redacted_msg = providers::redact_secrets(&msg);

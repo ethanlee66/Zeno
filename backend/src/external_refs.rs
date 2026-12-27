@@ -9,7 +9,7 @@ use crate::{
     events::array,
     external_live::{self, LiveState},
     sources::Collector,
-    sync::feishu::is_human_peer_name,
+    feishu_ids::is_human_peer_name,
     todos::{Todo, normalize_external_ref},
     util::{self, s},
 };
@@ -362,7 +362,7 @@ fn is_candidate(status: &Value) -> bool { status["state"] == "not_in_open_list" 
 /// A connection's snapshot document (`latest.json`, or `<kind>_api.json`).
 pub fn collector_doc(root: &Path, col: &Collector) -> Value {
     let dir = root.join(col.out_rel());
-    util::read_json(&dir.join(if matches!(col.kind.as_str(), "feishu" | "mail") { "latest.json".into() } else { format!("{}_api.json", col.kind) }))
+    util::read_json(&dir.join(if matches!(col.kind.as_str(), "feishu" | "mail") || crate::chat_rows::of_kind(&col.kind).is_some() { "latest.json".into() } else { format!("{}_api.json", col.kind) }))
 }
 
 /// One open item of a snapshot that may become a to-do. All text is third-party data.

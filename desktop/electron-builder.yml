@@ -17,6 +17,8 @@ extraResources:
     to: assets
     filter:
       - "*.png"
+  - from: ../NOTICE
+    to: NOTICE
   - from: .staged-resources/bin
     to: bin
   - from: .staged-resources/web/dist
@@ -33,6 +35,7 @@ mac:
   extendInfo:
     NSCalendarsFullAccessUsageDescription: "Zeno 需要读取你的日历，以便回答日程问题和安排提醒（只读，不会修改日历）。"
     NSCalendarsUsageDescription: "Zeno 需要读取你的日历，以便回答日程问题和安排提醒（只读，不会修改日历）。"
+    NSMicrophoneUsageDescription: "Zeno 只在你使用语音输入时使用麦克风，把你说的话转成文字，填入正在用的输入框。"
   target:
     - dir
 win:

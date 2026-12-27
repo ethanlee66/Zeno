@@ -8,7 +8,7 @@ const sources = {
   addedCount: (n: number) => `已添加 (${n})`,
   wechat: "微信",
   obsidian: "Obsidian 笔记库",
-  empty: "还没有接入数据源。点击「添加数据源」连接飞书、GitHub、邮箱等。",
+  empty: "还没有接入数据源。点击「添加数据源」连接飞书、Slack、GitHub、邮箱等。",
   isNew: "新增",
   unsaved: "未保存",
   edit: "配置",

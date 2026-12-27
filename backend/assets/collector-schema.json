@@ -141,5 +141,19 @@
         {"key": "max_messages_per_sync", "type": "int", "label": "每文件夹每次最多封数", "default": 100, "placeholder": "100", "help": "1–1000", "advanced": true}
       ]}
     ]
+  },
+  "slack": {
+    "label": "Slack",
+    "setup_url": "https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Zeno%22%2C%22description%22%3A%22Read-only%20access%20to%20your%20own%20messages%20for%20Zeno%20on%20your%20computer%22%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22user%22%3A%5B%22channels%3Aread%22%2C%22groups%3Aread%22%2C%22im%3Aread%22%2C%22mpim%3Aread%22%2C%22channels%3Ahistory%22%2C%22groups%3Ahistory%22%2C%22im%3Ahistory%22%2C%22mpim%3Ahistory%22%2C%22users%3Aread%22%2C%22search%3Aread%22%5D%7D%7D%2C%22settings%22%3A%7B%22org_deploy_enabled%22%3Afalse%2C%22socket_mode_enabled%22%3Afalse%2C%22token_rotation_enabled%22%3Afalse%7D%7D",
+    "fields": [
+      {"key": "enabled", "type": "bool", "label": "启用"},
+      {"key": "keychain_service", "type": "string", "label": "User OAuth Token 钥匙串服务名", "placeholder": "zeno-work-slack-token", "help": "系统凭据库 service 名（通常自动管理，无需手动修改）", "advanced": true},
+      {"key": "watch_channels", "type": "string_list", "label": "关注的频道", "placeholder": "product-team", "help": "这些频道的消息会全部读取。留空时只读取私聊、群聊、@你的消息和你参与的话题", "section": "scope"},
+      {"key": "exclude_channels", "type": "string_list", "label": "不读取的会话", "placeholder": "hr-private", "help": "填写频道名或对方姓名，这些会话的消息不会保存，也不会交给 AI", "section": "scope"},
+      {"key": "lookback_hours_initial", "type": "int", "label": "首次回溯（小时）", "default": 24, "placeholder": "24", "help": "1–168", "advanced": true},
+      {"key": "env_var", "type": "string", "label": "Token 环境变量名", "placeholder": "ZENO_WORK_SLACK_TOKEN", "help": "只填变量名，不要填 Token 本身", "advanced": true},
+      {"key": "api_base", "type": "string", "label": "API 地址", "placeholder": "https://slack.com/api", "advanced": true},
+      {"key": "no_proxy", "type": "bool", "label": "绕过代理", "default": false, "advanced": true}
+    ]
   }
 }

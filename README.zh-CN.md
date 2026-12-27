@@ -6,7 +6,7 @@
 
 **本地优先的个人 Agent —— 不只是收拢待办，在每一条 Todo 里直接把活干完。**
 
-把飞书、企微、微信、邮件与 Git 信号采集到本机——默认一个零配置空间，只在需要防火墙时才建隔离工作区——经本地规则预筛沉淀为待办；点开任意 Todo 就能直接让本机 AI 查上下文、按需拉分支改代码、跑测试、审文档并按你自己的语气拟好回复草稿，所有对外写操作都由你明确拍板，无论在电脑端还是通过私网配对的安卓手机。
+把飞书、企微、Slack、微信、邮件与 Git 信号采集到本机——默认一个零配置空间，只在需要防火墙时才建隔离工作区——经本地规则预筛沉淀为待办；点开任意 Todo 就能直接让本机 AI 查上下文、按需拉分支改代码、跑测试、审文档并按你自己的语气拟好回复草稿，所有对外写操作都由你明确拍板，无论在电脑端还是通过私网配对的安卓手机。
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square" alt="Apache 2.0 许可证" /></a>
@@ -75,16 +75,17 @@
     <td width="50%" valign="top">
       <h3>💬 问 Zeno 派活并汇报</h3>
       <p>在<a href="docs/zh-CN/ask-zeno.md">问 Zeno</a> 中不限数量并行运行多条独立对话，共享紧凑穿插的执行轨迹（实时耗时、思考与工具单行穿插展开）、服务端 FIFO 排队与中断续发（<code>Enter</code> 入队、<code>⌘/Ctrl+Enter</code> 中断发送）与对话式配置引导。说一声要做什么，Zeno 就在那条待办自己的会话或新的<strong>子话题</strong>里开工，可同时做几件，做完回来汇报；方案要你点批准才执行。Fast Brain 对话运行在内置的 Pi worker 上。</p>
+      <p>也可以用说话代替打字：<a href="docs/zh-CN/configuration.md#语音输入">语音输入</a>在 Mac 本机转写（macOS 26 及以上），手机上同样可用。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>🔌 自选 AI 引擎、镜头模型选择器与执行器插件</h3>
-      <p>统一支持 <strong>Claude Code（<code>claude</code>）、Antigravity（<code>agy</code>）、Codex CLI（<code>codex</code>）、OpenCode（<code>opencode</code>）、Fast Brain（<code>fast</code>）</strong>，以及拖入即装的 <a href="docs/zh-CN/coding-runners.md"><code>zeno-runner-v1</code> 外部执行器插件包</a>（SHA-256 校验、原地升级失败自动回退）。全新统一模型选择器支持动态拉取 Claude Code / Codex / Antigravity 的真实模型与推理深度列表，配合光圈刻度旋钮、按执行器保存默认模型与会话中途切换。</p>
+      <p>统一支持 <strong>Claude Code（<code>claude</code>）、Antigravity（<code>agy</code>）、Codex CLI（<code>codex</code>）、OpenCode（<code>opencode</code>）、Fast Brain（<code>fast</code>）</strong>，通过执行器插件支持 <strong><a href="docs/zh-CN/coding-runners.md#t3-code">T3 Code</a></strong>，以及拖入即装的 <a href="docs/zh-CN/coding-runners.md"><code>zeno-runner-v1</code> 外部执行器插件包</a>（SHA-256 校验、原地升级失败自动回退）。全新统一模型选择器支持动态拉取 Claude Code / Codex / Antigravity 的真实模型与推理深度列表，配合光圈刻度旋钮、按执行器保存默认模型与会话中途切换。</p>
     </td>
     <td width="50%" valign="top">
       <h3>⚡ 分钟级分拣、数据源与微信采集插件</h3>
-      <p>每个数据源都是<strong>设置 → 数据源</strong>中的一条连接：同一工作区可接多个 GitHub / GitLab / CNB / 钉钉连接，支持飞书、企微长连接、邮件，以及微信（队列投递或拖入安装的 <a href="docs/design/collector-plugins.md"><code>zeno-collector-v1</code> 采集插件</a>，去重、隐私黑名单、脱敏与分流仍在 Zeno 内执行）。私聊与 <code>@我</code> 在 2–5 分钟内触达 AI 分拣，微信支持搜索勾选群聊与 <strong>AI 自动归类</strong>（预览后才应用保存）。</p>
+      <p>每个数据源都是<strong>设置 → 数据源</strong>中的一条连接：同一工作区可接多个 GitHub / GitLab / CNB / 钉钉 / Slack 连接，支持飞书、企微长连接、邮件，以及微信（队列投递或拖入安装的 <a href="docs/design/collector-plugins.md"><code>zeno-collector-v1</code> 采集插件</a>，去重、隐私黑名单、脱敏与分流仍在 Zeno 内执行）。私聊与 <code>@我</code> 在 2–5 分钟内触达 AI 分拣，微信支持搜索勾选群聊与 <strong>AI 自动归类</strong>（预览后才应用保存）。</p>
     </td>
   </tr>
   <tr>
@@ -170,7 +171,7 @@ backend/target/release/zeno-runtime init-root --root ~/ZenoData
 ZENO_ROOT=~/ZenoData backend/target/release/zeno-server   # 打开 http://127.0.0.1:3721
 
 export ZENO_ROOT=~/ZenoData PATH="$PWD/backend/target/release:$PATH"
-zeno-sync     # 增量采集（--only <工作区|连接 id|wechat|feishu>）
+zeno-sync     # 增量采集（--only <工作区|连接 id|wechat|feishu|slack>）
 zeno-status   # 状态面板
 ```
 
@@ -206,7 +207,7 @@ $env:ZENO_ROOT = "$HOME\ZenoData"
 ```mermaid
 flowchart LR
     subgraph Sources["外部信号源（只读）"]
-        S1["飞书 · 企业微信 · 钉钉 · 微信队列 / 插件"]
+        S1["飞书 · 企业微信 · 钉钉 · Slack · 微信队列 / 插件"]
         S2["GitHub · GitLab · CNB · 本地 Git"]
         S3["IMAP · Exchange EWS 邮件"]
     end

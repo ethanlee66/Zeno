@@ -1,6 +1,7 @@
 //! Reply-draft outbox (`state/outbox/<domain>/<id>.json`). Drafts only: never sends anything.
 use crate::{
     brain::providers::redact_secrets,
+    perf_cache::{FileStamp, load_json_dir_cached},
     reply_voice::VoiceInfo,
     todos::Todos,
     util::{self, Lock, Result, s},
@@ -8,9 +9,14 @@ use crate::{
 use chrono::{DateTime, Duration, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex},
+};
 
-pub const CHANNELS: &[&str] = &["wechat", "feishu", "other"];
+/// Reply channels: every chat source, else `other`.
+pub fn channels() -> Vec<&'static str> { ["wechat", "feishu"].into_iter().chain(crate::chat_rows::KINDS.iter().map(|k| k.kind)).chain(["other"]).collect() }
 pub const STATUSES: &[&str] = &["draft", "copied", "discarded"];
 pub const MAX_TEXT_CHARS: usize = 4000;
 pub const MAX_TO_CHARS: usize = 100;
@@ -67,8 +73,17 @@ fn clean_text(raw: &str) -> Result<String> {
     Ok(text)
 }
 
+static OUTBOX_CACHE: LazyLock<Mutex<HashMap<PathBuf, (FileStamp, Draft)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn load_domain_outbox_cached(dir: &Path, domain: &str) -> Vec<Draft> {
+    load_json_dir_cached::<Draft, Draft>(dir, &OUTBOX_CACHE, |d| {
+        (valid_id(&d.id) && d.domain == domain).then_some(d)
+    })
+}
+
 fn load_domain(root: &Path, domain: &str) -> Vec<Draft> {
-    crate::perf_cache::load_domain_outbox_cached(&dir(root).join(domain), domain)
+    load_domain_outbox_cached(&dir(root).join(domain), domain)
 }
 fn domain_ids(root: &Path) -> Result<Vec<String>> {
     Ok(crate::perf_cache::domains(root)?.domains.iter().map(|d| d.id.clone()).collect())
@@ -128,7 +143,7 @@ pub(crate) fn infer_todo_draft_defaults(root: &Path, domain: &str, todo_id: &str
     let mut channel = sids.first().map(|sid| {
         if sid.starts_with("om_") { "feishu" }
         else if crate::wechat_policy::is_wechat_id(sid) { "wechat" }
-        else { "other" }
+        else { crate::chat_rows::of_id(sid).map_or("other", |k| k.kind) }
     }).unwrap_or("other").to_string();
     let blob = format!("{}\n{}", todo.text, todo.details.join("\n"));
     if channel == "other" {
@@ -174,7 +189,7 @@ pub(crate) fn infer_todo_draft_defaults(root: &Path, domain: &str, todo_id: &str
 
 pub fn create(root: &Path, input: NewDraft) -> Result<Draft> {
     let domain = resolve_domain(root, &input.domain)?;
-    let channel = crate::api::choice(&input.channel, "channel", CHANNELS, "other")?.to_string();
+    let channel = crate::api::choice(&input.channel, "channel", &channels(), "other")?.to_string();
     let to = util::clean(&input.to);
     if to.is_empty() { return Err("to 不能为空".into()); }
     if to.chars().count() > MAX_TO_CHARS { return Err(format!("to 超过 {MAX_TO_CHARS} 字")); }
@@ -221,7 +236,7 @@ pub fn resolve_for_todo(root: &Path, input: NewDraft) -> Result<NewDraft> {
         (String::new(), String::new(), vec![])
     };
     let raw_channel = if input.channel.trim().is_empty() { &def_channel } else { input.channel.as_str() };
-    let channel = crate::api::choice(raw_channel, "channel", CHANNELS, "other")?.to_string();
+    let channel = crate::api::choice(raw_channel, "channel", &channels(), "other")?.to_string();
     let raw_to = if input.to.trim().is_empty() { &def_to } else { input.to.as_str() };
     let to = util::clean(raw_to);
     if to.is_empty() { return Err("to 不能为空".into()); }

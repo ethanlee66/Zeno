@@ -1,5 +1,5 @@
 //! Whether a reply says that work was sent off, to check it against what this turn really sent.
-use super::*;
+use std::sync::LazyLock;
 
 pub(super) fn claims_dispatch(text: &str) -> bool {
     static CLAIM: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {

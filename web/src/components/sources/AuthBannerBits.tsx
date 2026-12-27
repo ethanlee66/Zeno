@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ExternalLink } from "lucide-react";
+import { useT } from "../../i18n";
 import { errMsg } from "../../utils/common";
 
 export type StatusMsg = { ok: boolean; text: string } | null;
@@ -26,6 +27,18 @@ export function ExtLink({ href, label, className = "text-indigo-600 hover:text-i
     <a href={href} target="_blank" rel="noopener noreferrer" className={`inline-flex shrink-0 items-center gap-1 font-medium ${className}`}>
       {label}<ExternalLink className="h-3 w-3" />
     </a>
+  );
+}
+
+/** How to get a Slack token; shown in the source settings and in the chat setup card. */
+export function SlackSetupSteps() {
+  const tk = useT().settings.domains.auth;
+  return (
+    <ol className="list-decimal space-y-1 rounded-md border border-stone-200/80 bg-white px-5 py-2 text-xs leading-relaxed text-stone-600">
+      <li>{tk.slack1}</li>
+      <li>{tk.slack2}</li>
+      <li>{tk.slack3}</li>
+    </ol>
   );
 }
 

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Release build of the Rust backend. Private checkouts build with the optional private features whose sources
-// they carry (e.g. `--features wechat-vault` for the local WeChat snapshot); public exports build without.
+// Release build of the Rust backend.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,30 +8,12 @@ import { RELEASE_BINARIES } from "./stage-resources.mjs";
 
 const CODE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-function privateOptionalTargets(codeDir) {
-  const features = new Set();
-  const extraBins = [];
-  if (fs.existsSync(path.join(codeDir, "backend", "src", "vault"))) features.add("wechat-vault");
-  try {
-    const toml = fs.readFileSync(path.join(codeDir, "backend", "Cargo.toml"), "utf-8");
-    const re = /\[\[bin\]\]\s*\nname\s*=\s*"([^"]+)"\s*\nrequired-features\s*=\s*\[([^\]]+)\]/g;
-    for (const m of toml.matchAll(re)) {
-      const binName = m[1];
-      if (!fs.existsSync(path.join(codeDir, "backend", "src", "bin", `${binName}.rs`))) continue;
-      extraBins.push(binName);
-      for (const f of m[2].matchAll(/"([^"]+)"/g)) features.add(f[1]);
-    }
-  } catch { /* ignore */ }
-  return { features: [...features], extraBins };
-}
+/** Built with the app but not packaged in it: the T3 Code runner is a plugin of its own (docs/coding-runners.md). */
+const PLUGIN_BINARIES = ["zeno-runner-t3"];
 
-/** The binaries this checkout builds: the ones packaged in the app, then those of its private features. */
-function backendBuildArgs(codeDir = CODE_DIR, manifestPath = path.join(codeDir, "backend", "Cargo.toml")) {
-  const args = ["build", "--locked", "--release", "--manifest-path", manifestPath];
-  const { features, extraBins } = privateOptionalTargets(codeDir);
-  for (const bin of [...RELEASE_BINARIES, ...extraBins]) args.push("--bin", bin);
-  if (features.length) args.push("--features", features.join(","));
-  return args;
+function backendBuildArgs(manifestPath) {
+  const bins = [...RELEASE_BINARIES, ...PLUGIN_BINARIES];
+  return ["build", "--locked", "--release", "--manifest-path", manifestPath, ...bins.flatMap((bin) => ["--bin", bin])];
 }
 
 /** cargo exits with this code when the code does not compile. */
@@ -47,7 +28,7 @@ export function buildBackend(codeDir = CODE_DIR, { env = process.env, platform =
   const remote = platform === "darwin" && env.ZENO_BUILD_LOCAL !== "1" && spawn("rcargo", ["--help"], { stdio: "ignore", env }).status === 0;
   if (remote) {
     // rcargo copies the directory it runs in, and the backend embeds files from outside backend/ (prompts, templates).
-    const args = backendBuildArgs(codeDir, "backend/Cargo.toml");
+    const args = backendBuildArgs("backend/Cargo.toml");
     const bins = args.filter((_, i) => args[i - 1] === "--bin");
     const pulls = bins.flatMap((bin) => ["--pull", `backend/target/release/${bin}`]);
     // rcargo turns incremental compilation on, which would optimise a release build less.
@@ -55,7 +36,7 @@ export function buildBackend(codeDir = CODE_DIR, { env = process.env, platform =
     if (status === 0 || status === CARGO_FAILED) return status;
     console.warn(`Remote build did not finish (exit ${status}); building on this Mac instead.`);
   }
-  return spawn("cargo", backendBuildArgs(codeDir), { stdio: "inherit", env }).status ?? 1;
+  return spawn("cargo", backendBuildArgs(path.join(codeDir, "backend", "Cargo.toml")), { stdio: "inherit", env }).status ?? 1;
 }
 
 // Compat for deployments from before the rename (docs/MIGRATING.md): external MCP clients, launchd plists and scripts

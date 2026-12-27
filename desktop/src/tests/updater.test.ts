@@ -9,6 +9,7 @@ import {
   compareSemver,
   detectInstallSupport,
   extractAssetExpectedSha256,
+  isLocalBuild,
   parseSemver,
   parseSha256Sums,
   resolveMacAppBundlePath,
@@ -95,40 +96,75 @@ describe("desktop updater", () => {
     });
   });
 
-  it("detects install support and safety guards (dev, private build, DMG volume, permissions)", () => {
+  it("detects install support and safety guards (dev, local build, DMG volume, permissions)", () => {
     assert.equal(
       resolveMacAppBundlePath("/Applications/Zeno.app/Contents/MacOS/Zeno"),
       "/Applications/Zeno.app",
     );
     assert.equal(
       detectInstallSupport({
-        isPackaged: false, edition: "public", platform: "darwin",
+        isPackaged: false, localBuild: false, platform: "darwin",
         execPath: "/Applications/Zeno.app/Contents/MacOS/Zeno",
       }).reason,
       "dev_mode",
     );
     assert.equal(
       detectInstallSupport({
-        isPackaged: true, edition: "private", platform: "darwin",
+        isPackaged: true, localBuild: true, platform: "darwin",
         execPath: "/Applications/Zeno.app/Contents/MacOS/Zeno",
       }).reason,
-      "private_build",
+      "local_build",
     );
     assert.equal(
       detectInstallSupport({
-        isPackaged: true, edition: "public", platform: "darwin",
+        isPackaged: true, localBuild: false, platform: "darwin",
         execPath: "/Volumes/Zeno 0.1.9/Zeno.app/Contents/MacOS/Zeno",
       }).reason,
       "readonly_volume",
     );
     assert.deepEqual(
       detectInstallSupport({
-        isPackaged: true, edition: "public", platform: "darwin",
+        isPackaged: true, localBuild: false, platform: "darwin",
         execPath: "/Applications/Zeno.app/Contents/MacOS/Zeno",
         isWritable: () => true,
       }),
       { supported: true, reason: null, targetPath: "/Applications/Zeno.app" },
     );
+  });
+
+  it("an app built on this computer is never replaced, a released one is", () => {
+    const released = { bundled: true };
+    assert.equal(isLocalBuild({ zenoLocalBuild: true }, released), true);
+    assert.equal(isLocalBuild({ zenoLocalBuild: "true" }, released), true);
+    assert.equal(isLocalBuild({}, { bundled: undefined }), true, "runs the backend of a checkout");
+    // Releases carry no mark, as those before it was introduced.
+    assert.equal(isLocalBuild({}, released), false);
+    assert.equal(isLocalBuild({ zenoLocalBuild: false }, released), false);
+    assert.equal(isLocalBuild({}, null), false);
+  });
+
+  it("a local build is told about a new version but downloads and installs nothing", async () => {
+    const requests: string[] = [];
+    const updater = new ZenoUpdater({
+      currentVersion: "0.1.9", localBuild: true, isPackaged: true,
+      platform: "darwin", arch: "arm64", execPath: "/Applications/Zeno.app/Contents/MacOS/Zeno", env: {},
+      repo: "example-org/zeno", initialAutoCheck: false,
+      fetchFn: async (input) => {
+        requests.push(String(input));
+        return new Response(JSON.stringify({
+          tag_name: "v0.2.0", html_url: "https://example.test",
+          assets: [{ name: "Zeno-0.2.0-mac-arm64.zip", size: 1, browser_download_url: "https://example.test/Zeno-0.2.0-mac-arm64.zip", digest: `sha256:${"a".repeat(64)}` }],
+        }), { status: 200 });
+      },
+      onQuitForInstall: () => assert.fail("must not quit for an update"),
+    });
+    assert.deepEqual([updater.getState().installSupported, updater.getState().installDisabledReason], [false, "local_build"]);
+    const checked = await updater.checkForUpdates();
+    assert.deepEqual([checked.status, checked.installSupported, checked.installDisabledReason], ["available", false, "local_build"]);
+    const refused = await updater.downloadUpdate();
+    assert.deepEqual([refused.status, refused.installSupported, refused.installDisabledReason], ["error", false, "local_build"]);
+    assert.equal((await updater.installUpdate()).ok, false);
+    assert.deepEqual(requests, ["https://api.github.com/repos/example-org/zeno/releases/latest"]);
   });
 
   it("strips download boilerplate from release notes body", () => {
@@ -190,7 +226,7 @@ describe("desktop updater", () => {
 
       const updater = new ZenoUpdater({
         currentVersion: "0.1.9",
-        edition: "public",
+        localBuild: false,
         isPackaged: true,
         platform: "linux",
         arch: "x64",

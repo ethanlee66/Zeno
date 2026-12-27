@@ -374,12 +374,12 @@ fn try_execute_turn_acp(
             crate::events::eprint("warn", &format!("agy acp unavailable, falling back to stream-json: {}", redact(&reason, 200)));
             None
         }
-        Err(AcpError::Turn(err)) => {
-            let _ = fs::write(stderr_log, &err);
+        Err(AcpError::Turn { message, session_id }) => {
+            let _ = fs::write(stderr_log, &message);
             Some(TurnOutput {
                 cancelled: cancel(),
-                native_session_id: meta.native_session_id.clone(),
-                error: Some(format!("agy ACP 执行失败：{}", redact(&err, 320))),
+                native_session_id: trim_opt(Some(&session_id)).map(str::to_string).or_else(|| meta.native_session_id.clone()),
+                error: Some(format!("agy ACP 执行失败：{}", redact(&message, 320))),
                 resolved_model: meta.model.clone(),
                 ..Default::default()
             })

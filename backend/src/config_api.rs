@@ -7,7 +7,7 @@ use crate::{
     store::StoreError,
     sync::plugin, todos,
     util::{self, Lock, Result, s},
-    wechat_policy::{Policy, merge_policy, policy_file, policy_path},
+    wechat_policy::{self, Policy, merge_policy, policy_path},
 };
 use chrono::Local;
 use indexmap::IndexMap;
@@ -101,7 +101,7 @@ fn effective(root: &Path, name: &str) -> Result<(&'static str, Vec<u8>)> {
 pub fn versions(root: &Path) -> Result<Value> {
     Ok(json!({
         "domains": ver(&effective(root, "domains")?.1), "sources": ver(&effective(root, "sources")?.1),
-        "buckets": ver(&util::read(&rules::path(root))?), "policy": ver(&util::read(&policy_path(root))?),
+        "buckets": ver(&util::read(&rules::path(root))?), "policy": ver(&util::read(&wechat_policy::path(root))?),
         "repos": ver(&util::read(&root.join(projects::REPOS_FILE))?),
     }))
 }
@@ -171,9 +171,8 @@ fn usage_with(root: &Path, reg: &Domains, buckets: Option<&Value>) -> Result<(In
                 if let Some(id) = if rule.is_empty() { stamped } else { reg.resolve(rule) } { usage[&id].recent_messages += 1; }
             }
             for d in &reg.domains {
-                if root.join(&d.inbox).join("feishu").is_dir() {
-                    usage[&d.id].recent_messages += feishu.get(&d.inbox_key).map_or(0, Vec::len) as u64;
-                }
+                usage[&d.id].recent_messages += crate::chat_rows::count(root, &d.inbox, 7);
+                if root.join(&d.inbox).join("feishu").is_dir() { usage[&d.id].recent_messages += feishu.get(&d.inbox_key).map_or(0, Vec::len) as u64; }
             }
         }).map_err(|e| format!("消息引用检查失败：{}", e.code()))?;
     }
@@ -194,7 +193,6 @@ pub fn get(root: &Path) -> Result<Value> {
         "collector_schema": *sources::SCHEMA, "wechat_schema": *sources::WECHAT_SCHEMA,
         "reserved_ids": RESERVED, "id_pattern": "^[a-z][a-z0-9-]{0,31}$",
         "policy": {},
-        "capabilities": {"wechat_vault": crate::wechat_api::VAULT_ENABLED},
     });
     match document(&sb, "sources.json") {
         Ok(doc) => {
@@ -216,7 +214,7 @@ pub fn get(root: &Path) -> Result<Value> {
         Ok(list) => out["repos"] = repos_view(&list),
         Err(e) => out["repos_error"] = json!(e),
     }
-    match Policy::load(&policy_path(root)) {
+    match Policy::of_root(root) {
         Ok(p) => out["policy"] = p.public(),
         Err(e) => out["policy_error"] = json!(e),
     }
@@ -694,11 +692,14 @@ fn build_wechat(root: &Path, client: &Value, base: &Value) -> EditResult<Value> 
     let mut out = obj(base);
     for (k, v) in client {
         if v.is_null() { out.as_object_mut().unwrap().remove(k); }
-        else if k == "wxvault3" || k == "plugin" {
+        else if k == wechat_policy::migration::OLD_SECTION {
+            // Stored, it would stand for a policy file that still has to be moved.
+            return Err(invalid(format!("wechat.{k} 已移除：Zeno 不再自带微信读取功能，请刷新页面后重试"), format!("wechat.{k}")));
+        } else if k == "plugin" {
             let patch = v.as_object().ok_or_else(|| invalid(format!("{k} 必须是对象"), format!("wechat.{k}")))?;
             let mut child = obj(&out[k]);
             for (key, value) in patch {
-                if value.is_null() || key == "redaction_mode" { child.as_object_mut().unwrap().remove(key); }
+                if value.is_null() { child.as_object_mut().unwrap().remove(key); }
                 else { child[key] = value.clone(); }
             }
             out[k] = child;
@@ -721,7 +722,6 @@ fn build_wechat(root: &Path, client: &Value, base: &Value) -> EditResult<Value> 
             }
         }
     }
-    if plugin::enabled(&out) && out["wxvault3"]["enabled"] == true { return Err(invalid(crate::i18n::t(root, "plugin.both_enabled", &[]), "wechat.plugin.enabled")); }
     // Only when this save switches it on: other settings stay editable if the program went missing.
     if client.get("plugin").is_some_and(|p| p["enabled"] == true) && !plugin::is_installed(root) { return Err(invalid(crate::i18n::t(root, "plugin.not_installed", &[]), "wechat.plugin.enabled")); }
     Ok(out)
@@ -752,8 +752,8 @@ const SYNC_LOCK_WAIT: f64 = if cfg!(test) { 0.2 } else { 5.0 };
 
 pub fn save(root: &Path, payload: &Value) -> Result<(u16, Value)> {
     // Lock order everywhere: config.lock, then buckets.lock, then — only for a save that archives snapshots or prunes
-    // sync state — state/locks/sync.lock with a bounded wait (`SYNC_LOCK_WAIT`). zeno-sync holds sync.lock without
-    // ever taking config.lock or buckets.lock, so this cannot deadlock; contention ends in a retryable 409 `in_use`.
+    // sync state — state/locks/sync.lock with a bounded wait (`SYNC_LOCK_WAIT`). zeno-sync never waits for
+    // config.lock or buckets.lock while it holds sync.lock, so this cannot deadlock; contention ends in a retryable 409 `in_use`.
     let _lock = Lock::acquire(root, "config.lock")?;
     let _buckets = Lock::acquire(root, "buckets.lock")?;
     match save_locked(root, payload) {
@@ -779,11 +779,13 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
     let sdoc = document(&sb, "config/sources.json")?;
     // A file still in the old `domains` layout is never edited (it would read as "no connections" and be wiped).
     sources::reject_legacy(&sdoc, "config/sources.json", crate::runtime::locale(root)).map_err(|e| invalid(e, "sources"))?;
-    let (policy_file_path, bucket_path, repos_path) = (policy_file(root, &sdoc["wechat"]["wxvault3"]), rules::path(root), root.join(projects::REPOS_FILE));
+    // Not while the owner's rules still wait to be moved there: the move would overwrite what is saved now.
+    if hp { policy_path(root).map_err(|e| invalid(e, "policy"))?; }
+    let (policy_file_path, bucket_path, repos_path) = (wechat_policy::path(root), rules::path(root), root.join(projects::REPOS_FILE));
     let (bucket_bytes, policy_bytes, repos_bytes) = (util::read(&bucket_path)?, util::read(&policy_file_path)?, util::read(&repos_path)?);
     let cur = json!({"domains": ver(&db), "sources": ver(&sb), "buckets": ver(&bucket_bytes), "policy": ver(&policy_bytes), "repos": ver(&repos_bytes)});
-    let policy_name = policy_file_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    for (sec, present, file) in [("domains", hd, "domains.json"), ("sources", hw || hc, "sources.json"), ("buckets", hr, "buckets.json"), ("policy", hp, policy_name.as_str()), ("repos", hg, "repos.json")] {
+    let policy_name = "wechat_policy.json";
+    for (sec, present, file) in [("domains", hd, "domains.json"), ("sources", hw || hc, "sources.json"), ("buckets", hr, "buckets.json"), ("policy", hp, policy_name), ("repos", hg, "repos.json")] {
         if present {
             let exp = payload["expected_versions"][sec].as_str().ok_or_else(|| invalid(format!("expected_versions.{sec} 必填（取自 GET /api/config 的 versions）"), format!("expected_versions.{sec}")))?;
             if cur[sec] != exp { return Err(EditError::new("conflict", format!("{file} 已被其他人或进程修改，请刷新后重新编辑"), None)); }
@@ -848,7 +850,7 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
         intended = names;
         Some(doc)
     } else { None };
-    let policy = if hp { Some(merge_policy(&document(&policy_bytes, &policy_name)?, &payload["policy"]).map_err(|(m, k)| invalid(m, prefixed("policy", &k)))?) } else { None };
+    let policy = if hp { Some(merge_policy(&document(&policy_bytes, policy_name)?, &payload["policy"]).map_err(|(m, k)| invalid(m, prefixed("policy", &k)))?) } else { None };
 
     // Reference counts (todos, routing, events, recent messages, spellings in use) only matter when a workspace or one
     // of its spellings goes away; every other save skips them (they query the message store under both locks).
@@ -916,12 +918,6 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
     if let Some(wechat) = wechat && (wechat.as_object().is_some_and(|o| !o.is_empty()) || new_sdoc.get("wechat").is_some()) {
         new_sdoc["wechat"] = wechat;
     }
-    if hw && let Some(v) = new_sdoc.get_mut("wechat").and_then(|w| w.get_mut("wxvault3")).and_then(Value::as_object_mut) {
-        v.remove("redaction_mode");
-    }
-    if hp && policy_file(root, &new_sdoc["wechat"]["wxvault3"]) != policy_file_path {
-        return Err(invalid("不能在同一次保存中既修改 wxvault3 策略文件路径（config_file）又修改隐私策略，请分两次保存", "wechat.wxvault3.config_file"));
-    }
     if hw || hc || sk == "file" {
         sources::parse(&new_sdoc, &new, "sources.json").map_err(|e| invalid(format!("采集器配置无效：{e}"), "sources"))?;
     }
@@ -951,7 +947,7 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
     let stored_unsorted = bucket_order(&rules::sort_by_domain(&old_buckets, &new)) != bucket_order(&old_buckets);
     let routing_sorted = new_buckets.as_ref().is_some_and(|doc| reordered(&intended, doc) || (stored_unsorted && reordered(&bucket_order(&old_buckets), doc)));
     if let Some(doc) = &new_buckets { push_diff("buckets", bucket_path, doc, &bucket_bytes); }
-    if let Some(doc) = &policy { push_diff("wxvault3", policy_file_path, doc, &policy_bytes); }
+    if let Some(doc) = &policy { push_diff("wechat_policy", policy_file_path, doc, &policy_bytes); }
     if let Some(list) = new_repos.as_ref().filter(|_| repos_changed) {
         let doc = projects::repos_doc(list, &document(&repos_bytes, "config/repos.json")?);
         plan.push(("repos", repos_path, json_bytes(&doc)));
@@ -989,7 +985,7 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
     }
     // What the files hold once the plan is written (the response falls back to these when a re-read fails).
     let planned = |name: &str, cur: &[u8]| plan.iter().find(|(n, _, _)| *n == name).map_or_else(|| ver(cur), |(_, _, b)| ver(b));
-    let planned_versions = json!({"domains": planned("domains", &db), "sources": planned("sources", &sb), "buckets": planned("buckets", &bucket_bytes), "policy": planned("wxvault3", &policy_bytes), "repos": planned("repos", &repos_bytes)});
+    let planned_versions = json!({"domains": planned("domains", &db), "sources": planned("sources", &sb), "buckets": planned("buckets", &bucket_bytes), "policy": planned("wechat_policy", &policy_bytes), "repos": planned("repos", &repos_bytes)});
     if let Err(e) = write_plan_with_rollback(root, plan) {
         undo_moves(&moved);
         return Err(e);
@@ -1019,7 +1015,7 @@ fn save_locked(root: &Path, payload: &Value) -> EditResult<Value> {
         notices.push(format!("已保存，但清理已删除连接的同步状态失败（{e}）：控制台可能仍显示它们的旧同步结果"));
     }
     let after = effective(root, "sources").and_then(|(_, b)| document(&b, "sources.json")).unwrap_or(new_sdoc);
-    let after_policy = Policy::load(&policy_path(root)).map(|p| p.public()).unwrap_or_else(|_| json!({}));
+    let after_policy = Policy::of_root(root).map(|p| p.public()).unwrap_or_else(|_| json!({}));
     let after_buckets = rules::load(root).unwrap_or_else(|_| new_buckets.unwrap_or(old_buckets));
     let mut out = json!({
         "ok": true, "versions": versions(root).unwrap_or(planned_versions), "domains": new.domains, "wechat": sources::mask(&obj(&after["wechat"])),
@@ -1170,44 +1166,43 @@ mod tests {
         let (c, out) = sv(r, json!({"expected_versions":cfg["versions"],"domains":d}));
         assert_eq!((c, out["code"].as_str()), (409, Some("confirm_required")));
         d.as_array_mut().unwrap().push(json!({"id":"lab","label":"Lab","inbox_dir":"inbox/lab"}));
-        let (c, out) = sv(r, json!({"expected_versions":cfg["versions"],"domains":d,"confirm_default_change":true,"wechat":{"wxvault3":{"enabled":true,"config_file":"private-path","redaction_mode":"strict"}}}));
-        assert!(c == 200 && r.join("todos/lab.md").is_file() && r.join("inbox/lab").is_dir() && out["wechat"]["wxvault3"].get("redaction_mode").is_none());
+        let (c, out) = sv(r, json!({"expected_versions":cfg["versions"],"domains":d,"confirm_default_change":true,"wechat":{"enabled":true,"queue_dir":"q"}}));
+        assert!(c == 200 && r.join("todos/lab.md").is_file() && r.join("inbox/lab").is_dir() && out["wechat"]["queue_dir"] == "q");
         assert!(!sources::WECHAT_SCHEMA.to_string().contains("redaction_mode"));
-        let (c, out) = sv(r, json!({"expected_versions":out["versions"],"wechat":{"wxvault3":{"redaction_mode":"strict","max_messages_per_sync":321}}}));
-        assert_eq!((c, out["wechat"]["wxvault3"]["config_file"].as_str(), out["wechat"]["wxvault3"].get("redaction_mode").is_none()), (200, Some("private-path"), true));
-        assert_eq!(sv(r, json!({"expected_versions":out["versions"],"wechat":{"wxvault3":{"max_messages_per_sync":0}}})).0, 400);
+        // Settings of the removed built-in reader (an old browser tab) are refused, not stored.
+        let (c, out) = sv(r, json!({"expected_versions":out["versions"],"wechat":{"enabled":false,"wxvault3":{"enabled":true}}}));
+        assert_eq!((c, out["field"].as_str()), (400, Some("wechat.wxvault3")), "{out}");
+        assert_eq!(get(r).unwrap()["wechat"], json!({"enabled": true, "queue_dir": "q"}));
     }
 
     #[test]
     fn collector_plugin_settings_are_checked_and_merged() {
         let dir = setup();
         let r = dir.path();
-        let save = |plugin: Value, vault: bool| sv(r, json!({"expected_versions": get(r).unwrap()["versions"], "wechat": {"plugin": plugin, "wxvault3": {"enabled": vault}}}));
-        let refused = |plugin: Value, vault: bool, field: &str| { let (c, out) = save(plugin, vault); assert_eq!((c, out["field"].as_str()), (400, Some(field)), "{out}"); };
-        refused(json!({"enabled": true}), false, "wechat.plugin.enabled");
+        let save = |plugin: Value| sv(r, json!({"expected_versions": get(r).unwrap()["versions"], "wechat": {"plugin": plugin}}));
+        let refused = |plugin: Value, field: &str| { let (c, out) = save(plugin); assert_eq!((c, out["field"].as_str()), (400, Some(field)), "{out}"); };
+        refused(json!({"enabled": true}), "wechat.plugin.enabled");
         // Stands in for an installed package.
         util::write_json(&r.join("state/plugins/wechat-app/current.json"), &json!({"dir": "abc-1", "command": "run"})).unwrap();
         util::atomic_write(&r.join("state/plugins/wechat-app/abc-1/run"), b"x").unwrap();
-        refused(json!({"enabled": true}), true, "wechat.plugin.enabled");
         let nine: Value = (0..9).map(|n| (format!("k{n}"), json!("v"))).collect::<serde_json::Map<_, _>>().into();
         for bad in [json!("--a"), json!(["a"]), nine, json!({"Account": "me"}), json!({"a_b": "me"}), json!({"account": 1}), json!({"account": null}), json!({"account": "a\nb"}), json!({"account": "x".repeat(1001)})] {
-            refused(json!({"options": bad}), false, "wechat.plugin.options");
+            refused(json!({"options": bad}), "wechat.plugin.options");
         }
-        for (key, bad) in [("lookback_hours_initial", 721), ("lookback_hours_initial", 0), ("max_messages_per_sync", 2001)] { refused(json!({key: bad}), false, &format!("wechat.plugin.{key}")); }
-        refused(json!("x"), false, "wechat.plugin");
-        let (c, out) = save(json!({"enabled": true, "options": {"account": "me", "data-dir": "/a b"}, "max_messages_per_sync": 2000}), false);
+        for (key, bad) in [("lookback_hours_initial", 721), ("lookback_hours_initial", 0), ("max_messages_per_sync", 2001)] { refused(json!({key: bad}), &format!("wechat.plugin.{key}")); }
+        refused(json!("x"), "wechat.plugin");
+        let (c, out) = save(json!({"enabled": true, "options": {"account": "me", "data-dir": "/a b"}, "max_messages_per_sync": 2000}));
         assert_eq!(c, 200, "{out}");
-        // A later save patches single keys, `options` as a whole; the vault cannot be switched on beside it.
-        let (c, out) = save(json!({"max_messages_per_sync": 50, "options": {"data-dir": "/b"}}), false);
+        // A later save patches single keys, `options` as a whole.
+        let (c, out) = save(json!({"max_messages_per_sync": 50, "options": {"data-dir": "/b"}}));
         assert_eq!((c, &out["wechat"]["plugin"]), (200, &json!({"enabled": true, "options": {"data-dir": "/b"}, "max_messages_per_sync": 50})), "{out}");
-        let (c, out) = save(json!({"options": null}), false);
+        let (c, out) = save(json!({"options": null}));
         assert_eq!((c, &out["wechat"]["plugin"]), (200, &json!({"enabled": true, "max_messages_per_sync": 50})), "{out}");
-        refused(json!({}), true, "wechat.plugin.enabled");
         // The program went missing: other settings can still be saved, switching on cannot.
         std::fs::remove_dir_all(r.join("state/plugins")).unwrap();
-        assert_eq!(save(json!({"max_messages_per_sync": 60}), false).0, 200);
-        refused(json!({"enabled": true}), false, "wechat.plugin.enabled");
-        assert_eq!(save(json!({"enabled": false}), true).0, 200);
+        assert_eq!(save(json!({"max_messages_per_sync": 60})).0, 200);
+        refused(json!({"enabled": true}), "wechat.plugin.enabled");
+        assert_eq!(save(json!({"enabled": false})).0, 200);
     }
 
     #[test]
@@ -1540,7 +1535,7 @@ mod tests {
         let dir = setup();
         let r = dir.path();
         write_j(r, "inbox/wechat/buckets.json", json!({"default_bucket":"私聊","ignore_chats":["legacy"],"buckets":{"Nova":{"domain":"side","chat_keywords":["nova"]},"私聊":{"domain":"personal"}}}));
-        write_j(r, "config/wxvault3.json", json!({"deny_chats":["noise"],"key_file":"/private/key.json","redaction_mode":"standard"}));
+        write_j(r, "config/wechat_policy.json", json!({"deny_chats":["noise"],"key_file":"/private/key.json","redaction_mode":"standard"}));
         let cfg = get(r).unwrap();
         assert_eq!(keys(&cfg["versions"]), ["domains", "sources", "buckets", "policy", "repos"]);
         assert!(cfg.get("buckets").is_none() && routing_names(&cfg) == ["Nova", "私聊"]);
@@ -1548,7 +1543,7 @@ mod tests {
         let b = json!([{"bucket":"Nova","workspace":"nova","chat_keywords":["nova"]},{"workspace":"公司","chat_keywords":["globex"]},{"bucket":"私聊","workspace":"personal","is_default":true}]);
         let p = json!({"deny_chats":["noise","more"],"redaction_mode":"strict"});
         let body = |v: &Value, b: &Value, p: &Value| json!({"expected_versions":v,"wechat_routing":b,"policy":p});
-        for (sec, file) in [("buckets", "buckets.json"), ("policy", "wxvault3.json")] {
+        for (sec, file) in [("buckets", "buckets.json"), ("policy", "wechat_policy.json")] {
             let (mut stale, mut miss) = (cfg["versions"].clone(), cfg["versions"].clone());
             stale[sec] = json!("stale");
             miss.as_object_mut().unwrap().remove(sec);
@@ -1567,9 +1562,13 @@ mod tests {
         let (c, out) = sv(r, body(&cfg["versions"], &b, &p));
         assert!(c == 200 && out.get("buckets").is_none() && routing_names(&out) == ["公司（Globex）", "Nova", "私聊"] && routing_default(&out) == "私聊", "{out}");
         assert!(out["policy"]["deny_chats"] == json!(["noise", "more"]) && out["policy"]["redaction_mode"] == "strict" && out["versions"] == get(r).unwrap()["versions"]);
-        assert!(util::read_json(&r.join("config/wxvault3.json"))["key_file"] == "/private/key.json" && util::read_json(&rules::path(r))["ignore_chats"] == json!(["legacy"]));
-        let (c, out) = sv(r, json!({"expected_versions":out["versions"],"policy":{"ignore_filehelper":true},"wechat":{"wxvault3":{"config_file":"elsewhere.json"}}}));
-        assert_eq!((c, out["field"].as_str()), (400, Some("wechat.wxvault3.config_file")), "{out}");
+        assert!(util::read_json(&r.join("config/wechat_policy.json"))["key_file"] == "/private/key.json" && util::read_json(&rules::path(r))["ignore_chats"] == json!(["legacy"]));
+        // Nothing is saved over rules that still wait in their former place.
+        write_j(r, "config/sources.json", json!({"version": 2, "connections": [], "wechat": {"wxvault3": {"config_file": "gone.json"}}}));
+        let cfg = get(r).unwrap();
+        assert!(cfg["policy"] == json!({}) && cfg["policy_error"].as_str().unwrap().contains("wechat_policy.json"), "{cfg}");
+        let (c, out) = sv(r, json!({"expected_versions":cfg["versions"],"policy":{"ignore_filehelper":true}}));
+        assert_eq!((c, out["field"].as_str()), (400, Some("policy")), "{out}");
     }
 
     #[test]
@@ -1651,7 +1650,7 @@ mod tests {
         let r = dir.path();
         let cfg = get(r).unwrap();
         assert_eq!((&cfg["connections"], &cfg["wechat_routing"], cfg.get("sources")), (&json!([]), &json!([]), None));
-        assert_eq!(cfg["multi_instance_kinds"], json!(["github", "gitlab", "cnb", "dingtalk"]));
+        assert_eq!(cfg["multi_instance_kinds"], json!(["github", "gitlab", "cnb", "dingtalk", "slack"]));
         write_j(r, "config/sources.json", json!({"version": 2, "connections": [{"id": "nova-feishu", "kind": "feishu", "workspace": "side", "enabled": true, "config": {"profile": "p", "private_token": "keep"}}]}));
         write_j(r, "inbox/wechat/buckets.json", json!({"default_bucket": "私聊", "buckets": {"Nova": {"domain": "副业", "chat_keywords": ["nova"]}, "私聊": {"domain": "personal"}, "Globex": {"domain": "company", "scoped_rules": [{"chat_keywords": ["a"], "content_keywords": ["b"]}]}}}));
         let cfg = get(r).unwrap();
@@ -1707,7 +1706,7 @@ mod tests {
         let mut two = gh(None, None); two["primary"] = json!(true);
         assert_eq!(bad(json!([two.clone(), two])).0, "connections[1].primary");
         assert_eq!(bad(json!([{"kind": "gitlab", "enabled": true, "config": {}}])).0, "connections[0].config.base_url");
-        assert_eq!(bad(json!([{"kind": "slack", "config": {}}])).0, "connections[0].kind");
+        assert_eq!(bad(json!([{"kind": "carrier-pigeon", "config": {}}])).0, "connections[0].kind");
         // Mail passwords are stripped; mail accounts are validated as today.
         let acct = json!({"id": "a", "host": "imap.example.com", "username": "you@example.com", "keychain_service": "zeno-mail-x", "password": "hunter2-example"});
         assert_eq!(bad(json!([{"kind": "mail", "enabled": true, "config": {"accounts": [acct, acct]}}])).0, "connections[0].config.accounts[1].id");
@@ -1798,7 +1797,7 @@ mod tests {
         let (_, out) = sv(r, json!({"expected_versions": cfg["versions"], "connections": [gh(Some("main"), Some("company")), gh(Some("oss"), Some("company"))]}));
         // `oss` never synced successfully (no snapshot directory), but left sync state behind.
         let entry = json!({"company_github": {"status": "ok"}, "company_github_oss": {"status": "error"}, "wechat": {"status": "ok"}});
-        write_j(r, "state/sync_status.json", json!({"day": "2026-12-21", "sources": entry, "cursors": {"company_github_oss": "2026-12-20T00:00:00", "wechat_vault": "x"}, "daily_increments": {"company_github_oss": 3, "wechat_buckets": {}}}));
+        write_j(r, "state/sync_status.json", json!({"day": "2026-12-21", "sources": entry, "cursors": {"company_github_oss": "2026-12-20T00:00:00", "wechat_plugin": "x"}, "daily_increments": {"company_github_oss": 3, "wechat_buckets": {}}}));
         let delete_oss = json!({"expected_versions": out["versions"], "connections": [out["connections"][0].clone()]});
         // Pruning rewrites a file the sync writes: it waits for sync.lock too.
         let sync = Lock::wait(&r.join("state/locks/sync.lock"), 0.0).unwrap().unwrap();
@@ -1808,7 +1807,7 @@ mod tests {
         assert_eq!(c, 200, "{res}");
         let st = util::read_json(&r.join("state/sync_status.json"));
         assert_eq!(st["sources"], json!({"company_github": {"status": "ok"}, "wechat": {"status": "ok"}}), "{st}");
-        assert_eq!((&st["cursors"], &st["daily_increments"]), (&json!({"wechat_vault": "x"}), &json!({"wechat_buckets": {}})), "{st}");
+        assert_eq!((&st["cursors"], &st["daily_increments"]), (&json!({"wechat_plugin": "x"}), &json!({"wechat_buckets": {}})), "{st}");
         assert_eq!(st["day"], "2026-12-21");
     }
 

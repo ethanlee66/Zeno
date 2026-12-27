@@ -15,6 +15,7 @@ const GET_READ: &[&str] = &[
     "/api/proposals/session/stream", "/api/todos/artifacts", "/api/todos/attachments", "/api/message/context", "/api/outbox", "/api/html_view",
     "/api/chat/sessions", "/api/chat/session", "/api/chat/main", "/api/chat/main/history", "/api/chat/active", "/api/chat/engines", "/api/chat/queue", "/api/chat/spawns", "/api/chat/child",
     "/api/chat/permission/pending", "/api/sessions/queue", "/api/remote/events", "/api/remote/me",
+    "/api/voice/status",
 ];
 /// Not a low-risk scope: a chat message can start a task (design remote-access.md §5).
 const POST_OPERATE: &[&str] = &[
@@ -22,6 +23,7 @@ const POST_OPERATE: &[&str] = &[
     "/api/chat/queue", "/api/chat/queue/remove", "/api/chat/queue/resume", "/api/proposals/session/stop",
     "/api/sessions/send", "/api/sessions/queue/remove", "/api/sessions/queue/resume",
     "/api/chat/dispatch/stop", "/api/chat/dispatch/retry", "/api/chat/children/seen", "/api/chat/children/hide", "/api/chat/children/rename",
+    "/api/voice/transcribe",
 ];
 const POST_APPROVE: &[&str] = &[
     "/api/chat/permission/decide",
@@ -101,6 +103,7 @@ mod tests {
             ("POST", "/api/sessions/queue/remove", Operate), ("POST", "/api/sessions/queue/resume", Operate),
             ("POST", "/api/chat/dispatch/stop", Operate), ("POST", "/api/chat/dispatch/retry", Operate), ("POST", "/api/chat/children/seen", Operate), ("POST", "/api/chat/children/hide", Operate), ("POST", "/api/chat/children/rename", Operate),
             ("POST", "/api/chat/permission/decide", Approve),
+            ("GET", "/api/voice/status", Read), ("POST", "/api/voice/transcribe", Operate),
         ].into();
         for (_, path, _) in &expected { assert!(known.contains(*path), "{path} is not a route"); }
         let mut open = BTreeSet::new();

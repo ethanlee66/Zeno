@@ -92,7 +92,7 @@ fn set_uncached(root: &Path, service: &str, key: &str) -> Result<()> {
         let script = format!("add-generic-password -U -a zeno -s {service} -X {hex_key}\n");
         let out = crate::runtime::run(root, &crate::runtime::strings(&["security", "-i"]), 5.0, None, Some(&script));
         if out.code != 0 {
-            return Err(format!("写入钥匙串失败：{}", crate::events::redact(&out.stderr, 160)));
+            return Err(format!("写入钥匙串失败：{}", crate::util::redact(&out.stderr, 160)));
         }
         invalidate_cred(service);
         if crate::util::keychain_get(root, service).ok().as_deref() != Some(key) {

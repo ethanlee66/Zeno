@@ -1,6 +1,9 @@
 //! Who words a message to a task session. It decides the provenance mark on the message, whether the session may push,
 //! and what the agent is told about where the words come from (`docs/design/zeno-dispatcher.md` §7.8).
-use super::*;
+use super::{APPROVED_BY_CHAT_AGENT, APPROVED_BY_OWNER};
+use crate::{i18n::Locale, next_input, prompts, runners, util::s};
+use serde_json::Value;
+use std::path::Path;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) enum Speaker<'a> {
@@ -49,4 +52,15 @@ fn context_block(loc: Locale, chunks: &[String]) -> String {
     let chunks: Vec<String> = chunks.iter().map(|c| text(c).trim().to_string()).filter(|c| !c.is_empty()).collect();
     if chunks.is_empty() { return String::new(); }
     prompts::tr(loc, "session.dispatch.context", &[("begin", BEGIN), ("context", &chunks.join("\n")), ("end", END)])
+}
+
+/// Whether the owner clicked the session's predicted next input or typed the message. The claim of a click only counts
+/// when the text is the prediction, so edited text is always learned from. A message with attachments only gets its
+/// text from Zeno.
+fn owner_via(root: &Path, session_id: Option<&str>, body: &Value, msg: &str) -> &'static str {
+    if s(&body["message"]).trim().is_empty() { return next_input::VIA_ZENO; }
+    let clicked = body["suggestion"] == true && session_id.is_some_and(|sid| {
+        runners::managed_cli::read_messages(root, sid, 1).pop().and_then(|m| m.next).is_some_and(|n| next_input::same_text(&n.text, msg))
+    });
+    if clicked { next_input::VIA_SUGGESTED } else { next_input::VIA_OWNER }
 }

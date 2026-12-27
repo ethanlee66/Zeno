@@ -2,7 +2,7 @@
 //! Secrets live exclusively in macOS Keychain or env vars; every hook is strictly bound to a
 //! single domain, deduplicated by delivery/body hash, and rate-limited against alert storms.
 use crate::{
-    api::{Http, error},
+    http::{Http, error},
     bot,
     brain::fast,
     chat::{self, ChatTicket, MainEventInput},

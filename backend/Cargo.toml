@@ -6,12 +6,6 @@ rust-version = "1.89"
 publish = false
 license = "Apache-2.0"
 
-[features]
-default = []
-# Optional local WeChat snapshot reader (private builds only; its sources are not in the public export).
-# Off by default: WeChat messages then come only from the queue drop folder (inbox/wechat/queue).
-wechat-vault = ["dep:aes", "dep:cbc", "dep:pbkdf2", "dep:zeroize"]
-
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
@@ -26,13 +20,9 @@ mime_guess = "2"
 percent-encoding = "2"
 sha1 = "0.10"
 fs2 = "0.4"
-aes = { version = "0.8", optional = true }
-cbc = { version = "0.1", optional = true }
 hmac = "0.12"
-pbkdf2 = { version = "0.12", optional = true }
 sha2 = "0.10"
 base64 = "0.22"
-zeroize = { version = "1", optional = true }
 rusqlite = { version = "0.39", features = ["bundled"] }
 roxmltree = "0.20"
 md-5 = "0.10"

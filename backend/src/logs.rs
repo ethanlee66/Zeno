@@ -1,6 +1,6 @@
 //! Whitelisted, bounded, secret-redacted log reader and shareable diagnostics bundle.
 use crate::{
-    api::Http,
+    http::Http,
     events, perf_cache::{self, FileStamp}, runtime, timestamps,
     util::{self, s},
 };
@@ -270,12 +270,12 @@ pub fn read_api(root: &Path, source: &str, limit: usize, level: &str, query: &st
         "" | "all" => &[],
         "warn" => &["warn", "error"],
         "error" => &["error"],
-        other => return crate::api::error(400, format!("invalid log level: {other}")),
+        other => return crate::http::error(400, format!("invalid log level: {other}")),
     };
     let all = source == ALL_ERRORS_ID;
     let specs: Vec<&LogSourceSpec> = SOURCES.iter().filter(|spec| all || spec.id == source).collect();
     let Some(file) = specs.first().map(|spec| if all { "state/*.log" } else { spec.file }) else {
-        return crate::api::error(400, format!("unknown log source: {source}"));
+        return crate::http::error(400, format!("unknown log source: {source}"));
     };
     let mut scans: Vec<Scan> = specs.iter().map(|spec| scan(root, spec, true)).collect();
     let (exists, truncated) = (scans.iter().any(|sc| sc.exists), scans.iter().any(|sc| sc.truncated));
@@ -313,13 +313,13 @@ pub fn read_api(root: &Path, source: &str, limit: usize, level: &str, query: &st
 /// `GET /api/logs/bundle`: markdown diagnostics report made to be shared (see [`share_line`]).
 pub fn bundle_api(root: &Path) -> Value {
     let generated_at = util::iso_now();
-    let info = runtime::settings_info_json(root);
+    let info = crate::settings::settings_info_json(root);
     let health = util::read_json(&root.join("state/health.json"));
     let sync = util::read_json(&root.join("state/sync_status.json"));
     let note = |v: &Value| if util::present(v) { format!(" — {}", share_line(&s(v))) } else { String::new() };
     let mut md = format!(
-        "# Zeno Diagnostics Bundle\n\n- Generated: {generated_at}\n- Version: v{} ({})\n- Platform: {} / {}\n- Mode: {}\n- Locale: {}\n- Workspace: {} domains, {} open todos, {} done todos\n",
-        s(&info["version"]), s(&info["edition"]), s(&info["platform"]), s(&info["arch"]),
+        "# Zeno Diagnostics Bundle\n\n- Generated: {generated_at}\n- Version: v{}\n- Platform: {} / {}\n- Mode: {}\n- Locale: {}\n- Workspace: {} domains, {} open todos, {} done todos\n",
+        s(&info["version"]), s(&info["platform"]), s(&info["arch"]),
         if info["demo"] == true { "demo" } else { "live" }, s(&info["locale"]),
         info["domains_count"], info["todos_open"], info["todos_done"],
     );

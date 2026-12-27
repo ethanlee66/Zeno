@@ -8,7 +8,7 @@ import {
 import { useT } from "../../i18n";
 import { errMsg, useCopyFeedback } from "../../utils/common";
 import { Button, CopyIcon, Input } from "../ui";
-import { ConnectedBar, ExtLink, PendingLinkBox, StatusLine, useAuthState } from "./AuthBannerBits";
+import { ConnectedBar, ExtLink, PendingLinkBox, SlackSetupSteps, StatusLine, useAuthState } from "./AuthBannerBits";
 
 // ---------------------------------------------------------------------------
 // Auth banners (Feishu & Keychain collectors sharing useAuthState / ConnectedBar / PendingLinkBox / ExtLink)
@@ -137,15 +137,15 @@ export function CollectorAuthBanner({ collectorType, label, keychainSupported, g
 }) {
   const hasOneClick = (collectorType === "github" && (ghAuthenticated || gitCredentialAvailable)) || (collectorType === "cnb" && gitCredentialAvailable);
   const [token, setToken] = useState(""), [configured, setConfigured] = useState<boolean | null>(initialConfigured ?? null), [editing, setEditing] = useState(false);
-  const [showGuide, setShowGuide] = useState(false), [showManual, setShowManual] = useState(collectorType !== "github" && !hasOneClick);
+  const [showGuide, setShowGuide] = useState(collectorType === "slack"), [showManual, setShowManual] = useState(collectorType !== "github" && !hasOneClick);
   const [clientId, setClientId] = useState(""), [showDeviceInput, setShowDeviceInput] = useState(false);
   const [deviceState, setDeviceState] = useState<{ userCode: string; verificationUri: string } | null>(null);
   const { statusMsg, setStatusMsg, busy: saving, timerRef, run } = useAuthState();
   const tk = useT().settings.domains.auth;
   const tw = useT().settings.domains.wecom;
-  const secretLabel = collectorType === "dingtalk" ? "Client Secret" : collectorType === "wecom" ? "Bot Secret" : "Access Token";
+  const secretLabel = collectorType === "dingtalk" ? "Client Secret" : collectorType === "wecom" ? "Bot Secret" : collectorType === "slack" ? "User OAuth Token" : "Access Token";
 
-  useEffect(() => { setShowGuide(false); }, [collectorType]);
+  useEffect(() => { setShowGuide(collectorType === "slack"); }, [collectorType]);
 
   useEffect(() => { if (collectorType === "cnb" && gitCredentialAvailable && !editing) setShowManual(false); }, [collectorType, gitCredentialAvailable, editing]);
   useEffect(() => {
@@ -244,12 +244,12 @@ export function CollectorAuthBanner({ collectorType, label, keychainSupported, g
           </div>
         </div>
       ) : (
-        <div className="flex items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="flex items-center gap-1.5 font-medium text-stone-700"><KeyRound className="h-3.5 w-3.5 text-stone-500" />{secretLabel}<span className="font-normal text-stone-400">{tk.autoKeychain}</span></span>
           <div className="flex items-center gap-2.5">
-            {(collectorType === "dingtalk" || collectorType === "wecom") && <button type="button" onClick={() => setShowGuide((v) => !v)} className="text-stone-500 hover:text-stone-900 hover:underline">{showGuide ? tk.hideGuide : tk.guide}</button>}
+            {(collectorType === "dingtalk" || collectorType === "wecom" || collectorType === "slack") && <button type="button" onClick={() => setShowGuide((v) => !v)} className="text-stone-500 hover:text-stone-900 hover:underline">{showGuide ? tk.hideGuide : tk.guide}</button>}
             {(collectorType === "gitlab" || collectorType === "cnb") && <button type="button" disabled={saving} onClick={() => void importGitCred()} className="font-medium text-stone-600 hover:text-stone-900 hover:underline">{tk.importGit}</button>}
-            {tokenUrl && <ExtLink href={tokenUrl} label={tk.getToken} />}
+            {tokenUrl && <ExtLink href={tokenUrl} label={collectorType === "slack" ? tk.slackCreateApp : tk.getToken} />}
             {editing && <button type="button" onClick={() => setEditing(false)} className="text-stone-500 hover:text-stone-900">{tk.cancel}</button>}
           </div>
         </div>
@@ -268,10 +268,11 @@ export function CollectorAuthBanner({ collectorType, label, keychainSupported, g
           <li>{tw.botGuide3}</li>
         </ol>
       )}
+      {collectorType === "slack" && showGuide && <SlackSetupSteps />}
       {!keychainSupported && <div className="rounded-md border border-amber-200/80 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-800">{tk.nonMacos(<code className="font-mono">env_var</code>)}</div>}
       {showManual && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <Input size="sm" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={tk.pastePlaceholder(secretLabel)} className="min-w-[14rem] flex-1 bg-white" />
+          <Input size="sm" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={collectorType === "slack" ? "xoxp-…" : tk.pastePlaceholder(secretLabel)} aria-label={secretLabel} className="min-w-[14rem] flex-1 bg-white" />
           <Button variant="soft" size="xs" disabled={saving || !token.trim()} onClick={() => void save(false)}>{saving ? tk.saving : tk.save}</Button>
           {collectorType === "github" && tokenUrl && <ExtLink href={tokenUrl} label={tk.generate} className="px-1 text-xs text-indigo-600 hover:text-indigo-700" />}
         </div>

@@ -62,6 +62,7 @@ fn root() -> tempfile::TempDir {
     util::write_json(&root.path().join("config/runtime.json"), &json!({"task_runner": {"runners": {"codex": missing, "agy": missing}}})).unwrap();
     util::write_json(&root.path().join("config/sources.json"), &json!({"version": 2, "connections": [], "wechat": {"enabled": false}})).unwrap();
     util::atomic_write(&root.path().join("web/dist/index.html"), b"<!doctype html><title>Native console</title>").unwrap();
+    util::atomic_write(&root.path().join("web/dist/tray.html"), b"<!doctype html><title>Panel</title>").unwrap();
     util::atomic_write(&root.path().join("web/dist/assets/app.js"), b"console.log('native')").unwrap();
     root
 }
@@ -112,6 +113,12 @@ fn pure_native_http_mcp_business_and_static_routes() {
     }
     assert!(s.get("/route/inside/spa").text().unwrap().contains("Native console"));
     assert_eq!(s.get("/assets/missing.js").status(), 404);
+    assert_eq!(s.get("/missing.html").status(), 404);
+    for (page, title) in [("/", "Native console"), ("/index.html", "Native console"), ("/route/inside/spa", "Native console"), ("/tray.html", "Panel")] {
+        let r = s.get(page);
+        assert_eq!(r.headers()["cache-control"], "no-cache", "{page}");
+        assert!(r.text().unwrap().contains(title), "{page}");
+    }
     assert_eq!(s.get("/assets/app.js").headers()["cache-control"], "public, max-age=31536000, immutable");
     assert_eq!(s.get_json("/api/domains")["domains"].as_array().unwrap().len(), 2);
     assert_eq!(s.post_json("/api/todos/add", &json!({"domain": "work", "text": "Native todo", "priority": "P1"}))["ok"], true);

@@ -14,7 +14,7 @@ import { mailAdjustField } from "../sources/MailAccountsEditor";
 import { objectListError, type Item } from "../sources/ObjectListEditor";
 import { Button, useConfirm } from "../ui";
 import type { PrivacyFocusRequest } from "../wechat/PrivacyEditor";
-import { editableWechatFields, pluginCollects, routingChanges, wechatClientError, wechatDirty as isWechatDirty, wechatPatch } from "../wechat/routing";
+import { pluginCollects, routingChanges, wechatClientError, wechatDirty as isWechatDirty, wechatPatch } from "../wechat/routing";
 import { registryOf, type ConfirmFn } from "../wechat/shared";
 import type { WechatTab } from "../wechat/WechatSourceCard";
 import type { RecentChatsState } from "../wechat/WechatTestTool";
@@ -54,7 +54,7 @@ interface ConfigDraftValue {
   notices: string[]; setNotices: (n: string[]) => void;
   confirm: ConfirmFn; savedRegistry: DomainRegistry; draftRegistry: DomainRegistry;
   multiKinds: Set<string>; savedConnections: Map<string, ConnectionDraft>; savedRepos: Map<string, RepoDraft>;
-  wechatFields: WechatField[]; vaultAvailable: boolean; recent: RecentChatsState; loadRecent: (collect?: boolean) => Promise<void>;
+  wechatFields: WechatField[]; recent: RecentChatsState; loadRecent: (collect?: boolean) => Promise<void>;
   defaultConfirmed: boolean; setDefaultConfirmed: (v: boolean) => void;
   reveal: RevealRequest | null; requestReveal: (target: RevealTarget) => void;
   /** Active tab; "all" whenever the picked workspace is gone or there is only one space. */
@@ -108,7 +108,6 @@ function locateField(field: string | undefined, sent: { domains: ConfigDraft["do
 function wechatErrorTab(field = ""): WechatTab | undefined {
   if (field.startsWith("policy.")) return "privacy";
   if (/^wechat\.plugin(\.|$)/.test(field)) return "plugin";
-  if (field.startsWith("wechat.") && field !== "wechat.enabled") return "advanced";
   return undefined;
 }
 
@@ -161,8 +160,7 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
   const savedRegistry = useMemo(() => registryOf(cfg?.domains ?? []), [cfg?.domains]);
   const draftRegistry = useMemo(() => registryOf(draft?.domains ?? []), [draft?.domains]);
   const multiKinds = useMemo(() => new Set(cfg?.multi_instance_kinds ?? []), [cfg?.multi_instance_kinds]);
-  const vaultAvailable = cfg?.capabilities.wechat_vault !== false;
-  const wechatFields = useMemo(() => editableWechatFields(cfg?.wechat_schema.fields, vaultAvailable), [cfg?.wechat_schema, vaultAvailable]);
+  const wechatFields = useMemo(() => cfg?.wechat_schema.fields ?? [], [cfg?.wechat_schema]);
   const savedDraft = useMemo(() => (cfg ? draftFromConfig(cfg) : null), [cfg]);
   const savedConnections = useMemo(() => new Map((savedDraft?.connections ?? []).map((c) => [c.id, c])), [savedDraft]);
   const savedRepos = useMemo(() => new Map((savedDraft?.repos ?? []).map((r) => [r.key, r])), [savedDraft]);
@@ -387,7 +385,7 @@ export function ConfigDraftProvider({ onToast, onChanged, onDirtyChange, childre
   const value: ConfigDraftValue = {
     cfg, draft, loadState, loadError, load, edit, dirty, saving, saveError, setSaveError, save, discard, handleReload, reloadFromServer, refreshAfterExternalChange,
     notices, setNotices, confirm, savedRegistry, draftRegistry, multiKinds, savedConnections, savedRepos,
-    wechatFields, vaultAvailable, recent, loadRecent, defaultConfirmed, setDefaultConfirmed, reveal, requestReveal,
+    wechatFields, recent, loadRecent, defaultConfirmed, setDefaultConfirmed, reveal, requestReveal,
     scope, setScope, dirtyScopes,
     wechatExpanded, setWechatExpanded, wechatTab, setWechatTab, focusPattern, setFocusPattern,
   };
@@ -433,9 +431,8 @@ export function ConfigSaveBar() {
     if (workspace) requestReveal({ kind: "repos", workspace, repoKey: changed?.key });
   };
   const dirtyWechatTab = (): WechatTab | undefined => {
-    const changed = wechatFields.filter((f) => f.key !== "enabled" && isWechatDirty([f], cfg.wechat, draft.wechat));
-    if (changed.length === 0) return undefined;
-    return changed.some((f) => f.key.startsWith("plugin.")) ? "plugin" : "advanced";
+    const pluginFields = wechatFields.filter((f) => f.key.startsWith("plugin."));
+    return isWechatDirty(pluginFields, cfg.wechat, draft.wechat) ? "plugin" : undefined;
   };
   const targets: Array<{ label: string; onClick: () => void }> = [
     ...(dirty.domains ? [{ label: td.dirty.domains, onClick: () => { const id = firstDirtyDomain(); if (id && draft.domains.some((d) => d.id === id)) requestReveal({ kind: "domain", id }); else setScope("all"); } }] : []),

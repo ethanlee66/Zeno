@@ -17,13 +17,14 @@ pub mod opencode;
 pub mod package;
 pub mod registry;
 pub mod resident;
+pub mod transport_retry;
 pub mod worktree_mgr;
 
 #[cfg(test)]
 mod tests;
 
 use crate::{
-    api::Http,
+    http::Http,
     brain::providers,
     runtime,
     util::{Result, first_str, s},

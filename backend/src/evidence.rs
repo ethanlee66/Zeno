@@ -1,5 +1,6 @@
 //! Raw-layer evidence reader (L1). Resolves a stable source id to its domain, code-decided direction, time and
 //! redacted text, straight from the raw data: WeChat `processed-*.jsonl` (`wx3:` / `wx4:`), per-domain Feishu JSONL (`om_`),
+//! the shared rows of `chat_rows::KINDS` (`slack:`; their `context` rows resolve by id but are never collected),
 //! per-account mail snapshots `<inbox>/mail/<account>/latest.json` (`mail:`; subject + snippet only, always untrusted),
 //! Ask Zeno user turns (`chat:<session>:<turn>`), owner decisions (`dec:<date>:<key>`) and task-session cards
 //! (`task:<domain>:<proposal_id>`: the card + its verification record, domain-scoped). Direction is never taken
@@ -11,7 +12,7 @@
 //! task session is `sess:<session>:<turn>` (owner); it only feeds the habits pass ([`session_turns`]) and is never part of
 //! [`for_domain_since`]: such messages steer an agent and are no facts. Depends only on util / config / the domain
 //! registry and the conversation store (proposal and verification files are read as raw JSON); never reads memory files.
-use crate::{chat::{ChatRecord, MAIN_SESSION_ID}, config::Domains, events, runners::managed_cli::ManagedSessionMeta, session_store, todos::Todos, util::{self, Result}};
+use crate::{chat::{ChatRecord, MAIN_SESSION_ID}, chat_rows, config::Domains, events, runners::managed_cli::ManagedSessionMeta, session_store, todos::Todos, util::{self, Result}};
 use chrono::NaiveDate;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -39,12 +40,18 @@ pub enum Direction { Owner, Inbound, Decision }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Source { Wechat, Feishu, Mail, Chat, Decision, Task, Session }
+pub enum Source {
+    Wechat, Feishu,
+    /// A message of one of [`chat_rows::KINDS`].
+    Message,
+    Mail, Chat, Decision, Task, Session,
+}
 
 impl Source {
     pub fn of(id: &str) -> Option<Self> {
         let t = id.trim();
         if crate::wechat_policy::is_wechat_id(t) { return Some(Self::Wechat); }
+        if chat_rows::of_id(t).is_some() { return Some(Self::Message); }
         [("om_", Self::Feishu), ("mail:", Self::Mail), ("chat:", Self::Chat), ("dec:", Self::Decision), ("task:", Self::Task), ("sess:", Self::Session)]
             .into_iter().find(|(p, _)| t.starts_with(p)).map(|(_, s)| s)
     }
@@ -86,6 +93,7 @@ pub fn resolve(root: &Path, id: &str) -> Option<Evidence> {
         Source::Feishu => reg.domains.iter().find_map(|d| {
             feishu_rows(root, &d.inbox, None).into_iter().find(|row| row["id"] == id).map(|row| feishu_evidence(&d.id, &row))
         }),
+        Source::Message => reg.domains.iter().find_map(|d| chat_rows::find(root, &d.inbox, id).map(|row| rows_evidence(&d.id, &row))),
         Source::Mail => reg.domains.iter().find_map(|d| mail_rows(root, &d.inbox).into_iter().find(|row| row["id"] == id).map(|row| mail_evidence(&d.id, &row))),
         Source::Chat => {
             let (session, _) = id.strip_prefix("chat:")?.rsplit_once(':')?;
@@ -106,7 +114,7 @@ pub fn resolve(root: &Path, id: &str) -> Option<Evidence> {
     }
 }
 
-/// Raw (unredacted) row of a WeChat / Feishu / mail source id with the canonical domain it resolves to — the same
+/// Raw (unredacted) row of a message source id (WeChat, Feishu, [`chat_rows::KINDS`], mail) with the canonical domain it resolves to — the same
 /// lookup as [`resolve`]. For code that needs structured fields (attachment collection: file keys, attachment
 /// lists); never log or prompt the row. `None` for other sources, unknown ids and unmapped WeChat rows.
 pub fn source_row(root: &Path, id: &str) -> Option<(String, Value)> {
@@ -116,6 +124,7 @@ pub fn source_row(root: &Path, id: &str) -> Option<(String, Value)> {
         Source::Wechat => jsonl_files(&root.join(WECHAT_DIR), "processed-", None).iter()
             .find_map(|p| wechat_row(p, id).and_then(|row| Some((reg.message_domain(util::s(&row["domain"]).trim())?, row)))),
         Source::Feishu => reg.domains.iter().find_map(|d| feishu_rows(root, &d.inbox, None).into_iter().find(|row| row["id"] == id).map(|row| (d.id.clone(), row))),
+        Source::Message => reg.domains.iter().find_map(|d| chat_rows::find(root, &d.inbox, id).map(|row| (d.id.clone(), row))),
         Source::Mail => reg.domains.iter().find_map(|d| mail_rows(root, &d.inbox).into_iter().find(|row| row["id"] == id).map(|row| (d.id.clone(), row))),
         _ => None,
     }
@@ -141,7 +150,7 @@ fn row_secs(row: &Value, key: &str) -> Option<i64> {
 
 /// Rows of the same chat and the same domain as source `id` within ±`window_secs` of it (sibling files of a
 /// task-session card, design task-sessions.md §11.9): WeChat rows with the same `chat_username` (else `wx_chat_hash`)
-/// whose `domain` maps to the source's domain; Feishu rows with the same `chat_id` in the source domain's inbox.
+/// whose `domain` maps to the source's domain; Feishu and [`chat_rows::KINDS`] rows with the same `chat_id` in the source domain's inbox.
 /// `None` when the source row is unknown, has no chat key or no parsable time. Other domains' rows never appear.
 pub fn chat_neighbours(root: &Path, id: &str, window_secs: i64) -> Option<ChatNeighbours> {
     let id = id.trim();
@@ -150,7 +159,7 @@ pub fn chat_neighbours(root: &Path, id: &str, window_secs: i64) -> Option<ChatNe
     let source = Source::of(id)?;
     let (time_key, chat_keys): (&str, &[&str]) = match source {
         Source::Wechat => ("timestamp", &["chat_username", "wx_chat_hash"]),
-        Source::Feishu => ("create_time", &["chat_id"]),
+        Source::Feishu | Source::Message => ("create_time", &["chat_id"]),
         _ => return None,
     };
     let at = row_secs(&src, time_key)?;
@@ -161,10 +170,14 @@ pub fn chat_neighbours(root: &Path, id: &str, window_secs: i64) -> Option<ChatNe
     let since = day(at - window_secs - 86_400)?;
     let candidates: Vec<Value> = match source {
         Source::Wechat => jsonl_files(&root.join(WECHAT_DIR), "processed-", Some(since)).into_iter()
-            .flat_map(|p| rows_mentioning(&p, &chat)).filter(|r| reg.message_domain(util::s(&r["domain"]).trim()).as_deref() == Some(domain.as_str())).collect(),
+            .flat_map(|p| util::jsonl_with(&p, &chat)).filter(|r| reg.message_domain(util::s(&r["domain"]).trim()).as_deref() == Some(domain.as_str())).collect(),
         _ => {
             let inbox = &reg.domains.iter().find(|d| d.id == domain)?.inbox;
-            jsonl_files(&root.join(inbox).join("feishu"), "", Some(since)).into_iter().flat_map(|p| rows_mentioning(&p, &chat)).collect()
+            let files = match chat_rows::of_id(id) {
+                Some(kind) => chat_rows::files(root, inbox, kind, Some(since)),
+                None => jsonl_files(&root.join(inbox).join("feishu"), "", Some(since)),
+            };
+            files.iter().flat_map(|p| util::jsonl_with(p, &chat)).collect()
         }
     };
     let mut seen: HashSet<String> = HashSet::from([id.to_string()]);
@@ -280,13 +293,14 @@ pub fn session_turns(root: &Path, domain: &str) -> Vec<SessionTurn> {
 }
 
 /// Every evidence item of one canonical domain dated on/after `since` (WeChat rows mapped to the domain, its Feishu
-/// inbox, user turns of chat sessions bound to it, and its decisions), oldest first. All-view chats are excluded.
+/// and [`chat_rows::KINDS`] inboxes, user turns of chat sessions bound to it, and its decisions), oldest first. All-view chats are excluded.
 pub fn for_domain_since(root: &Path, domain: &str, since: NaiveDate) -> Vec<Evidence> {
     let Some(reg) = registry(root) else { return vec![] };
     let Some(d) = reg.domains.iter().find(|d| d.id == domain) else { return vec![] };
     let mut out: Vec<Evidence> = wechat_rows(root, Some(since)).into_iter()
         .filter_map(|(_, row)| wechat_evidence(&reg, &row)).filter(|e| e.domain == domain).collect();
     out.extend(feishu_rows(root, &d.inbox, Some(since)).iter().map(|row| feishu_evidence(domain, row)));
+    out.extend(message_rows(root, &d.inbox, since).map(|row| rows_evidence(domain, &row)));
     let since_s = since.format("%Y-%m-%d").to_string();
     for (session, raw_domain, turns) in logged(root, session_store::chat::all_user_turns(root)).unwrap_or_default() {
         let session_domain = chat_domain(&reg, &raw_domain);
@@ -327,8 +341,8 @@ fn hints(row: &Value) -> MessageHints {
     }
 }
 
-/// WeChat / Feishu messages of one canonical domain from files dated on/after `since`, with their prompt hints
-/// (offline replay of triage batches; chat turns and decisions are not messages). Unordered: the two sources write
+/// WeChat / Feishu / [`chat_rows::KINDS`] messages of one canonical domain from files dated on/after `since`, with their prompt hints
+/// (offline replay of triage batches; chat turns and decisions are not messages). Unordered: the sources write
 /// different timestamp formats, so callers order by parsed time.
 pub fn messages_for_domain_since(root: &Path, domain: &str, since: NaiveDate) -> Vec<(Evidence, MessageHints)> {
     let Some(reg) = registry(root) else { return vec![] };
@@ -336,6 +350,7 @@ pub fn messages_for_domain_since(root: &Path, domain: &str, since: NaiveDate) ->
     let mut out: Vec<(Evidence, MessageHints)> = wechat_rows(root, Some(since)).into_iter()
         .filter_map(|(_, row)| wechat_evidence(&reg, &row).filter(|e| e.domain == domain).map(|e| (e, hints(&row)))).collect();
     out.extend(feishu_rows(root, &d.inbox, Some(since)).iter().map(|row| (feishu_evidence(domain, row), hints(row))));
+    out.extend(message_rows(root, &d.inbox, since).map(|row| (rows_evidence(domain, &row), hints(&row))));
     out
 }
 
@@ -412,15 +427,6 @@ fn jsonl_files(dir: &Path, prefix: &str, since: Option<NaiveDate>) -> Vec<PathBu
         }).collect();
     files.sort_by(|a, b| b.0.cmp(&a.0));
     files.into_iter().map(|(_, p)| p).collect()
-}
-
-/// The rows of one file whose text contains `needle` (a chat id): only those are parsed. An id JSON may write with an
-/// escape is not looked for in the raw text; every row is parsed then.
-fn rows_mentioning(path: &Path, needle: &str) -> Vec<Value> {
-    if !needle.bytes().all(|b| b.is_ascii_alphanumeric() || b"@_-.:".contains(&b)) { return util::jsonl(path); }
-    let Ok(text) = fs::read(path) else { return vec![] };
-    let text = String::from_utf8_lossy(&text);
-    text.lines().filter(|l| l.contains(needle)).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(Value::is_object).collect()
 }
 
 fn wechat_rows(root: &Path, since: Option<NaiveDate>) -> Vec<(PathBuf, Value)> {
@@ -511,6 +517,18 @@ fn feishu_evidence(domain: &str, row: &Value) -> Evidence {
     Evidence {
         id: util::s(&row["id"]), source: Source::Feishu, domain: domain.into(), direction: row_direction(row),
         ts: util::first_str(row, &["create_time", "received_at"]).unwrap_or("").into(), text: redacted(&util::s(&row["content"])),
+    }
+}
+
+/// Stored messages of [`chat_rows::KINDS`] from files dated on/after `since`, without the rows kept only as context.
+fn message_rows<'a>(root: &'a Path, inbox: &'a str, since: NaiveDate) -> impl Iterator<Item = Value> + 'a {
+    chat_rows::KINDS.iter().flat_map(move |k| chat_rows::stored(root, inbox, k, Some(since))).filter(|r| !chat_rows::is_context(r))
+}
+
+fn rows_evidence(domain: &str, row: &Value) -> Evidence {
+    Evidence {
+        id: util::s(&row["id"]), source: Source::Message, domain: domain.into(), direction: row_direction(row),
+        ts: util::s(&row["create_time"]), text: redacted(&util::s(&row["content"])),
     }
 }
 
@@ -671,6 +689,34 @@ pub(crate) mod tests {
         assert_eq!(ev(&chat_evidence_id("s_x0001", "钩子转来的话")).unwrap().direction, Direction::Inbound);
         let _hook = begin_chat_turn(r, "hook-work-abc", "work", "inbound_hook", "进行中的钩子回合").unwrap();
         assert_eq!(ev(&chat_evidence_id("hook-work-abc", "进行中的钩子回合")).unwrap().direction, Direction::Inbound);
+    }
+
+    #[test]
+    fn chat_rows_are_evidence_of_their_domain_without_context_rows() {
+        let root = fixture();
+        let r = root.path();
+        let row = |id: &str, extra: Value| { let mut v = json!({"id": id, "source_tag": "watch", "chat_id": "C1", "chat_name": "#dev", "chat_type": "group", "sender": "Bob", "direction": "in",
+            "create_time": "2026-12-08T10:00:00+08:00", "content": "ship it token=abcdef123456"}); crate::sync::merge_obj(&mut v, extra); v };
+        util::append_jsonl(&r.join("inbox/work/slack/2026-12-08.jsonl"), &[
+            row("slack:T1-C1-1-1", json!({"at_me": true, "source_tag": "at_me"})), row("slack:T1-C1-2-1", json!({"source_tag": "context"})), row("slack:T1-C2-3-1", json!({"chat_id": "C2"}))]).unwrap();
+        util::append_jsonl(&r.join("inbox/work/slack/client/2026-12-10.jsonl"), &[row("slack:T1-C1-4-1", json!({"direction": "out", "source_tag": "own"}))]).unwrap();
+        let e = resolve(r, "slack:T1-C1-1-1").unwrap();
+        assert_eq!((e.source, e.direction, e.domain.as_str(), json!(e.source)), (Source::Message, Direction::Inbound, "work", json!("message")));
+        assert!(!e.text.contains("abcdef123456"));
+        assert_eq!(resolve(r, "slack:T1-C1-4-1").unwrap().direction, Direction::Owner);
+        assert!(resolve(r, "slack:T1-C1-2-1").is_some() && resolve(r, "slack:t1-c1-1-1").is_none());
+        assert_eq!(source_row(r, "slack:T1-C1-4-1").unwrap().0, "work");
+        let mut near: Vec<String> = chat_neighbours(r, "slack:T1-C1-1-1", 60).unwrap().rows.iter().map(|(_, v)| util::s(&v["id"])).collect();
+        near.sort();
+        assert_eq!(near, ["slack:T1-C1-2-1", "slack:T1-C1-4-1"]);
+        let since = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let mut ids: Vec<String> = for_domain_since(r, "work", since).into_iter().map(|e| e.id).filter(|i| i.starts_with("slack:")).collect();
+        ids.sort();
+        assert_eq!(ids, ["slack:T1-C1-1-1", "slack:T1-C1-4-1", "slack:T1-C2-3-1"]);
+        let msgs = messages_for_domain_since(r, "work", since);
+        assert_eq!(msgs.iter().filter(|(e, _)| e.source == Source::Message).count(), 3);
+        assert_eq!(msgs.iter().find(|(e, _)| e.id == "slack:T1-C1-1-1").unwrap().1, MessageHints { chat: "#dev".into(), sender: "Bob".into(), group: true, at_me: true });
+        assert!(!for_domain_since(r, "personal", since).iter().any(|e| e.source == Source::Message));
     }
 
     #[test]

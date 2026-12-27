@@ -1,5 +1,5 @@
 //! Objective structural signals only; semantic triage remains the AI's responsibility.
-use crate::{util::{read_json, s}, wechat_policy};
+use crate::{chat_rows::{self, TAG_P2P}, util::{read_json, s}};
 use serde_json::Value;
 use std::path::Path;
 
@@ -75,8 +75,9 @@ impl Signals {
         if channel == "feishu" { return s(&msg["source_tag"]) == "at_me"; }
         if channel == "wecom" { return s(&msg["source_tag"]) == "at_me" || msg["at_me"] == true; }
         if msg["at_me"] == true { return true; }
+        if chat_rows::of_kind(channel).is_some() { return false; }
         // Judged at intake without the quoted message, which the stored text includes.
-        if wechat_policy::is_plugin_id(&s(&msg["id"])) { return false; }
+        if msg["source"] == "plugin" { return false; }
         let content = s(&msg["content"]).trim().to_lowercase();
         self.aliases.iter().any(|a| {
             let a = a.trim().to_lowercase();
@@ -89,6 +90,7 @@ impl Signals {
         if s(&msg["content"]).trim().is_empty() { return false; }
         if channel == "feishu" { return !["bot", "app"].contains(&s(&msg["sender_type"]).trim().to_lowercase().as_str()); }
         if channel == "wecom" { return s(&msg["source_tag"]) != "event"; }
+        if chat_rows::of_kind(channel).is_some() { return !chat_rows::is_context(msg) && (msg["sender_type"] != "app" || self.is_at_me(msg, channel)); }
         self.allow_filehelper || !(s(&msg["chat_username"]).eq_ignore_ascii_case("filehelper") || s(&msg["chat_name"]).contains("文件传输助手"))
     }
 
@@ -98,7 +100,7 @@ impl Signals {
         let (t, lc) = (raw.trim(), raw.trim().to_lowercase());
         if PURE_EMOJI_PLACEHOLDERS.contains(&lc.as_str()) { return true; }
         if MEDIA_PLACEHOLDERS.contains(&lc.as_str()) { return false; }
-        all_bracket_tokens(t) || is_unicode_emoji_or_punct_only(t)
+        all_bracket_tokens(t) || is_unicode_emoji_or_punct_only(t) || (chat_rows::of_kind(channel).is_some() && msg["emoji_only"] == true)
     }
 
     pub fn is_low_signal_noise(&self, msg: &Value, channel: &str) -> bool {
@@ -125,6 +127,9 @@ impl Signals {
         }
         if channel == "wecom" {
             return match s(&msg["source_tag"]).as_str() { "at_me" => Some("wecom_at_me"), "p2p" => Some("wecom_p2p"), _ => None };
+        }
+        if let Some(kind) = chat_rows::of_kind(channel) {
+            return if self.is_at_me(msg, channel) { Some(kind.at_me_signal) } else { (msg["source_tag"] == TAG_P2P).then_some(kind.p2p_signal) };
         }
         if self.is_at_me(msg, channel) { return Some("wechat_at_me"); }
         let (dir, kind) = (s(&msg["direction"]), s(&msg["chat_type"]));
@@ -154,6 +159,25 @@ mod tests {
             (json!({"content":"？"}), false, false), (json!({"content":"[表情]","at_me":true}), false, false),
             (json!({"content":"明天把接口文档发你"}), false, false),
         ] { assert_eq!(cfg.is_noise_for_chat(&msg, "wechat", open), exp); }
+    }
+
+    #[test]
+    fn chat_rows_are_judged_by_their_tags_not_by_aliases() {
+        let cfg = Signals { aliases: vec!["alice".into()], allow_filehelper: false };
+        for k in chat_rows::KINDS {
+            let ch = k.kind;
+            let row = |tag: &str, extra: Value| { let mut v = json!({"content": "please check", "source_tag": tag, "sender_type": "user"}); crate::sync::merge_obj(&mut v, extra); v };
+            assert_eq!(cfg.classify(&row("at_me", json!({"at_me": true})), ch), Some(k.at_me_signal));
+            assert_eq!(cfg.classify(&row("p2p", json!({})), ch), Some(k.p2p_signal));
+            for tag in ["watch", "thread", "own"] { assert!(cfg.actionable(&row(tag, json!({"content": "@alice hi"})), ch) && cfg.classify(&row(tag, json!({"content": "@alice hi"})), ch).is_none(), "{tag}"); }
+            assert!(!cfg.actionable(&row("context", json!({})), ch) && !cfg.actionable(&row("p2p", json!({"content": " "})), ch));
+            assert!(!cfg.actionable(&row("watch", json!({"sender_type": "app"})), ch) && cfg.actionable(&row("at_me", json!({"sender_type": "app", "at_me": true})), ch));
+            for (text, noise) in [(":+1::skin-tone-2: :tada:", true), ("好的", true), (":tada: shipped", false), ("ready at 10:30:00", false), ("::", true)] {
+                assert_eq!(cfg.is_noise_for_chat(&row("p2p", json!({"content": text, "emoji_only": text.ends_with("tada:")})), ch, false), noise, "{text}");
+            }
+            assert!(!cfg.is_noise_for_chat(&row("at_me", json!({"content": ":eyes:", "at_me": true})), ch, false));
+        }
+        assert!(!cfg.is_noise_for_chat(&json!({"content": ":tada:"}), "wechat", true), "other channels keep their rules");
     }
 
     #[test]

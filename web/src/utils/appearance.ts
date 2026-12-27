@@ -115,6 +115,12 @@ export function initAppearance(): void {
   }
 }
 
+/** Takes over what was chosen in another window. */
+export function rereadAppearance(): void {
+  currentPrefs = readAppearancePrefs();
+  applyAppearancePrefs(currentPrefs);
+}
+
 export function useAppearance() {
   const [prefs, setPrefs] = useState<AppearancePrefs>(() => currentPrefs);
 

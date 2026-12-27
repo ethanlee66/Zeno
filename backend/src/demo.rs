@@ -75,8 +75,7 @@ pub fn seed(root: &Path, locale: Locale, today: NaiveDate) -> Result<()> {
              "config": {"host": "https://cnb.example.com", "keychain_service": "zeno-side-cnb-token",
                 "env_var": "ZENO_SIDE_CNB_TOKEN", "repos": [], "local_repo_roots": [], "recent_commit_hours": 72}}
         ],
-        "wechat": {"enabled": true, "queue_dir": "inbox/wechat/queue", "buckets_file": "inbox/wechat/buckets.json",
-            "wxvault3": {"enabled": false, "config_file": "config/wxvault3.json"}}
+        "wechat": {"enabled": true, "queue_dir": "inbox/wechat/queue", "buckets_file": "inbox/wechat/buckets.json"}
     }))?;
     // Paused: only local sync and reminders run; the AI is never woken automatically.
     w("config/brain.json", &json!({"mode": "disabled", "provider": "claude", "effort": "medium"}))?;

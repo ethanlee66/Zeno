@@ -25,6 +25,7 @@ import { ModelPicker } from "./ModelPicker";
 import { Notices, Waiting } from "./Notices";
 import { Thread, ThreadPage } from "./Thread";
 import { Adding, MessageView } from "./MessageView";
+import { Dictating } from "../../voice/useVoice";
 
 type Line =
   | { key: string; adding: string }
@@ -137,7 +138,8 @@ export function ChatScreen({
     chat.submit,
   );
   const asked = questionInput(questions);
-  let writing = chat.text.trim() !== "" || chat.files.items.length > 0;
+  const [isDictating, setDictating] = useState(false);
+  const writing = isDictating || chat.text.trim() !== "" || chat.files.items.length > 0;
   const plans = useChatPlans(children, writing, !state.run && !asked && state.loaded === true);
   const onDecided = useCallback(() => void readTopics(), [readTopics]);
   const onSend = canSend && !state.run ? chat.send : null;
@@ -202,6 +204,8 @@ export function ChatScreen({
       {questions && <QuestionPanel questions={questions} />}
     </Composer>
   );
+  // Not around a plan: dictating a change to that one must not put the next one aside.
+  if (!plans.open) input = <Dictating value={setDictating}>{input}</Dictating>;
   const thread = (end: number) => {
     if (!lines.length && state.loaded === null) return <ThreadBones />;
     // The page is there from the start, so it knows about a keyboard that is up before the first message.

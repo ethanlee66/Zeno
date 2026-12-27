@@ -8,7 +8,7 @@ pub mod events;
 pub mod policy;
 pub mod tailscale;
 
-use crate::{api::{Http, error_code, error_tr}, util::{self, Lock, Result, s}};
+use crate::{http::{Http, error_code, error_tr}, util::{self, Lock, Result, s}};
 use config::RemoteConfig;
 use policy::Scope;
 use serde_json::{Value, json};

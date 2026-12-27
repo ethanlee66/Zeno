@@ -149,7 +149,7 @@ export interface RecentChat { chat_name: string; chat_type: string; last_at: str
 export interface WechatPluginSync { enabled: boolean; state: string | null; message?: string | null; }
 export interface WechatChat { chat_name: string; chat_type: string; last_at: string | null; }
 /** Every known WeChat chat, newest first; `source` is null when nothing supplies a list. */
-export interface WechatChatsResponse { ok: boolean; chats: WechatChat[]; source: "plugin" | "wxvault3" | null; plugin?: WechatPluginSync; error?: string; }
+export interface WechatChatsResponse { ok: boolean; chats: WechatChat[]; source: "plugin" | null; plugin?: WechatPluginSync; error?: string; }
 export interface RulesResponse { ok: boolean; policy: RulesPolicy; buckets: BucketsConfig; buckets_version: string; recent_chats: RecentChat[]; plugin?: WechatPluginSync; error?: string; }
 export interface ClassifyResult {
   ok: boolean; bucket: string | null; domain: DomainId | null; matched_keyword: string | null;
@@ -178,7 +178,8 @@ export interface CollectorField {
   /** object_list: identity key, display-name key, noun for buttons, and nested fields. */
   item_key?: string; item_label?: string; item_noun?: string; item_fields?: CollectorField[];
 }
-export interface CollectorSchemaEntry { label: string; fields: CollectorField[]; }
+/** `setup_url`: page where the credential for this kind is created (Slack: a prefilled app). */
+export interface CollectorSchemaEntry { label: string; setup_url?: string; fields: CollectorField[]; }
 export interface DomainUsage { todo_items: number; todo_open: number; buckets: string[]; recent_messages: number; spellings_in_use: string[]; }
 export interface ConfigVersions { domains: string; sources: string; buckets: string; policy: string; repos: string; }
 /** One source connection (sources.json v2 `connections[]`); `config` carries no `enabled` and secrets come back masked. */
@@ -255,8 +256,6 @@ export interface ConfigResponse {
   /** `usage` is absent when `usage_error` is set. */
   reserved_ids: string[]; id_pattern: string; usage?: Record<DomainId, DomainUsage>; usage_error?: string;
   policy: RulesPolicy; buckets_error?: string; policy_error?: string; error?: string;
-  /** Backend features; `wechat_vault: false` means WeChat is queue-drop only. */
-  capabilities: { wechat_vault: boolean };
   /** Server runs on the bundled demo root (`zeno-server --demo`). */
   demo: boolean;
   /** Onboarding not finished (no config/domains.json and no config/brain.json). */
@@ -287,7 +286,7 @@ export type MergeResponse =
   | { ok: false; code: "invalid" | "not_found" | "conflict" | "refused" | "busy" | "confirm_required" | "write_failed" | string; error: string; reasons?: string[]; visibility?: string[]; versions?: ConfigVersions };
 
 export interface ZenoDesktopInfo {
-  version: string; edition?: "public" | "private"; platform: string; isPackaged: boolean; isFullScreen?: boolean; shortcut: string;
+  version: string; platform: string; isPackaged: boolean; isFullScreen?: boolean; shortcut: string;
   launchAtLogin: boolean; closeToTray: boolean; releaseWindowOnHide: boolean; autoCheckUpdates?: boolean;
   codeDir: string; zenoRoot: string; port: number;
 }
@@ -299,7 +298,7 @@ export type CalendarPermission = "granted" | "denied" | "not_determined" | "rest
 export interface CalendarAccessResult { ok: boolean; permission: CalendarPermission; error?: string; }
 export interface CalendarStatusResponse { ok: boolean; permission?: CalendarPermission; error?: string; }
 
-export type DraftChannel = "wechat" | "feishu" | "other";
+export type DraftChannel = "wechat" | "feishu" | "slack" | "other";
 export type DraftStatus = "draft" | "copied" | "discarded";
 /** Whose messages the draft's tone was learnt from (`reply_voice.rs`). */
 export interface DraftVoice { level: "person" | "mixed" | "workspace"; chat: string; turns: number; }
@@ -326,6 +325,8 @@ export interface ZenoDesktopBridge {
   checkForUpdates?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
   downloadUpdate?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
   installUpdate?: () => Promise<{ ok: boolean; error?: string }>;
+  /** Only useful to the panel under the menu bar icon (`src/tray`). */
+  panel?: import("./tray/types").TrayPanelBridge;
   onAction: (cb: (action: DesktopAction) => void) => () => void;
   setDismissedTurns?: (turns: Record<string, string>) => Promise<void>;
   onFullscreenChange?: (cb: (isFullScreen: boolean) => void) => () => void;

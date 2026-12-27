@@ -48,7 +48,7 @@ Core rule: **do not claim a change works until real checks and an isolated runti
      Use `--browser` to require zero `console.error` / `pageerror` / 5xx checks, and add `--keep-screenshots` only when you need to inspect the rendered PNGs (delete the printed temp screenshot directory after inspection).
 
 4. **Check open-source export & privacy hygiene** (when adding docs, scripts, templates, or public assets)
-   - Confirm zero personal paths, credentials, private-only module names, or legacy project names appear in modified files.
+   - Confirm zero personal paths, credentials, or legacy project names appear in modified files.
 
 ## Deliverable Format
 

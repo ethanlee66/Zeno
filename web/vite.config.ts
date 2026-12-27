@@ -6,6 +6,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
     rollupOptions: {
+      /** The console, and the panel under the menu bar icon. */
+      input: ["index.html", "tray.html"],
       output: {
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;

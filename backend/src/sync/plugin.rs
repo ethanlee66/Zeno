@@ -4,23 +4,28 @@
 //! without `ZENO_ROOT`.
 //!
 //! `plugin_package` verifies the uploaded zip, `install` installs, tests and removes it, `host` runs the program, `intake`
-//! decides what of a page is kept, this file is the sync loop.
+//! decides what of a page is kept, `fetch` asks for one attachment, `search` looks through the source, this file is the
+//! sync loop.
+mod fetch;
 mod host;
 mod install;
 mod intake;
+mod search;
 
+pub(crate) use fetch::{Fetched, can_fetch, fetch, may_fetch};
 pub use host::valid_options;
 pub use install::{inspect_api, install_api, is_installed, status_api, test_api, uninstall_api};
 pub use crate::plugin_package::MAX_ZIP_BYTES;
-pub use intake::{CHATS_FILE, chat_ignored, chats};
+pub use intake::{CHATS_FILE, KnownChats, WATCH_FILE, chat_ignored, chats, watch_files};
+pub use search::search;
 
 use super::{cfg_i64, retained_set, wechat::load_seen};
 use crate::{
-    config::{Domains, Rules}, i18n, signals::Signals, util::{self, Result, s}, wechat_policy::Policy,
+    config::{Domains, Rules}, i18n, util::{self, Result, s}, wechat_policy::Policy,
 };
 use chrono::Local;
 use host::{Failure, Host, diagnostic, plugin_warnings};
-use intake::{Intake, MAX_CHATS, Row, merge_chats, recent};
+use intake::{Intake, MAX_CHATS, Row, merge_chats, recent, watch_list};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{path::Path, time::{Duration, Instant}};
@@ -53,11 +58,13 @@ pub struct PluginPull {
     pub chats: Option<Vec<Value>>,
     /// The plugin reported more chats than are kept.
     pub chats_cut: bool,
+    /// Files whose change means new messages; `None` = the sync did not reach the last page, keep the stored list.
+    pub watch: Option<Vec<String>>,
     pub errors: Vec<String>, pub warnings: Vec<String>,
 }
 impl Default for PluginPull {
     fn default() -> Self {
-        Self { new_count: 0, state: "disabled".into(), message: String::new(), backlog: false, cursor: None, chats: None, chats_cut: false, errors: vec![], warnings: vec![] }
+        Self { new_count: 0, state: "disabled".into(), message: String::new(), backlog: false, cursor: None, chats: None, chats_cut: false, watch: None, errors: vec![], warnings: vec![] }
     }
 }
 
@@ -89,7 +96,7 @@ fn pull_pages(root: &Path, section: &Value, policy_path: &Path, (reg, rules): (&
     let policy = Policy::load(policy_path).map_err(Failure::new)?;
     let host = Host::installed(root, &section["options"])?;
     let id = s(&host.manifest()?["id"]);
-    let intake = Intake { policy: &policy, chats: policy.compile(), aliases: Signals::load(root).aliases, reg, rules };
+    let intake = Intake::new(root, &policy, reg, rules, host.id_prefix);
     let warn = |out: &mut PluginPull, w: String| if !out.warnings.contains(&w) { out.warnings.push(w); };
     if intake.chats.invalid() { warn(out, i18n::t(root, "plugin.bad_policy", &[])); }
     let bounded = |key: &str, default: i64, (min, max): (i64, i64)| cfg_i64(section, key, default).clamp(min, max);
@@ -130,7 +137,7 @@ fn pull_pages(root: &Path, section: &Value, policy_path: &Path, (reg, rules): (&
         merge_chats(&mut chats, &page);
         for w in plugin_warnings(&page["warnings"]) { warn(out, w); }
         out.backlog = page["has_more"] == true;
-        if !out.backlog { break; }
+        if !out.backlog { out.watch = Some(watch_list(&page)); break; }
         if rows.is_empty() && *next == cursor { result = Err(host.tr("plugin.no_progress", &[])); break; }
         cursor = next.clone();
     }

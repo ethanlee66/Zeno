@@ -18,6 +18,7 @@ import { LazyPart, lazyPart } from "./LazyPart";
 import { FocusProgressCard, type NavView } from "./SidebarParts";
 import { SidebarRail } from "./SidebarRail";
 import { ZenoLogo } from "./ZenoLogo";
+import { useDictationOffered } from "./voice/voiceStore";
 import { Button, Dialog, DialogDescription, DialogTitle, Kbd, Popover, PopoverContent, PopoverTrigger, ResizeHandle, SheetContent, Tooltip, UnseenDot, useResizableWidth } from "./ui";
 
 const UsageDialog = lazyPart(() => import("./UsageDialog"), "UsageDialog");
@@ -81,7 +82,8 @@ function SidebarBody({
   const ts = t.shell.sidebar;
   const [singleKeyShortcuts] = useSingleKeyShortcuts();
   const isMac = isMacPlatform(desktopPlatform);
-  const shortcutItems = getShortcutItems(isMac, singleKeyShortcuts);
+  const hasDictation = useDictationOffered();
+  const shortcutItems = getShortcutItems(isMac, singleKeyShortcuts, hasDictation);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [brandMenuOpen, setBrandMenuOpen] = useState(false);
   const [brandHovered, setBrandHovered] = useState(false);

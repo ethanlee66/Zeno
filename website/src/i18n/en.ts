@@ -15,7 +15,7 @@ export const EN_COPY: SiteCopy = {
   hero: {
     titleLine1: "Messages land as local Todos.",
     titleLine2: "Open any one to finish the work.",
-    subtitle: "Feishu, WeCom, DingTalk, email and Git stay on your machine. Zeno reads the context, edits the code and drafts the reply. You approve.",
+    subtitle: "Feishu, WeCom, DingTalk, Slack, email and Git stay on your machine. Zeno reads the context, edits the code and drafts the reply. You approve.",
     ctaMac: "Download for Mac",
     ctaWin: "Windows / CLI",
   },
@@ -163,6 +163,7 @@ export const EN_COPY: SiteCopy = {
           { id: "feishu", name: "Feishu / Lark" },
           { id: "wecom", name: "WeCom Long-Connection" },
           { id: "dingtalk", name: "DingTalk" },
+          { id: "slack", name: "Slack" },
           { id: "mail", name: "IMAP / Exchange EWS Mail" },
           { id: "github", name: "GitHub Issues & PRs" },
           { id: "gitlab", name: "GitLab" },

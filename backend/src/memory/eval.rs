@@ -110,10 +110,10 @@ pub struct FixtureStats {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Fixture { pub version: u32, pub created_at: String, pub date: String, pub lookback_days: i64, pub stats: FixtureStats, pub samples: Vec<Sample> }
 
-/// Replay windows hold WeChat / Feishu rows only; `mail:` ids stay out until mail joins the offline batches.
-fn is_message_id(id: &str) -> bool { matches!(Source::of(id), Some(Source::Wechat | Source::Feishu)) }
+/// Replay windows hold chat rows only; `mail:` ids stay out until mail joins the offline batches.
+fn is_message_id(id: &str) -> bool { matches!(Source::of(id), Some(Source::Wechat | Source::Feishu | Source::Message)) }
 
-/// Source id a decision key refers to (`wx3:…` / `om_…`, optionally suffixed `|t:<hash>`); `None` for title keys.
+/// Source id a decision key refers to (`wx3:…` / `om_…` / `slack:…`, optionally suffixed `|t:<hash>`); `None` for title keys.
 fn key_source(key: &str) -> Option<&str> {
     let id = key.split_once("|t:").map_or(key, |(id, _)| id).trim();
     is_message_id(id).then_some(id)

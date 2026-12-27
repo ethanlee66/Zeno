@@ -2,7 +2,7 @@
 
 import { LABELS, cleanUrl, inline, siteOf, type Piece } from "./inline.ts";
 
-const ID = String.raw`(?:om_[a-zA-Z0-9_]+|wx[34]:[0-9a-zA-Z_-]+|mail:[0-9a-f]{12})`;
+const ID = String.raw`(?:om_[a-zA-Z0-9_]+|wx[34]:[0-9a-zA-Z_-]+|slack:[A-Za-z0-9_-]+|mail:[0-9a-f]{12})`;
 const TOKEN = String.raw`(?:due|snooze|status)\s*[:：]\s*(?:\d{4}-\d{2}-\d{2}(?:T\d{1,2}:\d{2})?|[A-Za-z_]+)`;
 const either = (inner: string) =>
   String.raw`[（(]\s*(?:对应\s*)?\x60?${inner}\x60?(?:\s*[·•/,–-]\s*\x60?${inner}\x60?)*\s*[）)]`;

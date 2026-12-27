@@ -29,7 +29,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// `(status, body)` like `crate::api::Http`, without depending on the API layer.
+/// `(status, body)` like `crate::http::Http`, without depending on the API layer.
 pub type Reply = (u16, Value);
 
 fn reply_err(code: u16, msg: impl Into<String>) -> Reply { (code, json!({"ok": false, "error": msg.into()})) }

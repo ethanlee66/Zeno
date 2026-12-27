@@ -246,7 +246,8 @@ pub async fn static_file(app: &App, path: &str, req_headers: &HeaderMap) -> Resp
         Ok(t) if t.is_file() => t,
         _ => {
             let ext = candidate.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-            if rel.starts_with("assets/") || ["js", "mjs", "css", "map", "json", "png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "woff", "woff2", "ttf"].contains(&ext.as_str()) {
+            // Another page of the build is a file, not a place inside the console.
+            if rel.starts_with("assets/") || (ext == "html" && rel != "index.html") || ["js", "mjs", "css", "map", "json", "png", "jpg", "jpeg", "gif", "svg", "ico", "webp", "woff", "woff2", "ttf"].contains(&ext.as_str()) {
                 return super::json_response(404, serde_json::json!({"ok": false, "code": "not_found", "error": format!("asset not found: /{rel}")}));
             }
             match tokio::fs::canonicalize(base.join("index.html")).await {
@@ -268,7 +269,8 @@ pub async fn static_file(app: &App, path: &str, req_headers: &HeaderMap) -> Resp
     let raw = Bytes::from(bytes);
     let mime = mime_guess::from_path(&target).first_or_octet_stream();
     let ct = if mime.type_() == "text" { format!("{mime}; charset=utf-8") } else { mime.to_string() };
-    let cache_control = if target.file_name().is_some_and(|n| n == "index.html") { Some("no-cache") }
+    // Pages name the hashed assets of their build.
+    let cache_control = if target.extension().is_some_and(|e| e.eq_ignore_ascii_case("html")) { Some("no-cache") }
         else if rel.starts_with("assets/") { Some("public, max-age=31536000, immutable") } else { None };
     let etag = format!("\"a-{}\"", util::sha(&raw, 16));
     let gzip = if is_compressible_ct(&ct) { gzip_bytes(&raw) } else { None };

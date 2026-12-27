@@ -1,7 +1,7 @@
 #!/bin/bash
-# Sync this checkout into a local clone of the public (or private) repository as one new commit.
-# Usage: scripts/sync_public.sh <clone_dir> [--edition public|private] [--patterns <file>] [--worktree]
-#                               [--quick] [--release] [--fresh|--no-cache] [--local|--remote]
+# Sync this checkout into a local clone of the public repository as one new commit.
+# Usage: scripts/sync_public.sh <clone_dir> [--patterns <file>] [--worktree] [--quick]
+#                               [--release] [--fresh|--no-cache] [--local|--remote]
 #   Exports HEAD (or the working tree with --worktree) with scripts/export_public.sh --require-patterns,
 #   proves the export builds with scripts/verify_export.sh --tree, mirrors it into <clone_dir>
 #   (rsync --delete, the clone's .git untouched) and commits "Sync from private <sha>".
@@ -14,16 +14,14 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 <clone_dir> [--edition public|private] [--patterns <file>] [--worktree] [--quick] [--release] [--fresh|--no-cache] [--local|--remote]" >&2
+  echo "usage: $0 <clone_dir> [--patterns <file>] [--worktree] [--quick] [--release] [--fresh|--no-cache] [--local|--remote]" >&2
   exit 2
 }
 
 T0="$(date +%s)"
-CLONE=""; EDITION="public"; EXPORT_ARGS=(); VERIFY_ARGS=()
+CLONE=""; EXPORT_ARGS=(); VERIFY_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --edition) [ $# -ge 2 ] || usage; EDITION="$2"; shift ;;
-    --edition=*) EDITION="${1#--edition=}" ;;
     --patterns) [ $# -ge 2 ] || usage; EXPORT_ARGS+=(--patterns "$2"); shift ;;
     --patterns=*) EXPORT_ARGS+=(--patterns "${1#--patterns=}") ;;
     --worktree) EXPORT_ARGS+=(--worktree) ;;
@@ -39,7 +37,6 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$CLONE" ] || usage
-case "$EDITION" in public|private) ;; *) echo "--edition must be public or private" >&2; exit 2 ;; esac
 command -v rsync >/dev/null 2>&1 || { echo "rsync is required" >&2; exit 2; }
 
 CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -58,9 +55,9 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/zeno-sync.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 EXP="$WORK/export"
 
-bash "$CODE_DIR/scripts/export_public.sh" --edition "$EDITION" --require-patterns --no-git \
+bash "$CODE_DIR/scripts/export_public.sh" --require-patterns --no-git \
   ${EXPORT_ARGS[@]+"${EXPORT_ARGS[@]}"} "$EXP"
-bash "$CODE_DIR/scripts/verify_export.sh" --edition "$EDITION" --tree "$EXP" \
+bash "$CODE_DIR/scripts/verify_export.sh" --tree "$EXP" \
   ${VERIFY_ARGS[@]+"${VERIFY_ARGS[@]}"}
 
 rsync -ac --delete --exclude /.git "$EXP/" "$CLONE/"
@@ -68,12 +65,12 @@ cd "$CLONE"
 git add -A
 T1="$(date +%s)"
 if git diff --cached --quiet; then
-  echo "Nothing to commit: $CLONE already matches $EDITION export of $SHA ($((T1 - T0))s)."
+  echo "Nothing to commit: $CLONE already matches the export of $SHA ($((T1 - T0))s)."
   exit 0
 fi
 GIT_AUTHOR_NAME="${EXPORT_GIT_NAME:-Zeno}" GIT_AUTHOR_EMAIL="${EXPORT_GIT_EMAIL:-zeno@example.com}" \
 GIT_COMMITTER_NAME="${EXPORT_GIT_NAME:-Zeno}" GIT_COMMITTER_EMAIL="${EXPORT_GIT_EMAIL:-zeno@example.com}" \
   git commit -q -m "Sync from private $SHA"
-echo "Committed in $CLONE ($EDITION edition, from $SHA, $((T1 - T0))s):"
+echo "Committed in $CLONE (from $SHA, $((T1 - T0))s):"
 git show --stat --format='%h %s' HEAD
 echo "Not pushed. Review, then: git -C \"$CLONE\" push"

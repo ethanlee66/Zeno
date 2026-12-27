@@ -124,7 +124,7 @@ export function shortcutHint(
   }
 }
 
-export function getShortcutItems(isMac: boolean, singleKeyEnabled: boolean): ShortcutEntry[] {
+export function getShortcutItems(isMac: boolean, singleKeyEnabled: boolean, hasDictation: boolean): ShortcutEntry[] {
   const mod = isMac ? "⌘" : "Ctrl";
   const shift = isMac ? "⇧" : "Shift";
   const alt = isMac ? "⌥" : "Alt";
@@ -142,6 +142,7 @@ export function getShortcutItems(isMac: boolean, singleKeyEnabled: boolean): Sho
     { desc: "focusDetail", keys: ["Enter"] },
     { desc: "back", keys: ["Esc"] },
     { desc: "askZeno", keys: [mod, "J"] },
+    ...(hasDictation ? [{ desc: "dictation" as const, keys: [mod, shift, "D"] }] : []),
     { desc: "openSettings", keys: [mod, ","] },
   ];
 }

@@ -119,9 +119,12 @@ fn voice_block(loc: Locale, voice: &Voice) -> String {
 
 fn build_prompt(loc: Locale, domain_label: &str, job: &Job, ctx: &DomainContext) -> String {
     let t = |key: &str| prompts::text(loc, key);
-    let channel = match job.draft.channel.as_str() { "wechat" => t("draft.channel.wechat"), "feishu" => t("draft.channel.feishu"), _ => "" };
+    let channel = match job.draft.channel.as_str() {
+        "wechat" => t("draft.channel.wechat").to_string(), "feishu" => t("draft.channel.feishu").into(),
+        c => crate::chat_rows::of_kind(c).map(|k| format!("{} ", k.label)).unwrap_or_default(),
+    };
     let mut p = prompts::tr(loc, "draft.head", &[
-        ("to", &clip_clean(&job.draft.to, 100)), ("channel", channel), ("domain_label", domain_label), ("intent", &providers::redact_secrets(job.points)),
+        ("to", &clip_clean(&job.draft.to, 100)), ("channel", &channel), ("domain_label", domain_label), ("intent", &providers::redact_secrets(job.points)),
     ]);
     for (key, text) in [("draft.style", job.style), ("draft.reply_style", ctx.reply_style.as_str())] {
         if !text.is_empty() { p.push_str(&prompts::tr(loc, key, &[("text", &providers::redact_secrets(text))])); }
@@ -302,7 +305,7 @@ pub(crate) fn compose_with(root: &Path, mut input: outbox::NewDraft, style: &str
     input.to = util::clean(&input.to);
     if input.to.is_empty() { return Err("to 不能为空".into()); }
     if input.to.chars().count() > outbox::MAX_TO_CHARS { return Err(format!("to 超过 {} 字", outbox::MAX_TO_CHARS)); }
-    input.channel = crate::api::choice(&input.channel, "channel", outbox::CHANNELS, "other")?.to_string();
+    input.channel = crate::api::choice(&input.channel, "channel", &outbox::channels(), "other")?.to_string();
     input.intent = input.intent.trim().to_string();
     if input.intent.is_empty() { return Err("intent 不能为空：请传回复要点".into()); }
     if input.intent.chars().count() > outbox::MAX_TEXT_CHARS { return Err(format!("intent 超过 {} 字", outbox::MAX_TEXT_CHARS)); }
@@ -481,7 +484,7 @@ pub(crate) mod tests {
         use crate::prompts::{assert_zh_snapshot as snap, snapshot_root};
         let tmp = snapshot_root();
         let r = tmp.path();
-        let msg = |body: &str| search::IndexedMessage { ts: "2026-12-05 10:00".into(), chat: "研发群".into(), sender: "王大锤".into(), body: body.into(), doc_id: String::new(), domain: "work".into(), channel: "wechat".into(), direction: "in".into(), chat_id: String::new() };
+        let msg = |body: &str| search::IndexedMessage { ts: "2026-12-05 10:00".into(), chat: "研发群".into(), sender: "王大锤".into(), body: body.into(), doc_id: String::new(), chat_type: String::new(), domain: "work".into(), channel: "wechat".into(), direction: "in".into(), chat_id: String::new() };
         let ctx = DomainContext {
             sources: vec![msg("接口文档今天能给吗")], recent: vec![msg("上周的联调排期定了")], todo: Some("整理接口文档".into()), facts: vec!["接口文档周五前交付".into()],
             reply_style: "对领导正式一点".into(), voice: sampled(&[&["在的", "我看下\n晚点给你"], &["行，那就这么定"]]),
@@ -498,7 +501,7 @@ pub(crate) mod tests {
     #[test]
     fn en_prompts() {
         use crate::prompts::assert_en as en;
-        let msg = |body: &str| search::IndexedMessage { ts: "2026-12-05 10:00".into(), chat: "dev".into(), sender: "Bob".into(), body: body.into(), doc_id: String::new(), domain: "work".into(), channel: "wechat".into(), direction: "in".into(), chat_id: String::new() };
+        let msg = |body: &str| search::IndexedMessage { ts: "2026-12-05 10:00".into(), chat: "dev".into(), sender: "Bob".into(), body: body.into(), doc_id: String::new(), chat_type: String::new(), domain: "work".into(), channel: "wechat".into(), direction: "in".into(), chat_id: String::new() };
         let ctx = DomainContext {
             sources: vec![msg("docs today?")], recent: vec![msg("schedule set")], todo: Some("write docs".into()), facts: vec!["docs due Friday".into()],
             reply_style: "keep it formal".into(), voice: sampled(&[&["yep", "on it"], &["sounds good to me"]]),

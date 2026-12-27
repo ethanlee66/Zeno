@@ -14,7 +14,7 @@ const todos = {
   snoozeCleared: "Snooze cancelled",
   when: { today: "Today", tomorrow: "Tomorrow", yesterday: "Yesterday" },
   monthDay: (m: number, d: number) => `${MONTHS[m - 1] ?? m} ${d}`,
-  channel: { wechat: "WeChat", feishu: "Feishu", wecom: "WeCom", dingtalk: "DingTalk", mail: "Mail", repo: "Repo", localRepo: "Local repo" },
+  channel: { wechat: "WeChat", feishu: "Feishu", wecom: "WeCom", dingtalk: "DingTalk", slack: "Slack", mail: "Mail", repo: "Repo", localRepo: "Local repo" },
   status: { rejected: "Rejected" },
   segment: { queue: "Queue", snoozed: "Snoozed", done: "Done" },
   cockpit: {

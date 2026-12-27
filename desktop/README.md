@@ -20,7 +20,8 @@ Child processes receive `ZENO_SUPERVISOR_URL` / `ZENO_SUPERVISOR_TOKEN` and talk
 
 - Global shortcut: `⌘⇧J` (Windows / Linux: `Ctrl+Shift+J`); `⌘,` opens Settings.
 - Tray icon: the number next to it (macOS; a tooltip elsewhere) is how much waits for you: things to approve or answer, and finished work you have not taken over. "!" means something needs repair, such as an expired login.
-- Tray menu: what needs repair, what waits for you, what Zeno works on and what is due today; a click opens it in the console. Below: open the console, new to-do, and **More** with sync and triage now, logs folder, data folder and updates. Empty groups are left out. It is read from the local service every 30 seconds (10 while something runs), also while the window is closed.
+- macOS: a click on the icon opens a small panel (`/tray.html` from the local service) with the same groups; a right click or Ctrl-click opens the menu. While the service does not answer, every click opens the menu.
+- Tray menu: what needs repair, what waits for you, what Zeno works on and what is due today; a click opens it in the console. Below: open the console, new to-do, and **More** with sync and triage now, logs folder, data folder and updates. Empty groups are left out. It is read from the local service every 30 seconds (10 while something runs, 3 while the panel is open), also while the window is closed.
 - The console's **Settings → Status** also offers launch at login, hide to tray on close, test notification, and open log / working directories.
 - After the window has been hidden for a while, the renderer is released to save memory (`releaseWindowOnHide`).
 
@@ -65,6 +66,7 @@ The app's own settings (window position, shortcut, port, launch at login …) ar
 
 ```text
 src/main/index.ts       app entry: window, tray, shortcuts, IPC
+src/main/trayPanel.ts   panel under the macOS menu bar icon
 src/main/supervisor.ts  process supervision and scheduling
 src/main/bridge.ts      local bridge for Rust child processes (random token)
 src/main/paths.ts       code / data directory resolution, runtime.json

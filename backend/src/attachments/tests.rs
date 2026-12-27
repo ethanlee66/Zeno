@@ -98,14 +98,14 @@ fn caps_symlinks_and_redaction_mode() {
         assert_eq!(store_file(r, "work", "om_cap2", KIND_FEISHU, "link.txt", &link, Match::exact()).unwrap_err(), REASON_NOT_FOUND);
     }
 
-    util::write_json(&r.join("config/wxvault3.json"), &json!({"redaction_mode": "strict"})).unwrap();
+    util::write_json(&r.join("config/wechat_policy.json"), &json!({"redaction_mode": "strict"})).unwrap();
     assert!(collection_blocked(r));
     assert_eq!(store_bytes(r, "work", "om_cap3", KIND_FEISHU, "a.txt", b"a", Match::exact()).unwrap_err(), REASON_REDACTION);
     assert_eq!(cache_mail(r, "acct", "work", "mail:cccccccccccc", vec![Part::fetched("a", b"a".to_vec())]).unwrap(), 0);
     feishu_rows(r, "inbox/work", &[json!({"id": "om_cap4", "content": "<file key=\"file_v3_k\" name=\"q.xlsx\"/>"})]);
     let v = reference_with(r, "om_cap4", "work", &no_run).unwrap();
     assert!(v.items.is_empty() && v.unavailable[0].reason == REASON_REDACTION && v.unavailable[0].name == "q.xlsx");
-    util::write_json(&r.join("config/wxvault3.json"), &json!({"redaction_mode": "standard"})).unwrap();
+    util::write_json(&r.join("config/wechat_policy.json"), &json!({"redaction_mode": "standard"})).unwrap();
     assert!(!collection_blocked(r));
 }
 
@@ -144,13 +144,11 @@ fn feishu_files_download_once_through_lark_cli_into_a_temp_dir() {
 }
 
 #[test]
-fn wechat_mentions_are_unsupported_in_the_public_build() {
+fn wechat_mentions_without_a_plugin_are_unsupported() {
     let tmp = root();
     let r = tmp.path();
-    // Private builds read the vault policy: keep its data / container dirs inside the temp root.
-    util::write_json(&r.join("config/wxvault3.json"), &json!({"data_dir": r.join("vault"), "wechat_base_dir": r.join("wechat")})).unwrap();
-    // A row without the `wx_*` locators or a chat username is unsupported in both builds.
-    util::append_jsonl(&r.join("inbox/wechat").join(format!("processed-{}.jsonl", Local::now().format("%Y-%m-%d"))), &[json!({"id": "wx3:77", "domain": "work", "content": "[文件] 合同.pdf"})]).unwrap();
+    // Collected by the removed built-in reader, whose rows have no `attachment`.
+    util::append_jsonl(&r.join("inbox/wechat").join(format!("processed-{}.jsonl", Local::now().format("%Y-%m-%d"))), &[json!({"id": "wx3:77", "domain": "work", "source": "wxvault3", "wx_local_id": 77, "wx_table": "Chat_0", "content": "[文件] 合同.pdf"})]).unwrap();
     let got = reference_with(r, "wx3:77", "work", &no_run).unwrap();
     assert_eq!(got.unavailable, vec![Unavailable { name: "合同.pdf".into(), size: 0, reason: "unsupported".into() }]);
     assert_eq!(got.source_kind, "wechat");
@@ -218,8 +216,6 @@ fn sibling_sources_stay_in_the_same_chat_domain_and_window() {
 fn a_card_drafted_from_a_todo_takes_the_chat_s_file_messages() {
     let tmp = root();
     let r = tmp.path();
-    // Private builds read the vault policy: keep its data / container dirs inside the temp root.
-    util::write_json(&r.join("config/wxvault3.json"), &json!({"data_dir": r.join("vault"), "wechat_base_dir": r.join("wechat")})).unwrap();
     let now = Local::now().fixed_offset();
     let row = |id: &str, h: i64, content: &str| json!({"id": id, "domain": "work", "chat_username": "wxid_peer", "timestamp": (now - Duration::hours(h)).to_rfc3339(), "msg_type": if content.starts_with("[文件]") { 49 } else { 1 }, "content": content});
     util::append_jsonl(&r.join("inbox/wechat").join(format!("processed-{}.jsonl", now.format("%Y-%m-%d"))), &[
@@ -233,7 +229,7 @@ fn a_card_drafted_from_a_todo_takes_the_chat_s_file_messages() {
     }).unwrap();
     let mut sids: Vec<&str> = card.payload.source_attachments.iter().map(|n| n.source_id.as_str()).collect();
     sids.sort();
-    // Not downloaded / not collectable in this build: listed on the card by name, never silently dropped.
+    // Not downloaded / not collectable: listed on the card by name, never silently dropped.
     assert_eq!(sids, ["wx3:902", "wx3:903"], "{:?}", card.payload.source_attachments);
     assert!(card.payload.source_attachments.iter().any(|n| n.name == "小词文档格式.xls"));
 }

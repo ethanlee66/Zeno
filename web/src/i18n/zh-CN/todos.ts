@@ -11,7 +11,7 @@ const todos = {
   snoozeCleared: "已取消延后",
   when: { today: "今天", tomorrow: "明天", yesterday: "昨天" },
   monthDay: (m: number, d: number) => `${m}月${d}日`,
-  channel: { wechat: "微信", feishu: "飞书", wecom: "企业微信", dingtalk: "钉钉", mail: "邮件", repo: "仓库", localRepo: "本地仓库" },
+  channel: { wechat: "微信", feishu: "飞书", wecom: "企业微信", dingtalk: "钉钉", slack: "Slack", mail: "邮件", repo: "仓库", localRepo: "本地仓库" },
   status: { rejected: "已驳回" },
   segment: { queue: "待处理", snoozed: "已延后", done: "已完成" },
   cockpit: {

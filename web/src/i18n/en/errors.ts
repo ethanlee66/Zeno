@@ -124,6 +124,16 @@ const errors = {
     remote_disabled: "Turn remote access on first",
     remote_device_not_found: "Device not found or already revoked",
     remote_devices_unreadable: "The device records can't be read or written",
+    voice_demo_disabled: "Voice is disabled in demo mode so local credentials are never accessed",
+    voice_cli_missing: "gemini-api CLI was not found; install and configure it first",
+    voice_unauthenticated: "gemini-api is not authenticated; check Keychain or GEMINI_API_KEY",
+    voice_timeout: "Voice request timed out; try again shortly",
+    voice_transcribe_failed: "Voice transcription failed",
+    voice_language_preparing: "Downloading the language for on-device transcription; try again in a moment",
+    voice_temp_failed: "Could not write the temporary recording; check disk space",
+    audio_too_large: "Audio exceeds the 12MB upload limit",
+    empty_audio: "Audio payload is empty",
+    unsupported_audio_format: "Unsupported audio format",
   },
 } satisfies Messages["errors"];
 

@@ -1,5 +1,5 @@
 use super::{arr, cfg_bool, cfg_i64, first_present, retained_set};
-use crate::{runtime, sources::Collector, timestamps, todos::Todos, util::{self, Result, s}};
+use crate::{feishu_ids::{P2P_PEER_CACHE, SELF_CACHE, cached_p2p_peers, is_human_peer_name, is_raw_chat_id, known_self_open_ids}, runtime, sources::Collector, timestamps, todos::Todos, util::{self, Result, s}};
 use chrono::{DateTime, Duration, FixedOffset, Local, SecondsFormat, Utc};
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
@@ -25,47 +25,8 @@ pub fn call(root: &Path, profile: &str, args: &[String], timeout: u64) -> Result
     })
 }
 
-const SELF_CACHE: &str = "state/feishu_self.json";
-const P2P_PEER_CACHE: &str = "state/feishu_p2p_peers.json";
 const SELF_REFRESH_SECS: i64 = 86_400;
 const SELF_RETRY_SECS: i64 = 3_600;
-
-fn is_hex_prefixed(raw: &str, prefix: &str) -> bool {
-    let t = raw.trim();
-    t.starts_with(prefix) && t.len() >= prefix.len() + 7 && t[prefix.len()..].bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// True when `raw` is a bare Feishu chat id (`oc_<hex>`), which 1:1 (`p2p`) chats fall back to when unnamed.
-pub fn is_raw_chat_id(raw: &str) -> bool {
-    is_hex_prefixed(raw, "oc_")
-}
-
-pub fn is_human_peer_name(raw: &str) -> bool {
-    let t = raw.trim();
-    !(t.is_empty() || is_raw_chat_id(t) || is_hex_prefixed(t, "ou_"))
-}
-
-pub fn known_self_open_ids(root: &Path) -> HashSet<String> {
-    util::read_json(&root.join(SELF_CACHE))
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(_, v)| s(&v["open_id"]).trim().to_string())
-        .filter(|id| !id.is_empty())
-        .collect()
-}
-
-pub fn cached_p2p_peers(root: &Path) -> HashMap<String, String> {
-    util::read_json(&root.join(P2P_PEER_CACHE))
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(k, v)| {
-            let name = s(v).trim().to_string();
-            (!k.trim().is_empty() && is_human_peer_name(&name)).then(|| (k.trim().to_string(), name))
-        })
-        .collect()
-}
 
 fn save_p2p_peers(root: &Path, peers: &HashMap<String, String>) {
     let mut obj = serde_json::Map::new();

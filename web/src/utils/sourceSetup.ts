@@ -7,11 +7,11 @@ import type { ChatToolRecord, ConfigResponse, DomainId } from "../types";
 export { mailKeychainService };
 
 export const SETUP_CARD_KINDS: ReadonlySet<string> = new Set([
-  "feishu", "wecom", "github", "cnb", "gitlab", "dingtalk", "mail",
+  "feishu", "wecom", "github", "cnb", "gitlab", "dingtalk", "mail", "slack",
 ]);
 
 /** Collectors that only depend on Keychain / env secrets and never need local CLI or Git probing. */
-const KEYCHAIN_ONLY_KINDS: ReadonlySet<string> = new Set(["mail", "dingtalk"]);
+const KEYCHAIN_ONLY_KINDS: ReadonlySet<string> = new Set(["mail", "dingtalk", "slack"]);
 
 export interface ConfiguredSourceTarget {
   domain: DomainId;
@@ -41,6 +41,7 @@ export function collectorKeychainService(domain: string, kind: string): string {
     case "cnb": return `zeno-${dom}-cnb-token`;
     case "dingtalk": return `zeno-${dom}-dingtalk-secret`;
     case "wecom": return `zeno-${dom}-wecom-secret`;
+    case "slack": return `zeno-${dom}-slack-token`;
     default: return "";
   }
 }
@@ -191,7 +192,7 @@ function fetchDiscoveryBatched(services: string[], force = false): Promise<Sourc
 
 /**
  * Loads credential readiness for a single collector card:
- * - `mail` / `dingtalk`: queries only `/api/sources/keychain` (0 CLI subprocesses).
+ * - `mail` / `dingtalk` / `slack`: queries only `/api/sources/keychain` (0 CLI subprocesses).
  * - CLI / Git collectors: coalesces concurrent calls into a single `/api/sources/discover` pass.
  */
 export async function loadCollectorDiscovery(

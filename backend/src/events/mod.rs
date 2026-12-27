@@ -14,6 +14,9 @@ use chrono::{DateTime, FixedOffset, Local, TimeZone, Timelike};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs::OpenOptions, io::Write, path::Path, time::Duration};
 
+pub use crate::util::redact;
+pub(crate) use crate::util::mask;
+
 pub fn array(v: &Value) -> &[Value] { v.as_array().map(Vec::as_slice).unwrap_or(&[]) }
 pub fn object(v: &Value) -> Value { if v.is_object() { v.clone() } else { json!({}) } }
 pub fn integer(v: &Value, default: i64) -> i64 { s(v).parse().unwrap_or(default) }
@@ -35,46 +38,6 @@ pub(crate) fn in_active_hours(cfg: &Value, now: i64) -> bool {
 pub fn default_domain(reg: &Domains) -> &str { &reg.default_domain().id }
 pub fn message_domain(reg: &Domains, raw: &Value) -> Option<String> {
     if !util::present(raw) { Some(default_domain(reg).into()) } else { reg.message_domain(&s(raw)) }
-}
-fn redact_long_tokens(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let is_tok = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
-    let mut i = 0;
-    let mut out: Option<String> = None;
-    let mut last_copied = 0;
-    while i < bytes.len() {
-        if is_tok(bytes[i]) {
-            let start = i;
-            while i < bytes.len() && is_tok(bytes[i]) { i += 1; }
-            if i - start >= 32 {
-                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
-                buf.push_str(&s[last_copied..start]);
-                buf.push_str("<redacted>");
-                last_copied = i;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    match out {
-        Some(mut buf) => { buf.push_str(&s[last_copied..]); buf }
-        None => s.to_string(),
-    }
-}
-/// The masking of [`redact`] alone: line breaks and length are kept.
-pub(crate) fn mask(raw: &str) -> String {
-    // URL paths first: the shared table's userinfo mask changes the host part.
-    let step1 = if raw.contains("://") {
-        util::replace(r#"(https?://(?:<redacted>@)?[^/\s\"'<>]+)/(?!<redacted>)[^\s\"'<>]*"#, raw, "$1/<redacted>")
-    } else {
-        raw.to_string()
-    };
-    let step2 = util::redact_secret_patterns(&step1);
-    redact_long_tokens(&step2)
-}
-pub fn redact(raw: &str, limit: usize) -> String {
-    let out = util::clean(&mask(raw));
-    if out.chars().count() > limit { format!("{}...", out.chars().take(limit.saturating_sub(3)).collect::<String>()) } else { out }
 }
 /// `[<iso ts>] [info|warn|error] message`: the line format of `state/events.log` and every service's stderr log
 /// (`logs.rs` reads the level back from it).
@@ -100,20 +63,20 @@ pub fn event_id(kind: &str, domain: &str, ids: impl IntoIterator<Item = String>)
 }
 /// Reads `config/events.json` as a JSON object (`None` when the file is missing). A file that exists but is not a
 /// JSON object becomes a 422 reply: writers must refuse rather than replace a file the owner may be hand-editing.
-pub(crate) fn read_config_doc(root: &Path) -> Result<std::result::Result<Option<Value>, crate::api::Http>> {
+pub(crate) fn read_config_doc(root: &Path) -> Result<std::result::Result<Option<Value>, crate::http::Http>> {
     let path = root.join("config/events.json");
     if !path.is_file() { return Ok(Ok(None)); }
     let bytes = util::read(&path)?;
     Ok(match serde_json::from_slice::<Value>(&bytes) {
         Ok(v) if v.is_object() => Ok(Some(v)),
-        Ok(_) => Err(crate::api::error_tr(root, 422, "events_config_malformed", &[("error", "not a JSON object")])),
-        Err(e) => Err(crate::api::error_tr(root, 422, "events_config_malformed", &[("error", &e.to_string())])),
+        Ok(_) => Err(crate::http::error_tr(root, 422, "events_config_malformed", &[("error", "not a JSON object")])),
+        Err(e) => Err(crate::http::error_tr(root, 422, "events_config_malformed", &[("error", &e.to_string())])),
     })
 }
 
 /// `config/events.json` for a read-modify-write; the caller holds `events-config.lock`. The current file is backed
 /// up first; a missing file starts from the embedded example; a malformed one is refused (see [`read_config_doc`]).
-pub(crate) fn config_doc_for_write(root: &Path) -> Result<std::result::Result<Value, crate::api::Http>> {
+pub(crate) fn config_doc_for_write(root: &Path) -> Result<std::result::Result<Value, crate::http::Http>> {
     Ok(match read_config_doc(root)? {
         Err(resp) => Err(resp),
         Ok(Some(doc)) => {

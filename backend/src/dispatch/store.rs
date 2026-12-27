@@ -10,6 +10,7 @@ use crate::{
     sessions::Scope,
     task_session::InputRef,
     util::Result,
+    verify::evidence::Verification,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -157,6 +158,12 @@ pub struct Dispatch {
     /// The next line the session itself suggested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// Git change fingerprint before a follow-up turn started, so earlier turns' edits are not blamed on this turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_change_mark: Option<String>,
+    /// Code/config change and verification evidence snapshot captured when this turn was harvested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
     /// When the turn that reports it started. Set without `reported`: the report was cut off by a restart.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub followup_at: Option<String>,

@@ -3,7 +3,7 @@
 //! files, and merges the patch into the existing object so `_comment` and unexposed keys
 //! (`allow_auto_detect_gates` …) survive untouched.
 use super::config::{self, CodingLoopConfig};
-use crate::{api::{Http, error_tr}, events, util::{self, Result}};
+use crate::{http::{Http, error_tr}, events, util::{self, Result}};
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, path::Path};
 

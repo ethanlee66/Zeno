@@ -121,7 +121,7 @@ jobs:
             desktop/pnpm-lock.yaml
             pi-worker/pnpm-lock.yaml
 
-      - name: Build Rust backend (release, public features)
+      - name: Build Rust backend (release)
         shell: bash
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -164,6 +164,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist-artifacts
+          # zeno-speech needs the macOS 26 SDK. Should the default Xcode be older, use an Xcode 26 for that helper only.
+          SPEECH_ENV=()
+          if [[ "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -lt 26 ]]; then
+            XCODE_26="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
+            if [[ -n "${XCODE_26}" ]]; then SPEECH_ENV=("DEVELOPER_DIR=${XCODE_26}/Contents/Developer"); fi
+          fi
           for ARCH in arm64 x64; do
             if [[ "${ARCH}" == "x64" ]]; then
               BACKEND_RELEASE_DIR="../backend/target/x86_64-apple-darwin/release"
@@ -176,8 +182,15 @@ jobs:
             (
               cd desktop
               node scripts/build-calendar-helper.mjs --arch "${ARCH}"
+              env ${SPEECH_ENV[@]+"${SPEECH_ENV[@]}"} node scripts/build-speech-helper.mjs --arch "${ARCH}"
               node scripts/stage-resources.mjs --backend-dir "${BACKEND_RELEASE_DIR}"
-              for bin in .staged-resources/bin/zeno-server .staged-resources/bin/zeno-calendar; do
+              BINS=(.staged-resources/bin/zeno-server .staged-resources/bin/zeno-calendar)
+              if [[ -f .staged-resources/bin/zeno-speech ]]; then
+                BINS+=(.staged-resources/bin/zeno-speech)
+              else
+                echo "::warning::zeno-speech could not be built for macOS ${ARCH}; this package has no on-device dictation."
+              fi
+              for bin in "${BINS[@]}"; do
                 ACTUAL_ARCH="$(lipo -archs "$bin")"
                 echo "${ARCH} ${bin}: ${ACTUAL_ARCH}"
                 if [[ "${ACTUAL_ARCH}" != "${EXPECTED_ARCH}" ]]; then

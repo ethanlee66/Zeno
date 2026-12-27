@@ -20,7 +20,7 @@ import { MemoryMoreMenu } from "./MemoryMoreMenu";
 import { FactRow, HabitRow, type Draft } from "./MemoryRow";
 
 const GLOBAL = "global";
-const CHANNELS = ["all", "wechat", "feishu", "main_chat", "todo", "memory", "notes"] as const;
+const CHANNELS = ["all", "wechat", "feishu", "slack", "main_chat", "todo", "memory", "notes"] as const;
 
 const EMPTY_DRAFT: Draft = { text: "", kind: "fact", until: "" };
 interface SplitDraft { title: string; entity: EntityKind; summary: string; }

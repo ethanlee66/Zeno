@@ -1170,16 +1170,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
-name = "pbkdf2"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
-dependencies = [
- "digest",
- "hmac",
-]
-
-[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2403,10 +2393,8 @@ dependencies = [
 name = "zeno"
 version = "0.9.0"
 dependencies = [
- "aes",
  "axum",
  "base64 0.22.1",
- "cbc",
  "chrono",
  "clap",
  "dunce",
@@ -2428,7 +2416,6 @@ dependencies = [
  "md-5",
  "md4",
  "mime_guess",
- "pbkdf2",
  "percent-encoding",
  "reqwest",
  "roxmltree",
@@ -2445,7 +2432,6 @@ dependencies = [
  "url",
  "webpki-roots",
  "windows-sys 0.61.2",
- "zeroize",
  "zip",
 ]
 

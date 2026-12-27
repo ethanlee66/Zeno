@@ -32,6 +32,13 @@ class LinkHttpTest {
     for (bad in listOf("", "/api/chat/attachments", "/api/chat/attachments/s_1/a", "/api/chat/ask", "https://evil.example/api/chat/attachments/s_1")) assertNull(bad, LinkHttp.uploadUrl(origin, bad))
   }
 
+  @Test fun `recordings go to the transcription and nowhere near it`() {
+    for (good in listOf("/api/voice/transcribe", "/api/voice/transcribe?mime=audio/mp4")) assertEquals("$origin$good", LinkHttp.uploadUrl(origin, good).toString())
+    for (bad in listOf("/api/voice", "/api/voice/", "/api/voice/speak", "/api/voice/status", "/api/voice/transcribe/", "/api/voice/transcribe/x", "/api/voice/transcribe#x", "/api/voice/transcribe?x=1#y", "/api/voice/transcribed",
+      "/api/voice/./transcribe", "/api/voice/../voice/transcribe", "/api/voice/x/../transcribe", "/api/voice/%2e%2e/voice/transcribe", "/api/voice/%74ranscribe", "/api/voice%2ftranscribe", "/api//voice/transcribe", "/API/voice/transcribe",
+      "https://evil.example/api/voice/transcribe", "//evil.example/api/voice/transcribe", "@evil.example/api/voice/transcribe", ".evil.example/api/voice/transcribe"))
+      assertNull(bad, LinkHttp.uploadUrl(origin, bad))
+  }
 
   @Test fun `deliverables are fetched by workspace, card and number`() {
     for (good in listOf("/api/deliverables/work/p_1/0", "/api/deliverables/%E5%B7%A5%E4%BD%9C/p_1/12"))

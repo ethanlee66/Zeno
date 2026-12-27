@@ -81,10 +81,10 @@ zeno-domains merge --from family --apply        # 先备份，再合并
 }
 ```
 
-- `workspace` 为域 id 或别名（省略 = 默认域；不存在的会报错）。id 仅限小写字母、数字与 `-`（≤ 48 位），以字母或数字开头和结尾，且不能等于 `all`、`wechat`、`feishu`、`wecom`、`mail` 或任一工作区的 id、别名、名称（`zeno-sync --only` 会优先按这些解析）；同样，工作区的写法也不能与已有连接 id 相同。`config` 是采集器设置（见下表），不含 `enabled`。
-- 某 `(工作区, 类型)` 的**主连接**同步到 `<inbox>/<kind>`，source key 为 `<inbox_key>_<kind>`，默认凭据 `zeno-<域>-<kind>-token|secret` / `ZENO_<域>_<KIND>_TOKEN|SECRET`。只有 `github`、`gitlab`、`cnb`、`dingtalk` 可以有额外连接（`"primary": false`）：同步到 `<inbox>/<kind>/<id>`，source key 为 `<inbox_key>_<kind>_<id>`，默认凭据 `zeno-<域>-<kind>-<id>-token|secret` / `ZENO_<域>_<KIND>_<ID>_TOKEN|SECRET`。飞书、企业微信每个工作区一个连接；邮箱每个工作区一个连接、可含多个 `accounts`。已保存的连接只要还在原工作区，`primary` 就不会变（要换主连接请删除后重建）。额外连接不会回退到本机的 `gh` 登录或 Git 凭据助手，需要单独保存自己的 Token。把连接移到其他工作区时，会把它此前使用的凭据名写进它的配置，已存的 Token 继续可用。
+- `workspace` 为域 id 或别名（省略 = 默认域；不存在的会报错）。id 仅限小写字母、数字与 `-`（≤ 48 位），以字母或数字开头和结尾，且不能等于 `all`、`wechat`、`feishu`、`wecom`、`mail`、`slack` 或任一工作区的 id、别名、名称（`zeno-sync --only` 会优先按这些解析）；同样，工作区的写法也不能与已有连接 id 相同。`config` 是采集器设置（见下表），不含 `enabled`。
+- 某 `(工作区, 类型)` 的**主连接**同步到 `<inbox>/<kind>`，source key 为 `<inbox_key>_<kind>`，默认凭据 `zeno-<域>-<kind>-token|secret` / `ZENO_<域>_<KIND>_TOKEN|SECRET`。只有 `github`、`gitlab`、`cnb`、`dingtalk`、`slack` 可以有额外连接（`"primary": false`）：同步到 `<inbox>/<kind>/<id>`，source key 为 `<inbox_key>_<kind>_<id>`，默认凭据 `zeno-<域>-<kind>-<id>-token|secret` / `ZENO_<域>_<KIND>_<ID>_TOKEN|SECRET`。飞书、企业微信每个工作区一个连接；邮箱每个工作区一个连接、可含多个 `accounts`。已保存的连接只要还在原工作区，`primary` 就不会变（要换主连接请删除后重建）。额外连接不会回退到本机的 `gh` 登录或 Git 凭据助手，需要单独保存自己的 Token。把连接移到其他工作区时，会把它此前使用的凭据名写进它的配置，已存的 Token 继续可用。
 - 把连接改到其他工作区或删除连接时，它原来的快照目录会移到 `state/archived-snapshots/<时间戳>/<source_key>/`，不会留在原工作区里被读到。
-- `zeno-sync --only <连接 id>` 只同步这一个连接。
+- `zeno-sync --only <连接 id>` 只同步这一个连接（多个 id 用逗号隔开，会并行同步）；`--only slack` 同步所有 Slack 连接。
 - **旧文件。** 旧格式（`domains.<域 id>.<类型>`）不再被读取。`zeno-server` 启动时会自动转换（每个分区变成主连接 `<域>-<类型>`，快照目录、同步游标与凭据名都不变；原文件备份到 `state/backups/sources-v2-<时间>/`）；也可以手动执行 `zeno-runtime migrate-sources`（预演）与 `zeno-runtime migrate-sources --apply`。见 [MIGRATING.md](../MIGRATING.md)。
 
 | 类型 | 主要配置 |
@@ -95,6 +95,7 @@ zeno-domains merge --from family --apply        # 先备份，再合并
 | `github` | `repos`、Token（`keychain_service` / `env_var`，都没有时主连接回退 `gh auth token`）、可选 `api_base` |
 | `cnb` | `repos`（`owner/repo`，直接粘贴仓库网址也行）、Token（`keychain_service` / `env_var`，都没配时主连接回退到 `credential_workdir` 的 git 凭据）；读取 PR / issue 需要令牌带 `repo-pr:r`、`repo-issue:r`、`repo-basic-info:r` |
 | `dingtalk` | 企业内部应用：`client_id`、应用密钥（`keychain_service` / `env_var`）、用于读取个人待办的 `union_id` |
+| `slack` | User OAuth Token（`keychain_service` / `env_var`）、`watch_channels`、`exclude_channels`、`lookback_hours_initial`（1–168，默认 24），见下文 |
 | `mail` | IMAP 或 Exchange EWS 账户；密码走钥匙串 / 环境变量（见 [design/mail-collector.md](../design/mail-collector.md)） |
 
 **飞书实时事件。** 飞书连接的 `config.streams` 列出 `feishu-events` 通过 `lark-cli event consume` 接收的事件，使用该连接的 `profile`，写入该连接所属工作区的收件目录：
@@ -104,6 +105,16 @@ zeno-domains merge --from family --apply        # 先备份，再合并
 ```
 
 `event_key` 在同一连接内不能重复；`as` 为 `bot`、`user` 或 `auto`（默认）；条目与连接都启用时才会接收。`feishu-events` 每隔几秒检查一次配置并自行启停，改动后无需重启；把连接移到其他工作区，事件也随之写入新工作区。事件本身不会启动 AI，由[新消息分拣](background-services.md#新消息分拣)决定。飞书只向机器人推送消息事件，你本人的私聊改为每 2 分钟检查一次。（以前写在 `config/events.json` 的 `feishu_streams`，见 [MIGRATING.md](../MIGRATING.md)。）
+
+**Slack。** 每个连接用你自己的账号读取一个 Slack 工作区，需要先在那里创建一个应用：
+
+1. 在**设置 → 数据源**添加 Slack，点**创建 Slack 应用**。打开的页面已经填好，选择你的 Slack 工作区并确认。
+2. 在应用页面点 **Install to Workspace** 并允许访问。有些公司需要先由管理员批准。
+3. 打开 **OAuth & Permissions**，复制 **User OAuth Token**（以 `xoxp-` 开头），粘贴到连接里。机器人 Token（`xoxb-`）不能用。
+
+- **会读取：** 私聊和多人私聊、@ 你的消息、你自己发的消息、你参与的话题，以及 `watch_channels` 中频道的全部消息。@ 你或你发言前后的少量消息会作为上下文保存。
+- **不读取：** 频道里的其他消息、只有 `@here` / `@channel` 的消息，以及 `exclude_channels` 中的会话（填频道名或对方姓名）。不下载文件内容。
+- Zeno 只读取，不会在 Slack 里发消息、加表情或标记已读。细节见 [design/slack-source.md](../design/slack-source.md)。
 
 Token 只放系统凭据库（macOS 钥匙串 / Windows 凭据管理器）或环境变量，配置里只写名字，例如 macOS：
 
@@ -153,25 +164,25 @@ Linux（无钥匙串）使用配置的 `env_var`。
 
 | 键 | 含义 |
 | --- | --- |
-| `enabled` | 默认 `false`；需要先安装插件；不能与 `wxvault3.enabled` 同时开启（保存会被拒绝；手改成两者都开时，微信同步会报错） |
+| `enabled` | 默认 `false`；需要先安装插件 |
 | `options` | 插件提供的选项的值（在页面中设置）；不要放密钥 |
 | `lookback_hours_initial` | 1–720，默认 24；只在还没有同步断点时使用 |
 | `max_messages_per_sync` | 1–2000，默认 200，只计实际入库的消息（被屏蔽的会话不占名额）；超出的部分下次同步继续 |
 
-只有设置页面能安装插件，Zeno 的对话工具不能安装或设置它。插件消息的 ID 形如 `wx4:<数字>`。程序放在 `state/plugins/wechat-app/`，插件自己的数据放在 `state/plugins/wechat/`，「卸载」会删除这两处。插件出错时微信数据源显示为部分失败（`partial`），断点保持不变，队列文件不受影响；如果需要你做一次性设置，会收到提醒，页面上会显示具体步骤。`zeno-sync --backfill-*` 对插件无效，附件也不会采集。如果插件不提供「@ 了谁」，「仅 @ 我」会话要靠 `config/events.json` 的 `triage_prescreen.self_aliases`（你在群里的称呼）判断；没有填写时这些消息会被跳过，并给出警告。启用插件后，`zeno_search_wechat` 搜索的是已经采集入库的消息，并按当前隐私策略过滤。编写和打包插件请看 [`docs/design/collector-plugins.md`](../design/collector-plugins.md)。
+只有设置页面能安装插件，Zeno 的对话工具不能安装或设置它。插件消息的 ID 形如 `wx3:<数字>` 或 `wx4:<数字>`，由插件决定。程序放在 `state/plugins/wechat-app/`，插件自己的数据放在 `state/plugins/wechat/`，「卸载」会删除这两处。插件出错时微信数据源显示为部分失败（`partial`），断点保持不变，队列文件不受影响；如果需要你做一次性设置，会收到提醒，页面上会显示具体步骤。如果插件不提供「@ 了谁」，「仅 @ 我」会话要靠 `config/events.json` 的 `triage_prescreen.self_aliases`（你在群里的称呼）判断；没有填写时这些消息会被跳过，并给出警告。其他能力取决于插件：待办或任务用到消息里的文件和图片时才去取，被屏蔽的会话不取；`zeno_search_wechat` 会搜索插件能读到的全部消息，插件不支持时只搜索已经采集入库的消息，两种情况都按当前隐私策略过滤；如果插件提供了微信写入的文件位置，新消息几秒内就会同步，不用再等两分钟一次（由 Zeno.app 监视这些文件）。编写和打包插件请看 [`docs/design/collector-plugins.md`](../design/collector-plugins.md)。
 
 ### 分流规则与隐私策略
 
 分流规则按会话名（关键词，支持 `re:` 正则）或内容把会话归到某个工作区。在控制台和对话里它们就是一串有序规则 `{workspace, chat_keywords, content_keywords, scoped_rules}`；一条都没命中的会话留在默认工作区。磁盘上仍存于 `inbox/wechat/buckets.json`（每条规则是一个有名字的「桶」；名字保持不变，因为队列文件可以显式写 `bucket`、计数也按它统计；`ignore_chats` 也在这里）。匹配顺序：各规则 `chat_keywords` → 各规则可选的 `scoped_rules`（`[{"chat_keywords": [...], "content_keywords": [...]}]`，会话名**且**内容同时命中才归入，适合只把某个私聊里与特定项目相关的消息分到该域）→ 各规则 `content_keywords` → `default_bucket`（默认域的一条规则）。规则按文件顺序尝试，且每次保存都让文件保持工作区顺序：规则按 `domains.json` 中的域顺序稳定排序，同一工作区内保留你的顺序（一个会话同时命中两个工作区的规则时，`domains.json` 中靠前的工作区优先）。保存时若重排了规则，会在提示里说明；未改动的保存从不重排。旧版本写出的、未按工作区顺序排列的文件，只有在不改变任何已知会话归属时才会在服务启动时自动排序；否则服务只记录告警、保持原样，等你检查并保存分流规则。
 
-微信隐私策略（黑名单——不再采集且隐藏已采集的历史消息、只放行 @我、脱敏级别、自动忽略公众号 / 文件传输助手 / 系统提示）有内置默认值，推荐在控制台编辑。
+`config/wechat_policy.json` 中的微信隐私策略（黑名单——不再采集且隐藏已采集的历史消息、只放行 @我、脱敏级别、自动忽略公众号 / 文件传输助手 / 系统提示）有内置默认值，推荐在控制台编辑。
 
 ## 控制台「设置」
 
 保存时带版本号检测冲突、写前自动备份到 `state/backups/`、原子写入。
 
 - **数据源**（有多个工作区时名为**数据源与工作区**）：「全部」标签加每个工作区一个标签，集中显示该工作区的数据源、微信分流、Obsidian 库与本地仓库；所有改动进同一份草稿，一次保存（一个请求原子写入 `config/domains.json`、`config/sources.json`、`config/repos.json`、`inbox/wechat/buckets.json` 与微信隐私策略）。
-  - 顶部「共享数据源 · 微信」卡片：微信开关；隐私策略；测试工具（输入会话名 / 正文看归属与跨域重叠，最近会话列表可一键「归到某域」「加入黑名单」）；默认折叠的高级参数。
+  - 顶部「共享数据源 · 微信」卡片：微信开关；隐私策略；测试工具（输入会话名 / 正文看归属与跨域重叠，最近会话列表可一键「归到某域」「加入黑名单」）；采集插件。
   - 每个工作区：名称 / 颜色 / 别名 / 标签 / 隔离级别 / 默认域、飞书 / GitLab / GitHub / CNB / 邮件采集器，以及属于该域的微信分流规则。
   - 保存前会列出归属将改变的会话。域 `id` 与收件目录建好后只读；仍有待办、采集器或近期消息的域不能删；被引用的别名不能删；切换默认域需二次确认。
 - **AI 引擎**：运行模式（本地 CLI / 通用 Webhook / 暂停）、自动探测本机 CLI（Claude Code / Codex / Antigravity / OpenCode 等）、模型、推理深度、权限模式、合并窗口与超时，一键只读连通测试与近期调度日志。
@@ -181,6 +192,17 @@ Linux（无钥匙串）使用配置的 `env_var`。
 ## 运行参数（`config/runtime.json`）
 
 全部可选：`http_proxy`（仅在可连通时注入给采集子进程）、`extra_path`（追加到子进程 PATH 前，如 `lark-cli` 所在目录）、`home_timezone` / `display_timezone`、`locale`、`accent`（控制台的主题色，已配对的手机跟随）、`launchd_prefix`（仅 launchd 部署）、`legacy_aliases`（见 [MIGRATING.md](../MIGRATING.md)）、`task_runner`（见 [coding-runners.md](coding-runners.md)）、`chat_secret_paths`。数据目录本身由 `ZENO_ROOT` / 桌面端决定（见[数据目录](#数据目录)）。
+
+## 语音输入
+
+Zeno 找到可用的转写方式时，输入框里会出现麦克风按钮（快捷键 `⌘⇧D`，Windows / Linux 为 `Ctrl+Shift+D`），不需要另外开启：
+
+- **Mac 本机**（macOS 26 及以上）：应用自带 `zeno-speech`，使用系统的语音识别，录音不离开这台 Mac。第一次录音时，macOS 会下载一次语言包。从源码运行时，用 `node desktop/scripts/build-speech-helper.mjs` 编译它（需要 Xcode 26）。
+- **Google 的 [Gemini API CLI](https://ai.google.dev/gemini-api/docs/cli)**（`gemini-api`）：本机不行时使用；在较早的 macOS、Windows 与 Linux 上只能用它。请自行安装并设置自己的 API key（`gemini-api auth login`，或环境变量 `GEMINI_API_KEY`）。**这时录音会用你的 key 上传到 Google**；麦克风按钮会写明当前引擎，本该由本机转写的录音改走云端时，每次都会提示。
+
+手机把录音交给电脑，按同样的方式转写。语言跟随控制台的界面语言。
+
+特殊安装可用的环境变量：`ZENO_GEMINI_API_BIN`（CLI 的路径或名称）、`ZENO_SPEECH_BIN`（本机识别程序的路径）。设计说明见 [voice-input.md](../design/voice-input.md)。
 
 ## 待办文件
 

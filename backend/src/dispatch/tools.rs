@@ -16,7 +16,7 @@ use crate::{
     sessions::queue::load_queue,
     todos::{Todo, Todos},
     untrusted,
-    util::{clip, s},
+    util::{clip_middle, s},
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path};
@@ -181,7 +181,7 @@ pub fn read_session(root: &Path, args: &Value, refuse: impl Fn(&str) -> Option<S
     let queued: Vec<String> = scope.iter().flat_map(|sc| load_queue(root, sc).items).map(|i| i.text)
         .chain(records.iter().filter(|d| d.state == State::Waiting).map(|d| d.message.clone())).map(|t| quote(&t, INSTRUCTION_CHARS)).collect();
     if session.is_none() && queued.is_empty() { return json!({"ok": false, "error": i18n::t(root, "dispatch.read.no_session", &[])}); }
-    let wrap = |text: &str, max: usize| format!("{}\n{}\n{}", untrusted::BEGIN, clip(untrusted::text(&redact_secrets(text)).trim(), max - 1), untrusted::END);
+    let wrap = |text: &str, max: usize| format!("{}\n{}\n{}", untrusted::BEGIN, clip_middle(untrusted::text(&redact_secrets(text)).trim(), max), untrusted::END);
     let state = topic.as_ref().and_then(|c| views::child_detail(root, &c.id)).map(|v| s(&v["child"]["state"]))
         .or_else(|| session.as_ref().map(|p| views::session_state(p).0.to_string())).unwrap_or_else(|| "queued".into());
     let mut out = json!({

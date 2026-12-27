@@ -1,16 +1,21 @@
 //! Domain-isolated Markdown todo storage, with stable IDs and cross-process atomic writes.
-use crate::{config::Domains, i18n::{Locale, tr}, perf_cache::{self, CachedTodoItem}, util::{self, Lock, Result, clean, first, matches, replace, s, sha}};
+use crate::{chat_rows, config::Domains, i18n::{Locale, tr}, perf_cache, util::{self, Lock, Result, clean, first, matches, replace, s, sha}};
 use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDate, Timelike};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, path::PathBuf};
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, path::PathBuf, sync::LazyLock};
 
+mod cache;
+use cache::CachedTodoItem;
 pub use crate::todo_refs::{external_refs, format_external_refs_child, is_work_item_ref, normalize_external_ref, plain_urls};
 use crate::todo_refs::push_ci_unique;
 
 pub const TASK: &str = r"^(\s*)- \[( |x|X)\]\s";
 const ID: &str = r"`?(?<![A-Za-z0-9_])id\s*[:：]\s*([A-Za-z0-9][A-Za-z0-9_.\-]*)`?";
-pub const SOURCE: &str = r"(?<![A-Za-z0-9_])(wx[34]:[0-9]+|om_[0-9a-z]+|mail:[0-9a-f]{12}(?![0-9A-Za-z_])|wecom:(?!todo:|approval:)[A-Za-z0-9_\-.]+|(?:dingtalk|dt):(?!todo:)[A-Za-z0-9_\-.]+)";
+/// `slack|…`: the message ids of every [`chat_rows::KINDS`] look alike.
+static ROW_KINDS: LazyLock<String> = LazyLock::new(|| chat_rows::KINDS.iter().map(|k| k.kind).collect::<Vec<_>>().join("|"));
+static SOURCE: LazyLock<String> = LazyLock::new(|| format!(r"(?<![A-Za-z0-9_])(wx[34]:[0-9]+|om_[0-9a-z]+|mail:[0-9a-f]{{12}}(?![0-9A-Za-z_])|(?:{}):[A-Za-z0-9_\-]+|wecom:(?!todo:|approval:)[A-Za-z0-9_\-.]+|(?:dingtalk|dt):(?!todo:)[A-Za-z0-9_\-.]+)", *ROW_KINDS));
+static QUOTED_SOURCE: LazyLock<String> = LazyLock::new(|| format!(r"`((?:om_|wx[34]:|mail:|(?:{}):|wecom:)[A-Za-z0-9_:\-]+)`", *ROW_KINDS));
 /// (key, emoji, i18n key of the heading). Sections are matched by emoji only, so headings in any language (or
 /// hand-edited ones) keep working; the localized title is used only when a file or missing heading is created.
 const SECTIONS: [(&str, &str, &str); 4] = [
@@ -229,7 +234,7 @@ fn indent(line: &str) -> usize { line.len() - line.trim_start_matches([' ', '\t'
 pub fn source_ids(text: &str) -> Vec<String> {
     if !text.contains(':') && !text.contains("om_") { return vec![]; }
     let mut out = vec![];
-    for m in matches(SOURCE, text) { if !out.contains(&m.groups[1]) { out.push(m.groups[1].clone()); } }
+    for m in matches(&SOURCE, text) { if !out.contains(&m.groups[1]) { out.push(m.groups[1].clone()); } }
     out
 }
 
@@ -465,13 +470,13 @@ impl Todos {
     pub fn resolve(&self, domain: &str) -> Result<String> { self.lookup(domain)?.ok_or_else(|| format!("unknown domain: {domain}")) }
     pub fn lookup(&self, domain: &str) -> Result<Option<String>> { Ok(perf_cache::domains(&self.root)?.resolve(domain)) }
     pub fn path(&self, domain: &str) -> PathBuf { self.root.join("todos").join(format!("{domain}.md")) }
-    pub(crate) fn cached_file(&self, dom: &str) -> Result<perf_cache::CachedTodoFile> {
+    pub(crate) fn cached_file(&self, dom: &str) -> Result<cache::CachedTodoFile> {
         let locale = self.locale();
-        perf_cache::cached_todo_file(&self.root, dom, locale, |text| {
+        cache::cached_todo_file(&self.root, dom, locale, |text| {
             let line_refs: Vec<&str> = text.lines().collect();
             let items = parse_cached_items(dom, &line_refs, Local::now().fixed_offset(), locale);
             let converted: BTreeSet<String> = if text.contains('`') {
-                matches(r"`((?:om_|wx[34]:|mail:|wecom:)[A-Za-z0-9_:\-]+)`", text).into_iter().map(|mut m| m.groups.swap_remove(1)).collect()
+                matches(&QUOTED_SOURCE, text).into_iter().map(|mut m| m.groups.swap_remove(1)).collect()
             } else { BTreeSet::new() };
             (items, converted)
         })
@@ -482,7 +487,7 @@ impl Todos {
     pub fn list(&self, domain: &str, include_done: bool) -> Result<Vec<Todo>> {
         let dom = self.resolve(domain)?;
         let cached = self.cached_file(&dom)?;
-        Ok(perf_cache::materialize_todos(&cached.items, Local::now().fixed_offset(), include_done))
+        Ok(cache::materialize_todos(&cached.items, Local::now().fixed_offset(), include_done))
     }
     pub fn get(&self, domain: &str, id: &str) -> Result<Option<Todo>> { Ok(self.list(domain, true)?.into_iter().find(|i| i.id == id)) }
     fn read(&self, domain: &str) -> Result<(Vec<String>, String)> {

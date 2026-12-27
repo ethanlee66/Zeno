@@ -1,28 +1,23 @@
 #!/bin/bash
 # Export the working tree (uncommitted changes included) to a temp dir and prove it builds on its own.
-# Usage: scripts/verify_export.sh [--keep] [--edition public|private] [--patterns <file>] [--require-patterns]
-#                                 [--tree <dir>] [--quick] [--release] [--fresh|--no-cache] [--local|--remote]
-#   --edition private  export the private edition (private-only sources included) and additionally build, test
-#                      and lint with --all-features (every private cargo feature); the default-feature build is
-#                      still checked.
+# Usage: scripts/verify_export.sh [--keep] [--patterns <file>] [--require-patterns] [--tree <dir>]
+#                                 [--quick] [--release] [--fresh|--no-cache] [--local|--remote]
 #   --tree <dir>       verify an already exported tree (as scripts/sync_public.sh does) instead of exporting
 #   --quick            run all export/leak/legacy guards, pi-worker build, web build, cargo clippy and cargo
 #                      build --bins, skipping cargo test execution
 #   --release          also run cargo build --locked --release (off by default; dev --bins + clippy + test
 #                      verify every target without spending minutes on throwaway release codegen)
-#   --fresh            ignore and reset the persistent edition-isolated verification cache
+#   --fresh            ignore and reset the persistent verification cache
 #   --local            force local cargo (skip remote rcargo wrapper even if installed)
 #   --remote           require remote rcargo wrapper (default auto-detects rcargo when installed & reachable)
 set -uo pipefail
 
 T0="$(date +%s)"
-KEEP=0; EDITION="public"; EXPORT_ARGS=(); TREE=""; QUICK=0; WITH_RELEASE=0; FRESH=0
+KEEP=0; EXPORT_ARGS=(); TREE=""; QUICK=0; WITH_RELEASE=0; FRESH=0
 CARGO_MODE="${ZENO_VERIFY_CARGO:-auto}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) KEEP=1 ;;
-    --edition) EDITION="${2:-}"; shift ;;
-    --edition=*) EDITION="${1#--edition=}" ;;
     --patterns) EXPORT_ARGS+=(--patterns "${2:-}"); shift ;;
     --patterns=*) EXPORT_ARGS+=(--patterns "${1#--patterns=}") ;;
     --require-patterns) EXPORT_ARGS+=(--require-patterns) ;;
@@ -33,11 +28,10 @@ while [ $# -gt 0 ]; do
     --fresh|--no-cache) FRESH=1 ;;
     --local) CARGO_MODE="local" ;;
     --remote) CARGO_MODE="remote" ;;
-    *) echo "usage: $0 [--keep] [--edition public|private] [--patterns <file>] [--require-patterns] [--tree <dir>] [--quick] [--release] [--fresh|--no-cache] [--local|--remote]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--keep] [--patterns <file>] [--require-patterns] [--tree <dir>] [--quick] [--release] [--fresh|--no-cache] [--local|--remote]" >&2; exit 2 ;;
   esac
   shift
 done
-case "$EDITION" in public|private) ;; *) echo "--edition must be public or private" >&2; exit 2 ;; esac
 case "$CARGO_MODE" in auto|local|remote) ;; *) echo "ZENO_VERIFY_CARGO must be auto, local, or remote" >&2; exit 2 ;; esac
 
 CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -81,7 +75,7 @@ step() {
 export_tree() {
   local extra=()
   [ "$KEEP" = 0 ] && extra+=(--no-git)
-  bash "$CODE_DIR/scripts/export_public.sh" --worktree --edition "$EDITION" \
+  bash "$CODE_DIR/scripts/export_public.sh" --worktree \
     ${EXPORT_ARGS[@]+"${EXPORT_ARGS[@]}"} ${extra[@]+"${extra[@]}"} "$OUT"
 }
 
@@ -129,19 +123,19 @@ legacy_name_guard() {
   fi
 }
 
-# Prepare an edition-isolated verification workspace. Keeping a separate tree + target dir per edition
-# preserves Cargo/pnpm caches across runs while never sharing build state with the private checkout.
+# Prepare a verification workspace of its own. Keeping its tree + target dir preserves Cargo/pnpm caches across
+# runs while never sharing build state with this checkout.
 # When a remote `rcargo` wrapper is available (auto or --remote), Rust build artifacts live on the remote
-# build host (0 bytes of local target/ storage) under a stable per-edition directory name (`export-<edition>`).
+# build host (0 bytes of local target/ storage) under a stable directory name (`export-public`).
 USE_CACHE=0
 STAGE="$OUT"
 STAMP_DIR=""
 LOCAL_TARGET_DIR="$WORK/target"
 CACHE_ROOT="${ZENO_VERIFY_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zeno-export-verify}"
-CACHE_DIR="$CACHE_ROOT/$EDITION"
+CACHE_DIR="$CACHE_ROOT/public"
 if [ "$FRESH" = 0 ] && command -v rsync >/dev/null 2>&1; then
   mkdir -p "$CACHE_ROOT"
-  # Acquire per-edition lock with stale-PID recovery; fall back to temp workspace if busy.
+  # Acquire the lock with stale-PID recovery; fall back to temp workspace if busy.
   if mkdir "$CACHE_DIR.lock" 2>/dev/null; then
     echo "$$" > "$CACHE_DIR.lock/pid"
     LOCK_DIR="$CACHE_DIR.lock"
@@ -154,15 +148,15 @@ if [ "$FRESH" = 0 ] && command -v rsync >/dev/null 2>&1; then
   fi
   if [ -n "$LOCK_DIR" ]; then
     USE_CACHE=1
-    STAGE="$CACHE_DIR/export-$EDITION"
+    STAGE="$CACHE_DIR/export-public"
     LOCAL_TARGET_DIR="$CACHE_DIR/target"
     STAMP_DIR="$CACHE_DIR/stamps"
   else
-    echo "NOTE: verification cache busy for $EDITION edition; falling back to temp workspace." >&2
+    echo "NOTE: verification cache busy; falling back to temp workspace." >&2
   fi
 elif [ "$FRESH" = 1 ]; then
-  if [ "$CARGO_MODE" != "local" ] && command -v rcargo >/dev/null 2>&1 && [ -d "$CACHE_DIR/export-$EDITION" ]; then
-    (cd "$CACHE_DIR/export-$EDITION" && rcargo --clean >/dev/null 2>&1 || true)
+  if [ "$CARGO_MODE" != "local" ] && command -v rcargo >/dev/null 2>&1 && [ -d "$CACHE_DIR/export-public" ]; then
+    (cd "$CACHE_DIR/export-public" && rcargo --clean >/dev/null 2>&1 || true)
   fi
   rm -rf "$CACHE_DIR" 2>/dev/null || true
 fi
@@ -198,7 +192,7 @@ compute_hashes() {
   node_ver="$(node -v 2>/dev/null || echo unknown)"
   rustc_ver="$(rustc -vV 2>/dev/null | tr '\n' ' ' || echo unknown)"
   clippy_ver="$(cargo clippy --version 2>/dev/null || echo unknown)"
-  eval "$(STAGE_DIR="$STAGE" NODE_VER="$node_ver" RUSTC_VER="$rustc_ver" CLIPPY_VER="$clippy_ver" EDITION_VAL="$EDITION" node -e '
+  eval "$(STAGE_DIR="$STAGE" NODE_VER="$node_ver" RUSTC_VER="$rustc_ver" CLIPPY_VER="$clippy_ver" node -e '
     const fs = require("node:fs");
     const path = require("node:path");
     const crypto = require("node:crypto");
@@ -239,7 +233,7 @@ compute_hashes() {
     const webLock = hashPaths(["web/pnpm-lock.yaml"], process.env.NODE_VER);
     const beCompile = hashPaths(
       ["backend", "scripts/prompts", "templates", "config", "memory", "CLAUDE.local.example.md", "todos/README.md", "rust-toolchain.toml"],
-      process.env.EDITION_VAL + "\0" + process.env.RUSTC_VER + "\0" + process.env.CLIPPY_VER
+      process.env.RUSTC_VER + "\0" + process.env.CLIPPY_VER
     );
     const beTest = crypto.createHash("sha256").update(beCompile + "\0" + pi).digest("hex");
     console.log(`PI_HASH=${pi}`);
@@ -420,24 +414,6 @@ if [ "$FAILED" = 0 ]; then
     RESULTS+=("SKIP  cargo test (--quick)")
   fi
 
-  if [ "$EDITION" = "private" ]; then
-    # All features = every private-only feature (WeChat snapshot, private runner plugins, ...) the private export carries.
-    cached_step "cargo clippy -D warnings (all features)" "cargo-clippy-all" "$BE_COMPILE_HASH" \
-      cargo_in clippy --locked --all-targets --all-features -- -D warnings
-    cached_step "cargo build --bins (all features)" "cargo-bins-all" "$BE_COMPILE_HASH" \
-      cargo_in build --locked --bins --all-features
-    if [ "$WITH_RELEASE" = 1 ]; then
-      cached_step "cargo build --release (all features)" "cargo-release-all" "$BE_COMPILE_HASH" \
-        cargo_in build --locked --release --all-features
-    fi
-    if [ "$QUICK" = 0 ] && [ "$PI_RC" = 0 ]; then
-      cached_step "cargo test (all features)" "cargo-test-all" "$BE_TEST_HASH" \
-        cargo_in test --locked --all-features ${TEST_EXTRA[@]+"${TEST_EXTRA[@]}"}
-    elif [ "$QUICK" = 1 ]; then
-      RESULTS+=("SKIP  cargo test (all features) (--quick)")
-    fi
-  fi
-
   [ -n "$WEB_PID" ] && wait "$WEB_PID" || true
   WEB_RC="$(cat "$WORK/logs/web.rc" 2>/dev/null || echo 1)"
   RESULTS+=("$(cat "$WORK/logs/web.result" 2>/dev/null || echo "FAIL  web build")")
@@ -449,7 +425,7 @@ if [ "$FAILED" = 0 ]; then
 fi
 
 T1="$(date +%s)"
-echo; echo "== verify_export summary ($EDITION edition, $((T1 - T0))s) =="
+echo; echo "== verify_export summary ($((T1 - T0))s) =="
 printf '%s\n' "${RESULTS[@]}"
 if [ "$FAILED" = 0 ]; then echo "RESULT: PASS"; else echo "RESULT: FAIL"; fi
 exit "$FAILED"

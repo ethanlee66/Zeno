@@ -15,7 +15,7 @@ export const ZH_CN_COPY: SiteCopy = {
   hero: {
     titleLine1: "消息归拢成待办，",
     titleLine2: "点开直接把活干完。",
-    subtitle: "飞书、企微、钉钉、邮件和 Git 的消息都留在本机。Zeno 查上下文、改代码、拟好回复，等你拍板。",
+    subtitle: "飞书、企微、钉钉、Slack、邮件和 Git 的消息都留在本机。Zeno 查上下文、改代码、拟好回复，等你拍板。",
     ctaMac: "下载 macOS 版",
     ctaWin: "Windows / CLI",
   },
@@ -163,6 +163,7 @@ export const ZH_CN_COPY: SiteCopy = {
           { id: "feishu", name: "飞书 (Feishu / Lark)" },
           { id: "wecom", name: "企微长连接 (WeCom)" },
           { id: "dingtalk", name: "钉钉 (DingTalk)" },
+          { id: "slack", name: "Slack" },
           { id: "mail", name: "IMAP / Exchange EWS 邮件" },
           { id: "github", name: "GitHub Issues & PR" },
           { id: "gitlab", name: "GitLab" },

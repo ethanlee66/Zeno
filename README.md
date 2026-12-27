@@ -75,16 +75,17 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
     <td width="50%" valign="top">
       <h3>💬 Ask Zeno Hands Out Work &amp; Reports Back</h3>
       <p>Run uncapped <a href="docs/ask-zeno.md">Ask Zeno</a> threads in parallel with a unified compact execution trace (interleaved reasoning &amp; tool rows with live duration), persistent FIFO turn queuing (<code>Enter</code> to queue, <code>⌘/Ctrl+Enter</code> to interrupt &amp; steer), and conversational setup. Name the work and Zeno starts it in the to-do's own session or a <strong>child thread</strong>, several at a time, then reports back; plans run only after you click approve. Fast Brain chat runs on the bundled Pi worker.</p>
+      <p>Or talk instead of typing: <a href="docs/configuration.md#dictation">dictation</a> runs on your Mac (macOS 26 or later) and also works from the phone.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>🔌 Bring Your Own AI, Model Picker &amp; Runner Plugins</h3>
-      <p>Triage, chat, and run tasks via <strong>Claude Code (<code>claude</code>), Antigravity (<code>agy</code>), Codex CLI (<code>codex</code>), OpenCode (<code>opencode</code>), Fast Brain (<code>fast</code>)</strong>, or drop-to-install <a href="docs/coding-runners.md"><code>zeno-runner-v1</code> plugin zip packages</a> (SHA-256 verified, with in-place upgrade and rollback). Features a unified model picker with live model &amp; effort discovery (Claude Code, Codex, Antigravity), an engraved aperture-lens dial for reasoning effort, per-runner default models, and mid-thread switching.</p>
+      <p>Triage, chat, and run tasks via <strong>Claude Code (<code>claude</code>), Antigravity (<code>agy</code>), Codex CLI (<code>codex</code>), OpenCode (<code>opencode</code>), Fast Brain (<code>fast</code>)</strong>, <strong><a href="docs/coding-runners.md#t3-code">T3 Code</a></strong> through its runner plugin, or drop-to-install <a href="docs/coding-runners.md"><code>zeno-runner-v1</code> plugin zip packages</a> (SHA-256 verified, with in-place upgrade and rollback). Features a unified model picker with live model &amp; effort discovery (Claude Code, Codex, Antigravity), an engraved aperture-lens dial for reasoning effort, per-runner default models, and mid-thread switching.</p>
     </td>
     <td width="50%" valign="top">
       <h3>⚡ Minute-Level Triage, Sources &amp; WeChat Plugins</h3>
-      <p>Every source is a connection in <strong>Settings → Sources</strong> — multiple GitHub / GitLab / CNB / DingTalk connections per workspace, Feishu, WeCom WebSocket, Mail, and WeChat (drop queue or drop-to-install <a href="docs/design/collector-plugins.md"><code>zeno-collector-v1</code> collector plugins</a> with Zeno-side privacy &amp; routing enforcement). Private chats and <code>@mentions</code> reach AI within 2–5 minutes while local rules prescreen noise; a searchable WeChat chat picker and <strong>AI auto-classify</strong> organize workspace routing rules with preview before saving.</p>
+      <p>Every source is a connection in <strong>Settings → Sources</strong> — multiple GitHub / GitLab / CNB / DingTalk / Slack connections per workspace, Feishu, WeCom WebSocket, Mail, and WeChat (drop queue or drop-to-install <a href="docs/design/collector-plugins.md"><code>zeno-collector-v1</code> collector plugins</a> with Zeno-side privacy &amp; routing enforcement). Private chats and <code>@mentions</code> reach AI within 2–5 minutes while local rules prescreen noise; a searchable WeChat chat picker and <strong>AI auto-classify</strong> organize workspace routing rules with preview before saving.</p>
     </td>
   </tr>
   <tr>
@@ -170,7 +171,7 @@ backend/target/release/zeno-runtime init-root --root ~/ZenoData
 ZENO_ROOT=~/ZenoData backend/target/release/zeno-server   # open http://127.0.0.1:3721
 
 export ZENO_ROOT=~/ZenoData PATH="$PWD/backend/target/release:$PATH"
-zeno-sync     # incremental collection (--only <workspace|connection id|wechat|feishu>)
+zeno-sync     # incremental collection (--only <workspace|connection id|wechat|feishu|slack>)
 zeno-status   # status panel
 ```
 
@@ -206,7 +207,7 @@ Then enable **Settings → Remote access** in the Zeno console, expose `127.0.0.
 ```mermaid
 flowchart LR
     subgraph Sources["External Signals (Read-Only)"]
-        S1["Feishu · WeCom · DingTalk · WeChat Queue / Plugins"]
+        S1["Feishu · WeCom · DingTalk · Slack · WeChat Queue / Plugins"]
         S2["GitHub · GitLab · CNB · Local Git"]
         S3["IMAP · Exchange EWS Mail"]
     end

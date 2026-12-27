@@ -33,6 +33,7 @@ pub fn build(root: &Path) -> Result<Value> {
                 "github" => vec![("github_api.json".into(), p("map.note.github_api")), ("local_repos.json".into(), p("map.note.local_repos"))],
                 "dingtalk" => vec![("dingtalk_api.json".into(), p("map.note.dingtalk_api"))],
                 "mail" => vec![("latest.json".into(), p("map.note.mail"))],
+                k if crate::chat_rows::of_kind(k).is_some() => vec![(format!("{DAY}.jsonl"), p("map.note.feishu_day"))],
                 _ => vec![],
             };
             if col.kind == "feishu" && sources::feishu_streams(&col.config).iter().any(|x| x["enabled"] == true) { files.push((format!("events-{DAY}.jsonl"), p("map.note.feishu_events"))); }

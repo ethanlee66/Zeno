@@ -5,7 +5,7 @@
 //! (never the verify record lock), and `dispatching` is persisted before sending to stop double sends.
 use super::{err, git_snap, runner_opt};
 use crate::{
-    api::Http, brain::providers::redact_secrets, events, i18n::Locale, merge_watch::{branch_fork_point, rev_parse}, next_input, prompts, proposals, runners,
+    http::Http, brain::providers::redact_secrets, events, i18n::Locale, merge_watch::{branch_fork_point, rev_parse}, next_input, prompts, proposals, runners,
     util::{self, Result, iso_now, s},
 };
 use serde_json::{Value, json};
@@ -113,7 +113,7 @@ pub fn api_send(root: &Path, domain: &str, pid: &str, body: &Value, approve: boo
     let stale_dispatch = phase == "dispatching" && super::minutes_since(r.nonce_sent_at.as_deref().unwrap_or("")) >= STALE_DISPATCH_MINUTES;
     if phase != "design_ready" && !stale_dispatch { return Ok(err(409, "not_allowed", "当前不在「方案待审」阶段")); }
     let expected = s(&body["expected_hash"]);
-    if approve && expected.trim().is_empty() { return Ok(crate::api::error_tr(root, 400, "expected_hash_required", &[])); }
+    if approve && expected.trim().is_empty() { return Ok(crate::http::error_tr(root, 400, "expected_hash_required", &[])); }
     if approve && expected.trim() != plan_hash(root, &doc) { return Ok(err(409, "hash_mismatch", "方案内容已变化，请重新查看后再同意")); }
     match runners::probe_idle(root, runner_opt(&r.runner_id), &r.session_id) {
         Ok(true) => {}

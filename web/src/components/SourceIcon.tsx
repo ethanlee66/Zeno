@@ -1,8 +1,8 @@
 import { FolderGit2 } from "lucide-react";
 
-export type SourceIconKind = "wechat" | "feishu" | "wecom" | "dingtalk" | "mail" | "github" | "gitlab" | "cnb" | "local";
+export type SourceIconKind = "wechat" | "feishu" | "wecom" | "dingtalk" | "slack" | "mail" | "github" | "gitlab" | "cnb" | "local";
 
-const KNOWN_SOURCES = new Set<string>(["wechat", "feishu", "wecom", "dingtalk", "mail", "github", "gitlab", "cnb", "local"]);
+const KNOWN_SOURCES = new Set<string>(["wechat", "feishu", "wecom", "dingtalk", "slack", "mail", "github", "gitlab", "cnb", "local"]);
 
 export function isKnownSourceIcon(source: string | null | undefined): source is SourceIconKind {
   return Boolean(source && KNOWN_SOURCES.has(source.trim().toLowerCase()));
@@ -47,6 +47,17 @@ function DingTalkGlyph({ size, className }: { size: number; className: string })
         fill="#0089FF"
         d="M512 64C264.6 64 64 264.6 64 512s200.6 448 448 448s448-200.6 448-448S759.4 64 512 64m227 385.3c-1 4.2-3.5 10.4-7 17.8h.1l-.4.7c-20.3 43.1-73.1 127.7-73.1 127.7s-.1-.2-.3-.5l-15.5 26.8h74.5L575.1 810l32.3-128h-58.6l20.4-84.7c-16.5 3.9-35.9 9.4-59 16.8c0 0-31.2 18.2-89.9-35c0 0-39.6-34.7-16.6-43.4c9.8-3.7 47.4-8.4 77-12.3c40-5.4 64.6-8.2 64.6-8.2S422 517 392.7 512.5c-29.3-4.6-66.4-53.1-74.3-95.8c0 0-12.2-23.4 26.3-12.3s197.9 43.2 197.9 43.2s-207.4-63.3-221.2-78.7s-40.6-84.2-37.1-126.5c0 0 1.5-10.5 12.4-7.7c0 0 153.3 69.7 258.1 107.9c104.8 37.9 195.9 57.3 184.2 106.7"
       />
+    </svg>
+  );
+}
+
+function SlackGlyph({ size, className }: { size: number; className: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={`shrink-0 ${className}`}>
+      <path fill="#E01E5A" d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52zm1.271 0a2.527 2.527 0 0 1 2.521-2.52a2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522z" />
+      <path fill="#36C5F0" d="M8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52zm0 1.271a2.528 2.528 0 0 1 2.521 2.521a2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521z" />
+      <path fill="#2EB67D" d="M18.956 8.834a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522zm-1.268 0a2.528 2.528 0 0 1-2.523 2.521a2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522z" />
+      <path fill="#ECB22E" d="M15.165 18.956a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522zm0-1.268a2.527 2.527 0 0 1-2.52-2.523a2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523z" />
     </svg>
   );
 }
@@ -97,6 +108,7 @@ export function SourceIcon({ source, size = 14, className = "" }: { source: stri
     case "feishu": return <FeishuGlyph size={size} className={className} />;
     case "wecom": return <WeComGlyph size={size} className={className} />;
     case "dingtalk": return <DingTalkGlyph size={size} className={className} />;
+    case "slack": return <SlackGlyph size={size} className={className} />;
     case "mail": return <MailGlyph size={size} className={className} />;
     case "github": return <GitHubGlyph size={size} className={className} />;
     case "gitlab": return <GitLabGlyph size={size} className={className} />;

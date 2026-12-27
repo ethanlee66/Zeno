@@ -6,7 +6,7 @@
 //! card / draft of this session from the last 24h); the engine also sees the queued text framed as written before
 //! the previous reply finished, never as consent to it.
 use crate::{
-    api::Http,
+    http::Http,
     chat::{self, ChatRecord},
     chat_attachments::{self, ChatAttachment},
     chat_runlog::{Outcome, RunLog},
@@ -114,32 +114,32 @@ fn session_arg(raw: &Value) -> Option<String> { Some(s(raw).trim().to_string()).
 
 /// `GET /api/chat/queue?session_id=`
 pub fn get_api(root: &Path, sid: &str) -> Result<Http> {
-    let Some(sid) = session_arg(&json!(sid)) else { return Ok(crate::api::error_tr(root, 400, "invalid_session_id", &[])) };
+    let Some(sid) = session_arg(&json!(sid)) else { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
     Ok((200, json!({"ok": true, "queue": load(root, &sid)})))
 }
 
 /// `POST /api/chat/queue {session_id, text, attachment_ids?, domain, todo_id?}`
 pub fn enqueue_api(root: &Path, body: &Value) -> Result<Http> {
-    let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::api::error_tr(root, 400, "invalid_session_id", &[])) };
+    let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
     let text = s(&body["text"]).trim().to_string();
     let ids = match chat_attachments::parse_ids(body).and_then(|ids| chat_attachments::check_counts(0, &ids).map(|()| ids)) {
         Ok(ids) => ids,
         Err(e) => return bad("invalid_attachment", &e),
     };
-    if text.is_empty() && ids.is_empty() { return Ok(crate::api::error(400, "text 不能为空")); }
-    if text.chars().count() > MAX_TEXT_CHARS { return Ok(crate::api::error(400, format!("排队消息不能超过 {MAX_TEXT_CHARS} 字"))); }
+    if text.is_empty() && ids.is_empty() { return Ok(crate::http::error(400, "text 不能为空")); }
+    if text.chars().count() > MAX_TEXT_CHARS { return Ok(crate::http::error(400, format!("排队消息不能超过 {MAX_TEXT_CHARS} 字"))); }
     let store = Todos::new(root);
     let raw_domain = s(&body["domain"]).trim().to_string();
     let domain = if raw_domain.is_empty() || raw_domain == "all" { "all".to_string() } else {
-        match store.lookup(&raw_domain)? { Some(d) => d, None => return Ok(crate::api::error(400, format!("unknown domain: {raw_domain}"))) }
+        match store.lookup(&raw_domain)? { Some(d) => d, None => return Ok(crate::http::error(400, format!("unknown domain: {raw_domain}"))) }
     };
     let todo_id = util::first_str(body, &["todo_id"]).map(str::to_string);
     if let Some(tid) = todo_id.as_deref() {
-        if domain == "all" { return Ok(crate::api::error(400, "传入 todo_id 时必须指定明确的单域")); }
-        if store.get(&domain, tid)?.is_none() { return Ok(crate::api::error(400, format!("todo_id {tid} 不属于域 {domain}"))); }
+        if domain == "all" { return Ok(crate::http::error(400, "传入 todo_id 时必须指定明确的单域")); }
+        if store.get(&domain, tid)?.is_none() { return Ok(crate::http::error(400, format!("todo_id {tid} 不属于域 {domain}"))); }
     }
     if sid != chat::MAIN_SESSION_ID && let Some(sess) = chat::read_session(root, &sid)? && sess.domain != domain {
-        return Ok(crate::api::error(400, format!("该会话已锁定域「{}」，不能跨域切换至「{domain}」", sess.domain)));
+        return Ok(crate::http::error(400, format!("该会话已锁定域「{}」，不能跨域切换至「{domain}」", sess.domain)));
     }
     // Attachments are only ever looked up in this session's own dir.
     let atts = match chat_attachments::resolve(root, &sid, &ids) { Ok(a) => a, Err(e) => return bad("invalid_attachment", &e) };
@@ -160,9 +160,9 @@ pub fn enqueue_api(root: &Path, body: &Value) -> Result<Http> {
 
 /// `POST /api/chat/queue/remove {session_id, id}`
 pub fn remove_api(root: &Path, body: &Value) -> Result<Http> {
-    let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::api::error_tr(root, 400, "invalid_session_id", &[])) };
+    let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
     let id = s(&body["id"]).trim().to_string();
-    if !valid_item_id(&id) { return Ok(crate::api::error(400, "id 格式无效")); }
+    if !valid_item_id(&id) { return Ok(crate::http::error(400, "id 格式无效")); }
     let (found, q) = with_queue(root, &sid, |q| {
         let n = q.items.len();
         q.items.retain(|i| i.id != id);
@@ -174,7 +174,7 @@ pub fn remove_api(root: &Path, body: &Value) -> Result<Http> {
 
 /// `POST /api/chat/queue/resume {session_id}`: the owner's explicit go; dispatches the next item now when idle.
 pub fn resume_api(root: &Path, body: &Value) -> Result<Http> {
-    let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::api::error_tr(root, 400, "invalid_session_id", &[])) };
+    let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
     let (_, q) = with_queue(root, &sid, |q| { (q.paused, q.pause_reason) = (false, None); })?;
     if !q.items.is_empty() && !chat::session_running(&sid) { spawn_dispatch(root.to_path_buf(), sid.clone()); }
     Ok((200, json!({"ok": true, "queue": q})))

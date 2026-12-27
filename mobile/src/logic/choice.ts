@@ -75,21 +75,20 @@ const NONE: Choice[] = [];
 /** Splits the blocks off, in the order they were written. One that can't be read stays in the text; while the reply grows
  *  they are hidden. */
 export function splitChoices(text: string, growing: boolean): { body: string; choices: Choice[] } {
+  let body = text;
   if (growing) {
-    const at = text.indexOf(FENCE);
-    if (at >= 0) return { body: text.slice(0, at).trimEnd(), choices: NONE };
+    const at = text.lastIndexOf(FENCE);
     const lineStart = text.lastIndexOf("\n") + 1;
     const tail = text.slice(lineStart);
-    const mayBecomeOne = tail.startsWith(TICKS) && FENCE.startsWith(tail);
-    return { body: mayBecomeOne ? text.slice(0, lineStart).trimEnd() : text, choices: NONE };
+    if (at >= 0) body = text.slice(0, at).trimEnd();
+    else if (tail.startsWith(TICKS) && FENCE.startsWith(tail)) body = text.slice(0, lineStart).trimEnd();
   }
-  let body = text;
   const choices: Choice[] = [];
   for (let last = lastChoice(body); last; last = lastChoice(body)) {
     choices.unshift(last.choice);
     body = last.body;
   }
-  return { body, choices: choices.length ? choices : NONE };
+  return { body, choices: growing || !choices.length ? NONE : choices };
 }
 
 export interface Asked {

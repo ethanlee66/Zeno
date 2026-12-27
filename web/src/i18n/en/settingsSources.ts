@@ -10,7 +10,7 @@ const sources = {
   addedCount: (n: number) => `Added (${n})`,
   wechat: "WeChat",
   obsidian: "Obsidian vault",
-  empty: "No sources connected yet. Click \"Add source\" to connect Feishu, GitHub, mail and more.",
+  empty: "No sources connected yet. Click \"Add source\" to connect Feishu, Slack, GitHub, mail and more.",
   isNew: "New",
   unsaved: "Unsaved",
   edit: "Configure",

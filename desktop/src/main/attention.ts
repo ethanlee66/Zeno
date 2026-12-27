@@ -12,9 +12,13 @@ export type DesktopAction =
 
 /** `permission`: a tool call to allow. `plan`: a plan to approve. `question`: Zeno asked something. */
 export type WaitingKind = "permission" | "plan" | "question" | "finished" | "failed";
-export interface WaitingItem { kind: WaitingKind; title: string; at: number | null; action: DesktopAction }
-export interface RunningItem { title: string; action: DesktopAction }
-/** `time`: "HH:MM" when the to-do is due at a time. */
+/** `turn`: what the console needs to move a finished turn back to the to-dos; null when the row is not a to-do. */
+export interface WaitingItem {
+  kind: WaitingKind; title: string; at: number | null; action: DesktopAction;
+  domain: string; proposalId: string | null; turn: Workbench | null;
+}
+export interface RunningItem { title: string; action: DesktopAction; domain: string; proposalId: string | null }
+/** `time`: "HH:MM" when the to-do is due today at a time, also when that time has passed. */
 export interface DueItem { title: string; overdue: boolean; time: string | null; action: DesktopAction }
 export interface AlertItem { title: string; action: DesktopAction | null }
 export interface Attention { alerts: AlertItem[]; waiting: WaitingItem[]; running: RunningItem[]; due: DueItem[] }
@@ -23,10 +27,10 @@ interface Todo {
   id: string; domain: string; done: boolean; rejected: boolean; text: string; text_untagged?: string;
   due: string | null; due_has_time: boolean; overdue: boolean; snooze: string | null; snoozed: boolean;
 }
-interface Workbench { proposal_id?: string; proposal_status?: string; session_status?: string | null; finished_at?: string | null }
-interface Topic { id: string; kind: "todo" | "session"; title: string; domain: string; todo_id: string | null; state: string; unseen: boolean; updated_at: string }
+export interface Workbench { proposal_id?: string; proposal_status?: string; session_status?: string | null; finished_at?: string | null }
+interface Topic { id: string; kind: "todo" | "session"; title: string; domain: string; todo_id: string | null; proposal_id?: string | null; state: string; unseen: boolean; updated_at: string }
 interface Chat {
-  id: string; title: string; updated_at: string; running: boolean; pending_permission: boolean;
+  id: string; domain?: string | null; title: string; updated_at: string; running: boolean; pending_permission: boolean;
   pending_question?: boolean; children?: Topic[];
 }
 interface Alert { key: string; kind?: string; level: string; message: string }
@@ -69,10 +73,27 @@ function dueOf(todo: Todo, now: Date): Pick<DueItem, "overdue" | "time"> | null 
   if (at === null) return null;
   const d = new Date(at);
   const dayEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
-  if (todo.overdue || (todo.due_has_time ? at : dayEnd) <= now.getTime()) return { overdue: true, time: null };
-  if (d.toDateString() !== now.toDateString()) return null;
+  const overdue = todo.overdue || (todo.due_has_time ? at : dayEnd) <= now.getTime(), today = d.toDateString() === now.toDateString();
+  if (!overdue && !today) return null;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return { overdue: false, time: todo.due_has_time ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : null };
+  return { overdue, time: today && todo.due_has_time ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : null };
+}
+
+/** Only what the console compares, so that nothing else of the workbench makes the row look changed. */
+const turnOf = (wb: Workbench): Workbench =>
+  ({ proposal_id: wb.proposal_id, proposal_status: wb.proposal_status, session_status: wb.session_status, finished_at: wb.finished_at });
+
+const PLACES = new Set<unknown>(["open-settings", "open-updates", "open-queue", "quick-add"]);
+
+/** A place asked for by a page; null when it is none. */
+export function parseDesktopAction(raw: unknown): DesktopAction | null {
+  if (PLACES.has(raw)) return raw as DesktopAction;
+  if (!raw || typeof raw !== "object") return null;
+  const { open, id, domain, section } = raw as Record<string, unknown>;
+  if (open === "settings") return section === "sources" || section === "brain" ? { open, section } : null;
+  if (typeof id !== "string" || !id) return null;
+  if (open === "todo") return typeof domain === "string" && domain ? { open, domain, id } : null;
+  return open === "topic" || open === "chat" ? { open, id } : null;
 }
 
 /** Text of a menu row: no Markdown, one line. */
@@ -94,22 +115,22 @@ function alertAction(a: Alert): DesktopAction | null {
 export function buildAttention({ overview, chats, status }: AttentionSource, dismissed: DismissedTurns, now: Date): Attention {
   const waiting: WaitingItem[] = [], running: RunningItem[] = [], due: DueItem[] = [];
   const topics = chats.sessions.flatMap((s) => s.children ?? []);
-  const plans = new Set(topics.filter((c) => c.state === "needs_owner" && c.todo_id).map((c) => `${c.domain}:${c.todo_id}`));
+  const plans = new Map(topics.filter((c) => c.state === "needs_owner" && c.todo_id).map((c) => [`${c.domain}:${c.todo_id}`, c.proposal_id ?? null]));
 
   for (const chat of chats.sessions) {
     const action: DesktopAction = { open: "chat", id: chat.id };
-    const at = time(chat.updated_at), title = plainTitle(chat.title);
-    if (chat.pending_permission) waiting.push({ kind: "permission", title, at, action });
-    else if (chat.running) running.push({ title, action });
-    else if (chat.pending_question && at !== null && now.getTime() - at < QUESTION_MAX_AGE_MS) waiting.push({ kind: "question", title, at, action });
+    const at = time(chat.updated_at), row = { title: plainTitle(chat.title), action, domain: chat.domain || "all", proposalId: null };
+    if (chat.pending_permission) waiting.push({ kind: "permission", at, turn: null, ...row });
+    else if (chat.running) running.push(row);
+    else if (chat.pending_question && at !== null && now.getTime() - at < QUESTION_MAX_AGE_MS) waiting.push({ kind: "question", at, turn: null, ...row });
   }
   // A child topic of a to-do is that to-do, which has its own row below.
   for (const c of topics.filter((c) => c.kind === "session")) {
     const action: DesktopAction = { open: "topic", id: c.id };
-    const at = time(c.updated_at), title = plainTitle(c.title);
-    if (c.state === "needs_owner") waiting.push({ kind: "plan", title, at, action });
-    else if (c.state === "queued" || c.state === "running") running.push({ title, action });
-    else if (c.unseen && (c.state === "completed" || c.state === "failed")) waiting.push({ kind: c.state === "failed" ? "failed" : "finished", title, at, action });
+    const at = time(c.updated_at), row = { title: plainTitle(c.title), action, domain: c.domain, proposalId: c.proposal_id ?? null };
+    if (c.state === "needs_owner") waiting.push({ kind: "plan", at, turn: null, ...row });
+    else if (c.state === "queued" || c.state === "running") running.push(row);
+    else if (c.unseen && (c.state === "completed" || c.state === "failed")) waiting.push({ kind: c.state === "failed" ? "failed" : "finished", at, turn: null, ...row });
   }
   for (const [domain, todos] of Object.entries(overview.todos)) {
     for (const todo of todos) {
@@ -118,10 +139,11 @@ export function buildAttention({ overview, chats, status }: AttentionSource, dis
       const key = `${domain}:${todo.id}`, wb = overview.todo_workbenches?.[domain]?.[todo.id];
       const action: DesktopAction = { open: "todo", domain, id: todo.id }, title = plainTitle(todo.text_untagged ?? todo.text);
       const phase = agentPhase(key, wb, dismissed);
-      if (phase === "running") { running.push({ title, action }); continue; }
-      if (phase) {
-        const kind = phase === "finished" && plans.has(key) ? "plan" : phase;
-        waiting.push({ kind, title, at: time(wb?.finished_at), action });
+      const row = { title, action, domain, proposalId: wb?.proposal_id ?? null };
+      if (phase === "running") { running.push(row); continue; }
+      if (wb && phase) {
+        const plan = phase === "finished" && plans.has(key);
+        waiting.push({ kind: plan ? "plan" : phase, at: time(wb.finished_at), turn: turnOf(wb), ...row, proposalId: (plan && plans.get(key)) || row.proposalId });
         continue;
       }
       const when = dueOf(todo, now);
@@ -130,7 +152,8 @@ export function buildAttention({ overview, chats, status }: AttentionSource, dis
   }
   const asks = (w: WaitingItem) => (w.kind === "finished" || w.kind === "failed" ? 1 : 0);
   waiting.sort((a, b) => asks(a) - asks(b) || (b.at ?? 0) - (a.at ?? 0));
-  due.sort((a, b) => Number(b.overdue) - Number(a.overdue) || (a.time ?? "99").localeCompare(b.time ?? "99"));
+  // Overdue rows keep the order of the lists.
+  due.sort((a, b) => Number(b.overdue) - Number(a.overdue) || (a.overdue ? 0 : (a.time ?? "99").localeCompare(b.time ?? "99")));
   const alerts = (status.health?.alerts ?? []).filter((a) => a.level === "error").map((a) => ({ title: alertTitle(a.message), action: alertAction(a) }));
   return { alerts, waiting, running, due };
 }

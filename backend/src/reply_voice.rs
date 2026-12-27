@@ -1,7 +1,7 @@
 //! The owner's own words for reply drafts (docs/design/reply-voice.md): a few recent turns the owner really sent, read
 //! live from `state/search.db`. Always one domain and one channel; nothing is stored.
 use crate::{
-    memory::facts::DupKey, outbox,
+    chat_rows, memory::facts::DupKey, outbox,
     search::{self, ChatRef, OwnMessage},
     util::{self, Result},
 };
@@ -122,8 +122,6 @@ fn shows_tone(turn: &[String]) -> bool { turn.iter().map(|b| chars(b)).sum::<usi
 fn same_chat(m: &OwnMessage, c: &ChatRef) -> bool {
     if c.id.is_empty() || m.chat_id.is_empty() { m.chat == c.title } else { m.chat_id == c.id }
 }
-/// WeChat group (`Some(true)`) or direct chat; unknown without a chat id.
-fn is_group(chat_id: &str) -> Option<bool> { (!chat_id.is_empty()).then(|| chat_id.ends_with("@chatroom")) }
 
 fn measure(turns: &[Vec<String>]) -> Option<Facts> {
     let mut lens: Vec<usize> = turns.iter().flatten().map(|b| chars(b)).collect();
@@ -177,10 +175,10 @@ fn other_turns(root: &Path, domain: &str, channel: &str, target: Option<&ChatRef
         if m.chat_id == "filehelper" || target.is_some_and(|c| same_chat(m, c)) { continue; }
         chats.entry(if m.chat_id.is_empty() { &m.chat } else { &m.chat_id }).or_default().push((pos, m));
     }
-    let kind = target.and_then(|c| is_group(&c.id));
+    let kind = target.map_or("", |c| c.chat_type.as_str());
     let mut candidates: Vec<(bool, &str, Turn)> = chats.into_iter()
         .flat_map(|(key, rows)| turns_of(&rows).into_iter().map(move |t| (key, t)))
-        .map(|(key, t)| (kind.is_some() && is_group(&t.messages[0].chat_id) != kind, key, t)).collect();
+        .map(|(key, t)| (!kind.is_empty() && t.messages[0].chat_type != kind, key, t)).collect();
     candidates.sort_by_key(|(other_kind, _, t)| (*other_kind, t.pos));
     let (mut turns, mut taken): (Vec<_>, HashMap<&str, usize>) = (vec![], HashMap::new());
     for (_, key, turn) in &candidates {
@@ -194,11 +192,11 @@ fn other_turns(root: &Path, domain: &str, channel: &str, target: Option<&ChatRef
 }
 
 /// Samples for a reply in `domain` over `channel`. `sources`: the messages being answered; their chat is the target
-/// chat, else the one titled `to`. Other channels than WeChat / Feishu have no samples.
+/// chat, else the one titled `to`. Channels Zeno does not collect chats from have no samples.
 pub fn sample(root: &Path, domain: &str, channel: &str, to: &str, sources: &[search::IndexedMessage]) -> Result<Voice> {
-    if !matches!(channel, "wechat" | "feishu") { return Ok(Voice::default()); }
+    if !matches!(channel, "wechat" | "feishu") && chat_rows::of_kind(channel).is_none() { return Ok(Voice::default()); }
     let target = match sources.iter().find(|m| m.domain == domain && m.channel == channel && !(m.chat.is_empty() && m.chat_id.is_empty())) {
-        Some(m) => Some(ChatRef { id: m.chat_id.clone(), title: m.chat.clone() }),
+        Some(m) => Some(ChatRef { id: m.chat_id.clone(), title: m.chat.clone(), chat_type: m.chat_type.clone() }),
         None => search::find_chat(root, domain, channel, to)?,
     };
     let drafts = draft_keys(root, domain);

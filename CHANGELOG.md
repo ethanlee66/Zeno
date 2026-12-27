@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **A panel under the menu bar icon (macOS)**: a left click opens it, a right click still opens the menu. It lists what waits for you, one thing unfolded at a time, and you deal with it there: allow or deny a command, answer a question, approve a short plan, tick off finished work or put it back in the to-dos. Requests and plans too long to be read in full there open in the console instead. Below that you see what Zeno is doing right now, what needs repair, and a line to add a to-do. The crescent at the top is today from 8:00 to 22:00: Zeno sits at the present hour, and the dots are to-dos due at a time.
+- **Slack as a source**: Zeno reads your private messages, mentions, the threads you take part in and the channels you choose, and turns them into to-dos like your other chats. Settings → Sources, or Ask Zeno, leads you through creating the Slack app and pasting its token. Read-only, one connection per Slack workspace, as many as you need ([setup](docs/configuration.md#collectors-configsourcesjson)).
+- **WeChat collector plugins can do more**: a plugin may fetch the files and images of messages for your to-dos, search all of WeChat instead of only what Zeno collected, and have new messages picked up within seconds. Your blacklist also applies to a chat's other names, if the plugin reports them. Plugins you already use keep working as before ([details](docs/configuration.md#collector-plugin-wechatplugin)).
+- **Dictation**: speak instead of typing in Ask Zeno, to-dos and child threads, with the microphone button or `⌘⇧D` / `Ctrl+Shift+D` (hold to talk, or tap to start and stop), and in the phone app. On macOS 26 or later your Mac transcribes the recording itself. If it cannot, Zeno uses Google's [Gemini API CLI](https://ai.google.dev/gemini-api/docs/cli), if you have set it up: the recording then goes to Google under your own API key, and Zeno tells you each time. Without either there is no microphone button ([setup](docs/configuration.md#dictation)).
+- **T3 Code as a task runner**: a runner plugin, `zeno-runner-t3`, runs task sessions as T3 Code threads, with follow-up messages and the models you use there. It is built from source and not part of the app ([how to](docs/coding-runners.md#t3-code)).
+
+### Changed
+
+- **An app you built yourself is never replaced by a release**: `desktop/scripts/install-macos.mjs` marks what it builds, and Settings then tells you to update it by building it again.
+- **Sources that are due sync side by side**: triage waits for the slowest connection instead of for all of them in turn.
+- **The WeChat privacy rules are now in `config/wechat_policy.json`**: Zeno moves them there once at the first start, with a backup in `state/backups/`. If your old file cannot be read, nothing is changed and WeChat is not collected until you repair it, so your blacklist is never replaced by the defaults ([details](docs/MIGRATING.md#wechat-privacy-rules-in-configwechat_policyjson)).
+
+### Removed
+
+- `zeno-sync --backfill-hours`, `--backfill-chat` and `--backfill-at-me-only`, and the `wechat.wxvault3` section of `config/sources.json`.
+
+### Fixed
+
+- A to-do whose first source is its own id shows the original message again instead of "message not found".
+- When Zeno asks two questions with the same title at once, the console shows what you picked for each instead of the first answer twice.
+- Phone: while a reply is being written, text between two options blocks stays visible, as in the console.
+
 ## [0.9.0] - 2026-12-26
 
 ### Added
@@ -202,7 +226,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- **Export: private blocks in source files, and the export check builds the Pi worker**: `scripts/export_public.sh --edition public` now also drops whole-line `zeno:private-begin` / `zeno:private-end` comment blocks in source files (`.rs`, `.ts`, `.tsx`, `.mjs`, `.toml`, `.yml`, …) and fails on nested, unpaired or inline markers, so a private-only feature can be wired into shared files. `scripts/verify_export.sh` builds `pi-worker/dist` before the backend tests (the Fast Brain tests need it) and checks the private edition with `--all-features`.
+- **The export check builds the Pi worker**: `scripts/verify_export.sh` builds `pi-worker/dist` before the backend tests, because the Fast Brain tests need it.
 - **No automatic local-CLI fallback for Fast Brain chat**: when a Fast Brain chat turn fails (model service, network or worker error), Ask Zeno now shows the error instead of silently re-running the turn on the local CLI engine.
 - **Node ≥ 22.19 for the Fast Brain chat worker outside Zeno.app**: Zeno.app runs the worker with its bundled Electron Node; running `zeno-server` from a checkout or another install needs Node ≥ 22.19 on `PATH` (or `ZENO_PI_NODE` pointing at a node binary) and a built `pi-worker/dist` (`pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker test`).
 - **BREAKING — the default space's old memory file is no longer read; it is merged at start**: `memory/domains/<default>.md` (with its `people/` / `projects/` pages and `memory/archive/<default>.md`) is no longer read as global memory, searched or shown. `zeno-server` merges it automatically when it starts (same as `zeno-runtime memory-merge-pool --apply`, which stays for previews), backs every touched file up under `state/backups/memory-merge-pool-<time>/`, and deletes it. Lines that name one isolated workspace now move into that workspace's memory (same section, page or archive; id kept) instead of staying behind in the old file; lines naming several isolated workspaces go to the global memory archive (never injected). Pending memory proposals made for the old file become global `memory` proposals. If the domain guard cannot run nothing is written: the server logs a warning and the memory checkup shows "Legacy pool memory not read". See `docs/MIGRATING.md`.

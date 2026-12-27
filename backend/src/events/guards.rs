@@ -1,5 +1,5 @@
 use super::*;
-use crate::{external_refs::{collector_doc, snapshot_items}, overview, signals::Signals, sources, todos::Todos, triage_ledger};
+use crate::{chat_rows, external_refs::{collector_doc, snapshot_items}, overview, signals::Signals, sources, todos::Todos, triage_ledger};
 use indexmap::IndexSet;
 use std::collections::{BTreeMap, HashSet};
 
@@ -33,6 +33,7 @@ pub(super) struct Scan { pub all: Vec<String>, pub noise: usize, pub held: BTree
 
 /// Signals that ask the owner for something directly.
 const FAST_SIGNALS: &[&str] = &["wechat_at_me", "wechat_p2p_in", "feishu_at_me", "feishu_p2p", "wecom_at_me", "wecom_p2p", "mail_direct", "mail_invite"];
+fn is_fast(signal: &str) -> bool { FAST_SIGNALS.contains(&signal) || chat_rows::KINDS.iter().any(|k| signal == k.at_me_signal || signal == k.p2p_signal) }
 
 fn event_time(raw: &Value, now: i64) -> i64 {
     parse_time(raw).map(|t| t.timestamp()).filter(|t| (1..=now + 60).contains(t)).unwrap_or(0)
@@ -69,7 +70,7 @@ pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector]
         out.held.entry(domain).or_default().push(Held {
             id, channel: ch, signal: signal.map_or_else(|| format!("{ch}_delta"), str::to_string),
             chat_key: format!("{ch}|{}", first_str(row, &["chat_id", "chat_username", "chat_name"])), chat,
-            at: event_time(&row[ts_key], now), fast: !own && signal.is_some_and(|sig| FAST_SIGNALS.contains(&sig)),
+            at: event_time(&row[ts_key], now), fast: !own && signal.is_some_and(is_fast),
         });
     };
     for col in collectors.iter().filter(|c| c.enabled()) {
@@ -86,7 +87,9 @@ pub(super) fn scan(root: &Path, reg: &Domains, collectors: &[sources::Collector]
                     add(&r, "mail", "date", Some(col.domain.clone()));
                 }
             }
-            _ => {}
+            kind => if let Some(k) = chat_rows::of_kind(kind) {
+                for row in chat_rows::rows(&root.join(col.out_rel()), 24) { add(&row, k.kind, "create_time", Some(col.domain.clone())); }
+            }
         }
     }
     for row in overview::wechat_rows(root, 24, 1000) { add(&row, "wechat", "timestamp", message_domain(reg, &row["domain"])); }
@@ -194,6 +197,7 @@ impl<'a> Guard<'a> {
             self.run_sync("feishu");
             if collectors.iter().any(|c| c.enabled() && c.kind == "wecom") { self.run_sync("wecom"); }
             if collectors.iter().any(|c| c.enabled() && c.kind == "mail") { self.run_sync("mail"); }
+            for k in chat_rows::KINDS { if collectors.iter().any(|c| c.enabled() && c.kind == k.kind) { self.run_sync(k.kind); } }
         }
         let Scan { all, noise: noise_skipped, held: candidates } = scan(self.root, &reg, &collectors, &seen, Local::now().timestamp());
         let count: usize = candidates.values().map(Vec::len).sum();

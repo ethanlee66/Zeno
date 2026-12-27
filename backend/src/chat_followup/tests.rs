@@ -579,3 +579,127 @@ fn a_finished_piece_is_reported_before_the_next_one_starts() {
     assert_eq!(store::dispatch(r, &waiting).unwrap().state, State::Running);
     assert_eq!(fs::read_to_string(r.join("reports-before")).unwrap().trim(), "1");
 }
+
+#[test]
+fn verification_evidence_and_unverified_warnings_flow_from_harvest_to_followup_and_digest() {
+    use crate::verify::git_snap::tests::repo_with_worktree;
+    let e = env();
+    let r = e.r();
+
+    // Register a git repo in `work` domain so dispatched code topics get real worktrees.
+    let (repo_a, wt_a, base_a) = repo_with_worktree(&r.join("git_a"), "zeno/verified-fix");
+    let (repo_b, wt_b, base_b) = repo_with_worktree(&r.join("git_b"), "zeno/unverified-fix");
+    let (repo_c, wt_c, base_c) = repo_with_worktree(&r.join("git_c"), "zeno/mid-verify");
+
+    let (_, ids) = e.batch("s_fu0095", &["已验证改动", "未验证改动", "纯调研任务", "只出方案", "中段验证长文"]);
+    let bind_worktree = |pid: &str, repo: &Path, wt: &Path, branch: &str, base: &str| {
+        proposals::update_proposal(r, "work", pid, |doc| {
+            doc.payload.repo_path = repo.to_string_lossy().into_owned();
+            doc.payload.workspace_kind = crate::task_session::WORKTREE.into();
+            doc.payload.use_worktree = true;
+            let rc = doc.receipt.as_mut().unwrap();
+            rc.repo_path = repo.to_string_lossy().into_owned();
+            rc.worktree_path = Some(wt.to_string_lossy().into_owned());
+            rc.branch = Some(branch.into());
+            rc.worktree = Some("main".into());
+            rc.base_sha = Some(base.into());
+            true
+        });
+    };
+
+    // 1. Code changed + long (>5000 chars) output with verification results at the tail.
+    bind_worktree(&ids[0], &repo_a, &wt_a, "zeno/verified-fix", &base_a);
+    fs::write(wt_a.join("src/lib.rs"), "pub fn a() { /* fixed */ }\n").unwrap();
+    let long_verified = format!(
+        "HEAD-SUMMARY: 修复了连接池泄漏。\n{}\n## 验证结果\n- 执行 `rcargo test --manifest-path backend/Cargo.toml`：test result: ok. 42 passed; 0 failed",
+        "详细代码改动与排查记录。".repeat(350),
+    );
+    e.finish(&ids[0], "completed", &long_verified);
+    // Remove DELIVERY.md so the long assistant text itself is harvested into `d.result`.
+    if let Some(dir) = e.card(&ids[0]).receipt.unwrap().session_dir { let _ = fs::remove_file(Path::new(&dir).join("DELIVERY.md")); }
+
+    // 2. Code changed + verbal claim only (no verification commands/results).
+    bind_worktree(&ids[1], &repo_b, &wt_b, "zeno/unverified-fix", &base_b);
+    fs::write(wt_b.join("src/lib.rs"), "pub fn a() { /* untested */ }\n").unwrap();
+    e.finish(&ids[1], "completed", "已修改 src/lib.rs，代码已验证没问题。");
+    if let Some(dir) = e.card(&ids[1]).receipt.unwrap().session_dir { let _ = fs::remove_file(Path::new(&dir).join("DELIVERY.md")); }
+
+    // 3. Non-code research task (session_dir, writes DELIVERY.md + report.md, no repo edits).
+    e.finish(&ids[2], "completed", "对比了三家供应商的报价与 SLA，推荐方案 A。");
+
+    // 4. Plan-only turn (`design_ready` -> NeedsOwner).
+    store::update(r, &e.rec(&ids[3]).id, |d| { d.plan_only = true; true }).unwrap();
+    proposals::update_proposal(r, "work", &ids[3], |doc| {
+        doc.receipt.as_mut().unwrap().design_phase = Some("design".into());
+        true
+    });
+    e.finish(&ids[3], "completed", "# 设计方案\n建议分两步重构缓存。");
+
+    // 5. Code changed + verification lines in the MIDDLE of an 8000-char output (elided by head+tail).
+    bind_worktree(&ids[4], &repo_c, &wt_c, "zeno/mid-verify", &base_c);
+    fs::write(wt_c.join("src/lib.rs"), "pub fn a() { /* mid */ }\n").unwrap();
+    let mid_verified = format!(
+        "HEAD-MID: 完成了配置解析重构。\n{}\n- 执行 `pnpm --dir web run typecheck` -> exit code 0\n{}\nTAIL-APPENDIX: 附完整变更清单。",
+        "前段背景说明。".repeat(260),
+        "后段附录日志。".repeat(420),
+    );
+    e.finish(&ids[4], "completed", &mid_verified);
+    if let Some(dir) = e.card(&ids[4]).receipt.unwrap().session_dir { let _ = fs::remove_file(Path::new(&dir).join("DELIVERY.md")); }
+
+    for id in &ids {
+        events::harvest_one_with_hooks(r, "work", id, None).unwrap();
+    }
+
+    // Verify stored dispatch records after harvest.
+    let d0 = e.rec(&ids[0]);
+    let d1 = e.rec(&ids[1]);
+    let d2 = e.rec(&ids[2]);
+    let d3 = e.rec(&ids[3]);
+    let d4 = e.rec(&ids[4]);
+
+    let res0 = d0.result.as_deref().unwrap();
+    assert!(res0.chars().count() <= 4_000 && res0.contains("HEAD-SUMMARY") && res0.contains("42 passed; 0 failed"), "head+tail preserved: {res0}");
+    assert!(d0.verification.as_ref().is_some_and(|v| v.code_changed && v.verified), "{:?}", d0.verification);
+    assert!(d1.verification.as_ref().is_some_and(|v| v.code_changed && !v.verified && v.changed_files == ["src/lib.rs"]), "{:?}", d1.verification);
+    assert!(d2.verification.as_ref().is_some_and(|v| !v.code_changed), "{:?}", d2.verification);
+    assert!(d3.state == State::NeedsOwner && d3.verification.is_none(), "{d3:?}");
+    assert!(d4.verification.as_ref().is_some_and(|v| v.code_changed && v.verified && v.evidence.iter().any(|ev| ev.contains("pnpm --dir web run typecheck"))), "{:?}", d4.verification);
+
+    // Check zh-CN follow-up message & digest.
+    let ready = ready_batches(r, Some("s_fu0095"), Utc::now()).remove(0);
+    let zh_msg = followup_message(r, "s_fu0095", &ready);
+    let zh_dig = digest(r, &ready.items);
+
+    let sec = |msg: &str, heading: &str, next: Option<&str>| -> String {
+        let start = msg.find(heading).unwrap_or_else(|| panic!("missing {heading} in:\n{msg}"));
+        let rest = &msg[start..];
+        let end = next.and_then(|n| rest.find(n)).unwrap_or(rest.len());
+        rest[..end].to_string()
+    };
+
+    let s1 = sec(&zh_msg, "### 1. 已验证改动", Some("### 2. 未验证改动"));
+    let s2 = sec(&zh_msg, "### 2. 未验证改动", Some("### 3. 纯调研任务"));
+    let s3 = sec(&zh_msg, "### 3. 纯调研任务", Some("### 4. 只出方案"));
+    let s4 = sec(&zh_msg, "### 4. 只出方案", Some("### 5. 中段验证长文"));
+    let s5 = sec(&zh_msg, "### 5. 中段验证长文", Some("## 要求"));
+
+    assert!(s1.contains("已提取到可核对的验证记录") && s1.contains("42 passed") && !s1.contains("未验证提醒"), "{s1}");
+    assert!(s2.contains("【未验证提醒】") && s2.contains("src/lib.rs"), "{s2}");
+    assert!(!s3.contains("验证核对") && !s3.contains("未验证提醒"), "non-code task must not show warning: {s3}");
+    assert!(!s4.contains("验证核对") && !s4.contains("未验证提醒"), "plan_only must not show warning: {s4}");
+    assert!(s5.contains("已提取到可核对的验证记录") && s5.contains("pnpm --dir web run typecheck"), "middle verification evidence preserved: {s5}");
+    assert!(zh_msg.contains("若某项带有「未验证提醒」"), "follow-up instructions mention unverified rule");
+
+    assert!(zh_dig.contains("未验证改动 · 已完成（未验证）"), "{zh_dig}");
+    assert!(zh_dig.contains("已验证改动 · 已完成 —") && !zh_dig.contains("已验证改动 · 已完成（未验证）"), "{zh_dig}");
+    assert!(zh_dig.contains("纯调研任务 · 已完成 —") && !zh_dig.contains("纯调研任务 · 已完成（未验证）"), "{zh_dig}");
+
+    // Check English locale rendering & zero leftover CJK in English shell.
+    let mut rt = util::read_json(&r.join("config/runtime.json"));
+    rt["locale"] = json!("en");
+    util::write_json(&r.join("config/runtime.json"), &rt).unwrap();
+    let en_msg = followup_message(r, "s_fu0095", &ready);
+    let en_dig = digest(r, &ready.items);
+    assert!(en_msg.contains("[UNVERIFIED WARNING]") && en_msg.contains("verifiable check evidence found"), "{en_msg}");
+    assert!(en_dig.contains("completed (unverified)"), "{en_dig}");
+}

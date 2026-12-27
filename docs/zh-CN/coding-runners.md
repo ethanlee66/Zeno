@@ -65,6 +65,26 @@ Zeno 将会话编排层（派活、排队、Git Worktree 隔离、方案审批�
 
 已安装的插件在 `config/runtime.json` 中的写法是 `"command": "plugin:<id>"`，文件位于 `state/plugins/runners/<id>/`。
 
+## T3 Code
+
+`zeno-runner-t3` 让任务会话以 [T3 Code](https://github.com/pingdotgg/t3code) 线程的形式运行，适用于 macOS 与 Linux。它在本仓库里，但不随应用附带，需要自己编译（Rust，见 [CONTRIBUTING](../../CONTRIBUTING.md)）。T3 Code 需要正在运行，并装好 `t3` 命令。
+
+```bash
+cargo build --release --manifest-path backend/Cargo.toml --bin zeno-runner-t3
+mkdir -p /tmp/t3-runner && cp backend/target/release/zeno-runner-t3 /tmp/t3-runner/
+node scripts/pack-runner-plugin.mjs /tmp/t3-runner --id t3 --label "T3 Code" --version 1.0.0 --command zeno-runner-t3
+```
+
+把生成的 `t3-1.0.0-<os>-<arch>.zip` 拖入「设置 → 执行器」，再选择 **T3 Code**。id 必须是 `t3`。不想打包时，也可以手动写明程序位置：
+
+```json
+{ "task_runner": { "external": { "t3": { "label": "T3 Code", "command": "/abs/path/to/zeno-runner-t3" } } } }
+```
+
+`config/runtime.json` → `task_runner.runners.t3` 里的可选项：`bin`（Zeno 找不到 `t3` 时写明路径）、`base_dir`（T3 Code 的数据目录，默认 `$T3CODE_HOME` 或 `~/.t3`）、`models`（要补充到列表里的模型，`{"<供应商实例>": ["<模型>"]}`）。
+
+T3 Code 线程使用 T3 Code 自己的权限设置，Zeno 看不到。模型列表来自 T3 Code 自己保存的文件，T3 Code 更新后可能不完整（[说明](../design/t3-runner.md)）。
+
 ## 编写外部执行器插件（`zeno-runner-v1`）
 
 任意语言编写的可执行文件或脚本只需实现以下子命令（`stdin`/`stdout` 传 JSON，`stderr` 输出诊断日志，成功退出码 `0`）：

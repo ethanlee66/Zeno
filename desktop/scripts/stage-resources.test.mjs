@@ -41,4 +41,28 @@ describe("stage-resources", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("stages the speech helper on macOS only, and only when it was built", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zeno-stage-"));
+    try {
+      const [backendDir, webDist, stageDir] = ["backend-release", "web-dist", "staged"].map((d) => path.join(tmp, d));
+      const [speechBin, workerPath] = ["zeno-speech", "worker.mjs"].map((f) => path.join(tmp, f));
+      fs.mkdirSync(backendDir);
+      fs.mkdirSync(webDist);
+      for (const name of RELEASE_BINARIES) fs.writeFileSync(path.join(backendDir, name), "#!/bin/sh\n");
+      fs.writeFileSync(path.join(webDist, "index.html"), "<!doctype html>\n");
+      fs.writeFileSync(workerPath, "// pi");
+      const stage = (platform) => stageResources({ platform, backendDir, webDist, stageDir, speechBin, workerPath }).stagedBins.includes("zeno-speech");
+      const staged = path.join(stageDir, "bin", "zeno-speech");
+
+      assert.equal(stage("darwin"), false);
+      fs.writeFileSync(speechBin, "#!/bin/sh\n");
+      assert.equal(stage("darwin"), true);
+      assert.equal(fs.statSync(staged).mode & 0o777, 0o755);
+      assert.equal(stage("linux"), false);
+      assert.equal(fs.existsSync(staged), false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

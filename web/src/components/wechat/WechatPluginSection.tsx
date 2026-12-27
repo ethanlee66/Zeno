@@ -19,13 +19,11 @@ const OPTIONS = "plugin.options";
 
 /** Collector plugin tab (docs/design/collector-plugins.md §5). Installing and uninstalling take effect at once; the
  *  switch, options and numbers belong to the page's draft and its save bar. */
-export function WechatPluginSection({ fields, draft, saved, channelOn, conflict, errKey, errMessage, confirm, onSet, onTurnOffSnapshot }: {
+export function WechatPluginSection({ fields, draft, saved, channelOn, errKey, errMessage, confirm, onSet }: {
   fields: WechatField[]; draft: WechatConfig; saved: WechatConfig; channelOn: boolean;
-  /** Shown at the switch when the local snapshot is on as well. */
-  conflict: string | null;
   /** Failed field (`plugin…`) of the last save and its message. */
   errKey: string | null; errMessage: string;
-  confirm: ConfirmFn; onSet: (key: string, value: unknown) => void; onTurnOffSnapshot: () => void;
+  confirm: ConfirmFn; onSet: (key: string, value: unknown) => void;
 }) {
   const all = useT(), t = all.wechat.plugin;
   const options = pluginOptions(draft), savedOptions = pluginOptions(saved);
@@ -97,7 +95,7 @@ export function WechatPluginSection({ fields, draft, saved, channelOn, conflict,
   }
 
   const dropProps = { busy: busy !== null, onFile: (file: File) => void inspect(file), onProblem: setProblem };
-  const enabledErr = conflict ?? errFor("plugin.enabled");
+  const enabledErr = errFor("plugin.enabled");
   const switchNote = installed !== null ? null : on ? t.onButMissing : t.installFirst;
   return (
     <section className="space-y-3.5" aria-label={t.title}>
@@ -127,7 +125,6 @@ export function WechatPluginSection({ fields, draft, saved, channelOn, conflict,
             <Switch checked={on} disabled={!on && !installed} onCheckedChange={(v) => onSet("plugin.enabled", v)} label={t.fields.enabled} />
           </div>
           <FieldError message={enabledErr} />
-          {conflict && <Button variant="secondary" size="xs" onClick={onTurnOffSnapshot}>{t.turnOffSnapshot}</Button>}
           {switchNote && <p className={`text-xs ${on ? "text-amber-700" : "text-stone-500"}`}>{switchNote}</p>}
         </div>
       </div>

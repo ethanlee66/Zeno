@@ -4,7 +4,7 @@
 //! cards) and the `/api/evolution/*` handlers.
 pub mod registry;
 
-use crate::{api::Http, bot, chat::{self, MainEventInput}, memory::{self, FactKind, MemoryOp, Scope, review::{self, Outcome, ReviewOp}}, skills, todos::Todos, util::{self, Lock, Result, s}};
+use crate::{http::Http, bot, chat::{self, MainEventInput}, memory::{self, FactKind, MemoryOp, Scope, review::{self, Outcome, ReviewOp}}, skills, todos::Todos, util::{self, Lock, Result, s}};
 use registry::{Draft, Merge, OP_APPROVED, OP_PENDING, OP_REJECTED, OP_STALE, ProposalOp, STATUS_APPROVED, STATUS_PENDING, STATUS_REJECTED, Submitted, has_frontmatter, sanitize_title};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -154,7 +154,7 @@ pub fn run_memory_checkup(root: &Path, write: bool) -> Result<memory::CheckupRep
 pub fn checkup_run_api(root: &Path) -> Result<Http> {
     Ok(match run_memory_checkup(root, true) {
         Ok(report) => (200, json!({"ok": true, "report": report})),
-        Err(e) => crate::api::error(500, e),
+        Err(e) => crate::http::error(500, e),
     })
 }
 
@@ -288,7 +288,7 @@ fn err_doc(code: u16, msg: impl Into<String>, doc: &EvolutionProposal) -> Http {
 
 fn load_locked(root: &Path, body: &Value) -> Result<std::result::Result<(Lock, EvolutionProposal), Http>> {
     let id = s(&body["id"]).trim().to_string();
-    if !valid_id(&id) { return Ok(Err(crate::api::error(400, "proposal id 格式无效"))); }
+    if !valid_id(&id) { return Ok(Err(crate::http::error(400, "proposal id 格式无效"))); }
     Ok(registry::load_locked(root, &id)?.ok_or((404, json!({"ok": false, "error": "提案不存在"}))))
 }
 
@@ -314,13 +314,13 @@ pub fn list_api(root: &Path, status: Option<&str>) -> Result<Http> {
 /// Approves a proposal (body: `id`, `confirm: true`, the reviewed `content_hash`, optional `op_ids` for memory ops;
 /// absent = every pending op). Memory ops are applied one by one: stale ones are marked and skipped.
 pub fn approve_api(root: &Path, body: &Value) -> Result<Http> {
-    if body["confirm"] != true { return Ok(crate::api::error(400, "必须显式传入 confirm: true")); }
+    if body["confirm"] != true { return Ok(crate::http::error(400, "必须显式传入 confirm: true")); }
     let (lock, mut doc) = match load_locked(root, body)? { Ok(p) => p, Err(h) => return Ok(h) };
     if doc.status != STATUS_PENDING {
         return Ok(err_doc(409, format!("提案状态为 {}，无法重复批准", doc.status), &doc));
     }
     let expected = s(&body["content_hash"]).trim().to_string();
-    if expected.is_empty() { return Ok(crate::api::error(400, "必须传入审阅时看到的 content_hash")); }
+    if expected.is_empty() { return Ok(crate::http::error(400, "必须传入审阅时看到的 content_hash")); }
     if !registry::intact(&doc) {
         return Ok(err_doc(409, "提案内容与其哈希不一致（文件被改动或为旧版提案），请驳回后重新生成", &doc));
     }

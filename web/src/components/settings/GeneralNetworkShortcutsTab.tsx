@@ -10,6 +10,7 @@ import { errMsg } from "../../utils/common";
 import { getShortcutItems, isMacPlatform, isWindowsPlatform, useSingleKeyShortcuts } from "../../utils/shortcuts";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { Badge, Button, Input, Kbd, Skeleton, Switch } from "../ui";
+import { useDictationOffered } from "../voice/voiceStore";
 import { SettingRow, SettingSection } from "./SettingRow";
 
 const DEFAULT_SHORTCUT = "CommandOrControl+Shift+J";
@@ -90,7 +91,8 @@ export function GeneralNetworkShortcutsTab({
   const tsk = t.settings.general.shortcuts;
   const isMac = isMacPlatform(desktopInfo?.platform);
   const [singleKeyShortcuts, setSingleKeyShortcuts] = useSingleKeyShortcuts();
-  const shortcutItems = useMemo(() => getShortcutItems(isMac, singleKeyShortcuts), [isMac, singleKeyShortcuts]);
+  const hasDictation = useDictationOffered();
+  const shortcutItems = useMemo(() => getShortcutItems(isMac, singleKeyShortcuts, hasDictation), [isMac, singleKeyShortcuts, hasDictation]);
 
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState<string | null>(null);

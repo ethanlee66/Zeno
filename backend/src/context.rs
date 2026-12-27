@@ -1,5 +1,5 @@
 //! The public message-context API over the native message store.
-use crate::{config::Domains, files::Files, store::{Operation, Request, Store, StoreError}, timestamps};
+use crate::{chat_rows, config::Domains, files::Files, store::{Operation, Request, Store, StoreError}, timestamps};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -152,6 +152,37 @@ impl Context {
         (200, json!({"ok": true, "domain": domain, "message": stream_event_message(target, channel), "before": before, "after": after}))
     }
 
+    /// Ids of [`chat_rows::KINDS`] resolve strictly within this domain, with the message's thread around it, else the
+    /// messages before and after it in the same chat.
+    fn rows_context(&self, reg: &Domains, domain: &str, id: &str, kind: &'static chat_rows::ChatKind) -> (u16, Value) {
+        let err = |st, code: &str, msg: &str| (st, json!({"ok": false, "code": code, "error": msg}));
+        let Some(d) = reg.domains.iter().find(|d| d.id == domain) else { return err(400, "invalid_domain", "未知域") };
+        let Some(target) = chat_rows::find(&self.root, &d.inbox, id) else {
+            let elsewhere = reg.domains.iter().any(|o| o.id != domain && chat_rows::find(&self.root, &o.inbox, id).is_some());
+            return if elsewhere { err(403, "domain_mismatch", "该消息不属于此域") } else { err(404, "not_found", "本地快照中未找到该消息") };
+        };
+        let order = |r: &Value| (timestamps::parse(&r["create_time"]).map_or_else(timestamps::minimum_micros, |t| t.micros), text(&r["id"]).to_string());
+        let at = order(&target);
+        // Everything of a thread is stored after its first message was sent. A month is plenty of context for most
+        // chats; only a quiet one needs the older files.
+        let first = [id, text(&target["thread_id"])].into_iter().filter_map(chat_rows::first_day).min();
+        let load = |since| chat_rows::in_chat(&self.root, &d.inbox, kind, text(&target["chat_id"]), since);
+        let mut recs = load(first.map(|day| day - chrono::Duration::days(30)));
+        let enough = !chat_rows::thread_of(&recs, &target).is_empty() || recs.iter().filter(|r| order(r) < at).count() >= 8;
+        if first.is_some() && !enough { recs = load(None); }
+        let thread = chat_rows::thread_of(&recs, &target);
+        let in_thread = !thread.is_empty();
+        let mut around = if in_thread { thread } else { recs.iter().filter(|r| r["id"] != id).collect() };
+        around.sort_by_cached_key(|r| order(r));
+        let split = around.partition_point(|r| order(r) < at);
+        let from = split.saturating_sub(8);
+        let mut before = around[from..split].to_vec();
+        // What the thread is about stays visible however long it is.
+        if in_thread && from > 0 { before[0] = around[0]; }
+        let shape = |rows: &[&Value]| rows.iter().map(|r| stream_event_message(r, kind.kind)).collect::<Vec<_>>();
+        (200, json!({"ok": true, "domain": domain, "message": stream_event_message(&target, kind.kind), "before": shape(&before), "after": shape(&around[split..around.len().min(split + 4)])}))
+    }
+
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         Self { store: Store::new(&root), root, configs: Files::default() }
@@ -168,6 +199,7 @@ impl Context {
         if id.starts_with("mail:") { return Ok(self.mail_context(&reg, &domain, id)); }
         if id.starts_with("wecom:") { return Ok(self.stream_context(&reg, &domain, id, "wecom", "wecom_api.json")); }
         if id.starts_with("dingtalk:") || id.starts_with("dt:") { return Ok(self.stream_context(&reg, &domain, id, "dingtalk", "dingtalk_api.json")); }
+        if let Some(kind) = chat_rows::of_id(id) { return Ok(self.rows_context(&reg, &domain, id, kind)); }
         let mut res = Value::Null;
         for days in [7usize, 90, 366] {
             res = self.store.handle(Request { day: day.clone(), days, operation: Operation::Lookup { domain: domain.clone(), id: id.into() } });
@@ -220,6 +252,36 @@ mod mail_tests {
         let mut ctx = Context::new(r);
         assert_eq!(ctx.query("2026-12-08".into(), "work", "dingtalk:evt1").unwrap().0, 200);
         assert_eq!(ctx.query("2026-12-08".into(), "personal", "dingtalk:evt1").unwrap().0, 403);
+    }
+
+    #[test]
+    fn chat_rows_show_their_thread_or_their_chat_and_keep_domain_walls() {
+        let root = crate::testkit::root_with_domains(json!([{"id": "work"}, {"id": "personal", "is_default": true}]));
+        let r = root.path();
+        let row = |n: u32, chat: &str, thread: &str, tag: &str| json!({"id": format!("slack:T1-{chat}-17667{n:05}-000100"), "source_tag": tag, "chat_id": chat, "chat_name": "#dev", "chat_type": "group",
+            "sender": "Bob", "direction": "in", "create_time": format!("2026-12-08T10:{:02}:{:02}+08:00", n / 60, n % 60), "content": format!("m{n}"), "thread_id": thread});
+        let id = |n: u32| format!("slack:T1-C1-17667{n:05}-000100");
+        let day = |d: &str| r.join(format!("inbox/work/slack/{d}.jsonl"));
+        let mut rows: Vec<Value> = (1..=12).map(|n| row(n, "C1", "", if n == 11 { "context" } else { "watch" })).collect();
+        rows.push(row(9, "C2", "", "watch"));
+        crate::util::append_jsonl(&day("2026-12-08"), &rows).unwrap();
+        // Replies to the first message; the last one arrived a day later through an extra connection's directory.
+        let parent = id(1);
+        crate::util::append_jsonl(&day("2026-12-08"), &(20..=30).map(|n| row(n, "C1", &parent, "thread")).collect::<Vec<_>>()).unwrap();
+        crate::util::append_jsonl(&r.join("inbox/work/slack/client/2026-12-09.jsonl"), &[row(31, "C1", &parent, "thread")]).unwrap();
+        let mut ctx = Context::new(r);
+        let mut texts = |n: u32| {
+            let (st, v) = ctx.query("2026-12-08".into(), "work", &id(n)).unwrap();
+            assert_eq!((st, v["message"]["content"].as_str(), v["message"]["channel"].as_str()), (200, Some(format!("m{n}").as_str()), Some("slack")));
+            let of = |k: &str| v[k].as_array().unwrap().iter().map(|m| text(&m["content"]).to_string()).collect::<Vec<_>>().join(" ");
+            (of("before"), of("after"))
+        };
+        assert_eq!(texts(10), ("m2 m3 m4 m5 m6 m7 m8 m9".into(), "m11 m12 m20 m21".into()), "context rows are shown, other chats are not");
+        assert_eq!(texts(30), ("m1 m23 m24 m25 m26 m27 m28 m29".into(), "m31".into()), "the thread's first message comes first");
+        assert_eq!(texts(1), (String::new(), "m20 m21 m22 m23".into()));
+        assert_eq!(ctx.query("2026-12-08".into(), "personal", &id(10)).unwrap().1["code"], "domain_mismatch");
+        assert_eq!(ctx.query("2026-12-08".into(), "work", &id(99)).unwrap().1["code"], "not_found");
+        assert_eq!(ctx.query("2026-12-08".into(), "work", &id(10).to_lowercase()).unwrap().0, 404, "case matters");
     }
 
     #[test]

@@ -27,7 +27,7 @@
 | # | 决策项 | 拍板结论 |
 |---|---|---|
 | 1 | 公开版首批内置执行器 | **`codex`（Codex CLI）**、**`opencode`（OpenCode）**、**`agy`（Antigravity CLI，严格按官方允许的方式调用）**、**`external`（外部可执行插件协议 `zeno-runner-v1`）** |
-| 2 | 非内置 / 私有编排器接入方式 | 一律通过 `zeno-runner-v1` 外部插件协议接入，主程序与公开版源码完全不耦合具体第三方私有编排器 |
+| 2 | 非内置编排器接入方式 | 一律通过 `zeno-runner-v1` 外部插件协议接入，主程序不耦合具体的第三方编排器；例子见 [t3-runner.md](t3-runner.md) |
 | 3 | 公开版干净度原则 | 公开版核心代码、配置模板、API 路由、MCP 工具、前端组件与文档统一使用中立的 **Task Session / Runner** 命名，不保留第三方特定品牌兼容别名 |
 
 ---
@@ -420,4 +420,4 @@ Zeno 以 `Command::new(command)` 直接调用（不经过 shell），并附加�
 | **Phase 1：抽象 `runners/` 边界** | 新增 `backend/src/runners/{mod,registry,worktree_mgr,managed_cli}.rs`；将 `proposals.rs`、`verify/*`、`task_models.rs`、`reclaim.rs`、`worktrees.rs`、`auto_mode.rs` 全部改为调用 `runners::*`，`ExecutionReceipt` 增加 `runner_id` / `worktree_path` | 现有全部 `cargo test`、`cargo clippy -D warnings` 通过 |
 | **Phase 2：公开版内置 Runners + 外部插件协议** | 实现 `codex.rs`、`opencode.rs`、`agy.rs`（严格官方参数与 `--settings` 沙箱）、`external.rs`（`zeno-runner-v1`）；补齐 Mock CLI 集成测试与协议契约测试 | 4 类 Runner 均通过 start / poll / followup / design_only / worktree / reclaim 自动化单测 |
 | **Phase 3：全栈去特定品牌化与控制台接入** | 后端 API / MCP / 配置键 / Prompt 模板及快照测试、前端组件 / i18n / Runner 设置面板、中英文 README 与文档全面切换中立命名 | `cargo test`、`cargo clippy`、`pnpm build`、`pnpm test` 全绿 |
-| **Phase 4：私有插件剥离与公开版导出守卫** | 私有编排器移出为独立外部插件并纳入 `.gitattributes` 私有块；`scripts/export_public.sh` 增加公开版零残留守卫；运行双版验证 | `scripts/verify_export.sh`（public）与 `scripts/verify_export.sh --edition private` 全部 PASS |
+| **Phase 4：T3 Code 移出为外部插件** | T3 Code 接入改为独立程序 `zeno-runner-t3`，只走 `zeno-runner-v1` | `scripts/verify_export.sh` PASS |

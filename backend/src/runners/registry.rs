@@ -6,7 +6,7 @@ use super::{
     opencode::OpenCodeRunner, package, trim_opt, valid_runner_name, worktree_mgr,
 };
 use crate::{
-    api::Http,
+    http::Http,
     runtime,
     util::{self, Result, s},
 };
@@ -209,12 +209,12 @@ pub fn put_api(root: &Path, body: &Value) -> Result<Http> {
     if let Some(ext_obj) = body["external"].as_object() {
         for (name, val) in ext_obj {
             if !valid_runner_name(name) {
-                return Ok(crate::api::error(400, format!("外部执行器名称格式无效：{name}（仅允许小写字母、数字、-、_）")));
+                return Ok(crate::http::error(400, format!("外部执行器名称格式无效：{name}（仅允许小写字母、数字、-、_）")));
             }
             let cfg: ExternalRunnerConfig = serde_json::from_value(val.clone())
                 .map_err(|e| format!("外部执行器 {name} 配置格式无效：{e}"))?;
             if cfg.command.trim().is_empty() {
-                return Ok(crate::api::error(400, format!("外部执行器 {name} 必须提供 command 路径")));
+                return Ok(crate::http::error(400, format!("外部执行器 {name} 必须提供 command 路径")));
             }
             external_map.insert(name.clone(), cfg);
         }
@@ -222,7 +222,7 @@ pub fn put_api(root: &Path, body: &Value) -> Result<Http> {
     if !active.is_empty() && !BUILTIN_IDS.contains(&active.as_str()) {
         let valid_ext = active.strip_prefix("external:").is_some_and(|n| external_map.contains_key(n));
         if !valid_ext {
-            return Ok(crate::api::error(400, format!("指定的默认执行器未注册：{active}")));
+            return Ok(crate::http::error(400, format!("指定的默认执行器未注册：{active}")));
         }
     }
     edit_task_runner(root, |tr| {

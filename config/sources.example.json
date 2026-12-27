@@ -154,15 +154,28 @@
         "collect_recent_messages": true,
         "watch_chat_ids": []
       }
+    },
+    {
+      "id": "side-slack",
+      "kind": "slack",
+      "label": "Slack",
+      "enabled": false,
+      "workspace": "side",
+      "primary": true,
+      "config": {
+        "keychain_service": "zeno-side-slack-token",
+        "env_var": "ZENO_SIDE_SLACK_TOKEN",
+        "watch_channels": [
+          "product-team"
+        ],
+        "exclude_channels": [],
+        "lookback_hours_initial": 24
+      }
     }
   ],
   "wechat": {
     "enabled": true,
     "queue_dir": "inbox/wechat/queue",
-    "buckets_file": "inbox/wechat/buckets.json",
-    "wxvault3": {
-      "enabled": false,
-      "config_file": "config/wxvault3.json"
-    }
+    "buckets_file": "inbox/wechat/buckets.json"
   }
 }

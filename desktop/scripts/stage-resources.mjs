@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Stage backend release binaries, macOS calendar helper (if built), and web/dist into desktop/.staged-resources
+// Stage backend release binaries, macOS helpers (if built), and web/dist into desktop/.staged-resources
 // for electron-builder extraResources, so packaged apps run standalone without a source checkout.
 import fs from "node:fs";
 import path from "node:path";
@@ -26,6 +26,7 @@ function parseArgs(argv) {
     else if (argv[i] === "--web-dist" && argv[i + 1]) opts.webDist = argv[++i];
     else if (argv[i] === "--stage-dir" && argv[i + 1]) opts.stageDir = argv[++i];
     else if (argv[i] === "--calendar-bin" && argv[i + 1]) opts.calendarBin = argv[++i];
+    else if (argv[i] === "--speech-bin" && argv[i + 1]) opts.speechBin = argv[++i];
   }
   return opts;
 }
@@ -37,6 +38,7 @@ export function stageResources(opts = {}) {
   const webDist = path.resolve(opts.webDist ?? path.join(CODE_DIR, "web", "dist"));
   const stageDir = path.resolve(opts.stageDir ?? STAGE_DIR);
   const calendarBin = path.resolve(opts.calendarBin ?? path.join(DESKTOP_DIR, "native", "bin", "zeno-calendar"));
+  const speechBin = path.resolve(opts.speechBin ?? path.join(DESKTOP_DIR, "native", "bin", "zeno-speech"));
 
   if (!fs.existsSync(path.join(webDist, "index.html"))) {
     throw new Error(`Missing web console build at ${webDist} (run: pnpm --dir web build)`);
@@ -74,6 +76,12 @@ export function stageResources(opts = {}) {
     fs.copyFileSync(calendarBin, dst);
     fs.chmodSync(dst, 0o755);
     stagedBins.push("zeno-calendar");
+  }
+  if (platform === "darwin" && fs.existsSync(speechBin)) {
+    const dst = path.join(outBin, "zeno-speech");
+    fs.copyFileSync(speechBin, dst);
+    fs.chmodSync(dst, 0o755);
+    stagedBins.push("zeno-speech");
   }
 
   fs.cpSync(webDist, outWeb, { recursive: true });

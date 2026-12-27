@@ -1,6 +1,6 @@
 //! Running a collector plugin: one subcommand per process, JSON in and out, every text it returns masked and clipped.
-use super::{super::arr, install};
-use crate::{i18n, legacy, plugin_package::{self, ID_RX, MAX_OPTIONS, OPTION_KEY_RX}, runners::RUNNER_STRIP_ENV, runtime, util::{self, s}};
+use super::{super::arr, enabled, install::{self, Installed}};
+use crate::{i18n, legacy, plugin_package::{self, ID_PREFIXES, ID_RX, MAX_OPTIONS, OPTION_KEY_RX}, runners::RUNNER_STRIP_ENV, runtime, util::{self, s}};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
@@ -27,12 +27,23 @@ impl Failure {
 pub(super) fn owner_lines(v: &Value) -> Vec<String> { arr(v).iter().map(|x| owner_text(x, 500)).filter(|x| !x.is_empty()).take(10).collect() }
 pub(super) fn plugin_warnings(v: &Value) -> Vec<String> { arr(v).iter().filter_map(Value::as_str).map(|w| diagnostic(w, 200)).filter(|w| !w.is_empty()).take(10).collect() }
 
-pub(super) struct Host<'a> { root: &'a Path, argv: Vec<String>, state_dir: PathBuf, keys: Vec<String> }
+pub(super) struct Host<'a> { root: &'a Path, argv: Vec<String>, state_dir: PathBuf, keys: Vec<String>, pub id_prefix: &'static str }
 impl<'a> Host<'a> {
     /// The installed plugin; `options` are the saved or draft values.
     pub(super) fn installed(root: &'a Path, options: &Value) -> std::result::Result<Self, Failure> {
         let app = install::installed(root).ok_or_else(|| Failure::new(i18n::t(root, "plugin.not_installed", &[])))?;
-        Self::new(root, &app.program, &app.options, options)
+        Self::of(root, &app, options)
+    }
+    fn of(root: &'a Path, app: &Installed, options: &Value) -> std::result::Result<Self, Failure> {
+        Self::new(root, &app.program, &app.options, options).map(|host| Self { id_prefix: app.id_prefix, ..host })
+    }
+    /// The plugin with its saved options, for an optional subcommand; `None` unless WeChat and the plugin are switched on
+    /// and the package declares it.
+    pub(super) fn capable(root: &'a Path, capability: &str) -> Option<std::result::Result<Self, Failure>> {
+        let wechat = &util::read_json(&root.join("config/sources.json"))["wechat"];
+        if wechat["enabled"] != true || !enabled(wechat) { return None; }
+        let app = install::installed(root)?;
+        app.capabilities.iter().any(|c| c == capability).then(|| Self::of(root, &app, &wechat["plugin"]["options"]))
     }
 
     /// `declared` are the package's options; values for anything else are ignored.
@@ -42,7 +53,7 @@ impl<'a> Host<'a> {
         let keys: Vec<String> = declared.iter().map(|o| s(&o["key"])).collect();
         let args = keys.iter().filter_map(|k| options[k.as_str()].as_str().filter(|v| !v.is_empty() && valid_value(v)).map(|v| format!("--{k}={v}")));
         let argv = std::iter::once(program.to_string_lossy().into_owned()).chain(args).collect();
-        Ok(Self { root, argv, state_dir, keys })
+        Ok(Self { root, argv, state_dir, keys, id_prefix: ID_PREFIXES[0] })
     }
 
     /// The values a plugin offers for its declared options. Not masked: the chosen one is handed back to the plugin.
@@ -55,7 +66,9 @@ impl<'a> Host<'a> {
 
     /// Runs one subcommand and returns its JSON answer; a structured `error` becomes a [`Failure`]. Output is never
     /// echoed: it may hold messages the privacy policy denies.
-    pub(super) fn call(&self, step: &str, secs: f64, input: Option<&str>) -> std::result::Result<Value, Failure> {
+    pub(super) fn call(&self, step: &str, secs: f64, input: Option<&str>) -> std::result::Result<Value, Failure> { self.call_in(&self.state_dir, step, secs, input) }
+    /// [`Self::call`] with another working directory.
+    pub(super) fn call_in(&self, cwd: &Path, step: &str, secs: f64, input: Option<&str>) -> std::result::Result<Value, Failure> {
         let mut argv = self.argv.clone();
         argv.push(step.into());
         let env = BTreeMap::from([
@@ -63,7 +76,7 @@ impl<'a> Host<'a> {
             ("ZENO_PLUGIN_STATE_DIR".to_string(), self.state_dir.to_string_lossy().into_owned()),
         ]);
         let strip: Vec<&str> = RUNNER_STRIP_ENV.iter().copied().chain(legacy::ROOT_ENV_NAMES).collect();
-        let out = runtime::run_with_env(self.root, &argv, secs, Some(&self.state_dir), input, &env, &strip);
+        let out = runtime::run_with_env(self.root, &argv, secs, Some(cwd), input, &env, &strip);
         let doc = plugin_package::answer(self.root, step, secs, &out, |raw| serde_json::from_str(raw.trim()).ok()).map_err(Failure::new)?;
         if doc["error"].is_object() {
             let e = &doc["error"];

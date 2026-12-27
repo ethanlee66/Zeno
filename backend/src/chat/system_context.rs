@@ -1,0 +1,148 @@
+//! The system context of a turn: repositories, the bound to-do and recent work.
+use super::{row_sections, text::{cap_lines, one_line}};
+use crate::{
+    artifacts, brain, config::{Domain, Domains}, context::Context, events::{array, date, message_domain},
+    i18n::Locale, overview, projects, prompts, todos::Todos, util::{Result, s},
+};
+use serde_json::Value;
+use std::path::Path;
+
+const TODOS_MAX_LINES: usize = 20;
+const WECHAT_MAX_LINES: usize = 12;
+
+pub(super) fn cli_permission_rules(loc: Locale, cfg: &brain::BrainConfig, interactive: bool) -> &'static str {
+    prompts::text(loc, match cfg.chat_permission_mode {
+        brain::ChatPermissionMode::FullAccess => "chat.perm.full",
+        brain::ChatPermissionMode::Sandbox => "chat.perm.sandbox",
+        brain::ChatPermissionMode::Review if cfg.provider == "claude" && interactive => "chat.perm.review",
+        brain::ChatPermissionMode::Review => "chat.perm.background",
+    })
+}
+
+pub(super) struct SystemContext { pub(super) stable: String, pub(super) dynamic: String }
+#[cfg(test)]
+impl SystemContext { pub(super) fn joined(&self) -> String { format!("{}\n\n{}", self.stable, self.dynamic) } }
+
+fn compact_todo_line(loc: Locale, t: &crate::todos::Todo) -> String {
+    let tags: Vec<&str> = t.priority.as_deref().filter(|p| !p.is_empty()).into_iter().chain(t.section_key).collect();
+    let mut line = if tags.is_empty() { format!("- {}", one_line(&t.text, 160)) } else { format!("- [{}] {}", tags.join("·"), one_line(&t.text, 160)) };
+    if let Some(due) = t.due.as_deref() { line.push_str(&prompts::tr(loc, "chat.todo.due", &[("due", due), ("overdue", if t.overdue { prompts::text(loc, "chat.todo.overdue") } else { "" })])); }
+    line.push_str(&format!(" id:{}", t.id));
+    let ids: Vec<&str> = t.source_ids.iter().filter(|id| !id.starts_with("id:")).take(2).map(String::as_str).collect();
+    if !ids.is_empty() { line.push_str(&prompts::tr(loc, "chat.todo.sources", &[("ids", &ids.join(","))])); }
+    line
+}
+
+fn repo_names_line(loc: Locale, label: &str, repos: &[projects::ProjectRepo], about: bool) -> String {
+    let mut line = prompts::tr(loc, "chat.repos.line", &[("label", label)]);
+    for (i, r) in repos.iter().enumerate() {
+        let sep = if i == 0 { "" } else { prompts::text(loc, "chat.repos.sep") };
+        let name = if about { projects::name_with_about(loc, r) } else { r.name.clone() };
+        if line.chars().count() + sep.chars().count() + name.chars().count() > 1500 {
+            line.push_str(&prompts::tr(loc, "chat.repos.more", &[("n", &repos.len().to_string())]));
+            break;
+        }
+        line.push_str(&format!("{sep}{name}"));
+    }
+    line
+}
+
+fn repo_section(root: &Path, reg: &Domains, focus: Option<&Domain>) -> String {
+    let loc = crate::runtime::locale(root);
+    let t = |key: &str| prompts::text(loc, key);
+    let by_domain = projects::list_by_domain(root).unwrap_or_default();
+    let existing = |id: &str| -> Vec<projects::ProjectRepo> {
+        by_domain.iter().find(|(d, _)| d == id).map(|(_, rs)| rs.iter().filter(|r| r.exists).cloned().collect()).unwrap_or_default()
+    };
+    let mut out = vec![];
+    if let Some(dom) = focus {
+        let repos = existing(&dom.id);
+        out.push(prompts::tr(loc, "chat.repos.focus", &[("label", &dom.label), ("n", &repos.len().to_string())]));
+        if repos.is_empty() { out.push(t("chat.repos.none").into()); }
+        let (mut used, mut rest) = (0, vec![]);
+        for r in repos {
+            let line = format!("- {}", projects::compact_repo_line(loc, &r));
+            let len = line.chars().count() + 1;
+            if !rest.is_empty() || used + len > 2500 { rest.push(r); } else { used += len; out.push(line); }
+        }
+        if !rest.is_empty() { out.push(repo_names_line(loc, t("chat.repos.rest"), &rest, false)); }
+    }
+    let others: Vec<String> = reg.domains.iter().filter(|d| focus.is_none_or(|f| f.id != d.id))
+        .filter_map(|d| { let rs = existing(&d.id); (!rs.is_empty()).then(|| repo_names_line(loc, &d.label, &rs, focus.is_none())) }).collect();
+    if !others.is_empty() {
+        out.push(t(if focus.is_some() { "chat.repos.others" } else { "chat.repos.all" }).into());
+        out.extend(others);
+    } else if focus.is_none() {
+        out.push(t("chat.repos.none").into());
+    }
+    prompts::tr(loc, "chat.repos.head", &[("body", &out.join("\n"))])
+}
+
+pub(super) fn bound_todo_block(root: &Path, store: &Todos, dom: &Domain, todo_id: &str) -> Result<String> {
+    let Some(t) = store.get(&dom.id, todo_id)? else { return Ok(String::new()) };
+    let loc = crate::runtime::locale(root);
+    let mut parts = vec![prompts::tr(loc, "chat.bound.head", &[("todo", &compact_todo_line(loc, &t))])];
+    let details: Vec<String> = t.children.iter().chain(&t.details).map(|l| crate::untrusted::line_full(l)).filter(|l| !l.is_empty()).collect();
+    if !details.is_empty() { parts.push(details.join("\n")); }
+    if let Some(art) = artifacts::get(root, &dom.id, &t.id).ok().flatten() {
+        let body = art.runs.iter().find(|r| art.active_run_id.as_deref() == Some(r.run_id.as_str())).or_else(|| art.runs.last())
+            // Artifacts quote session-written text (final messages, DELIVERY.md, verification reports): fenced as data.
+            .map(|r| prompts::tr(loc, "chat.bound.run", &[("title", &crate::untrusted::line_full(&r.title)), ("kind", &r.kind), ("body", &format!("{}\n{}\n{}",
+                crate::untrusted::BEGIN, crate::untrusted::text(&r.markdown).trim_end(), crate::untrusted::END))])).unwrap_or_default();
+        parts.push(prompts::tr(loc, "chat.bound.artifact", &[("status", &art.status), ("body", &body)]));
+    }
+    let (mut ctx, day) = (Context::new(root), date());
+    let msg_ctx: Vec<Value> = t.source_ids.iter().filter(|id| !id.starts_with("id:"))
+        .filter_map(|sid| ctx.query(day.clone(), &dom.id, sid).ok().and_then(|(c, v)| (c == 200).then_some(v))).collect();
+    if !msg_ctx.is_empty() {
+        parts.push(prompts::tr(loc, "chat.bound.context", &[("context", &serde_json::to_string(&msg_ctx).unwrap_or_else(|_| "[]".into()))]));
+    }
+    Ok(parts.join("\n\n"))
+}
+
+pub(super) fn build_system_context(root: &Path, domain: &str, todo_id: Option<&str>, mem: &crate::memory::ChatMemory) -> Result<SystemContext> {
+    let (store, loc) = (Todos::new(root), crate::runtime::locale(root));
+    let (t, tr) = (|key: &str| prompts::text(loc, key), |key: &str, args: &[(&str, &str)]| prompts::tr(loc, key, args));
+    let reg = store.registry()?;
+    let overview_lines: Vec<String> = reg.domains.iter().map(|d| {
+        let open = store.list(&d.id, false).unwrap_or_default();
+        tr("chat.overview_line", &[("label", &d.label), ("id", &d.id), ("open", &open.len().to_string()), ("overdue", &open.iter().filter(|t| t.overdue).count().to_string())])
+    }).collect();
+    let focus = (domain != "all").then(|| reg.domains.iter().find(|d| d.id == domain).ok_or_else(|| format!("unknown domain: {domain}"))).transpose()?;
+    let (intro, domain_mem_section) = match focus {
+        None => (t("chat.intro.all").to_string(), String::new()),
+        Some(dom) => {
+            let mem_sec = if mem.standing.is_empty() { String::new() } else { tr("chat.domain_memory", &[("memory", &mem.standing)]) };
+            (tr("chat.intro.focus", &[("id", &dom.id), ("label", &dom.label)]), mem_sec)
+        }
+    };
+    let repos_text = repo_section(root, &reg, focus);
+    let stable = format!(
+        "{intro}\n\n{}\n{}\n{}\n{}\n{}\n{domain_mem_section}\n{}\n\n{}\n{}\n",
+        prompts::get("chat_rules", loc), prompts::get("chat_answer_style", loc), prompts::get("chat_choice", loc), t("chat.h.pinned"),
+        mem.pinned, repos_text, prompts::get("chat_capabilities", loc), crate::memory::prompt_fragments(loc, crate::memory::Scenario::Chat),
+    );
+    let colon = t("chat.colon");
+    let dynamic = match focus {
+        Some(dom) => {
+            let open_todos: Vec<String> = store.list(&dom.id, false)?.iter().map(|t| compact_todo_line(loc, t)).collect();
+            let bound = match todo_id.map(str::trim).filter(|s| !s.is_empty()) { Some(tid) => bound_todo_block(root, &store, dom, tid)?, None => String::new() };
+            let wechat: Vec<String> = overview::wechat_rows(root, 48, 200).into_iter()
+                .filter(|r| message_domain(&reg, &r["domain"]).is_some_and(|id| id == dom.id)).rev()
+                .map(|r| format!("- {} {} / {}{} `{}`{colon}{}", s(&r["timestamp"]), s(&r["chat_name"]), s(&r["sender"]), if r["direction"] == "out" { t("chat.owner_sent") } else { "" }, s(&r["id"]), one_line(&s(&r["content"]), 160)))
+                .collect();
+            let feishu_doc = overview::feishu(root, &dom.inbox, 1);
+            let feishu: Vec<String> = array(&feishu_doc["window_messages"]).iter()
+                .map(|r| format!("- {} {} / {} `{}`{colon}{}", s(&r["create_time"]), s(&r["chat_name"]), s(&r["sender"]), s(&r["id"]), one_line(&s(&r["content"]), 160)))
+                .collect();
+            tr("chat.dynamic.focus", &[
+                ("overview", &overview_lines.join("\n")), ("bound", &if bound.is_empty() { String::new() } else { format!("{bound}\n\n") }),
+                ("n", &open_todos.len().to_string()), ("todos", &cap_lines(loc, open_todos, TODOS_MAX_LINES, 3000, t("chat.hint.todos"))),
+                ("wechat", &cap_lines(loc, wechat, WECHAT_MAX_LINES, 2000, t("chat.hint.messages"))),
+                ("feishu", &cap_lines(loc, feishu, 10, 2000, t("chat.hint.messages"))),
+            ]) + &row_sections::focus(root, loc, &dom.inbox)
+        }
+        _ => tr("chat.dynamic.all", &[("overview", &overview_lines.join("\n"))]),
+    };
+    Ok(SystemContext { stable, dynamic })
+}

@@ -6,7 +6,7 @@ mod files;
 mod places;
 
 use super::Scope;
-use crate::{api::{Http, error_tr}, merge_watch::{git_out, is_hex_oid, rev_parse}, open_in, util::{Result, s}, worktrees::repo_name};
+use crate::{http::{Http, error_tr}, merge_watch::{git_out, is_hex_oid, rev_parse}, open_in, util::{Result, s}, worktrees::repo_name};
 use compare::Range;
 use files::{FileChange, FileDiff};
 use places::{Origin, Place, Work};

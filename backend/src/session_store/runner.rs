@@ -107,6 +107,28 @@ pub(crate) fn last_events(root: &Path, id: &str, after_seq: u64, limit: usize) -
         id, after_seq, if limit == 0 { -1 } else { int(limit) })
 }
 
+/// All `tool_start` / `tool_done` events of `turn` (plus legacy `turn == 0` rows), oldest first.
+/// Filters inside SQLite so streaming `text` / `thinking` deltas are never read or deserialized,
+/// and turns with > 1,000 streaming deltas never drop early tool records.
+pub(crate) fn turn_tool_events(root: &Path, id: &str, turn: u32) -> Result<Vec<SessionEvent>> {
+    read(root, |c| {
+        let mut st = c.prepare_cached(
+            "SELECT seq, payload FROM runner_events \
+             WHERE session_id=?1 \
+               AND kind IN ('tool_start', 'tool_done') \
+               AND CAST(coalesce(json_extract(payload, '$.turn'), 0) AS INTEGER) IN (?2, 0) \
+             ORDER BY seq",
+        ).map_err(sql_err)?;
+        let rows = st.query_map(params![id, i64::from(turn)], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(sql_err)?;
+        let raw: Vec<(i64, String)> = rows.collect::<rusqlite::Result<_>>().map_err(sql_err)?;
+        Ok(raw.into_iter().filter_map(|(seq, raw)| {
+            let mut ev: SessionEvent = serde_json::from_str(&raw).ok()?;
+            ev.seq = u64::try_from(seq).unwrap_or(0);
+            Some(ev)
+        }).collect())
+    })
+}
+
 pub(crate) fn last_seq(root: &Path, id: &str) -> Result<u64> {
     let seq: i64 = read(root, |c| c.query_row("SELECT coalesce(max(seq), 0) FROM runner_events WHERE session_id=?1", [id], |r| r.get(0)).map_err(sql_err))?;
     Ok(u64::try_from(seq).unwrap_or(0))
@@ -318,5 +340,33 @@ mod tests {
         assert!(!delete_if(r, SID, |m| m.turn_count > 1).unwrap() && meta(r, SID).unwrap().is_some());
         assert!(delete_if(r, SID, |_| true).unwrap() && delete_if(r, SID, |_| false).unwrap());
         assert!(messages(r, SID, None).unwrap().is_empty() && last_events(r, SID, 0, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn turn_tool_events_filters_in_sqlite_past_1000_streaming_deltas() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        let mut evs = vec![
+            json!({"turn": 1, "kind": "tool_start", "step_id": "s1", "name": "edit_file", "arguments": {"path": "src/a.rs"}}),
+            json!({"turn": 1, "kind": "tool_done", "step_id": "s1", "name": "edit_file", "ok": true}),
+            json!({"turn": 2, "kind": "tool_start", "step_id": "s2", "name": "edit_file", "arguments": {"path": "src/other.rs"}}),
+        ];
+        for i in 0..1_200 {
+            evs.push(json!({"turn": 1, "kind": if i % 2 == 0 { "thinking" } else { "text" }, "text": format!("delta {i}")}));
+        }
+        evs.push(json!({"turn": 1, "kind": "tool_done", "step_id": "s3", "name": "run_command", "ok": true, "summary": "ok"}));
+        seed_runner(r, "rs-tools-big", json!({"state": "completed", "turn_count": 1}), vec![], evs);
+
+        let got = turn_tool_events(r, "rs-tools-big", 1).unwrap();
+        assert_eq!(got.len(), 3, "only turn-1 tool events returned despite 1200 streaming deltas: {got:?}");
+        assert_eq!(
+            got.iter().map(|e| (e.kind.as_str(), e.step_id.as_deref())).collect::<Vec<_>>(),
+            vec![("tool_start", Some("s1")), ("tool_done", Some("s1")), ("tool_done", Some("s3"))]
+        );
+        assert!(got[0].seq < got[1].seq && got[1].seq < got[2].seq);
+
+        let turn2 = turn_tool_events(r, "rs-tools-big", 2).unwrap();
+        assert_eq!(turn2.len(), 1);
+        assert_eq!(turn2[0].step_id.as_deref(), Some("s2"));
     }
 }

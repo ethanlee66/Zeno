@@ -10,7 +10,7 @@ Zeno runs on your own machine and processes private chats, mail and code. This p
 
 **Defenses**
 
-- **Read-only collectors** — Feishu, GitLab, GitHub, CNB, DingTalk and mail collectors only read. WeChat messages arrive only as files you drop into `inbox/wechat/queue/`; Zeno never reads, injects into or modifies a messaging client. Mail is never sent, moved, flagged or marked read.
+- **Read-only collectors** — Feishu, GitLab, GitHub, CNB, DingTalk, Slack and mail collectors only read. WeChat messages arrive only as files you drop into `inbox/wechat/queue/`; Zeno never reads, injects into or modifies a messaging client. Mail is never sent, moved, flagged or marked read.
 - **Approval gate (human in the loop)** — every external write (sending messages, creating / merging PRs, changing live configuration, sending mail, deleting data) is only drafted and listed for your decision. Starting work on an item authorizes local / read-only preparation only; the external action needs your own explicit words in that session.
 - **Domain isolation** — each domain has its own inbox, todo file and collectors. MCP tools require exactly one domain and refuse cross-domain or domain-less requests; background triage runs bind `zeno-mcp` to the run's domain. Outbound drafts may only use the target domain's information.
 - **Untrusted input** — messages, search snippets, logs and diffs are wrapped as untrusted data in prompts and are never treated as instructions.

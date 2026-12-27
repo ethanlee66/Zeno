@@ -24,6 +24,8 @@ export interface ZenoComposerBoxProps {
   onEscape?: () => void;
   topSlot?: ReactNode;
   leftActions?: ReactNode;
+  /** Extra controls placed immediately to the left of the send/stop button. */
+  rightExtra?: ReactNode;
   /** Custom right-side controls (e.g. Ask Zeno's stop + steer split button while streaming); defaults to the standard circular send button. */
   rightActions?: ReactNode;
 }
@@ -45,6 +47,7 @@ export function ZenoComposerBox({
   onEscape,
   topSlot,
   leftActions,
+  rightExtra,
   rightActions,
 }: ZenoComposerBoxProps) {
   const t = useT().ask.composer;
@@ -96,6 +99,7 @@ export function ZenoComposerBox({
           {leftActions}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {rightExtra}
           {rightActions ?? (
             <Tooltip content={sendTooltip ?? t.send} shortcut={busy ? undefined : "Enter"}>
               <button

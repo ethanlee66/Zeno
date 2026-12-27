@@ -269,6 +269,7 @@ internal class LinkHttp {
     /** Domain, card, index. Like the computer's own rule, nothing encoded that could change the path. */
     private val DELIVERABLE = Regex("/api/deliverables/([^/?#\\\\]+)/([^/?#\\\\]+)/[0-9]{1,6}")
     private val HIDDEN_PATH = Regex("%2f|%5c|%2e", RegexOption.IGNORE_CASE)
+    private const val TRANSCRIBE = "/api/voice/transcribe"
     private val JSON = "application/json".toMediaType()
     private val TOKEN = Regex("zrt_[A-Za-z0-9_-]{16,256}")
     private val SEND_ID = Regex("[A-Za-z0-9_-]{8,64}")
@@ -294,6 +295,8 @@ internal class LinkHttp {
 
     /** Where a file of the phone may go. */
     fun uploadUrl(origin: String, path: String): HttpUrl? {
+      // Compared as written, so nothing encoded or relative gets there.
+      if (path.substringBefore('?') == TRANSCRIBE) return apiUrl(origin, path)
       return attachmentUrl(origin, path, segments = 1)
     }
 

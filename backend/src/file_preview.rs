@@ -11,7 +11,7 @@
 //!   `Content-Security-Policy: sandbox` + `X-Content-Type-Options: nosniff`.
 
 use crate::{
-    api::{self, Http},
+    http::{self, Http},
     attachments,
     chat_attachments,
     doc_extract::{
@@ -385,11 +385,11 @@ fn parse_delimited_sheet_bounded(
 pub fn preview_api(root: &Path, params: &[(String, String)]) -> util::Result<Http> {
     let meta = match resolve_target_meta(root, params) {
         Ok(m) => m,
-        Err((status, msg)) => return Ok(api::error(status, msg)),
+        Err((status, msg)) => return Ok(http::error(status, msg)),
     };
     let head = match read_magic_head(&meta.path) {
         Ok(h) => h,
-        Err((status, msg)) => return Ok(api::error(status, msg)),
+        Err((status, msg)) => return Ok(http::error(status, msg)),
     };
     let size = meta.size;
     let ext = meta.ext.clone();
@@ -442,7 +442,7 @@ pub fn preview_api(root: &Path, params: &[(String, String)]) -> util::Result<Htt
 
     let loaded = match load_target_from_meta(meta) {
         Ok(f) => f,
-        Err((status, msg)) => return Ok(api::error(status, msg)),
+        Err((status, msg)) => return Ok(http::error(status, msg)),
     };
 
     // 2b. PDF with `extract_text=1` (after content-hash verification on `loaded`).

@@ -8,6 +8,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildBackend, maybeCreateLegacyAliases } from "./build-backend.mjs";
 import { buildCalendarHelper, signCalendarHelper } from "./build-calendar-helper.mjs";
+import { buildSpeechHelper, signSpeechHelper } from "./build-speech-helper.mjs";
+import { assertLocalBuild, localBuilderArgs } from "./local-build.mjs";
 import { resolveSigningIdentity } from "./signing.mjs";
 import { stageResources } from "./stage-resources.mjs";
 
@@ -100,31 +102,31 @@ run("pnpm", ["--dir", path.join(CODE_DIR, "web"), "build"]);
 run("pnpm", ["--dir", path.join(CODE_DIR, "pi-worker"), "install", "--frozen-lockfile"]);
 run("pnpm", ["--dir", path.join(CODE_DIR, "pi-worker"), "build"]);
 
-console.log("2/5 Compiling desktop main/preload & calendar helper...");
+console.log("2/5 Compiling desktop main/preload & native helpers...");
 run(path.join(DESKTOP_DIR, "node_modules", ".bin", "tsc"), ["-p", "tsconfig.json"], { cwd: DESKTOP_DIR });
 buildCalendarHelper();
+const speechHelper = buildSpeechHelper();
 
 console.log("3/5 Packaging & signing Zeno.app...");
 const { identity, adhoc } = detectSigningIdentity();
 if (adhoc) warnAdhoc(); else console.log(`Using signing identity: ${identity}`);
 signCalendarHelper(identity);
+if (speechHelper) signSpeechHelper(identity);
 stageResources();
-const isPrivateCheckout = fs.existsSync(path.join(CODE_DIR, "backend", "src", "vault"));
-const extraBuilderArgs = isPrivateCheckout ? ["-c.extraMetadata.zenoEdition=private"] : [];
 if (adhoc) {
   // electron-builder skips signing; the whole bundle is then ad-hoc signed in one pass.
   const env = { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: "false" };
   delete env.CSC_NAME;
-  run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), ["--mac", "dir", "-c.mac.identity=null", ...extraBuilderArgs], { cwd: DESKTOP_DIR, env });
+  run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), localBuilderArgs(adhoc), { cwd: DESKTOP_DIR, env });
   run("codesign", ["--force", "--deep", "-s", "-", findBuiltApp()]);
 } else {
-  // A secure timestamp only matters for distribution, and costs a request to Apple per signed file.
-  run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), ["--mac", "dir", "-c.mac.timestamp=none", ...extraBuilderArgs], {
+  run(path.join(DESKTOP_DIR, "node_modules", ".bin", "electron-builder"), localBuilderArgs(adhoc), {
     cwd: DESKTOP_DIR,
     env: { ...process.env, CSC_NAME: identity, CSC_IDENTITY_AUTO_DISCOVERY: "true" },
   });
 }
 const builtApp = findBuiltApp();
+assertLocalBuild(builtApp);
 verifyCodesign(builtApp, adhoc);
 
 console.log(`4/5 Stopping previous Zeno/Jarvis app${switchFromLaunchd ? " & unloading launchd plists" : ""}...`);

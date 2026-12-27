@@ -1,6 +1,6 @@
 //! Explicit local actions. Native child processes keep timeouts and signal cleanup bounded.
 use crate::{
-    api::{Api, Http},
+    api::Api, http::Http,
     runtime,
     util::{self, Result, s},
 };
@@ -160,7 +160,7 @@ pub fn open_local_file(body: &Value) -> Http {
     let reveal = body["reveal"] == true;
     let resolved = match resolve_local_file_path(&raw) {
         Ok(p) => p,
-        Err((status, msg)) => return crate::api::error(status, msg),
+        Err((status, msg)) => return crate::http::error(status, msg),
     };
     let opened = || (200, json!({"ok": true, "path": resolved.to_string_lossy(), "reveal": reveal}));
 
@@ -173,9 +173,9 @@ pub fn open_local_file(body: &Value) -> Http {
             Ok(out) if out.status.success() => opened(),
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                crate::api::error(500, if err.is_empty() { "打开文件失败".into() } else { format!("打开文件失败：{err}") })
+                crate::http::error(500, if err.is_empty() { "打开文件失败".into() } else { format!("打开文件失败：{err}") })
             }
-            Err(e) => crate::api::error(500, format!("调用系统打开命令失败：{e}")),
+            Err(e) => crate::http::error(500, format!("调用系统打开命令失败：{e}")),
         }
     }
 
@@ -189,7 +189,7 @@ pub fn open_local_file(body: &Value) -> Http {
         let res = Command::new("explorer").raw_arg(arg).spawn();
         match res {
             Ok(_) => opened(),
-            Err(e) => crate::api::error(500, format!("打开文件失败：{e}")),
+            Err(e) => crate::http::error(500, format!("打开文件失败：{e}")),
         }
     }
 
@@ -198,7 +198,7 @@ pub fn open_local_file(body: &Value) -> Http {
         let target = if reveal && resolved.is_file() { resolved.parent().unwrap_or(&resolved) } else { resolved.as_path() };
         match Command::new("xdg-open").arg(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
             Ok(_) => opened(),
-            Err(e) => crate::api::error(500, format!("打开文件失败：{e}")),
+            Err(e) => crate::http::error(500, format!("打开文件失败：{e}")),
         }
     }
 }
@@ -249,10 +249,10 @@ pub fn pick_local_dir(body: &Value) -> Http {
                 if err.contains("-128") || err.to_ascii_lowercase().contains("cancel") {
                     (200, json!({"ok": true, "canceled": true}))
                 } else {
-                    crate::api::error(500, if err.is_empty() { "打开目录选择器失败".into() } else { format!("打开目录选择器失败：{err}") })
+                    crate::http::error(500, if err.is_empty() { "打开目录选择器失败".into() } else { format!("打开目录选择器失败：{err}") })
                 }
             }
-            Err(e) => crate::api::error(500, format!("调用系统目录选择器失败：{e}")),
+            Err(e) => crate::http::error(500, format!("调用系统目录选择器失败：{e}")),
         }
     }
 
@@ -281,9 +281,9 @@ pub fn pick_local_dir(body: &Value) -> Http {
             Ok(out) if out.status.code() == Some(1) => (200, json!({"ok": true, "canceled": true})),
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                crate::api::error(500, if err.is_empty() { "打开目录选择器失败".into() } else { err })
+                crate::http::error(500, if err.is_empty() { "打开目录选择器失败".into() } else { err })
             }
-            Err(_) => crate::api::error(501, "当前环境缺少系统目录选择工具（需 zenity 或 kdialog），请手动输入路径"),
+            Err(_) => crate::http::error(501, "当前环境缺少系统目录选择工具（需 zenity 或 kdialog），请手动输入路径"),
         }
     }
 }
@@ -300,14 +300,14 @@ pub fn post(api: &Api, path: &str, body: &Value) -> Result<Http> {
         "/api/rhythm/run" => {
             let kind = s(&body["kind"]).trim().to_string();
             if !matches!(kind.as_str(), "reminders" | "housekeeping") {
-                return Ok(crate::api::error_tr(&api.root, 400, "rhythm_kind", &[]));
+                return Ok(crate::http::error_tr(&api.root, 400, "rhythm_kind", &[]));
             }
             router(&api.root, &kind, body)?
         }
         "/api/daemons/restart" => return Ok(runtime::restart(&api.root, body)),
         "/api/files/open" => return Ok(open_local_file(body)),
         "/api/files/pick-dir" => return Ok(pick_local_dir(body)),
-        _ => return Ok(crate::api::error(404, "not found")),
+        _ => return Ok(crate::http::error(404, "not found")),
     };
     let code = if result["code"] == "invalid_only" { 400 } else if path == "/api/triage/run" && result["ok"] != true { 500 } else { 200 };
     Ok((code, result))

@@ -394,10 +394,10 @@ pub fn inspect_local_dir(raw_path: &str) -> Result<ProjectRepo> {
     Ok(build_repo_entry(String::new(), trimmed, vec![], None, "custom"))
 }
 
-pub fn inspect_dir_api(raw_path: &str) -> crate::api::Http {
+pub fn inspect_dir_api(raw_path: &str) -> crate::http::Http {
     match inspect_local_dir(raw_path) {
         Ok(repo) => (200, serde_json::json!({"ok": true, "repo": repo})),
-        Err(msg) => crate::api::error(400, msg),
+        Err(msg) => crate::http::error(400, msg),
     }
 }
 

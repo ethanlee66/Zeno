@@ -206,8 +206,8 @@ fn json_response(status: u16, value: Value) -> Response {
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(value.to_string())).unwrap()
 }
-fn error(status: u16, message: &str) -> Response { json_response(status, json!({"ok": false, "code": zeno::api::status_code(status), "error": message})) }
-fn error_tr(root: &std::path::Path, status: u16, code: &str) -> Response { let (st, v) = zeno::api::error_tr(root, status, code, &[]); json_response(st, v) }
+fn error(status: u16, message: &str) -> Response { json_response(status, json!({"ok": false, "code": zeno::http::status_code(status), "error": message})) }
+fn error_tr(root: &std::path::Path, status: u16, code: &str) -> Response { let (st, v) = zeno::http::error_tr(root, status, code, &[]); json_response(st, v) }
 fn busy(status: u16, code: &str, message: &str, retry_after: u32) -> Response {
     let mut r = json_response(status, json!({"ok": false, "code": code, "error": message}));
     r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
@@ -314,6 +314,11 @@ async fn dispatch_inbound_hook(root: PathBuf, hook_id: String, request: Request,
 
 /// 415 for a POST whose Content-Type does not match the endpoint.
 fn post_content_type_error(path: &str, ct: &str) -> Option<Response> {
+    // Voice transcribe takes audio/* (or application/octet-stream): not CORS-simple types either.
+    if path == "/api/voice/transcribe" {
+        return (!zeno::voice::is_allowed_upload_content_type(ct))
+            .then(|| error(415, "Content-Type must be audio/* or application/octet-stream"));
+    }
     // Raw uploads use application/octet-stream: like application/json it is not a CORS-simple type, so a
     // cross-site page cannot send it without a preflight (and `guard` already rejected foreign origins).
     let is_raw_upload = upload_session(path).is_some() || path == "/api/todos/attachments/upload" || plugin_upload(path).is_some();
@@ -321,6 +326,7 @@ fn post_content_type_error(path: &str, ct: &str) -> Option<Response> {
     (!ct.eq_ignore_ascii_case(want)).then(|| error(415, &format!("Content-Type must be {want}")))
 }
 
+fn audio_too_large() -> Response { json_response(413, json!({"ok": false, "code": "audio_too_large", "error": "audio exceeds 12MB limit"})) }
 async fn route(app: &App, request: Request) -> Response {
     if let Err(r) = reject_forwarded(request.headers()).and_then(|()| guard(request.headers(), app.port)) { return r; }
     let path = request.uri().path();
@@ -523,6 +529,23 @@ async fn dispatch(app: &App, request: Request) -> Response {
             Ok(Err(e)) => invalid_attachment(400, &e),
             Err(_) => error(500, "attachment upload failed"),
         };
+    }
+    if native_post && path == "/api/voice/transcribe" {
+        let ct = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let params: Vec<_> = form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+        let first = |k| params.iter().find(|(p, v)| p == k && !v.is_empty()).map(|(_, v)| v.clone());
+        let (query_mime, query_format) = (first("mime"), first("format"));
+        let bytes = match timeout(zeno::voice::TRANSCRIBE_BODY_TIMEOUT, to_bytes(request.into_body(), zeno::voice::MAX_AUDIO_BYTES)).await {
+            Ok(Ok(b)) => b,
+            Ok(Err(_)) => return audio_too_large(),
+            Err(_) => return error(408, "request body timeout"),
+        };
+        let root = app.api.root.clone();
+        return run_blocking(
+            move || Ok(zeno::voice::transcribe(&root, &bytes, &ct, query_mime.as_deref(), query_format.as_deref())),
+            "voice transcription failed",
+            true,
+        ).await;
     }
     if native_post && path == "/api/chat/ask" {
         let device = request.extensions().get::<zeno::remote::chat::DeviceAsk>().cloned();
@@ -1067,6 +1090,27 @@ mod tests {
         )
         .await;
         assert_eq!(cross.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn voice_routes_enforce_content_type_size_origin_and_demo_safety() {
+        let dir = tempfile::tempdir().unwrap();
+        let demo_root = zeno::demo::prepare(&dir.path().join("demo"), zeno::i18n::Locale::En, false).unwrap();
+        let app = test_app(&demo_root);
+
+        // GET /api/voice/status in demo mode
+        let st = body_json(route(&app, req(Method::GET, "/api/voice/status", "127.0.0.1:3721", &[], "")).await).await;
+        assert_eq!((&st["ok"], &st["demo"], &st["stt"]["available"]), (&json!(true), &json!(true), &json!(false)));
+
+        // POST /api/voice/transcribe enforces Content-Type, origin, size limit, and demo safety
+        assert_eq!(route(&app, upload_req("/api/voice/transcribe", &[("content-type", "text/plain")], b"hi".to_vec())).await.status(), 415);
+        assert_eq!(route(&app, upload_req("/api/voice/transcribe", &[("content-type", "audio/webm"), ("origin", "http://evil.example")], b"hi".to_vec())).await.status(), 403);
+        let big = route(&app, upload_req("/api/voice/transcribe", &[("content-type", "audio/webm")], vec![0u8; zeno::voice::MAX_AUDIO_BYTES + 1])).await;
+        assert_eq!(big.status(), 413);
+        assert_eq!(body_json(big).await["code"], json!("audio_too_large"));
+        let demo_stt = route(&app, upload_req("/api/voice/transcribe", &[("content-type", "audio/webm;codecs=opus")], b"1234".to_vec())).await;
+        assert_eq!(demo_stt.status(), 503);
+        assert_eq!(body_json(demo_stt).await["code"], json!("voice_demo_disabled"));
     }
 
     #[tokio::test]

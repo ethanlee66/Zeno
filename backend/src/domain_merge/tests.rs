@@ -364,6 +364,29 @@ fn completeness_every_store_is_moved_or_rewritten() {
 }
 
 #[test]
+fn chat_rows_of_both_spaces_stay_readable_after_the_merge() {
+    let row = |id: &str| format!("{{\"id\": \"slack:{id}\", \"chat_id\": \"C1\", \"create_time\": \"2026-12-20T10:00:00+08:00\"}}\n");
+    let conn = |id: &str, ws: &str| json!({"id": id, "kind": "slack", "enabled": true, "workspace": ws, "config": {}});
+    // Connections of the source / the target; a space without one still has the days of a removed connection.
+    for (from, into) in [(true, true), (true, false), (false, true), (false, false)] {
+        let root = fixture();
+        let r = root.path();
+        let mut conns = vec![];
+        if from { conns.push(conn("fam-slack", "family")); }
+        if into { conns.push(conn("me-slack", "personal")); }
+        w(r, "config/sources.json", json!({"version": 2, "connections": conns}));
+        t(r, "inbox/house/slack/2026-12-20.jsonl", &row("theirs"));
+        t(r, "inbox/house/slack/old/2026-12-20.jsonl", &row("older"));
+        w(r, "inbox/house/slack/latest.json", json!({"api_status": "ok"}));
+        t(r, "inbox/personal/slack/2026-12-20.jsonl", &row("mine"));
+        w(r, "inbox/personal/slack/latest.json", json!({"api_status": "ok"}));
+        apply(r, &args("family")).unwrap_or_else(|e| panic!("{from} {into}: {e}"));
+        for id in ["slack:theirs", "slack:older", "slack:mine"] { assert!(crate::chat_rows::find(r, "inbox/personal", id).is_some(), "{from} {into}: {id}"); }
+        assert!(!r.join("inbox/house").exists());
+    }
+}
+
+#[test]
 fn strict_needs_confirmation_and_plan_lists_visibility_dry_run_writes_nothing() {
     let root = seeded();
     let r = root.path();

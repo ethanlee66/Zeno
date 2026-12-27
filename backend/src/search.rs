@@ -4,8 +4,9 @@
 //! an explicit `domain` column and single-domain queries strictly filter `WHERE domain = ?`. Message rows also carry the
 //! code-decided `direction` (`out` = the owner's own message, `in` = anyone else, empty = not a message) for evidence lookups.
 use crate::{
-    api::Http,
+    http::Http,
     chat::{ChatRecord, ChatSession, MAIN_SESSION_ID},
+    chat_rows,
     events::{message_domain, redact},
     session_store::{self, chat as store_chat},
     todos::Todos,
@@ -22,6 +23,13 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
     time::{Instant, UNIX_EPOCH},
 };
+
+/// `doc_id` prefix of [`chat_rows::KINDS`] messages; the domain and the message id follow.
+const ROW_DOC: &str = "msg:";
+/// Channels of [`query_history`].
+pub fn channels() -> Vec<&'static str> {
+    ["all", "wechat", "feishu"].into_iter().chain(chat_rows::KINDS.iter().map(|k| k.kind)).chain(["todo", "main_chat", "chat", "memory", "notes"]).collect()
+}
 
 const NOTES_SCAN_COOLDOWN_SECS: u64 = 15;
 static NOTES_LAST_SCAN: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -58,8 +66,10 @@ pub struct IndexedMessage {
     pub body: String,
     /// `out` (owner) / `in` (others) / empty.
     pub direction: String,
-    /// WeChat chat id (`chat_username`); empty for other channels and rows without one.
+    /// Id of the chat; empty for Feishu and rows without one.
     pub chat_id: String,
+    /// `group` / `p2p`; empty = unknown.
+    pub chat_type: String,
 }
 
 /// One of the owner's own messages, with its line breaks (`IndexedMessage::body` is flattened).
@@ -67,6 +77,7 @@ pub struct IndexedMessage {
 pub struct OwnMessage {
     pub chat: String,
     pub chat_id: String,
+    pub chat_type: String,
     pub ts: String,
     pub text: String,
 }
@@ -76,6 +87,7 @@ pub struct OwnMessage {
 pub struct ChatRef {
     pub id: String,
     pub title: String,
+    pub chat_type: String,
 }
 
 struct DocRow {
@@ -89,12 +101,14 @@ struct DocRow {
     direction: String,
     chat_id: String,
     own_text: String,
+    /// `group` / `p2p`; empty = unknown.
+    chat_type: String,
 }
 
 const SCHEMA: &str = "\
 PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000;
 CREATE TABLE IF NOT EXISTS indexed_files (path TEXT PRIMARY KEY, mtime_sec INTEGER NOT NULL, size INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL UNIQUE, source_file TEXT NOT NULL, domain TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, sender TEXT NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, direction TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '', own_text TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL UNIQUE, source_file TEXT NOT NULL, domain TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL, sender TEXT NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, direction TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '', own_text TEXT NOT NULL DEFAULT '', chat_type TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_docs_domain_ts ON docs(domain, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_docs_source ON docs(source_file);
 CREATE INDEX IF NOT EXISTS idx_docs_chan_title_ts ON docs(channel, title, ts DESC);
@@ -106,7 +120,7 @@ CREATE TRIGGER IF NOT EXISTS docs_ad AFTER DELETE ON docs BEGIN INSERT INTO docs
 const POST_MIGRATE_INDEXES: &str = "\
 CREATE INDEX IF NOT EXISTS idx_docs_out ON docs(domain, channel, chat_id, ts DESC) WHERE direction = 'out' AND own_text <> '';";
 
-const MESSAGE_COLUMNS: &str = "doc_id, domain, channel, title, sender, ts, body, direction, chat_id";
+const MESSAGE_COLUMNS: &str = "doc_id, domain, channel, title, sender, ts, body, direction, chat_id, chat_type";
 
 struct CachedDb {
     inode: Option<(u64, u64)>,
@@ -156,7 +170,7 @@ fn with_db<T>(root: &Path, f: impl FnOnce(&mut Connection) -> Result<T>) -> Resu
 }
 
 /// Columns added to `docs` after its first release.
-const ADDED_COLUMNS: [&str; 3] = ["direction", "chat_id", "own_text"];
+const ADDED_COLUMNS: [&str; 4] = ["direction", "chat_id", "own_text", "chat_type"];
 
 fn has_column(conn: &Connection, name: &str) -> bool {
     conn.prepare("SELECT 1 FROM pragma_table_info('docs') WHERE name = ?1").and_then(|mut st| st.exists([name])).unwrap_or(false)
@@ -212,14 +226,20 @@ fn parse_structured_rows(
                 domain: message_domain(reg, &item["domain"])?,
                 channel: "wechat".into(), title: s(&item["chat_name"]), sender: s(&item["sender"]),
                 ts: s(&item["timestamp"]), body: mask_full(&content), direction: msg_direction(&item), chat_id: s(&item["chat_username"]), own_text: own_text(&item, &content),
+                chat_type: match s(&item["chat_username"]) { id if id.is_empty() => "", id if id.ends_with("@chatroom") => "group", _ => "p2p" }.into(),
             }),
             "feishu" => Some(DocRow {
                 doc_id: if mid.is_empty() { format!("feishu:{domain}:{rel}:{idx}") } else { format!("feishu:{domain}:{mid}") },
                 domain: domain.into(), channel: "feishu".into(), title: s(&item["chat_name"]), sender: s(&item["sender"]),
                 ts: util::first_str(&item, &["create_time", "received_at"]).unwrap_or("").into(),
-                body: mask_full(&content), direction: msg_direction(&item), chat_id: String::new(), own_text: own_text(&item, &content),
+                body: mask_full(&content), direction: msg_direction(&item), chat_id: String::new(), own_text: own_text(&item, &content), chat_type: String::new(),
             }),
-            _ => None,
+            // Emoji codes alone say nothing about the owner's tone.
+            _ => chat_rows::of_kind(kind).filter(|_| !mid.is_empty()).map(|k| DocRow {
+                doc_id: format!("{ROW_DOC}{domain}:{mid}"), domain: domain.into(), channel: k.kind.into(), title: s(&item["chat_name"]), sender: s(&item["sender"]),
+                ts: s(&item["create_time"]), body: mask_full(&content), direction: msg_direction(&item), chat_id: s(&item["chat_id"]),
+                own_text: if item["emoji_only"] == true { String::new() } else { own_text(&item, &content) }, chat_type: s(&item["chat_type"]),
+            }),
         }
     }).collect()
 }
@@ -235,7 +255,7 @@ fn parse_markdown_chunks(root: &Path, path: &Path, domain: &str, channel: &str, 
         if !body.is_empty() {
             rows.push(DocRow {
                 doc_id: format!("{channel}:{rel}:{idx}"), domain: domain.into(), channel: channel.into(),
-                title: heading.into(), sender: stem.clone(), ts: ts_hint.into(), body: mask_full(&body), direction: String::new(), chat_id: String::new(), own_text: String::new(),
+                title: heading.into(), sender: stem.clone(), ts: ts_hint.into(), body: mask_full(&body), direction: String::new(), chat_id: String::new(), own_text: String::new(), chat_type: String::new(),
             });
             idx += 1;
         }
@@ -281,7 +301,7 @@ fn parse_note_chunks(path: &Path, domain: &str, rel_path: &str, mtime_sec: i64) 
                 sender: rel_path.into(),
                 ts: ts_hint.clone(),
                 body: mask_full(&body),
-                direction: String::new(), chat_id: String::new(), own_text: String::new(),
+                direction: String::new(), chat_id: String::new(), own_text: String::new(), chat_type: String::new(),
             });
             idx += 1;
         }
@@ -307,7 +327,7 @@ fn parse_note_chunks(path: &Path, domain: &str, rel_path: &str, mtime_sec: i64) 
             sender: rel_path.into(),
             ts: ts_hint,
             body: mask_full(&base_title),
-            direction: String::new(), chat_id: String::new(), own_text: String::new(),
+            direction: String::new(), chat_id: String::new(), own_text: String::new(), chat_type: String::new(),
         });
     }
     rows
@@ -335,7 +355,7 @@ fn chat_doc(sess: &ChatSession, title: &str, seq: i64, m: &ChatRecord) -> Option
     if content.is_empty() || !matches!(m.role.as_str(), "user" | "assistant") { return None; }
     Some(DocRow {
         doc_id: format!("chat:{}:{seq}", sess.id), domain: non_empty(sess.domain.trim().into()).unwrap_or_else(|| "all".into()), channel: "chat".into(),
-        direction: if m.role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(),
+        direction: if m.role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(), chat_type: String::new(),
         title: title.into(), sender: m.role.clone(), ts: m.at.clone(), body: mask_full(content),
     })
 }
@@ -350,7 +370,7 @@ fn main_doc(seq: i64, m: &ChatRecord) -> Option<DocRow> {
         _ => "主会话".into(),
     };
     Some(DocRow {
-        direction: if m.role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(),
+        direction: if m.role == "user" { "out".into() } else { String::new() }, chat_id: String::new(), own_text: String::new(), chat_type: String::new(),
         doc_id: format!("main:{seq}"), domain: m.event_domain.as_deref().and_then(|d| non_empty(d.trim().into())).unwrap_or_else(|| "all".into()),
         channel: "main_chat".into(), title, sender: m.role.clone(), ts: m.at.clone(), body: mask_full(content),
     })
@@ -388,6 +408,9 @@ fn collect_candidate_files(root: &Path, reg: &crate::config::Domains) -> Vec<(Pa
     push_dir_files(&mut out, root.join("inbox/wechat"), "", "wechat", |n, _| n.starts_with("processed-") && n.ends_with(".jsonl"));
     for d in &reg.domains {
         push_dir_files(&mut out, root.join(&d.inbox).join("feishu"), &d.id, "feishu", |n, _| n.ends_with(".jsonl"));
+        for k in chat_rows::KINDS {
+            for dir in chat_rows::dirs(root, &d.inbox, k) { out.extend(chat_rows::day_files(&dir, None).into_iter().map(|p| (p, d.id.clone(), k.kind.to_string()))); }
+        }
         let p = root.join("todos").join(format!("{}.md", d.id));
         if p.is_file() { out.push((p, d.id.clone(), "todo".into())); }
         let prefix = format!("{}-", d.id);
@@ -442,7 +465,7 @@ fn sync_index_on(root: &Path, conn: &mut Connection, force_notes: bool) -> Resul
             .and_then(|stem| util::first(r"(\d{4}-\d{2}(?:-\d{2})?)", stem).map(|m| m.groups[1].clone()))
             .unwrap_or_default();
         let rows = match kind.as_str() {
-            "wechat" | "feishu" => parse_structured_rows(root, &path, &kind, &domain, &reg),
+            k if matches!(k, "wechat" | "feishu") || chat_rows::of_kind(k).is_some() => parse_structured_rows(root, &path, k, &domain, &reg),
             other => parse_markdown_chunks(root, &path, &domain, other, &ts_hint),
         };
         dirty.push(Dirty { path: rel, mtime, size, rows, append: false });
@@ -478,7 +501,7 @@ fn sync_index_on(root: &Path, conn: &mut Connection, force_notes: bool) -> Resul
     {
         let mut del_docs = tx.prepare("DELETE FROM docs WHERE source_file = ?1").map_err(|e| e.to_string())?;
         let mut ins_doc = tx.prepare(
-            "INSERT OR REPLACE INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body, direction, chat_id, own_text) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+            "INSERT OR REPLACE INTO docs(doc_id, source_file, domain, channel, title, sender, ts, body, direction, chat_id, own_text, chat_type) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"
         ).map_err(|e| e.to_string())?;
         let mut ins_file = tx.prepare("INSERT OR REPLACE INTO indexed_files(path, mtime_sec, size) VALUES (?1, ?2, ?3)").map_err(|e| e.to_string())?;
         let mut del_file = tx.prepare("DELETE FROM indexed_files WHERE path = ?1").map_err(|e| e.to_string())?;
@@ -490,7 +513,7 @@ fn sync_index_on(root: &Path, conn: &mut Connection, force_notes: bool) -> Resul
         for d in dirty {
             if !d.append { del_docs.execute(params![d.path]).map_err(|e| e.to_string())?; }
             for r in d.rows {
-                ins_doc.execute(params![r.doc_id, d.path, r.domain, r.channel, r.title, r.sender, r.ts, r.body, r.direction, r.chat_id, r.own_text]).map_err(|e| e.to_string())?;
+                ins_doc.execute(params![r.doc_id, d.path, r.domain, r.channel, r.title, r.sender, r.ts, r.body, r.direction, r.chat_id, r.own_text, r.chat_type]).map_err(|e| e.to_string())?;
             }
             ins_file.execute(params![d.path, d.mtime, d.size]).map_err(|e| e.to_string())?;
         }
@@ -562,7 +585,7 @@ pub fn query_history(root: &Path, q: &HistoryQuery) -> Result<Vec<HistoryHit>> {
 fn message_row(r: &rusqlite::Row) -> rusqlite::Result<IndexedMessage> {
     Ok(IndexedMessage {
         doc_id: r.get(0)?, domain: r.get(1)?, channel: r.get(2)?,
-        chat: r.get(3)?, sender: r.get(4)?, ts: r.get(5)?, body: r.get(6)?, direction: r.get(7)?, chat_id: r.get(8)?,
+        chat: r.get(3)?, sender: r.get(4)?, ts: r.get(5)?, body: r.get(6)?, direction: r.get(7)?, chat_id: r.get(8)?, chat_type: r.get(9)?,
     })
 }
 fn message_rows(stmt: &mut rusqlite::Statement, params: impl rusqlite::Params) -> Result<Vec<IndexedMessage>> {
@@ -574,13 +597,14 @@ pub fn lookup_source_id(root: &Path, source_id: &str) -> Result<Vec<IndexedMessa
     if sid.is_empty() { return Ok(vec![]); }
     with_db(root, |conn| {
         let suffix = format!(":{sid}");
+        let (channel, prefix) = chat_rows::of_id(sid).map_or(("feishu", "feishu:"), |k| (k.kind, ROW_DOC));
         let sql = format!(
             "SELECT {MESSAGE_COLUMNS} FROM docs WHERE doc_id = ?1 \
              UNION \
-             SELECT {MESSAGE_COLUMNS} FROM docs WHERE channel = 'feishu' AND doc_id LIKE 'feishu:%' AND substr(doc_id, -?2) = ?3"
+             SELECT {MESSAGE_COLUMNS} FROM docs WHERE channel = ?4 AND doc_id LIKE ?5 || '%' AND substr(doc_id, -?2) = ?3"
         );
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        message_rows(&mut stmt, params![format!("wechat:{sid}"), suffix.chars().count() as i64, suffix])
+        message_rows(&mut stmt, params![format!("wechat:{sid}"), suffix.chars().count() as i64, suffix, channel, prefix])
     })
 }
 
@@ -613,7 +637,8 @@ pub fn recent_in_chat(root: &Path, domain: &str, chat: &str, limit: usize) -> Re
     let chat = chat.trim();
     if chat.is_empty() || domain.trim().is_empty() || domain == "all" { return Ok(vec![]); }
     with_db(root, |conn| {
-        let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE domain = ?1 AND channel IN ('wechat', 'feishu') AND (title = ?2 OR sender = ?2) ORDER BY ts DESC LIMIT ?3");
+        let kinds: String = chat_rows::KINDS.iter().map(|k| format!(", '{}'", k.kind)).collect();
+        let sql = format!("SELECT {MESSAGE_COLUMNS} FROM docs WHERE domain = ?1 AND channel IN ('wechat', 'feishu'{kinds}) AND (title = ?2 OR sender = ?2) ORDER BY ts DESC LIMIT ?3");
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let mut rows = message_rows(&mut stmt, params![domain, chat, limit.clamp(1, 50) as i64])?;
         rows.reverse();
@@ -626,8 +651,8 @@ pub fn find_chat(root: &Path, domain: &str, channel: &str, title: &str) -> Resul
     let title = title.trim();
     if title.is_empty() { return Ok(None); }
     with_db(root, |conn| {
-        let mut stmt = conn.prepare("SELECT chat_id, title FROM docs WHERE domain = ?1 AND channel = ?2 AND title = ?3 ORDER BY chat_id = '', ts DESC LIMIT 1").map_err(|e| e.to_string())?;
-        let mut rows = stmt.query_map(params![domain, channel, title], |r| Ok(ChatRef { id: r.get(0)?, title: r.get(1)? })).map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare("SELECT chat_id, title, chat_type FROM docs WHERE domain = ?1 AND channel = ?2 AND title = ?3 ORDER BY chat_id = '', ts DESC LIMIT 1").map_err(|e| e.to_string())?;
+        let mut rows = stmt.query_map(params![domain, channel, title], |r| Ok(ChatRef { id: r.get(0)?, title: r.get(1)?, chat_type: r.get(2)? })).map_err(|e| e.to_string())?;
         Ok(rows.next().and_then(|r| r.ok()))
     })
 }
@@ -643,9 +668,9 @@ pub fn own_messages(root: &Path, domain: &str, channel: &str, chat: Option<&Chat
             Some(_) => "(chat_id = ?3 OR (chat_id = '' AND title = ?4))",
         };
         let (id, title) = chat.map_or(("", ""), |c| (c.id.as_str(), c.title.as_str()));
-        let sql = format!("SELECT title, chat_id, ts, own_text FROM docs WHERE domain = ?1 AND channel = ?2 AND direction = 'out' AND own_text <> '' AND {filter} ORDER BY ts DESC, id DESC LIMIT ?5");
+        let sql = format!("SELECT title, chat_id, ts, own_text, chat_type FROM docs WHERE domain = ?1 AND channel = ?2 AND direction = 'out' AND own_text <> '' AND {filter} ORDER BY ts DESC, id DESC LIMIT ?5");
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let rows = stmt.query_map(params![domain, channel, id, title, limit as i64], |r| Ok(OwnMessage { chat: r.get(0)?, chat_id: r.get(1)?, ts: r.get(2)?, text: r.get(3)? })).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![domain, channel, id, title, limit as i64], |r| Ok(OwnMessage { chat: r.get(0)?, chat_id: r.get(1)?, ts: r.get(2)?, text: r.get(3)?, chat_type: r.get(4)? })).map_err(|e| e.to_string())?;
         Ok(rows.flatten().collect())
     })
 }
@@ -702,8 +727,8 @@ pub fn wechat_chat_samples(root: &Path, chat_names: &[String], per_chat: usize) 
     })
 }
 
-/// Collected WeChat chats `(title, chat id, last time)` from the local search index, newest first; the fallback when neither
-/// the local snapshot nor a collector plugin lists chats. Chats sharing a title stay separate, so each can be judged by id.
+/// Collected WeChat chats `(title, chat id, last time)` from the local search index, newest first; the fallback when no
+/// collector plugin lists chats. Chats sharing a title stay separate, so each can be judged by id.
 pub fn indexed_wechat_chats(root: &Path, limit: usize) -> Result<Vec<(String, String, Option<String>)>> {
     with_db(root, |conn| {
         sync_index_on(root, conn, false)?;
@@ -720,7 +745,7 @@ pub fn indexed_wechat_chats(root: &Path, limit: usize) -> Result<Vec<(String, St
 pub fn search_api(
     root: &Path, domain: &str, query: &str, channel: Option<&str>, since: Option<&str>, limit: usize,
 ) -> Result<Http> {
-    if query.trim().is_empty() { return Ok(crate::api::error(400, "query 不能为空")); }
+    if query.trim().is_empty() { return Ok(crate::http::error(400, "query 不能为空")); }
     let hits = query_history(root, &HistoryQuery {
         domain: domain.into(), query: query.into(),
         channel: channel.map(str::to_string), since: since.map(str::to_string), limit,
@@ -792,7 +817,7 @@ mod tests {
         ]).unwrap();
         util::append_jsonl(&r.join("inbox/work/feishu/2026-12-08.jsonl"), &[json!({"id": "om_o1", "direction": "out", "create_time": "2026-12-08 10:00", "content": "网关扩容已排期"})]).unwrap();
         // A database created by the previous schema (no direction column), already marked as fully indexed.
-        let old = SCHEMA.replace(", direction TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '', own_text TEXT NOT NULL DEFAULT ''", "");
+        let old = SCHEMA.replace(", direction TEXT NOT NULL DEFAULT '', chat_id TEXT NOT NULL DEFAULT '', own_text TEXT NOT NULL DEFAULT '', chat_type TEXT NOT NULL DEFAULT ''", "");
         {
             fs::create_dir_all(r.join("state")).unwrap();
             let conn = Connection::open(r.join("state/search.db")).unwrap();

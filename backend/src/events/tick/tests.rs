@@ -8,7 +8,7 @@ type DuringSync = Box<dyn Fn(&Path)>;
 /// A root with workspaces `work` / `side`, a clock, a scripted `zeno-sync` and a recording AI dispatch.
 struct Fx {
     root: tempfile::TempDir, cfg: Value, now: Cell<i64>,
-    sync_reply: RefCell<BTreeMap<String, Value>>, on_sync: RefCell<Option<DuringSync>>, synced: RefCell<Vec<String>>,
+    sync_reply: RefCell<BTreeMap<String, Value>>, on_sync: RefCell<Option<DuringSync>>, synced: RefCell<Vec<String>>, runs: RefCell<Vec<String>>,
     send_ok: Cell<bool>, sent: RefCell<Vec<(String, String, Value)>>,
 }
 
@@ -17,11 +17,10 @@ impl Fx {
     fn new(sources: Value) -> Self {
         let root = crate::testkit::root_with_domains(json!([{"id": "work", "is_default": true}, {"id": "side"}]));
         util::write_json(&root.path().join("config/sources.json"), &sources).unwrap();
-        // Any time of day is active; the vault never looks at this computer's WeChat.
-        util::write_json(&root.path().join("config/wxvault3.json"), &json!({"wechat_base_dir": root.path().join("wx"), "data_dir": root.path().join("vault")})).unwrap();
         Self {
+            // Any time of day is active.
             cfg: json!({"triage_prescreen": {"active_hours": [0, 23]}}), now: Cell::new(Local::now().timestamp() - T0_AGO), root,
-            sync_reply: Default::default(), on_sync: RefCell::new(None), synced: Default::default(), send_ok: Cell::new(true), sent: Default::default(),
+            sync_reply: Default::default(), on_sync: RefCell::new(None), synced: Default::default(), runs: Default::default(), send_ok: Cell::new(true), sent: Default::default(),
         }
     }
     fn plain() -> Self { Self::new(json!({"version": 2, "connections": []})) }
@@ -37,9 +36,17 @@ impl Fx {
     }
     fn tick_with(&self, options: &Options) -> Value {
         let mut sync = |only: &str| {
-            self.synced.borrow_mut().push(only.into());
+            self.runs.borrow_mut().push(only.into());
+            let mut doc = json!({"ok": true, "sources": {}});
+            for id in only.split(',') {
+                let Some(reply) = self.sync_reply.borrow().get(id).cloned() else { continue };
+                // One that fails as a process takes the others of the same run down.
+                if reply["ok"] == false { doc = reply; break; }
+                crate::sync::merge_obj(&mut doc["sources"], reply["sources"].clone());
+            }
+            if doc["ok"] == true || !only.contains(',') { self.synced.borrow_mut().extend(only.split(',').map(String::from)); }
             if let Some(f) = &*self.on_sync.borrow() { f(self.r()); }
-            self.sync_reply.borrow().get(only).cloned().unwrap_or_else(|| json!({"ok": true, "sources": {}}))
+            doc
         };
         let mut send = |d: &str, src: &str, v: &Value, _: Option<&str>| { self.sent.borrow_mut().push((d.into(), src.into(), v.clone())); self.send_ok.get() };
         tick(self.r(), &self.cfg, options, &mut Io { sync: &mut sync, send: &mut send, clock: &|| self.now.get() }).unwrap()
@@ -231,6 +238,7 @@ fn each_source_has_its_own_cadence_and_backoff() {
     partial["sources"][source("wc")] = json!({"status": "partial", "errors": ["x"]});
     fx.sync_reply.borrow_mut().extend([("mb".to_string(), auth), ("wc".to_string(), partial), ("fs".to_string(), json!({"ok": false, "error": "timeout"}))]);
     assert_eq!(fx.syncs(false), ["wechat", "fs", "mb", "wc"]);
+    assert_eq!(fx.runs.take(), ["wechat", "fs,mb,wc", "fs", "mb", "wc"], "side by side, then alone because that failed");
     let rec = |k: &str| fx.state()["tick_sync"][k].clone();
     assert_eq!((&rec("mb")["next_at"], &rec("fs")["next_at"], &rec("wc")["failures"]), (&json!(fx.now.get() + 1800), &json!(fx.now.get() + 240), &json!(0)));
     assert!(fx.after(30).syncs(false).is_empty());
@@ -242,8 +250,26 @@ fn each_source_has_its_own_cadence_and_backoff() {
     assert_eq!(fx.after(180).syncs(false), ["wechat", "fs", "wc"]);
     assert_eq!(rec("fs")["next_at"], fx.now.get() + 480);
     fx.sync_reply.borrow_mut().clear();
+    fx.runs.take();
     assert_eq!(fx.after(1560).syncs(false), ["wechat", "fs", "mb", "wc"]);
+    assert_eq!(fx.runs.take(), ["wechat", "fs,mb,wc"]);
     assert_eq!((&rec("mb")["failures"], &rec("fs")["failures"], &fx.state()["sync_dirty"]), (&json!(0), &json!(0), &json!({})));
+}
+
+#[test]
+fn chat_row_connections_are_synced_and_their_mentions_are_fast() {
+    let conn = |id: &str, primary: bool| json!({"id": id, "kind": "slack", "workspace": "work", "enabled": true, "primary": primary, "config": {}});
+    let fx = Fx::new(json!({"version": 2, "connections": [conn("sl", true), conn("sl-2", false)]}));
+    assert_eq!(fx.syncs(false), ["sl", "sl-2"]);
+    assert!(fx.after(60).syncs(false).is_empty());
+    assert_eq!(fx.after(60).syncs(false), ["sl", "sl-2"]);
+    let row = |id: &str, tag: &str, dir: &str| json!({"id": id, "source_tag": tag, "at_me": tag == "at_me", "direction": dir, "sender_type": "user", "chat_id": id, "create_time": fx.at(0), "content": "could you look?"});
+    util::append_jsonl(&fx.r().join(format!("inbox/work/slack/{}.jsonl", date())), &[row("slack:a", "at_me", "in"), row("slack:p", "p2p", "in"), row("slack:mine", "p2p", "out"), row("slack:w", "watch", "in")]).unwrap();
+    let reg = Todos::new(fx.r()).registry().unwrap();
+    let found = scan(fx.r(), &reg, &sources::load(fx.r(), &reg).unwrap().1, &Default::default(), fx.now.get());
+    let held: Vec<_> = found.held["work"].iter().map(|h| (h.id.as_str(), h.signal.as_str(), h.fast, h.chat_key.as_str(), h.at == fx.now.get())).collect();
+    assert_eq!(held, [("slack:a", "slack_at_me", true, "slack|slack:a", true), ("slack:p", "slack_p2p", true, "slack|slack:p", true),
+        ("slack:mine", "slack_p2p", false, "slack|slack:mine", true), ("slack:w", "slack_delta", false, "slack|slack:w", true)]);
 }
 
 #[test]
@@ -273,53 +299,46 @@ fn a_dirty_mark_set_during_the_sync_is_kept_and_busy_is_no_attempt() {
 }
 
 #[test]
-fn watched_wechat_is_polled_rarely_until_a_poll_proves_the_watchers_deaf() {
-    let vault = |n: i64, backlog: bool| json!({"ok": true, "sources": {"wechat": {"status": "ok", "vault_new_count": n, "vault_backlog": backlog}}});
-    let fx = Fx::new(json!({"version": 2, "connections": [], "wechat": {"enabled": true, "wxvault3": {"enabled": true}}}));
-    let files = |fx: &Fx| fx.set_state(|st| st["wechat_watch_files"] = json!(["/x/msg_0.db"]));
-    fx.sync_reply.borrow_mut().insert("wechat".into(), vault(0, false));
-    assert_eq!(fx.syncs(true), ["wechat"]);
-    assert_eq!(fx.state()["wechat_watch_files"], json!([]), "no account found");
-    assert_eq!(fx.after(60).syncs(true), ["wechat"], "nothing to watch: polled every minute");
-    files(&fx);
-    assert!(fx.after(240).syncs(true).is_empty());
-    fx.sync_reply.borrow_mut().insert("wechat".into(), vault(2, false));
-    assert_eq!(fx.after(60).syncs(true), ["wechat"]);
-    assert_eq!(fx.state()["wechat_watch_deaf"], true);
-    files(&fx);
-    assert_eq!(fx.after(60).syncs(true), ["wechat"]);
-    // A reported change clears it; finding messages is then expected. A backlog is fetched right away.
-    mark_wechat_changed(fx.r()).unwrap();
-    files(&fx);
-    fx.sync_reply.borrow_mut().insert("wechat".into(), vault(200, true));
-    assert_eq!(fx.after(1).syncs(true), ["wechat"]);
-    files(&fx);
-    assert!(fx.state()["wechat_dirty"] == true && fx.state().get("wechat_watch_deaf").is_none());
-    fx.sync_reply.borrow_mut().insert("wechat".into(), vault(5, false));
-    assert_eq!(fx.after(30).syncs(true), ["wechat"]);
-    files(&fx);
-    assert!(fx.state().get("wechat_dirty").is_none() && fx.state().get("wechat_watch_deaf").is_none());
-    assert!(fx.after(240).syncs(true).is_empty() && fx.syncs(false) == ["wechat"]);
-
+fn wechat_pace_follows_its_source() {
     let plugin = Fx::new(json!({"version": 2, "connections": [], "wechat": {"enabled": true, "plugin": {"enabled": true}}}));
     assert_eq!((plugin.syncs(true), plugin.after(60).syncs(true), plugin.after(60).syncs(true)), (vec!["wechat".into()], vec![], vec!["wechat".into()]));
+    // Only the queue folder, which the supervisor watches; unwatched it is polled every minute.
     let queue = Fx::new(json!({"version": 2, "connections": [], "wechat": {"enabled": true}}));
     assert_eq!((queue.syncs(true), queue.after(240).syncs(true), queue.after(60).syncs(true)), (vec!["wechat".into()], vec![], vec!["wechat".into()]));
+    assert_eq!(queue.after(60).syncs(false), ["wechat"]);
 }
 
-#[cfg(feature = "wechat-vault")]
 #[test]
-fn watch_files_are_the_databases_of_the_account_in_use() {
-    let fx = Fx::new(json!({"version": 2, "connections": [], "wechat": {"enabled": true, "wxvault3": {"enabled": true}}}));
-    let base = fx.r().join("wx");
-    for (acc, files) in [("a".repeat(32), vec!["msg_0.db", "msg_0.db-wal", "msg_10.db", "msg_2.db", "msg_0.db-shm", "fts.db"]), ("b".repeat(32), vec!["msg_0.db"])] {
-        for f in files { util::atomic_write(&base.join(&acc).join("Message").join(f), b"x").unwrap(); }
-        util::atomic_write(&base.join(&acc).join("Contact/wccontact_new2.db"), b"x").unwrap();
-    }
-    util::write_json(&fx.r().join("vault/snapshot_meta.json"), &json!({"account_hash": "a".repeat(32)})).unwrap();
-    fx.syncs(false);
-    let want: Vec<_> = ["msg_0.db", "msg_0.db-wal", "msg_2.db", "msg_10.db"].iter().map(|f| base.join("a".repeat(32)).join("Message").join(f)).collect();
-    assert_eq!(fx.state()["wechat_watch_files"], json!(want));
+fn a_plugin_that_names_files_is_polled_rarely() {
+    let reply = |n: i64, backlog: bool| json!({"ok": true, "sources": {"wechat": {"status": "ok", "plugin_new_count": n, "plugin_backlog": backlog}}});
+    let fx = Fx::new(json!({"version": 2, "connections": [], "wechat": {"enabled": true, "plugin": {"enabled": true}}}));
+    let set = |n: i64, backlog: bool| { fx.sync_reply.borrow_mut().insert("wechat".into(), reply(n, backlog)); };
+    let watch = |files: Value| util::write_json(&fx.r().join(crate::sync::plugin::WATCH_FILE), &json!({"files": files})).unwrap();
+    let ran = || vec!["wechat".to_string()];
+    // Nothing to watch: every 120 s, a backlog and new messages change nothing.
+    set(5, true);
+    assert_eq!((fx.syncs(true), fx.after(60).syncs(true), fx.after(60).syncs(true)), (ran(), vec![], ran()));
+    assert!(fx.state().get("wechat_dirty").is_none() && fx.state().get("wechat_watch_deaf").is_none());
+    // The files a sync reports are watched from then on.
+    watch(json!(["/x/a.db"]));
+    set(0, false);
+    assert_eq!(fx.after(120).syncs(true), ran());
+    assert_eq!(fx.state()["wechat_watch_files"], json!(["/x/a.db"]));
+    assert_eq!((fx.after(240).syncs(true), fx.after(60).syncs(true)), (vec![], ran()));
+    assert_eq!(fx.after(120).syncs(false), ran(), "the supervisor does not watch");
+    // A plain poll that finds messages: the watchers are deaf until one reports a change.
+    set(2, false);
+    assert_eq!(fx.after(300).syncs(true), ran());
+    assert_eq!(fx.state()["wechat_watch_deaf"], true);
+    assert_eq!((fx.after(60).syncs(true), fx.after(60).syncs(true)), (vec![], ran()));
+    mark_wechat_changed(fx.r()).unwrap();
+    set(200, true);
+    assert_eq!(fx.after(1).syncs(true), ran());
+    assert!(fx.state()["wechat_dirty"] == true && fx.state().get("wechat_watch_deaf").is_none());
+    set(5, false);
+    assert_eq!(fx.after(30).syncs(true), ran(), "a backlog is fetched right away");
+    assert!(fx.state().get("wechat_dirty").is_none() && fx.state().get("wechat_watch_deaf").is_none());
+    assert!(fx.after(240).syncs(true).is_empty());
 }
 
 #[test]

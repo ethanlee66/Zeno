@@ -103,10 +103,6 @@ pub fn chat_secret_paths(root: &Path) -> Vec<String> {
     let mut out: Vec<String> = CHAT_SECRET_PATHS.iter().map(|p| (*p).into()).collect();
     let mut push = |p: String| { let p = p.trim().to_string(); if !p.is_empty() && !out.contains(&p) { out.push(p); } };
     for extra in crate::events::array(&runtime::config(root)["chat_secret_paths"]) { push(s(extra)); }
-    #[cfg(feature = "wechat-vault")]
-    if let Ok(vcfg) = crate::vault::config::Config::load(root, None) {
-        if !vcfg.key_file.as_os_str().is_empty() { push(vcfg.key_file.to_string_lossy().into_owned()); }
-    }
     out
 }
 

@@ -11,7 +11,7 @@
 //! cannot be sent (then it leaves the queue: a dispatch is never retried by itself).
 use super::Scope;
 use crate::{
-    api::Http,
+    http::Http,
     brain::providers,
     dispatch,
     i18n::Locale,
@@ -214,7 +214,7 @@ pub fn enqueue(root: &Path, scope: &Scope, body: &Value) -> Result< std::result:
     let mut text = providers::redact_secrets(s(&body["message"]).trim());
     if text.is_empty() {
         if !has_inputs {
-            return Ok(Err(crate::api::error(400, "消息内容不能为空")));
+            return Ok(Err(crate::http::error(400, "消息内容不能为空")));
         }
         text = match crate::runtime::locale(root) {
             Locale::En => "Please inspect the attached files or screenshots and continue.".into(),
@@ -396,7 +396,7 @@ pub fn remove_api(root: &Path, body: &Value) -> Result<Http> {
     };
     let id = s(&body["id"]).trim().to_string();
     if !valid_item_id(&id) {
-        return Ok(crate::api::error(400, "排队消息 id 格式无效"));
+        return Ok(crate::http::error(400, "排队消息 id 格式无效"));
     }
     let (removed, view) = take(root, &scope, &id)?;
     let Some(item) = removed else {

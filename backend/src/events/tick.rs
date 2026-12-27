@@ -2,11 +2,12 @@
 //! that are due, then calls the AI for a workspace only when its held messages are due, so most ticks cost almost
 //! nothing. Everything a tick knows is in `state/event_state.json`: held messages are simply not marked as seen.
 use super::{guards::{Dispatch, Guard, Held, deliver_catchup, idle_note, mark_seen, read_state, scan, send_batch, sent_note, set}, *};
-use crate::{brain, sources, todos::Todos, wechat_api};
+use crate::{brain, chat_rows, sources, todos::Todos, wechat_api};
 use indexmap::IndexMap;
 use std::collections::HashSet;
 
-/// Seconds between two syncs of a Feishu / mail / WeCom connection, and of WeChat through a collector plugin.
+/// Seconds between two syncs of a connection that delivers messages (Feishu, mail, WeCom, [`chat_rows::KINDS`]), and of
+/// WeChat through a collector plugin that names no files to watch.
 const SYNC_SECS: i64 = 120;
 /// WeChat without working file watchers / with them (then a poll only catches what a watcher missed).
 const WECHAT_POLL_SECS: i64 = 60;
@@ -191,15 +192,15 @@ fn record_sync(st: &mut Value, key: &str, end: SyncEnd, interval: i64, now: i64)
     set_in(st, "tick_sync", key, json!({"at": now, "failures": failures, "next_at": now + pause}));
 }
 
-/// Syncs what is due, WeChat first, then every connection on its own. Returns what ran. A busy `zeno-sync` was not an
+/// Syncs what is due, WeChat first, then the connections side by side. Returns what ran. A busy `zeno-sync` was not an
 /// attempt; the rest would only wait for the same lock, so it stays due for the next tick.
 fn sync_due(root: &Path, wechat: &Value, collectors: &[sources::Collector], watched: bool, io: &mut Io<'_>) -> Result<Vec<String>> {
     let mut ran = vec![];
     if wechat["enabled"] == true {
         let state = read_state(root)?;
-        let vault = wechat["wxvault3"]["enabled"] == true;
-        let watched = watched && state["wechat_watch_deaf"] != true && (!vault || !array(&state["wechat_watch_files"]).is_empty());
-        let interval = if crate::sync::plugin::enabled(wechat) { SYNC_SECS } else if watched { WECHAT_WATCHED_SECS } else { WECHAT_POLL_SECS };
+        let plugin = crate::sync::plugin::enabled(wechat);
+        let watched = watched && state["wechat_watch_deaf"] != true && (!plugin || !array(&state["wechat_watch_files"]).is_empty());
+        let interval = if watched { WECHAT_WATCHED_SECS } else if plugin { SYNC_SECS } else { WECHAT_POLL_SECS };
         let dirty = state["wechat_dirty"] == true;
         if sync_is_due(&state["tick_sync"]["wechat"], dirty, interval, (io.clock)()) {
             let doc = (io.sync)("wechat");
@@ -211,9 +212,12 @@ fn sync_due(root: &Path, wechat: &Value, collectors: &[sources::Collector], watc
                 st["wechat_watch_files"] = json!(files);
                 if end != SyncEnd::Ok { return; }
                 let changed_meanwhile = st["wechat_dirty_seq"] != state["wechat_dirty_seq"];
-                if info["vault_backlog"] == true { st["wechat_dirty"] = json!(true); } else if !changed_meanwhile { remove(st, "wechat_dirty"); }
-                // A plain poll found vault messages no watcher reported: poll often until a watcher proves it works.
-                if watched && vault && !dirty && !changed_meanwhile && integer(&info["vault_new_count"], 0) > 0 { st["wechat_watch_deaf"] = json!(true); }
+                // A plugin that names no files keeps its even pace.
+                let backlog = info["plugin_backlog"] == true && !files.is_empty();
+                if backlog { st["wechat_dirty"] = json!(true); } else if !changed_meanwhile { remove(st, "wechat_dirty"); }
+                // A plain poll found messages no watcher reported: poll often until a watcher proves it works.
+                let found = integer(&info["plugin_new_count"], 0);
+                if watched && plugin && !dirty && !changed_meanwhile && found > 0 { st["wechat_watch_deaf"] = json!(true); }
             })?;
         }
     }
@@ -224,17 +228,22 @@ fn sync_due(root: &Path, wechat: &Value, collectors: &[sources::Collector], watc
     }
 
     let mut connections: IndexMap<&str, Vec<&str>> = IndexMap::new();
-    for c in collectors.iter().filter(|c| c.enabled() && matches!(c.kind.as_str(), "feishu" | "mail" | "wecom")) {
+    for c in collectors.iter().filter(|c| c.enabled() && (matches!(c.kind.as_str(), "feishu" | "mail" | "wecom") || chat_rows::of_kind(&c.kind).is_some())) {
         connections.entry(&c.connection).or_default().push(&c.source_key);
     }
-    for (id, source_keys) in &connections {
-        let (state, started) = (read_state(root)?, (io.clock)());
-        let mark = &state["sync_dirty"][*id];
-        if !sync_is_due(&state["tick_sync"][*id], !mark.is_null(), SYNC_SECS, started) { continue; }
-        let doc = (io.sync)(id);
+    let (state, started) = (read_state(root)?, (io.clock)());
+    let due: Vec<_> = connections.iter().filter(|(id, _)| sync_is_due(&state["tick_sync"][**id], !state["sync_dirty"][**id].is_null(), SYNC_SECS, started)).collect();
+    // Side by side: triage waits for the slowest connection, not for all of them in turn.
+    let together = if due.len() > 1 { (io.sync)(&due.iter().map(|(id, _)| **id).collect::<Vec<_>>().join(",")) } else { Value::Null };
+    if together["busy"] == true { return Ok(ran); }
+    for (id, source_keys) in due {
+        // When the whole run failed (say one connection hung until the time was up), each shows on its own how it is.
+        let alone = if together["ok"] == true { None } else { Some((io.sync)(id)) };
+        let doc = alone.as_ref().unwrap_or(&together);
         if doc["busy"] == true { return Ok(ran); }
         ran.push(id.to_string());
-        let (end, now) = (sync_end(&doc, source_keys), (io.clock)());
+        let mark = &state["sync_dirty"][*id];
+        let (end, now) = (sync_end(doc, source_keys), (io.clock)());
         update_state(root, |st| {
             record_sync(st, id, end, SYNC_SECS, now);
             if let Some(o) = st["tick_sync"].as_object_mut() { o.retain(|k, _| k == "wechat" || connections.contains_key(k.as_str())); }

@@ -178,8 +178,8 @@ pub struct AcpTurnResult {
 pub enum AcpError {
     /// Nothing ran yet: the caller falls back to `stream-json`.
     Unavailable(String),
-    /// The turn started and failed.
-    Turn(String),
+    /// The turn started and failed (carries the established `session_id` so retries can resume).
+    Turn { message: String, session_id: String },
 }
 
 fn lease(root: &Path, binary: &Path, profile: Profile) -> Result<Lease<WarmSessions>, String> {
@@ -420,9 +420,9 @@ pub fn execute_turn(
             res.resolved_model = resolved_model;
             Ok(res)
         }
-        Err(e) => {
+        Err(message) => {
             client.retire();
-            Err(AcpError::Turn(e))
+            Err(AcpError::Turn { message, session_id: sid })
         }
     }
 }
@@ -450,7 +450,7 @@ fn run_turn(
 ) -> Result<AcpTurnResult, String> {
     let mut raw_log = req.raw_log_path.as_ref().and_then(|p| {
         if let Some(parent) = p.parent() { let _ = fs::create_dir_all(parent); }
-        OpenOptions::new().create(true).write(true).truncate(true).open(p).ok()
+        OpenOptions::new().create(true).append(true).open(p).ok()
     });
     let mut full_text = String::new();
     let mut last_msg_id: Option<String> = None;

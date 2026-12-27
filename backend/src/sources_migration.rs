@@ -165,7 +165,7 @@ mod tests {
                 "side": {"cnb": {"repos": ["a/b"]}, "github": {"enabled": true, "repos": ["c/d"], "keychain_service": "custom-svc"}},
                 "personal": {"github": {"enabled": false}}
             },
-            "wechat": {"enabled": true, "wxvault3": {"enabled": false, "config_file": "config/wxvault3.json"}}
+            "wechat": {"enabled": true, "queue_dir": "inbox/wechat/queue"}
         })
     }
 
@@ -264,7 +264,7 @@ mod tests {
         for (doc, needle) in [
             (json!({"domains": {"nope": {}}}), "unknown domain 'nope'"),
             (json!({"domains": {"work": {}, "job": {}}}), "both name domain 'work'"),
-            (json!({"domains": {"work": {"slack": {}}}}), "unknown collector type"),
+            (json!({"domains": {"work": {"carrier-pigeon": {}}}}), "unknown collector type"),
             (json!({"domains": {"work": {"github": true}}}), "must be an object"),
             (json!({"domains": []}), "`domains` must be an object"),
         ] {

@@ -18,6 +18,8 @@ config/personas.json
 config/repos.json
 # Former repository list (now repos.json); old copies still hold personal paths.
 config/projects.yaml
+config/wechat_policy.json
+# Former name of the file above; old copies still hold the owner's chat names.
 config/wxvault3.json
 config/runtime.json
 config/domain_guard.json
@@ -53,7 +55,7 @@ CLAUDE.local.md
 *.sqlite
 *.sqlite3
 *.db
-# Synthetic test fixtures (encrypted/plain sample databases) are versioned on purpose
+# Synthetic test fixtures are versioned on purpose
 !backend/tests/fixtures/**/*.db
 .DS_Store
 __pycache__/

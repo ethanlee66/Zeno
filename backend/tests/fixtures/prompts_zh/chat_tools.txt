@@ -42,7 +42,7 @@
   },
   {
     "name": "get_message_context",
-    "description": "按消息 ID（wx3:... / wx4:... / om_... / mail:...）读取前后对话窗口（邮件为同一会话线程）",
+    "description": "按消息 ID（wx3:... / wx4:... / om_... / mail:... / slack:...）读取前后对话窗口（邮件为同一会话线程）",
     "parameters": {
       "type": "object",
       "properties": {
@@ -76,6 +76,7 @@
             "all",
             "wechat",
             "feishu",
+            "slack",
             "todo",
             "main_chat",
             "chat",
@@ -343,7 +344,7 @@
   },
   {
     "name": "configure_source",
-    "description": "为指定域配置或更新数据源采集器（feishu / wecom / github / cnb / gitlab / dingtalk / mail，或全局 wechat）。严禁传入任何明文密码或 Token：系统会自动尝试导入本机 gh / Git 凭据，若仍需密码或扫码授权，主人在你回复下方的安全卡片中直接填写即可。",
+    "description": "为指定域配置或更新数据源采集器（feishu / wecom / github / cnb / gitlab / dingtalk / mail / slack，或全局 wechat）。严禁传入任何明文密码或 Token：系统会自动尝试导入本机 gh / Git 凭据，若仍需密码或扫码授权，主人在你回复下方的安全卡片中直接填写即可。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -361,9 +362,10 @@
             "gitlab",
             "dingtalk",
             "mail",
+            "slack",
             "wechat"
           ],
-          "description": "信源类型：feishu / wecom / github / cnb / gitlab / dingtalk / mail / wechat"
+          "description": "信源类型：feishu / wecom / github / cnb / gitlab / dingtalk / mail / slack / wechat"
         },
         "connection_id": {
           "type": "string",
@@ -375,7 +377,7 @@
         },
         "new_connection": {
           "type": "boolean",
-          "description": "为 true 时在该工作区再添加一个同类型连接，而不是修改主连接（仅 github / gitlab / cnb / dingtalk；邮箱请在 accounts 中加账号）"
+          "description": "为 true 时在该工作区再添加一个同类型连接，而不是修改主连接（仅 github / gitlab / cnb / dingtalk / slack；邮箱请在 accounts 中加账号）"
         },
         "enabled": {
           "type": "boolean",
@@ -414,9 +416,10 @@
             "cnb",
             "gitlab",
             "dingtalk",
-            "mail"
+            "mail",
+            "slack"
           ],
-          "description": "要测试的信源类型：feishu / wecom / github / cnb / gitlab / dingtalk / mail（传 connection_id 时可省略）"
+          "description": "要测试的信源类型：feishu / wecom / github / cnb / gitlab / dingtalk / mail / slack（传 connection_id 时可省略）"
         },
         "connection_id": {
           "type": "string",

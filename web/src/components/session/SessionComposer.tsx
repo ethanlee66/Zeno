@@ -11,6 +11,7 @@ import { invalidateRunnerModelsCache, RunnerModelPicker } from "../RunnerModelPi
 import { TodoAttachmentStrip } from "../todo-workbench/TodoAttachmentStrip";
 import { MAX_TODO_ATTACHMENTS } from "../todo-workbench/useTodoAttachments";
 import { Popover, PopoverContent, PopoverTrigger, Switch, Tooltip } from "../ui";
+import { SessionDictation } from "../voice/VoiceControls";
 import { nextInputView } from "./nextInput";
 import { SessionNextInput } from "./SessionNextInput";
 import { SessionQueueStrip } from "./SessionQueueStrip";
@@ -27,9 +28,7 @@ export interface SessionComposerProps {
 }
 
 export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerProps>(function SessionComposer(
-  {
-    domain, controller, extraLeftActions, placeholder: ownPlaceholder,
-  },
+  { domain, controller, extraLeftActions, placeholder: ownPlaceholder, onToast },
   ref,
 ) {
   const tw = useT().todos.workbench;
@@ -37,6 +36,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
   const [wsOpen, setWsOpen] = useState(false);
 
   const {
+    entityKey,
     workspaceFixed,
     inputRef,
     activeProposal,
@@ -176,6 +176,10 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
           sendTooltip={att.uploading ? tw.attachUploading : tw.send}
           inputRef={inputRef}
           onEscape={() => inputRef.current?.blur()}
+          rightExtra={
+            // Per session: a recording never ends up in another box.
+            <SessionDictation key={entityKey} setText={setText} onFocusInput={() => inputRef.current?.focus()} onToast={onToast} />
+          }
           rightActions={
             effectiveRunning && activeProposal ? (
               <>

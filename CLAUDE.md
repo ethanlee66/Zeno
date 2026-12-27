@@ -16,20 +16,21 @@ For working **on Zeno's codebase** (runtime agent manuals live in `templates/roo
 
 | Rule | Automated Gate |
 |---|---|
-| Prompt `zh-CN`/`en` file & `{placeholder}` sync, backend legacy prefix isolation (`backend/src/legacy.rs` only), backend non-test file cap (1200 lines + ratchets), backend test temp-root isolation, web structured `ToastOptions` tone guard, desktop `i18n.ts` parity & sensitive `console.*` log guard | `node scripts/check-guardrails.mjs` |
+| Prompt `zh-CN`/`en` file & `{placeholder}` sync, backend legacy prefix isolation (`backend/src/legacy.rs` only), backend non-test file cap (1200 lines + ratchets), backend foundation modules using nothing above them + module-cycle ratchet, backend test temp-root isolation, web structured `ToastOptions` tone guard, desktop `i18n.ts` parity & sensitive `console.*` log guard | `node scripts/check-guardrails.mjs` |
 | Web UI design tokens, Radix controls, Tailwind v4 `ring-inset`, `slate-*`/`rounded-2xl`/`useEffect`/timer ratchets | `pnpm --dir web check:ui` |
 | No hardcoded CJK strings outside `web/src/i18n` | `node web/scripts/check-i18n.mjs --max 0` |
 | Rust lint & compiler warnings | `cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings` |
-| Personal-data denylist, leak scan & public-edition boundaries | `scripts/verify_export.sh` / `scripts/export_public.sh` |
+| Personal-data denylist, leak scan & removed-code guards | `scripts/verify_export.sh` / `scripts/export_public.sh` |
 
 ## Build & Test
 
 ```bash
 node scripts/check-guardrails.mjs
-cargo test --manifest-path backend/Cargo.toml                    # --all-features for private builds
+cargo test --manifest-path backend/Cargo.toml
 cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings
 pnpm --dir web check:ui && node web/scripts/check-i18n.mjs --max 0 && pnpm --dir web test && pnpm --dir web build
 pnpm --dir desktop test
+pnpm --dir mobile typecheck && pnpm --dir mobile test            # web/tests/shared: samples the web and phone tests both read
 pnpm --dir pi-worker install --frozen-lockfile && pnpm --dir pi-worker test
 ```
 

@@ -1,5 +1,13 @@
 //! The record behind the first message to a to-do: its text, details, source messages and last analysis.
-use super::*;
+use super::{
+    ActionProposal, CREATED_BY_TODO_ADE, CreateSessionProposalInput, create_session_proposal, records::non_empty_str,
+};
+use crate::{
+    artifacts, context::Context, events, i18n::Locale, prompts, task_session::InputRef, todos::Todos, untrusted,
+    util::{self, Result, s},
+};
+use serde_json::Value;
+use std::{collections::BTreeMap, path::Path};
 
 /// `[任务]` + `[背景材料]` of the first message to a to-do. Everything but the fixed task line is untrusted background.
 pub(super) fn todo_brief(loc: Locale, title: &str, details: &[String], msg_snippets: &[String], analysis: Option<(&str, &str)>) -> (String, Vec<String>) {

@@ -40,7 +40,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend
-      # Default features only: optional private-build features are not part of the public sources.
       - name: Clippy
         run: cargo clippy --locked --manifest-path backend/Cargo.toml --all-targets -- -D warnings
       - name: Test
@@ -106,6 +105,29 @@ jobs:
           cache: pnpm
           cache-dependency-path: desktop/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+  # The app itself is only built in the Release workflow; its logic runs in plain Node, so one system is enough.
+  mobile:
+    name: mobile
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: mobile/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      # Includes the samples shared with the console (web/tests/shared).
       - run: pnpm test
 
   # Run macOS backend + desktop on a single runner to avoid competing for scarce public macOS arm64 capacity.

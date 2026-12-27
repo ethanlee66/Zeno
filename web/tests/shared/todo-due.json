@@ -1,0 +1,179 @@
+{
+ "due": [
+  {
+   "name": "a day, days before",
+   "todo": {
+    "due": "2026-12-24T00:00:00+09:00",
+    "due_has_time": false
+   },
+   "now": "2026-12-20T12:00:00+09:00",
+   "state": "later"
+  },
+  {
+   "name": "a day, more than 24 hours before it ends",
+   "todo": {
+    "due": "2026-12-24T00:00:00+09:00",
+    "due_has_time": false
+   },
+   "now": "2026-12-23T23:59:59+09:00",
+   "state": "later"
+  },
+  {
+   "name": "a day, on its first minute",
+   "todo": {
+    "due": "2026-12-24T00:00:00+09:00",
+    "due_has_time": false
+   },
+   "now": "2026-12-24T00:00:00+09:00",
+   "state": "today"
+  },
+  {
+   "name": "a day, on its last minute",
+   "todo": {
+    "due": "2026-12-24T00:00:00+09:00",
+    "due_has_time": false
+   },
+   "now": "2026-12-24T23:59:00+09:00",
+   "state": "today"
+  },
+  {
+   "name": "a day, when it is over",
+   "todo": {
+    "due": "2026-12-24T00:00:00+09:00",
+    "due_has_time": false
+   },
+   "now": "2026-12-25T00:00:00+09:00",
+   "state": "overdue"
+  },
+  {
+   "name": "a time, over 24 hours before",
+   "todo": {
+    "due": "2026-12-24T18:00:00+09:00",
+    "due_has_time": true
+   },
+   "now": "2026-12-23T17:59:00+09:00",
+   "state": "later"
+  },
+  {
+   "name": "a time, within 24 hours but tomorrow",
+   "todo": {
+    "due": "2026-12-24T18:00:00+09:00",
+    "due_has_time": true
+   },
+   "now": "2026-12-23T18:00:00+09:00",
+   "state": "soon"
+  },
+  {
+   "name": "a time, earlier the same day",
+   "todo": {
+    "due": "2026-12-24T18:00:00+09:00",
+    "due_has_time": true
+   },
+   "now": "2026-12-24T00:00:00+09:00",
+   "state": "today"
+  },
+  {
+   "name": "a time, a minute before",
+   "todo": {
+    "due": "2026-12-24T18:00:00+09:00",
+    "due_has_time": true
+   },
+   "now": "2026-12-24T17:59:00+09:00",
+   "state": "today"
+  },
+  {
+   "name": "a time, when it is there",
+   "todo": {
+    "due": "2026-12-24T18:00:00+09:00",
+    "due_has_time": true
+   },
+   "now": "2026-12-24T18:00:00+09:00",
+   "state": "overdue"
+  },
+  {
+   "name": "overdue as the computer says, whatever the clock here",
+   "todo": {
+    "due": "2026-12-24T18:00:00+09:00",
+    "due_has_time": true,
+    "overdue": true
+   },
+   "now": "2026-12-24T17:00:00+09:00",
+   "state": "overdue"
+  },
+  {
+   "name": "the last day of the year",
+   "todo": {
+    "due": "2026-12-31T00:00:00+09:00",
+    "due_has_time": false
+   },
+   "now": "2026-12-31T23:59:59+09:00",
+   "state": "today"
+  },
+  {
+   "name": "no due date",
+   "todo": {
+    "due": null,
+    "due_has_time": false
+   },
+   "now": "2026-12-24T12:00:00+09:00",
+   "state": null
+  }
+ ],
+ "snoozed": [
+  {
+   "name": "until a time ahead",
+   "todo": {
+    "snooze": "2026-12-24T09:00:00+09:00",
+    "snoozed": true
+   },
+   "now": "2026-12-24T08:59:00+09:00",
+   "snoozed": true
+  },
+  {
+   "name": "the time is there, although the list still says so",
+   "todo": {
+    "snooze": "2026-12-24T09:00:00+09:00",
+    "snoozed": true
+   },
+   "now": "2026-12-24T09:00:00+09:00",
+   "snoozed": false
+  },
+  {
+   "name": "a time ahead the list does not know yet",
+   "todo": {
+    "snooze": "2026-12-24T09:00:00+09:00",
+    "snoozed": false
+   },
+   "now": "2026-12-24T08:00:00+09:00",
+   "snoozed": true
+  },
+  {
+   "name": "without a time the list decides",
+   "todo": {
+    "snooze": null,
+    "snoozed": true
+   },
+   "now": "2026-12-24T08:00:00+09:00",
+   "snoozed": true
+  },
+  {
+   "name": "not snoozed",
+   "todo": {
+    "snooze": null,
+    "snoozed": false
+   },
+   "now": "2026-12-24T08:00:00+09:00",
+   "snoozed": false
+  },
+  {
+   "name": "a finished to-do",
+   "todo": {
+    "snooze": "2026-12-24T09:00:00+09:00",
+    "snoozed": true,
+    "done": true
+   },
+   "now": "2026-12-24T08:00:00+09:00",
+   "snoozed": false
+  }
+ ]
+}

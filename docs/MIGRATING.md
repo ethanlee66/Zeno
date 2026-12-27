@@ -139,6 +139,21 @@ The repository part stops without writing when both files exist (only `repos.jso
 
 Rollback: restore the backups as `config/projects.yaml`, `config/sources.json` and `config/events.json`, delete `config/repos.json`, **and** go back to the old binaries.
 
+## WeChat privacy rules in `config/wechat_policy.json`
+
+The privacy rules (blacklist, @me-only chats, redaction, ignored chats) were in `config/wxvault3.json`, or in the file named by `wechat.wxvault3.config_file` in `config/sources.json`. They are now always in `config/wechat_policy.json`, and the `wechat.wxvault3` section is gone: a save that contains it is refused.
+
+`zeno-server` moves them when it starts, or `zeno-sync` when it runs first. The files are backed up in `state/backups/wechat-policy-<time>/`, only the rules are copied, and the old file is removed if it is in the `config/` folder; one elsewhere stays where it is. Until this is done, everything that applies the rules reports an error, so your blacklist is never replaced by the defaults. It stops without changing anything when the old file cannot be read or `config_file` names a file that does not exist: repair or restore the file, then restart Zeno. To preview or run it by hand:
+
+```bash
+zeno-runtime migrate-wechat-policy            # preview
+zeno-runtime migrate-wechat-policy --apply
+```
+
+Zeno itself no longer reads WeChat's own data. Messages come from a [collector plugin](configuration.md#collector-plugin-wechatplugin) or the queue folder; the `--backfill-*` options of `zeno-sync` are gone.
+
+Rollback: restore the backups `old-policy.json` (as `config/wxvault3.json` or your own path) and `sources.json` (as `config/sources.json`) **and** go back to the old binaries.
+
 ## Todo ids after `#tag` labels
 
 A todo without an explicit `id:` or a source id gets its id from a hash of its title. Since `#tag` labels arrived, tags are left out of that hash; before, tag-like text in a title (`#fff`, `讨论 #周会`) was part of it, so such a todo got a new id on upgrade and its task session, cards, task groups or drafts still named the old one.
@@ -288,6 +303,21 @@ zeno-runtime migrate-bindings --apply
 `feishu-events` 现在会自行识别配置变更，改动后无需再重启。
 
 回滚：把备份恢复为 `config/projects.yaml`、`config/sources.json`、`config/events.json`，删除 `config/repos.json`，**并且**换回旧版程序。
+
+## 微信隐私规则移到 `config/wechat_policy.json`
+
+隐私规则（黑名单、仅 @我、脱敏、忽略的会话）原来在 `config/wxvault3.json`，或 `config/sources.json` 中 `wechat.wxvault3.config_file` 指定的文件里。现在固定放在 `config/wechat_policy.json`，`wechat.wxvault3` 段不再存在，保存时带上它会被拒绝。
+
+`zeno-server` 启动时自动搬移；如果 `zeno-sync` 先运行，则由它来做。文件先备份到 `state/backups/wechat-policy-<时间>/`，只复制规则本身；旧文件在 `config/` 里就删除，在别处则保留原样。搬完之前，所有要用到规则的地方都会报错，因此黑名单不会被默认值代替。旧文件无法读取，或 `config_file` 指向的文件不存在时，不做任何修改就停下：请修复或放回该文件，再重启 Zeno。手动预览或执行：
+
+```bash
+zeno-runtime migrate-wechat-policy            # 预览
+zeno-runtime migrate-wechat-policy --apply
+```
+
+Zeno 本身不再读取微信的数据。消息来自[采集插件](zh-CN/configuration.md#采集插件wechatplugin)或队列目录；`zeno-sync` 的 `--backfill-*` 选项已移除。
+
+回退：把备份中的 `old-policy.json`（放回 `config/wxvault3.json` 或你自己的路径）和 `sources.json`（放回 `config/sources.json`）还原，**并**换回旧版程序。
 
 ## `#标签` 之后的待办 id
 

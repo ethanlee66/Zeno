@@ -5,6 +5,7 @@ import { useT } from "../../i18n";
 import { extractConfiguredSources, type ConfiguredSourceTarget } from "../../utils/sourceSetup";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { SourceIcon } from "../SourceIcon";
+import { ExtLink, SlackSetupSteps } from "../sources/AuthBannerBits";
 import { Badge, Button, Input } from "../ui";
 import { useSourceSetupCard } from "./useSourceSetupCard";
 
@@ -18,8 +19,9 @@ export function SourceSetupCard({
   onSynced?: () => void;
 }) {
   const t = useT().ask.sourceCard;
+  const tk = useT().settings.domains.auth;
   const {
-    loaded, missing, savedCfg, discovery, domInfo, kindLabel, enabled, isReady,
+    loaded, missing, savedCfg, setupUrl, discovery, domInfo, kindLabel, enabled, isReady,
     keychainService, mailAccounts, verifiedAccts, secretInputs, setSecretInput, busyAction,
     statusLine, authUrl, deviceFlow, runTest, saveSecretAndTest, importGh,
     importGit, startGithubDevice, startCliOauth, syncNow,
@@ -28,7 +30,7 @@ export function SourceSetupCard({
   if (!loaded || missing) return null;
 
   const needsTokenInput = enabled && !isReady && (
-    target.kind === "github" || target.kind === "gitlab" || target.kind === "cnb" || target.kind === "dingtalk"
+    target.kind === "github" || target.kind === "gitlab" || target.kind === "cnb" || target.kind === "dingtalk" || target.kind === "slack"
     || (target.kind === "wecom" && savedCfg?.stream_enabled === true)
   );
 
@@ -132,6 +134,12 @@ export function SourceSetupCard({
       {/* Direct Keychain secret input (single token/secret collectors) */}
       {needsTokenInput && keychainService && (
         <div className="space-y-1.5 border-t border-stone-100 pt-2.5">
+          {target.kind === "slack" && (
+            <>
+              <SlackSetupSteps />
+              {setupUrl && <div className="text-xs"><ExtLink href={setupUrl} label={tk.slackCreateApp} /></div>}
+            </>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Input
               size="sm"
@@ -139,7 +147,7 @@ export function SourceSetupCard({
               leftIcon={<KeyRound className="h-3.5 w-3.5" />}
               value={secretInputs.main ?? ""}
               onChange={(e) => setSecretInput("main", e.target.value)}
-              placeholder={t.secretPlaceholder(kindLabel)}
+              placeholder={target.kind === "slack" ? "User OAuth Token (xoxp-…)" : t.secretPlaceholder(kindLabel)}
               wrapperClassName="min-w-[200px] flex-1"
               className="font-mono"
             />

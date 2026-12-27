@@ -350,7 +350,7 @@ mod tests {
         // The snapshot still holds names and sizes only.
         assert!(!util::read_text(&out.join("latest.json")).unwrap().contains("JVBERi0x"));
 
-        util::write_json(&root.join("config/wxvault3.json"), &json!({"redaction_mode": "strict"})).unwrap();
+        util::write_json(&root.join("config/wechat_policy.json"), &json!({"redaction_mode": "strict"})).unwrap();
         let mut fake2 = Fake { folders: vec![Folder { raw: "INBOX".into(), name: "INBOX".into(), is_sent: false }], seen_cursors: vec![], fail: false,
             batches: [("INBOX".to_string(), vec![("1:3".to_string(), with_att("b", ""))])].into_iter().collect() };
         let res = sync_with(&out, &col(), &mut json!({}), &json!({}), &mut fake2, Some(root)).unwrap();

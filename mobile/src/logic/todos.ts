@@ -385,4 +385,4 @@ export function parseSource(body: Json): Source | null {
   };
 }
 export const sourceId = (t: Todo): string | null =>
-  t.sourceIds.find((id) => /^(wx[34]:|om_|mail:|wecom:|dingtalk:|dt:)/.test(id)) ?? null;
+  t.sourceIds.find((id) => /^(wx[34]:|om_|mail:|slack:|wecom:|dingtalk:|dt:)/.test(id)) ?? null;

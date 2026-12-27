@@ -1,0 +1,631 @@
+{
+ "read": [
+  {
+   "name": "one question at the end",
+   "text": "先看。\n\n```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n",
+   "body": "先看。",
+   "questions": [
+    {
+     "question": "选哪个",
+     "multi": false,
+     "options": [
+      {
+       "id": "A",
+       "label": "快",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "B",
+       "label": "稳",
+       "description": "慢些",
+       "selected": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "two questions in a row",
+   "text": "正文\n```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n\n```zeno-choice\n{\"question\": \"先做哪些\", \"multi\": true, \"options\": [{\"id\": \"1\", \"label\": \"修登录\", \"selected\": true}, {\"id\": \"2\", \"label\": \"写文案\"}, {\"id\": \"11\", \"label\": \"发版\"}]}\n```",
+   "body": "正文",
+   "questions": [
+    {
+     "question": "选哪个",
+     "multi": false,
+     "options": [
+      {
+       "id": "A",
+       "label": "快",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "B",
+       "label": "稳",
+       "description": "慢些",
+       "selected": false
+      }
+     ]
+    },
+    {
+     "question": "先做哪些",
+     "multi": true,
+     "options": [
+      {
+       "id": "1",
+       "label": "修登录",
+       "description": "",
+       "selected": true
+      },
+      {
+       "id": "2",
+       "label": "写文案",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "11",
+       "label": "发版",
+       "description": "",
+       "selected": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "text after the block",
+   "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n后文",
+   "body": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n后文",
+   "questions": []
+  },
+  {
+   "name": "text between two blocks",
+   "text": "一\n```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n二\n```zeno-choice\n{\"question\": \"先做哪些\", \"multi\": true, \"options\": [{\"id\": \"1\", \"label\": \"修登录\", \"selected\": true}, {\"id\": \"2\", \"label\": \"写文案\"}, {\"id\": \"11\", \"label\": \"发版\"}]}\n```",
+   "body": "一\n```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n二",
+   "questions": [
+    {
+     "question": "先做哪些",
+     "multi": true,
+     "options": [
+      {
+       "id": "1",
+       "label": "修登录",
+       "description": "",
+       "selected": true
+      },
+      {
+       "id": "2",
+       "label": "写文案",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "11",
+       "label": "发版",
+       "description": "",
+       "selected": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "an unreadable block before a good one",
+   "text": "```zeno-choice\n{\n```\n```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```",
+   "body": "```zeno-choice\n{\n```",
+   "questions": [
+    {
+     "question": "选哪个",
+     "multi": false,
+     "options": [
+      {
+       "id": "A",
+       "label": "快",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "B",
+       "label": "稳",
+       "description": "慢些",
+       "selected": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "broken JSON",
+   "text": "x\n```zeno-choice\n{\n```",
+   "body": "x\n```zeno-choice\n{\n```",
+   "questions": []
+  },
+  {
+   "name": "a block that is not closed",
+   "text": "x\n```zeno-choice\n{}",
+   "body": "x\n```zeno-choice\n{}",
+   "questions": []
+  },
+  {
+   "name": "no options",
+   "text": "x\n```zeno-choice\n{\"question\": \"q\", \"options\": []}\n```",
+   "body": "x\n```zeno-choice\n{\"question\": \"q\", \"options\": []}\n```",
+   "questions": []
+  },
+  {
+   "name": "an option without a label",
+   "text": "```zeno-choice\n{\"options\": [{\"id\": \"1\"}]}\n```",
+   "body": "```zeno-choice\n{\"options\": [{\"id\": \"1\"}]}\n```",
+   "questions": []
+  },
+  {
+   "name": "an id that is not text",
+   "text": "```zeno-choice\n{\"options\": [{\"id\": 1, \"label\": \"甲\"}]}\n```",
+   "body": "```zeno-choice\n{\"options\": [{\"id\": 1, \"label\": \"甲\"}]}\n```",
+   "questions": []
+  },
+  {
+   "name": "an option that is not an object",
+   "text": "```zeno-choice\n{\"options\": [{\"id\": \"1\", \"label\": \"甲\"}, \"乙\"]}\n```",
+   "body": "```zeno-choice\n{\"options\": [{\"id\": \"1\", \"label\": \"甲\"}, \"乙\"]}\n```",
+   "questions": []
+  },
+  {
+   "name": "the same id twice",
+   "text": "```zeno-choice\n{\"multi\": true, \"options\": [{\"id\": \"1\", \"label\": \"甲\"}, {\"id\": \"1 \", \"label\": \"乙\"}]}\n```",
+   "body": "```zeno-choice\n{\"multi\": true, \"options\": [{\"id\": \"1\", \"label\": \"甲\"}, {\"id\": \"1 \", \"label\": \"乙\"}]}\n```",
+   "questions": []
+  },
+  {
+   "name": "six options with one answer",
+   "text": "```zeno-choice\n{\"question\": \"q\", \"options\": [{\"id\": \"1\", \"label\": \"事 1\"}, {\"id\": \"2\", \"label\": \"事 2\"}, {\"id\": \"3\", \"label\": \"事 3\"}, {\"id\": \"4\", \"label\": \"事 4\"}, {\"id\": \"5\", \"label\": \"事 5\"}, {\"id\": \"6\", \"label\": \"事 6\"}]}\n```",
+   "body": "",
+   "questions": [
+    {
+     "question": "q",
+     "multi": false,
+     "options": [
+      {
+       "id": "1",
+       "label": "事 1",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "2",
+       "label": "事 2",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "3",
+       "label": "事 3",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "4",
+       "label": "事 4",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "5",
+       "label": "事 5",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "6",
+       "label": "事 6",
+       "description": "",
+       "selected": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "seven options with one answer",
+   "text": "```zeno-choice\n{\"question\": \"q\", \"options\": [{\"id\": \"1\", \"label\": \"事 1\"}, {\"id\": \"2\", \"label\": \"事 2\"}, {\"id\": \"3\", \"label\": \"事 3\"}, {\"id\": \"4\", \"label\": \"事 4\"}, {\"id\": \"5\", \"label\": \"事 5\"}, {\"id\": \"6\", \"label\": \"事 6\"}, {\"id\": \"7\", \"label\": \"事 7\"}]}\n```",
+   "body": "```zeno-choice\n{\"question\": \"q\", \"options\": [{\"id\": \"1\", \"label\": \"事 1\"}, {\"id\": \"2\", \"label\": \"事 2\"}, {\"id\": \"3\", \"label\": \"事 3\"}, {\"id\": \"4\", \"label\": \"事 4\"}, {\"id\": \"5\", \"label\": \"事 5\"}, {\"id\": \"6\", \"label\": \"事 6\"}, {\"id\": \"7\", \"label\": \"事 7\"}]}\n```",
+   "questions": []
+  },
+  {
+   "name": "seven options where several can be picked",
+   "text": "```zeno-choice\n{\"question\": \"q\", \"multi\": true, \"options\": [{\"id\": \"1\", \"label\": \"事 1\"}, {\"id\": \"2\", \"label\": \"事 2\"}, {\"id\": \"3\", \"label\": \"事 3\"}, {\"id\": \"4\", \"label\": \"事 4\"}, {\"id\": \"5\", \"label\": \"事 5\"}, {\"id\": \"6\", \"label\": \"事 6\"}, {\"id\": \"7\", \"label\": \"事 7\"}]}\n```",
+   "body": "",
+   "questions": [
+    {
+     "question": "q",
+     "multi": true,
+     "options": [
+      {
+       "id": "1",
+       "label": "事 1",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "2",
+       "label": "事 2",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "3",
+       "label": "事 3",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "4",
+       "label": "事 4",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "5",
+       "label": "事 5",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "6",
+       "label": "事 6",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "7",
+       "label": "事 7",
+       "description": "",
+       "selected": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "ticked from the start only counts where several can be picked",
+   "text": "```zeno-choice\n{\"question\": \"q\", \"options\": [{\"id\": \"1\", \"label\": \"甲\", \"selected\": true}]}\n```",
+   "body": "",
+   "questions": [
+    {
+     "question": "q",
+     "multi": false,
+     "options": [
+      {
+       "id": "1",
+       "label": "甲",
+       "description": "",
+       "selected": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "space and line breaks",
+   "text": "```zeno-choice\n{\"question\": \" 选\\n哪个 \", \"options\": [{\"id\": \" A \", \"label\": \"快\\n 一点\", \"description\": \" 说明 \"}]}\n```",
+   "body": "",
+   "questions": [
+    {
+     "question": "选 哪个",
+     "multi": false,
+     "options": [
+      {
+       "id": "A",
+       "label": "快 一点",
+       "description": "说明",
+       "selected": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "labels that bring their number along",
+   "text": "```zeno-choice\n{\"question\": \"q\", \"multi\": true, \"options\": [{\"id\": \"1\", \"label\": \"1. 修登录\"}, {\"id\": \"2\", \"label\": \"2、写文案\"}, {\"id\": \"3\", \"label\": \"3.5 折方案\"}, {\"id\": \"A\", \"label\": \"A: 开始\"}, {\"id\": \"B\", \"label\": \"B 方案\"}]}\n```",
+   "body": "",
+   "questions": [
+    {
+     "question": "q",
+     "multi": true,
+     "options": [
+      {
+       "id": "1",
+       "label": "修登录",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "2",
+       "label": "写文案",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "3",
+       "label": "3.5 折方案",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "A",
+       "label": "开始",
+       "description": "",
+       "selected": false
+      },
+      {
+       "id": "B",
+       "label": "B 方案",
+       "description": "",
+       "selected": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "streaming: the start of a fence",
+   "text": "先看。\n```zeno-ch",
+   "body": "先看。",
+   "questions": [],
+   "streaming": true
+  },
+  {
+   "name": "streaming: other code stays",
+   "text": "先看。\n```js",
+   "body": "先看。\n```js",
+   "questions": [],
+   "streaming": true
+  },
+  {
+   "name": "streaming: an open block",
+   "text": "先看。\n```zeno-choice\n{\"que",
+   "body": "先看。",
+   "questions": [],
+   "streaming": true
+  },
+  {
+   "name": "streaming: a finished block",
+   "text": "先看。\n```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```",
+   "body": "先看。",
+   "questions": [],
+   "streaming": true
+  },
+  {
+   "name": "streaming: the second of two blocks",
+   "text": "先看。\n```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n```zeno-choice\n{",
+   "body": "先看。",
+   "questions": [],
+   "streaming": true
+  },
+  {
+   "name": "streaming: a block in the middle stays in the text",
+   "text": "一\n```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n二\n```zeno-choice\n{",
+   "body": "一\n```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n二",
+   "questions": [],
+   "streaming": true
+  }
+ ],
+ "answers": [
+  {
+   "name": "one answer",
+   "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```",
+   "picked": [
+    [
+     "B"
+    ]
+   ],
+   "notes": [
+    ""
+   ],
+   "message": {
+    "zh-CN": "选 B：稳",
+    "en": "Choose B: 稳"
+   }
+  },
+  {
+   "name": "one answer with a note",
+   "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```",
+   "picked": [
+    [
+     "B"
+    ]
+   ],
+   "notes": [
+    " 今天做 "
+   ],
+   "message": {
+    "zh-CN": "选 B：稳\n补充：今天做",
+    "en": "Choose B: 稳\nAlso: 今天做"
+   }
+  },
+  {
+   "name": "own words only",
+   "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```",
+   "picked": [
+    []
+   ],
+   "notes": [
+    "都不要"
+   ],
+   "message": {
+    "zh-CN": "都不要",
+    "en": "都不要"
+   }
+  },
+  {
+   "name": "several, in the order of the list",
+   "text": "```zeno-choice\n{\"question\": \"先做哪些\", \"multi\": true, \"options\": [{\"id\": \"1\", \"label\": \"修登录\", \"selected\": true}, {\"id\": \"2\", \"label\": \"写文案\"}, {\"id\": \"11\", \"label\": \"发版\"}]}\n```",
+   "picked": [
+    [
+     "11",
+     "1"
+    ]
+   ],
+   "notes": [
+    ""
+   ],
+   "message": {
+    "zh-CN": "选 2 条：\n1. 修登录\n11. 发版",
+    "en": "Choose 2:\n1. 修登录\n11. 发版"
+   },
+   "readBack": [
+    [
+     "1",
+     "11"
+    ]
+   ]
+  },
+  {
+   "name": "three questions, the last without a title",
+   "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n\n```zeno-choice\n{\"question\": \"先做哪些\", \"multi\": true, \"options\": [{\"id\": \"1\", \"label\": \"修登录\", \"selected\": true}, {\"id\": \"2\", \"label\": \"写文案\"}, {\"id\": \"11\", \"label\": \"发版\"}]}\n```\n\n```zeno-choice\n{\"options\": [{\"id\": \"1\", \"label\": \"甲\"}, {\"id\": \"2\", \"label\": \"乙\"}]}\n```",
+   "picked": [
+    [
+     "A"
+    ],
+    [
+     "2"
+    ],
+    []
+   ],
+   "notes": [
+    "",
+    "先出方案",
+    "随便"
+   ],
+   "message": {
+    "zh-CN": "1）选哪个\n选 A：快\n\n2）先做哪些\n选 1 条：\n2. 写文案\n补充：先出方案\n\n3）请选择一个方案\n随便",
+    "en": "1) 选哪个\nChoose A: 快\n\n2) 先做哪些\nChoose 1:\n2. 写文案\nAlso: 先出方案\n\n3) Pick an option\n随便"
+   }
+  },
+  {
+   "name": "the same question twice",
+   "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n\n```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```",
+   "picked": [
+    [
+     "A"
+    ],
+    [
+     "B"
+    ]
+   ],
+   "notes": [
+    "",
+    ""
+   ],
+   "message": {
+    "zh-CN": "1）选哪个\n选 A：快\n\n2）选哪个\n选 B：稳",
+    "en": "1) 选哪个\nChoose A: 快\n\n2) 选哪个\nChoose B: 稳"
+   }
+  },
+  {
+   "name": "a note that repeats the next question",
+   "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```\n\n```zeno-choice\n{\"question\": \"先做哪些\", \"multi\": true, \"options\": [{\"id\": \"1\", \"label\": \"修登录\", \"selected\": true}, {\"id\": \"2\", \"label\": \"写文案\"}, {\"id\": \"11\", \"label\": \"发版\"}]}\n```",
+   "picked": [
+    [
+     "A"
+    ],
+    [
+     "2"
+    ]
+   ],
+   "notes": [
+    "和 先做哪些 一起定",
+    ""
+   ],
+   "message": {
+    "zh-CN": "1）选哪个\n选 A：快\n补充：和 先做哪些 一起定\n\n2）先做哪些\n选 1 条：\n2. 写文案",
+    "en": "1) 选哪个\nChoose A: 快\nAlso: 和 先做哪些 一起定\n\n2) 先做哪些\nChoose 1:\n2. 写文案"
+   }
+  }
+ ],
+ "latest": [
+  {
+   "name": "the last reply asks",
+   "messages": [
+    {
+     "role": "user",
+     "text": "好"
+    },
+    {
+     "role": "assistant",
+     "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```"
+    }
+   ],
+   "open": 1
+  },
+  {
+   "name": "a report and news leave it open",
+   "messages": [
+    {
+     "role": "assistant",
+     "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```"
+    },
+    {
+     "role": "report",
+     "text": "完成"
+    },
+    {
+     "role": "assistant",
+     "text": "有结果了"
+    }
+   ],
+   "open": 0
+  },
+  {
+   "name": "the newest question counts",
+   "messages": [
+    {
+     "role": "assistant",
+     "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```"
+    },
+    {
+     "role": "assistant",
+     "text": "```zeno-choice\n{\"question\": \"先做哪些\", \"multi\": true, \"options\": [{\"id\": \"1\", \"label\": \"修登录\", \"selected\": true}, {\"id\": \"2\", \"label\": \"写文案\"}, {\"id\": \"11\", \"label\": \"发版\"}]}\n```"
+    }
+   ],
+   "open": 1
+  },
+  {
+   "name": "the owner wrote since",
+   "messages": [
+    {
+     "role": "assistant",
+     "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```"
+    },
+    {
+     "role": "user",
+     "text": "选 A：快"
+    }
+   ],
+   "open": null
+  },
+  {
+   "name": "the reply is not complete",
+   "messages": [
+    {
+     "role": "assistant",
+     "text": "```zeno-choice\n{\"question\": \"选哪个\", \"options\": [{\"id\": \"A\", \"label\": \"快\"}, {\"id\": \"B\", \"label\": \"稳\", \"description\": \"慢些\"}]}\n```",
+     "running": true
+    }
+   ],
+   "open": null
+  },
+  {
+   "name": "nothing asked",
+   "messages": [
+    {
+     "role": "assistant",
+     "text": "你好"
+    }
+   ],
+   "open": null
+  }
+ ]
+}

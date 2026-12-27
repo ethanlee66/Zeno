@@ -39,7 +39,7 @@ pub struct SessionEvent {
     pub seq: u64,
     pub turn: u32,
     pub ts: String,
-    /// `turn_start` | `tool_start` | `tool_done` | `text` | `thinking` | `error` | `turn_end`
+    /// `turn_start` | `tool_start` | `tool_done` | `text` | `thinking` | `error` | `retry` | `turn_end`
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step_id: Option<String>,
@@ -116,6 +116,8 @@ struct RecorderInner {
     step_starts: HashMap<String, Instant>,
     started_with_args: HashMap<String, bool>,
     finished_steps: HashSet<String>,
+    tool_events: usize,
+    text_events: usize,
     text_buf: String,
     text_step_id: Option<String>,
     text_flushed_at: Instant,
@@ -131,6 +133,9 @@ impl RecorderInner {
         ev.turn = self.turn;
         if ev.ts.is_empty() {
             ev.ts = iso_now();
+        }
+        if ev.kind == "text" {
+            self.text_events += 1;
         }
         if let Err(e) = store::append_event(&self.root, &self.session_id, &mut ev) {
             ev.seq = self.next_seq;
@@ -246,6 +251,7 @@ impl RecorderInner {
         }
         self.step_starts.entry(step_id.clone()).or_insert_with(Instant::now);
         self.started_with_args.insert(step_id.clone(), has_args);
+        self.tool_events += 1;
         self.emit(SessionEvent {
             kind: "tool_start".into(),
             step_id: Some(step_id),
@@ -263,6 +269,7 @@ impl RecorderInner {
         self.flush_text();
         let duration_ms = self.step_starts.remove(&step_id).map(|t| t.elapsed().as_millis() as u64);
         let cleaned_summary = redact_multiline(&summary, MAX_SUMMARY_CHARS);
+        self.tool_events += 1;
         self.emit(SessionEvent {
             kind: "tool_done".into(),
             step_id: Some(step_id),
@@ -691,6 +698,8 @@ impl SessionEventRecorder {
                 step_starts: HashMap::new(),
                 started_with_args: HashMap::new(),
                 finished_steps: HashSet::new(),
+                tool_events: 0,
+                text_events: 0,
                 text_buf: String::new(),
                 text_step_id: None,
                 text_flushed_at: now,
@@ -738,6 +747,47 @@ impl SessionEventRecorder {
     pub fn emit_tool_done(&self, step_id: &str, name: &str, ok: bool, summary: &str, arguments: Value) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.record_tool_done(step_id.to_string(), name.to_string(), ok, summary.to_string(), sanitize_args(&arguments));
+    }
+
+    pub fn tool_event_count(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).tool_events
+    }
+
+    pub fn text_event_count(&self) -> usize {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.text_events + usize::from(!g.text_buf.trim().is_empty())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_retry(
+        &self,
+        attempt: u32,
+        max_retries: u32,
+        reason: &str,
+        resumed: bool,
+        delay_ms: u64,
+        summary: &str,
+        detail: &str,
+    ) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.flush_thinking();
+        g.flush_text();
+        let cleaned_summary = redact_multiline(summary, MAX_SUMMARY_CHARS);
+        let cleaned_detail = redact_multiline(detail, MAX_SUMMARY_CHARS);
+        g.emit(SessionEvent {
+            kind: "retry".into(),
+            name: (!reason.is_empty()).then(|| reason.to_string()),
+            arguments: Some(json!({
+                "attempt": attempt,
+                "max_retries": max_retries,
+                "reason": reason,
+                "mode": if resumed { "resume" } else { "rerun" },
+                "delay_ms": delay_ms,
+            })),
+            summary: (!cleaned_summary.is_empty()).then_some(cleaned_summary),
+            text: (!cleaned_detail.is_empty()).then_some(cleaned_detail),
+            ..Default::default()
+        });
     }
 
     /// Ends the recording and returns its last event, not stored yet: the caller stores it together with the final
@@ -840,6 +890,11 @@ impl ProgressAccumulator {
                         self.last_label = Some("responding".into());
                         self.last_detail = ev.text.as_deref().map(|t| util::clip(t, 80));
                     }
+                }
+                "retry" => {
+                    self.active.clear();
+                    self.last_label = Some("retrying".into());
+                    self.last_detail = ev.summary.as_deref().or(ev.text.as_deref()).map(|t| util::clip(t, 80));
                 }
                 _ => {}
             }

@@ -114,30 +114,30 @@ fn read_feishu(root: &Path, dates: &[String], domain: &Domain, files: &mut Files
     for day in dates {
         for v in files.read(&base.join(format!("{day}.jsonl")))?.as_array().into_iter().flatten() { append(v)?; }
     }
-    let mut self_ids = crate::sync::feishu::known_self_open_ids(root);
+    let mut self_ids = crate::feishu_ids::known_self_open_ids(root);
     for r in &rows {
         if r.value["direction"] == "out" {
             let sid = str_field(&r.value, "sender_id");
             if !sid.is_empty() { self_ids.insert(sid); }
         }
     }
-    let mut peers = crate::sync::feishu::cached_p2p_peers(root);
+    let mut peers = crate::feishu_ids::cached_p2p_peers(root);
     for r in &rows {
         if str_field(&r.value, "chat_type").eq_ignore_ascii_case("p2p") && r.value["direction"] == "in" {
             let sid = str_field(&r.value, "sender_id");
             if !sid.is_empty() && self_ids.contains(&sid) { continue; }
             let (cid, snd) = (str_field(&r.value, "chat_id"), str_field(&r.value, "sender"));
-            if !cid.is_empty() && crate::sync::feishu::is_human_peer_name(&snd) {
+            if !cid.is_empty() && crate::feishu_ids::is_human_peer_name(&snd) {
                 peers.entry(cid).or_insert(snd);
             }
         }
     }
     for r in &mut rows {
         let (cid, cname) = (str_field(&r.value, "chat_id"), str_field(&r.value, "chat_name"));
-        if cname.is_empty() || (!cid.is_empty() && cname == cid) || crate::sync::feishu::is_raw_chat_id(&cname) {
+        if cname.is_empty() || (!cid.is_empty() && cname == cid) || crate::feishu_ids::is_raw_chat_id(&cname) {
             if let Some(peer) = peers.get(&cid) {
                 r.value["chat_name"] = json!(peer);
-            } else if crate::sync::feishu::is_raw_chat_id(&cname) {
+            } else if crate::feishu_ids::is_raw_chat_id(&cname) {
                 r.value["chat_name"] = json!("");
             }
         }
@@ -158,7 +158,7 @@ impl Store {
     fn build(&mut self, day: &str, days: usize) -> Result<Snapshot, StoreError> {
         let root = self.root.clone();
         let mut paths: Vec<_> = config::WATCHED.iter().map(|p| root.join(p)).collect();
-        paths.push(config::policy_path(&root, &mut self.files));
+        paths.push(config::policy_path(&root, &mut self.files)?);
         let (cfg_len, cfg_before) = (paths.len(), stamps(paths.clone())?);
         let (reg, rules, dates, min_us) = (
             Domains::load(&root, &mut self.files)?, Rules::load(&root, &mut self.files)?,
@@ -271,7 +271,7 @@ mod tests {
         assert!(bad["status"] == "invalid_request" && bad.get("rows").is_none());
         atomic_write(&root.path().join("inbox/wechat/buckets.json"), br#"{"buckets":{"Work":{"domain":"work","chat_keywords":["re:^team$"]}}}"#).unwrap();
         assert_eq!(read(&mut s, "2026-12-04", "work")["rows"][0]["id"], "4");
-        atomic_write(&root.path().join("config/wxvault3.json"), br#"{"deny_chats":["team"]}"#).unwrap();
+        atomic_write(&root.path().join("config/wechat_policy.json"), br#"{"deny_chats":["team"]}"#).unwrap();
         assert_eq!(read(&mut s, "2026-12-04", "work")["rows"], json!([]));
         atomic_write(&root.path().join("inbox/wechat/buckets.json"), b"{").unwrap();
         assert_eq!(read(&mut s, "2026-12-04", "personal")["status"], "invalid_json");

@@ -147,7 +147,7 @@ const settingsGeneral = {
     hideReleaseNotes: "Hide release notes",
     disabledReason: {
       dev_mode: "Running from a development checkout; pull and rebuild locally to update.",
-      private_build: "Running a local private build; rebuild from your local workspace so public binaries do not overwrite private features.",
+      local_build: "This app was built from source on this computer; rebuild it from your checkout, so that a download does not replace it.",
       readonly_volume: "Running from a read-only disk image; move Zeno.app to /Applications before updating.",
       unwritable_dir: "The installation folder is not writable; download the update manually from the release page.",
       external_package: "Installed via a system package (e.g. .deb); download the latest package from the release page.",

@@ -1,5 +1,5 @@
 //! Per-domain personas and lightweight `/persona` role switching (`config/personas.json`).
-use crate::{api::Http, todos::Todos, util::{self, Result}};
+use crate::{http::Http, todos::Todos, util::{self, Result}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -78,14 +78,14 @@ pub fn get_config_api(root: &Path) -> Result<Http> {
 
 pub fn save_config_api(root: &Path, body: &Value) -> Result<Http> {
     let raw = if body["config"].is_object() { &body["config"] } else { body };
-    if !raw.is_object() { return Ok(crate::api::error(400, "personas 配置必须为 JSON 对象")); }
+    if !raw.is_object() { return Ok(crate::http::error(400, "personas 配置必须为 JSON 对象")); }
     let mut cfg: PersonasConfig = serde_json::from_value(raw.clone()).map_err(|e| format!("personas 配置解析失败: {e}"))?;
-    if cfg.personas.is_empty() { return Ok(crate::api::error(400, "至少需要保留一个角色人格")); }
+    if cfg.personas.is_empty() { return Ok(crate::http::error(400, "至少需要保留一个角色人格")); }
     let mut seen = std::collections::HashSet::new();
     for p in &mut cfg.personas {
         p.id = p.id.trim().to_lowercase();
-        if !valid_persona_id(&p.id) { return Ok(crate::api::error(400, format!("角色 id `{}` 格式无效（2-32位小写字母/数字/-/_）", p.id))); }
-        if !seen.insert(p.id.clone()) { return Ok(crate::api::error(400, format!("重复的角色 id: {}", p.id))); }
+        if !valid_persona_id(&p.id) { return Ok(crate::http::error(400, format!("角色 id `{}` 格式无效（2-32位小写字母/数字/-/_）", p.id))); }
+        if !seen.insert(p.id.clone()) { return Ok(crate::http::error(400, format!("重复的角色 id: {}", p.id))); }
         p.label = p.label.trim().to_string();
         if p.label.is_empty() { p.label = p.id.clone(); }
         p.prompt_fragment = p.prompt_fragment.trim().to_string();

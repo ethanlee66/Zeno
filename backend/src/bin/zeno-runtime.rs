@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
-use zeno::{bindings_migration, brain::memory_eval, dispatch_migration, evolution, memory, root_init, runtime, session_store, sources, sources_migration, todo_ids_migration, todos::Todos, util::{self, Result}};
+use zeno::{bindings_migration, brain::memory_eval, dispatch_migration, evolution, memory, root_init, runtime, session_store, sources, sources_migration, todo_ids_migration, todos::Todos, util::{self, Result}, wechat_policy};
 
 #[derive(Parser)]
 #[command(about = "Runtime settings and launchd definition generator")]
@@ -40,6 +40,13 @@ enum Action {
     /// credential names unchanged). Prints the plan (default `--dry-run`, never a config value); `--apply` backs up
     /// to state/backups/sources-v2-<time>/ then writes. zeno-server also does this automatically at start.
     MigrateSources {
+        #[arg(long, conflicts_with = "apply")] dry_run: bool,
+        #[arg(long)] apply: bool,
+    },
+    /// Move the WeChat privacy rules to config/wechat_policy.json and drop `wechat.wxvault3` from config/sources.json. Prints
+    /// the plan (default `--dry-run`, never a chat name); `--apply` backs up to state/backups/wechat-policy-<time>/ then
+    /// writes. zeno-server also does this automatically at start.
+    MigrateWechatPolicy {
         #[arg(long, conflicts_with = "apply")] dry_run: bool,
         #[arg(long)] apply: bool,
     },
@@ -165,6 +172,7 @@ fn main() {
         Action::MemoryMigrate { apply, .. } => memory::migrate(&args.root, apply).map(|out| print!("{out}")),
         Action::MemoryMergePool { apply, .. } => memory_merge_pool(&args.root, apply),
         Action::MigrateSources { apply, .. } => sources_migration::run(&args.root, apply).map(|out| print!("{out}")),
+        Action::MigrateWechatPolicy { apply, .. } => wechat_policy::migration::run(&args.root, apply).map(|out| print!("{out}")),
         Action::MigrateBindings { apply, .. } => bindings_migration::run(&args.root, apply).map(|out| print!("{out}")),
         Action::TodoIdsPin { apply, .. } => todo_ids_migration::run(&args.root, apply).map(|out| print!("{out}")),
         Action::DispatchMigrate { apply, .. } => dispatch_migration::run(&args.root, apply).map(|out| print!("{out}")),
@@ -207,6 +215,16 @@ mod tests {
         assert!(!apply && out.contains("personal-github") && !out.contains("fake"), "{out}");
         assert!(util::read_json(&root.path().join("config/sources.json")).get("domains").is_some());
         assert!(Args::try_parse_from(["zeno-runtime", "migrate-sources", "--dry-run", "--apply"]).is_err());
+    }
+    #[test]
+    fn migrate_wechat_policy_cli_dry_runs_by_default() {
+        let root = tempfile::tempdir().unwrap();
+        util::write_json(&root.path().join("config/wxvault3.json"), &json!({"deny_chats": ["Hidden circle"]})).unwrap();
+        let args = Args::try_parse_from(["zeno-runtime", "--root", root.path().to_str().unwrap(), "migrate-wechat-policy"]).unwrap();
+        let Action::MigrateWechatPolicy { apply, .. } = args.command else { panic!("migrate-wechat-policy") };
+        let out = wechat_policy::migration::run(&args.root, apply).unwrap();
+        assert!(!apply && out.contains("预演") && !out.contains("Hidden"), "{out}");
+        assert!(root.path().join("config/wxvault3.json").is_file() && !root.path().join("config/wechat_policy.json").exists());
     }
     #[test]
     fn migrate_bindings_cli_dry_runs_by_default() {

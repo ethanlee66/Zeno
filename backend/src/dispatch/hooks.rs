@@ -8,7 +8,8 @@ use crate::{
     session_store::dispatch::Records,
     sessions::queue::SessionQueueView,
     task_session,
-    util::clip,
+    util::clip_middle,
+    verify::{evidence, git_snap},
 };
 use std::path::Path;
 
@@ -38,7 +39,19 @@ pub(super) fn superseded(root: &Path, id: &str) { end(root, id, State::Supersede
 
 /// The message is about to become turn `turn` of session `pid`.
 pub(super) fn expect_turn(root: &Path, id: &str, pid: &str, turn: u32) {
-    store::update(root, id, |d| { (d.proposal_id, d.turn) = (Some(pid.into()), Some(turn)); true });
+    let before = (turn > 0)
+        .then(|| {
+            let d = store::dispatch(root, id)?;
+            let c = store::child(root, &d.child_id)?;
+            let p = proposals::read_proposal(root, &c.target.domain, pid).ok().flatten()?;
+            git_snap::proposal_changes(root, &p).fingerprint
+        })
+        .flatten();
+    store::update(root, id, |d| {
+        (d.proposal_id, d.turn) = (Some(pid.into()), Some(turn));
+        if before.is_some() { d.before_change_mark = before.clone(); }
+        true
+    });
 }
 
 /// The turn has started (`p`: the session after the start).
@@ -101,14 +114,22 @@ pub(crate) fn on_harvested(root: &Path, p: &ActionProposal, text: Option<&str>) 
     let last = if plan { proposals::read_design_plan(root, &p.domain, &p.id).or_else(|| text.map(str::to_string)) } else { text.map(str::to_string) };
     let files: Vec<String> = r.delivery.as_ref().filter(|_| !plan).map(|d| d.files.iter().take(MAX_FILES).map(|f| f.name.clone()).collect()).unwrap_or_default();
     let next = managed_cli::read_messages(root, &r.session_id, 1).pop().and_then(|m| m.next).map(|n| n.text);
+    let harvest_ctx = (state == State::Completed && open.iter().any(|d| !d.plan_only))
+        .then(|| evidence::HarvestContext::collect(root, p))
+        .flatten();
     for d in open {
-        let result = delivery_note(p, &d).filter(|_| !plan).or_else(|| last.clone())
-            .map(|t| clip(redact_secrets(&t).trim(), RESULT_MAX_CHARS - 1)).filter(|t| !t.is_empty());
+        let note = delivery_note(p, &d).filter(|_| !plan);
+        let verification = harvest_ctx
+            .as_ref()
+            .and_then(|ctx| ctx.assess(d.plan_only, d.before_change_mark.as_deref(), &[note.as_deref(), last.as_deref()]));
+        let result = note.or_else(|| last.clone())
+            .map(|t| clip_middle(redact_secrets(&t).trim(), RESULT_MAX_CHARS))
+            .filter(|t| !t.is_empty());
         store::update(root, &d.id, |d| {
             if d.state.ended() { return false; }
             (d.state, d.finished_at) = (state, Some(store::now()));
             (d.proposal_id, d.turn, d.runner_session_id) = (Some(p.id.clone()), Some(r.turn), Some(r.session_id.clone()));
-            (d.result, d.files, d.next) = (result, files.clone(), next.clone());
+            (d.result, d.files, d.next, d.verification) = (result, files.clone(), next.clone(), verification.clone());
             true
         });
     }
@@ -152,10 +173,13 @@ pub(crate) fn on_design_sent(root: &Path, p: &ActionProposal, turn: u32, approve
         (true, note) => format!("{}\n{}", crate::i18n::t(root, "dispatch.plan_approved", &[]), redact_secrets(note)),
         (false, note) => redact_secrets(note),
     };
+    // When revising (`!approved`), the next turn is `plan_only` and `verify::design::api_send` already recorded
+    // `design_base`, so skip redundant git scanning here.
+    let before_change_mark = approved.then(|| git_snap::proposal_changes(root, p).fingerprint).flatten();
     let next = Dispatch {
         message, plan_only: !approved, chat_session: child.parent_chat.clone(), run_id: old.run_id, index: old.index, new: old.new,
         state: State::Running, proposal_id: Some(p.id.clone()), turn: Some(r.turn), runner_session_id: Some(r.session_id.clone()),
-        sent_at: Some(store::now()), ..Default::default()
+        sent_at: Some(store::now()), before_change_mark, ..Default::default()
     };
     if let Err(e) = store::insert(root, &child.target, &child.title, next, Checks::default()) {
         crate::events::log_error(root, &format!("Dispatch: the turn after a plan could not be recorded (proposal_id={}): {}", p.id, crate::events::redact(&super::refusal_text(root, e), 160)));

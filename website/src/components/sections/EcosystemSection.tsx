@@ -8,8 +8,8 @@ import { cn } from "../../utils/cn";
 
 type EcosystemGroup = SiteCopy["ecosystem"]["groups"][number];
 
-/** 15 chips x 28ms plus the 280ms transition keeps the whole entrance under 700ms. */
-const CHIP_STAGGER_MS = 28;
+/** 16 chips x 26ms plus the 280ms transition keeps the whole entrance under 700ms. */
+const CHIP_STAGGER_MS = 26;
 
 function EcosystemColumn({
   group,

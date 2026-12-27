@@ -31,6 +31,7 @@ export function useSourceSetupCard({
 
   const [loaded, setLoaded] = useState(false);
   const [savedCfg, setSavedCfg] = useState<Record<string, unknown> | null>(null);
+  const [setupUrl, setSetupUrl] = useState("");
   const [discovery, setDiscovery] = useState<SourceDiscovery | null>(null);
   const [verifiedOk, setVerifiedOk] = useState(false);
   const [verifiedAccts, setVerifiedAccts] = useState<Record<string, boolean>>({});
@@ -69,6 +70,7 @@ export function useSourceSetupCard({
       const conn = cfgRes.connections.find((c) => c.workspace === resolvedDomain && c.kind === target.kind && c.primary !== false);
       const col: Record<string, unknown> | null = conn ? { ...conn.config, enabled: conn.enabled } : null;
       setSavedCfg(col);
+      setSetupUrl(cfgRes.collector_schema?.[target.kind]?.setup_url ?? "");
       if (!col) {
         setDiscovery(null);
         setLoaded(true);
@@ -335,6 +337,7 @@ export function useSourceSetupCard({
     loaded,
     missing: loaded && savedCfg === null,
     savedCfg,
+    setupUrl,
     discovery,
     domInfo,
     kindLabel,

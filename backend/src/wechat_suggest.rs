@@ -6,7 +6,7 @@
 //! - The model has no tools, and nothing is written but a usage row: the console applies suggestions to its draft.
 //! - One run per root: a new one cancels the one before it.
 use crate::{
-    api::{Http, error, error_code},
+    http::{Http, error, error_code},
     brain::{self, oneshot::{self, Engine, Need}, providers},
     config::{Domains, Isolation, Pattern},
     config_api,
@@ -17,7 +17,7 @@ use crate::{
     usage::{self, UsageRow},
     util::{self, Result, s},
     wechat_api::{self, ChatJudge, NamedChat, named_chats, strictest},
-    wechat_policy::{Policy, is_filehelper, policy_path, redact, stricter_mode},
+    wechat_policy::{Policy, is_filehelper, redact, stricter_mode},
 };
 use chrono::{Duration, Local};
 use serde::Serialize;
@@ -197,7 +197,7 @@ struct Judges { saved: ChatJudge, draft: ChatJudge }
 /// All known named chats, and whether the list is complete. `denied` counts the listing's own verdict and both policies;
 /// `collected` is judged by the draft alone, as it will be once saved. Without a chat list the search index stands in.
 fn load_chats(root: &Path, saved: &Policy, draft: &Policy, judges: &Judges) -> (Vec<NamedChat>, bool) {
-    let (listed, complete) = match wechat_api::active_chats(root, saved, "all", PICKER_LIMIT) {
+    let (listed, complete) = match wechat_api::active_chats(root, saved) {
         Some(l) => (l.chats, l.complete),
         None => (search::indexed_wechat_chats(root, PICKER_LIMIT).unwrap_or_default().into_iter()
             .map(|(name, id, last_at)| json!({"chat_name": name, "chat_username": id, "last_at": last_at})).collect(), false),
@@ -407,7 +407,7 @@ fn cancelled(en: bool) -> Http {
 fn suggest_with(root: &Path, body: &Value, is_cancelled: &dyn Fn() -> bool, call_model: impl FnOnce(&str) -> Result<(String, String)>) -> Result<Http> {
     let locale = runtime::locale(root);
     let en = locale == Locale::En;
-    let (saved_reg, saved) = (Todos::new(root).registry()?, Policy::load(&policy_path(root))?);
+    let (saved_reg, saved) = (Todos::new(root).registry()?, Policy::of_root(root)?);
     let draft = match Draft::load(root, &saved_reg, &saved, body, en)? { Ok(d) => d, Err(e) => return Ok(error_code(400, "invalid_draft", e)) };
     if draft.reg.domains.len() <= 1 {
         return Ok(error_code(400, "single_workspace", if en {
@@ -510,6 +510,7 @@ pub fn cancel_api(root: &Path, body: &Value) -> Result<Http> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wechat_policy::policy_path;
     use crate::testkit::{root_with_domains, write_exec_script};
     use std::{cell::RefCell, time::Instant};
 
@@ -520,12 +521,10 @@ mod tests {
             {"id": "personal", "label": "Personal", "short_label": "Personal", "brief_tag": "Personal", "inbox_dir": "inbox/personal", "is_default": true, "description": "Personal chats"}
         ]));
         let r = dir.path();
-        util::write_json(&r.join("config/wxvault3.json"), &json!({
+        util::write_json(&r.join("config/wechat_policy.json"), &json!({
             "deny_chats": ["Secret Family", "Old Promo"],
             "mention_only_chats": [],
-            "redaction_mode": "standard",
-            // Never the contacts of this machine.
-            "data_dir": r.join("vault")
+            "redaction_mode": "standard"
         })).unwrap();
         util::write_json(&r.join("inbox/wechat/buckets.json"), &json!({
             "default_bucket": "Personal",
@@ -626,7 +625,7 @@ mod tests {
     fn one_blocked_chat_blocks_its_name_on_every_path() {
         let dir = multi_root();
         let r = dir.path();
-        util::write_json(&r.join("config/wxvault3.json"), &json!({"deny_chats": ["2@chatroom"], "data_dir": r.join("vault")})).unwrap();
+        util::write_json(&r.join("config/wechat_policy.json"), &json!({"deny_chats": ["2@chatroom"]})).unwrap();
         let draft = json!({"deny_chats": ["2@chatroom", "4@chatroom"]});
         let rows = |keys: [&str; 3]| -> Vec<Value> {
             [("Team", "1@chatroom"), ("team", "2@chatroom"), ("Crew", "3@chatroom"), ("Crew", "4@chatroom"), ("Open", "5@chatroom")].into_iter().enumerate()
@@ -670,7 +669,7 @@ mod tests {
         let dir = multi_root();
         let r = dir.path();
         plugin_chats(r, json!([{"chat_name": "Alice"}, {"chat_name": "Bob"}, {"chat_name": "Shop News", "chat_id": "gh_1", "chat_type": "official"}]));
-        util::write_json(&r.join("config/wxvault3.json"), &json!({"deny_chats": [], "ignore_official_accounts": false, "data_dir": r.join("vault")})).unwrap();
+        util::write_json(&r.join("config/wechat_policy.json"), &json!({"deny_chats": [], "ignore_official_accounts": false})).unwrap();
         let (_, _, prompt) = ask(r, json!({}), no_answers);
         assert!(["Alice", "Bob", "Shop News"].iter().all(|n| prompt.contains(n)), "{prompt}");
         let (_, _, prompt) = ask(r, json!({"draft_policy": {"allow_chats": ["Alice", "Shop"], "ignore_official_accounts": true}}), no_answers);
@@ -694,7 +693,7 @@ mod tests {
         let row = json!({"id": "wx3:1", "timestamp": Local::now().to_rfc3339(), "domain": "personal", "chat_name": "Client 7654321", "sender": "Ops 10.0.0.8", "content": "server is 10.0.0.9 now"});
         util::atomic_write(&r.join(format!("inbox/wechat/processed-{}.jsonl", Local::now().format("%Y-%m-%d"))), format!("{row}\n").as_bytes()).unwrap();
         for (saved, draft) in [("none", "strict"), ("strict", "none")] {
-            util::write_json(&r.join("config/wxvault3.json"), &json!({"deny_chats": [], "redaction_mode": saved, "data_dir": r.join("vault")})).unwrap();
+            util::write_json(&r.join("config/wechat_policy.json"), &json!({"deny_chats": [], "redaction_mode": saved})).unwrap();
             let (_, res, prompt) = ask(r, json!({"include_messages": true, "draft_policy": {"redaction_mode": draft}}), |_| json!({"suggestions": [{"id": "c1", "action": "deny"}]}));
             assert!(prompt.contains("server is") && !["7654321", "10.0.0.8", "10.0.0.9"].iter().any(|x| prompt.contains(x)), "{saved}/{draft}: {prompt}");
             assert_eq!(res["suggestions"][0]["chat_name"], "Client 7654321", "the owner sees the real name");
@@ -718,6 +717,23 @@ mod tests {
         assert_eq!(run(json!({"deny_chats": []})), [pair("Gone", "dead")]);
         // Chats the draft stops ignoring are not listed, so the list is incomplete.
         assert_eq!(run(json!({"deny_chats": ["Pager"], "ignore_official_accounts": false})), []);
+    }
+
+    /// The other names of a chat decide like its name, by both policies, and reach neither the prompt nor the answer.
+    #[test]
+    fn chats_are_judged_by_the_aliases_their_plugin_reported() {
+        let dir = multi_root();
+        let r = dir.path();
+        plugin_chats(r, json!([{"chat_name": "Renamed", "chat_id": "1@chatroom", "chat_aliases": ["Casino"]}, {"chat_name": "Family", "chat_id": "2@chatroom", "chat_aliases": ["Kin"]}, {"chat_name": "Open", "chat_id": "3@chatroom", "chat_aliases": ["Plain"]}]));
+        util::write_json(&policy_path(r).unwrap(), &json!({"deny_chats": ["Casino"]})).unwrap();
+        let (_, res, prompt) = ask(r, json!({"draft_policy": {"deny_chats": ["Casino", "Kin"]}}), no_answers);
+        assert!(prompt.contains("Open") && ["Renamed", "Family", "Plain"].iter().all(|n| !prompt.contains(n)), "{prompt}");
+        assert!(["Casino", "Kin", "Plain"].iter().all(|a| !res.to_string().contains(a)), "{res}");
+        // An allow list may name a chat by an alias.
+        let policy = Policy::of_root(r).unwrap().with_patch(&json!({"deny_chats": [], "allow_chats": ["Kin"]})).unwrap();
+        let judge = ChatJudge::load(r, &policy).unwrap();
+        let access = |name: &str, id: &str| judge.access(name, id, "").0;
+        assert_eq!((access("Family", "2@chatroom"), access("Open", "3@chatroom"), access("Unknown", "")), (false, true, true));
     }
 
     #[test]
@@ -801,7 +817,7 @@ mod tests {
     fn draft_workspaces_are_used_before_they_are_saved() {
         let dir = root_with_domains(json!([{"id": "personal", "label": "Personal", "is_default": true}]));
         let r = dir.path();
-        util::write_json(&r.join("config/wxvault3.json"), &json!({"deny_chats": [], "data_dir": r.join("vault")})).unwrap();
+        util::write_json(&r.join("config/wechat_policy.json"), &json!({"deny_chats": []})).unwrap();
         plugin_chats(r, json!([{"chat_name": "Alice"}, {"chat_name": "Club night"}]));
         // Left behind by a former workspace with the same id.
         std::fs::create_dir_all(r.join("memory/domains")).unwrap();

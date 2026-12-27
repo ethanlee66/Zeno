@@ -91,8 +91,8 @@ pub struct CodexTurnResult {
 pub enum CodexAppError {
     /// Nothing ran yet: the caller falls back to `codex exec`.
     Unavailable(String),
-    /// The turn started and failed.
-    Turn(String),
+    /// The turn started and failed (carries the established `thread_id` so retries can resume).
+    Turn { message: String, thread_id: String },
 }
 
 fn lease(root: &Path, binary: &Path, profile: Profile) -> Result<Lease<()>, String> {
@@ -264,7 +264,7 @@ pub fn execute_turn(
         // thread still loaded keeps the old one, with the spawn nonce of an ended Ask Zeno turn.
         let _ = client.call("thread/unsubscribe", json!({ "threadId": tid }), RELEASE_TIMEOUT);
     }
-    out.map_err(CodexAppError::Turn)
+    out.map_err(|message| CodexAppError::Turn { message, thread_id: tid })
 }
 
 fn run_turn(
@@ -296,7 +296,7 @@ fn run_turn(
 
     let mut raw_log = req.raw_log_path.as_ref().and_then(|p| {
         if let Some(parent) = p.parent() { let _ = fs::create_dir_all(parent); }
-        OpenOptions::new().create(true).write(true).truncate(true).open(p).ok()
+        OpenOptions::new().create(true).append(true).open(p).ok()
     });
     let mut stop = TurnStop::new(req.cancel, req.timeout);
     let (mut streamed, mut answer) = (String::new(), String::new());

@@ -27,7 +27,7 @@ pub fn feishu(root: &Path, inbox: &str, days: usize) -> Value {
     }
     insert_rows(&mut by_id, array(&latest["window_messages"]).iter().cloned());
     let mut rows: Vec<_> = by_id.into_values().collect();
-    crate::sync::feishu::backfill_p2p_chat_names(&mut rows, &crate::sync::feishu::cached_p2p_peers(root));
+    crate::sync::feishu::backfill_p2p_chat_names(&mut rows, &crate::feishu_ids::cached_p2p_peers(root));
     rows.sort_by_key(|r| std::cmp::Reverse(s(&r["create_time"])));
     latest["window_messages"] = json!(rows);
     latest

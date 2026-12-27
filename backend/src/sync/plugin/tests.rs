@@ -1,11 +1,13 @@
 use super::{host::{PROTOCOL, STATE_DIR}, install::{APP_DIR, install, installed, uninstall}, *};
-use crate::{api::Api, doc_extract::test_zip, plugin_package::{Kind, Package}, sync::{Options, run, wechat::Backfill}, testkit::root_with_domains, wechat_policy};
+use crate::{api::Api, doc_extract::test_zip, plugin_package::{Kind, Package}, signals::Signals, sync::{Options, run}, testkit::root_with_domains, wechat_policy};
 use std::fs;
 use tempfile::TempDir;
 
+mod optional;
+
 /// A root whose plugin answers from files in `<root>/fake`: `manifest.json`, `check.json`, `page-<cursor.n>.json` (a
-/// missing page = nothing new), or `<step>.sh` sourced instead. Every pull input is appended to `pulls.jsonl`, the
-/// arguments of the last call are in `args-<step>`. The program is installed from a real package.
+/// missing page = nothing new), `fetch.json`, `search.json`, or `<step>.sh` sourced instead. Every pull input is appended
+/// to `pulls.jsonl` (`fetchs.jsonl`, `searchs.jsonl` alike), the arguments of the last call are in `args-<step>`. The program is installed from a real package.
 struct Fake { root: TempDir }
 /// A package with these `(path, bytes, executable)` files; `patch` overrides `plugin.json` fields.
 fn package(files: &[(&str, &[u8], bool)], patch: Value) -> Vec<u8> { zipped("", files, &descriptor(files, patch)) }
@@ -28,12 +30,14 @@ fn tree(dir: &Path) -> Vec<String> {
     out
 }
 impl Fake {
-    fn new() -> Self {
+    fn new() -> Self { Self::with(json!({})) }
+    /// `patch` overrides `plugin.json` fields.
+    fn with(patch: Value) -> Self {
         let root = root_with_domains(json!([{"id": "work", "isolation": "strict"}, {"id": "personal", "is_default": true}]));
         let fake = Self { root };
         fake.put("manifest.json", json!({"protocol": PROTOCOL, "id": "fake-one", "label": "Fake", "version": "0.1", "channel": "wechat"}));
         fake.put("check.json", json!({"state": "ready"}));
-        fake.install(json!({})).unwrap();
+        fake.install(patch).unwrap();
         fake.sources(json!({"enabled": true, "options": {"account": "me"}}));
         util::write_json(&fake.path().join("inbox/wechat/buckets.json"), &json!({"default_bucket": "me", "buckets": {"me": {"domain": "personal"}, "dev": {"domain": "work", "chat_keywords": ["Team"]}}})).unwrap();
         fake
@@ -43,11 +47,11 @@ impl Fake {
 D='{}'
 for step; do :; done
 printf '%s\n' "$@" > "$D/args-$step"
-if [ "$step" = pull ]; then IN=$(cat); printf '%s\n' "$IN" >> "$D/pulls.jsonl"; fi
+case "$step" in pull|fetch|search) IN=$(cat); printf '%s\n' "$IN" >> "$D/${{step}}s.jsonl" ;; esac
 if [ -f "$D/$step.sh" ]; then . "$D/$step.sh"; exit $?; fi
 case "$step" in
 manifest) cat "$D/manifest.json" ;;
-check) cat "$D/check.json" ;;
+check|fetch|search) cat "$D/$step.json" ;;
 pull) n=$(printf '%s' "$IN" | sed -n 's/.*"n":\([0-9]*\).*/\1/p'); f="$D/page-${{n:-0}}.json"
   if [ -f "$f" ]; then cat "$f"; else printf '{{"messages":[],"cursor":{{"n":%s}},"has_more":false}}' "${{n:-0}}"; fi ;;
 esac
@@ -74,9 +78,9 @@ esac
         doc["wechat"]["plugin"][key] = v;
         util::write_json(&path, &doc).unwrap();
     }
-    fn policy(&self, v: Value) { util::write_json(&self.path().join("config/wxvault3.json"), &v).unwrap(); }
+    fn policy(&self, v: Value) { util::write_json(&self.path().join("config/wechat_policy.json"), &v).unwrap(); }
     fn page(&self, n: usize, messages: Value, has_more: bool) { self.put(&format!("page-{n}.json"), json!({"messages": messages, "cursor": {"n": n + 1}, "has_more": has_more})); }
-    fn sync(&self) -> Value { run(self.path(), &Options { only: "wechat".into(), lock_wait: Some(0.0), ..Default::default() }).unwrap()["sources"]["wechat"].clone() }
+    fn sync(&self) -> Value { run(self.path(), &Options { only: "wechat".into(), lock_wait: Some(0.0) }).unwrap()["sources"]["wechat"].clone() }
     fn cursor(&self) -> Value { util::read_json(&self.path().join("state/sync_status.json"))["cursors"]["wechat_plugin"].clone() }
     fn rewind(&self, v: Value) {
         let path = self.path().join("state/sync_status.json");
@@ -316,7 +320,7 @@ fn a_cut_chat_list_is_marked_incomplete() {
     }
 }
 fn chats_of(f: &Fake) -> (usize, bool) {
-    let policy = Policy::load(&wechat_policy::policy_path(f.path())).unwrap();
+    let policy = Policy::of_root(f.path()).unwrap();
     let (list, complete) = chats(f.path(), &util::read_json(&f.path().join("config/sources.json"))["wechat"], &policy).unwrap();
     (list.len(), complete)
 }
@@ -325,7 +329,7 @@ fn chats_of(f: &Fake) -> (usize, bool) {
 fn the_chat_picker_is_empty_without_a_source() {
     let dir = util::test_root();
     // Never the snapshot of this machine.
-    util::write_json(&dir.path().join("config/wxvault3.json"), &json!({"deny_chats": ["Casino"], "data_dir": dir.path().join("vault")})).unwrap();
+    util::write_json(&dir.path().join("config/wechat_policy.json"), &json!({"deny_chats": ["Casino"]})).unwrap();
     let (st, v) = Api::new(dir.path()).get("/api/wechat/chats", &[]).unwrap();
     assert_eq!((st, v), (200, json!({"ok": true, "chats": [], "source": null, "plugin": {"enabled": false, "state": "disabled"}})));
 }
@@ -410,7 +414,7 @@ fn an_unwritable_inbox_does_not_mark_messages_as_seen() {
     let reg = crate::todos::Todos::new(f.path()).registry().unwrap();
     let section = util::read_json(&f.path().join("config/sources.json"))["wechat"]["plugin"].clone();
     let mut seen = json!({});
-    let mut go = |write: &mut dyn FnMut(&[Value]) -> Result<()>| pull(f.path(), &section, &f.path().join("config/wxvault3.json"), &reg, &Rules::default(), &mut seen, &Value::Null, write);
+    let mut go = |write: &mut dyn FnMut(&[Value]) -> Result<()>| pull(f.path(), &section, &f.path().join("config/wechat_policy.json"), &reg, &Rules::default(), &mut seen, &Value::Null, write);
     let res = go(&mut |_| Err("disk full".into()));
     assert!(res.cursor.is_none() && res.new_count == 0 && res.state == "plugin_error" && res.message.contains("disk full"));
     let res = go(&mut |rows| { assert_eq!(rows.len(), 1); Ok(()) });
@@ -441,31 +445,21 @@ fn incompatible_manifests_never_pull() {
 }
 
 #[test]
-fn both_sources_on_fail_the_sync_before_the_queue_is_read() {
-    let f = Fake::new();
-    let path = f.path().join("config/sources.json");
-    let mut doc = util::read_json(&path);
-    doc["wechat"]["wxvault3"] = json!({"enabled": true});
-    util::write_json(&path, &doc).unwrap();
-    util::write_json(&f.path().join("inbox/wechat/queue/q.json"), &json!([{"id": "q", "chat_name": "Team", "content": "queued"}])).unwrap();
-    let res = f.sync();
-    assert!(res["status"] == "error" && s(&res["errors"][0]).contains("wxvault3.enabled") && f.pulls().is_empty(), "{res}");
-    f.set("enabled", json!(false));
-    doc = util::read_json(&path);
-    doc["wechat"]["wxvault3"]["enabled"] = json!(false);
-    util::write_json(&path, &doc).unwrap();
-    let res = f.sync();
-    assert_eq!((&res["queue_new_count"], &res["plugin_state"]), (&json!(1), &json!("disabled")));
-}
-
-#[test]
-fn backfill_is_ignored_with_a_warning() {
+fn a_policy_that_was_not_moved_fails_the_sync_before_anything_is_read() {
     let f = Fake::new();
     f.page(0, json!([msg(1, json!({}))]), false);
-    let opts = Options { only: "wechat".into(), lock_wait: Some(0.0), backfill: Backfill { hours: 48, ..Default::default() } };
-    let res = run(f.path(), &opts).unwrap()["sources"]["wechat"].clone();
-    assert!(res["plugin_new_count"] == 1 && s(&res["warnings"][0]).contains("--backfill"), "{res}");
-    assert!((Local::now().timestamp() - 24 * 3600 - f.pulls()[0]["since"].as_i64().unwrap()).abs() < 60);
+    util::write_json(&f.path().join("inbox/wechat/queue/q.json"), &json!([{"id": "q", "chat_name": "Team", "content": "queued"}])).unwrap();
+    // The policy of the older version cannot be read, so the sync cannot move it either.
+    let old = f.path().join("config/wxvault3.json");
+    fs::write(&old, "{\"deny_chats\": [\"Te").unwrap();
+    let _ = fs::remove_file(f.path().join("config/wechat_policy.json"));
+    let res = f.sync();
+    assert!(res["status"] == "error" && s(&res["errors"][0]).contains("wxvault3.json") && f.pulls().is_empty() && f.rows().is_empty(), "{res}");
+    // Repaired: this sync moves it and applies it.
+    fs::write(&old, "{\"deny_chats\": [\"Team\"]}").unwrap();
+    let res = f.sync();
+    assert_eq!((&res["status"], &res["new_count"], f.pulls().len()), (&json!("ok"), &json!(0), 1), "{res}");
+    assert!(!old.exists() && f.path().join("config/wechat_policy.json").is_file());
 }
 
 #[test]

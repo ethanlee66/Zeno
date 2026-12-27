@@ -625,7 +625,7 @@ fn read_session_wraps_the_conclusion_and_names_instructions_queue_and_files() {
     let out = read(json!({"topic_id": d.child_id}));
     let body = s(&out["conclusion"]);
     assert!(out["state"] == "completed" && body.starts_with(crate::untrusted::BEGIN) && body.ends_with(crate::untrusted::END) && body.matches(crate::untrusted::END).count() == 1, "{body}");
-    assert!(body.contains("推荐甲") && !body.contains("secret_abcdef123456") && !body.contains("尾巴") && body.chars().count() < 4_100, "{}", body.chars().count());
+    assert!(body.contains("推荐甲") && !body.contains("secret_abcdef123456") && body.contains("尾巴") && body.contains("\n…\n") && body.chars().count() < 4_100, "{}", body.chars().count());
     assert_eq!(out["files"], json!(["report.md"]));
     assert_eq!(out["instructions"], json!([{"by": "owner", "text": "go"}]), "as the runner tells it");
     let snap = |n: usize| json!({"state": "running", "messages": (0..n).map(|i| json!({"role": "user", "text": if i + 1 == n { "调研：调研并给出推荐".into() } else { format!("第{i}句") }})).collect::<Vec<_>>()});

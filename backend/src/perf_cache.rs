@@ -8,14 +8,12 @@ use crate::{
     i18n::Locale,
     platform,
     store::Store,
-    todos::Todo,
     util::{self, Result},
 };
-use chrono::{DateTime, Duration, FixedOffset};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
@@ -40,7 +38,6 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
 }
 
 const MAX_DOMAINS_ENTRIES: usize = 32;
-const MAX_TODOS_ENTRIES: usize = 128;
 const MAX_STORES: usize = 8;
 const MAX_JSON_FILES: usize = 4096;
 
@@ -69,73 +66,6 @@ pub fn domains(root: &Path) -> Result<Arc<Domains>> {
         cache.insert(key, (before, Arc::clone(&loaded)));
     }
     Ok(loaded)
-}
-
-#[derive(Clone)]
-pub struct CachedTodoItem {
-    pub todo: Todo,
-    pub due_dt: Option<(DateTime<FixedOffset>, bool)>,
-    pub snooze_dt: Option<DateTime<FixedOffset>>,
-}
-
-#[derive(Clone)]
-pub struct CachedTodoFile {
-    pub version: String,
-    pub items: Arc<Vec<CachedTodoItem>>,
-    pub converted_ids: Arc<BTreeSet<String>>,
-}
-
-type TodosMap = HashMap<(PathBuf, String, Locale), (Option<FileStamp>, CachedTodoFile)>;
-static TODOS_CACHE: LazyLock<Mutex<TodosMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub fn cached_todo_file(
-    root: &Path,
-    domain: &str,
-    locale: Locale,
-    parse_fn: impl FnOnce(&str) -> (Vec<CachedTodoItem>, BTreeSet<String>),
-) -> Result<CachedTodoFile> {
-    let path = root.join("todos").join(format!("{domain}.md"));
-    let before = file_stamp(&path);
-    let key = (root.to_path_buf(), domain.to_string(), locale);
-    {
-        let cache = TODOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((st, entry)) = cache.get(&key)
-            && *st == before
-        {
-            return Ok(entry.clone());
-        }
-    }
-    let data = util::read(&path)?;
-    let version = util::sha(&data, 16);
-    let text = String::from_utf8_lossy(&data);
-    let (items, converted_ids) = parse_fn(&text);
-    let entry = CachedTodoFile {
-        version,
-        items: Arc::new(items),
-        converted_ids: Arc::new(converted_ids),
-    };
-    if file_stamp(&path) == before {
-        let mut cache = TODOS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= MAX_TODOS_ENTRIES && !cache.contains_key(&key) {
-            cache.clear();
-        }
-        cache.insert(key, (before, entry.clone()));
-    }
-    Ok(entry)
-}
-
-pub fn materialize_todos(items: &[CachedTodoItem], now: DateTime<FixedOffset>, include_done: bool) -> Vec<Todo> {
-    let mut out = Vec::with_capacity(items.len());
-    for entry in items {
-        if !include_done && entry.todo.done {
-            continue;
-        }
-        let mut t = entry.todo.clone();
-        t.snoozed = entry.snooze_dt.is_some_and(|d| d > now);
-        t.overdue = !t.done && entry.due_dt.is_some_and(|(d, timed)| now >= if timed { d } else { d + Duration::days(1) });
-        out.push(t);
-    }
-    out
 }
 
 /// Loads and caches all `*.json` files in `dir`, re-parsing only files whose [`FileStamp`] changed.
@@ -307,25 +237,6 @@ pub static SUPERVISOR_HTTP: LazyLock<reqwest::blocking::Client> = LazyLock::new(
         .build()
         .expect("supervisor http client")
 });
-
-static PROPOSALS_CACHE: LazyLock<Mutex<HashMap<PathBuf, (FileStamp, crate::proposals::ActionProposal)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub fn load_domain_proposals_cached(dir: &Path) -> Vec<crate::proposals::ActionProposal> {
-    load_json_dir_cached::<crate::proposals::ActionProposal, crate::proposals::ActionProposal>(dir, &PROPOSALS_CACHE, |mut p| {
-        p.payload.normalize();
-        Some(p)
-    })
-}
-
-static OUTBOX_CACHE: LazyLock<Mutex<HashMap<PathBuf, (FileStamp, crate::outbox::Draft)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub fn load_domain_outbox_cached(dir: &Path, domain: &str) -> Vec<crate::outbox::Draft> {
-    load_json_dir_cached::<crate::outbox::Draft, crate::outbox::Draft>(dir, &OUTBOX_CACHE, |d| {
-        (crate::outbox::valid_id(&d.id) && d.domain == domain).then_some(d)
-    })
-}
 
 type CliVersionMap = HashMap<PathBuf, (Option<FileStamp>, Instant, String)>;
 static CLI_VERSION_CACHE: LazyLock<Mutex<CliVersionMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));

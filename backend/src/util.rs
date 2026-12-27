@@ -57,6 +57,13 @@ pub fn read_json_opt(path: &Path) -> Result<Option<Value>> {
 pub fn jsonl(path: &Path) -> Vec<Value> {
     read_text(path).map(|text| parse_jsonl(&text)).unwrap_or_default()
 }
+/// The rows of a JSONL file whose text contains `needle` (an id): only those are parsed. An id JSON may write with an
+/// escape is not looked for in the raw text; every row is parsed then.
+pub fn jsonl_with(path: &Path, needle: &str) -> Vec<Value> {
+    if !needle.bytes().all(|b| b.is_ascii_alphanumeric() || b"@_-.:".contains(&b)) { return jsonl(path); }
+    let Ok(raw) = std::fs::read(path) else { return vec![] };
+    String::from_utf8_lossy(&raw).lines().filter(|l| l.contains(needle)).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(Value::is_object).collect()
+}
 pub fn parse_jsonl(text: &str) -> Vec<Value> {
     text.lines()
         .filter(|l| !l.trim().is_empty())
@@ -353,7 +360,7 @@ static SECRET_PATTERNS: LazyLock<[(Regex, &'static str); 11]> = LazyLock::new(||
     raw.map(|(p, r)| (Regex::new(p).expect("internal secret regex"), r))
 });
 /// Masks token/key/secret-like patterns in place; surrounding text and whitespace are kept as-is. The only secret
-/// pattern table (`events::redact` and `logs.rs` build on it). It also runs over chat, notes and memory text, so a
+/// pattern table ([`redact`] and `logs.rs` build on it). It also runs over chat, notes and memory text, so a
 /// pattern must not match ordinary prose. Every pattern stays free of look-around: those run in linear time.
 pub fn redact_secret_patterns(raw: &str) -> String {
     let pats = &*SECRET_PATTERNS;
@@ -395,6 +402,46 @@ pub fn redact_secret_patterns(raw: &str) -> String {
     }
     if out.contains("eyJ") { apply(&mut out, 10); }
     out.into_owned()
+}
+fn redact_long_tokens(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let is_tok = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let mut i = 0;
+    let mut out: Option<String> = None;
+    let mut last_copied = 0;
+    while i < bytes.len() {
+        if is_tok(bytes[i]) {
+            let start = i;
+            while i < bytes.len() && is_tok(bytes[i]) { i += 1; }
+            if i - start >= 32 {
+                let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+                buf.push_str(&s[last_copied..start]);
+                buf.push_str("<redacted>");
+                last_copied = i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    match out {
+        Some(mut buf) => { buf.push_str(&s[last_copied..]); buf }
+        None => s.to_string(),
+    }
+}
+/// The masking of [`redact`] alone: line breaks and length are kept.
+pub(crate) fn mask(raw: &str) -> String {
+    // URL paths first: the shared table's userinfo mask changes the host part.
+    let step1 = if raw.contains("://") {
+        replace(r#"(https?://(?:<redacted>@)?[^/\s\"'<>]+)/(?!<redacted>)[^\s\"'<>]*"#, raw, "$1/<redacted>")
+    } else {
+        raw.to_string()
+    };
+    let step2 = redact_secret_patterns(&step1);
+    redact_long_tokens(&step2)
+}
+pub fn redact(raw: &str, limit: usize) -> String {
+    let out = clean(&mask(raw));
+    if out.chars().count() > limit { format!("{}...", out.chars().take(limit.saturating_sub(3)).collect::<String>()) } else { out }
 }
 /// The first JSON object in model output: the raw text, a fenced ```json block, or the outermost `{…}` span.
 pub fn extract_json_object(raw: &str) -> Option<Value> {
@@ -455,12 +502,16 @@ pub fn clip(text: &str, max_chars: usize) -> String {
     let head: String = it.by_ref().take(max_chars).collect();
     if it.next().is_some() { format!("{head}…") } else { head }
 }
-/// Like [`clip`] but keeps the end too: about the first 3/16 and the last 4/5 of `max_chars`, joined by `"\n…\n"`.
-/// For texts whose conclusion sits at the end (a session's final message ends with its per-item self-check list).
+/// Like [`clip`] but keeps the end too: about the first 1/5 and the last 4/5 of `max_chars`, joined by `"\n…\n"`,
+/// falling back to head clipping when `max_chars < 32`. Always returns at most `max_chars` characters.
 pub fn clip_middle(text: &str, max_chars: usize) -> String {
     let n = text.chars().count();
     if n <= max_chars { return text.to_string(); }
-    let (head_n, tail_n) = (max_chars * 3 / 16, max_chars * 4 / 5);
+    if max_chars == 0 { return String::new(); }
+    if max_chars < 32 { return clip(text, max_chars - 1); }
+    let avail = max_chars - 3;
+    let tail_n = avail * 4 / 5;
+    let head_n = avail - tail_n;
     let head: String = text.chars().take(head_n).collect();
     let tail: String = text.chars().skip(n - tail_n).collect();
     format!("{}\n…\n{}", head.trim_end(), tail.trim_start())
@@ -690,5 +741,18 @@ mod tests {
         assert_eq!(s(&Value::Null), "");
         assert!(!present(&json!("")) && present(&json!(0)) && !present(&json!(false)));
         assert_eq!(lines("a\r\n\nb\n"), ["a", "", "b"]);
+    }
+
+    #[test]
+    fn clip_middle_preserves_head_and_tail_and_handles_small_caps() {
+        assert_eq!(clip_middle("short", 10), "short");
+        assert_eq!(clip_middle("abcdef", 0), "");
+        assert_eq!(clip_middle("abcdef", 1), "…");
+        assert_eq!(clip_middle("abcdefghij", 5), "abcd…");
+        let small = clip_middle("0123456789abcdefghijklmnopqrstuvwxyz", 31);
+        assert!(small.chars().count() <= 31 && small.starts_with("01234"));
+        let long = format!("HEAD-START {} TAIL-END", "middle ".repeat(800));
+        let out = clip_middle(&long, 4_000);
+        assert!(out.chars().count() <= 4_000 && out.contains("HEAD-START") && out.contains("TAIL-END") && out.contains("\n…\n"));
     }
 }

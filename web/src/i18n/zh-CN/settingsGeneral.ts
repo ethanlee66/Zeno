@@ -146,7 +146,7 @@ const settingsGeneral = {
     hideReleaseNotes: "收起更新日志",
     disabledReason: {
       dev_mode: "当前处于开发源码模式，请通过 Git 拉取源码构建。",
-      private_build: "当前为本地私有构建，为防止被公开包覆盖私有组件，请通过本地工作区升级。",
+      local_build: "当前版本由本机源码构建，请在源码目录重新构建来升级，以免被下载的发布版覆盖。",
       readonly_volume: "当前运行在只读磁盘镜像中，请先将 Zeno.app 拖入「应用程序」目录后再更新。",
       unwritable_dir: "当前安装目录无写入权限，请前往发版页面手动下载覆盖。",
       external_package: "当前通过系统包安装（如 .deb），请前往发版页面下载新包升级。",

@@ -41,6 +41,12 @@ function apply(l: Locale) {
 }
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 
+/** Takes over a language chosen in another window. */
+export function rereadLocale(): void {
+  const l = readCache();
+  if (l) apply(l);
+}
+
 /** Active locale, for non-React code. */
 export const getLocale = (): Locale => current;
 /** Active dictionary, for non-React code (api.ts, module-level helpers). Components should use `useT()`. */

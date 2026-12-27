@@ -1,12 +1,13 @@
 //! Task-session configuration, repository self-check policy, git status helpers, and design-first plan endpoints.
 pub mod config;
 pub mod design;
+pub mod evidence;
 pub mod git_snap;
 pub mod policy;
 pub mod settings;
 
 use crate::{
-    api::Http, proposals, todos::Todos,
+    http::Http, proposals, todos::Todos,
     util::{self, Result, iso_now},
 };
 use serde_json::{Value, json};

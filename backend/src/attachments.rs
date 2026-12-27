@@ -14,9 +14,9 @@
 //! Collection is off while the WeChat privacy policy is in `strict` redaction mode ([`collection_blocked`]).
 //!
 //! Sources: mail (sync-time cache, [`cache_mail`]), Feishu (`<file key=… name=…/>` / `<image key=…/>` downloaded
-//! on reference with the read-only `lark-cli im +messages-resources-download`) and WeChat (private `wechat-vault`
-//! build only: it plugs into [`collect_wechat`] and stores files with [`store_file`] / [`store_bytes`]).
-use crate::{evidence, todos::Todos, util::{self, Lock, Result, s}};
+//! on reference with the read-only `lark-cli im +messages-resources-download`) and WeChat (a collector
+//! plugin that declares `fetch`: [`collect_wechat`]).
+use crate::{evidence, sync::plugin::{self, Fetched}, todos::Todos, util::{self, Lock, Result, s}};
 use chrono::{DateTime, Duration, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -181,7 +181,7 @@ fn parse_at(v: &str) -> Option<DateTime<FixedOffset>> { DateTime::parse_from_rfc
 /// Strict redaction mode of the WeChat privacy policy turns collection off for every source; an unreadable policy
 /// counts as strict (fail closed).
 pub fn collection_blocked(root: &Path) -> bool {
-    match crate::wechat_policy::Policy::load(&crate::wechat_policy::policy_path(root)) {
+    match crate::wechat_policy::Policy::of_root(root) {
         Ok(p) => s(&p.raw["redaction_mode"]) == "strict",
         Err(_) => true,
     }
@@ -350,7 +350,8 @@ pub fn inspect_local(root: &Path, source_id: &str, domain: &str) -> Result<Sourc
     match kind {
         KIND_MAIL => reference_mail(root, domain, sid, &row, &dir)?,
         KIND_WECHAT => {
-            if read_manifest(&dir).is_none() {
+            // Uncollected message of a collector plugin: preview without starting the program.
+            if read_manifest(&dir).is_none() && !plugin::can_fetch(root, &row) {
                 collect_wechat(root, domain, sid, &row)?;
             }
         }
@@ -612,11 +613,16 @@ fn feishu_profile(root: &Path, domain: &str) -> String {
     cols.iter().filter(|c| c.domain == domain && c.kind == "feishu").max_by_key(|c| c.enabled()).map(|c| s(&c.config["profile"]).trim().to_string()).unwrap_or_default()
 }
 
-/// Downloads one resource into a private temp dir (lark-cli writes into its working directory) and reads the file.
-fn download_feishu(root: &Path, run: Runner, profile: &str, message_id: &str, r: &FeishuResource) -> std::result::Result<(String, Vec<u8>), &'static str> {
+/// A private, empty working directory for a program that writes the files it was asked for; deleted when dropped.
+fn download_dir(root: &Path) -> std::result::Result<tempfile::TempDir, &'static str> {
     let tmp_base = base(root).join(TMP);
     ensure_private_dir(&tmp_base).map_err(|_| REASON_NOT_FOUND)?;
-    let tmp = tempfile::Builder::new().prefix("dl-").tempdir_in(&tmp_base).map_err(|_| REASON_NOT_FOUND)?;
+    tempfile::Builder::new().prefix("dl-").tempdir_in(&tmp_base).map_err(|_| REASON_NOT_FOUND)
+}
+
+/// Downloads one resource into a private temp dir (lark-cli writes into its working directory) and reads the file.
+fn download_feishu(root: &Path, run: Runner, profile: &str, message_id: &str, r: &FeishuResource) -> std::result::Result<(String, Vec<u8>), &'static str> {
+    let tmp = download_dir(root)?;
     let mut args: Vec<String> = vec![];
     if !profile.is_empty() && profile != "default" { args.extend(["--profile".into(), profile.into()]); }
     args.extend(crate::runtime::strings(&["im", "+messages-resources-download", "--message-id", message_id, "--file-key", &r.key, "--type", if r.image { "image" } else { "file" }, "--as", "user"]));
@@ -658,7 +664,7 @@ fn reference_feishu(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Pat
     Ok(())
 }
 
-/// `[文件] 标题` lines and `[图片]` markers of a WeChat message (what the vault parser writes).
+/// `[文件] 标题` lines and `[图片]` markers of a WeChat message (collected messages spell them this way).
 pub fn wechat_mentions(content: &str) -> Vec<String> {
     let mut out = vec![];
     for line in content.lines() {
@@ -832,32 +838,89 @@ fn retryable_miss(m: &Manifest) -> bool { !m.unavailable.is_empty() && m.unavail
 
 /// Writes an empty manifest so a source counts as attempted without listing anything (a chat the WeChat privacy
 /// policy denies: neither files nor their names are recorded).
-#[cfg_attr(not(feature = "wechat-vault"), allow(dead_code))]
 pub(crate) fn mark_attempted(root: &Path, domain: &str, source_id: &str, kind: &str) -> Result<()> {
     if !domain_ok(root, domain) { return Err(format!("unknown domain: {domain}")); }
     let _lock = Lock::acquire(root, LOCK)?;
     upsert_manifest(&domain_source_dir(root, domain, source_id), source_id, kind, domain, vec![]).map(|_| ())
 }
 
-/// WeChat collection (design §11.3, attempted once per source and domain). The private `wechat-vault` build matches
-/// the row's file / image in the WeChat container (`vault::attach`: size must equal `totallen`; several equal sizes
-/// → closest time; none → owner picks among candidates) and stores them with [`store_file`] using a [`Match`]
-/// (`exact` / `size_time`, or `ambiguous` + `candidates` + `group`, one stored file per candidate), recording misses
-/// with [`record_unavailable`]; denied chats are never collected. The public build cannot read the WeChat
-/// container, so every mention is listed as `unsupported`; so are those of collector plugin messages (`wx4:`) in any
-/// build.
+/// Drops the record of a miss, so that it does not stay next to what is found now.
+fn forget_miss(root: &Path, dir: &Path) -> Result<()> {
+    let _lock = Lock::acquire(root, LOCK)?;
+    let _ = fs::remove_file(dir.join(MANIFEST));
+    Ok(())
+}
+
+/// Store refusals are reason codes already recorded on the manifest; anything else is an error.
+pub(crate) fn settle(r: Result<Meta>) -> Result<()> {
+    match r {
+        Ok(_) => Ok(()),
+        Err(e) if [REASON_TOO_LARGE, REASON_OVER_LIMIT, REASON_NOT_FOUND, REASON_REDACTION].contains(&e.as_str()) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// A file that may be the attachment of a WeChat message; `modified` in Unix seconds, 0 = unknown.
+pub(crate) struct Located { pub name: String, pub path: PathBuf, pub modified: i64 }
+
+/// Stores every candidate of one mentioned WeChat file (`label`) as one ambiguous group, best guess first: the owner picks.
+pub(crate) fn store_candidates(root: &Path, domain: &str, sid: &str, label: &str, files: Vec<Located>) -> Result<()> {
+    let (mut listed, mut too_large): (Vec<(Located, Candidate)>, u64) = (vec![], 0);
+    for f in files {
+        let bytes = match read_regular(&f.path, MAX_FILE_BYTES) {
+            Ok(b) => b,
+            Err(REASON_TOO_LARGE) => { too_large = too_large.max(fs::symlink_metadata(&f.path).map_or(0, |m| m.len())); continue; }
+            Err(_) => continue,
+        };
+        let sha = util::sha256(&bytes, 64);
+        if listed.iter().any(|(_, x)| x.attachment_id == sha) { continue; }
+        let cand = Candidate { attachment_id: sha, name: clean_name(&f.name), size: bytes.len() as u64, time: util::unix_iso(f.modified) };
+        listed.push((f, cand));
+    }
+    if listed.is_empty() { return record_unavailable(root, domain, sid, KIND_WECHAT, label, too_large, if too_large > 0 { REASON_TOO_LARGE } else { REASON_NOT_FOUND }); }
+    let matched = Match {
+        kind: MATCH_AMBIGUOUS.into(), confidence: 1.0 / listed.len() as f64,
+        candidates: listed.iter().map(|(_, x)| x.clone()).collect(), group: util::sha256(format!("{sid}\n{label}"), 12),
+    };
+    for (f, _) in &listed { settle(store_file(root, domain, sid, KIND_WECHAT, &f.name, &f.path, matched.clone()))?; }
+    Ok(())
+}
+
+/// Asks the collector plugin for the file of `row`. The lock is only taken to store: the program may take a while. An
+/// earlier miss stays recorded until there is an answer.
+fn collect_from_plugin(root: &Path, domain: &str, sid: &str, row: &Value, dir: &Path) -> Result<()> {
+    let mentions = wechat_mentions(&s(&row["content"]));
+    if mentions.is_empty() && !row["attachment"].is_object() { return Ok(()); }
+    if !plugin::may_fetch(root, row) {
+        forget_miss(root, dir)?;
+        return mark_attempted(root, domain, sid, KIND_WECHAT);
+    }
+    let label = mentions.into_iter().find(|m| !m.is_empty()).unwrap_or_else(|| "[文件]".into());
+    let tmp = download_dir(root);
+    let found = match &tmp { Ok(tmp) => plugin::fetch(root, row, sid, tmp.path()), Err(reason) => Fetched::Missing(reason, 0) };
+    let named = |f: Located| if clean_name(&f.name).is_empty() { Located { name: label.clone(), ..f } } else { f };
+    forget_miss(root, dir)?;
+    match found {
+        Fetched::Missing(reason, size) => record_unavailable(root, domain, sid, KIND_WECHAT, &label, size, reason),
+        Fetched::One(file, matched) => { let f = named(file); settle(store_file(root, domain, sid, KIND_WECHAT, &f.name, &f.path, matched)) }
+        Fetched::Several(files) => store_candidates(root, domain, sid, &label, files.into_iter().map(named).collect()),
+    }
+}
+
+/// WeChat collection (design §11.3, attempted once per source and domain). A collector plugin that declares `fetch` is
+/// asked for the file of its own messages and of any row with an `attachment`. What it finds is stored with a [`Match`]
+/// (`exact` / `size_time`, or `ambiguous` with one stored file per candidate), a miss is recorded; denied chats are never
+/// collected. Without such a plugin, and for older rows without an `attachment`, every mention is listed as `unsupported`.
 pub fn collect_wechat(root: &Path, domain: &str, source_id: &str, row: &Value) -> Result<()> {
-    let dir = domain_source_dir(root, domain, source_id);
+    let (dir, sid) = (domain_source_dir(root, domain, source_id), source_id.trim());
+    let fetch = plugin::can_fetch(root, row);
     if let Some(m) = read_manifest(&dir) {
         // WeChat downloads files lazily: a source that only recorded `not_found` (nothing stored) is retried when it is
         // referenced again (card drafted), so a file the owner opened later is picked up. The tick never gets here for
         // collected sources.
-        if !cfg!(feature = "wechat-vault") || !retryable_miss(&m) || !list(root, domain, source_id).items.is_empty() { return Ok(()); }
-        let _lock = Lock::acquire(root, LOCK)?;
-        let _ = fs::remove_file(dir.join(MANIFEST));
+        if !fetch || !retryable_miss(&m) || !list(root, domain, source_id).items.is_empty() { return Ok(()); }
     }
-    #[cfg(feature = "wechat-vault")]
-    if !crate::wechat_policy::is_plugin_id(source_id.trim()) { return crate::vault::attach::collect(root, domain, source_id.trim(), row); }
+    if fetch { return collect_from_plugin(root, domain, sid, row, &dir); }
     let mentions = wechat_mentions(&s(&row["content"]));
     if mentions.is_empty() { return Ok(()); }
     let _lock = Lock::acquire(root, LOCK)?;

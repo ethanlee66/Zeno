@@ -204,6 +204,8 @@ test("odd answers: nothing crashes and no list is not an empty list", () => {
   assert.deepEqual([t?.done, t?.details, t?.tags, t?.line, t?.priority], [false, [], ["t"], 0, ""]);
   assert.deepEqual(one({ details: [], children: ["x"] }).details, ["x"]);
   assert.equal(sourceId(one({ source_ids: ["id:abc", "om_1"] })), "om_1");
+  const slack = "slack:T01ABC-C02DEF-1766712345-123456";
+  assert.equal(sourceId(one({ source_ids: ["id:abc", slack] })), slack);
 });
 
 test("a change, its undo and whether it is there", () => {
@@ -234,8 +236,9 @@ test("plain text without marks, links and ids", () => {
       "~~旧~~ *新* `code` https://a.example/very/long",
       "**",
       "https://a.example/only",
+      "回复 Alice（`slack:T01ABC-C02DEF-1766712345-123456`）",
     ].map(plain),
-    ["回复：合同", "看 表格", "旧 新 code", "**", "https://a.example/only"],
+    ["回复：合同", "看 表格", "旧 新 code", "**", "https://a.example/only", "回复 Alice"],
   );
 });
 

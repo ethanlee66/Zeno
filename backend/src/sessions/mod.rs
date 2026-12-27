@@ -10,7 +10,7 @@ pub mod changes;
 pub mod queue;
 
 use crate::{
-    api::Http,
+    http::Http,
     artifacts, dispatch,
     proposals::{self, ActionProposal, Speaker},
     runners::managed_cli::ManagedSessionMeta,
@@ -71,21 +71,21 @@ impl Scope {
     pub fn resolve(root: &Path, domain: &str, todo_id: &str, proposal_id: &str) -> Result<std::result::Result<Self, Http>> {
         let store = Todos::new(root);
         let Some(domain) = store.lookup(domain.trim())? else {
-            return Ok(Err(crate::api::error(400, "domain 必须为单一明确域")));
+            return Ok(Err(crate::http::error(400, "domain 必须为单一明确域")));
         };
         let (todo_id, proposal_id) = (todo_id.trim(), proposal_id.trim());
         if todo_id.is_empty() && !proposal_id.is_empty() {
-            if !proposals::valid_proposal_id(proposal_id) { return Ok(Err(crate::api::error(400, "proposal_id 格式无效"))); }
+            if !proposals::valid_proposal_id(proposal_id) { return Ok(Err(crate::http::error(400, "proposal_id 格式无效"))); }
             return Ok(match proposals::read_proposal(root, &domain, proposal_id)? {
                 Some(p) if p.kind == proposals::KIND_TASK_SESSION => Ok(Self::of(&p)),
-                _ => Err(crate::api::error(404, format!("proposal_id {proposal_id} 不属于域 {domain}"))),
+                _ => Err(crate::http::error(404, format!("proposal_id {proposal_id} 不属于域 {domain}"))),
             });
         }
         if !artifacts::valid_todo_id(todo_id) {
-            return Ok(Err(crate::api::error(400, "todo_id 格式无效")));
+            return Ok(Err(crate::http::error(400, "todo_id 格式无效")));
         }
         if store.get(&domain, todo_id)?.is_none() {
-            return Ok(Err(crate::api::error(404, format!("todo_id {todo_id} 不属于域 {domain}"))));
+            return Ok(Err(crate::http::error(404, format!("todo_id {todo_id} 不属于域 {domain}"))));
         }
         Ok(Ok(Self::todo(&domain, todo_id)))
     }

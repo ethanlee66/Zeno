@@ -182,6 +182,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("plugin.package_mismatch", "程序报告的 id 或版本与 plugin.json 不一致", "the program reports another id or version than plugin.json"),
     ("plugin.install_refused", "插件没有通过安装检查，未安装：{error}", "The plugin did not pass the installation check and was not installed: {error}"),
     ("plugin.upgrade_refused", "新版本没有通过安装检查，继续使用原来的版本：{error}", "The new version did not pass the installation check; the current version stays in use: {error}"),
+    ("plugin.prefix_changed", "没有升级，继续使用原来的版本：新版本把消息 ID 前缀从 {old} 改成了 {new}，同一个插件的前缀不能在版本之间改变，请向提供者索取新的插件包", "Not upgraded; the current version stays in use: the new version changes the message id prefix from {old} to {new}, which must not change between versions of a plugin. Ask whoever gave you the package for a new one"),
     ("plugin.install_failed", "无法写入插件文件，未安装：{error}", "Cannot write the plugin files; not installed: {error}"),
     ("plugin.busy", "插件正在安装或卸载，请稍后再试", "A plugin is being installed or removed; try again shortly"),
     ("plugin.uninstall_enabled", "采集插件还在使用中，请先关闭「使用采集插件」并保存，再卸载", "The collector plugin is still switched on; switch it off and save, then uninstall"),
@@ -197,6 +198,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("plugin.bad_id", "采集插件 manifest 的 id 无效（仅限小写字母、数字与 -，最长 48 位）", "Invalid id in the collector plugin manifest (lowercase letters, digits and -, 48 at most)"),
     ("plugin.bad_state", "采集插件 check 返回了未知状态", "Collector plugin check returned an unknown state"),
     ("plugin.bad_page", "采集插件 pull 没有返回 messages 数组，本页未采用", "Collector plugin pull returned no messages array; the page was not used"),
+    ("plugin.bad_search", "采集插件 search 没有返回 messages 数组", "Collector plugin search returned no messages array"),
     ("plugin.bad_cursor", "采集插件 pull 返回的 cursor 无效（必须是不超过 64 KB 的对象），本页未采用", "Collector plugin pull returned an invalid cursor (an object of at most 64 KB is required); the page was not used"),
     ("plugin.no_progress", "采集插件声称还有更多消息，但没有返回消息，也没有移动 cursor", "The collector plugin says there is more but returned no messages and the same cursor"),
     ("plugin.write_failed", "采集插件的消息未能处理或写入，下次同步会重试：{error}", "Messages from the collector plugin could not be processed or written; the next sync retries: {error}"),
@@ -204,8 +206,9 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("plugin.mentions_unknown", "「仅 @ 我」会话有 {n} 条消息无法判断是否 @ 你，已跳过且不会补收：请在 config/events.json 的 triage_prescreen.self_aliases 填写你在群里的称呼", "Skipped {n} messages from mention-only chats for good, because nothing tells whether they mention you: add your group names to triage_prescreen.self_aliases in config/events.json"),
     ("plugin.no_alias", "你设置了「仅 @ 我」会话，但没有填写自己在群里的称呼；如果插件不提供 @ 信息，这些会话的消息会全部跳过。请在 config/events.json 的 triage_prescreen.self_aliases 填写", "You have mention-only chats but no name of yours to look for; unless the plugin reports mentions itself, every message of those chats is skipped. Add your group names to triage_prescreen.self_aliases in config/events.json"),
     ("plugin.bad_policy", "微信隐私策略里有无效的正则：为安全起见，采集插件的会话按「不采集」处理，请在「设置 → 数据源 → 微信」修正", "The WeChat privacy policy has an invalid pattern: chats from the collector plugin are treated as denied until it is fixed in Settings → Sources → WeChat"),
-    ("plugin.backfill_ignored", "采集插件不支持回补（--backfill-*），本次只做了普通增量采集", "The collector plugin does not support backfill (--backfill-*); this run only collected new messages"),
-    ("plugin.both_enabled", "微信采集插件与本地微信快照不能同时启用，请在 config/sources.json 的 wechat 中只保留一个（plugin.enabled / wxvault3.enabled）", "The WeChat collector plugin and the local WeChat snapshot cannot both be enabled; keep only one in wechat of config/sources.json (plugin.enabled / wxvault3.enabled)"),
+    // Move of the WeChat privacy policy (wechat_policy/migration.rs).
+    ("policy.not_migrated", "微信隐私规则还没有移到新位置 config/wechat_policy.json{why}。在此之前微信功能暂停，不会按默认规则采集；重新启动 Zeno 会自动重试，也可以运行 zeno-runtime migrate-wechat-policy 查看", "The WeChat privacy rules have not been moved to their new place config/wechat_policy.json yet{why}. Until then WeChat is paused instead of collecting with the default rules; restarting Zeno tries again, or run zeno-runtime migrate-wechat-policy to look into it"),
+    ("policy.reader_removed", "Zeno 不再自带微信读取功能，现在只处理队列目录里的微信消息。要继续自动采集，请在「设置 → 数据源 → 微信 → 采集插件」安装并启用采集插件", "Zeno no longer has a built-in WeChat reader; only messages in the queue folder are processed now. To keep collecting automatically, install and enable a collector plugin in Settings → Sources → WeChat → Collector plugin"),
     ("plugin.range", "微信「{label}」必须在 {min} 到 {max} 之间", "WeChat \"{label}\" must be between {min} and {max}"),
     ("plugin.owner_only", "采集插件会以主人身份运行本机程序，只能由主人在「设置 → 数据源 → 微信 → 采集插件」中安装和设置；请去掉 config.plugin", "A collector plugin runs a local program as the owner, so only the owner can install and set it in Settings → Sources → WeChat → Collector plugin; remove config.plugin"),
     // Task runner plugin packages (runners/package.rs).
@@ -308,6 +311,8 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("bot.evo_approve_failed", "批准提案失败", "Approving the proposal failed"),
 
 
+    // sources.json loader (sources::reject_legacy).
+    ("sources.err.legacy", "{source}：仍是旧的 `domains` 格式；重启 Zeno 即可自动迁移，或运行 `zeno-runtime migrate-sources --apply`（若重启后仍如此，运行 `zeno-runtime migrate-sources` 查看原因）", "{source}: still in the old `domains` layout; restart Zeno to migrate it automatically, or run `zeno-runtime migrate-sources --apply` (if it stays, `zeno-runtime migrate-sources` shows what blocks it)"),
     // Generated todo Markdown (`todos::Todos::template` and missing-section headings; never rewrites existing ones).
     ("todo.h.triage", "## 🔴 待确认（Triage — 由 Zeno 自动采集，等你点头）", "## 🔴 Needs decision (Triage — collected by Zeno, awaiting your OK)"),
     ("todo.h.active", "## 🟡 进行中 / 今日重点", "## 🟡 In progress / Today"),

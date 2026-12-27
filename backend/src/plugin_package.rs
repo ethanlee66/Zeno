@@ -18,6 +18,10 @@ const MAX_DESCRIPTOR_BYTES: u64 = 64 * 1024;
 const MAX_FILES: usize = 64;
 pub(crate) const MAX_OPTIONS: usize = 8;
 pub(crate) const OPTION_KEY_RX: &str = r"^[a-z][a-z0-9-]{0,31}\z";
+/// Prefixes a collector's message ids may get; the first one when the package names none.
+pub(crate) const ID_PREFIXES: [&str; 2] = ["wx4", "wx3"];
+/// Optional subcommands of a collector; a package may name others, which are ignored.
+const CAPABILITIES: [&str; 2] = ["fetch", "search"];
 const DESCRIPTOR: &str = "plugin.json";
 /// Names the active version, next to the version folders.
 pub(crate) const CURRENT: &str = "current.json";
@@ -82,6 +86,8 @@ pub(crate) struct Package {
     pub command: String, pub files: Vec<PackedFile>,
     /// `[{key, label, type, help}]`; collectors only.
     pub options: Vec<Value>,
+    /// One of [`ID_PREFIXES`], and the [`CAPABILITIES`] it declares; collectors only.
+    pub id_prefix: &'static str, pub capabilities: Vec<&'static str>,
 }
 impl Package {
     pub(crate) fn open(root: &Path, kind: Kind, bytes: &[u8]) -> Result<Self> { Self::open_capped(root, kind, bytes, MAX_UNPACKED_BYTES) }
@@ -120,6 +126,13 @@ impl Package {
         let version = Some(owner_text(&doc["version"], 40)).filter(|v| !v.is_empty()).ok_or_else(|| bad("version"))?;
         let label = Some(owner_text(&doc["label"], 80)).filter(|l| !l.is_empty()).ok_or_else(|| bad("label"))?;
         let options = Self::options(&doc["options"]).filter(|o| kind == Kind::Collector || o.is_empty()).ok_or_else(|| bad("options"))?;
+        let (mut id_prefix, mut capabilities) = (ID_PREFIXES[0], vec![]);
+        if kind == Kind::Collector {
+            if !doc["id_prefix"].is_null() { id_prefix = ID_PREFIXES.into_iter().find(|p| doc["id_prefix"] == *p).ok_or_else(|| bad("id_prefix"))?; }
+            let named = arr(&doc["capabilities"]);
+            if !(doc["capabilities"].is_null() || doc["capabilities"].is_array()) || !named.iter().all(Value::is_string) { return Err(bad("capabilities")); }
+            capabilities = CAPABILITIES.into_iter().filter(|c| named.iter().any(|n| n == c)).collect();
+        }
 
         let listed = doc["files"].as_array().filter(|f| (1..=MAX_FILES).contains(&f.len())).ok_or_else(|| bad("files"))?;
         // Names that differ only in case are one file on macOS and Windows.
@@ -146,7 +159,7 @@ impl Package {
             if util::sha256(&bytes, 64) != sha { return Err(about("plugin.changed_file", path)); }
             files.push(PackedFile { path: path.into(), bytes, executable });
         }
-        Ok(Self { kind, id, label, version, size: bytes.len(), sha256: util::sha256(bytes, 64), command, files, options })
+        Ok(Self { kind, id, label, version, size: bytes.len(), sha256: util::sha256(bytes, 64), command, files, options, id_prefix, capabilities })
     }
 
     fn options(v: &Value) -> Option<Vec<Value>> {
@@ -208,7 +221,7 @@ pub(crate) fn stage(app: &Path, pkg: &Package) -> io::Result<String> {
 pub(crate) fn discard(app: &Path, dir: &str) { let _ = fs::remove_dir_all(app.join(dir)); }
 pub(crate) fn activate(app: &Path, pkg: &Package, dir: &str) -> Result<()> {
     let mut doc = json!({"dir": dir, "command": pkg.command, "id": pkg.id, "label": pkg.label, "version": pkg.version, "sha256": pkg.sha256, "installed_at": util::iso_now()});
-    if pkg.kind == Kind::Collector { doc["options"] = json!(pkg.options); }
+    if pkg.kind == Kind::Collector { (doc["options"], doc["id_prefix"], doc["capabilities"]) = (json!(pkg.options), json!(pkg.id_prefix), json!(pkg.capabilities)); }
     util::write_private_json(&app.join(CURRENT), &doc)
 }
 /// Drops every version folder but `dir` and the `previous` one, which a running process may still be using.

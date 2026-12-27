@@ -320,6 +320,8 @@ export interface ComposerBoxProps {
   streaming: boolean; supportsLiveSteer: boolean; compact?: boolean; placeholder: string;
   steerMode: SteerMode; onSteerModeChange: (next: SteerMode) => void;
   inputRef?: RefObject<HTMLTextAreaElement | null>; enginePicker?: ReactNode;
+  /** Voice controls placed just left of the send/stop button. */
+  rightExtra?: ReactNode;
   attachments: ComposerAttachment[]; onAddFiles: (files: File[]) => void; onRemoveAttachment: (key: string) => void;
 }
 
@@ -327,6 +329,7 @@ export function ComposerBox({
   variant, value, onChange, onSubmit, onSendInNew, onStop,
   streaming, supportsLiveSteer, compact, placeholder,
   steerMode, onSteerModeChange, inputRef, enginePicker,
+  rightExtra,
   attachments, onAddFiles, onRemoveAttachment,
 }: ComposerBoxProps) {
   const t = useT().ask.composer;
@@ -375,6 +378,7 @@ export function ComposerBox({
           {enginePicker}
         </>
       }
+      rightExtra={rightExtra}
       rightActions={
         streaming ? (
           <>

@@ -27,6 +27,7 @@ import { ChildNote, SourceLink } from "./ChildParts";
 import { PlanBar, PlanSection, PlanSheet, usePlan } from "./Plan";
 import { Acceptance, Effect, Files, More, StateLine, TaskTitle } from "./TaskDetails";
 import { SendNote, Waiting } from "./Waiting";
+import { Dictating } from "../../voice/useVoice";
 
 function SessionState({ card, session, planReady }: { card: Card; session: TaskSession; planReady: boolean }) {
   const phase = session.state.reading?.phase;
@@ -225,7 +226,10 @@ export function SessionScreen({
   const plan = usePlan(card, card.updatedAt, planReady);
   const { close: closePlan } = plan;
   const deciding = planReady || decide.stage !== "idle";
-  let asksPlan = deciding;
+  // Swapping the input would drop a dictation, so that waits until its text is in.
+  const [isDictating, setDictating] = useState(false);
+  const [asksPlan, setAsksPlan] = useState(deciding);
+  if (!isDictating && asksPlan !== deciding) setAsksPlan(deciding);
   const { verdict, clear } = decide;
   useEffect(() => {
     // What became of this plan says nothing about the next one.
@@ -332,6 +336,7 @@ export function SessionScreen({
       )}
     </>
   );
+  input = <Dictating value={setDictating}>{input}</Dictating>;
   const thread = (end: number) =>
     loading ? (
       <ThreadBones />

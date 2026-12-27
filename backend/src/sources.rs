@@ -3,7 +3,7 @@ use crate::{config::{Domain, Domains}, i18n::Locale, util::{self, Result, s}};
 use serde_json::{Map, Value, json};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::LazyLock};
 
-pub const TYPES: [&str; 7] = ["feishu", "wecom", "gitlab", "cnb", "github", "dingtalk", "mail"];
+pub const TYPES: [&str; 8] = ["feishu", "wecom", "github", "cnb", "gitlab", "dingtalk", "mail", "slack"];
 /// Mail providers implemented today; `graph` / `local` are reserved for later phases.
 pub const MAIL_PROVIDERS: [&str; 2] = ["imap", "ews"];
 const MAIL_PROVIDERS_PLANNED: [&str; 2] = ["graph", "local"];
@@ -13,8 +13,8 @@ pub fn labels() -> Value { labels_for(Locale::ZhCn) }
 /// Collector type labels in `locale` (the defaults a new or migrated connection is labelled with).
 pub fn labels_for(locale: Locale) -> Value {
     match locale {
-        Locale::ZhCn => json!({"feishu":"飞书","wecom":"企业微信","gitlab":"GitLab","cnb":"CNB","github":"GitHub","dingtalk":"钉钉","mail":"邮件"}),
-        Locale::En => json!({"feishu":"Feishu","wecom":"WeCom","gitlab":"GitLab","cnb":"CNB","github":"GitHub","dingtalk":"DingTalk","mail":"Mail"}),
+        Locale::ZhCn => json!({"feishu":"飞书","wecom":"企业微信","gitlab":"GitLab","cnb":"CNB","github":"GitHub","dingtalk":"钉钉","mail":"邮件","slack":"Slack"}),
+        Locale::En => json!({"feishu":"Feishu","wecom":"WeCom","gitlab":"GitLab","cnb":"CNB","github":"GitHub","dingtalk":"DingTalk","mail":"Mail","slack":"Slack"}),
     }
 }
 /// Default label of `kind` in `locale`.
@@ -25,7 +25,7 @@ pub fn is_default_label(kind: &str, label: &str) -> bool {
 }
 
 /// Kinds that may have extra (non-primary) connections in one workspace; feishu / wecom / mail stay one per workspace.
-pub const MULTI_INSTANCE: [&str; 4] = ["github", "gitlab", "cnb", "dingtalk"];
+pub const MULTI_INSTANCE: [&str; 5] = ["github", "gitlab", "cnb", "dingtalk", "slack"];
 
 /// One configured source connection (sources.json `connections[]`).
 /// `primary` connections keep the pre-connection paths, source keys and credential names; extras (multi-instance
@@ -106,7 +106,7 @@ pub fn valid_connection_id(id: &str) -> bool {
 }
 
 /// Channel words `zeno-sync --only` (`sync::resolve_only`) resolves before connection ids.
-pub const SYNC_KEYWORDS: [&str; 5] = ["all", "wechat", "feishu", "wecom", "mail"];
+pub const SYNC_KEYWORDS: [&str; 6] = ["all", "wechat", "feishu", "wecom", "mail", "slack"];
 
 /// What a connection id would be shadowed by in `zeno-sync --only`, which resolves keywords and workspaces first.
 #[derive(Debug, PartialEq)]
@@ -144,6 +144,7 @@ pub fn collector_keychain_service(domain: &str, kind: &str) -> Option<String> {
         "cnb" => format!("zeno-{dom}-cnb-token"),
         "dingtalk" => format!("zeno-{dom}-dingtalk-secret"),
         "wecom" => format!("zeno-{dom}-wecom-secret"),
+        "slack" => format!("zeno-{dom}-slack-token"),
         _ => return None,
     })
 }
@@ -161,6 +162,7 @@ pub fn collector_env_var(domain: &str, kind: &str) -> Option<String> {
         "cnb" => format!("ZENO_{dom}_CNB_TOKEN"),
         "dingtalk" => format!("ZENO_{dom}_DINGTALK_SECRET"),
         "wecom" => format!("ZENO_{dom}_WECOM_SECRET"),
+        "slack" => format!("ZENO_{dom}_SLACK_TOKEN"),
         _ => return None,
     })
 }
@@ -347,7 +349,7 @@ fn mail_accounts(cfg: &Value) -> Vec<(String, Value)> {
 /// file, so a save can never mistake it for "no connections" and wipe it.
 pub fn reject_legacy(doc: &Value, source: &str, locale: Locale) -> Result<()> {
     if doc.get("domains").is_none() { return Ok(()); }
-    Err(crate::prompts::tr(locale, "sources.err.legacy", &[("source", source)]))
+    Err(crate::i18n::tr(locale, "sources.err.legacy", &[("source", source)]))
 }
 
 /// One collector entry exactly as written, before registry resolution. Never fails, so raw readers and lenient
@@ -412,6 +414,16 @@ fn validate_collector(pfx: &str, kind: &str, cfg: &Value) -> Result<()> {
             });
             if !ok { return Err(format!("{pfx}.ws_url: must be a wss:// URL without embedded credentials")); }
         }
+    }
+    if kind == "slack" {
+        let base = s(&cfg["api_base"]);
+        let base = base.trim();
+        // The user token is sent there.
+        let ok = base.is_empty() || url::Url::parse(base).is_ok_and(|u| {
+            let loopback = matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+            (u.scheme() == "https" || (u.scheme() == "http" && loopback)) && u.username().is_empty() && u.password().is_none()
+        });
+        if !ok { return Err(format!("{pfx}.api_base: must be an https:// URL without embedded credentials")); }
     }
     if kind == "mail" { validate_mail(cfg).map_err(|(msg, field)| format!("{pfx}.{field}: {msg}"))?; }
     if kind == "feishu" { validate_streams(cfg).map_err(|(msg, field)| format!("{pfx}.{field}: {msg}"))?; }
@@ -703,7 +715,7 @@ mod tests {
         let long = mail_keychain_service(&format!("a{}", "-b".repeat(20)), &"x".repeat(32));
         assert!(crate::brain::fast::is_valid_keychain_service(&long) && long.len() <= 64, "{long}");
         assert!(!long.contains("--"), "{long}");
-        for kind in ["github", "gitlab", "cnb", "dingtalk", "wecom"] {
+        for kind in ["github", "gitlab", "cnb", "dingtalk", "wecom", "slack"] {
             let svc = collector_keychain_service(&format!("a{}", "-b".repeat(20)), kind).unwrap();
             assert!(crate::brain::fast::is_valid_keychain_service(&svc) && svc.len() <= 64, "{svc}");
         }
@@ -758,11 +770,11 @@ mod tests {
         assert!(bad(json!([{"id": "g1", "kind": "github"}, {"id": "g1", "kind": "cnb"}])).contains("duplicate"));
         for id in ["G1", "a_b", "", "-a", "gh-", &"x".repeat(49)] { assert!(bad(json!([{"id": id, "kind": "github"}])).contains("invalid connection id"), "{id}"); }
         // Ids `zeno-sync --only` would resolve as a keyword or a workspace (id, alias, label) first are refused.
-        for id in ["all", "wechat", "feishu", "wecom", "mail", "work", "job", "side"] {
+        for id in ["all", "wechat", "feishu", "wecom", "mail", "slack", "work", "job", "side"] {
             assert!(bad(json!([{"id": id, "kind": "github"}])).contains("zeno-sync --only"), "{id}");
         }
         assert!(parse(&json!({"connections": [{"id": "work-github", "kind": "github"}, {"id": "mail-2", "kind": "mail"}]}), &reg, "t").is_ok());
-        assert!(bad(json!([{"id": "g", "kind": "slack"}])).contains("unknown collector type"));
+        assert!(bad(json!([{"id": "g", "kind": "carrier-pigeon"}])).contains("unknown collector type"));
         assert!(bad(json!([{"id": "g", "kind": "github", "primary": "no"}])).contains("primary"));
         assert!(bad(json!([{"id": "g", "kind": "gitlab", "enabled": true}])).contains("connections[0].config: `base_url`"));
         assert!(bad(json!({"id": "g"})).contains("must be an array"));

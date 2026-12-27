@@ -27,6 +27,7 @@ const shell = {
     copyDraftDone: "Copy reply draft & mark done",
     back: "Clear selection / filters",
     askZeno: "Ask Zeno (AI assistant)",
+    dictation: "Dictate (hold or tap)",
     openSettings: "Open / close Settings",
     customize: "Shortcut settings",
   },

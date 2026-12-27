@@ -6,7 +6,7 @@
 //! Reclaim flags (`reclaimable` / `reclaim_blockers`), session directories, strays and prunable records come
 //! from [`crate::reclaim`], which owns every destructive step (design §10).
 use crate::{
-    api::Http,
+    http::Http,
     merge_watch::{self, git_env, git_out, is_hex_oid},
     proposals::{self, KIND_TASK_SESSION},
     reclaim,
@@ -566,7 +566,7 @@ pub fn api(root: &Path, domain: &str, refresh: bool) -> Result<Http> {
         "" | "all" => None,
         raw => match Todos::new(root).lookup(raw)? {
             Some(d) => Some(d),
-            None => return Ok(crate::api::error(400, format!("unknown domain: {raw}"))),
+            None => return Ok(crate::http::error(400, format!("unknown domain: {raw}"))),
         },
     };
     let opts = Options { worktree_roots: default_worktree_roots(root), refresh, spawn_sizes: true, live: reclaim::cached_live };

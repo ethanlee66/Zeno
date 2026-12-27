@@ -388,12 +388,12 @@ fn try_execute_turn_app_server(
             crate::events::eprint("warn", &format!("codex app-server unavailable, falling back to codex exec: {}", redact(&reason, 200)));
             None
         }
-        Err(CodexAppError::Turn(err)) => {
-            let _ = fs::write(stderr_log, &err);
+        Err(CodexAppError::Turn { message, thread_id }) => {
+            let _ = fs::write(stderr_log, &message);
             Some(TurnOutput {
                 cancelled: cancel(),
-                native_session_id: meta.native_session_id.clone(),
-                error: Some(format!("codex app-server 执行失败：{}", redact(&err, 320))),
+                native_session_id: trim_opt(Some(&thread_id)).map(str::to_string).or_else(|| meta.native_session_id.clone()),
+                error: Some(format!("codex app-server 执行失败：{}", redact(&message, 320))),
                 resolved_model: meta.model.clone(),
                 ..Default::default()
             })

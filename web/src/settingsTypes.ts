@@ -44,7 +44,7 @@ export type ZenoUpdateStatus =
 
 export type ZenoUpdateDisabledReason =
   | "dev_mode"
-  | "private_build"
+  | "local_build"
   | "readonly_volume"
   | "unwritable_dir"
   | "external_package"
@@ -53,7 +53,6 @@ export type ZenoUpdateDisabledReason =
 export interface ZenoUpdateState {
   status: ZenoUpdateStatus;
   currentVersion: string;
-  edition: "public" | "private";
   autoCheck: boolean;
   latestVersion: string | null;
   releaseTag: string | null;
@@ -73,7 +72,6 @@ export interface ZenoUpdateState {
 export interface SettingsInfoResponse {
   ok: boolean;
   version: string;
-  edition?: "public" | "private";
   platform: string;
   arch: string;
   data_root: string;

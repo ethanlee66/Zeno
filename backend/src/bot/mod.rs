@@ -2,7 +2,7 @@
 pub mod cards;
 pub mod feishu;
 
-use crate::{api::Http, events::{self, redact}, proposals::ActionProposal, remote::events::{self as attention, Event}, todos::Todos, util::{self, Result}};
+use crate::{http::Http, events::{self, redact}, proposals::ActionProposal, remote::events::{self as attention, Event}, todos::Todos, util::{self, Result}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex};
@@ -202,21 +202,21 @@ fn trimmed_or(s: &str, fallback: &str) -> String {
 
 pub fn save_config_api(root: &Path, body: &Value) -> Result<Http> {
     let raw = if body["config"].is_object() { &body["config"] } else { body };
-    if !raw.is_object() { return Ok(crate::api::error_tr(root, 400, "bot_config_object", &[])); }
+    if !raw.is_object() { return Ok(crate::http::error_tr(root, 400, "bot_config_object", &[])); }
     let mut cfg: BotConfig = serde_json::from_value(raw.clone()).map_err(|e| format!("bot 配置解析失败: {e}"))?;
     cfg.provider = trimmed_or(&cfg.provider, "feishu");
-    if cfg.provider != "feishu" { return Ok(crate::api::error_tr(root, 400, "bot_provider_unsupported", &[])); }
+    if cfg.provider != "feishu" { return Ok(crate::http::error_tr(root, 400, "bot_provider_unsupported", &[])); }
     cfg.feishu.profile = cfg.feishu.profile.trim().into();
     cfg.feishu.owner_open_id = cfg.feishu.owner_open_id.trim().into();
     cfg.feishu.default_domain = trimmed_or(&cfg.feishu.default_domain, "all");
     if cfg.enabled {
-        if cfg.feishu.profile.is_empty() { return Ok(crate::api::error_tr(root, 400, "bot_profile_required", &[])); }
-        if !cfg.feishu.owner_open_id.starts_with("ou_") { return Ok(crate::api::error_tr(root, 400, "bot_owner_required", &[])); }
-        if let Some(msg) = profile_conflict(root, &cfg.feishu.profile) { return Ok(crate::api::error_code(400, "bot_profile_conflict", msg)); }
+        if cfg.feishu.profile.is_empty() { return Ok(crate::http::error_tr(root, 400, "bot_profile_required", &[])); }
+        if !cfg.feishu.owner_open_id.starts_with("ou_") { return Ok(crate::http::error_tr(root, 400, "bot_owner_required", &[])); }
+        if let Some(msg) = profile_conflict(root, &cfg.feishu.profile) { return Ok(crate::http::error_code(400, "bot_profile_conflict", msg)); }
     }
     if cfg.feishu.default_domain != "all" {
         let Some(dom) = Todos::new(root).lookup(&cfg.feishu.default_domain)? else {
-            return Ok(crate::api::error_tr(root, 400, "bot_unknown_default_domain", &[("domain", &cfg.feishu.default_domain)]));
+            return Ok(crate::http::error_tr(root, 400, "bot_unknown_default_domain", &[("domain", &cfg.feishu.default_domain)]));
         };
         cfg.feishu.default_domain = dom;
     }
@@ -231,13 +231,13 @@ pub fn save_config_api(root: &Path, body: &Value) -> Result<Http> {
 pub fn test_push_api(root: &Path) -> Result<Http> {
     let cfg = load_config(root);
     if cfg.feishu.profile.trim().is_empty() || !cfg.feishu.owner_open_id.trim().starts_with("ou_") {
-        return Ok(crate::api::error_tr(root, 400, "bot_not_configured", &[]));
+        return Ok(crate::http::error_tr(root, 400, "bot_not_configured", &[]));
     }
-    if let Some(reason) = profile_conflict(root, &cfg.feishu.profile) { return Ok(crate::api::error(400, reason)); }
+    if let Some(reason) = profile_conflict(root, &cfg.feishu.profile) { return Ok(crate::http::error(400, reason)); }
     let tr = feishu::FeishuTransport::new(root, &cfg.feishu.profile);
     match tr.send_card(&cfg.feishu.owner_open_id, &cards::test_card(crate::runtime::locale(root), &cfg.feishu.profile), None) {
         Ok(msg_id) => Ok((200, json!({"ok": true, "message_id": msg_id, "message": crate::i18n::t(root, "bot.test_sent", &[])}))),
-        Err(e) => Ok(crate::api::error_tr(root, 502, "bot_test_failed", &[("error", &e)])),
+        Err(e) => Ok(crate::http::error_tr(root, 502, "bot_test_failed", &[("error", &e)])),
     }
 }
 

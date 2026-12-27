@@ -87,10 +87,10 @@ Every collector is a **connection** in the `connections` list, bound to a domain
 }
 ```
 
-- `workspace` is a domain id or alias (omitted = the default domain; an unknown one is an error). Ids are lowercase letters, digits and `-` (≤ 48), starting and ending with a letter or digit, and may not equal `all`, `wechat`, `feishu`, `wecom`, `mail` or any workspace id, alias or label (`zeno-sync --only` resolves those first); likewise a workspace spelling may not equal an existing connection id. `config` holds the collector settings (table below), without `enabled`.
-- The **primary** connection of a `(workspace, kind)` syncs to `<inbox>/<kind>` with source key `<inbox_key>_<kind>` and default credentials `zeno-<domain>-<kind>-token|secret` / `ZENO_<DOMAIN>_<KIND>_TOKEN|SECRET`. Only `github`, `gitlab`, `cnb` and `dingtalk` may have extra connections (`"primary": false`): they sync to `<inbox>/<kind>/<id>` with source key `<inbox_key>_<kind>_<id>` and default credentials `zeno-<domain>-<kind>-<id>-token|secret` / `ZENO_<DOMAIN>_<KIND>_<ID>_TOKEN|SECRET`. Feishu and WeCom have one connection per workspace; mail has one per workspace with several `accounts`. A saved connection keeps its `primary` flag while it stays in its workspace (to swap, delete and re-create). Extra connections never fall back to this machine's `gh` login or Git credential helper; they need their own stored token. Moving a connection to another workspace writes the credential names it used so far into its config, so its stored token keeps working.
+- `workspace` is a domain id or alias (omitted = the default domain; an unknown one is an error). Ids are lowercase letters, digits and `-` (≤ 48), starting and ending with a letter or digit, and may not equal `all`, `wechat`, `feishu`, `wecom`, `mail`, `slack` or any workspace id, alias or label (`zeno-sync --only` resolves those first); likewise a workspace spelling may not equal an existing connection id. `config` holds the collector settings (table below), without `enabled`.
+- The **primary** connection of a `(workspace, kind)` syncs to `<inbox>/<kind>` with source key `<inbox_key>_<kind>` and default credentials `zeno-<domain>-<kind>-token|secret` / `ZENO_<DOMAIN>_<KIND>_TOKEN|SECRET`. Only `github`, `gitlab`, `cnb`, `dingtalk` and `slack` may have extra connections (`"primary": false`): they sync to `<inbox>/<kind>/<id>` with source key `<inbox_key>_<kind>_<id>` and default credentials `zeno-<domain>-<kind>-<id>-token|secret` / `ZENO_<DOMAIN>_<KIND>_<ID>_TOKEN|SECRET`. Feishu and WeCom have one connection per workspace; mail has one per workspace with several `accounts`. A saved connection keeps its `primary` flag while it stays in its workspace (to swap, delete and re-create). Extra connections never fall back to this machine's `gh` login or Git credential helper; they need their own stored token. Moving a connection to another workspace writes the credential names it used so far into its config, so its stored token keeps working.
 - Moving a connection to another workspace or deleting it moves its old snapshot directory to `state/archived-snapshots/<timestamp>/<source_key>/`, so it never stays readable in the old workspace.
-- `zeno-sync --only <connection id>` syncs one connection.
+- `zeno-sync --only <connection id>` syncs one connection (several, separated by commas, side by side); `--only slack` syncs every Slack connection.
 - **Older files.** The previous layout (`domains.<domain id>.<kind>`) is no longer read. `zeno-server` converts it automatically at start (each section becomes the primary connection `<domain>-<kind>` with the same snapshot directory, sync cursor and credential names; the original is backed up to `state/backups/sources-v2-<time>/`); to do it by hand run `zeno-runtime migrate-sources` (dry run) and `zeno-runtime migrate-sources --apply`. See [MIGRATING.md](MIGRATING.md).
 
 | Type | Key settings |
@@ -101,6 +101,7 @@ Every collector is a **connection** in the `connections` list, bound to a domain
 | `github` | `repos`, token via `keychain_service` / `env_var` (the primary connection falls back to `gh auth token`), optional `api_base` |
 | `cnb` | `repos` (`owner/repo` or a pasted URL), token via `keychain_service` / `env_var`, the primary connection falling back to the git credentials of `credential_workdir`; reading PRs / issues needs `repo-pr:r`, `repo-issue:r`, `repo-basic-info:r` |
 | `dingtalk` | enterprise internal app: `client_id`, app secret via `keychain_service` / `env_var`, `union_id` for your todos |
+| `slack` | User OAuth Token via `keychain_service` / `env_var`, `watch_channels`, `exclude_channels`, `lookback_hours_initial` (1–168, default 24); see below |
 | `mail` | IMAP or Exchange EWS accounts; password via Keychain / env (see [design/mail-collector.md](design/mail-collector.md)) |
 
 **Feishu real-time events.** A Feishu connection's `config.streams` lists the events `feishu-events` receives through `lark-cli event consume`, using the connection's `profile` and writing to its workspace's inbox:
@@ -110,6 +111,16 @@ Every collector is a **connection** in the `connections` list, bound to a domain
 ```
 
 `event_key` is unique within the connection, `as` is `bot`, `user` or `auto` (default), and an entry runs only while both it and the connection are enabled. `feishu-events` checks the configuration every few seconds and starts or stops streams by itself, so no restart is needed after a change; moving the connection to another workspace moves its events with it. Events never start the AI by themselves: [new message triage](background-services.md#new-message-triage) decides. Feishu sends message events only to bots, so your own private chats are checked every 2 minutes instead. (Before, they were `feishu_streams` in `config/events.json`; see [MIGRATING.md](MIGRATING.md).)
+
+**Slack.** Each connection reads one Slack workspace with your own account, through an app you create there:
+
+1. In **Settings → Sources**, add Slack and click **Create Slack app**. The page that opens is filled in already; pick your Slack workspace and confirm.
+2. On the app's page, click **Install to Workspace** and allow access. Some companies need an administrator's approval first.
+3. Open **OAuth & Permissions**, copy the **User OAuth Token** (it starts with `xoxp-`) and paste it into the connection. Bot tokens (`xoxb-`) do not work.
+
+- **Read:** private messages, including group ones, messages that mention you, your own messages, threads you take part in, and everything in `watch_channels`. A few messages around a mention or one of yours are kept as context.
+- **Not read:** other messages in channels, `@here` / `@channel` alone, and every conversation in `exclude_channels` (channel or person name). File contents are not downloaded.
+- Zeno only reads; it never posts, reacts or marks anything as read in Slack. Details: [design/slack-source.md](design/slack-source.md).
 
 Tokens only ever go into the system credential store (macOS Keychain / Windows Credential Manager) or an environment variable; the config holds the name. For example on macOS:
 
@@ -159,25 +170,25 @@ In **Settings → Sources → WeChat → Collector plugin**, drop the plugin pac
 
 | Key | Meaning |
 | --- | --- |
-| `enabled` | default `false`; needs an installed plugin; cannot be combined with `wxvault3.enabled` (a save is refused, a hand-edited file makes the WeChat sync fail with an error) |
+| `enabled` | default `false`; needs an installed plugin |
 | `options` | values for the options the plugin offers (shown in the page); no secrets |
 | `lookback_hours_initial` | 1–720, default 24; used only while there is no cursor |
 | `max_messages_per_sync` | 1–2000, default 200, counting stored messages only (denied chats do not use it up); the rest follows in the next sync |
 
-Only the settings page can install a plugin; Zeno's chat tools can neither install nor configure one. Messages get ids `wx4:<digits>`. The program is in `state/plugins/wechat-app/`, its own data in `state/plugins/wechat/`; **Uninstall** removes both. A failing plugin marks the WeChat source `partial`, keeps the cursor and never affects queue files; if it needs you to do something once, you get an alert, and the page shows the instructions. `zeno-sync --backfill-*` does not apply to plugins, and attachments are not collected. If the plugin does not report who was mentioned, mention-only chats need your group names in `triage_prescreen.self_aliases` (`config/events.json`); without them those messages are skipped and you get a warning. While the plugin is on, `zeno_search_wechat` searches the messages already collected, under the current privacy policy. To write and package a plugin, see [`docs/design/collector-plugins.md`](design/collector-plugins.md).
+Only the settings page can install a plugin; Zeno's chat tools can neither install nor configure one. Messages get ids `wx3:<digits>` or `wx4:<digits>`, depending on the plugin. The program is in `state/plugins/wechat-app/`, its own data in `state/plugins/wechat/`; **Uninstall** removes both. A failing plugin marks the WeChat source `partial`, keeps the cursor and never affects queue files; if it needs you to do something once, you get an alert, and the page shows the instructions. If the plugin does not report who was mentioned, mention-only chats need your group names in `triage_prescreen.self_aliases` (`config/events.json`); without them those messages are skipped and you get a warning. What else works depends on the plugin: files and images of a message are fetched when a to-do or task needs them, never for denied chats; `zeno_search_wechat` searches everything the plugin can read, else the messages already collected, both under the current privacy policy; and if the plugin names the files WeChat writes to, new messages arrive within seconds instead of every two minutes (Zeno.app watches them). To write and package a plugin, see [`docs/design/collector-plugins.md`](design/collector-plugins.md).
 
 ### Routing rules and privacy
 
 Routing rules send a chat to a workspace by chat name (keywords, `re:` regex) or content. In the console and in chat these are just ordered rules `{workspace, chat_keywords, content_keywords, scoped_rules}`; chats that match nothing stay in the default workspace. On disk they are still stored in `inbox/wechat/buckets.json` (each rule is a named "bucket"; the names are kept stable because queue files may name a `bucket` explicitly and counters use them, and `ignore_chats` lives there too). Match order: each rule's `chat_keywords` → each rule's optional `scoped_rules` (`[{"chat_keywords": [...], "content_keywords": [...]}]` — chat name **and** content must both match; handy for routing only project-related messages from one private chat) → each rule's `content_keywords` → `default_bucket` (a rule of the default domain). Rules are tried in file order, and every save keeps that file in workspace order: rules are stably sorted by the domain order in `domains.json`, keeping your order within each workspace (so when a chat matches rules of two workspaces, the one listed first in `domains.json` wins). A save that reorders rules says so in its notice; an untouched save never reorders. A file written by an older version that is not in workspace order is sorted at server start only when that changes no known chat's workspace; otherwise the server logs a warning and leaves it until you review and save the routing rules.
 
-The WeChat privacy policy (blacklist — stop collecting and hide history; @me-only; redaction level; auto-ignore official accounts / file transfer / system notices) has built-in defaults and is best edited in the console.
+The WeChat privacy policy in `config/wechat_policy.json` (blacklist — stop collecting and hide history; @me-only; redaction level; auto-ignore official accounts / file transfer / system notices) has built-in defaults and is best edited in the console.
 
 ## Console settings
 
 Saves carry a version for conflict detection, back up to `state/backups/` first, and write atomically.
 
 - **Sources** (**Sources & workspaces** once there is more than one workspace) — an **All** tab plus a tab per workspace with its sources, WeChat rules, Obsidian vault and local repositories; one draft for everything, saved in a single atomic request (`config/domains.json`, `config/sources.json`, `config/repos.json`, `inbox/wechat/buckets.json` and the WeChat privacy policy).
-  - The shared **WeChat** card: on/off switch, privacy policy, a tester (type a chat name / text to see which domain it lands in and any overlaps; recent chats can be assigned to a domain or blacklisted in one click), and collapsed advanced settings.
+  - The shared **WeChat** card: on/off switch, privacy policy, a tester (type a chat name / text to see which domain it lands in and any overlaps; recent chats can be assigned to a domain or blacklisted in one click), and the collector plugin.
   - Per workspace: name, color, aliases, tag, isolation, default flag, Feishu / GitLab / GitHub / CNB / mail collectors, and the domain's WeChat routing rules.
   - Before saving you see which chats would move between domains. Domain `id` and inbox dir are read-only once created; domains that still have todos, collectors or recent messages cannot be deleted; aliases in use cannot be removed; switching the default domain asks twice.
 - **AI engine** — mode (local CLI / webhook / paused), auto-detected CLIs (Claude Code, Codex, Antigravity, OpenCode …), model, effort, permission mode, coalescing window and timeout, a read-only connectivity test, and recent dispatch logs.
@@ -187,6 +198,17 @@ Saves carry a version for conflict detection, back up to `state/backups/` first,
 ## Runtime (`config/runtime.json`)
 
 All keys optional: `http_proxy` (injected into collector child processes only while reachable), `extra_path` (prepended to PATH for child processes, e.g. for `lark-cli`), `home_timezone` / `display_timezone`, `locale`, `accent` (the console's theme color, which paired phones follow), `launchd_prefix` (launchd deployments only), `legacy_aliases` (see [MIGRATING.md](MIGRATING.md)), `task_runner` (see [coding-runners.md](coding-runners.md)), `chat_secret_paths`. The data folder itself is chosen by `ZENO_ROOT` / the desktop app (see [The data folder](#the-data-folder)).
+
+## Dictation
+
+The microphone button in the message boxes (shortcut `⌘⇧D`, or `Ctrl+Shift+D` on Windows and Linux) appears when Zeno finds something that can transcribe. There is nothing to switch on:
+
+- **On your Mac** (macOS 26 or later): the app brings `zeno-speech`, which uses the system's speech recognition. Recordings stay on the Mac. macOS downloads the language once, on the first recording. If you run Zeno from source, build the helper with `node desktop/scripts/build-speech-helper.mjs` (needs Xcode 26).
+- **With Google's [Gemini API CLI](https://ai.google.dev/gemini-api/docs/cli)** (`gemini-api`): the fallback, and the only choice on older macOS, Windows and Linux. Install it and set your own API key (`gemini-api auth login`, or the environment variable `GEMINI_API_KEY`). **Recordings then go to Google under that key**; the microphone button names the engine, and Zeno tells you each time a recording that your Mac should have transcribed went to the cloud instead.
+
+The phone sends its recordings to the computer, which transcribes them in the same way. The language is the one of the console.
+
+Environment variables for unusual installations: `ZENO_GEMINI_API_BIN` (path or name of the CLI) and `ZENO_SPEECH_BIN` (path of the helper). Design: [voice-input.md](design/voice-input.md).
 
 ## Todo files
 

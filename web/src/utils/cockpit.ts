@@ -122,7 +122,7 @@ export function buildDone(todos: TodosByDomain, scope: DomainScope, domainIds: D
 export const cleanTodoTitle = (raw: string) => raw.trim().replace(/\*\*([^*]+?)[：:]\*\*[：:]?$/, "**$1**").replace(/[：:]\s*$/, ""); // i18n-ignore: parses AI-written todo markdown
 export const rowTitle = (raw: string) => stripMarkdownToPlain(cleanTodoTitle(raw)).replace(/\s+/g, " ") || raw;
 
-const CHAT_PREFIX_RE = /群|私聊|微信|飞书|企业微信|企微|钉钉|CNB|GitHub|GitLab/i; // i18n-ignore: parses AI-written todo markdown
+const CHAT_PREFIX_RE = /群|私聊|微信|飞书|企业微信|企微|钉钉|Slack|CNB|GitHub|GitLab/i; // i18n-ignore: parses AI-written todo markdown
 const OPEN_BRACKETS = new Set(["“", "「", "『", "（", "(", "《", "【", "["]); // i18n-ignore: parses AI-written todo markdown
 const CLOSE_BRACKETS = new Set(["”", "」", "』", "）", ")", "》", "】", "]"]); // i18n-ignore: parses AI-written todo markdown
 
@@ -168,7 +168,7 @@ function computeRowDisplay(raw: string): { title: string; context: string } {
   const split = findTopLevelColonSplit(plain);
   if (split) {
     if (CHAT_PREFIX_RE.test(split.prefix) && split.body.length >= 6) {
-      const ctx = split.prefix.replace(/^(?:微信|飞书|企业微信|企微|钉钉)(?:群|私聊)?[「『]([^」』]+)[」』]$/, "$1").replace(/^(?:微信|飞书|企业微信|企微|钉钉)(?:群|私聊)\s+/, "").trim(); // i18n-ignore: parses AI-written todo markdown
+      const ctx = split.prefix.replace(/^(?:微信|飞书|企业微信|企微|钉钉|Slack\s?)(?:群|频道|私聊)?[「『]([^」』]+)[」』]$/, "$1").replace(/^(?:微信|飞书|企业微信|企微|钉钉|Slack\s?)(?:群|频道|私聊)\s+/, "").trim(); // i18n-ignore: parses AI-written todo markdown
       return { title: split.body, context: joinCtx(ctx) };
     }
     if (split.prefix.length >= 8 && split.prefix.length <= 30 && split.body.length >= 16) {
@@ -258,7 +258,7 @@ export function parseBackgroundTimeline(lines: string[]): ParsedBackground {
   return timedCount >= 2 || (timedCount >= 1 && entries.length >= 2) ? { mode: "timeline", entries } : { mode: "prose", paragraphs: lines };
 }
 
-export type CardSourceChannel = "wechat" | "feishu" | "wecom" | "dingtalk" | "mail" | "github" | "cnb" | "gitlab" | "local" | null;
+export type CardSourceChannel = "wechat" | "feishu" | "wecom" | "dingtalk" | "slack" | "mail" | "github" | "cnb" | "gitlab" | "local" | null;
 export interface CardSourceInfo {
   label: string;
   channelLabel: string;
@@ -274,13 +274,14 @@ export function sourceChannelFromId(id: string | null | undefined): CardSourceCh
   if (isWechatMessageId(id)) return "wechat";
   if (id.startsWith("om_")) return "feishu";
   if (id.startsWith("wecom:")) return "wecom";
+  if (id.startsWith("slack:")) return "slack";
   if (id.startsWith("mail:")) return "mail";
   if (id.startsWith("dingtalk:") || id.startsWith("dt:")) return "dingtalk";
   return null;
 }
 
-const RAW_SOURCE_ID_RE = new RegExp(`^(?:${WECHAT_ID_PREFIX}|om_|mail:|wecom:|dingtalk:|dt:|oc_[0-9a-f]{10,}$|ou_[0-9a-f]{10,}$)`, "i");
-const PAREN_META_RE = new RegExp(String.raw`[（(][^）)]*(?:\d{2,4}[-/:]\d{2}|桶|${WECHAT_ID_PREFIX}|om_|mail:|wecom:|dingtalk:|dt:)[^）)]*[）)]`, "g"); // i18n-ignore: parses AI-written todo markdown
+const RAW_SOURCE_ID_RE = new RegExp(`^(?:${WECHAT_ID_PREFIX}|om_|mail:|slack:|wecom:|dingtalk:|dt:|oc_[0-9a-f]{10,}$|ou_[0-9a-f]{10,}$)`, "i");
+const PAREN_META_RE = new RegExp(String.raw`[（(][^）)]*(?:\d{2,4}[-/:]\d{2}|桶|${WECHAT_ID_PREFIX}|om_|mail:|slack:|wecom:|dingtalk:|dt:)[^）)]*[）)]`, "g"); // i18n-ignore: parses AI-written todo markdown
 
 function peerFromSourceBody(body: string, prefixRe: RegExp): string {
   const after = body.replace(prefixRe, "").trim();
@@ -308,6 +309,7 @@ const CHANNEL_RULES: Array<{ re: RegExp; prefixRe: RegExp; name: ChannelName | s
   { re: /^飞书|^Lark\b|^Feishu\b/i, prefixRe: /^(?:飞书(?:群|私聊)?|Lark|Feishu)/i, name: "feishu", channel: "feishu" }, // i18n-ignore: source marker in todo markdown
   { re: /^企业微信|^企微|^WeCom\b/i, prefixRe: /^(?:(?:企业微信|企微)(?:群|私聊)?|WeCom)/i, name: "wecom", channel: "wecom" }, // i18n-ignore: source marker in todo markdown
   { re: /^钉钉|^DingTalk\b/i, prefixRe: /^(?:钉钉(?:群|私聊)?|DingTalk)/i, name: "dingtalk", channel: "dingtalk" }, // i18n-ignore: source marker in todo markdown
+  { re: /^Slack\b/i, prefixRe: /^Slack(?:\s?(?:频道|群聊|私聊)|群)?/i, name: "slack", channel: "slack" }, // i18n-ignore: source marker in todo markdown
   { re: /^邮件|^Mail\b/i, prefixRe: /^(?:邮件|Mail)/i, name: "mail", channel: "mail" }, // i18n-ignore: source marker in todo markdown
   { re: /^GitHub\b/i, prefixRe: /^GitHub/i, name: "GitHub", channel: "github", tailPath: true },
   { re: /^CNB\b/i, prefixRe: /^CNB/i, name: "CNB", channel: "cnb", tailPath: true },
@@ -385,6 +387,7 @@ function computeCardSource(lines: string[], sourceIds: string[], context = ""): 
     if (matched === "wechat") return fromId("wechat", ch.wechat);
     if (matched === "feishu") return fromId("feishu", ch.feishu);
     if (matched === "wecom") return fromId("wecom", ch.wecom);
+    if (matched === "slack") return fromId("slack", ch.slack);
     if (matched === "mail") return fromId("mail", ch.mail);
     if (matched === "dingtalk") return fromId("dingtalk", ch.dingtalk);
   }

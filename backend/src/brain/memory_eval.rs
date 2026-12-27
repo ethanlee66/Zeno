@@ -8,7 +8,7 @@
 //! ids, counts and rates only.
 use super::{oneshot, triage};
 use crate::{
-    api::Http,
+    http::Http,
     evidence,
     evolution::{self, registry},
     memory::{self, eval::{self, Fixture, PendingOps, Sample, SampleScore, Variant, VariantRun}, review::ReviewOp},

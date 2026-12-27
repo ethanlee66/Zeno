@@ -8,7 +8,7 @@ use super::{
     validate,
 };
 use crate::{
-    api::Http,
+    http::Http,
     events, next_input, prompts,
     proposals::{self, ActionProposal, Relay, Speaker},
     session_store::dispatch::Records,
@@ -145,10 +145,10 @@ pub(crate) fn send_queued(root: &Path, scope: &Scope, id: &str, body: &Value) ->
     // Held already by `start` for its own record.
     let _sending = popped.then(|| Lock::try_acquire(root, &send_lock(id))).flatten();
     let taken = if popped { claim(root, id, State::Queued) } else { store::dispatch(root, id).filter(|d| d.state == State::Sending) };
-    let Some(d) = taken else { return Ok(crate::api::error(409, "dispatch no longer pending")) };
+    let Some(d) = taken else { return Ok(crate::http::error(409, "dispatch no longer pending")) };
     if popped && let Some(why) = validate::target_refusal(root, Some(scope)) {
         hooks::not_started(root, id, &why);
-        return Ok(crate::api::error(409, why));
+        return Ok(crate::http::error(409, why));
     }
     // Noted before the turn starts: it may end, in the runner's process, before this call returns.
     if let Ok(Some(p)) = scope.current_session(root) { hooks::expect_turn(root, id, &p.id, p.receipt.as_ref().map_or(0, |r| r.turn + 1)); }

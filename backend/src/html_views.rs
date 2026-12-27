@@ -8,7 +8,7 @@
 //! Pages are untrusted: this module only hands them out as a JSON string. The console renders them in a sandboxed frame
 //! with an opaque origin and no network (`web/src/components/html-view/htmlViewDocument.ts`).
 use crate::{
-    api::Http,
+    http::Http,
     chat_attachments::sniff_mime,
     runners, tool_args,
     util::{self, Result, s},

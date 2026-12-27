@@ -230,12 +230,29 @@ fn http_err(label: &str, status: reqwest::StatusCode, err_body: &str) -> String 
     format!("{label} HTTP {}: {}", status.as_u16(), redact(err_body, 220))
 }
 
+fn reqwest_err(label: &str, e: &reqwest::Error) -> String {
+    let mut parts = vec![e.to_string()];
+    let mut cur = std::error::Error::source(e);
+    for _ in 0..3 {
+        let Some(src) = cur else { break };
+        let msg = src.to_string();
+        if !msg.is_empty() && !parts.iter().any(|p| p.contains(&msg)) {
+            parts.push(msg);
+        }
+        cur = src.source();
+    }
+    if e.is_timeout() && !parts.iter().any(|p| p.to_ascii_lowercase().contains("timed out")) {
+        parts.push("operation timed out".into());
+    }
+    format!("{label} 请求失败：{}", redact(&parts.join(": "), 280))
+}
+
 fn post_sse(
     client: &reqwest::blocking::Client, endpoint: &str, headers: &[(&str, &str)], body: &Value, label: &str,
 ) -> Result<reqwest::blocking::Response> {
     let mut r = client.post(endpoint).header("Accept", "text/event-stream");
     for (k, v) in headers { r = r.header(*k, *v); }
-    let resp = r.json(body).send().map_err(|e| format!("{label} 请求失败：{e}"))?;
+    let resp = r.json(body).send().map_err(|e| reqwest_err(label, &e))?;
     if !resp.status().is_success() {
         let status = resp.status();
         return Err(http_err(label, status, &resp.text().unwrap_or_default()));
@@ -300,7 +317,7 @@ fn stream_openai(req: &StreamReq<'_>, on_event: &mut dyn FnMut(FastStreamDelta<'
     let send = |body: &Value| {
         let mut r = req.client.post(&endpoint).header("Accept", "text/event-stream").json(body);
         if let Some(k) = req.api_key.filter(|k| !k.is_empty()) { r = r.bearer_auth(k); }
-        r.send().map_err(|e| format!("Fast Brain 请求失败：{e}"))
+        r.send().map_err(|e| reqwest_err("Fast Brain", &e))
     };
     let mut resp = send(&body)?;
     if !resp.status().is_success() {

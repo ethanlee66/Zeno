@@ -83,6 +83,9 @@ export function scopeSummary(type: string, value: Record<string, unknown>, scope
     const p = [boolOn("stream_enabled", true) && m.streamOn, typeof value.union_id === "string" && value.union_id.trim() && m.unionId].filter(Boolean);
     return p.length ? p.join(" · ") : m.default;
   }
+  if (type === "slack") {
+    return [m.slackDefault, arr("watch_channels") > 0 && m.slackWatched(arr("watch_channels")), arr("exclude_channels") > 0 && m.slackExcluded(arr("exclude_channels"))].filter(Boolean).join(" · ");
+  }
   const locals = arr("local_repo_roots");
   return locals > 0 ? m.localSet(locals) : scopeFields.length === 1 && scopeFields[0].key === "local_repo_roots" ? m.localOptional : m.default;
 }
@@ -119,7 +122,7 @@ export function CollectorBlock({ type, domainId, connectionId, primary, testConn
   const defaultService = defaultKeychainService(domainId, type, connectionId, primary);
   const gitlabBase = type === "gitlab" && typeof value.base_url === "string" ? value.base_url.trim().replace(/\/+$/, "") : "";
   const tokenUrl = gitlabBase ? `${gitlabBase}/-/user_settings/personal_access_tokens?name=Zeno&scopes=read_api`
-    : type === "cnb" ? "https://cnb.cool/profile/tokens" : type === "github" ? "https://github.com/settings/tokens/new?description=Zeno&scopes=repo,read:user,notifications" : type === "dingtalk" ? "https://open-dev.dingtalk.com" : type === "wecom" ? "https://work.weixin.qq.com/wework_admin/frame" : undefined;
+    : type === "cnb" ? "https://cnb.cool/profile/tokens" : type === "github" ? "https://github.com/settings/tokens/new?description=Zeno&scopes=repo,read:user,notifications" : type === "dingtalk" ? "https://open-dev.dingtalk.com" : type === "wecom" ? "https://work.weixin.qq.com/wework_admin/frame" : type === "slack" ? schema.setup_url : undefined;
 
   const setField = (key: string, v: unknown) => { const next = { ...value }; if (v === undefined) delete next[key]; else next[key] = v; onChange(next); setTestResult(null); };
   async function runTest() {

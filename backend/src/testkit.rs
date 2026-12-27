@@ -22,6 +22,15 @@ pub fn write_repos(root: &Path, repos: Value) {
     util::write_json(&root.join(crate::projects::REPOS_FILE), &json!({"version": 1, "repos": repos})).unwrap();
 }
 
+/// Puts a WeChat collector plugin in place, switched on, whose program is this shell script (the subcommand is the last
+/// argument, `$1` without options). Nothing of the installation is tested here.
+pub fn install_collector(root: &Path, capabilities: &[&str], body: &str) {
+    let app = root.join("state/plugins/wechat-app");
+    write_exec_script(&app, "v1/run.sh", &format!("#!/bin/sh\n{body}\n"));
+    util::write_json(&app.join("current.json"), &json!({"dir": "v1", "command": "run.sh", "id": "fake", "capabilities": capabilities})).unwrap();
+    merge_json(&root.join("config/sources.json"), "wechat", json!({"enabled": true, "plugin": {"enabled": true}}));
+}
+
 pub fn write_exec_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let path = dir.join(name);
     if let Some(p) = path.parent() {

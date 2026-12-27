@@ -109,11 +109,16 @@ export function chosenOptionIds(reply: string, specs: ChoiceSpec[], index = 0): 
   const spec = specs[index];
   let part = reply;
   if (specs.length > 1) {
-    const from = reply.indexOf(spec.question);
-    if (!spec.question || from === -1) return [];
-    const next = specs[index + 1]?.question;
-    const to = next ? reply.indexOf(next, from + spec.question.length) : -1;
-    part = reply.slice(from + spec.question.length, to === -1 ? undefined : to);
+    // Read in order, because two questions may have the same title.
+    let from = 0;
+    const starts = specs.map(({ question }) => {
+      const at = question ? reply.indexOf(question, from) : -1;
+      if (at === -1) return -1;
+      from = at + question.length;
+      return from;
+    });
+    if (starts[index] === -1) return [];
+    part = reply.slice(starts[index], starts.slice(index + 1).find((s) => s !== -1));
     part = part.slice(part.indexOf("\n") + 1);
   }
   if (spec.multi) {

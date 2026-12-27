@@ -1,11 +1,11 @@
 //! Idempotent startup migration of WeChat settings into one place:
-//! legacy `ignore_chats` → policy `deny_chats`, redaction override → policy `redaction_mode`,
-//! and buckets.json sorted by domain order when that changes no chat's domain. `run` first migrates sources.json to
-//! the connections layout (`sources_migration`), then projects.yaml and `feishu_streams` (`bindings_migration`).
+//! legacy `ignore_chats` → policy `deny_chats`, and buckets.json sorted by domain order when that changes no chat's
+//! domain. `run` first migrates sources.json to the connections layout (`sources_migration`), moves the WeChat policy to
+//! its own file (`wechat_policy::migration`), then projects.yaml and `feishu_streams` (`bindings_migration`).
 use crate::{
     config::{Domains, Rules}, rules, todos::Todos,
     util::{self, Lock, Result, s},
-    wechat_policy::{policy_defaults, policy_file},
+    wechat_policy::{self, policy_defaults, policy_path},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::{Path, PathBuf}};
@@ -18,22 +18,12 @@ fn object(bytes: &[u8], name: &str) -> Result<Value> {
     if bytes.is_empty() { return Ok(json!({})); }
     match serde_json::from_slice::<Value>(bytes) { Ok(v) if v.is_object() => Ok(v), _ => Err(format!("{name} 不是合法 JSON 对象，跳过迁移")) }
 }
-fn strictness(m: &str) -> u8 { match m { "none" => 0, "strict" => 2, _ => 1 } }
 fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().map(|x| s(x).trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
 
-pub fn known_chats(root: &Path, reg: &Domains, policy: &Path) -> (BTreeSet<String>, Option<String>) {
-    #[cfg_attr(not(feature = "wechat-vault"), allow(unused_mut))]
-    let (mut chats, mut note) = (BTreeSet::new(), None);
-    #[cfg(feature = "wechat-vault")]
-    match crate::vault::config::Config::load(root, Some(policy)).and_then(|c| crate::vault::query::chats(&c, "14d", 200)) {
-        Ok(v) if v["ok"] == true => for c in v["chats"].as_array().into_iter().flatten() { chats.insert(s(&c["chat_name"])); },
-        Ok(v) => note = Some(format!("vault chat list unavailable: {}", s(&v["error"]))),
-        Err(e) => note = Some(format!("vault chat list unavailable: {e}")),
-    }
-    #[cfg(not(feature = "wechat-vault"))]
-    let _ = policy;
+fn known_chats(root: &Path, reg: &Domains) -> BTreeSet<String> {
+    let mut chats = BTreeSet::new();
     let mut files: Vec<_> = std::fs::read_dir(root.join("inbox/wechat")).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("processed-") && n.ends_with(".jsonl"))).collect();
     files.sort();
@@ -44,7 +34,7 @@ pub fn known_chats(root: &Path, reg: &Domains, policy: &Path) -> (BTreeSet<Strin
         }
     }
     chats.remove("");
-    (chats, note)
+    chats
 }
 
 fn resolved(reg: &Domains, sp: &str) -> Option<String> {
@@ -91,13 +81,12 @@ pub fn domain_changes(reg: &Domains, before: &Value, after: &Value, chats: &BTre
 pub fn plan(root: &Path) -> Result<Plan> {
     let reg = Todos::new(root).registry()?;
     let mut plan = Plan::default();
-    let sources_path = root.join("config/sources.json");
-    let mut sources = object(&util::read(&sources_path)?, "config/sources.json")?;
-    let policy_path = policy_file(root, &sources["wechat"]["wxvault3"]);
+    // An error while the policy has not been moved: a new file with the defaults must never take its place.
+    let policy_path = policy_path(root)?;
     let mut policy = object(&util::read(&policy_path)?, &policy_path.display().to_string())?;
     let bucket_path = rules::path(root);
     let mut buckets = object(&util::read(&bucket_path)?, "inbox/wechat/buckets.json")?;
-    let (mut p_chg, mut b_chg, mut s_chg) = (false, false, false);
+    let (mut p_chg, mut b_chg) = (false, false);
 
     if let Some(legacy) = buckets.as_object_mut().and_then(|o| o.remove("ignore_chats")) {
         b_chg = true;
@@ -107,23 +96,11 @@ pub fn plan(root: &Path) -> Result<Plan> {
         if deny.len() > before_len { policy["deny_chats"] = json!(deny); p_chg = true; }
         plan.log.push(format!("buckets.json ignore_chats 已并入隐私策略 deny_chats（新增 {} 条）", deny.len() - before_len));
     }
-    if let Some(mode) = sources.get_mut("wechat").and_then(|w| w.get_mut("wxvault3")).and_then(Value::as_object_mut).and_then(|v| v.remove("redaction_mode")) {
-        s_chg = true;
-        let mode = s(&mode).trim().to_lowercase();
-        let cur = s(&policy["redaction_mode"]).trim().to_lowercase();
-        let cur = if ["none", "standard", "strict"].contains(&cur.as_str()) { cur } else { "standard".into() };
-        if ["none", "standard", "strict"].contains(&mode.as_str()) && strictness(&mode) > strictness(&cur) {
-            policy["redaction_mode"] = json!(mode); p_chg = true;
-            plan.log.push(format!("隐私策略脱敏强度由 {cur} 提升为 {mode}（取原 sources.json 覆盖值中更严格者）"));
-        }
-        plan.log.push("已移除 sources.json 中重复的 wechat.wxvault3.redaction_mode".into());
-    }
     if buckets["buckets"].is_object() {
         let sorted = rules::sort_by_domain(&buckets, &reg);
         let keys = |d: &Value| d["buckets"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
         if keys(&sorted) != keys(&buckets) {
-            let (chats, note) = known_chats(root, &reg, &policy_path);
-            if let Some(n) = note { plan.log.push(n); }
+            let chats = known_chats(root, &reg);
             let changes = domain_changes(&reg, &buckets, &sorted, &chats)?;
             if changes.is_empty() {
                 buckets = sorted; b_chg = true;
@@ -133,7 +110,7 @@ pub fn plan(root: &Path) -> Result<Plan> {
             }
         }
     }
-    for (chg, name, path, doc) in [(p_chg, "wxvault3", policy_path, &policy), (b_chg, "buckets", bucket_path, &buckets), (s_chg, "sources", sources_path, &sources)] {
+    for (chg, name, path, doc) in [(p_chg, "wechat_policy", policy_path, &policy), (b_chg, "buckets", bucket_path, &buckets)] {
         if chg { plan.writes.push((name, path, dump(doc))); }
     }
     Ok(plan)
@@ -154,7 +131,8 @@ fn drop_chat_providers(root: &Path) -> Result<bool> {
 }
 
 /// Runs at `zeno-server` start: first migrates sources.json to the connections layout (`sources_migration`; a
-/// failure is a warning and leaves the file untouched), then merges the default pool's legacy memory files into the
+/// failure is a warning and leaves the file untouched), moves the WeChat policy to its own file
+/// (`wechat_policy::migration`; a failure is a warning, and WeChat stays paused until it succeeded), then merges the default pool's legacy memory files into the
 /// global layer (`memory::merge_pool_at_start`, plus pending proposals naming the pool's old domain memory; a
 /// failure is a warning and writes nothing — no reader uses the legacy files), retires task cards, groups and
 /// full-auto mode (`dispatch_migration`; a failure is a warning and the next start goes on), pins the pre-`#tag` ids of
@@ -166,6 +144,10 @@ pub fn run(root: &Path) -> Result<Plan> {
         Ok(lines) => (lines, vec![]),
         Err(e) => (vec![], vec![format!("sources.json 未迁移：{e}")]),
     };
+    match wechat_policy::migration::migrate_waiting(root) {
+        Ok(l) => lines.extend(l),
+        Err(e) => warnings.push(format!("微信隐私规则未迁移（微信功能暂停；运行 zeno-runtime migrate-wechat-policy 查看）：{e}")),
+    }
     let bindings = crate::bindings_migration::migrate_locked(root);
     lines.extend(bindings.lines);
     warnings.extend(bindings.warnings);
@@ -213,35 +195,30 @@ mod tests {
     fn backups(root: &Path) -> usize { std::fs::read_dir(root.join("state/backups")).map(|d| d.count()).unwrap_or(0) }
 
     #[test]
-    fn migrates_ignore_chats_redaction_and_bucket_order_idempotently() {
+    fn migrates_ignore_chats_and_bucket_order_idempotently() {
         let dir = setup();
         let r = dir.path();
-        util::write_json(&r.join("config/sources.json"), &json!({"wechat":{"enabled":true,"wxvault3":{"enabled":true,"redaction_mode":"strict"}}})).unwrap();
-        util::write_json(&r.join("config/wxvault3.json"), &json!({"deny_chats":["noise"],"redaction_mode":"standard","key_file":"/k"})).unwrap();
+        util::write_json(&r.join("config/sources.json"), &json!({"wechat":{"enabled":true}})).unwrap();
+        util::write_json(&r.join("config/wechat_policy.json"), &json!({"deny_chats":["noise"],"redaction_mode":"strict"})).unwrap();
         util::write_json(&rules::path(r), &json!({"default_bucket":"inbox","ignore_chats":["noise","re:^spam"],"buckets":{"inbox":{"domain":"home"}}})).unwrap();
-        assert_eq!(run(r).unwrap().writes.len(), 3);
-        let pol = util::read_json(&r.join("config/wxvault3.json"));
-        assert_eq!((&pol["deny_chats"], &pol["redaction_mode"], &pol["key_file"]), (&json!(["noise", "re:^spam"]), &json!("strict"), &json!("/k")));
-        assert!(util::read_json(&rules::path(r)).get("ignore_chats").is_none());
-        let src = util::read_json(&r.join("config/sources.json"));
-        assert!(src["wechat"]["wxvault3"].get("redaction_mode").is_none() && src["wechat"]["wxvault3"]["enabled"] == true && backups(r) == 3);
+        assert_eq!(run(r).unwrap().writes.len(), 2);
+        assert_eq!(util::read_json(&r.join("config/wechat_policy.json")), json!({"deny_chats": ["noise", "re:^spam"], "redaction_mode": "strict"}));
+        assert!(util::read_json(&rules::path(r)).get("ignore_chats").is_none() && backups(r) == 2);
         let second = run(r).unwrap();
-        assert!(second.writes.is_empty() && second.log.is_empty() && backups(r) == 3);
+        assert!(second.writes.is_empty() && second.log.is_empty() && backups(r) == 2);
 
         let dir2 = setup();
         let r2 = dir2.path();
-        util::write_json(&r2.join("config/sources.json"), &json!({"wechat":{"wxvault3":{"redaction_mode":"none"}}})).unwrap();
-        util::write_json(&r2.join("config/wxvault3.json"), &json!({"redaction_mode":"standard"})).unwrap();
+        util::write_json(&r2.join("config/wechat_policy.json"), &json!({"redaction_mode":"standard"})).unwrap();
         util::write_json(&rules::path(r2), &json!({"ignore_chats":["noise"]})).unwrap();
         run(r2).unwrap();
-        let pol2 = util::read_json(&r2.join("config/wxvault3.json"));
+        let pol2 = util::read_json(&r2.join("config/wechat_policy.json"));
         let deny2 = strings(&pol2["deny_chats"]);
         assert!(pol2["redaction_mode"] == "standard" && deny2.contains(&"noise".into()) && deny2.contains(&"微信团队".into()) && run(r2).unwrap().writes.is_empty());
 
         let dir3 = setup();
         let r3 = dir3.path();
         util::write_json(&rules::path(r3), &json!({"default_bucket":"inbox","buckets":{"w":{"domain":"work","chat_keywords":["team"]},"inbox":{"domain":"home","chat_keywords":["team chat"]}}})).unwrap();
-        util::write_json(&r3.join("config/wxvault3.json"), &json!({"data_dir": r3.join("vault")})).unwrap();
         util::append_jsonl(&r3.join("inbox/wechat/processed-2026-12-01.jsonl"), &[json!({"id":"1","chat_name":"team chat"})]).unwrap();
         let p = run(r3).unwrap();
         assert!(p.writes.is_empty() && p.warnings[0].contains("team chat: work → home"));
@@ -258,10 +235,14 @@ mod tests {
         let dir = setup();
         let r = dir.path();
         util::write_json(&r.join("config/sources.json"), &json!({"domains": {"work": {"github": {"enabled": true}}}, "wechat": {"wxvault3": {"redaction_mode": "strict"}}})).unwrap();
+        util::write_json(&rules::path(r), &json!({"ignore_chats": ["spam"]})).unwrap();
         let p = run(r).unwrap();
-        assert!(p.log[0].contains("connections") && p.log.iter().any(|l| l.contains("redaction_mode")), "{:?}", p.log);
+        assert!(p.log[0].contains("connections") && p.log.iter().any(|l| l.contains("wxvault3")), "{:?}", p.log);
         let src = util::read_json(&r.join("config/sources.json"));
-        assert_eq!((&src["connections"][0]["id"], src.get("domains"), src["wechat"]["wxvault3"].get("redaction_mode")), (&json!("work-github"), None, None));
+        assert_eq!((&src["connections"][0]["id"], src.get("domains"), &src["wechat"]), (&json!("work-github"), None, &json!({})));
+        // The policy was moved first: the later steps add to it.
+        let policy = util::read_json(&r.join("config/wechat_policy.json"));
+        assert!(policy["redaction_mode"] == "strict" && strings(&policy["deny_chats"]).contains(&"spam".into()), "{policy}");
         assert!(run(r).unwrap().log.is_empty());
         util::write_json(&r.join("config/sources.json"), &json!({"domains": {"nope": {}}})).unwrap();
         let p = run(r).unwrap();
@@ -346,7 +327,6 @@ mod tests {
         let sc = |c: &str| json!([{"chat_keywords": ["t"], "content_keywords": [c]}]);
         util::write_json(&rules::path(r), &json!({"default_bucket": "a", "buckets": {"a": {"domain": "home", "scoped_rules": sc("x")},
             "w": {"domain": "work", "scoped_rules": sc("y")}, "b": {"domain": "home", "scoped_rules": sc("y")}}})).unwrap();
-        util::write_json(&r.join("config/wxvault3.json"), &json!({"data_dir": r.join("vault")})).unwrap();
         util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-01.jsonl"), &[json!({"id":"1","chat_name":"t"})]).unwrap();
         let p = run(r).unwrap();
         assert!(p.writes.is_empty() && p.warnings.first().is_some_and(|w| w.contains("t（组合规则）")), "{:?}", p.warnings);

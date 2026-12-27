@@ -1,6 +1,6 @@
 //! `schedules` in `config/events.json`: due-reminder interval, priority threshold, and quiet hours behind `/api/schedules`.
 use super::*;
-use crate::api::Http;
+use crate::http::Http;
 use serde::Serialize;
 
 const DEFAULT_QUIET_START: &str = "22:00";
@@ -66,19 +66,19 @@ pub fn schedules(events_cfg: &Value) -> Value {
 /// left as they are.
 pub fn save_schedules(root: &Path, body: &Value) -> Result<Http> {
     let raw = if body["schedules"].is_object() { &body["schedules"] } else { body };
-    if !raw.is_object() { return Ok(crate::api::error_tr(root, 400, "schedules_object", &[])); }
+    if !raw.is_object() { return Ok(crate::http::error_tr(root, 400, "schedules_object", &[])); }
     let _lock = util::Lock::acquire(root, "events-config.lock")?;
     let mut doc = match super::config_doc_for_write(root)? { Ok(d) => d, Err(resp) => return Ok(resp) };
     let base = reminders_cfg(&doc);
     let rem_in = if raw["reminders"].is_object() { &raw["reminders"] } else { &Value::Null };
 
     let interval = rem_in.get("interval_minutes").and_then(|v| v.as_u64().or_else(|| s(v).parse().ok())).unwrap_or(base.interval_minutes);
-    if !(1..=10).contains(&interval) { return Ok(crate::api::error_tr(root, 400, "reminder_interval", &[])); }
+    if !(1..=10).contains(&interval) { return Ok(crate::http::error_tr(root, 400, "reminder_interval", &[])); }
 
     let min_level = match rem_in.get("min_level").and_then(Value::as_str) {
         Some(v) => match valid_min_level(v) {
             Some(ok) => ok.to_string(),
-            None => return Ok(crate::api::error_tr(root, 400, "reminder_min_level", &[("value", v.trim())])),
+            None => return Ok(crate::http::error_tr(root, 400, "reminder_min_level", &[("value", v.trim())])),
         },
         None => base.min_level,
     };
@@ -87,14 +87,14 @@ pub fn save_schedules(root: &Path, body: &Value) -> Result<Http> {
     let quiet_enabled = qh_in.and_then(|q| q.get("enabled")).and_then(Value::as_bool).unwrap_or(base.quiet_hours.enabled);
     let quiet_start = match qh_in.and_then(|q| q.get("start")).and_then(Value::as_str) {
         Some(v) => {
-            if parse_hm(v).is_none() { return Ok(crate::api::error_tr(root, 400, "reminder_quiet_time", &[("value", v.trim())])); }
+            if parse_hm(v).is_none() { return Ok(crate::http::error_tr(root, 400, "reminder_quiet_time", &[("value", v.trim())])); }
             v.trim().to_string()
         }
         None => base.quiet_hours.start,
     };
     let quiet_end = match qh_in.and_then(|q| q.get("end")).and_then(Value::as_str) {
         Some(v) => {
-            if parse_hm(v).is_none() { return Ok(crate::api::error_tr(root, 400, "reminder_quiet_time", &[("value", v.trim())])); }
+            if parse_hm(v).is_none() { return Ok(crate::http::error_tr(root, 400, "reminder_quiet_time", &[("value", v.trim())])); }
             v.trim().to_string()
         }
         None => base.quiet_hours.end,

@@ -12,13 +12,14 @@ import settings from "./settings";
 import shell from "./shell";
 import sources from "./sources";
 import todos from "./todos";
+import tray from "./tray";
 import usage from "./usage";
 import verify from "./verify";
 import wechat from "./wechat";
 import worktrees from "./worktrees";
 
 /** Source-of-truth dictionary. Other locales must satisfy `Messages` (same keys, same function signatures). */
-const zhCN = { ask, changes, common, errors, evolution, memory, misc, notes, onboarding, plugins, todos, verify, settings, shell, sources, wechat, usage, worktrees };
+const zhCN = { ask, changes, common, errors, evolution, memory, misc, notes, onboarding, plugins, todos, tray, verify, settings, shell, sources, wechat, usage, worktrees };
 
 export type Messages = typeof zhCN;
 export default zhCN;

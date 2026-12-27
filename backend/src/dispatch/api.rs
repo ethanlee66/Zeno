@@ -5,7 +5,7 @@ use super::{
     turns, validate, views,
 };
 use crate::{
-    api::{Http, error, error_code, error_tr},
+    http::{Http, error, error_code, error_tr},
     chat, i18n, proposals,
     sessions::queue as session_queue,
     util::{self, Result, s},

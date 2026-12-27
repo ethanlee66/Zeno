@@ -13,7 +13,7 @@ export type UpdateStatus =
 
 export type UpdateDisabledReason =
   | "dev_mode"
-  | "private_build"
+  | "local_build"
   | "readonly_volume"
   | "unwritable_dir"
   | "external_package"
@@ -22,7 +22,6 @@ export type UpdateDisabledReason =
 export interface UpdateState {
   status: UpdateStatus;
   currentVersion: string;
-  edition: "public" | "private";
   autoCheck: boolean;
   latestVersion: string | null;
   releaseTag: string | null;
@@ -141,9 +140,18 @@ export function resolveMacAppBundlePath(execPath: string): string | null {
   return null;
 }
 
+/** Whether this app was built on this computer, so that no downloaded release may take its place: `install-macos.mjs`
+ *  writes `zenoLocalBuild` into its package.json, and an app that runs the backend of a checkout has no `bundled` one. */
+export function isLocalBuild(
+  meta: { zenoLocalBuild?: unknown }, workspace: { bundled?: boolean } | null | undefined,
+): boolean {
+  const isMarked = Boolean(meta.zenoLocalBuild) && meta.zenoLocalBuild !== "false";
+  return isMarked || Boolean(workspace && !workspace.bundled);
+}
+
 export interface InstallSupportOptions {
   isPackaged: boolean;
-  edition: "public" | "private";
+  localBuild: boolean;
   platform: NodeJS.Platform;
   execPath: string;
   env?: NodeJS.ProcessEnv;
@@ -167,7 +175,7 @@ export function detectInstallSupport(opts: InstallSupportOptions): {
   const env = opts.env ?? process.env;
   const isWritable = opts.isWritable ?? defaultIsWritable;
   if (!opts.isPackaged) return { supported: false, reason: "dev_mode", targetPath: null };
-  if (opts.edition === "private") return { supported: false, reason: "private_build", targetPath: null };
+  if (opts.localBuild) return { supported: false, reason: "local_build", targetPath: null };
   if (opts.platform === "darwin") {
     const bundlePath = resolveMacAppBundlePath(opts.execPath);
     if (!bundlePath) return { supported: false, reason: "unwritable_dir", targetPath: null };

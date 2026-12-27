@@ -93,10 +93,12 @@
   - `SourceSetupCard`：对话式信源配置引导卡。
   - `SubagentGroup`：这条回复派出的子话题与实时状态，点开进入子话题页；可停止、重试，等你定的点「看方案」。
   - 旧对话里的任务卡片、任务组和子任务显示为只读的一行（`legacyRows.ts`），点开是它的会话。
+- **语音输入（录音转写）**：「问 Zeno」、待办会话与子话题的输入框提供麦克风录音按钮（点击开始/停止、录音中红点计时、转写中 loading 态及「问 Zeno」里可选「转写后自动发送」，待办会话只填入输入框），快捷键 `⌘⇧D`（Windows/Linux 为 `Ctrl+Shift+D`）按住说话、点按切换、`Esc` 取消。转写在 macOS 26 及以上优先由本机完成（`zeno-speech`），不可用、失败或录音为 webm 时改用 `gemini-api` CLI，每次都提示「本次使用云端转写」；转写失败时保留录音，可重试或丢弃。手机端输入框有同样的麦克风按钮（按住说话、点按切换、移开松手取消），录音由电脑转写，结果只填入输入框。没有任何转写引擎时，按钮、快捷键与快捷键列表里的说明都不出现；装了 `gemini-api` 但用不了时，控制台的按钮变灰并写明原因。Demo 模式下不出现，也不访问本机凭据。
 - **附件与分享**：支持拖拽/选择图片与文档上传（`POST /api/chat/attachments/<session_id>`，文档以 `sandbox` 下载提供、不内联执行脚本）及多选消息生成分享图。
 
 ### 验证锚点
 - **源码锚点**：`web/src/components/ask/AskZenoWorkspace.tsx`、`web/src/components/AskZenoDrawer.tsx`、`web/src/components/ask/useAskZeno.ts`、`web/src/components/ask/AskMessageRow.tsx`、`web/src/components/ask/QuestionPanel.tsx`、`web/src/components/ask/useQuestionDock.ts`、`web/src/components/ask/usePlanDock.ts`、`web/src/components/ask/SubagentGroup.tsx`；后端 `backend/src/dispatch/`、`backend/src/chat_followup.rs`。
+- **语音源码锚点**：`web/src/components/voice/VoiceControls.tsx`、`web/src/components/voice/useVoiceRecorder.ts`、`web/src/components/voice/dictation.ts`、`web/src/components/voice/microphone.ts`、`web/src/components/voice/voiceStore.ts`、`web/src/components/voice/voiceApi.ts`、`web/src/components/voice/dictationKeys.ts`、`web/src/components/voice/dictationShortcut.ts`、`backend/src/voice/`、`desktop/native/zeno-speech/main.swift`、`mobile/src/voice/`。
 - **API 锚点**：
   - `GET /api/chat/sessions`：返回 `200`，列出当前会话摘要；每个话题带 `children`（子话题，字段见第 5 节）。
   - `GET /api/chat/spawns?session_id=&run_id=`：返回 `200` 与 `children`，一次回复派出的活，按派发顺序；`state` 为派发的原始状态。
@@ -107,7 +109,10 @@
   - `GET /api/html_view?session=<id>&title=<标题>&at=<时间>`：返回 `200` 与 `page`；没有对应页面时 `page` 为 `null`。
   - `GET /api/chat/main/history?before=<YYYY-MM:行号>&limit=<n>`：返回 `200`，只读返回主会话窗口之前的归档消息（默认 30、最多 100 条，旧的在前）与 `next_before`（没有更早消息时为 `null`）；游标格式错误返回 `400`。
   - `POST /api/chat/session/rename`：`{id, title}` 重命名话题（1–60 字，不改变更新时间）；主会话或空标题返回 `400`，回复进行中返回 `409`（`code: busy`）。
+  - `GET /api/voice/status`：返回 `200`，报告转写 `stt` 的 `available`、`provider` 及不可用原因（不暴露密钥；`--demo` 下 `available: false`，并带 `demo: true`）。已配对的手机可读。
+  - `POST /api/voice/transcribe`：接收 ≤ 12MB 音频（`webm`/`ogg`/`wav`/`m4a`）转写为文本，返回实际使用的 `provider`（`apple` / `gemini-api`），本机优先却由云端转写时带 `cloud_fallback: true`；临时文件即用即删。已配对且有操作权限的手机可用。
 - **DOM / 行为锚点**：
+  - 有转写引擎时输入框显示麦克风按钮；没有引擎时不显示，输入框布局不变；`gemini-api` 用不了时按钮变灰并写明原因。
   - 切换到 Ask Zeno 视图或按下 `Cmd/Ctrl+J` 打开抽屉时，建议提示词、会话侧栏与输入框正常渲染；无引擎配置时明确提示而不崩溃。
 
 ---
@@ -126,10 +131,11 @@
   - **工作区标签（`WorkspaceTab.tsx`）**：依次为工作区卡片（编辑弹窗里可填「回复要求」，对该工作区的回复草稿生效）、该工作区的数据源、微信分流规则、Obsidian 与本地仓库；尚未保存的工作区不显示 Obsidian。
   - **本地仓库（`RepoParts.tsx`）**：已登记仓库（`config/repos.json`）随整页草稿增删改，可设置文件夹、名称、用途、关键词、远程仓库、修改方式与归属工作区；移入或移出严格隔离工作区需二次确认，验证设置原样保留。只在数据源目录里扫描到的仓库（`GET /api/domains/repos`）只读列出，可一键登记。每晚记忆整理后由 `backend/src/repo_learning.rs` 自动登记主人做过事的仓库并写上用途；主人改过的用途和移除的仓库不再动。单空间时直接显示在页面上。
 - **数据源一级化（`SourcesConfigPanel`）**：
-  - 支持新增 `feishu`、`wecom`、`github`、`cnb`、`gitlab`、`dingtalk`、`mail` 等连接器，自动探测本机 CLI 与 Keychain 凭据状态（`GET /api/sources/discover`）。
+  - 支持新增 `feishu`、`wecom`、`github`、`cnb`、`gitlab`、`dingtalk`、`slack`、`mail` 等连接器，自动探测本机 CLI 与 Keychain 凭据状态（`GET /api/sources/discover`）。
+  - **Slack**：连接弹窗与问 Zeno 的设置卡片都给出 3 步指引和「创建 Slack 应用」链接（`collector-schema.json` 的 `setup_url`，应用信息已预填），粘贴 User OAuth Token 即可；同一工作区可接多个 Slack。只读，见 [design/slack-source.md](design/slack-source.md)。
   - 多工作区模式下支持将连接器分配或迁移至指定工作区（在连接的配置弹窗中操作，已保存连接迁移需二次确认），并管理微信路由规则与敏感会话黑名单（`deny_chats` / `mention_only_chats`）。
   - **微信 AI 智能分类（`WechatAutoClassifyDialog`，纯逻辑在 `autoClassify.ts`）**：微信卡片「隔离工作区分流规则」顶部的「AI 智能分类」按钮（`[data-wechat-auto-classify]`）打开二级弹窗，先说明会发送什么，点「开始分析」才发请求；「参考最近消息」默认关闭。结果分批返回，可「分析下一批」；只默认勾选把握较大的归类和已拉黑规则的清理，拉黑、仅 @我、通用规则和「没有匹配」的清理都要手动勾选。实际去向与所选不同时在该行提示（`[data-auto-classify-conflict]`），连带影响到没选的会话时在底部提示（`[data-auto-classify-collateral]`）。「停止」、关闭弹窗或离开页面会同时停掉后端的 AI 引擎；没应用就关闭，建议过的会话下次会再出现。点「应用到草稿」写入统一草稿，由主人点「保存」落盘。
-  - **微信采集插件（`wechat.plugin`）**：微信卡片的「采集插件」标签中拖入插件包（zip）安装：先校验（系统与架构、文件清单与 SHA-256），弹窗显示名称、版本与校验值，点「安装」后才解包并运行 `manifest` + `check`，再显示状态、提示、可复制的命令与插件选项；拖入新包即升级，新版本不可用时保留旧版本；可「重新检测」「卸载」。未安装时不能开启，与本地微信快照互斥，对话工具不能安装或设置它。插件消息经过同一套黑名单、脱敏与分流后写入，ID 为 `wx4:<数字>`；启用后最近会话列表来自插件（`recent_chats_source: "plugin"`），只随同步更新：保存插件设置或点列表的「刷新」会先同步一次微信，列表上会显示上次同步的失败原因。
+  - **微信采集插件（`wechat.plugin`）**：微信卡片的「采集插件」标签中拖入插件包（zip）安装：先校验（系统与架构、文件清单与 SHA-256），弹窗显示名称、版本与校验值，点「安装」后才解包并运行 `manifest` + `check`，再显示状态、提示、可复制的命令与插件选项；拖入新包即升级，新版本不可用时保留旧版本；可「重新检测」「卸载」。未安装时不能开启，对话工具不能安装或设置它。插件消息经过同一套黑名单、脱敏与分流后写入，ID 为 `wx3:<数字>` 或 `wx4:<数字>`（由插件包决定，升级时不能改变）；会话的别名也按黑名单判断，但不在任何地方显示。插件可选支持：待办或任务卡引用消息时取回文件与图片（`fetch`，浏览列表时不启动插件）、`zeno_search_wechat` 实时搜索（`search`，失败时改搜已采集的消息）、提供要监视的文件以便几秒内同步；启用后最近会话列表来自插件（`recent_chats_source: "plugin"`），只随同步更新：保存插件设置或点列表的「刷新」会先同步一次微信，列表上会显示上次同步的失败原因。
 - **工作区管理与合并（工作区标签顶部的卡片）**：
   - 新增/编辑工作区时校验 ID 规则与保留字，支持切换 `strict` / `normal` 隔离级别；修改默认工作区或删除工作区均通过 `ConfirmDialog` 二次确认，删除支持 Toast 撤销。
   - 非默认且已保存的工作区支持通过 `WorkspaceMergeDialog` 合并到其他工作区。
@@ -140,8 +146,8 @@
 - **API 锚点**：
   - `GET /api/config`：返回 `200`，包含 `domains`、`connections`、`collector_schema`、`reserved_ids`、`usage`。
   - `GET /api/rules`：返回 `200`，返回微信路由与隐私规则。
-  - `GET /api/wechat/chats`：返回 `200` 与 `{ok, chats: [{chat_name, chat_type, last_at}], source, plugin}`，供设置页搜索选择会话；不限于最近 14 天，从新到旧，同名只留最新一条，不含没有名称的会话；包含已屏蔽的会话，只给控制台使用。`source` 为 `plugin`、`wxvault3` 或 `null`（没有可用来源，列表为空）。
-  - `POST /api/wechat/routing/suggest`：接收 `{run_id, include_messages, scope, exclude_chats, draft_domains, draft_routing, draft_policy}`，按草稿（工作区、规则、隐私策略）给未归类会话出建议，不写配置，记录用量（`kind: "wechat_route"`）。已保存策略或草稿策略屏蔽的会话都不发送（本地快照会同时比对备注、昵称和微信号；同名会话有一个被屏蔽就都不发送）。返回 `suggestions`、`pattern_suggestions`（`matched_chats` 为会命中的全部未归类会话）、`cleanup`（只在会话列表完整时给出）、`reviewed_chats`、`remaining`、`unanswered` 等；`analyzed_chats` = 建议数 + `kept_default` + `unanswered`。同一数据目录同时只跑一个，新的会取消旧的。错误：`400`（`single_workspace` / `ai_unavailable` / `invalid_draft`，后者写明哪一项无效）、`409`（`cancelled`）、`502`（模型出错或返回无法解析）。
+  - `GET /api/wechat/chats`：返回 `200` 与 `{ok, chats: [{chat_name, chat_type, last_at}], source, plugin}`，供设置页搜索选择会话；不限于最近 14 天，从新到旧，同名只留最新一条，不含没有名称的会话；包含已屏蔽的会话，只给控制台使用。`source` 为 `plugin` 或 `null`（没有可用来源，列表为空）。
+  - `POST /api/wechat/routing/suggest`：接收 `{run_id, include_messages, scope, exclude_chats, draft_domains, draft_routing, draft_policy}`，按草稿（工作区、规则、隐私策略）给未归类会话出建议，不写配置，记录用量（`kind: "wechat_route"`）。已保存策略或草稿策略屏蔽的会话都不发送（插件给出的会话别名也会比对；同名会话有一个被屏蔽就都不发送）。返回 `suggestions`、`pattern_suggestions`（`matched_chats` 为会命中的全部未归类会话）、`cleanup`（只在会话列表完整时给出）、`reviewed_chats`、`remaining`、`unanswered` 等；`analyzed_chats` = 建议数 + `kept_default` + `unanswered`。同一数据目录同时只跑一个，新的会取消旧的。错误：`400`（`single_workspace` / `ai_unavailable` / `invalid_draft`，后者写明哪一项无效）、`409`（`cancelled`）、`502`（模型出错或返回无法解析）。
   - `POST /api/wechat/routing/suggest/cancel`（`{run_id}`）：停止对应的分析并结束 CLI 子进程，返回 `200` 与 `{ok, cancelled}`；先于分析请求到达也有效。
   - `GET /api/wechat/plugin`：返回 `200` 与 `{ok, installed}`（未安装时为 `null`）。
   - `POST /api/wechat/plugin/inspect`（插件包原始字节，`application/octet-stream`）：只校验，不写入、不运行；`POST /api/wechat/plugin/install?sha256=` 安装主人确认过的同一个包；不合格的包返回 `400` 与原因。

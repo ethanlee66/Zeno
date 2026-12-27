@@ -15,7 +15,7 @@ pub fn compile_with(raw: &Value, policy: &Path) -> Result<Rules> {
     compile(raw)?.with_policy(&doc).map_err(|e| format!("微信隐私策略 deny_chats / mention_only_chats 无效：{e}"))
 }
 pub fn compile_for(root: &Path, raw: &Value) -> Result<Rules> {
-    compile_with(raw, &crate::wechat_policy::policy_path(root))
+    compile_with(raw, &crate::wechat_policy::policy_path(root)?)
 }
 
 fn ignored_result(msg: &Value, rules: &Rules) -> Result<Option<Value>> {
@@ -226,7 +226,7 @@ mod tests {
     fn ordered_classification_and_conflicting_save() {
         let root = root_with_domains(json!([{"id":"personal","is_default":true}]));
         let raw = json!({"default_bucket":"rest","buckets":{"work":{"domain":"personal","chat_keywords":["work"],"content_keywords":["urgent"]},"rest":{"domain":"personal"}}});
-        util::write_json(&root.path().join("config/wxvault3.json"), &json!({"deny_chats":["ignore"]})).unwrap();
+        util::write_json(&root.path().join("config/wechat_policy.json"), &json!({"deny_chats":["ignore"]})).unwrap();
         let rules = compile_for(root.path(), &raw).unwrap();
         assert!(load(root.path()).unwrap() == json!({}) && store(root.path(), &raw)["ok"] == true && load(root.path()).unwrap()["default_bucket"] == "rest");
         for (msg, expected) in [

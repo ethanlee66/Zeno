@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{collections::{BTreeSet, HashSet}, fs, path::{Path, PathBuf}};
 
+mod rows;
 mod sessions;
 
 /// Per-domain state directories (`state/<dir>/<domain>/…`) moved to the target.
@@ -965,9 +966,8 @@ fn step_sources(run: &mut Run) -> util::Result<()> {
 }
 
 fn step_snapshots(run: &mut Run) -> util::Result<()> {
-    let rekeys = run.ctx.rekeys.clone();
+    let (rekeys, mut moved) = (run.ctx.rekeys.clone(), vec![]);
     if rekeys.is_empty() { return Ok(()); }
-    let mut moved = vec![];
     for r in &rekeys {
         if r.old_rel == r.new_rel { continue; }
         let (src, dst) = (run.path(&r.old_rel), run.path(&r.new_rel));
@@ -976,7 +976,7 @@ fn step_snapshots(run: &mut Run) -> util::Result<()> {
         move_merge(&src, &dst, false, &mut conflicts)?;
         // An extra's directory sits inside its primary's: it was (or will be) moved by its own re-key first.
         let extras: Vec<&Rekey> = rekeys.iter().filter(|o| o.old_rel.starts_with(&format!("{}/", r.old_rel))).collect();
-        conflicts.retain(|(a, _)| !extras.iter().any(|e| a.starts_with(run.path(&e.old_rel))));
+        conflicts.retain(|(a, b)| !extras.iter().any(|e| a.starts_with(run.path(&e.old_rel))) && rows::merged_path(run, b).is_none());
         if !conflicts.is_empty() && !run.tolerant {
             let c = rel_of(run.root, &conflicts[0].1);
             run.refusals.push(run.t(format!("快照目录冲突：{c} 已存在"), format!("snapshot path conflict: {c} already exists")));
@@ -987,7 +987,7 @@ fn step_snapshots(run: &mut Run) -> util::Result<()> {
         if run.live {
             let mut conflicts = vec![];
             move_merge(&src, &dst, true, &mut conflicts)?;
-            for (a, _) in conflicts { archive_path(run, &a)?; }
+            for c in conflicts { rows::keep(run, c)?; }
         }
     }
     if !moved.is_empty() {
@@ -1064,7 +1064,7 @@ fn step_inbox(run: &mut Run) -> util::Result<()> {
             if name == "wechat_today.json" { if run.live { fs::remove_file(e.path()).map_err(|e| e.to_string())?; } continue; }
             let mut conflicts = vec![];
             move_merge(&e.path(), &dst.join(&name), run.live, &mut conflicts)?;
-            for (a, _) in conflicts { archive_path(run, &a)?; }
+            for c in conflicts { rows::keep(run, c)?; }
         }
         if run.live {
             let mut left = vec![];

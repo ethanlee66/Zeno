@@ -1,7 +1,7 @@
 //! Installing, testing and removing the plugin program (docs/design/collector-plugins.md §6), and the console endpoints
 //! around it. A version becomes active only after its own `manifest` and `check` answered.
-use super::{super::arr, host::{CHECK_STATES, Failure, Host, STATE_DIR, diagnostic, owner_lines, owner_text, plugin_warnings}, intake::{CHATS_FILE, has_alias}};
-use crate::{api::{Http, error}, i18n, plugin_package::{self, Kind, Package}, signals::Signals, util::{self, Lock, Result}, wechat_policy::{self, Policy}};
+use super::{super::arr, host::{CHECK_STATES, Failure, Host, STATE_DIR, diagnostic, owner_lines, owner_text, plugin_warnings}, intake::{CHATS_FILE, WATCH_FILE, has_alias}};
+use crate::{http::{Http, error}, i18n, plugin_package::{self, ID_PREFIXES, Kind, Package}, signals::Signals, util::{self, Lock, Result}, wechat_policy::Policy};
 use serde_json::{Value, json};
 use std::{fs, io, path::{Path, PathBuf}};
 
@@ -12,13 +12,18 @@ const LOCK_SECS: f64 = 60.0;
 const CHECK_SECS: f64 = 30.0;
 
 /// The active version, as `current.json` names it.
-pub(super) struct Installed { pub program: PathBuf, pub options: Vec<Value>, pub dir: String, pub view: Value }
+pub(super) struct Installed {
+    pub program: PathBuf, pub options: Vec<Value>, pub dir: String, pub view: Value,
+    /// Prefix of its message ids, and the optional subcommands it has. A version installed before they existed names neither.
+    pub id_prefix: &'static str, pub capabilities: Vec<String>,
+}
 
 /// `None` when nothing is installed or the program file is gone.
 pub(super) fn installed(root: &Path) -> Option<Installed> {
     let plugin_package::Current { program, dir, doc } = plugin_package::current(&root.join(APP_DIR))?;
     let view = json!({"id": doc["id"], "label": doc["label"], "version": doc["version"], "sha256": doc["sha256"], "installed_at": doc["installed_at"], "options": arr(&doc["options"])});
-    Some(Installed { program, options: arr(&doc["options"]), dir, view })
+    let id_prefix = ID_PREFIXES.into_iter().find(|p| doc["id_prefix"] == *p).unwrap_or(ID_PREFIXES[0]);
+    Some(Installed { program, options: arr(&doc["options"]), dir, view, id_prefix, capabilities: arr(&doc["capabilities"]).iter().map(util::s).collect() })
 }
 pub fn is_installed(root: &Path) -> bool { installed(root).is_some() }
 fn installed_view(root: &Path) -> Value { installed(root).map_or(Value::Null, |i| i.view) }
@@ -29,7 +34,7 @@ fn saved_plugin(root: &Path) -> Value { util::read_json(&root.join("config/sourc
 /// Mention-only chats are set up, but Zeno has no alias of the owner to look for. Not an error: a plugin may report
 /// `at_me` itself.
 fn mentions_need_alias(root: &Path) -> bool {
-    let listed = Policy::load(&wechat_policy::policy_path(root)).is_ok_and(|p| p.patterns("mention_only_chats").iter().any(|c| !c.trim().is_empty()));
+    let listed = Policy::of_root(root).is_ok_and(|p| p.patterns("mention_only_chats").iter().any(|c| !c.trim().is_empty()));
     listed && !has_alias(&Signals::load(root).aliases)
 }
 
@@ -73,6 +78,10 @@ pub(super) fn install(root: &Path, bytes: &[u8], confirmed: &str) -> Result<Valu
     let pkg = Package::open(root, Kind::Collector, bytes)?;
     pkg.confirmed(root, confirmed)?;
     let (app, old) = (root.join(APP_DIR), installed(root));
+    // The same message would get a second id: collected again, and no longer the one its to-do names.
+    if let Some(o) = old.as_ref().filter(|o| o.view["id"] == pkg.id.as_str() && o.id_prefix != pkg.id_prefix) {
+        return Err(i18n::t(root, "plugin.prefix_changed", &[("old", o.id_prefix), ("new", pkg.id_prefix)]));
+    }
     let write_failed = |e: String| i18n::t(root, "plugin.install_failed", &[("error", &e)]);
     let dir = plugin_package::stage(&app, &pkg).map_err(|e| write_failed(e.to_string()))?;
     let done = try_out(root, &pkg, &app.join(&dir), old.is_some()).and_then(|check| plugin_package::activate(&app, &pkg, &dir).map(|()| check).map_err(write_failed));
@@ -83,14 +92,14 @@ pub(super) fn install(root: &Path, bytes: &[u8], confirmed: &str) -> Result<Valu
     done
 }
 
-/// Removes the program, its private data and the chat list it reported. The sync cursor stays.
+/// Removes the program, its private data and the lists of chats and files to watch it reported. The sync cursor stays.
 pub(super) fn uninstall(root: &Path) -> Result<()> {
     let _lock = lock(root)?;
     if saved_plugin(root)["enabled"] == true { return Err(i18n::t(root, "plugin.uninstall_enabled", &[])); }
     // The program goes last: after a failure it still shows as installed and can be removed again.
     let gone = |res: io::Result<()>| match res { Err(e) if e.kind() != io::ErrorKind::NotFound => Err(i18n::t(root, "plugin.uninstall_failed", &[("error", &e.to_string())])), _ => Ok(()) };
     gone(fs::remove_dir_all(root.join(STATE_DIR)))?;
-    gone(fs::remove_file(root.join(CHATS_FILE)))?;
+    for list in [CHATS_FILE, WATCH_FILE] { gone(fs::remove_file(root.join(list)))?; }
     gone(fs::remove_dir_all(root.join(APP_DIR)))
 }
 

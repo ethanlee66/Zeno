@@ -53,7 +53,7 @@ test("several questions go out as one message and are read back from it", () => 
   assert.equal(choices.length, 3);
   const answers = choices.map((c, i) => answerOf(c, new Set([["A"], ["1", "3"], []][i]), i === 2 ? "随便" : "", zh));
   const reply = joinAnswers(choices, answers, zh);
-  assert.equal(reply, "1）选哪个\n选 A：快\n\n2）先做哪些\n选 2 条：\n1. 事 1\n3. 事 3\n\n3）请选一个\n随便");
+  assert.equal(reply, "1）选哪个\n选 A：快\n\n2）先做哪些\n选 2 条：\n1. 事 1\n3. 事 3\n\n3）请选择一个方案\n随便");
   assert.deepEqual(labels(reply, choices), [["A"], ["1", "3"], []]);
 });
 

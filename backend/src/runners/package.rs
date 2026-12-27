@@ -3,7 +3,7 @@
 //! an upgrade nor a console saving an older draft touches a path.
 use super::{external::{ExternalRunner, ExternalRunnerConfig, external_entries}, registry};
 use crate::{
-    api::{Http, error},
+    http::{Http, error},
     i18n,
     plugin_package::{self, CURRENT, ID_RX, Kind, Package, RUNNER_PROTOCOL, private_dir},
     runtime,

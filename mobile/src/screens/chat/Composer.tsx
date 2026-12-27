@@ -6,6 +6,7 @@ import { t } from "../../i18n";
 import { Icon } from "../../Icons";
 import { useTheme } from "../../theme";
 import { Press, Txt, styles } from "../../ui";
+import { useVoice } from "../../voice/useVoice";
 
 const STOP_AFTER_MS = 800;
 
@@ -70,6 +71,7 @@ export function Composer({
   const stop = () => {
     if (Date.now() - sentAt.current > STOP_AFTER_MS) onStop?.();
   };
+  const voice = useVoice({ text, onText, off: Boolean(blocked), wait: sending === true });
   const face = idle ? c.well : c.brand;
   let sign = "send";
   if (busy) sign = "busy";
@@ -90,6 +92,7 @@ export function Composer({
   return (
     <View style={[local.outer, { paddingBottom: insets.bottom + 6 }]}>
       {children}
+      {voice.strip}
       {blocked ? (
         <Txt tone="inkMuted" style={styles.centerText}>
           {blocked}
@@ -101,6 +104,7 @@ export function Composer({
           <View style={[local.line, !left && model === undefined && local.lineAlone]}>
             {left}
             {model === undefined ? input : <View style={[local.model, !left && local.modelAlone]}>{model}</View>}
+            {voice.button}
             <Press
               label={stops ? t.chat.stop : (action ?? t.chat.send)}
               onPress={stops ? stop : send}

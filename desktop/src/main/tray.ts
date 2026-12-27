@@ -31,6 +31,10 @@ export interface TrayController {
 }
 
 export interface CreateTrayOptions extends TrayMenuHandlers {
+  /** macOS: the icon was clicked while the service answers; `icon` is where it is on the screen. */
+  onPanel: (icon: Electron.Rectangle) => void;
+  /** macOS: the menu is about to open. */
+  onMenu: () => void;
   isPackaged: boolean; resourcesPath: string; mainDir: string;
   initialState: TrayState;
   /** Re-read on every menu rebuild, so a locale change applies on the next status update / refresh. */
@@ -127,14 +131,20 @@ export function buildTrayTemplate(locale: Locale, state: TrayState, h: TrayMenuH
 const visible = (items: MenuItemConstructorOptions[]): unknown[] =>
   items.map((i) => [i.type, i.label, i.accelerator, Array.isArray(i.submenu) ? visible(i.submenu) : null]);
 
+/** macOS: a click opens the panel, unless it stands for a right click or the panel would have nothing to show. */
+export const opensPanel = (ctrlKey: boolean | undefined, state: Pick<TrayState, "attention">): boolean => !ctrlKey && state.attention !== null;
+
+/** What a new menu is needed for. Actions count too: two rows can carry the same words. */
+export const menuKey = (template: MenuItemConstructorOptions[], a: Attention | null): string =>
+  JSON.stringify([visible(template), a && [a.alerts, a.waiting, a.running, a.due].map((rows) => rows.map((r) => r.action))]);
+
 export function createZenoTray(opts: CreateTrayOptions): TrayController {
   const isMac = process.platform === "darwin";
   const tray = new Tray(loadTrayIcon(opts.isPackaged, opts.resourcesPath, opts.mainDir));
-  if (!isMac) tray.on("click", () => opts.onOpen());
-
   let state = opts.initialState;
   let shown = "";
   let open = false;
+  let menu: Menu | null = null;
   const rebuild = () => {
     // Replacing the menu under the pointer would close it.
     if (open) return;
@@ -142,16 +152,30 @@ export function createZenoTray(opts: CreateTrayOptions): TrayController {
     if (isMac) tray.setTitle(trayBadge(state.attention), { fontType: "monospacedDigit" });
     tray.setToolTip(trayTooltip(locale, state.attention));
     const template = buildTrayTemplate(locale, state, opts);
-    // Actions count too: two rows can carry the same words.
-    const key = JSON.stringify([visible(template), state.attention]);
+    const key = menuKey(template, state.attention);
     if (key === shown) return;
     shown = key;
-    const menu = Menu.buildFromTemplate(template);
+    menu = Menu.buildFromTemplate(template);
     menu.on("menu-will-show", () => { open = true; });
     // A click is reported after the menu closed and still needs the old menu.
     menu.on("menu-will-close", () => setTimeout(() => { open = false; if (!tray.isDestroyed()) rebuild(); }, 500));
-    tray.setContextMenu(menu);
+    // On macOS a context menu would take the left click as well.
+    if (!isMac) tray.setContextMenu(menu);
   };
+  const popUp = () => {
+    if (tray.isDestroyed() || !menu) return;
+    opts.onMenu();
+    tray.popUpContextMenu(menu);
+  };
+  if (isMac) {
+    tray.setIgnoreDoubleClickEvents(true);
+    tray.on("right-click", popUp);
+    tray.on("click", (event) => {
+      if (tray.isDestroyed()) return;
+      if (opensPanel(event.ctrlKey, state)) opts.onPanel(tray.getBounds());
+      else popUp();
+    });
+  } else tray.on("click", () => opts.onOpen());
 
   rebuild();
   return {

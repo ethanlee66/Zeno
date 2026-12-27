@@ -27,6 +27,7 @@ import {
 import { engineSupportsLiveSteer } from "./engineDisplay";
 import { EnginePicker } from "./EnginePicker";
 import { SessionSidebar, SessionSwitcher } from "./SessionRail";
+import { AskVoiceComposerBridge } from "../voice/VoiceControls";
 import { copyImage, downloadImage, isShareable, renderShareImage, ShareTooLongError } from "./ShareImage";
 import { isThreadMessage, sessionLabel } from "./askModelHelpers";
 import { ChildTopicPage } from "./ChildTopicPage";
@@ -448,6 +449,19 @@ export function AskZenoWorkspace({
         engines={engines} value={enginePref} onChange={chooseEnginePref} onOpen={() => void refreshEngines()} disabled={streaming}
         chatPermissionMode={chatPermissionMode} savingPermissionMode={savingPermissionMode}
         onSelectPermissionMode={(next) => void handleSelectChatPermissionMode(next)} onOpenBrainSettings={openBrainSettings}
+      />
+    ),
+    // Not while a child topic hides this composer, and per session: a recording never ends up in another input.
+    rightExtra: !openTopic && (
+      <AskVoiceComposerBridge
+        key={sessionId ?? MAIN_SESSION_ID}
+        input={input}
+        attachmentsCount={attachments.length}
+        streaming={streaming}
+        setInput={setInput}
+        onAutoSend={(text) => { nearBottomRef.current = true; void sendMessage(text, { restoreText: true }); }}
+        onFocusInput={() => composerRef.current?.focus()}
+        onToast={onToast}
       />
     ),
   };

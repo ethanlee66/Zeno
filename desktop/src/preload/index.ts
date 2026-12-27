@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { DesktopAction } from "../main/attention";
+import type { Attention, DesktopAction } from "../main/attention";
 import type { DesktopTheme } from "../main/theme";
 import type { UpdateState } from "../main/updater";
 
@@ -7,7 +7,7 @@ export type WindowControlAction = "minimize" | "maximize" | "close";
 export type { DesktopTheme };
 export interface DesktopThemeResult { ok: boolean; theme: DesktopTheme; isDark: boolean }
 export interface DesktopInfo {
-  version: string; edition: "public" | "private"; platform: NodeJS.Platform; isPackaged: boolean; isFullScreen: boolean;
+  version: string; platform: NodeJS.Platform; isPackaged: boolean; isFullScreen: boolean;
   shortcut: string; launchAtLogin: boolean; closeToTray: boolean; releaseWindowOnHide: boolean;
   autoCheckUpdates: boolean; codeDir: string; zenoRoot: string; port: number;
 }
@@ -26,6 +26,25 @@ const subscribe = <T>(channel: string, cb: (value: T) => void): (() => void) => 
   const listener = (_e: Electron.IpcRendererEvent, value: T) => cb(value);
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
+};
+
+/** For the menu bar panel (`/tray.html`); the main process takes these from that window only. */
+const panel = {
+  /** Also delivers the current value right after subscribing. */
+  onAttention: (cb: (attention: Attention | null) => void): (() => void) => {
+    let first = true;
+    const off = subscribe<Attention | null>("zeno:panel-attention", (value) => { first = false; cb(value); });
+    // A newer value may arrive before this answer.
+    void ipcRenderer.invoke("zeno:panel-get-attention").then((value: Attention | null) => { if (first) cb(value); });
+    return () => { first = false; off(); };
+  },
+  /** The panel came on screen. */
+  onShow: (cb: () => void): (() => void) => subscribe<void>("zeno:panel-show", () => cb()),
+  refresh: (): void => ipcRenderer.send("zeno:panel-refresh"),
+  setHeight: (px: number): void => ipcRenderer.send("zeno:panel-height", px),
+  /** Shows the console at that place and hides the panel. */
+  open: (action?: DesktopAction): void => ipcRenderer.send("zeno:panel-open", action),
+  hide: (): void => ipcRenderer.send("zeno:panel-hide"),
 };
 
 contextBridge.exposeInMainWorld("zenoDesktop", {
@@ -55,4 +74,5 @@ contextBridge.exposeInMainWorld("zenoDesktop", {
   setDismissedTurns: (turns: Record<string, string>): Promise<void> => ipcRenderer.invoke("zeno:set-dismissed-turns", turns),
   onFullscreenChange: (cb: (isFullScreen: boolean) => void): (() => void) => subscribe("zeno:fullscreen", cb),
   onUpdateState: (cb: (state: UpdateState) => void): (() => void) => subscribe("zeno:update-state", cb),
+  panel,
 });

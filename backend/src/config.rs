@@ -274,7 +274,7 @@ impl Rules {
 
     pub fn load(root: &Path, files: &mut Files) -> Result<Self, StoreError> {
         let rules = Self::parse(&*files.read(&root.join("inbox/wechat/buckets.json"))?)?;
-        let path = policy_path(root, files);
+        let path = policy_path(root, files)?;
         let policy = files.read(&path)?;
         rules.with_policy(&policy)
     }
@@ -310,9 +310,12 @@ impl Rules {
     }
 }
 
-pub fn policy_path(root: &Path, files: &mut Files) -> PathBuf {
-    let sources = files.read(&root.join("config/sources.json")).unwrap_or_default();
-    crate::wechat_policy::policy_file(root, &sources["wechat"]["wxvault3"])
+/// [`crate::wechat_policy::policy_path`] through the file cache.
+pub fn policy_path(root: &Path, files: &mut Files) -> Result<PathBuf, StoreError> {
+    let sources = files.read(&root.join("config/sources.json"));
+    crate::wechat_policy::migration::ready(root, sources.as_deref().map_err(|e| format!("config/sources.json: {e}")))
+        .map_err(|message| invalid("wechat", message))?;
+    Ok(crate::wechat_policy::path(root))
 }
 
 #[cfg(test)]
@@ -366,15 +369,14 @@ mod tests {
         assert_eq!((reg.domains.len(), reg.default_domain().id.as_str(), reg.domains[0].isolation, reg.domains[0].label.as_str()), (1, "personal", Isolation::Normal, "个人"));
         assert!(reg.domains[0].calendar && !reg.domains[0].work && reg.domains[0].inbox == "inbox/personal");
         atomic_write(&root.path().join("inbox/wechat/buckets.example.json"), br#"{"buckets":{"x":{"domain":"a"}}}"#).unwrap();
-        atomic_write(&root.path().join("config/wxvault3.example.json"), br#"{"deny_chats":["x"]}"#).unwrap();
+        atomic_write(&root.path().join("config/wechat_policy.example.json"), br#"{"deny_chats":["x"]}"#).unwrap();
         let rules = Rules::load(root.path(), &mut files).unwrap();
         assert!(rules.ignored.is_empty() && rules.buckets.is_empty() && rules.ignored("x").unwrap().is_none() && rules.ignored("微信团队").unwrap().is_some());
         atomic_write(&root.path().join("inbox/wechat/buckets.json"), b"{").unwrap();
         assert!(Rules::load(root.path(), &mut files).is_err());
 
         atomic_write(&root.path().join("inbox/wechat/buckets.json"), br#"{"ignore_chats":["legacy"],"buckets":{"w":{"domain":"a","chat_keywords":["family"]}}}"#).unwrap();
-        atomic_write(&root.path().join("config/sources.json"), br#"{"wechat":{"wxvault3":{"config_file":"private/policy.json"}}}"#).unwrap();
-        atomic_write(&root.path().join("private/policy.json"), br#"{"deny_chats":["re:^family","boss"],"mention_only_chats":["boss"]}"#).unwrap();
+        atomic_write(&root.path().join("config/wechat_policy.json"), br#"{"deny_chats":["re:^family","boss"],"mention_only_chats":["boss"]}"#).unwrap();
         let rules = Rules::load(root.path(), &mut files).unwrap();
         assert_eq!((rules.domain("Family group").unwrap(), rules.domain("legacy chat").unwrap(), rules.domain("boss").unwrap(), rules.domain("my family").unwrap()),
             (None, None, Some(String::new()), Some("a".into())));

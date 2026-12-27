@@ -1,5 +1,7 @@
 //! WeChat privacy policy (deny / allow / mention-only lists, redaction level) shared by every
-//! WeChat source; the policy file lives at `wechat.wxvault3.config_file` (legacy key name).
+//! WeChat source. It lives in `config/wechat_policy.json`; [`migration`] moves it there from its former place.
+pub mod migration;
+
 use crate::{config::Pattern, util::{self, Result, s}};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -29,12 +31,11 @@ pub const POLICY_KEYS: [&str; 7] = [
     "ignore_official_accounts", "ignore_filehelper", "ignore_system_messages",
 ];
 
-/// Message id prefixes of WeChat sources: `wx3:` (local snapshot) and `wx4:` (collector plugin).
+/// Message id prefixes of WeChat sources. They do not tell the source apart: rows of a collector plugin have
+/// `source: "plugin"`.
 const ID_PREFIXES: [&str; 2] = ["wx3:", "wx4:"];
 /// Whether a source id names a WeChat message.
 pub fn is_wechat_id(id: &str) -> bool { ID_PREFIXES.iter().any(|p| id.starts_with(p)) }
-/// Whether a source id came from the collector plugin (there is no local file or snapshot row behind it).
-pub fn is_plugin_id(id: &str) -> bool { id.starts_with("wx4:") }
 pub fn is_filehelper(id: &str, name: &str) -> bool { id.eq_ignore_ascii_case("filehelper") || name.contains("文件传输助手") }
 
 /// Masks credentials, id numbers, phone numbers and mail addresses (`standard`), plus IPs and long numbers (`strict`).
@@ -84,17 +85,11 @@ pub fn normalize(raw: &mut Value) {
     for key in BOOL_KEYS { raw[key] = json!(raw[key] == true); }
     for key in LIST_KEYS { raw[key] = json!(trim_list(&raw[key])); }
 }
-/// The policy file the collector reads: `wechat.wxvault3.config_file` from sources.json
-/// (relative to the Zeno root, `~` expanded), else `config/wxvault3.json`.
-pub fn policy_file(root: &Path, section: &Value) -> PathBuf {
-    let raw = section["config_file"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("config/wxvault3.json");
-    let path = util::expand(raw);
-    if path.is_absolute() { path } else { root.join(path) }
-}
-/// [`policy_file`] for the current sources.json; an unreadable sources.json means the default path.
-pub fn policy_path(root: &Path) -> PathBuf {
-    policy_file(root, &util::read_json(&root.join("config/sources.json"))["wechat"]["wxvault3"])
-}
+/// Where the policy file is, whether or not it is in effect yet. Whoever applies the policy asks [`policy_path`].
+pub fn path(root: &Path) -> PathBuf { root.join("config/wechat_policy.json") }
+/// The policy file to apply; a missing one means the defaults. An error while a policy from an older version still waits
+/// for [`migration`]: reading on would apply the defaults instead of the owner's blocklist.
+pub fn policy_path(root: &Path) -> Result<PathBuf> { migration::check(root).map(|_| path(root)) }
 /// Whitelisted policy values (defaults applied).
 pub fn public_policy(raw: &Value) -> Value {
     POLICY_KEYS.into_iter().map(|k| (k.to_string(), raw[k].clone())).collect::<Map<_, _>>().into()
@@ -114,6 +109,8 @@ impl Policy {
         normalize(&mut raw);
         Ok(Self { path: path.to_path_buf(), raw })
     }
+    /// The policy in effect for this data root ([`policy_path`]).
+    pub fn of_root(root: &Path) -> Result<Self> { Self::load(&policy_path(root)?) }
     pub fn public(&self) -> Value { public_policy(&self.raw) }
     pub fn patterns(&self, key: &str) -> Vec<String> { self.raw[key].as_array().into_iter().flatten().map(s).collect() }
     /// The chat lists compiled once, for judging many chats.
@@ -194,6 +191,14 @@ pub fn merge_policy(current: &Value, patch: &Value) -> std::result::Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redaction_masks_credentials_and_personal_numbers() {
+        let text = "Bearer abcdefghijklmnop1234 sk-abcdefghijklmnop1234 https://example.test/?token=abcdef Password: `hunter1234` 13812345678 abc@example.com 127.0.0.1";
+        let out = redact(text, "strict");
+        for p in ["abcdefghijklmnop1234", "hunter1234", "13812345678", "abc@example.com", "127.0.0.1"] { assert!(!out.contains(p), "{out}"); }
+        assert!(out.contains("[REDACTED_PASSWORD]") && redact(text, "none") == text);
+    }
 
     #[test]
     fn name_access_mirrors_deny_allow_and_mention_only() {

@@ -840,12 +840,11 @@ pub fn reply_section(md: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn reply_target(root: &Path, domain: &str, source_ids: &[String]) -> Option<(String, String, Vec<String>)> {
-    for sid in source_ids.iter().filter(|s| crate::wechat_policy::is_wechat_id(s) || s.starts_with("om_")) {
+pub(crate) fn reply_target(root: &Path, domain: &str, source_ids: &[String]) -> Option<(String, String, Vec<String>)> {
+    for sid in source_ids.iter().filter(|s| crate::wechat_policy::is_wechat_id(s) || s.starts_with("om_") || crate::chat_rows::of_id(s).is_some()) {
         let rows = crate::search::lookup_source_id(root, sid).ok()?;
         if let Some(m) = rows.into_iter().find(|m| m.domain == domain) {
-            let channel = if m.channel == "feishu" { "feishu" } else { "wechat" };
-            return Some((m.chat, channel.into(), vec![sid.clone()]));
+            return Some((m.chat, m.channel, vec![sid.clone()]));
         }
     }
     None

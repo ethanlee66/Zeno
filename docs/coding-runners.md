@@ -65,6 +65,26 @@ Drop the plugin's `.zip` into *Settings → Runners*. Zeno checks that the packa
 
 In `config/runtime.json` an installed plugin has `"command": "plugin:<id>"`. Its files are in `state/plugins/runners/<id>/`.
 
+## T3 Code
+
+`zeno-runner-t3` runs task sessions as threads of [T3 Code](https://github.com/pingdotgg/t3code), for macOS and Linux. It is part of this repository but not of the app, so you build it yourself (Rust, see [CONTRIBUTING](../CONTRIBUTING.md)). T3 Code must be running, and its `t3` command installed.
+
+```bash
+cargo build --release --manifest-path backend/Cargo.toml --bin zeno-runner-t3
+mkdir -p /tmp/t3-runner && cp backend/target/release/zeno-runner-t3 /tmp/t3-runner/
+node scripts/pack-runner-plugin.mjs /tmp/t3-runner --id t3 --label "T3 Code" --version 1.0.0 --command zeno-runner-t3
+```
+
+Drop the resulting `t3-1.0.0-<os>-<arch>.zip` into *Settings → Runners* and choose **T3 Code**. The id must be `t3`. Without a package, name the program by hand:
+
+```json
+{ "task_runner": { "external": { "t3": { "label": "T3 Code", "command": "/abs/path/to/zeno-runner-t3" } } } }
+```
+
+Optional settings in `config/runtime.json` → `task_runner.runners.t3`: `bin` (path of `t3`, if Zeno does not find it), `base_dir` (T3 Code's data folder, if not `$T3CODE_HOME` or `~/.t3`) and `models` (models to add to the list, `{"<provider instance>": ["<model>"]}`).
+
+T3 Code threads use T3 Code's own permission settings, which Zeno cannot see. The model list comes from files T3 Code keeps for itself, so it can become incomplete after a T3 Code update ([details](design/t3-runner.md)).
+
 ## Writing an External Runner Plugin (`zeno-runner-v1`)
 
 Any executable or script can act as a runner by implementing these subcommands (JSON on `stdin`/`stdout`, diagnostics on `stderr`, exit `0` on success):

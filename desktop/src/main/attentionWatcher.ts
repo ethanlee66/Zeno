@@ -4,6 +4,8 @@ import { buildAttention, type Attention, type AttentionSource, type DismissedTur
 const IDLE_MS = 30_000;
 /** While Zeno works on something, so the end shows soon after it happens. */
 const BUSY_MS = 10_000;
+/** While the panel is on screen. */
+const WATCHED_MS = 3_000;
 /** The console reports several changes in a row. */
 const SETTLE_MS = 300;
 
@@ -23,12 +25,15 @@ function parseDismissed(raw: unknown): DismissedTurns {
 
 /** Reads what the tray shows from the local service, also while no console window is open. */
 export class AttentionWatcher {
+  /** null: the service does not answer, or was not asked yet. */
+  current: Attention | null = null;
   private readonly answers = new Map<string, { etag: string; body: unknown }>();
   private dismissed: DismissedTurns = {};
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
   private again = false;
   private stopped = false;
+  private watched = false;
 
   constructor(private readonly opts: AttentionWatcherOptions) {
     try { this.dismissed = parseDismissed(JSON.parse(fs.readFileSync(opts.dismissedPath, "utf-8"))); } catch { /* none yet */ }
@@ -48,6 +53,15 @@ export class AttentionWatcher {
     else this.schedule(SETTLE_MS);
   }
 
+  /** The panel came on screen or left it. */
+  setWatched(on: boolean): void {
+    if (on === this.watched) return;
+    this.watched = on;
+    if (!on) return;
+    if (this.busy) this.again = true;
+    else this.schedule(0);
+  }
+
   stop(): void {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
@@ -64,9 +78,11 @@ export class AttentionWatcher {
     } catch { /* not running, restarting, or an answer of another version */ }
     this.busy = false;
     if (this.stopped) return;
+    this.current = attention;
     this.opts.onChange(attention);
     const idle = attention !== null && attention.running.length === 0;
     let delay = idle ? IDLE_MS : BUSY_MS;
+    if (this.watched) delay = WATCHED_MS;
     if (this.again) delay = SETTLE_MS;
     this.again = false;
     this.schedule(delay);

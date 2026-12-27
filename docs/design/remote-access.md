@@ -225,3 +225,4 @@ iOS、桌面端连接多台 Zeno、其他线路。
 
 - [Android 前台服务类型](https://developer.android.com/develop/background-work/services/fgs/service-types) · [运行时限](https://developer.android.com/develop/background-work/services/fgs/timeout) · [Doze](https://developer.android.com/training/monitoring-device-state/doze-standby) · [开发者验证](https://developer.android.com/developer-verification)
 - [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+- T3 Code：[环境鉴权](https://github.com/pingdotgg/t3code/blob/main/docs/internals/04_environment-auth.md) · [远程架构](https://github.com/pingdotgg/t3code/blob/main/docs/internals/05_remote.md) · [连接运行时](https://github.com/pingdotgg/t3code/blob/main/docs/internals/09_connection-runtime.md)

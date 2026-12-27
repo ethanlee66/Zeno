@@ -692,7 +692,7 @@ fn search_wechat_uses_collected_messages_with_a_collector_plugin() {
     let root = root_work_personal();
     let r = root.path();
     wjson(r, "config/sources.json", json!({"version": 2, "connections": [], "wechat": {"enabled": true, "plugin": {"enabled": true}}}));
-    wjson(r, "config/wxvault3.json", json!({"deny_chats": ["Hidden"]}));
+    wjson(r, "config/wechat_policy.json", json!({"deny_chats": ["Hidden"]}));
     let now = util::iso_now();
     let row = |id: &str, domain: &str, chat: &str, text: &str| json!({"id": id, "domain": domain, "chat_name": chat, "chat_username": format!("{chat}@chatroom"), "sender": "A", "direction": "in", "timestamp": now, "content": text, "source": "plugin"});
     util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-22.jsonl"), &[row("wx4:1", "work", "Team", "rollout plan"), row("wx4:2", "personal", "Mum", "rollout at home"), row("wx4:3", "work", "Hidden", "rollout secret")]).unwrap();
@@ -703,7 +703,7 @@ fn search_wechat_uses_collected_messages_with_a_collector_plugin() {
     }
     // Rules tightened later also hide what was collected before: by chat id, and by an allow list.
     let mut count = |policy: Value, limit: i64| {
-        wjson(r, "config/wxvault3.json", policy);
+        wjson(r, "config/wechat_policy.json", policy);
         let out = call(&mut api, "zeno_search_wechat", json!({"domain": "work", "keyword": "rollout", "limit": limit}));
         (out["count"].as_i64().unwrap(), s(&out["messages"][0]["id"]))
     };
@@ -717,74 +717,28 @@ fn search_wechat_uses_collected_messages_with_a_collector_plugin() {
     assert_eq!(call(&mut api, "zeno_status", json!({}))["wechat_plugin"]["state"], "setup_required");
 }
 
-#[cfg(feature = "wechat-vault")]
+/// Without a plugin that can search: what was collected, rows of the removed built-in reader included.
 #[test]
-fn search_wechat_supports_chat_only_history_with_domain_isolation() {
-    use crate::vault::parser;
+fn search_wechat_without_a_plugin_reads_a_chat_of_one_workspace() {
     let root = root_work_personal();
     let r = root.path();
-    wjson(r, "config/wxvault3.json", json!({"data_dir": r.join("vault")}));
-    wjson(r, "inbox/wechat/buckets.json", json!({
-        "version": 1,
-        "default_bucket": "personal",
-        "buckets": {
-            "work": {"domain": "work", "chat_keywords": ["Jamfer张俊彬"]},
-            "personal": {"domain": "personal", "chat_keywords": ["Jamfer私人号"]}
-        }
-    }));
-    let snap = r.join("vault/snapshot/current");
-    std::fs::create_dir_all(&snap).unwrap();
-    let cdb = rusqlite::Connection::open(snap.join("wccontact_new2.db")).unwrap();
-    cdb.execute_batch("CREATE TABLE WCContact(m_nsUsrName TEXT, m_nsNickName TEXT, m_nsRemark TEXT);").unwrap();
-    cdb.execute("INSERT INTO WCContact VALUES('wxid_work_j', 'Jamfer', 'Jamfer张俊彬')", []).unwrap();
-    cdb.execute("INSERT INTO WCContact VALUES('wxid_priv_j', 'Jamfer私人号', '')", []).unwrap();
-    drop(cdb);
-
-    let now = chrono::Local::now().timestamp();
-    let mdb = rusqlite::Connection::open(snap.join("msg_0.db")).unwrap();
-    for (user, rows) in [
-        ("wxid_work_j", vec![
-            (1, now - 500, "w1: 老消息"),
-            (2, now - 400, "w2: 讨论智能体方案"),
-            (3, now - 300, "w3: 中间消息"),
-            (4, now - 200, "w4: 智能体评审"),
-            (5, now - 100, "w5: 最新进度"),
-        ]),
-        ("wxid_priv_j", vec![
-            (1, now - 350, "p1: 私人智能体笔记"),
-            (2, now - 50, "p2: 周末聚餐"),
-        ]),
-    ] {
-        let tbl = format!("Chat_{}", parser::md5(user));
-        mdb.execute_batch(&format!("CREATE TABLE {tbl}(mesLocalID INTEGER PRIMARY KEY,mesSvrID INTEGER,msgCreateTime INTEGER,msgContent TEXT,messageType INTEGER,mesDes INTEGER);")).unwrap();
-        for (id, ts, content) in rows {
-            mdb.execute(&format!("INSERT INTO {tbl} VALUES(?1,?2,?3,?4,1,1)"), rusqlite::params![id, id + 1000, ts, content]).unwrap();
-        }
-    }
-    drop(mdb);
-
+    wjson(r, "config/sources.json", json!({"version": 2, "connections": [], "wechat": {"enabled": true}}));
+    let at = |mins: i64| (chrono::Local::now() - chrono::Duration::minutes(mins)).to_rfc3339();
+    let row = |id: i64, domain: &str, chat: &str, mins: i64, text: &str| json!({"id": format!("wx3:{id}"), "domain": domain, "chat_name": chat, "sender": "J", "direction": "in", "timestamp": at(mins), "content": text, "source": "wxvault3", "wx_local_id": id});
+    util::append_jsonl(&r.join("inbox/wechat/processed-2026-12-22.jsonl"), &[
+        row(1, "work", "Jamfer Zhang", 50, "w1: old"), row(2, "work", "Jamfer Zhang", 40, "w2: agent plan"), row(3, "work", "Jamfer Zhang", 30, "w3: between"),
+        row(4, "work", "Jamfer Zhang", 20, "w4: agent review"), row(5, "personal", "Jamfer home", 10, "p1: agent notes"),
+    ]).unwrap();
     let mut api = Api::new(r);
-    let texts = |v: &Value| v["messages"].as_array().unwrap().iter().map(|m| s(&m["content"])).collect::<Vec<_>>();
-
-    // Empty keyword + chat + limit: returns the newest `limit` messages in chronological order.
-    let chat_lim = call(&mut api, "zeno_search_wechat", json!({"domain": "work", "chat": "Jamfer张俊彬", "keyword": "", "since": "7d", "limit": 2}));
-    assert_eq!(chat_lim["ok"], true, "{chat_lim}");
-    assert_eq!(chat_lim["chat"], "Jamfer张俊彬");
-    assert_eq!(texts(&chat_lim), vec!["w4: 智能体评审", "w5: 最新进度"]);
-
-    // Omitted keyword + ambiguous chat prefix: strictly isolated to the requested domain.
-    let work_only = call(&mut api, "zeno_search_wechat", json!({"domain": "work", "chat": "Jamfer", "since": "7d", "limit": 10}));
-    assert_eq!(work_only["ok"], true, "{work_only}");
-    assert_eq!(texts(&work_only), vec!["w1: 老消息", "w2: 讨论智能体方案", "w3: 中间消息", "w4: 智能体评审", "w5: 最新进度"]);
-
-    let priv_only = call(&mut api, "zeno_search_wechat", json!({"domain": "personal", "chat": "Jamfer", "since": "7d", "limit": 10}));
-    assert_eq!(priv_only["ok"], true, "{priv_only}");
-    assert_eq!(texts(&priv_only), vec!["p1: 私人智能体笔记", "p2: 周末聚餐"]);
-
-    // Keyword search remains newest-first and domain-isolated.
-    let kw = call(&mut api, "zeno_search_wechat", json!({"domain": "work", "keyword": "智能体", "since": "7d"}));
-    assert_eq!(kw["ok"], true, "{kw}");
-    assert_eq!(texts(&kw), vec!["w4: 智能体评审", "w2: 讨论智能体方案"]);
+    let mut texts = |args: Value| { let v = call(&mut api, "zeno_search_wechat", args); assert_eq!(v["ok"], true, "{v}"); v["messages"].as_array().unwrap().iter().map(|m| s(&m["content"])).collect::<Vec<_>>() };
+    // Chat only: the newest `limit` messages, in the order they were written.
+    assert_eq!(texts(json!({"domain": "work", "chat": "Jamfer Zhang", "keyword": "", "since": "7d", "limit": 2})), ["w3: between", "w4: agent review"]);
+    // An ambiguous chat name stays inside the requested workspace.
+    assert_eq!(texts(json!({"domain": "work", "chat": "Jamfer", "limit": 10})).len(), 4);
+    assert_eq!(texts(json!({"domain": "personal", "chat": "Jamfer", "limit": 10})), ["p1: agent notes"]);
+    let mut hits = texts(json!({"domain": "work", "keyword": "agent", "since": "7d"}));
+    hits.sort();
+    assert_eq!(hits, ["w2: agent plan", "w4: agent review"]);
 }
 
 #[test]

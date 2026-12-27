@@ -57,7 +57,7 @@ impl IndexedMsg {
         let what = if it.what.is_empty() { String::new() } else { format!("[{}]", it.what) };
         Self {
             index: 0, ext_ref: (!it.flag).then(|| it.id.clone()), id: it.id, channel, item: true,
-            chat_name: if crate::sync::feishu::is_raw_chat_id(&it.place) { String::new() } else { tidy(&it.place, 80) },
+            chat_name: if crate::feishu_ids::is_raw_chat_id(&it.place) { String::new() } else { tidy(&it.place, 80) },
             sender: tidy(&it.author, 40), timestamp: it.at, direction: "in".into(),
             content: [it.title, what, it.url].into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join(" "), ..Default::default()
         }
@@ -375,7 +375,7 @@ fn build_domain_prompt(
 /// in the given order, no open todos and none of today's feedback / decision hints (they would leak later outcomes).
 pub fn replay_prompt(root: &Path, domain: &str, domain_label: &str, day: &str, msgs: &[crate::memory::eval::FixtureMsg], memory: Option<&str>) -> String {
     let batch: Vec<IndexedMsg> = msgs.iter().enumerate().map(|(i, m)| IndexedMsg {
-        index: i + 1, id: m.eid.clone(), channel: if m.eid.starts_with("om_") { "飞书" } else if m.eid.starts_with("mail:") { MAIL_CHANNEL } else { "微信" }.into(),
+        index: i + 1, id: m.eid.clone(), channel: if m.eid.starts_with("om_") { "飞书" } else if m.eid.starts_with("mail:") { MAIL_CHANNEL } else { crate::chat_rows::of_id(&m.eid).map_or("微信", |k| k.label) }.into(),
         chat_name: m.chat.clone(), chat_type: if m.group { "group" } else { "p2p" }.into(),
         sender: if m.sender.is_empty() && m.dir != "out" { prompts::text(crate::runtime::locale(root), "triage.them").into() } else { m.sender.clone() },
         timestamp: m.ts.clone(), direction: m.dir.clone(), at_me: m.at_me, content: m.text.clone(), ..Default::default()
@@ -495,6 +495,10 @@ pub fn run_domain_triage(
             ingest(&row, "wecom", "企微", "received_at", dir);
         }
     }
+    for col in cols.iter().filter(|c| c.domain == dom_id && c.enabled()) {
+        let Some(k) = crate::chat_rows::of_kind(&col.kind) else { continue };
+        for row in crate::chat_rows::rows(&root.join(col.out_rel()), 24) { ingest(&row, k.kind, k.label, "create_time", s(&row["direction"])); }
+    }
     for col in cols.iter().filter(|c| c.domain == dom_id && c.enabled() && c.kind == "mail") {
         let doc = util::read_json(&root.join(col.out_rel()).join("latest.json"));
         // Snapshot is newest-first; feed oldest-first so the batch cap keeps the newest.
@@ -581,7 +585,7 @@ pub fn run_domain_triage(
             }
             let mut parts = vec![m.channel.clone()];
             let cname = m.chat_name.trim();
-            if !cname.is_empty() && !crate::sync::feishu::is_raw_chat_id(cname) {
+            if !cname.is_empty() && !crate::feishu_ids::is_raw_chat_id(cname) {
                 parts.push(format!("`{cname}`"));
             }
             if !m.sender.trim().is_empty() { parts.push(m.sender.trim().into()); }

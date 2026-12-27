@@ -118,6 +118,11 @@ async fn answer(remote: &RemoteApp, mut request: Request, device_id: &mut String
             Err(r) if r.status() == 413 => invalid_attachment(413, &zeno::i18n::t(&root, "err.attachment_too_large", &[])),
             Err(r) => r,
         },
+        "/api/voice/transcribe" => match buffered(request, zeno::voice::MAX_AUDIO_BYTES, UPLOAD_BODY_TIMEOUT_SECS).await {
+            Ok(request) => dispatch(&remote.app, request).await,
+            Err(r) if r.status() == 413 => audio_too_large(),
+            Err(r) => r,
+        },
         _ => dispatch(&remote.app, request).await,
     };
     if !response.headers().get(header::CONTENT_TYPE).is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream")) {
@@ -918,6 +923,21 @@ mod tests {
         assert_eq!(rig.call(Method::GET, "/api/chat/main/history", &reader, "").await.status(), 200);
     }
 
+    #[tokio::test]
+    async fn only_a_device_that_may_operate_sends_recordings() {
+        let rig = Rig::new();
+        let ((_, reader), (_, token)) = (rig.pair(json!(["read"])).await, rig.pair(json!(["read", "operate"])).await);
+        let send = |token: &str, ct: &str, bytes: Vec<u8>| {
+            let mut r = raw(Method::POST, "/api/voice/transcribe", &[("host", HOST), ("authorization", &format!("Bearer {token}")), ("content-type", ct)], "");
+            *r.body_mut() = Body::from(bytes);
+            rig.send(r)
+        };
+        // Refused by the endpoint itself, before any engine is asked.
+        assert_eq!(json_of(send(&token, "audio/mp4", vec![]).await, 400).await["code"], "empty_audio");
+        assert_eq!(send(&token, "text/plain", b"x".to_vec()).await.status(), 415);
+        assert_eq!(json_of(send(&token, "audio/mp4", vec![0; zeno::voice::MAX_AUDIO_BYTES + 1]).await, 413).await["code"], "audio_too_large");
+        assert_eq!(json_of(send(&reader, "audio/mp4", b"x".to_vec()).await, 403).await["code"], "scope_required");
+    }
 
     #[tokio::test]
     async fn secrets_appear_only_in_the_two_responses_that_hand_them_out() {

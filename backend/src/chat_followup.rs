@@ -25,7 +25,7 @@
 //!
 //! `GET /api/chat/spawns?session_id=&run_id=` ([`spawns_api`]) lists a batch for the console.
 use crate::{
-    api::Http,
+    http::Http,
     chat::{self, FollowupDispatch, FollowupTurn},
     dispatch::{self, Dispatch, State, store, views},
     events, i18n, prompts,
@@ -34,6 +34,7 @@ use crate::{
     session_store::dispatch::Records,
     untrusted,
     util::{self, Result, clip},
+    verify::evidence::{self, Verification},
 };
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -427,14 +428,44 @@ fn turn_domain(root: &Path, sid: &str, run_id: &str) -> String {
     sess.and_then(|s| originating_user_record(&s.messages, run_id).and_then(|m| m.event_domain.clone())).unwrap_or_else(|| "all".into())
 }
 
+fn verification_of(root: &Path, d: &Dispatch) -> Option<Verification> {
+    if let Some(v) = &d.verification { return Some(v.clone()); }
+    if d.state != State::Completed || d.plan_only { return None; }
+    let p = views::session(root, d)?;
+    evidence::assess(root, &p, d.plan_only, d.before_change_mark.as_deref(), &[d.result.as_deref()])
+}
+
+fn verification_files_note(loc: i18n::Locale, files: &[String]) -> String {
+    if files.is_empty() { return String::new(); }
+    let shown: Vec<String> = files.iter().take(3).map(|f| untrusted::line(f, 80)).collect();
+    let list = shown.join(", ");
+    if files.len() > shown.len() {
+        prompts::tr(loc, "subagent.verify.files_more", &[("list", &list), ("n", &files.len().to_string())])
+    } else {
+        prompts::tr(loc, "subagent.verify.files", &[("list", &list)])
+    }
+}
+
+fn verification_line(loc: i18n::Locale, v: Option<&Verification>) -> String {
+    let Some(v) = v.filter(|v| v.code_changed) else { return String::new() };
+    let files = verification_files_note(loc, &v.changed_files);
+    if v.verified {
+        let evidence = v.evidence.iter().map(|e| untrusted::line(e, 160)).collect::<Vec<_>>().join("; ");
+        prompts::tr(loc, "subagent.verify.ok", &[("files", &files), ("evidence", &evidence)])
+    } else {
+        prompts::tr(loc, "subagent.verify.missing", &[("files", &files)])
+    }
+}
+
 /// The engine-side template (`chat_subagent_followup`).
-fn followup_message(root: &Path, sid: &str, ready: &Ready) -> String {
+fn followup_message_with(root: &Path, sid: &str, ready: &Ready, verifications: &[Option<Verification>]) -> String {
     let loc = crate::runtime::locale(root);
     let none = prompts::text(loc, "subagent.no_files").to_string();
     let request = original_request(root, sid, &ready.run_id).map(|t| untrusted::text(&clip(&t, REQUEST_MAX_CHARS)))
         .unwrap_or_else(|| prompts::text(loc, "subagent.no_request").into());
-    let children: Vec<String> = ready.items.iter().map(|d| {
+    let children: Vec<String> = ready.items.iter().enumerate().map(|(idx, d)| {
         let item = views::spawn_item(root, d);
+        let verification = verification_line(loc, verifications.get(idx).and_then(Option::as_ref));
         let checklist = views::session(root, d).map(|p| p.payload.acceptance).filter(|a| !a.is_empty())
             .or_else(|| d.new.as_ref().map(|n| n.acceptance.clone())).unwrap_or_default();
         let acceptance = if checklist.is_empty() { format!("  - {none}") }
@@ -450,7 +481,7 @@ fn followup_message(root: &Path, sid: &str, ready: &Ready) -> String {
         };
         prompts::tr(loc, "subagent.child", &[
             ("n", &d.index.to_string()), ("title", &untrusted::line(&item.title, 160)), ("target", &target), ("message", &untrusted::line(&d.message, 600)),
-            ("state", &state_label(loc, d)), ("acceptance", &acceptance), ("files", &files),
+            ("state", &state_label(loc, d)), ("verification", &verification), ("acceptance", &acceptance), ("files", &files),
             ("next", &d.next.as_deref().map_or_else(|| none.clone(), |n| untrusted::line(n, 120))), ("delivery", &result),
         ])
     }).collect();
@@ -458,18 +489,34 @@ fn followup_message(root: &Path, sid: &str, ready: &Ready) -> String {
     prompts::render("chat_subagent_followup", loc, &[("request", &request), ("partial", &partial), ("children", &children.join("\n"))])
 }
 
+#[cfg(test)]
+fn followup_message(root: &Path, sid: &str, ready: &Ready) -> String {
+    let verifications: Vec<Option<Verification>> = ready.items.iter().map(|d| verification_of(root, d)).collect();
+    followup_message_with(root, sid, ready, &verifications)
+}
+
 /// The stored report: per item its title, state and a short summary, at most 1,500 chars in all.
-fn digest(root: &Path, items: &[Dispatch]) -> String {
+fn digest_with(root: &Path, items: &[Dispatch], verifications: &[Option<Verification>]) -> String {
     let loc = crate::runtime::locale(root);
     let per = (DIGEST_MAX_CHARS / items.len().max(1)).clamp(80, 600);
-    let lines: Vec<String> = items.iter().map(|d| {
+    let lines: Vec<String> = items.iter().enumerate().map(|(idx, d)| {
         let title = untrusted::line(&views::spawn_item(root, d).title, 80);
-        let state = state_label(loc, d);
+        let unverified = verifications.get(idx).and_then(Option::as_ref).is_some_and(|v| v.code_changed && !v.verified);
+        let state = if unverified {
+            format!("{}{}", state_label(loc, d), prompts::text(loc, "subagent.verify.unverified_tag"))
+        } else {
+            state_label(loc, d)
+        };
         let room = per.saturating_sub(title.chars().count() + state.chars().count() + 9);
         let summary = d.result.as_deref().filter(|_| room >= 20).map(|t| format!(" — {}", untrusted::line(t, room))).unwrap_or_default();
         prompts::tr(loc, "subagent.digest.line", &[("title", &title), ("state", &state), ("summary", &summary)])
     }).collect();
     clip(&lines.join("\n"), DIGEST_MAX_CHARS - 1)
+}
+
+fn digest(root: &Path, items: &[Dispatch]) -> String {
+    let verifications: Vec<Option<Verification>> = items.iter().map(|d| verification_of(root, d)).collect();
+    digest_with(root, items, &verifications)
 }
 
 /// Directories the report may read to check the results. A focused topic never reads another workspace's.
@@ -488,9 +535,14 @@ fn followup_read_dirs(root: &Path, domain: &str, items: &[Dispatch]) -> Vec<Path
 fn build_turn(root: &Path, sid: &str, ready: &Ready) -> FollowupTurn {
     let domain = turn_domain(root, sid, &ready.run_id);
     let extra_read_dirs = followup_read_dirs(root, &domain, &ready.items);
+    let verifications: Vec<Option<Verification>> = ready.items.iter().map(|d| verification_of(root, d)).collect();
     FollowupTurn {
-        run_id: ready.run_id.clone(), domain, message: followup_message(root, sid, ready), digest: digest(root, &ready.items),
-        spawns: ready.items.iter().map(|d| views::spawn_item(root, d)).collect(), extra_read_dirs,
+        run_id: ready.run_id.clone(),
+        domain,
+        message: followup_message_with(root, sid, ready, &verifications),
+        digest: digest_with(root, &ready.items, &verifications),
+        spawns: ready.items.iter().map(|d| views::spawn_item(root, d)).collect(),
+        extra_read_dirs,
     }
 }
 
@@ -520,8 +572,8 @@ pub fn valid_run_id(id: &str) -> bool { util::is_match(r"^r_[0-9a-f]{16}$", id) 
 /// `GET /api/chat/spawns?session_id=&run_id=` → `{ok, session_id, run_id, children: [SpawnRow]}` in dispatch order.
 pub fn spawns_api(root: &Path, session_id: &str, run_id: &str) -> Result<Http> {
     let (sid, rid) = (session_id.trim(), run_id.trim());
-    if !chat::valid_session_id(sid) { return Ok(crate::api::error_tr(root, 400, "invalid_session_id", &[])); }
-    if !valid_run_id(rid) { return Ok(crate::api::error_code(400, "invalid_run_id", "run_id 格式无效")); }
+    if !chat::valid_session_id(sid) { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])); }
+    if !valid_run_id(rid) { return Ok(crate::http::error_code(400, "invalid_run_id", "run_id 格式无效")); }
     let latest = with_index(root, |i| i.latest.clone());
     Ok((200, json!({"ok": true, "session_id": sid, "run_id": rid, "children": views::spawn_rows(root, sid, rid, |pid| latest.get(pid).cloned())})))
 }

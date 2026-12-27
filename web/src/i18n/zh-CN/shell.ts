@@ -26,6 +26,7 @@ const shell = {
     copyDraftDone: "复制草稿并完成待办",
     back: "取消选中 / 清除筛选",
     askZeno: "问 Zeno（AI 助手）",
+    dictation: "语音输入（按住或点按）",
     openSettings: "打开 / 关闭设置",
     customize: "前往快捷键设置",
   },

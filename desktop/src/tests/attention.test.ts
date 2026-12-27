@@ -4,9 +4,9 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { buildAttention, plainTitle, type Attention, type AttentionSource } from "../main/attention";
+import { buildAttention, parseDesktopAction, plainTitle, type Attention, type AttentionSource } from "../main/attention";
 import { AttentionWatcher } from "../main/attentionWatcher";
-import { buildTrayTemplate, trayBadge, trayTooltip, type TrayMenuHandlers, type TrayState } from "../main/tray";
+import { buildTrayTemplate, menuKey, opensPanel, trayBadge, trayTooltip, type TrayMenuHandlers, type TrayState } from "../main/tray";
 
 const NOW = new Date(2026, 11, 26, 12, 0);
 const ago = (min: number) => new Date(NOW.getTime() - min * 60_000).toISOString();
@@ -54,6 +54,39 @@ describe("tray attention", () => {
     ]);
   });
 
+  it("names the workspace and the session of a row, so the panel can act on it", () => {
+    const wb = { proposal_id: "p", proposal_status: "executed", session_status: "completed", finished_at: ago(2) };
+    const got = buildAttention(source({
+      todos: [todo("done"), todo("planned"), todo("busy")],
+      workbenches: { done: { ...wb, open_draft_count: 3 }, planned: wb, busy: { proposal_id: "p_busy", session_status: "running" } },
+      sessions: [
+        chat("ask", { domain: "personal", pending_question: true }), chat("old", { running: true }),
+        chat("main", { domain: "all", children: [
+          topic("free", "needs_owner", { proposal_id: "p_free" }), topic("c", "needs_owner", { kind: "todo", todo_id: "planned", proposal_id: "p_plan" }),
+        ] }),
+      ],
+    }), {}, NOW);
+    const about = (rows: Array<{ title: string; domain: string; proposalId: string | null }>) => rows.map((r) => [r.title, r.domain, r.proposalId]);
+    assert.deepEqual(about(got.waiting), [["planned", "work", "p_plan"], ["free", "work", "p_free"], ["ask", "personal", null], ["done", "work", "p"]]);
+    assert.deepEqual(about(got.running), [["old", "all", null], ["busy", "work", "p_busy"]]);
+    assert.deepEqual(got.waiting.map((w) => w.turn), [wb, null, null, wb]);
+  });
+
+  it("keeps the time of a to-do that was due earlier today", () => {
+    const at = (day: number, hour: number) => new Date(2026, 11, day, hour, 30).toISOString();
+    const got = buildAttention(source({ todos: [
+      todo("later", { due: at(26, 18), due_has_time: true }), todo("yesterday", { due: at(25, 9), due_has_time: true }),
+      todo("earlier", { due: at(26, 9), due_has_time: true }), todo("day", { due: new Date(2026, 11, 26).toISOString() }),
+    ] }), {}, NOW);
+    assert.deepEqual(got.due.map((d) => [d.title, d.overdue, d.time]), [["yesterday", true, null], ["earlier", true, "09:30"], ["later", false, "18:30"], ["day", false, null]]);
+  });
+
+  it("accepts only places the console has", () => {
+    const good = ["quick-add", { open: "todo", domain: "work", id: "t" }, { open: "topic", id: "c" }, { open: "chat", id: "c" }, { open: "settings", section: "brain" }];
+    for (const action of good) assert.deepEqual(parseDesktopAction(action), action);
+    for (const bad of [undefined, null, "quit", 1, {}, { open: "todo", id: "t" }, { open: "chat", id: 1 }, { open: "settings", section: "x" }]) assert.equal(parseDesktopAction(bad), null);
+  });
+
   it("strips Markdown from titles", () => {
     assert.equal(plainTitle("**看 [MR](https://x.y/1) `a` https://z.z ：**"), "看 MR a");
     assert.equal(plainTitle("**"), "**");
@@ -77,11 +110,12 @@ describe("tray menu", () => {
 
   it("shows groups with at most five rows and counts all of them", () => {
     const action = { open: "chat" as const, id: "c" };
+    const row = { action, domain: "work", proposalId: null, turn: null };
     const full: Attention = {
       alerts: [{ title: "Mail", action: null }],
-      waiting: [{ kind: "plan", title: "R&D", at: NOW.getTime() - 5 * 60_000, action }, ...Array.from({ length: 6 }, (_, i) => ({ kind: "finished" as const, title: `t${i}`, at: null, action }))],
-      running: [{ title: "长".repeat(40), action }],
-      due: [{ title: "a", overdue: true, time: null, action }, { title: "b", overdue: false, time: "18:00", action }],
+      waiting: [{ kind: "plan", title: "R&D", at: NOW.getTime() - 5 * 60_000, ...row }, ...Array.from({ length: 6 }, (_, i) => ({ kind: "finished" as const, title: `t${i}`, at: null, ...row }))],
+      running: [{ title: "长".repeat(40), action, domain: "work", proposalId: null }],
+      due: [{ title: "a", overdue: true, time: "09:00", action }, { title: "b", overdue: false, time: "18:00", action }],
     };
     assert.deepEqual(labels("zh-CN", state(full)), [
       "需要修复", "Mail", "-", "等你处理", "批准方案：R&&D  ·  5 分钟前", "t0", "t1", "t2", "t3", "还有 2 条…", "-",
@@ -94,6 +128,19 @@ describe("tray menu", () => {
     assert.deepEqual(opened, [undefined, action, "open-queue"]);
   });
 
+  it("opens the panel on a plain click while the service answers", () => {
+    assert.deepEqual([opensPanel(false, state(empty)), opensPanel(undefined, state(empty)), opensPanel(true, state(empty)), opensPanel(false, state(null))], [true, true, false, false]);
+  });
+
+  it("needs a new menu when a row leads elsewhere, not for what only the panel shows", () => {
+    const of = (id: string, session: string): string => {
+      const a: Attention = { ...empty, waiting: [{ kind: "finished", title: "t", at: null, action: { open: "chat", id }, domain: "work", proposalId: "p", turn: { session_status: session } }] };
+      return menuKey(buildTrayTemplate("en", state(a), h, NOW.getTime()), a);
+    };
+    assert.equal(of("c", "completed"), of("c", "idle"));
+    assert.notEqual(of("c", "completed"), of("d", "completed"));
+  });
+
   it("moves a new version out of the submenu", () => {
     const more = (s: TrayState) => (buildTrayTemplate("en", s, h).find((i) => i.label === "More")!.submenu as Array<{ label: string }>).map((i) => i.label);
     assert.deepEqual(more(state(empty)), ["Sync and triage now", "Open logs folder", "Data folder…", "Check for updates…"]);
@@ -102,6 +149,27 @@ describe("tray menu", () => {
 });
 
 describe("attention watcher", () => {
+  it("reads at once and more often while the panel is on screen", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let polls = 0;
+    const answer = (url: string) => (url.endsWith("sessions") ? source().chats : url.endsWith("status") ? source().status : source().overview);
+    const watcher = new AttentionWatcher({
+      getPort: () => 1, dismissedPath: path.join(os.tmpdir(), "zeno-no-such-file"), onChange: () => { polls++; },
+      fetchFn: (async (url: string) => Response.json(answer(url))) as unknown as typeof fetch,
+    });
+    const after = async (ms: number) => { t.mock.timers.tick(ms); for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); return polls; };
+    try {
+      assert.equal(watcher.current, null);
+      watcher.setWatched(true);
+      assert.equal(await after(0), 1);
+      assert.deepEqual(watcher.current, { alerts: [], waiting: [], running: [], due: [] });
+      watcher.setWatched(true);
+      assert.deepEqual([await after(2_999), await after(1)], [1, 2]);
+      watcher.setWatched(false);
+      assert.deepEqual([await after(3_000), await after(29_000), await after(1_000)], [3, 3, 4]);
+    } finally { watcher.stop(); }
+  });
+
   it("reads the service, keeps unchanged answers, remembers dismissed turns and reports an outage", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeno-attention-"));
     const data = source({ todos: [todo("t")], workbenches: { t: { proposal_id: "p", session_status: "completed", finished_at: ago(1) } } });

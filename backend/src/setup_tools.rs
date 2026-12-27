@@ -78,7 +78,7 @@ fn detect_raw_secret(val: &Value, path: &str) -> Option<String> {
                 if matches!(low.as_str(), "keychain_service" | "env_var") {
                     let raw = s(v);
                     let t = raw.trim();
-                    if t.starts_with("sk-") || t.starts_with("ghp_") || t.starts_with("github_pat_") || t.starts_with("glpat-") || t.starts_with("xoxb-") {
+                    if ["sk-", "ghp_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxe", "xapp-"].iter().any(|p| t.starts_with(p)) {
                         return Some(format!(
                             "安全拦截：`{cur}` 只能填写凭据服务名或环境变量名（如 zeno-work-github-token），不能填写密钥本身。"
                         ));
@@ -144,6 +144,7 @@ fn collector_guide() -> Value {
         "cnb": {"required": [], "optional": ["host", "repos", "local_repo_roots"], "auth": "auto-imports from `git credential` or scans local_repo_roots, else owner saves token in the inline card"},
         "gitlab": {"required": ["base_url"], "optional": ["no_proxy", "local_repo_roots"], "auth": "auto-imports from `git credential`, else owner saves token in the inline card"},
         "dingtalk": {"required": ["client_id"], "optional": ["union_id", "stream_enabled", "collect_todos"], "auth": "owner saves Client Secret in the inline card"},
+        "slack": {"required": [], "optional": ["watch_channels", "exclude_channels", "lookback_hours_initial"], "auth": "owner opens the `setup_url` that configure_source returns, creates and installs the app in their own Slack workspace, then pastes the User OAuth Token (xoxp-…) in the inline card, never in the chat"},
         "mail": {"required": ["accounts (each: id, username, provider=imap|ews, host or ews_url)"], "optional": ["accounts[*].label", "accounts[*].port", "accounts[*].tls", "accounts[*].folders", "accounts[*].include_sent", "accounts[*].self_aliases"], "auth": "owner saves IMAP/EWS password or app password in the inline card (common email hosts like qq/163/gmail/icloud/feishu are auto-inferred from username)"},
         "wechat": {"global": true, "note": "WeChat chats are routed to workspaces by `wechat_routing` in configure_domains (chat_keywords / content_keywords / scoped_rules); unmatched chats land in the default workspace."},
         "multi_instance": {"kinds": sources::MULTI_INSTANCE, "note": "Only these kinds can have more than one connection per workspace (configure_source with new_connection=true); feishu / wecom have one per workspace, mail adds mailboxes to `accounts`."}
@@ -157,10 +158,8 @@ fn tool_wechat(cfg: &Value) -> Value {
     out
 }
 
-/// Whether the owner switched on a WeChat source that lists chats. The local snapshot can be read without it.
-fn wechat_chats_enabled(cfg: &Value) -> bool {
-    cfg["enabled"] == true && (cfg["wxvault3"]["enabled"] == true || crate::sync::plugin::enabled(cfg))
-}
+/// Whether the owner switched on a WeChat source that lists chats.
+fn wechat_chats_enabled(cfg: &Value) -> bool { cfg["enabled"] == true && crate::sync::plugin::enabled(cfg) }
 
 /// The tool-facing WeChat routing list: rules in priority order, without the stored bucket names.
 fn tool_routing(view: &Value) -> Value {
@@ -618,6 +617,14 @@ fn evaluate_source_auth(
                 json!({"ready": false, "method": "keychain", "keychain_service": kc_service, "needs_owner_action": true, "message": "钉钉配置已保存；请主人在回复下方的安全凭据卡片中填入 Client Secret 并测试连接"})
             }
         }
+        "slack" => {
+            if kc_ready(&kc_service) || env_ready(&s(&saved_cfg["env_var"])) {
+                json!({"ready": true, "method": "keychain", "keychain_service": kc_service, "message": "Slack 凭据已就绪"})
+            } else {
+                json!({"ready": false, "method": "keychain", "keychain_service": kc_service, "needs_owner_action": true, "setup_url": sources::SCHEMA["slack"]["setup_url"],
+                    "message": "Slack 配置已保存；请主人打开 setup_url 创建并安装 Slack 应用，再把 User OAuth Token（xoxp- 开头）填入回复下方的安全凭据卡片并测试连接"})
+            }
+        }
         "mail" => {
             let mut missing = vec![];
             for acct in saved_cfg["accounts"].as_array().into_iter().flatten().filter(|a| a["enabled"] != false) {
@@ -643,14 +650,14 @@ fn auto_import_credential(args: &Value, saved_conn: &Value) -> bool {
     args.get("auto_import_credential").and_then(Value::as_bool).unwrap_or(saved_conn["primary"] != false)
 }
 
-/// Configure or update a per-domain collector (`feishu`, `wecom`, `github`, `cnb`, `gitlab`, `dingtalk`, `mail`)
-/// or global `wechat` settings.
+/// Configure or update a per-domain collector (`feishu`, `wecom`, `github`, `cnb`, `gitlab`, `dingtalk`, `mail`,
+/// `slack`) or global `wechat` settings.
 pub fn configure_source(root: &Path, focus: Option<&str>, args: &Value) -> Value {
     if let Some(hit) = detect_raw_secret(args, "") { return err(hit); }
 
     let kind = s(&args["kind"]).trim().to_ascii_lowercase();
     if kind.is_empty() {
-        return err("kind 必填（可选 feishu / wecom / github / cnb / gitlab / dingtalk / mail / wechat）");
+        return err("kind 必填（可选 feishu / wecom / github / cnb / gitlab / dingtalk / mail / slack / wechat）");
     }
     let store = Todos::new(root);
     let reg = match store.registry() { Ok(r) => r, Err(e) => return err(e) };
@@ -893,6 +900,24 @@ mod tests {
     }
 
     #[test]
+    fn slack_setup_hands_out_the_app_link_and_never_takes_a_token() {
+        let root = crate::util::test_root();
+        let r = root.path();
+        for key in ["keychain_service", "env_var"] {
+            for token in ["xoxp-1-example", "xoxe.xoxp-1-example", "xapp-1-example", "xoxb-1-example"] {
+                assert!(s(&configure_source(r, None, &json!({"kind": "slack", "config": {key: token}}))["error"]).contains("安全拦截"), "{key} {token}");
+            }
+        }
+        let cfg = |var: &str| json!({"kind": "slack", "config": {"env_var": var, "watch_channels": ["product-team"]}});
+        let saved = configure_source(r, None, &cfg("ZENO_TEST_UNSET_SLACK_SETUP"));
+        assert_eq!((&saved["ok"], &saved["auth"]["ready"], &saved["auth"]["needs_owner_action"]), (&json!(true), &json!(false), &json!(true)), "{saved}");
+        assert!(s(&saved["auth"]["setup_url"]).starts_with("https://api.slack.com/apps?new_app=1"));
+        unsafe { std::env::set_var("ZENO_TEST_SLACK_SETUP", "xoxp-example") };
+        let ready = configure_source(r, None, &cfg("ZENO_TEST_SLACK_SETUP"));
+        assert!(ready["auth"]["ready"] == true && !ready.to_string().contains("xoxp-example"), "{ready}");
+    }
+
+    #[test]
     fn first_run_conversational_domain_and_source_lifecycle() {
         let tmp = tempfile::tempdir().unwrap();
         let r = tmp.path();
@@ -900,7 +925,7 @@ mod tests {
         // 1. Fresh root: the effective registry is the built-in `personal` pool (no fictional example leakage).
         let init = get_setup(r, None);
         assert_eq!((&init["ok"], &init["first_run"], &init["domains_source"]), (&json!(true), &json!(true), &json!("builtin")));
-        // WeChat is not set up. (No output on failure: a vault build could list this machine's real chats.)
+        // WeChat is not set up.
         assert!(init.get("recent_wechat_chats").is_none());
         assert_eq!((init["domains"].as_array().map(Vec::len), &init["domains"][0]["id"], &init["domains"][0]["isolation"]), (Some(1), &json!("personal"), &json!("normal")));
         assert!(init["starter_presets"].as_array().unwrap().iter().all(|p| p["domains"].as_array().unwrap().iter()

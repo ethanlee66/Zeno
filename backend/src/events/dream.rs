@@ -8,7 +8,7 @@
 //! may fail without affecting the other. Last, `repo_learning` keeps the list of local repositories current.
 use super::*;
 use crate::{
-    api::Http,
+    http::Http,
     brain::{self, oneshot},
     evolution::{self, registry::{self, Submitted}},
     memory::{self, FactKind, MemoryOp, dream::{self, DreamOutcome, Mode, habits::{self, HabitsOutcome, Known}}, habits as learned, review::{self, Outcome, ReviewOp}},
@@ -221,15 +221,15 @@ pub fn run_api(root: &Path, body: &Value) -> Result<Http> {
     let mode_override = match s(&body["mode_override"]).trim() {
         "" => None,
         "shadow" => Some(Mode::Shadow),
-        other => return Ok(crate::api::error(400, format!("mode_override 只支持 shadow（收到 {other}）"))),
+        other => return Ok(crate::http::error(400, format!("mode_override 只支持 shadow（收到 {other}）"))),
     };
     let domain = Some(s(&body["domain"])).filter(|d| !d.trim().is_empty());
     let req = Request { domain, mode_override, trigger: "manual" };
     let cfg = memory::load_config(root);
     let mode = mode_override.map_or(cfg.dreaming.mode.clone(), |m| m.as_str().into());
-    if mode == "off" { return Ok(crate::api::error(400, "夜间整理已关闭（dreaming.mode=off）；可传 mode_override=shadow 预览")); }
-    let domains = match target_domains(root, &req, &cfg.dreaming.domains) { Ok(d) => d, Err(e) => return Ok(crate::api::error(400, e)) };
-    let Some(lock) = util::Lock::wait(&root.join(LOCK), 0.0)? else { return Ok(crate::api::error(409, "夜间整理正在运行，请稍后查看整理记录")) };
+    if mode == "off" { return Ok(crate::http::error(400, "夜间整理已关闭（dreaming.mode=off）；可传 mode_override=shadow 预览")); }
+    let domains = match target_domains(root, &req, &cfg.dreaming.domains) { Ok(d) => d, Err(e) => return Ok(crate::http::error(400, e)) };
+    let Some(lock) = util::Lock::wait(&root.join(LOCK), 0.0)? else { return Ok(crate::http::error(409, "夜间整理正在运行，请稍后查看整理记录")) };
     let events_cfg = util::read_json(&root.join("config/events.json"));
     let root_buf = root.to_path_buf();
     std::thread::spawn(move || {

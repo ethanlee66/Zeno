@@ -55,12 +55,6 @@ export function pluginFieldLabel(f: WechatField): string {
   const labels: Record<string, string> = tr().wechat.plugin.fields;
   return labels[f.key.slice("plugin.".length)] ?? f.label;
 }
-/** Local snapshot and collector plugin both on: the server refuses to save that. */
-export const pluginConflict = (draft: WechatConfig): boolean => getPath(draft, "plugin.enabled") === true && getPath(draft, "wxvault3.enabled") === true;
-/** Console-editable WeChat fields. Without the local-snapshot feature only its switch stays (not rendered), so that a
- *  leftover `true` can still be turned off when it blocks the collector plugin. */
-export const editableWechatFields = (fields: WechatField[] | undefined, vaultAvailable = true): WechatField[] =>
-  (fields ?? []).filter((f) => f.key !== "wxvault3.redaction_mode" && (vaultAvailable || !f.key.startsWith("wxvault3.") || f.key === "wxvault3.enabled"));
 /** Collector plugin options as compared, checked and saved: trimmed, without empty values, in a stable key order. */
 export function pluginOptions(cfg: WechatConfig): Record<string, string> {
   const raw = getPath(cfg, "plugin.options");
@@ -93,7 +87,6 @@ export function wechatClientError(fields: WechatField[], draft: WechatConfig): {
     if (!(typeof v === "number" && Number.isInteger(v) && v > 0)) return { key: f.key, message: tr().wechat.routing.positiveInt(label) };
     if (max !== undefined && v > max) return { key: f.key, message: tr().wechat.plugin.tooLarge(label, max) };
   }
-  if (pluginConflict(draft)) return { key: "plugin.enabled", message: tr().wechat.plugin.conflict };
   return null;
 }
 /** WeChat and its collector plugin are both on. */

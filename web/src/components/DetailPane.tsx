@@ -86,18 +86,20 @@ export function SourceEvidence({ domain, sourceIds, cleanSources = [] }: {
   domain: DomainId | null; sourceIds: string[]; cleanSources?: string[];
 }) {
   const td = useT().todos.detail;
-  if (domain && sourceIds.length > 0) {
+  // `id:<slug>` is the to-do's own id, not a message.
+  const id = sourceIds.find((x) => !x.startsWith("id:"));
+  if (domain && id) {
     return (
       <MessageContext
-        key={`${domain}|${sourceIds[0]}`}
+        key={`${domain}|${id}`}
         domain={domain}
-        id={sourceIds[0]}
+        id={id}
         before={0}
         after={0}
       />
     );
   }
-  if (sourceIds[0]) return <p className="text-xs text-stone-400">{td.noDomain}</p>;
+  if (id) return <p className="text-xs text-stone-400">{td.noDomain}</p>;
   return cleanSources.length > 0 ? (
     <p className="border-t border-stone-100 pt-3 text-xs leading-relaxed text-stone-400">
       <span className="font-medium text-stone-500">{td.source}</span>

@@ -200,9 +200,13 @@ pub fn try_execute_chat_acp(
             events::eprint("warn", &format!("agy acp unavailable for chat, falling back to stream-json: {}", events::redact(&reason, 200)));
             return None;
         }
-        Err(AcpError::Turn(err)) => {
-            let mut out = run(req.resume_session_id.unwrap_or_default(), cfg.model.clone(), TokenUsage::default());
-            out.error = Some(events::redact(&err, 240));
+        Err(AcpError::Turn { message, session_id }) => {
+            let sid = trim_opt(Some(&session_id))
+                .map(str::to_string)
+                .or(req.resume_session_id)
+                .unwrap_or_default();
+            let mut out = run(sid, cfg.model.clone(), TokenUsage::default());
+            out.error = Some(events::redact(&message, 240));
             out.cancelled = cancel.is_some_and(|c| c());
             return Some(Ok(out));
         }

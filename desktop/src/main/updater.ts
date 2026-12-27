@@ -25,7 +25,8 @@ const PERIODIC_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 
 export interface ZenoUpdaterOptions {
   currentVersion: string;
-  edition: "public" | "private";
+  /** See `isLocalBuild`. */
+  localBuild: boolean;
   isPackaged: boolean;
   platform?: NodeJS.Platform;
   arch?: string;
@@ -48,7 +49,7 @@ interface StagedPayload {
 }
 
 export class ZenoUpdater {
-  private readonly opts: Required<Pick<ZenoUpdaterOptions, "currentVersion" | "edition" | "isPackaged">> & {
+  private readonly opts: Required<Pick<ZenoUpdaterOptions, "currentVersion" | "localBuild" | "isPackaged">> & {
     platform: NodeJS.Platform;
     arch: string;
     execPath: string;
@@ -77,7 +78,7 @@ export class ZenoUpdater {
     const repo = (env.ZENO_UPDATE_REPO?.trim() || options.repo || "").trim();
     this.opts = {
       currentVersion: options.currentVersion,
-      edition: options.edition,
+      localBuild: options.localBuild,
       isPackaged: options.isPackaged,
       platform,
       arch,
@@ -92,7 +93,7 @@ export class ZenoUpdater {
     this.notifiedVersion = options.initialNotifiedVersion;
     const support = detectInstallSupport({
       isPackaged: options.isPackaged,
-      edition: options.edition,
+      localBuild: options.localBuild,
       platform,
       execPath,
       env,
@@ -100,7 +101,6 @@ export class ZenoUpdater {
     this.state = {
       status: "idle",
       currentVersion: options.currentVersion,
-      edition: options.edition,
       autoCheck: options.initialAutoCheck,
       latestVersion: null,
       releaseTag: null,
@@ -206,7 +206,7 @@ export class ZenoUpdater {
       const assets = Array.isArray(release.assets) ? release.assets : [];
       const baseSupport = detectInstallSupport({
         isPackaged: this.opts.isPackaged,
-        edition: this.opts.edition,
+        localBuild: this.opts.localBuild,
         platform: this.opts.platform,
         execPath: this.opts.execPath,
         env: this.opts.env,
@@ -283,7 +283,7 @@ export class ZenoUpdater {
     const targetVersion = this.state.latestVersion;
     const support = detectInstallSupport({
       isPackaged: this.opts.isPackaged,
-      edition: this.opts.edition,
+      localBuild: this.opts.localBuild,
       platform: this.opts.platform,
       execPath: this.opts.execPath,
       env: this.opts.env,

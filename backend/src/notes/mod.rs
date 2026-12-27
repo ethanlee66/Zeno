@@ -6,7 +6,7 @@ pub mod config;
 pub mod export;
 pub mod fs;
 
-use crate::{api::Http, todos::Todos, util::{self, Result, s}};
+use crate::{http::Http, todos::Todos, util::{self, Result, s}};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -107,11 +107,11 @@ pub fn config_save_api(root: &Path, body: &Value) -> Result<Http> {
     let raw = if body.get("config").is_some_and(Value::is_object) { &body["config"] } else { body };
     let parsed: NotesConfig = match serde_json::from_value(raw.clone()) {
         Ok(c) => c,
-        Err(e) => return Ok(crate::api::error(400, format!("配置格式无效：{e}"))),
+        Err(e) => return Ok(crate::http::error(400, format!("配置格式无效：{e}"))),
     };
     let saved = match config::save(root, &parsed) {
         Ok(s) => s,
-        Err(e) => return Ok(crate::api::error(400, e)),
+        Err(e) => return Ok(crate::http::error(400, e)),
     };
     let _ = crate::search::sync_index_force_notes(root);
     let mut export_errors = vec![];
@@ -127,7 +127,7 @@ pub fn config_save_api(root: &Path, body: &Value) -> Result<Http> {
 /// `POST /api/notes/save`: owner-triggered save from Ask Zeno reply, Todo artifact, or Task Session delivery.
 pub fn save_api(root: &Path, body: &Value) -> Result<Http> {
     let domain = s(&body["domain"]).trim().to_string();
-    if domain.is_empty() { return Ok(crate::api::error(400, "domain 不能为空")); }
+    if domain.is_empty() { return Ok(crate::http::error(400, "domain 不能为空")); }
     let subdir = util::first_str(body, &["subdir"]).map(str::to_string);
     let tags: Vec<String> = body["tags"].as_array()
         .into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
@@ -140,7 +140,7 @@ pub fn save_api(root: &Path, body: &Value) -> Result<Http> {
                 let _ = crate::search::sync_index_force_notes(root);
                 Ok((200, v))
             }
-            Err(e) => Ok(crate::api::error(400, e)),
+            Err(e) => Ok(crate::http::error(400, e)),
         };
     }
 
@@ -169,7 +169,7 @@ pub fn save_api(root: &Path, body: &Value) -> Result<Http> {
                 "warnings": res.warnings,
             })))
         }
-        Err(e) => Ok(crate::api::error(400, e)),
+        Err(e) => Ok(crate::http::error(400, e)),
     }
 }
 
@@ -178,8 +178,8 @@ pub fn export_memory_api(root: &Path, body: &Value) -> Result<Http> {
     if let Some(dom) = util::first_str(body, &["domain"]).filter(|d| *d != "all") {
         return match export::sync_domain_memory_view(root, dom) {
             Ok(Some(sum)) => Ok((200, json!({"ok": true, "exported": [sum]}))),
-            Ok(None) => Ok(crate::api::error(400, "该域未启用 Obsidian 只读记忆视图")),
-            Err(e) => Ok(crate::api::error(400, e)),
+            Ok(None) => Ok(crate::http::error(400, "该域未启用 Obsidian 只读记忆视图")),
+            Err(e) => Ok(crate::http::error(400, e)),
         };
     }
     let mut exported = vec![];

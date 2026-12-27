@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   BrowserWindow, Notification, app, dialog, globalShortcut, ipcMain,
-  nativeImage, nativeTheme, net, powerMonitor, screen, shell,
+  nativeImage, nativeTheme, net, powerMonitor, screen, shell, systemPreferences,
 } from "electron";
 import type { DesktopAction } from "./attention";
 import { AttentionWatcher } from "./attentionWatcher";
@@ -14,17 +14,19 @@ import {
   adoptExistingDefaultRoot, buildChildPath, checkDataRootChoice, defaultDataRoot, expandTilde, isInitializedDataRoot, isValidWorkspaceDir, resolveAssetPath,
   resolveBackendDir, resolveDataRoot, resolveLocalFileCandidate, resolveWorkspace, runInitRootCommand, tildifyPath, type WorkspaceLocation,
 } from "./paths";
+import { installConsolePermissionHandlers } from "./permissions";
 import { ZenoSupervisor } from "./supervisor";
 import { updateGlobalShortcut } from "./shortcut";
 import { createZenoTray, type TrayController } from "./tray";
-import { ZenoUpdater } from "./updater";
+import { createTrayPanel, type TrayPanel } from "./trayPanel";
+import { ZenoUpdater, isLocalBuild } from "./updater";
 import { currentLocale, t, type Locale } from "./i18n";
 import { parseDesktopTheme, resolveWindowThemeVisuals, type DesktopTheme } from "./theme";
 import type { DesktopSettingsPatch, WindowControlAction } from "../preload/index";
 import { envCompat } from "./legacy";
 
-let cachedAppMeta: { zenoAppName?: string; zenoEdition?: string; zenoUpdateRepo?: string } | null = null;
-function readAppPackageMeta(): { zenoAppName?: string; zenoEdition?: string; zenoUpdateRepo?: string } {
+let cachedAppMeta: { zenoAppName?: string; zenoLocalBuild?: unknown; zenoUpdateRepo?: string } | null = null;
+function readAppPackageMeta(): { zenoAppName?: string; zenoLocalBuild?: unknown; zenoUpdateRepo?: string } {
   if (cachedAppMeta) return cachedAppMeta;
   try {
     cachedAppMeta = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), "package.json"), "utf-8")) ?? {};
@@ -39,12 +41,6 @@ function sideBySideName(): string | undefined {
   return typeof v === "string" && v.trim() ? v.trim() : undefined;
 }
 
-function resolveAppEdition(codeDir?: string): "public" | "private" {
-  if (readAppPackageMeta().zenoEdition === "private") return "private";
-  if (codeDir && fs.existsSync(path.join(codeDir, "backend", "src", "vault"))) return "private";
-  return "public";
-}
-
 app.setName(sideBySideName() ?? "Zeno");
 if (process.platform === "win32") app.setAppUserModelId("com.jarvis.desktop");
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -52,6 +48,7 @@ if (!gotSingleInstanceLock) app.quit();
 
 let mainWindow: BrowserWindow | null = null;
 let tray: TrayController | null = null;
+let panel: TrayPanel | null = null;
 let attention: AttentionWatcher | null = null;
 let webWasRunning = false;
 let supervisor: ZenoSupervisor | null = null;
@@ -68,6 +65,8 @@ let boundsSaveTimer: NodeJS.Timeout | null = null;
 /** What the console opens once it is loaded; it asks for it with `zeno:take-action`. */
 let pendingAction: DesktopAction | null = null;
 let consoleReady = false;
+/** The console window was closed and not opened again. */
+let consoleClosed = false;
 let isQuitting = false;
 let cleanupStarted = false;
 
@@ -100,13 +99,15 @@ const refreshTray = () => tray?.update({ shortcut: desktopConfig.shortcut, updat
 /** The web service came up or went down: what the tray shows is out of date. */
 const onServicesChanged = () => {
   const running = supervisor?.getSnapshot().webRunning ?? false;
-  if (running !== webWasRunning) attention?.refresh();
+  if (running !== webWasRunning) {
+    attention?.refresh();
+    panel?.destroy();
+  }
   webWasRunning = running;
 };
 
 const getDesktopInfo = () => ({
   version: app.getVersion(),
-  edition: resolveAppEdition(workspace?.codeDir),
   platform: process.platform,
   isPackaged: app.isPackaged,
   isFullScreen: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()),
@@ -245,6 +246,19 @@ function setDesktopTheme(raw: unknown): { ok: boolean; theme: DesktopTheme; isDa
   return { ok: true, theme: mode, isDark: nativeTheme.shouldUseDarkColors };
 }
 
+const pageWebPreferences: Electron.WebPreferences =
+  { preload: path.join(__dirname, "../preload/index.js"), contextIsolation: true, nodeIntegration: false, sandbox: false };
+
+function allowMicrophone(win: BrowserWindow): void {
+  installConsolePermissionHandlers(win.webContents.session, {
+    getPort: () => desktopConfig.port,
+    devUrl: envCompat(process.env, "DEV_URL"),
+    platform: process.platform,
+    getMicrophoneStatus: () => (process.platform === "darwin" ? systemPreferences.getMediaAccessStatus("microphone") : "granted"),
+    askMicrophoneAccess: () => (process.platform === "darwin" ? systemPreferences.askForMediaAccess("microphone") : Promise.resolve(true)),
+  });
+}
+
 function createMainWindow(startHidden = false): BrowserWindow {
   const bounds = sanitizeBounds(desktopConfig.windowBounds);
   const iconPath = resolveAssetPath("icon.png", app.isPackaged, process.resourcesPath, __dirname);
@@ -268,17 +282,18 @@ function createMainWindow(startHidden = false): BrowserWindow {
     autoHideMenuBar: process.platform !== "darwin",
     show: false,
     ...(process.platform !== "darwin" && fs.existsSync(iconPath) ? { icon: iconPath } : {}),
-    webPreferences: { preload: path.join(__dirname, "../preload/index.js"), contextIsolation: true, nodeIntegration: false, sandbox: false },
+    webPreferences: pageWebPreferences,
   });
 
   if (bounds.isMaximized) win.maximize();
+  allowMicrophone(win);
   win.webContents.setWindowOpenHandler(({ url }) =>
     isAllowedInternalUrl(url) ? { action: "allow" } : (void shell.openExternal(url), { action: "deny" }),
   );
   win.webContents.on("will-navigate", (event, url) => {
     if (!isAllowedInternalUrl(url)) { event.preventDefault(); void shell.openExternal(url); }
   });
-  consoleReady = false;
+  [consoleReady, consoleClosed] = [false, false];
   win.webContents.on("did-start-navigation", (details) => { if (details.isMainFrame && !details.isSameDocument) consoleReady = false; });
 
   win.on("resize", scheduleBoundsSave);
@@ -291,7 +306,12 @@ function createMainWindow(startHidden = false): BrowserWindow {
   });
   // The console was used: the owner may have dealt with something.
   win.on("blur", () => attention?.refresh());
-  win.on("closed", () => { if (mainWindow === win) mainWindow = null; });
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
+    consoleClosed = true;
+    // A hidden panel would keep the app from quitting with its last window.
+    if (!desktopConfig.closeToTray) panel?.destroy();
+  });
   if (!startHidden) win.once("ready-to-show", () => { if (!win.isDestroyed()) win.show(); });
 
   loadConsole(win);
@@ -546,6 +566,7 @@ async function showDataRootDialog(): Promise<void> {
 async function switchDataRoot(root: string): Promise<void> {
   if (!workspace) return;
   try { await supervisor?.stopAll(); } catch { /* ignore */ }
+  panel?.destroy();
   workspace = { ...workspace, zenoRoot: root, rootSource: "config" };
   startSupervisor(workspace);
   stopLocaleWatch?.();
@@ -612,7 +633,7 @@ async function bootstrap(): Promise<void> {
   startSupervisor(workspace);
   updater = new ZenoUpdater({
     currentVersion: app.getVersion(),
-    edition: resolveAppEdition(workspace.codeDir),
+    localBuild: isLocalBuild(readAppPackageMeta(), workspace),
     isPackaged: app.isPackaged,
     repo: readAppPackageMeta().zenoUpdateRepo,
     initialAutoCheck: desktopConfig.autoCheckUpdates,
@@ -641,9 +662,23 @@ async function bootstrap(): Promise<void> {
   setupApplicationMenu();
   registerIpc();
 
+  panel = createTrayPanel({
+    getUrl: () => `${envCompat(process.env, "DEV_URL")?.replace(/\/$/, "") || `http://127.0.0.1:${desktopConfig.port}`}/tray.html`,
+    webPreferences: pageWebPreferences,
+    releaseDelayMs: () => desktopConfig.hideReleaseDelayMs,
+    isInternalUrl: isAllowedInternalUrl,
+    getAttention: () => attention?.current ?? null,
+    onVisible: (visible) => attention?.setWatched(visible),
+    onRefresh: () => attention?.refresh(),
+    onOpen: (action) => showMainWindow(action),
+    onWindow: allowMicrophone,
+  });
+  panel.registerIpc();
   tray = createZenoTray({
     isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDir: __dirname,
     initialState: { attention: null, shortcut: desktopConfig.shortcut, updateVersion: activeUpdateVersion() },
+    onPanel: (icon) => panel?.toggle(icon),
+    onMenu: () => panel?.hide(),
     onOpen: (action) => showMainWindow(action),
     onSyncAndTriage: () => void syncAndTriage(),
     onOpenLogs: () => { if (workspace) void shell.openPath(path.join(workspace.zenoRoot, "state")); },
@@ -655,7 +690,7 @@ async function bootstrap(): Promise<void> {
   attention = new AttentionWatcher({
     getPort: () => desktopConfig.port,
     dismissedPath: path.join(app.getPath("userData"), "dismissed-turns.json"),
-    onChange: (next) => tray?.update({ attention: next }),
+    onChange: (next) => { tray?.update({ attention: next }); panel?.setAttention(next); },
   });
   attention.refresh();
   stopLocaleWatch = watchLocale(workspace.zenoRoot);
@@ -674,7 +709,7 @@ async function bootstrap(): Promise<void> {
 if (gotSingleInstanceLock) {
   app.on("second-instance", () => showMainWindow());
   app.on("activate", () => showMainWindow());
-  app.on("window-all-closed", () => { if (isQuitting || !desktopConfig?.closeToTray) app.quit(); });
+  app.on("window-all-closed", () => { if (isQuitting || (consoleClosed && !desktopConfig?.closeToTray)) app.quit(); });
   app.on("will-quit", () => globalShortcut.unregisterAll());
   app.on("before-quit", (event) => {
     if (cleanupStarted) return;
@@ -686,6 +721,7 @@ if (gotSingleInstanceLock) {
     updater?.stopBackgroundChecks();
     globalShortcut.unregisterAll();
     attention?.stop();
+    panel?.destroy();
     tray?.destroy();
     tray = null;
     void (async () => {

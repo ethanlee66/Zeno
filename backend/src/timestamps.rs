@@ -83,6 +83,24 @@ pub fn parse(raw: &Value) -> Option<Timestamp> {
     match raw { Value::String(s) => parse_str(s.trim()), Value::Number(n) => epoch(n.as_u64()?), _ => None }
 }
 
+/// Parses `all`, `today`, `yesterday`, `<n>m|h|d`, Unix seconds or an ISO time; 0 means no lower bound.
+pub fn since_timestamp(since: &str) -> std::result::Result<i64, String> {
+    let (text, now) = (since.trim().to_lowercase(), Local::now());
+    let invalid = || format!("无法解析 since 参数: {since:?}（支持 all/today/yesterday/30m/24h/7d/Unix 秒/ISO 时间）");
+    if text.is_empty() || text == "all" { return Ok(0); }
+    if matches!(text.as_str(), "today" | "yesterday") {
+        let date = now.date_naive() - Duration::days(i64::from(text == "yesterday"));
+        return Local.from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap()).earliest().map(|d| d.timestamp()).ok_or_else(invalid);
+    }
+    if let Some(m) = crate::util::first(r"^(\d+)\s*([mhd])$", &text) {
+        let unit = match m.groups[2].as_str() { "m" => 60, "h" => 3600, _ => 86400 };
+        return m.groups[1].parse::<i64>().ok().and_then(|n| n.checked_mul(unit))
+            .and_then(|n| now.timestamp().checked_sub(n)).ok_or_else(invalid);
+    }
+    if text.chars().all(|c| c.is_ascii_digit()) { return text.parse::<i64>().map_err(|_| invalid()); }
+    parse_str(since.trim()).map(|d| d.micros.div_euclid(1_000_000)).ok_or_else(invalid)
+}
+
 pub fn dates(day: &str, days: usize) -> Result<Vec<String>, StoreError> {
     let day = NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(|_| StoreError::Request)?;
     (0..days.max(1))
@@ -94,6 +112,13 @@ pub fn dates(day: &str, days: usize) -> Result<Vec<String>, StoreError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn since_takes_all_epochs_and_dates_and_refuses_typos() {
+        for (raw, exp) in [("all", 0), ("", 0), ("1796428800", 1_796_428_800), ("1796428800000", 1_796_428_800_000)] { assert_eq!(since_timestamp(raw).unwrap(), exp, "{raw}"); }
+        assert!(since_timestamp("2026-12-05T10:00:00+09:00").unwrap() > 0);
+        for bad in ["yesterdy", "7 days", "-5h", "99999999999999999999d"] { assert!(since_timestamp(bad).is_err(), "{bad}"); }
+    }
 
     #[test]
     fn parses_offsets_epochs_and_naive_local_dates() {

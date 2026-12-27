@@ -128,6 +128,16 @@ const errors = {
     remote_disabled: "请先开启远程访问",
     remote_device_not_found: "设备不存在或已撤销",
     remote_devices_unreadable: "设备记录无法读取或写入",
+    voice_demo_disabled: "演示模式下已停用语音能力，不访问本机凭据",
+    voice_cli_missing: "未检测到 gemini-api CLI，请先安装并配置",
+    voice_unauthenticated: "gemini-api 尚未完成认证，请检查 Keychain 或 GEMINI_API_KEY",
+    voice_timeout: "语音处理超时，请稍后重试",
+    voice_transcribe_failed: "语音转写失败",
+    voice_language_preparing: "正在下载本机语音识别所需的语言包，请稍后再试",
+    voice_temp_failed: "无法写入临时录音文件，请检查磁盘空间",
+    audio_too_large: "录音文件超过 12MB 上限",
+    empty_audio: "录音内容为空",
+    unsupported_audio_format: "不支持的音频格式",
   },
 };
 
