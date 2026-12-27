@@ -67,9 +67,9 @@ export function buildReleaseNotes({ version, tag, changelogText, androidApk = ""
         "",
         "### Android Companion APK / 安卓伴侣客户端说明",
         "",
-        `Requires **Android 13+ (\`arm64-v8a\`)**. \`${cleanAndroidApk}\` is signed with Zeno's independent open-source release key so future GitHub Releases can upgrade in-place (if you previously installed a locally self-signed APK from \`mobile/scripts/build-apk.sh\`, uninstall it first or keep building locally). Enable **Settings → Remote access**, expose \`127.0.0.1:3723\` over Tailscale Serve, install the APK, and scan the pairing QR code.`,
+        `Requires **Android 13+ (\`arm64-v8a\`)**. \`${cleanAndroidApk}\` is signed with Zeno's independent open-source release key so future GitHub Releases can upgrade in-place (if you previously installed a locally self-signed APK from \`mobile/scripts/build-apk.sh\`, uninstall it first or keep building locally). Install the APK, turn on one of the connections in **Settings → Remote access** (same Wi-Fi, Tailscale or a public domain), and scan the pairing QR code.`,
         "",
-        `需要 **Android 13+（\`arm64-v8a\`）**。\`${cleanAndroidApk}\` 使用 Zeno 独立开源发布密钥签名，后续从 GitHub Releases 下载可直接覆盖升级（若此前安装过 \`mobile/scripts/build-apk.sh\` 本地自签包，需先卸载再安装，或继续用本机密钥自编译）。在控制台开启**设置 → 远程访问**并用 Tailscale Serve 转发 \`127.0.0.1:3723\` 后，安装 APK 并扫描配对二维码即可使用。`,
+        `需要 **Android 13+（\`arm64-v8a\`）**。\`${cleanAndroidApk}\` 使用 Zeno 独立开源发布密钥签名，后续从 GitHub Releases 下载可直接覆盖升级（若此前安装过 \`mobile/scripts/build-apk.sh\` 本地自签包，需先卸载再安装，或继续用本机密钥自编译）。安装 APK 后，在控制台**设置 → 远程访问**里开启一种连接方式（同一 Wi-Fi、Tailscale 或公网域名），再扫描配对二维码即可使用。`,
       ]
     : [];
 

@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-27
+
 ### Added
 
 - **Phones connect directly over the same Wi-Fi**: **Settings → Remote access** has a new switch, off by default, that lets paired phones on the same Wi-Fi reach this computer without Tailscale. The connection is encrypted, and the phone trusts only the key from the pairing code. With another way set up too, the phone uses the direct connection wherever the computer answers and the other way everywhere else, also while a proxy app is active on the phone. It finds the computer again after its address changed. Phones that are already paired need to scan a new code to use it.
