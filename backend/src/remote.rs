@@ -25,16 +25,14 @@ const MAX_ANONYMOUS_AUDITS: u32 = 20;
 pub struct Listener { pub port: Option<u16>, pub error: Option<String> }
 static LISTENERS: LazyLock<Mutex<HashMap<PathBuf, Listener>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 pub fn set_listener(root: &Path, state: Listener) { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).insert(root.into(), state); }
-pub(super) fn listener(root: &Path) -> Listener { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned().unwrap_or_default() }
+fn listener(root: &Path) -> Listener { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned().unwrap_or_default() }
 
-/// Public GitHub Releases URL for Android APK when `ZENO_UPDATE_REPO` (runtime) or `ZENO_RELEASE_REPO` (compile-time) is set.
+/// Where to download the phone app: known to release builds, and to the desktop app's children through `ZENO_UPDATE_REPO`.
 fn apk_release_url() -> Option<String> {
-    let raw = std::env::var("ZENO_UPDATE_REPO").ok().filter(|v| !v.trim().is_empty())
-        .or_else(|| option_env!("ZENO_RELEASE_REPO").map(str::to_string))?;
-    let trimmed = raw.trim();
-    let (owner, name) = trimmed.split_once('/')?;
-    let part_ok = |p: &str| !p.is_empty() && !p.contains("..") && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    (part_ok(owner) && part_ok(name) && !name.contains('/')).then(|| format!("https://github.com/{owner}/{name}/releases/latest"))
+    let repo = std::env::var("ZENO_UPDATE_REPO").ok().or_else(|| option_env!("ZENO_RELEASE_REPO").map(Into::into))?;
+    let (owner, name) = repo.trim().split_once('/')?;
+    let ok = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    (ok(owner) && ok(name)).then(|| format!("https://github.com/{owner}/{name}/releases/latest"))
 }
 
 /// Remote access is off (setting, or a config that no longer validates): no pairing, and older cursors must reset.

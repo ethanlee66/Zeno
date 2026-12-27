@@ -1,6 +1,5 @@
 import link from "../modules/zeno-link/src/ZenoLink";
-import { linkErrorCode } from "./logic/linkErrors.ts";
-export { linkErrorCode };
+import { isConnectionDrop } from "./logic/linkErrors.ts";
 import { parseTopics, type Topic } from "./logic/chat.ts";
 import { parseChildPage, type ChildPage } from "./logic/children.ts";
 import { parseEngines, type Engines } from "./logic/engine.ts";
@@ -57,7 +56,7 @@ async function call(
       const retryable =
         method === "GET" &&
         attempt === 0 &&
-        linkErrorCode(e) === "unreachable" &&
+        isConnectionDrop(e) &&
         Date.now() - startedAt < GET_RETRY_BUDGET_MS;
       if (!retryable) return null;
       await new Promise((done) => setTimeout(done, GET_RETRY_DELAY_MS));

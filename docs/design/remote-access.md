@@ -155,10 +155,10 @@ v1 不做：iOS、网页远程访问、局域网明文直连、SSH、多台电�
 
 ## 8. 电脑端
 
-- 设置里新增“远程访问”：开关、连接地址、一键配置转发、真连通预检、二维码、设备列表与撤销、最近访问时间；无已配对设备时展示手机端 APK 下载（由发布仓库环境变量/构建期元数据注入，离线时兜底本地自签构建命令）。
+- 设置里新增“远程访问”：开关、连接地址、一键配置转发、真连通预检、二维码、设备列表与撤销、最近访问时间；无已配对设备时展示手机端 APK 下载（地址由发布构建写入后端；没有发布地址时只给本地自签构建命令）。
 - 桌面端增加“远程访问时防止休眠”，默认仅接通电源时生效。它拦不住合上盖子导致的睡眠，界面要写明。
-- Zeno 不代替用户安装或登录 Tailscale；检测只运行 `status --json` 与 `serve status --json`，且仅在用户显式点击一键配置按钮时才运行固定的 `tailscale serve --bg <port>`（绝不开启 Funnel、不接收外部参数）。其中的账号信息不返回、不记录；若因 Tailnet 未启用 Serve/HTTPS 失败，只提取白名单 `https://login.tailscale.com/` 授权路径给前端跳转。仍保留原始终端命令与一键复制。地址与这台电脑当前的 Tailscale 名称不一致、或开启了 Funnel 时，设置页会提示。
-- 出码前通过 `POST /api/remote/check` 验证 `https://<allowed_hosts[0]>/api/remote/me` 经真 TLS 证书、Tailscale Serve 转发到达本机远程监听端口并返回 `401 unauthorized` 指纹；接口不接收外部 URL、禁重定向、禁系统代理，防 SSRF。若本机关闭了 Tailscale DNS（`accept-dns=false`）导致普通 DNS 解析失败，且目标域名与本机 `Self.DNSName` 一致，则仅对本机已校验的 Tailnet IP（`100.64.0.0/10` / `fd7a:115c:a1e0::/48`，不返回不记日志）复测完整 TLS SNI 与转发。预检未通过时阻止生成必失败的二维码并给出明确原因与下一步操作。
+- Zeno 不代替用户安装或登录 Tailscale；检测只运行 `status --json` 与 `serve status --json`，且仅在用户显式点击一键配置按钮、远程访问已开启且设置有效时才运行固定的 `tailscale serve --bg <port>`（绝不开启 Funnel、不接收外部参数，也不会转发控制台端口）。其中的账号信息不返回、不记录；若因 Tailnet 未启用 Serve/HTTPS 失败，只提取白名单 `https://login.tailscale.com/` 授权路径给前端跳转。仍保留原始终端命令与一键复制。地址与这台电脑当前的 Tailscale 名称不一致、或开启了 Funnel 时，设置页会提示。
+- 出码前通过 `POST /api/remote/check` 验证 `https://<allowed_hosts[0]>/api/remote/me` 经真 TLS 证书、Tailscale Serve 转发到达本机远程监听端口并返回 `401 unauthorized` 指纹；接口不接收外部 URL、禁重定向、禁系统代理，防 SSRF。目标域名就是本机 `Self.DNSName` 时，不在本机解析域名，直接连本机的 Tailnet IP（`100.64.0.0/10` / `fd7a:115c:a1e0::/48`，不返回不记日志），证书与转发照常校验：手机自己解析域名，而电脑可能关闭了 Tailscale DNS，代理软件的 fake-ip 模式也会给出假地址。请求最长等 20 秒，因为首次访问要等 Tailscale 签发证书。每次打开设置页检测一次，保存设置、配置转发或点“重新检测”后再测。预检未通过时阻止生成必失败的二维码并给出明确原因与下一步操作。
 - 与电脑上的代理软件共存（依据配置与文档判断，未实测）：系统代理模式一般不冲突；TUN 模式需排除 `100.64.0.0/10` 与 `fd7a:115c:a1e0::/48`。电脑端建议关闭 “Use Tailscale DNS settings”，避免影响内网域名解析；不使用出口节点，不接收子网路由。
 - 公司电脑或公司网络上安装组网工具前，需先确认 IT 政策允许。
 - 每次远程写操作在 `state/remote/audit.jsonl` 记录设备编号、接口、结果与时间，不记录请求正文。

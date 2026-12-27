@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
-import { CheckCircle2, Circle, ExternalLink, RotateCw, TriangleAlert, Zap } from "lucide-react";
+import { CheckCircle2, Circle, ExternalLink, TriangleAlert, Zap } from "lucide-react";
 import { useT } from "../../i18n";
 import type { RemoteTailscaleResponse } from "../../types";
-import { useCopyFeedback } from "../../utils/common";
-import { Button, CopyIcon, Tooltip } from "../ui";
+import { Button } from "../ui";
+import { CommandLine } from "./CommandLine";
+import type { RemoteFlowState } from "./remoteAccess";
 
 function Step({ done, children }: { done: boolean; children: ReactNode }) {
   const Icon = done ? CheckCircle2 : Circle;
@@ -14,24 +15,15 @@ function Step({ done, children }: { done: boolean; children: ReactNode }) {
   );
 }
 
-export interface TailscaleChecklistProps {
-  tailscale: RemoteTailscaleResponse;
-  oneClickKind: "setup_all" | "enable_serve" | null;
-  configuring: boolean;
-  disabled: boolean;
-  serveError: string | null;
-  serveActionUrl: string | null;
-  onOneClick: () => void;
-}
-
-/** What is still missing before a phone can reach this computer, with explicit one-click serve setup and manual command fallback. */
-export function TailscaleChecklist({
-  tailscale, oneClickKind, configuring, disabled, serveError, serveActionUrl, onOneClick,
-}: TailscaleChecklistProps) {
+/** What is still missing before a phone can reach this computer. Forwarding is set up on a click, or by hand with the command. */
+export function TailscaleChecklist({ tailscale, oneClickKind, configuring, disabled, error, onOneClick }: {
+  tailscale: RemoteTailscaleResponse; oneClickKind: RemoteFlowState["oneClickKind"]; configuring: boolean; disabled: boolean;
+  error: { text: string; url?: string } | null; onOneClick: () => void;
+}) {
   const tt = useT().settings.remote.tailscale;
-  const { copied, copy } = useCopyFeedback();
   const { state, serving, funnel, serve_command: command } = tailscale;
   const running = state === "running";
+  const setUpLabel = oneClickKind === "setup_all" ? tt.oneClickSetup : tt.oneClickServe;
   return (
     <div className="space-y-2.5 py-3.5 last:pb-0">
       {running && serving && !oneClickKind ? <Step done>{tt.ready}</Step> : (
@@ -42,32 +34,22 @@ export function TailscaleChecklist({
             <div className="ml-5.5 flex flex-wrap items-center gap-2">
               <Button variant="primary" size="sm" loading={configuring} disabled={disabled} onClick={onOneClick}>
                 <Zap className="h-3.5 w-3.5" />
-                {configuring ? tt.configuring : oneClickKind === "setup_all" ? tt.oneClickSetup : tt.oneClickServe}
+                {configuring ? tt.configuring : setUpLabel}
               </Button>
             </div>
           )}
-          {(serveError || serveActionUrl) && (
-            <div role="alert" className="ml-5.5 space-y-2 rounded-lg border border-amber-200/90 bg-amber-50/80 px-3 py-2.5 text-xs leading-relaxed text-amber-900">
-              <div className="flex items-start gap-2">
-                <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
-                <span className="min-w-0">{serveError || tt.serveDisabledHint}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 pl-5.5">
-                {serveActionUrl && (
+          {error && (
+            <div role="alert" className="ml-5.5 flex items-start gap-2 rounded-lg border border-amber-200/90 bg-amber-50/80 px-3 py-2.5 text-xs leading-relaxed text-amber-900">
+              <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+              <div className="min-w-0 space-y-2">
+                <p>{error.text}</p>
+                {error.url && (
                   <a
-                    href={serveActionUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    href={error.url} target="_blank" rel="noopener noreferrer"
                     className="inline-flex h-7 items-center gap-1.5 rounded-md border border-amber-300 bg-white px-2.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100/60"
                   >
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                    {tt.openAdmin}
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />{tt.openAdmin}
                   </a>
-                )}
-                {oneClickKind && (
-                  <Button variant="secondary" size="xs" loading={configuring} disabled={disabled} onClick={onOneClick}>
-                    <RotateCw className="h-3 w-3" />{tt.retryServe}
-                  </Button>
                 )}
               </div>
             </div>
@@ -75,12 +57,7 @@ export function TailscaleChecklist({
           {!serving && (
             <div className="ml-5.5 space-y-1">
               <p className="text-2xs text-stone-500">{tt.manualCommand}</p>
-              <div className="flex items-center gap-2 rounded-lg border border-border-subtle bg-subtle py-1 pr-1 pl-3">
-                <code className="min-w-0 flex-1 font-mono text-xs break-all text-stone-800">{command}</code>
-                <Tooltip content={copied ? tt.copied : tt.copy}>
-                  <Button variant="ghost" size="icon-xs" onClick={() => copy(command)} aria-label={tt.copy}><CopyIcon copied={copied} /></Button>
-                </Tooltip>
-              </div>
+              <CommandLine command={command} />
             </div>
           )}
         </>

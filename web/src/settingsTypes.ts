@@ -143,40 +143,12 @@ export interface RemoteTailscaleResponse {
   serve_command: string;
 }
 
-export type RemoteTailscaleServeCode =
-  | "tailscale_not_installed"
-  | "tailscale_needs_login"
-  | "tailscale_stopped"
-  | "tailscale_serve_disabled"
-  | "tailscale_permission_denied"
-  | "tailscale_timeout"
-  | "tailscale_serve_failed";
-
 export interface RemoteTailscaleServeResponse {
   ok: boolean;
-  code?: RemoteTailscaleServeCode | string;
   error?: string;
+  /** The Tailscale page where the owner has to allow forwarding first. */
   action_url?: string;
   tailscale: RemoteTailscaleResponse;
 }
 
-export type RemoteCheckCode =
-  | "remote_disabled"
-  | "listener_not_ready"
-  | "dns_failed"
-  | "tls_error"
-  | "serve_not_ready"
-  | "host_mismatch"
-  | "funnel_rejected"
-  | "proxy_interference"
-  | "timeout"
-  | "unexpected_response";
-
-export interface RemoteCheckResponse {
-  ok: boolean;
-  reachable: boolean;
-  host?: string;
-  via?: "direct" | "tailscale_ip";
-  code?: RemoteCheckCode | string;
-  error?: string;
-}
+export interface RemoteCheckResponse { ok: boolean; error?: string }

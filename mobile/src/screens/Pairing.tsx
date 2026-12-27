@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BackHandler, Linking, Platform, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import link, { type LinkState } from "../../modules/zeno-link/src/ZenoLink";
-import { linkErrorCode } from "../api";
+import { linkErrorCode } from "../logic/linkErrors";
 import { useMounted } from "../hooks";
 import { t } from "../i18n";
 import { Mark } from "../Mark";

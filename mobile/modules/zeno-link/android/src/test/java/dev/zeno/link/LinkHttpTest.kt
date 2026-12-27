@@ -2,9 +2,11 @@ package dev.zeno.link
 
 import java.io.IOException
 import java.net.ConnectException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertPathValidatorException
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import org.junit.Assert.assertEquals
@@ -81,6 +83,7 @@ class LinkHttpTest {
     assertEquals(LinkError.TLS_ERROR, LinkHttp.classifyFailure(IOException("wrap", CertPathValidatorException("expired"))))
     assertEquals(LinkError.TIMEOUT, LinkHttp.classifyFailure(SocketTimeoutException("read timed out")))
     assertEquals(LinkError.UNREACHABLE, LinkHttp.classifyFailure(ConnectException("refused")))
+    assertEquals(LinkError.UNREACHABLE, LinkHttp.classifyFailure(SSLException("Read error", SocketException("Connection reset"))))
     assertEquals(LinkError.FAILED, LinkHttp.classifyFailure(LocalFileException()))
     for (err in LinkError.entries) {
       assertFalse(err.text.contains("secret-host"))
@@ -95,8 +98,6 @@ class LinkHttpTest {
     assertEquals(LinkError.PAIRING_INVALID, Link.classifyPairReply(Reply(401, """{"ok":false,"code":"pairing_invalid"}""")))
     assertEquals(LinkError.FORBIDDEN_HOST, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden_host","error":"forbidden host"}""")))
     assertEquals(LinkError.FORBIDDEN_PUBLIC, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden_public","error":"public entry points are not accepted"}""")))
-    assertEquals(LinkError.FORBIDDEN_HOST, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden","error":"forbidden host"}""")))
-    assertEquals(LinkError.FORBIDDEN_PUBLIC, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden","error":"public entry points are not accepted"}""")))
     assertEquals(LinkError.FORBIDDEN, Link.classifyPairReply(Reply(403, """{"ok":false,"code":"forbidden","error":"other"}""")))
     assertEquals(LinkError.REMOTE_OFF, Link.classifyPairReply(Reply(404, """{"ok":false,"code":"not_found"}""")))
     assertEquals(LinkError.RATE_LIMITED, Link.classifyPairReply(Reply(429, """{"ok":false,"code":"rate_limited"}""")))

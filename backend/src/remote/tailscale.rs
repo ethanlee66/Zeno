@@ -3,7 +3,7 @@
 use super::config;
 use crate::{http::Http, i18n, platform, runtime, util::{Result, s}};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, net::{IpAddr, Ipv4Addr, Ipv6Addr}, path::{Path, PathBuf}};
+use std::{collections::BTreeMap, net::IpAddr, path::{Path, PathBuf}};
 
 const TIMEOUT_SECONDS: f64 = 5.0;
 const SERVE_TIMEOUT_SECONDS: f64 = 15.0;
@@ -43,36 +43,17 @@ fn parse_status(v: &Value) -> (&'static str, Option<String>) {
     (state, (!host.is_empty()).then_some(host))
 }
 
-/// Tailscale CGNAT (`100.64.0.0/10`) or Tailscale ULA (`fd7a:115c:a1e0::/48`) only.
-pub(super) fn is_tailscale_ip(ip: IpAddr) -> bool {
+/// Tailscale's own ranges: `100.64.0.0/10` and `fd7a:115c:a1e0::/48`.
+fn is_tailscale_ip(ip: &IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, _, _] = v4.octets();
-            a == 100 && (64..=127).contains(&b)
-        }
-        IpAddr::V6(v6) => {
-            let [s0, s1, s2, ..] = v6.segments();
-            s0 == 0xfd7a && s1 == 0x115c && s2 == 0xa1e0
-        }
+        IpAddr::V4(v4) => matches!(v4.octets(), [100, 64..=127, ..]),
+        IpAddr::V6(v6) => v6.segments().starts_with(&[0xfd7a, 0x115c, 0xa1e0]),
     }
 }
 
-/// Extracts validated Tailnet IPs of `Self` from `status --json`, IPv4 first. Never exposed outside `remote`.
-fn parse_self_ips(v: &Value) -> Vec<IpAddr> {
-    let mut v4: Vec<IpAddr> = vec![];
-    let mut v6: Vec<IpAddr> = vec![];
-    for item in v["Self"]["TailscaleIPs"].as_array().into_iter().flatten() {
-        let Ok(ip) = s(item).trim().parse::<IpAddr>() else { continue };
-        if !is_tailscale_ip(ip) { continue; }
-        match ip {
-            IpAddr::V4(a) if !v4.contains(&IpAddr::V4(a)) => v4.push(IpAddr::V4(a)),
-            IpAddr::V6(a) if !v6.contains(&IpAddr::V6(a)) => v6.push(IpAddr::V6(a)),
-            _ => {}
-        }
-    }
-    let _ = (Ipv4Addr::UNSPECIFIED, Ipv6Addr::UNSPECIFIED);
-    v4.extend(v6);
-    v4
+/// `status --json` → this computer's address in the tailnet.
+fn parse_ip(v: &Value) -> Option<IpAddr> {
+    v["Self"]["TailscaleIPs"].as_array()?.iter().filter_map(|ip| ip.as_str()?.parse().ok()).find(is_tailscale_ip)
 }
 
 /// `serve status --json` → (`https://<host>/` reaches the remote port, it is also open to the public internet).
@@ -137,83 +118,80 @@ fn serve_command(cli: Option<&Cli>, port: u16, windows: bool) -> String {
     format!("{program} serve --bg {port}")
 }
 
-/// The CLI whose daemon is furthest along, with its state and host; the first one wins a tie.
-fn best<'a>(root: &Path, clis: &'a [Cli]) -> Option<(&'a Cli, &'static str, Option<String>)> {
-    let mut found: Option<(&Cli, &'static str, Option<String>)> = None;
+/// What one CLI says about its daemon. `ip` stays inside `remote`.
+struct Node<'a> { cli: &'a Cli, state: &'static str, host: Option<String>, ip: Option<IpAddr> }
+
+/// The CLI whose daemon is furthest along; the first one wins a tie.
+fn best<'a>(root: &Path, clis: &'a [Cli]) -> Option<Node<'a>> {
+    let mut found: Option<Node> = None;
     let rank = |state: &str| match state { "running" => 2, "needs_login" => 1, _ => 0 };
     for cli in clis {
-        let (state, host) = query(root, cli, &["status", "--json"]).map_or(("stopped", None), |v| parse_status(&v));
-        if found.as_ref().is_none_or(|f| rank(state) > rank(f.1)) { found = Some((cli, state, host)); }
+        let status = query(root, cli, &["status", "--json"]).unwrap_or_default();
+        let (state, host) = parse_status(&status);
+        if found.as_ref().is_none_or(|f| rank(state) > rank(f.state)) { found = Some(Node { cli, state, host, ip: parse_ip(&status) }); }
         if state == "running" { break; }
     }
     found
 }
 
-fn probe(root: &Path, clis: &[Cli]) -> Value {
-    // The raw settings: the port matters before remote access is switched on.
-    let port = config::read_raw(root).unwrap_or_default().port;
-    let (cli, state, host) = best(root, clis).map_or((None, "not_installed", None), |(c, state, host)| (Some(c), state, host));
-    let (serving, funnel) = match (cli, &host) {
-        (Some(c), Some(h)) if state == "running" => query(root, c, &["serve", "status", "--json"]).map_or((false, false), |v| parse_serve(&v, h, port)),
+/// What the console shows about `node`; asks only for the forwarding, which may have changed since `best`.
+fn describe(root: &Path, node: Option<&Node>, port: u16) -> Value {
+    let (serving, funnel) = match node {
+        Some(Node { cli, state: "running", host: Some(h), .. }) => query(root, cli, &["serve", "status", "--json"]).map_or((false, false), |v| parse_serve(&v, h, port)),
         _ => (false, false),
     };
-    let mut out = json!({"ok": true, "state": state, "serving": serving, "funnel": funnel, "serve_command": serve_command(cli, port, cfg!(windows))});
-    if let Some(h) = host { out["host"] = json!(h); }
+    let mut out = json!({"ok": true, "state": node.map_or("not_installed", |n| n.state), "serving": serving, "funnel": funnel,
+        "serve_command": serve_command(node.map(|n| n.cli), port, cfg!(windows))});
+    if let Some(h) = node.and_then(|n| n.host.as_ref()) { out["host"] = json!(h); }
     out
 }
 
-/// Internal helper for precheck: local Tailnet IPs + whether Tailscale Serve already targets the configured port.
-/// Only returns IPs when `host` matches this computer's own `Self.DNSName`.
-pub(super) fn self_network_info(root: &Path, host: &str, port: u16) -> (Vec<IpAddr>, bool) {
-    let target = host.trim().to_ascii_lowercase();
-    let target = target.strip_suffix(":443").unwrap_or(&target).trim_end_matches('.');
-    let clis = find_clis(&runtime::cli_search_paths(root), APP_CLI.map(Path::new));
-    for cli in &clis {
-        let Some(v) = query(root, cli, &["status", "--json"]) else { continue };
-        let (state, dns) = parse_status(&v);
-        if state != "running" { continue; }
-        let serving = dns.as_deref().is_some_and(|h| query(root, cli, &["serve", "status", "--json"]).is_some_and(|sv| parse_serve(&sv, h, port).0));
-        let ips = if dns.as_deref() == Some(target) { parse_self_ips(&v) } else { vec![] };
-        return (ips, serving);
-    }
-    (vec![], false)
+fn probe(root: &Path, clis: &[Cli]) -> Value {
+    // The raw settings: the port matters before remote access is switched on.
+    let port = config::read_raw(root).unwrap_or_default().port;
+    describe(root, best(root, clis).as_ref(), port)
+}
+
+/// This computer's address in the tailnet, if `host` (as stored in the settings) is its own name there.
+pub(super) fn own_ip(root: &Path, host: &str) -> Option<IpAddr> { own_ip_with(root, host, &installed(root)) }
+fn own_ip_with(root: &Path, host: &str, clis: &[Cli]) -> Option<IpAddr> {
+    let node = best(root, clis)?;
+    let own_name = node.host.as_deref() == Some(host.strip_suffix(":443").unwrap_or(host));
+    if node.state == "running" && own_name { node.ip } else { None }
 }
 
 fn enable_serve_with_clis(root: &Path, clis: &[Cli]) -> Result<Http> {
-    let port = config::read_raw(root).unwrap_or_default().port;
-    if port < 1024 {
-        return Ok(crate::http::error_tr(root, 400, "remote_port_invalid", &[("value", &port.to_string())]));
-    }
-    let Some((cli, state, _host)) = best(root, clis) else {
-        let ts = probe(root, clis);
-        return Ok((200, json!({"ok": false, "code": "tailscale_not_installed", "error": i18n::t(root, "err.tailscale_not_installed", &[]), "tailscale": ts})));
+    // Only for validated settings that are switched on: they never name the console port.
+    let Some(cfg) = config::load(root).ok().filter(|c| c.enabled) else { return Ok(crate::http::error_tr(root, 400, "remote_disabled", &[])) };
+    let node = best(root, clis);
+    let failed = |code: &str, tailscale: Value| json!({"ok": false, "code": code, "error": i18n::t(root, &format!("err.{code}"), &[]), "tailscale": tailscale});
+    let cli = match &node {
+        Some(n) if n.state == "running" => n.cli,
+        other => {
+            let code = match other { None => "tailscale_not_installed", Some(n) if n.state == "needs_login" => "tailscale_needs_login", _ => "tailscale_stopped" };
+            return Ok((200, failed(code, describe(root, node.as_ref(), cfg.port))));
+        }
     };
-    if state != "running" {
-        let code = if state == "needs_login" { "tailscale_needs_login" } else { "tailscale_stopped" };
-        let ts = probe(root, clis);
-        return Ok((200, json!({"ok": false, "code": code, "error": i18n::t(root, &format!("err.{code}"), &[]), "tailscale": ts})));
-    }
-    let port_arg = port.to_string();
-    // Hardcoded private-network `serve --bg <port>` only: never accepts user args and never enables Funnel.
-    let out = run_cli(root, cli, &["serve", "--bg", &port_arg], SERVE_TIMEOUT_SECONDS);
-    let fresh = probe(root, clis);
-    if out.code == 0 && fresh["serving"] == true {
-        return Ok((200, json!({"ok": true, "tailscale": fresh})));
-    }
+    // This fixed command only: nothing from the caller, and never Funnel.
+    let out = run_cli(root, cli, &["serve", "--bg", &cfg.port.to_string()], SERVE_TIMEOUT_SECONDS);
+    let now = describe(root, node.as_ref(), cfg.port);
+    if out.code == 0 && now["serving"] == true { return Ok((200, json!({"ok": true, "tailscale": now}))); }
     let (code, action_url) = classify_serve_failure(&out);
-    let mut body = json!({"ok": false, "code": code, "error": i18n::t(root, &format!("err.{code}"), &[]), "tailscale": fresh});
+    let mut body = failed(code, now);
     if let Some(url) = action_url { body["action_url"] = json!(url); }
     Ok((200, body))
 }
 
+fn installed(root: &Path) -> Vec<Cli> { find_clis(&runtime::cli_search_paths(root), APP_CLI.map(Path::new)) }
+
 /// `GET /api/remote/tailscale`, console port only.
 pub fn status_api(root: &Path) -> Result<Http> {
-    Ok((200, probe(root, &find_clis(&runtime::cli_search_paths(root), APP_CLI.map(Path::new)))))
+    Ok((200, probe(root, &installed(root))))
 }
 
 /// `POST /api/remote/tailscale/serve`, console port only, triggered only by an explicit user click.
 pub fn enable_serve_api(root: &Path) -> Result<Http> {
-    enable_serve_with_clis(root, &find_clis(&runtime::cli_search_paths(root), APP_CLI.map(Path::new)))
+    enable_serve_with_clis(root, &installed(root))
 }
 
 #[cfg(test)]
@@ -348,10 +326,27 @@ mod tests {
     }
 
     #[test]
-    fn self_ip_filter_only_accepts_tailscale_ranges() {
-        let ips = parse_self_ips(&json!({"Self": {"TailscaleIPs": ["127.0.0.1", "8.8.8.8", "100.63.0.1", "100.64.0.1", "100.127.255.254", "100.128.0.1", "fd7a:115c:a1e0::42", "fe80::1"]}}));
-        let strs: Vec<String> = ips.into_iter().map(|ip| ip.to_string()).collect();
-        assert_eq!(strs, vec!["100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::42"]);
+    fn only_an_address_of_the_tailnet_counts() {
+        let ip = |list: Value| parse_ip(&json!({"Self": {"TailscaleIPs": list}})).map(|ip| ip.to_string());
+        assert_eq!(ip(json!(["127.0.0.1", "8.8.8.8", "100.63.0.1", "100.128.0.1", "fe80::1", "x", null])), None);
+        assert_eq!(ip(json!(["100.64.0.1", "fd7a:115c:a1e0::42"])).as_deref(), Some("100.64.0.1"));
+        assert_eq!(ip(json!(["100.128.0.1", "fd7a:115c:a1e0::42"])).as_deref(), Some("fd7a:115c:a1e0::42"));
+        assert_eq!(ip(Value::Null), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_own_address_is_given_for_the_own_name_only() {
+        let root = util::test_root();
+        let (r, script) = (root.path(), root.path().join("tailscale"));
+        let clis = |state: &str| {
+            std::fs::write(&script, format!("#!/bin/sh\necho '{}'\n", json!({"BackendState": state, "Self": {"DNSName": "pc.tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}))).unwrap();
+            platform::set_executable(&script);
+            find_clis(&[r.into()], None)
+        };
+        for host in ["pc.tailnet.ts.net", "pc.tailnet.ts.net:443"] { assert!(own_ip_with(r, host, &clis("Running")).is_some(), "{host}"); }
+        for host in ["other.tailnet.ts.net", "pc.tailnet.ts.net:8443", "remote.example.com"] { assert_eq!(own_ip_with(r, host, &clis("Running")), None, "{host}"); }
+        assert_eq!(own_ip_with(r, "pc.tailnet.ts.net", &clis("Stopped")), None);
     }
 
     #[cfg(unix)]
@@ -361,6 +356,13 @@ mod tests {
         let (r, bin, log, marker) = (root.path(), root.path().join("bin"), root.path().join("serve.log"), root.path().join("served"));
         std::fs::create_dir_all(&bin).unwrap();
         let script = bin.join("tailscale");
+        // 0. Switched off, or settings that no longer validate (here the console port): nothing is forwarded.
+        for cfg in [json!({"enabled": false}), json!({"enabled": true, "port": 3721, "allowed_hosts": ["pc.tailnet.ts.net"]})] {
+            util::write_json(&config::path(r), &cfg).unwrap();
+            let (st, v) = enable_serve_with_clis(r, &[]).unwrap();
+            assert_eq!((st, &v["code"]), (400, &json!("remote_disabled")));
+        }
+        util::write_json(&config::path(r), &json!({"enabled": true, "port": 3723, "allowed_hosts": ["pc.tailnet.ts.net"]})).unwrap();
         // 1. Not installed.
         let (st, v) = enable_serve_with_clis(r, &[]).unwrap();
         assert_eq!((st, &v["ok"], &v["code"]), (200, &json!(false), &json!("tailscale_not_installed")));
@@ -385,6 +387,6 @@ mod tests {
         let (st, v) = enable_serve_with_clis(r, &clis).unwrap();
         assert_eq!((st, &v["ok"], &v["tailscale"]["serving"], &v["tailscale"]["funnel"]), (200, &json!(true), &json!(true), &json!(false)));
         let calls = util::read_text(&log).unwrap();
-        assert!(calls.contains("1 serve --bg 3723\n") && !calls.contains("funnel"));
+        assert_eq!(calls, "1 status --json\n1 serve --bg 3723\n1 serve status --json\n");
     }
 }

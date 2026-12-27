@@ -29,6 +29,10 @@ function QrCode({ text, label }: { text: string; label: string }) {
 /** `uri` holds the one-time secret: it lives in this state only and goes when the code expires, scopes change or the dialog closes. */
 interface Offer { n: number; uri: string | null; secondsLeft: number }
 
+function scopesOf(operate: boolean, approve: boolean): RemoteScope[] {
+  return ["read", ...(operate ? ["operate" as const] : []), ...(approve ? ["approve" as const] : [])];
+}
+
 /** Opens straight to a default-scope QR code; scopes are folded below and changing them voids the old code and regenerates. */
 export function RemotePairingDialog({ devices, onStatus, onPaired, onClose }: {
   devices: RemoteDevice[]; onStatus: (status: RemoteStatusResponse) => void; onPaired: (name: string) => void; onClose: () => void;
@@ -51,14 +55,13 @@ export function RemotePairingDialog({ devices, onStatus, onPaired, onClose }: {
 
   const generate = useCallback(async (nextOperate: boolean, nextApprove: boolean) => {
     const mySeq = ++seq.current;
-    const scopes: RemoteScope[] = ["read", ...(nextOperate ? ["operate" as const] : []), ...(nextApprove ? ["approve" as const] : [])];
     known.current = new Set(devicesRef.current.map((d) => d.id));
     setBusy(true);
     setError(null);
     // Immediately hide the previous QR code so it cannot be scanned while the replacement is in flight.
     setOffer((cur) => (cur ? { ...cur, uri: null } : null));
     try {
-      const res = await createRemotePairing(scopes);
+      const res = await createRemotePairing(scopesOf(nextOperate, nextApprove));
       if (!mounted.current || seq.current !== mySeq) {
         if (!mounted.current) void cancelRemotePairing().catch(() => {});
         return;
@@ -94,7 +97,7 @@ export function RemotePairingDialog({ devices, onStatus, onPaired, onClose }: {
     const status = await fetchRemoteStatus(signal);
     if (signal.aborted) return;
     onStatus(status);
-    if (!offer || !offer.uri || status.devices_error) return;
+    if (!offer || status.devices_error) return;
     const added = status.devices.find((d) => !known.current.has(d.id));
     if (added) { pending.current = false; onPaired(added.name); return; }
     // Goes on after expiry: a phone may have used the code just before its record shows up.
@@ -103,15 +106,13 @@ export function RemotePairingDialog({ devices, onStatus, onPaired, onClose }: {
       if (cur?.n !== offer.n) return cur;
       return left === undefined ? { ...cur, uri: null } : { ...cur, secondsLeft: left };
     });
-  }, offer?.uri ? 2000 : null, offer?.n ?? 0);
+  }, 2000, offer?.n ?? 0);
 
   function updateScopes(nextOperate: boolean, nextApprove: boolean) {
     setOperate(nextOperate);
     setApprove(nextApprove);
     void generate(nextOperate, nextApprove);
   }
-
-  const activeScopes: RemoteScope[] = ["read", ...(operate ? ["operate" as const] : []), ...(approve ? ["approve" as const] : [])];
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
@@ -153,7 +154,7 @@ export function RemotePairingDialog({ devices, onStatus, onPaired, onClose }: {
               aria-expanded={scopesOpen}
               className="flex w-full items-center justify-between gap-2 text-left text-xs text-stone-700"
             >
-              <span className="min-w-0 truncate">{tp.scopesSummary(joinList(activeScopes.map((s) => scopeNames[s])))}</span>
+              <span className="min-w-0 truncate">{tp.scopesSummary(joinList(scopesOf(operate, approve).map((s) => scopeNames[s])))}</span>
               <span className="inline-flex shrink-0 items-center gap-1 text-stone-500">
                 {scopesOpen ? tp.hideScopes : tp.adjustScopes}
                 <ChevronDown className={`h-3.5 w-3.5 transition-transform ${scopesOpen ? "rotate-180" : ""}`} aria-hidden="true" />

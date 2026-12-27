@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stringsFor } from "../i18n.ts";
-import { LINK_ERROR_CODES, linkErrorCode } from "./linkErrors.ts";
+import { isConnectionDrop, LINK_ERROR_CODES, linkErrorCode } from "./linkErrors.ts";
 
 test("linkErrorCode maps all known granular codes and falls back to failed", () => {
   for (const code of LINK_ERROR_CODES) {
@@ -10,6 +10,10 @@ test("linkErrorCode maps all known granular codes and falls back to failed", () 
   assert.equal(linkErrorCode({ code: "something_else" }), "failed");
   assert.equal(linkErrorCode(null), "failed");
   assert.equal(linkErrorCode(new Error("boom")), "failed");
+});
+
+test("a read is tried again when no connection came about, whatever the reason given", () => {
+  assert.deepEqual(LINK_ERROR_CODES.filter((code) => isConnectionDrop({ code })), ["dns_failed", "tls_error", "unreachable"]);
 });
 
 test("both zh-CN and en provide distinct actionable pairing messages for key failure modes", () => {

@@ -524,14 +524,11 @@ internal class Link private constructor(private val app: Context) {
     fun classifyPairReply(reply: Reply): LinkError? {
       val device = reply.json?.optJSONObject("device")
       val token = reply.json?.optString("token").orEmpty()
-      val errText = reply.json?.optString("error").orEmpty()
       return when {
         reply.status == 200 && device != null && LinkHttp.isToken(token) -> null
         reply.status == 401 && reply.code == "pairing_invalid" -> LinkError.PAIRING_INVALID
-        reply.status == 403 && (reply.code == "forbidden_public" || errText.contains("public entry", ignoreCase = true)) ->
-          LinkError.FORBIDDEN_PUBLIC
-        reply.status == 403 && (reply.code == "forbidden_host" || errText.contains("forbidden host", ignoreCase = true)) ->
-          LinkError.FORBIDDEN_HOST
+        reply.status == 403 && reply.code == "forbidden_public" -> LinkError.FORBIDDEN_PUBLIC
+        reply.status == 403 && reply.code == "forbidden_host" -> LinkError.FORBIDDEN_HOST
         reply.status == 403 -> LinkError.FORBIDDEN
         reply.status == 404 -> LinkError.REMOTE_OFF
         reply.status == 429 -> LinkError.RATE_LIMITED

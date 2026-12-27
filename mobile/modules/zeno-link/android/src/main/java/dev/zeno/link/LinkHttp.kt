@@ -9,7 +9,8 @@ import java.io.InterruptedIOException
 import java.net.UnknownHostException
 import java.security.cert.CertPathValidatorException
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineScope
@@ -289,7 +290,8 @@ internal class LinkHttp {
       return when {
         chain.any { it is LocalFileException } -> LinkError.FAILED
         chain.any { it is UnknownHostException } -> LinkError.DNS_FAILED
-        chain.any { it is SSLException || it is CertPathValidatorException } -> LinkError.TLS_ERROR
+        // A connection cut later on is an `SSLException` too, but says nothing about the certificate.
+        chain.any { it is SSLHandshakeException || it is SSLPeerUnverifiedException || it is CertPathValidatorException } -> LinkError.TLS_ERROR
         chain.any { it is InterruptedIOException } -> LinkError.TIMEOUT
         else -> LinkError.UNREACHABLE
       }

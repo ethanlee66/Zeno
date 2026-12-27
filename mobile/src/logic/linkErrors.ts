@@ -19,3 +19,7 @@ export const LINK_ERROR_CODES: readonly LinkErrorCode[] = [
 
 export const linkErrorCode = (e: unknown): LinkErrorCode =>
   LINK_ERROR_CODES.find((c) => c === obj(e).code) ?? "failed";
+
+/** No connection came about. Switching networks can also look like a missing name or a cut handshake. */
+export const isConnectionDrop = (e: unknown): boolean =>
+  ["unreachable", "dns_failed", "tls_error"].includes(linkErrorCode(e));
