@@ -304,9 +304,9 @@ pub(crate) enum FollowupDispatch {
 }
 
 /// Runs a report turn (`crate::chat_followup`): a chat permit and the session claim like the
-/// queue dispatcher, then a turn with origin / channel `subagents` that is not interactive (tool approvals are
-/// auto-denied, local CLI runs are forced to review mode like external channels), cannot dispatch, never
-/// auto-starts a card, and stores `turn.digest` as a [`ROLE_SUBAGENT_REPORT`] record instead of an owner message.
+/// queue dispatcher, then a turn with origin / channel `subagents` that is not interactive (in review mode tool
+/// approvals are auto-denied), keeps the owner's chat permission mode, cannot dispatch, never auto-starts a card, and
+/// stores `turn.digest` as a [`ROLE_SUBAGENT_REPORT`] record instead of an owner message.
 /// `on_start` runs once the turn has started.
 pub(crate) fn dispatch_followup(root: &Path, sid: &str, turn: FollowupTurn, on_start: Box<dyn FnOnce() + Send>) -> FollowupDispatch {
     let Ok(permit) = chat_permits().try_acquire_owned() else { return FollowupDispatch::NoPermit };

@@ -398,6 +398,7 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
             && (nc.effort.trim().is_empty() || !local_pref.effort.trim().is_empty())
     });
     let resume_id = (!ctx.is_external_channel
+        && !ctx.scoped_history
         && !ctx.convo_messages.is_empty()
         && ctx.session.native_provider.as_deref() == Some(local_pref.provider.as_str())
         && resume_ctx_compatible)

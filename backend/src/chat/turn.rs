@@ -43,7 +43,12 @@ pub(super) struct TurnCtx {
     /// This turn's attachments (images and documents) in the order sent.
     pub(super) attachments: Vec<StoredAttachment>,
     pub(super) origin_channel: String,
+    /// Feishu, a webhook or another caller that is not the owner at the console. A report turn is not one: it finishes
+    /// what the owner asked for here, with the owner's permission mode.
     pub(super) is_external_channel: bool,
+    /// Main-session turn that sees only its workspace's records, so its native CLI session must not carry on into
+    /// (or from) the owner's.
+    pub(super) scoped_history: bool,
     /// Dispatched from the server-side queue: the engine sees the owner's text framed as queued (see `engine_owner_text`).
     queued: bool,
     pub(super) effective_todo_id: Option<String>,
@@ -240,7 +245,8 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     AFTER_CANCEL_REGISTER.with(|h| if let Some(hook) = h.borrow().as_ref() { hook(&session_id); });
 
     let (origin_channel, is_main, now_iso) = (first_str(body, &["channel"]).unwrap_or("desktop").to_string(), session_id == MAIN_SESSION_ID, iso_now());
-    let is_external_channel = origin_channel != "desktop";
+    let from_owner = origin_channel == "desktop";
+    let is_external_channel = !from_owner && followup.is_none();
     // A topic auto-bound to a strict workspace (`bound_workspace`) or focused on a domain runs as that domain when the
     // client still sends the overview (`all`); asking for a different concrete domain stays refused.
     let bound = if is_main { None } else { bound_workspace(root, &session_id) };
@@ -276,7 +282,7 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
         .map(|p| persona_block(loc, p)).unwrap_or_default();
     let persona_json = active_persona.as_ref().map(|p| json!({"id": p.id, "label": p.label}));
 
-    let history_scope = (is_main && is_external_channel && domain != "all").then(|| domain.clone());
+    let history_scope = (is_main && !from_owner && domain != "all").then(|| domain.clone());
     // Focused-domain turns only ever see that domain's (and global) memory, on every channel. A follow-up turn's text
     // is a server template: no memory retrieval or skill matching keyed on it.
     let query = if followup.is_some() { "" } else { user_msg.as_str() };
@@ -315,7 +321,8 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     let mut attachments = chat_attachments::store(root, &session_id, incoming).map_err(TurnError::msg)?;
     attachments.extend(uploaded);
     Ok(TurnCtx {
-        started, loc, now_iso, domain, session_id, is_main, user_msg, attachments, origin_channel, is_external_channel, queued,
+        started, loc, now_iso, domain, session_id, is_main, user_msg, attachments, origin_channel, is_external_channel,
+        scoped_history: history_scope.is_some(), queued,
         effective_todo_id, session, system, convo_messages,
         cfg, pref, engine_notice, persona_json, followup, _sess_lock, run_cancel,
     })
@@ -515,7 +522,7 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
         duration_seconds: Some(duration_seconds), cancelled: st.cancelled, error: st.error.clone(), error_code: st.error_code.clone(), usage: turn_usage.clone(),
         channel: Some(ctx.origin_channel), event_domain, run_id: spawn_run, spawns: st.spawns.clone(), ..Default::default()
     };
-    let effective_native = if st.engine_used == "fast_brain" {
+    let effective_native = if st.engine_used == "fast_brain" || ctx.scoped_history {
         Some(NativeHandle::default())
     } else {
         st.native_handle.clone()

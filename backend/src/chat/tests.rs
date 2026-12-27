@@ -2456,3 +2456,47 @@ exit 2
     assert!(turn3_calls[0].contains("exec resume codex-chat-r1") && !turn3_calls[1].contains("exec resume "));
     assert_eq!(read_session(r, "s_codex_retry").unwrap().unwrap().native_session_id.as_deref(), Some("codex-chat-r2"));
 }
+
+/// A report turn works with the owner's permission mode, in the topic's own engine session; Feishu stays read-only. In
+/// the main session a report for one workspace sees only that workspace's records, so its engine session is its own.
+#[test]
+fn a_report_turn_keeps_the_owners_permission_mode_and_engine_session() {
+    let _main = MAIN_TURN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let root = two_domain_root();
+    let r = root.path();
+    let log = r.join("agy-args.log");
+    let fake = write_exec_script(r, "fake-agy.sh", &format!(
+        "#!/bin/sh\nprintf '%s ' \"$@\" >> '{0}'\necho >> '{0}'\ncat >/dev/null\necho '{{\"event\":\"init\",\"init\":{{\"conversation_id\":\"agy-conv-7\",\"model\":\"gemini-4-carbon\"}}}}'\necho '{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"好的。\"}}}}'\n", log.display()));
+    let last_args = || fs::read_to_string(&log).unwrap().lines().last().unwrap().to_string();
+    let owner = |sid: &str| {
+        let evs = collect_stream(r, json!({"domain": "personal", "session_id": sid, "message": "继续"}));
+        assert!(evs.iter().any(|(e, _)| e == "done"), "{evs:?}");
+        last_args()
+    };
+    let report = |sid: &str| {
+        let turn = FollowupTurn { run_id: "r_1".into(), domain: "personal".into(), message: "请核对".into(), digest: "- 调研 · 已完成".into(), ..Default::default() };
+        assert_eq!(dispatch_followup(r, sid, turn, Box::new(|| {})), FollowupDispatch::Ran { error: None });
+        last_args()
+    };
+    let (full, resumed) = ("--dangerously-skip-permissions", "--resume agy-conv-7");
+    write_brain(r, json!({"mode": "local_cli", "provider": "agy", "binary": fake, "chat_permission_mode": "full_access"}));
+
+    assert!(!owner("s_report01").contains(resumed));
+    let args = report("s_report01");
+    assert!(args.contains(full) && args.contains(resumed), "{args}");
+    assert!(owner("s_report01").contains(resumed), "the owner goes on in the same engine session");
+
+    owner(MAIN_SESSION_ID);
+    let args = report(MAIN_SESSION_ID);
+    assert!(args.contains(full) && !args.contains(resumed), "{args}");
+    assert!(!owner(MAIN_SESSION_ID).contains(resumed), "the owner's next turn starts from the whole history");
+
+    let feishu = json!({"domain": "personal", "message": "你好", "channel": "feishu_bot", "stream": false});
+    assert_eq!(ask_sync(r, &feishu).unwrap().0, 200);
+    assert!(last_args().contains("--sandbox") && !last_args().contains(full), "{}", last_args());
+
+    // A stricter mode chosen by the owner holds for reports too.
+    write_brain(r, json!({"mode": "local_cli", "provider": "agy", "binary": fake, "chat_permission_mode": "review"}));
+    let args = report("s_report01");
+    assert!(args.contains("--sandbox") && !args.contains(full), "{args}");
+}
