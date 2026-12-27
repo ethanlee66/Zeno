@@ -222,6 +222,23 @@ iOS、桌面端连接多台 Zeno、其他线路。
 2. **只考虑主人自己安装 APK。** 不上架、不分发，不做应用内更新、多用户和开发者身份验证。
 3. **以下留到阶段 1 实测**：`specialUse` 能否开机自启、目标手机系统的后台清理行为、定时唤醒的效果、Tailscale Serve 对长时间 SSE 的缓冲与超时表现。
 
+## 11. 第二层：同一 Wi-Fi 直连
+
+手机和电脑在同一个局域网时不经过 Tailscale，手机开着代理 VPN 也能连；同时配置了 Tailscale 时，离开后自动改走 Tailscale。默认关闭。
+
+```text
+同一 Wi-Fi 的手机 ──TLS──> 0.0.0.0:3724 ──┐
+外出的手机 ──> Tailscale Serve ──> 127.0.0.1:3723 ──┼──> 相同的鉴权、白名单、幂等、审计
+```
+
+- **身份就是密钥**：`state/remote/lan-key.pem`（P-256，`0600`）是唯一保存的东西，手机只核对它的公钥 SHA-256（在二维码里）。证书每次启动时现做，里面的名称、地址和日期都不作数，所以换 IP 不用重签，也不会过期。密钥文件损坏时报错，不自动更换，否则所有手机会无故失联；只有「重置证书」（`POST /api/remote/lan/rotate-key`，仅控制台端口）会换。
+- **谁能连**：来源是内网 IPv4（不含 `100.64/10`）；`Host` 等于手机实际连到的 IP 和端口；带任何转发头或 `Origin` 的一律拒绝。最多 64 个连接，握手限 5 秒，空闲连接 2 分钟后断开；同一来源一分钟内 30 次握手失败或 401 就不再理会。被占满只影响直连，不影响 3723。
+- **配置**：`config/remote.json` 的 `lan: {enabled, port, host}`。`host` 只决定二维码里写哪个地址。两个监听由同一个监督循环管理，共用一份幂等记录，所以换一条路重发的消息仍算重复。
+- **二维码**：`zeno://pair?u=<远程地址>&l=<直连地址>&p=<公钥指纹>&lh=<名称.local>#<密钥>`，`u` 与 `l`+`p` 至少有一个；只有 `u` 时与以前相同。
+- **手机怎么选路**：电脑在当前 Wi-Fi 里应答过才优先直连，否则在别的 Wi-Fi 里每次都要先等一个不存在的地址。连上远程、换 Wi-Fi、打开 App 时在后台找一次（至少间隔 30 秒）：先试上次的地址，再试电脑经远程报告的地址（`GET /api/remote/me` 的 `lan`），最后按 `.local` 名称找。
+- **绝不重发**：只有一个字节都没发出去的请求才会换另一条路，否则一次批准可能执行两次。
+- **不做连接自检**：电脑连自己的局域网地址不经过防火墙，通过了也不能说明手机能连，所以只看监听是否就绪、有没有可用地址，并提示检查防火墙。
+
 ## 参考
 
 - [Android 前台服务类型](https://developer.android.com/develop/background-work/services/fgs/service-types) · [运行时限](https://developer.android.com/develop/background-work/services/fgs/timeout) · [Doze](https://developer.android.com/training/monitoring-device-state/doze-standby) · [开发者验证](https://developer.android.com/developer-verification)

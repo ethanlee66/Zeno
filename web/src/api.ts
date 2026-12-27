@@ -683,4 +683,6 @@ export const cancelRemotePairing = () => post<OkErr>("/api/remote/pairing/cancel
 export const revokeRemoteDevice = (id: string) => post<OkErr>("/api/remote/devices/revoke", { id }, "remoteAccess");
 export const fetchRemoteTailscale = (signal?: AbortSignal) => get<RemoteTailscaleResponse>("/api/remote/tailscale", undefined, "remoteAccess", signal);
 export const enableRemoteTailscaleServe = () => post<RemoteTailscaleServeResponse>("/api/remote/tailscale/serve", {}, "remoteAccess");
+export const resetRemoteLanKey = (revokeDevices: boolean) =>
+  post<RemoteStatusResponse>("/api/remote/lan/rotate-key", { revoke_devices: revokeDevices }, "remoteAccess");
 export const checkRemoteConnectivity = (signal?: AbortSignal) => post<RemoteCheckResponse>("/api/remote/check", {}, "remoteAccess", signal);

@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.PowerManager
 import android.os.SystemClock
@@ -31,14 +32,20 @@ import kotlinx.coroutines.withContext
 /** `Connection` of the JS contract. */
 internal enum class Connection { OFF, CONNECTING, ONLINE, OFFLINE, REVOKED }
 
-internal class LinkState(val connection: Connection, val since: Long, private val paired: Paired?) {
-  fun toJs(): Map<String, Any?> = mapOf(
-    "connection" to connection.name.lowercase(),
-    "since" to since.toDouble(),
-    "host" to paired?.origin?.removePrefix("https://")?.substringBeforeLast(':'),
-    "deviceName" to paired?.deviceName,
-    "scopes" to paired?.scopes.orEmpty(),
-  )
+internal class LinkState(val connection: Connection, val since: Long, private val paired: Paired?, private val channel: Channel?, private val pinMismatch: Boolean) {
+  fun toJs(): Map<String, Any?> {
+    val origin = paired?.let { if (channel == Channel.LAN || it.origin == null) it.lan?.origin else it.origin }
+    return mapOf(
+      "connection" to connection.name.lowercase(),
+      "since" to since.toDouble(),
+      "host" to origin?.removePrefix("https://")?.substringBeforeLast(':'),
+      "deviceName" to paired?.deviceName,
+      "scopes" to paired?.scopes.orEmpty(),
+      "channel" to channel?.name?.lowercase(),
+      "lanFingerprint" to paired?.lan?.let { LanTls.fingerprint(it.pin) },
+      "pinMismatch" to pinMismatch,
+    )
+  }
 }
 
 /** Told to the JS side while it runs. */
@@ -72,9 +79,13 @@ internal class Link private constructor(private val app: Context) {
   val listeners = CopyOnWriteArraySet<(LinkEvent) -> Unit>()
 
   @Volatile private var paired: Paired? = store.load()
+  /** The physical Wi-Fi, also while a VPN app on the phone is the default network. */
+  @Volatile private var wifi: Network? = null
+  /** The computer has answered in this Wi-Fi. */
+  @Volatile private var lanWorks = false
   @Volatile var state = LinkState(
     when { paired == null -> Connection.OFF; store.revoked -> Connection.REVOKED; else -> Connection.CONNECTING },
-    System.currentTimeMillis(), paired,
+    System.currentTimeMillis(), paired, null, false,
   )
     private set
 
@@ -90,6 +101,10 @@ internal class Link private constructor(private val app: Context) {
   private var network: Network? = null
   private var validated = false
   private var visible: String? = null
+  /** How the last event stream came about. */
+  private var channel: Channel? = null
+  private var pinMismatch = false
+  private var searchedAt: Long? = null
 
   val isPaired get() = paired != null
   val notificationsAllowed get() = notifications.allowed
@@ -99,12 +114,19 @@ internal class Link private constructor(private val app: Context) {
   suspend fun pair(uri: String, deviceName: String): LinkState {
     val target = PairUri.parse(uri) ?: throw LinkException(LinkError.BAD_CODE)
     val mine = withContext(lane) { ++pairings }
-    val reply = http.pair(target.origin, target.secret, deviceName)
+    var via = if (target.lan != null) Channel.LAN else Channel.REMOTE
+    val reply = try {
+      http.pair(target.lan?.let { Way(it.origin, it.pin) } ?: Way(target.origin!!, null), target.secret, deviceName)
+    } catch (e: LinkException) {
+      if (!e.unsent || target.lan == null || target.origin == null) throw e
+      via = Channel.REMOTE
+      http.pair(Way(target.origin, null), target.secret, deviceName)
+    }
     classifyPairReply(reply)?.let { throw LinkException(it) }
     val device = reply.json!!.getJSONObject("device")
     val token = reply.json!!.getString("token")
     val scopes = device.optJSONArray("scopes")
-    val new = Paired(target.origin, token, device.optString("name", deviceName), List(scopes?.length() ?: 0) { scopes!!.optString(it) })
+    val new = Paired(target.origin, target.lan, token, device.optString("name", deviceName), List(scopes?.length() ?: 0) { scopes!!.optString(it) })
     return withContext(lane) {
       // Unpaired, or another code scanned, while this one was under way.
       if (mine != pairings) throw LinkException(LinkError.FAILED)
@@ -112,6 +134,10 @@ internal class Link private constructor(private val app: Context) {
       http.cancelRequests()
       try { store.replace(new) } catch (_: Exception) { throw LinkException(LinkError.FAILED) }
       paired = new
+      lanWorks = via == Channel.LAN
+      channel = null
+      pinMismatch = false
+      searchedAt = null
       chats.endAll()
       files.wipe()
       http.forgetReplies()
@@ -140,20 +166,20 @@ internal class Link private constructor(private val app: Context) {
   }
 
   suspend fun request(method: String, path: String, body: String?, timeoutMs: Long, sendId: String?): Reply =
-    ask { http.request(it, method, path, body, timeoutMs.coerceIn(1_000, 120_000), sendId) }
+    ask { asked, way -> http.request(asked, way, method, path, body, timeoutMs.coerceIn(1_000, 120_000), sendId) }
 
-  suspend fun upload(path: String, uri: String, timeoutMs: Long): Reply = ask { asked ->
+  suspend fun upload(path: String, uri: String, timeoutMs: Long): Reply = ask { asked, way ->
     withTemporary(asked) { spare ->
-      PickedFile.read(app, uri, LinkHttp.MAX_FILE, spare) { length, input -> http.upload(asked, path, length, input, timeoutMs.coerceIn(1_000, 600_000)) }
+      PickedFile.read(app, uri, LinkHttp.MAX_FILE, spare) { length, input -> http.upload(asked, way, path, length, input, timeoutMs.coerceIn(1_000, 600_000)) }
     }
   }
 
   /** The `file://` address of a file on the computer, from the cache if it is there. Only attachments never change; a task can write a deliverable again. */
   suspend fun fetchFile(path: String, timeoutMs: Long): String {
     var file = withContext(lane) { if (active && LinkHttp.isAttachment(path)) files.cached(path) else null }
-    if (file == null) ask { asked ->
+    if (file == null) ask { asked, way ->
       withTemporary(asked) { temporary ->
-        http.download(asked, path, temporary, timeoutMs.coerceIn(1_000, 120_000)).also {
+        http.download(asked, way, path, temporary, timeoutMs.coerceIn(1_000, 120_000)).also {
           // On `lane`, like the wiping: nothing of an ended pairing is put back.
           if (it.status == 200) file = withContext(lane) { if (paired === asked && active) files.keep(temporary, path) else null }
         }
@@ -198,7 +224,7 @@ internal class Link private constructor(private val app: Context) {
   }
 
   fun openChat(id: String, path: String, body: String, sendId: String?) = chats.open(id) {
-    paired?.takeIf { active }?.let { asked -> http.chat(asked, path, body, sendId)?.let { asked to it } }
+    paired?.takeIf { active }?.let { asked -> http.chat(asked, channels(asked).map(asked::way), path, body, sendId)?.let { asked to it } }
   }
   fun closeChat(id: String) = chats.close(id)
 
@@ -208,14 +234,28 @@ internal class Link private constructor(private val app: Context) {
     setVisible(null)
   }
 
+  private fun channels(asked: Paired) = channels(asked.origin != null, asked.lan != null, wifi != null, lanWorks)
+
   /** One request with the token of the current pairing; every way to ask ends the pairing when Zeno refuses the token. */
-  private suspend fun ask(send: suspend (Paired) -> Reply): Reply {
+  private suspend fun ask(send: suspend (Paired, Way) -> Reply): Reply {
     val asked = paired?.takeIf { active } ?: throw LinkException(LinkError.NOT_PAIRED)
-    val reply = try { send(asked) } catch (e: LinkException) {
+    val reply = try { askOver(channels(asked), asked, send) } catch (e: LinkException) {
       throw if (paired === asked) e else LinkException(LinkError.NOT_PAIRED)
     }
     if (reply.isRevoked) withContext(lane) { revoke(asked) }
     return reply
+  }
+
+  /** Over the next way only if nothing went out over the one before: an approval must not arrive twice. */
+  private suspend fun askOver(channels: List<Channel>, asked: Paired, send: suspend (Paired, Way) -> Reply): Reply {
+    val channel = channels.first()
+    try {
+      return send(asked, asked.way(channel)).also { if (channel == Channel.LAN) lanWorks = true }
+    } catch (e: LinkException) {
+      if (channel == Channel.LAN && e.error != LinkError.FAILED) lanWorks = false
+      if (!e.unsent || channels.size == 1 || paired !== asked) throw e
+    }
+    return askOver(channels.drop(1), asked, send)
   }
 
   suspend fun deliveries() = withContext(lane) { store.deliveries() }
@@ -230,6 +270,10 @@ internal class Link private constructor(private val app: Context) {
       notifications.clearReset()
       // Zeno may have replied, or the task ended, while the app was away.
       visible?.let(notifications::cancelAlert)
+      if (channel != Channel.LAN) {
+        searchedAt = null
+        moveToLan()
+      }
     }
     reconnect()
   }
@@ -314,10 +358,17 @@ internal class Link private constructor(private val app: Context) {
   private suspend fun keepConnected(paired: Paired) {
     val backoff = Backoff()
     while (true) {
+      val channel = channels(paired).first()
+      if (channel == Channel.REMOTE) owner.launch { moveToLan() }
       val start = SystemClock.elapsedRealtime()
-      val end = follow(paired, once = false)
+      val end = follow(paired, channel, once = false)
       wentOffline()
       if (end is Signal.Revoked) return revoke(paired)
+      if (channel == Channel.LAN) {
+        lanWorks = false
+        // The other way right now; without one, the computer may have a new address.
+        if (paired.origin != null || findLan()) continue
+      }
       // A stream that breaks right away keeps the longer waits.
       if (SystemClock.elapsedRealtime() - start > STABLE_MS) backoff.reset()
       refreshStatus()
@@ -325,12 +376,63 @@ internal class Link private constructor(private val app: Context) {
     }
   }
 
+  private suspend fun moveToLan() {
+    if (findLan() && AttentionService.running) connect()
+  }
+
+  /** Looks for the computer in this Wi-Fi: where it was, where it says it is, then by its name. True when it has answered. */
+  private suspend fun findLan(): Boolean {
+    val asked = paired?.takeIf { active } ?: return false
+    val lan = asked.lan ?: return false
+    val now = SystemClock.elapsedRealtime()
+    if ((wifi == null && asked.origin != null) || searchedAt.let { it != null && now - it < SEARCH_EVERY_MS }) return false
+    searchedAt = now
+    val answers = { origin: String -> Way(origin, lan.pin) }
+    val found = lan.origin.takeIf { answersAt(asked, answers(it)) }
+      ?: (reported(asked) - lan.origin).firstOrNull { answersAt(asked, answers(it)) }
+      ?: lan.name?.let { http.lookUp(it) }?.let { "https://$it:${lan.origin.substringAfterLast(':')}" }?.takeIf { it != lan.origin && answersAt(asked, answers(it)) }
+    if (found == null || paired !== asked) return false
+    if (found != lan.origin) {
+      lan.origin = found
+      store.lanMoved(found)
+    }
+    lanWorks = true
+    pinMismatch = false
+    return true
+  }
+
+  private suspend fun answersAt(asked: Paired, way: Way): Boolean = try {
+    http.me(asked, way).status == 200
+  } catch (e: LinkException) {
+    if (e.error == LinkError.PIN_MISMATCH && paired === asked) otherKey()
+    false
+  }
+
+  /** The addresses the computer has now, asked over the other way. */
+  private suspend fun reported(asked: Paired): List<String> {
+    if (asked.origin == null) return emptyList()
+    val lan = try { http.me(asked, asked.way(Channel.REMOTE)).json?.optJSONObject("lan") } catch (_: LinkException) { null } ?: return emptyList()
+    val ips = lan.optJSONArray("ips") ?: return emptyList()
+    return List(ips.length()) { ips.optString(it) }.filter(LanTls::isPrivateIpv4).map { "https://$it:${lan.optInt("port")}" }
+  }
+
+  /** Something else, or the computer after its certificate was replaced. Shown, although the other way may go on working. */
+  private fun otherKey() {
+    if (pinMismatch) return
+    pinMismatch = true
+    become(state.connection)
+  }
+
   /** The system does not let the service start from the background: fetch what was missed, then let the phone sleep. */
   private suspend fun catchUp() {
     val current = paired ?: return
     if (connection?.isActive == true) return
     val job = owner.launch {
-      val end = follow(current, once = true)
+      lateinit var end: Signal.End
+      for (channel in channels(current)) {
+        end = follow(current, channel, once = true)
+        if (state.connection == Connection.ONLINE || end is Signal.Revoked) break
+      }
       wentOffline()
       if (end is Signal.Revoked) revoke(current)
     }
@@ -340,19 +442,30 @@ internal class Link private constructor(private val app: Context) {
   }
 
   /** One connection from start to end. `once`: end it after the first batch, within about 8 s. */
-  private suspend fun follow(paired: Paired, once: Boolean): Signal.End {
+  private suspend fun follow(paired: Paired, over: Channel, once: Boolean): Signal.End {
     // Bridges the time the phone would otherwise fall asleep in while connecting; an idle stream holds no lock.
     val lock = wakeLock("connect").apply { acquire(WAKE_MS) }
-    val mine = http.events(paired, store.cursor) { eventLock.acquire(EVENT_WAKE_MS) }
+    val patience = when {
+      over == Channel.LAN -> 5_000L
+      once -> 12_000L
+      else -> 30_000L
+    }
+    val mine = http.events(paired, paired.way(over), store.cursor) { eventLock.acquire(EVENT_WAKE_MS) }
     stream = mine
     try {
       // `select` and not `withTimeout`: that one can drop an event which arrives just as the time is up.
       val open = select<Signal> {
         mine.signals.onReceive { it }
-        onTimeout(if (once) 12_000L else 30_000L) { Signal.Broken }
+        onTimeout(patience) { Signal.Broken }
       }
+      if (open is Signal.PinMismatch) otherKey()
       if (open is Signal.End) return open
       val serverTime = (open as? Signal.Open)?.serverTime
+      channel = over
+      if (over == Channel.LAN) {
+        lanWorks = true
+        pinMismatch = false
+      }
       wentOnline()
 
       // What was missed comes in one burst: collect it first, so an item settled meanwhile neither shows nor sounds.
@@ -441,7 +554,7 @@ internal class Link private constructor(private val app: Context) {
 
   private fun become(connection: Connection) {
     val since = if (connection == state.connection) state.since else System.currentTimeMillis()
-    state = LinkState(connection, since, paired)
+    state = LinkState(connection, since, paired, channel, pinMismatch)
     refreshStatus()
     emit(LinkEvent.State(state))
   }
@@ -465,6 +578,25 @@ internal class Link private constructor(private val app: Context) {
       val valid = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
       owner.launch { networkChecked(network, valid) }
     }
+  }
+
+  private val wifiWatcher = object : ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: Network) { owner.launch { wifiChanged(network) } }
+    override fun onLost(network: Network) { owner.launch { if (wifi == network) wifiChanged(null) } }
+  }
+  // Below the watcher, which would not exist yet. Requests need the Wi-Fi without the service too, the first pairing included.
+  init {
+    connectivity.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifiWatcher)
+  }
+
+  private suspend fun wifiChanged(network: Network?) {
+    if (wifi == network) return
+    wifi = network
+    lanWorks = false
+    searchedAt = null
+    http.wifiChanged(network)
+    if (!active || paired?.lan == null) return
+    if (paired?.origin != null && channel != Channel.LAN) moveToLan() else if (AttentionService.running) connect()
   }
 
   private fun watchNetwork() {
@@ -504,6 +636,7 @@ internal class Link private constructor(private val app: Context) {
   companion object {
     private const val TAG = "ZenoLink"
     private const val SILENCE_MS = 60_000L
+    private const val SEARCH_EVERY_MS = 30_000L
     private const val STABLE_MS = 30_000L
     private const val WAKE_MS = 35_000L
     private const val EVENT_WAKE_MS = 5_000L

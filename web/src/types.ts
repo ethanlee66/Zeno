@@ -335,7 +335,7 @@ export interface ZenoDesktopBridge {
 
 // Ask Zeno Chat, Schedules, Task Session Proposals & Settings Panels
 export type {
-  QuietHoursConfig, ReminderMinLevel, RemoteCheckResponse, RemoteConfig, RemoteDevice, RemotePairingResponse,
+  QuietHoursConfig, ReminderMinLevel, RemoteCheckResponse, RemoteConfig, RemoteDevice, RemoteLanConfig, RemoteLanStatus, RemotePairingResponse,
   RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse, RemoteTailscaleServeResponse, RuntimeSettingsConfig, RuntimeSettingsResponse,
   SchedulesConfig, SettingsExportResponse, SettingsInfoResponse,
   ZenoUpdateDisabledReason, ZenoUpdateState, ZenoUpdateStatus,

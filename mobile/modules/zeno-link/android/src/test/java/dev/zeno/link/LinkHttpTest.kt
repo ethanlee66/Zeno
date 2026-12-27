@@ -77,12 +77,14 @@ class LinkHttpTest {
   }
 
   @Test fun `transport failures distinguish dns, tls, timeout and unreachable without leaking exception text`() {
+    assertEquals(LinkError.PIN_MISMATCH, LinkHttp.classifyFailure(SSLHandshakeException("x").apply { initCause(PinMismatchException()) }))
     assertEquals(LinkError.DNS_FAILED, LinkHttp.classifyFailure(UnknownHostException("secret-host.ts.net")))
     assertEquals(LinkError.TLS_ERROR, LinkHttp.classifyFailure(SSLHandshakeException("cert mismatch")))
     assertEquals(LinkError.TLS_ERROR, LinkHttp.classifyFailure(SSLPeerUnverifiedException("peer unverified")))
     assertEquals(LinkError.TLS_ERROR, LinkHttp.classifyFailure(IOException("wrap", CertPathValidatorException("expired"))))
     assertEquals(LinkError.TIMEOUT, LinkHttp.classifyFailure(SocketTimeoutException("read timed out")))
     assertEquals(LinkError.UNREACHABLE, LinkHttp.classifyFailure(ConnectException("refused")))
+    assertEquals(LinkError.LAN_UNREACHABLE, LinkHttp.classifyFailure(ConnectException("refused"), inLan = true))
     assertEquals(LinkError.UNREACHABLE, LinkHttp.classifyFailure(SSLException("Read error", SocketException("Connection reset"))))
     assertEquals(LinkError.FAILED, LinkHttp.classifyFailure(LocalFileException()))
     for (err in LinkError.entries) {

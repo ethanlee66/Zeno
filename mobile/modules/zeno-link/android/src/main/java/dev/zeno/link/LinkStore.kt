@@ -14,8 +14,13 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONException
 
-/** The paired computer. Not a data class: `toString` would print the token. */
-internal class Paired(val origin: String, val token: String, val deviceName: String, val scopes: List<String>)
+/** The paired computer, with at least one way to it. Not a data class: `toString` would print the token. */
+internal class Paired(val origin: String?, val lan: Lan?, val token: String, val deviceName: String, val scopes: List<String>) {
+  fun way(channel: Channel): Way = when (channel) {
+    Channel.LAN -> lan!!.let { Way(it.origin, it.pin) }
+    Channel.REMOTE -> Way(origin!!, null)
+  }
+}
 
 internal data class Delivery(val seq: Long, val type: String, val sentAt: Long, val receivedAt: Long, val live: Boolean) {
   fun toJs(): Map<String, Any?> =
@@ -36,23 +41,31 @@ internal class LinkStore(context: Context) {
 
   /** Null without a pairing, and when the key is lost. The stored data stays: a Keystore that is only busy works next time. */
   fun load(): Paired? {
-    val origin = prefs.getString(ORIGIN, null) ?: return null
     val sealed = prefs.getString(TOKEN, null) ?: return null
-    val token = try { open(sealed, origin) } catch (_: Exception) { return null }
-    return Paired(origin, token, prefs.getString(DEVICE, "").orEmpty(), prefs.getString(SCOPES, "").orEmpty().split(',').filter { it.isNotEmpty() })
+    val origin = prefs.getString(ORIGIN, null)
+    val lan = prefs.getString(LAN_ORIGIN, null)?.let { Lan(it, prefs.getString(LAN_PIN, null) ?: return null, prefs.getString(LAN_NAME, null)) }
+    if (origin == null && lan == null) return null
+    val token = try { open(sealed, bound(origin, lan)) } catch (_: Exception) { return null }
+    return Paired(origin, lan, token, prefs.getString(DEVICE, "").orEmpty(), prefs.getString(SCOPES, "").orEmpty().split(',').filter { it.isNotEmpty() })
   }
 
   /** Replaces whatever was paired before, including its cursor and delivery log. */
   fun replace(paired: Paired) {
-    val sealed = seal(paired.token, paired.origin)
+    val sealed = seal(paired.token, bound(paired.origin, paired.lan))
     prefs.edit(commit = true) {
       clear()
       putString(ORIGIN, paired.origin)
+      putString(LAN_ORIGIN, paired.lan?.origin)
+      putString(LAN_PIN, paired.lan?.pin)
+      putString(LAN_NAME, paired.lan?.name)
       putString(TOKEN, sealed)
       putString(DEVICE, paired.deviceName)
       putString(SCOPES, paired.scopes.joinToString(","))
     }
   }
+
+  /** The computer has a new address in the LAN. */
+  fun lanMoved(origin: String) = prefs.edit(commit = true) { putString(LAN_ORIGIN, origin) }
 
   fun wipe() {
     prefs.edit(commit = true) { clear() }
@@ -78,19 +91,21 @@ internal class LinkStore(context: Context) {
   private fun encode(rows: List<Delivery>) =
     JSONArray(rows.map { JSONArray(listOf(it.seq, it.type, it.sentAt, it.receivedAt, it.live)) }).toString()
 
-  // The origin is authenticated along with the token, so the token cannot be sent to another host by editing the file.
-  private fun seal(token: String, origin: String): String {
+  /** What is authenticated along with the token, so that it cannot be sent to another host by editing the file. In the LAN the key decides, not the address. */
+  private fun bound(origin: String?, lan: Lan?) = if (lan == null) origin!! else "${origin.orEmpty()}|${lan.pin}"
+
+  private fun seal(token: String, bound: String): String {
     val cipher = Cipher.getInstance(CIPHER)
     cipher.init(Cipher.ENCRYPT_MODE, key() ?: createKey())
-    cipher.updateAAD(origin.toByteArray())
+    cipher.updateAAD(bound.toByteArray())
     return listOf(cipher.iv, cipher.doFinal(token.toByteArray())).joinToString(".") { Base64.encodeToString(it, Base64.NO_WRAP) }
   }
 
-  private fun open(sealed: String, origin: String): String {
+  private fun open(sealed: String, bound: String): String {
     val (iv, text) = sealed.split('.').map { Base64.decode(it, Base64.NO_WRAP) }
     val cipher = Cipher.getInstance(CIPHER)
     cipher.init(Cipher.DECRYPT_MODE, key() ?: throw GeneralSecurityException("key lost"), GCMParameterSpec(128, iv))
-    cipher.updateAAD(origin.toByteArray())
+    cipher.updateAAD(bound.toByteArray())
     return String(cipher.doFinal(text))
   }
 
@@ -124,6 +139,9 @@ internal class LinkStore(context: Context) {
     const val CIPHER = "AES/GCM/NoPadding"
     const val MAX_DELIVERIES = 500
     const val ORIGIN = "origin"
+    const val LAN_ORIGIN = "lan_origin"
+    const val LAN_PIN = "lan_pin"
+    const val LAN_NAME = "lan_name"
     const val TOKEN = "token"
     const val DEVICE = "device"
     const val SCOPES = "scopes"

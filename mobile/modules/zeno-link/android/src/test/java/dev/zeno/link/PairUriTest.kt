@@ -14,6 +14,22 @@ class PairUriTest {
     assertEquals("https://pc.example.ts.net:8443", PairUri.parse("zeno://pair?u=https%3A%2F%2Fpc.example.ts.net%3A8443#$secret")!!.origin)
   }
 
+  @Test fun `the LAN is named alone or next to the other address`() {
+    val pin = "A1_-".repeat(10) + "abc"
+    val lan = "l=https%3A%2F%2F192.168.1.23%3A3724&p=$pin"
+    val alone = PairUri.parse("zeno://pair?$lan&lh=my-mac.local#$secret")!!
+    assertNull(alone.origin)
+    assertEquals(listOf("https://192.168.1.23:3724", pin, "my-mac.local"), alone.lan!!.run { listOf(origin, this.pin, name) })
+    val both = PairUri.parse("zeno://pair?u=https%3A%2F%2Fpc.example.ts.net&$lan#$secret")!!
+    assertEquals(listOf("https://pc.example.ts.net", "https://192.168.1.23:3724", null), listOf(both.origin, both.lan!!.origin, both.lan.name))
+    val at = { host: String -> "l=https%3A%2F%2F$host&p=$pin" }
+    for (bad in listOf(
+      "", "&$lan", "$lan&u=https%3A%2F%2Fpc.example.ts.net", "u=https%3A%2F%2Fpc.example.ts.net&", "u=https%3A%2F%2Fpc.example.ts.net$lan", "$lan&$lan", "$lan&x=1",
+      "p=$pin", "l=https%3A%2F%2F192.168.1.23%3A3724", "l=http%3A%2F%2F192.168.1.23%3A3724&p=$pin", "${lan}d", "$lan&lh=evil.example", "$lan&lh=.local",
+      at("192.168.1.23"), at("8.8.8.8%3A3724"), at("127.0.0.1%3A3724"), at("100.64.0.2%3A3724"), at("172.32.0.1%3A3724"), at("my-mac.local%3A3724"), at("192.168.1.23%3A3724%2Fx"),
+    )) assertNull(bad, PairUri.parse("zeno://pair?$bad#$secret"))
+  }
+
   @Test fun `refuses everything else`() {
     val good = "https%3A%2F%2Fpc.example.ts.net"
     for (bad in listOf(

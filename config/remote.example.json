@@ -1,5 +1,10 @@
 {
   "enabled": false,
   "port": 3723,
-  "allowed_hosts": ["my-computer.example.ts.net"]
+  "allowed_hosts": ["my-computer.example.ts.net"],
+  "lan": {
+    "enabled": false,
+    "port": 3724,
+    "host": ""
+  }
 }

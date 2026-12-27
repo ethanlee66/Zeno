@@ -16,10 +16,16 @@ export interface LinkState {
   connection: Connection;
   /** Epoch ms when `connection` last changed. */
   since: number;
-  /** The computer's host name, e.g. `my-computer.example.ts.net`. */
+  /** The computer's host name, e.g. `my-computer.example.ts.net` or `192.168.1.23`. */
   host: string | null;
   deviceName: string | null;
   scopes: Scope[];
+  /** How the phone reaches the computer: straight in the same Wi-Fi, or over the private network. `null` before the first connection. */
+  channel: "lan" | "remote" | null;
+  /** The key of the computer in the LAN, as shown there; `null` when it was paired without one. */
+  lanFingerprint: string | null;
+  /** Something answered in the LAN with another key, e.g. after the certificate was reset. */
+  pinMismatch: boolean;
 }
 
 /** An attention event (design remote-access.md §6): what needs the owner, by type and id only. */
@@ -99,10 +105,12 @@ export type LinkErrorCode =
   | "rate_limited"
   | "dns_failed"
   | "tls_error"
+  | "pin_mismatch"
   | "forbidden_host"
   | "forbidden_public"
   | "forbidden"
   | "remote_off"
+  | "lan_unreachable"
   | "unreachable"
   | "timeout"
   | "not_paired"

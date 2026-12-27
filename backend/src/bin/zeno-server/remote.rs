@@ -4,8 +4,12 @@
 //! connection is not a second message; streams are kept alive for the phone's read timeout. The console port keeps its own, unchanged checks.
 use super::*;
 use axum::http::StatusCode;
+use std::net::SocketAddr;
 use tokio::{sync::{OwnedSemaphorePermit, watch}, task::{JoinHandle, spawn_blocking}, time::{Instant, MissedTickBehavior, interval_at}};
-use zeno::remote::{self, Listener, chat::{Claim, DeviceAsk, Sends, valid_send_id}, config::{self, RemoteConfig}, devices::{self, PairError}, events, policy};
+use zeno::remote::{self, Channel, Listener, chat::{Claim, DeviceAsk, Sends, valid_send_id}, config::{self, RemoteConfig}, devices::{self, PairError}, events, policy, tls};
+
+#[path = "remote_lan.rs"]
+mod lan;
 
 const MAX_CONCURRENT: usize = 32;
 const MAX_STREAMS: usize = 16;
@@ -33,10 +37,11 @@ const PUBLIC_ENTRY_HEADERS: [&str; 3] = ["tailscale-funnel-request", "cf-ray", "
 /// Endpoints that answer with a stream; a stream permit is taken first, so a refusal never leaves a started run behind.
 const STREAM_PATHS: [&str; 4] = ["/api/chat/ask", "/api/chat/attach", "/api/proposals/session/stream", "/api/remote/events"];
 
+/// `lan`: this computer's end of the connection, for one that came in directly over the LAN.
 #[derive(Clone)]
-struct RemoteApp { app: App, permits: Arc<Semaphore>, streams: Arc<Semaphore>, sends: Arc<Sends>, stop: watch::Receiver<bool> }
+struct RemoteApp { app: App, lan: Option<SocketAddr>, permits: Arc<Semaphore>, streams: Arc<Semaphore>, sends: Arc<Sends>, stop: watch::Receiver<bool> }
 impl RemoteApp {
-    fn new(app: App, stop: watch::Receiver<bool>) -> Self { Self { app, permits: Arc::new(Semaphore::new(MAX_CONCURRENT)), streams: Arc::new(Semaphore::new(MAX_STREAMS)), sends: Arc::default(), stop } }
+    fn new(app: App, sends: Arc<Sends>, stop: watch::Receiver<bool>) -> Self { Self { app, lan: None, permits: Arc::new(Semaphore::new(MAX_CONCURRENT)), streams: Arc::new(Semaphore::new(MAX_STREAMS)), sends, stop } }
 }
 
 async fn handle(State(remote): State<RemoteApp>, request: Request) -> Response {
@@ -46,25 +51,29 @@ async fn handle(State(remote): State<RemoteApp>, request: Request) -> Response {
 
 async fn serve(remote: RemoteApp, request: Request) -> Response {
     let (method, path, root) = (request.method().clone(), request.uri().path().to_string(), remote.app.api.root.clone());
+    let channel = if remote.lan.is_some() { Channel::Lan } else { Channel::Remote };
     let mut device_id = String::new();
     let response = answer(&remote, request, &mut device_id).await;
     if method == Method::POST {
         let status = response.status().as_u16();
-        let _ = spawn_blocking(move || remote::audit(&root, &device_id, "POST", &path, status)).await;
+        let _ = spawn_blocking(move || remote::audit(&root, channel, &device_id, "POST", &path, status)).await;
     }
     response
 }
 
-fn check_headers(headers: &HeaderMap, cfg: &RemoteConfig) -> Result<(), Response> {
+fn check_headers(headers: &HeaderMap, cfg: &RemoteConfig, lan: Option<SocketAddr>) -> Result<(), Response> {
     if [header::HOST, header::AUTHORIZATION, header::CONTENT_TYPE, header::ORIGIN].iter().any(|n| headers.get_all(n).iter().count() > 1) {
         return Err(error(400, "duplicate request header"));
     }
-    if !headers.get(header::HOST).and_then(|v| v.to_str().ok()).is_some_and(|h| config::host_ok(cfg, h)) {
+    // Directly over the LAN a phone asks for the very address it reached, and nothing may stand in between.
+    let host_ok = |h: &str| lan.map_or_else(|| config::host_ok(cfg, h), |own| h == own.to_string());
+    let refused: &[&str] = if lan.is_some() { &FORWARDING_HEADERS } else { &PUBLIC_ENTRY_HEADERS };
+    if !headers.get(header::HOST).and_then(|v| v.to_str().ok()).is_some_and(host_ok) {
         return Err(json_response(403, json!({"ok": false, "code": "forbidden_host", "error": "forbidden host"})));
     }
     // No browser client exists, so there is no origin to trust.
     if headers.contains_key(header::ORIGIN) { return Err(error(403, "forbidden origin")); }
-    if PUBLIC_ENTRY_HEADERS.iter().any(|h| headers.contains_key(*h)) {
+    if refused.iter().any(|h| headers.contains_key(*h)) {
         return Err(json_response(403, json!({"ok": false, "code": "forbidden_public", "error": "public entry points are not accepted"})));
     }
     Ok(())
@@ -80,8 +89,8 @@ async fn answer(remote: &RemoteApp, mut request: Request, device_id: &mut String
     // Read per request: a connection kept open from before remote access was switched off gets nothing.
     let r = root.clone();
     let Ok(Ok(cfg)) = spawn_blocking(move || config::load(&r)).await else { return error(404, "not found") };
-    if !cfg.enabled { return error(404, "not found"); }
-    if let Err(r) = check_headers(request.headers(), &cfg) { return r; }
+    if !(if remote.lan.is_some() { cfg.lan.enabled } else { cfg.enabled }) { return error(404, "not found"); }
+    if let Err(r) = check_headers(request.headers(), &cfg, remote.lan) { return r; }
     let Ok(_permit) = remote.permits.clone().try_acquire_owned() else { return busy(503, "remote_busy", "server busy", 5) };
     let want_gzip = http_opt::accepts_gzip(request.headers());
     let (method, path) = (request.method().clone(), request.uri().path().to_string());
@@ -101,8 +110,13 @@ async fn answer(remote: &RemoteApp, mut request: Request, device_id: &mut String
     } else { None };
 
     let response = match path.as_str() {
-        "/api/remote/me" => json_response(200, json!({"ok": true, "device": {"id": device.id, "name": device.name, "scopes": device.scopes},
-            "version": env!("CARGO_PKG_VERSION"), "server_time": zeno::util::iso_now()})),
+        "/api/remote/me" => {
+            let mut me = json!({"ok": true, "device": {"id": device.id, "name": device.name, "scopes": device.scopes},
+                "version": env!("CARGO_PKG_VERSION"), "server_time": zeno::util::iso_now()});
+            // A phone that came the other way looks for this computer here when its LAN address changed.
+            if cfg.lan.enabled { me["lan"] = json!({"port": cfg.lan.port, "ips": remote::lan::candidates().into_iter().map(|c| c.ip).collect::<Vec<_>>()}); }
+            json_response(200, me)
+        }
         "/api/remote/events" => {
             let after = form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "after").map(|(_, v)| v.into_owned()).unwrap_or_default();
             let (tx, rx) = mpsc::unbounded_channel();
@@ -339,53 +353,87 @@ async fn stream_events(root: PathBuf, mut cursor: String, tx: mpsc::UnboundedSen
     }
 }
 
-struct Running { port: u16, stop: watch::Sender<bool>, task: JoinHandle<()> }
+/// A listener as the settings want it. `key`: the LAN one, which ends TLS itself.
+struct Want { port: u16, key: Option<tls::Identity> }
+impl Want { fn pin(&self) -> Option<String> { self.key.as_ref().map(tls::Identity::pin) } }
+struct Running { port: u16, pin: Option<String>, stop: watch::Sender<bool>, task: JoinHandle<()> }
+#[derive(Default)]
+struct Slot { running: Option<Running>, logged: Option<String> }
 
-/// Keeps the listener in line with `config/remote.json`, without a restart. Dropping the future stops the listener.
+/// Keeps both listeners in line with `config/remote.json`, without a restart. Dropping the future stops them.
 pub async fn supervise(app: App) { supervise_every(app, SUPERVISE_EVERY).await }
 
 async fn supervise_every(app: App, every: Duration) {
-    let (mut running, mut logged) = (None, None);
+    let root = app.api.root.clone();
+    // Shared, so a message repeated over the other way is still a repeat.
+    let sends = Arc::<Sends>::default();
+    let (mut remote_slot, mut lan_slot) = (Slot::default(), Slot::default());
     while !zeno::runtime::cancelled() {
-        let state = reconcile(&app, &mut running).await;
-        if state.error != logged {
-            if let Some(e) = &state.error { zeno::events::log_error(&app.api.root, &format!("remote listener off: {e}")); }
-            logged = state.error.clone();
+        let r = root.clone();
+        let (remote, lan) = spawn_blocking(move || wanted(&r)).await.unwrap_or_else(|_| (Err("config check failed".into()), Err("config check failed".into())));
+        for (channel, slot, want) in [(Channel::Remote, &mut remote_slot, remote), (Channel::Lan, &mut lan_slot, lan)] {
+            let state = reconcile(&app, &sends, &mut slot.running, want).await;
+            if state.error != slot.logged {
+                if let Some(e) = &state.error { zeno::events::log_error(&root, &format!("{} listener off: {e}", if channel == Channel::Lan { "LAN" } else { "remote" })); }
+                slot.logged = state.error.clone();
+            }
+            remote::set_listener(&root, channel, state);
         }
-        remote::set_listener(&app.api.root, state);
         tokio::time::sleep(every).await;
     }
 }
 
-async fn reconcile(app: &App, running: &mut Option<Running>) -> Listener {
-    let root = app.api.root.clone();
-    let r = root.clone();
-    let loaded = spawn_blocking(move || {
-        let cfg = config::load(&r);
-        if !cfg.as_ref().is_ok_and(|c| c.enabled) { remote::on_disabled(&r); }
-        cfg
-    }).await.unwrap_or_else(|_| Err("config check failed".into()));
-    let (want, error) = match loaded { Ok(c) => (c.enabled.then_some(c.port), None), Err(e) => (None, Some(e)) };
-    if running.as_ref().is_some_and(|l| want != Some(l.port) || l.task.is_finished()) && let Some(old) = running.take() {
-        let _ = old.stop.send(true);
+type Wanted = Result<Option<Want>, String>;
+fn wanted(root: &std::path::Path) -> (Wanted, Wanted) {
+    let cfg = config::load(root);
+    if !cfg.as_ref().is_ok_and(RemoteConfig::any_enabled) { remote::on_disabled(root); }
+    match cfg {
+        Ok(c) => (
+            Ok(c.enabled.then_some(Want { port: c.port, key: None })),
+            c.lan.enabled.then(|| tls::Identity::load_or_create(root).map(|key| Want { port: c.lan.port, key: Some(key) })).transpose(),
+        ),
+        Err(e) => (Err(e.clone()), Err(e)),
     }
-    let Some(port) = want else { return Listener { port: None, error } };
+}
+
+async fn reconcile(app: &App, sends: &Arc<Sends>, running: &mut Option<Running>, want: Wanted) -> Listener {
+    let (want, error) = match want { Ok(w) => (w, None), Err(e) => (None, Some(e)) };
+    let fits = |l: &Running| !l.task.is_finished() && want.as_ref().is_some_and(|w| w.port == l.port && w.pin() == l.pin);
+    if running.as_ref().is_some_and(|l| !fits(l)) && let Some(old) = running.take() {
+        let _ = old.stop.send(true);
+        // With a new key the same port is bound again: the old listener has to let go of it first.
+        if want.as_ref().is_some_and(|w| w.port == old.port) { let _ = timeout(Duration::from_secs(2), old.task).await; }
+    }
+    let Some(want) = want else { return Listener { port: None, error } };
     if running.is_none() {
-        let listener = match TcpListener::bind(("127.0.0.1", port)).await {
-            Ok(l) => l,
-            Err(e) => return Listener { port: None, error: Some(format!("bind 127.0.0.1:{port} failed: {e}")) },
-        };
-        let (stop, mut stopped) = watch::channel(false);
-        let router = Router::new().fallback(handle).with_state(RemoteApp::new(app.clone(), stopped.clone()));
-        let task = tokio::spawn(async move {
+        match start(app, sends, &want).await {
+            Ok(started) => *running = Some(started),
+            Err(e) => return Listener { port: None, error: Some(e) },
+        }
+    }
+    Listener { port: Some(want.port), error: None }
+}
+
+async fn start(app: &App, sends: &Arc<Sends>, want: &Want) -> Result<Running, String> {
+    let port = want.port;
+    let tls = want.key.as_ref().map(tls::Identity::server_config).transpose()?;
+    let host = if tls.is_some() { "0.0.0.0" } else { "127.0.0.1" };
+    let listener = TcpListener::bind((host, port)).await.map_err(|e| format!("bind {host}:{port} failed: {e}"))?;
+    let (stop, mut stopped) = watch::channel(false);
+    let remote = RemoteApp::new(app.clone(), sends.clone(), stopped.clone());
+    let task = if let Some(tls) = tls {
+        println!("Zeno LAN listener on https://{host}:{port}");
+        tokio::spawn(lan::run(listener, tls, remote, zeno::remote::lan::is_private))
+    } else {
+        println!("Zeno remote listener on http://{host}:{port}");
+        let root = app.api.root.clone();
+        tokio::spawn(async move {
             // `stopped` also resolves when the supervisor is gone.
             let end = async move { tokio::select! { _ = stopped.wait_for(|s| *s) => {}, _ = shutdown_signal() => {} } };
-            if let Err(e) = axum::serve(listener, router).with_graceful_shutdown(end).await { zeno::events::log_error(&root, &format!("remote listener stopped: {e}")); }
-        });
-        println!("Zeno remote listener on http://127.0.0.1:{port}");
-        *running = Some(Running { port, stop, task });
-    }
-    Listener { port: Some(port), error: None }
+            if let Err(e) = axum::serve(listener, Router::new().fallback(handle).with_state(remote)).with_graceful_shutdown(end).await { zeno::events::log_error(&root, &format!("remote listener stopped: {e}")); }
+        })
+    };
+    Ok(Running { port, pin: want.pin(), stop, task })
 }
 
 #[cfg(test)]
@@ -404,7 +452,7 @@ mod tests {
             util::write_json(&dir.path().join("config/domains.json"), &json!({"version": 1, "domains": [{"id": "personal", "label": "Personal", "is_default": true}]})).unwrap();
             set_config(dir.path(), true, 3723);
             let (stop, stopped) = watch::channel(false);
-            let remote = RemoteApp::new(test_app(dir.path()), stopped);
+            let remote = RemoteApp::new(test_app(dir.path()), Arc::default(), stopped);
             Self { dir, remote, _stop: stop }
         }
         fn root(&self) -> &std::path::Path { self.dir.path() }
@@ -425,7 +473,7 @@ mod tests {
         }
         async fn console(&self, m: Method, path: &str, body: &str) -> Response { route(&self.remote.app, raw(m, path, &[("host", "127.0.0.1:3721"), JSON], body)).await }
     }
-    fn test_app(root: &std::path::Path) -> App {
+    pub(super) fn test_app(root: &std::path::Path) -> App {
         App { api: Api::new(root), context: Arc::new(Mutex::new(Context::new(root))), web: root.join("web/dist"), port: 3721, permits: Arc::new(Semaphore::new(8)), chat_permits: Arc::new(Semaphore::new(2)), http_opt: http_opt::HttpOpt::default() }
     }
     fn set_config(root: &std::path::Path, enabled: bool, port: u16) {
@@ -555,7 +603,7 @@ mod tests {
         let rig = Rig::new();
         let (_, token) = rig.pair(Value::Null).await;
         for (m, p) in [(Method::POST, "/mcp"), (Method::GET, "/mcp"), (Method::GET, "/"), (Method::GET, "/index.html"), (Method::GET, "/api/config"), (Method::POST, "/api/config"), (Method::POST, "/api/chat/permission/request"),
-            (Method::POST, "/api/proposals/session/approve"), (Method::POST, "/api/chat/dispatch"), (Method::POST, "/api/chat/handoff_session"), (Method::GET, "/api/remote"), (Method::GET, "/api/remote/tailscale"), (Method::POST, "/api/remote/tailscale/serve"), (Method::POST, "/api/remote/check"), (Method::POST, "/api/remote/config"), (Method::POST, "/api/remote/pairing"), (Method::POST, "/api/remote/pairing/cancel"), (Method::POST, "/api/remote/devices/revoke"),
+            (Method::POST, "/api/proposals/session/approve"), (Method::POST, "/api/chat/dispatch"), (Method::POST, "/api/chat/handoff_session"), (Method::GET, "/api/remote"), (Method::GET, "/api/remote/tailscale"), (Method::POST, "/api/remote/tailscale/serve"), (Method::POST, "/api/remote/check"), (Method::POST, "/api/remote/lan/rotate-key"), (Method::POST, "/api/remote/config"), (Method::POST, "/api/remote/pairing"), (Method::POST, "/api/remote/pairing/cancel"), (Method::POST, "/api/remote/devices/revoke"),
             (Method::GET, "/api/remote/pair"), (Method::GET, "/api/files/raw"), (Method::GET, "/api/health"), (Method::POST, "/api/hooks/ci-alerts"), (Method::GET, "//api/overview"), (Method::GET, "/api/overview/"), (Method::GET, "/api/%6fverview"),
             (Method::HEAD, "/api/overview"), (Method::OPTIONS, "/api/overview"), (Method::PUT, "/api/settings/locale"), (Method::POST, "/api/settings/locale"), (Method::PUT, "/api/settings/appearance"), (Method::POST, "/api/settings/appearance"), (Method::DELETE, "/api/overview"), (Method::GET, "/api/deliverables/personal/p_1/..%2f1")] {
             assert_eq!(rig.call(m.clone(), p, &token, "{}").await.status(), 404, "{m} {p}");
@@ -580,7 +628,7 @@ mod tests {
         assert_eq!(added["ok"], true);
         let audit = util::jsonl(&rig.root().join("state/remote/audit.jsonl"));
         let last = audit.last().unwrap();
-        assert!(last["path"] == "/api/todos/add" && last["status"] == 200 && last["device_id"].as_str().unwrap().starts_with("dev_") && last.as_object().unwrap().len() == 5, "{last}");
+        assert!(last["path"] == "/api/todos/add" && last["status"] == 200 && last["channel"] == "remote" && last["device_id"].as_str().unwrap().starts_with("dev_") && last.as_object().unwrap().len() == 6, "{last}");
         assert!(audit.iter().any(|a| a["status"] == 403));
     }
 

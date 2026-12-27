@@ -1,6 +1,6 @@
 //! Whether a phone can reach this computer: asks `https://<allowed_hosts[0]>/api/remote/me` the way a phone does (console
 //! port only). No target comes from the caller, redirects and proxies are off, and the certificate must be valid.
-use super::{config, listener, tailscale};
+use super::{Channel, config, listener, tailscale};
 use crate::{http::Http, i18n, util::Result};
 use serde_json::{Value, json};
 use std::{error::Error as StdError, io::Read, net::{IpAddr, SocketAddr}, path::Path, time::Duration};
@@ -54,7 +54,7 @@ fn probe(host: &str, own_ip: Option<IpAddr>) -> std::result::Result<(), &'static
 
 fn check(root: &Path) -> std::result::Result<(), &'static str> {
     let cfg = config::load(root).ok().filter(|c| c.enabled).ok_or("remote_disabled")?;
-    if listener(root).port != Some(cfg.port) { return Err("listener_not_ready"); }
+    if listener(root, Channel::Remote).port != Some(cfg.port) { return Err("listener_not_ready"); }
     let host = &cfg.allowed_hosts[0];
     probe(host, tailscale::own_ip(root, host))
 }

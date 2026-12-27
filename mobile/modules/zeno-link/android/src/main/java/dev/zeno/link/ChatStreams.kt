@@ -7,7 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.Channel as Queue
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
@@ -23,12 +23,12 @@ internal sealed interface ChatSignal {
 }
 
 /** The answer to one chat request, read on a thread of its own. The last signal is always a [ChatSignal.End]. */
-internal class ChatStream(private val call: Call) {
-  val signals = Channel<ChatSignal>(Channel.UNLIMITED)
+internal class ChatStream(private val calls: List<Call>) {
+  val signals = Queue<ChatSignal>(Queue.UNLIMITED)
   /** JS was told that it is open. */
   var opened = false
 
-  fun close() = call.cancel()
+  fun close() = calls.forEach(Call::cancel)
 }
 
 /** The chat answers under way, by the id JS chose. `tell` gets the fields of the JS event `stream`. */

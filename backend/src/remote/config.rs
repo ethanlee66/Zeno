@@ -4,13 +4,34 @@ use serde::{Deserialize, Serialize};
 use std::{path::{Path, PathBuf}, sync::atomic::{AtomicU16, Ordering}};
 
 pub const DEFAULT_PORT: u16 = 3723;
+pub const DEFAULT_LAN_PORT: u16 = 3724;
 const DEFAULT_CONSOLE_PORT: u16 = 3721;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct RemoteConfig { pub enabled: bool, pub port: u16, pub allowed_hosts: Vec<String> }
+pub struct LanConfig {
+    pub enabled: bool,
+    pub port: u16,
+    /// The address for the pairing code; empty: chosen automatically. The listener is open on all of them.
+    pub host: String,
+}
+impl Default for LanConfig {
+    fn default() -> Self { Self { enabled: false, port: DEFAULT_LAN_PORT, host: String::new() } }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteConfig {
+    pub enabled: bool,
+    pub port: u16,
+    pub allowed_hosts: Vec<String>,
+    pub lan: LanConfig,
+}
 impl Default for RemoteConfig {
-    fn default() -> Self { Self { enabled: false, port: DEFAULT_PORT, allowed_hosts: vec![] } }
+    fn default() -> Self { Self { enabled: false, port: DEFAULT_PORT, allowed_hosts: vec![], lan: LanConfig::default() } }
+}
+impl RemoteConfig {
+    pub fn any_enabled(&self) -> bool { self.enabled || self.lan.enabled }
 }
 
 /// Why a config was refused: `code` is the stable machine code and the catalog key (`err.<code>`).
@@ -38,7 +59,8 @@ pub(super) fn read_raw(root: &Path) -> Result<RemoteConfig> {
 pub fn load(root: &Path) -> Result<RemoteConfig> {
     validate(root, read_raw(root)?).map_err(|e| crate::i18n::t(root, &format!("err.{}", e.code), &[("value", &e.value)]))
 }
-pub fn enabled(root: &Path) -> bool { load(root).is_ok_and(|c| c.enabled) }
+/// Whether phones can get in at all, either way.
+pub fn enabled(root: &Path) -> bool { load(root).is_ok_and(|c| c.any_enabled()) }
 
 /// `host` or `host:port` in its stored form; `None` unless it is a public-style DNS name.
 fn normalize_host(raw: &str) -> Option<String> {
@@ -63,11 +85,22 @@ pub fn validate(root: &Path, mut cfg: RemoteConfig) -> std::result::Result<Remot
         if !hosts.contains(&host) { hosts.push(host); }
     }
     cfg.allowed_hosts = hosts;
+    if !cfg.lan.host.is_empty() {
+        cfg.lan.host = super::lan::normalize_ip(&cfg.lan.host).ok_or_else(|| Invalid { code: "remote_lan_host_invalid", value: util::clip(cfg.lan.host.trim(), 80) })?;
+    }
+    let hooks_port = crate::hooks::listener_port(root);
     if cfg.enabled {
         let invalid = |code| Err(Invalid { code, value: cfg.port.to_string() });
         if cfg.port < 1024 { return invalid("remote_port_invalid"); }
-        if cfg.port == console_port() || crate::hooks::listener_port(root) == Some(cfg.port) { return invalid("remote_port_conflict"); }
+        if cfg.port == console_port() || hooks_port == Some(cfg.port) { return invalid("remote_port_conflict"); }
         if cfg.allowed_hosts.is_empty() { return invalid("remote_hosts_required"); }
+    }
+    if cfg.lan.enabled {
+        let invalid = |code| Err(Invalid { code, value: cfg.lan.port.to_string() });
+        if cfg.lan.port < 1024 { return invalid("remote_lan_port_invalid"); }
+        if cfg.lan.port == console_port() || hooks_port == Some(cfg.lan.port) || cfg.lan.port == cfg.port {
+            return invalid("remote_lan_port_conflict");
+        }
     }
     Ok(cfg)
 }
@@ -85,7 +118,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn cfg(port: u16, hosts: &[&str]) -> RemoteConfig { RemoteConfig { enabled: true, port, allowed_hosts: hosts.iter().map(|h| (*h).into()).collect() } }
+    fn cfg(port: u16, hosts: &[&str]) -> RemoteConfig {
+        RemoteConfig { enabled: true, port, allowed_hosts: hosts.iter().map(|h| (*h).into()).collect(), lan: LanConfig::default() }
+    }
 
     #[test]
     fn hosts_are_normalized_dns_names_only() {
@@ -108,10 +143,17 @@ mod tests {
         assert!(validate(root.path(), RemoteConfig { enabled: false, ..cfg(80, &[]) }).is_ok());
         util::write_json(&root.path().join("config/hooks.json"), &json!({"listener": {"port": 3723}})).unwrap();
         assert_eq!(code(cfg(3723, &["a.b"])), "remote_port_conflict");
-        let c = validate(root.path(), cfg(3724, &["PC.example", "pc.example", "b.example:8443"])).unwrap();
+        let c = validate(root.path(), cfg(3725, &["PC.example", "pc.example", "b.example:8443"])).unwrap();
         assert_eq!((c.allowed_hosts.len(), base_url(&c).as_str()), (2, "https://pc.example"));
         for ok in ["pc.example", "PC.example:443", "b.example:8443"] { assert!(host_ok(&c, ok), "{ok}"); }
-        for bad in ["", "pc.example:3724", "pc.example.", "b.example", "x.pc.example", "127.0.0.1", "localhost:3724", "[::1]"] { assert!(!host_ok(&c, bad), "{bad}"); }
+        for bad in ["", "pc.example:3725", "pc.example.", "b.example", "x.pc.example", "127.0.0.1", "localhost:3725", "[::1]"] { assert!(!host_ok(&c, bad), "{bad}"); }
+        // Without the private network no host name is needed.
+        let lan = |enabled, port, host: &str| RemoteConfig { lan: LanConfig { enabled, port, host: host.into() }, ..RemoteConfig::default() };
+        let validated = validate(root.path(), lan(true, 3724, " 192.168.1.23 ")).unwrap();
+        assert!(validated.lan.host == "192.168.1.23" && validated.any_enabled());
+        assert_eq!(code(lan(true, 80, "")), "remote_lan_port_invalid");
+        for taken in [3721, 3723] { assert_eq!(code(lan(true, taken, "")), "remote_lan_port_conflict"); }
+        for (enabled, host) in [(false, "8.8.8.8"), (true, "100.64.0.1")] { assert_eq!(code(lan(enabled, 3724, host)), "remote_lan_host_invalid"); }
     }
 
     #[test]
@@ -124,6 +166,6 @@ mod tests {
             assert!(load(r).is_err() && !enabled(r), "{text}");
         }
         let example: RemoteConfig = serde_json::from_str(include_str!("../../../config/remote.example.json")).unwrap();
-        assert!(!example.enabled && validate(r, RemoteConfig { enabled: true, ..example }).is_ok());
+        assert!(!example.enabled && !example.lan.enabled && validate(r, RemoteConfig { enabled: true, ..example }).is_ok());
     }
 }

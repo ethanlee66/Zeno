@@ -17,7 +17,7 @@ import org.junit.Test
 /** The whole way from a socket to the events JS gets. */
 class ChatStreamsTest {
   private val server = ServerSocket(0)
-  private val paired = Paired("http://127.0.0.1:${server.localPort}", "zrt_" + "0a".repeat(32), "phone", emptyList())
+  private val paired = Paired("http://127.0.0.1:${server.localPort}", null, "zrt_" + "0a".repeat(32), "phone", emptyList())
   private val told = LinkedBlockingQueue<Map<String, Any?>>()
   private val revoked = LinkedBlockingQueue<Paired>()
   private val http = LinkHttp()
@@ -30,7 +30,7 @@ class ChatStreamsTest {
   }
 
   private fun open(id: String, path: String = "/api/chat/ask", sendId: String? = null) =
-    streams.open(id) { http.chat(paired, path, """{"message":"hi"}""", sendId)?.let { paired to it } }
+    streams.open(id) { http.chat(paired, listOf(paired.way(Channel.REMOTE)), path, """{"message":"hi"}""", sendId)?.let { paired to it } }
   private fun next() = told.poll(5, SECONDS)
   private fun end(id: String, reason: String, status: Int? = null, body: String? = null) = mapOf("id" to id, "kind" to "end", "reason" to reason, "status" to status, "body" to body)
   private fun silent() = assertNull(told.poll(300, MILLISECONDS))
@@ -130,7 +130,20 @@ class ChatStreamsTest {
     val sockets = List(12) { open("s$it"); accept().first.apply { say(ok) } }
     repeat(12) { next() }
     thread { accept().first.say("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}") }
-    assertEquals("{}", runBlocking { http.request(paired, "POST", "/api/x", "{}", 5_000, null) }.body)
+    assertEquals("{}", runBlocking { http.request(paired, paired.way(Channel.REMOTE), "POST", "/api/x", "{}", 5_000, null) }.body)
     sockets.forEach(Socket::close)
+  }
+
+  @Test fun `the next way is taken only when nothing went out over the first`() {
+    val nobody = ServerSocket(0).use { Way("http://127.0.0.1:${it.localPort}", null) }
+    val here = paired.way(Channel.REMOTE)
+    streams.open("a") { http.chat(paired, listOf(nobody, here), "/api/chat/ask", "{}", null)?.let { paired to it } }
+    accept().first.use { it.say(ok) }
+    assertEquals(listOf(mapOf("id" to "a", "kind" to "open"), end("a", "closed", 200)), listOf(next(), next()))
+    streams.open("b") { http.chat(paired, listOf(here, here), "/api/chat/ask", "{}", null)?.let { paired to it } }
+    accept().first.close()
+    assertEquals(end("b", "unreachable"), next())
+    server.soTimeout = 300
+    assertThrows(java.net.SocketTimeoutException::class.java) { server.accept() }
   }
 }

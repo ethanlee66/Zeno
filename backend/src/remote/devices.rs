@@ -115,6 +115,13 @@ pub fn revoke(root: &Path, id: &str) -> Result<bool> {
     Ok(found)
 }
 
+pub fn revoke_all(root: &Path) -> Result<()> {
+    let _lock = Lock::acquire(root, LOCK)?;
+    let mut store = load(root)?;
+    store.devices.clear();
+    save(root, store)
+}
+
 struct Offer { secret_sha256: String, scopes: Vec<Scope>, expires: Instant }
 /// One pairing offer per data root; never written to disk, so a restart voids it.
 static OFFERS: LazyLock<Mutex<HashMap<PathBuf, Offer>>> = LazyLock::new(|| Mutex::new(HashMap::new()));

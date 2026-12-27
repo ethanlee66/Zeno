@@ -13,7 +13,7 @@ test("linkErrorCode maps all known granular codes and falls back to failed", () 
 });
 
 test("a read is tried again when no connection came about, whatever the reason given", () => {
-  assert.deepEqual(LINK_ERROR_CODES.filter((code) => isConnectionDrop({ code })), ["dns_failed", "tls_error", "unreachable"]);
+  assert.deepEqual(LINK_ERROR_CODES.filter((code) => isConnectionDrop({ code })), ["dns_failed", "tls_error", "lan_unreachable", "unreachable"]);
 });
 
 test("both zh-CN and en provide distinct actionable pairing messages for key failure modes", () => {
@@ -26,13 +26,15 @@ test("both zh-CN and en provide distinct actionable pairing messages for key fai
     const distinct = new Set([
       errors.dns_failed,
       errors.tls_error,
+      errors.pin_mismatch,
       errors.forbidden_host,
       errors.forbidden_public,
       errors.remote_off,
+      errors.lan_unreachable,
       errors.unreachable,
       errors.timeout,
       errors.pairing_invalid,
     ]);
-    assert.equal(distinct.size, 8, `${locale} pairing errors should be distinct`);
+    assert.equal(distinct.size, 10, `${locale} pairing errors should be distinct`);
   }
 });

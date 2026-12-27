@@ -37,6 +37,12 @@ getrandom = "0.4"
 sys-locale = "0.3"
 # Mail collector: hand-written read-only IMAP over rustls (same rustls/ring/webpki-roots reqwest already pulls in).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# LAN listener for paired phones: TLS with its own key, and the addresses of this computer.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+if-addrs = "0.13"
 webpki-roots = "1"
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 # EWS provider: NTLMv2 needs MD4 for the NT hash (pure Rust RustCrypto, same `digest` as md-5).

@@ -16,7 +16,7 @@ class SeenRepliesTest {
 
   @After fun stop() = server.close()
 
-  private fun device(token: String) = Paired("http://127.0.0.1:${server.localPort}", "zrt_" + token.repeat(32), "phone", emptyList())
+  private fun device(token: String) = Paired("http://127.0.0.1:${server.localPort}", null, "zrt_" + token.repeat(32), "phone", emptyList())
   private fun SeenReplies.body(of: Paired, url: String) = find(of, url)?.body
 
   @Test fun `the last answer is kept for its own pairing only`() {
@@ -80,7 +80,7 @@ class SeenRepliesTest {
       answer("304 Not Modified", "W/\"2f\"", ""),
       answer("200 OK", null, """{"n":3}"""),
     )
-    suspend fun get() = http.request(paired, "GET", "/api/overview", null, 5_000, null).let { it.status to it.body }
+    suspend fun get() = http.request(paired, paired.way(Channel.REMOTE), "GET", "/api/overview", null, 5_000, null).let { it.status to it.body }
     assertEquals(200 to """{"n":1}""", get())
     assertEquals(200 to """{"n":1}""", get())
     assertEquals(503 to """{"ok":false}""", get())

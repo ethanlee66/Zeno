@@ -4,6 +4,7 @@ import {
   bareHost,
   cleanHost,
   deriveRemoteFlow,
+  isLanReady,
   isTailscaleHost,
 } from "../src/components/settings/remoteAccess.ts";
 
@@ -33,4 +34,12 @@ test("the address is set up first, then checked, and only then can a phone be pa
   }
   // An address of another private network needs no Tailscale.
   assert.equal(flow({ address: "remote.example.com", showTailscale: false, tailscale: null, check: { ok: true } }).canPair, true);
+});
+
+test("the LAN is ready once the saved port listens and there is an address", () => {
+  const config = { enabled: true, port: 3724, host: "" };
+  const status = { listening: true, port: 3724, address: "192.168.1.23", candidates: [], fingerprint: "ABCD:EF01:2345:6789" };
+  assert.equal(isLanReady(config, status), true);
+  assert.equal(isLanReady({ ...config, enabled: false }, status), false);
+  for (const over of [{ listening: false }, { port: 3725 }, { address: null }]) assert.equal(isLanReady(config, { ...status, ...over }), false, JSON.stringify(over));
 });

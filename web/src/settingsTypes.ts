@@ -106,10 +106,25 @@ export interface RemoteDevice {
   expired: boolean;
 }
 
+/** Direct connections in the same network. `host`: the address for the pairing code; empty: chosen automatically. */
+export interface RemoteLanConfig { enabled: boolean; port: number; host: string }
+
+export interface RemoteLanStatus {
+  listening: boolean;
+  port: number | null;
+  error?: string;
+  /** What the pairing code will say; null while there is none, or the chosen one is gone. */
+  address: string | null;
+  candidates: { ip: string; interface: string; is_virtual: boolean }[];
+  /** Null before the first start; missing when the stored key cannot be used. */
+  fingerprint?: string | null;
+}
+
 export interface RemoteConfig {
   enabled: boolean;
   port: number;
   allowed_hosts: string[];
+  lan: RemoteLanConfig;
 }
 
 export interface RemoteStatusResponse {
@@ -120,6 +135,7 @@ export interface RemoteStatusResponse {
   base_url?: string;
   apk_release_url?: string;
   listener: { listening: boolean; port: number | null; error?: string };
+  lan: RemoteLanStatus;
   devices: RemoteDevice[];
   devices_error?: string;
   pairing: { expires_in_seconds: number; scopes: RemoteScope[] } | null;
@@ -129,7 +145,6 @@ export interface RemotePairingResponse {
   ok: boolean;
   /** Holds the one-time secret: component state only, never logged, stored or shown as text. */
   pair_uri: string;
-  base_url: string;
   expires_in_seconds: number;
   scopes: RemoteScope[];
 }

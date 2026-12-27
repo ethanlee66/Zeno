@@ -7,10 +7,12 @@ export const LINK_ERROR_CODES: readonly LinkErrorCode[] = [
   "rate_limited",
   "dns_failed",
   "tls_error",
+  "pin_mismatch",
   "forbidden_host",
   "forbidden_public",
   "forbidden",
   "remote_off",
+  "lan_unreachable",
   "unreachable",
   "timeout",
   "not_paired",
@@ -22,4 +24,4 @@ export const linkErrorCode = (e: unknown): LinkErrorCode =>
 
 /** No connection came about. Switching networks can also look like a missing name or a cut handshake. */
 export const isConnectionDrop = (e: unknown): boolean =>
-  ["unreachable", "dns_failed", "tls_error"].includes(linkErrorCode(e));
+  ["unreachable", "lan_unreachable", "dns_failed", "tls_error"].includes(linkErrorCode(e));

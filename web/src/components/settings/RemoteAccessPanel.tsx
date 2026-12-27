@@ -14,7 +14,8 @@ import { FieldError } from "../FormBits";
 import { Badge, Button, Input, Skeleton, Switch, useConfirm } from "../ui";
 import { AndroidAppGuide } from "./AndroidAppGuide";
 import { ErrorAlert } from "./formBits";
-import { bareHost, cleanHost, deriveRemoteFlow, isTailscaleHost } from "./remoteAccess";
+import { LanAccessCard } from "./LanAccessCard";
+import { bareHost, cleanHost, deriveRemoteFlow, isLanReady, isTailscaleHost } from "./remoteAccess";
 import { RemoteCheckRow } from "./RemoteCheckRow";
 import { RemotePairingDialog } from "./RemotePairingDialog";
 import { SettingRow, SettingSection } from "./SettingRow";
@@ -53,6 +54,8 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
   const portText = portDraft ?? String(config?.port ?? DEFAULT_PORT);
   const enabled = Boolean(config?.enabled) && !status?.config_error;
   const listening = enabled && Boolean(status?.listener.listening) && status?.listener.port === config?.port;
+  const lanOn = Boolean(config?.lan.enabled) && !status?.config_error;
+  const lanReady = Boolean(status && config && isLanReady(config.lan, status.lan));
   const listenerError = enabled && !listening && Boolean(status?.listener.error);
   const problem = status?.config_error ?? (listenerError && config ? tr.portUnavailable(config.port) : null);
   const dirty = enabled && (address !== savedHost || portText.trim() !== String(config?.port));
@@ -66,9 +69,12 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
   const check = checked?.key === checkKey ? checked.result : null;
   const flow = deriveRemoteFlow({ enabled, listening, address, dirty, showTailscale, tailscale, renamedTo, check });
 
+  // The code names every way that is on, so each of them has to work.
+  const canPair = (enabled || lanOn) && (!enabled || flow.canPair) && (!lanOn || lanReady);
+
   // Paused during a change, so an older answer cannot undo it; the pairing dialog polls for itself.
   const polling = active && !pairing && busy === null;
-  const statusEvery = enabled && !listening ? 2000 : 5000;
+  const statusEvery = (enabled && !listening) || (lanOn && !lanReady) ? 2000 : 5000;
   // Each check starts a process, hence the slower pace.
   const tailscaleEvery = flow.tailscaleReady ? 60_000 : 10_000;
   usePolling(async (signal) => {
@@ -96,7 +102,7 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
     try {
       // Switching off leaves an unfinished edit out: it may not even be valid.
       setStatus(await saveRemoteConfig(on
-        ? { enabled: true, port: Number(portText) || 0, allowed_hosts: [address, ...config.allowed_hosts.slice(1)] }
+        ? { ...config, enabled: true, port: Number(portText) || 0, allowed_hosts: [address, ...config.allowed_hosts.slice(1)] }
         : { ...config, enabled: false }));
       setChecked(null);
       if (on) { setHostDraft(null); setPortDraft(null); }
@@ -108,10 +114,13 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
     }
   }
 
-  async function apply(on: boolean) {
-    setBusy("config");
-    try { await save(on); } finally { setBusy(null); }
+  /** One change at a time. */
+  async function run(name: string, change: () => Promise<void>) {
+    setBusy(name);
+    try { await change(); } finally { setBusy(null); }
   }
+
+  const apply = (on: boolean) => run("config", async () => { await save(on); });
 
   /** Saves and switches on what is not yet, then sets up the forwarding, which follows the saved port. */
   async function setUp() {
@@ -141,6 +150,8 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
 
   return (
     <div className="space-y-6">
+      <LanAccessCard config={config} on={lanOn} status={status.lan} busy={busy} run={run} onStatus={setStatus} onToast={onToast} />
+
       <div className={CARD}>
         <SettingRow label={tr.enableLabel} hint={tr.enableHint}>
           <div className="flex items-center gap-2">
@@ -188,7 +199,7 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
             </Button>
           </div>
         )}
-        {showTailscale && tailscale && !renamedTo && (
+        {showTailscale && tailscale && !renamedTo && (enabled || !lanOn) && (
           <TailscaleChecklist
             tailscale={tailscale}
             oneClickKind={flow.oneClickKind}
@@ -204,7 +215,7 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
       <SettingSection
         icon={<Smartphone className="h-4 w-4" />} title={td.title}
         action={(
-          <Button variant="secondary" size="sm" disabled={!flow.canPair || busy !== null || Boolean(status.devices_error)} onClick={() => setPairing(true)}>
+          <Button variant="secondary" size="sm" disabled={!canPair || busy !== null || Boolean(status.devices_error)} onClick={() => setPairing(true)}>
             <Plus className="h-3.5 w-3.5" />{td.add}
           </Button>
         )}
@@ -213,7 +224,7 @@ export function RemoteAccessPanel({ active, onToast }: { active: boolean; onToas
           <div className={CARD}>
             {status.devices.length === 0 && (
               <div className="space-y-3">
-                <p className="text-xs text-stone-500">{enabled ? td.empty : td.emptyOff}</p>
+                <p className="text-xs text-stone-500">{enabled || lanOn ? td.empty : td.emptyOff}</p>
                 <AndroidAppGuide releaseUrl={status.apk_release_url} />
               </div>
             )}

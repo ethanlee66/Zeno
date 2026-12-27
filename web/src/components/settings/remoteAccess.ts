@@ -1,4 +1,4 @@
-import type { RemoteCheckResponse, RemoteTailscaleResponse } from "../../types";
+import type { RemoteCheckResponse, RemoteLanConfig, RemoteLanStatus, RemoteTailscaleResponse } from "../../types";
 
 /** The host name out of what was typed or pasted (`https://pc.example.ts.net/` → `pc.example.ts.net`). */
 export const cleanHost = (raw: string): string => raw.trim().replace(/^https:\/\//i, "").replace(/\/$/, "");
@@ -39,3 +39,7 @@ export function deriveRemoteFlow(input: RemoteFlowInput): RemoteFlowState {
   const canRunCheck = enabled && input.listening && !dirty && !renamedTo && (!showTailscale || tailscaleReady);
   return { tailscaleReady, oneClickKind, canRunCheck, canPair: canRunCheck && Boolean(input.check?.ok) };
 }
+
+/** The LAN listener runs with the saved settings and has an address for the pairing code. */
+export const isLanReady = (config: RemoteLanConfig, status: RemoteLanStatus): boolean =>
+  config.enabled && status.listening && status.port === config.port && status.address !== null;

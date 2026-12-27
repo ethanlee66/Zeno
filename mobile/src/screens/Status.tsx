@@ -87,12 +87,23 @@ export function StatusScreen({ link, onBack }: { link: LinkState; onBack: () => 
                 <Txt size="small" tone={online ? "inkSoft" : "amber"}>
                   {t.connection[link.connection]}
                 </Txt>
+                {online && link.channel && (
+                  <Txt size="small" tone="inkSoft">
+                    {t.status.channel[link.channel]}
+                  </Txt>
+                )}
                 <Txt size="small" tone="inkMuted" style={styles.digits}>
                   {t.status.since(stamp(link.since))}
                 </Txt>
               </View>
+              {link.lanFingerprint && (
+                <Txt size="small" tone="inkMuted" style={styles.digits}>
+                  {t.status.fingerprint(link.lanFingerprint)}
+                </Txt>
+              )}
             </View>
           </View>
+          {link.pinMismatch && <Note tone="amber">{t.status.pinMismatch}</Note>}
           {!online && <Button label={t.status.reconnect} onPress={() => native.reconnect()} />}
         </View>
       </Card>

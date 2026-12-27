@@ -6,11 +6,13 @@ pub mod check;
 pub mod config;
 pub mod devices;
 pub mod events;
+pub mod lan;
 pub mod policy;
 pub mod tailscale;
+pub mod tls;
 
 use crate::{http::{Http, error_code, error_tr}, util::{self, Lock, Result, s}};
-use config::RemoteConfig;
+use config::{LanConfig, RemoteConfig};
 use policy::Scope;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::{Duration, Instant}};
@@ -20,12 +22,23 @@ const MAX_AUDIT_BYTES: u64 = 5 * 1024 * 1024;
 /// Audit lines per minute for requests of no known device, so a flood cannot push the real history out.
 const MAX_ANONYMOUS_AUDITS: u32 = 20;
 
+/// The two ways a phone gets in: over a private network that forwards to the loopback port, or directly in the same LAN.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Channel { Remote, Lan }
+
 /// What the listener supervisor of this process last reported.
 #[derive(Clone, Default)]
 pub struct Listener { pub port: Option<u16>, pub error: Option<String> }
-static LISTENERS: LazyLock<Mutex<HashMap<PathBuf, Listener>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-pub fn set_listener(root: &Path, state: Listener) { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).insert(root.into(), state); }
-fn listener(root: &Path) -> Listener { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned().unwrap_or_default() }
+impl Listener {
+    fn view(self) -> Value {
+        let mut out = json!({"listening": self.port.is_some(), "port": self.port});
+        if let Some(e) = self.error { out["error"] = json!(e); }
+        out
+    }
+}
+static LISTENERS: LazyLock<Mutex<HashMap<(PathBuf, Channel), Listener>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+pub fn set_listener(root: &Path, channel: Channel, state: Listener) { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).insert((root.into(), channel), state); }
+fn listener(root: &Path, channel: Channel) -> Listener { LISTENERS.lock().unwrap_or_else(|e| e.into_inner()).get(&(root.into(), channel)).cloned().unwrap_or_default() }
 
 /// Where to download the phone app: known to release builds, and to the desktop app's children through `ZENO_UPDATE_REPO`.
 fn apk_release_url() -> Option<String> {
@@ -41,9 +54,9 @@ pub fn on_disabled(root: &Path) {
     if events::path(root).exists() && let Err(e) = events::clear(root) { crate::events::log_error(root, &format!("remote events not cleared: {e}")); }
 }
 
-/// One line per remote write in `state/remote/audit.jsonl`: who, which endpoint, outcome. Never the query or body, and
+/// One line per remote write in `state/remote/audit.jsonl`: who, which endpoint, channel, outcome. Never the query or body, and
 /// a path outside the allowlist is not copied (a confused client may have put anything in it).
-pub fn audit(root: &Path, device_id: &str, method: &str, path: &str, status: u16) {
+pub fn audit(root: &Path, channel: Channel, device_id: &str, method: &str, path: &str, status: u16) {
     static STATE: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if device_id.is_empty() {
@@ -52,7 +65,14 @@ pub fn audit(root: &Path, device_id: &str, method: &str, path: &str, status: u16
         if n >= MAX_ANONYMOUS_AUDITS { return; }
     }
     let known = path == "/api/remote/pair" || policy::required_scope(method, path).is_some();
-    let row = json!({"ts": util::iso_now(), "device_id": device_id, "method": method, "path": if known { path } else { "(other)" }, "status": status});
+    let row = json!({
+        "ts": util::iso_now(),
+        "device_id": device_id,
+        "channel": match channel { Channel::Remote => "remote", Channel::Lan => "lan" },
+        "method": method,
+        "path": if known { path } else { "(other)" },
+        "status": status
+    });
     let file = root.join("state/remote/audit.jsonl");
     let res = (|| -> Result<()> {
         let dir = root.join("state/remote");
@@ -64,15 +84,27 @@ pub fn audit(root: &Path, device_id: &str, method: &str, path: &str, status: u16
     if let Err(e) = res { crate::events::log_error(root, &format!("remote audit line not written: {e}")); }
 }
 
+/// What the console shows about direct connections in the LAN.
+fn lan_view(root: &Path, cfg: &LanConfig) -> Value {
+    let candidates = lan::candidates();
+    let mut out = listener(root, Channel::Lan).view();
+    out["address"] = json!(lan::address(&cfg.host, &candidates));
+    out["candidates"] = json!(candidates);
+    match tls::Identity::load(root) {
+        Ok(id) => out["fingerprint"] = json!(id.map(|i| i.fingerprint())),
+        Err(e) => out["error"] = json!(e),
+    }
+    out
+}
+
 pub fn status_api(root: &Path) -> Result<Http> {
     let valid = config::load(root);
-    let live = listener(root);
+    let cfg = valid.clone().or_else(|_| config::read_raw(root)).unwrap_or_default();
     let mut out = json!({
-        "ok": true, "config": valid.clone().or_else(|_| config::read_raw(root)).unwrap_or_default(),
-        "listener": {"listening": live.port.is_some(), "port": live.port}, "devices": [],
+        "ok": true, "listener": listener(root, Channel::Remote).view(), "lan": lan_view(root, &cfg.lan), "config": cfg,
+        "devices": [],
         "pairing": devices::pending_offer(root).map(|(secs, scopes)| json!({"expires_in_seconds": secs, "scopes": scopes})),
     });
-    if let Some(e) = live.error { out["listener"]["error"] = json!(e); }
     if let Some(url) = apk_release_url() { out["apk_release_url"] = json!(url); }
     match valid {
         Ok(cfg) => if !cfg.allowed_hosts.is_empty() { out["base_url"] = json!(config::base_url(&cfg)); },
@@ -85,12 +117,18 @@ pub fn status_api(root: &Path) -> Result<Http> {
     Ok((200, out))
 }
 
-/// `POST /api/remote/config {enabled, port, allowed_hosts}`; the listener follows within seconds, without a restart.
+/// `POST /api/remote/config {enabled, port, allowed_hosts, lan?}`; the listeners follow within seconds, without a restart.
 pub fn save_config_api(root: &Path, body: &Value) -> Result<Http> {
     let hosts = body["allowed_hosts"].as_array().and_then(|a| a.iter().map(|h| h.as_str().map(str::to_string)).collect::<Option<Vec<_>>>());
     let (Some(enabled), Some(allowed_hosts), true) = (body["enabled"].as_bool(), hosts, body["port"].is_number()) else { return Ok(error_tr(root, 400, "remote_config_object", &[])) };
     let Some(port) = body["port"].as_u64().and_then(|p| u16::try_from(p).ok()) else { return Ok(error_tr(root, 400, "remote_port_invalid", &[("value", &s(&body["port"]))])) };
-    let cfg = match config::validate(root, RemoteConfig { enabled, port, allowed_hosts }) {
+    // Not sent: the LAN settings stay as they are.
+    let lan = match body.get("lan") {
+        None => config::read_raw(root).unwrap_or_default().lan,
+        Some(v) if v["port"].as_u64().is_some_and(|p| p > u16::MAX.into()) => return Ok(error_tr(root, 400, "remote_lan_port_invalid", &[("value", &s(&v["port"]))])),
+        Some(v) => match serde_json::from_value(v.clone()) { Ok(lan) if v.is_object() => lan, _ => return Ok(error_tr(root, 400, "remote_config_object", &[])) },
+    };
+    let cfg = match config::validate(root, RemoteConfig { enabled, port, allowed_hosts, lan }) {
         Ok(c) => c, Err(e) => return Ok(error_tr(root, 400, e.code, &[("value", &e.value)])),
     };
     {
@@ -98,9 +136,34 @@ pub fn save_config_api(root: &Path, body: &Value) -> Result<Http> {
         let path = config::path(root);
         if let Ok(bytes) = util::read(&path) && !bytes.is_empty() { let _ = util::backup(root, "remote", &bytes); }
         util::write_typed(&path, &cfg)?;
-        if !cfg.enabled { on_disabled(root); }
+        if !cfg.any_enabled() { on_disabled(root); }
     }
     status_api(root)
+}
+
+/// `POST /api/remote/lan/rotate-key {revoke_devices?}`: every phone has to scan a new code to use the LAN again.
+pub fn rotate_lan_key_api(root: &Path, body: &Value) -> Result<Http> {
+    let _lock = Lock::acquire(root, CONFIG_LOCK)?;
+    if let Err(e) = tls::Identity::rotate(root) {
+        crate::events::log_error(root, &e);
+        return Ok(error_tr(root, 500, "remote_lan_key_failed", &[]));
+    }
+    // An open pairing code holds the old key.
+    devices::cancel_offer(root);
+    if body["revoke_devices"] == true && let Err(e) = devices::revoke_all(root) {
+        crate::events::log_error(root, &format!("remote devices not revoked: {e}"));
+        return Ok(error_tr(root, 500, "remote_devices_unreadable", &[]));
+    }
+    status_api(root)
+}
+
+/// `u`: address behind the private network. `l`, `p`, `lh`: address, key and `.local` name in the LAN.
+fn pair_uri(remote: Option<&str>, lan: Option<(&str, &str)>, secret: &str) -> String {
+    const UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+    let name = lan.and_then(|_| lan::hostname());
+    let query: Vec<String> = [("u", remote), ("l", lan.map(|l| l.0)), ("p", lan.map(|l| l.1)), ("lh", name.as_deref())].into_iter()
+        .filter_map(|(k, v)| Some(format!("{k}={}", percent_encoding::utf8_percent_encode(v?, UNRESERVED)))).collect();
+    format!("zeno://pair?{}#{secret}", query.join("&"))
 }
 
 /// `POST /api/remote/pairing {scopes?}`: the only response that ever carries the pairing secret.
@@ -117,15 +180,24 @@ pub fn create_pairing_api(root: &Path, body: &Value) -> Result<Http> {
     };
     let _lock = Lock::acquire(root, CONFIG_LOCK)?;
     let cfg = match config::load(root) {
-        Ok(c) if c.enabled => c,
+        Ok(c) if c.any_enabled() => c,
         Ok(_) => return Ok(error_tr(root, 400, "remote_disabled", &[])),
         Err(e) => return Ok(error_code(400, "remote_disabled", e)),
     };
-    let base = config::base_url(&cfg);
+    let remote = cfg.enabled.then(|| config::base_url(&cfg));
+    let address = if cfg.lan.enabled { lan::address(&cfg.lan.host, &lan::candidates()).map(|ip| format!("https://{ip}:{}", cfg.lan.port)) } else { None };
+    if remote.is_none() && address.is_none() { return Ok(error_tr(root, 400, "remote_lan_no_address", &[])); }
+    let identity = match address.is_some().then(|| tls::Identity::load_or_create(root)).transpose() {
+        Ok(id) => id,
+        Err(e) => {
+            crate::events::log_error(root, &e);
+            return Ok(error_tr(root, 500, "remote_lan_key_failed", &[]));
+        }
+    };
     let secret = devices::offer(root, &scopes)?;
-    const UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
-    let uri = format!("zeno://pair?u={}#{secret}", percent_encoding::utf8_percent_encode(&base, UNRESERVED));
-    Ok((200, json!({"ok": true, "pair_uri": uri, "base_url": base, "expires_in_seconds": devices::OFFER_TTL.as_secs(), "scopes": scopes})))
+    let pin = identity.map(|i| i.pin());
+    let uri = pair_uri(remote.as_deref(), address.as_deref().zip(pin.as_deref()), &secret);
+    Ok((200, json!({"ok": true, "pair_uri": uri, "expires_in_seconds": devices::OFFER_TTL.as_secs(), "scopes": scopes})))
 }
 
 pub fn cancel_pairing_api(root: &Path) -> Result<Http> {
@@ -208,6 +280,43 @@ mod tests {
     }
 
     #[test]
+    fn the_pairing_code_names_each_way_that_is_on() {
+        let (u, l) = ("https://pc.example.ts.net", ("https://192.168.1.23:3724", "PIN"));
+        let (ue, le) = ("u=https%3A%2F%2Fpc.example.ts.net", "l=https%3A%2F%2F192.168.1.23%3A3724&p=PIN");
+        let name = lan::hostname().map(|h| format!("&lh={h}")).unwrap_or_default();
+        assert_eq!(pair_uri(Some(u), None, "s"), format!("zeno://pair?{ue}#s"));
+        assert_eq!(pair_uri(None, Some(l), "s"), format!("zeno://pair?{le}{name}#s"));
+        assert_eq!(pair_uri(Some(u), Some(l), "s"), format!("zeno://pair?{ue}&{le}{name}#s"));
+    }
+
+    #[test]
+    fn lan_settings_work_without_a_remote_address_and_the_key_can_be_replaced() {
+        let root = util::test_root();
+        let r = root.path();
+        let mut api = Api::new(r);
+        let body = |lan: Value| json!({"enabled": false, "port": 3723, "allowed_hosts": [], "lan": lan});
+        for (lan, code) in [
+            (json!([]), "remote_config_object"), (json!({"enabled": 1}), "remote_config_object"), (json!({"enabled": true, "port": 70000}), "remote_lan_port_invalid"),
+            (json!({"enabled": true, "port": 3723}), "remote_lan_port_conflict"), (json!({"enabled": true, "host": "8.8.8.8"}), "remote_lan_host_invalid"),
+        ] { assert_eq!(api.post("/api/remote/config", &body(lan.clone())).unwrap().1["code"], code, "{lan}"); }
+        let v = api.post("/api/remote/config", &body(json!({"enabled": true}))).unwrap().1;
+        assert_eq!((&v["config"]["lan"], &v["lan"]["listening"], &v["lan"]["fingerprint"]), (&json!({"enabled": true, "port": 3724, "host": ""}), &json!(false), &Value::Null));
+        // Settings sent without the LAN part leave it alone.
+        let v = api.post("/api/remote/config", &json!({"enabled": false, "port": 3723, "allowed_hosts": []})).unwrap().1;
+        assert_eq!(v["config"]["lan"]["enabled"], true);
+
+        let (_, token) = paired(r, &[]);
+        devices::offer(r, &[]).unwrap();
+        let first = api.post("/api/remote/lan/rotate-key", &json!({})).unwrap().1["lan"]["fingerprint"].clone();
+        assert!(first.is_string() && devices::pending_offer(r).is_none() && devices::authenticate(r, &token).is_some());
+        let second = api.post("/api/remote/lan/rotate-key", &json!({"revoke_devices": true})).unwrap().1["lan"]["fingerprint"].clone();
+        assert!(second.is_string() && second != first && devices::authenticate(r, &token).is_none());
+        // An address this computer does not have is not put into a code.
+        api.post("/api/remote/config", &body(json!({"enabled": true, "host": "10.255.255.254"}))).unwrap();
+        assert_eq!(api.post("/api/remote/pairing", &json!({})).unwrap().1["code"], "remote_lan_no_address");
+    }
+
+    #[test]
     fn devices_are_listed_without_hashes_and_revoked() {
         let root = enabled_root();
         let r = root.path();
@@ -225,12 +334,12 @@ mod tests {
     fn the_audit_file_rotates_and_hides_unknown_paths() {
         let root = util::test_root();
         let (r, file) = (root.path(), root.path().join("state/remote/audit.jsonl"));
-        audit(r, "dev_1", "POST", "/api/todos/add", 200);
-        audit(r, "dev_1", "POST", "/zrt_oops", 404);
+        audit(r, Channel::Remote, "dev_1", "POST", "/api/todos/add", 200);
+        audit(r, Channel::Remote, "dev_1", "POST", "/zrt_oops", 404);
         let rows = util::jsonl(&file);
         assert_eq!((rows.len(), &rows[0]["path"], &rows[1]["path"], &rows[0]["status"]), (2, &json!("/api/todos/add"), &json!("(other)"), &json!(200)));
         std::fs::File::options().write(true).open(&file).unwrap().set_len(MAX_AUDIT_BYTES + 1).unwrap();
-        audit(r, "dev_1", "POST", "/api/todos/add", 200);
+        audit(r, Channel::Remote, "dev_1", "POST", "/api/todos/add", 200);
         assert_eq!((util::jsonl(&file).len(), std::fs::metadata(r.join("state/remote/audit.jsonl.1")).unwrap().len()), (1, MAX_AUDIT_BYTES + 1));
     }
 
