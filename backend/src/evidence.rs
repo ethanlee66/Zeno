@@ -334,10 +334,10 @@ pub fn decisions_for_domain(root: &Path, domain: &str) -> Vec<Evidence> {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct MessageHints { pub chat: String, pub sender: String, pub group: bool, pub at_me: bool }
 
-fn hints(row: &Value) -> MessageHints {
+fn hints(row: &Value, at_me: bool) -> MessageHints {
     MessageHints {
         chat: util::s(&row["chat_name"]), sender: util::s(&row["sender"]), group: row["chat_type"] == "group",
-        at_me: row["at_me"] == true || row["source_tag"] == "at_me",
+        at_me,
     }
 }
 
@@ -347,10 +347,11 @@ fn hints(row: &Value) -> MessageHints {
 pub fn messages_for_domain_since(root: &Path, domain: &str, since: NaiveDate) -> Vec<(Evidence, MessageHints)> {
     let Some(reg) = registry(root) else { return vec![] };
     let Some(d) = reg.domains.iter().find(|d| d.id == domain) else { return vec![] };
+    let signals = crate::signals::Signals::load(root);
     let mut out: Vec<(Evidence, MessageHints)> = wechat_rows(root, Some(since)).into_iter()
-        .filter_map(|(_, row)| wechat_evidence(&reg, &row).filter(|e| e.domain == domain).map(|e| (e, hints(&row)))).collect();
-    out.extend(feishu_rows(root, &d.inbox, Some(since)).iter().map(|row| (feishu_evidence(domain, row), hints(row))));
-    out.extend(message_rows(root, &d.inbox, since).map(|row| (rows_evidence(domain, &row), hints(&row))));
+        .filter_map(|(_, row)| wechat_evidence(&reg, &row).filter(|e| e.domain == domain).map(|e| (e, hints(&row, signals.is_at_me(&row, "wechat"))))).collect();
+    out.extend(feishu_rows(root, &d.inbox, Some(since)).iter().map(|row| (feishu_evidence(domain, row), hints(row, signals.is_at_me(row, "feishu")))));
+    out.extend(message_rows(root, &d.inbox, since).map(|row| (rows_evidence(domain, &row), hints(&row, row["at_me"] == true || row["source_tag"] == chat_rows::TAG_AT_ME))));
     out
 }
 

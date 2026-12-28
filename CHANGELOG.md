@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **Messages that @ somebody else no longer become your to-dos**: background triage now knows your names (`triage_prescreen.self_aliases`) and marks messages that mention you unmistakably, so a group message such as "@colleague any news?" is left to that colleague, also when it is a customer's bug report. A name that only starts with yours, or your name in a quoted message, no longer counts as mentioning you, while a mention of you in a Feishu group Zeno follows now does.
+
 ## [0.10.1] - 2026-12-28
 
 ### Changed

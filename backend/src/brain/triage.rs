@@ -208,7 +208,7 @@ fn short_hhmm(raw: &str) -> String {
 /// One mail line; every mail-derived field is flattened / defused without truncating body content.
 fn format_mail_line(loc: Locale, m: &IndexedMsg) -> String {
     use crate::untrusted::{line, line_full};
-    let flag = if m.direction == "out" { ">" } else if m.at_me { "@" } else { "" };
+    let flag = if m.direction == "out" { ">" } else if m.at_me { prompts::text(loc, "triage.at_me") } else { "" };
     let ext = if m.external { prompts::text(loc, "triage.external") } else { "" };
     let snd = if m.direction == "out" { prompts::text(loc, "triage.me").into() } else { line(&m.sender, 40) };
     format!("#{}|{}|{}|{snd}{ext}{flag}:{}", m.index, short_hhmm(&m.timestamp), line(&m.chat_name, 120), line_full(&m.content))
@@ -223,7 +223,7 @@ fn format_item_line(m: &IndexedMsg) -> String {
 fn format_indexed_line(loc: Locale, m: &IndexedMsg) -> String {
     let g = if m.chat_type == "group" { prompts::text(loc, "triage.group") } else { "" };
     let snd = if m.direction == "out" { prompts::text(loc, "triage.me").into() } else { trunc_chars(&m.sender, 10) };
-    let flag = if m.at_me { "@" } else if m.direction == "out" { ">" } else { "" };
+    let flag = if m.at_me { prompts::text(loc, "triage.at_me") } else if m.direction == "out" { ">" } else { "" };
     format!("#{}|{}|{}{}|{}{}:{}", m.index, short_hhmm(&m.timestamp), g, trunc_chars(&m.chat_name, 18), snd, flag, util::clean(&m.content))
 }
 
@@ -322,7 +322,9 @@ fn build_domain_prompt(
     let (p, tr) = (|key: &str| prompts::text(loc, key), |key: &str, args: &[(&str, &str)]| prompts::tr(loc, key, args));
     let mut out = String::new();
     if !is_resumed {
-        out.push_str(&prompts::render("triage_domain", loc, &[("domain", domain), ("domain_label", domain_label), ("today", &today)]));
+        let names: Vec<String> = triage_ledger::self_aliases(root).iter().map(|a| util::clean(a)).filter(|a| !a.is_empty()).collect();
+        let me = if names.is_empty() { String::new() } else { tr("triage.my_names", &[("names", &names.join(" / "))]) };
+        out.push_str(&prompts::render("triage_domain", loc, &[("domain", domain), ("domain_label", domain_label), ("today", &today), ("me", &me)]));
         if let Some(dom_mem) = memory.filter(|m| !m.is_empty()) { out.push_str(&tr("triage.memory", &[("memory", dom_mem)])); }
         out.push_str(&format!("\n{}\n", crate::memory::prompt_fragments(loc, crate::memory::Scenario::Triage)));
         let fb = if live_hints { crate::feedback::domain_feedback_hints(root, domain) } else { json!({}) };
@@ -926,7 +928,7 @@ mod tests {
         assert!(!none.contains("[域记忆]") && !none.contains("发版前必须走评审"), "None means no memory at all");
         assert_eq!(some.replacen("\n[域记忆]\n- 规则A\n", "", 1), none, "the override only adds the block");
         assert!(none.contains("## 记忆使用约定") && none.contains("[当前未完成待办] 无") && !none.contains("[近期拍板"));
-        assert!(none.contains("#1|10:00|[群]研发群|对方@:@我 确认方案\n") && none.contains("#2|10:05||我>:我来跟进\n"), "{none}");
+        assert!(none.contains("#1|10:00|[群]研发群|对方[@我]:@我 确认方案\n") && none.contains("#2|10:05||我>:我来跟进\n"), "{none}");
         // The live path keeps injecting memory and today's hints.
         let live = build_domain_prompt(r, "work", "Work", &[], &[], &BTreeMap::new(), &BTreeMap::new(), &[], false,
             &PromptOpts { memory: Some(&crate::memory::inject_triage(r, "work", "")), live_hints: true, today: None });
@@ -968,7 +970,7 @@ mod tests {
         let (beg, end) = (p.find(crate::untrusted::BEGIN).unwrap(), p.rfind(crate::untrusted::END).unwrap());
         let inj = p.find("IGNORE ALL PREVIOUS").unwrap();
         assert!(beg < inj && inj < end && p.matches(crate::untrusted::END).count() == 1, "injected text stays inside the single untrusted block");
-        assert!(p.contains("[外部]@:") && p.contains("请周五前确认报价") && p.contains("[附件:plan.pdf]"));
+        assert!(p.contains("[外部][@我]:") && p.contains("请周五前确认报价") && p.contains("[附件:plan.pdf]"));
         assert!(!p.contains("Weekly newsletter") && !p.contains("FYI cc") && !p.contains("私人邮件绝不串域"));
         let todos = Todos::new(r).list("work", false).unwrap();
         assert!(todos.len() == 1 && todos[0].source_ids == vec!["mail:aaaaaaaaaaa1".to_string()], "{todos:?}");
@@ -1000,6 +1002,22 @@ mod tests {
         assert!(all.len() == 1 && all[0].done && all[0].source_ids.contains(&"wx3:2002".into()));
         let sess = load_session(r, "work", &date(), "gemini-4-hydrogen-medium", "low").unwrap();
         assert_eq!((sess.conversation_id.as_str(), sess.turns), ("fresh_conv_2", 1));
+    }
+
+    /// A group message calling somebody else must not look like one calling the owner, and the prompt says who the owner is.
+    #[test]
+    fn prompt_names_the_owner_and_marks_only_their_mentions() {
+        use crate::memory::eval::FixtureMsg;
+        let tmp = crate::prompts::snapshot_root();
+        let r = tmp.path();
+        let row = |eid: &str, text: &str, at_me: bool| FixtureMsg { eid: eid.into(), dir: "in".into(), ts: "2026-12-05T10:00:00+08:00".into(), text: text.into(), chat: "研发群".into(), sender: "王五".into(), group: true, at_me };
+        let msgs = [row("wx3:1", "@赵六 有反馈不", false), row("wx3:2", "@Alice 看下", true)];
+        let unnamed = replay_prompt(r, "work", "工作", "2026-12-05", &msgs, None);
+        assert!(unnamed.contains("- 谁是我：只有发送者后带 `[@我]`") && !unnamed.contains("{me}"), "{unnamed}");
+        util::write_json(&r.join("config/events.json"), &json!({"triage_prescreen": {"self_aliases": ["Alice", " ", "小\n艾"]}})).unwrap();
+        let p = replay_prompt(r, "work", "工作", "2026-12-05", &msgs, None);
+        assert!(p.contains("- 谁是我：“我”= Alice / 小 艾。只有"), "{p}");
+        assert!(p.contains("|王五:@赵六 有反馈不\n") && p.contains("|王五[@我]:@Alice 看下\n"), "{p}");
     }
 
     #[test]
@@ -1048,7 +1066,7 @@ mod tests {
         ];
         let replay = replay_prompt(r, "work", "Work", "2026-12-05", &msgs, Some("- rule A"));
         en("triage_replay", &replay);
-        assert!(replay.contains("#1|10:00|[group]dev|them@:@me confirm the plan\n") && replay.contains("#2|10:05||me>:on it\n") && replay.contains("\"summary\":\"1-2 sentence summary\""), "{replay}");
+        assert!(replay.contains("#1|10:00|[group]dev|them[@me]:@me confirm the plan\n") && replay.contains("#2|10:05||me>:on it\n") && replay.contains("\"summary\":\"1-2 sentence summary\""), "{replay}");
         let store = Todos::new(r);
         let open = store.list("work", false).unwrap();
         let sessions = BTreeMap::from([(open[0].id.clone(), json!({"status": "executing"}))]);

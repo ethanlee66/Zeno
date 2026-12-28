@@ -1,5 +1,5 @@
 //! Objective structural signals only; semantic triage remains the AI's responsibility.
-use crate::{chat_rows::{self, TAG_P2P}, util::{read_json, s}};
+use crate::{chat_rows::{self, TAG_P2P}, util::{read_json, s}, wechat_policy::text_mentions};
 use serde_json::Value;
 use std::path::Path;
 
@@ -72,17 +72,13 @@ impl Signals {
 
     pub fn is_at_me(&self, msg: &Value, channel: &str) -> bool {
         if channel == "mail" { return msg["is_direct"] == true; }
-        if channel == "feishu" { return s(&msg["source_tag"]) == "at_me"; }
+        // Only the at-me search tags its rows; those of watched and followed chats are judged by their text.
+        if channel == "feishu" { return s(&msg["source_tag"]) == "at_me" || (!self.is_self(msg) && text_mentions(&s(&msg["content"]), &self.aliases).0); }
         if channel == "wecom" { return s(&msg["source_tag"]) == "at_me" || msg["at_me"] == true; }
-        if msg["at_me"] == true { return true; }
-        if chat_rows::of_kind(channel).is_some() { return false; }
         // Judged at intake without the quoted message, which the stored text includes.
-        if msg["source"] == "plugin" { return false; }
-        let content = s(&msg["content"]).trim().to_lowercase();
-        self.aliases.iter().any(|a| {
-            let a = a.trim().to_lowercase();
-            !a.is_empty() && (content.contains(&format!("@{a}")) || content.contains(&format!("＠{a}")))
-        })
+        if let Some(at_me) = msg["at_me"].as_bool() { return at_me; }
+        if chat_rows::of_kind(channel).is_some() { return false; }
+        text_mentions(&s(&msg["content"]), &self.aliases).0
     }
 
     pub fn actionable(&self, msg: &Value, channel: &str) -> bool {
@@ -178,6 +174,23 @@ mod tests {
             assert!(!cfg.is_noise_for_chat(&row("at_me", json!({"content": ":eyes:", "at_me": true})), ch, false));
         }
         assert!(!cfg.is_noise_for_chat(&json!({"content": ":tada:"}), "wechat", true), "other channels keep their rules");
+    }
+
+    #[test]
+    fn mentions_of_other_people_are_not_mentions_of_the_owner() {
+        let cfg = Signals { aliases: vec!["alice".into()], allow_filehelper: false };
+        for (msg, channel, exp) in [
+            // The verdict taken at intake wins over names the text holds, such as a quoted message.
+            (json!({"content": "@Bob any news?\n> 引用 Carol: @Alice look", "at_me": false}), "wechat", false),
+            (json!({"content": "please look", "at_me": true}), "wechat", true),
+            // Without a verdict only the whole name counts.
+            (json!({"content": "@Alice\u{2005}look"}), "wechat", true), (json!({"content": "@AliceWong look"}), "wechat", false),
+            (json!({"content": "@Bob look"}), "wechat", false),
+            // Followed and watched Feishu chats carry no at-me tag.
+            (json!({"content": "PR is up, @Alice please review", "source_tag": "todo_followup:oc_1", "sender": "Bob"}), "feishu", true),
+            (json!({"content": "@Bob please review", "source_tag": "todo_followup:oc_1", "sender": "Carol"}), "feishu", false),
+            (json!({"content": "@Alice note to self", "source_tag": "watch:oc_1", "direction": "out"}), "feishu", false),
+        ] { assert_eq!(cfg.is_at_me(&msg, channel), exp, "{channel} {msg}"); }
     }
 
     #[test]
