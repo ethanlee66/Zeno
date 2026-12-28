@@ -192,14 +192,14 @@ fn sibling_sources_stay_in_the_same_chat_domain_and_window() {
         wx("wx3:too-old", "chat_a", "work", 30, "[文件] 很早.pdf"),
     ]).unwrap();
     let sids = vec!["wx3:src".to_string()];
-    let got = sibling_sources(r, "work", &sids, "看下两个需求文档");
+    let got = sibling_sources(r, "work", &sids, "看下两个需求文档", &[]);
     assert_eq!(got, ["wx3:f2", "wx3:f3"], "same chat + domain + window, one copy per name (nearest)");
-    assert!(sibling_sources(r, "side", &sids, "需求文档").is_empty(), "the source belongs to another domain");
-    assert!(sibling_sources(r, "work", &sids, "需要做一个采集的工具").is_empty());
+    assert!(sibling_sources(r, "side", &sids, "需求文档", &[]).is_empty(), "the source belongs to another domain");
+    assert!(sibling_sources(r, "work", &sids, "需要做一个采集的工具", &[]).is_empty());
     // Already stored copy wins; source ids of the todo itself are never siblings.
     store_bytes(r, "work", "wx3:f1", KIND_WECHAT, "小词文档格式.xls", b"xls", Match::exact()).unwrap();
-    assert_eq!(sibling_sources(r, "work", &sids, "小词文档格式"), ["wx3:f1"]);
-    assert_eq!(sibling_sources(r, "work", &["wx3:src".into(), "wx3:f1".into()], "小词文档格式"), ["wx3:f2"]);
+    assert_eq!(sibling_sources(r, "work", &sids, "小词文档格式", &[]), ["wx3:f1"]);
+    assert_eq!(sibling_sources(r, "work", &["wx3:src".into(), "wx3:f1".into()], "小词文档格式", &[]), ["wx3:f2"]);
     // Feishu: same chat_id of the source domain's inbox only.
     let ct = |h: i64| (now - Duration::hours(h)).format("%Y-%m-%d %H:%M:%S").to_string();
     feishu_rows(r, "inbox/work", &[
@@ -209,7 +209,7 @@ fn sibling_sources_stay_in_the_same_chat_domain_and_window() {
         json!({"id": "om_far", "chat_id": "oc_2", "create_time": ct(3), "content": "<file key=\"k3\" name=\"别的.xlsx\"/>"}),
     ]);
     feishu_rows(r, "inbox/side", &[json!({"id": "om_side", "chat_id": "oc_1", "create_time": ct(3), "content": "<file key=\"k4\" name=\"私.xlsx\"/>"})]);
-    assert_eq!(sibling_sources(r, "work", &["om_src".into()], "附件是报价"), ["om_file"]);
+    assert_eq!(sibling_sources(r, "work", &["om_src".into()], "附件是报价", &[]), ["om_file"]);
 }
 
 #[test]
@@ -276,10 +276,11 @@ fn feishu_markdown_inline_images_sibling_screenshots_and_todo_uploads_work() {
     ]).unwrap();
     let sids = vec!["wx3:burst_src".to_string()];
     // Without image keyword: only same-speaker burst screenshot within 10 min is collected.
-    assert_eq!(sibling_sources(r, "work", &sids, "线上登录报错了，帮看下"), ["wx3:burst_shot"]);
+    assert_eq!(sibling_sources(r, "work", &sids, "线上登录报错了，帮看下", &[]), ["wx3:burst_shot"]);
+    assert!(sibling_sources(r, "work", &sids, "线上登录报错了，帮看下", &["wx3:burst_shot"]).is_empty(), "already there");
     // With image keyword ("报错截图"): screenshots within 24 h in the same chat are also collected (nearest first).
     assert_eq!(
-        sibling_sources(r, "work", &sids, "请结合报错截图排查"),
+        sibling_sources(r, "work", &sids, "请结合报错截图排查", &[]),
         ["wx3:other_speaker_shot", "wx3:burst_shot", "wx3:old_shot"],
     );
 

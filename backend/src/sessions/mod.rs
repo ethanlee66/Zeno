@@ -159,7 +159,7 @@ pub fn send_api(root: &Path, body: &Value) -> Result<Http> {
     }
 }
 
-/// Sends an action of the to-do's card. The client only names it. One about code works in its repository, also when the
+/// Sends an action of the to-do's card. The client only names it, and may add the files in its message box. One about code works in its repository, also when the
 /// to-do's session was somewhere else.
 fn send_card_action(root: &Path, scope: &Scope, id: &str, body: &Value) -> Result<Http> {
     let Scope::Todo { domain, todo_id } = scope else { return Ok(crate::http::error(400, "card_action 需要 todo_id")) };
@@ -168,7 +168,7 @@ fn send_card_action(root: &Path, scope: &Scope, id: &str, body: &Value) -> Resul
         Err(http) => return Ok(http),
     };
     let mut body = body.clone();
-    if let Some(o) = body.as_object_mut() { for k in ["interrupt", "steer", "suggestion", "inputs", "extra_inputs"] { o.remove(k); } }
+    if let Some(o) = body.as_object_mut() { for k in ["interrupt", "steer", "suggestion"] { o.remove(k); } }
     let repo = action.repo.and_then(|name| projects::list_for_domain(root, domain).ok()?.into_iter().find(|r| r.exists && r.name == name));
     if let (Some(repo), Some(o)) = (repo, body.as_object_mut()) {
         o.remove("workspace_kind");
@@ -679,6 +679,73 @@ JSON
         assert_eq!(click("a4"), moved, "back where the work of this repository is");
         let again = crate::runners::worktree_mgr::create_worktree(r, &code, None, Some(&format!("zeno/todo-{tid}")), "x").unwrap();
         assert!(again.1.starts_with(&format!("zeno/todo-{tid}-")), "{}", again.1);
+    }
+
+    /// A click brings the files in the message box and the pictures that came since, never one the owner took out.
+    #[test]
+    fn a_card_action_brings_the_pictures_its_session_does_not_have() {
+        use crate::attachments::{self as att, KIND_FEISHU, Match};
+        let tmp = setup_domains();
+        let r = tmp.path();
+        let code = r.join("code/svc");
+        fs::create_dir_all(&code).unwrap();
+        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] { crate::verify::git_snap::tests::g(&code, args); }
+        write_repos(r, json!([{"workspace": "work", "name": "svc", "path": code}]));
+        let log = r.join("turns.log");
+        let fake = write_exec_script(r, "fake-agy.sh", &format!("#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo 'gemini-4-neon'; exit 0; fi\ncat > '{}'\ncat <<'JSON'\n{{\"event\":\"init\",\"init\":{{\"conversation_id\":\"conv-1\"}}}}\n{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"好了。\"}}}}\nJSON\n", log.display()));
+        util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "agy", "runners": {"agy": {"binary": fake}}}})).unwrap();
+        let day = crate::events::date();
+        let arrive = |id: &str, at: &str, files: &[&str]| {
+            let row = json!({"id": id, "chat_id": "oc_team1", "chat_name": "群一", "chat_type": "group", "sender": "甲", "create_time": format!("{day} {at}"), "content": "看下这个"});
+            util::append_jsonl(&r.join("inbox/work/feishu").join(format!("{day}.jsonl")), &[row]).unwrap();
+            files.iter().map(|f| att::store_bytes(r, "work", id, KIND_FEISHU, f, f.as_bytes(), Match::exact()).unwrap()).collect::<Vec<_>>()
+        };
+        let as_input = |m: &att::Meta| json!({"kind": "source_attachment", "source_id": m.source_id, "attachment_id": m.sha256});
+        let first = arrive("om_first00001", "09:00:00", &["one.png", "private.png"]);
+        let tid = s(&Todos::new(r).add("work", "triage", "P1", "取单接口去重 `om_first00001`", &json!({})).unwrap()["todo"]["id"]);
+        let note = |id: &str| {
+            let (path, line) = (r.join("todos/work.md"), "取单接口去重 `om_first00001`");
+            let text = fs::read_to_string(&path).unwrap();
+            let end = text.find(line).map(|at| at + text[at..].find('\n').unwrap_or(text.len() - at)).unwrap();
+            fs::write(&path, format!("{}\n  - 进展：又发来一张 `{id}`{}", &text[..end], &text[end..])).unwrap();
+        };
+        todo_card::update(r, "work", |doc| {
+            let actions = (0..5).map(|i| todo_card::Action { id: format!("a{i}"), prompt: format!("第 {i} 步"), repo: (i == 4).then(|| "svc".into()), ..Default::default() }).collect();
+            doc.cards.insert(tid.clone(), todo_card::Entry { card: Some(todo_card::Card { todo_id: tid.clone(), actions, ..Default::default() }), ..Default::default() });
+        }).unwrap();
+        let send = |id: &str, inputs: &[Value]| {
+            let mut body = json!({"domain": "work", "todo_id": tid, "runner_id": "agy", "card_action": id});
+            if !inputs.is_empty() { body["inputs"] = json!(inputs); }
+            send_api(r, &body).unwrap().1
+        };
+        let files = |p: &Value| p["payload"]["inputs"].as_array().unwrap().iter().map(|i| s(&i["name"])).collect::<Vec<_>>();
+        let run = |out: &Value| {
+            crate::runners::run_worker(r, &s(&out["proposal"]["receipt"]["session_id"])).unwrap();
+            fs::read_to_string(&log).unwrap()
+        };
+
+        // The owner took one picture out in the message box.
+        let out = send("a0", &[as_input(&first[0])]);
+        assert_eq!(files(&out["proposal"]), ["one.png"], "{out}");
+        run(&out);
+        arrive("om_second0001", "11:00:00", &["two.png"]);
+        note("om_second0001");
+        let pasted = att::store_upload(r, "work", &tid, "pasted.png", b"pasted").unwrap();
+        let out = send("a1", &[as_input(&pasted)]);
+        assert_eq!((s(&out["mode"]).as_str(), files(&out["proposal"])), ("followup", vec!["one.png".into(), "pasted.png".into(), "two.png".into()]), "{out}");
+        // This one waits for the running turn and is given what has come until it starts.
+        assert_eq!(send("a2", &[])["mode"], "queued");
+        arrive("om_third00001", "12:00:00", &["three.png"]);
+        note("om_third00001");
+        let sent = run(&out);
+        assert!(sent.contains("pasted.png") && sent.contains("two.png") && !sent.contains("one.png"), "{sent}");
+        let sent = run(&out);
+        assert!(sent.contains("第 2 步") && sent.contains("three.png") && !sent.contains("two.png"), "{sent}");
+        assert!(!{ send("a3", &[]); run(&out) }.contains(".png"), "nothing new");
+        // Another place gets all of them.
+        let moved = send("a4", &[]);
+        assert_eq!((s(&moved["mode"]).as_str(), files(&moved["proposal"])), ("started", ["one.png", "pasted.png", "two.png", "three.png"].map(String::from).to_vec()), "{moved}");
+        assert_eq!(moved["proposal"]["payload"]["removed_inputs"][0]["name"], "private.png");
     }
 
     /// A click on a card's action sends the stored instruction once, as Zeno's words: no release permission and no habit evidence.

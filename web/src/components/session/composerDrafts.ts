@@ -100,4 +100,13 @@ export function clearComposerDraft(key: string, sent = ""): void {
   if (!added) drafts.delete(key);
 }
 
+/** After an action of the card was sent with the attachments `sent`: the text and what was added meanwhile stay. */
+export function dropSentAttachments(key: string, sent: ReadonlySet<string>): void {
+  updateDraftAttachments(key, (list) => {
+    for (const item of list) if (sent.has(item.key)) revokePreview(item.previewUrl);
+    return list.filter((item) => !sent.has(item.key));
+  });
+  updateComposerDraft(key, () => ({ picks: {}, touched: false, removed: new Set() }));
+}
+
 export const useComposerDraft = (key: string): ComposerDraft => useSyncExternalStore(subscribe, () => getComposerDraft(key));

@@ -395,7 +395,8 @@ pub fn collect_todo_attachments(
     let mut combined_existing = existing.to_vec();
     let (mut auto, mut notes) = source_attachment_inputs(source_ids, &combined_existing, &reference);
     combined_existing.extend(auto.iter().cloned());
-    let siblings = crate::attachments::sibling_sources(root, domain, source_ids, match_text);
+    let known: Vec<&str> = existing.iter().map(|i| i.source_id.as_str()).filter(|s| !s.is_empty()).collect();
+    let siblings = crate::attachments::sibling_sources(root, domain, source_ids, match_text, &known);
     let (more, more_notes) = source_attachment_inputs(&siblings, &combined_existing, &reference);
     auto.extend(more);
     notes.extend(more_notes);

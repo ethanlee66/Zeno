@@ -26,3 +26,12 @@ test("what is dictated while a message is being sent stays in the box", () => {
   drafts.clearComposerDraft("work:3", "sent");
   assert.equal(drafts.getComposerDraft("work:3").text, "");
 });
+
+test("an action of the card takes the attachments and leaves the text", () => {
+  const key = "work:4";
+  const file = (name) => ({ key: name, name, size: 1, isImage: true, status: "ready", auto: false });
+  drafts.updateComposerDraft(key, () => ({ text: "for later", attachments: [file("a"), file("meanwhile")], touched: true, removed: new Set(["x"]) }));
+  drafts.dropSentAttachments(key, new Set(["a"]));
+  const { text, attachments, touched, removed } = drafts.getComposerDraft(key);
+  assert.deepEqual([text, attachments.map((a) => a.key), touched, removed.size], ["for later", ["meanwhile"], false, 0]);
+});

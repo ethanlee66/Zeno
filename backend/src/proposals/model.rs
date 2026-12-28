@@ -41,6 +41,9 @@ pub struct SessionProposalPayload {
     /// (`attachment_picks`) and ones that could not be collected (with a reason). Display only, never copied.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub source_attachments: Vec<AttachmentNote>,
+    /// Source attachments the owner took out before the start: later turns do not bring them back. Not hashed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed_inputs: Vec<InputRef>,
     /// Where `provider` / `model` came from (design §16): `explicit` | `type_default` | `global_default` |
     /// `runner_default`. Empty on cards drafted before default models (see [`Self::model_source`]); not hashed.
     #[serde(skip_serializing_if = "String::is_empty")]

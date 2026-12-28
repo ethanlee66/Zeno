@@ -148,7 +148,7 @@ fn attachments_stay_silent_and_the_domain_map_names_the_files() {
     let tmp = root();
     let r = tmp.path();
     assert_eq!(attachments::kind_of(P2P), None);
-    assert!(attachments::sibling_sources(r, "work", &[P2P.into()], "see the screenshot").is_empty());
+    assert!(attachments::sibling_sources(r, "work", &[P2P.into()], "see the screenshot", &[]).is_empty());
     let listed = attachments::list(r, "work", P2P);
     assert!(listed.items.is_empty() && listed.unavailable.is_empty());
     let (inputs, notes) = task_session::source_attachment_inputs(&[P2P.into()], &[], |_| panic!("nothing to collect"));

@@ -793,8 +793,8 @@ fn same_row_speaker(a: &Value, b: &Value) -> bool {
 /// - Image / screenshot messages of the same chat and domain: picked when sent in a tight ±10 min burst by the same
 ///   speaker as the source message, or within ±24 h when `text` mentions screenshots / images ([`has_image_word`]).
 ///
-/// Source ids already in `source_ids` are never returned.
-pub fn sibling_sources(root: &Path, domain: &str, source_ids: &[String], text: &str) -> Vec<String> {
+/// Source ids already in `source_ids` or `known` (their files are there, so they take no place) are never returned.
+pub fn sibling_sources(root: &Path, domain: &str, source_ids: &[String], text: &str, known: &[&str]) -> Vec<String> {
     let mut cands: Vec<SiblingFile> = vec![];
     let mut img_cands: Vec<(u64, bool, String)> = vec![];
     let mut stored_cache: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
@@ -802,7 +802,7 @@ pub fn sibling_sources(root: &Path, domain: &str, source_ids: &[String], text: &
         *stored_cache.entry(rid.to_string()).or_insert_with(|| !list(root, domain, rid).items.is_empty())
     };
     let wants_images = has_image_word(text);
-    let own: HashSet<&str> = source_ids.iter().map(|s| s.trim()).collect();
+    let own: HashSet<&str> = source_ids.iter().map(|s| s.trim()).chain(known.iter().copied()).collect();
     for sid in source_ids.iter().map(|s| s.trim()).filter(|s| matches!(kind_of(s), Some(KIND_WECHAT | KIND_FEISHU))) {
         let Some(n) = evidence::chat_neighbours(root, sid, SIBLING_WINDOW_SECS) else { continue };
         if n.domain != domain { continue; }

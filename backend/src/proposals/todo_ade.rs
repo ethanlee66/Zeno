@@ -2,7 +2,7 @@
 //! chat by default, a git worktree when the owner picked a repository), carrying the earlier dialogue and attachments when
 //! the runner, model or workspace changes. `crate::sessions` serializes the calls and queues messages behind a running turn.
 use super::{
-    ActionProposal, KIND_TASK_SESSION, Speaker, compute_content_hash, create::kind_of, discard_proposal, draft,
+    ActionProposal, KIND_TASK_SESSION, SessionProposalPayload, Speaker, compute_content_hash, create::kind_of, discard_proposal, draft,
     followup::format_display_with_uploads, followup_session_as,
     message_model::{body_model_source, model_changed, picked_source, session_model}, parse_model_options_value,
     proposal_lock, read_domain_proposals, read_proposal, read_session_summary,
@@ -96,6 +96,15 @@ fn previous_session(root: &Path, domain: &str, todo_id: &str, pid: &str) -> Opti
         .filter(|p| p.id != pid && p.kind == KIND_TASK_SESSION && p.todo_id.as_deref() == Some(todo_id) && p.status == "executed" && p.replaced_by.is_none()).collect();
     earlier.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     earlier.into_iter().next()
+}
+
+/// Files of the to-do's messages that `session` does not have yet: they came later, or could not be fetched before.
+fn later_source_inputs(root: &Path, domain: &str, todo_id: &str, session: &SessionProposalPayload) -> Result<Vec<InputRef>> {
+    let Some(todo) = Todos::new(root).get(domain, todo_id)? else { return Ok(vec![]) };
+    let known: Vec<InputRef> = session.inputs.iter().chain(&session.removed_inputs).cloned().collect();
+    let text = format!("{}\n{}", todo.text, todo.details.join("\n"));
+    let reference = |sid: &str| crate::attachments::reference(root, sid, domain);
+    Ok(task_session::collect_todo_attachments(root, domain, &todo.source_ids, &text, &known, reference).0)
 }
 
 /// Session `new` took the place of `old`'s turns from `turn` on.
@@ -209,6 +218,7 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
     let mut prev_ws_kind: Option<String> = None;
     let mut prev_summary_note: Option<String> = None;
     let mut prev_exact_inputs: Option<Vec<InputRef>> = None;
+    let mut prev_removed_inputs: Vec<InputRef> = vec![];
 
     let explicit_pid = non_empty_value(&body["proposal_id"]);
     let explicit_ws_kind = non_empty_value(&body["workspace_kind"]);
@@ -246,14 +256,23 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         };
         // An external session keeps the model it started with, so another one needs a new session (with carried context).
         let model_switched = !runner_changed && cur_runner.starts_with("external:") && model_changed(&existing, body);
+        // A card's instruction may be about a picture that came after the session began. A turn sent again brings its own files.
+        let later = if matches!(speaker, Speaker::Card) && rewind_turn.is_none() {
+            later_source_inputs(root, &domain, &todo_id, &existing.payload)?
+        } else {
+            vec![]
+        };
         if !restart && !runner_changed && !ws_changed && !model_switched {
             let mut follow_body = json!({"domain": domain, "id": existing.id, "message": s(&body["message"])});
             for k in ["provider", "model", "model_options", "model_source", "suggestion", "rewind_turn"] {
                 if let Some(v) = body.get(k) { follow_body[k] = v.clone(); }
             }
-            if let Some(inp) = body.get("inputs").or_else(|| body.get("extra_inputs")) {
-                follow_body["inputs"] = inp.clone();
+            let mut inputs = body.get("inputs").or_else(|| body.get("extra_inputs")).filter(|v| !v.is_null()).cloned();
+            if !later.is_empty() {
+                let list = inputs.get_or_insert_with(|| json!([]));
+                if let Some(list) = list.as_array_mut() { list.extend(later.iter().map(|i| json!(i))); }
             }
+            if let Some(inputs) = inputs { follow_body["inputs"] = inputs; }
             return followup_session_as(root, &follow_body, speaker);
         }
         if model_switched || restart && !runner_changed {
@@ -270,7 +289,7 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         // Switching runners or escalating/changing workspace mid-thread: preserve the previous session's exact input
         // selection (honoring any Turn-1 removals of auto source attachments) plus any new Turn-N uploads.
         let mut carried: Vec<InputRef> = existing.payload.inputs.iter().filter(|i| i.kind != task_session::INPUT_GROUP).cloned().collect();
-        for ext in &extra_inputs {
+        for ext in extra_inputs.iter().chain(&later) {
             if !carried.iter().any(|x| x.same_source(ext)) {
                 carried.push(ext.clone());
             }
@@ -285,7 +304,10 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
             }
         }
         // Started over: the message brings its own files.
-        if !restart { prev_exact_inputs = Some(carried); }
+        if !restart {
+            prev_exact_inputs = Some(carried);
+            prev_removed_inputs = existing.payload.removed_inputs.clone();
+        }
         if let Some(r) = existing.receipt.as_ref() {
             if !ws_changed && let Some(wt) = r.worktree_path.as_deref().filter(|p| Path::new(p).is_dir()) {
                 prev_worktree_reuse = Some((wt.to_string(), r.branch.clone()));
@@ -324,8 +346,8 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
     } else {
         explicit_repo.or(if workspace_switched { None } else { prev_repo_hint }).unwrap_or_default()
     };
-    // When `body["inputs"]` or `prev_exact_inputs` provides the full authoritative list, pass it as an approval
-    // override; otherwise pass `extra_inputs` to `DraftInput` so auto-collected attachments merge with owner uploads.
+    // When `prev_exact_inputs` or `body["inputs"]` provides the full authoritative list, it replaces the drafted one below;
+    // otherwise pass `extra_inputs` to `DraftInput` so auto-collected attachments merge with owner uploads.
     let draft_inputs = if prev_exact_inputs.is_some() || body.get("inputs").is_some_and(Value::is_array) {
         vec![]
     } else {
@@ -356,8 +378,14 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         if speaker.relay().is_some() { "session.ade.lead_dispatch" } else { "session.ade.lead" },
         &[("domain", &domain), ("todo_id", &todo_id), ("instruction", &redacted_msg)],
     );
+    let mut approve_payload = serde_json::Map::new();
     {
         let _lock = proposal_lock(root, &domain, &proposal.id)?;
+        if let Some(carried) = prev_exact_inputs {
+            (proposal.payload.inputs, proposal.payload.removed_inputs) = (carried, prev_removed_inputs);
+        } else if body["inputs"].is_array() {
+            approve_payload.insert("inputs".into(), body["inputs"].clone());
+        }
         proposal.payload.prompt = format!("{ade_lead}{}", proposal.payload.prompt);
         proposal.content_hash = compute_content_hash(&domain, &proposal.payload);
         save_proposal(root, &proposal)?;
@@ -367,12 +395,6 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         Some((wt, br)) => (json!(wt), json!(br)),
         None => (Value::Null, Value::Null),
     };
-    let mut approve_payload = serde_json::Map::new();
-    if let Some(carried) = prev_exact_inputs {
-        approve_payload.insert("inputs".into(), json!(carried));
-    } else if let Some(inp) = body.get("inputs").filter(|v| v.is_array()) {
-        approve_payload.insert("inputs".into(), inp.clone());
-    }
     if let Some(picks) = body.get("attachment_picks").filter(|v| v.is_array()) {
         approve_payload.insert("attachment_picks".into(), picks.clone());
     }

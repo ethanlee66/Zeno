@@ -123,6 +123,8 @@ pub(super) fn validate_session_params(root: &Path, domain: &str, id: &str, paylo
     }
     let acceptance = p.acceptance.as_ref().map(task_session::clean_acceptance).unwrap_or_else(|| payload.acceptance.clone());
     let (inputs, source_attachments) = apply_input_edits(root, domain, payload, p.inputs.as_ref(), p.attachment_picks.as_ref())?;
+    let mut removed_inputs = payload.removed_inputs.clone();
+    removed_inputs.extend(payload.inputs.iter().filter(|old| old.auto && !inputs.iter().any(|i| i.same_source(old))).cloned());
 
     *payload = SessionProposalPayload {
         repo_name: repo.name.clone(), repo_path: repo.path.clone(), title, prompt, use_worktree, base_ref, branch,
@@ -132,7 +134,7 @@ pub(super) fn validate_session_params(root: &Path, domain: &str, id: &str, paylo
         reason: payload.reason.clone(),
         design_first: p.design_first.unwrap_or(payload.design_first) || repo_requires_design(root, &repo.path),
         workspace_kind: new_kind.into(), acceptance, inputs, task_session_version: payload.task_session_version,
-        source_attachments, model_source,
+        source_attachments, removed_inputs, model_source,
     };
     Ok(repo)
 }
@@ -231,7 +233,7 @@ pub fn create_session_proposal(root: &Path, input: CreateSessionProposalInput) -
         open_app: input.open_app.unwrap_or(true), move_todo_to_active: input.move_todo_to_active.unwrap_or(true), reason,
         design_first,
         workspace_kind: kind.into(), acceptance: task_session::clean_acceptance_list(&input.acceptance), inputs,
-        task_session_version: task_session::VERSION, source_attachments,
+        task_session_version: task_session::VERSION, source_attachments, removed_inputs: vec![],
     };
     let content_hash = compute_content_hash(&domain, &payload);
     let doc = ActionProposal {

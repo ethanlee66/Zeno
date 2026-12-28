@@ -25,7 +25,8 @@ import { runnerTakesSteer } from "../composer/steerMode";
 import { useReplyDraft } from "../html-view/useReplyDraft";
 import { queuedInputRefs, toComposerAttachment, toParam, useTodoAttachments } from "../todo-workbench/useTodoAttachments";
 import {
-  clearComposerDraft, closeComposerEdit, dropComposerEdit, getComposerDraft, openComposerEdit, updateComposerDraft, useComposerDraft,
+  clearComposerDraft, closeComposerEdit, dropComposerEdit, dropSentAttachments, getComposerDraft, openComposerEdit, updateComposerDraft,
+  useComposerDraft,
 } from "./composerDrafts";
 import type { EditableTurn, ResendTurn, SessionWorkspaceChoice, TurnRef } from "./sessionTypes";
 
@@ -601,13 +602,20 @@ export function useAgentSession({
   /** Sends the composer's content, or instead `suggestion` (the prediction), `again` (a failed turn) or `cardAction` (its id). */
   const submit = useCallback(async (action?: SendAction, suggestion?: SessionNextInput, again?: ResendTurn, cardAction?: string) => {
     const typed = !again && !cardAction;
+    // While a message is being changed, the files in the box are its own.
+    const withFiles = typed || (Boolean(cardAction) && !edit);
     if (edit && typed && !suggestion) { await submitEdit(); return; }
     const body = (again ? again.text : suggestion ? suggestion.text ?? "" : text).trim();
     if (stopping || getComposerDraft(entityKey).sending) return;
     if (again && (!body || effectiveRunning)) return;
-    if (typed && ((!body && !att.hasUserUploads) || att.uploading)) return;
+    if (typed && !body && !att.hasUserUploads) return;
+    if (withFiles && att.uploading) {
+      if (cardAction) onToast?.(tw.attachUploading, { tone: "warning" });
+      return;
+    }
     if (effectiveRunning && !activeProposal) return;
     const key = entityKey;
+    const files = new Set(att.attachments.map((a) => a.key));
     updateComposerDraft(key, () => ({ sending: true }));
     try {
       const canReuse = Boolean(
@@ -629,15 +637,16 @@ export function useAgentSession({
             ? { workspace_kind: "session_dir" as const }
             : {}),
         ...modelSendFields(modelSel, userPickedModelRef.current, canReuse),
-        ...(typed ? att.buildPayloadFields() : again ? resendInputFields(again, canReuse) : {}),
+        ...(withFiles ? att.buildPayloadFields() : again ? resendInputFields(again, canReuse) : {}),
       });
       if (typed) clearComposerDraft(key, text);
+      else if (withFiles) dropSentAttachments(key, files);
       if (!mountedRef.current || entityKeyRef.current !== key) {
         onChanged?.();
         return;
       }
       showSent(res);
-      if (typed) att.clearNotes();
+      if (withFiles) att.clearNotes();
       if (res.steer_refused) {
         const reasons: Record<string, string> = { release: tw.steerRefused.release, new_settings: tw.steerRefused.settings };
         onToast?.(reasons[res.steer_refused] ?? tr().ask.ctl.steerQueued, { tone: "warning" });
