@@ -1,4 +1,4 @@
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
 import { zenoReaction, type ZenoReactionKind } from "../configBus";
 import { detailFor, logoMarkup, logoPainter } from "../logo/logoDrawing";
 import type { Line, LogoSign, Point } from "../logo/logoLine";
@@ -145,9 +145,10 @@ export function ZenoLogo({
     };
   }, [moves, trackCursor, sleepy]);
 
+  const halo = style.tile === "accent" ? undefined : { "--logo-halo": `${style.tile}40` } as CSSProperties;
   return (
     <svg
-      ref={svgRef} width={size} height={size} viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"
+      ref={svgRef} style={halo} width={size} height={size} viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"
       className={`zeno-logo-shadow shrink-0 select-none ${moves ? "will-change-transform" : ""} ${className}`} dangerouslySetInnerHTML={html}
     />
   );

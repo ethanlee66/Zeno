@@ -7,6 +7,8 @@ const { DEFAULT_LOGO, LOGO_PRESETS, decodeLogo, encodeLogo } = await load("src/l
 const { LINE_POINTS, SIGNS, centred, lineFromHand, outlineOf, placeBot } = await load("src/logo/logoLine.ts");
 const { logoMarkup } = await load("src/logo/logoDrawing.ts");
 
+const { hexToRgb, hsvToRgb, readHex, rgbToHex, rgbToHsv } = await load("src/utils/color.ts");
+
 const IDLE = { hovered: false, focused: true, pointer: () => null };
 const AWAY = { ...IDLE, focused: false };
 const FRAME = 1000 / 60;
@@ -117,11 +119,12 @@ test("a logo survives being written down, and nonsense is refused", () => {
     assert.deepEqual([read.tile, read.ink, read.skin, read.furry], [style.tile, style.ink, style.skin, style.furry]);
     assert.equal(read.line, style.line, "a ready-made line is recognised");
   }
-  const drawn = { ...DEFAULT_LOGO, line: lineFromHand(Array.from({ length: 60 }, (_, i) => ({ x: 20 + i, y: 50 + 20 * Math.sin(i / 9), press: 1 }))) };
+  const drawn = { ...DEFAULT_LOGO, tile: "#7a1fd0", line: lineFromHand(Array.from({ length: 60 }, (_, i) => ({ x: 20 + i, y: 50 + 20 * Math.sin(i / 9), press: 1 }))) };
   const read = decodeLogo(encodeLogo(drawn));
+  assert.equal(read.tile, "#7a1fd0");
   drawn.line.points.forEach((p, i) => assert.ok(Math.hypot(p[0] - read.line.points[i][0], p[1] - read.line.points[i][1]) < 0.5));
   const good = encodeLogo(DEFAULT_LOGO);
-  for (const bad of [null, "", "z1-", good.slice(0, -1), good.replace("z1", "z2"), good.replace(/^z1-\d/, "z1-9"), `${good}"><script>`]) assert.equal(decodeLogo(bad), null);
+  for (const bad of [null, "", "z2-", good.slice(0, -1), good.replace("z2", "z3"), good.replace("accent", "url(x)"), good.replace("ffffff", "fffff"), `${good}"><script>`]) assert.equal(decodeLogo(bad), null);
 });
 
 test("a hand-drawn line becomes even and fits, and the bot stands clear of it", () => {
@@ -136,4 +139,18 @@ test("a hand-drawn line becomes even and fits, and the bot stands clear of it", 
 
 test("a small logo stays small as markup", () => {
   assert.ok(logoMarkup(DEFAULT_LOGO, "x", "coarse").length < 16_000);
+});
+
+test("a body of any dark colour gets light eyes", () => {
+  for (const [skin, light] of [["#2a2c33", true], ["#0b3d91", true], ["#ffe6b8", false], ["#ff5a5a", false]]) {
+    assert.equal(logoMarkup({ ...DEFAULT_LOGO, skin }, "x", "coarse").includes("#fff4d8"), light, skin);
+  }
+});
+
+test("colours come back from the palette's numbers unchanged", () => {
+  for (const hex of ["#000000", "#ffffff", "#808080", "#ff0000", "#00ff01", "#0100ff", "#ef4023", "#2059dd", "#a9c5d8", "#7a1fd0"]) {
+    assert.equal(rgbToHex(hsvToRgb(rgbToHsv(hexToRgb(hex)))), hex);
+  }
+  assert.equal(readHex("EF4023"), "#ef4023");
+  assert.equal(readHex("#ef402"), null);
 });

@@ -26,6 +26,9 @@ const common = {
     presets: "Preset colors",
     takenByOther: (c: string) => `${c} (used by another workspace)`,
     customHex: "Custom color (hex)",
+    shade: "Shade",
+    hue: "Hue",
+    channels: ["Red", "Green", "Blue"],
   },
   date: {
     weekdays: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],

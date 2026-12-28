@@ -1,13 +1,12 @@
 import { Check, Pencil } from "lucide-react";
 import { useRef, useState, type PointerEvent } from "react";
-import { useT } from "../../i18n";
+import { useT, type Messages } from "../../i18n";
 import { botSize, centred, lineFromHand, placeBot, roomAt, type LogoSign } from "../../logo/logoLine";
-import {
-  INK_KEYS, LOGO_INKS, LOGO_PRESETS, LOGO_SKINS, LOGO_TILES, PRESET_KEYS, SKIN_KEYS, TILE_KEYS, type LogoStyle,
-} from "../../logo/logoStyle";
+import { INK_COLORS, LOGO_PRESETS, PRESET_KEYS, SKIN_COLORS, TILE_COLORS, type LogoStyle } from "../../logo/logoStyle";
 import { useAppearance } from "../../utils/appearance";
 import { cn } from "../../utils/cn";
-import { SegmentedControl, Switch, Tooltip } from "../ui";
+import { accentColors } from "../../utils/logoImage";
+import { ColorPalette, Popover, PopoverContent, PopoverTrigger, SegmentedControl, Switch, Tooltip } from "../ui";
 import { ZenoLogo, type ZenoLogoHandle } from "../ZenoLogo";
 import { SettingRow, SettingSection } from "./SettingRow";
 
@@ -87,28 +86,47 @@ function Stage({ look, onChange, shown, onTouched }: { look: LogoStyle; onChange
   );
 }
 
-function Swatches<T extends string>({ label, keys, colors, names, value, onChange }: {
-  label: string; keys: T[]; colors: Record<T, string>; names: Record<T, string>; value: T; onChange: (v: T) => void;
+type ColorName = keyof Messages["settings"]["general"]["logo"]["colors"];
+/** The parts of a logo that have a colour, with the colours offered at once. */
+const PARTS = [{ part: "tile", colors: TILE_COLORS }, { part: "ink", colors: INK_COLORS }, { part: "skin", colors: SKIN_COLORS }] as const;
+const SWATCH = "flex size-6 items-center justify-center rounded-full border border-stone-900/15 transition-transform hover:scale-110";
+const PICKED = "outline-2 outline-offset-2 outline-brand";
+const RAINBOW = "conic-gradient(#f43f5e, #f59e0b, #84cc16, #06b6d4, #6366f1, #d946ef, #f43f5e)";
+
+/** A few colours at once, and the palette for any other. */
+function Swatches({ label, colors, value, onPreview, onPick }: {
+  label: string; colors: Partial<Record<ColorName, string>>; value: string; onPreview: (color: string) => void; onPick: (color: string) => void;
 }) {
+  const t = useT().settings.general.logo;
+  const offered = Object.entries(colors) as Array<[ColorName, string]>, own = !offered.some(([, color]) => color === value);
   return (
     <div className="flex items-center gap-3">
       <span className="w-14 shrink-0 text-xs text-stone-500">{label}</span>
-      <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-2">
-        {keys.map((key) => (
-          <Tooltip key={key} content={names[key]}>
+      <div role="radiogroup" aria-label={label} className="flex gap-2">
+        {offered.map(([name, color]) => (
+          <Tooltip key={name} content={t.colors[name]}>
             <button
-              type="button" role="radio" aria-checked={value === key} aria-label={names[key]} onClick={() => onChange(key)}
-              style={{ background: colors[key] || "var(--logo-bg-mid)" }}
-              className={cn(
-                "flex size-6 items-center justify-center rounded-full border border-stone-900/15 transition-transform hover:scale-110",
-                value === key && "outline-2 outline-offset-2 outline-brand",
-              )}
+              type="button" role="radio" aria-checked={value === color} aria-label={t.colors[name]} onClick={() => onPick(color)}
+              style={{ background: color === "accent" ? "var(--logo-bg-mid)" : color }}
+              className={cn(SWATCH, value === color && PICKED)}
             >
-              {!colors[key] && <span className="size-2 rounded-full bg-on-brand" aria-hidden="true" />}
+              {color === "accent" && <span className="size-2 rounded-full bg-on-brand" aria-hidden="true" />}
             </button>
           </Tooltip>
         ))}
       </div>
+      <Popover>
+        <Tooltip content={own ? `${t.ownColor} · ${value}` : t.ownColor}>
+          <PopoverTrigger asChild>
+            <button type="button" aria-label={`${label}: ${t.ownColor}`} aria-pressed={own} style={{ background: RAINBOW }} className={cn(SWATCH, own && PICKED)}>
+              {own && <span className="size-4 rounded-full border-2 border-white" style={{ background: value }} aria-hidden="true" />}
+            </button>
+          </PopoverTrigger>
+        </Tooltip>
+        <PopoverContent align="start">
+          <ColorPalette start={value === "accent" ? accentColors().mid : value} onPreview={onPreview} onPick={onPick} />
+        </PopoverContent>
+      </Popover>
     </div>
   );
 }
@@ -118,12 +136,15 @@ export function LogoStudio() {
   const t = useT().settings.general.logo;
   const { logo, setLogo } = useAppearance();
   const [shown, setShown] = useState<Shown>("own");
+  /** A colour that is still being dragged: only the drawing board shows it. */
+  const [trial, setTrial] = useState<LogoStyle | null>(null);
+  const pick = (next: LogoStyle) => { setTrial(null); setLogo(next); };
 
   return (
     <SettingSection icon={<Pencil className="h-4 w-4" />} title={t.title} subtitle={t.subtitle}>
       <div className="divide-y divide-border-subtle rounded-xl border border-border-default bg-white px-4 py-3.5">
         <div className="flex flex-wrap items-start justify-center gap-x-8 gap-y-5 pb-4">
-          <Stage look={logo} onChange={setLogo} shown={shown} onTouched={() => setShown("own")} />
+          <Stage look={trial ?? logo} onChange={pick} shown={shown} onTouched={() => setShown("own")} />
           <div className="min-w-64 flex-1 space-y-4">
             <div role="radiogroup" aria-label={t.presetsLabel} className="grid grid-cols-5 gap-1">
               {PRESET_KEYS.map((key) => {
@@ -140,9 +161,12 @@ export function LogoStudio() {
               })}
             </div>
             <div className="space-y-2.5">
-              <Swatches label={t.tile} keys={TILE_KEYS} colors={LOGO_TILES} names={t.colors} value={logo.tile} onChange={(tile) => setLogo({ ...logo, tile })} />
-              <Swatches label={t.ink} keys={INK_KEYS} colors={LOGO_INKS} names={t.colors} value={logo.ink} onChange={(ink) => setLogo({ ...logo, ink })} />
-              <Swatches label={t.skin} keys={SKIN_KEYS} colors={LOGO_SKINS} names={t.colors} value={logo.skin} onChange={(skin) => setLogo({ ...logo, skin })} />
+              {PARTS.map(({ part, colors }) => (
+                <Swatches
+                  key={part} label={t[part]} colors={colors} value={logo[part]}
+                  onPreview={(color) => setTrial({ ...logo, [part]: color })} onPick={(color) => pick({ ...logo, [part]: color })}
+                />
+              ))}
             </div>
           </div>
         </div>

@@ -533,4 +533,4 @@
 .zeno-swatch-charcoal { background-color: var(--swatch-charcoal); }
 .zeno-swatch-emerald { background-color: var(--swatch-emerald); }
 .zeno-swatch-cobalt { background-color: var(--swatch-cobalt); }
-.zeno-logo-shadow { filter: drop-shadow(0 2px 6px var(--brand-ring)); }
+.zeno-logo-shadow { filter: drop-shadow(0 2px 6px var(--logo-halo, var(--brand-ring))); }

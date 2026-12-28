@@ -1,6 +1,7 @@
+import { luminance } from "../utils/color";
 import { BODY, furOf, lineFur } from "./logoFur";
 import { fixed, outlineOf } from "./logoLine";
-import { LOGO_INKS, LOGO_SKINS, LOGO_TILES, PALE_TILES, type LogoStyle } from "./logoStyle";
+import type { LogoStyle } from "./logoStyle";
 import type { LogoPose } from "./zenoLogoMotion";
 
 /** Draws a logo as SVG text, and moves the parts of one that is on the page. */
@@ -12,10 +13,13 @@ export interface TileColors { start: string; mid: string; end: string; glow: str
 /** The console's accent, as the page's own variables. A picture used outside the page needs real colours: `accentColors()`. */
 export const ACCENT_TILE: TileColors = { start: "var(--logo-bg-start)", mid: "var(--logo-bg-mid)", end: "var(--logo-bg-end)", glow: "var(--logo-glow-start)", shadow: "var(--logo-shadow)" };
 
-function tileColors({ tile }: LogoStyle, accent: TileColors): TileColors {
-  if (tile === "accent") return accent;
-  const mid = LOGO_TILES[tile], pale = PALE_TILES.has(tile);
-  return { start: mix(mid, "#fff", pale ? 35 : 14), mid, end: mix(mid, "#000", pale ? 6 : 17), glow: tile === "ink" ? "#f8d286" : mix(mid, "#fff", 72), shadow: mix(mid, "#000", 62) };
+/** Pale tiles get a lighter gradient and shadow. */
+const isPale = (tile: string) => tile !== "accent" && luminance(tile) > 0.43;
+
+function tileColors({ tile: mid }: LogoStyle, accent: TileColors): TileColors {
+  if (mid === "accent") return accent;
+  const pale = isPale(mid);
+  return { start: mix(mid, "#fff", pale ? 35 : 14), mid, end: mix(mid, "#000", pale ? 6 : 17), glow: luminance(mid) < 0.03 ? "#f8d286" : mix(mid, "#fff", 72), shadow: mix(mid, "#000", 62) };
 }
 
 /** Below this many pixels single hairs and blurred shadows are left out. */
@@ -28,18 +32,19 @@ const EYE = (color: string) => `<g data-eye><rect x="-4.4" y="-9.5" width="8.8" 
 
 /** What goes inside `<svg viewBox="0 0 100 100">`. `id` must be the logo's own on the page. */
 export function logoMarkup(style: LogoStyle, id: string, detail: "fine" | "coarse", accent: TileColors = ACCENT_TILE): string {
-  const t = tileColors(style, accent), pale = PALE_TILES.has(style.tile), fine = detail === "fine";
-  const ink = LOGO_INKS[style.ink], skin = LOGO_SKINS[style.skin], coal = style.skin === "coal";
+  const t = tileColors(style, accent), pale = isPale(style.tile), fine = detail === "fine";
+  // On a dark body the eyes are light.
+  const { ink, skin } = style, dark = luminance(skin) < 0.18;
   const fur = style.furry ? furOf(detail) : null, radius = fur?.radius ?? BODY, reach = radius + (fur ? 6 : 2.5);
   const url = (part: string) => `url(#${id}-${part})`;
-  const shade = mix(skin, t.shadow, coal ? 45 : 24), edge = mix(skin, t.mid, 20);
+  const shade = mix(skin, t.shadow, dark ? 45 : 24), edge = mix(skin, t.mid, 20);
   const stops = (list: Array<[number, string]>) => list.map(([at, c]) => `<stop offset="${at}" stop-color="${c}"/>`).join("");
-  const eyes = EYE(coal ? "#fff4d8" : "#17161a").repeat(2);
+  const eyes = EYE(dark ? "#fff4d8" : "#17161a").repeat(2);
   return `<defs><clipPath id="${id}-tile"><path d="${LOGO_EDGE}"/></clipPath>`
     + `<linearGradient id="${id}-bg" x1="20" y1="0" x2="80" y2="100" gradientUnits="userSpaceOnUse">${stops([[0, t.start], [0.52, t.mid], [1, t.end]])}</linearGradient>`
     + `<radialGradient id="${id}-glow" cx="34" cy="66" r="46" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="${t.glow}"/><stop offset="1" stop-color="${t.glow}" stop-opacity="0"/></radialGradient>`
-    + `<linearGradient id="${id}-ink" x1="20" y1="14" x2="80" y2="88" gradientUnits="userSpaceOnUse">${stops([[0, mix(ink, "#fff", 12)], [1, mix(ink, t.mid, style.ink === "white" ? 12 : 6)]])}</linearGradient>`
-    + `<radialGradient id="${id}-skin" data-shine cx="0" cy="0" r="${radius + 5}" fx="-11" fy="-13" gradientUnits="userSpaceOnUse">${stops([[0, mix(skin, "#fff", coal ? 20 : 70)], [0.5, skin], [0.8, mix(skin, t.shadow, 8)], [1, edge]])}</radialGradient>`
+    + `<linearGradient id="${id}-ink" x1="20" y1="14" x2="80" y2="88" gradientUnits="userSpaceOnUse">${stops([[0, mix(ink, "#fff", 12)], [1, mix(ink, t.mid, luminance(ink) > 0.9 ? 12 : 6)]])}</linearGradient>`
+    + `<radialGradient id="${id}-skin" data-shine cx="0" cy="0" r="${radius + 5}" fx="-11" fy="-13" gradientUnits="userSpaceOnUse">${stops([[0, mix(skin, "#fff", dark ? 20 : 70)], [0.5, skin], [0.8, mix(skin, t.shadow, 8)], [1, edge]])}</radialGradient>`
     + (fine
       ? `<filter id="${id}-soft" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="2.4"/></filter>`
       : `<radialGradient id="${id}-under" cx="0" cy="3.5" r="${reach + 2}" gradientUnits="userSpaceOnUse"><stop offset=".68" stop-color="${t.shadow}" stop-opacity="${pale ? 0.24 : 0.36}"/><stop offset="1" stop-color="${t.shadow}" stop-opacity="0"/></radialGradient>`)
@@ -47,9 +52,9 @@ export function logoMarkup(style: LogoStyle, id: string, detail: "fine" | "coars
     + `<g data-spin>${fine ? `<path data-line transform="translate(0 2)" fill="${t.shadow}" fill-opacity="${pale ? 0.18 : 0.3}" filter="${url("soft")}"/>` : ""}`
     + `<path data-line fill="${url("ink")}"/>${fur && fine ? `<path data-fur fill="${url("ink")}"/>` : ""}</g>`
     + `<g data-bot>${fine ? `<circle cy="3.4" r="${radius + 1.5}" fill="${t.shadow}" fill-opacity="${pale ? 0.26 : 0.38}" filter="${url("soft")}"/>` : `<circle cy="3.5" r="${reach + 2}" fill="${url("under")}"/>`}`
-    + (fur?.under ? `<path d="${fur.under}" fill="${mix(skin, t.shadow, coal ? 40 : 18)}"/>` : "")
+    + (fur?.under ? `<path d="${fur.under}" fill="${mix(skin, t.shadow, dark ? 40 : 18)}"/>` : "")
     + (fur ? `<path d="${fur.edge}" fill="${url("skin")}"/>` : "") + `<circle r="${radius}" fill="${url("skin")}"/>`
-    + (fur?.dark ? `<path d="${fur.dark}" fill="${shade}" fill-opacity=".5"/><path d="${fur.light}" fill="${mix(skin, "#fff", coal ? 22 : 80)}" fill-opacity=".75"/>` : "")
+    + (fur?.shade ? `<path d="${fur.shade}" fill="${shade}" fill-opacity=".5"/><path d="${fur.light}" fill="${mix(skin, "#fff", dark ? 22 : 80)}" fill-opacity=".75"/>` : "")
     + eyes
     + `</g><path d="${LOGO_EDGE}" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="1.6"/></g>`;
 }

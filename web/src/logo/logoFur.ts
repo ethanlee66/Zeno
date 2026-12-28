@@ -46,18 +46,18 @@ function coat(radius: number, count: number, length: number, width: number, seed
   return d;
 }
 
-export interface Fur { radius: number; under: string; edge: string; dark: string; light: string }
+export interface Fur { radius: number; under: string; edge: string; shade: string; light: string }
 
 /** The bot's body is 27.5 wide at the middle; with fur it is smaller and the hairs make up for it. */
 export const BODY = 27.5;
 let fine: Fur | null = null, coarse: Fur | null = null;
 /** `coarse`: for small logos, where single hairs would only blur. */
 export function furOf(detail: "fine" | "coarse"): Fur {
-  if (detail === "coarse") return (coarse ??= { radius: 24.6, under: "", edge: rim(24.6, 84, 5, 1.15, 3), dark: "", light: "" });
+  if (detail === "coarse") return (coarse ??= { radius: 24.6, under: "", edge: rim(24.6, 84, 5, 1.15, 3), shade: "", light: "" });
   const radius = 24;
   return (fine ??= {
     radius, under: rim(radius, 260, 6.2, 0.42, 11), edge: rim(radius, 420, 5.4, 0.42, 3),
-    dark: coat(radius, 460, 6.5, 0.26, 7), light: coat(radius, 460, 6.5, 0.26, 9),
+    shade: coat(radius, 460, 6.5, 0.26, 7), light: coat(radius, 460, 6.5, 0.26, 9),
   });
 }
 

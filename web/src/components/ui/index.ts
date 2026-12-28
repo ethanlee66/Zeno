@@ -2,6 +2,7 @@ export { Badge, type BadgeProps, type BadgeTone } from "./Badge";
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
+export { ColorPalette, type ColorPaletteProps } from "./ColorPalette";
 export { COLOR_SWATCHES, ColorPicker, type ColorPickerProps } from "./ColorPicker";
 export { ConfirmDialog, useConfirm, type ConfirmDialogProps, type ConfirmOptions } from "./ConfirmDialog";
 export { CopyIcon, type CopyIconProps } from "./CopyIcon";

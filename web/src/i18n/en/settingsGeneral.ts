@@ -17,10 +17,8 @@ const settingsGeneral = {
     tile: "Tile",
     ink: "Line",
     skin: "Body",
-    colors: {
-      accent: "Same as the accent", vermilion: "Vermilion", ink: "Ink", emerald: "Emerald", cobalt: "Cobalt", honey: "Honey", rose: "Rose", mist: "Mist", paper: "Paper",
-      white: "White", cream: "Cream", pine: "Pine", indigo: "Indigo", peach: "Peach", mint: "Mint", sky: "Sky", coal: "Coal",
-    },
+    colors: { accent: "Same as the accent", ink: "Ink", cobalt: "Cobalt", paper: "Paper", white: "White", vermilion: "Vermilion", cream: "Cream", coal: "Coal" },
+    ownColor: "Mix your own",
     furLabel: "Furry",
     signsLabel: "It speaks with its line",
     signsHint: "Pick one to see what it looks like.",

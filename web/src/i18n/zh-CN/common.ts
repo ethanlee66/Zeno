@@ -23,6 +23,9 @@ const common = {
     presets: "预设颜色",
     takenByOther: (c: string) => `${c}（已被其它工作区使用）`,
     customHex: "自定义颜色 HEX",
+    shade: "深浅与鲜艳",
+    hue: "色相",
+    channels: ["红", "绿", "蓝"],
   },
   date: {
     weekdays: ["一", "二", "三", "四", "五", "六", "日"],

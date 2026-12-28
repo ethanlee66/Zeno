@@ -16,10 +16,8 @@ const settingsGeneral = {
     tile: "底色",
     ink: "线",
     skin: "身体",
-    colors: {
-      accent: "跟随主题色", vermilion: "朱红", ink: "墨", emerald: "翠绿", cobalt: "钴蓝", honey: "蜜橘", rose: "藕粉", mist: "雾蓝", paper: "宣纸",
-      white: "白", cream: "奶油", pine: "松绿", indigo: "靛蓝", peach: "桃", mint: "薄荷", sky: "天蓝", coal: "炭黑",
-    },
+    colors: { accent: "跟随主题色", ink: "墨", cobalt: "钴蓝", paper: "宣纸", white: "白", vermilion: "朱红", cream: "奶油", coal: "炭黑" },
+    ownColor: "自己调颜色",
     furLabel: "毛茸茸",
     signsLabel: "它会用这根线说话",
     signsHint: "点一下看看各种状态下的样子。",

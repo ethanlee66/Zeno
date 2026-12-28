@@ -9,7 +9,7 @@ const KEY_IMAGE = "zeno.pref.logoImage";
 let current = "/favicon.svg";
 export const logoImageUrl = (): string => current;
 
-function accentColors(): TileColors {
+export function accentColors(): TileColors {
   const css = getComputedStyle(document.documentElement), read = (name: string) => css.getPropertyValue(`--logo-${name}`).trim() || "#ef4023";
   return { start: read("bg-start"), mid: read("bg-mid"), end: read("bg-end"), glow: read("glow-start"), shadow: read("shadow") };
 }
