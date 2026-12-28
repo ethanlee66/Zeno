@@ -33,6 +33,8 @@ const PAUSE_STOPPED: &str = "stopped";
 const PAUSE_NEEDS_OWNER: &str = "needs_owner";
 const PAUSE_ERROR: &str = "error";
 const PAUSE_RESTART: &str = "restart";
+/// Cancel reason of a run stopped so that a queued message goes out now.
+pub(crate) const SEND_NOW: &str = "send_now";
 
 static QUEUE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -85,7 +87,7 @@ fn save(root: &Path, sid: &str, q: &mut Queue) -> Result<()> {
     util::write_typed(&path(root, sid), q)
 }
 
-/// Load → mutate → save under the queue lock (never held while taking the chat run coordinator).
+/// Load → mutate → save under the queue lock. The chat run coordinator may be taken inside it, never the reverse.
 fn with_queue<T>(root: &Path, sid: &str, f: impl FnOnce(&mut Queue) -> T) -> Result<(T, Queue)> {
     let _g = lock();
     let mut q = load(root, sid);
@@ -109,7 +111,6 @@ pub fn delete(root: &Path, sid: &str) {
     }
 }
 
-fn bad(code: &str, msg: &str) -> Result<Http> { Ok((400, json!({"ok": false, "code": code, "error": msg}))) }
 fn session_arg(raw: &Value) -> Option<String> { Some(s(raw).trim().to_string()).filter(|sid| chat::valid_session_id(sid)) }
 
 /// `GET /api/chat/queue?session_id=`
@@ -118,16 +119,20 @@ pub fn get_api(root: &Path, sid: &str) -> Result<Http> {
     Ok((200, json!({"ok": true, "queue": load(root, &sid)})))
 }
 
+/// A message's text and attachments, which are only ever looked up in this session's own dir.
+fn content_arg(root: &Path, sid: &str, body: &Value) -> std::result::Result<(String, Vec<String>, Vec<ChatAttachment>), Http> {
+    let bad = |e: String| crate::http::error_code(400, "invalid_attachment", e);
+    let text = s(&body["text"]).trim().to_string();
+    let ids = chat_attachments::parse_ids(body).map_err(bad)?;
+    if text.is_empty() && ids.is_empty() { return Err(crate::http::error(400, "text 不能为空")); }
+    if text.chars().count() > MAX_TEXT_CHARS { return Err(crate::http::error(400, format!("排队消息不能超过 {MAX_TEXT_CHARS} 字"))); }
+    let atts = chat_attachments::resolve(root, sid, &ids).map_err(bad)?;
+    Ok((text, ids, atts.into_iter().map(|a| a.meta).collect()))
+}
+
 /// `POST /api/chat/queue {session_id, text, attachment_ids?, domain, todo_id?}`
 pub fn enqueue_api(root: &Path, body: &Value) -> Result<Http> {
     let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
-    let text = s(&body["text"]).trim().to_string();
-    let ids = match chat_attachments::parse_ids(body) {
-        Ok(ids) => ids,
-        Err(e) => return bad("invalid_attachment", &e),
-    };
-    if text.is_empty() && ids.is_empty() { return Ok(crate::http::error(400, "text 不能为空")); }
-    if text.chars().count() > MAX_TEXT_CHARS { return Ok(crate::http::error(400, format!("排队消息不能超过 {MAX_TEXT_CHARS} 字"))); }
     let store = Todos::new(root);
     let raw_domain = s(&body["domain"]).trim().to_string();
     let domain = if raw_domain.is_empty() || raw_domain == "all" { "all".to_string() } else {
@@ -141,11 +146,9 @@ pub fn enqueue_api(root: &Path, body: &Value) -> Result<Http> {
     if sid != chat::MAIN_SESSION_ID && let Some(sess) = chat::read_session(root, &sid)? && sess.domain != domain {
         return Ok(crate::http::error(400, format!("该会话已锁定域「{}」，不能跨域切换至「{domain}」", sess.domain)));
     }
-    // Attachments are only ever looked up in this session's own dir.
-    let atts = match chat_attachments::resolve(root, &sid, &ids) { Ok(a) => a, Err(e) => return bad("invalid_attachment", &e) };
+    let (text, attachment_ids, attachments) = match content_arg(root, &sid, body) { Ok(content) => content, Err(e) => return Ok(e) };
     let item = QueueItem {
-        id: new_item_id(), text, attachment_ids: ids, attachments: atts.into_iter().map(|a| a.meta).collect(),
-        domain, todo_id, created_at: iso_now(),
+        id: new_item_id(), text, attachment_ids, attachments, domain, todo_id, created_at: iso_now(),
     };
     let (added, q) = with_queue(root, &sid, |q| {
         if q.items.len() >= MAX_ITEMS { return false; }
@@ -160,16 +163,96 @@ pub fn enqueue_api(root: &Path, body: &Value) -> Result<Http> {
 
 /// `POST /api/chat/queue/remove {session_id, id}`
 pub fn remove_api(root: &Path, body: &Value) -> Result<Http> {
-    let Some(sid) = session_arg(&body["session_id"]) else { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
-    let id = s(&body["id"]).trim().to_string();
-    if !valid_item_id(&id) { return Ok(crate::http::error(400, "id 格式无效")); }
+    let (sid, id) = match item_arg(root, body) { Ok(arg) => arg, Err(e) => return Ok(e) };
     let (found, q) = with_queue(root, &sid, |q| {
         let n = q.items.len();
         q.items.retain(|i| i.id != id);
         q.items.len() != n
     })?;
-    if !found { return Ok((404, json!({"ok": false, "code": "not_found", "error": "排队消息不存在或已发送", "queue": q}))); }
+    if !found { return not_found(q); }
     Ok((200, json!({"ok": true, "queue": q})))
+}
+
+fn not_found(q: Queue) -> Result<Http> { Ok((404, json!({"ok": false, "code": "not_found", "error": "排队消息不存在或已发送", "queue": q}))) }
+
+/// The session and item a request names, or the refusal.
+fn item_arg(root: &Path, body: &Value) -> std::result::Result<(String, String), Http> {
+    let Some(sid) = session_arg(&body["session_id"]) else { return Err(crate::http::error_tr(root, 400, "invalid_session_id", &[])) };
+    let id = s(&body["id"]).trim().to_string();
+    if !valid_item_id(&id) { return Err(crate::http::error(400, "id 格式无效")); }
+    Ok((sid, id))
+}
+
+/// `POST /api/chat/queue/update {session_id, id, text, attachment_ids}`: changes a waiting message in its place.
+pub fn update_api(root: &Path, body: &Value) -> Result<Http> {
+    let (sid, id) = match item_arg(root, body) { Ok(arg) => arg, Err(e) => return Ok(e) };
+    let (text, ids, attachments) = match content_arg(root, &sid, body) { Ok(content) => content, Err(e) => return Ok(e) };
+    let (found, q) = with_queue(root, &sid, |q| {
+        let Some(item) = q.items.iter_mut().find(|i| i.id == id) else { return false };
+        (item.text, item.attachment_ids, item.attachments) = (text, ids, attachments);
+        true
+    })?;
+    if !found { return not_found(q); }
+    Ok((200, json!({"ok": true, "queue": q})))
+}
+
+/// `POST /api/chat/queue/move {session_id, id, to}`: `to` is the new index, clamped.
+pub fn move_api(root: &Path, body: &Value) -> Result<Http> {
+    let (sid, id) = match item_arg(root, body) { Ok(arg) => arg, Err(e) => return Ok(e) };
+    let Some(to) = body["to"].as_i64() else { return Ok(crate::http::error(400, "to 格式无效")) };
+    let (found, q) = with_queue(root, &sid, |q| {
+        let Some(at) = q.items.iter().position(|i| i.id == id) else { return false };
+        util::move_item(&mut q.items, at, to);
+        true
+    })?;
+    if !found { return not_found(q); }
+    Ok((200, json!({"ok": true, "queue": q})))
+}
+
+enum SendNow { Missing, NeedsOwner, Steered(Value), First }
+
+/// `POST /api/chat/queue/send_now {session_id, id}` → `{ok, queue, mode, steer_id?}`: into the running reply when the
+/// engine takes it (`steered`), else that reply is stopped and the message is sent next (`interrupted`); right away
+/// when nothing runs (`started`). The item leaves the queue only once the reply or its own turn has it.
+pub fn send_now_api(root: &Path, body: &Value) -> Result<Http> {
+    let (sid, id) = match item_arg(root, body) { Ok(arg) => arg, Err(e) => return Ok(e) };
+    let (next, q) = with_queue(root, &sid, |q| -> Result<SendNow> {
+        let Some(at) = q.items.iter().position(|i| i.id == id) else { return Ok(SendNow::Missing) };
+        if chat::session_running(&sid) {
+            if chat::run_needs_owner(root, &sid) { return Ok(SendNow::NeedsOwner); }
+            let (code, doc) = chat::steer_queued(root, &sid, at, &q.items[at])?;
+            if code == 200 {
+                q.items.remove(at);
+                return Ok(SendNow::Steered(doc["steer_id"].clone()));
+            }
+            if matches!(doc["code"].as_str(), Some("pending_permission" | "has_pending_approval")) { return Ok(SendNow::NeedsOwner); }
+        }
+        util::move_item(&mut q.items, at, 0);
+        (q.paused, q.pause_reason) = (false, None);
+        Ok(SendNow::First)
+    })?;
+    match next? {
+        SendNow::Missing => not_found(q),
+        SendNow::NeedsOwner => Ok(crate::http::error_tr(root, 409, "needs_owner", &[])),
+        SendNow::Steered(steer_id) => Ok((200, json!({"ok": true, "queue": q, "mode": "steered", "steer_id": steer_id}))),
+        SendNow::First if chat::interrupt_for_queue(&sid) => Ok((200, json!({"ok": true, "queue": q, "mode": "interrupted"}))),
+        SendNow::First => {
+            // A run that just ended may have paused the queue meanwhile.
+            let (_, q) = with_queue(root, &sid, |q| { (q.paused, q.pause_reason) = (false, None); })?;
+            spawn_dispatch(root.to_path_buf(), sid);
+            Ok((200, json!({"ok": true, "queue": q, "mode": "started"})))
+        }
+    }
+}
+
+/// Puts back what `untaken` answers (asked under the queue lock, so that no steer is missed), each at its old place.
+pub(crate) fn restore_steers(root: &Path, sid: &str, untaken: impl FnOnce() -> Vec<(usize, QueueItem)>) {
+    let restored = with_queue(root, sid, |q| {
+        let mut items = untaken();
+        items.sort_by_key(|(at, _)| *at);
+        for (at, item) in items { q.items.insert(at.min(q.items.len()), item); }
+    });
+    if let Err(e) = restored { events::log_error(root, &format!("Ask Zeno queue: {}", events::redact(&e, 160))); }
 }
 
 /// `POST /api/chat/queue/resume {session_id}`: the owner's explicit go; dispatches the next item now when idle.
@@ -202,9 +285,12 @@ pub(crate) enum AfterRun { Dispatch, Pause(&'static str), Hold }
 /// What the queue does when a run of its session ends.
 pub(crate) fn decide(o: &Outcome, cancel_reason: Option<&str>, session_pending: impl FnOnce() -> bool) -> AfterRun {
     let replace = cancel_reason == Some("replace");
+    let stopped = o.cancelled || o.terminal.as_deref() != Some("done");
     match o.terminal.as_deref() {
         // The client restarts the turn (steer fallback) or the run handed off to a task session: no pause, no dispatch.
-        _ if replace && (o.cancelled || o.terminal.as_deref() != Some("done")) => AfterRun::Hold,
+        _ if replace && stopped => AfterRun::Hold,
+        // Stopped by the owner to send the queue's first message now.
+        _ if cancel_reason == Some(SEND_NOW) && stopped => AfterRun::Dispatch,
         Some("done") if o.cancelled => AfterRun::Pause(PAUSE_STOPPED),
         Some("done") if o.needs_owner() || session_pending() => AfterRun::Pause(PAUSE_NEEDS_OWNER),
         Some("done") => AfterRun::Dispatch,
@@ -325,6 +411,9 @@ mod tests {
         assert_eq!(decide(&done(|_| {}), None, || true), AfterRun::Pause(PAUSE_NEEDS_OWNER), "pending card in the session");
         let err = Outcome { terminal: Some("error".into()), ..Default::default() };
         assert_eq!(decide(&err, None, no), AfterRun::Pause(PAUSE_ERROR));
+        assert_eq!(decide(&err, Some(SEND_NOW), no), AfterRun::Dispatch);
+        assert_eq!(decide(&done(|o| o.cancelled = true), Some(SEND_NOW), no), AfterRun::Dispatch);
+        assert_eq!(decide(&done(|o| o.draft = true), Some(SEND_NOW), no), AfterRun::Pause(PAUSE_NEEDS_OWNER), "it ended by itself, with a draft");
         assert_eq!(decide(&Outcome::default(), None, no), AfterRun::Pause(PAUSE_ERROR));
     }
 

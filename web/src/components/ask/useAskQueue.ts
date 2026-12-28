@@ -1,13 +1,13 @@
 import { useCallback, useRef, useState } from "react";
 import {
-  enqueueChatMessage, fetchActiveChatRun, fetchChatQueue, isMissingRoute,
-  removeChatQueueItem, resumeChatQueue,
+  ApiError, enqueueChatMessage, fetchActiveChatRun, fetchChatQueue, isMissingRoute, moveChatQueueItem,
+  removeChatQueueItem, resumeChatQueue, sendChatQueueItemNow, updateChatQueueItem,
 } from "../../api";
 import type { ChatActiveRun, ChatQueue, DomainScope } from "../../types";
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import {
-  MAIN_SESSION_ID, askCtlText, normalizeQueue, queuedToComposer, sleep,
+  MAIN_SESSION_ID, askCtlText, normalizeQueue, sleep,
   type AskMessage,
 } from "./askModelHelpers";
 import type { ReadyAttachment } from "./chatAttachments";
@@ -15,7 +15,7 @@ import type { ReadyAttachment } from "./chatAttachments";
 export function useAskQueue({
   sessionIdRef, activeDomain, todoId, mountedRef, abortRef, pendingCancelRef,
   messagesRef, checkActiveRef, attachActiveRef, refreshSessions, returnToComposer,
-  nextAttachmentKey, onToast,
+  onQueueShown, onToast,
 }: {
   sessionIdRef: React.MutableRefObject<string | undefined>;
   activeDomain: DomainScope;
@@ -28,7 +28,8 @@ export function useAskQueue({
   attachActiveRef: React.MutableRefObject<(run: ChatActiveRun) => Promise<void>>;
   refreshSessions: () => Promise<unknown>;
   returnToComposer: (text: string, items: ReadyAttachment[]) => void;
-  nextAttachmentKey: () => string;
+  /** Ids of the queued messages, each time the queue was read. */
+  onQueueShown: (ids: string[]) => void;
   onToast: ToastFn;
 }) {
   const [queue, setQueueState] = useState<ChatQueue | null>(null);
@@ -40,18 +41,23 @@ export function useAskQueue({
   const queueSupportedRef = useRef(true);
   const activeSupportedRef = useRef(true);
   const pollingRef = useRef(false);
+  /** Session whose reply was stopped to send a queued message: the next run is that message. */
+  const dispatchDueRef = useRef<string | null>(null);
 
   const clearQueueState = useCallback(() => {
     setQueueState(null);
     queueRef.current = null;
   }, []);
 
-  const applyQueue = useCallback((next: ChatQueue | null) => {
-    queueReqRef.current++;
-    const q = normalizeQueue(next);
+  const showQueue = useCallback((q: ChatQueue | null) => {
     queueRef.current = q;
     setQueueState(q);
-  }, []);
+    if (q) onQueueShown(q.items.map((x) => x.id));
+  }, [onQueueShown]);
+  const applyQueue = useCallback((next: ChatQueue | null) => {
+    queueReqRef.current++;
+    showQueue(normalizeQueue(next));
+  }, [showQueue]);
 
   const markQueueUnsupported = useCallback(() => {
     queueSupportedRef.current = false;
@@ -67,16 +73,13 @@ export function useAskQueue({
     try {
       const { queue: q } = await fetchChatQueue(targetSid);
       const next = normalizeQueue(q);
-      if (req === queueReqRef.current && (sessionIdRef.current ?? MAIN_SESSION_ID) === targetSid) {
-        queueRef.current = next;
-        setQueueState(next);
-      }
+      if (req === queueReqRef.current && (sessionIdRef.current ?? MAIN_SESSION_ID) === targetSid) showQueue(next);
       return next;
     } catch (err) {
       if (isMissingRoute(err)) markQueueUnsupported();
       return null;
     }
-  }, [markQueueUnsupported, sessionIdRef]);
+  }, [markQueueUnsupported, sessionIdRef, showQueue]);
 
   const getActiveRun = useCallback(async (sid?: string): Promise<ChatActiveRun | null> => {
     if (!activeSupportedRef.current) return null;
@@ -118,8 +121,10 @@ export function useAskQueue({
         }
       });
     }
+    const due = dispatchDueRef.current === targetSid;
+    dispatchDueRef.current = null;
     const q = await refreshQueue(targetSid);
-    if (q && q.items.length && !q.paused) void pollForDispatch(targetSid);
+    if (q && !q.paused && (q.items.length || due)) void pollForDispatch(targetSid);
   }, [checkActiveRef, messagesRef, mountedRef, pendingCancelRef, pollForDispatch, refreshQueue, sessionIdRef]);
 
   const queueMessage = useCallback(async (text: string, items: ReadyAttachment[]): Promise<boolean> => {
@@ -142,27 +147,64 @@ export function useAskQueue({
     }
   }, [activeDomain, applyQueue, markQueueUnsupported, onToast, refreshSessions, returnToComposer, sessionIdRef, todoId]);
 
-  const removeQueued = useCallback(async (id: string, edit = false) => {
+  /** One request about a queued message; its answer is the new queue. */
+  const queueRequest = useCallback(async <R extends { queue: ChatQueue }>(id: string, request: (sid: string) => Promise<R>): Promise<R> => {
     const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
-    const item = queueRef.current?.items.find((x) => x.id === id);
-    if (!item) return;
     setQueueAction(id);
     try {
-      const { queue: q } = await removeChatQueueItem(targetSid, id);
-      if ((sessionIdRef.current ?? MAIN_SESSION_ID) === targetSid) {
-        applyQueue(q);
-        if (edit) returnToComposer(item.text, (item.attachments ?? []).map((a) => queuedToComposer(targetSid, a, nextAttachmentKey())));
-      }
-      void refreshSessions();
+      const res = await request(targetSid);
+      if ((sessionIdRef.current ?? MAIN_SESSION_ID) === targetSid) applyQueue(res.queue);
+      return res;
     } catch (err) {
-      onToast(errMsg(err, edit ? askCtlText().editQueuedFailed : askCtlText().deleteQueuedFailed), { tone: "error" });
       void refreshQueue(targetSid);
+      throw err;
     } finally {
       setQueueAction((cur) => (cur === id ? null : cur));
     }
-  }, [applyQueue, nextAttachmentKey, onToast, refreshQueue, refreshSessions, returnToComposer, sessionIdRef]);
+  }, [applyQueue, refreshQueue, sessionIdRef]);
 
-  const editQueued = useCallback((id: string) => removeQueued(id, true), [removeQueued]);
+  const removeQueued = useCallback(async (id: string) => {
+    try {
+      await queueRequest(id, (sid) => removeChatQueueItem(sid, id));
+      void refreshSessions();
+    } catch (err) {
+      onToast(errMsg(err, askCtlText().deleteQueuedFailed), { tone: "error" });
+    }
+  }, [onToast, queueRequest, refreshSessions]);
+
+  const moveQueued = useCallback(async (id: string, to: number) => {
+    try {
+      await queueRequest(id, (sid) => moveChatQueueItem(sid, id, to));
+    } catch (err) {
+      onToast(errMsg(err, askCtlText().moveQueuedFailed), { tone: "error" });
+    }
+  }, [onToast, queueRequest]);
+
+  /** Answers the steer id when the message went into the running reply. */
+  const sendQueuedNow = useCallback(async (id: string): Promise<string | undefined> => {
+    try {
+      const { mode, steer_id } = await queueRequest(id, (sid) => sendChatQueueItemNow(sid, id));
+      const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
+      if (mode === "steered") return steer_id;
+      if (abortRef.current) dispatchDueRef.current = targetSid; else void pollForDispatch(targetSid);
+      void refreshSessions();
+    } catch (err) {
+      onToast(errMsg(err, askCtlText().sendQueuedFailed), { tone: "error" });
+    }
+    return undefined;
+  }, [abortRef, onToast, pollForDispatch, queueRequest, refreshSessions, sessionIdRef]);
+
+  /** Changes a queued message in place; `gone`: it was sent meanwhile. */
+  const saveQueued = useCallback(async (id: string, text: string, items: ReadyAttachment[]): Promise<"saved" | "gone" | "failed"> => {
+    try {
+      await queueRequest(id, (sid) => updateChatQueueItem({ session_id: sid, id, text, attachment_ids: items.map((a) => a.meta.id) }));
+      return "saved";
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "not_found") return "gone";
+      onToast(errMsg(err, askCtlText().saveQueuedFailed), { tone: "error" });
+      return "failed";
+    }
+  }, [onToast, queueRequest]);
 
   const resumeQueue = useCallback(async () => {
     const targetSid = sessionIdRef.current ?? MAIN_SESSION_ID;
@@ -183,6 +225,6 @@ export function useAskQueue({
   return {
     queue, queueSupported, queueAction, activeSupportedRef,
     clearQueueState, refreshQueue, getActiveRun, afterRunEnded,
-    queueMessage, removeQueued, editQueued, resumeQueue,
+    queueMessage, removeQueued, moveQueued, sendQueuedNow, saveQueued, resumeQueue,
   };
 }

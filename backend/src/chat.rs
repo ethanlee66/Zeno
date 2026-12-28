@@ -17,6 +17,7 @@ mod pi;
 mod receipts;
 mod records;
 mod retrieval;
+mod rewind;
 mod row_sections;
 mod runs;
 mod sessions;
@@ -39,11 +40,11 @@ pub use sessions::{
 };
 pub use text::strip_choice_block;
 pub use tools::record_chat_action;
-pub(crate) use runs::RunCancel;
+pub(crate) use runs::{RunCancel, interrupt_for_queue, run_needs_owner, steer_queued};
 pub(crate) use sessions::{ResultRoute, bound_workspace, read_session, result_route, session_exists};
 use cli::run_local_cli;
 use compaction::compact_main_outside_lock;
-use runs::{active_run_logs, with_coord};
+use runs::{RunFlags, active_run_logs, with_coord};
 use turn::{TurnCtx, TurnError, TurnState, close_steers, finalize_turn, prepare_turn, turn_metas};
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -123,7 +124,7 @@ impl Launch {
 
 /// The run's log once its turn is prepared, and the console subscriber waiting for it.
 #[derive(Default)]
-struct LogSlot { log: RefCell<Option<Arc<RunLog>>>, early: RefCell<Option<Subscriber>> }
+struct LogSlot { log: RefCell<Option<Arc<RunLog>>>, early: RefCell<Option<Subscriber>>, flags: RefCell<Option<Arc<RunFlags>>> }
 
 impl LogSlot {
     /// Opens the run log (after the slot claim and every validation): registered for `/api/chat/active` and
@@ -141,6 +142,7 @@ impl LogSlot {
         with_coord(|c| c.logs.insert(ctx.session_id.clone(), log.clone()));
         if let Some(sub) = self.early.borrow_mut().take() { log.attach(0, sub); }
         *self.log.borrow_mut() = Some(log.clone());
+        *self.flags.borrow_mut() = Some(ctx.run_cancel.flags.clone());
         log
     }
 }
@@ -168,10 +170,11 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
         .map(SpawnItem::from_frame).collect();
     drop(spawn);
     if let Err(e) = ran {
-        if st.spawns.is_empty() { return Err(e); }
-        // Work was already sent off: the turn is kept like a failed CLI run (the owner's message and an error reply, both
-        // with the run and its dispatches), so the console shows them and the follow-up finds the original request.
+        if st.spawns.is_empty() && !ctx.rewound { return Err(e); }
+        // Work was already sent off, or an edited message was replaced: the turn is kept like a failed CLI run (the
+        // owner's message and an error reply, both with the run and its dispatches), so the console shows them and the follow-up finds the original request.
         st.error = Some(first_str(&e.0, &["error"]).unwrap_or("error").to_string());
+        if ctx.rewound { st.error_code = first_str(&e.0, &["code"]).map(str::to_string); }
     }
     let waiting = if st.cancelled || st.error.is_some() { "dropped" } else { "deferred" };
     close_steers(&ctx, &mut st, emit, waiting);
@@ -184,6 +187,7 @@ fn run_turn(root: &Path, body: &Value, ticket: &ChatTicket, launch: &mut Launch,
 /// its log is dropped and the session's queue decides what happens next. Returns the log if the turn started.
 fn drive(root: &Path, body: &Value, ticket: &ChatTicket, mut launch: Launch, emit: &mut dyn FnMut(&str, Value)) -> Option<Arc<RunLog>> {
     let slot = LogSlot { early: RefCell::new(launch.attach.take()), ..Default::default() };
+    let mut stored = true;
     {
         let mut out = |ev: &str, pl: Value| {
             let log = slot.log.borrow().clone();
@@ -201,12 +205,19 @@ fn drive(root: &Path, body: &Value, ticket: &ChatTicket, mut launch: Launch, emi
                 { let r = root.to_path_buf(); std::thread::spawn(move || { compact_main_outside_lock(&r); }); }
             }
             Ok(false) => {}
-            Err(e) => out("error", e.0),
+            Err(e) => { stored = false; out("error", e.0) }
         }
     }
     let log = slot.log.take()?;
     log.close();
     with_coord(|c| if c.logs.get(&log.session_id).is_some_and(|l| Arc::ptr_eq(l, &log)) { c.logs.remove(&log.session_id); });
+    // Queued messages steered into this reply that it did not take (or that were lost with it) wait in the queue again.
+    if let Some(flags) = slot.flags.take() {
+        let taken = if stored { log.outcome().delivered_steers } else { vec![] };
+        chat_queue::restore_steers(root, &log.session_id, || {
+            std::mem::take(&mut flags.steer().queued).into_iter().filter(|(id, _)| !taken.contains(id)).map(|(_, item)| item).collect()
+        });
+    }
     chat_queue::after_run(root, &log);
     // Sub-agent follow-ups waiting for this session run now, ahead of the owner's queue (`chat_followup`).
     crate::chat_followup::after_run(root, &log.session_id);
@@ -234,7 +245,7 @@ pub fn ask_sync_ticketed(root: &Path, body: &Value, ticket: &ChatTicket) -> Resu
     ask_stream_ticketed(root, body, ticket, None, |ev, p| match ev { "done" => done_doc = Some(p), "error" => err_doc = Some(p), _ => {} });
     if let Some(err) = err_doc {
         let status = match err["code"].as_str() {
-            Some("session_busy") => 409,
+            Some("session_busy" | "run_active" | "rewind_conflict" | "rewind_unsupported") => 409,
             Some(
                 "empty_message" | "invalid_domain" | "invalid_todo_id" | "invalid_session_id"
                 | "domain_locked" | "invalid_engine" | "invalid_attachment",

@@ -67,7 +67,7 @@ fn topic(title: &str) -> Value { json!({"new": {"title": title, "acceptance": CH
 
 /// `work` (strict) and `side` (default); git repos `svc` (work), `sidesvc` (side), `dup` (both) and the unregistered
 /// `loose`. An external runner that takes dispatched work: `start` and `send` leave a file each and the session runs
-/// until `status/<session>` says otherwise; `start` fails while `refuse` exists.
+/// until `status/<session>` says otherwise; `start` fails while `refuse` exists, `send` while `refuse-send` does.
 fn env() -> Env {
     let tmp = root_with_domains(json!([{"id": "work", "label": "Work", "isolation": "strict"}, {"id": "side", "label": "Side", "is_default": true}]));
     let r = fs::canonicalize(tmp.path()).unwrap();
@@ -81,7 +81,8 @@ case "$1" in
   status) if [ -f "status/$2" ]; then cat "status/$2"; else echo '{"state":"running"}'; fi ;;
   start) if [ -f refuse ]; then echo 'no licence' >&2; exit 1; fi
     n=$(ls starts | wc -l | tr -d ' '); cat > "starts/$n"; echo "{\"session_id\":\"sess-$$-$n\"}" ;;
-  send) n=$(ls sends | wc -l | tr -d ' '); cat > "sends/$n"; rm -f "status/$2"; echo '{"ok":true}' ;;
+  send) if [ -f refuse-send ]; then echo busy >&2; exit 1; fi
+    n=$(ls sends | wc -l | tr -d ' '); cat > "sends/$n"; rm -f "status/$2"; echo '{"ok":true}' ;;
   stop) echo '{"state":"cancelled","messages":[]}' > "status/$2"; echo '{"ok":true}' ;;
   *) exit 1 ;;
 esac
@@ -298,6 +299,31 @@ fn a_session_without_a_to_do_queues_and_is_interrupted_like_one_with() {
     e.finish(&d, "completed", "主人这轮做完了");
     assert_eq!(store::dispatches(r), before);
     assert_eq!((e.session(&d).receipt.unwrap().turn, session_queue::load_queue(r, &Scope::session("side", &pid)).items.len()), (2, 0));
+}
+
+#[test]
+fn a_queued_dispatch_can_be_edited_and_sent_now_and_stays_queued_when_that_fails() {
+    let e = env(); let r = e.r();
+    let tid = e.todo("side", "比较三家供应商");
+    let first = e.sent("s_disp30", json!({"todo_id": tid, "message": "先比价格"}));
+    let second = e.sent("s_disp30", json!({"todo_id": tid, "message": "再比售后"}));
+    let item = second.queue_item_id.clone().unwrap();
+    let edit = json!({"domain": "side", "todo_id": tid, "id": item, "message": "再比售后和交期", "dispatch_id": "forged"});
+    let (code, out) = session_queue::update_api(r, &edit).unwrap();
+    assert!(code == 200 && out["queue"]["items"][0]["dispatch_id"] == json!(second.id) && out["queue"]["items"][0]["id"] == json!(item), "{out}");
+    assert_eq!(e.rec(&second.id).message, "再比售后和交期", "reports and a retry use the new text");
+    let now = || session_queue::send_now_api(r, &json!({"domain": "side", "todo_id": tid, "id": item})).unwrap();
+
+    fs::write(r.join("refuse-send"), "x").unwrap();
+    let (code, out) = now();
+    assert!(code != 200 && out["queue"]["items"][0]["id"] == json!(item), "{out}");
+    let kept = e.rec(&second.id);
+    assert!(kept.state == State::Queued && kept.queue_item_id.as_deref() == Some(item.as_str()) && kept.reason.is_some(), "{kept:?}");
+    fs::remove_file(r.join("refuse-send")).unwrap();
+    let (code, out) = now();
+    assert!(code == 200 && out["queue"]["items"] == json!([]) && out["queue"]["paused"] == false, "{out}");
+    assert_eq!((e.rec(&first.id).state, e.rec(&second.id).state), (State::Superseded, State::Running));
+    assert_eq!(now().0, 404);
 }
 
 // ---------------------------------------------------------------------------

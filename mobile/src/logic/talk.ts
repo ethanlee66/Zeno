@@ -313,6 +313,7 @@ export class Talk {
       void this.reader.reload();
       return;
     }
+    for (const e of reading.events) if (e.kind === "rewind" && e.from > 0) this.doubtAt = Math.min(this.doubtAt, e.from - 1);
     this.events = mergeEvents(this.events, reading.events);
     const lines = keepSame(this.state.lines, linesOf(reading, this.events, this.task.prompt));
     if (before?.phase === "running" && reading.phase !== "running") this.onceMore = true;

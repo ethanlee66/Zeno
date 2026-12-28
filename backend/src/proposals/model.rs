@@ -199,6 +199,9 @@ pub struct ActionProposal {
     /// The failed / cancelled card this one was re-created from. Only on old records. Not hashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
+    /// The session that started the to-do over: this one is no longer shown or continued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
 }
 
 /// See [`ActionProposal::chat_followup`].

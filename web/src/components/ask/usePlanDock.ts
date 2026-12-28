@@ -12,14 +12,16 @@ export function usePlanDock({ session, plan, onAnswered, onToast }: {
   const t = useT().ask.plan;
   const plans = useMemo(() => (plan ? [plan] : []), [plan]);
   const { text, setText, submit, att } = session;
-  const dock = useQuestionDock({
+  const asked = useQuestionDock({
     question: null, plans, text, clearText: () => setText(""), hasAttachments: att.hasUserUploads,
     onPlanAnswered: onAnswered, onToast,
   });
+  // The message box holds another message while one is being changed: the plan waits.
+  const dock = session.edit ? { ...asked, step: null } : asked;
   const controller: AgentSessionController = {
     ...session,
     submit: async (interrupt, suggestion, again) => {
-      if (!interrupt && !suggestion && !again && dock.submitText()) return;
+      if (!interrupt && !suggestion && !again && !session.edit && dock.submitText()) return;
       await submit(interrupt, suggestion, again);
     },
   };

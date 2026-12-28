@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  fetchProposals, fetchSessionQueue, inspectLocalDirectory, removeSessionQueueItem,
-  resumeSessionQueue, sendSessionMessage, stopTaskSession,
+  ApiError, fetchProposals, fetchSessionQueue, inspectLocalDirectory, moveSessionQueueItem, removeSessionQueueItem,
+  resumeSessionQueue, sendSessionMessage, sendSessionQueueItemNow, stopTaskSession, updateSessionQueueItem,
 } from "../../api";
 import { useDomains } from "../../domains";
-import { useT } from "../../i18n";
+import { tr, useT } from "../../i18n";
 import { pickLocalDirectory } from "../../notesApi";
 import type { SessionNextInput } from "../../sessionDetailTypes";
 import type {
   ActionProposal, DomainId, DomainRepo, RunnerModelsResponse,
-  SessionQueuedTurnView, SessionQueueView, TaskType,
+  SessionQueueView, TaskType,
 } from "../../types";
 import { errMsg, readJsonStorage, writeJsonStorage } from "../../utils/common";
 import type { SessionScope } from "../../utils/sessionScope";
@@ -18,10 +18,14 @@ import {
   EMPTY_RUNNER_SELECTION, isEmptySelection, loadRunnerModelsCached,
   subscribeRunnerModelsInvalidated, taskDefaultSelection, type RunnerModelSelection,
 } from "../RunnerModelPicker";
+import { focusEnd } from "../composer/focusEnd";
+import { isQueuedEditGone, type EditTarget } from "../composer/messageEdit";
 import { useReplyDraft } from "../html-view/useReplyDraft";
-import { toParam, useTodoAttachments } from "../todo-workbench/useTodoAttachments";
-import { clearComposerDraft, getComposerDraft, updateComposerDraft, useComposerDraft } from "./composerDrafts";
-import type { ResendTurn, SessionWorkspaceChoice } from "./sessionTypes";
+import { queuedInputRefs, toComposerAttachment, toParam, useTodoAttachments } from "../todo-workbench/useTodoAttachments";
+import {
+  clearComposerDraft, closeComposerEdit, dropComposerEdit, getComposerDraft, openComposerEdit, updateComposerDraft, useComposerDraft,
+} from "./composerDrafts";
+import type { EditableTurn, ResendTurn, SessionWorkspaceChoice, TurnRef } from "./sessionTypes";
 
 const MAX_RECENT_CUSTOM_DIRS = 6;
 const customDirsStorageKey = (domain: DomainId) => `zeno.todo.customDirs.${domain}`;
@@ -116,7 +120,8 @@ export function useAgentSession({
   const [liveBranch, setLiveBranch] = useState("");
   const [reloadSignal, setReloadSignal] = useState(0);
 
-  const { text, sending } = useComposerDraft(entityKey);
+  const { text, sending, edit } = useComposerDraft(entityKey);
+  const [cutTurn, setCutTurn] = useState<TurnRef | null>(null);
   const setText = useCallback((next: string | ((prev: string) => string)) => {
     updateComposerDraft(entityKey, (d) => ({ text: typeof next === "function" ? next(d.text) : next }));
   }, [entityKey]);
@@ -158,6 +163,7 @@ export function useAgentSession({
     setQueue(null);
     setQueueBusyId(null);
     setResumingQueue(false);
+    setCutTurn(null);
     userPickedModelRef.current = false;
     setModelSel(EMPTY_RUNNER_SELECTION);
     return () => {
@@ -270,18 +276,29 @@ export function useAgentSession({
     return () => { cancelled = true; unsub(); };
   }, []);
 
+  /** The message being changed was sent or removed meanwhile. */
+  const editTargetSent = useCallback((key: string) => {
+    const t = tr().ask.edit;
+    onToast?.(dropComposerEdit(key) ? t.sentMeanwhileKept : t.sentMeanwhile, { tone: "warning" });
+  }, [onToast]);
+  const showQueue = useCallback((next: SessionQueueView | null) => {
+    setQueue(next);
+    const draft = getComposerDraft(entityKeyRef.current);
+    if (!draft.sending && isQueuedEditGone(draft.edit, (next?.items ?? []).map((x) => x.id))) editTargetSent(entityKeyRef.current);
+  }, [editTargetSent]);
+
   const reloadQueue = useCallback(async (): Promise<SessionQueueView | null> => {
     const key = entityKeyRef.current;
     try {
       const res = await fetchSessionQueue(scope);
       if (entityKeyRef.current !== key) return null;
       const next = res.queue ?? null;
-      setQueue(next);
+      showQueue(next);
       return next;
     } catch {
       return null;
     }
-  }, [scope]);
+  }, [scope, showQueue]);
 
   useEffect(() => {
     let cancelled = false;
@@ -289,12 +306,12 @@ export function useAgentSession({
     void fetchSessionQueue(scope)
       .then((res) => {
         if (!cancelled && entityKeyRef.current === key) {
-          setQueue(res.queue ?? null);
+          showQueue(res.queue ?? null);
         }
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [scope, entityKey]);
+  }, [scope, entityKey, showQueue]);
 
   const existingRepos = useMemo(() => {
     const valid = repos.filter((r) => r.exists);
@@ -423,8 +440,8 @@ export function useAgentSession({
     void checkAutoDrain(0);
   }, [loadProposals, onChanged, onTurnSettledExtra, reloadQueue]);
 
-  const applyDispatchedProposal = useCallback((nextProposal: ActionProposal, mode: "started" | "followup", todoMoved?: boolean) => {
-    setProposals((prev) => [nextProposal, ...prev.filter((p) => p.id !== nextProposal.id && p.status !== "pending_approval")]);
+  const applyDispatchedProposal = useCallback((nextProposal: ActionProposal, mode: "started" | "followup", todoMoved?: boolean, replaced?: string) => {
+    setProposals((prev) => [nextProposal, ...prev.filter((p) => p.id !== nextProposal.id && p.id !== replaced && p.status !== "pending_approval")]);
     setSessionRunning(true);
     setReloadSignal((n) => n + 1);
     if (todoMoved || mode === "started") onChanged?.();
@@ -450,31 +467,37 @@ export function useAgentSession({
     }
   }, [activeProposal, domain, onChanged, onToast, reloadQueue, stopping, tw.stopFailed, tw.stoppedToast]);
 
-  const handleQueueRemove = useCallback(async (item: SessionQueuedTurnView, recallToInput: boolean) => {
-    if (queueBusyId) return;
+  /** One request about a queued message; its answer is the new queue. */
+  const queueRequest = useCallback(async <R extends { queue?: SessionQueueView }>(id: string, request: () => Promise<R>, failed: string): Promise<R | null> => {
     const key = entityKeyRef.current;
-    setQueueBusyId(item.id);
+    setQueueBusyId(id);
     try {
-      const res = await removeSessionQueueItem(scope, item.id);
-      if (recallToInput) {
-        const removed = res.removed ?? item;
-        if (removed.text) {
-          setText((prev) => (prev.trim() ? `${prev.trim()}\n${removed.text}` : removed.text));
-        }
-        att.restoreQueuedInputs(removed.inputs, removed.attachment_names);
-      }
-      if (entityKeyRef.current !== key) return;
-      setQueue(res.queue);
-      if (recallToInput) requestAnimationFrame(() => inputRef.current?.focus());
+      const res = await request();
+      if (entityKeyRef.current !== key) return null;
+      if (res.queue) showQueue(res.queue);
+      return res;
     } catch (err) {
       if (entityKeyRef.current === key) {
-        onToast?.(errMsg(err, tw.sendFailed), { tone: "error" });
+        onToast?.(errMsg(err, failed), { tone: "error" });
         void reloadQueue();
       }
+      return null;
     } finally {
       if (entityKeyRef.current === key) setQueueBusyId(null);
     }
-  }, [att, onToast, queueBusyId, reloadQueue, scope, setText, tw.sendFailed]);
+  }, [onToast, reloadQueue, showQueue]);
+
+  const removeQueued = useCallback((id: string) => {
+    void queueRequest(id, () => removeSessionQueueItem(scope, id), tr().ask.ctl.deleteQueuedFailed);
+  }, [queueRequest, scope]);
+  const moveQueued = useCallback((id: string, to: number) => {
+    void queueRequest(id, () => moveSessionQueueItem(scope, id, to), tr().ask.ctl.moveQueuedFailed);
+  }, [queueRequest, scope]);
+  const sendQueuedNow = useCallback(async (id: string) => {
+    const res = await queueRequest(id, () => sendSessionQueueItemNow(scope, id), tr().ask.ctl.sendQueuedFailed);
+    if (res && !res.queue) void reloadQueue();
+    if (res?.proposal && res.mode !== "queued") applyDispatchedProposal(res.proposal, res.mode === "started" ? "started" : "followup", res.todo_moved);
+  }, [applyDispatchedProposal, queueRequest, reloadQueue, scope]);
 
   const handleQueueResume = useCallback(async () => {
     if (resumingQueue) return;
@@ -483,7 +506,7 @@ export function useAgentSession({
     try {
       const res = await resumeSessionQueue(scope);
       if (entityKeyRef.current !== key) return;
-      setQueue(res.queue);
+      showQueue(res.queue);
       if (res.dispatched && res.result?.proposal) {
         const mode = res.result.mode === "started" ? "started" : "followup";
         applyDispatchedProposal(res.result.proposal, mode, res.result.todo_moved);
@@ -493,10 +516,91 @@ export function useAgentSession({
     } finally {
       if (entityKeyRef.current === key) setResumingQueue(false);
     }
-  }, [applyDispatchedProposal, onToast, resumingQueue, scope, tw.sendFailed]);
+  }, [applyDispatchedProposal, onToast, resumingQueue, scope, showQueue, tw.sendFailed]);
+
+  const openEdit = useCallback((target: EditTarget, message: string, inputs: ResendTurn["inputs"]): boolean => {
+    if (sending || stopping) return false;
+    if (att.uploading) { onToast?.(tw.attachUploading, { tone: "warning" }); return false; }
+    openComposerEdit(entityKey, target, { text: message, attachments: inputs.map((ref) => toComposerAttachment({ ...ref, auto: false })) });
+    focusEnd(inputRef);
+    return true;
+  }, [att.uploading, entityKey, onToast, sending, stopping, tw.attachUploading]);
+
+  const editQueued = useCallback((id: string): boolean => {
+    const item = queue?.items.find((x) => x.id === id);
+    return item !== undefined && openEdit({ kind: "queued", id }, item.text, queuedInputRefs(item.inputs, item.attachment_names));
+  }, [openEdit, queue]);
+  const editLastQueued = useCallback((): boolean => {
+    const last = queue?.items.at(-1);
+    return !edit && last !== undefined && editQueued(last.id);
+  }, [edit, editQueued, queue]);
+  const editTurn = useCallback((t: EditableTurn) => {
+    openEdit({ kind: "sent", id: t.proposalId, place: t.turn, at: t.at, keepsWork: t.keepsWork }, t.text, t.inputs);
+  }, [openEdit]);
+  const cancelEdit = useCallback(() => {
+    if (!getComposerDraft(entityKey).sending) closeComposerEdit(entityKey);
+  }, [entityKey]);
+
+  /** The conversation after a message went out. */
+  const showSent = useCallback((res: Awaited<ReturnType<typeof sendSessionMessage>>, replaced?: string) => {
+    userPickedModelRef.current = false;
+    setManualWs(null);
+    sentNextRef.current = nextInput;
+    setReportedNext(null);
+    if (res.queue) showQueue(res.queue);
+    if (res.mode === "queued") {
+      onToast?.(tw.queuedToast);
+    } else if (res.proposal) {
+      // Show what the send resolved to, also when it equals the previous model.
+      setModelSel(proposalSelection(res.proposal));
+      applyDispatchedProposal(res.proposal, res.mode, res.todo_moved, replaced);
+    }
+  }, [applyDispatchedProposal, nextInput, onToast, showQueue, tw.queuedToast]);
+
+  /** Saves a queued message in its place, or sends a changed message again in place of its turn. */
+  const submitEdit = useCallback(async () => {
+    const key = entityKey, body = text.trim(), inputs = att.shownInputs();
+    if (!edit || stopping || getComposerDraft(key).sending || att.uploading || (!body && !inputs.length)) return;
+    const { target } = edit;
+    if (target.kind === "sent" && effectiveRunning) { onToast?.(tr().ask.edit.waitsForReply, { tone: "warning" }); return; }
+    const model = userPickedModelRef.current ? modelSendFields(modelSel, true, true) : {};
+    const here = () => mountedRef.current && entityKeyRef.current === key;
+    updateComposerDraft(key, () => ({ sending: true }));
+    try {
+      if (target.kind === "queued") {
+        const res = await updateSessionQueueItem({ scope, id: target.id, message: body, inputs, ...model });
+        closeComposerEdit(key);
+        if (here()) showQueue(res.queue);
+        return;
+      }
+      setCutTurn({ proposalId: target.id, turn: target.place });
+      const res = await sendSessionMessage({ scope, message: body, rewind_turn: target.place, inputs, ...model });
+      closeComposerEdit(key);
+      if (here()) showSent(res, res.proposal && res.proposal.id !== target.id ? target.id : undefined); else onChanged?.();
+    } catch (err) {
+      const code = err instanceof ApiError ? err.code : undefined;
+      if (here()) setCutTurn(null);
+      if (target.kind === "queued" && code === "not_found") {
+        editTargetSent(key);
+        void reloadQueue();
+        return;
+      }
+      onToast?.(errMsg(err, tw.sendFailed), { tone: "error" });
+      if (code === "rewind_conflict" || code === "rewind_unsupported") {
+        // This message can no longer be replaced; what was written stays in the box.
+        dropComposerEdit(key);
+        if (here()) setReloadSignal((n) => n + 1);
+      }
+    } finally {
+      updateComposerDraft(key, () => ({ sending: false }));
+    }
+  }, [
+    att, edit, editTargetSent, effectiveRunning, entityKey, modelSel, onChanged, onToast, reloadQueue, scope, showQueue, showSent, stopping, text, tw.sendFailed,
+  ]);
 
   /** Sends the composer's content, or instead `suggestion` (the prediction) or `again` (a failed turn). */
   const submit = useCallback(async (interrupt = false, suggestion?: SessionNextInput, again?: ResendTurn) => {
+    if (edit && !suggestion && !again) { await submitEdit(); return; }
     const body = (again ? again.text : suggestion ? suggestion.text ?? "" : text).trim();
     if (stopping || getComposerDraft(entityKey).sending) return;
     if (again ? !body || effectiveRunning : (!body && !att.hasUserUploads) || att.uploading) return;
@@ -529,19 +633,8 @@ export function useAgentSession({
         onChanged?.();
         return;
       }
-      userPickedModelRef.current = false;
-      setManualWs(null);
-      sentNextRef.current = nextInput;
-      setReportedNext(null);
+      showSent(res);
       if (!again) att.clearNotes();
-      if (res.queue) setQueue(res.queue);
-      if (res.mode === "queued") {
-        onToast?.(tw.queuedToast);
-      } else if (res.proposal) {
-        // Show what the send resolved to, also when it equals the previous model.
-        setModelSel(proposalSelection(res.proposal));
-        applyDispatchedProposal(res.proposal, res.mode, res.todo_moved);
-      }
       const ww = res.workspace_warning;
       if (ww) {
         const [todoLabel, repoLabel] = [domains.labelOf(ww.todo_domain), domains.labelOf(ww.repo_workspace)];
@@ -558,18 +651,19 @@ export function useAgentSession({
     }
   }, [
     activeProposal,
-    applyDispatchedProposal,
     att,
     domains,
     effectiveRunning,
     effectiveWs,
+    edit,
     entityKey,
     modelSel,
-    nextInput,
     onChanged,
     onToast,
     scope,
+    showSent,
     stopping,
+    submitEdit,
     text,
     tw,
     useWorktree,
@@ -589,6 +683,10 @@ export function useAgentSession({
   }, []);
 
   const draftReply = useReplyDraft(setText, inputRef);
+  const editedTurn = useMemo<TurnRef | null>(
+    () => (edit?.target.kind === "sent" ? { proposalId: edit.target.id, turn: edit.target.place } : null),
+    [edit],
+  );
 
   return {
     entityKey,
@@ -635,8 +733,20 @@ export function useAgentSession({
     sendSuggestion,
     resend,
     handleStop,
-    handleQueueRemove,
     handleQueueResume,
+    removeQueued,
+    moveQueued,
+    sendQueuedNow,
+    /** The message that is being changed in the message box. */
+    edit: edit?.target,
+    editQueued,
+    editLastQueued,
+    editTurn,
+    cancelEdit,
+    /** The session whose sent messages can be changed. */
+    editableProposalId: activeProposal && !activeProposal.receipt?.workspace_reclaimed_at ? activeProposal.id : undefined,
+    editedTurn,
+    cutTurn,
   };
 }
 

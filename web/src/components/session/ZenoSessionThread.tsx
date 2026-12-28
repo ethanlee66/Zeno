@@ -10,11 +10,12 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import { SessionDetailDrawer } from "../SessionDetailDrawer";
 import { buildTurnGroups, type TimelineNoteItem, type TimelineToolStep } from "../sessionDetailHelpers";
 import { isSessionStateActive, useSessionDetailStream } from "../useSessionDetailStream";
+import { changedSomething } from "../ask/askModelHelpers";
 import { formatRunnerShort, stripAttachmentDisplayTag } from "./draftExtract";
 import { readOwnerMessage } from "./ownerText";
 import { lastNextInput, stripNextInput } from "./nextInput";
 import { SessionTurnRow } from "./SessionTurnRow";
-import type { ResendTurn, SessionTurnItem } from "./sessionTypes";
+import type { EditableTurn, ResendTurn, SessionTurnItem, TurnRef } from "./sessionTypes";
 
 /** Name of the engine a session was started on ("" when unknown). */
 function sessionEngineName(p: ActionProposal, runners?: RunnerSummary[]): string {
@@ -35,7 +36,17 @@ function SessionDivider({ engine }: { engine: string }) {
   );
 }
 
-interface SessionSegmentStreamProps {
+interface TurnEditProps {
+  /** Opens a sent message in the message box. */
+  onEditTurn?: (turn: EditableTurn) => void;
+  editDisabled: boolean;
+  /** The message that is being changed: what follows it is faded. */
+  editedTurn: TurnRef | null;
+  /** The turns from this one on are being replaced: they are gone until the session is read again. */
+  cutTurn: TurnRef | null;
+}
+
+interface SessionSegmentStreamProps extends TurnEditProps {
   domain: DomainId;
   proposal: ActionProposal;
   runners?: RunnerSummary[];
@@ -70,6 +81,10 @@ function SessionSegmentStream({
   onApplyDraft,
   onRetry,
   onPickReply,
+  onEditTurn,
+  editDisabled,
+  editedTurn,
+  cutTurn,
   onToast,
 }: SessionSegmentStreamProps) {
   const tw = useT().todos.workbench;
@@ -264,6 +279,8 @@ function SessionSegmentStream({
         turnError: recordedErr && recordedErr.kind === "error" ? recordedErr.text : undefined,
         durationSeconds,
         startedAt,
+        editable: userMsg?.editable,
+        userAt: userMsg?.at ?? startedAt,
         resend: userMsg?.text && userText ? { text: said.by === "event" ? userMsg.text : userText, inputs: turnInputs } : undefined,
       };
       if (
@@ -271,6 +288,8 @@ function SessionSegmentStream({
         turnNum < maxTurn &&
         prev.userText === item.userText &&
         prev.saidBy === item.saidBy &&
+        prev.editable === item.editable &&
+        prev.userAt === item.userAt &&
         prev.assistantText === item.assistantText &&
         prev.images === item.images &&
         prev.turnError === item.turnError &&
@@ -341,9 +360,24 @@ function SessionSegmentStream({
     setDrawerOpen(true);
   }, []);
 
+  const handleEdit = useCallback((turn: SessionTurnItem) => {
+    if (!turn.resend) return;
+    const removed = [...prevTurnsRef.current.values()].filter((it) => it.turn >= turn.turn);
+    onEditTurn?.({
+      ...turn.resend, proposalId: proposal.id, turn: turn.turn, at: turn.userAt ?? "",
+      keepsWork: removed.some((it) => changedSomething(it.toolCalls)),
+    });
+  }, [onEditTurn, proposal.id]);
+
+  const cutRef = useRef<{ cut: TurnRef; snapshot: typeof stream.snapshot } | null>(null);
+  if (cutTurn !== (cutRef.current?.cut ?? null)) cutRef.current = cutTurn && { cut: cutTurn, snapshot: stream.snapshot };
+  const cut = cutRef.current?.snapshot === stream.snapshot && cutRef.current?.cut.proposalId === proposal.id ? cutRef.current.cut.turn : Infinity;
+  const edited = editedTurn?.proposalId === proposal.id ? editedTurn.turn : Infinity;
+
   return (
     <div className="space-y-5">
       {turns.map((turn, idx) => {
+        if (turn.turn >= cut) return null;
         const isLatestTurn = idx === turns.length - 1;
         const turnRunning = isLatestTurn && isActive;
         const activeError = turn.turnError || (isLatestTurn && isFailed ? errorText || tw.turnFailed : undefined);
@@ -363,6 +397,9 @@ function SessionSegmentStream({
             onOpenExternal={triggerOpenExternal}
             onOpenFullLog={triggerOpenFullLog}
             onRetry={resend ? onRetry : undefined}
+            onEdit={onEditTurn && handleEdit}
+            editDisabled={editDisabled}
+            faded={turn.turn > edited ? "all" : turn.turn === edited ? "answer" : undefined}
           />
         );
       })}
@@ -379,8 +416,10 @@ function SessionSegmentStream({
   );
 }
 
-export interface ZenoSessionThreadProps {
+export interface ZenoSessionThreadProps extends TurnEditProps {
   domain: DomainId;
+  /** The session whose messages can be changed. */
+  editableProposalId?: string;
   proposals: ActionProposal[];
   runners?: RunnerSummary[];
   reloadSignal: number;
@@ -412,6 +451,11 @@ export function ZenoSessionThread({
   onApplyDraft,
   onRetry,
   onPickReply,
+  editableProposalId,
+  onEditTurn,
+  editDisabled,
+  editedTurn,
+  cutTurn,
   onToast,
 }: ZenoSessionThreadProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -452,6 +496,10 @@ export function ZenoSessionThread({
               onApplyDraft={onApplyDraft}
               onRetry={isLatest ? onRetry : undefined}
               onPickReply={onPickReply}
+              onEditTurn={p.id === editableProposalId ? onEditTurn : undefined}
+              editDisabled={editDisabled}
+              editedTurn={editedTurn}
+              cutTurn={cutTurn}
               onToast={onToast}
             />
           </Fragment>

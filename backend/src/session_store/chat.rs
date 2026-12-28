@@ -126,7 +126,7 @@ pub(crate) fn save_on(c: &Connection, sess: &ChatSession, new: &[ChatRecord]) ->
                ON CONFLICT(id) DO UPDATE SET rev=rev+1, window_start=excluded.window_start, payload=excluded.payload",
         params![sess.id, window_start, to_text(&next_header(sess, old.as_deref())?)?]).map_err(sql_err)?;
     if new.is_empty() { return Ok(()); }
-    let last: i64 = c.query_row("SELECT coalesce(max(seq), 0) FROM chat_messages WHERE session_id=?1", [&sess.id], |r| r.get(0)).map_err(sql_err)?;
+    let last = last_seq_on(c, &sess.id)?;
     let mut st = c.prepare_cached("INSERT INTO chat_messages(session_id, seq, payload) VALUES (?1, ?2, ?3)").map_err(sql_err)?;
     for (i, m) in new.iter().enumerate() { st.execute(params![sess.id, last + i as i64 + 1, to_text(m)?]).map_err(sql_err)?; }
     Ok(())
@@ -135,6 +135,18 @@ pub(crate) fn save_on(c: &Connection, sess: &ChatSession, new: &[ChatRecord]) ->
 /// Deletes the session with its messages; `false` when there was none.
 pub(crate) fn delete_on(c: &Connection, id: &str) -> Result<bool> {
     c.execute("DELETE FROM chat_sessions WHERE id=?1", [id]).map(|n| n > 0).map_err(sql_err)
+}
+
+/// `seq` of the newest message, 0 without one.
+pub(crate) fn last_seq_on(c: &Connection, id: &str) -> Result<i64> {
+    c.query_row("SELECT coalesce(max(seq), 0) FROM chat_messages WHERE session_id=?1", [id], |r| r.get(0)).map_err(sql_err)
+}
+
+/// Removes the messages from `seq` on; the caller then stores the header with [`save_on`]. Their numbers are used
+/// again, so the revision is noted for the search index ([`revs_on`]).
+pub(crate) fn cut_on(c: &Connection, id: &str, seq: i64) -> Result<()> {
+    c.execute("DELETE FROM chat_messages WHERE session_id=?1 AND seq>=?2", params![id, seq]).map_err(sql_err)?;
+    c.execute("UPDATE chat_sessions SET rev=rev+1, payload=json_set(payload, '$.cut_rev', rev+1) WHERE id=?1", [id]).map(|_| ()).map_err(sql_err)
 }
 
 /// Up to `limit` main-session messages older than `before` and than the live window, oldest first with their `seq`,
@@ -152,10 +164,11 @@ pub(crate) fn main_history(root: &Path, before: Option<i64>, limit: usize) -> Re
     })
 }
 
-/// `(id, rev, last seq)` of every session: what an index needs to see that something changed.
-pub(crate) fn revs_on(c: &Connection) -> Result<Vec<(String, i64, i64)>> {
-    let mut st = c.prepare_cached("SELECT s.id, s.rev, (SELECT coalesce(max(m.seq), 0) FROM chat_messages m WHERE m.session_id=s.id) FROM chat_sessions s").map_err(sql_err)?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).map_err(sql_err)?;
+/// `(id, rev, last seq, rev of the last cut or 0)` of every session: what an index needs to see that something changed.
+pub(crate) fn revs_on(c: &Connection) -> Result<Vec<(String, i64, i64, i64)>> {
+    let mut st = c.prepare_cached("SELECT s.id, s.rev, (SELECT coalesce(max(m.seq), 0) FROM chat_messages m WHERE m.session_id=s.id), \
+        coalesce(json_extract(s.payload, '$.cut_rev'), 0) FROM chat_sessions s").map_err(sql_err)?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))).map_err(sql_err)?;
     rows.collect::<rusqlite::Result<_>>().map_err(sql_err)
 }
 
@@ -230,18 +243,20 @@ mod tests {
         };
         write(r, |c| put_chat(c, &raw)).unwrap();
         let rev = || read(r, revs_on).unwrap()[0].clone();
-        assert_eq!(rev(), ("s_0001".to_string(), 1, 1));
+        assert_eq!(rev(), ("s_0001".to_string(), 1, 1, 0));
         write(r, |c| {
             let mut sess = load_on(c, "s_0001")?.unwrap();
             assert_eq!((sess.messages.len(), sess.archived_count), (1, 0), "history is the main session's only");
             (sess.title, sess.native_provider) = ("新".into(), None);
             save_on(c, &sess, &[rec("assistant", "二"), rec("user", "三")])
         }).unwrap();
-        assert_eq!(rev(), ("s_0001".to_string(), 2, 3));
+        assert_eq!(rev(), ("s_0001".to_string(), 2, 3, 0));
         let got = read(r, |c| get_chat(c, "s_0001")).unwrap().unwrap();
         assert_eq!((&got.header["title"], &got.header["later"], got.header.get("native_provider"), got.header.get("archived_count")), (&json!("新"), &json!({"x": 1}), None, None));
         assert_eq!((&got.messages[0]["later"], &got.messages[0]["proposal_ids"], &got.messages[2]["content"]), (&json!(true), &json!(["p_1"]), &json!("三")));
         assert_eq!(headers(r).unwrap()[0].1, 3);
+        write(r, |c| { cut_on(c, "s_0001", 2)?; let sess = header_on(c, "s_0001")?.unwrap(); save_on(c, &sess, &[]) }).unwrap();
+        assert_eq!((rev(), load(r, "s_0001").unwrap().unwrap().messages.len()), (("s_0001".to_string(), 4, 1, 3), 1), "the cut stays noted");
         assert!(exists(r, "s_0001").unwrap() && write(r, |c| delete_on(c, "s_0001")).unwrap() && !exists(r, "s_0001").unwrap());
     }
 

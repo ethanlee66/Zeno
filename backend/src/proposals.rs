@@ -10,6 +10,7 @@ mod message_model;
 mod model;
 mod prompt;
 mod records;
+mod rewind;
 mod speaker;
 mod start;
 mod stream;
@@ -30,6 +31,8 @@ pub use prompt::{read_design_plan, read_session_summary, reference_block};
 pub use records::{
     annotate_session_live, compute_content_hash, list, read_proposal, todo_session_summaries, valid_proposal_id,
 };
+pub use rewind::mark_editable;
+pub(crate) use rewind::rewind_refusal;
 pub use stream::{
     SessionStreamTarget, active_session, active_session_for_todo, resolve_session_stream_target, session_events_api,
 };

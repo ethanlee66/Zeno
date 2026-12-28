@@ -13,6 +13,7 @@ import { cn } from "../../utils/cn";
 import { formatStamp, useCopyFeedback } from "../../utils/common";
 import { EASE_OUT } from "../../utils/motion";
 import type { ToastFn } from "../../utils/useTodoActions";
+import { UserMessageActions } from "../composer/UserMessageActions";
 import { MarkdownBody } from "../MarkdownBody";
 import { useReplyImages, type ReplyImages } from "../ReplyPictures";
 import { Badge, Checkbox, CopyIcon, Tooltip } from "../ui";
@@ -122,13 +123,13 @@ function RunCost({ m }: { m: AskMessage }) {
   );
 }
 
-function CopyIconButton({ text, label, className = "" }: { text: string; label?: string; className?: string }) {
+function CopyIconButton({ text, label }: { text: string; label?: string }) {
   const t = useT().ask;
   const { copied, copy } = useCopyFeedback();
   const resolved = label ?? t.copyContent;
   return (
     <Tooltip content={resolved}>
-      <button type="button" onClick={() => copy(text)} aria-label={resolved} className={`inline-flex items-center gap-1 rounded-chip px-1.5 py-1 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink ${className}`}>
+      <button type="button" onClick={() => copy(text)} aria-label={resolved} className="inline-flex items-center gap-1 rounded-chip px-1.5 py-1 text-xs text-ink-3 transition hover:bg-hover-2 hover:text-ink">
         <CopyIcon copied={copied} className="h-3.5 w-3.5" checkClassName="text-green" />
         <span>{copied ? t.copied : t.copy}</span>
       </button>
@@ -231,6 +232,8 @@ export interface MessageCtx {
   domainShort: (id: string) => string | undefined;
   /** Puts an answer picked on a shown page into the message box. */
   draftReply: (text: string) => void;
+  /** Opens a sent message in the message box to change it. */
+  editMessage: (id: string) => void;
   /** Sends the owner's message of the latest (failed) reply again. */
   retryLast: () => void;
   decidePermission: (requestId: string, decision: ChatPermissionDecision) => Promise<void>;
@@ -269,6 +272,9 @@ export interface MessageItemProps {
   m: AskMessage; replyText: string | undefined; canRetry: boolean;
   isCompact: boolean; chatPermissionMode: ChatPermissionMode; ctx: MessageCtx;
   selecting: boolean; selected: boolean; staggerOrder: number;
+  editDisabled: boolean;
+  /** This message is open in the message box. */
+  editing: boolean;
 }
 
 function selectRowTone(selectable: boolean, selected: boolean): string {
@@ -306,7 +312,7 @@ export const MessageItem = memo(function MessageItem({ selecting, selected, stag
   );
 });
 
-function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ctx }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
+function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ctx, editDisabled, editing }: Omit<MessageItemProps, "selecting" | "selected" | "staggerOrder">) {
   const tt = useT(), tc = tt.common, ta = tt.ask, t = ta.message;
   const isAsst = m.role === "assistant", running = m.status === "running";
   const parsed = useMemo(() => (isAsst ? extractChoice(m.content, running) : null), [isAsst, m.content, running]);
@@ -366,13 +372,14 @@ function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ct
             {files.map((a, i) => <BubbleFile key={a.id ?? `${a.url}-${i}`} a={a} />)}
           </div>
         )}
-        {m.content && (
-          <div className="flex items-end justify-end gap-2">
-            <CopyIconButton text={m.content} label={ta.copyQuestion} className="opacity-0 group-hover:opacity-100 focus:opacity-100" />
-            <div className="bui-user-bubble">{m.content}</div>
-          </div>
-        )}
-        {originHint && <span className="pr-1 text-xs text-ink-3">{originHint} · {clock}</span>}
+        {m.content && <div className="bui-user-bubble">{m.content}</div>}
+        <div className="flex items-center gap-1">
+          <UserMessageActions
+            text={m.content} at={originHint ? undefined : m.at} editDisabled={editDisabled}
+            onEdit={m.editable && !editing ? () => ctx.editMessage(m.id) : undefined}
+          />
+          {originHint && <span className="pr-1 text-xs text-ink-3">{originHint} · {clock}</span>}
+        </div>
       </div>
     );
   }

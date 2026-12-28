@@ -6,7 +6,9 @@ import { useT } from "../../i18n";
 import { useCopyFeedback } from "../../utils/common";
 import { filePreviewBus } from "../../utils/filePreviewBus";
 import { AgentProcessPanel } from "../ask/AgentProcessPanel";
+import { cn } from "../../utils/cn";
 import { AttachmentTile } from "../AttachmentTile";
+import { UserMessageActions } from "../composer/UserMessageActions";
 import { HtmlViews } from "../html-view/HtmlViews";
 import { MarkdownBody } from "../MarkdownBody";
 import { useReplyImages } from "../ReplyPictures";
@@ -88,6 +90,11 @@ export interface SessionTurnRowProps {
   onOpenFullLog?: () => void;
   /** Sends the turn's message again (failed turns only). */
   onRetry?: (resend: NonNullable<SessionTurnItem["resend"]>) => void;
+  /** Opens the turn's message in the message box to change it. */
+  onEdit?: (turn: SessionTurnItem) => void;
+  editDisabled: boolean;
+  /** What a change of an earlier message, or of this one, would remove. */
+  faded?: "answer" | "all";
 }
 
 export const SessionTurnRow = memo(function SessionTurnRow({
@@ -104,6 +111,9 @@ export const SessionTurnRow = memo(function SessionTurnRow({
   onOpenExternal,
   onOpenFullLog,
   onRetry,
+  onEdit,
+  editDisabled,
+  faded,
 }: SessionTurnRowProps) {
   const t = useT();
   const tw = t.todos.workbench;
@@ -114,9 +124,9 @@ export const SessionTurnRow = memo(function SessionTurnRow({
   const images = useReplyImages(sessionId, turn.images, turnRunning);
 
   return (
-    <div className="space-y-4">
+    <div className={cn("space-y-4 transition-opacity", faded === "all" && "opacity-40")}>
       {(turn.userText || turn.previewItems.length > 0) && (
-        <div className="flex flex-col items-end gap-1.5">
+        <div className="group flex flex-col items-end gap-1.5">
           {turn.previewItems.length > 0 && (
             <div className="flex max-w-[90%] flex-wrap justify-end gap-2">
               {turn.previewItems.map((attItem) => {
@@ -137,11 +147,19 @@ export const SessionTurnRow = memo(function SessionTurnRow({
           {turn.userText && (turn.saidBy === "event"
             ? <p className="max-w-[90%] whitespace-pre-line pr-1 text-right text-xs text-ink-3">{turn.userText}</p>
             : <div className="bui-user-bubble">{turn.userText}</div>)}
-          {turn.saidBy === "chat" && <span className="pr-1 text-xs text-ink-3">{t.ask.topics.viaZeno}</span>}
+          {turn.saidBy !== "event" && (
+            <div className="-mt-0.5 flex items-center gap-1">
+              <UserMessageActions
+                text={turn.userText} at={turn.userAt} editDisabled={editDisabled}
+                onEdit={onEdit && turn.editable && turn.resend && !faded ? () => onEdit(turn) : undefined}
+              />
+              {turn.saidBy === "chat" && <span className="pr-1 text-xs text-ink-3">{t.ask.topics.viaZeno}</span>}
+            </div>
+          )}
         </div>
       )}
 
-      <article className="flex items-start gap-2.5 sm:gap-3">
+      <article className={cn("flex items-start gap-2.5 transition-opacity sm:gap-3", faded === "answer" && "opacity-40")}>
         <div className="shrink-0 pt-0.5">
           <ZenoLogo
             key={turnRunning ? "run" : "idle"}

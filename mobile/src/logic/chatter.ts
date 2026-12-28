@@ -4,6 +4,7 @@ import {
   MAIN,
   STEER_MAX,
   adoptKeys,
+  validKeys,
   applyFrame,
   foundRun,
   movedOut,
@@ -178,6 +179,8 @@ export class Chatter {
     if (!run || this.closed || this.state.run || this.over.has(run.id)) return false;
     this.set({ run });
     void this.loadQueue();
+    // A changed message takes the place of stored ones.
+    void this.loadStored(true);
     void this.follow(null);
     return true;
   }
@@ -286,8 +289,9 @@ export class Chatter {
       this.set({ loaded: isNew || (this.state.loaded ?? false) });
       return;
     }
+    const known = this.stored ? validKeys(this.keys, this.stored.messages, session.messages) : this.keys;
     this.keepMoved(session);
-    this.keys = adoptKeys(this.state.messages, session.messages, this.keys);
+    this.keys = adoptKeys(this.state.messages, session.messages, known);
     this.set({ messages: this.shown(session.messages), title: session.title, domain: session.domain, engine: session.engine, loaded: true });
   }
 

@@ -141,13 +141,23 @@ fn body_of(scope: &Scope, d: &Dispatch) -> Value {
 /// Sends the record's message into `scope` now: at its own start, or when the session's queue reaches it. The caller
 /// holds the scope's dispatch lock.
 pub(crate) fn send_queued(root: &Path, scope: &Scope, id: &str, body: &Value) -> Result<Http> {
+    send_record(root, scope, id, body, &|why| hooks::not_started(root, id, why))
+}
+
+/// [`send_queued`] for a message that stays in its session's queue when it cannot be sent.
+pub(crate) fn send_kept(root: &Path, scope: &Scope, id: &str, body: &Value) -> Result<Http> {
+    let item = store::dispatch(root, id).and_then(|d| d.queue_item_id);
+    send_record(root, scope, id, body, &|why| hooks::still_queued(root, id, item.clone(), why))
+}
+
+fn send_record(root: &Path, scope: &Scope, id: &str, body: &Value, failed: &dyn Fn(&str)) -> Result<Http> {
     let popped = store::dispatch(root, id).is_some_and(|d| d.state == State::Queued);
     // Held already by `start` for its own record.
     let _sending = popped.then(|| Lock::try_acquire(root, &send_lock(id))).flatten();
     let taken = if popped { claim(root, id, State::Queued) } else { store::dispatch(root, id).filter(|d| d.state == State::Sending) };
     let Some(d) = taken else { return Ok(crate::http::error(409, "dispatch no longer pending")) };
     if popped && let Some(why) = validate::target_refusal(root, Some(scope)) {
-        hooks::not_started(root, id, &why);
+        failed(&why);
         return Ok(crate::http::error(409, why));
     }
     // Noted before the turn starts: it may end, in the runner's process, before this call returns.
@@ -158,8 +168,8 @@ pub(crate) fn send_queued(root: &Path, scope: &Scope, id: &str, body: &Value) ->
             Ok(p) => hooks::on_sent(root, id, &p),
             Err(e) => events::log_error(root, &format!("Dispatch {id}: unreadable session after the start: {e}")),
         },
-        Ok((_, out)) => hooks::not_started(root, id, &s(&out["error"])),
-        Err(e) => hooks::not_started(root, id, e),
+        Ok((_, out)) => failed(&s(&out["error"])),
+        Err(e) => failed(e),
     }
     sent
 }

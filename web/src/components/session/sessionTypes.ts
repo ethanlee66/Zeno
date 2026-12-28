@@ -18,6 +18,10 @@ export interface SessionTurnItem {
   turnError?: string;
   durationSeconds?: number;
   startedAt?: string;
+  /** The owner may change the message and send it again. */
+  editable?: boolean;
+  /** When the message was sent. */
+  userAt?: string;
   /** The turn's own message and files; missing when only a shortened copy of the message is known. */
   resend?: ResendTurn;
 }
@@ -25,6 +29,15 @@ export interface SessionTurnItem {
 export interface ResendTurn {
   text: string;
   inputs: TaskInputRef[];
+}
+
+/** A turn of a session. */
+export interface TurnRef { proposalId: string; turn: number; }
+
+/** A sent message the owner wants to change. */
+export interface EditableTurn extends TurnRef, ResendTurn {
+  at: string;
+  keepsWork: boolean;
 }
 
 export interface AgentSessionHandle {

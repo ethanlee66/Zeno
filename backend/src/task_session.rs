@@ -535,6 +535,14 @@ pub fn append_inputs_to_dir(
     Ok((combined, added_paths))
 }
 
+/// The inputs `refs` names among `all`, with their file names under `inputs/`.
+pub fn find_inputs(root: &Path, domain: &str, all: &[InputRef], refs: &[InputRef]) -> Vec<(InputRef, String)> {
+    let names = input_file_names(all);
+    refs.iter().filter_map(|r| source_of(root, domain, r).ok())
+        .filter_map(|(r, _)| all.iter().position(|x| x.same_source(&r)))
+        .map(|i| (all[i].clone(), names[i].clone())).collect()
+}
+
 /// Approval-time setup of a session directory: `inputs/` (fresh copies, read-only, exec bits stripped; if any) and
 /// `deliverables/`. `dir` is always the card's own directory (`projects::session_workspace_dir`), also when the
 /// session runs in a folder of the owner. Returns the re-validated inputs.

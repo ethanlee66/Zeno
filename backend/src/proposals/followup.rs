@@ -199,7 +199,9 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
     }
     let mut new_inputs_dir: Option<String> = None;
     let mut runner_msg = speaker.follow_up_text(loc, &msg);
-    let plan_only = speaker.plan_only() || crate::verify::design::blocks_verification(&doc);
+    let rewind_turn = body["rewind_turn"].as_u64().and_then(|t| u32::try_from(t).ok());
+    let unapproved = match rewind_turn { Some(from) => super::rewind::takes_back_approval(root, &doc, from)?, None => false };
+    let plan_only = speaker.plan_only() || unapproved || crate::verify::design::blocks_verification(&doc);
     if plan_only { runner_msg.insert_str(0, prompts::text(loc, "session.plan_only")); }
     let design_base = plan_only.then(|| crate::verify::design::plan_base(root, &doc)).flatten();
     let mut added_names: Vec<String> = Vec::new();
@@ -225,6 +227,12 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
             added_names = added_paths.iter()
                 .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
                 .collect();
+        }
+        // The files of the replaced message are still there, so none of them counts as new.
+        if rewind_turn.is_some() {
+            (added_refs, added_names) = task_session::find_inputs(root, &domain, &doc.payload.inputs, &extra_inputs).into_iter().unzip();
+        }
+        if !added_names.is_empty() {
             let listed = task_session::format_input_prompt_lines(
                 &added_names,
                 (!in_cwd).then_some(inputs_dir.as_path()),
@@ -260,12 +268,13 @@ pub(crate) fn followup_session_as(root: &Path, body: &Value, speaker: Speaker) -
             display: Some(&display_msg),
             inputs: &added_refs,
             via: Some(speaker.via(root, Some(&session_id), body, &msg)),
-            release_ok: !plan_only && speaker.release_ok(&msg), plan_only,
+            release_ok: !plan_only && speaker.release_ok(&msg), plan_only, rewind_turn,
         },
     ) {
         Ok(v) => v,
         Err(e) => return Ok(crate::http::error(400, redact(&e, 320))),
     };
+    if rewind_turn.is_some() { super::rewind::forget_result(root, &mut doc); }
     let now = iso_now();
     doc.updated_at = now;
     if let Some(ref np) = next_provider {

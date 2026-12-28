@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **Edit a message you already sent**: change it and send it again, in Ask Zeno, to-dos and child threads. Zeno removes that message and everything after it, and the agent continues from what is left; changing the first message of a to-do starts the to-do over. Files the agent already changed and work it handed out stay as they are. External runners cannot do this.
+- **Change, reorder or send waiting messages**: edit a queued message in its place, move it up or down, or send it right away. Ask Zeno puts it into the running reply when the engine allows that; otherwise the running reply is stopped and the message goes next.
+
 - **Screenshots show in the reply**: when an agent takes a screenshot or refers to a picture on this computer, Ask Zeno, to-do sessions and child threads now show the picture itself instead of a file link, in the console and in the phone app. Click it to enlarge; several pictures stand side by side. Zeno keeps a copy with the conversation, so the picture stays when the original is overwritten or deleted, and it goes when you delete the conversation. Older replies get their pictures too, as long as the files still exist. Pictures on the network are not loaded.
 
 ### Changed

@@ -2,9 +2,9 @@ import {
   useEffect, useRef,
   type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject,
 } from "react";
-import { ArrowUp, Loader2 } from "lucide-react";
-import { useT } from "../../i18n";
-import { Tooltip } from "../ui";
+import type { EditTarget } from "../composer/messageEdit";
+import { SendStopButton } from "../composer/SendStopButton";
+import type { SendAction } from "../composer/sendAction";
 
 export interface ZenoComposerBoxProps {
   variant?: "welcome" | "thread";
@@ -15,10 +15,20 @@ export interface ZenoComposerBoxProps {
   placeholder: string;
   ariaLabel?: string;
   disabled?: boolean;
-  canSend?: boolean;
-  busy?: boolean;
-  streaming?: boolean;
-  sendTooltip?: string;
+  hasContent: boolean;
+  canSend: boolean;
+  uploading: boolean;
+  sending?: boolean;
+  /** A reply is being written. */
+  running: boolean;
+  stopping?: boolean;
+  onStop: () => void;
+  /** What sending does right now; `alt` as in `onSubmit`. */
+  actionOf: (alt: boolean) => SendAction;
+  /** Kind of message that is being changed here. */
+  editing?: EditTarget["kind"];
+  /** Opens the last queued message for changes; `false` when there is none. */
+  onEditLast: () => boolean;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
   onPaste?: (e: ClipboardEvent<HTMLTextAreaElement>) => void;
   onEscape?: () => void;
@@ -26,8 +36,6 @@ export interface ZenoComposerBoxProps {
   leftActions?: ReactNode;
   /** Extra controls placed immediately to the left of the send/stop button. */
   rightExtra?: ReactNode;
-  /** Custom right-side controls (e.g. Ask Zeno's stop + steer split button while streaming); defaults to the standard circular send button. */
-  rightActions?: ReactNode;
 }
 
 export function ZenoComposerBox({
@@ -38,22 +46,25 @@ export function ZenoComposerBox({
   placeholder,
   ariaLabel,
   disabled = false,
+  hasContent,
   canSend,
-  busy = false,
-  streaming = false,
-  sendTooltip,
+  uploading,
+  sending = false,
+  running,
+  stopping = false,
+  onStop,
+  actionOf,
+  editing,
+  onEditLast,
   inputRef,
   onPaste,
   onEscape,
   topSlot,
   leftActions,
   rightExtra,
-  rightActions,
 }: ZenoComposerBoxProps) {
-  const t = useT().ask.composer;
   const localRef = useRef<HTMLTextAreaElement>(null);
   const taRef = inputRef ?? localRef;
-  const effectiveCanSend = canSend ?? (Boolean(value.trim()) && !disabled && !busy);
   const isWelcome = variant === "welcome";
 
   useEffect(() => {
@@ -67,7 +78,12 @@ export function ZenoComposerBox({
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (effectiveCanSend) onSubmit(e.metaKey || e.ctrlKey);
+      if (canSend) onSubmit(e.metaKey || e.ctrlKey);
+      return;
+    }
+    const el = e.currentTarget;
+    if (e.key === "ArrowUp" && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && el.selectionStart === 0 && el.selectionEnd === 0) {
+      if (onEditLast()) e.preventDefault();
       return;
     }
     if (e.key === "Escape" && onEscape) {
@@ -78,7 +94,7 @@ export function ZenoComposerBox({
   }
 
   return (
-    <div className={`bui-composer ${streaming ? "bui-composer-streaming" : ""}`}>
+    <div className={`bui-composer ${running ? "bui-composer-streaming" : ""}`}>
       {topSlot}
       <textarea
         ref={taRef}
@@ -100,19 +116,10 @@ export function ZenoComposerBox({
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {rightExtra}
-          {rightActions ?? (
-            <Tooltip content={sendTooltip ?? t.send} shortcut={busy ? undefined : "Enter"}>
-              <button
-                type="button"
-                disabled={!effectiveCanSend}
-                onClick={() => onSubmit(false)}
-                aria-label={sendTooltip ?? t.send}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-[var(--text-on-accent)] transition hover:opacity-90 active:scale-[0.94] disabled:cursor-default disabled:bg-hover-2 disabled:text-ink-3"
-              >
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
-              </button>
-            </Tooltip>
-          )}
+          <SendStopButton
+            running={running} editing={editing} hasContent={hasContent} canSend={canSend} uploading={uploading}
+            sending={sending} stopping={stopping} actionOf={actionOf} onSend={onSubmit} onStop={onStop}
+          />
         </div>
       </div>
     </div>

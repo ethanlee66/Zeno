@@ -11,7 +11,7 @@ import { stripMarkdownToPlain } from "../../utils/richText";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { ChangesButton, ChangesRow } from "../changes/ChangesParts";
 import { useCodeChanges } from "../changes/useCodeChanges";
-import { SessionComposer, useAgentSession, ZenoSessionThread } from "../session";
+import { SessionComposer, SessionQueuedMessages, useAgentSession, ZenoSessionThread } from "../session";
 import { Badge, Button, Skeleton, Tooltip } from "../ui";
 import { canRetryDispatch, childStatus, isWorking } from "./childTopics";
 import { QuestionPanel } from "./QuestionPanel";
@@ -147,11 +147,13 @@ function SessionView({ title, domain, todoId, proposalId, sig, pending, plan, on
               onActiveChange={session.setSessionRunning} onLiveBranchChange={session.setLiveBranch}
               onNextInputChange={session.reportNextInput} onTurnSettled={changes.onTurnSettled}
               onRetry={idle && session.hasBoundSession ? session.resend : undefined} onPickReply={session.draftReply} onToast={onToast}
+              editableProposalId={session.editableProposalId} onEditTurn={session.editTurn} editDisabled={!idle} editedTurn={session.editedTurn} cutTurn={session.cutTurn}
             />
           )}
           <ChangesRow changes={changes} />
           {session.proposalsLoaded && !hasSession && pending.length === 0 && <Notice>{t.neverRan}</Notice>}
           {pending.map((d) => <PendingDispatch key={d.id} dispatch={d} />)}
+          <SessionQueuedMessages domain={domain} session={session} />
         </div>
       </div>
       {reclaimed && <p className="shrink-0 border-t border-line px-4 py-3 text-center text-xs text-ink-3">{t.viewOnly}</p>}

@@ -20,10 +20,10 @@ pub mod turns;
 mod validate;
 pub mod views;
 
-pub(crate) use hooks::{on_design_sent, on_harvested, on_interrupted, on_queued, on_recalled, on_stopped};
+pub(crate) use hooks::{on_design_sent, on_harvested, on_interrupted, on_edited, on_queued, on_recalled, on_stopped};
 pub use hooks::owns_turn;
 pub use queue::pump;
-pub(crate) use queue::send_queued;
+pub(crate) use queue::{send_kept, send_queued};
 pub use store::{Dispatch, State, listed_targets};
 pub use validate::{ACCEPTANCE_RANGE, MESSAGE_MAX_CHARS};
 

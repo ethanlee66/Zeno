@@ -1,6 +1,6 @@
 //! Runs in flight: who holds a session, steering a running turn, and cancelling it.
 use super::{SESSION_SEQ, SpawnItem, valid_session_id};
-use crate::{brain::providers, chat_permissions, chat_runlog::RunLog, http::Http, i18n::Locale, prompts, util::{self, Result, s}};
+use crate::{brain::providers, chat_permissions, chat_queue::QueueItem, chat_runlog::RunLog, http::Http, i18n::Locale, prompts, util::{self, Result, s}};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap, path::Path, sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, Ordering}},
@@ -53,6 +53,8 @@ pub(super) struct SteerSlot {
     /// The turn already produced a task card or draft: a steered "好" must never read as its approval.
     pub(super) approval_locked: bool,
     pub(super) started_iso: String,
+    /// Steers taken from the queue (id → item and its place): back to it unless the reply took them.
+    pub(super) queued: HashMap<String, (usize, QueueItem)>,
 }
 
 #[derive(Clone, Debug)]
@@ -124,7 +126,14 @@ fn steer_refusal(status: u16, code: &str, msg: &str) -> Result<Http> { Ok((statu
 /// restarts). Refused while a tool approval is pending, once the turn made a task card / draft (human-in-the-loop), with
 /// attachments, or when nothing runs. A steer never changes the turn's owner start intent or evidence marker: both are
 /// computed once from the turn's first message (so a steered "开始改" cannot auto-start a task card).
-pub fn steer_run(root: &Path, body: &Value) -> Result<Http> {
+pub fn steer_run(root: &Path, body: &Value) -> Result<Http> { steer(root, body, None) }
+
+/// Steers with the queue's item at `place`; the caller holds the queue lock and removes the item once accepted.
+pub(crate) fn steer_queued(root: &Path, sid: &str, place: usize, item: &QueueItem) -> Result<Http> {
+    steer(root, &json!({"session_id": sid, "message": item.text, "attachment_ids": item.attachment_ids}), Some((place, item)))
+}
+
+fn steer(root: &Path, body: &Value, queued: Option<(usize, &QueueItem)>) -> Result<Http> {
     let sid = s(&body["session_id"]).trim().to_string();
     if !valid_session_id(&sid) { return Ok(crate::http::error_tr(root, 400, "invalid_session_id", &[])); }
     if ["attachments", "attachment_ids"].iter().any(|k| body[*k].as_array().is_some_and(|a| !a.is_empty())) {
@@ -155,6 +164,7 @@ pub fn steer_run(root: &Path, body: &Value) -> Result<Http> {
         SteerMode::Preparing | SteerMode::Fast => slot.pending.push((id.clone(), text.clone())),
     }
     slot.accepted.insert(id.clone(), text);
+    if let Some((place, item)) = queued { slot.queued.insert(id.clone(), (place, item.clone())); }
     Ok((200, json!({"ok": true, "steer_id": id, "mode": "steer"})))
 }
 
@@ -205,6 +215,30 @@ pub fn cancel_session_run_with(session_id: &str, reason: Option<&str>) -> bool {
         let running = c.active.get(session_id).is_some_and(|f| { f.cancel.store(true, Ordering::Relaxed); true });
         if running && let Some(log) = c.logs.get(session_id) { log.set_cancel_reason(reason); }
         running || pending
+    })
+}
+
+/// Whether the session's run waits for the owner: a tool approval, a draft or a question.
+pub(crate) fn run_needs_owner(root: &Path, session_id: &str) -> bool {
+    if chat_permissions::broker().has_pending(session_id) { return true; }
+    if run_log(session_id).is_some_and(|l| { let o = l.outcome(); o.draft || o.choice }) { return true; }
+    let Some(flags) = active_run(session_id) else { return false };
+    let (locked, started) = { let slot = flags.steer(); (slot.approval_locked, slot.started_iso.clone()) };
+    locked || (!started.is_empty() && !crate::outbox::created_since(root, &started).is_empty())
+}
+
+/// Stops the session's run for a queued message the owner wants sent now; `false` when none is running. The queue
+/// learns the reason from the run's log, so a run that is still preparing gets a moment to open it.
+pub(crate) fn interrupt_for_queue(session_id: &str) -> bool {
+    let start = Instant::now();
+    while session_running(session_id) && run_log(session_id).is_none() && start.elapsed() < CANCEL_HANDOFF_WAIT {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    with_coord(|c| {
+        let Some(flags) = c.active.get(session_id) else { return false };
+        flags.cancel.store(true, Ordering::Relaxed);
+        if let Some(log) = c.logs.get(session_id) { log.set_cancel_reason(Some(crate::chat_queue::SEND_NOW)); }
+        true
     })
 }
 

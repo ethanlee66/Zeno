@@ -2,7 +2,7 @@
 use super::{
     ChatRecord, ChatSession, EnginePref, MAIN_SESSION_ID, MainEventInput, chat_max_concurrent,
     compaction::{MAIN_MAX_RECORDS, MAIN_WINDOW_TRIGGER, compact_main_window, dialogue_count, main_split}, old_cards,
-    records::NativeHandle, runs::{active_run, active_run_logs, with_coord}, session_running, text::one_line, valid_session_id,
+    records::NativeHandle, rewind, runs::{active_run, active_run_logs, with_coord}, session_running, text::one_line, valid_session_id,
 };
 use crate::{
     brain::providers, chat_attachments::{self, reply_images}, chat_permissions, chat_queue, chat_runlog::RunLog, events::{self, redact},
@@ -21,7 +21,8 @@ pub(super) fn new_main_session(now_iso: &str) -> ChatSession {
     ChatSession { id: MAIN_SESSION_ID.into(), domain: "all".into(), title: "Zeno 主会话".into(), created_at: now_iso.into(), updated_at: now_iso.into(), ..Default::default() }
 }
 
-/// Appends a finished turn to the main session; `Ok(true)` when its window is due for a compaction.
+/// Appends a finished turn to the main session: whether its window is due for a compaction, and the `seq` of the first
+/// record (`None`: nothing was stored).
 pub(super) fn persist_main_turn(
     root: &Path,
     records: &[ChatRecord],
@@ -29,10 +30,10 @@ pub(super) fn persist_main_turn(
     native_handle: Option<&NativeHandle>,
     ts: &str,
     deleted: impl Fn() -> bool,
-) -> Result<bool> {
+) -> Result<(bool, Option<i64>)> {
     let loc = crate::runtime::locale(root);
     session_store::write(root, |c| {
-        if with_coord(|_| deleted()) { return Ok(false); }
+        if with_coord(|_| deleted()) { return Ok((false, None)); }
         let mut latest = store_chat::load_on(c, MAIN_SESSION_ID)?.unwrap_or_else(|| new_main_session(ts));
         latest.updated_at = ts.into();
         latest.engine_pref = engine_pref.cloned();
@@ -42,18 +43,21 @@ pub(super) fn persist_main_turn(
             compact_main_window(loc, &mut latest);
         }
         store_chat::save_on(c, &latest, records)?;
-        Ok(main_split(&latest.messages) > 0)
+        Ok((main_split(&latest.messages) > 0, Some(first_seq(c, MAIN_SESSION_ID, records)?)))
     }).map_err(|e| format!("主会话保存失败，本轮未写入：{}", redact(&e, 160)))
 }
 
-/// Appends a finished turn to any other session. The turn owns the header until then: it holds the session's lock, and
-/// a rename is refused meanwhile. `Ok(false)`: the session was deleted during the turn and stays deleted. The flag
+/// `seq` of the first of the records just appended.
+fn first_seq(c: &rusqlite::Connection, id: &str, records: &[ChatRecord]) -> Result<i64> { Ok(store_chat::last_seq_on(c, id)? - records.len() as i64 + 1) }
+
+/// Appends a finished turn to any other session and answers the `seq` of its first record. The turn owns the header until then: it holds the session's lock, and
+/// a rename is refused meanwhile. `Ok(None)`: the session was deleted during the turn and stays deleted. The flag
 /// covers this process; a row that is gone although the turn began from it, everything else.
-pub(super) fn persist_turn(root: &Path, sess: &ChatSession, records: &[ChatRecord], deleted: impl Fn() -> bool) -> Result<bool> {
+pub(super) fn persist_turn(root: &Path, sess: &ChatSession, records: &[ChatRecord], deleted: impl Fn() -> bool) -> Result<Option<i64>> {
     session_store::write(root, |c| {
-        if with_coord(|_| deleted()) || (!sess.messages.is_empty() && store_chat::header_on(c, &sess.id)?.is_none()) { return Ok(false); }
+        if with_coord(|_| deleted()) || (!sess.messages.is_empty() && store_chat::header_on(c, &sess.id)?.is_none()) { return Ok(None); }
         store_chat::save_on(c, sess, records)?;
-        Ok(true)
+        first_seq(c, &sess.id, records).map(Some)
     })
 }
 
@@ -274,7 +278,10 @@ pub fn get_session(root: &Path, id: &str) -> Result<Http> {
         return Ok((404, json!({"ok": false, "code": "not_found", "error": "会话不存在"})));
     };
     let mut doc = serde_json::to_value(&sess).map_err(|e| e.to_string())?;
-    if let Some(msgs) = doc["messages"].as_array_mut() { old_cards::hydrate(root, &sess.domain, msgs, &sess.messages); }
+    if let Some(msgs) = doc["messages"].as_array_mut() {
+        old_cards::hydrate(root, &sess.domain, msgs, &sess.messages);
+        rewind::annotate(msgs, &sess.messages, sess.archived_count as i64 + 1, true);
+    }
     Ok((200, json!({"ok": true, "session": doc})))
 }
 
@@ -288,9 +295,11 @@ pub fn main_history(root: &Path, before: Option<&str>, limit: i64) -> Result<Htt
     };
     let (page, more) = store_chat::main_history(root, cursor, limit.clamp(1, MAIN_HISTORY_MAX) as usize)?;
     let next = page.first().filter(|_| more).map(|(seq, _)| seq.to_string());
+    let first = page.first().map_or(1, |(seq, _)| *seq);
     let recs: Vec<ChatRecord> = page.into_iter().map(|(_, m)| m).collect();
     let mut msgs = recs.iter().map(serde_json::to_value).collect::<std::result::Result<Vec<Value>, _>>().map_err(|e| e.to_string())?;
     old_cards::hydrate(root, "all", &mut msgs, &recs);
+    rewind::annotate(&mut msgs, &recs, first, false);
     Ok((200, json!({"ok": true, "messages": msgs, "next_before": next})))
 }
 

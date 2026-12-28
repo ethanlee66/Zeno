@@ -4,6 +4,7 @@ export {
   type AgentSessionController,
   type UseAgentSessionOptions,
 } from "./useAgentSession";
+export { SessionQueuedMessages } from "./SessionQueuedMessages";
 export { ZenoSessionThread, type ZenoSessionThreadProps } from "./ZenoSessionThread";
 export type {
   AgentSessionHandle,

@@ -131,6 +131,18 @@ export function formatStepDuration(durationMs: number | undefined, startedTs: st
   return "";
 }
 
+/** The events without the turns that were removed later; `events` is in `seq` order. */
+export function dropRewound(events: SessionEventRecord[]): SessionEventRecord[] {
+  if (!events.some((ev) => ev.kind === "rewind")) return events;
+  let kept: SessionEventRecord[] = [];
+  for (const ev of events) {
+    const from = ev.from_turn;
+    if (ev.kind !== "rewind") kept.push(ev);
+    else if (from) kept = kept.filter((e) => Math.max(e.turn, 1) < from);
+  }
+  return kept;
+}
+
 /** Merges raw JSONL session events into turn groups with paired tool steps and narrative blocks. */
 export function buildTurnGroups(events: SessionEventRecord[], sessionActive: boolean, sessionFailed = false): TurnGroup[] {
   const byTurn = new Map<number, TurnGroup>();

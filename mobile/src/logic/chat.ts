@@ -497,6 +497,14 @@ export function partsOf(text: string, added: Added[]): Part[] {
   return parts;
 }
 
+/** `known` without the keys that now stand for another message: a sent message was changed and what followed it is gone. */
+export function validKeys(known: Record<string, string>, before: Message[], now: Message[]): Record<string, string> {
+  const idOf = (m: Message) => `${m.role}|${m.at}|${m.text}`;
+  const was = new Map(before.map((m) => [m.key, idOf(m)]));
+  const changed = new Set(now.filter((m) => was.has(m.key) && was.get(m.key) !== idOf(m)).map((m) => m.key));
+  return Object.fromEntries(Object.entries(known).filter(([key]) => !changed.has(key)));
+}
+
 /** Stored messages have keys of their own (`m12`); those the phone heard itself keep theirs, so nothing on screen is rebuilt
  *  when the stored chat takes over. `known`: matches found before, by stored key. */
 export function adoptKeys(

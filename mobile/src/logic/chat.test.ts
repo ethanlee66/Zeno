@@ -9,6 +9,7 @@ import {
   parseQueue,
   parseSession,
   parseTopics,
+  validKeys,
   partsOf,
   type Run,
 } from "./chat.ts";
@@ -153,6 +154,14 @@ test("a stored reply takes over the key of the one just heard", () => {
   assert.deepEqual(keys, { m11: "k:u", m13: "k:a" });
   assert.deepEqual(adoptKeys([], messages, keys), keys);
   assert.deepEqual(adoptKeys([newRun("k", "别的", 1).user], messages, {}), {});
+});
+
+test("a key heard here is not used for the message that replaced it", () => {
+  const session = (text: string, at: string) =>
+    parseSession({ id: "s_1", messages: [{ role: "user", content: "a", at: "t1" }, { role: "user", content: text, at }] })?.messages ?? [];
+  const known = { m0: "k1:u", m1: "k2:u" };
+  assert.deepEqual(validKeys(known, session("b", "t2"), session("b, changed", "t3")), { m0: "k1:u" });
+  assert.deepEqual(validKeys(known, session("b", "t2"), session("b", "t2")), known);
 });
 
 test("topics: the main chat first, then the newest", () => {

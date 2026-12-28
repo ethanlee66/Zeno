@@ -536,6 +536,11 @@ pub fn expand_home(raw: &str) -> PathBuf {
 pub fn expand(path: &str) -> PathBuf {
     if path == "~" { home_dir() } else { expand_home(path) }
 }
+/// Moves the item at `at` to index `to`, clamped to the list.
+pub fn move_item<T>(items: &mut Vec<T>, at: usize, to: i64) {
+    let item = items.remove(at);
+    items.insert(usize::try_from(to).unwrap_or(0).min(items.len()), item);
+}
 pub fn retained_tail<T>(mut v: Vec<T>, max: usize) -> Vec<T> {
     if v.len() > max { v.drain(..v.len() - max); }
     v

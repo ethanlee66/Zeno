@@ -207,14 +207,14 @@ fn extract_attachment_names(root: &Path, domain: &str, body: &Value) -> Vec<Stri
     names
 }
 
-/// Appends a turn to `scope`'s persistent queue while a turn is running (or while paused).
-pub fn enqueue(root: &Path, scope: &Scope, body: &Value) -> Result< std::result::Result<SessionQueueView, (u16, Value)> > {
+/// The queued form of a request to [`super::send_as`], or the refusal.
+fn build_item(root: &Path, scope: &Scope, body: &Value) -> std::result::Result<QueuedTurnItem, Http> {
     let has_inputs = body.get("inputs").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
         || body.get("extra_inputs").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
     let mut text = providers::redact_secrets(s(&body["message"]).trim());
     if text.is_empty() {
         if !has_inputs {
-            return Ok(Err(crate::http::error(400, "消息内容不能为空")));
+            return Err(crate::http::error(400, "消息内容不能为空"));
         }
         text = match crate::runtime::locale(root) {
             Locale::En => "Please inspect the attached files or screenshots and continue.".into(),
@@ -232,7 +232,7 @@ pub fn enqueue(root: &Path, scope: &Scope, body: &Value) -> Result< std::result:
         let v = s(&body[k]).trim().to_string();
         (!v.is_empty()).then_some(v)
     };
-    let item = QueuedTurnItem {
+    Ok(QueuedTurnItem {
         id: new_item_id(),
         domain: scope.domain().to_string(),
         todo_id: scope.todo_id().unwrap_or_default().to_string(),
@@ -243,8 +243,15 @@ pub fn enqueue(root: &Path, scope: &Scope, body: &Value) -> Result< std::result:
         model: opt_str("model"),
         created_at: iso_now(),
         payload: clean_payload,
-    };
+    })
+}
 
+/// Appends a turn to `scope`'s persistent queue while a turn is running (or while paused).
+pub fn enqueue(root: &Path, scope: &Scope, body: &Value) -> Result< std::result::Result<SessionQueueView, (u16, Value)> > {
+    let item = match build_item(root, scope, body) {
+        Ok(item) => item,
+        Err(http) => return Ok(Err(http)),
+    };
     let _lock = queue_lock(root, scope)?;
     let mut q = read_stored(root, scope);
     if q.items.len() >= MAX_QUEUE_ITEMS {
@@ -387,21 +394,110 @@ pub(crate) fn take(root: &Path, scope: &Scope, id: &str) -> Result<(Option<Queue
     Ok((removed, SessionQueueView::from(&q)))
 }
 
+fn not_found(queue: &SessionQueueView) -> Http {
+    (404, json!({"ok": false, "code": "not_found", "error": "排队消息不存在或已发送", "queue": queue}))
+}
+
+/// The queue and the item a request names, or the refusal.
+fn item_arg(root: &Path, body: &Value) -> Result<std::result::Result<(Scope, String), Http>> {
+    let scope = match Scope::from_body(root, body)? {
+        Ok(scope) => scope,
+        Err(http) => return Ok(Err(http)),
+    };
+    let id = s(&body["id"]).trim().to_string();
+    if !valid_item_id(&id) { return Ok(Err(crate::http::error(400, "排队消息 id 格式无效"))); }
+    Ok(Ok((scope, id)))
+}
+
+const MODEL_KEYS: &[&str] = &["runner_id", "provider", "model", "model_options", "model_source"];
+
+/// `POST /api/sessions/queue/update {domain, todo_id | proposal_id, id, message, inputs | extra_inputs, …}`: changes a
+/// waiting message in its place. Text and files are the new ones; the model stays unless the request names one.
+pub fn update_api(root: &Path, body: &Value) -> Result<Http> {
+    let (scope, id) = match item_arg(root, body)? {
+        Ok(arg) => arg,
+        Err(http) => return Ok(http),
+    };
+    let Some(old) = read_stored(root, &scope).items.into_iter().find(|it| it.id == id) else { return Ok(not_found(&load_queue(root, &scope))) };
+    let mut asked = body.clone();
+    if let Some(o) = asked.as_object_mut() { o.retain(|k, _| !super::INTERNAL_KEYS.contains(&k.as_str()) && !matches!(k.as_str(), "id" | "interrupt" | "rewind_turn" | "proposal_id")); }
+    let mut asked = super::with_default_model(root, &scope, &asked)?;
+    let mut payload = old.payload.clone();
+    if let (Some(payload), Some(asked)) = (payload.as_object_mut(), asked.as_object_mut()) {
+        let new_model = MODEL_KEYS.iter().any(|k| asked.contains_key(*k));
+        payload.retain(|k, _| match k.as_str() {
+            "message" | "inputs" | "extra_inputs" | "suggestion" => false,
+            k => !new_model || !MODEL_KEYS.contains(&k),
+        });
+        payload.append(asked);
+    }
+    let item = match build_item(root, &scope, &payload) {
+        Ok(item) => QueuedTurnItem { id: old.id, created_at: old.created_at, ..item },
+        Err(http) => return Ok(http),
+    };
+    let (dispatched, text) = (item.dispatch_id().map(str::to_string), item.text.clone());
+    let inputs = ["inputs", "extra_inputs"].iter().filter_map(|k| item.payload.get(*k)).filter_map(|v| crate::task_session::parse_inputs(v, true).ok()).flatten().collect();
+    let view = {
+        let _lock = queue_lock(root, &scope)?;
+        let mut q = read_stored(root, &scope);
+        let Some(slot) = q.items.iter_mut().find(|it| it.id == id) else { return Ok(not_found(&SessionQueueView::from(&q))) };
+        *slot = item;
+        write_stored(root, &scope, &q)?;
+        SessionQueueView::from(&q)
+    };
+    if let Some(id) = dispatched { dispatch::on_edited(root, &id, &text, inputs); }
+    Ok((200, json!({"ok": true, "queue": view})))
+}
+
+/// `POST /api/sessions/queue/move {domain, todo_id | proposal_id, id, to}`: `to` is the new index, clamped.
+pub fn move_api(root: &Path, body: &Value) -> Result<Http> {
+    let (scope, id) = match item_arg(root, body)? {
+        Ok(arg) => arg,
+        Err(http) => return Ok(http),
+    };
+    let Some(to) = body["to"].as_i64() else { return Ok(crate::http::error(400, "to 格式无效")) };
+    let _lock = queue_lock(root, &scope)?;
+    let mut q = read_stored(root, &scope);
+    let Some(at) = q.items.iter().position(|it| it.id == id) else { return Ok(not_found(&SessionQueueView::from(&q))) };
+    util::move_item(&mut q.items, at, to);
+    write_stored(root, &scope, &q)?;
+    Ok((200, json!({"ok": true, "queue": SessionQueueView::from(&q)})))
+}
+
+/// `POST /api/sessions/queue/send_now {domain, todo_id | proposal_id, id}`: stops the running turn, if any, and sends
+/// this message; answers like [`super::send_as`], with `mode: "interrupted"` when a turn was stopped. The message leaves
+/// the queue only after it was sent.
+pub fn send_now_api(root: &Path, body: &Value) -> Result<Http> {
+    let (scope, id) = match item_arg(root, body)? {
+        Ok(arg) => arg,
+        Err(http) => return Ok(http),
+    };
+    super::settle_finished_turn(root, &scope);
+    let _dispatch_guard = dispatch_lock(root, &scope)?;
+    let Some(item) = read_stored(root, &scope).items.into_iter().find(|it| it.id == id) else { return Ok(not_found(&load_queue(root, &scope))) };
+    let stopped = super::stop_active_turn(root, &scope);
+    let (code, mut resp) = match item.dispatch_id() {
+        Some(record) => dispatch::send_kept(root, &scope, record, &item.payload),
+        None => super::send_now(root, &scope, &item.payload, Speaker::Owner),
+    }?;
+    if code == 200 && resp["ok"] == true {
+        take(root, &scope, &id)?;
+        unpause_if_present(root, &scope);
+        if stopped { resp["mode"] = json!("interrupted"); }
+    }
+    if let Some(obj) = resp.as_object_mut() { obj.insert("queue".into(), json!(load_queue(root, &scope))); }
+    Ok((code, resp))
+}
+
 /// `POST /api/sessions/queue/remove {domain, todo_id | proposal_id, id}`: removes one queued turn and returns its text
 /// so the UI can optionally restore it into the composer for editing.
 pub fn remove_api(root: &Path, body: &Value) -> Result<Http> {
-    let scope = match Scope::from_body(root, body)? {
-        Ok(scope) => scope,
+    let (scope, id) = match item_arg(root, body)? {
+        Ok(arg) => arg,
         Err(http) => return Ok(http),
     };
-    let id = s(&body["id"]).trim().to_string();
-    if !valid_item_id(&id) {
-        return Ok(crate::http::error(400, "排队消息 id 格式无效"));
-    }
     let (removed, view) = take(root, &scope, &id)?;
-    let Some(item) = removed else {
-        return Ok((404, json!({"ok": false, "code": "not_found", "error": "排队消息不存在或已发送", "queue": view})));
-    };
+    let Some(item) = removed else { return Ok(not_found(&view)) };
     if let Some(id) = item.dispatch_id() { dispatch::on_recalled(root, id); }
     Ok((200, json!({"ok": true, "removed": QueuedTurnView::from(&item), "queue": view})))
 }

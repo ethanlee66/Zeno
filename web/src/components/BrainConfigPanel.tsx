@@ -11,7 +11,9 @@ import type {
   BrainTestResponse, ChatPermissionMode, FastBrainConfig, FastBrainProviderId,
 } from "../types";
 import { errMsg } from "../utils/common";
+import { modKey } from "../utils/shortcuts";
 import type { ToastFn } from "../utils/useTodoActions";
+import { setSteerMode, useSteerMode } from "./composer/steerMode";
 import {
   BrainModelPicker, BrainProbeBanner, BrainRecentRunsSection, ClampedNumberInput,
   DEFAULT_FAST_BRAIN, FALLBACK_FAST_PROVIDERS, FastBrainSection,
@@ -50,6 +52,7 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
   onToast: ToastFn; onChanged: () => void; onDirtyChange: (dirty: boolean) => void;
 }) {
   const tb = useT().settings.brain;
+  const steerMode = useSteerMode();
   const [data, setData] = useState<BrainSettingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -500,6 +503,16 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
                     {tb.chatPerm[activeChatMode.id]?.hint ?? activeChatMode.hint}
                   </p>
                 )}
+                <div className="space-y-1.5 border-t border-stone-200/80 pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-stone-700">{tb.steerMode}</span>
+                    <SegmentedControl
+                      value={steerMode} onChange={setSteerMode}
+                      options={[{ value: "steer", label: tb.steerModes.steer }, { value: "queue", label: tb.steerModes.queue }]}
+                    />
+                  </div>
+                  <p className="text-xs leading-relaxed text-stone-500">{tb.steerModeHint(modKey())}</p>
+                </div>
               </div>
             </div>
           </section>

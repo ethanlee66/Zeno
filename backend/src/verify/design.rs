@@ -19,6 +19,12 @@ pub fn blocks_verification(p: &proposals::ActionProposal) -> bool {
     p.receipt.as_ref().and_then(|r| r.design_phase.as_deref()).is_some_and(|ph| DESIGN_PHASES_BLOCKING_VERIFY.contains(&ph))
 }
 
+/// Whether this message to the session is the owner's go for the plan ([`follow_up`]).
+pub(crate) fn is_approval(m: &runners::SessionMessage) -> bool {
+    m.via.as_deref() == Some(next_input::VIA_ZENO) && [Locale::ZhCn, Locale::En].into_iter()
+        .any(|loc| prompts::text(loc, "design.approved").split("{nonce}").next().is_some_and(|head| m.text.starts_with(head)))
+}
+
 /// Names what the owner reads before agreeing: the plan and the warning above it.
 pub fn plan_hash(root: &Path, p: &proposals::ActionProposal) -> String {
     let warning = p.receipt.as_ref().and_then(|r| r.design_warning.clone());

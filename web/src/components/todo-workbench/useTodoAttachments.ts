@@ -11,7 +11,7 @@ import type { AttachmentNote, TaskInputRef } from "../../types";
 import { errMsg } from "../../utils/common";
 import { scopeKey as keyOfScope, type SessionScope } from "../../utils/sessionScope";
 import type { ToastFn } from "../../utils/useTodoActions";
-import { getComposerDraft, revokePreview, updateComposerDraft, useComposerDraft } from "../session/composerDrafts";
+import { getComposerDraft, revokePreview, updateComposerDraft, updateDraftAttachments, useComposerDraft } from "../session/composerDrafts";
 import { isImageFileName, type TodoComposerAttachment } from "./TodoAttachmentStrip";
 
 const MAX_TODO_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -22,7 +22,7 @@ function inputKey(ref: TaskInputRef): string {
   return `${ref.kind}:${ref.source_id ?? ""}:${ref.attachment_id ?? ref.path ?? ref.id ?? ref.name}`;
 }
 
-function toComposerAttachment(ref: TaskInputRef): TodoComposerAttachment {
+export function toComposerAttachment(ref: TaskInputRef): TodoComposerAttachment {
   return {
     key: inputKey(ref),
     name: ref.name,
@@ -41,6 +41,22 @@ export function toParam(r: TaskInputRef): TaskInputParam | null {
   if (r.kind === "local_file" && r.path) return { path: r.path };
   if (r.kind === "chat_attachment" && r.session && r.id) return { session: r.session, id: r.id };
   return null;
+}
+
+/** The files of a queued message, which the queue holds as they were sent. */
+export function queuedInputRefs(rawInputs: unknown[] | undefined, names: string[] | undefined): TaskInputRef[] {
+  return (rawInputs ?? []).flatMap((raw, idx): TaskInputRef[] => {
+    if (!raw || typeof raw !== "object") return [];
+    const obj = raw as Record<string, unknown>;
+    const name = names?.[idx] || "attachment";
+    if (typeof obj.source_id === "string" && typeof obj.attachment_id === "string") {
+      const source_kind = obj.source_id.startsWith("upload:") ? "upload" : undefined;
+      return [{ kind: "source_attachment", source_id: obj.source_id, attachment_id: obj.attachment_id, source_kind, name, size: 0 }];
+    }
+    if (typeof obj.path === "string" && obj.path) return [{ kind: "local_file", path: obj.path, name: obj.path.split(/[\\/]/).pop() || name, size: 0 }];
+    if (typeof obj.session === "string" && typeof obj.id === "string") return [{ kind: "chat_attachment", session: obj.session, id: obj.id, name, size: 0 }];
+    return [];
+  });
 }
 
 export interface UseTodoAttachmentsArgs {
@@ -98,7 +114,7 @@ export function useTodoAttachments({
       const res = await fetchTodoAttachments(domain, todoId, refresh);
       if (activeKeyRef.current !== scopeKey) return;
       setNotes(res.source_attachments ?? []);
-      updateAttachments((prev) => {
+      updateDraftAttachments(draftKey, (prev) => {
         const uploading = prev.filter((p) => p.status === "uploading");
         const localUploads = prev.filter((p) => p.status === "ready" && !p.auto);
         const merged: TodoComposerAttachment[] = [...localUploads];
@@ -115,7 +131,7 @@ export function useTodoAttachments({
     } finally {
       if (refresh && activeKeyRef.current === scopeKey) setRechecking(false);
     }
-  }, [domain, todoId, draftKey, hasBoundSession, updateAttachments]);
+  }, [domain, todoId, draftKey, hasBoundSession]);
 
   useEffect(() => {
     if (!proposalsLoaded) return;
@@ -123,7 +139,7 @@ export function useTodoAttachments({
       setNotes([]);
       updateComposerDraft(draftKey, () => ({ picks: {} }));
       setAutoLoaded(false);
-      updateAttachments((prev) => {
+      updateDraftAttachments(draftKey, (prev) => {
         for (const item of prev) {
           if (item.auto) revokePreview(item.previewUrl);
         }
@@ -132,7 +148,7 @@ export function useTodoAttachments({
       return;
     }
     void syncTodoAttachments(false);
-  }, [domain, todoId, draftKey, proposalsLoaded, hasBoundSession, syncTodoAttachments, updateAttachments]);
+  }, [domain, todoId, draftKey, proposalsLoaded, hasBoundSession, syncTodoAttachments]);
 
   const addFiles = useCallback((rawFiles: File[]) => {
     if (!rawFiles.length || sending) return;
@@ -213,11 +229,14 @@ export function useTodoAttachments({
 
   const removeAttachment = useCallback((key: string) => {
     uploadCtrls.get(key)?.abort();
-    const existing = getComposerDraft(draftKey).attachments.find((p) => p.key === key);
-    if (existing?.inputRef?.source_kind === "upload" && existing.inputRef.attachment_id) {
+    const { attachments: list, edit } = getComposerDraft(draftKey);
+    const existing = list.find((p) => p.key === key);
+    // The files of a message that is being changed are still used by that message.
+    const inUse = edit?.original.attachments.some((p) => p.key === key);
+    if (!inUse && existing?.inputRef?.source_kind === "upload" && existing.inputRef.attachment_id) {
       void removeSessionAttachment(scope, existing.inputRef.attachment_id).catch(() => {});
     }
-    updateComposerDraft(draftKey, (d) => ({ touched: true, removed: new Set([...d.removed, key]) }));
+    if (!edit) updateComposerDraft(draftKey, (d) => ({ touched: true, removed: new Set([...d.removed, key]) }));
     updateAttachments((prev) => {
       const target = prev.find((p) => p.key === key);
       revokePreview(target?.previewUrl);
@@ -304,56 +323,11 @@ export function useTodoAttachments({
     };
   }, [hasBoundSession, autoLoaded, attachmentsTouched, userUploadedAttachments, readyAttachments, picks]);
 
-  const restoreQueuedInputs = useCallback((rawInputs?: unknown[], fallbackNames?: string[]) => {
-    if (!rawInputs?.length) return;
-    const restored: TodoComposerAttachment[] = [];
-    rawInputs.forEach((raw, idx) => {
-      if (!raw || typeof raw !== "object") return;
-      const obj = raw as Record<string, unknown>;
-      const fallbackName = fallbackNames?.[idx] || "attachment";
-      if (typeof obj.source_id === "string" && typeof obj.attachment_id === "string") {
-        const ref: TaskInputRef = {
-          kind: "source_attachment",
-          source_id: obj.source_id,
-          attachment_id: obj.attachment_id,
-          source_kind: obj.source_id.startsWith("upload:") ? "upload" : undefined,
-          name: fallbackName,
-          size: 0,
-        };
-        restored.push(toComposerAttachment(ref));
-      } else if (typeof obj.path === "string" && obj.path) {
-        const name = obj.path.split(/[\\/]/).pop() || fallbackName;
-        const ref: TaskInputRef = {
-          kind: "local_file",
-          path: obj.path,
-          name,
-          size: 0,
-        };
-        restored.push(toComposerAttachment(ref));
-      } else if (typeof obj.session === "string" && typeof obj.id === "string") {
-        const ref: TaskInputRef = {
-          kind: "chat_attachment",
-          session: obj.session,
-          id: obj.id,
-          name: fallbackName,
-          size: 0,
-        };
-        restored.push(toComposerAttachment(ref));
-      }
-    });
-    if (!restored.length) return;
-    updateComposerDraft(draftKey, () => ({ touched: true }));
-    forgetRemoved(restored.map((item) => item.key));
-    updateAttachments((prev) => {
-      const merged = [...prev];
-      for (const item of restored) {
-        if (!merged.some((m) => m.key === item.key)) {
-          merged.push({ ...item, auto: false });
-        }
-      }
-      return merged;
-    });
-  }, [draftKey, forgetRemoved, updateAttachments]);
+  /** The files in the message box, all of them: what a changed message is sent with. */
+  const shownInputs = useCallback(
+    (): TaskInputParam[] => readyAttachments.map((a) => toParam(a.inputRef!)).filter((x) => x !== null),
+    [readyAttachments],
+  );
 
   return {
     attachments,
@@ -371,6 +345,6 @@ export function useTodoAttachments({
     dragHandlers,
     buildPayloadFields,
     clearNotes,
-    restoreQueuedInputs,
+    shownInputs,
   };
 }

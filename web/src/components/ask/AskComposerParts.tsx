@@ -3,22 +3,20 @@ import {
   type ClipboardEvent, type ReactNode, type RefObject,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import {
-  Check, ChevronDown, Copy, CornerDownRight, Download,
-  ListEnd, LoaderCircle, MessageSquarePlus, Paperclip, Square, X,
-} from "lucide-react";
+import { Copy, Download, LoaderCircle, Paperclip, X } from "lucide-react";
 import { useT } from "../../i18n";
-import type { ChatQueue, ChatQueuePauseReason } from "../../types";
 import { cn } from "../../utils/cn";
-import { FAST_EASE, SPRING_POP } from "../../utils/motion";
+import { SPRING_POP } from "../../utils/motion";
 import { FileTile, removeBtnClass } from "../AttachmentTile";
+import { EditNotice } from "../composer/EditNotice";
+import type { EditTarget } from "../composer/messageEdit";
+import type { SendAction } from "../composer/sendAction";
 import { ExpiredImage } from "../ExpiredImage";
-import { Badge, Button, Checkbox, Popover, PopoverContent, PopoverTrigger, Tooltip } from "../ui";
+import { Button, Checkbox, Tooltip } from "../ui";
 import {
   CHAT_ATTACH_ACCEPT, formatBytes,
   isReadyAttachment, type AskAttachment, type ComposerAttachment,
 } from "./chatAttachments";
-import type { SteerMode } from "./useAskZeno";
 import { ZenoComposerBox } from "./ZenoComposerBox";
 
 export function ShareBar({ count, allSelected, canSelectAll, exporting, onToggleAll, onCancel, onDownload, onCopy }: {
@@ -124,192 +122,12 @@ function AttachmentStrip({ items, onRemove }: { items: ComposerAttachment[]; onR
   );
 }
 
-/** The server queue (FIFO) above the composer: one row per message with 编辑 / 删除; a paused queue shows why plus 继续发送. */
-export function QueueBar({ queue, streaming, action, onEdit, onDelete, onResume }: {
-  queue: ChatQueue; streaming: boolean; action: string | null;
-  onEdit: (id: string) => void; onDelete: (id: string) => void; onResume: () => void;
-}) {
-  const tt = useT(), t = tt.ask.queue;
-  const pauseText: Record<ChatQueuePauseReason, string> = t.pause;
-  const { items, paused } = queue;
-  let status = streaming ? t.afterReply : t.soon;
-  if (paused) status = (queue.pause_reason && pauseText[queue.pause_reason]) || t.paused;
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 6 }}
-      transition={FAST_EASE}
-      className="mb-2 rounded-xl border border-line bg-inset px-3 py-2"
-    >
-      <div className="flex items-center gap-2.5">
-        <Badge tone={paused ? "warn" : "neutral"}>{t.badge(items.length)}</Badge>
-        <span className={cn("min-w-0 flex-1 truncate text-xs", paused ? "text-amber-700" : "text-ink-3")}>{status}</span>
-        {(paused || !streaming) && (
-          <Tooltip content={paused ? t.resumeTip : t.sendNowTip}>
-            <Button variant={paused ? "primary" : "secondary"} size="xs" loading={action === "resume"} disabled={action !== null && action !== "resume"} onClick={onResume}>
-              {paused ? t.resume : t.sendNow}
-            </Button>
-          </Tooltip>
-        )}
-      </div>
-      <ol className="mt-1.5 max-h-40 space-y-1 overflow-y-auto">
-        {items.map((item, i) => {
-          const count = item.attachments?.length ?? item.attachment_ids?.length ?? 0;
-          const busy = action === item.id;
-          return (
-            <li key={item.id} className="flex items-start gap-2 rounded-lg px-1 py-0.5">
-              <span className="mt-px w-4 shrink-0 text-right text-xs tabular-nums text-ink-3">{i + 1}</span>
-              <div className="min-w-0 flex-1">
-                <div className="line-clamp-2 text-xs leading-relaxed whitespace-pre-wrap break-words text-ink-2">{item.text || (count ? t.onlyAttachments : "")}</div>
-                {count > 0 && <div className="mt-0.5 inline-flex items-center gap-1 text-xs tabular-nums text-ink-3"><Paperclip className="h-3 w-3" />{t.attachments(count)}</div>}
-              </div>
-              <div className="flex shrink-0 items-center gap-0.5">
-                <Tooltip content={t.editTip}>
-                  <Button variant="ghost" size="xs" disabled={action !== null} onClick={() => onEdit(item.id)}>{tt.common.edit}</Button>
-                </Tooltip>
-                <Button variant="ghost" size="xs" loading={busy} disabled={action !== null && !busy} onClick={() => onDelete(item.id)}>{tt.common.delete}</Button>
-              </div>
-            </li>
-          );
-        })}
-      </ol>
-    </motion.div>
-  );
-}
-
-const MOD_KEY = typeof navigator === "undefined" || /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "") ? "⌘" : "Ctrl";
-const STEER_MODES: SteerMode[] = ["steer", "queue"];
-
-/** While a reply runs and the composer has content: unified split send control for 插话 / 排队 / 中断改发 / 新话题发送. */
-export function StreamingSendControl({
-  mode, effectiveAction, supportsLiveSteer, canSend, uploading, compact, onSubmit, onInterruptSend, onModeChange, onSendInNew,
-}: {
-  mode: SteerMode; effectiveAction: SteerMode; supportsLiveSteer: boolean;
-  canSend: boolean; uploading: boolean; compact?: boolean;
-  onSubmit: () => void; onInterruptSend: () => void; onModeChange: (next: SteerMode) => void; onSendInNew?: () => void;
-}) {
-  const t = useT().ask.composer, ts = useT().ask.steer;
-  const [open, setOpen] = useState(false);
-  const steering = supportsLiveSteer && effectiveAction === "steer";
-  const Icon = steering ? CornerDownRight : ListEnd;
-  const shortLabel = steering ? ts.steerShort : ts.queue;
-  const altTip = supportsLiveSteer
-    ? t.altTip(MOD_KEY, mode === "steer" ? ts.queue : ts.steer)
-    : t.altTip(MOD_KEY, ts.interruptNow);
-  const sendTip = uploading ? t.uploading : steering ? t.steerTip(altTip) : t.queueTip(altTip);
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <div className={cn(
-        "inline-flex h-8 shrink-0 items-center overflow-hidden rounded-full transition",
-        canSend ? "bg-accent text-[var(--text-on-accent)]" : "bg-hover-2 text-ink-3",
-      )}>
-        <Tooltip content={sendTip} shortcut={uploading ? undefined : "Enter"} disabled={open}>
-          <button
-            type="button" disabled={!canSend} onClick={onSubmit} aria-label={steering ? ts.steer : t.queueSend}
-            className={cn(
-              "inline-flex h-full items-center gap-1 transition active:scale-[0.97] disabled:cursor-default",
-              compact ? "pl-2.5 pr-1.5" : "pl-3 pr-2 text-xs font-medium",
-              canSend && "hover:bg-black/10",
-            )}
-          >
-            <Icon className="h-3.5 w-3.5 shrink-0" />
-            {!compact && <span className="whitespace-nowrap">{shortLabel}</span>}
-          </button>
-        </Tooltip>
-        <span aria-hidden="true" className={cn("h-4 w-px shrink-0", canSend ? "bg-white/25" : "bg-black/10")} />
-        <Tooltip content={ts.aria} disabled={open}>
-          <PopoverTrigger asChild>
-            <button
-              type="button" aria-label={ts.aria}
-              className={cn(
-                "inline-flex h-full items-center justify-center pl-1.5 pr-2 transition",
-                canSend ? "hover:bg-black/10" : "hover:bg-black/[0.06]",
-                open && (canSend ? "bg-black/15" : "bg-black/[0.08]"),
-              )}
-            >
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            </button>
-          </PopoverTrigger>
-        </Tooltip>
-      </div>
-      <PopoverContent align="end" side="top" sideOffset={8} className="w-[280px] max-w-[calc(100vw-24px)] space-y-2 p-2.5">
-        <div className="px-1 text-xs font-medium text-stone-500">{ts.title}</div>
-        {supportsLiveSteer ? (
-          <>
-            {STEER_MODES.map((id) => {
-              const opt = { id, label: ts[id], description: id === "steer" ? ts.steerDesc : ts.queueDesc };
-              const selected = mode === opt.id;
-              return (
-                <button
-                  key={opt.id} type="button" aria-pressed={selected} onClick={() => { setOpen(false); onModeChange(opt.id); }}
-                  className={cn("block w-full rounded-lg border p-2.5 text-left transition", selected ? "border-stone-900 bg-stone-900/[0.03] ring-1 ring-stone-900" : "border-stone-200 hover:border-stone-300 hover:bg-stone-50/70")}
-                >
-                  <div className="flex items-center justify-between gap-2 text-sm font-semibold text-stone-900">
-                    <span>{opt.label}{opt.id === "steer" && <span className="ml-1.5 text-xs font-normal text-stone-400">{ts.default}</span>}</span>
-                    {selected && <Check className="h-3.5 w-3.5 shrink-0 text-stone-900" />}
-                  </div>
-                  <p className="mt-1 text-xs leading-relaxed text-stone-500">{opt.description}</p>
-                </button>
-              );
-            })}
-            <div className="px-1 text-xs text-stone-400">{ts.hint(MOD_KEY)}</div>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              disabled={!canSend}
-              onClick={() => { setOpen(false); onSubmit(); }}
-              className="block w-full rounded-lg border border-stone-900 bg-stone-900/[0.03] p-2.5 text-left ring-1 ring-stone-900 transition disabled:opacity-50"
-            >
-              <div className="flex items-center justify-between gap-2 text-sm font-semibold text-stone-900">
-                <span>{ts.queue}<span className="ml-1.5 text-xs font-normal text-stone-400">{ts.default}</span></span>
-                <Check className="h-3.5 w-3.5 shrink-0 text-stone-900" />
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-stone-500">{ts.queueDesc}</p>
-            </button>
-            <button
-              type="button"
-              disabled={!canSend}
-              onClick={() => { setOpen(false); onInterruptSend(); }}
-              className="block w-full rounded-lg border border-stone-200 p-2.5 text-left transition hover:border-stone-300 hover:bg-stone-50/70 disabled:opacity-50"
-            >
-              <div className="flex items-center justify-between gap-2 text-sm font-semibold text-stone-900">
-                <span>{ts.interruptNow}</span>
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-stone-500">{ts.interruptDesc(MOD_KEY)}</p>
-            </button>
-            <div className="px-1 text-xs text-stone-400">{ts.interruptHint(MOD_KEY)}</div>
-          </>
-        )}
-        {onSendInNew && (
-          <div className="border-t border-stone-100 pt-2">
-            <button
-              type="button" disabled={!canSend}
-              onClick={() => { setOpen(false); onSendInNew(); }}
-              className="flex w-full items-start gap-2 rounded-lg border border-amber-200/80 bg-amber-50/60 p-2.5 text-left transition hover:bg-amber-50 disabled:cursor-default disabled:opacity-50"
-            >
-              <MessageSquarePlus className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-stone-900">{t.sendInNew}</div>
-                <p className="mt-0.5 text-xs leading-relaxed text-stone-500">{t.sendInNewTip}</p>
-              </div>
-            </button>
-          </div>
-        )}
-      </PopoverContent>
-    </Popover>
-  );
-}
-
 export interface ComposerBoxProps {
   variant: "welcome" | "thread"; value: string; onChange: (next: string) => void;
-  /** `alt`: ⌘/Ctrl+Enter — while a reply runs: toggles steer/queue on live-steer engines, or interrupts & sends on non-live-steer engines. */
-  onSubmit: (alt?: boolean) => void; onSendInNew?: () => void; onStop: () => void;
-  streaming: boolean; supportsLiveSteer: boolean; compact?: boolean; placeholder: string;
-  steerMode: SteerMode; onSteerModeChange: (next: SteerMode) => void;
+  /** `alt`: ⌘/Ctrl+Enter, the other way to send during a reply. */
+  onSubmit: (alt?: boolean) => void; onStop: () => void; actionOf: (alt: boolean) => SendAction;
+  streaming: boolean; placeholder: string;
+  edit?: EditTarget; onCancelEdit: () => void; onEditLast: () => boolean;
   inputRef?: RefObject<HTMLTextAreaElement | null>; enginePicker?: ReactNode;
   /** Voice controls placed just left of the send/stop button. */
   rightExtra?: ReactNode;
@@ -317,18 +135,14 @@ export interface ComposerBoxProps {
 }
 
 export function ComposerBox({
-  variant, value, onChange, onSubmit, onSendInNew, onStop,
-  streaming, supportsLiveSteer, compact, placeholder,
-  steerMode, onSteerModeChange, inputRef, enginePicker,
-  rightExtra,
+  variant, value, onChange, onSubmit, onStop, actionOf, streaming, placeholder,
+  edit, onCancelEdit, onEditLast, inputRef, enginePicker, rightExtra,
   attachments, onAddFiles, onRemoveAttachment,
 }: ComposerBoxProps) {
   const t = useT().ask.composer;
   const fileRef = useRef<HTMLInputElement>(null);
   const uploading = attachments.some((a) => !isReadyAttachment(a));
   const hasContent = Boolean(value.trim()) || attachments.length > 0;
-  const canSend = !uploading && hasContent;
-  const effectiveStreamingAction: SteerMode = !supportsLiveSteer || attachments.length > 0 ? "queue" : steerMode;
 
   function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
     const files = Array.from(e.clipboardData.files);
@@ -345,12 +159,22 @@ export function ComposerBox({
       onChange={onChange}
       onSubmit={onSubmit}
       placeholder={placeholder}
-      canSend={canSend}
-      streaming={streaming}
-      sendTooltip={uploading ? t.uploading : t.send}
+      hasContent={hasContent}
+      canSend={!uploading && hasContent}
+      uploading={uploading}
+      running={streaming}
+      onStop={onStop}
+      actionOf={actionOf}
+      editing={edit?.kind}
+      onEditLast={onEditLast}
       inputRef={inputRef}
       onPaste={onPaste}
-      topSlot={<AttachmentStrip items={attachments} onRemove={onRemoveAttachment} />}
+      topSlot={
+        <>
+          {edit && <EditNotice target={edit} onCancel={onCancelEdit} />}
+          <AttachmentStrip items={attachments} onRemove={onRemoveAttachment} />
+        </>
+      }
       leftActions={
         <>
           <input
@@ -369,31 +193,6 @@ export function ComposerBox({
         </>
       }
       rightExtra={rightExtra}
-      rightActions={
-        streaming ? (
-          <>
-            <Tooltip content={t.stop}>
-              <button type="button" onClick={onStop} aria-label={t.stop} className="flex size-8 shrink-0 items-center justify-center rounded-full bg-inset text-ink transition hover:bg-hover active:scale-[0.94]">
-                <Square className="h-3.5 w-3.5 fill-current" />
-              </button>
-            </Tooltip>
-            {hasContent && (
-              <StreamingSendControl
-                mode={steerMode}
-                effectiveAction={effectiveStreamingAction}
-                supportsLiveSteer={supportsLiveSteer}
-                canSend={canSend}
-                uploading={uploading}
-                compact={compact}
-                onSubmit={() => onSubmit(false)}
-                onInterruptSend={() => onSubmit(true)}
-                onModeChange={onSteerModeChange}
-                onSendInNew={onSendInNew}
-              />
-            )}
-          </>
-        ) : undefined
-      }
     />
   );
 }

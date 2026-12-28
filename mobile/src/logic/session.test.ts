@@ -210,6 +210,17 @@ test("new events are added once, and a hole starts over", () => {
   assert.equal(mergeEvents(all, late).length, EVENTS);
 });
 
+test("turns that were removed later are gone, reading goes on behind that", () => {
+  const known = read("completed", [ev(1, "text", { text: "One" }), ev(2, "text", { text: "Two" }), ev(3, "text", { text: "Three" })]).events;
+  const cut = ev(2, "rewind", { from_turn: 2 });
+  const next = read("running", [cut, ev(2, "text", { text: "Again" })], [user(1, "a"), user(2, "b, changed")], { turn_count: 2 });
+  const events = mergeEvents(known, next.events);
+  assert.deepEqual(events.map((e) => [e.turn, e.kind, e.text]), [[1, "text", "One"], [2, "rewind", ""], [2, "text", "Again"]]);
+  assert.deepEqual(linesOf(next, events, PROMPT).map((l) => l.message.text), ["a", "One", "b, changed", "Again"]);
+  const start = mergeEvents([], read("running", [ev(1, "text", { text: "Old" }), cut, ev(2, "rewind", { from_turn: 1 })]).events);
+  assert.deepEqual(start.filter((e) => e.kind !== "rewind"), []);
+});
+
 test("rows that did not change stay the same objects", () => {
   const start = [...claudeTurn(1, "a"), ev(1, "turn_end", { ok: true }), ev(2, "turn_start", { text: "more" })];
   const first = lines(read("running", start));

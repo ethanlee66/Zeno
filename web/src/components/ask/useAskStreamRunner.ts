@@ -7,13 +7,13 @@ import { unwrapToolCall } from "../../legacy";
 import { isToolResultFailed } from "../../utils/sourceSetup";
 import type {
   ChatActiveRun, ChatEnginePref, ChatEngines, ChatSteerResult, ChatSteerStatus,
-  ChatStreamFrame, DomainId, DomainScope,
+  ChatStoredUser, ChatStreamFrame, DomainId, DomainScope,
 } from "../../types";
 import { errMsg } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
 import {
   MAIN_SESSION_ID, RECONNECT_DELAYS,
-  abortError, abortedTurn, askCtlText, finalizeTurn, isAbort, mergeSpawns, newRun,
+  abortError, abortedTurn, askCtlText, cutFrom, finalizeTurn, isAbort, mergeSpawns, newRun,
   runUserPatch, sleep, toBubbleAttachment, upsertById, upsertThought, upsertToolCall,
   type AskMessage, type AskPermission, type AskSteer, type RunState, type RunSteer,
   type RunSteers, type SendOptions, type SendOutcome,
@@ -82,6 +82,7 @@ export function useAskStreamRunner({
     if (steer.state === "delivered") return;
     steer.state = "settled";
     patchSteer(run.asstId, steer.key, null);
+    if (steer.fromQueue) { void refreshQueue(); return; }
     if (status === "dropped") {
       returnToComposer(steer.text, []);
       onToast(note ?? askCtlText().steerUndelivered, { tone: "warning" });
@@ -90,7 +91,7 @@ export function useAskStreamRunner({
     void queueMessage(steer.text, []).then((ok) => {
       if (ok && (note || status === "deferred")) onToast(note ?? askCtlText().steerDeferred);
     });
-  }, [onToast, patchSteer, queueMessage, returnToComposer]);
+  }, [onToast, patchSteer, queueMessage, refreshQueue, returnToComposer]);
 
   const applySteerEvent = useCallback((run: RunSteers, id: string, status: ChatSteerStatus, at?: number) => {
     const steer = run.list.find((s) => s.id === id);
@@ -105,7 +106,7 @@ export function useAskStreamRunner({
       || extractChoice(m.content, false).choices.length);
   }, [messagesRef]);
 
-  const applyFrame = useCallback((run: RunState, ev: ChatStreamFrame, giveBack: () => void) => {
+  const applyFrame = useCallback((run: RunState, ev: ChatStreamFrame, giveBack: (code?: string) => void) => {
     if (run.detached) return;
     if (ev.seq !== undefined) {
       if (ev.seq <= run.lastSeq) return;
@@ -113,6 +114,9 @@ export function useAskStreamRunner({
     }
     const patchAsst = (fn: (cur: AskMessage) => AskMessage) => setMessages((prev) => prev.map((m) => (m.id === run.asstId ? fn(m) : m)));
     const steers = run.steers;
+    const adoptStoredUser = ({ user_seq: seq, user_at: at, user_editable }: ChatStoredUser) => {
+      if (seq) setMessages((prev) => prev.map((m) => (m.id === run.userId ? { ...m, seq, ...(user_editable && at ? { at, editable: true } : {}) } : m)));
+    };
     // The turn bound this overview topic to a strict workspace: follow it (later turns run there) and say so once.
     const adoptBoundDomain = (d: { bound_domain?: DomainId; bound_domain_label?: string }) => {
       if (!d.bound_domain || run.session === MAIN_SESSION_ID) return;
@@ -185,6 +189,7 @@ export function useAskStreamRunner({
       case "done": {
         run.completed = true;
         adoptBoundDomain(ev.data);
+        adoptStoredUser(ev.data);
         const foreign: AskSteer[] = [];
         for (const d of ev.data.steers ?? []) {
           if (steers.list.some((s) => s.id === d.steer_id)) applySteerEvent(steers, d.steer_id, "delivered", d.steer_at);
@@ -210,20 +215,22 @@ export function useAskStreamRunner({
         run.completed = true;
         adoptBoundDomain(ev.data);
         if (ev.data.code === "no_active_run") { run.noActiveRun = true; break; }
+        if (ev.data.persisted) run.accepted = true;
+        adoptStoredUser(ev.data);
         const busy = ev.data.code === "session_busy";
         if (busy) run.busy = true;
         const errorText = busy ? askCtlText().sessionBusy : ev.data.error?.trim() || askCtlText().emptyReply;
         patchAsst((cur) => finalizeTurn(cur, {
           status: "error", errorText, errorCode: ev.data.code, busySessionId: busy ? run.session : undefined, images: ev.data.images?.length ? ev.data.images : cur.images, runId: ev.data.run_id ?? cur.runId, spawns: mergeSpawns(cur.spawns, ev.data.spawns),
         }, "interrupted"));
-        giveBack();
+        giveBack(ev.data.code);
         onToast(errorText, { tone: "error" });
         break;
       }
     }
   }, [abortRef, applySteerEvent, enginesRef, isNewDraftRef, onToast, refreshSessions, runSessionRef, setEngines, setIsNewDraft, setMessages, setSessionDomain, setSessionId]);
 
-  const pumpRun = useCallback(async (run: RunState, open: (onEvent: (ev: ChatStreamFrame) => void) => Promise<void>, giveBack: () => void) => {
+  const pumpRun = useCallback(async (run: RunState, open: (onEvent: (ev: ChatStreamFrame) => void) => Promise<void>, giveBack: (code?: string) => void) => {
     const onEvent = (ev: ChatStreamFrame) => applyFrame(run, ev, giveBack);
     let opener = open, attempt = 0, reattaching = false;
     for (;;) {
@@ -292,8 +299,9 @@ export function useAskStreamRunner({
 
     const seq = msgSeqRef.current++, nowIso = new Date().toISOString(), asstId = `asst-${seq}`, userId = `user-${seq}`;
     const localAttachments: AskAttachment[] | undefined = items.length ? items.map((a) => toBubbleAttachment(targetSid, a)) : undefined;
+    const rewind = opts?.rewind, before = messagesRef.current;
     setMessages((prev) => [
-      ...prev.map((m) => (m.busySessionId ? { ...m, busySessionId: undefined } : m)),
+      ...(rewind ? cutFrom(prev, rewind.id) : prev).map((m) => (m.busySessionId ? { ...m, busySessionId: undefined } : m)),
       { id: userId, role: "user", content: text, at: nowIso, attachments: localAttachments, status: "done" },
       { id: asstId, role: "assistant", content: "", at: nowIso, toolCalls: [], status: "running" },
     ]);
@@ -304,8 +312,15 @@ export function useAskStreamRunner({
     activeRunRef.current = run;
     runSteersRef.current = run.steers;
     liveIdsRef.current.add(userId); liveIdsRef.current.add(asstId);
-    const giveBack = () => {
+    const giveBack = (code?: string) => {
       if (run.accepted || run.detached) return;
+      if (rewind) {
+        setMessages(before);
+        if (code) reloadAfterRunRef.current = true;
+        if (code === "run_active") run.busy = true;
+        opts?.onRewindFailed?.(code === "rewind_conflict" || code === "rewind_unsupported");
+        return;
+      }
       if (items.length) setMessages((prev) => prev.map((m) => (m.id === userId ? { ...m, attachments: undefined } : m)));
       if (opts?.restoreText) returnToComposer(text, items);
       else restoreAttachments(items);
@@ -319,6 +334,7 @@ export function useAskStreamRunner({
           todo_id: targetTodoId,
           session_id: targetSid,
           ...(items.length ? { attachment_ids: items.map((a) => a.meta.id) } : {}),
+          ...(rewind ? { rewind: { seq: rewind.seq, created_at: rewind.at } } : {}),
           ...prefBody,
         },
         onEvent,
@@ -340,20 +356,22 @@ export function useAskStreamRunner({
       if (isAbort(err)) {
         run.outcome = "aborted";
         patchAsst(abortedTurn);
+        // Stopped before the server answered: it knows whether the old messages are gone.
+        if (rewind && !run.accepted) reloadAfterRunRef.current = true;
       } else {
         const errCode = (err as { data?: { code?: string } } | null)?.data?.code;
         const busy = errCode === "session_busy";
         if (busy) run.busy = true;
         const msg = busy ? askCtlText().sessionBusy : errMsg(err, askCtlText().askFailed);
         patchAsst((cur) => finalizeTurn(cur, { status: "error", errorText: msg, errorCode: errCode, busySessionId: busy ? targetSid : undefined }, "error"));
-        giveBack();
+        giveBack(errCode);
         onToast(msg, { tone: "error" });
       }
     } finally {
       finishRun(run);
     }
     return run.outcome;
-  }, [abortRef, activeDomain, activeRunRef, cancelledRunIdsRef, enginesRef, finishRun, isNewDraftRef, liveIdsRef, onToast, pendingCancelRef, pumpRun, restoreAttachments, returnToComposer, runSessionRef, runSteersRef, sessionIdRef, sessionPrefRef, setIsNewDraft, setMessages, setSessionId, setStreaming, todoId]);
+  }, [abortRef, activeDomain, activeRunRef, cancelledRunIdsRef, enginesRef, finishRun, isNewDraftRef, liveIdsRef, messagesRef, onToast, pendingCancelRef, pumpRun, reloadAfterRunRef, restoreAttachments, returnToComposer, runSessionRef, runSteersRef, sessionIdRef, sessionPrefRef, setIsNewDraft, setMessages, setSessionId, setStreaming, todoId]);
   const sendMessageRef = useRef(sendMessage);
   sendMessageRef.current = sendMessage;
 
@@ -392,6 +410,17 @@ export function useAskStreamRunner({
     }
     resolveSteer(run, steer, "queue", undefined, res.error || askCtlText().steerQueued);
   }, [abortRef, onToast, patchSteer, replyNeedsOwner, resolveSteer, runSessionRef, runSteersRef, sessionIdRef, setMessages]);
+
+  /** A queued message the server put into the running reply. */
+  const showQueuedSteer = useCallback((id: string, text: string) => {
+    const run = runSteersRef.current;
+    if (!run || run.finished) return;
+    const steer: RunSteer = { key: `steer-${steerSeqRef.current++}`, id, text, state: "pending", fromQueue: true };
+    run.list.push(steer);
+    setMessages((prev) => prev.map((m) => (m.id === run.asstId ? { ...m, steers: [...(m.steers ?? []), { key: steer.key, text, status: "pending" }] } : m)));
+    const early = run.early.get(id);
+    if (early) resolveSteer(run, steer, early.status, early.at);
+  }, [resolveSteer, runSteersRef, setMessages]);
 
   const attachActive = useCallback(async (active: ChatActiveRun) => {
     const session = active.session_id || MAIN_SESSION_ID;
@@ -450,5 +479,5 @@ export function useAskStreamRunner({
     }
   }, [abortRef, activeSupportedRef, attachActive, cancelledRunIdsRef, getActiveRun, mountedRef, sessionIdRef]);
 
-  return { sendMessage, sendMessageRef, steerMessage, attachActive, checkActiveRun };
+  return { sendMessage, sendMessageRef, steerMessage, showQueuedSteer, attachActive, checkActiveRun };
 }

@@ -79,7 +79,7 @@
 - **上下文带入**：从 Todo 工作台、全局搜索快捷提问或设置引导（`conversationalSetupRequest`）带预设提示词进入对话。
 
 ### 预期行为
-- **多会话与流式运行**：左侧 `SessionRail` 管理主会话与话题（支持未读角标、运行中状态、待审批提示），子话题缩进显示在来源话题下（见第 5 节）；发送消息走 `POST /api/chat/ask` SSE 流，页面刷新或重连后通过 `POST /api/chat/attach` 从 `after_seq` 续播同一运行日志；运行中支持排队（`/api/chat/queue`）与支持引擎的实时引导（`/api/chat/steer`）。
+- **多会话与流式运行**：左侧 `SessionRail` 管理主会话与话题（支持未读角标、运行中状态、待审批提示），子话题缩进显示在来源话题下（见第 5 节）；发送消息走 `POST /api/chat/ask` SSE 流，页面刷新或重连后通过 `POST /api/chat/attach` 从 `after_seq` 续播同一运行日志；运行中支持排队（`/api/chat/queue`）与支持引擎的实时引导（`/api/chat/steer`）；排队消息可原位修改、移动、立即发送（`/api/chat/queue/update`、`/move`、`/send_now`）；已发送的消息可修改后重发（`/api/chat/ask` 带 `rewind: {seq, created_at}`，该消息及其后的内容会移除）。
 - **引擎与权限控制**：顶部 `EnginePicker` 切换聊天引擎、模型与推理强度（`EffortSlider`），并可配置对话权限模式。
 - **派活**：主人点名的事由 Zeno 用 `zeno_dispatch` 派出，有待办的进那条待办的会话，没有的新开子话题，不自动建待办。说得笼统时先列清单并附多选题；批量删除、装软件、改系统或线上配置先说明再问。飞书、Webhook 与汇报回合不能派活。
 - **汇报**：派出的活结束后回来源话题汇报，2 分钟内前后结束的合并，每条只报一次。主人自己在子话题里发起的轮次不汇报。来源话题已删除时汇报到主会话。
@@ -187,6 +187,8 @@
   - `POST /api/chat/dispatch/stop`（`{id}`，派发 id）：等待的直接停，排队的撤回，运行中的停止；已结束或正在启动返回 `409`。
   - `POST /api/chat/dispatch/retry`（`{id}`）：只用于 `failed` / `not_started` / `stopped`，按原指令再派一次；其他状态返回 `409`。
   - `POST /api/sessions/send`、`GET /api/sessions/queue`、`POST /api/sessions/queue/remove`、`POST /api/sessions/queue/resume`：用 `todo_id` 或 `proposal_id` 指明会话。
+  - `POST /api/sessions/queue/update`、`/move`（`{id, to}`）、`/send_now`（`{id}`，会停止运行中的一轮）：同样指明会话；消息已发出返回 `404`，`code: not_found`。
+  - `POST /api/sessions/send` 带 `rewind_turn: N`：移除第 N 轮及之后的内容，再发送新消息；N 为 1 时待办重新开始。运行中、消息已变化或会话不支持时返回 `409`（`run_active` / `rewind_conflict` / `rewind_unsupported`），内容不变。
   - `GET /api/sessions/changes`、`GET /api/sessions/changes/file`、`POST /api/sessions/changes/open`：同样指明会话，目录只从会话记录得出；手机的远程接口不开放。
   - `GET /api/proposals/<domain>/<id>/design`：方案全文与 `plan_hash`；`POST …/design/approve` 必须带 `expected_hash`（缺少返回 `400`，不一致返回 `409`，`code: hash_mismatch`）；`POST …/design/revise`（`{note}`）。
   - `GET /api/proposals`：返回 `200`，返回会话记录；`id=` 只取一条，回执不含 `reference_block`（随任务一起发出的背景原文，只保存在本机文件里）。

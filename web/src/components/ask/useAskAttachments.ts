@@ -86,7 +86,7 @@ export function useAskAttachments({
       const prepare = kind === "image" && CHAT_IMAGE_MIMES.includes(file.type);
       const item: ComposerAttachment = {
         key: `att-${attachSeqRef.current++}`, kind, name: file.name || (kind === "image" ? tr().ask.attach.image : tr().ask.attach.file), size: file.size,
-        status: prepare ? "processing" : "uploading", previewUrl: kind === "image" ? makeUrl(file) : undefined, sourceFile: file,
+        status: prepare ? "processing" : "uploading", previewUrl: kind === "image" ? makeUrl(file) : undefined,
       };
       return { item, file, prepare };
     });
@@ -117,30 +117,11 @@ export function useAskAttachments({
     if (text) setInput((prev) => joinDraftText(text, prev));
   }, [restoreAttachments, setInput]);
 
-  const transferAttachmentsToNewSession = useCallback(async (fromSid: string, newSid: string, items: ReadyAttachment[]): Promise<ReadyAttachment[]> => {
-    if (!items.length) return [];
-    return Promise.all(items.map(async (item) => {
-      let blob: Blob;
-      if (item.sourceFile) {
-        blob = item.kind === "image" && CHAT_IMAGE_MIMES.includes(item.sourceFile.type)
-          ? (await prepareChatImage(item.sourceFile)).blob
-          : item.sourceFile;
-      } else {
-        const resp = await fetch(attachmentUrl(fromSid, item.meta.id));
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        blob = await resp.blob();
-      }
-      const meta = await uploadChatAttachment(newSid, item.meta.name || item.name, blob);
-      const previewUrl = meta.kind === "image" ? attachmentUrl(newSid, meta.id) : undefined;
-      return { ...item, key: `att-${attachSeqRef.current++}`, meta, previewUrl };
-    }));
-  }, []);
-
   const nextAttachmentKey = useCallback(() => `att-${attachSeqRef.current++}`, []);
 
   return {
     attachments, attachmentsRef, updateAttachments, abortAllUploads,
     addFiles, removeAttachment, restoreAttachments, takeAttachments, returnToComposer,
-    transferAttachmentsToNewSession, nextAttachmentKey,
+    nextAttachmentKey,
   };
 }

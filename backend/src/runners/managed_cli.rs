@@ -274,7 +274,7 @@ fn new_message(role: &str, text: &str, turn: u32, inputs: &[crate::task_session:
     let cleaned = providers::redact_secrets(text.trim());
     let (text, next) = if role == "assistant" { crate::next_input::extract(&cleaned) } else { (cleaned, None) };
     if text.is_empty() && inputs.is_empty() && next.is_none() { return None; }
-    Some(SessionMessage { role: role.into(), text, turn: Some(turn), inputs: inputs.to_vec(), via: via.map(str::to_string), at: Some(iso_now()), next, images: vec![] })
+    Some(SessionMessage { role: role.into(), text, turn: Some(turn), inputs: inputs.to_vec(), via: via.map(str::to_string), at: Some(iso_now()), next, images: vec![], editable: false })
 }
 
 fn new_session_id(runner_id: &str) -> String {
@@ -842,10 +842,8 @@ pub fn send_followup(root: &Path, session_id: &str, message: &str) -> Result<Val
 }
 
 /// [`send_followup`] with the display text, attachments, author and release authorization of this turn.
-///
-/// Order:
-/// 1. Claim: one transaction checks that no turn runs, takes the next turn number, sets `Running` and stores the owner's
-///    message. A second follow-up at the same time finds the turn running and is refused, before it wrote any file.
+/// 1. Claim: one transaction checks that no turn runs, takes the next turn number, sets `Running`, takes back
+///    the turns of a rewind and stores the owner's message. A second follow-up at the same time finds the turn running and is refused, before it wrote any file.
 /// 2. Files of the claimed turn, the prompt last. A worker that is still around from an earlier kick runs nothing until the
 ///    prompt is there ([`run_worker`]).
 /// 3. Kick the worker.
@@ -871,10 +869,12 @@ pub fn send_followup_with_meta(root: &Path, session_id: &str, prompt_for_runner:
         meta.active_pid = None;
         meta.error = None;
         meta.updated_at = iso_now();
+        if let Some(from) = followup.rewind_turn { super::rewind::cut(s, from)?; }
         if let Some(m) = new_message("user", &shown, turn, followup.inputs, followup.via) { s.push_message(&m)?; }
         Ok(turn)
     })?.ok_or_else(|| format!("未找到任务会话：{session_id}"))?;
     // A stop from now on finds no worker and sets `Cancelled` itself, so this only removes a marker nobody needs.
+    if let Some(from) = followup.rewind_turn { super::rewind::remove_turn_files(root, session_id, from, turn); }
     let _ = fs::remove_file(turn_cancel_path(root, session_id, turn));
     if let Err(e) = write_turn_files(root, session_id, turn, raw, &shown).and_then(|_| kick_worker(root, session_id)) {
         fail_unstarted_turn(root, session_id, turn, &e);

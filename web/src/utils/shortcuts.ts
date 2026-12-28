@@ -45,15 +45,15 @@ export function useSingleKeyShortcuts(): [boolean, (enabled: boolean) => void] {
   return [enabled, update];
 }
 
-/** Every key press in the window, wherever the focus is. `onKey` need not be memoized. */
-export function useWindowKeydown(onKey: (e: KeyboardEvent) => void): void {
+/** Every key press in the window, wherever the focus is. `onKey` need not be memoized. `capture`: before anyone else sees it. */
+export function useWindowKeydown(onKey: (e: KeyboardEvent) => void, capture = false): void {
   const latest = useRef(onKey);
   latest.current = onKey;
   useEffect(() => {
     const listener = (e: KeyboardEvent) => latest.current(e);
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
-  }, []);
+    window.addEventListener("keydown", listener, capture);
+    return () => window.removeEventListener("keydown", listener, capture);
+  }, [capture]);
 }
 
 export function isMacPlatform(desktopPlatform?: string | null): boolean {
@@ -65,6 +65,9 @@ export function isWindowsPlatform(desktopPlatform?: string | null): boolean {
   if (desktopPlatform) return desktopPlatform === "win32";
   return typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent);
 }
+
+/** Name of the key that ⌘/Ctrl shortcuts use on this computer. */
+export const modKey = (): string => (isMacPlatform(window.zenoDesktop?.platform) ? "⌘" : "Ctrl");
 
 const EDITABLE_ROLES = new Set([
   "textbox", "searchbox", "combobox", "listbox", "option", "switch", "slider", "spinbutton", "menuitem",

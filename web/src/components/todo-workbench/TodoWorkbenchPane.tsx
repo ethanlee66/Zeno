@@ -24,7 +24,7 @@ import { ChangesButton, ChangesRow } from "../changes/ChangesParts";
 import { useCodeChanges } from "../changes/useCodeChanges";
 import { DetailTopBar, SourceEvidence } from "../DetailPane";
 import {
-  SessionComposer, useAgentSession, ZenoSessionThread,
+  SessionComposer, SessionQueuedMessages, useAgentSession, ZenoSessionThread,
   type AgentSessionHandle,
 } from "../session";
 import { TodoActionsMenu } from "../TodoBits";
@@ -531,10 +531,16 @@ export function TodoWorkbenchPane({
               onApplyDraft={handleApplyDraftFromTurn}
               onRetry={session.effectiveRunning || session.sending || session.stopping ? undefined : session.resend}
               onPickReply={session.draftReply}
+              editableProposalId={session.editableProposalId}
+              onEditTurn={session.editTurn}
+              editDisabled={session.effectiveRunning || session.sending || session.stopping}
+              editedTurn={session.editedTurn}
+              cutTurn={session.cutTurn}
               onToast={onToast}
             />
           )}
           <ChangesRow changes={changes} onShown={keepAtBottom} />
+          <SessionQueuedMessages domain={domain} session={session} />
         </motion.div>
       </div>
 

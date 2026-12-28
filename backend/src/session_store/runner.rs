@@ -60,7 +60,8 @@ pub(crate) fn messages(root: &Path, id: &str, last: Option<usize>) -> Result<Vec
     read(root, |c| query_messages(c, id, last))
 }
 
-/// `seq` of the newest message, 0 without one. Messages are only ever appended, so it tells whether there are new ones.
+/// `seq` of the newest message, 0 without one: whether there are new ones, unless a `rewind` event tells that the last
+/// ones were removed.
 pub(crate) fn last_message_seq(root: &Path, id: &str) -> Result<i64> {
     read(root, |c| c.query_row("SELECT coalesce(max(seq), 0) FROM runner_messages WHERE session_id=?1", [id], |r| r.get(0)).map_err(sql_err))
 }
@@ -205,6 +206,19 @@ impl SessionTx<'_> {
     pub(crate) fn push_event(&mut self, mut ev: SessionEvent) -> Result<()> {
         self.appended = true;
         insert_event(self.conn, self.id, &mut ev)
+    }
+
+    /// Stores the `rewind` event `ev`, then deletes the messages and the other events of the turns from its `from_turn`
+    /// on. In this order, so that the numbers of the deleted events are not used again.
+    pub(crate) fn cut(&mut self, ev: SessionEvent) -> Result<()> {
+        let from = i64::from(ev.from_turn.unwrap_or(ev.turn));
+        self.push_event(ev)?;
+        for table in ["runner_messages", "runner_events"] {
+            let sql = format!("DELETE FROM {table} WHERE session_id=?1 AND CAST(coalesce(json_extract(payload, '$.turn'), 0) AS INTEGER)>=?2 \
+                AND coalesce(json_extract(payload, '$.kind'), '')<>'rewind'");
+            self.conn.execute(&sql, params![self.id, from]).map_err(sql_err)?;
+        }
+        Ok(())
     }
 }
 

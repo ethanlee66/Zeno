@@ -199,18 +199,21 @@ fn start_reaper() {
     });
 }
 
-/// The session's process, marked busy: the one of its last turn if nothing about its start changed, else a new one.
+/// The session's process, marked busy: the one of its last turn if this one resumes it and nothing about its start
+/// changed, else a new one.
 fn checkout(root: &Path, req: &ClaudeTurnRequest<'_>) -> Result<Arc<ClaudeWorker>, String> {
     let mut env = runtime::environment(root);
     env.extend(req.env.clone());
     runtime::strip_env(&mut env, req.strip_env);
     let fp = Fingerprint::of(req, &env);
+    // A turn that resumes nothing starts a new conversation, which the old process would answer from the old one.
+    let resumes = req.args.iter().any(|a| a == "--resume" || a.starts_with("--resume="));
     let old = {
         let mut pool = pool();
         if let Some(worker) = pool.get(&req.session_key) {
             let mut st = worker.state();
             if st.busy { return Err("claude session is busy".into()); }
-            if st.alive && worker.fp == fp {
+            if st.alive && resumes && worker.fp == fp {
                 st.busy = true;
                 drop_files(&req.owned_files);
                 return Ok(Arc::clone(worker));
@@ -359,14 +362,14 @@ for line in sys.stdin:
         assert!(o1.saw_result && o1.stdout.contains("reply-1"));
 
         // Second turn adds --resume claude-sid-1; fingerprint ignores --resume so it reuses the same live process!
-        let mut args2 = args1;
+        let mut args2 = args1.clone();
         args2.extend(["--resume".into(), "claude-sid-1".into()]);
         let mut lines2 = vec![];
         let o2 = execute_turn(
             r,
             &ClaudeTurnRequest {
                 session_key: "managed:s1".into(),
-                binary: bin,
+                binary: bin.clone(),
                 cwd: r.to_path_buf(),
                 args: args2,
                 env: BTreeMap::new(),
@@ -382,6 +385,28 @@ for line in sys.stdin:
         .unwrap();
         assert!(o2.saw_result && o2.stdout.contains("reply-2"));
         assert_eq!(fs::read_to_string(&cnt).unwrap().lines().count(), 1, "same session must reuse warm claude process");
+
+        // Nothing to resume (the session was cut back): the old process still knows the removed turns.
+        let o3 = execute_turn(
+            r,
+            &ClaudeTurnRequest {
+                session_key: "managed:s1".into(),
+                binary: bin,
+                cwd: r.to_path_buf(),
+                args: args1,
+                env: BTreeMap::new(),
+                strip_env: &[],
+                owned_files: vec![],
+                mcp_fingerprint: None,
+                stdin_line: user_message_line("hi 3"),
+                cancel: None,
+                timeout: Some(Duration::from_secs(10)),
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert!(o3.stdout.contains("reply-1"));
+        assert_eq!((fs::read_to_string(&cnt).unwrap().lines().count(), pool().len()), (2, 1));
         shutdown_all();
     }
 
@@ -399,7 +424,7 @@ for line in sys.stdin:
                 session_key: "managed:proxy".into(),
                 binary: bin.clone(),
                 cwd: dir.path().to_path_buf(),
-                args: vec!["claude".into(), "-p".into()],
+                args: vec!["claude".into(), "-p".into(), "--resume".into(), "s".into()],
                 env: BTreeMap::new(),
                 strip_env: &[],
                 owned_files: vec![],

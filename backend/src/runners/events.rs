@@ -39,7 +39,7 @@ pub struct SessionEvent {
     pub seq: u64,
     pub turn: u32,
     pub ts: String,
-    /// `turn_start` | `tool_start` | `tool_done` | `text` | `thinking` | `error` | `retry` | `turn_end`
+    /// `turn_start` | `tool_start` | `tool_done` | `text` | `thinking` | `error` | `retry` | `turn_end` | `rewind`
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step_id: Option<String>,
@@ -55,6 +55,9 @@ pub struct SessionEvent {
     pub ok: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// `rewind`: the turns from this one on were removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_turn: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -980,8 +983,15 @@ impl SessionTail {
             self.progress.ingest(&page);
             events.extend(page);
         }
+        let rewound = events.iter().any(|e| e.kind == "rewind");
+        if rewound {
+            // The steps of the removed turns no longer count.
+            self.progress = ProgressAccumulator::default();
+            let kept: Vec<_> = store::last_events(root, session_id, 0, PROGRESS_EVENTS)?.into_iter().filter(|e| e.seq <= self.seen_seq).collect();
+            self.progress.ingest(&kept);
+        }
         let message_seq = store::last_message_seq(root, session_id)?;
-        if message_seq != self.message_seq {
+        if rewound || message_seq != self.message_seq {
             self.messages = store::messages(root, session_id, Some(TAIL_MESSAGES))?;
             self.message_seq = message_seq;
         }

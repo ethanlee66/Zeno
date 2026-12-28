@@ -78,6 +78,24 @@ pub(crate) fn on_queued(root: &Path, id: &str, queue: &SessionQueueView) {
     });
 }
 
+/// The owner changed the waiting message.
+pub(crate) fn on_edited(root: &Path, id: &str, message: &str, inputs: Vec<crate::task_session::InputRef>) {
+    store::update(root, id, |d| {
+        (d.message, d.inputs) = (message.into(), inputs);
+        true
+    });
+}
+
+/// Sending it now failed, and it stays in the session's queue.
+pub(super) fn still_queued(root: &Path, id: &str, item: Option<String>, why: &str) {
+    store::update(root, id, |d| {
+        if d.state != State::Sending { return false; }
+        (d.state, d.sent_at, d.queue_item_id, d.reason) = (State::Queued, None, item, Some(crate::events::redact(why, REASON_MAX_CHARS)));
+        (d.proposal_id, d.turn, d.runner_session_id) = (None, None, None);
+        true
+    });
+}
+
 /// The owner took it back out of the session's queue.
 pub(crate) fn on_recalled(root: &Path, id: &str) { end(root, id, State::Stopped, None); }
 

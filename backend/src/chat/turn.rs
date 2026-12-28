@@ -6,7 +6,7 @@ use super::{
     history::{
         SystemParts, join_system_text, main_context_block, main_record_in_scope, persona_block, relevant_memory_block,
     },
-    read_session, records::NativeHandle, runs::{DeliveredSteer, SteerMode, SteerSlot},
+    read_session, records::NativeHandle, rewind::{self, Rewind}, runs::{DeliveredSteer, SteerMode, SteerSlot},
     sessions::{new_main_session, persist_main_turn, persist_turn, sweep_main_attachments, sweep_session_attachments},
     system_context::build_system_context, valid_session_id,
 };
@@ -28,7 +28,7 @@ const MAX_EARLIER_DOCS: usize = 6;
 pub(super) struct TurnError(pub(super) Value);
 impl TurnError {
     pub(super) fn msg(m: impl Into<String>) -> Self { Self(json!({"ok": false, "error": m.into()})) }
-    fn coded(c: &str, m: impl Into<String>) -> Self { Self(json!({"ok": false, "code": c, "error": m.into()})) }
+    pub(super) fn coded(c: &str, m: impl Into<String>) -> Self { Self(json!({"ok": false, "code": c, "error": m.into()})) }
 }
 
 pub(super) struct TurnCtx {
@@ -59,6 +59,8 @@ pub(super) struct TurnCtx {
     pub(super) pref: EnginePref,
     pub(super) engine_notice: String,
     pub(super) persona_json: Option<Value>,
+    /// This turn replaced an earlier message, which is gone from the store: it is kept however the turn ends.
+    pub(super) rewound: bool,
     /// A report turn (`crate::chat_followup`): `user_msg` is its server-built template.
     pub(super) followup: Option<FollowupTurn>,
     // `_sess_lock` declared before `run_cancel` so the flock drops before the in-process claim.
@@ -178,7 +180,9 @@ pub(super) fn deliver_steer(steers: &mut Vec<DeliveredSteer>, emit: &mut dyn FnM
     steers.push(DeliveredSteer { id, text, at });
 }
 
-fn push_undelivered(st: &mut TurnState, emit: &mut dyn FnMut(&str, Value), id: String, status: &str) {
+/// Status `queued`: the message came from the server's queue and goes back to it (`chat_queue::restore_steers`).
+fn push_undelivered(ctx: &TurnCtx, st: &mut TurnState, emit: &mut dyn FnMut(&str, Value), id: String, status: &str) {
+    let status = if ctx.steer().queued.contains_key(&id) { "queued" } else { status };
     let ev = json!({"steer_id": id, "status": status});
     emit("steer", ev.clone());
     st.undelivered_steers.push(ev);
@@ -192,10 +196,10 @@ pub(super) fn close_steers(ctx: &TurnCtx, st: &mut TurnState, emit: &mut dyn FnM
         let mut slot = ctx.steer();
         (std::mem::replace(&mut slot.mode, SteerMode::Closed), std::mem::take(&mut slot.pending))
     };
-    for (id, _) in pending { push_undelivered(st, emit, id, waiting); }
+    for (id, _) in pending { push_undelivered(ctx, st, emit, id, waiting); }
     if let SteerMode::Claude(pipe) = mode {
         for id in pipe.undelivered() {
-            if !st.steers.iter().any(|d| d.id == id) { push_undelivered(st, emit, id, "dropped"); }
+            if !st.steers.iter().any(|d| d.id == id) { push_undelivered(ctx, st, emit, id, "dropped"); }
         }
     }
 }
@@ -205,7 +209,7 @@ pub(super) fn close_steers(ctx: &TurnCtx, st: &mut TurnState, emit: &mut dyn FnM
 pub(super) fn take_waiting_steers(ctx: &TurnCtx, st: &mut TurnState, emit: &mut dyn FnMut(&str, Value)) -> Vec<(String, String)> {
     let (pending, locked) = { let mut slot = ctx.steer(); (std::mem::take(&mut slot.pending), slot.approval_locked) };
     if !locked { return pending; }
-    for (id, _) in pending { push_undelivered(st, emit, id, "deferred"); }
+    for (id, _) in pending { push_undelivered(ctx, st, emit, id, "deferred"); }
     vec![]
 }
 
@@ -232,7 +236,8 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
         format!("s_{}", util::sha256(format!("{domain}|{}|{}|{user_msg}", iso_now(), SESSION_SEQ.fetch_add(1, Ordering::Relaxed)), 12))
     } else if valid_session_id(&req_sid) { req_sid } else { return Err(TurnError::coded("invalid_session_id", "session_id 格式无效")); };
 
-    let busy = || TurnError::coded("session_busy", "该会话仍在生成上一条回复，请先停止或稍后再试");
+    let rewind = if queued || followup.is_some() { None } else { Rewind::parse(root, body)? };
+    let busy = || if rewind.is_some() { rewind::refusal(root, "run_active") } else { TurnError::coded("session_busy", "该会话仍在生成上一条回复，请先停止或稍后再试") };
     let run_cancel = match pre_claim {
         // The queue dispatcher claimed the slot itself (inside the coordinator lock) before taking the item.
         Some(claim) if claim.session_id == session_id => claim,
@@ -265,6 +270,10 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
             ChatSession { id: session_id.clone(), domain: domain.clone(), todo_id: todo_id.clone(), created_at: now_iso.clone(), updated_at: now_iso.clone(), ..Default::default() }
         }
     };
+    if let Some(rw) = &rewind {
+        if !from_owner { return Err(rewind::refusal(root, "rewind_unsupported")); }
+        rw.shorten(root, &mut session)?;
+    }
     // Uploaded attachments are only ever looked up in this (domain-checked) session's own dir.
     let uploaded = chat_attachments::resolve(root, &session_id, &attachment_ids).map_err(bad_attachment)?;
     if !is_main && session.messages.is_empty() && session.title.is_empty() {
@@ -319,11 +328,14 @@ pub(super) fn prepare_turn(root: &Path, body: &Value, ticket: &ChatTicket, pre_c
     // Written last: after the session's domain lock check (never into another domain's session) and every validation.
     let mut attachments = chat_attachments::store(root, &session_id, incoming).map_err(TurnError::msg)?;
     attachments.extend(uploaded);
+    if let Some(rw) = &rewind && !rw.commit(root, &session_id).map_err(|e| TurnError::msg(redact(&e, 200)))? {
+        return Err(rewind::refusal(root, "rewind_conflict"));
+    }
     Ok(TurnCtx {
         started, loc, now_iso, domain, session_id, is_main, user_msg, attachments, origin_channel, is_external_channel,
         scoped_history: history_scope.is_some(), queued,
         effective_todo_id, session, system, convo_messages,
-        cfg, pref, engine_notice, persona_json, followup, _sess_lock, run_cancel,
+        cfg, pref, engine_notice, persona_json, rewound: rewind.is_some(), followup, _sess_lock, run_cancel,
     })
 }
 
@@ -474,9 +486,12 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
     let handoff = { let mut h = ctx.run_cancel.flags.handoff(); h.sealed = true; h.sent.take() };
     let handed_off = handoff.is_some();
     st.spawns.extend(handoff);
-    if st.cancelled && !st.announced && !handed_off {
+    if st.cancelled && !st.announced && !handed_off && !ctx.rewound {
         emit("done", json!({"ok": true, "cancelled": true, "domain": ctx.domain, "full_text": ""}));
         return Ok(false);
+    }
+    if ctx.rewound && st.error.is_none() && !st.cancelled && !handed_off && (!st.handled || (st.final_text.trim().is_empty() && st.drafts_created.is_empty() && st.spawns.is_empty())) {
+        (st.error, st.error_code) = (Some("模型未生成有效回复，请重试或切换引擎。".into()), Some("empty_response".into()));
     }
     let failed = st.error.is_some();
     if !failed && !st.handled && !st.cancelled { return Err(TurnError::msg("未能生成有效回复")); }
@@ -528,11 +543,12 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
         st.native_handle.clone()
     };
     let records: Vec<ChatRecord> = std::iter::once(user_rec).chain(steer_recs).chain([assistant_rec]).collect();
-    let (compaction_due, persisted) = if ctx.is_main {
+    let own_message = rewind::editable(&records[0]);
+    let (compaction_due, saved_seq) = if ctx.is_main {
         let result = persist_main_turn(root, &records, ctx.session.engine_pref.as_ref(), effective_native.as_ref(), &ts, || ctx.run_cancel.is_deleted()).map_err(|e| {
             events::log_error(root, &format!("Ask Zeno main session save failed: {e}"));
             TurnError(json!({"ok": false, "code": "main_save_failed", "error": e, "session_id": ctx.session_id, "full_text": reply_text}))
-        }).map(|due| (due, true))?;
+        })?;
         sweep_main_attachments(root);
         result
     } else {
@@ -543,9 +559,9 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
         if let Some(nh) = &effective_native { nh.store_in(&mut ctx.session); }
         let saved = persist_turn(root, &ctx.session, &records, || ctx.run_cancel.is_deleted()).unwrap_or_else(|e| {
             events::log_error(root, &format!("Ask Zeno session save failed: {}", redact(&e, 160)));
-            false
+            None
         });
-        if saved { sweep_session_attachments(root); }
+        if saved.is_some() { sweep_session_attachments(root); }
         (false, saved)
     };
     // Topic auto-bound to a strict workspace during this turn: the console switches its focus and shows a notice.
@@ -556,10 +572,16 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
     let add_bound = |frame: &mut Value| if let (Some(b), Some(obj)) = (bound_domain.as_ref().and_then(Value::as_object), frame.as_object_mut()) {
         obj.extend(b.clone());
     };
+    // The stored user message, so that the client can edit it without reading the session again.
+    let add_user = |frame: &mut Value| if let Some(seq) = saved_seq {
+        frame["user_seq"] = json!(seq);
+        if own_message { (frame["user_editable"], frame["user_at"]) = (json!(true), json!(records[0].at)); }
+    };
     if let Some(err) = st.error {
         let code = st.error_code.as_deref().unwrap_or("turn_interrupted");
-        let mut frame = json!({"ok": false, "code": code, "error": err, "session_id": ctx.session_id, "persisted": persisted});
+        let mut frame = json!({"ok": false, "code": code, "error": err, "session_id": ctx.session_id, "persisted": saved_seq.is_some()});
         add_bound(&mut frame);
+        add_user(&mut frame);
         if !images.is_empty() { frame["images"] = json!(images); }
         if !st.spawns.is_empty() { (frame["run_id"], frame["spawns"]) = (json!(st.run_id), json!(st.spawns)); }
         emit("error", frame);
@@ -571,6 +593,7 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
         "duration_seconds": duration_seconds, "engine_notice": ctx.engine_notice, "persona": ctx.persona_json,
     });
     add_bound(&mut done);
+    add_user(&mut done);
     if !ctx.attachments.is_empty() { done["user_attachments"] = json!(ctx.attachments.iter().map(|a| &a.meta).collect::<Vec<_>>()); }
     if !images.is_empty() { done["images"] = json!(images); }
     if !steers_done.is_empty() { done["steers"] = json!(steers_done); }

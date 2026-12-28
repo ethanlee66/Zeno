@@ -127,6 +127,7 @@ pub fn list(root: &Path, domain: Option<&str>, todo_id: Option<&str>, session_id
             }) {
                 doc = fresh;
             }
+            if doc.replaced_by.is_some() { continue; }
             if todo_filter.is_some_and(|t| doc.todo_id.as_deref() != Some(t)) || sess_filter.is_some_and(|sid| doc.session_id.as_deref() != Some(sid)) {
                 continue;
             }
@@ -214,7 +215,7 @@ pub fn todo_session_summaries(root: &Path, domain: &str) -> BTreeMap<String, Val
     list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let mut map = BTreeMap::new();
     for p in list {
-        if p.kind != KIND_TASK_SESSION
+        if p.kind != KIND_TASK_SESSION || p.replaced_by.is_some()
             || matches!(p.status.as_str(), "rejected" | "expired" | "pending_approval")
         {
             continue;

@@ -72,6 +72,11 @@ fn format_context_msg_line(m: &Value, cited: bool) -> Option<String> {
     Some(out)
 }
 
+fn artifact_before(run: &artifacts::ArtifactRun, from: &str) -> bool {
+    let time = |raw: &str| chrono::DateTime::parse_from_rfc3339(raw).ok();
+    matches!((time(&run.created_at), time(from)), (Some(made), Some(from)) if made < from)
+}
+
 /// The first message to a to-do, before its session is started.
 #[derive(Clone, Debug, Default)]
 pub(super) struct DraftInput {
@@ -91,6 +96,8 @@ pub(super) struct DraftInput {
     pub design_first: bool,
     pub inputs: Vec<InputRef>,
     pub workspace_kind: Option<String>,
+    /// The to-do starts over: what its session wrote from this time on is left out.
+    pub restart_from: Option<String>,
 }
 
 /// The session record of a to-do with everything known about it as background. `Err`: HTTP status and message.
@@ -99,6 +106,7 @@ pub(super) fn draft_proposal(root: &Path, input: DraftInput) -> Result<std::resu
     let Some(todo) = Todos::new(root).get(&domain, &tid)? else { return Ok(Err((404, format!("todo_id {tid} 不属于域 {domain}")))) };
     let title = util::clean(&todo.text.replace("**", ""));
     let mut details = todo.details.clone();
+    if input.restart_from.is_some() { details.retain(|line| !crate::todos::is_workbench_note(line)); }
     for d in input.details.iter().filter_map(|r| non_empty_str(Some(r))) { if !details.iter().any(|x| x == d) { details.push(d.into()); } }
     let source_ids = todo.source_ids.clone();
     let mut msg_snippets = vec![];
@@ -153,7 +161,9 @@ pub(super) fn draft_proposal(root: &Path, input: DraftInput) -> Result<std::resu
         }
     }
     let loc = crate::runtime::locale(root);
-    let analysis = artifacts::get(root, &domain, &tid).ok().flatten().and_then(|d| d.runs.last().cloned());
+    let analysis = artifacts::get(root, &domain, &tid).ok().flatten().and_then(|d| {
+        d.runs.into_iter().rfind(|run| input.restart_from.as_deref().is_none_or(|from| artifact_before(run, from)))
+    });
     let (task, background) = todo_brief(loc, &title, &details, &msg_snippets, analysis.as_ref().map(|r| (r.title.as_str(), r.markdown.as_str())));
     create_session_proposal(root, CreateSessionProposalInput {
         domain, todo_id: Some(tid), created_by: CREATED_BY_TODO_ADE.into(), repo_hint: input.repo_hint,

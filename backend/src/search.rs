@@ -379,18 +379,18 @@ fn main_doc(seq: i64, m: &ChatRecord) -> Option<DocRow> {
 /// Rows to (re-)index for one source; `append` keeps the ones it already has.
 struct Dirty { path: String, mtime: i64, size: i64, rows: Vec<DocRow>, append: bool }
 
-/// The sources of every stored chat, and the changed ones' rows. A main session that only grew adds its new messages;
-/// anything else (title, domain, a workspace merge) indexes the session again.
+/// The sources of every stored chat, and the changed ones' rows. A main session that only grew (nothing was
+/// cut off since) adds its new messages; anything else (title, domain, a workspace merge) indexes the session again.
 fn chat_sources(root: &Path, indexed: &HashMap<String, (i64, i64)>) -> Result<(Vec<String>, Vec<Dirty>)> {
     session_store::read(root, |c| {
         let (mut all, mut dirty) = (vec![], vec![]);
-        for (id, rev, last) in store_chat::revs_on(c)?.into_iter().filter(|(id, ..)| is_indexed_chat(id)) {
+        for (id, rev, last, cut) in store_chat::revs_on(c)?.into_iter().filter(|(id, ..)| is_indexed_chat(id)) {
             let path = format!("{CHAT_SOURCE}{id}");
             all.push(path.clone());
             let was = indexed.get(&path).copied();
             if was == Some((rev, last)) { continue; }
             let is_main = id == MAIN_SESSION_ID;
-            let grown_from = was.filter(|(_, n)| is_main && last > *n).map(|(_, n)| n);
+            let grown_from = was.filter(|(at, n)| is_main && last > *n && cut <= *at).map(|(_, n)| n);
             let msgs = store_chat::messages_after_on(c, &id, grown_from.unwrap_or(0), last)?;
             let rows: Vec<DocRow> = if is_main { msgs.iter().filter_map(|(seq, m)| main_doc(*seq, m)).collect() } else {
                 let Some(sess) = store_chat::header_on(c, &id)? else { continue };
@@ -906,6 +906,13 @@ mod tests {
         session_store::write(r, |c| { let s = store_chat::header_on(c, MAIN_SESSION_ID)?.unwrap(); store_chat::save_on(c, &s, &[rec("system_event", "网关扩容完成", "personal")]) }).unwrap();
         assert_eq!((sync_index(r).unwrap(), sync_index(r).unwrap()), (1, 0));
         assert_eq!((q("work"), q("personal")), (vec!["main:1".to_string(), "main:2".into()], vec!["main:3".to_string()]));
+        // Cut back and grown past its old length before the next sync: no old row stays.
+        session_store::write(r, |c| {
+            store_chat::cut_on(c, MAIN_SESSION_ID, 3)?;
+            let s = store_chat::header_on(c, MAIN_SESSION_ID)?.unwrap();
+            store_chat::save_on(c, &s, &[rec("user", "另一个问题", "personal"), rec("assistant", "网关扩容答复", "personal")])
+        }).unwrap();
+        assert_eq!(q("personal"), ["main:4"]);
         // Same length, other content (a workspace merge): indexed again.
         main.messages = ["work", "personal", "personal"].map(|d| rec("user", "网关扩容合并", d)).to_vec();
         store_chat::replace(r, &main);

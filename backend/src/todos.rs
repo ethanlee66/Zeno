@@ -30,6 +30,13 @@ const REJECTED: &str = "rejected";
 const LAST_UPDATED: [&str; 2] = ["> 最后更新：", "> Last updated: "];
 const WORKBENCH_PREFIXES: &[&str] = &["工作台进展（", "工作台进展(", "Workbench ("];
 
+/// A detail line written by [`Todos::upsert_workbench_note`].
+pub(crate) fn is_workbench_note(line: &str) -> bool {
+    let line = line.trim_start();
+    let body = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
+    WORKBENCH_PREFIXES.iter().any(|p| body.starts_with(p))
+}
+
 fn parse_heading(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("##")?;
     if !rest.chars().next()?.is_whitespace() { return None; }
@@ -612,11 +619,7 @@ impl Todos {
             let idx = item.line - 1;
             let Some(task) = first(TASK, &lines[idx]) else { return Ok(false); };
             let child_line = format!("{}  - {entry}", task.groups[1]);
-            let existing = (item.line..item.end_line.min(lines.len())).find(|&li| {
-                let trimmed = lines[li].trim_start();
-                let body = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).unwrap_or("");
-                WORKBENCH_PREFIXES.iter().any(|p| body.starts_with(p))
-            });
+            let existing = (item.line..item.end_line.min(lines.len())).find(|&li| is_workbench_note(&lines[li]));
             if let Some(li) = existing {
                 lines[li] = child_line;
             } else {

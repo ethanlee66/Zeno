@@ -4,6 +4,7 @@ import { tr } from "../i18n";
 import type { DomainId } from "../types";
 import type { SessionEventRecord, SessionSnapshotData } from "../sessionDetailTypes";
 import { errMsg } from "../utils/common";
+import { dropRewound } from "./sessionDetailHelpers";
 
 const ACTIVE_STATES = new Set(["running", "working", "in_progress", "executing", "queued", "pending", "waiting", "starting"]);
 
@@ -104,7 +105,7 @@ export function useSessionDetailStream(domain: DomainId, proposalId: string, ope
             if (typeof res.summary === "string") setSummary(res.summary);
             if (res.events?.length) {
               lastSeqRef.current = Math.max(lastSeqRef.current, res.events[res.events.length - 1].seq);
-              setEvents((prev) => mergeEvents(prev, res.events));
+              setEvents((prev) => dropRewound(mergeEvents(prev, res.events)));
             }
             if (!isSessionStateActive(res.snapshot?.state ?? res.snapshot?.status)) {
               clearLive();
@@ -129,7 +130,8 @@ export function useSessionDetailStream(domain: DomainId, proposalId: string, ope
           if (typeof rec.seq === "number" && rec.seq > lastSeqRef.current) {
             lastSeqRef.current = rec.seq;
           }
-          setEvents((prev) => mergeEvents(prev, [rec]));
+          setEvents((prev) => dropRewound(mergeEvents(prev, [rec])));
+          if (rec.kind === "rewind") refresh();
         } catch {
           // Ignore malformed SSE frame.
         }
@@ -178,7 +180,7 @@ export function useSessionDetailStream(domain: DomainId, proposalId: string, ope
         if (typeof res.summary === "string") setSummary(res.summary);
         const list = res.events ?? [];
         lastSeqRef.current = list.length ? list[list.length - 1].seq : 0;
-        setEvents(list);
+        setEvents(dropRewound(list));
         if (isSessionStateActive(res.snapshot?.state ?? res.snapshot?.status)) {
           openStream();
         }
@@ -193,7 +195,7 @@ export function useSessionDetailStream(domain: DomainId, proposalId: string, ope
       cancelled = true;
       clearLive();
     };
-  }, [domain, proposalId, open, reloadNonce]);
+  }, [domain, proposalId, open, reloadNonce, refresh]);
 
   return { loading, error, connected, supportsEvents, runnerId, sessionId, turnCount, snapshot, events, summary, refresh };
 }

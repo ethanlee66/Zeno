@@ -14,6 +14,8 @@ export interface SessionEvent {
   seq: number;
   turn: number;
   kind: string;
+  /** `rewind`: the turns from this one on were removed. */
+  from: number;
   step: string;
   /** Worked out once when the event arrives: every read goes through all events again. */
   tool: string;
@@ -75,6 +77,7 @@ function parseEvent(raw: Json): SessionEvent {
     seq: whole(raw.seq),
     turn: whole(raw.turn) || 1,
     kind: str(raw.kind),
+    from: whole(raw.from_turn),
     step: str(raw.step_id),
     tool: canonicalTool(name),
     detail: stepDetail(name, args),
@@ -157,7 +160,13 @@ export function mergeEvents(known: SessionEvent[], next: SessionEvent[]): Sessio
   const first = fresh[0];
   if (!first) return known;
   const hole = last > 0 && next.length >= EVENTS && first.seq > last + 1;
-  return hole ? fresh : [...known, ...fresh];
+  return dropRewound(hole ? fresh : [...known, ...fresh]);
+}
+
+/** Without the turns that were removed later. The events that say so stay: reading goes on behind them. */
+function dropRewound(events: SessionEvent[]): SessionEvent[] {
+  const rewinds = events.filter((e) => e.kind === "rewind" && e.from > 0);
+  return events.filter((e) => e.kind === "rewind" || !rewinds.some((r) => e.seq < r.seq && e.turn >= r.from));
 }
 
 const WRAPPED = [
@@ -310,6 +319,7 @@ function addEvent(turn: Turn, e: SessionEvent): void {
 function turnsOf(events: SessionEvent[]): Map<number, Turn> {
   const turns = new Map<number, Turn>();
   for (const e of events) {
+    if (e.kind === "rewind") continue;
     const turn = turns.get(e.turn) ?? newTurn(e.at);
     turns.set(e.turn, turn);
     addEvent(turn, e);

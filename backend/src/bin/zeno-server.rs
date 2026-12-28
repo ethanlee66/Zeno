@@ -91,7 +91,8 @@ async fn stream_session_events(
         let polled = tokio::task::spawn_blocking(move || -> std::result::Result<(zeno::runners::events::SessionTail, Option<StreamPollTick>), String> {
             if !force && !tail.changed(&r, &sid) { return Ok((tail, None)); }
             let tick = if managed {
-                let read = tail.read(&r, &sid)?;
+                let mut read = tail.read(&r, &sid)?;
+                zeno::proposals::mark_editable(&r, &dom, &pid, &mut read.snapshot.messages);
                 let mut events: Vec<_> = read.events.into_iter().filter(|e| e.seq > after).collect();
                 if events.len() > 500 {
                     events = events.split_off(events.len() - 500);

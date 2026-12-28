@@ -1,19 +1,21 @@
 import { forwardRef, useCallback, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import {
-  Check, ChevronDown, Folder, FolderGit2, FolderOpen, FolderPlus, GitBranch, Loader2, Paperclip, Square, X,
+  Check, ChevronDown, Folder, FolderGit2, FolderOpen, FolderPlus, GitBranch, Loader2, Paperclip, X,
 } from "lucide-react";
 import { useT } from "../../i18n";
 import type { DomainId } from "../../types";
 import type { ToastFn } from "../../utils/useTodoActions";
-import { StreamingSendControl } from "../ask/AskComposerParts";
 import { ZenoComposerBox } from "../ask/ZenoComposerBox";
+import { EditNotice } from "../composer/EditNotice";
+import { focusEnd } from "../composer/focusEnd";
+import { sendAction } from "../composer/sendAction";
 import { invalidateRunnerModelsCache, RunnerModelPicker } from "../RunnerModelPicker";
 import { TodoAttachmentStrip } from "../todo-workbench/TodoAttachmentStrip";
 import { Popover, PopoverContent, PopoverTrigger, Switch, Tooltip } from "../ui";
 import { SessionDictation } from "../voice/VoiceControls";
 import { nextInputView } from "./nextInput";
 import { SessionNextInput } from "./SessionNextInput";
-import { SessionQueueStrip } from "./SessionQueueStrip";
+
 import type { AgentSessionHandle } from "./sessionTypes";
 import type { AgentSessionController } from "./useAgentSession";
 
@@ -63,25 +65,18 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
     modelSel,
     pickModel,
     queue,
-    queueBusyId,
-    resumingQueue,
     nextInput,
     submit,
     sendSuggestion,
     handleStop,
-    handleQueueRemove,
-    handleQueueResume,
+    edit,
+    editLastQueued,
+    cancelEdit,
   } = controller;
 
   const fillInput = useCallback((prompt: string) => {
     setText(prompt);
-    requestAnimationFrame(() => {
-      const el = inputRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(prompt.length, prompt.length);
-      }
-    });
+    focusEnd(inputRef);
   }, [inputRef, setText]);
 
   useImperativeHandle(ref, () => ({
@@ -99,12 +94,14 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
       : tw.workspaceLightChat;
 
   const placeholder = ownPlaceholder ?? (effectiveRunning
-    ? tw.runningSteerPlaceholder
+    ? tw.runningPlaceholder
     : hasBoundSession
       ? tw.followupPlaceholder
       : tw.placeholder);
 
   const hasPayload = Boolean(text.trim()) || att.hasUserUploads;
+  const running = effectiveRunning && activeProposal !== null;
+  const actionOf = (alt: boolean) => sendAction({ editing: edit !== undefined, running, steerLive: false, mode: "queue", hasAttachments: att.hasUserUploads }, alt);
   const canSend = hasPayload
     && !att.uploading
     && !sending
@@ -113,7 +110,7 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
 
   const nextView = nextInputView(
     nextInput,
-    effectiveRunning || sending || stopping || Boolean(queue?.items.length) || hasPayload || att.uploading,
+    effectiveRunning || sending || stopping || Boolean(queue?.items.length) || hasPayload || att.uploading || edit !== undefined,
   );
 
   const wsTrigger = (
@@ -169,55 +166,25 @@ export const SessionComposer = forwardRef<AgentSessionHandle, SessionComposerPro
           placeholder={placeholder}
           ariaLabel={tw.composerAria}
           disabled={sending || stopping}
+          hasContent={hasPayload || att.uploading}
           canSend={canSend}
-          busy={sending}
-          streaming={effectiveRunning}
-          sendTooltip={att.uploading ? tw.attachUploading : tw.send}
+          uploading={att.uploading}
+          sending={sending}
+          running={running}
+          stopping={stopping}
+          onStop={() => void handleStop()}
+          actionOf={actionOf}
+          editing={edit?.kind}
+          onEditLast={editLastQueued}
           inputRef={inputRef}
           onEscape={() => inputRef.current?.blur()}
           rightExtra={
             // Per session: a recording never ends up in another box.
             <SessionDictation key={entityKey} setText={setText} onFocusInput={() => inputRef.current?.focus()} onToast={onToast} />
           }
-          rightActions={
-            effectiveRunning && activeProposal ? (
-              <>
-                <Tooltip content={stopping ? tw.stoppingTurn : tw.stopTurn}>
-                  <button
-                    type="button"
-                    disabled={stopping || sending}
-                    onClick={() => void handleStop()}
-                    aria-label={tw.stopTurn}
-                    className="flex size-8 shrink-0 items-center justify-center rounded-full bg-inset text-ink transition hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/25 active:scale-[0.94] disabled:opacity-50"
-                  >
-                    {stopping ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />}
-                  </button>
-                </Tooltip>
-                {hasPayload && (
-                  <StreamingSendControl
-                    mode="queue"
-                    effectiveAction="queue"
-                    supportsLiveSteer={false}
-                    canSend={canSend}
-                    uploading={att.uploading}
-                    onSubmit={() => void submit(false)}
-                    onInterruptSend={() => void submit(true)}
-                    onModeChange={() => {}}
-                  />
-                )}
-              </>
-            ) : undefined
-          }
           topSlot={
             <>
-              <SessionQueueStrip
-                queue={queue}
-                busyId={queueBusyId}
-                resuming={resumingQueue}
-                onEdit={(it) => void handleQueueRemove(it, true)}
-                onRemove={(it) => void handleQueueRemove(it, false)}
-                onResume={() => void handleQueueResume()}
-              />
+              {edit && <EditNotice target={edit} onCancel={cancelEdit} />}
               <TodoAttachmentStrip
                 domain={domain}
                 items={att.attachments}

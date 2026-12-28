@@ -2,7 +2,7 @@
 use super::{
     ChatToolRecord, EnginePref, HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, RETRIEVAL_MAX_CHARS,
     engine_pref::{chat_cli_config, external_effort_options}, history::{history_window_indexed, main_context_block},
-    records::{NativeHandle, RULES_REV}, retrieval::retrieval_block_capped, runs::{DeliveredSteer, SteerMode, steer_engine_text},
+    records::{NativeHandle, RULES_REV}, retrieval::retrieval_block_capped, rewind, runs::{DeliveredSteer, SteerMode, steer_engine_text},
     system_context::cli_permission_rules, tools::{audit_snapshot_diff, record_chat_usage, todo_snapshot},
     turn::{
         TraceState, TurnCtx, TurnError, TurnState, deliver_steer, engine_owner_text,
@@ -407,7 +407,9 @@ pub(super) fn run_local_cli(root: &Path, ctx: &TurnCtx, sink: Option<Arc<dyn cha
     .filter(|s| !s.trim().is_empty());
 
     let remaining = CONTEXT_BUDGET_CHARS.saturating_sub(ctx.system.chars().count());
-    let window = history_window_indexed(ctx.loc, &ctx.convo_messages, 8, (remaining * 2 / 3).clamp(HISTORY_MIN_CHARS, HISTORY_MAX_CHARS), HISTORY_MSG_MAX_CHARS);
+    let (records, chars, per_message) = if ctx.rewound { (rewind::HISTORY_RECORDS, rewind::HISTORY_CHARS, rewind::HISTORY_MSG_CHARS) }
+        else { (8, (remaining * 2 / 3).clamp(HISTORY_MIN_CHARS, HISTORY_MAX_CHARS), HISTORY_MSG_MAX_CHARS) };
+    let window = history_window_indexed(ctx.loc, &ctx.convo_messages, records, chars, per_message);
     let earlier_docs = if resume_id.is_some() { vec![] } else { window_documents(root, ctx, &window) };
     let history_text = window.into_iter().map(|(_, r, c)| format!("{r}: {c}")).collect::<Vec<_>>().join("\n\n");
     let retrieval = if ctx.followup.is_some() { String::new() } else { retrieval_block_capped(root, &ctx.domain, &ctx.user_msg, remaining.saturating_sub(history_text.chars().count()).clamp(1500, RETRIEVAL_MAX_CHARS)) };

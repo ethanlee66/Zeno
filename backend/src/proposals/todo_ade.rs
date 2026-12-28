@@ -6,7 +6,7 @@ use super::{
     followup::format_display_with_uploads, followup_session_as,
     message_model::{body_model_source, model_changed, picked_source, session_model}, parse_model_options_value,
     proposal_lock, read_domain_proposals, read_proposal, read_session_summary,
-    records::{non_empty_value, resolve_single_domain, runner_opt}, save_proposal, start_record,
+    records::{non_empty_value, resolve_single_domain, runner_opt}, save_proposal, start_record, update_proposal,
 };
 use crate::{
     artifacts, brain::providers, http::Http, i18n::Locale, projects, prompts, runners, task_models,
@@ -32,12 +32,14 @@ pub(crate) fn instruction_of(raw: &str) -> String {
     t.to_string()
 }
 
-fn collect_prior_ade_context(root: &Path, existing: &ActionProposal) -> Option<String> {
+/// `before`: only the turns before this one.
+fn collect_prior_ade_context(root: &Path, existing: &ActionProposal, before: Option<u32>) -> Option<String> {
     let r = existing.receipt.as_ref()?;
     let cur_runner = if r.runner_id.is_empty() { "session" } else { r.runner_id.as_str() };
-    if let Ok(snap) = runners::poll_status(root, runner_opt(&r.runner_id), &r.session_id, 12, 3.0)
+    if let Ok(mut snap) = runners::poll_status(root, runner_opt(&r.runner_id), &r.session_id, if before.is_some() { 200 } else { 12 }, 3.0)
         && !snap.messages.is_empty()
     {
+        if let Some(n) = before { snap.messages.retain(|m| m.turn.is_some_and(|t| t < n)); }
         let mut lines = Vec::new();
         for m in snap.messages.iter().rev().take(8).collect::<Vec<_>>().into_iter().rev() {
             let role = if m.role.eq_ignore_ascii_case("user") { "主人" } else { "助手" };
@@ -51,6 +53,7 @@ fn collect_prior_ade_context(root: &Path, existing: &ActionProposal) -> Option<S
             return Some(format!("前序工作台对话记录（{cur_runner}）：\n{}", clip(&lines.join("\n"), 2200)));
         }
     }
+    if before.is_some() { return None; }
     read_session_summary(root, existing)
         .or_else(|| r.result_summary.clone())
         .filter(|s| !s.trim().is_empty())
@@ -71,11 +74,33 @@ pub(crate) fn reusable_session(root: &Path, domain: &str, todo_id: &str, proposa
     let usable = |p: &ActionProposal| p.kind == KIND_TASK_SESSION
         && p.todo_id.as_deref() == Some(todo_id)
         && p.status == "executed"
+        && p.replaced_by.is_none()
         && p.receipt.as_ref().is_some_and(|r| r.workspace_reclaimed_at.is_none());
     if let Some(pid) = proposal_id { return Ok(read_proposal(root, domain, pid)?.filter(usable)); }
     let mut candidates: Vec<_> = read_domain_proposals(root, domain).into_iter().filter(usable).collect();
     candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(candidates.into_iter().next())
+}
+
+/// The session the to-do had before `pid`.
+fn previous_session(root: &Path, domain: &str, todo_id: &str, pid: &str) -> Option<ActionProposal> {
+    let mut earlier: Vec<_> = read_domain_proposals(root, domain).into_iter()
+        .filter(|p| p.id != pid && p.kind == KIND_TASK_SESSION && p.todo_id.as_deref() == Some(todo_id) && p.status == "executed" && p.replaced_by.is_none()).collect();
+    earlier.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    earlier.into_iter().next()
+}
+
+/// Session `new` took the place of `old`'s turns from `turn` on.
+fn leave_turns(root: &Path, old: &ActionProposal, turn: u32, new: &str) {
+    if turn > 1 && let Some(r) = &old.receipt
+        && let Err(e) = runners::rewind::cut_session(root, &r.session_id, turn)
+    {
+        crate::events::log_error(root, &format!("replaced turns of {} are still shown: {}", r.session_id, crate::events::redact(&e, 200)));
+    }
+    update_proposal(root, &old.domain, &old.id, |p| {
+        if turn == 1 { p.replaced_by = Some(new.into()); } else { super::rewind::forget_result(root, p); }
+        true
+    });
 }
 
 /// Replaces `follow_default: true` with the default of the message's target workspace on the active runner
@@ -182,6 +207,9 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
     let explicit_ws_kind = non_empty_value(&body["workspace_kind"]);
     let explicit_repo = non_empty_value(&body["repo"]);
     let mut workspace_switched = false;
+    let rewind_turn = body["rewind_turn"].as_u64().and_then(|t| u32::try_from(t).ok());
+    let restart = rewind_turn == Some(1);
+    let rewound = reusable.clone().filter(|_| rewind_turn.is_some());
     let mut runner_id = non_empty_value(&body["runner_id"]);
     let (mut provider, mut model) = (non_empty_value(&body["provider"]), non_empty_value(&body["model"]));
     let mut model_options = parse_model_options_value(&body["model_options"]);
@@ -204,9 +232,9 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         };
         // An external session keeps the model it started with, so another one needs a new session (with carried context).
         let model_switched = !runner_changed && cur_runner.starts_with("external:") && model_changed(&existing, body);
-        if !runner_changed && !ws_changed && !model_switched {
+        if !restart && !runner_changed && !ws_changed && !model_switched {
             let mut follow_body = json!({"domain": domain, "id": existing.id, "message": s(&body["message"])});
-            for k in ["provider", "model", "model_options", "model_source", "suggestion"] {
+            for k in ["provider", "model", "model_options", "model_source", "suggestion", "rewind_turn"] {
                 if let Some(v) = body.get(k) { follow_body[k] = v.clone(); }
             }
             if let Some(inp) = body.get("inputs").or_else(|| body.get("extra_inputs")) {
@@ -214,10 +242,10 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
             }
             return followup_session_as(root, &follow_body, speaker);
         }
-        if model_switched {
+        if model_switched || restart && !runner_changed {
             // Keys the message leaves out keep the session's values (options belong to a model, so not across models).
             let (cur_provider, cur_model) = session_model(&existing);
-            runner_id = Some(cur_runner.to_string());
+            runner_id = non_empty_value(&json!(cur_runner));
             if body.get("model").is_none() { model = cur_model.clone(); }
             if body.get("provider").is_none() { provider = cur_provider; }
             if model.is_none() { provider = None; }
@@ -242,7 +270,8 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
                 }
             }
         }
-        prev_exact_inputs = Some(carried);
+        // Started over: the message brings its own files.
+        if !restart { prev_exact_inputs = Some(carried); }
         if let Some(r) = existing.receipt.as_ref() {
             if !ws_changed && let Some(wt) = r.worktree_path.as_deref().filter(|p| Path::new(p).is_dir()) {
                 prev_worktree_reuse = Some((wt.to_string(), r.branch.clone()));
@@ -255,7 +284,11 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
                 }
             }
         }
-        prev_summary_note = collect_prior_ade_context(root, &existing);
+        prev_summary_note = if restart {
+            previous_session(root, &domain, &todo_id, &existing.id).and_then(|p| collect_prior_ade_context(root, &p, None))
+        } else {
+            collect_prior_ade_context(root, &existing, rewind_turn)
+        };
     }
 
     let mut extra_details: Vec<String> = speaker.relay().map(|r| r.context.to_vec()).unwrap_or_default();
@@ -293,9 +326,10 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         base_ref: non_empty_value(&body["base_ref"]),
         branch: non_empty_value(&body["branch"]),
         provider, model, model_options, model_source,
-        design_first: body["design_first"] == true || speaker.plan_only(),
+        design_first: body["design_first"] == true || speaker.plan_only() || restart && rewound.as_ref().is_some_and(|p| p.payload.design_first),
         workspace_kind: req_kind,
         inputs: draft_inputs,
+        restart_from: rewound.as_ref().filter(|_| restart).map(|p| p.created_at.clone()),
     };
     let mut proposal = match draft::draft_proposal(root, input)? {
         Ok(p) => p,
@@ -365,6 +399,7 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
         discard_proposal(root, &domain, &proposal.id);
         return Ok((code, json!({"ok": false, "error": resp["error"]})));
     }
+    if let (Some(old), Some(turn)) = (&rewound, rewind_turn) { leave_turns(root, old, turn, &proposal.id); }
     let warning = (!proposal.payload.is_session_dir())
         .then(|| workspace_warning(root, loc, &domain, &proposal.payload.repo_path))
         .flatten();

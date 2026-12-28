@@ -10,16 +10,16 @@ import type {
   ChatActiveRun, ChatEnginePref, ChatEngines, ChatPermissionDecision,
   ChatPermissionMode, ChatSession, ChatSessionSummary, DomainScope, Draft,
 } from "../../types";
-import { errMsg, writeJsonStorage } from "../../utils/common";
+import { errMsg } from "../../utils/common";
 import { subscribeRunnerModelsInvalidated } from "../RunnerModelPicker";
 import {
-  MAIN_SESSION_ID, SESSION_IDLE_POLL_MS, SESSION_POLL_MS, STEER_MODE_KEY,
+  MAIN_SESSION_ID, SESSION_IDLE_POLL_MS, SESSION_POLL_MS,
   askCtlText, generateSessionId, historyToMessages, isThreadMessage, mergeReloaded,
-  normalizeChatPermissionMode, prependHistory, readSteerMode, recordsToMessages,
+  normalizeChatPermissionMode, prependHistory, recordsToMessages,
   replaceMessageItem, sessionLabel,
   type AskMessage, type AskPermission, type AskSteer, type AskZenoTarget,
   type RunState, type RunSteers, type SendOptions, type SendOutcome,
-  type SteerMode, type UseAskZenoOptions,
+  type UseAskZenoOptions,
 } from "./askModelHelpers";
 import {
   NEW_DRAFT_KEY, isNewer, markSeen, pruneDraftTexts, pruneSeen, readDraftTexts, readSeen, writeDraftText, writeSeen,
@@ -27,6 +27,7 @@ import {
 import { isReadyAttachment, joinDraftText, type ReadyAttachment } from "./chatAttachments";
 import { migrateModelStorage, resolveEnginePref } from "./enginePref";
 import { useAskAttachments } from "./useAskAttachments";
+import { useAskEdit, type AskEdit } from "./useAskEdit";
 import { useAskQueue } from "./useAskQueue";
 import { useAskStreamRunner } from "./useAskStreamRunner";
 import { useChildTopics } from "./useChildTopics";
@@ -34,13 +35,13 @@ import { useChildTopics } from "./useChildTopics";
 export {
   MAIN_SESSION_ID,
   type AskMessage, type AskPermission, type AskSteer, type AskZenoTarget,
-  type SendOptions, type SendOutcome, type SteerMode, type UseAskZenoOptions,
+  type SendOptions, type SendOutcome, type UseAskZenoOptions,
 };
 
 migrateModelStorage();
 
 /** Unsent composer content; only the text outlives the page. `sid`: the new topic its attachments were uploaded to. */
-interface ComposerDraft { text: string; attachments: ReadyAttachment[]; sid?: string; }
+interface ComposerDraft { text: string; attachments: ReadyAttachment[]; sid?: string; edit?: AskEdit; }
 
 export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
@@ -62,7 +63,6 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   // This session's own engine choice as stored or picked: null = follow the default, undefined = session not loaded yet.
   const [sessionPref, setSessionPrefState] = useState<ChatEnginePref | null | undefined>(undefined);
   const [savingPermissionMode, setSavingPermissionMode] = useState(false);
-  const [steerMode, setSteerModeState] = useState<SteerMode>(readSteerMode);
 
   const savingPermissionRef = useRef(false);
   const sessionsRef = useRef(sessions);
@@ -72,6 +72,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const draftsRef = useRef<Map<string, ComposerDraft> | null>(null);
   draftsRef.current ??= new Map(Object.entries(readDraftTexts()).map(([id, text]) => [id, { text, attachments: [] }]));
   const newDraftSidRef = useRef<string | undefined>(undefined);
+  const editRef = useRef<AskEdit | undefined>(undefined);
   const cancelledRunIdsRef = useRef(new Set<string>());
   const lastFocusCheckRef = useRef(0);
   const liveIdsRef = useRef(new Set<string>());
@@ -130,15 +131,28 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const setInput = useCallback((next: SetStateAction<string>) => {
     const text = typeof next === "function" ? next(inputRef.current) : next;
     showInput(text);
+    // The stored draft stays the one that was put aside.
+    if (editRef.current) return;
     const key = draftKey(sessionIdRef.current ?? MAIN_SESSION_ID);
     if (text.trim()) writeDraftText(key, text); else dropDraft(key);
   }, [draftKey, dropDraft, showInput]);
 
   const {
     attachments, attachmentsRef, updateAttachments, abortAllUploads,
-    addFiles, removeAttachment, restoreAttachments, takeAttachments, returnToComposer,
-    transferAttachmentsToNewSession, nextAttachmentKey,
+    addFiles, removeAttachment, restoreAttachments, takeAttachments, returnToComposer: returnToInput,
+    nextAttachmentKey,
   } = useAskAttachments({ sessionIdRef, setInput, onToast });
+  const { edit, setEdit, cancelEdit, onQueueShown, editQueued, editSent, submitEdit } = useAskEdit({
+    inputRef, attachmentsRef, setInput, updateAttachments, abortAllUploads, onToast,
+  }, editRef);
+  /** A message that did not go out: back in the message box, or behind the message that is being changed there. */
+  const returnToComposer = useCallback((text: string, items: ReadyAttachment[]) => {
+    const cur = editRef.current;
+    if (!cur) { returnToInput(text, items); return; }
+    const aside = { text: joinDraftText(text, cur.aside.text), attachments: [...items, ...cur.aside.attachments] };
+    setEdit({ ...cur, aside });
+    writeDraftText(draftKey(sessionIdRef.current ?? MAIN_SESSION_ID), aside.text);
+  }, [draftKey, returnToInput, setEdit]);
 
   const setSessionPref = useCallback((pref: ChatEnginePref | null | undefined, picked = false) => {
     sessionPrefRef.current = pref; prefPickedRef.current = picked;
@@ -195,7 +209,10 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
       const viewing = viewersRef.current > 0 && document.visibilityState === "visible" && !isNewDraftRef.current && !topicOpenRef.current;
       if (sessionIdRef.current && cur?.running && !prev.get(curSid)?.running && !abortRef.current && !isNewDraftRef.current && !pendingCancelRef.current) {
         void checkActiveRef.current(curSid);
-      } else if (cur && !cur.running && viewing && loadedRef.current?.id === curSid && isNewer(cur.updated_at, loadedRef.current.updatedAt)) {
+      } else if (cur && !cur.running && viewing && (loadedRef.current
+        ? loadedRef.current.id === curSid && isNewer(cur.updated_at, loadedRef.current.updatedAt)
+        // A new topic after its first reply: nothing stored was read yet.
+        : messagesRef.current.length > 0)) {
         void syncSessionRef.current(curSid);
       }
       for (const s of list) {
@@ -234,14 +251,14 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   const {
     queue, queueSupported, queueAction, activeSupportedRef,
     clearQueueState, refreshQueue, getActiveRun, afterRunEnded,
-    queueMessage, removeQueued, editQueued, resumeQueue,
+    queueMessage, removeQueued, moveQueued, sendQueuedNow: sendNow, saveQueued, resumeQueue,
   } = useAskQueue({
     sessionIdRef, activeDomain, todoId, mountedRef, abortRef, pendingCancelRef,
     messagesRef, checkActiveRef, attachActiveRef, refreshSessions, returnToComposer,
-    nextAttachmentKey, onToast,
+    onQueueShown, onToast,
   });
 
-  const { sendMessage, sendMessageRef, steerMessage, attachActive, checkActiveRun } = useAskStreamRunner({
+  const { sendMessage, sendMessageRef, steerMessage, showQueuedSteer, attachActive, checkActiveRun } = useAskStreamRunner({
     sessionIdRef, activeDomain, todoId, sessionPrefRef, enginesRef, setEngines, setSessionId,
     setIsNewDraft, isNewDraftRef, setSessionDomain, setMessages, messagesRef, setStreaming,
     mountedRef, abortRef, activeRunRef, runSessionRef, runSteersRef, liveIdsRef,
@@ -251,6 +268,12 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
   });
   attachActiveRef.current = attachActive;
   checkActiveRef.current = checkActiveRun;
+
+  const sendQueuedNow = async (id: string) => {
+    const text = queue?.items.find((x) => x.id === id)?.text ?? "";
+    const steerId = await sendNow(id);
+    if (steerId) showQueuedSteer(steerId, text);
+  };
 
   useEffect(() => { void refreshEngines(); void refreshSessions(); }, [refreshEngines, refreshSessions]);
   useEffect(() => {
@@ -301,7 +324,7 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     }
   }, [onToast]);
 
-  const setSteerMode = useCallback((mode: SteerMode) => { setSteerModeState(mode); writeJsonStorage(STEER_MODE_KEY, mode); }, []);
+
   const chooseEnginePref = useCallback((pref: ChatEnginePref | null) => setSessionPref(pref, true), [setSessionPref]);
 
   const detachCurrentStream = useCallback(() => {
@@ -453,22 +476,24 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     let key = draftKey(sid);
     let text = inputRef.current;
     const drafts = draftsRef.current!, ready = attachmentsRef.current.filter(isReadyAttachment);
-    if (!text.trim() && !ready.length) { dropDraft(key); return; }
+    const open = editRef.current;
+    if (!text.trim() && !ready.length && !open) { dropDraft(key); return; }
     if (key !== NEW_DRAFT_KEY && key !== MAIN_SESSION_ID && !abortRef.current && !prevRunsRef.current.has(key)) {
       // The first send of a new topic failed, so no list row leads back here: keep the text as the new-topic draft.
       dropDraft(key);
       text = joinDraftText(text, drafts.get(NEW_DRAFT_KEY)?.text ?? "");
       key = NEW_DRAFT_KEY;
     }
-    drafts.set(key, { text, attachments: ready, sid });
-    writeDraftText(key, text);
+    drafts.set(key, { text, attachments: ready, sid, edit: open });
+    writeDraftText(key, open ? open.aside.text : text);
   }, [attachmentsRef, draftKey, dropDraft]);
 
   const restoreDraftFor = useCallback((sid: string) => {
     const saved = draftsRef.current!.get(sid);
+    setEdit(saved?.edit);
     showInput(saved?.text ?? "");
     updateAttachments(() => saved?.attachments ?? []);
-  }, [showInput, updateAttachments]);
+  }, [setEdit, showInput, updateAttachments]);
 
   const markSessionSeen = useCallback((id: string) => {
     markSeen(id, sessionsRef.current.find((s) => s.id === id)?.updated_at);
@@ -504,28 +529,11 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
     setSessionDomain(dom); sessionDomainRef.current = dom;
     setTodoId(opts?.todoId); setTodoTitle(opts?.todoId ? opts.todoTitle : undefined); setTodoDomain(opts?.todoId ? dom : undefined);
     clearThread();
+    setEdit(undefined);
     showInput(draft?.text ?? "");
     updateAttachments(() => draft?.attachments ?? []);
     return nextId;
-  }, [clearThread, closeTopic, detachCurrentStream, saveDraftFor, setSessionPref, showInput, updateAttachments]);
-
-  const sendInNewSession = useCallback(async (rawText: string, items: ReadyAttachment[] = []): Promise<SendOutcome> => {
-    const text = rawText.trim();
-    if (!text && !items.length) return "skipped";
-    const fromSid = sessionIdRef.current ?? MAIN_SESSION_ID;
-    const newSid = createNewSession({ domain: "all", blank: true });
-    let transferred: ReadyAttachment[] = [];
-    if (items.length) {
-      try {
-        transferred = await transferAttachmentsToNewSession(fromSid, newSid, items);
-      } catch {
-        if (text) setInput(text);
-        onToast(askCtlText().newChatUploadFailed, { tone: "error" });
-        return "failed";
-      }
-    }
-    return sendMessageRef.current(text, { sessionIdOverride: newSid, domainOverride: "all", todoIdOverride: undefined, attachments: transferred, restoreText: true });
-  }, [createNewSession, onToast, sendMessageRef, setInput, transferAttachmentsToNewSession]);
+  }, [clearThread, closeTopic, detachCurrentStream, saveDraftFor, setEdit, setSessionPref, showInput, updateAttachments]);
 
   const deleteSession = useCallback(async (id: string): Promise<boolean> => {
     if (id === MAIN_SESSION_ID) return false;
@@ -674,10 +682,14 @@ export function useAskZeno({ onToast }: UseAskZenoOptions) {
 
   return {
     sessions, unreadIds, isNewDraft, canUnbindTodo,
-    selectSession, createNewSession, sendInNewSession, deleteSession, renameSession, refreshSessions, enterView,
+    selectSession, createNewSession, deleteSession, renameSession, refreshSessions, enterView,
     activeDomain, sessionId, todoId, todoTitle, messages, hasOlder: currentSessionId === MAIN_SESSION_ID && archivedCount > 0 && historyCursor !== null, loadingOlder, loadOlder, updateDraft,
     ensureDefaultSession, input, setInput, attachments, addFiles, removeAttachment, takeAttachments, streaming, sendMessage, stopStreaming, stopBackgroundRun,
-    queue, queueSupported, queueAction, queueMessage, removeQueued, editQueued, resumeQueue, steerMessage, steerMode, setSteerMode,
+    queue, queueSupported, queueAction, queueMessage, removeQueued, moveQueued, sendQueuedNow, resumeQueue, steerMessage,
+    edit: edit?.target, cancelEdit,
+    editQueued: (id: string) => editQueued(queue, currentSessionId, id, nextAttachmentKey),
+    editMessage: (id: string) => editSent(messages, id),
+    submitEdit: () => submitEdit({ running: abortRef.current !== null, saveQueued, sendMessage, returnToComposer }),
     handoffToSession, syncSubagents, topics,
     clearBoundTodo, decidePermission, launch, engines, enginePref, chooseEnginePref,
     refreshEngines, chatPermissionMode: engines?.chat_permission_mode ?? "full_access", savingPermissionMode, setChatPermissionMode,

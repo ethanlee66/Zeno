@@ -555,6 +555,10 @@ export interface ReplyImage { src: string; id: string | null; }
 export interface ChatRecord {
   /** `subagent_report`: the stored "user side" of a report turn (content = digest of the batch). */
   role: "user" | "assistant" | "system_event" | "subagent_report"; content: string; at: string; engine?: string; model?: string;
+  /** Number in the stored session, from 1. */
+  seq?: number;
+  /** The owner may change this message and send it again; everything after it is then removed. */
+  editable?: boolean;
   attachments?: ChatAttachmentMeta[]; images?: ReplyImage[];
   tool_calls?: ChatToolRecord[]; thoughts?: ChatThoughtRecord[]; proposal_ids?: string[]; proposals?: ActionProposal[]; drafts?: Draft[];
   group_ids?: string[]; task_groups?: TaskGroupView[];
@@ -635,6 +639,8 @@ export interface ChatQueueItem {
 }
 /** Server-side FIFO queue of messages written while a reply was running (`state/chat_queue/<session>.json`). */
 export interface ChatQueue { items: ChatQueueItem[]; paused: boolean; pause_reason?: ChatQueuePauseReason | null; }
+/** The stored user message of a finished run. */
+export interface ChatStoredUser { user_seq?: number; user_editable?: boolean; user_at?: string; }
 export type ChatStreamEvent =
   | { event: "run_started"; data: ChatRunStarted }
   | { event: "meta"; data: { session_id: string; domain: DomainScope; engine: string; model: string; engine_pref?: ChatEnginePref; engine_notice?: string; chat_permission_mode?: ChatPermissionMode } }
@@ -656,8 +662,9 @@ export type ChatStreamEvent =
       run_id?: string; spawns?: SpawnItem[]; images?: ReplyImage[];
       /** Set when this turn auto-bound an overview topic to a strict workspace (`zeno_prepare_worktree`). */
       bound_domain?: DomainId; bound_domain_label?: string;
-    } }
-  | { event: "error"; data: { ok: false; error: string; code?: string; run_id?: string; spawns?: SpawnItem[]; images?: ReplyImage[]; bound_domain?: DomainId; bound_domain_label?: string } };
+    } & ChatStoredUser }
+  /** `persisted`: the failed turn is in the stored session. */
+  | { event: "error"; data: { ok: false; error: string; code?: string; persisted?: boolean; run_id?: string; spawns?: SpawnItem[]; images?: ReplyImage[]; bound_domain?: DomainId; bound_domain_label?: string } & ChatStoredUser };
 /** A parsed SSE frame; `seq` comes from the `id:` line (or `data.seq`) on backends with run reattach. */
 export type ChatStreamFrame = ChatStreamEvent & { seq?: number };
 

@@ -325,6 +325,14 @@ export const enqueueChatMessage = (payload: { session_id: string; text: string; 
   post<{ ok: boolean; queue: ChatQueue }>("/api/chat/queue", payload, "chatQueue");
 export const removeChatQueueItem = (sessionId: string, id: string) =>
   post<{ ok: boolean; queue: ChatQueue }>("/api/chat/queue/remove", { session_id: sessionId, id }, "chatQueue");
+export const updateChatQueueItem = (payload: { session_id: string; id: string; text: string; attachment_ids: string[] }) =>
+  post<{ ok: boolean; queue: ChatQueue }>("/api/chat/queue/update", payload, "chatQueue");
+/** `to`: the new place in the queue, from 0. */
+export const moveChatQueueItem = (sessionId: string, id: string, to: number) =>
+  post<{ ok: boolean; queue: ChatQueue }>("/api/chat/queue/move", { session_id: sessionId, id, to }, "chatQueue");
+/** Inserts the message into the running reply, or stops that reply and sends it next, or just sends it. */
+export const sendChatQueueItemNow = (sessionId: string, id: string) =>
+  post<{ ok: boolean; queue: ChatQueue; mode: "steered" | "interrupted" | "started"; steer_id?: string }>("/api/chat/queue/send_now", { session_id: sessionId, id }, "chatQueue");
 export const resumeChatQueue = (sessionId: string) => post<{ ok: boolean; queue: ChatQueue }>("/api/chat/queue/resume", { session_id: sessionId }, "chatQueue");
 /** POSTs and returns any `{ok: boolean}` body, refusals included; anything else throws (`notFound`: message for a 404). */
 async function postOkBody<T>(url: string, body: unknown, notFound?: string): Promise<T> {
@@ -372,6 +380,8 @@ export async function streamAskZeno(
     domain: DomainScope; message: string; todo_id?: string; session_id?: string;
     /** Ids returned by `uploadChatAttachment` for the same session (the backend still accepts legacy inline `attachments`). */
     attachment_ids?: string[];
+    /** Replaces this sent message and removes everything after it; `created_at` is its stored time. */
+    rewind?: { seq: number; created_at: string };
   } & (Partial<ChatEnginePref> | { engine: "default" }),
   onEvent: (ev: ChatStreamFrame) => void,
   signal?: AbortSignal
@@ -472,21 +482,25 @@ export const inspectLocalDirectory = (path: string) =>
   get<OkErr & { repo: DomainRepo }>("/api/projects/inspect", { path });
 export const openSessionExternal = (domain: DomainId, id: string) => post<OkErr & { repo_path?: string }>("/api/proposals/session/open", { domain, id }, "openSession");
 export const stopTaskSession = (domain: DomainId, id: string) => post<OkErr & { proposal: ActionProposal }>("/api/proposals/session/stop", { domain, id }, "sessionFollowup");
-export const sendSessionMessage = ({ scope, ...fields }: {
-  scope: SessionScope;
-  message: string;
-  /** The owner clicked the predicted next input and sends it unchanged. */
-  suggestion?: boolean;
-  interrupt?: boolean;
-  repo?: string;
-  workspace_kind?: WorkspaceKind;
-  use_worktree?: boolean;
+interface SessionModelFields {
   runner_id?: string;
   provider?: string;
   model?: string;
   model_options?: Record<string, string>;
   /** Bound session back to the default model; sent instead of the runner / model fields. */
   follow_default?: boolean;
+}
+export const sendSessionMessage = ({ scope, ...fields }: SessionModelFields & {
+  scope: SessionScope;
+  message: string;
+  /** The owner clicked the predicted next input and sends it unchanged. */
+  suggestion?: boolean;
+  interrupt?: boolean;
+  /** Replaces the message of this turn and removes the turns after it. */
+  rewind_turn?: number;
+  repo?: string;
+  workspace_kind?: WorkspaceKind;
+  use_worktree?: boolean;
   inputs?: TaskInputParam[];
   extra_inputs?: TaskInputParam[];
   attachment_picks?: AttachmentPick[];
@@ -508,6 +522,18 @@ export const fetchSessionQueue = (scope: SessionScope) =>
 
 export const removeSessionQueueItem = (scope: SessionScope, id: string) =>
   post<OkErr & { removed: SessionQueuedTurnView; queue: SessionQueueView }>("/api/sessions/queue/remove", { ...scopeFields(scope), id }, "chatQueue");
+
+export const updateSessionQueueItem = ({ scope, ...fields }: SessionModelFields & { scope: SessionScope; id: string; message: string; inputs: TaskInputParam[] }) =>
+  post<OkErr & { queue: SessionQueueView }>("/api/sessions/queue/update", { ...scopeFields(scope), ...fields }, "chatQueue");
+
+/** `to`: the new place in the queue, from 0. */
+export const moveSessionQueueItem = (scope: SessionScope, id: string, to: number) =>
+  post<OkErr & { queue: SessionQueueView }>("/api/sessions/queue/move", { ...scopeFields(scope), id, to }, "chatQueue");
+
+/** Stops the running turn, if any, and sends this message. */
+export const sendSessionQueueItemNow = (scope: SessionScope, id: string) =>
+  post<OkErr & { mode?: "started" | "followup" | "interrupted" | "queued"; proposal?: ActionProposal | null; queue?: SessionQueueView; todo_moved?: boolean }>(
+    "/api/sessions/queue/send_now", { ...scopeFields(scope), id }, "chatQueue");
 
 export const resumeSessionQueue = (scope: SessionScope) =>
   post<OkErr & {

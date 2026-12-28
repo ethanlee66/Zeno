@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { readJsonStorage, writeJsonStorage } from "../../utils/common";
+import { beginEdit, contentWithoutTarget, type ComposerContent, type EditTarget, type MessageEdit } from "../composer/messageEdit";
 import type { TodoComposerAttachment } from "../todo-workbench/TodoAttachmentStrip";
 
 /**
@@ -15,6 +16,8 @@ export interface ComposerDraft {
   touched: boolean;
   /** Attachments the owner removed; the automatic ones are not added again. */
   removed: ReadonlySet<string>;
+  /** A queued or sent message is being changed; `text` and `attachments` are then its own. */
+  edit?: MessageEdit<TodoComposerAttachment>;
 }
 
 const STORAGE_KEY = "zeno.todo.composerDrafts";
@@ -53,12 +56,39 @@ export function updateComposerDraft(key: string, fn: (prev: ComposerDraft) => Pa
   const prev = getComposerDraft(key);
   const next = { ...prev, ...fn(prev) };
   drafts.set(key, next);
-  if (next.text !== prev.text) storeText(key, next.text);
+  // Only the draft survives a restart, not the change of a message.
+  const [text, before] = [next, prev].map((d) => d.edit?.aside.text ?? d.text);
+  if (text !== before) storeText(key, text);
   for (const l of Array.from(listeners)) l();
 }
 
 export function revokePreview(url?: string): void {
   if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
+}
+
+/** Changes the attachments of the draft, also while a message is being changed in its place. */
+export function updateDraftAttachments(key: string, fn: (prev: TodoComposerAttachment[]) => TodoComposerAttachment[]): void {
+  updateComposerDraft(key, ({ edit, attachments }) => (edit
+    ? { edit: { ...edit, aside: { ...edit.aside, attachments: fn(edit.aside.attachments) } } }
+    : { attachments: fn(attachments) }));
+}
+
+export function openComposerEdit(key: string, target: EditTarget, original: ComposerContent<TodoComposerAttachment>): void {
+  updateComposerDraft(key, ({ text, attachments, edit }) => ({ ...original, edit: beginEdit({ text, attachments }, edit, target, original) }));
+}
+
+/** Ends the change of a message, saved or not: the earlier draft is back. */
+export function closeComposerEdit(key: string): void {
+  updateComposerDraft(key, ({ edit }) => (edit ? { ...edit.aside, edit: undefined } : {}));
+}
+
+/** The message can no longer be changed. `true`: what the owner wrote stays in the box. */
+export function dropComposerEdit(key: string): boolean {
+  const { text, attachments, edit } = getComposerDraft(key);
+  if (!edit) return false;
+  const { content, kept } = contentWithoutTarget({ text, attachments }, edit);
+  updateComposerDraft(key, () => ({ ...content, edit: undefined }));
+  return kept;
 }
 
 /** After a successful send: the to-do starts again with an empty composer, except for what came behind `sent` meanwhile. */

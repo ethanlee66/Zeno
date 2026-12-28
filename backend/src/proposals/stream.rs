@@ -43,7 +43,8 @@ pub fn session_events_api(root: &Path, domain: &str, id: &str, after_seq: u64, l
     if target.managed {
         let meta = runners::managed_cli::read_meta(root, &target.session_id)?;
         let turn_count = meta.as_ref().map_or(1, |m| m.turn_count);
-        let snap = runners::managed_cli::poll_status(root, &target.session_id, 200)?;
+        let mut snap = runners::managed_cli::poll_status(root, &target.session_id, 200)?;
+        super::mark_editable(root, &target.domain, &target.id, &mut snap.messages);
         let events = crate::session_store::runner::last_events(root, &target.session_id, after_seq, cap)?;
         let mut proposal = target.proposal;
         if !runners::is_active(&snap) && harvest_target(&proposal).is_some()

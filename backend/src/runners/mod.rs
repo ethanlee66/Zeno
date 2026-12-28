@@ -17,6 +17,7 @@ pub mod opencode;
 pub mod package;
 pub mod registry;
 pub mod resident;
+pub(crate) mod rewind;
 pub mod transport_retry;
 pub mod worktree_mgr;
 
@@ -482,6 +483,9 @@ pub struct SessionMessage {
     /// Local pictures an assistant message refers to, copied into the session's attachments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<crate::chat_attachments::reply_images::ReplyImage>,
+    /// The owner may change this message and send it again. Set in views only, never stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub editable: bool,
 }
 
 /// How a follow-up enters the session: what the timeline shows, who wrote it and what it authorizes.
@@ -494,6 +498,8 @@ pub struct FollowupMeta<'a> {
     pub release_ok: bool,
     /// The agent may only write a plan; its closing note says so.
     pub plan_only: bool,
+    /// Removes this turn and the later ones first (managed sessions only).
+    pub rewind_turn: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

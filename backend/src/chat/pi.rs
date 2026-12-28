@@ -1,6 +1,6 @@
 //! Pi owns the model loop. This host never accepts a tool outside the current turn's grant.
 use super::{
-    HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, MAX_TOOL_TURNS, history::history_window_indexed, receipts,
+    HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS, MAX_TOOL_TURNS, history::history_window_indexed, receipts, rewind,
     runs::{SteerMode, steer_engine_text}, tools::{chat_tools, execute_chat_tool, record_chat_usage, tool_def},
     turn::{
         TurnCtx, TurnError, TurnState, close_steers, deliver_steer, engine_owner_text, fast_document_blocks,
@@ -267,13 +267,12 @@ pub(super) fn run(
     if spawn.is_some() {
         tools.push(tool_def(dispatch_tools::dispatch_tool(ctx.loc)));
     }
-    let window = history_window_indexed(
-        ctx.loc,
-        &ctx.convo_messages,
-        12,
-        HISTORY_MAX_CHARS,
-        HISTORY_MSG_MAX_CHARS,
-    );
+    let (records, chars, per_message) = if ctx.rewound {
+        (rewind::HISTORY_RECORDS, rewind::HISTORY_CHARS, rewind::HISTORY_MSG_CHARS)
+    } else {
+        (12, HISTORY_MAX_CHARS, HISTORY_MSG_MAX_CHARS)
+    };
+    let window = history_window_indexed(ctx.loc, &ctx.convo_messages, records, chars, per_message);
     let earlier_docs = window_documents(root, ctx, &window);
     // Plain text, like the other engines: what was sent off rides in `history_content`'s receipts line.
     let history: Vec<_> = window

@@ -1411,7 +1411,7 @@ fn main_session_archive_compaction_scoping_and_redaction() {
     big.messages = (0..MAIN_WINDOW_TRIGGER).map(|i| main_rec("user", &format!("历史 {i}"), None, &format!("2026-12-01T08:{:02}:00+08:00", i))).collect();
     store_chat::replace(r2.path(), &big);
     let turn = [main_rec("user", "新问", None, "2026-12-01T09:00:00+08:00"), main_rec("assistant", "新答", None, "2026-12-01T09:00:00+08:00")];
-    assert!(persist_main_turn(r2.path(), &turn, None, None, "2026-12-01T09:00:00+08:00", || false).unwrap());
+    assert!(persist_main_turn(r2.path(), &turn, None, None, "2026-12-01T09:00:00+08:00", || false).unwrap().0);
     let saved = read_session(r2.path(), MAIN_SESSION_ID).unwrap().unwrap();
     let (split, key) = (saved.messages.len() - MAIN_KEEP_RECENT, main_record_key(&saved.messages[saved.messages.len() - MAIN_KEEP_RECENT - 1]));
     persist_main_turn(r2.path(), &[main_rec("system_event", "期间事件", None, "2026-12-01T09:01:00+08:00")], None, None, "2026-12-01T09:01:00+08:00", || false).unwrap();
@@ -1518,13 +1518,13 @@ fn a_turn_does_not_bring_back_a_session_deleted_meanwhile() {
     // The flag: also for a first turn, which has no row to delete yet.
     let claim = RunCancel::try_claim("s_gone0001").unwrap();
     assert_eq!(delete_session(r, &json!({"id": "s_gone0001"})).unwrap().0, 200);
-    assert!(!persist_turn(r, &new, &turn, || claim.is_deleted()).unwrap() && read_session(r, "s_gone0001").unwrap().is_none());
+    assert!(persist_turn(r, &new, &turn, || claim.is_deleted()).unwrap().is_none() && read_session(r, "s_gone0001").unwrap().is_none());
     drop(claim);
     // The row: deleted by another process, or just before this turn claimed the session.
-    assert!(persist_turn(r, &new, &turn, || false).unwrap());
+    assert_eq!(persist_turn(r, &new, &turn, || false).unwrap(), Some(1));
     let began = read_session(r, "s_gone0001").unwrap().unwrap();
     assert_eq!(delete_session(r, &json!({"id": "s_gone0001"})).unwrap().0, 200);
-    assert!(!persist_turn(r, &began, &turn, || false).unwrap() && read_session(r, "s_gone0001").unwrap().is_none());
+    assert!(persist_turn(r, &began, &turn, || false).unwrap().is_none() && read_session(r, "s_gone0001").unwrap().is_none());
 }
 
 #[test]
@@ -2517,4 +2517,195 @@ fn a_report_turn_keeps_the_owners_permission_mode_and_engine_session() {
     write_brain(r, json!({"mode": "local_cli", "provider": "agy", "binary": fake, "chat_permission_mode": "review"}));
     let args = report("s_report01");
     assert!(args.contains("--sandbox") && !args.contains(full), "{args}");
+}
+
+fn messages_of(root: &Path, sid: &str) -> Vec<Value> { get_session(root, sid).unwrap().1["session"]["messages"].as_array().unwrap().clone() }
+fn rewind_of(m: &Value) -> Value { json!({"seq": m["seq"], "created_at": m["at"]}) }
+
+#[test]
+fn an_edited_message_replaces_the_rest_and_starts_a_new_native_conversation() {
+    let root = two_domain_root();
+    let r = root.path();
+    let (stub, log) = write_logging_stub(r, "答复");
+    write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": stub}));
+    let ask = |extra: Value| {
+        let mut body = json!({"domain": "personal", "session_id": "s_rew01"});
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        ask_sync(r, &body).unwrap()
+    };
+    let (_, done) = ask(json!({"message": "第一问"}));
+    assert_eq!((&done["user_seq"], &done["user_editable"]), (&json!(1), &json!(true)), "{done}");
+    assert_eq!(messages_of(r, "s_rew01")[0]["at"], done["user_at"]);
+    assert_eq!(ask(json!({"message": "第二问"})).1["user_seq"], 3);
+    ask(json!({"message": "第三问"}));
+    let msgs = messages_of(r, "s_rew01");
+    assert_eq!(msgs.iter().map(|m| (m["seq"].as_i64().unwrap(), m["editable"] == true)).collect::<Vec<_>>(), [(1, true), (2, false), (3, true), (4, false), (5, true), (6, false)]);
+    let mut sess = read_session(r, "s_rew01").unwrap().unwrap();
+    (sess.native_session_id, sess.native_provider) = (Some("native-old".into()), Some("claude".into()));
+    store_chat::replace(r, &sess);
+
+    // Refused, nothing changed: a stale client, a reply, a message that is not there, and what the turn itself refuses.
+    let count = || read_session(r, "s_rew01").unwrap().unwrap().messages.len();
+    for (rewind, code) in [
+        (json!({"seq": 3, "created_at": "2020-01-01T00:00:00+08:00"}), "rewind_conflict"),
+        (json!({"seq": 9, "created_at": msgs[2]["at"]}), "rewind_conflict"),
+        (json!({"seq": "3"}), "rewind_conflict"),
+        (rewind_of(&msgs[3]), "rewind_unsupported"),
+    ] {
+        let (status, doc) = ask(json!({"message": "改", "rewind": rewind}));
+        assert!(status == 409 && doc["code"] == code && s(&doc["error"]).chars().count() > 4, "{code}: {doc}");
+    }
+    assert_eq!(ask(json!({"message": "改", "rewind": rewind_of(&msgs[2]), "engine": "warp"})).0, 400);
+    assert_eq!(ask(json!({"message": "改", "rewind": rewind_of(&msgs[2]), "attachment_ids": ["0123456789abcdef.png"]})).0, 400);
+    {
+        let _busy = test_claim("s_rew01");
+        assert_eq!(ask(json!({"message": "改", "rewind": rewind_of(&msgs[2])})).1["code"], "run_active");
+    }
+    let kept = read_session(r, "s_rew01").unwrap().unwrap();
+    assert_eq!((count(), kept.native_session_id.as_deref()), (6, Some("native-old")));
+
+    let (status, done) = ask(json!({"message": "改过的第二问", "rewind": rewind_of(&msgs[2])}));
+    assert!(status == 200 && done["user_seq"] == 3, "{done}");
+    assert_eq!(user_texts(r, "s_rew01"), ["第一问", "改过的第二问"]);
+    let run = fs::read_to_string(&log).unwrap();
+    assert!(!run.contains("--resume") && !run.contains("第三问") && run.contains("第一问"), "{run}");
+    assert_ne!(read_session(r, "s_rew01").unwrap().unwrap().native_session_id.as_deref(), Some("native-old"));
+
+    // The replaced message is gone, so the turn is kept even when the engine fails.
+    let broken = write_exec_script(r, "broken.sh", "#!/bin/sh\nexit 3\n");
+    write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": broken}));
+    let msgs = messages_of(r, "s_rew01");
+    let (_, failed) = ask(json!({"message": "再改", "rewind": rewind_of(&msgs[2])}));
+    assert!(failed["persisted"] == true && failed["user_seq"] == 3, "{failed}");
+    assert_eq!((user_texts(r, "s_rew01"), count()), (vec!["第一问".to_string(), "再改".into()], 4));
+}
+
+#[test]
+fn the_first_turn_after_an_edit_reads_more_history_and_folded_main_messages_stay() {
+    let _g = MAIN_TURN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let root = two_domain_root();
+    let r = root.path();
+    let (stub, log) = write_logging_stub(r, "答复");
+    write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": stub}));
+    let mut main = new_main_session("2026-12-01T08:00:00+08:00");
+    main.archived_count = 2;
+    main.messages = (0..30).map(|i| main_rec(if i % 2 == 0 { "user" } else { "assistant" }, &format!("记录{i:02}"), None, &format!("2026-12-01T08:{i:02}:00+08:00"))).collect();
+    store_chat::replace(r, &main);
+    let msgs = messages_of(r, MAIN_SESSION_ID);
+    assert_eq!((&msgs[0]["seq"], &msgs[27]["seq"]), (&json!(3), &json!(30)));
+    let ask = |rewind: Value| ask_sync(r, &json!({"domain": "all", "session_id": MAIN_SESSION_ID, "message": "改", "rewind": rewind})).unwrap();
+    assert_eq!(ask(json!({"seq": 1, "created_at": "2026-12-01T08:00:00+08:00"})).1["code"], "rewind_unsupported");
+    let (code, done) = ask(rewind_of(&msgs[26]));
+    assert!(code == 200 && done["user_seq"] == 29, "{done}");
+    let run = fs::read_to_string(&log).unwrap();
+    assert!(run.contains("记录02") && run.contains("记录27") && !run.contains("记录28"), "{run}");
+    assert_eq!(read_session(r, MAIN_SESSION_ID).unwrap().unwrap().archived_count, 2);
+    assert!(main_history(r, None, 10).unwrap().1["messages"].as_array().unwrap().iter().all(|m| m.get("editable").is_none()));
+}
+
+#[test]
+fn queued_messages_are_edited_and_moved_in_place() {
+    let root = two_domain_root();
+    let r = root.path();
+    let _busy = test_claim("s_qed01");
+    for text in ["甲", "乙", "丙"] { assert_eq!(enqueue(r, "s_qed01", text).0, 200); }
+    let ids: Vec<String> = queue_of(r, "s_qed01").items.into_iter().map(|i| i.id).collect();
+    let texts = || queue_of(r, "s_qed01").items.into_iter().map(|i| i.text).collect::<Vec<_>>();
+    let up = chat_attachments::upload(r, "s_qed01", "a.md", b"# a").unwrap().meta.id;
+    let (code, doc) = chat_queue::update_api(r, &json!({"session_id": "s_qed01", "id": ids[1], "text": "乙二", "attachment_ids": [up]})).unwrap();
+    assert!(code == 200 && doc["queue"]["items"][1]["id"] == json!(ids[1]) && doc["queue"]["items"][1]["attachments"][0]["name"] == "a.md", "{doc}");
+    for bad in [json!({"text": " "}), json!({"text": "x", "attachment_ids": ["0123456789abcdef.png"]})] {
+        let mut body = json!({"session_id": "s_qed01", "id": ids[1]});
+        body.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        assert_eq!(chat_queue::update_api(r, &body).unwrap().0, 400);
+    }
+    let mv = |id: &str, to: i64| chat_queue::move_api(r, &json!({"session_id": "s_qed01", "id": id, "to": to})).unwrap().0;
+    assert_eq!((mv(&ids[2], 0), texts()), (200, vec!["丙".to_string(), "甲".into(), "乙二".into()]));
+    assert_eq!((mv(&ids[2], 99), texts()), (200, vec!["甲".to_string(), "乙二".into(), "丙".into()]));
+    assert_eq!((mv(&ids[2], -5), mv(&ids[2], 1), texts()), (200, 200, vec!["甲".to_string(), "丙".into(), "乙二".into()]));
+    let gone = "q_0000000000000000";
+    assert_eq!(mv(gone, 0), 404);
+    let (code, doc) = chat_queue::update_api(r, &json!({"session_id": "s_qed01", "id": gone, "text": "x"})).unwrap();
+    assert!(code == 404 && doc["code"] == "not_found", "{doc}");
+}
+
+#[test]
+fn send_now_steers_or_interrupts_and_never_loses_the_message() {
+    let root = two_domain_root();
+    let r = root.path().to_path_buf();
+    let now = |sid: &str, id: &str| chat_queue::send_now_api(&r, &json!({"session_id": sid, "id": id})).unwrap();
+    let ids = |sid: &str| queue_of(&r, sid).items.into_iter().map(|i| i.id).collect::<Vec<_>>();
+    // A run that waits for the owner: nothing changes.
+    let run = test_claim("s_now01");
+    for text in ["甲", "乙", "丙"] { enqueue(&r, "s_now01", text); }
+    let before = ids("s_now01");
+    run.flags.steer().approval_locked = true;
+    let (code, doc) = now("s_now01", &before[1]);
+    assert!(code == 409 && doc["code"] == "needs_owner" && ids("s_now01") == before && !run.is_cancelled(), "{doc}");
+    // Steered: it leaves the queue once accepted; what the reply never took goes back to its old place.
+    run.flags.steer().approval_locked = false;
+    let (code, doc) = now("s_now01", &before[1]);
+    assert!(code == 200 && doc["mode"] == "steered" && ids("s_now01") == [before[0].clone(), before[2].clone()], "{doc}");
+    assert_eq!(run.flags.steer().pending[0], (s(&doc["steer_id"]), "乙".to_string()));
+    let taken = std::mem::take(&mut run.flags.steer().queued);
+    chat_queue::restore_steers(&r, "s_now01", || taken.into_values().collect());
+    assert_eq!(ids("s_now01"), before);
+    assert_eq!(now("s_now01", "q_0000000000000000").0, 404);
+    drop(run);
+
+    // An engine without steering: stopped, and this message is next; the queue is not paused.
+    let (gate, _) = gated_agy(&r, &[first_delta("处理中。\n")], Some("好了"));
+    let r2 = r.clone();
+    let first = std::thread::spawn(move || ask_stream(&r2, &json!({"domain": "personal", "message": "原问题", "session_id": "s_now02"}), |_, _| {}));
+    assert!(wait_until(Duration::from_secs(10), || run_log("s_now02").is_some()));
+    for text in ["排一", "排二"] { enqueue(&r, "s_now02", text); }
+    let q = ids("s_now02");
+    let (code, doc) = now("s_now02", &q[1]);
+    assert!(code == 200 && doc["mode"] == "interrupted" && doc["queue"]["items"][0]["id"] == json!(q[1]), "{doc}");
+    first.join().unwrap();
+    assert!(wait_until(Duration::from_secs(10), || run_log("s_now02").is_some_and(|l| l.user["text"] == "排二")));
+    assert!(!queue_of(&r, "s_now02").paused && ids("s_now02") == [q[0].clone()]);
+    open_gate(&gate);
+    assert!(wait_until(Duration::from_secs(10), || run_log("s_now02").is_some_and(|l| l.user["text"] == "排一")));
+    open_gate(&gate);
+    assert!(wait_until(Duration::from_secs(10), || user_texts(&r, "s_now02").len() == 3 && run_log("s_now02").is_none()));
+
+    // Idle with a paused queue: sent right away.
+    {
+        let _busy = test_claim("s_now03");
+        for text in ["一", "二"] { enqueue(&r, "s_now03", text); }
+    }
+    chat_queue::pause_all_on_startup(&r);
+    open_gate(&gate);
+    let q = ids("s_now03");
+    let (code, doc) = now("s_now03", &q[1]);
+    assert!(code == 200 && doc["mode"] == "started", "{doc}");
+    assert!(wait_until(Duration::from_secs(10), || user_texts(&r, "s_now03").first().is_some_and(|t| t == "二")));
+    open_gate(&gate);
+    assert!(wait_until(Duration::from_secs(10), || user_texts(&r, "s_now03").len() == 2 && run_log("s_now03").is_none()));
+}
+
+#[test]
+fn a_steered_queue_message_the_reply_does_not_take_is_queued_again_and_then_sent() {
+    let root = two_domain_root();
+    let r = root.path();
+    let line = |l: String| format!("printf '%s\\n' '{}'\n", l.replace('\'', "'\\''"));
+    let result = json!({"type": "result", "is_error": false, "result": "第一段。", "num_turns": 1, "modelUsage": {}}).to_string();
+    // Reads the steer but never acknowledges it.
+    let fake = write_exec_script(r, "deaf-claude.sh", &format!("#!/bin/sh\nIFS= read -r prompt\n{0}[ -f '{1}' ] || {{ touch '{1}'; IFS= read -r steer; }}\n{2}exit 0\n", line(stream_delta("第一段。\n")), r.join("steered").display(), line(result)));
+    write_brain(r, json!({"mode": "local_cli", "provider": "claude", "binary": fake}));
+    let (mut evs, mut sent) = (vec![], None);
+    ask_stream(r, &json!({"domain": "personal", "session_id": "s_deaf01", "message": "原问题"}), |e, v| {
+        if e == "delta" && sent.is_none() {
+            enqueue(r, "s_deaf01", "插一句");
+            let id = queue_of(r, "s_deaf01").items[0].id.clone();
+            sent = Some(chat_queue::send_now_api(r, &json!({"session_id": "s_deaf01", "id": id})).unwrap());
+        }
+        evs.push((e.to_string(), v));
+    });
+    let (code, doc) = sent.unwrap();
+    assert!(code == 200 && doc["mode"] == "steered" && doc["queue"]["items"] == json!([]), "{doc}");
+    let steer = evs.iter().find(|(e, _)| e == "steer").map(|(_, v)| v.clone()).unwrap();
+    assert_eq!(steer, json!({"steer_id": doc["steer_id"], "status": "queued"}));
+    assert!(wait_until(Duration::from_secs(10), || user_texts(r, "s_deaf01") == ["原问题", "插一句"] && run_log("s_deaf01").is_none()), "{:?}", queue_of(r, "s_deaf01"));
 }

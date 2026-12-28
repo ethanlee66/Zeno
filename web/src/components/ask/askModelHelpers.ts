@@ -1,12 +1,16 @@
 import { tr } from "../../i18n";
 import type {
-  ActionProposal, ChatActiveRun, ChatAttachmentMeta,
+  ActionProposal, ChatActiveRun, ChatAttachmentMeta, ChatQueueItem,
   ChatPermissionMode, ChatPermissionRequestEvent, ChatPermissionStatus, ChatQueue, ChatRecord, ChatRunOrigin,
   ChatSession, ChatSessionSummary, ChatSteerStatus, ChatThoughtRecord, ChatToolRecord, DomainScope, Draft,
   ReplyImage, SpawnItem, TaskGroupView, TokenUsage,
 } from "../../types";
-import { readJsonStorage, stableStringify } from "../../utils/common";
+import { bareToolName } from "../../legacy";
+import { stableStringify } from "../../utils/common";
+import type { FilePreviewItem } from "../../utils/filePreviewBus";
 import type { ToastFn } from "../../utils/useTodoActions";
+import type { QueuedMessage } from "../composer/QueuedMessages";
+import { resolveToolMeta } from "../sessionDetailHelpers";
 import { attachmentUrl, toAskAttachments, type AskAttachment, type ReadyAttachment } from "./chatAttachments";
 import { normalizeChatPermissionMode } from "./engineDisplay";
 
@@ -15,7 +19,6 @@ export { normalizeChatPermissionMode };
 export interface AskZenoTarget { domain: DomainScope; todoId?: string; title?: string; initialPrompt?: string; nonce?: number; }
 export interface AskPermission extends ChatPermissionRequestEvent { expiresAt: number; status: "pending" | "deciding" | ChatPermissionStatus; }
 export interface AskSteer { key: string; text: string; status: "pending" | "delivered"; at?: number; }
-export type SteerMode = "steer" | "queue";
 export interface AskMessage {
   id: string; role: "user" | "assistant" | "system_event" | "subagent_report"; content: string; at: string;
   attachments?: AskAttachment[]; images?: ReplyImage[]; engine?: string; model?: string; chatPermissionMode?: ChatPermissionMode;
@@ -27,8 +30,10 @@ export interface AskMessage {
   origin?: ChatRunOrigin; runDomain?: DomainScope;
   handedOff?: boolean;
   runId?: string; spawns?: SpawnItem[];
-  /** Position in the whole stored session (archived messages counted), so it survives a compaction. */
+  /** Number in the whole stored session (archived messages counted), so it survives a compaction. */
   seq?: number;
+  /** Can be changed and sent again; `at` is then the stored time. */
+  editable?: boolean;
 }
 export interface UseAskZenoOptions { onToast: ToastFn; }
 export interface SendOptions {
@@ -36,10 +41,14 @@ export interface SendOptions {
   domainOverride?: DomainScope; todoIdOverride?: string;
   attachments?: ReadyAttachment[];
   restoreText?: boolean;
+  /** Replaces this message: it and everything after it are removed. */
+  rewind?: { id: string; seq: number; at: string };
+  /** The replacement was refused and nothing was removed. `stale`: it can never be sent this way. */
+  onRewindFailed?: (stale: boolean) => void;
 }
 export type SendOutcome = "done" | "cancelled" | "failed" | "aborted" | "skipped";
 
-export interface RunSteer { key: string; text: string; id?: string; state: "sending" | "pending" | "delivered" | "settled"; }
+export interface RunSteer { key: string; text: string; id?: string; state: "sending" | "pending" | "delivered" | "settled"; /** Taken from the queue; the server puts it back there when the reply does not take it. */ fromQueue?: boolean; }
 export interface RunSteers { asstId: string; list: RunSteer[]; early: Map<string, { status: ChatSteerStatus; at?: number }>; finished: boolean; }
 export interface RunState {
   ctrl: AbortController; asstId: string; userId: string; session: string; attached: boolean; detached: boolean; lastSeq: number; runId?: string;
@@ -48,15 +57,13 @@ export interface RunState {
 }
 
 export const MAIN_SESSION_ID = "main";
-export const STEER_MODE_KEY = "zeno.ask.steerMode";
+
 export const RECONNECT_DELAYS = [400, 1000, 2000, 4000];
 export const SESSION_POLL_MS = 2500;
 export const SESSION_IDLE_POLL_MS = 20_000;
 export const askCtlText = () => tr().ask.ctl;
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Default while-running Enter behavior on live-steer engines (`claude`, `fast_brain`): live steer; non-live-steer engines always default Enter to server FIFO queue. */
-export const readSteerMode = (): SteerMode => (readJsonStorage<unknown>(STEER_MODE_KEY, "steer") === "queue" ? "queue" : "steer");
 
 export function generateSessionId(): string {
   const bytes = new Uint8Array(6);
@@ -172,8 +179,9 @@ export const finalizeTurn = (cur: AskMessage, patch: Partial<AskMessage>, toolDo
 export const abortedTurn = (cur: AskMessage): AskMessage =>
   finalizeTurn(cur, { status: "done", content: cur.content ? `${cur.content}\n\n${askCtlText().cancelledMarker}` : askCtlText().cancelledMarker }, "pending");
 
+const seqOf = (s: ChatSession, m: ChatRecord, idx: number) => m.seq ?? (s.archived_count ?? 0) + idx + 1;
 const recordToMessage = (s: ChatSession, m: ChatRecord, idx: number): AskMessage => ({
-  id: `${s.id}-${(s.archived_count ?? 0) + idx}`, seq: (s.archived_count ?? 0) + idx, role: m.role, content: m.content, at: m.at, attachments: toAskAttachments(s.id, m.attachments), images: m.images?.length ? m.images : undefined, engine: m.engine, model: m.model,
+  id: `${s.id}-${seqOf(s, m, idx)}`, seq: seqOf(s, m, idx), editable: m.editable || undefined, role: m.role, content: m.content, at: m.at, attachments: toAskAttachments(s.id, m.attachments), images: m.images?.length ? m.images : undefined, engine: m.engine, model: m.model,
   toolCalls: m.tool_calls, thoughts: m.thoughts?.length ? m.thoughts : undefined, proposals: m.proposals, drafts: m.drafts?.length ? m.drafts : undefined, taskGroups: m.task_groups?.length ? m.task_groups : undefined,
   durationSeconds: m.duration_seconds, usage: m.usage, channel: m.channel, eventKind: m.event_kind, eventDomain: m.event_domain, eventRef: m.event_ref,
   runId: m.run_id, spawns: m.spawns?.length ? m.spawns : undefined,
@@ -204,7 +212,7 @@ const HISTORY_ID = "history-";
 let historySeq = 0;
 /** One page of the main chat's archive; its ids never clash with the live window's. */
 export const historyToMessages = (messages: ChatRecord[]): AskMessage[] =>
-  recordsToMessages({ id: MAIN_SESSION_ID, messages } as ChatSession).map((m) => ({ ...m, id: `${HISTORY_ID}${historySeq++}`, seq: undefined }));
+  recordsToMessages({ id: MAIN_SESSION_ID, messages } as ChatSession).map((m) => ({ ...m, id: `${HISTORY_ID}${historySeq++}`, seq: undefined, editable: undefined }));
 
 const recordKey = (m: AskMessage) => [m.role, m.at, m.eventKind ?? "", m.eventRef ?? "", m.content].join("\n");
 export function prependHistory(prev: AskMessage[], page: AskMessage[]): AskMessage[] {
@@ -247,7 +255,8 @@ export function mergeReloaded(prev: AskMessage[], s: ChatSession, live: Set<stri
   for (let i = next.length - 1; i >= 0; i--) {
     const n = next[i], same = bySeq.get(n.seq);
     if (same) {
-      if (same.role === n.role) next[i] = adoptRecord(same, n);
+      // After an edit elsewhere the same number can belong to another message.
+      if (same.role === n.role && (same.at === n.at || same.content.trim() === n.content.trim())) next[i] = adoptRecord(same, n);
       continue;
     }
     for (let j = end - 1; j >= 0; j--) {
@@ -258,11 +267,28 @@ export function mergeReloaded(prev: AskMessage[], s: ChatSession, live: Set<stri
     }
   }
   return [
-    ...prev.filter((m) => m.id.startsWith(HISTORY_ID) || (m.seq !== undefined && m.seq < archived)),
+    ...prev.filter((m) => m.id.startsWith(HISTORY_ID) || (m.seq !== undefined && m.seq <= archived)),
     ...next,
     ...prev.filter((m) => live.has(m.id)),
   ];
 }
+
+/** The thread without the message `id` and what follows it. */
+export function cutFrom(list: AskMessage[], id: string): AskMessage[] {
+  const at = list.findIndex((m) => m.id === id);
+  return at === -1 ? list : list.slice(0, at);
+}
+
+/** Whether what comes after the message `id` handed out work, wrote drafts or changed something: that outlives the messages. */
+export const leavesWork = (list: AskMessage[], id: string): boolean =>
+  list.slice(list.findIndex((m) => m.id === id)).some((m) => Boolean(
+    m.spawns?.length || m.drafts?.length || m.proposals?.length || m.taskGroups?.length || m.handedOff
+    || changedSomething(m.toolCalls),
+  ));
+
+const HANDS_OUT = new Set(["spawn_agent", "propose_task_session", "propose_task_group"]);
+export const changedSomething = (toolCalls: ChatToolRecord[] | undefined): boolean =>
+  Boolean(toolCalls?.some((tc) => resolveToolMeta(tc.name).icon === "write" || HANDS_OUT.has(bareToolName(tc.name))));
 
 export const newRun = (ctrl: AbortController, asstId: string, userId: string, session: string, attached: boolean): RunState => ({
   ctrl, asstId, userId, session, attached, detached: false, lastSeq: 0, accepted: false, completed: false, noActiveRun: false, busy: false, outcome: "failed",
@@ -276,6 +302,12 @@ export const queuedToComposer = (sid: string, meta: ChatAttachmentMeta, key: str
     previewUrl: kind === "image" ? attachmentUrl(sid, meta.id) : undefined, meta: { ...meta, kind },
   };
 };
+
+const queuedFile = (sid: string, a: ChatAttachmentMeta): FilePreviewItem => ({
+  key: a.id, name: a.name, size: a.size, isImage: a.kind !== "file", target: { kind: "chat_attachment", session: sid, id: a.id },
+});
+export const queuedMessage = (sid: string, item: ChatQueueItem): QueuedMessage =>
+  ({ id: item.id, text: item.text, at: item.created_at, files: (item.attachments ?? []).map((a) => queuedFile(sid, a)) });
 
 export const normalizeQueue = (q: ChatQueue | null | undefined): ChatQueue | null =>
   q && typeof q === "object" ? { items: Array.isArray(q.items) ? q.items : [], paused: Boolean(q.paused), pause_reason: q.pause_reason ?? null } : null;

@@ -8,6 +8,7 @@
 //! - zero-overhead automatic continuation when a managed CLI worker or external runner finishes a turn.
 pub mod changes;
 pub mod queue;
+mod rewind;
 
 use crate::{
     http::Http,
@@ -156,6 +157,7 @@ pub fn send_api(root: &Path, body: &Value) -> Result<Http> {
 ///   duplicate sessions.
 /// - When no turn is running (and queue has no paused backlog): starts or resumes the session immediately (`mode: "started" | "followup"`).
 /// - When a turn is running and `interrupt != true` (default `Enter`): enqueues into the persistent FIFO turn queue (`mode: "queued"`).
+/// - With `rewind_turn` (the owner only): replaces a message already sent, see [`rewind`].
 /// - When `interrupt == true` (`⌘/Ctrl + Enter` or Interrupt button): stops the active turn, unpauses any queue, and
 ///   sends immediately. The owner only: a dispatch waits for the running turn.
 pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Result<Http> {
@@ -170,12 +172,9 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
         (code, resp)
     };
 
+    if origin == Origin::Owner && !body["rewind_turn"].is_null() { return rewind::send(root, scope, body); }
     if origin == Origin::Owner && body["interrupt"] == true {
-        if let Some((active_pid, _, _)) = active {
-            // Before the stop, which would otherwise record a dispatched turn as stopped by the owner.
-            dispatch::on_interrupted(root, scope.domain(), &active_pid);
-            let _ = proposals::stop_session_api(root, &json!({"domain": scope.domain(), "id": active_pid}));
-        }
+        stop_active_turn(root, scope);
         queue::unpause_if_present(root, scope);
         return send_now(root, scope, body, Speaker::Owner).map(with_queue);
     }
@@ -208,6 +207,15 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
         Origin::Owner => send_now(root, scope, body, Speaker::Owner),
         Origin::Dispatch(id) => dispatch::send_queued(root, scope, id, body),
     }.map(with_queue)
+}
+
+/// Stops the turn that runs in `scope` for a message the owner wants sent now; `false` when none runs.
+fn stop_active_turn(root: &Path, scope: &Scope) -> bool {
+    let Some((active_pid, _, _)) = scope.active(root) else { return false };
+    // Before the stop, which would otherwise record a dispatched turn as stopped by the owner.
+    dispatch::on_interrupted(root, scope.domain(), &active_pid);
+    let _ = proposals::stop_session_api(root, &json!({"domain": scope.domain(), "id": active_pid}));
+    true
 }
 
 /// Starts or continues the scope's session with `body`; the caller holds the scope's dispatch lock.
