@@ -35,6 +35,16 @@
   </head>
   <body class="bg-shell text-stone-900 antialiased selection:bg-brand-tint selection:text-brand-ink">
     <div id="root"><div class="zeno-splash" role="status" aria-label="Zeno 正在加载"><img src="/favicon.svg" alt="" /><span>正在启动 Zeno…</span></div></div>
+    <script>
+      // The logo chosen in Settings, drawn at an earlier start (utils/logoImage.ts).
+      try {
+        var logo = localStorage.getItem("zeno.pref.logoImage");
+        if (logo && logo.indexOf("data:image/svg+xml,") === 0) {
+          document.querySelector(".zeno-splash img").src = logo;
+          document.querySelector("link[rel=icon]").href = logo;
+        }
+      } catch (e) {}
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

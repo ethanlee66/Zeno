@@ -13,6 +13,7 @@ import { HtmlViews } from "../html-view/HtmlViews";
 import { MarkdownBody } from "../MarkdownBody";
 import { useReplyImages, type ReplyImages } from "../ReplyPictures";
 import { attachmentDetail, thumbUrlOf } from "../todo-workbench/TodoAttachmentStrip";
+import type { LogoSign } from "../../logo/logoLine";
 import { ZenoLogo } from "../ZenoLogo";
 import { Button, CopyIcon, Tooltip } from "../ui";
 import { extractDraftCandidate } from "./draftExtract";
@@ -144,6 +145,8 @@ export const SessionTurnRow = memo(function SessionTurnRow({
     [turn.previewItems],
   );
   const images = useReplyImages(sessionId, turn.images, turnRunning);
+  let sign: LogoSign | null = null;
+  if (!turnRunning) sign = activeError ? "failed" : "done";
 
   return (
     <div className={cn("space-y-4 transition-opacity", faded === "all" && "opacity-40")}>
@@ -198,10 +201,10 @@ export const SessionTurnRow = memo(function SessionTurnRow({
       <article className={cn("flex items-start gap-2.5 transition-opacity sm:gap-3", faded === "answer" && "opacity-40")}>
         <div className="shrink-0 pt-0.5">
           <ZenoLogo
-            key={turnRunning ? "run" : "idle"}
             size={28}
             animated={turnRunning}
             busy={turnRunning}
+            sign={sign}
             trackCursor={false}
           />
         </div>

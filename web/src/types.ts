@@ -337,6 +337,8 @@ export interface ZenoDesktopBridge {
   pickDirectory?: (opts?: { title?: string; defaultPath?: string }) => Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>;
   windowControl?: (action: "minimize" | "maximize" | "close") => Promise<{ ok: boolean }>;
   setTheme?: (theme: "light" | "dark" | "system") => Promise<{ ok: boolean; theme: "light" | "dark" | "system"; isDark: boolean }>;
+  /** PNG data URLs for the Dock and the menu bar; null: the app's own icons. */
+  setLogo?: (logo: { app: string; tray: string } | null) => Promise<{ ok: boolean }>;
   requestCalendarAccess?: () => Promise<CalendarAccessResult>;
   getUpdateState?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
   checkForUpdates?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;

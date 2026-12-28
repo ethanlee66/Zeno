@@ -7,6 +7,7 @@ import { imageAttachments } from "./chatAttachments";
 import { dispatchStatus } from "./childTopics";
 import { extractChoice } from "./choice";
 import { ChoiceCard, choiceStateOf } from "./ChoiceCard";
+import { logoImageUrl } from "../../utils/logoImage";
 import { isDispatchItem, legacyRows } from "./legacyRows";
 import { ShareDraftCard, ShareReplyBody, ShareTopicRows } from "./ShareCards";
 import type { AskMessage } from "./useAskZeno";
@@ -130,7 +131,7 @@ export function ShareCanvas({ messages, domainShort, replies }: ShareCanvasProps
         {messages.map((m) => <ShareMessage key={m.id} m={m} domainShort={domainShort} replyText={replies?.get(m.id)} />)}
       </div>
       <footer className="mt-14 flex items-center justify-center gap-2.5">
-        <img src="/favicon.svg" alt="" width={40} height={40} className="size-10 rounded-[10px]" />
+        <img src={logoImageUrl()} alt="" width={40} height={40} className="size-10 rounded-[10px]" />
         <span className="text-xl font-bold tracking-tight text-stone-900">Zeno</span>
       </footer>
     </div>

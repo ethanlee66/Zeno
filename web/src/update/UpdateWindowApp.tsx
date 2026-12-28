@@ -21,7 +21,7 @@ function StatusIcon({ status }: { status: ZenoUpdateStatus }) {
   );
   switch (status) {
     case "available":
-      return <div aria-hidden="true" className="shrink-0"><ZenoLogo size={40} busy={false} /></div>;
+      return <div aria-hidden="true" className="shrink-0"><ZenoLogo size={40} /></div>;
     case "downloading":
       return tile("bg-brand-tint text-brand", <Download className="h-5 w-5" />);
     case "downloaded":

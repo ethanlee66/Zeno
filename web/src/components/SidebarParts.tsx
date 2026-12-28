@@ -6,6 +6,7 @@ import {
 import type { DomainInfo, DomainScope, ZenoHealth } from "../types";
 import { DOM_CLS, domStyle, useDomains } from "../domains";
 import { useT } from "../i18n";
+import type { LogoSign } from "../logo/logoLine";
 import { resolveDomainIcon, useDomainIconPrefs } from "../utils/domainIcons";
 import { SPRING_SNAPPY } from "../utils/motion";
 import type { SettingsSection } from "./SettingsModal";
@@ -14,6 +15,12 @@ import { Button, Popover, PopoverContent, PopoverTrigger, Tooltip } from "./ui";
 
 export type NavView = "today" | "ask";
 export interface ScopeOption { id: DomainScope; label: string; count: number; }
+
+/** What the logo at the top of the sidebar shows for a moment when it begins. */
+export function brandSign(needsApproval: boolean, hasAlerts: boolean): LogoSign | null {
+  if (needsApproval) return "waiting";
+  return hasAlerts ? "failed" : null;
+}
 
 export function SpaceIconBadge({ domain, index }: { domain: DomainInfo; index: number }) {
   const { icons, tone } = useDomainIconPrefs();

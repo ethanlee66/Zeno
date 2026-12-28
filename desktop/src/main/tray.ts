@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { Menu, Tray, nativeImage, type MenuItemConstructorOptions } from "electron";
 import type { Attention, DesktopAction, WaitingItem } from "./attention";
 import { t, type Locale } from "./i18n";
+import type { LogoFiles } from "./logo";
 import { resolveAssetPath } from "./paths";
 
 /** Rows of a group; the rest is one click away in the console. */
@@ -27,6 +28,8 @@ export interface TrayMenuHandlers {
 
 export interface TrayController {
   update: (patch: Partial<TrayState>) => void;
+  /** Shows the picture of the chosen logo, or the app's own icon when there is none any more. */
+  reloadIcon: () => void;
   destroy: () => void;
 }
 
@@ -36,12 +39,27 @@ export interface CreateTrayOptions extends TrayMenuHandlers {
   /** macOS: the menu is about to open. */
   onMenu: () => void;
   isPackaged: boolean; resourcesPath: string; mainDir: string;
+  /** The chosen logo's pictures, if one is chosen. */
+  logo: () => LogoFiles | null;
   initialState: TrayState;
   /** Re-read on every menu rebuild, so a locale change applies on the next status update / refresh. */
   getLocale?: () => Locale;
 }
 
-function loadTrayIcon(isPackaged: boolean, resourcesPath: string, mainDir: string): Electron.NativeImage {
+function chosenIcon(files: LogoFiles): Electron.NativeImage {
+  // The menu bar picture is 36 pixels for 18 points; Windows shows the logo in colour.
+  if (process.platform !== "darwin") return nativeImage.createFromPath(files.app).resize({ width: 32, height: 32, quality: "best" });
+  const img = nativeImage.createFromBuffer(fs.readFileSync(files.tray), { scaleFactor: 2 });
+  img.setTemplateImage(true);
+  return img;
+}
+
+function loadTrayIcon({ isPackaged, resourcesPath, mainDir, logo }: CreateTrayOptions): Electron.NativeImage {
+  const files = logo();
+  if (files) {
+    const chosen = chosenIcon(files);
+    if (!chosen.isEmpty()) return chosen;
+  }
   if (process.platform === "darwin") {
     const tmplPath = resolveAssetPath("trayTemplate.png", isPackaged, resourcesPath, mainDir);
     if (fs.existsSync(tmplPath)) {
@@ -140,7 +158,7 @@ export const menuKey = (template: MenuItemConstructorOptions[], a: Attention | n
 
 export function createZenoTray(opts: CreateTrayOptions): TrayController {
   const isMac = process.platform === "darwin";
-  const tray = new Tray(loadTrayIcon(opts.isPackaged, opts.resourcesPath, opts.mainDir));
+  const tray = new Tray(loadTrayIcon(opts));
   let state = opts.initialState;
   let shown = "";
   let open = false;
@@ -180,6 +198,7 @@ export function createZenoTray(opts: CreateTrayOptions): TrayController {
   rebuild();
   return {
     update: (patch) => { state = { ...state, ...patch }; if (!tray.isDestroyed()) rebuild(); },
+    reloadIcon: () => { if (!tray.isDestroyed()) tray.setImage(loadTrayIcon(opts)); },
     destroy: () => tray.destroy(),
   };
 }

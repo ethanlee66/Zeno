@@ -9,7 +9,7 @@ import type { Segment } from "../utils/cockpit";
 import { isMacPlatform, shortcutHint } from "../utils/shortcuts";
 import { getSidebarUpdateMeta } from "../utils/updatePrompt";
 import type { SettingsSection } from "./SettingsModal";
-import { SpaceIconBadge, type NavView } from "./SidebarParts";
+import { brandSign, SpaceIconBadge, type NavView } from "./SidebarParts";
 import { ZenoLogo } from "./ZenoLogo";
 import { Tooltip, UnseenDot } from "./ui";
 
@@ -102,7 +102,7 @@ export function SidebarRail({
             aria-label={ts.expand}
             className="flex size-9 items-center justify-center rounded-xl transition hover:bg-pill active:scale-[0.95]"
           >
-            <ZenoLogo size={26} busy={Boolean(syncing)} paused={!shown} />
+            <ZenoLogo size={26} busy={Boolean(syncing)} sign={brandSign(askNeedsApproval, hasAlerts)} brief sleepy paused={!shown} />
           </button>
         </Tooltip>
         <Tooltip content={ts.expand} side="right">

@@ -17,6 +17,7 @@ import { UserMessageActions } from "../composer/UserMessageActions";
 import { MarkdownBody } from "../MarkdownBody";
 import { useReplyImages, type ReplyImages } from "../ReplyPictures";
 import { Badge, Checkbox, CopyIcon, Tooltip } from "../ui";
+import type { LogoSign } from "../../logo/logoLine";
 import { ZenoLogo } from "../ZenoLogo";
 import { HtmlViews } from "../html-view/HtmlViews";
 import { AgentProcessPanel } from "./AgentProcessPanel";
@@ -172,12 +173,12 @@ export function InteractiveZenoButton({ size, busy, label, className, glow, logo
   );
 }
 
-function ZenoMessageRow({ compact, running = false, as: Tag = "div", animate = false, children }: {
-  compact: boolean; running?: boolean; as?: "div" | "article"; animate?: boolean; children: ReactNode;
+function ZenoMessageRow({ compact, running = false, sign, as: Tag = "div", animate = false, children }: {
+  compact: boolean; running?: boolean; sign?: LogoSign; as?: "div" | "article"; animate?: boolean; children: ReactNode;
 }) {
   return (
     <Tag className={`flex items-start ${compact ? "gap-2" : "gap-2.5 sm:gap-3"}`} style={animate ? { animation: "fade-up 280ms var(--ease-out-strong) both" } : undefined}>
-      <div className="shrink-0 pt-0.5"><ZenoLogo key={running ? "run" : "idle"} size={compact ? 24 : 28} animated={running} busy={running} trackCursor={false} /></div>
+      <div className="shrink-0 pt-0.5"><ZenoLogo size={compact ? 24 : 28} animated={running} busy={running} sign={sign} trackCursor={false} /></div>
       <div className="min-w-0 flex-1">{children}</div>
     </Tag>
   );
@@ -321,6 +322,9 @@ function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ct
   const images = useReplyImages(ctx.sessionId(), m.images, running);
   const oldRows = useMemo(() => legacyRows(m), [m]);
   const configuredSources = useMemo(() => (isAsst ? extractConfiguredSources(m.toolCalls, m.runDomain) : []), [isAsst, m.toolCalls, m.runDomain]);
+  let sign: LogoSign | undefined = running ? undefined : "done";
+  if (m.status === "error") sign = "failed";
+  else if (m.permissions?.some((p) => p.status === "pending") || (!running && choices.length > 0 && replyText === undefined)) sign = "waiting";
   const eventShort = m.eventDomain ? ctx.domainShort(m.eventDomain) : undefined;
   const clock = formatStamp(m.at);
   if (m.role === "system_event" && oldRows.length > 0) {
@@ -384,7 +388,7 @@ function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ct
     );
   }
   return (
-    <ZenoMessageRow compact={isCompact} running={running} as="article" animate>
+    <ZenoMessageRow compact={isCompact} running={running} sign={sign} as="article" animate>
       <div className={cn("space-y-2.5", !running && "pt-0.5")}>
         <AgentProcessPanel
           toolCalls={m.toolCalls ?? []}

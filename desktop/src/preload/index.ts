@@ -59,6 +59,8 @@ contextBridge.exposeInMainWorld("zenoDesktop", {
     ipcRenderer.invoke("zeno:pick-directory", opts),
   requestCalendarAccess: (): Promise<CalendarAccessResult> => ipcRenderer.invoke("zeno:calendar-request-access"),
   windowControl: (action: WindowControlAction): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:window-control", action),
+  /** PNG data URLs; null: the app's own icons. */
+  setLogo: (logo: { app: string; tray: string } | null): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:set-logo", logo),
   setTheme: (theme: DesktopTheme): Promise<DesktopThemeResult> => ipcRenderer.invoke("zeno:set-theme", theme),
   getUpdateState: (): Promise<UpdateState> => ipcRenderer.invoke("zeno:update-get-state"),
   checkForUpdates: (): Promise<UpdateState> => ipcRenderer.invoke("zeno:update-check"),

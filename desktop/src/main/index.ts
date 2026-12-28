@@ -27,6 +27,7 @@ import { currentLocale, t, type Locale } from "./i18n";
 import { parseDesktopTheme, resolveWindowThemeVisuals, type DesktopTheme } from "./theme";
 import type { DesktopSettingsPatch, WindowControlAction } from "../preload/index";
 import { envCompat } from "./legacy";
+import { keepLogo, keptLogo } from "./logo";
 
 let cachedAppMeta: { zenoAppName?: string; zenoLocalBuild?: unknown; zenoUpdateRepo?: string } | null = null;
 function readAppPackageMeta(): { zenoAppName?: string; zenoLocalBuild?: unknown; zenoUpdateRepo?: string } {
@@ -358,6 +359,13 @@ function loadConsole(win: BrowserWindow): void {
   });
 }
 
+/** The chosen logo in the Dock. Only while Zeno runs: the icon of the app itself is part of its signature. */
+function applyDockIcon(): void {
+  if (process.platform !== "darwin") return;
+  const files = keptLogo(app.getPath("userData"));
+  app.dock?.setIcon(files ? nativeImage.createFromPath(files.app) : nativeImage.createEmpty());
+}
+
 function showMainWindow(action?: DesktopAction): BrowserWindow {
   cancelHideReleaseTimer();
   if (process.platform === "darwin") void app.dock?.show();
@@ -474,6 +482,12 @@ function registerIpc(): void {
     if (action === "minimize") mainWindow.minimize();
     else if (action === "maximize") mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize();
     else if (action === "close") mainWindow.close();
+    return { ok: true };
+  });
+  ipcMain.handle("zeno:set-logo", (_e, logo: unknown) => {
+    if (!keepLogo(app.getPath("userData"), logo)) return { ok: false };
+    applyDockIcon();
+    tray?.reloadIcon();
     return { ok: true };
   });
   ipcMain.handle("zeno:set-theme", (_e, theme: DesktopTheme) => setDesktopTheme(theme));
@@ -735,6 +749,7 @@ async function bootstrap(): Promise<void> {
   });
   setupApplicationMenu();
   registerIpc();
+  if (keptLogo(app.getPath("userData"))) applyDockIcon();
 
   panel = createTrayPanel({
     getUrl: () => servicePageUrl("tray.html"),
@@ -750,6 +765,7 @@ async function bootstrap(): Promise<void> {
   panel.registerIpc();
   tray = createZenoTray({
     isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDir: __dirname,
+    logo: () => keptLogo(app.getPath("userData")),
     initialState: { attention: null, shortcut: desktopConfig.shortcut, updateVersion: activeUpdateVersion() },
     onPanel: (icon) => panel?.toggle(icon),
     onMenu: () => panel?.hide(),

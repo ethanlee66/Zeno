@@ -26,6 +26,7 @@ import { useAppearance } from "./utils/appearance";
 import { filePreviewBus } from "./utils/filePreviewBus";
 import { hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isPlainSingleKey, isPrimaryMod, useSingleKeyShortcuts } from "./utils/shortcuts";
 import { errMsg, readJsonStorage, writeJsonStorage } from "./utils/common";
+import { logoImageUrl } from "./utils/logoImage";
 import { useReplySeen } from "./utils/replySeen";
 import { hasUnseenTodoReply, isSessionRunning, isSnoozedNow, type AttentionKind } from "./utils/todoMeta";
 import type { ToastOptions } from "./utils/toast";
@@ -410,7 +411,7 @@ export default function App() {
 
   if (loading && !data) {
     // Same markup as the boot splash in index.html, so the hand-off from HTML to React is seamless.
-    return <div className="zeno-splash" role="status" aria-label={t.shell.splashAria}><img src="/favicon.svg" alt="" /><span>{t.shell.splashText}</span></div>;
+    return <div className="zeno-splash" role="status" aria-label={t.shell.splashAria}><img src={logoImageUrl()} alt="" /><span>{t.shell.splashText}</span></div>;
   }
 
   const sidebarReminderBell = data ? (

@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { DEFAULT_LOGO, decodeLogo, encodeLogo, type LogoStyle } from "../logo/logoStyle";
+import { shareLogoImage } from "./logoImage";
 
 export type ThemeMode = "light" | "dark" | "system";
 export type AccentColor = "vermilion" | "charcoal" | "emerald" | "cobalt";
@@ -8,11 +10,13 @@ export interface AppearancePrefs {
   theme: ThemeMode;
   accent: AccentColor;
   density: ListDensity;
+  logo: LogoStyle;
 }
 
 const KEY_THEME = "zeno.pref.theme";
 const KEY_ACCENT = "zeno.pref.accent";
 const KEY_DENSITY = "zeno.pref.density";
+const KEY_LOGO = "zeno.pref.logo";
 
 export const ACCENT_ORDER: AccentColor[] = ["vermilion", "charcoal", "emerald", "cobalt"];
 
@@ -28,11 +32,21 @@ function readStorage<T extends string>(key: string, valid: Set<T>, fallback: T):
   return fallback;
 }
 
+// Read again only when the text changed: logos compare the style to tell whether to draw a new one.
+let logoText: string | null = null, logoRead: LogoStyle = DEFAULT_LOGO;
+function readLogo(): LogoStyle {
+  let text: string | null = null;
+  try { text = localStorage.getItem(KEY_LOGO); } catch { /* ignore */ }
+  if (text !== logoText) { logoText = text; logoRead = decodeLogo(text) ?? DEFAULT_LOGO; }
+  return logoRead;
+}
+
 export function readAppearancePrefs(): AppearancePrefs {
   return {
     theme: readStorage(KEY_THEME, VALID_THEMES, "light"),
     accent: readStorage(KEY_ACCENT, VALID_ACCENTS, "vermilion"),
     density: readStorage(KEY_DENSITY, VALID_DENSITIES, "comfortable"),
+    logo: readLogo(),
   };
 }
 
@@ -72,6 +86,7 @@ function syncDesktopTheme(mode: ThemeMode): void {
 export function applyAppearancePrefs(prefs: AppearancePrefs): void {
   applyResolvedTheme(resolveTheme(prefs.theme), prefs);
   syncDesktopTheme(prefs.theme);
+  shareLogoImage(prefs.logo);
 }
 
 const ENDPOINT = "/api/settings/appearance";
@@ -93,12 +108,18 @@ const listeners = new Set<Listener>();
 let currentPrefs: AppearancePrefs = readAppearancePrefs();
 
 function broadcast(next: AppearancePrefs) {
+  // A drawn line loses a little each time it is written down, so only a new one is.
+  const newLogo = next.logo !== currentPrefs.logo;
   currentPrefs = next;
   applyAppearancePrefs(next);
   try {
     localStorage.setItem(KEY_THEME, next.theme);
     localStorage.setItem(KEY_ACCENT, next.accent);
     localStorage.setItem(KEY_DENSITY, next.density);
+    if (newLogo) {
+      logoRead = next.logo;
+      localStorage.setItem(KEY_LOGO, logoText = encodeLogo(next.logo));
+    }
   } catch { /* ignore */ }
   for (const fn of listeners) fn(next);
 }
@@ -122,6 +143,10 @@ export function rereadAppearance(): void {
   for (const fn of listeners) fn(currentPrefs);
 }
 
+const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
+/** The look of Zeno the owner chose. */
+export const useLogoStyle = (): LogoStyle => useSyncExternalStore(subscribe, () => currentPrefs.logo);
+
 export function useAppearance() {
   const [prefs, setPrefs] = useState<AppearancePrefs>(() => currentPrefs);
 
@@ -135,5 +160,7 @@ export function useAppearance() {
   const setAccent = useCallback((accent: AccentColor) => { broadcast({ ...currentPrefs, accent }); shareAccent(accent); }, []);
   const setDensity = useCallback((density: ListDensity) => broadcast({ ...currentPrefs, density }), []);
 
-  return { ...prefs, setTheme, setAccent, setDensity };
+  const setLogo = useCallback((logo: LogoStyle) => broadcast({ ...currentPrefs, logo }), []);
+
+  return { ...prefs, setTheme, setAccent, setDensity, setLogo };
 }

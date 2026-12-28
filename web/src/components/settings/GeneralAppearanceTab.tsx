@@ -9,6 +9,7 @@ import type { ToastFn } from "../../utils/useTodoActions";
 import type { NavView } from "../SidebarParts";
 import type { GroupBy } from "../TodayCockpit";
 import { Button, SegmentedControl } from "../ui";
+import { LogoStudio } from "./LogoStudio";
 import { SettingRow, SettingSection } from "./SettingRow";
 
 const SWATCH_CLASS: Record<AccentColor, string> = {
@@ -108,6 +109,8 @@ export function GeneralAppearanceTab({
           </SettingRow>
         </div>
       </SettingSection>
+
+      <LogoStudio />
 
       {/* Language */}
       <SettingSection icon={<Languages className="h-4 w-4" />} title={tg.languageTitle}>
