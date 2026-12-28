@@ -1,5 +1,5 @@
 //! What the owner turned down lately (`state/decisions.json`, 30 days), as hints for triage.
-use crate::util::{self, s};
+use crate::util::{self, Lock, Result, s};
 use chrono::{Duration, Local, NaiveDate};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -33,6 +33,26 @@ pub fn domain_feedback_hints(root: &Path, domain: &str) -> Value {
     json!({"has_hints": !rejected.is_empty(), "summary": summary, "recent_rejections": rejected})
 }
 
+/// Records that `title` should never have become a to-do, or takes that back (`None`). `key` identifies the to-do.
+pub fn set_rejected(root: &Path, domain: &str, key: &str, title: Option<&str>) -> Result<()> {
+    let _lock = Lock::acquire(root, "decisions.lock")?;
+    let path = root.join("state/decisions.json");
+    let mut doc = util::read_json_opt(&path)?.unwrap_or_else(|| json!({}));
+    let days = doc.as_object_mut().ok_or("state/decisions.json is not a JSON object")?;
+    let before = days.clone();
+    let ours = |v: &Value| s(&v["domain"]) == domain && s(&v["decision"]) == "rejected";
+    for entries in days.values_mut().filter_map(Value::as_object_mut) {
+        if entries.get(key).is_some_and(ours) { entries.remove(key); }
+    }
+    days.retain(|day, v| before.get(day) == Some(v) || !v.as_object().is_some_and(serde_json::Map::is_empty));
+    if let Some(title) = title {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        days.entry(today).or_insert_with(|| json!({}))[key] = json!({"domain": domain, "decision": "rejected", "title": title, "at": util::iso_now()});
+    }
+    if *days == before { return Ok(()); }
+    util::write_json(&path, &doc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,5 +67,11 @@ mod tests {
         })).unwrap();
         assert_eq!(domain_feedback_hints(root.path(), "personal"), json!({"has_hints": true, "summary": "近期已驳回同类事项：周报自动发群", "recent_rejections": ["周报自动发群"]}));
         assert_eq!(domain_feedback_hints(root.path(), "none")["has_hints"], false);
+        set_rejected(root.path(), "personal", "todo:t1", Some("新的驳回")).unwrap();
+        assert_eq!(recent_rejections(root.path(), "personal"), ["周报自动发群", "新的驳回"]);
+        set_rejected(root.path(), "work", "todo:t1", None).unwrap();
+        assert_eq!(recent_rejections(root.path(), "personal").len(), 2, "another workspace cannot take it back");
+        set_rejected(root.path(), "personal", "todo:t1", None).unwrap();
+        assert_eq!(recent_rejections(root.path(), "personal"), ["周报自动发群"]);
     }
 }

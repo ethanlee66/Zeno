@@ -199,14 +199,23 @@ function useSource(todo: Todo): Source | null {
   return source;
 }
 
-/** Everything there is to read about a to-do besides its title. */
-export function Reading({ todo, hasTask }: { todo: Todo; hasTask: boolean }): ReactNode {
+/** Everything there is to read about a to-do besides its title. `folded`: the card above it sums up the message already. */
+export function Reading({ todo, hasTask, folded }: { todo: Todo; hasTask: boolean; folded: boolean }): ReactNode {
   const parts = useMemo(() => details(todo.details, hasTask), [todo.details, hasTask]);
   const source = useSource(todo);
+  const [open, setOpen] = useState(false);
+  const shown = !folded || open;
+  const hidden = folded && (parts.entries.length > 0 || parts.sources.length > 0 || source !== null);
   return (
     <>
       {parts.links.length > 0 && <Links links={parts.links} />}
-      {parts.entries.length > 0 && (
+      {folded && parts.updates.length > 0 && <Progress updates={parts.updates} />}
+      {hidden && (
+        <View style={[styles.inset, local.original]}>
+          <More label={t.todos.original} open={open} onPress={() => setOpen(!open)} />
+        </View>
+      )}
+      {shown && parts.entries.length > 0 && (
         <Section label={t.todos.background}>
           <View style={local.entries}>
             {parts.entries.map((e, i) => (
@@ -222,9 +231,9 @@ export function Reading({ todo, hasTask }: { todo: Todo; hasTask: boolean }): Re
           </View>
         </Section>
       )}
-      {parts.updates.length > 0 && <Progress updates={parts.updates} />}
-      {source && <Original source={source} />}
-      {!source && parts.sources.length > 0 && (
+      {!folded && parts.updates.length > 0 && <Progress updates={parts.updates} />}
+      {shown && source && <Original source={source} />}
+      {shown && !source && parts.sources.length > 0 && (
         <Section label={t.todos.source}>
           <Txt tone="inkSoft">{parts.sources.map(plain).join("\n")}</Txt>
         </Section>
@@ -243,6 +252,7 @@ const local = StyleSheet.create({
   /** On the first line of the text beside it. */
   date: { width: 40, lineHeight: 25 },
   updates: { gap: 6 },
+  original: { alignItems: "flex-start", marginTop: 6 },
   more: { alignItems: "flex-start", paddingLeft: 50, paddingTop: 6 },
   turned: { transform: [{ rotate: "180deg" }] },
   bubbles: { gap: 8 },

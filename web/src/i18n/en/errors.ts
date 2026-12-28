@@ -62,6 +62,7 @@ const errors = {
     openSession: "Open session in external app",
     sessionFollowup: "Send session follow-up",
     todoAdeSend: "Send workbench instruction",
+    todoCard: "To-do card",
     design: "Design",
     approveDesign: "Approve design",
     reviseDesign: "Request changes",

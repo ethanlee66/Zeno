@@ -190,6 +190,16 @@ test("a message to Zeno opens the card it started", async () => {
   assert.deepEqual((await queued)?.id, "p2");
 });
 
+test("an action of the card is sent by its id and leaves what is typed alone", async () => {
+  const r = await rig();
+  r.store.unsent.set("work:a", "not done typing");
+  const going = r.store.start(r.get("a"), { cardAction: "a1" });
+  r.last().answer({ status: 200, body: { ok: true, mode: "started", proposal: { id: "p1" } } });
+  assert.equal((await going)?.id, "p1");
+  assert.deepEqual(r.last().body, { domain: "work", todo_id: "a", card_action: "a1" });
+  assert.equal(r.store.unsent.get("work:a"), "not done typing");
+});
+
 test("a message that did not start anything says why and keeps the text", async () => {
   const r = await rig();
   const send = async (reply: Reply) => {

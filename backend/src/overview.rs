@@ -136,6 +136,7 @@ pub fn watched_stamps(root: &Path, part: Part) -> Vec<(PathBuf, Option<FileStamp
             for d in reg.iter().flat_map(|r| &r.domains) {
                 paths.push(root.join("todos").join(format!("{}.md", d.id)));
                 for dir in ["proposals", "outbox", "attachments"] { paths.push(root.join("state").join(dir).join(&d.id)); }
+                paths.push(crate::todo_card::path(root, &d.id));
                 paths.push(root.join(&d.inbox).join("feishu/latest.json"));
             }
         }
@@ -237,6 +238,9 @@ fn workbench_summaries(root: &Path, reg: &crate::config::Domains, todos: &Value)
             entry["session_status"] = ses["session_status"].clone();
             entry["finished_at"] = ses["finished_at"].clone();
         }
+        for (tid, e) in crate::todo_card::load(root, &d.id).unwrap_or_default().cards.into_iter().filter(|(_, e)| e.card.is_some()) {
+            dom_map.entry(tid).or_insert_with(|| json!({"open_draft_count": 0}))["card_rev"] = json!(e.rev);
+        }
         if att_root.join(&d.id).is_dir() {
             let existing_digests = crate::attachments::existing_source_digests(root, &d.id);
             if !existing_digests.is_empty() {
@@ -303,5 +307,18 @@ mod tests {
         util::write_json(&r.join("state/event_state.json"), &json!({"last_reminders_at": "2026-12-08T09:00:00+08:00", "seen": {"wx3:2": 1}})).unwrap();
         util::write_json(&r.join("state/health.json"), &json!({"updated_at": "z", "sources": {}, "alerts": [{"kind": "brain"}], "brain": {"last_ok_at": "y"}})).unwrap();
         assert_eq!(build(&api, Part::Status).unwrap(), status);
+    }
+
+    #[test]
+    fn a_changed_card_shows_in_the_todos() {
+        let root = crate::testkit::root_with_domains(json!([{"id": "work", "is_default": true}]));
+        let r = root.path();
+        let id = s(&Todos::new(r).add("work", "triage", "P1", "x", &json!({})).unwrap()["todo"]["id"]);
+        let rev = || build(&Api::new(r), Part::Todos).unwrap()["todo_workbenches"]["work"][&id]["card_rev"].clone();
+        assert!(rev().is_null(), "no card yet");
+        for want in 1..=2 {
+            crate::todo_card::update(r, "work", |d| d.cards.entry(id.clone()).or_default().card.get_or_insert_default().body.push('x')).unwrap();
+            assert_eq!(rev(), want);
+        }
     }
 }

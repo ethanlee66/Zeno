@@ -188,6 +188,13 @@ pub(crate) fn infer_todo_draft_defaults(root: &Path, domain: &str, todo_id: &str
 }
 
 pub fn create(root: &Path, input: NewDraft) -> Result<Draft> {
+    let draft = create_unnoted(root, input)?;
+    sync_todo_draft_note(root, &draft, false);
+    Ok(draft)
+}
+
+/// [`create`] without the progress line on the to-do: nobody has worked on it yet.
+pub fn create_unnoted(root: &Path, input: NewDraft) -> Result<Draft> {
     let domain = resolve_domain(root, &input.domain)?;
     let channel = crate::api::choice(&input.channel, "channel", &channels(), "other")?.to_string();
     let to = util::clean(&input.to);
@@ -214,8 +221,6 @@ pub fn create(root: &Path, input: NewDraft) -> Result<Draft> {
     };
     util::write_typed(&draft_path(root, &draft.domain, &draft.id), &draft)?;
     prune(root, &domain);
-    drop(_lock);
-    sync_todo_draft_note(root, &draft, false);
     Ok(draft)
 }
 

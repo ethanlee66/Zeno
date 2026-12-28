@@ -29,6 +29,9 @@ pub const VIA_ZENO: &str = "zeno";
 /// Ask Zeno passed on what the owner asked for in a chat (`crate::dispatch`): not the owner's words, so it teaches no
 /// habit and never unlocks a push.
 pub const VIA_DISPATCH: &str = "zeno_chat";
+/// The owner clicked an action of a to-do's card (`crate::todo_card`). Zeno worded it, so the same holds as for
+/// [`VIA_DISPATCH`].
+pub const VIA_CARD: &str = "card";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]

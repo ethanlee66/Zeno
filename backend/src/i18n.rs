@@ -24,6 +24,9 @@ impl Locale {
 const CATALOG: &[(&str, &str, &str)] = &[
     // HTTP errors (`code` = key without the `err.` prefix).
     ("err.invalid_domain", "domain 必须为 {choices} 之一", "domain must be one of {choices}"),
+    ("err.card_not_found", "这条待办没有卡片，请刷新后重试", "This to-do has no card; refresh and try again"),
+    ("err.card_action_not_found", "卡片上没有这个动作，请刷新后重试", "The card has no such action; refresh and try again"),
+    ("err.card_action_used", "这个动作已经发出过了", "This action was already sent"),
     ("err.missing_id", "id 必填", "id is required"),
     ("err.invalid_session_id", "session_id 格式无效", "Invalid session_id"),
     ("err.invalid_accent", "主题色无效：{value}", "Invalid accent: {value}"),

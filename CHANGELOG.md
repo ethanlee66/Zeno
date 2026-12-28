@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **A to-do reads like a message from a colleague**: an open to-do that came from a message now shows who asked for what, what is still missing and where to start. Up to three buttons let Zeno take the next step in the to-do's session. When the answer is already known, a reply in your own tone is ready to copy (**Settings → Runners → Draft a reply when a task finishes**); Zeno never sends it. Once you have answered in the original chat, the card says so. Thumbs up and down teach Zeno, and "not a to-do" also reaches triage. Cards are written in the background with your AI engine, also for to-dos you already have; without an engine, or with automatic triage off, to-dos look as before.
 - **Screenshots show in the reply**: when an agent takes a screenshot or refers to a picture on this computer, Ask Zeno, to-do sessions and child threads now show the picture itself instead of a file link, in the console and in the phone app. Click it to enlarge; several pictures stand side by side. Zeno keeps a copy with the conversation, so the picture stays when the original is overwritten or deleted, and it goes when you delete the conversation. Older replies get their pictures too, as long as the files still exist. Pictures on the network are not loaded.
 
 ### Changed

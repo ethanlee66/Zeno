@@ -62,6 +62,7 @@ const errors = {
     openSession: "在外部应用打开会话",
     sessionFollowup: "发送会话追问",
     todoAdeSend: "发送工作台指令",
+    todoCard: "待办卡片",
     design: "方案",
     approveDesign: "批准方案",
     reviseDesign: "提修改意见",

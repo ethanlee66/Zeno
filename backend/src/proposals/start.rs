@@ -97,8 +97,8 @@ pub(crate) fn start_record(root: &Path, body: &Value, by: &str) -> Result<Http> 
     let (via, release_ok) = match owner_text.as_deref() {
         Some(text) => {
             let via = non_empty_value(&body["via"]).unwrap_or_else(|| next_input::VIA_OWNER.into());
-            // Words Zeno relays never unlock a push, whatever they say.
-            let release_ok = via != next_input::VIA_DISPATCH && next_input::authorizes_release(text);
+            // Words Zeno relays or wrote never unlock a push, whatever they say.
+            let release_ok = ![next_input::VIA_DISPATCH, next_input::VIA_CARD].contains(&via.as_str()) && next_input::authorizes_release(text);
             (via, release_ok)
         }
         None => {

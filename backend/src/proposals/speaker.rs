@@ -10,6 +10,8 @@ pub(crate) enum Speaker<'a> {
     /// The owner typed it, or clicked the predicted next line.
     #[default]
     Owner,
+    /// The owner clicked an action of the to-do's card (`crate::todo_card`): Zeno worded it.
+    Card,
     /// Ask Zeno passes on what the owner asked for in a chat.
     Dispatch(Relay<'a>),
 }
@@ -28,11 +30,12 @@ impl<'a> Speaker<'a> {
     pub(super) fn via(self, root: &Path, session_id: Option<&str>, body: &Value, msg: &str) -> &'static str {
         match self {
             Speaker::Owner => owner_via(root, session_id, body, msg),
+            Speaker::Card => next_input::VIA_CARD,
             Speaker::Dispatch(_) => next_input::VIA_DISPATCH,
         }
     }
 
-    /// Only the owner's own words unlock `git push`: "push it" relayed by Zeno never does.
+    /// Only the owner's own words unlock `git push`: "push it" relayed or worded by Zeno never does.
     pub(super) fn release_ok(self, msg: &str) -> bool { matches!(self, Speaker::Owner) && next_input::authorizes_release(msg) }
 
     pub(super) fn approved_by(self) -> &'static str { if self.relay().is_some() { APPROVED_BY_CHAT_AGENT } else { APPROVED_BY_OWNER } }

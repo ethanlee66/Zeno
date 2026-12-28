@@ -23,6 +23,7 @@ import type { Decision, Reply } from "./logic/results.ts";
 import type { TrayWire } from "./logic/files.ts";
 import type { Stream, Wire } from "./logic/chatter.ts";
 import type { TodoWire } from "./logic/todoStore.ts";
+import { parseTodoCard, type Feedback, type TodoCard } from "./logic/todoCard.ts";
 import { parseSource, parseTodoData, type Source } from "./logic/todos.ts";
 import { approvalOf, planPath, type Plan, type PlanAt } from "./logic/session.ts";
 import type { TalkWire } from "./logic/talk.ts";
@@ -193,6 +194,21 @@ export async function loadSource(domain: string, id: string): Promise<Source | n
   );
   return reply?.status === 200 ? parseSource(reply.body) : null;
 }
+/** `null` when the to-do has none, `undefined` without an answer. */
+export async function loadTodoCard(domain: string, todoId: string): Promise<TodoCard | null | undefined> {
+  const reply = await get(`/api/todos/card?domain=${encodeURIComponent(domain)}&todo_id=${encodeURIComponent(todoId)}`);
+  return reply?.status === 200 ? parseTodoCard(reply.body.card) : undefined;
+}
+/** `null` takes the vote back. */
+export const sendCardFeedback = async (domain: string, todoId: string, feedback: Feedback | null): Promise<boolean> =>
+  landed(
+    await post("/api/todos/card/feedback", {
+      domain,
+      todo_id: todoId,
+      vote: feedback?.vote ?? null,
+      ...(feedback?.reason ? { reason: feedback.reason } : {}),
+    }),
+  );
 /** The console's limit for pictures it makes smaller. */
 const IMAGE_EDGE = 2000;
 const UPLOAD_MS = 300_000;

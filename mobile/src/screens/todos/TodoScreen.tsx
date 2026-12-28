@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import native from "../../../modules/zeno-link/src/ZenoLink";
@@ -9,6 +9,8 @@ import { t } from "../../i18n";
 import { Icon, Spinner } from "../../Icons";
 import type { OutboxDraft } from "../../logic/drafts.ts";
 import type { Picked } from "../../logic/engine.ts";
+import { cardParts } from "../../logic/todoCard.ts";
+import type { Failure } from "../../logic/todoStore.ts";
 import { parseCard } from "../../logic/model.ts";
 import {
   findTodo,
@@ -37,6 +39,7 @@ import { ThreadPage } from "../chat/Thread";
 import { WorkspaceTag } from "../home/WorkspaceTag";
 import { DueText, PriorityMark, Rich, SnoozeText, taskState, useNoticeLine } from "./parts";
 import { Reading } from "./Reading";
+import { TodoCardView, useTodoCard } from "./TodoCardView";
 import { toggle } from "./TodoRow";
 import { WhenSheet, type Asked } from "./WhenSheet";
 
@@ -171,9 +174,29 @@ function TaskRow({ todo, link, onOpen, onMoveBack }: {
   );
 }
 
+/** Gives the to-do to Zeno; the id of the task once it has started. */
+async function begin({ todos, inbox }: Desk, todo: Todo, what: string | { cardAction: string }): Promise<string | null> {
+  native.haptic("tick");
+  const started = await todos.start(todo, what);
+  native.haptic(started ? "success" : "failure");
+  if (!started) return null;
+  const card = started.card && parseCard(started.card);
+  inbox.apply({ outcome: "started", card: card ?? undefined });
+  return started.id;
+}
+
+function StartProblem({ failure }: { failure: Failure }) {
+  const text = t.todos.problem[failure.problem];
+  return (
+    <Note tone={failure.problem === "starting" ? "plain" : "amber"}>
+      {failure.detail ? `${text}\n${failure.detail}` : text}
+    </Note>
+  );
+}
+
 /** Hands the to-do to Zeno and opens the task once it has started. */
 function Give({ desk, todo, onStarted }: { desk: Desk; todo: Todo; onStarted: (id: string) => void }) {
-  const { todos, inbox } = desk;
+  const { todos } = desk;
   const key = todoKey(todo);
   const start = useTodoState(todos).starts[key];
   const [text, setText] = useState(() => todos.unsent.get(key) ?? "");
@@ -192,16 +215,8 @@ function Give({ desk, todo, onStarted }: { desk: Desk; todo: Todo; onStarted: (i
   const send = async () => {
     const message = text.trim();
     if (!message) return;
-    native.haptic("tick");
-    const started = await todos.start(todo, message);
-    if (!started) {
-      native.haptic("failure");
-      return;
-    }
-    native.haptic("success");
-    const card = started.card && parseCard(started.card);
-    inbox.apply({ outcome: "started", card: card ?? undefined });
-    onStarted(started.id);
+    const id = await begin(desk, todo, message);
+    if (id) onStarted(id);
   };
   const sending = start === null;
   return (
@@ -221,13 +236,7 @@ function Give({ desk, todo, onStarted }: { desk: Desk; todo: Todo; onStarted: (i
           <Txt tone="inkSoft">{t.common.starting}</Txt>
         </View>
       )}
-      {start && (
-        <Note tone={start.problem === "starting" ? "plain" : "amber"}>
-          {start.detail
-            ? `${t.todos.problem[start.problem]}\n${start.detail}`
-            : t.todos.problem[start.problem]}
-        </Note>
-      )}
+      {start && <StartProblem failure={start} />}
     </Composer>
   );
 }
@@ -291,9 +300,12 @@ function TodoDrafts({
   todo,
   canEdit,
   stampKey,
+  except,
 }: {
   todo: Todo;
   canEdit: boolean;
+  /** The draft that is shown elsewhere. */
+  except?: string;
   /** Loads again when it changes. */
   stampKey: string;
 }) {
@@ -307,11 +319,12 @@ function TodoDrafts({
       active = false;
     };
   }, [todo.domain, todo.id, stampKey]);
-  if (!drafts.length) return null;
+  const shown = drafts.filter((d) => d.id !== except);
+  if (!shown.length) return null;
   return (
     <Section label={t.todos.drafts}>
       <View style={styles.stack}>
-        {drafts.map((d) => (
+        {shown.map((d) => (
           <DraftBox key={d.id} draft={d} canEdit={canEdit} />
         ))}
       </View>
@@ -331,7 +344,7 @@ export function TodoScreen({
   const c = useTheme();
   const insets = useSafeAreaInsets();
   const { todos, nav, canSend } = desk;
-  const { data, failed, dismissed } = useTodoState(todos);
+  const { data, failed, dismissed, starts } = useTodoState(todos);
   const now = useNow(30_000);
   const [refreshing, setRefreshing] = useState(false);
   const at = routeKey(route);
@@ -354,7 +367,16 @@ export function TodoScreen({
     };
   }, [active]);
   const [draftNonce, setDraftNonce] = useState(0);
+  // Every load of the lists reads the card again: it is written in the background.
+  const stamp = useMemo(() => ({ data, draftNonce }), [data, draftNonce]);
+  const { card, reload: reloadCard, vote } = useTodoCard(todo ?? null, stamp);
   const openTask = (id: string) => nav.push({ kind: "card", id });
+  const start = todo ? starts[todoKey(todo)] : undefined;
+  const startAction = async (of: Todo, cardAction: string) => {
+    const id = await begin(desk, of, { cardAction });
+    reloadCard();
+    if (id && watching.current) openTask(id);
+  };
   const refresh = () => {
     setRefreshing(true);
     setDraftNonce((n) => n + 1);
@@ -407,7 +429,24 @@ export function TodoScreen({
               )}
               {canSend && <Actions desk={desk} todo={todo} now={now} at={at} />}
               {notice}
-              <TodoDrafts todo={todo} canEdit={canSend} stampKey={`${draftNonce}|${rawLink?.openDraftCount ?? 0}`} />
+              {card && (
+                <TodoCardView
+                  key={todoKey(todo)}
+                  card={card}
+                  now={now}
+                  canSend={canSend}
+                  busy={start === null}
+                  problem={start && !talks ? <StartProblem failure={start} /> : null}
+                  onAction={(id) => startAction(todo, id)}
+                  onVote={vote}
+                />
+              )}
+              <TodoDrafts
+                todo={todo}
+                canEdit={canSend}
+                stampKey={`${draftNonce}|${rawLink?.openDraftCount ?? 0}`}
+                except={card && cardParts(card).reply ? card.draft?.id : undefined}
+              />
               {link && (
                 <TaskRow
                   todo={todo}
@@ -416,7 +455,7 @@ export function TodoScreen({
                   onMoveBack={canMoveBack ? () => moveBack(todo, link) : undefined}
                 />
               )}
-              <Reading todo={todo} hasTask={link !== undefined} />
+              <Reading todo={todo} hasTask={link !== undefined} folded={card !== null} />
             </>
           )}
         </ScrollView>

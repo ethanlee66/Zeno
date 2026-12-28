@@ -97,6 +97,8 @@ export interface TodoWorkbenchSummary {
   open_draft_count: number; draft_id?: string; draft_to?: string; draft_channel?: DraftChannel; draft_updated_at?: string;
   proposal_id?: string; proposal_status?: string; runner_id?: string | null; session_id?: string | null; session_status?: string | null; finished_at?: string | null;
   has_attachments?: boolean;
+  /** Changes with the to-do's card (`TodoCard`); absent without one. */
+  card_rev?: number;
 }
 
 /** `GET /api/overview`: the to-dos and what is shown on them. */
@@ -303,6 +305,21 @@ export type DraftStatus = "draft" | "copied" | "discarded";
 /** Whose messages the draft's tone was learnt from (`reply_voice.rs`). */
 export interface DraftVoice { level: "person" | "mixed" | "workspace"; chat: string; turns: number; }
 export interface Draft { voice?: DraftVoice; unvoiced?: boolean; id: string; domain: string; channel: DraftChannel; to: string; text: string; intent?: string; todo_id?: string | null; source_ids: string[]; status: DraftStatus; created_at: string; updated_at: string; }
+
+/** `GET /api/todos/card`: how Zeno puts an open to-do in its own words. */
+export interface TodoCard {
+  todo_id: string;
+  lead: { sender: string; chat_name: string; chat_type: string; time: string; message_id: string; chat_url?: string | null };
+  /** Continues the lead line ("@sender HH:MM in chat"). */
+  body: string;
+  actions: { id: string; text: string; used_at?: string | null }[];
+  draft?: Pick<Draft, "id" | "text" | "to" | "channel" | "status"> | null;
+  /** The owner's own answer in the original chat. */
+  replied?: { text: string; message_id: string; at: string } | null;
+  feedback?: { vote: TodoCardVote; reason?: TodoCardReason | null; at: string } | null;
+}
+export type TodoCardVote = "up" | "down";
+export type TodoCardReason = "not_a_todo" | "bad_actions" | "bad_reply" | "wrong_facts";
 
 /** What the tray and the app menu can open (`desktop/src/main/attention.ts`). */
 export type DesktopAction =

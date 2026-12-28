@@ -15,7 +15,7 @@ use crate::{
     brain::providers,
     dispatch,
     i18n::Locale,
-    proposals::Speaker,
+    todo_card,
     util::{self, Lock, Result, iso_now, s},
 };
 use serde::{Deserialize, Serialize};
@@ -342,7 +342,7 @@ pub(crate) fn drain_next_under_dispatch_lock(root: &Path, scope: &Scope) -> Resu
         };
         let sent = match popped.dispatch_id() {
             Some(id) => dispatch::send_queued(root, scope, id, &popped.payload),
-            None => super::send_now(root, scope, &popped.payload, Speaker::Owner),
+            None => super::send_now(root, scope, &popped.payload, super::speaker_of(&popped.payload)),
         };
         let error = match sent {
             Ok((200, resp)) if resp["ok"] == true => return Ok(Some(resp)),
@@ -403,6 +403,9 @@ pub fn remove_api(root: &Path, body: &Value) -> Result<Http> {
         return Ok((404, json!({"ok": false, "code": "not_found", "error": "排队消息不存在或已发送", "queue": view})));
     };
     if let Some(id) = item.dispatch_id() { dispatch::on_recalled(root, id); }
+    if let (Some(action), Some(todo_id)) = (item.payload["card_action"].as_str(), scope.todo_id()) {
+        todo_card::release_action(root, scope.domain(), todo_id, action)?;
+    }
     Ok((200, json!({"ok": true, "removed": QueuedTurnView::from(&item), "queue": view})))
 }
 

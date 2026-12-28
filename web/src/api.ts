@@ -7,7 +7,7 @@ import type {
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, OverviewStatus, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnRow, ChildView, DispatchView,
   RemoteCheckChannel, RemoteCheckResponse, RemoteConfig, RemotePairingResponse, RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse,
   RemoteTailscaleServeResponse,
-  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskInputRef, TodoArtifactDoc, WorkspaceKind,
+  ExternalRunnerConfig, RulesPolicy, RulesResponse, RunnerModelsResponse, RunnersConfigResponse, RuntimeSettingsConfig, RuntimeSettingsResponse, SchedulesConfig, SessionQueuedTurnView, SessionQueueView, SettingsExportResponse, SettingsInfoResponse, TaskInputRef, TodoArtifactDoc, TodoCard, TodoCardReason, TodoCardVote, WorkspaceKind,
   HtmlViewPage, HtmlViewQuery, TodoWriteResult, UsageBreakdownResponse, UsageRange, WechatChatsResponse, WechatPatch, WechatPluginCheck, WechatPluginInstalled, WechatRoutingEntry,
   WechatRoutingSuggestRequest, WechatRoutingSuggestResponse,
 } from "./types";
@@ -108,6 +108,11 @@ export const updateTodo = (payload: {
 }) => post<TodoWriteResult>("/api/todos/update", payload);
 export const addTodo = (payload: { domain: DomainId; section: "triage" | "active" | "later"; priority: "P0" | "P1" | "P2" | ""; text: string; due?: string }) =>
   post<{ ok: boolean; line: number }>("/api/todos/add", payload);
+export const fetchTodoCard = (domain: DomainId, todoId: string, signal?: AbortSignal) =>
+  get<OkErr & { card: TodoCard | null }>("/api/todos/card", { domain, todo_id: todoId }, "todoCard", signal);
+/** `vote: null` takes the feedback back. */
+export const sendTodoCardFeedback = (payload: { domain: DomainId; todo_id: string; vote: TodoCardVote | null; reason?: TodoCardReason }) =>
+  post<OkErr>("/api/todos/card/feedback", payload, "todoCard");
 export const runCatchup = (dryRun = true) => post<{ ok: boolean; stdout: string; stderr: string }>("/api/catchup", { dry_run: dryRun });
 export const runAiTriage = (force = true, dryRun = false) =>
   post<OkErr & { async?: boolean; busy?: boolean; mode?: string; provider?: string; force?: boolean; dry_run?: boolean; stdout?: string; stderr?: string }>(
@@ -474,7 +479,9 @@ export const openSessionExternal = (domain: DomainId, id: string) => post<OkErr 
 export const stopTaskSession = (domain: DomainId, id: string) => post<OkErr & { proposal: ActionProposal }>("/api/proposals/session/stop", { domain, id }, "sessionFollowup");
 export const sendSessionMessage = ({ scope, ...fields }: {
   scope: SessionScope;
-  message: string;
+  message?: string;
+  /** Instead of a message: the action of the to-do's card that was clicked; the server has its text. */
+  card_action?: string;
   /** The owner clicked the predicted next input and sends it unchanged. */
   suggestion?: boolean;
   interrupt?: boolean;

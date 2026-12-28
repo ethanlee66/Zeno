@@ -6,6 +6,7 @@ pub mod oneshot;
 pub mod providers;
 mod sandbox;
 pub mod scope_paths;
+pub mod todo_cards;
 pub mod triage;
 pub mod webhook;
 

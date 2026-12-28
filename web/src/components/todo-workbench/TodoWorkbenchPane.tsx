@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { AlarmClock, ArrowDownToLine, ArrowUpRight, CalendarClock, Check, ChevronDown, GitMerge } from "lucide-react";
+import { AlarmClock, ArrowDownToLine, CalendarClock, Check, ChevronDown, GitMerge } from "lucide-react";
 import { updateOutboxDraft, upsertTodoOutboxDraft } from "../../api";
 import type { OpenMessageFn } from "../../domains";
 import type { DomainId, Draft, MergeHint, OverviewResponse, TodoItem } from "../../types";
 import { useT } from "../../i18n";
 import { errMsg, useDomainRepos } from "../../utils/common";
 import {
-  buildDetailSections, cleanTodoTitle, mergeHintFor, parseBackgroundTimeline,
-  type Segment, type TodoEntity,
+  buildDetailSections, cleanTodoTitle, mergeHintFor, parseBackgroundTimeline, splitProgress,
+  type ParsedBackground, type Segment, type TodoEntity,
 } from "../../utils/cockpit";
 import { FAST_EASE, SPRING_POP } from "../../utils/motion";
 import { dismissHandoff, markReplySeen, restoreHandoff, useDocumentVisible, useReplySeen } from "../../utils/replySeen";
 import { namedRepo } from "../../utils/repoMatch";
 import { renderInlineRich, stripMarkdownToPlain } from "../../utils/richText";
 import { isMacPlatform, shortcutHint } from "../../utils/shortcuts";
+import { mayHaveCard } from "../../utils/todoCard";
 import { agentPhase } from "../../utils/todoMeta";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { QuestionPanel } from "../ask/QuestionPanel";
@@ -31,10 +32,12 @@ import { TodoActionsMenu } from "../TodoBits";
 import { TagChip } from "../TodayQueueParts";
 import { ZenoLogo } from "../ZenoLogo";
 import { Button, Tooltip } from "../ui";
+import { TodoBriefing, TodoLinks } from "./TodoBriefing";
+import { TodoCardBubble } from "./TodoCardBubble";
 import { TodoDraftSection, type TodoDraftSectionHandle } from "./TodoDraftSection";
 import { todoResults, TodoResultsPanel, TodoResultsToggle } from "./TodoResultsPanel";
+import { useTodoCard } from "./useTodoCard";
 
-const SINGLE_TIME_PREFIX_RE = /^((?:(?:20\d{2}-)?\d{1,2}-\d{1,2}\s+)?\d{1,2}:\d{2}(?:\s*[–-]\s*\d{1,2}:\d{2})?)\s+(.+)$/;
 const WORKBENCH_NOTE_RE = /^[-*•]?\s*(?:工作台进展\s*[（(]|Workbench\s*\()/i; // i18n-ignore: matches backend todos.rs WORKBENCH_PREFIXES
 
 const mergeTime = (iso?: string) => {
@@ -43,6 +46,8 @@ const mergeTime = (iso?: string) => {
   const p2 = (n: number) => String(n).padStart(2, "0");
   return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
 };
+
+const hasLines = (b: ParsedBackground) => (b.mode === "timeline" ? b.entries : b.paragraphs).length > 0;
 
 /** Local merge watch result: suggests closing, never closes the todo or sends anything by itself. */
 function MergeHintCard({ hint, busy, onDone }: { hint: MergeHint; busy?: boolean; onDone?: () => void }) {
@@ -272,6 +277,23 @@ export function TodoWorkbenchPane({
   const cleanSources = useMemo(() => sections.sources.map(stripMarkdownToPlain).filter(Boolean), [sections.sources]);
   const parsedBg = useMemo(() => parseBackgroundTimeline(sections.background), [sections.background]);
 
+  const { card: storedCard, reload: reloadCard, vote } = useTodoCard({
+    domain,
+    todoId: todo.id,
+    possible: mayHaveCard(sourceIds),
+    stamp: `${todo.version}|${JSON.stringify(wbSummary ?? null)}`,
+    onToast,
+  });
+  // The results panel has the newest text of the draft, as the owner edits it there.
+  const card = useMemo(
+    () => (storedCard?.draft && draft?.id === storedCard.draft.id ? { ...storedCard, draft } : storedCard),
+    [draft, storedCard],
+  );
+  const noted = useMemo(() => {
+    const { progress, background } = splitProgress(sections.background);
+    return { progress: parseBackgroundTimeline(progress), background: parseBackgroundTimeline(background) };
+  }, [sections.background]);
+
   const entityKeyRef = useRef(entity.key);
   entityKeyRef.current = entity.key;
 
@@ -305,10 +327,29 @@ export function TodoWorkbenchPane({
     }
   }, [domain, onChanged, onToast, resolvedDraftRef, todo.id, tt.undo, tt.workbench]);
 
-  const singleProseMatch = parsedBg.mode === "prose" && parsedBg.paragraphs.length === 1
-    ? parsedBg.paragraphs[0].match(SINGLE_TIME_PREFIX_RE)
-    : null;
-  const hasBriefing = parsedBg.mode === "timeline" ? parsedBg.entries.length > 0 : parsedBg.paragraphs.length > 0;
+  const hasBriefing = hasLines(parsedBg);
+
+  const startCardAction = async (id: string) => {
+    await session.sendCardAction(id);
+    await reloadCard();
+  };
+  const copyCardReply = async () => {
+    const reply = card?.draft;
+    if (!reply) return;
+    if (draft?.id === reply.id) {
+      await resolvedDraftRef.current?.copy();
+      return;
+    }
+    // The panel has not read this draft yet.
+    try {
+      await navigator.clipboard.writeText(reply.text);
+      await updateOutboxDraft({ id: reply.id, status: "copied" });
+      bumpDraftRefresh();
+      void reloadCard();
+    } catch (err) {
+      onToast(errMsg(err, tAll.ask.draft.copyFailed), { tone: "error" });
+    }
+  };
 
   const isMac = isMacPlatform(window.zenoDesktop?.platform);
   const inHandoff = segment === "queue" && !todo.done && agentPhase(todo, wbSummary) === "finished";
@@ -371,6 +412,16 @@ export function TodoWorkbenchPane({
     </>
   ) : null;
 
+  const titleContent = (
+    <>
+      {renderInlineRich(titleRaw, onMsg)}
+      {todo.tags?.map((tag) => <span key={tag} className="ml-1.5 inline-block -translate-y-0.5"><TagChip tag={tag} /></span>)}
+    </>
+  );
+  const mergeHintCard = mergeHint && mergeHint.commits.length > 0 && (
+    <MergeHintCard hint={mergeHint} busy={busyTodo} onDone={onToggleTodo ? () => onToggleTodo(todo) : undefined} />
+  );
+
   return (
     <>
       <DetailTopBar
@@ -393,7 +444,7 @@ export function TodoWorkbenchPane({
           domain={domain}
           todoId={todo.id}
           todoDone={Boolean(todo.done)}
-          refreshNonce={draftRefreshNonce}
+          refreshNonce={`${draftRefreshNonce}|${storedCard?.draft?.id ?? ""}`}
           onDraftChange={setDraft}
           onReveal={revealResults}
           onClosePanel={closeResults}
@@ -422,99 +473,53 @@ export function TodoWorkbenchPane({
           transition={FAST_EASE}
           className="mx-auto max-w-[680px] space-y-5"
         >
-          <h2 className="text-xl font-bold leading-[1.35] tracking-[-0.02em] text-ink">
-            {renderInlineRich(titleRaw, onMsg)}
-            {todo.tags?.map((tag) => <span key={tag} className="ml-1.5 inline-block -translate-y-0.5"><TagChip tag={tag} /></span>)}
-          </h2>
+          {card ? (
+            <TodoCardBubble
+              key={entity.key}
+              card={card}
+              title={<h2 className="text-base font-bold leading-snug text-ink">{titleContent}</h2>}
+              busy={session.sending || session.stopping || !session.proposalsLoaded}
+              original={
+                <>
+                  {hasLines(noted.background) && <TodoBriefing parsed={noted.background} onMsg={onMsg} />}
+                  <SourceEvidence domain={domain} sourceIds={sourceIds} />
+                </>
+              }
+              onAction={startCardAction}
+              onCopyReply={() => void copyCardReply()}
+              onEditReply={() => { if (!resolvedDraftRef.current?.focusDraft()) bumpDraftRefresh(); }}
+              onVote={(next, reason) => void vote(next, reason)}
+              onMsg={onMsg}
+            >
+              {sections.links.length > 0 && <TodoLinks links={sections.links} />}
+              {hasLines(noted.progress) && <TodoBriefing parsed={noted.progress} onMsg={onMsg} />}
+            </TodoCardBubble>
+          ) : (
+            // Until it is known whether there is a card, this only shows when the answer takes long.
+            <div className={card === undefined ? "zeno-detail-enter space-y-5" : "space-y-5"} style={card === undefined ? { animationDelay: "500ms" } : undefined}>
+              <h2 className="text-xl font-bold leading-[1.35] tracking-[-0.02em] text-ink">{titleContent}</h2>
 
-          {mergeHint && mergeHint.commits.length > 0 && <MergeHintCard hint={mergeHint} busy={busyTodo} onDone={onToggleTodo ? () => onToggleTodo(todo) : undefined} />}
+              {mergeHintCard}
 
-          {sections.links.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {sections.links.map((u) => (
-                <Tooltip key={u.url} content={u.url}>
-                  <a
-                    href={u.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex max-w-full items-center gap-1 rounded-lg border border-line bg-inset px-2.5 py-1 text-xs font-medium text-ink-2 transition hover:bg-hover hover:text-ink"
-                  >
-                    <span className="truncate">{u.label}</span>
-                    <ArrowUpRight className="h-3 w-3 shrink-0 text-ink-3" />
-                  </a>
-                </Tooltip>
-              ))}
+              {sections.links.length > 0 && <TodoLinks links={sections.links} />}
+
+              {sourceIds.length > 0 && <SourceEvidence domain={domain} sourceIds={sourceIds} cleanSources={cleanSources} />}
+
+              {hasBriefing && (
+                <article className="flex items-start gap-2.5 sm:gap-3">
+                  <div className="shrink-0 pt-0.5">
+                    <ZenoLogo size={28} trackCursor={false} />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-2.5 rounded-2xl rounded-tl-sm border border-line bg-page px-4 py-3">
+                    <TodoBriefing parsed={parsedBg} onMsg={onMsg} />
+                  </div>
+                </article>
+              )}
+
+              {sourceIds.length === 0 && cleanSources.length > 0 && <SourceEvidence domain={domain} sourceIds={sourceIds} cleanSources={cleanSources} />}
             </div>
           )}
-
-          {sourceIds.length > 0 && (
-            <SourceEvidence
-              domain={domain}
-              sourceIds={sourceIds}
-              cleanSources={cleanSources}
-            />
-          )}
-
-          {hasBriefing && (
-            <article className="flex items-start gap-2.5 sm:gap-3">
-              <div className="shrink-0 pt-0.5">
-                <ZenoLogo size={28} trackCursor={false} />
-              </div>
-              <div className="min-w-0 flex-1 space-y-2.5 rounded-2xl rounded-tl-sm border border-line bg-page px-4 py-3">
-                {parsedBg.mode === "timeline" ? (
-                  <ol className="space-y-0">
-                    {parsedBg.entries.map((entry, idx) => (
-                      <li key={idx} className="relative flex gap-3 pb-2.5 last:pb-0">
-                        {idx < parsedBg.entries.length - 1 && (
-                          <span aria-hidden="true" className="absolute top-[13px] bottom-0 left-[5px] w-px bg-line-strong" />
-                        )}
-                        <span
-                          aria-hidden="true"
-                          className={`relative mt-[7px] h-[11px] w-[11px] shrink-0 rounded-full border-2 border-surface ${
-                            entry.emphasis ? "bg-brand" : "bg-stone-300"
-                          }`}
-                        />
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          {entry.time && (
-                            <div className={`text-xs tabular-nums leading-none ${entry.emphasis ? "font-semibold text-accent-ink" : "text-ink-3"}`}>
-                              {entry.time}
-                            </div>
-                          )}
-                          <p className={`text-sm leading-[1.68] break-words ${entry.emphasis ? "font-medium text-ink" : "text-ink-2"}`}>
-                            {renderInlineRich(entry.body, onMsg)}
-                          </p>
-                        </div>
-                      </li>
-                    ))}
-                  </ol>
-                ) : parsedBg.paragraphs.length === 1 ? (
-                  <p className="text-sm leading-[1.7] text-ink break-words">
-                    {singleProseMatch && (
-                      <span className="mr-2 font-mono text-xs tabular-nums text-ink-3">{singleProseMatch[1]}</span>
-                    )}
-                    {renderInlineRich(singleProseMatch ? singleProseMatch[2] : parsedBg.paragraphs[0], onMsg)}
-                  </p>
-                ) : parsedBg.paragraphs.length > 1 ? (
-                  <ul className="space-y-1.5 text-sm leading-[1.7] text-ink">
-                    {parsedBg.paragraphs.map((b, i) => (
-                      <li key={i} className="flex items-start gap-2.5">
-                        <span className="mt-[9px] h-1.5 w-1.5 shrink-0 rounded-full bg-stone-300" aria-hidden="true" />
-                        <span className="min-w-0 break-words">{renderInlineRich(b, onMsg)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            </article>
-          )}
-
-          {sourceIds.length === 0 && cleanSources.length > 0 && (
-            <SourceEvidence
-              domain={domain}
-              sourceIds={sourceIds}
-              cleanSources={cleanSources}
-            />
-          )}
+          {card && mergeHintCard}
 
           {session.sessionProposals.length > 0 && (
             <ZenoSessionThread

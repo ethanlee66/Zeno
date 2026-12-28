@@ -653,7 +653,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     { let root = root.clone(); std::thread::spawn(move || zeno::chat_attachments::reply_images::backfill(&root)); }
     zeno::runners::resident::enable();
     zeno::runners::model_cache::warm(&root);
-    if !args.demo { zeno::runners::resident::warm(&root); }
+    if !args.demo {
+        zeno::runners::resident::warm(&root);
+        let root = root.clone();
+        std::thread::spawn(move || zeno::brain::todo_cards::watch(&root));
+    }
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     let port = listener.local_addr()?.port();
     zeno::chat::set_permission_url(format!("http://127.0.0.1:{port}/api/chat/permission/request"));

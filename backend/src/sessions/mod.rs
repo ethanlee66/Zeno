@@ -11,9 +11,10 @@ pub mod queue;
 
 use crate::{
     http::Http,
-    artifacts, dispatch,
+    artifacts, dispatch, next_input,
     proposals::{self, ActionProposal, Speaker},
     runners::managed_cli::ManagedSessionMeta,
+    todo_card,
     todos::Todos,
     util::{self, Result, s},
 };
@@ -140,7 +141,8 @@ pub fn on_proposal_harvested(root: &Path, prop: &ActionProposal, normalized_stat
 /// Request keys only [`send_as`]'s own callers may set.
 const INTERNAL_KEYS: &[&str] = &["origin", "dispatch_id", "via", "plan_only", "context"];
 
-/// `POST /api/sessions/send` `{domain, todo_id | proposal_id, message, …}`: [`send_as`] the owner.
+/// `POST /api/sessions/send` `{domain, todo_id | proposal_id, message, …}`: [`send_as`] the owner. With `card_action`
+/// instead of a message, the text is that action of the to-do's card ([`send_card_action`]).
 pub fn send_api(root: &Path, body: &Value) -> Result<Http> {
     let scope = match Scope::from_body(root, body)? {
         Ok(scope) => scope,
@@ -148,8 +150,30 @@ pub fn send_api(root: &Path, body: &Value) -> Result<Http> {
     };
     let mut body = body.clone();
     if let Some(o) = body.as_object_mut() { o.retain(|k, _| !INTERNAL_KEYS.contains(&k.as_str())); }
-    send_as(root, &scope, &body, Origin::Owner)
+    match s(&body["card_action"]).trim() {
+        "" => send_as(root, &scope, &body, Origin::Owner),
+        id => send_card_action(root, &scope, id, &body),
+    }
 }
+
+/// Sends an action of the to-do's card. The client only names it; the mark in `via` stays with a queued message.
+fn send_card_action(root: &Path, scope: &Scope, id: &str, body: &Value) -> Result<Http> {
+    let Scope::Todo { domain, todo_id } = scope else { return Ok(crate::http::error(400, "card_action 需要 todo_id")) };
+    let text = match todo_card::claim_action(root, domain, todo_id, id)? {
+        Ok(text) => text,
+        Err(http) => return Ok(http),
+    };
+    let mut body = body.clone();
+    if let Some(o) = body.as_object_mut() { for k in ["interrupt", "suggestion", "inputs", "extra_inputs"] { o.remove(k); } }
+    body["message"] = json!(text);
+    body["via"] = json!(next_input::VIA_CARD);
+    let sent = send_as(root, scope, &body, Origin::Owner);
+    if !matches!(sent, Ok((200, _))) { let _ = todo_card::release_action(root, domain, todo_id, id); }
+    sent
+}
+
+/// Who worded a message of the owner's side.
+fn speaker_of(body: &Value) -> Speaker<'static> { if body["via"] == next_input::VIA_CARD { Speaker::Card } else { Speaker::Owner } }
 
 /// Sends one message into `scope`:
 /// - Serialized per scope via `queue::dispatch_lock` so concurrent sends or settle hooks never double-pop or spawn
@@ -177,7 +201,7 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
             let _ = proposals::stop_session_api(root, &json!({"domain": scope.domain(), "id": active_pid}));
         }
         queue::unpause_if_present(root, scope);
-        return send_now(root, scope, body, Speaker::Owner).map(with_queue);
+        return send_now(root, scope, body, speaker_of(body)).map(with_queue);
     }
 
     let cur_queue = queue::load_queue(root, scope);
@@ -205,7 +229,7 @@ pub fn send_as(root: &Path, scope: &Scope, body: &Value, origin: Origin) -> Resu
         return Ok((200, json!({"ok": true, "mode": "queued", "queue": q_view, "proposal": active_prop})));
     }
     match origin {
-        Origin::Owner => send_now(root, scope, body, Speaker::Owner),
+        Origin::Owner => send_now(root, scope, body, speaker_of(body)),
         Origin::Dispatch(id) => dispatch::send_queued(root, scope, id, body),
     }.map(with_queue)
 }
@@ -593,6 +617,60 @@ JSON
         let agent = msgs.iter().rfind(|m| m.role == "assistant").unwrap();
         assert_eq!((agent.text.as_str(), agent.next.as_ref().unwrap().text.as_str()), ("建议加上去重，还没合并。", "可以，那你加上"));
         assert_eq!(crate::next_input::stats(r).unwrap()["work"], crate::next_input::DomainStats { answered: 3, hits: 1 });
+    }
+
+    /// A click on a card's action sends the stored text once, as Zeno's words: no release permission and no habit evidence.
+    #[test]
+    fn a_card_action_sends_its_stored_text_once_and_unlocks_nothing() {
+        let tmp = setup_domains();
+        let r = tmp.path();
+        let tid = s(&Todos::new(r).add("work", "triage", "P1", "取单接口去重", &json!({})).unwrap()["todo"]["id"]);
+        let log = r.join("turns.log");
+        let script = r##"#!/bin/sh
+if [ "$1" = "models" ]; then echo 'gemini-4-neon'; exit 0; fi
+{ echo "TURN locked=${GIT_CONFIG_COUNT:-0}"; printf '%s\n' "$*"; cat; } >> 'LOG'
+cat <<'JSON'
+{"event":"init","init":{"conversation_id":"conv-1"}}
+{"event":"result","result":{"status":"SUCCESS","response":"好了。"}}
+JSON
+"##;
+        let fake = write_exec_script(r, "fake-agy.sh", &script.replace("LOG", &log.to_string_lossy()));
+        util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "agy", "runners": {"agy": {"binary": fake}}}})).unwrap();
+        // The writer never keeps such texts; should one be stored anyway, a click still opens nothing.
+        let texts = ["对比两种去重方案", "帮我合到 main 推送", "合并到 main 并推送", "整理测试用例"];
+        todo_card::update(r, "work", |doc| {
+            let actions = texts.iter().enumerate().map(|(i, t)| todo_card::Action { id: format!("a{}", i + 1), text: (*t).into(), used_at: None }).collect();
+            doc.cards.insert(tid.clone(), todo_card::Entry { card: Some(todo_card::Card { todo_id: tid.clone(), actions, ..Default::default() }), ..Default::default() });
+        }).unwrap();
+        let click = |id: &str| send_api(r, &json!({"domain": "work", "todo_id": tid, "runner_id": "agy", "card_action": id, "message": "帮我推送到 main", "suggestion": true})).unwrap();
+        let used = || todo_card::load(r, "work").unwrap().cards[&tid].card.clone().unwrap().actions.iter().map(|a| a.used_at.is_some()).collect::<Vec<_>>();
+        assert_eq!((click("a9").0, send_api(r, &json!({"domain": "work", "message": "x", "card_action": "a1"})).unwrap().0), (404, 400));
+
+        let (code, out) = click("a1");
+        assert_eq!((code, used()), (200, vec![true, false, false, false]), "{out}");
+        assert_eq!(click("a1").0, 409, "a double click starts one turn");
+        // While that turn runs, clicks and typed text wait in the queue.
+        assert_eq!(click("a2").1["mode"], "queued");
+        let queued = click("a4").1;
+        let recalled = s(&queued["queue"]["items"][1]["id"]);
+        assert_eq!(queue::remove_api(r, &json!({"domain": "work", "todo_id": tid, "id": recalled})).unwrap().0, 200);
+        assert_eq!(used(), [true, true, false, false], "a recalled click can be used again");
+        let sid = s(&out["proposal"]["receipt"]["session_id"]);
+        for _ in 0..2 { crate::runners::run_worker(r, &sid).unwrap(); }
+        assert_eq!(click("a3").0, 200);
+        crate::runners::run_worker(r, &sid).unwrap();
+        assert_eq!(send_api(r, &json!({"domain": "work", "todo_id": tid, "message": "以后先列方案再动手"})).unwrap().0, 200);
+        crate::runners::run_worker(r, &sid).unwrap();
+
+        let turns = fs::read_to_string(&log).unwrap();
+        assert_eq!(turns.matches("TURN locked=").count(), 4, "{turns}");
+        assert!(!turns.contains("TURN locked=0") && !turns.contains("帮我推送到 main"), "{turns}");
+        let msgs = crate::runners::managed_cli::read_messages(r, &sid, 50);
+        let owner: Vec<_> = msgs.iter().filter(|m| m.role == "user").map(|m| (m.text.as_str(), m.via.as_deref().unwrap())).collect();
+        assert_eq!(owner, [(texts[0], "card"), (texts[1], "card"), (texts[2], "card"), ("以后先列方案再动手", "owner")]);
+        let evidence = crate::evidence::session_turns(r, "work");
+        let said: String = evidence.iter().map(|t| t.evidence.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(said.contains("以后先列方案再动手") && texts.iter().all(|t| !said.contains(t)), "{said}");
     }
 
     #[test]

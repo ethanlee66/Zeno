@@ -257,6 +257,16 @@ export function parseBackgroundTimeline(lines: string[]): ParsedBackground {
   return timedCount >= 2 || (timedCount >= 1 && entries.length >= 2) ? { mode: "timeline", entries } : { mode: "prose", paragraphs: lines };
 }
 
+/** Lines triage and sessions add after the to-do was made, as the backend writes them. */
+const LATER_RE = /^(?:\*\*)?(?:更新|闭环|重开|最新进展|进展更新|进展|工作台进展|Update|Workbench)\s*(?:[（(]|(?:\*\*)?[：:])/i; // i18n-ignore: parses AI-written todo markdown
+
+/** Splits the to-do's lines into later progress, which stays in sight, and the background the card already sums up. */
+export function splitProgress(lines: string[]): { progress: string[]; background: string[] } {
+  const progress: string[] = [], background: string[] = [];
+  for (const line of lines) (LATER_RE.test(line) || parseBackgroundTimeline([line]).mode === "timeline" ? progress : background).push(line);
+  return { progress, background };
+}
+
 export type CardSourceChannel = "wechat" | "feishu" | "wecom" | "dingtalk" | "slack" | "mail" | "github" | "cnb" | "gitlab" | "local" | null;
 export interface CardSourceInfo {
   label: string;

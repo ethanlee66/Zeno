@@ -85,6 +85,7 @@ pub mod task_session;
 #[cfg(test)]
 pub(crate) mod testkit;
 pub mod timestamps;
+pub mod todo_card;
 pub mod todo_ids_migration;
 pub(crate) mod todo_refs;
 pub mod todos;

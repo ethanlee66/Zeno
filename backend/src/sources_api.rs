@@ -88,6 +88,14 @@ fn lark_profiles(root: &Path, installed: bool) -> Vec<Value> {
     out
 }
 
+/// Whether the `lark-cli` app of this profile is on Lark, the overseas edition of Feishu.
+pub(crate) fn is_lark(profile: &str) -> bool {
+    let doc = util::read_json(&util::home_dir().join(".lark-cli/config.json"));
+    let apps = doc["apps"].as_array().map_or(&[][..], Vec::as_slice);
+    let named = |app: &&Value| trim_or(&app["name"], "default") == if profile.trim().is_empty() { "default" } else { profile.trim() };
+    apps.iter().find(named).or_else(|| apps.first().filter(|_| apps.len() == 1)).is_some_and(|app| s(&app["brand"]).eq_ignore_ascii_case("lark"))
+}
+
 fn git_credential_fill(root: &Path, raw_host: &str) -> Option<String> {
     let t = raw_host.trim();
     if t.is_empty() { return None; }
