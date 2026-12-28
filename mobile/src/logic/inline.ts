@@ -21,6 +21,8 @@ export const cleanUrl = (raw: string): string => raw.replace(/[。，；、)）\
 const LOCAL = String.raw`(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])`;
 const TARGET = String.raw`(?:https?:\/\/[^\s)]+|<${LOCAL}[^>\n]+>|${LOCAL}(?:[^()\n]|\([^()\n]*\))+)`;
 export const MD_LINK = String.raw`\[[^\]\n]+\]\(${TARGET}\)`;
+/** Reads like a link. Those that are shown as pictures are taken out before, see `replyImages.ts`. */
+const MD_IMAGE = String.raw`!\[[^\]\n]*\]\(${TARGET}\)`;
 /** Its first group is the label. */
 export const LABELS = new RegExp(String.raw`\[([^\]\n]+)\]\(${TARGET}\)`, "g");
 
@@ -31,18 +33,32 @@ const STRIKE = String.raw`~~(?!\s)[^~\n]+~~`;
 const ITALIC = String.raw`(?<![\w*])\*(?![\s*.,/])[^*\n]+(?<!\s)\*(?![\w*.])`;
 /** Chinese punctuation after an address is never part of it. */
 const ADDRESS = String.raw`https?:\/\/[^\s)\]\x60*|（）【】《》「」“”。，；、！？]+`;
-const INLINE = new RegExp(`(${MD_LINK}|${CODE}|${BOLD}|${STRIKE}|${ITALIC}|${ADDRESS})`);
+const INLINE = new RegExp(`(${MD_IMAGE}|${MD_LINK}|${CODE}|${BOLD}|${STRIKE}|${ITALIC}|${ADDRESS})`);
 /** For text that is approved: only what cannot hide anything. */
 const EXACT = new RegExp(`(${CODE}|${BOLD})`);
 
 const wrapped = (part: string, mark: string): boolean =>
   part.length > 2 * mark.length && part.startsWith(mark) && part.endsWith(mark);
 
+/** The last part of a local address, as written in a link. */
+export function fileName(target: string): string {
+  let path = target.replace(/^<|>$/g, "");
+  if (/^file:/i.test(path)) {
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+      // Not encoded after all.
+    }
+  }
+  return path.split(/[\\/]/).findLast(Boolean) ?? path;
+}
+
 function linkOf(part: string): Piece[] | null {
-  const link = /^\[([^\]\n]+)\]\((.+)\)$/.exec(part);
-  if (!link?.[1] || !link[2]) return null;
-  const text = link[1].replace(/\*\*|`/g, "");
+  const link = /^!?\[([^\]\n]*)\]\((.+)\)$/.exec(part);
+  if (!link?.[2]) return null;
   const url = cleanUrl(link[2]);
+  const text = link[1]?.replace(/\*\*|`/g, "") || (/^http/i.test(url) ? "" : fileName(link[2]));
+  if (!text) return [siteOf(url) ? { text: url, url } : { text: url }];
   if (siteOf(url)) return [{ text, url }];
   return [{ text: /^http/i.test(url) ? `${text} ${url}` : text }];
 }

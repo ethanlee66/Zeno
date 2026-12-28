@@ -550,10 +550,12 @@ export interface DispatchView {
   id: string; child_id: string; message: string; plan_only: boolean; state: DispatchState; reason: string | null;
   created_at: string; sent_at: string | null; finished_at: string | null;
 }
+/** A local picture a reply refers to: `src` as written in its markdown, `id` of the stored copy (null: the file was gone). */
+export interface ReplyImage { src: string; id: string | null; }
 export interface ChatRecord {
   /** `subagent_report`: the stored "user side" of a report turn (content = digest of the batch). */
   role: "user" | "assistant" | "system_event" | "subagent_report"; content: string; at: string; engine?: string; model?: string;
-  attachments?: ChatAttachmentMeta[];
+  attachments?: ChatAttachmentMeta[]; images?: ReplyImage[];
   tool_calls?: ChatToolRecord[]; thoughts?: ChatThoughtRecord[]; proposal_ids?: string[]; proposals?: ActionProposal[]; drafts?: Draft[];
   group_ids?: string[]; task_groups?: TaskGroupView[];
   duration_seconds?: number; cancelled?: boolean; error?: string; error_code?: string; usage?: TokenUsage;
@@ -651,11 +653,11 @@ export type ChatStreamEvent =
       thoughts?: ChatThoughtRecord[];
       duration_seconds: number; cancelled?: boolean; usage?: TokenUsage; user_attachments?: ChatAttachmentMeta[];
       steers?: Array<{ steer_id: string; text: string; steer_at: number }>; undelivered_steers?: Array<{ steer_id: string; status: ChatSteerStatus }>;
-      run_id?: string; spawns?: SpawnItem[];
+      run_id?: string; spawns?: SpawnItem[]; images?: ReplyImage[];
       /** Set when this turn auto-bound an overview topic to a strict workspace (`zeno_prepare_worktree`). */
       bound_domain?: DomainId; bound_domain_label?: string;
     } }
-  | { event: "error"; data: { ok: false; error: string; code?: string; run_id?: string; spawns?: SpawnItem[]; bound_domain?: DomainId; bound_domain_label?: string } };
+  | { event: "error"; data: { ok: false; error: string; code?: string; run_id?: string; spawns?: SpawnItem[]; images?: ReplyImage[]; bound_domain?: DomainId; bound_domain_label?: string } };
 /** A parsed SSE frame; `seq` comes from the `id:` line (or `data.seq`) on backends with run reattach. */
 export type ChatStreamFrame = ChatStreamEvent & { seq?: number };
 

@@ -9,6 +9,7 @@ import { AgentProcessPanel } from "../ask/AgentProcessPanel";
 import { AttachmentTile } from "../AttachmentTile";
 import { HtmlViews } from "../html-view/HtmlViews";
 import { MarkdownBody } from "../MarkdownBody";
+import { useReplyImages } from "../ReplyPictures";
 import { attachmentDetail, thumbUrlOf } from "../todo-workbench/TodoAttachmentStrip";
 import { ZenoLogo } from "../ZenoLogo";
 import { Button, CopyIcon, Tooltip } from "../ui";
@@ -110,6 +111,7 @@ export const SessionTurnRow = memo(function SessionTurnRow({
     () => turn.previewItems.filter((it) => Boolean(it.target || it.localPreviewUrl || it.localFile)),
     [turn.previewItems],
   );
+  const images = useReplyImages(sessionId, turn.images, turnRunning);
 
   return (
     <div className="space-y-4">
@@ -167,6 +169,7 @@ export const SessionTurnRow = memo(function SessionTurnRow({
               <MarkdownBody
                 markdown={turn.assistantText}
                 onMessageId={onMessageId}
+                images={images}
                 className="text-sm leading-[1.7] text-ink"
               />
               {turnRunning && <span aria-hidden="true" className="bui-caret" />}

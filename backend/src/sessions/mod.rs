@@ -297,8 +297,10 @@ mod tests {
         let round2 = sse(&[
             json!({"model": "fast-mock-1", "choices": [{"delta": {"content": "已为你准备好致架构组的飞书回复草稿。"}}]}),
         ]) + "data: [DONE]\n\n";
+        let shot = r.join("shot.png").to_string_lossy().into_owned();
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\n0000").unwrap();
         let turn2_reply = sse(&[
-            json!({"model": "fast-mock-1", "choices": [{"delta": {"content": "好的，已记下周四复盘安排。"}}]}),
+            json!({"model": "fast-mock-1", "choices": [{"delta": {"content": format!("好的，已记下周四复盘安排。\n\n![安排]({shot})")}}]}),
         ]) + "data: [DONE]\n\n";
 
         let (base, srv) = canned_server(vec![(200, round1), (200, round2), (200, turn2_reply)]);
@@ -349,6 +351,10 @@ mod tests {
         assert_eq!((c2, o2["mode"].as_str()), (200, Some("followup")), "{o2}");
         let w2 = crate::runners::run_worker(r, &sid).unwrap();
         assert_eq!(w2["ok"], true, "{w2}");
+        // The picture the reply shows is stored with it.
+        let reply = crate::runners::managed_cli::read_messages(r, &sid, 1).remove(0);
+        assert_eq!((reply.images.len(), &reply.images[0].src), (1, &shot));
+        assert!(crate::chat_attachments::lookup(r, &sid, reply.images[0].id.as_deref().unwrap()).is_some());
 
         let captured_requests = srv.join().unwrap();
         assert_eq!(captured_requests.len(), 3);

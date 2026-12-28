@@ -208,3 +208,15 @@ test("cards from before topics are kept as records, also those of a group", () =
 test("new topics get an id the computer accepts", () => {
   assert.match(newSessionId(), /^s_[0-9a-f]{12}$/);
 });
+
+test("a reply brings the pictures its text refers to: stored, at its end, and after an error", () => {
+  const images = [{ src: "/Users/me/a.png", id: "1.png" }, { src: "/Users/me/b.png", id: null }];
+  const session = parseSession({
+    id: "main",
+    messages: [{ role: "assistant", content: "![a](/Users/me/a.png)", images: [...images, { id: "x" }, null] }, { role: "assistant", content: "x" }],
+  });
+  assert.deepEqual(session?.messages.map((m) => m.images), [images, []]);
+  assert.deepEqual(play(start(), [["done", { full_text: "x", images }]]).reply.images, images);
+  assert.deepEqual(play(start(), [["done", { full_text: "x" }]]).reply.images, []);
+  assert.deepEqual(play(start(), [["error", { error: "x", persisted: true, images }]]).reply.images, images);
+});

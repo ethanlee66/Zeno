@@ -1,0 +1,28 @@
+{
+  "about": "Which local pictures a line of a reply shows as pictures. `null`: the line stays as it is written.",
+  "cases": [
+    { "name": "image syntax alone", "line": "![To-do page](/Users/me/shots/todo.png)", "out": { "text": "", "images": [{ "alt": "To-do page", "src": "/Users/me/shots/todo.png" }] } },
+    { "name": "file address, angle brackets, spaces", "line": "![](</Users/me/my shots/a b.PNG>)", "out": { "text": "", "images": [{ "alt": "", "src": "/Users/me/my shots/a b.PNG" }] } },
+    { "name": "percent-encoded address is kept as written", "line": "![a](file:///Users/me/%E5%9B%BE.webp)", "out": { "text": "", "images": [{ "alt": "a", "src": "file:///Users/me/%E5%9B%BE.webp" }] } },
+    { "name": "parentheses in the name", "line": "![a](/Users/me/shot (1).jpg)", "out": { "text": "", "images": [{ "alt": "a", "src": "/Users/me/shot (1).jpg" }] } },
+    { "name": "windows path", "line": "![a](C:\\shots\\a.jpeg)", "out": { "text": "", "images": [{ "alt": "a", "src": "C:\\shots\\a.jpeg" }] } },
+    { "name": "home folder", "line": "![a](~/shots/a.gif)", "out": { "text": "", "images": [{ "alt": "a", "src": "~/shots/a.gif" }] } },
+    { "name": "image syntax inside a sentence", "line": "Before ![a](/Users/me/a.png) after", "out": { "text": "Before after", "images": [{ "alt": "a", "src": "/Users/me/a.png" }] } },
+    { "name": "link alone", "line": "[todo.png](file:///Users/me/todo.png)", "out": { "text": "", "images": [{ "alt": "todo.png", "src": "file:///Users/me/todo.png" }] } },
+    { "name": "link behind a label", "line": "截图：[todo.png](/Users/me/todo.png)", "out": { "text": "截图：", "images": [{ "alt": "todo.png", "src": "/Users/me/todo.png" }] } },
+    { "name": "link behind a bold label", "line": "**Screenshot**: [todo.png](/Users/me/todo.png)", "out": { "text": "**Screenshot**:", "images": [{ "alt": "todo.png", "src": "/Users/me/todo.png" }] } },
+    { "name": "bold label with the colon inside", "line": "**截图：**[todo.png](/Users/me/todo.png)", "out": { "text": "**截图：**", "images": [{ "alt": "todo.png", "src": "/Users/me/todo.png" }] } },
+    { "name": "several links with separators", "line": "Shots: [a.png](/tmp/a.png) | [b.jpg](/tmp/b.jpg)、[c.webp](/tmp/c.webp)", "out": { "text": "Shots:", "images": [{ "alt": "a.png", "src": "/tmp/a.png" }, { "alt": "b.jpg", "src": "/tmp/b.jpg" }, { "alt": "c.webp", "src": "/tmp/c.webp" }] } },
+    { "name": "link inside a sentence stays a link", "line": "The picture [a.png](/tmp/a.png) is unchanged.", "out": null },
+    { "name": "words behind the link", "line": "Shot: [a.png](/tmp/a.png) (2920×1978)", "out": null },
+    { "name": "another file next to it", "line": "Files: [a.png](/tmp/a.png) | [a.pptx](/tmp/a.pptx)", "out": null },
+    { "name": "a label holding another link", "line": "See [notes](https://example.com): [a.png](/tmp/a.png)", "out": null },
+    { "name": "other file types", "line": "![a](/tmp/a.pdf)", "out": null },
+    { "name": "vector pictures are not shown", "line": "![a](/tmp/a.svg)", "out": null },
+    { "name": "pictures on the network are never loaded", "line": "![a](https://example.com/a.png)", "out": null },
+    { "name": "relative path", "line": "![a](shots/a.png)", "out": null },
+    { "name": "network share", "line": "![a](//server/share/a.png)", "out": null },
+    { "name": "inside inline code", "line": "Write `![a](/tmp/a.png)` in the reply", "out": null },
+    { "name": "no picture", "line": "Done: all tests pass.", "out": null }
+  ]
+}

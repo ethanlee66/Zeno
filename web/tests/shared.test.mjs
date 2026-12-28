@@ -9,6 +9,7 @@ globalThis.document ??= { documentElement: {} };
 globalThis.fetch = async () => new Response("{}");
 const { chosenOptionIds, choiceAnswerText, extractChoice, latestQuestion } = await load("src/components/ask/choice.ts");
 const { dueState, isDueTodayOpen, isSnoozedNow } = await load("src/utils/todoMeta.ts");
+const { pictureLine } = await load("src/utils/replyImages.ts");
 const { setLocale } = await load("src/i18n/index.tsx");
 
 const samples = (name) => JSON.parse(readFileSync(new URL(`./shared/${name}.json`, import.meta.url), "utf8"));
@@ -50,4 +51,8 @@ for (const c of todo.due) test(`due: ${c.name}`, () => {
 
 for (const c of todo.snoozed) test(`snoozed: ${c.name}`, () => {
   assert.equal(isSnoozedNow({ done: false, ...c.todo }, new Date(c.now)), c.snoozed);
+});
+
+for (const c of samples("reply-images").cases) test(`picture line: ${c.name}`, () => {
+  assert.deepEqual(pictureLine(c.line), c.out);
 });

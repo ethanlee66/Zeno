@@ -1,4 +1,4 @@
-import type { ActionProposal, TaskInputRef } from "./types";
+import type { ActionProposal, ReplyImage, TaskInputRef } from "./types";
 
 export interface SessionEventRecord {
   seq: number;
@@ -35,6 +35,7 @@ export interface SessionMessageItem {
   text: string;
   turn?: number;
   inputs?: TaskInputRef[];
+  images?: ReplyImage[];
   /** Who wrote a user message: `owner` / `suggested` / `zeno`. */
   via?: string;
   at?: string;

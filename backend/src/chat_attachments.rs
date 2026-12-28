@@ -8,6 +8,7 @@
 //! never reads the stored files in place: the turn's attachments are copied into a fresh private temp dir outside
 //! the repo, and only that dir is granted. A run therefore sees exactly its own attachments and no other session's.
 mod extract;
+pub mod reply_images;
 
 use crate::util::{self, Result, s};
 use base64::Engine as _;
@@ -215,6 +216,16 @@ fn cap_chars(text: String, max: usize) -> (String, bool) {
     match text.char_indices().nth(max) { Some((i, _)) => (text[..i].to_string(), true), None => (text, false) }
 }
 
+fn store_image(dir: &Path, raw_name: &str, mime: &str, bytes: &[u8]) -> Result<ChatAttachment> {
+    let ext = ext_of(mime);
+    let name = clean_name(raw_name, &format!("image.{ext}"));
+    let id = format!("{}.{ext}", util::sha256(bytes, 16));
+    let size = bytes.len() as u64;
+    write_blob(&dir.join(&id), bytes)?;
+    write_sidecar(dir, &id, &Sidecar { name: name.clone(), mime: mime.into(), kind: AttachmentKind::Image, size, ..Default::default() })?;
+    Ok(ChatAttachment { id, name, mime: mime.into(), size, kind: AttachmentKind::Image })
+}
+
 /// Validates, extracts and stores one uploaded file (raw bytes; the client's content type is never consulted).
 /// Errors are user-facing Chinese messages (HTTP 400 `invalid_attachment`). Runs PDFKit for PDFs: call off the executor.
 pub fn upload(root: &Path, session_id: &str, raw_name: &str, bytes: &[u8]) -> std::result::Result<Uploaded, String> {
@@ -223,12 +234,7 @@ pub fn upload(root: &Path, session_id: &str, raw_name: &str, bytes: &[u8]) -> st
     let dir = session_dir(root, session_id);
     if let Some(mime) = sniff_mime(bytes) {
         if bytes.len() > MAX_BYTES { return Err("图片超过 5MB 上限".into()); }
-        let ext = ext_of(mime);
-        let name = clean_name(raw_name, &format!("image.{ext}"));
-        let id = format!("{}.{ext}", util::sha256(bytes, 16));
-        write_blob(&dir.join(&id), bytes)?;
-        write_sidecar(&dir, &id, &Sidecar { name: name.clone(), mime: mime.into(), kind: AttachmentKind::Image, size: bytes.len() as u64, ..Default::default() })?;
-        return Ok(Uploaded { meta: ChatAttachment { id, name, mime: mime.into(), size: bytes.len() as u64, kind: AttachmentKind::Image }, text_chars: None, note: None });
+        return Ok(Uploaded { meta: store_image(&dir, raw_name, mime, bytes)?, text_chars: None, note: None });
     }
     let name = clean_name(raw_name, "file");
     let ext = name.rsplit_once('.').map(|(_, e)| e.trim().to_ascii_lowercase()).unwrap_or_default();

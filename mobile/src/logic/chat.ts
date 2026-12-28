@@ -5,6 +5,7 @@ import { list, obj, parseCards, str, type Card, type Json } from "./model.ts";
 import { parsePref, type Choice } from "./engine.ts";
 import { parseOutboxDrafts, type OutboxDraft } from "./drafts.ts";
 import { parseAttachments, type Attachment } from "./files.ts";
+import { parseImages, type StoredImage } from "./replyImages.ts";
 import { parseHelpers, type Helper } from "./spawns.ts";
 import {
   canonicalTool,
@@ -41,6 +42,8 @@ export interface Message {
   text: string;
   at: number;
   files: Attachment[];
+  /** Pictures on the computer that the text refers to. */
+  images: StoredImage[];
   steps: Step[];
   /** Of chats from before topics took the place of cards; they are only read. */
   cards: Card[];
@@ -100,6 +103,7 @@ export function message(role: Message["role"], text: string, patch: Partial<Mess
     text,
     at: 0,
     files: [],
+    images: [],
     steps: [],
     cards: [],
     drafts: [],
@@ -186,6 +190,7 @@ function parseMessage(raw: Json, key: string): Message | null {
     key,
     at: time(raw.at),
     files: parseAttachments(raw.attachments),
+    images: parseImages(raw.images),
     steps: inOrder([...thoughts, ...tools]),
     cards: [...parseCards(raw.proposals), ...parseGroupCards(raw.task_groups)],
     drafts: parseOutboxDrafts(raw.drafts),
@@ -431,6 +436,7 @@ export function applyFrame(run: Run, event: string, raw: unknown, seq: number): 
       const ended: Message = {
         ...r,
         text,
+        images: parseImages(data.images),
         steps: inOrder(steps),
         ...(runId ? { runId } : {}),
         drafts: put(r.drafts, parseOutboxDrafts(data.drafts)),
@@ -449,7 +455,7 @@ export function applyFrame(run: Run, event: string, raw: unknown, seq: number): 
         phase: "ended",
         kept: data.persisted === true,
         code,
-        reply: settled(r, "failed", str(data.error).trim()),
+        reply: settled({ ...r, images: parseImages(data.images) }, "failed", str(data.error).trim()),
       };
     }
     default:

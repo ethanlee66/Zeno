@@ -32,7 +32,7 @@ export const stripMetaTokens = (text: string): string =>
   ).replace(/[（(]\s*[）)]/g, "").replace(/\s+([。；，,.;!?])/g, "$1").replace(/\s{2,}/g, " ").trim(); // i18n-ignore: strips full-width punctuation from AI-written text
 
 export const stripMarkdownToPlain = (text: string): string =>
-  stripMetaTokens(text)
+  stripMetaTokens(text.replace(/!(?=\[[^\]\n]+\]\()/g, ""))
     .replace(/\[([^\]\n]+)\]\((?:https?:\/\/[^\s)]+|<(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])[^>\n]+>|(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])(?:[^()\n]|\([^()\n]*\))+)\)/g, "$1")
     .replace(/\*\*\*([^*]+)\*\*\*/g, "$1")
     .replace(/\*\*([^*]+)\*\*/g, "$1").replace(/~~([^~]+)~~/g, "$1")
@@ -42,9 +42,9 @@ export const stripMarkdownToPlain = (text: string): string =>
 export const MESSAGE_ID_RE = new RegExp(String.raw`^(${WECHAT_ID_PREFIX}\d+|om_[0-9a-z]+|${SLACK_ID}|mail:[0-9a-f]{12})$`);
 
 const INLINE_TOKEN_RE =
-  /(`https?:\/\/[^`]+`|`[^`]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\[[^\]\n]+\]\(<(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])[^>\n]+>\)|\[[^\]\n]+\]\((?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])(?:[^()\n]|\([^()\n]*\))+\)|\*\*\*(?!\s)(?:(?!\*\*\*).)+?(?<!\s)\*\*\*|\*\*(?!\s)(?:(?!\*\*).)+?(?<!\s)\*\*|~~(?!\s)(?:(?!~~).)+?(?<!\s)~~|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*)|https?:\/\/[^\s)）\]。，；]+|file:\/\/[^\s)）\]。，；]+|(?<![A-Za-z0-9_./:-])(?:\/(?:Users|Volumes|tmp|private|home)\/[^\s)）\]」』】，。；："'`<>]+|~\/[^\s)）\]」』】，。；："'`<>]+|[A-Za-z]:[\\/][^\s)）\]」』】，。；："'`<>]+))/g; // i18n-ignore: strips full-width punctuation from AI-written text
+  /(`https?:\/\/[^`]+`|`[^`]+`|(?:!\[[^\]\n]*\]|\[[^\]\n]+\])\(https?:\/\/[^\s)]+\)|(?:!\[[^\]\n]*\]|\[[^\]\n]+\])\(<(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])[^>\n]+>\)|(?:!\[[^\]\n]*\]|\[[^\]\n]+\])\((?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])(?:[^()\n]|\([^()\n]*\))+\)|\*\*\*(?!\s)(?:(?!\*\*\*).)+?(?<!\s)\*\*\*|\*\*(?!\s)(?:(?!\*\*).)+?(?<!\s)\*\*|~~(?!\s)(?:(?!~~).)+?(?<!\s)~~|(?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*)|https?:\/\/[^\s)）\]。，；]+|file:\/\/[^\s)）\]。，；]+|(?<![A-Za-z0-9_./:-])(?:\/(?:Users|Volumes|tmp|private|home)\/[^\s)）\]」』】，。；："'`<>]+|~\/[^\s)）\]」』】，。；："'`<>]+|[A-Za-z]:[\\/][^\s)）\]」』】，。；："'`<>]+))/g; // i18n-ignore: strips full-width punctuation from AI-written text
 
-const MD_LOCAL_LINK_RE = /^\[([^\]\n]+)\]\((<(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])[^>\n]+>|(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])(?:[^()\n]|\([^()\n]*\))+)\)$/;
+const MD_LOCAL_LINK_RE = /^!?\[([^\]\n]*)\]\((<(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])[^>\n]+>|(?:file:\/\/|\/|~\/|[A-Za-z]:[\\/])(?:[^()\n]|\([^()\n]*\))+)\)$/;
 
 const EMPH: Array<[string, "strong" | "del" | "em", string]> = [
   ["***", "strong", "font-semibold italic text-stone-900"], ["**", "strong", "font-semibold text-stone-900"],
@@ -69,7 +69,7 @@ function FileTypeIcon({ ext }: { ext: string }) {
   return <FileText className="h-3.5 w-3.5 shrink-0 text-blue-600" />;
 }
 
-function LocalFileChip({ path, label }: { path: string; label?: string }) {
+export function LocalFileChip({ path, label }: { path: string; label?: string }) {
   const tx = useT().misc.richText;
   const [opening, setOpening] = useState(false);
   const displayName = extractFileDisplayName(path, label);
@@ -153,9 +153,13 @@ export function renderInlineRich(text: string, onMessageId?: (id: string) => voi
       }
       return <code key={idx} className="mx-[1.5px] rounded-[5px] border border-stone-200/75 bg-stone-100/75 px-1.5 py-[1px] font-mono text-xs font-normal text-stone-700">{code}</code>;
     }
-    if (part.startsWith("[") && part.endsWith(")")) {
-      const m = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
-      if (m) return plain ? <PlainLink key={idx} label={nested(m[1])} /> : <ExtLink key={idx} href={cleanUrl(m[2])} label={nested(m[1])} breakAll={false} />;
+    // Image syntax gives the same link or chip as a link; a picture on the network is never loaded.
+    if (/^!?\[/.test(part) && part.endsWith(")")) {
+      const m = part.match(/^!?\[([^\]\n]*)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (m) {
+        const href = cleanUrl(m[2]), label = m[1] ? nested(m[1]) : shortHref(href);
+        return plain ? <PlainLink key={idx} label={label} /> : <ExtLink key={idx} href={href} label={label} breakAll={!m[1]} />;
+      }
       const fm = part.match(MD_LOCAL_LINK_RE);
       if (fm && isLikelyLocalFilePath(fm[2], true)) {
         return plain ? <PlainFile key={idx} path={fm[2]} label={fm[1]} /> : <LocalFileChip key={idx} path={fm[2]} label={fm[1]} />;

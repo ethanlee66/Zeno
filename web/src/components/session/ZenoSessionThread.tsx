@@ -4,7 +4,7 @@ import { useT } from "../../i18n";
 import { bareToolName } from "../../legacy";
 import type { SessionMessageItem, SessionNextInput } from "../../sessionDetailTypes";
 import type { ActionProposal, ChatThoughtRecord, ChatToolRecord, DomainId, RunnerSummary } from "../../types";
-import { errMsg } from "../../utils/common";
+import { errMsg, stableStringify } from "../../utils/common";
 import { previewItemsFromTaskInputs } from "../../utils/filePreviewBus";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { SessionDetailDrawer } from "../SessionDetailDrawer";
@@ -187,7 +187,7 @@ function SessionSegmentStream({
         seqAsstTurn += 1;
         const tNum = hasStampedTurns && m.turn && m.turn > 0 ? m.turn : seqAsstTurn;
         const prev = asstByTurn.get(tNum);
-        asstByTurn.set(tNum, prev ? { ...prev, text: `${prev.text}\n\n${m.text}` } : m);
+        asstByTurn.set(tNum, prev ? { ...prev, text: `${prev.text}\n\n${m.text}`, images: [...(prev.images ?? []), ...(m.images ?? [])] } : m);
       }
     }
 
@@ -249,11 +249,15 @@ function SessionSegmentStream({
       const startedAt = turnMeta.starts.get(turnNum) ?? fallbackStart;
       const said = readOwnerMessage(userMsg?.text ?? g?.promptPreview ?? "", userMsg?.via);
       const userText = previewItems.length > 0 ? stripAttachmentDisplayTag(said.text) : said.text;
+      const prev = prevTurnsRef.current.get(turnNum);
+      const images = asstMsg?.images?.length ? asstMsg.images : undefined;
       const item: SessionTurnItem = {
         turn: turnNum,
         userText,
         saidBy: said.by,
         assistantText: stripNextInput(asstMsg?.text || "") || textNotes || stripNextInput(fallbackSummary),
+        // Every snapshot is parsed anew: the same pictures keep their object, so shown replies do not render again.
+        images: images && prev?.images && stableStringify(prev.images) === stableStringify(images) ? prev.images : images,
         toolCalls,
         thoughts: thoughts.length > 0 ? thoughts : undefined,
         previewItems,
@@ -262,13 +266,13 @@ function SessionSegmentStream({
         startedAt,
         resend: userMsg?.text && userText ? { text: said.by === "event" ? userMsg.text : userText, inputs: turnInputs } : undefined,
       };
-      const prev = prevTurnsRef.current.get(turnNum);
       if (
         prev &&
         turnNum < maxTurn &&
         prev.userText === item.userText &&
         prev.saidBy === item.saidBy &&
         prev.assistantText === item.assistantText &&
+        prev.images === item.images &&
         prev.turnError === item.turnError &&
         prev.durationSeconds === item.durationSeconds &&
         prev.startedAt === item.startedAt &&

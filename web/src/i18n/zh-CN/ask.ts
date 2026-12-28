@@ -66,7 +66,7 @@ const ask = {
     unselectMsg: "取消选择这条消息",
   },
   image: {
-    expired: "图片已过期",
+    expired: "图片已失效",
     view: (name: string) => `查看图片 ${name}`,
     downloadFile: "下载文件",
     downloadFileAria: (name: string) => `下载文件 ${name}`,

@@ -139,6 +139,7 @@ export function TodoWorkbenchPane({
   const resolvedDraftRef = draftRef ?? localDraftRef;
   const contentRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
+  const pictureLoadedAtRef = useRef(-Infinity);
   // Set on opening a to-do, until the owner scrolls, clicks or types in it: the session loads in several steps.
   const openingRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -257,7 +258,9 @@ export function TodoWorkbenchPane({
     const content = contentRef.current;
     if (!el || !content || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
-      if (openingRef.current || (session.effectiveRunning && nearBottomRef.current)) el.scrollTop = el.scrollHeight;
+      // A picture of the last reply may load after the turn has ended and grow to its own height.
+      const growing = session.effectiveRunning || performance.now() - pictureLoadedAtRef.current < 300;
+      if (openingRef.current || (growing && nearBottomRef.current)) el.scrollTop = el.scrollHeight;
     });
     ro.observe(content);
     ro.observe(el);
@@ -412,6 +415,7 @@ export function TodoWorkbenchPane({
       >
         <motion.div
           ref={contentRef}
+          onLoadCapture={(e) => { if (e.target instanceof HTMLImageElement) pictureLoadedAtRef.current = performance.now(); }}
           key={entity.key}
           initial={{ opacity: 0, y: 5 }}
           animate={{ opacity: 1, y: 0 }}

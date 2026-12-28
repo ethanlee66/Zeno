@@ -41,6 +41,7 @@ pub mod html_views;
 pub mod http;
 pub mod i18n;
 pub mod legacy;
+pub mod local_path;
 pub mod logs;
 pub mod mcp;
 pub mod memory;

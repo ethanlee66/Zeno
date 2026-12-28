@@ -3,7 +3,7 @@ import type {
   ActionProposal, ChatActiveRun, ChatAttachmentMeta,
   ChatPermissionMode, ChatPermissionRequestEvent, ChatPermissionStatus, ChatQueue, ChatRecord, ChatRunOrigin,
   ChatSession, ChatSessionSummary, ChatSteerStatus, ChatThoughtRecord, ChatToolRecord, DomainScope, Draft,
-  SpawnItem, TaskGroupView, TokenUsage,
+  ReplyImage, SpawnItem, TaskGroupView, TokenUsage,
 } from "../../types";
 import { readJsonStorage, stableStringify } from "../../utils/common";
 import type { ToastFn } from "../../utils/useTodoActions";
@@ -18,7 +18,7 @@ export interface AskSteer { key: string; text: string; status: "pending" | "deli
 export type SteerMode = "steer" | "queue";
 export interface AskMessage {
   id: string; role: "user" | "assistant" | "system_event" | "subagent_report"; content: string; at: string;
-  attachments?: AskAttachment[]; engine?: string; model?: string; chatPermissionMode?: ChatPermissionMode;
+  attachments?: AskAttachment[]; images?: ReplyImage[]; engine?: string; model?: string; chatPermissionMode?: ChatPermissionMode;
   toolCalls?: ChatToolRecord[]; thoughts?: ChatThoughtRecord[]; proposals?: ActionProposal[]; drafts?: Draft[]; permissions?: AskPermission[];
   taskGroups?: TaskGroupView[];
   durationSeconds?: number; usage?: TokenUsage; status: "running" | "done" | "error"; errorText?: string; errorCode?: string;
@@ -173,7 +173,7 @@ export const abortedTurn = (cur: AskMessage): AskMessage =>
   finalizeTurn(cur, { status: "done", content: cur.content ? `${cur.content}\n\n${askCtlText().cancelledMarker}` : askCtlText().cancelledMarker }, "pending");
 
 const recordToMessage = (s: ChatSession, m: ChatRecord, idx: number): AskMessage => ({
-  id: `${s.id}-${(s.archived_count ?? 0) + idx}`, seq: (s.archived_count ?? 0) + idx, role: m.role, content: m.content, at: m.at, attachments: toAskAttachments(s.id, m.attachments), engine: m.engine, model: m.model,
+  id: `${s.id}-${(s.archived_count ?? 0) + idx}`, seq: (s.archived_count ?? 0) + idx, role: m.role, content: m.content, at: m.at, attachments: toAskAttachments(s.id, m.attachments), images: m.images?.length ? m.images : undefined, engine: m.engine, model: m.model,
   toolCalls: m.tool_calls, thoughts: m.thoughts?.length ? m.thoughts : undefined, proposals: m.proposals, drafts: m.drafts?.length ? m.drafts : undefined, taskGroups: m.task_groups?.length ? m.task_groups : undefined,
   durationSeconds: m.duration_seconds, usage: m.usage, channel: m.channel, eventKind: m.event_kind, eventDomain: m.event_domain, eventRef: m.event_ref,
   runId: m.run_id, spawns: m.spawns?.length ? m.spawns : undefined,
@@ -225,6 +225,7 @@ function adoptRecord(prev: AskMessage, next: AskMessage): AskMessage {
     origin: prev.origin, runDomain: prev.runDomain, chatPermissionMode: prev.chatPermissionMode, permissions: prev.permissions, handedOff: prev.handedOff,
     errorText: next.status === "error" ? prev.errorText ?? next.errorText : undefined,
     errorCode: next.status === "error" ? prev.errorCode ?? next.errorCode : undefined,
+    images: prev.images && next.images ? shareItem(prev.images, next.images) : next.images,
     proposals: shareItems(prev.proposals, next.proposals, (x) => x.id),
     drafts: shareItems(prev.drafts, next.drafts, (x) => x.id),
     taskGroups: shareItems(prev.taskGroups, next.taskGroups, (x) => x.group.id),

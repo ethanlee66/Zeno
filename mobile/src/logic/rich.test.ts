@@ -188,3 +188,11 @@ test("text that is approved hides nothing behind a label", () => {
     { text: "看 [文档](https://x.example)", bold: true },
   ]);
 });
+
+test("a picture that is not shown reads like a link, without its mark", () => {
+  assert.deepEqual(inline("看 ![图](/Users/you/a.png)"), [{ text: "看 " }, { text: "图" }]);
+  assert.deepEqual(inline("![](</Users/you/a b.png>)"), [{ text: "a b.png" }]);
+  assert.deepEqual(inline("![图](https://x.example/a.png)"), [{ text: "图", url: "https://x.example/a.png" }]);
+  assert.deepEqual(inline("`![a](/tmp/a.png)`"), [{ text: "![a](/tmp/a.png)", code: true }]);
+  assert.deepEqual(inline("![图](/Users/you/a.png)", true), [{ text: "![图](/Users/you/a.png)" }]);
+});

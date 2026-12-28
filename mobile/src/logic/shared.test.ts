@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { stringsFor } from "../i18n.ts";
 import { message, type Message } from "./chat.ts";
 import { answerOf, joinAnswers, latestQuestion, pickedOptions, splitChoices, type Choice } from "./choice.ts";
+import { pictureLine } from "./replyImages.ts";
 import { dueState, isSnoozed, parseTodo, type Todo } from "./todos.ts";
 
 const samples = (name: string) => JSON.parse(readFileSync(new URL(`../../../web/tests/shared/${name}.json`, import.meta.url), "utf8"));
@@ -19,6 +20,7 @@ const todo: {
   due: { name: string; todo: object; now: string; state: string | null }[];
   snoozed: { name: string; todo: object; now: string; snoozed: boolean }[];
 } = samples("todo-due");
+const pictures: { cases: { name: string; line: string; out: object | null }[] } = samples("reply-images");
 const todoOf = (raw: object): Todo => parseTodo({ id: "t", ...raw }, "work")!;
 
 for (const c of choice.read)
@@ -46,3 +48,5 @@ for (const c of choice.latest)
 for (const c of todo.due) test(`due: ${c.name}`, () => assert.equal(dueState(todoOf(c.todo), Date.parse(c.now)), c.state));
 
 for (const c of todo.snoozed) test(`snoozed: ${c.name}`, () => assert.equal(isSnoozed(todoOf(c.todo), Date.parse(c.now)), c.snoozed));
+
+for (const c of pictures.cases) test(`pictures: ${c.name}`, () => assert.deepEqual(pictureLine(c.line), c.out));

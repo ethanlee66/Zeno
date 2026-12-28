@@ -479,6 +479,9 @@ pub struct SessionMessage {
     /// The predicted next input an assistant message ended with (taken out of `text`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<crate::next_input::NextInput>,
+    /// Local pictures an assistant message refers to, copied into the session's attachments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::chat_attachments::reply_images::ReplyImage>,
 }
 
 /// How a follow-up enters the session: what the timeline shows, who wrote it and what it authorizes.

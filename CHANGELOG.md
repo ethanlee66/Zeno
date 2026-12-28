@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Screenshots show in the reply**: when an agent takes a screenshot or refers to a picture on this computer, Ask Zeno, to-do sessions and child threads now show the picture itself instead of a file link, in the console and in the phone app. Click it to enlarge; several pictures stand side by side. Zeno keeps a copy with the conversation, so the picture stays when the original is overwritten or deleted, and it goes when you delete the conversation. Older replies get their pictures too, as long as the files still exist. Pictures on the network are not loaded.
+
 ### Changed
 
 - **Code changes open in a window of their own**: **Changes** at the top of a to-do or child thread, and **View changes** at the end of the conversation, now open a separate window with the files as a folder tree on the left and the diff on the right, so you can read the code next to the conversation. Filter the files, move through them with `J` / `K`, and open the folder in your editor from there. The window follows the agent while it works, keeps its size and place, and moves on to the next session you open. In a browser it opens as a pop-up.

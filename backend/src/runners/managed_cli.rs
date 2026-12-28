@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     brain::providers,
+    chat_attachments::reply_images,
     events::{self, redact},
     runtime,
     session_store::runner::{self as store, SessionTx},
@@ -273,7 +274,7 @@ fn new_message(role: &str, text: &str, turn: u32, inputs: &[crate::task_session:
     let cleaned = providers::redact_secrets(text.trim());
     let (text, next) = if role == "assistant" { crate::next_input::extract(&cleaned) } else { (cleaned, None) };
     if text.is_empty() && inputs.is_empty() && next.is_none() { return None; }
-    Some(SessionMessage { role: role.into(), text, turn: Some(turn), inputs: inputs.to_vec(), via: via.map(str::to_string), at: Some(iso_now()), next })
+    Some(SessionMessage { role: role.into(), text, turn: Some(turn), inputs: inputs.to_vec(), via: via.map(str::to_string), at: Some(iso_now()), next, images: vec![] })
 }
 
 fn new_session_id(runner_id: &str) -> String {
@@ -1090,7 +1091,9 @@ pub fn run_worker(root: &Path, session_id: &str) -> Result<Value> {
         }
         Err(e) => (outcome.native_session_id, outcome.assistant_text, Some(redact(&e, 320))),
     };
-    let reply = if cancelled { stopped_reply(root, turn, text.as_deref()) } else { text.and_then(|t| new_message("assistant", &t, turn, &[], None)) };
+    let mut reply = if cancelled { stopped_reply(root, turn, text.as_deref()) } else { text.and_then(|t| new_message("assistant", &t, turn, &[], None)) };
+    // A chat keeps the pictures of its replies itself (`chat::turn`).
+    if let Some(m) = reply.as_mut().filter(|_| !meta.is_chat()) { m.images = reply_images::capture(root, session_id, &m.text); }
     // Reply, `turn_end` and the final state in one transaction: nobody sees a completed turn without its last message.
     let done = store::update(root, session_id, None, |s| {
         if s.meta.turn_count.max(1) != turn {

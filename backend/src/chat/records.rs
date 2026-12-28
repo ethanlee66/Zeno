@@ -1,5 +1,5 @@
 //! The records of a chat: messages, spawned items, follow-up turns, and the handle of a native CLI session.
-use crate::{brain, chat_attachments::ChatAttachment, usage::TokenUsage, util};
+use crate::{brain, chat_attachments::{ChatAttachment, reply_images::ReplyImage}, usage::TokenUsage, util};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -105,6 +105,9 @@ pub struct ChatRecord {
     /// Images on a user turn, served from `GET /api/chat/attachments/<session_id>/<id>`; `content` stays the typed text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ChatAttachment>,
+    /// Local pictures `content` refers to, copied into the session's attachments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ReplyImage>,
     /// A user message injected into the following assistant reply while it was still running (`POST /api/chat/steer`).
     /// Stored between the turn's user record and its assistant record; the UI draws it inside that reply.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -3,7 +3,9 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-na
 import { GestureDetector, useNativeGesture } from "react-native-gesture-handler";
 import { t } from "./i18n";
 import { inline, siteOf, type Piece } from "./logic/inline.ts";
+import { sameImages, shownLine, withPictures, type ReplyImages, type Shots } from "./logic/replyImages.ts";
 import { columnWidths, parseRich, type Block, type Table } from "./logic/rich.ts";
+import { ReplyPictures } from "./screens/files/Pictures";
 import { useTheme } from "./theme";
 import { SwipeBack } from "./Panes";
 import { Edge } from "./Screen";
@@ -45,6 +47,8 @@ interface Look {
   selectable?: boolean;
   /** For text that is approved: links stay as written and no part of a table is out of sight. */
   exact?: boolean;
+  /** The pictures the text refers to; without them they are only named. */
+  images?: ReplyImages;
 }
 
 /** Scrolls sideways; the swipe that closes the screen waits for it. */
@@ -111,11 +115,12 @@ function TableView({ table, selectable, exact }: { table: Table } & Look) {
   );
 }
 
+type Shown = Block | Shots;
 interface BlockProps extends Look {
-  block: Block;
+  block: Shown;
   first: boolean;
 }
-function equalBlock(a: Block, b: Block): boolean {
+function equalBlock(a: Shown, b: Shown): boolean {
   if (a === b) return true;
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
@@ -128,6 +133,10 @@ function equalBlock(a: Block, b: Block): boolean {
     case "quoted": {
       const bb = b as Extract<Block, { kind: "quote" | "quoted" }>;
       return a.blocks.length === bb.blocks.length && a.blocks.every((x, i) => equalBlock(x, bb.blocks[i]!));
+    }
+    case "pictures": {
+      const bb = b as Shots;
+      return a.images.length === bb.images.length && a.images.every((x, i) => x.src === bb.images[i]?.src && x.alt === bb.images[i]?.alt);
     }
     case "table": {
       const bb = b as Table;
@@ -145,8 +154,8 @@ function equalBlock(a: Block, b: Block): boolean {
 
 /** While a text grows only its last block changes; the others are not drawn again. */
 const sameBlock = (a: BlockProps, b: BlockProps): boolean =>
-  a.first === b.first && a.quoted === b.quoted && a.exact === b.exact && a.selectable === b.selectable && equalBlock(a.block, b.block);
-const BlockView = memo(function BlockView({ block: b, first, quoted, selectable, exact }: BlockProps): ReactNode {
+  a.first === b.first && a.quoted === b.quoted && a.exact === b.exact && a.selectable === b.selectable && sameImages(a.images, b.images) && equalBlock(a.block, b.block);
+const BlockView = memo(function BlockView({ block: b, first, quoted, selectable, exact, images }: BlockProps): ReactNode {
   const c = useTheme();
   const tone = quoted ? "inkSoft" : "ink";
   const words = (text: string) => <Pieces pieces={inline(text, exact)} />;
@@ -170,17 +179,32 @@ const BlockView = memo(function BlockView({ block: b, first, quoted, selectable,
           {words(b.text)}
         </Txt>
       );
-    case "item":
+    case "pictures":
+      return images && <ReplyPictures images={b.images} stored={images} />;
+    case "item": {
+      const found = images && shownLine(b.text, images);
       return (
         <View style={[local.item, { paddingLeft: b.depth * 16 }]}>
           <Txt tone="inkMuted" style={local.mark} prose>
             {b.mark}
           </Txt>
-          <Txt tone={tone} selectable={selectable} style={styles.shrink} prose>
-            {words(b.text)}
-          </Txt>
+          {found ? (
+            <View style={[styles.shrink, local.withPictures]}>
+              {found.text !== "" && (
+                <Txt tone={tone} selectable={selectable} prose>
+                  {words(found.text)}
+                </Txt>
+              )}
+              <ReplyPictures images={found.images} stored={images} />
+            </View>
+          ) : (
+            <Txt tone={tone} selectable={selectable} style={styles.shrink} prose>
+              {words(b.text)}
+            </Txt>
+          )}
         </View>
       );
+    }
     case "code":
       return (
         <View style={[local.block, { backgroundColor: c.card }]}>
@@ -201,7 +225,7 @@ const BlockView = memo(function BlockView({ block: b, first, quoted, selectable,
     case "quote":
       return (
         <View style={[local.quoted, { borderLeftColor: c.strong }]}>
-          <Blocks blocks={b.blocks} quoted selectable={selectable} exact={exact} />
+          <Blocks blocks={b.blocks} quoted selectable={selectable} exact={exact} images={images} />
         </View>
       );
     case "quoted":
@@ -210,17 +234,22 @@ const BlockView = memo(function BlockView({ block: b, first, quoted, selectable,
           <Txt size="small" tone="inkMuted">
             {t.task.quoted}
           </Txt>
-          <Blocks blocks={b.blocks} quoted selectable={selectable} exact={exact} />
+          <Blocks blocks={b.blocks} quoted selectable={selectable} exact={exact} images={images} />
         </View>
       );
   }
 }, sameBlock);
 
-function Blocks({ blocks, ...look }: { blocks: Block[] } & Look) {
+/** Only these are drawn again when more is known about the pictures. */
+const HOLDS_PICTURES = new Set<Shown["kind"]>(["pictures", "item", "quote", "quoted"]);
+
+function Blocks({ blocks, images, ...look }: { blocks: Block[] } & Look) {
+  const stored = look.exact ? undefined : images;
+  const shown = useMemo(() => (stored ? withPictures(blocks, stored) : blocks), [blocks, stored]);
   return (
     <View style={local.blocks}>
-      {blocks.map((b, i) => (
-        <BlockView key={i} block={b} first={i === 0} {...look} />
+      {shown.map((b, i) => (
+        <BlockView key={i} block={b} first={i === 0} images={HOLDS_PICTURES.has(b.kind) ? stored : undefined} {...look} />
       ))}
     </View>
   );
@@ -259,6 +288,7 @@ const local = StyleSheet.create({
   blocks: { gap: 8 },
   gap: { marginTop: 8 },
   item: { flexDirection: "row", gap: 8 },
+  withPictures: { flexBasis: 0, gap: 8 },
   mark: { minWidth: 14, fontVariant: ["tabular-nums"] },
   italic: { fontStyle: "italic" },
   strike: { textDecorationLine: "line-through" },

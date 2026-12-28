@@ -11,7 +11,7 @@ use super::{
     system_context::build_system_context, valid_session_id,
 };
 use crate::{
-    brain::{self, fast, providers}, chat_attachments::{self, ChatAttachment, StoredAttachment},
+    brain::{self, fast, providers}, chat_attachments::{self, ChatAttachment, StoredAttachment, reply_images},
     events::{self, redact}, i18n::Locale, prompts, task_models, task_session::SESSION_DIR, todos::Todos,
     usage::TokenUsage, util::{self, Lock, Result, first_str, iso_now, s},
 };
@@ -514,10 +514,11 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
     }).collect();
     let steers_done: Vec<Value> = st.steers.iter().zip(&steer_recs).map(|(d, r)| json!({"steer_id": d.id, "text": r.content, "steer_at": r.steer_at})).collect();
     let thoughts_done = st.trace.thoughts.clone();
+    let images = reply_images::capture(root, &ctx.session_id, &reply_text);
     let assistant_rec = ChatRecord {
         role: "assistant".into(), content: reply_text.clone(), at: ts.clone(),
         engine: Some(st.engine_used.clone()), model: Some(st.model_used.clone()), tool_calls: st.tools_used, thoughts: st.trace.thoughts,
-        drafts: st.drafts_created.clone(),
+        drafts: st.drafts_created.clone(), images: images.clone(),
         duration_seconds: Some(duration_seconds), cancelled: st.cancelled, error: st.error.clone(), error_code: st.error_code.clone(), usage: turn_usage.clone(),
         channel: Some(ctx.origin_channel), event_domain, run_id: spawn_run, spawns: st.spawns.clone(), ..Default::default()
     };
@@ -559,6 +560,7 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
         let code = st.error_code.as_deref().unwrap_or("turn_interrupted");
         let mut frame = json!({"ok": false, "code": code, "error": err, "session_id": ctx.session_id, "persisted": persisted});
         add_bound(&mut frame);
+        if !images.is_empty() { frame["images"] = json!(images); }
         if !st.spawns.is_empty() { (frame["run_id"], frame["spawns"]) = (json!(st.run_id), json!(st.spawns)); }
         emit("error", frame);
         return Ok(compaction_due);
@@ -570,6 +572,7 @@ pub(super) fn finalize_turn(root: &Path, mut ctx: TurnCtx, mut st: TurnState, em
     });
     add_bound(&mut done);
     if !ctx.attachments.is_empty() { done["user_attachments"] = json!(ctx.attachments.iter().map(|a| &a.meta).collect::<Vec<_>>()); }
+    if !images.is_empty() { done["images"] = json!(images); }
     if !steers_done.is_empty() { done["steers"] = json!(steers_done); }
     if !st.undelivered_steers.is_empty() { done["undelivered_steers"] = json!(st.undelivered_steers); }
     if st.cancelled { done["cancelled"] = json!(true); }

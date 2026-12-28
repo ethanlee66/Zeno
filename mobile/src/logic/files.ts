@@ -50,7 +50,7 @@ export const parseAttachments = (raw: unknown): Attachment[] =>
     .filter((a) => a !== null);
 
 /** What `fetchFile` takes, or null when the file can't be fetched. */
-export const attachmentPath = (session: string, { id }: Attachment): string | null =>
+export const attachmentPath = (session: string, { id }: { id: string | null }): string | null =>
   session && id ? `/api/chat/attachments/${encodeURIComponent(session)}/${encodeURIComponent(id)}` : null;
 
 /** A file chosen on the phone. */

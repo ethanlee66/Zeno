@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, BackHandler, Image, StyleSheet, View, useWindowDimensions } from "react-native";
+import {
+  ActivityIndicator,
+  BackHandler,
+  Image,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+  type ImageStyle,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import {
   GestureDetector,
   usePanGesture,
@@ -14,10 +24,12 @@ import link from "../../../modules/zeno-link/src/ZenoLink";
 import { t } from "../../i18n";
 import { Icon, Spinner } from "../../Icons";
 import { attachmentPath, type Attachment } from "../../logic/files.ts";
+import { fileName } from "../../logic/inline.ts";
+import { imageName, type LineImage, type ReplyImages } from "../../logic/replyImages.ts";
 import { SETTLE } from "../../motion";
 import { Lift } from "../../Sheet";
 import { useTheme } from "../../theme";
-import { Press, Txt } from "../../ui";
+import { Press, Txt, styles } from "../../ui";
 import { useFile } from "./useFile";
 
 const PAPER = "#ffffff";
@@ -168,17 +180,40 @@ function Viewer({ uri, name, onClose }: { uri: string; name: string; onClose: ()
   );
 }
 
-function Picture({ image, path, edge }: { image: Attachment; path: string | null; edge: number }) {
+/** `size`: of its box, in every state. `label`: what it shows, if it is known by more than its name. */
+function Picture({
+  name,
+  label = t.files.image(name),
+  path,
+  size,
+  failure,
+  onRatio,
+}: {
+  name: string;
+  label?: string;
+  path: string | null;
+  size: StyleProp<ViewStyle>;
+  /** Said when it can't be read. */
+  failure?: string;
+  /** Width by height, once the picture is there. */
+  onRatio?: (ratio: number) => void;
+}) {
   const c = useTheme();
   const file = useFile(path);
   const [open, setOpen] = useState(false);
   // The line keeps a white screenshot apart from the page.
-  const box = [local.thumb, local.edged, { width: edge, height: edge, backgroundColor: c.pill, borderColor: c.line }];
+  const box = [local.thumb, local.edged, size, { backgroundColor: c.pill, borderColor: c.line }];
   if (file.failed) {
     return (
-      <Press onPress={file.retry} label={`${t.files.image(image.name)}, ${t.files.loadFailed}, ${t.common.retry}`}>
+      <Press onPress={file.retry} label={`${label}, ${failure ?? t.files.loadFailed}, ${t.common.retry}`}>
         <View style={box}>
-          <Icon name="warn" size={20} color={c.inkMuted} />
+          {failure ? (
+            <Txt size="small" tone="inkMuted" style={local.center}>
+              {failure}
+            </Txt>
+          ) : (
+            <Icon name="warn" size={20} color={c.inkMuted} />
+          )}
           <Txt size="small" tone="brandInk" medium>
             {t.common.retry}
           </Txt>
@@ -188,17 +223,25 @@ function Picture({ image, path, edge }: { image: Attachment; path: string | null
   }
   if (!file.uri) {
     return (
-      <View style={box} accessibilityLabel={t.files.image(image.name)}>
+      <View style={box} accessibilityLabel={label}>
         <Spinner size={16} />
       </View>
     );
   }
   return (
     <>
-      <Press onPress={() => setOpen(true)} label={t.files.image(image.name)}>
-        <Image source={{ uri: file.uri }} resizeMethod="resize" onError={file.lost} style={box} />
+      <Press onPress={() => setOpen(true)} label={label}>
+        <Image
+          source={{ uri: file.uri }}
+          resizeMethod="resize"
+          onError={file.lost}
+          onLoad={({ nativeEvent: { source } }) => {
+            if (source.width > 0 && source.height > 0) onRatio?.(source.width / source.height);
+          }}
+          style={box as StyleProp<ImageStyle>}
+        />
       </Press>
-      {open && <Viewer uri={file.uri} name={image.name} onClose={() => setOpen(false)} />}
+      {open && <Viewer uri={file.uri} name={name} onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -209,7 +252,78 @@ export function Pictures({ images, session }: { images: Attachment[]; session: s
   return (
     <View style={local.wrap}>
       {images.map((image) => (
-        <Picture key={image.id} image={image} path={attachmentPath(session, image)} edge={edge} />
+        <Picture key={image.id} name={image.name} path={attachmentPath(session, image)} size={{ width: edge, height: edge }} />
+      ))}
+    </View>
+  );
+}
+
+/** Of several pictures, and of one whose own shape is not known yet. */
+const RATIO = 1.6;
+const HIGHEST = 420;
+/** A very long page is cropped rather than shown as a thin strip. */
+const NARROWEST = 0.3;
+/** Shapes seen so far, by path: opened again, a reply has its height from the start. */
+const ratios = new Map<string, number>();
+
+function ReplyPicture({ image, stored, alone }: { image: LineImage; stored: ReplyImages; alone: boolean }) {
+  const c = useTheme();
+  const entry = stored.list.find((i) => i.src === image.src);
+  const path = attachmentPath(stored.session, { id: entry?.id ?? null });
+  const known = path ? ratios.get(path) : undefined;
+  const [measured, setMeasured] = useState(known);
+  const ratio = alone ? Math.max(NARROWEST, known ?? measured ?? RATIO) : RATIO;
+  const size = [local.whole, { aspectRatio: ratio }];
+  const look = { backgroundColor: c.pill, borderColor: c.line };
+  const label = t.files.image(imageName(image));
+  let box: ReactNode;
+  if (path) {
+    // The phone reports the size it was drawn from, which differs a little each time: the first one counts.
+    const onRatio = (next: number) => {
+      const first = ratios.get(path) ?? next;
+      ratios.set(path, first);
+      setMeasured(first);
+    };
+    box = <Picture name={fileName(image.src)} label={label} path={path} size={size} failure={t.files.gone} onRatio={onRatio} />;
+  } else if (entry) {
+    box = (
+      <View style={[local.thumb, local.edged, alone ? local.gone : size, look]} accessible accessibilityLabel={`${label}, ${t.files.gone}`}>
+        <Txt size="small" tone="inkMuted" style={local.center}>
+          {t.files.gone}
+        </Txt>
+      </View>
+    );
+  } else {
+    box = <View style={[local.thumb, local.edged, size, look]} accessible accessibilityLabel={label} />;
+  }
+  const caption = image.alt.replace(/\*\*|`/g, "").trim();
+  return (
+    <View style={[local.figure, !alone && styles.fill]}>
+      {/* The limit is on a view around the box: a height limit on the box itself would break its ratio. */}
+      <View style={[local.whole, alone && { maxWidth: HIGHEST * ratio }]}>{box}</View>
+      {caption !== "" && (
+        <Txt size="small" tone="inkMuted">
+          {caption}
+        </Txt>
+      )}
+    </View>
+  );
+}
+
+/** Pictures in the text of a reply: one as wide as the text, several in rows of two. */
+export function ReplyPictures({ images, stored }: { images: LineImage[]; stored: ReplyImages }): ReactNode {
+  const [first] = images;
+  if (first && images.length === 1) return <ReplyPicture key={first.src} image={first} stored={stored} alone />;
+  const rows = images.flatMap((_, i) => (i % 2 ? [] : [images.slice(i, i + 2)]));
+  return (
+    <View style={local.rows}>
+      {rows.map((row, i) => (
+        <View key={i} style={local.row}>
+          {row.map((image, n) => (
+            <ReplyPicture key={`${n} ${image.src}`} image={image} stored={stored} alone={false} />
+          ))}
+          {row.length === 1 && <View style={styles.fill} />}
+        </View>
       ))}
     </View>
   );
@@ -251,6 +365,12 @@ const local = StyleSheet.create({
     gap: 4,
   },
   edged: { borderWidth: 1 },
+  whole: { width: "100%" },
+  gone: { width: "100%", minHeight: 72 },
+  figure: { gap: 4 },
+  rows: { gap: 8 },
+  row: { flexDirection: "row", gap: 8 },
+  center: { textAlign: "center", paddingHorizontal: 8 },
   small: { width: 60, height: 60 },
   dim: { backgroundColor: "rgba(0, 0, 0, 0.45)" },
   stage: { backgroundColor: "#000000" },

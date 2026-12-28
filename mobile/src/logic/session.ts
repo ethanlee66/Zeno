@@ -3,6 +3,7 @@
 import { message, type Message, type MessageState, type Step } from "./chat.ts";
 import type { Attachment } from "./files.ts";
 import { list, obj, parseCard, str, type Card, type Json } from "./model.ts";
+import { parseImages, sameList, type StoredImage } from "./replyImages.ts";
 import { common, sessionView, type Reply, type SessionPhase, type Verdict } from "./results.ts";
 import { canonicalTool, extractPlan, hasArgs, stepDetail, summarizeThought, type TracePlan } from "./trace.ts";
 
@@ -41,6 +42,7 @@ interface Said {
   /** Written by Zeno in the chat and passed on for the owner. */
   relayed: boolean;
   files: Attachment[];
+  images: StoredImage[];
   next: NextInput | null;
   at: number;
 }
@@ -118,6 +120,7 @@ function parseSaid(raw: unknown): Said[] {
       byZeno: m.via === "zeno" || (m.via !== VIA_CHAT && FROM_ZENO.test(text)),
       relayed: m.via === VIA_CHAT,
       files: parseFiles(m.inputs),
+      images: parseImages(m.images),
       next: role === "assistant" ? parseNextInput(m.next) : null,
       at: time(m.at),
     };
@@ -350,6 +353,7 @@ function replyOf(n: number, turn: Turn, reading: Reading, isLast: boolean): Mess
   return message("assistant", text, {
     key: `t${n}:a`,
     at: said[0]?.at ?? turn.at,
+    images: said.flatMap((s) => s.images),
     steps,
     state,
     error: state === "failed" ? (isLast && reading.error) || turn.error : "",
@@ -442,7 +446,7 @@ function sameLine(a: Line, b: Line): boolean {
     x.drafts.length !== y.drafts.length || x.helpers.length !== y.helpers.length ||
     x.asks.length !== y.asks.length || x.added.length !== y.added.length
   ) return false;
-  if (!sameSteps(x.steps, y.steps) || !sameFiles(x.files, y.files)) return false;
+  if (!sameSteps(x.steps, y.steps) || !sameFiles(x.files, y.files) || !sameList(x.images, y.images)) return false;
   if (x.cards.length || x.drafts.length || x.helpers.length || x.asks.length || x.added.length) {
     return JSON.stringify(x) === JSON.stringify(y);
   }

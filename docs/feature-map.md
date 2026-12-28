@@ -88,6 +88,7 @@
 - **富交互卡片（`AskMessageRow`）**：
   - `ChoiceCard`：选择题答过后在原回复里留一行结果。
   - `HtmlViews`（`web/src/components/html-view/`）：agent 用 `zeno_show_html` 展示的 HTML 页面，直接显示在回复里，自动适应高度，可放大、看源码；点带 `data-reply` 的选项只填入输入框，不发送。页面在沙箱 iframe 中运行，不能联网，也读不到控制台。待办会话共用。
+  - 回复里的本机图片（`ReplyPictures.tsx`、`utils/replyImages.ts`）：`![说明](路径)`，以及单独成行或跟在「标签：」后面的图片链接，直接显示为图片，点开可放大、翻看同组图片；句子中间、表格和标题里的仍是文件标签，网络图片从不加载。回复存下时，后端把图片复制进该会话的附件（`backend/src/chat_attachments/reply_images.rs`），记录里只有 `images: [{src, id}]`，没有按路径读文件的接口；原图已不在的显示「图片已失效」。旧回复在服务启动时补一次。待办会话与手机端共用同一套规则（`web/tests/shared/reply-images.json`）。
   - `DraftCard`：受控外发草稿审阅卡（批准/编辑/丢弃），同样显示语气来源。
   - `PermissionCard`：工具调用权限审批卡。
   - `SourceSetupCard`：对话式信源配置引导卡。

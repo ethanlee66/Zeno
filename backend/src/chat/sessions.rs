@@ -5,7 +5,7 @@ use super::{
     records::NativeHandle, runs::{active_run, active_run_logs, with_coord}, session_running, text::one_line, valid_session_id,
 };
 use crate::{
-    brain::providers, chat_attachments, chat_permissions, chat_queue, chat_runlog::RunLog, events::{self, redact},
+    brain::providers, chat_attachments::{self, reply_images}, chat_permissions, chat_queue, chat_runlog::RunLog, events::{self, redact},
     http::Http, i18n::Locale, session_store::{self, chat as store_chat}, todos::Todos,
     util::{self, Lock, Result, iso_now, s},
 };
@@ -90,7 +90,7 @@ pub fn get_main_session(root: &Path) -> Result<Http> {
 
 pub fn append_main_event(root: &Path, input: MainEventInput) -> Result<bool> {
     let (loc, now_iso) = (crate::runtime::locale(root), iso_now());
-    let Some(rec) = main_event_record(root, input, &now_iso) else { return Ok(false) };
+    let Some(rec) = main_event_record(root, MAIN_SESSION_ID, input, &now_iso) else { return Ok(false) };
     let added = session_store::write(root, |c| {
         let mut sess = store_chat::load_on(c, MAIN_SESSION_ID)?.unwrap_or_else(|| new_main_session(&now_iso));
         if repeats_event(&sess, &rec) { return Ok(false); }
@@ -111,7 +111,7 @@ pub fn append_session_event(root: &Path, session_id: &str, input: MainEventInput
     let Some(_turn_lock) = Lock::wait(&root.join("state/locks").join(format!("chat-{session_id}.lock")), 1.0)? else { return Ok(false) };
     if active_run(session_id).is_some() { return Ok(false); }
     let now_iso = iso_now();
-    let Some(rec) = main_event_record(root, input, &now_iso) else { return Ok(true) };
+    let Some(rec) = main_event_record(root, session_id, input, &now_iso) else { return Ok(true) };
     let repeated = session_store::write(root, |c| {
         let Some(mut sess) = store_chat::load_on(c, session_id)? else { return Ok(false) };
         if repeats_event(&sess, &rec) { return Ok(true); }
@@ -144,7 +144,7 @@ pub(crate) fn result_route<'a>(session: Option<&'a str>, todo: Option<&str>) -> 
     }
 }
 
-fn main_event_record(root: &Path, input: MainEventInput, now_iso: &str) -> Option<ChatRecord> {
+fn main_event_record(root: &Path, session_id: &str, input: MainEventInput, now_iso: &str) -> Option<ChatRecord> {
     let (title, body) = (input.title.trim(), input.body.trim());
     if title.is_empty() && body.is_empty() {
         events::log(root, "main session event skipped (empty title and body)");
@@ -157,8 +157,9 @@ fn main_event_record(root: &Path, input: MainEventInput, now_iso: &str) -> Optio
         (false, true) => title.into(),
         _ => body.into(),
     };
+    let content = providers::redact_secrets(&content);
     Some(ChatRecord {
-        role: "system_event".into(), content: providers::redact_secrets(&content), at: now_iso.into(),
+        role: "system_event".into(), images: reply_images::capture(root, session_id, &content), content, at: now_iso.into(),
         proposal_ids: input.proposal_ids, channel: Some("system".into()),
         event_kind: (!kind.is_empty()).then_some(kind),
         event_domain: input.domain.filter(|d| !d.trim().is_empty()),
@@ -183,10 +184,11 @@ fn write_main_events(c: &rusqlite::Connection, loc: Locale, sess: &mut ChatSessi
     store_chat::save_on(c, sess, recs)
 }
 
-/// Sessions are kept until the owner deletes them; this only sweeps attachments no session or queue still owns
+/// Sessions are kept until the owner deletes them; this only sweeps attachments no session (chat or task) or queue still owns
 /// (nothing while the store cannot tell which sessions exist).
 pub(super) fn sweep_session_attachments(root: &Path) {
-    let Ok(stored) = session_store::read(root, session_store::chat_ids) else { return };
+    let ids = |c: &rusqlite::Connection| Ok([session_store::chat_ids(c)?, session_store::runner_ids(c)?].concat());
+    let Ok(stored) = session_store::read(root, ids) else { return };
     let stored: HashSet<String> = stored.into_iter().collect();
     chat_attachments::sweep_orphans(root, |sid| stored.contains(sid) || chat_queue::has_items(root, sid), ORPHAN_ATTACHMENT_MIN_AGE);
     sweep_main_attachments(root);
@@ -196,7 +198,8 @@ pub(super) fn sweep_session_attachments(root: &Path) {
 /// past 30 days.
 pub(super) fn sweep_main_attachments(root: &Path) {
     let Ok(Some(main)) = read_session(root, MAIN_SESSION_ID) else { return };
-    let mut referenced: HashSet<String> = main.messages.iter().flat_map(|m| m.attachments.iter().map(|a| a.id.clone())).collect();
+    let mut referenced: HashSet<String> = main.messages.iter()
+        .flat_map(|m| m.attachments.iter().map(|a| &a.id).chain(m.images.iter().filter_map(|i| i.id.as_ref())).cloned()).collect();
     // Queued (not yet sent) messages keep their attachments.
     referenced.extend(chat_queue::queued_attachment_ids(root, MAIN_SESSION_ID));
     chat_attachments::sweep_unreferenced(root, MAIN_SESSION_ID, &referenced, MAIN_ATTACHMENT_RETENTION);

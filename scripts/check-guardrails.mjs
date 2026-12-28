@@ -25,7 +25,7 @@ const BACKEND_FILE_LINE_RATCHET = {
 
 // Bottom layer of backend/src: top-level modules every other one may use. They may only use each other.
 const BACKEND_FOUNDATION = new Set([
-  "config", "feishu_ids", "files", "http", "i18n", "legacy", "perf_cache", "platform", "runtime", "sources", "store",
+  "config", "feishu_ids", "files", "http", "i18n", "legacy", "local_path", "perf_cache", "platform", "runtime", "sources", "store",
   "timestamps", "tz", "untrusted", "util", "wechat_policy",
 ]);
 

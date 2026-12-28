@@ -21,6 +21,7 @@ use std::{
 pub mod chat;
 pub(crate) mod dispatch;
 pub mod export;
+pub(crate) mod images;
 pub mod import;
 pub mod raw;
 pub mod runner;

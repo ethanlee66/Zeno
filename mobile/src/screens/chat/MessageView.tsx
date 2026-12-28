@@ -349,7 +349,7 @@ function Asked({ choices, answer, asking }: { choices: Choice[]; answer: string 
   ));
 }
 
-function Report({ message, onOpen }: { message: Message; onOpen: (r: Route) => void }) {
+function Report({ message, session = "", onOpen }: Pick<MessageProps, "message" | "session" | "onOpen">) {
   const [open, setOpen] = useState(false);
   return (
     <View style={styles.stack}>
@@ -372,7 +372,7 @@ function Report({ message, onOpen }: { message: Message; onOpen: (r: Route) => v
               })}
             </View>
           )}
-          <Rich text={message.text} />
+          <Rich text={message.text} images={{ session, list: message.images, pending: false }} />
         </View>
       )}
     </View>
@@ -480,6 +480,10 @@ function Reply({
   const shown = useReveal(m.text, running);
   const { body, choices } = useMemo(() => splitChoices(shown.text, !shown.done), [shown.text, shown.done]);
   const parts = useMemo(() => partsOf(body, m.added), [body, m.added]);
+  const inText = useMemo(
+    () => ({ session, list: m.images, pending: !shown.done }),
+    [session, m.images, shown.done],
+  );
   const busy = m.steps.some((s) => s.state === "running");
   const waits = m.asks.some((a) => a.open);
   const askCard = (a: Ask) => (
@@ -508,7 +512,11 @@ function Reply({
     <View style={local.reply}>
       <Steps steps={m.steps} running={running} failed={m.state === "failed"} />
       {parts.map((p, i) =>
-        p.kind === "added" ? <Bubble key={i} text={p.text} hint={t.chat.added} /> : <Rich key={i} text={p.text} selectable />,
+        p.kind === "added" ? (
+          <Bubble key={i} text={p.text} hint={t.chat.added} />
+        ) : (
+          <Rich key={i} text={p.text} images={inText} selectable />
+        ),
       )}
       {images.length > 0 && <Pictures images={images} session={session} />}
       <Documents files={m.files} session={session} />
@@ -569,7 +577,7 @@ export const MessageView = memo(function MessageView(props: MessageProps): React
         </Animated.View>
       );
     case "report":
-      return <Report message={message} onOpen={props.onOpen} />;
+      return <Report message={message} session={props.session} onOpen={props.onOpen} />;
     case "event":
       return <Event message={message} onOpen={props.onOpen} />;
     case "assistant":

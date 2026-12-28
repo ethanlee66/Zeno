@@ -748,6 +748,27 @@ fn fast_brain_turn_sends_images_natively_without_paths() {
 }
 
 #[test]
+fn a_reply_carries_the_pictures_it_refers_to() {
+    use crate::brain::fast::test_support::{canned_server, sse};
+    let root = two_domain_root();
+    let r = root.path();
+    let shot = r.join("shot.png").to_string_lossy().into_owned();
+    fs::write(&shot, TEST_PNG).unwrap();
+    let text = format!("截好了：\n\n![待办页]({shot})");
+    let (base, server) = canned_server(vec![(200, sse(&[json!({"model": "mock-1", "choices": [{"delta": {"content": text}}]})]))]);
+    write_brain(r, json!({"mode": "disabled", "fast_brain": {"enabled": true, "provider": "openai_compatible", "base_url": format!("{base}/v1"), "model": "mock-1"}}));
+    let (code, res) = ask_sync(r, &json!({"domain": "personal", "message": "截个图"})).unwrap();
+    server.join().unwrap();
+    let id = s(&res["images"][0]["id"]);
+    assert_eq!((code, &res["images"]), (200, &json!([{"src": shot, "id": id}])));
+    let sid = s(&res["session_id"]);
+    let stored = read_session(r, &sid).unwrap().unwrap().messages.pop().unwrap();
+    assert_eq!(json!(stored.images), res["images"]);
+    fs::remove_file(&shot).unwrap();
+    assert_eq!(chat_attachments::serve(r, &format!("{sid}/{id}")).unwrap().bytes, TEST_PNG);
+}
+
+#[test]
 fn cli_turn_with_uploaded_documents_stages_them_and_redelivers_window_documents() {
     let root = two_domain_root();
     let r = root.path();

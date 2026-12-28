@@ -6,11 +6,12 @@ import {
 } from "lucide-react";
 import { useDomains } from "../domains";
 import { useT } from "../i18n";
-import type { ActionProposal } from "../types";
+import type { ActionProposal, ReplyImage } from "../types";
 import { useCopyFeedback } from "../utils/common";
 import { stripMarkdownToPlain } from "../utils/richText";
 import { formatModelDisplay, getEffortDisplay, ProviderIcon } from "./ask/engineDisplay";
 import { MarkdownBody } from "./MarkdownBody";
+import { useReplyImages } from "./ReplyPictures";
 import {
   buildTurnGroups, deriveElapsedSeconds, formatArgValue, formatElapsedClock,
   formatStepDuration, type StepIconKind, type TimelineToolStep,
@@ -56,11 +57,16 @@ const RunningStepTimer = memo(function RunningStepTimer({ startedTs }: { started
 });
 
 /** Code/detail preview card with a faded bottom edge and "Show full content" toggle. */
-const DetailPreviewBox = memo(function DetailPreviewBox({ title, content, monospace = true }: { title: string; content: string; monospace?: boolean }) {
+const DetailPreviewBox = memo(function DetailPreviewBox({ title, content, monospace = true, session, images, running }: {
+  title: string; content: string; monospace?: boolean;
+  /** The runner session of a reply, its pictures, and whether it is still being written. */
+  session?: string; images?: ReplyImage[]; running?: boolean;
+}) {
   const td = useT().verify.card.detail;
   const copy = useCopyFeedback(1400);
   const [expanded, setExpanded] = useState(false);
   const lines = content.split("\n");
+  const pictures = useReplyImages(session, images, running);
   const isLong = lines.length > 9 || content.length > 480;
 
   return (
@@ -81,7 +87,7 @@ const DetailPreviewBox = memo(function DetailPreviewBox({ title, content, monosp
           {monospace ? (
             <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-stone-700">{content}</pre>
           ) : (
-            <MarkdownBody markdown={content} compact className="text-xs leading-relaxed text-stone-700" />
+            <MarkdownBody markdown={content} compact images={pictures} className="text-xs leading-relaxed text-stone-700" />
           )}
           {!expanded && isLong && (
             <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-white via-white/85 to-transparent" />
@@ -314,6 +320,14 @@ export function SessionDetailDrawer({
   }, [open, stream.events.length, stream.snapshot?.messages?.length]);
 
   const messages = stream.snapshot?.messages ?? [];
+  const sessionId = stream.sessionId || undefined;
+  const imagesByTurn = useMemo(() => {
+    const byTurn = new Map<number, ReplyImage[]>();
+    for (const m of stream.snapshot?.messages ?? []) {
+      if (m.role === "assistant" && m.turn && m.images?.length) byTurn.set(m.turn, [...(byTurn.get(m.turn) ?? []), ...m.images]);
+    }
+    return byTurn;
+  }, [stream.snapshot?.messages]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -462,7 +476,7 @@ export function SessionDetailDrawer({
                       }
                       return (
                         <div key={item.id} className="py-1.5">
-                          <DetailPreviewBox title={td.assistantLabel} content={item.text} monospace={false} />
+                          <DetailPreviewBox title={td.assistantLabel} content={item.text} monospace={false} session={sessionId} images={imagesByTurn.get(group.turn)} running={isActive && group === groups.at(-1)} />
                         </div>
                       );
                     })}
@@ -475,7 +489,7 @@ export function SessionDetailDrawer({
                 <section className="space-y-2.5">
                   <div className="px-1 text-xs font-medium text-stone-500">{td.messagesSection}</div>
                   {messages.filter((m) => m.role.toLowerCase() !== "user").map((m, idx) => (
-                    <DetailPreviewBox key={idx} title={td.assistantLabel} content={stripNextInput(m.text)} monospace={false} />
+                    <DetailPreviewBox key={idx} title={td.assistantLabel} content={stripNextInput(m.text)} monospace={false} session={sessionId} images={m.images} />
                   ))}
                 </section>
               )}
@@ -501,6 +515,8 @@ export function SessionDetailDrawer({
                       title={m.role.toLowerCase() === "user" ? td.userLabel : td.assistantLabel}
                       content={m.role.toLowerCase() === "user" ? m.text : stripNextInput(m.text)}
                       monospace={false}
+                      session={sessionId}
+                      images={m.images}
                     />
                   ))}
                 </div>

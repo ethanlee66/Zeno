@@ -5,13 +5,14 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import {
   Check, ChevronDown, Copy, CornerDownRight, Download,
-  ImageOff, ListEnd, LoaderCircle, MessageSquarePlus, Paperclip, Square, X,
+  ListEnd, LoaderCircle, MessageSquarePlus, Paperclip, Square, X,
 } from "lucide-react";
 import { useT } from "../../i18n";
 import type { ChatQueue, ChatQueuePauseReason } from "../../types";
 import { cn } from "../../utils/cn";
 import { FAST_EASE, SPRING_POP } from "../../utils/motion";
 import { FileTile, removeBtnClass } from "../AttachmentTile";
+import { ExpiredImage } from "../ExpiredImage";
 import { Badge, Button, Checkbox, Popover, PopoverContent, PopoverTrigger, Tooltip } from "../ui";
 import {
   CHAT_ATTACH_ACCEPT, formatBytes,
@@ -48,16 +49,6 @@ export function ShareBar({ count, allSelected, canSelectAll, exporting, onToggle
           {exporting !== "copy" && <Copy className="h-3.5 w-3.5" />}{t.copyImage}
         </Button>
       </div>
-    </div>
-  );
-}
-
-/** Placeholder for a stored image that is gone (main-session images are swept after 30 days unless still in the window). */
-export function ExpiredImage({ className }: { className?: string }) {
-  const text = useT().ask.image.expired;
-  return (
-    <div role="img" aria-label={text} className={cn("flex flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line bg-inset px-1 text-center text-xs leading-tight text-ink-3", className)}>
-      <ImageOff className="h-3.5 w-3.5" />{text}
     </div>
   );
 }

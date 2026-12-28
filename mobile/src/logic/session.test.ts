@@ -290,3 +290,14 @@ test("the newer card wins, the list knows whether it runs", () => {
   assert.equal(newerCard(read, listed), read);
   assert.equal(newerCard(listed, null), listed);
 });
+
+test("a reply of a task keeps its pictures, and is drawn again when they arrive", () => {
+  const events = claudeTurn(1, "toolu_p");
+  const images = [{ src: "/Users/me/a.png", id: "1.png" }];
+  const before = lines(read("completed", events, [zeno(1, "x")]));
+  const after = lines(read("completed", events, [{ ...zeno(1, "x"), images }]));
+  assert.deepEqual(before.at(-1)?.message.images, []);
+  assert.deepEqual(after.at(-1)?.message.images, images);
+  assert.equal(keepSame(before, after).at(-1), after.at(-1));
+  assert.equal(keepSame(after, lines(read("completed", events, [{ ...zeno(1, "x"), images }]))), after);
+});

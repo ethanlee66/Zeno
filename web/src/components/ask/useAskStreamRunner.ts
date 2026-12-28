@@ -198,6 +198,7 @@ export function useAskStreamRunner({
           status: "done",
           content: typeof ev.data.full_text === "string" ? ev.data.full_text : cur.content,
           engine: ev.data.engine, model: ev.data.model, durationSeconds: ev.data.duration_seconds, usage: ev.data.usage,
+          images: ev.data.images?.length ? ev.data.images : cur.images,
           thoughts: ev.data.thoughts?.length ? ev.data.thoughts : cur.thoughts,
           drafts: ev.data.drafts?.length ? upsertById(cur.drafts, ev.data.drafts) : cur.drafts,
           steers: foreign.length ? [...(cur.steers ?? []).filter((s) => !foreign.some((f) => f.key === s.key)), ...foreign] : cur.steers,
@@ -213,7 +214,7 @@ export function useAskStreamRunner({
         if (busy) run.busy = true;
         const errorText = busy ? askCtlText().sessionBusy : ev.data.error?.trim() || askCtlText().emptyReply;
         patchAsst((cur) => finalizeTurn(cur, {
-          status: "error", errorText, errorCode: ev.data.code, busySessionId: busy ? run.session : undefined, runId: ev.data.run_id ?? cur.runId, spawns: mergeSpawns(cur.spawns, ev.data.spawns),
+          status: "error", errorText, errorCode: ev.data.code, busySessionId: busy ? run.session : undefined, images: ev.data.images?.length ? ev.data.images : cur.images, runId: ev.data.run_id ?? cur.runId, spawns: mergeSpawns(cur.spawns, ev.data.spawns),
         }, "interrupted"));
         giveBack();
         onToast(errorText, { tone: "error" });

@@ -14,6 +14,7 @@ import { formatStamp, useCopyFeedback } from "../../utils/common";
 import { EASE_OUT } from "../../utils/motion";
 import type { ToastFn } from "../../utils/useTodoActions";
 import { MarkdownBody } from "../MarkdownBody";
+import { useReplyImages, type ReplyImages } from "../ReplyPictures";
 import { Badge, Checkbox, CopyIcon, Tooltip } from "../ui";
 import { ZenoLogo } from "../ZenoLogo";
 import { HtmlViews } from "../html-view/HtmlViews";
@@ -197,7 +198,7 @@ function SteerMarker({ steer }: { steer: AskSteer }) {
   );
 }
 
-function ReplyBody({ body, steers, running, onMsgId }: { body: string; steers?: AskSteer[]; running: boolean; onMsgId?: (id: string) => void }) {
+function ReplyBody({ body, steers, images, running, onMsgId }: { body: string; steers?: AskSteer[]; images?: ReplyImages; running: boolean; onMsgId?: (id: string) => void }) {
   const parts = useMemo(() => {
     const delivered = (steers ?? []).filter((s) => s.status === "delivered").map((s) => ({ s, cut: steerCut(body, s.at ?? 0) })).sort((a, b) => a.cut - b.cut);
     const out: Array<{ text: string; marks: AskSteer[] }> = [];
@@ -215,7 +216,7 @@ function ReplyBody({ body, steers, running, onMsgId }: { body: string; steers?: 
     <div className="min-w-0">
       {parts.map((p, i) => (
         <div key={i}>
-          {p.text.trim() && <MarkdownBody markdown={p.text} onMessageId={onMsgId} className="text-sm leading-[1.7] text-ink" />}
+          {p.text.trim() && <MarkdownBody markdown={p.text} onMessageId={onMsgId} images={images} className="text-sm leading-[1.7] text-ink" />}
           {p.marks.map((s) => <SteerMarker key={s.key} steer={s} />)}
         </div>
       ))}
@@ -311,6 +312,7 @@ function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ct
   const parsed = useMemo(() => (isAsst ? extractChoice(m.content, running) : null), [isAsst, m.content, running]);
   const body = parsed?.body ?? m.content;
   const choices = parsed?.choices ?? [];
+  const images = useReplyImages(ctx.sessionId(), m.images, running);
   const oldRows = useMemo(() => legacyRows(m), [m]);
   const configuredSources = useMemo(() => (isAsst ? extractConfiguredSources(m.toolCalls, m.runDomain) : []), [isAsst, m.toolCalls, m.runDomain]);
   const eventShort = m.eventDomain ? ctx.domainShort(m.eventDomain) : undefined;
@@ -334,7 +336,7 @@ function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ct
             {eventShort !== undefined && <span className="font-medium text-stone-600">{eventShort}</span>}
             <span className="ml-auto tabular-nums">{clock}</span>
           </div>
-          <div className="text-sm leading-relaxed text-stone-700"><MarkdownBody markdown={m.content} onMessageId={ctx.onMsgId} /></div>
+          <div className="text-sm leading-relaxed text-stone-700"><MarkdownBody markdown={m.content} onMessageId={ctx.onMsgId} images={images} /></div>
         </div>
       </ZenoMessageRow>
     );
@@ -394,9 +396,9 @@ function MessageBody({ m, replyText, canRetry, isCompact, chatPermissionMode, ct
           <div className="space-y-2">{m.permissions.map((p) => <PermissionCard key={p.request_id} permission={p} onDecide={(id, d) => void ctx.decidePermission(id, d)} />)}</div>
         )}
         <HtmlViews toolCalls={m.toolCalls} sessionId={ctx.sessionId()} onReply={ctx.draftReply} />
-        {m.steers?.length ? <ReplyBody body={body} steers={m.steers} running={running} onMsgId={ctx.onMsgId} /> : body && (
+        {m.steers?.length ? <ReplyBody body={body} steers={m.steers} images={images} running={running} onMsgId={ctx.onMsgId} /> : body && (
           <div className="min-w-0">
-            <MarkdownBody markdown={body} onMessageId={ctx.onMsgId} className="text-sm leading-[1.7] text-ink" />
+            <MarkdownBody markdown={body} onMessageId={ctx.onMsgId} images={images} className="text-sm leading-[1.7] text-ink" />
             {running && <span aria-hidden="true" className="bui-caret" />}
           </div>
         )}

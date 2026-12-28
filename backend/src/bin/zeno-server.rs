@@ -649,6 +649,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(e) => zeno::events::eprint("error", &format!("settings migration skipped: {e}")),
     }
+    // Replies from before pictures were kept with them. Reads and copies files, so the console does not wait for it.
+    { let root = root.clone(); std::thread::spawn(move || zeno::chat_attachments::reply_images::backfill(&root)); }
     zeno::runners::resident::enable();
     zeno::runners::model_cache::warm(&root);
     if !args.demo { zeno::runners::resident::warm(&root); }

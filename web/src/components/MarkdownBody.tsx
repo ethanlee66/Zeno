@@ -1,6 +1,8 @@
 import { Fragment, memo, useMemo } from "react";
 import { AlertTriangle, Check, CheckCircle2, XCircle } from "lucide-react";
+import { pictureLine, type LinePicture } from "../utils/replyImages";
 import { renderInlineRich, stripMarkdownToPlain } from "../utils/richText";
+import { isShownPicture, ReplyPictures, type ReplyImages } from "./ReplyPictures";
 
 interface MarkdownBodyProps {
   markdown: string; onMessageId?: (id: string) => void; className?: string; depth?: number;
@@ -8,6 +10,8 @@ interface MarkdownBodyProps {
   plain?: boolean;
   /** Card-sized render: h1–h3 at text-sm semibold, checked task items without strikethrough (a done item, not a cancelled one). */
   compact?: boolean;
+  /** Shows the local pictures of a reply below their lines (not in tables and headings); keep the object stable. */
+  images?: ReplyImages;
 }
 
 const HR_RE = /^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$/;
@@ -136,13 +140,58 @@ function parseList(lines: string[], startIdx: number): { block: ListBlock; nextI
 const renderSplitRich = (text: string, sep: string | RegExp, onMessageId?: (id: string) => void, trim = false, plain = false) =>
   text.split(sep).map((part, k) => <Fragment key={k}>{k > 0 && <br />}{renderInlineRich(trim ? part.trim() : part, onMessageId, 0, plain)}</Fragment>);
 
+type LinePart = { type: "text"; text: string } | { type: "pictures"; pictures: LinePicture[] };
+
+/** Marks and separators that stood around pictures say nothing without them. */
+const LEFTOVER_RE = /^[\s*_~|｜、，,/·]*$/; // i18n-ignore: full-width punctuation in AI-written text
+
+/** Lines of text and, below each, the pictures it refers to; null when there is none to show. */
+function splitPictures(text: string, images?: ReplyImages): LinePart[] | null {
+  if (!images) return null;
+  const parts: LinePart[] = [];
+  for (const line of text.split("\n")) {
+    const found = pictureLine(line);
+    const shown = found?.images.some((p) => isShownPicture(images, p)) ? found : null;
+    const kept = !shown ? line : LEFTOVER_RE.test(shown.text) ? "" : shown.text, last = parts.at(-1);
+    if (kept || !shown) {
+      if (last?.type === "text") last.text += `\n${kept}`;
+      else parts.push({ type: "text", text: kept });
+    }
+    if (!shown) continue;
+    const group = parts.at(-1);
+    if (group?.type === "pictures") group.pictures.push(...shown.images);
+    else parts.push({ type: "pictures", pictures: [...shown.images] });
+  }
+  return parts.some((p) => p.type === "pictures") ? parts : null;
+}
+
+const renderParts = (parts: LinePart[], images: ReplyImages, onMessageId?: (id: string) => void) =>
+  parts.map((p, i) => (p.type === "pictures" ? <ReplyPictures key={i} pictures={p.pictures} images={images} /> : <div key={i}>{renderSplitRich(p.text, "\n", onMessageId)}</div>));
+
+/** Paragraphs that hold nothing but pictures become one, so their pictures share a grid. */
+function joinPictureParagraphs(blocks: Block[], images: ReplyImages): Block[] {
+  const onlyPictures = (b: Block | undefined): b is Extract<Block, { type: "p" }> =>
+    b?.type === "p" && Boolean(splitPictures(b.text, images)?.every((p) => p.type === "pictures"));
+  const out: Block[] = [];
+  for (const b of blocks) {
+    const last = out.at(-1);
+    if (onlyPictures(b) && onlyPictures(last)) out[out.length - 1] = { type: "p", text: `${last.text}\n${b.text}` };
+    else out.push(b);
+  }
+  return out;
+}
+
 function StatusMarker({ status }: { status: ItemStatus }) {
   if (status === "warn") return <AlertTriangle className="mt-[4px] h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />;
   if (status === "fail") return <XCircle className="mt-[4px] h-3.5 w-3.5 shrink-0 text-rose-600" aria-hidden="true" />;
   return <CheckCircle2 className="mt-[4px] h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />;
 }
 
-function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, key?: number, nested = false, plain = false, compact = false) {
+function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, key?: number, nested = false, plain = false, compact = false, images?: ReplyImages) {
+  const itemText = (text: string) => {
+    const parts = splitPictures(text, images);
+    return parts && images ? renderParts(parts, images, onMessageId) : renderSplitRich(text, "\n", onMessageId, false, plain);
+  };
   const Tag = block.type === "ol" ? "ol" : "ul";
   const hasCustomLead = block.type === "ul" && block.items.some((it) => it.checked !== undefined || it.status !== undefined);
   return (
@@ -154,22 +203,22 @@ function renderListBlock(block: ListBlock, onMessageId?: (id: string) => void, k
               <span aria-hidden="true" className={`mt-[3px] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${it.checked ? "border-brand bg-brand text-on-brand" : "border-stone-300 bg-white"}`}>
                 {it.checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
               </span>
-              <div className={`min-w-0 flex-1 ${it.checked && !compact ? "text-stone-400 line-through" : ""}`}>{renderSplitRich(it.text, "\n", onMessageId, false, plain)}</div>
+              <div className={`min-w-0 flex-1 ${it.checked && !compact ? "text-stone-400 line-through" : ""}`}>{itemText(it.text)}</div>
             </div>
-            {it.children && <div className="pl-5">{it.children.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain, compact))}</div>}
+            {it.children && <div className="pl-5">{it.children.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain, compact, images))}</div>}
           </li>
         ) : block.type === "ul" && it.status !== undefined ? (
           <li key={j} className="list-none break-words">
             <div className="flex items-start gap-2">
               <StatusMarker status={it.status} />
-              <div className="min-w-0 flex-1">{renderSplitRich(it.text, "\n", onMessageId, false, plain)}</div>
+              <div className="min-w-0 flex-1">{itemText(it.text)}</div>
             </div>
-            {it.children && <div className="pl-5">{it.children.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain, compact))}</div>}
+            {it.children && <div className="pl-5">{it.children.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain, compact, images))}</div>}
           </li>
         ) : (
           <li key={j} className={`${block.type === "ol" ? "list-decimal" : "list-disc"} break-words marker:text-stone-400`}>
-            {renderSplitRich(it.text, "\n", onMessageId, false, plain)}
-            {it.children?.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain, compact))}
+            {itemText(it.text)}
+            {it.children?.map((ch, cIdx) => renderListBlock(ch, onMessageId, cIdx, true, plain, compact, images))}
           </li>
         ),
       )}
@@ -307,9 +356,10 @@ interface MarkdownBlockProps {
   depth: number;
   plain: boolean;
   compact: boolean;
+  images?: ReplyImages;
 }
 
-const MarkdownBlock = memo(function MarkdownBlock({ block: b, onMessageId, depth, plain, compact }: MarkdownBlockProps) {
+const MarkdownBlock = memo(function MarkdownBlock({ block: b, onMessageId, depth, plain, compact, images }: MarkdownBlockProps) {
   if (b.type === "code") return (
     <pre className={`${plain ? "whitespace-pre-wrap break-words" : "overflow-x-auto"} rounded-lg bg-stone-900 px-3 py-2.5 font-mono text-xs leading-relaxed text-stone-100`}>
       {b.lang && <div className="mb-1 text-2xs uppercase tracking-wider text-stone-400">{b.lang}</div>}
@@ -324,7 +374,7 @@ const MarkdownBlock = memo(function MarkdownBlock({ block: b, onMessageId, depth
   if (b.type === "hr") return <hr className="my-3 h-px border-0 bg-stone-200/90" />;
   if (b.type === "blockquote") return (
     <blockquote className="rounded-r-md border-l-2 border-stone-300 bg-stone-50/70 py-1.5 pl-3 pr-2.5 text-stone-600">
-      {depth < 3 ? <MarkdownBody markdown={b.text} onMessageId={onMessageId} className="text-stone-600" depth={depth + 1} plain={plain} compact={compact} /> : <p className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>}
+      {depth < 3 ? <MarkdownBody markdown={b.text} onMessageId={onMessageId} className="text-stone-600" depth={depth + 1} plain={plain} compact={compact} images={images} /> : <p className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>}
     </blockquote>
   );
   if (b.type === "table") {
@@ -356,23 +406,30 @@ const MarkdownBlock = memo(function MarkdownBlock({ block: b, onMessageId, depth
       </div>
     );
   }
-  if (b.type === "ul" || b.type === "ol") return renderListBlock(b, onMessageId, undefined, false, plain, compact);
+  if (b.type === "ul" || b.type === "ol") return renderListBlock(b, onMessageId, undefined, false, plain, compact, images);
+  const parts = splitPictures(b.text, images);
+  if (parts && images) return <div className="break-words">{renderParts(parts, images, onMessageId)}</div>;
   return <p className="break-words">{renderSplitRich(b.text, "\n", onMessageId, false, plain)}</p>;
 }, (prev, next) =>
   prev.depth === next.depth &&
   prev.plain === next.plain &&
   prev.compact === next.compact &&
+  prev.images === next.images &&
   prev.onMessageId === next.onMessageId &&
   sameBlock(prev.block, next.block)
 );
 
-export const MarkdownBody = memo(function MarkdownBody({ markdown, onMessageId, className = "", depth = 0, plain = false, compact = false }: MarkdownBodyProps) {
-  const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
+export const MarkdownBody = memo(function MarkdownBody({ markdown, onMessageId, className = "", depth = 0, plain = false, compact = false, images }: MarkdownBodyProps) {
+  const pictures = plain ? undefined : images;
+  const blocks = useMemo(() => {
+    const parsed = parseMarkdownBlocks(markdown);
+    return pictures ? joinPictureParagraphs(parsed, pictures) : parsed;
+  }, [markdown, pictures]);
 
   return (
     <div className={`min-w-0 space-y-2.5 text-sm leading-[1.7] text-stone-700 ${className}`}>
       {blocks.map((b, idx) => (
-        <MarkdownBlock key={idx} block={b} onMessageId={onMessageId} depth={depth} plain={plain} compact={compact} />
+        <MarkdownBlock key={idx} block={b} onMessageId={onMessageId} depth={depth} plain={plain} compact={compact} images={pictures} />
       ))}
     </div>
   );
