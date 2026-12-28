@@ -302,6 +302,14 @@ pub fn revoice(root: &Path, seen: &Draft, text: &str, voice: Option<VoiceInfo>) 
     Ok(Some(updated))
 }
 
+/// Removes a draft Zeno wrote by itself and no longer needs, unless it changed since `seen`.
+pub fn withdraw(root: &Path, seen: &Draft) -> Result<()> {
+    let _lock = lock(root)?;
+    let path = draft_path(root, &seen.domain, &seen.id);
+    if util::read_typed::<Draft>(&path)?.as_ref() == Some(seen) { std::fs::remove_file(&path).map_err(|e| e.to_string())?; }
+    Ok(())
+}
+
 pub fn list(root: &Path, domain: Option<&str>, status: Option<&str>) -> Result<Vec<Draft>> {
     list_filtered(root, domain, status, None)
 }

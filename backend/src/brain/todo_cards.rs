@@ -1,14 +1,18 @@
 //! Writes the message cards of open to-dos ([`crate::todo_card`], docs/design/todo-card.md) and keeps them current. A
 //! thread of `zeno-server` looks every [`EVERY_SECS`]: to-dos of any origin are covered, and triage never waits for it.
 //!
-//! One tool-less single shot per workspace writes the cards of a batch, with that workspace's messages, memory and
-//! feedback only. A card with reply points also gets a draft through [`crate::draft_compose`]. Nothing is ever sent.
+//! One tool-less single shot per workspace writes the cards of a batch, with that workspace's messages, memory,
+//! repositories and session results only; a second one picks the files of actions about code ([`code`]). A card is
+//! written again once its [`Workspace::basis`] changed. One with reply points also gets a draft through
+//! [`crate::draft_compose`]. Nothing is ever sent.
+mod code;
 use super::{BrainConfig, oneshot, providers::redact_secrets};
 use crate::{
-    chat_rows, config::Domains, context::Context, domain_guard, draft_compose, events::{self, array}, evidence, feedback, feishu_ids,
+    chat_rows, config::Domains, context::Context, domain_guard, draft_compose, events::{self, array}, evidence, feishu_ids,
     http::{self, Http}, i18n::{self, Locale}, memory, next_input, outbox, overview, perf_cache::{self, FileStamp}, prompts,
-    signals::Signals, sources::{self, Collector}, sources_api, timestamps, todo_card::{self, Action, Card, Entry, Feedback, Lead, Rated, Reason, Replied, Vote},
-    todos::{Todo, Todos}, untrusted, usage::{self, UsageRow}, util::{self, Lock, Result, s},
+    projects::{self, ProjectRepo}, proposals, runners::managed_cli, sessions::{self, Scope},
+    signals::Signals, sources::{self, Collector}, sources_api, timestamps, todo_card::{self, Action, Card, Entry, Lead, Replied},
+    todos::{self, Todo, Todos}, untrusted, usage::{self, UsageRow}, util::{self, Lock, Result, s},
 };
 use chrono::Local;
 use serde_json::{Value, json};
@@ -19,8 +23,8 @@ const EVERY_SECS: u64 = 30;
 const IDLE_SECS: u64 = 600;
 /// Cards written in one pass, and in one call.
 const PER_PASS: usize = 20;
-const PER_CALL: usize = 10;
-const CALL_SECONDS: u64 = 120;
+const PER_CALL: usize = 6;
+const CALL_SECONDS: u64 = 180;
 const EFFORT: &str = "low";
 /// Pauses after the first, second and third failed attempt; a to-do gets no further one.
 const RETRY_SECS: [i64; 3] = [600, 3_600, 21_600];
@@ -35,6 +39,11 @@ const BODY_CHARS: usize = 240;
 const REPLIED_CHARS: usize = 200;
 const POINTS_CHARS: usize = 400;
 const MAX_ACTIONS: usize = 3;
+/// Messages triage noted on the to-do after the first one, newest last.
+const LATER: usize = 3;
+const RESULT_CHARS: usize = 800;
+/// A longer instruction is dropped: a cut one would say something else.
+const INSTRUCTION_CHARS: usize = 900;
 
 /// Never returns: keeps the cards current while the server runs.
 pub fn watch(root: &Path) {
@@ -51,10 +60,10 @@ pub fn watch(root: &Path) {
     }
 }
 
-/// What a pass depends on: the to-dos and cards, the engine, and the last sync of the messages.
+/// What a pass depends on: the to-dos, cards and sessions, the engine, and the last sync of the messages.
 fn stamps(root: &Path) -> Vec<Option<FileStamp>> {
     let mut paths: Vec<_> = ["state/sync_status.json", "config/brain.json", "config/events.json", "config/domains.json"].iter().map(|p| root.join(p)).collect();
-    for d in perf_cache::domains(root).iter().flat_map(|r| &r.domains) { paths.extend([Todos::new(root).path(&d.id), todo_card::path(root, &d.id)]); }
+    for d in perf_cache::domains(root).iter().flat_map(|r| &r.domains) { paths.extend([Todos::new(root).path(&d.id), todo_card::path(root, &d.id), root.join("state/proposals").join(&d.id)]); }
     paths.iter().map(|p| perf_cache::file_stamp(p)).collect()
 }
 
@@ -97,10 +106,12 @@ fn newest_time(t: &Todo) -> String {
     t.details.iter().flat_map(|d| util::matches(r"\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?", d)).map(|m| m.groups[0].clone()).max().unwrap_or_default()
 }
 
-fn due(e: Option<&Entry>, now: i64) -> bool {
+fn due(e: Option<&Entry>, basis: &str, now: i64) -> bool {
     let Some(e) = e else { return true };
+    if e.basis == basis { return false; }
+    if e.tried != basis { return true; }
     let pause = e.attempts.checked_sub(1).map(|n| RETRY_SECS.get(n as usize).copied());
-    e.card.is_none() && match pause { None => true, Some(Some(secs)) => now - e.tried_at >= secs, Some(None) => false }
+    match pause { None => true, Some(Some(secs)) => now - e.tried_at >= secs, Some(None) => false }
 }
 
 fn micros(raw: &str) -> Option<i64> { timestamps::parse_str(raw).map(|t| t.micros) }
@@ -108,19 +119,19 @@ fn row_time(row: &Value) -> &str { util::first_str(row, &["timestamp", "create_t
 fn chat_of(row: &Value) -> String { util::first_str(row, &["chat_id", "chat_username", "wx_chat_hash"]).unwrap_or("").into() }
 /// A stored WeChat group without a type says `p2p`, so its id decides.
 fn is_direct(row: &Value) -> bool { s(&row["chat_type"]).eq_ignore_ascii_case("p2p") && !s(&row["chat_username"]).ends_with("@chatroom") }
+/// The row of an answer about item `i`, which the prompt numbered from 1.
+fn numbered(rows: &Value, i: usize) -> Option<&Value> { array(rows).iter().find(|r| s(&r["n"]).trim().trim_start_matches('#').parse() == Ok(i + 1)) }
 fn tidy_text(raw: &str, cap: usize) -> String { util::clip(&util::clean(&redact_secrets(raw)), cap) }
 
-/// The owner's answer to the card's message among `rows` (their own messages): a quote or thread reply, a later message
-/// triage noted on the to-do, or the first later one in the same direct chat. The earliest counts.
-fn find_reply(e: &Entry, lead: &Lead, todo: &Todo, rows: &[Value]) -> Option<Replied> {
-    let asked = micros(&lead.time).unwrap_or(i64::MAX);
+/// The owner's answer among `rows` (their own messages) to what they were asked last: a quote or thread reply to one of
+/// the to-do's messages, or a message of the same chat that triage noted on the to-do. The earliest counts.
+fn find_reply(e: &Entry, todo: &Todo, rows: &[Value]) -> Option<Replied> {
+    let asked = micros(&e.asked).unwrap_or(i64::MAX);
     rows.iter().filter(|r| {
         let id = s(&r["id"]);
-        if id.is_empty() || id == lead.message_id { return false; }
-        if ["reply_to", "thread_id"].iter().any(|k| r[*k] == lead.message_id.as_str()) { return true; }
-        let Some(at) = micros(row_time(r)) else { return false };
-        let same_chat = !e.chat.is_empty() && chat_of(r) == e.chat;
-        same_chat && ((at >= asked && todo.source_ids.contains(&id)) || (e.direct && is_open(todo) && at > asked))
+        if id.is_empty() || micros(row_time(r)).is_none_or(|at| at < asked) { return false; }
+        if ["reply_to", "thread_id"].iter().any(|k| r[*k].as_str().is_some_and(|q| q != id && todo.source_ids.iter().any(|i| i == q))) { return true; }
+        !e.chat.is_empty() && chat_of(r) == e.chat && todo.source_ids.contains(&id)
     }).min_by_key(|r| micros(row_time(r)).unwrap_or(i64::MAX))
         .map(|r| Replied { text: tidy_text(&s(&r["content"]), REPLIED_CHARS), message_id: s(&r["id"]), at: row_time(r).into() })
 }
@@ -138,14 +149,20 @@ struct Item<'a> { todo: &'a Todo, entry: Entry, lead: Lead, lines: Vec<String> }
 
 struct Workspace<'a> { root: &'a Path, reg: &'a Domains, id: &'a str, label: &'a str, inbox: &'a str, signals: Signals }
 
+/// An action as the model gave it, checked. `repo` is one of the workspace's; `terms` are what to look for in it.
+struct Planned { text: String, prompt: String, repo: Option<ProjectRepo>, terms: Vec<String>, files: Vec<String> }
+
 impl Workspace<'_> {
     /// Drops the cards of deleted to-dos and notes replies the owner has sent meanwhile.
     fn tidy(&self, todos: &[Todo]) -> Result<()> {
         let doc = todo_card::load(self.root, self.id)?;
         let by_id: HashMap<&str, &Todo> = todos.iter().map(|t| (t.id.as_str(), t)).collect();
-        let waiting: Vec<_> = doc.cards.iter().filter_map(|(id, e)| Some((id, e, e.card.as_ref().filter(|c| !e.own && c.replied.is_none())?, *by_id.get(id.as_str())?))).collect();
+        let waiting: Vec<_> = doc.cards.iter().filter_map(|(id, e)| {
+            let unanswered = !e.own && e.card.as_ref()?.replied.is_none();
+            unanswered.then_some((id, e, *by_id.get(id.as_str())?))
+        }).collect();
         let rows = if waiting.is_empty() { vec![] } else { self.own_messages() };
-        let replies: HashMap<String, Replied> = waiting.into_iter().filter_map(|(id, e, card, todo)| Some((id.clone(), find_reply(e, &card.lead, todo, &rows)?))).collect();
+        let replies: HashMap<String, Replied> = waiting.into_iter().filter_map(|(id, e, todo)| Some((id.clone(), find_reply(e, todo, &rows)?))).collect();
         if replies.is_empty() && doc.cards.keys().all(|id| by_id.contains_key(id.as_str())) { return Ok(()); }
         todo_card::update(self.root, self.id, |doc| {
             doc.cards.retain(|id, _| by_id.contains_key(id.as_str()));
@@ -172,30 +189,88 @@ impl Workspace<'_> {
             .map(|n| n.rows.into_iter().map(|(_, r)| r).filter(|r| self.mine(r)).collect()).unwrap_or_default()
     }
 
+    /// What the to-do's card depends on: its text, the messages noted on it and where its session stands.
+    fn basis(&self, todo: &Todo, session: Option<&Value>) -> String {
+        let details: Vec<&str> = todo.details.iter().map(String::as_str).filter(|d| !todos::is_workbench_note(d)).collect();
+        let turn = session.map(|v| json!([v["session_id"], v["session_status"], v["finished_at"]]));
+        util::sha256(json!([todo.text, details, todo.source_ids, turn]).to_string(), 16)
+    }
+
+    /// An agent works on the to-do or is about to: its card would be outdated right away.
+    fn is_busy(&self, todo: &Todo, session: Option<&Value>) -> bool {
+        if session.is_some_and(|v| matches!(v["session_status"].as_str(), Some("running" | "queued"))) { return true; }
+        let queue = sessions::queue::load_queue(self.root, &Scope::todo(self.id, &todo.id));
+        !queue.paused && !queue.items.is_empty()
+    }
+
     fn write(&self, cfg: &BrainConfig, todos: &[Todo], left: &mut usize) -> Result<()> {
-        let (doc, now) = (todo_card::load(self.root, self.id)?, Local::now().timestamp());
-        let mut open: Vec<(&Todo, &str)> = todos.iter().filter(|t| is_open(t) && due(doc.cards.get(&t.id), now)).filter_map(|t| Some((t, message_id(t)?))).collect();
-        open.sort_by_cached_key(|(t, _)| std::cmp::Reverse(newest_time(t)));
+        let (before, now) = (todo_card::load(self.root, self.id)?.cards, Local::now().timestamp());
+        let running = proposals::todo_session_summaries(self.root, self.id);
+        let mut open: Vec<(&Todo, &str, String)> = todos.iter().filter(|t| is_open(t)).filter_map(|t| {
+            let (id, session) = (message_id(t)?, running.get(&t.id));
+            let basis = self.basis(t, session);
+            (due(before.get(&t.id), &basis, now) && !self.is_busy(t, session)).then_some((t, id, basis))
+        }).collect();
+        open.sort_by_cached_key(|(t, ..)| std::cmp::Reverse(newest_time(t)));
         open.truncate(PER_CALL.min(*left));
         if open.is_empty() { return Ok(()); }
         *left -= open.len();
         // Counted before anything can go wrong, so nothing is tried forever.
-        todo_card::update(self.root, self.id, |doc| for (t, _) in &open {
+        todo_card::update(self.root, self.id, |doc| for (t, _, basis) in &open {
             let e = doc.cards.entry(t.id.clone()).or_default();
-            (e.attempts, e.tried_at) = (e.attempts + 1, now);
+            e.attempts = if e.tried == *basis { e.attempts + 1 } else { 1 };
+            (e.tried, e.tried_at) = (basis.clone(), now);
         })?;
         let (_, cols) = sources::load(self.root, self.reg)?;
-        let items: Vec<Item> = open.iter().filter_map(|(t, id)| self.gather(t, id, &cols)).collect();
+        let items: Vec<Item> = open.iter().filter_map(|(t, id, basis)| {
+            let mut it = self.gather(t, id, &cols)?;
+            self.progress(&mut it, running.get(&t.id), before.get(&t.id));
+            it.entry.basis = basis.clone();
+            Some(it)
+        }).collect();
         if items.is_empty() { return Ok(()); }
-        let written = self.compose(cfg, items, &doc.rated)?;
+        let written = self.compose(cfg, items)?;
+        let mut kept = vec![];
         todo_card::update(self.root, self.id, |doc| for e in &written {
-            let id = e.card.as_ref().map(|c| c.todo_id.clone()).unwrap_or_default();
-            if let Some(slot) = doc.cards.get_mut(&id) { *slot = Entry { rev: slot.rev, attempts: slot.attempts, tried_at: slot.tried_at, ..e.clone() }; }
+            let Some(card) = &e.card else { continue };
+            // An action started meanwhile: the card is written again after that turn.
+            let sent = before.get(&card.todo_id).map_or(&[][..], |e| &e.sent);
+            let Some(slot) = doc.cards.get_mut(&card.todo_id).filter(|s| s.sent == sent) else { continue };
+            let draft_id = slot.card.as_ref().and_then(|c| c.draft_id.clone());
+            (slot.basis, slot.chat, slot.asked, slot.own, slot.card) = (e.basis.clone(), e.chat.clone(), e.asked.clone(), e.own, Some(Card { draft_id, ..card.clone() }));
+            kept.push(card);
         })?;
-        for card in written.iter().filter_map(|e| e.card.as_ref()) {
+        for card in kept {
             if let Err(e) = self.draft(cfg, card) { events::log_warn(self.root, &format!("To-do card without a reply draft (domain={}): {}", self.id, events::redact(&e, 200))); }
         }
         Ok(())
+    }
+
+    /// What has happened since the to-do was made: later messages, the session's result and the files it changed.
+    fn progress(&self, it: &mut Item, session: Option<&Value>, old: Option<&Entry>) {
+        let (todo, lines) = (it.todo, &mut it.lines);
+        let loc = crate::runtime::locale(self.root);
+        let tr = |key: &str, text: &str| prompts::tr(loc, key, &[("text", &untrusted::line_full(text))]);
+        let first = message_id(todo).unwrap_or_default();
+        let later: Vec<&String> = todo.source_ids.iter().filter(|id| *id != first).collect();
+        for id in &later[later.len().saturating_sub(LATER)..] {
+            let Ok((200, doc)) = Context::new(self.root).query(events::date(), self.id, id) else { continue };
+            let m = &doc["message"];
+            let own = m["direction"] == "out";
+            let (who, time) = (if own { prompts::text(loc, "triage.me").into() } else { s(&m["sender"]) }, s(&m["timestamp"]));
+            if !own && micros(&time) > micros(&it.entry.asked) { it.entry.asked = time; }
+            lines.push(tr("card.later", &format!("[{}] {who}: {}", s(&m["timestamp"]), tidy_text(&s(&m["content"]), MSG_CHARS))));
+        }
+        let Some(session) = session else { return };
+        if let Some(done) = old.map(|e| e.sent.iter().map(|t| util::clip(&util::clean(t), 120)).collect::<Vec<_>>().join(" / ")).filter(|t| !t.is_empty()) {
+            lines.push(tr("card.started", &done));
+        }
+        let last = managed_cli::read_messages(self.root, &s(&session["session_id"]), 20).into_iter().rev().find(|m| m.role == "assistant").map(|m| m.text);
+        let result = tidy_text(&last.unwrap_or_else(|| s(&session["result_summary"])), RESULT_CHARS);
+        if !result.is_empty() { lines.push(tr("card.result", &result)); }
+        for (repo, files) in sessions::changes::changed_files(self.root, &Scope::todo(self.id, &todo.id)) {
+            lines.push(tr("card.changed", &format!("{repo}: {}", files.iter().take(12).cloned().collect::<Vec<_>>().join(", "))));
+        }
     }
 
     /// The source message with a few lines around it; `None` when this workspace does not hold it.
@@ -220,7 +295,7 @@ impl Workspace<'_> {
         lines.extend(array(&doc["after"]).iter().take(AFTER).map(|m| tr("card.after", &line(m, NEAR_CHARS))));
         Some(Item {
             todo, lines,
-            entry: Entry { chat: chat_of(&raw), direct: is_direct(&raw), own, ..Default::default() },
+            entry: Entry { chat: chat_of(&raw), asked: s(&m["timestamp"]), own, ..Default::default() },
             lead: Lead {
                 sender: s(&m["sender"]), chat_name, chat_type: if raw.is_null() { s(&m["chat_type"]) } else if is_direct(&raw) { "p2p".into() } else { s(&raw["chat_type"]) },
                 time: s(&m["timestamp"]), message_id: id.into(), chat_url: chat_url(&raw, cols, self.id),
@@ -228,11 +303,11 @@ impl Workspace<'_> {
         })
     }
 
-    fn prompt(&self, loc: Locale, items: &[Item], facts: &[String], rated: &[Rated]) -> String {
+    fn prompt(&self, loc: Locale, items: &[Item], facts: &[String], repos: &[ProjectRepo]) -> String {
         let list = |rows: Vec<String>| rows.into_iter().map(|r| format!("- {}\n", untrusted::line_full(&r))).collect::<String>();
         let section = |key: &str, arg: &str, rows: String| if rows.is_empty() { rows } else { prompts::tr(loc, key, &[(arg, &rows)]) };
         let memory = section("card.memory", "facts", list(facts.to_vec()));
-        let feedback = section("card.feedback", "items", list(rated.iter().map(|r| format!("{}: {}", prompts::text(loc, rating_key(r)), r.text)).collect()));
+        let repos = section("card.repos", "repos", list(repos.iter().map(|r| projects::name_with_about(loc, r)).collect()));
         let mut lines = vec![];
         for (i, it) in items.iter().enumerate() {
             lines.push(prompts::tr(loc, "card.item", &[("n", &(i + 1).to_string()), ("title", &untrusted::line_full(&title_of(it.todo)))]));
@@ -241,88 +316,150 @@ impl Workspace<'_> {
         let names: Vec<String> = self.signals.aliases.iter().map(|a| util::clean(a)).filter(|a| !a.is_empty()).collect();
         let me = if names.is_empty() { String::new() } else { prompts::tr(loc, "triage.my_names", &[("names", &names.join(" / "))]) };
         prompts::render("todo_card", loc, &[
-            ("today", &events::date()), ("domain_label", self.label), ("me", &me), ("memory", &memory), ("feedback", &feedback),
+            ("today", &events::date()), ("domain_label", self.label), ("me", &me), ("memory", &memory), ("repos", &repos),
             ("items", &untrusted::block(prompts::text(loc, "card.items.notice"), &lines)),
         ])
     }
 
-    /// The finished cards; a to-do the answer leaves out or gets wrong has none and is tried again later.
-    fn compose(&self, cfg: &BrainConfig, items: Vec<Item>, rated: &[Rated]) -> Result<Vec<Entry>> {
-        let loc = crate::runtime::locale(self.root);
-        let query = items.iter().map(|it| format!("{}\n{}", it.todo.text, it.lines.join("\n"))).collect::<Vec<_>>().join("\n");
-        let facts: Vec<String> = memory::inject_draft(self.root, self.id, &query).iter().map(|f| tidy_text(f, 200)).collect();
+    /// One call to the engine: the JSON object it answers with.
+    fn ask(&self, cfg: &BrainConfig, prompt: &str) -> Result<Value> {
         let shot = BrainConfig { timeout_seconds: CALL_SECONDS, ..cfg.clone() };
-        let res = oneshot::single_within(self.root, &shot, &self.prompt(loc, &items, &facts, rated), EFFORT, oneshot::Session::Off, CALL_SECONDS)?;
+        let res = oneshot::single_within(self.root, &shot, prompt, EFFORT, oneshot::Session::Off, CALL_SECONDS)?;
         let (engine, provider) = oneshot::usage_identity(&res, cfg);
-        let answer = util::extract_json_object(if res.full_text.trim().is_empty() { &res.summary } else { &res.full_text }).filter(|v| res.ok && v["cards"].is_array());
+        let answer = util::extract_json_object(if res.full_text.trim().is_empty() { &res.summary } else { &res.full_text }).filter(|_| res.ok);
         usage::record(self.root, UsageRow {
             kind: "todo_card", domain: self.id, session: None, event_id: None, engine, provider,
             model: if res.resolved_model.is_empty() { &cfg.model } else { &res.resolved_model }, ok: answer.is_some(),
             duration_seconds: Some(res.duration_seconds), usage: &res.usage,
         });
-        let Some(answer) = answer else { return Err(res.error.unwrap_or_else(|| "the engine returned no cards".into())) };
-        Ok(items.into_iter().enumerate().filter_map(|(i, it)| {
-            let raw = array(&answer["cards"]).iter().find(|c| s(&c["n"]).trim().trim_start_matches('#').parse() == Ok(i + 1))?;
-            self.card(loc, it, raw, &facts)
+        answer.ok_or_else(|| res.error.unwrap_or_else(|| "the engine returned no cards".into()))
+    }
+
+    /// The finished cards; a to-do the answer leaves out or gets wrong has none and is tried again later.
+    fn compose(&self, cfg: &BrainConfig, items: Vec<Item>) -> Result<Vec<Entry>> {
+        let loc = crate::runtime::locale(self.root);
+        let query = items.iter().map(|it| format!("{}\n{}", it.todo.text, it.lines.join("\n"))).collect::<Vec<_>>().join("\n");
+        let facts: Vec<String> = memory::inject_draft(self.root, self.id, &query).iter().map(|f| tidy_text(f, 200)).collect();
+        let repos: Vec<ProjectRepo> = projects::list_for_domain(self.root, self.id)?.into_iter().filter(|r| r.exists).collect();
+        let answer = self.ask(cfg, &self.prompt(loc, &items, &facts, &repos))?;
+        if !answer["cards"].is_array() { return Err("the engine returned no cards".into()); }
+        let mut cards: Vec<(Entry, Vec<Planned>)> = items.into_iter().enumerate().filter_map(|(i, it)| {
+            let raw = numbered(&answer["cards"], i)?;
+            self.card(loc, it, raw, &facts, &repos)
+        }).collect();
+        // The files only make an action easier to start: without them it still names its repository.
+        if let Err(e) = self.pick_files(cfg, loc, &mut cards) { events::log_warn(self.root, &format!("To-do cards without files (domain={}): {}", self.id, events::redact(&e, 200))); }
+        Ok(cards.into_iter().map(|(mut e, plan)| {
+            if let Some(c) = &mut e.card { c.actions = plan.into_iter().map(|p| p.into_action(loc)).collect(); }
+            e
         }).collect())
     }
 
+    /// Lets the engine pick the files of actions about code, among those that hold the words it asked for.
+    fn pick_files(&self, cfg: &BrainConfig, loc: Locale, cards: &mut [(Entry, Vec<Planned>)]) -> Result<()> {
+        let mut found: Vec<(&mut Planned, Vec<code::Found>)> = cards.iter_mut().flat_map(|(_, plan)| plan).filter_map(|p| {
+            let files = code::find(self.root, Path::new(&p.repo.as_ref().filter(|r| r.is_git)?.path), &p.terms);
+            (!files.is_empty()).then_some((p, files))
+        }).collect();
+        if found.is_empty() { return Ok(()); }
+        let mut lines = vec![];
+        for (i, (p, files)) in found.iter().enumerate() {
+            let repo = p.repo.as_ref().map(|r| r.name.as_str()).unwrap_or_default();
+            lines.push(prompts::tr(loc, "card.files.item", &[("n", &(i + 1).to_string()), ("repo", repo), ("text", &untrusted::line_full(&p.prompt))]));
+            lines.extend(files.iter().map(|f| format!("- {} ({})", untrusted::line_full(&f.path), untrusted::line_full(&f.terms.join(", ")))));
+        }
+        let answer = self.ask(cfg, &prompts::render("todo_card_files", loc, &[("items", &untrusted::block(prompts::text(loc, "card.files.notice"), &lines))]))?;
+        for (i, (p, files)) in found.iter_mut().enumerate() {
+            let Some(row) = numbered(&answer["actions"], i) else { continue };
+            let mut picked: Vec<String> = vec![];
+            for path in array(&row["files"]).iter().map(s) {
+                if files.iter().any(|f| f.path == path) && !picked.contains(&path) { picked.push(path); }
+            }
+            picked.truncate(code::MAX_FILES);
+            p.files = picked;
+        }
+        Ok(())
+    }
+
     /// `raw` of the engine as a card: cleaned, without actions that release something, and not naming other workspaces.
-    fn card(&self, loc: Locale, it: Item, raw: &Value, facts: &[String]) -> Option<Entry> {
+    fn card(&self, loc: Locale, it: Item, raw: &Value, facts: &[String], repos: &[ProjectRepo]) -> Option<(Entry, Vec<Planned>)> {
         let body = tidy_text(&s(&raw["body"]), BODY_CHARS);
         if body.is_empty() { return None; }
-        let actions = clean_actions(loc, array(&raw["actions"]));
+        let actions = clean_actions(loc, array(&raw["actions"]), repos);
         let mut points = Some(tidy_text(&s(&raw["reply_points"]), POINTS_CHARS)).filter(|p| !p.is_empty() && !it.entry.own);
         if let Some(p) = &points {
             let title = title_of(it.todo);
             let known: Vec<&str> = [title.as_str()].into_iter().chain(it.lines.iter().map(String::as_str)).chain(facts.iter().map(String::as_str)).collect();
             if !draft_compose::unknown_facts(&known, p).is_empty() { points = None; }
         }
-        let texts: Vec<&str> = [body.as_str()].into_iter().chain(actions.iter().map(|a| a.text.as_str())).chain(points.as_deref()).collect();
+        let texts: Vec<&str> = [body.as_str()].into_iter().chain(actions.iter().flat_map(|a| [a.text.as_str(), a.prompt.as_str()])).chain(points.as_deref()).collect();
         domain_guard::enforce(self.root, "todo_card", self.id, &texts).ok()?;
-        let replied = if it.entry.own { None } else { find_reply(&it.entry, &it.lead, it.todo, &self.own_since(&it.lead.message_id, &it.lead.time)) };
-        let card = Card { todo_id: it.todo.id.clone(), lead: it.lead, body, actions, reply_points: points, replied, ..Default::default() };
-        Some(Entry { card: Some(card), ..it.entry })
+        let replied = if it.entry.own { None } else { find_reply(&it.entry, it.todo, &self.own_since(&it.lead.message_id, &it.lead.time)) };
+        let card = Card { todo_id: it.todo.id.clone(), lead: it.lead, body, reply_points: points, replied, written_at: util::iso_now(), ..Default::default() };
+        Some((Entry { card: Some(card), ..it.entry }, actions))
     }
 
-    /// The ready reply of a new card, unless the owner answered already or the to-do has a draft of any kind.
+    /// The ready reply of a card, unless the owner answered already. A to-do with a draft keeps it; only the one of an
+    /// earlier card that nobody touched follows the new one, and goes when that needs no reply.
     fn draft(&self, cfg: &BrainConfig, card: &Card) -> Result<()> {
-        let Some(points) = card.reply_points.clone().filter(|_| card.replied.is_none()) else { return Ok(()) };
         if !crate::verify::config::load(self.root).auto_draft_reply { return Ok(()); }
         if !Todos::new(self.root).get(self.id, &card.todo_id)?.is_some_and(|t| is_open(&t)) { return Ok(()); }
-        if !outbox::list_filtered(self.root, Some(self.id), None, Some(&card.todo_id))?.is_empty() { return Ok(()); }
+        let drafts = outbox::list_filtered(self.root, Some(self.id), None, Some(&card.todo_id))?;
+        let mark = todo_card::load(self.root, self.id)?.cards.remove(&card.todo_id).unwrap_or_default().draft;
+        let old = match drafts.as_slice() {
+            [] => None,
+            [d] if d.status == "draft" && mark == util::sha256(&d.text, 16) => Some(d),
+            _ => return Ok(()),
+        };
+        let Some(points) = card.reply_points.clone().filter(|_| card.replied.is_none()) else { return old.map_or(Ok(()), |d| outbox::withdraw(self.root, d)) };
         let input = outbox::NewDraft {
             domain: self.id.into(), to: util::clip(&card.lead.sender, outbox::MAX_TO_CHARS - 1), text: points, todo_id: Some(card.todo_id.clone()),
             source_ids: vec![card.lead.message_id.clone()], ..Default::default()
         };
-        let Some(draft) = draft_compose::compose_for_card(self.root, input, cfg)? else { return Ok(()) };
-        todo_card::update(self.root, self.id, |doc| if let Some(c) = doc.cards.get_mut(&card.todo_id).and_then(|e| e.card.as_mut()) { c.draft_id = Some(draft.id); })
+        let Some(draft) = draft_compose::compose_for_card(self.root, input, old, cfg)? else { return Ok(()) };
+        todo_card::update(self.root, self.id, |doc| if let Some(e) = doc.cards.get_mut(&card.todo_id) {
+            e.draft = util::sha256(&draft.text, 16);
+            if let Some(c) = &mut e.card { c.draft_id = Some(draft.id); }
+        })
+    }
+}
+
+impl Planned {
+    /// The button and its whole instruction: where the code is and which files to start from are added as facts.
+    fn into_action(self, loc: Locale) -> Action {
+        let mut prompt = self.prompt;
+        if let Some(r) = &self.repo {
+            prompt.push_str("\n\n");
+            prompt.push_str(&prompts::tr(loc, "card.action.repo", &[("name", &r.name), ("path", &r.path)]));
+            if !self.files.is_empty() {
+                let files = self.files.iter().map(|f| format!("\n- {f}")).collect::<String>();
+                prompt.push('\n');
+                prompt.push_str(&prompts::tr(loc, "card.action.files", &[("files", &files)]));
+            }
+        }
+        Action { id: util::sha256(format!("{}\n{prompt}", self.text), 10), text: self.text, prompt, repo: self.repo.map(|r| r.name), files: self.files, used_at: None }
     }
 }
 
 fn title_of(t: &Todo) -> String { tidy_text(&t.text_untagged.as_ref().unwrap_or(&t.text).replace("**", "").replace('`', ""), 200) }
 
-/// At most [`MAX_ACTIONS`] different, readable instructions. One that is too long is dropped: a cut one would say
-/// something else.
-fn clean_actions(loc: Locale, raw: &[Value]) -> Vec<Action> {
+/// At most [`MAX_ACTIONS`] different, readable actions with their instructions. One that is too long is dropped: a cut
+/// one would say something else. A repository the workspace does not have is left out.
+fn clean_actions(loc: Locale, raw: &[Value], repos: &[ProjectRepo]) -> Vec<Planned> {
     let max = match loc { Locale::ZhCn => 30, Locale::En => 80 };
-    let mut texts: Vec<String> = vec![];
+    let mut out: Vec<Planned> = vec![];
     for v in raw {
-        let text = util::clean(&redact_secrets(&s(v)));
-        if text.is_empty() || text.chars().count() > max || next_input::authorizes_release(&text) || texts.iter().any(|t| next_input::same_text(t, &text)) { continue; }
-        texts.push(text);
+        let text = util::clean(&redact_secrets(&s(&v["title"])));
+        let prompt = redact_secrets(s(&v["instruction"]).trim());
+        let fits = |t: &str, max: usize| !t.is_empty() && t.chars().count() <= max && !next_input::authorizes_release(t);
+        if !fits(&text, max) || !fits(&prompt, INSTRUCTION_CHARS) || out.iter().any(|p| next_input::same_text(&p.text, &text)) { continue; }
+        let name = s(&v["repo"]);
+        let repo = repos.iter().find(|r| r.name == name.trim()).cloned();
+        let terms = code::clean_terms(array(&v["look_for"]).iter().map(s));
+        out.push(Planned { text, prompt, repo, terms, files: vec![] });
     }
-    texts.into_iter().take(MAX_ACTIONS).enumerate().map(|(i, text)| Action { id: format!("a{}", i + 1), text, used_at: None }).collect()
-}
-
-fn rating_key(r: &Rated) -> &'static str {
-    match (r.vote, r.reason) {
-        (Vote::Up, _) => "card.fb.up",
-        (_, Some(Reason::BadActions)) => "card.fb.bad_actions",
-        (_, Some(Reason::BadReply)) => "card.fb.bad_reply",
-        (_, Some(Reason::WrongFacts)) => "card.fb.wrong_facts",
-        _ => "card.fb.down",
-    }
+    out.truncate(MAX_ACTIONS);
+    out
 }
 
 fn target(root: &Path, domain: &str, todo_id: &str) -> Result<std::result::Result<(String, Todo), Http>> {
@@ -346,35 +483,6 @@ pub fn card_api(root: &Path, domain: &str, todo_id: &str) -> Result<Http> {
     let mut view = json!(card);
     if let Some(d) = draft_of(root, &domain, &todo.id)? { view["draft"] = json!({"id": d.id, "text": d.text, "to": d.to, "channel": d.channel, "status": d.status}); }
     Ok((200, json!({"ok": true, "card": view})))
-}
-
-/// `POST /api/todos/card/feedback {domain, todo_id, vote: "up"|"down"|null, reason?}`. `not_a_todo` goes to triage
-/// ([`feedback`]), everything else to the next cards.
-pub fn feedback_api(root: &Path, body: &Value) -> Result<Http> {
-    let (domain, todo) = match target(root, &s(&body["domain"]), &s(&body["todo_id"]))? { Ok(t) => t, Err(e) => return Ok(e) };
-    let (Ok(vote), Ok(reason)) = (serde_json::from_value::<Option<Vote>>(body["vote"].clone()), serde_json::from_value::<Option<Reason>>(body["reason"].clone())) else {
-        return Ok(http::error(400, "vote 只能是 up、down 或 null，reason 只能是 not_a_todo、bad_actions、bad_reply 或 wrong_facts"));
-    };
-    if reason.is_some() && vote != Some(Vote::Down) { return Ok(http::error(400, "reason 只能和 vote=down 一起使用")); }
-    let not_a_todo = reason == Some(Reason::NotATodo);
-    let draft = if reason == Some(Reason::BadReply) { draft_of(root, &domain, &todo.id)?.map(|d| d.text) } else { None };
-    let known = todo_card::update(root, &domain, |doc| {
-        let Some(card) = doc.cards.get_mut(&todo.id).and_then(|e| e.card.as_mut()) else { return false };
-        card.feedback = vote.map(|vote| Feedback { vote, reason, at: util::iso_now() });
-        let actions = card.actions.iter().map(|a| a.text.as_str()).collect::<Vec<_>>().join(" / ");
-        let text = match reason {
-            Some(Reason::BadActions) => actions,
-            Some(Reason::BadReply) => draft.or_else(|| card.reply_points.clone()).unwrap_or_default(),
-            Some(Reason::WrongFacts) => card.body.clone(),
-            _ => [card.body.as_str(), &actions].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" | "),
-        };
-        let rated = vote.filter(|_| !not_a_todo).map(|vote| Rated { todo_id: todo.id.clone(), vote, reason, text: tidy_text(&text, 300) });
-        doc.rate(&todo.id, rated);
-        true
-    })?;
-    if !known { return Ok(http::error_tr(root, 404, "card_not_found", &[])); }
-    feedback::set_rejected(root, &domain, &format!("todo:{}", todo.id), not_a_todo.then(|| title_of(&todo)).as_deref())?;
-    Ok((200, json!({"ok": true})))
 }
 
 #[cfg(test)]

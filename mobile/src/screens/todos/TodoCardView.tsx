@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
-import native from "../../../modules/zeno-link/src/ZenoLink";
-import { loadTodoCard, sendCardFeedback } from "../../api";
+import { loadTodoCard } from "../../api";
 import { t } from "../../i18n";
 import { Icon, Spinner } from "../../Icons";
-import { REASONS, cardLead, cardParts, type Feedback, type TodoCard } from "../../logic/todoCard.ts";
+import { actionTarget, cardLead, cardParts, cardTime, type CardAction, type TodoCard } from "../../logic/todoCard.ts";
 import { pieces } from "../../logic/todoText.ts";
 import { sourceId, todoKey, type Todo } from "../../logic/todos.ts";
 import { animateLayout } from "../../motion";
@@ -17,7 +16,6 @@ import { DraftBox } from "../chat/DraftBox";
 export interface TodoCardState {
   card: TodoCard | null;
   reload: () => void;
-  vote: (next: Feedback | null) => void;
 }
 /** The card of a to-do; it is read again when `stamp` changes. */
 export function useTodoCard(todo: Todo | null, stamp: unknown): TodoCardState {
@@ -25,7 +23,7 @@ export function useTodoCard(todo: Todo | null, stamp: unknown): TodoCardState {
   const domain = todo?.domain ?? "";
   const id = todo?.id ?? "";
   const [held, setHeld] = useState<{ key: string; card: TodoCard | null }>({ key: "", card: null });
-  /** Only the answer to the newest request counts, and none from before a vote. */
+  /** Only the answer to the newest request counts. */
   const latest = useRef(0);
   const reload = useCallback(() => {
     const mine = ++latest.current;
@@ -39,115 +37,119 @@ export function useTodoCard(todo: Todo | null, stamp: unknown): TodoCardState {
     return () => void latest.current++;
   }, [reload, stamp]);
   const card = held.key === key ? held.card : null;
-  const vote = (next: Feedback | null) => {
-    if (!card) return;
-    latest.current++;
-    setHeld({ key, card: { ...card, feedback: next } });
-    // The answer to the reload shows what the computer really has.
-    void sendCardFeedback(domain, id, next).then((saved) => {
-      if (!saved) native.haptic("failure");
-      reload();
-    });
-  };
-  return { card, reload, vote };
+  return { card, reload };
 }
 
-function LeadLine({ card, now }: { card: TodoCard; now: number }) {
+/** Who asked, where and when. */
+function Meta({ card, now }: { card: TodoCard; now: number }) {
   const c = useTheme();
   const { sender, when, chat, direct, url } = cardLead(card, now);
-  const words = t.todos.card;
-  const body = useMemo(() => pieces(card.body), [card.body]);
-  const place = direct ? words.direct : chat;
+  const place = direct ? t.todos.card.direct : chat;
+  const parts = [
+    sender !== "" && <Text style={[styles.medium, { color: c.inkSoft }]}>{`@${sender}`}</Text>,
+    place !== "" && (
+      <Text
+        accessibilityRole={url ? "link" : undefined}
+        onPress={url ? () => openLink(url) : undefined}
+        style={url !== null && [styles.medium, { color: c.brandInk }]}
+      >
+        {place}
+      </Text>
+    ),
+    when !== "" && <Text style={styles.digits}>{when}</Text>,
+  ].filter(Boolean);
+  if (!parts.length) return null;
   return (
-    <Txt prose selectable>
-      {sender !== "" && <Text style={[styles.medium, { color: c.brandInk }]}>{`@${sender} `}</Text>}
-      {when !== "" && <Text style={styles.digits}>{`${when} `}</Text>}
-      {place !== "" && (
-        <>
-          {words.chatOpen}
-          <Text
-            accessibilityRole={url ? "link" : undefined}
-            onPress={url ? () => openLink(url) : undefined}
-            style={[styles.medium, url !== null && { color: c.brandInk }]}
-          >
-            {place}
-          </Text>
-          {words.chatClose}
-        </>
-      )}
-      <Pieces pieces={body} />
+    <Txt size="small" tone="inkMuted" selectable>
+      {parts.map((part, i) => (
+        <Fragment key={i}>
+          {i > 0 && " · "}
+          {part}
+        </Fragment>
+      ))}
     </Txt>
   );
 }
 
-function Votes({ feedback, onVote }: { feedback: Feedback | null; onVote: (next: Feedback | null) => void }) {
+/** A tap on the row starts it; the arrow at its end only shows what it would send. */
+function ActionRow({ action, first, disabled, starting, onStart }: {
+  action: CardAction;
+  first: boolean;
+  disabled: boolean;
+  starting: boolean;
+  onStart: () => void;
+}) {
   const c = useTheme();
-  const words = t.todos.card;
-  const [asking, setAsking] = useState(false);
-  const say = (next: Feedback | null) => {
-    native.haptic("tick");
-    if (asking) animateLayout(180);
-    setAsking(false);
-    onVote(next);
+  const [open, setOpen] = useState(false);
+  const { repo, files } = actionTarget(action);
+  const toggle = () => {
+    animateLayout(180);
+    setOpen(!open);
   };
-  const up = feedback?.vote === "up";
-  const down = feedback?.vote === "down";
   return (
-    <View style={local.votes}>
-      <View style={[styles.line, local.thumbs]}>
-        <Press onPress={() => say(up ? null : { vote: "up", reason: null })} label={words.voteUp} selected={up} slop={10}>
-          <Icon name="thumbUp" size={18} color={up ? c.brandInk : c.inkMuted} />
-        </Press>
-        <Press
-          onPress={() => {
-            animateLayout(180);
-            setAsking(!asking);
-          }}
-          label={words.voteDown}
-          selected={down}
-          expanded={asking}
-          slop={10}
-        >
-          <Icon name="thumbDown" size={18} color={down ? c.brandInk : c.inkMuted} />
-        </Press>
-      </View>
-      {asking && (
-        <View style={[styles.wrap, local.reasons]}>
-          {REASONS.map((reason) => {
-            const chosen = down && feedback?.reason === reason;
-            return (
-              <Press key={reason} selected={chosen} slop={3} onPress={() => say(chosen ? null : { vote: "down", reason })}>
-                {(pressed) => (
-                  <View style={[local.reason, { backgroundColor: pressed ? c.held : c.card }]}>
-                    <Txt size="small" medium={chosen} tone={chosen ? "brandInk" : "inkSoft"}>
-                      {words.reasons[reason]}
-                    </Txt>
-                  </View>
+    <View style={!first && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.line }}>
+      <View style={local.row}>
+        <Press flat disabled={disabled || action.used} busy={starting} onPress={onStart} style={styles.fill}>
+          {(pressed) => (
+            <View style={[local.start, pressed && { backgroundColor: c.held }]}>
+              <View style={local.mark}>
+                {starting ? (
+                  <Spinner size={16} />
+                ) : (
+                  <Icon name={action.used ? "check" : "send"} size={16} color={action.used ? c.inkMuted : c.brandInk} />
                 )}
-              </Press>
-            );
-          })}
-        </View>
+              </View>
+              <View style={styles.fill}>
+                <Txt tone={action.used ? "inkMuted" : "ink"}>{action.text}</Txt>
+                {repo !== "" && (
+                  <Txt size="small" tone="inkMuted">
+                    {[repo, files.join(", ")].filter(Boolean).join(" · ")}
+                  </Txt>
+                )}
+              </View>
+            </View>
+          )}
+        </Press>
+        {action.prompt !== "" && (
+          <Press flat onPress={toggle} label={t.todos.card.prompt} expanded={open}>
+            {(pressed) => (
+              <View style={[local.more, pressed && { backgroundColor: c.held }]}>
+                <View style={open && local.turned}>
+                  <Icon name="down" size={16} color={c.inkMuted} />
+                </View>
+              </View>
+            )}
+          </Press>
+        )}
+      </View>
+      {open && (
+        <Txt size="small" tone="inkSoft" selectable style={local.prompt}>
+          {action.prompt}
+        </Txt>
       )}
     </View>
   );
 }
 
 /** What is asked, what Zeno can take over and the reply it has ready. */
-export function TodoCardView({ card, now, canSend, busy, problem, onAction, onVote }: {
+export function TodoCardView({ card, now, canSend, running, busy, problem, onAction }: {
   card: TodoCard;
   now: number;
   canSend: boolean;
+  /** Zeno works on the to-do; the card is written again when it is done. */
+  running: boolean;
   /** A message to Zeno is on its way. */
   busy: boolean;
   /** Why the last action did not start. */
   problem: ReactNode;
   onAction: (id: string) => Promise<void>;
-  onVote: (next: Feedback | null) => void;
 }): ReactNode {
   const c = useTheme();
   const words = t.todos.card;
   const parts = cardParts(card);
+  const body = useMemo(() => pieces(card.body), [card.body]);
+  const written = cardTime(card.writtenAt, now);
+  const footer = running ? words.updates : written && words.updated(written);
   const [starting, setStarting] = useState("");
   const start = async (id: string) => {
     setStarting(id);
@@ -156,32 +158,27 @@ export function TodoCardView({ card, now, canSend, busy, problem, onAction, onVo
   };
   return (
     <Animated.View entering={FadeIn.duration(220)} style={[local.bubble, { backgroundColor: c.well }]}>
-      <LeadLine card={card} now={now} />
+      <View style={local.asked}>
+        <Meta card={card} now={now} />
+        <Txt prose selectable>
+          <Pieces pieces={body} />
+        </Txt>
+      </View>
       {parts.actions && canSend && (
         <View style={local.part}>
           <Txt bold>{words.actions}</Txt>
-          {card.actions.map((a) => (
-            <Press key={a.id} disabled={busy || a.used} onPress={() => void start(a.id)} style={local.action}>
-              {(pressed) => (
-                <View
-                  style={[
-                    styles.line,
-                    local.button,
-                    { borderColor: c.line, backgroundColor: a.used ? "transparent" : pressed ? c.held : c.card },
-                  ]}
-                >
-                  <Txt tone={a.used ? "inkMuted" : "ink"} style={local.label}>
-                    {a.text}
-                  </Txt>
-                  {busy && starting === a.id ? (
-                    <Spinner size={16} />
-                  ) : (
-                    <Icon name={a.used ? "check" : "next"} size={16} color={c.inkMuted} />
-                  )}
-                </View>
-              )}
-            </Press>
-          ))}
+          <View>
+            {card.actions.map((a, i) => (
+              <ActionRow
+                key={a.id}
+                action={a}
+                first={i === 0}
+                disabled={busy}
+                starting={busy && starting === a.id}
+                onStart={() => void start(a.id)}
+              />
+            ))}
+          </View>
           {problem}
         </View>
       )}
@@ -192,7 +189,11 @@ export function TodoCardView({ card, now, canSend, busy, problem, onAction, onVo
         </View>
       )}
       {parts.replied && <Txt tone="inkMuted">{words.replied(card.replied)}</Txt>}
-      {canSend && <Votes feedback={card.feedback} onVote={onVote} />}
+      {footer !== "" && (
+        <Txt size="small" tone="inkMuted" style={styles.digits}>
+          {footer}
+        </Txt>
+      )}
     </Animated.View>
   );
 }
@@ -200,19 +201,13 @@ export function TodoCardView({ card, now, canSend, busy, problem, onAction, onVo
 const local = StyleSheet.create({
   bubble: { borderRadius: 18, borderCurve: "continuous", padding: 16, gap: 16 },
   part: { gap: 8 },
-  action: { alignSelf: "flex-start", maxWidth: "100%" },
-  button: {
-    minHeight: 44,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    borderCurve: "continuous",
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    gap: 10,
-  },
-  label: { flexShrink: 1 },
-  votes: { gap: 10 },
-  thumbs: { gap: 18 },
-  reasons: { columnGap: 8, rowGap: 8 },
-  reason: { borderRadius: 12, borderCurve: "continuous", paddingHorizontal: 12, paddingVertical: 8 },
+  asked: { gap: 6 },
+  row: { flexDirection: "row", alignItems: "center" },
+  start: { minHeight: 44, flexDirection: "row", gap: 10, paddingVertical: 10, borderRadius: 10, borderCurve: "continuous" },
+  /** As high as the first line of the label beside it. */
+  mark: { width: 16, height: 22, justifyContent: "center" },
+  more: { width: 44, height: 44, borderRadius: 10, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
+  turned: { transform: [{ rotate: "180deg" }] },
+  /** Lines up with the label. */
+  prompt: { paddingLeft: 26, paddingRight: 12, paddingBottom: 12 },
 });

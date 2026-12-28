@@ -39,5 +39,12 @@ export function cardParts(card: Pick<TodoCard, "actions" | "draft" | "replied">)
   };
 }
 
+/** Where an action about code works: the repository and the short names of the files to start from. */
+export function actionTarget({ repo, files }: Pick<TodoCard["actions"][number], "repo" | "files">): { repo: string; files: string[] } {
+  const paths = (files ?? []).map((path) => path.split("/"));
+  const sameName = (name: string | undefined) => paths.filter((p) => p.at(-1) === name).length > 1;
+  return { repo: repo ?? "", files: paths.map((p) => p.slice(sameName(p.at(-1)) ? -2 : -1).join("/")) };
+}
+
 /** The to-do has a source message (`id:` is its own id), so it may have a card. */
 export const mayHaveCard = (sourceIds: string[]): boolean => sourceIds.some((id) => !id.startsWith("id:"));

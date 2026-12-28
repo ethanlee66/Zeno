@@ -29,7 +29,7 @@ export function useCodeChanges({ scope, title, session, onToast }: {
   const totals = useMemo(() => changesTotals(repos), [repos]);
   const show = () => void openChangesWindow(stableScope, title).then((ok) => { if (!ok) onToast?.(t.windowFailed, { tone: "error" }); });
 
-  return { totals, available: repos.length > 0, running: session.effectiveRunning || session.sending, show, onTurnSettled };
+  return { repos, totals, available: repos.length > 0, running: session.effectiveRunning || session.sending, show, onTurnSettled };
 }
 
 export type CodeChanges = ReturnType<typeof useCodeChanges>;

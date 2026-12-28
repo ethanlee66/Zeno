@@ -32,9 +32,5 @@ test("a card action is sent by its id, without a message", async () => {
     return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
   };
   await api.sendSessionMessage({ scope: { domain: "work", todoId: "t1" }, card_action: "a1", model: "m" });
-  await api.sendTodoCardFeedback({ domain: "work", todo_id: "t1", vote: null });
-  assert.deepEqual(bodies, [
-    { domain: "work", todo_id: "t1", card_action: "a1", model: "m" },
-    { domain: "work", todo_id: "t1", vote: null },
-  ]);
+  assert.deepEqual(bodies, [{ domain: "work", todo_id: "t1", card_action: "a1", model: "m" }]);
 });

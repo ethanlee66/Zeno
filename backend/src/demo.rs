@@ -131,15 +131,21 @@ pub fn seed(root: &Path, locale: Locale, today: NaiveDate) -> Result<()> {
                 domain: dom.into(), channel: "wechat".into(), to: card.lead.sender.clone(), text, todo_id: Some(id.clone()), source_ids: vec![source.into()], ..Default::default()
             })?.id);
         }
-        todo_card::update(root, dom, |doc| { doc.cards.insert(id, Entry { card: Some(card), ..Default::default() }); })
+        todo_card::update(root, dom, |doc| { doc.cards.insert(id, Entry { card: Some(Card { written_at: util::iso_now(), ..card }), ..Default::default() }); })
     };
     let lead = |sender: &str, chat: &str, time: &str, id: &str| Lead { sender: sender.into(), chat_name: chat.into(), chat_type: "group".into(), time: time.into(), message_id: id.into(), chat_url: None };
-    let act = |id: &str, text: &str| Action { id: id.into(), text: text.into(), used_at: None };
+    let act = |id: &str, text: &str, prompt: &str| Action { id: id.into(), text: text.into(), prompt: prompt.into(), ..Default::default() };
     card("work", "om_demo0000000001", Card {
         lead: lead(p("Mira", "林晓"), p("Lumenfield roadmap", "澄光路线图群"), &format!("{} 16:20", d(-1)), "om_demo0000000001"),
         body: p("asks you to review the Q3 roadmap draft before tomorrow's meeting. The order of the two platform projects is still open. The capacity numbers are a good place to start.",
             "请你在明天开会前审阅三季度路线图草案。两个平台项目谁先做还没定，可以先从人力估算看起。").into(),
-        actions: vec![act("a1", p("List the open questions in the roadmap draft", "列出路线图草案里的待定问题")), act("a2", p("Compare the draft with the Q2 roadmap", "对比草案和二季度路线图"))],
+        actions: vec![
+            act("a1", p("List the open questions in the roadmap draft", "列出路线图草案里的待定问题"),
+                p("Mira wants the Q3 roadmap draft reviewed before tomorrow's meeting; the order of the two platform projects is still open. Read the draft and list every question that still needs a decision: what it is about, who decides, and what is missing for it. Put the ones that block the meeting first. Do not change the draft.",
+                  "林晓请我在明天开会前审阅三季度路线图草案，两个平台项目谁先做还没定。请通读草案，列出所有还没定的问题：是什么、该谁定、还缺什么信息。会影响明天开会的排在前面。不要改动草案。")),
+            act("a2", p("Compare the draft with the Q2 roadmap", "对比草案和二季度路线图"),
+                p("Compare the Q3 roadmap draft with the Q2 roadmap: what was carried over, what is new, what was dropped, and where the capacity numbers differ. Give a short table and one conclusion on whether Q3 is realistic.",
+                  "对比三季度路线图草案和二季度路线图：哪些是延续的、哪些是新增的、哪些被去掉了，人力估算差在哪里。给一张简短的表，并用一句话判断三季度排得实不实际。"))],
         ..Default::default()
     })?;
     card("side", "wx3:900000000000000201", Card {

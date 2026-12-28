@@ -69,17 +69,25 @@ fn same_repo_target(root: &Path, domain: &str, existing_repo_path: &str, request
     norm(Path::new(requested_repo.trim())) == cur
 }
 
-/// The latest (or named) started session of a todo whose workspace still exists: what a workbench message continues.
-pub(crate) fn reusable_session(root: &Path, domain: &str, todo_id: &str, proposal_id: Option<&str>) -> Result<Option<ActionProposal>> {
-    let usable = |p: &ActionProposal| p.kind == KIND_TASK_SESSION
+fn is_reusable(p: &ActionProposal, todo_id: &str) -> bool {
+    p.kind == KIND_TASK_SESSION
         && p.todo_id.as_deref() == Some(todo_id)
         && p.status == "executed"
         && p.replaced_by.is_none()
-        && p.receipt.as_ref().is_some_and(|r| r.workspace_reclaimed_at.is_none());
-    if let Some(pid) = proposal_id { return Ok(read_proposal(root, domain, pid)?.filter(usable)); }
-    let mut candidates: Vec<_> = read_domain_proposals(root, domain).into_iter().filter(usable).collect();
-    candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    Ok(candidates.into_iter().next())
+        && p.receipt.as_ref().is_some_and(|r| r.workspace_reclaimed_at.is_none())
+}
+
+/// The latest (or named) started session of a todo whose workspace still exists: what a workbench message continues.
+pub(crate) fn reusable_session(root: &Path, domain: &str, todo_id: &str, proposal_id: Option<&str>) -> Result<Option<ActionProposal>> {
+    if let Some(pid) = proposal_id { return Ok(read_proposal(root, domain, pid)?.filter(|p| is_reusable(p, todo_id))); }
+    Ok(read_domain_proposals(root, domain).into_iter().filter(|p| is_reusable(p, todo_id)).max_by(|a, b| a.updated_at.cmp(&b.updated_at)))
+}
+
+/// The todo's latest session in `repo`, also when it has been elsewhere since: its unmerged work is there.
+fn session_in_repo(root: &Path, domain: &str, todo_id: &str, repo: &str) -> Option<ActionProposal> {
+    read_domain_proposals(root, domain).into_iter()
+        .filter(|p| is_reusable(p, todo_id) && !p.payload.is_session_dir() && same_repo_target(root, domain, &p.payload.repo_path, repo))
+        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
 }
 
 /// The session the to-do had before `pid`.
@@ -203,9 +211,15 @@ pub(crate) fn todo_ade_send_as(root: &Path, body: &Value, speaker: Speaker) -> R
     let mut prev_exact_inputs: Option<Vec<InputRef>> = None;
 
     let explicit_pid = non_empty_value(&body["proposal_id"]);
-    let reusable = reusable_session(root, &domain, &todo_id, explicit_pid.as_deref())?;
     let explicit_ws_kind = non_empty_value(&body["workspace_kind"]);
     let explicit_repo = non_empty_value(&body["repo"]);
+    // Only the instruction of a card stands on its own, so only that goes back to an earlier session.
+    let earlier = explicit_repo.as_deref().filter(|_| explicit_pid.is_none() && matches!(speaker, Speaker::Card))
+        .and_then(|repo| session_in_repo(root, &domain, &todo_id, repo));
+    let reusable = match earlier {
+        Some(p) => Some(p),
+        None => reusable_session(root, &domain, &todo_id, explicit_pid.as_deref())?,
+    };
     let mut workspace_switched = false;
     let rewind_turn = body["rewind_turn"].as_u64().and_then(|t| u32::try_from(t).ok());
     let restart = rewind_turn == Some(1);

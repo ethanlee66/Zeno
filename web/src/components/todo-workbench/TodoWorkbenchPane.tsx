@@ -277,12 +277,11 @@ export function TodoWorkbenchPane({
   const cleanSources = useMemo(() => sections.sources.map(stripMarkdownToPlain).filter(Boolean), [sections.sources]);
   const parsedBg = useMemo(() => parseBackgroundTimeline(sections.background), [sections.background]);
 
-  const { card: storedCard, reload: reloadCard, vote } = useTodoCard({
+  const { card: storedCard, reload: reloadCard } = useTodoCard({
     domain,
     todoId: todo.id,
     possible: mayHaveCard(sourceIds),
     stamp: `${todo.version}|${JSON.stringify(wbSummary ?? null)}`,
-    onToast,
   });
   // The results panel has the newest text of the draft, as the owner edits it there.
   const card = useMemo(
@@ -478,6 +477,7 @@ export function TodoWorkbenchPane({
               key={entity.key}
               card={card}
               title={<h2 className="text-base font-bold leading-snug text-ink">{titleContent}</h2>}
+              changes={changes}
               busy={session.sending || session.stopping || !session.proposalsLoaded}
               original={
                 <>
@@ -488,7 +488,6 @@ export function TodoWorkbenchPane({
               onAction={startCardAction}
               onCopyReply={() => void copyCardReply()}
               onEditReply={() => { if (!resolvedDraftRef.current?.focusDraft()) bumpDraftRefresh(); }}
-              onVote={(next, reason) => void vote(next, reason)}
               onMsg={onMsg}
             >
               {sections.links.length > 0 && <TodoLinks links={sections.links} />}

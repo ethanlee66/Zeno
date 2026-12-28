@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 const DIR: &str = "state/todo_cards";
-/// Rated cards the writer learns from.
-const MAX_RATED: usize = 10;
+/// Format of the files. Cards of another one are dropped: they are written again anyway.
+const VERSION: u32 = 2;
+/// Started actions whose wording is remembered per to-do.
+const MAX_SENT: usize = 30;
 
 /// Who asked, where and when: the card's first line, taken from the source message.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -16,11 +18,19 @@ pub struct Lead {
     #[serde(skip_serializing_if = "Option::is_none")] pub chat_url: Option<String>,
 }
 
-/// Something Zeno can do next in the to-do's session. A click sends `text` as it is.
+/// Something Zeno can do next in the to-do's session.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Action {
-    pub id: String, pub text: String,
+    /// Made from the wording, so a click on a card that was rewritten meanwhile never starts something else.
+    pub id: String,
+    /// What the button says.
+    pub text: String,
+    /// What a click sends: the whole instruction, with the repository and files to start from.
+    pub prompt: String,
+    /// The repository it is about, by name, and the files in it that matter.
+    #[serde(skip_serializing_if = "Option::is_none")] pub repo: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub files: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub used_at: Option<String>,
 }
 
@@ -28,21 +38,6 @@ pub struct Action {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Replied { pub text: String, pub message_id: String, pub at: String }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Vote { Up, Down }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Reason { NotATodo, BadActions, BadReply, WrongFacts }
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Feedback {
-    pub vote: Vote,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub reason: Option<Reason>,
-    pub at: String,
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -55,7 +50,7 @@ pub struct Card {
     #[serde(skip_serializing_if = "Option::is_none")] pub reply_points: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub draft_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub replied: Option<Replied>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub feedback: Option<Feedback>,
+    pub written_at: String,
 }
 
 /// A to-do's card and what is needed to write it and to notice the owner's reply; only [`Card`] leaves the backend.
@@ -67,40 +62,35 @@ pub struct Entry {
     pub rev: u64,
     /// Id of the chat the source message is in; empty when unknown.
     pub chat: String,
-    /// A direct chat: whatever the owner writes next there answers the message.
-    pub direct: bool,
+    /// When the newest message to the owner was sent: only what they write after it can answer it.
+    pub asked: String,
     /// The source message is the owner's own, so nobody waits for a reply.
     pub own: bool,
-    /// Attempts to write the card, and when the last one started (Unix seconds).
+    /// What the card was written from ([`crate::brain::todo_cards`]); another value makes it outdated.
+    pub basis: String,
+    /// What the last attempt was made with, how many there were with it, and when that one started (Unix seconds).
+    pub tried: String,
     pub attempts: u32,
     pub tried_at: i64,
+    /// The instructions the owner started, also of earlier cards: sent again, they are still Zeno's words.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub sent: Vec<String>,
+    /// Hash of the reply draft written for the card: another one means somebody changed it.
+    #[serde(skip_serializing_if = "String::is_empty")] pub draft: String,
 }
 
-/// A card the owner rated, kept after its to-do is gone.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Rated {
-    pub todo_id: String, pub vote: Vote,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub reason: Option<Reason>,
-    /// The part of the card the rating is about.
-    pub text: String,
+pub struct Cards {
+    #[serde(default)] version: u32,
+    #[serde(default)] pub cards: BTreeMap<String, Entry>,
 }
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Cards { pub cards: BTreeMap<String, Entry>, pub rated: Vec<Rated> }
-
-impl Cards {
-    /// Replaces the to-do's rating; `None` takes it back.
-    pub fn rate(&mut self, todo_id: &str, rated: Option<Rated>) {
-        self.rated.retain(|r| r.todo_id != todo_id);
-        self.rated.extend(rated);
-        self.rated = util::retained_tail(std::mem::take(&mut self.rated), MAX_RATED);
-    }
-}
+impl Default for Cards { fn default() -> Self { Self { version: VERSION, cards: BTreeMap::new() } } }
 
 pub fn path(root: &Path, domain: &str) -> PathBuf { root.join(DIR).join(format!("{domain}.json")) }
 
-pub fn load(root: &Path, domain: &str) -> Result<Cards> { Ok(util::read_typed(&path(root, domain))?.unwrap_or_default()) }
+pub fn load(root: &Path, domain: &str) -> Result<Cards> {
+    let doc: Option<Cards> = util::read_typed(&path(root, domain))?;
+    Ok(doc.filter(|d| d.version == VERSION).unwrap_or_default())
+}
 
 fn lock(root: &Path) -> Result<Lock> { Lock::wait(&root.join("state/locks/todo-cards.lock"), 5.0)?.ok_or_else(|| "todo cards busy".into()) }
 
@@ -125,19 +115,25 @@ pub fn keep_domains(root: &Path, domains: &[&str]) {
     }
 }
 
-/// What the to-do's card offers to do.
-pub fn actions(root: &Path, domain: &str, todo_id: &str) -> Result<Vec<Action>> {
-    Ok(load(root, domain)?.cards.remove(todo_id).and_then(|e| e.card).map(|c| c.actions).unwrap_or_default())
+/// Every instruction Zeno worded for the to-do: what its card offers now, and what the owner started before.
+pub fn worded(root: &Path, domain: &str, todo_id: &str) -> Result<Vec<String>> {
+    let Some(e) = load(root, domain)?.cards.remove(todo_id) else { return Ok(vec![]) };
+    Ok(e.card.into_iter().flat_map(|c| c.actions).map(|a| a.prompt).chain(e.sent).collect())
 }
 
-/// The text of an action, marked used before it is sent, so a double click starts one turn.
-pub fn claim_action(root: &Path, domain: &str, todo_id: &str, action: &str) -> Result<std::result::Result<String, Http>> {
+/// An action, marked used before it is sent, so a double click starts one turn.
+pub fn claim_action(root: &Path, domain: &str, todo_id: &str, action: &str) -> Result<std::result::Result<Action, Http>> {
     update(root, domain, |doc| {
-        let found = doc.cards.get_mut(todo_id).and_then(|e| e.card.as_mut()).and_then(|c| c.actions.iter_mut().find(|a| a.id == action));
-        match found {
+        let Some(e) = doc.cards.get_mut(todo_id) else { return Err(http::error_tr(root, 404, "card_action_not_found", &[])) };
+        match e.card.as_mut().and_then(|c| c.actions.iter_mut().find(|a| a.id == action)) {
             None => Err(http::error_tr(root, 404, "card_action_not_found", &[])),
             Some(a) if a.used_at.is_some() => Err(http::error_tr(root, 409, "card_action_used", &[])),
-            Some(a) => { a.used_at = Some(util::iso_now()); Ok(a.text.clone()) }
+            Some(a) => {
+                a.used_at = Some(util::iso_now());
+                e.sent.push(a.prompt.clone());
+                e.sent = util::retained_tail(std::mem::take(&mut e.sent), MAX_SENT);
+                Ok(a.clone())
+            }
         }
     })
 }

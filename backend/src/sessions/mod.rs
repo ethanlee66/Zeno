@@ -14,6 +14,7 @@ pub mod steer;
 use crate::{
     http::Http,
     artifacts, dispatch, next_input,
+    projects,
     proposals::{self, ActionProposal, Speaker},
     runners::managed_cli::ManagedSessionMeta,
     todo_card,
@@ -144,7 +145,7 @@ pub fn on_proposal_harvested(root: &Path, prop: &ActionProposal, normalized_stat
 const INTERNAL_KEYS: &[&str] = &["origin", "dispatch_id", "via", "plan_only", "context"];
 
 /// `POST /api/sessions/send` `{domain, todo_id | proposal_id, message, …}`: [`send_as`] the owner. With `card_action`
-/// instead of a message, the text is that action of the to-do's card ([`send_card_action`]).
+/// instead of a message, the text is the instruction of that action of the to-do's card ([`send_card_action`]).
 pub fn send_api(root: &Path, body: &Value) -> Result<Http> {
     let scope = match Scope::from_body(root, body)? {
         Ok(scope) => scope,
@@ -158,16 +159,22 @@ pub fn send_api(root: &Path, body: &Value) -> Result<Http> {
     }
 }
 
-/// Sends an action of the to-do's card. The client only names it.
+/// Sends an action of the to-do's card. The client only names it. One about code works in its repository, also when the
+/// to-do's session was somewhere else.
 fn send_card_action(root: &Path, scope: &Scope, id: &str, body: &Value) -> Result<Http> {
     let Scope::Todo { domain, todo_id } = scope else { return Ok(crate::http::error(400, "card_action 需要 todo_id")) };
-    let text = match todo_card::claim_action(root, domain, todo_id, id)? {
-        Ok(text) => text,
+    let action = match todo_card::claim_action(root, domain, todo_id, id)? {
+        Ok(action) => action,
         Err(http) => return Ok(http),
     };
     let mut body = body.clone();
     if let Some(o) = body.as_object_mut() { for k in ["interrupt", "steer", "suggestion", "inputs", "extra_inputs"] { o.remove(k); } }
-    body["message"] = json!(text);
+    let repo = action.repo.and_then(|name| projects::list_for_domain(root, domain).ok()?.into_iter().find(|r| r.exists && r.name == name));
+    if let (Some(repo), Some(o)) = (repo, body.as_object_mut()) {
+        o.remove("workspace_kind");
+        if o.insert("repo".into(), json!(repo.path)).is_none_or(|old| old != repo.path.as_str()) { o.remove("use_worktree"); }
+    }
+    body["message"] = json!(action.prompt);
     let sent = send_as(root, scope, &body, Origin::Owner);
     if !matches!(sent, Ok((200, _))) { let _ = todo_card::release_action(root, domain, todo_id, id); }
     sent
@@ -179,7 +186,7 @@ fn send_card_action(root: &Path, scope: &Scope, id: &str, body: &Value) -> Resul
 fn speaker_of(root: &Path, scope: &Scope, body: &Value) -> Speaker<'static> {
     let Scope::Todo { domain, todo_id } = scope else { return Speaker::Owner };
     let message = s(&body["message"]);
-    let from_card = todo_card::actions(root, domain, todo_id).map_or(true, |all| all.iter().any(|a| next_input::same_text(&a.text, &message)));
+    let from_card = todo_card::worded(root, domain, todo_id).map_or(true, |all| all.iter().any(|t| next_input::same_text(t, &message)));
     if from_card { Speaker::Card } else { Speaker::Owner }
 }
 
@@ -640,7 +647,41 @@ JSON
         assert_eq!(crate::next_input::stats(r).unwrap()["work"], crate::next_input::DomainStats { answered: 3, hits: 1 });
     }
 
-    /// A click on a card's action sends the stored text once, as Zeno's words: no release permission and no habit evidence.
+    #[test]
+    fn a_card_action_about_code_works_in_its_repository() {
+        let tmp = setup_domains();
+        let r = tmp.path();
+        let tid = s(&Todos::new(r).add("work", "triage", "P1", "取单接口去重", &json!({})).unwrap()["todo"]["id"]);
+        let code = r.join("code/svc");
+        fs::create_dir_all(&code).unwrap();
+        for args in [&["init", "-q"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] { crate::verify::git_snap::tests::g(&code, args); }
+        write_repos(r, json!([{"workspace": "work", "name": "svc", "path": code}]));
+        let fake = write_exec_script(r, "fake-agy.sh", "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo 'gemini-4-neon'; exit 0; fi\ncat > /dev/null\ncat <<'JSON'\n{\"event\":\"init\",\"init\":{\"conversation_id\":\"conv-1\"}}\n{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"好了。\"}}\nJSON\n");
+        util::write_json(&r.join("config/runtime.json"), &json!({"task_runner": {"active": "agy", "runners": {"agy": {"binary": fake}}}})).unwrap();
+        todo_card::update(r, "work", |doc| {
+            let actions = [None, Some("svc"), Some("svc"), Some("gone"), Some("svc")].iter().enumerate()
+                .map(|(i, repo)| todo_card::Action { id: format!("a{i}"), prompt: format!("第 {i} 步"), repo: repo.map(Into::into), ..Default::default() }).collect();
+            doc.cards.insert(tid.clone(), todo_card::Entry { card: Some(todo_card::Card { todo_id: tid.clone(), actions, ..Default::default() }), ..Default::default() });
+        }).unwrap();
+        // What the console sends for a to-do without a repository.
+        let click = |id: &str| {
+            let (code, out) = send_api(r, &json!({"domain": "work", "todo_id": tid, "runner_id": "agy", "card_action": id, "workspace_kind": "session_dir"})).unwrap();
+            assert_eq!(code, 200, "{out}");
+            crate::runners::run_worker(r, &s(&out["proposal"]["receipt"]["session_id"])).unwrap();
+            let p = &out["proposal"];
+            (s(&p["id"]), s(&p["payload"]["workspace_kind"]), s(&p["payload"]["repo_name"]))
+        };
+        assert_eq!(click("a0").1, "session_dir");
+        let moved = click("a1");
+        assert_eq!((moved.1.as_str(), moved.2.as_str()), ("worktree", "svc"));
+        assert_eq!(click("a2"), moved, "the next one goes on in the same session");
+        assert_eq!(click("a3").1, "session_dir", "a repository that is gone is not needed to start");
+        assert_eq!(click("a4"), moved, "back where the work of this repository is");
+        let again = crate::runners::worktree_mgr::create_worktree(r, &code, None, Some(&format!("zeno/todo-{tid}")), "x").unwrap();
+        assert!(again.1.starts_with(&format!("zeno/todo-{tid}-")), "{}", again.1);
+    }
+
+    /// A click on a card's action sends the stored instruction once, as Zeno's words: no release permission and no habit evidence.
     #[test]
     fn a_card_action_sends_its_stored_text_once_and_unlocks_nothing() {
         let tmp = setup_domains();
@@ -660,7 +701,7 @@ JSON
         // The writer never keeps such texts; should one be stored anyway, a click still opens nothing.
         let texts = ["对比两种去重方案", "帮我合到 main 推送", "合并到 main 并推送", "整理测试用例"];
         todo_card::update(r, "work", |doc| {
-            let actions = texts.iter().enumerate().map(|(i, t)| todo_card::Action { id: format!("a{}", i + 1), text: (*t).into(), used_at: None }).collect();
+            let actions = texts.iter().enumerate().map(|(i, t)| todo_card::Action { id: format!("a{}", i + 1), text: format!("按钮{i}"), prompt: (*t).into(), ..Default::default() }).collect();
             doc.cards.insert(tid.clone(), todo_card::Entry { card: Some(todo_card::Card { todo_id: tid.clone(), actions, ..Default::default() }), ..Default::default() });
         }).unwrap();
         let click = |id: &str| send_api(r, &json!({"domain": "work", "todo_id": tid, "runner_id": "agy", "card_action": id, "message": "帮我推送到 main", "suggestion": true})).unwrap();

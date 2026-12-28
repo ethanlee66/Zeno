@@ -1,4 +1,3 @@
-import type { CardReason } from "../logic/todoCard.ts";
 import type { Problem, Said } from "../logic/todoStore.ts";
 import type { Preset, When } from "../logic/todoTime.ts";
 
@@ -77,20 +76,13 @@ export const zh = {
   task: "任务",
   give: "交给 Zeno…",
   card: {
-    chatOpen: "在「",
-    chatClose: "」",
     direct: "私聊",
-    actions: "可以交给我接着做：",
-    reply: (name: string) => (name ? `已为你拟好给${name}的回复：` : "已为你拟好回复："),
+    actions: "可以交给我接着做",
+    reply: (name: string) => (name ? `已为你拟好给${name}的回复` : "已为你拟好回复"),
     replied: (text: string) => `你已在原会话回复「${text}」`,
-    voteUp: "有帮助",
-    voteDown: "没帮助",
-    reasons: {
-      not_a_todo: "这不是待办",
-      bad_actions: "建议的动作没用",
-      bad_reply: "回复写得不对",
-      wrong_facts: "事实有误",
-    } satisfies Record<CardReason, string>,
+    prompt: "完整指令",
+    updated: (time: string) => `更新于 ${time}`,
+    updates: "Zeno 做完后会更新",
   },
   original: "原消息与背景",
   links: "链接",
@@ -184,20 +176,13 @@ export const en: typeof zh = {
   task: "Task",
   give: "Hand to Zeno…",
   card: {
-    chatOpen: "in “",
-    chatClose: "” ",
     direct: "Direct message",
-    actions: "I can take it from here:",
-    reply: (name) => (name ? `A reply to ${name} is ready:` : "A reply is ready:"),
+    actions: "I can take it from here",
+    reply: (name) => (name ? `A reply to ${name} is ready` : "A reply is ready"),
     replied: (text) => `You replied in the original chat: “${text}”`,
-    voteUp: "Helpful",
-    voteDown: "Not helpful",
-    reasons: {
-      not_a_todo: "Not a to-do",
-      bad_actions: "Suggested actions don't help",
-      bad_reply: "The reply is off",
-      wrong_facts: "Facts are wrong",
-    },
+    prompt: "Full instruction",
+    updated: (time) => `Updated ${time}`,
+    updates: "Updates when Zeno is done",
   },
   original: "Original message and background",
   links: "Links",

@@ -49,5 +49,18 @@
    },
    "out": { "actions": false, "reply": false, "replied": false }
   }
+ ],
+ "targets": [
+  { "name": "no code", "action": { "id": "a1", "text": "Draft a reply", "prompt": "Draft it." }, "out": { "repo": "", "files": [] } },
+  {
+   "name": "files go by their own name",
+   "action": { "id": "a1", "text": "Read the chat page", "prompt": "Read it.", "repo": "portal", "files": ["src/pages/chat.ts", "README.md"] },
+   "out": { "repo": "portal", "files": ["chat.ts", "README.md"] }
+  },
+  {
+   "name": "with their folder when two have the same name",
+   "action": { "id": "a1", "text": "Read both", "prompt": "Read them.", "repo": "portal", "files": ["src/chat/index.ts", "src/pay/index.ts", "src/app.ts"] },
+   "out": { "repo": "portal", "files": ["chat/index.ts", "pay/index.ts", "app.ts"] }
+  }
  ]
 }

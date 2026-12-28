@@ -9,7 +9,7 @@ globalThis.document ??= { documentElement: {} };
 globalThis.fetch = async () => new Response("{}");
 const { chosenOptionIds, choiceAnswerText, extractChoice, latestQuestion } = await load("src/components/ask/choice.ts");
 const { dueState, isDueTodayOpen, isSnoozedNow } = await load("src/utils/todoMeta.ts");
-const { cardLead, cardParts } = await load("src/utils/todoCard.ts");
+const { actionTarget, cardLead, cardParts } = await load("src/utils/todoCard.ts");
 const { pictureLine } = await load("src/utils/replyImages.ts");
 const { setLocale } = await load("src/i18n/index.tsx");
 
@@ -61,3 +61,4 @@ for (const c of samples("reply-images").cases) test(`picture line: ${c.name}`, (
 const card = samples("todo-card");
 for (const c of card.leads) test(`card lead: ${c.name}`, () => assert.deepEqual(cardLead({ lead: c.lead }, new Date(c.now)), c.out));
 for (const c of card.parts) test(`card parts: ${c.name}`, () => assert.deepEqual(cardParts(c.card), c.out));
+for (const c of card.targets) test(`card action target: ${c.name}`, () => assert.deepEqual(actionTarget(c.action), c.out));

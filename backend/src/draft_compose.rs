@@ -342,12 +342,14 @@ pub(crate) fn compose_for_todo_with(root: &Path, input: outbox::NewDraft, style:
 }
 
 /// The reply on a to-do's card (`brain::todo_cards`): `input.text` holds only the points, so nothing is saved when
-/// writing fails. `None`: the to-do got a draft in the meantime, which stays as it is.
-pub(crate) fn compose_for_card(root: &Path, input: outbox::NewDraft, cfg: &BrainConfig) -> Result<Option<outbox::Draft>> {
+/// writing fails. `old` gets the new text instead of a second draft. `None`: the to-do got a draft in the meantime, or
+/// `old` was touched; both stay as they are.
+pub(crate) fn compose_for_card(root: &Path, input: outbox::NewDraft, old: Option<&outbox::Draft>, cfg: &BrainConfig) -> Result<Option<outbox::Draft>> {
     let mut draft = outbox::resolve_for_todo(root, input)?;
     let points = std::mem::take(&mut draft.text);
     let (text, voice) = compose_text(root, &Job { draft: &draft, points: &points, style: "", inferred_sources: true }, cfg)
         .map_err(|e| match e { Fail::Refused(e) | Fail::Failed(e) => e })?;
+    if let Some(old) = old { return outbox::revoice(root, old, &text, voice); }
     if !outbox::list_filtered(root, Some(&draft.domain), None, draft.todo_id.as_deref())?.is_empty() { return Ok(None); }
     (draft.intent, draft.text, draft.voice) = (points, text, voice);
     outbox::create_unnoted(root, draft).map(Some)

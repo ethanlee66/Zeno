@@ -310,16 +310,15 @@ export interface Draft { voice?: DraftVoice; unvoiced?: boolean; id: string; dom
 export interface TodoCard {
   todo_id: string;
   lead: { sender: string; chat_name: string; chat_type: string; time: string; message_id: string; chat_url?: string | null };
-  /** Continues the lead line ("@sender HH:MM in chat"). */
+  /** Follows the lead line, so it starts with what the sender did. */
   body: string;
-  actions: { id: string; text: string; used_at?: string | null }[];
+  /** `prompt` is the complete instruction a click sends; `files` are paths in `repo`. */
+  actions: { id: string; text: string; prompt: string; repo?: string; files?: string[]; used_at?: string | null }[];
   draft?: Pick<Draft, "id" | "text" | "to" | "channel" | "status"> | null;
   /** The owner's own answer in the original chat. */
   replied?: { text: string; message_id: string; at: string } | null;
-  feedback?: { vote: TodoCardVote; reason?: TodoCardReason | null; at: string } | null;
+  written_at: string;
 }
-export type TodoCardVote = "up" | "down";
-export type TodoCardReason = "not_a_todo" | "bad_actions" | "bad_reply" | "wrong_facts";
 
 /** What the tray and the app menu can open (`desktop/src/main/attention.ts`). */
 export type DesktopAction =

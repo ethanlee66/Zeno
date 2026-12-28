@@ -100,6 +100,12 @@ fn removed(root: &Path, repo: &Path, origin: &Origin, head_sha: Option<&str>, ou
     Some(RepoChanges { branch: origin.branch.clone(), target: Some(target.name), merged: true, removed: true, ..out })
 }
 
+/// `(repository, changed files)` for each place where the scope's sessions left work that is not merged.
+pub fn changed_files(root: &Path, scope: &Scope) -> Vec<(String, Vec<String>)> {
+    places::of_scope(root, scope).iter().filter_map(|p| examine(root, p)).filter(|r| !r.files.is_empty())
+        .map(|r| (r.name, r.files.into_iter().map(|f| f.path).collect())).collect()
+}
+
 // ---- endpoints ----
 
 /// `GET /api/sessions/changes`.

@@ -165,13 +165,20 @@ fn create_worktree_inner(
         return Err(format!("基线分支名格式无效：{base}"));
     }
     let suffix = short_suffix();
-    let branch_name = match trim_opt(branch) {
+    let mut branch_name = match trim_opt(branch) {
         Some(b) => {
             if !valid_git_ref(b) { return Err(format!("新分支名格式无效：{b}")); }
             b.to_string()
         }
         None => format!("zeno/{}-{suffix}", slug(title, 28)),
     };
+    let absent = |name: &str| git_out(root, repo_path, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{name}")], GIT_META_TIMEOUT_SECS).code == 1;
+    // A name Zeno makes is the same for every session of a to-do; an earlier one may still hold it.
+    let mut branch_was_absent = absent(&branch_name);
+    if !branch_was_absent && branch_name.starts_with("zeno/") {
+        branch_name = format!("{branch_name}-{suffix}");
+        branch_was_absent = absent(&branch_name);
+    }
     let repo_slug = repo_path.file_name().and_then(|n| n.to_str()).map(|s| slug(s, 32)).unwrap_or_else(|| "repo".into());
     let dir_name = format!("{}-{suffix}", slug(&branch_name, 36));
     let wt_dir = match session_slot {
@@ -183,12 +190,6 @@ fn create_worktree_inner(
     }
     let repo_str = repo_path.to_string_lossy().into_owned();
     let wt_str = wt_dir.to_string_lossy().into_owned();
-    let full_ref = format!("refs/heads/{branch_name}");
-    // Remember whether `branch_name` was absent before `worktree add -b`: if git creates the branch
-    // and then fails mid-checkout (e.g. network error on a partial clone), roll back the orphan
-    // branch so retrying the card with the same branch name does not hit "already exists".
-    let branch_was_absent =
-        git_out(root, repo_path, &["show-ref", "--verify", "--quiet", &full_ref], GIT_META_TIMEOUT_SECS).code == 1;
     let args = runtime::strings(&["git", "-C", &repo_str, "worktree", "add", "-b", &branch_name, &wt_str, base]);
     let out = runtime::run_with_env(
         root,
@@ -200,6 +201,8 @@ fn create_worktree_inner(
         &["GIT_NO_LAZY_FETCH"],
     );
     if out.code != 0 {
+        // Git may create the branch and then fail mid-checkout (e.g. network error on a partial clone): roll back the
+        // orphan so retrying the card does not collide with it.
         if branch_was_absent {
             let _ = git_out(root, repo_path, &["branch", "-D", "--", &branch_name], GIT_META_TIMEOUT_SECS);
         }

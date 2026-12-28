@@ -287,7 +287,6 @@ impl Api {
             "/api/sessions/changes/open" => crate::sessions::changes::open_api(&self.root, body),
             "/api/reclaim/preview" => crate::reclaim::preview_api(&self.root, body),
             "/api/reclaim" => crate::reclaim::execute_api(&self.root, body),
-            "/api/todos/card/feedback" => crate::brain::todo_cards::feedback_api(&self.root, body),
             "/api/todos/add" => {
                 let sec = s(&body["section"]);
                 ok_status(self.todos.add(&s(&body["domain"]), if sec.is_empty() { "triage" } else { &sec }, &s(&body["priority"]), &s(&body["text"]), &json!({"due": body["due"]}))?)

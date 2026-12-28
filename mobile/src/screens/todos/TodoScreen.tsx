@@ -369,7 +369,7 @@ export function TodoScreen({
   const [draftNonce, setDraftNonce] = useState(0);
   // Every load of the lists reads the card again: it is written in the background.
   const stamp = useMemo(() => ({ data, draftNonce }), [data, draftNonce]);
-  const { card, reload: reloadCard, vote } = useTodoCard(todo ?? null, stamp);
+  const { card, reload: reloadCard } = useTodoCard(todo ?? null, stamp);
   const openTask = (id: string) => nav.push({ kind: "card", id });
   const start = todo ? starts[todoKey(todo)] : undefined;
   const startAction = async (of: Todo, cardAction: string) => {
@@ -435,10 +435,10 @@ export function TodoScreen({
                   card={card}
                   now={now}
                   canSend={canSend}
+                  running={phaseOf(todo, link) === "running"}
                   busy={start === null}
                   problem={start && !talks ? <StartProblem failure={start} /> : null}
                   onAction={(id) => startAction(todo, id)}
-                  onVote={vote}
                 />
               )}
               <TodoDrafts

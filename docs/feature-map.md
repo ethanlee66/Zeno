@@ -64,7 +64,7 @@
 - **API 锚点**：
   - `GET /api/overview`：返回 `200`，包含 `todos`（按域聚合的数组）、`todo_versions`、`todo_workbenches`、`merge_hints`、`demo`。
   - `GET /api/sessions/next_stats`：返回 `200`，按域返回预测下一句的回应数与命中数（`domains.<id>.answered` / `hits`）。
-  - `GET /api/todos/card`：返回 `200` 与 `card`（没有时为 `null`）；`todo_workbenches.<域>.<id>.card_rev` 变化时重新读取。反馈走 `POST /api/todos/card/feedback`，点动作走 `POST /api/sessions/send` 的 `card_action`（`docs/design/todo-card.md`）。
+  - `GET /api/todos/card`：返回 `200` 与 `card`（没有时为 `null`）；`todo_workbenches.<域>.<id>.card_rev` 变化时重新读取。点动作走 `POST /api/sessions/send` 的 `card_action`（`docs/design/todo-card.md`）。
   - `GET /api/domains`：返回 `200`，包含当前生效的工作区清单（`--demo` 下为 `work` / `side` / `personal`）。
   - `GET /api/outbox`、`GET /api/todos/attachments`、`GET /api/message/context`：均严格按单域隔离返回，跨域查询不泄漏数据。
 - **DOM / 行为锚点**：
