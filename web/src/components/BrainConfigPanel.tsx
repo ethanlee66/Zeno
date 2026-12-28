@@ -167,6 +167,7 @@ export function BrainConfigPanel({ onToast, onChanged, onDirtyChange }: {
       if (isFast && !(await flushPendingFastKey(fast))) return;
       const res = isFast ? await testFastBrain(fast) : await testBrainSettings(draft);
       setRes(res);
+      if (!isFast && res.ok) onChanged();
       if (isFast && res.ok && !rawFast.enabled) {
         updateFast({ enabled: true });
         onToast(tb.fastAutoEnabled);

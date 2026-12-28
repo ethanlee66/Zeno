@@ -56,6 +56,9 @@ const shell = {
     brainLastOk: (label: string | undefined, time: string) => `AI 引擎${label ? `（${label}）` : ""}上次成功 ${time}`,
     since: (time: string) => `自 ${time} 起`,
     fix: { sources: "前往数据源", brain: "前往 AI 引擎" },
+    dismiss: "忽略",
+    dismissTip: "忽略当前告警；问题没解决时会再次提示",
+    dismissFailed: "忽略告警失败",
   },
   sidebar: {
     collapse: "收起侧边栏",

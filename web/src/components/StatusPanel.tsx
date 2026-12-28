@@ -63,13 +63,14 @@ export interface StatusPanelProps {
   onSync: () => Promise<void>;
   onReload: () => Promise<void>;
   onOpenSection: (section: SettingsSection) => void;
+  onDismissAlert: (key: string) => Promise<void>;
   onToast: ToastFn;
   onDirtyChange?: (dirty: boolean) => void;
   onBusyChange?: (busy: boolean) => void;
 }
 
 export function StatusPanel({
-  data, desktopInfo, syncing, onSync, onReload, onOpenSection, onToast, onDirtyChange, onBusyChange,
+  data, desktopInfo, syncing, onSync, onReload, onOpenSection, onDismissAlert, onToast, onDirtyChange, onBusyChange,
 }: StatusPanelProps) {
   const ts = useT().settings.status;
   const [tab, setTab] = useState<StatusTab>("overview");
@@ -302,7 +303,7 @@ export function StatusPanel({
       </SettingsTabBar>
 
       {/* Health alerts stay visible across tabs when present */}
-      <HealthBanner health={data.health} onOpenSection={onOpenSection} />
+      <HealthBanner health={data.health} onOpenSection={onOpenSection} onDismiss={onDismissAlert} />
 
       {tab === "overview" && (
         <StatusOverviewTab

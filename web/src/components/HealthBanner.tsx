@@ -1,9 +1,10 @@
+import { useState } from "react";
 import { ArrowRight, CircleAlert, TriangleAlert } from "lucide-react";
 import { useT } from "../i18n";
 import type { HealthAlert, ZenoHealth } from "../types";
 import { formatShortTime } from "../utils/common";
 import type { SettingsSection } from "./SettingsModal";
-import { Button } from "./ui";
+import { Button, Tooltip } from "./ui";
 
 /** Settings page where the owner can fix an alert, if there is one. */
 function fixSection(a: HealthAlert): "sources" | "brain" | null {
@@ -11,12 +12,26 @@ function fixSection(a: HealthAlert): "sources" | "brain" | null {
   return a.key.startsWith("source:") && a.key !== "source:zeno_sync" ? "sources" : null;
 }
 
-export function HealthBanner({ health, onOpenSection }: { health?: ZenoHealth | null; onOpenSection: (section: SettingsSection) => void }) {
+export function HealthBanner({
+  health, onOpenSection, onDismiss,
+}: {
+  health?: ZenoHealth | null;
+  onOpenSection: (section: SettingsSection) => void;
+  onDismiss?: (key: string) => void | Promise<void>;
+}) {
   const t = useT(), th = t.shell.health;
+  const [dismissingKey, setDismissingKey] = useState<string | null>(null);
   const alerts = Array.isArray(health?.alerts) ? health.alerts : [];
   if (alerts.length === 0) return null;
   const sorted = [...alerts].sort((a, b) => (a.level === "error" ? 0 : 1) - (b.level === "error" ? 0 : 1));
   const lastOk = health?.brain?.last_ok_at ?? health?.webhook?.last_ok_at;
+
+  async function handleDismiss(key: string) {
+    if (!onDismiss || dismissingKey) return;
+    setDismissingKey(key);
+    try { await onDismiss(key); } finally { setDismissingKey(null); }
+  }
+
   return (
     <ul className="space-y-2">
       {sorted.map((a) => {
@@ -31,11 +46,25 @@ export function HealthBanner({ health, onOpenSection }: { health?: ZenoHealth | 
               <p className="leading-5 font-medium break-words text-stone-800">{a.message}</p>
               {meta && <p className="mt-0.5 tabular-nums text-stone-500">{meta}</p>}
             </div>
-            {section && (
-              <Button variant="secondary" size="xs" className="self-center" onClick={() => onOpenSection(section)}>
-                {th.fix[section]}<ArrowRight className="h-3 w-3" aria-hidden="true" />
-              </Button>
-            )}
+            <div className="flex shrink-0 items-center gap-1.5 self-center">
+              {section && (
+                <Button variant="secondary" size="xs" onClick={() => onOpenSection(section)}>
+                  {th.fix[section]}<ArrowRight className="h-3 w-3" aria-hidden="true" />
+                </Button>
+              )}
+              {onDismiss && (
+                <Tooltip content={th.dismissTip}>
+                  <Button
+                    variant="ghost" size="xs"
+                    loading={dismissingKey === a.key}
+                    disabled={dismissingKey !== null}
+                    onClick={() => void handleDismiss(a.key)}
+                  >
+                    {th.dismiss}
+                  </Button>
+                </Tooltip>
+              )}
+            </div>
           </li>
         );
       })}

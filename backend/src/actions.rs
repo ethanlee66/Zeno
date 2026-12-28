@@ -17,6 +17,8 @@ pub fn sync(root: &Path, raw: &str) -> Result<Value> {
     if out.code == crate::sync::EXIT_BUSY {
         return Ok(json!({"ok": false, "busy": true, "only": only, "error": "同步正在进行中，请稍候", "message": "另一个同步正在进行"}));
     }
+    let result = json!({"ok": out.code == 0, "error": format!("rc={}: {}", out.code, runtime::tail(out.stderr.trim(), 160))});
+    let _ = crate::events::health::update(root, &util::read_json(&root.join("config/events.json")), None, None, Some(&result), false);
     Ok(json!({
         "ok": out.code == 0, "only": only,
         "duration_seconds": (start.elapsed().as_secs_f64() * 100.0).round() / 100.0,

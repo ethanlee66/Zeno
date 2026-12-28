@@ -188,7 +188,20 @@ impl Api {
             "/api/wechat/plugin/uninstall" => crate::sync::plugin::uninstall_api(&self.root),
             "/api/wechat/routing/suggest" => crate::wechat_suggest::suggest_api(&self.root, body),
             "/api/wechat/routing/suggest/cancel" => crate::wechat_suggest::cancel_api(&self.root, body),
-            "/api/config" => config_api::save(&self.root, body),
+            "/api/config" => {
+                let res = config_api::save(&self.root, body)?;
+                if res.0 == 200 {
+                    let _ = crate::events::health::update(&self.root, &util::read_json(&self.root.join("config/events.json")), None, None, None, false);
+                }
+                Ok(res)
+            }
+            "/api/health/dismiss" => {
+                let key = s(&body["key"]);
+                match crate::events::health::dismiss(&self.root, &key) {
+                    Ok(health) => Ok((200, json!({"ok": true, "dismissed": key.trim(), "alerts": health["alerts"]}))),
+                    Err(e) => Ok(error(400, e)),
+                }
+            }
             "/api/config/merge" => config_api::merge(&self.root, body),
             "/api/settings/locale" | "/api/settings/runtime" => self.put(path, body),
             "/api/sources/keychain" => crate::sources_api::save_keychain(&self.root, body),
@@ -419,5 +432,18 @@ mod locale_tests {
         let v = api.get("/api/overview", &[]).unwrap().1;
         assert_eq!(v["todos"]["work"].as_array().map(Vec::len), Some(5));
         assert_eq!(api.get("/api/overview/status", &[]).unwrap().1["demo"], json!(true));
+    }
+
+    #[test]
+    fn health_dismiss_validates_key_and_clears_alert() {
+        let root = util::test_root();
+        let mut api = Api::new(root.path());
+        assert_eq!(api.post("/api/health/dismiss", &json!({"key": "  "})).unwrap().0, 400);
+        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        let (st, res) = api.post("/api/health/dismiss", &json!({"key": "brain_failing"})).unwrap();
+        assert_eq!((st, &res["ok"], &res["dismissed"], &res["alerts"]), (200, &json!(true), &json!("brain_failing"), &json!([])));
+        let status = api.get("/api/overview/status", &[]).unwrap().1;
+        assert_eq!(status["health"]["alerts"], json!([]));
     }
 }

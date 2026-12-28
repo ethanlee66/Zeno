@@ -57,6 +57,9 @@ const shell = {
     brainLastOk: (label: string | undefined, time: string) => `AI engine${label ? ` (${label})` : ""} last succeeded ${time}`,
     since: (time: string) => `Since ${time}`,
     fix: { sources: "Open sources", brain: "Open AI engine" },
+    dismiss: "Dismiss",
+    dismissTip: "Dismiss this alert; it comes back if the problem continues",
+    dismissFailed: "Failed to dismiss alert",
   },
   sidebar: {
     collapse: "Collapse sidebar",

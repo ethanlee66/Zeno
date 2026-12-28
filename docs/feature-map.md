@@ -207,7 +207,7 @@
 - **设置 → 运行状态（`status`）**：点击侧栏同步/状态区域或「设置 → 运行状态」进入 `StatusPanel`（`web/src/components/StatusPanel.tsx`），包含三个子 Tab：`overview`（运行概览）、`schedules`（定时节奏）、`system`（日志排障）。
 
 ### 预期行为
-- **健康横幅（`HealthBanner`）**：无告警时返回 `null` 不占位；存在告警时按严重级别排序（`error` 优先于 `warn`），每条告警一张卡片，展示开始时间与前往对应设置页的按钮；仅 AI 引擎告警展示最近一次成功运行时间（`brain.last_ok_at`）。
+- **健康横幅（`HealthBanner`）**：无告警时返回 `null` 不占位；存在告警时按严重级别排序（`error` 优先于 `warn`），每条告警一张卡片，展示开始时间、前往对应设置页按钮与「忽略」按钮（顶栏告警弹层也支持单条忽略）；忽略只清除当前告警，不会屏蔽后续新失败；没有恢复就再次出现的告警沿用原来的开始时间，不当成新告警重复通知；配置类告警（agy 全局 MCP 未绑定）忽略 7 天后若仍存在会再次提示。AI 引擎告警在用已保存的配置「测试连接」通过、修改或暂停引擎配置、或连续 24 小时无新失败时自动清除；数据源告警在手动同步恢复或停用数据源后立即清除。仅 AI 引擎告警展示最近一次成功运行时间（`brain.last_ok_at`）。
 - **状态总览与手动操作（`StatusOverviewTab` / `StatusSchedulesTab`）**：
   - `overview`：顶部摘要条展示健康状态、后台服务数、AI 引擎快捷入口与最近同步时间；按「实时连接服务」与「后台任务与触发器」分组列出守护进程（支持一键跳转对应日志、重启已启用的飞书/企微流服务；未启用的实时服务显示「未启用」），并展示邮箱采集、飞书实时订阅与手动触发同步/新消息分拣试跑/兜底补抓的命令输出预览。
   - `schedules`：配置提醒轮询开关、间隔分钟数、最低提醒级别与免打扰静音时段；存在未保存改动时通过 `statusDirty` 在侧栏和设置导航标红点。
@@ -217,6 +217,7 @@
 - **源码锚点**：`web/src/components/HealthBanner.tsx`、`web/src/components/SidebarParts.tsx`（`DomainScopeBar` 告警角标）、`web/src/components/StatusPanel.tsx`、`web/src/components/status/StatusOverviewTab.tsx`、`web/src/components/status/StatusSchedulesTab.tsx`、`web/src/components/status/StatusLogsTab.tsx`、`web/src/components/status/useLogInventory.ts`、`backend/src/logs.rs`。
 - **API 锚点**：
   - `GET /api/health`：返回 `200`，`{"ok": true, "time": "<RFC3339>"}`。
+  - `POST /api/health/dismiss`（`{key}`）：忽略指定运行告警并返回最新告警列表，缺 `key` 返回 `400`；仅对控制台本机端口开放。
   - `GET /api/overview`：返回 `200`，包含 `health`、`sync_status`、`daemons`、`schedules`；不含日志内容。
   - `GET /api/schedules`：返回 `200`，返回当前调度配置与 `event_state`。
   - `GET /api/logs/sources`、`GET /api/logs/read`、`GET /api/logs/bundle`：日志源清单与近 7 天计数、日志读取、诊断包（未知日志源返回 `400`）。

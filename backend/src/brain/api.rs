@@ -12,6 +12,15 @@ fn load_current(root: &Path) -> Result<(&'static str, BrainConfig)> {
     load(root, &util::read_json(&root.join("config/events.json")))
 }
 
+/// The settings an AI run depends on. A new field counts unless it is listed here as unrelated to whether runs succeed.
+fn engine_settings(cfg: &BrainConfig) -> Value {
+    let mut v = json!(cfg);
+    if let Some(o) = v.as_object_mut() {
+        for k in ["chat_permission_mode", "coalesce_window_seconds", "triage_reuse_session", "fast_brain"] { o.remove(k); }
+    }
+    v
+}
+
 fn invalid_resp(msg: String) -> Http {
     (400, json!({"ok": false, "code": "invalid", "error": msg}))
 }
@@ -69,15 +78,19 @@ pub fn save(root: &Path, body: &Value) -> Result<Http> {
             "version": current, "config": latest["config"],
         })));
     }
+    let mut prev_cfg = None;
     if path.is_file() {
         let (_, prev) = load_current(root)?;
         if raw.get("chat_permission_mode").is_none() { cfg.chat_permission_mode = prev.chat_permission_mode; }
         if raw.get("single_shot_triage").is_none() { cfg.single_shot_triage = prev.single_shot_triage; }
-        if raw.get("triage_effort").is_none() { cfg.triage_effort = prev.triage_effort; }
+        if raw.get("triage_effort").is_none() { cfg.triage_effort = prev.triage_effort.clone(); }
         if raw.get("triage_reuse_session").is_none() { cfg.triage_reuse_session = prev.triage_reuse_session; }
         util::backup(root, "brain", &util::read(&path)?)?;
+        prev_cfg = Some(prev);
     }
     util::write_json(&path, &json!(cfg))?;
+    let engine_changed = prev_cfg.as_ref().is_none_or(|p| engine_settings(p) != engine_settings(&cfg));
+    let _ = crate::events::health::on_brain_config_saved(root, engine_changed);
     Ok((200, json!({
         "ok": true, "source": "file", "version": file_version(&path), "config": cfg,
         "providers": providers::discover(root, &cfg),
@@ -113,12 +126,19 @@ pub fn test_fast(root: &Path, body: &Value) -> Result<Http> {
 }
 
 pub fn test(root: &Path, body: &Value) -> Result<Http> {
+    let saved = load_current(root).map(|(_, c)| c);
     let cfg = if body["config"].is_object() {
         match validate(&body["config"]) { Ok(c) => c, Err(m) => return Ok(invalid_resp(m)) }
     } else {
-        load_current(root)?.1
+        saved.clone()?
     };
-    Ok((200, probe(root, &cfg)))
+    let res = probe(root, &cfg);
+    // An unsaved draft says nothing about the engine background runs use.
+    if res["ok"] == true && cfg.mode == "local_cli" && saved.is_ok_and(|p| engine_settings(&p) == engine_settings(&cfg)) {
+        let events_cfg = util::read_json(&root.join("config/events.json"));
+        let _ = crate::events::health::update(root, &events_cfg, Some(true), None, None, false);
+    }
+    Ok((200, res))
 }
 
 #[cfg(test)]
@@ -163,5 +183,51 @@ mod tests {
         assert!(!s(&saved["version"]).is_empty());
         let (code, conflict) = save(root.path(), &json!({"config": {"mode": "disabled"}, "expected_version": "stale"})).unwrap();
         assert_eq!((code, &conflict["code"]), (409, &json!("conflict")));
+    }
+
+    #[test]
+    fn saving_engine_change_or_passing_probe_clears_brain_failing_alert() {
+        let root = util::test_root();
+        let fake = crate::testkit::write_exec_script(root.path(), "ok-cli.sh", "#!/bin/sh\ncat >/dev/null\necho '{\"is_error\":false,\"result\":\"OK personal\",\"num_turns\":1}'\n");
+        let base_cfg = json!({
+            "mode": "local_cli", "provider": "custom",
+            "custom": {"binary": fake.to_string_lossy(), "args": [], "prompt_via": "stdin"},
+        });
+        assert_eq!(save(root.path(), &json!({"config": base_cfg})).unwrap().0, 200);
+        // Trigger a brain_failing alert.
+        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        let alerted = crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        assert_eq!(alerted["alerts"].as_array().unwrap().len(), 1);
+        // Passing probe on the saved config clears the alert and records last_ok_at.
+        let (code, res) = test(root.path(), &json!({})).unwrap();
+        assert_eq!((code, &res["ok"]), (200, &json!(true)));
+        let h = util::read_json(&root.path().join("state/health.json"));
+        assert!(h["alerts"].as_array().unwrap().is_empty() && h["brain"]["consecutive_failures"] == 0 && h["brain"]["last_ok_at"].is_string());
+
+        // Trigger again, then change timeout_seconds and save: alert clears immediately.
+        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        crate::events::health::update(root.path(), &json!({}), Some(false), Some("timeout"), None, false).unwrap();
+        assert_eq!(util::read_json(&root.path().join("state/health.json"))["alerts"].as_array().unwrap().len(), 1);
+        let mut updated = base_cfg.clone();
+        updated["timeout_seconds"] = json!(600);
+        assert_eq!(save(root.path(), &json!({"config": updated})).unwrap().0, 200);
+        let h2 = util::read_json(&root.path().join("state/health.json"));
+        assert!(h2["alerts"].as_array().unwrap().is_empty() && h2["brain"]["consecutive_failures"] == 0);
+    }
+
+    #[test]
+    fn testing_an_unsaved_draft_keeps_the_alert_and_a_new_triage_effort_clears_it() {
+        let root = util::test_root();
+        let r = root.path();
+        let script = |name: &str, body: &str| crate::testkit::write_exec_script(r, name, &format!("#!/bin/sh\ncat >/dev/null\n{body}\n"));
+        let (bad, good) = (script("bad.sh", "exit 1"), script("good.sh", "echo '{\"is_error\":false,\"result\":\"OK personal\",\"num_turns\":1}'"));
+        let config = |bin: &Path, effort: &str| json!({"mode": "local_cli", "provider": "custom", "triage_effort": effort,
+            "custom": {"binary": bin.to_string_lossy(), "args": [], "prompt_via": "stdin"}});
+        let alerts = || util::read_json(&r.join("state/health.json"))["alerts"].as_array().unwrap().len();
+        assert_eq!(save(r, &json!({"config": config(&bad, "low")})).unwrap().0, 200);
+        for _ in 0..2 { crate::events::health::update(r, &json!({}), Some(false), Some("boom"), None, false).unwrap(); }
+        assert_eq!((test(r, &json!({"config": config(&good, "low")})).unwrap().1["ok"].clone(), alerts()), (json!(true), 1));
+        assert_eq!(save(r, &json!({"config": config(&bad, "medium")})).unwrap().0, 200);
+        assert_eq!(alerts(), 0);
     }
 }

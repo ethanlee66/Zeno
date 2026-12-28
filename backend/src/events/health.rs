@@ -5,12 +5,91 @@ use crate::i18n;
 const FAILING_RUNS: i64 = 3;
 /// ... over at least this long: one source may be synced every minute.
 const FAILING_SECS: i64 = 30 * 60;
+/// A brain failure streak without any new error for this long is stale and clears automatically.
+const BRAIN_STALE_SECS: i64 = 24 * 3600;
+/// A dismissed config warning comes back after this long while its cause remains.
+const CONFIG_DISMISS_SECS: i64 = 7 * 24 * 3600;
 
 pub fn update(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: Option<&str>, sync_result: Option<&Value>, send_notifications: bool) -> Result<Value> {
     update_at(root, cfg, webhook_ok, webhook_error, sync_result, send_notifications, Local::now().fixed_offset())
 }
 
+/// Refreshes `state/health.json` after AI engine config changes; resets the failure streak when `reset_failures` is set.
+pub fn on_brain_config_saved(root: &Path, reset_failures: bool) -> Result<Value> {
+    let now = Local::now().fixed_offset();
+    let cfg = util::read_json(&root.join("config/events.json"));
+    update_inner(root, &cfg, None, None, None, false, reset_failures, now)
+}
+
+/// Dismisses one active health alert by key without silencing future failures.
+/// - `brain_failing`: resets `consecutive_failures` to 0 so the alert clears until 2 new failures occur.
+/// - `source:<name>`: resets `bad_runs` / `bad_since` while keeping `checked_at` so unchanged snapshots stay quiet.
+/// - Config warnings have no failure count: they stay away for `CONFIG_DISMISS_SECS`.
+///
+/// `dismissed.<key>` = `{at, since}` is kept until the cause is gone, so an alert that comes back without a recovery in
+/// between is the same episode and `should_notify` does not raise it as a new one.
+pub fn dismiss(root: &Path, key: &str) -> Result<Value> {
+    dismiss_at(root, key, Local::now().fixed_offset())
+}
+
+fn dismiss_at(root: &Path, key: &str, now: DateTime<FixedOffset>) -> Result<Value> {
+    let key = key.trim();
+    if key.is_empty() { return Err("alert key is required".into()); }
+    let path = root.join("state/health.json");
+    let stamp = iso(now);
+    let Some(lock) = util::Lock::wait(&root.join("state/health.lock"), 30.0)? else { return Err("health lock busy".into()) };
+    let mut health = object(&util::read_json(&path));
+    if key == "brain_failing" {
+        for slot in ["brain", "webhook"] {
+            if let Some(obj) = health.get_mut(slot).and_then(Value::as_object_mut) {
+                obj.insert("consecutive_failures".into(), json!(0));
+            }
+        }
+    } else if let Some(name) = key.strip_prefix("source:") {
+        if let Some(src) = health.get_mut("sources").and_then(|v| v.get_mut(name)).and_then(Value::as_object_mut) {
+            src.insert("bad_runs".into(), json!(0));
+            src.insert("bad_since".into(), Value::Null);
+            src.insert("kind".into(), Value::Null);
+        }
+    }
+    if let Some(since) = array(&health["alerts"]).iter().find(|a| a["key"] == key).map(|a| a["since"].clone()) {
+        let mut dismissed = object(&health["dismissed"]);
+        dismissed[key] = json!({"at": stamp, "since": since});
+        health["dismissed"] = dismissed;
+    }
+    let next_alerts: Vec<Value> = array(&health["alerts"]).iter().filter(|a| a["key"] != key).cloned().collect();
+    health["alerts"] = json!(next_alerts);
+    health["updated_at"] = json!(stamp);
+    util::write_json(&path, &health)?;
+    drop(lock);
+    Ok(health)
+}
+
+fn recently_dismissed(entry: &Value, now: DateTime<FixedOffset>) -> bool {
+    parse_time(&entry["at"]).is_some_and(|t| (now - t).num_seconds() < CONFIG_DISMISS_SECS)
+}
+
+fn disabled_source_keys(root: &Path) -> std::collections::HashSet<String> {
+    let mut keys = std::collections::HashSet::new();
+    if !root.join("config/sources.json").is_file() { return keys; }
+    let Ok(reg) = crate::todos::Todos::new(root).registry() else { return keys };
+    let Ok((sdoc, cols)) = crate::sources::load(root, &reg) else { return keys };
+    for c in cols {
+        if !c.enabled() { keys.insert(c.source_key); }
+    }
+    if sdoc["wechat"]["enabled"] == false { keys.insert("wechat".into()); }
+    keys
+}
+
 fn update_at(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: Option<&str>, sync_result: Option<&Value>, send_notifications: bool, now: DateTime<FixedOffset>) -> Result<Value> {
+    update_inner(root, cfg, webhook_ok, webhook_error, sync_result, send_notifications, false, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_inner(
+    root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: Option<&str>,
+    sync_result: Option<&Value>, send_notifications: bool, reset_brain_failures: bool, now: DateTime<FixedOffset>,
+) -> Result<Value> {
     let path = root.join("state/health.json");
     let stamp = iso(now);
     let Some(lock) = util::Lock::wait(&root.join("state/health.lock"), 30.0)? else { return Err("health lock busy".into()) };
@@ -18,11 +97,23 @@ fn update_at(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: 
     let brain_cfg = crate::brain::load(root, cfg).map(|(_, c)| c).unwrap_or_default();
     let runner_label = crate::brain::runner_label(&brain_cfg);
     let prev = if health["brain"].is_object() { &health["brain"] } else { &health["webhook"] };
+    let (prev_mode, prev_provider, prev_label) = (s(&prev["mode"]), s(&prev["provider"]), s(&prev["label"]));
+    let engine_changed = (!prev_mode.is_empty() && prev_mode != brain_cfg.mode)
+        || (!prev_provider.is_empty() && prev_provider != brain_cfg.provider)
+        || (!prev_label.is_empty() && prev_label != runner_label);
+    // Another engine starts with a clean record.
+    let prev = if engine_changed { &Value::Null } else { prev };
     let mut wh = json!({
         "mode": brain_cfg.mode, "provider": brain_cfg.provider, "label": runner_label,
         "last_ok_at": prev["last_ok_at"], "last_error": prev["last_error"],
         "last_error_at": prev["last_error_at"], "consecutive_failures": integer(&prev["consecutive_failures"], 0),
     });
+    let last_failure = parse_time(&wh["last_error_at"]).or_else(|| {
+        array(&health["alerts"]).iter().find(|a| a["key"] == "brain_failing").and_then(|a| parse_time(&a["since"]))
+    });
+    let stale = integer(&wh["consecutive_failures"], 0) > 0 && last_failure.is_some_and(|t| (now - t).num_seconds() >= BRAIN_STALE_SECS);
+    let brain_recovered = webhook_ok == Some(true) || engine_changed || brain_cfg.mode == "disabled" || reset_brain_failures || stale;
+    if brain_recovered { wh["consecutive_failures"] = json!(0); }
     match webhook_ok {
         Some(true) => { wh["last_ok_at"] = json!(stamp); wh["consecutive_failures"] = json!(0); }
         Some(false) => {
@@ -38,6 +129,7 @@ fn update_at(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: 
     if let Some(o) = health.as_object_mut() { o.remove("brief"); o.remove("sources_synced_at"); }
 
     let sync = util::read_json(&root.join("state/sync_status.json"));
+    let disabled_cfg = disabled_source_keys(root);
     let since = |prev: &Value, bad: i64| if bad == 0 { Value::Null } else if util::present(&prev["bad_since"]) { prev["bad_since"].clone() } else { json!(stamp) };
     let mut sources = object(&health["sources"]);
     crate::legacy::migrate_key(&mut sources, "zeno_sync");
@@ -49,7 +141,8 @@ fn update_at(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: 
             // Only a source this run synced counts: the others still show their previous result.
             let checked = if util::present(&info["checked_at"]) { &info["checked_at"] } else { &sync["last_sync_at"] };
             let fresh = util::present(checked) && *checked != sources[name]["checked_at"];
-            let (status, stale) = (info["status"].as_str().unwrap_or("unknown"), info["stale"] == true);
+            let status = if disabled_cfg.contains(name) { "disabled" } else { info["status"].as_str().unwrap_or("unknown") };
+            let stale = status != "disabled" && info["stale"] == true;
             let (mut bad, mut err) = (integer(&sources[name]["bad_runs"], 0), sources[name]["last_error"].clone());
             let ok = status == "disabled" || (status == "ok" && !stale);
             if status == "disabled" || (fresh && ok) { bad = 0; err = Value::Null; }
@@ -68,17 +161,29 @@ fn update_at(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: 
             else { json!({"status": "error", "bad_runs": integer(&sources["zeno_sync"]["bad_runs"], 0) + 1, "bad_since": since(&sources["zeno_sync"], 1), "last_error": redact(&s(&res["error"]), 160), "kind": "other"}) };
     }
 
+    let agy_warning = crate::brain::providers::agy_mcp_binding_warning(&brain_cfg);
+    let mut dismissed = object(&health["dismissed"]);
+    if let Some(map) = dismissed.as_object_mut() {
+        map.retain(|key, _| match key.strip_prefix("source:") {
+            Some(name) => sources.get(name).is_some_and(|src| !matches!(src["status"].as_str(), Some("ok" | "disabled"))),
+            None if key == "brain_failing" => !brain_recovered,
+            None => key == "agy_global_mcp_unbound" && agy_warning.is_some(),
+        });
+    }
     let mut alerts = vec![];
     let mut add = |key: String, kind: &str, level: &str, message: String| {
-        let since = array(&health["alerts"]).iter().find(|a| a["key"] == key).map(|a| a["since"].clone()).filter(util::present).unwrap_or_else(|| json!(stamp));
+        let since = array(&health["alerts"]).iter().find(|a| a["key"] == key).map(|a| a["since"].clone()).filter(util::present)
+            .or_else(|| Some(dismissed[&key]["since"].clone()).filter(util::present)).unwrap_or_else(|| json!(stamp));
         alerts.push(json!({"key": key, "kind": kind, "level": level, "message": message, "since": since}));
     };
     let failures = integer(&wh["consecutive_failures"], 0);
-    if failures >= 2 {
+    if brain_cfg.mode != "disabled" && failures >= 2 {
         let msg = i18n::t(root, "health.brain_failing", &[("runner", &runner_label), ("n", &failures.to_string()), ("error", &redact(&s(&wh["last_error"]), 60))]);
         add("brain_failing".into(), "brain", "error", msg);
     }
-    if let Some(msg) = crate::brain::providers::agy_mcp_binding_warning(&brain_cfg) { add("agy_global_mcp_unbound".into(), "config", "warn", msg); }
+    if let Some(msg) = agy_warning && !recently_dismissed(&dismissed["agy_global_mcp_unbound"], now) {
+        add("agy_global_mcp_unbound".into(), "config", "warn", msg);
+    }
     let mut names: Vec<_> = sources.as_object().unwrap().keys().collect();
     names.sort();
     for name in names {
@@ -110,6 +215,7 @@ fn update_at(root: &Path, cfg: &Value, webhook_ok: Option<bool>, webhook_error: 
     }
     health["sources"] = sources;
     health["alerts"] = json!(alerts);
+    health["dismissed"] = dismissed;
     health["notify_throttle"] = throttle;
     health["updated_at"] = json!(stamp);
     util::write_json(&path, &health)?;
@@ -345,5 +451,125 @@ mod tests {
         assert!(h["sources"].get("gone_source").is_none());
         assert!(h["sources"].get("zeno_sync").is_some());
         assert!(array(&h["alerts"]).is_empty());
+    }
+
+    #[test]
+    fn brain_alert_clears_on_disable_engine_change_staleness_and_dismiss() {
+        let root = util::test_root();
+        let r = root.path();
+        let write_brain = |mode: &str, provider: &str, model: &str| {
+            util::write_json(&r.join("config/brain.json"), &json!({
+                "mode": mode, "provider": provider, "model": model,
+            })).unwrap();
+        };
+        let keys = |h: &Value| array(&h["alerts"]).iter().map(|a| s(&a["key"])).collect::<Vec<_>>();
+
+        write_brain("local_cli", "agy", "");
+        update_at(r, &json!({}), Some(false), Some("timeout after 300s"), None, false, at(0)).unwrap();
+        let h = update_at(r, &json!({}), Some(false), Some("timeout after 300s"), None, false, at(5)).unwrap();
+        assert_eq!((keys(&h), &h["brain"]["consecutive_failures"]), (vec!["brain_failing".to_string()], &json!(2)));
+
+        // Still failing within 24h -> stays alerted; after 24h with no new error -> auto-clears.
+        let still = update_at(r, &json!({}), None, None, None, false, at(23 * 60)).unwrap();
+        assert_eq!(keys(&still), ["brain_failing"]);
+        let stale = update_at(r, &json!({}), None, None, None, false, at(25 * 60)).unwrap();
+        assert!(keys(&stale).is_empty() && stale["brain"]["consecutive_failures"] == 0);
+
+        // One failure after a stale streak starts fresh at 1 (no immediate alert).
+        let fresh_one = update_at(r, &json!({}), Some(false), Some("boom"), None, false, at(25 * 60 + 1)).unwrap();
+        assert!(keys(&fresh_one).is_empty() && fresh_one["brain"]["consecutive_failures"] == 1);
+        let fresh_two = update_at(r, &json!({}), Some(false), Some("boom"), None, false, at(25 * 60 + 2)).unwrap();
+        assert_eq!(keys(&fresh_two), ["brain_failing"]);
+
+        // Dismiss clears the alert and resets the counter until 2 new failures occur.
+        let dismissed = dismiss_at(r, "brain_failing", at(25 * 60 + 3)).unwrap();
+        assert!(keys(&dismissed).is_empty() && dismissed["brain"]["consecutive_failures"] == 0);
+        let after_poll = update_at(r, &json!({}), None, None, None, false, at(25 * 60 + 4)).unwrap();
+        assert!(keys(&after_poll).is_empty());
+
+        // Switching provider clears old failures and stale error metadata.
+        update_at(r, &json!({}), Some(false), Some("err1"), None, false, at(26 * 60)).unwrap();
+        update_at(r, &json!({}), Some(false), Some("err2"), None, false, at(26 * 60 + 1)).unwrap();
+        write_brain("local_cli", "claude", "sonnet");
+        let switched = update_at(r, &json!({}), None, None, None, false, at(26 * 60 + 2)).unwrap();
+        assert!(keys(&switched).is_empty() && switched["brain"]["consecutive_failures"] == 0 && switched["brain"]["last_error"].is_null());
+
+        // Disabling brain clears any active brain_failing alert immediately.
+        update_at(r, &json!({}), Some(false), Some("err1"), None, false, at(27 * 60)).unwrap();
+        update_at(r, &json!({}), Some(false), Some("err2"), None, false, at(27 * 60 + 1)).unwrap();
+        write_brain("disabled", "claude", "sonnet");
+        let disabled = update_at(r, &json!({}), None, None, None, false, at(27 * 60 + 2)).unwrap();
+        assert!(keys(&disabled).is_empty() && disabled["brain"]["consecutive_failures"] == 0);
+    }
+
+    #[test]
+    fn dismiss_source_alert_stays_quiet_until_new_failing_sync_and_disabled_config_clears() {
+        let root = crate::testkit::root_with_domains(json!([{"id": "work", "is_default": true}]));
+        let r = root.path();
+        util::write_json(&r.join("config/sources.json"), &json!({
+            "version": 2,
+            "connections": [{"id": "work-mail", "kind": "mail", "workspace": "work", "enabled": true, "config": {"accounts": [{"id": "main", "host": "imap.example", "username": "u@example.com", "env_var": "X"}]}}]
+        })).unwrap();
+        let sync_path = r.join("state/sync_status.json");
+        util::write_json(&sync_path, &json!({
+            "last_sync_at": "run1",
+            "sources": {"work_mail_main": {"status": "error", "api_status": "auth_failed", "errors": ["401"], "checked_at": "run1"}}
+        })).unwrap();
+        let keys = |h: &Value| array(&h["alerts"]).iter().map(|a| s(&a["key"])).collect::<Vec<_>>();
+        let h = update_min(r, None, 0);
+        assert_eq!(keys(&h), ["source:work_mail_main"]);
+
+        // Dismiss keeps checked_at, so unchanged sync_status.json does not re-raise the alert.
+        let d = dismiss_at(r, "source:work_mail_main", at(1)).unwrap();
+        assert!(keys(&d).is_empty());
+        let same = update_min(r, None, 2);
+        assert!(keys(&same).is_empty());
+
+        // A newer failing sync re-raises the alert.
+        util::write_json(&sync_path, &json!({
+            "last_sync_at": "run2",
+            "sources": {"work_mail_main": {"status": "error", "api_status": "auth_failed", "errors": ["401"], "checked_at": "run2"}}
+        })).unwrap();
+        let again = update_min(r, None, 3);
+        assert_eq!(keys(&again), ["source:work_mail_main"]);
+
+        // Disabling the connection in config/sources.json clears the alert immediately even before next sync.
+        util::write_json(&r.join("config/sources.json"), &json!({
+            "version": 2,
+            "connections": [{"id": "work-mail", "kind": "mail", "workspace": "work", "enabled": false, "config": {"accounts": [{"id": "main", "host": "imap.example", "username": "u@example.com", "env_var": "X"}]}}]
+        })).unwrap();
+        let cleared = update_min(r, None, 4);
+        assert!(keys(&cleared).is_empty() && cleared["sources"]["work_mail_main"]["status"] == "disabled");
+    }
+
+    #[test]
+    fn a_dismissed_alert_that_returns_is_the_same_episode_until_the_source_recovers() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        let sync = |n: i64, ok: bool| {
+            let src = if ok { json!({"status": "ok", "checked_at": format!("run{n}")}) }
+                else { json!({"status": "error", "api_status": "auth_failed", "errors": ["401"], "checked_at": format!("run{n}")}) };
+            util::write_json(&r.join("state/sync_status.json"), &json!({"sources": {"mail": src}})).unwrap();
+            update_at(r, &json!({}), None, None, None, true, at(n)).unwrap()
+        };
+        let first = sync(0, false);
+        let notified = |h: &Value| h["notify_throttle"]["source:mail"]["at"].clone();
+        dismiss_at(r, "source:mail", at(1)).unwrap();
+        let back = sync(120, false);
+        assert_eq!((&back["alerts"][0]["since"], notified(&back)), (&first["alerts"][0]["since"], notified(&first)));
+        // After a recovery the next failure is a new episode.
+        assert!(sync(130, true)["dismissed"].as_object().unwrap().is_empty());
+        assert_ne!(notified(&sync(240, false)), notified(&first));
+    }
+
+    #[test]
+    fn a_good_sync_clears_the_sync_alert_and_config_warnings_return_after_a_week() {
+        let root = tempfile::tempdir().unwrap();
+        let bad = json!({"ok": false, "error": "rc=2"});
+        for i in 0..=30 { update_min(root.path(), Some(&bad), i); }
+        assert_eq!(array(&update_min(root.path(), None, 31)["alerts"]).len(), 1);
+        assert!(array(&update_min(root.path(), Some(&json!({"ok": true})), 32)["alerts"]).is_empty());
+        let entry = json!({"at": iso(at(0)), "since": iso(at(0))});
+        assert!(recently_dismissed(&entry, at(6 * 24 * 60)) && !recently_dismissed(&entry, at(7 * 24 * 60)) && !recently_dismissed(&Value::Null, at(0)));
     }
 }

@@ -82,19 +82,26 @@ const WIN_CONTROLS: Array<["minimize" | "maximize" | "close", typeof Minus, stri
 
 export function DomainScopeBar({
   domainScope, onScopeChange, scopeOptions, showScopes = true, hideScopesOnDesktop = false, desktopPlatform,
-  health, onOpenSettings, className = "",
+  health, onOpenSettings, onDismissAlert, className = "",
 }: {
   domainScope: DomainScope; onScopeChange: (s: DomainScope) => void; scopeOptions: ScopeOption[];
   showScopes?: boolean; hideScopesOnDesktop?: boolean; desktopPlatform?: string | null; desktopFullScreen?: boolean;
-  health?: ZenoHealth | null; onOpenSettings?: (section?: SettingsSection) => void; className?: string;
+  health?: ZenoHealth | null; onOpenSettings?: (section?: SettingsSection) => void; onDismissAlert?: (key: string) => void | Promise<void>; className?: string;
 }) {
   const domains = useDomains();
   const t = useT();
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [dismissingKey, setDismissingKey] = useState<string | null>(null);
   const scopePillId = useId();
   const alerts = Array.isArray(health?.alerts) ? health.alerts : [];
   const hasErrorAlert = alerts.some((a) => a.level === "error");
   const noDrag = desktopPlatform ? "zeno-no-drag" : "";
+
+  async function handleDismiss(key: string) {
+    if (!onDismissAlert || dismissingKey) return;
+    setDismissingKey(key);
+    try { await onDismissAlert(key); } finally { setDismissingKey(null); }
+  }
 
   return (
     <div className={`flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border-subtle bg-white px-4 select-none ${desktopPlatform ? "zeno-drag" : ""} ${desktopPlatform === "win32" ? "pr-[140px]" : ""} ${className}`}>
@@ -149,10 +156,23 @@ export function DomainScopeBar({
             <PopoverContent align="end" className="w-[360px] max-w-[calc(100vw-2rem)] space-y-2">
               <div className="text-xs font-semibold text-stone-900">{t.shell.alerts}</div>
               <ul className="max-h-72 space-y-1.5 overflow-y-auto">
-                {alerts.map((a, i) => (
-                  <li key={i} className="flex items-start gap-2 text-xs leading-5 text-stone-700">
+                {alerts.map((a) => (
+                  <li key={a.key} className="flex items-start gap-2 text-xs leading-5 text-stone-700">
                     {a.level === "error" ? <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" /> : <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />}
                     <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">{a.message}</span>
+                    {onDismissAlert && (
+                      <Tooltip content={t.shell.health.dismissTip}>
+                        <Button
+                          variant="ghost" size="icon-sm"
+                          aria-label={t.shell.health.dismiss}
+                          disabled={dismissingKey !== null}
+                          onClick={() => void handleDismiss(a.key)}
+                          className="h-5 w-5 shrink-0 text-stone-400 hover:text-stone-700"
+                        >
+                          <X className="h-3 w-3" />
+                        </Button>
+                      </Tooltip>
+                    )}
                   </li>
                 ))}
               </ul>

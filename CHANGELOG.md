@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - **An unusable triage answer no longer counts as "nothing to do"**: when the engine's answer has the wrong form, Zeno asks once more in a fresh conversation if it was continuing one. If that fails too, the run is reported as failed and the messages stay open for the next one.
 - **Usage counts every triage call**: when triage had to ask again, the first call was missing from the usage numbers. The usage records in the data folder now also say how large each triage prompt was and why a conversation was started afresh, never what was in it.
 
+### Fixed
+
+- **Health alerts can be dismissed and no longer get stuck forever**: AI engine failure alerts now clear automatically when **Test connection** succeeds with the saved settings, when you change or disable the engine in **Settings → AI Engine**, or after 24 hours without new failures. Source alerts also refresh immediately after a manual sync or when a source is disabled. Every alert in **Settings → Runtime status** and the top-bar alerts popover can now be dismissed without silencing future failures; a warning about the setup comes back after a week if it still applies.
+
 ## [0.10.2] - 2026-12-28
 
 ### Added

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { MotionConfig } from "motion/react";
 import { Toaster, toast } from "sonner";
-import { fetchConfig, fetchOverview, fetchOverviewStatus, triggerSync } from "./api";
+import { dismissHealthAlert, fetchConfig, fetchOverview, fetchOverviewStatus, triggerSync } from "./api";
 import { isWorking } from "./components/ask/childTopics";
 import { useAskZeno } from "./components/ask/useAskZeno";
 import { DemoBanner, readWelcomeDismissed, writeWelcomeDismissed } from "./components/DemoBanner";
@@ -357,6 +357,15 @@ export default function App() {
   const noDomains = domains.list.length === 0;
   const openQuickAdd = useCallback(() => { if (noDomains) openSettings("sources"); else setQuickAddOpen(true); }, [noDomains, openSettings]);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const handleDismissAlert = useCallback(async (key: string) => {
+    try {
+      const res = await dismissHealthAlert(key);
+      if (res.ok) await reloadAndWait();
+      else showToast(res.error || t.shell.health.dismissFailed, { tone: "error" });
+    } catch (err) {
+      showToast(errMsg(err, t.shell.health.dismissFailed), { tone: "error" });
+    }
+  }, [reloadAndWait, showToast, t.shell.health.dismissFailed]);
   const openChildTopic = askController.topics.openChild;
   useEffect(() => {
     if (!desktopJump || !data) return;
@@ -449,7 +458,7 @@ export default function App() {
               domainScope={domainScope} onScopeChange={setDomainScope} scopeOptions={scopeOptions}
               showScopes={view !== "ask" && !single} hideScopesOnDesktop
               desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen}
-              health={status?.health} onOpenSettings={openSettings}
+              health={status?.health} onOpenSettings={openSettings} onDismissAlert={handleDismissAlert}
               className={showTopBarOnDesktop}
             />
           )}
@@ -573,7 +582,7 @@ export default function App() {
             status={(
               <StatusPanel
                 data={status} desktopInfo={desktopInfo} syncing={syncing} onSync={() => handleSync("all")} onReload={reloadAndWait}
-                onOpenSection={setSettingsSection} onToast={showToast}
+                onOpenSection={setSettingsSection} onDismissAlert={handleDismissAlert} onToast={showToast}
                 onDirtyChange={setStatusDirty} onBusyChange={setStatusBusy}
               />
             )}

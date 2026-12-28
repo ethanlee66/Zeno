@@ -461,7 +461,7 @@ fn agy_binding_warning_at(cfg: &BrainConfig, global_cfg: &Path) -> Option<String
     let doc = util::read_json(global_cfg);
     let srv = crate::legacy::mcp_server_entry(&doc);
     let unbound = srv.is_object() && !srv["args"].as_array().is_some_and(|a| a.iter().any(|v| v == "--binding-file"));
-    (cfg.provider == "agy" && unbound).then(|| {
+    (cfg.mode == "local_cli" && cfg.provider == "agy" && unbound).then(|| {
         format!("agy 全局 MCP 配置（{AGY_GLOBAL_MCP}）中的 zeno 未带 --binding-file：后台运行的域绑定与「记忆仅限对话」不生效，请删除该条目或补上 --binding-file")
     })
 }

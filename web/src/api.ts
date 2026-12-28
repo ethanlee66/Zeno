@@ -3,7 +3,7 @@ import type {
   CalendarStatusResponse, CodingLoopConfigResponse, CodingLoopPatch, ChatEnginePref, ChatEngines,
   ChatActiveRun, CodeChangesResponse, DiffHunk, ChatPermissionDecision, ChatPermissionMode, ChatQueue, ChatRecord, ChatSession, ChatSessionSummary, ChatSteerResult, ChatStreamFrame, ChatUploadedAttachment, ClassifyResult, ConfigResponse,
   ConfigSaveResult, ConfigVersions, ConnectionPayload, MergeRequest, MergeResponse, DomainConfig, DomainId, DomainRepo, RepoPayload, DomainScope, DomainsResponse,
-  Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HistorySearchHit, HookRule, HooksConfigResponse,
+  Draft, DraftStatus, EvolutionProposal, FastBrainConfig, FilePreviewResponse, FilePreviewTarget, HealthAlert, HistorySearchHit, HookRule, HooksConfigResponse,
   LocalSkillDoc, MailAccountStatus, MessageContextResponse, OverviewResponse, OverviewStatus, PersonasConfig, PersonasConfigResponse, PluginInspection, SpawnRow, ChildView, DispatchView,
   RemoteCheckChannel, RemoteCheckResponse, RemoteConfig, RemotePairingResponse, RemoteScope, RemoteStatusResponse, RemoteTailscaleResponse,
   RemoteTailscaleServeResponse,
@@ -203,6 +203,7 @@ export async function fetchUsageBreakdown(range: UsageRange) {
 }
 
 export const testBrainSettings = (config?: BrainConfig) => post<BrainTestResponse>("/api/brain/test", config ? { config } : {});
+export const dismissHealthAlert = (key: string) => post<OkErr & { dismissed?: string; alerts?: HealthAlert[] }>("/api/health/dismiss", { key });
 export const saveFastBrainKey = (payload: { keychain_service?: string; api_key?: string; clear?: boolean }) =>
   post<OkErr & { keychain_service?: string; key_configured?: boolean }>("/api/brain/fast-key", payload);
 export const testFastBrain = (fastBrain?: FastBrainConfig) => post<BrainTestResponse>("/api/brain/fast/test", fastBrain ? { fast_brain: fastBrain } : {});
