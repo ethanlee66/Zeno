@@ -28,6 +28,7 @@ import { hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isPlainS
 import { errMsg, readJsonStorage, writeJsonStorage } from "./utils/common";
 import { useReplySeen } from "./utils/replySeen";
 import { hasUnseenTodoReply, isSessionRunning, isSnoozedNow, type AttentionKind } from "./utils/todoMeta";
+import { hasPendingUpdate } from "./utils/updatePrompt";
 import type { ToastOptions } from "./utils/toast";
 
 const AskZenoDrawer = lazyPart(() => import("./components/AskZenoDrawer"), "AskZenoDrawer");
@@ -345,6 +346,15 @@ export default function App() {
     if (section) setSettingsSection(section);
     setSettingsMounted(true); setSettingsOpen(true);
   }, []);
+  const openUpdateWindow = useCallback(() => {
+    const openNative = window.zenoDesktop?.openUpdateWindow;
+    if (openNative) {
+      void openNative();
+      return;
+    }
+    generalSettingsTabRequest.emit("data");
+    openSettings("general");
+  }, [openSettings]);
   const noDomains = domains.list.length === 0;
   const openQuickAdd = useCallback(() => { if (noDomains) openSettings("sources"); else setQuickAddOpen(true); }, [noDomains, openSettings]);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
@@ -399,6 +409,7 @@ export default function App() {
     <ReminderBell variant="dot" todos={data.todos} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} />
   ) : undefined;
   const hasHealthAlerts = (status?.health?.alerts?.length ?? 0) > 0;
+  const hasUpdate = hasPendingUpdate(updateState);
   const needDesktopTopBar = hasHealthAlerts || desktopPlatform === "win32" || desktopPlatform === "linux";
   const showTopBarOnDesktop = needDesktopTopBar ? "" : "lg:hidden";
   // Without alerts / window controls the bar only holds the scope pills, which single-space mode hides.
@@ -423,15 +434,15 @@ export default function App() {
           askUnread={askController.unreadIds.size + askController.topics.children.filter((c) => c.unseen).length} todoUnread={todoUnread}
           syncTime={status?.sync_status.last_sync_at ?? undefined}
           syncing={syncing || statusBusy || askController.streaming || askController.sessions.some((s) => s.running)}
-          feishuRunning={feishuDaemon?.running} health={status?.health}
+          feishuRunning={feishuDaemon?.running} health={status?.health} updateState={updateState}
           rulesDirty={generalDirty || configDirty || brainDirty || botDirty || codingDirty || statusDirty}
           reminders={sidebarReminderBell} onSearch={openGlobalSearch} onSync={() => void handleSync("all")}
-          onOpenSettings={openSettings}
+          onOpenSettings={openSettings} onOpenUpdateWindow={openUpdateWindow}
           collapsed={sidebarCollapsed} onCollapsedChange={setSidebarCollapsed} layoutResetNonce={layoutResetNonce}
           mobileOpen={mobileNavOpen} onMobileOpenChange={setMobileNavOpen}
           desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen}
         />
-        <MobileTopBar activeView={view} hasAlerts={hasHealthAlerts} onOpenNav={() => setMobileNavOpen(true)} onSearch={openGlobalSearch} onOpenAskZeno={() => openAskZeno()} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} reminders={mobileReminderBell} />
+        <MobileTopBar activeView={view} hasAlerts={hasHealthAlerts} hasUpdate={hasUpdate} onOpenNav={() => setMobileNavOpen(true)} onSearch={openGlobalSearch} onOpenAskZeno={() => openAskZeno()} desktopPlatform={desktopPlatform} desktopFullScreen={desktopFullScreen} reminders={mobileReminderBell} />
 
         <main className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-white lg:rounded-2xl lg:border lg:border-border-subtle lg:shadow-sidebar">
           {showScopeBar && (
@@ -539,7 +550,7 @@ export default function App() {
             open={settingsOpen} section={settingsSection} onSectionChange={setSettingsSection} onClose={closeSettings}
             generalDirty={generalDirty} sourcesDirty={configDirty} brainDirty={brainDirty} botDirty={botDirty} codingDirty={codingDirty} statusDirty={statusDirty}
             attention={{
-              general: updateState?.status === "available" || updateState?.status === "downloading" || updateState?.status === "downloaded",
+              general: hasUpdate,
               status: hasHealthAlerts,
             }}
             general={(

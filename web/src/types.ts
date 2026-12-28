@@ -325,6 +325,10 @@ export interface ZenoDesktopBridge {
   checkForUpdates?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
   downloadUpdate?: () => Promise<import("./settingsTypes").ZenoUpdateState | null>;
   installUpdate?: () => Promise<{ ok: boolean; error?: string }>;
+  openUpdateWindow?: () => Promise<{ ok: boolean }>;
+  closeUpdateWindow?: () => Promise<{ ok: boolean }>;
+  skipUpdateVersion?: (version: string) => Promise<{ ok: boolean }>;
+  openUpdateSettings?: () => Promise<{ ok: boolean }>;
   /** Only useful to the panel under the menu bar icon (`src/tray`). */
   panel?: import("./tray/types").TrayPanelBridge;
   onAction: (cb: (action: DesktopAction) => void) => () => void;

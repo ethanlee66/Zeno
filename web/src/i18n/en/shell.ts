@@ -128,6 +128,38 @@ const shell = {
     inFuture: (d: string) => `in ${d}`,
     overdueBy: (d: string) => `${d} overdue`,
   },
+  update: {
+    windowTitle: "Software Update",
+    availableTitle: "Update available for Zeno",
+    downloadingTitle: (ver: string | null) => (ver ? `Downloading Zeno v${ver}` : "Downloading update"),
+    downloadedTitle: (ver: string | null) => (ver ? `v${ver} is ready to install` : "Update is ready to install"),
+    checkingTitle: "Checking for updates…",
+    upToDateTitle: "Zeno is up to date",
+    upToDateHint: (ver: string) => `You're running the latest version (v${ver}).`,
+    errorTitle: "Update check or download failed",
+    verifyingBadge: "Downloading & verifying SHA-256",
+    verifiedBadge: "SHA-256 verified",
+    downloadingHint: "You will be prompted to restart once the download finishes.",
+    downloadedHint: "Restart Zeno to finish installing the update.",
+    releaseNotesLabel: "What's new",
+    noReleaseNotes: "Open the release page or software update settings for details.",
+    skipVersion: "Skip version",
+    skipVersionTip: "Stop prompting for this version; you will be notified again when a newer version is released",
+    remindLater: "Remind later",
+    restartLater: "Later",
+    runInBackground: "Download in background",
+    openUpdateSettings: "Update settings",
+    recheck: "Check again",
+    sidebarBadgeAvailable: "Update",
+    sidebarBadgeDownloading: "Downloading",
+    sidebarBadgeDownloaded: "Ready",
+    sidebarTipAvailable: (ver: string | null) => (ver ? `Update v${ver} available` : "Update available"),
+    sidebarTipDownloading: (ver: string | null, pct: number | null) =>
+      ver
+        ? (pct !== null ? `Downloading v${ver} (${pct}%)` : `Downloading v${ver}`)
+        : (pct !== null ? `Downloading update (${pct}%)` : "Downloading update"),
+    sidebarTipDownloaded: (ver: string | null) => (ver ? `v${ver} ready to restart & install` : "Update ready to restart & install"),
+  },
 } satisfies Messages["shell"];
 
 export default shell;

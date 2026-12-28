@@ -173,9 +173,9 @@ export function DomainScopeBar({
 }
 
 export function MobileTopBar({
-  activeView, hasAlerts, onOpenNav, onSearch, onOpenAskZeno, desktopPlatform, desktopFullScreen, reminders,
+  activeView, hasAlerts, hasUpdate = false, onOpenNav, onSearch, onOpenAskZeno, desktopPlatform, desktopFullScreen, reminders,
 }: {
-  activeView: NavView; hasAlerts: boolean; onOpenNav: () => void; onSearch?: () => void; onOpenAskZeno?: () => void;
+  activeView: NavView; hasAlerts: boolean; hasUpdate?: boolean; onOpenNav: () => void; onSearch?: () => void; onOpenAskZeno?: () => void;
   desktopPlatform?: string | null; desktopFullScreen?: boolean; reminders?: ReactNode;
 }) {
   const t = useT();
@@ -184,7 +184,7 @@ export function MobileTopBar({
     <header className={`flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-white px-3 lg:hidden ${desktopPlatform ? "zeno-drag" : ""} ${desktopPlatform === "darwin" && !desktopFullScreen ? "pl-[78px]" : ""} ${desktopPlatform === "win32" ? "pr-[140px]" : ""}`}>
       <div className="flex min-w-0 items-center gap-2">
         <Button variant="ghost" size="icon-sm" onClick={onOpenNav} aria-label={t.shell.openNav} className={`relative ${noDrag}`}>
-          <Menu className="h-4 w-4" />{hasAlerts && <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-brand" />}
+          <Menu className="h-4 w-4" />{(hasAlerts || hasUpdate) && <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-brand" />}
         </Button>
         <span className="truncate text-sm font-semibold text-stone-900">{t.shell.views[activeView]}</span>
       </div>

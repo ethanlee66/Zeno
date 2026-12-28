@@ -127,6 +127,38 @@ const shell = {
     inFuture: (d: string) => `${d}后`,
     overdueBy: (d: string) => `逾期 ${d}`,
   },
+  update: {
+    windowTitle: "软件更新",
+    availableTitle: "发现新版本 Zeno",
+    downloadingTitle: (ver: string | null) => (ver ? `正在下载 Zeno v${ver}` : "正在下载新版本"),
+    downloadedTitle: (ver: string | null) => (ver ? `v${ver} 已下载就绪` : "新版本已下载就绪"),
+    checkingTitle: "正在检查更新…",
+    upToDateTitle: "已是最新版本",
+    upToDateHint: (ver: string) => `当前 Zeno v${ver} 已是最新版本。`,
+    errorTitle: "更新检查或下载失败",
+    verifyingBadge: "下载并校验 SHA-256",
+    verifiedBadge: "已通过 SHA-256 校验",
+    downloadingHint: "下载完成后会提示重启安装，不会打断当前工作。",
+    downloadedHint: "重启 Zeno 后即可完成安装。",
+    releaseNotesLabel: "更新说明",
+    noReleaseNotes: "查看发版页面或设置中的软件更新区了解本次变更。",
+    skipVersion: "跳过此版本",
+    skipVersionTip: "暂不自动弹出此版本，后续有更高版本时会再次提醒",
+    remindLater: "稍后提醒",
+    restartLater: "稍后重启",
+    runInBackground: "转入后台",
+    openUpdateSettings: "更新设置",
+    recheck: "重新检查",
+    sidebarBadgeAvailable: "新版本",
+    sidebarBadgeDownloading: "下载中",
+    sidebarBadgeDownloaded: "可安装",
+    sidebarTipAvailable: (ver: string | null) => (ver ? `发现新版本 v${ver}` : "发现新版本"),
+    sidebarTipDownloading: (ver: string | null, pct: number | null) =>
+      ver
+        ? (pct !== null ? `正在下载 v${ver}（${pct}%）` : `正在下载 v${ver}`)
+        : (pct !== null ? `正在下载新版本（${pct}%）` : "正在下载新版本"),
+    sidebarTipDownloaded: (ver: string | null) => (ver ? `v${ver} 已下载就绪，可重启安装` : "新版本已下载就绪，可重启安装"),
+  },
 };
 
 export default shell;

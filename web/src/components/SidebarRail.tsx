@@ -4,9 +4,10 @@ import {
 } from "lucide-react";
 import { isSingleSpace, useDomains } from "../domains";
 import { useT } from "../i18n";
-import type { DomainId, DomainScope, ZenoHealth } from "../types";
+import type { DomainId, DomainScope, ZenoHealth, ZenoUpdateState } from "../types";
 import type { Segment } from "../utils/cockpit";
 import { isMacPlatform, shortcutHint } from "../utils/shortcuts";
+import { getSidebarUpdateMeta } from "../utils/updatePrompt";
 import type { SettingsSection } from "./SettingsModal";
 import { SpaceIconBadge, type NavView } from "./SidebarParts";
 import { ZenoLogo } from "./ZenoLogo";
@@ -32,6 +33,7 @@ export interface SidebarRailProps {
   todoUnread?: boolean;
   syncing?: boolean;
   health?: ZenoHealth | null;
+  updateState?: ZenoUpdateState | null;
   rulesDirty: boolean;
   reminders?: ReactNode;
   onSearch?: () => void;
@@ -47,7 +49,7 @@ export function SidebarRail({
   shown, activeView, onViewChange, activeSegment, onSegmentChange, domainScope, onDomainScopeChange,
   domainCounts, openCount, snoozedCount, doneCount,
   askRunning = 0, askNeedsApproval = false, askUnread = 0, todoUnread = false,
-  syncing, health, rulesDirty, reminders, onSearch, onOpenSettings, onExpand,
+  syncing, health, updateState, rulesDirty, reminders, onSearch, onOpenSettings, onExpand,
   desktopPlatform, desktopFullScreen,
 }: SidebarRailProps) {
   const domains = useDomains();
@@ -55,6 +57,7 @@ export function SidebarRail({
   const ts = t.shell.sidebar;
   const isMac = isMacPlatform(desktopPlatform);
   const hasAlerts = Array.isArray(health?.alerts) && health.alerts.length > 0;
+  const updateMeta = getSidebarUpdateMeta(updateState, t.shell.update);
   const showMacStrip = desktopPlatform === "darwin" && !desktopFullScreen;
   const noDragCls = desktopPlatform ? "zeno-no-drag" : "";
 
@@ -204,18 +207,29 @@ export function SidebarRail({
       {/* Bottom utilities */}
       <div className={`flex shrink-0 flex-col items-center gap-1 border-t border-border-subtle px-1.5 py-2.5 ${noDragCls}`}>
         {reminders && <div className="flex size-9 items-center justify-center">{reminders}</div>}
-        <Tooltip content={t.shell.settings} shortcut={isMac ? "⌘," : "Ctrl+,"} side="right">
+        <Tooltip
+          content={updateMeta ? `${t.shell.settings} · ${updateMeta.tooltip}` : t.shell.settings}
+          shortcut={isMac ? "⌘," : "Ctrl+,"}
+          side="right"
+        >
           <button
             type="button"
             onClick={() => onOpenSettings()}
-            aria-label={t.shell.settings}
+            aria-label={updateMeta ? `${t.shell.settings} · ${updateMeta.tooltip}` : t.shell.settings}
             className={`${RAIL_BTN} text-stone-500 hover:bg-pill hover:text-stone-900`}
           >
             <Settings className="h-4 w-4" aria-hidden="true" />
-            {(hasAlerts || rulesDirty) && (
+            {(updateMeta || hasAlerts || rulesDirty) && (
               <span
                 aria-hidden="true"
-                className={`absolute top-2 right-2 size-1.5 rounded-full ${hasAlerts ? "bg-brand" : "bg-amber-400"}`}
+                data-update-dot={updateMeta ? updateState?.status : undefined}
+                className={`absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-sidebar ${
+                  updateMeta
+                    ? `bg-brand ${updateMeta.pulsing ? "animate-pulse" : ""}`
+                    : hasAlerts
+                      ? "bg-brand"
+                      : "bg-amber-400"
+                }`}
               />
             )}
           </button>

@@ -4,7 +4,7 @@ import {
   Activity, AlarmClock, CheckCircle2, ChevronsUpDown, Home, Keyboard, Layers, LayoutGrid,
   PanelLeftClose, PieChart, Plus, RefreshCw, Search, Settings, SlidersHorizontal, WandSparkles, X,
 } from "lucide-react";
-import type { DomainId, DomainScope, ZenoHealth } from "../types";
+import type { DomainId, DomainScope, ZenoHealth, ZenoUpdateState } from "../types";
 import { generalSettingsTabRequest } from "../configBus";
 import { isSingleSpace, useDomains } from "../domains";
 import { useT } from "../i18n";
@@ -12,6 +12,7 @@ import type { Segment } from "../utils/cockpit";
 import { formatClock } from "../utils/common";
 import { SPRING_SNAPPY } from "../utils/motion";
 import { getShortcutItems, isMacPlatform, shortcutHint, useSingleKeyShortcuts } from "../utils/shortcuts";
+import { getSidebarUpdateMeta } from "../utils/updatePrompt";
 import type { SettingsSection } from "./SettingsModal";
 import { DomainIconPicker } from "./DomainIconPicker";
 import { LazyPart, lazyPart } from "./LazyPart";
@@ -46,11 +47,13 @@ export interface SidebarProps {
   syncing?: boolean;
   feishuRunning?: boolean;
   health?: ZenoHealth | null;
+  updateState?: ZenoUpdateState | null;
   rulesDirty: boolean;
   reminders?: ReactNode;
   onSearch?: () => void;
   onSync?: () => void;
   onOpenSettings: (section?: SettingsSection) => void;
+  onOpenUpdateWindow?: () => void;
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
   layoutResetNonce?: number;
@@ -68,8 +71,8 @@ function SidebarBody({
   activeView, onViewChange, activeSegment, onSegmentChange, domainScope, onDomainScopeChange,
   domainCounts, openCount, snoozedCount, doneCount, monthDay,
   askRunning = 0, askNeedsApproval = false, askUnread = 0, todoUnread = false,
-  syncTime, syncing, feishuRunning, health, rulesDirty,
-  reminders, onSearch, onSync, onOpenSettings, onCollapse, onCloseMobile, onOpenUsage,
+  syncTime, syncing, feishuRunning, health, updateState, rulesDirty,
+  reminders, onSearch, onSync, onOpenSettings, onOpenUpdateWindow, onCollapse, onCloseMobile, onOpenUsage,
   desktopPlatform, desktopFullScreen, shown = true,
 }: Omit<SidebarProps, "mobileOpen" | "onMobileOpenChange" | "collapsed" | "onCollapsedChange"> & {
   onCollapse?: () => void;
@@ -90,6 +93,7 @@ function SidebarBody({
   const [pokeCount, setPokeCount] = useState(0);
   const quickPillId = useId();
   const hasAlerts = Array.isArray(health?.alerts) && health.alerts.length > 0;
+  const updateMeta = getSidebarUpdateMeta(updateState, t.shell.update);
   const showMacStrip = !onCloseMobile && desktopPlatform === "darwin" && !desktopFullScreen;
   const dragCls = !onCloseMobile && desktopPlatform ? "zeno-drag" : "";
   const noDragCls = !onCloseMobile && desktopPlatform ? "zeno-no-drag" : "";
@@ -452,13 +456,41 @@ function SidebarBody({
             </PopoverContent>
           </Popover>
 
-          <button type="button" onClick={() => { onOpenSettings(); onCloseMobile?.(); }} className={UTILITY_ROW}>
-            <Settings className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
-            <span className="min-w-0 flex-1 truncate text-left">{t.shell.settings}</span>
-            {(hasAlerts || rulesDirty) && (
-              <span className={`size-1.5 shrink-0 rounded-full ${hasAlerts ? "bg-brand" : "bg-amber-400"}`} />
+          <div className="flex w-full items-center gap-1 rounded-xl text-sm text-stone-600 transition-colors hover:bg-pill/80 hover:text-stone-900">
+            <button
+              type="button"
+              onClick={() => { onOpenSettings(); onCloseMobile?.(); }}
+              aria-label={updateMeta ? `${t.shell.settings} · ${updateMeta.tooltip}` : undefined}
+              className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl py-[7px] pr-1.5 pl-2.5 text-left"
+            >
+              <Settings className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{t.shell.settings}</span>
+              {!updateMeta && (hasAlerts || rulesDirty) && (
+                <span className={`size-1.5 shrink-0 rounded-full ${hasAlerts ? "bg-brand" : "bg-amber-400"}`} />
+              )}
+            </button>
+            {updateMeta && (
+              <Tooltip content={updateMeta.tooltip} side="right">
+                <button
+                  type="button"
+                  data-update-badge={updateState?.status}
+                  aria-label={updateMeta.tooltip}
+                  onClick={() => {
+                    if (onOpenUpdateWindow) onOpenUpdateWindow();
+                    else onOpenSettings("general");
+                    onCloseMobile?.();
+                  }}
+                  className="mr-1.5 inline-flex shrink-0 items-center gap-1 rounded-full border border-brand-border/80 bg-brand-tint px-1.5 py-0.5 text-2xs font-medium tabular-nums text-brand-ink transition hover:bg-brand-tint-hover"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`size-1.5 shrink-0 rounded-full bg-brand ${updateMeta.pulsing ? "animate-pulse" : ""}`}
+                  />
+                  {updateMeta.badge}
+                </button>
+              </Tooltip>
             )}
-          </button>
+          </div>
         </div>
       </div>
     </div>
@@ -533,6 +565,7 @@ export function Sidebar({
             todoUnread={bodyProps.todoUnread}
             syncing={bodyProps.syncing}
             health={bodyProps.health}
+            updateState={bodyProps.updateState}
             rulesDirty={bodyProps.rulesDirty}
             reminders={collapsed ? bodyProps.reminders : undefined}
             onSearch={bodyProps.onSearch}

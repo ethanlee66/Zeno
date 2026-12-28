@@ -10,7 +10,7 @@ export interface DesktopConfig {
   stateDir?: string;
   port: number; shortcut: string; launchAtLogin: boolean; closeToTray: boolean;
   releaseWindowOnHide: boolean; hideReleaseDelayMs: number; autoCheckUpdates: boolean;
-  notifiedUpdateVersion?: string; windowBounds?: WindowBounds; theme?: DesktopTheme;
+  notifiedUpdateVersion?: string; skippedUpdateVersion?: string; windowBounds?: WindowBounds; theme?: DesktopTheme;
 }
 
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
@@ -25,7 +25,7 @@ export function loadDesktopConfig(configPath: string): DesktopConfig {
     const raw = JSON.parse(fs.readFileSync(configPath, "utf-8"));
     if (!raw || typeof raw !== "object") return { ...DEFAULT_DESKTOP_CONFIG };
     const cfg: DesktopConfig = { ...DEFAULT_DESKTOP_CONFIG };
-    for (const k of ["codeDir", "dataRoot", "backendDir", "stateDir", "shortcut", "notifiedUpdateVersion"] as const) {
+    for (const k of ["codeDir", "dataRoot", "backendDir", "stateDir", "shortcut", "notifiedUpdateVersion", "skippedUpdateVersion"] as const) {
       if (typeof raw[k] === "string" && raw[k].trim()) cfg[k] = raw[k].trim();
     }
     // Pre-rename key (see legacy.ts); dropped from the file on the next save.

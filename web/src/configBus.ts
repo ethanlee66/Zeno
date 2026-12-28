@@ -33,6 +33,9 @@ export const generalSettingsTabRequest = {
     generalTabChannel.emit(tab);
   },
   on: generalTabChannel.on,
+  peekPending(): GeneralSettingsTab | null {
+    return pendingGeneralTab;
+  },
   consumePending(): GeneralSettingsTab | null {
     const t = pendingGeneralTab;
     pendingGeneralTab = null;

@@ -19,6 +19,8 @@ import { ZenoSupervisor } from "./supervisor";
 import { updateGlobalShortcut } from "./shortcut";
 import { createZenoTray, type TrayController } from "./tray";
 import { createTrayPanel, type TrayPanel } from "./trayPanel";
+import { isVersionSkipped, normalizeUpdateVersion, shouldAutoOpenUpdateWindow, updatePromptKey } from "./updatePromptRules";
+import { createUpdateWindow, type UpdateWindow } from "./updateWindow";
 import { ZenoUpdater, isLocalBuild } from "./updater";
 import { currentLocale, t, type Locale } from "./i18n";
 import { parseDesktopTheme, resolveWindowThemeVisuals, type DesktopTheme } from "./theme";
@@ -49,6 +51,8 @@ if (!gotSingleInstanceLock) app.quit();
 let mainWindow: BrowserWindow | null = null;
 let tray: TrayController | null = null;
 let panel: TrayPanel | null = null;
+let updateWin: UpdateWindow | null = null;
+let updatePromptedKey: string | null = null;
 let attention: AttentionWatcher | null = null;
 let webWasRunning = false;
 let supervisor: ZenoSupervisor | null = null;
@@ -151,7 +155,7 @@ function getNotifyIcon(): Electron.NativeImage | undefined {
   return cachedNotifyIcon ?? undefined;
 }
 
-function showNativeNotification(title: string, body: string, subtitle = "", action?: DesktopAction): void {
+function showNativeNotification(title: string, body: string, subtitle = "", action?: DesktopAction | (() => void)): void {
   if (!Notification.isSupported()) return;
   const note = new Notification({
     title: title || "Zeno",
@@ -159,7 +163,10 @@ function showNativeNotification(title: string, body: string, subtitle = "", acti
     body,
     icon: getNotifyIcon(),
   });
-  note.on("click", () => showMainWindow(action));
+  note.on("click", () => {
+    if (typeof action === "function") action();
+    else showMainWindow(action);
+  });
   note.show();
 }
 
@@ -243,6 +250,7 @@ function setDesktopTheme(raw: unknown): { ok: boolean; theme: DesktopTheme; isDa
   }
   if (nativeTheme.themeSource !== mode) nativeTheme.themeSource = mode;
   applyWindowTheme(mainWindow);
+  updateWin?.applyTheme();
   return { ok: true, theme: mode, isDark: nativeTheme.shouldUseDarkColors };
 }
 
@@ -368,8 +376,9 @@ async function syncAndTriage(): Promise<void> {
   supervisor?.triggerPrescreenNow();
 }
 
-function openUpdatesSettings(): void {
-  showMainWindow("open-updates");
+function openUpdatesWindow(): void {
+  if (updateWin) updateWin.open();
+  else showMainWindow("open-updates");
   const st = updater?.getState();
   if (updater && (!st || st.status === "idle" || st.status === "up_to_date" || st.status === "error")) {
     void updater.checkForUpdates({ silent: false });
@@ -389,7 +398,7 @@ function setupApplicationMenu(): void {
     locale,
     updateVersion: upVer,
     onOpenSettings: () => showMainWindow("open-settings"),
-    onCheckUpdates: () => openUpdatesSettings(),
+    onCheckUpdates: () => openUpdatesWindow(),
   });
 }
 
@@ -462,6 +471,22 @@ function registerIpc(): void {
   ipcMain.handle("zeno:update-check", () => updater ? updater.checkForUpdates({ silent: false }) : null);
   ipcMain.handle("zeno:update-download", () => updater ? updater.downloadUpdate() : null);
   ipcMain.handle("zeno:update-install", () => updater ? updater.installUpdate() : { ok: false, error: "updater not ready" });
+  ipcMain.handle("zeno:update-open-window", () => { updateWin?.open(); return { ok: true }; });
+  ipcMain.handle("zeno:update-close-window", () => { updateWin?.close(); return { ok: true }; });
+  ipcMain.handle("zeno:update-skip-version", (_e, version: unknown) => {
+    const normalized = typeof version === "string" ? normalizeUpdateVersion(version) : null;
+    if (normalized) {
+      desktopConfig.skippedUpdateVersion = normalized;
+      persistConfig();
+    }
+    updateWin?.close();
+    return { ok: true };
+  });
+  ipcMain.handle("zeno:update-open-settings", () => {
+    updateWin?.close();
+    showMainWindow("open-updates");
+    return { ok: true };
+  });
 }
 
 async function resolveOrPickWorkspace(): Promise<WorkspaceLocation | null> {
@@ -604,7 +629,10 @@ async function bootstrap(): Promise<void> {
   configFilePath = path.join(app.getPath("userData"), "desktop-config.json");
   desktopConfig = loadDesktopConfig(configFilePath);
   nativeTheme.themeSource = desktopConfig.theme ?? "light";
-  nativeTheme.on("updated", () => applyWindowTheme(mainWindow));
+  nativeTheme.on("updated", () => {
+    applyWindowTheme(mainWindow);
+    updateWin?.applyTheme();
+  });
   workspace = await resolveOrPickWorkspace();
   if (!workspace) return app.quit();
 
@@ -631,6 +659,13 @@ async function bootstrap(): Promise<void> {
   });
 
   startSupervisor(workspace);
+  updateWin = createUpdateWindow({
+    getUrl: () => `${envCompat(process.env, "DEV_URL")?.replace(/\/$/, "") || `http://127.0.0.1:${desktopConfig.port}`}/update.html`,
+    getTitle: () => tr("update_win.title"),
+    webPreferences: pageWebPreferences,
+    isInternalUrl: isAllowedInternalUrl,
+    getState: () => updater?.getState() ?? null,
+  });
   updater = new ZenoUpdater({
     currentVersion: app.getVersion(),
     localBuild: isLocalBuild(readAppPackageMeta(), workspace),
@@ -643,16 +678,23 @@ async function bootstrap(): Promise<void> {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("zeno:update-state", state);
       }
+      updateWin?.sendState(state);
       const nextVer = activeUpdateVersion();
       if (nextVer !== appMenuUpdateVer) {
         refreshTray();
         setupApplicationMenu();
       }
+      if (shouldAutoOpenUpdateWindow(state, desktopConfig.skippedUpdateVersion, updatePromptedKey)) {
+        updatePromptedKey = updatePromptKey(state);
+        updateWin?.open();
+      }
     },
     onNewVersionNotify: (version) => {
       desktopConfig.notifiedUpdateVersion = version;
       persistConfig();
-      showNativeNotification(tr("notify.update_title"), tr("notify.update_body", { version }), undefined, "open-updates");
+      if (!isVersionSkipped(version, desktopConfig.skippedUpdateVersion)) {
+        showNativeNotification(tr("notify.update_title"), tr("notify.update_body", { version }), undefined, () => updateWin?.open());
+      }
     },
     onQuitForInstall: () => {
       isQuitting = true;
@@ -683,7 +725,7 @@ async function bootstrap(): Promise<void> {
     onSyncAndTriage: () => void syncAndTriage(),
     onOpenLogs: () => { if (workspace) void shell.openPath(path.join(workspace.zenoRoot, "state")); },
     onChangeDataRoot: () => void showDataRootDialog(),
-    onCheckUpdates: () => openUpdatesSettings(),
+    onCheckUpdates: () => openUpdatesWindow(),
     onQuit: () => { isQuitting = true; app.quit(); },
     getLocale: uiLocale,
   });
@@ -721,6 +763,7 @@ if (gotSingleInstanceLock) {
     updater?.stopBackgroundChecks();
     globalShortcut.unregisterAll();
     attention?.stop();
+    updateWin?.destroy();
     panel?.destroy();
     tray?.destroy();
     tray = null;

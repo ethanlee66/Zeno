@@ -5,6 +5,7 @@ import type {
   OverviewStatus, ZenoDesktopInfo, ZenoDesktopSettingsPatch, ZenoUpdateState,
 } from "../types";
 import type { ToastFn } from "../utils/useTodoActions";
+import { hasPendingUpdate } from "../utils/updatePrompt";
 import type { NavView } from "./SidebarParts";
 import type { GroupBy } from "./TodayCockpit";
 import { GeneralAppearanceTab } from "./settings/GeneralAppearanceTab";
@@ -36,7 +37,7 @@ export function GeneralSettingsPanel({
   desktopInfo, updateState, onPatchDesktop, onUpdateStateChange, onReload, onReopenWelcome, onToast, onDirtyChange,
 }: GeneralSettingsPanelProps) {
   const tg = useT().settings.general;
-  const [tab, setTab] = useState<GeneralSettingsTab>(() => generalSettingsTabRequest.consumePending() ?? "appearance");
+  const [tab, setTab] = useState<GeneralSettingsTab>(() => generalSettingsTabRequest.peekPending() ?? "appearance");
   const [visited, setVisited] = useState<ReadonlySet<GeneralSettingsTab>>(() => new Set([tab]));
   if (!visited.has(tab)) {
     const next = new Set(visited);
@@ -46,10 +47,14 @@ export function GeneralSettingsPanel({
   const [notificationsDirty, setNotificationsDirty] = useState(false);
   const [networkDirty, setNetworkDirty] = useState(false);
 
-  useEffect(() => generalSettingsTabRequest.on((next) => {
-    generalSettingsTabRequest.consumePending();
-    setTab(next);
-  }), []);
+  useEffect(() => {
+    const pending = generalSettingsTabRequest.consumePending();
+    if (pending) setTab(pending);
+    return generalSettingsTabRequest.on((next) => {
+      generalSettingsTabRequest.consumePending();
+      setTab(next);
+    });
+  }, []);
 
   useEffect(() => {
     onDirtyChange?.(notificationsDirty || networkDirty);
@@ -88,7 +93,7 @@ export function GeneralSettingsPanel({
               label: (
                 <span className="inline-flex items-center gap-1.5">
                   {tg.tabs.data}
-                  {(updateState?.status === "available" || updateState?.status === "downloading" || updateState?.status === "downloaded") && (
+                  {hasPendingUpdate(updateState) && (
                     <span className="h-1.5 w-1.5 rounded-full bg-brand" />
                   )}
                 </span>
