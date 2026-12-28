@@ -5,7 +5,7 @@ import type { TodoCard } from "../../types";
 import { cn } from "../../utils/cn";
 import { renderInlineRich } from "../../utils/richText";
 import { actionTarget } from "../../utils/todoCard";
-import { Button, Collapsible, Tooltip } from "../ui";
+import { Collapsible, Tooltip } from "../ui";
 
 type CardAction = TodoCard["actions"][number];
 
@@ -22,39 +22,48 @@ export function RepoFiles({ repo, files, more = 0 }: { repo: string; files: stri
   );
 }
 
+function ActionIcon({ used, starting }: { used: boolean; starting: boolean }) {
+  const tc = useT().todos.card;
+  if (used) return <Check className="h-3.5 w-3.5 shrink-0 text-ink-3" role="img" aria-label={tc.actionUsed} />;
+  if (starting) return <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-3" aria-hidden="true" />;
+  return <ArrowRight className="h-3.5 w-3.5 shrink-0 text-ink-3 transition group-enabled:group-hover:translate-x-0.5 group-enabled:group-hover:text-brand" aria-hidden="true" />;
+}
+
 function ActionRow({ action, disabled, starting, onStart }: { action: CardAction; disabled: boolean; starting: boolean; onStart: () => void }) {
   const tc = useT().todos.card;
   const [open, setOpen] = useState(false);
   const { repo, files } = actionTarget(action);
   const used = Boolean(action.used_at);
   return (
-    <li>
-      <div className="flex items-center gap-1">
+    <li className={cn("rounded-lg border transition-colors", used ? "border-line" : "zeno-card-action")}>
+      <div className="flex">
         <button
           type="button"
           disabled={disabled || used}
           onClick={onStart}
-          className={cn(
-            "group inline-flex max-w-full min-w-0 items-center gap-3 rounded-lg border px-3.5 py-2 text-left transition focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none",
-            used ? "border-line" : "border-line-strong bg-surface enabled:hover:bg-hover enabled:active:scale-[0.99]",
-          )}
+          className="group flex min-w-0 flex-1 items-center gap-4 rounded-l-lg px-3 py-2 text-left focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
         >
-          <span className="min-w-0 space-y-0.5">
-            <span className={cn("block text-sm break-words", used ? "text-ink-3" : "text-ink")}>{action.text}</span>
+          <span className="min-w-0 flex-1 space-y-0.5">
+            <span className={cn("block text-xs font-medium break-words", used ? "text-ink-3" : "text-ink")}>{action.text}</span>
             {repo && <RepoFiles repo={repo} files={files} />}
           </span>
-          {used ? <Check className="h-4 w-4 shrink-0 text-ink-3" role="img" aria-label={tc.actionUsed} />
-            : starting ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ink-3" aria-hidden="true" />
-              : <ArrowRight className="h-4 w-4 shrink-0 text-ink-3 transition-transform group-enabled:group-hover:translate-x-0.5" aria-hidden="true" />}
+          <ActionIcon used={used} starting={starting} />
         </button>
         <Tooltip content={tc.instruction}>
-          <Button variant="ghost" size="icon-sm" aria-label={tc.instruction} aria-expanded={open} onClick={() => setOpen((v) => !v)} className="text-ink-3">
-            <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} />
-          </Button>
+          <button
+            type="button"
+            aria-label={tc.instruction}
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className="flex w-8 shrink-0 items-center justify-center rounded-r-lg border-l border-line text-ink-3 transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/25 focus-visible:outline-none"
+          >
+            <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} aria-hidden="true" />
+          </button>
         </Tooltip>
       </div>
-      <Collapsible open={open} mountOnFirstOpen>
-        <p className="pt-2 pb-1 text-sm leading-[1.7] break-words whitespace-pre-wrap text-ink-2">{renderInlineRich(action.prompt)}</p>
+      {/* As wide as the buttons: a long instruction does not stretch them. */}
+      <Collapsible open={open} mountOnFirstOpen className="w-0 min-w-full">
+        <p className="border-t border-line px-3 py-2.5 text-xs leading-relaxed break-words whitespace-pre-wrap text-ink-2">{renderInlineRich(action.prompt)}</p>
       </Collapsible>
     </li>
   );
@@ -70,7 +79,7 @@ export function TodoCardActions({ actions, busy, onAction }: { actions: CardActi
   }
 
   return (
-    <ul className="space-y-2">
+    <ul className="grid w-fit max-w-full min-w-64 grid-cols-1 gap-2">
       {actions.filter((a) => a.text.trim()).map((a) => (
         <ActionRow key={a.id} action={a} disabled={busy} starting={starting === a.id} onStart={() => void start(a.id)} />
       ))}

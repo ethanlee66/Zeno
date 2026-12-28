@@ -432,6 +432,23 @@
   background-color: color-mix(in srgb, var(--dom) 8%, var(--surface-card));
 }
 
+/* A button on a message card: raised above it in both themes. */
+.zeno-card-action {
+  --line: var(--border-default);
+  background-color: var(--surface-card);
+  border-color: var(--border-strong);
+  box-shadow: 0 1px 2px rgb(15 15 20 / 0.05);
+}
+
+:root[data-theme="dark"] .zeno-card-action {
+  --line: var(--border-strong);
+  background-color: var(--surface-pill-hover);
+}
+
+.zeno-card-action:hover {
+  border-color: var(--ink-subtle);
+}
+
 .zeno-switch-thumb {
   background-color: var(--switch-thumb);
 }

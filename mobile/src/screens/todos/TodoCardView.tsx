@@ -71,7 +71,7 @@ function Meta({ card, now }: { card: TodoCard; now: number }) {
   );
 }
 
-/** A tap on the button starts it; the arrow beside it only shows what it would send. */
+/** A tap on the button starts it; the arrow at its end only shows what it would send. */
 function ActionRow({ action, disabled, starting, onStart }: {
   action: CardAction;
   disabled: boolean;
@@ -85,34 +85,35 @@ function ActionRow({ action, disabled, starting, onStart }: {
     animateLayout(180);
     setOpen(!open);
   };
+  const line = { borderColor: c.line };
   return (
-    <View>
+    <View style={[local.action, line, !action.used && { backgroundColor: c.card }]}>
       <View style={local.row}>
-        <Press flat disabled={disabled || action.used} busy={starting} onPress={onStart} style={local.action}>
+        <Press flat disabled={disabled || action.used} busy={starting} onPress={onStart} style={styles.fill}>
           {(pressed) => (
-            <View style={[local.start, { borderColor: c.line, backgroundColor: action.used ? "transparent" : pressed ? c.held : c.card }]}>
-              <View style={local.mark}>
-                {starting ? (
-                  <Spinner size={16} />
-                ) : (
-                  <Icon name={action.used ? "check" : "send"} size={16} color={action.used ? c.inkMuted : c.brandInk} />
-                )}
-              </View>
+            <View style={[local.start, pressed && { backgroundColor: c.held }]}>
               <View style={local.label}>
-                <Txt tone={action.used ? "inkMuted" : "ink"}>{action.text}</Txt>
+                <Txt size="small" medium tone={action.used ? "inkMuted" : "ink"}>
+                  {action.text}
+                </Txt>
                 {repo !== "" && (
                   <Txt size="small" tone="inkMuted">
                     {[repo, files.join(", ")].filter(Boolean).join(" · ")}
                   </Txt>
                 )}
               </View>
+              {starting ? (
+                <Spinner size={16} />
+              ) : (
+                <Icon name={action.used ? "check" : "go"} size={16} color={action.used ? c.inkMuted : c.brandInk} />
+              )}
             </View>
           )}
         </Press>
         {action.prompt !== "" && (
-          <Press flat onPress={toggle} label={t.todos.card.prompt} expanded={open}>
+          <Press flat onPress={toggle} label={t.todos.card.prompt} expanded={open} style={[local.more, line]}>
             {(pressed) => (
-              <View style={[local.more, pressed && { backgroundColor: c.held }]}>
+              <View style={[local.arrow, pressed && { backgroundColor: c.held }]}>
                 <View style={open && local.turned}>
                   <Icon name="down" size={16} color={c.inkMuted} />
                 </View>
@@ -122,7 +123,7 @@ function ActionRow({ action, disabled, starting, onStart }: {
         )}
       </View>
       {open && (
-        <Txt size="small" tone="inkSoft" selectable style={local.prompt}>
+        <Txt size="small" tone="inkSoft" selectable style={[local.prompt, line]}>
           {action.prompt}
         </Txt>
       )}
@@ -200,22 +201,12 @@ const local = StyleSheet.create({
   bubble: { borderRadius: 18, borderCurve: "continuous", padding: 16, gap: 16 },
   part: { gap: 8 },
   asked: { gap: 6 },
-  row: { flexDirection: "row", alignItems: "center" },
-  action: { flexShrink: 1 },
-  start: {
-    minHeight: 44,
-    flexDirection: "row",
-    gap: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    borderCurve: "continuous",
-  },
-  label: { flexShrink: 1 },
-  /** As high as the first line of the label beside it. */
-  mark: { width: 16, height: 22, justifyContent: "center" },
-  more: { width: 44, height: 44, borderRadius: 10, borderCurve: "continuous", alignItems: "center", justifyContent: "center" },
+  action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, borderCurve: "continuous", overflow: "hidden" },
+  row: { flexDirection: "row", alignItems: "stretch" },
+  start: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10 },
+  label: { flex: 1, gap: 2 },
+  more: { borderLeftWidth: StyleSheet.hairlineWidth, justifyContent: "center" },
+  arrow: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   turned: { transform: [{ rotate: "180deg" }] },
-  prompt: { paddingTop: 8, paddingHorizontal: 14 },
+  prompt: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 10 },
 });
