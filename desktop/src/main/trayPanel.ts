@@ -1,6 +1,7 @@
-import { BrowserWindow, ipcMain, screen, shell, type Rectangle } from "electron";
+import { BrowserWindow, ipcMain, screen, type Rectangle } from "electron";
 import { parseDesktopAction, type Attention, type DesktopAction } from "./attention";
 import { panelBounds } from "./panelBounds";
+import { guardServicePage } from "./servicePage";
 
 const WIDTH = 324;
 /** Until the page reports its own. */
@@ -9,8 +10,6 @@ const FIRST_HEIGHT = 420;
 const FIRST_SHOW_MS = 1500;
 /** The click that closes the panel first takes the focus from it, which hides it. */
 const REOPEN_MS = 400;
-/** Chromium's code for a load that another one replaced. */
-const ERR_ABORTED = -3;
 
 export interface TrayPanelOptions {
   getUrl: () => string;
@@ -97,15 +96,8 @@ export function createTrayPanel(opts: TrayPanelOptions): TrayPanel {
     opts.onWindow?.(w);
     w.on("blur", () => { if (win === w && shown) { blurredAt = Date.now(); hide(); } });
     w.on("closed", () => { if (win === w) { win = null; destroy(); } });
-    const page = w.webContents;
-    // The next click starts afresh. Not from inside the event of the page that goes away.
-    const failed = () => setImmediate(() => { if (win === w) destroy(); });
-    page.on("did-fail-load", (_e, code, _text, _url, isMainFrame) => { if (isMainFrame && code !== ERR_ABORTED) failed(); });
-    page.on("did-navigate", (_e, _url, status) => { if (status >= 400) failed(); });
-    page.on("render-process-gone", failed);
-    const leave = (url: string) => { if (!opts.isInternalUrl(url)) void shell.openExternal(url); };
-    page.setWindowOpenHandler(({ url }) => { leave(url); return { action: "deny" }; });
-    page.on("will-navigate", (event, url) => { if (url !== page.getURL()) { event.preventDefault(); leave(url); } });
+    // The next click starts afresh.
+    guardServicePage(w.webContents, { isInternalUrl: opts.isInternalUrl, onFailed: () => { if (win === w) destroy(); } });
     // A failure is handled above.
     w.loadURL(opts.getUrl()).catch(() => {});
     return w;

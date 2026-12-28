@@ -66,7 +66,7 @@ contextBridge.exposeInMainWorld("zenoDesktop", {
   installUpdate: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke("zeno:update-install"),
   openUpdateWindow: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:update-open-window"),
   closeUpdateWindow: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:update-close-window"),
-  skipUpdateVersion: (version: string): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:update-skip-version", version),
+  skipUpdateVersion: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:update-skip-version"),
   openUpdateSettings: (): Promise<{ ok: boolean }> => ipcRenderer.invoke("zeno:update-open-settings"),
   /** Also hands over what was asked for before the console was there. */
   onAction: (cb: (action: DesktopAction) => void): (() => void) => {

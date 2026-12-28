@@ -5,7 +5,6 @@ import type {
   OverviewStatus, ZenoDesktopInfo, ZenoDesktopSettingsPatch, ZenoUpdateState,
 } from "../types";
 import type { ToastFn } from "../utils/useTodoActions";
-import { hasPendingUpdate } from "../utils/updatePrompt";
 import type { NavView } from "./SidebarParts";
 import type { GroupBy } from "./TodayCockpit";
 import { GeneralAppearanceTab } from "./settings/GeneralAppearanceTab";
@@ -25,7 +24,6 @@ export interface GeneralSettingsPanelProps {
   desktopInfo: ZenoDesktopInfo | null;
   updateState: ZenoUpdateState | null;
   onPatchDesktop: (patch: ZenoDesktopSettingsPatch) => Promise<boolean>;
-  onUpdateStateChange: (next: ZenoUpdateState) => void;
   onReload: () => void;
   onReopenWelcome: () => void;
   onToast: ToastFn;
@@ -34,7 +32,7 @@ export interface GeneralSettingsPanelProps {
 
 export function GeneralSettingsPanel({
   data, defaultView, onDefaultViewChange, groupBy, onGroupByChange, onResetLayout,
-  desktopInfo, updateState, onPatchDesktop, onUpdateStateChange, onReload, onReopenWelcome, onToast, onDirtyChange,
+  desktopInfo, updateState, onPatchDesktop, onReload, onReopenWelcome, onToast, onDirtyChange,
 }: GeneralSettingsPanelProps) {
   const tg = useT().settings.general;
   const [tab, setTab] = useState<GeneralSettingsTab>(() => generalSettingsTabRequest.peekPending() ?? "appearance");
@@ -93,7 +91,7 @@ export function GeneralSettingsPanel({
               label: (
                 <span className="inline-flex items-center gap-1.5">
                   {tg.tabs.data}
-                  {hasPendingUpdate(updateState) && (
+                  {updateState?.pending && (
                     <span className="h-1.5 w-1.5 rounded-full bg-brand" />
                   )}
                 </span>
@@ -147,7 +145,6 @@ export function GeneralSettingsPanel({
             desktopInfo={desktopInfo}
             updateState={updateState}
             onPatchDesktop={onPatchDesktop}
-            onUpdateStateChange={onUpdateStateChange}
             onReopenWelcome={onReopenWelcome}
             onToast={onToast}
           />

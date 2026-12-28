@@ -28,7 +28,6 @@ import { hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isPlainS
 import { errMsg, readJsonStorage, writeJsonStorage } from "./utils/common";
 import { useReplySeen } from "./utils/replySeen";
 import { hasUnseenTodoReply, isSessionRunning, isSnoozedNow, type AttentionKind } from "./utils/todoMeta";
-import { hasPendingUpdate } from "./utils/updatePrompt";
 import type { ToastOptions } from "./utils/toast";
 
 const AskZenoDrawer = lazyPart(() => import("./components/AskZenoDrawer"), "AskZenoDrawer");
@@ -409,7 +408,7 @@ export default function App() {
     <ReminderBell variant="dot" todos={data.todos} onChanged={reloadData} onToast={showToast} onTodosReplaced={replaceDomainTodos} onTodoPatched={patchDomainTodo} />
   ) : undefined;
   const hasHealthAlerts = (status?.health?.alerts?.length ?? 0) > 0;
-  const hasUpdate = hasPendingUpdate(updateState);
+  const hasUpdate = updateState?.pending === true;
   const needDesktopTopBar = hasHealthAlerts || desktopPlatform === "win32" || desktopPlatform === "linux";
   const showTopBarOnDesktop = needDesktopTopBar ? "" : "lg:hidden";
   // Without alerts / window controls the bar only holds the scope pills, which single-space mode hides.
@@ -560,7 +559,7 @@ export default function App() {
                 groupBy={groupBy} onGroupByChange={setGroupBy}
                 onResetLayout={resetLayout}
                 desktopInfo={desktopInfo} updateState={updateState}
-                onPatchDesktop={patchDesktop} onUpdateStateChange={setUpdateState}
+                onPatchDesktop={patchDesktop}
                 onReload={reloadData} onReopenWelcome={reopenWelcome}
                 onToast={showToast} onDirtyChange={setGeneralDirty}
               />

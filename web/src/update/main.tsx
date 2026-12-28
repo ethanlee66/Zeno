@@ -16,7 +16,8 @@ window.addEventListener("storage", ({ key }) => {
 
 const bridge = window.zenoDesktop;
 void bridge?.getUpdateState?.().then((st) => {
-  if (st) setUpdateWindowState(st);
+  // A state pushed meanwhile is newer than this answer.
+  if (st && !getUpdateWindowState()) setUpdateWindowState(st);
 }).catch(() => {});
 bridge?.onUpdateState?.((st) => setUpdateWindowState(st));
 

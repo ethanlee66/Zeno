@@ -37,13 +37,12 @@ export interface GeneralDataAboutTabProps {
   desktopInfo: ZenoDesktopInfo | null;
   updateState: ZenoUpdateState | null;
   onPatchDesktop: (patch: ZenoDesktopSettingsPatch) => Promise<boolean>;
-  onUpdateStateChange: (next: ZenoUpdateState) => void;
   onReopenWelcome: () => void;
   onToast: ToastFn;
 }
 
 export function GeneralDataAboutTab({
-  data, desktopInfo, updateState, onPatchDesktop, onUpdateStateChange, onReopenWelcome, onToast,
+  data, desktopInfo, updateState, onPatchDesktop, onReopenWelcome, onToast,
 }: GeneralDataAboutTabProps) {
   const td = useT().settings.general.data;
   const [info, setInfo] = useState<SettingsInfoResponse | null>(null);
@@ -117,8 +116,6 @@ export function GeneralDataAboutTab({
           desktopInfo={desktopInfo}
           updateState={updateState}
           onPatchDesktop={onPatchDesktop}
-          onUpdateStateChange={onUpdateStateChange}
-          onToast={onToast}
         />
       )}
 

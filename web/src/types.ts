@@ -327,7 +327,7 @@ export interface ZenoDesktopBridge {
   installUpdate?: () => Promise<{ ok: boolean; error?: string }>;
   openUpdateWindow?: () => Promise<{ ok: boolean }>;
   closeUpdateWindow?: () => Promise<{ ok: boolean }>;
-  skipUpdateVersion?: (version: string) => Promise<{ ok: boolean }>;
+  skipUpdateVersion?: () => Promise<{ ok: boolean }>;
   openUpdateSettings?: () => Promise<{ ok: boolean }>;
   /** Only useful to the panel under the menu bar icon (`src/tray`). */
   panel?: import("./tray/types").TrayPanelBridge;

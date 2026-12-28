@@ -1,16 +1,6 @@
 import type { Messages } from "../i18n";
 import type { ZenoUpdateState } from "../types";
 
-export function normalizeUpdateVersion(raw: string | null | undefined): string | null {
-  const clean = String(raw ?? "").trim().replace(/^v/i, "");
-  return clean || null;
-}
-
-/** True when a desktop update requires user attention (sidebar badge/dot & settings attention indicator). */
-export function hasPendingUpdate(state: ZenoUpdateState | null | undefined): boolean {
-  return state?.status === "available" || state?.status === "downloading" || state?.status === "downloaded";
-}
-
 export function getUpdateDownloadProgress(
   state: Pick<ZenoUpdateState, "downloadedBytes" | "totalBytes" | "assetSize"> | null | undefined,
 ): { percent: number | null; downloadedBytes: number; totalBytes: number } {
@@ -31,8 +21,8 @@ export function getSidebarUpdateMeta(
   state: ZenoUpdateState | null | undefined,
   copy: Messages["shell"]["update"],
 ): { badge: string; tooltip: string; pulsing: boolean } | null {
-  if (!state || !hasPendingUpdate(state)) return null;
-  const ver = normalizeUpdateVersion(state.latestVersion);
+  if (!state?.pending) return null;
+  const ver = state.latestVersion;
   if (state.status === "downloading") {
     const { percent } = getUpdateDownloadProgress(state);
     return {
@@ -41,7 +31,7 @@ export function getSidebarUpdateMeta(
       pulsing: true,
     };
   }
-  if (state.status === "downloaded") {
+  if (state.status === "downloaded" || state.status === "installing") {
     return {
       badge: copy.sidebarBadgeDownloaded,
       tooltip: copy.sidebarTipDownloaded(ver),

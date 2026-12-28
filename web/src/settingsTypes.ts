@@ -66,7 +66,10 @@ export interface ZenoUpdateState {
   lastCheckedAt: string | null;
   installSupported: boolean;
   installDisabledReason: ZenoUpdateDisabledReason | null;
+  /** Set when the last check, download or install failed, whatever the status is. */
   error: string | null;
+  /** A newer version is known and the owner has not skipped it. */
+  pending: boolean;
 }
 
 export interface SettingsInfoResponse {

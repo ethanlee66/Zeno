@@ -460,12 +460,11 @@ function SidebarBody({
             <button
               type="button"
               onClick={() => { onOpenSettings(); onCloseMobile?.(); }}
-              aria-label={updateMeta ? `${t.shell.settings} · ${updateMeta.tooltip}` : undefined}
               className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl py-[7px] pr-1.5 pl-2.5 text-left"
             >
               <Settings className="h-4 w-4 shrink-0 text-stone-400" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate">{t.shell.settings}</span>
-              {!updateMeta && (hasAlerts || rulesDirty) && (
+              {(hasAlerts || rulesDirty) && (
                 <span className={`size-1.5 shrink-0 rounded-full ${hasAlerts ? "bg-brand" : "bg-amber-400"}`} />
               )}
             </button>

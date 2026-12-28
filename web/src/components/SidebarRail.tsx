@@ -58,6 +58,11 @@ export function SidebarRail({
   const isMac = isMacPlatform(desktopPlatform);
   const hasAlerts = Array.isArray(health?.alerts) && health.alerts.length > 0;
   const updateMeta = getSidebarUpdateMeta(updateState, t.shell.update);
+  // Room for one dot only: health alerts, then unsaved settings, then the update.
+  let settingsDot: string | null = null;
+  if (hasAlerts) settingsDot = "bg-brand";
+  else if (rulesDirty) settingsDot = "bg-amber-400";
+  else if (updateMeta) settingsDot = updateMeta.pulsing ? "bg-brand animate-pulse" : "bg-brand";
   const showMacStrip = desktopPlatform === "darwin" && !desktopFullScreen;
   const noDragCls = desktopPlatform ? "zeno-no-drag" : "";
 
@@ -219,18 +224,8 @@ export function SidebarRail({
             className={`${RAIL_BTN} text-stone-500 hover:bg-pill hover:text-stone-900`}
           >
             <Settings className="h-4 w-4" aria-hidden="true" />
-            {(updateMeta || hasAlerts || rulesDirty) && (
-              <span
-                aria-hidden="true"
-                data-update-dot={updateMeta ? updateState?.status : undefined}
-                className={`absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-sidebar ${
-                  updateMeta
-                    ? `bg-brand ${updateMeta.pulsing ? "animate-pulse" : ""}`
-                    : hasAlerts
-                      ? "bg-brand"
-                      : "bg-amber-400"
-                }`}
-              />
+            {settingsDot && (
+              <span aria-hidden="true" className={`absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-sidebar ${settingsDot}`} />
             )}
           </button>
         </Tooltip>

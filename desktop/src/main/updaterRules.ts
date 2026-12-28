@@ -19,8 +19,16 @@ export type UpdateDisabledReason =
   | "external_package"
   | "unsupported_arch";
 
+/** What the updater tells apart from its state, for deciding whether to disturb the owner. */
+export type UpdateEvent =
+  | { type: "found"; origin: "background" | "owner" }
+  | { type: "downloaded" };
+
 export interface UpdateState {
+  /** `error`: a check the owner asked for failed and no newer version is known. A known one keeps its status. */
   status: UpdateStatus;
+  /** A newer version is known and the owner has not skipped it. */
+  pending: boolean;
   currentVersion: string;
   autoCheck: boolean;
   latestVersion: string | null;
@@ -35,6 +43,7 @@ export interface UpdateState {
   lastCheckedAt: string | null;
   installSupported: boolean;
   installDisabledReason: UpdateDisabledReason | null;
+  /** The last thing the owner asked for failed; comes with any status. */
   error: string | null;
 }
 
@@ -99,6 +108,11 @@ export function compareSemver(aRaw: string, bRaw: string): -1 | 0 | 1 {
     return pa > pb ? 1 : -1;
   }
   return 0;
+}
+
+/** Skipping a version also skips the ones before it. */
+export function isVersionSkipped(latest: string, skipped: string | null | undefined): boolean {
+  return Boolean(skipped && parseSemver(latest) && parseSemver(skipped) && compareSemver(latest, skipped) <= 0);
 }
 
 export function parseSha256Sums(content: string): Map<string, string> {

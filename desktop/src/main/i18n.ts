@@ -131,6 +131,8 @@ const DICT = {
   "notify.test_subtitle": ["通知测试", "Notification test"],
   "notify.update_title": ["Zeno 有新版本可用", "Zeno update available"],
   "notify.update_body": ["发现新版本 v{version}，点击打开更新窗口下载安装。", "Zeno v{version} is available. Click to open the Software Update window."],
+  "notify.update_ready_title": ["Zeno 更新已下载就绪", "Zeno update ready to install"],
+  "notify.update_ready_body": ["v{version} 已下载，点击打开更新窗口重启安装。", "v{version} is downloaded. Click to open the Software Update window and restart."],
   "update_win.title": ["软件更新", "Software Update"],
   "file.empty": ["文件路径不能为空", "File path is empty"],
   "file.invalid_chars": ["文件路径包含非法字符", "File path contains invalid characters"],

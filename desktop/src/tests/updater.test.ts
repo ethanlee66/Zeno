@@ -16,6 +16,7 @@ import {
   selectPlatformAsset,
   ZenoUpdater,
   type GithubReleaseAsset,
+  type UpdateEvent,
 } from "../main/updater";
 
 describe("desktop updater", () => {
@@ -162,7 +163,8 @@ describe("desktop updater", () => {
     const checked = await updater.checkForUpdates();
     assert.deepEqual([checked.status, checked.installSupported, checked.installDisabledReason], ["available", false, "local_build"]);
     const refused = await updater.downloadUpdate();
-    assert.deepEqual([refused.status, refused.installSupported, refused.installDisabledReason], ["error", false, "local_build"]);
+    assert.deepEqual([refused.status, refused.installSupported, refused.installDisabledReason], ["available", false, "local_build"]);
+    assert.match(refused.error ?? "", /not available/);
     assert.equal((await updater.installUpdate()).ok, false);
     assert.deepEqual(requests, ["https://api.github.com/repos/example-org/zeno/releases/latest"]);
   });
@@ -191,7 +193,7 @@ describe("desktop updater", () => {
       const payloadBytes = Buffer.from("verified-zeno-appimage-v0.1.10-payload", "utf-8");
       const validSha = crypto.createHash("sha256").update(payloadBytes).digest("hex");
       let serveTampered = false;
-      const notified: string[] = [];
+      const events: UpdateEvent[] = [];
 
       const fakeFetch: typeof fetch = async (input) => {
         const url = String(input);
@@ -235,7 +237,7 @@ describe("desktop updater", () => {
         repo: "example-org/zeno",
         initialAutoCheck: false,
         fetchFn: fakeFetch,
-        onNewVersionNotify: (v) => notified.push(v),
+        onEvent: (event) => events.push(event),
         onQuitForInstall: () => {},
       });
 
@@ -244,12 +246,12 @@ describe("desktop updater", () => {
       assert.equal(checked.latestVersion, "0.1.10");
       assert.equal(checked.installSupported, true);
       assert.equal(checked.releaseNotes, "### Added\n- Faster sync");
-      assert.deepEqual(notified, ["0.1.10"]);
+      assert.deepEqual(events, [{ type: "found", origin: "owner" }]);
 
       // Tampered download must be rejected by SHA-256 verification.
       serveTampered = true;
       const failed = await updater.downloadUpdate();
-      assert.equal(failed.status, "error");
+      assert.deepEqual([failed.status, failed.pending], ["available", true], "it can be tried again");
       assert.match(failed.error ?? "", /SHA-256 verification failed/);
 
       // Authentic download passes verification and transitions to "downloaded".
@@ -257,6 +259,8 @@ describe("desktop updater", () => {
       const downloaded = await updater.downloadUpdate();
       assert.equal(downloaded.status, "downloaded");
       assert.equal(downloaded.downloadedBytes, payloadBytes.length);
+      assert.equal(downloaded.error, null);
+      assert.deepEqual(events.at(-1), { type: "downloaded" });
 
       updater.dispose();
     } finally {

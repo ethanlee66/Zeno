@@ -6,8 +6,6 @@ const {
   formatUpdateBytes,
   getSidebarUpdateMeta,
   getUpdateDownloadProgress,
-  hasPendingUpdate,
-  normalizeUpdateVersion,
 } = await load("src/utils/updatePrompt.ts");
 
 const { default: zhShell } = await load("src/i18n/zh-CN/shell.ts");
@@ -33,27 +31,10 @@ function makeState(overrides = {}) {
     installSupported: true,
     installDisabledReason: null,
     error: null,
+    pending: false,
     ...overrides,
   };
 }
-
-test("hasPendingUpdate matches only available, downloading, and downloaded", () => {
-  assert.equal(hasPendingUpdate(null), false);
-  assert.equal(hasPendingUpdate(undefined), false);
-  for (const status of ["idle", "checking", "up_to_date", "installing", "error"]) {
-    assert.equal(hasPendingUpdate(makeState({ status })), false, `status=${status}`);
-  }
-  for (const status of ["available", "downloading", "downloaded"]) {
-    assert.equal(hasPendingUpdate(makeState({ status, latestVersion: "0.11.0" })), true, `status=${status}`);
-  }
-});
-
-test("normalizeUpdateVersion strips leading v prefix and whitespace", () => {
-  assert.equal(normalizeUpdateVersion(" v0.11.0 "), "0.11.0");
-  assert.equal(normalizeUpdateVersion("V1.2.3-rc.1"), "1.2.3-rc.1");
-  assert.equal(normalizeUpdateVersion("   "), null);
-  assert.equal(normalizeUpdateVersion(null), null);
-});
 
 test("download progress and byte formatting handle totalBytes, assetSize fallback, and unknown totals", () => {
   assert.deepEqual(
@@ -73,26 +54,34 @@ test("download progress and byte formatting handle totalBytes, assetSize fallbac
   assert.equal(formatUpdateBytes(12.5 * 1024 * 1024), "12.5 MB");
 });
 
-test("getSidebarUpdateMeta produces localized badges and tooltips for all active states", () => {
-  assert.equal(getSidebarUpdateMeta(makeState({ status: "up_to_date" }), zhShell.update), null);
+test("getSidebarUpdateMeta follows pending, not the status", () => {
+  assert.equal(getSidebarUpdateMeta(null, zhShell.update), null);
+  // A skipped version stays known, but must not ask for attention.
+  for (const status of ["available", "downloaded"]) {
+    assert.equal(getSidebarUpdateMeta(makeState({ status, latestVersion: "0.12.0" }), zhShell.update), null, `status=${status}`);
+  }
+});
 
-  const zhAvail = getSidebarUpdateMeta(makeState({ status: "available", latestVersion: "0.12.0" }), zhShell.update);
+test("getSidebarUpdateMeta produces localized badges and tooltips for pending updates", () => {
+  const pending = (overrides) => makeState({ pending: true, latestVersion: "0.12.0", ...overrides });
+
+  const zhAvail = getSidebarUpdateMeta(pending({ status: "available" }), zhShell.update);
   assert.equal(zhAvail.badge, zhShell.update.sidebarBadgeAvailable);
   assert.match(zhAvail.tooltip, /v0\.12\.0/);
   assert.equal(zhAvail.pulsing, false);
+  // A failed download goes back to available with an error: the badge stays.
+  assert.deepEqual(getSidebarUpdateMeta(pending({ status: "available", error: "boom" }), zhShell.update), zhAvail);
 
-  const enDl = getSidebarUpdateMeta(
-    makeState({ status: "downloading", latestVersion: "0.12.0", downloadedBytes: 42, totalBytes: 100 }),
-    enShell.update,
-  );
+  const enDl = getSidebarUpdateMeta(pending({ status: "downloading", downloadedBytes: 42, totalBytes: 100 }), enShell.update);
   assert.equal(enDl.badge, "42%");
   assert.match(enDl.tooltip, /v0\.12\.0.*42%/);
   assert.equal(enDl.pulsing, true);
 
-  const enReady = getSidebarUpdateMeta(makeState({ status: "downloaded", latestVersion: "0.12.0" }), enShell.update);
+  const enReady = getSidebarUpdateMeta(pending({ status: "downloaded" }), enShell.update);
   assert.equal(enReady.badge, enShell.update.sidebarBadgeDownloaded);
   assert.match(enReady.tooltip, /v0\.12\.0/);
   assert.equal(enReady.pulsing, false);
+  assert.deepEqual(getSidebarUpdateMeta(pending({ status: "installing" }), enShell.update), enReady);
 });
 
 test("zh-CN and en shell.update i18n keys and value types stay in parity", () => {

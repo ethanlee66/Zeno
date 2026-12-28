@@ -1,69 +1,63 @@
-import { BrowserWindow, nativeTheme, shell } from "electron";
+import { BrowserWindow, nativeTheme } from "electron";
+import { guardServicePage } from "./servicePage";
 import { resolveWindowThemeVisuals } from "./theme";
-import type { UpdateState } from "./updater";
+import type { UpdateState } from "./updaterRules";
 
 const WIDTH = 480;
 const HEIGHT = 460;
 const MIN_WIDTH = 420;
 const MIN_HEIGHT = 360;
-const FIRST_SHOW_MS = 1200;
-/** Chromium's code for a load that another one replaced. */
-const ERR_ABORTED = -3;
+/** A page that loaded but never reports its first paint is shown anyway. */
+const FIRST_SHOW_MS = 1_200;
+/** A service that accepts the connection but never answers. */
+const LOAD_TIMEOUT_MS = 10_000;
 
 export interface UpdateWindowOptions {
   getUrl: () => string;
   getTitle: () => string;
   webPreferences: Electron.WebPreferences;
   isInternalUrl: (url: string) => boolean;
-  getState: () => UpdateState | null;
+  /** The owner closed it. */
+  onClosed: () => void;
 }
 
 export interface UpdateWindow {
-  open: () => void;
+  /** `focus: false` leaves the keyboard where it is. Resolves to false when the page could not be shown. */
+  open: (opts?: { focus?: boolean }) => Promise<boolean>;
   close: () => void;
   sendState: (state: UpdateState) => void;
-  applyTheme: () => void;
+  current: () => BrowserWindow | null;
+  isShown: () => boolean;
   destroy: () => void;
-  isOpen: () => boolean;
 }
 
-/**
- * Standalone Sparkle-style Software Update window, independent of the main console window:
- * movable, theme-aware, does not block the main window, and can pop up even while Zeno lives in the tray.
- */
+/** The Software Update window: a page of the local service, independent of the console window. */
 export function createUpdateWindow(opts: UpdateWindowOptions): UpdateWindow {
   let win: BrowserWindow | null = null;
-  let showTimer: NodeJS.Timeout | null = null;
+  /** Until the page is there or has failed. */
+  let opening: { focus: boolean; shown: Promise<boolean>; settle: (ok: boolean) => void } | null = null;
+  let timer: NodeJS.Timeout | null = null;
 
-  const stopTimer = () => {
-    if (showTimer) {
-      clearTimeout(showTimer);
-      showTimer = null;
-    }
+  const startTimer = (fn: () => void, ms: number) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(fn, ms);
   };
-
-  const applyThemeTo = (target: BrowserWindow | null) => {
-    if (!target || target.isDestroyed()) return;
-    const visuals = resolveWindowThemeVisuals(nativeTheme.shouldUseDarkColors);
-    target.setBackgroundColor(visuals.backgroundColor);
-    if (process.platform === "win32") {
-      try { target.setTitleBarOverlay(visuals.titleBarOverlay); } catch { /* ignore */ }
-    }
+  const settle = (ok: boolean) => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    opening?.settle(ok);
+    opening = null;
   };
-
-  const reveal = (target: BrowserWindow) => {
-    stopTimer();
-    if (target.isDestroyed()) return;
-    if (target.isMinimized()) target.restore();
-    if (!target.isVisible()) target.show();
-    target.focus();
+  const reveal = (w: BrowserWindow, focus: boolean) => {
+    if (w.isMinimized()) w.restore();
+    if (focus) { w.show(); w.focus(); }
+    else w.showInactive();
   };
-
   const destroy = () => {
-    stopTimer();
     const old = win;
     win = null;
     if (old && !old.isDestroyed()) old.destroy();
+    settle(false);
   };
 
   const create = (): BrowserWindow => {
@@ -74,67 +68,63 @@ export function createUpdateWindow(opts: UpdateWindowOptions): UpdateWindow {
         : process.platform === "win32"
           ? { titleBarStyle: "hidden", titleBarOverlay: visuals.titleBarOverlay }
           : { frame: true };
-
     const w = new BrowserWindow({
-      title: opts.getTitle(),
-      width: WIDTH,
-      height: HEIGHT,
-      minWidth: MIN_WIDTH,
-      minHeight: MIN_HEIGHT,
-      show: false,
-      resizable: true,
-      minimizable: true,
-      maximizable: false,
-      fullscreenable: false,
-      backgroundColor: visuals.backgroundColor,
-      ...titlebarOpts,
-      webPreferences: opts.webPreferences,
+      title: opts.getTitle(), width: WIDTH, height: HEIGHT, minWidth: MIN_WIDTH, minHeight: MIN_HEIGHT, show: false,
+      maximizable: false, fullscreenable: false, backgroundColor: visuals.backgroundColor,
+      ...titlebarOpts, webPreferences: opts.webPreferences,
     });
     w.setMenuBarVisibility(false);
+    // The title is ours, not the one of the page.
+    w.on("page-title-updated", (event) => event.preventDefault());
 
-    w.once("ready-to-show", () => { if (win === w) reveal(w); });
-    w.on("closed", () => { if (win === w) { stopTimer(); win = null; } });
-
-    const page = w.webContents;
-    const failed = () => setImmediate(() => { if (win === w) destroy(); });
-    page.on("did-fail-load", (_e, code, _text, _url, isMainFrame) => { if (isMainFrame && code !== ERR_ABORTED) failed(); });
-    page.on("did-navigate", (_e, _url, status) => { if (status >= 400) failed(); });
-    page.on("render-process-gone", failed);
-    page.on("did-finish-load", () => {
-      if (win !== w || w.isDestroyed()) return;
-      const st = opts.getState();
-      if (st) w.webContents.send("zeno:update-state", st);
+    const failed = () => { if (win === w) destroy(); };
+    let loaded = false;
+    // Also comes for Chromium's own error page, which must not flash up.
+    const firstShow = () => {
+      if (win !== w || !loaded || !opening) return;
+      reveal(w, opening.focus);
+      settle(true);
+    };
+    w.on("ready-to-show", firstShow);
+    w.webContents.on("did-navigate", (_e, _url, status) => {
+      if (win !== w || !opening || status >= 400) return;
+      loaded = true;
+      startTimer(firstShow, FIRST_SHOW_MS);
     });
-
-    const leave = (url: string) => { if (!opts.isInternalUrl(url)) void shell.openExternal(url); };
-    page.setWindowOpenHandler(({ url }) => { leave(url); return { action: "deny" }; });
-    page.on("will-navigate", (event, url) => { if (url !== page.getURL()) { event.preventDefault(); leave(url); } });
-
+    w.on("closed", () => {
+      if (win !== w) return;
+      win = null;
+      settle(false);
+      opts.onClosed();
+    });
+    guardServicePage(w.webContents, { isInternalUrl: opts.isInternalUrl, onFailed: failed });
+    startTimer(failed, LOAD_TIMEOUT_MS);
+    // A failure is handled above.
     w.loadURL(opts.getUrl()).catch(() => {});
-    showTimer = setTimeout(() => { if (win === w) reveal(w); }, FIRST_SHOW_MS);
     return w;
   };
 
   return {
-    open: () => {
+    open: ({ focus = true } = {}) => {
+      if (opening) {
+        opening.focus ||= focus;
+        return opening.shown;
+      }
       if (win && !win.isDestroyed()) {
         win.setTitle(opts.getTitle());
-        const st = opts.getState();
-        if (st) win.webContents.send("zeno:update-state", st);
-        reveal(win);
-        return;
+        reveal(win, focus);
+        return Promise.resolve(true);
       }
+      let done: (ok: boolean) => void = () => {};
+      const shown = new Promise<boolean>((resolve) => { done = resolve; });
+      opening = { focus, shown, settle: done };
       win = create();
+      return shown;
     },
-    close: () => {
-      stopTimer();
-      if (win && !win.isDestroyed()) win.close();
-    },
-    sendState: (state) => {
-      if (win && !win.isDestroyed()) win.webContents.send("zeno:update-state", state);
-    },
-    applyTheme: () => applyThemeTo(win),
+    close: () => { if (win && !win.isDestroyed()) win.close(); },
+    sendState: (state) => { if (win && !win.isDestroyed()) win.webContents.send("zeno:update-state", state); },
+    current: () => win,
+    isShown: () => Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()),
     destroy,
-    isOpen: () => Boolean(win && !win.isDestroyed()),
   };
 }

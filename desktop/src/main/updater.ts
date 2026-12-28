@@ -9,11 +9,13 @@ import {
   compareSemver,
   detectInstallSupport,
   extractAssetExpectedSha256,
+  isVersionSkipped,
   parseSemver,
   parseSha256Sums,
   selectPlatformAsset,
   type GithubReleaseAsset,
   type GithubReleasePayload,
+  type UpdateEvent,
   type UpdateState,
 } from "./updaterRules";
 
@@ -34,10 +36,11 @@ export interface ZenoUpdaterOptions {
   env?: NodeJS.ProcessEnv;
   repo?: string;
   initialAutoCheck: boolean;
-  initialNotifiedVersion?: string;
+  initialSkippedVersion?: string;
   fetchFn?: typeof fetch;
   onStateChange?: (state: UpdateState) => void;
-  onNewVersionNotify?: (version: string) => void;
+  onEvent?: (event: UpdateEvent) => void;
+  onSkippedVersionChange?: (version: string | undefined) => void;
   onQuitForInstall: () => void;
 }
 
@@ -57,17 +60,18 @@ export class ZenoUpdater {
     repo: string;
     fetchFn: typeof fetch;
     onStateChange?: (state: UpdateState) => void;
-    onNewVersionNotify?: (version: string) => void;
+    onEvent?: (event: UpdateEvent) => void;
+    onSkippedVersionChange?: (version: string | undefined) => void;
     onQuitForInstall: () => void;
   };
-  private state: UpdateState;
-  private notifiedVersion: string | undefined;
+  private state: Omit<UpdateState, "pending">;
+  private skippedVersion: string | undefined;
   private latestAsset: GithubReleaseAsset | null = null;
   private sumsAsset: GithubReleaseAsset | null = null;
   private staged: StagedPayload | null = null;
   private startupTimer: NodeJS.Timeout | null = null;
   private periodicTimer: NodeJS.Timeout | null = null;
-  private checkPromise: Promise<UpdateState> | null = null;
+  private check: { silent: boolean; done: Promise<UpdateState> } | null = null;
   private downloadAbort: AbortController | null = null;
 
   constructor(options: ZenoUpdaterOptions) {
@@ -87,10 +91,11 @@ export class ZenoUpdater {
       repo,
       fetchFn: options.fetchFn ?? globalThis.fetch,
       onStateChange: options.onStateChange,
-      onNewVersionNotify: options.onNewVersionNotify,
+      onEvent: options.onEvent,
+      onSkippedVersionChange: options.onSkippedVersionChange,
       onQuitForInstall: options.onQuitForInstall,
     };
-    this.notifiedVersion = options.initialNotifiedVersion;
+    this.skippedVersion = options.initialSkippedVersion;
     const support = detectInstallSupport({
       isPackaged: options.isPackaged,
       localBuild: options.localBuild,
@@ -119,7 +124,25 @@ export class ZenoUpdater {
   }
 
   getState(): UpdateState {
-    return { ...this.state };
+    const { status, latestVersion } = this.state;
+    const newer = status === "available" || status === "downloading" || status === "downloaded" || status === "installing";
+    return { ...this.state, pending: newer && latestVersion !== null && !isVersionSkipped(latestVersion, this.skippedVersion) };
+  }
+
+  /** Until a higher version is out, or the owner downloads this one after all. */
+  skipVersion(): void {
+    if (this.state.status === "available" && this.state.latestVersion) this.setSkippedVersion(this.state.latestVersion);
+  }
+
+  private setSkippedVersion(version: string | undefined): void {
+    if (this.skippedVersion === version) return;
+    this.skippedVersion = version;
+    this.opts.onSkippedVersionChange?.(version);
+    this.opts.onStateChange?.(this.getState());
+  }
+
+  private isBusy(): boolean {
+    return this.state.status === "downloading" || this.state.status === "installing";
   }
 
   startBackgroundChecks(): void {
@@ -154,7 +177,7 @@ export class ZenoUpdater {
     this.cleanupStaged();
   }
 
-  private patchState(patch: Partial<UpdateState>): void {
+  private patchState(patch: Partial<Omit<UpdateState, "pending">>): void {
     this.state = { ...this.state, ...patch };
     this.opts.onStateChange?.(this.getState());
   }
@@ -165,27 +188,32 @@ export class ZenoUpdater {
     this.staged = null;
   }
 
-  async checkForUpdates(opts?: { silent?: boolean }): Promise<UpdateState> {
-    if (this.state.status === "downloading" || this.state.status === "installing") return this.getState();
-    if (this.checkPromise) return this.checkPromise;
-    this.checkPromise = this.runCheck(Boolean(opts?.silent)).finally(() => { this.checkPromise = null; });
-    return this.checkPromise;
+  /** `silent`: nobody asked for it. It neither shows that it runs nor that it failed. */
+  async checkForUpdates({ silent = false }: { silent?: boolean } = {}): Promise<UpdateState> {
+    if (this.isBusy()) return this.getState();
+    if (this.check) {
+      if (!silent && this.check.silent) {
+        this.check.silent = false;
+        this.showChecking();
+      }
+      return this.check.done;
+    }
+    const known = this.state.status;
+    const check = { silent, done: Promise.resolve(this.getState()) };
+    this.check = check;
+    if (!silent) this.showChecking();
+    check.done = this.runCheck(check, known).finally(() => { this.check = null; });
+    return check.done;
   }
 
-  private async runCheck(silent: boolean): Promise<UpdateState> {
-    if (!this.opts.repo) {
-      if (!silent) {
-        this.patchState({
-          status: "error",
-          error: "Release repository is not configured for this local build (set ZENO_UPDATE_REPO).",
-          lastCheckedAt: new Date().toISOString(),
-        });
-      }
-      return this.getState();
-    }
-    const prevDownloadedVersion = this.staged?.version ?? null;
-    if (!prevDownloadedVersion) this.patchState({ status: "checking", error: null });
+  private showChecking(): void {
+    this.patchState(this.staged ? { error: null } : { status: "checking", error: null });
+  }
+
+  /** `known` is the status before the check: a failure does not forget a newer version. */
+  private async runCheck(check: { silent: boolean }, known: UpdateState["status"]): Promise<UpdateState> {
     try {
+      if (!this.opts.repo) throw new Error("Release repository is not configured for this local build (set ZENO_UPDATE_REPO).");
       const apiUrl = `https://api.github.com/repos/${this.opts.repo}/releases/latest`;
       const res = await this.opts.fetchFn(apiUrl, {
         headers: {
@@ -197,6 +225,8 @@ export class ZenoUpdater {
       });
       if (!res.ok) throw new Error(`GitHub Releases HTTP ${res.status}`);
       const release = (await res.json()) as GithubReleasePayload;
+      // The owner started a download of what was known before.
+      if (this.isBusy()) return this.getState();
       const tag = String(release.tag_name ?? "").trim();
       const latestVersion = tag.replace(/^v/i, "");
       if (!parseSemver(latestVersion)) throw new Error(`Invalid release version tag: ${tag || "(empty)"}`);
@@ -238,7 +268,7 @@ export class ZenoUpdater {
         return this.getState();
       }
 
-      if (prevDownloadedVersion && prevDownloadedVersion !== latestVersion) this.cleanupStaged();
+      if (this.staged && this.staged.version !== latestVersion) this.cleanupStaged();
       this.latestAsset = picked.asset;
       this.sumsAsset = assets.find((a) => a.name === "SHA256SUMS.txt") ?? null;
       const alreadyStaged = this.staged?.version === latestVersion;
@@ -260,25 +290,22 @@ export class ZenoUpdater {
         error: null,
       });
 
-      if (this.notifiedVersion !== latestVersion) {
-        this.notifiedVersion = latestVersion;
-        this.opts.onNewVersionNotify?.(latestVersion);
-      }
+      this.opts.onEvent?.({ type: "found", origin: check.silent ? "background" : "owner" });
       return this.getState();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (silent && this.state.status === "checking") {
-        this.patchState({ status: "idle", lastCheckedAt: new Date().toISOString() });
-      } else if (!silent) {
-        this.patchState({ status: "error", error: msg, lastCheckedAt: new Date().toISOString() });
-      }
+      if (check.silent || this.isBusy()) return this.getState();
+      this.patchState({
+        status: this.staged ? "downloaded" : known === "available" ? known : "error",
+        error: err instanceof Error ? err.message : String(err),
+        lastCheckedAt: new Date().toISOString(),
+      });
       return this.getState();
     }
   }
 
   async downloadUpdate(): Promise<UpdateState> {
-    if (this.state.status === "downloading" || this.state.status === "installing") return this.getState();
-    if (!this.latestAsset || !this.state.latestVersion) await this.checkForUpdates({ silent: false });
+    if (this.state.status !== "available") return this.getState();
+    this.setSkippedVersion(undefined);
     const asset = this.latestAsset;
     const targetVersion = this.state.latestVersion;
     const support = detectInstallSupport({
@@ -290,7 +317,6 @@ export class ZenoUpdater {
     });
     if (!support.supported || !support.targetPath || !asset || !targetVersion) {
       this.patchState({
-        status: "error",
         installSupported: false,
         installDisabledReason: support.reason ?? this.state.installDisabledReason ?? "unsupported_arch",
         error: "Automatic in-place update is not available for this installation.",
@@ -367,10 +393,11 @@ export class ZenoUpdater {
       const payloadPath = await this.prepareDownloadedPayload(assetPath, workDir);
       this.staged = { version: targetVersion, workDir, payloadPath, targetPath: support.targetPath };
       this.patchState({ status: "downloaded", downloadedBytes: downloaded, totalBytes: downloaded, error: null });
+      this.opts.onEvent?.({ type: "downloaded" });
       return this.getState();
     } catch (err) {
       try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
-      this.patchState({ status: "error", error: err instanceof Error ? err.message : String(err) });
+      this.patchState({ status: "available", downloadedBytes: 0, error: err instanceof Error ? err.message : String(err) });
       return this.getState();
     } finally {
       if (this.downloadAbort === abort) this.downloadAbort = null;
@@ -420,7 +447,7 @@ export class ZenoUpdater {
     const { workDir, payloadPath, targetPath } = this.staged;
     if (!fs.existsSync(payloadPath)) {
       this.cleanupStaged();
-      this.patchState({ status: "error", error: "Staged update package is missing; please download again." });
+      this.patchState({ status: "available", downloadedBytes: 0, error: "Staged update package is missing; please download again." });
       return { ok: false, error: "Staged update package is missing." };
     }
 
@@ -481,7 +508,7 @@ export class ZenoUpdater {
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.patchState({ status: "error", error: msg });
+      this.patchState({ status: "downloaded", error: msg });
       return { ok: false, error: msg };
     }
   }

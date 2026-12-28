@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { parseDesktopTheme, type DesktopTheme } from "./theme";
+import type { UpdateReminder } from "./updatePrompt";
 
 export interface WindowBounds { x?: number; y?: number; width: number; height: number; isMaximized?: boolean }
 export interface DesktopConfig {
@@ -10,7 +11,7 @@ export interface DesktopConfig {
   stateDir?: string;
   port: number; shortcut: string; launchAtLogin: boolean; closeToTray: boolean;
   releaseWindowOnHide: boolean; hideReleaseDelayMs: number; autoCheckUpdates: boolean;
-  notifiedUpdateVersion?: string; skippedUpdateVersion?: string; windowBounds?: WindowBounds; theme?: DesktopTheme;
+  skippedUpdateVersion?: string; updateReminder?: UpdateReminder; windowBounds?: WindowBounds; theme?: DesktopTheme;
 }
 
 export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
@@ -25,7 +26,7 @@ export function loadDesktopConfig(configPath: string): DesktopConfig {
     const raw = JSON.parse(fs.readFileSync(configPath, "utf-8"));
     if (!raw || typeof raw !== "object") return { ...DEFAULT_DESKTOP_CONFIG };
     const cfg: DesktopConfig = { ...DEFAULT_DESKTOP_CONFIG };
-    for (const k of ["codeDir", "dataRoot", "backendDir", "stateDir", "shortcut", "notifiedUpdateVersion", "skippedUpdateVersion"] as const) {
+    for (const k of ["codeDir", "dataRoot", "backendDir", "stateDir", "shortcut", "skippedUpdateVersion"] as const) {
       if (typeof raw[k] === "string" && raw[k].trim()) cfg[k] = raw[k].trim();
     }
     // Pre-rename key (see legacy.ts); dropped from the file on the next save.
@@ -44,6 +45,10 @@ export function loadDesktopConfig(configPath: string): DesktopConfig {
         ...(typeof wb.y === "number" ? { y: Math.trunc(wb.y) } : {}),
         ...(typeof wb.isMaximized === "boolean" ? { isMaximized: wb.isMaximized } : {}),
       };
+    }
+    const reminder = raw.updateReminder;
+    if (typeof reminder?.version === "string" && Number.isFinite(reminder.at)) {
+      cfg.updateReminder = { version: reminder.version, at: reminder.at };
     }
     const theme = parseDesktopTheme(raw.theme);
     if (theme) cfg.theme = theme;

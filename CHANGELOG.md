@@ -4,8 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **A window for software updates (desktop)**: when a new version is found, a small window shows what is new and leads you through download and restart. It does not take the keyboard from what you are doing. **Remind later** means a day, also across restarts; a notification is shown only if the window cannot open. **Skip version** also removes the badges until a higher version is out. While an update waits, the sidebar shows it next to Settings. **Settings → General → Data & About** keeps the version, the automatic check and a button that opens the window.
+
 ### Fixed
 
+- **A failed update check no longer forgets the new version**: when the computer was offline during a background check, the known update disappeared until the next check. A failed download can be tried again right away.
 - **Messages that @ somebody else no longer become your to-dos**: background triage now knows your names (`triage_prescreen.self_aliases`) and marks messages that mention you unmistakably, so a group message such as "@colleague any news?" is left to that colleague, also when it is a customer's bug report. A name that only starts with yours, or your name in a quoted message, no longer counts as mentioning you, while a mention of you in a Feishu group Zeno follows now does.
 
 ## [0.10.1] - 2026-12-28

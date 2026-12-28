@@ -19,7 +19,7 @@ import { ZenoSupervisor } from "./supervisor";
 import { updateGlobalShortcut } from "./shortcut";
 import { createZenoTray, type TrayController } from "./tray";
 import { createTrayPanel, type TrayPanel } from "./trayPanel";
-import { isVersionSkipped, normalizeUpdateVersion, shouldAutoOpenUpdateWindow, updatePromptKey } from "./updatePromptRules";
+import { UpdatePrompter } from "./updatePrompt";
 import { createUpdateWindow, type UpdateWindow } from "./updateWindow";
 import { ZenoUpdater, isLocalBuild } from "./updater";
 import { currentLocale, t, type Locale } from "./i18n";
@@ -52,7 +52,7 @@ let mainWindow: BrowserWindow | null = null;
 let tray: TrayController | null = null;
 let panel: TrayPanel | null = null;
 let updateWin: UpdateWindow | null = null;
-let updatePromptedKey: string | null = null;
+let updatePrompter: UpdatePrompter | null = null;
 let attention: AttentionWatcher | null = null;
 let webWasRunning = false;
 let supervisor: ZenoSupervisor | null = null;
@@ -92,10 +92,7 @@ const persistConfig = () => {
 
 const activeUpdateVersion = (): string | null => {
   const st = updater?.getState();
-  if (!st || !st.latestVersion) return null;
-  return st.status === "available" || st.status === "downloading" || st.status === "downloaded" || st.status === "installing"
-    ? st.latestVersion
-    : null;
+  return st?.pending ? st.latestVersion : null;
 };
 
 const refreshTray = () => tray?.update({ shortcut: desktopConfig.shortcut, updateVersion: activeUpdateVersion() });
@@ -170,6 +167,9 @@ function showNativeNotification(title: string, body: string, subtitle = "", acti
   note.show();
 }
 
+const servicePageUrl = (page: string) =>
+  `${envCompat(process.env, "DEV_URL")?.replace(/\/$/, "") || `http://127.0.0.1:${desktopConfig.port}`}/${page}`;
+
 function isAllowedInternalUrl(rawUrl: string): boolean {
   try {
     const u = new URL(rawUrl);
@@ -241,6 +241,11 @@ function applyWindowTheme(win: BrowserWindow | null): void {
   }
 }
 
+function applyWindowThemes(): void {
+  applyWindowTheme(mainWindow);
+  applyWindowTheme(updateWin?.current() ?? null);
+}
+
 function setDesktopTheme(raw: unknown): { ok: boolean; theme: DesktopTheme; isDark: boolean } {
   const mode = parseDesktopTheme(raw);
   if (!mode) return { ok: false, theme: desktopConfig.theme ?? "light", isDark: nativeTheme.shouldUseDarkColors };
@@ -249,8 +254,7 @@ function setDesktopTheme(raw: unknown): { ok: boolean; theme: DesktopTheme; isDa
     persistConfig();
   }
   if (nativeTheme.themeSource !== mode) nativeTheme.themeSource = mode;
-  applyWindowTheme(mainWindow);
-  updateWin?.applyTheme();
+  applyWindowThemes();
   return { ok: true, theme: mode, isDark: nativeTheme.shouldUseDarkColors };
 }
 
@@ -376,13 +380,11 @@ async function syncAndTriage(): Promise<void> {
   supervisor?.triggerPrescreenNow();
 }
 
-function openUpdatesWindow(): void {
-  if (updateWin) updateWin.open();
-  else showMainWindow("open-updates");
-  const st = updater?.getState();
-  if (updater && (!st || st.status === "idle" || st.status === "up_to_date" || st.status === "error")) {
-    void updater.checkForUpdates({ silent: false });
-  }
+/** The owner asked for it. The console, which waits for the service, stands in when the window cannot load its page. */
+async function openUpdatesWindow(): Promise<void> {
+  const status = updater?.getState().status;
+  if (status === "idle" || status === "up_to_date" || status === "error") void updater?.checkForUpdates();
+  if (!await updateWin?.open() && !isQuitting) showMainWindow("open-updates");
 }
 
 let appMenuLocale: Locale | null = null;
@@ -398,7 +400,7 @@ function setupApplicationMenu(): void {
     locale,
     updateVersion: upVer,
     onOpenSettings: () => showMainWindow("open-settings"),
-    onCheckUpdates: () => openUpdatesWindow(),
+    onCheckUpdates: () => void openUpdatesWindow(),
   });
 }
 
@@ -468,17 +470,13 @@ function registerIpc(): void {
   });
   ipcMain.handle("zeno:set-theme", (_e, theme: DesktopTheme) => setDesktopTheme(theme));
   ipcMain.handle("zeno:update-get-state", () => updater?.getState() ?? null);
-  ipcMain.handle("zeno:update-check", () => updater ? updater.checkForUpdates({ silent: false }) : null);
+  ipcMain.handle("zeno:update-check", () => updater ? updater.checkForUpdates() : null);
   ipcMain.handle("zeno:update-download", () => updater ? updater.downloadUpdate() : null);
   ipcMain.handle("zeno:update-install", () => updater ? updater.installUpdate() : { ok: false, error: "updater not ready" });
-  ipcMain.handle("zeno:update-open-window", () => { updateWin?.open(); return { ok: true }; });
+  ipcMain.handle("zeno:update-open-window", () => { void openUpdatesWindow(); return { ok: true }; });
   ipcMain.handle("zeno:update-close-window", () => { updateWin?.close(); return { ok: true }; });
-  ipcMain.handle("zeno:update-skip-version", (_e, version: unknown) => {
-    const normalized = typeof version === "string" ? normalizeUpdateVersion(version) : null;
-    if (normalized) {
-      desktopConfig.skippedUpdateVersion = normalized;
-      persistConfig();
-    }
+  ipcMain.handle("zeno:update-skip-version", () => {
+    updater?.skipVersion();
     updateWin?.close();
     return { ok: true };
   });
@@ -629,10 +627,7 @@ async function bootstrap(): Promise<void> {
   configFilePath = path.join(app.getPath("userData"), "desktop-config.json");
   desktopConfig = loadDesktopConfig(configFilePath);
   nativeTheme.themeSource = desktopConfig.theme ?? "light";
-  nativeTheme.on("updated", () => {
-    applyWindowTheme(mainWindow);
-    updateWin?.applyTheme();
-  });
+  nativeTheme.on("updated", applyWindowThemes);
   workspace = await resolveOrPickWorkspace();
   if (!workspace) return app.quit();
 
@@ -660,52 +655,64 @@ async function bootstrap(): Promise<void> {
 
   startSupervisor(workspace);
   updateWin = createUpdateWindow({
-    getUrl: () => `${envCompat(process.env, "DEV_URL")?.replace(/\/$/, "") || `http://127.0.0.1:${desktopConfig.port}`}/update.html`,
+    getUrl: () => servicePageUrl("update.html"),
     getTitle: () => tr("update_win.title"),
     webPreferences: pageWebPreferences,
     isInternalUrl: isAllowedInternalUrl,
-    getState: () => updater?.getState() ?? null,
+    onClosed: () => updatePrompter?.seen(),
   });
-  updater = new ZenoUpdater({
+  const appUpdater = new ZenoUpdater({
     currentVersion: app.getVersion(),
     localBuild: isLocalBuild(readAppPackageMeta(), workspace),
     isPackaged: app.isPackaged,
     repo: readAppPackageMeta().zenoUpdateRepo,
     initialAutoCheck: desktopConfig.autoCheckUpdates,
-    initialNotifiedVersion: desktopConfig.notifiedUpdateVersion,
+    initialSkippedVersion: desktopConfig.skippedUpdateVersion,
     fetchFn: (input, init) => net.fetch(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url, init),
     onStateChange: (state) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("zeno:update-state", state);
       }
       updateWin?.sendState(state);
-      const nextVer = activeUpdateVersion();
-      if (nextVer !== appMenuUpdateVer) {
+      if (activeUpdateVersion() !== appMenuUpdateVer) {
         refreshTray();
         setupApplicationMenu();
       }
-      if (shouldAutoOpenUpdateWindow(state, desktopConfig.skippedUpdateVersion, updatePromptedKey)) {
-        updatePromptedKey = updatePromptKey(state);
-        updateWin?.open();
-      }
     },
-    onNewVersionNotify: (version) => {
-      desktopConfig.notifiedUpdateVersion = version;
+    onEvent: (event) => void updatePrompter?.handle(event),
+    onSkippedVersionChange: (version) => {
+      desktopConfig.skippedUpdateVersion = version;
       persistConfig();
-      if (!isVersionSkipped(version, desktopConfig.skippedUpdateVersion)) {
-        showNativeNotification(tr("notify.update_title"), tr("notify.update_body", { version }), undefined, () => updateWin?.open());
-      }
     },
     onQuitForInstall: () => {
       isQuitting = true;
       app.quit();
     },
   });
+  updater = appUpdater;
+  updatePrompter = new UpdatePrompter({
+    getState: () => appUpdater.getState(),
+    getReminder: () => desktopConfig.updateReminder,
+    setReminder: (reminder) => {
+      desktopConfig.updateReminder = reminder;
+      persistConfig();
+    },
+    isWindowShown: () => updateWin?.isShown() ?? false,
+    openWindow: async () => {
+      // The first check can be faster than the service.
+      await supervisor?.waitForWebReady(15_000);
+      return await updateWin?.open({ focus: false }) ?? false;
+    },
+    notify: ({ status, latestVersion }) => {
+      const key = status === "downloaded" ? "notify.update_ready" : "notify.update";
+      showNativeNotification(tr(`${key}_title`), tr(`${key}_body`, { version: latestVersion ?? "" }), undefined, () => void openUpdatesWindow());
+    },
+  });
   setupApplicationMenu();
   registerIpc();
 
   panel = createTrayPanel({
-    getUrl: () => `${envCompat(process.env, "DEV_URL")?.replace(/\/$/, "") || `http://127.0.0.1:${desktopConfig.port}`}/tray.html`,
+    getUrl: () => servicePageUrl("tray.html"),
     webPreferences: pageWebPreferences,
     releaseDelayMs: () => desktopConfig.hideReleaseDelayMs,
     isInternalUrl: isAllowedInternalUrl,
@@ -725,7 +732,7 @@ async function bootstrap(): Promise<void> {
     onSyncAndTriage: () => void syncAndTriage(),
     onOpenLogs: () => { if (workspace) void shell.openPath(path.join(workspace.zenoRoot, "state")); },
     onChangeDataRoot: () => void showDataRootDialog(),
-    onCheckUpdates: () => openUpdatesWindow(),
+    onCheckUpdates: () => void openUpdatesWindow(),
     onQuit: () => { isQuitting = true; app.quit(); },
     getLocale: uiLocale,
   });
