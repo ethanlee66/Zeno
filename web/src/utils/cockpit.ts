@@ -75,8 +75,7 @@ function toEntity(todo: TodoItem): TodoEntity {
   return entity;
 }
 
-export const queueRows = (q: QueueModel): TodoEntity[] => [...q.handoffRows, ...q.runningRows, ...q.todoRows];
-export const countQueueOpen = (q: QueueModel): number => queueRows(q).length;
+export const countQueueOpen = (q: QueueModel): number => q.handoffRows.length + q.runningRows.length + q.todoRows.length;
 
 export function buildQueue(
   { todos, todo_workbenches: workbenches }: Pick<OverviewResponse, "todos" | "todo_workbenches">,

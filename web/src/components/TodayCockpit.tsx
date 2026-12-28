@@ -7,7 +7,7 @@ import type { DomainScope, OverviewResponse, TodoItem } from "../types";
 import { tr, useT } from "../i18n";
 import {
   buildDone, buildQueue, buildSnoozed, compareOpenTodos,
-  compareTodosByPriority, countQueueOpen, mergeHintFor, queueRows, SEGMENT_ORDER, todoEntityKey,
+  compareTodosByPriority, countQueueOpen, mergeHintFor, SEGMENT_ORDER, todoEntityKey,
   type Segment, type TodoEntity,
 } from "../utils/cockpit";
 import { SPRING_SNAPPY } from "../utils/motion";
@@ -16,7 +16,7 @@ import {
   hasOpenOverlay, hasTextSelection, isAltOnly, isEditableTarget, isImeComposing,
   isMacPlatform, isModShift, isPlainSingleKey, isPrimaryMod, shortcutHint, useSingleKeyShortcuts,
 } from "../utils/shortcuts";
-import { sameTag, tagCounts } from "../utils/tags";
+import { sameTag } from "../utils/tags";
 import { attentionCounts, snoozePreset, type AttentionKind } from "../utils/todoMeta";
 import { todoKey, useTodoActions, type PatchTodoFn, type ReplaceTodosFn, type ToastFn } from "../utils/useTodoActions";
 import { AttentionFilter } from "./AttentionFilter";
@@ -156,15 +156,6 @@ export const TodayCockpit = memo(function TodayCockpit({
   const doneAll = useMemo(() => buildDone(data.todos, domainScope, domains.ids, sessionDone, now), [data.todos, domainScope, domains.ids, sessionDone, now]);
   const snoozedRows = useMemo(() => (tag ? buildSnoozed(data.todos, domainScope, domains.ids, now, tag) : snoozedAll), [tag, data.todos, domainScope, domains.ids, now, snoozedAll]);
   const doneRows = useMemo(() => (tag ? buildDone(data.todos, domainScope, domains.ids, sessionDone, now, tag) : doneAll), [tag, data.todos, domainScope, domains.ids, sessionDone, now, doneAll]);
-  // Tag pills: the tags of the current segment's list before the tag filter (so picking one never hides the others).
-  const tagStats = useMemo(() => {
-    const base = segment === "snoozed" ? snoozedAll : segment === "done" ? doneAll
-      : queueRows(attention ? buildQueue(data, domainScope, domains.ids, attention, now) : queueUnfiltered);
-    const all = tagCounts(base.map((e) => e.todo));
-    const stats = all.slice(0, 8);
-    if (tag && !stats.some((x) => sameTag(x.tag, tag))) stats.push(all.find((x) => sameTag(x.tag, tag)) ?? { tag, count: 0 });
-    return stats;
-  }, [segment, snoozedAll, doneAll, attention, data, domainScope, domains.ids, now, queueUnfiltered, tag]);
   // Drop a filter whose tag no longer exists anywhere in scope (edited away / todo deleted).
   const tagExists = useMemo(() => !tag || domains.scopeIds(domainScope).some((d) => (data.todos[d] ?? []).some((t) => (t.tags ?? []).some((x) => sameTag(x, tag)))), [tag, data.todos, domainScope, domains]);
   useEffect(() => { if (!tagExists) onClearTag(); }, [tagExists, onClearTag]);
@@ -424,19 +415,6 @@ export const TodayCockpit = memo(function TodayCockpit({
               )}
               <span className="shrink-0 text-xs tabular-nums text-stone-400 @max-[22rem]:hidden">{formatMonthDay(now)}</span>
             </div>
-            {tagStats.length > 0 && (
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5" role="group" aria-label={tc.tagFilterAria}>
-                {tagStats.map(({ tag: tg, count }) => {
-                  const active = Boolean(tag && sameTag(tag, tg));
-                  return (
-                    <button key={tg} type="button" aria-pressed={active} onClick={() => onToggleTag(tg)} className={`inline-flex h-6 max-w-[11rem] items-center gap-1 rounded-full px-2 text-xs font-medium transition ${active ? "bg-stone-800 text-white" : "bg-pill text-stone-600 hover:bg-pill-hover hover:text-stone-900"}`}>
-                      <span className="truncate">#{tg}</span>
-                      {count > 0 && <span className={`tabular-nums ${active ? "text-white/70" : "text-stone-400"}`}>{count}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
             {!renderInlineTabs && tag && (
               <button type="button" onClick={onClearTag} className="zeno-badge-pop inline-flex h-6 max-w-[12rem] items-center gap-0.5 rounded-full bg-pill px-2.5 text-xs font-medium text-stone-700 transition hover:bg-pill-hover hover:text-stone-900">
                 <span className="truncate">{tc.onlyShowTag(tag)}</span><X className="h-3 w-3 shrink-0" />

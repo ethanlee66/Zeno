@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - **A window for software updates (desktop)**: when a new version is found, a small window shows what is new and leads you through download and restart. It does not take the keyboard from what you are doing. **Remind later** means a day, also across restarts; a notification is shown only if the window cannot open. **Skip version** also removes the badges until a higher version is out. While an update waits, the sidebar shows it next to Settings. **Settings → General → Data & About** keeps the version, the automatic check and a button that opens the window.
 
+### Changed
+
+- **No tag row above the to-do list**: the row of `#tag` pills under the workspace name is gone. Click a tag on a card to filter by it.
+
 ### Fixed
 
 - **A failed update check no longer forgets the new version**: when the computer was offline during a background check, the known update disappeared until the next check. A failed download can be tried again right away.

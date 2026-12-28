@@ -30,7 +30,6 @@ const todos = {
     addTodo: "New to-do",
     groupByAria: "Group to-dos by",
     noneAttentionKind: (kind: "overdue" | "today") => `Nothing ${kind === "overdue" ? "overdue" : "due today"}`,
-    tagFilterAria: "Filter by tag",
     tagChipTip: (tag: string) => `Only #${tag}`,
     onlyShowTag: (tag: string) => `Only #${tag}`,
     noneTag: (tag: string) => `No to-dos tagged #${tag}`,

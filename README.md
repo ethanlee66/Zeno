@@ -105,7 +105,7 @@ In most todo apps, capturing a task is where the tool stops — you still jump b
     </td>
     <td width="50%" valign="top">
       <h3>🏷️ Tags, Themes, Search &amp; Quiet Hours</h3>
-      <p><code>#tag</code> labels on todos with filter pills in Today, light / dark / system themes synced to the desktop window chrome with 4 accent palettes, adjustable list density, a collapsible icon rail with customizable workspace icons, Spotlight-style global search (<code>⌘K</code> / <code>Ctrl+K</code>), do-not-disturb schedules, proxy &amp; timezone controls, and credential-free Markdown / JSON backups.</p>
+      <p><code>#tag</code> labels on todos, click one to filter Today, light / dark / system themes synced to the desktop window chrome with 4 accent palettes, adjustable list density, a collapsible icon rail with customizable workspace icons, Spotlight-style global search (<code>⌘K</code> / <code>Ctrl+K</code>), do-not-disturb schedules, proxy &amp; timezone controls, and credential-free Markdown / JSON backups.</p>
     </td>
   </tr>
 </table>

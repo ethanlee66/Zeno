@@ -216,7 +216,7 @@ Todo files are created on first write from a template with four sections; see [`
 
 ### Tags
 
-Add `#tag` labels to a todo's task line (for example `- [ ] **Buy groceries** #family`); quick add, `zeno_add_todo` (`tags`) and agents may write them. The Today list shows them as chips and offers a pill per tag to filter every list (queue, snoozed, done); `zeno_get_todos` returns `tags` and filters with `tag`. Adding or removing a tag never changes the todo's stable ID. Rules:
+Add `#tag` labels to a todo's task line (for example `- [ ] **Buy groceries** #family`); quick add, `zeno_add_todo` (`tags`) and agents may write them. The Today list shows them as chips on the cards; click one to filter every list (queue, snoozed, done); `zeno_get_todos` returns `tags` and filters with `tag`. Adding or removing a tag never changes the todo's stable ID. Rules:
 
 - `#` (or full-width `＃`) at the start of the line or after a space, an opening bracket or punctuation — never after a letter or digit, so `repo#12`, `C#` and `F#` are not tags.
 - Then 1–32 letters, digits, CJK characters, `_`, `-` or `/`, starting with a letter or digit and containing at least one letter; the tag ends at a space, punctuation, a closing bracket, `*` or a backtick. `#12`, `##`, `# `, `#话题#` (double-hash) and HTML entities like `&#39;` are not tags.

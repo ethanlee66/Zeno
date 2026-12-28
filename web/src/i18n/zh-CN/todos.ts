@@ -27,7 +27,6 @@ const todos = {
     addTodo: "新增待办",
     groupByAria: "待办分组方式",
     noneAttentionKind: (kind: "overdue" | "today") => `暂无${kind === "overdue" ? "逾期" : "今日到期"}事项`,
-    tagFilterAria: "按标签筛选",
     tagChipTip: (tag: string) => `只看 #${tag}`,
     onlyShowTag: (tag: string) => `仅看 #${tag}`,
     noneTag: (tag: string) => `没有带 #${tag} 的待办`,
